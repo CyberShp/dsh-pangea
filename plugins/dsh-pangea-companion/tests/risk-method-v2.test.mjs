@@ -265,6 +265,8 @@ test('memory_corruption 4th track projects cleanly and Stage 1 risk-blueprint-v1
   assert.match(stage2Prompt, /判空—申请—写全局指针/)
   assert.match(stage2Prompt, /量化三要素/)
   assert.match(stage2Prompt, /零推诿落袋/)
+  assert.match(stage2Prompt, /L1–L10/)
+  assert.doesNotMatch(stage2Prompt, /L1–L8/)
   assert.doesNotMatch(stage2Prompt, /在无 DTS 盲测时/)
 })
 
