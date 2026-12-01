@@ -119,6 +119,9 @@ const DEFAULT_ACP_PROVIDERS = [
   { id: 'pangea-opencode', label: 'OpenCode' },
 ]
 
+// Temporarily hidden from the Desktop UI until a validated testing workflow is ready.
+const SHOW_VERIFY_EXPERT_UI = false
+
 export function createLiveVerificationWorkspace(React) {
   const h = React.createElement
 
@@ -186,7 +189,7 @@ export function createLiveVerificationWorkspace(React) {
         ])
         setTasks(Array.isArray(lvRes.tasks) ? lvRes.tasks : [])
         setLocks(lvRes.locks || envRes.locks || {})
-        if (lvRes.verify_engine) {
+        if (SHOW_VERIFY_EXPERT_UI && lvRes.verify_engine) {
           setVerifyEngine(lvRes.verify_engine)
           const packDir = lvRes.verify_engine.pack_dir || lvRes.verify_engine.default_knowledge_pack_dir || ''
           setPackDirInput(prev => prev || packDir)
@@ -701,14 +704,19 @@ export function createLiveVerificationWorkspace(React) {
               }, '刷新模型')))),
         lockedHolder ? h('div', { className: 'pangea-lv-banner warn' }, `当前所选环境正被任务 ${lockedHolder.verify_id} 占用，启动将被互斥锁拦截。`) : null,
         h('details', { style: { margin: '4px 0 10px', borderTop: '1px solid #eef0f3', paddingTop: 8 } },
-          h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } }, '高级选项：Knowledge Pack 知识包、Stage-0 进程/二进制覆写与现场说明（可选）'),
+          h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } },
+            SHOW_VERIFY_EXPERT_UI
+              ? '高级选项：Knowledge Pack 知识包、Stage-0 进程/二进制覆写与现场说明（可选）'
+              : '高级选项：Stage-0 进程/二进制覆写与现场说明（可选）'),
           h('div', { className: 'pangea-lv-grid', style: { marginTop: 8 } },
             h('label', { className: 'pangea-lv-field' }, h('span', null, '目标守护进程名'), h('input', { value: createForm.target_process, placeholder: selectedEnv?.array?.default_process || '如 storage_daemon', onChange: e => setCreateForm(prev => ({ ...prev, target_process: e.target.value })) })),
             h('label', { className: 'pangea-lv-field' }, h('span', null, '部署二进制绝对路径'), h('input', { value: createForm.target_binary, placeholder: '如 /opt/storage/bin/daemon', onChange: e => setCreateForm(prev => ({ ...prev, target_binary: e.target.value })) }))),
-          h('label', { className: 'pangea-lv-field' },
-            h('span', null, '内网 Knowledge Pack 知识包目录（可选 · 只读复用已转正能力卡与源码 CLI 索引）'),
-            h('input', { value: createForm.knowledge_pack_dir, placeholder: '如 /path/to/intranet-knowledge-pack（留空则不挂载）', onChange: e => setCreateForm(prev => ({ ...prev, knowledge_pack_dir: e.target.value })) })),
-          verifyEngine?.available
+          SHOW_VERIFY_EXPERT_UI
+            ? h('label', { className: 'pangea-lv-field' },
+                h('span', null, '内网 Knowledge Pack 知识包目录（可选 · 只读复用已转正能力卡与源码 CLI 索引）'),
+                h('input', { value: createForm.knowledge_pack_dir, placeholder: '如 /path/to/intranet-knowledge-pack（留空则不挂载）', onChange: e => setCreateForm(prev => ({ ...prev, knowledge_pack_dir: e.target.value })) }))
+            : null,
+          SHOW_VERIFY_EXPERT_UI && verifyEngine?.available
             ? h('div', { className: 'pangea-lv-banner info', style: { fontSize: 12 } },
                 `pangea-verify 独立引擎已桥接${verifyEngine.verified_card_count !== null ? `（默认知识包已转正 ${verifyEngine.verified_card_count} 张能力卡）` : ''}；聊天驯化 MCP 入口：${verifyEngine.mcp_command_hint}`)
             : null,
@@ -926,7 +934,7 @@ export function createLiveVerificationWorkspace(React) {
       h('div', { className: 'pangea-lv-head' },
         h('h2', null, '真机核验'),
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
-          verifyEngine?.available
+          SHOW_VERIFY_EXPERT_UI && verifyEngine?.available
             ? h('button', {
                 type: 'button',
                 className: 'lv-btn primary',
@@ -938,7 +946,7 @@ export function createLiveVerificationWorkspace(React) {
           h('div', { className: 'pangea-lv-tabs', role: 'tablist' },
             h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'tasks', onClick: () => setTab('tasks') }, `核验任务（${tasks.length}）`),
             h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'environments', onClick: () => setTab('environments') }, `环境管理（${environments.length}）`)))),
-      verifyEngine?.available
+      SHOW_VERIFY_EXPERT_UI && verifyEngine?.available
         ? h('div', { className: 'pangea-lv-strip', 'data-testid': 'lv-knowledge-strip', style: { justifyContent: 'space-between' } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
               h('span', { className: 'pangea-lv-strip-item' }, h('strong', null, '专家知识包'), h('code', { style: { fontSize: 12 } }, verifyEngine.pack_dir || '默认工作区')),

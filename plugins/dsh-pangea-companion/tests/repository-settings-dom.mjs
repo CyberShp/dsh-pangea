@@ -51,4 +51,8 @@ try {
   await until(() => container.querySelector('[aria-label="项目构建流水线 URL"]').value === 'https://ci.example.test/project')
   assert.equal(container.querySelector('[aria-label="个人开发分支"]').value, 'main')
   console.log('PASS: repository settings React DOM → real route → Git association → saved pipeline → reopen')
-} finally { await act(async () => renderer.unmount()); await window.happyDOM.abort(); await rm(root, { recursive: true, force: true }) }
+} finally {
+  await act(async () => renderer.unmount())
+  await window.happyDOM.abort()
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+}

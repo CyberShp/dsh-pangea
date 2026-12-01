@@ -104,6 +104,7 @@ const service = new LiveVerificationService({
   },
 })
 
+let startPostPayload = null
 globalThis.fetch = async (url, options = {}) => {
   const urlStr = String(url)
   if (urlStr.startsWith('/api/pangea-companion/fault-injection')) {
@@ -127,7 +128,25 @@ globalThis.fetch = async (url, options = {}) => {
   } else if (urlStr.startsWith('/api/pangea-companion/environments')) {
     await environmentRouteHandler(req, res, envStore, ssh, service)
   } else if (urlStr.startsWith('/api/pangea-companion/live-verification')) {
+    if (req.method === 'POST' && options.body) {
+      const parsed = JSON.parse(options.body)
+      if (parsed.action === 'start') startPostPayload = parsed
+    }
     await liveVerificationRouteHandler(req, res, service, null, runtime, { resolveRoot: async () => dataRoot })
+    if (req.method === 'GET' && !urlStr.includes('view=') && !urlStr.includes('verify_id=')) {
+      const payload = JSON.parse(body)
+      payload.verify_engine = {
+        ...(payload.verify_engine || {}),
+        available: true,
+        pack_dir: path.join(dataRoot, 'knowledge-pack'),
+        default_knowledge_pack_dir: path.join(dataRoot, 'knowledge-pack'),
+        verified_card_count: 3,
+        draft_count: 1,
+        mismatch_count: 1,
+        mcp_command_hint: 'node cli.mjs mcp',
+      }
+      body = JSON.stringify(payload)
+    }
   } else {
     status = 404; body = JSON.stringify({ error: `unexpected url: ${urlStr}` })
   }
@@ -188,8 +207,12 @@ try {
 
   // 2. Switch to Tasks tab, open create view, verify real ACP providers & model dropdown + error/refresh recovery
   await clickButton('核验任务')
+  assert.equal(container.querySelector('[data-testid="lv-open-trainer-btn"]'), null, 'trainer button must remain hidden')
+  assert.equal(container.querySelector('[data-testid="lv-knowledge-strip"]'), null, 'knowledge pack strip must remain hidden')
+  assert.doesNotMatch(container.textContent, /驯化测试专家|切换知识包目录|专家知识包/)
   await clickButton('新建真机核验')
   await until(() => container.textContent.includes('已确认模型：nga/default'))
+  assert.doesNotMatch(container.textContent, /Knowledge Pack|知识包|聊天驯化/)
   const providerSelect = container.querySelector('[aria-label="核验执行 Agent"]')
   assert.equal(providerSelect.value, 'pangea-nga')
   const openCodeOpt = [...providerSelect.options].find(o => o.value === 'pangea-opencode')
@@ -222,6 +245,7 @@ try {
   await until(() => container.textContent.includes('待确认归档') && container.textContent.includes('风险实锤'))
   assert.equal(startedRecord?.provider_id, 'pangea-nga')
   assert.equal(startedRecord?.agent_model, 'nga/fast')
+  assert.equal(startPostPayload?.knowledge_pack_dir, '')
   assert.match(container.textContent, /Stage-0 在位预检：通过/)
   assert.match(container.textContent, /宿主兜底清理与进程对账：正常/)
   await clickButton('cmd-0001')
