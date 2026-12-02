@@ -7480,64 +7480,64 @@ window.__ModuleLoader__.load({
           controls,
           h('div', { className: 'b05-case-layout' },
             h('main', null,
-              h('div', { className: 'b05-card pangea-case-setup' },
-                h('section', null, h('h3', null, '前置条件'), values(item.preconditions, '原文未记录前置条件。'), preparation ? h('div', { className: 'pangea-case-preparation-note' }, h('h4', null, '准备事项'), renderReadableBody(preparation)) : null,
-                  item.readiness === 'ready' && sourceFirstRecordBody(item.readiness_reason) ? h('details', { className: 'pangea-case-preparation-source' }, h('summary', null, '准备说明（分析原文）'), renderReadableBody(item.readiness_reason)) : null),
-                h('section', null, h('h3', null, '清理动作'), values(item.cleanup, '未记录清理动作。'))),
-              h('section', { className: 'b05-card' }, h('h3', null, '操作步骤与逐步预期'), pairs.length
-                ? h('div', { className: 'b05-table-scroll' }, h('table', { className: 'b05-case-table b05-step-table' },
-                  h('thead', null, h('tr', null, ['序号', '操作步骤', '预期结果'].map(label => h('th', { key: label }, label)))),
-                  h('tbody', null, pairs.map((step, index) => h('tr', { key: index }, h('td', { className: 'b05-mono' }, String(index + 1).padStart(2, '0')),
-                    h('td', null, text(step.action, '未提供操作')), h('td', null, text(step.expected, '未提供逐步预期，请核对整体预期及原文')))))))
-                : h('p', null, '原文未提供可识别的操作步骤，请核对分析原文。'),
+              (() => {
+                const preCount = Array.isArray(item.preconditions) ? item.preconditions.filter(hasText).length : 0
+                const cleanCount = Array.isArray(item.cleanup) ? item.cleanup.filter(hasText).length : 0
+                const hasExpected = pairs.some(step => hasText(step?.expected)) || Boolean(item.expected_results?.length)
+                return h('div', { className: 'pangea-case-beats-strip', 'aria-label': '一卡四拍执行概览' },
+                  [['01', '前置基线', preCount ? `${preCount} 项前置` : '核对环境基线'],
+                   ['02', '外部操作', pairs.length ? `共 ${pairs.length} 步操作` : '待补充步骤'],
+                   ['03', '预期判据', hasExpected ? '外部可观察结果' : '待补充判据'],
+                   ['04', '恢复清理', cleanCount ? `${cleanCount} 项对偶恢复` : '核对清理动作']].map(([num, label, hint]) =>
+                    h('div', { key: num, className: 'pangea-case-beat-pill' },
+                      h('em', { 'aria-hidden': true }, num),
+                      h('div', null, h('strong', null, label), h('small', null, hint)))))
+              })(),
+              h('section', { className: 'b05-card pangea-case-beat-card pangea-case-setup' },
+                h('div', { className: 'pangea-case-beat-head' },
+                  h('div', { className: 'pangea-case-beat-head-main' },
+                    h('span', { className: 'pangea-case-beat-num', 'aria-hidden': true }, '01'),
+                    h('h3', null, '前置条件')),
+                  item.entry ? h('span', { className: 'pangea-case-entry-chip', title: '测试执行入口' }, `执行入口：${sourceFirstRecordBody(item.entry)}`) : null),
+                values(item.preconditions, '原文未记录前置条件。'),
+                preparation ? h('div', { className: 'pangea-case-preparation-note' }, h('h4', null, '准备事项'), renderReadableBody(preparation)) : null,
+                item.readiness === 'ready' && sourceFirstRecordBody(item.readiness_reason) ? h('details', { className: 'pangea-case-preparation-source' }, h('summary', null, '准备说明（分析原文）'), renderReadableBody(item.readiness_reason)) : null,
+                item.linked_notes?.length ? h('div', { style: { marginTop: 12, paddingTop: 10, borderTop: '1px solid #ebedf0' } },
+                  h('div', { className: 'b05-subtle', style: { marginBottom: 6, fontWeight: 600 } }, '关联共用操作说明（命令与参数模板）'),
+                  item.linked_notes.map(note => h('details', { key: note.projection_id, style: { marginTop: 6 } }, h('summary', null, note.title), h('div', { style: { whiteSpace: 'pre-wrap', marginTop: 6 } }, sourceFirstRecordBody(note.source_record?.body))))) : null),
+              h('section', { className: 'b05-card pangea-case-beat-card is-steps' },
+                h('div', { className: 'pangea-case-beat-head' },
+                  h('div', { className: 'pangea-case-beat-head-main' },
+                    h('span', { className: 'pangea-case-beat-num', 'aria-hidden': true }, '02–03'),
+                    h('h3', null, '操作步骤与逐步预期'))),
+                pairs.length
+                  ? h('div', { className: 'b05-table-scroll' }, h('table', { className: 'b05-case-table b05-step-table' },
+                    h('thead', null, h('tr', null, ['序号', '操作步骤', '预期结果'].map(label => h('th', { key: label }, label)))),
+                    h('tbody', null, pairs.map((step, index) => {
+                      const renderBeatCell = (rawVal, fallback) => {
+                        const rawStr = text(rawVal, fallback)
+                        const beatMatch = rawStr.match(/^【([^】]{1,16})】\s*([\s\S]*)$/)
+                        return beatMatch
+                          ? h(React.Fragment, null, h('span', { className: 'pangea-step-beat-tag' }, beatMatch[1]), beatMatch[2] || rawStr)
+                          : rawStr
+                      }
+                      return h('tr', { key: index },
+                        h('td', { className: 'b05-mono' }, String(index + 1).padStart(2, '0')),
+                        h('td', null, renderBeatCell(step.action, '未提供操作')),
+                        h('td', { className: 'pangea-step-expected-cell' }, renderBeatCell(step.expected, '未提供逐步预期，请核对整体预期及原文')))
+                    }))))
+                  : h('p', null, '原文未提供可识别的操作步骤，请核对分析原文。'),
                 item.expected_results?.length ? (item.expected_results.length > 1
                   ? h('div', { className: 'b05-subtle', style: { marginTop: 10 } },
                       h('div', null, '整体预期：'),
                       h('ul', { style: { margin: '4px 0 0', paddingLeft: 18 } }, item.expected_results.map((entry, idx) => h('li', { key: idx }, entry))))
                   : h('p', { className: 'b05-subtle' }, `整体预期：${item.expected_results[0]}`)) : null),
-              (() => {
-                const inst = item.instrumentation ?? item.source_record?.body?.instrumentation
-                const points = Array.isArray(inst?.points) ? inst.points : []
-                if (!points.length && caseReadinessState(item).key !== 'needs_instrumentation') return null
-                return h('section', { className: 'b05-card pangea-case-instrumentation', 'aria-label': '候选打桩挂点' },
-                  h('div', { className: 'b05-section-head' },
-                    h('div', null, h('h3', null, points.length ? `候选打桩挂点 · ${points.length} 处` : '需要代码打桩'),
-                      h('p', { className: 'b05-subtle' }, points.length ? '以下挂点来自分析阶段定位（未修改源码），可直接带入代码打桩任务生成补丁。' : '分析阶段已标记该用例需通过代码打桩构造条件，具体挂点将在打桩生成阶段结合源码定位。')),
-                    h('button', { type: 'button', className: 'b03-task-action', onClick: () => openFaultInjection(caseIdentity(item) ? [caseIdentity(item)] : []) }, points.length ? '以此挂点发起打桩' : '发起代码打桩')),
-                  points.length ? points.map((point, index) => {
-                    const loc = [point?.repo_id, point?.path].filter(hasText).join(':')
-                    const fields = [['symbol', '目标符号'], ['action', '注入动作'], ['trigger', '触发条件'], ['times', '触发次数'], ['enable', '启用方式'], ['disable', '关闭方式'], ['observe', '命中观测'], ['cleanup', '恢复操作'], ['depends_on', '依赖桩点'], ['exclusive_with', '互斥桩点']]
-                      .filter(([k]) => point?.[k] != null && point[k] !== '' && !(Array.isArray(point[k]) && !point[k].length))
-                    return h('details', { key: point?.id || index, open: points.length <= 2, style: { marginTop: 8 } },
-                      h('summary', null, `${point?.id || `P-${index + 1}`}${point?.action ? ` · ${sourceFirstRecordBody(point.action)}` : ''}${loc ? `（${loc}）` : ''}`),
-                      h('dl', { className: 'pangea-reading-fields' }, ...fields.flatMap(([k, label]) => [
-                        h('dt', { key: `${k}-l` }, label),
-                        h('dd', { key: k, style: { whiteSpace: 'pre-wrap' } }, Array.isArray(point[k]) ? point[k].map(sourceFirstRecordBody).join('、') : sourceFirstRecordBody(point[k])),
-                      ])))
-                  }) : null)
-              })(),
-              (() => {
-                const injInfo = caseIdentity(item) && reviews?.injection_by_case?.[caseIdentity(item)]
-                const badge = injectionBadgeOf(injInfo)
-                if (!injInfo || !badge) return null
-                return h('section', { className: 'b05-card pangea-case-injection-status', 'aria-label': '打桩实测记录' },
-                  h('div', { className: 'b05-section-head' },
-                    h('div', null, h('h3', null, '打桩构建与实测回填'),
-                      h('p', { className: 'b05-subtle' }, badge.detail)),
-                    h('button', { type: 'button', onClick: () => openFaultInjection(caseIdentity(item) ? [caseIdentity(item)] : []) }, '查看打桩任务')),
-                  h('dl', { className: 'pangea-reading-fields' },
-                    injInfo.branch ? [h('dt', { key: 'br-l' }, '推送分支'), h('dd', { key: 'br' }, injInfo.branch)] : null,
-                    injInfo.build_package_id ? [h('dt', { key: 'pkg-l' }, '构建包'), h('dd', { key: 'pkg' }, injInfo.build_package_id)] : null,
-                    injInfo.hits ? [h('dt', { key: 'hit-l' }, '命中观测'), h('dd', { key: 'hit' }, injInfo.hits)] : null,
-                    injInfo.notes ? [h('dt', { key: 'note-l' }, '实测说明'), h('dd', { key: 'note' }, injInfo.notes)] : null,
-                    injInfo.at ? [h('dt', { key: 'at-l' }, '更新时间'), h('dd', { key: 'at' }, injInfo.at)] : null))
-              })(),
-              h('section', { className: 'pangea-case-drawer-links', 'aria-label': '用例依据与代码' },
-                h('button', { type: 'button', className: 'b05-text-link', onClick: () => setCaseDrawer({ type: 'basis', scope: caseScreenKey }) }, '拟覆盖依据 ↗'),
-                h('button', { type: 'button', className: 'b05-text-link', disabled: !caseEvidenceOptions.length, onClick: () => setSourceDrawerOpen(true) }, `关联代码 · ${caseEvidenceOptions.length} 处 ↗`)),
-              !caseEvidenceOptions.length ? h('p', { className: 'b05-subtle' }, caseEvidence.unresolved.length ? '源码引用未能解析为明确位置，原文保留在拟覆盖依据中。' : '当前用例未记录明确源码引用。') : null,
-              item.entry ? h('section', { className: 'b05-card' }, h('h3', null, '测试入口'), h('p', null, sourceFirstRecordBody(item.entry))) : null,
-              item.linked_notes?.length ? h('section', { className: 'b05-card' }, h('h3', null, '关联操作说明'), item.linked_notes.map(note => h('details', { key: note.projection_id }, h('summary', null, note.title), h('div', { style: { whiteSpace: 'pre-wrap' } }, sourceFirstRecordBody(note.source_record?.body))))) : null,
+              h('section', { className: 'b05-card pangea-case-beat-card is-cleanup' },
+                h('div', { className: 'pangea-case-beat-head' },
+                  h('div', { className: 'pangea-case-beat-head-main' },
+                    h('span', { className: 'pangea-case-beat-num', 'aria-hidden': true }, '04'),
+                    h('h3', null, '清理动作'))),
+                values(item.cleanup, '未记录清理动作。')),
               item.variants?.length ? h('section', { className: 'b05-card' }, h('h3', null, `参数变体 · ${item.variants.length} 项`),
                 h('p', { className: 'b05-subtle' }, '以下参数组合隶属同一条用例，执行时可按组合逐项输入并核对预期。'),
                 item.variants.map((variant, index) => h('article', { key: index, className: 'pangea-case-variant', 'data-variant-id': variant.variant_id,
@@ -7545,6 +7545,61 @@ window.__ModuleLoader__.load({
                   style: screen.variant_id != null && screen.variant_id === variant.variant_id ? { borderLeft: '3px solid #3157d5', paddingLeft: 10, background: '#eef3ff' } : undefined },
                   variant.variant_id ? h('strong', null, variant.variant_id) : null,
                   h('dl', { className: 'pangea-reading-fields' }, h('dt', null, '输入'), h('dd', null, variant.input || '输入未提供'), h('dt', null, '预期'), h('dd', null, variant.expected || '预期未提供'))))) : null,
+              h('section', { className: 'pangea-case-drawer-links', 'aria-label': '用例依据与代码' },
+                h('button', { type: 'button', className: 'b05-text-link', onClick: () => setCaseDrawer({ type: 'basis', scope: caseScreenKey }) }, '拟覆盖依据 ↗'),
+                h('button', { type: 'button', className: 'b05-text-link', disabled: !caseEvidenceOptions.length, onClick: () => setSourceDrawerOpen(true) }, `关联代码 · ${caseEvidenceOptions.length} 处 ↗`)),
+              !caseEvidenceOptions.length ? h('p', { className: 'b05-subtle' }, caseEvidence.unresolved.length ? '源码引用未能解析为明确位置，原文保留在拟覆盖依据中。' : '当前用例未记录明确源码引用。') : null,
+              (() => {
+                const inst = item.instrumentation ?? item.source_record?.body?.instrumentation
+                const points = Array.isArray(inst?.points) ? inst.points : []
+                const needsInst = points.length > 0 || caseReadinessState(item).key === 'needs_instrumentation'
+                const injInfo = caseIdentity(item) && reviews?.injection_by_case?.[caseIdentity(item)]
+                const badge = injectionBadgeOf(injInfo)
+                const hasWhitebox = needsInst || Boolean(injInfo && badge) || Boolean(item.entry)
+                if (!hasWhitebox) return null
+                const metaParts = [
+                  points.length ? `候选打桩挂点 ${points.length} 处` : (needsInst ? '需构造打桩条件' : ''),
+                  injInfo && badge ? badge.detail : '',
+                  caseEvidenceOptions.length ? `关联代码 ${caseEvidenceOptions.length} 处` : '',
+                ].filter(Boolean).join(' · ') || '按需展开内部实现定位'
+                return h('details', {
+                  className: 'b05-card pangea-case-whitebox-fold',
+                  'aria-label': '白盒技术底稿',
+                  open: item.test_level === 'whitebox_support' ? true : undefined,
+                },
+                  h('summary', null,
+                    h('span', null, '白盒底稿 · 打桩挂点与实现入口'),
+                    h('span', { className: 'b05-subtle', style: { fontWeight: 400, fontSize: 12 } }, metaParts)),
+                  h('div', { className: 'pangea-case-whitebox-body' },
+                    needsInst ? h('section', { className: 'b05-card pangea-case-instrumentation', 'aria-label': '候选打桩挂点' },
+                      h('div', { className: 'b05-section-head' },
+                        h('div', null, h('h3', null, points.length ? `候选打桩挂点 · ${points.length} 处` : '需要代码打桩'),
+                          h('p', { className: 'b05-subtle' }, points.length ? '以下挂点来自分析阶段定位（未修改源码），可直接带入代码打桩任务生成补丁。' : '分析阶段已标记该用例需通过代码打桩构造条件，具体挂点将在打桩生成阶段结合源码定位。')),
+                        h('button', { type: 'button', className: 'b03-task-action', onClick: () => openFaultInjection(caseIdentity(item) ? [caseIdentity(item)] : []) }, points.length ? '以此挂点发起打桩' : '发起代码打桩')),
+                      points.length ? points.map((point, index) => {
+                        const loc = [point?.repo_id, point?.path].filter(hasText).join(':')
+                        const fields = [['symbol', '目标符号'], ['action', '注入动作'], ['trigger', '触发条件'], ['times', '触发次数'], ['enable', '启用方式'], ['disable', '关闭方式'], ['observe', '命中观测'], ['cleanup', '恢复操作'], ['depends_on', '依赖桩点'], ['exclusive_with', '互斥桩点']]
+                          .filter(([k]) => point?.[k] != null && point[k] !== '' && !(Array.isArray(point[k]) && !point[k].length))
+                        return h('details', { key: point?.id || index, open: points.length <= 2, style: { marginTop: 8 } },
+                          h('summary', null, `${point?.id || `P-${index + 1}`}${point?.action ? ` · ${sourceFirstRecordBody(point.action)}` : ''}${loc ? `（${loc}）` : ''}`),
+                          h('dl', { className: 'pangea-reading-fields' }, ...fields.flatMap(([k, label]) => [
+                            h('dt', { key: `${k}-l` }, label),
+                            h('dd', { key: k, style: { whiteSpace: 'pre-wrap' } }, Array.isArray(point[k]) ? point[k].map(sourceFirstRecordBody).join('、') : sourceFirstRecordBody(point[k])),
+                          ])))
+                      }) : null) : null,
+                    injInfo && badge ? h('section', { className: 'b05-card pangea-case-injection-status', 'aria-label': '打桩实测记录' },
+                      h('div', { className: 'b05-section-head' },
+                        h('div', null, h('h3', null, '打桩构建与实测回填'),
+                          h('p', { className: 'b05-subtle' }, badge.detail)),
+                        h('button', { type: 'button', onClick: () => openFaultInjection(caseIdentity(item) ? [caseIdentity(item)] : []) }, '查看打桩任务')),
+                      h('dl', { className: 'pangea-reading-fields' },
+                        injInfo.branch ? [h('dt', { key: 'br-l' }, '推送分支'), h('dd', { key: 'br' }, injInfo.branch)] : null,
+                        injInfo.build_package_id ? [h('dt', { key: 'pkg-l' }, '构建包'), h('dd', { key: 'pkg' }, injInfo.build_package_id)] : null,
+                        injInfo.hits ? [h('dt', { key: 'hit-l' }, '命中观测'), h('dd', { key: 'hit' }, injInfo.hits)] : null,
+                        injInfo.notes ? [h('dt', { key: 'note-l' }, '实测说明'), h('dd', { key: 'note' }, injInfo.notes)] : null,
+                        injInfo.at ? [h('dt', { key: 'at-l' }, '更新时间'), h('dd', { key: 'at' }, injInfo.at)] : null)) : null,
+                    item.entry ? h('section', { className: 'b05-card' }, h('h3', null, '测试入口'), h('p', null, sourceFirstRecordBody(item.entry))) : null))
+              })(),
               null),
             h('aside', null,
               item.observability?.some(value => sourceFirstRecordBody(value).trim()) ? h('section', { className: 'b05-card' }, h('h3', null, '补充观测'), values(item.observability, '')) : null,

@@ -7,6 +7,14 @@ import { AssetActionRuntime, dataRootFor, runPangea } from './pangea-api.js'
 import { MethodologyCandidateRuntime } from './methodology-runtime.js'
 import { AssetExtractionQueue } from './extraction-queue.js'
 import { installAssetUpdateAdmission } from './update-admission.js'
+import {
+  attestTestCapability,
+  deleteTestCapabilityDraft,
+  getTestCapabilityDetail,
+  importTestCapabilitiesBatch,
+  listTestCapabilities,
+  saveTestCapability,
+} from './capability-catalog.js'
 import { acpProviderOption } from '../../dsh-pangea-companion/src/workbench-api.js'
 
 export const name = 'dsh-pangea-asset-catalog'
@@ -178,10 +186,17 @@ async function listState({ cwd, dataRoot, runtime, options }) {
   if (options.repositoryId) args.push('--repository-id', options.repositoryId)
   if (options.moduleTag) args.push('--module-tag', options.moduleTag)
   if (options.query) args.push('--query', options.query)
-  const [result, methodologies, methodologyJob] = await Promise.all([
+  const [result, methodologies, methodologyJob, testCapabilities] = await Promise.all([
     !features.list_filters ? semanticAssetList({ cwd, dataRoot: resolvedDataRoot, options, runtime }) : runPangea({ cwd, args }),
     cachedMethodologiesList(cwd, resolvedDataRoot),
     runtime.methodologies.job(cwd, resolvedDataRoot),
+    listTestCapabilities(resolvedDataRoot).catch(() => ({
+      available: false,
+      pack_dir: '',
+      custom_pack: false,
+      items: [],
+      counts: { total: 0, formal: 0, verified: 0, attested: 0, draft: 0 },
+    })),
   ])
   const totalPages = Math.max(1, Math.ceil(result.total / options.pageSize))
   return {
@@ -199,6 +214,7 @@ async function listState({ cwd, dataRoot, runtime, options }) {
       candidate_schema_path: capabilities.methodologies?.candidate_schema_path ?? capabilities.candidate_schema_path ?? null,
       generation_job: methodologyJob,
     },
+    test_capabilities: testCapabilities,
     pagination: {
       page: Math.min(options.page, totalPages), page_size: options.pageSize,
       total: result.total, total_pages: totalPages,
@@ -244,6 +260,15 @@ async function routeHandler(req, res, runtime) {
     if (req.method === 'GET') {
       if (url.searchParams.get('execution_options') === '1') return json(res, 200, { status: 'ok', ...await runtime.executionOptions() })
       if (url.searchParams.get('jobs_only') === '1') return json(res, 200, extractionJobs({ cwd, dataRoot, runtime, assetIds: url.searchParams.getAll('asset_id') }))
+      if (url.searchParams.get('capabilities_only') === '1') {
+        const resolved = dataRootFor(cwd, dataRoot)
+        return json(res, 200, { status: 'ok', data_root: resolved, test_capabilities: await listTestCapabilities(resolved) })
+      }
+      const capabilityId = url.searchParams.get('capability_id')
+      if (capabilityId) {
+        const resolved = dataRootFor(cwd, dataRoot)
+        return json(res, 200, { status: 'ok', data_root: resolved, ...await getTestCapabilityDetail(resolved, capabilityId) })
+      }
       const assetId = url.searchParams.get('asset_id')
       const methodologyId = url.searchParams.get('methodology_id')
       const value = methodologyId
@@ -261,6 +286,60 @@ async function routeHandler(req, res, runtime) {
     if (body.action === 'stop') {
       const result = await extractionRuntime(runtime).stop({ cwd, dataRoot: resolvedDataRoot, assetId: body.asset_id })
       return json(res, 200, { status: 'ok', ...result })
+    }
+    if (body.action === 'save_capability') {
+      const savedCapability = await saveTestCapability(resolvedDataRoot, {
+        card: body.card,
+        attest: body.attest === true,
+        attestedBy: body.attested_by,
+        reason: body.reason,
+        firmwareHint: body.firmware_hint,
+      })
+      return json(res, 200, {
+        status: 'ok',
+        data_root: resolvedDataRoot,
+        saved_capability: savedCapability,
+        test_capabilities: await listTestCapabilities(resolvedDataRoot),
+      })
+    }
+    if (body.action === 'import_capabilities_batch') {
+      const batchResult = await importTestCapabilitiesBatch(resolvedDataRoot, {
+        manifestText: body.manifest_text,
+        cards: body.cards,
+        attest: body.attest === true,
+        attestedBy: body.attested_by,
+        reason: body.reason,
+        firmwareHint: body.firmware_hint,
+      })
+      return json(res, 200, {
+        status: 'ok',
+        data_root: resolvedDataRoot,
+        batch_result: batchResult,
+        test_capabilities: await listTestCapabilities(resolvedDataRoot),
+      })
+    }
+    if (body.action === 'attest_capability') {
+      const savedCapability = await attestTestCapability(resolvedDataRoot, {
+        capabilityId: body.capability_id,
+        attestedBy: body.attested_by,
+        reason: body.reason,
+        firmwareHint: body.firmware_hint,
+      })
+      return json(res, 200, {
+        status: 'ok',
+        data_root: resolvedDataRoot,
+        saved_capability: savedCapability,
+        test_capabilities: await listTestCapabilities(resolvedDataRoot),
+      })
+    }
+    if (body.action === 'delete_capability_draft') {
+      const deleted = await deleteTestCapabilityDraft(resolvedDataRoot, { capabilityId: body.capability_id })
+      return json(res, 200, {
+        status: 'ok',
+        data_root: resolvedDataRoot,
+        ...deleted,
+        test_capabilities: await listTestCapabilities(resolvedDataRoot),
+      })
     }
     const capabilities = await cachedAssetCapabilities(cwd, resolvedDataRoot)
     const features = assetFeatures(capabilities)

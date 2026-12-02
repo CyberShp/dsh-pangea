@@ -87,7 +87,23 @@ async function main() {
       ...(flags['timeout-ms'] ? { timeout_ms: Number(flags['timeout-ms']) } : {}),
     }, cfg)
   } else if (command === 'register-cleanup') {
-    if (flags.kind === 'http') {
+    if (flags['items-file'] || flags.items) {
+      const rawItems = flags['items-file']
+        ? JSON.parse(await readFile(flags['items-file'], 'utf8'))
+        : JSON.parse(flags.items)
+      const list = Array.isArray(rawItems) ? rawItems : (Array.isArray(rawItems?.items) ? rawItems.items : null)
+      if (!list) throw new Error('register-cleanup --items / --items-file must be a JSON array')
+      const items = list.map(item => {
+        if (!item || typeof item !== 'object') return item
+        const { cmd, desc, ...rest } = item
+        return {
+          ...rest,
+          ...(rest.command === undefined && cmd !== undefined ? { command: cmd } : {}),
+          ...(rest.description === undefined && desc !== undefined ? { description: desc } : {}),
+        }
+      })
+      result = await callGateway('/register-cleanup', { items }, cfg)
+    } else if (flags.kind === 'http') {
       const jsonPayload = flags['json-file']
         ? JSON.parse(await readFile(flags['json-file'], 'utf8'))
         : (flags.json ? JSON.parse(flags.json) : undefined)

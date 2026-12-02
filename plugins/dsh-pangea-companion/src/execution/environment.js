@@ -169,9 +169,9 @@ async function normalizeRecordForStorage(profile, { existing = null, keyDir, pla
   if (!id) throw new Error('id 不能为空')
   if (!name) throw new Error('环境名称不能为空')
   if (!ID.test(id)) throw new Error('id 只能包含字母、数字、点、连字符或下划线')
-  const notes = cleanText(profile.notes)
-  const serviceTopology = cleanText(profile.service_topology)
-  const stimulusPlaybook = cleanText(profile.stimulus_playbook)
+  const notes = profile.notes === undefined ? cleanText(existing?.notes) : cleanText(profile.notes)
+  const serviceTopology = profile.service_topology === undefined ? cleanText(existing?.service_topology) : cleanText(profile.service_topology)
+  const stimulusPlaybook = profile.stimulus_playbook === undefined ? cleanText(existing?.stimulus_playbook) : cleanText(profile.stimulus_playbook)
 
   const legacy = profile.host === undefined && profile.array === undefined
     && typeof profile.host_alias === 'string' && typeof profile.array_alias === 'string'

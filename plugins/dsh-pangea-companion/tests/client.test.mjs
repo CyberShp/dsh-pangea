@@ -3947,3 +3947,43 @@ test('Run exposes original Agent session management and timeline without hiding 
     assert.equal(JSON.stringify(current), before)
   }
 })
+
+test('case detail presents chronological 4-beat execution flow and collapses whitebox instrumentation by default', async () => {
+  const visibleText = node => {
+    if (Array.isArray(node)) return node.map(visibleText).join(' ')
+    if (node?.type === 'style') return ''
+    if (node?.type === 'details' && !node.props.open) return visibleText(node.children.filter(child => child?.type === 'summary'))
+    return node?.children ? visibleText(node.children) : typeof node === 'string' || typeof node === 'number' ? String(node) : ''
+  }
+  const caseBody = {
+    format_version: 'behavior-test-case-v1',
+    purpose: 'branch',
+    test_level: 'developer_assisted',
+    execution_readiness: 'needs_instrumentation',
+    title: '业务读写负载下触发业务网口闪断 → 会话重连恢复且 I/O 零报错',
+    preconditions: ['专用测试业务口已承载稳态读写流量'],
+    steps: [
+      { action: '【施加故障】执行业务网口链路闪断手段', expected: '【观测恢复】连接在窗口内自动重建，前台业务无 I/O 中断错误' },
+    ],
+    cleanup: ['确认业务网口链路速率与队列状态恢复稳态'],
+    instrumentation: {
+      points: [{ id: 'P-1', repo_id: 'repo', path: 'src/conn_fsm.c', symbol: 'conn_internal_retry_cb', action: '模拟瞬断重连计数窗口' }],
+    },
+  }
+  const graybox = await caseMetricsView([{ record_id: 'c1', kind: 'test_case', body: caseBody }], [], { type: 'case', id: 'u/c1' })
+  const nodes = graybox.initial
+  const setupIdx = nodes.findIndex(n => n.type === 'h3' && n.children.includes('前置条件'))
+  const stepsIdx = nodes.findIndex(n => n.type === 'h3' && n.children.includes('操作步骤与逐步预期'))
+  const cleanupIdx = nodes.findIndex(n => n.type === 'h3' && n.children.includes('清理动作'))
+  assert.ok(setupIdx >= 0 && stepsIdx > setupIdx && cleanupIdx > stepsIdx, '4-beat order: 前置条件 -> 操作步骤与逐步预期 -> 清理动作')
+  assert.ok(nodes.some(n => n.props?.className === 'pangea-step-beat-tag' && metricsText(n) === '施加故障'))
+  assert.ok(nodes.some(n => n.props?.className === 'pangea-step-beat-tag' && metricsText(n) === '观测恢复'))
+  const whiteboxFold = nodes.find(n => n.props?.['aria-label'] === '白盒技术底稿')
+  assert.ok(whiteboxFold && !whiteboxFold.props.open, 'whitebox fold is closed by default on non-whitebox cases')
+  assert.doesNotMatch(visibleText(nodes[0]), /conn_internal_retry_cb/, 'internal C symbol does not clutter primary visible reading flow')
+
+  const whitebox = await caseMetricsView([{ record_id: 'c2', kind: 'test_case', body: { ...caseBody, test_level: 'whitebox_support' } }], [], { type: 'case', id: 'u/c2' })
+  const openFold = whitebox.initial.find(n => n.props?.['aria-label'] === '白盒技术底稿')
+  assert.equal(openFold.props.open, true, 'whitebox_support cases auto-expand whitebox fold')
+})
+

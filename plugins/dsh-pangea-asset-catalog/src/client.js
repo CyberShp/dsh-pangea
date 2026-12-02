@@ -95,6 +95,13 @@ window.__ModuleLoader__.load({
       return body
     }
 
+    async function requestCapabilityDetail({ cwd, capabilityId, signal, fetcher = fetch }) {
+      const response = await fetcher(`${API_PATH}?${listSearch({ cwd })}&capability_id=${encodeURIComponent(capabilityId)}`, { cache: 'no-store', signal })
+      const body = await response.json()
+      if (!response.ok || body.status !== 'ok') throw new Error(body.error ?? `HTTP ${response.status}`)
+      return body
+    }
+
     async function requestAction({ cwd, action, payload = {}, page = 1, pageSize = 20, type = '', status = '', kind = '', query = '', fetcher = fetch }) {
       const response = await fetcher(`${API_PATH}?${listSearch({ cwd, page, pageSize, type, status, kind, query })}`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, ...payload }),
@@ -292,6 +299,14 @@ window.__ModuleLoader__.load({
       const [selectedModel, setSelectedModel] = React.useState(savedExecution.provider_id ? savedExecution.agent_model ?? '' : savedExecution.model_route ? JSON.stringify(savedExecution.model_route) : '')
       const [modelLoading, setModelLoading] = React.useState(false)
       const [modelError, setModelError] = React.useState('')
+      const [capFormOpen, setCapFormOpen] = React.useState(false)
+      const [capManifestText, setCapManifestText] = React.useState('')
+      const [capAttestNow, setCapAttestNow] = React.useState(true)
+      const [capAttestedBy, setCapAttestedBy] = React.useState('')
+      const [capAttestReason, setCapAttestReason] = React.useState('')
+      const [expandedCapability, setExpandedCapability] = React.useState('')
+      const [capabilityDetails, setCapabilityDetails] = React.useState({})
+      const [capSearch, setCapSearch] = React.useState('')
       const selectedAssetIds = Object.keys(selectedAssets)
 
       React.useEffect(() => {
@@ -689,10 +704,66 @@ window.__ModuleLoader__.load({
         } catch (value) { setError(value instanceof Error ? value.message : String(value)) }
       }
 
+      async function toggleCapability(capabilityId) {
+        if (expandedCapability === capabilityId) { setExpandedCapability(''); return }
+        setExpandedCapability(capabilityId)
+        if (capabilityDetails[capabilityId]) return
+        try {
+          const value = await requestCapabilityDetail({ cwd, capabilityId })
+          setCapabilityDetails(current => ({ ...current, [capabilityId]: value.capability }))
+        } catch (value) { setError(value instanceof Error ? value.message : String(value)) }
+      }
+
+      async function runCapabilityAction(action, payload, successMessage) {
+        const view = navigation.current
+        setBusy(true); setError(''); setNotice('')
+        try {
+          const value = await requestAction({ cwd, action, payload })
+          clearAssetCacheForCwd(assetCache, cwd)
+          if (!currentView(view)) return null
+          setState(current => current ? { ...current, test_capabilities: value.test_capabilities } : { status: 'ok', assets: [], test_capabilities: value.test_capabilities })
+          if (value.saved_capability?.id) {
+            setCapabilityDetails(current => ({ ...current, [value.saved_capability.id]: value.saved_capability }))
+          }
+          if (value.deleted_id) {
+            setCapabilityDetails(current => { const next = { ...current }; delete next[value.deleted_id]; return next })
+            if (expandedCapability === value.deleted_id) setExpandedCapability('')
+          }
+          if (typeof successMessage === 'function') setNotice(successMessage(value))
+          else if (successMessage) setNotice(successMessage)
+          return value
+        } catch (value) {
+          if (currentView(view)) setError(value instanceof Error ? value.message : String(value))
+          return null
+        } finally { setBusy(false) }
+      }
+
+      async function submitCapabilityBatch() {
+        const value = await runCapabilityAction(
+          'import_capabilities_batch',
+          {
+            manifest_text: capManifestText,
+            attest: capAttestNow,
+            attested_by: capAttestedBy.trim(),
+            reason: capAttestReason.trim(),
+          },
+          res => {
+            const batch = res.batch_result ?? {}
+            const failNote = batch.failed_count ? `；${batch.failed_count} 条校验未通过：${(batch.errors ?? []).map(e => `${e.label}（${e.error}）`).join('；')}` : ''
+            return `已入库 ${batch.saved_count ?? 0} 条${capAttestNow ? '已背书正式' : '草稿'}手段${failNote}。新创建的代码分析与真机核验可按需选用。`
+          },
+        )
+        if (value && !(value.batch_result?.failed_count > 0)) {
+          setCapManifestText('')
+          setCapFormOpen(false)
+        }
+      }
+
       const pagination = state?.pagination ?? { page, page_size: pageSize, total: 0, total_pages: 1 }
       const assets = state?.assets ?? []
       const summary = state?.summary ?? {}
       const methodologies = state?.methodologies?.items ?? []
+      const testCapabilitiesState = state?.test_capabilities ?? { available: true, items: [], counts: { total: 0, formal: 0, verified: 0, attested: 0, draft: 0 } }
       const selectedHistoricalIds = selectedAssetIds.filter(assetId => {
         const asset = selectedAssets[assetId]
         return asset?.asset_type === 'historical_defect' && asset?.status === 'available'
@@ -714,7 +785,7 @@ window.__ModuleLoader__.load({
         setStatus(section === 'review' ? 'awaiting_review' : section === 'archived' ? 'archived' : '')
       }
       function navigate(value) {
-        setSection(value); selectAsset(null); setImportOpen(false); setEditingAssetId('')
+        setSection(value); selectAsset(null); setImportOpen(false); setCapFormOpen(false); setEditingAssetId('')
         setPage(1); setQuery(''); setQueryDraft(''); setType(''); setKind('')
         setStatus(value === 'review' ? 'awaiting_review' : value === 'archived' ? 'archived' : '')
         setError(''); setNotice('')
@@ -1016,6 +1087,140 @@ window.__ModuleLoader__.load({
             h('div', { className: 'pangea-asset-detail-grid' }, h('div', { className: 'pangea-asset-detail-panel' }, h('div', { className: 'pangea-b08-row-top' }, h('h3', null, '归档前保存的内容'), badge(`${structuredItems(detail?.result).length} 条内容`)), detail?.result ? detailItems(detail.result) : h('p', null, '尚无保存的内容。')),
               h('aside', { className: 'pangea-asset-detail-side' }, h('section', { className: 'pangea-asset-detail-panel' }, h('h3', null, '保留的资料关系'), detailPairs([['原始材料', asset.source_name || '未提供'], ['当前修订', `r${asset.revision ?? 1}`], ['归档前状态', STATUS[asset.previous_status] ?? asset.previous_status ?? '未提供'], ['关联仓库', (asset.repository_ids ?? []).join('、') || '未设置'], ['模块', (asset.module_tags ?? []).join('、') || '未设置']])))))
         }
+        if (section === 'capabilities') {
+          const capItems = Array.isArray(testCapabilitiesState.items) ? testCapabilitiesState.items : []
+          const capCounts = testCapabilitiesState.counts ?? { total: capItems.length, formal: 0, verified: 0, attested: 0, draft: 0 }
+          const kw = capSearch.trim().toLowerCase()
+          const filteredCaps = capItems.filter(item => !kw || [item.id, item.title, item.domain, item.intent, ...(item.source_modules ?? [])].join(' ').toLowerCase().includes(kw))
+          const capStatusLabel = { verified: '真机已验证', human_attested: '人工已背书', draft: '草稿 · 待背书或实测' }
+          const sampleManifest = [
+            '## net.port.link_flap: 业务网口链路闪断与恢复',
+            '- 领域: network',
+            '- 适用场景: 验证业务承载口瞬断后的连接保持、路径切换或自动重连恢复',
+            '- 关联模块: conn_mgr, net_link',
+            '- 节点角色: host',
+            '- 类型: mutating',
+            '- 参数: ${resource.data_nic}',
+            '- 前置检查: ip -br link show ${resource.data_nic}',
+            '- 执行动作: ip link set ${resource.data_nic} down && sleep 2 && ip link set ${resource.data_nic} up',
+            '- 效果验证: ip -br link show ${resource.data_nic}',
+            '- 清理恢复: ip link set ${resource.data_nic} up',
+            '',
+            '## proc.daemon.restart_check: 服务进程重启与队列状态巡检',
+            '- 领域: process',
+            '- 适用场景: 验证守护进程异常退出拉起后连接与队列恢复正常、无残留异常状态',
+            '- 节点角色: host',
+            '- 类型: mutating',
+            '- 参数: ${resource.service_name}',
+            '- 前置检查: systemctl is-active ${resource.service_name}',
+            '- 执行动作: systemctl restart ${resource.service_name}',
+            '- 效果验证: systemctl is-active ${resource.service_name}',
+            '- 清理恢复: systemctl start ${resource.service_name}',
+          ].join('\n')
+          const formatSlotList = slot => {
+            const arr = Array.isArray(slot) ? slot : slot ? [slot] : []
+            if (!arr.length) return h('p', { style: styles.meta }, '未配置')
+            return h('ol', { style: { margin: '4px 0 0', paddingLeft: 20, fontSize: 13, lineHeight: 1.7 } }, arr.map((step, i) => {
+              const stepText = typeof step === 'string' ? step : `[${step.target || 'host'}] ${step.command || step.path || ''}${step.expect ? ` → 期望: ${step.expect}` : ''}`
+              return h('li', { key: i, style: { fontFamily: 'Consolas, monospace', overflowWrap: 'anywhere' } }, stepText)
+            }))
+          }
+          return h(React.Fragment, null,
+            intro(
+              '外置测试与故障手段库',
+              '统一沉淀端口/链路闪断、进程异常恢复、板卡复位、队列健康巡检等产品级测试手段。正式卡片在新建代码分析时自动冻结供按需映射（绝不向无关源码强塞），同时供真机核验直接执行。',
+              h('button', { type: 'button', disabled: busy, className: 'pangea-b08-primary', onClick: () => setCapFormOpen(v => !v) }, capFormOpen ? '收起录入面板' : '批量导入 / 录入手段'),
+            ),
+            capFormOpen ? h('section', { className: 'pangea-asset-detail-panel', 'aria-label': '录入测试与故障手段', style: { marginBottom: 16 } },
+              h('div', { style: styles.row },
+                h('div', null,
+                  h('h3', { style: { margin: 0, fontSize: 16 } }, '批量粘贴《测试与故障手段清单》（Markdown 或 JSON）'),
+                  h('p', { style: styles.meta }, '支持 Markdown 二级标题清单、Markdown 表格或 JSON 数组。严禁写入真实环境 IP、账号密码或 /dev/sda 系统首盘（请统一使用 ${resource.*} 变量插槽）；变更类手段必填前置检查与清理恢复。')),
+                h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => setCapManifestText(sampleManifest) }, '填入参数化模板示例')),
+              h('textarea', {
+                'aria-label': '测试与故障手段清单',
+                rows: 10,
+                disabled: busy,
+                placeholder: '粘贴 Markdown 二级标题清单（## id: 名称）、Markdown 表格或 JSON 数组…',
+                style: { ...styles.input, width: '100%', marginTop: 12, fontFamily: 'Consolas, monospace', fontSize: 13, lineHeight: 1.6, resize: 'vertical' },
+                value: capManifestText,
+                onChange: event => setCapManifestText(event.target.value),
+              }),
+              h('div', { style: { marginTop: 12, padding: 12, borderRadius: 7, background: '#f8faf8', border: '1px solid #e2e8e2' } },
+                h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 14, fontWeight: 600 } },
+                  h('input', { type: 'checkbox', 'aria-label': '导入后直接人工背书生效', checked: capAttestNow, onChange: event => setCapAttestNow(event.target.checked) }),
+                  '人工签字背书并立即作为正式手段生效（代码分析与真机核验均可消费）'),
+                capAttestNow ? h('div', { className: 'pangea-asset-edit-fields', style: { marginTop: 10 } },
+                  h('label', { style: styles.field }, h('span', { style: styles.label }, '背书人 *'),
+                    h('input', { 'aria-label': '背书人', disabled: busy, placeholder: '如：测试负责人姓名 / 团队代号', style: styles.input, value: capAttestedBy, onChange: event => setCapAttestedBy(event.target.value) })),
+                  h('label', { style: styles.field }, h('span', { style: styles.label }, '背书依据 *'),
+                    h('input', { 'aria-label': '背书依据', disabled: busy, placeholder: '如：实验室标准故障注入与对偶恢复规程 v1', style: styles.input, value: capAttestReason, onChange: event => setCapAttestReason(event.target.value) }))) : h('p', { style: { ...styles.meta, fontSize: 12, marginTop: 6 } }, '不勾选时将存为草稿（draft）；草稿需经真机实测转正或后续人工背书后才会进入分析冻结输入。')),
+              h('div', { style: { ...styles.wrap, justifyContent: 'flex-end', marginTop: 14 } },
+                h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => setCapFormOpen(false) }, '取消'),
+                h('button', {
+                  type: 'button',
+                  disabled: busy || !capManifestText.trim() || (capAttestNow && (!capAttestedBy.trim() || !capAttestReason.trim())),
+                  style: { ...styles.button, ...styles.primary },
+                  onClick: () => { void submitCapabilityBatch() },
+                }, busy ? '正在校验入库…' : capAttestNow ? '校验并背书入库' : '保存为草稿'))) : null,
+            h('div', { className: 'pangea-asset-metrics', 'aria-label': '测试手段统计' },
+              [['正式可用手段', capCounts.formal ?? 0], ['真机实测转正', capCounts.verified ?? 0], ['人工背书生效', capCounts.attested ?? 0], ['待转正草稿', capCounts.draft ?? 0]].map(([label, count]) =>
+                h('div', { key: label, className: 'pangea-asset-metric', style: { cursor: 'default' } },
+                  h('span', { className: 'pangea-asset-metric-label' }, label),
+                  h('strong', { className: 'pangea-asset-metric-value' }, count)))),
+            capItems.length ? h(React.Fragment, null,
+              h('div', { style: { ...styles.row, marginBottom: 12 } },
+                h('input', { type: 'search', 'aria-label': '搜索测试与故障手段', placeholder: '按手段名称、ID、领域、适用场景或关联模块筛选…', style: { ...styles.input, flex: '1 1 280px' }, value: capSearch, onChange: event => setCapSearch(event.target.value) }),
+                testCapabilitiesState.pack_dir ? h('span', { style: { ...styles.meta, fontSize: 12, marginTop: 0 } }, `知识包目录：${testCapabilitiesState.pack_dir}`) : null),
+              filteredCaps.length ? h('div', { style: { display: 'grid', gap: 12 } }, filteredCaps.map(item => {
+                const expanded = expandedCapability === item.id
+                const full = capabilityDetails[item.id] ?? item
+                const tone = item.status === 'verified' ? 'good' : item.status === 'human_attested' ? 'blue' : 'warn'
+                return h('article', { key: item.id, className: 'pangea-asset-detail-panel', 'aria-label': `测试手段 ${item.title}` },
+                  h('div', { style: styles.row },
+                    h('div', { style: { minWidth: 0 } },
+                      h('div', { style: styles.wrap },
+                        h('strong', { style: styles.itemTitle }, item.title),
+                        h('code', { style: { fontSize: 12, padding: '2px 6px', borderRadius: 4, background: '#f1f3f5' } }, item.id),
+                        badge(capStatusLabel[item.status] ?? item.status, tone),
+                        badge(item.side_effect === 'readonly' ? '只读巡检' : '变更/故障注入 · 含对偶恢复')),
+                      h('p', { style: { ...styles.meta, marginTop: 6 } }, `${item.domain ? `[${item.domain}] ` : ''}${item.intent || '未填写适用场景'}`),
+                      (item.source_modules?.length || item.required_roles?.length) ? h('div', { style: { ...styles.meta, fontSize: 12 } },
+                        `节点角色：${(item.required_roles ?? []).join('、') || 'host'} · 关联源码模块：${(item.source_modules ?? []).join('、') || '通用（按源码语义匹配）'}`) : null),
+                    h('div', { style: styles.wrap },
+                      item.status === 'draft' ? h('button', {
+                        type: 'button',
+                        disabled: busy,
+                        style: { ...styles.button, ...styles.primary },
+                        onClick: () => {
+                          const by = capAttestedBy.trim() || '测试工程师'
+                          const reason = capAttestReason.trim() || '人工核验满足脱敏与对偶恢复门禁'
+                          void runCapabilityAction('attest_capability', { capability_id: item.id, attested_by: by, reason }, `手段「${item.title}」已背书转正。`)
+                        },
+                      }, '签字背书转正') : null,
+                      item.status === 'draft' ? h('button', {
+                        type: 'button',
+                        disabled: busy,
+                        style: styles.button,
+                        onClick: () => { void runCapabilityAction('delete_capability_draft', { capability_id: item.id }, `已移除草稿「${item.id}」。`) },
+                      }, '删除草稿') : null,
+                      h('button', { type: 'button', style: styles.button, onClick: () => { void toggleCapability(item.id) } }, expanded ? '收起四步规程' : '查看四步规程'))),
+                  expanded ? h('div', { style: { marginTop: 14, paddingTop: 14, borderTop: '1px solid #e5e8ec', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 } },
+                    h('div', null, h('strong', { style: { fontSize: 13 } }, '① 前置探活 (precheck)'), formatSlotList(full.precheck)),
+                    h('div', null, h('strong', { style: { fontSize: 13 } }, '② 执行/注入动作 (execute)'), formatSlotList(full.execute)),
+                    h('div', null, h('strong', { style: { fontSize: 13 } }, '③ 效果观测判据 (verify_effect)'), formatSlotList(full.verify_effect)),
+                    h('div', null, h('strong', { style: { fontSize: 13 } }, '④ 对偶恢复清理 (cleanup)'), formatSlotList(full.cleanup)),
+                    full.notes ? h('div', { style: { gridColumn: '1 / -1', fontSize: 13, color: '#596273' } }, `补充说明：${full.notes}`) : null,
+                    full.attestation ? h('div', { style: { gridColumn: '1 / -1', fontSize: 12, color: '#69717d' } }, `背书记录：${full.attestation.attested_by} · ${full.attestation.reason}`) : null,
+                    full.proof ? h('div', { style: { gridColumn: '1 / -1', fontSize: 12, color: '#20765a' } }, `实测凭据：关联 ${full.proof.command_ids?.length ?? 0} 条网关成功命令 · 指纹 ${String(full.proof.transcript_sha256 ?? '').slice(0, 16)}…`) : null) : null)
+              })) : h('p', { role: 'status', style: styles.meta }, '没有匹配当前关键词的测试或故障手段。'))
+              : !capFormOpen ? empty(
+                  '尚未录入外置测试与故障手段',
+                  '把团队常用的端口/连接闪断、进程重启、接口卡复位、队列空洞巡检等手段录入此处。代码分析生成用例时将按源码相关性自动选用真实手段，不再拿内部中间态凑数。',
+                  '批量导入 / 录入手段',
+                  () => setCapFormOpen(true),
+                ) : null)
+        }
         const generation = state?.methodologies?.generation_job
         const method = methodologies.find(item => item.methodology_id === expandedMethodology)
         const methodDetail = method ? { ...method, ...(methodologyDetails[method.methodology_id] ?? {}), status: method.status } : null
@@ -1313,7 +1518,7 @@ window.__ModuleLoader__.load({
                 : waitingForAssets ? h('span', { role: 'status', style: styles.meta }, '刷新中') : loading ? h('span', { role: 'status', className: 'pangea-sync-pill' }, '同步中') : null,
               !importOpen && !activeAsset && !waitingForAssets ? h('button', { type: 'button', disabled: busy, style: { ...styles.button, ...styles.primary, display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 400, lineHeight: 'normal' }, onClick: openImport }, plusIcon(), '导入资产') : null))),
           h('nav', { className: 'pangea-asset-tabs', 'aria-label': '资产管理导航' },
-            [['library', '资产库'], ['review', '待审核'], ['methodologies', '方法论'], ['archived', '已删除 / 已归档']].map(([value, label]) =>
+            [['library', '资产库'], ['review', '待审核'], ['methodologies', '方法论'], ['capabilities', '测试与故障手段'], ['archived', '已删除 / 已归档']].map(([value, label]) =>
               h('button', { key: value, type: 'button', disabled: busy, 'aria-current': section === value ? 'page' : undefined,
                 style: { fontFamily: 'inherit', fontSize: 14, cursor: 'pointer', minHeight: 36, padding: '8px 0 10px' }, onClick: () => navigate(value) }, label)))),
         h('div', { className: 'pangea-asset-content', style: styles.content },
@@ -1586,6 +1791,7 @@ window.__ModuleLoader__.load({
     exports.requestAssetDetail = requestAssetDetail
     exports.requestJobs = requestJobs
     exports.requestMethodologyDetail = requestMethodologyDetail
+    exports.requestCapabilityDetail = requestCapabilityDetail
     exports.requestAction = requestAction
     exports.openAnalysisSession = openAnalysisSession
     exports.resolveWorkspaceCwd = resolveWorkspaceCwd

@@ -12,7 +12,15 @@ import ssh2 from 'ssh2'
 import { EnvironmentStore } from '../src/execution/environment.js'
 import { PangeaSshRuntime, checkDangerousCommand } from '../src/execution/ssh.js'
 import { FaultInjectionService } from '../src/fault-injection.js'
-import { LiveVerificationService, buildPidLookupCommand, createLiveVerificationRunner, validateVerificationResult } from '../src/live-verification.js'
+import {
+  LiveVerificationService,
+  buildPidLookupCommand,
+  buildStage0ProbeCommand,
+  checkRuntimeNetworkIsolation,
+  createLiveVerificationRunner,
+  parseStage0Snapshot,
+  validateVerificationResult,
+} from '../src/live-verification.js'
 import { requireAgentModel } from '../src/agent-models.js'
 import { environmentRouteHandler, liveVerificationRouteHandler } from '../src/index.js'
 
@@ -1223,4 +1231,502 @@ test('createLiveVerificationRunner has no default duration cap while supporting 
     /超过总时长上限/,
   )
 })
+
+test('Parallel Stage-0 preflight + parseStage0Snapshot auto-locking mgmt_nics & unlisted_in_use_nics + blocking nvme connect against array management IP while allowing configured test_resources.data_ips', async t => {
+  // 1. Verify buildStage0ProbeCommand runs cleanly in real POSIX sh and parseStage0Snapshot returns null when absent
+  assert.equal(parseStage0Snapshot('PANGEA_PREFLIGHT_OK\n'), null)
+  const probeCmd = buildStage0ProbeCommand()
+  assert.ok(probeCmd.startsWith('echo PANGEA_PREFLIGHT_OK'))
+  const realShRes = await execFileAsync('sh', ['-c', probeCmd], {
+    env: { ...process.env, SSH_CONNECTION: '10.0.0.5 54321 10.10.20.11 22' },
+  })
+  assert.match(realShRes.stdout, /^PANGEA_PREFLIGHT_OK\r?\n---PANGEA_SNAP_BEGIN---/)
+  assert.match(realShRes.stdout, /---PANGEA_SNAP_END---/)
+  const parsedLocal = parseStage0Snapshot(realShRes.stdout, { sshIp: '10.10.20.11' })
+  assert.ok(parsedLocal)
+  assert.ok(parsedLocal.mgmt_ips.includes('10.10.20.11'))
+
+  // Direct unit check on checkRuntimeNetworkIsolation rules
+  const sampleNode = {
+    id: 'host',
+    ip: '10.10.20.11',
+    protected: {
+      mgmt_nics: ['eth0'],
+      mgmt_ips: ['10.10.20.11'],
+      in_use_nics: ['ens1f0'],
+      in_use_ips: ['172.16.80.11'],
+    },
+    test_resources: {
+      data_nics: ['ens2f0'],
+      data_ips: ['192.168.100.11'],
+    },
+  }
+  const allMgmt = ['10.10.20.11', '10.10.20.21']
+  assert.equal(checkRuntimeNetworkIsolation('ethtool -r eth0', sampleNode, allMgmt).blocked, true)
+  assert.equal(checkRuntimeNetworkIsolation('nmcli dev disconnect eth0', sampleNode, allMgmt).blocked, true)
+  assert.equal(checkRuntimeNetworkIsolation('tc qdisc add dev eth0 root netem loss 20%', sampleNode, allMgmt).blocked, true)
+  assert.equal(checkRuntimeNetworkIsolation('ip link set ens1f0 down', sampleNode, allMgmt).blocked, true)
+  assert.equal(checkRuntimeNetworkIsolation('ip addr del 172.16.80.11/24 dev ens1f0', sampleNode, allMgmt).blocked, true)
+  assert.equal(checkRuntimeNetworkIsolation('nvme connect -t tcp -a 10.10.20.21 -s 4420 -n nqn.test', sampleNode, allMgmt).blocked, true)
+  assert.equal(checkRuntimeNetworkIsolation('iscsiadm -m discovery -t st -p 10.10.20.21:3260', sampleNode, allMgmt).blocked, true)
+  assert.equal(checkRuntimeNetworkIsolation('iperf3 -c 10.10.20.21 -t 5', sampleNode, allMgmt).blocked, true)
+  assert.equal(checkRuntimeNetworkIsolation('ping -f 10.10.20.21', sampleNode, allMgmt).blocked, true)
+  assert.equal(checkRuntimeNetworkIsolation('nvme connect -t tcp -a 192.168.100.21 -s 4420 -n nqn.test', sampleNode, allMgmt).blocked, false)
+  assert.equal(checkRuntimeNetworkIsolation('ip link set ens2f0 down', sampleNode, allMgmt).blocked, false)
+
+  // 2. Full dual-endpoint E2E verifying concurrent Stage-0 preflight + auto-discovered NIC/IP locking
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-lv-iso-'))
+  const dataRoot = path.join(root, 'pangea-data')
+  await mkdir(dataRoot, { recursive: true })
+
+  let inFlightPreflights = 0
+  let maxConcurrentPreflights = 0
+  const hostEntered = Promise.withResolvers()
+  const arrayEntered = Promise.withResolvers()
+  const hostExecs = []
+
+  const hostSnapOut = [
+    'PANGEA_PREFLIGHT_OK',
+    '---PANGEA_SNAP_BEGIN---',
+    'SSH_CONN:10.10.20.1 51001 10.10.20.11 22',
+    'DEF_DEV:default via 10.10.20.1 dev eth0 proto static',
+    'ADDR:1: lo    inet 127.0.0.1/8 scope host lo',
+    'ADDR:2: eth0    inet 10.10.20.11/24 scope global eth0',
+    'ADDR:3: ens1f0    inet 172.16.80.11/24 scope global ens1f0',
+    'ADDR:4: ens2f0    inet 192.168.100.11/24 scope global ens2f0',
+    'LINK:lo UNKNOWN',
+    'LINK:eth0 UP',
+    'LINK:ens1f0 UP',
+    'LINK:ens2f0 UP',
+    'LINK:ens2f1 DOWN',
+    'TOOLS: ip ethtool nvme fio dd',
+    '---PANGEA_SNAP_END---',
+  ].join('\n')
+
+  const arraySnapOut = [
+    'PANGEA_PREFLIGHT_OK',
+    '---PANGEA_SNAP_BEGIN---',
+    'SSH_CONN:10.10.20.1 51002 10.10.20.21 22',
+    'DEF_DEV:default via 10.10.20.1 dev mgmt0 proto static',
+    'ADDR:1: lo    inet 127.0.0.1/8 scope host lo',
+    'ADDR:2: mgmt0    inet 10.10.20.21/24 scope global mgmt0',
+    'ADDR:3: bond_biz    inet 172.16.90.21/24 scope global bond_biz',
+    'ADDR:4: data0    inet 192.168.100.21/24 scope global data0',
+    'LINK:mgmt0 UP',
+    'LINK:bond_biz UP',
+    'LINK:data0 UP',
+    'TOOLS: ip nvme dd',
+    '---PANGEA_SNAP_END---',
+  ].join('\n')
+
+  const hostSsh = await startMockSshServer({
+    onExec: async (cmd, stream) => {
+      hostExecs.push(cmd)
+      if (cmd.includes('PANGEA_PREFLIGHT_OK')) {
+        inFlightPreflights += 1
+        maxConcurrentPreflights = Math.max(maxConcurrentPreflights, inFlightPreflights)
+        hostEntered.resolve()
+        await Promise.race([arrayEntered.promise, new Promise(r => setTimeout(r, 400))])
+        await new Promise(r => setTimeout(r, 15))
+        inFlightPreflights -= 1
+        stream.write(`${hostSnapOut}\n`)
+        stream.exit(0)
+        stream.end()
+        return
+      }
+      stream.write(`host-ok:${cmd}\n`)
+      stream.exit(0)
+      stream.end()
+    },
+  })
+  const arraySsh = await startMockSshServer({
+    onExec: async (cmd, stream) => {
+      if (cmd.includes('PANGEA_PREFLIGHT_OK')) {
+        inFlightPreflights += 1
+        maxConcurrentPreflights = Math.max(maxConcurrentPreflights, inFlightPreflights)
+        arrayEntered.resolve()
+        await Promise.race([hostEntered.promise, new Promise(r => setTimeout(r, 400))])
+        await new Promise(r => setTimeout(r, 15))
+        inFlightPreflights -= 1
+        stream.write(`${arraySnapOut}\n`)
+        stream.exit(0)
+        stream.end()
+        return
+      }
+      if (cmd.includes('pidof')) {
+        stream.write('8888\n')
+        stream.exit(0)
+        stream.end()
+        return
+      }
+      stream.write('array-ok\n')
+      stream.exit(0)
+      stream.end()
+    },
+  })
+
+  const envStore = new EnvironmentStore(path.join(root, 'environments.json'))
+  const ssh = new PangeaSshRuntime(envStore)
+  let workerInput = null
+  const service = new LiveVerificationService({
+    environments: envStore,
+    ssh,
+    runWorker: async ({ cliPath, gatewayConfigPath, inputPath }) => {
+      workerInput = JSON.parse(await readFile(inputPath, 'utf8'))
+      const runCli = async args => {
+        const { stdout } = await execFileAsync(process.execPath, [cliPath, ...args, '--config', gatewayConfigPath])
+        return JSON.parse(stdout)
+      }
+      await runCli(['register-cleanup', '--target', 'host', '--cmd', 'ip link set ens2f0 up', '--desc', '恢复专用测试业务网口'])
+
+      // Must block auto-discovered mgmt_nics (eth0)
+      await assert.rejects(
+        () => runCli(['exec', '--target', 'host', '--cmd', 'ip link set eth0 down']),
+        err => /管理网口|eth0/.test(err.stderr || err.message),
+      )
+      // Must block auto-discovered unlisted_in_use_nics (ens1f0)
+      await assert.rejects(
+        () => runCli(['exec', '--target', 'host', '--cmd', 'ip link set ens1f0 down']),
+        err => /ens1f0|在用网口/.test(err.stderr || err.message),
+      )
+      // Must block nvme connect against array management IP (10.10.20.21)
+      await assert.rejects(
+        () => runCli(['exec', '--target', 'host', '--cmd', 'nvme connect -t tcp -a 10.10.20.21 -s 4420 -n nqn.2026.test:arr']),
+        err => /10\.10\.20\.21|管理/.test(err.stderr || err.message),
+      )
+
+      // Must allow nvme connect against configured test_resources.data_ips (192.168.100.21) and flapping whitelisted ens2f0
+      const okConnect = await runCli(['exec', '--target', 'host', '--cmd', 'nvme connect -t tcp -a 192.168.100.21 -s 4420 -n nqn.2026.test:arr'])
+      const okFlap = await runCli(['exec', '--target', 'host', '--cmd', 'ip link set ens2f0 down'])
+      assert.equal(okConnect.exit_code, 0)
+      assert.equal(okFlap.exit_code, 0)
+
+      return {
+        summary: 'network isolation verified',
+        items: [{
+          target_key: 'R-NET-1',
+          verdict: 'excluded',
+          hits: '',
+          evidence_command_ids: [okConnect.command_id, okFlap.command_id],
+          observed_behavior: '专用测试口建链与端口闪断正常，管理口与在用口被拦截',
+          cleanup_verified: true,
+        }],
+      }
+    },
+  })
+
+  t.after(async () => {
+    await service.dispose()
+    await ssh.dispose()
+    await new Promise(resolve => hostSsh.server.close(resolve))
+    await new Promise(resolve => arraySsh.server.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const env = await envStore.save({
+    id: 'env-iso',
+    name: '网络隔离联调环境',
+    host: {
+      ip: '127.0.0.1',
+      port: hostSsh.port,
+      username: 'tester',
+      password: 'secret',
+      test_resources: { data_ips: ['192.168.100.11'], data_nics: ['ens2f0'] },
+    },
+    array: {
+      ip: '127.0.0.1',
+      port: arraySsh.port,
+      username: 'tester',
+      password: 'secret',
+      default_process: 'storage_daemon',
+      test_resources: { data_ips: ['192.168.100.21'], data_nics: ['data0'] },
+    },
+  })
+
+  const started = await service.start({
+    dataRoot,
+    cwd: root,
+    mode: 'direct_risk',
+    environment_id: env.id,
+    provider_id: 'nga',
+    agent_model: 'm',
+    targets: [{ target_key: 'R-NET-1', title: '业务路径故障切换', kind: 'risk' }],
+  })
+  const done = await waitTerminal(service, dataRoot, started.id)
+  assert.equal(done.status, 'completed', done.error)
+  assert.equal(maxConcurrentPreflights, 2, 'host and array Stage-0 preflight probes must execute in parallel')
+  assert.deepEqual(done.preflight.checks.slice(0, 2).map(c => c.target), ['host', 'array'], 'checks must preserve deterministic endpointsToCheck order')
+  assert.deepEqual(workerInput.preflight.snapshots.host.mgmt_nics, ['eth0'])
+  assert.deepEqual(workerInput.preflight.snapshots.host.unlisted_in_use_nics, ['ens1f0'])
+  assert.deepEqual(workerInput.preflight.snapshots.host.unconfigured_nics, ['ens2f1'])
+  assert.deepEqual(workerInput.preflight.snapshots.array.mgmt_nics, ['mgmt0'])
+  assert.deepEqual(workerInput.preflight.snapshots.array.mgmt_ips, ['10.10.20.21'])
+  assert.deepEqual(workerInput.preflight.snapshots.array.unlisted_in_use_nics, ['bond_biz'])
+  assert.ok(!hostExecs.some(c => c.includes('10.10.20.21')), 'blocked nvme connect against array mgmt IP must never execute on SSH')
+  assert.ok(hostExecs.some(c => c.includes('192.168.100.21')), 'allowed nvme connect against data_ips must execute on SSH')
+})
+
+test('Multi-marker Stage-0 check runs a single batched grep SSH exec instead of N serial execs', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-lv-multimarker-'))
+  const dataRoot = path.join(root, 'pangea-data')
+  await mkdir(dataRoot, { recursive: true })
+  const fakeBinary = path.join(root, 'storage_daemon.bin')
+  await writeFile(fakeBinary, 'HEADER\0M1\0BODY\0M3\0FOOTER\n', 'utf8')
+
+  const grepCommands = []
+  const arraySsh = await startMockSshServer({
+    onExec: async (cmd, stream) => {
+      if (cmd.includes('PANGEA_PREFLIGHT_OK')) {
+        stream.write('PANGEA_PREFLIGHT_OK\n')
+        stream.exit(0)
+        stream.end()
+        return
+      }
+      if (cmd.includes('grep -aFq')) {
+        grepCommands.push(cmd)
+        try {
+          const { stdout, stderr } = await execFileAsync('sh', ['-c', cmd])
+          if (stdout) stream.write(stdout)
+          if (stderr) stream.stderr.write(stderr)
+          stream.exit(0)
+        } catch (err) {
+          if (err.stdout) stream.write(err.stdout)
+          if (err.stderr) stream.stderr.write(err.stderr)
+          stream.exit(typeof err.code === 'number' ? err.code : 2)
+        }
+        stream.end()
+        return
+      }
+      stream.write('ok\n')
+      stream.exit(0)
+      stream.end()
+    },
+  })
+
+  const envStore = new EnvironmentStore(path.join(root, 'environments.json'))
+  const ssh = new PangeaSshRuntime(envStore)
+  const service = new LiveVerificationService({
+    environments: envStore,
+    ssh,
+    runWorker: async () => ({
+      summary: 'multi-marker ok',
+      items: [{ target_key: 'R-MM', verdict: 'not_triggered', hits: 'INJ=0', evidence_command_ids: ['cmd-0001'] }],
+    }),
+  })
+  t.after(async () => {
+    await service.dispose()
+    await ssh.dispose()
+    await new Promise(resolve => arraySsh.server.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const env = await envStore.save({
+    id: 'env-mm',
+    name: '多标记验包环境',
+    array: { ip: '127.0.0.1', port: arraySsh.port, username: 'tester', password: 'secret' },
+  })
+  const started = await service.start({
+    dataRoot,
+    cwd: root,
+    mode: 'fault_injection',
+    environment_id: env.id,
+    provider_id: 'nga',
+    agent_model: 'm',
+    target_binary: fakeBinary,
+    marker_strings: ['M1', 'M2', 'M3'],
+    targets: [{ target_key: 'R-MM', title: '多标记测试', kind: 'risk' }],
+  })
+  const done = await waitTerminal(service, dataRoot, started.id)
+  assert.equal(done.status, 'completed', done.error)
+  assert.equal(grepCommands.length, 1, `expected exactly 1 batched grep SSH exec for 3 markers, got ${grepCommands.length}`)
+  const markerChecks = done.preflight.checks.filter(c => c.kind === 'marker')
+  assert.deepEqual(
+    markerChecks.map(c => ({ marker: c.marker, ok: c.ok })),
+    [{ marker: 'M1', ok: true }, { marker: 'M2', ok: false }, { marker: 'M3', ok: true }],
+  )
+  assert.deepEqual(done.preflight.missing_markers, ['M2'])
+  assert.ok(done.preflight.warnings?.some(w => w.includes('M2')))
+})
+
+test('Environment data_ips/data_nics/mgmt_nics roundtrip & input.json hydration + partial save preserves notes/service_topology/stimulus_playbook', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-lv-env-preserve-'))
+  const dataRoot = path.join(root, 'pangea-data')
+  await mkdir(dataRoot, { recursive: true })
+
+  const arraySsh = await startMockSshServer({
+    onExec: (cmd, stream) => {
+      stream.write(cmd.includes('PANGEA_PREFLIGHT_OK') ? 'PANGEA_PREFLIGHT_OK\n' : 'ok\n')
+      stream.exit(0)
+      stream.end()
+    },
+  })
+  const envStore = new EnvironmentStore(path.join(root, 'environments.json'))
+  const ssh = new PangeaSshRuntime(envStore)
+  let hydratedInput = null
+  const service = new LiveVerificationService({
+    environments: envStore,
+    ssh,
+    runWorker: async ({ inputPath, prompt }) => {
+      assert.match(prompt, /管理口与在用 IP 物理禁区/)
+      assert.match(prompt, /register-cleanup.*--items-file/)
+      assert.doesNotMatch(prompt, /总调用上限/)
+      hydratedInput = JSON.parse(await readFile(inputPath, 'utf8'))
+      return {
+        summary: 'hydration verified',
+        items: [{ target_key: 'R-HYD', verdict: 'excluded', evidence_command_ids: ['cmd-0001'] }],
+      }
+    },
+  })
+  t.after(async () => {
+    await service.dispose()
+    await ssh.dispose()
+    await new Promise(resolve => arraySsh.server.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  })
+
+  await envStore.save({
+    id: 'env-roundtrip',
+    name: '完整网络隔离环境',
+    notes: '独占测试机架 A03',
+    service_topology: '阵列守护进程 storage_daemon，NVMe-oF 端口 4420',
+    stimulus_playbook: 'nvme connect -t tcp -a 192.168.100.21 -s 4420',
+    array: {
+      ip: '127.0.0.1',
+      port: arraySsh.port,
+      username: 'tester',
+      password: 'secret',
+      protected: { mgmt_nics: ['mgmt0'], mgmt_ips: ['10.10.20.21'], boot_disks: ['/dev/sda'] },
+      test_resources: { data_ips: ['192.168.100.21'], data_nics: ['ens2f0'], block_devices: ['/dev/disk/by-id/lun-01'] },
+    },
+  })
+
+  // Lightweight caller updates { id, name, array } omitting notes, service_topology, stimulus_playbook, protected, test_resources
+  const afterPartial = await envStore.save({
+    id: 'env-roundtrip',
+    name: '完整网络隔离环境（重命名）',
+    array: {
+      ip: '127.0.0.1',
+      port: arraySsh.port,
+      username: 'tester',
+    },
+  })
+  assert.equal(afterPartial.notes, '独占测试机架 A03')
+  assert.equal(afterPartial.service_topology, '阵列守护进程 storage_daemon，NVMe-oF 端口 4420')
+  assert.equal(afterPartial.stimulus_playbook, 'nvme connect -t tcp -a 192.168.100.21 -s 4420')
+  assert.deepEqual(afterPartial.array.protected.mgmt_nics, ['mgmt0'])
+  assert.deepEqual(afterPartial.array.protected.boot_disks, ['/dev/sda'])
+  assert.deepEqual(afterPartial.array.test_resources.data_ips, ['192.168.100.21'])
+  assert.deepEqual(afterPartial.array.test_resources.data_nics, ['ens2f0'])
+  assert.deepEqual(afterPartial.array.test_resources.block_devices, ['/dev/disk/by-id/lun-01'])
+
+  const started = await service.start({
+    dataRoot,
+    cwd: root,
+    mode: 'direct_risk',
+    environment_id: 'env-roundtrip',
+    provider_id: 'nga',
+    agent_model: 'm',
+    targets: [{ target_key: 'R-HYD', title: 'hydration check', kind: 'risk' }],
+  })
+  const done = await waitTerminal(service, dataRoot, started.id)
+  assert.equal(done.status, 'completed', done.error)
+  assert.match(hydratedInput.environment.network_isolation_policy, /仅为 SSH 管控通道/)
+  assert.equal(hydratedInput.environment.array_mgmt_ssh_ip, '127.0.0.1')
+  assert.equal(hydratedInput.environment.host_mgmt_ssh_ip, '')
+  assert.deepEqual(hydratedInput.environment.array_protected.mgmt_nics, ['mgmt0'])
+  assert.deepEqual(hydratedInput.environment.array_test_resources.data_ips, ['192.168.100.21'])
+  assert.deepEqual(hydratedInput.environment.array_test_resources.data_nics, ['ens2f0'])
+  assert.equal(hydratedInput.environment.service_topology, '阵列守护进程 storage_daemon，NVMe-oF 端口 4420')
+  assert.equal(hydratedInput.environment.stimulus_playbook, 'nvme connect -t tcp -a 192.168.100.21 -s 4420')
+})
+
+test('Batch register-cleanup --items-file registers multiple cleanups in one call and runs them in LIFO order', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-lv-batch-cleanup-'))
+  const dataRoot = path.join(root, 'pangea-data')
+  await mkdir(dataRoot, { recursive: true })
+
+  const executedCleanups = []
+  const arraySsh = await startMockSshServer({
+    onExec: (cmd, stream) => {
+      if (cmd.startsWith('echo BATCH_CLEAN_')) executedCleanups.push(cmd)
+      stream.write(cmd.includes('PANGEA_PREFLIGHT_OK') ? 'PANGEA_PREFLIGHT_OK\n' : 'ok\n')
+      stream.exit(0)
+      stream.end()
+    },
+  })
+
+  const envStore = new EnvironmentStore(path.join(root, 'environments.json'))
+  const realSsh = new PangeaSshRuntime(envStore)
+  const env = await envStore.save({
+    id: 'env-batch-clean',
+    name: '批量清理环境',
+    array: { ip: '127.0.0.1', port: arraySsh.port, username: 'tester', password: 'secret' },
+  })
+
+  // Test both unified gateway (with createSession) and fallback gateway (without createSession)
+  const fallbackSsh = {
+    resolve: alias => realSsh.resolve(alias),
+    exec: (alias, cmd, timeout, opts) => realSsh.exec(alias, cmd, timeout, opts),
+    start: (alias, cmd, opts) => realSsh.start(alias, cmd, opts),
+    read: (jobId, waitMs) => realSsh.read(jobId, waitMs),
+    stop: jobId => realSsh.stop(jobId),
+    interactive: (alias, ex, opts) => realSsh.interactive(alias, ex, opts),
+    disposeOwner: ownerId => realSsh.disposeOwner(ownerId),
+  }
+
+  t.after(async () => {
+    await realSsh.dispose()
+    await new Promise(resolve => arraySsh.server.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  })
+
+  for (const [label, sshImpl] of [['unified', realSsh], ['fallback', fallbackSsh]]) {
+    executedCleanups.length = 0
+    const service = new LiveVerificationService({
+      environments: envStore,
+      ssh: sshImpl,
+      runWorker: async ({ cliPath, gatewayConfigPath, scratchDirectory }) => {
+        const itemsFile = path.join(scratchDirectory, 'cleanups.json')
+        await writeFile(itemsFile, JSON.stringify([
+          { target: 'array', command: 'echo BATCH_CLEAN_1', description: '清理步骤 1' },
+          { target: 'array', command: 'echo BATCH_CLEAN_2', description: '清理步骤 2' },
+          { target: 'array', cmd: 'echo BATCH_CLEAN_3', desc: '清理步骤 3' },
+        ]), 'utf8')
+        const { stdout } = await execFileAsync(process.execPath, [
+          cliPath, 'register-cleanup', '--items-file', itemsFile, '--config', gatewayConfigPath,
+        ])
+        const regRes = JSON.parse(stdout)
+        assert.equal(regRes.ok, true, `${label}: batch register-cleanup should succeed`)
+        assert.equal(regRes.count, 3, `${label}: batch register-cleanup count should be 3`)
+        const execRes = JSON.parse((await execFileAsync(process.execPath, [
+          cliPath, 'exec', '--target', 'array', '--cmd', 'echo WORKER_STEP', '--config', gatewayConfigPath,
+        ])).stdout)
+        return {
+          summary: `${label} batch cleanup ok`,
+          items: [{ target_key: 'R-BC', verdict: 'excluded', evidence_command_ids: [execRes.command_id] }],
+        }
+      },
+    })
+    const started = await service.start({
+      dataRoot,
+      cwd: root,
+      mode: 'direct_risk',
+      environment_id: env.id,
+      provider_id: 'nga',
+      agent_model: 'm',
+      targets: [{ target_key: 'R-BC', title: 'batch cleanup', kind: 'risk' }],
+    })
+    const done = await waitTerminal(service, dataRoot, started.id)
+    assert.equal(done.status, 'completed', `${label}: ${done.error}`)
+    assert.equal(done.registered_cleanups.length, 3, `${label}: registered_cleanups persisted`)
+    assert.equal(done.cleanup.status, 'ok', `${label}: cleanup status ok`)
+    assert.deepEqual(executedCleanups, [
+      'echo BATCH_CLEAN_3',
+      'echo BATCH_CLEAN_2',
+      'echo BATCH_CLEAN_1',
+    ], `${label}: cleanups must execute in LIFO reverse order`)
+    await service.dispose()
+  }
+})
+
 

@@ -318,7 +318,34 @@ window.__ModuleLoader__.load({
     .pangea-case-preparation-note h4 { margin:0 0 6px; font-size:13px; font-weight:500; }
     .pangea-case-preparation-note p { margin:0; font-size:13px; line-height:1.6; }
     .pangea-case-preparation-source { margin-top:14px; font-size:12px; color:#68727c; }
+    .pangea-case-beats-strip { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-bottom:14px; }
+    .pangea-case-beat-pill { display:flex; align-items:center; gap:9px; padding:9px 12px; border:1px solid var(--workflow-line); border-radius:8px; background:#fff; min-width:0; }
+    .pangea-case-beat-pill>em { font-style:normal; font-family:Consolas,monospace; font-size:11px; font-weight:650; padding:2px 6px; border-radius:5px; background:#f2f4f7; color:#475467; flex-shrink:0; }
+    .pangea-case-beat-pill>div { min-width:0; display:flex; flex-direction:column; line-height:1.35; }
+    .pangea-case-beat-pill strong { font-size:13px; font-weight:600; color:#1f2937; }
+    .pangea-case-beat-pill small { font-size:11px; color:var(--workflow-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .pangea-case-beat-card { border-left:3px solid #d0d7de; }
+    .pangea-case-beat-card.is-steps { border-left-color:var(--pangea-red,#b32638); }
+    .pangea-case-beat-card.is-cleanup { border-left-color:#2b7a57; }
+    .pangea-case-beat-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
+    .pangea-case-beat-head-main { display:flex; align-items:center; gap:9px; min-width:0; }
+    .pangea-case-beat-head-main h3 { margin:0!important; font-size:16px; font-weight:600; }
+    .pangea-case-beat-num { font-family:Consolas,monospace; font-size:11px; font-weight:700; padding:2px 7px; border-radius:5px; background:#f1f3f5; color:#495057; }
+    .pangea-case-beat-card.is-steps .pangea-case-beat-num { background:#fbf0f2; color:var(--pangea-red,#b32638); }
+    .pangea-case-beat-card.is-cleanup .pangea-case-beat-num { background:#eaf5ee; color:#20765a; }
+    .pangea-case-entry-chip { font-size:12px; color:#475467; background:#f8f9fa; border:1px solid #e5e7eb; border-radius:6px; padding:3px 9px; max-width:100%; overflow-wrap:anywhere; }
+    .pangea-companion .b05-step-table th:first-child,.pangea-companion .b05-step-table td:first-child { width:56px; text-align:center; vertical-align:top; }
+    .pangea-companion .b05-step-table td { vertical-align:top; line-height:1.7; font-size:13.5px; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .pangea-step-expected-cell { background:#fafcfb; border-left:2px solid #d5e6dc; }
+    .pangea-step-beat-tag { display:inline-block; margin:0 6px 2px 0; padding:1px 7px; border-radius:4px; background:#edf2f7; color:#334155; font-size:12px; font-weight:600; line-height:1.5; }
+    .pangea-case-whitebox-fold { padding:0!important; overflow:hidden; background:#fbfcfd!important; border-style:dashed!important; }
+    .pangea-case-whitebox-fold>summary { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 18px; cursor:pointer; list-style:none; font-size:14px; font-weight:600; color:#344054; }
+    .pangea-case-whitebox-fold>summary::-webkit-details-marker { display:none; }
+    .pangea-case-whitebox-fold[open]>summary { border-bottom:1px solid var(--workflow-line); background:#f4f6f8; }
+    .pangea-case-whitebox-body { padding:16px 18px; display:grid; gap:14px; }
+    .pangea-case-whitebox-body .b05-card { margin-bottom:0; }
     @container pangea-panel (max-width:950px) {
+     .pangea-case-beats-strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
      .pangea-case-workspace .b05-case-table { min-width:0; }
      .pangea-case-workspace .b05-case-table :is(th,td):is(:nth-child(4),:nth-child(5),:nth-child(7)) { display:none; }
      .pangea-case-workspace .b05-case-table td:nth-child(2) { white-space:nowrap; }
@@ -3578,9 +3605,23 @@ window.__ModuleLoader__.load({
       return payload
     }
 
+    function parseCsvList(value) {
+      return [...new Set(String(value ?? '').split(/[,\n，]+/).map(item => item.trim()).filter(Boolean))]
+    }
+
+    function formatEndpointDataSummary(ep) {
+      const ips = Array.isArray(ep?.test_resources?.data_ips) ? ep.test_resources.data_ips : []
+      const nics = Array.isArray(ep?.test_resources?.data_nics) ? ep.test_resources.data_nics : []
+      const parts = [...ips, ...nics].filter(Boolean)
+      return parts.length ? `业务口: ${parts.join(', ')}` : ''
+    }
+
     function emptyEndpoint(kind) {
       return {
         ip: '', port: '22', username: '', auth_kind: 'password', password: '', key_path: '', passphrase: '',
+        data_ips: '', data_nics: '', mgmt_nics: '',
+        preserved_protected: null,
+        preserved_test_resources: null,
         ...(kind === 'host' ? { default_workdir: '' } : { default_process: '' }),
       }
     }
@@ -3590,13 +3631,36 @@ window.__ModuleLoader__.load({
     }
 
     function envToForm(env) {
-      const mapEp = (ep, kind) => ep && !ep.legacy_alias ? {
-        ip: ep.ip || '', port: String(ep.port ?? 22), username: ep.username || '',
-        auth_kind: ep.auth_kind === 'key' ? 'key' : 'password',
-        password: '', key_path: ep.key_path || '', passphrase: '',
-        has_password: Boolean(ep.has_password),
-        ...(kind === 'host' ? { default_workdir: ep.default_workdir || '' } : { default_process: ep.default_process || '' }),
-      } : emptyEndpoint(kind)
+      const mapEp = (ep, kind) => {
+        if (!ep || ep.legacy_alias) return emptyEndpoint(kind)
+        const rawProt = ep.protected && typeof ep.protected === 'object' ? ep.protected : null
+        const rawTest = ep.test_resources && typeof ep.test_resources === 'object' ? ep.test_resources : null
+        return {
+          ip: ep.ip || '', port: String(ep.port ?? 22), username: ep.username || '',
+          auth_kind: ep.auth_kind === 'key' ? 'key' : 'password',
+          password: '', key_path: ep.key_path || '', passphrase: '',
+          has_password: Boolean(ep.has_password),
+          data_ips: Array.isArray(rawTest?.data_ips) ? rawTest.data_ips.join(', ') : '',
+          data_nics: Array.isArray(rawTest?.data_nics) ? rawTest.data_nics.join(', ') : '',
+          mgmt_nics: Array.isArray(rawProt?.mgmt_nics) ? rawProt.mgmt_nics.join(', ') : '',
+          preserved_protected: rawProt ? {
+            mgmt_ips: Array.isArray(rawProt.mgmt_ips) ? [...rawProt.mgmt_ips] : [],
+            boot_disks: Array.isArray(rawProt.boot_disks) ? [...rawProt.boot_disks] : [],
+          } : null,
+          preserved_test_resources: rawTest ? {
+            block_devices: Array.isArray(rawTest.block_devices) ? [...rawTest.block_devices] : [],
+            processes: Array.isArray(rawTest.processes) ? [...rawTest.processes] : [],
+            paths: Array.isArray(rawTest.paths) ? [...rawTest.paths] : [],
+            allow_reboot: rawTest.allow_reboot === true,
+          } : null,
+          ...(kind === 'host'
+            ? { default_workdir: ep.default_workdir || '' }
+            : {
+                default_process: ep.default_process || '',
+                ...(Array.isArray(ep.default_log_paths) && ep.default_log_paths.length ? { default_log_paths: [...ep.default_log_paths] } : {}),
+              }),
+        }
+      }
       return {
         id: env.id || '', name: env.name || '', notes: env.notes || '',
         service_topology: env.service_topology || '',
@@ -3827,6 +3891,11 @@ window.__ModuleLoader__.load({
 
         const buildEndpointPayload = (ep, kind) => {
           if (!ep.ip.trim()) return null
+          const dataIps = parseCsvList(ep.data_ips)
+          const dataNics = parseCsvList(ep.data_nics)
+          const mgmtNics = parseCsvList(ep.mgmt_nics)
+          const hasProtected = mgmtNics.length > 0 || Boolean(ep.preserved_protected)
+          const hasTestResources = dataIps.length > 0 || dataNics.length > 0 || Boolean(ep.preserved_test_resources)
           return {
             ip: ep.ip.trim(),
             port: Number(ep.port || 22),
@@ -3837,6 +3906,24 @@ window.__ModuleLoader__.load({
               : { ...(ep.password ? { password: ep.password } : {}) }),
             ...(kind === 'host' && ep.default_workdir?.trim() ? { default_workdir: ep.default_workdir.trim() } : {}),
             ...(kind === 'array' && ep.default_process?.trim() ? { default_process: ep.default_process.trim() } : {}),
+            ...(kind === 'array' && Array.isArray(ep.default_log_paths) && ep.default_log_paths.length ? { default_log_paths: ep.default_log_paths } : {}),
+            ...(hasProtected ? {
+              protected: {
+                mgmt_ips: ep.preserved_protected?.mgmt_ips || [],
+                mgmt_nics: mgmtNics,
+                boot_disks: ep.preserved_protected?.boot_disks || [],
+              },
+            } : {}),
+            ...(hasTestResources ? {
+              test_resources: {
+                data_nics: dataNics,
+                data_ips: dataIps,
+                block_devices: ep.preserved_test_resources?.block_devices || [],
+                processes: ep.preserved_test_resources?.processes || [],
+                paths: ep.preserved_test_resources?.paths || [],
+                allow_reboot: ep.preserved_test_resources?.allow_reboot === true,
+              },
+            } : {}),
           }
         }
 
@@ -4026,7 +4113,7 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'lv-btn', disabled: busy || testState.state === 'testing', onClick: () => void handleTestEndpoint(kind) }, testState.state === 'testing' ? '测试中…' : '测试连接')),
             testState.message ? h('div', { className: `pangea-lv-banner ${testState.state === 'ok' ? 'good' : testState.state === 'error' ? 'danger' : 'info'}`, style: { margin: '0 0 8px' } }, testState.message) : null,
             h('div', { className: 'pangea-lv-row3' },
-              h('label', { className: 'pangea-lv-field' }, h('span', null, '直连 IP'), h('input', { value: ep.ip, placeholder: kind === 'host' ? '10.10.20.11' : '10.10.20.21', onChange: e => setEp({ ip: e.target.value }) })),
+              h('label', { className: 'pangea-lv-field' }, h('span', null, '直连 IP（仅 SSH 管控）'), h('input', { value: ep.ip, placeholder: kind === 'host' ? '10.10.20.11' : '10.10.20.21', onChange: e => setEp({ ip: e.target.value }) })),
               h('label', { className: 'pangea-lv-field' }, h('span', null, 'SSH 端口'), h('input', { value: ep.port, placeholder: '22', onChange: e => setEp({ port: e.target.value }) })),
               h('label', { className: 'pangea-lv-field' }, h('span', null, '用户名'), h('input', { value: ep.username, placeholder: 'root', onChange: e => setEp({ username: e.target.value }) }))),
             h('div', { className: 'pangea-lv-grid' },
@@ -4044,7 +4131,19 @@ window.__ModuleLoader__.load({
               : null,
             kind === 'array'
               ? h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认目标守护进程名（可选 · 用于 Stage-0 验 /proc/<pid>/exe）'), h('input', { value: ep.default_process || '', placeholder: '如 storage_daemon', onChange: e => setEp({ default_process: e.target.value }) }))
-              : h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认测试工作目录（可选）'), h('input', { value: ep.default_workdir || '', placeholder: '如 /root/test-work', onChange: e => setEp({ default_workdir: e.target.value }) })))
+              : h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认测试工作目录（可选）'), h('input', { value: ep.default_workdir || '', placeholder: '如 /root/test-work', onChange: e => setEp({ default_workdir: e.target.value }) })),
+            h('details', { open: Boolean(ep.data_ips || ep.data_nics || ep.mgmt_nics) || undefined, style: { marginTop: 8, borderTop: '1px solid #eef0f3', paddingTop: 6 } },
+              h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } }, '网络隔离与专用测试业务口白名单（可选 · 防误伤管理口与已有在用 IP）'),
+              h('div', { className: 'pangea-lv-grid', style: { marginTop: 8 } },
+                h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
+                  h('span', null, '专用测试业务 IP（逗号分隔，如 192.168.100.11）'),
+                  h('input', { value: ep.data_ips || '', placeholder: '如 192.168.100.11, 192.168.100.12', onChange: e => setEp({ data_ips: e.target.value }) })),
+                h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
+                  h('span', null, '专用测试业务网口（逗号分隔，如 ens2f0, ens2f1）'),
+                  h('input', { value: ep.data_nics || '', placeholder: '如 ens2f0, ens2f1', onChange: e => setEp({ data_nics: e.target.value }) })),
+                h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
+                  h('span', null, '受保护管理网口（逗号分隔，留空时 Stage-0 自动识别）'),
+                  h('input', { value: ep.mgmt_nics || '', placeholder: '留空自动锁定默认路由与 SSH 网口', onChange: e => setEp({ mgmt_nics: e.target.value }) })))))
         }
 
         const renderEnvDrawer = () => !envDrawerOpen ? null : h('div', {
@@ -4091,10 +4190,21 @@ window.__ModuleLoader__.load({
                   h('thead', null, h('tr', null, ...['环境名称', '测试主机（Host）', '存储阵列（Array）', '占用锁状态', '操作'].map(t => h('th', { key: t }, t)))),
                   h('tbody', null, environments.map(env => {
                     const locked = (env.host?.ip && locks[env.host.ip]) || (env.array?.ip && locks[env.array.ip])
+                    const hostDataSummary = formatEndpointDataSummary(env.host)
+                    const arrayDataSummary = formatEndpointDataSummary(env.array)
                     return h('tr', { key: env.id },
                       h('td', null, h('strong', null, env.name), env.notes ? h('div', { style: { fontSize: 12, color: '#5e6773' } }, env.notes) : null),
-                      h('td', null, env.host?.ip ? `${env.host.username}@${env.host.ip}:${env.host.port}` : '未配置'),
-                      h('td', null, env.array?.ip ? h(React.Fragment, null, `${env.array.username}@${env.array.ip}:${env.array.port}`, env.array.default_process ? h('div', { style: { fontSize: 12, color: '#5e6773' } }, `进程: ${env.array.default_process}`) : null) : '未配置'),
+                      h('td', null, env.host?.ip
+                        ? h(React.Fragment, null,
+                            `${env.host.username}@${env.host.ip}:${env.host.port}`,
+                            hostDataSummary ? h('div', { style: { fontSize: 12, color: '#20765a' } }, hostDataSummary) : null)
+                        : '未配置'),
+                      h('td', null, env.array?.ip
+                        ? h(React.Fragment, null,
+                            `${env.array.username}@${env.array.ip}:${env.array.port}`,
+                            arrayDataSummary ? h('div', { style: { fontSize: 12, color: '#20765a' } }, arrayDataSummary) : null,
+                            env.array.default_process ? h('div', { style: { fontSize: 12, color: '#5e6773' } }, `进程: ${env.array.default_process}`) : null)
+                        : '未配置'),
                       h('td', null, locked ? h('span', { className: 'pangea-lv-pill warn' }, `占用中 (${locked.verify_id.slice(0, 14)})`) : h('span', { className: 'pangea-lv-pill good' }, '空闲')),
                       h('td', null, h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
                         env.array?.ip ? h('button', { type: 'button', className: 'lv-btn', onClick: () => void handleTestEndpoint('array', env.id) }, '测阵列') : null,
@@ -14790,64 +14900,64 @@ window.__ModuleLoader__.load({
           controls,
           h('div', { className: 'b05-case-layout' },
             h('main', null,
-              h('div', { className: 'b05-card pangea-case-setup' },
-                h('section', null, h('h3', null, '前置条件'), values(item.preconditions, '原文未记录前置条件。'), preparation ? h('div', { className: 'pangea-case-preparation-note' }, h('h4', null, '准备事项'), renderReadableBody(preparation)) : null,
-                  item.readiness === 'ready' && sourceFirstRecordBody(item.readiness_reason) ? h('details', { className: 'pangea-case-preparation-source' }, h('summary', null, '准备说明（分析原文）'), renderReadableBody(item.readiness_reason)) : null),
-                h('section', null, h('h3', null, '清理动作'), values(item.cleanup, '未记录清理动作。'))),
-              h('section', { className: 'b05-card' }, h('h3', null, '操作步骤与逐步预期'), pairs.length
-                ? h('div', { className: 'b05-table-scroll' }, h('table', { className: 'b05-case-table b05-step-table' },
-                  h('thead', null, h('tr', null, ['序号', '操作步骤', '预期结果'].map(label => h('th', { key: label }, label)))),
-                  h('tbody', null, pairs.map((step, index) => h('tr', { key: index }, h('td', { className: 'b05-mono' }, String(index + 1).padStart(2, '0')),
-                    h('td', null, text(step.action, '未提供操作')), h('td', null, text(step.expected, '未提供逐步预期，请核对整体预期及原文')))))))
-                : h('p', null, '原文未提供可识别的操作步骤，请核对分析原文。'),
+              (() => {
+                const preCount = Array.isArray(item.preconditions) ? item.preconditions.filter(hasText).length : 0
+                const cleanCount = Array.isArray(item.cleanup) ? item.cleanup.filter(hasText).length : 0
+                const hasExpected = pairs.some(step => hasText(step?.expected)) || Boolean(item.expected_results?.length)
+                return h('div', { className: 'pangea-case-beats-strip', 'aria-label': '一卡四拍执行概览' },
+                  [['01', '前置基线', preCount ? `${preCount} 项前置` : '核对环境基线'],
+                   ['02', '外部操作', pairs.length ? `共 ${pairs.length} 步操作` : '待补充步骤'],
+                   ['03', '预期判据', hasExpected ? '外部可观察结果' : '待补充判据'],
+                   ['04', '恢复清理', cleanCount ? `${cleanCount} 项对偶恢复` : '核对清理动作']].map(([num, label, hint]) =>
+                    h('div', { key: num, className: 'pangea-case-beat-pill' },
+                      h('em', { 'aria-hidden': true }, num),
+                      h('div', null, h('strong', null, label), h('small', null, hint)))))
+              })(),
+              h('section', { className: 'b05-card pangea-case-beat-card pangea-case-setup' },
+                h('div', { className: 'pangea-case-beat-head' },
+                  h('div', { className: 'pangea-case-beat-head-main' },
+                    h('span', { className: 'pangea-case-beat-num', 'aria-hidden': true }, '01'),
+                    h('h3', null, '前置条件')),
+                  item.entry ? h('span', { className: 'pangea-case-entry-chip', title: '测试执行入口' }, `执行入口：${sourceFirstRecordBody(item.entry)}`) : null),
+                values(item.preconditions, '原文未记录前置条件。'),
+                preparation ? h('div', { className: 'pangea-case-preparation-note' }, h('h4', null, '准备事项'), renderReadableBody(preparation)) : null,
+                item.readiness === 'ready' && sourceFirstRecordBody(item.readiness_reason) ? h('details', { className: 'pangea-case-preparation-source' }, h('summary', null, '准备说明（分析原文）'), renderReadableBody(item.readiness_reason)) : null,
+                item.linked_notes?.length ? h('div', { style: { marginTop: 12, paddingTop: 10, borderTop: '1px solid #ebedf0' } },
+                  h('div', { className: 'b05-subtle', style: { marginBottom: 6, fontWeight: 600 } }, '关联共用操作说明（命令与参数模板）'),
+                  item.linked_notes.map(note => h('details', { key: note.projection_id, style: { marginTop: 6 } }, h('summary', null, note.title), h('div', { style: { whiteSpace: 'pre-wrap', marginTop: 6 } }, sourceFirstRecordBody(note.source_record?.body))))) : null),
+              h('section', { className: 'b05-card pangea-case-beat-card is-steps' },
+                h('div', { className: 'pangea-case-beat-head' },
+                  h('div', { className: 'pangea-case-beat-head-main' },
+                    h('span', { className: 'pangea-case-beat-num', 'aria-hidden': true }, '02–03'),
+                    h('h3', null, '操作步骤与逐步预期'))),
+                pairs.length
+                  ? h('div', { className: 'b05-table-scroll' }, h('table', { className: 'b05-case-table b05-step-table' },
+                    h('thead', null, h('tr', null, ['序号', '操作步骤', '预期结果'].map(label => h('th', { key: label }, label)))),
+                    h('tbody', null, pairs.map((step, index) => {
+                      const renderBeatCell = (rawVal, fallback) => {
+                        const rawStr = text(rawVal, fallback)
+                        const beatMatch = rawStr.match(/^【([^】]{1,16})】\s*([\s\S]*)$/)
+                        return beatMatch
+                          ? h(React.Fragment, null, h('span', { className: 'pangea-step-beat-tag' }, beatMatch[1]), beatMatch[2] || rawStr)
+                          : rawStr
+                      }
+                      return h('tr', { key: index },
+                        h('td', { className: 'b05-mono' }, String(index + 1).padStart(2, '0')),
+                        h('td', null, renderBeatCell(step.action, '未提供操作')),
+                        h('td', { className: 'pangea-step-expected-cell' }, renderBeatCell(step.expected, '未提供逐步预期，请核对整体预期及原文')))
+                    }))))
+                  : h('p', null, '原文未提供可识别的操作步骤，请核对分析原文。'),
                 item.expected_results?.length ? (item.expected_results.length > 1
                   ? h('div', { className: 'b05-subtle', style: { marginTop: 10 } },
                       h('div', null, '整体预期：'),
                       h('ul', { style: { margin: '4px 0 0', paddingLeft: 18 } }, item.expected_results.map((entry, idx) => h('li', { key: idx }, entry))))
                   : h('p', { className: 'b05-subtle' }, `整体预期：${item.expected_results[0]}`)) : null),
-              (() => {
-                const inst = item.instrumentation ?? item.source_record?.body?.instrumentation
-                const points = Array.isArray(inst?.points) ? inst.points : []
-                if (!points.length && caseReadinessState(item).key !== 'needs_instrumentation') return null
-                return h('section', { className: 'b05-card pangea-case-instrumentation', 'aria-label': '候选打桩挂点' },
-                  h('div', { className: 'b05-section-head' },
-                    h('div', null, h('h3', null, points.length ? `候选打桩挂点 · ${points.length} 处` : '需要代码打桩'),
-                      h('p', { className: 'b05-subtle' }, points.length ? '以下挂点来自分析阶段定位（未修改源码），可直接带入代码打桩任务生成补丁。' : '分析阶段已标记该用例需通过代码打桩构造条件，具体挂点将在打桩生成阶段结合源码定位。')),
-                    h('button', { type: 'button', className: 'b03-task-action', onClick: () => openFaultInjection(caseIdentity(item) ? [caseIdentity(item)] : []) }, points.length ? '以此挂点发起打桩' : '发起代码打桩')),
-                  points.length ? points.map((point, index) => {
-                    const loc = [point?.repo_id, point?.path].filter(hasText).join(':')
-                    const fields = [['symbol', '目标符号'], ['action', '注入动作'], ['trigger', '触发条件'], ['times', '触发次数'], ['enable', '启用方式'], ['disable', '关闭方式'], ['observe', '命中观测'], ['cleanup', '恢复操作'], ['depends_on', '依赖桩点'], ['exclusive_with', '互斥桩点']]
-                      .filter(([k]) => point?.[k] != null && point[k] !== '' && !(Array.isArray(point[k]) && !point[k].length))
-                    return h('details', { key: point?.id || index, open: points.length <= 2, style: { marginTop: 8 } },
-                      h('summary', null, `${point?.id || `P-${index + 1}`}${point?.action ? ` · ${sourceFirstRecordBody(point.action)}` : ''}${loc ? `（${loc}）` : ''}`),
-                      h('dl', { className: 'pangea-reading-fields' }, ...fields.flatMap(([k, label]) => [
-                        h('dt', { key: `${k}-l` }, label),
-                        h('dd', { key: k, style: { whiteSpace: 'pre-wrap' } }, Array.isArray(point[k]) ? point[k].map(sourceFirstRecordBody).join('、') : sourceFirstRecordBody(point[k])),
-                      ])))
-                  }) : null)
-              })(),
-              (() => {
-                const injInfo = caseIdentity(item) && reviews?.injection_by_case?.[caseIdentity(item)]
-                const badge = injectionBadgeOf(injInfo)
-                if (!injInfo || !badge) return null
-                return h('section', { className: 'b05-card pangea-case-injection-status', 'aria-label': '打桩实测记录' },
-                  h('div', { className: 'b05-section-head' },
-                    h('div', null, h('h3', null, '打桩构建与实测回填'),
-                      h('p', { className: 'b05-subtle' }, badge.detail)),
-                    h('button', { type: 'button', onClick: () => openFaultInjection(caseIdentity(item) ? [caseIdentity(item)] : []) }, '查看打桩任务')),
-                  h('dl', { className: 'pangea-reading-fields' },
-                    injInfo.branch ? [h('dt', { key: 'br-l' }, '推送分支'), h('dd', { key: 'br' }, injInfo.branch)] : null,
-                    injInfo.build_package_id ? [h('dt', { key: 'pkg-l' }, '构建包'), h('dd', { key: 'pkg' }, injInfo.build_package_id)] : null,
-                    injInfo.hits ? [h('dt', { key: 'hit-l' }, '命中观测'), h('dd', { key: 'hit' }, injInfo.hits)] : null,
-                    injInfo.notes ? [h('dt', { key: 'note-l' }, '实测说明'), h('dd', { key: 'note' }, injInfo.notes)] : null,
-                    injInfo.at ? [h('dt', { key: 'at-l' }, '更新时间'), h('dd', { key: 'at' }, injInfo.at)] : null))
-              })(),
-              h('section', { className: 'pangea-case-drawer-links', 'aria-label': '用例依据与代码' },
-                h('button', { type: 'button', className: 'b05-text-link', onClick: () => setCaseDrawer({ type: 'basis', scope: caseScreenKey }) }, '拟覆盖依据 ↗'),
-                h('button', { type: 'button', className: 'b05-text-link', disabled: !caseEvidenceOptions.length, onClick: () => setSourceDrawerOpen(true) }, `关联代码 · ${caseEvidenceOptions.length} 处 ↗`)),
-              !caseEvidenceOptions.length ? h('p', { className: 'b05-subtle' }, caseEvidence.unresolved.length ? '源码引用未能解析为明确位置，原文保留在拟覆盖依据中。' : '当前用例未记录明确源码引用。') : null,
-              item.entry ? h('section', { className: 'b05-card' }, h('h3', null, '测试入口'), h('p', null, sourceFirstRecordBody(item.entry))) : null,
-              item.linked_notes?.length ? h('section', { className: 'b05-card' }, h('h3', null, '关联操作说明'), item.linked_notes.map(note => h('details', { key: note.projection_id }, h('summary', null, note.title), h('div', { style: { whiteSpace: 'pre-wrap' } }, sourceFirstRecordBody(note.source_record?.body))))) : null,
+              h('section', { className: 'b05-card pangea-case-beat-card is-cleanup' },
+                h('div', { className: 'pangea-case-beat-head' },
+                  h('div', { className: 'pangea-case-beat-head-main' },
+                    h('span', { className: 'pangea-case-beat-num', 'aria-hidden': true }, '04'),
+                    h('h3', null, '清理动作'))),
+                values(item.cleanup, '未记录清理动作。')),
               item.variants?.length ? h('section', { className: 'b05-card' }, h('h3', null, `参数变体 · ${item.variants.length} 项`),
                 h('p', { className: 'b05-subtle' }, '以下参数组合隶属同一条用例，执行时可按组合逐项输入并核对预期。'),
                 item.variants.map((variant, index) => h('article', { key: index, className: 'pangea-case-variant', 'data-variant-id': variant.variant_id,
@@ -14855,6 +14965,61 @@ window.__ModuleLoader__.load({
                   style: screen.variant_id != null && screen.variant_id === variant.variant_id ? { borderLeft: '3px solid #3157d5', paddingLeft: 10, background: '#eef3ff' } : undefined },
                   variant.variant_id ? h('strong', null, variant.variant_id) : null,
                   h('dl', { className: 'pangea-reading-fields' }, h('dt', null, '输入'), h('dd', null, variant.input || '输入未提供'), h('dt', null, '预期'), h('dd', null, variant.expected || '预期未提供'))))) : null,
+              h('section', { className: 'pangea-case-drawer-links', 'aria-label': '用例依据与代码' },
+                h('button', { type: 'button', className: 'b05-text-link', onClick: () => setCaseDrawer({ type: 'basis', scope: caseScreenKey }) }, '拟覆盖依据 ↗'),
+                h('button', { type: 'button', className: 'b05-text-link', disabled: !caseEvidenceOptions.length, onClick: () => setSourceDrawerOpen(true) }, `关联代码 · ${caseEvidenceOptions.length} 处 ↗`)),
+              !caseEvidenceOptions.length ? h('p', { className: 'b05-subtle' }, caseEvidence.unresolved.length ? '源码引用未能解析为明确位置，原文保留在拟覆盖依据中。' : '当前用例未记录明确源码引用。') : null,
+              (() => {
+                const inst = item.instrumentation ?? item.source_record?.body?.instrumentation
+                const points = Array.isArray(inst?.points) ? inst.points : []
+                const needsInst = points.length > 0 || caseReadinessState(item).key === 'needs_instrumentation'
+                const injInfo = caseIdentity(item) && reviews?.injection_by_case?.[caseIdentity(item)]
+                const badge = injectionBadgeOf(injInfo)
+                const hasWhitebox = needsInst || Boolean(injInfo && badge) || Boolean(item.entry)
+                if (!hasWhitebox) return null
+                const metaParts = [
+                  points.length ? `候选打桩挂点 ${points.length} 处` : (needsInst ? '需构造打桩条件' : ''),
+                  injInfo && badge ? badge.detail : '',
+                  caseEvidenceOptions.length ? `关联代码 ${caseEvidenceOptions.length} 处` : '',
+                ].filter(Boolean).join(' · ') || '按需展开内部实现定位'
+                return h('details', {
+                  className: 'b05-card pangea-case-whitebox-fold',
+                  'aria-label': '白盒技术底稿',
+                  open: item.test_level === 'whitebox_support' ? true : undefined,
+                },
+                  h('summary', null,
+                    h('span', null, '白盒底稿 · 打桩挂点与实现入口'),
+                    h('span', { className: 'b05-subtle', style: { fontWeight: 400, fontSize: 12 } }, metaParts)),
+                  h('div', { className: 'pangea-case-whitebox-body' },
+                    needsInst ? h('section', { className: 'b05-card pangea-case-instrumentation', 'aria-label': '候选打桩挂点' },
+                      h('div', { className: 'b05-section-head' },
+                        h('div', null, h('h3', null, points.length ? `候选打桩挂点 · ${points.length} 处` : '需要代码打桩'),
+                          h('p', { className: 'b05-subtle' }, points.length ? '以下挂点来自分析阶段定位（未修改源码），可直接带入代码打桩任务生成补丁。' : '分析阶段已标记该用例需通过代码打桩构造条件，具体挂点将在打桩生成阶段结合源码定位。')),
+                        h('button', { type: 'button', className: 'b03-task-action', onClick: () => openFaultInjection(caseIdentity(item) ? [caseIdentity(item)] : []) }, points.length ? '以此挂点发起打桩' : '发起代码打桩')),
+                      points.length ? points.map((point, index) => {
+                        const loc = [point?.repo_id, point?.path].filter(hasText).join(':')
+                        const fields = [['symbol', '目标符号'], ['action', '注入动作'], ['trigger', '触发条件'], ['times', '触发次数'], ['enable', '启用方式'], ['disable', '关闭方式'], ['observe', '命中观测'], ['cleanup', '恢复操作'], ['depends_on', '依赖桩点'], ['exclusive_with', '互斥桩点']]
+                          .filter(([k]) => point?.[k] != null && point[k] !== '' && !(Array.isArray(point[k]) && !point[k].length))
+                        return h('details', { key: point?.id || index, open: points.length <= 2, style: { marginTop: 8 } },
+                          h('summary', null, `${point?.id || `P-${index + 1}`}${point?.action ? ` · ${sourceFirstRecordBody(point.action)}` : ''}${loc ? `（${loc}）` : ''}`),
+                          h('dl', { className: 'pangea-reading-fields' }, ...fields.flatMap(([k, label]) => [
+                            h('dt', { key: `${k}-l` }, label),
+                            h('dd', { key: k, style: { whiteSpace: 'pre-wrap' } }, Array.isArray(point[k]) ? point[k].map(sourceFirstRecordBody).join('、') : sourceFirstRecordBody(point[k])),
+                          ])))
+                      }) : null) : null,
+                    injInfo && badge ? h('section', { className: 'b05-card pangea-case-injection-status', 'aria-label': '打桩实测记录' },
+                      h('div', { className: 'b05-section-head' },
+                        h('div', null, h('h3', null, '打桩构建与实测回填'),
+                          h('p', { className: 'b05-subtle' }, badge.detail)),
+                        h('button', { type: 'button', onClick: () => openFaultInjection(caseIdentity(item) ? [caseIdentity(item)] : []) }, '查看打桩任务')),
+                      h('dl', { className: 'pangea-reading-fields' },
+                        injInfo.branch ? [h('dt', { key: 'br-l' }, '推送分支'), h('dd', { key: 'br' }, injInfo.branch)] : null,
+                        injInfo.build_package_id ? [h('dt', { key: 'pkg-l' }, '构建包'), h('dd', { key: 'pkg' }, injInfo.build_package_id)] : null,
+                        injInfo.hits ? [h('dt', { key: 'hit-l' }, '命中观测'), h('dd', { key: 'hit' }, injInfo.hits)] : null,
+                        injInfo.notes ? [h('dt', { key: 'note-l' }, '实测说明'), h('dd', { key: 'note' }, injInfo.notes)] : null,
+                        injInfo.at ? [h('dt', { key: 'at-l' }, '更新时间'), h('dd', { key: 'at' }, injInfo.at)] : null)) : null,
+                    item.entry ? h('section', { className: 'b05-card' }, h('h3', null, '测试入口'), h('p', null, sourceFirstRecordBody(item.entry))) : null))
+              })(),
               null),
             h('aside', null,
               item.observability?.some(value => sourceFirstRecordBody(value).trim()) ? h('section', { className: 'b05-card' }, h('h3', null, '补充观测'), values(item.observability, '')) : null,

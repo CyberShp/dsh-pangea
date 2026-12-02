@@ -87,9 +87,23 @@ async function apiRequest(url, options = {}) {
   return payload
 }
 
+function parseCsvList(value) {
+  return [...new Set(String(value ?? '').split(/[,\n，]+/).map(item => item.trim()).filter(Boolean))]
+}
+
+function formatEndpointDataSummary(ep) {
+  const ips = Array.isArray(ep?.test_resources?.data_ips) ? ep.test_resources.data_ips : []
+  const nics = Array.isArray(ep?.test_resources?.data_nics) ? ep.test_resources.data_nics : []
+  const parts = [...ips, ...nics].filter(Boolean)
+  return parts.length ? `业务口: ${parts.join(', ')}` : ''
+}
+
 function emptyEndpoint(kind) {
   return {
     ip: '', port: '22', username: '', auth_kind: 'password', password: '', key_path: '', passphrase: '',
+    data_ips: '', data_nics: '', mgmt_nics: '',
+    preserved_protected: null,
+    preserved_test_resources: null,
     ...(kind === 'host' ? { default_workdir: '' } : { default_process: '' }),
   }
 }
@@ -99,13 +113,36 @@ function emptyEnvForm() {
 }
 
 function envToForm(env) {
-  const mapEp = (ep, kind) => ep && !ep.legacy_alias ? {
-    ip: ep.ip || '', port: String(ep.port ?? 22), username: ep.username || '',
-    auth_kind: ep.auth_kind === 'key' ? 'key' : 'password',
-    password: '', key_path: ep.key_path || '', passphrase: '',
-    has_password: Boolean(ep.has_password),
-    ...(kind === 'host' ? { default_workdir: ep.default_workdir || '' } : { default_process: ep.default_process || '' }),
-  } : emptyEndpoint(kind)
+  const mapEp = (ep, kind) => {
+    if (!ep || ep.legacy_alias) return emptyEndpoint(kind)
+    const rawProt = ep.protected && typeof ep.protected === 'object' ? ep.protected : null
+    const rawTest = ep.test_resources && typeof ep.test_resources === 'object' ? ep.test_resources : null
+    return {
+      ip: ep.ip || '', port: String(ep.port ?? 22), username: ep.username || '',
+      auth_kind: ep.auth_kind === 'key' ? 'key' : 'password',
+      password: '', key_path: ep.key_path || '', passphrase: '',
+      has_password: Boolean(ep.has_password),
+      data_ips: Array.isArray(rawTest?.data_ips) ? rawTest.data_ips.join(', ') : '',
+      data_nics: Array.isArray(rawTest?.data_nics) ? rawTest.data_nics.join(', ') : '',
+      mgmt_nics: Array.isArray(rawProt?.mgmt_nics) ? rawProt.mgmt_nics.join(', ') : '',
+      preserved_protected: rawProt ? {
+        mgmt_ips: Array.isArray(rawProt.mgmt_ips) ? [...rawProt.mgmt_ips] : [],
+        boot_disks: Array.isArray(rawProt.boot_disks) ? [...rawProt.boot_disks] : [],
+      } : null,
+      preserved_test_resources: rawTest ? {
+        block_devices: Array.isArray(rawTest.block_devices) ? [...rawTest.block_devices] : [],
+        processes: Array.isArray(rawTest.processes) ? [...rawTest.processes] : [],
+        paths: Array.isArray(rawTest.paths) ? [...rawTest.paths] : [],
+        allow_reboot: rawTest.allow_reboot === true,
+      } : null,
+      ...(kind === 'host'
+        ? { default_workdir: ep.default_workdir || '' }
+        : {
+            default_process: ep.default_process || '',
+            ...(Array.isArray(ep.default_log_paths) && ep.default_log_paths.length ? { default_log_paths: [...ep.default_log_paths] } : {}),
+          }),
+    }
+  }
   return {
     id: env.id || '', name: env.name || '', notes: env.notes || '',
     service_topology: env.service_topology || '',
@@ -336,6 +373,11 @@ export function createLiveVerificationWorkspace(React) {
 
     const buildEndpointPayload = (ep, kind) => {
       if (!ep.ip.trim()) return null
+      const dataIps = parseCsvList(ep.data_ips)
+      const dataNics = parseCsvList(ep.data_nics)
+      const mgmtNics = parseCsvList(ep.mgmt_nics)
+      const hasProtected = mgmtNics.length > 0 || Boolean(ep.preserved_protected)
+      const hasTestResources = dataIps.length > 0 || dataNics.length > 0 || Boolean(ep.preserved_test_resources)
       return {
         ip: ep.ip.trim(),
         port: Number(ep.port || 22),
@@ -346,6 +388,24 @@ export function createLiveVerificationWorkspace(React) {
           : { ...(ep.password ? { password: ep.password } : {}) }),
         ...(kind === 'host' && ep.default_workdir?.trim() ? { default_workdir: ep.default_workdir.trim() } : {}),
         ...(kind === 'array' && ep.default_process?.trim() ? { default_process: ep.default_process.trim() } : {}),
+        ...(kind === 'array' && Array.isArray(ep.default_log_paths) && ep.default_log_paths.length ? { default_log_paths: ep.default_log_paths } : {}),
+        ...(hasProtected ? {
+          protected: {
+            mgmt_ips: ep.preserved_protected?.mgmt_ips || [],
+            mgmt_nics: mgmtNics,
+            boot_disks: ep.preserved_protected?.boot_disks || [],
+          },
+        } : {}),
+        ...(hasTestResources ? {
+          test_resources: {
+            data_nics: dataNics,
+            data_ips: dataIps,
+            block_devices: ep.preserved_test_resources?.block_devices || [],
+            processes: ep.preserved_test_resources?.processes || [],
+            paths: ep.preserved_test_resources?.paths || [],
+            allow_reboot: ep.preserved_test_resources?.allow_reboot === true,
+          },
+        } : {}),
       }
     }
 
@@ -535,7 +595,7 @@ export function createLiveVerificationWorkspace(React) {
           h('button', { type: 'button', className: 'lv-btn', disabled: busy || testState.state === 'testing', onClick: () => void handleTestEndpoint(kind) }, testState.state === 'testing' ? '测试中…' : '测试连接')),
         testState.message ? h('div', { className: `pangea-lv-banner ${testState.state === 'ok' ? 'good' : testState.state === 'error' ? 'danger' : 'info'}`, style: { margin: '0 0 8px' } }, testState.message) : null,
         h('div', { className: 'pangea-lv-row3' },
-          h('label', { className: 'pangea-lv-field' }, h('span', null, '直连 IP'), h('input', { value: ep.ip, placeholder: kind === 'host' ? '10.10.20.11' : '10.10.20.21', onChange: e => setEp({ ip: e.target.value }) })),
+          h('label', { className: 'pangea-lv-field' }, h('span', null, '直连 IP（仅 SSH 管控）'), h('input', { value: ep.ip, placeholder: kind === 'host' ? '10.10.20.11' : '10.10.20.21', onChange: e => setEp({ ip: e.target.value }) })),
           h('label', { className: 'pangea-lv-field' }, h('span', null, 'SSH 端口'), h('input', { value: ep.port, placeholder: '22', onChange: e => setEp({ port: e.target.value }) })),
           h('label', { className: 'pangea-lv-field' }, h('span', null, '用户名'), h('input', { value: ep.username, placeholder: 'root', onChange: e => setEp({ username: e.target.value }) }))),
         h('div', { className: 'pangea-lv-grid' },
@@ -553,7 +613,19 @@ export function createLiveVerificationWorkspace(React) {
           : null,
         kind === 'array'
           ? h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认目标守护进程名（可选 · 用于 Stage-0 验 /proc/<pid>/exe）'), h('input', { value: ep.default_process || '', placeholder: '如 storage_daemon', onChange: e => setEp({ default_process: e.target.value }) }))
-          : h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认测试工作目录（可选）'), h('input', { value: ep.default_workdir || '', placeholder: '如 /root/test-work', onChange: e => setEp({ default_workdir: e.target.value }) })))
+          : h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认测试工作目录（可选）'), h('input', { value: ep.default_workdir || '', placeholder: '如 /root/test-work', onChange: e => setEp({ default_workdir: e.target.value }) })),
+        h('details', { open: Boolean(ep.data_ips || ep.data_nics || ep.mgmt_nics) || undefined, style: { marginTop: 8, borderTop: '1px solid #eef0f3', paddingTop: 6 } },
+          h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } }, '网络隔离与专用测试业务口白名单（可选 · 防误伤管理口与已有在用 IP）'),
+          h('div', { className: 'pangea-lv-grid', style: { marginTop: 8 } },
+            h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
+              h('span', null, '专用测试业务 IP（逗号分隔，如 192.168.100.11）'),
+              h('input', { value: ep.data_ips || '', placeholder: '如 192.168.100.11, 192.168.100.12', onChange: e => setEp({ data_ips: e.target.value }) })),
+            h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
+              h('span', null, '专用测试业务网口（逗号分隔，如 ens2f0, ens2f1）'),
+              h('input', { value: ep.data_nics || '', placeholder: '如 ens2f0, ens2f1', onChange: e => setEp({ data_nics: e.target.value }) })),
+            h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
+              h('span', null, '受保护管理网口（逗号分隔，留空时 Stage-0 自动识别）'),
+              h('input', { value: ep.mgmt_nics || '', placeholder: '留空自动锁定默认路由与 SSH 网口', onChange: e => setEp({ mgmt_nics: e.target.value }) })))))
     }
 
     const renderEnvDrawer = () => !envDrawerOpen ? null : h('div', {
@@ -600,10 +672,21 @@ export function createLiveVerificationWorkspace(React) {
               h('thead', null, h('tr', null, ...['环境名称', '测试主机（Host）', '存储阵列（Array）', '占用锁状态', '操作'].map(t => h('th', { key: t }, t)))),
               h('tbody', null, environments.map(env => {
                 const locked = (env.host?.ip && locks[env.host.ip]) || (env.array?.ip && locks[env.array.ip])
+                const hostDataSummary = formatEndpointDataSummary(env.host)
+                const arrayDataSummary = formatEndpointDataSummary(env.array)
                 return h('tr', { key: env.id },
                   h('td', null, h('strong', null, env.name), env.notes ? h('div', { style: { fontSize: 12, color: '#5e6773' } }, env.notes) : null),
-                  h('td', null, env.host?.ip ? `${env.host.username}@${env.host.ip}:${env.host.port}` : '未配置'),
-                  h('td', null, env.array?.ip ? h(React.Fragment, null, `${env.array.username}@${env.array.ip}:${env.array.port}`, env.array.default_process ? h('div', { style: { fontSize: 12, color: '#5e6773' } }, `进程: ${env.array.default_process}`) : null) : '未配置'),
+                  h('td', null, env.host?.ip
+                    ? h(React.Fragment, null,
+                        `${env.host.username}@${env.host.ip}:${env.host.port}`,
+                        hostDataSummary ? h('div', { style: { fontSize: 12, color: '#20765a' } }, hostDataSummary) : null)
+                    : '未配置'),
+                  h('td', null, env.array?.ip
+                    ? h(React.Fragment, null,
+                        `${env.array.username}@${env.array.ip}:${env.array.port}`,
+                        arrayDataSummary ? h('div', { style: { fontSize: 12, color: '#20765a' } }, arrayDataSummary) : null,
+                        env.array.default_process ? h('div', { style: { fontSize: 12, color: '#5e6773' } }, `进程: ${env.array.default_process}`) : null)
+                    : '未配置'),
                   h('td', null, locked ? h('span', { className: 'pangea-lv-pill warn' }, `占用中 (${locked.verify_id.slice(0, 14)})`) : h('span', { className: 'pangea-lv-pill good' }, '空闲')),
                   h('td', null, h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
                     env.array?.ip ? h('button', { type: 'button', className: 'lv-btn', onClick: () => void handleTestEndpoint('array', env.id) }, '测阵列') : null,

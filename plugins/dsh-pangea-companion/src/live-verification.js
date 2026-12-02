@@ -47,9 +47,441 @@ const serviceError = (message, statusCode = 400) => Object.assign(new Error(mess
 const shellSingleQuote = text => `'${String(text ?? '').replace(/'/g, "'\\''")}'`
 const posixPath = value => String(value ?? '').replaceAll('\\', '/')
 
+const STAGE0_TOOLS = Object.freeze(['ip', 'ethtool', 'tc', 'nvme', 'iscsiadm', 'multipath', 'fio', 'dd'])
+const NETWORK_ISOLATION_POLICY = 'host_ip / array_ip 及 protected.mgmt_* 仅为 SSH 管控通道，严禁跑业务流量、建链挂载或注入网卡故障；严禁借用或篡改未列入 test_resources.data_ips / data_nics 的已有在用 IP。若缺少隔离测试业务口/IP，立即判 blocked。'
+
 export function buildPidLookupCommand(processName) {
   const quoted = shellSingleQuote(String(processName ?? '').trim())
   return `pidof ${quoted} 2>/dev/null || pgrep -x ${quoted} 2>/dev/null`
+}
+
+export function buildStage0ProbeCommand() {
+  return [
+    'echo PANGEA_PREFLIGHT_OK',
+    "printf '%s\\n' '---PANGEA_SNAP_BEGIN---'",
+    'printf \'SSH_CONN:%s\\n\' "${SSH_CONNECTION:-}"',
+    '(ip -o route show default 2>/dev/null || true) | while IFS= read -r l; do if [ -n "$l" ]; then printf \'DEF_DEV:%s\\n\' "$l"; fi; done',
+    '(ip -o addr show 2>/dev/null || true) | while IFS= read -r l; do if [ -n "$l" ]; then printf \'ADDR:%s\\n\' "$l"; fi; done',
+    '(ip -br link show 2>/dev/null || ip -o link show 2>/dev/null || true) | while IFS= read -r l; do if [ -n "$l" ]; then printf \'LINK:%s\\n\' "$l"; fi; done',
+    `printf 'TOOLS:'; for t in ${STAGE0_TOOLS.join(' ')}; do if command -v "$t" >/dev/null 2>&1; then printf ' %s' "$t"; fi; done`,
+    "printf '\\n%s\\n' '---PANGEA_SNAP_END---'",
+  ].join('; ')
+}
+
+function normalizeNicName(raw) {
+  return String(raw || '').trim().replace(/:$/, '').replace(/@.*$/, '')
+}
+
+function normalizeSnapIp(raw) {
+  let ip = String(raw || '').trim().replace(/\/\d+$/, '')
+  if (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(ip)) ip = ip.slice(7)
+  return ip
+}
+
+function isIgnoredIp(raw) {
+  const ip = normalizeSnapIp(raw)
+  if (!ip) return true
+  const lower = ip.toLowerCase()
+  return lower.startsWith('127.') || lower === '::1' || lower.startsWith('fe80:')
+}
+
+export function parseStage0Snapshot(stdout, {
+  sshIp = '',
+  configuredMgmtIps = [],
+  configuredMgmtNics = [],
+  dataIps = [],
+  dataNics = [],
+} = {}) {
+  const text = String(stdout ?? '')
+  const beginIdx = text.indexOf('---PANGEA_SNAP_BEGIN---')
+  if (beginIdx < 0) return null
+  const afterBegin = text.slice(beginIdx + '---PANGEA_SNAP_BEGIN---'.length)
+  const endIdx = afterBegin.indexOf('---PANGEA_SNAP_END---')
+  const block = endIdx >= 0 ? afterBegin.slice(0, endIdx) : afterBegin
+
+  let sshConnIp = ''
+  const defDevs = new Set()
+  const nicIps = new Map()
+  const allNics = new Set()
+  const linkStates = {}
+  const availableTools = []
+  const seenTools = new Set()
+
+  const addNic = nic => {
+    const n = normalizeNicName(nic)
+    if (!n || n === 'lo') return ''
+    allNics.add(n)
+    if (!nicIps.has(n)) nicIps.set(n, new Set())
+    return n
+  }
+  const parseDefDevLine = payload => {
+    const s = payload.trim()
+    if (!s) return
+    const devMatch = /\bdev\s+([A-Za-z0-9._:@-]+)/.exec(s)
+    if (devMatch) {
+      const n = addNic(devMatch[1])
+      if (n) defDevs.add(n)
+    } else if (/^[A-Za-z0-9._:@-]+$/.test(s)) {
+      const n = addNic(s)
+      if (n) defDevs.add(n)
+    }
+  }
+  const parseAddrLine = payload => {
+    const s = payload.trim()
+    if (!s) return
+    const m = /^(?:\d+:\s+)?([A-Za-z0-9._:@-]+)\s+inet6?\s+([^\s/]+)(?:\/\d+)?/.exec(s)
+    if (!m) return
+    const n = addNic(m[1])
+    if (!n) return
+    const ip = normalizeSnapIp(m[2])
+    if (!isIgnoredIp(ip)) nicIps.get(n).add(ip)
+  }
+  const parseLinkLine = payload => {
+    const s = payload.trim()
+    if (!s) return
+    const oMatch = /^\d+:\s+([A-Za-z0-9._:@-]+):\s+.*?\bstate\s+(\S+)/.exec(s)
+    if (oMatch) {
+      const n = addNic(oMatch[1])
+      if (n) linkStates[n] = oMatch[2].toUpperCase()
+      return
+    }
+    const brMatch = /^([A-Za-z0-9._:@-]+)\s+([A-Za-z0-9_-]+)/.exec(s)
+    if (brMatch) {
+      const n = addNic(brMatch[1])
+      if (n) linkStates[n] = brMatch[2].toUpperCase()
+    }
+  }
+  const parseToolsLine = payload => {
+    for (const tok of payload.split(/[\s,]+/).map(v => v.trim()).filter(Boolean)) {
+      if (!seenTools.has(tok)) {
+        seenTools.add(tok)
+        availableTools.push(tok)
+      }
+    }
+  }
+
+  let currentSection = ''
+  for (const rawLine of block.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    if (line.startsWith('SSH_CONN:')) {
+      currentSection = ''
+      const parts = line.slice('SSH_CONN:'.length).trim().split(/\s+/)
+      if (parts.length >= 3) {
+        const candidate = normalizeSnapIp(parts[2])
+        if (!isIgnoredIp(candidate)) sshConnIp = candidate
+      }
+    } else if (line.startsWith('DEF_DEV:') || line.startsWith('DEF_ROUTE:')) {
+      const rest = line.slice(line.indexOf(':') + 1)
+      currentSection = rest.trim() ? '' : 'DEF_DEV'
+      if (rest.trim()) parseDefDevLine(rest)
+    } else if (line.startsWith('ADDR:')) {
+      const rest = line.slice('ADDR:'.length)
+      currentSection = rest.trim() ? '' : 'ADDR'
+      if (rest.trim()) parseAddrLine(rest)
+    } else if (line.startsWith('LINK:')) {
+      const rest = line.slice('LINK:'.length)
+      currentSection = rest.trim() ? '' : 'LINK'
+      if (rest.trim()) parseLinkLine(rest)
+    } else if (line.startsWith('TOOLS:')) {
+      const rest = line.slice('TOOLS:'.length)
+      currentSection = rest.trim() ? '' : 'TOOLS'
+      if (rest.trim()) parseToolsLine(rest)
+    } else if (currentSection === 'DEF_DEV') {
+      parseDefDevLine(line)
+    } else if (currentSection === 'ADDR') {
+      parseAddrLine(line)
+    } else if (currentSection === 'LINK') {
+      parseLinkLine(line)
+    } else if (currentSection === 'TOOLS') {
+      parseToolsLine(line)
+    }
+  }
+
+  const mgmtIps = new Set()
+  const mgmtNics = new Set()
+  const cleanSshIp = normalizeSnapIp(sshIp)
+  if (!isIgnoredIp(cleanSshIp)) mgmtIps.add(cleanSshIp)
+  if (sshConnIp) mgmtIps.add(sshConnIp)
+  for (const ip of configuredMgmtIps || []) {
+    const clean = normalizeSnapIp(ip)
+    if (!isIgnoredIp(clean)) mgmtIps.add(clean)
+  }
+  const explicitDataNics = new Set((dataNics || []).map(normalizeNicName).filter(n => n && n !== 'lo'))
+  for (const nic of configuredMgmtNics || []) {
+    const n = normalizeNicName(nic)
+    if (n && n !== 'lo') mgmtNics.add(n)
+  }
+  for (const n of defDevs) {
+    if (!explicitDataNics.has(n)) mgmtNics.add(n)
+  }
+
+  for (const [nic, ips] of nicIps.entries()) {
+    for (const ip of ips) {
+      if (mgmtIps.has(ip)) mgmtNics.add(nic)
+    }
+  }
+  for (const nic of mgmtNics) {
+    for (const ip of nicIps.get(nic) || []) {
+      mgmtIps.add(ip)
+    }
+  }
+
+  const whitelistedDataNics = new Set(
+    (dataNics || []).map(normalizeNicName).filter(n => n && n !== 'lo' && !mgmtNics.has(n)),
+  )
+  const whitelistedDataIps = new Set(
+    (dataIps || []).map(normalizeSnapIp).filter(ip => !isIgnoredIp(ip) && !mgmtIps.has(ip)),
+  )
+
+  for (const nic of whitelistedDataNics) {
+    for (const ip of nicIps.get(nic) || []) {
+      if (!mgmtIps.has(ip)) whitelistedDataIps.add(ip)
+    }
+  }
+  for (const [nic, ips] of nicIps.entries()) {
+    if (mgmtNics.has(nic) || whitelistedDataNics.has(nic) || ips.size === 0) continue
+    if ([...ips].every(ip => whitelistedDataIps.has(ip))) {
+      whitelistedDataNics.add(nic)
+    }
+  }
+
+  const unlistedInUseNics = new Set()
+  const unlistedInUseIps = new Set()
+  const unconfiguredNics = new Set()
+
+  for (const nic of allNics) {
+    const ips = nicIps.get(nic) || new Set()
+    for (const ip of ips) {
+      if (!mgmtIps.has(ip) && !whitelistedDataIps.has(ip)) {
+        unlistedInUseIps.add(ip)
+      }
+    }
+    if (mgmtNics.has(nic) || whitelistedDataNics.has(nic)) continue
+    if (ips.size > 0) unlistedInUseNics.add(nic)
+    else unconfiguredNics.add(nic)
+  }
+
+  return {
+    ...(sshConnIp ? { ssh_local_ip: sshConnIp } : {}),
+    mgmt_nics: [...mgmtNics],
+    mgmt_ips: [...mgmtIps],
+    whitelisted_data_nics: [...whitelistedDataNics],
+    whitelisted_data_ips: [...whitelistedDataIps],
+    unlisted_in_use_nics: [...unlistedInUseNics],
+    unlisted_in_use_ips: [...unlistedInUseIps],
+    unconfigured_nics: [...unconfiguredNics],
+    link_states: linkStates,
+    available_tools: availableTools,
+  }
+}
+
+const NIC_MUTATION_PATTERNS = [
+  /(?:^|[;&|(\n]\s*)(?:sudo\s+)?ip\s+(?:-[0-9A-Za-z]+\s+)*(?:link|l)\s+set\s+(?:dev\s+)?([A-Za-z0-9._:@-]+)\s+[^\n;&|]*\b(?:down|up|mtu|master|nomaster)\b/gi,
+  /(?:^|[;&|(\n]\s*)(?:sudo\s+)?ip\s+(?:-[0-9A-Za-z]+\s+)*(?:link|l)\s+set\s+[^\n;&|]*\b(?:down|up)\b[^\n;&|]*\bdev\s+([A-Za-z0-9._:@-]+)\b/gi,
+  /(?:^|[;&|(\n]\s*)(?:sudo\s+)?ifconfig\s+([A-Za-z0-9._:@-]+)\s+(?:[^\n;&|]*\b(?:down|up|del|add|netmask|mtu)\b|[0-9a-fA-F:./]+)/gi,
+  /(?:^|[;&|(\n]\s*)(?:sudo\s+)?(?:ifdown|ifup)\s+(?:-[A-Za-z0-9-]+\s+)*([A-Za-z0-9._:@-]+)\b/gi,
+  /(?:^|[;&|(\n]\s*)(?:sudo\s+)?ip\s+(?:-[0-9A-Za-z]+\s+)*(?:addr|address|a|route|r)\s+(?:add|del|delete|change|replace|flush)\b[^\n;&|]*\bdev\s+([A-Za-z0-9._:@-]+)\b/gi,
+  /(?:^|[;&|(\n]\s*)(?:sudo\s+)?nmcli\s+(?:dev|device|d)\s+(?:disconnect|down|modify|set|delete|reapply)\s+([A-Za-z0-9._:@-]+)\b/gi,
+  /(?:^|[;&|(\n]\s*)(?:sudo\s+)?ethtool\s+(?:-[rs]|--reset|--change)\s+([A-Za-z0-9._:@-]+)\b/gi,
+  /(?:^|[;&|(\n]\s*)(?:sudo\s+)?tc\s+(?:-[0-9A-Za-z]+\s+)*(?:qdisc|filter|class)\s+(?:add|del|delete|change|replace)\b[^\n;&|]*\bdev\s+([A-Za-z0-9._:@-]+)\b/gi,
+]
+
+const IP_MUTATION_SEGMENT_RE = /(?:^|[\s(])(?:sudo\s+)?(?:ip\s+(?:-[0-9A-Za-z]+\s+)*(?:addr|address|a|route|r)\s+(?:add|del|delete|change|replace|flush)\b|ifconfig\b)/i
+const DATA_PLANE_SEGMENT_RE = /(?:^|[\s(])(?:sudo\s+)?(?:nvme\s+(?:connect(?:-all)?|discover)\b|iscsiadm\b|iperf3?\b|netperf\b|hping3\b|ping\b[^\n]*?(?:\s-[A-Za-z]*f\b|\s-i\s*0(?:\.0+)?\b))/i
+
+function containsExactIp(text, ip) {
+  const clean = normalizeSnapIp(ip)
+  if (!clean) return false
+  const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  if (clean.includes(':')) {
+    return new RegExp(`(?<![0-9A-Za-z_:])${escaped}(?![0-9A-Za-z_:])`, 'i').test(text)
+  }
+  return new RegExp(`(?<![0-9A-Za-z_.])${escaped}(?![0-9A-Za-z_.])`).test(text)
+}
+
+export function checkRuntimeNetworkIsolation(command, targetNode = null, allMgmtIps = []) {
+  const activeLines = String(command ?? '')
+    .replace(/\\\r?\n/g, ' ')
+    .split(/\r?\n/)
+    .filter(line => !line.trim().startsWith('#'))
+  const normalizedCmd = activeLines.join('\n')
+  if (!normalizedCmd.trim()) return { blocked: false, code: 'OK', reason: '' }
+
+  const mgmtNics = new Set((targetNode?.protected?.mgmt_nics || []).map(normalizeNicName).filter(Boolean))
+  const dataNics = new Set((targetNode?.test_resources?.data_nics || []).map(normalizeNicName).filter(Boolean))
+  const inUseNics = new Set(
+    (targetNode?.protected?.in_use_nics || [])
+      .map(normalizeNicName)
+      .filter(n => n && !mgmtNics.has(n) && !dataNics.has(n)),
+  )
+
+  const mgmtIps = new Set(
+    [
+      ...(targetNode?.protected?.mgmt_ips || []),
+      ...(allMgmtIps || []),
+      targetNode?.ssh?.ip || '',
+      targetNode?.ip || '',
+    ]
+      .map(normalizeSnapIp)
+      .filter(ip => !isIgnoredIp(ip)),
+  )
+  const dataIps = new Set(
+    (targetNode?.test_resources?.data_ips || [])
+      .map(normalizeSnapIp)
+      .filter(ip => !isIgnoredIp(ip)),
+  )
+  const inUseIps = new Set(
+    (targetNode?.protected?.in_use_ips || [])
+      .map(normalizeSnapIp)
+      .filter(ip => !isIgnoredIp(ip) && !mgmtIps.has(ip) && !dataIps.has(ip)),
+  )
+
+  for (const pattern of NIC_MUTATION_PATTERNS) {
+    for (const match of normalizedCmd.matchAll(pattern)) {
+      const nic = normalizeNicName(match[1])
+      if (!nic) continue
+      if (mgmtNics.has(nic)) {
+        return {
+          blocked: true,
+          code: 'PROTECTED_MGMT_NIC',
+          reason: `禁止修改、重置或闪断受保护的管理网口「${nic}」（管理通道物理禁区）`,
+        }
+      }
+      if (inUseNics.has(nic)) {
+        return {
+          blocked: true,
+          code: 'UNLISTED_IN_USE_NIC',
+          reason: `禁止修改或闪断未列入 test_resources.data_nics 白名单的已有在用网口「${nic}」`,
+        }
+      }
+    }
+  }
+
+  const segments = normalizedCmd
+    .split(/\r?\n|[;&|]+/)
+    .map(s => s.trim())
+    .filter(s => s && !s.startsWith('#'))
+
+  for (const seg of segments) {
+    if (IP_MUTATION_SEGMENT_RE.test(seg)) {
+      for (const ip of mgmtIps) {
+        if (containsExactIp(seg, ip)) {
+          return {
+            blocked: true,
+            code: 'PROTECTED_MGMT_IP',
+            reason: `禁止删除或修改受保护的管理面 IP「${ip}」`,
+          }
+        }
+      }
+      for (const ip of inUseIps) {
+        if (containsExactIp(seg, ip)) {
+          return {
+            blocked: true,
+            code: 'UNLISTED_IN_USE_IP',
+            reason: `禁止删除或修改未列入 test_resources.data_ips 白名单的已有在用 IP「${ip}」`,
+          }
+        }
+      }
+    }
+    if (DATA_PLANE_SEGMENT_RE.test(seg)) {
+      for (const ip of mgmtIps) {
+        if (containsExactIp(seg, ip)) {
+          return {
+            blocked: true,
+            code: 'MGMT_IP_DATA_PLANE_FORBIDDEN',
+            reason: `禁止向 SSH 管理面 IP「${ip}」发起业务挂载、打流或网络压测（仅允许使用专用测试业务口 test_resources.data_ips）`,
+          }
+        }
+      }
+    }
+  }
+
+  return { blocked: false, code: 'OK', reason: '' }
+}
+
+function buildRuntimeProtectionState(environment, resolvedHosts = {}, snapshots = {}) {
+  const nodes = {}
+  const allMgmtIpsSet = new Set()
+  for (const target of ['host', 'array']) {
+    const ep = environment?.[target]
+    if (!ep) continue
+    const sshIp = resolvedHosts?.[target]?.host || ep.ip || ''
+    const rawProt = ep.protected && typeof ep.protected === 'object' ? ep.protected : {}
+    const rawTest = ep.test_resources && typeof ep.test_resources === 'object' ? ep.test_resources : {}
+    const snap = snapshots?.[target] || null
+    const mgmtIps = [...new Set([
+      ...(rawProt.mgmt_ips || []),
+      ...(snap?.mgmt_ips || []),
+      sshIp,
+    ].map(normalizeSnapIp).filter(ip => !isIgnoredIp(ip)))]
+    for (const ip of mgmtIps) allMgmtIpsSet.add(ip)
+    const mgmtNics = [...new Set([
+      ...(rawProt.mgmt_nics || []),
+      ...(snap?.mgmt_nics || []),
+    ].map(normalizeNicName).filter(n => n && n !== 'lo'))]
+    const dataNics = [...new Set([
+      ...(rawTest.data_nics || []),
+      ...(snap?.whitelisted_data_nics || []),
+    ].map(normalizeNicName).filter(n => n && n !== 'lo' && !mgmtNics.includes(n)))]
+    const dataIps = [...new Set([
+      ...(rawTest.data_ips || []),
+      ...(snap?.whitelisted_data_ips || []),
+    ].map(normalizeSnapIp).filter(ip => !isIgnoredIp(ip) && !mgmtIps.includes(ip)))]
+    const inUseNics = [...new Set(
+      (snap?.unlisted_in_use_nics || [])
+        .map(normalizeNicName)
+        .filter(n => n && !mgmtNics.includes(n) && !dataNics.includes(n)),
+    )]
+    const inUseIps = [...new Set(
+      (snap?.unlisted_in_use_ips || [])
+        .map(normalizeSnapIp)
+        .filter(ip => !isIgnoredIp(ip) && !mgmtIps.includes(ip) && !dataIps.includes(ip)),
+    )]
+    nodes[target] = {
+      id: target,
+      ip: sshIp,
+      ssh: { ip: sshIp },
+      protected: {
+        mgmt_ips: mgmtIps,
+        mgmt_nics: mgmtNics,
+        boot_disks: [...(rawProt.boot_disks || [])],
+        in_use_nics: inUseNics,
+        in_use_ips: inUseIps,
+      },
+      test_resources: {
+        data_nics: dataNics,
+        data_ips: dataIps,
+        block_devices: [...(rawTest.block_devices || [])],
+        processes: [...(rawTest.processes || [])],
+        paths: [...(rawTest.paths || [])],
+        allow_reboot: rawTest.allow_reboot === true,
+      },
+    }
+  }
+  return { nodes, allMgmtIps: [...allMgmtIpsSet] }
+}
+
+function buildInputEnvironmentPayload(environment) {
+  return {
+    name: environment.name,
+    ...(environment.service_topology ? { service_topology: environment.service_topology } : {}),
+    ...(environment.stimulus_playbook ? { stimulus_playbook: environment.stimulus_playbook } : {}),
+    network_isolation_policy: NETWORK_ISOLATION_POLICY,
+    has_host: Boolean(environment.host),
+    host_ip: environment.host?.ip || '',
+    host_mgmt_ssh_ip: environment.host?.ip || '',
+    host_default_workdir: environment.host?.default_workdir || '',
+    ...(environment.host?.protected ? { host_protected: environment.host.protected } : {}),
+    ...(environment.host?.test_resources ? { host_test_resources: environment.host.test_resources } : {}),
+    has_array: Boolean(environment.array),
+    array_ip: environment.array?.ip || '',
+    array_mgmt_ssh_ip: environment.array?.ip || '',
+    array_default_process: environment.array?.default_process || '',
+    array_default_log_paths: environment.array?.default_log_paths || [],
+    ...(environment.array?.protected ? { array_protected: environment.array.protected } : {}),
+    ...(environment.array?.test_resources ? { array_test_resources: environment.array.test_resources } : {}),
+  }
 }
 
 function parsePidList(stdout) {
@@ -208,7 +640,7 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     : ''
   return [
     '你正在执行 PANGEA「真机风险动态核验」任务。所有远端真机 SSH 操作必须且只能通过宿主受控网关 CLI 执行，严禁尝试直接 ssh 或读取凭据文件。',
-    `任务输入 JSON：${posixPath(inputPath)}（含待核验风险/用例完整步骤与双判据、打桩 points/profiles、环境业务拓扑与激励工具手册、冻结测试工具参考路径及 Stage-0 基线）。`,
+    `任务输入 JSON：${posixPath(inputPath)}（含待核验风险/用例完整步骤与双判据、打桩 points/profiles、环境业务拓扑与激励工具手册、冻结测试工具参考路径及 Stage-0 基线与网卡/IP/工具快照）。`,
     ...(hasKnowledgePack ? [
       '已挂载只读 Knowledge Pack（见 input.json.knowledge_catalog）：优先复用其中已转正（verified/human_attested）原子能力卡与白盒 code_cli_hints；严禁修改知识包文件，如遇卡片命令在当前固件版本失配，请在最终结果 JSON 的可选字段 card_feedback:[{card_id,command_id,error_summary}] 中记账。',
     ] : []),
@@ -224,22 +656,32 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     `  ${cli} bg-stop ${cfgFlag} --job-id "<job_id>"`,
     `- 交互式 PTY（如 Array 侧 diagnose_usr -> attach -> 子命令，exchanges-file 为 JSON 数组 [{send, expect, timeout_seconds}]）：`,
     `  ${cli} interactive ${cfgFlag} --target array --exchanges-file "<scratch内json文件>"`,
-    `- 登记异常兜底清理命令（在开启任何桩开关或创建控制文件前先登记，确保异常中断也能恢复真机）：`,
+    `- 登记异常兜底清理命令（在开启任何桩开关或创建控制文件前先登记；多条清理支持 --items-file 一次批量登记）：`,
     `  ${cli} register-cleanup ${cfgFlag} --target host|array --cmd "<撤桩/清理命令>" --desc "<说明>"`,
+    `  ${cli} register-cleanup ${cfgFlag} --items-file "<scratch内JSON数组文件:[{target,command,description}]>"`,
+    '',
+    '管理口与在用 IP 物理禁区（最高红线）：',
+    '- host_ip / array_ip（及 host_mgmt_ssh_ip / array_mgmt_ssh_ip、mgmt_ips / mgmt_nics）仅用于管控 SSH，严禁用于 nvme connect / iscsiadm / 业务打流 / 端口闪断。',
+    '- 严禁擅自借用、删除、修改或断连机器上未列入 test_resources.data_ips / data_nics（且未在 service_topology / instructions 明确指定为专用测试口）的已有在用 IP。',
+    '- 若用例需业务口打流或链路故障而环境缺少隔离测试业务口/IP，在只读阶段直接输出 verdict="blocked" 并写明缺少隔离测试业务口，严禁拿管理口或已有业务 IP 硬测。',
+    '',
+    '极速核验与合并调用纪律：',
+    '- 直接复用 input.json.preflight（含 baseline 与 snapshots 网卡/IP/工具快照），禁止对已知的网卡、PID、常见工具做重复单行探活。',
+    '- 同一节点多步检查或操作合并写入 scratch 脚本通过 --cmd-file 一次执行；多条清理优先通过 register-cleanup --items-file 一次批量登记。',
     '',
     '四级命令寻址优先级（严禁凭空猜测私有命令）：',
     '1. 控桩与查命中：严格按 input.json 的 points[].enable / disable / observe 与 profiles[].safety 操作（如 diagnose_usr -> attach 或 /dev/shm 单次控制文件）。',
-    '2. 业务激励命令来源（按优先级依次读取）：① input.json.instructions → ② environment.service_topology 与 environment.stimulus_playbook（业务口 IP / 已建测试 LUN / Host 现有发包 CLI）→ ③ profiles[].steps 与 targets[].tool_notes → ④ 只读读取本地冻结的 tool_reference_files 或源码 CLI 注册表确认参数。',
-    '3. Phase 1 只读探活（零副作用）：先确认激励工具存在（which/--help）、现有业务对象（LUN/会话/端口）就绪、日志可读；若缺少专用发包器或需要破坏性新建存储池/网口才能测，立即停机输出 verdict="blocked" 并写明缺什么，严禁硬闯或瞎凑无关命令。',
+    '2. 业务激励命令来源（按优先级依次读取）：① input.json.instructions → ② environment.service_topology 与 environment.stimulus_playbook（专用业务口 IP / 已建测试 LUN / Host 现有发包 CLI）→ ③ profiles[].steps 与 targets[].tool_notes → ④ 只读读取本地冻结的 tool_reference_files 或源码 CLI 注册表确认参数。',
+    '3. Phase 1 只读探活（零副作用）：结合 preflight 快照一次性确认激励工具、现有业务对象（LUN/会话/专用测试业务端口）就绪、日志可读；若缺少专用发包器、缺少隔离测试业务口/IP 或需要破坏性新建存储池/网口才能测，立即停机输出 verdict="blocked" 并写明缺什么，严禁硬闯或瞎凑无关命令。',
     '4. Phase 2–4 挂桩激励与判定：① 先 register-cleanup 登记撤桩命令 → ② 开桩并下发业务激励 → ③ 核验 Array 实际命中日志（observe）与系统后果（对照 targets[].external_observation 与 exclusion_condition）→ ④ 主动撤桩并核验真机恢复。',
     '',
     '刚性刹车纪律与四态枚举：',
-    '- 宿主网关内置防误操作安全带（拦截整机 reboot/poweroff/mkfs/写块设备/sysrq/断管理口/杀 sshd 等明显破坏性命令，并非安全沙箱）；每个目标必须引用真实 command_id，禁止伪造。',
+    '- 宿主网关内置防误操作安全带（拦截整机 reboot/poweroff/mkfs/写块设备/sysrq/断管理口与未授权在用网口/向管理口打流/杀 sshd 等破坏性命令，并非安全沙箱）；每个目标必须引用真实 command_id，禁止伪造。',
     '- 零命中铁律：打桩模式下，只要未观测到非零桩命中（hits=0 或无命中），哪怕业务命令 exit 0，也严禁判为 confirmed 或 excluded（宿主校验会拒收），必须按实情判为 not_triggered。',
     '- "confirmed"：桩实际命中（hits > 0）且复现了预期风险现象/异常后果（崩溃、PID 重生、ASAN、泄漏增长或脏状态）；',
     '- "excluded"：桩实际命中（hits > 0）、业务路径已覆盖，但真机完整容错/排空未发生所述风险且符合排除条件；',
     '- "not_triggered"：执行完成但目标桩点未命中，无法定性；',
-    '- "blocked"：环境、权限、前置对象或激励工具缺失导致无法完成核验。',
+    '- "blocked"：环境、隔离测试业务口/IP、权限、前置对象或激励工具缺失导致无法完成核验。',
     '',
     `输出 JSON 格式写入 ${posixPath(outputPath)}：`,
     '{"summary":"总体核验摘要","items":[{"target_key":"<输入中的target_key>","verdict":"confirmed|excluded|not_triggered|blocked","hits":"如 INJ-001=1","evidence_command_ids":["cmd-0001"],"observed_behavior":"实际观察到的现象与关键日志","cleanup_verified":true,"notes":"补充说明或排查建议"}]}',
@@ -611,6 +1053,7 @@ export class LiveVerificationService {
         const preflight = await this.runPreflight({
           record,
           environment,
+          resolvedHosts,
           replaceFiles,
           execLogged: (t, cmd, opts = {}) => pvSession.execInternalSsh(t, cmd, {
             timeoutMs: opts.timeoutMs ?? 60_000,
@@ -638,6 +1081,21 @@ export class LiveVerificationService {
         }
         signal.throwIfAborted()
 
+        const { nodes: runtimeNodes, allMgmtIps } = buildRuntimeProtectionState(
+          environment,
+          resolvedHosts,
+          preflight.snapshots || {},
+        )
+        for (const [target, rtNode] of Object.entries(runtimeNodes)) {
+          const mergedMgmtIps = [...new Set([...rtNode.protected.mgmt_ips, ...allMgmtIps])]
+          pvSession.applyRuntimeNodeProtection?.(target, {
+            mgmt_nics: rtNode.protected.mgmt_nics,
+            mgmt_ips: mergedMgmtIps,
+            in_use_nics: rtNode.protected.in_use_nics,
+            in_use_ips: rtNode.protected.in_use_ips,
+          })
+        }
+
         record.status = 'running'
         record.gate_phase = pvSession.getPhase()
         await this.saveRecord(dataRoot, record)
@@ -657,18 +1115,7 @@ export class LiveVerificationService {
         await writeFile(inputPath, `${JSON.stringify({
           verify_id: record.id,
           mode: record.mode,
-          environment: {
-            name: environment.name,
-            ...(environment.service_topology ? { service_topology: environment.service_topology } : {}),
-            ...(environment.stimulus_playbook ? { stimulus_playbook: environment.stimulus_playbook } : {}),
-            has_host: Boolean(environment.host),
-            host_ip: environment.host?.ip || '',
-            host_default_workdir: environment.host?.default_workdir || '',
-            has_array: Boolean(environment.array),
-            array_ip: environment.array?.ip || '',
-            array_default_process: environment.array?.default_process || '',
-            array_default_log_paths: environment.array?.default_log_paths || [],
-          },
+          environment: buildInputEnvironmentPayload(environment),
           preflight: record.preflight,
           targets: record.targets,
           ...(analysisContext ? { analysis_context: analysisContext } : {}),
@@ -775,6 +1222,7 @@ export class LiveVerificationService {
     let seq = 0
     const validCommandIds = new Set()
     const registeredCleanups = []
+    let { nodes: runtimeNodes, allMgmtIps } = buildRuntimeProtectionState(environment, resolvedHosts, {})
     const sshSessions = {}
     if (typeof this.ssh?.createSession === 'function') {
       if (resolvedHosts.host) sshSessions.host = this.ssh.createSession(resolvedHosts.host)
@@ -812,6 +1260,14 @@ export class LiveVerificationService {
           })
           return { ...signed, success: false }
         }
+        const isoCheck = checkRuntimeNetworkIsolation(command, runtimeNodes[target], allMgmtIps)
+        if (isoCheck.blocked) {
+          const signed = await appendTranscript({
+            phase, target, kind: 'exec', command, blocked: true, code: isoCheck.code, exit_code: null,
+            duration_ms: 0, stdout: '', stderr: '', error: isoCheck.reason,
+          })
+          return { ...signed, success: false }
+        }
       }
       const res = await this.ssh.exec(alias, command, timeoutMs, {
         guard: false,
@@ -833,7 +1289,7 @@ export class LiveVerificationService {
     let gatewayServer = null
     try {
       // Stage 0: Host Pre-flight
-      const preflight = await this.runPreflight({ record, environment, replaceFiles, execLogged: (t, cmd, opts) => execLogged(t, cmd, { ...opts, execSignal: signal }) })
+      const preflight = await this.runPreflight({ record, environment, resolvedHosts, replaceFiles, execLogged: (t, cmd, opts) => execLogged(t, cmd, { ...opts, execSignal: signal }) })
       record.preflight = preflight
       if (!preflight.ok) {
         record.status = 'blocked'
@@ -851,6 +1307,10 @@ export class LiveVerificationService {
         return
       }
       signal.throwIfAborted()
+
+      const updatedProtection = buildRuntimeProtectionState(environment, resolvedHosts, preflight.snapshots || {})
+      runtimeNodes = updatedProtection.nodes
+      allMgmtIps = updatedProtection.allMgmtIps
 
       // Transition to running and start ephemeral loopback SSH gateway
       record.status = 'running'
@@ -884,13 +1344,18 @@ export class LiveVerificationService {
             return respond(result.blocked ? 403 : 200, result)
           }
           if (route === '/bg-start') {
+            const alias = resolveAlias(body.target)
             const cmd = String(body.command || '')
             const check = checkDangerousCommand(cmd)
             if (check.blocked) {
               const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, blocked: true, exit_code: null, duration_ms: 0, stdout: '', stderr: '', error: check.reason })
               return respond(403, signed)
             }
-            const alias = resolveAlias(body.target)
+            const isoCheck = checkRuntimeNetworkIsolation(cmd, runtimeNodes[body.target], allMgmtIps)
+            if (isoCheck.blocked) {
+              const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, blocked: true, code: isoCheck.code, exit_code: null, duration_ms: 0, stdout: '', stderr: '', error: isoCheck.reason })
+              return respond(403, signed)
+            }
             const job = await this.ssh.start(alias, cmd, { ownerId: record.id, guard: false, host: resolvedHosts[body.target] || null })
             const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, job_id: job.job_id, blocked: false, exit_code: job.exit_code, duration_ms: 0, stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) })
             return respond(200, { ...job, command_id: signed.command_id })
@@ -906,6 +1371,7 @@ export class LiveVerificationService {
             return respond(200, { ...job, command_id: signed.command_id })
           }
           if (route === '/interactive') {
+            const alias = resolveAlias(body.target)
             const exchanges = Array.isArray(body.exchanges) ? body.exchanges : []
             for (const ex of exchanges) {
               const check = checkDangerousCommand(ex?.send)
@@ -913,8 +1379,12 @@ export class LiveVerificationService {
                 const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'interactive', command: String(ex?.send || ''), blocked: true, exit_code: null, duration_ms: 0, stdout: '', stderr: '', error: check.reason })
                 return respond(403, signed)
               }
+              const isoCheck = checkRuntimeNetworkIsolation(ex?.send, runtimeNodes[body.target], allMgmtIps)
+              if (isoCheck.blocked) {
+                const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'interactive', command: String(ex?.send || ''), blocked: true, code: isoCheck.code, exit_code: null, duration_ms: 0, stdout: '', stderr: '', error: isoCheck.reason })
+                return respond(403, signed)
+              }
             }
-            const alias = resolveAlias(body.target)
             const resInteractive = await this.ssh.interactive(alias, exchanges, { guard: false, host: resolvedHosts[body.target] || null, session: sshSessions[body.target] || null, signal })
             const signed = await appendTranscript({
               phase: 'worker', target: body.target, kind: 'interactive',
@@ -928,13 +1398,27 @@ export class LiveVerificationService {
             return respond(200, { ...resInteractive, command_id: signed.command_id })
           }
           if (route === '/register-cleanup') {
-            const cmd = String(body.command || '').trim()
-            if (!cmd) return respond(400, { error: 'command 不能为空' })
-            const check = checkDangerousCommand(cmd)
-            if (check.blocked) return respond(403, { blocked: true, error: check.reason })
-            resolveAlias(body.target)
-            const entry = { target: body.target, command: cmd, description: String(body.description || '').trim(), registered_at: new Date().toISOString() }
-            registeredCleanups.push(entry)
+            const rawItems = Array.isArray(body.items) ? body.items : [body]
+            if (rawItems.length === 0) return respond(400, { error: 'items 不能为空' })
+            const toAdd = []
+            const now = new Date().toISOString()
+            for (const raw of rawItems) {
+              if (!raw || typeof raw !== 'object') return respond(400, { error: 'cleanup 项必须是对象' })
+              const cmd = String(raw.command ?? raw.cmd ?? '').trim()
+              if (!cmd) return respond(400, { error: 'command 不能为空' })
+              const check = checkDangerousCommand(cmd)
+              if (check.blocked) return respond(403, { blocked: true, error: check.reason })
+              resolveAlias(raw.target)
+              const isoCheck = checkRuntimeNetworkIsolation(cmd, runtimeNodes[raw.target], allMgmtIps)
+              if (isoCheck.blocked) return respond(403, { blocked: true, code: isoCheck.code, error: isoCheck.reason })
+              toAdd.push({
+                target: raw.target,
+                command: cmd,
+                description: String(raw.description ?? raw.desc ?? '').trim(),
+                registered_at: now,
+              })
+            }
+            registeredCleanups.push(...toAdd)
             record.registered_cleanups = [...registeredCleanups]
             await this.saveRecord(dataRoot, record)
             return respond(200, { ok: true, count: registeredCleanups.length })
@@ -966,18 +1450,7 @@ export class LiveVerificationService {
       await writeFile(inputPath, `${JSON.stringify({
         verify_id: record.id,
         mode: record.mode,
-        environment: {
-          name: environment.name,
-          ...(environment.service_topology ? { service_topology: environment.service_topology } : {}),
-          ...(environment.stimulus_playbook ? { stimulus_playbook: environment.stimulus_playbook } : {}),
-          has_host: Boolean(environment.host),
-          host_ip: environment.host?.ip || '',
-          host_default_workdir: environment.host?.default_workdir || '',
-          has_array: Boolean(environment.array),
-          array_ip: environment.array?.ip || '',
-          array_default_process: environment.array?.default_process || '',
-          array_default_log_paths: environment.array?.default_log_paths || [],
-        },
+        environment: buildInputEnvironmentPayload(environment),
         preflight: record.preflight,
         targets: record.targets,
         ...(analysisContext ? { analysis_context: analysisContext } : {}),
@@ -1089,30 +1562,25 @@ export class LiveVerificationService {
     }
   }
 
-  async runPreflight({ record, environment, replaceFiles = [], execLogged }) {
+  async runPreflight({ record, environment, resolvedHosts = {}, replaceFiles = [], execLogged }) {
     const commandIds = []
     const checks = []
+    const snapshots = {}
     const endpointsToCheck = [
       ...(environment.host ? ['host'] : []),
       ...(environment.array ? ['array'] : []),
     ]
-    for (const target of endpointsToCheck) {
+    const probeCmd = buildStage0ProbeCommand()
+    const probeSettled = await Promise.all(endpointsToCheck.map(async target => {
       try {
-        const res = await execLogged(target, 'echo PANGEA_PREFLIGHT_OK', { timeoutMs: 15_000, guard: false, phase: 'preflight' })
-        commandIds.push(res.command_id)
-        const ok = res.success && /PANGEA_PREFLIGHT_OK/.test(res.stdout || '')
-        checks.push({ kind: 'ssh', target, ok, command_id: res.command_id, detail: ok ? 'SSH 连通正常' : (res.error || res.stderr || `exit ${res.exit_code}`) })
-        if (!ok) {
-          return {
-            ok: false,
-            error: `${target === 'array' ? '存储阵列' : '测试主机'} SSH 连通预检失败：${res.error || res.stderr || `exit ${res.exit_code}`}`,
-            guidance: '请检查目标 IP、端口、用户名、凭据及网络直连状态。',
-            checks,
-            command_ids: commandIds,
-            baseline: null,
-          }
-        }
+        const res = await execLogged(target, probeCmd, { timeoutMs: 15_000, guard: false, phase: 'preflight' })
+        return { target, res, error: null }
       } catch (error) {
+        return { target, res: null, error }
+      }
+    }))
+    for (const { target, res, error } of probeSettled) {
+      if (error) {
         return {
           ok: false,
           error: `${target === 'array' ? '存储阵列' : '测试主机'} SSH 连接异常：${error.message}`,
@@ -1122,6 +1590,28 @@ export class LiveVerificationService {
           baseline: null,
         }
       }
+      commandIds.push(res.command_id)
+      const ok = res.success && /PANGEA_PREFLIGHT_OK/.test(res.stdout || '')
+      checks.push({ kind: 'ssh', target, ok, command_id: res.command_id, detail: ok ? 'SSH 连通正常' : (res.error || res.stderr || `exit ${res.exit_code}`) })
+      if (!ok) {
+        return {
+          ok: false,
+          error: `${target === 'array' ? '存储阵列' : '测试主机'} SSH 连通预检失败：${res.error || res.stderr || `exit ${res.exit_code}`}`,
+          guidance: '请检查目标 IP、端口、用户名、凭据及网络直连状态。',
+          checks,
+          command_ids: commandIds,
+          baseline: null,
+        }
+      }
+      const ep = environment[target]
+      const snap = parseStage0Snapshot(res.stdout, {
+        sshIp: resolvedHosts?.[target]?.host || ep?.ip || '',
+        configuredMgmtIps: ep?.protected?.mgmt_ips || [],
+        configuredMgmtNics: ep?.protected?.mgmt_nics || [],
+        dataIps: ep?.test_resources?.data_ips || [],
+        dataNics: ep?.test_resources?.data_nics || [],
+      })
+      if (snap) snapshots[target] = snap
     }
 
     const baseline = { process: record.target_process || '', pid: record.target_pid || '', binary_path: record.target_binary || '' }
@@ -1158,7 +1648,8 @@ export class LiveVerificationService {
           } else {
             baseline.binary_path = verifyTarget
             let unreadableReason = ''
-            for (const marker of record.marker_strings) {
+            if (record.marker_strings.length === 1) {
+              const marker = record.marker_strings[0]
               const cmd = `grep -aFq -- ${shellSingleQuote(marker)} ${shellSingleQuote(verifyTarget)}`
               const res = await execLogged('array', cmd, { timeoutMs: 20_000, guard: false, phase: 'preflight' })
               commandIds.push(res.command_id)
@@ -1166,11 +1657,33 @@ export class LiveVerificationService {
                 unreadableReason = (res.stderr || res.error || `grep exit ${res.exit_code}`).trim()
                 checks.push({ kind: 'marker', target: 'array', marker, binary: verifyTarget, ok: false, command_id: res.command_id, detail: unreadableReason })
                 warnings.push(`Stage-0 验包未能读取目标二进制 ${verifyTarget}（${unreadableReason}），已跳过自动验包并继续执行。`)
-                break
+              } else {
+                const ok = res.exit_code === 0
+                checks.push({ kind: 'marker', target: 'array', marker, binary: verifyTarget, ok, command_id: res.command_id })
+                if (!ok) missingMarkers.push(marker)
               }
-              const ok = res.exit_code === 0
-              checks.push({ kind: 'marker', target: 'array', marker, binary: verifyTarget, ok, command_id: res.command_id })
-              if (!ok) missingMarkers.push(marker)
+            } else {
+              const quotedMarkers = record.marker_strings.map(shellSingleQuote).join(' ')
+              const quotedTarget = shellSingleQuote(verifyTarget)
+              const cmd = `for m in ${quotedMarkers}; do if grep -aFq -- "$m" ${quotedTarget}; then printf 'OK:%s\\n' "$m"; else r=$?; if [ "$r" -gt 1 ]; then exit "$r"; fi; printf 'MISS:%s\\n' "$m"; fi; done`
+              const res = await execLogged('array', cmd, { timeoutMs: 30_000, guard: false, phase: 'preflight' })
+              commandIds.push(res.command_id)
+              if (res.exit_code !== 0) {
+                unreadableReason = (res.stderr || res.error || `grep exit ${res.exit_code}`).trim()
+                checks.push({ kind: 'marker', target: 'array', marker: record.marker_strings[0], binary: verifyTarget, ok: false, command_id: res.command_id, detail: unreadableReason })
+                warnings.push(`Stage-0 验包未能读取目标二进制 ${verifyTarget}（${unreadableReason}），已跳过自动验包并继续执行。`)
+              } else {
+                const statusByMarker = new Map()
+                for (const line of String(res.stdout || '').split(/\r?\n/)) {
+                  if (line.startsWith('OK:')) statusByMarker.set(line.slice(3), true)
+                  else if (line.startsWith('MISS:')) statusByMarker.set(line.slice(5), false)
+                }
+                for (const marker of record.marker_strings) {
+                  const ok = statusByMarker.get(marker) === true
+                  checks.push({ kind: 'marker', target: 'array', marker, binary: verifyTarget, ok, command_id: res.command_id })
+                  if (!ok) missingMarkers.push(marker)
+                }
+              }
             }
             if (!unreadableReason && missingMarkers.length > 0) {
               warnings.push(`Stage-0 提醒：主程序 ${verifyTarget} 未直接搜到 ${missingMarkers.length} 个打桩标记（${missingMarkers.join('、')}）；若桩位于动态库 .so / 内核模块 .ko 可忽略，否则请核对是否已烧入带桩包。`)
@@ -1185,6 +1698,7 @@ export class LiveVerificationService {
       checks,
       command_ids: commandIds,
       baseline,
+      ...(Object.keys(snapshots).length ? { snapshots } : {}),
       ...(warnings.length ? { warnings } : {}),
       ...(missingMarkers.length ? { missing_markers: missingMarkers } : {}),
     }
