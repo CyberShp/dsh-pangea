@@ -3511,6 +3511,7 @@ window.__ModuleLoader__.load({
     }
 
     const ACTIVE_STATUSES = new Set(['preflight', 'running'])
+    const TRANSCRIPT_PAGE_SIZE = 20
 
     const LV_CSS = `
       .pangea-lv { min-width: 0; font-size: 13px; color: var(--pangea-ink, #1d232a); padding: 18px 24px 24px; }
@@ -3646,6 +3647,7 @@ window.__ModuleLoader__.load({
         const [activeTask, setActiveTask] = React.useState(null)
         const [transcript, setTranscript] = React.useState([])
         const [transcriptFilter, setTranscriptFilter] = React.useState('all')
+        const [transcriptPage, setTranscriptPage] = React.useState(1)
         const [verdictDrafts, setVerdictDrafts] = React.useState([])
         const [syncToFi, setSyncToFi] = React.useState(true)
         const [envForm, setEnvForm] = React.useState(emptyEnvForm)
@@ -3961,6 +3963,8 @@ window.__ModuleLoader__.load({
             const res = await apiRequest('/api/pangea-companion/live-verification', { method: 'POST', body: JSON.stringify(payload) })
             setActiveTask(res.task)
             setTranscript([])
+            setTranscriptPage(1)
+            setFocusedCmdId('')
             setVerdictDrafts([])
             setSelectedVerdictIdx(0)
             setDetailTab('verdicts')
@@ -4221,12 +4225,27 @@ window.__ModuleLoader__.load({
         const renderDetailView = () => {
           if (!activeTask) return null
           const filteredTranscript = transcript.filter(item => transcriptFilter === 'all' ? true : transcriptFilter === 'blocked' ? item.blocked : item.target === transcriptFilter)
+          const orderedTranscript = [...filteredTranscript].reverse()
+          const totalTranscriptPages = Math.max(1, Math.ceil(orderedTranscript.length / TRANSCRIPT_PAGE_SIZE))
+          const currentTranscriptPage = Math.min(Math.max(1, transcriptPage), totalTranscriptPages)
+          const pagedTranscript = orderedTranscript.slice(
+            (currentTranscriptPage - 1) * TRANSCRIPT_PAGE_SIZE,
+            currentTranscriptPage * TRANSCRIPT_PAGE_SIZE,
+          )
+          const gatewayCallsUsed = Math.max(
+            activeTask.gateway_calls_used || 0,
+            transcript.filter(t => t.phase === 'worker' && ['exec', 'bg-start', 'interactive', 'http'].includes(t.kind)).length,
+          )
           const canConfirm = ['completed', 'blocked', 'confirmed'].includes(activeTask.status) && verdictDrafts.length > 0
           const activeIdx = Math.min(selectedVerdictIdx, Math.max(0, verdictDrafts.length - 1))
           const currentVerdict = verdictDrafts[activeIdx] || null
           const jumpToCmd = cmdId => {
+            const reversedAll = [...transcript].reverse()
+            const idx = reversedAll.findIndex(item => item.command_id === cmdId)
+            const targetPage = idx >= 0 ? Math.floor(idx / TRANSCRIPT_PAGE_SIZE) + 1 : 1
             setFocusedCmdId(cmdId)
             setTranscriptFilter('all')
+            setTranscriptPage(targetPage)
             setDetailTab('transcript')
           }
 
@@ -4269,8 +4288,10 @@ window.__ModuleLoader__.load({
               activeTask.cleanup ? h('span', { className: 'pangea-lv-strip-item' },
                 h('span', { className: `pangea-lv-pill ${activeTask.cleanup.status === 'ok' ? 'good' : 'danger'}` }, `宿主兜底清理与进程对账：${activeTask.cleanup.status === 'ok' ? '正常' : '异常'}`),
                 activeTask.cleanup.post_check ? h('span', { style: { color: '#5e6773', fontSize: 12 } }, `进程${activeTask.cleanup.post_check.process_alive ? '存活' : '未运行'} · PID ${activeTask.cleanup.post_check.baseline_pid || '?'} → ${activeTask.cleanup.post_check.after_pid || '?'}`) : null) : null,
-              activeTask.max_gateway_calls ? h('span', { className: 'pangea-lv-strip-item', style: { marginLeft: 'auto', color: '#5e6773', fontSize: 12 } },
-                `网关调用：${activeTask.gateway_calls_used ?? transcript.filter(t => t.phase === 'worker' && ['exec', 'bg-start', 'interactive'].includes(t.kind)).length} / ${activeTask.max_gateway_calls}`) : null),
+              h('span', { className: 'pangea-lv-strip-item', style: { marginLeft: 'auto', color: '#5e6773', fontSize: 12 } },
+                activeTask.max_gateway_calls
+                  ? `网关调用：${gatewayCallsUsed} / ${activeTask.max_gateway_calls}`
+                  : `网关调用：${gatewayCallsUsed} 次`)),
 
             // Main detail card with internal tabs so page stays compact
             h('div', { className: 'pangea-lv-card', style: { marginBottom: 0 } },
@@ -4280,11 +4301,52 @@ window.__ModuleLoader__.load({
                   h('button', { type: 'button', role: 'tab', 'aria-selected': detailTab === 'transcript', onClick: () => setDetailTab('transcript') }, `SSH 命令实录（${transcript.length}）`),
                   h('button', { type: 'button', role: 'tab', 'aria-selected': detailTab === 'checks', onClick: () => setDetailTab('checks') }, '预检与清理明细')),
                 detailTab === 'transcript'
-                  ? h('select', { style: { width: 'auto', minHeight: 30 }, value: transcriptFilter, onChange: e => setTranscriptFilter(e.target.value) },
-                      h('option', { value: 'all' }, '全部命令'),
-                      h('option', { value: 'array' }, '仅存储阵列 (array)'),
-                      h('option', { value: 'host' }, '仅测试主机 (host)'),
-                      h('option', { value: 'blocked' }, '仅高危拦截'))
+                  ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                      orderedTranscript.length > 0
+                        ? h('span', { 'data-testid': 'lv-transcript-page-info', style: { fontSize: 12, color: '#5e6773' } },
+                            `最新命令置顶 · 共 ${orderedTranscript.length} 条 · 第 ${currentTranscriptPage} / ${totalTranscriptPages} 页`)
+                        : null,
+                      totalTranscriptPages > 1
+                        ? h('div', { style: { display: 'inline-flex', gap: 4 } },
+                            h('button', {
+                              type: 'button',
+                              className: 'lv-btn',
+                              style: { minHeight: 28, padding: '2px 8px', fontSize: 12 },
+                              disabled: currentTranscriptPage <= 1,
+                              onClick: () => setTranscriptPage(1),
+                            }, '首页'),
+                            h('button', {
+                              type: 'button',
+                              className: 'lv-btn',
+                              style: { minHeight: 28, padding: '2px 8px', fontSize: 12 },
+                              disabled: currentTranscriptPage <= 1,
+                              onClick: () => setTranscriptPage(Math.max(1, currentTranscriptPage - 1)),
+                            }, '上一页'),
+                            h('button', {
+                              type: 'button',
+                              className: 'lv-btn',
+                              style: { minHeight: 28, padding: '2px 8px', fontSize: 12 },
+                              disabled: currentTranscriptPage >= totalTranscriptPages,
+                              onClick: () => setTranscriptPage(Math.min(totalTranscriptPages, currentTranscriptPage + 1)),
+                            }, '下一页'),
+                            h('button', {
+                              type: 'button',
+                              className: 'lv-btn',
+                              style: { minHeight: 28, padding: '2px 8px', fontSize: 12 },
+                              disabled: currentTranscriptPage >= totalTranscriptPages,
+                              onClick: () => setTranscriptPage(totalTranscriptPages),
+                            }, '末页'))
+                        : null,
+                      h('select', {
+                        'aria-label': '命令过滤',
+                        style: { width: 'auto', minHeight: 30 },
+                        value: transcriptFilter,
+                        onChange: e => { setTranscriptFilter(e.target.value); setTranscriptPage(1) },
+                      },
+                        h('option', { value: 'all' }, '全部命令'),
+                        h('option', { value: 'array' }, '仅存储阵列 (array)'),
+                        h('option', { value: 'host' }, '仅测试主机 (host)'),
+                        h('option', { value: 'blocked' }, '仅高危拦截')))
                   : null),
 
               detailTab === 'verdicts' ? (
@@ -4321,10 +4383,10 @@ window.__ModuleLoader__.load({
                           (activeTask.status === 'blocked' || activeTask.preflight?.ok === false) ? '预检已阻断，不能同步为实测通过/排除' : '同步写入一条实测记录到来源打桩任务的验证历史') : h('span'),
                         h('button', { type: 'button', className: 'lv-btn primary', disabled: busy, onClick: () => void handleConfirmVerdicts() }, activeTask.status === 'confirmed' ? '更新归档结论' : '确认归档')))
               ) : detailTab === 'transcript' ? (
-                h('div', { className: 'pangea-lv-scroll' },
-                  !filteredTranscript.length
+                h('div', { 'data-testid': 'lv-transcript-list' },
+                  !pagedTranscript.length
                     ? h('p', { style: { color: '#5e6773', margin: 0 } }, '暂无 SSH 命令记录。')
-                    : filteredTranscript.map(entry => h('details', { key: entry.command_id, open: focusedCmdId === entry.command_id || undefined, style: { borderBottom: '1px solid #eef0f3', padding: '7px 0' } },
+                    : pagedTranscript.map(entry => h('details', { key: entry.command_id, open: focusedCmdId === entry.command_id || undefined, style: { borderBottom: '1px solid #eef0f3', padding: '7px 0' } },
                         h('summary', { style: { cursor: 'pointer', fontSize: 13 } },
                           h('code', { style: { marginRight: 8 } }, entry.command_id),
                           h('span', { className: `pangea-lv-pill ${entry.blocked ? 'danger' : entry.exit_code === 0 ? 'good' : 'warn'}`, style: { marginRight: 8 } },
@@ -4368,7 +4430,7 @@ window.__ModuleLoader__.load({
                   const verdicts = task.confirmed_verdicts?.length ? task.confirmed_verdicts : (task.draft_verdicts || [])
                   const summaryText = verdicts.length ? verdicts.map(v => `${v.target_key}:${LIVE_VERDICT_LABELS[v.verdict] || v.verdict}`).join(' / ') : '—'
                   return h('tr', { key: task.id },
-                    h('td', null, h('button', { type: 'button', className: 'pangea-lv-link', onClick: () => { setActiveTask(task); setSelectedVerdictIdx(0); setDetailTab('verdicts'); setSubView('detail'); void loadDetail(task.id) } }, task.name || task.id)),
+                    h('td', null, h('button', { type: 'button', className: 'pangea-lv-link', onClick: () => { setActiveTask(task); setTranscriptPage(1); setFocusedCmdId(''); setSelectedVerdictIdx(0); setDetailTab('verdicts'); setSubView('detail'); void loadDetail(task.id) } }, task.name || task.id)),
                     h('td', null, task.mode === 'direct_risk' ? '免打桩直测' : '打桩实锤'),
                     h('td', null, task.environment?.name || '—'),
                     h('td', null, h('span', { className: `pangea-lv-pill ${statusTone(task.status)}` }, LIVE_STATUS_LABELS[task.status] || task.status)),
@@ -4469,7 +4531,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    return { LIVE_VERDICT_LABELS, LIVE_STATUS_LABELS, createLiveVerificationWorkspace }
+    return { LIVE_VERDICT_LABELS, LIVE_STATUS_LABELS, TRANSCRIPT_PAGE_SIZE, createLiveVerificationWorkspace }
     })()
 
     const __riskIncrementalInsights = (() => {

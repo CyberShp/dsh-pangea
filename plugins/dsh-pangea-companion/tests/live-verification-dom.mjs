@@ -83,12 +83,25 @@ const envFile = path.join(root, 'environments.json')
 const envStore = new EnvironmentStore(envFile)
 const ssh = new PangeaSshRuntime(envStore)
 let startedRecord = null
+const realFetch = globalThis.fetch.bind(globalThis)
 const service = new LiveVerificationService({
   environments: envStore,
   ssh,
   validateModel: options => requireAgentModel(runtime, options),
-  runWorker: async ({ record }) => {
+  runWorker: async ({ record, gatewayUrl, gatewayToken }) => {
     startedRecord = record
+    const callGw = async (endpoint, payload) => {
+      const r = await realFetch(`${gatewayUrl}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${gatewayToken}` },
+        body: JSON.stringify(payload),
+      })
+      return await r.json()
+    }
+    await callGw('/register-cleanup', { target: 'array', command: 'echo DOM_CLEANUP_OK', description: 'DOM 清理' })
+    for (let i = 1; i <= 21; i += 1) {
+      await callGw('/exec', { target: 'array', command: `echo probe-step-${i}` })
+    }
     return {
       summary: 'DOM 端到端真机核验完成',
       items: [{
@@ -159,7 +172,7 @@ const renderer = createRoot(container)
 const Workspace = createLiveVerificationWorkspace(React)
 
 const until = async predicate => {
-  for (let i = 0; i < 120; i += 1) {
+  for (let i = 0; i < 360; i += 1) {
     if (predicate()) return
     await act(async () => new Promise(resolve => setTimeout(resolve, 30)))
   }
@@ -241,19 +254,41 @@ try {
   await setInputByLabel('目标真机环境', savedEnvs[0].id)
   await clickButton('启动真机核验')
 
-  // 3. Wait for detail view to complete Stage-0 + worker + cleanup, verify cmd chip jump, then confirm archive
+  // 3. Wait for detail view to complete Stage-0 + worker + cleanup, verify pagination + newest-first + cross-page cmd jump, then confirm archive
   await until(() => container.textContent.includes('待确认归档') && container.textContent.includes('风险实锤'))
   assert.equal(startedRecord?.provider_id, 'pangea-nga')
   assert.equal(startedRecord?.agent_model, 'nga/fast')
+  assert.equal(startedRecord?.max_gateway_calls, null)
   assert.equal(startPostPayload?.knowledge_pack_dir, '')
   assert.match(container.textContent, /Stage-0 在位预检：通过/)
   assert.match(container.textContent, /宿主兜底清理与进程对账：正常/)
+  assert.match(container.textContent, /网关调用：21 次/)
+
+  // Open SSH transcript tab directly: Page 1 must show at most 20 items with newest command at top
+  await clickButton('SSH 命令实录（25）')
+  await until(() => container.textContent.includes('最新命令置顶 · 共 25 条 · 第 1 / 2 页'))
+  const page1Details = [...container.querySelectorAll('[data-testid="lv-transcript-list"] details')]
+  assert.equal(page1Details.length, 20, 'page 1 must paginate at 20 commands instead of stretching page')
+  assert.match(page1Details[0].textContent, /cmd-0025/, 'newest command must appear at the very top of page 1')
+  assert.doesNotMatch(container.querySelector('[data-testid="lv-transcript-list"]').textContent, /cmd-0001/, 'oldest command must be on page 2')
+
+  await clickButton('下一页')
+  await until(() => container.textContent.includes('第 2 / 2 页'))
+  const page2Details = [...container.querySelectorAll('[data-testid="lv-transcript-list"] details')]
+  assert.equal(page2Details.length, 5)
+  assert.match(page2Details[4].textContent, /cmd-0001/, 'oldest command must be at the bottom of the last page')
+
+  await clickButton('首页')
+  await until(() => container.textContent.includes('第 1 / 2 页'))
+
+  // Switch back to verdicts and verify clicking cmd-0001 chip jumps directly to page 2 and opens cmd-0001
+  await clickButton('核验结论（1）')
   await clickButton('cmd-0001')
-  await until(() => container.textContent.includes('PANGEA_PREFLIGHT_OK'))
+  await until(() => container.textContent.includes('第 2 / 2 页') && container.textContent.includes('PANGEA_PREFLIGHT_OK'))
   await clickButton('核验结论（1）')
   await clickButton('确认归档')
   await until(() => container.textContent.includes('已确认归档'))
-  console.log('PASS: LiveVerificationWorkspace React DOM → real ACP provider/model discovery → encrypted env → real ssh2 preflight/worker/cleanup → confirm archive')
+  console.log('PASS: LiveVerificationWorkspace React DOM → real ACP provider/model discovery → encrypted env → real ssh2 preflight/worker/cleanup → newest-first paginated transcript → confirm archive')
 } finally {
   await act(async () => renderer.unmount())
   await service.dispose()

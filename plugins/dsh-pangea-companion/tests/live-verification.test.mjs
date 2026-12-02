@@ -12,7 +12,7 @@ import ssh2 from 'ssh2'
 import { EnvironmentStore } from '../src/execution/environment.js'
 import { PangeaSshRuntime, checkDangerousCommand } from '../src/execution/ssh.js'
 import { FaultInjectionService } from '../src/fault-injection.js'
-import { LiveVerificationService, buildPidLookupCommand, validateVerificationResult } from '../src/live-verification.js'
+import { LiveVerificationService, buildPidLookupCommand, createLiveVerificationRunner, validateVerificationResult } from '../src/live-verification.js'
 import { requireAgentModel } from '../src/agent-models.js'
 import { environmentRouteHandler, liveVerificationRouteHandler } from '../src/index.js'
 
@@ -899,7 +899,8 @@ test('Batch C regressions: L10 safety-belt rules, L9 --cmd-file verbatim deliver
   const service = new LiveVerificationService({
     environments: envStore,
     ssh,
-    runWorker: async ({ cliPath, gatewayConfigPath, scratchDirectory }) => {
+    runWorker: async ({ cliPath, gatewayConfigPath, scratchDirectory, prompt }) => {
+      assert.doesNotMatch(prompt, /总调用上限/, 'uncapped verification prompt must not impose a call cap')
       const cmdFile = path.join(scratchDirectory, 'probe.sh')
       await writeFile(cmdFile, `${verbatimCmd}\n`, 'utf8')
       const r1 = JSON.parse((await execFileAsync(process.execPath, [cliPath, 'exec', '--target', 'array', '--cmd-file', cmdFile, '--config', gatewayConfigPath])).stdout)
@@ -933,8 +934,7 @@ test('Batch C regressions: L10 safety-belt rules, L9 --cmd-file verbatim deliver
     dataRoot, cwd: root, mode: 'direct_risk', environment_id: env.id,
     provider_id: 'nga', agent_model: 'm', targets,
   })
-  // L8: 5 targets -> 40 + 5*16 = 120 calls
-  assert.equal(started.max_gateway_calls, 120)
+  assert.equal(started.max_gateway_calls, null)
   const done = await waitTerminal(service, dataRoot, started.id)
   assert.equal(done.status, 'completed', done.error)
   assert.equal(done.gateway_calls_used, 2)
@@ -1154,3 +1154,73 @@ test('Live verification GET exposes real pangea-* ACP providers and start valida
   const done = await waitTerminal(service, dataRoot, started.id)
   assert.equal(done.status, 'completed', done.error)
 })
+
+test('createLiveVerificationRunner has no default duration cap while supporting explicit hardDurationMs opt-in', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-lv-runner-'))
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+  await mkdir(path.join(root, '.agents', 'pangea'), { recursive: true })
+  await writeFile(path.join(root, '.agents', 'pangea', 'dsh.md'), '# test\n')
+
+  const makeRuntime = delayMs => ({
+    apiProxy: {},
+    agents: { get: () => ({ id: 'parent-1' }) },
+    subagents: {
+      start: async (_provider, { scratchDirectory }) => {
+        const outFile = path.join(scratchDirectory, 'result.json')
+        let mockTimer = null
+        return {
+          id: 'worker-1',
+          remoteSessionId: 'remote-1',
+          result: new Promise(resolve => {
+            mockTimer = setTimeout(async () => {
+              await writeFile(outFile, JSON.stringify({
+                summary: 'long run completed',
+                items: [{ target_key: 'R-LONG', verdict: 'excluded', evidence_command_ids: ['cmd-0001'] }],
+              }), 'utf8')
+              resolve()
+            }, delayMs)
+          }),
+          dispose: async () => { clearTimeout(mockTimer) },
+        }
+      },
+    },
+  })
+
+  const scratch1 = path.join(root, 's1')
+  await mkdir(scratch1, { recursive: true })
+  const uncappedRunner = createLiveVerificationRunner(makeRuntime(60), {
+    resolveModel: async () => 'm1',
+    createSession: async () => 'sess-1',
+  })
+  const okOut = await uncappedRunner({
+    record: { id: 'lv-uncapped-1', provider_id: 'pangea-nga', agent_model: 'm1' },
+    cwd: root,
+    scratchDirectory: scratch1,
+    outputPath: path.join(scratch1, 'result.json'),
+    prompt: 'test',
+    signal: new AbortController().signal,
+    validateOutput: candidate => validateVerificationResult(candidate, { targetKeys: ['R-LONG'], validCommandIds: new Set(['cmd-0001']) }),
+  })
+  assert.equal(okOut.summary, 'long run completed')
+
+  const scratch2 = path.join(root, 's2')
+  await mkdir(scratch2, { recursive: true })
+  const cappedRunner = createLiveVerificationRunner(makeRuntime(200), {
+    resolveModel: async () => 'm1',
+    createSession: async () => 'sess-2',
+    hardDurationMs: 25,
+  })
+  await assert.rejects(
+    () => cappedRunner({
+      record: { id: 'lv-capped-1', provider_id: 'pangea-nga', agent_model: 'm1' },
+      cwd: root,
+      scratchDirectory: scratch2,
+      outputPath: path.join(scratch2, 'result.json'),
+      prompt: 'test',
+      signal: new AbortController().signal,
+      validateOutput: candidate => validateVerificationResult(candidate, { targetKeys: ['R-LONG'], validCommandIds: new Set(['cmd-0001']) }),
+    }),
+    /超过总时长上限/,
+  )
+})
+

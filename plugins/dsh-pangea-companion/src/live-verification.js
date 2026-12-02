@@ -200,9 +200,12 @@ export function validateVerificationResult(result, { targetKeys = [], validComma
   }
 }
 
-export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath, configPath, maxGatewayCalls = 80, hasKnowledgePack = false }) {
+export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath, configPath, maxGatewayCalls = null, hasKnowledgePack = false }) {
   const cli = `node "${posixPath(cliPath)}"`
   const cfgFlag = `--config "${posixPath(configPath)}"`
+  const callCapClause = Number.isInteger(maxGatewayCalls) && maxGatewayCalls > 0
+    ? `单次任务总调用上限 ${maxGatewayCalls} 次；`
+    : ''
   return [
     '你正在执行 PANGEA「真机风险动态核验」任务。所有远端真机 SSH 操作必须且只能通过宿主受控网关 CLI 执行，严禁尝试直接 ssh 或读取凭据文件。',
     `任务输入 JSON：${posixPath(inputPath)}（含待核验风险/用例完整步骤与双判据、打桩 points/profiles、环境业务拓扑与激励工具手册、冻结测试工具参考路径及 Stage-0 基线）。`,
@@ -211,7 +214,7 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     ] : []),
     `最终结果 JSON 写入路径：${posixPath(outputPath)}。`,
     '',
-    '可用宿主受控 SSH 网关命令（单次任务总调用上限 ' + maxGatewayCalls + ' 次；每次执行都会返回唯一 command_id 供证据引用）：',
+    `可用宿主受控 SSH 网关命令（${callCapClause}每次执行都会返回唯一 command_id 供证据引用）：`,
     `- 非交互命令（含引号、$变量、管道或复杂脚本时优先写入 scratch 文件并用 --cmd-file 避免本地 shell 二次解析）：`,
     `  ${cli} exec ${cfgFlag} --target host|array --cmd "<命令>" [--timeout-ms 60000]`,
     `  ${cli} exec ${cfgFlag} --target host|array --cmd-file "<scratch内命令文件>" [--timeout-ms 60000]`,
@@ -227,7 +230,7 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     '四级命令寻址优先级（严禁凭空猜测私有命令）：',
     '1. 控桩与查命中：严格按 input.json 的 points[].enable / disable / observe 与 profiles[].safety 操作（如 diagnose_usr -> attach 或 /dev/shm 单次控制文件）。',
     '2. 业务激励命令来源（按优先级依次读取）：① input.json.instructions → ② environment.service_topology 与 environment.stimulus_playbook（业务口 IP / 已建测试 LUN / Host 现有发包 CLI）→ ③ profiles[].steps 与 targets[].tool_notes → ④ 只读读取本地冻结的 tool_reference_files 或源码 CLI 注册表确认参数。',
-    '3. Phase 1 只读探活（建议 <= 8 次调用，零副作用）：先确认激励工具存在（which/--help）、现有业务对象（LUN/会话/端口）就绪、日志可读；若缺少专用发包器或需要破坏性新建存储池/网口才能测，立即停机输出 verdict="blocked" 并写明缺什么，严禁硬闯或瞎凑无关命令。',
+    '3. Phase 1 只读探活（零副作用）：先确认激励工具存在（which/--help）、现有业务对象（LUN/会话/端口）就绪、日志可读；若缺少专用发包器或需要破坏性新建存储池/网口才能测，立即停机输出 verdict="blocked" 并写明缺什么，严禁硬闯或瞎凑无关命令。',
     '4. Phase 2–4 挂桩激励与判定：① 先 register-cleanup 登记撤桩命令 → ② 开桩并下发业务激励 → ③ 核验 Array 实际命中日志（observe）与系统后果（对照 targets[].external_observation 与 exclusion_condition）→ ④ 主动撤桩并核验真机恢复。',
     '',
     '刚性刹车纪律与四态枚举：',
@@ -247,7 +250,7 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
 export function createLiveVerificationRunner(runtime, {
   resolveModel = requireAgentModel,
   createSession = createDshSession,
-  hardDurationMs = 20 * 60 * 1000,
+  hardDurationMs = null,
 } = {}) {
   return async ({ record, cwd, scratchDirectory, outputPath, prompt, signal, validateOutput, onStarted }) => {
     const root = workspaceRoot(cwd)
@@ -274,11 +277,17 @@ export function createLiveVerificationRunner(runtime, {
         agent_session_id: String(worker.id),
         remote_session_id: worker.remoteSessionId ?? null,
       })
-      const deadline = new Promise((_, reject) => {
-        hardTimer = setTimeout(() => reject(new Error(`真机核验超过总时长上限（${Math.round(hardDurationMs / 1000)}s），已终止`)), hardDurationMs)
-      })
-      deadline.catch(() => {})
-      await Promise.race([Promise.resolve(worker.result), deadline])
+      const hasHardLimit = Number.isFinite(hardDurationMs) && hardDurationMs > 0
+      const deadline = hasHardLimit
+        ? new Promise((_, reject) => {
+            hardTimer = setTimeout(() => reject(new Error(`真机核验超过总时长上限（${Math.round(hardDurationMs / 1000)}s），已终止`)), hardDurationMs)
+          })
+        : null
+      deadline?.catch(() => {})
+      const awaitWithDeadline = promise => deadline
+        ? Promise.race([Promise.resolve(promise), deadline])
+        : Promise.resolve(promise)
+      await awaitWithDeadline(worker.result)
       signal.throwIfAborted()
       let rawText
       try { rawText = await readFile(outputPath, 'utf8') } catch { rawText = '' }
@@ -290,7 +299,7 @@ export function createLiveVerificationRunner(runtime, {
           `宿主对 ${posixPath(outputPath)} 的确定性证据校验未通过：${checked.error}`,
           '请保留已完成的真实核验事实，仅修正上述字段错误（确保 evidence_command_ids 均来自宿主网关实际返回的 command_id）并覆写结果文件后立即结束。',
         ].join('\n')
-        await Promise.race([Promise.resolve(worker.continuePrompt([{ type: 'text', text: repairPrompt }])), deadline])
+        await awaitWithDeadline(worker.continuePrompt([{ type: 'text', text: repairPrompt }]))
         signal.throwIfAborted()
         try { parsed = JSON.parse(await readFile(outputPath, 'utf8')) } catch { parsed = null }
         checked = validateOutput(parsed)
@@ -498,10 +507,9 @@ export class LiveVerificationService {
 
       const effectiveProcess = String(targetProcess || environment.array?.default_process || '').trim()
       const markers = [...new Set((Array.isArray(markerStrings) ? markerStrings : []).map(v => String(v ?? '').trim()).filter(Boolean))]
-      const dynamicBudget = Math.min(200, Math.max(80, 40 + normalizedTargets.length * 16))
       const effectiveMaxCalls = Number.isInteger(maxGatewayCallsInput) && maxGatewayCallsInput > 0
         ? maxGatewayCallsInput
-        : (this.maxGatewayCalls ?? dynamicBudget)
+        : this.maxGatewayCalls
       const verifySettings = await readVerifySettings(dataRoot)
       const effectiveKnowledgePackDir = String(knowledgePackDir || verifySettings.knowledge_pack_dir || '').trim()
       record = {
@@ -565,7 +573,8 @@ export class LiveVerificationService {
     return record
   }
 
-  async executeTask({ dataRoot, cwd, record, environment, resolvedHosts = {}, scratchDirectory, points, profiles, replaceFiles, analysisContext = null, toolReferenceFiles = [], maxGatewayCalls = 80, signal }) {
+  async executeTask({ dataRoot, cwd, record, environment, resolvedHosts = {}, scratchDirectory, points, profiles, replaceFiles, analysisContext = null, toolReferenceFiles = [], maxGatewayCalls = null, signal }) {
+    const effectiveMaxCalls = Number.isInteger(maxGatewayCalls) && maxGatewayCalls > 0 ? maxGatewayCalls : null
     const tFile = transcriptFile(dataRoot, record.id)
     const gatewayConfigPath = path.join(scratchDirectory, '.gateway.json')
     const canUseUnifiedGateway = typeof this.ssh?.createSession === 'function'
@@ -584,7 +593,7 @@ export class LiveVerificationService {
           resolvedTopology,
           transcriptPath: tFile,
           gatewayConfigPath,
-          maxCalls: maxGatewayCalls,
+          maxCalls: effectiveMaxCalls,
           initialPhase: 'probe_readonly',
           actorPhaseLabel: 'worker',
           signal,
@@ -677,7 +686,7 @@ export class LiveVerificationService {
           outputPath,
           cliPath: CLI_PATH,
           configPath: gatewayConfigPath,
-          maxGatewayCalls,
+          maxGatewayCalls: effectiveMaxCalls,
           hasKnowledgePack: Boolean(kpBridge.context),
         })
         const targetKeys = record.targets.map(t => t.target_key)
@@ -863,8 +872,8 @@ export class LiveVerificationService {
           const body = await readBodyJson(req)
           const route = new URL(req.url || '/', 'http://127.0.0.1').pathname
           if (['/exec', '/bg-start', '/interactive'].includes(route)) {
-            if (gatewayCalls >= maxGatewayCalls) {
-              return respond(429, { error: `已达到单次真机核验 SSH 网关调用上限（${maxGatewayCalls} 次），请停止探测并立即根据已有真实证据写入结果文件收口` })
+            if (effectiveMaxCalls !== null && gatewayCalls >= effectiveMaxCalls) {
+              return respond(429, { error: `已达到单次真机核验 SSH 网关调用上限（${effectiveMaxCalls} 次），请停止探测并立即根据已有真实证据写入结果文件收口` })
             }
             gatewayCalls += 1
             record.gateway_calls_used = gatewayCalls
@@ -986,7 +995,7 @@ export class LiveVerificationService {
         outputPath,
         cliPath: CLI_PATH,
         configPath: gatewayConfigPath,
-        maxGatewayCalls,
+        maxGatewayCalls: effectiveMaxCalls,
         hasKnowledgePack: Boolean(kpBridge.context),
       })
       const targetKeys = record.targets.map(t => t.target_key)
