@@ -2021,8 +2021,10 @@ test('createLiveVerificationRunner handles text salvage, failure-specific repair
   })
   assert.match(promptText, /结束回合前必须将上述纯 JSON 实际写入 \/tmp\/scratch\/result\.json/)
   assert.match(promptText, /未写出结果文件将被宿主直接判为核验失败/)
-  assert.match(promptText, /阵列间直接跑文件存储/)
-  assert.match(promptText, /平台 itest 工具模拟 NAS 应用/)
+  assert.match(promptText, /interactive .* --target host\|array/)
+  assert.match(promptText, /host 端点本身很可能是另一台存储阵列/)
+  assert.match(promptText, /平台 itest 工具/)
+  assert.match(promptText, /严禁在 host（或 array）上检测到上述标准 Linux nfs\/smb\/mount 命令或进程不存在就直接退出或判 blocked/)
 
   // 10. Stage-0 probe checks mount/showmount/itest and network isolation blocks NAS mount against management IP
   const probeCmd = buildStage0ProbeCommand()
