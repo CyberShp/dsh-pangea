@@ -1289,23 +1289,23 @@ window.__ModuleLoader__.load({
             sheetImportOpen ? h('section', { className: 'pangea-asset-detail-panel', 'aria-label': '导入 Excel / CSV 操作命令表', 'aria-busy': busy, style: { marginBottom: 16 } },
               h('div', { style: styles.row },
                 h('div', null,
-                  h('h3', { style: { margin: 0, fontSize: 16 } }, '导入 Excel（.xlsx）/ CSV 或直接粘贴 Excel 单元格'),
-                  h('p', { style: styles.meta }, '支持任意自由格式操作命令表（如特定组网下的阵列间文件存储 / 模拟 NAS 命令记录），按适用组网标签与关键词按需喂给真机核验，不撑爆上下文。'))),
+                  h('h3', { style: { margin: 0, fontSize: 16 } }, '导入 Excel（.xlsx）/ CSV / Markdown / 文本命令文件或直接粘贴'),
+                  h('p', { style: styles.meta }, '无需遵循固定表头模板：自动识别「命令字 / 参数 / 示例」、顶部标题横幅、合并单元格、无表头表格及自由格式文本命令，按适用组网与中英文语义自动供真机核验检索。'))),
               h('div', { style: { display: 'flex', gap: 16, flexWrap: 'wrap', marginTop: 12 } },
                 h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 13, fontWeight: 600 } },
                   h('input', { type: 'radio', name: 'sheet-import-mode', checked: sheetImportMode === 'reference', onChange: () => { setSheetImportMode('reference'); setSheetImportProgress(null); setError('') } }),
-                  '操作命令参考表（推荐 · 适配自由格式 Excel，不要求四段强校验）'),
+                  '操作命令参考表（推荐 · 自动识别命令字与自由格式文件，不要求四段强校验）'),
                 h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 13, fontWeight: 600 } },
                   h('input', { type: 'radio', name: 'sheet-import-mode', checked: sheetImportMode === 'cards', onChange: () => { setSheetImportMode('cards'); setSheetImportProgress(null); setError('') } }),
                   '结构化能力卡（表格含 ID/名称/执行动作/清理等列）')),
               h('div', { className: 'pangea-asset-edit-fields', style: { marginTop: 12 } },
                 h('label', { style: styles.field },
-                  h('span', { style: styles.label }, '选择文件（.xlsx / .csv / .tsv）'),
+                  h('span', { style: styles.label }, '选择命令文件（.xlsx / .csv / .tsv / .md / .txt / .sh）'),
                   h('input', {
                     ref: sheetFileInput,
                     type: 'file',
                     'aria-label': '选择 Excel 或 CSV 命令表文件',
-                    accept: '.xlsx,.csv,.tsv',
+                    accept: '.xlsx,.csv,.tsv,.md,.markdown,.txt,.log,.sh',
                     disabled: busy,
                     style: styles.input,
                     onChange: event => {
@@ -1313,12 +1313,12 @@ window.__ModuleLoader__.load({
                       setSheetFile(picked)
                       setSheetImportProgress(null)
                       setError('')
-                      if (picked && !sheetTitle.trim()) setSheetTitle(picked.name.replace(/\.(?:xlsx|csv|tsv)$/i, ''))
+                      if (picked && !sheetTitle.trim()) setSheetTitle(picked.name.replace(/\.(?:xlsx|csv|tsv|md|markdown|txt|log|sh)$/i, ''))
                     },
                   })),
                 sheetImportMode === 'reference' ? h('label', { style: styles.field },
                   h('span', { style: styles.label }, '参考表名称（可选，默认取文件名）'),
-                  h('input', { 'aria-label': '参考表名称', disabled: busy, placeholder: '如：阵列间文件存储与 itest 常用命令表', style: styles.input, value: sheetTitle, onChange: event => setSheetTitle(event.target.value) })) : null,
+                  h('input', { 'aria-label': '参考表名称', disabled: busy, placeholder: '如：pgd / diagnose_usr 常用诊断命令字典', style: styles.input, value: sheetTitle, onChange: event => setSheetTitle(event.target.value) })) : null,
                 h('label', { style: styles.field },
                   h('span', { style: styles.label }, '适用组网标签（可选，逗号分隔）'),
                   h('input', { 'aria-label': '适用组网标签', disabled: busy, placeholder: '如：阵列间文件存储, itest-nas, 主机+块存储', style: styles.input, value: sheetTopologyTags, onChange: event => setSheetTopologyTags(event.target.value) })),
@@ -1326,12 +1326,12 @@ window.__ModuleLoader__.load({
                   h('span', { style: styles.label }, '适用环境前提说明（可选）'),
                   h('input', { 'aria-label': '适用环境前提说明', disabled: busy, placeholder: '如：仅适用于双阵列文件存储且对端部署 itest 模拟 NAS 组网', style: styles.input, value: sheetEnvironmentScope, onChange: event => setSheetEnvironmentScope(event.target.value) }))),
               !sheetFile ? h('label', { style: { ...styles.field, marginTop: 10 } },
-                h('span', { style: styles.label }, '或直接粘贴 Excel 复制出来的单元格内容（TSV / CSV）'),
+                h('span', { style: styles.label }, '或直接粘贴 Excel 单元格 / Markdown 表格 / 自由格式命令行'),
                 h('textarea', {
                   'aria-label': '粘贴 Excel 或 CSV 表格内容',
                   rows: 6,
                   disabled: busy,
-                  placeholder: '例如从 Excel 选中多行直接 Ctrl+C / Ctrl+V 粘贴到此处（自动识别 Tab 分隔或 CSV）…',
+                  placeholder: '可直接从 Excel Ctrl+C / Ctrl+V 粘贴任意列（如 命令字 / 参数 / 示例），或直接粘贴命令行记录…',
                   style: { ...styles.input, width: '100%', fontFamily: 'Consolas, monospace', fontSize: 13, lineHeight: 1.6, resize: 'vertical' },
                   value: sheetPasteText,
                   onChange: event => { setSheetPasteText(event.target.value); setSheetImportProgress(null); setError('') },
@@ -1360,7 +1360,7 @@ window.__ModuleLoader__.load({
                   : null,
               h('div', { style: { ...styles.wrap, justifyContent: 'flex-end', alignItems: 'center', marginTop: 14 } },
                 !sheetReady && !busy ? h('span', { style: { ...styles.meta, marginRight: 'auto' } },
-                  !(sheetFile || sheetPasteText.trim()) ? '请先选择 .xlsx / .csv 文件，或在上方粘贴 Excel 单元格内容' : '勾选签字背书时，请先填写背书人与背书依据') : null,
+                  !(sheetFile || sheetPasteText.trim()) ? '请先选择 .xlsx / .csv 文件（或 .md / .txt 命令文件），或在上方直接粘贴内容' : '勾选签字背书时，请先填写背书人与背书依据') : null,
                 h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { setSheetImportOpen(false); setSheetImportProgress(null) } }, '取消'),
                 h('button', {
                   type: 'button',

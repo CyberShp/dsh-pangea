@@ -55,10 +55,20 @@ const HEADER_KEY_MAP = new Map([
   ['前置条件', 'precheck'],
   ['execute', 'execute'],
   ['action', 'execute'],
+  ['cli', 'execute'],
+  ['cmd', 'execute'],
+  ['command', 'execute'],
   ['执行动作', 'execute'],
   ['注入动作', 'execute'],
   ['操作步骤', 'execute'],
   ['执行命令', 'execute'],
+  ['操作命令', 'execute'],
+  ['命令字', 'execute'],
+  ['命令', 'execute'],
+  ['命令行', 'execute'],
+  ['命令格式', 'execute'],
+  ['语法', 'execute'],
+  ['用法', 'execute'],
   ['verify_effect', 'verify_effect'],
   ['verify', 'verify_effect'],
   ['效果验证', 'verify_effect'],
@@ -297,25 +307,48 @@ const REFERENCE_HEADER_MAP = new Map([
   ['适用场景', 'scenario'],
   ['操作项', 'scenario'],
   ['操作名称', 'scenario'],
+  ['操作', 'scenario'],
   ['名称', 'scenario'],
   ['标题', 'scenario'],
   ['功能', 'scenario'],
+  ['功能说明', 'scenario'],
+  ['所属模块', 'scenario'],
+  ['模块', 'scenario'],
+  ['子模块', 'scenario'],
+  ['大类', 'scenario'],
+  ['分类', 'scenario'],
   ['步骤说明', 'scenario'],
   ['scenario', 'scenario'],
   ['title', 'scenario'],
   ['name', 'scenario'],
   ['operation', 'scenario'],
+  ['module', 'scenario'],
+  ['category', 'scenario'],
   ['命令', 'command'],
+  ['命令字', 'command'],
+  ['主命令', 'command'],
+  ['子命令', 'command'],
   ['操作命令', 'command'],
   ['执行命令', 'command'],
+  ['诊断命令', 'command'],
+  ['查询命令', 'command'],
+  ['注入命令', 'command'],
+  ['控制命令', 'command'],
   ['命令模板', 'command'],
+  ['命令格式', 'command'],
   ['命令行', 'command'],
+  ['语法', 'command'],
+  ['用法', 'command'],
   ['cli', 'command'],
   ['command', 'command'],
   ['cmd', 'command'],
+  ['syntax', 'command'],
+  ['usage', 'command'],
   ['execute', 'command'],
   ['节点', 'target_hint'],
   ['执行节点', 'target_hint'],
+  ['执行端', 'target_hint'],
+  ['目标端', 'target_hint'],
   ['节点角色', 'target_hint'],
   ['位置', 'target_hint'],
   ['目标节点', 'target_hint'],
@@ -331,13 +364,17 @@ const REFERENCE_HEADER_MAP = new Map([
   ['预期', 'expected'],
   ['预期结果', 'expected'],
   ['预期输出', 'expected'],
+  ['预期回显', 'expected'],
   ['回显', 'expected'],
+  ['回显关键字', 'expected'],
   ['验证方式', 'expected'],
   ['expected', 'expected'],
   ['verify', 'expected'],
   ['清理', 'cleanup'],
   ['清理命令', 'cleanup'],
   ['恢复命令', 'cleanup'],
+  ['恢复动作', 'cleanup'],
+  ['回退命令', 'cleanup'],
   ['清理恢复', 'cleanup'],
   ['cleanup', 'cleanup'],
   ['适用组网', 'topology_tags'],
@@ -355,9 +392,11 @@ const REFERENCE_HEADER_MAP = new Map([
   ['remark', 'notes'],
 ])
 
+const CMD_DOC_EXT_RE = /\.(?:xlsx|xls|csv|tsv|md|markdown|txt|log|sh|bash)$/i
+
 function slugifyRefId(input) {
   const base = String(input ?? '')
-    .replace(/\.(?:xlsx|xls|csv|tsv)$/i, '')
+    .replace(CMD_DOC_EXT_RE, '')
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '')
@@ -390,6 +429,11 @@ function mapSpreadsheetRowToReferenceEntry(row) {
     }
     if (key === 'topology_tags') {
       mapped.topology_tags = [...new Set([...mapped.topology_tags, ...splitListValue(cleanVal)])]
+    } else if (key === 'scenario' && mapped.scenario) {
+      if (!mapped.scenario.includes(cleanVal)) mapped.scenario = `${mapped.scenario} · ${cleanVal}`
+    } else if (key === 'command' && mapped.command) {
+      const sep = !/\s/.test(mapped.command) ? ' ' : '\n'
+      mapped.command = `${mapped.command}${sep}${cleanVal}`
     } else if (mapped[key]) {
       mapped[key] = `${mapped[key]}\n${cleanVal}`
     } else {
@@ -527,7 +571,7 @@ export async function importCommandReferenceSpreadsheet(
   const parsed = mod.parseSpreadsheetInput({ buffer, filename: fileName, text: rawText })
   const entries = parsed.sheets.flatMap(sheet => sheet.rows.map(mapSpreadsheetRowToReferenceEntry))
   const resolvedTitle = String(title || '').trim()
-    || String(fileName || '').replace(/\.(?:xlsx|xls|csv|tsv)$/i, '').trim()
+    || String(fileName || '').replace(CMD_DOC_EXT_RE, '').trim()
     || '操作命令参考表'
   const resolvedId = String(id || '').trim() || slugifyRefId(fileName || resolvedTitle)
   const normalizedTags = Array.isArray(topologyTags) ? topologyTags : splitListValue(topologyTags)

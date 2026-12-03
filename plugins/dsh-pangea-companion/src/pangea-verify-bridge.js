@@ -110,6 +110,66 @@ export async function saveVerifySettings(dataRoot, patch = {}) {
   }
 }
 
+export const DEFAULT_STORAGE_DOMAIN_PRESETS = Object.freeze([
+  {
+    id: 'array-pgd-anytest',
+    title: 'pgd 交互与 anytest 单行发送规范',
+    always_on: true,
+    trigger_tools: ['pgd', 'anytest'],
+    summary: '直接运行 pgd 会进入 ">" 交互命令行；单行非交互命令首选 anytest 直接发送。',
+    conventions: [
+      '直接敲 pgd 会进入 ">" 交互命令行，严禁在无标准输入的情况下通过 exec 裸跑 pgd 导致超时挂起。',
+      '非交互单行执行 pgd 命令首选：anytest <pgd子命令>（无需手工处理交互提示符）。',
+      '若环境无 anytest 或必须多步交互，改用受控网关 interactive PTY，等待 ">" 提示符发送命令并在收尾发送退出指令。',
+    ],
+    examples: [
+      'anytest show port',
+    ],
+  },
+  {
+    id: 'array-diagnose-usr-diagsh',
+    title: 'diagnose_usr 交互与 diagsh 模块直连规范（*21 devm / *12 appdata）',
+    always_on: true,
+    trigger_tools: ['diagnose_usr', 'diagsh'],
+    summary: '直接运行 diagnose_usr 会进入 ">" 交互命令行；单行非交互首选 diagsh --attach 挂载目标进程模块执行。',
+    conventions: [
+      '直接敲 diagnose_usr 会进入 ">" 交互命令行，严禁无输入裸跑 exec 导致卡死在 ">" 提示符。',
+      '单行非交互执行首选：diagsh \'--attach=*<模块号>\' --cmd="<diagnose_usr命令>"（--attach 参数务必加单引号防止 shell 展开星号 *）。',
+      '--attach=*21 对应 devm 进程：用于 PCIe、FRU、板卡及底层硬件设备类查询与控制命令。',
+      '--attach=*12 对应 appdata 进程：用于 DTOE、iSCSI、NTT 等用户态协议与应用层诊断/控制命令。',
+    ],
+    examples: [
+      'diagsh \'--attach=*21\' --cmd="<devm诊断命令>"',
+      'diagsh \'--attach=*12\' --cmd="<appdata/dtoe/iscsi/ntt命令>"',
+    ],
+  },
+  {
+    id: 'smartnic-hinicadm-tools',
+    title: '板卡/智能网卡诊断工具规范（ethtool / hinicadm3 / hinicadm）',
+    always_on: true,
+    trigger_tools: ['hinicadm3', 'hinicadm', 'ethtool'],
+    summary: '除常规 Linux ethtool 外，智能网卡按芯片代际分别使用 hinicadm3（1823 卡）或 hinicadm（1822 卡）。',
+    conventions: [
+      '先查看 preflight.snapshots[target].tool_paths 确认当前节点在位工具，严禁无谓试错或刷 --help。',
+      '1823 卡件使用 hinicadm3 开头命令；1822 卡件使用 hinicadm 开头命令；常规标准网口使用 ethtool。',
+      '涉及修改网口/卡件状态的变更操作前，须先调用 register-cleanup 解锁 ARMED，且严禁触碰管理网口。',
+    ],
+    examples: [
+      'hinicadm3 info',
+      'hinicadm info',
+    ],
+  },
+  {
+    id: 'platform-itest-nas',
+    title: '平台 itest 用户态模拟业务规范',
+    trigger_tools: ['itest'],
+    summary: '阵列间文件存储/NAS 场景常由平台 itest 在用户态模拟，节点上可能无常规 Linux mount.nfs/smbd/fio。',
+    conventions: [
+      '在 host 或 array 上未发现标准 Linux NFS/SMB 命令或进程时，不得直接判 blocked，应检查双端 tool_paths 中的 itest 与 pgd/diagnose_usr。',
+    ],
+  },
+])
+
 export function environmentToVerifyTopology(environment, resolvedHosts = {}) {
   if (!environment || typeof environment !== 'object') return null
   const nodes = {}
@@ -118,6 +178,7 @@ export function environmentToVerifyTopology(environment, resolvedHosts = {}) {
     const ep = environment.host
     const rawProt = ep.protected && typeof ep.protected === 'object' ? ep.protected : {}
     const rawTest = ep.test_resources && typeof ep.test_resources === 'object' ? ep.test_resources : {}
+    const hostProbeTools = [...new Set(['hinicadm3', 'hinicadm', ...(ep.probe_tools || [])])]
     nodes.host = {
       id: 'host',
       role: 'host',
@@ -130,15 +191,18 @@ export function environmentToVerifyTopology(environment, resolvedHosts = {}) {
         ...(h.auth?.keyPath ? { key_path: h.auth.keyPath } : {}),
         ...(h.auth?.passphrase ? { passphrase: h.auth.passphrase } : {}),
         ...(ep.default_workdir ? { default_workdir: ep.default_workdir } : {}),
+        probe_tools: hostProbeTools,
       },
       protected: {
         mgmt_ips: [...new Set([...(rawProt.mgmt_ips || []), h.host || ep.ip || ''].filter(Boolean))],
         mgmt_nics: [...(rawProt.mgmt_nics || [])],
         boot_disks: [...(rawProt.boot_disks || [])],
+        ...(rawProt.strict_isolation === true ? { strict_isolation: true } : {}),
       },
       test_resources: {
         data_nics: [...(rawTest.data_nics || [])],
         data_ips: [...(rawTest.data_ips || [])],
+        ...(Array.isArray(rawTest.port_slots) && rawTest.port_slots.length ? { port_slots: [...rawTest.port_slots] } : {}),
         block_devices: [...(rawTest.block_devices || [])],
         processes: [...(rawTest.processes || [])],
         paths: [...new Set(['/dev/shm', ...(rawTest.paths || [])])],
@@ -152,6 +216,7 @@ export function environmentToVerifyTopology(environment, resolvedHosts = {}) {
     const ep = environment.array
     const rawProt = ep.protected && typeof ep.protected === 'object' ? ep.protected : {}
     const rawTest = ep.test_resources && typeof ep.test_resources === 'object' ? ep.test_resources : {}
+    const arrayProbeTools = [...new Set(['pgd', 'anytest', 'diagnose_usr', 'diagsh', 'hinicadm3', 'hinicadm', 'itest', ...(ep.probe_tools || [])])]
     nodes.array = {
       id: 'array',
       role: 'controller',
@@ -165,15 +230,19 @@ export function environmentToVerifyTopology(environment, resolvedHosts = {}) {
         ...(a.auth?.passphrase ? { passphrase: a.auth.passphrase } : {}),
         ...(ep.default_process ? { default_process: ep.default_process } : {}),
         ...(Array.isArray(ep.default_log_paths) ? { default_log_paths: ep.default_log_paths } : {}),
+        probe_tools: arrayProbeTools,
+        probe_dirs: ['/OSM/bin', '/OSM/sbin', '/OSM/script', '/usr/local/bin', '/opt/bin', '/sbin', '/usr/sbin'],
       },
       protected: {
         mgmt_ips: [...new Set([...(rawProt.mgmt_ips || []), a.host || ep.ip || ''].filter(Boolean))],
         mgmt_nics: [...(rawProt.mgmt_nics || [])],
         boot_disks: [...(rawProt.boot_disks || [])],
+        ...(rawProt.strict_isolation === true ? { strict_isolation: true } : {}),
       },
       test_resources: {
         data_nics: [...(rawTest.data_nics || [])],
         data_ips: [...(rawTest.data_ips || [])],
+        ...(Array.isArray(rawTest.port_slots) && rawTest.port_slots.length ? { port_slots: [...rawTest.port_slots] } : {}),
         block_devices: [...(rawTest.block_devices || [])],
         processes: [...new Set([...(ep.default_process ? [ep.default_process] : []), ...(rawTest.processes || [])])],
         paths: [...new Set(['/dev/shm', ...(rawTest.paths || [])])],
@@ -249,6 +318,8 @@ export async function buildKnowledgeContextForLiveVerification({
   packDir = '',
   targets = [],
   environment = null,
+  detectedTools = [],
+  presetProfiles = DEFAULT_STORAGE_DOMAIN_PRESETS,
   moduleRoot = '',
 } = {}) {
   let effectivePackDir = String(packDir || '').trim()
@@ -258,15 +329,25 @@ export async function buildKnowledgeContextForLiveVerification({
   } else if (!effectivePackDir) {
     effectivePackDir = String(process.env.PANGEA_VERIFY_KNOWLEDGE_PACK || '').trim()
   }
-  if (!effectivePackDir) return { packDir: '', context: null, warning: '' }
-  registerProtectedKnowledgePackRoot(effectivePackDir)
+  if (effectivePackDir) registerProtectedKnowledgePackRoot(effectivePackDir)
 
   const loaded = await loadPangeaVerify({ moduleRoot })
   if (!loaded?.mod?.buildBatchKnowledgeContext) {
+    if (!effectivePackDir && (!Array.isArray(presetProfiles) || presetProfiles.length === 0)) {
+      return { packDir: '', context: null, warning: '' }
+    }
+    const fallbackPresets = Array.isArray(presetProfiles) && presetProfiles.length > 0
+      ? presetProfiles.map(p => ({ ...p, source: 'builtin' }))
+      : []
     return {
       packDir: effectivePackDir,
-      context: null,
-      warning: '未检测到独立 pangea-verify 引擎模块，本次核验已跳过 Knowledge Pack 只读检索',
+      context: fallbackPresets.length ? {
+        read_only_batch_policy: '只读消费内置 domain_presets 先验交互规范。',
+        cards: [],
+        domain_presets: fallbackPresets,
+        code_cli_hints: [],
+      } : null,
+      warning: effectivePackDir ? '未检测到独立 pangea-verify 引擎模块，本次核验已跳过 Knowledge Pack 只读检索' : '',
     }
   }
   try {
@@ -284,6 +365,8 @@ export async function buildKnowledgeContextForLiveVerification({
       targets,
       topology,
       environmentHints,
+      presetProfiles,
+      detectedTools,
     })
     return { packDir: effectivePackDir, context, warning: '' }
   } catch (error) {

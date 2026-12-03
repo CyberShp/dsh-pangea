@@ -483,5 +483,38 @@ test('HTTP routes import free-form .xlsx/CSV/TSV command references and structur
   })
   assert.equal(delRes.statusCode, 200)
   assert.equal(delRes.body.test_capabilities.counts.references, 0)
+
+  // 5. Schema-free import: arbitrary headers (所属模块 / 功能 / 命令字 / 参数 / 示例) & freeform .txt command file
+  const cmdWordCsv = [
+    '所属模块,功能,命令字,参数,示例',
+    '端口管理,查看逻辑端口映射,pgd,show port -a,pgd show port -a',
+    '缓存诊断,检查脏页水位,diagnose_usr,-m cache -c water_level,',
+  ].join('\n')
+  const cmdWordRes = await invoke('POST', `cwd=${encodeURIComponent(workspace)}&data_root=${encodeURIComponent(dataRoot)}`, {
+    action: 'import_command_reference',
+    file_name: 'pgd-dict.csv',
+    file_content_base64: Buffer.from(cmdWordCsv, 'utf8').toString('base64'),
+  })
+  assert.equal(cmdWordRes.statusCode, 200, JSON.stringify(cmdWordRes.body))
+  assert.equal(cmdWordRes.body.saved_reference.entries[0].scenario, '端口管理 · 查看逻辑端口映射')
+  assert.equal(cmdWordRes.body.saved_reference.entries[0].command, 'pgd show port -a')
+  assert.equal(cmdWordRes.body.saved_reference.entries[1].command, 'diagnose_usr -m cache -c water_level')
+
+  const freeformTxt = [
+    '# 阵列常用排查命令',
+    '// 查询控制器卡槽位状态',
+    '$ pgd show iom',
+    '命令字: diagnose_usr -m link -c stat',
+  ].join('\n')
+  const txtRes = await invoke('POST', `cwd=${encodeURIComponent(workspace)}&data_root=${encodeURIComponent(dataRoot)}`, {
+    action: 'import_command_reference',
+    file_name: 'diag-notes.txt',
+    file_content_base64: Buffer.from(freeformTxt, 'utf8').toString('base64'),
+  })
+  assert.equal(txtRes.statusCode, 200, JSON.stringify(txtRes.body))
+  assert.equal(txtRes.body.saved_reference.id, 'diag-notes')
+  assert.equal(txtRes.body.saved_reference.entries.length, 2)
+  assert.equal(txtRes.body.saved_reference.entries[0].command, 'pgd show iom')
+  assert.equal(txtRes.body.saved_reference.entries[1].command, 'diagnose_usr -m link -c stat')
 })
 

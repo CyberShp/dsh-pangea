@@ -103,6 +103,12 @@ async function main() {
         }
       })
       result = await callGateway('/register-cleanup', { items }, cfg)
+    } else if (flags.kind === 'noop') {
+      result = await callGateway('/register-cleanup', {
+        kind: 'noop',
+        target: flags.target,
+        description: flags.desc || '',
+      }, cfg)
     } else if (flags.kind === 'http') {
       const jsonPayload = flags['json-file']
         ? JSON.parse(await readFile(flags['json-file'], 'utf8'))

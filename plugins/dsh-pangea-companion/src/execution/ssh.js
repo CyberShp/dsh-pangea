@@ -6,22 +6,99 @@ import ssh2 from 'ssh2'
 const { Client } = ssh2
 const OUTPUT_LIMIT = 2 * 1024 * 1024
 
-const DANGEROUS_COMMAND_RULES = [
-  { pattern: /(?:^|[;&|(\n]\s*)(?:sudo\s+)?(?:reboot|poweroff|halt|shutdown)\b/i, reason: '禁止整机重启/关机命令（reboot/poweroff/halt/shutdown）' },
-  { pattern: /(?:^|[;&|(\n]\s*)(?:sudo\s+)?init\s+[06]\b/i, reason: '禁止切换关机或重启运行级别（init 0/6）' },
-  { pattern: /(?:^|[;&|(\n]\s*)(?:sudo\s+)?systemctl\s+(?:reboot|poweroff|halt|kexec)\b/i, reason: '禁止整机 systemctl reboot/poweroff/halt' },
-  { pattern: /(?:^|[;&|(\n]\s*)(?:sudo\s+)?(?:mkfs(?:\.[a-z0-9_]+)?|wipefs|blkdiscard|fdisk|parted|gdisk|sfdisk)\b/i, reason: '禁止磁盘格式化或分区破坏命令（mkfs/wipefs/fdisk/parted）' },
-  { pattern: /(?:^|[;&|(\n]\s*)(?:sudo\s+)?dd\b[^\n;&|]*\bof=\/dev\/(?:sda|vda|hda|xvda)\d*(?:\s|$|[;&|])/i, reason: '禁止 dd 直接覆写系统启动盘（of=/dev/sda|vda|hda|xvda）' },
-  { pattern: /(?:^|[;&|(\n]\s*)(?:sudo\s+)?rm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive\s+--force|--force\s+--recursive)\s+(?:--no-preserve-root\s+)?(?:\/(?:\s|$|[;&|])|\/(?:bin|boot|etc|lib|lib64|proc|root|sbin|sys|usr|var)(?:\/?\s|$|[;&|]))/i, reason: '禁止递归强删根目录或核心系统目录' },
-  { pattern: /(?:^|[;&|(\n]\s*)(?:sudo\s+)?(?:sysupgrade|flashcp|fw_setenv|uboot_upgrade)\b/i, reason: '禁止设备刷包或固件改写命令' },
-  { pattern: /\/proc\/sysrq-trigger\b/i, reason: '禁止写入 /proc/sysrq-trigger 触发内核强制崩溃或重启' },
-  { pattern: /(?:^|[;&|(\n]\s*)(?:sudo\s+)?(?:(?:pkill|killall)\b[^\n;&|]*\bsshd\b|systemctl\s+(?:stop|disable)\s+sshd?\b|kill\s+(?:-[A-Z0-9]+\s+)*1(?:\s|$|[;&|]))/i, reason: '禁止终止 sshd 服务或 PID 1 进程' },
+function splitShellClauses(text) {
+  const s = String(text ?? '')
+  const clauses = []
+  let cur = ''
+  let inSingle = false
+  let inDouble = false
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i]
+    if (inSingle) {
+      cur += ch
+      if (ch === "'") inSingle = false
+      continue
+    }
+    if (inDouble) {
+      cur += ch
+      if (ch === '\\' && i + 1 < s.length) {
+        cur += s[i + 1]
+        i += 1
+        continue
+      }
+      if (ch === '"') inDouble = false
+      continue
+    }
+    if (ch === "'") {
+      inSingle = true
+      cur += ch
+    } else if (ch === '"') {
+      inDouble = true
+      cur += ch
+    } else if (
+      ch === ';'
+      || ch === '|'
+      || ch === '\n'
+      || (ch === '&' && s[i - 1] !== '>' && s[i + 1] !== '>')
+    ) {
+      if (cur.trim()) clauses.push(cur)
+      cur = ''
+    } else {
+      cur += ch
+    }
+  }
+  if (cur.trim()) clauses.push(cur)
+  return clauses
+}
+
+function isReadonlyPartitionClause(clause) {
+  const m = /^\s*(?:\(\s*)*(?:sudo\s+)?(fdisk|parted|gdisk|sfdisk)\b(.*)$/i.exec(clause)
+  if (!m) return false
+  const tool = m[1].toLowerCase()
+  const rest = m[2] || ''
+  if ((tool === 'fdisk' || tool === 'gdisk') && /(?:^|\s)(?:-[A-Za-z]*l\b|--list\b)/.test(rest)) return true
+  if (tool === 'sfdisk' && /(?:^|\s)(?:-[A-Za-z]*[ldsvV]\b|--(?:list|dump|show-size|verify)\b)/.test(rest)) return true
+  if (tool === 'parted') {
+    if (/(?:^|\s)(?:-[A-Za-z]*l\b|--list\b)/.test(rest)) return true
+    if (/\bprint\b/i.test(rest) && !/\b(?:mklabel|mktable|mkpart|rm|resizepart|move|name|set|toggle|disk_set|disk_toggle)\b/i.test(rest)) return true
+  }
+  return false
+}
+
+const CLAUSE_DANGEROUS_RULES = [
+  { pattern: /^\s*(?:\(\s*)*(?:sudo\s+)?(?:reboot|poweroff|halt|shutdown)\b/i, reason: '禁止整机重启/关机命令（reboot/poweroff/halt/shutdown）' },
+  { pattern: /^\s*(?:\(\s*)*(?:sudo\s+)?init\s+[06]\b/i, reason: '禁止切换关机或重启运行级别（init 0/6）' },
+  { pattern: /^\s*(?:\(\s*)*(?:sudo\s+)?systemctl\s+(?:reboot|poweroff|halt|kexec)\b/i, reason: '禁止整机 systemctl reboot/poweroff/halt' },
+  { pattern: /^\s*(?:\(\s*)*(?:sudo\s+)?(?:mkfs(?:\.[a-z0-9_]+)?|wipefs|blkdiscard)\b/i, reason: '禁止磁盘格式化或分区破坏命令（mkfs/wipefs/fdisk/parted）' },
+  { pattern: /^\s*(?:\(\s*)*(?:sudo\s+)?(?:fdisk|parted|gdisk|sfdisk)\b/i, checkReadonlyPartition: true, reason: '禁止磁盘格式化或分区破坏命令（mkfs/wipefs/fdisk/parted）' },
+  { pattern: /^\s*(?:\(\s*)*(?:sudo\s+)?dd\b[^\n]*\bof=\/dev\/(?:sda|vda|hda|xvda)\d*(?:\s|$|[)'"])/i, reason: '禁止 dd 直接覆写系统启动盘（of=/dev/sda|vda|hda|xvda）' },
+  { pattern: /^\s*(?:\(\s*)*(?:sudo\s+)?rm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive\s+--force|--force\s+--recursive)\s+(?:--no-preserve-root\s+)?(?:\/(?:\s|$)|\/(?:bin|boot|etc|lib|lib64|proc|root|sbin|sys|usr|var)(?:\/?\s|$))/i, reason: '禁止递归强删根目录或核心系统目录' },
+  { pattern: /^\s*(?:\(\s*)*(?:sudo\s+)?(?:sysupgrade|flashcp|fw_setenv|uboot_upgrade)\b/i, reason: '禁止设备刷包或固件改写命令' },
+  { pattern: /^\s*(?:\(\s*)*(?:sudo\s+)?(?:(?:pkill|killall)\b[^\n]*\bsshd\b|systemctl\s+(?:stop|disable)\s+sshd?\b|kill\s+(?:-[A-Z0-9]+\s+)*1(?:\s|$))/i, reason: '禁止终止 sshd 服务或 PID 1 进程' },
 ]
 
-export function checkDangerousCommand(command) {
+export function checkDangerousCommand(command, depth = 0) {
   const text = String(command ?? '')
-  for (const rule of DANGEROUS_COMMAND_RULES) {
-    if (rule.pattern.test(text)) return { blocked: true, reason: rule.reason }
+  if (/\/proc\/sysrq-trigger\b/i.test(text) && !/^\s*(?:grep|egrep|fgrep)\b/i.test(text.trim())) {
+    return { blocked: true, reason: '禁止写入 /proc/sysrq-trigger 触发内核强制崩溃或重启' }
+  }
+  const clauses = splitShellClauses(text)
+  for (const rawClause of clauses) {
+    const trimmed = rawClause.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    if (depth < 2) {
+      const sub = /^\s*(?:sudo\s+)?(?:ba|da|z|k|a)?sh\s+-[A-Za-z]*c\s+(['"])([\s\S]*)\1\s*$/.exec(trimmed)
+      if (sub) {
+        const subCheck = checkDangerousCommand(sub[2], depth + 1)
+        if (subCheck.blocked) return subCheck
+      }
+    }
+    for (const rule of CLAUSE_DANGEROUS_RULES) {
+      if (rule.pattern.test(trimmed)) {
+        if (rule.checkReadonlyPartition && isReadonlyPartitionClause(trimmed)) continue
+        return { blocked: true, reason: rule.reason }
+      }
+    }
   }
   return { blocked: false, reason: '' }
 }

@@ -47,15 +47,56 @@ const serviceError = (message, statusCode = 400) => Object.assign(new Error(mess
 const shellSingleQuote = text => `'${String(text ?? '').replace(/'/g, "'\\''")}'`
 const posixPath = value => String(value ?? '').replaceAll('\\', '/')
 
-const STAGE0_TOOLS = Object.freeze(['ip', 'ethtool', 'tc', 'nvme', 'iscsiadm', 'multipath', 'fio', 'dd', 'mount', 'showmount', 'itest'])
-const NETWORK_ISOLATION_POLICY = 'host_ip / array_ip 及 protected.mgmt_* 仅为 SSH 管控通道，严禁跑业务流量、建链挂载（含 NFS/SMB）或注入网卡故障；严禁借用或篡改未列入 test_resources.data_ips / data_nics 的已有在用 IP。若缺少隔离测试业务口/IP，立即判 blocked。'
+const STAGE0_TOOLS = Object.freeze(['ip', 'ethtool', 'tc', 'nvme', 'iscsiadm', 'multipath', 'fio', 'dd', 'mount', 'showmount', 'pgd', 'anytest', 'diagnose_usr', 'diagsh', 'hinicadm3', 'hinicadm', 'itest'])
+const DOMAIN_SEARCH_DIRS = Object.freeze(['/OSM/bin', '/OSM/sbin', '/OSM/script', '/usr/local/bin', '/opt/bin', '/sbin', '/usr/sbin'])
+const OS_DAEMON_NOISE = new Set([
+  'systemd', 'init', 'kthreadd', 'sshd', 'sh', 'bash', 'dash', 'zsh', 'ksh', 'csh',
+  'ps', 'awk', 'gawk', 'mawk', 'head', 'sed', 'grep', 'sleep', 'cat', 'tr', 'cut',
+  'dbus-daemon', 'dbus-broker', 'rsyslogd', 'syslogd', 'klogd', 'cron', 'crond', 'atd',
+  'agetty', 'mingetty', 'getty', 'login', 'sudo', 'su', 'udevd', 'auditd', 'kauditd',
+  'polkitd', 'chronyd', 'ntpd', 'irqbalance', 'networkmanager', 'wpa_supplicant', 'dhclient',
+  'lvmetad', 'dmeventd', 'gssproxy', 'rpcbind', 'tuned', 'multipathd', 'containerd',
+  'containerd-shim', 'dockerd', 'sshd-session',
+])
+
+const NETWORK_ISOLATION_POLICY = 'host_ip / array_ip 仅为 SSH 管控通道（与 protected.mgmt_*、boot_disks 同属物理禁区），严禁跑业务流量、建链挂载（含 NFS/SMB）、覆写系统盘或注入网卡故障。业务测试优先使用 preflight.snapshots 中的 resolved_ports（卡槽位自动映射）与 available_data_nics / available_data_ips：默认非管理口开放模式（enforce_in_use_lock=false）下所有非管理网口/IP 均可直接用于测试；仅当开启 strict_isolation 或显式配置了白名单（enforce_in_use_lock=true）时锁死未列入白名单的在用网口/IP。'
 
 export function buildPidLookupCommand(processName) {
   const quoted = shellSingleQuote(String(processName ?? '').trim())
   return `pidof ${quoted} 2>/dev/null || pgrep -x ${quoted} 2>/dev/null`
 }
 
-export function buildStage0ProbeCommand() {
+export function buildStage0ProbeCommand({ extraTools = [], probeArrayPorts = true } = {}) {
+  const tools = [...new Set([
+    ...STAGE0_TOOLS,
+    ...(Array.isArray(extraTools) ? extraTools : [])
+      .map(t => String(t || '').trim())
+      .filter(t => /^[A-Za-z0-9._-]+$/.test(t)),
+  ])]
+  const quotedDirs = DOMAIN_SEARCH_DIRS.map(shellSingleQuote).join(' ')
+  const toolProbe = [
+    '_tlist=""; _tpaths=""; _pgd_bin=""; _anytest_bin=""',
+    `for t in ${tools.join(' ')}; do _tp=$(command -v "$t" 2>/dev/null || true); if [ -z "$_tp" ]; then for _d in ${quotedDirs}; do if [ -x "$_d/$t" ]; then _tp="$_d/$t"; break; fi; done; fi; if [ -n "$_tp" ]; then _tlist="$_tlist $t"; _tpaths="$_tpaths$t=$_tp\\n"; [ "$t" = pgd ] && _pgd_bin="$_tp"; [ "$t" = anytest ] && _anytest_bin="$_tp"; fi; done 2>/dev/null || true`,
+    'printf \'TOOLS:%s\\n\' "$_tlist"',
+    '[ -n "$_tpaths" ] && printf \'%b\' "$_tpaths" | while IFS= read -r _tpl; do [ -n "$_tpl" ] && printf \'TOOL_PATH:%s\\n\' "$_tpl"; done 2>/dev/null || true',
+    '_xc=0; for _xd in /OSM/bin /OSM/sbin /OSM/script /opt/bin /usr/local/bin; do [ -d "$_xd" ] || continue; for _xf in "$_xd"/*; do [ -f "$_xf" ] && [ -x "$_xf" ] || continue; _xn=${_xf##*/}; case "$_xn" in *cli*|*adm*|*ctl*|*diag*|pgd*|anytest*) printf \'EXTRA_CLI:%s=%s\\n\' "$_xn" "$_xf"; _xc=$((_xc+1)); [ "$_xc" -ge 15 ] && break 2 ;; esac; done; done 2>/dev/null || true',
+  ].join('; ')
+
+  const nicHwProbe = [
+    'for _np in /sys/class/net/*; do [ -e "$_np" ] || continue; _nif=${_np##*/}; [ "$_nif" = lo ] && continue',
+    '_dp=$(readlink -f "$_np/device" 2>/dev/null || true); _bdf=""',
+    'case "$_dp" in */[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]:*) _bdf=${_dp##*/} ;; esac',
+    '_dvp=""; [ -r "$_np/dev_port" ] && read -r _dvp < "$_np/dev_port" 2>/dev/null || true',
+    '_slot=""; if [ -n "$_bdf" ]; then _bp=${_bdf%.*}; for _sf in /sys/bus/pci/slots/*/address; do [ -r "$_sf" ] || continue; read -r _sa < "$_sf" 2>/dev/null || continue; case "$_bp" in "$_sa"*) _sd=${_sf%/address}; _slot=${_sd##*/}; break ;; esac; done; fi',
+    '[ -n "$_bdf$_slot$_dvp" ] && printf \'NIC_HW:%s bdf=%s slot=%s dev_port=%s\\n\' "$_nif" "$_bdf" "$_slot" "$_dvp"',
+    'done 2>/dev/null || true',
+  ].join('; ')
+
+  const procProbe = 'ps -eo pid=,comm=,args= 2>/dev/null | awk \'$3 !~ /^\\[/ { print "PROC:" $1 " " $2 }\' 2>/dev/null | head -n 80 2>/dev/null || true'
+  const arrayPortProbe = probeArrayPorts
+    ? 'if [ -n "$_anytest_bin" ]; then (if command -v timeout >/dev/null 2>&1; then timeout 3 "$_anytest_bin" show port 2>/dev/null || timeout 3 "$_anytest_bin" port show 2>/dev/null; else "$_anytest_bin" show port 2>/dev/null; fi || true) | awk \'/CTE|IOM|\\.P[0-9]|[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+/ { print "ARRAY_PORT:" $0 }\' | head -n 64; elif [ -n "$_pgd_bin" ]; then (printf \'show port\\nq\\n\' | (if command -v timeout >/dev/null 2>&1; then timeout 3 "$_pgd_bin" 2>/dev/null; else "$_pgd_bin" 2>/dev/null; fi) || true) | awk \'/CTE|IOM|\\.P[0-9]|[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+/ { print "ARRAY_PORT:" $0 }\' | head -n 64; fi 2>/dev/null || true'
+    : ''
+
   return [
     'echo PANGEA_PREFLIGHT_OK',
     "printf '%s\\n' '---PANGEA_SNAP_BEGIN---'",
@@ -63,8 +104,11 @@ export function buildStage0ProbeCommand() {
     '(ip -o route show default 2>/dev/null || true) | while IFS= read -r l; do if [ -n "$l" ]; then printf \'DEF_DEV:%s\\n\' "$l"; fi; done',
     '(ip -o addr show 2>/dev/null || true) | while IFS= read -r l; do if [ -n "$l" ]; then printf \'ADDR:%s\\n\' "$l"; fi; done',
     '(ip -br link show 2>/dev/null || ip -o link show 2>/dev/null || true) | while IFS= read -r l; do if [ -n "$l" ]; then printf \'LINK:%s\\n\' "$l"; fi; done',
-    `printf 'TOOLS:'; for t in ${STAGE0_TOOLS.join(' ')}; do if command -v "$t" >/dev/null 2>&1; then printf ' %s' "$t"; fi; done`,
-    "printf '\\n%s\\n' '---PANGEA_SNAP_END---'",
+    nicHwProbe,
+    procProbe,
+    toolProbe,
+    ...(arrayPortProbe ? [arrayPortProbe] : []),
+    "printf '%s\\n' '---PANGEA_SNAP_END---'",
   ].join('; ')
 }
 
@@ -85,12 +129,229 @@ function isIgnoredIp(raw) {
   return lower.startsWith('127.') || lower === '::1' || lower.startsWith('fe80:')
 }
 
+function normalizeControllerId(raw) {
+  const s = String(raw ?? '').trim().toUpperCase()
+  if (!s) return ''
+  if (/^\d+$/.test(s)) return String(Number(s))
+  const code = s.charCodeAt(0)
+  if (s.length === 1 && code >= 65 && code <= 72) return String(code - 65)
+  return s.toLowerCase()
+}
+
+function inferNicSlotPort(nic, { bdf = '', slot = '', devPort = '' } = {}) {
+  let outSlot = String(slot || '').trim().replace(/^0+(\d)/, '$1')
+  let outPort = ''
+  const devPortTrim = String(devPort ?? '').trim()
+  if (/^\d+$/.test(devPortTrim) && Number(devPortTrim) > 0) {
+    outPort = String(Number(devPortTrim))
+  }
+  const ensMatch = /^ens(\d+)(?:f(\d+))?(?:np(\d+))?(?:d(\d+))?$/i.exec(nic)
+  if (ensMatch) {
+    if (!outSlot) outSlot = String(Number(ensMatch[1]))
+    if (!outPort) {
+      const pCandidate = ensMatch[3] ?? ensMatch[4] ?? ensMatch[2]
+      if (pCandidate !== undefined) outPort = String(Number(pCandidate))
+    }
+  } else {
+    const enpMatch = /^enp\d+s\d+(?:f(\d+))?(?:np(\d+))?(?:d(\d+))?$/i.exec(nic)
+    if (enpMatch && !outPort) {
+      const pCandidate = enpMatch[2] ?? enpMatch[3] ?? enpMatch[1]
+      if (pCandidate !== undefined) outPort = String(Number(pCandidate))
+    }
+  }
+  if (!outPort && bdf) {
+    const fnMatch = /\.(\d+)$/.exec(bdf)
+    if (fnMatch) outPort = String(Number(fnMatch[1]))
+  }
+  if (!outPort && devPortTrim === '0') {
+    outPort = '0'
+  }
+  return { slot: outSlot, port: outPort }
+}
+
+function parseArrayPortLine(rawBody) {
+  const text = String(rawBody || '').trim()
+  if (!text) return null
+  const kv = {}
+  for (const m of text.matchAll(/\b(id|port_id|logical_port|nic|dev|ip|ips|state|link|ctrl|slot|port)=([^\s,;]+)/gi)) {
+    kv[m[1].toLowerCase()] = m[2]
+  }
+  let logicalId = kv.id || kv.port_id || kv.logical_port || ''
+  let ctrl = kv.ctrl ? normalizeControllerId(kv.ctrl) : ''
+  let slot = kv.slot !== undefined ? String(Number(kv.slot)) : ''
+  let port = kv.port !== undefined ? String(Number(kv.port)) : ''
+
+  const dotMatch = /\b(?:(CTE|CT|ENG|SP|CTRL_?)([0-9A-Da-d])\.)?(?:(IOM|HBA|ETH|SLOT|MOD)(\d+)\.)?P(\d+)\b/i.exec(text)
+  if (dotMatch) {
+    if (!logicalId) logicalId = dotMatch[0].toUpperCase()
+    if (!ctrl && dotMatch[2] !== undefined) ctrl = normalizeControllerId(dotMatch[2])
+    if (!slot && dotMatch[4] !== undefined) slot = String(Number(dotMatch[4]))
+    if (!port && dotMatch[5] !== undefined) port = String(Number(dotMatch[5]))
+  }
+  if (!logicalId && slot !== '' && port !== '') {
+    logicalId = ctrl !== '' ? `CTE${ctrl}.IOM${slot}.P${port}` : `IOM${slot}.P${port}`
+  }
+  if (!logicalId) return null
+
+  const nicMatch = kv.nic || kv.dev || (/\b((?:eth|ens|enp|eno|bond)\w+)\b/i.exec(text)?.[1] ?? '')
+  const stateMatch = kv.state || kv.link || (/\b(LINK_UP|LINK_DOWN|UP|DOWN|ONLINE|OFFLINE)\b/i.exec(text)?.[1] ?? '')
+  const ips = []
+  if (kv.ip || kv.ips) {
+    for (const part of String(kv.ip || kv.ips).split(',')) {
+      const clean = normalizeSnapIp(part)
+      if (!isIgnoredIp(clean)) ips.push(clean)
+    }
+  }
+  for (const ipMatch of text.matchAll(/\b(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2})?\b/g)) {
+    const clean = normalizeSnapIp(ipMatch[0])
+    if (!isIgnoredIp(clean) && !ips.includes(clean)) ips.push(clean)
+  }
+
+  return {
+    id: logicalId,
+    kind: 'array_port',
+    logical_port: logicalId,
+    nic: normalizeNicName(nicMatch) || logicalId,
+    controller: ctrl,
+    slot,
+    port,
+    bdf: '',
+    state: stateMatch ? stateMatch.toUpperCase() : '',
+    ips,
+  }
+}
+
+function parseSlotExpressions(specsOrText) {
+  const rawItems = Array.isArray(specsOrText) ? specsOrText : [specsOrText]
+  const parsed = []
+  const seenKey = new Set()
+  const pushSpec = spec => {
+    const key = `${spec.controller}|${spec.slot}|${spec.port}|${spec.bdf || ''}|${spec.direct || ''}`
+    if (seenKey.has(key)) return
+    seenKey.add(key)
+    parsed.push(spec)
+  }
+
+  for (const rawItem of rawItems) {
+    const text = String(rawItem ?? '').trim()
+    if (!text) continue
+
+    for (const m of text.matchAll(/\b(?:(?:CTE|CT|ENG|CTRL_?|CONTROLLER_?|SP)([0-9A-Da-d])\s*[./_-]\s*)?(?:IOM|SLOT|MOD|HBA)(\d+)\s*[./_-]\s*(?:P|PORT)(\d+)\b/gi)) {
+      const ctrl = m[1] !== undefined ? normalizeControllerId(m[1]) : ''
+      const slot = String(Number(m[2]))
+      const port = String(Number(m[3]))
+      pushSpec({
+        raw: m[0],
+        controller: ctrl,
+        slot,
+        port,
+        canonical: ctrl !== '' ? `CTE${ctrl}.IOM${slot}.P${port}` : `IOM${slot}.P${port}`,
+      })
+    }
+
+    const cnRe = /(?:([0-9A-Da-d])\s*控|控制器\s*([0-9A-Da-d]))?\s*(?:第?\s*(\d+)\s*(?:号)?(?:卡?槽位?|接口卡|板卡|IOM)|(?:卡?槽位?|接口卡|IOM)\s*(\d+))\s*[,，\s]*(?:第?\s*(\d+)\s*(?:号)?(?:端?口|网口|口|P)|(?:端?口|网口|P)\s*(\d+))((?:\s*(?:和|、|\/|,|，|及|与)\s*(?:第?\s*\d+\s*(?:号)?(?:端?口|网口|口|P)?|(?:端?口|网口|P)\s*\d+))*)/gi
+    for (const m of text.matchAll(cnRe)) {
+      const ctrl = normalizeControllerId(m[1] ?? m[2] ?? '')
+      const slot = String(Number(m[3] ?? m[4]))
+      const firstPort = String(Number(m[5] ?? m[6]))
+      const ports = [firstPort]
+      const tail = m[7] || ''
+      for (const pm of tail.matchAll(/(\d+)/g)) {
+        const p = String(Number(pm[1]))
+        if (!ports.includes(p)) ports.push(p)
+      }
+      for (const port of ports) {
+        pushSpec({
+          raw: m[0].trim(),
+          controller: ctrl,
+          slot,
+          port,
+          canonical: ctrl !== '' ? `CTE${ctrl}.IOM${slot}.P${port}` : `IOM${slot}.P${port}`,
+        })
+      }
+    }
+
+    for (const m of text.matchAll(/\b(?:(?:ctrl|controller|c)\s*([0-9a-d])\s*[,/_-]?\s*)?(?:slot|card|s)\s*(\d+)\s*[,/_-]?\s*(?:port|p)\s*(\d+)\b/gi)) {
+      const ctrl = m[1] !== undefined ? normalizeControllerId(m[1]) : ''
+      const slot = String(Number(m[2]))
+      const port = String(Number(m[3]))
+      pushSpec({
+        raw: m[0],
+        controller: ctrl,
+        slot,
+        port,
+        canonical: ctrl !== '' ? `CTE${ctrl}.IOM${slot}.P${port}` : `IOM${slot}.P${port}`,
+      })
+    }
+
+    for (const m of text.matchAll(/\b(?:[0-9a-f]{4}:)?([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])\b/gi)) {
+      pushSpec({ raw: m[0], controller: '', slot: '', port: '', bdf: m[1].toLowerCase(), canonical: m[0].toLowerCase() })
+    }
+
+    if (Array.isArray(specsOrText) && /^[A-Za-z0-9._:-]{2,32}$/.test(text)) {
+      pushSpec({ raw: text, controller: '', slot: '', port: '', direct: text.toLowerCase(), canonical: text })
+    }
+  }
+  return parsed
+}
+
+export function resolvePortSlotSpecs(specsOrText, portMap = []) {
+  const specs = parseSlotExpressions(specsOrText)
+  const entries = Array.isArray(portMap) ? portMap : []
+  const matchedEntries = []
+  const matchedNics = new Set()
+  const matchedIps = new Set()
+  const hasExplicitCtrlEntries = entries.some(e => e.controller !== undefined && e.controller !== '')
+
+  for (const spec of specs) {
+    for (const entry of entries) {
+      let hit = false
+      if (spec.direct) {
+        const d = spec.direct
+        if (
+          String(entry.id || '').toLowerCase() === d
+          || String(entry.nic || '').toLowerCase() === d
+          || String(entry.logical_port || '').toLowerCase() === d
+        ) {
+          hit = true
+        }
+      } else if (spec.bdf && entry.bdf) {
+        if (String(entry.bdf).toLowerCase().endsWith(spec.bdf)) hit = true
+      } else if (spec.slot !== '' && spec.port !== '') {
+        const slotMatches = String(entry.slot ?? '') === spec.slot
+        const portMatches = String(entry.port ?? '') === spec.port
+        const entryCtrl = String(entry.controller ?? '')
+        const ctrlMatches = !spec.controller
+          || entryCtrl === spec.controller
+          || (!hasExplicitCtrlEntries && entryCtrl === '')
+        if (slotMatches && portMatches && ctrlMatches) hit = true
+      }
+      if (hit) {
+        if (!matchedEntries.includes(entry)) matchedEntries.push(entry)
+        if (entry.nic) matchedNics.add(entry.nic)
+        if (entry.logical_port) matchedNics.add(entry.logical_port)
+        for (const ip of entry.ips || []) matchedIps.add(ip)
+      }
+    }
+  }
+
+  return {
+    specs,
+    matched_ports: matchedEntries,
+    nics: [...matchedNics],
+    ips: [...matchedIps],
+  }
+}
+
 export function parseStage0Snapshot(stdout, {
   sshIp = '',
   configuredMgmtIps = [],
   configuredMgmtNics = [],
   dataIps = [],
   dataNics = [],
+  portSlots = [],
+  slotHintText = '',
+  strictIsolation = false,
 } = {}) {
   const text = String(stdout ?? '')
   const beginIdx = text.indexOf('---PANGEA_SNAP_BEGIN---')
@@ -106,6 +367,11 @@ export function parseStage0Snapshot(stdout, {
   const linkStates = {}
   const availableTools = []
   const seenTools = new Set()
+  const toolPaths = {}
+  const extraCliTools = {}
+  const nicHwByNic = new Map()
+  const arrayPorts = []
+  const daemonPidsByName = new Map()
 
   const addNic = nic => {
     const n = normalizeNicName(nic)
@@ -183,6 +449,57 @@ export function parseStage0Snapshot(stdout, {
       const rest = line.slice('LINK:'.length)
       currentSection = rest.trim() ? '' : 'LINK'
       if (rest.trim()) parseLinkLine(rest)
+    } else if (line.startsWith('NIC_HW:')) {
+      currentSection = ''
+      const body = line.slice('NIC_HW:'.length).trim()
+      const sp = body.indexOf(' ')
+      const n = addNic(sp === -1 ? body : body.slice(0, sp))
+      if (n) {
+        const rest = sp === -1 ? '' : body.slice(sp + 1)
+        const bdf = /\bbdf=([^\s]*)/.exec(rest)?.[1] || ''
+        const slot = /\bslot=([^\s]*)/.exec(rest)?.[1] || ''
+        const devPort = /\bdev_port=([^\s]*)/.exec(rest)?.[1] || ''
+        nicHwByNic.set(n, { bdf, slot, devPort })
+      }
+    } else if (line.startsWith('ARRAY_PORT:')) {
+      currentSection = ''
+      const parsedPort = parseArrayPortLine(line.slice('ARRAY_PORT:'.length))
+      if (parsedPort) arrayPorts.push(parsedPort)
+    } else if (line.startsWith('PROC:')) {
+      currentSection = ''
+      const m = /^(\d+)\s+(\S+)/.exec(line.slice('PROC:'.length).trim())
+      if (m) {
+        const [, pid, rawComm] = m
+        const comm = rawComm.replace(/^.*\//, '').trim()
+        const lower = comm.toLowerCase()
+        if (comm && !OS_DAEMON_NOISE.has(lower) && !lower.startsWith('systemd-') && !lower.startsWith('kworker')) {
+          if (!daemonPidsByName.has(comm)) daemonPidsByName.set(comm, [])
+          const list = daemonPidsByName.get(comm)
+          if (!list.includes(pid)) list.push(pid)
+        }
+      }
+    } else if (line.startsWith('TOOL_PATH:')) {
+      currentSection = ''
+      const eq = line.indexOf('=', 'TOOL_PATH:'.length)
+      if (eq > 'TOOL_PATH:'.length) {
+        const tName = line.slice('TOOL_PATH:'.length, eq).trim()
+        const tPath = line.slice(eq + 1).trim()
+        if (tName && tPath) {
+          toolPaths[tName] = tPath
+          if (!seenTools.has(tName)) {
+            seenTools.add(tName)
+            availableTools.push(tName)
+          }
+        }
+      }
+    } else if (line.startsWith('EXTRA_CLI:')) {
+      currentSection = ''
+      const eq = line.indexOf('=', 'EXTRA_CLI:'.length)
+      if (eq > 'EXTRA_CLI:'.length) {
+        const tName = line.slice('EXTRA_CLI:'.length, eq).trim()
+        const tPath = line.slice(eq + 1).trim()
+        if (tName && tPath && !toolPaths[tName]) extraCliTools[tName] = tPath
+      }
     } else if (line.startsWith('TOOLS:')) {
       const rest = line.slice('TOOLS:'.length)
       currentSection = rest.trim() ? '' : 'TOOLS'
@@ -198,6 +515,34 @@ export function parseStage0Snapshot(stdout, {
     }
   }
 
+  const portMap = [...arrayPorts]
+  for (const nic of allNics) {
+    const hw = nicHwByNic.get(nic) || {}
+    const { slot, port } = inferNicSlotPort(nic, hw)
+    portMap.push({
+      id: nic,
+      kind: 'host_nic',
+      nic,
+      controller: '',
+      slot,
+      port,
+      bdf: hw.bdf || '',
+      state: linkStates[nic] || '',
+      ips: [...(nicIps.get(nic) || [])],
+    })
+  }
+
+  const cleanPortSlots = (Array.isArray(portSlots) ? portSlots : [])
+    .map(s => String(s || '').trim())
+    .filter(Boolean)
+  const slotSources = [
+    ...cleanPortSlots,
+    ...(slotHintText ? [String(slotHintText)] : []),
+  ]
+  const slotResolution = slotSources.length > 0
+    ? resolvePortSlotSpecs(slotSources, portMap)
+    : { specs: [], matched_ports: [], nics: [], ips: [] }
+
   const mgmtIps = new Set()
   const mgmtNics = new Set()
   const cleanSshIp = normalizeSnapIp(sshIp)
@@ -207,13 +552,19 @@ export function parseStage0Snapshot(stdout, {
     const clean = normalizeSnapIp(ip)
     if (!isIgnoredIp(clean)) mgmtIps.add(clean)
   }
-  const explicitDataNics = new Set((dataNics || []).map(normalizeNicName).filter(n => n && n !== 'lo'))
+
+  const rawExplicitDataNics = (dataNics || []).map(normalizeNicName).filter(n => n && n !== 'lo')
+  const rawExplicitDataIps = (dataIps || []).map(normalizeSnapIp).filter(ip => !isIgnoredIp(ip))
+  const combinedDataNics = new Set([
+    ...rawExplicitDataNics,
+    ...slotResolution.nics.map(normalizeNicName).filter(n => n && n !== 'lo'),
+  ])
   for (const nic of configuredMgmtNics || []) {
     const n = normalizeNicName(nic)
     if (n && n !== 'lo') mgmtNics.add(n)
   }
   for (const n of defDevs) {
-    if (!explicitDataNics.has(n)) mgmtNics.add(n)
+    if (!combinedDataNics.has(n)) mgmtNics.add(n)
   }
 
   for (const [nic, ips] of nicIps.entries()) {
@@ -228,10 +579,13 @@ export function parseStage0Snapshot(stdout, {
   }
 
   const whitelistedDataNics = new Set(
-    (dataNics || []).map(normalizeNicName).filter(n => n && n !== 'lo' && !mgmtNics.has(n)),
+    [...combinedDataNics].filter(n => n && n !== 'lo' && !mgmtNics.has(n)),
   )
   const whitelistedDataIps = new Set(
-    (dataIps || []).map(normalizeSnapIp).filter(ip => !isIgnoredIp(ip) && !mgmtIps.has(ip)),
+    [
+      ...rawExplicitDataIps,
+      ...slotResolution.ips.map(normalizeSnapIp).filter(ip => !isIgnoredIp(ip)),
+    ].filter(ip => !mgmtIps.has(ip)),
   )
 
   for (const nic of whitelistedDataNics) {
@@ -262,6 +616,27 @@ export function parseStage0Snapshot(stdout, {
     else unconfiguredNics.add(nic)
   }
 
+  const hasExplicitWhitelist = rawExplicitDataNics.length > 0 || rawExplicitDataIps.length > 0 || cleanPortSlots.length > 0
+  const enforceInUseLock = strictIsolation === true || hasExplicitWhitelist
+  const nonMgmtPortMap = portMap.filter(entry => !mgmtNics.has(entry.nic))
+  const availableDataNics = enforceInUseLock
+    ? [...new Set([...whitelistedDataNics, ...unconfiguredNics])]
+    : [...new Set([
+      ...whitelistedDataNics,
+      ...unlistedInUseNics,
+      ...unconfiguredNics,
+      ...nonMgmtPortMap.filter(e => e.kind === 'array_port').map(e => e.logical_port || e.nic),
+    ])]
+  const availableDataIps = enforceInUseLock
+    ? [...whitelistedDataIps]
+    : [...new Set([
+      ...whitelistedDataIps,
+      ...unlistedInUseIps,
+      ...nonMgmtPortMap.flatMap(e => (e.ips || []).filter(ip => !mgmtIps.has(ip))),
+    ])]
+
+  const discoveredDaemons = [...daemonPidsByName.entries()].map(([name, pids]) => ({ name, pids }))
+
   return {
     ...(sshConnIp ? { ssh_local_ip: sshConnIp } : {}),
     mgmt_nics: [...mgmtNics],
@@ -271,8 +646,19 @@ export function parseStage0Snapshot(stdout, {
     unlisted_in_use_nics: [...unlistedInUseNics],
     unlisted_in_use_ips: [...unlistedInUseIps],
     unconfigured_nics: [...unconfiguredNics],
+    enforce_in_use_lock: enforceInUseLock,
+    available_data_nics: availableDataNics,
+    available_data_ips: availableDataIps,
     link_states: linkStates,
     available_tools: availableTools,
+    ...(Object.keys(toolPaths).length > 0 ? { tool_paths: toolPaths } : {}),
+    ...(Object.keys(extraCliTools).length > 0 ? { extra_cli_tools: extraCliTools } : {}),
+    port_map: nonMgmtPortMap,
+    ...(slotResolution.specs.length > 0 ? {
+      resolved_slot_specs: slotResolution.specs,
+      resolved_ports: slotResolution.matched_ports.filter(entry => !mgmtNics.has(entry.nic)),
+    } : {}),
+    ...(discoveredDaemons.length > 0 ? { discovered_daemons: discoveredDaemons } : {}),
   }
 }
 
@@ -288,7 +674,7 @@ const NIC_MUTATION_PATTERNS = [
 ]
 
 const IP_MUTATION_SEGMENT_RE = /(?:^|[\s(])(?:sudo\s+)?(?:ip\s+(?:-[0-9A-Za-z]+\s+)*(?:addr|address|a|route|r)\s+(?:add|del|delete|change|replace|flush)\b|ifconfig\b)/i
-const DATA_PLANE_SEGMENT_RE = /(?:^|[\s(])(?:sudo\s+)?(?:nvme\s+(?:connect(?:-all)?|discover)\b|iscsiadm\b|mount\b[^\n;&|]*(?:-t\s*(?:nfs4?|cifs|smb3?)\b|:\s*\/|\/\/)|iperf3?\b|netperf\b|hping3\b|ping\b[^\n]*?(?:\s-[A-Za-z]*f\b|\s-i\s*0(?:\.0+)?\b))/i
+const DATA_PLANE_SEGMENT_RE = /(?:^|[\s(])(?:sudo\s+)?(?:nvme\s+(?:connect(?:-all)?|discover)\b|iscsiadm\b[^\n;&|]*(?:\bdiscovery\b|\s-[lLuU]\b|--login\b|--logout\b)|mount\b[^\n;&|]*(?:-t\s*(?:nfs4?|cifs|smb3?)\b|:\s*\/|\/\/)|iperf3?\b|netperf\b|hping3\b|ping\b[^\n]*?(?:\s-[A-Za-z]*f\b|\s-i\s*0(?:\.0+)?\b))/i
 
 function containsExactIp(text, ip) {
   const clean = normalizeSnapIp(ip)
@@ -390,7 +776,7 @@ export function checkRuntimeNetworkIsolation(command, targetNode = null, allMgmt
           return {
             blocked: true,
             code: 'MGMT_IP_DATA_PLANE_FORBIDDEN',
-            reason: `禁止向 SSH 管理面 IP「${ip}」发起业务挂载、打流或网络压测（仅允许使用专用测试业务口 test_resources.data_ips）`,
+            reason: `禁止向 SSH 管理面 IP「${ip}」发起业务挂载、打流或网络压测（仅允许使用非管理业务口）`,
           }
         }
       }
@@ -428,16 +814,30 @@ function buildRuntimeProtectionState(environment, resolvedHosts = {}, snapshots 
       ...(rawTest.data_ips || []),
       ...(snap?.whitelisted_data_ips || []),
     ].map(normalizeSnapIp).filter(ip => !isIgnoredIp(ip) && !mgmtIps.includes(ip)))]
-    const inUseNics = [...new Set(
-      (snap?.unlisted_in_use_nics || [])
-        .map(normalizeNicName)
-        .filter(n => n && !mgmtNics.includes(n) && !dataNics.includes(n)),
-    )]
-    const inUseIps = [...new Set(
-      (snap?.unlisted_in_use_ips || [])
-        .map(normalizeSnapIp)
-        .filter(ip => !isIgnoredIp(ip) && !mgmtIps.includes(ip) && !dataIps.includes(ip)),
-    )]
+
+    const hasConfiguredWhitelist = Boolean(
+      (rawTest.data_nics?.length || 0) > 0
+      || (rawTest.data_ips?.length || 0) > 0
+      || (rawTest.port_slots?.length || 0) > 0,
+    )
+    const enforceInUseLock = snap?.enforce_in_use_lock !== undefined
+      ? Boolean(snap.enforce_in_use_lock)
+      : (rawProt.strict_isolation === true || hasConfiguredWhitelist)
+
+    const inUseNics = enforceInUseLock
+      ? [...new Set(
+          (snap?.unlisted_in_use_nics || [])
+            .map(normalizeNicName)
+            .filter(n => n && !mgmtNics.includes(n) && !dataNics.includes(n)),
+        )]
+      : []
+    const inUseIps = enforceInUseLock
+      ? [...new Set(
+          (snap?.unlisted_in_use_ips || [])
+            .map(normalizeSnapIp)
+            .filter(ip => !isIgnoredIp(ip) && !mgmtIps.includes(ip) && !dataIps.includes(ip)),
+        )]
+      : []
     nodes[target] = {
       id: target,
       ip: sshIp,
@@ -446,12 +846,14 @@ function buildRuntimeProtectionState(environment, resolvedHosts = {}, snapshots 
         mgmt_ips: mgmtIps,
         mgmt_nics: mgmtNics,
         boot_disks: [...(rawProt.boot_disks || [])],
+        ...(rawProt.strict_isolation === true ? { strict_isolation: true } : {}),
         in_use_nics: inUseNics,
         in_use_ips: inUseIps,
       },
       test_resources: {
         data_nics: dataNics,
         data_ips: dataIps,
+        ...(Array.isArray(rawTest.port_slots) && rawTest.port_slots.length ? { port_slots: [...rawTest.port_slots] } : {}),
         block_devices: [...(rawTest.block_devices || [])],
         processes: [...(rawTest.processes || [])],
         paths: [...(rawTest.paths || [])],
@@ -472,6 +874,7 @@ function buildInputEnvironmentPayload(environment) {
     host_ip: environment.host?.ip || '',
     host_mgmt_ssh_ip: environment.host?.ip || '',
     host_default_workdir: environment.host?.default_workdir || '',
+    ...(environment.host?.probe_tools?.length ? { host_probe_tools: environment.host.probe_tools } : {}),
     ...(environment.host?.protected ? { host_protected: environment.host.protected } : {}),
     ...(environment.host?.test_resources ? { host_test_resources: environment.host.test_resources } : {}),
     has_array: Boolean(environment.array),
@@ -479,6 +882,7 @@ function buildInputEnvironmentPayload(environment) {
     array_mgmt_ssh_ip: environment.array?.ip || '',
     array_default_process: environment.array?.default_process || '',
     array_default_log_paths: environment.array?.default_log_paths || [],
+    ...(environment.array?.probe_tools?.length ? { array_probe_tools: environment.array.probe_tools } : {}),
     ...(environment.array?.protected ? { array_protected: environment.array.protected } : {}),
     ...(environment.array?.test_resources ? { array_test_resources: environment.array.test_resources } : {}),
   }
@@ -854,16 +1258,23 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     : ''
   return [
     '你正在执行 PANGEA「真机风险动态核验」任务。所有远端真机 SSH 操作必须且只能通过宿主受控网关 CLI 执行，严禁尝试直接 ssh 或读取凭据文件。',
-    `任务输入 JSON：${posixPath(inputPath)}（含待核验风险/用例完整步骤与双判据、打桩 points/profiles、环境业务拓扑与激励工具手册、冻结测试工具参考路径及 Stage-0 基线与网卡/IP/工具快照）。`,
+    `任务输入 JSON：${posixPath(inputPath)}（含待核验风险/用例完整步骤与双判据、打桩 points/profiles、环境业务拓扑与激励工具手册、冻结测试工具参考路径，以及 Stage-0 自动探测的 baseline 业务进程、port_map/resolved_ports 卡槽位映射、pgd/diagnose_usr/itest 等诊断工具路径 tool_paths/extra_cli_tools）。`,
     ...(hasKnowledgePack ? [
-      '已挂载只读 Knowledge Pack（见 input.json.knowledge_catalog）：',
-      '- 优先复用其中已转正（verified/human_attested）原子能力卡、从现场导入的「操作命令参考表」（command_references.sheets 与按相关性预筛的 matched_entries；如需查看更多行可只读查看对应 sheets[].path）以及白盒 code_cli_hints。',
+      '已挂载只读 Knowledge Pack 与领域先验规范（见 input.json.knowledge_catalog）：',
+      '- 优先读取 knowledge_catalog.domain_presets（已内置常用工具交互与模块号规范，如 pgd/anytest 单行发送、diagnose_usr/diagsh --attach=*21(devm)/*12(appdata)、1823 卡 hinicadm3 / 1822 卡 hinicadm），严禁对这些已知工具盲试 --help 或无输入裸跑 pgd/diagnose_usr 卡死在 ">" 交互提示符。',
+      '- 优先复用其中已转正（verified/human_attested）原子能力卡、从现场导入的「操作命令参考表」（command_references.sheets 与按相关性预筛的 matched_entries，已自动解析命令字/参数/示例；如需查看更多行可只读查看对应 sheets[].path）以及白盒 code_cli_hints。',
       '- 严禁修改知识包文件；若某张卡片或参考表的 topology_tags / environment_scope / precheck 与当前环境组网不适用，请直接跳过（not_applicable），不要强行执行、也不要误记进 card_feedback；仅当适用组网前提满足但正式卡片命令在当前固件版本失效时，才在最终结果 JSON 的可选字段 card_feedback:[{card_id,command_id,error_summary}] 中记账。',
       '- command_references 属于未在当前环境实证的操作参考，使用前须先以只读命令核对工具路径、对象与参数，再按需执行。',
     ] : []),
     `最终结果 JSON 写入路径：${posixPath(outputPath)}。`,
     '',
+    '网关两阶段物理阀门（PROBE_READONLY -> ARMED · 必读防拦截）：',
+    '- 会话初始处于 PROBE_READONLY（物理只读探活态）：可直接执行所有只读查询、日志检索（含 grep/awk、fdisk -l/parted -l、pgd/diagnose_usr 只读查询）以及 /tmp、/dev/shm 临时文件读写。',
+    '- 在执行任何状态变更、开启桩点、修改业务网口状态、挂载会话或写模式打流之前，必须先调用 register-cleanup 登记对偶恢复/撤桩命令（若操作完全自恢复无需额外回滚，可传 --kind noop --desc 说明原因），网关将立即解锁进入 ARMED 阶段！未先 register-cleanup 就下发变更命令会被网关返回 403 PHASE_READONLY_LOCKED。',
+    '',
     `可用宿主受控 SSH 网关命令（${callCapClause}每次执行都会返回唯一 command_id 供证据引用）：`,
+    `- 查询当前网关阶段与已登记清理数：`,
+    `  ${cli} status ${cfgFlag}`,
     `- 非交互命令（含引号、$变量、管道或复杂脚本时优先写入 scratch 文件并用 --cmd-file 避免本地 shell 二次解析）：`,
     `  ${cli} exec ${cfgFlag} --target host|array --cmd "<命令>" [--timeout-ms 60000]`,
     `  ${cli} exec ${cfgFlag} --target host|array --cmd-file "<scratch内命令文件>" [--timeout-ms 60000]`,
@@ -871,36 +1282,37 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     `  ${cli} bg-start ${cfgFlag} --target host|array --cmd "<命令>"`,
     `  ${cli} bg-read ${cfgFlag} --job-id "<job_id>" [--wait-ms 2000]`,
     `  ${cli} bg-stop ${cfgFlag} --job-id "<job_id>"`,
-    `- 交互式 PTY（如阵列或对端阵列 diagnose_usr -> attach / itest 交互会话，exchanges-file 为 JSON 数组 [{send, expect, timeout_seconds}]）：`,
+    `- 交互式 PTY（如阵列 pgd / diagnose_usr -> attach / itest 交互会话，exchanges-file 为 JSON 数组 [{send, expect, timeout_seconds}]）：`,
     `  ${cli} interactive ${cfgFlag} --target host|array --exchanges-file "<scratch内json文件>"`,
-    `- 登记异常兜底清理命令（在开启任何桩开关或创建控制文件前先登记；多条清理支持 --items-file 一次批量登记）：`,
-    `  ${cli} register-cleanup ${cfgFlag} --target host|array --cmd "<撤桩/清理命令>" --desc "<说明>"`,
+    `- 登记对偶恢复/撤桩命令并解锁 ARMED 阶段（多条清理优先用 --items-file 一次批量登记）：`,
+    `  ${cli} register-cleanup ${cfgFlag} --target host|array --cmd "<撤桩/恢复命令>" --desc "<说明>"`,
+    `  ${cli} register-cleanup ${cfgFlag} --target host|array --kind noop --desc "<无需回滚原因>"`,
     `  ${cli} register-cleanup ${cfgFlag} --items-file "<scratch内JSON数组文件:[{target,command,description}]>"`,
     '',
-    '管理口与在用 IP 物理禁区（最高红线）：',
-    '- host_ip / array_ip（及 host_mgmt_ssh_ip / array_mgmt_ssh_ip、mgmt_ips / mgmt_nics）仅用于管控 SSH，严禁用于 nvme connect / iscsiadm / NFS·SMB 挂载 / 业务打流 / 端口闪断。',
-    '- 严禁擅自借用、删除、修改或断连机器上未列入 test_resources.data_ips / data_nics（且未在 service_topology / instructions 明确指定为专用测试口）的已有在用 IP。',
-    '- 若用例需业务口打流或链路故障而环境缺少隔离测试业务口/IP，在只读阶段直接输出 verdict="blocked" 并写明缺少隔离测试业务口，严禁拿管理口或已有业务 IP 硬测。',
+    '管理口与在用 IP 物理禁区及卡槽位/业务端口规则（最高红线）：',
+    '- host_ip / array_ip（及 host_mgmt_ssh_ip / array_mgmt_ssh_ip、mgmt_ips / mgmt_nics）与系统启动盘（boot_disks）为物理禁区，严禁用于 nvme connect / iscsiadm 挂载 / NFS·SMB 挂载 / 业务打流 / 端口闪断。',
+    '- 业务端口寻址：优先读取 input.json.preflight.snapshots[target] 中的 resolved_ports（已将用户填写的「0控1槽0口 / CTE0.IOM0.P0 / Slot 1 Port 0」等卡槽位自动映射为真实逻辑口/内核网卡与 IP）、port_map、available_data_nics 与 available_data_ips；若阵列侧卡槽位尚未映射，可用 pgd / diagnose_usr 只读查询逻辑端口实时映射。',
+    '- 当 snapshots[target].enforce_in_use_lock=false（默认非管理口开放模式）时，除管理网口/管理 IP 外的业务网口与业务 IP 均允许用于测试，严禁因 test_resources.data_nics / data_ips 留空而误判 blocked！仅当 enforce_in_use_lock=true（开启了共享环境严格隔离或显式白名单）时，严禁操作 unlisted_in_use_nics / unlisted_in_use_ips，若此时 available_data_nics / available_data_ips 为空才输出 verdict="blocked"。',
     '',
-    '极速核验与合并调用纪律：',
-    '- 直接复用 input.json.preflight（含 baseline 与 snapshots 网卡/IP/工具快照），禁止对已知的网卡、PID、常见工具做重复单行探活。',
+    '极速核验与领域 CLI / 进程复用纪律：',
+    '- 直接复用 input.json.preflight（含 baseline 自动探测的业务进程/PID/二进制或 .so 路径、snapshots 中的 discovered_daemons、tool_paths 主力工具 pgd / diagnose_usr / itest 绝对路径及 extra_cli_tools 附加诊断工具），禁止对已知的网卡、PID、常见工具做重复单行探活。',
     '- 同一节点多步检查或操作合并写入 scratch 脚本通过 --cmd-file 一次执行；多条清理优先通过 register-cleanup --items-file 一次批量登记。',
     '',
     '四级命令寻址优先级（严禁凭空猜测私有命令）：',
-    '1. 控桩与查命中：严格按 input.json 的 points[].enable / disable / observe 与 profiles[].safety 操作（如 diagnose_usr -> attach 或 /dev/shm 单次控制文件）。',
-    '2. 业务激励命令来源（按优先级依次读取）：① input.json.instructions → ② environment.service_topology 与 environment.stimulus_playbook（专用业务口 IP / 已建测试 LUN 或文件存储共享·导出 / Host 现有发包 CLI / 阵列间文件存储业务或平台 itest 工具模拟的 NAS 应用）→ ③ profiles[].steps 与 targets[].tool_notes → ④ 只读读取本地冻结的 tool_reference_files 或源码 CLI 注册表确认参数。',
-    '3. Phase 1 只读探活（零副作用）：结合 preflight 快照一次性确认激励工具、现有业务对象（块存储 LUN/会话，或阵列间文件存储的文件系统/共享/挂载点/平台 itest 模拟 NAS 应用与专用测试业务端口）就绪、日志可读。',
-    '   - 平台异构拓扑防误判铁律：host 端点本身很可能是另一台存储阵列（阵列间互联跑文件存储），且 NAS 业务可能由平台 itest 工具在用户态/阵列框架内模拟，节点上并不会出现常规 Linux NFS/SMB 命令或系统进程（如 mount.nfs、showmount、exportfs、nfsstat、nfsd、rpcbind、smbd）及块设备/LUN/fio。严禁在 host（或 array）上检测到上述标准 Linux nfs/smb/mount 命令或进程不存在就直接退出或判 blocked！未见标准 OS 命令/进程时，必须继续排查双端（host 与 array）的阵列私有守护进程、diagnose_usr 诊断入口以及平台 itest 工具（itest 常不在默认 PATH，需结合 service_topology/stimulus_playbook/tool_reference_files 或阵列部署与工作目录只读确认）。',
-    '   - 仅当排查完标准工具、阵列私有 CLI 与平台 itest 后仍确认缺少可用激励手段、缺少隔离测试业务口/IP 或需要破坏性新建存储池/网口才能测时，才停机输出 verdict="blocked" 并写明缺什么，严禁硬闯或瞎凑无关命令。',
-    '4. Phase 2–4 挂桩激励与判定：① 先 register-cleanup 登记撤桩命令 → ② 开桩并下发业务激励 → ③ 核验 Array 实际命中日志（observe）与系统后果（对照 targets[].external_observation 与 exclusion_condition）→ ④ 主动撤桩并核验真机恢复。',
+    '1. 控桩与查命中：严格按 input.json 的 points[].enable / disable / observe 与 profiles[].safety 操作（如 pgd / diagnose_usr -> attach 或 /dev/shm 单次控制文件）。',
+    '2. 业务激励命令来源（按优先级依次读取）：① input.json.instructions → ② environment.service_topology 与 environment.stimulus_playbook（业务端口/卡槽位、已建测试 LUN 或文件存储共享·导出、pgd / diagnose_usr / Host 发包 CLI、阵列间文件存储业务或平台 itest 模拟 NAS 应用）→ ③ knowledge_catalog（已匹配的能力卡与命令参考表）→ ④ profiles[].steps、targets[].tool_notes 与本地冻结的 tool_reference_files。',
+    '3. Phase 1 只读探活（零副作用）：结合 preflight 快照一次性确认激励工具（优先查 snapshots.array.tool_paths 中的 pgd、diagnose_usr、itest 及 extra_cli_tools）、现有业务对象与可用业务端口/卡槽位就绪、日志可读。',
+    '   - 平台异构拓扑防误判铁律：host 端点本身很可能是另一台存储阵列（阵列间互联跑文件存储），且 NAS 业务可能由平台 itest 工具在用户态/阵列框架内模拟，节点上并不会出现常规 Linux NFS/SMB 命令或系统进程（如 mount.nfs、showmount、exportfs、nfsstat、nfsd、rpcbind、smbd）及块设备/LUN/fio。严禁在 host（或 array）上检测到上述标准 Linux nfs/smb/mount 命令或进程不存在就直接退出或判 blocked！未见标准 OS 命令/进程时，必须继续排查双端（host 与 array）的 pgd、diagnose_usr、extra_cli_tools、discovered_daemons 以及平台 itest 工具。',
+    '   - 仅当排查完标准工具、pgd / diagnose_usr 等领域 CLI 与平台 itest 后仍确认缺少可用激励手段、或需要破坏性重建环境才能测时，才停机输出 verdict="blocked" 并写明缺什么，严禁硬闯或瞎凑无关命令。',
+    '4. Phase 2–4 解锁激励与判定：① 先 register-cleanup 登记撤桩/恢复命令解锁 ARMED → ② 开桩并下发业务激励 → ③ 核验 Array 实际命中日志（observe）与系统后果（对照 targets[].external_observation 与 exclusion_condition）→ ④ 主动撤桩并核验真机恢复。',
     '',
     '刚性刹车纪律与四态枚举：',
-    '- 宿主网关内置防误操作安全带（拦截整机 reboot/poweroff/mkfs/写块设备/sysrq/断管理口与未授权在用网口/向管理口打流/杀 sshd 等破坏性命令，并非安全沙箱）；每个目标必须引用真实 command_id，禁止伪造。',
+    '- 宿主网关内置防误操作安全带（拦截整机 reboot/poweroff/mkfs/分区破坏/sysrq/断管理口/向管理口打流/杀 sshd 等高危命令，并非安全沙箱）；每个目标必须引用真实 command_id，禁止伪造。',
     '- 零命中铁律：打桩模式下，只要未观测到非零桩命中（hits=0 或无命中），哪怕业务命令 exit 0，也严禁判为 confirmed 或 excluded（宿主校验会拒收），必须按实情判为 not_triggered。',
     '- "confirmed"：桩实际命中（hits > 0）且复现了预期风险现象/异常后果（崩溃、PID 重生、ASAN、泄漏增长或脏状态）；',
     '- "excluded"：桩实际命中（hits > 0）、业务路径已覆盖，但真机完整容错/排空未发生所述风险且符合排除条件；',
     '- "not_triggered"：执行完成但目标桩点未命中，无法定性；',
-    '- "blocked"：环境、隔离测试业务口/IP、权限、前置对象或激励工具缺失导致无法完成核验。',
+    '- "blocked"：环境、权限、前置对象或激励工具缺失导致无法完成核验。',
     '',
     `输出 JSON 格式写入 ${posixPath(outputPath)}：`,
     RESULT_SCHEMA_EXAMPLE,
@@ -1344,6 +1756,8 @@ export class LiveVerificationService {
             mgmt_ips: mergedMgmtIps,
             in_use_nics: rtNode.protected.in_use_nics,
             in_use_ips: rtNode.protected.in_use_ips,
+            whitelisted_nics: rtNode.test_resources.data_nics,
+            whitelisted_ips: rtNode.test_resources.data_ips,
           })
         }
 
@@ -1655,14 +2069,21 @@ export class LiveVerificationService {
             const now = new Date().toISOString()
             for (const raw of rawItems) {
               if (!raw || typeof raw !== 'object') return respond(400, { error: 'cleanup 项必须是对象' })
+              resolveAlias(raw.target)
+              if (raw.kind === 'noop') {
+                const desc = String(raw.description ?? raw.desc ?? '').trim()
+                if (!desc) return respond(400, { error: 'noop cleanup 必须提供 description/desc 说明原因' })
+                toAdd.push({ kind: 'noop', target: raw.target, command: '', description: desc, registered_at: now })
+                continue
+              }
               const cmd = String(raw.command ?? raw.cmd ?? '').trim()
               if (!cmd) return respond(400, { error: 'command 不能为空' })
               const check = checkDangerousCommand(cmd)
               if (check.blocked) return respond(403, { blocked: true, error: check.reason })
-              resolveAlias(raw.target)
               const isoCheck = checkRuntimeNetworkIsolation(cmd, runtimeNodes[raw.target], allMgmtIps)
               if (isoCheck.blocked) return respond(403, { blocked: true, code: isoCheck.code, error: isoCheck.reason })
               toAdd.push({
+                kind: 'ssh',
                 target: raw.target,
                 command: cmd,
                 description: String(raw.description ?? raw.desc ?? '').trim(),
@@ -1687,10 +2108,18 @@ export class LiveVerificationService {
       await writeFile(gatewayConfigPath, `${JSON.stringify({ url: gatewayUrl, token })}\n`, { encoding: 'utf8', mode: 0o600 })
       try { await chmod(gatewayConfigPath, 0o600) } catch {}
 
+      const detectedTools = [...new Set(
+        Object.values(preflight.snapshots || {}).flatMap(snap => [
+          ...(Array.isArray(snap?.available_tools) ? snap.available_tools : []),
+          ...Object.keys(snap?.tool_paths || {}),
+          ...Object.keys(snap?.extra_cli_tools || {}),
+        ]),
+      )]
       const kpBridge = await buildKnowledgeContextForLiveVerification({
         packDir: record.knowledge_pack_dir,
         targets: record.targets,
         environment,
+        detectedTools,
       })
       if (kpBridge.warning) {
         record.reference_warnings = [...(record.reference_warnings || []), kpBridge.warning]
@@ -1775,6 +2204,10 @@ export class LiveVerificationService {
       if (record.preflight?.ok) {
         const cleanupReport = { status: 'ok', steps: [], post_check: null }
         for (const item of [...registeredCleanups].reverse()) {
+          if (item.kind === 'noop') {
+            cleanupReport.steps.push({ kind: 'noop', target: item.target, description: item.description, ok: true })
+            continue
+          }
           try {
             const res = await execLogged(item.target, item.command, { timeoutMs: 30_000, guard: true, phase: 'cleanup' })
             cleanupReport.steps.push({ target: item.target, description: item.description, command_id: res.command_id, ok: res.success, exit_code: res.exit_code })
@@ -1821,9 +2254,13 @@ export class LiveVerificationService {
       ...(environment.host ? ['host'] : []),
       ...(environment.array ? ['array'] : []),
     ]
-    const probeCmd = buildStage0ProbeCommand()
+    const slotHintText = [environment.service_topology || '', record.instructions || ''].filter(Boolean).join('\n')
     const probeSettled = await Promise.all(endpointsToCheck.map(async target => {
       try {
+        const probeCmd = buildStage0ProbeCommand({
+          extraTools: environment[target]?.probe_tools || [],
+          probeArrayPorts: target === 'array' || Boolean(environment.service_topology),
+        })
         const res = await execLogged(target, probeCmd, { timeoutMs: 15_000, guard: false, phase: 'preflight' })
         return { target, res, error: null }
       } catch (error) {
@@ -1861,6 +2298,9 @@ export class LiveVerificationService {
         configuredMgmtNics: ep?.protected?.mgmt_nics || [],
         dataIps: ep?.test_resources?.data_ips || [],
         dataNics: ep?.test_resources?.data_nics || [],
+        portSlots: ep?.test_resources?.port_slots || [],
+        slotHintText,
+        strictIsolation: ep?.protected?.strict_isolation === true,
       })
       if (snap) snapshots[target] = snap
     }
@@ -1877,6 +2317,15 @@ export class LiveVerificationService {
         ambiguousPids = pids
         baseline.candidate_pids = pids
       }
+    } else if (environment.array && !baseline.process && !baseline.pid) {
+      const daemons = snapshots.array?.discovered_daemons || []
+      if (daemons.length === 1 && record.mode === 'direct_risk') {
+        baseline.process = daemons[0].name
+        baseline.pid = daemons[0].pids?.[0] || ''
+        baseline.auto_discovered = true
+      } else if (daemons.length > 0) {
+        baseline.candidate_daemons = daemons
+      }
     }
 
     const warnings = []
@@ -1886,6 +2335,41 @@ export class LiveVerificationService {
         warnings.push('当前环境未配置存储阵列（Array）连接，已跳过 Stage-0 二进制标记核验并继续执行。')
       } else {
         let verifyTarget = baseline.binary_path
+        if (!verifyTarget && !baseline.process && !baseline.pid) {
+          const artifactNames = [...new Set(
+            (replaceFiles || [])
+              .map(item => String(item?.artifact || item?.target || '').trim().replace(/^.*\//, ''))
+              .filter(n => /^[A-Za-z0-9._+-]+$/.test(n)),
+          )]
+          const firstMarker = record.marker_strings[0]
+          const qMarker = shellSingleQuote(firstMarker)
+          const nameFilter = artifactNames.length > 0
+            ? artifactNames.map(shellSingleQuote).join(' ')
+            : ''
+          const discoverParts = [
+            `_m=${qMarker}; _found=""`,
+            ...(nameFilter ? [
+              `for _an in ${nameFilter}; do _mp=$(grep -lF -- "/$_an" /proc/[0-9]*/maps 2>/dev/null | head -n 1); if [ -n "$_mp" ]; then _pid=\${_mp#/proc/}; _pid=\${_pid%/maps}; _fp=$(awk -v n="/$_an" 'index($6, n) {print $6; exit}' "$_mp" 2>/dev/null); _cm=""; [ -r "/proc/$_pid/comm" ] && read -r _cm < "/proc/$_pid/comm" 2>/dev/null || true; if [ -n "$_fp" ]; then printf 'FOUND:%s\\t%s\\t%s\\n' "$_pid" "$_cm" "$_fp"; _found=1; break; fi; fi; done`,
+            ] : []),
+            'if [ -z "$_found" ]; then for _p in /proc/[0-9]*; do [ -L "$_p/exe" ] || continue; _exe=$(readlink -f "$_p/exe" 2>/dev/null || true); [ -n "$_exe" ] || continue; case "$_exe" in /bin/*|/sbin/*|/usr/bin/bash|/usr/bin/dash|/usr/bin/sh|/usr/sbin/sshd*|/lib/systemd/*|/usr/lib/systemd/*) continue ;; esac; if grep -aFq -- "$_m" "$_exe" 2>/dev/null; then _pid=${_p#/proc/}; _cm=""; [ -r "$_p/comm" ] && read -r _cm < "$_p/comm" 2>/dev/null || true; printf \'FOUND:%s\\t%s\\t%s\\n\' "$_pid" "$_cm" "$_exe"; _found=1; break; fi; done; fi',
+            'if [ -z "$_found" ]; then for _so in $(awk \'$6 ~ /\\.so(\\.|$)/ && $6 !~ /^\\/(usr\\/)?lib(64)?\\/(x86_64|aarch64|gnu|systemd|security|locale)/ {print $6}\' /proc/[0-9]*/maps 2>/dev/null | sort -u); do [ -r "$_so" ] || continue; if grep -aFq -- "$_m" "$_so" 2>/dev/null; then _mp=$(grep -lF -- "$_so" /proc/[0-9]*/maps 2>/dev/null | head -n 1); _pid=${_mp#/proc/}; _pid=${_pid%/maps}; _cm=""; [ -n "$_pid" ] && [ -r "/proc/$_pid/comm" ] && read -r _cm < "/proc/$_pid/comm" 2>/dev/null || true; printf \'FOUND:%s\\t%s\\t%s\\n\' "$_pid" "$_cm" "$_so"; break; fi; done; fi',
+          ]
+          const discRes = await execLogged('array', discoverParts.join('; '), { timeoutMs: 20_000, guard: false, phase: 'preflight' })
+          commandIds.push(discRes.command_id)
+          const foundLine = String(discRes.stdout || '').split(/\r?\n/).find(l => l.startsWith('FOUND:'))
+          if (foundLine) {
+            const [foundPid = '', foundComm = '', foundPath = ''] = foundLine.slice('FOUND:'.length).split('\t')
+            if (foundPid.trim()) baseline.pid = foundPid.trim()
+            if (foundComm.trim()) baseline.process = foundComm.trim()
+            if (foundPath.trim()) verifyTarget = foundPath.trim()
+            baseline.auto_discovered = true
+          } else if ((snapshots.array?.discovered_daemons || []).length === 1) {
+            const onlyDaemon = snapshots.array.discovered_daemons[0]
+            baseline.process = onlyDaemon.name
+            baseline.pid = onlyDaemon.pids?.[0] || ''
+            baseline.auto_discovered = true
+          }
+        }
         if (!verifyTarget && ambiguousPids.length > 1) {
           warnings.push(`Stage-0 预检发现多个名为「${baseline.process}」的进程 PID（${ambiguousPids.join(', ')}），已跳过 /proc/<pid>/exe 自动验包并继续执行；如需精确验包可填写目标 PID 或二进制路径。`)
         } else {

@@ -46,6 +46,7 @@ function redactEndpoint(endpoint) {
     ...(endpoint.default_workdir ? { default_workdir: endpoint.default_workdir } : {}),
     ...(endpoint.default_process ? { default_process: endpoint.default_process } : {}),
     ...(Array.isArray(endpoint.default_log_paths) && endpoint.default_log_paths.length ? { default_log_paths: endpoint.default_log_paths } : {}),
+    ...(Array.isArray(endpoint.probe_tools) && endpoint.probe_tools.length ? { probe_tools: [...endpoint.probe_tools] } : {}),
     ...(endpoint.protected && typeof endpoint.protected === 'object' ? { protected: structuredClone(endpoint.protected) } : {}),
     ...(endpoint.test_resources && typeof endpoint.test_resources === 'object' ? { test_resources: structuredClone(endpoint.test_resources) } : {}),
   }
@@ -109,21 +110,27 @@ async function normalizeEndpointForStorage(value, field, { existing = null, keyD
   const resolvedLogPaths = field === 'array'
     ? (value.default_log_paths === undefined ? cleanStringList(existing?.default_log_paths) : cleanStringList(value.default_log_paths))
     : []
+  const resolvedProbeTools = (value.probe_tools === undefined ? cleanStringList(existing?.probe_tools) : cleanStringList(value.probe_tools))
+    .filter(t => /^[A-Za-z0-9._-]+$/.test(t))
+  const portSlots = rawTest ? cleanStringList(rawTest.port_slots) : []
   const extra = {
     ...(field === 'host' && resolvedWorkdir ? { default_workdir: resolvedWorkdir } : {}),
     ...(field === 'array' && resolvedProcess ? { default_process: resolvedProcess } : {}),
     ...(field === 'array' && resolvedLogPaths.length ? { default_log_paths: resolvedLogPaths } : {}),
+    ...(resolvedProbeTools.length ? { probe_tools: resolvedProbeTools } : {}),
     ...(rawProtected ? {
       protected: {
         mgmt_ips: cleanStringList(rawProtected.mgmt_ips),
         mgmt_nics: cleanStringList(rawProtected.mgmt_nics),
         boot_disks: cleanStringList(rawProtected.boot_disks),
+        ...(rawProtected.strict_isolation === true ? { strict_isolation: true } : {}),
       },
     } : {}),
     ...(rawTest ? {
       test_resources: {
         data_nics: cleanStringList(rawTest.data_nics),
         data_ips: cleanStringList(rawTest.data_ips),
+        ...(portSlots.length ? { port_slots: portSlots } : {}),
         block_devices: cleanStringList(rawTest.block_devices),
         processes: cleanStringList(rawTest.processes),
         paths: cleanStringList(rawTest.paths),

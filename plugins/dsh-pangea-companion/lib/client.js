@@ -3610,16 +3610,17 @@ window.__ModuleLoader__.load({
     }
 
     function formatEndpointDataSummary(ep) {
+      const slots = Array.isArray(ep?.test_resources?.port_slots) ? ep.test_resources.port_slots : []
       const ips = Array.isArray(ep?.test_resources?.data_ips) ? ep.test_resources.data_ips : []
       const nics = Array.isArray(ep?.test_resources?.data_nics) ? ep.test_resources.data_nics : []
-      const parts = [...ips, ...nics].filter(Boolean)
+      const parts = [...slots, ...ips, ...nics].filter(Boolean)
       return parts.length ? `业务口: ${parts.join(', ')}` : ''
     }
 
     function emptyEndpoint(kind) {
       return {
         ip: '', port: '22', username: '', auth_kind: 'password', password: '', key_path: '', passphrase: '',
-        data_ips: '', data_nics: '', mgmt_nics: '',
+        port_slots: '', data_ips: '', data_nics: '', mgmt_nics: '', strict_isolation: false, probe_tools: '',
         preserved_protected: null,
         preserved_test_resources: null,
         ...(kind === 'host' ? { default_workdir: '' } : { default_process: '' }),
@@ -3640,9 +3641,12 @@ window.__ModuleLoader__.load({
           auth_kind: ep.auth_kind === 'key' ? 'key' : 'password',
           password: '', key_path: ep.key_path || '', passphrase: '',
           has_password: Boolean(ep.has_password),
+          port_slots: Array.isArray(rawTest?.port_slots) ? rawTest.port_slots.join(', ') : '',
           data_ips: Array.isArray(rawTest?.data_ips) ? rawTest.data_ips.join(', ') : '',
           data_nics: Array.isArray(rawTest?.data_nics) ? rawTest.data_nics.join(', ') : '',
           mgmt_nics: Array.isArray(rawProt?.mgmt_nics) ? rawProt.mgmt_nics.join(', ') : '',
+          strict_isolation: rawProt?.strict_isolation === true,
+          probe_tools: Array.isArray(ep.probe_tools) ? ep.probe_tools.join(', ') : '',
           preserved_protected: rawProt ? {
             mgmt_ips: Array.isArray(rawProt.mgmt_ips) ? [...rawProt.mgmt_ips] : [],
             boot_disks: Array.isArray(rawProt.boot_disks) ? [...rawProt.boot_disks] : [],
@@ -3891,11 +3895,14 @@ window.__ModuleLoader__.load({
 
         const buildEndpointPayload = (ep, kind) => {
           if (!ep.ip.trim()) return null
+          const portSlots = parseCsvList(ep.port_slots)
           const dataIps = parseCsvList(ep.data_ips)
           const dataNics = parseCsvList(ep.data_nics)
           const mgmtNics = parseCsvList(ep.mgmt_nics)
-          const hasProtected = mgmtNics.length > 0 || Boolean(ep.preserved_protected)
-          const hasTestResources = dataIps.length > 0 || dataNics.length > 0 || Boolean(ep.preserved_test_resources)
+          const probeTools = parseCsvList(ep.probe_tools)
+          const strictIsolation = ep.strict_isolation === true
+          const hasProtected = mgmtNics.length > 0 || strictIsolation || Boolean(ep.preserved_protected)
+          const hasTestResources = portSlots.length > 0 || dataIps.length > 0 || dataNics.length > 0 || Boolean(ep.preserved_test_resources)
           return {
             ip: ep.ip.trim(),
             port: Number(ep.port || 22),
@@ -3907,17 +3914,20 @@ window.__ModuleLoader__.load({
             ...(kind === 'host' && ep.default_workdir?.trim() ? { default_workdir: ep.default_workdir.trim() } : {}),
             ...(kind === 'array' && ep.default_process?.trim() ? { default_process: ep.default_process.trim() } : {}),
             ...(kind === 'array' && Array.isArray(ep.default_log_paths) && ep.default_log_paths.length ? { default_log_paths: ep.default_log_paths } : {}),
+            ...(probeTools.length ? { probe_tools: probeTools } : {}),
             ...(hasProtected ? {
               protected: {
                 mgmt_ips: ep.preserved_protected?.mgmt_ips || [],
                 mgmt_nics: mgmtNics,
                 boot_disks: ep.preserved_protected?.boot_disks || [],
+                ...(strictIsolation ? { strict_isolation: true } : {}),
               },
             } : {}),
             ...(hasTestResources ? {
               test_resources: {
                 data_nics: dataNics,
                 data_ips: dataIps,
+                ...(portSlots.length ? { port_slots: portSlots } : {}),
                 block_devices: ep.preserved_test_resources?.block_devices || [],
                 processes: ep.preserved_test_resources?.processes || [],
                 paths: ep.preserved_test_resources?.paths || [],
@@ -4130,20 +4140,28 @@ window.__ModuleLoader__.load({
               ? h('label', { className: 'pangea-lv-field' }, h('span', null, '私钥口令（可选）'), h('input', { type: 'password', value: ep.passphrase, onChange: e => setEp({ passphrase: e.target.value }) }))
               : null,
             kind === 'array'
-              ? h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认目标守护进程名（可选 · 用于 Stage-0 验 /proc/<pid>/exe）'), h('input', { value: ep.default_process || '', placeholder: '如 storage_daemon', onChange: e => setEp({ default_process: e.target.value }) }))
+              ? h('div', { className: 'pangea-lv-grid' },
+                  h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认目标守护进程名（可选 · 留空由 Stage-0 自动探测业务进程与补丁 .so）'), h('input', { value: ep.default_process || '', placeholder: '留空自动探测（或填如 storage_daemon）', onChange: e => setEp({ default_process: e.target.value }) })),
+                  h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '附加探测 CLI 工具（可选 · 默认已内置探测 pgd / diagnose_usr / itest）'), h('input', { value: ep.probe_tools || '', placeholder: '其他领域可补充，如 other_cli, dev_adm', onChange: e => setEp({ probe_tools: e.target.value }) })))
               : h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认测试工作目录（可选）'), h('input', { value: ep.default_workdir || '', placeholder: '如 /root/test-work', onChange: e => setEp({ default_workdir: e.target.value }) })),
-            h('details', { open: Boolean(ep.data_ips || ep.data_nics || ep.mgmt_nics) || undefined, style: { marginTop: 8, borderTop: '1px solid #eef0f3', paddingTop: 6 } },
-              h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } }, '网络隔离与专用测试业务口白名单（可选 · 防误伤管理口与已有在用 IP）'),
+            h('details', { open: Boolean(ep.port_slots || ep.data_ips || ep.data_nics || ep.mgmt_nics || ep.strict_isolation) || undefined, style: { marginTop: 8, borderTop: '1px solid #eef0f3', paddingTop: 6 } },
+              h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } }, '卡槽位 / 业务端口配置与管理口保护（可选 · 默认仅锁死管理网口/IP 与系统盘，非管理口直接可用）'),
               h('div', { className: 'pangea-lv-grid', style: { marginTop: 8 } },
                 h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
+                  h('span', null, '可用卡槽位 / 逻辑端口（推荐 · 自动映射动态网口/IP）'),
+                  h('input', { value: ep.port_slots || '', placeholder: kind === 'array' ? '如 0控1槽0口, CTE0.IOM1.P0' : '如 1槽0口和1口, Slot 1 Port 0', onChange: e => setEp({ port_slots: e.target.value }) })),
+                h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
                   h('span', null, '专用测试业务 IP（逗号分隔，如 192.168.100.11）'),
-                  h('input', { value: ep.data_ips || '', placeholder: '如 192.168.100.11, 192.168.100.12', onChange: e => setEp({ data_ips: e.target.value }) })),
+                  h('input', { value: ep.data_ips || '', placeholder: '留空默认放行非管理口 IP', onChange: e => setEp({ data_ips: e.target.value }) })),
                 h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
                   h('span', null, '专用测试业务网口（逗号分隔，如 ens2f0, ens2f1）'),
-                  h('input', { value: ep.data_nics || '', placeholder: '如 ens2f0, ens2f1', onChange: e => setEp({ data_nics: e.target.value }) })),
+                  h('input', { value: ep.data_nics || '', placeholder: '留空默认放行非管理网口', onChange: e => setEp({ data_nics: e.target.value }) })),
                 h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
                   h('span', null, '受保护管理网口（逗号分隔，留空时 Stage-0 自动识别）'),
-                  h('input', { value: ep.mgmt_nics || '', placeholder: '留空自动锁定默认路由与 SSH 网口', onChange: e => setEp({ mgmt_nics: e.target.value }) })))))
+                  h('input', { value: ep.mgmt_nics || '', placeholder: '留空自动锁定默认路由与 SSH 网口', onChange: e => setEp({ mgmt_nics: e.target.value }) }))),
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 12, color: '#374151', cursor: 'pointer' } },
+                h('input', { type: 'checkbox', checked: Boolean(ep.strict_isolation), onChange: e => setEp({ strict_isolation: e.target.checked }) }),
+                '共享环境严格白名单隔离（勾选后禁止触碰未列入上方卡槽位/白名单的已有在用网口与 IP）')))
         }
 
         const renderEnvDrawer = () => !envDrawerOpen ? null : h('div', {
@@ -4314,8 +4332,8 @@ window.__ModuleLoader__.load({
                   ? '高级选项：Knowledge Pack 知识包、Stage-0 进程/二进制覆写与现场说明（可选）'
                   : '高级选项：Stage-0 进程/二进制覆写与现场说明（可选）'),
               h('div', { className: 'pangea-lv-grid', style: { marginTop: 8 } },
-                h('label', { className: 'pangea-lv-field' }, h('span', null, '目标守护进程名'), h('input', { value: createForm.target_process, placeholder: selectedEnv?.array?.default_process || '如 storage_daemon', onChange: e => setCreateForm(prev => ({ ...prev, target_process: e.target.value })) })),
-                h('label', { className: 'pangea-lv-field' }, h('span', null, '部署二进制绝对路径'), h('input', { value: createForm.target_binary, placeholder: '如 /opt/storage/bin/daemon', onChange: e => setCreateForm(prev => ({ ...prev, target_binary: e.target.value })) }))),
+                h('label', { className: 'pangea-lv-field' }, h('span', null, '目标守护进程名'), h('input', { value: createForm.target_process, placeholder: selectedEnv?.array?.default_process || '留空由 Stage-0 自动探测', onChange: e => setCreateForm(prev => ({ ...prev, target_process: e.target.value })) })),
+                h('label', { className: 'pangea-lv-field' }, h('span', null, '部署二进制绝对路径'), h('input', { value: createForm.target_binary, placeholder: '留空自动定位进程或 .so', onChange: e => setCreateForm(prev => ({ ...prev, target_binary: e.target.value })) }))),
               SHOW_VERIFY_EXPERT_UI
                 ? h('label', { className: 'pangea-lv-field' },
                     h('span', null, '内网 Knowledge Pack 知识包目录（可选 · 只读复用已转正能力卡与源码 CLI 索引）'),
@@ -4326,7 +4344,7 @@ window.__ModuleLoader__.load({
                     `pangea-verify 独立引擎已桥接${verifyEngine.verified_card_count !== null ? `（默认知识包已转正 ${verifyEngine.verified_card_count} 张能力卡）` : ''}；聊天驯化 MCP 入口：${verifyEngine.mcp_command_hint}`)
                 : null,
               h('label', { className: 'pangea-lv-field' }, h('span', null, '补充现场核验说明'),
-                h('textarea', { value: createForm.instructions, placeholder: '例如：目标 LUN ID / 文件系统与 NAS 共享、平台 itest 模拟参数、测试端口、日志路径等现场约束…', onChange: e => setCreateForm(prev => ({ ...prev, instructions: e.target.value })) }))),
+                h('textarea', { value: createForm.instructions, placeholder: '例如：使用 0控1槽0口 / Slot 1 Port 0 跑流量、目标 LUN ID 或 NAS 共享、pgd / diagnose_usr / itest 参数等…', onChange: e => setCreateForm(prev => ({ ...prev, instructions: e.target.value })) }))),
             h('div', { style: { display: 'flex', gap: 8 } },
               h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(lockedHolder) || !modelSelection.ready, onClick: () => void handleStartVerification() }, '启动真机核验（先执行 Stage-0 验包）'),
               !environments.length ? h('button', { type: 'button', className: 'lv-btn', onClick: () => { setTab('environments'); openNewEnvDrawer() } }, '去新增环境') : null))

@@ -21,6 +21,7 @@ import {
   createLiveVerificationRunner,
   parseStage0Snapshot,
   readResultJson,
+  resolvePortSlotSpecs,
   salvageResultFromTurnText,
   validateVerificationResult,
 } from '../src/live-verification.js'
@@ -2046,6 +2047,259 @@ test('createLiveVerificationRunner handles text salvage, failure-specific repair
   assert.equal(checkRuntimeNetworkIsolation('mount -t nfs 192.168.100.21:/share /mnt/test', node, allMgmt).blocked, false)
   assert.equal(checkRuntimeNetworkIsolation('mount | grep nfs', node, allMgmt).blocked, false)
 })
+
+test('Zero-manual-process auto-discovery + pgd/diagnose_usr Stage-0 probing + card-slot mapping + non-mgmt open mode + false-positive guard relief', async t => {
+  // 1. Direct unit checks for checkDangerousCommand false-positive relief
+  assert.equal(checkDangerousCommand("grep -rn 'ctx->state' /var/log/messages | grep -E 'kill|rm|fdisk|reboot'").blocked, false)
+  assert.equal(checkDangerousCommand('fdisk -l /dev/nvme0n1').blocked, false)
+  assert.equal(checkDangerousCommand('parted -s /dev/nvme0n1 print').blocked, false)
+  assert.equal(checkDangerousCommand('sfdisk -d /dev/nvme0n1').blocked, false)
+  const fdiskMut = checkDangerousCommand('fdisk /dev/nvme0n1')
+  assert.equal(fdiskMut.blocked, true)
+  assert.match(fdiskMut.reason, /分区/)
+  const shReboot = checkDangerousCommand("sh -c 'reboot'")
+  assert.equal(shReboot.blocked, true)
+  assert.match(shReboot.reason, /重启|关机/)
+
+  // 2. Card-slot resolution on both array logical ports and host PCIe NICs
+  const arraySlotMap = [
+    { id: 'CTE0.IOM1.P0', kind: 'array_port', controller: '0', slot: '1', port: '0', nic: 'eth_p0', ips: ['192.168.50.21'] },
+    { id: 'CTE1.IOM1.P0', kind: 'array_port', controller: '1', slot: '1', port: '0', nic: 'eth_p1', ips: ['192.168.50.22'] },
+  ]
+  const hostSlotMap = [
+    { id: 'ens1f0', kind: 'host_nic', controller: '', slot: '1', port: '0', bdf: '0000:3b:00.0', nic: 'ens1f0', ips: ['192.168.50.11'] },
+    { id: 'ens1f1', kind: 'host_nic', controller: '', slot: '1', port: '1', bdf: '0000:3b:00.1', nic: 'ens1f1', ips: ['192.168.50.12'] },
+  ]
+  const resolvedArr = resolvePortSlotSpecs(['0控1槽0口', 'B控1槽0口'], arraySlotMap)
+  assert.deepEqual(resolvedArr.nics, ['eth_p0', 'eth_p1'])
+  assert.deepEqual(resolvedArr.ips, ['192.168.50.21', '192.168.50.22'])
+  const resolvedHost = resolvePortSlotSpecs(['1槽0口和1口'], hostSlotMap)
+  assert.deepEqual(resolvedHost.nics, ['ens1f0', 'ens1f1'])
+
+  // 3. End-to-end SSH run WITHOUT default_process / target_process / data_nics
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-lv-zero-cfg-'))
+  const dataRoot = path.join(root, 'pangea-data')
+  await mkdir(dataRoot, { recursive: true })
+
+  const hostSsh = await startMockSshServer({
+    onExec: (cmd, stream) => {
+      if (cmd.includes('PANGEA_PREFLIGHT_OK')) {
+        stream.write([
+          'PANGEA_PREFLIGHT_OK',
+          '---PANGEA_SNAP_BEGIN---',
+          'SSH_CONN: 10.10.20.1 51200 10.10.20.11 22',
+          'DEF_DEV: eno1',
+          'ADDR:',
+          '2: eno1    inet 10.10.20.11/24',
+          '3: ens1f0  inet 192.168.50.11/24',
+          '4: ens1f1  inet 192.168.50.12/24',
+          'LINK:',
+          '2: eno1: <BROADCAST,UP> state UP',
+          '3: ens1f0: <BROADCAST,UP> state UP',
+          '4: ens1f1: <BROADCAST,UP> state UP',
+          'NIC_HW: eno1 bdf=0000:01:00.0 slot=0 dev_port=0',
+          'NIC_HW: ens1f0 bdf=0000:3b:00.0 slot=1 dev_port=0',
+          'NIC_HW: ens1f1 bdf=0000:3b:00.1 slot=1 dev_port=0',
+          'TOOLS: ip ss fio nvme iscsiadm',
+          '---PANGEA_SNAP_END---',
+        ].join('\n') + '\n')
+      } else {
+        stream.write(`HOST_OK:${cmd}\n`)
+      }
+      stream.exit(0)
+      stream.end()
+    },
+  })
+
+  const arraySsh = await startMockSshServer({
+    onExec: (cmd, stream) => {
+      if (cmd.includes('PANGEA_PREFLIGHT_OK')) {
+        stream.write([
+          'PANGEA_PREFLIGHT_OK',
+          '---PANGEA_SNAP_BEGIN---',
+          'SSH_CONN: 10.10.20.1 51201 10.10.20.21 22',
+          'DEF_DEV: mgmt0',
+          'ADDR:',
+          '2: mgmt0    inet 10.10.20.21/24',
+          '5: eth_p0   inet 192.168.50.21/24',
+          'LINK:',
+          '2: mgmt0: <BROADCAST,UP> state UP',
+          '5: eth_p0: <BROADCAST,UP> state UP',
+          'NIC_HW: mgmt0 bdf=0000:01:00.0 slot=0 dev_port=0',
+          'NIC_HW: eth_p0 bdf=0000:81:00.0 slot=1 dev_port=0',
+          'ARRAY_PORT: CTE0.IOM1.P0 UP 192.168.50.21 eth_p0',
+          'PROC: 4321 osm_service_mgr',
+          'TOOL_PATH:pgd=/OSM/bin/pgd',
+          'TOOL_PATH:diagnose_usr=/OSM/bin/diagnose_usr',
+          'TOOL_PATH:itest=/OSM/bin/itest',
+          'EXTRA_CLI:san_adm=/OSM/sbin/san_adm',
+          'TOOLS: ip ss pgd diagnose_usr itest',
+          '---PANGEA_SNAP_END---',
+        ].join('\n') + '\n')
+      } else if (cmd.includes('/proc/[0-9]*/maps')) {
+        stream.write('FOUND:4321\tosm_service_mgr\t/OSM/lib/libnas_proto.so\n')
+      } else if (cmd.includes('MISS:')) {
+        stream.write('')
+      } else {
+        stream.write('INJ-AUTO-01=1\n')
+      }
+      stream.exit(0)
+      stream.end()
+    },
+  })
+
+  const envStore = new EnvironmentStore(path.join(root, 'environments.json'))
+  const ssh = new PangeaSshRuntime(envStore)
+  let workerInput = null
+
+  const service = new LiveVerificationService({
+    environments: envStore,
+    ssh,
+    runWorker: async ({ inputPath, cliPath, gatewayConfigPath }) => {
+      workerInput = JSON.parse(await readFile(inputPath, 'utf8'))
+
+      // Read-only commands that previously tripped overly aggressive regexes must succeed in PROBE_READONLY
+      const ro1 = JSON.parse((await execFileAsync(process.execPath, [
+        cliPath, 'exec', '--target', 'host', '--cmd', 'iscsiadm -m session', '--config', gatewayConfigPath,
+      ])).stdout)
+      assert.equal(ro1.blocked, false)
+
+      const ro2 = JSON.parse((await execFileAsync(process.execPath, [
+        cliPath, 'exec', '--target', 'array', '--cmd', "fdisk -l && grep 'ctx->state' /tmp/a 2>/dev/null || true", '--config', gatewayConfigPath,
+      ])).stdout)
+      assert.equal(ro2.blocked, false)
+
+      const ro3 = JSON.parse((await execFileAsync(process.execPath, [
+        cliPath, 'exec', '--target', 'array', '--cmd', `diagsh '--attach=*21' --cmd="pcie show"`, '--config', gatewayConfigPath,
+      ])).stdout)
+      assert.equal(ro3.blocked, false)
+
+      // Unlock ARMED via --kind noop cleanup
+      const noopCleanup = JSON.parse((await execFileAsync(process.execPath, [
+        cliPath, 'register-cleanup', '--target', 'host', '--kind', 'noop', '--desc', '只读状态复核后无残留变更', '--config', gatewayConfigPath,
+      ])).stdout)
+      assert.equal(noopCleanup.ok, true)
+      assert.equal(noopCleanup.phase, 'armed')
+
+      // Non-mgmt NIC ens1f0 is ALLOWED even though data_nics was left blank (A1 open mode)
+      const nonMgmtDown = JSON.parse((await execFileAsync(process.execPath, [
+        cliPath, 'exec', '--target', 'host', '--cmd', 'ip link set ens1f0 up', '--config', gatewayConfigPath,
+      ])).stdout)
+      assert.equal(nonMgmtDown.blocked, false)
+
+      // Management NIC eno1 is STILL HARD-BLOCKED
+      await assert.rejects(
+        () => execFileAsync(process.execPath, [
+          cliPath, 'exec', '--target', 'host', '--cmd', 'ip link set eno1 down', '--config', gatewayConfigPath,
+        ]),
+        err => (err.stdout || err.stderr || err.message).includes('eno1') || err.code === 1,
+      )
+
+      const hitRes = JSON.parse((await execFileAsync(process.execPath, [
+        cliPath, 'exec', '--target', 'array', '--cmd', 'anytest show port', '--config', gatewayConfigPath,
+      ])).stdout)
+      assert.equal(hitRes.blocked, false)
+
+      return {
+        summary: '零手工进程配置与卡槽位映射核验通过',
+        items: [{
+          target_key: 'R-AUTO-1',
+          verdict: 'confirmed',
+          hits: 'INJ-AUTO-01=1',
+          evidence_command_ids: [ro1.command_id, hitRes.command_id],
+          observed_behavior: '自动发现 osm_service_mgr 与 libnas_proto.so 并命中桩点',
+          cleanup_verified: true,
+        }],
+      }
+    },
+  })
+
+  t.after(async () => {
+    await service.dispose()
+    await ssh.dispose()
+    await new Promise(resolve => hostSsh.server.close(resolve))
+    await new Promise(resolve => arraySsh.server.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  })
+
+  // Note: default_process, data_nics, and data_ips are ALL omitted! Only port_slots & probe_tools are provided.
+  const env = await envStore.save({
+    name: '零手工进程卡槽位环境',
+    host: {
+      ip: '127.0.0.1',
+      port: hostSsh.port,
+      username: 'tester',
+      password: 'secret',
+    },
+    array: {
+      ip: '127.0.0.1',
+      port: arraySsh.port,
+      username: 'tester',
+      password: 'secret',
+      probe_tools: ['san_adm'],
+      test_resources: { port_slots: ['0控1槽0口'] },
+    },
+  })
+  assert.deepEqual(env.array.probe_tools, ['san_adm'])
+  assert.deepEqual(env.array.test_resources.port_slots, ['0控1槽0口'])
+
+  const started = await service.start({
+    dataRoot,
+    cwd: root,
+    mode: 'fault_injection',
+    environment_id: env.id,
+    provider_id: 'nga',
+    agent_model: 'm',
+    marker_strings: ['PANGEA_MARKER_AUTO_01'],
+    replace_files: [{ artifact: 'libnas_proto.so' }],
+    points: [{ id: 'INJ-AUTO-01', observe: 'grep INJ-AUTO-01 /var/log/osm.log' }],
+    targets: [{ target_key: 'R-AUTO-1', title: '自动进程与卡槽位核验', kind: 'risk' }],
+  })
+
+  const done = await waitTerminal(service, dataRoot, started.id)
+  assert.equal(done.status, 'completed', done.error)
+
+  // Verify Stage-0 auto-discovered daemon, PID, and mapped .so without user specifying process name!
+  assert.equal(done.preflight.baseline.process, 'osm_service_mgr')
+  assert.equal(done.preflight.baseline.pid, '4321')
+  assert.equal(done.preflight.baseline.binary_path, '/OSM/lib/libnas_proto.so')
+  assert.equal(done.preflight.baseline.auto_discovered, true)
+
+  // Verify pgd / diagnose_usr / san_adm discovery & card-slot mapping in worker input.json
+  const arraySnap = workerInput.preflight.snapshots.array
+  assert.equal(arraySnap.tool_paths.pgd, '/OSM/bin/pgd')
+  assert.equal(arraySnap.tool_paths.diagnose_usr, '/OSM/bin/diagnose_usr')
+  assert.equal(arraySnap.extra_cli_tools.san_adm, '/OSM/sbin/san_adm')
+  assert.deepEqual(arraySnap.whitelisted_data_nics, ['eth_p0', 'CTE0.IOM1.P0'])
+  assert.deepEqual(arraySnap.whitelisted_data_ips, ['192.168.50.21'])
+  assert.equal(arraySnap.resolved_ports[0].logical_port, 'CTE0.IOM1.P0')
+
+  // Verify builtin domain_presets (pgd/anytest, diagnose_usr/diagsh *21/*12, hinicadm3/hinicadm) are injected even without knowledge_pack_dir
+  const stage0Cmd = buildStage0ProbeCommand()
+  assert.match(stage0Cmd, /\banytest\b/)
+  assert.match(stage0Cmd, /\bdiagsh\b/)
+  assert.match(stage0Cmd, /\bhinicadm3\b/)
+  assert.match(stage0Cmd, /\bhinicadm\b/)
+  assert.match(stage0Cmd, /\$_anytest_bin/)
+  const presets = workerInput.knowledge_catalog?.domain_presets || []
+  const presetIds = presets.map(p => p.id)
+  assert.ok(presetIds.includes('array-pgd-anytest'))
+  assert.ok(presetIds.includes('array-diagnose-usr-diagsh'))
+  assert.ok(presetIds.includes('smartnic-hinicadm-tools'))
+  const diagPreset = presets.find(p => p.id === 'array-diagnose-usr-diagsh')
+  assert.ok(diagPreset.conventions.some(c => c.includes('*21') && c.includes('devm')))
+  assert.ok(diagPreset.conventions.some(c => c.includes('*12') && c.includes('appdata')))
+  const nicPreset = presets.find(p => p.id === 'smartnic-hinicadm-tools')
+  assert.ok(nicPreset.conventions.some(c => c.includes('hinicadm3') && c.includes('1823')))
+  assert.ok(nicPreset.conventions.some(c => c.includes('hinicadm') && c.includes('1822')))
+
+  // Verify host uses A1 non-mgmt open mode (enforce_in_use_lock=false, unlisted_in_use_nics=[])
+  const hostSnap = workerInput.preflight.snapshots.host
+  assert.equal(hostSnap.enforce_in_use_lock, false)
+  assert.deepEqual(hostSnap.unlisted_in_use_nics, ['ens1f0', 'ens1f1'])
+  assert.deepEqual(hostSnap.available_data_nics, ['ens1f0', 'ens1f1'])
+})
+
 
 
 
