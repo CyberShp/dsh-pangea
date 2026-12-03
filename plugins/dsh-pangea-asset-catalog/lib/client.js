@@ -267,8 +267,16 @@ const assetContentStyles = `
       const response = await fetcher(`${API_PATH}?${listSearch({ cwd, page, pageSize, type, status, kind, query })}`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, ...payload }),
       })
-      const body = await response.json()
-      if (!response.ok || body.status !== 'ok') throw new Error(body.error ?? `HTTP ${response.status}`)
+      const raw = typeof response.text === 'function' ? await response.text() : ''
+      let body = null
+      if (raw) {
+        try { body = JSON.parse(raw) } catch { body = null }
+      } else if (typeof response.json === 'function') {
+        try { body = await response.json() } catch { body = null }
+      }
+      if (!response.ok || body?.status !== 'ok') {
+        throw new Error(body?.error ?? (raw ? `HTTP ${response.status}: ${raw.slice(0, 200)}` : `HTTP ${response.status}`))
+      }
       return body
     }
 
@@ -475,7 +483,8 @@ const assetContentStyles = `
       const [sheetTitle, setSheetTitle] = React.useState('')
       const [sheetTopologyTags, setSheetTopologyTags] = React.useState('')
       const [sheetEnvironmentScope, setSheetEnvironmentScope] = React.useState('')
-      const [sheetSanitizeIps, setSheetSanitizeIps] = React.useState(true)
+      const [sheetSanitizeIps, setSheetSanitizeIps] = React.useState(false)
+      const [sheetImportProgress, setSheetImportProgress] = React.useState(null)
       const [expandedReference, setExpandedReference] = React.useState('')
       const [referenceDetails, setReferenceDetails] = React.useState({})
       const sheetFileInput = React.useRef(null)
@@ -928,13 +937,52 @@ const assetContentStyles = `
       }
 
       async function submitSpreadsheetImport() {
+        if (busy) return
+        setError('')
+        setNotice('')
+        let fileBase64 = ''
+        if (sheetFile) {
+          if (sheetFile.size === 0) {
+            const msg = '所选文件为空，请重新选择有内容的 Excel 或 CSV 文件。'
+            setSheetImportProgress({ phase: 'error', message: msg })
+            setError(msg)
+            return
+          }
+          if (sheetFile.size > 24 * 1024 * 1024) {
+            const msg = '表格文件超过 24 MiB 限制，请拆分或导出为更小的 .xlsx / .csv 后再导入。'
+            setSheetImportProgress({ phase: 'error', message: msg })
+            setError(msg)
+            return
+          }
+          setBusy(true)
+          setSheetImportProgress({
+            phase: 'reading',
+            message: `步骤 1/2：正在读取本地文件「${sheetFile.name}」（${Math.max(1, Math.round(sheetFile.size / 1024))} KB）…`,
+          })
+          try {
+            fileBase64 = await fileAsBase64(sheetFile)
+          } catch (err) {
+            const detail = err instanceof Error ? err.message : String(err)
+            const msg = `读取本地文件失败（${detail}）。如果该 Excel 正在被 WPS/Excel 占用，请先关闭文件或直接复制单元格内容粘贴导入。`
+            setSheetImportProgress({ phase: 'error', message: msg })
+            setError(msg)
+            setBusy(false)
+            return
+          }
+        }
         const payload = {
           file_name: sheetFile?.name ?? '',
-          file_content_base64: sheetFile ? await fileAsBase64(sheetFile) : '',
+          file_content_base64: fileBase64,
           raw_text: sheetFile ? '' : sheetPasteText,
           topology_tags: sheetTopologyTags.trim(),
           environment_scope: sheetEnvironmentScope.trim(),
         }
+        setSheetImportProgress({
+          phase: 'uploading',
+          message: sheetFile
+            ? `步骤 2/2：正在本机解析「${sheetFile.name}」并写入本地知识包（同步处理，完成后立即展示）…`
+            : '正在本机解析粘贴表格并写入本地知识包（同步处理，完成后立即展示）…',
+        })
         if (sheetImportMode === 'reference') {
           const value = await runCapabilityAction(
             'import_command_reference',
@@ -945,16 +993,21 @@ const assetContentStyles = `
             },
             res => {
               const ref = res.saved_reference ?? {}
-              const warnNote = ref.warnings?.length ? `（${ref.warnings.length} 条脱敏/IP 提示）` : ''
-              return `已导入操作命令参考表「${ref.title || ref.id}」（共 ${ref.entry_count ?? 0} 条记录${warnNote}），真机核验将按适用组网按需查阅。`
+              const sheetCount = Array.isArray(ref.sheets) && ref.sheets.length ? `${ref.sheets.length} 个工作表、` : ''
+              const warnNote = ref.warnings?.length ? `（${ref.warnings.length} 条提示）` : ''
+              return `已导入操作命令参考表「${ref.title || ref.id}」（共 ${sheetCount}${ref.entry_count ?? 0} 条记录${warnNote}），已立即可供真机核验按适用组网查阅。`
             },
           )
           if (value) {
+            setSheetImportProgress(null)
+            if (value.saved_reference?.id) setExpandedReference(value.saved_reference.id)
             setSheetFile(null)
             setSheetPasteText('')
             setSheetTitle('')
             setSheetImportOpen(false)
             if (sheetFileInput.current) sheetFileInput.current.value = ''
+          } else {
+            setSheetImportProgress(prev => prev?.phase === 'error' ? prev : { phase: 'error', message: '导入未成功，请查看上方或下方报错详情。' })
           }
           return
         }
@@ -973,10 +1026,15 @@ const assetContentStyles = `
           },
         )
         if (value && !(value.batch_result?.failed_count > 0)) {
+          setSheetImportProgress(null)
           setSheetFile(null)
           setSheetPasteText('')
           setSheetImportOpen(false)
           if (sheetFileInput.current) sheetFileInput.current.value = ''
+        } else if (!value) {
+          setSheetImportProgress(prev => prev?.phase === 'error' ? prev : { phase: 'error', message: '导入未成功，请查看上方报错详情。' })
+        } else {
+          setSheetImportProgress(null)
         }
       }
 
@@ -1377,20 +1435,22 @@ const assetContentStyles = `
               '外置测试与故障手段库',
               '支持导入操作命令 Excel/CSV 参考表（适配特定组网与自由格式记录，免强迫先真机实测）以及四段式测试/故障能力卡。按适用组网按需供代码分析与真机核验消费。',
               h('div', { style: styles.wrap },
-                h('button', { type: 'button', disabled: busy, className: 'pangea-b08-primary', onClick: () => { setSheetImportOpen(v => !v); setCapFormOpen(false) } }, sheetImportOpen ? '收起表格导入' : '导入 Excel / CSV 命令表'),
-                h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { setCapFormOpen(v => !v); setSheetImportOpen(false) } }, capFormOpen ? '收起录入面板' : '批量导入 / 录入手段')),
+                h('button', { type: 'button', disabled: busy, className: 'pangea-b08-primary', onClick: () => { setSheetImportOpen(v => !v); setCapFormOpen(false); setSheetImportProgress(null); setError('') } }, sheetImportOpen ? '收起表格导入' : '导入 Excel / CSV 命令表'),
+                h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { setCapFormOpen(v => !v); setSheetImportOpen(false); setError('') } }, capFormOpen ? '收起录入面板' : '批量导入 / 录入手段')),
             ),
-            sheetImportOpen ? h('section', { className: 'pangea-asset-detail-panel', 'aria-label': '导入 Excel / CSV 操作命令表', style: { marginBottom: 16 } },
+            notice ? h('div', { className: 'pangea-asset-detail-callout is-blue', role: 'status', style: { marginBottom: 14 } }, h('div', null, h('strong', null, '操作完成'), h('p', null, notice))) : null,
+            error && !sheetImportOpen ? h('div', { className: 'pangea-asset-callout is-error', role: 'alert', style: { marginBottom: 14 } }, h('strong', null, '操作失败'), h('p', null, error)) : null,
+            sheetImportOpen ? h('section', { className: 'pangea-asset-detail-panel', 'aria-label': '导入 Excel / CSV 操作命令表', 'aria-busy': busy, style: { marginBottom: 16 } },
               h('div', { style: styles.row },
                 h('div', null,
                   h('h3', { style: { margin: 0, fontSize: 16 } }, '导入 Excel（.xlsx）/ CSV 或直接粘贴 Excel 单元格'),
                   h('p', { style: styles.meta }, '支持任意自由格式操作命令表（如特定组网下的阵列间文件存储 / 模拟 NAS 命令记录），按适用组网标签与关键词按需喂给真机核验，不撑爆上下文。'))),
               h('div', { style: { display: 'flex', gap: 16, flexWrap: 'wrap', marginTop: 12 } },
                 h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 13, fontWeight: 600 } },
-                  h('input', { type: 'radio', name: 'sheet-import-mode', checked: sheetImportMode === 'reference', onChange: () => setSheetImportMode('reference') }),
+                  h('input', { type: 'radio', name: 'sheet-import-mode', checked: sheetImportMode === 'reference', onChange: () => { setSheetImportMode('reference'); setSheetImportProgress(null); setError('') } }),
                   '操作命令参考表（推荐 · 适配自由格式 Excel，不要求四段强校验）'),
                 h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 13, fontWeight: 600 } },
-                  h('input', { type: 'radio', name: 'sheet-import-mode', checked: sheetImportMode === 'cards', onChange: () => setSheetImportMode('cards') }),
+                  h('input', { type: 'radio', name: 'sheet-import-mode', checked: sheetImportMode === 'cards', onChange: () => { setSheetImportMode('cards'); setSheetImportProgress(null); setError('') } }),
                   '结构化能力卡（表格含 ID/名称/执行动作/清理等列）')),
               h('div', { className: 'pangea-asset-edit-fields', style: { marginTop: 12 } },
                 h('label', { style: styles.field },
@@ -1405,6 +1465,8 @@ const assetContentStyles = `
                     onChange: event => {
                       const picked = event.target.files?.[0] ?? null
                       setSheetFile(picked)
+                      setSheetImportProgress(null)
+                      setError('')
                       if (picked && !sheetTitle.trim()) setSheetTitle(picked.name.replace(/\.(?:xlsx|csv|tsv)$/i, ''))
                     },
                   })),
@@ -1426,13 +1488,13 @@ const assetContentStyles = `
                   placeholder: '例如从 Excel 选中多行直接 Ctrl+C / Ctrl+V 粘贴到此处（自动识别 Tab 分隔或 CSV）…',
                   style: { ...styles.input, width: '100%', fontFamily: 'Consolas, monospace', fontSize: 13, lineHeight: 1.6, resize: 'vertical' },
                   value: sheetPasteText,
-                  onChange: event => setSheetPasteText(event.target.value),
+                  onChange: event => { setSheetPasteText(event.target.value); setSheetImportProgress(null); setError('') },
                 })) : h('p', { style: { ...styles.meta, marginTop: 8 } }, `已选择文件：${sheetFile.name}（${Math.max(1, Math.round(sheetFile.size / 1024))} KB）`,
-                  h('button', { type: 'button', style: { ...styles.button, marginLeft: 8, padding: '2px 8px', fontSize: 12 }, onClick: () => { setSheetFile(null); if (sheetFileInput.current) sheetFileInput.current.value = '' } }, '清除文件')),
+                  h('button', { type: 'button', disabled: busy, style: { ...styles.button, marginLeft: 8, padding: '2px 8px', fontSize: 12 }, onClick: () => { setSheetFile(null); setSheetImportProgress(null); setError(''); if (sheetFileInput.current) sheetFileInput.current.value = '' } }, '清除文件')),
               sheetImportMode === 'reference'
                 ? h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13, marginTop: 10 } },
                     h('input', { type: 'checkbox', 'aria-label': '自动脱敏表格中的字面 IPv4', checked: sheetSanitizeIps, onChange: event => setSheetSanitizeIps(event.target.checked) }),
-                    '自动将表格中的字面 IPv4 脱敏为 <IP_PLACEHOLDER>（推荐；明文密码与 /dev/sda 破坏命令一律拒收）')
+                    '将表格中的字面 IPv4 替换为 <IP_PLACEHOLDER>（可选；不勾选则原样入库，支持内部测试命令保留认证参数）')
                 : h('div', { style: { marginTop: 12, padding: 12, borderRadius: 7, background: '#f8faf8', border: '1px solid #e2e8e2' } },
                     h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13, fontWeight: 600 } },
                       h('input', { type: 'checkbox', checked: capAttestNow, onChange: event => setCapAttestNow(event.target.checked) }),
@@ -1442,14 +1504,24 @@ const assetContentStyles = `
                         h('input', { disabled: busy, placeholder: '如：测试负责人姓名', style: styles.input, value: capAttestedBy, onChange: event => setCapAttestedBy(event.target.value) })),
                       h('label', { style: styles.field }, h('span', { style: styles.label }, '背书依据 *'),
                         h('input', { disabled: busy, placeholder: '如：特定组网操作规程 v1', style: styles.input, value: capAttestReason, onChange: event => setCapAttestReason(event.target.value) }))) : null),
-              h('div', { style: { ...styles.wrap, justifyContent: 'flex-end', marginTop: 14 } },
-                h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => setSheetImportOpen(false) }, '取消'),
+              (sheetImportProgress?.phase === 'reading' || sheetImportProgress?.phase === 'uploading')
+                ? h('div', { className: 'pangea-asset-detail-callout is-blue', role: 'status', style: { marginTop: 12 } },
+                    h('div', null, h('strong', null, '正在导入'), h('p', null, sheetImportProgress.message)))
+                : (error || sheetImportProgress?.phase === 'error')
+                  ? h('div', { className: 'pangea-asset-callout is-error', role: 'alert', style: { marginTop: 12 } },
+                      h('strong', null, '导入失败'),
+                      h('p', null, error || sheetImportProgress?.message))
+                  : null,
+              h('div', { style: { ...styles.wrap, justifyContent: 'flex-end', alignItems: 'center', marginTop: 14 } },
+                !sheetReady && !busy ? h('span', { style: { ...styles.meta, marginRight: 'auto' } },
+                  !(sheetFile || sheetPasteText.trim()) ? '请先选择 .xlsx / .csv 文件，或在上方粘贴 Excel 单元格内容' : '勾选签字背书时，请先填写背书人与背书依据') : null,
+                h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { setSheetImportOpen(false); setSheetImportProgress(null) } }, '取消'),
                 h('button', {
                   type: 'button',
                   disabled: busy || !sheetReady,
                   style: { ...styles.button, ...styles.primary },
                   onClick: () => { void submitSpreadsheetImport() },
-                }, busy ? '正在解析入库…' : sheetImportMode === 'reference' ? '导入为操作命令参考表' : '导入为能力卡'))) : null,
+                }, busy ? (sheetImportProgress?.phase === 'reading' ? '正在读取文件…' : '正在解析入库…') : sheetImportMode === 'reference' ? '导入为操作命令参考表' : '导入为能力卡'))) : null,
             capFormOpen ? h('section', { className: 'pangea-asset-detail-panel', 'aria-label': '录入测试与故障手段', style: { marginBottom: 16 } },
               h('div', { style: styles.row },
                 h('div', null,
@@ -1932,8 +2004,8 @@ const assetContentStyles = `
               !busy ? h('button', { type: 'button', style: styles.button, onClick: () => setImportBatch([]) }, '收起记录') : null),
             h('p', { style: styles.meta }, '这里记录文件提交结果；提取状态和停止操作在下方资产列表中更新。'),
             h('ol', { style: { maxHeight: 260, overflow: 'auto', paddingLeft: 22, lineHeight: 1.8 } }, importBatch.map((item, index) => h('li', { key: index }, `${item.name} · ${{ pending: '待提交', uploading: '正在导入', submitted: '已提交处理', failed: '导入失败' }[item.status]}`, item.error ? h('span', { style: styles.error }, `：${item.error}`) : null)))) : null,
-          notice ? h('div', { style: { ...styles.card, ...styles.notice }, role: 'status' }, notice) : null,
-          error && !importOpen && !emptyCatalogError && (state || activeAsset) ? h('div', { style: { ...styles.card, ...styles.error }, role: 'alert' },
+          notice && section !== 'capabilities' ? h('div', { style: { ...styles.card, ...styles.notice }, role: 'status' }, notice) : null,
+          error && section !== 'capabilities' && !importOpen && !emptyCatalogError && (state || activeAsset) ? h('div', { style: { ...styles.card, ...styles.error }, role: 'alert' },
             h('div', null, error), h('button', { type: 'button', disabled: busy || loading, style: { ...styles.button, marginTop: 12 }, onClick: () => { void load() } }, '刷新数据')) : null,
           section === 'methodologies' && !importOpen && !b08Mode ? h('section', { style: { ...styles.card, ...styles.notice } },
             h('div', { style: styles.row },

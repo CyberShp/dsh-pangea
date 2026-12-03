@@ -296,9 +296,11 @@ test('AssetPanel UI renders 测试与故障手段 sub-tab and submits batch capa
   assert.equal(posted[0].attested_by, 'zhangsan')
   assert.ok(textOf(tree).includes('业务网口链路闪断与恢复'))
 
-  // Open Excel / CSV command table import panel & submit pasted TSV reference table
+  // Open Excel / CSV command table import panel: disabled hint is visible before input
   nodes().find(n => n.type === 'button' && textOf(n) === '导入 Excel / CSV 命令表').props.onClick()
   render()
+  assert.ok(textOf(tree).includes('请先选择 .xlsx / .csv 文件'))
+
   nodes().find(n => n.props['aria-label'] === '参考表名称').props.onChange({ target: { value: '阵列间文件存储常用命令' } })
   nodes().find(n => n.props['aria-label'] === '适用组网标签').props.onChange({ target: { value: '阵列间文件存储, itest-nas' } })
   nodes().find(n => n.props['aria-label'] === '适用环境前提说明').props.onChange({ target: { value: '双阵列文件存储且对端部署 itest 模拟 NAS' } })
@@ -306,6 +308,24 @@ test('AssetPanel UI renders 测试与故障手段 sub-tab and submits batch capa
     target: { value: '场景\t操作命令\t节点\t备注\n创建模拟NAS共享\titest_nas create /share1\thost\t验证导出\n' },
   })
   render()
+
+  // Simulate a server error once and verify it renders inline inside the import panel
+  const origFetch = sandbox.fetch
+  sandbox.fetch = async () => ({
+    ok: false,
+    status: 400,
+    async text() { return JSON.stringify({ status: 'error', error: '模拟表格格式异常' }) },
+  })
+  await nodes().find(n => n.type === 'button' && textOf(n) === '导入为操作命令参考表').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  render()
+  const importSection = nodes().find(n => n.props['aria-label'] === '导入 Excel / CSV 操作命令表')
+  assert.ok(importSection, 'import panel should stay open on error')
+  assert.ok(textOf(importSection).includes('导入失败'))
+  assert.ok(textOf(importSection).includes('模拟表格格式异常'))
+
+  // Restore fetch and submit successfully
+  sandbox.fetch = origFetch
   await nodes().find(n => n.type === 'button' && textOf(n) === '导入为操作命令参考表').props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   render()
@@ -314,7 +334,8 @@ test('AssetPanel UI renders 测试与故障手段 sub-tab and submits batch capa
   assert.equal(posted[1].action, 'import_command_reference')
   assert.equal(posted[1].title, '阵列间文件存储常用命令')
   assert.equal(posted[1].topology_tags, '阵列间文件存储, itest-nas')
-  assert.equal(posted[1].sanitize_ips, true)
+  assert.equal(posted[1].sanitize_ips, false)
+  assert.ok(textOf(tree).includes('操作完成'))
 })
 
 test('HTTP routes import free-form .xlsx/CSV/TSV command references and structured spreadsheet capabilities into Knowledge Pack for live verification', async t => {

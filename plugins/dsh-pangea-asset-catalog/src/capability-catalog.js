@@ -515,7 +515,7 @@ export async function importCommandReferenceSpreadsheet(
     topologyTags = [],
     environmentScope = '',
     notes = '',
-    sanitizeIps = true,
+    sanitizeIps = false,
   } = {},
   { moduleRoot = '' } = {},
 ) {
@@ -540,7 +540,7 @@ export async function importCommandReferenceSpreadsheet(
     sheets: parsed.sheets.map(s => s.name),
     entries,
     notes: String(notes || '').trim(),
-  }, { sanitizeIps: sanitizeIps !== false })
+  }, { sanitizeIps: sanitizeIps === true })
   return {
     format: parsed.format,
     reference: saved,

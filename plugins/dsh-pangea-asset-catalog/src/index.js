@@ -356,7 +356,7 @@ async function routeHandler(req, res, runtime) {
         topologyTags: body.topology_tags,
         environmentScope: body.environment_scope,
         notes: body.notes,
-        sanitizeIps: body.sanitize_ips !== false,
+        sanitizeIps: body.sanitize_ips === true,
       })
       return json(res, 200, {
         status: 'ok',
