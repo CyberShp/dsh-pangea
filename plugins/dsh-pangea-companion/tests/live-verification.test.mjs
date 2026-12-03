@@ -16,9 +16,12 @@ import {
   LiveVerificationService,
   buildPidLookupCommand,
   buildStage0ProbeCommand,
+  buildVerificationPrompt,
   checkRuntimeNetworkIsolation,
   createLiveVerificationRunner,
   parseStage0Snapshot,
+  readResultJson,
+  salvageResultFromTurnText,
   validateVerificationResult,
 } from '../src/live-verification.js'
 import { requireAgentModel } from '../src/agent-models.js'
@@ -1728,5 +1731,315 @@ test('Batch register-cleanup --items-file registers multiple cleanups in one cal
     await service.dispose()
   }
 })
+
+test('readResultJson distinguishes missing/empty/invalid_json and tolerates BOM, markdown fences, and stray prose', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-lv-readjson-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const missingPath = path.join(root, 'missing.json')
+  const missing = await readResultJson(missingPath)
+  assert.equal(missing.ok, false)
+  assert.equal(missing.kind, 'missing')
+  assert.match(missing.error, /结果文件未生成/)
+  assert.match(missing.error, /worker 未写入/)
+
+  const emptyPath = path.join(root, 'empty.json')
+  await writeFile(emptyPath, '\uFEFF   \r\n  ', 'utf8')
+  const empty = await readResultJson(emptyPath)
+  assert.equal(empty.ok, false)
+  assert.equal(empty.kind, 'missing')
+  assert.match(empty.error, /结果文件为空/)
+
+  const sample = {
+    summary: '含转义引号 "ok" 与花括号 } 的摘要',
+    items: [{ target_key: 'R-1', verdict: 'excluded', evidence_command_ids: ['cmd-0001'] }],
+  }
+
+  const bomPath = path.join(root, 'bom.json')
+  await writeFile(bomPath, `\uFEFF${JSON.stringify(sample)}`, 'utf8')
+  const bom = await readResultJson(bomPath)
+  assert.equal(bom.ok, true)
+  assert.deepEqual(bom.value, sample)
+
+  const fencedPath = path.join(root, 'fenced.json')
+  await writeFile(fencedPath, `核验结果如下：\n\`\`\`json\n${JSON.stringify(sample, null, 2)}\n\`\`\`\n请查收。`, 'utf8')
+  const fenced = await readResultJson(fencedPath)
+  assert.equal(fenced.ok, true)
+  assert.deepEqual(fenced.value, sample)
+
+  const strayPath = path.join(root, 'stray.json')
+  await writeFile(strayPath, `前置说明 {not json}\n${JSON.stringify(sample)}\n已完成全部步骤。`, 'utf8')
+  const stray = await readResultJson(strayPath)
+  assert.equal(stray.ok, true)
+  assert.deepEqual(stray.value, sample)
+
+  const arrayPath = path.join(root, 'array.json')
+  await writeFile(arrayPath, '[]', 'utf8')
+  const arr = await readResultJson(arrayPath)
+  assert.equal(arr.ok, true)
+  assert.deepEqual(arr.value, [])
+
+  const truncatedPath = path.join(root, 'truncated.json')
+  await writeFile(truncatedPath, '{"summary":"ok","items":[{"target_key":"R-1","verdict":"blocked"}]', 'utf8')
+  const truncated = await readResultJson(truncatedPath)
+  assert.equal(truncated.ok, false)
+  assert.equal(truncated.kind, 'invalid_json')
+  assert.match(truncated.error, /结果文件不是合法 JSON/)
+
+  const prosePath = path.join(root, 'prose.json')
+  await writeFile(prosePath, '已完成只读探活，但未输出任何结构化结果。', 'utf8')
+  const prose = await readResultJson(prosePath)
+  assert.equal(prose.ok, false)
+  assert.equal(prose.kind, 'invalid_json')
+  assert.match(prose.error, /结果文件不是合法 JSON/)
+})
+
+test('salvageResultFromTurnText extracts last valid JSON object and enforces full deterministic validation', () => {
+  const validate = candidate => validateVerificationResult(candidate, {
+    targetKeys: ['R-1'],
+    validCommandIds: new Set(['cmd-0001', 'cmd-0002']),
+  })
+
+  // Empty / prose-only -> cannot salvage
+  assert.equal(salvageResultFromTurnText(null, validate).ok, false)
+  assert.equal(salvageResultFromTurnText({ output: [{ type: 'text', text: '仅文字回复，无 JSON' }], stopReason: 'completed' }, validate).ok, false)
+
+  // Invalid evidence_command_id in turn text must be rejected
+  const forgedTurn = {
+    output: [{
+      type: 'text',
+      text: '```json\n{"summary":"forged","items":[{"target_key":"R-1","verdict":"confirmed","evidence_command_ids":["cmd-9999"]}]}\n```',
+    }],
+    stopReason: 'completed',
+  }
+  assert.equal(salvageResultFromTurnText(forgedTurn, validate).ok, false)
+
+  // Multiple JSON snippets (earlier tool object + later final fenced result) -> picks last valid result
+  const multiTurn = {
+    output: [
+      { type: 'text', text: '执行命令返回 {"command_id":"cmd-0001","exit_code":0}\n最终结果：\n```json\n{"summary":"salvaged ' },
+      { type: 'text', text: 'from chunks","items":[{"target_key":"R-1","verdict":"excluded","hits":"INJ=1","evidence_command_ids":["cmd-0001"]}]}\n```' },
+    ],
+    stopReason: 'completed',
+  }
+  const salvaged = salvageResultFromTurnText(multiTurn, validate)
+  assert.equal(salvaged.ok, true)
+  assert.equal(salvaged.value.summary, 'salvaged from chunks')
+  assert.equal(salvaged.value.items[0].verdict, 'excluded')
+  assert.deepEqual(salvaged.value.items[0].evidence_command_ids, ['cmd-0001'])
+
+  // Raw JSON after an earlier valid blocked draft -> picks the latest valid object in document order
+  const latestWins = {
+    output: [{
+      type: 'text',
+      text: [
+        '初稿：{"summary":"old","items":[{"target_key":"R-1","verdict":"blocked","evidence_command_ids":[]}]}',
+        '最终：',
+        '```json',
+        '{"summary":"final","items":[{"target_key":"R-1","verdict":"confirmed","evidence_command_ids":["cmd-0002"]}]}',
+        '```',
+      ].join('\n'),
+    }],
+    stopReason: 'completed',
+  }
+  const latest = salvageResultFromTurnText(latestWins, validate)
+  assert.equal(latest.ok, true)
+  assert.equal(latest.value.summary, 'final')
+  assert.equal(latest.value.items[0].verdict, 'confirmed')
+})
+
+test('createLiveVerificationRunner handles text salvage, failure-specific repair prompts, repair exceptions, and stopReason diagnostics', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-lv-runner-resilience-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(path.join(root, '.agents', 'pangea'), { recursive: true })
+  await writeFile(path.join(root, '.agents', 'pangea', 'dsh.md'), '# test\n')
+
+  const validPayload = {
+    summary: '核验完成',
+    items: [{ target_key: 'R-1', verdict: 'excluded', hits: 'INJ=1', evidence_command_ids: ['cmd-0001'] }],
+  }
+  const validate = candidate => validateVerificationResult(candidate, {
+    targetKeys: ['R-1'],
+    validCommandIds: new Set(['cmd-0001']),
+  })
+  const makeRecord = id => ({
+    id,
+    provider_id: 'pangea-nga',
+    agent_model: 'm1',
+    targets: [{ target_key: 'R-1', title: '测试风险', kind: 'risk' }],
+  })
+  const runScenario = async (name, makeWorker) => {
+    const scratch = path.join(root, name)
+    await mkdir(scratch, { recursive: true })
+    const outputPath = path.join(scratch, 'result.json')
+    const runtime = {
+      apiProxy: {},
+      agents: { get: () => ({ id: 'parent-1' }) },
+      subagents: {
+        start: async () => makeWorker({ outputPath, scratch }),
+      },
+    }
+    const runner = createLiveVerificationRunner(runtime, {
+      resolveModel: async () => 'm1',
+      createSession: async () => `sess-${name}`,
+    })
+    return runner({
+      record: makeRecord(`lv-${name}`),
+      cwd: root,
+      scratchDirectory: scratch,
+      outputPath,
+      prompt: 'test',
+      signal: new AbortController().signal,
+      validateOutput: validate,
+    })
+  }
+
+  // 1. Round-1 missing file salvaged directly from turn text without triggering continuePrompt
+  let repairCalls1 = 0
+  const salvagedRound1 = await runScenario('salvage-r1', () => ({
+    id: 'w-1',
+    result: Promise.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: `已完成核验：\n\`\`\`json\n${JSON.stringify(validPayload)}\n\`\`\`` }],
+    }),
+    continuePrompt: async () => {
+      repairCalls1 += 1
+      return { stopReason: 'completed', output: [] }
+    },
+    dispose: async () => {},
+  }))
+  assert.equal(salvagedRound1.summary, '核验完成')
+  assert.equal(repairCalls1, 0, 'valid round-1 text salvage should skip repair turn')
+
+  // 2. Round-1 missing file with no salvageable text -> tailored missing repair prompt -> repair writes file
+  let missingRepairPrompt = ''
+  const repairedMissing = await runScenario('repair-missing', ({ outputPath }) => ({
+    id: 'w-2',
+    result: Promise.resolve({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: '我完成了只读探活。' }],
+    }),
+    continuePrompt: async parts => {
+      missingRepairPrompt = parts[0].text
+      await writeFile(outputPath, JSON.stringify(validPayload), 'utf8')
+      return { stopReason: 'completed', output: [] }
+    },
+    dispose: async () => {},
+  }))
+  assert.equal(repairedMissing.summary, '核验完成')
+  assert.match(missingRepairPrompt, /结果文件未生成/)
+  assert.match(missingRepairPrompt, /blocked/)
+  assert.match(missingRepairPrompt, /R-1/)
+
+  // 3. Repair turn still does not write file, but prints valid JSON in turn text -> salvaged from repair turn
+  const salvagedRound2 = await runScenario('salvage-r2', () => ({
+    id: 'w-3',
+    result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: '探活完成' }] }),
+    continuePrompt: async () => ({
+      stopReason: 'completed',
+      output: [{ type: 'text', text: `补发结果：${JSON.stringify(validPayload)}` }],
+    }),
+    dispose: async () => {},
+  }))
+  assert.equal(salvagedRound2.summary, '核验完成')
+
+  // 4. Invalid JSON file -> tailored invalid_json repair prompt
+  let invalidJsonRepairPrompt = ''
+  const repairedInvalidJson = await runScenario('repair-invalid-json', ({ outputPath }) => ({
+    id: 'w-4',
+    result: writeFile(outputPath, '{broken json', 'utf8').then(() => ({ stopReason: 'completed', output: [] })),
+    continuePrompt: async parts => {
+      invalidJsonRepairPrompt = parts[0].text
+      await writeFile(outputPath, JSON.stringify(validPayload), 'utf8')
+      return { stopReason: 'completed', output: [] }
+    },
+    dispose: async () => {},
+  }))
+  assert.equal(repairedInvalidJson.summary, '核验完成')
+  assert.match(invalidJsonRepairPrompt, /不是合法 JSON/)
+
+  // 5. Validation error -> tailored validation repair prompt
+  let validationRepairPrompt = ''
+  const repairedValidation = await runScenario('repair-validation', ({ outputPath }) => ({
+    id: 'w-5',
+    result: writeFile(outputPath, JSON.stringify({
+      summary: 'wrong cmd',
+      items: [{ target_key: 'R-1', verdict: 'confirmed', evidence_command_ids: ['cmd-9999'] }],
+    }), 'utf8').then(() => ({ stopReason: 'completed', output: [] })),
+    continuePrompt: async parts => {
+      validationRepairPrompt = parts[0].text
+      await writeFile(outputPath, JSON.stringify(validPayload), 'utf8')
+      return { stopReason: 'completed', output: [] }
+    },
+    dispose: async () => {},
+  }))
+  assert.equal(repairedValidation.summary, '核验完成')
+  assert.match(validationRepairPrompt, /cmd-9999/)
+
+  // 6. Both turns complete normally without writing result.json -> exact missing-file error (not "必须是对象")
+  await assert.rejects(
+    () => runScenario('fail-missing-completed', () => ({
+      id: 'w-6',
+      result: Promise.resolve({ stopReason: 'completed', protocolStopReason: 'end_turn', output: [{ type: 'text', text: '仅口头结论' }] }),
+      continuePrompt: async () => ({ stopReason: 'completed', protocolStopReason: 'end_turn', output: [{ type: 'text', text: '依然不写文件' }] }),
+      dispose: async () => {},
+    })),
+    err => /核验结果校验失败：结果文件未生成（worker 未写入 .*result\.json）$/.test(err.message),
+  )
+
+  // 7. Abnormal stopReason is appended to terminal error
+  await assert.rejects(
+    () => runScenario('fail-abnormal-stop', () => ({
+      id: 'w-7',
+      result: Promise.resolve({ stopReason: 'error', protocolStopReason: 'max_tokens', output: [] }),
+      continuePrompt: async () => ({ stopReason: 'error', protocolStopReason: 'max_tokens', output: [] }),
+      dispose: async () => {},
+    })),
+    err => /结果文件未生成/.test(err.message) && /worker 结束状态=error/.test(err.message) && /protocolStopReason=max_tokens/.test(err.message),
+  )
+
+  // 8. continuePrompt throws (e.g. context exceeded / tools not idle) -> does not mask missing-file root cause
+  await assert.rejects(
+    () => runScenario('fail-repair-throws', () => ({
+      id: 'w-8',
+      result: Promise.resolve({ stopReason: 'aborted', output: [] }),
+      continuePrompt: async () => { throw new Error('context window exceeded') },
+      dispose: async () => {},
+    })),
+    err => /结果文件未生成/.test(err.message)
+      && /worker 结束状态=aborted/.test(err.message)
+      && /修复轮异常：context window exceeded/.test(err.message),
+  )
+
+  // 9. buildVerificationPrompt includes closing discipline and array-to-array file storage / itest NAS topology guidance
+  const promptText = buildVerificationPrompt({
+    record: makeRecord('lv-prompt'),
+    inputPath: '/tmp/scratch/input.json',
+    outputPath: '/tmp/scratch/result.json',
+    cliPath: '/tmp/cli.mjs',
+    configPath: '/tmp/scratch/.gateway.json',
+  })
+  assert.match(promptText, /结束回合前必须将上述纯 JSON 实际写入 \/tmp\/scratch\/result\.json/)
+  assert.match(promptText, /未写出结果文件将被宿主直接判为核验失败/)
+  assert.match(promptText, /阵列间直接跑文件存储/)
+  assert.match(promptText, /平台 itest 工具模拟 NAS 应用/)
+
+  // 10. Stage-0 probe checks mount/showmount/itest and network isolation blocks NAS mount against management IP
+  const probeCmd = buildStage0ProbeCommand()
+  assert.match(probeCmd, /\bmount\b/)
+  assert.match(probeCmd, /\bshowmount\b/)
+  assert.match(probeCmd, /\bitest\b/)
+  const node = {
+    id: 'host',
+    ip: '10.10.20.11',
+    protected: { mgmt_nics: ['eth0'], mgmt_ips: ['10.10.20.11'] },
+    test_resources: { data_nics: ['ens2f0'], data_ips: ['192.168.100.11'] },
+  }
+  const allMgmt = ['10.10.20.11', '10.10.20.21']
+  assert.equal(checkRuntimeNetworkIsolation('mount -t nfs 10.10.20.21:/share /mnt/test', node, allMgmt).blocked, true)
+  assert.equal(checkRuntimeNetworkIsolation('mount -t nfs 192.168.100.21:/share /mnt/test', node, allMgmt).blocked, false)
+  assert.equal(checkRuntimeNetworkIsolation('mount | grep nfs', node, allMgmt).blocked, false)
+})
+
 
 

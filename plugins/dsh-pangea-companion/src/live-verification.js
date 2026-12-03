@@ -47,8 +47,8 @@ const serviceError = (message, statusCode = 400) => Object.assign(new Error(mess
 const shellSingleQuote = text => `'${String(text ?? '').replace(/'/g, "'\\''")}'`
 const posixPath = value => String(value ?? '').replaceAll('\\', '/')
 
-const STAGE0_TOOLS = Object.freeze(['ip', 'ethtool', 'tc', 'nvme', 'iscsiadm', 'multipath', 'fio', 'dd'])
-const NETWORK_ISOLATION_POLICY = 'host_ip / array_ip 及 protected.mgmt_* 仅为 SSH 管控通道，严禁跑业务流量、建链挂载或注入网卡故障；严禁借用或篡改未列入 test_resources.data_ips / data_nics 的已有在用 IP。若缺少隔离测试业务口/IP，立即判 blocked。'
+const STAGE0_TOOLS = Object.freeze(['ip', 'ethtool', 'tc', 'nvme', 'iscsiadm', 'multipath', 'fio', 'dd', 'mount', 'showmount', 'itest'])
+const NETWORK_ISOLATION_POLICY = 'host_ip / array_ip 及 protected.mgmt_* 仅为 SSH 管控通道，严禁跑业务流量、建链挂载（含 NFS/SMB）或注入网卡故障；严禁借用或篡改未列入 test_resources.data_ips / data_nics 的已有在用 IP。若缺少隔离测试业务口/IP，立即判 blocked。'
 
 export function buildPidLookupCommand(processName) {
   const quoted = shellSingleQuote(String(processName ?? '').trim())
@@ -288,7 +288,7 @@ const NIC_MUTATION_PATTERNS = [
 ]
 
 const IP_MUTATION_SEGMENT_RE = /(?:^|[\s(])(?:sudo\s+)?(?:ip\s+(?:-[0-9A-Za-z]+\s+)*(?:addr|address|a|route|r)\s+(?:add|del|delete|change|replace|flush)\b|ifconfig\b)/i
-const DATA_PLANE_SEGMENT_RE = /(?:^|[\s(])(?:sudo\s+)?(?:nvme\s+(?:connect(?:-all)?|discover)\b|iscsiadm\b|iperf3?\b|netperf\b|hping3\b|ping\b[^\n]*?(?:\s-[A-Za-z]*f\b|\s-i\s*0(?:\.0+)?\b))/i
+const DATA_PLANE_SEGMENT_RE = /(?:^|[\s(])(?:sudo\s+)?(?:nvme\s+(?:connect(?:-all)?|discover)\b|iscsiadm\b|mount\b[^\n;&|]*(?:-t\s*(?:nfs4?|cifs|smb3?)\b|:\s*\/|\/\/)|iperf3?\b|netperf\b|hping3\b|ping\b[^\n]*?(?:\s-[A-Za-z]*f\b|\s-i\s*0(?:\.0+)?\b))/i
 
 function containsExactIp(text, ip) {
   const clean = normalizeSnapIp(ip)
@@ -632,6 +632,220 @@ export function validateVerificationResult(result, { targetKeys = [], validComma
   }
 }
 
+const RESULT_SCHEMA_EXAMPLE = '{"summary":"总体核验摘要","items":[{"target_key":"<输入中的target_key>","verdict":"confirmed|excluded|not_triggered|blocked","hits":"如 INJ-001=1","evidence_command_ids":["cmd-0001"],"observed_behavior":"实际观察到的现象与关键日志","cleanup_verified":true,"notes":"补充说明或排查建议"}]}'
+
+function sliceBalancedJsonObject(text, start, budget) {
+  let depth = 0
+  let inString = false
+  let escaped = false
+  const limit = Math.min(text.length, start + Math.max(0, budget))
+  for (let i = start; i < limit; i += 1) {
+    const ch = text[i]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+    } else if (ch === '{') {
+      depth += 1
+    } else if (ch === '}') {
+      depth -= 1
+      if (depth === 0) return { raw: text.slice(start, i + 1), end: i, steps: i - start + 1 }
+    }
+  }
+  return { raw: null, end: start, steps: limit - start }
+}
+
+function collectJsonCandidates(rawText) {
+  const cleaned = String(rawText ?? '').replace(/^\uFEFF/, '').trim()
+  if (!cleaned) return { cleaned: '', directError: null, candidates: [] }
+
+  try {
+    return {
+      cleaned,
+      directError: null,
+      candidates: [{ value: JSON.parse(cleaned), source: 'direct', index: 0 }],
+    }
+  } catch (err) {
+    const directError = err instanceof Error ? err.message : String(err)
+    const byRaw = new Map()
+    const pushIfValid = (text, source, index) => {
+      const trimmed = String(text ?? '').replace(/^\uFEFF/, '').trim()
+      if (!trimmed) return false
+      const prev = byRaw.get(trimmed)
+      if (prev) {
+        if (index > prev.index) prev.index = index
+        if (source === 'fence') prev.source = 'fence'
+        return true
+      }
+      try {
+        const value = JSON.parse(trimmed)
+        byRaw.set(trimmed, { value, source, index })
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi
+    let match
+    while ((match = fenceRe.exec(cleaned)) !== null) {
+      pushIfValid(match[1], 'fence', match.index)
+    }
+
+    let workBudget = 2_000_000
+    let pos = 0
+    while (pos < cleaned.length && workBudget > 0) {
+      const start = cleaned.indexOf('{', pos)
+      if (start < 0) break
+      const sliced = sliceBalancedJsonObject(cleaned, start, workBudget)
+      workBudget -= sliced.steps
+      if (sliced.raw && pushIfValid(sliced.raw, 'balanced', start)) {
+        pos = sliced.end + 1
+      } else {
+        pos = start + 1
+      }
+    }
+
+    const candidates = [...byRaw.values()].sort((a, b) => a.index - b.index)
+    return { cleaned, directError, candidates }
+  }
+}
+
+export async function readResultJson(outputPath) {
+  const displayPath = posixPath(outputPath)
+  let rawText
+  try {
+    rawText = await readFile(outputPath, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return { ok: false, kind: 'missing', error: `结果文件未生成（worker 未写入 ${displayPath}）` }
+    }
+    return {
+      ok: false,
+      kind: 'invalid_json',
+      error: `无法读取结果文件（${displayPath}）：${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+
+  const { cleaned, directError, candidates } = collectJsonCandidates(rawText)
+  if (!cleaned) {
+    return { ok: false, kind: 'missing', error: `结果文件为空（worker 未写入有效内容：${displayPath}）` }
+  }
+  if (candidates.length === 1 && candidates[0].source === 'direct') {
+    return { ok: true, kind: 'ok', value: candidates[0].value }
+  }
+
+  const usable = candidates.filter(c =>
+    c.source === 'fence'
+    || (c.value && typeof c.value === 'object' && !Array.isArray(c.value) && (Array.isArray(c.value.items) || c.index === 0)),
+  )
+  if (usable.length > 0) {
+    const withItems = usable.filter(c => c.value && typeof c.value === 'object' && !Array.isArray(c.value) && Array.isArray(c.value.items))
+    const chosen = withItems.length > 0 ? withItems[withItems.length - 1] : usable[usable.length - 1]
+    return { ok: true, kind: 'ok', value: chosen.value }
+  }
+
+  return {
+    ok: false,
+    kind: 'invalid_json',
+    error: `结果文件不是合法 JSON（${displayPath}${directError ? `：${directError}` : ''}）`,
+  }
+}
+
+function extractTurnText(turnOutcome) {
+  if (!turnOutcome) return ''
+  if (typeof turnOutcome === 'string') return turnOutcome
+  if (typeof turnOutcome.output === 'string') return turnOutcome.output
+  if (Array.isArray(turnOutcome.output)) {
+    return turnOutcome.output
+      .map(item => {
+        if (typeof item === 'string') return item
+        if (item && typeof item === 'object' && typeof item.text === 'string' && (!item.type || item.type === 'text')) {
+          return item.text
+        }
+        return ''
+      })
+      .join('')
+  }
+  if (typeof turnOutcome.text === 'string') return turnOutcome.text
+  return ''
+}
+
+export function salvageResultFromTurnText(turnOutcome, validateOutput) {
+  if (typeof validateOutput !== 'function') return { ok: false }
+  const text = extractTurnText(turnOutcome)
+  if (!text || !text.trim()) return { ok: false }
+  const { candidates } = collectJsonCandidates(text)
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const candidate = candidates[i].value
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue
+    const checked = validateOutput(candidate)
+    if (checked?.ok) return { ok: true, value: checked.value }
+  }
+  return { ok: false }
+}
+
+function formatTurnStopDiagnostic(turn) {
+  const stopReason = typeof turn?.stopReason === 'string' ? turn.stopReason.trim() : ''
+  const protocolStopReason = typeof turn?.protocolStopReason === 'string' ? turn.protocolStopReason.trim() : ''
+  const diagnostic = typeof turn?.diagnostic === 'string' ? turn.diagnostic.trim() : ''
+  const parts = []
+  if (stopReason && stopReason !== 'completed') {
+    parts.push(`worker 结束状态=${stopReason}`)
+  }
+  if (protocolStopReason && protocolStopReason !== 'end_turn' && protocolStopReason !== stopReason) {
+    parts.push(`protocolStopReason=${protocolStopReason}`)
+  }
+  if (diagnostic) {
+    parts.push(diagnostic)
+  }
+  return parts.join('，')
+}
+
+function buildRepairPrompt({ outputPath, failureKind, failureError, record }) {
+  const displayPath = posixPath(outputPath)
+  const targetKeys = Array.isArray(record?.targets)
+    ? record.targets.map(t => t?.target_key).filter(Boolean)
+    : []
+  const targetLine = targetKeys.length ? `本次必须覆盖的全部 target_key：${targetKeys.join('、')}` : ''
+
+  if (failureKind === 'missing') {
+    return [
+      `宿主校验失败：${failureError}`,
+      `你上一回合结束时未把结果 JSON 写入 ${displayPath}（仅在对话中回复文本不会生效）。`,
+      ...(targetLine ? [targetLine] : []),
+      `请立即将纯 JSON 结果写入文件 ${displayPath}（严禁只回复文字不落盘），格式如下：`,
+      RESULT_SCHEMA_EXAMPLE,
+      '要求：保留已完成的真实核验事实与宿主网关实际返回的 command_id；若仍有目标未完成核验或受环境限制，请将该目标的 verdict 设为 "blocked" 并在 observed_behavior/notes 说明原因；写完文件后立即结束回合。',
+    ].join('\n')
+  }
+
+  if (failureKind === 'invalid_json') {
+    return [
+      `宿主校验失败：${failureError}`,
+      `${displayPath} 中的内容无法解析为合法 JSON。`,
+      ...(targetLine ? [targetLine] : []),
+      `请保留已完成的真实核验事实，直接覆写 ${displayPath} 为严格合法的纯 JSON 对象（不要包含 Markdown 代码围栏、注释、尾逗号或前后说明文字），格式如下：`,
+      RESULT_SCHEMA_EXAMPLE,
+      '覆写并确认文件为合法 JSON 后立即结束回合。',
+    ].join('\n')
+  }
+
+  return [
+    `宿主对 ${displayPath} 的确定性证据校验未通过：${failureError}`,
+    ...(targetLine ? [targetLine] : []),
+    '请保留已完成的真实核验事实，仅修正上述字段错误（确保覆盖全部 target_key、verdict 属于 confirmed/excluded/not_triggered/blocked，且 evidence_command_ids 均来自宿主网关实际返回的 command_id）并覆写结果文件后立即结束。',
+  ].join('\n')
+}
+
 export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath, configPath, maxGatewayCalls = null, hasKnowledgePack = false }) {
   const cli = `node "${posixPath(cliPath)}"`
   const cfgFlag = `--config "${posixPath(configPath)}"`
@@ -661,7 +875,7 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     `  ${cli} register-cleanup ${cfgFlag} --items-file "<scratch内JSON数组文件:[{target,command,description}]>"`,
     '',
     '管理口与在用 IP 物理禁区（最高红线）：',
-    '- host_ip / array_ip（及 host_mgmt_ssh_ip / array_mgmt_ssh_ip、mgmt_ips / mgmt_nics）仅用于管控 SSH，严禁用于 nvme connect / iscsiadm / 业务打流 / 端口闪断。',
+    '- host_ip / array_ip（及 host_mgmt_ssh_ip / array_mgmt_ssh_ip、mgmt_ips / mgmt_nics）仅用于管控 SSH，严禁用于 nvme connect / iscsiadm / NFS·SMB 挂载 / 业务打流 / 端口闪断。',
     '- 严禁擅自借用、删除、修改或断连机器上未列入 test_resources.data_ips / data_nics（且未在 service_topology / instructions 明确指定为专用测试口）的已有在用 IP。',
     '- 若用例需业务口打流或链路故障而环境缺少隔离测试业务口/IP，在只读阶段直接输出 verdict="blocked" 并写明缺少隔离测试业务口，严禁拿管理口或已有业务 IP 硬测。',
     '',
@@ -671,8 +885,8 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     '',
     '四级命令寻址优先级（严禁凭空猜测私有命令）：',
     '1. 控桩与查命中：严格按 input.json 的 points[].enable / disable / observe 与 profiles[].safety 操作（如 diagnose_usr -> attach 或 /dev/shm 单次控制文件）。',
-    '2. 业务激励命令来源（按优先级依次读取）：① input.json.instructions → ② environment.service_topology 与 environment.stimulus_playbook（专用业务口 IP / 已建测试 LUN / Host 现有发包 CLI）→ ③ profiles[].steps 与 targets[].tool_notes → ④ 只读读取本地冻结的 tool_reference_files 或源码 CLI 注册表确认参数。',
-    '3. Phase 1 只读探活（零副作用）：结合 preflight 快照一次性确认激励工具、现有业务对象（LUN/会话/专用测试业务端口）就绪、日志可读；若缺少专用发包器、缺少隔离测试业务口/IP 或需要破坏性新建存储池/网口才能测，立即停机输出 verdict="blocked" 并写明缺什么，严禁硬闯或瞎凑无关命令。',
+    '2. 业务激励命令来源（按优先级依次读取）：① input.json.instructions → ② environment.service_topology 与 environment.stimulus_playbook（专用业务口 IP / 已建测试 LUN 或文件存储共享·导出 / Host 现有发包 CLI / 阵列间文件存储业务或平台 itest 工具模拟的 NAS 应用）→ ③ profiles[].steps 与 targets[].tool_notes → ④ 只读读取本地冻结的 tool_reference_files 或源码 CLI 注册表确认参数。',
+    '3. Phase 1 只读探活（零副作用）：结合 preflight 快照一次性确认激励工具、现有业务对象（块存储 LUN/会话，或阵列间文件存储的文件系统/共享/挂载点/平台 itest 模拟 NAS 应用与专用测试业务端口）就绪、日志可读；注意平台环境不仅限于“主机 + 块存储”，也可能是阵列间直接跑文件存储或由平台 itest 工具模拟 NAS 应用（此时 host 端点可能为对端阵列或未单独配置，严禁因未见块设备/LUN/fio 而误判 blocked）；仅当确实缺少可用激励工具、缺少隔离测试业务口/IP 或需要破坏性新建存储池/网口才能测时，才立即停机输出 verdict="blocked" 并写明缺什么，严禁硬闯或瞎凑无关命令。',
     '4. Phase 2–4 挂桩激励与判定：① 先 register-cleanup 登记撤桩命令 → ② 开桩并下发业务激励 → ③ 核验 Array 实际命中日志（observe）与系统后果（对照 targets[].external_observation 与 exclusion_condition）→ ④ 主动撤桩并核验真机恢复。',
     '',
     '刚性刹车纪律与四态枚举：',
@@ -684,8 +898,8 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     '- "blocked"：环境、隔离测试业务口/IP、权限、前置对象或激励工具缺失导致无法完成核验。',
     '',
     `输出 JSON 格式写入 ${posixPath(outputPath)}：`,
-    '{"summary":"总体核验摘要","items":[{"target_key":"<输入中的target_key>","verdict":"confirmed|excluded|not_triggered|blocked","hits":"如 INJ-001=1","evidence_command_ids":["cmd-0001"],"observed_behavior":"实际观察到的现象与关键日志","cleanup_verified":true,"notes":"补充说明或排查建议"}]}',
-    '写完结果文件并确认 JSON 合法后立即结束回合。',
+    RESULT_SCHEMA_EXAMPLE,
+    `收尾硬性纪律：结束回合前必须将上述纯 JSON 实际写入 ${posixPath(outputPath)} 文件（不要只在对话回复中口头总结或输出 Markdown），未写出结果文件将被宿主直接判为核验失败；若因环境、工具或预算限制无法完成核验，也必须先写出 verdict="blocked" 的结果文件再结束回合。`,
   ].join('\n')
 }
 
@@ -722,32 +936,64 @@ export function createLiveVerificationRunner(runtime, {
       const hasHardLimit = Number.isFinite(hardDurationMs) && hardDurationMs > 0
       const deadline = hasHardLimit
         ? new Promise((_, reject) => {
-            hardTimer = setTimeout(() => reject(new Error(`真机核验超过总时长上限（${Math.round(hardDurationMs / 1000)}s），已终止`)), hardDurationMs)
+            hardTimer = setTimeout(() => {
+              const err = new Error(`真机核验超过总时长上限（${Math.round(hardDurationMs / 1000)}s），已终止`)
+              err.code = 'LIVE_VERIFY_DEADLINE'
+              reject(err)
+            }, hardDurationMs)
           })
         : null
       deadline?.catch(() => {})
       const awaitWithDeadline = promise => deadline
         ? Promise.race([Promise.resolve(promise), deadline])
         : Promise.resolve(promise)
-      await awaitWithDeadline(worker.result)
-      signal.throwIfAborted()
-      let rawText
-      try { rawText = await readFile(outputPath, 'utf8') } catch { rawText = '' }
-      let parsed = null
-      try { parsed = rawText ? JSON.parse(rawText) : null } catch { parsed = null }
-      let checked = validateOutput(parsed)
-      if (!checked.ok && typeof worker.continuePrompt === 'function') {
-        const repairPrompt = [
-          `宿主对 ${posixPath(outputPath)} 的确定性证据校验未通过：${checked.error}`,
-          '请保留已完成的真实核验事实，仅修正上述字段错误（确保 evidence_command_ids 均来自宿主网关实际返回的 command_id）并覆写结果文件后立即结束。',
-        ].join('\n')
-        await awaitWithDeadline(worker.continuePrompt([{ type: 'text', text: repairPrompt }]))
-        signal.throwIfAborted()
-        try { parsed = JSON.parse(await readFile(outputPath, 'utf8')) } catch { parsed = null }
-        checked = validateOutput(parsed)
+
+      const evaluateAttempt = async turnOutcome => {
+        const readRes = await readResultJson(outputPath)
+        if (readRes.ok) {
+          const checked = validateOutput(readRes.value)
+          if (checked.ok) return { ok: true, value: checked.value }
+          const salvaged = salvageResultFromTurnText(turnOutcome, validateOutput)
+          if (salvaged.ok) return { ok: true, value: salvaged.value }
+          return { ok: false, kind: 'validation', error: checked.error }
+        }
+        const salvaged = salvageResultFromTurnText(turnOutcome, validateOutput)
+        if (salvaged.ok) return { ok: true, value: salvaged.value }
+        return { ok: false, kind: readRes.kind, error: readRes.error }
       }
-      if (!checked.ok) throw new Error(`核验结果校验失败：${checked.error}`)
-      return checked.value
+
+      const firstTurn = await awaitWithDeadline(worker.result)
+      signal.throwIfAborted()
+      let attempt = await evaluateAttempt(firstTurn)
+      let repairTurn = null
+      let repairError = ''
+
+      if (!attempt.ok && typeof worker.continuePrompt === 'function') {
+        const repairPrompt = buildRepairPrompt({
+          outputPath,
+          failureKind: attempt.kind,
+          failureError: attempt.error,
+          record,
+        })
+        try {
+          repairTurn = await awaitWithDeadline(worker.continuePrompt([{ type: 'text', text: repairPrompt }]))
+        } catch (err) {
+          if (signal.aborted || err?.code === 'LIVE_VERIFY_DEADLINE') throw err
+          repairError = err instanceof Error ? err.message : String(err)
+        }
+        signal.throwIfAborted()
+        attempt = await evaluateAttempt(repairTurn)
+      }
+
+      if (!attempt.ok) {
+        const stopDiag = formatTurnStopDiagnostic(repairTurn) || formatTurnStopDiagnostic(firstTurn)
+        const extras = []
+        if (stopDiag) extras.push(stopDiag)
+        if (repairError) extras.push(`修复轮异常：${repairError}`)
+        const suffix = extras.length ? `（${extras.join('；')}）` : ''
+        throw new Error(`核验结果校验失败：${attempt.error}${suffix}`)
+      }
+      return attempt.value
     } finally {
       clearTimeout(hardTimer)
       try { await worker?.dispose?.() } catch {}

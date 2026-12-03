@@ -4163,16 +4163,16 @@ window.__ModuleLoader__.load({
                 h('label', { className: 'pangea-lv-field' }, h('span', null, '环境名称'), h('input', { value: envForm.name, placeholder: '如 昆仑实验室 03 · NVMe-oF 联调', onChange: e => setEnvForm(prev => ({ ...prev, name: e.target.value })) })),
                 h('label', { className: 'pangea-lv-field' }, h('span', null, '备注（可选）'), h('input', { value: envForm.notes, placeholder: '机型、版本或独占说明', onChange: e => setEnvForm(prev => ({ ...prev, notes: e.target.value })) }))),
               renderEndpointFields('array', '存储阵列（Array · 推荐必填）'),
-              renderEndpointFields('host', '测试主机（Host · 可选）'),
+              renderEndpointFields('host', '测试主机 / 对端阵列（Host · 可选，亦可用于阵列间文件存储对端）'),
               h('details', { style: { marginTop: 6, borderTop: '1px solid #eef0f3', paddingTop: 8 } },
                 h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } }, '环境级复用知识：服务拓扑与常用刺激手册（可选，自动透传给核验 Agent）'),
                 h('div', { style: { marginTop: 8 } },
                   h('label', { className: 'pangea-lv-field' },
                     h('span', null, '服务拓扑 / 常用路径与进程（service_topology）'),
-                    h('textarea', { value: envForm.service_topology, placeholder: '例如：主进程 storage_daemon、日志 /var/log/storage/、调测 CLI /opt/storage/bin/adm', onChange: e => setEnvForm(prev => ({ ...prev, service_topology: e.target.value })) })),
+                    h('textarea', { value: envForm.service_topology, placeholder: '例如：主进程 storage_daemon、日志 /var/log/storage/、调测 CLI，或阵列间文件存储/NAS 共享与平台 itest 模拟环境说明', onChange: e => setEnvForm(prev => ({ ...prev, service_topology: e.target.value })) })),
                   h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
                     h('span', null, '常用外部刺激与调测命令手册（stimulus_playbook）'),
-                    h('textarea', { value: envForm.stimulus_playbook, placeholder: '例如：主机侧 fio / nvme-cli 命令模板、阵列侧管理 CLI 或状态查询命令', onChange: e => setEnvForm(prev => ({ ...prev, stimulus_playbook: e.target.value })) }))))),
+                    h('textarea', { value: envForm.stimulus_playbook, placeholder: '例如：主机侧 fio / nvme-cli、平台 itest 工具模拟 NAS 应用、阵列间文件存储/NFS·SMB 挂载或管理 CLI 命令模板', onChange: e => setEnvForm(prev => ({ ...prev, stimulus_playbook: e.target.value })) }))))),
             h('div', { className: 'pangea-lv-drawer-foot' },
               h('button', { type: 'button', className: 'lv-btn', onClick: () => setEnvDrawerOpen(false) }, '取消'),
               h('button', { type: 'button', className: 'lv-btn primary', disabled: busy, onClick: () => void handleSaveEnvironment() }, envForm.id ? '保存修改' : '加密保存环境'))))
@@ -4326,7 +4326,7 @@ window.__ModuleLoader__.load({
                     `pangea-verify 独立引擎已桥接${verifyEngine.verified_card_count !== null ? `（默认知识包已转正 ${verifyEngine.verified_card_count} 张能力卡）` : ''}；聊天驯化 MCP 入口：${verifyEngine.mcp_command_hint}`)
                 : null,
               h('label', { className: 'pangea-lv-field' }, h('span', null, '补充现场核验说明'),
-                h('textarea', { value: createForm.instructions, placeholder: '例如：目标 LUN ID、测试端口、日志路径等现场约束…', onChange: e => setCreateForm(prev => ({ ...prev, instructions: e.target.value })) }))),
+                h('textarea', { value: createForm.instructions, placeholder: '例如：目标 LUN ID / 文件系统与 NAS 共享、平台 itest 模拟参数、测试端口、日志路径等现场约束…', onChange: e => setCreateForm(prev => ({ ...prev, instructions: e.target.value })) }))),
             h('div', { style: { display: 'flex', gap: 8 } },
               h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(lockedHolder) || !modelSelection.ready, onClick: () => void handleStartVerification() }, '启动真机核验（先执行 Stage-0 验包）'),
               !environments.length ? h('button', { type: 'button', className: 'lv-btn', onClick: () => { setTab('environments'); openNewEnvDrawer() } }, '去新增环境') : null))
