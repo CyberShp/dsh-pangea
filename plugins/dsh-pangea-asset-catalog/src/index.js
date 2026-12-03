@@ -9,8 +9,12 @@ import { AssetExtractionQueue } from './extraction-queue.js'
 import { installAssetUpdateAdmission } from './update-admission.js'
 import {
   attestTestCapability,
+  deleteCommandReference,
   deleteTestCapabilityDraft,
+  getCommandReferenceDetail,
   getTestCapabilityDetail,
+  importCapabilitiesFromSpreadsheet,
+  importCommandReferenceSpreadsheet,
   importTestCapabilitiesBatch,
   listTestCapabilities,
   saveTestCapability,
@@ -269,6 +273,11 @@ async function routeHandler(req, res, runtime) {
         const resolved = dataRootFor(cwd, dataRoot)
         return json(res, 200, { status: 'ok', data_root: resolved, ...await getTestCapabilityDetail(resolved, capabilityId) })
       }
+      const referenceId = url.searchParams.get('reference_id')
+      if (referenceId) {
+        const resolved = dataRootFor(cwd, dataRoot)
+        return json(res, 200, { status: 'ok', data_root: resolved, ...await getCommandReferenceDetail(resolved, referenceId) })
+      }
       const assetId = url.searchParams.get('asset_id')
       const methodologyId = url.searchParams.get('methodology_id')
       const value = methodologyId
@@ -315,6 +324,54 @@ async function routeHandler(req, res, runtime) {
         status: 'ok',
         data_root: resolvedDataRoot,
         batch_result: batchResult,
+        test_capabilities: await listTestCapabilities(resolvedDataRoot),
+      })
+    }
+    if (body.action === 'import_capabilities_spreadsheet') {
+      const batchResult = await importCapabilitiesFromSpreadsheet(resolvedDataRoot, {
+        fileName: body.file_name,
+        fileBase64: body.file_content_base64,
+        rawText: body.raw_text,
+        topologyTags: body.topology_tags,
+        environmentScope: body.environment_scope,
+        attest: body.attest === true,
+        attestedBy: body.attested_by,
+        reason: body.reason,
+        firmwareHint: body.firmware_hint,
+      })
+      return json(res, 200, {
+        status: 'ok',
+        data_root: resolvedDataRoot,
+        batch_result: batchResult,
+        test_capabilities: await listTestCapabilities(resolvedDataRoot),
+      })
+    }
+    if (body.action === 'import_command_reference') {
+      const imported = await importCommandReferenceSpreadsheet(resolvedDataRoot, {
+        fileName: body.file_name,
+        fileBase64: body.file_content_base64,
+        rawText: body.raw_text,
+        title: body.title,
+        id: body.id,
+        topologyTags: body.topology_tags,
+        environmentScope: body.environment_scope,
+        notes: body.notes,
+        sanitizeIps: body.sanitize_ips !== false,
+      })
+      return json(res, 200, {
+        status: 'ok',
+        data_root: resolvedDataRoot,
+        saved_reference: imported.reference,
+        format: imported.format,
+        test_capabilities: await listTestCapabilities(resolvedDataRoot),
+      })
+    }
+    if (body.action === 'delete_command_reference') {
+      const deleted = await deleteCommandReference(resolvedDataRoot, { referenceId: body.reference_id })
+      return json(res, 200, {
+        status: 'ok',
+        data_root: resolvedDataRoot,
+        ...deleted,
         test_capabilities: await listTestCapabilities(resolvedDataRoot),
       })
     }

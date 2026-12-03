@@ -74,6 +74,19 @@ const HEADER_KEY_MAP = new Map([
   ['说明', 'notes'],
   ['version_match', 'version_match'],
   ['适用版本', 'version_match'],
+  ['topology_tags', 'topology_tags'],
+  ['topology', 'topology_tags'],
+  ['tags', 'topology_tags'],
+  ['适用组网', 'topology_tags'],
+  ['组网标签', 'topology_tags'],
+  ['组网类型', 'topology_tags'],
+  ['适用环境', 'topology_tags'],
+  ['环境标签', 'topology_tags'],
+  ['environment_scope', 'environment_scope'],
+  ['scope', 'environment_scope'],
+  ['环境前提', 'environment_scope'],
+  ['适用前提', 'environment_scope'],
+  ['组网说明', 'environment_scope'],
 ])
 
 function normalizeKeyLabel(raw) {
@@ -117,6 +130,9 @@ function finalizeParsedCard(draft) {
   const parameters = Array.isArray(draft.parameters)
     ? draft.parameters
     : splitListValue(draft.parameters)
+  const topologyTags = Array.isArray(draft.topology_tags)
+    ? draft.topology_tags
+    : splitListValue(draft.topology_tags)
   return {
     ...draft,
     id: String(draft.id ?? '').trim(),
@@ -126,6 +142,8 @@ function finalizeParsedCard(draft) {
     required_roles: roles.length ? roles : ['host'],
     source_modules: modules,
     parameters,
+    ...(topologyTags.length ? { topology_tags: topologyTags } : {}),
+    ...(draft.environment_scope ? { environment_scope: String(draft.environment_scope).trim() } : {}),
     side_effect: draft.side_effect === 'readonly' || draft.side_effect === 'mutating'
       ? draft.side_effect
       : normalizeSideEffect(draft.side_effect, cleanup.length > 0),
@@ -242,12 +260,158 @@ export function parseCapabilityManifest(rawText) {
   const tableCards = parseMarkdownTableCards(lines)
   if (tableCards.length) return tableCards
 
+  const tsvCards = parseTsvTableCards(lines)
+  if (tsvCards.length) return tsvCards
+
   const sectionCards = parseMarkdownSectionCards(lines)
   if (sectionCards.length) return sectionCards
 
   throw new Error(
-    '未能从文本识别出能力卡。请使用 JSON 数组，或使用 Markdown 二级标题（如 `## net.port.link_flap: 业务网口闪断`）及键值列表，或包含 `ID | 手段名称 | ...` 表头的 Markdown 表格。',
+    '未能从文本识别出能力卡。请使用 JSON 数组，或使用 Markdown 二级标题（如 `## net.port.link_flap: 业务网口闪断`）及键值列表，或包含 `ID | 手段名称 | ...` 表头的 Markdown/Excel 粘贴表格。',
   )
+}
+
+function parseTsvTableCards(lines) {
+  const nonEmpty = lines.filter(line => line.trim())
+  if (nonEmpty.length < 2 || !nonEmpty[0].includes('\t')) return []
+  const headerCells = nonEmpty[0].split('\t').map(cell => cell.trim())
+  const mappedColumns = headerCells.map(cell => HEADER_KEY_MAP.get(normalizeKeyLabel(cell)) || '')
+  if (!mappedColumns.includes('id') || !mappedColumns.includes('title')) return []
+  const cards = []
+  for (let i = 1; i < nonEmpty.length; i += 1) {
+    const cells = nonEmpty[i].split('\t').map(cell => cell.trim())
+    const raw = {}
+    mappedColumns.forEach((field, idx) => {
+      if (!field || idx >= cells.length) return
+      raw[field] = cells[idx]
+    })
+    if (!raw.id && !raw.title) continue
+    cards.push(finalizeParsedCard(raw))
+  }
+  return cards
+}
+
+const REFERENCE_HEADER_MAP = new Map([
+  ['场景', 'scenario'],
+  ['测试场景', 'scenario'],
+  ['适用场景', 'scenario'],
+  ['操作项', 'scenario'],
+  ['操作名称', 'scenario'],
+  ['名称', 'scenario'],
+  ['标题', 'scenario'],
+  ['功能', 'scenario'],
+  ['步骤说明', 'scenario'],
+  ['scenario', 'scenario'],
+  ['title', 'scenario'],
+  ['name', 'scenario'],
+  ['operation', 'scenario'],
+  ['命令', 'command'],
+  ['操作命令', 'command'],
+  ['执行命令', 'command'],
+  ['命令模板', 'command'],
+  ['命令行', 'command'],
+  ['cli', 'command'],
+  ['command', 'command'],
+  ['cmd', 'command'],
+  ['execute', 'command'],
+  ['节点', 'target_hint'],
+  ['执行节点', 'target_hint'],
+  ['节点角色', 'target_hint'],
+  ['位置', 'target_hint'],
+  ['目标节点', 'target_hint'],
+  ['target', 'target_hint'],
+  ['role', 'target_hint'],
+  ['node', 'target_hint'],
+  ['前置条件', 'precondition'],
+  ['前置检查', 'precondition'],
+  ['适用前提', 'precondition'],
+  ['前提', 'precondition'],
+  ['precondition', 'precondition'],
+  ['precheck', 'precondition'],
+  ['预期', 'expected'],
+  ['预期结果', 'expected'],
+  ['预期输出', 'expected'],
+  ['回显', 'expected'],
+  ['验证方式', 'expected'],
+  ['expected', 'expected'],
+  ['verify', 'expected'],
+  ['清理', 'cleanup'],
+  ['清理命令', 'cleanup'],
+  ['恢复命令', 'cleanup'],
+  ['清理恢复', 'cleanup'],
+  ['cleanup', 'cleanup'],
+  ['适用组网', 'topology_tags'],
+  ['组网', 'topology_tags'],
+  ['组网标签', 'topology_tags'],
+  ['适用环境', 'topology_tags'],
+  ['环境类型', 'topology_tags'],
+  ['topology', 'topology_tags'],
+  ['topology_tags', 'topology_tags'],
+  ['tags', 'topology_tags'],
+  ['备注', 'notes'],
+  ['说明', 'notes'],
+  ['注意事项', 'notes'],
+  ['notes', 'notes'],
+  ['remark', 'notes'],
+])
+
+function slugifyRefId(input) {
+  const base = String(input ?? '')
+    .replace(/\.(?:xlsx|xls|csv|tsv)$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+  if (base && /^[a-z0-9]/.test(base)) return base
+  return `ref-${Date.now().toString(36)}`
+}
+
+function mapSpreadsheetRowToReferenceEntry(row) {
+  const mapped = {
+    row_index: row.row_index,
+    sheet: row.sheet || 'Sheet1',
+    scenario: '',
+    command: '',
+    target_hint: '',
+    precondition: '',
+    expected: '',
+    cleanup: '',
+    topology_tags: [],
+    notes: '',
+    extra: {},
+  }
+  for (const [header, val] of Object.entries(row.values || {})) {
+    const cleanVal = String(val ?? '').trim()
+    if (!cleanVal) continue
+    const key = REFERENCE_HEADER_MAP.get(normalizeKeyLabel(header))
+    if (!key) {
+      mapped.extra[header] = cleanVal
+      continue
+    }
+    if (key === 'topology_tags') {
+      mapped.topology_tags = [...new Set([...mapped.topology_tags, ...splitListValue(cleanVal)])]
+    } else if (mapped[key]) {
+      mapped[key] = `${mapped[key]}\n${cleanVal}`
+    } else {
+      mapped[key] = cleanVal
+    }
+  }
+  return mapped
+}
+
+function mapSpreadsheetRowToCard(row, { defaultTopologyTags = [], defaultEnvironmentScope = '' } = {}) {
+  const raw = {}
+  for (const [header, val] of Object.entries(row.values || {})) {
+    const cleanVal = String(val ?? '').trim()
+    if (!cleanVal) continue
+    const key = HEADER_KEY_MAP.get(normalizeKeyLabel(header))
+    if (!key) continue
+    raw[key] = raw[key] ? `${raw[key]}\n${cleanVal}` : cleanVal
+  }
+  const mergedTags = [...new Set([...defaultTopologyTags, ...splitListValue(raw.topology_tags)])]
+  if (mergedTags.length) raw.topology_tags = mergedTags
+  if (!raw.environment_scope && defaultEnvironmentScope) raw.environment_scope = defaultEnvironmentScope
+  return finalizeParsedCard(raw)
 }
 
 async function openPack(dataRoot, { moduleRoot = '' } = {}) {
@@ -255,30 +419,33 @@ async function openPack(dataRoot, { moduleRoot = '' } = {}) {
   const packDir = settings.knowledge_pack_dir || defaultKnowledgePackDir(dataRoot)
   const loaded = await loadPangeaVerify({ moduleRoot })
   if (!loaded?.mod?.KnowledgePack) {
-    return { available: false, packDir, custom: Boolean(settings.custom), pack: null }
+    return { available: false, packDir, custom: Boolean(settings.custom), pack: null, mod: null }
   }
   return {
     available: true,
     packDir,
     custom: Boolean(settings.custom),
     pack: new loaded.mod.KnowledgePack(packDir),
+    mod: loaded.mod,
   }
 }
 
 export async function listTestCapabilities(dataRoot, { moduleRoot = '' } = {}) {
   const { available, packDir, custom, pack } = await openPack(dataRoot, { moduleRoot })
-  const emptyCounts = { total: 0, formal: 0, verified: 0, attested: 0, draft: 0 }
+  const emptyCounts = { total: 0, formal: 0, verified: 0, attested: 0, draft: 0, references: 0 }
   if (!available || !pack || !packDir || !existsSync(packDir)) {
     return {
       available,
       pack_dir: packDir,
       custom_pack: custom,
       items: [],
+      command_references: [],
       counts: emptyCounts,
     }
   }
   const catalog = await pack.readCatalog({ includeDrafts: true })
   const items = Array.isArray(catalog?.cards) ? catalog.cards : []
+  const commandReferences = Array.isArray(catalog?.references) ? catalog.references : []
   const verified = items.filter(c => c.status === 'verified').length
   const attested = items.filter(c => c.status === 'human_attested').length
   const draft = items.filter(c => c.status === 'draft').length
@@ -288,12 +455,14 @@ export async function listTestCapabilities(dataRoot, { moduleRoot = '' } = {}) {
     custom_pack: custom,
     updated_at: catalog?.updated_at ?? null,
     items,
+    command_references: commandReferences,
     counts: {
       total: items.length,
       formal: verified + attested,
       verified,
       attested,
       draft,
+      references: commandReferences.length,
     },
   }
 }
@@ -313,6 +482,108 @@ export async function getTestCapabilityDetail(dataRoot, capabilityId, { moduleRo
       mismatch_count: feedbackCount,
     },
   }
+}
+
+export async function getCommandReferenceDetail(dataRoot, refId, { moduleRoot = '' } = {}) {
+  const id = typeof refId === 'string' ? refId.trim() : ''
+  if (!id) throw new Error('缺少 reference_id')
+  const { available, packDir, pack } = await openPack(dataRoot, { moduleRoot })
+  if (!available || !pack) throw new Error('当前环境未加载 pangea-verify 知识包引擎')
+  const reference = await pack.getCommandReference(id)
+  if (!reference) throw new Error(`未找到操作命令参考表：${id}`)
+  return { pack_dir: packDir, reference }
+}
+
+export async function deleteCommandReference(dataRoot, { referenceId } = {}, { moduleRoot = '' } = {}) {
+  const id = typeof referenceId === 'string' ? referenceId.trim() : ''
+  if (!id) throw new Error('缺少 reference_id')
+  const { available, pack } = await openPack(dataRoot, { moduleRoot })
+  if (!available || !pack) throw new Error('当前环境未加载 pangea-verify 知识包引擎')
+  const res = await pack.deleteCommandReference(id)
+  if (!res.deleted) throw new Error(`未找到操作命令参考表：${id}`)
+  return { deleted_reference_id: id }
+}
+
+export async function importCommandReferenceSpreadsheet(
+  dataRoot,
+  {
+    fileName = '',
+    fileBase64 = '',
+    rawText = '',
+    title = '',
+    id = '',
+    topologyTags = [],
+    environmentScope = '',
+    notes = '',
+    sanitizeIps = true,
+  } = {},
+  { moduleRoot = '' } = {},
+) {
+  const { available, pack, mod } = await openPack(dataRoot, { moduleRoot })
+  if (!available || !pack || !mod?.parseSpreadsheetInput) {
+    throw new Error('当前环境未加载支持表格解析的 pangea-verify 知识包引擎')
+  }
+  const buffer = fileBase64 ? Buffer.from(String(fileBase64), 'base64') : null
+  const parsed = mod.parseSpreadsheetInput({ buffer, filename: fileName, text: rawText })
+  const entries = parsed.sheets.flatMap(sheet => sheet.rows.map(mapSpreadsheetRowToReferenceEntry))
+  const resolvedTitle = String(title || '').trim()
+    || String(fileName || '').replace(/\.(?:xlsx|xls|csv|tsv)$/i, '').trim()
+    || '操作命令参考表'
+  const resolvedId = String(id || '').trim() || slugifyRefId(fileName || resolvedTitle)
+  const normalizedTags = Array.isArray(topologyTags) ? topologyTags : splitListValue(topologyTags)
+  const saved = await pack.saveCommandReference({
+    id: resolvedId,
+    title: resolvedTitle,
+    source_filename: String(fileName || '').trim(),
+    topology_tags: normalizedTags,
+    environment_scope: String(environmentScope || '').trim(),
+    sheets: parsed.sheets.map(s => s.name),
+    entries,
+    notes: String(notes || '').trim(),
+  }, { sanitizeIps: sanitizeIps !== false })
+  return {
+    format: parsed.format,
+    reference: saved,
+  }
+}
+
+export async function importCapabilitiesFromSpreadsheet(
+  dataRoot,
+  {
+    fileName = '',
+    fileBase64 = '',
+    rawText = '',
+    topologyTags = [],
+    environmentScope = '',
+    attest = false,
+    attestedBy = '',
+    reason = '',
+    firmwareHint = '',
+  } = {},
+  { moduleRoot = '' } = {},
+) {
+  const { available, pack, mod } = await openPack(dataRoot, { moduleRoot })
+  if (!available || !pack || !mod?.parseSpreadsheetInput) {
+    throw new Error('当前环境未加载支持表格解析的 pangea-verify 知识包引擎')
+  }
+  const buffer = fileBase64 ? Buffer.from(String(fileBase64), 'base64') : null
+  const parsed = mod.parseSpreadsheetInput({ buffer, filename: fileName, text: rawText })
+  const defaultTags = Array.isArray(topologyTags) ? topologyTags : splitListValue(topologyTags)
+  const defaultScope = String(environmentScope || '').trim()
+  const cards = parsed.sheets.flatMap(sheet =>
+    sheet.rows.map(row => mapSpreadsheetRowToCard(row, {
+      defaultTopologyTags: defaultTags,
+      defaultEnvironmentScope: defaultScope,
+    })),
+  ).filter(card => card.id || card.title || card.execute.length > 0)
+  if (!cards.length) {
+    throw new Error('未能从表格识别出结构化能力卡行（请确认表头包含 ID、名称、执行动作等列，或改用「操作命令参考表」模式导入自由格式 Excel）')
+  }
+  return importTestCapabilitiesBatch(
+    dataRoot,
+    { cards, attest, attestedBy, reason, firmwareHint },
+    { moduleRoot },
+  )
 }
 
 export async function saveTestCapability(

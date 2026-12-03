@@ -295,4 +295,172 @@ test('AssetPanel UI renders 测试与故障手段 sub-tab and submits batch capa
   assert.equal(posted[0].attest, true)
   assert.equal(posted[0].attested_by, 'zhangsan')
   assert.ok(textOf(tree).includes('业务网口链路闪断与恢复'))
+
+  // Open Excel / CSV command table import panel & submit pasted TSV reference table
+  nodes().find(n => n.type === 'button' && textOf(n) === '导入 Excel / CSV 命令表').props.onClick()
+  render()
+  nodes().find(n => n.props['aria-label'] === '参考表名称').props.onChange({ target: { value: '阵列间文件存储常用命令' } })
+  nodes().find(n => n.props['aria-label'] === '适用组网标签').props.onChange({ target: { value: '阵列间文件存储, itest-nas' } })
+  nodes().find(n => n.props['aria-label'] === '适用环境前提说明').props.onChange({ target: { value: '双阵列文件存储且对端部署 itest 模拟 NAS' } })
+  nodes().find(n => n.props['aria-label'] === '粘贴 Excel 或 CSV 表格内容').props.onChange({
+    target: { value: '场景\t操作命令\t节点\t备注\n创建模拟NAS共享\titest_nas create /share1\thost\t验证导出\n' },
+  })
+  render()
+  await nodes().find(n => n.type === 'button' && textOf(n) === '导入为操作命令参考表').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  render()
+
+  assert.equal(posted.length, 2)
+  assert.equal(posted[1].action, 'import_command_reference')
+  assert.equal(posted[1].title, '阵列间文件存储常用命令')
+  assert.equal(posted[1].topology_tags, '阵列间文件存储, itest-nas')
+  assert.equal(posted[1].sanitize_ips, true)
 })
+
+test('HTTP routes import free-form .xlsx/CSV/TSV command references and structured spreadsheet capabilities into Knowledge Pack for live verification', async t => {
+  const { deflateRawSync } = await import('node:zlib')
+  const { buildKnowledgeContextForLiveVerification } = await import('../../dsh-pangea-companion/src/pangea-verify-bridge.js')
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'pangea-sheet-http-'))
+  const dataRoot = path.join(workspace, 'pangea-data')
+
+  let route = null
+  let dispose = null
+  await apply({
+    on: () => () => {},
+    tools: { register: () => () => {} },
+    apiProxy: {},
+    webServer: { register(value) { route = value; return () => {} } },
+    effect(factory) { dispose = factory() },
+  })
+  t.after(async () => {
+    dispose?.()
+    await rm(workspace, { recursive: true, force: true })
+  })
+  assert.ok(route?.handler)
+
+  const invoke = async (method, query, body = null) => {
+    const req = Readable.from(body !== null ? [Buffer.from(JSON.stringify(body), 'utf8')] : [])
+    req.method = method
+    req.url = `/api/pangea-asset-catalog/state?${query}`
+    req.headers = { host: 'localhost', 'sec-fetch-site': 'same-origin' }
+    const chunks = []
+    let statusCode = 0
+    const res = {
+      writeHead: code => { statusCode = code },
+      end: payload => { chunks.push(String(payload ?? '')) },
+    }
+    await route.handler(req, res)
+    return { statusCode, body: JSON.parse(chunks.join('')) }
+  }
+
+  // Minimal valid .xlsx builder (zero dependencies)
+  const buildXlsxBase64 = () => {
+    const files = {
+      'xl/workbook.xml': '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="文件存储命令" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      'xl/_rels/workbook.xml.rels': '<?xml version="1.0" encoding="UTF-8"?><Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+      'xl/worksheets/sheet1.xml': '<?xml version="1.0" encoding="UTF-8"?><worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>场景</t></is></c><c r="B1" t="inlineStr"><is><t>操作命令</t></is></c><c r="C1" t="inlineStr"><is><t>节点</t></is></c><c r="D1" t="inlineStr"><is><t>工具版本</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>建共享并写入</t></is></c><c r="B2" t="inlineStr"><is><t>itest_nas --target 192.168.88.21 --export /fs0</t></is></c><c r="C2" t="inlineStr"><is><t>host</t></is></c><c r="D2" t="inlineStr"><is><t>v2</t></is></c></row></sheetData></worksheet>',
+    }
+    const locals = []
+    const centrals = []
+    let offset = 0
+    for (const [name, text] of Object.entries(files)) {
+      const nameBuf = Buffer.from(name, 'utf8')
+      const rawBuf = Buffer.from(text, 'utf8')
+      const payload = deflateRawSync(rawBuf)
+      const local = Buffer.alloc(30 + nameBuf.length)
+      local.writeUInt32LE(0x04034b50, 0)
+      local.writeUInt16LE(20, 4)
+      local.writeUInt16LE(8, 8)
+      local.writeUInt32LE(payload.length, 18)
+      local.writeUInt32LE(rawBuf.length, 22)
+      local.writeUInt16LE(nameBuf.length, 26)
+      nameBuf.copy(local, 30)
+      locals.push(local, payload)
+      const central = Buffer.alloc(46 + nameBuf.length)
+      central.writeUInt32LE(0x02014b50, 0)
+      central.writeUInt16LE(20, 4)
+      central.writeUInt16LE(20, 6)
+      central.writeUInt16LE(8, 10)
+      central.writeUInt32LE(payload.length, 20)
+      central.writeUInt32LE(rawBuf.length, 24)
+      central.writeUInt16LE(nameBuf.length, 28)
+      central.writeUInt32LE(offset, 42)
+      nameBuf.copy(central, 46)
+      centrals.push(central)
+      offset += local.length + payload.length
+    }
+    const cd = Buffer.concat(centrals)
+    const eocd = Buffer.alloc(22)
+    eocd.writeUInt32LE(0x06054b50, 0)
+    eocd.writeUInt16LE(centrals.length, 8)
+    eocd.writeUInt16LE(centrals.length, 10)
+    eocd.writeUInt32LE(cd.length, 12)
+    eocd.writeUInt32LE(offset, 16)
+    return Buffer.concat([...locals, cd, eocd]).toString('base64')
+  }
+
+  // 1. Import real .xlsx workbook as free-form command reference (auto-redacts IPv4, keeps extra columns)
+  const refRes = await invoke('POST', `cwd=${encodeURIComponent(workspace)}&data_root=${encodeURIComponent(dataRoot)}`, {
+    action: 'import_command_reference',
+    title: '双阵列文件存储 itest 命令表',
+    file_name: 'nas-itest-ops.xlsx',
+    file_content_base64: buildXlsxBase64(),
+    topology_tags: '阵列间文件存储, itest-nas',
+    environment_scope: '仅适用于双阵列文件存储且对端部署 itest 模拟 NAS',
+    sanitize_ips: true,
+  })
+  assert.equal(refRes.statusCode, 200, JSON.stringify(refRes.body))
+  assert.equal(refRes.body.saved_reference.entry_count, 1)
+  assert.equal(refRes.body.saved_reference.entries[0].command, 'itest_nas --target <IP_PLACEHOLDER> --export /fs0')
+  assert.equal(refRes.body.saved_reference.entries[0].extra['工具版本'], 'v2')
+  assert.equal(refRes.body.test_capabilities.counts.references, 1)
+
+  const refId = refRes.body.saved_reference.id
+  const detailRes = await invoke('GET', `cwd=${encodeURIComponent(workspace)}&data_root=${encodeURIComponent(dataRoot)}&reference_id=${encodeURIComponent(refId)}`)
+  assert.equal(detailRes.statusCode, 200)
+  assert.equal(detailRes.body.reference.entries.length, 1)
+
+  // 2. Import structured capability cards from CSV with default topology scope + attestation
+  const csvCards = [
+    'ID,手段名称,领域,适用场景,节点角色,类型,执行动作,效果验证',
+    'nas.itest.status,查询模拟NAS状态,storage,巡检双阵列文件存储模拟NAS状态,controller,readonly,diag_cli nas status,diag_cli nas status',
+  ].join('\n')
+  const cardSheetRes = await invoke('POST', `cwd=${encodeURIComponent(workspace)}&data_root=${encodeURIComponent(dataRoot)}`, {
+    action: 'import_capabilities_spreadsheet',
+    file_name: 'nas-cards.csv',
+    file_content_base64: Buffer.from(csvCards, 'utf8').toString('base64'),
+    topology_tags: '阵列间文件存储',
+    environment_scope: '仅适用于阵列间文件存储组网',
+    attest: true,
+    attested_by: 'qa-lead',
+    reason: '特定组网人工确认',
+  })
+  assert.equal(cardSheetRes.statusCode, 200, JSON.stringify(cardSheetRes.body))
+  assert.equal(cardSheetRes.body.batch_result.saved_count, 1)
+
+  // 3. Verify live verification bridge automatically picks up BOTH scoped cards and bounded command_references
+  const bridge = await buildKnowledgeContextForLiveVerification({
+    dataRoot,
+    targets: [{ target_key: 'R-NAS-01', title: '文件存储建共享异常' }],
+    environment: {
+      id: 'env-nas',
+      name: '双阵列文件存储环境',
+      service_topology: '阵列间文件存储 itest-nas',
+      array: { ip: '10.10.20.21', port: 22, username: 'root' },
+    },
+  })
+  assert.ok(bridge.context)
+  assert.equal(bridge.context.cards.length, 1)
+  assert.deepEqual(bridge.context.cards[0].topology_tags, ['阵列间文件存储'])
+  assert.equal(bridge.context.command_references.sheets.length, 1)
+  assert.equal(bridge.context.command_references.matched_entries[0].command, 'itest_nas --target <IP_PLACEHOLDER> --export /fs0')
+
+  // 4. Delete command reference
+  const delRes = await invoke('POST', `cwd=${encodeURIComponent(workspace)}&data_root=${encodeURIComponent(dataRoot)}`, {
+    action: 'delete_command_reference',
+    reference_id: refId,
+  })
+  assert.equal(delRes.statusCode, 200)
+  assert.equal(delRes.body.test_capabilities.counts.references, 0)
+})
+

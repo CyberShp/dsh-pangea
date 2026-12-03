@@ -856,7 +856,10 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     '你正在执行 PANGEA「真机风险动态核验」任务。所有远端真机 SSH 操作必须且只能通过宿主受控网关 CLI 执行，严禁尝试直接 ssh 或读取凭据文件。',
     `任务输入 JSON：${posixPath(inputPath)}（含待核验风险/用例完整步骤与双判据、打桩 points/profiles、环境业务拓扑与激励工具手册、冻结测试工具参考路径及 Stage-0 基线与网卡/IP/工具快照）。`,
     ...(hasKnowledgePack ? [
-      '已挂载只读 Knowledge Pack（见 input.json.knowledge_catalog）：优先复用其中已转正（verified/human_attested）原子能力卡与白盒 code_cli_hints；严禁修改知识包文件，如遇卡片命令在当前固件版本失配，请在最终结果 JSON 的可选字段 card_feedback:[{card_id,command_id,error_summary}] 中记账。',
+      '已挂载只读 Knowledge Pack（见 input.json.knowledge_catalog）：',
+      '- 优先复用其中已转正（verified/human_attested）原子能力卡、从现场导入的「操作命令参考表」（command_references.sheets 与按相关性预筛的 matched_entries；如需查看更多行可只读查看对应 sheets[].path）以及白盒 code_cli_hints。',
+      '- 严禁修改知识包文件；若某张卡片或参考表的 topology_tags / environment_scope / precheck 与当前环境组网不适用，请直接跳过（not_applicable），不要强行执行、也不要误记进 card_feedback；仅当适用组网前提满足但正式卡片命令在当前固件版本失效时，才在最终结果 JSON 的可选字段 card_feedback:[{card_id,command_id,error_summary}] 中记账。',
+      '- command_references 属于未在当前环境实证的操作参考，使用前须先以只读命令核对工具路径、对象与参数，再按需执行。',
     ] : []),
     `最终结果 JSON 写入路径：${posixPath(outputPath)}。`,
     '',

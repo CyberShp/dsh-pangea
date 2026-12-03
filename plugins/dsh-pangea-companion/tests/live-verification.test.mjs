@@ -2018,6 +2018,7 @@ test('createLiveVerificationRunner handles text salvage, failure-specific repair
     outputPath: '/tmp/scratch/result.json',
     cliPath: '/tmp/cli.mjs',
     configPath: '/tmp/scratch/.gateway.json',
+    hasKnowledgePack: true,
   })
   assert.match(promptText, /结束回合前必须将上述纯 JSON 实际写入 \/tmp\/scratch\/result\.json/)
   assert.match(promptText, /未写出结果文件将被宿主直接判为核验失败/)
@@ -2025,6 +2026,9 @@ test('createLiveVerificationRunner handles text salvage, failure-specific repair
   assert.match(promptText, /host 端点本身很可能是另一台存储阵列/)
   assert.match(promptText, /平台 itest 工具/)
   assert.match(promptText, /严禁在 host（或 array）上检测到上述标准 Linux nfs\/smb\/mount 命令或进程不存在就直接退出或判 blocked/)
+  assert.match(promptText, /command_references/)
+  assert.match(promptText, /topology_tags/)
+  assert.match(promptText, /not_applicable/)
 
   // 10. Stage-0 probe checks mount/showmount/itest and network isolation blocks NAS mount against management IP
   const probeCmd = buildStage0ProbeCommand()

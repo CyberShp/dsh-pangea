@@ -271,10 +271,19 @@ export async function buildKnowledgeContextForLiveVerification({
   }
   try {
     const topology = environmentToVerifyTopology(environment)
+    const environmentHints = environment && typeof environment === 'object'
+      ? {
+          name: environment.name || '',
+          notes: environment.notes || '',
+          service_topology: environment.service_topology || '',
+          stimulus_playbook: environment.stimulus_playbook || '',
+        }
+      : null
     const context = await loaded.mod.buildBatchKnowledgeContext({
       packDir: effectivePackDir,
       targets,
       topology,
+      environmentHints,
     })
     return { packDir: effectivePackDir, context, warning: '' }
   } catch (error) {
