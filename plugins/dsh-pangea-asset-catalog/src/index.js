@@ -9,6 +9,7 @@ import { AssetExtractionQueue } from './extraction-queue.js'
 import { installAssetUpdateAdmission } from './update-admission.js'
 import {
   attestTestCapability,
+  configureOfficialKnowledgePack,
   deleteCommandReference,
   deleteTestCapabilityDraft,
   getCommandReferenceDetail,
@@ -17,6 +18,7 @@ import {
   importCommandReferenceSpreadsheet,
   importTestCapabilitiesBatch,
   listTestCapabilities,
+  resolveCapabilityConflict,
   saveTestCapability,
 } from './capability-catalog.js'
 import { acpProviderOption } from '../../dsh-pangea-companion/src/workbench-api.js'
@@ -197,9 +199,16 @@ async function listState({ cwd, dataRoot, runtime, options }) {
     listTestCapabilities(resolvedDataRoot).catch(() => ({
       available: false,
       pack_dir: '',
+      official_pack_dir: '',
+      official_mounted: false,
+      official_git_url: '',
+      official_git_branch: '',
+      official_git: null,
       custom_pack: false,
       items: [],
-      counts: { total: 0, formal: 0, verified: 0, attested: 0, draft: 0 },
+      command_references: [],
+      conflicts: [],
+      counts: { total: 0, formal: 0, verified: 0, attested: 0, draft: 0, official: 0, local: 0, references: 0 },
     })),
   ])
   const totalPages = Math.max(1, Math.ceil(result.total / options.pageSize))
@@ -395,6 +404,33 @@ async function routeHandler(req, res, runtime) {
         status: 'ok',
         data_root: resolvedDataRoot,
         ...deleted,
+        test_capabilities: await listTestCapabilities(resolvedDataRoot),
+      })
+    }
+    if (body.action === 'sync_official_knowledge_pack') {
+      const sync_result = await configureOfficialKnowledgePack(resolvedDataRoot, {
+        officialGitUrl: body.official_git_url,
+        officialGitBranch: body.official_git_branch,
+        officialPackDir: body.official_knowledge_pack_dir,
+        localPackDir: body.knowledge_pack_dir,
+        sync: body.sync !== false,
+      })
+      return json(res, 200, {
+        status: 'ok',
+        data_root: resolvedDataRoot,
+        sync_result,
+        test_capabilities: await listTestCapabilities(resolvedDataRoot),
+      })
+    }
+    if (body.action === 'resolve_capability_conflict') {
+      const resolution = await resolveCapabilityConflict(resolvedDataRoot, {
+        capabilityId: body.capability_id,
+        choice: body.choice,
+      })
+      return json(res, 200, {
+        status: 'ok',
+        data_root: resolvedDataRoot,
+        resolution,
         test_capabilities: await listTestCapabilities(resolvedDataRoot),
       })
     }

@@ -2,8 +2,12 @@ import { existsSync } from 'node:fs'
 import { unlink } from 'node:fs/promises'
 import {
   defaultKnowledgePackDir,
+  inspectGitRepoStatus,
   loadPangeaVerify,
   readVerifySettings,
+  resolveVerifyLayerConflict,
+  saveVerifySettings,
+  syncOfficialKnowledgePack,
 } from '../../dsh-pangea-companion/src/pangea-verify-bridge.js'
 
 const HEADER_KEY_MAP = new Map([
@@ -461,13 +465,16 @@ function mapSpreadsheetRowToCard(row, { defaultTopologyTags = [], defaultEnviron
 async function openPack(dataRoot, { moduleRoot = '' } = {}) {
   const settings = await readVerifySettings(dataRoot)
   const packDir = settings.knowledge_pack_dir || defaultKnowledgePackDir(dataRoot)
+  const officialPackDir = settings.official_knowledge_pack_dir || ''
   const loaded = await loadPangeaVerify({ moduleRoot })
   if (!loaded?.mod?.KnowledgePack) {
-    return { available: false, packDir, custom: Boolean(settings.custom), pack: null, mod: null }
+    return { available: false, settings, packDir, officialPackDir, custom: Boolean(settings.custom), pack: null, mod: null }
   }
   return {
     available: true,
+    settings,
     packDir,
+    officialPackDir,
     custom: Boolean(settings.custom),
     pack: new loaded.mod.KnowledgePack(packDir),
     mod: loaded.mod,
@@ -475,37 +482,86 @@ async function openPack(dataRoot, { moduleRoot = '' } = {}) {
 }
 
 export async function listTestCapabilities(dataRoot, { moduleRoot = '' } = {}) {
-  const { available, packDir, custom, pack } = await openPack(dataRoot, { moduleRoot })
-  const emptyCounts = { total: 0, formal: 0, verified: 0, attested: 0, draft: 0, references: 0 }
-  if (!available || !pack || !packDir || !existsSync(packDir)) {
+  const { available, settings, packDir, officialPackDir, custom, pack, mod } = await openPack(dataRoot, { moduleRoot })
+  const emptyCounts = { total: 0, formal: 0, verified: 0, attested: 0, draft: 0, official: 0, local: 0, references: 0 }
+  const hasLocal = Boolean(packDir && existsSync(packDir))
+  const hasOfficial = Boolean(officialPackDir && existsSync(officialPackDir))
+  const officialGit = hasOfficial ? await inspectGitRepoStatus(officialPackDir) : null
+  const officialMeta = {
+    official_mounted: hasOfficial,
+    official_git_url: settings.official_git_url || officialGit?.remote_url || '',
+    official_git_branch: settings.official_git_branch || officialGit?.branch || '',
+    official_git: officialGit,
+  }
+  if (!available || !pack || (!hasLocal && !hasOfficial)) {
     return {
       available,
       pack_dir: packDir,
+      official_pack_dir: officialPackDir,
+      ...officialMeta,
       custom_pack: custom,
       items: [],
       command_references: [],
+      conflicts: [],
       counts: emptyCounts,
     }
   }
-  const catalog = await pack.readCatalog({ includeDrafts: true })
-  const items = Array.isArray(catalog?.cards) ? catalog.cards : []
-  const commandReferences = Array.isArray(catalog?.references) ? catalog.references : []
+
+  let items = []
+  let commandReferences = []
+  let conflicts = []
+  let updatedAt = null
+
+  if (hasOfficial && typeof mod?.mergeKnowledgeLayers === 'function') {
+    const merged = await mod.mergeKnowledgeLayers({
+      officialDir: officialPackDir,
+      localDir: hasLocal ? packDir : '',
+      includeDrafts: true,
+    })
+    items = merged.cards || []
+    conflicts = merged.conflicts || []
+    commandReferences = (merged.references || []).map(ref => ({
+      id: ref.id,
+      title: ref.title || ref.id,
+      status: 'reference',
+      layer: ref.layer,
+      source_filename: ref.source_filename || '',
+      ...(Array.isArray(ref.topology_tags) && ref.topology_tags.length ? { topology_tags: ref.topology_tags } : {}),
+      ...(ref.environment_scope ? { environment_scope: ref.environment_scope } : {}),
+      sheets: Array.isArray(ref.sheets) ? ref.sheets : [],
+      entry_count: Number.isInteger(ref.entry_count) ? ref.entry_count : (Array.isArray(ref.entries) ? ref.entries.length : 0),
+      ...(ref.updated_at ? { updated_at: ref.updated_at } : {}),
+    }))
+  } else {
+    const catalog = await pack.readCatalog({ includeDrafts: true })
+    items = Array.isArray(catalog?.cards) ? catalog.cards : []
+    commandReferences = Array.isArray(catalog?.references) ? catalog.references : []
+    updatedAt = catalog?.updated_at ?? null
+  }
+
   const verified = items.filter(c => c.status === 'verified').length
   const attested = items.filter(c => c.status === 'human_attested').length
   const draft = items.filter(c => c.status === 'draft').length
+  const officialCount = items.filter(c => c.layer === 'official').length
+  const localCount = items.filter(c => c.layer !== 'official').length
   return {
     available: true,
     pack_dir: packDir,
+    official_pack_dir: officialPackDir,
+    ...officialMeta,
     custom_pack: custom,
-    updated_at: catalog?.updated_at ?? null,
+    updated_at: updatedAt,
     items,
     command_references: commandReferences,
+    conflicts,
     counts: {
       total: items.length,
       formal: verified + attested,
       verified,
       attested,
       draft,
+      official: officialCount,
+      local: localCount,
       references: commandReferences.length,
     },
   }
@@ -514,15 +570,31 @@ export async function listTestCapabilities(dataRoot, { moduleRoot = '' } = {}) {
 export async function getTestCapabilityDetail(dataRoot, capabilityId, { moduleRoot = '' } = {}) {
   const id = typeof capabilityId === 'string' ? capabilityId.trim() : ''
   if (!id) throw new Error('缺少 capability_id')
-  const { available, packDir, pack } = await openPack(dataRoot, { moduleRoot })
+  const { available, packDir, officialPackDir, pack, mod } = await openPack(dataRoot, { moduleRoot })
   if (!available || !pack) throw new Error('当前环境未加载 pangea-verify 知识包引擎')
-  const card = await pack.getCard(id, { allowDraft: true })
+  let card = null
+  let layer = 'local'
+  if (officialPackDir && existsSync(officialPackDir) && typeof mod?.mergeKnowledgeLayers === 'function') {
+    const merged = await mod.mergeKnowledgeLayers({
+      officialDir: officialPackDir,
+      localDir: packDir && existsSync(packDir) ? packDir : '',
+      includeDrafts: true,
+    })
+    const matched = (merged.cards || []).find(item => item.id === id)
+    if (matched) {
+      card = matched
+      layer = matched.layer || 'local'
+    }
+  } else {
+    card = await pack.getCard(id, { allowDraft: true })
+  }
   if (!card) throw new Error(`未找到测试/故障能力卡：${id}`)
-  const feedbackCount = await pack.countFeedback(id)
+  const feedbackCount = await pack.countFeedback(id).catch(() => 0)
   return {
     pack_dir: packDir,
     capability: {
       ...card,
+      layer,
       mismatch_count: feedbackCount,
     },
   }
@@ -531,21 +603,75 @@ export async function getTestCapabilityDetail(dataRoot, capabilityId, { moduleRo
 export async function getCommandReferenceDetail(dataRoot, refId, { moduleRoot = '' } = {}) {
   const id = typeof refId === 'string' ? refId.trim() : ''
   if (!id) throw new Error('缺少 reference_id')
-  const { available, packDir, pack } = await openPack(dataRoot, { moduleRoot })
+  const { available, packDir, officialPackDir, pack, mod } = await openPack(dataRoot, { moduleRoot })
   if (!available || !pack) throw new Error('当前环境未加载 pangea-verify 知识包引擎')
-  const reference = await pack.getCommandReference(id)
+  let reference = await pack.getCommandReference(id)
+  let layer = 'local'
+  if (!reference && officialPackDir && existsSync(officialPackDir) && mod?.KnowledgePack) {
+    const offPack = new mod.KnowledgePack(officialPackDir)
+    reference = await offPack.getCommandReference(id)
+    if (reference) layer = 'official'
+  }
   if (!reference) throw new Error(`未找到操作命令参考表：${id}`)
-  return { pack_dir: packDir, reference }
+  return { pack_dir: packDir, reference: { ...reference, layer } }
 }
 
 export async function deleteCommandReference(dataRoot, { referenceId } = {}, { moduleRoot = '' } = {}) {
   const id = typeof referenceId === 'string' ? referenceId.trim() : ''
   if (!id) throw new Error('缺少 reference_id')
-  const { available, pack } = await openPack(dataRoot, { moduleRoot })
+  const { available, officialPackDir, pack, mod } = await openPack(dataRoot, { moduleRoot })
   if (!available || !pack) throw new Error('当前环境未加载 pangea-verify 知识包引擎')
   const res = await pack.deleteCommandReference(id)
-  if (!res.deleted) throw new Error(`未找到操作命令参考表：${id}`)
+  if (!res.deleted) {
+    if (officialPackDir && existsSync(officialPackDir) && mod?.KnowledgePack) {
+      const offRef = await new mod.KnowledgePack(officialPackDir).getCommandReference(id)
+      if (offRef) {
+        throw new Error('官方只读层的操作命令参考表不可在本地删除，请在官方 Git 仓库维护')
+      }
+    }
+    throw new Error(`未找到操作命令参考表：${id}`)
+  }
   return { deleted_reference_id: id }
+}
+
+export async function configureOfficialKnowledgePack(
+  dataRoot,
+  { officialGitUrl, officialGitBranch, officialPackDir, localPackDir, sync = false } = {},
+) {
+  const patch = {}
+  if (officialGitUrl !== undefined) patch.official_git_url = officialGitUrl
+  if (officialGitBranch !== undefined) patch.official_git_branch = officialGitBranch
+  if (officialPackDir !== undefined) patch.official_knowledge_pack_dir = officialPackDir
+  if (localPackDir !== undefined) patch.knowledge_pack_dir = localPackDir
+
+  const saved = await saveVerifySettings(dataRoot, patch)
+  if (sync !== true) {
+    return {
+      ok: true,
+      action: 'saved',
+      dir: saved.official_knowledge_pack_dir,
+      message: '已保存官方知识包配置',
+    }
+  }
+
+  return syncOfficialKnowledgePack(dataRoot, {
+    gitUrl: officialGitUrl,
+    branch: officialGitBranch,
+    officialDir: officialPackDir,
+  })
+}
+
+export async function resolveCapabilityConflict(
+  dataRoot,
+  { capabilityId, choice } = {},
+  { moduleRoot = '' } = {},
+) {
+  return resolveVerifyLayerConflict({
+    dataRoot,
+    cardId: capabilityId,
+    choice,
+    moduleRoot,
+  })
 }
 
 export async function importCommandReferenceSpreadsheet(

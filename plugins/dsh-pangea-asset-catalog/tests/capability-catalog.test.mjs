@@ -9,11 +9,15 @@ import vm from 'node:vm'
 
 import {
   attestTestCapability,
+  configureOfficialKnowledgePack,
+  deleteCommandReference,
   deleteTestCapabilityDraft,
+  getCommandReferenceDetail,
   getTestCapabilityDetail,
   importTestCapabilitiesBatch,
   listTestCapabilities,
   parseCapabilityManifest,
+  resolveCapabilityConflict,
 } from '../src/capability-catalog.js'
 import { apply } from '../src/index.js'
 
@@ -517,4 +521,330 @@ test('HTTP routes import free-form .xlsx/CSV/TSV command references and structur
   assert.equal(txtRes.body.saved_reference.entries[0].command, 'pgd show iom')
   assert.equal(txtRes.body.saved_reference.entries[1].command, 'diagnose_usr -m link -c stat')
 })
+
+test('Dual-layer official + local KnowledgePack merges cards/references, protects official references, and resolves conflicts via HTTP', async t => {
+  const { loadPangeaVerify } = await import('../../dsh-pangea-companion/src/pangea-verify-bridge.js')
+  const { mod } = await loadPangeaVerify()
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'pangea-dual-layer-'))
+  const dataRoot = path.join(workspace, 'pangea-data')
+  const officialDir = path.join(workspace, 'official-pack')
+  const localDir = path.join(dataRoot, 'knowledge-pack')
+
+  let route = null
+  let dispose = null
+  await apply({
+    on: () => () => {},
+    tools: { register: () => () => {} },
+    apiProxy: {},
+    webServer: { register(value) { route = value; return () => {} } },
+    effect(factory) { dispose = factory() },
+  })
+  t.after(async () => {
+    dispose?.()
+    await rm(workspace, { recursive: true, force: true })
+  })
+
+  const invoke = async (method, query, body = null) => {
+    const req = Readable.from(body !== null ? [Buffer.from(JSON.stringify(body), 'utf8')] : [])
+    req.method = method
+    req.url = `/api/pangea-asset-catalog/state?${query}`
+    req.headers = { host: 'localhost', 'sec-fetch-site': 'same-origin' }
+    const chunks = []
+    let statusCode = 0
+    const res = {
+      writeHead: code => { statusCode = code },
+      end: payload => { chunks.push(String(payload ?? '')) },
+    }
+    await route.handler(req, res)
+    return { statusCode, body: JSON.parse(chunks.join('')) }
+  }
+
+  // Seed official layer with 2 formal cards (1 unique official, 1 conflicting) + 1 official command reference
+  const officialPack = new mod.KnowledgePack(officialDir)
+  const offOnlyDraft = await officialPack.saveDraft({
+    id: 'official.net.check',
+    title: '官方网口状态巡检',
+    domain: 'network',
+    intent: '检查网口链路',
+    side_effect: 'readonly',
+    required_roles: ['host'],
+    execute: ['ip -br link show'],
+    verify_effect: ['ip -br link show'],
+  })
+  await officialPack.attestCard({
+    cardId: offOnlyDraft.id,
+    attestedBy: 'official-team',
+    reason: '官方基线巡检',
+    expectedRevision: offOnlyDraft.revision,
+    expectedContentSha256: offOnlyDraft.content_sha256,
+  })
+
+  const offConflictDraft = await officialPack.saveDraft({
+    id: 'shared.port.flap',
+    title: '官方版网口闪断',
+    domain: 'network',
+    intent: '官方更新后的网口闪断',
+    side_effect: 'mutating',
+    required_roles: ['host'],
+    precheck: ['ip link show ${resource.data_nic}'],
+    execute: ['ip link set ${resource.data_nic} down && sleep 2 && ip link set ${resource.data_nic} up'],
+    verify_effect: ['ip -br link show ${resource.data_nic}'],
+    cleanup: ['ip link set ${resource.data_nic} up'],
+  })
+  await officialPack.attestCard({
+    cardId: offConflictDraft.id,
+    attestedBy: 'official-team',
+    reason: '官方基线 v2',
+    expectedRevision: offConflictDraft.revision,
+    expectedContentSha256: offConflictDraft.content_sha256,
+  })
+
+  await officialPack.saveCommandReference({
+    id: 'official-pgd-ref',
+    title: '官方 PGD 诊断参考表',
+    source_filename: 'official-pgd.xlsx',
+    topology_tags: ['阵列通用'],
+    sheets: ['Sheet1'],
+    entries: [{
+      row_index: 1,
+      sheet: 'Sheet1',
+      scenario: '查看端口',
+      command: 'anytest show port',
+      target_hint: 'controller',
+      precondition: '',
+      expected: '',
+      cleanup: '',
+      topology_tags: [],
+      notes: '',
+      extra: {},
+    }],
+  })
+
+  // Seed local layer with 1 local-only card + 1 conflicting card with same ID
+  const localPack = new mod.KnowledgePack(localDir)
+  const localOnlyDraft = await localPack.saveDraft({
+    id: 'local.custom.probe',
+    title: '本地自定义探针',
+    domain: 'diag',
+    intent: '个人测试探针',
+    side_effect: 'readonly',
+    required_roles: ['host'],
+    execute: ['uname -a'],
+    verify_effect: ['uname -a'],
+  })
+  await localPack.attestCard({
+    cardId: localOnlyDraft.id,
+    attestedBy: 'local-eng',
+    reason: '本地个人验证',
+    expectedRevision: localOnlyDraft.revision,
+    expectedContentSha256: localOnlyDraft.content_sha256,
+  })
+
+  const localConflictDraft = await localPack.saveDraft({
+    id: 'shared.port.flap',
+    title: '本地修改版网口闪断',
+    domain: 'network',
+    intent: '本地定制超时为 5 秒',
+    side_effect: 'mutating',
+    required_roles: ['host'],
+    precheck: ['ip link show ${resource.data_nic}'],
+    execute: ['ip link set ${resource.data_nic} down && sleep 5 && ip link set ${resource.data_nic} up'],
+    verify_effect: ['ip -br link show ${resource.data_nic}'],
+    cleanup: ['ip link set ${resource.data_nic} up'],
+  })
+  await localPack.attestCard({
+    cardId: localConflictDraft.id,
+    attestedBy: 'local-eng',
+    reason: '本地修改',
+    expectedRevision: localConflictDraft.revision,
+    expectedContentSha256: localConflictDraft.content_sha256,
+  })
+
+  // 1. Save config without sync first, then link existing local directory with sync: true
+  const savedCfg = await configureOfficialKnowledgePack(dataRoot, {
+    officialPackDir: officialDir,
+    sync: false,
+  })
+  assert.equal(savedCfg.action, 'saved')
+  assert.equal(savedCfg.dir, officialDir)
+
+  const syncHttp = await invoke('POST', `cwd=${encodeURIComponent(workspace)}&data_root=${encodeURIComponent(dataRoot)}`, {
+    action: 'sync_official_knowledge_pack',
+    official_knowledge_pack_dir: officialDir,
+    sync: true,
+  })
+  assert.equal(syncHttp.statusCode, 200, JSON.stringify(syncHttp.body))
+  assert.equal(syncHttp.body.sync_result.action, 'linked')
+  const caps = syncHttp.body.test_capabilities
+  assert.equal(caps.official_mounted, true)
+  assert.equal(caps.official_git, null)
+  assert.equal(caps.counts.official, 2) // official.net.check + conflicted shared.port.flap (defaults to official)
+  assert.equal(caps.counts.local, 1) // local.custom.probe
+  assert.equal(caps.conflicts.length, 1)
+  assert.equal(caps.conflicts[0].card_id, 'shared.port.flap')
+  assert.equal(caps.items.find(c => c.id === 'official.net.check')?.layer, 'official')
+  assert.equal(caps.items.find(c => c.id === 'local.custom.probe')?.layer, 'local')
+  assert.equal(caps.command_references.find(r => r.id === 'official-pgd-ref')?.layer, 'official')
+
+  // 2. Official command reference detail can be expanded read-only
+  const refDetail = await getCommandReferenceDetail(dataRoot, 'official-pgd-ref')
+  assert.equal(refDetail.reference.layer, 'official')
+  assert.equal(refDetail.reference.entries[0].command, 'anytest show port')
+
+  // 3. Official command reference cannot be deleted locally
+  await assert.rejects(
+    () => deleteCommandReference(dataRoot, { referenceId: 'official-pgd-ref' }),
+    /官方只读层的操作命令参考表不可在本地删除，请在官方 Git 仓库维护/,
+  )
+
+  // 4. Resolve conflict in favor of local -> becomes local_override and clears conflicts
+  const resLocal = await resolveCapabilityConflict(dataRoot, {
+    capabilityId: 'shared.port.flap',
+    choice: 'local',
+  })
+  assert.equal(resLocal.resolution, 'local')
+  const afterLocal = await listTestCapabilities(dataRoot)
+  assert.equal(afterLocal.conflicts.length, 0)
+  assert.equal(afterLocal.counts.official, 1)
+  assert.equal(afterLocal.counts.local, 2)
+  assert.equal(afterLocal.items.find(c => c.id === 'shared.port.flap')?.layer, 'local_override')
+
+  // 5. Also verify HTTP resolve_capability_conflict works with choice: 'official'
+  const resolveHttp = await invoke('POST', `cwd=${encodeURIComponent(workspace)}&data_root=${encodeURIComponent(dataRoot)}`, {
+    action: 'resolve_capability_conflict',
+    capability_id: 'shared.port.flap',
+    choice: 'official',
+  })
+  assert.equal(resolveHttp.statusCode, 200, JSON.stringify(resolveHttp.body))
+  assert.equal(resolveHttp.body.resolution.resolution, 'official')
+  assert.equal(resolveHttp.body.test_capabilities.counts.official, 2)
+  assert.equal(resolveHttp.body.test_capabilities.counts.local, 1)
+})
+
+test('AssetPanel UI renders official git binding panel, layer badges, read-only protection, and conflict actions', async () => {
+  const slots = []
+  let cursor = 0, exported, tree
+  const posted = []
+  const react = {
+    createElement(type, props, ...children) { return { type, props: props ?? {}, children } },
+    Fragment: Symbol('Fragment'),
+    useState(initial) {
+      const i = cursor++
+      if (!(i in slots)) slots[i] = i === 0 ? {
+        status: 'ok',
+        assets: [],
+        summary: { total: 0 },
+        pagination: { page: 1, page_size: 20, total: 0, total_pages: 1 },
+        methodologies: { items: [] },
+        test_capabilities: {
+          available: true,
+          pack_dir: '/workspace/pangea-data/knowledge-pack',
+          official_pack_dir: '/workspace/pangea-data/official-knowledge-pack',
+          official_mounted: true,
+          official_git_url: 'ssh://git@intranet.local/official-pack.git',
+          official_git_branch: 'main',
+          official_git: { is_git_repo: true, branch: 'main', head_sha: 'abc1234', remote_url: 'ssh://git@intranet.local/official-pack.git' },
+          items: [
+            { id: 'off.card', title: '官方只读卡', domain: 'net', intent: '官方', status: 'verified', side_effect: 'readonly', layer: 'official' },
+            { id: 'ovr.card', title: '本地覆盖卡', domain: 'net', intent: '覆盖', status: 'human_attested', side_effect: 'readonly', layer: 'local_override' },
+            { id: 'loc.card', title: '本地个人卡', domain: 'net', intent: '个人', status: 'draft', side_effect: 'readonly', layer: 'local' },
+          ],
+          command_references: [
+            { id: 'off-ref', title: '官方命令表', status: 'reference', layer: 'official', entry_count: 1, sheets: ['Sheet1'] },
+            { id: 'loc-ref', title: '本地命令表', status: 'reference', layer: 'local', entry_count: 1, sheets: ['Sheet1'] },
+          ],
+          conflicts: [
+            { card_id: 'conflict.card', title: '冲突测试卡', official_status: 'verified', local_status: 'human_attested' },
+          ],
+          counts: { total: 3, formal: 2, verified: 1, attested: 1, draft: 1, official: 1, local: 2, references: 2 },
+        },
+      } : typeof initial === 'function' ? initial() : initial
+      return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value }]
+    },
+    useRef(initial) { const i = cursor++; if (!(i in slots)) slots[i] = { current: initial }; return slots[i] },
+    useEffect() {},
+    useCallback(fn) { return fn },
+  }
+  const sandbox = {
+    URLSearchParams, AbortController, console, setTimeout, clearTimeout,
+    fetch: async (_url, options = {}) => {
+      const body = options.body ? JSON.parse(options.body) : null
+      if (body) posted.push(body)
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({
+            status: 'ok',
+            sync_result: { ok: true, action: 'pulled', message: '已同步官方知识包最新内容' },
+            resolution: body?.action === 'resolve_capability_conflict' ? { ok: true, card_id: body.capability_id, resolution: body.choice } : undefined,
+            test_capabilities: {
+              ...slots[0].test_capabilities,
+              conflicts: body?.action === 'resolve_capability_conflict' ? [] : slots[0].test_capabilities.conflicts,
+            },
+          })
+        },
+      }
+    },
+  }
+  sandbox.window = { __ModuleLoader__: { load(spec) { exported = spec.factory(() => react) } } }
+  vm.runInNewContext(await readFile(clientPath, 'utf8'), sandbox)
+  const pages = []
+  exported.apply({ pangea: { registerPage(p) { pages.push(p) } }, effect(fn) { return fn() } })
+  const panel = pages[0].component({ scope: { cwd: '/workspace' }, visible: true })
+  const render = () => { cursor = 0; tree = panel.type(panel.props) }
+  const nodes = () => {
+    const out = []
+    const visit = v => { if (Array.isArray(v)) v.forEach(visit); else if (v?.children) { out.push(v); v.children.forEach(visit) } }
+    visit(tree); return out
+  }
+  const textOf = n => (n?.children ?? []).flat(Infinity).map(v => typeof v === 'string' || typeof v === 'number' ? String(v) : textOf(v)).join('')
+  render()
+
+  nodes().find(n => n.type === 'button' && textOf(n) === '测试与故障手段').props.onClick()
+  render()
+
+  // Layer badges and conflict banner visible
+  const fullText = textOf(tree)
+  assert.ok(fullText.includes('官方只读'))
+  assert.ok(fullText.includes('本地修改版'))
+  assert.ok(fullText.includes('本地个人'))
+  assert.ok(fullText.includes('同步官方更新'))
+  assert.ok(fullText.includes('冲突测试卡'))
+
+  // Official reference hides '删除' button, local reference keeps it
+  const offRefCard = nodes().find(n => n.type === 'article' && n.props['aria-label'] === '操作命令参考表 官方命令表')
+  const locRefCard = nodes().find(n => n.type === 'article' && n.props['aria-label'] === '操作命令参考表 本地命令表')
+  assert.ok(!textOf(offRefCard).includes('删除'))
+  assert.ok(textOf(locRefCard).includes('删除'))
+
+  // Click 'Git 导入 / 绑定官方库' and verify prefilled inputs + save config
+  nodes().find(n => n.type === 'button' && textOf(n) === 'Git 导入 / 绑定官方库').props.onClick()
+  render()
+  assert.equal(nodes().find(n => n.props['aria-label'] === '官方 Git 仓库地址').props.value, 'ssh://git@intranet.local/official-pack.git')
+  assert.equal(nodes().find(n => n.props['aria-label'] === '官方 Git 分支').props.value, 'main')
+  assert.equal(nodes().find(n => n.props['aria-label'] === '本机官方知识包目录路径').props.value, '/workspace/pangea-data/official-knowledge-pack')
+
+  await nodes().find(n => n.type === 'button' && textOf(n) === '仅保存路径配置').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  render()
+  assert.equal(posted[0].action, 'sync_official_knowledge_pack')
+  assert.equal(posted[0].sync, false)
+
+  // Click '同步官方更新'
+  await nodes().find(n => n.type === 'button' && textOf(n) === '同步官方更新').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  render()
+  assert.equal(posted[1].action, 'sync_official_knowledge_pack')
+  assert.equal(posted[1].sync, true)
+
+  // Resolve conflict with '保留本地版'
+  await nodes().find(n => n.type === 'button' && textOf(n) === '保留本地版').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  render()
+  assert.equal(posted[2].action, 'resolve_capability_conflict')
+  assert.equal(posted[2].capability_id, 'conflict.card')
+  assert.equal(posted[2].choice, 'local')
+})
+
 

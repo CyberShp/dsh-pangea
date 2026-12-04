@@ -28,10 +28,16 @@ import { PangeaSshRuntime } from './execution/ssh.js'
 import { LiveVerificationService, createLiveVerificationRunner } from './live-verification.js'
 import {
   buildTrainerBootstrapPrompt,
+  exportVerifyLocalBundle,
+  extractCardFromLiveVerification,
   getPangeaVerifyBridgeStatus,
+  readTrainerSessions,
   readVerifySettings,
+  recordTrainerSession,
+  resolveVerifyLayerConflict,
   saveVerifySettings,
   syncEnvironmentsToTopologyStore,
+  syncOfficialKnowledgePack,
   verifyTopologyStorePath,
 } from './pangea-verify-bridge.js'
 import { createRun, ingestDtsFile, listDtsPatterns, runSourceFirstCommand, runPangea, setDtsPatternStatus, workspaceRoot } from './pangea-api.js'
@@ -567,7 +573,16 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       }))
       const verifySettings = await readVerifySettings(dataRoot)
       const verifyEngine = await getPangeaVerifyBridgeStatus({ dataRoot, packDir: verifySettings.knowledge_pack_dir })
-      return json(res, 200, { status: 'ok', tasks, locks: service.getLocks(), providers, verify_settings: verifySettings, verify_engine: verifyEngine })
+      const trainerSessions = await readTrainerSessions(dataRoot)
+      return json(res, 200, {
+        status: 'ok',
+        tasks,
+        locks: service.getLocks(),
+        providers,
+        verify_settings: verifySettings,
+        verify_engine: verifyEngine,
+        trainer_sessions: trainerSessions,
+      })
     }
     if (req.method === 'POST') {
       try { updateAdmission(runtime)?.assertOpen() } catch (error) { return json(res, 409, { status: 'error', error: error.message }) }
@@ -724,13 +739,65 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
         return json(res, 200, { status: 'ok', task, locks: service.getLocks() })
       }
       if (action === 'save-settings') {
-        const verifySettings = await saveVerifySettings(dataRoot, {
-          knowledge_pack_dir: input.knowledge_pack_dir,
-        })
+        const patch = {}
+        if (Object.hasOwn(input, 'knowledge_pack_dir')) patch.knowledge_pack_dir = input.knowledge_pack_dir
+        if (Object.hasOwn(input, 'official_knowledge_pack_dir')) patch.official_knowledge_pack_dir = input.official_knowledge_pack_dir
+        if (Object.hasOwn(input, 'official_git_url')) patch.official_git_url = input.official_git_url
+        if (Object.hasOwn(input, 'official_git_branch')) patch.official_git_branch = input.official_git_branch
+        const verifySettings = await saveVerifySettings(dataRoot, patch)
         const verifyEngine = await getPangeaVerifyBridgeStatus({ dataRoot, packDir: verifySettings.knowledge_pack_dir })
         return json(res, 200, { status: 'ok', verify_settings: verifySettings, verify_engine: verifyEngine })
       }
-      if (action === 'open-trainer') {
+      if (action === 'sync-official-pack') {
+        const syncResult = await syncOfficialKnowledgePack(dataRoot, {
+          gitUrl: input.official_git_url,
+          branch: input.official_git_branch,
+          officialDir: input.official_knowledge_pack_dir,
+        })
+        const verifySettings = await readVerifySettings(dataRoot)
+        const verifyEngine = await getPangeaVerifyBridgeStatus({ dataRoot, packDir: verifySettings.knowledge_pack_dir })
+        return json(res, 200, {
+          status: 'ok',
+          sync: syncResult,
+          verify_settings: verifySettings,
+          verify_engine: verifyEngine,
+        })
+      }
+      if (action === 'resolve-conflict') {
+        const resolution = await resolveVerifyLayerConflict({
+          dataRoot,
+          cardId: input.card_id,
+          choice: input.choice,
+        })
+        const verifySettings = await readVerifySettings(dataRoot)
+        const verifyEngine = await getPangeaVerifyBridgeStatus({ dataRoot, packDir: verifySettings.knowledge_pack_dir })
+        return json(res, 200, { status: 'ok', resolution, verify_engine: verifyEngine })
+      }
+      if (action === 'export-local-bundle') {
+        const bundle = await exportVerifyLocalBundle({ dataRoot })
+        return json(res, 200, { status: 'ok', bundle })
+      }
+      if (action === 'extract-card') {
+        const verifyId = String(input.verify_id || '').trim()
+        if (!verifyId) throw Object.assign(new Error('缺少 verify_id'), { statusCode: 400 })
+        const detail = await service.get(dataRoot, verifyId)
+        const env = detail.task?.environment?.id
+          ? await service.environments?.get?.(detail.task.environment.id).catch(() => null)
+          : null
+        const extracted = await extractCardFromLiveVerification({
+          dataRoot,
+          record: detail.task,
+          transcriptEntries: detail.transcript,
+          transcriptPath: service.getTranscriptPath(dataRoot, verifyId),
+          environment: env,
+          cardMeta: input.card_meta || {},
+          promote: input.promote !== false,
+        })
+        const verifySettings = await readVerifySettings(dataRoot)
+        const verifyEngine = await getPangeaVerifyBridgeStatus({ dataRoot, packDir: verifySettings.knowledge_pack_dir })
+        return json(res, 200, { status: 'ok', extracted, verify_engine: verifyEngine })
+      }
+      if (action === 'open-trainer' || action === 'trainer-handoff') {
         const verifySettings = await readVerifySettings(dataRoot)
         const packDir = String(input.knowledge_pack_dir || verifySettings.knowledge_pack_dir || '').trim()
         const status = await getPangeaVerifyBridgeStatus({ dataRoot, packDir })
@@ -740,13 +807,26 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
         const storePath = verifyTopologyStorePath(dataRoot)
         const synced = await syncEnvironmentsToTopologyStore(service.environments, storePath)
         const envs = (await service.environments?.list?.()) || []
+        let handoffSummary = String(input.handoff_summary || '').trim()
+        if (action === 'trainer-handoff' && !handoffSummary) {
+          const lines = [
+            `正式能力卡 ${status.verified_card_count ?? 0} 张（官方 ${status.official_card_count ?? 0} / 本地 ${status.local_card_count ?? 0}），待实测草稿 ${status.draft_count ?? 0} 张，失配反馈 ${status.mismatch_count ?? 0} 条。`,
+          ]
+          if (status.conflicts?.length) {
+            lines.push(`双层冲突待裁决：${status.conflicts.map(c => c.card_id).join('、')}`)
+          }
+          if (input.last_goal) lines.push(`上一会话最后目标：${String(input.last_goal).trim()}`)
+          handoffSummary = lines.join('\n')
+        }
         const bootstrapPrompt = buildTrainerBootstrapPrompt({
           cliPath: status.cli_path,
           skillPath: status.skill_path,
           packDir: status.pack_dir,
+          officialPackDir: status.official_pack_dir,
           storePath: synced.store_path,
           dataRoot,
           environments: envs,
+          handoffSummary,
         })
         const api = runtimeService(runtime, 'apiProxy')
         if (!api) {
@@ -755,7 +835,9 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
         const sessionCwd = typeof input.cwd === 'string' && input.cwd.trim()
           ? path.resolve(input.cwd.trim())
           : path.dirname(path.resolve(dataRoot))
-        const sessionId = await createDshSession(api, sessionCwd, 'PANGEA 真机专家驯化')
+        const title = String(input.title || '').trim()
+          || (action === 'trainer-handoff' ? `真机知识专家 · 续接 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}` : `真机知识专家 · ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`)
+        const sessionId = await createDshSession(api, sessionCwd, title)
         if (typeof api.sessions?.prompt === 'function') {
           await api.sessions.prompt({
             payload: {
@@ -765,20 +847,161 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
             },
           })
         }
+        const trainerSessions = await recordTrainerSession(dataRoot, {
+          session_id: sessionId,
+          title,
+          created_at: new Date().toISOString(),
+          pack_dir: status.pack_dir,
+          official_pack_dir: status.official_pack_dir || '',
+          ...(action === 'trainer-handoff' && input.from_session_id ? { handoff_from: String(input.from_session_id) } : {}),
+        })
         return json(res, 200, {
           status: 'ok',
           session_id: sessionId,
+          title,
+          trainer_sessions: trainerSessions,
           synced_environments: synced.synced,
           pack_dir: status.pack_dir,
           store_path: synced.store_path,
           bootstrap_prompt: bootstrapPrompt,
         })
       }
+      if (action === 'trainer-history') {
+        const sessionId = String(input.session_id || '').trim()
+        if (!sessionId) throw Object.assign(new Error('缺少 session_id'), { statusCode: 400 })
+        const api = runtimeService(runtime, 'apiProxy')
+        if (!api?.sessions?.history) {
+          return json(res, 503, { status: 'error', error: 'DSH 会话服务未就绪' })
+        }
+        const history = apiValue(await api.sessions.history(rpc({ sessionId, maxMessages: 120 })))
+        const parsed = summarizeTrainerHistory(history)
+        return json(res, 200, { status: 'ok', session_id: sessionId, ...parsed })
+      }
+      if (action === 'trainer-prompt') {
+        const sessionId = String(input.session_id || '').trim()
+        const text = String(input.text || '').trim()
+        if (!sessionId) throw Object.assign(new Error('缺少 session_id'), { statusCode: 400 })
+        if (!text) throw Object.assign(new Error('消息内容不能为空'), { statusCode: 400 })
+        const api = runtimeService(runtime, 'apiProxy')
+        if (!api?.sessions?.prompt) {
+          return json(res, 503, { status: 'error', error: 'DSH 会话服务未就绪' })
+        }
+        await api.sessions.prompt({
+          payload: {
+            sessionId,
+            mode: 'queue',
+            content: [{ type: 'text', text }],
+          },
+        })
+        return json(res, 200, { status: 'ok', session_id: sessionId })
+      }
+      if (action === 'trainer-cancel') {
+        const sessionId = String(input.session_id || '').trim()
+        if (!sessionId) throw Object.assign(new Error('缺少 session_id'), { statusCode: 400 })
+        const api = runtimeService(runtime, 'apiProxy')
+        if (api?.sessions?.cancel) {
+          try { apiValue(await api.sessions.cancel(rpc({ sessionId }))) } catch {}
+        }
+        return json(res, 200, { status: 'ok', session_id: sessionId })
+      }
       return json(res, 400, { status: 'error', error: `unknown live-verification action: ${action}` })
     }
     return json(res, 405, { status: 'error', error: 'method-not-allowed' })
   } catch (error) {
     return json(res, error.statusCode ?? 400, { status: 'error', error: error instanceof Error ? error.message : String(error) })
+  }
+}
+
+function extractMessageText(content) {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .map(part => {
+        if (typeof part === 'string') return part
+        if (part && typeof part === 'object') {
+          if (typeof part.text === 'string') return part.text
+          if (typeof part.content === 'string') return part.content
+        }
+        return ''
+      })
+      .filter(Boolean)
+      .join('\n')
+  }
+  if (content && typeof content === 'object' && typeof content.text === 'string') return content.text
+  return ''
+}
+
+function summarizeTrainerHistory(history) {
+  const messages = []
+  let running = false
+  if (Array.isArray(history?.messages) && history.messages.length) {
+    for (const msg of history.messages) {
+      const role = msg?.role === 'user' ? 'user' : msg?.role === 'assistant' ? 'assistant' : 'system'
+      const text = extractMessageText(msg?.content ?? msg?.text)
+      if (!text.trim()) continue
+      messages.push({ role, text, at: msg?.createdAt || msg?.at || null })
+    }
+  } else if (Array.isArray(history?.events)) {
+    let currentAssistant = ''
+    let inTurn = false
+    for (const raw of history.events) {
+      const ev = raw?.event ?? raw
+      const type = ev?.type || ev?.name || ''
+      const data = ev?.data ?? ev?.payload ?? {}
+      if (type === 'turn/start' || type === 'prompt') {
+        if (currentAssistant.trim()) {
+          messages.push({ role: 'assistant', text: currentAssistant.trim(), at: ev?.at || null })
+          currentAssistant = ''
+        }
+        inTurn = true
+        const userText = extractMessageText(data?.content ?? data?.text ?? data?.prompt)
+        if (userText.trim()) messages.push({ role: 'user', text: userText.trim(), at: ev?.at || null })
+      } else if (type === 'message/delta' || type === 'text/delta' || type === 'assistant/delta') {
+        const delta = extractMessageText(data?.delta ?? data?.text ?? data?.content)
+        if (delta) currentAssistant += delta
+      } else if (type === 'message/complete' || type === 'assistant/message') {
+        const full = extractMessageText(data?.content ?? data?.text)
+        if (full.trim()) {
+          messages.push({ role: 'assistant', text: full.trim(), at: ev?.at || null })
+          currentAssistant = ''
+        }
+      } else if (type === 'turn/end') {
+        inTurn = false
+        if (currentAssistant.trim()) {
+          messages.push({ role: 'assistant', text: currentAssistant.trim(), at: ev?.at || null })
+          currentAssistant = ''
+        }
+      }
+    }
+    if (currentAssistant.trim()) {
+      messages.push({ role: 'assistant', text: currentAssistant.trim(), at: null })
+    }
+    running = inTurn
+  }
+
+  const charCount = messages.reduce((sum, m) => sum + (m.text?.length || 0), 0)
+  const estimatedTokens = Math.round(charCount / 2.8)
+  const contextLimit = 128_000
+  const contextRatio = Math.min(1, estimatedTokens / contextLimit)
+  const turnCount = messages.filter(m => m.role === 'user').length
+  const warningLevel = (contextRatio >= 0.8 || turnCount >= 25)
+    ? 'critical'
+    : (contextRatio >= 0.6 || turnCount >= 15)
+      ? 'warn'
+      : 'ok'
+
+  return {
+    messages,
+    running,
+    context_metrics: {
+      turn_count: turnCount,
+      message_count: messages.length,
+      char_count: charCount,
+      estimated_tokens: estimatedTokens,
+      context_limit: contextLimit,
+      context_ratio: Number(contextRatio.toFixed(3)),
+      warning_level: warningLevel,
+    },
   }
 }
 

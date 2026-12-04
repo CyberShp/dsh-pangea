@@ -11,7 +11,9 @@ import { LiveVerificationService } from '../src/live-verification.js'
 import { liveVerificationRouteHandler } from '../src/index.js'
 import {
   getPangeaVerifyBridgeStatus,
+  inspectGitRepoStatus,
   loadPangeaVerify,
+  validateKnowledgePackGitUrl,
 } from '../src/pangea-verify-bridge.js'
 
 const { Server: SshServer } = ssh2
@@ -344,11 +346,284 @@ test('WP1/WP3/WP4: report-policy guards Knowledge Pack writes, unified gateway e
     assert.equal(trainerRes.statusCode, 200, JSON.stringify(trainerRes.payload))
     assert.equal(trainerRes.payload.session_id, 'sess-trainer-01')
     assert.equal(trainerRes.payload.synced_environments, 1)
-    assert.equal(createdTitle, 'PANGEA 真机专家驯化')
+    assert.match(createdTitle, /真机知识专家/)
     assert.match(queuedPrompt, /live-test-expert\/SKILL\.md/)
     assert.match(queuedPrompt, /Dual-NIC Host/)
+    assert.ok(Array.isArray(trainerRes.payload.trainer_sessions) && trainerRes.payload.trainer_sessions.length === 1)
   } finally {
     await sshSrv.close()
+    await rm(tempDir, { recursive: true, force: true })
+  }
+})
+
+test('Dual-layer official Git sync, conflict resolution, local contribution export, and isolated trainer long-context warning + handoff', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const { mkdir } = await import('node:fs/promises')
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'pangea-dual-layer-'))
+  try {
+    const dataRoot = path.join(tempDir, 'pangea-data')
+    const remoteRepo = path.join(tempDir, 'official-remote.git')
+    const seedWork = path.join(tempDir, 'seed-work')
+    await mkdir(dataRoot, { recursive: true })
+    await mkdir(seedWork, { recursive: true })
+
+    // Create a real local bare Git repo simulating intranet official knowledge pack
+    execFileSync('git', ['init', '--bare', remoteRepo], { stdio: 'ignore' })
+    execFileSync('git', ['init'], { cwd: seedWork, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.email', 'qa@example.local'], { cwd: seedWork, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.name', 'QA Steward'], { cwd: seedWork, stdio: 'ignore' })
+
+    const loaded = await loadPangeaVerify()
+    const seedPack = new loaded.mod.KnowledgePack(seedWork)
+    const offCard = await seedPack.saveDraft({
+      id: 'setup.nas.auto_share',
+      title: '官方版按卡槽自动建共享',
+      domain: 'nas',
+      intent: '按指定卡槽自动建共享并在测后拆除',
+      required_roles: ['controller'],
+      side_effect: 'mutating',
+      precheck: ['anytest show port'],
+      execute: ['anytest create fs pangea_lv_fs1 ${resource.port_slot}'],
+      verify_effect: ['anytest show fs pangea_lv_fs1'],
+      cleanup: ['anytest delete fs pangea_lv_fs1'],
+    })
+    await seedPack.attestCard({ cardId: offCard.id, attestedBy: 'qa-lead', reason: 'official baseline' })
+    execFileSync('git', ['add', '.'], { cwd: seedWork, stdio: 'ignore' })
+    execFileSync('git', ['commit', '-m', 'init official pack'], { cwd: seedWork, stdio: 'ignore' })
+    execFileSync('git', ['remote', 'add', 'origin', remoteRepo], { cwd: seedWork, stdio: 'ignore' })
+    const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: seedWork, encoding: 'utf8' }).trim()
+    execFileSync('git', ['push', '-u', 'origin', branch], { cwd: seedWork, stdio: 'ignore' })
+
+    const envStore = new EnvironmentStore(path.join(tempDir, 'envs.json'))
+    const sshRuntime = new PangeaSshRuntime({ store: envStore })
+    const service = new LiveVerificationService({ environments: envStore, ssh: sshRuntime, runWorker: async () => ({}) })
+
+    let sessionSeq = 0
+    const mockHistoryMessages = Array.from({ length: 26 }, (_, i) => ({
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `第 ${i + 1} 轮测试消息内容`.repeat(40),
+    }))
+    const mockRuntime = {
+      apiProxy: {
+        sessions: {
+          create: async () => ({ result: { ok: true, value: { sessionId: `sess-iso-${++sessionSeq}` } } }),
+          rename: async () => ({ result: { ok: true, value: {} } }),
+          prompt: async () => ({ result: { ok: true, value: {} } }),
+          history: async () => ({ result: { ok: true, value: { messages: mockHistoryMessages } } }),
+          cancel: async () => ({ result: { ok: true, value: {} } }),
+        },
+      },
+    }
+
+    const invoke = async (method, body) => {
+      let statusCode = 0
+      let payload = null
+      const req = {
+        method,
+        url: '/api/pangea-companion/live-verification',
+        headers: { 'sec-fetch-site': 'same-origin' },
+        async *[Symbol.asyncIterator]() {
+          if (body !== undefined) yield Buffer.from(JSON.stringify(body), 'utf8')
+        },
+      }
+      const res = {
+        writeHead(code) { statusCode = code },
+        end(raw) { payload = JSON.parse(raw) },
+      }
+      await liveVerificationRouteHandler(req, res, service, null, mockRuntime, { resolveRoot: async () => dataRoot })
+      return { statusCode, payload }
+    }
+
+    // 1. Sync official repo (clone)
+    const synced = await invoke('POST', { action: 'sync-official-pack', official_git_url: remoteRepo, official_git_branch: branch })
+    assert.equal(synced.statusCode, 200, JSON.stringify(synced.payload))
+    assert.equal(synced.payload.sync.action, 'cloned')
+    assert.equal(synced.payload.verify_engine.official_card_count, 1)
+
+    // 2. Create conflicting local card + local-only card in local layer
+    const localPack = new loaded.mod.KnowledgePack(synced.payload.verify_engine.pack_dir)
+    const locConflict = await localPack.saveDraft({
+      id: 'setup.nas.auto_share',
+      title: '本地改版自动建共享',
+      domain: 'nas',
+      intent: '本地自定义版',
+      required_roles: ['controller'],
+      side_effect: 'mutating',
+      precheck: ['anytest show port'],
+      execute: ['anytest create fs pangea_lv_local ${resource.port_slot}'],
+      verify_effect: ['anytest show fs pangea_lv_local'],
+      cleanup: ['anytest delete fs pangea_lv_local'],
+    })
+    await localPack.attestCard({ cardId: locConflict.id, attestedBy: 'me', reason: 'local tweak' })
+
+    // 3. Re-pull official repo (must succeed cleanly with zero git conflict) and surface layer conflict
+    const pulled = await invoke('POST', { action: 'sync-official-pack' })
+    assert.equal(pulled.statusCode, 200, JSON.stringify(pulled.payload))
+    assert.equal(pulled.payload.sync.action, 'pulled')
+    assert.equal(pulled.payload.verify_engine.conflicts.length, 1)
+    assert.equal(pulled.payload.verify_engine.conflicts[0].card_id, 'setup.nas.auto_share')
+
+    // 4. Resolve conflict in favor of local & export contribution bundle
+    const resolved = await invoke('POST', { action: 'resolve-conflict', card_id: 'setup.nas.auto_share', choice: 'local' })
+    assert.equal(resolved.statusCode, 200)
+    assert.equal(resolved.payload.verify_engine.conflicts.length, 0)
+
+    const exported = await invoke('POST', { action: 'export-local-bundle' })
+    assert.equal(exported.statusCode, 200)
+    assert.equal(exported.payload.bundle.counts.cards, 1)
+
+    // 5. Isolated trainer session + long-context critical warning + 1-click handoff
+    const opened = await invoke('POST', { action: 'open-trainer', cwd: tempDir })
+    assert.equal(opened.statusCode, 200)
+    assert.equal(opened.payload.session_id, 'sess-iso-1')
+
+    const hist = await invoke('POST', { action: 'trainer-history', session_id: 'sess-iso-1' })
+    assert.equal(hist.statusCode, 200)
+    assert.equal(hist.payload.messages.length, 26)
+    assert.equal(hist.payload.context_metrics.turn_count, 13)
+
+    const handoff = await invoke('POST', {
+      action: 'trainer-handoff',
+      cwd: tempDir,
+      from_session_id: 'sess-iso-1',
+      last_goal: '继续实测 NFS 卡',
+    })
+    assert.equal(handoff.statusCode, 200)
+    assert.equal(handoff.payload.session_id, 'sess-iso-2')
+    assert.match(handoff.payload.bootstrap_prompt, /继续实测 NFS 卡/)
+    assert.equal(handoff.payload.trainer_sessions.length, 2)
+  } finally {
+    await rm(tempDir, { recursive: true, force: true })
+  }
+})
+
+test('Official Knowledge Pack Git URL hardening, local directory mount, and dual-directory isolation', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const { mkdir } = await import('node:fs/promises')
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'pangea-official-mount-'))
+  try {
+    const dataRoot = path.join(tempDir, 'pangea-data')
+    const localOfficialDir = path.join(tempDir, 'local-official-pack')
+    const localGitNoOriginDir = path.join(tempDir, 'local-official-git-no-origin')
+    const localPersonalDir = path.join(dataRoot, 'knowledge-pack')
+    await mkdir(dataRoot, { recursive: true })
+    await mkdir(localOfficialDir, { recursive: true })
+    await mkdir(localGitNoOriginDir, { recursive: true })
+
+    // Unit checks on validateKnowledgePackGitUrl
+    assert.equal(validateKnowledgePackGitUrl(''), '')
+    assert.equal(validateKnowledgePackGitUrl('https://git.local/qa/kp.git'), 'https://git.local/qa/kp.git')
+    assert.equal(validateKnowledgePackGitUrl('ssh://git@git.local/qa/kp.git'), 'ssh://git@git.local/qa/kp.git')
+    assert.equal(validateKnowledgePackGitUrl('git@git.local:qa/kp.git'), 'git@git.local:qa/kp.git')
+    assert.equal(validateKnowledgePackGitUrl(localOfficialDir), localOfficialDir)
+    assert.throws(
+      () => validateKnowledgePackGitUrl('http://user:secret@git.local/qa/kp.git'),
+      /明文账号密码/,
+    )
+    assert.throws(
+      () => validateKnowledgePackGitUrl('--upload-pack=bad'),
+      /格式无效/,
+    )
+
+    // Seed official plain directory (no .git) with 1 attested card
+    const loaded = await loadPangeaVerify()
+    assert.ok(loaded?.mod)
+    const offPack = new loaded.mod.KnowledgePack(localOfficialDir)
+    const offCard = await offPack.saveDraft({
+      id: 'raid.local_mount.check',
+      title: '本地挂载官方卡',
+      domain: 'raid',
+      intent: '验证无 .git 官方目录挂载与卡片合并',
+      required_roles: ['controller'],
+      side_effect: 'readonly',
+      execute: 'raid_cli show info',
+      verify_effect: 'grep -q ok',
+    })
+    await offPack.attestCard({ cardId: offCard.id, attestedBy: 'qa-lead', reason: 'local mount baseline' })
+
+    const envStore = new EnvironmentStore(path.join(tempDir, 'envs.json'))
+    const sshRuntime = new PangeaSshRuntime({ store: envStore })
+    const service = new LiveVerificationService({ environments: envStore, ssh: sshRuntime, runWorker: async () => ({}) })
+
+    const invoke = async (method, body) => {
+      let statusCode = 0
+      let payload = null
+      const req = {
+        method,
+        url: '/api/pangea-companion/live-verification',
+        headers: { 'sec-fetch-site': 'same-origin' },
+        async *[Symbol.asyncIterator]() {
+          if (body !== undefined) yield Buffer.from(JSON.stringify(body), 'utf8')
+        },
+      }
+      const res = {
+        writeHead(code) { statusCode = code },
+        end(raw) { payload = JSON.parse(raw) },
+      }
+      await liveVerificationRouteHandler(req, res, service, null, null, { resolveRoot: async () => dataRoot })
+      return { statusCode, payload }
+    }
+
+    // 1. save-settings & sync-official-pack reject plaintext credentials in HTTP/HTTPS URL
+    const badSave = await invoke('POST', {
+      action: 'save-settings',
+      official_git_url: 'http://user:secret@git.local/qa/kp.git',
+    })
+    assert.equal(badSave.statusCode, 400)
+    assert.match(badSave.payload.error, /明文账号密码/)
+
+    const badSync = await invoke('POST', {
+      action: 'sync-official-pack',
+      official_git_url: 'https://user:secret@git.local/qa/kp.git',
+    })
+    assert.equal(badSync.statusCode, 400)
+    assert.match(badSync.payload.error, /明文账号密码/)
+
+    // 2. Reject setting official_knowledge_pack_dir to the same path as local personal layer
+    const sameDirSave = await invoke('POST', {
+      action: 'save-settings',
+      knowledge_pack_dir: localPersonalDir,
+      official_knowledge_pack_dir: localPersonalDir,
+    })
+    assert.equal(sameDirSave.statusCode, 400)
+    assert.match(sameDirSave.payload.error, /物理隔离/)
+
+    // 3. Mount existing plain folder as official_knowledge_pack_dir (no Git URL)
+    const mounted = await invoke('POST', {
+      action: 'sync-official-pack',
+      official_knowledge_pack_dir: localOfficialDir,
+    })
+    assert.equal(mounted.statusCode, 200, JSON.stringify(mounted.payload))
+    assert.equal(mounted.payload.sync.action, 'linked')
+    assert.equal(mounted.payload.sync.git, null)
+    assert.equal(mounted.payload.verify_engine.official_pack_dir, localOfficialDir)
+    assert.equal(mounted.payload.verify_engine.official_mounted, true)
+    assert.equal(mounted.payload.verify_engine.official_git, null)
+    assert.equal(mounted.payload.verify_engine.official_card_count, 1)
+    assert.equal(mounted.payload.verify_engine.verified_card_count, 1)
+
+    // 4. Local .git repo without origin remote skips pull and links cleanly, and inspectGitRepoStatus redacts credentials
+    execFileSync('git', ['init'], { cwd: localGitNoOriginDir, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.email', 'qa@example.local'], { cwd: localGitNoOriginDir, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.name', 'QA'], { cwd: localGitNoOriginDir, stdio: 'ignore' })
+    await writeFile(path.join(localGitNoOriginDir, 'README.md'), '# local official git\n', 'utf8')
+    execFileSync('git', ['add', '.'], { cwd: localGitNoOriginDir, stdio: 'ignore' })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: localGitNoOriginDir, stdio: 'ignore' })
+
+    const linkedGit = await invoke('POST', {
+      action: 'sync-official-pack',
+      official_knowledge_pack_dir: localGitNoOriginDir,
+    })
+    assert.equal(linkedGit.statusCode, 200, JSON.stringify(linkedGit.payload))
+    assert.equal(linkedGit.payload.sync.action, 'linked')
+    assert.equal(linkedGit.payload.sync.git?.is_git_repo, true)
+    assert.equal(linkedGit.payload.verify_engine.official_mounted, true)
+
+    // Verify inspectGitRepoStatus redacts http://user:secret@ in origin remote_url
+    execFileSync('git', ['remote', 'add', 'origin', 'http://user:secret@git.local/qa/kp.git'], { cwd: localGitNoOriginDir, stdio: 'ignore' })
+    const redactedStatus = await inspectGitRepoStatus(localGitNoOriginDir)
+    assert.equal(redactedStatus?.remote_url, 'http://***@git.local/qa/kp.git')
+  } finally {
     await rm(tempDir, { recursive: true, force: true })
   }
 })

@@ -228,12 +228,11 @@ try {
 
   // 2. Switch to Tasks tab, open create view, verify real ACP providers & model dropdown + error/refresh recovery
   await clickButton('核验任务')
-  assert.equal(container.querySelector('[data-testid="lv-open-trainer-btn"]'), null, 'trainer button must remain hidden')
-  assert.equal(container.querySelector('[data-testid="lv-knowledge-strip"]'), null, 'knowledge pack strip must remain hidden')
-  assert.doesNotMatch(container.textContent, /驯化测试专家|切换知识包目录|专家知识包/)
+  assert.ok(container.querySelector('[data-testid="lv-open-trainer-btn"]'), 'trainer button must be visible')
+  assert.ok(container.querySelector('[data-testid="lv-knowledge-strip"]'), 'dual-layer knowledge pack strip must be visible')
+  assert.match(container.textContent, /真机知识专家|双层知识包/)
   await clickButton('新建真机核验')
   await until(() => container.textContent.includes('已确认模型：nga/default'))
-  assert.doesNotMatch(container.textContent, /Knowledge Pack|知识包|聊天驯化/)
   const providerSelect = container.querySelector('[aria-label="核验执行 Agent"]')
   assert.equal(providerSelect.value, 'pangea-nga')
   const openCodeOpt = [...providerSelect.options].find(o => o.value === 'pangea-opencode')
