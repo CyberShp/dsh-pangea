@@ -3588,6 +3588,9 @@ window.__ModuleLoader__.load({
       .pangea-lv-drawer-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid #e2e6ec; }
       .pangea-lv-drawer-body { flex: 1; overflow-y: auto; padding: 14px 18px; }
       .pangea-lv-drawer-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid #e2e6ec; background: #f8f9fb; }
+      .pangea-lv-drawer.pangea-lv-trainer-panel { width: min(960px, 95vw); }
+      .pangea-lv-drawer-foot.pangea-lv-trainer-foot { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; align-items: stretch; gap: 8px; }
+      .pangea-lv-drawer-foot.pangea-lv-trainer-foot textarea { width: 100%; min-width: 0; }
       @media(max-width: 860px) { .pangea-lv-split { grid-template-columns: 1fr; } .pangea-lv-row3 { grid-template-columns: 1fr; } }
     `
 
@@ -4835,7 +4838,7 @@ window.__ModuleLoader__.load({
           const warnLevel = trainerContext?.warning_level || 'ok'
           const pct = trainerContext ? Math.round((trainerContext.context_ratio || 0) * 100) : 0
           return h('div', { className: 'pangea-lv-modal-backdrop', 'data-testid': 'lv-trainer-drawer' },
-            h('div', { className: 'pangea-lv-drawer' },
+            h('div', { className: 'pangea-lv-drawer pangea-lv-trainer-panel' },
               h('div', { className: 'pangea-lv-drawer-head' },
                 h('div', null,
                   h('strong', { style: { fontSize: 15 } }, '真机知识专家对话（独立隔离会话）'),
@@ -4890,9 +4893,9 @@ window.__ModuleLoader__.load({
                     },
                       h('div', { style: { fontSize: 11, fontWeight: 600, color: '#5e6773', marginBottom: 4 } }, msg.role === 'user' ? '你' : '真机知识专家'),
                       msg.text))),
-              h('div', { className: 'pangea-lv-drawer-foot', style: { display: 'grid', gap: 8 } },
+              h('div', { className: 'pangea-lv-drawer-foot pangea-lv-trainer-foot', 'data-testid': 'lv-trainer-foot' },
                 h('textarea', {
-                  rows: 3,
+                  rows: 4,
                   value: trainerInput,
                   placeholder: '输入指令，如：把 setup.nas.nfs_share 草稿在当前环境按 0控1槽0口 实测转正…',
                   onChange: e => setTrainerInput(e.target.value),

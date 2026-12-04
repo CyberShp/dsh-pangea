@@ -53,6 +53,14 @@ const sshPort = sshServer.address().port
 
 let failModelProbe = false
 const runtime = {
+  apiProxy: {
+    sessions: {
+      create: async () => ({ result: { ok: true, value: { sessionId: 'trainer-dom-session-1' } } }),
+      rename: async () => ({ result: { ok: true, value: {} } }),
+      prompt: async () => ({ result: { ok: true, value: {} } }),
+      history: async () => ({ result: { ok: true, value: { messages: [] } } }),
+    },
+  },
   subagents: {
     getProvider: id => {
       if (id === 'pangea-nga') {
@@ -231,6 +239,29 @@ try {
   assert.ok(container.querySelector('[data-testid="lv-open-trainer-btn"]'), 'trainer button must be visible')
   assert.ok(container.querySelector('[data-testid="lv-knowledge-strip"]'), 'dual-layer knowledge pack strip must be visible')
   assert.match(container.textContent, /真机知识专家|双层知识包/)
+  await clickButton('真机知识专家')
+  await until(() => container.querySelector('[data-testid="lv-trainer-drawer"]') && container.querySelector('[data-testid="lv-trainer-context-pill"]'))
+  assert.equal(container.querySelector('[role="alert"]'), null, 'opening trainer drawer must not produce error banner')
+  const trainerDrawer = container.querySelector('[data-testid="lv-trainer-drawer"]')
+  const trainerPanel = trainerDrawer.querySelector('.pangea-lv-drawer.pangea-lv-trainer-panel')
+  assert.ok(trainerPanel, 'trainer drawer panel must include pangea-lv-trainer-panel')
+  const styleText = container.querySelector('style')?.textContent || ''
+  assert.match(styleText, /\.pangea-lv-drawer\.pangea-lv-trainer-panel\s*\{\s*width:\s*min\(960px,\s*95vw\);?\s*\}/)
+  const trainerFoot = trainerDrawer.querySelector('[data-testid="lv-trainer-foot"]')
+  assert.ok(trainerFoot, 'trainer drawer footer must exist')
+  const footStyle = window.getComputedStyle(trainerFoot)
+  assert.equal(footStyle.display, 'grid')
+  assert.match(footStyle.gridTemplateColumns, /minmax\(\s*0\s*,\s*1fr\s*\)/)
+  assert.equal(footStyle.justifyContent, 'stretch')
+  assert.notEqual(footStyle.justifyContent, 'flex-end')
+  const trainerTextarea = trainerFoot.querySelector('textarea')
+  assert.ok(trainerTextarea, 'trainer textarea must exist')
+  assert.equal(Number(trainerTextarea.rows), 4)
+  assert.equal(window.getComputedStyle(trainerTextarea).width, '100%')
+  const closeTrainerBtn = [...trainerDrawer.querySelectorAll('button')].find(b => b.textContent?.includes('关闭'))
+  assert.ok(closeTrainerBtn, 'trainer close button must exist')
+  await act(async () => closeTrainerBtn.click())
+  await until(() => !container.querySelector('[data-testid="lv-trainer-drawer"]'))
   await clickButton('新建真机核验')
   await until(() => container.textContent.includes('已确认模型：nga/default'))
   const providerSelect = container.querySelector('[aria-label="核验执行 Agent"]')

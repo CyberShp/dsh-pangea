@@ -1250,21 +1250,96 @@ function buildRepairPrompt({ outputPath, failureKind, failureError, record }) {
   ].join('\n')
 }
 
-export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath, configPath, maxGatewayCalls = null, hasKnowledgePack = false }) {
+function formatPreflightQuickBrief(record, knowledgeContext = null) {
+  const preflight = record?.preflight
+  const baseline = preflight?.baseline && typeof preflight.baseline === 'object' ? preflight.baseline : null
+  const snapshots = preflight?.snapshots && typeof preflight.snapshots === 'object' ? preflight.snapshots : null
+  const baselineParts = baseline ? [
+    baseline.process ? `process=${baseline.process}` : '',
+    baseline.pid ? `pid=${baseline.pid}` : '',
+    baseline.binary_path ? `binary_path=${baseline.binary_path}` : '',
+  ].filter(Boolean) : []
+
+  const snapshotKeys = snapshots ? Object.keys(snapshots) : []
+  const orderedKeys = [
+    ...['host', 'array'].filter(k => snapshotKeys.includes(k)),
+    ...snapshotKeys.filter(k => k !== 'host' && k !== 'array'),
+  ]
+  const nodeLines = []
+  for (const key of orderedKeys) {
+    const snap = snapshots[key]
+    if (!snap || typeof snap !== 'object') continue
+    const ips = Array.isArray(snap.available_data_ips) && snap.available_data_ips.length
+      ? snap.available_data_ips.join(', ')
+      : '无'
+    const nics = Array.isArray(snap.available_data_nics) && snap.available_data_nics.length
+      ? snap.available_data_nics.join(', ')
+      : '无'
+    const resolved = Array.isArray(snap.resolved_ports) && snap.resolved_ports.length
+      ? snap.resolved_ports.slice(0, 6).map(p => {
+          const pIps = Array.isArray(p.ips) && p.ips.length ? `/${p.ips.join(',')}` : ''
+          return `${p.id || p.logical_port || p.nic || '?'}(${p.nic || '-'}${pIps})`
+        }).join(', ')
+      : ''
+    const mergedTools = {
+      ...(snap.extra_cli_tools && typeof snap.extra_cli_tools === 'object' ? snap.extra_cli_tools : {}),
+      ...(snap.tool_paths && typeof snap.tool_paths === 'object' ? snap.tool_paths : {}),
+    }
+    const toolEntries = Object.entries(mergedTools).slice(0, 10).map(([name, toolPath]) => `${name}=${toolPath}`).join(', ')
+    const daemons = Array.isArray(snap.discovered_daemons) && snap.discovered_daemons.length
+      ? snap.discovered_daemons.slice(0, 6).map(d => `${d.name}(${(d.pids || []).join(',') || '-'})`).join(', ')
+      : ''
+    const parts = [
+      `data_ips=[${ips}]`,
+      `data_nics=[${nics}]`,
+      ...(resolved ? [`resolved_ports=[${resolved}]`] : []),
+      ...(toolEntries ? [`tools={${toolEntries}}`] : []),
+      ...(daemons ? [`daemons=[${daemons}]`] : []),
+    ]
+    nodeLines.push(`- ${key}: ${parts.join(' | ')}`)
+  }
+
+  const topCardIds = Array.isArray(knowledgeContext?.cards)
+    ? knowledgeContext.cards.slice(0, 6).map(c => c?.id).filter(Boolean)
+    : []
+  const presetIds = Array.isArray(knowledgeContext?.domain_presets)
+    ? knowledgeContext.domain_presets.slice(0, 6).map(p => p?.id).filter(Boolean)
+    : []
+  const matchedEntriesCount = Array.isArray(knowledgeContext?.command_references?.matched_entries)
+    ? knowledgeContext.command_references.matched_entries.length
+    : 0
+  const hasKnowledgeSummary = topCardIds.length > 0 || presetIds.length > 0 || matchedEntriesCount > 0
+
+  if (baselineParts.length === 0 && nodeLines.length === 0 && !hasKnowledgeSummary) return ''
+
+  const lines = ['【Stage-0 实测环境与工具速查卡（宿主已探明，严禁重复摸底）】']
+  if (baselineParts.length > 0) {
+    lines.push(`- baseline: ${baselineParts.join(' | ')}`)
+  }
+  lines.push(...nodeLines)
+  if (hasKnowledgeSummary) {
+    lines.push(`- knowledge_catalog: cards=[${topCardIds.join(', ') || '无'}] | domain_presets=[${presetIds.join(', ') || '无'}] | command_references命中=${matchedEntriesCount}条`)
+  }
+  return lines.join('\n')
+}
+
+export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath, configPath, maxGatewayCalls = null, hasKnowledgePack = false, knowledgeContext = null }) {
   const cli = `node "${posixPath(cliPath)}"`
   const cfgFlag = `--config "${posixPath(configPath)}"`
   const callCapClause = Number.isInteger(maxGatewayCalls) && maxGatewayCalls > 0
     ? `单次任务总调用上限 ${maxGatewayCalls} 次；`
     : ''
+  const quickBrief = formatPreflightQuickBrief(record, knowledgeContext)
   return [
     '你正在执行 PANGEA「真机风险动态核验」任务。所有远端真机 SSH 操作必须且只能通过宿主受控网关 CLI 执行，严禁尝试直接 ssh 或读取凭据文件。',
     `任务输入 JSON：${posixPath(inputPath)}（含待核验风险/用例完整步骤与双判据、打桩 points/profiles、环境业务拓扑与激励工具手册、冻结测试工具参考路径，以及 Stage-0 自动探测的 baseline 业务进程、port_map/resolved_ports 卡槽位映射、pgd/diagnose_usr/itest 等诊断工具路径 tool_paths/extra_cli_tools）。`,
+    ...(quickBrief ? ['', quickBrief] : []),
     ...(hasKnowledgePack ? [
       '已挂载只读 Knowledge Pack 与领域先验规范（见 input.json.knowledge_catalog，已自动合并官方只读层 + 本地个人层）：',
       '- 优先读取 knowledge_catalog.domain_presets（已内置及内网补充的工具交互与模块号规范，如 pgd/anytest 单行发送、diagnose_usr/diagsh --attach=*21(devm)/*12(appdata)、1823 卡 hinicadm3 / 1822 卡 hinicadm），严禁对这些已知工具盲试 --help 或无输入裸跑 pgd/diagnose_usr 卡死在 ">" 交互提示符。',
       '- Top 命中的正式能力卡（knowledge_catalog.cards）已直接内联完整 precheck / execute / verify_effect / cleanup 四段步骤模板，直接按本次任务卡槽/参数套用即可；另可复用 command_references.sheets 与白盒 code_cli_hints。',
       '- 严禁修改官方或本地知识包文件；若某张卡片或参考表的 topology_tags / environment_scope / precheck 与当前环境组网不适用，请直接跳过（not_applicable），不要强行执行、也不要误记进 card_feedback；仅当适用组网前提满足但正式卡片命令在当前固件版本失效时，才在最终结果 JSON 的可选字段 card_feedback:[{card_id,command_id,error_summary}] 中记账。',
-      '- command_references 属于未在当前环境实证的操作参考，使用前须先以只读命令核对工具路径、对象与参数，再按需执行。',
+      '- command_references.matched_entries 已内联匹配的操作命令参考：只要所需工具已在 Stage-0 快照（tool_paths / extra_cli_tools）就位，严禁先单独跑只读命令核对工具路径或试探参数语法——直接按命令集组装执行，遇实际报错再根据回显排障修正！',
     ] : []),
     `最终结果 JSON 写入路径：${posixPath(outputPath)}。`,
     '',
@@ -1298,14 +1373,17 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     '- 直接复用 input.json.preflight（含 baseline 自动探测的业务进程/PID/二进制或 .so 路径、snapshots 中的 discovered_daemons、tool_paths 主力工具 pgd / diagnose_usr / itest 绝对路径及 extra_cli_tools 附加诊断工具），禁止对已知的网卡、PID、常见工具做重复单行探活。',
     '- 同一节点多步检查或操作合并写入 scratch 脚本通过 --cmd-file 一次执行；多条清理优先通过 register-cleanup --items-file 一次批量登记。',
     '',
-    '四级命令寻址优先级与全自动建拆业务规则（严禁凭空猜测私有命令）：',
+    '乐观直达快车道（读到命令先行动，遇错再解决）与四级命令寻址纪律（严禁凭空猜测私有命令）：',
+    '- 严禁在动手前分多轮摸网口、摸 IP、摸可用工具、试探交互命令语法或单独跑一轮观察命令确认（Stage-0 速查卡已探明以上事实）。',
     '1. 控桩与查命中：严格按 input.json 的 points[].enable / disable / observe 与 profiles[].safety 操作（如 pgd / diagnose_usr -> attach 或 /dev/shm 单次控制文件）。',
-    '2. 业务激励与自动建业务命令来源（按优先级依次读取）：① input.json.instructions（含本次任务指定的卡件/槽位与业务目标）→ ② knowledge_catalog（已内联正文的 setup.* 自动建拆业务卡、stimulus.*/fault.* 激励卡与命令参考表）→ ③ environment.service_topology 与 environment.stimulus_playbook → ④ profiles[].steps、targets[].tool_notes 与本地冻结的 tool_reference_files。',
-    '3. Phase 1 只读探活（零副作用）：结合 preflight 快照一次性确认激励工具（优先查 snapshots.array.tool_paths 中的 pgd、diagnose_usr、itest 及 extra_cli_tools）、可用业务端口/卡槽位与日志可读。',
-    '   - 自动配业务与对偶拆除原则：实验室默认仅保证 SSH 与物理组网连通，业务对象（LUN / 文件系统共享 / 挂载点）未必预先建好。若现场尚未建好业务对象，严禁直接判 blocked！请优先依据 knowledge_catalog 中的 `setup.*` 能力卡或命令参考，在 `register-cleanup` 先登记逆序拆除命令后，使用 `pangea_lv_` 前缀自动创建本次临时业务对象并完成核验，收尾时精确拆除本次新建的 `pangea_lv_*` 对象（严禁删除环境原有对象）。',
+    '2. 业务激励与自动建业务命令来源（按优先级依次读取）：① input.json.instructions（含本次任务指定的卡件/槽位与业务目标）→ ② knowledge_catalog（已内联正文的 cards、command_references.matched_entries、domain_presets）→ ③ environment.service_topology 与 environment.stimulus_playbook → ④ profiles[].steps、targets[].tool_notes 与本地冻结的 tool_reference_files。',
+    '3. 乐观直达执行（跳过单独的只读探活回合）：只要 instructions、knowledge_catalog（cards / command_references / domain_presets）、stimulus_playbook 或 points 已提供控桩、业务交互与观察日志命令且所需工具已在 Stage-0 快照就位：',
+    '   - 第一步直接调用 register-cleanup（优先 `--items-file` 一次批量登记撤桩与 `pangea_lv_*` 临时业务对象逆序拆除命令，拆除命令可带 `|| true` 幂等容错）解锁 ARMED；',
+    '   - 第二步直接用 `--cmd-file` 合并脚本一次性下发「（若现场未建好业务对象则依据 setup.* 或命令参考使用 `pangea_lv_` 前缀自动创建临时业务对象，严禁删除环境原有对象）→ 开桩 → 业务激励 → 读取 Array 实际命中日志（observe）与业务现象」。',
+    '4. 遇错按需最小化诊断与平台异构拓扑防误判铁律：',
+    '   - 仅当合并脚本执行返回非预期错误、桩命中为 0（hits=0）或确实无匹配命令参考时，再针对具体报错做最小化诊断（如查双端业务口连通性、查 pgd/diagnose_usr/itest 或读取 command_references.sheets[].path 全表），修复后重跑，最后主动撤桩/拆除本次 `pangea_lv_*` 对象并写入结果 JSON。',
     '   - 平台异构拓扑防误判铁律：host 端点本身很可能是另一台存储阵列（阵列间互联跑文件存储），且 NAS 业务可能由平台 itest 工具在用户态/阵列框架内模拟，节点上并不会出现常规 Linux NFS/SMB 命令或系统进程（如 mount.nfs、showmount、exportfs、nfsstat、nfsd、rpcbind、smbd）及块设备/LUN/fio。严禁在 host（或 array）上检测到上述标准 Linux nfs/smb/mount 命令或进程不存在就直接退出或判 blocked！未见标准 OS 命令/进程时，必须继续排查双端（host 与 array）的 pgd、diagnose_usr、extra_cli_tools、discovered_daemons 以及平台 itest 工具。',
     '   - 仅当排查完标准工具、pgd / diagnose_usr 等领域 CLI、knowledge_catalog 与平台 itest 后仍确认缺少可用激励手段、或目标硬件/卡槽物理离线时，才停机输出 verdict="blocked" 并写明缺什么，严禁硬闯或瞎凑无关命令。',
-    '4. Phase 2–4 解锁激励与判定：① 先 register-cleanup 登记撤桩与临时业务对象逆序拆除命令解锁 ARMED → ② 按需自动建临时业务对象、开桩并下发业务激励 → ③ 核验 Array 实际命中日志（observe）与系统后果（对照 targets[].external_observation 与 exclusion_condition）→ ④ 主动撤桩、拆除本次临时对象并核验真机恢复。',
     '',
     '刚性刹车纪律与四态枚举：',
     '- 宿主网关内置防误操作安全带（拦截整机 reboot/poweroff/mkfs/分区破坏/sysrq/断管理口/向管理口打流/杀 sshd 等高危命令，并非安全沙箱）；每个目标必须引用真实 command_id，禁止伪造。',
@@ -1814,6 +1892,7 @@ export class LiveVerificationService {
           configPath: gatewayConfigPath,
           maxGatewayCalls: effectiveMaxCalls,
           hasKnowledgePack: Boolean(kpBridge.context),
+          knowledgeContext: kpBridge.context,
         })
         const targetKeys = record.targets.map(t => t.target_key)
         const requireNonZeroHits = record.mode === 'fault_injection' && Array.isArray(points) && points.length > 0
@@ -2166,6 +2245,7 @@ export class LiveVerificationService {
         configPath: gatewayConfigPath,
         maxGatewayCalls: effectiveMaxCalls,
         hasKnowledgePack: Boolean(kpBridge.context),
+        knowledgeContext: kpBridge.context,
       })
       const targetKeys = record.targets.map(t => t.target_key)
       const requireNonZeroHits = record.mode === 'fault_injection' && Array.isArray(points) && points.length > 0

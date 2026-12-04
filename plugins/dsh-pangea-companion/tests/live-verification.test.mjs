@@ -2012,14 +2012,31 @@ test('createLiveVerificationRunner handles text salvage, failure-specific repair
       && /修复轮异常：context window exceeded/.test(err.message),
   )
 
-  // 9. buildVerificationPrompt includes closing discipline and array-to-array file storage / itest NAS topology guidance
+  // 9. buildVerificationPrompt includes closing discipline, inline Stage-0 quick brief, optimistic direct lane, and array-to-array file storage / itest NAS topology guidance
   const promptText = buildVerificationPrompt({
-    record: makeRecord('lv-prompt'),
+    record: {
+      ...makeRecord('lv-prompt'),
+      preflight: {
+        baseline: { process: 'osm_service_mgr', pid: '4321', binary_path: '/OSM/bin/osm_service_mgr' },
+        snapshots: {
+          array: {
+            available_data_nics: ['eth_p0'],
+            available_data_ips: ['192.168.100.21'],
+            tool_paths: { anytest: '/OSM/bin/anytest' },
+          },
+        },
+      },
+    },
     inputPath: '/tmp/scratch/input.json',
     outputPath: '/tmp/scratch/result.json',
     cliPath: '/tmp/cli.mjs',
     configPath: '/tmp/scratch/.gateway.json',
     hasKnowledgePack: true,
+    knowledgeContext: {
+      cards: [{ id: 'setup.nas.share' }],
+      domain_presets: [{ id: 'cli-interactive-base' }],
+      command_references: { matched_entries: [{ command: 'anytest run' }] },
+    },
   })
   assert.match(promptText, /结束回合前必须将上述纯 JSON 实际写入 \/tmp\/scratch\/result\.json/)
   assert.match(promptText, /未写出结果文件将被宿主直接判为核验失败/)
@@ -2030,6 +2047,11 @@ test('createLiveVerificationRunner handles text salvage, failure-specific repair
   assert.match(promptText, /command_references/)
   assert.match(promptText, /topology_tags/)
   assert.match(promptText, /not_applicable/)
+  assert.match(promptText, /pangea_lv_/)
+  assert.match(promptText, /\/OSM\/bin\/anytest/)
+  assert.match(promptText, /192\.168\.100\.21/)
+  assert.match(promptText, /乐观直达快车道/)
+  assert.doesNotMatch(promptText, /使用前须先以只读命令核对/)
 
   // 10. Stage-0 probe checks mount/showmount/itest and network isolation blocks NAS mount against management IP
   const probeCmd = buildStage0ProbeCommand()
