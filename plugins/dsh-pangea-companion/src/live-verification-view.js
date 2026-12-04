@@ -249,9 +249,6 @@ export function createLiveVerificationWorkspace(React) {
           setOfficialPackDirInput(prev => prev || lvRes.verify_engine.official_pack_dir || '')
           setOfficialGitUrlInput(prev => prev || lvRes.verify_engine.official_git_url || '')
           setOfficialGitBranchInput(prev => prev || lvRes.verify_engine.official_git_branch || '')
-          if (packDir) {
-            setCreateForm(prev => prev.knowledge_pack_dir ? prev : ({ ...prev, knowledge_pack_dir: packDir }))
-          }
         }
         if (Array.isArray(lvRes.trainer_sessions)) {
           setTrainerSessions(lvRes.trainer_sessions)
@@ -1099,7 +1096,6 @@ export function createLiveVerificationWorkspace(React) {
           setOfficialPackDirInput(res.verify_engine.official_pack_dir || '')
           setOfficialGitUrlInput(res.verify_engine.official_git_url || '')
           setOfficialGitBranchInput(res.verify_engine.official_git_branch || '')
-          setCreateForm(prev => ({ ...prev, knowledge_pack_dir: res.verify_engine.pack_dir || '' }))
         }
         setPackEditing(false)
         setNotice('已保存双层知识包配置（官方只读层 + 本地个人层）')
