@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-import { readFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { extractResultCandidateObject, validateVerificationResult } from './live-verification-result.js'
 
 function parseArgs(argv) {
   const [command, ...rest] = argv
@@ -9,11 +12,108 @@ function parseArgs(argv) {
     if (!token.startsWith('--')) throw new Error(`unexpected argument: ${token}`)
     const key = token.slice(2)
     const value = rest[i + 1]
+    if (key === 'stdin' && (value === undefined || value.startsWith('--'))) {
+      flags.stdin = true
+      continue
+    }
     if (value === undefined) throw new Error(`missing value for --${key}`)
     flags[key] = value
     i += 1
   }
   return { command, flags }
+}
+
+async function readStdinText() {
+  const chunks = []
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+async function submitResult(flags) {
+  const cfgPath = flags.config
+  if (!cfgPath && !flags.output) {
+    throw new Error('缺少 --config 或 --output 参数')
+  }
+  let cfg = {}
+  let scratchDir = ''
+  if (cfgPath) {
+    cfg = JSON.parse(await readFile(cfgPath, 'utf8'))
+    scratchDir = path.dirname(path.resolve(cfgPath))
+  }
+  const outputPath = flags.output || cfg.output_path || path.join(scratchDir, 'result.json')
+  const inputPath = flags.input || cfg.input_path || (scratchDir ? path.join(scratchDir, 'input.json') : '')
+  const transcriptPath = flags.transcript || cfg.transcript_path || (scratchDir ? path.join(path.dirname(scratchDir), 'ssh-transcript.jsonl') : '')
+
+  let rawText
+  if (flags.file) {
+    rawText = await readFile(flags.file, 'utf8')
+  } else if (flags.json !== undefined) {
+    rawText = flags.json
+  } else if (flags.stdin || !process.stdin.isTTY) {
+    rawText = await readStdinText()
+  } else {
+    throw new Error('请通过 --file、--json 或 --stdin 提供结果 JSON')
+  }
+
+  const candidateObj = extractResultCandidateObject(rawText)
+  if (!candidateObj) {
+    throw new Error('提交的内容不是合法 JSON 对象')
+  }
+
+  let targetKeys = []
+  let requireNonZeroHits = false
+  let preflightCommandIds = []
+  if (inputPath) {
+    try {
+      const input = JSON.parse(await readFile(inputPath, 'utf8'))
+      targetKeys = Array.isArray(input?.targets) ? input.targets.map(t => t?.target_key).filter(Boolean) : []
+      requireNonZeroHits = input?.mode === 'fault_injection' && Array.isArray(input?.points) && input.points.length > 0
+      preflightCommandIds = Array.isArray(input?.preflight?.command_ids) ? input.preflight.command_ids.filter(Boolean) : []
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err
+    }
+  }
+
+  const validCommandIds = new Set(preflightCommandIds)
+  if (transcriptPath) {
+    try {
+      const transcriptText = await readFile(transcriptPath, 'utf8')
+      for (const line of transcriptText.split(/\r?\n/)) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        try {
+          const row = JSON.parse(trimmed)
+          if (typeof row?.command_id === 'string' && row.command_id.trim()) {
+            validCommandIds.add(row.command_id.trim())
+          }
+        } catch {}
+      }
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err
+    }
+  }
+
+  const checked = validateVerificationResult(candidateObj, { targetKeys, validCommandIds, requireNonZeroHits })
+  if (!checked.ok) {
+    throw new Error(`结果校验未通过：${checked.error}`)
+  }
+
+  await mkdir(path.dirname(outputPath), { recursive: true })
+  const tmpPath = `${outputPath}.${randomUUID()}.tmp`
+  try {
+    await writeFile(tmpPath, `${JSON.stringify(checked.value, null, 2)}\n`, 'utf8')
+    await rename(tmpPath, outputPath)
+  } catch (error) {
+    await rm(tmpPath, { force: true }).catch(() => {})
+    throw error
+  }
+  return {
+    ok: true,
+    output_path: outputPath,
+    items_count: checked.value.items.length,
+  }
 }
 
 async function callGateway(endpoint, body, configPath) {
@@ -51,7 +151,7 @@ async function readCommand(flags) {
 
 async function main() {
   const { command, flags } = parseArgs(process.argv.slice(2))
-  if (!command) throw new Error('usage: live-verification-cli.mjs <exec|bg-start|bg-read|bg-stop|interactive|register-cleanup> ...')
+  if (!command) throw new Error('usage: live-verification-cli.mjs <exec|bg-start|bg-read|bg-stop|interactive|register-cleanup|submit-result> ...')
   let result
   const cfg = flags.config
   if (command === 'status') {
@@ -130,6 +230,8 @@ async function main() {
     }
   } else if (command === 'run-cleanups') {
     result = await callGateway('/run-cleanups', {}, cfg)
+  } else if (command === 'submit-result') {
+    result = await submitResult(flags)
   } else {
     throw new Error(`unknown command: ${command}`)
   }

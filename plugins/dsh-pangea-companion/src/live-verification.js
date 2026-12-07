@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { appendFile, chmod, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, readFile, readdir, realpath, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeTaskStoreFile } from './task-store.js'
@@ -16,13 +16,29 @@ import {
   readVerifySettings,
   recordLiveVerificationCardFeedback,
 } from './pangea-verify-bridge.js'
+import {
+  LIVE_VERDICT_VALUES,
+  collectJsonCandidates,
+  hasPositiveHitCount,
+  readResultJson,
+  salvageResultFromTurnText,
+  validateVerificationResult,
+} from './live-verification-result.js'
+
+export {
+  LIVE_VERDICT_VALUES,
+  collectJsonCandidates,
+  hasPositiveHitCount,
+  readResultJson,
+  salvageResultFromTurnText,
+  validateVerificationResult,
+}
 
 const CLI_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'live-verification-cli.mjs')
 const VERIFY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const ACTIVE_STATUSES = new Set(['preflight', 'running'])
 const MAX_TRANSCRIPT_FIELD = 16000
-
-export const LIVE_VERDICT_VALUES = Object.freeze(['confirmed', 'excluded', 'not_triggered', 'blocked'])
+const INLINE_VERIFY_INPUT_MAX_CHARS = 32000
 
 export const LIVE_VERDICT_LABELS = Object.freeze({
   confirmed: '风险实锤',
@@ -949,252 +965,57 @@ function readBodyJson(req, limit = 1024 * 1024) {
   })
 }
 
-const NON_HIT_METADATA_KEYS = new Set([
-  'retry', 'retries', 'attempt', 'attempts', 'duration', 'duration_ms', 'elapsed', 'elapsed_ms',
-  'timeout', 'timeout_ms', 'exit', 'exit_code', 'status', 'status_code', 'code', 'pid', 'port',
-  'ms', 'sec', 'secs', 'seconds', 'rc', 'errno',
-])
-
-export function hasPositiveHitCount(hits, { pointIds = [] } = {}) {
-  const text = String(hits ?? '').trim()
-  if (!text) return false
-  const allowedIds = new Set(
-    (Array.isArray(pointIds) ? pointIds : [])
-      .map(v => String(v || '').trim().toLowerCase())
-      .filter(Boolean),
-  )
-  const kvRegex = /([A-Za-z0-9._-]+)\s*[:=]\s*(\d+)/g
-  let matchedAnyKv = false
-  let match
-  while ((match = kvRegex.exec(text)) !== null) {
-    matchedAnyKv = true
-    const key = match[1].toLowerCase()
-    const count = Number(match[2])
-    if (NON_HIT_METADATA_KEYS.has(key)) continue
-    if (allowedIds.size > 0 && !allowedIds.has(key) && key !== 'hit' && key !== 'hits') continue
-    if (count > 0) return true
-  }
-  if (matchedAnyKv) return false
-  return /^\d+$/.test(text) && Number(text) > 0
-}
-
-export function validateVerificationResult(result, { targetKeys = [], validCommandIds = new Set(), requireNonZeroHits = false, pointIdsByTarget = null } = {}) {
-  if (!result || typeof result !== 'object' || Array.isArray(result)) {
-    return { ok: false, error: '结果 JSON 必须是对象' }
-  }
-  if (!Array.isArray(result.items) || result.items.length === 0) {
-    return { ok: false, error: '结果 JSON 必须包含非空 items 数组' }
-  }
-  const expectedSet = new Set(targetKeys)
-  const seen = new Set()
-  const normalizedItems = []
-  for (const item of result.items) {
-    if (!item || typeof item !== 'object') return { ok: false, error: 'items 元素必须是对象' }
-    const targetKey = typeof item.target_key === 'string' ? item.target_key.trim() : ''
-    if (!targetKey) return { ok: false, error: 'items[].target_key 不能为空' }
-    if (expectedSet.size > 0 && !expectedSet.has(targetKey)) {
-      return { ok: false, error: `items[].target_key「${targetKey}」不在本次核验目标列表中` }
-    }
-    if (seen.has(targetKey)) return { ok: false, error: `items[].target_key「${targetKey}」重复` }
-    seen.add(targetKey)
-    const verdict = typeof item.verdict === 'string' ? item.verdict.trim() : ''
-    if (!LIVE_VERDICT_VALUES.includes(verdict)) {
-      return { ok: false, error: `items[${targetKey}].verdict 无效（须为 ${LIVE_VERDICT_VALUES.join(' / ')}）` }
-    }
-    const hits = typeof item.hits === 'string' ? item.hits.trim() : ''
-    const evidenceIds = Array.isArray(item.evidence_command_ids)
-      ? [...new Set(item.evidence_command_ids.map(v => typeof v === 'string' ? v.trim() : '').filter(Boolean))]
-      : []
-    if (verdict !== 'blocked' && evidenceIds.length === 0) {
-      return { ok: false, error: `items[${targetKey}] 给出 ${verdict} 结论时必须提供至少一条真实 evidence_command_ids` }
-    }
-    for (const cmdId of evidenceIds) {
-      if (!validCommandIds.has(cmdId)) {
-        return { ok: false, error: `items[${targetKey}] 引用了不存在的 command_id「${cmdId}」（必须引用宿主 SSH 网关实际返回的 command_id）` }
-      }
-    }
-    normalizedItems.push({
-      target_key: targetKey,
-      verdict,
-      hits,
-      evidence_command_ids: evidenceIds,
-      observed_behavior: typeof item.observed_behavior === 'string' ? item.observed_behavior.trim() : '',
-      cleanup_verified: item.cleanup_verified === true,
-      notes: typeof item.notes === 'string' ? item.notes.trim() : '',
-    })
-  }
-  for (const key of expectedSet) {
-    if (!seen.has(key)) return { ok: false, error: `缺少目标「${key}」的核验结论` }
-  }
-  return {
-    ok: true,
-    value: {
-      summary: typeof result.summary === 'string' ? result.summary.trim() : '',
-      items: normalizedItems,
-      ...(Array.isArray(result.card_feedback) && result.card_feedback.length ? { card_feedback: result.card_feedback } : {}),
-    },
-  }
-}
-
 const RESULT_SCHEMA_EXAMPLE = '{"summary":"总体核验摘要","items":[{"target_key":"<输入中的target_key>","verdict":"confirmed|excluded|not_triggered|blocked","hits":"如 INJ-001=1","evidence_command_ids":["cmd-0001"],"observed_behavior":"实际观察到的现象与关键日志","cleanup_verified":true,"notes":"补充说明或排查建议"}]}'
 
-function sliceBalancedJsonObject(text, start, budget) {
-  let depth = 0
-  let inString = false
-  let escaped = false
-  const limit = Math.min(text.length, start + Math.max(0, budget))
-  for (let i = start; i < limit; i += 1) {
-    const ch = text[i]
-    if (inString) {
-      if (escaped) {
-        escaped = false
-      } else if (ch === '\\') {
-        escaped = true
-      } else if (ch === '"') {
-        inString = false
-      }
-      continue
-    }
-    if (ch === '"') {
-      inString = true
-    } else if (ch === '{') {
-      depth += 1
-    } else if (ch === '}') {
-      depth -= 1
-      if (depth === 0) return { raw: text.slice(start, i + 1), end: i, steps: i - start + 1 }
-    }
-  }
-  return { raw: null, end: start, steps: limit - start }
-}
-
-function collectJsonCandidates(rawText) {
-  const cleaned = String(rawText ?? '').replace(/^\uFEFF/, '').trim()
-  if (!cleaned) return { cleaned: '', directError: null, candidates: [] }
-
+async function readWorkerDiagnosticsSummary(worker) {
+  let diag
   try {
-    return {
-      cleaned,
-      directError: null,
-      candidates: [{ value: JSON.parse(cleaned), source: 'direct', index: 0 }],
-    }
-  } catch (err) {
-    const directError = err instanceof Error ? err.message : String(err)
-    const byRaw = new Map()
-    const pushIfValid = (text, source, index) => {
-      const trimmed = String(text ?? '').replace(/^\uFEFF/, '').trim()
-      if (!trimmed) return false
-      const prev = byRaw.get(trimmed)
-      if (prev) {
-        if (index > prev.index) prev.index = index
-        if (source === 'fence') prev.source = 'fence'
-        return true
-      }
-      try {
-        const value = JSON.parse(trimmed)
-        byRaw.set(trimmed, { value, source, index })
-        return true
-      } catch {
-        return false
-      }
-    }
-
-    const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi
-    let match
-    while ((match = fenceRe.exec(cleaned)) !== null) {
-      pushIfValid(match[1], 'fence', match.index)
-    }
-
-    let workBudget = 2_000_000
-    let pos = 0
-    while (pos < cleaned.length && workBudget > 0) {
-      const start = cleaned.indexOf('{', pos)
-      if (start < 0) break
-      const sliced = sliceBalancedJsonObject(cleaned, start, workBudget)
-      workBudget -= sliced.steps
-      if (sliced.raw && pushIfValid(sliced.raw, 'balanced', start)) {
-        pos = sliced.end + 1
-      } else {
-        pos = start + 1
-      }
-    }
-
-    const candidates = [...byRaw.values()].sort((a, b) => a.index - b.index)
-    return { cleaned, directError, candidates }
+    diag = await worker?.readDiagnostics?.()
+  } catch {
+    return null
   }
-}
-
-export async function readResultJson(outputPath) {
-  const displayPath = posixPath(outputPath)
-  let rawText
-  try {
-    rawText = await readFile(outputPath, 'utf8')
-  } catch (error) {
-    if (error?.code === 'ENOENT') {
-      return { ok: false, kind: 'missing', error: `结果文件未生成（worker 未写入 ${displayPath}）` }
-    }
-    return {
-      ok: false,
-      kind: 'invalid_json',
-      error: `无法读取结果文件（${displayPath}）：${error instanceof Error ? error.message : String(error)}`,
-    }
-  }
-
-  const { cleaned, directError, candidates } = collectJsonCandidates(rawText)
-  if (!cleaned) {
-    return { ok: false, kind: 'missing', error: `结果文件为空（worker 未写入有效内容：${displayPath}）` }
-  }
-  if (candidates.length === 1 && candidates[0].source === 'direct') {
-    return { ok: true, kind: 'ok', value: candidates[0].value }
-  }
-
-  const usable = candidates.filter(c =>
-    c.source === 'fence'
-    || (c.value && typeof c.value === 'object' && !Array.isArray(c.value) && (Array.isArray(c.value.items) || c.index === 0)),
-  )
-  if (usable.length > 0) {
-    const withItems = usable.filter(c => c.value && typeof c.value === 'object' && !Array.isArray(c.value) && Array.isArray(c.value.items))
-    const chosen = withItems.length > 0 ? withItems[withItems.length - 1] : usable[usable.length - 1]
-    return { ok: true, kind: 'ok', value: chosen.value }
-  }
-
+  if (!diag || typeof diag !== 'object' || Array.isArray(diag)) return null
+  const errorSummary = typeof diag.errorSummary === 'string' ? diag.errorSummary.trim().slice(0, 500) : ''
+  const stderrSummary = typeof diag.stderrSummary === 'string' ? diag.stderrSummary.trim().slice(0, 500) : ''
+  const permissionPaths = Array.isArray(diag.lastPermissionPaths)
+    ? diag.lastPermissionPaths.map(p => String(p ?? '').trim()).filter(Boolean).slice(0, 4)
+    : []
   return {
-    ok: false,
-    kind: 'invalid_json',
-    error: `结果文件不是合法 JSON（${displayPath}${directError ? `：${directError}` : ''}）`,
+    model: diag.model ?? null,
+    tool_calls: Number.isFinite(diag.toolCalls) ? diag.toolCalls : null,
+    tool_failures: Number.isFinite(diag.toolFailures) ? diag.toolFailures : null,
+    message_chunks: Number.isFinite(diag.messageChunks) ? diag.messageChunks : null,
+    process_exited: Boolean(diag.processExited),
+    exit_code: diag.exitCode ?? null,
+    exit_signal: diag.exitSignal ?? null,
+    last_tool_kind: diag.lastToolKind ?? null,
+    last_tool_name: diag.lastToolName ?? null,
+    last_tool_status: diag.lastToolStatus ?? null,
+    last_permission_kind: diag.lastPermissionKind ?? null,
+    last_permission_decision: diag.lastPermissionDecision ?? null,
+    last_permission_paths: permissionPaths,
+    error_code: diag.errorCode ?? null,
+    error_summary: errorSummary,
+    stderr_summary: stderrSummary,
   }
 }
 
-function extractTurnText(turnOutcome) {
-  if (!turnOutcome) return ''
-  if (typeof turnOutcome === 'string') return turnOutcome
-  if (typeof turnOutcome.output === 'string') return turnOutcome.output
-  if (Array.isArray(turnOutcome.output)) {
-    return turnOutcome.output
-      .map(item => {
-        if (typeof item === 'string') return item
-        if (item && typeof item === 'object' && typeof item.text === 'string' && (!item.type || item.type === 'text')) {
-          return item.text
-        }
-        return ''
-      })
-      .join('')
+function formatWorkerDiagnostics(diag) {
+  if (!diag || typeof diag !== 'object') return ''
+  const parts = []
+  if (diag.last_permission_decision === 'reject') {
+    parts.push(`文件写权限被拒(${diag.last_permission_kind || 'edit'}: ${(diag.last_permission_paths || []).join(', ') || '未知路径'})`)
   }
-  if (typeof turnOutcome.text === 'string') return turnOutcome.text
-  return ''
-}
-
-export function salvageResultFromTurnText(turnOutcome, validateOutput) {
-  if (typeof validateOutput !== 'function') return { ok: false }
-  const text = extractTurnText(turnOutcome)
-  if (!text || !text.trim()) return { ok: false }
-  const { candidates } = collectJsonCandidates(text)
-  for (let i = candidates.length - 1; i >= 0; i -= 1) {
-    const candidate = candidates[i].value
-    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue
-    const checked = validateOutput(candidate)
-    if (checked?.ok) return { ok: true, value: checked.value }
+  if (diag.error_summary) {
+    parts.push(`执行器错误=${diag.error_summary}`)
   }
-  return { ok: false }
+  if (!diag.error_summary && diag.stderr_summary && (diag.tool_calls === 0 || diag.process_exited)) {
+    parts.push(`stderr=${diag.stderr_summary.split(/\r?\n/)[0].slice(0, 240)}`)
+  }
+  if (diag.tool_calls === 0) {
+    parts.push('worker 未发起任何工具调用')
+  }
+  return parts.join('，')
 }
 
 function formatTurnStopDiagnostic(turn) {
@@ -1214,18 +1035,26 @@ function formatTurnStopDiagnostic(turn) {
   return parts.join('，')
 }
 
-function buildRepairPrompt({ outputPath, failureKind, failureError, record }) {
+function buildRepairPrompt({ outputPath, failureKind, failureError, record, cliPath = '', configPath = '', textValidationError = '' }) {
   const displayPath = posixPath(outputPath)
   const targetKeys = Array.isArray(record?.targets)
     ? record.targets.map(t => t?.target_key).filter(Boolean)
     : []
   const targetLine = targetKeys.length ? `本次必须覆盖的全部 target_key：${targetKeys.join('、')}` : ''
+  const submitHint = cliPath && configPath
+    ? `也可以直接执行 \`node "${posixPath(cliPath)}" submit-result --config "${posixPath(configPath)}" --stdin\`（或 \`--file <scratch内JSON文件>\`）完成校验并写入 ${displayPath}，避免文件写工具权限拦截。`
+    : ''
+  const textErrorNote = textValidationError
+    ? `注意：你在上一回合对话文本中输出了候选 JSON，但既未写入结果文件，且存在字段校验错误：${textValidationError}。请一并修正后再落盘。`
+    : ''
 
   if (failureKind === 'missing') {
     return [
       `宿主校验失败：${failureError}`,
       `你上一回合结束时未把结果 JSON 写入 ${displayPath}（仅在对话中回复文本不会生效）。`,
+      ...(textErrorNote ? [textErrorNote] : []),
       ...(targetLine ? [targetLine] : []),
+      ...(submitHint ? [submitHint] : []),
       `请立即将纯 JSON 结果写入文件 ${displayPath}（严禁只回复文字不落盘），格式如下：`,
       RESULT_SCHEMA_EXAMPLE,
       '要求：保留已完成的真实核验事实与宿主网关实际返回的 command_id；若仍有目标未完成核验或受环境限制，请将该目标的 verdict 设为 "blocked" 并在 observed_behavior/notes 说明原因；写完文件后立即结束回合。',
@@ -1236,7 +1065,9 @@ function buildRepairPrompt({ outputPath, failureKind, failureError, record }) {
     return [
       `宿主校验失败：${failureError}`,
       `${displayPath} 中的内容无法解析为合法 JSON。`,
+      ...(textErrorNote ? [textErrorNote] : []),
       ...(targetLine ? [targetLine] : []),
+      ...(submitHint ? [submitHint] : []),
       `请保留已完成的真实核验事实，直接覆写 ${displayPath} 为严格合法的纯 JSON 对象（不要包含 Markdown 代码围栏、注释、尾逗号或前后说明文字），格式如下：`,
       RESULT_SCHEMA_EXAMPLE,
       '覆写并确认文件为合法 JSON 后立即结束回合。',
@@ -1245,7 +1076,9 @@ function buildRepairPrompt({ outputPath, failureKind, failureError, record }) {
 
   return [
     `宿主对 ${displayPath} 的确定性证据校验未通过：${failureError}`,
+    ...(textErrorNote ? [textErrorNote] : []),
     ...(targetLine ? [targetLine] : []),
+    ...(submitHint ? [submitHint] : []),
     '请保留已完成的真实核验事实，仅修正上述字段错误（确保覆盖全部 target_key、verdict 属于 confirmed/excluded/not_triggered/blocked，且 evidence_command_ids 均来自宿主网关实际返回的 command_id）并覆写结果文件后立即结束。',
   ].join('\n')
 }
@@ -1323,16 +1156,17 @@ function formatPreflightQuickBrief(record, knowledgeContext = null) {
   return lines.join('\n')
 }
 
-export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath, configPath, maxGatewayCalls = null, hasKnowledgePack = false, knowledgeContext = null }) {
+export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath, configPath, maxGatewayCalls = null, hasKnowledgePack = false, knowledgeContext = null, inlineInput = '' }) {
   const cli = `node "${posixPath(cliPath)}"`
   const cfgFlag = `--config "${posixPath(configPath)}"`
   const callCapClause = Number.isInteger(maxGatewayCalls) && maxGatewayCalls > 0
     ? `单次任务总调用上限 ${maxGatewayCalls} 次；`
     : ''
   const quickBrief = formatPreflightQuickBrief(record, knowledgeContext)
+  const hasInlineInput = typeof inlineInput === 'string' && inlineInput.length > 0 && inlineInput.length <= INLINE_VERIFY_INPUT_MAX_CHARS
   return [
     '你正在执行 PANGEA「真机风险动态核验」任务。所有远端真机 SSH 操作必须且只能通过宿主受控网关 CLI 执行，严禁尝试直接 ssh 或读取凭据文件。',
-    `任务输入 JSON：${posixPath(inputPath)}（含待核验风险/用例完整步骤与双判据、打桩 points/profiles、环境业务拓扑与激励工具手册、冻结测试工具参考路径，以及 Stage-0 自动探测的 baseline 业务进程、port_map/resolved_ports 卡槽位映射、pgd/diagnose_usr/itest 等诊断工具路径 tool_paths/extra_cli_tools）。`,
+    `任务输入 JSON：${posixPath(inputPath)}（含待核验风险/用例完整步骤与双判据、打桩 points/profiles、环境业务拓扑与激励工具手册、冻结测试工具参考路径，以及 Stage-0 自动探测的 baseline 业务进程、port_map/resolved_ports 卡槽位映射、pgd/diagnose_usr/itest 等诊断工具路径 tool_paths/extra_cli_tools）。${hasInlineInput ? '任务输入 JSON 已直接内联在本文末 `<task_input_json>` 中（首轮无需再读取该文件；若上下文压缩可重读）。' : ''}`,
     ...(quickBrief ? ['', quickBrief] : []),
     ...(hasKnowledgePack ? [
       '已挂载只读 Knowledge Pack 与领域先验规范（见 input.json.knowledge_catalog，已自动合并官方只读层 + 本地个人层）：',
@@ -1363,6 +1197,9 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     `  ${cli} register-cleanup ${cfgFlag} --target host|array --cmd "<撤桩/恢复命令>" --desc "<说明>"`,
     `  ${cli} register-cleanup ${cfgFlag} --target host|array --kind noop --desc "<无需回滚原因>"`,
     `  ${cli} register-cleanup ${cfgFlag} --items-file "<scratch内JSON数组文件:[{target,command,description}]>"`,
+    `- 提交并校验核验结果（推荐优先使用，在本地完成格式与 command_id 确定性校验并原子写入 ${posixPath(outputPath)}，避免文件写工具权限拦截）：`,
+    `  ${cli} submit-result ${cfgFlag} --file "<scratch内JSON文件>"`,
+    `  ${cli} submit-result ${cfgFlag} --stdin`,
     '',
     '管理口与在用 IP 物理禁区及卡槽位/业务端口规则（最高红线）：',
     '- host_ip / array_ip（及 host_mgmt_ssh_ip / array_mgmt_ssh_ip、mgmt_ips / mgmt_nics）与系统启动盘（boot_disks）为物理禁区，严禁用于 nvme connect / iscsiadm 挂载 / NFS·SMB 挂载 / 业务打流 / 端口闪断。',
@@ -1395,7 +1232,8 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     '',
     `输出 JSON 格式写入 ${posixPath(outputPath)}：`,
     RESULT_SCHEMA_EXAMPLE,
-    `收尾硬性纪律：结束回合前必须将上述纯 JSON 实际写入 ${posixPath(outputPath)} 文件（不要只在对话回复中口头总结或输出 Markdown），未写出结果文件将被宿主直接判为核验失败；若因环境、工具或预算限制无法完成核验，也必须先写出 verdict="blocked" 的结果文件再结束回合。`,
+    `收尾硬性纪律：结束回合前必须将上述纯 JSON 实际写入 ${posixPath(outputPath)} 文件（推荐优先通过 \`${cli} submit-result ${cfgFlag} --file "<scratch内JSON文件>"\` 或 \`--stdin\` 一键校验落盘，也兼容直接写入 ${posixPath(outputPath)}；不要只在对话回复中口头总结或输出 Markdown），未写出结果文件将被宿主直接判为核验失败；若因环境、工具或预算限制无法完成核验，也必须先写出 verdict="blocked" 的结果文件再结束回合。`,
+    ...(hasInlineInput ? ['', '<task_input_json>', inlineInput, '</task_input_json>'] : []),
   ].join('\n')
 }
 
@@ -1404,8 +1242,9 @@ export function createLiveVerificationRunner(runtime, {
   createSession = createDshSession,
   hardDurationMs = null,
 } = {}) {
-  return async ({ record, cwd, scratchDirectory, outputPath, prompt, signal, validateOutput, onStarted }) => {
-    const root = workspaceRoot(cwd)
+  return async ({ record, cwd, scratchDirectory, outputPath, prompt, signal, validateOutput, onStarted, onDiagnostics, cliPath = '', gatewayConfigPath = '' }) => {
+    const rawRoot = workspaceRoot(cwd)
+    const root = await realpath(rawRoot).catch(() => rawRoot)
     const model = await resolveModel(runtime, { providerId: record.provider_id, model: record.agent_model, cwd: root })
     signal.throwIfAborted()
     const sessionId = await createSession(runtimeService(runtime, 'apiProxy'), root, `PANGEA 真机核验 · ${record.id.slice(0, 8)}`)
@@ -1414,6 +1253,17 @@ export function createLiveVerificationRunner(runtime, {
     const subagents = runtimeService(runtime, 'subagents')
     let worker
     let hardTimer
+    let diagnosticsCollected = false
+    let workerDiag = null
+    const collectDiagnostics = async () => {
+      if (diagnosticsCollected) return workerDiag
+      diagnosticsCollected = true
+      workerDiag = await readWorkerDiagnosticsSummary(worker)
+      if (workerDiag) {
+        try { await onDiagnostics?.(workerDiag) } catch {}
+      }
+      return workerDiag
+    }
     try {
       worker = await subagents.start(record.provider_id, {
         parent,
@@ -1455,12 +1305,18 @@ export function createLiveVerificationRunner(runtime, {
         }
         const salvaged = salvageResultFromTurnText(turnOutcome, validateOutput)
         if (salvaged.ok) return { ok: true, value: salvaged.value }
-        return { ok: false, kind: readRes.kind, error: readRes.error }
+        return {
+          ok: false,
+          kind: readRes.kind,
+          error: readRes.error,
+          ...(salvaged.validationError ? { textValidationError: salvaged.validationError } : {}),
+        }
       }
 
       const firstTurn = await awaitWithDeadline(worker.result)
       signal.throwIfAborted()
       let attempt = await evaluateAttempt(firstTurn)
+      const firstTextValidationError = attempt.textValidationError || ''
       let repairTurn = null
       let repairError = ''
 
@@ -1470,6 +1326,9 @@ export function createLiveVerificationRunner(runtime, {
           failureKind: attempt.kind,
           failureError: attempt.error,
           record,
+          cliPath,
+          configPath: gatewayConfigPath,
+          textValidationError: firstTextValidationError,
         })
         try {
           repairTurn = await awaitWithDeadline(worker.continuePrompt([{ type: 'text', text: repairPrompt }]))
@@ -1482,16 +1341,25 @@ export function createLiveVerificationRunner(runtime, {
       }
 
       if (!attempt.ok) {
+        const diag = await collectDiagnostics()
         const stopDiag = formatTurnStopDiagnostic(repairTurn) || formatTurnStopDiagnostic(firstTurn)
+        const workerDiagText = formatWorkerDiagnostics(diag)
+        const finalTextValidationError = attempt.textValidationError || firstTextValidationError
         const extras = []
         if (stopDiag) extras.push(stopDiag)
+        if (workerDiagText) extras.push(workerDiagText)
+        if (attempt.kind === 'missing' && finalTextValidationError) {
+          extras.push(`对话候选JSON校验未过=${finalTextValidationError}`)
+        }
         if (repairError) extras.push(`修复轮异常：${repairError}`)
         const suffix = extras.length ? `（${extras.join('；')}）` : ''
         throw new Error(`核验结果校验失败：${attempt.error}${suffix}`)
       }
+      await collectDiagnostics()
       return attempt.value
     } finally {
       clearTimeout(hardTimer)
+      if (worker) await collectDiagnostics()
       try { await worker?.dispose?.() } catch {}
     }
   }
@@ -1869,7 +1737,7 @@ export class LiveVerificationService {
 
         const inputPath = path.join(scratchDirectory, 'input.json')
         const outputPath = path.join(scratchDirectory, 'result.json')
-        await writeFile(inputPath, `${JSON.stringify({
+        const inputPayload = {
           verify_id: record.id,
           mode: record.mode,
           environment: buildInputEnvironmentPayload(environment),
@@ -1882,7 +1750,10 @@ export class LiveVerificationService {
           points,
           profiles,
           instructions: record.instructions,
-        }, null, 2)}\n`, 'utf8')
+        }
+        await writeFile(inputPath, `${JSON.stringify(inputPayload, null, 2)}\n`, 'utf8')
+        const compactInputText = JSON.stringify(inputPayload)
+        const inlineInput = compactInputText.length <= INLINE_VERIFY_INPUT_MAX_CHARS ? compactInputText : ''
 
         const prompt = buildVerificationPrompt({
           record,
@@ -1893,6 +1764,7 @@ export class LiveVerificationService {
           maxGatewayCalls: effectiveMaxCalls,
           hasKnowledgePack: Boolean(kpBridge.context),
           knowledgeContext: kpBridge.context,
+          inlineInput,
         })
         const targetKeys = record.targets.map(t => t.target_key)
         const requireNonZeroHits = record.mode === 'fault_injection' && Array.isArray(points) && points.length > 0
@@ -1912,6 +1784,9 @@ export class LiveVerificationService {
           onStarted: async sessionInfo => {
             record.worker_session = sessionInfo
             await this.saveRecord(dataRoot, record)
+          },
+          onDiagnostics: async diag => {
+            record.worker_diagnostics = diag
           },
         })
         const checked = validateVerificationResult(verified, { targetKeys, validCommandIds: pvSession.validCommandIds, requireNonZeroHits })
@@ -2198,7 +2073,15 @@ export class LiveVerificationService {
         gatewayServer.listen(0, '127.0.0.1', resolve)
       })
       const gatewayUrl = `http://127.0.0.1:${gatewayServer.address().port}`
-      await writeFile(gatewayConfigPath, `${JSON.stringify({ url: gatewayUrl, token })}\n`, { encoding: 'utf8', mode: 0o600 })
+      const inputPath = path.join(scratchDirectory, 'input.json')
+      const outputPath = path.join(scratchDirectory, 'result.json')
+      await writeFile(gatewayConfigPath, `${JSON.stringify({
+        url: gatewayUrl,
+        token,
+        input_path: inputPath,
+        output_path: outputPath,
+        transcript_path: tFile,
+      })}\n`, { encoding: 'utf8', mode: 0o600 })
       try { await chmod(gatewayConfigPath, 0o600) } catch {}
 
       const detectedTools = [...new Set(
@@ -2220,9 +2103,7 @@ export class LiveVerificationService {
         record.reference_warnings = [...(record.reference_warnings || []), kpBridge.warning]
       }
 
-      const inputPath = path.join(scratchDirectory, 'input.json')
-      const outputPath = path.join(scratchDirectory, 'result.json')
-      await writeFile(inputPath, `${JSON.stringify({
+      const inputPayload = {
         verify_id: record.id,
         mode: record.mode,
         environment: buildInputEnvironmentPayload(environment),
@@ -2235,7 +2116,10 @@ export class LiveVerificationService {
         points,
         profiles,
         instructions: record.instructions,
-      }, null, 2)}\n`, 'utf8')
+      }
+      await writeFile(inputPath, `${JSON.stringify(inputPayload, null, 2)}\n`, 'utf8')
+      const compactInputText = JSON.stringify(inputPayload)
+      const inlineInput = compactInputText.length <= INLINE_VERIFY_INPUT_MAX_CHARS ? compactInputText : ''
 
       const prompt = buildVerificationPrompt({
         record,
@@ -2246,6 +2130,7 @@ export class LiveVerificationService {
         maxGatewayCalls: effectiveMaxCalls,
         hasKnowledgePack: Boolean(kpBridge.context),
         knowledgeContext: kpBridge.context,
+        inlineInput,
       })
       const targetKeys = record.targets.map(t => t.target_key)
       const requireNonZeroHits = record.mode === 'fault_injection' && Array.isArray(points) && points.length > 0
@@ -2265,6 +2150,9 @@ export class LiveVerificationService {
         onStarted: async sessionInfo => {
           record.worker_session = sessionInfo
           await this.saveRecord(dataRoot, record)
+        },
+        onDiagnostics: async diag => {
+          record.worker_diagnostics = diag
         },
       })
       const checked = validateVerificationResult(verified, { targetKeys, validCommandIds, requireNonZeroHits })

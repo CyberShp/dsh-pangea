@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
 import { createServer } from 'node:http'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -2322,6 +2322,430 @@ test('Zero-manual-process auto-discovery + pgd/diagnose_usr Stage-0 probing + ca
   assert.deepEqual(hostSnap.available_data_nics, ['ens1f0', 'ens1f1'])
 })
 
+test('createLiveVerificationRunner normalizes symlinked cwd via realpath and LiveVerificationService inlines <= 32KB input.json', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-lv-realpath-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const realWorkspace = path.join(root, 'real-workspace')
+  const linkWorkspace = path.join(root, 'link-workspace')
+  await mkdir(path.join(realWorkspace, '.agents', 'pangea'), { recursive: true })
+  await writeFile(path.join(realWorkspace, '.agents', 'pangea', 'dsh.md'), '# real\n')
+  await symlink(realWorkspace, linkWorkspace, 'dir')
 
+  const expectedRealRoot = await realpath(realWorkspace)
+  const scratch = path.join(realWorkspace, 'scratch')
+  await mkdir(scratch, { recursive: true })
+  const outputPath = path.join(scratch, 'result.json')
+  const validPayload = {
+    summary: 'ok',
+    items: [{ target_key: 'R-1', verdict: 'excluded', evidence_command_ids: ['cmd-0001'] }],
+  }
 
+  let resolvedCwdArg = ''
+  let sessionRootArg = ''
+  const runner = createLiveVerificationRunner({
+    apiProxy: {},
+    agents: { get: () => ({ id: 'parent-1' }) },
+    subagents: {
+      start: async () => ({
+        id: 'w-real',
+        result: writeFile(outputPath, JSON.stringify(validPayload), 'utf8').then(() => ({ stopReason: 'completed', output: [] })),
+        dispose: async () => {},
+      }),
+    },
+  }, {
+    resolveModel: async (_rt, { cwd }) => { resolvedCwdArg = cwd; return 'm1' },
+    createSession: async (_proxy, cwd) => { sessionRootArg = cwd; return 'sess-real' },
+  })
 
+  await runner({
+    record: { id: 'lv-real-1', provider_id: 'pangea-nga', agent_model: 'm1', targets: [{ target_key: 'R-1' }] },
+    cwd: linkWorkspace,
+    scratchDirectory: scratch,
+    outputPath,
+    prompt: 'test',
+    signal: new AbortController().signal,
+    validateOutput: candidate => validateVerificationResult(candidate, { targetKeys: ['R-1'], validCommandIds: new Set(['cmd-0001']) }),
+  })
+  assert.equal(resolvedCwdArg, expectedRealRoot)
+  assert.equal(sessionRootArg, expectedRealRoot)
+
+  // LiveVerificationService inlines small input.json (<= 32KB) and omits oversized (> 32KB)
+  const dataRoot = path.join(realWorkspace, 'pangea-data')
+  await mkdir(dataRoot, { recursive: true })
+  const arraySsh = await startMockSshServer({
+    onExec: (cmd, stream) => {
+      stream.write(cmd.includes('PANGEA_PREFLIGHT_OK') ? 'PANGEA_PREFLIGHT_OK\n' : 'ok\n')
+      stream.exit(0)
+      stream.end()
+    },
+  })
+  const envStore = new EnvironmentStore(path.join(root, 'environments.json'))
+  const realSsh = new PangeaSshRuntime(envStore)
+  const fallbackSsh = {
+    resolve: alias => realSsh.resolve(alias),
+    exec: (alias, cmd, timeout, opts) => realSsh.exec(alias, cmd, timeout, opts),
+    start: (alias, cmd, opts) => realSsh.start(alias, cmd, opts),
+    read: (jobId, waitMs) => realSsh.read(jobId, waitMs),
+    stop: jobId => realSsh.stop(jobId),
+    interactive: (alias, ex, opts) => realSsh.interactive(alias, ex, opts),
+    disposeOwner: ownerId => realSsh.disposeOwner(ownerId),
+  }
+  const captured = []
+  const service = new LiveVerificationService({
+    environments: envStore,
+    ssh: fallbackSsh,
+    runWorker: async ({ prompt, gatewayConfigPath }) => {
+      const cfg = JSON.parse(await readFile(gatewayConfigPath, 'utf8'))
+      captured.push({ prompt, cfg })
+      return {
+        summary: 'inline check ok',
+        items: [{ target_key: 'R-INL', verdict: 'blocked', evidence_command_ids: [] }],
+      }
+    },
+  })
+  t.after(async () => {
+    await service.dispose()
+    await realSsh.dispose()
+    await new Promise(resolve => arraySsh.server.close(resolve))
+  })
+  const env = await envStore.save({
+    id: 'env-inline',
+    name: '内联测试环境',
+    array: { ip: '127.0.0.1', port: arraySsh.port, username: 'tester', password: 'secret' },
+  })
+  const smallRun = await service.start({
+    dataRoot,
+    cwd: linkWorkspace,
+    mode: 'direct_risk',
+    environment_id: env.id,
+    provider_id: 'nga',
+    agent_model: 'm1',
+    targets: [{ target_key: 'R-INL', title: '小体积输入', kind: 'risk' }],
+  })
+  await waitTerminal(service, dataRoot, smallRun.id)
+  assert.match(captured[0].prompt, /<task_input_json>\n\{.*\}\n<\/task_input_json>/s)
+  assert.match(captured[0].prompt, /首轮无需再读取该文件/)
+  assert.match(captured[0].prompt, /submit-result/)
+  assert.ok(captured[0].cfg.input_path.endsWith('input.json'))
+  assert.ok(captured[0].cfg.output_path.endsWith('result.json'))
+  assert.ok(captured[0].cfg.transcript_path.endsWith('ssh-transcript.jsonl'))
+
+  const bigRun = await service.start({
+    dataRoot,
+    cwd: linkWorkspace,
+    mode: 'direct_risk',
+    environment_id: env.id,
+    provider_id: 'nga',
+    agent_model: 'm1',
+    instructions: 'X'.repeat(33000),
+    targets: [{ target_key: 'R-INL', title: '超大输入', kind: 'risk' }],
+  })
+  await waitTerminal(service, dataRoot, bigRun.id)
+  assert.doesNotMatch(captured[1].prompt, /<task_input_json>/)
+})
+
+test('live-verification-cli.mjs submit-result validates and atomically writes result.json via --file, --json, and --stdin', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-lv-submit-cli-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const scratchDir = path.join(root, 'scratch')
+  await mkdir(scratchDir, { recursive: true })
+  const cliPath = path.resolve(import.meta.dirname, '../src/live-verification-cli.mjs')
+  const configPath = path.join(scratchDir, '.gateway.json')
+  const inputPath = path.join(scratchDir, 'input.json')
+  const outputPath = path.join(scratchDir, 'result.json')
+  const transcriptPath = path.join(root, 'ssh-transcript.jsonl')
+
+  await writeFile(configPath, JSON.stringify({ url: 'http://127.0.0.1:1', token: 'tok' }), 'utf8')
+  await writeFile(inputPath, JSON.stringify({
+    mode: 'fault_injection',
+    preflight: { command_ids: ['cmd-0001'] },
+    points: [{ point_id: 'INJ-1' }],
+    targets: [{ target_key: 'R-SUB-1' }],
+  }), 'utf8')
+  await writeFile(transcriptPath, `${JSON.stringify({ command_id: 'cmd-0002', target: 'array' })}\n`, 'utf8')
+
+  const runSubmit = (args, stdinText = null) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cliPath, 'submit-result', '--config', configPath, ...args], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', d => { stdout += d.toString('utf8') })
+    child.stderr.on('data', d => { stderr += d.toString('utf8') })
+    child.on('error', reject)
+    child.on('close', code => resolve({ code, stdout, stderr }))
+    if (stdinText !== null) child.stdin.write(stdinText)
+    child.stdin.end()
+  })
+
+  // 1. Invalid command_id fails non-zero and leaves outputPath absent
+  const badCmd = await runSubmit(['--json', JSON.stringify({
+    summary: 'bad cmd',
+    items: [{ target_key: 'R-SUB-1', verdict: 'confirmed', hits: 'INJ-1=1', evidence_command_ids: ['cmd-9999'] }],
+  })])
+  assert.equal(badCmd.code, 1)
+  assert.match(JSON.parse(badCmd.stderr).error, /结果校验未通过.*cmd-9999/)
+  await assert.rejects(() => readFile(outputPath, 'utf8'), { code: 'ENOENT' })
+
+  // 2. Missing target_key fails non-zero
+  const missingTarget = await runSubmit(['--json', JSON.stringify({
+    summary: 'missing target',
+    items: [{ target_key: 'R-OTHER', verdict: 'blocked', evidence_command_ids: [] }],
+  })])
+  assert.equal(missingTarget.code, 1)
+  assert.match(JSON.parse(missingTarget.stderr).error, /不在本次核验目标列表中/)
+
+  // 3. --file succeeds and writes result.json atomically
+  const candidateFile = path.join(scratchDir, 'draft.json')
+  await writeFile(candidateFile, JSON.stringify({
+    summary: 'submitted via file',
+    items: [{ target_key: 'R-SUB-1', verdict: 'confirmed', hits: 'INJ-1=1', evidence_command_ids: ['cmd-0002'] }],
+  }), 'utf8')
+  const viaFile = await runSubmit(['--file', candidateFile])
+  assert.equal(viaFile.code, 0, viaFile.stderr)
+  assert.equal(JSON.parse(viaFile.stdout).ok, true)
+  assert.equal(JSON.parse(await readFile(outputPath, 'utf8')).summary, 'submitted via file')
+
+  // 4. --json succeeds and updates result.json
+  const viaJson = await runSubmit(['--json', JSON.stringify({
+    summary: 'submitted via json',
+    items: [{ target_key: 'R-SUB-1', verdict: 'excluded', hits: 'INJ-1=1', evidence_command_ids: ['cmd-0001'] }],
+  })])
+  assert.equal(viaJson.code, 0, viaJson.stderr)
+  assert.equal(JSON.parse(await readFile(outputPath, 'utf8')).summary, 'submitted via json')
+
+  // 5. --stdin with markdown fences succeeds; later invalid submission does NOT overwrite valid result.json
+  const fencedStdin = `核验报告：\n\`\`\`json\n${JSON.stringify({
+    summary: 'submitted via stdin fence',
+    items: [{ target_key: 'R-SUB-1', verdict: 'not_triggered', hits: 'INJ-1=0', evidence_command_ids: ['cmd-0002'] }],
+  }, null, 2)}\n\`\`\`\n`
+  const viaStdin = await runSubmit(['--stdin'], fencedStdin)
+  assert.equal(viaStdin.code, 0, viaStdin.stderr)
+  assert.equal(JSON.parse(await readFile(outputPath, 'utf8')).summary, 'submitted via stdin fence')
+
+  const badAfterValid = await runSubmit(['--stdin'], '{"summary":"broken","items":[]}')
+  assert.equal(badAfterValid.code, 1)
+  assert.equal(JSON.parse(await readFile(outputPath, 'utf8')).summary, 'submitted via stdin fence')
+
+  // 6. Runs standalone in an isolated directory without node_modules (zero external deps like ssh2)
+  const isolatedDir = await mkdtemp(path.join(os.tmpdir(), 'pangea-lv-cli-isolated-'))
+  t.after(() => rm(isolatedDir, { recursive: true, force: true }))
+  await writeFile(path.join(isolatedDir, 'package.json'), '{"type":"module"}\n', 'utf8')
+  const isolatedCli = path.join(isolatedDir, 'live-verification-cli.mjs')
+  await copyFile(cliPath, isolatedCli)
+  await copyFile(path.resolve(import.meta.dirname, '../src/live-verification-result.js'), path.join(isolatedDir, 'live-verification-result.js'))
+  const isolatedOut = path.join(isolatedDir, 'out', 'result.json')
+  const isolatedRes = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [
+      isolatedCli, 'submit-result',
+      '--output', isolatedOut,
+      '--input', inputPath,
+      '--transcript', transcriptPath,
+      '--json', JSON.stringify({
+        summary: 'isolated zero node_modules ok',
+        items: [{ target_key: 'R-SUB-1', verdict: 'confirmed', hits: 'INJ-1=1', evidence_command_ids: ['cmd-0002'] }],
+      }),
+    ], { cwd: isolatedDir, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', d => { stdout += d.toString('utf8') })
+    child.stderr.on('data', d => { stderr += d.toString('utf8') })
+    child.on('error', reject)
+    child.on('close', code => resolve({ code, stdout, stderr }))
+  })
+  assert.equal(isolatedRes.code, 0, isolatedRes.stderr)
+  assert.equal(JSON.parse(isolatedRes.stdout).ok, true)
+  assert.equal(JSON.parse(await readFile(isolatedOut, 'utf8')).summary, 'isolated zero node_modules ok')
+})
+
+test('createLiveVerificationRunner collects worker.readDiagnostics() on permission reject and silent error, and persists worker_diagnostics', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-lv-diag-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(path.join(root, '.agents', 'pangea'), { recursive: true })
+  await writeFile(path.join(root, '.agents', 'pangea', 'dsh.md'), '# diag\n')
+
+  const validate = candidate => validateVerificationResult(candidate, {
+    targetKeys: ['R-1'],
+    validCommandIds: new Set(['cmd-0001']),
+  })
+  const makeRuntime = makeWorker => ({
+    apiProxy: {},
+    agents: { get: () => ({ id: 'parent-1' }) },
+    subagents: { start: async () => makeWorker() },
+  })
+
+  // 1. Permission rejection surfaced in terminal error and onDiagnostics
+  let capturedDiag1 = null
+  const scratch1 = path.join(root, 's1')
+  await mkdir(scratch1, { recursive: true })
+  const runner1 = createLiveVerificationRunner(makeRuntime(() => ({
+    id: 'w-perm',
+    result: Promise.resolve({ stopReason: 'completed', output: [] }),
+    continuePrompt: async () => ({ stopReason: 'completed', output: [] }),
+    readDiagnostics: () => ({
+      model: 'm1',
+      toolCalls: 3,
+      toolFailures: 1,
+      messageChunks: 2,
+      lastPermissionKind: 'write',
+      lastPermissionDecision: 'reject',
+      lastPermissionPaths: [path.join(scratch1, 'result.json')],
+    }),
+    dispose: async () => {},
+  })), { resolveModel: async () => 'm1', createSession: async () => 'sess-1' })
+
+  await assert.rejects(
+    () => runner1({
+      record: { id: 'lv-perm', provider_id: 'pangea-nga', agent_model: 'm1', targets: [{ target_key: 'R-1' }] },
+      cwd: root,
+      scratchDirectory: scratch1,
+      outputPath: path.join(scratch1, 'result.json'),
+      prompt: 'test',
+      signal: new AbortController().signal,
+      validateOutput: validate,
+      onDiagnostics: d => { capturedDiag1 = d },
+    }),
+    err => /文件写权限被拒\(write: .*result\.json\)/.test(err.message),
+  )
+  assert.equal(capturedDiag1?.last_permission_decision, 'reject')
+  assert.equal(capturedDiag1?.tool_calls, 3)
+
+  // 2. Silent session error: completed + toolCalls: 0 + stderrSummary
+  const scratch2 = path.join(root, 's2')
+  await mkdir(scratch2, { recursive: true })
+  const runner2 = createLiveVerificationRunner(makeRuntime(() => ({
+    id: 'w-silent',
+    result: Promise.resolve({ stopReason: 'completed', output: [] }),
+    continuePrompt: async () => ({ stopReason: 'completed', output: [] }),
+    readDiagnostics: () => ({
+      model: 'm1',
+      toolCalls: 0,
+      messageChunks: 0,
+      processExited: true,
+      exitCode: 1,
+      stderrSummary: 'Error: ACP auth token expired\nstack trace...',
+    }),
+    dispose: async () => {},
+  })), { resolveModel: async () => 'm1', createSession: async () => 'sess-2' })
+
+  await assert.rejects(
+    () => runner2({
+      record: { id: 'lv-silent', provider_id: 'pangea-nga', agent_model: 'm1', targets: [{ target_key: 'R-1' }] },
+      cwd: root,
+      scratchDirectory: scratch2,
+      outputPath: path.join(scratch2, 'result.json'),
+      prompt: 'test',
+      signal: new AbortController().signal,
+      validateOutput: validate,
+    }),
+    err => /stderr=Error: ACP auth token expired/.test(err.message) && /worker 未发起任何工具调用/.test(err.message),
+  )
+
+  // 3. End-to-end LiveVerificationService persists record.worker_diagnostics into record.json on failure
+  const dataRoot = path.join(root, 'pangea-data')
+  await mkdir(dataRoot, { recursive: true })
+  const arraySsh = await startMockSshServer({
+    onExec: (cmd, stream) => {
+      stream.write(cmd.includes('PANGEA_PREFLIGHT_OK') ? 'PANGEA_PREFLIGHT_OK\n' : 'ok\n')
+      stream.exit(0)
+      stream.end()
+    },
+  })
+  const envStore = new EnvironmentStore(path.join(root, 'environments.json'))
+  const ssh = new PangeaSshRuntime(envStore)
+  const service = new LiveVerificationService({
+    environments: envStore,
+    ssh,
+    runWorker: async ({ onDiagnostics }) => {
+      await onDiagnostics?.({
+        model: 'm1',
+        tool_calls: 0,
+        last_permission_decision: 'reject',
+        last_permission_kind: 'write',
+        last_permission_paths: ['/tmp/result.json'],
+        stderr_summary: 'permission denied',
+      })
+      throw new Error('核验结果校验失败：结果文件未生成')
+    },
+  })
+  t.after(async () => {
+    await service.dispose()
+    await ssh.dispose()
+    await new Promise(resolve => arraySsh.server.close(resolve))
+  })
+  const env = await envStore.save({
+    id: 'env-diag-persist',
+    name: '诊断持久化环境',
+    array: { ip: '127.0.0.1', port: arraySsh.port, username: 'tester', password: 'secret' },
+  })
+  const started = await service.start({
+    dataRoot,
+    cwd: root,
+    mode: 'direct_risk',
+    environment_id: env.id,
+    provider_id: 'nga',
+    agent_model: 'm1',
+    targets: [{ target_key: 'R-DIAG', title: '诊断测试', kind: 'risk' }],
+  })
+  const done = await waitTerminal(service, dataRoot, started.id)
+  assert.equal(done.status, 'failed')
+  assert.equal(done.worker_diagnostics?.last_permission_decision, 'reject')
+  assert.equal(done.worker_diagnostics?.tool_calls, 0)
+})
+
+test('createLiveVerificationRunner preserves turn-text candidate JSON validationError in repair prompt and terminal error', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-lv-text-err-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(path.join(root, '.agents', 'pangea'), { recursive: true })
+  await writeFile(path.join(root, '.agents', 'pangea', 'dsh.md'), '# text-err\n')
+
+  const scratch = path.join(root, 'scratch')
+  await mkdir(scratch, { recursive: true })
+  const outputPath = path.join(scratch, 'result.json')
+  const validate = candidate => validateVerificationResult(candidate, {
+    targetKeys: ['R-TXT'],
+    validCommandIds: new Set(['cmd-0001']),
+  })
+
+  let capturedRepairPrompt = ''
+  const runner = createLiveVerificationRunner({
+    apiProxy: {},
+    agents: { get: () => ({ id: 'parent-1' }) },
+    subagents: {
+      start: async () => ({
+        id: 'w-txt',
+        result: Promise.resolve({
+          stopReason: 'completed',
+          output: [{
+            type: 'text',
+            text: '```json\n{"summary":"draft","items":[{"target_key":"R-TXT","verdict":"confirmed","evidence_command_ids":["cmd-8888"]}]}\n```',
+          }],
+        }),
+        continuePrompt: async parts => {
+          capturedRepairPrompt = parts[0].text
+          throw new Error('repair session closed')
+        },
+        dispose: async () => {},
+      }),
+    },
+  }, { resolveModel: async () => 'm1', createSession: async () => 'sess-txt' })
+
+  await assert.rejects(
+    () => runner({
+      record: { id: 'lv-txt', provider_id: 'pangea-nga', agent_model: 'm1', targets: [{ target_key: 'R-TXT' }] },
+      cwd: root,
+      scratchDirectory: scratch,
+      outputPath,
+      prompt: 'test',
+      cliPath: '/tmp/live-verification-cli.mjs',
+      gatewayConfigPath: '/tmp/scratch/.gateway.json',
+      signal: new AbortController().signal,
+      validateOutput: validate,
+    }),
+    err => /结果文件未生成/.test(err.message)
+      && /对话候选JSON校验未过=.*cmd-8888/.test(err.message)
+      && /修复轮异常：repair session closed/.test(err.message),
+  )
+  assert.match(capturedRepairPrompt, /上一回合对话文本中输出了候选 JSON.*cmd-8888/)
+  assert.match(capturedRepairPrompt, /submit-result --config "\/tmp\/scratch\/\.gateway\.json" --stdin/)
+})

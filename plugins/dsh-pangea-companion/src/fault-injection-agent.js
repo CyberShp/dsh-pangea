@@ -1,4 +1,4 @@
-import { readFile, readdir, stat } from 'node:fs/promises'
+import { readFile, readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { hasUnconfirmedAcpTools } from './acp-progress.js'
 import { createDshSession, runtimeService } from './workbench-api.js'
@@ -136,7 +136,8 @@ export function createInjectionGenerator(runtime, {
           ? baseLimits.wrapUpDurationMs
           : baseLimits.progressLeaseMs),
     }
-    const root = workspaceRoot(cwd)
+    const rawRoot = workspaceRoot(cwd)
+    const root = await realpath(rawRoot).catch(() => rawRoot)
     const model = await resolveModel(runtime, { providerId: record.provider_id, model: record.agent_model, cwd: root })
     signal.throwIfAborted()
     const sessionId = await createSession(runtimeService(runtime, 'apiProxy'), root, `PANGEA 打桩 · ${record.id.slice(0, 8)}`)

@@ -892,7 +892,27 @@ export function createLiveVerificationWorkspace(React) {
               ACTIVE_STATUSES.has(activeTask.status) ? h('button', { type: 'button', className: 'lv-btn danger', disabled: busy, onClick: () => void handleCancelActive() }, '停止并清理') : null,
               h('button', { type: 'button', className: 'lv-btn', onClick: () => void loadDetail(activeTask.id) }, '刷新'),
               h('button', { type: 'button', className: 'lv-btn', onClick: () => setSubView('list') }, '返回列表'))),
-          activeTask.error ? h('div', { className: 'pangea-lv-banner danger' }, activeTask.error) : null,
+          activeTask.error ? h('div', { className: 'pangea-lv-banner danger' },
+            h('div', { style: { minWidth: 0 } },
+              h('div', null, activeTask.error),
+              activeTask.status === 'failed' && activeTask.worker_diagnostics
+                ? (() => {
+                    const d = activeTask.worker_diagnostics
+                    const parts = []
+                    if (Number.isFinite(d.tool_calls)) parts.push(`工具调用 ${d.tool_calls} 次`)
+                    if (d.last_permission_decision === 'reject') {
+                      parts.push(`权限被拒(${d.last_permission_kind || 'edit'}: ${(d.last_permission_paths || []).join(', ') || '未知路径'})`)
+                    }
+                    if (d.stderr_summary) parts.push(`stderr: ${String(d.stderr_summary).split(/\r?\n/)[0].slice(0, 160)}`)
+                    else if (d.error_summary) parts.push(`错误: ${String(d.error_summary).slice(0, 160)}`)
+                    return parts.length
+                      ? h('div', {
+                          'data-testid': 'lv-worker-diagnostics',
+                          style: { marginTop: 4, fontSize: 12, opacity: 0.9 },
+                        }, `执行器诊断：${parts.join(' · ')}`)
+                      : null
+                  })()
+                : null)) : null,
           activeTask.preflight?.guidance && !activeTask.preflight.ok ? h('div', { className: 'pangea-lv-banner warn' }, activeTask.preflight.guidance) : null,
           Array.isArray(activeTask.preflight?.warnings) && activeTask.preflight.warnings.length
             ? h('div', { className: 'pangea-lv-banner warn' }, activeTask.preflight.warnings.join('；')) : null,
