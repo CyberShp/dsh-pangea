@@ -171,6 +171,17 @@ const assetContentStyles = `
       ['historical_defect', '历史缺陷'], ['reference', '参考资料'], ['coverage', '覆盖率'],
       ['test_case_example', '示例用例'],
     ]
+    const EXAMPLE_SCRIPT_EXTENSIONS = new Set(['.py', '.sh', '.bash'])
+    const MERGEABLE_EXAMPLE_EXTENSIONS = new Set(['.md', '.txt', '.py', '.sh', '.bash'])
+    const MAX_IMPORT_BYTES = 24 * 1024 * 1024
+    function fileExtension(name) {
+      if (typeof name !== 'string') return ''
+      const dot = name.lastIndexOf('.')
+      return dot > 0 ? name.slice(dot).toLowerCase() : ''
+    }
+    function formatBytes(bytes) {
+      return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MiB` : `${(bytes / 1024).toFixed(1)} KB`
+    }
     const STATUS = {
       imported: '等待处理', extracting: '提取中', awaiting_review: '待人工审核',
       available: '可用于分析', no_items: '未提取到可用内容', rejected: '已拒绝',
@@ -432,7 +443,7 @@ const assetContentStyles = `
       }
       React.useEffect(() => {
         const cached = assetCache?.get(assetCacheKey(cwd, 1, 20, '', '', '', '')) ?? null
-        setState(cached); setActiveAsset(null); setDetails({}); setSelectedAssets({}); setImportBatch([]); setImportOpen(false); setImportFile(null); setImportPath(''); setImportTitle(''); setError(''); setNotice('')
+        setState(cached); setActiveAsset(null); setDetails({}); setSelectedAssets({}); setImportBatch([]); setImportOpen(false); setImportFile(null); setImportPath(''); setImportTitle(''); setMergeImportFiles(true); setError(''); setNotice('')
       }, [cwd])
       const [detailTab, setDetailTab] = React.useState('content')
       const [details, setDetails] = React.useState({})
@@ -446,6 +457,7 @@ const assetContentStyles = `
       const [importOpen, setImportOpen] = React.useState(false)
       const [importType, setImportType] = React.useState('design')
       const [importTitle, setImportTitle] = React.useState('')
+      const [mergeImportFiles, setMergeImportFiles] = React.useState(true)
       const [selectedAssets, setSelectedAssets] = React.useState({})
       const [editingAssetId, setEditingAssetId] = React.useState('')
       const editDialogRef = React.useRef(null)
@@ -722,7 +734,7 @@ const assetContentStyles = `
         const payload = { asset_type: importType, title: importFiles.length > 1 ? '' : importTitle.trim() }
         if (file) {
           if (file.size === 0) throw new Error('所选文件为空，请选择有内容的文件。')
-          if (file.size > 24 * 1024 * 1024) throw new Error('导入文件超过 24 MiB 限制，请选择较小的文件。')
+          if (file.size > MAX_IMPORT_BYTES) throw new Error('导入文件超过 24 MiB 限制，请选择较小的文件。')
           payload.file_name = file.name
           payload.file_data = await fileAsBase64(file)
         } else {
@@ -737,6 +749,25 @@ const assetContentStyles = `
         const view = navigation.current
         setBusy(true); setError(''); setNotice('')
         try {
+          if (mergeActive) {
+            const encodedFiles = []
+            for (const file of importFiles) {
+              if (!currentView(view)) return
+              encodedFiles.push({ file_name: file.name, file_data: await fileAsBase64(file) })
+            }
+            if (!currentView(view)) return
+            const payload = {
+              asset_type: importType,
+              title: importTitle.trim(),
+              merge: true,
+              files: encodedFiles,
+            }
+            const saved = await act('import', payload)
+            if (!saved) return
+            setSection('library'); setPage(1); setType(''); setStatus(''); setKind(''); setQuery(''); setQueryDraft('')
+            setImportPath(''); setImportFile(null); setImportTitle(''); setImportOpen(false)
+            return
+          }
           if (importFiles.length > 1) {
             const files = [...importFiles]
             let results = files.map(file => ({ name: file.name, status: 'pending' }))
@@ -1130,11 +1161,54 @@ const assetContentStyles = `
       const renderJob = value => detailLog(value)
 
       const coverageOnly = (importOpen ? importType : activeAsset?.asset_type) === 'coverage'
+      const isExampleType = importOpen && importType === 'test_case_example'
+      const canMergeImport = isExampleType && importFiles.length > 1
+      const mergeActive = canMergeImport && mergeImportFiles
+      const acceptFormats = coverageOnly
+        ? '.xlsx,.json'
+        : isExampleType
+          ? '.md,.txt,.pdf,.docx,.xlsx,.py,.sh,.bash'
+          : '.md,.txt,.pdf,.docx,.xlsx'
+      const totalImportBytes = importFiles.reduce((sum, file) => sum + (file?.size ?? 0), 0)
       const importTypes = TYPES.filter(([value]) => value && (!state?.asset_types?.length || state.asset_types.includes(value)))
       const generalImportTypes = importTypes.filter(([value]) => value !== 'coverage')
       const defaultGeneralType = generalImportTypes.find(([value]) => value === 'design')?.[0] ?? generalImportTypes[0]?.[0] ?? ''
-      const importFileIssue = importFiles.length > 1 ? '' : importFile?.size === 0 ? '所选文件为空，请选择有内容的文件。'
-        : importFile?.size > 24 * 1024 * 1024 ? `当前文件为 ${(importFile.size / (1024 * 1024)).toFixed(1)} MiB；请选择不超过 24 MiB 的文件。` : ''
+      let importFileIssue = ''
+      let importFileIssueTitle = ''
+      if (mergeActive) {
+        const emptyFiles = importFiles.filter(file => file?.size === 0)
+        const nonMergeable = importFiles.filter(file => !MERGEABLE_EXAMPLE_EXTENSIONS.has(fileExtension(file?.name)))
+        if (emptyFiles.length) {
+          importFileIssueTitle = '文件内容为空'
+          importFileIssue = `以下所选文件为空，请移除后重试：${emptyFiles.map(file => file.name).join('、')}。`
+        } else if (nonMergeable.length) {
+          importFileIssueTitle = '包含不支持合并的文件类型'
+          importFileIssue = `资产合一仅支持脚本与纯文本文件（.py、.sh、.bash、.md、.txt）；包含 ${nonMergeable.map(file => file.name).join('、')}，请取消勾选“合并为单个资产”后分别导入。`
+        } else if (totalImportBytes > MAX_IMPORT_BYTES) {
+          importFileIssueTitle = '合并文件超过上传限制'
+          importFileIssue = `当前所选 ${importFiles.length} 个文件总计 ${formatBytes(totalImportBytes)}，超过 24 MiB 限制；请拆分为多个合集或取消合并。`
+        }
+      } else if (importFiles.length === 1 && importFile) {
+        if (importFile.size === 0) {
+          importFileIssueTitle = '文件内容为空'
+          importFileIssue = '所选文件为空，请选择有内容的文件。'
+        } else if (importFile.size > MAX_IMPORT_BYTES) {
+          importFileIssueTitle = '文件超过上传限制'
+          importFileIssue = `当前文件为 ${(importFile.size / (1024 * 1024)).toFixed(1)} MiB；请选择不超过 24 MiB 的文件。`
+        } else if (!coverageOnly && !isExampleType && EXAMPLE_SCRIPT_EXTENSIONS.has(fileExtension(importFile.name))) {
+          importFileIssueTitle = '文件类型与资料分类不匹配'
+          importFileIssue = 'Python / Shell 脚本仅支持作为「示例用例」导入，请将资料类型切换为「示例用例」或重新选择文件。'
+        }
+      } else if (importFiles.length > 1 && !coverageOnly && !isExampleType) {
+        const scriptFiles = importFiles.filter(file => EXAMPLE_SCRIPT_EXTENSIONS.has(fileExtension(file?.name)))
+        if (scriptFiles.length) {
+          importFileIssueTitle = '文件类型与资料分类不匹配'
+          importFileIssue = `Python / Shell 脚本（${scriptFiles.map(file => file.name).join('、')}）仅支持作为「示例用例」导入。`
+        }
+      }
+      const importMergeHint = mergeActive && !importFileIssue && (importFiles.length > 20 || totalImportBytes > 200 * 1024)
+        ? `当前合并了 ${importFiles.length} 个文件（共 ${formatBytes(totalImportBytes)}），体积较大时建议按模块拆分为若干合集，以提升单次结构化提取的完整度。`
+        : ''
       const importEnvironmentReady = coverageOnly || (!modelLoading && !modelError
         && (!executor || executorOptions.some(item => item.id === executor && item.registered && item.available !== false))
         && (executor ? !modelOptions.length || Boolean(selectedModel) : Boolean(selectedModel)))
@@ -2143,41 +2217,67 @@ const assetContentStyles = `
               h('button', { key: label, type: 'button', className: 'pangea-asset-metric', 'aria-pressed': status === filter, title: hint, onClick: () => { setPage(1); setStatus(filter) } }, h('span', { className: 'pangea-asset-metric-label' }, label), h('strong', { className: 'pangea-asset-metric-value' }, count)))) : null,
           importOpen ? h('section', { className: `pangea-asset-import-card${importFile ? ' has-file' : ''}`, style: styles.card, 'aria-label': '导入新资产', 'aria-busy': busy },
             h('div', { className: 'pangea-asset-import-intro' },
-              h('div', null, h('h2', { style: { ...styles.itemTitle, margin: 0 } }, '导入新的分析材料'), h('p', { style: styles.meta }, '可一次选择多个同类文件，提交后自动排队提取，无需逐个等待。')),
+              h('div', null, h('h2', { style: { ...styles.itemTitle, margin: 0 } }, '导入新的分析材料'), h('p', { style: styles.meta }, isExampleType ? '支持导入 Python / Shell 测试脚本与文档；多选脚本可合并为单个示例用例资产，便于分析时一次选用。' : '可一次选择多个同类文件，提交后自动排队提取，无需逐个等待。')),
               h('span', { className: 'pangea-asset-import-badge' }, coverageOnly ? '覆盖率输入' : '原始材料')),
             h('div', { className: 'pangea-asset-import-modes', role: 'group', 'aria-label': '导入资料类别' },
               h('button', { type: 'button', disabled: busy || !generalImportTypes.length, 'aria-pressed': !coverageOnly, onClick: () => { setImportFile(null); setImportPath(''); setError(''); setImportType(defaultGeneralType) } }, assetFileIcon('design'), '一般资料'),
               h('button', { type: 'button', disabled: busy || !importTypes.some(([value]) => value === 'coverage'), 'aria-pressed': coverageOnly, onClick: () => { setImportFile(null); setImportPath(''); setError(''); setImportType('coverage') } }, assetFileIcon('coverage'), '覆盖率文件')),
             h('div', { className: 'pangea-asset-import-fields' },
               h('label', { style: styles.field }, h('span', { style: styles.label }, '资料类型', h('span', { className: 'pangea-req', 'aria-hidden': true }, '*')),
-                h('select', { 'aria-label': '资产类型', disabled: busy, style: { ...styles.input, width: '100%' }, value: importType, onChange: event => { if ((event.target.value === 'coverage') !== coverageOnly) { setImportFile(null); setImportPath('') } setImportType(event.target.value) } },
+                h('select', {
+                  'aria-label': '资产类型', disabled: busy, style: { ...styles.input, width: '100%' }, value: importType,
+                  onChange: event => {
+                    const nextType = event.target.value
+                    if ((nextType === 'coverage') !== coverageOnly) {
+                      setImportFile(null); setImportPath('')
+                    } else if (nextType !== 'test_case_example' && importFiles.some(file => EXAMPLE_SCRIPT_EXTENSIONS.has(fileExtension(file?.name)))) {
+                      setImportFile(null); setImportPath(''); setError('')
+                    }
+                    setImportType(nextType)
+                  },
+                },
                   (coverageOnly ? importTypes.filter(([value]) => value === 'coverage') : generalImportTypes).map(([value, label]) => h('option', { key: value, value }, label)))),
               h('label', { style: styles.field }, h('span', { style: styles.label }, '资产标题', h('small', null, '可选')),
-                h('input', { 'aria-label': '资产标题', disabled: busy || importFiles.length > 1, placeholder: importFiles.length > 1 ? '批量导入使用各文件名' : '留空时使用文件名', style: styles.input, value: importTitle, onChange: event => setImportTitle(event.target.value) }))),
+                h('input', {
+                  'aria-label': '资产标题',
+                  disabled: busy || (importFiles.length > 1 && !mergeActive),
+                  placeholder: mergeActive ? '留空时自动命名为「首文件名 等 N 个示例文件」' : importFiles.length > 1 ? '批量导入使用各文件名' : '留空时使用文件名',
+                  style: styles.input,
+                  value: importTitle,
+                  onChange: event => setImportTitle(event.target.value),
+                }))),
             importFile ? h('div', { className: 'pangea-asset-file-selected', role: 'status' },
               h('span', { className: 'pangea-asset-file-mark' }, assetFileIcon(importType)),
-              h('div', null, h('strong', null, importFiles.length > 1 ? `已选择 ${importFiles.length} 个文件` : importFile.name), h('p', null, `${importFile.size >= 1024 * 1024 ? `${(importFile.size / (1024 * 1024)).toFixed(1)} MiB` : `${(importFile.size / 1024).toFixed(1)} KB`}${importFiles.length > 1 ? ' · 逐个上传，后台提取' : importFileIssue ? ' · 文件不可导入' : ''}`)),
+              h('div', null,
+                h('strong', null, importFiles.length > 1 ? `已选择 ${importFiles.length} 个文件` : importFile.name),
+                h('p', null, `${formatBytes(importFiles.length > 1 ? totalImportBytes : importFile.size)}${mergeActive ? ' · 合并为 1 个示例用例资产，保留全部脚本原文' : importFiles.length > 1 ? ' · 逐个上传，后台提取' : importFileIssue ? ' · 文件不可导入' : ''}`)),
               h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => importFileInput.current?.click() }, '重新选择'))
               : h('div', { className: 'pangea-asset-dropzone', onDragOver: event => event.preventDefault(), onDrop: event => { event.preventDefault(); const files = Array.from(event.dataTransfer?.files ?? []); if (!busy && files.length) { setImportFiles(files); setImportPath(''); setError('') } } },
                 h('svg', { className: 'pangea-asset-dropzone-icon', width: 28, height: 28, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M12 16V4m0 0L7 9m5-5 5 5M4 16v4h16v-4' })),
                 h('h3', null, '选择要加入资产库的文件', h('span', { className: 'pangea-req', 'aria-hidden': true }, '*')),
-                h('p', null, coverageOnly ? 'Excel 工作簿或覆盖率 combined JSON' : 'Markdown、TXT、PDF、Word、Excel', h('br'), '支持多选，单文件最大 24 MiB'),
+                h('p', null, coverageOnly ? 'Excel 工作簿或覆盖率 combined JSON' : isExampleType ? 'Python (.py)、Shell (.sh / .bash)、Markdown、TXT、PDF、Word、Excel' : 'Markdown、TXT、PDF、Word、Excel', h('br'), isExampleType ? '支持多选脚本并合并为单个资产，单次上限 24 MiB' : '支持多选，单文件最大 24 MiB'),
                 h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => importFileInput.current?.click() }, '选择文件')),
-            h('input', { ref: importFileInput, className: 'pangea-asset-sr-only', type: 'file', 'aria-label': '选择资产文件', multiple: true, disabled: busy, accept: coverageOnly ? '.xlsx,.json' : '.md,.txt,.pdf,.docx,.xlsx', onChange: event => { setImportFiles(Array.from(event.target.files ?? [])); setImportBatch([]); setImportPath(''); setError('') } }),
+            h('input', { ref: importFileInput, className: 'pangea-asset-sr-only', type: 'file', 'aria-label': '选择资产文件', multiple: true, disabled: busy, accept: acceptFormats, onChange: event => { setImportFiles(Array.from(event.target.files ?? [])); setImportBatch([]); setImportPath(''); setError('') } }),
+            canMergeImport ? h('label', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', marginBottom: 12, borderRadius: 7, border: '1px solid #dde3d6', background: '#f7faf4', cursor: busy ? 'not-allowed' : 'pointer', fontSize: 13 } },
+              h('input', { type: 'checkbox', 'aria-label': '合并为单个示例用例资产', checked: mergeImportFiles, disabled: busy, onChange: event => setMergeImportFiles(event.target.checked) }),
+              h('span', null, h('strong', { style: { display: 'inline', marginRight: 6 } }, '合并为单个资产（推荐）'), h('span', { style: { color: '#69717d' } }, '把本次多选的脚本/文本合为 1 条示例用例资产，保留全部原文件边界，分析时只需勾选一次。'))) : null,
             importFiles.length > 1 && !importBatch.length ? h('div', { style: { maxHeight: 220, overflow: 'auto', marginBottom: 14 }, 'aria-label': '待导入文件' },
-              importFiles.map((file, index) => h('div', { key: index, style: styles.meta }, `${index + 1}. ${file.name} · ${(file.size / 1024).toFixed(1)} KB${file.size === 0 ? ' · 空文件，将跳过' : file.size > 24 * 1024 * 1024 ? ' · 超过 24 MiB，将跳过' : ''}`))) : null,
+              importFiles.map((file, index) => h('div', { key: index, style: styles.meta }, `${index + 1}. ${file.name} · ${(file.size / 1024).toFixed(1)} KB${file.size === 0 ? (mergeActive ? ' · 空文件' : ' · 空文件，将跳过') : file.size > MAX_IMPORT_BYTES ? (mergeActive ? ' · 超过 24 MiB' : ' · 超过 24 MiB，将跳过') : ''}`))) : null,
             h('details', { className: 'pangea-asset-local-path', open: Boolean(importPath) }, h('summary', null, '使用本机文件路径'),
               h('input', { 'aria-label': '资产文件路径', disabled: busy, placeholder: '文件完整路径', style: { ...styles.input, width: '100%', minHeight: importFile ? 40 : 38, marginTop: importFile ? 13 : 10 }, value: importPath, onChange: event => { setImportPath(event.target.value); setError(''); if (event.target.value) setImportFile(null) } })),
             importFileIssue || error ? h('div', { className: 'pangea-asset-callout is-error', role: 'alert' },
-              h('strong', null, importFileIssue ? importFile.size === 0 ? '文件内容为空' : '文件超过上传限制' : '导入失败'),
+              h('strong', null, importFileIssue ? (importFileIssueTitle || '文件不可导入') : '导入失败'),
               h('p', null, importFileIssue || error))
+              : importMergeHint ? h('div', { className: 'pangea-asset-callout', role: 'status' }, importMergeHint)
               : h('div', { className: `pangea-asset-callout${coverageOnly ? ' is-coverage' : ''}` }, coverageOnly
                 ? h(React.Fragment, null, h('strong', null, 'ⓘ  本机解析覆盖记录'), h('p', null, '支持 XLSX 与覆盖率 combined JSON。解析完成后查看源码位置与执行次数。'))
-                : importType === 'historical_defect' ? '历史缺陷提取后需人工审核，通过后才可用于分析。' : '需求、设计、参考资料与用例示例会形成可核对的内容条目。历史缺陷提取后需人工审核。'),
+                : importType === 'historical_defect' ? '历史缺陷提取后需人工审核，通过后才可用于分析。'
+                : isExampleType ? '示例用例支持 Python (.py)、Shell (.sh/.bash) 及常见文档；多选脚本默认合并为单个资产，提取后可直接用于新分析。'
+                : '需求、设计、参考资料与用例示例会形成可核对的内容条目。历史缺陷提取后需人工审核。'),
             h('div', { className: 'pangea-asset-import-footer' },
               h('button', { type: 'button', className: 'pangea-asset-cancel', disabled: busy, style: styles.button, onClick: closeImport }, '取消'),
               !importFile && !importPath.trim() ? h('span', { className: 'pangea-asset-import-hint' }, '请先选择文件或填写本机路径') : null,
-              h('button', { type: 'button', disabled: busy || (!importFile && !importPath.trim()) || Boolean(importFileIssue) || !importEnvironmentReady, style: { ...styles.button, ...styles.primary }, onClick: () => { void submitImport() } }, busy ? importFiles.length > 1 ? '正在逐个提交…' : '正在导入…' : importFiles.length > 1 ? `导入并处理 ${importFiles.length} 个文件` : '导入并处理'))) : null,
+              h('button', { type: 'button', disabled: busy || (!importFile && !importPath.trim()) || Boolean(importFileIssue) || !importEnvironmentReady, style: { ...styles.button, ...styles.primary }, onClick: () => { void submitImport() } }, busy ? (mergeActive ? '正在合并导入…' : importFiles.length > 1 ? '正在逐个提交…' : '正在导入…') : mergeActive ? `合并导入 ${importFiles.length} 个文件为 1 个资产` : importFiles.length > 1 ? `导入并处理 ${importFiles.length} 个文件` : '导入并处理'))) : null,
           importBatch.length && !activeAsset ? h('section', { 'aria-label': '批量导入进度', style: styles.card },
             h('div', { style: styles.row }, h('h2', { style: styles.itemTitle }, `批量提交 · ${importBatch.filter(item => ['submitted', 'failed'].includes(item.status)).length} / ${importBatch.length}`),
               !busy ? h('button', { type: 'button', style: styles.button, onClick: () => setImportBatch([]) }, '收起记录') : null),

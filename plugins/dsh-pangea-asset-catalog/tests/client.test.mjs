@@ -428,3 +428,118 @@ test('loaded asset catalog keeps rows and import action visible with sync pill d
   } finally { app.cleanup() }
 })
 
+test('test_case_example accepts python and shell scripts and merges multiple scripts into one asset by default', async () => {
+  const posted = []
+  const mergedAsset = {
+    asset_id: 'asset-merged',
+    title: '存储容灾脚本集',
+    asset_type: 'test_case_example',
+    status: 'extracting',
+    revision: 1,
+    source_path: '/data/inbox/asset-merged/merged-examples.md',
+  }
+  const app = await assetHarness({
+    onList: () => ({
+      status: 'ok',
+      assets: [],
+      summary: { total: 0, available: 0 },
+      pagination: { page: 1, page_size: 20, total: 0, total_pages: 1 },
+      methodologies: { items: [] },
+      features: { restore: true },
+      asset_types: ['design', 'requirement', 'historical_defect', 'reference', 'coverage', 'test_case_example'],
+    }),
+    onAction: body => {
+      posted.push(body)
+      return {
+        status: 'ok',
+        assets: [mergedAsset],
+        summary: { total: 1, available: 0 },
+        pagination: { page: 1, page_size: 20, total: 1, total_pages: 1 },
+        methodologies: { items: [] },
+        features: { restore: true },
+        asset_types: ['design', 'requirement', 'historical_defect', 'reference', 'coverage', 'test_case_example'],
+        imported_asset_id: mergedAsset.asset_id,
+      }
+    },
+    onDetail: id => ({ status: 'ok', asset: mergedAsset, result: { items: [] }, normalized_preview: '=== SOURCE FILE [1/2]: case_a.py ===' }),
+  })
+  try {
+    app.click('导入第一个资产'); await app.settle()
+    const typeSelect = app.find(node => node.props?.['aria-label'] === '资产类型')
+    assert.equal(app.find(node => node.props?.['aria-label'] === '选择资产文件').props.accept, '.md,.txt,.pdf,.docx,.xlsx')
+    typeSelect.props.onChange({ target: { value: 'test_case_example' } }); await app.settle()
+
+    const fileInput = app.find(node => node.props?.['aria-label'] === '选择资产文件')
+    assert.equal(fileInput.props.accept, '.md,.txt,.pdf,.docx,.xlsx,.py,.sh,.bash')
+    fileInput.props.onChange({
+      target: {
+        files: [
+          { name: 'case_a.py', size: 120 },
+          { name: 'check_env.sh', size: 80 },
+        ],
+      },
+    }); await app.settle()
+
+    const mergeBox = app.find(node => node.props?.['aria-label'] === '合并为单个示例用例资产')
+    assert.ok(mergeBox, 'merge toggle appears for multiple test_case_example files')
+    assert.equal(mergeBox.props.checked, true, 'merge toggle is checked by default')
+
+    const titleInput = app.find(node => node.props?.['aria-label'] === '资产标题')
+    assert.equal(titleInput.props.disabled, false, 'title remains editable when merging multiple scripts')
+    titleInput.props.onChange({ target: { value: '存储容灾脚本集' } }); await app.settle()
+
+    app.click('合并导入 2 个文件为 1 个资产'); await app.settle()
+    assert.equal(posted.length, 1, 'merged upload sends exactly one import request')
+    assert.equal(posted[0].action, 'import')
+    assert.equal(posted[0].asset_type, 'test_case_example')
+    assert.equal(posted[0].merge, true)
+    assert.equal(posted[0].title, '存储容灾脚本集')
+    assert.deepEqual(posted[0].files.map(file => file.file_name), ['case_a.py', 'check_env.sh'])
+    assert.ok(app.find(node => node.props?.['aria-label'] === '资产详情'), 'opens the merged asset detail')
+  } finally { app.cleanup() }
+})
+
+test('test_case_example merge blocks binary files, supports unchecking to batch import, and clears scripts when leaving type', async () => {
+  const posted = []
+  const app = await assetHarness({
+    onList: () => ({
+      status: 'ok',
+      assets: [],
+      summary: { total: 0, available: 0 },
+      pagination: { page: 1, page_size: 20, total: 0, total_pages: 1 },
+      methodologies: { items: [] },
+      features: { restore: true },
+      asset_types: ['design', 'test_case_example'],
+    }),
+    onAction: body => {
+      posted.push(body)
+      return { status: 'ok', imported_asset_id: `asset-${posted.length}` }
+    },
+  })
+  try {
+    app.click('导入第一个资产'); await app.settle()
+    app.find(node => node.props?.['aria-label'] === '资产类型').props.onChange({ target: { value: 'test_case_example' } }); await app.settle()
+    app.find(node => node.props?.['aria-label'] === '选择资产文件').props.onChange({
+      target: { files: [{ name: 'case_a.py', size: 120 }, { name: 'manual.pdf', size: 300 }] },
+    }); await app.settle()
+
+    assert.match(app.text(), /资产合一仅支持脚本与纯文本文件/)
+    const mergeSubmit = app.find(node => node.type === 'button' && nodeText(node) === '合并导入 2 个文件为 1 个资产')
+    assert.equal(mergeSubmit.props.disabled, true)
+
+    app.find(node => node.props?.['aria-label'] === '合并为单个示例用例资产').props.onChange({ target: { checked: false } }); await app.settle()
+    app.click('导入并处理 2 个文件'); await app.settle()
+    assert.equal(posted.length, 2, 'unchecking merge falls back to per-file batch import')
+    assert.deepEqual(posted.map(item => item.file_name), ['case_a.py', 'manual.pdf'])
+
+    app.click('导入第一个资产'); await app.settle()
+    app.find(node => node.props?.['aria-label'] === '资产类型').props.onChange({ target: { value: 'test_case_example' } }); await app.settle()
+    app.find(node => node.props?.['aria-label'] === '选择资产文件').props.onChange({
+      target: { files: [{ name: 'only_script.sh', size: 64 }] },
+    }); await app.settle()
+    app.find(node => node.props?.['aria-label'] === '资产类型').props.onChange({ target: { value: 'design' } }); await app.settle()
+    assert.doesNotMatch(app.text(), /only_script\.sh/, 'switching away from test_case_example clears selected scripts')
+  } finally { app.cleanup() }
+})
+
+

@@ -74,6 +74,40 @@ test('malformed coverage fails during extraction and retains a readable persiste
   assert.equal(await readFile(detail.asset.source_path, 'utf8'), 'not a workbook')
 })
 
+test('real Python CLI merges multiple Python and Shell example scripts into one asset via materializeImportSource', realPython, async t => {
+  const { materializeImportSource, importAndExtract } = await import('../src/index.js')
+  const { root, dataRoot, run } = await realPythonFixture(t)
+  const source = await materializeImportSource({
+    files: [
+      { file_name: 'test_reconnect.py', file_data: Buffer.from('def test_reconnect():\n    assert True\n').toString('base64') },
+      { file_name: 'inject_drop.sh', file_data: Buffer.from('#!/usr/bin/env bash\necho drop\n').toString('base64') },
+    ],
+  })
+  let imported
+  try {
+    imported = await importAndExtract({
+      cwd: root,
+      dataRoot,
+      sourcePath: source.path,
+      sourcePaths: source.paths,
+      body: { asset_type: 'test_case_example', title: '网络重连脚本合集' },
+      runtime: { queue: { start: async () => ({ queued: true }) } },
+    })
+  } finally {
+    await source.cleanup()
+  }
+  const listed = await run(['assets', 'list', '--data-root', dataRoot])
+  assert.equal(listed.total, 1)
+  assert.equal(listed.items[0].asset_id, imported.asset_id)
+  assert.equal(listed.items[0].title, '网络重连脚本合集')
+  assert.equal(listed.items[0].asset_type, 'test_case_example')
+  const extracted = await run(['assets', 'extract', '--data-root', dataRoot, '--asset-id', imported.asset_id])
+  assert.equal(extracted.action.role, 'asset_extraction')
+  const detail = await run(['assets', 'get', '--data-root', dataRoot, '--asset-id', imported.asset_id])
+  assert.match(detail.normalized_preview, /SOURCE FILE \[1\/2\]: test_reconnect\.py/)
+  assert.match(detail.normalized_preview, /SOURCE FILE \[2\/2\]: inject_drop\.sh/)
+})
+
 async function workspace() {
   const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-asset-runtime-'))
   await mkdir(path.join(root, '.agents', 'pangea'), { recursive: true })

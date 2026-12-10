@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -31,6 +31,8 @@ const PAGE_SIZES = new Set([20, 50, 100])
 const ASSET_TYPES = new Set(['requirement', 'design', 'historical_defect', 'reference', 'coverage', 'test_case_example'])
 const ASSET_STATUSES = new Set(['imported', 'extracting', 'awaiting_review', 'available', 'no_items', 'rejected', 'failed', 'archived'])
 const KNOWLEDGE_KINDS = new Set(['semantic', 'evidence'])
+const MAX_IMPORT_BYTES = 24 * 1024 * 1024
+const MAX_MERGE_FILES = 200
 
 function extractionRuntime(runtime) { return runtime.queue ?? runtime }
 
@@ -64,31 +66,87 @@ async function readBody(req) {
   let body = ''
   for await (const chunk of req) {
     body += chunk.toString('utf8')
-    if (body.length > 32 * 1024 * 1024) throw new Error('request body is too large')
+    if (body.length > 34 * 1024 * 1024) throw new Error('request body is too large')
   }
   const value = JSON.parse(body || '{}')
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('request body must be an object')
   return value
 }
 
-async function materializeImportSource(body, dataRoot) {
+function validateUploadFileName(fileName) {
+  if (
+    typeof fileName !== 'string'
+    || fileName.trim() === ''
+    || fileName.includes('/')
+    || fileName.includes('\\')
+    || path.basename(fileName) !== fileName
+  ) {
+    throw new Error('导入文件名无效')
+  }
+  return fileName
+}
+
+function decodeUploadBase64(fileData, label = '导入文件') {
+  if (typeof fileData !== 'string' || fileData.trim() === '') {
+    throw new Error(`请选择要导入的文件`)
+  }
+  const encoded = fileData.trim()
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new Error(`${label}编码无效`)
+  const content = Buffer.from(encoded, 'base64')
+  if (content.length === 0) throw new Error(`${label}内容为空`)
+  if (content.length > MAX_IMPORT_BYTES) throw new Error(`${label}超过 24 MiB 限制`)
+  return content
+}
+
+export async function materializeImportSource(body, dataRoot) {
+  if (Array.isArray(body.files) && body.files.length > 0) {
+    if (body.files.length > MAX_MERGE_FILES) {
+      throw new Error(`单次合并导入最多支持 ${MAX_MERGE_FILES} 个文件`)
+    }
+    const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'pangea-asset-import-'))
+    const paths = []
+    let totalBytes = 0
+    try {
+      for (let index = 0; index < body.files.length; index += 1) {
+        const entry = body.files[index]
+        if (!entry || typeof entry !== 'object') throw new Error('合并导入文件项无效')
+        const fileName = validateUploadFileName(entry.file_name)
+        const content = decodeUploadBase64(entry.file_data, `文件「${fileName}」`)
+        totalBytes += content.length
+        if (totalBytes > MAX_IMPORT_BYTES) throw new Error('合并导入文件总大小超过 24 MiB 限制')
+        const slotDir = path.join(temporaryRoot, String(index + 1).padStart(3, '0'))
+        await mkdir(slotDir, { recursive: true })
+        const temporaryPath = path.join(slotDir, fileName)
+        await writeFile(temporaryPath, content)
+        paths.push(temporaryPath)
+      }
+      return {
+        path: paths[0],
+        paths,
+        cleanup: () => rm(temporaryRoot, { recursive: true, force: true }),
+      }
+    } catch (error) {
+      await rm(temporaryRoot, { recursive: true, force: true })
+      throw error
+    }
+  }
   if (typeof body.path === 'string' && body.path.trim() !== '') {
-    return { path: body.path.trim(), cleanup: async () => {} }
+    const trimmed = body.path.trim()
+    return { path: trimmed, paths: [trimmed], cleanup: async () => {} }
   }
   if (typeof body.file_data !== 'string' || body.file_data.trim() === '') {
     throw new Error('请选择要导入的文件')
   }
-  if (typeof body.file_name !== 'string' || path.basename(body.file_name) !== body.file_name || body.file_name.trim() === '') {
-    throw new Error('导入文件名无效')
-  }
-  const encoded = body.file_data.trim()
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new Error('导入文件编码无效')
-  const content = Buffer.from(encoded, 'base64')
-  if (content.length === 0 || content.length > 24 * 1024 * 1024) throw new Error('导入文件超过 24 MiB 限制')
+  const fileName = validateUploadFileName(body.file_name)
+  const content = decodeUploadBase64(body.file_data, '导入文件')
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'pangea-asset-import-'))
-  const temporaryPath = path.join(temporaryRoot, body.file_name)
+  const temporaryPath = path.join(temporaryRoot, fileName)
   await writeFile(temporaryPath, content)
-  return { path: temporaryPath, cleanup: () => rm(temporaryRoot, { recursive: true, force: true }) }
+  return {
+    path: temporaryPath,
+    paths: [temporaryPath],
+    cleanup: () => rm(temporaryRoot, { recursive: true, force: true }),
+  }
 }
 
 function positiveInteger(value, fallback) {
@@ -457,7 +515,7 @@ async function routeHandler(req, res, runtime) {
       const source = await materializeImportSource(body, resolvedDataRoot)
       let imported
       try {
-        imported = await importAndExtract({ cwd, dataRoot: resolvedDataRoot, body, sourcePath: source.path, runtime })
+        imported = await importAndExtract({ cwd, dataRoot: resolvedDataRoot, body, sourcePath: source.path, sourcePaths: source.paths, runtime })
       } finally { await source.cleanup() }
       if (body.batch === true) return json(res, 200, { status: 'ok', imported_asset_id: imported.asset_id, asset: imported,
         extraction_job: extractionRuntime(runtime).job(resolvedDataRoot, imported.asset_id) })
@@ -541,9 +599,12 @@ async function routeHandler(req, res, runtime) {
   }
 }
 
-export async function importAndExtract({ cwd, dataRoot, body, sourcePath, runtime, runner = runPangea }) {
+export async function importAndExtract({ cwd, dataRoot, body, sourcePath, sourcePaths, runtime, runner = runPangea }) {
   if (body.provider_id) acpProviderOption(body.provider_id)
-  const args = ['assets', 'import', '--data-root', dataRoot, '--path', sourcePath, '--type', body.asset_type]
+  const paths = Array.isArray(sourcePaths) && sourcePaths.length > 0 ? sourcePaths : [sourcePath]
+  const args = ['assets', 'import', '--data-root', dataRoot]
+  for (const itemPath of paths) args.push('--path', itemPath)
+  args.push('--type', body.asset_type)
   if (body.title) args.push('--title', body.title)
   const result = await runner({ cwd, args })
   const asset = result.asset ?? result

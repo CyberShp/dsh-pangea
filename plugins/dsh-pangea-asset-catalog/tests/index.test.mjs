@@ -130,3 +130,58 @@ test('retired Claude Code HTTP import and extraction reject before entering the 
   }
   assert.equal(enqueue.mock.callCount(), 0)
 })
+
+test('materializeImportSource writes merged files into isolated slots preserving duplicate names and validates limits', async () => {
+  const { existsSync } = await import('node:fs')
+  const { readFile } = await import('node:fs/promises')
+  const path = await import('node:path')
+  const { materializeImportSource } = await import('../src/index.js')
+
+  const source = await materializeImportSource({
+    files: [
+      { file_name: 'test_io.py', file_data: Buffer.from('def test_a(): pass\n').toString('base64') },
+      { file_name: 'test_io.py', file_data: Buffer.from('def test_b(): pass\n').toString('base64') },
+      { file_name: 'setup.sh', file_data: Buffer.from('#!/bin/sh\necho ok\n').toString('base64') },
+    ],
+  })
+  try {
+    assert.equal(source.paths.length, 3)
+    assert.equal(path.basename(source.paths[0]), 'test_io.py')
+    assert.equal(path.basename(source.paths[1]), 'test_io.py')
+    assert.notEqual(source.paths[0], source.paths[1])
+    assert.equal(await readFile(source.paths[0], 'utf8'), 'def test_a(): pass\n')
+    assert.equal(await readFile(source.paths[1], 'utf8'), 'def test_b(): pass\n')
+    assert.equal(await readFile(source.paths[2], 'utf8'), '#!/bin/sh\necho ok\n')
+  } finally {
+    await source.cleanup()
+  }
+  assert.equal(existsSync(source.paths[0]), false, 'cleanup must remove temporary slots')
+
+  await assert.rejects(
+    materializeImportSource({ files: [{ file_name: '../evil.py', file_data: Buffer.from('x').toString('base64') }] }),
+    /导入文件名无效/,
+  )
+  await assert.rejects(
+    materializeImportSource({ files: [{ file_name: 'empty.sh', file_data: '' }] }),
+    /请选择要导入的文件/,
+  )
+})
+
+test('importAndExtract passes repeatable --path flags when merging multiple example scripts', async () => {
+  const calls = []
+  const asset = await importAndExtract({
+    cwd: '/fixture',
+    dataRoot: '/fixture/data',
+    sourcePaths: ['/tmp/001/a.py', '/tmp/002/b.sh'],
+    body: { asset_type: 'test_case_example', title: '容灾脚本合集', provider_id: 'configured', agent_model: 'selected' },
+    runner: async ({ args }) => { calls.push(args); return { asset: { asset_id: 'asset-merged-1' } } },
+    runtime: { queue: { start(params) { calls.push(params); return { queued: true } } } },
+  })
+  assert.equal(asset.asset_id, 'asset-merged-1')
+  assert.deepEqual(calls[0], [
+    'assets', 'import', '--data-root', '/fixture/data',
+    '--path', '/tmp/001/a.py', '--path', '/tmp/002/b.sh',
+    '--type', 'test_case_example', '--title', '容灾脚本合集',
+  ])
+  assert.equal(calls[1].assetId, 'asset-merged-1')
+})
