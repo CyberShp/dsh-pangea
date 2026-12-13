@@ -8,6 +8,7 @@ import test from 'node:test'
 
 import { desktopMigrationOwner, taskBelongsToWorkspace } from '../src/task-ownership.js'
 import { workbenchRouteHandler } from '../src/index.js'
+import { companionSnapshot } from '../src/reader.js'
 import { createTaskStore } from '../src/task-store.js'
 
 async function workspace(root) {
@@ -104,6 +105,17 @@ test('portable workspace alias keeps the saved Task and report visible after res
   assert.deepEqual(await reopened.getByRun('run-kept', { dataRoot: aliasedData }).then(task => task?.task_id), original.task_id)
   assert.equal(rootAlias, await realpath(persisted), 'the alias resolves to the exact persisted workspace entity')
 
+  // Home and the state reader must agree on the root identity in the client.
+  for (const dataRoot of [undefined, aliasedData]) {
+    const state = await companionSnapshot({ cwd: alias, dataRoot, runId: 'run-kept' })
+    assert.equal(state.data_root, snapshot.data_root)
+    assert.equal(state.current.data_root, snapshot.tasks.items[0].data_root)
+    assert.equal(state.current.run_id, snapshot.tasks.items[0].run_id)
+    assert.equal(state.runs[0].data_root, snapshot.data_root)
+  }
+  const unmanaged = await companionSnapshot({ cwd: unownedAlias, runId: 'run-kept' })
+  assert.equal(unmanaged.data_root, await realpath(persistedData), 'an unowned alias must not replace the canonical identity')
+
   await unlink(alias)
   await symlink(persisted, alias, process.platform === 'win32' ? 'junction' : 'dir')
   const afterRollback = await homeRead(alias, path.join(alias, 'pangea-data'), reopened)
@@ -112,5 +124,5 @@ test('portable workspace alias keeps the saved Task and report visible after res
 
   assert.equal(taskBelongsToWorkspace(aliasTask, alias, path.join(base, 'unrelated', 'pangea-data')), false,
     'matching workspace names cannot bridge distinct data directories')
-  t.diagnostic(`${largeDirectoryCount} unrelated payload files; report page load ${elapsedMs.toFixed(1)} ms on ${process.platform}/${process.arch}`)
+  t.diagnostic(`${largeDirectoryCount} unrelated payload files; home report lookup ${elapsedMs.toFixed(1)} ms on ${process.platform}/${process.arch}`)
 })

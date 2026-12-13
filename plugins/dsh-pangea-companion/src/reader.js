@@ -11,6 +11,7 @@ import { parseFlowText, unwrapFlows, normalizeFlows } from './flow-normalize.js'
 import { readableNotesEnvelope, sourceFirstExecutionView, sourceFirstUnitRows } from './runtime-view.js'
 import { activeDiagramDiagnostics } from './diagram-contract.js'
 import { currentResultWarnings, currentWarningDegradations } from './result-warning-projection.js'
+import { sameDirectoryEntity } from './task-ownership.js'
 import { retestImpact } from './retest-impact.js'
 import { summarizeIncrementalInputs } from './risk-and-incremental-insights.js'
 
@@ -1404,5 +1405,12 @@ export async function companionSnapshot({ cwd, dataRoot, runId, limit = 20 } = {
   // Explicit selection is an identity contract: a damaged or missing Run must
   // fail as that Run instead of disappearing or falling back to another one.
   const current = selected ? await summarizeRun(resolvedDataRoot, selected.run_id, { includeDetails: true }) : null
+  // Read and validate artifacts by real path. Only project a verified Desktop
+  // alias back into the selection identity used by the workbench and client.
+  const requestedRoot = dataRoot ? path.resolve(dataRoot) : path.resolve(cwd, 'pangea-data')
+  if (requestedRoot !== resolvedDataRoot && sameDirectoryEntity(requestedRoot, resolvedDataRoot)) {
+    const present = run => ({ ...run, data_root: requestedRoot })
+    return { status: 'ok', data_root: requestedRoot, current: current && present(current), runs: runs.map(present), executor_runs: [] }
+  }
   return { status: 'ok', data_root: resolvedDataRoot, current, runs, executor_runs: [] }
 }

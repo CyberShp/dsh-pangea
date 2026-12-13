@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
+import { companionSnapshot } from '../src/reader.js'
 import { createTaskStore } from '../src/task-store.js'
 import { taskBelongsToWorkspace } from '../src/task-ownership.js'
 
@@ -24,6 +25,9 @@ test('Desktop migration, second installation and rollback preserve Task ownershi
   const report = path.join('runs', 'saved', 'report.md')
   await mkdir(path.dirname(path.join(dataRoot, report)), { recursive: true })
   await writeFile(path.join(dataRoot, report), 'saved report')
+  await writeFile(path.join(dataRoot, 'runs', 'saved', 'progress.json'), JSON.stringify({
+    workflow_version: 'source-first-v1', run_id: 'saved', lifecycle_status: 'complete', quality_status: 'PASS',
+  }))
   const storePath = path.join(base, 'tasks.json')
   const store = createTaskStore({ storePath, idFactory: () => 'saved-task' })
   const task = await store.create({ workspace: launch, dataRoot, input: { repository: 'repo', target: 'test' } })
@@ -64,5 +68,9 @@ test('Desktop migration, second installation and rollback preserve Task ownershi
     assert.ok(taskBelongsToWorkspace(items[0], physical, physicalData), phase)
     assert.equal((await reopened.getByRun('saved', { dataRoot: physicalData }))?.task_id, task.task_id)
     assert.equal(await readFile(path.join(physicalData, report), 'utf8'), 'saved report')
+    const state = await companionSnapshot({ cwd: launch, dataRoot, runId: 'saved' })
+    assert.equal(state.data_root, task.data_root, phase)
+    assert.equal(state.current.data_root, task.data_root, phase)
+    assert.equal(state.current.run_id, 'saved', phase)
   }
 })
