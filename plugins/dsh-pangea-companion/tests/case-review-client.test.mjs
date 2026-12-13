@@ -207,7 +207,7 @@ test('risk totals use stable links, separate direct observations and select the 
 })
 
 test('empty reports never promise coverage and unreadable collections are not interpreted as empty', async () => {
-  const app = await fixture([])
+  const app = await fixture([], { reviews: { cases: [], injection_by_case: {} } })
   const run = app.states[0].current
   Object.assign(run, { report_available: true, publication: { state: 'final' }, delivery_integrity: { status: 'complete' },
     artifacts: { report_md: '/report.md' } })
@@ -218,10 +218,22 @@ test('empty reports never promise coverage and unreadable collections are not in
   assert.match(text('report'), /本次没有可展示的测试用例/)
   assert.doesNotMatch(text('report') + text('overview'), /覆盖主要路径|含边界与异常|0 条用例已设计/)
   run.reader_health = { collection_status: { test_cases: 'unavailable' } }
-  assert.match(text('report'), /用例数据不完整/)
+  assert.match(text('report'), /设计用例：未知.*有当前构建执行证据：未知.*仍需核实：未知/)
+  assert.doesNotMatch(text('report'), /本次没有可展示的测试用例/)
   run.reader_health = { count_checks: { test_cases: { status: 'mismatch', report: 3 } } }
-  assert.match(text('report'), /用例数据不完整/)
+  assert.match(text('report'), /设计用例：未知.*有当前构建执行证据：未知.*仍需核实：未知/)
+  assert.doesNotMatch(text('report'), /本次没有可展示的测试用例/)
   delete run.reader_health
   run.details.test_cases = [{ test_case_id: 'u/a', title: 'Case A' }]
-  assert.match(text('report'), /1 条设计用例.*需结合执行结果核对/)
+  assert.match(text('report'), /设计用例：1.*有当前构建执行证据：0.*仍需核实：1.*无结果 1/)
+  app.states[86].injection_by_case['u/a'] = { build_id: 'b', verified: true, result: 'not_triggered' }
+  assert.match(text('report'), /有当前构建执行证据：1.*仍需核实：1.*未触发 1/)
+  app.states[86].injection_by_case['u/a'].result = 'passed'
+  assert.match(text('report'), /有当前构建执行证据：1.*仍需核实：0.*通过 1/)
+  app.states[86].injection_warning = '部分打桩记录不可读'
+  assert.match(text('report'), /设计用例：1.*有当前构建执行证据：未知.*仍需核实：未知/)
+  run.publication.state = 'pending'
+  run.report_available = false
+  assert.match(text('report'), /尚未发布正式报告/)
+  assert.doesNotMatch(text('report'), /设计用例：|已覆盖/)
 })

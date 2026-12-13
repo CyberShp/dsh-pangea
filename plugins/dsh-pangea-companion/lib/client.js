@@ -159,7 +159,24 @@ window.__ModuleLoader__.load({
     .pangea-companion .b03-task-table td { padding-top:14px; padding-bottom:14px; }
     .pangea-companion .b03-task-first-use,.pangea-companion .b03-task-filter-empty { min-height:260px; padding:40px 24px; }
     .pangea-companion .b06-head-actions { margin-top:0; }
-    .pangea-companion .b06-metrics { gap:0; }
+    .pangea-companion .b06-metrics { gap:0; grid-template-columns:repeat(5,minmax(0,1fr)); }
+    .pangea-companion .b06-verification { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:12px; width:100%; align-items:center; text-align:left; color:inherit; background:none; font:inherit; padding:12px 0; border:0; border-top:1px solid var(--workflow-line); cursor:pointer; }
+    .pangea-companion .b06-verification:hover:not(:disabled) { background:var(--workflow-hover,#f7f8fa); }
+    .pangea-companion .b06-verification:disabled { cursor:default; opacity:.68; }
+    .pangea-companion .b06-verification-info { display:grid; gap:4px; min-width:0; }
+    .pangea-companion .b06-verification-info > * { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+    .pangea-companion .b06-verification-info small { color:var(--workflow-muted); }
+    .pangea-companion .b06-queue-warning { color:#8c4d10; }
+    .pangea-companion .b06-queue-pages { display:flex; gap:12px; align-items:center; justify-content:flex-end; }
+    @container pangea-panel (max-width:960px) {
+     .pangea-companion .b06-metrics .b06-metric { padding:0 8px; gap:6px; }
+     .pangea-companion .b06-metrics .b06-icon { display:none; }
+    }
+    @container pangea-panel (max-width:520px) {
+     .pangea-companion .b06-verification { grid-template-columns:minmax(0,1fr) auto; }
+     .pangea-companion .b06-verification-info { grid-area:2 / 1 / 3 / 3; }
+     .pangea-companion .b06-verification .b06-badge { justify-self:start; }
+    }
     .pangea-companion .b06-metric { min-height:56px; padding:0 16px; gap:12px; border:0; border-right:1px solid var(--workflow-line); box-shadow:none; border-radius:0; }
     .pangea-companion .b06-metric:last-child { border:0; }
     .pangea-companion .b06-metric strong { font-size:24px; }
@@ -8966,6 +8983,36 @@ window.__ModuleLoader__.load({
     function collectionWarning(health, key) {
       return health?.count_checks?.[key]?.status === 'mismatch' || health?.collection_status?.[key] === 'unavailable'
     }
+    function reportCaseEvidence(cases, injectionByCase, { casesReadable = true, evidenceReadable = true } = {}) {
+      const rows = Array.isArray(cases) ? cases : []
+      const identityCounts = new Map()
+      for (const identity of rows.map(caseIdentity)) if (identity) identityCounts.set(identity, (identityCounts.get(identity) ?? 0) + 1)
+      const unique = [...identityCounts].filter(([, count]) => count === 1).map(([identity]) => identity)
+      const designCount = casesReadable ? rows.length : null
+      if (!casesReadable || !evidenceReadable || !injectionByCase || typeof injectionByCase !== 'object') {
+        return { designCount, evidenceCount: null, gapCount: null, categories: null, uniqueCount: casesReadable ? unique.length : null }
+      }
+      const categories = { passed: 0, reproduced: 0, notTriggered: 0, environmentError: 0, noResult: 0, needsVerification: 0, historicalOnly: 0 }
+      let evidenceCount = 0
+      for (const identity of unique) {
+        const info = injectionByCase[identity]
+        if (!info) { categories.noResult++; continue }
+        if (typeof info.build_id !== 'string' || !info.build_id.trim()) {
+          if (info.previous_verification || info.other_sources?.some(source => source?.build_id)) categories.historicalOnly++
+          else categories.noResult++
+          continue
+        }
+        if (info.verified === true && ['passed', 'failed', 'not_triggered'].includes(info.result)) {
+          evidenceCount++
+          if (info.result === 'passed') categories.passed++
+          else if (info.result === 'failed') categories.reproduced++
+          else categories.notTriggered++
+        } else if (info.execution_status === 'infra_error') categories.environmentError++
+        else if (info.execution_status === 'not_run' || (!info.execution_status && info.result === 'not_run')) categories.noResult++
+        else categories.needsVerification++
+      }
+      return { designCount, evidenceCount, gapCount: Math.max(0, designCount - categories.passed - categories.reproduced), categories, uniqueCount: unique.length }
+    }
     function showRunHealth(screen, selectedTask, current, pageMode) {
       return pageMode === 'analysis' && !!selectedTask?.run_id && selectedTask.run_id === current?.run_id
         && ['overview', 'workflow', 'flows', 'risks', 'risk', 'cases', 'case', 'evidence', 'evidence-detail'].includes(screen.type)
@@ -11667,6 +11714,15 @@ window.__ModuleLoader__.load({
           setHistory([])
           return
         }
+        if (runDraft.intent === 'select-verification' && runDraft.taskId && runDraft.runId && runDraft.verification?.case_key) {
+          ctx?.pangea?.selectTask?.(runDraft.taskId)
+          setSelectedTaskId(runDraft.taskId)
+          setSelectedRun(runDraft.runId)
+          setCaseQuery('')
+          setScreen({ type: 'case', id: runDraft.verification.case_key, verification: runDraft.verification })
+          setHistory([{ type: 'overview' }, { type: 'cases' }])
+          return
+        }
         if (runDraft.intent === 'select-task' && runDraft.taskId) {
           ctx?.pangea?.selectTask?.(runDraft.taskId)
           setSelectedTaskId(runDraft.taskId)
@@ -11687,7 +11743,7 @@ window.__ModuleLoader__.load({
         setCreateForm(value => ({ ...value, asset_ids: [...new Set(runDraft.assetIds ?? [])] }))
         setScreen({ type: 'create' })
         setHistory([])
-      }, [ctx?.pangea, pageMode, runDraft?.assetIds, runDraft?.intent, runDraft?.requestId, runDraft?.runId, runDraft?.taskId, workbench?.tasks?.items])
+      }, [ctx?.pangea, pageMode, runDraft?.assetIds, runDraft?.intent, runDraft?.requestId, runDraft?.runId, runDraft?.taskId, runDraft?.verification, workbench?.tasks?.items])
       React.useEffect(() => {
         const repositories = workbench?.capabilities?.repositories ?? []
         if (repositories.length > 0) setCreateForm(value => value.repository ? value : { ...value, repository: repositories[0] })
@@ -11819,22 +11875,38 @@ window.__ModuleLoader__.load({
       const needsWorkbenchPolling = taskItems.some(task => ['preparing', 'running'].includes(task.status) || task.execution_status === 'stopping')
         || (pageMode === 'home' && monitorPersistenceDegraded)
       React.useEffect(() => {
-        if (!visible || pageMode === 'execution' || !needsWorkbenchPolling) return undefined
+        if (!visible || pageMode === 'execution' || (!needsWorkbenchPolling && pageMode !== 'home')) return undefined
         let stopped = false
         let timer
+        // Even after analysis completes, a push or a verification writeback
+        // can change the queue. Recheck on return and at the idle cadence.
+        let polling = false
         const poll = async () => {
-          if (stopped) return
-          await loadWorkbench({ background: true })
-          if (!stopped) {
-            timer = window.setTimeout(poll, document.visibilityState === 'hidden'
-              ? WORKBENCH_BACKGROUND_POLL_INTERVAL_MS : WORKBENCH_ACTIVE_POLL_INTERVAL_MS)
+          if (stopped || polling) return
+          polling = true
+          try {
+            if (needsWorkbenchPolling || document.visibilityState !== 'hidden') await loadWorkbench({ background: true })
+          } finally {
+            polling = false
+            schedule()
           }
         }
-        // The foreground effect already loaded this selection. A newly observed
-        // running task must not immediately abort/repeat that first request.
-        timer = window.setTimeout(poll, document.visibilityState === 'hidden'
-          ? WORKBENCH_BACKGROUND_POLL_INTERVAL_MS : WORKBENCH_ACTIVE_POLL_INTERVAL_MS)
-        return () => { stopped = true; window.clearTimeout(timer) }
+        const schedule = () => {
+          if (!stopped) timer = window.setTimeout(poll, !needsWorkbenchPolling || document.visibilityState === 'hidden'
+            ? WORKBENCH_BACKGROUND_POLL_INTERVAL_MS : WORKBENCH_ACTIVE_POLL_INTERVAL_MS)
+        }
+        const resume = () => {
+          if (document.visibilityState !== 'visible') return
+          window.clearTimeout(timer)
+          void poll()
+        }
+        if (pageMode === 'home') document.addEventListener('visibilitychange', resume)
+        schedule()
+        return () => {
+          stopped = true
+          window.clearTimeout(timer)
+          if (pageMode === 'home') document.removeEventListener('visibilitychange', resume)
+        }
       }, [loadWorkbench, pageMode, needsWorkbenchPolling, visible])
       const monitor = snapshot?.monitor
       const monitoredSession = monitor?.session
@@ -12005,7 +12077,7 @@ window.__ModuleLoader__.load({
           if (!controller.signal.aborted && activeReviewScope.current === scopeKey) acceptReview(value, scopeKey)
         }).catch(reason => { if (reason.name !== 'AbortError' && activeReviewScope.current === scopeKey) setReviewError(reason.message) })
         return () => controller.abort()
-      }, [reviewVisible, riskVisible, reviewScope, current?.publication?.revision, current?.details?.test_cases])
+      }, [reviewVisible, riskVisible, reviewScope, current?.publication?.revision, current?.details?.test_cases, screen.type, screen.verification])
       React.useEffect(() => { setCasePage(1) }, [caseQuery, caseFilters.unit, caseFilters.type, caseFilters.readiness, caseFilters.review])
       async function saveReview(item, decision) {
         const key = caseIdentity(item), row = reviewByKey[key]
@@ -12034,6 +12106,8 @@ window.__ModuleLoader__.load({
       const [injectionDraft, setInjectionDraft] = React.useState(() => ctx?.pangea?.getInjectionDraft?.() ?? { requestId: 0, caseKeys: [] })
       const [liveVerificationDraft, setLiveVerificationDraft] = React.useState(() => ctx?.pangea?.getLiveVerificationDraft?.() ?? { requestId: 0, targets: [] })
       const [riskGroundingFilter, setRiskGroundingFilter] = React.useState('all')
+      const [verificationPage, setVerificationPage] = React.useState(0)
+      React.useEffect(() => { setVerificationPage(0) }, [cwd])
       const handledInjectionDraftRequest = React.useRef(0)
       React.useEffect(() => {
         if (pageMode !== 'injection') return undefined
@@ -12179,11 +12253,12 @@ window.__ModuleLoader__.load({
         openProductPage('analysis', '分析任务', activeConversation?.session_id)
       }
 
-      function openTaskFromWorkbench(task) {
+      function openTaskFromWorkbench(task, verification = null) {
         if (!task) return
         // Explicit navigation also handles re-opening the already-selected task
         // after its analysis page has moved to a draft or a result detail.
-        ctx?.pangea?.updateRunDraft?.({ intent: 'select-task', taskId: task.task_id, runId: task.run_id ?? null,
+        ctx?.pangea?.updateRunDraft?.({ intent: verification ? 'select-verification' : 'select-task',
+          verification, taskId: task.task_id, runId: task.run_id ?? null,
           requestId: (ctx?.pangea?.getRunDraft?.()?.requestId ?? 0) + 1 })
         ctx?.pangea?.selectTask?.(task.task_id)
         const activeConversation = task.conversations?.find(item => item.conversation_id === task.active_conversation_id)
@@ -13295,7 +13370,7 @@ window.__ModuleLoader__.load({
       function displayCount(key, number) {
         const presentation = deriveRunPresentation(selectedTask, current, health)
         if (presentation.countsAvailability === 'unpublished') return '尚未发布'
-        if (presentation.countsAvailability === 'unavailable') return '不可读取'
+        if (presentation.countsAvailability === 'unavailable' || health?.collection_status?.[key] === 'unavailable') return '不可读取'
         const check = countCheck(key)
         if (check?.status === 'mismatch') return `${number} / 报告 ${check.report}`
         if (number === null || number === undefined) return '暂不可读取'
@@ -14282,6 +14357,9 @@ window.__ModuleLoader__.load({
         const running = tasks.filter(task => ['preparing', 'starting', 'running', 'stopping'].includes(task.execution_status) || ['preparing', 'running'].includes(task.status))
         const attention = tasks.filter(task => ['needs_attention', 'failed'].includes(task.status))
         const completed = tasks.filter(task => task.status === 'completed')
+        const queue = available ? workbench.verification_queue : null
+        const pending = queue?.items ?? []
+        const queueKnown = queue?.status === 'ok' && !staleHome && Number.isInteger(queue.total)
         const reportRuns = runs.filter(run => run.report_available === true)
         const reports = reportRuns.slice(0, 2)
         const emptyTasks = available && tasks.length === 0
@@ -14301,21 +14379,58 @@ window.__ModuleLoader__.load({
           : incompatibleHome ? ['当前工作区需要更新', '当前接口版本不支持分析工作台。更新 PANGEA 工作区后重新检测。', '重新检测']
             : staleHome ? ['同步中断，保留上次结果', `最后同步于${workbench.__clientSyncedAt ? taskUpdatedLabel(workbench.__clientSyncedAt) : '上次成功读取时'} · 当前执行状态待重新确认。`, '重新同步'] : null
         const reportTitle = run => taskDisplayName(tasks.find(task => task.run_id === run.run_id), run)
+        function verificationList() {
+          if (loadingHome) return skeleton(76)
+          if (!queue || queue.status === 'unavailable') return muted('待验证清单暂不可用，请刷新后重试。')
+          const size = 4
+          const pages = Math.ceil(pending.length / size)
+          const page = Math.max(0, Math.min(pages - 1, verificationPage))
+          const reasons = { not_run: '尚未实测', not_triggered: '未触发', infra_error: '环境异常', unknown: '结论待确认' }
+          const byId = new Map(tasks.map(task => [task.task_id, task]))
+          return h(React.Fragment, null,
+            queue.status === 'partial' && h('p', { role: 'alert', className: 'b06-queue-warning' },
+              '部分构建或实测记录不可读，总数未知。请刷新后重试。'),
+            !pending.length && queueKnown ? muted('当前已推送的构建中没有待验证用例。') : null,
+            pending.slice(page * size, (page + 1) * size).map(row => {
+              const task = byId.get(row.task_id)
+              const reason = reasons[row.reason] || reasons.unknown
+              const title = row.case_title || row.case_key
+              const build = row.package_id || row.build_id
+              const context = ['构建 ' + build, taskRunLabel(row.run_id),
+                taskDisplayName(task, runs.find(run => run.run_id === row.run_id))].filter(Boolean).join(' · ')
+              return h('button', { type: 'button', className: 'b06-verification', key: JSON.stringify([row.run_id, row.case_key]),
+                disabled: staleHome || !task || task.run_id !== row.run_id, title: context + ' · ' + row.case_key,
+                onClick: () => openTaskFromWorkbench(task, { run_id: row.run_id, task_id: row.task_id, case_key: row.case_key,
+                  injection_task_id: row.injection_task_id, build_id: row.build_id }) },
+                h('span', { className: 'b06-badge' + (row.reason === 'not_run' ? ' blue' : '') }, reason),
+                h('span', { className: 'b06-verification-info' }, h('strong', null, title), h('small', null, context),
+                  row.previous_build_id && row.previous_build_id !== row.build_id
+                    ? h('small', null, '历史实测来自构建 ' + row.previous_build_id) : null),
+                h('span', { className: 'b06-link' }, '查看用例 ›'))
+            }),
+            pages > 1 && h('div', { className: 'b06-queue-pages' },
+              button('上一页', () => setVerificationPage(page - 1), false, !page),
+              h('span', { className: 'b06-meta' }, (page + 1) + ' / ' + pages),
+              button('下一页', () => setVerificationPage(page + 1), false, page + 1 >= pages)))
+        }
         return h('div', { className: 'b06-home' },
           pageHeader({ title: '测试工作台', ui: ctx.pangea?.ui, actions: h('div', { className: 'b06-head-actions' }, button(workbenchLoading ? '刷新中…' : '刷新', refresh, false, workbenchLoading, 'RefreshCw', workbenchLoading), button('添加仓库', openRepositoryImport, false, false, 'FolderPlus'), button('新建分析', openAnalysisCreate, true, !available || staleHome, 'Plus')) }),
           notice && h('div', { className: 'b06-banner', role: 'alert' }, h('div', null, h('strong', null, notice[0]), h('span', null, notice[1])), button(notice[2], refresh)),
           !notice && homeRefreshed && h('div', { className: 'b06-banner success', role: 'status' }, h('div', null, h('strong', null, '工作台已同步'), h('span', null, '任务状态与报告列表已更新。'))),
-          h('div', { className: 'b06-metrics', 'aria-label': '任务指标' }, metric('Cpu', '进行中', running.length), metric('CircleAlert', '需要处理', attention.length), metric('CircleCheck', '已完成', completed.length), metric('FileText', '已有报告', reportRuns.length)),
+          h('div', { className: 'b06-metrics', 'aria-label': '任务指标' }, metric('Cpu', '进行中', running.length), metric('CircleAlert', '需要处理', attention.length), metric('ScanLine', '待验证', queueKnown ? queue.total : '—'), metric('CircleCheck', '已完成', completed.length), metric('FileText', '已有报告', reportRuns.length)),
           h('div', { className: 'b06-home-grid' },
             h('div', { className: 'b06-stack' },
               section('需要处理', h('button', { className: 'b06-link', type: 'button', onClick: openAnalysisTasks }, '全部任务 ↗'),
                 loadingHome ? h(React.Fragment, null, skeleton(13), h('div', { className: 'b06-skeleton', style: { height: 135, marginTop: 15 } }))
                   : !available ? muted('待办暂不可用，连接恢复后会显示任务状态。')
-                    : !attention.length ? muted(h(React.Fragment, null, h('strong', null, '当前没有待处理事项'), h('p', null, emptyTasks ? '从一个明确的源码范围开始，创建第一个分析任务。' : '继续查看分析任务，或阅读已经生成的报告。')))
+                    : !attention.length ? muted(h(React.Fragment, null, h('strong', null, pending.length ? '当前没有需要处理的分析任务' : '当前没有待处理事项'), h('p', null, emptyTasks ? '从一个明确的源码范围开始，创建第一个分析任务。' : pending.length ? '可从下方待验证清单查看用例和构建。' : '继续查看分析任务，或阅读已经生成的报告。')))
                       : attention.slice(0, 4).map(task => h('article', { key: task.task_id, className: 'b06-attention' },
                         h('div', { className: 'b06-row' }, h('span', { className: 'b06-badge' }, task.status === 'failed' ? '运行失败' : '等待决定'), h('span', { className: 'b06-meta' }, taskRunLabel(task.run_id))),
                         h('h3', null, taskDisplayName(task, runs.find(run => run.run_id === task.run_id))), h('p', null, task.status === 'failed' ? '本次分析未正常完成，请查看失败记录和可继续操作。' : text(task.needs_user_reason, '分析遇到待确认项，请打开任务查看处理建议。')),
                         h('div', { className: 'b06-attention-foot' }, h('span', { className: 'b06-meta' }, `${task.repository || '当前仓库'} · ${taskUpdatedLabel(task.updated_at)}`), button('查看处理方式', () => openTaskFromWorkbench(task), true))))),
+              section('待验证', h('small', { className: 'b06-meta' },
+                ['已推送构建', queueKnown ? queue.total + ' 条用例' : '总数未知',
+                  queue?.checked_at && taskUpdatedLabel(queue.checked_at) + ' 更新'].filter(Boolean).join(' · ')), verificationList()),
               section('进行中的分析', available && running.length ? h('span', { className: 'b06-badge blue' }, `${running.length} 个运行中`) : null,
                 loadingHome ? skeleton(85) : !available ? muted('正在同步任务运行状态，请稍候刷新查看。') : !running.length ? muted(emptyTasks ? '创建分析后，可在这里接续运行。' : '当前没有进行中的分析。')
                   : running.slice(0, 4).map(task => h('div', { key: task.task_id, className: 'b06-running' }, h('span', { className: 'b06-icon' }, runIcon('ScanLine')),
@@ -14648,7 +14763,6 @@ window.__ModuleLoader__.load({
             selectedTask.run_id && !presentation.canResume ? h('p', { className: 'b03-task-subtitle' }, '暂不能继续：' + presentation.resumeBlockedReason) : null)
         }
         const presentation = deriveRunPresentation(selectedTask, current, health)
-        const executorRuns = snapshot?.executor_runs ?? []
         const observation = executionObservation(current, selectedTask, Boolean(error))
         const statusTitle = error ? '当前状态暂时无法确认'
           : presentation.running ? observation ? `${observation.stage} · ${observation.activity}` : current.phase_title ? `正在进行${current.phase_title}` : '分析正在运行'
@@ -14699,7 +14813,7 @@ window.__ModuleLoader__.load({
           return value === `${count}（草稿）` ? String(count) : value
         }
         const caseHint = ['unpublished', 'unavailable'].includes(presentation.countsAvailability) ? ''
-          : collectionWarning(health, 'test_cases') || countCheck('test_cases')?.status === 'mismatch'
+          : collectionWarning(health, 'test_cases')
             ? '请核对用例数据' : presentation.countsAvailability === 'draft' ? '草稿 · 持续更新'
               : testCases.length ? '设计用例' : '暂无可展示用例'
         const summaryCounts = [
@@ -14707,14 +14821,14 @@ window.__ModuleLoader__.load({
           ['风险记录', riskEnabled ? summaryCount('risks', risks.length) : '不适用', riskEnabled ? (presentation.countsAvailability === 'draft' ? '待复核' : '附源码依据') : ''],
           ['测试用例', presentation.running ? '生成中' : presentation.stopped ? '待继续' : summaryCount('test_cases', testCases.length), presentation.running || presentation.stopped ? '分析完成后整理' : caseHint],
         ]
-        const returnedSummary = executorRuns.length ? executorRuns.length + ' 条执行记录' : '0 条执行结果已回传'
         const findingsFooter = presentation.running
           ? `已接受 ${current.analysis?.completed ?? 0} / ${current.analysis?.total ?? '—'} 个源码单元，结论持续更新。`
           : presentation.stopped
             ? `已接受 ${current.analysis?.completed ?? 0} / ${current.analysis?.total ?? '—'} 个源码单元，检查点已保存。`
-            : testCases.length
-              ? `${testCases.length} 条用例已设计 · ${returnedSummary}`
-              : collectionEmpty('test_cases', `${caseHint} · ${returnedSummary}`)
+            : collectionEmpty('test_cases', [
+              testCases.length ? `${testCases.length} 条用例已设计` : caseHint,
+              reportAvailableFor(current) ? '查看报告核对实测结果' : '正式报告尚不可用',
+            ].join(' · '))
         const summaryNote = current.notes?.find(note => note.kind === 'summary')?.body?.summary
         const summaryText = text(current.summary, text(current.analysis_summary, text(summaryNote, '')))
         return h(React.Fragment, null,
@@ -14786,10 +14900,20 @@ window.__ModuleLoader__.load({
 
       function renderReport() {
         if (!current || !reportAvailableFor(current)) return h('div', { style: styles.card, role: 'alert' },
-          h('div', { style: styles.itemTitle }, '当前 Run 没有可读取的正式报告。'),
+          h('div', { style: styles.itemTitle }, ['pending', 'draft'].includes(current?.publication?.state)
+            ? '本次分析尚未发布正式报告。' : '当前 Run 没有可读取的正式报告。'),
           h('button', { type: 'button', style: styles.button, onClick: () => jump(selectedTask ? 'overview' : 'tasks') }, selectedTask ? '返回任务概览' : '返回任务列表'))
         const partial = Boolean(current.partial_delivery)
-        const executionRuns = snapshot?.executor_runs ?? []
+        const unpublished = !partial && ['pending', 'draft'].includes(current.publication?.state)
+        const reportCasesReadable = !unpublished && current.publication?.state !== 'broken'
+          && Array.isArray(current.details?.test_cases) && !collectionWarning(health, 'test_cases')
+        const reportEvidenceReadable = !reviewError && !reviews?.injection_warning
+        const reportCaseCounts = reportCaseEvidence(testCases, reviews?.injection_by_case, {
+          casesReadable: reportCasesReadable, evidenceReadable: reportEvidenceReadable,
+        })
+        const evidenceUnavailable = !reportCasesReadable ? '未知' : reviewError ? '未知（实测记录不可读取）'
+          : reviews?.injection_warning ? '未知（实测记录不完整）' : '未知（实测记录暂不可用）'
+        const breakdown = reportCaseCounts.categories
         const notes = (details.notes ?? []).filter(item => ['summary', 'note'].includes(item.source_record?.kind ?? item.kind))
         const summaryNote = notes.find(item => (item.source_record?.kind ?? item.kind) === 'summary')
         const summaryBody = summaryNote?.body?.summary ?? summaryNote?.source_record?.body?.summary ?? summaryNote?.source_record?.body
@@ -14872,14 +14996,24 @@ window.__ModuleLoader__.load({
                 reportFindings.length ? h('ol', { className: 'b03-report-findings' }, reportFindings.slice(0, 5).map((item, index) => h('li', { key: item.key }, h(TextPreview, { title: `分析发现 ${index + 1}`, value: item.body, renderBody: renderReadableBody }))))
                   : h('p', null, riskEnabled ? collectionEmpty('risks', '本次分析没有形成风险记录。') : '本次未启用风险分析。')),
               h('section', { id: outline[2][0] }, h('h3', null, '03 / 测试建议'),
-                h('p', null, countCheck('test_cases')?.status === 'mismatch' || collectionWarning(health, 'test_cases')
-                  ? '用例数据不完整，请先核对分析记录，暂时无法判断测试覆盖情况。'
-                  : testCases.length
-                    ? `本次列出 ${testCases.length} 条设计用例。可勾选后导出或发起代码打桩，实际覆盖情况需结合执行结果核对。`
-                    : collectionEmpty('test_cases', '本次没有可展示的测试用例。可通过补充分析完善测试设计。')),
-                executionRuns.length ? h('p', null, executionRuns.length + ' 条测试执行记录已回传。') : null,
-                reviewError || reviews?.injection_warning ? h('p', { role: 'alert' }, reviewError || reviews.injection_warning) : null,
-                testCases.length > 0 && reviews?.injection_counts?.instrumented > 0 ? h('p', null, injectionSummary(reviews.injection_counts)) : null),
+                h('p', null, current.partial_delivery
+                  ? '本次为部分交付，以下计数只按已保存资料核对。'
+                  : unpublished
+                    ? '本次分析尚未正式发布，暂不统计实测结果。'
+                    : '以下统计只使用本次可见用例和当前构建实测，不沿用旧包结论。'),
+                h('ul', { 'aria-label': '本次测试覆盖计数' },
+                  h('li', null, `设计用例：${reportCaseCounts.designCount ?? (unpublished ? '尚未发布' : '未知（数据不可读取）')}`),
+                  h('li', null, `有当前构建执行证据：${reportCaseCounts.evidenceCount ?? evidenceUnavailable}`),
+                  h('li', null, `仍需核实：${reportCaseCounts.gapCount ?? '未知'}`)),
+                reportCaseCounts.designCount === 0 ? h('p', null, collectionEmpty('test_cases', '本次没有可展示的测试用例。可通过补充分析完善测试设计。')) : null,
+                breakdown && reportCaseCounts.designCount > 0 ? h('p', null, [
+                  `当前构建：通过 ${breakdown.passed}、复现 ${breakdown.reproduced}、未触发 ${breakdown.notTriggered}、环境异常 ${breakdown.environmentError}、无结果 ${breakdown.noResult}。`,
+                  breakdown.needsVerification ? `${breakdown.needsVerification} 条执行结论待确认。` : '',
+                  breakdown.notTriggered ? '未触发的用例有执行记录，仍需核实。' : '',
+                  breakdown.historicalOnly ? `历史包记录 ${breakdown.historicalOnly} 条不计入当前实测。` : '',
+                ].join('')) : null,
+                reportCaseCounts.uniqueCount != null && testCases.length && reportCaseCounts.uniqueCount !== testCases.length ? h('p', null, `${testCases.length - reportCaseCounts.uniqueCount} 条用例缺少唯一编号，无法匹配实测记录。`) : null,
+                reviewError || reviews?.injection_warning ? h('p', { role: 'alert' }, reviewError || reviews.injection_warning) : null),
               h('section', { id: outline[3][0] }, h('h3', null, '04 / 复核与限制'),
                 h('p', null, `${partial ? `保留 ${unresolvedItems.length} 项未解决修正${unresolvedItems.length ? `（${unresolvedItems.map(item => item.id).join('、')}）` : ''}，并列出对应证据缺口。` : '本次报告保留分析结果与运行记录。'} 质量结论：${outcomePresentation(current).semantic}。`))),
             h('aside', { className: 'b03-report-nav' },
@@ -15507,6 +15641,14 @@ window.__ModuleLoader__.load({
 
       function renderCaseDetail() {
         const item = caseById.get(screen.id)
+        const target = screen.verification
+        if (target && (!current || !selectedTask)) return h('div', { className: 'b05-card', role: 'status' },
+          loading || workbenchLoading ? '正在核对待验证用例…' : '暂时无法确认来源任务，请返回工作台刷新。')
+        if (target && (selectedTask.task_id !== target.task_id || current.run_id !== target.run_id ||
+            caseIdentity(item) !== target.case_key || identityCounts.get(target.case_key) !== 1)) {
+          return h('div', { className: 'b05-card', role: 'alert' }, '来源任务或用例已变化，请返回工作台刷新。')
+        }
+        const source = target && reviews?.injection_by_case?.[target.case_key]
         if (!item) return h('div', { className: 'b05-card', role: 'alert' }, '未找到该条测试用例，可能当前任务已刷新或切换。')
         const pairs = Array.isArray(item.step_pairs) && item.step_pairs.length ? item.step_pairs
           : (Array.isArray(item.steps) ? item.steps : []).map((action, index) => ({ action, expected: item.expected_results?.[index] }))
@@ -15526,6 +15668,8 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', disabled: reviewSaving || !savedReview, onClick: () => { void saveReview(item, 'adopted') } }, reviewSaving ? '保存中…' : '采纳此用例'),
           savedReview?.decision ? h('button', { type: 'button', disabled: reviewSaving, onClick: () => { void saveReview(item, 'unreviewed') } }, '撤销决定') : null)
         const detailContent = h(React.Fragment, null,
+          target && reviews && (source?.task_id !== target.injection_task_id || source?.build_id !== target.build_id)
+            ? h('p', { role: 'alert' }, '待验证清单中的构建已变化，请核对当前实测来源。') : null,
           reviewError ? h('p', { role: 'alert' }, reviewError) : null,
           reviews && !savedReview ? h('p', { role: 'status' }, '该用例缺少唯一身份，可阅读或随全部导出，暂不能保存评审。') : null,
           !filteredCaseRows.includes(item) ? h('p', { role: 'status' }, '当前用例已不符合筛选条件，仍保留本次阅读；上一条与下一条沿用进入详情时的顺序。') : null,
@@ -15939,6 +16083,7 @@ window.__ModuleLoader__.load({
     exports.flowContentState = flowContentState
     exports.renderReadableBody = renderReadableBody
     exports.collectionWarning = collectionWarning
+    exports.reportCaseEvidence = reportCaseEvidence
     exports.showRunHealth = showRunHealth
     exports.artifactLabel = artifactLabel
     exports.workflowEvents = workflowEvents

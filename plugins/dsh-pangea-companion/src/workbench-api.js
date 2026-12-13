@@ -1,6 +1,7 @@
 import { requireAgentModel, requireExternalAnalysisProvider } from './agent-models.js'
 import { analysisOptions, SCENE_PROFILE } from './analysis-scenes.js'
 import path from 'node:path'
+import { homeVerificationQueue } from './fault-injection-summary.js'
 import { taskBelongsToWorkspace } from './task-ownership.js'
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { attentionRequiredOutcome } from './acp-outcome.js'
@@ -546,6 +547,7 @@ export async function homeSnapshot({ cwd, dataRoot, tasks = [], cursor = 0, limi
   const nextCursor = pageCursor + page.length
   return {
     status: 'ok', view: 'home', data_root: resolvedDataRoot,
+    verification_queue: await homeVerificationQueue(resolvedDataRoot, items, summaries),
     // This read-only projection does not probe Python/API compatibility. Analysis
     // still performs that check before exposing model choices or starting work.
     compatibility: { compatible: null, api_version: null, checked: false, source: 'local-metadata' },

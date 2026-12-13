@@ -1042,6 +1042,34 @@ test('partial publication keeps readable report collection counts available', as
   assert.equal(presentation.healthStatus, 'ok')
 })
 
+test('report counts only unique cases with evidence from a current pushed build', async () => {
+  const client = await loadClientExports()
+  const cases = [
+    { test_case_id: 'passed' }, { test_case_id: 'reproduced' }, { test_case_id: 'not-triggered' },
+    { test_case_id: 'environment' }, { test_case_id: 'unrun' }, { test_case_id: 'historical' },
+    { test_case_id: 'duplicate' }, { test_case_id: 'duplicate' }, {},
+  ]
+  const summaries = {
+    passed: { build_id: 'build-1', verified: true, result: 'passed' },
+    reproduced: { build_id: 'build-1', verified: true, result: 'failed' },
+    'not-triggered': { build_id: 'build-1', verified: true, result: 'not_triggered' },
+    environment: { build_id: 'build-1', verified: false, execution_status: 'infra_error' },
+    unrun: { build_id: 'build-1', verified: false, result: 'not_run', execution_status: 'not_run', risk_verdict: 'unknown' },
+    historical: { build_id: '', verified: false, result: 'passed', previous_verification: { build_id: 'old-build', verified: true } },
+    duplicate: { build_id: 'build-1', verified: true, result: 'passed' },
+  }
+  const counts = client.reportCaseEvidence(cases, summaries)
+  assert.deepEqual({ ...counts, categories: { ...counts.categories } }, {
+    designCount: 9, evidenceCount: 3, gapCount: 7, uniqueCount: 6,
+    categories: { passed: 1, reproduced: 1, notTriggered: 1, environmentError: 1, noResult: 1, needsVerification: 0, historicalOnly: 1 },
+  })
+  assert.equal(client.reportCaseEvidence([], {}).gapCount, 0, 'a readable zero-case run is exactly zero')
+  assert.deepEqual({ ...client.reportCaseEvidence(cases, summaries, { casesReadable: false }) }, {
+    designCount: null, evidenceCount: null, gapCount: null, categories: null, uniqueCount: null,
+  })
+  assert.equal(client.reportCaseEvidence(cases, null, { evidenceReadable: false }).evidenceCount, null)
+})
+
 test('presents the run-06 file snapshot as 2 of 9 running with 3 acknowledged rules', async () => {
   const exported = await loadClientExports()
   const workflow = {
@@ -2005,6 +2033,26 @@ async function taskPresentationView(task, current, screen, extraTasks = []) {
   return { client, ...render(), render, states, requests }
 }
 
+test('home keeps outstanding verification separate from analysis and avoids false zero on partial reads', async () => {
+  const task = { task_id: 'task-1', run_id: 'run-1', status: 'completed', execution_status: 'completed', title: '分析 1' }
+  const home = await taskPresentationView(task, { run_id: task.run_id }, { type: 'home' })
+  const queue = home.states[1].verification_queue = { status: 'ok', total: 5, items: Array.from({ length: 5 }, (_, i) => ({
+    run_id: task.run_id, task_id: task.task_id, case_key: 'case-' + i, build_id: 'B', reason: 'not_run',
+  })) }
+  const rows = view => view.nodes.filter(node => node.props.className === 'b06-verification')
+  const first = home.render()
+  assert.equal(rows(first).length, 4)
+  assert.ok(!first.nodes.some(node => node.props.className === 'b06-attention'))
+  first.nodes.find(node => node.type === 'button' && metricsText(node) === '下一页').props.onClick()
+  assert.deepEqual(rows(home.render()).map(node => node.props.title.endsWith('case-4')), [true])
+  Object.assign(queue, { status: 'partial', total: null, items: [] })
+  const partial = home.render()
+  assert.match(metricsText(partial.tree), /总数未知/)
+  assert.doesNotMatch(metricsText(partial.tree), /当前已推送的构建中没有待验证用例/)
+  Object.assign(queue, { status: 'ok', total: 0 })
+  assert.match(metricsText(home.render().tree), /当前已推送的构建中没有待验证用例/)
+})
+
 function assertTaskInfoRequest(info, expectedName, expectedRequest) {
   assert.ok(info)
   let nodes = descendants(info)
@@ -2788,7 +2836,10 @@ test('overview status variants separate analysis quality from test execution and
       assert.ok(!texts.some(value => value.includes('0 条设计用例')))
     } else if (variant.lifecycle_status === 'stopped') {
       assert.ok(texts.some(value => value.includes('已接受 4 / 6 个源码单元') && value.includes('检查点已保存')))
-    } else assert.ok(texts.some(value => value.includes('用例已设计') && value.includes('0 条执行结果已回传')), texts.join(' | '))
+    } else {
+      assert.ok(texts.some(value => value.includes('用例已设计') && value.includes(variant.report ? '查看报告核对实测结果' : '正式报告尚不可用')), texts.join(' | '))
+      assert.ok(!texts.some(value => value.includes('0 条执行结果已回传')))
+    }
     if (variant.needsUser) assert.ok(texts.some(value => value.includes('2 项修正已完成，还有 1 项待处理')), texts.join(' | '))
     const qualityVerdict = nodes.find(node => node.props?.['aria-label']?.startsWith('质量结论：'))
     assert.equal(qualityVerdict?.props['aria-label'] ?? null,

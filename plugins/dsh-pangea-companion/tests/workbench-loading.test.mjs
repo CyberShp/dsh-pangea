@@ -140,7 +140,8 @@ test('unknown task metrics stay unavailable until their real summary arrives', a
   const response = deferred(), h = await harness({ onWorkbench: () => response.promise })
   try {
     const metrics = h.nodes().filter(node => node.props.className === 'b06-metric')
-    assert.equal(metrics.length, 4)
+    assert.equal(metrics.length, 5)
+    assert.ok(metrics.some(node => content(node).includes('待验证')))
     assert.ok(metrics.every(node => content(node).includes('—')))
     assert.doesNotMatch(h.text(), /当前没有待处理事项|当前没有进行中的分析/)
     response.resolve(homeResponse())

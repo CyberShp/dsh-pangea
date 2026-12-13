@@ -1,12 +1,8 @@
-import { readdir, readFile, realpath } from 'node:fs/promises'
+import { readdir, readFile, realpath, lstat } from 'node:fs/promises'
 import path from 'node:path'
 import { isVerifiedExecution, latestBuildVerifications } from './fault-injection-candidates.js'
 
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)
-const inside = (root, file) => {
-  const rel = path.relative(root, file)
-  return Boolean(rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
-}
 
 function projectCase(task, caseKey, build, item) {
   const result = item?.result || 'not_run'
@@ -32,80 +28,28 @@ function projectCase(task, caseKey, build, item) {
   }
 }
 
-export async function summarizeRunVerifications(dataRoot, runId) {
-  const empty = {
-    injection_by_case: {},
-    injection_counts: { instrumented: 0, verified: 0, passed: 0, failed: 0, not_triggered: 0, infra_error: 0 },
-  }
-  if (!dataRoot || !validId(runId)) return empty
-  let root, runDir
-  try {
-    root = await realpath(dataRoot)
-    runDir = path.join(root, '.pangea', 'fault-injection', runId)
-    if (!inside(root, runDir)) return empty
-  } catch {
-    return empty
-  }
-  let entries
-  try {
-    entries = await readdir(runDir, { withFileTypes: true })
-  } catch (error) {
-    if (error.code === 'ENOENT') return empty
-    throw error
-  }
-  let incomplete = false
-  const tasks = []
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !validId(entry.name)) continue
-    try {
-      const record = JSON.parse(await readFile(path.join(runDir, entry.name, 'task.json'), 'utf8'))
-      if (record && record.id === entry.name && record.run_id === runId) tasks.push(record)
-    } catch (error) {
-      if (error.code !== 'ENOENT') incomplete = true
-    }
-  }
-  const pushedByTask = new Map()
-  try {
-    const buildsRoot = path.join(root, '.pangea', 'fault-injection-builds')
-    if (inside(root, buildsRoot)) {
-      const buildEntries = await readdir(buildsRoot, { withFileTypes: true })
-      const builds = []
-      for (const entry of buildEntries) {
-        if (!entry.isDirectory() || !validId(entry.name)) continue
-        try {
-          const build = JSON.parse(await readFile(path.join(buildsRoot, entry.name, 'build.json'), 'utf8'))
-          if (build && build.id === entry.name && build.status === 'pushed') builds.push(build)
-        } catch (error) { if (error.code !== 'ENOENT') incomplete = true }
-      }
-      builds.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
-      for (const build of builds) {
-        const branch = [...new Set((build.repositories || []).map(repo => repo.remote_branch || repo.personal_branch).filter(Boolean))].join('、')
-        for (const item of Array.isArray(build.items) ? build.items : []) {
-          if (item?.run_id !== runId || !validId(item.task_id)) continue
-          if (!pushedByTask.has(item.task_id)) pushedByTask.set(item.task_id, new Map())
-          pushedByTask.get(item.task_id).set(build.id, {
-            id: build.id, branch, created_at: build.created_at, at: build.updated_at || build.created_at || '',
-          })
-        }
-      }
-    }
-  } catch (error) {
-    if (error.code !== 'ENOENT') incomplete = true
-  }
+// Project the very same task/build selection for the case, report and home views.
+function projectRun(tasks, pushedByTask, incomplete) {
   // Select the current task/build before looking at when results arrived.
   // A late write for an older package must never promote it over a newer push.
   const byCase = Object.create(null)
   const latestBuild = task => pushedByTask.get(task.id)?.values().next().value
   const currentAt = task => String(latestBuild(task)?.created_at || task.created_at || '')
-  tasks.sort((a, b) => currentAt(a).localeCompare(currentAt(b)))
+  // A new draft must not displace a pushed package for the same case.
+  tasks.sort((a, b) => Number(Boolean(latestBuild(a))) - Number(Boolean(latestBuild(b)))
+    || currentAt(a).localeCompare(currentAt(b)) || a.id.localeCompare(b.id))
   for (const task of tasks) {
     const build = latestBuild(task)
     const latest = latestBuildVerifications(task, build?.id)
+    const labels = new Map((Array.isArray(task.cases) ? task.cases : []).map(item => [item?.projection_id || item?.case_key || item?.test_case_id, item]))
     for (const caseKey of Array.isArray(task.case_keys) ? task.case_keys : []) {
       if (!caseKey) continue
       const item = latest.get(caseKey)
       if (!item && !build && !['ready', 'pushed', 'generating', 'preparing'].includes(task.status)) continue
       const current = projectCase(task, caseKey, build, item)
+      const label = labels.get(caseKey)
+      if (label?.title) current.case_title = String(label.title)
+      if (label?.priority) current.priority = String(label.priority)
       const previous = byCase[caseKey]
       if (previous) {
         const { other_sources = [], ...source } = previous
@@ -140,4 +84,187 @@ export async function summarizeRunVerifications(dataRoot, runId) {
       infra_error: values.filter(v => v.execution_status === 'infra_error').length,
     },
   }
+}
+
+// Cache projections, never source files, command transcripts, or entire task
+// records. Re-enumeration discovers deletes and new pushes, and stat detects
+// both atomic replacements and in-place edits (including another process).
+const metadata = new Map()
+const MAX_RECORDS = 1024
+
+async function readRecord(file, compact) {
+  const stat = await lstat(file, { bigint: true })
+  if (!stat.isFile()) throw new Error('Expected a regular verification record')
+  if (!compact) return JSON.parse(await readFile(file, 'utf8'))
+  const version = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')
+  const cached = metadata.get(file)
+  if (cached?.version === version) return cached.value
+  const value = compact(JSON.parse(await readFile(file, 'utf8')))
+  metadata.set(file, { version, value })
+  if (metadata.size > MAX_RECORDS) metadata.delete(metadata.keys().next().value)
+  return value
+}
+
+function buildHeader(record) {
+  const { id, status, created_at, updated_at, items, repositories } = record
+  if (!validId(id) || !status) throw new Error('Invalid build identity')
+  if (status !== 'pushed') return { id, status }
+  if (!Array.isArray(items) || !items.length || items.some(item => !validId(item?.run_id) || !validId(item?.task_id))) {
+    throw new Error('Invalid build sources')
+  }
+  const branch = [...new Set((repositories ?? []).map(repo => repo.remote_branch || repo.personal_branch).filter(Boolean))].join('、')
+  return { id, status, created_at, at: updated_at || created_at || '', branch,
+    items: items.map(({ run_id, task_id }) => ({ run_id, task_id })) }
+}
+
+function taskHeader(record) {
+  const { id, run_id, status, name, created_at, updated_at, case_keys, cases, verification, build_metadata } = record
+  return { id, run_id, status, name, created_at, updated_at, case_keys,
+    cases: (cases ?? []).map(({ projection_id, case_key, test_case_id, title, priority }) =>
+      ({ projection_id, case_key, test_case_id, title, priority })),
+    build_metadata: Object.fromEntries(Object.entries(build_metadata ?? {}).map(([key, value]) => [key, { package_id: value?.package_id }])),
+    verification: (verification ?? []).map(({ case_key, result, execution_status, risk_verdict, at, build }) => ({
+      case_key, result, execution_status, risk_verdict, at, build: { build_id: build?.build_id, package_id: build?.package_id },
+    })),
+  }
+}
+
+async function directoryExists(directory) {
+  try {
+    if (!(await lstat(directory)).isDirectory()) throw new Error('Invalid verification directory')
+    return true
+  } catch (error) {
+    if (error.code === 'ENOENT') return false
+    throw error
+  }
+}
+
+async function directories(directory) {
+  if (!await directoryExists(directory)) return []
+  const entries = await readdir(directory, { withFileTypes: true })
+  return entries.filter(entry => validId(entry.name) && (entry.isDirectory() || entry.isSymbolicLink()))
+}
+
+async function parallel(items, fn) {
+  let index = 0
+  await Promise.all(Array.from({ length: Math.min(items.length, 12) }, async () => {
+    while (index < items.length) await fn(items[index++])
+  }))
+}
+
+async function verificationRecords(dataRoot, runIds, home) {
+  const runs = new Map(runIds.map(id => [id, { tasks: [], builds: new Map(), incomplete: false }]))
+  if (!runs.size) return runs
+  const base = path.join(await realpath(dataRoot), '.pangea')
+  if (!await directoryExists(base)) return runs
+  const buildsRoot = path.join(base, 'fault-injection-builds')
+  const builds = []
+  let incomplete = false
+  await parallel(await directories(buildsRoot), async entry => {
+    try {
+      if (!entry.isDirectory()) throw new Error('Invalid build directory')
+      const build = await readRecord(path.join(buildsRoot, entry.name, 'build.json'), buildHeader)
+      if (build.id !== entry.name) throw new Error('Build identity mismatch')
+      if (build.status === 'pushed') builds.push(build)
+    } catch { incomplete = true }
+  })
+  builds.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')) || b.id.localeCompare(a.id))
+  for (const build of builds) {
+    for (const { run_id, task_id } of build.items) {
+      const run = runs.get(run_id)
+      if (!run) continue
+      if (!run.builds.has(task_id)) run.builds.set(task_id, new Map())
+      run.builds.get(task_id).set(build.id, build)
+    }
+  }
+  const tasksRoot = path.join(base, 'fault-injection')
+  const haveTasks = await directoryExists(tasksRoot)
+  const requests = []
+  await parallel([...runs], async ([runId, run]) => {
+    run.incomplete = incomplete
+    if (!haveTasks || (home && !run.builds.size)) return
+    const runDir = path.join(tasksRoot, runId)
+    try {
+      for (const entry of await directories(runDir)) {
+        if (home && !run.builds.has(entry.name)) continue
+        if (!entry.isDirectory()) { run.incomplete = true; continue }
+        requests.push({ run, runId, id: entry.name, file: path.join(runDir, entry.name, 'task.json') })
+      }
+    } catch { run.incomplete = true }
+  })
+  await parallel(requests, async ({ run, runId, id, file }) => {
+    try {
+      const task = await readRecord(file, home ? taskHeader : null)
+      if (task?.id !== id || task.run_id !== runId || !Array.isArray(task.case_keys)
+        || !task.case_keys.length || new Set(task.case_keys).size !== task.case_keys.length
+        || task.case_keys.some(key => typeof key !== 'string' || !key.trim())
+        || (task.verification != null && (!Array.isArray(task.verification)
+          || task.verification.some(item => typeof item?.case_key !== 'string' || !item.case_key.trim()
+            || !['passed', 'failed', 'not_triggered', 'not_run'].includes(item.result))))) {
+        run.incomplete = true
+        return
+      }
+      run.tasks.push(task)
+    } catch { run.incomplete = true }
+  })
+  return runs
+}
+
+export async function summarizeRunVerifications(dataRoot, runId) {
+  if (!dataRoot || !validId(runId)) return projectRun([], new Map(), false)
+  const { tasks, builds, incomplete } = (await verificationRecords(dataRoot, [runId], false)).get(runId)
+  return projectRun(tasks, builds, incomplete)
+}
+
+// File projections have stable identity until replaced. Recompute only Runs
+// whose task membership, builds or judgments changed. Eviction is harmless.
+const homeSummaries = new WeakMap()
+function homeCases({ tasks, builds }) {
+  if (!tasks.length) return []
+  tasks.sort((a, b) => a.id.localeCompare(b.id))
+  const anchor = tasks[0]
+  const inputs = tasks.flatMap(task => [task, ...builds.get(task.id).values()])
+  const previous = homeSummaries.get(anchor)
+  if (previous?.inputs.length === inputs.length && inputs.every((value, i) => value === previous.inputs[i])) {
+    return previous.rows
+  }
+  const rows = Object.values(projectRun(tasks, builds, false).injection_by_case)
+  homeSummaries.set(anchor, { inputs, rows })
+  return rows
+}
+
+const followupOrder = { infra_error: 0, not_triggered: 1, unknown: 2, not_run: 3 }
+
+export async function homeVerificationQueue(dataRoot, tasks, summaries) {
+  const owners = new Map()
+  const items = []
+  for (const task of tasks) {
+    if (validId(task.run_id) && !owners.has(task.run_id)) owners.set(task.run_id, task.task_id)
+  }
+  let incomplete = false
+  try {
+    const records = await verificationRecords(dataRoot, [...owners.keys()], true)
+    for (const [run_id, run] of records) {
+      if (run.incomplete || (run.builds.size && summaries.get(run_id)?.reader_error)) {
+        incomplete = true
+        continue
+      }
+      for (const row of homeCases(run)) {
+        if (!row.build_id || (row.verified && ['passed', 'failed'].includes(row.result))) continue
+        const reason = row.execution_status === 'infra_error' ? 'infra_error'
+          : row.result === 'not_triggered' ? 'not_triggered'
+            : row.result === 'not_run' && row.execution_status === 'not_run' ? 'not_run' : 'unknown'
+        items.push({ run_id, task_id: owners.get(run_id), case_key: row.case_key, case_title: row.case_title,
+          injection_task_id: row.task_id, build_id: row.build_id,
+          package_id: row.build_package_id, priority: row.priority, reason, updated_at: row.at,
+          previous_build_id: row.previous_verification?.build_id || null })
+      }
+    }
+  } catch {
+    return { status: 'unavailable', total: null, items: [], checked_at: new Date().toISOString() }
+  }
+  items.sort((a, b) => followupOrder[a.reason] - followupOrder[b.reason]
+    || String(a.priority || 'Z').localeCompare(String(b.priority || 'Z'))
+    || String(b.updated_at).localeCompare(String(a.updated_at)) || a.case_key.localeCompare(b.case_key))
+  return { status: incomplete ? 'partial' : 'ok', total: incomplete ? null : items.length, items, checked_at: new Date().toISOString() }
 }

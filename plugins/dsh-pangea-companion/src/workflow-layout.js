@@ -28,7 +28,24 @@ export const workflowLayoutCss = `
 .pangea-companion .b03-task-table td { padding-top:14px; padding-bottom:14px; }
 .pangea-companion .b03-task-first-use,.pangea-companion .b03-task-filter-empty { min-height:260px; padding:40px 24px; }
 .pangea-companion .b06-head-actions { margin-top:0; }
-.pangea-companion .b06-metrics { gap:0; }
+.pangea-companion .b06-metrics { gap:0; grid-template-columns:repeat(5,minmax(0,1fr)); }
+.pangea-companion .b06-verification { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:12px; width:100%; align-items:center; text-align:left; color:inherit; background:none; font:inherit; padding:12px 0; border:0; border-top:1px solid var(--workflow-line); cursor:pointer; }
+.pangea-companion .b06-verification:hover:not(:disabled) { background:var(--workflow-hover,#f7f8fa); }
+.pangea-companion .b06-verification:disabled { cursor:default; opacity:.68; }
+.pangea-companion .b06-verification-info { display:grid; gap:4px; min-width:0; }
+.pangea-companion .b06-verification-info > * { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.pangea-companion .b06-verification-info small { color:var(--workflow-muted); }
+.pangea-companion .b06-queue-warning { color:#8c4d10; }
+.pangea-companion .b06-queue-pages { display:flex; gap:12px; align-items:center; justify-content:flex-end; }
+@container pangea-panel (max-width:960px) {
+ .pangea-companion .b06-metrics .b06-metric { padding:0 8px; gap:6px; }
+ .pangea-companion .b06-metrics .b06-icon { display:none; }
+}
+@container pangea-panel (max-width:520px) {
+ .pangea-companion .b06-verification { grid-template-columns:minmax(0,1fr) auto; }
+ .pangea-companion .b06-verification-info { grid-area:2 / 1 / 3 / 3; }
+ .pangea-companion .b06-verification .b06-badge { justify-self:start; }
+}
 .pangea-companion .b06-metric { min-height:56px; padding:0 16px; gap:12px; border:0; border-right:1px solid var(--workflow-line); box-shadow:none; border-radius:0; }
 .pangea-companion .b06-metric:last-child { border:0; }
 .pangea-companion .b06-metric strong { font-size:24px; }
