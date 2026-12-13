@@ -933,6 +933,33 @@ function transcriptFile(dataRoot, verifyId) {
   return path.join(taskDir(dataRoot, verifyId), 'ssh-transcript.jsonl')
 }
 
+// Read only archived direct observations. Listing tasks via the service would
+// also recover interrupted workers, which is inappropriate for a report view.
+export async function directRiskSummary(dataRoot, runId) {
+  const byRisk = Object.create(null)
+  const root = liveVerificationRoot(dataRoot)
+  let incomplete = false
+  const entries = await readdir(root, { withFileTypes: true }).catch(error => {
+    if (error.code !== 'ENOENT') incomplete = true
+    return []
+  })
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !VERIFY_ID_RE.test(entry.name)) continue
+    try {
+      const record = JSON.parse(await readFile(recordFile(dataRoot, entry.name), 'utf8'))
+      if (record.id !== entry.name || record.run_id !== runId || record.mode !== 'direct_risk'
+        || !record.confirmed_at || !['confirmed', 'blocked'].includes(record.status)) continue
+      const risks = new Set(record.targets.filter(t => t.kind === 'risk').map(t => t.target_key))
+      for (const item of record.confirmed_verdicts) {
+        if (!risks.has(item.target_key) || byRisk[item.target_key]?.at >= record.confirmed_at) continue
+        byRisk[item.target_key] = { id: record.id, at: record.confirmed_at, verdict: item.verdict,
+          notes: item.observed_behavior || item.notes || '' }
+      }
+    } catch (error) { if (error.code !== 'ENOENT') incomplete = true }
+  }
+  return { direct_by_risk: byRisk, ...(incomplete ? { direct_warning: '部分免打桩核验记录不可读。' } : {}) }
+}
+
 function safeTokenEqual(provided, expected) {
   const a = Buffer.from(String(provided ?? ''), 'utf8')
   const b = Buffer.from(String(expected ?? ''), 'utf8')
@@ -2434,11 +2461,30 @@ export class LiveVerificationService {
     return await this.readRecord(dataRoot, verifyId)
   }
 
-  async confirm(input) {
+  confirm(input) {
+    return this.serializeConfirmation(input, () => this.confirmRecord(input))
+  }
+
+  retrySync(input) {
+    return this.serializeConfirmation(input, async () => {
+      const { dataRoot, verifyId, syncRevision, faultInjectionService } = input
+      const record = await this.readRecord(dataRoot, verifyId)
+      if (record.id !== verifyId || !record.confirmed_at || !['confirmed', 'blocked'].includes(record.status)
+        || !record.sync_requested || !record.sync_revision || !Array.isArray(record.pending_sync_targets)) {
+        throw serviceError('此归档没有可补写的回填请求，请核对归档结论', 409)
+      }
+      if (syncRevision !== record.sync_revision) throw serviceError('归档结论已更新，请刷新后再补回填', 409)
+      if (!record.pending_sync_targets.length) return record
+      const normalized = await this.validateConfirmation(dataRoot, record, record.confirmed_verdicts)
+      return this.syncConfirmed(dataRoot, record, normalized, faultInjectionService, true)
+    })
+  }
+
+  async serializeConfirmation(input, operation) {
     // Serialize read → sync → persist for a single verification. Different runs can proceed independently.
     const key = JSON.stringify([path.resolve(input.dataRoot), input.verifyId])
     const previous = this.confirmations.get(key) || Promise.resolve()
-    const pending = previous.catch(() => {}).then(() => this.confirmRecord(input))
+    const pending = previous.catch(() => {}).then(operation)
     this.confirmations.set(key, pending)
     try { return await pending } finally {
       if (this.confirmations.get(key) === pending) this.confirmations.delete(key)
@@ -2449,6 +2495,25 @@ export class LiveVerificationService {
     const record = await this.readRecord(dataRoot, verifyId)
     if (record.status === 'unreadable' || record.id !== verifyId) throw serviceError('核验记录不可读或标识不匹配', 400)
     if (ACTIVE_STATUSES.has(record.status)) throw serviceError('核验仍在运行中，完成后再确认归档', 409)
+    const normalized = await this.validateConfirmation(dataRoot, record, verdicts)
+    record.confirmed_verdicts = normalized
+    record.confirmed_at = new Date().toISOString()
+    record.status = record.status === 'blocked' || record.preflight?.ok === false ? 'blocked' : 'confirmed'
+    record.sync_revision = randomUUID()
+    record.sync_requested = syncToFi === true && record.mode !== 'direct_risk'
+    record.sync_warnings = []
+    record.pending_sync_targets = record.sync_requested
+      ? record.targets.filter(t => (t.source_fi_task_id || record.fault_injection_task_id)
+        && (t.source_run_id || record.run_id)).map(t => t.target_key)
+      : []
+    // Persist the complete decision and intent before the first destination write.
+    await this.saveRecord(dataRoot, record)
+    if (!record.pending_sync_targets.length) return record
+    return this.syncConfirmed(dataRoot, record, normalized, faultInjectionService)
+  }
+
+  async validateConfirmation(dataRoot, record, verdicts) {
+    const verifyId = record.id
     if (!Array.isArray(verdicts) || !verdicts.length) throw serviceError('请至少提供一条确认结论')
     const preflightBlocked = record.status === 'blocked' || record.preflight?.ok === false
     if (preflightBlocked && verdicts.some(item => item?.verdict !== 'blocked')) {
@@ -2469,52 +2534,60 @@ export class LiveVerificationService {
         throw serviceError(`目标「${item.target_key}」仅引用了被阻断的命令，无法确认为实测结论`, 400)
       }
     }
-    record.confirmed_verdicts = normalized
-    record.confirmed_at = new Date().toISOString()
-    record.status = preflightBlocked ? 'blocked' : 'confirmed'
+    return normalized
+  }
+
+  async syncConfirmed(dataRoot, record, normalized, faultInjectionService, retry = false) {
+    const verifyId = record.id
+    const pending = new Set(record.pending_sync_targets)
     const syncWarnings = []
     const syncedMap = record.synced_fi_verdicts && typeof record.synced_fi_verdicts === 'object' ? { ...record.synced_fi_verdicts } : {}
 
-    if (syncToFi && faultInjectionService) {
-      const targetMetaByKey = new Map((record.targets || []).map(t => [t.target_key, t]))
-      const binaryPath = record.preflight?.baseline?.binary_path || ''
-      for (const item of normalized) {
-        const meta = targetMetaByKey.get(item.target_key)
-        const fiTaskId = meta?.source_fi_task_id || record.fault_injection_task_id
-        const targetRunId = meta?.source_run_id || record.run_id
-        const fiCaseKey = meta?.case_key || item.target_key
-        if (!fiTaskId || !targetRunId) continue
-        const mappedResult = item.verdict === 'not_triggered'
-          ? 'not_triggered'
-          : item.verdict === 'blocked'
-            ? 'not_run'
-            : item.verdict === 'confirmed'
-              ? 'failed'
-              : 'passed'
-        const executionStatus = item.verdict === 'blocked' ? 'not_run' : 'completed'
-        const noteText = `[真机核验 ${record.id} · ${LIVE_VERDICT_LABELS[item.verdict]}] ${item.observed_behavior || item.notes || ''}${binaryPath ? ` (二进制: ${binaryPath})` : ''}${item.evidence_command_ids.length ? ` (证据: ${item.evidence_command_ids.join(', ')})` : ''}`.trim()
-        const syncKey = `${targetRunId}\0${fiTaskId}\0${fiCaseKey}`
-        const fingerprint = JSON.stringify([mappedResult, item.verdict, item.hits, noteText])
-        // The source marker can be stale if a later correction reached the task
-        // but the verification record failed to save. Let the destination decide.
-        try {
-          await faultInjectionService.recordVerification(dataRoot, targetRunId, fiTaskId, {
-            ...(record.fault_injection_build_id ? { build_id: record.fault_injection_build_id } : {}),
-            verification: {
-              case_key: fiCaseKey,
-              result: mappedResult,
-              execution_status: executionStatus,
-              risk_verdict: item.verdict,
-              hits: item.hits,
-              notes: noteText,
-            },
-          }, { sourceVerifyId: verifyId, previouslySynced: syncedMap[syncKey] === fingerprint })
-          syncedMap[syncKey] = fingerprint
-        } catch (syncError) {
-          syncWarnings.push(`回写打桩任务 ${fiTaskId} (${fiCaseKey}) 失败：${syncError instanceof Error ? syncError.message : String(syncError)}`)
-        }
+    const targetMetaByKey = new Map((record.targets || []).map(t => [t.target_key, t]))
+    const binaryPath = record.preflight?.baseline?.binary_path || ''
+    for (const item of normalized) {
+      if (!pending.has(item.target_key)) continue
+      const meta = targetMetaByKey.get(item.target_key)
+      const fiTaskId = meta?.source_fi_task_id || record.fault_injection_task_id
+      const targetRunId = meta?.source_run_id || record.run_id
+      const fiCaseKey = meta?.case_key || item.target_key
+      if (!fiTaskId || !targetRunId) continue
+      const mappedResult = item.verdict === 'not_triggered'
+        ? 'not_triggered'
+        : item.verdict === 'blocked'
+          ? 'not_run'
+          : item.verdict === 'confirmed'
+            ? 'failed'
+            : 'passed'
+      const executionStatus = item.verdict === 'blocked' ? 'not_run' : 'completed'
+      const noteText = `[真机核验 ${record.id} · ${LIVE_VERDICT_LABELS[item.verdict]}] ${item.observed_behavior || item.notes || ''}${binaryPath ? ` (二进制: ${binaryPath})` : ''}${item.evidence_command_ids.length ? ` (证据: ${item.evidence_command_ids.join(', ')})` : ''}`.trim()
+      const syncKey = `${targetRunId}\0${fiTaskId}\0${fiCaseKey}`
+      const fingerprint = JSON.stringify([mappedResult, item.verdict, item.hits, noteText])
+      // The source marker can be stale if a later correction reached the task
+      // but the verification record failed to save. Let the destination decide.
+      try {
+        if (!faultInjectionService) throw new Error('打桩服务暂不可用')
+        await faultInjectionService.recordVerification(dataRoot, targetRunId, fiTaskId, {
+          ...(record.fault_injection_build_id ? { build_id: record.fault_injection_build_id } : {}),
+          verification: {
+            case_key: fiCaseKey,
+            result: mappedResult,
+            execution_status: executionStatus,
+            risk_verdict: item.verdict,
+            hits: item.hits,
+            notes: noteText,
+          },
+        }, {
+          sourceVerifyId: verifyId, previouslySynced: syncedMap[syncKey] === fingerprint,
+          ...(retry ? { retryConfirmedAt: record.confirmed_at } : {}),
+        })
+        pending.delete(item.target_key)
+        syncedMap[syncKey] = fingerprint
+      } catch (syncError) {
+        syncWarnings.push(`回写打桩任务 ${fiTaskId} (${fiCaseKey}) 失败：${syncError instanceof Error ? syncError.message : String(syncError)}`)
       }
     }
+    record.pending_sync_targets = [...pending]
     record.synced_fi_verdicts = syncedMap
     record.sync_warnings = syncWarnings
     await this.saveRecord(dataRoot, record)

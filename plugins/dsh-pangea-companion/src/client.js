@@ -1196,8 +1196,9 @@ window.__ModuleLoader__.load({
       return body
     }
 
-    async function requestCaseReviews({ cwd, dataRoot, runId, input, signal, fetcher = fetch }) {
+    async function requestCaseReviews({ cwd, dataRoot, runId, input, signal, includeDirect, fetcher = fetch }) {
       const query = new URLSearchParams({ cwd, data_root: dataRoot, run_id: runId })
+      if (includeDirect) query.set('include_direct', '1')
       const response = await fetcher(`/api/pangea-companion/case-reviews?${query}`, { cache: 'no-store', signal,
         ...(input ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, data_root: dataRoot, run_id: runId, ...input }) } : {}) })
       const value = await response.json()
@@ -4048,16 +4049,18 @@ window.__ModuleLoader__.load({
       }, [reviewScope])
       // Verification can change independently of the frozen Run and the review revision.
       // Drop old badges when leaving these views and reload on return, including tab switches.
-      const reviewVisible = visible && ['cases', 'case', 'coverage-cases', 'report'].includes(screen.type)
+      const riskVisible = visible && ['risk', 'risks'].includes(screen.type)
+      const reviewVisible = riskVisible || (visible && ['cases', 'case', 'coverage-cases', 'report'].includes(screen.type))
       React.useEffect(() => {
         if (!reviewVisible) { setCaseReview(null); return }
         if (!current?.run_id || !snapshot?.data_root) return
         const controller = new AbortController(), scopeKey = reviewScope
-        void requestCaseReviews({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, signal: controller.signal }).then(value => {
+        setReviewError('')
+        void requestCaseReviews({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, signal: controller.signal, includeDirect: riskVisible }).then(value => {
           if (!controller.signal.aborted && activeReviewScope.current === scopeKey) acceptReview(value, scopeKey)
         }).catch(reason => { if (reason.name !== 'AbortError' && activeReviewScope.current === scopeKey) setReviewError(reason.message) })
         return () => controller.abort()
-      }, [reviewVisible, reviewScope, current?.publication?.revision, current?.details?.test_cases])
+      }, [reviewVisible, riskVisible, reviewScope, current?.publication?.revision, current?.details?.test_cases])
       React.useEffect(() => { setCasePage(1) }, [caseQuery, caseFilters.unit, caseFilters.type, caseFilters.readiness, caseFilters.review])
       async function saveReview(item, decision) {
         const key = caseIdentity(item), row = reviewByKey[key]
@@ -6725,17 +6728,23 @@ window.__ModuleLoader__.load({
           const value = displayCount(key, count)
           return value === `${count}（草稿）` ? String(count) : value
         }
+        const caseHint = ['unpublished', 'unavailable'].includes(presentation.countsAvailability) ? ''
+          : collectionWarning(health, 'test_cases') || countCheck('test_cases')?.status === 'mismatch'
+            ? '请核对用例数据' : presentation.countsAvailability === 'draft' ? '草稿 · 持续更新'
+              : testCases.length ? '设计用例' : '暂无可展示用例'
         const summaryCounts = [
           ['业务流程', summaryCount('business_flows', businessFlows.length), presentation.countsAvailability === 'draft' ? '草稿 · 持续更新' : '主要路径已整理'],
           ['风险记录', riskEnabled ? summaryCount('risks', risks.length) : '不适用', riskEnabled ? (presentation.countsAvailability === 'draft' ? '待复核' : '附源码依据') : ''],
-          ['测试用例', presentation.running ? '生成中' : presentation.stopped ? '待继续' : summaryCount('test_cases', testCases.length), presentation.running || presentation.stopped ? '分析完成后整理' : '含边界与异常'],
+          ['测试用例', presentation.running ? '生成中' : presentation.stopped ? '待继续' : summaryCount('test_cases', testCases.length), presentation.running || presentation.stopped ? '分析完成后整理' : caseHint],
         ]
         const returnedSummary = executorRuns.length ? executorRuns.length + ' 条执行记录' : '0 条执行结果已回传'
         const findingsFooter = presentation.running
           ? `已接受 ${current.analysis?.completed ?? 0} / ${current.analysis?.total ?? '—'} 个源码单元，结论持续更新。`
           : presentation.stopped
             ? `已接受 ${current.analysis?.completed ?? 0} / ${current.analysis?.total ?? '—'} 个源码单元，检查点已保存。`
-            : `${testCases.length} 条用例已设计 · ${returnedSummary}`
+            : testCases.length
+              ? `${testCases.length} 条用例已设计 · ${returnedSummary}`
+              : collectionEmpty('test_cases', `${caseHint} · ${returnedSummary}`)
         const summaryNote = current.notes?.find(note => note.kind === 'summary')?.body?.summary
         const summaryText = text(current.summary, text(current.analysis_summary, text(summaryNote, '')))
         return h(React.Fragment, null,
@@ -6893,9 +6902,14 @@ window.__ModuleLoader__.load({
                 reportFindings.length ? h('ol', { className: 'b03-report-findings' }, reportFindings.slice(0, 5).map((item, index) => h('li', { key: item.key }, h(TextPreview, { title: `分析发现 ${index + 1}`, value: item.body, renderBody: renderReadableBody }))))
                   : h('p', null, riskEnabled ? collectionEmpty('risks', '本次分析没有形成风险记录。') : '本次未启用风险分析。')),
               h('section', { id: outline[2][0] }, h('h3', null, '03 / 测试建议'),
-                h('p', null, testCases.length + ' 条设计用例覆盖主要路径、边界与异常；如需进入实测，可勾选后导出用例或发起代码打桩。'),
+                h('p', null, countCheck('test_cases')?.status === 'mismatch' || collectionWarning(health, 'test_cases')
+                  ? '用例数据不完整，请先核对分析记录，暂时无法判断测试覆盖情况。'
+                  : testCases.length
+                    ? `本次列出 ${testCases.length} 条设计用例。可勾选后导出或发起代码打桩，实际覆盖情况需结合执行结果核对。`
+                    : collectionEmpty('test_cases', '本次没有可展示的测试用例。可通过补充分析完善测试设计。')),
                 executionRuns.length ? h('p', null, executionRuns.length + ' 条测试执行记录已回传。') : null,
-                reviews?.injection_counts?.instrumented > 0 ? h('p', null, injectionSummary(reviews.injection_counts)) : null),
+                reviewError || reviews?.injection_warning ? h('p', { role: 'alert' }, reviewError || reviews.injection_warning) : null,
+                testCases.length > 0 && reviews?.injection_counts?.instrumented > 0 ? h('p', null, injectionSummary(reviews.injection_counts)) : null),
               h('section', { id: outline[3][0] }, h('h3', null, '04 / 复核与限制'),
                 h('p', null, `${partial ? `保留 ${unresolvedItems.length} 项未解决修正${unresolvedItems.length ? `（${unresolvedItems.map(item => item.id).join('、')}）` : ''}，并列出对应证据缺口。` : '本次报告保留分析结果与运行记录。'} 质量结论：${outcomePresentation(current).semantic}。`))),
             h('aside', { className: 'b03-report-nav' },
@@ -6974,15 +6988,17 @@ window.__ModuleLoader__.load({
                 h('span', null, flows.length ? `业务流程 · ${flows.map(flow => flow.title || flow.flow_id).join('、')}` : '暂无直接关联流程')),
               items.map(risk => {
                 const grounding = groundingByRisk.get(risk)
+                const linked = [...new Set(risk.linked_test_case_ids ?? [])]
                 return h('button', { key: riskKeyByItem.get(risk), type: 'button', className: 'b05-risk-row', onClick: () => navigate({ type: 'risk', id: riskKeyByItem.get(risk) }) },
                   h('div', null, h('h3', null, h('small', { style: { display: 'inline', marginRight: 8 } }, risk.display_id || risk.risk_id || '未编号'), text(risk.title, '未命名风险')),
                     h('p', null, text(risk.trigger, '触发条件尚未记录。')),
                     h('div', { className: 'b05-risk-meta' }, h('span', null, SEVERITY[riskSeverityLevel(risk)] ? `${SEVERITY[riskSeverityLevel(risk)]}风险` : '未分级'),
                       h('span', { className: 'pangea-review-pill', 'data-status': grounding.tone, title: grounding.reason }, grounding.label),
-                      h('span', null, riskVerificationLabel(risk, '验证状态未提供')),
+                      h('span', null, '分析判断 · ', riskVerificationLabel(risk, '验证状态未提供')),
+                      h('span', null, riskTestSummary(risk)),
                       risk.track ? h('span', null, DTS_TRACK_LABELS[risk.track] ?? risk.track) : null,
                       h('small', null, risk.evidence?.[0]?.location ? displayEvidenceLocation(risk.evidence[0].location) : '源码位置未提供'))),
-                  h('div', null, h('strong', null, `${risk.linked_test_case_ids?.length ?? 0} 条关联用例`), h('small', null, (risk.linked_test_case_ids ?? []).map(id => caseById.get(id)?.display_id || id).join(' / ') || '暂无')),
+                  h('div', null, h('strong', null, `${linked.length} 条关联用例`), h('small', null, linked.map(id => caseById.get(id)?.display_id || id).join(' / ') || '暂无')),
                   h('div', null, h('strong', null, `${risk.evidence?.length ?? 0} 条源码依据`), h('small', null, risk.evidence?.[0]?.observation || '查看来源位置')),
                   h('span', { 'aria-hidden': true }, '↗'))
               }))
@@ -6998,7 +7014,7 @@ window.__ModuleLoader__.load({
         const preview = sourcePreview.key === previewKey ? sourcePreview : { status: 'loading' }
         const snippet = preview.status === 'ready' ? preview.value : null
         const label = risk.display_id || risk.risk_id || '未编号风险'
-        const linked = (risk.linked_test_case_ids ?? []).map(id => [id, caseById.get(id)])
+        const linked = [...new Set(risk.linked_test_case_ids ?? [])].map(id => [id, identityCounts.get(id) === 1 ? caseById.get(id) : null])
         const grounding = classifyRiskGrounding(risk)
         const recordWarnings = Array.isArray(risk.record_warnings) ? risk.record_warnings : []
         const rawProseBody = typeof risk.source_record?.body === 'string' && hasText(risk.source_record.body) ? risk.source_record.body : ''
@@ -7014,7 +7030,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'pangea-detail-meta' }, h('code', null, label),
                 h('span', { className: 'pangea-result-tag', 'data-tone': ['High', 'Critical'].includes(riskSeverityLevel(risk)) ? 'danger' : 'warn' }, SEVERITY[riskSeverityLevel(risk)] ? `${SEVERITY[riskSeverityLevel(risk)]}风险` : '未分级'),
                 h('span', { className: 'pangea-review-pill', 'data-status': grounding.tone, title: grounding.reason }, grounding.label),
-                h('span', { className: 'pangea-result-tag', 'data-tone': risk.verification_status === 'needs_runtime_verification' ? 'warn' : undefined }, riskVerificationLabel(risk, '尚无验证结论')),
+                h('span', { className: 'pangea-result-tag', 'data-tone': risk.verification_status === 'needs_runtime_verification' ? 'warn' : undefined }, '分析判断 · ', riskVerificationLabel(risk, '尚无验证结论')),
                 risk.track ? h('span', { className: 'pangea-result-tag' }, DTS_TRACK_LABELS[risk.track] ?? risk.track) : null,
                 hasText(risk.confidence) ? h('span', null, `置信度 ${CONFIDENCE[risk.confidence] ?? risk.confidence}`) : null)),
             h('button', { type: 'button', className: 'b03-task-action', onClick: () => { void addToConversation('risk', risk, 'review', snippet || undefined) } }, '与 AI 讨论')),
@@ -7062,8 +7078,17 @@ window.__ModuleLoader__.load({
               previewEvidence?.location ? h('button', { type: 'button', className: 'b04-link', onClick: () => setSourceDrawerOpen(true) }, '查看源码上下文 ↗') : null)),
           h('div', { className: 'b05-detail-bottom' },
             h('section', { className: 'b05-card' }, h('h3', null, `关联测试用例 · ${linked.length}`),
-              linked.length ? linked.map(([id, testCase]) => h('button', { key: id, type: 'button', className: 'b03-task-action', style: { display: 'block', width: '100%', textAlign: 'left', marginTop: 10 }, onClick: () => navigate({ type: 'case', id }) },
-                `${testCase?.display_id || id} · ${testCase?.title || '测试用例'}`)) : h('p', null, '暂无关联测试用例。')),
+              h('p', null, riskTestSummary(risk)),
+              reviews?.direct_warning ? h('p', { role: 'alert' }, reviews.direct_warning) : null,
+              reviews?.direct_by_risk?.[risk.risk_id]?.notes ? h('p', { className: 'b05-subtle' }, reviews.direct_by_risk[risk.risk_id].notes) : null,
+              linked.map(([id, testCase]) => h('div', { key: id, style: { marginTop: 12 } },
+                testCase ? h('button', { type: 'button', className: 'b05-text-link', onClick: () => navigate({ type: 'case', id }) },
+                  `${testCase.display_id || id} · ${testCase.title || '测试用例'}`) : h('p', null, `${id} · 关联用例缺失或编号重复`),
+                testCase ? renderRetestSources(id) : null)),
+              risk.risk_id && ctx?.pangea?.requestLiveVerification ? h('button', {
+                type: 'button', className: 'b03-task-action', style: { marginTop: 12 },
+                onClick: () => openLiveDraft({ mode: 'direct_risk', targets: [{ target_key: risk.risk_id, title: risk.title }], name: `核验 · ${label}` }),
+              }, '免打桩核验此风险') : null),
             h('section', { className: 'b05-card' }, h('h3', null, falsification ? '上游 Caller 反证' : '上游语义核对'),
               falsification ? h('dl', { className: 'pangea-reading-fields' },
                 h('dt', null, '反证结论'), h('dd', null, FALSIFICATION_OUTCOME[falsification.outcome] ?? falsification.outcome ?? '待核对'),
@@ -7098,6 +7123,64 @@ window.__ModuleLoader__.load({
           return
         }
         openProductPage('injection', '代码打桩')
+      }
+
+      function openLiveDraft(patch) {
+        if (!ctx?.pangea?.requestLiveVerification?.(scope, {
+          mode: 'fault_injection', runId: current.run_id, faultInjectionTaskId: null,
+          faultInjectionBuildId: null, taskBuildId: null, targets: [], caseKeys: [], ...patch,
+        })) showActionNotice('真机核验当前不可用，请检查插件是否已加载。', true)
+      }
+
+      function testOutcome(info) {
+        if (info?.execution_status === 'infra_error' || info?.risk_verdict === 'blocked') return '环境异常'
+        if (!info?.verified) return '待测'
+        return ({ passed: '通过', failed: '风险复现', not_triggered: '未触发' })[info.result] || '待测'
+      }
+
+      function riskTestSummary(risk) {
+        if (reviewError) return '实测记录读取失败 · ' + reviewError
+        if (!reviews?.injection_by_case) return '正在读取实测记录…'
+        const counts = { 风险复现: 0, 环境异常: 0, 未触发: 0, 待测: 0, 通过: 0, 关联缺失: 0 }
+        const keys = new Set(risk.linked_test_case_ids || [])
+        let multiple = false, otherReproduced = false
+        for (const key of keys) {
+          const info = reviews.injection_by_case[key]
+          const status = identityCounts.get(key) === 1 ? testOutcome(info) : '关联缺失'
+          if (status !== '关联缺失' && info?.other_sources?.length) {
+            multiple = true
+            if (info.other_sources.some(item => testOutcome(item) === '风险复现')) otherReproduced = true
+          }
+          counts[status]++
+        }
+        const summary = Object.entries(counts).filter(([, n]) => n).map(([label, n]) => `${label} ${n} 条`)
+        const direct = reviews.direct_by_risk?.[risk.risk_id]
+        const verdict = { confirmed: '风险复现', excluded: '已排除', blocked: '环境阻断', not_triggered: '未触发' }[direct?.verdict]
+        return [keys.size ? '当前构建实测 · ' + summary.join(' · ') : '暂无关联测试用例。',
+          otherReproduced ? '其他来源有风险复现' : multiple && '多来源按最新任务统计',
+          reviews.injection_warning, verdict && '免打桩核验 · ' + verdict].filter(Boolean).join(' · ')
+      }
+
+      function renderRetestSources(key) {
+        if (!reviews?.injection_by_case || identityCounts.get(key) !== 1 || reviewError) return null
+        const info = reviews.injection_by_case[key]
+        if (!info) return h('small', { className: 'b05-subtle', style: { display: 'block' } }, '尚未关联打桩任务')
+        const sources = [info, ...(info.other_sources || [])]
+        const previous = info.previous_verification
+        return h('div', { style: { overflowWrap: 'anywhere', marginTop: 6 } },
+          sources.length > 1 ? h('p', null, '有多个打桩来源，汇总按最新来源统计。请选择要复测的任务和构建。') : null,
+          sources.map(source => h('div', { key: source.task_id, style: { marginBottom: 8 } },
+            h('span', { className: 'pangea-review-pill', 'data-status': injectionBadgeOf(source)?.tone }, testOutcome(source)),
+            ' ', [source.task_name, (!source.task_name || sources.length > 1) && source.task_id,
+              source.build_id || '尚未推送', source.build_package_id].filter(Boolean).join(' · '),
+            source.notes || source.hits ? h('p', { className: 'b05-subtle' }, [source.hits, source.notes].filter(Boolean).join(' · ')) : null,
+            source.task_id && source.build_id && ctx?.pangea?.requestLiveVerification ? h('button', {
+              type: 'button', className: 'b03-task-action', style: { marginLeft: 6 },
+              title: `${source.task_id} · ${source.build_id} · ${key}`,
+              onClick: () => openLiveDraft({ faultInjectionTaskId: source.task_id, taskBuildId: source.build_id, caseKeys: [key], name: `复测 · ${key}` }),
+            }, '只复测这一条') : null)),
+          previous && !sources.some(s => s.task_id === previous.task_id && s.build_id === previous.build_id)
+            ? h('small', null, `历史实测 · ${previous.build_id || previous.task_id} · ${testOutcome(previous)}`) : null)
       }
 
       function injectionSummary(counts) {
@@ -7211,7 +7294,7 @@ window.__ModuleLoader__.load({
           const task = available.find(item => item.run_id === runId)
           return task ? taskDisplayName(task, allRuns.find(run => run.run_id === runId)) : `Run ${runId}（分析任务已删除或不在当前工作区）`
         }
-        const openLiveVerification = patch => ctx?.pangea?.requestLiveVerification?.(scope, { faultInjectionBuildId: null, taskBuildId: null, ...patch })
+        const openLiveVerification = patch => ctx?.pangea?.requestLiveVerification?.(scope, { faultInjectionBuildId: null, taskBuildId: null, targets: [], caseKeys: [], ...patch })
         const matchedTasks = available.filter(task => [taskDisplayName(task), task.repository, task.target, task.run_id].filter(Boolean).join(' ').toLowerCase().includes(taskQuery.trim().toLowerCase()))
         return h('section', { className: 'pangea-injection-page', 'aria-label': '代码打桩工作区' },
           pageHeader({ title: '代码打桩', subtitle: '基于当前代码生成独立打桩补丁，按需勾选多个打桩任务合成并推送到个人测试分支。', ui: ctx.pangea?.ui, actions: renderRefreshButton() }),
@@ -7563,6 +7646,7 @@ window.__ModuleLoader__.load({
               h('section', { className: 'pangea-case-drawer-links', 'aria-label': '用例依据与代码' },
                 h('button', { type: 'button', className: 'b05-text-link', onClick: () => setCaseDrawer({ type: 'basis', scope: caseScreenKey }) }, '拟覆盖依据 ↗'),
                 h('button', { type: 'button', className: 'b05-text-link', disabled: !caseEvidenceOptions.length, onClick: () => setSourceDrawerOpen(true) }, `关联代码 · ${caseEvidenceOptions.length} 处 ↗`)),
+              reviews?.injection_by_case?.[caseIdentity(item)] ? renderRetestSources(caseIdentity(item)) : null,
               !caseEvidenceOptions.length ? h('p', { className: 'b05-subtle' }, caseEvidence.unresolved.length ? '源码引用未能解析为明确位置，原文保留在拟覆盖依据中。' : '当前用例未记录明确源码引用。') : null,
               (() => {
                 const inst = item.instrumentation ?? item.source_record?.body?.instrumentation

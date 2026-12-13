@@ -641,6 +641,11 @@ export function createFaultInjectionTaskDetail(React) {
                 setVerification(target)
                 setNotice(`已从日志自动填充 ${parsed.matchedCount} 条用例结果，请核对后点击“保存构建与验证记录”`)
               } }, '解析日志填充')))),
+          selectedPushedBuild && verification.case_key && onOpenLiveVerification ? h('button', {
+            type: 'button', className: 'btn', disabled: working,
+            onClick: () => onOpenLiveVerification({ mode: 'fault_injection', runId, faultInjectionTaskId: task.id,
+              taskBuildId: selectedPushedBuild.build_id, caseKeys: [verification.case_key], name: `复测 · ${verification.case_key}` }),
+          }, '只复测这一条') : null,
           h('div', { style: grid },
             h('label', { className: 'pangea-fi-field' }, h('span', null, '验证用例'), h('select', { 'aria-label': '验证用例', value: verification.case_key, onChange: event => {
               changeVerification(event.target.value)

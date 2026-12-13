@@ -25,7 +25,7 @@ import { createAcpSettingsStore } from './acp-settings.js'
 import { discoverAgentModels, requireAgentModel, requireExternalAnalysisProvider } from './agent-models.js'
 import { EnvironmentStore } from './execution/environment.js'
 import { PangeaSshRuntime } from './execution/ssh.js'
-import { LiveVerificationService, createLiveVerificationRunner } from './live-verification.js'
+import { LiveVerificationService, createLiveVerificationRunner, directRiskSummary } from './live-verification.js'
 import {
   buildTrainerBootstrapPrompt,
   exportVerifyLocalBundle,
@@ -46,6 +46,7 @@ import { inspectSource, configureRepository } from './repositories/git-source.js
 import { importRepository, invalidateRepositoryStatusCache, reimportRepository, repositoryStatus } from './repositories/import.js'
 import { scopeTree, validateScope, previewScope, confirmScope, previewTestTools, confirmTestTools } from './repositories/scope.js'
 import { FaultInjectionService } from './fault-injection.js'
+import { singleVerificationScope } from './single-verification.js'
 import { summarizeRunVerifications } from './fault-injection-summary.js'
 import { createInjectionGenerator } from './fault-injection-agent.js'
 import { updateAdmission } from './update-admission.js'
@@ -519,6 +520,16 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       const dataRootParam = url.searchParams.get('data_root') ?? undefined
       const dataRoot = await resolveRoot({ cwd, dataRoot: dataRootParam })
       const view = url.searchParams.get('view')
+      if (view === 'case-scope') {
+        const scope = await singleVerificationScope(faultInjection, dataRoot, {
+          ...Object.fromEntries(url.searchParams), mode: 'fault_injection', case_keys: url.searchParams.getAll('case_key'),
+        })
+        const safety = scope.profiles[0].safety || {}
+        return json(res, 200, {
+          status: 'ok', title: scope.target.title, points: scope.points.map(point => point.id),
+          setup: safety.setup || [], cleanup: safety.cleanup || [], cleanup_verify: safety.cleanup_verify || [],
+        })
+      }
       if (view === 'run-candidates') {
         const runId = url.searchParams.get('run_id')
         if (!runId) {
@@ -592,7 +603,14 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       if (action === 'start') {
         const referenceWarnings = []
         let enriched = { ...input, dataRoot }
-        if (input.mode !== 'direct_risk' && faultInjection) {
+        if (Object.hasOwn(input, 'case_keys')) {
+          const { target, risks, ...scope } = await singleVerificationScope(faultInjection, dataRoot, input)
+          enriched = {
+            ...enriched, ...scope,
+            targets: [hydrateTargetFromItem(target, { sourceFiTaskId: input.fault_injection_task_id, sourceRunId: input.run_id })],
+            analysis_context: risks.length ? { risks: compactAnalysisRisks(risks) } : null,
+          }
+        } else if (input.mode !== 'direct_risk' && faultInjection) {
           if (input.fault_injection_build_id && !input.fault_injection_task_id) {
             const build = await faultInjection.readBuild(dataRoot, input.fault_injection_build_id)
             const items = Array.isArray(build?.items) ? build.items : []
@@ -729,6 +747,12 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       }
       if (action === 'cancel') {
         const task = await service.cancel({ dataRoot, verifyId: input.verify_id })
+        return json(res, 200, { status: 'ok', task, locks: service.getLocks() })
+      }
+      if (action === 'retry-sync') {
+        const task = await service.retrySync({
+          dataRoot, verifyId: input.verify_id, syncRevision: input.sync_revision, faultInjectionService: faultInjection,
+        })
         return json(res, 200, { status: 'ok', task, locks: service.getLocks() })
       }
       if (action === 'confirm') {
@@ -1162,7 +1186,8 @@ export async function caseReviewRouteHandler(req, res, { readRun = summarizeRun,
       ? (input.action === 'inherit_parent' ? await store.inheritFromParent(items, input.parent_run_id) : await store.update(items, input))
       : await store.project(items)
     const injection = await summarizeRunVerifications(dataRoot, input.run_id)
-    return json(res, 200, { ...projected, ...injection })
+    const direct = input.include_direct === '1' ? await directRiskSummary(dataRoot, input.run_id) : {}
+    return json(res, 200, { ...projected, ...injection, ...direct })
   } catch (reason) { return json(res, reason.statusCode ?? (reason.code === 'ENOENT' ? 404 : 500), { status: 'error', code: reason.code ?? 'review_failed', error: reason.message }) }
 }
 

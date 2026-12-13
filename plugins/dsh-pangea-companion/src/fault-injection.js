@@ -2669,7 +2669,7 @@ export class FaultInjectionService {
         pipeline_url: previous.pipeline_url, name: previous.name,
         ...(mode === 'reuse' ? { reuse_task_id: taskId } : mode === 'reference' ? { reference_task_id: taskId, reference_error: previous.error || '' } : {}) } }, { requireReceipt: false })
   }
-  async recordVerification(dataRoot, runId, taskId, input, { sourceVerifyId, previouslySynced = false } = {}) {
+  async recordVerification(dataRoot, runId, taskId, input, { sourceVerifyId, previouslySynced = false, retryConfirmedAt } = {}) {
     return this.exclusive(dataRoot, runId, taskId, async () => {
       const record = await this.read(dataRoot, runId, taskId)
       const pushedBuilds = Array.isArray(record.pushed_builds) ? record.pushed_builds : (record.latest_pushed_build ? [record.latest_pushed_build] : [])
@@ -2739,6 +2739,10 @@ export class FaultInjectionService {
           if (previous && previous.result === value.result && previous.execution_status === executionStatus
             && previous.risk_verdict === riskVerdict && previous.notes === verificationNotes && previous.hits === hits) {
             return record
+          }
+          if (retryConfirmedAt && record.verification.some(entry => entry.case_key === value.case_key
+            && (entry.build?.build_id || null) === buildId && entry.at > retryConfirmedAt)) {
+            throw serviceError('该用例已有更新的实测记录，请人工核对后再确认归档', 409)
           }
         }
         record.verification.push({

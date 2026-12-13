@@ -215,7 +215,9 @@ export function createLiveVerificationWorkspace(React) {
     const [syncToFi, setSyncToFi] = React.useState(true)
     const [envForm, setEnvForm] = React.useState(emptyEnvForm)
     const [envTests, setEnvTests] = React.useState({ host: { state: 'idle' }, array: { state: 'idle' } })
+    const [casePreview, setCasePreview] = React.useState(null)
     const [createForm, setCreateForm] = React.useState({
+      case_keys: null,
       name: '', mode: 'fault_injection', environment_id: '', fault_injection_key: '',
       run_id: '', fault_injection_task_id: '', fault_injection_build_id: '',
       target_process: '', target_pid: '', target_binary: '', knowledge_pack_dir: '',
@@ -321,12 +323,33 @@ export function createLiveVerificationWorkspace(React) {
       return () => { cancelled = true }
     }, [tab, subView, createForm.mode, createForm.run_id, querySuffix])
 
+    const caseQuery = React.useMemo(() => {
+      if (!createForm.case_keys) return ''
+      const params = new URLSearchParams(querySuffix)
+      params.set('view', 'case-scope')
+      params.set('run_id', createForm.run_id)
+      params.set('fault_injection_task_id', createForm.fault_injection_task_id)
+      params.set('fault_injection_build_id', createForm.fault_injection_build_id)
+      for (const key of createForm.case_keys) params.append('case_key', key)
+      return params.toString()
+    }, [querySuffix, createForm.case_keys, createForm.run_id, createForm.fault_injection_task_id, createForm.fault_injection_build_id])
+    React.useEffect(() => {
+      setCasePreview(null)
+      if (!caseQuery) return
+      let cancelled = false
+      apiRequest(`/api/pangea-companion/live-verification?${caseQuery}`)
+        .then(data => { if (!cancelled) setCasePreview({ query: caseQuery, data }) })
+        .catch(reason => { if (!cancelled) setCasePreview({ query: caseQuery, error: reason.message }) })
+      return () => { cancelled = true }
+    }, [caseQuery])
+    const preview = casePreview?.query === caseQuery ? casePreview : null
     const lastDraftReq = React.useRef(0)
     React.useEffect(() => {
       if (!draft || !draft.requestId || draft.requestId === lastDraftReq.current) return
       lastDraftReq.current = draft.requestId
       setTab('tasks')
       setSubView('create')
+      setSelectedDirectKeys([])
       const fiKey = draft.faultInjectionBuildId
         ? `build:${draft.faultInjectionBuildId}`
         : (draft.runId && draft.faultInjectionTaskId ? `task:${draft.runId}\0${draft.faultInjectionTaskId}` : '')
@@ -337,6 +360,8 @@ export function createLiveVerificationWorkspace(React) {
         fault_injection_task_id: draft.faultInjectionTaskId || '',
         fault_injection_build_id: draft.faultInjectionBuildId || draft.taskBuildId || '',
         fault_injection_key: fiKey,
+        case_keys: fiKey.startsWith('task:') && draft.caseKeys?.length ? draft.caseKeys : null,
+        instructions: '',
         name: draft.name || prev.name,
         direct_target_key: draft.targets?.[0]?.target_key || '',
         direct_target_title: draft.targets?.[0]?.title || '',
@@ -541,6 +566,7 @@ export function createLiveVerificationWorkspace(React) {
             const [runId, taskId] = normalized.split('\0')
             if (!runId || !taskId) throw new Error('请选择一个已就绪/已推送的融合出包或打桩任务')
             payload = { ...payload, run_id: runId, fault_injection_task_id: taskId, fault_injection_build_id: createForm.fault_injection_build_id || undefined }
+            if (createForm.case_keys) payload.case_keys = createForm.case_keys
           }
         } else {
           const candidateMap = new Map()
@@ -590,6 +616,23 @@ export function createLiveVerificationWorkspace(React) {
       } finally { setBusy(false) }
     }
 
+    const handleRetrySync = async () => {
+      if (busy || !activeTask?.sync_revision) return
+      setBusy(true); setError(''); setNotice('')
+      try {
+        const { task } = await apiRequest('/api/pangea-companion/live-verification', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'retry-sync', cwd, data_root: dataRoot || undefined,
+            verify_id: activeTask.id, sync_revision: activeTask.sync_revision }),
+        })
+        setActiveTask(previous => previous?.id === task.id ? task : previous)
+        setTasks(previous => previous.map(item => item.id === task.id ? task : item))
+        if (!task.pending_sync_targets?.length) setNotice('已补回填，原归档时间保持不变。')
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : String(reason))
+      } finally { setBusy(false) }
+    }
+
     const handleConfirmVerdicts = async () => {
       if (!activeTask?.id) return
       setBusy(true); setError(''); setNotice('')
@@ -603,7 +646,7 @@ export function createLiveVerificationWorkspace(React) {
             data_root: dataRoot || undefined,
             verify_id: activeTask.id,
             verdicts,
-            sync_to_fault_injection: Boolean(syncToFi && (activeTask.fault_injection_task_id || activeTask.fault_injection_build_id)),
+            sync_to_fault_injection: Boolean(syncToFi && activeTask.status !== 'blocked' && activeTask.preflight?.ok !== false && (activeTask.fault_injection_task_id || activeTask.fault_injection_build_id)),
           }),
         })
         setNotice('真机核验结论已确认归档')
@@ -746,25 +789,34 @@ export function createLiveVerificationWorkspace(React) {
           h('button', { type: 'button', className: 'lv-btn', onClick: () => setSubView('list') }, '返回核验列表')),
         h('div', { className: 'pangea-lv-grid' },
           h('label', { className: 'pangea-lv-field' }, h('span', null, '核验来源模式'),
-            h('select', { 'aria-label': '核验来源模式', value: createForm.mode, onChange: e => setCreateForm(prev => ({ ...prev, mode: e.target.value })) },
+            h('select', { 'aria-label': '核验来源模式', value: createForm.mode, onChange: e => setCreateForm(prev => ({ ...prev, mode: e.target.value, name: prev.case_keys || prev.direct_target_key ? '' : prev.name, case_keys: null, fault_injection_key: '', fault_injection_build_id: '', direct_target_key: '', direct_target_title: '' })) },
               h('option', { value: 'fault_injection' }, '关联已打桩出包 / 任务（强验真机二进制标记）'),
               h('option', { value: 'direct_risk' }, '免打桩风险（直接用现有调测/外部刺激核验）'))),
           h('label', { className: 'pangea-lv-field' }, h('span', null, '核验任务名称（可选）'),
             h('input', { value: createForm.name, placeholder: '留空自动按环境命名', onChange: e => setCreateForm(prev => ({ ...prev, name: e.target.value })) }))),
         createForm.mode === 'fault_injection'
           ? h('label', { className: 'pangea-lv-field' }, h('span', null, '选择已打桩融合出包或单任务（需已完成补丁生成）'),
-              h('select', { 'aria-label': '选择已打桩任务', value: createForm.fault_injection_key, onChange: e => setCreateForm(prev => ({ ...prev, fault_injection_key: e.target.value, fault_injection_build_id: '' })) },
+              h('select', { 'aria-label': '选择已打桩任务', value: createForm.fault_injection_key, onChange: e => setCreateForm(prev => ({ ...prev, fault_injection_key: e.target.value, fault_injection_build_id: '', case_keys: null, name: prev.case_keys ? '' : prev.name })) },
                 h('option', { value: '' }, '请选择融合出包或打桩任务…'),
                 fiBuilds.length ? h('optgroup', { label: '已推送融合出包 (Build)' },
                   fiBuilds.map(b => h('option', { key: `build:${b.id}`, value: `build:${b.id}` }, `[融合包] ${b.name || b.id}（${b.task_refs?.length ?? 0} 任务 · ${b.point_count ?? 0} 桩点 · ${b.status}）`))) : null,
                 fiTasks.length ? h('optgroup', { label: '已打桩单任务 (Task)' },
                   fiTasks.map(t => h('option', { key: `task:${t.run_id}\0${t.id}`, value: `task:${t.run_id}\0${t.id}` }, `${t.name || t.id}（${t.case_count ?? 0} 用例 · ${t.point_count ?? 0} 桩点 · ${t.status}）`))) : null),
               createForm.fault_injection_key.startsWith('task:') && createForm.fault_injection_build_id
-                ? h('small', null, `核验指定构建 · ${createForm.fault_injection_build_id}`) : null)
+                ? h('small', null, `核验指定构建 · ${createForm.fault_injection_build_id}`) : null,
+              caseQuery ? h('span', { className: 'pangea-lv-banner info', role: 'status' },
+                h('strong', null, `仅复测 1 条 · ${createForm.case_keys[0]}`),
+                preview?.data ? h('span', { style: { display: 'block', whiteSpace: 'pre-wrap' } },
+                  [preview.data.title, `涉及桩点 · ${preview.data.points.join('、')}`,
+                    ...[['准备', preview.data.setup], ['清理', preview.data.cleanup], ['清理检查', preview.data.cleanup_verify]]
+                      .filter(([, steps]) => Array.isArray(steps) && steps.length).map(([label, steps]) => label + ' · ' + steps.join('\n'))].filter(Boolean).join('\n'))
+                  : h('span', { role: preview?.error ? 'alert' : undefined }, preview?.error || ' 正在核对复测范围…'))
+                : createForm.fault_injection_key ? h('small', null, createForm.fault_injection_key.startsWith('build:')
+                  ? '将核验融合包中的全部任务和用例。' : '将核验所选任务的全部用例。') : null)
           : h('div', null,
               analysisRuns.length ? h('label', { className: 'pangea-lv-field' },
                 h('span', null, '关联分析任务（可选 · 自动带入风险/用例语义与工具清单）'),
-                h('select', { 'aria-label': '关联分析任务', value: createForm.run_id, onChange: e => setCreateForm(prev => ({ ...prev, run_id: e.target.value })) },
+                h('select', { 'aria-label': '关联分析任务', value: createForm.run_id, onChange: e => setCreateForm(prev => ({ ...prev, run_id: e.target.value, name: prev.direct_target_key ? '' : prev.name, direct_target_key: '', direct_target_title: '' })) },
                   h('option', { value: '' }, '不关联（仅手动填写目标）'),
                   analysisRuns.map(r => h('option', { key: r.run_id, value: r.run_id }, `${r.title || r.run_id} (${r.run_id})`)))) : null,
               createForm.run_id && (runCandidates.loading || runCandidates.risks.length || runCandidates.test_cases.length)
@@ -850,7 +902,7 @@ export function createLiveVerificationWorkspace(React) {
                 h('input', { value: createForm.knowledge_pack_dir, placeholder: '留空使用默认工作区知识包', onChange: e => setCreateForm(prev => ({ ...prev, knowledge_pack_dir: e.target.value })) }))
             : null),
         h('div', { style: { display: 'flex', gap: 8 } },
-          h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(lockedHolder) || !modelSelection.ready, onClick: () => void handleStartVerification() }, '启动真机核验（先执行 Stage-0 验包）'),
+          h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(lockedHolder) || !modelSelection.ready || Boolean(caseQuery && !preview?.data), onClick: () => void handleStartVerification() }, '启动真机核验（先执行 Stage-0 验包）'),
           !environments.length ? h('button', { type: 'button', className: 'lv-btn', onClick: () => { setTab('environments'); openNewEnvDrawer() } }, '去新增环境') : null))
     }
 
@@ -920,6 +972,12 @@ export function createLiveVerificationWorkspace(React) {
             ? h('div', { className: 'pangea-lv-banner warn' }, activeTask.preflight.warnings.join('；')) : null,
           Array.isArray(activeTask.sync_warnings) && activeTask.sync_warnings.length
             ? h('div', { className: 'pangea-lv-banner warn' }, `回写来源打桩任务告警：${activeTask.sync_warnings.join('；')}`) : null,
+          activeTask.sync_requested && activeTask.sync_revision && activeTask.pending_sync_targets?.length > 0
+            ? h('div', { className: 'pangea-lv-banner warn' },
+                `待回填 ${activeTask.pending_sync_targets.length} 条。只使用已归档的结论，不提交当前编辑，也不会重新执行核验。`,
+                h('button', { type: 'button', className: 'lv-btn', disabled: busy, style: { marginLeft: 8 }, onClick: () => void handleRetrySync() }, '仅补回填'))
+            : activeTask.sync_warnings?.length && !activeTask.sync_revision
+              ? h('p', null, '旧归档未记录回填范围，请人工核对来源任务。') : null,
           Array.isArray(activeTask.reference_warnings) && activeTask.reference_warnings.length
             ? h('div', { className: 'pangea-lv-banner warn' }, `关联分析参考告警：${activeTask.reference_warnings.join('；')}`) : null,
           (!activeTask.cleanup && Array.isArray(activeTask.registered_cleanups) && activeTask.registered_cleanups.length && !ACTIVE_STATUSES.has(activeTask.status))
@@ -1032,7 +1090,7 @@ export function createLiveVerificationWorkspace(React) {
                   h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginTop: 12, paddingTop: 10, borderTop: '1px solid #eef0f3' } },
                     (activeTask.fault_injection_task_id || activeTask.fault_injection_build_id) ? h('label', { style: { display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 } },
                       h('input', { type: 'checkbox', checked: syncToFi && !(activeTask.status === 'blocked' || activeTask.preflight?.ok === false), disabled: activeTask.status === 'blocked' || activeTask.preflight?.ok === false, onChange: e => setSyncToFi(e.target.checked) }),
-                      (activeTask.status === 'blocked' || activeTask.preflight?.ok === false) ? '预检已阻断，不能同步为实测通过/排除' : '同步写入一条实测记录到来源打桩任务的验证历史') : h('span'),
+                      (activeTask.status === 'blocked' || activeTask.preflight?.ok === false) ? '预检已阻断，不能同步为实测通过/排除' : '将各条实测结果同步到对应的来源打桩任务') : h('span'),
                     h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
                       ['completed', 'confirmed'].includes(activeTask.status) && activeTask.preflight?.ok !== false
                         ? h('button', {
@@ -1095,7 +1153,8 @@ export function createLiveVerificationWorkspace(React) {
                 h('td', null, h('button', { type: 'button', className: 'pangea-lv-link', onClick: () => { setActiveTask(task); setTranscriptPage(1); setFocusedCmdId(''); setSelectedVerdictIdx(0); setDetailTab('verdicts'); setSubView('detail'); void loadDetail(task.id) } }, task.name || task.id)),
                 h('td', null, task.mode === 'direct_risk' ? '免打桩直测' : '打桩实锤'),
                 h('td', null, task.environment?.name || '—'),
-                h('td', null, h('span', { className: `pangea-lv-pill ${statusTone(task.status)}` }, LIVE_STATUS_LABELS[task.status] || task.status)),
+                h('td', null, h('span', { className: `pangea-lv-pill ${statusTone(task.status)}` }, LIVE_STATUS_LABELS[task.status] || task.status),
+                  task.pending_sync_targets?.length > 0 ? h('span', { className: 'pangea-lv-pill warn' }, `待回填 ${task.pending_sync_targets.length} 条`) : null),
                 h('td', null, summaryText),
                 h('td', null, task.created_at ? new Date(task.created_at).toLocaleString() : ''))
             }))))

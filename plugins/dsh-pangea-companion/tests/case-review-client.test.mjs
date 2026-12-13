@@ -6,14 +6,14 @@ import { filterTestCases } from '../src/case-review-projection.js'
 import { sourceFirstProjection } from '../src/source-first-projection.js'
 
 const nodes = tree => Array.isArray(tree) ? tree.flatMap(nodes) : tree && typeof tree === 'object' ? [tree, ...(tree.children || []).flatMap(nodes)] : []
-async function fixture(items, { reviews, filters, exportScope, fetch, onEffect } = {}) {
+async function fixture(items, { reviews, filters, exportScope, fetch, onEffect, requestLiveVerification } = {}) {
   const current = { run_id: 'run-a', data_root: '/data', workflow_version: 'source-first-v1', terminal: true, lifecycle_status: 'complete', details: { test_cases: items } }
   const task = { task_id: 'task-a', run_id: 'run-a', title: 'TLS', data_root: '/data', status: 'completed' }
   const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run-a', 5: 'task-a', 16: { type: 'cases' }, ...(filters ? { 84: filters } : {}), ...(reviews ? { 86: { ...reviews, scope: '/workspace\u0000/data\u0000run-a' } } : {}), ...(exportScope ? { 89: exportScope } : {}) }
   let cursor = 0, client, copied = ''
   const react = { Fragment: 'fragment', createElement: (type, props, ...children) => ({ type, props: props || {}, children }), useEffect(fn, deps) { onEffect?.(fn, deps) }, useMemo: fn => fn(), useCallback: fn => fn, useRef: value => ({ current: value }), useState(initial) { const key = cursor++; if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] } }
   vm.runInNewContext(await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'), { URLSearchParams, AbortController, console, fetch, navigator: { clipboard: { async writeText(value) { copied = value } } }, window: { __ModuleLoader__: { load: spec => { client = spec.factory(name => name === 'react' ? react : {}) } } } })
-  const ctx = { pangea: { registerPage() {} }, effect: fn => fn() }
+  const ctx = { pangea: { registerPage() {}, requestLiveVerification }, effect: fn => fn() }
   const render = (visible = true) => { cursor = 0; return nodes(client.PangeaPanel({ ctx, scope: { cwd: '/workspace' }, visible })) }
   return { states, render, copied: () => copied }
 }
@@ -162,4 +162,58 @@ test('returning to the same Run refreshes verification badges even with an uncha
   assert.equal(calls, 2)
   assert.ok(rows.some(node => node.children.includes('环境异常')))
   assert.ok(!rows.some(node => node.children.includes('已推分支待测')))
+})
+
+test('risk totals use stable links, separate direct observations and select the exact source for retesting', async () => {
+  const drafts = []
+  const shared = { task_id: 't1', build_id: 'B', result: 'not_run', previous_verification: { build_id: 'A', verified: true, result: 'passed' },
+    other_sources: [{ task_id: 't2', build_id: 'B', result: 'passed', verified: true }] }
+  const app = await fixture(['x', 'y', 'z', 'w', 'v'].map(id => ({ projection_id: id, display_id: 'TC-1', title: id })), {
+    requestLiveVerification: (_scope, patch) => { drafts.push(JSON.parse(JSON.stringify(patch))); return true },
+    reviews: { cases: [], direct_by_risk: { r: { verdict: 'excluded' } }, injection_by_case: {
+      x: shared, y: { result: 'failed', execution_status: 'infra_error' },
+      z: { result: 'failed', verified: true, hits: '0' }, w: { result: 'not_triggered', verified: true }, v: { result: 'passed', verified: true },
+    } },
+  })
+  app.states[0].current.details.risks = [{ risk_id: 'r', title: 'Risk', linked_test_case_ids: ['x', 'x', 'y', 'z', 'w', 'v', 'missing'] }]
+  app.states[16] = { type: 'risks' }
+  const text = rows => rows.flatMap(n => n.children.filter(c => typeof c === 'string')).join(' ')
+  const list = text(app.render())
+  assert.match(list, /风险复现 1 条 · 环境异常 1 条 · 未触发 1 条 · 待测 1 条 · 通过 1 条 · 关联缺失 1 条/)
+  assert.match(list, /免打桩核验 · 已排除/)
+  app.states[16] = { type: 'risk', id: 'r' }
+  const detail = app.render()
+  assert.match(text(detail), /历史实测 · A · 通过/)
+  assert.equal(drafts.length, 0)
+  const buttons = detail.filter(n => n.type === 'button' && n.children.includes('只复测这一条'))
+  assert.equal(buttons.length, 2)
+  buttons[1].props.onClick()
+  assert.equal(drafts[0].faultInjectionTaskId, 't2')
+  assert.equal(drafts[0].taskBuildId, 'B')
+  assert.equal(drafts[0].runId, 'run-a')
+  assert.deepEqual(drafts[0].caseKeys, ['x'])
+  detail.find(n => n.children.includes('免打桩核验此风险')).props.onClick()
+  assert.equal(drafts[1].targets[0].target_key, 'r')
+  assert.equal(drafts[1].faultInjectionTaskId, null)
+  assert.deepEqual(drafts[1].caseKeys, [])
+})
+
+test('empty reports never promise coverage and unreadable collections are not interpreted as empty', async () => {
+  const app = await fixture([])
+  const run = app.states[0].current
+  Object.assign(run, { report_available: true, publication: { state: 'final' }, delivery_integrity: { status: 'complete' },
+    artifacts: { report_md: '/report.md' } })
+  const text = type => {
+    app.states[16] = { type }
+    return app.render().flatMap(n => n.children.filter(c => typeof c === 'string')).join(' ')
+  }
+  assert.match(text('report'), /本次没有可展示的测试用例/)
+  assert.doesNotMatch(text('report') + text('overview'), /覆盖主要路径|含边界与异常|0 条用例已设计/)
+  run.reader_health = { collection_status: { test_cases: 'unavailable' } }
+  assert.match(text('report'), /用例数据不完整/)
+  run.reader_health = { count_checks: { test_cases: { status: 'mismatch', report: 3 } } }
+  assert.match(text('report'), /用例数据不完整/)
+  delete run.reader_health
+  run.details.test_cases = [{ test_case_id: 'u/a', title: 'Case A' }]
+  assert.match(text('report'), /1 条设计用例.*需结合执行结果核对/)
 })

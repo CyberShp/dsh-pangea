@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { FaultInjectionService } from '../src/fault-injection.js'
 import { summarizeRunVerifications } from '../src/fault-injection-summary.js'
-import { LiveVerificationService } from '../src/live-verification.js'
+import { LiveVerificationService, directRiskSummary } from '../src/live-verification.js'
 
 const run = 'run', task = 'task', key = 'unit/case', verifyId = 'lv-1'
 
@@ -123,7 +123,11 @@ test('confirm validates the complete batch against the saved targets and local t
 
 test('retry after a split write, concurrent confirmations and explicit corrections preserve distinct revisions', async t => {
   const { lv, confirm, rows, push, report } = await liveFixture(t)
-  lv.saveRecord = async () => { throw new Error('interrupted final save') }
+  const save = lv.saveRecord.bind(lv)
+  lv.saveRecord = async (root, record) => {
+    if (record.pending_sync_targets?.length) return save(root, record)
+    throw new Error('interrupted final save')
+  }
   await assert.rejects(confirm(lv), /interrupted final save/)
   assert.equal((await rows()).length, 1)
   await push('b', 2)
@@ -143,10 +147,94 @@ test('retry after a split write, concurrent confirmations and explicit correctio
 test('reverting a correction after its final save failed reconciles against the actual destination', async t => {
   const { lv, confirm, rows } = await liveFixture(t)
   await confirm(lv)
-  lv.saveRecord = async () => { throw new Error('interrupted correction') }
+  const save = lv.saveRecord.bind(lv)
+  lv.saveRecord = async (root, record) => {
+    if (record.pending_sync_targets?.length) return save(root, record)
+    throw new Error('interrupted correction')
+  }
   await assert.rejects(confirm(lv, { verdict: 'confirmed' }), /interrupted correction/)
   const restarted = new LiveVerificationService()
   await confirm(restarted)
   await confirm(restarted)
   assert.deepEqual((await rows()).map(item => item.risk_verdict), ['excluded', 'confirmed', 'excluded'])
+})
+
+test('retry after restart only repairs pending destinations and serializes duplicate requests', async t => {
+  const { root, fi, push } = await fixture(t)
+  const keys = ['u/a', 'u/b', 'u/c']
+  await fi.save(await fi.directory(root, run, task), {
+    id: task, run_id: run, status: 'ready', case_keys: keys, verification: [], repositories: [],
+  })
+  await push('a', 1)
+  const lv = new LiveVerificationService()
+  await lv.saveRecord(root, { id: verifyId, status: 'completed', run_id: run, fault_injection_task_id: task,
+    fault_injection_build_id: 'a', targets: keys.map(target_key => ({ target_key })) })
+  await writeFile(lv.getTranscriptPath(root, verifyId), JSON.stringify({ command_id: 'ok', session_id: verifyId }))
+  const calls = []
+  const write = fi.recordVerification.bind(fi)
+  fi.recordVerification = async (...args) => {
+    calls.push(args[3].verification.case_key)
+    if (calls.length === 2) throw new Error('temporary failure')
+    return write(...args)
+  }
+  const input = { dataRoot: root, verifyId, faultInjectionService: fi }
+  const verdicts = keys.map(target_key => ({ target_key, verdict: 'confirmed', evidence_command_ids: ['ok'] }))
+  const record = await lv.confirm({ ...input, verdicts, sync_to_fault_injection: true })
+  assert.deepEqual(record.pending_sync_targets, ['u/b'])
+  const restarted = new LiveVerificationService()
+  const retry = () => restarted.retrySync({ ...input, syncRevision: record.sync_revision, verdicts: [] })
+  const results = await Promise.all([retry(), retry()])
+  for (const result of results) {
+    assert.equal(result.confirmed_at, record.confirmed_at)
+    assert.deepEqual(result.pending_sync_targets, [])
+    assert.deepEqual(result.sync_warnings, [])
+  }
+  assert.deepEqual(calls, [...keys, 'u/b'])
+  assert.equal((await fi.read(root, run, task)).verification.length, 3)
+  const revised = await restarted.confirm({ ...input, verdicts, sync_to_fault_injection: true })
+  await assert.rejects(retry(), /已更新/)
+  const skipped = await restarted.confirm({ ...input, verdicts })
+  assert.notEqual(revised.sync_revision, skipped.sync_revision)
+  await assert.rejects(restarted.retrySync({ ...input, syncRevision: skipped.sync_revision }), /没有可补写/)
+})
+
+test('missing intent or a failed local intent save never creates a destination write', async t => {
+  const { lv, root, confirm, rows } = await liveFixture(t)
+  await assert.rejects(lv.retrySync({ dataRoot: root, verifyId }), /没有可补写/)
+  lv.saveRecord = async () => { throw new Error('disk full') }
+  await assert.rejects(confirm(lv), /disk full/)
+  assert.deepEqual(await rows(), [])
+})
+
+test('direct risk observations remain independent of build history and ignore drafts and other runs', async t => {
+  const { root, report, push } = await fixture(t)
+  await push('a', 1)
+  const lv = new LiveVerificationService()
+  const observed = { id: verifyId, mode: 'direct_risk', run_id: run, status: 'confirmed',
+    confirmed_at: '2026-10-01T00:00:00Z', targets: [{ kind: 'risk', target_key: key }],
+    confirmed_verdicts: [{ target_key: key, verdict: 'confirmed', observed_behavior: 'observed' }] }
+  await lv.saveRecord(root, observed)
+  for (const [i, patch] of [{ run_id: 'other' }, { mode: 'fault_injection' }, { status: 'completed' },
+    { targets: [{ target_key: key, kind: 'case' }] }].entries()) {
+    await lv.saveRecord(root, { ...observed, id: 'extra-' + i, confirmed_at: '2026-10-02T00:00:00Z', ...patch })
+  }
+  const { direct_by_risk } = await directRiskSummary(root, run)
+  assert.equal(direct_by_risk[key].id, verifyId)
+  assert.equal(direct_by_risk[key].notes, 'observed')
+  assert.equal((await report()).counts.verified, 0)
+})
+
+test('the current case offers other sources without inflating totals', async t => {
+  const { root, fi, push } = await fixture(t)
+  await push('a', 1)
+  await fi.save(await fi.directory(root, run, 'other'), {
+    id: 'other', run_id: run, status: 'ready', case_keys: [key], verification: [], repositories: [],
+  })
+  await fi.saveBuild(await fi.buildDirectory(root, 'b'), {
+    id: 'b', created_at: '2026-10-02T00:00:00Z', status: 'pushed', items: [{ run_id: run, task_id: 'other' }], repositories: [],
+  })
+  const summary = await summarizeRunVerifications(root, run)
+  assert.equal(summary.injection_counts.instrumented, 1)
+  assert.equal(summary.injection_by_case[key].task_id, 'other')
+  assert.equal(summary.injection_by_case[key].other_sources[0].build_id, 'a')
 })
