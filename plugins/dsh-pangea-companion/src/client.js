@@ -7066,7 +7066,7 @@ window.__ModuleLoader__.load({
                   h('input', { type: 'checkbox', checked: portablePaths, onChange: event => setIncludeLocalPathsFor(event.target.checked ? null : reviewScope) }),
                   '隐藏快照中的本机路径'),
                 h('p', { className: 'b03-task-subtitle' }, portablePaths
-                  ? '原文和源码证据仍会保留，分享前请核对内容。' : '完整快照包含本机目录，仅供内部核对。'),
+                  ? '同时隐藏三图诊断中的本机路径。分享前请核对正文和源码证据。' : '完整快照包含本机目录，仅供内部核对。'),
                 h('button', { type: 'button', className: 'b03-task-run', onClick: () => { void exportOfflineReport() } }, '导出离线图文报告（ZIP）'),
                 h('button', { type: 'button', className: 'b03-task-run', style: { marginTop: 6 }, onClick: () => { void exportDiagnosticBundle() } }, '导出脱敏诊断包（ZIP）'),
                 current.artifacts?.report_html ? h('div', { className: 'b03-unlinked-row b03-report-file' }, reportGlyph(), h('div', null, h('strong', { className: 'small' }, 'report.html'), h('div', { className: 'b03-task-subtitle' }, partial ? '当前交付版' : '完整阅读版')), h('button', { type: 'button', className: 'b03-task-open', onClick: () => openSidebarFile(current.artifacts.report_html, 'PANGEA report.html') }, '打开')) : null,

@@ -297,3 +297,46 @@ test('report route defaults to full fidelity, honors the portable option and rej
     } else assert.deepEqual(JSON.parse(files.get('facts.json')), run)
   }
 })
+
+test('portable exports of legacy diagram diagnostics do not reattach local paths', () => {
+  for (const [root, source] of [
+    ['/private/sandbox', '/private/sandbox/agent-results/analyse.json'],
+    ['C:\\private\\sandbox', 'C:\\private\\sandbox\\agent-results\\analyse.json'],
+    ['\\\\nas\\shared\\sandbox', '\\\\nas\\shared\\sandbox\\agent-results\\analyse.json'],
+  ]) {
+    const diagnostic = result_path => JSON.stringify({ result_path, field: 'sequence.status', message: '未提供完整时序' }, null, 2)
+    const run = { run_id: 'run', artifacts: { run_directory: root },
+      details: { business_flows: [flow('unit-a', 'main', { source_record: { record_id: 'rec-1' } })] } }
+    const prose = '## 模块流程说明\n示例 {"result_path":"/example/project"}'
+    const originalText = ['# 分析报告', '## 三图格式诊断', '### 记录 1', diagnostic(source),
+      '### 记录 2', diagnostic('/external-machine/tmp/a'), prose, '![Flow](report-assets/unit-a-rec-1.svg)'].join('\n').replaceAll('\n', '\r\n')
+    const safe = entries(buildOfflineReport(run, { originalText, portablePaths: true }).bytes)
+    for (const [file, contents] of safe) assert.doesNotMatch(contents, /sandbox|external-machine|\\\\nas/, file)
+    assert.ok(!safe.has('original-report.md'))
+    assert.ok(safe.get('report.md').includes(prose.replace('\n', '\r\n')))
+    for (const file of ['report.md', 'report.html']) {
+      assert.match(safe.get(file), /run-relative:agent-results\/analyse\.json/)
+      assert.match(safe.get(file), /未提供完整时序/)
+    }
+    assert.match(safe.get('report.md'), /diagrams\/flow-1-flow.svg/)
+    assert.doesNotMatch(safe.get('diagnostics.json'), /original-report\.md/)
+    const manifest = JSON.parse(safe.get('manifest.json'))
+    assert.equal(manifest.original_text_included, false)
+    assert.equal(manifest.original_text_sha256, reportContentHash(originalText))
+    assert.equal(manifest.portable_report_sha256, reportContentHash(safe.get('report.md')))
+    const full = entries(buildOfflineReport(run, { originalText }).bytes)
+    assert.equal(full.get('original-report.md'), originalText)
+    assert.match(full.get('report.html'), /sandbox/)
+  }
+})
+
+test('portable diagnostics without images preserve relative fields and never leak a removed path', () => {
+  const run = { run_id: 'legacy', details: {} }
+  const originalText = '## 三图格式诊断\n{"result_path":"/old-machine/run/file.json","record_id":"r"}\n'
+  const report = buildOfflineReport(run, { originalText, portablePaths: true })
+  for (const contents of entries(report.bytes).values()) assert.doesNotMatch(contents, /old-machine/)
+  const relative = originalText.replace('/old-machine/run/file.json', 'agent-results/file.json')
+  const preserved = buildOfflineReport(run, { originalText: relative, portablePaths: true })
+  assert.equal(entries(preserved.bytes).get('report.md'), relative)
+  assert.equal(preserved.manifest.original_text_included, true)
+})

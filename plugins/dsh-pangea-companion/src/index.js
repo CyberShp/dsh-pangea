@@ -1299,8 +1299,8 @@ export async function exportRouteHandler(req, res, { readRun = summarizeRun, res
       const revisionMatch = publicationManifest?.run_id === runId && published && Object.entries(accepted).every(([id, revision]) => published[id] === revision)
         && Object.entries(published).every(([id, revision]) => accepted[id] === revision)
       // Old publication markers carry revision ids but no content digest. State
-      // that limitation explicitly while retaining the exact original text.
-      const versionNote = !revisionMatch ? '原文字报告缺少匹配当前结果的发布版本记录；原文作为独立附件保留，图形与事实使用本次同一快照。'
+      // that limitation without assuming the portable bundle contains the raw text.
+      const versionNote = !revisionMatch ? '原文字报告缺少匹配当前结果的发布版本记录。图形与事实使用本次同一快照。'
         : '发布记录的接受版本已核对；旧发布记录未保存文字内容哈希，原文字报告的生成版本仅能核对至结果版本。'
       originalTextDiagnostic = [...artifactDiagnostics, versionNote].join('\n')
       const report = buildOfflineReport(run, { portablePaths, originalText, originalTextDiagnostic, publicationManifest, supplementalSources,

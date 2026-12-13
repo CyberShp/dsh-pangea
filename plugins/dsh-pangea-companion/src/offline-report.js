@@ -9,7 +9,7 @@ import { diagramDiagnostics } from './diagram-contract.js'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 
-export const OFFLINE_RENDERER_VERSION = 'pangea-native-diagrams-v1/offline-2'
+export const OFFLINE_RENDERER_VERSION = 'pangea-native-diagrams-v1/offline-3'
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
 const json = value => JSON.stringify(value, null, 2)
 export const reportContentHash = value => createHash('sha256').update(value).digest('hex')
@@ -47,6 +47,20 @@ function portableMetadata(value, root, key = '') {
   return value
 }
 
+// Older publishers embedded JSON diagnostics in the Markdown. Project only
+// the generated path field in that section, leaving examples and code alone.
+function portableReportText(text, root) {
+  return text.split(/(?=^##[ \t])/m).map(section => {
+    if (!/^##[ \t]+三图格式诊断[ \t]*$/m.test(section)) return section
+    return section.replace(/("result_path"[ \t]*:[ \t]*)("(?:[^"\\\r\n]|\\.)*")/g, (field, key, encoded) => {
+      let value
+      try { value = JSON.parse(encoded) } catch { return key + '"[absolute path omitted]"' }
+      const projected = portablePath(value, root)
+      return projected === value ? field : key + JSON.stringify(projected)
+    })
+  }).join('')
+}
+
 // Mirror pangea_agent.report.flow_section._slug and the projection's #N
 // suffix for multiple diagrams in a single record. Never guess by title or
 // copy a file from a path supplied by the Markdown.
@@ -78,9 +92,9 @@ function offlineMarkdown(text, flows, entries, diagnostics) {
     return prefix + target + ')'
   })
   if (linked) diagnostics.push({ kind: 'markdown_diagram', count: linked,
-    message: '主文档使用本次快照重绘的流程图。原始 Markdown 已另存为 original-report.md。' })
+    message: '主文档使用本次快照重绘的流程图。' })
   if (missing.size) diagnostics.push({ kind: 'markdown_diagram_missing', paths: [...missing],
-    message: '部分流程图未生成或无法唯一匹配，主文档已标注。原文保存在 original-report.md。' })
+    message: '部分流程图未生成或无法唯一匹配，主文档已标注。' })
   return markdown
 }
 
@@ -89,6 +103,8 @@ function offlineMarkdown(text, flows, entries, diagnostics) {
 export function buildOfflineReport(run, { portablePaths = false, originalText = '', originalTextDiagnostic = '', consistency = { snapshot_window: 'not_verified' }, publicationManifest = null, supplementalSources = [] } = {}) {
   const root = run.artifacts?.run_directory
   const project = value => portablePaths ? portableMetadata(value, root) : value
+  const text = portablePaths ? portableReportText(originalText, root) : originalText
+  const textChanged = text !== originalText
   const snapshot = project(run)
   const overview = buildModuleOverview(snapshot)
   const diagnostics = []
@@ -97,7 +113,7 @@ export function buildOfflineReport(run, { portablePaths = false, originalText = 
   const manifest = { run_id: snapshot.run_id, publication: snapshot.publication ?? null,
     published_versions: snapshot.workflow?.actions?.map(({ action_id, accepted_revision, revision }) => ({ action_id, accepted_revision, revision })) ?? [],
     renderer_version: OFFLINE_RENDERER_VERSION, snapshot_sha256: reportSnapshotHash(run), original_text_sha256: reportContentHash(originalText),
-    facts_sha256: reportContentHash(exportedFacts),
+    original_text_included: !textChanged, facts_sha256: reportContentHash(exportedFacts),
     facts_path_policy: portablePaths ? 'known path fields converted to run-relative paths or omitted' : 'original',
     records: overview.flows.map(({ flow }) => ({ unit_id: flow.unit_id, flow_id: flow.flow_id, record_id: flow.source_record?.record_id ?? null,
       revision: flow.source_record?.revision ?? null, sha256: reportContentHash(json(flow.source_record?.body ?? flow)) })), consistency, publication_manifest: project(publicationManifest) }
@@ -135,14 +151,19 @@ export function buildOfflineReport(run, { portablePaths = false, originalText = 
     }).join('')
     return `<section id="flow-${index + 1}"><h2>${escape(flow.unit_id)} / ${escape(flow.title || flow.flow_id)}</h2><p>${escape(row.category)} · ${escape(row.relationship)}</p>${figures}<details><summary>完整流程事实与证据</summary><pre>${escape(json(flow))}</pre></details></section>`
   }).join('')
-  const markdown = offlineMarkdown(originalText, overview.flows, entries, diagnostics)
+  const markdown = offlineMarkdown(text, overview.flows, entries, diagnostics)
+  // Never attach an unsanitized copy or silently relabel edited text as original.
+  const attachOriginal = !textChanged && markdown !== originalText
+  if (textChanged) diagnostics.push({ kind: 'portable_text',
+    message: '旧报告的三图诊断已隐藏本机路径。清单保留原文哈希，原文仅在完整导出中提供。' })
+  if (attachOriginal) diagnostics.push({ kind: 'original_text', message: '原始 Markdown 已另存为 original-report.md。' })
   manifest.portable_report_sha256 = reportContentHash(markdown)
   const moduleSummary = overview.units.map(unit => `<li>${escape(unit.title || unit.unit_id)}${unit.flows.length ? `<ul>${unit.flows.map(row => `<li><a href="#flow-${row.index + 1}">${escape(row.flow.title || row.flow.flow_id)}</a> · ${escape(row.category)} · ${escape(row.relationship)}</li>`).join('')}</ul>` : '<p>当前没有已发布流程，入口及关系未知。</p>'}</li>`).join('')
   const runSummary = `<div id="run-summary"><p>Run：${escape(snapshot.run_id)}</p><p>运行状态：${escape(snapshot.lifecycle_status ?? '未记录')} · 质量状态：${escape(snapshot.review_policy === 'disabled' || snapshot.semantic_review?.method === 'disabled' ? '未进行模型审核' : snapshot.quality_status ?? '未记录')}</p><p>用例：${escape(snapshot.counts?.test_cases ?? '未记录')} · 流程：${escape(snapshot.counts?.business_flows ?? '未记录')} · 风险：${escape(snapshot.counts?.risks ?? '未记录')}</p></div>`
   // Full facts remain in the bundle, outside the report's initial DOM.
   const sourceLinks = supplementalSources.map((item, index) => {
     const name = `sources/source-${index + 1}`
-    const title = `${item.repo_id}:${item.path}`
+    const title = `${item.repo_id}:${project({ path: item.path }).path}`
     const lines = item.content.split(/\r?\n/).map((line, i) => `<span id="L${i + 1}">${i + 1}: ${escape(line)}</span>`).join('\n')
     entries.push([`${name}.txt`, item.content], [`${name}.html`, `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${escape(title)}</title><h1>${escape(title)}</h1><pre>${lines}</pre>`])
     return `<li><a href="${name}.html">${escape(title)}</a> · <a href="${name}.txt">原文</a></li>`
@@ -150,10 +171,10 @@ export function buildOfflineReport(run, { portablePaths = false, originalText = 
   manifest.supplemental_sources = supplementalSources.map(({ content, ...metadata }) => project(metadata))
   const sourceSection = sourceLinks ? `<h2>补充调查源码</h2><p>以下内容来自本次分析保存的代码，无需访问原仓库。</p><ul>${sourceLinks}</ul>` : ''
   const factsLink = portablePaths
-    ? '<h2>便携快照</h2><p><a href="facts.json" target="_blank" rel="noopener">打开快照（facts.json）</a></p><p>已转换常用路径字段，保留原文和源码证据，分享前请核对内容。</p>'
+    ? '<h2>便携快照</h2><p><a href="facts.json" target="_blank" rel="noopener">打开快照（facts.json）</a></p><p>已隐藏快照和三图诊断中的本机路径。正文和源码证据仍需在分享前核对。</p>'
     : '<h2>完整冻结快照</h2><p><a href="facts.json" target="_blank" rel="noopener">打开完整快照（facts.json）</a></p><p>完整文件已保存在报告包内，解压后可直接在本地打开，也可在浏览器中另存为。对应 Run、发布版本与快照指纹见“版本与校验信息”。</p>'
-  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><title>PANGEA ${escape(snapshot.run_id)} 离线报告</title><style>body{font:15px/1.65 system-ui,sans-serif;color:#17212e;margin:32px auto;padding:0 24px;max-width:1200px}a{color:#175c9f}section,figure{border-top:1px solid #d5dce4;margin:28px 0;padding-top:16px}figure{margin-left:0;margin-right:0;overflow:auto}img{display:block;max-width:none}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f8;padding:16px}.diagnostic{color:#884b12;background:#fff4df}summary{cursor:pointer}figcaption{font-weight:700}</style></head><body><h1>PANGEA 离线图文报告</h1>${runSummary}<details><summary>版本与校验信息</summary><pre>${escape(json(manifest))}</pre></details><h2>模块总览</h2><p>${escape(overview.note)}</p><ul>${moduleSummary}</ul><details><summary>原文字报告</summary>${originalTextDiagnostic ? `<p class="diagnostic">${escape(originalTextDiagnostic)}</p>` : ''}<pre>${escape(originalText || '当前 Run 未提供文字报告。')}</pre></details>${sections}${sourceSection}<h2>绘图与读取诊断</h2><pre>${escape(json(diagnostics))}</pre>${factsLink}</body></html>`
-  entries.unshift(['report.html', html], ['report.md', markdown], ...(markdown !== originalText ? [['original-report.md', originalText]] : []),
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><title>PANGEA ${escape(snapshot.run_id)} 离线报告</title><style>body{font:15px/1.65 system-ui,sans-serif;color:#17212e;margin:32px auto;padding:0 24px;max-width:1200px}a{color:#175c9f}section,figure{border-top:1px solid #d5dce4;margin:28px 0;padding-top:16px}figure{margin-left:0;margin-right:0;overflow:auto}img{display:block;max-width:none}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f8;padding:16px}.diagnostic{color:#884b12;background:#fff4df}summary{cursor:pointer}figcaption{font-weight:700}</style></head><body><h1>PANGEA 离线图文报告</h1>${runSummary}<details><summary>版本与校验信息</summary><pre>${escape(json(manifest))}</pre></details><h2>模块总览</h2><p>${escape(overview.note)}</p><ul>${moduleSummary}</ul><details><summary>${textChanged ? '文字报告（诊断路径已隐藏）' : '原文字报告'}</summary>${originalTextDiagnostic ? `<p class="diagnostic">${escape(originalTextDiagnostic)}</p>` : ''}<pre>${escape(text || '当前 Run 未提供文字报告。')}</pre></details>${sections}${sourceSection}<h2>绘图与读取诊断</h2><pre>${escape(json(diagnostics))}</pre>${factsLink}</body></html>`
+  entries.unshift(['report.html', html], ['report.md', markdown], ...(attachOriginal ? [['original-report.md', originalText]] : []),
     ['facts.json', exportedFacts], ['manifest.json', json(manifest)], ['diagnostics.json', json(diagnostics)])
   return { html, diagnostics, manifest, entries, bytes: zipStore(entries) }
 }
