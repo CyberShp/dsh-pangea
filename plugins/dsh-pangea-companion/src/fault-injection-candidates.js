@@ -8,6 +8,25 @@ function flattenText(value) {
   return String(value)
 }
 
+// Tasks can be included in more than one package. An unbound legacy row
+// belongs only to the pre-build history, never implicitly to the latest push.
+export function latestBuildVerifications(task, buildId) {
+  const latest = new Map()
+  for (const item of Array.isArray(task.verification) ? task.verification : []) {
+    if (!item?.case_key || (item.build?.build_id || '') !== (buildId || '')) continue
+    if (!['passed', 'failed', 'not_triggered', 'not_run'].includes(item.result)) continue
+    const previous = latest.get(item.case_key)
+    if (!previous || String(item.at || '') >= String(previous.at || '')) latest.set(item.case_key, item)
+  }
+  return latest
+}
+
+export function isVerifiedExecution(item) {
+  return Boolean(item && ['passed', 'failed', 'not_triggered'].includes(item.result)
+    && (!item.execution_status || item.execution_status === 'completed')
+    && !['unknown', 'blocked'].includes(item.risk_verdict))
+}
+
 export function caseKeyOf(item) {
   return item?.projection_id || item?.test_case_id || ''
 }

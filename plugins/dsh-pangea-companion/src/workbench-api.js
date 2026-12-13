@@ -431,6 +431,7 @@ async function homeRun(dataRoot, runId) {
         ...(namingWarning ? { reader_warnings: [namingWarning] } : {}),
         lifecycle_status: lifecycle, stage: progress.stage ?? 'preparing',
         phase: lifecycle === 'complete' ? 'COMPLETE' : lifecycle === 'stopped' ? 'STOPPED' : lifecycle === 'failed' ? 'FAILED' : String(progress.stage ?? 'preparing').toUpperCase(),
+        review_policy: progress.review_policy ?? null,
         quality_status: progress.quality_status ?? null,
         errors: Array.isArray(progress.errors) ? progress.errors : [],
         attention_required: progress.needs_user === true || lifecycle === 'failed',

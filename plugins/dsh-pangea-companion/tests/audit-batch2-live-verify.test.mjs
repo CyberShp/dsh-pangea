@@ -87,6 +87,9 @@ test('#17 fused package with same case_key across two Runs keeps distinct identi
   }
   await writeFile(path.join(verifyDir, 'record.json'), JSON.stringify(record, null, 2))
 
+  await writeFile(path.join(verifyDir, 'ssh-transcript.jsonl'), ['c1', 'c2']
+    .map(command_id => JSON.stringify({ command_id, session_id: record.id, blocked: false })).join('\n'))
+
   // Also check validateVerificationResult accepts both distinct composite keys
   const validated = validateVerificationResult(
     {

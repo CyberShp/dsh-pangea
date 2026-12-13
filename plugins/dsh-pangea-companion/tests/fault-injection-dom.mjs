@@ -205,6 +205,43 @@ try {
   assert.match(container.textContent, /撤桩后恢复正常/)
   assert.equal(container.querySelector('[aria-label="个人包名称或版本"]').value, 'personal-001.zip')
   assert.ok(![...container.querySelectorAll('button')].some(node => node.textContent.includes('导出')))
+  // Simulate another push containing the same task. Remount to exercise the real
+  // list → detail API and ensure even unsaved edits stay with the selected build.
+  const nextId = 'another-build'
+  await service.saveBuild(await service.buildDirectory(dataRoot, nextId), {
+    ...builds[0], id: nextId, created_at: new Date(Date.parse(builds[0].created_at) + 1000).toISOString(),
+  })
+  await act(async () => { renderer.render(React.createElement(Reopen, { key: nextId })) })
+  await until(() => button(task.name || '资源申请失败后的恢复'))
+  assert.doesNotMatch(container.textContent, /1\/2 通过/)
+  await click(task.name || '资源申请失败后的恢复')
+  const valueOf = label => container.querySelector(`[aria-label="${label}"]`)?.value
+  await until(() => valueOf('验证对应构建') === nextId)
+  assert.equal(valueOf('个人包名称或版本'), '')
+  assert.equal(valueOf('实际结果'), 'not_run')
+  assert.equal(valueOf('桩点实际命中'), '')
+  await change('个人包名称或版本', 'next.zip')
+  await change('实际结果', 'infra_error')
+  await change('验证现象与记录', '仅新包环境异常')
+  await change('执行日志内容', 'next build log')
+  await change('验证对应构建', builds[0].id)
+  assert.equal(valueOf('个人包名称或版本'), 'personal-001.zip')
+  assert.equal(valueOf('实际结果'), 'passed')
+  assert.equal(valueOf('桩点实际命中'), 'A=1')
+  assert.equal(valueOf('执行日志内容'), '')
+  await change('验证对应构建', nextId)
+  assert.equal(valueOf('个人包名称或版本'), 'next.zip')
+  assert.equal(valueOf('实际结果'), 'infra_error')
+  assert.equal(valueOf('执行日志内容'), 'next build log')
+  await click('保存构建与验证记录')
+  await until(() => container.textContent.includes('已保存'))
+  const saved = (await service.read(dataRoot, run.run_id, task.id)).verification.at(-1)
+  assert.equal(saved.build.build_id, nextId)
+  assert.equal(saved.build.package_id, 'next.zip')
+  assert.equal(saved.execution_status, 'infra_error')
+  assert.equal(saved.risk_verdict, 'unknown')
+  assert.equal(saved.notes, '仅新包环境异常')
+  assert.equal((await service.listAll(dataRoot))[0].verified_count, 0)
   console.log('PASS: React DOM → real route → generate → task detail → synthesis build stop/retry/push → saved build/verification → reopened from the global list with Run reads failing. External model is a fixture; native browser not used.')
 } finally {
   await act(async () => renderer.unmount()); await service.dispose(); await window.happyDOM.abort(); await rm(root, { recursive: true, force: true })

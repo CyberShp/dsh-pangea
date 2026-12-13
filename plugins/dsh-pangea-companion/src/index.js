@@ -635,6 +635,9 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
             }
           } else if (input.run_id && input.fault_injection_task_id) {
             const fiTask = await faultInjection.read(dataRoot, input.run_id, input.fault_injection_task_id)
+            if (input.fault_injection_build_id && !fiTask.pushed_builds?.some(build => build.build_id === input.fault_injection_build_id)) {
+              throw Object.assign(new Error('指定构建未推送或未包含所选打桩任务，请重新选择构建'), { statusCode: 400 })
+            }
             const points = Array.isArray(fiTask.result?.points) ? fiTask.result.points : []
             const markerSet = new Set(fiTask.result?.delivery?.marker_strings ?? fiTask.marker_strings ?? [])
             for (const p of points) {

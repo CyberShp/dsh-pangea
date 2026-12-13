@@ -4046,14 +4046,18 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         setCaseReview(null); setReviewSaving(false); setReviewError(''); setCaseFilters({ unit: '', type: '', readiness: '', review: '' }); setCasePage(1); setCaseReviewOrder([]); setSelectedCaseIds([])
       }, [reviewScope])
+      // Verification can change independently of the frozen Run and the review revision.
+      // Drop old badges when leaving these views and reload on return, including tab switches.
+      const reviewVisible = visible && ['cases', 'case', 'coverage-cases', 'report'].includes(screen.type)
       React.useEffect(() => {
+        if (!reviewVisible) { setCaseReview(null); return }
         if (!current?.run_id || !snapshot?.data_root) return
         const controller = new AbortController(), scopeKey = reviewScope
         void requestCaseReviews({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, signal: controller.signal }).then(value => {
           if (!controller.signal.aborted && activeReviewScope.current === scopeKey) acceptReview(value, scopeKey)
         }).catch(reason => { if (reason.name !== 'AbortError' && activeReviewScope.current === scopeKey) setReviewError(reason.message) })
         return () => controller.abort()
-      }, [reviewScope, current?.publication?.revision, testCases])
+      }, [reviewVisible, reviewScope, current?.publication?.revision, current?.details?.test_cases])
       React.useEffect(() => { setCasePage(1) }, [caseQuery, caseFilters.unit, caseFilters.type, caseFilters.readiness, caseFilters.review])
       async function saveReview(item, decision) {
         const key = caseIdentity(item), row = reviewByKey[key]
@@ -6891,7 +6895,7 @@ window.__ModuleLoader__.load({
               h('section', { id: outline[2][0] }, h('h3', null, '03 / 测试建议'),
                 h('p', null, testCases.length + ' 条设计用例覆盖主要路径、边界与异常；如需进入实测，可勾选后导出用例或发起代码打桩。'),
                 executionRuns.length ? h('p', null, executionRuns.length + ' 条测试执行记录已回传。') : null,
-                reviews?.injection_counts?.instrumented > 0 ? h('p', null, `已关联代码打桩用例 ${reviews.injection_counts.instrumented} 条，其中实测已回填 ${reviews.injection_counts.verified} 条（通过 ${reviews.injection_counts.passed} 条${reviews.injection_counts.failed ? ` · 未通过 ${reviews.injection_counts.failed} 条` : ''}）。`) : null),
+                reviews?.injection_counts?.instrumented > 0 ? h('p', null, injectionSummary(reviews.injection_counts)) : null),
               h('section', { id: outline[3][0] }, h('h3', null, '04 / 复核与限制'),
                 h('p', null, `${partial ? `保留 ${unresolvedItems.length} 项未解决修正${unresolvedItems.length ? `（${unresolvedItems.map(item => item.id).join('、')}）` : ''}，并列出对应证据缺口。` : '本次报告保留分析结果与运行记录。'} 质量结论：${outcomePresentation(current).semantic}。`))),
             h('aside', { className: 'b03-report-nav' },
@@ -7096,12 +7100,23 @@ window.__ModuleLoader__.load({
         openProductPage('injection', '代码打桩')
       }
 
+      function injectionSummary(counts) {
+        const pending = counts.instrumented - counts.verified - (counts.infra_error || 0)
+        return [
+          `已关联代码打桩用例 ${counts.instrumented} 条`, `实测已回填 ${counts.verified} 条`,
+          `通过 ${counts.passed} 条`, counts.failed && `风险复现 ${counts.failed} 条`,
+          counts.not_triggered && `未触发 ${counts.not_triggered} 条`,
+          counts.infra_error && `环境异常 ${counts.infra_error} 条`, pending > 0 && `待测 ${pending} 条`,
+        ].filter(Boolean).join(' · ')
+      }
+
       function injectionBadgeOf(info) {
         if (!info) return null
+        if (info.execution_status === 'infra_error') return { label: '环境异常', tone: 'warn', detail: '执行环境或清理异常，风险尚无结论，请重测' }
         if (info.result === 'passed') return { label: '打桩已通过', tone: 'adopted', detail: info.hits ? `打桩验证：通过（${info.hits}）` : '打桩验证：通过' }
         if (info.result === 'failed') return { label: '打桩未通过', tone: 'danger', detail: info.hits ? `打桩验证：未通过（${info.hits}）` : '打桩验证：未通过' }
         if (info.result === 'not_triggered') return { label: '桩点未触发', tone: 'warn', detail: '打桩验证：目标故障未触发' }
-        if (info.task_status === 'pushed') return { label: '已推分支待测', tone: 'info', detail: `打桩分支已推送${info.branch ? `（${info.branch}）` : ''}，待回填验证` }
+        if (info.build_id || info.task_status === 'pushed') return { label: '已推分支待测', tone: 'info', detail: `打桩分支已推送${info.branch ? `（${info.branch}）` : ''}，待回填验证` }
         if (info.task_status === 'ready') return { label: '已生成打桩', tone: 'unreviewed', detail: '打桩修改已生成，待推送验证' }
         return null
       }
@@ -7121,7 +7136,7 @@ window.__ModuleLoader__.load({
         const coverageAvailable = current?.scenario === 'coverage-analysis' || current?.coverage_match || current?.coverage_summary?.valid_gaps != null
         const formatRisk = item => (item.linked_risk_ids ?? []).map(id => riskById.get(id)?.display_id || id)
         return h('section', { className: 'pangea-case-workspace', 'aria-label': '测试用例工作区' },
-          h('div', { className: 'b05-section-head' }, h('div', null, h('h2', null, '测试用例'), h('p', null, `${designCounts.cases} 条${designCounts.has_legacy_groups ? '用例记录（含旧用例组）' : '用例'} · ${unitCount} 个分析单元${designCounts.variants ? ` · ${designCounts.variants} 项参数组合` : ''}${needsInstrumentationCount ? ` · 待打桩 ${needsInstrumentationCount} 条` : ''}${reviews?.injection_counts?.verified > 0 ? ` · 打桩实测 ${reviews.injection_counts.passed}/${reviews.injection_counts.verified} 通过` : ''}`)),
+          h('div', { className: 'b05-section-head' }, h('div', null, h('h2', null, '测试用例'), h('p', null, `${designCounts.cases} 条${designCounts.has_legacy_groups ? '用例记录（含旧用例组）' : '用例'} · ${unitCount} 个分析单元${designCounts.variants ? ` · ${designCounts.variants} 项参数组合` : ''}${needsInstrumentationCount ? ` · 待打桩 ${needsInstrumentationCount} 条` : ''}${reviews?.injection_counts?.instrumented > 0 ? ` · ${injectionSummary(reviews.injection_counts)}` : ''}`)),
             h('div', { className: 'b05-head-actions' }, coverageAvailable ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => navigate({ type: 'coverage-cases' }) }, '覆盖补测视图') : null,
               (current?.incremental_summary?.parent_run_id || selectedTask?.origin?.parent_run_id) ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => { void inheritParentCaseReviews() } }, '继承来源评审') : null,
               needsInstrumentationCount ? h('button', { type: 'button', className: 'b03-task-action', 'aria-pressed': caseFilters.readiness === 'needs_instrumentation', onClick: () => setCaseFilters(value => ({ ...value, readiness: value.readiness === 'needs_instrumentation' ? '' : 'needs_instrumentation' })) }, caseFilters.readiness === 'needs_instrumentation' ? '显示全部条件' : `仅看待打桩（${needsInstrumentationCount}）`) : null,
@@ -7196,7 +7211,7 @@ window.__ModuleLoader__.load({
           const task = available.find(item => item.run_id === runId)
           return task ? taskDisplayName(task, allRuns.find(run => run.run_id === runId)) : `Run ${runId}（分析任务已删除或不在当前工作区）`
         }
-        const openLiveVerification = patch => ctx?.pangea?.requestLiveVerification?.(scope, patch)
+        const openLiveVerification = patch => ctx?.pangea?.requestLiveVerification?.(scope, { faultInjectionBuildId: null, taskBuildId: null, ...patch })
         const matchedTasks = available.filter(task => [taskDisplayName(task), task.repository, task.target, task.run_id].filter(Boolean).join(' ').toLowerCase().includes(taskQuery.trim().toLowerCase()))
         return h('section', { className: 'pangea-injection-page', 'aria-label': '代码打桩工作区' },
           pageHeader({ title: '代码打桩', subtitle: '基于当前代码生成独立打桩补丁，按需勾选多个打桩任务合成并推送到个人测试分支。', ui: ctx.pangea?.ui, actions: renderRefreshButton() }),
@@ -7555,6 +7570,7 @@ window.__ModuleLoader__.load({
                 const needsInst = points.length > 0 || caseReadinessState(item).key === 'needs_instrumentation'
                 const injInfo = caseIdentity(item) && reviews?.injection_by_case?.[caseIdentity(item)]
                 const badge = injectionBadgeOf(injInfo)
+                const previous = injInfo?.previous_verification
                 const hasWhitebox = needsInst || Boolean(injInfo && badge) || Boolean(item.entry)
                 if (!hasWhitebox) return null
                 const metaParts = [
@@ -7593,11 +7609,16 @@ window.__ModuleLoader__.load({
                           h('p', { className: 'b05-subtle' }, badge.detail)),
                         h('button', { type: 'button', onClick: () => openFaultInjection(caseIdentity(item) ? [caseIdentity(item)] : []) }, '查看打桩任务')),
                       h('dl', { className: 'pangea-reading-fields' },
+                        injInfo.build_id ? [h('dt', { key: 'id-l' }, '当前构建'), h('dd', { key: 'id' }, injInfo.build_id)] : null,
                         injInfo.branch ? [h('dt', { key: 'br-l' }, '推送分支'), h('dd', { key: 'br' }, injInfo.branch)] : null,
                         injInfo.build_package_id ? [h('dt', { key: 'pkg-l' }, '构建包'), h('dd', { key: 'pkg' }, injInfo.build_package_id)] : null,
                         injInfo.hits ? [h('dt', { key: 'hit-l' }, '命中观测'), h('dd', { key: 'hit' }, injInfo.hits)] : null,
                         injInfo.notes ? [h('dt', { key: 'note-l' }, '实测说明'), h('dd', { key: 'note' }, injInfo.notes)] : null,
-                        injInfo.at ? [h('dt', { key: 'at-l' }, '更新时间'), h('dd', { key: 'at' }, injInfo.at)] : null)) : null,
+                        injInfo.at ? [h('dt', { key: 'at-l' }, '更新时间'), h('dd', { key: 'at' }, injInfo.at)] : null),
+                      previous ? h('p', { className: 'b05-subtle' }, [
+                        '历史实测', previous.build_id || '未绑定构建', previous.branch, previous.build_package_id,
+                        injectionBadgeOf(previous)?.label, previous.at,
+                      ].filter(Boolean).join(' · ')) : null) : null,
                     item.entry ? h('section', { className: 'b05-card' }, h('h3', null, '测试入口'), h('p', null, sourceFirstRecordBody(item.entry))) : null))
               })(),
               null),

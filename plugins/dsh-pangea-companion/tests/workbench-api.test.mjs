@@ -240,6 +240,34 @@ test('home shows corrupt, missing and unsupported run metadata as unreadable ins
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
+test('home respects disabled review for unresolved runs without hiding actual blockers', async () => {
+  const root = await workspace()
+  try {
+    const report = { 'report.md': 'delivered', 'report.html': 'delivered', 'report-complete.json': '{}' }
+    const tasks = []
+    const cases = [
+      ['delivered', {}, 'completed'],
+      ['running', { lifecycle_status: 'running' }, 'running'],
+      ['enabled', { review_policy: 'enabled' }, 'needs_attention'],
+      ['unknown', { review_policy: undefined }, 'needs_attention'],
+      ['blocked', { needs_user: true, blocking_reason: '等待授权' }, 'needs_attention'],
+      ['missing-report', {}, 'needs_attention'],
+      ['error', { errors: ['analysis error'] }, 'needs_attention'],
+      ['rework', { quality_status: 'REWORK' }, 'needs_attention'],
+    ]
+    for (const [runId, extra] of cases) {
+      await homeRunFixture(root, runId, {
+        run_id: runId, workflow_version: 'source-first-v1', lifecycle_status: 'complete',
+        quality_status: 'UNRESOLVED', review_policy: 'disabled', ...extra,
+      }, runId === 'missing-report' || runId === 'running' ? {} : report)
+      tasks.push(homeTaskFixture(root, runId, runId === 'running' ? {} : { status: 'completed', execution_status: 'completed' }))
+    }
+    const snapshot = await homeSnapshot({ cwd: root, tasks })
+    assert.deepEqual(snapshot.tasks.items.map(task => [task.run_id, task.status]), cases.map(([id, , expected]) => [id, expected]))
+    assert.equal(snapshot.tasks.items.find(task => task.run_id === 'blocked').needs_user_reason, '等待授权')
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
 test('home keeps needs-user and unresolved quality visible and requires all report files', async () => {
   const root = await workspace()
   try {

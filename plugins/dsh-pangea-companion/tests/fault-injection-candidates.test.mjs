@@ -211,6 +211,7 @@ test('summarizeRunVerifications projects read-only overlay onto case-reviews wit
     passed: 1,
     failed: 0,
     not_triggered: 0,
+    infra_error: 0,
   })
   assert.equal(summary.injection_by_case['unit/case-a'].result, 'passed')
   assert.equal(summary.injection_by_case['unit/case-b'].task_status, 'pushed')

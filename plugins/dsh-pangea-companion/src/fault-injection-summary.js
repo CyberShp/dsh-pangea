@@ -1,5 +1,6 @@
 import { readdir, readFile, realpath } from 'node:fs/promises'
 import path from 'node:path'
+import { isVerifiedExecution, latestBuildVerifications } from './fault-injection-candidates.js'
 
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)
 const inside = (root, file) => {
@@ -7,10 +8,34 @@ const inside = (root, file) => {
   return Boolean(rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
 }
 
+function projectCase(task, caseKey, build, item) {
+  const result = item?.result || 'not_run'
+  const buildId = build?.id || item?.build?.build_id || ''
+  const metadata = buildId ? task.build_metadata?.[buildId] : null
+  return {
+    case_key: caseKey,
+    task_id: task.id,
+    task_name: task.name || '',
+    task_status: task.status === 'ready' && build ? 'pushed' : task.status,
+    build_id: buildId,
+    branch: build?.branch || (buildId ? '' : task.branch || ''),
+    verified: isVerifiedExecution(item),
+    result,
+    execution_status: item?.execution_status || (result === 'not_run' ? 'not_run' : 'completed'),
+    risk_verdict: item?.risk_verdict || (item?.execution_status === 'infra_error' ? 'unknown'
+      : ({ passed: 'excluded', failed: 'confirmed', not_triggered: 'not_triggered' })[result] || 'unknown'),
+    hits: String(item?.hits || ''),
+    notes: String(item?.notes || ''),
+    build_package_id: String(item?.build?.package_id ?? metadata?.package_id ?? ''),
+    build_url: String(item?.build?.url ?? metadata?.url ?? ''),
+    at: item?.at || build?.at || task.updated_at || task.created_at || '',
+  }
+}
+
 export async function summarizeRunVerifications(dataRoot, runId) {
   const empty = {
     injection_by_case: {},
-    injection_counts: { instrumented: 0, verified: 0, passed: 0, failed: 0, not_triggered: 0 },
+    injection_counts: { instrumented: 0, verified: 0, passed: 0, failed: 0, not_triggered: 0, infra_error: 0 },
   }
   if (!dataRoot || !validId(runId)) return empty
   let root, runDir
@@ -51,78 +76,60 @@ export async function summarizeRunVerifications(dataRoot, runId) {
           if (build && build.id === entry.name && build.status === 'pushed') builds.push(build)
         } catch {}
       }
-      builds.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
+      builds.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
       for (const build of builds) {
         const branch = [...new Set((build.repositories || []).map(repo => repo.remote_branch || repo.personal_branch).filter(Boolean))].join('、')
         for (const item of Array.isArray(build.items) ? build.items : []) {
-          if (item?.run_id === runId && validId(item.task_id)) pushedByTask.set(item.task_id, { branch, at: build.updated_at || build.created_at || '' })
+          if (item?.run_id !== runId || !validId(item.task_id)) continue
+          if (!pushedByTask.has(item.task_id)) pushedByTask.set(item.task_id, new Map())
+          pushedByTask.get(item.task_id).set(build.id, {
+            id: build.id, branch, created_at: build.created_at, at: build.updated_at || build.created_at || '',
+          })
         }
       }
     }
   } catch (error) {
     if (error.code !== 'ENOENT') { /* Ignore unreadable builds dir in summary projection */ }
   }
-  // Oldest first so newer tasks and newer verification records win cleanly.
-  tasks.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
+  // Select the current task/build before looking at when results arrived.
+  // A late write for an older package must never promote it over a newer push.
   const byCase = Object.create(null)
+  const latestBuild = task => pushedByTask.get(task.id)?.values().next().value
+  const currentAt = task => String(latestBuild(task)?.created_at || task.created_at || '')
+  tasks.sort((a, b) => currentAt(a).localeCompare(currentAt(b)))
   for (const task of tasks) {
-    const pushedBuild = pushedByTask.get(task.id)
-    const effectiveStatus = task.status === 'ready' && pushedBuild ? 'pushed' : task.status
-    const effectiveBranch = pushedBuild?.branch || task.branch || ''
-    const caseKeys = Array.isArray(task.case_keys) ? task.case_keys : []
-    for (const caseKey of caseKeys) {
+    const build = latestBuild(task)
+    const latest = latestBuildVerifications(task, build?.id)
+    for (const caseKey of Array.isArray(task.case_keys) ? task.case_keys : []) {
       if (!caseKey) continue
-      const existing = byCase[caseKey]
-      // Only update task-level status if no actual verification result is recorded yet,
-      // or if this task also has a newer verification below.
-      if (!existing || !existing.verified) {
-        if (['ready', 'pushed', 'generating', 'preparing'].includes(effectiveStatus)) {
-          byCase[caseKey] = {
-            case_key: caseKey,
-            task_id: task.id,
-            task_name: task.name || '',
-            task_status: effectiveStatus,
-            branch: effectiveBranch,
-            verified: false,
-            result: 'not_run',
-            hits: '',
-            at: pushedBuild?.at || task.updated_at || task.created_at || '',
-          }
-        }
-      }
+      const item = latest.get(caseKey)
+      if (!item && !build && !['ready', 'pushed', 'generating', 'preparing'].includes(task.status)) continue
+      byCase[caseKey] = projectCase(task, caseKey, build, item)
     }
+  }
+  for (const task of tasks) {
     for (const item of Array.isArray(task.verification) ? task.verification : []) {
-      if (!item?.case_key || !['passed', 'failed', 'not_triggered', 'not_run'].includes(item.result)) continue
-      if (item.result === 'not_run' && byCase[item.case_key]?.verified) continue
-      const prevAt = byCase[item.case_key]?.verified ? String(byCase[item.case_key].at || '') : ''
-      const nextAt = String(item.at || task.updated_at || '')
-      if (!prevAt || nextAt >= prevAt) {
-        byCase[item.case_key] = {
-          case_key: item.case_key,
-          task_id: task.id,
-          task_name: task.name || '',
-          task_status: effectiveStatus,
-          branch: effectiveBranch,
-          verified: item.result !== 'not_run',
-          result: item.result,
-          hits: String(item.hits || ''),
-          notes: String(item.notes || ''),
-          build_package_id: String(item.build?.package_id || ''),
-          build_url: String(item.build?.url || ''),
-          at: nextAt,
-        }
+      const current = byCase[item?.case_key]
+      if (!current || !isVerifiedExecution(item)) continue
+      const buildId = item.build?.build_id || ''
+      if (current.task_id === task.id && current.build_id === buildId) continue
+      const previous = projectCase(task, item.case_key, pushedByTask.get(task.id)?.get(buildId), item)
+      if (!current.previous_verification || previous.at >= current.previous_verification.at) {
+        current.previous_verification = previous
       }
     }
   }
   const values = Object.values(byCase)
+  const verified = values.filter(v => v.verified)
   return {
     injection_by_case: byCase,
     injection_counts: {
       instrumented: values.length,
-      verified: values.filter(v => v.verified).length,
-      passed: values.filter(v => v.result === 'passed').length,
-      failed: values.filter(v => v.result === 'failed').length,
-      not_triggered: values.filter(v => v.result === 'not_triggered').length,
+      verified: verified.length,
+      passed: verified.filter(v => v.result === 'passed').length,
+      failed: verified.filter(v => v.result === 'failed').length,
+      not_triggered: verified.filter(v => v.result === 'not_triggered').length,
+      infra_error: values.filter(v => v.execution_status === 'infra_error').length,
     },
   }
 }

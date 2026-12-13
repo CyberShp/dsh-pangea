@@ -1374,6 +1374,7 @@ export class LiveVerificationService {
     this.maxGatewayCalls = Number.isInteger(maxGatewayCalls) && maxGatewayCalls > 0 ? maxGatewayCalls : null
     this.active = new Map()
     this.lockedIps = new Map()
+    this.confirmations = new Map()
   }
 
   busy() {
@@ -2433,36 +2434,39 @@ export class LiveVerificationService {
     return await this.readRecord(dataRoot, verifyId)
   }
 
-  async confirm({ dataRoot, verifyId, verdicts = [], sync_to_fault_injection: syncToFi = false, faultInjectionService = null }) {
+  async confirm(input) {
+    // Serialize read → sync → persist for a single verification. Different runs can proceed independently.
+    const key = JSON.stringify([path.resolve(input.dataRoot), input.verifyId])
+    const previous = this.confirmations.get(key) || Promise.resolve()
+    const pending = previous.catch(() => {}).then(() => this.confirmRecord(input))
+    this.confirmations.set(key, pending)
+    try { return await pending } finally {
+      if (this.confirmations.get(key) === pending) this.confirmations.delete(key)
+    }
+  }
+
+  async confirmRecord({ dataRoot, verifyId, verdicts = [], sync_to_fault_injection: syncToFi = false, faultInjectionService = null }) {
     const record = await this.readRecord(dataRoot, verifyId)
-    if (record.status === 'unreadable') throw serviceError('核验记录不可读', 400)
+    if (record.status === 'unreadable' || record.id !== verifyId) throw serviceError('核验记录不可读或标识不匹配', 400)
     if (ACTIVE_STATUSES.has(record.status)) throw serviceError('核验仍在运行中，完成后再确认归档', 409)
-    const normalized = (Array.isArray(verdicts) ? verdicts : []).map(item => {
-      const targetKey = String(item?.target_key || '').trim()
-      const verdict = String(item?.verdict || '').trim()
-      if (!targetKey || !LIVE_VERDICT_VALUES.includes(verdict)) {
-        throw serviceError(`无效的核验结论项：${targetKey || '未知目标'}`)
-      }
-      return {
-        target_key: targetKey,
-        verdict,
-        hits: String(item?.hits || '').trim(),
-        evidence_command_ids: Array.isArray(item?.evidence_command_ids) ? item.evidence_command_ids.map(String) : [],
-        observed_behavior: String(item?.observed_behavior || '').trim(),
-        cleanup_verified: item?.cleanup_verified === true,
-        notes: String(item?.notes || '').trim(),
-      }
-    })
-    if (!normalized.length) throw serviceError('请至少提供一条确认结论')
+    if (!Array.isArray(verdicts) || !verdicts.length) throw serviceError('请至少提供一条确认结论')
     const preflightBlocked = record.status === 'blocked' || record.preflight?.ok === false
+    if (preflightBlocked && verdicts.some(item => item?.verdict !== 'blocked')) {
+      throw serviceError(`预检已阻断（${record.preflight?.error || 'Stage-0 未通过'}），请保留环境阻断结论或修复环境后重测`, 400)
+    }
+    const targetKeys = (record.targets || []).map(target => target.target_key)
+    if (!targetKeys.length) throw serviceError('核验记录缺少目标，无法确认归档', 400)
+    // Re-read the host transcript. Command IDs are only unique within a session.
+    const transcript = await this.readTranscript(dataRoot, verifyId)
+    const receipts = new Map(transcript
+      .filter(entry => entry.command_id && (entry.session_id == null || entry.session_id === verifyId))
+      .map(entry => [entry.command_id, entry]))
+    const checked = validateVerificationResult({ items: verdicts }, { targetKeys, validCommandIds: new Set(receipts.keys()) })
+    if (!checked.ok) throw serviceError(checked.error, 400)
+    const normalized = checked.value.items
     for (const item of normalized) {
-      if (item.verdict === 'confirmed' || item.verdict === 'excluded') {
-        if (preflightBlocked) {
-          throw serviceError(`预检已阻断（${record.preflight?.error || 'Stage-0 未通过'}），不得将「${item.target_key}」确认或同步为实测 ${item.verdict}；请保留 blocked 阻断结论或修复环境后重测`, 400)
-        }
-        if (item.evidence_command_ids.length === 0) {
-          throw serviceError(`目标「${item.target_key}」缺少真实设备执行证据（evidence_command_ids 为空），不得确认为实测 ${item.verdict}`, 400)
-        }
+      if (item.verdict !== 'blocked' && !item.evidence_command_ids.some(id => !receipts.get(id).blocked)) {
+        throw serviceError(`目标「${item.target_key}」仅引用了被阻断的命令，无法确认为实测结论`, 400)
       }
     }
     record.confirmed_verdicts = normalized
@@ -2491,7 +2495,8 @@ export class LiveVerificationService {
         const noteText = `[真机核验 ${record.id} · ${LIVE_VERDICT_LABELS[item.verdict]}] ${item.observed_behavior || item.notes || ''}${binaryPath ? ` (二进制: ${binaryPath})` : ''}${item.evidence_command_ids.length ? ` (证据: ${item.evidence_command_ids.join(', ')})` : ''}`.trim()
         const syncKey = `${targetRunId}\0${fiTaskId}\0${fiCaseKey}`
         const fingerprint = JSON.stringify([mappedResult, item.verdict, item.hits, noteText])
-        if (syncedMap[syncKey] === fingerprint) continue
+        // The source marker can be stale if a later correction reached the task
+        // but the verification record failed to save. Let the destination decide.
         try {
           await faultInjectionService.recordVerification(dataRoot, targetRunId, fiTaskId, {
             ...(record.fault_injection_build_id ? { build_id: record.fault_injection_build_id } : {}),
@@ -2503,7 +2508,7 @@ export class LiveVerificationService {
               hits: item.hits,
               notes: noteText,
             },
-          })
+          }, { sourceVerifyId: verifyId, previouslySynced: syncedMap[syncKey] === fingerprint })
           syncedMap[syncKey] = fingerprint
         } catch (syncError) {
           syncWarnings.push(`回写打桩任务 ${fiTaskId} (${fiCaseKey}) 失败：${syncError instanceof Error ? syncError.message : String(syncError)}`)

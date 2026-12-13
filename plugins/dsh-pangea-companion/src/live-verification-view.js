@@ -335,7 +335,7 @@ export function createLiveVerificationWorkspace(React) {
         mode: draft.mode === 'direct_risk' ? 'direct_risk' : 'fault_injection',
         run_id: draft.runId || '',
         fault_injection_task_id: draft.faultInjectionTaskId || '',
-        fault_injection_build_id: draft.faultInjectionBuildId || '',
+        fault_injection_build_id: draft.faultInjectionBuildId || draft.taskBuildId || '',
         fault_injection_key: fiKey,
         name: draft.name || prev.name,
         direct_target_key: draft.targets?.[0]?.target_key || '',
@@ -540,7 +540,7 @@ export function createLiveVerificationWorkspace(React) {
             const normalized = rawKey.startsWith('task:') ? rawKey.slice('task:'.length) : rawKey
             const [runId, taskId] = normalized.split('\0')
             if (!runId || !taskId) throw new Error('请选择一个已就绪/已推送的融合出包或打桩任务')
-            payload = { ...payload, run_id: runId, fault_injection_task_id: taskId }
+            payload = { ...payload, run_id: runId, fault_injection_task_id: taskId, fault_injection_build_id: createForm.fault_injection_build_id || undefined }
           }
         } else {
           const candidateMap = new Map()
@@ -753,12 +753,14 @@ export function createLiveVerificationWorkspace(React) {
             h('input', { value: createForm.name, placeholder: '留空自动按环境命名', onChange: e => setCreateForm(prev => ({ ...prev, name: e.target.value })) }))),
         createForm.mode === 'fault_injection'
           ? h('label', { className: 'pangea-lv-field' }, h('span', null, '选择已打桩融合出包或单任务（需已完成补丁生成）'),
-              h('select', { 'aria-label': '选择已打桩任务', value: createForm.fault_injection_key, onChange: e => setCreateForm(prev => ({ ...prev, fault_injection_key: e.target.value })) },
+              h('select', { 'aria-label': '选择已打桩任务', value: createForm.fault_injection_key, onChange: e => setCreateForm(prev => ({ ...prev, fault_injection_key: e.target.value, fault_injection_build_id: '' })) },
                 h('option', { value: '' }, '请选择融合出包或打桩任务…'),
                 fiBuilds.length ? h('optgroup', { label: '已推送融合出包 (Build)' },
                   fiBuilds.map(b => h('option', { key: `build:${b.id}`, value: `build:${b.id}` }, `[融合包] ${b.name || b.id}（${b.task_refs?.length ?? 0} 任务 · ${b.point_count ?? 0} 桩点 · ${b.status}）`))) : null,
                 fiTasks.length ? h('optgroup', { label: '已打桩单任务 (Task)' },
-                  fiTasks.map(t => h('option', { key: `task:${t.run_id}\0${t.id}`, value: `task:${t.run_id}\0${t.id}` }, `${t.name || t.id}（${t.case_count ?? 0} 用例 · ${t.point_count ?? 0} 桩点 · ${t.status}）`))) : null))
+                  fiTasks.map(t => h('option', { key: `task:${t.run_id}\0${t.id}`, value: `task:${t.run_id}\0${t.id}` }, `${t.name || t.id}（${t.case_count ?? 0} 用例 · ${t.point_count ?? 0} 桩点 · ${t.status}）`))) : null),
+              createForm.fault_injection_key.startsWith('task:') && createForm.fault_injection_build_id
+                ? h('small', null, `核验指定构建 · ${createForm.fault_injection_build_id}`) : null)
           : h('div', null,
               analysisRuns.length ? h('label', { className: 'pangea-lv-field' },
                 h('span', null, '关联分析任务（可选 · 自动带入风险/用例语义与工具清单）'),
@@ -1018,7 +1020,7 @@ export function createLiveVerificationWorkspace(React) {
                         h('label', { className: 'pangea-lv-field' }, h('span', null, '四态核验结论'),
                           h('select', { value: currentVerdict.verdict, onChange: e => setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, verdict: e.target.value } : v)) },
                             Object.entries(LIVE_VERDICT_LABELS)
-                              .filter(([k]) => !((activeTask.status === 'blocked' || activeTask.preflight?.ok === false) && (k === 'confirmed' || k === 'excluded')))
+                              .filter(([k]) => (activeTask.status !== 'blocked' && activeTask.preflight?.ok !== false) || k === 'blocked')
                               .map(([k, label]) => h('option', { key: k, value: k }, label)))),
                         h('label', { className: 'pangea-lv-field' }, h('span', null, '桩点命中计数'),
                           h('input', { value: currentVerdict.hits || '', onChange: e => setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, hits: e.target.value } : v)) }))),

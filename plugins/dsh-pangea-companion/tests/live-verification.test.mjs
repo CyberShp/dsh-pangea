@@ -638,6 +638,18 @@ test('Full route hydration from FaultInjectionService + frozen run context + too
   assert.match(savedEnv.service_topology, /storage_daemon/)
   assert.match(savedEnv.stimulus_playbook, /adm lun show/)
 
+  const wrongBuild = await fetch(`${base}/api/pangea-companion/live-verification`, {
+    method: 'POST', headers,
+    body: JSON.stringify({
+      action: 'start', mode: 'fault_injection', run_id: runId, fault_injection_task_id: fiTaskId,
+      fault_injection_build_id: 'unrelated-build', environment_id: savedEnv.id,
+      provider_id: 'nga', agent_model: 'test-model',
+    }),
+  })
+  assert.equal(wrongBuild.status, 400)
+  assert.match((await wrongBuild.json()).error, /指定构建/)
+  assert.deepEqual(await service.list(dataRoot), [], 'reject a mismatched build before starting a device session')
+
   // 3. Start verification passing ONLY run_id + fault_injection_task_id (route must hydrate everything)
   const startRes = await fetch(`${base}/api/pangea-companion/live-verification`, {
     method: 'POST',

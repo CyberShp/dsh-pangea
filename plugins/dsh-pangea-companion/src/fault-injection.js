@@ -12,7 +12,7 @@ import { withGitLongPaths, disabledHooksPath } from './repositories/git-environm
 import { protectedBranchReason } from './repositories/branch-policy.js'
 import {
   DEFAULT_INTRANET_COMMIT_REGEX, DEFAULT_REGEX_TIMEOUT_MS, extractMarkerStrings, extractRemoteHookRegex,
-  normalizeBuildVariant, normalizeCommitConfig, normalizeDeliveryMode, normalizeReplaceFiles,
+  isVerifiedExecution, latestBuildVerifications, normalizeBuildVariant, normalizeCommitConfig, normalizeDeliveryMode, normalizeReplaceFiles,
   resolveCommitMessage, setBacktrackingMatcherRunner, validateRawCommitMessage,
 } from './fault-injection-candidates.js'
 import { runInNewContext } from 'node:vm'
@@ -1244,7 +1244,8 @@ function buildSummaryForTask(build) {
 
 function taskSummary(task, { latestBuild = null, latestPushedBuild = null } = {}) {
   if (task.status === 'unreadable') return task
-  const latest = new Map((task.verification || []).map(item => [item.case_key, item.result]))
+  const latest = latestBuildVerifications(task, latestPushedBuild?.build_id)
+  const verified = [...latest.values()].filter(isVerifiedExecution)
   const repoIds = (task.repositories || []).length
     ? task.repositories.map(repo => repo.repo_id)
     : (task.source_repositories || []).map(repo => repo.repo_id)
@@ -1267,8 +1268,9 @@ function taskSummary(task, { latestBuild = null, latestPushedBuild = null } = {}
       ((task.repositories || []).length ? task.repositories : (task.source_repositories || []))
         .map(repo => [repo.repo_id, repo.analysis_commit ?? null]),
     ),
-    passed_count: [...latest.values()].filter(result => result === 'passed').length,
-    verified_count: [...latest.values()].filter(result => result !== 'not_run').length,
+    passed_count: verified.filter(item => item.result === 'passed').length,
+    verified_count: verified.length,
+    infra_error_count: [...latest.values()].filter(item => item.execution_status === 'infra_error').length,
     latest_build: latestBuild,
     latest_pushed_build: latestPushedBuild,
   }
@@ -2667,7 +2669,7 @@ export class FaultInjectionService {
         pipeline_url: previous.pipeline_url, name: previous.name,
         ...(mode === 'reuse' ? { reuse_task_id: taskId } : mode === 'reference' ? { reference_task_id: taskId, reference_error: previous.error || '' } : {}) } }, { requireReceipt: false })
   }
-  async recordVerification(dataRoot, runId, taskId, input) {
+  async recordVerification(dataRoot, runId, taskId, input, { sourceVerifyId, previouslySynced = false } = {}) {
     return this.exclusive(dataRoot, runId, taskId, async () => {
       const record = await this.read(dataRoot, runId, taskId)
       const pushedBuilds = Array.isArray(record.pushed_builds) ? record.pushed_builds : (record.latest_pushed_build ? [record.latest_pushed_build] : [])
@@ -2679,7 +2681,7 @@ export class FaultInjectionService {
         if (!selectedBuild) {
           throw serviceError(`指定的构建 ${requestedBuildId} 不存在或未包含本打桩任务的已推送记录`)
         }
-      } else if (pushedBuilds.length > 0) {
+      } else if (!sourceVerifyId && pushedBuilds.length > 0) {
         selectedBuild = pushedBuilds[0]
       }
       const commits = selectedBuild?.commits?.length ? selectedBuild.commits : legacyCommits
@@ -2706,13 +2708,6 @@ export class FaultInjectionService {
         notes: String(notes),
         commits: structuredClone(commits),
       }
-      record.build = buildSnapshot
-      if (buildId) {
-        record.build_metadata = {
-          ...(record.build_metadata && typeof record.build_metadata === 'object' ? record.build_metadata : {}),
-          [buildId]: structuredClone(buildSnapshot),
-        }
-      }
       if (input.verification) {
         const value = input.verification
         if (!record.case_keys.includes(value.case_key) || !['not_run', 'passed', 'failed', 'not_triggered'].includes(value.result)) throw serviceError('验证用例或结果无效')
@@ -2731,16 +2726,39 @@ export class FaultInjectionService {
         if (!validCombo) {
           throw serviceError(`验证结果与风险结论组合无效：result=${value.result}, execution_status=${executionStatus}, risk_verdict=${riskVerdict}`)
         }
+        const hits = String(value.hits || '')
+        const verificationNotes = String(value.notes || '')
+        if (sourceVerifyId) {
+          // A crash can happen after this write but before the live record saves its sync marker.
+          // Compare only the last revision of this source: changing a verdict back is a real edit.
+          const previous = record.verification.findLast(entry =>
+            entry.source_verify_id === sourceVerifyId && entry.case_key === value.case_key
+            && (entry.build?.build_id || null) === buildId)
+          // Old task rows have no source ID. Keep their existing sync receipt valid.
+          if (!previous && previouslySynced) return record
+          if (previous && previous.result === value.result && previous.execution_status === executionStatus
+            && previous.risk_verdict === riskVerdict && previous.notes === verificationNotes && previous.hits === hits) {
+            return record
+          }
+        }
         record.verification.push({
+          ...(sourceVerifyId ? { source_verify_id: sourceVerifyId } : {}),
           case_key: value.case_key,
           result: value.result,
           execution_status: executionStatus,
           risk_verdict: riskVerdict,
-          notes: String(value.notes || ''),
-          hits: String(value.hits || ''),
+          notes: verificationNotes,
+          hits,
           build: structuredClone(buildSnapshot),
           at: new Date().toISOString(),
         })
+      }
+      record.build = buildSnapshot
+      if (buildId) {
+        record.build_metadata = {
+          ...(record.build_metadata && typeof record.build_metadata === 'object' ? record.build_metadata : {}),
+          [buildId]: structuredClone(buildSnapshot),
+        }
       }
       const persisted = { ...record }
       delete persisted.latest_build

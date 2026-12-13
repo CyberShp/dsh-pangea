@@ -6,15 +6,15 @@ import { filterTestCases } from '../src/case-review-projection.js'
 import { sourceFirstProjection } from '../src/source-first-projection.js'
 
 const nodes = tree => Array.isArray(tree) ? tree.flatMap(nodes) : tree && typeof tree === 'object' ? [tree, ...(tree.children || []).flatMap(nodes)] : []
-async function fixture(items, { reviews, filters, exportScope } = {}) {
+async function fixture(items, { reviews, filters, exportScope, fetch, onEffect } = {}) {
   const current = { run_id: 'run-a', data_root: '/data', workflow_version: 'source-first-v1', terminal: true, lifecycle_status: 'complete', details: { test_cases: items } }
   const task = { task_id: 'task-a', run_id: 'run-a', title: 'TLS', data_root: '/data', status: 'completed' }
   const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run-a', 5: 'task-a', 16: { type: 'cases' }, ...(filters ? { 84: filters } : {}), ...(reviews ? { 86: { ...reviews, scope: '/workspace\u0000/data\u0000run-a' } } : {}), ...(exportScope ? { 89: exportScope } : {}) }
   let cursor = 0, client, copied = ''
-  const react = { Fragment: 'fragment', createElement: (type, props, ...children) => ({ type, props: props || {}, children }), useEffect() {}, useMemo: fn => fn(), useCallback: fn => fn, useRef: value => ({ current: value }), useState(initial) { const key = cursor++; if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] } }
-  vm.runInNewContext(await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'), { URLSearchParams, AbortController, console, navigator: { clipboard: { async writeText(value) { copied = value } } }, window: { __ModuleLoader__: { load: spec => { client = spec.factory(name => name === 'react' ? react : {}) } } } })
+  const react = { Fragment: 'fragment', createElement: (type, props, ...children) => ({ type, props: props || {}, children }), useEffect(fn, deps) { onEffect?.(fn, deps) }, useMemo: fn => fn(), useCallback: fn => fn, useRef: value => ({ current: value }), useState(initial) { const key = cursor++; if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] } }
+  vm.runInNewContext(await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'), { URLSearchParams, AbortController, console, fetch, navigator: { clipboard: { async writeText(value) { copied = value } } }, window: { __ModuleLoader__: { load: spec => { client = spec.factory(name => name === 'react' ? react : {}) } } } })
   const ctx = { pangea: { registerPage() {} }, effect: fn => fn() }
-  const render = () => { cursor = 0; return nodes(client.PangeaPanel({ ctx, scope: { cwd: '/workspace' }, visible: true })) }
+  const render = (visible = true) => { cursor = 0; return nodes(client.PangeaPanel({ ctx, scope: { cwd: '/workspace' }, visible })) }
   return { states, render, copied: () => copied }
 }
 
@@ -129,4 +129,37 @@ test('mixed selection copies each recovered or invalid source with its diagnosti
   assert.equal(projected[0].status, 'not_run')
   assert.equal(projected[2].status, 'not_run')
   assert.equal(JSON.stringify({ records, projected }), before, 'copying does not change source records, projections or execution state')
+})
+
+test('returning to the same Run refreshes verification badges even with an unchanged review revision', async () => {
+  let calls = 0, cursor = 0
+  const effects = []
+  const app = await fixture([{ test_case_id: 'u/a', title: 'Case A' }], {
+    // Only drive review effects in the panel harness. Preserve dependency identity across renders.
+    onEffect(fn, deps) {
+      if (!deps?.includes('/workspace\u0000/data\u0000run-a')) return
+      const index = cursor++, previous = effects[index]
+      if (previous && deps.every((value, i) => Object.is(value, previous.deps[i]))) return
+      previous?.cleanup?.()
+      effects[index] = { deps, cleanup: fn() }
+    },
+    async fetch(url) {
+      assert.match(url, /case-reviews\?/)
+      const item = ++calls === 1 ? { result: 'not_run', build_id: 'B' }
+        : { result: 'failed', build_id: 'B', execution_status: 'infra_error' }
+      return { ok: true, json: async () => ({ status: 'ok', revision: 0, run_id: 'run-a', cases: [], injection_by_case: { 'u/a': item } }) }
+    },
+  })
+  const render = visible => { cursor = 0; return app.render(visible) }
+  render(true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(render(true).some(node => node.children.includes('已推分支待测')))
+  render(false)
+  assert.equal(calls, 1)
+  render(true)
+  await new Promise(resolve => setImmediate(resolve))
+  const rows = render(true)
+  assert.equal(calls, 2)
+  assert.ok(rows.some(node => node.children.includes('环境异常')))
+  assert.ok(!rows.some(node => node.children.includes('已推分支待测')))
 })
