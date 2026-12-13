@@ -4,6 +4,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { normalizeIncrementalRequest } from './incremental-request.js'
 import { normalizeFlowBaseline } from './flow-baseline.js'
+import { sameDirectoryEntity } from './task-ownership.js'
 
 const STORE_VERSION = 1
 const WINDOWS_RENAME_RETRY_DELAYS = Object.freeze([50, 100, 200, 400, 800])
@@ -419,7 +420,7 @@ export class TaskStore {
     await this.ready
     const root = text(workspace)
     return Object.values(this.store.tasks)
-      .filter(task => (includeDeleted || task.deleted_at === null) && (!root || task.workspace === root))
+      .filter(task => (includeDeleted || task.deleted_at === null) && (!root || sameDirectoryEntity(task.workspace, root)))
       .sort((left, right) => (right.updated_at ?? 0) - (left.updated_at ?? 0))
       .map(task => this.taskSnapshot(task))
   }
@@ -478,7 +479,7 @@ export class TaskStore {
     if (!id) return null
     const matches = Object.values(this.store.tasks).filter(item => (
       item.run_id === id
-      && (!root || (item.data_root && path.resolve(item.data_root) === path.resolve(root)))
+      && (!root || sameDirectoryEntity(item.data_root, root))
     ))
     if (matches.length > 1) throw new Error(`ambiguous Task binding for Run: ${id}`)
     return matches[0] ? this.taskSnapshot(matches[0]) : null
@@ -678,7 +679,7 @@ export class TaskStore {
     await this.ready
     const task = this.requireTask(taskId)
     if (value.task_id !== task.task_id || value.run_id !== task.run_id || value.attempt_id !== task.attempt_id
-      || !value.data_root || !task.data_root || path.resolve(value.data_root) !== path.resolve(task.data_root)
+      || !value.data_root || !task.data_root || !sameDirectoryEntity(value.data_root, task.data_root)
       || (value.producer_session_id && value.producer_session_id !== task.agent_session_id)) {
       throw new Error('宿主复核与当前任务/Run/Producer 绑定不成立')
     }
@@ -913,7 +914,7 @@ export class TaskStore {
     const byId = new Map((Array.isArray(runs) ? runs : []).map(run => [text(run?.run_id), run]))
     let changed = false
     for (const task of Object.values(this.store.tasks)) {
-      if (root && (!task.data_root || path.resolve(task.data_root) !== path.resolve(root))) continue
+      if (root && (!task.data_root || !sameDirectoryEntity(task.data_root, root))) continue
       const run = task.run_id ? byId.get(task.run_id) : undefined
       if (!run) continue
       if (run.workflow_version === 'source-first-v1') {

@@ -1784,3 +1784,31 @@ test('L1/L2 platform acceptance: scans sibling mod/dbg for 20-line diagnose_snip
 
 
 
+
+test('retest checks the current Run and the exact saved result before accepting reuse', async t => {
+  const f = await fixture(t)
+  let calls = 0
+  const service = new FaultInjectionService({ generate: async ({ record }) => { calls++; return generated(record) } })
+  t.after(() => service.dispose())
+  const task = await service.start(f)
+  await wait(service)
+  const initial = await service.inspectReuse(f.dataRoot, f.run, task.id)
+  assert.equal(initial.can_reuse, true)
+  assert.equal(initial.repositories[0].before, initial.repositories[0].after)
+  const changed = structuredClone(f.run)
+  changed.details.test_cases[0].steps = ['different']
+  const update = await service.inspectReuse(f.dataRoot, changed, task.id)
+  assert.equal(update.can_reuse, false)
+  assert.equal(update.can_reference, true)
+  await assert.rejects(service.retry(f.dataRoot, f.run.run_id, task.id, f.root,
+    { run: changed, mode: 'reference', revision: initial.revision }), /重新核对/)
+  await assert.rejects(service.start({ ...f, run: changed, input: { ...f.input, reuse_task_id: task.id } }), /用例内容/)
+  await assert.rejects(service.start({ ...f, input: { ...f.input, reuse_task_id: task.id, delivery_mode: 'unit_test' } }), /交付形态/)
+  await service.setBuildVariant(f.dataRoot, f.run.run_id, task.id, 'hitest')
+  assert.equal((await service.inspectReuse(f.dataRoot, f.run, task.id)).can_reuse, false)
+  const dir = await service.directory(f.dataRoot, f.run.run_id, task.id)
+  const saved = await service.resolveSavedResultFile(dir)
+  await writeFile(saved, '{}')
+  await assert.rejects(service.retry(f.dataRoot, f.run.run_id, task.id, f.root, { mode: 'reference', run: f.run }), /摘要不一致/)
+  assert.equal(calls, 1)
+})

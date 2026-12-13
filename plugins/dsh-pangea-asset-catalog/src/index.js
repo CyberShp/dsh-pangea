@@ -275,6 +275,7 @@ async function listState({ cwd, dataRoot, runtime, options }) {
     data_root: resolvedDataRoot,
     features,
     asset_types: capabilities.asset_types ?? [],
+    queue_recovery_pending: runtime.queue?.needsRecovery?.(resolvedDataRoot) ?? false,
     assets: result.items.map(asset => ({
       ...asset,
       extraction_job: extractionRuntime(runtime).job(resolvedDataRoot, asset.asset_id),
@@ -358,6 +359,10 @@ async function routeHandler(req, res, runtime) {
     const body = await readBody(req)
     if (['import', 'extract'].includes(body.action) && body.provider_id) acpProviderOption(body.provider_id)
     const resolvedDataRoot = dataRootFor(cwd, dataRoot)
+    if (body.action === 'resume-queue') {
+      runtime.queue?.recover(resolvedDataRoot, cwd)
+      return json(res, 200, await listState({ cwd, dataRoot: resolvedDataRoot, runtime, options }))
+    }
     // Cancellation must not wait for capability discovery or a full catalogue read.
     if (body.action === 'stop') {
       const result = await extractionRuntime(runtime).stop({ cwd, dataRoot: resolvedDataRoot, assetId: body.asset_id })
@@ -521,7 +526,8 @@ async function routeHandler(req, res, runtime) {
         extraction_job: extractionRuntime(runtime).job(resolvedDataRoot, imported.asset_id) })
       return json(res, 200, { ...await listState({ cwd, dataRoot: resolvedDataRoot, runtime, options }), imported_asset_id: imported.asset_id })
     } else if (body.action === 'extract') {
-      await extractionRuntime(runtime).start({ cwd, dataRoot: resolvedDataRoot, assetId: body.asset_id,
+      const assetRevision = await runtime.inputRevision(cwd, resolvedDataRoot, body.asset_id)
+      await extractionRuntime(runtime).start({ cwd, dataRoot: resolvedDataRoot, assetId: body.asset_id, assetRevision,
         providerId: body.provider_id, model: body.model_route, agentModel: body.agent_model, restart: body.restart === true })
     } else if (body.action === 'review') {
       await runPangea({
@@ -610,7 +616,8 @@ export async function importAndExtract({ cwd, dataRoot, body, sourcePath, source
   const asset = result.asset ?? result
   if (!asset.asset_id) throw new Error('导入结果未返回资产编号')
   try {
-    await extractionRuntime(runtime).start({ cwd, dataRoot, assetId: asset.asset_id, providerId: body.provider_id,
+    const assetRevision = asset.input_revision ?? await runtime.inputRevision?.(cwd, dataRoot, asset.asset_id)
+    await extractionRuntime(runtime).start({ cwd, dataRoot, assetId: asset.asset_id, assetRevision, providerId: body.provider_id,
       model: body.model_route, agentModel: body.agent_model })
   } catch { /* The imported file and the persisted failed job remain visible for retry. */ }
   return asset

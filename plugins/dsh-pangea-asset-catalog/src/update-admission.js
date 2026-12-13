@@ -14,7 +14,7 @@ export function installAssetUpdateAdmission(ctx, runtime) {
   guardUpdateMethods(ctx, runtime, ['start'])
   guardUpdateMethods(ctx, runtime.methodologies, ['start'])
   // Enqueue publishes its pending record before returning and has no await.
-  guardUpdateMethods(ctx, runtime.queue, ['enqueue'], { synchronous: true })
+  guardUpdateMethods(ctx, runtime.queue, ['enqueue', 'recover'], { synchronous: true })
   return registerUpdateParticipant(ctx, 'asset-catalog', () => assetCatalogUpdateBusy(runtime), async () => {
     // Mark all queued entries first, before a cancellation can free a slot.
     const pending = runtime.queue.pending.filter(entry => entry.state === 'waiting')

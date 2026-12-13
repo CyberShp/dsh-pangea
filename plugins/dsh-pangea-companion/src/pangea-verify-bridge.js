@@ -1,7 +1,8 @@
+import { verificationCardPreview } from './verification-card.js'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { registerProtectedKnowledgePackRoot } from './report-policy.js'
@@ -741,8 +742,10 @@ export async function extractCardFromLiveVerification({
   transcriptEntries = [],
   transcriptPath = '',
   environment = null,
-  cardMeta = {},
-  promote = true,
+  targetKey = '',
+  previewOnly = false,
+  previewRevision = '',
+  promote = false,
   moduleRoot = '',
 } = {}) {
   const settings = await readVerifySettings(dataRoot)
@@ -751,38 +754,28 @@ export async function extractCardFromLiveVerification({
   if (!loaded?.mod?.extractCardDraftFromTranscript || !loaded?.mod?.KnowledgePack) {
     throw new Error('当前 pangea-verify 引擎不支持从核验记录提炼能力卡')
   }
-  const verdicts = record?.confirmed_verdicts?.length ? record.confirmed_verdicts : (record?.draft_verdicts || [])
-  const evidenceIds = [...new Set(verdicts.flatMap(v => Array.isArray(v?.evidence_command_ids) ? v.evidence_command_ids : []))]
   const topology = environment ? environmentToVerifyTopology(environment) : null
-  const primaryTarget = record?.targets?.[0] || null
-  const slug = String(cardMeta.id || '').trim()
-    || `stimulus.${String(record?.id || 'lv').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 36)}`
-  const extracted = loaded.mod.extractCardDraftFromTranscript({
-    transcriptEntries,
-    evidenceCommandIds: evidenceIds,
-    registeredCleanups: record?.registered_cleanups || [],
-    topology,
-    cardMeta: {
-      id: slug,
-      title: String(cardMeta.title || '').trim() || `真机实测 · ${primaryTarget?.title || record?.name || record?.id}`,
-      domain: String(cardMeta.domain || '').trim() || 'general',
-      intent: String(cardMeta.intent || '').trim() || record?.instructions || primaryTarget?.trigger || '由真机核验成功记录自动参数化提炼',
-      source_modules: Array.isArray(cardMeta.source_modules) ? cardMeta.source_modules : [],
-      notes: `提炼自真机核验任务 ${record?.id || ''}`,
-    },
+  const extracted = verificationCardPreview({
+    record, targetKey, transcriptEntries, topology, packDir: localDir, extract: loaded.mod.extractCardDraftFromTranscript,
   })
-
   const pack = new loaded.mod.KnowledgePack(localDir)
+  const existing = await pack.getCard(extracted.card.id, { allowDraft: true, preferDraft: true })
+  extracted.preview_revision = createHash('sha256').update(JSON.stringify([extracted.preview_revision, existing])).digest('hex')
+  if (previewOnly) return extracted
+  if (previewRevision !== extracted.preview_revision) throw Object.assign(new Error('核验记录或目标已变化，请重新预览'), { statusCode: 409 })
+  if (!extracted.can_save) throw Object.assign(new Error('没有可保存的目标执行证据'), { statusCode: 400 })
   const draft = await pack.saveDraft(extracted.card, { topology })
   let finalCard = draft
   let promoted = false
   let promoteError = ''
-  if (promote && transcriptPath && extracted.command_ids.length > 0) {
+  if (promote && extracted.eligible && transcriptPath) {
     try {
       finalCard = await pack.promoteCard({
         cardId: draft.id,
         transcriptPath,
         commandIds: extracted.command_ids,
+        expectedRevision: draft.revision,
+        expectedContentSha256: draft.content_sha256,
         topology,
       })
       promoted = true
@@ -791,6 +784,7 @@ export async function extractCardFromLiveVerification({
     }
   }
   return {
+    ...extracted,
     card: finalCard,
     promoted,
     ...(promoteError ? { promote_warning: promoteError } : {}),

@@ -218,6 +218,41 @@ test('restart submits the persisted extraction action without creating another s
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
+test('explicit retry settles the exact saved action before it can create a duplicate extraction', async () => {
+  const root = await workspace(), dataRoot = dataRootFor(root), calls = []
+  try {
+    const first = new AssetActionRuntime({}, async ({ args }) => {
+      calls.push(args)
+      if (args[0] === 'assets') return { asset: { asset_id: 'a', revision: 6, status: 'extracting' },
+        action: { action_id: 'asset:a:extract:original', task_path: '/private/task.json', task_id: 'saved-session' } }
+      throw new Error('result-not-ready')
+    })
+    await assert.rejects(first.start({ cwd: root, dataRoot, assetId: 'a', requestId: 'request-original',
+      model: { provider: 'provider-x', model: 'model-y', apiKey: 'DO_NOT_PERSIST' } }))
+    const stored = first.saved(dataRoot, 'a')
+    assert.equal(stored.request_id, 'request-original')
+    assert.equal(stored.asset_revision, 6)
+    assert.equal(stored.action_id, 'asset:a:extract:original')
+    assert.deepEqual(stored.config_ref, { executor_id: '', provider_id: 'provider-x', model_id: 'model-y' })
+    assert.equal(stored.worker_id, 'saved-session')
+    assert.doesNotMatch(JSON.stringify(stored), /prompt|source|credential|apiKey|DO_NOT_PERSIST/)
+
+    const resumed = new AssetActionRuntime({}, async ({ args }) => {
+      calls.push(args)
+      assert.deepEqual(args.slice(0, 2), ['adapter', 'settle'])
+      assert.ok(args.includes('asset:a:extract:original'))
+      return { asset: { asset_id: 'a', revision: 6, status: 'available' } }
+    })
+    const result = await resumed.start({ cwd: root, dataRoot, assetId: 'a', restart: true,
+      requestId: 'request-retry', model: { provider: 'provider-x', model: 'model-y' } })
+    assert.equal(result.completed, true)
+    assert.equal(result.recovered, true)
+    assert.deepEqual(calls.at(-1).slice(0, 2), ['adapter', 'settle'])
+    assert.equal(calls.some(args => args[0] === 'assets' && args.includes('--restart')), false)
+    assert.equal(resumed.job(dataRoot, 'a').action_id, 'asset:a:extract:original')
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
 test('missing internal model fails before creating or prompting a blank-provider session', async () => {
   const root = await workspace()
   try {
@@ -327,3 +362,69 @@ for (const external of [false, true]) for (const repaired of [false, true]) {
     } finally { await rm(root, { recursive: true, force: true }) }
   })
 }
+
+test('queue recovery checks the persisted revision and does not restart unknown or already settled work', async t => {
+  const root = await workspace(), dataRoot = dataRootFor(root)
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const calls = []
+  const runtime = new AssetActionRuntime({}, async ({ args }) => {
+    calls.push(args)
+    if (args[1] === 'get') return { asset: { asset_id: 'changed', input_revision: 'new' } }
+    if (args.at(-1) === 'not-ready') throw new Error('result missing')
+    return { asset: { asset_id: 'ready', status: 'available' } }
+  })
+  await assert.rejects(runtime.start({ cwd: root, dataRoot, assetId: 'changed', assetRevision: 'old', recovered: true }), /资产已变更/)
+  for (const id of ['ready', 'not-ready']) {
+    const file = runtime.historyPath(dataRoot, id)
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(file, JSON.stringify({ status: 'running', request_id: id, action_id: id, worker_id: 'worker', session_id: 'session' }))
+    const options = { cwd: root, dataRoot, assetId: id, requestId: id, recovered: true, settleOnly: true }
+    await assert.rejects(runtime.start({ ...options, requestId: 'wrong' }), /无法核对/)
+    if (id === 'ready') {
+      assert.equal((await runtime.start(options)).recovered, true)
+      assert.equal(runtime.saved(dataRoot, id).status, 'completed')
+      await assert.rejects(runtime.start(options), /无法核对/)
+    } else {
+      await assert.rejects(runtime.start(options), /未重新派发/)
+      assert.equal(runtime.saved(dataRoot, id).action_id, id)
+    }
+  }
+  assert.deepEqual(calls.map(args => args.slice(0, 2)), [['assets', 'get'], ['adapter', 'settle'], ['adapter', 'settle']])
+})
+
+test('reopening a queue after a worker saved its result settles only that real CLI action', realPython, async t => {
+  const { AssetExtractionQueue } = await import('../src/extraction-queue.js')
+  const { root, dataRoot, run } = await realPythonFixture(t)
+  const source = path.join(root, 'reference.md')
+  await writeFile(source, '# 仅测试原会话恢复\n')
+  const asset = await run(['assets', 'import', '--data-root', dataRoot, '--type', 'reference', '--path', source])
+  const assetId = asset.asset_id
+  const scope = ['--data-root', dataRoot, '--asset-id', assetId]
+  const prepared = await run(['assets', 'extract', ...scope])
+  const actionId = prepared.action.action_id
+  await run(['adapter', 'bind', ...scope, '--action-id', actionId, '--task-id', 'saved-worker'])
+  await writeFile(prepared.asset.result_path, JSON.stringify({ asset_id: assetId, summary: 'no items', items: [] }))
+  const calls = []
+  const runtime = new AssetActionRuntime({}, async options => { calls.push(options.args); return run(options.args) })
+  const queue = new AssetExtractionQueue(runtime, { pollIntervalMs: 10 })
+  t.after(() => queue.dispose())
+  const requestId = 'saved-request'
+  const history = runtime.historyPath(dataRoot, assetId)
+  await mkdir(path.dirname(history), { recursive: true })
+  await writeFile(history, JSON.stringify({ status: 'running', request_id: requestId, action_id: actionId, worker_id: 'saved-worker' }))
+  queue.persist({ params: { dataRoot, assetId }, record: { cwd: root, asset_id: assetId, request_id: requestId, status: 'started', events: [] } })
+  assert.equal(queue.recover(dataRoot, root), 1)
+  const until = Date.now() + 15000
+  while (Date.now() < until && queue.job(dataRoot, assetId)?.status !== 'completed') {
+    if (queue.job(dataRoot, assetId)?.status === 'failed') break
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  const job = queue.job(dataRoot, assetId)
+  assert.equal(job.status, 'completed', job.error)
+  assert.deepEqual(calls, [['adapter', 'settle', ...scope, '--action-id', actionId]])
+  assert.equal(job.worker_id, 'saved-worker')
+  const reopened = new AssetExtractionQueue(new AssetActionRuntime({}, () => assert.fail('must never re-dispatch completed work')))
+  t.after(() => reopened.dispose())
+  assert.equal(reopened.recover(dataRoot, root), 0)
+  assert.equal(reopened.job(dataRoot, assetId).status, 'completed')
+})

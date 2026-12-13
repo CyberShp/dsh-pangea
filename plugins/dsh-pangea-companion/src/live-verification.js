@@ -2440,6 +2440,29 @@ export class LiveVerificationService {
       }
     }
 
+    // The package digest belongs to an archive. A marker or the hash of one
+    // file alone cannot identify that archive without a trusted build manifest.
+    if (record.mode === 'fault_injection') {
+      baseline.binary_identity = 'unverified'
+      const binary = baseline.binary_path || (/^\d+$/.test(baseline.pid) ? '/proc/' + baseline.pid + '/exe' : '')
+      if (environment.array && binary) {
+        baseline.binary_path = binary
+        baseline.binary_source = /^\/proc\/\d+\/exe$/.test(binary) ? 'process' : 'file'
+        try {
+          const result = await execLogged('array', 'sha256sum -- ' + shellSingleQuote(binary), { timeoutMs: 15_000, guard: false, phase: 'preflight' })
+          commandIds.push(result.command_id)
+          const digest = /^([a-f0-9]{64})\s/i.exec(result.stdout || '')
+          if (result.success && digest) {
+            baseline.binary_sha256 = digest[1].toLowerCase()
+            baseline.binary_command_id = result.command_id
+          }
+        } catch (error) {
+          if (error?.name === 'AbortError') throw error
+        }
+      }
+      if (!baseline.binary_sha256) baseline.binary_digest_note = '运行文件未定位或设备无法读取摘要'
+    }
+
     return {
       ok: true,
       checks,

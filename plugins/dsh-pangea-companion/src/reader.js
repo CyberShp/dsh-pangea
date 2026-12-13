@@ -11,6 +11,7 @@ import { parseFlowText, unwrapFlows, normalizeFlows } from './flow-normalize.js'
 import { readableNotesEnvelope, sourceFirstExecutionView, sourceFirstUnitRows } from './runtime-view.js'
 import { activeDiagramDiagnostics } from './diagram-contract.js'
 import { currentResultWarnings, currentWarningDegradations } from './result-warning-projection.js'
+import { retestImpact } from './retest-impact.js'
 import { summarizeIncrementalInputs } from './risk-and-incremental-insights.js'
 
 const STEP_TITLES = [
@@ -964,14 +965,15 @@ async function summarizeSourceFirstRun(dataRoot, runId, { includeDetails = false
   const coverageOverview = coverageSummary(projection.test_cases, coverageGaps)
   let incrementalRequest = contract?.incremental_request ?? null
   let incrementalSummary = null
+  let impact = null
   {
     const incDir = path.join(runDirectory, 'inputs', 'incremental')
-    const readIncJson = async name => {
+    const readIncJson = async (name, raw = false) => {
       const target = path.join(incDir, name)
       if (!inside(runDirectory, target) || await pathKind(target) !== 'file') return null
       const resolved = await realpath(target).catch(() => null)
       if (!resolved || !inside(runDirectory, resolved)) return null
-      try { return await readJson(resolved) } catch { return null }
+      try { return raw ? await readFile(resolved, 'utf8') : await readJson(resolved) } catch { return null }
     }
     if (await pathKind(incDir) === 'directory' || incrementalRequest) {
       const [reqJson, baselineJson, parentPlanJson, changesJson] = await Promise.all([
@@ -987,6 +989,10 @@ async function summarizeSourceFirstRun(dataRoot, runId, { includeDetails = false
         parentPlan: parentPlanJson,
         changes: changesJson,
       })
+      if (includeDetails && incrementalSummary?.mode === 'changed-files') {
+        const frozen = await readIncJson('parent-records.jsonl', true)
+        impact = retestImpact(projection, incrementalSummary.parent_run_id, frozen, changesJson)
+      }
     }
   }
 
@@ -1148,6 +1154,7 @@ async function summarizeSourceFirstRun(dataRoot, runId, { includeDetails = false
   if (includeDetails) {
     summary.details = {
       ...projection,
+      ...(impact ? { retest_impact: impact } : {}),
       coverage_gaps: Array.isArray(coverageGaps) ? coverageGaps : null,
       source_first_records: records,
     }

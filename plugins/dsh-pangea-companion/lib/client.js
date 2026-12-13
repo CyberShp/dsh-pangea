@@ -2668,7 +2668,8 @@ window.__ModuleLoader__.load({
 
     function createFaultInjectionTaskDetail(React) {
       const h = React.createElement
-      return function FaultInjectionTaskDetail({ runId, taskId, dataRoot, cwd, onSwitch, onOpenBuild, onOpenLiveVerification }) {
+      return function FaultInjectionTaskDetail({ runId, taskId, inspect = false, dataRoot, cwd, onSwitch, onOpenBuild, onOpenLiveVerification }) {
+        const [reuse, setReuse] = React.useState(null)
         const [task, setTask] = React.useState(null)
         const [profileKey, setProfileKey] = React.useState('')
         const drafts = React.useRef({})
@@ -2686,6 +2687,15 @@ window.__ModuleLoader__.load({
           request().then(value => { if (live) setTask(value.task) }).catch(reason => { if (live) setError(reason.message) })
           return () => { live = false }
         }, [scope])
+        React.useEffect(() => {
+          let live = true
+          setReuse(null)
+          if (inspect && task?.result_saved && !busy(task)) {
+            request({ action: 'inspect-reuse' }).then(value => { if (live) setReuse(value.plan) })
+              .catch(reason => { if (live) setError(reason.message) })
+          }
+          return () => { live = false }
+        }, [scope, inspect, task?.result_saved, task?.status, task?.build_variant])
         const running = busy(task)
         React.useEffect(() => {
           if (!running) return
@@ -2715,6 +2725,7 @@ window.__ModuleLoader__.load({
           setWorking(true); setError(''); setNotice('')
           try {
             const value = await request({ action, ...extra })
+            if (action === 'inspect-reuse') { setReuse(value.plan); return }
             if (value.task.id !== taskId) { onSwitch(value.task); return }
             setTask(value.task)
             if (['configure', 'verify'].includes(action)) setNotice('已保存')
@@ -2766,10 +2777,22 @@ window.__ModuleLoader__.load({
             Array.isArray(task.notices) && task.notices.length ? h('div', { role: 'status', className: 'pangea-fi-banner warn', style: { display: 'block' } }, task.notices.map((text, index) => h('p', { key: index, style: { margin: index ? '6px 0 0' : 0 } }, text))) : null,
             task.reused_from ? h('p', { className: 'b05-subtle', style: { fontSize: 12 } }, '本任务直接复用了已留存的生成结果，未调用模型。') : null,
             task.telemetry ? h('p', { className: 'b05-subtle', style: { fontSize: 12, margin: '6px 0 0' } }, `执行账本：模型轮次 ${task.telemetry.turns ?? 0} · 工具调用 ${task.telemetry.tool_calls ?? 0} 次 · 上下文压缩 ${task.telemetry.compactions ?? 0} 次${task.telemetry.budget_wrapup_triggered ? ' · 已触发探索预算收口' : ''}`) : null,
+            !running && task.result_saved ? h('section', { className: 'pangea-fi-repo-box', 'aria-label': '打桩复用核对' },
+              h('button', { type: 'button', disabled: working, onClick: () => act('inspect-reuse') }, reuse ? '重新核对复用条件' : '核对打桩复用'),
+              reuse ? h('div', { style: { fontSize: 13, overflowWrap: 'anywhere' } },
+                h('p', null, '本次操作包含原打桩任务全部 ' + reuse.case_keys.length + ' 条用例 · ' + reuse.case_keys.join('、')),
+                h('p', null, DELIVERY_MODE_LABELS[reuse.delivery_mode] + ' · ' + BUILD_VARIANT_LABELS[reuse.build_variant] + ' · 仅使用已提交的 HEAD，新包需重新实测。'),
+                reuse.repositories.map(repo => h('div', { key: repo.repo_id }, repo.repo_id + ' · ' + (repo.path || '仓库不可用'),
+                  h('code', null, ' ' + (repo.before?.slice(0, 12) || '未知') + ' → ' + (repo.after?.slice(0, 12) || '未知')),
+                  repo.before !== repo.after ? ' · 基线已变化' : '', repo.dirty ? ' · 未提交改动不参与' : '')),
+                [...reuse.blockers, ...reuse.reasons].map((reason, i) => h('p', { key: i, className: 'pangea-fi-banner warn' }, reason)),
+                reuse.can_reuse ? h('p', null, '用例、仓库和交付形态一致。先在独立副本试应用，失败时停止，不会自动调用模型。') : null,
+                h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+                  h('button', { type: 'button', disabled: working || !reuse.can_reuse, onClick: () => act('reuse-result', { reuse_revision: reuse.revision }) }, '试应用并复用（不调用模型）'),
+                  h('button', { type: 'button', disabled: working || !reuse.can_reference, onClick: () => act('retry-with-reference', { reuse_revision: reuse.revision }) }, '参考上次结果重新生成（调用模型）'))) : null)
+              : inspect && !running ? h('p', null, '当前打桩任务没有可复用的生成结果。') : null,
             ['failed', 'cancelled', 'interrupted'].includes(task.status) && !task.generation_complete ? h('div', { style: { marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 8 } },
               task.result_saved ? h('button', { type: 'button', className: 'primary', disabled: working, onClick: () => act('revalidate') }, '原地重新验收（不调用模型）') : null,
-              task.result_saved ? h('button', { type: 'button', style: { marginLeft: 0 }, disabled: working, onClick: () => act('reuse-result') }, '直接复用已留存的生成结果（不调用模型）') : null,
-              task.result_saved ? h('button', { type: 'button', style: { marginLeft: 0 }, disabled: working, onClick: () => act('retry-with-reference') }, '参考上次结果重新生成') : null,
               h('button', { type: 'button', className: task.result_saved ? '' : 'primary', style: { marginLeft: 0 }, disabled: working, onClick: () => act('retry') }, '沿用本任务配置重新生成')) : null,
             includable ? h('section', { className: 'pangea-fi-repo-box', style: { marginTop: 14 } },
               h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
@@ -2781,7 +2804,6 @@ window.__ModuleLoader__.load({
                       : '本任务只保存打桩补丁与执行说明，可与其他打桩任务一起按当前分析目录 HEAD 合成并推送到个人分支。')),
                 h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
                   onOpenBuild ? h('button', { type: 'button', className: 'btn primary', disabled: working, onClick: () => onOpenBuild({ run_id: task.run_id, task_id: task.id }) }, '加入出包 / 推送个人分支') : null,
-                  task.result_saved ? h('button', { type: 'button', style: { marginLeft: 0 }, disabled: working, onClick: () => act('retry-with-reference') }, '参考上次结果重新生成') : null,
                   h('button', { type: 'button', style: { marginLeft: 0 }, disabled: working, onClick: () => act('retry') }, '沿用本任务配置重新生成')))) : null,
             task.result ? (() => {
               const delivery = task.result?.delivery || null
@@ -3771,6 +3793,8 @@ window.__ModuleLoader__.load({
         const [transcriptFilter, setTranscriptFilter] = React.useState('all')
         const [transcriptPage, setTranscriptPage] = React.useState(1)
         const [verdictDrafts, setVerdictDrafts] = React.useState([])
+        const [cardPreview, setCardPreview] = React.useState(null)
+        React.useEffect(() => { setCardPreview(null) }, [activeTask?.id, activeTask?.updated_at, selectedVerdictIdx])
         const [syncToFi, setSyncToFi] = React.useState(true)
         const [envForm, setEnvForm] = React.useState(emptyEnvForm)
         const [envTests, setEnvTests] = React.useState({ host: { state: 'idle' }, array: { state: 'idle' } })
@@ -4482,6 +4506,8 @@ window.__ModuleLoader__.load({
           const canConfirm = ['completed', 'blocked', 'confirmed'].includes(activeTask.status) && verdictDrafts.length > 0
           const activeIdx = Math.min(selectedVerdictIdx, Math.max(0, verdictDrafts.length - 1))
           const currentVerdict = verdictDrafts[activeIdx] || null
+          const preview = cardPreview?.verify_id === activeTask.id && cardPreview.target_key === currentVerdict?.target_key ? cardPreview : null
+          const baseline = activeTask.preflight?.baseline
           const jumpToCmd = cmdId => {
             const reversedAll = [...transcript].reverse()
             const idx = reversedAll.findIndex(item => item.command_id === cmdId)
@@ -4554,6 +4580,9 @@ window.__ModuleLoader__.load({
                 h('span', { className: `pangea-lv-pill ${!activeTask.preflight.ok ? 'danger' : (activeTask.preflight.warnings?.length ? 'warn' : 'good')}` },
                   `Stage-0 在位预检：${!activeTask.preflight.ok ? '阻断' : (activeTask.preflight.warnings?.length ? '通过（有提醒）' : '通过')}`),
                 activeTask.preflight.baseline?.binary_path ? h('span', { style: { color: '#5e6773', fontSize: 12 } }, `${activeTask.preflight.baseline.binary_path}${activeTask.preflight.baseline.pid ? ` (PID ${activeTask.preflight.baseline.pid})` : ''}`) : null) : null,
+              activeTask.mode === 'fault_injection' && activeTask.preflight ? h('div', { style: { width: '100%', overflowWrap: 'anywhere', fontSize: 12 } },
+                h('strong', null, '设备版本未核实 · '), '桩标记和安装包摘要无法单独证明运行版本。 ',
+                baseline?.binary_sha256 ? h('code', null, (baseline.binary_source === 'process' ? '进程映像' : '设备文件') + ' SHA-256 ' + baseline.binary_sha256) : '未能获取运行文件摘要') : null,
               activeTask.cleanup ? h('span', { className: 'pangea-lv-strip-item' },
                 h('span', { className: `pangea-lv-pill ${activeTask.cleanup.status === 'ok' ? 'good' : 'danger'}` }, `宿主兜底清理与进程对账：${activeTask.cleanup.status === 'ok' ? '正常' : '异常'}`),
                 activeTask.cleanup.post_check ? h('span', { style: { color: '#5e6773', fontSize: 12 } }, `进程${activeTask.cleanup.post_check.process_alive ? '存活' : '未运行'} · PID ${activeTask.cleanup.post_check.baseline_pid || '?'} → ${activeTask.cleanup.post_check.after_pid || '?'}`) : null) : null,
@@ -4646,19 +4675,33 @@ window.__ModuleLoader__.load({
                             currentVerdict.evidence_command_ids.map(cid => h('button', { key: cid, type: 'button', className: 'pangea-lv-cmd-chip', onClick: () => jumpToCmd(cid) }, cid))) : null,
                           h('label', { className: 'pangea-lv-field' }, h('span', null, '实际观察现象与备注'),
                             h('textarea', { value: currentVerdict.observed_behavior || currentVerdict.notes || '', onChange: e => setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, observed_behavior: e.target.value } : v)) }))) : null),
+                      preview ? h('section', { 'aria-label': '能力卡预览', style: { background: '#f6f8fa', padding: 12, overflowWrap: 'anywhere' } },
+                        h('strong', null, preview.card.title + ' · ' + preview.target_key),
+                        h('p', null, '使用已保存结论 · ' + (LIVE_VERDICT_LABELS[preview.verdict] || preview.verdict)),
+                        h('div', null, '适用版本 · ' + preview.card.version_match),
+                        [['precheck', '前置检查'], ['execute', '执行'], ['verify_effect', '观测'], ['cleanup', '清理']].map(([slot, label]) =>
+                          h('div', { key: slot, style: { marginTop: 8 } }, h('strong', null, label),
+                            preview.card[slot].length ? preview.card[slot].map((step, idx) => h('div', { key: idx },
+                              h('code', null, '[' + step.target + '] ' + step.command), step.expect ? ' · ' + step.expect : null)) : ' · 未记录')),
+                        preview.shared_cleanup.length ? h('p', null, '共享清理 · ' + preview.shared_cleanup.join('、')) : null,
+                        preview.warnings.map(text => h('p', { key: text, style: { color: '#935411' } }, text)),
+                        h('button', { type: 'button', className: 'lv-btn', disabled: busy || !preview.can_save,
+                          onClick: () => void handleExtractCard(activeTask.id, preview.target_key, preview, false) }, '保存草稿'),
+                        preview.eligible ? h('button', { type: 'button', className: 'lv-btn primary', disabled: busy,
+                          onClick: () => void handleExtractCard(activeTask.id, preview.target_key, preview, true) }, '核对证据并转正') : null) : null,
                       h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginTop: 12, paddingTop: 10, borderTop: '1px solid #eef0f3' } },
                         (activeTask.fault_injection_task_id || activeTask.fault_injection_build_id) ? h('label', { style: { display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 } },
                           h('input', { type: 'checkbox', checked: syncToFi && !(activeTask.status === 'blocked' || activeTask.preflight?.ok === false), disabled: activeTask.status === 'blocked' || activeTask.preflight?.ok === false, onChange: e => setSyncToFi(e.target.checked) }),
                           (activeTask.status === 'blocked' || activeTask.preflight?.ok === false) ? '预检已阻断，不能同步为实测通过/排除' : '将各条实测结果同步到对应的来源打桩任务') : h('span'),
                         h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                          ['completed', 'confirmed'].includes(activeTask.status) && activeTask.preflight?.ok !== false
+                          currentVerdict && ['completed', 'confirmed'].includes(activeTask.status) && activeTask.preflight?.ok !== false
                             ? h('button', {
                                 type: 'button',
                                 className: 'lv-btn',
                                 disabled: busy,
                                 'data-testid': 'lv-extract-card-btn',
-                                onClick: () => void handleExtractCard(activeTask.id),
-                              }, '一键提炼存入本地知识包')
+                                onClick: () => void handleExtractCard(activeTask.id, currentVerdict.target_key),
+                              }, '预览本目标能力卡')
                             : null,
                           h('button', { type: 'button', className: 'lv-btn primary', disabled: busy, onClick: () => void handleConfirmVerdicts() }, activeTask.status === 'confirmed' ? '更新归档结论' : '确认归档'))))
               ) : detailTab === 'transcript' ? (
@@ -4822,20 +4865,24 @@ window.__ModuleLoader__.load({
           } finally { setBusy(false) }
         }
 
-        const handleExtractCard = async verifyId => {
+        const handleExtractCard = async (verifyId, targetKey, preview = null, promote = false) => {
+          setCardPreview(null)
           setBusy(true); setError(''); setNotice('')
           try {
             const res = await apiRequest('/api/pangea-companion/live-verification', {
               method: 'POST',
               body: JSON.stringify({
-                action: 'extract-card',
+                action: preview ? 'extract-card' : 'preview-card',
+                target_key: targetKey,
+                preview_revision: preview?.preview_revision,
                 cwd,
                 data_root: dataRoot || undefined,
                 verify_id: verifyId,
-                promote: true,
+                promote,
               }),
             })
             if (res.verify_engine) setVerifyEngine(res.verify_engine)
+            if (!preview) { setCardPreview(res.extracted); return }
             const card = res.extracted?.card
             const promoted = res.extracted?.promoted
             setNotice(promoted
@@ -5165,6 +5212,14 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function checkedFileStatus(file) {
+      const { status, before_sha256: before, after_sha256: after } = file ?? {}
+      if (status !== 'modified' && status !== 'unchanged') return status || 'unknown'
+      if (!before) return 'baseline-missing'
+      if (![before, after].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value))) return 'unknown'
+      return (before.toLowerCase() === after.toLowerCase()) === (status === 'unchanged') ? status : 'unknown'
+    }
+
     function summarizeIncrementalInputs({ request = null, baseline = null, parentPlan = null, changes = null } = {}) {
       const parentRunId = request?.parent_run_id || baseline?.parent_run_id || ''
       if (!parentRunId) return null
@@ -5174,7 +5229,7 @@ window.__ModuleLoader__.load({
       const changedFiles = rawFiles.map(file => ({
         repo_id: file?.repo_id || '',
         path: file?.path || '',
-        status: file?.status || 'unknown',
+        status: checkedFileStatus(file),
         before_short: typeof file?.before_sha256 === 'string' ? file.before_sha256.slice(0, 8) : null,
         after_short: typeof file?.after_sha256 === 'string' ? file.after_sha256.slice(0, 8) : null,
       }))
@@ -5195,13 +5250,13 @@ window.__ModuleLoader__.load({
           declared: changedFiles.length || (Array.isArray(request?.changed_paths) ? request.changed_paths.length : 0),
           modified: changedFiles.filter(f => f.status === 'modified').length,
           unchanged: changedFiles.filter(f => f.status === 'unchanged').length,
-          missing: changedFiles.filter(f => ['deleted', 'baseline-missing', 'missing-both'].includes(f.status)).length,
+          missing: changedFiles.filter(f => !['modified', 'unchanged'].includes(f.status)).length,
         },
         note: typeof changes?.note === 'string' ? changes.note : '',
       }
     }
 
-    return { classifyRiskGrounding, summarizeIncrementalInputs }
+    return { classifyRiskGrounding, checkedFileStatus, summarizeIncrementalInputs }
     })()
 
     const __reviewPresentation = (() => {
@@ -11996,9 +12051,10 @@ window.__ModuleLoader__.load({
         if (pageMode !== 'injection' || !injectionDraft?.requestId || injectionDraft.requestId === handledInjectionDraftRequest.current) return
         handledInjectionDraftRequest.current = injectionDraft.requestId
         if (injectionDraft.runId) {
-          setInjectionTask(null)
+          const reuse = injectionDraft.reuseTaskId
+          setInjectionTask(reuse ? { run_id: injectionDraft.runId, task_id: reuse, inspect: true } : null)
           setInjectionBuild(null)
-          setInjectionPicking(true)
+          setInjectionPicking(!reuse)
           setSelectedTaskId(injectionDraft.taskId)
           setSelectedRun(injectionDraft.runId)
           setInjectionRun(injectionDraft.runId)
@@ -12759,11 +12815,34 @@ window.__ModuleLoader__.load({
           disabled: !canDeriveCurrent(), title: canDeriveCurrent() ? '创建关联此结果的新分析' : analysisExecutorBlockedReason(selectedTask) || '请等待当前执行结束并成功读取结果',
           onClick: () => { void openDerivation(item) } }, runIcon('GitBranch'), item ? '补充这条结果' : '补充 / 增量分析')
       }
+      function renderRetestImpact(impact) {
+        if (!impact) return null
+        return h('section', { style: { margin: '12px 0', lineHeight: 1.7, overflowWrap: 'anywhere' }, 'aria-label': '建议复测范围' },
+          h('strong', null, '建议复测范围'),
+          h('div', { style: { fontSize: 12, color: '#5e6773' } }, '按仓库和源码位置匹配。未直接命中仍可能影响业务。来源记录仅供参考，新包须重新取证。'),
+          impact.warnings.map(text => h('div', { key: text, style: { color: '#935411' } }, text)),
+          !impact.files.length && !impact.warnings.length && h('div', null, '指定文件的内容未变。'),
+          impact.files.map((file, i) => h('details', { key: i, open: impact.files.length <= 3,
+            style: { marginTop: 6, padding: '5px 8px', background: '#fafbfc', border: '1px solid #e6e9ef', borderRadius: 6 } },
+            h('summary', { style: { cursor: 'pointer', fontSize: 13 } }, file.file, ' · ', file.matches.length, ' 条关联证据', file.review.length ? ' · 需人工复核' : ''),
+            file.review.map(text => h('div', { key: text, style: { fontSize: 12, color: '#935411' } }, text + '，请人工复核')),
+            file.matches.map(({ source, kind, id, title, location, via }, j) => {
+              const isCase = kind === 'case'
+              const canOpen = source === 'current' && (isCase ? caseById.has(id) : riskEnabled && riskById.has(id))
+              const label = (isCase ? '用例 ' : '风险 ') + id + ' · ' + title
+              return h('div', { key: j, style: { paddingLeft: 12, fontSize: 13 } },
+                source === 'current' ? '本次 · ' : '来源参考 · ',
+                canOpen ? h('button', { type: 'button', className: 'b05-text-link',
+                  style: { color: '#255d99', textDecoration: 'underline', textUnderlineOffset: 3, textAlign: 'left' },
+                  onClick: () => isCase ? openCaseDetail(id) : navigate({ type: 'risk', id }) }, label) : label,
+                h('div', { style: { color: '#5e6773', fontSize: 12 } }, via ? '关联风险 ' + via + ' 的证据 ' : '直接证据 ', h('code', null, location)))
+            }))))
+      }
       function renderDerivationOrigin() {
         const origin = current?.incremental_request ?? selectedTask?.incremental_request
         if (!origin?.parent_run_id) return null
         const inc = current?.incremental_summary ?? summarizeIncrementalInputs({ request: origin })
-        const fileStatusLabel = { modified: ['已修改', 'adopted'], unchanged: ['哈希未变', 'unreviewed'], deleted: ['已删除', 'danger'], 'baseline-missing': ['基线缺失', 'warn'], 'missing-both': ['双端缺失', 'danger'] }
+        const fileStatusLabel = { unknown: ['摘要无法核对', 'warn'], modified: ['已修改', 'adopted'], unchanged: ['哈希未变', 'unreviewed'], deleted: ['已删除', 'danger'], 'baseline-missing': ['基线缺失', 'warn'], 'missing-both': ['双端缺失', 'danger'] }
         return h('section', { className: 'b03-overview-card', style: { marginBottom: 18 }, 'aria-label': '增量分析来源' },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 } }, runIcon('GitBranch'),
             h('strong', null, origin.mode === 'changed-files' ? '基于源码变更的增量分析' : '基于已有结果的定向补充'),
@@ -12773,7 +12852,7 @@ window.__ModuleLoader__.load({
           inc ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px 18px', fontSize: 12, color: '#5e6773', padding: '8px 12px', background: '#f6f7f9', border: '1px solid #e6e9ef', borderRadius: 7, margin: '8px 0 10px' } },
             h('span', null, h('strong', { style: { color: '#1d232a' } }, '范围聚焦：'), inc.selected_unit_ids.length ? `指定 ${inc.selected_unit_ids.length}${inc.parent_unit_count ? ` / ${inc.parent_unit_count}` : ''} 个单元` : inc.parent_unit_count ? `参考原任务 ${inc.parent_unit_count} 个单元` : '按本次要求规划'),
             h('span', null, h('strong', { style: { color: '#1d232a' } }, '历史记录参考：'), inc.selected_record_count ? `指定 ${inc.selected_record_count} 条记录` : '引用原任务基线'),
-            inc.changed_files.length ? h('span', null, h('strong', { style: { color: '#1d232a' } }, '文件 SHA256 核对：'), `共 ${inc.counts.declared} 处（实测修改 ${inc.counts.modified} · 哈希未变 ${inc.counts.unchanged}${inc.counts.missing ? ` · 缺失 ${inc.counts.missing}` : ''}）`) : null) : null,
+            inc.changed_files.length ? h('span', null, h('strong', { style: { color: '#1d232a' } }, '文件 SHA256 核对：'), `共 ${inc.counts.declared} 处（实测修改 ${inc.counts.modified} · 哈希未变 ${inc.counts.unchanged}${inc.counts.missing ? ` · 需复核 ${inc.counts.missing}` : ''}）`) : null) : null,
           inc?.changed_files?.length ? h('details', { style: { margin: '6px 0 10px', fontSize: 12 } },
             h('summary', { style: { cursor: 'pointer', fontWeight: 600, color: '#365a7d' } }, `查看文件级字节差异核对（${inc.changed_files.length}）`),
             h('ul', { style: { listStyle: 'none', padding: 0, margin: '8px 0 0', display: 'grid', gap: 6 } }, inc.changed_files.map((file, idx) => {
@@ -12783,6 +12862,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'pangea-review-pill', 'data-status': tone }, statusText),
                 file.before_short || file.after_short ? h('span', { style: { color: '#70767d', fontFamily: 'Consolas, monospace' } }, `${file.before_short || '—'} → ${file.after_short || '—'}`) : null)
             }))) : origin.changed_paths?.length ? h('p', { style: { fontSize: 12, color: '#70767d', overflowWrap: 'anywhere' } }, `变更文件：${origin.changed_paths.join('、')}`) : null,
+          renderRetestImpact(current?.details?.retest_impact),
           h('button', { type: 'button', className: 'b03-task-run', onClick: () => {
             const parent = taskItems.find(task => task.task_id === selectedTask.source_task_id && task.run_id === origin.parent_run_id
               && normalizedPathIdentity(task.data_root) === normalizedPathIdentity(selectedTask.data_root))
@@ -15002,12 +15082,12 @@ window.__ModuleLoader__.load({
         return content(item.missing_execution_conditions) || (item.readiness !== 'ready' ? content(item.readiness_reason) : '')
       }
 
-      function openFaultInjection(caseKeys = []) {
+      function openFaultInjection(caseKeys = [], reuseTaskId = null) {
         const cleanKeys = [...new Set((Array.isArray(caseKeys) ? caseKeys : []).filter(hasText))]
         const runId = current?.run_id ?? selectedTask?.run_id ?? null
         const taskId = selectedTask?.task_id ?? null
         if (ctx?.pangea?.requestFaultInjection) {
-          if (!ctx.pangea.requestFaultInjection(scope, { runId, taskId, caseKeys: cleanKeys })) {
+          if (!ctx.pangea.requestFaultInjection(scope, { runId, taskId, caseKeys: cleanKeys, reuseTaskId })) {
             showActionNotice('代码打桩当前不可用，请检查对应插件是否已加载。', true)
           }
           return
@@ -15064,6 +15144,10 @@ window.__ModuleLoader__.load({
             ' ', [source.task_name, (!source.task_name || sources.length > 1) && source.task_id,
               source.build_id || '尚未推送', source.build_package_id].filter(Boolean).join(' · '),
             source.notes || source.hits ? h('p', { className: 'b05-subtle' }, [source.hits, source.notes].filter(Boolean).join(' · ')) : null,
+            source.task_id && ctx?.pangea?.requestFaultInjection ? h('button', {
+              type: 'button', className: 'b03-task-action', style: { marginLeft: 6 },
+              onClick: () => openFaultInjection([key], source.task_id),
+            }, '核对打桩复用') : null,
             source.task_id && source.build_id && ctx?.pangea?.requestLiveVerification ? h('button', {
               type: 'button', className: 'b03-task-action', style: { marginLeft: 6 },
               title: `${source.task_id} · ${source.build_id} · ${key}`,
@@ -15204,7 +15288,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 } },
               h('span', { style: { fontSize: 13, color: '#6b7280' } }, `分析任务：${analysisLabel(injectionTask.run_id)}`),
               h('button', { type: 'button', className: 'b03-task-action', onClick: home }, '返回打桩任务列表')),
-            h(FaultInjectionTaskDetail, { key: `${cwd}:${dataRoot}:${injectionTask.run_id}:${injectionTask.task_id}:${injectionReload}`, runId: injectionTask.run_id, taskId: injectionTask.task_id, dataRoot, cwd, onSwitch: openTask, onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
+            h(FaultInjectionTaskDetail, { key: `${cwd}:${dataRoot}:${injectionTask.run_id}:${injectionTask.task_id}:${injectionReload}`, runId: injectionTask.run_id, taskId: injectionTask.task_id, inspect: injectionTask.inspect, dataRoot, cwd, onSwitch: openTask, onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
           : injectionRun ? (current?.run_id !== injectionRun ? h('div', { className: 'b05-card', style: { padding: 24 } }, h('p', { role: error ? 'alert' : 'status', style: { margin: '0 0 12px' } }, error || '正在读取所选分析任务的用例…'), h('div', { style: { display: 'flex', gap: 10 } }, error ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => { void load({ foreground: true }) } }, '重试读取用例') : null, h('button', { type: 'button', className: 'b03-task-action', onClick: back }, '返回选择任务')))
           : h(FaultInjectionPanel, { key: `${cwd}:${current.data_root ?? snapshot?.data_root}:${injectionRun}`, standalone: true, onBack: () => { back(); setInjectionPicking(true) }, runId: injectionRun, dataRoot: current.data_root ?? snapshot?.data_root, cwd, cases: testCases,
             initialCaseKeys: injectionDraft?.runId === injectionRun ? injectionDraft.caseKeys : [],

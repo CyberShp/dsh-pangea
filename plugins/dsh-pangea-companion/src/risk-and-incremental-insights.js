@@ -48,6 +48,14 @@ export function classifyRiskGrounding(risk) {
   }
 }
 
+export function checkedFileStatus(file) {
+  const { status, before_sha256: before, after_sha256: after } = file ?? {}
+  if (status !== 'modified' && status !== 'unchanged') return status || 'unknown'
+  if (!before) return 'baseline-missing'
+  if (![before, after].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value))) return 'unknown'
+  return (before.toLowerCase() === after.toLowerCase()) === (status === 'unchanged') ? status : 'unknown'
+}
+
 export function summarizeIncrementalInputs({ request = null, baseline = null, parentPlan = null, changes = null } = {}) {
   const parentRunId = request?.parent_run_id || baseline?.parent_run_id || ''
   if (!parentRunId) return null
@@ -57,7 +65,7 @@ export function summarizeIncrementalInputs({ request = null, baseline = null, pa
   const changedFiles = rawFiles.map(file => ({
     repo_id: file?.repo_id || '',
     path: file?.path || '',
-    status: file?.status || 'unknown',
+    status: checkedFileStatus(file),
     before_short: typeof file?.before_sha256 === 'string' ? file.before_sha256.slice(0, 8) : null,
     after_short: typeof file?.after_sha256 === 'string' ? file.after_sha256.slice(0, 8) : null,
   }))
@@ -78,7 +86,7 @@ export function summarizeIncrementalInputs({ request = null, baseline = null, pa
       declared: changedFiles.length || (Array.isArray(request?.changed_paths) ? request.changed_paths.length : 0),
       modified: changedFiles.filter(f => f.status === 'modified').length,
       unchanged: changedFiles.filter(f => f.status === 'unchanged').length,
-      missing: changedFiles.filter(f => ['deleted', 'baseline-missing', 'missing-both'].includes(f.status)).length,
+      missing: changedFiles.filter(f => !['modified', 'unchanged'].includes(f.status)).length,
     },
     note: typeof changes?.note === 'string' ? changes.note : '',
   }

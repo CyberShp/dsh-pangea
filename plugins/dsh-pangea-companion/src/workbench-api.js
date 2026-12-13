@@ -1,6 +1,7 @@
 import { requireAgentModel, requireExternalAnalysisProvider } from './agent-models.js'
 import { analysisOptions, SCENE_PROFILE } from './analysis-scenes.js'
 import path from 'node:path'
+import { taskBelongsToWorkspace } from './task-ownership.js'
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { attentionRequiredOutcome } from './acp-outcome.js'
 import { createAnalysisReview, supportsHostReview, MODEL_REVIEW_ENABLED } from './analysis-review.js'
@@ -482,7 +483,7 @@ async function homeRun(dataRoot, runId) {
   }
 }
 
-function homeTask(task, run) {
+function homeTask(task, run, workspace, dataRoot) {
   // Match TaskStore.reconcileRuns precedence without mutating persisted tasks.
   let status = task.status
   let executionStatus = task.execution_status
@@ -509,7 +510,8 @@ function homeTask(task, run) {
   const fields = ['task_id', 'workspace', 'data_root', 'title', 'repository', 'target', 'scenario', 'run_id',
     'workflow_version', 'execution_status', 'provider', 'active_conversation_id', 'conversations',
     'created_at', 'updated_at', 'launch_error', 'launch_error_code', 'terminal_error']
-  return { ...Object.fromEntries(fields.filter(key => Object.hasOwn(task, key)).map(key => [key, task[key]])), status,
+  return { ...Object.fromEntries(fields.filter(key => Object.hasOwn(task, key)).map(key => [key, task[key]])),
+    workspace, data_root: dataRoot, status,
     ...(executionStatus !== undefined ? { execution_status: executionStatus } : {}),
     ...(run?.workflow_version ? { workflow_version: run.workflow_version } : {}),
     ...(task.runtime_issue ? { runtime_issue: task.runtime_issue, execution_status: 'interrupted' } : {}),
@@ -529,8 +531,8 @@ export async function homeSnapshot({ cwd, dataRoot, tasks = [], cursor = 0, limi
   ])
   runIds.sort().reverse()
   const page = runIds.slice(pageCursor, pageCursor + pageLimit)
-  const localTask = task => task.workspace === root && task.data_root && path.resolve(task.data_root) === resolvedDataRoot
-  const requested = [...new Set([...page, ...tasks.filter(localTask).map(task => task.run_id).filter(Boolean)])]
+  const workspaceTasks = tasks.filter(task => taskBelongsToWorkspace(task, root, resolvedDataRoot))
+  const requested = [...new Set([...page, ...workspaceTasks.map(task => task.run_id).filter(Boolean)])]
   const summaries = new Map()
   // Bound filesystem fan-out for workspaces with many historical tasks.
   let next = 0
@@ -540,7 +542,7 @@ export async function homeSnapshot({ cwd, dataRoot, tasks = [], cursor = 0, limi
       summaries.set(runId, await homeRun(resolvedDataRoot, runId))
     }
   }))
-  const items = tasks.filter(task => task.workspace === root).map(task => homeTask(task, localTask(task) ? summaries.get(task.run_id) : null))
+  const items = workspaceTasks.map(task => homeTask(task, summaries.get(task.run_id) ?? null, root, resolvedDataRoot))
   const nextCursor = pageCursor + page.length
   return {
     status: 'ok', view: 'home', data_root: resolvedDataRoot,

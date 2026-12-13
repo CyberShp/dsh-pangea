@@ -2761,3 +2761,28 @@ test('createLiveVerificationRunner preserves turn-text candidate JSON validation
   assert.match(capturedRepairPrompt, /上一回合对话文本中输出了候选 JSON.*cmd-8888/)
   assert.match(capturedRepairPrompt, /submit-result --config "\/tmp\/scratch\/\.gateway\.json" --stdin/)
 })
+
+test('matching markers never identify an installed build and digest failures stay explicit', async t => {
+  const service = new LiveVerificationService({})
+  t.after(() => service.dispose())
+  const check = digest => service.runPreflight({
+    record: { mode: 'fault_injection', marker_strings: ['SAME'], target_pid: '123', package_sha256: 'a'.repeat(64) },
+    environment: { array: {} },
+    execLogged: async (target, command, options) => {
+      if (command.includes('PANGEA_PREFLIGHT_OK')) return { success: true, command_id: 'ssh', stdout: 'PANGEA_PREFLIGHT_OK\n' }
+      if (command.includes('grep')) return { success: true, exit_code: 0, command_id: 'marker' }
+      assert.equal(target, 'array')
+      assert.equal(command, "sha256sum -- '/proc/123/exe'")
+      assert.equal(options.phase, 'preflight')
+      return { success: Boolean(digest), exit_code: digest ? 0 : 127, command_id: 'sha', stdout: digest + '  /proc/123/exe\n' }
+    },
+  })
+  for (const digest of ['a'.repeat(64), 'b'.repeat(64), '', 'truncated']) {
+    const result = await check(digest)
+    assert.equal(result.ok, true)
+    assert.equal(result.baseline.binary_identity, 'unverified')
+    assert.equal(result.baseline.binary_source, 'process')
+    assert.equal(result.baseline.binary_sha256, digest.length === 64 ? digest : undefined)
+    assert.ok(result.command_ids.includes('sha'))
+  }
+})

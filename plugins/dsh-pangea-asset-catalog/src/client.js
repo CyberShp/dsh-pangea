@@ -425,7 +425,10 @@ window.__ModuleLoader__.load({
         const isCurrent = () => !signal?.aborted && currentView(view) && sequence === loadSequence.current
         setLoading(true)
         try {
-          const value = await requestState({ cwd, page, pageSize, type, status, kind, query, signal })
+          let value = await requestState({ cwd, page, pageSize, type, status, kind, query, signal })
+          if (isCurrent() && value.queue_recovery_pending) {
+            value = await requestAction({ cwd, action: 'resume-queue', page, pageSize, type, status, kind, query })
+          }
           if (!isCurrent()) return
           assetCache?.set(assetCacheKey(cwd, page, pageSize, type, status, kind, query), value)
           setError(''); setState(value)

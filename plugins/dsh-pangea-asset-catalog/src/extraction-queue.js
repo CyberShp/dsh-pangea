@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { dataRootFor } from './pangea-api.js'
+import { dataRootFor, extractionConfigRef } from './pangea-api.js'
 
 const TERMINAL = new Set(['completed', 'failed', 'needs_attention', 'interrupted', 'stopped', 'cancelled'])
 const ACTIVE = new Set(['preparing', 'queued', 'running', 'repairing', 'finalizing', 'stopping'])
@@ -18,6 +18,8 @@ export class AssetExtractionQueue {
     this.active = new Map()
     this.archiving = new Map()
     this.archived = new Set()
+    this.lastQueueOrder = 0
+    this.recoveredRoots = new Set()
     this.scheduled = false
     this.disposed = false
     this.timer = null
@@ -104,8 +106,16 @@ export class AssetExtractionQueue {
     const history = [...(previous?.history ?? [])]
     if (previous && previous.status !== 'started') history.push({ ...this.snapshot(previous), history: undefined })
     const queuedAt = new Date().toISOString()
-    const entry = { key, params: { ...params, dataRoot }, state: 'waiting', startPending: false,
-      record: { status: 'waiting', queued_at: queuedAt, history,
+    const queueOrder = Math.max(Date.now() * 1000 + 1, this.lastQueueOrder + 1)
+    this.lastQueueOrder = queueOrder
+    const requestId = params.requestId ?? randomUUID()
+    const configRef = extractionConfigRef(params)
+    const entry = { key, params: { ...params, dataRoot, requestId }, state: 'waiting', startPending: false,
+      record: { status: 'waiting', asset_id: params.assetId, request_id: requestId,
+        asset_revision: params.assetRevision ?? null,
+        queue_order: queueOrder,
+        cwd: typeof params.cwd === 'string' ? path.resolve(params.cwd) : undefined,
+        restart: params.restart === true, config_ref: configRef, queued_at: queuedAt, history,
         events: [{ at: queuedAt, label: '已加入提取队列，等待可用执行位置' }] } }
     this.persist(entry)
     this.entries.set(key, entry)
@@ -114,6 +124,59 @@ export class AssetExtractionQueue {
     return { completed: false, queued: true, reused: false, extraction_job: this.job(dataRoot, params.assetId) }
   }
   start(params) { return this.enqueue(params) }
+
+  needsRecovery(dataRoot) {
+    const root = path.resolve(dataRoot)
+    return !this.disposed && !this.recoveredRoots.has(root) && existsSync(path.join(root, '.pangea', 'asset-queue'))
+  }
+
+  /** Started requests can only settle their own result. Never dispatch them again. */
+  recover(dataRoot, cwd) {
+    const root = path.resolve(dataRoot)
+    const directory = path.join(root, '.pangea', 'asset-queue')
+    if (!this.needsRecovery(root)) return 0
+    let recovered = 0
+    const waiting = []
+    for (const file of readdirSync(directory, { withFileTypes: true })) {
+      const name = file.name
+      if (!file.isFile() || !name.endsWith('.json')) continue
+      let record
+      try { record = JSON.parse(readFileSync(path.join(directory, name), 'utf8')) } catch { continue }
+      if (!['waiting', 'started'].includes(record?.status) || typeof record.asset_id !== 'string' || !record.asset_id.trim()) continue
+      if (name !== path.basename(this.recordPath(root, record.asset_id)) || !record.request_id || !Array.isArray(record.events)) continue
+      if (typeof record.cwd !== 'string' || (cwd && record.cwd !== path.resolve(cwd))) continue
+      const settleOnly = record.status === 'started'
+      if (settleOnly) {
+        const previous = this.runtime.job(root, record.asset_id)
+        if (previous?.status !== 'interrupted' || !previous.action_id || previous.request_id !== record.request_id) continue
+      }
+      const key = this.key(dataRoot, record.asset_id)
+      if (this.entries.has(key) || this.archived.has(key)) continue
+      const config = record.config_ref && typeof record.config_ref === 'object' ? record.config_ref : {}
+      const params = { cwd: cwd || record.cwd, dataRoot: root, assetId: record.asset_id,
+        requestId: record.request_id, assetRevision: record.asset_revision, recovered: true, settleOnly,
+        providerId: typeof config.executor_id === 'string' ? config.executor_id : '',
+        agentModel: config.executor_id && typeof config.model_id === 'string' ? config.model_id : undefined,
+        model: config.executor_id || !config.model_id ? undefined : { provider: config.provider_id ?? '', model: config.model_id,
+          ...(typeof config.reasoning_effort === 'string' && config.reasoning_effort ? { reasoning_effort: config.reasoning_effort } : {}) },
+        restart: record.restart === true }
+      waiting.push({ key, params, record })
+    }
+    waiting.sort((left, right) => {
+      const order = Number(left.record.queue_order) - Number(right.record.queue_order)
+      return Number.isFinite(order) && order !== 0 ? order : String(left.record.queued_at ?? '').localeCompare(String(right.record.queued_at ?? ''))
+    })
+    for (const { key, params, record } of waiting) {
+      if (Number.isFinite(record.queue_order)) this.lastQueueOrder = Math.max(this.lastQueueOrder, record.queue_order)
+      const entry = { key, params, state: 'waiting', startPending: false, record }
+      this.entries.set(key, entry)
+      this.pending.push(entry)
+      recovered++
+    }
+    this.recoveredRoots.add(root)
+    if (recovered) this.schedule()
+    return recovered
+  }
 
   schedule() {
     if (this.disposed || this.scheduled) return

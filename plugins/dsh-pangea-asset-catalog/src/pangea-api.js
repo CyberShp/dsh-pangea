@@ -111,6 +111,15 @@ function waitUnlessStopped(job, operation) {
   })
 }
 
+// Retain IDs only. A model route can also contain credentials and endpoint details.
+const stringId = value => typeof value === 'string' ? value : ''
+export function extractionConfigRef({ providerId, agentModel, model }) {
+  if (providerId) return { executor_id: stringId(providerId), provider_id: '', model_id: stringId(agentModel) }
+  if (!model || typeof model !== 'object') return null
+  return { executor_id: '', provider_id: stringId(model.provider), model_id: stringId(model.model),
+    ...(stringId(model.reasoning_effort) ? { reasoning_effort: model.reasoning_effort } : {}) }
+}
+
 export class AssetActionRuntime {
   constructor(api, runner = runPangea, runtime = {}) {
     this.api = api
@@ -135,11 +144,18 @@ export class AssetActionRuntime {
     return !current || current === job
   }
   snapshot(job) {
+    const savedModel = job.providerId ? stringId(job.model) : job.model && typeof job.model === 'object'
+      ? { provider: stringId(job.model.provider), model: stringId(job.model.model),
+        ...(stringId(job.model.reasoning_effort) ? { reasoning_effort: job.model.reasoning_effort } : {}) }
+      : job.model
     return { status: pendingCleanup(job) && CLOSED_JOB_STATUSES.has(job.status) ? 'stopping' : job.status,
       started_at: job.startedAt, completed_at: job.completedAt,
       action_id: job.action?.action_id,
+      request_id: job.requestId,
+      asset_revision: job.assetRevision ?? null,
+      config_ref: job.configRef ?? null,
       session_id: job.ownerSessionId ?? job.sessionId, worker_id: job.sessionId,
-      provider_id: job.providerId, model: job.model, output: `${job.output ?? ''}${job.streamText ?? ''}`,
+      provider_id: job.providerId, model: savedModel, output: `${job.output ?? ''}${job.streamText ?? ''}`,
       error: [job.error, job.storageError, job.backgroundError].filter(Boolean).join('；') || undefined,
       storage_error: job.storageError ?? null, background_error: job.backgroundError ?? null,
       phase: job.phase, phase_label: PHASE_LABELS[job.phase] ?? job.phase,
@@ -288,9 +304,15 @@ export class AssetActionRuntime {
     if (operation === 'bind') args.push('--task-id', job.sessionId)
     return this.command(job, args)
   }
-  async start({ cwd, dataRoot, assetId, providerId = '', model, agentModel, restart = false }) {
+  async inputRevision(cwd, dataRoot, assetId) {
+    const detail = await this.runner({ cwd, args: ['assets', 'get', '--data-root', dataRoot, '--asset-id', assetId] })
+    if (detail.asset?.asset_id !== assetId || detail.asset.status === 'archived') throw new Error('资产不存在或已归档')
+    return detail.asset.input_revision
+  }
+  async start({ cwd, dataRoot, assetId, providerId = '', model, agentModel, restart = false,
+    requestId, assetRevision, recovered = false, settleOnly = false }) {
     // Reject retired executors before mutating an asset or replacing its saved job.
-    if (providerId) acpProviderOption(providerId)
+    if (providerId && !settleOnly) acpProviderOption(providerId)
     const resolvedDataRoot = dataRootFor(cwd, dataRoot)
     const key = `${path.resolve(resolvedDataRoot)}\n${assetId}`
     const active = this.jobs.get(key)
@@ -299,15 +321,53 @@ export class AssetActionRuntime {
     }
     if (active?.commandPending || active?.cleanupPending) throw new Error('原资产提取仍在结束，请稍后重试')
     const previous = this.job(resolvedDataRoot, assetId)
+    if (settleOnly && (!previous?.action_id || previous.request_id !== requestId || previous.status !== 'interrupted')) {
+      throw new Error('无法核对原资产提取请求，请手动确认是否重试')
+    }
+    const safeConfigRef = extractionConfigRef({ providerId, agentModel, model })
     const job = { history: previous ? [...(previous.history ?? []), { ...previous, history: undefined }] : [], events: [], cwd, dataRoot: resolvedDataRoot, assetId, status: 'preparing', startedAt: new Date().toISOString(),
+      requestId: typeof requestId === 'string' && requestId ? requestId : randomUUID(),
+      assetRevision: assetRevision ?? null, configRef: safeConfigRef,
       worker: active?.worker, ownerSessionId: active?.ownerSessionId, providerId, model: providerId ? agentModel : model,
       controller: new AbortController() }
+    if ((restart || settleOnly) && previous?.action_id && previous.status !== 'completed') job.action = { action_id: previous.action_id }
+    if (settleOnly) {
+      job.ownerSessionId = previous.session_id
+      job.sessionId = previous.worker_id
+    }
     job.setupDone = new Promise(resolve => { job.resolveSetup = resolve })
     this.jobs.set(key, job)
     clearInterval(active?.timer)
     try {
       this.phase(job, 'preparing')
       if (restart && active?.worker) await this.disposeWorker(active)
+      // A completed result may have landed after the host stopped observing the original session.
+      // Reconcile that exact saved action before the user's explicit restart can create a new one.
+      if (recovered && !settleOnly) {
+        const current = await this.inputRevision(cwd, resolvedDataRoot, assetId)
+        checkActive(job)
+        if (!assetRevision || assetRevision !== current) throw new Error('排队后资产已变更或修订不明，请确认后重新处理')
+      }
+      if ((restart || settleOnly) && previous?.action_id && previous.status !== 'completed') {
+        job.action = { action_id: previous.action_id }
+        let settled
+        try { settled = await this.adapter(job, 'settle') }
+        catch (error) {
+          checkActive(job)
+          if (settleOnly) throw new Error('未能确认原提取结果，未重新派发。请检查原会话后决定是否重新处理。')
+        }
+        // A local history write failure after successful settlement must never
+        // fall through to a fresh paid attempt.
+        if (settleOnly && !settled) throw new Error('原提取结果未返回，未重新派发')
+        if (settled) {
+          job.assetRevision = settled.asset?.revision ?? job.assetRevision
+          job.status = 'completed'
+          job.completedAt = new Date().toISOString()
+          this.record(job, '已从原提取请求取回并保存结果')
+          return { completed: true, asset: settled.asset, recovered: true }
+        }
+      }
+      job.action = undefined
       const prepared = await this.command(job, ['assets', 'extract', '--data-root', resolvedDataRoot, '--asset-id', assetId, ...(restart ? ['--restart'] : [])])
       if (!prepared.action) {
         if (!['available', 'awaiting_review', 'no_items'].includes(prepared.asset?.status)) throw new Error('资产未完成提取且没有返回提取任务')
@@ -318,6 +378,8 @@ export class AssetActionRuntime {
       }
       job.action = prepared.action
       job.sessionId = prepared.action.task_id || null
+      job.assetRevision = prepared.asset?.revision ?? job.assetRevision
+      this.record(job, '已保存本次提取请求身份')
       if (!job.sessionId) { job.worker = null; job.ownerSessionId = null }
       else if (job.worker && String(job.worker.id) === job.sessionId && !active?.controller?.signal.aborted) job.controller = active?.controller ?? job.controller
       if (job.sessionId) {

@@ -186,9 +186,9 @@ test('home refreshes bound tasks outside the report page and preserves runtime s
     assert.equal(snapshot.runs.next_cursor, 1)
     assert.equal(snapshot.runs.total, 2)
     assert.deepEqual(snapshot.tasks.items.map(item => [item.task_id, item.status]), [
-      ['task-run-a', 'completed'], ['active-acp', 'running'], ['lost-acp', 'needs_attention'], ['stopped', 'stopped'], ['launch-failed', 'failed'], ['different-root', 'running'],
+      ['task-run-a', 'completed'], ['active-acp', 'running'], ['lost-acp', 'needs_attention'], ['stopped', 'stopped'], ['launch-failed', 'failed'],
     ])
-    assert.equal(snapshot.tasks.items.length, 6)
+    assert.equal(snapshot.tasks.items.length, 5)
     assert.equal(snapshot.tasks.items[2].execution_status, 'interrupted')
     assert.equal(snapshot.tasks.items[2].needs_user_reason, '原执行身份无法确认')
   } finally { await rm(root, { recursive: true, force: true }) }

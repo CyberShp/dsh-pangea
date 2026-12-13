@@ -212,6 +212,8 @@ export function createLiveVerificationWorkspace(React) {
     const [transcriptFilter, setTranscriptFilter] = React.useState('all')
     const [transcriptPage, setTranscriptPage] = React.useState(1)
     const [verdictDrafts, setVerdictDrafts] = React.useState([])
+    const [cardPreview, setCardPreview] = React.useState(null)
+    React.useEffect(() => { setCardPreview(null) }, [activeTask?.id, activeTask?.updated_at, selectedVerdictIdx])
     const [syncToFi, setSyncToFi] = React.useState(true)
     const [envForm, setEnvForm] = React.useState(emptyEnvForm)
     const [envTests, setEnvTests] = React.useState({ host: { state: 'idle' }, array: { state: 'idle' } })
@@ -923,6 +925,8 @@ export function createLiveVerificationWorkspace(React) {
       const canConfirm = ['completed', 'blocked', 'confirmed'].includes(activeTask.status) && verdictDrafts.length > 0
       const activeIdx = Math.min(selectedVerdictIdx, Math.max(0, verdictDrafts.length - 1))
       const currentVerdict = verdictDrafts[activeIdx] || null
+      const preview = cardPreview?.verify_id === activeTask.id && cardPreview.target_key === currentVerdict?.target_key ? cardPreview : null
+      const baseline = activeTask.preflight?.baseline
       const jumpToCmd = cmdId => {
         const reversedAll = [...transcript].reverse()
         const idx = reversedAll.findIndex(item => item.command_id === cmdId)
@@ -995,6 +999,9 @@ export function createLiveVerificationWorkspace(React) {
             h('span', { className: `pangea-lv-pill ${!activeTask.preflight.ok ? 'danger' : (activeTask.preflight.warnings?.length ? 'warn' : 'good')}` },
               `Stage-0 在位预检：${!activeTask.preflight.ok ? '阻断' : (activeTask.preflight.warnings?.length ? '通过（有提醒）' : '通过')}`),
             activeTask.preflight.baseline?.binary_path ? h('span', { style: { color: '#5e6773', fontSize: 12 } }, `${activeTask.preflight.baseline.binary_path}${activeTask.preflight.baseline.pid ? ` (PID ${activeTask.preflight.baseline.pid})` : ''}`) : null) : null,
+          activeTask.mode === 'fault_injection' && activeTask.preflight ? h('div', { style: { width: '100%', overflowWrap: 'anywhere', fontSize: 12 } },
+            h('strong', null, '设备版本未核实 · '), '桩标记和安装包摘要无法单独证明运行版本。 ',
+            baseline?.binary_sha256 ? h('code', null, (baseline.binary_source === 'process' ? '进程映像' : '设备文件') + ' SHA-256 ' + baseline.binary_sha256) : '未能获取运行文件摘要') : null,
           activeTask.cleanup ? h('span', { className: 'pangea-lv-strip-item' },
             h('span', { className: `pangea-lv-pill ${activeTask.cleanup.status === 'ok' ? 'good' : 'danger'}` }, `宿主兜底清理与进程对账：${activeTask.cleanup.status === 'ok' ? '正常' : '异常'}`),
             activeTask.cleanup.post_check ? h('span', { style: { color: '#5e6773', fontSize: 12 } }, `进程${activeTask.cleanup.post_check.process_alive ? '存活' : '未运行'} · PID ${activeTask.cleanup.post_check.baseline_pid || '?'} → ${activeTask.cleanup.post_check.after_pid || '?'}`) : null) : null,
@@ -1087,19 +1094,33 @@ export function createLiveVerificationWorkspace(React) {
                         currentVerdict.evidence_command_ids.map(cid => h('button', { key: cid, type: 'button', className: 'pangea-lv-cmd-chip', onClick: () => jumpToCmd(cid) }, cid))) : null,
                       h('label', { className: 'pangea-lv-field' }, h('span', null, '实际观察现象与备注'),
                         h('textarea', { value: currentVerdict.observed_behavior || currentVerdict.notes || '', onChange: e => setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, observed_behavior: e.target.value } : v)) }))) : null),
+                  preview ? h('section', { 'aria-label': '能力卡预览', style: { background: '#f6f8fa', padding: 12, overflowWrap: 'anywhere' } },
+                    h('strong', null, preview.card.title + ' · ' + preview.target_key),
+                    h('p', null, '使用已保存结论 · ' + (LIVE_VERDICT_LABELS[preview.verdict] || preview.verdict)),
+                    h('div', null, '适用版本 · ' + preview.card.version_match),
+                    [['precheck', '前置检查'], ['execute', '执行'], ['verify_effect', '观测'], ['cleanup', '清理']].map(([slot, label]) =>
+                      h('div', { key: slot, style: { marginTop: 8 } }, h('strong', null, label),
+                        preview.card[slot].length ? preview.card[slot].map((step, idx) => h('div', { key: idx },
+                          h('code', null, '[' + step.target + '] ' + step.command), step.expect ? ' · ' + step.expect : null)) : ' · 未记录')),
+                    preview.shared_cleanup.length ? h('p', null, '共享清理 · ' + preview.shared_cleanup.join('、')) : null,
+                    preview.warnings.map(text => h('p', { key: text, style: { color: '#935411' } }, text)),
+                    h('button', { type: 'button', className: 'lv-btn', disabled: busy || !preview.can_save,
+                      onClick: () => void handleExtractCard(activeTask.id, preview.target_key, preview, false) }, '保存草稿'),
+                    preview.eligible ? h('button', { type: 'button', className: 'lv-btn primary', disabled: busy,
+                      onClick: () => void handleExtractCard(activeTask.id, preview.target_key, preview, true) }, '核对证据并转正') : null) : null,
                   h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginTop: 12, paddingTop: 10, borderTop: '1px solid #eef0f3' } },
                     (activeTask.fault_injection_task_id || activeTask.fault_injection_build_id) ? h('label', { style: { display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 } },
                       h('input', { type: 'checkbox', checked: syncToFi && !(activeTask.status === 'blocked' || activeTask.preflight?.ok === false), disabled: activeTask.status === 'blocked' || activeTask.preflight?.ok === false, onChange: e => setSyncToFi(e.target.checked) }),
                       (activeTask.status === 'blocked' || activeTask.preflight?.ok === false) ? '预检已阻断，不能同步为实测通过/排除' : '将各条实测结果同步到对应的来源打桩任务') : h('span'),
                     h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                      ['completed', 'confirmed'].includes(activeTask.status) && activeTask.preflight?.ok !== false
+                      currentVerdict && ['completed', 'confirmed'].includes(activeTask.status) && activeTask.preflight?.ok !== false
                         ? h('button', {
                             type: 'button',
                             className: 'lv-btn',
                             disabled: busy,
                             'data-testid': 'lv-extract-card-btn',
-                            onClick: () => void handleExtractCard(activeTask.id),
-                          }, '一键提炼存入本地知识包')
+                            onClick: () => void handleExtractCard(activeTask.id, currentVerdict.target_key),
+                          }, '预览本目标能力卡')
                         : null,
                       h('button', { type: 'button', className: 'lv-btn primary', disabled: busy, onClick: () => void handleConfirmVerdicts() }, activeTask.status === 'confirmed' ? '更新归档结论' : '确认归档'))))
           ) : detailTab === 'transcript' ? (
@@ -1263,20 +1284,24 @@ export function createLiveVerificationWorkspace(React) {
       } finally { setBusy(false) }
     }
 
-    const handleExtractCard = async verifyId => {
+    const handleExtractCard = async (verifyId, targetKey, preview = null, promote = false) => {
+      setCardPreview(null)
       setBusy(true); setError(''); setNotice('')
       try {
         const res = await apiRequest('/api/pangea-companion/live-verification', {
           method: 'POST',
           body: JSON.stringify({
-            action: 'extract-card',
+            action: preview ? 'extract-card' : 'preview-card',
+            target_key: targetKey,
+            preview_revision: preview?.preview_revision,
             cwd,
             data_root: dataRoot || undefined,
             verify_id: verifyId,
-            promote: true,
+            promote,
           }),
         })
         if (res.verify_engine) setVerifyEngine(res.verify_engine)
+        if (!preview) { setCardPreview(res.extracted); return }
         const card = res.extracted?.card
         const promoted = res.extracted?.promoted
         setNotice(promoted

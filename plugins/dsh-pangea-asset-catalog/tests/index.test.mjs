@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Readable } from 'node:stream'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 
-import { apply, extractionJobs, importAndExtract, listOptions } from '../src/index.js'
+import { apply, extractionJobs, importAndExtract, listOptions, runPangea } from '../src/index.js'
 import { AssetExtractionQueue } from '../src/extraction-queue.js'
+
+const realPangea = { skip: !process.env.PANGEA_TEST_PYTHON }
 
 test('normalizes asset pagination filters for the public API', () => {
   assert.deepEqual(
@@ -129,6 +134,76 @@ test('retired Claude Code HTTP import and extraction reject before entering the 
     assert.match(response.body.error, /Claude Code 支持已移除/)
   }
   assert.equal(enqueue.mock.callCount(), 0)
+})
+
+test('HTTP service restart replays exactly three unstarted requests from a five asset two-slot queue', realPangea, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-asset-recovery-route-'))
+  const dataRoot = path.join(root, 'data')
+  await writeFile(path.join(root, '.workspace-placeholder'), '')
+  const workspaceMarker = path.join(root, '.agents', 'pangea', 'dsh.md')
+  const { mkdir } = await import('node:fs/promises')
+  await mkdir(path.dirname(workspaceMarker), { recursive: true })
+  await writeFile(workspaceMarker, 'isolated integration workspace\n')
+  const assetIds = []
+  const starts = []
+  let route, dispose
+  const oldQueue = new AssetExtractionQueue({
+    job: () => null,
+    start: params => { starts.push(params.assetId); return new Promise(() => {}) },
+    stop: async () => ({ stopped: true }),
+  }, { concurrency: 2, pollIntervalMs: 10000 })
+  t.after(async () => { oldQueue.dispose(); dispose?.(); await rm(root, { recursive: true, force: true }) })
+  for (let index = 0; index < 5; index += 1) {
+    const source = path.join(root, `coverage-${index}.json`)
+    await writeFile(source, JSON.stringify({ status: 'no_data' }))
+    const imported = await runPangea({ cwd: root, args: ['assets', 'import', '--data-root', dataRoot,
+      '--path', source, '--type', 'coverage', '--title', `恢复资产 ${index + 1}`] })
+    assetIds.push(imported.asset_id)
+  }
+  const revisions = []
+  for (let index = 0; index < assetIds.length; index += 1) {
+    const detail = await runPangea({ cwd: root, args: ['assets', 'get', '--data-root', dataRoot, '--asset-id', assetIds[index]] })
+    revisions.push(detail.asset.input_revision)
+  }
+  for (let index = 0; index < assetIds.length; index += 1) {
+    oldQueue.enqueue({ cwd: root, dataRoot, assetId: assetIds[index], assetRevision: revisions[index], requestId: `recovery-request-${index + 1}` })
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(starts.length, 2, 'the old process had dispatched only the first two assets')
+  oldQueue.dispose()
+
+  await apply({
+    on: () => () => {}, tools: { register: () => () => {} }, apiProxy: {},
+    webServer: { register(value) { route = value; return () => {} } },
+    effect(factory) { dispose = factory() },
+  })
+  async function request(method, url) {
+    const req = Readable.from(method === 'POST' ? [Buffer.from(JSON.stringify({ action: 'resume-queue' }))] : [])
+    req.method = method; req.url = url; req.headers = { 'sec-fetch-site': 'same-origin' }
+    const response = {}
+    await route.handler(req, { writeHead(status) { response.status = status }, end(body) { response.body = JSON.parse(body) } })
+    assert.equal(response.status, 200, JSON.stringify(response.body))
+    return response.body
+  }
+  const base = `/api/pangea-asset-catalog/state?cwd=${encodeURIComponent(root)}&data_root=${encodeURIComponent(dataRoot)}`
+  assert.equal((await request('GET', base)).queue_recovery_pending, true)
+  assert.equal((await request('POST', base)).queue_recovery_pending, false)
+  await request('POST', base)
+  const until = Date.now() + 12000
+  let jobs
+  do {
+    const query = new URLSearchParams({ cwd: root, data_root: dataRoot, jobs_only: '1' })
+    for (const id of assetIds) query.append('asset_id', id)
+    jobs = (await request('GET', `/api/pangea-asset-catalog/state?${query}`)).jobs
+    if (assetIds.slice(2).every(id => jobs[id]?.status === 'completed')) break
+    await new Promise(resolve => setTimeout(resolve, 25))
+  } while (Date.now() < until)
+  assert.deepEqual(assetIds.slice(0, 2).map(id => jobs[id]?.status), ['interrupted', 'interrupted'])
+  assert.deepEqual(assetIds.slice(2).map(id => jobs[id]?.status), ['completed', 'completed', 'completed'])
+  for (let index = 2; index < assetIds.length; index += 1) {
+    const record = JSON.parse(await (await import('node:fs/promises')).readFile(oldQueue.recordPath(dataRoot, assetIds[index]), 'utf8'))
+    assert.equal(record.request_id, `recovery-request-${index + 1}`)
+  }
 })
 
 test('materializeImportSource writes merged files into isolated slots preserving duplicate names and validates limits', async () => {

@@ -123,8 +123,8 @@ test('summarizeRun projects incremental SHA256 change summary and ignores symlin
     mode: 'changed-files',
     source_policy: 'current-working-tree',
     baseline_files: [
-      { repo_id: 'storage', path: 'tls/handshake.c', sha256: '11111111aaaa' },
-      { repo_id: 'storage', path: 'tls/cert.c', sha256: '22222222bbbb' },
+      { repo_id: 'storage', path: 'tls/handshake.c', sha256: '1'.repeat(64) },
+      { repo_id: 'storage', path: 'tls/cert.c', sha256: '2'.repeat(64) },
     ],
   }))
   await writeFile(path.join(incDir, 'parent-plan.json'), JSON.stringify({
@@ -132,8 +132,8 @@ test('summarizeRun projects incremental SHA256 change summary and ignores symlin
   }))
   await writeFile(path.join(incDir, 'changes.json'), JSON.stringify({
     changed_files: [
-      { repo_id: 'storage', path: 'tls/handshake.c', status: 'modified', before_sha256: '11111111aaaa', after_sha256: '99999999cccc' },
-      { repo_id: 'storage', path: 'tls/cert.c', status: 'unchanged', before_sha256: '22222222bbbb', after_sha256: '22222222bbbb' },
+      { repo_id: 'storage', path: 'tls/handshake.c', status: 'modified', before_sha256: '1'.repeat(64), after_sha256: '9'.repeat(64) },
+      { repo_id: 'storage', path: 'tls/cert.c', status: 'unchanged', before_sha256: '2'.repeat(64), after_sha256: '2'.repeat(64) },
     ],
     rules_changed: false,
     note: '字节变化只描述用户指定文件。',
@@ -169,4 +169,14 @@ test('case evidence and feasibility projections use actionable Chinese guidance 
   assert.match(basis.disclaimer, /目标覆盖缺口/)
   assert.match(feasibility.disclaimer, /环境或打桩条件/)
   assert.match(summary.disclaimer, /执行准备度分布/)
+})
+
+test('a declared change without matching full digests is excluded from measured modifications', () => {
+  const after = 'a'.repeat(64)
+  const changed_files = [null, '1234', after.toUpperCase(), 'b'.repeat(64)].map(before => ({
+    status: 'modified', before_sha256: before, after_sha256: after,
+  }))
+  const summary = summarizeIncrementalInputs({ request: { parent_run_id: 'p', mode: 'changed-files' }, changes: { changed_files } })
+  assert.deepEqual(summary.counts, { declared: 4, modified: 1, unchanged: 0, missing: 3 })
+  assert.deepEqual(summary.changed_files.map(f => f.status), ['baseline-missing', 'unknown', 'unknown', 'modified'])
 })

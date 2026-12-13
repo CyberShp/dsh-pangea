@@ -1693,6 +1693,47 @@ export class FaultInjectionService {
     }
     return repositories
   }
+  async inspectReuse(dataRoot, run, taskId, { input, defaults } = {}) {
+    const previous = await this.read(dataRoot, run.run_id, taskId)
+    const known = defaults ?? await this.defaults(dataRoot, run)
+    const blockers = [], reasons = []
+    const file = await this.resolveSavedResultFile(await this.directory(dataRoot, run.run_id, taskId))
+    const sha256 = file ? hash(await readFile(file)) : null
+    if (activeStates.has(previous.status)) blockers.push('请先停止当前任务')
+    if (!sha256 || previous.result_sha256 !== sha256) blockers.push('已保存的生成结果缺失或摘要不一致')
+    const keys = input?.case_keys ?? previous.case_keys
+    const sameKeys = (a, b) => a.length === b.length && new Set(a).size === a.length && a.every(key => b.includes(key))
+    if (!sameKeys(keys, previous.case_keys)) blockers.push('用例范围与原任务不一致')
+    const caseHashes = keys.map(key => {
+      const current = (run.details?.test_cases ?? []).filter(item => caseIdentity(item) === key)
+      const old = previous.cases.filter(item => caseIdentity(item) === key)
+      if (current.length !== 1 || old.length !== 1) {
+        blockers.push('用例缺失或身份重复 · ' + key)
+        return null
+      }
+      const digest = caseContentHash(current[0])
+      if (digest !== (old[0].content_hash || caseContentHash(old[0]))) reasons.push('用例内容已变化 · ' + key)
+      return digest
+    })
+    const original = previous.source_repositories
+    const repoIds = (input?.repositories ?? (input ? known.repositories : original)).map(repo => repo.repo_id)
+    if (!sameKeys(repoIds, original.map(repo => repo.repo_id))) blockers.push('仓库范围与原任务不一致')
+    const repositories = original.map(repo => {
+      const current = known.repositories.find(item => item.repo_id === repo.repo_id)?.source
+      const old = previous.repositories.find(item => item.repo_id === repo.repo_id)
+      if (!current?.commit || !current.path) blockers.push(repo.repo_id + ' 当前 Git 基线不可用')
+      else if (current.path !== (old?.source_path || repo.source?.path || repo.source_path)) blockers.push(repo.repo_id + ' 仓库路径已改变')
+      if (!old?.base_commit) reasons.push(repo.repo_id + ' 缺少原基线')
+      return { repo_id: repo.repo_id, path: current?.path, before: old?.base_commit, after: current?.commit, dirty: current?.dirty }
+    })
+    const delivery_mode = normalizeDeliveryMode((input ?? previous).delivery_mode)
+    const build_variant = normalizeBuildVariant((input ?? previous).build_variant)
+    if (delivery_mode !== normalizeDeliveryMode(previous.delivery_mode) ||
+        build_variant !== normalizeBuildVariant(previous.generated_variant ?? previous.build_variant)) reasons.push('交付形态或构建变体已变化')
+    const plan = { case_keys: keys, repositories, delivery_mode, build_variant, blockers, reasons,
+      can_reuse: !blockers.length && !reasons.length, can_reference: !blockers.length }
+    return { ...plan, revision: hash(JSON.stringify([run.run_id, taskId, plan, caseHashes, sha256])), sha256 }
+  }
   async start({ dataRoot, run, input, cwd }, { requireReceipt = true } = {}) {
     const keys = input.case_keys
     const cases = run.details?.test_cases ?? []
@@ -1723,7 +1764,10 @@ export class FaultInjectionService {
       if (!id(taskId)) throw serviceError(`${label}任务标识无效`)
       const file = await this.resolveSavedResultFile(await this.directory(dataRoot, run.run_id, taskId))
       if (!file) throw serviceError(`${label}任务没有已保存的生成结果，请重新生成`)
-      return { task_id: taskId, file, sha256: hash(await readFile(file)) }
+      const plan = await this.inspectReuse(dataRoot, run, taskId, { input, defaults })
+      if (input.reuse_revision && input.reuse_revision !== plan.revision) throw serviceError('复用条件已变化，请重新核对', 409)
+      if (!plan.can_reference || (input.reuse_task_id && !plan.can_reuse)) throw serviceError([...plan.blockers, ...plan.reasons].join('；'), 409)
+      return { task_id: taskId, file, sha256: plan.sha256 }
     }
     const reused = await savedResult(input.reuse_task_id, '复用')
     const reference = reused ? null : await savedResult(input.reference_task_id, '参考')
@@ -1749,6 +1793,7 @@ export class FaultInjectionService {
       name: String(input.name || selected[0].title || '打桩任务').slice(0, 100), pipeline_url: defaults.pipeline_url || '',
       delivery_mode: normalizeDeliveryMode(input.delivery_mode),
       build_variant: normalizeBuildVariant(input.build_variant),
+      generated_variant: normalizeBuildVariant(input.build_variant),
       branch: [...new Set(selectedRepositories.map(repo => repo.personal_branch).filter(Boolean))].join('、'),
       case_keys: keys, cases: selected,
       analysis_context: run.analysis_context ?? extractAnalysisContext(run, selected), repositories: [], source_repositories: selectedRepositories,
@@ -1797,6 +1842,9 @@ export class FaultInjectionService {
         }
         const currentBranch = await this.git(sourcePath, ['branch', '--show-current'], signal)
         const baseCommit = await this.git(sourcePath, ['rev-parse', '--verify', 'HEAD^{commit}'], signal)
+        if ((record.reused_from || record.reference_from) && (baseCommit !== source.source?.commit || sourcePath !== source.source?.path)) {
+          throw serviceError('仓库或基线已变化，请重新核对打桩复用条件')
+        }
         const dirty = Boolean(await this.git(sourcePath, ['status', '--porcelain'], signal))
         source.working_tree_dirty = dirty
         const ancestorInjections = await this.findAncestorInjectionCommits(dataRoot, source.repo_id, sourcePath, baseCommit, signal)
@@ -1847,6 +1895,7 @@ export class FaultInjectionService {
     if (record.reused_from) {
       // Apply an earlier task's saved result to this fresh checkout; no model call.
       const bytes = await readFile(record.reused_from.file)
+      if (hash(bytes) !== record.reused_from.sha256) throw serviceError('复用结果已改变，请重新核对')
       generated = JSON.parse(bytes.toString('utf8'))
       await writeFile(outputPath, bytes)
     } else {
@@ -1854,7 +1903,9 @@ export class FaultInjectionService {
       let referencePath = null
       if (record.reference_from) {
         referencePath = path.join(scratchDirectory, 'reference-result.json')
-        await writeFile(referencePath, await readFile(record.reference_from.file))
+        const bytes = await readFile(record.reference_from.file)
+        if (hash(bytes) !== record.reference_from.sha256) throw serviceError('参考结果已改变，请重新核对')
+        await writeFile(referencePath, bytes)
       }
       const validateOutput = async candidate => {
         const clone = structuredClone(candidate)
@@ -1923,6 +1974,15 @@ export class FaultInjectionService {
     }
     record.result = { ...generated }; delete record.result.edits
     await this.save(directory, record)
+    if (record.reused_from && !isRevalidate) {
+      // Validate all repositories before staging the first one.
+      for (const repo of record.repositories) {
+        const edits = generated.edits.filter(edit => edit.repo_id === repo.repo_id)
+        try { await applyInjectionEdits(repo.path, edits, { dryRun: true }) }
+        catch (error) { throw serviceError('复用的结果与当前源码不一致：' + error.message + '。请用“参考上次结果重新生成”') }
+      }
+      record.notices.push('已在隔离副本上试应用通过。请重新构建并核验，本次不继承历史实测结论。')
+    }
     for (const repo of record.repositories) {
       signal?.throwIfAborted?.()
       if (isRevalidate) {
@@ -2656,14 +2716,15 @@ export class FaultInjectionService {
   }
   // mode: 'regenerate' (fresh generation), 'reference' (generation starting from
   // this task's saved result) or 'reuse' (apply the saved result; no model call).
-  async retry(dataRoot, runId, taskId, cwd, { mode = 'regenerate' } = {}) {
+  async retry(dataRoot, runId, taskId, cwd, { mode = 'regenerate', run, revision } = {}) {
+    if (run && run.run_id !== runId) throw serviceError('打桩任务与当前分析不一致', 409)
     const previous = await this.read(dataRoot, runId, taskId)
     if (activeStates.has(previous.status)) throw serviceError('请先停止当前任务')
     if (!['regenerate', 'reference', 'reuse'].includes(mode)) throw serviceError('未知重试方式')
     if (mode !== 'regenerate' && !previous.result_saved) throw serviceError('该任务没有已保存的生成结果，请重新生成')
     return this.start({ dataRoot, cwd,
-      run: { run_id: runId, analysis_context: previous.analysis_context ?? null, source_snapshot: { repositories: previous.source_repositories.map(repo => ({ repo_id: repo.repo_id })) }, details: { test_cases: previous.cases } },
-      input: { case_keys: previous.case_keys, repositories: previous.source_repositories.map(repo => ({ repo_id: repo.repo_id })),
+      run: run ?? { run_id: runId, analysis_context: previous.analysis_context ?? null, source_snapshot: { repositories: previous.source_repositories.map(repo => ({ repo_id: repo.repo_id })) }, details: { test_cases: previous.cases } },
+      input: { case_keys: previous.case_keys, reuse_revision: revision, repositories: previous.source_repositories.map(repo => ({ repo_id: repo.repo_id })),
         baseline_acknowledged: previous.baseline_acknowledged, provider_id: previous.provider_id, agent_model: previous.agent_model, instructions: previous.instructions,
         delivery_mode: previous.delivery_mode, build_variant: previous.build_variant,
         pipeline_url: previous.pipeline_url, name: previous.name,

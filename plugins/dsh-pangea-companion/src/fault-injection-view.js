@@ -408,7 +408,8 @@ export function createFaultInjectionPanel(React) {
 
 export function createFaultInjectionTaskDetail(React) {
   const h = React.createElement
-  return function FaultInjectionTaskDetail({ runId, taskId, dataRoot, cwd, onSwitch, onOpenBuild, onOpenLiveVerification }) {
+  return function FaultInjectionTaskDetail({ runId, taskId, inspect = false, dataRoot, cwd, onSwitch, onOpenBuild, onOpenLiveVerification }) {
+    const [reuse, setReuse] = React.useState(null)
     const [task, setTask] = React.useState(null)
     const [profileKey, setProfileKey] = React.useState('')
     const drafts = React.useRef({})
@@ -426,6 +427,15 @@ export function createFaultInjectionTaskDetail(React) {
       request().then(value => { if (live) setTask(value.task) }).catch(reason => { if (live) setError(reason.message) })
       return () => { live = false }
     }, [scope])
+    React.useEffect(() => {
+      let live = true
+      setReuse(null)
+      if (inspect && task?.result_saved && !busy(task)) {
+        request({ action: 'inspect-reuse' }).then(value => { if (live) setReuse(value.plan) })
+          .catch(reason => { if (live) setError(reason.message) })
+      }
+      return () => { live = false }
+    }, [scope, inspect, task?.result_saved, task?.status, task?.build_variant])
     const running = busy(task)
     React.useEffect(() => {
       if (!running) return
@@ -455,6 +465,7 @@ export function createFaultInjectionTaskDetail(React) {
       setWorking(true); setError(''); setNotice('')
       try {
         const value = await request({ action, ...extra })
+        if (action === 'inspect-reuse') { setReuse(value.plan); return }
         if (value.task.id !== taskId) { onSwitch(value.task); return }
         setTask(value.task)
         if (['configure', 'verify'].includes(action)) setNotice('已保存')
@@ -506,10 +517,22 @@ export function createFaultInjectionTaskDetail(React) {
         Array.isArray(task.notices) && task.notices.length ? h('div', { role: 'status', className: 'pangea-fi-banner warn', style: { display: 'block' } }, task.notices.map((text, index) => h('p', { key: index, style: { margin: index ? '6px 0 0' : 0 } }, text))) : null,
         task.reused_from ? h('p', { className: 'b05-subtle', style: { fontSize: 12 } }, '本任务直接复用了已留存的生成结果，未调用模型。') : null,
         task.telemetry ? h('p', { className: 'b05-subtle', style: { fontSize: 12, margin: '6px 0 0' } }, `执行账本：模型轮次 ${task.telemetry.turns ?? 0} · 工具调用 ${task.telemetry.tool_calls ?? 0} 次 · 上下文压缩 ${task.telemetry.compactions ?? 0} 次${task.telemetry.budget_wrapup_triggered ? ' · 已触发探索预算收口' : ''}`) : null,
+        !running && task.result_saved ? h('section', { className: 'pangea-fi-repo-box', 'aria-label': '打桩复用核对' },
+          h('button', { type: 'button', disabled: working, onClick: () => act('inspect-reuse') }, reuse ? '重新核对复用条件' : '核对打桩复用'),
+          reuse ? h('div', { style: { fontSize: 13, overflowWrap: 'anywhere' } },
+            h('p', null, '本次操作包含原打桩任务全部 ' + reuse.case_keys.length + ' 条用例 · ' + reuse.case_keys.join('、')),
+            h('p', null, DELIVERY_MODE_LABELS[reuse.delivery_mode] + ' · ' + BUILD_VARIANT_LABELS[reuse.build_variant] + ' · 仅使用已提交的 HEAD，新包需重新实测。'),
+            reuse.repositories.map(repo => h('div', { key: repo.repo_id }, repo.repo_id + ' · ' + (repo.path || '仓库不可用'),
+              h('code', null, ' ' + (repo.before?.slice(0, 12) || '未知') + ' → ' + (repo.after?.slice(0, 12) || '未知')),
+              repo.before !== repo.after ? ' · 基线已变化' : '', repo.dirty ? ' · 未提交改动不参与' : '')),
+            [...reuse.blockers, ...reuse.reasons].map((reason, i) => h('p', { key: i, className: 'pangea-fi-banner warn' }, reason)),
+            reuse.can_reuse ? h('p', null, '用例、仓库和交付形态一致。先在独立副本试应用，失败时停止，不会自动调用模型。') : null,
+            h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+              h('button', { type: 'button', disabled: working || !reuse.can_reuse, onClick: () => act('reuse-result', { reuse_revision: reuse.revision }) }, '试应用并复用（不调用模型）'),
+              h('button', { type: 'button', disabled: working || !reuse.can_reference, onClick: () => act('retry-with-reference', { reuse_revision: reuse.revision }) }, '参考上次结果重新生成（调用模型）'))) : null)
+          : inspect && !running ? h('p', null, '当前打桩任务没有可复用的生成结果。') : null,
         ['failed', 'cancelled', 'interrupted'].includes(task.status) && !task.generation_complete ? h('div', { style: { marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 8 } },
           task.result_saved ? h('button', { type: 'button', className: 'primary', disabled: working, onClick: () => act('revalidate') }, '原地重新验收（不调用模型）') : null,
-          task.result_saved ? h('button', { type: 'button', style: { marginLeft: 0 }, disabled: working, onClick: () => act('reuse-result') }, '直接复用已留存的生成结果（不调用模型）') : null,
-          task.result_saved ? h('button', { type: 'button', style: { marginLeft: 0 }, disabled: working, onClick: () => act('retry-with-reference') }, '参考上次结果重新生成') : null,
           h('button', { type: 'button', className: task.result_saved ? '' : 'primary', style: { marginLeft: 0 }, disabled: working, onClick: () => act('retry') }, '沿用本任务配置重新生成')) : null,
         includable ? h('section', { className: 'pangea-fi-repo-box', style: { marginTop: 14 } },
           h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
@@ -521,7 +544,6 @@ export function createFaultInjectionTaskDetail(React) {
                   : '本任务只保存打桩补丁与执行说明，可与其他打桩任务一起按当前分析目录 HEAD 合成并推送到个人分支。')),
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
               onOpenBuild ? h('button', { type: 'button', className: 'btn primary', disabled: working, onClick: () => onOpenBuild({ run_id: task.run_id, task_id: task.id }) }, '加入出包 / 推送个人分支') : null,
-              task.result_saved ? h('button', { type: 'button', style: { marginLeft: 0 }, disabled: working, onClick: () => act('retry-with-reference') }, '参考上次结果重新生成') : null,
               h('button', { type: 'button', style: { marginLeft: 0 }, disabled: working, onClick: () => act('retry') }, '沿用本任务配置重新生成')))) : null,
         task.result ? (() => {
           const delivery = task.result?.delivery || null

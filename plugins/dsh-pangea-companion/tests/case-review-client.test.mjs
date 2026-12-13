@@ -6,14 +6,14 @@ import { filterTestCases } from '../src/case-review-projection.js'
 import { sourceFirstProjection } from '../src/source-first-projection.js'
 
 const nodes = tree => Array.isArray(tree) ? tree.flatMap(nodes) : tree && typeof tree === 'object' ? [tree, ...(tree.children || []).flatMap(nodes)] : []
-async function fixture(items, { reviews, filters, exportScope, fetch, onEffect, requestLiveVerification } = {}) {
+async function fixture(items, { reviews, filters, exportScope, fetch, onEffect, requestLiveVerification, requestFaultInjection } = {}) {
   const current = { run_id: 'run-a', data_root: '/data', workflow_version: 'source-first-v1', terminal: true, lifecycle_status: 'complete', details: { test_cases: items } }
   const task = { task_id: 'task-a', run_id: 'run-a', title: 'TLS', data_root: '/data', status: 'completed' }
   const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run-a', 5: 'task-a', 16: { type: 'cases' }, ...(filters ? { 84: filters } : {}), ...(reviews ? { 86: { ...reviews, scope: '/workspace\u0000/data\u0000run-a' } } : {}), ...(exportScope ? { 89: exportScope } : {}) }
   let cursor = 0, client, copied = ''
   const react = { Fragment: 'fragment', createElement: (type, props, ...children) => ({ type, props: props || {}, children }), useEffect(fn, deps) { onEffect?.(fn, deps) }, useMemo: fn => fn(), useCallback: fn => fn, useRef: value => ({ current: value }), useState(initial) { const key = cursor++; if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] } }
   vm.runInNewContext(await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'), { URLSearchParams, AbortController, console, fetch, navigator: { clipboard: { async writeText(value) { copied = value } } }, window: { __ModuleLoader__: { load: spec => { client = spec.factory(name => name === 'react' ? react : {}) } } } })
-  const ctx = { pangea: { registerPage() {}, requestLiveVerification }, effect: fn => fn() }
+  const ctx = { pangea: { registerPage() {}, requestLiveVerification, requestFaultInjection }, effect: fn => fn() }
   const render = (visible = true) => { cursor = 0; return nodes(client.PangeaPanel({ ctx, scope: { cwd: '/workspace' }, visible })) }
   return { states, render, copied: () => copied }
 }
@@ -166,9 +166,11 @@ test('returning to the same Run refreshes verification badges even with an uncha
 
 test('risk totals use stable links, separate direct observations and select the exact source for retesting', async () => {
   const drafts = []
+  const reuse = []
   const shared = { task_id: 't1', build_id: 'B', result: 'not_run', previous_verification: { build_id: 'A', verified: true, result: 'passed' },
     other_sources: [{ task_id: 't2', build_id: 'B', result: 'passed', verified: true }] }
   const app = await fixture(['x', 'y', 'z', 'w', 'v'].map(id => ({ projection_id: id, display_id: 'TC-1', title: id })), {
+    requestFaultInjection: (_scope, patch) => { reuse.push(JSON.parse(JSON.stringify(patch))); return true },
     requestLiveVerification: (_scope, patch) => { drafts.push(JSON.parse(JSON.stringify(patch))); return true },
     reviews: { cases: [], direct_by_risk: { r: { verdict: 'excluded' } }, injection_by_case: {
       x: shared, y: { result: 'failed', execution_status: 'infra_error' },
@@ -185,6 +187,12 @@ test('risk totals use stable links, separate direct observations and select the 
   const detail = app.render()
   assert.match(text(detail), /历史实测 · A · 通过/)
   assert.equal(drafts.length, 0)
+  const reuseButtons = detail.filter(n => n.type === 'button' && n.children.includes('核对打桩复用'))
+  assert.equal(reuseButtons.length, 2)
+  reuseButtons[1].props.onClick()
+  assert.equal(reuse[0].runId, 'run-a')
+  assert.equal(reuse[0].reuseTaskId, 't2')
+  assert.deepEqual(reuse[0].caseKeys, ['x'])
   const buttons = detail.filter(n => n.type === 'button' && n.children.includes('只复测这一条'))
   assert.equal(buttons.length, 2)
   buttons[1].props.onClick()

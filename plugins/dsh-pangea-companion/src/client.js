@@ -4106,9 +4106,10 @@ window.__ModuleLoader__.load({
         if (pageMode !== 'injection' || !injectionDraft?.requestId || injectionDraft.requestId === handledInjectionDraftRequest.current) return
         handledInjectionDraftRequest.current = injectionDraft.requestId
         if (injectionDraft.runId) {
-          setInjectionTask(null)
+          const reuse = injectionDraft.reuseTaskId
+          setInjectionTask(reuse ? { run_id: injectionDraft.runId, task_id: reuse, inspect: true } : null)
           setInjectionBuild(null)
-          setInjectionPicking(true)
+          setInjectionPicking(!reuse)
           setSelectedTaskId(injectionDraft.taskId)
           setSelectedRun(injectionDraft.runId)
           setInjectionRun(injectionDraft.runId)
@@ -4869,11 +4870,34 @@ window.__ModuleLoader__.load({
           disabled: !canDeriveCurrent(), title: canDeriveCurrent() ? '创建关联此结果的新分析' : analysisExecutorBlockedReason(selectedTask) || '请等待当前执行结束并成功读取结果',
           onClick: () => { void openDerivation(item) } }, runIcon('GitBranch'), item ? '补充这条结果' : '补充 / 增量分析')
       }
+      function renderRetestImpact(impact) {
+        if (!impact) return null
+        return h('section', { style: { margin: '12px 0', lineHeight: 1.7, overflowWrap: 'anywhere' }, 'aria-label': '建议复测范围' },
+          h('strong', null, '建议复测范围'),
+          h('div', { style: { fontSize: 12, color: '#5e6773' } }, '按仓库和源码位置匹配。未直接命中仍可能影响业务。来源记录仅供参考，新包须重新取证。'),
+          impact.warnings.map(text => h('div', { key: text, style: { color: '#935411' } }, text)),
+          !impact.files.length && !impact.warnings.length && h('div', null, '指定文件的内容未变。'),
+          impact.files.map((file, i) => h('details', { key: i, open: impact.files.length <= 3,
+            style: { marginTop: 6, padding: '5px 8px', background: '#fafbfc', border: '1px solid #e6e9ef', borderRadius: 6 } },
+            h('summary', { style: { cursor: 'pointer', fontSize: 13 } }, file.file, ' · ', file.matches.length, ' 条关联证据', file.review.length ? ' · 需人工复核' : ''),
+            file.review.map(text => h('div', { key: text, style: { fontSize: 12, color: '#935411' } }, text + '，请人工复核')),
+            file.matches.map(({ source, kind, id, title, location, via }, j) => {
+              const isCase = kind === 'case'
+              const canOpen = source === 'current' && (isCase ? caseById.has(id) : riskEnabled && riskById.has(id))
+              const label = (isCase ? '用例 ' : '风险 ') + id + ' · ' + title
+              return h('div', { key: j, style: { paddingLeft: 12, fontSize: 13 } },
+                source === 'current' ? '本次 · ' : '来源参考 · ',
+                canOpen ? h('button', { type: 'button', className: 'b05-text-link',
+                  style: { color: '#255d99', textDecoration: 'underline', textUnderlineOffset: 3, textAlign: 'left' },
+                  onClick: () => isCase ? openCaseDetail(id) : navigate({ type: 'risk', id }) }, label) : label,
+                h('div', { style: { color: '#5e6773', fontSize: 12 } }, via ? '关联风险 ' + via + ' 的证据 ' : '直接证据 ', h('code', null, location)))
+            }))))
+      }
       function renderDerivationOrigin() {
         const origin = current?.incremental_request ?? selectedTask?.incremental_request
         if (!origin?.parent_run_id) return null
         const inc = current?.incremental_summary ?? summarizeIncrementalInputs({ request: origin })
-        const fileStatusLabel = { modified: ['已修改', 'adopted'], unchanged: ['哈希未变', 'unreviewed'], deleted: ['已删除', 'danger'], 'baseline-missing': ['基线缺失', 'warn'], 'missing-both': ['双端缺失', 'danger'] }
+        const fileStatusLabel = { unknown: ['摘要无法核对', 'warn'], modified: ['已修改', 'adopted'], unchanged: ['哈希未变', 'unreviewed'], deleted: ['已删除', 'danger'], 'baseline-missing': ['基线缺失', 'warn'], 'missing-both': ['双端缺失', 'danger'] }
         return h('section', { className: 'b03-overview-card', style: { marginBottom: 18 }, 'aria-label': '增量分析来源' },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 } }, runIcon('GitBranch'),
             h('strong', null, origin.mode === 'changed-files' ? '基于源码变更的增量分析' : '基于已有结果的定向补充'),
@@ -4883,7 +4907,7 @@ window.__ModuleLoader__.load({
           inc ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px 18px', fontSize: 12, color: '#5e6773', padding: '8px 12px', background: '#f6f7f9', border: '1px solid #e6e9ef', borderRadius: 7, margin: '8px 0 10px' } },
             h('span', null, h('strong', { style: { color: '#1d232a' } }, '范围聚焦：'), inc.selected_unit_ids.length ? `指定 ${inc.selected_unit_ids.length}${inc.parent_unit_count ? ` / ${inc.parent_unit_count}` : ''} 个单元` : inc.parent_unit_count ? `参考原任务 ${inc.parent_unit_count} 个单元` : '按本次要求规划'),
             h('span', null, h('strong', { style: { color: '#1d232a' } }, '历史记录参考：'), inc.selected_record_count ? `指定 ${inc.selected_record_count} 条记录` : '引用原任务基线'),
-            inc.changed_files.length ? h('span', null, h('strong', { style: { color: '#1d232a' } }, '文件 SHA256 核对：'), `共 ${inc.counts.declared} 处（实测修改 ${inc.counts.modified} · 哈希未变 ${inc.counts.unchanged}${inc.counts.missing ? ` · 缺失 ${inc.counts.missing}` : ''}）`) : null) : null,
+            inc.changed_files.length ? h('span', null, h('strong', { style: { color: '#1d232a' } }, '文件 SHA256 核对：'), `共 ${inc.counts.declared} 处（实测修改 ${inc.counts.modified} · 哈希未变 ${inc.counts.unchanged}${inc.counts.missing ? ` · 需复核 ${inc.counts.missing}` : ''}）`) : null) : null,
           inc?.changed_files?.length ? h('details', { style: { margin: '6px 0 10px', fontSize: 12 } },
             h('summary', { style: { cursor: 'pointer', fontWeight: 600, color: '#365a7d' } }, `查看文件级字节差异核对（${inc.changed_files.length}）`),
             h('ul', { style: { listStyle: 'none', padding: 0, margin: '8px 0 0', display: 'grid', gap: 6 } }, inc.changed_files.map((file, idx) => {
@@ -4893,6 +4917,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'pangea-review-pill', 'data-status': tone }, statusText),
                 file.before_short || file.after_short ? h('span', { style: { color: '#70767d', fontFamily: 'Consolas, monospace' } }, `${file.before_short || '—'} → ${file.after_short || '—'}`) : null)
             }))) : origin.changed_paths?.length ? h('p', { style: { fontSize: 12, color: '#70767d', overflowWrap: 'anywhere' } }, `变更文件：${origin.changed_paths.join('、')}`) : null,
+          renderRetestImpact(current?.details?.retest_impact),
           h('button', { type: 'button', className: 'b03-task-run', onClick: () => {
             const parent = taskItems.find(task => task.task_id === selectedTask.source_task_id && task.run_id === origin.parent_run_id
               && normalizedPathIdentity(task.data_root) === normalizedPathIdentity(selectedTask.data_root))
@@ -7112,12 +7137,12 @@ window.__ModuleLoader__.load({
         return content(item.missing_execution_conditions) || (item.readiness !== 'ready' ? content(item.readiness_reason) : '')
       }
 
-      function openFaultInjection(caseKeys = []) {
+      function openFaultInjection(caseKeys = [], reuseTaskId = null) {
         const cleanKeys = [...new Set((Array.isArray(caseKeys) ? caseKeys : []).filter(hasText))]
         const runId = current?.run_id ?? selectedTask?.run_id ?? null
         const taskId = selectedTask?.task_id ?? null
         if (ctx?.pangea?.requestFaultInjection) {
-          if (!ctx.pangea.requestFaultInjection(scope, { runId, taskId, caseKeys: cleanKeys })) {
+          if (!ctx.pangea.requestFaultInjection(scope, { runId, taskId, caseKeys: cleanKeys, reuseTaskId })) {
             showActionNotice('代码打桩当前不可用，请检查对应插件是否已加载。', true)
           }
           return
@@ -7174,6 +7199,10 @@ window.__ModuleLoader__.load({
             ' ', [source.task_name, (!source.task_name || sources.length > 1) && source.task_id,
               source.build_id || '尚未推送', source.build_package_id].filter(Boolean).join(' · '),
             source.notes || source.hits ? h('p', { className: 'b05-subtle' }, [source.hits, source.notes].filter(Boolean).join(' · ')) : null,
+            source.task_id && ctx?.pangea?.requestFaultInjection ? h('button', {
+              type: 'button', className: 'b03-task-action', style: { marginLeft: 6 },
+              onClick: () => openFaultInjection([key], source.task_id),
+            }, '核对打桩复用') : null,
             source.task_id && source.build_id && ctx?.pangea?.requestLiveVerification ? h('button', {
               type: 'button', className: 'b03-task-action', style: { marginLeft: 6 },
               title: `${source.task_id} · ${source.build_id} · ${key}`,
@@ -7314,7 +7343,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 } },
               h('span', { style: { fontSize: 13, color: '#6b7280' } }, `分析任务：${analysisLabel(injectionTask.run_id)}`),
               h('button', { type: 'button', className: 'b03-task-action', onClick: home }, '返回打桩任务列表')),
-            h(FaultInjectionTaskDetail, { key: `${cwd}:${dataRoot}:${injectionTask.run_id}:${injectionTask.task_id}:${injectionReload}`, runId: injectionTask.run_id, taskId: injectionTask.task_id, dataRoot, cwd, onSwitch: openTask, onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
+            h(FaultInjectionTaskDetail, { key: `${cwd}:${dataRoot}:${injectionTask.run_id}:${injectionTask.task_id}:${injectionReload}`, runId: injectionTask.run_id, taskId: injectionTask.task_id, inspect: injectionTask.inspect, dataRoot, cwd, onSwitch: openTask, onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
           : injectionRun ? (current?.run_id !== injectionRun ? h('div', { className: 'b05-card', style: { padding: 24 } }, h('p', { role: error ? 'alert' : 'status', style: { margin: '0 0 12px' } }, error || '正在读取所选分析任务的用例…'), h('div', { style: { display: 'flex', gap: 10 } }, error ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => { void load({ foreground: true }) } }, '重试读取用例') : null, h('button', { type: 'button', className: 'b03-task-action', onClick: back }, '返回选择任务')))
           : h(FaultInjectionPanel, { key: `${cwd}:${current.data_root ?? snapshot?.data_root}:${injectionRun}`, standalone: true, onBack: () => { back(); setInjectionPicking(true) }, runId: injectionRun, dataRoot: current.data_root ?? snapshot?.data_root, cwd, cases: testCases,
             initialCaseKeys: injectionDraft?.runId === injectionRun ? injectionDraft.caseKeys : [],

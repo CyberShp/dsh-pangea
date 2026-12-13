@@ -1,6 +1,7 @@
 import { writeSourceRepository } from './fixtures/source-repository.mjs'
 import assert from 'node:assert/strict'
-import { realpath, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { realpath, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
@@ -11,6 +12,7 @@ import { workbenchRouteHandler } from '../src/index.js'
 import { createLaunchLogStore } from '../src/launch-log.js'
 import { createRuntimeMonitor } from '../src/monitor.js'
 import { createTaskStore } from '../src/task-store.js'
+import { desktopMigrationOwner } from '../src/task-ownership.js'
 
 function ok(value) { return { result: { ok: true, value } } }
 
@@ -168,8 +170,9 @@ test('new-analysis coverage query uses literal arguments and returns acquisition
   assert.equal(calls.length, 2)
 })
 
-async function fixture() {
-  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'dsh-pangea-workbench-route-')))
+async function fixture(rootPath) {
+  const root = rootPath ? path.resolve(rootPath) : await realpath(await mkdtemp(path.join(os.tmpdir(), 'dsh-pangea-workbench-route-')))
+  await mkdir(root, { recursive: true })
   await writeSourceRepository(root, 'repo-one')
   await mkdir(path.join(root, '.agents', 'pangea'), { recursive: true })
   await writeFile(path.join(root, '.agents', 'pangea', 'dsh.md'), '# DSH\n', 'utf8')
@@ -214,10 +217,10 @@ async function fixture() {
   return {
     root, dataRoot, tasks, task, monitor, launchLogs, launchLocks, api,
     get providerStarts() { return providerStarts },
-    async start() {
+    async start(cwd = root) {
       const req = Readable.from([Buffer.from(JSON.stringify({ action: 'task-start', task_id: task.task_id }))])
       req.method = 'POST'
-      req.url = `/api/pangea-companion/workbench?${new URLSearchParams({ cwd: root })}`
+      req.url = `/api/pangea-companion/workbench?${new URLSearchParams({ cwd })}`
       req.headers = { 'sec-fetch-site': 'same-origin' }
       const response = {}
       const res = { writeHead(status) { response.status = status }, end(body) { response.body = JSON.parse(body) } }
@@ -259,6 +262,31 @@ test('task-start route binds its own Run, task, attempt, and owner session into 
     assert.equal(log.events.some(event => event.stage === 'monitor_bind' && event.status === 'error'), false)
     assert.equal(log.events.some(event => event.stage === 'session_launch_complete' && event.status === 'ok'), true)
     assert.equal(value.launchLocks.size, 0)
+  } finally { await value.close() }
+})
+
+test('task continuation accepts only a receipt-verified Desktop launch-root alias', async t => {
+  const installationBase = await realpath(await mkdtemp(path.join(os.tmpdir(), 'portable-install-')))
+  const installation = path.join(installationBase, 'app')
+  await mkdir(installation)
+  const key = createHash('sha256').update(installation.toLowerCase(), 'utf8').digest('hex')
+  const persisted = path.join(installationBase, `pangea-data-${key}`, 'launch-root')
+  const value = await fixture(persisted)
+  t.after(() => rm(installationBase, { recursive: true, force: true }))
+  try {
+    const alias = path.join(installation, 'launch-root')
+    await symlink(value.root, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    const identity = await stat(value.root, { bigint: true })
+    await writeFile(path.join(installationBase, `.pangea-update-${key}.json.data.json`), JSON.stringify({
+      schema_version: 1, install_root: installation, owner: desktopMigrationOwner(),
+      entries: [{ name: 'launch-root', identity: `${identity.dev.toString(16).padStart(8, '0').slice(-8)}-${identity.ino.toString(16).padStart(16, '0').slice(-16)}` },
+        { name: 'local-skills', identity: '00000000-0000000000000000' }],
+    }))
+    value.api.workspace.list = async () => ok({ items: [{ workspaceId: 'workspace-1', path: alias }] })
+    const response = await value.start(alias)
+    assert.equal(response.status, 200, JSON.stringify(response.body))
+    assert.equal(value.providerStarts, 1)
+    assert.equal((await value.tasks.get(value.task.task_id)).run_id, 'run-06')
   } finally { await value.close() }
 })
 

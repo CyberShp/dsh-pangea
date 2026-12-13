@@ -19,6 +19,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createRuntimeMonitor } from './monitor.js'
 import { createTaskStore } from './task-store.js'
+import { sameDirectoryEntity, taskBelongsToWorkspace, taskWorkspaceMatches } from './task-ownership.js'
 import { ATTENTION_REQUIRED_CODE, decodeAcpOutcomeDetail } from './acp-outcome.js'
 import { createLaunchLogStore } from './launch-log.js'
 import { createAcpSettingsStore } from './acp-settings.js'
@@ -804,7 +805,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
         const bundle = await exportVerifyLocalBundle({ dataRoot })
         return json(res, 200, { status: 'ok', bundle })
       }
-      if (action === 'extract-card') {
+      if (action === 'extract-card' || action === 'preview-card') {
         const verifyId = String(input.verify_id || '').trim()
         if (!verifyId) throw Object.assign(new Error('缺少 verify_id'), { statusCode: 400 })
         const detail = await service.get(dataRoot, verifyId)
@@ -817,9 +818,12 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
           transcriptEntries: detail.transcript,
           transcriptPath: service.getTranscriptPath(dataRoot, verifyId),
           environment: env,
-          cardMeta: input.card_meta || {},
-          promote: input.promote !== false,
+          targetKey: input.target_key,
+          previewOnly: action === 'preview-card',
+          previewRevision: input.preview_revision,
+          promote: input.promote === true,
         })
+        if (action === 'preview-card') return json(res, 200, { status: 'ok', extracted })
         const verifySettings = await readVerifySettings(dataRoot)
         const verifyEngine = await getPangeaVerifyBridgeStatus({ dataRoot, packDir: verifySettings.knowledge_pack_dir })
         return json(res, 200, { status: 'ok', extracted, verify_engine: verifyEngine })
@@ -1034,7 +1038,12 @@ function summarizeTrainerHistory(history) {
 
 function requireWorkspaceTask(task, cwd, taskId, { allowDeleted = false } = {}) {
   if (!task) throw new Error(`task not found: ${taskId}`)
-  if (task.workspace !== workspaceRoot(cwd)) throw new Error(`task does not belong to current workspace: ${taskId}`)
+  const root = workspaceRoot(cwd)
+  const hasHostDataRoot = typeof process.env.PANGEA_DATA_ROOT === 'string' && process.env.PANGEA_DATA_ROOT.trim() !== ''
+  const belongs = hasHostDataRoot
+    ? taskBelongsToWorkspace(task, root, dataRootFor(root, process.env.PANGEA_DATA_ROOT))
+    : taskWorkspaceMatches(task, root)
+  if (!belongs) throw new Error(`task does not belong to current workspace${hasHostDataRoot ? ' and data directory' : ''}: ${taskId}`)
   if (!allowDeleted && Number.isFinite(task.deleted_at)) throw new Error('任务已删除')
   return task
 }
@@ -1154,8 +1163,14 @@ export async function faultInjectionRouteHandler(req, res, service, runtime, { r
         if (input.action === 'set-variant') task = await service.setBuildVariant(dataRoot, input.run_id, input.task_id, input.build_variant)
         else if (input.action === 'revalidate') task = await service.revalidate(dataRoot, input.run_id, input.task_id)
         else if (input.action === 'retry') task = await service.retry(dataRoot, input.run_id, input.task_id, input.cwd)
-        else if (input.action === 'reuse-result') task = await service.retry(dataRoot, input.run_id, input.task_id, input.cwd, { mode: 'reuse' })
-        else if (input.action === 'retry-with-reference') task = await service.retry(dataRoot, input.run_id, input.task_id, input.cwd, { mode: 'reference' })
+        else if (['inspect-reuse', 'reuse-result', 'retry-with-reference'].includes(input.action)) {
+          const run = await readRun(dataRoot, input.run_id, { includeDetails: true })
+          if (run.run_id !== input.run_id) throw Object.assign(new Error('读取的用例不属于当前 Run'), { statusCode: 409 })
+          if (input.action === 'inspect-reuse') return json(res, 200, { status: 'ok', plan: await service.inspectReuse(dataRoot, run, input.task_id) })
+          task = await service.retry(dataRoot, input.run_id, input.task_id, input.cwd, {
+            mode: input.action === 'reuse-result' ? 'reuse' : 'reference', run, revision: input.reuse_revision,
+          })
+        }
         else if (input.action === 'verify') task = await service.recordVerification(dataRoot, input.run_id, input.task_id, input)
         else if (!['generate', 'preview-baseline'].includes(input.action)) throw Object.assign(new Error('未知打桩操作'), { statusCode: 400 })
       }
@@ -1876,7 +1891,7 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
         return json(res, 200, result)
       }
       if (url.searchParams.get('view') === 'home') {
-        const taskItems = await tasks.list({ workspace: workspaceRoot(cwd) })
+        const taskItems = await tasks.list()
         const snapshot = await homeSnapshot({
           cwd,
           dataRoot,
@@ -1895,9 +1910,11 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
         runner,
       })
       await tasks.reconcileRuns(snapshot.runs?.items, { dataRoot: snapshot.data_root })
-      let taskItems = await tasks.list({ workspace: workspaceRoot(cwd) })
+      const currentWorkspace = workspaceRoot(cwd)
+      const currentTasks = async () => (await tasks.list()).filter(task => taskBelongsToWorkspace(task, currentWorkspace, snapshot.data_root))
+      let taskItems = await currentTasks()
       await reconcileAcpJobs(runtime, tasks, taskItems, launchLogs)
-      taskItems = await tasks.list({ workspace: workspaceRoot(cwd) })
+      taskItems = await currentTasks()
       for (const task of taskItems) {
         if (task.execution_status !== 'stopping' || task.stop_operation?.status !== 'waiting'
           || taskOperationState(tasks).stops.has(task.task_id)) continue
@@ -1907,14 +1924,15 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
           await waitForTaskStop(requestTaskStop({ api, tasks, task, launchLocks, launchLogs, runtime, runner }), tasks, task.task_id)
         }
       }
-      taskItems = await tasks.list({ workspace: workspaceRoot(cwd) })
+      taskItems = await currentTasks()
       await reconcileTaskLaunches(api, tasks, taskItems, launchLogs, runtime)
-      taskItems = await tasks.list({ workspace: workspaceRoot(cwd) })
-      taskItems = await Promise.all(taskItems.map(async task => ({ ...task, ...await assessTaskResumeEligibility(runtime, task) })))
+      taskItems = await currentTasks()
+      taskItems = await Promise.all(taskItems.map(async task => ({ ...task, workspace: currentWorkspace, data_root: snapshot.data_root,
+        ...await assessTaskResumeEligibility(runtime, task) })))
       const selectedCandidate = taskId
         ? taskItems.find(item => item.task_id === taskId)
         : sessionId ? taskItems.find(item => item.conversations?.some(conversation => conversation.session_id === sessionId)) : null
-      const selectedTask = selectedCandidate?.workspace === workspaceRoot(cwd) ? selectedCandidate : null
+      const selectedTask = selectedCandidate && taskBelongsToWorkspace(selectedCandidate, currentWorkspace, snapshot.data_root) ? selectedCandidate : null
       const launchLog = selectedTask ? await launchLogs.read(selectedTask.task_id, { limit: 100 }) : null
       let acpJob = null
       if (selectedTask?.job_id && ['starting', 'running', 'stopping'].includes(selectedTask.execution_status)) {
@@ -1939,7 +1957,7 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
     if (['derivation-options', 'task-derive'].includes(body.action)) {
       const parent = requireWorkspaceTask(await tasks.get(body.task_id), cwd, body.task_id)
       const parentDataRoot = dataRootFor(parent.workspace, parent.data_root)
-      if (actionDataRoot && dataRootFor(parent.workspace, actionDataRoot) !== parentDataRoot) throw new Error('定向分析必须使用来源任务的数据目录')
+      if (actionDataRoot && !sameDirectoryEntity(dataRootFor(workspaceRoot(cwd), actionDataRoot), parentDataRoot)) throw new Error('定向分析必须使用来源任务的数据目录')
       const options = await analysisDerivationOptions({ task: parent, runId: body.run_id, runner })
       if (body.action === 'derivation-options') return json(res, 200, { status: 'ok', options })
       const input = deriveAnalysisInput(parent, body.input, options)
@@ -2055,7 +2073,8 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
     if (body.action === 'task-start') {
       if (repositoryOperationsBusy()) throw new Error('仓库正在导入或修改，请完成后再启动分析')
       const task = requireWorkspaceTask(await tasks.get(body.task_id), cwd, body.task_id)
-      if ((task.incremental_request || task.flow_baseline) && actionDataRoot && dataRootFor(task.workspace, actionDataRoot) !== dataRootFor(task.workspace, task.data_root)) {
+      if ((task.incremental_request || task.flow_baseline) && actionDataRoot
+        && !sameDirectoryEntity(dataRootFor(workspaceRoot(cwd), actionDataRoot), task.data_root)) {
         throw new Error(task.flow_baseline ? '流程基线必须使用选择该版本时的数据目录' : '定向分析必须使用来源任务的数据目录')
       }
       const resume = body.resume === true
@@ -2275,7 +2294,7 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
       const task = requireWorkspaceTask(requestedTask, cwd, body.task_id ?? requestedTask?.task_id, { allowDeleted: body.action === 'task-delete' })
       if (body.run_id != null && body.run_id !== task.run_id) throw new Error('停止/删除请求与当前任务 Run 不一致')
       if (body.attempt_id != null && body.attempt_id !== task.attempt_id) throw new Error('任务已进入新的执行代次，请刷新后重新操作')
-      if (actionDataRoot && dataRootFor(task.workspace, actionDataRoot) !== dataRootFor(task.workspace, task.data_root)) {
+      if (actionDataRoot && !sameDirectoryEntity(dataRootFor(workspaceRoot(cwd), actionDataRoot), task.data_root)) {
         throw new Error('停止/删除请求与当前任务的数据目录不一致')
       }
       const preserved = ['runs', 'reports', 'conversations', 'logs']
