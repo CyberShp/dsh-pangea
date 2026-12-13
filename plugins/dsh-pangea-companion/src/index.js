@@ -1216,7 +1216,8 @@ export async function diagnosticBundleRouteHandler(req, res, { readRun = summari
     const dataRoot = await resolveRoot({ cwd: url.searchParams.get('cwd') || undefined, dataRoot: url.searchParams.get('data_root') || undefined })
     let summary = null
     try { summary = await readRun(dataRoot, runId, { includeDetails: false }) } catch {}
-    const bundle = await buildDiagnosticBundle({ dataRoot, runId, summary })
+    const pluginPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+    const bundle = await buildDiagnosticBundle({ dataRoot, runId, summary, version: pluginPackage.version })
     res.writeHead(200, {
       'Content-Type': bundle.contentType,
       'Content-Disposition': `attachment; filename="${bundle.filename}"`,
@@ -1241,6 +1242,10 @@ export async function exportRouteHandler(req, res, { readRun = summarizeRun, res
     const run = await readRun(dataRoot, runId, { includeDetails: true })
     if (run.run_id !== runId) return json(res, 409, { status: 'error', code: 'run_mismatch', error: '导出内容不属于请求 Run' })
     if (format === 'report-bundle') {
+      const portablePaths = input.portable_paths === '1' || input.portable_paths === true
+      if (input.portable_paths != null && !portablePaths && !['0', false].includes(input.portable_paths)) {
+        return json(res, 400, { status: 'error', error: '导出路径选项无效' })
+      }
       let originalText = '', originalTextDiagnostic = ''
       let publicationManifest = null
       let artifactWindow = run.artifacts?.report_md || run.artifacts?.report_complete ? 'verified' : 'unavailable'
@@ -1260,7 +1265,7 @@ export async function exportRouteHandler(req, res, { readRun = summarizeRun, res
           return text
         } catch (error) {
           artifactWindow = 'unverified'
-          artifactDiagnostics.push(`${label}不可读取：${error.message}`)
+          artifactDiagnostics.push(`${label}不可读取：${portablePaths ? error.code || '文件路径或类型无效' : error.message}`)
           return null
         }
       }
@@ -1270,7 +1275,7 @@ export async function exportRouteHandler(req, res, { readRun = summarizeRun, res
         const markerText = await sampleArtifact(run.artifacts.report_complete, '发布记录')
         if (markerText !== null) {
           try { publicationManifest = JSON.parse(markerText) }
-          catch (error) { artifactDiagnostics.push(`发布记录不可解析：${error.message}`) }
+          catch (error) { artifactDiagnostics.push(`发布记录不可解析：${portablePaths ? '格式无效' : error.message}`) }
         }
       }
       const supplementalSources = run.source_investigation_policy === 'repository-local-v1'
@@ -1283,7 +1288,7 @@ export async function exportRouteHandler(req, res, { readRun = summarizeRun, res
           if (file !== sample.file || sample.text !== await readFile(file, 'utf8')) publicationChanged = true
         } catch (error) {
           artifactWindow = 'unverified'
-          artifactDiagnostics.push(`${sample.label}在导出复核时不可读取；保留首次读取内容，附件版本窗口未验证：${error.message}`)
+          artifactDiagnostics.push(`${sample.label}在导出复核时不可读取；保留首次读取内容，附件版本窗口未验证：${portablePaths ? error.code || '文件不可用' : error.message}`)
         }
       }
       if (publicationChanged) {
@@ -1298,9 +1303,9 @@ export async function exportRouteHandler(req, res, { readRun = summarizeRun, res
       const versionNote = !revisionMatch ? '原文字报告缺少匹配当前结果的发布版本记录；原文作为独立附件保留，图形与事实使用本次同一快照。'
         : '发布记录的接受版本已核对；旧发布记录未保存文字内容哈希，原文字报告的生成版本仅能核对至结果版本。'
       originalTextDiagnostic = [...artifactDiagnostics, versionNote].join('\n')
-      const report = buildOfflineReport(run, { originalText, originalTextDiagnostic, publicationManifest, supplementalSources,
+      const report = buildOfflineReport(run, { portablePaths, originalText, originalTextDiagnostic, publicationManifest, supplementalSources,
         consistency: { snapshot_window: 'verified_before_after', artifact_window: artifactWindow, original_text_version: revisionMatch && artifactWindow === 'verified' ? 'accepted_revisions_match_no_original_digest' : 'unverified', accepted_revisions: accepted } })
-      return textResponse(res, 200, 'application/zip', report.bytes, { 'content-disposition': `attachment; filename="pangea-${runId}-offline-report.zip"` })
+      return textResponse(res, 200, 'application/zip', report.bytes, { 'content-disposition': `attachment; filename="pangea-${runId}-offline-report${portablePaths ? '-portable' : ''}.zip"` })
     }
     if (run.reader_health?.collection_status?.test_cases === 'unavailable') return json(res, 422, { status: 'error', error: '用例暂不可读取，无法导出' })
     const items = run.details?.test_cases ?? []

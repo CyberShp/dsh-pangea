@@ -1658,6 +1658,20 @@ test('client export request returns a downloadable CSV response and filename', a
   assert.equal(result.filename, 'pangea-run-1-test-cases.csv')
 })
 
+test('only offline reports request the portable path policy, with a full-fidelity opt-out', async () => {
+  const client = await loadClientExports()
+  const requests = []
+  const fetcher = async url => {
+    requests.push(new URL(url, 'http://localhost').searchParams)
+    return { ok: true, blob: async () => ({}) }
+  }
+  const request = { fetcher, cwd: '/project', dataRoot: '/data', runId: 'run', format: 'report-bundle' }
+  await client.requestRunExport(request)
+  await client.requestRunExport({ ...request, portablePaths: true })
+  await client.requestRunExport({ ...request, portablePaths: true, format: 'csv' })
+  assert.deepEqual(requests.map(query => query.get('portable_paths')), [null, '1', null])
+})
+
 test('client state request encodes workspace and run, passes cancellation, and returns only ok snapshots', async () => {
   const source = await readFile(clientPath, 'utf8')
   let exported

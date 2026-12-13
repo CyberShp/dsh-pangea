@@ -210,6 +210,44 @@ CSV 与 Excel 固定按以下顺序导出八列：用例ID、标题、类型、�
 
 完整分析原文、共用操作说明、覆盖清单和追溯信息可在工作台查看；表格只提取上述用例字段，不展开共用说明原文。
 
+## 离线报告与诊断
+
+在报告页的“交付文件”中导出 ZIP，解压后阅读 report.html 或 report.md。主文档中的流程图由冻结记录重绘，无法唯一匹配的图在正文和 diagnostics.json 中标注。发生改写时，original-report.md 保存原始 Markdown，仍可能引用原目录的图片。manifest.json 分别记录原文、主文档、快照的 SHA-256。
+
+界面默认隐藏快照中已知字段的本机路径。Run 内的文件会标为 run-relative，外部绝对路径会省略。取消勾选可导出原始快照，离开报告后恢复默认。接口的 report-bundle 格式仍默认保留原始字段，传入 portable_paths=1 启用路径处理。
+
+**分享前请核对正文、原始附件和源码证据。** 路径处理不会清除自由文本里的敏感信息。排障时可单独导出诊断包，查看插件版本、Run 状态、质量状态和读取健康度。无法确定的计数为 null。
+
+## 离线质量评测
+
+在插件目录运行。命令只读已完成的 Run，不调用模型，不改写任务或回填结果。
+
+**准备独立样本。** 使用 pangea-agent 提交 0fe94fa 的合成打印队列夹具，生成目录必须尚不存在。
+
+```sh
+node scripts/quality-samples.mjs "$AGENT/verification/fixtures/worker-business-semantics" "$OUT"
+```
+
+每轮只交给分析器一个 inputs/Qxx/queue 仓库，仓库 ID 为 queue。冻结 CONTRACT.md 和对应的 queue.c 或 queue.lua，保持文件字节与目录结构一致。labels、原夹具 oracle.json、对照实现和补丁都留在评测端，排除在模型上下文及知识检索范围外。Q01、Q04 是 C、Lua 参考实现，Q02、Q03 为同一退订错误的 Lua、C 变体。四份样本只适合检查这类行为。对比模型时固定同一份输入，每组分别运行至少三次。
+
+**核对结果。** RUN 指向数据目录的 runs/运行编号，评审文件保存在 Run 以外。示例针对 Q03，其他任务可另建对应样本清单。准备时冻结目标及设置、输入文件与评审对象的指纹。评分时核对编号及指纹。自定义样本使用独立的 id、source_sha256、issues 和 branches，其中后两项是预先确定的唯一编号数组。未启用风险分析的任务只评业务分支，issues 应为空。
+
+```sh
+node scripts/evaluate-quality.mjs prepare "$RUN" > review.json
+# 在 review.json 填写复核结果后评分
+node scripts/evaluate-quality.mjs score "$RUN" "$OUT/labels/Q03.json" review.json > score.json
+node scripts/evaluate-quality.mjs compare a1.json a2.json a3.json -- b1.json b2.json b3.json
+```
+
+| 评审项 | 填写和统计规则 |
+| --- | --- |
+| reviewer、configuration | 填 human、model 或 fixture。记录执行器、模型、规则、知识快照的版本标识，使用字母、数字、点、下划线、冒号或连字符。版本及费用由评审方提供，工具无法独立认证。 |
+| risks | confirmed 关联已知 issue_id。额外的真实问题使用 new:编号。误报填 false_positive，未评填 unreviewed，两者的 issue_id 为 null。同一问题只计一次找回，误报占比的分母为已复核的发现条数。 |
+| cases | execution 按复核结果选 as_is、edited、blocked 或 unreviewed。分别统计可原样执行、需改动、受阻和未评的条数。adoption 单独选 accepted、rejected 或 unreviewed。可执行用例的 branches 可填写多个有效业务分支编号，按分支去重。评审意见不等同于设备实测通过。 |
+| usage | 用实际记录填写 model_calls、retries、elapsed_ms。账单用 bill 对象的 amount 和 currency（如 USD）。没有数据时保留 null，不用会话次数代替模型调用次数。每条有效发现成本按账单金额除以去重的已确认问题数计算。 |
+
+对照读取评分 JSON，要求同一样本、任务、评价来源及组内配置，组间只改一个因素，且 Run 编号不能重复。请保留原始输出以备追溯，不要重命名同一个 Run 充当多轮。输出为各轮指标的算术平均，任一轮缺失该指标时显示 null。gained、lost 只统计一组每轮都出现而另一组从未出现的业务分支。样本较少时仅作观察。
+
 ## 开发与验证
 
 ```bash

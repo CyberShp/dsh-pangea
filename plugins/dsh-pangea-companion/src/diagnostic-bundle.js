@@ -10,52 +10,56 @@ const inside = (root, target) => {
   return Boolean(rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
 }
 
-function sanitizeText(value) {
-  if (typeof value !== 'string') return value
-  return value
-    .replace(/(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1<redacted>@')
-    .replace(/([A-Za-z]:\\Users\\|\/home\/|\/Users\/)[^\\/\s"']+/g, '$1<user>')
-    .replace(/(?:Bearer\s+|token=|api[_-]?key=|password=|secret=)[^\s&"']+/gi, '<redacted>')
+// These fields are identifiers or enums. Reject free text, including paths,
+// credentials and objects, instead of trying to sanitize arbitrary payloads.
+const token = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value) ? value : null
+const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null
+
+function numericProjection(source, fields) {
+  return Object.fromEntries(fields.map(key => [key, count(source?.[key])]))
 }
 
-function sanitizeDeep(value) {
-  if (typeof value === 'string') return sanitizeText(value)
-  if (Array.isArray(value)) return value.map(sanitizeDeep)
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, sanitizeDeep(v)]))
-  }
-  return value
-}
-
-function sanitizeProgress(raw) {
+function sanitizeProgress(raw, requestedRunId) {
   if (!raw || typeof raw !== 'object') return null
-  const actions = {}
-  for (const [id, act] of Object.entries(raw.actions || {})) {
+  if (raw.run_id != null && raw.run_id !== requestedRunId) return null
+  const actions = Object.create(null)
+  for (const [id, act] of Object.entries(raw.actions && typeof raw.actions === 'object' && !Array.isArray(raw.actions) ? raw.actions : {})) {
     if (!act || typeof act !== 'object') continue
-    actions[id] = {
-      action_id: act.action_id,
-      role: act.role,
-      stage: act.stage,
-      status: act.status,
-      worker_turns: act.worker_turns ?? 0,
-      auto_continuations: act.auto_continuations ?? 0,
-      execution_elapsed_ms: act.execution_elapsed_ms ?? 0,
-      validation_failures: act.validation_failures ?? 0,
+    const safeId = token(id)
+    if (!safeId) continue
+    actions[safeId] = {
+      action_id: token(act.action_id),
+      role: token(act.role),
+      stage: token(act.stage),
+      status: token(act.status),
+      worker_turns: count(act.worker_turns),
+      auto_continuations: count(act.auto_continuations),
+      execution_elapsed_ms: count(act.execution_elapsed_ms),
+      validation_failures: count(act.validation_failures),
       has_error: Boolean(act.error),
     }
   }
   return {
-    schema_version: raw.schema_version ?? null,
-    run_id: raw.run_id ?? null,
-    workflow_version: raw.workflow_version ?? null,
-    lifecycle_status: raw.lifecycle_status ?? null,
-    stage: raw.stage ?? null,
-    quality_status: raw.quality_status ?? null,
-    partial_delivery: Boolean(raw.partial_delivery),
+    schema_version: token(raw.schema_version) ?? count(raw.schema_version),
+    run_id: requestedRunId,
+    workflow_version: token(raw.workflow_version),
+    lifecycle_status: token(raw.lifecycle_status),
+    stage: token(raw.stage),
+    quality_status: token(raw.quality_status),
+    partial_delivery: raw.partial_delivery === true,
     actions,
-    degradations_count: Array.isArray(raw.degradations) ? raw.degradations.length : 0,
-    errors_count: Array.isArray(raw.errors) ? raw.errors.length : 0,
+    degradations_count: Array.isArray(raw.degradations) ? raw.degradations.length : null,
+    errors_count: Array.isArray(raw.errors) ? raw.errors.length : null,
   }
+}
+
+function summaryLifecycle(summary, progress) {
+  return token(summary?.lifecycle_status) ?? token(summary?.status) ?? token(progress?.lifecycle_status)
+}
+
+function summaryQuality(summary, progress) {
+  return token(summary?.quality_status) ?? token(summary?.verdict)
+    ?? token(summary?.semantic_review?.verdict) ?? token(progress?.quality_status)
 }
 
 export async function buildDiagnosticBundle({ dataRoot, runId, summary = null, version = 'unknown' }) {
@@ -66,22 +70,35 @@ export async function buildDiagnosticBundle({ dataRoot, runId, summary = null, v
   }
   let progress = null
   let injectionSummary = null
+  const safeSummary = summary?.run_id != null && summary.run_id !== runId ? null : summary
   if (dataRoot) {
     try {
       const root = await realpath(dataRoot)
-      const progressCandidate = path.join(root, 'runs', runId, 'progress.json')
-      if (inside(root, progressCandidate)) {
+      const runsRoot = await realpath(path.join(root, 'runs'))
+      const expectedRunDirectory = path.resolve(runsRoot, runId)
+      const runDirectory = await realpath(expectedRunDirectory)
+      if (runDirectory === expectedRunDirectory && inside(root, runDirectory)) {
+        const progressCandidate = path.join(runDirectory, 'progress.json')
         const progressReal = await realpath(progressCandidate)
-        if (inside(root, progressReal)) {
-          progress = sanitizeProgress(JSON.parse(await readFile(progressReal, 'utf8')))
+        if (progressReal === progressCandidate && inside(runDirectory, progressReal)) {
+          progress = sanitizeProgress(JSON.parse(await readFile(progressReal, 'utf8')), runId)
         }
       }
     } catch {}
     try {
-      const { injection_counts } = await summarizeRunVerifications(dataRoot, runId)
-      injectionSummary = { injection_counts }
+      const verification = await summarizeRunVerifications(dataRoot, runId)
+      const fields = ['instrumented', 'verified', 'passed', 'failed', 'not_triggered', 'infra_error']
+      const sourceCounts = verification?.injection_counts
+      const hasWarning = Boolean(verification && Object.hasOwn(verification, 'injection_warning'))
+      const uncertain = hasWarning
+        || !sourceCounts || typeof sourceCounts !== 'object' || Array.isArray(sourceCounts)
+      injectionSummary = {
+        ...(hasWarning ? { injection_warning: true } : {}),
+        injection_counts: numericProjection(uncertain ? null : sourceCounts, fields),
+      }
     } catch {}
   }
+  const lifecycle = summaryLifecycle(safeSummary, progress)
   const manifest = {
     format_version: 'pangea-diagnostic-bundle-v1',
     generated_at: new Date().toISOString(),
@@ -91,15 +108,17 @@ export async function buildDiagnosticBundle({ dataRoot, runId, summary = null, v
     node_version: process.version,
     run_id: runId,
     redaction_policy: 'No user source code, raw tool stdout/stderr, environment variables, or credentials included.',
-    run_summary: summary ? sanitizeDeep({
-      run_id: summary.run_id ?? runId,
-      status: summary.status ?? null,
-      scenario: summary.scenario ?? null,
-      workflow_version: summary.workflow_version ?? null,
-      counts: summary.counts ?? null,
-      case_readiness: summary.case_readiness ?? null,
-      reader_health: summary.reader_health ? { status: summary.reader_health.status } : null,
-    }) : null,
+    run_summary: safeSummary || progress ? {
+      run_id: runId,
+      status: lifecycle,
+      lifecycle_status: lifecycle,
+      quality_status: summaryQuality(safeSummary, progress),
+      scenario: token(safeSummary?.scenario),
+      workflow_version: token(safeSummary?.workflow_version) ?? token(progress?.workflow_version),
+      counts: numericProjection(safeSummary?.counts, ['risks', 'test_cases', 'evidence', 'business_flows', 'review_issues']),
+      case_readiness: numericProjection(safeSummary?.case_readiness, ['ready', 'needs_setup', 'unclassified', 'needs_instrumentation', 'unknown']),
+      reader_health: { status: ['ok', 'pending', 'warning', 'error'].includes(safeSummary?.reader_health?.status) ? safeSummary.reader_health.status : null },
+    } : null,
   }
   const entries = [
     ['manifest.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8')],

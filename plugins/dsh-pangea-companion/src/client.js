@@ -1236,8 +1236,9 @@ window.__ModuleLoader__.load({
       if (value.run_id !== runId) throw new Error('评审响应与当前 Run 不一致')
       return value
     }
-    async function requestRunExport({ cwd, dataRoot, runId, format = 'csv', scope, caseKeys, caseSetRevision, reviewRevision, signal, fetcher = fetch }) {
+    async function requestRunExport({ cwd, dataRoot, runId, format = 'csv', portablePaths = false, scope, caseKeys, caseSetRevision, reviewRevision, signal, fetcher = fetch }) {
       const query = new URLSearchParams({ cwd, data_root: dataRoot, run_id: runId, format })
+      if (format === 'report-bundle' && portablePaths) query.set('portable_paths', '1')
       const response = await fetcher(`${EXPORT_API_PATH}?${query.toString()}`, { cache: 'no-store', signal, ...(scope ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, data_root: dataRoot, run_id: runId, format, scope, case_keys: caseKeys, case_set_revision: caseSetRevision, review_revision: reviewRevision }) } : {}) })
       if (!response.ok) {
         let message = `HTTP ${response.status}`
@@ -4145,6 +4146,9 @@ window.__ModuleLoader__.load({
       const [liveVerificationDraft, setLiveVerificationDraft] = React.useState(() => ctx?.pangea?.getLiveVerificationDraft?.() ?? { requestId: 0, targets: [] })
       const [riskGroundingFilter, setRiskGroundingFilter] = React.useState('all')
       const [verificationPage, setVerificationPage] = React.useState(0)
+      const [includeLocalPathsFor, setIncludeLocalPathsFor] = React.useState(null)
+      const portablePaths = includeLocalPathsFor !== reviewScope
+      React.useEffect(() => { if (!visible || screen.type !== 'report') setIncludeLocalPathsFor(null) }, [visible, screen.type])
       React.useEffect(() => { setVerificationPage(0) }, [cwd])
       const handledInjectionDraftRequest = React.useRef(0)
       React.useEffect(() => {
@@ -5132,7 +5136,7 @@ window.__ModuleLoader__.load({
       async function exportOfflineReport() {
         if (!current?.run_id || !snapshot?.data_root) return
         try {
-          const result = await requestRunExport({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, format: 'report-bundle' })
+          const result = await requestRunExport({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, format: 'report-bundle', portablePaths })
           if (!result.blob?.size) throw new Error('导出服务未返回文件内容')
           downloadBlob(result.blob, result.filename)
           showActionNotice('离线图文报告已导出。')
@@ -7058,6 +7062,11 @@ window.__ModuleLoader__.load({
               h('section', { className: 'b03-overview-card' }, h('h3', null, '报告目录'),
                 outline.map(([id, label], index) => h('button', { key: id, type: 'button', className: 'b03-report-outline-link', style: { ...styles.backButton, minHeight: 0, padding: '14px 0', border: 0, borderBottom: index < outline.length - 1 ? '1px solid #e5e7e4' : 0, borderRadius: 0, background: 'transparent', color: '#25292e', fontSize: 14 }, onClick: () => scrollTo(id) }, label))),
               h('section', { className: 'b03-overview-card' }, h('h3', null, '交付文件'),
+                h('label', { style: { display: 'flex', gap: 6, alignItems: 'center', fontSize: 13 } },
+                  h('input', { type: 'checkbox', checked: portablePaths, onChange: event => setIncludeLocalPathsFor(event.target.checked ? null : reviewScope) }),
+                  '隐藏快照中的本机路径'),
+                h('p', { className: 'b03-task-subtitle' }, portablePaths
+                  ? '原文和源码证据仍会保留，分享前请核对内容。' : '完整快照包含本机目录，仅供内部核对。'),
                 h('button', { type: 'button', className: 'b03-task-run', onClick: () => { void exportOfflineReport() } }, '导出离线图文报告（ZIP）'),
                 h('button', { type: 'button', className: 'b03-task-run', style: { marginTop: 6 }, onClick: () => { void exportDiagnosticBundle() } }, '导出脱敏诊断包（ZIP）'),
                 current.artifacts?.report_html ? h('div', { className: 'b03-unlinked-row b03-report-file' }, reportGlyph(), h('div', null, h('strong', { className: 'small' }, 'report.html'), h('div', { className: 'b03-task-subtitle' }, partial ? '当前交付版' : '完整阅读版')), h('button', { type: 'button', className: 'b03-task-open', onClick: () => openSidebarFile(current.artifacts.report_html, 'PANGEA report.html') }, '打开')) : null,

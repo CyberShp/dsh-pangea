@@ -5,7 +5,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { Readable } from 'node:stream'
 import { buildModuleOverview } from '../src/module-overview.js'
-import { buildOfflineReport } from '../src/offline-report.js'
+import { buildOfflineReport, reportContentHash } from '../src/offline-report.js'
 import { buildTestCaseCsvBundle, buildTestCaseXlsx } from '../src/export.js'
 import { exportRouteHandler } from '../src/index.js'
 import { CaseReviewStore } from '../src/case-review-store.js'
@@ -215,4 +215,85 @@ test('offline summary distinguishes no model review from unresolved analysis', (
   const report = buildOfflineReport({ run_id: 'no-review', lifecycle_status: 'complete', review_policy: 'disabled', quality_status: 'UNRESOLVED', details: {} })
   assert.match(report.html, /质量状态：未进行模型审核/)
   assert.doesNotMatch(report.html, /质量状态：UNRESOLVED/)
+})
+
+test('portable report links a frozen flow and omits machine roots while the default preserves original facts', () => {
+  const originalText = '![Flow](report-assets/unit-a-rec-1.svg)'
+  for (const root of ['/lab/qa/runs/run', 'C:/lab/qa/runs/run']) {
+    const run = { run_id: 'run', artifacts: { run_directory: root, report_md: root + '/report.md' },
+      details: { business_flows: [flow('unit-a', 'main', { source_record: { record_id: 'rec-1' } })] } }
+    const original = entries(buildOfflineReport(run, { originalText }).bytes)
+    assert.deepEqual(JSON.parse(original.get('facts.json')), run)
+    const portable = entries(buildOfflineReport(run, { originalText, portablePaths: true }).bytes)
+    assert.equal(JSON.parse(portable.get('facts.json')).artifacts.report_md, 'run-relative:report.md')
+    assert.equal(portable.get('original-report.md'), originalText)
+    assert.equal(portable.get('report.md'), '![Flow](diagrams/flow-1-flow.svg)')
+    assert.match(portable.get('diagrams/flow-1-flow.svg'), /<svg/)
+    assert.equal(run.artifacts.report_md, root + '/report.md')
+  }
+})
+
+test('Markdown links use projection ordinals, preserve original bytes and never guess ambiguous images', () => {
+  const image = (unit, record, ordinal = '') => flow(unit, record, {
+    projection_id: unit + '/' + record + ordinal, source_record: { record_id: record },
+  })
+  const run = { run_id: 'r', details: { business_flows: [
+    image('u', 'rec', '#2'), image('u', 'rec'), image('a-b', 'c'), image('a', 'b-c'),
+  ] } }
+  const originalText = [
+    '![图 [二]](report-assets/u-rec-2.svg)', '![一](./report-assets/u-rec.svg)',
+    '![重名](report-assets/a-b-c.svg)', '![未生成](report-assets/missing.svg)',
+  ].join('\r\n')
+  const result = buildOfflineReport(run, { originalText })
+  const files = entries(result.bytes), text = files.get('report.md')
+  assert.match(text, /图 \[二\]\]\(diagrams\/flow-1-flow\.svg\)\r\n!\[一\]\(diagrams\/flow-2-flow\.svg\)/)
+  assert.doesNotMatch(text, /report-assets|flow-[34]-flow\.svg/)
+  assert.equal(text.match(/流程图不可用/g).length, 2)
+  assert.deepEqual(result.diagnostics.find(x => x.kind === 'markdown_diagram_missing').paths,
+    ['report-assets/a-b-c.svg', 'report-assets/missing.svg'])
+  assert.equal(files.get('original-report.md'), originalText)
+  for (const [file, field] of [['original-report.md', 'original_text_sha256'], ['report.md', 'portable_report_sha256'], ['facts.json', 'facts_sha256']]) {
+    assert.equal(reportContentHash(files.get(file)), result.manifest[field])
+  }
+})
+
+test('portable ZIP hides known metadata in all projections and keeps authored evidence unchanged', () => {
+  const root = '\\\\server\\share\\private project\\run'
+  const run = { run_id: 'r', workflow: { steps: [{ artifacts: [root + '\\inputs\\plan.json'] }] },
+    artifacts: { run_directory: root, request: root + '\\request.json',
+    formal_outputs: [root + '\\report.html'], state: 'D:\\private project\\state' },
+    details: { business_flows: [flow('u', 'r', { source_record: { record_id: 'r', result_path: root + '\\result.json' } })],
+      test_cases: [{ path: 'src/x.c', note: 'sample:src/x.c:1' }] } }
+  const { bytes } = buildOfflineReport(run, { portablePaths: true, publicationManifest: { manifest_path: root + '\\release.json' } })
+  const files = entries(bytes)
+  for (const entry of files.values()) assert.doesNotMatch(entry, /private project|server|private%20project/)
+  const facts = JSON.parse(files.get('facts.json'))
+  assert.deepEqual(facts.details.test_cases, run.details.test_cases)
+  assert.equal(facts.artifacts.state, '[absolute path omitted]')
+  assert.deepEqual(facts.workflow.steps[0].artifacts, ['run-relative:inputs/plan.json'])
+  assert.deepEqual(facts.artifacts.formal_outputs, ['run-relative:report.html'])
+  assert.equal(JSON.parse(files.get('manifest.json')).publication_manifest.manifest_path, 'run-relative:release.json')
+})
+
+test('report route defaults to full fidelity, honors the portable option and rejects invalid policy values', async t => {
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'report-private-'))
+  t.after(() => rm(dataRoot, { recursive: true, force: true }))
+  const dir = path.join(dataRoot, 'runs', 'run')
+  await mkdir(dir, { recursive: true })
+  const run = { run_id: 'run', details: {}, artifacts: { run_directory: dir, report_md: path.join(dir, 'missing.md') } }
+  for (const [query, expected] of [['', 200], ['&portable_paths=1', 200], ['&portable_paths=true', 400]]) {
+    let status, headers, body
+    await exportRouteHandler({ method: 'GET', url: '/export?run_id=run&format=report-bundle' + query,
+      headers: { 'sec-fetch-site': 'same-origin' } }, {
+      writeHead(code, fields) { status = code; headers = fields }, end(value) { body = value },
+    }, { resolveRoot: async () => dataRoot, readRun: async () => run })
+    assert.equal(status, expected)
+    if (status !== 200) continue
+    const files = entries(body)
+    if (query) {
+      assert.match(headers['content-disposition'], /-portable\.zip/)
+      for (const value of files.values()) assert.doesNotMatch(value, /report-private-/)
+      assert.match(files.get('diagnostics.json'), /原文字报告不可读取/)
+    } else assert.deepEqual(JSON.parse(files.get('facts.json')), run)
+  }
 })
