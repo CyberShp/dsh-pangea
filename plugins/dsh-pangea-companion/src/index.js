@@ -10,7 +10,7 @@ import { processPresence, readAcpBindings } from './acp-recovery.js'
 import { randomUUID } from 'node:crypto'
 import { listViews, viewArtifact } from './architecture-views.js'
 import { companionSnapshot, discoverPangeaDataRoot, listRuns, summarizeRun } from './reader.js'
-import { parseEvidenceLocation, readEvidenceSnippet, readSavedSupplementalSources } from './source.js'
+import { readSourceFirstSnippet, readEvidenceSnippet, readSavedSupplementalSources } from './source.js'
 import { buildTestCaseCsv, buildTestCaseXlsx, buildTestCaseCsvBundle } from './export.js'
 import { buildOfflineReport, reportSnapshotHash } from './offline-report.js'
 import { CaseReviewStore, selectExportCases } from './case-review-store.js'
@@ -41,11 +41,12 @@ import {
   syncOfficialKnowledgePack,
   verifyTopologyStorePath,
 } from './pangea-verify-bridge.js'
-import { createRun, ingestDtsFile, listDtsPatterns, runSourceFirstCommand, runPangea, setDtsPatternStatus, workspaceRoot } from './pangea-api.js'
+import { SCENE_PROFILE } from './analysis-scenes.js'
+import { createRun, ingestDtsFile, listDtsPatterns, relatedRepositoryFields, runSourceFirstCommand, runPangea, setDtsPatternStatus, workspaceRoot } from './pangea-api.js'
 import { acpProviderOption, acpProviderOptions, analysisDerivationOptions, createDshSession, createTaskConversation, dataRootFor, deriveAnalysisInput, homeSnapshot, launchAnalysisSession, queryCoverageAsset, importCoverageAsset, stopAnalysisRun, workbenchSnapshot } from './workbench-api.js'
 import { inspectSource, configureRepository } from './repositories/git-source.js'
 import { importRepository, invalidateRepositoryStatusCache, reimportRepository, repositoryStatus } from './repositories/import.js'
-import { scopeTree, validateScope, previewScope, confirmScope, previewTestTools, confirmTestTools } from './repositories/scope.js'
+import { scopeTree, validateScope, validateRelatedRoots, previewScope, confirmScope, previewTestTools, confirmTestTools } from './repositories/scope.js'
 import { FaultInjectionService } from './fault-injection.js'
 import { singleVerificationScope } from './single-verification.js'
 import { summarizeRunVerifications } from './fault-injection-summary.js'
@@ -115,6 +116,7 @@ const RUN_CREATE_PARAMETERS = {
   required: ['repository', 'target', 'source_scope'],
   properties: {
     repository: { type: 'string', minLength: 1, description: '当前冻结输入中的仓库 ID。创建前只做确定性目录/文件名范围准备。' },
+    related_repositories: { type: 'array', uniqueItems: true, items: { type: 'string', minLength: 1 }, description: '仅填写用户明确选择的其他已登记仓库 ID，按需只读追查，不扩大主仓分析范围。' },
     target: { type: 'string', minLength: 1, description: '用户确认的分析对象原文。' },
     source_scope: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 }, description: '分析起始目录，使用真实存在的仓库相对下级路径；可追查当前已选仓库内相关实现。' },
     focus: { type: 'array', items: { type: 'string', minLength: 1 } },
@@ -350,35 +352,25 @@ async function sourceRouteHandler(req, res) {
   try {
     let snapshotRoot
     let repositoryId
-    let snapshotLayout
+    const options = { location, contextBefore: contextValue('context_before'), contextAfter: contextValue('context_after') }
     if (runId && dataRoot) {
       if (runId === '.' || runId === '..' || /[\\/]/.test(runId)) throw new Error('invalid Run identity')
-      const sourceFirstManifestPath = path.join(dataRoot, 'runs', runId, 'inputs', 'source-manifest.json')
+      const runDirectory = path.join(dataRoot, 'runs', runId)
+      let manifest
       try {
-        const sourceFirstManifest = JSON.parse(await readFile(sourceFirstManifestPath, 'utf8'))
-        if (sourceFirstManifest?.workflow_version === 'source-first-v1') {
-          const parsed = parseEvidenceLocation(location)
-          const repositoryLocation = /^([^:/\\]+):(.+)$/.exec(parsed.source)
-          if (!repositoryLocation || parsed.startLine === null) throw new Error('source-first 原文位置必须使用 repo_id:path:line')
-          repositoryId = repositoryLocation[1]
-          const known = (sourceFirstManifest.repositories ?? []).some(item => item?.repo_id === repositoryId)
-          if (!known) throw new Error(`source-first 原文仓库不在当前冻结输入：${repositoryId}`)
-          snapshotRoot = path.join(dataRoot, 'runs', runId, 'inputs', 'source')
-          snapshotLayout = 'source-first'
-        }
+        manifest = JSON.parse(await readFile(path.join(runDirectory, 'inputs', 'source-manifest.json'), 'utf8'))
       } catch (error) {
         if (error?.code !== 'ENOENT') throw error
       }
-      if (!snapshotRoot) {
-        const metadataPath = path.join(dataRoot, '.pangea', 'skill-runs', runId, 'metadata.json')
-        const metadata = JSON.parse(await readFile(metadataPath, 'utf8'))
-        repositoryId = metadata.request?.repository
-        const candidate = path.join(metadata.run_root, 'inputs', 'source')
-        if (metadata.source_snapshot && candidate) snapshotRoot = candidate
+      if (manifest?.workflow_version === 'source-first-v1') {
+        return json(res, 200, await readSourceFirstSnippet(runDirectory, manifest, options))
       }
+      const metadataPath = path.join(dataRoot, '.pangea', 'skill-runs', runId, 'metadata.json')
+      const metadata = JSON.parse(await readFile(metadataPath, 'utf8'))
+      repositoryId = metadata.request?.repository
+      if (metadata.source_snapshot) snapshotRoot = path.join(metadata.run_root, 'inputs', 'source')
     }
-    const snippet = await readEvidenceSnippet({ cwd, dataRoot, location, snapshotRoot, repositoryId, snapshotLayout,
-      contextBefore: contextValue('context_before'), contextAfter: contextValue('context_after') })
+    const snippet = await readEvidenceSnippet({ cwd, dataRoot, snapshotRoot, repositoryId, ...options })
     json(res, 200, snippet)
   } catch (error) {
     json(res, 404, { status: 'error', error: error instanceof Error ? error.message : String(error) })
@@ -1279,7 +1271,7 @@ export async function exportRouteHandler(req, res, { readRun = summarizeRun, res
         }
       }
       const supplementalSources = run.source_investigation_policy === 'repository-local-v1'
-        ? await readSavedSupplementalSources(path.join(dataRoot, 'runs', runId)) : []
+        ? await readSavedSupplementalSources(path.join(dataRoot, 'runs', runId), run) : []
       const finalRun = await readRun(dataRoot, runId, { includeDetails: true })
       let publicationChanged = initialHash !== reportSnapshotHash(finalRun)
       for (const sample of samples) {
@@ -2060,16 +2052,23 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
       requireCurrentAnalysisInputs(body.input)
       if (body.input?.incremental_request != null) throw new Error('定向补充或变更分析请从来源任务发起')
       if (body.input?.source_task_id) requireWorkspaceTask(await tasks.get(body.input.source_task_id), cwd, body.input.source_task_id)
-      await validateScope({ ...body.input, dataRoot: dataRootFor(root, actionDataRoot) })
-      if (body.input?.scope_preview_id || body.input?.expected_scope_revision) { const checked = await confirmScope({ ...body.input, cwd: root, dataRoot: dataRootFor(root, actionDataRoot) }, runner); body.input.source_scope = checked.normalized_scope }
-      if (body.input?.test_tool_sources?.length) { const checked = await confirmTestTools({ ...body.input, cwd: root, dataRoot: dataRootFor(root, actionDataRoot) }, runner); body.input.test_tool_sources = checked.normalized_sources }
+      const dataRoot = dataRootFor(root, actionDataRoot)
+      await validateScope({ ...body.input, dataRoot })
+      const related = body.input?.related_repositories
+      if (related !== undefined && !(Array.isArray(related) && related.length === 0)) {
+        const capabilities = await runner({ cwd: root, args: ['system', 'capabilities', '--data-root', dataRoot] })
+        const fields = relatedRepositoryFields(body.input, capabilities)
+        await validateRelatedRoots(dataRoot, body.input.repository, fields.related_repositories)
+      }
+      if (body.input?.scope_preview_id || body.input?.expected_scope_revision) { const checked = await confirmScope({ ...body.input, cwd: root, dataRoot }, runner); body.input.source_scope = checked.normalized_scope }
+      if (body.input?.test_tool_sources?.length) { const checked = await confirmTestTools({ ...body.input, cwd: root, dataRoot }, runner); body.input.test_tool_sources = checked.normalized_sources }
       const providerId = typeof body.input?.provider_id === 'string' ? body.input.provider_id.trim() : ''
       requireExternalAnalysisProvider(providerId)
       const agentModel = await requireAgentModel(runtime, { providerId, cwd: root, model: body.input?.agent_model,
         catalogId: body.input?.agent_catalog_id, requireReceipt: true })
       const task = await tasks.create({
         workspace: root,
-        dataRoot: dataRootFor(root, actionDataRoot),
+        dataRoot,
         input: { ...body.input, provider_id: providerId, agent_model: agentModel, model_route: null },
       })
       await appendLaunchSafe(launchLogs, task.task_id, { stage: 'task_created', status: 'ok' })
@@ -2078,8 +2077,9 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
     if (body.action === 'task-start') {
       if (repositoryOperationsBusy()) throw new Error('仓库正在导入或修改，请完成后再启动分析')
       const task = requireWorkspaceTask(await tasks.get(body.task_id), cwd, body.task_id)
-      if ((task.incremental_request || task.flow_baseline) && actionDataRoot
+      if ((task.incremental_request || task.flow_baseline || task.related_repositories?.length) && actionDataRoot != null
         && !sameDirectoryEntity(dataRootFor(workspaceRoot(cwd), actionDataRoot), task.data_root)) {
+        if (task.related_repositories?.length) throw new Error('必须使用选择关联源码仓时的数据目录')
         throw new Error(task.flow_baseline ? '流程基线必须使用选择该版本时的数据目录' : '定向分析必须使用来源任务的数据目录')
       }
       const resume = body.resume === true
@@ -2743,6 +2743,7 @@ export function apply(ctx) {
       requireCurrentAnalysisInputs(args)
       const result = await createRun(workspaceCwd(exec), {
         ...args,
+        ...(args.related_repositories?.length ? { analysis_profile: SCENE_PROFILE } : {}),
         source_investigation_policy: 'repository-local-v1',
         effective_context_budget: args.effective_context_budget ?? 250000,
       })

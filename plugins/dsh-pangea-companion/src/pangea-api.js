@@ -145,6 +145,7 @@ export async function createRun(cwd, input, runner = runPangea) {
   }
   const detected = await runner({ cwd: root, args: ['system', 'capabilities', '--data-root', typeof input.data_root === 'string' ? path.resolve(root, input.data_root) : path.join(root, 'pangea-data')] })
   if (supportsSourceFirst(detected)) return createSourceFirstRun(cwd, input, runner)
+  relatedRepositoryFields(input, detected)
   if (input.source_investigation_policy != null) throw new Error('当前分析引擎不支持仓内追查，请更新配套组件')
   if (input.incremental_request != null) throw new Error('当前分析引擎不支持定向补充或变更分析，请更新配套组件')
   if (input.flow_baseline != null) throw new Error('当前分析引擎不支持流程基线，请更新配套组件')
@@ -278,6 +279,7 @@ async function createSourceFirstRun(cwd, input, runner = runPangea) {
     args: ['system', 'capabilities', '--data-root', dataRoot],
   })
   assertSourceFirstCapabilities(capabilities)
+  Object.assign(request, relatedRepositoryFields(input, capabilities))
   if (request.source_investigation_policy != null && (request.source_investigation_policy !== 'repository-local-v1' || !capabilities.source_first?.contract_fields?.includes('source_investigation_policy'))) throw new Error('当前分析引擎不支持仓内追查，请更新配套组件')
   if (request.incremental_request && !capabilities.source_first?.contract_fields?.includes('incremental_request')) throw new Error('当前分析引擎不支持定向补充或变更分析，请更新配套组件')
   if (request.flow_baseline && !capabilities.source_first?.contract_fields?.includes('flow_baseline')) throw new Error('当前分析引擎不支持流程基线，请更新配套组件')
@@ -299,6 +301,38 @@ async function createSourceFirstRun(cwd, input, runner = runPangea) {
 
 export function supportsSourceFirst(capabilities) {
   return capabilities?.workflow_versions?.includes(SOURCE_FIRST_VERSION) || capabilities?.source_first?.version === SOURCE_FIRST_VERSION
+}
+
+// Related repositories are explicit read-only search permissions, independent
+// of the primary source scope and any directories selected as test tools.
+export function relatedRepositoryFields(input, capabilities, { resume = false } = {}) {
+  const ids = input?.related_repositories
+  if (ids === undefined || (Array.isArray(ids) && !ids.length)) return {}
+  if (!Array.isArray(ids)) throw new Error('关联源码仓必须是仓库名数组')
+  const fields = capabilities?.source_first?.contract_fields
+  if (!supportsSourceFirst(capabilities) || !Array.isArray(fields)
+    || !fields.includes('related_repositories') || !fields.includes('source_investigation_policy')) {
+    throw new Error('当前分析引擎不支持关联源码仓，请更新配套组件')
+  }
+  if (input.analysis_profile !== SCENE_PROFILE || input.source_investigation_policy !== 'repository-local-v1') {
+    throw new Error('关联源码仓仅支持 behavior-test-v2 和 repository-local-v1')
+  }
+  analysisOptions(capabilities, SCENE_PROFILE)
+  const primary = typeof input.repository === 'string' ? input.repository.trim() : ''
+  if (!primary || input.repositories?.length) throw new Error('关联源码仓需要单个主仓')
+  const frozen = resume || input.incremental_request?.mode === 'supplement'
+  const seen = new Set()
+  for (const id of ids) {
+    if (typeof id !== 'string' || !id || id.trim() !== id || ['.', '..'].includes(id)
+      || /[\\/:\0]/.test(id) || id.startsWith('.pangea-import-')) throw new Error('关联源码仓必须使用已登记的仓库名')
+    if (id === primary) throw new Error('关联源码仓不能包含主仓')
+    if (seen.has(id)) throw new Error('关联源码仓不能重复')
+    if (!frozen && (!Array.isArray(capabilities.repositories) || !capabilities.repositories.includes(id))) {
+      throw new Error('关联源码仓未登记：' + id)
+    }
+    seen.add(id)
+  }
+  return { related_repositories: [...ids] }
 }
 
 export async function listDtsPatterns(cwd, { dataRoot, track, status, query, cursor, limit } = {}, runner = runPangea) {

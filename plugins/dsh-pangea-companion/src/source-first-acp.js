@@ -188,9 +188,18 @@ export function sourceInvestigationInstructions(opened) {
   if (opened?.task?.source_investigation_policy !== 'repository-local-v1') return [
     '源码调查边界以当前 task.source_investigation_policy 为准；未声明 repository-local-v1 的旧任务仍沿用原冻结范围，不因客户端升级扩大读取权限。若合同因压缩缺失，先 task-open 恢复，不猜测范围。',
   ]
+  const { primary_repository: primary, related_repositories: related, deferred_fields: deferred } = opened.task
+  const crossRepo = related?.length || deferred?.related_repositories
+  const scope = primary && related?.length
+    ? `主分析仓 ${JSON.stringify(primary)}，只读关联源码仓 ${JSON.stringify(related)}。`
+    : '沿 task.deferred_fields 用 input-read 取回 task:primary_repository 或 task:related_repositories 中缺失的仓库信息。'
   return [
     '当前 source_investigation_policy=repository-local-v1：source_scope 是分析起点，调查只限本次已选仓库。可沿调用、定义和配置关系向上或横向追查仓内相关实现；不访问未选仓库、仓外目录或指向仓外的链接。边界外实现如实记为未分析，不猜测内部行为。',
     'Planning 围绕起始目标划分主责；Analysis 围绕当前单元交付。补查文件只提供证据，不自动增加分析单元、全文件或全仓覆盖义务。代码相关性与是否继续调查由当前 Agent 判断。',
+    ...(crossRepo ? [
+      scope + '用 source-search --query TEXT --view compact 省略 --repo-id 和 --path 可跨已选源码仓查找。遇到共享对象、事件、回调或队列时，用真实标识查另一侧的使用者，核对对象归属、时序、引用和副本保护。仅仅同名不能证明关联。',
+      '规划将已补存且相关的文件以 repo_id:path 写入主仓单元的 context_files。分析沿引用核验各仓证据并分别标明 repo_id:path:line。关联仓只提供证据，不分派主责、计入覆盖目标或作为修改对象。',
+    ] : []),
     '查位置用 source-index --repo-id ID --path DIR --view compact；查内容用 source-search --repo-id ID --path DIR --query TEXT --view compact；读文件用 source-read --repo-id ID --path FILE --view text。仓库根使用相对路径 .。按返回游标续扫，不重做相同查询；检查实际范围、过滤、读取失败与 scan_complete，未扫描完不得宣称全仓无命中。',
     '首次读到或返回起始范围外的仓内代码时，源码工具会先补存至本 Run，再给出内容与 repo_id:path:line 引用；沿用保存副本，不手动复制、不刷新版本。保存失败报告原错误，不能编造引用。',
   ]

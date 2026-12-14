@@ -13,9 +13,17 @@ const bodyOf = item => {
 const identities = row => [row?.evidence_id, row?.chunk_id, row?.projection_id, row?.record_id, row?.display_id, row?.source_record?.record_id].filter(text)
 
 function validLocation(value, structuredPath = false) {
-  if (!text(value) || (structuredPath ? /[\r\n\t]/.test(value) : /\s/.test(value)) || /^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return false
+  if (!text(value) || /[\x00-\x1f\u0085\u2028\u2029]/.test(value) || /^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return false
   const match = /^(.*)#L(\d+)(?:-L?(\d+))?$/i.exec(value) ?? /^(.*):(\d+)(?:-(\d+))?$/.exec(value)
   const source = match?.[1] ?? value
+  const qualified = /^([^:/\\]+):(.+)$/.exec(source)
+  if (qualified && !/^\S+(?: +\S+)*$/.test(qualified[1])) return false
+  // Only an exact repo:path:line reference can have spaces in its repository
+  // name. Paths with spaces still require the explicit structured path field.
+  if (!structuredPath && /\s/.test(value)) {
+    if (!match || !qualified || /[:\s]/.test(qualified[2]) || /^[\\/]/.test(qualified[2])
+      || qualified[2].split(/[\\/]/).includes('..')) return false
+  }
   if (match) {
     const start = Number(match[2]), end = Number(match[3] ?? match[2])
     if (!Number.isSafeInteger(start) || start < 1 || !Number.isSafeInteger(end) || end < start) return false
@@ -53,7 +61,7 @@ function locationOf(ref) {
   if (!object(ref)) return null
   if (text(ref.location)) return ref.location
   if (!text(ref.path)) return null
-  const prefix = text(ref.repo_id) ? `${ref.repo_id}:` : ''
+  const prefix = typeof ref.repo_id === 'string' && ref.repo_id ? `${ref.repo_id}:` : ''
   const start = ref.line_start ?? ref.line
   const end = ref.line_end
   // Never repair ranges, infer a repository or turn a missing line into line 1.

@@ -1666,7 +1666,12 @@ export class FaultInjectionService {
     try { pipeline = JSON.parse(await readFile(path.join(await this.directory(dataRoot, run.run_id), 'pipeline.json'), 'utf8')) } catch (error) { if (error.code !== 'ENOENT') throw error }
     const commit_config = await this.readCommitDefaults(dataRoot)
     const repositories = []
+    // The frozen manifest can also contain independent test-tool references.
+    // With related repositories only the primary repository is a write target.
+    const hasRelated = contract.related_repositories?.length || run.related_repositories?.length
+    const primary = contract.repository ?? run.repository
     for (const repo of repos) {
+      if (hasRelated && repo.repo_id !== primary) continue
       repositories.push(await this.inspectRepositoryStatus(dataRoot, repo.repo_id, {
         analysisCommit: repo.git?.commit ?? repo.git?.head ?? null,
         runId: run.run_id,

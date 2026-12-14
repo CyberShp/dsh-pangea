@@ -209,6 +209,34 @@ test('structured paths preserve spaces without interpreting prose locations as p
   assert.equal(view.unresolved.length, 3)
 })
 
+test('case references preserve spaced repository IDs and distinguish identical file locations', () => {
+  const references = ['main:src/app.c:5', '日志 采集:src/app.c:5', 'Log  Worker:src/app.c:5-9', 'Log Worker:src/app.c#L8-L9']
+  const view = sourceFirstProjection([{ stage: 'unit_analysis', task: { unit_id: 'u' }, records: [
+    { record_id: 'c', kind: 'test_case', body: { title: 'Collect logs', source_evidence: references } },
+  ] }])
+  const projected = caseEvidenceProjection(view.test_cases[0], view.evidence)
+  assert.deepEqual(projected.unresolved, [])
+  assert.deepEqual(projected.items.map(item => item.location), references)
+  assert.deepEqual(projected.items.map(item => item.source_location), references)
+  const snapshotRoot = path.resolve('/frozen/run/source')
+  const resolved = resolveEvidenceFile({ snapshotRoot, snapshotLayout: 'source-first', repositoryId: '日志 采集',
+    location: projected.items[1].source_location })
+  assert.equal(resolved.filePath, path.join(snapshotRoot, '日志 采集', 'src/app.c'))
+  const structured = caseEvidenceProjection({ evidence: [{ repo_id: '日志 采集', path: 'src/a b.c', line_start: 2 }] })
+  assert.equal(structured.items[0].source_location, '日志 采集:src/a b.c:2')
+})
+
+test('spaced repository names require an exact single-line reference without padding', () => {
+  const malformed = [' ', ' Log Worker', 'Log Worker ', 'Log\nWorker', 'Log\rWorker', 'Log\tWorker', 'Log\u00a0Worker', 'Log\u2028Worker', 'Log\u2029Worker']
+  const invalid = [...malformed.map(id => id + ':src/app.c:1'),
+    ...malformed.map(repo_id => ({ repo_id, path: 'src/app.c', line_start: 1 })),
+    'Log Worker:src/app.c', 'Log Worker:src/app.c:0', 'Log Worker:src/app.c:8-3',
+    'Log Worker:../app.c:1', 'Log Worker:/app.c:1', 'Log Worker:a.c:1 r:b.c:2']
+  const projected = caseEvidenceProjection({ source_evidence: invalid })
+  assert.deepEqual(projected.items, [])
+  assert.deepEqual(projected.unresolved.map(row => row.reference), invalid)
+})
+
 test('adapter retains added quote or authored evidence ID absent from the exact original', () => {
   const project = () => sourceFirstProjection([{ stage: 'unit_analysis', task: { unit_id: 'u' }, records: [
     { record_id: 'c', kind: 'test_case', body: { title: 'Authored case', source_evidence: ['r:a.c:2'] } },

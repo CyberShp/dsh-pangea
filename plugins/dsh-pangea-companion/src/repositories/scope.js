@@ -12,6 +12,17 @@ async function repositoryRoot(dataRoot, repository) {
   if (root === parent || !inside(parent, root)) throw fail(403, '仓库越出受控目录')
   return root
 }
+// A search permission covers a registered repository, never the primary
+// repository's starting directories. Reject aliases before persisting the task.
+export async function validateRelatedRoots(dataRoot, repository, related) {
+  const roots = new Set([await repositoryRoot(dataRoot, repository)])
+  for (const id of related) {
+    const root = await repositoryRoot(dataRoot, id)
+    if (roots.has(root)) throw fail(400, '关联源码仓与已有仓库重叠：' + id)
+    roots.add(root)
+  }
+}
+
 async function resolveEntry(root, input) {
   if (typeof input !== 'string' || !input.trim() || input.includes('\0')) throw fail(400, '源码路径无效')
   const value = input.trim().replaceAll('\\', '/')

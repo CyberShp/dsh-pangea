@@ -25,6 +25,25 @@ function fixtureWatchdog(controller, label, release = () => {}) {
   return { promise, clear: () => fixtureClearTimeout(timer) }
 }
 
+test('cross-repository investigation survives continuation and only appears for selected source repositories', () => {
+  const options = { action: { action_id: 'run:plan', role: 'planning', stage: 'unit_planning' },
+    cwd: '/work', dataRoot: '/data', runId: 'run', taskId: 'worker', sameAction: true }
+  const policy = { source_investigation_policy: 'repository-local-v1' }
+  const selection = { primary_repository: 'A', related_repositories: ['B', 'C'] }
+  for (const render of [workerPrompt, workerContinuationPrompt]) {
+    const prompt = task => render({ ...options, opened: { task } })
+    const message = prompt({ ...policy, ...selection })
+    assert.match(message, /主分析仓 "A"，只读关联源码仓 \["B","C"\]/)
+    assert.match(message, /省略 --repo-id 和 --path/)
+    assert.match(message, /repo_id:path 写入主仓单元的 context_files/)
+    const deferred = prompt({ ...policy, deferred_fields: { related_repositories: { input_id: 'task:related_repositories' } } })
+    assert.match(deferred, /input-read .*task:related_repositories/)
+    for (const old of [{}, selection, policy, { ...policy, test_tool_reference_paths: [{ repo_id: 'tools', path: 'ref' }] }]) {
+      assert.doesNotMatch(prompt(old), /跨已选源码仓/)
+    }
+  }
+})
+
 test('worker prompt provides a quoted direct PowerShell CLI call and scratch JSON-file contract', () => {
   const prompt = workerPrompt({ action: { action_id: "run:a'1", role: 'planning', stage: 'unit_planning' }, opened: { task: {} },
     cwd: "D:\\Agent's workspace", dataRoot: "D:\\Data's root", runId: 'run', taskId: 'worker',

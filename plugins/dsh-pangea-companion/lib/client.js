@@ -142,6 +142,12 @@ window.__ModuleLoader__.load({
     .pangea-companion .pangea-task-request p { margin:0; font-size:14px; line-height:1.8; white-space:pre-wrap; overflow-wrap:anywhere; }
     .pangea-companion .pangea-task-request { padding-bottom:22px; border-bottom:1px solid var(--workflow-line); }
     .pangea-companion .pangea-create-request { margin:16px 0; padding:12px 0; border-bottom:1px solid var(--workflow-line); }
+    .pangea-companion .pangea-related-repositories { margin-top:18px; border-top:1px solid var(--workflow-line); padding-top:14px; font-size:13px; overflow-wrap:anywhere; }
+    .pangea-companion .pangea-related-repositories summary { cursor:pointer; font-weight:600; }
+    .pangea-companion .pangea-related-repositories .create-copy { margin:8px 0; }
+    .pangea-companion .pangea-related-choices { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); gap:4px 12px; max-height:184px; overflow:auto; padding:5px; margin-top:6px; }
+    .pangea-companion .pangea-related-choices label { display:flex; align-items:center; gap:8px; min-width:0; min-height:30px; cursor:pointer; }
+    .pangea-companion .pangea-related-choices input[type=checkbox] { width:16px; height:16px; flex:none; margin:0; }
     .pangea-companion :is(button,input,select,textarea):focus-visible { outline:2px solid var(--pangea-red,#b32638); outline-offset:2px; }
     .pangea-companion :is(.b03-task-metrics,.b06-metrics,.b05-metrics) { margin:0 0 16px; border:1px solid var(--workflow-line); border-radius:8px; background:var(--workflow-surface); padding:12px 16px; gap:16px; }
     .pangea-companion :is(.b03-task-stat,.b05-metric) { display:grid; grid-template-columns:auto 1fr; align-items:baseline; gap:3px 12px; padding:0 16px 0 0; min-width:0; }
@@ -5856,9 +5862,17 @@ window.__ModuleLoader__.load({
     const identities = row => [row?.evidence_id, row?.chunk_id, row?.projection_id, row?.record_id, row?.display_id, row?.source_record?.record_id].filter(text)
 
     function validLocation(value, structuredPath = false) {
-      if (!text(value) || (structuredPath ? /[\r\n\t]/.test(value) : /\s/.test(value)) || /^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return false
+      if (!text(value) || /[\x00-\x1f\u0085\u2028\u2029]/.test(value) || /^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return false
       const match = /^(.*)#L(\d+)(?:-L?(\d+))?$/i.exec(value) ?? /^(.*):(\d+)(?:-(\d+))?$/.exec(value)
       const source = match?.[1] ?? value
+      const qualified = /^([^:/\\]+):(.+)$/.exec(source)
+      if (qualified && !/^\S+(?: +\S+)*$/.test(qualified[1])) return false
+      // Only an exact repo:path:line reference can have spaces in its repository
+      // name. Paths with spaces still require the explicit structured path field.
+      if (!structuredPath && /\s/.test(value)) {
+        if (!match || !qualified || /[:\s]/.test(qualified[2]) || /^[\\/]/.test(qualified[2])
+          || qualified[2].split(/[\\/]/).includes('..')) return false
+      }
       if (match) {
         const start = Number(match[2]), end = Number(match[3] ?? match[2])
         if (!Number.isSafeInteger(start) || start < 1 || !Number.isSafeInteger(end) || end < start) return false
@@ -5896,7 +5910,7 @@ window.__ModuleLoader__.load({
       if (!object(ref)) return null
       if (text(ref.location)) return ref.location
       if (!text(ref.path)) return null
-      const prefix = text(ref.repo_id) ? `${ref.repo_id}:` : ''
+      const prefix = typeof ref.repo_id === 'string' && ref.repo_id ? `${ref.repo_id}:` : ''
       const start = ref.line_start ?? ref.line
       const end = ref.line_end
       // Never repair ranges, infer a repository or turn a missing line into line 1.
@@ -8136,6 +8150,8 @@ window.__ModuleLoader__.load({
             h('div', null, h('h2', { id: 'pangea-derivation-title', style: { margin: 0, fontSize: 21 } }, '基于此结果继续分析'),
               h('p', { style: { fontSize: 12, color: '#70767d', lineHeight: 1.8 } }, `来源：${state.title} · ${state.run_id}`)),
             h('button', { type: 'button', 'aria-label': '关闭增量分析', disabled: state.pending === 'create', onClick: onClose, style: styles.button }, runIcon('X'))),
+          state.related_repositories?.length ? h('p', { className: 'b05-subtle', style: { overflowWrap: 'anywhere' } },
+            `沿用主仓 ${state.repository} 和关联源码仓 ${state.related_repositories.join('、')}。${RELATED_REPOSITORY_SCOPE}`) : null,
           h('div', { role: 'group', 'aria-label': '继续分析方式', style: { display: 'flex', gap: 10, margin: '8px 0 18px' } },
             [['supplement', '定向补充'], ['changed-files', '按变更文件分析']].map(([mode, label]) => h('button', { key: mode, type: 'button', 'aria-pressed': draft.mode === mode, disabled: busy,
               onClick: () => change({ mode }), style: { ...styles.button, borderColor: draft.mode === mode ? '#c7000b' : '#e5e7e4', color: draft.mode === mode ? '#c7000b' : '#505956' } }, label))),
@@ -8146,7 +8162,7 @@ window.__ModuleLoader__.load({
             h('textarea', { 'aria-label': '本次分析要求', value: draft.instruction, disabled: busy,
               placeholder: draft.mode === 'supplement' ? '例如：只补充 TLS 断链后的资源释放与恢复场景。' : '例如：检查这次修改影响哪些异常分支，更新相关测试用例。',
               style: { ...fieldStyle, marginTop: 8 }, onChange: event => change({ instruction: event.target.value }) })),
-          draft.mode === 'changed-files' ? h('label', { style: { display: 'block', fontSize: 14, margin: '16px 0' } }, '变更文件（相对源码仓库，每行一个）',
+          draft.mode === 'changed-files' ? h('label', { style: { display: 'block', fontSize: 14, margin: '16px 0' } }, '变更文件（相对主仓根目录，每行一个）',
             h('textarea', { 'aria-label': '变更文件', value: draft.changed_paths_text, disabled: busy, placeholder: 'src/tcp/tls.c\nsrc/tcp/session.c',
               style: { ...fieldStyle, fontFamily: 'Consolas, monospace', marginTop: 8 }, onChange: event => change({ changed_paths_text: event.target.value }) }),
             h('small', { style: { display: 'block', color: '#70767d', marginTop: 7 } }, '可填写新增、修改或删除的文件；相关依赖由分析过程核对。')) : null,
@@ -8669,16 +8685,18 @@ window.__ModuleLoader__.load({
       const name = taskDisplayName(task, current)
       const request = taskRequestText(task, current)
       const originalTitle = task?.title || current?.title
+      const related = current?.related_repositories ?? task?.related_repositories ?? []
       const rows = [
         ['原始标题', originalTitle && originalTitle !== request && originalTitle !== name ? originalTitle : null],
         ['本次运行目标', current?.target && current.target !== request ? current.target : null],
         ['关注点', (task?.focus || current?.focus || []).join('、')],
-        ['仓库', current?.repository || task?.repository],
+        [related.length ? '主仓' : '仓库', current?.repository || task?.repository],
+        ...(related.length ? [['关联源码仓', related.join('、')]] : []),
         [(current?.source_investigation_policy || task?.source_investigation_policy) === 'repository-local-v1' ? '起始范围' : '源码范围', (task?.source_scope || current?.source_scope || current?.source_snapshot?.requested_scope || []).join('、')], ['运行编号', current?.run_id || task?.run_id],
         ['场景', current?.scenario || task?.scenario], ['工作流', current?.workflow_version || task?.workflow_version],
         ['开始时间', current?.started_at], ['结束时间', current?.ended_at], ['源码文件', current?.source_snapshot?.file_count],
         ...((current?.source_investigation_policy || task?.source_investigation_policy) === 'repository-local-v1' ? [
-          ['调查边界', '本次已选代码仓；补查不增加全仓分析义务'],
+          ['调查边界', related.length ? RELATED_REPOSITORY_SCOPE : '本次已选代码仓；补查不增加全仓分析义务'],
           ['补充调查文件', (current?.source_snapshot?.supplemental_files || []).map(item => `${item.repo_id}:${item.path}`).join('\n') || '尚无补充调查文件'],
         ] : []),
         ['资料版本', (current?.input_materials || []).map(item => `${item.title || item.name || item.asset_id || '资料'}${item.revision != null ? ' r' + item.revision : ''}`).join('、')],
@@ -9361,7 +9379,6 @@ window.__ModuleLoader__.load({
     const REVIEW = { PASS: '通过', REWORK: '需要返工', UNRESOLVED: '未解决', UNREADABLE: '结果不可读' }
     const SEVERITY = { Critical: '严重', High: '高', Medium: '中', Low: '低' }
     const RISK_SEVERITY_LEVELS = ['Critical', 'High', 'Medium', 'Low']
-    const displayEvidenceLocation = location => String(location ?? '').replace(/^[^:/\\]+:(?=[^:]+:\d)/, '')
     const riskSeverityLevel = risk => RISK_SEVERITY_LEVELS.find(level => level.toLowerCase() === String(risk?.severity ?? '').toLowerCase()) ?? 'Ungraded'
     function riskSeverityCounts(risks) {
       const counts = { Critical: 0, High: 0, Medium: 0, Low: 0, Ungraded: 0 }
@@ -10171,10 +10188,6 @@ window.__ModuleLoader__.load({
     function evidenceIdentity(item) {
       return [item?.chunk_id ?? '', item?.location ?? '', item?.observation ?? ''].join('\u0000')
     }
-    function caseEvidenceLabel(entry, index) {
-      const description = summaryText(entry.observation || entry.quote || entry.evidence_id || '')
-      return `${index + 1}. ${description ? description.slice(0, 100) : displayEvidenceLocation(entry.location)}`
-    }
     function evidenceTabLabel(item, index) {
       const location = text(item?.location, `证据 ${index + 1}`)
       const filePath = filePathFromLocation(location) ?? location
@@ -10361,14 +10374,33 @@ window.__ModuleLoader__.load({
     function parseMultilineTokens(text) {
       return [...new Set(String(text ?? '').split(/[\r\n,，;；\s]+/).map(value => value.trim()).filter(Boolean))]
     }
+    const RELATED_REPOSITORY_SCOPE = '仅按需读取关联仓源码，可引用为证据，不增加分析单元或测试覆盖范围。'
+    function investigationPolicy(form) {
+      return Object.hasOwn(form, 'source_investigation_policy') ? form.source_investigation_policy : 'repository-local-v1'
+    }
+    function relatedRepositoryOptions(form, capabilities) {
+      const sourceFirst = capabilities?.source_first
+      const supported = sourceFirst?.analysis_options_by_profile?.['behavior-test-v2']
+        && sourceFirst?.contract_fields?.includes('related_repositories') && investigationPolicy(form) === 'repository-local-v1'
+      const selected = form.related_repositories ?? []
+      const choices = supported ? [...new Set(capabilities.repositories ?? [])].filter(id => typeof id === 'string' && id && id !== form.repository) : []
+      const missing = selected.filter(id => !choices.includes(id))
+      const issue = !missing.length ? '' : !supported ? '当前环境不支持关联源码仓，请升级引擎或移除已选仓库。' : '请移除不可用的关联源码仓，或重新登记仓库。'
+      return { selected, choices, missing, issue }
+    }
     function buildAnalysisRequest(form) {
       const dtsIds = form.scenario === 'risk-analysis' ? parseMultilineTokens(form.dts_ids_text) : []
       const mrUrls = form.scenario === 'risk-analysis' ? String(form.dts_mr_urls_text ?? '').split(/[\r\n]+/).map(value => value.trim()).filter(Boolean) : []
+      if (form.related_repositories != null && !Array.isArray(form.related_repositories)) throw new Error('关联源码仓必须是仓库名列表。')
+      const related = [...new Set(form.related_repositories ?? [])]
+      if (related.length && (form.analysis_profile !== 'behavior-test-v2' || investigationPolicy(form) !== 'repository-local-v1')) throw new Error('当前分析模式不支持关联源码仓。')
+      if (related.includes(form.repository)) throw new Error('主仓不能同时作为关联源码仓。')
       return {
         request_version: '2.0',
         ...(form.source_task_id ? { source_task_id: form.source_task_id } : {}),
         repository: form.repository,
-        source_investigation_policy: Object.hasOwn(form, 'source_investigation_policy') ? form.source_investigation_policy : 'repository-local-v1',
+        ...(related.length ? { related_repositories: related } : {}),
+        source_investigation_policy: investigationPolicy(form),
         target: form.target,
         ...(form.scope_preview_id ? { scope_preview_id: form.scope_preview_id, expected_scope_revision: form.expected_scope_revision } : {}),
         ...(form.test_tool_sources?.length ? { test_tool_sources: form.test_tool_sources, test_tool_preview_id: form.test_tool_preview?.preview_id, expected_test_tool_revision: form.test_tool_preview?.scope_revision } : {}),
@@ -10388,6 +10420,24 @@ window.__ModuleLoader__.load({
         agent_model: form.provider_id ? form.agent_model || null : null,
         ...(form.agent_catalog_id ? { agent_catalog_id: form.agent_catalog_id } : {}),
       }
+    }
+    function RelatedRepositoryPicker({ choices, selected, missing, issue, disabled, onChange }) {
+      const [query, setQuery] = React.useState('')
+      const searchable = choices.length > 6
+      const visible = searchable ? choices.filter(id => id.toLowerCase().includes(query.trim().toLowerCase())) : choices
+      return h('div', { className: 'pangea-related-repositories' },
+        issue && h('div', { className: 'notice warn', role: 'alert' },
+          h('div', null, issue, h('p', null, missing.join('、'))),
+          h('button', { type: 'button', className: 'link', disabled, onClick: () => onChange(selected.filter(id => !missing.includes(id))) }, '移除不可用项')),
+        choices.length > 0 && h('details', null,
+          h('summary', null, '关联源码仓', h('span', { className: 'pangea-opt-tag' }, '可选'), selected.length ? ` · 已选 ${selected.length} 个` : ' · 按需跨仓追查'),
+          h('p', { className: 'create-copy' }, RELATED_REPOSITORY_SCOPE),
+          searchable && h('input', { type: 'search', 'aria-label': '搜索关联源码仓', placeholder: '搜索仓库名', value: query, onChange: event => setQuery(event.target.value) }),
+          h('div', { className: 'pangea-related-choices', role: 'group', 'aria-label': '关联源码仓' },
+            visible.length ? visible.map(id => h('label', { key: id },
+              h('input', { type: 'checkbox', checked: selected.includes(id), disabled,
+                onChange: event => onChange(event.target.checked ? [...new Set([...selected, id])] : selected.filter(item => item !== id)) }),
+              id)) : h('span', { className: 'small' }, '未找到匹配的仓库'))))
     }
     function DtsFeedbackSection({ cwd, dataRoot, dtsIdsText, mrUrlsText, onChangeDtsIds, onChangeMrUrls, disabled, renderIcon, onNotice }) {
       const [filePath, setFilePath] = React.useState('')
@@ -11389,7 +11439,7 @@ window.__ModuleLoader__.load({
       const [launching, setLaunching] = React.useState(false)
       const [environmentForm, setEnvironmentForm] = React.useState(emptyEnvironmentForm)
       const [environmentTests, setEnvironmentTests] = React.useState({ host: { state: 'idle' }, array: { state: 'idle' } })
-      const [createForm, setCreateForm] = React.useState({ repository: '', target: '', objective: '', source_scope_text: '', asset_ids: [], scenario: 'branch-analysis', dts_ids_text: '', dts_mr_urls_text: '', coverage_kind: 'query', coverage_path: '', coverage_product: '', coverage_version: '', coverage_b_version: '', coverage_module: '', mode: 'depth', provider_id: '', model_route_key: '', agent_model: '' })
+      const [createForm, setCreateForm] = React.useState({ repository: '', related_repositories: [], target: '', objective: '', source_scope_text: '', asset_ids: [], scenario: 'branch-analysis', dts_ids_text: '', dts_mr_urls_text: '', coverage_kind: 'query', coverage_path: '', coverage_product: '', coverage_version: '', coverage_b_version: '', coverage_module: '', mode: 'depth', provider_id: '', model_route_key: '', agent_model: '' })
       React.useEffect(() => {
         if (!cwd || screen.type !== 'create') return
         try {
@@ -11498,6 +11548,7 @@ window.__ModuleLoader__.load({
       const handledRunDraftRequest = React.useRef(0)
       const noticeTimerRef = React.useRef(undefined)
       const assetWorkspaceRef = React.useRef(cwd)
+      const relatedDataRootRef = React.useRef(workbench?.data_root)
       const taskItems = workbench?.tasks?.items ?? []
       const selectedTask = taskItems.find(item => item.task_id === selectedTaskId)
       taskActionScopeRef.current = { cwd, pageMode, visible, selectedTaskId, screen: screen.type }
@@ -11783,10 +11834,17 @@ window.__ModuleLoader__.load({
           setAssetSelectorOpen(false)
           setCoverageQueryBusy(false)
           setCoverageQueryResult(null)
-          setCreateForm(value => value.asset_ids.length ? { ...value, asset_ids: [] } : value)
+          setCreateForm(value => value.asset_ids.length || value.related_repositories?.length ? { ...value, asset_ids: [], related_repositories: [] } : value)
         }
         assetWorkspaceRef.current = cwd
       }, [cwd])
+      React.useEffect(() => {
+        if (!workbench?.data_root) return
+        if (relatedDataRootRef.current && relatedDataRootRef.current !== workbench.data_root) {
+          setCreateForm(value => value.related_repositories?.length ? { ...value, related_repositories: [] } : value)
+        }
+        relatedDataRootRef.current = workbench.data_root
+      }, [workbench?.data_root])
       const assetRepositoryFilter = assetRepositoryOnly ? createForm.repository : ''
       React.useEffect(() => {
         if (!assetSelectorOpen || screen.type !== 'create' || !visible || !cwd) return undefined
@@ -11925,6 +11983,18 @@ window.__ModuleLoader__.load({
       const monitoredRun = monitor?.run
       const health = current?.reader_health
       const details = current?.details ?? { risks: [], test_cases: [], evidence: [], business_flows: [], review_issues: [] }
+      const runRelatedRepositories = current?.related_repositories ?? selectedTask?.related_repositories ?? []
+      const showEvidenceRepository = runRelatedRepositories.length > 0
+      function displayEvidenceLocation(location) {
+        const value = String(location ?? '')
+        return showEvidenceRepository ? value : value.replace(/^[^:/\\]+:(?=[^:]+:\d)/, '')
+      }
+      const riskEvidenceLabel = (item, index) => showEvidenceRepository ? `${index + 1} · ${item.location}` : evidenceTabLabel(item, index)
+      function caseEvidenceLabel(entry, index) {
+        const description = summaryText(entry.observation || entry.quote || entry.evidence_id || '')
+        if (!description && showEvidenceRepository) return `证据 ${index + 1}`
+        return `${index + 1}. ${description ? description.slice(0, 100) : displayEvidenceLocation(entry.location)}`
+      }
       const riskEnabled = riskApplicable(current)
       const risks = details.risks ?? []
       React.useEffect(() => {
@@ -12782,13 +12852,15 @@ window.__ModuleLoader__.load({
       function selectAnalysisRepository(repository) {
         if (repository === createForm.repository) return
         setScopePreview(null)
-        setCreateForm(form => ({ ...form, repository, source_scope_text: '', scope_preview_id: undefined, expected_scope_revision: undefined }))
+        setCreateForm(form => ({ ...form, repository, related_repositories: [], source_scope_text: '', scope_preview_id: undefined, expected_scope_revision: undefined }))
       }
       async function submitNewRun() {
         const directories = String(createForm.source_scope_text || '').split(/\r?\n/).map(value => value.trim()).filter(Boolean)
         if (!directories.length || !directories.every(__sourceScopePicker.isSubdirectoryPath)) { showActionNotice('请选择真实存在的非根下级目录。', true); return }
         if (!validScopePreview?.matched_file_count) { showActionNotice('请先预览并确认源码范围。', true); return }
         if (pageMode !== 'analysis' || !cwd || creatingRun || coverageQueryBusy || workbench?.compatibility?.compatible !== true) return
+        const { issue } = relatedRepositoryOptions(createForm, workbench.capabilities)
+        if (issue) { showActionNotice(issue, true); return }
         const execution = analysisExecutionState(createForm, workbench?.acp_providers, analysisAgentModels, cwd)
         if (!execution.ready) { showActionNotice(execution.message, true); return }
         setCreatingRun(true)
@@ -12808,7 +12880,7 @@ window.__ModuleLoader__.load({
           })
           createdTask = created.task
           ctx?.pangea?.updateRunDraft?.({ assetIds: [] })
-          setCreateForm(value => ({ ...value, asset_ids: [] }))
+          setCreateForm(value => ({ ...value, asset_ids: [], related_repositories: [] }))
           setCoverageQueryResult(null)
           setWorkbench(value => ({
             ...(value ?? {}),
@@ -12842,6 +12914,8 @@ window.__ModuleLoader__.load({
         const scope = derivationScopeRef.current
         const record = item?.source_record
         const state = { task_id: selectedTask.task_id, run_id: current.run_id, title: taskDisplayName(selectedTask, current),
+          repository: current.repository ?? selectedTask.repository,
+          related_repositories: runRelatedRepositories,
           pending: 'options', error: '', options: null, draft: previous?.draft ?? {
             mode: 'supplement', instruction: '', changed_paths_text: '', selected_unit_ids: [],
             selected_records: record?.action_id && record?.record_id ? [{ action_id: record.action_id, record_id: record.record_id }] : [], query: '',
@@ -13254,8 +13328,8 @@ window.__ModuleLoader__.load({
             const key = evidenceIdentity(option)
             const checked = selectedRiskEvidenceKeys.includes(key)
             return h('label', { key, style: { ...styles.evidenceCheck, ...(checked ? styles.evidenceCheckSelected : {}) } },
-              h('input', { type: 'checkbox', checked, 'aria-label': `选择证据 ${evidenceTabLabel(option, index)}`, onChange: () => toggleRiskEvidence(key) }),
-              h('span', null, evidenceTabLabel(option, index)))
+              h('input', { type: 'checkbox', checked, 'aria-label': `选择证据 ${riskEvidenceLabel(option, index)}`, onChange: () => toggleRiskEvidence(key) }),
+              h('span', null, riskEvidenceLabel(option, index)))
           })),
           h('div', { style: styles.chips },
             h('button', { type: 'button', disabled: !ready, style: { ...styles.button, ...(!ready ? styles.buttonDisabled : {}) }, onClick: () => { void addRiskSelectionToConversation(risk, 'evidence') } }, '核对选中证据'),
@@ -13273,7 +13347,7 @@ window.__ModuleLoader__.load({
           evidenceOptions.length > 1 ? h('div', { style: styles.evidenceTabs, role: 'group', 'aria-label': '选择风险证据源码' }, evidenceOptions.map((option, index) => {
             const key = evidenceIdentity(option)
             const active = key === evidenceIdentity(evidenceItem)
-            const label = evidenceTabLabel(option, index)
+            const label = riskEvidenceLabel(option, index)
             return h('button', {
               key, type: 'button', title: option.location, 'aria-pressed': active,
               style: { ...styles.evidenceTab, ...(active ? styles.evidenceTabActive : {}) },
@@ -13544,6 +13618,7 @@ window.__ModuleLoader__.load({
           : '此前选择的执行器当前不可用。请明确选择其他外部 Agent。'
         const semantic = workbench?.capabilities?.source_first?.version === 'source-first-v1' || workbench?.capabilities?.workflow_versions?.includes('source-first-v1')
         const sceneOptions = workbench?.capabilities?.source_first?.analysis_options_by_profile?.['behavior-test-v2']
+        const related = relatedRepositoryOptions(createForm, workbench?.capabilities)
         const options = semantic ? sceneOptions ?? workbench.capabilities.source_first?.analysis_options ?? { scenarios: ['module-analysis'], modes: ['depth'] } : null
         const objectiveReady = !sceneOptions?.objectives || sceneOptions.objectives.includes(createForm.objective)
         const supported = (kind, value) => (kind !== 'scenarios' || ['branch-analysis', 'risk-analysis', 'coverage-analysis'].includes(value)) && (!options || options[kind]?.includes(value))
@@ -13556,6 +13631,7 @@ window.__ModuleLoader__.load({
         const submitBlockReason = !compatible ? '等待工作台就绪后即可创建分析。'
           : !supported('scenarios', createForm.scenario) ? '请选择当前环境支持的分析场景。'
           : !createForm.repository ? '请先选择源码仓库。'
+          : related.issue ? related.issue
           : !createForm.target.trim() ? '请填写本次分析目标。'
           : !objectiveReady ? '请选择产品行为或接口契约分析目标。'
           : (sourceScope.length === 0 || !sourceScope.every(__sourceScopePicker.isSubdirectoryPath)) ? '请选择真实存在的非根下级目录，并预览命中文件。'
@@ -13587,10 +13663,11 @@ window.__ModuleLoader__.load({
           'coverage-analysis': ['覆盖率分析', 'ChartNoAxesCombined', '依据真实覆盖数据定位缺口并设计补测。', '覆盖缺口、源码匹配依据与补充测试用例'],
         }
         const scene = scenes[createForm.scenario] ?? [createForm.scenario, 'ScanSearch', '', '']
-        const targetReady = Boolean(validScopePreview?.matched_file_count > 0 && createForm.repository && createForm.target.trim() && objectiveReady && sourceScope.length && sourceScope.every(__sourceScopePicker.isSubdirectoryPath) && supported('scenarios', createForm.scenario))
+        const targetReady = Boolean(!related.issue && validScopePreview?.matched_file_count > 0 && createForm.repository && createForm.target.trim() && objectiveReady && sourceScope.length && sourceScope.every(__sourceScopePicker.isSubdirectoryPath) && supported('scenarios', createForm.scenario))
         const inputsReady = (!createForm.test_tool_sources?.length || createForm.test_tool_preview?.matched_file_count > 0) && coverageReady && !coverageQueryBusy && (!sceneOptions || selectedAssets.every(item => item.input_revision))
         const step1Pending = [
           !createForm.repository ? '选择源码仓库' : null,
+          related.issue ? '检查关联源码仓' : null,
           !createForm.target.trim() ? '填写分析目标' : null,
           !objectiveReady ? '选择测试对象层级' : null,
           !supported('scenarios', createForm.scenario) ? '选择分析场景' : null,
@@ -13637,7 +13714,7 @@ window.__ModuleLoader__.load({
         let context = panel(h(React.Fragment, null,
           h('div', { className: 'create-side-title' }, '本次分析'), badge(createForm.repository || '待选择仓库', 'neutral'),
           h('h3', { className: 'create-context-title' }, draftName), h('p', { className: 'create-copy' }, scene[2]),
-          h('dl', { className: 'key-value' }, ['分析场景', scene[0], ...(MODEL_REVIEW_ENABLED ? ['分析模式', createForm.mode === 'depth' ? '标准型' : '速度型'] : []), '源码范围', validScopePreview ? `已选目录 · ${validScopePreview.matched_file_count} 个源码文件` : '尚未预览命中文件', '输入资料', step > 1 ? `${selectedAssets.length} 份已选资产` : '下一步选择', '执行 Agent', step > 2 ? selectedProviderLabel : '待选择'].map((text, i) => h(i % 2 ? 'dd' : 'dt', { key: i }, text))),
+          h('dl', { className: 'key-value' }, ['分析场景', scene[0], ...(MODEL_REVIEW_ENABLED ? ['分析模式', createForm.mode === 'depth' ? '标准型' : '速度型'] : []), '源码范围', validScopePreview ? `已选目录 · ${validScopePreview.matched_file_count} 个源码文件` : '尚未预览命中文件', ...(related.selected.length ? ['关联源码仓', related.selected.join('、')] : []), '输入资料', step > 1 ? `${selectedAssets.length} 份已选资产` : '下一步选择', '执行 Agent', step > 2 ? selectedProviderLabel : '待选择'].map((text, i) => h(i % 2 ? 'dd' : 'dt', { key: i }, text))),
           h('div', { className: 'create-scene-focus' }, h('strong', null, '本次分析重点'), h('p', null, scene[3]), badge(createForm.scenario === 'coverage-analysis' ? '覆盖率输入必需' : '覆盖率输入可选', createForm.scenario === 'coverage-analysis' ? 'warn' : 'neutral')),
           MODEL_REVIEW_ENABLED && step === 1 && h(React.Fragment, null, h('div', { className: 'create-subhead' }, '分析模式'), field('', h('select', { 'aria-label': '分析模式', value: createForm.mode, onChange: event => update('mode', event.target.value) }, h('option', { value: 'depth', disabled: !supported('modes', 'depth') }, '标准型 · 独立盲审 + 对照复核'), h('option', { value: 'speed', disabled: !supported('modes', 'speed') }, '速度型 · 直接审核，跳过盲审')))),
           step === 3 && !executionReady && h('div', { style: { marginTop: 18 } }, badge('执行设置待完成', 'warn')), h('div', { className: 'divider' }), h('div', { className: 'create-check-item' }, runIcon('ShieldCheck'), h('span', null, '每次运行将保存独立的源码快照与资产版本。'))), 'create-side')
@@ -13657,14 +13734,17 @@ window.__ModuleLoader__.load({
           h('h2', { className: 'create-heading' }, '想分析什么？'), h('p', { className: 'create-copy' }, '带 * 为必填项。按顺序选仓库、填目标、选场景并预览目录后即可进入下一步。'),
           stepGuide(step1Pending, '第 1 步必填项已全部完成，可继续下一步'),
           h('div', { className: 'form-grid' },
-            field(reqLabel('源码仓库'), h('div', { className: 'row', style: { flexWrap: 'nowrap' } }, h('select', { 'aria-label': '源码仓库', value: createForm.repository, onChange: event => update('repository', event.target.value) }, h('option', { value: '' }, workbenchLoading && !repositories.length ? '正在读取仓库…' : '选择仓库'), repositories.map(repository => h('option', { key: repository, value: repository }, repository))), button('添加', openRepositoryImport, 'ghost', 'Plus')), null, !createForm.repository),
+            field(reqLabel('源码仓库（主仓）'), h('div', { className: 'row', style: { flexWrap: 'nowrap' } }, h('select', { 'aria-label': '源码仓库', value: createForm.repository, onChange: event => update('repository', event.target.value) }, h('option', { value: '' }, workbenchLoading && !repositories.length ? '正在读取仓库…' : '选择仓库'), repositories.map(repository => h('option', { key: repository, value: repository }, repository))), button('添加', openRepositoryImport, 'ghost', 'Plus')), related.selected.length ? '切换主仓会清空起始范围和关联源码仓。' : null, !createForm.repository),
             input('分析目标', 'target', null, false, { required: true, placeholder: '例如：梳理 TLS 握手与重连路径的业务分支与异常处理', needed: !createForm.target.trim() })),
           sceneOptions?.objectives ? h('div', { style: { marginTop: 16 } }, field(reqLabel('测试对象层级'), h('select', { 'aria-label': '测试对象层级', value: createForm.objective, onChange: event => update('objective', event.target.value) }, h('option', { value: '' }, '请选择测试对象层级'), h('option', { value: 'product-behavior' }, '产品行为 · 验证实际操作与外部结果（通常选此项）'), h('option', { value: 'interface-contract' }, '接口契约 · 验证公开 API 的调用规则与结果')), null, !objectiveReady)) : null,
           h('div', { className: 'create-subhead' }, reqLabel('分析场景')),
           h('div', { className: 'choice-grid create-scenes', role: 'group', 'aria-label': '分析场景' }, Object.entries(scenes).map(([id, item]) => h('button', { key: id, type: 'button', className: `choice create-option ${createForm.scenario === id ? 'selected' : ''}`, 'aria-pressed': createForm.scenario === id, disabled: !supported('scenarios', id), 'data-scenario': id, onClick: () => update('scenario', id) }, runIcon(item[1]), h('div', null, h('strong', null, item[0]), h('p', null, item[2])), h('span', { className: 'create-scene-check' }, runIcon('CircleCheck'))))),
           h('div', { className: 'create-scope', style: { marginTop: 22 } }, field(reqLabel('起始代码范围'), h('textarea', { 'aria-label': '起始代码范围', className: 'pangea-scope-readonly', value: createForm.source_scope_text, readOnly: true, placeholder: '只读显示：请点击下方「选择下级目录」勾选目标目录，再点击「预览起始文件」确认命中' }), null, !validScopePreview?.matched_file_count)),
-          h('p', { className: 'b05-subtle' }, '从所选目录开始分析，可追查当前代码仓内的相关实现。补充调查不扩大本次分析目标。'),
+          h('p', { className: 'b05-subtle' }, '从主仓的所选目录开始分析，可按需追查主仓内的相关实现。补充调查不扩大本次分析目标。'),
           h(SourceScopePicker, { renderIcon: runIcon, cwd, dataRoot: workbench?.data_root, repository: createForm.repository, value: createForm.source_scope_text, preview: validScopePreview, onChange: value => update('source_scope_text', value), onPreview: value => setScopePreview({ ...value, key: createScopeKey }) }),
+          (related.selected.length || createForm.repository && related.choices.length) ? h(RelatedRepositoryPicker, {
+            key: createForm.repository, ...related, disabled: creatingRun, onChange: ids => update('related_repositories', ids),
+          }) : null,
           footer(() => navigate({ type: 'tasks' }), () => go(2), '下一步 · 输入资料', !targetReady)), 'create-target-panel')
         else if (step === 2 && view === 'inputs') content = panel(h(React.Fragment, null,
           h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, '让分析理解更多上下文'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, '选择与目标相关的需求、设计或已有测试资料。')), button('选择资产', () => openAssets(), '', 'Plus')),
@@ -13717,7 +13797,8 @@ window.__ModuleLoader__.load({
         } else {
           const row = (label, title, detail, destination) => h('div', { className: 'create-review-row' }, h('div', { className: 'create-review-label' }, label), h('div', null, h(label === '源码范围' ? 'div' : 'strong', { className: label === '源码范围' ? 'mono small' : undefined, style: { whiteSpace: 'pre-line' } }, title), h('p', { style: { whiteSpace: 'pre-line' } }, detail)), h('button', { type: 'button', className: 'link', disabled: creatingRun, onClick: () => go(destination) }, '修改', runIcon('ArrowUpRight')))
           content = panel(h(React.Fragment, null, h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, '准备开始分析'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, '确认范围与输入，创建后可在运行过程中持续查看结果。')), badge(canSubmit ? '创建条件已满足' : '创建条件待完成', canSubmit ? 'good' : 'warn')), h('div', { className: 'divider' }),
-            row('任务名称', draftName, `${createForm.repository} · ${scene[0]}${createForm.objective ? ` · ${createForm.objective === 'product-behavior' ? '产品行为' : '接口契约'}` : ''}`, 1), h('details', { className: 'pangea-create-request' }, h('summary', null, '完整需求'), renderReadableBody(createForm.target)), row('源码范围', sourceScope.join('\n'), validScopePreview ? `命中 ${validScopePreview.matched_file_count} 个源码文件` : '请先预览命中文件', 1),
+            row('任务名称', draftName, `主仓 ${createForm.repository} · ${scene[0]}${createForm.objective ? ` · ${createForm.objective === 'product-behavior' ? '产品行为' : '接口契约'}` : ''}`, 1), h('details', { className: 'pangea-create-request' }, h('summary', null, '完整需求'), renderReadableBody(createForm.target)), row('源码范围', sourceScope.join('\n'), validScopePreview ? `命中 ${validScopePreview.matched_file_count} 个源码文件` : '请先预览命中文件', 1),
+            related.selected.length ? row('关联源码仓', related.selected.join('、'), RELATED_REPOSITORY_SCOPE, 1) : null,
             row('测试工具代码（仅参考）', (createForm.test_tool_sources || []).map(source => `${source.repo_id}: ${source.paths.join('、')}`).join('\n') || '未选择', createForm.test_tool_preview ? `已确认 ${createForm.test_tool_preview.matched_file_count} 个参考文件；不作为被测对象` : '可选，不影响原有分析', 2),
             createForm.scenario === 'risk-analysis' ? row('DTS 案例反哺', parseMultilineTokens(createForm.dts_ids_text).join('、') || '未指定单号（自动复用已启用拓扑库与已选历史缺陷资产）', String(createForm.dts_mr_urls_text ?? '').trim() ? `已附加 MR 链接 / Commit：\n${createForm.dts_mr_urls_text.trim()}` : '已配 DTS-mcp + codehub-mcp 时自动按单号读单取 MR Diff；亦可复用本地拓扑库', 2) : null,
             row('分析资料', `${selectedAssets.length} 份资产`, selectedAssets.map(item => `${item.title} r${item.revision ?? '待读取'}`).join('\n'), 2), row('执行设置', selectedProviderLabel, executionReady ? `${execution.model}${createForm.agent_model ? '' : '（Agent 默认，已确认）'}` : execution.message, 3),
@@ -13994,7 +14075,7 @@ window.__ModuleLoader__.load({
             h('header', null, h('div', { style: styles.row }, h('div', null, h('strong', null, '上下文源码预览'),
               h('div', { style: styles.itemMeta }, flowSource.origin)),
               h('button', { type: 'button', style: styles.button, 'aria-label': '关闭源码预览', onClick: () => setFlowSource(null) }, '关闭'))),
-            h('main', null, h('div', { style: styles.row }, h('strong', null, snippet?.file_path || flowSource.location),
+            h('main', null, h('div', { style: styles.row }, h('strong', null, showEvidenceRepository ? flowSource.location : snippet?.file_path || flowSource.location),
               snippet ? h('span', { style: styles.badge }, `L${snippet.target_start}–${snippet.target_end}`) : null),
               h('p', { style: styles.itemMeta }, '来自当前 Run 冻结的源码输入 · 只读'),
               flowSource.status === 'loading' ? h('p', { role: 'status' }, '正在读取冻结源码…') : null,
@@ -14052,8 +14133,12 @@ window.__ModuleLoader__.load({
           if (Array.isArray(direct)) return typeof direct[0] === 'string' ? direct[0] : direct[0]?.location
           return direct?.location || item?.evidence?.find(entry => entry.location)?.location || ''
         }
-        const sourceButton = (item, label, origin) => { const location = evidenceLocation(item); return location ? h('button', {
-          type: 'button', className: 'b04-link', onClick: () => openFlowSource(location, origin), title: location }, label) : null }
+        const sourceButton = (item, label, origin) => {
+          const location = evidenceLocation(item)
+          if (!location) return null
+          const sourceLabel = showEvidenceRepository ? location : location.split(/[\\/]/).at(-1) || '查看源码'
+          return h('button', { type: 'button', className: 'b04-link', onClick: () => openFlowSource(location, origin), title: location }, label || sourceLabel)
+        }
         const readingState = flow => {
           const scope = cardScope(flow)
           const reader = flowReader.scope === scope ? flowReader : { scope, view: 'reader', step: '', query: '', page: 1 }
@@ -14133,7 +14218,7 @@ window.__ModuleLoader__.load({
             return h('div', { key: item.step_id || index, id: `${cardId(flow)}-step-${encodeURIComponent(item.step_id)}`, className: 'b04-flow-step pangea-flow-node', 'aria-current': reader.step === item.step_id ? 'step' : undefined },
             h('div', { className: 'pangea-flow-node-head' }, h('h4', null, item.title || item.step_id || `步骤 ${index + 1}`),
               h('span', { className: 'pangea-flow-node-meta' }, h('code', null, `节点 ${item.step_id}`), item.node_kind ? h('span', null, FLOW_KIND_LABELS[item.node_kind] || item.node_kind) : null),
-              h('div', { className: 'b04-flow-ref pangea-flow-node-source' }, sourceButton(item, evidenceLocation(item)?.split(/[\\/]/).at(-1) || '查看源码', `业务流程 · ${flow.title || flow.display_id} · ${item.step_id}`))),
+              h('div', { className: 'b04-flow-ref pangea-flow-node-source' }, sourceButton(item, null, `业务流程 · ${flow.title || flow.display_id} · ${item.step_id}`))),
             h('dl', { className: 'pangea-flow-node-fields' },
               h('dt', null, '处理'), h('dd', null, item.processing || item.external_action || item.state_change || item.external_observation || '原记录未提供步骤说明。'),
               h('dt', null, '入口'), h('dd', null, incoming.length > 1
@@ -14284,6 +14369,7 @@ window.__ModuleLoader__.load({
           onReload: loadWorkbench,
           onNewQuery: query => {
             setCreateForm(value => ({ ...value, source_task_id: selectedTask.task_id, repository: selectedTask.repository, target: selectedTask.target,
+              related_repositories: runRelatedRepositories,
               test_tool_sources: selectedTask.test_tool_sources || [], test_tool_preview: null,
               source_scope_text: selectedTask.source_scope.join('\n'), asset_ids: selectedTask.asset_ids,
               scenario: 'coverage-analysis', mode: selectedTask.mode, provider_id: selectedTask.provider || '',
@@ -14892,13 +14978,14 @@ window.__ModuleLoader__.load({
               h('section', { className: 'b03-overview-card' },
                 h('h3', null, '分析范围'),
                 h('dl', { className: 'b03-overview-kv' },
-                  h('dt', null, '源码仓库'), h('dd', null, current.repository ?? selectedTask.repository ?? '未记录'),
+                  h('dt', null, showEvidenceRepository ? '主仓' : '源码仓库'), h('dd', null, current.repository ?? selectedTask.repository ?? '未记录'),
+                  showEvidenceRepository ? h(React.Fragment, null, h('dt', null, '关联源码仓'), h('dd', null, runRelatedRepositories.join('、'))) : null,
                   h('dt', null, '主要范围'), h('dd', null, taskScopeLabel(selectedTask, current)),
                   selectedTask.test_tool_sources?.length ? h(React.Fragment, null, h('dt', null, '测试工具（仅参考）'), h('dd', null, selectedTask.test_tool_sources.map(source => h('div', { key: source.repo_id }, `${source.repo_id}: ${source.paths.join('、')}`)))) : null,
                   h('dt', null, '冻结文件'), h('dd', null, current.source_snapshot?.file_count == null ? '未记录' : `${current.source_snapshot.file_count} 个源码文件`),
                   h('dt', null, '分析单元'), h('dd', null, current.analysis?.total == null && workflow.units?.length == null ? '未记录' : `${current.analysis?.total ?? workflow.units.length} 个`)),
                 h('div', { className: 'b03-overview-aside-divider' }),
-                h('p', { className: 'b03-overview-aside-note' }, '具体引用位置随流程、风险和用例一起查看。')),
+                h('p', { className: 'b03-overview-aside-note' }, showEvidenceRepository ? RELATED_REPOSITORY_SCOPE : '具体引用位置随流程、风险和用例一起查看。')),
               h('section', { className: 'b03-overview-card' },
                 h('div', { className: 'b03-overview-card-heading' },
                   h('h3', null, '本次执行'),
@@ -15145,6 +15232,8 @@ window.__ModuleLoader__.load({
         const leadConclusion = hasText(risk.narrative) ? risk.narrative : hasText(risk.system_result) ? risk.system_result : rawProseBody
         const legacyImpact = risk.impact || risk.residual_effect
         const pathSteps = Array.isArray(risk.interleaving_or_path) ? risk.interleaving_or_path.filter(hasText) : []
+        const probeLocation = point => showEvidenceRepository && point.repo_id && point.path
+          ? [point.repo_id, point.path, point.line_start ?? point.line].filter(Boolean).join(':') : point.path
         const probePoints = Array.isArray(risk.instrumentation?.points) ? risk.instrumentation.points.filter(pt => pt && typeof pt === 'object') : []
         const matchedDts = Array.isArray(risk.matched_dts_pattern_ids) ? risk.matched_dts_pattern_ids.filter(hasText) : []
         return h(React.Fragment, null,
@@ -15180,7 +15269,7 @@ window.__ModuleLoader__.load({
               hasText(risk.runtime_uncertainty) ? h(React.Fragment, null, h('h4', null, '待动态实锤不确定点'), renderReadableBody(risk.runtime_uncertainty)) : null,
               probePoints.length ? h(React.Fragment, null, h('h4', null, `运行时验证桩点（${probePoints.length}）`),
                 h('ul', { style: { margin: '6px 0 0', paddingLeft: 18, fontSize: 13, lineHeight: 1.65 } }, probePoints.map((pt, idx) => h('li', { key: pt.id || idx, style: { marginBottom: 4 } },
-                  `${pt.id ? `[${pt.id}] ` : ''}${[pt.path, pt.symbol].filter(Boolean).join(' · ')}${pt.action ? `：${pt.action}` : ''}${pt.observe ? `（观测：${pt.observe}）` : ''}`)))) : null,
+                  `${pt.id ? `[${pt.id}] ` : ''}${[probeLocation(pt), pt.symbol].filter(Boolean).join(' · ')}${pt.action ? `：${pt.action}` : ''}${pt.observe ? `（观测：${pt.observe}）` : ''}`)))) : null,
               hasText(risk.blackbox_proof) ? h('div', null, h('h4', null, '黑盒证明'), renderReadableBody(risk.blackbox_proof)) : null,
               h('div', { className: 'b05-source-context' }, '验证建议：结合上游调用方入参限制与目标运行环境确认实际触发条件。')),
             h('section', { className: 'b05-card pangea-reading-card' }, h('h3', null, '触发条件'),
@@ -15192,7 +15281,8 @@ window.__ModuleLoader__.load({
             h('section', { className: 'b05-card pangea-risk-evidence' }, h('div', { className: 'pangea-section-heading' }, h('h3', null, '直接源码依据'), h('span', { className: 'pangea-section-count' }, `${riskEvidenceOptions.length} 处`)),
               riskEvidenceOptions.length > 1 ? h('div', { className: 'b05-filters', role: 'group', 'aria-label': '选择风险证据源码' }, riskEvidenceOptions.map((evidenceItem, index) => h('button', {
                 key: evidenceIdentity(evidenceItem), type: 'button', 'aria-pressed': evidenceIdentity(evidenceItem) === evidenceIdentity(previewEvidence),
-                onClick: () => setRiskEvidenceSelection({ riskKey: riskScreenKey, evidenceKey: evidenceIdentity(evidenceItem) }) }, `证据 ${index + 1}`))) : null,
+                style: showEvidenceRepository ? { whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'left' } : undefined,
+                onClick: () => setRiskEvidenceSelection({ riskKey: riskScreenKey, evidenceKey: evidenceIdentity(evidenceItem) }) }, showEvidenceRepository ? riskEvidenceLabel(evidenceItem, index) : `证据 ${index + 1}`))) : null,
               h('p', null, previewEvidence?.location ? displayEvidenceLocation(previewEvidence.location) : '当前风险没有可读取的源码位置。'),
               hasText(previewEvidence?.quote) ? h('pre', { className: 'b05-source-code', style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, previewEvidence.quote) : null,
               snippet ? h('div', { className: 'b05-source-code', style: { maxHeight: 225 } }, snippet.lines.map(line => h('div', {

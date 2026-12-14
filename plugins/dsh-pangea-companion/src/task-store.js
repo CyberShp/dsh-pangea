@@ -188,6 +188,8 @@ function normalizeTask(taskId, value) {
     incremental_request: value?.incremental_request && typeof value.incremental_request === 'object' && !Array.isArray(value.incremental_request)
       ? structuredClone(value.incremental_request) : null,
     repository: text(value?.repository),
+    ...(Array.isArray(value?.related_repositories) && value.related_repositories.length
+      ? { related_repositories: [...value.related_repositories] } : {}),
     target: text(value?.target),
     scenario,
     analysis_profile: text(value?.analysis_profile) || null,
@@ -383,6 +385,7 @@ export class TaskStore {
       incremental_request: input?.incremental_request != null ? normalizeIncrementalRequest(input.incremental_request) : null,
       request_version: '2.0',
       repository,
+      related_repositories: input?.related_repositories,
       target,
       scenario: input?.scenario,
       analysis_profile: input?.analysis_profile,

@@ -25,7 +25,7 @@ function withPreviewComponents(react) {
     ...react,
     createElement(type, props, ...children) {
       const element = react.createElement(type, props, ...children)
-      if (['TextPreview', 'ResultDrawer', 'TaskInfoAction'].includes(type?.name)) {
+      if (['TextPreview', 'ResultDrawer', 'TaskInfoAction', 'RelatedRepositoryPicker'].includes(type?.name)) {
         const hooks = { slots: [], index: 0 }
         componentRenders.set(element, () => {
           const previous = frame
@@ -307,13 +307,15 @@ test('overview loses live status and disables continuation when its current Run 
 test('incremental dialog preserves exact record identity and literal changed paths', async () => {
   const client = await loadClientExports()
   let input
-  let state = { title: 'TLS', run_id: 'parent-run', pending: '', error: '',
+  let state = { title: 'TLS', run_id: 'parent-run', repository: 'main', related_repositories: ['io'], pending: '', error: '',
     options: { can_derive: true, units: [], records: [
       { action_id: 'analysis-a', record_id: 'rec-1', title: '连接失败', kind: 'test_case' },
       { action_id: 'analysis-b', record_id: 'rec-1', title: '资源释放', kind: 'test_case' },
     ] },
     draft: { mode: 'changed-files', instruction: '检查删除后的清理路径', changed_paths_text: 'src\\tcp\\tls.c\n源码/删除.c\nsrc\\tcp\\tls.c', selected_unit_ids: [], selected_records: [], query: '' } }
   const render = () => descendants(client.RunDerivationDialog({ state, onChange: draft => { state = { ...state, draft } }, onSubmit: value => { input = value }, onClose() {} }))
+  assert.ok(render().some(node => node.type === 'p' && metricsText(node).includes('沿用主仓 main 和关联源码仓 io')))
+  assert.ok(render().some(node => node.type === 'label' && metricsText(node).includes('相对主仓根目录')))
   render().find(node => node.props['aria-label'] === '选择记录 资源释放').props.onChange({ target: { checked: true } })
   assert.equal(render().find(node => node.props['aria-label'] === '选择记录 连接失败').props.checked, false)
   render().find(node => node.children.includes('创建并开始分析')).props.onClick()
@@ -2416,7 +2418,8 @@ test('risk detail card renders behavior-risk-v3 empirical fields without legacy 
   const pages = [], ctx = { pangea: { registerPage(p) { pages.push(p) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const panel = pages.find(p => p.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
-  const rendered = JSON.stringify(descendants(panel.type(panel.props)))
+  const nodes = descendants(panel.type(panel.props))
+  const rendered = JSON.stringify(nodes)
   for (const expected of [
     '回调解引用已释放内存导致进程崩溃',
     '注入 50ms 延迟并发回包后 ASAN 捕获 heap-use-after-free',
@@ -2429,6 +2432,7 @@ test('risk detail card renders behavior-risk-v3 empirical fields without legacy 
   ]) {
     assert.ok(rendered.includes(expected), `missing expected risk detail text: ${expected}`)
   }
+  assert.ok(nodes.some(node => node.type === 'p' && metricsText(node) === 'src/sess.c:138-149'))
   for (const forbidden of ['风险说明未提供', '具体影响未提供', '预期行为尚未记录', '置信度 未提供', '尚无验证结论']) {
     assert.ok(!rendered.includes(forbidden), `unexpected legacy placeholder: ${forbidden}`)
   }
@@ -3894,10 +3898,94 @@ for (const content of [{ summary: '普通用例原文' }, { source_evidence: ['r
   for (const absent of ['冻结覆盖输入', '未提供有效覆盖引用', '未提供逐用例 summary']) assert.ok(!text.includes(absent), absent)
 })
 
+test('related repositories are optional, searchable and separate from primary scope and tool previews', async () => {
+  const { states, render, requests, client } = await taskPresentationView(null, {}, { type: 'create', createStep: 1 })
+  states[1].capabilities = { repositories: ['main', 'driver', 'driver', 'io', 'a', 'b', 'c', 'd', 'e'], source_first: {
+    version: 'source-first-v1', contract_fields: ['source_investigation_policy', 'related_repositories'],
+    analysis_options_by_profile: { 'behavior-test-v2': { scenarios: ['branch-analysis'] } },
+  } }
+  states[1].acp_providers = [{ id: 'agent', label: 'Agent', registered: true }]
+  states[82] = { cwd: '/workspace', provider_id: 'agent', status: 'ready', catalog: { catalog_id: 'receipt', provider_id: 'agent', current_model: 'native', models: [{ id: 'native' }] } }
+  Object.assign(states[33], { repository: 'main', source_scope_text: 'src', target: 'read IO', provider_id: 'agent',
+    test_tool_sources: [{ repo_id: 'driver', paths: ['tools'] }], test_tool_preview: { preview_id: 'tool-preview', scope_revision: 'tool-revision', matched_file_count: 1 } })
+  const receipt = states[91] = scopePreviewFixture(states)
+  assert.ok(!Object.hasOwn(client.buildAnalysisRequest(states[33]), 'related_repositories'))
+  const checkboxes = nodes => nodes.filter(node => node.props.type === 'checkbox')
+  const select = id => descendants(render().nodes.find(node => node.type === 'label' && node.children.includes(id))).find(node => node.props.type === 'checkbox')
+  const before = render()
+  assert.equal(checkboxes(before.nodes).length, 7)
+  assert.ok(!checkboxes(before.nodes).some(node => node.props.checked))
+  assert.ok(!select('main'))
+  before.nodes.find(node => node.props['aria-label'] === '搜索关联源码仓').props.onChange({ target: { value: 'DRIV' } })
+  assert.equal(checkboxes(descendants(before.tree)).length, 1)
+  select('driver').props.onChange({ target: { checked: true } })
+  select('io').props.onChange({ target: { checked: true } })
+  select('driver').props.onChange({ target: { checked: false } })
+  select('driver').props.onChange({ target: { checked: true } })
+  assert.deepEqual(Array.from(states[33].related_repositories), ['io', 'driver'])
+  assert.equal(states[91], receipt)
+  render().nodes.find(node => node.children.includes('下一步 · 输入资料')).props.onClick()
+  assert.equal(states[16].createStep, 2)
+  states[16].createStep = 4
+  const review = render()
+  assert.match(metricsText(review.tree), /主仓 main.*关联源码仓io、driver.*按需读取.*证据.*不增加.*测试工具代码（仅参考）driver/)
+  const submit = review.nodes.find(node => node.children.includes('创建并开始分析'))
+  assert.equal(submit.props.disabled, false)
+  submit.props.onClick()
+  const { input } = JSON.parse(requests[0][1].body)
+  assert.equal(input.analysis_profile, 'behavior-test-v2')
+  assert.equal(input.source_investigation_policy, 'repository-local-v1')
+  assert.equal(input.repository, 'main')
+  assert.deepEqual(input.related_repositories, ['io', 'driver'])
+  assert.deepEqual(input.source_scope, ['src'])
+  assert.equal(input.scope_preview_id, receipt.preview_id)
+  assert.throws(() => client.buildAnalysisRequest({ ...input, related_repositories: ['main'] }), /主仓不能/)
+  assert.throws(() => client.buildAnalysisRequest({ ...input, related_repositories: 'io' }), /仓库名列表/)
+  assert.deepEqual(input.test_tool_sources, states[33].test_tool_sources)
+  assert.equal(input.test_tool_preview_id, 'tool-preview')
+})
+
+test('related repositories survive capability loss or removal until the user resolves the conflict', async () => {
+  const { states, render, client } = await taskPresentationView(null, {}, { type: 'create', createStep: 1 })
+  const source_first = { version: 'source-first-v1', contract_fields: ['source_investigation_policy'],
+    analysis_options_by_profile: { 'behavior-test-v2': { scenarios: ['branch-analysis'] } } }
+  states[1].capabilities = { repositories: ['main', 'io'], source_first }
+  Object.assign(states[33], { repository: 'main', target: 'read IO', source_scope_text: 'src' })
+  states[91] = scopePreviewFixture(states)
+  assert.doesNotMatch(metricsText(render().tree), /关联源码仓/)
+  states[33].related_repositories = ['io', 'missing']
+  const nextDisabled = () => render().nodes.find(node => node.children.includes('下一步 · 输入资料')).props.disabled
+  assert.equal(nextDisabled(), true)
+  assert.match(metricsText(render().tree), /当前环境不支持关联源码仓.*io、missing/)
+  assert.throws(() => client.buildAnalysisRequest(states[33]), /不支持关联源码仓/)
+  source_first.contract_fields.push('related_repositories')
+  assert.equal(nextDisabled(), true)
+  assert.match(metricsText(render().tree), /移除不可用的关联源码仓.*missing/)
+  render().nodes.find(node => node.children.includes('移除不可用项')).props.onClick()
+  assert.deepEqual(Array.from(states[33].related_repositories), ['io'])
+  assert.equal(nextDisabled(), false)
+  states[33].source_investigation_policy = null
+  assert.equal(nextDisabled(), true)
+  assert.throws(() => client.buildAnalysisRequest({ ...states[33], analysis_profile: 'behavior-test-v2' }), /不支持关联源码仓/)
+  render().nodes.find(node => node.children.includes('移除不可用项')).props.onClick()
+  assert.ok(!Object.hasOwn(client.buildAnalysisRequest(states[33]), 'related_repositories'))
+})
+
+test('task overview and details distinguish related repositories from read-only test tools', async () => {
+  const task = { task_id: 'task', run_id: 'run', data_root: '/data', repository: 'main', source_scope: ['src'], target: 'read IO',
+    related_repositories: ['driver'], source_investigation_policy: 'repository-local-v1', test_tool_sources: [{ repo_id: 'tools', paths: ['test'] }] }
+  const current = { run_id: 'run', data_root: '/data', repository: 'main', details: {}, source_snapshot: { supplemental_files: [{ repo_id: 'driver', path: 'src/io.c' }] } }
+  const { client, nodes, tree } = await taskPresentationView(task, current, { type: 'overview' })
+  assert.match(metricsText(tree), /主仓main关联源码仓driver.*测试工具（仅参考）tools.*按需读取/)
+  const info = nodes.find(node => node.type === client.TaskInfoAction)
+  descendants(info).find(node => node.props['aria-label'] === '任务信息').props.onClick()
+  assert.match(metricsText(info), /主仓main关联源码仓driver.*调查边界.*证据.*不增加.*补充调查文件driver:src\/io.c/)
+})
+
 test('changing analysis repository clears source selection and receipt but same repository preserves them', async () => {
   let index = 0
   const states = { 1: { compatibility: { compatible: true }, capabilities: { repositories: ['old', 'new'] } },
-    16: { type: 'create', createStep: 1 }, 33: { repository: 'old', target: 'keep target', source_scope_text: 'old-src', asset_ids: [], scenario: 'branch-analysis', mode: 'depth', scope_preview_id: 'old-receipt', expected_scope_revision: 'old-revision' } }
+    16: { type: 'create', createStep: 1 }, 33: { repository: 'old', related_repositories: ['new'], target: 'keep target', source_scope_text: 'old-src', asset_ids: [], scenario: 'branch-analysis', mode: 'depth', scope_preview_id: 'old-receipt', expected_scope_revision: 'old-revision' } }
   states[91] = scopePreviewFixture(states)
   const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (!(key in states)) states[key] = initial; return [states[key], update => { states[key] = typeof update === 'function' ? update(states[key]) : update }] } })
   const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
@@ -3905,10 +3993,12 @@ test('changing analysis repository clears source selection and receipt but same 
   const render = () => { index = 0; const panel = pages.find(page => page.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true }); return descendants(panel.type(panel.props)) }
   render().find(node => node.props['aria-label'] === '源码仓库').props.onChange({ target: { value: 'old' } })
   assert.equal(states[33].source_scope_text, 'old-src'); assert.ok(states[91])
+  assert.deepEqual(states[33].related_repositories, ['new'])
   render().find(node => node.props['aria-label'] === '源码仓库').props.onChange({ target: { value: 'new' } })
   assert.equal(states[33].source_scope_text, ''); assert.equal(states[91], null)
   assert.equal(states[33].scope_preview_id, undefined); assert.equal(states[33].expected_scope_revision, undefined)
   assert.equal(states[33].target, 'keep target')
+  assert.deepEqual(Array.from(states[33].related_repositories), [])
   let nodes = render()
   assert.equal(nodes.find(node => node.children.includes('下一步 · 输入资料')).props.disabled, true)
   let picker = nodes.find(node => node.type?.name === 'SourceScopePicker')
@@ -3948,6 +4038,59 @@ test('creation UI keeps review controls dormant without execution promises', asy
   assert.match(source, /生成报告.*汇总已保存的分析结果/)
 })
 
+test('multi-repository risk and case evidence distinguish the same path and line through source selection', async () => {
+  const { sourceFirstProjection } = await import('../src/source-first-projection.js')
+  const locations = ['main:src/io.c:42', 'driver:src/io.c:42']
+  const details = sourceFirstProjection([{ stage: 'unit_analysis', task: { unit_id: 'u' }, records: [
+    { record_id: 'risk', kind: 'risk', body: { title: '共享 IO', source_evidence: locations, upstream_falsification: { source_evidence: locations },
+      instrumentation: { points: [{ repo_id: 'driver', path: 'src/io.c', line: 42, symbol: 'read_io' }] } } },
+    { record_id: 'case', kind: 'test_case', body: { title: '验证 IO', source_evidence: locations } },
+  ] }])
+  const task = { task_id: 'task', run_id: 'run', data_root: '/data', repository: 'main', status: 'complete' }
+  const current = { run_id: 'run', data_root: '/data', repository: 'main', workflow_version: 'source-first-v1', scenario: 'risk-analysis', details }
+  const risk = await taskPresentationView(task, { ...current, related_repositories: ['driver'] }, { type: 'risks' })
+  const row = risk.nodes.find(node => node.props.className === 'b05-risk-row')
+  assert.ok(metricsText(row).includes(locations[0]))
+  row.props.onClick()
+  const view = risk.render()
+  const tabs = descendants(view.nodes.find(node => node.props['aria-label'] === '选择风险证据源码')).filter(node => node.type === 'button')
+  assert.deepEqual(tabs.map(metricsText), locations.map((location, i) => `${i + 1} · ${location}`))
+  assert.ok(view.nodes.some(node => node.type === 'dd' && metricsText(node) === locations.join('、')))
+  assert.ok(view.nodes.some(node => node.type === 'li' && metricsText(node).includes('driver:src/io.c:42 · read_io')))
+  tabs[1].props.onClick()
+  const selected = risk.render()
+  assert.ok(selected.nodes.some(node => node.type === 'p' && metricsText(node) === locations[1]))
+  selected.nodes.find(node => node.children.includes('查看源码上下文 ↗')).props.onClick()
+  const sourceMeta = nodes => metricsText(nodes.find(node => node.props.className === 'b05-source-meta'))
+  assert.ok(sourceMeta(risk.render().nodes).startsWith(locations[1]))
+
+  // The task can carry the repository set before a refreshed Run summary arrives.
+  const testCase = await taskPresentationView({ ...task, related_repositories: ['driver'] }, current, { type: 'case', id: 'u/case' })
+  testCase.nodes.find(node => node.children.includes('拟覆盖依据 ↗')).props.onClick()
+  const basis = testCase.render().nodes.find(node => node.props.className === 'pangea-case-code-links')
+  const links = descendants(basis).filter(node => node.type === 'button')
+  assert.deepEqual(descendants(basis).filter(node => node.type === 'small').map(metricsText), locations)
+  links[1].props.onClick()
+  const drawer = testCase.render().nodes
+  assert.ok(sourceMeta(drawer).startsWith(locations[1]))
+  const choices = descendants(drawer.find(node => node.props['aria-label'] === '选择用例关联代码'))
+  assert.deepEqual(choices.filter(node => node.type === 'small').map(metricsText), locations)
+  choices.find(node => node.type === 'button' && metricsText(node).includes(locations[0])).props.onClick()
+  assert.ok(sourceMeta(testCase.render().nodes).startsWith(locations[0]))
+})
+
+test('flow step source links keep their repository in multi-repository runs and stay compact in single-repository runs', async () => {
+  const flow = { flow_id: 'flow', title: '读取', role: 'main', mainline_steps: [
+    { step_id: 'S1', title: '读取', source_evidence: ['main:src/io.c:42'] },
+  ], branches: [] }
+  for (const related_repositories of [[], ['driver']]) {
+    const current = { run_id: 'run', repository: 'main', related_repositories, details: { business_flows: [flow] } }
+    const view = await taskPresentationView({ task_id: 'task', run_id: 'run', status: 'complete' }, current, { type: 'flows' })
+    const link = view.nodes.find(node => node.type === 'button' && node.props.title === 'main:src/io.c:42')
+    assert.equal(metricsText(link), related_repositories.length ? 'main:src/io.c:42' : 'io.c:42')
+  }
+})
+
 test('evidence-only case basis preserves all explicit references and unique same-location choices', async () => {
   const nodes = await caseMetricsView([{ record_id: 'evidence-only', kind: 'test_case', evidence: [
     { evidence_id: 'first', location: 'repo:src/a.c:7', observation: '同一行的不同依据', quote: 'FIRST AUTHORED QUOTE' },
@@ -3959,6 +4102,7 @@ test('evidence-only case basis preserves all explicit references and unique same
   assert.match(metricsText(basis), /malformed evidence reference/)
   const links = descendants(basis).filter(node => node.type === 'button' && metricsText(node).includes('src/a.c'))
   assert.equal(links.length, 2)
+  assert.deepEqual(links.map(link => metricsText(descendants(link).find(node => node.type === 'small'))), ['src/a.c:7', 'src/a.c:7'])
   links[1].props.onClick()
   let current = nodes.render()
   let source = current.find(node => node.props.role === 'dialog' && node.props['aria-label'] === '源码依据')

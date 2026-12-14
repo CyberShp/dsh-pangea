@@ -898,7 +898,7 @@ async function sourceFirstSnapshot(runDirectory, progress, contract, actionArtif
   }
   let supplementalFiles = []
   if (contract?.source_investigation_policy === 'repository-local-v1') {
-    try { supplementalFiles = (await readSupplementalSourceManifest(runDirectory)).files }
+    try { supplementalFiles = (await readSupplementalSourceManifest(runDirectory, contract)).files }
     catch (error) { issues.push(`补充源码清单不可读取：${error.message}`) }
   }
   const fileCount = frozenSourceFileCount(manifest, index)
@@ -1072,6 +1072,8 @@ async function summarizeSourceFirstRun(dataRoot, runId, { includeDetails = false
     phase_title: steps.find(item => item.stage === life.stage)?.title ?? life.stage,
     target: contract?.target ?? runId,
     repository: contract?.repository ?? null,
+    ...(Array.isArray(contract?.related_repositories) && contract.related_repositories.length
+      ? { related_repositories: [...contract.related_repositories] } : {}),
     source_investigation_policy: contract?.source_investigation_policy ?? null,
     repositories: contract?.repositories ?? sourceSnapshot.repositories.map(item => item.repo_id).filter(Boolean),
     verdict: progress.quality_status ?? null,

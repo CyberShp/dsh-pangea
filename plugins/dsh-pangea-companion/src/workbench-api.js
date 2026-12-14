@@ -10,7 +10,7 @@ import { createSourceFirstAcpRun } from './source-first-acp.js'
 import { normalizeIncrementalRequest } from './incremental-request.js'
 import { normalizeFlowBaseline, readFlowMetadata } from './flow-baseline.js'
 
-import { assertSourceFirstCapabilities, supportsSourceFirst, assertCodetalksSkill, createRun, resumeRun, runPangea, workspaceRoot } from './pangea-api.js'
+import { assertSourceFirstCapabilities, relatedRepositoryFields, supportsSourceFirst, assertCodetalksSkill, createRun, resumeRun, runPangea, workspaceRoot } from './pangea-api.js'
 import { sourceFirstReportAvailable, summarizeRun } from './reader.js'
 import { taskStatusFromRun } from './task-store.js'
 import { compactToolLifecycle } from './launch-log.js'
@@ -204,7 +204,7 @@ function stringList(value) {
     : []
 }
 
-function normalizeAnalysisInput(value, capabilities, allowEmptySourceScope) {
+function normalizeAnalysisInput(value, capabilities, allowEmptySourceScope, resume = false) {
   const semantic = supportsSourceFirst(capabilities)
   if (value?.flow_baseline != null && (!semantic || !capabilities.source_first?.contract_fields?.includes('flow_baseline'))) {
     throw new Error('当前分析引擎不支持流程基线，请更新配套组件')
@@ -255,6 +255,7 @@ function normalizeAnalysisInput(value, capabilities, allowEmptySourceScope) {
     ...(!semantic ? { request_version: '2.0' } : {}),
     ...(semantic ? { workflow_version: 'source-first-v1', focus: stringList(value?.focus), context_scope: stringList(value?.context_scope), test_case_examples: stringList(value?.test_case_examples), effective_context_budget: value?.effective_context_budget } : {}),
     repository,
+    ...relatedRepositoryFields(value, capabilities, { resume }),
     target,
     ...(value?.incremental_request != null ? { incremental_request: normalizeIncrementalRequest(value.incremental_request) } : {}),
     ...(value?.flow_baseline != null ? { flow_baseline: normalizeFlowBaseline(value.flow_baseline) } : {}),
@@ -295,12 +296,20 @@ export function deriveAnalysisInput(parent, input, options) {
   if (incrementalRequest.selected_records.some(record => !records.has(JSON.stringify([record.action_id, record.record_id])))) {
     throw new Error('所选记录不属于来源 Run，请刷新后重试')
   }
+  const related = parent.related_repositories ?? []
+  if (options.related_repositories !== undefined && JSON.stringify(options.related_repositories) !== JSON.stringify(related)) {
+    throw new Error('来源任务与 Run 冻结的关联源码仓不一致，请刷新后重试')
+  }
+  if (related.length && incrementalRequest.changed_paths.some(file => file.includes(':') && !file.startsWith(parent.repository + ':'))) {
+    throw new Error('变更分析仅支持主仓文件，关联源码仓仅供追查')
+  }
   const suffix = incrementalRequest.mode === 'changed-files' ? '变更分析' : '定向补充'
   // Construct a fresh task contract explicitly. Runtime identities and mutable
   // execution state from the source task must never leak into the child task.
   return {
     workflow_version: 'source-first-v1',
     repository: parent.repository,
+    ...(related.length ? { related_repositories: [...related] } : {}),
     target: typeof input?.target === 'string' && input.target.trim() ? input.target.trim() : `${parent.target} · ${suffix}`,
     scenario: parent.scenario,
     ...(parent.objective ? { objective: parent.objective } : {}),
@@ -423,6 +432,7 @@ async function homeRun(dataRoot, runId) {
       summary = {
         run_id: runId, workflow_version: progress.workflow_version,
         repository: typeof contract?.repository === 'string' ? contract.repository : null,
+        ...(contract?.related_repositories?.length ? { related_repositories: stringList(contract.related_repositories) } : {}),
         source_scope: stringList(contract?.source_scope),
         source_investigation_policy: contract?.source_investigation_policy ?? null,
         analysis_profile: typeof contract?.analysis_profile === 'string' ? contract.analysis_profile : null,
@@ -508,7 +518,7 @@ function homeTask(task, run, workspace, dataRoot) {
     // handoff visible until the same Run has its completed report available.
     if (executionStatus === 'completed' && (run?.lifecycle_status !== 'complete' || run?.report_available !== true)) status = 'needs_attention'
   }
-  const fields = ['task_id', 'workspace', 'data_root', 'title', 'repository', 'target', 'scenario', 'run_id',
+  const fields = ['task_id', 'workspace', 'data_root', 'title', 'repository', 'related_repositories', 'target', 'scenario', 'run_id',
     'workflow_version', 'execution_status', 'provider', 'active_conversation_id', 'conversations',
     'created_at', 'updated_at', 'launch_error', 'launch_error_code', 'terminal_error']
   return { ...Object.fromEntries(fields.filter(key => Object.hasOwn(task, key)).map(key => [key, task[key]])),
@@ -946,7 +956,7 @@ export async function launchAnalysisSession(
     cwd: root,
     args: ['system', 'capabilities', '--data-root', resolvedDataRoot],
   }), value => ({ repository_count: Array.isArray(value?.repositories) ? value.repositories.length : 0 }))
-  const request = normalizeAnalysisInput(input, capabilities, true)
+  const request = normalizeAnalysisInput(input, capabilities, true, Boolean(resumeRunId))
   const semantic = supportsSourceFirst(capabilities)
   if (semantic && request.provider_id && !request.agent_model && input?.model_route?.model) request.agent_model = input.model_route.model
   await emitLaunch(onEvent, { stage: 'input_validated', status: 'ok' })
