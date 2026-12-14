@@ -39,10 +39,11 @@ async function setup(t, failure) {
   await mkdir(path.join(cwd, '.agents/pangea'), { recursive: true })
   await writeFile(path.join(cwd, '.agents/pangea/dsh.md'), '# Controlled recovery fixture')
   const dataRoot = path.join(cwd, 'pangea-data')
-  const repository = path.join(dataRoot, 'repositories/sample')
+  const repository = path.join(dataRoot, 'repositories/sample/src')
   await mkdir(repository, { recursive: true })
   await writeFile(path.join(repository, 'tls.c'), 'int tls_connect(int enabled) { return enabled ? 0 : -1; }\n')
-  const created = await createRun(cwd, { repository: 'sample', target: 'TLS recovery fixture', source_scope: ['tls.c'], mode: 'speed', effective_context_budget: 204800 })
+  const created = await createRun(cwd, { repository: 'sample', target: 'TLS recovery fixture', source_scope: ['src'],
+    analysis_profile: 'behavior-test-v2', scenario: 'module-analysis', mode: 'speed', effective_context_budget: 204800 })
   const config = { cwd, dataRoot, runId: created.run_id, failure, auditPath: path.join(cwd, 'audit.jsonl'), injectedPath: path.join(cwd, 'injected'), cleanupPath: path.join(cwd, 'cleanup'), configPath: path.join(cwd, 'fixture.json') }
   await writeFile(config.configPath, JSON.stringify(config))
   const hosts = []
@@ -99,8 +100,10 @@ async function assertCompletedWithoutDuplicateWork(config, actionId) {
   const state = await runPangea({ cwd: config.cwd, args: ['runs', 'get', '--data-root', config.dataRoot, '--run-id', config.runId] })
   assert.equal(state.lifecycle_status, 'complete')
   const bindings = await json(path.join(config.dataRoot, 'runs', config.runId, 'acp-workers.json'))
-  assert.equal(Object.keys(bindings.workers).length, 3)
-  assert.equal(history.filter(event => event.event === 'new_session').length, 3, 'planning/analysis/review each retain one logical ACP session')
+  assert.equal(Object.keys(bindings.workers).length, 2)
+  assert.equal(history.filter(event => event.event === 'new_session').length, 2, 'planning and analysis each retain one logical ACP session')
+  assert.deepEqual(history.filter(event => event.event === 'result_saved').map(event => event.taskType),
+    ['source_first_plan', 'source_first_analysis'])
   assert.equal(history.filter(event => event.event === 'job_settled' && event.snapshot.status === 'completed').length, 1)
   return history
 }
@@ -149,4 +152,8 @@ test('real host restart blocks a live orphan, then restores its exact ACP sessio
   const prompts = history.filter(event => event.event === 'action_prompt' && event.actionId === checkpoint.actionId)
   assert.equal(prompts.length, 2)
   assert.ok(prompts.every(event => event.sessionId === checkpoint.sessionId))
+  const rules = history.filter(event => event.event === 'module_rules' && event.actionId === checkpoint.actionId)
+  assert.equal(rules.length, 2)
+  assert.ok(rules[0].text)
+  assert.equal(rules[1].text, rules[0].text, 'the original recovery rules remain available on resume')
 })

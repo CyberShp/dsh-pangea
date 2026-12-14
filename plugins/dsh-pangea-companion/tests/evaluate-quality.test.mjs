@@ -42,6 +42,45 @@ test('known issue recall counts a repeated finding once and keeps execution sepa
   assert.equal(evaluate().usage.cost_per_confirmed, 0)
 })
 
+test('original recovery coverage excludes edited steps and counts each branch once per run', () => {
+  function trial(run, original) {
+    const { template, sample, review, evaluate } = fixture()
+    template.run_id = review.run_id = run
+    sample.branches = ['normal', 'restore']
+    review.cases[0].branches = original ? ['normal', 'restore'] : ['normal']
+    review.cases[1].branches = ['restore']
+    return evaluate()
+  }
+  const a = [trial('a1', true), trial('a2', false), trial('a3', false)]
+  const b = [trial('b1', true), trial('b2', true), trial('b3', true)]
+  for (const run of b) run.configuration.rules = 'v2'
+  assert.equal(a[1].cases.branch_rate, 1)
+  assert.equal(a[1].cases.as_is_branch_rate, 0.5)
+  assert.deepEqual(a[1].cases.as_is_missing, ['restore'])
+  const { before, after } = compare(a, b)
+  assert.deepEqual(before.as_is_branch_rounds, { normal: 3, restore: 1 })
+  assert.deepEqual(after.as_is_branch_rounds, { normal: 3, restore: 3 })
+  assert.equal(after.as_is_branch_rate, 1)
+
+  // Older scores did not distinguish originally executable cases.
+  delete a[0].cases.as_is_covered
+  delete a[0].cases.as_is_branch_rate
+  assert.equal(compare(a, b).before.as_is_branch_rounds, null)
+  assert.equal(compare(a, b).before.as_is_branch_rate, null)
+})
+
+test('cleanup alone is not a reviewed recovery hit and a zero denominator stays unknown', () => {
+  const { evaluate, sample, review } = fixture()
+  sample.branches = ['recover']
+  review.cases[0].branches = []
+  review.cases[0].reason = 'reset in cleanup only'
+  review.cases[1].branches = []
+  assert.deepEqual(evaluate().cases.as_is_missing, ['recover'])
+  assert.equal(evaluate().cases.as_is_branch_rate, 0)
+  sample.branches = []
+  assert.equal(evaluate().cases.as_is_branch_rate, null)
+})
+
 test('pending assessments do not turn into confirmed misses or zero cost', () => {
   const { evaluate, review } = fixture()
   review.risks[2].verdict = 'unreviewed'
@@ -51,6 +90,8 @@ test('pending assessments do not turn into confirmed misses or zero cost', () =>
   assert.equal(result.risks.missed, null)
   assert.equal(result.cases.missing, null)
   assert.equal(result.cases.branch_rate, null)
+  assert.equal(result.cases.as_is_branch_rate, null)
+  assert.equal(result.cases.as_is_missing, null)
   assert.equal(result.usage.cost_per_confirmed, null)
 })
 

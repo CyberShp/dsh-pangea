@@ -102,7 +102,7 @@ export function score(template, sample, review) {
   requireValid(!issues.length || template.risk_applicable, '本次分析未启用风险识别')
   const risks = checkedRows(review.risks, template.risks, '风险')
   const cases = checkedRows(review.cases, template.cases, '用例')
-  const found = new Set(), covered = new Set()
+  const found = new Set(), covered = new Set(), original = new Set()
   let confirmed = 0, falsePositives = 0, pending = 0
   for (const row of risks) {
     requireValid(['confirmed', 'false_positive', 'unreviewed'].includes(row.verdict), '风险标注意见无效')
@@ -126,7 +126,10 @@ export function score(template, sample, review) {
     adoption[row.adoption]++
     unique(row.branches, '分支标注', value => branches.includes(value))
     requireValid(!row.branches.length || ['as_is', 'edited'].includes(row.execution), '待评或受阻用例不能计入有效分支')
-    for (const branch of row.branches) covered.add(branch)
+    for (const branch of row.branches) {
+      covered.add(branch)
+      if (row.execution === 'as_is') original.add(branch)
+    }
   }
   const usage = checkedUsage(review.usage)
   const hits = issues.filter(key => found.has(key))
@@ -138,6 +141,8 @@ export function score(template, sample, review) {
       recall: pending ? null : ratio(hits.length, issues.length), unique_confirmed: found.size, duplicates: confirmed - found.size,
       false_positives: falsePositives, reviewed_false_share: ratio(falsePositives, confirmed + falsePositives), unreviewed: pending },
     cases: { total: cases.length, execution, adoption, as_is_rate: ratio(execution.as_is, cases.length - execution.unreviewed),
+      as_is_covered: [...original].sort(), as_is_missing: execution.unreviewed ? null : branches.filter(key => !original.has(key)),
+      as_is_branch_rate: execution.unreviewed ? null : ratio(original.size, branches.length),
       covered: [...covered].sort(), missing: execution.unreviewed ? null : branches.filter(key => !covered.has(key)),
       branch_rate: execution.unreviewed ? null : ratio(covered.size, branches.length) },
     usage: { ...usage, cost_per_confirmed: !pending && usage.bill ? ratio(usage.bill.amount, found.size) : null },
@@ -149,7 +154,18 @@ function groupSummary(scores) {
     const values = scores.map(get)
     return values.every(Number.isFinite) ? values.reduce((a, b) => a + b, 0) / values.length : null
   }
+  // Older score files combine original and edited cases. Do not infer original hits from them.
+  let originalRounds = null
+  if (scores.every(s => Array.isArray(s.cases.as_is_covered) && Array.isArray(s.cases.as_is_missing))) {
+    const first = scores[0].cases
+    const counts = new Map([...first.as_is_covered, ...first.as_is_missing].map(branch => [branch, 0]))
+    for (const { cases } of scores) {
+      for (const branch of new Set(cases.as_is_covered)) counts.set(branch, counts.get(branch) + 1)
+    }
+    originalRounds = Object.fromEntries(counts)
+  }
   return {
+    as_is_branch_rate: mean(s => s.cases.as_is_branch_rate), as_is_branch_rounds: originalRounds,
     rounds: scores.length, recall: mean(s => s.risks.recall), reviewed_false_share: mean(s => s.risks.reviewed_false_share),
     as_is_rate: mean(s => s.cases.as_is_rate), branch_rate: mean(s => s.cases.branch_rate),
     edited: mean(s => s.cases.execution.edited), accepted: mean(s => s.cases.adoption.accepted),

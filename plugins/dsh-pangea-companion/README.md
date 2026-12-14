@@ -246,6 +246,10 @@ node scripts/evaluate-quality.mjs compare a1.json a2.json a3.json -- b1.json b2.
 | cases | execution 按复核结果选 as_is、edited、blocked 或 unreviewed。分别统计可原样执行、需改动、受阻和未评的条数。adoption 单独选 accepted、rejected 或 unreviewed。可执行用例的 branches 可填写多个有效业务分支编号，按分支去重。评审意见不等同于设备实测通过。 |
 | usage | 用实际记录填写 model_calls、retries、elapsed_ms。账单用 bill 对象的 amount 和 currency（如 USD）。没有数据时保留 null，不用会话次数代替模型调用次数。每条有效发现成本按账单金额除以去重的已确认问题数计算。 |
 
+**核对原样分支覆盖。** 评审时只标注实际步骤和观察结果能验证的分支。例如，重置后应查询状态或复用原资源并确认旧状态不再起作用。只在 cleanup 中重置，或只检查重置命令返回成功，均不标注该分支。程序沿用评审标注，不根据用例文本推断覆盖。
+
+`cases.as_is_covered`、`as_is_missing` 和 `as_is_branch_rate` 只统计原样可执行的用例。原有 `covered`、`missing` 和 `branch_rate` 仍包含修订后可执行的用例。对照结果中 `as_is_branch_rounds` 列出每个分支原样覆盖的轮数，同轮重复命中只算一次。旧评分文件缺少原样覆盖信息时，该组相应指标为 null。
+
 对照读取评分 JSON，要求同一样本、任务、评价来源及组内配置，组间只改一个因素，且 Run 编号不能重复。请保留原始输出以备追溯，不要重命名同一个 Run 充当多轮。输出为各轮指标的算术平均，任一轮缺失该指标时显示 null。gained、lost 只统计一组每轮都出现而另一组从未出现的业务分支。样本较少时仅作观察。
 
 ## 开发与验证

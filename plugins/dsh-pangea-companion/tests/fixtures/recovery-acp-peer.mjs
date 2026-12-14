@@ -66,16 +66,20 @@ class RecoveryPeer {
       return result
     }
     const { task } = await call('task-open')
+    if (task.task_type === 'source_first_analysis') {
+      const page = await call('input-read', ['--input-id', 'rubric_scene_module', '--max-chars', '12000'])
+      await audit({ event: 'module_rules', actionId, text: page.text })
+    }
     const current = await call('result-read')
     let revision = current.revision
     if (revision === 0) {
       let saved
       if (task.task_type === 'source_first_plan') {
-        saved = await call('plan-write', ['--expected-revision', '0', '--unit', JSON.stringify({ title: 'TLS 连接', purpose: '固定恢复 fixture', owned_files: [{ repo_id: 'sample', path: 'tls.c' }] })])
+        saved = await call('plan-write', ['--expected-revision', '0', '--unit', JSON.stringify({ title: 'TLS 连接', purpose: '固定恢复 fixture', owned_files: [{ repo_id: 'sample', path: 'src/tls.c' }] })])
       } else if (task.review_stage === 'comparison_review') {
         saved = await call('review-decide', ['--expected-revision', '0', '--decision', JSON.stringify({ version_set_id: task.version_set_id, disposition: 'pass', summary: '固定协议 fixture，不代表模型质量验证' })])
       } else {
-        saved = await call('result-write', ['--expected-revision', '0', '--records', JSON.stringify([{ kind: 'note', body: '固定恢复 fixture：连接启用返回成功。', evidence: ['sample:tls.c:1'] }])])
+        saved = await call('result-write', ['--expected-revision', '0', '--records', JSON.stringify([{ kind: 'note', body: '固定恢复 fixture：连接启用返回成功。', evidence: ['sample:src/tls.c:1'] }])])
       }
       revision = saved.revision
       await audit({ event: 'result_saved', actionId, taskType: task.task_type, sessionId, revision })
