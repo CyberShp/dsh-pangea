@@ -10,6 +10,7 @@ import { EnvironmentStore } from '../src/execution/environment.js'
 import { PangeaSshRuntime } from '../src/execution/ssh.js'
 import { requireAgentModel } from '../src/agent-models.js'
 import { LiveVerificationService } from '../src/live-verification.js'
+import { FaultInjectionService } from '../src/fault-injection.js'
 import { acpSettingsRouteHandler, environmentRouteHandler, liveVerificationRouteHandler } from '../src/index.js'
 import { createLiveVerificationWorkspace } from '../src/live-verification-view.js'
 
@@ -126,6 +127,8 @@ const service = new LiveVerificationService({
 })
 
 let startPostPayload = null
+const fi = new FaultInjectionService()
+const confirmationStatuses = []
 globalThis.fetch = async (url, options = {}) => {
   const urlStr = String(url)
   if (urlStr.startsWith('/api/pangea-companion/fault-injection')) {
@@ -149,11 +152,10 @@ globalThis.fetch = async (url, options = {}) => {
   } else if (urlStr.startsWith('/api/pangea-companion/environments')) {
     await environmentRouteHandler(req, res, envStore, ssh, service)
   } else if (urlStr.startsWith('/api/pangea-companion/live-verification')) {
-    if (req.method === 'POST' && options.body) {
-      const parsed = JSON.parse(options.body)
-      if (parsed.action === 'start') startPostPayload = parsed
-    }
-    await liveVerificationRouteHandler(req, res, service, null, runtime, { resolveRoot: async () => dataRoot })
+    const parsed = req.method === 'POST' && options.body ? JSON.parse(options.body) : null
+    if (parsed?.action === 'start') startPostPayload = parsed
+    await liveVerificationRouteHandler(req, res, service, fi, runtime, { resolveRoot: async () => dataRoot })
+    if (parsed?.action === 'confirm') confirmationStatuses.push(status)
     if (req.method === 'GET' && !urlStr.includes('view=') && !urlStr.includes('verify_id=')) {
       const payload = JSON.parse(body)
       payload.verify_engine = {
@@ -198,13 +200,48 @@ const setInputByLabel = async (labelText, value, index = 0) => {
   assert.ok(label, `label not found: ${labelText} [${index}]`)
   const control = label.querySelector('input, select, textarea')
   assert.ok(control, `control not found in label: ${labelText}`)
+  await setControl(control, value)
+}
+const setControl = async (control, value) => {
   await act(async () => {
+    if (control.type === 'checkbox') {
+      if (control.checked !== value) control.click()
+      return
+    }
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(control), 'value').set.call(control, value)
     control.dispatchEvent(new window.Event(control.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
   })
 }
+const field = name => container.querySelector(`[aria-label="${name}"]`)
+const confirmButton = () => [...container.querySelectorAll('button')].find(b => b.textContent === '确认归档')
+const verifyId = 'lv-dom-review'
+const business = '读取完成 3 笔，返回内容与基线一致'
+const trace = '进入桩点 READ_A 执行分支'
+async function seedReview() {
+  await fi.save(await fi.directory(dataRoot, 'run', 'fi'), {
+    id: 'fi', run_id: 'run', status: 'ready', verification: [], repositories: [],
+    case_keys: ['read-A', 'read-B'], result: { profiles: [
+      { case_key: 'read-A', point_ids: ['READ_A'] }, { case_key: 'read-B', point_ids: ['READ_B'] },
+    ] },
+  })
+  await service.saveRecord(dataRoot, {
+    id: verifyId, name: '核对打桩业务实录', status: 'completed', mode: 'fault_injection',
+    run_id: 'run', fault_injection_task_id: 'fi', preflight: { ok: true }, cleanup: { status: 'ok', steps: [] },
+    targets: [{ target_key: 'read-A', point_ids: ['READ_A'] }, { target_key: 'read-B', point_ids: ['READ_B'] }],
+    draft_verdicts: [
+      { target_key: 'read-A', verdict: 'excluded', hits: 'READ_A=0', evidence_command_ids: ['business', 'trace'],
+        observed_behavior: '读取符合预期', cleanup_verified: false },
+      { target_key: 'read-B', verdict: 'confirmed', hits: 'READ_B=0', evidence_command_ids: ['failure'],
+        observed_behavior: '写入计数前进程退出', cleanup_verified: false },
+    ],
+  })
+  const entries = [['business', 'read-A', business], ['trace', 'read-A', trace], ['failure', 'read-B', '进程退出']]
+  await writeFile(service.getTranscriptPath(dataRoot, verifyId), entries.map(([command_id, target_key, stdout]) =>
+    JSON.stringify({ command_id, session_id: verifyId, target_key, stdout, phase: 'worker', success: true, exit_code: 0 })).join('\n'))
+}
 
 try {
+  await seedReview()
   // Mount without defaultProviderId (matches real Desktop execution page where workbench is not loaded)
   await act(async () => renderer.render(React.createElement(Workspace, {
     cwd: root,
@@ -325,11 +362,81 @@ try {
   await until(() => container.textContent.includes('第 2 / 2 页') && container.textContent.includes('PANGEA_PREFLIGHT_OK'))
   await clickButton('核验结论（1）')
   await clickButton('确认归档')
-  await until(() => container.textContent.includes('已确认归档'))
+  await until(() => container.textContent.includes('已确认归档') && container.textContent.includes('更新归档结论'))
+  await setInputByLabel('四态核验结论', 'excluded')
+  assert.equal(field('业务结果回执'), null, 'direct risk verification does not require injection evidence')
+  await clickButton('更新归档结论')
+  await until(() => [...container.querySelectorAll('button')].some(b => b.textContent === '更新归档结论' && !b.disabled))
+  assert.equal((await service.readRecord(dataRoot, startedRecord.id)).confirmed_verdicts[0].verdict, 'excluded')
   console.log('PASS: LiveVerificationWorkspace React DOM → real ACP provider/model discovery → encrypted env → real ssh2 preflight/worker/cleanup → newest-first paginated transcript → confirm archive')
+
+  // 4. Exercise review with a saved local fixture and the real confirm and write-back services.
+  await clickButton('返回列表')
+  await clickButton('核对打桩业务实录')
+  await until(() => container.textContent.includes('核验结论（2）'))
+  const before = confirmationStatuses.length
+  assert.ok(field('业务结果回执'))
+  assert.deepEqual([...field('业务结果回执').options].map(option => option.value).filter(Boolean).sort(), ['business', 'trace'])
+  assert.equal(confirmButton().disabled, true)
+  await clickButton('read-B')
+  assert.equal(field('业务结果回执'), null, 'a reproduced failure can precede the counter flush')
+  assert.equal(confirmButton().disabled, true, 'an incomplete exclusion on another target blocks the batch')
+  await clickButton('read-A')
+  await setControl(field('独立命中轨迹'), true)
+  await setControl(field('命中轨迹回执'), 'trace')
+  await setControl(field('命中桩点'), 'READ_A')
+  await setControl(field('命中轨迹原文'), trace)
+  assert.equal(confirmButton().disabled, true, 'a hit alone does not prove the business result')
+  await setControl(field('业务结果回执'), 'business')
+  await setControl(field('业务结果原文'), business)
+  await setControl(field('业务核对结果'), 'met')
+  assert.equal(confirmButton().disabled, true, 'recovery is still unverified')
+  await setControl(field('恢复已核对'), true)
+  assert.equal(confirmButton().disabled, false)
+  await setControl(field('业务结果回执'), 'trace')
+  assert.equal(field('业务结果原文').value, '')
+  assert.equal(field('业务核对结果').value, '', 'changing the receipt invalidates the previous assessment')
+  await setControl(field('业务结果回执'), 'business')
+  await setControl(field('业务结果原文'), business)
+  assert.equal(confirmButton().disabled, true, 'the reviewer must classify the observed result')
+  for (const outcome of ['missing_sample', 'no_completion', 'no_load', 'mismatch']) {
+    await setControl(field('业务核对结果'), outcome)
+    assert.equal(confirmButton().disabled, true, outcome + ' must not confirm an exclusion')
+  }
+  await setControl(field('业务核对结果'), 'met')
+  await setControl(field('业务结果原文'), '与实际回执不符')
+  assert.equal(confirmationStatuses.length, before)
+  await clickButton('确认归档')
+  await until(() => container.querySelector('[role="alert"]'))
+  assert.match(container.querySelector('[role="alert"]').textContent, /read-A.*业务/)
+  assert.deepEqual(confirmationStatuses.slice(before), [400], 'the API rejected the mismatched quote')
+  assert.equal((await service.readRecord(dataRoot, verifyId)).status, 'completed')
+  assert.deepEqual((await fi.read(dataRoot, 'run', 'fi')).verification, [])
+  await setControl(field('业务结果原文'), business)
+  await clickButton('确认归档')
+  await until(() => container.textContent.includes('更新归档结论'))
+  assert.deepEqual(confirmationStatuses.slice(before), [400, 200])
+  const archived = await service.readRecord(dataRoot, verifyId)
+  assert.deepEqual(archived.pending_sync_targets, [])
+  const [verdict, failure] = archived.confirmed_verdicts
+  assert.equal(verdict.business_command_id, 'business')
+  assert.equal(verdict.business_quote, business)
+  assert.equal(verdict.request_binding.business_command_id, 'business')
+  assert.equal(verdict.request_binding.hit_command_id, 'trace')
+  assert.deepEqual(verdict.request_binding.checks, [{ request_id: null, source: 'observation' }])
+  assert.deepEqual((await fi.read(dataRoot, 'run', 'fi')).verification[0].request_binding, verdict.request_binding)
+  assert.match(container.textContent, /命中回执 trace.*业务回执 business.*整批/)
+  assert.equal(verdict.business_outcome, 'met')
+  assert.equal(verdict.cleanup_verified, true)
+  assert.deepEqual(verdict.hit_trace, { command_id: 'trace', point_id: 'READ_A', quote: trace })
+  assert.equal(failure.verdict, 'confirmed')
+  assert.equal(failure.hit_trace, undefined)
+  assert.deepEqual((await fi.read(dataRoot, 'run', 'fi')).verification.map(row => row.result), ['passed', 'failed'])
+  console.log('PASS: React DOM → mixed verdicts → missing evidence held → mismatched quote rejected → alternate hit trace archived and synchronized')
 } finally {
   await act(async () => renderer.unmount())
   await service.dispose()
+  await fi.dispose()
   await ssh.dispose()
   await new Promise(resolve => sshServer.close(resolve))
   window.happyDOM.abort()

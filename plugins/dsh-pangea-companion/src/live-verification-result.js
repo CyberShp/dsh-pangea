@@ -4,35 +4,8 @@ const posixPath = value => String(value ?? '').replaceAll('\\', '/')
 
 export const LIVE_VERDICT_VALUES = Object.freeze(['confirmed', 'excluded', 'not_triggered', 'blocked'])
 
-const NON_HIT_METADATA_KEYS = new Set([
-  'retry', 'retries', 'attempt', 'attempts', 'duration', 'duration_ms', 'elapsed', 'elapsed_ms',
-  'timeout', 'timeout_ms', 'exit', 'exit_code', 'status', 'status_code', 'code', 'pid', 'port',
-  'ms', 'sec', 'secs', 'seconds', 'rc', 'errno',
-])
-
-export function hasPositiveHitCount(hits, { pointIds = [] } = {}) {
-  const text = String(hits ?? '').trim()
-  if (!text) return false
-  const allowedIds = new Set(
-    (Array.isArray(pointIds) ? pointIds : [])
-      .map(v => String(v || '').trim().toLowerCase())
-      .filter(Boolean),
-  )
-  const kvRegex = /([A-Za-z0-9._-]+)\s*[:=]\s*(\d+)/g
-  let matchedAnyKv = false
-  let match
-  while ((match = kvRegex.exec(text)) !== null) {
-    matchedAnyKv = true
-    const key = match[1].toLowerCase()
-    const count = Number(match[2])
-    if (NON_HIT_METADATA_KEYS.has(key)) continue
-    if (allowedIds.size > 0 && !allowedIds.has(key) && key !== 'hit' && key !== 'hits') continue
-    if (count > 0) return true
-  }
-  if (matchedAnyKv) return false
-  return /^\d+$/.test(text) && Number(text) > 0
-}
-
+// Draft validation deliberately retains zero counters. The confirmation step
+// checks the saved transcript and the operator’s review before any pass.
 export function validateVerificationResult(result, { targetKeys = [], validCommandIds = new Set(), requireNonZeroHits = false, pointIdsByTarget = null } = {}) {
   if (!result || typeof result !== 'object' || Array.isArray(result)) {
     return { ok: false, error: '结果 JSON 必须是对象' }

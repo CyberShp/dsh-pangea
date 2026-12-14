@@ -1,4 +1,5 @@
 import { analysisExecutionState, loadAnalysisAgentModels } from './agent-model-selection.js'
+import { bindingSummary, requestReturnSummary, reviewVerification } from './verification-evidence.js'
 import {
   ARTIFACT_KIND_LABELS, BUILD_VARIANT_LABELS, DEFAULT_INTRANET_COMMIT_REGEX, DELIVERY_MODE_LABELS,
   MULTILINE_GATE_COMMIT_TEMPLATE, SINGLELINE_GATE_COMMIT_TEMPLATE,
@@ -243,6 +244,7 @@ export function createFaultInjectionPanel(React) {
     const selectedKeys = standalone ? chosen.filter(key => selectableKeys.includes(key)) : cases.map(keyOf).filter(Boolean)
     const selectedCases = cases.filter(item => selectedKeys.includes(keyOf(item)))
     const focusedCase = cases.find(item => keyOf(item) === focused) || selectedCases[0] || cases[0]
+    const returns = requestReturnSummary(focusedCase?.step_pairs ?? focusedCase?.steps)
     const scope = JSON.stringify([runId, dataRoot, cwd])
     const request = (payload = null) => injectionRequest({ run_id: runId, ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}), ...payload })
     React.useEffect(() => {
@@ -339,7 +341,8 @@ export function createFaultInjectionPanel(React) {
                 readable(focusedCase.title)),
               ...[['preconditions', '前置条件', focusedCase.preconditions],
                 ['steps', '操作步骤', Array.isArray(focusedCase.steps) && focusedCase.steps.length ? focusedCase.steps : Array.isArray(focusedCase.step_pairs) ? focusedCase.step_pairs.map((s, i) => s?.action ? `${i + 1}. ${s.action}` : '').filter(Boolean) : focusedCase.steps],
-                ['expected_results', '预期结果', Array.isArray(focusedCase.expected_results) && focusedCase.expected_results.length ? focusedCase.expected_results : Array.isArray(focusedCase.step_pairs) ? focusedCase.step_pairs.map((s, i) => s?.expected ? `${i + 1}. ${s.expected}` : '').filter(Boolean) : focusedCase.expected_results]].map(([key, label, val]) => h('section', { key }, h('h4', null, label), h('pre', null, readable(val) || '未提供'))),
+                ['expected_results', '预期结果', Array.isArray(focusedCase.expected_results) && focusedCase.expected_results.length ? focusedCase.expected_results : Array.isArray(focusedCase.step_pairs) ? focusedCase.step_pairs.map((s, i) => s?.expected ? `${i + 1}. ${s.expected}` : '').filter(Boolean) : focusedCase.expected_results],
+                ...(returns ? [['request_returns', '逐笔核对业务返回', returns]] : [])].map(([key, label, val]) => h('section', { key }, h('h4', null, label), h('pre', null, readable(val) || '未提供'))),
               h('h4', null, '打桩信息'), renderPoints((focusedCase.instrumentation || focusedCase.source_record?.body?.instrumentation)?.points),
               h('details', null, h('summary', null, '完整用例信息'), renderCaseSummaryFields(focusedCase))) : h('p', null, '当前分析任务暂无用例'))),
           h('footer', { className: 'pangea-fi-footer' },
@@ -689,6 +692,7 @@ export function createFaultInjectionTaskDetail(React) {
               setVerification({ ...verification, result: nextResult, execution_status: nextExecutionStatus, risk_verdict: nextRiskVerdict })
             } }, [['not_run', '未执行'], ['passed', '通过（风险未复现）'], ['failed', '失败（风险复现）'], ['infra_error', '环境或清理异常（待重测）'], ['not_triggered', '目标故障未触发']].map(([value, label]) => h('option', { key: value, value }, label)))),
             field('桩点实际命中', verification.hits, value => setVerification({ ...verification, hits: value }))),
+          verification.result === 'passed' ? h('p', null, '逐笔核对时，命中行和业务记录需带同一请求号，例如 request_id=21 A=1 和 request_id=21 expected=222 actual=222。整批观测可直接填写桩点次数和业务结果。') : null,
           field('验证现象与记录', verification.notes, value => setVerification({ ...verification, notes: value }), { multiline: true }),
           h('button', { type: 'button', className: 'btn primary', disabled: working || busy(task), onClick: () => {
             if (pushedBuilds.length && !selectedPushedBuild) {
@@ -701,12 +705,15 @@ export function createFaultInjectionTaskDetail(React) {
             else delete buildPayload.build_id
             return act('verify', { build_id: explicitBuildId, build: buildPayload, verification })
           } }, '保存构建与验证记录'),
-          task.verification.length ? h('ul', { className: 'pangea-fi-records pangea-fi-scroll', 'aria-label': '验证历史' }, [...task.verification].reverse().map((value, index) => {
-            const legacyLabel = value.execution_status === 'infra_error' ? '结论待定' : ({ passed: '通过', failed: '失败', not_triggered: '目标故障未触发', not_run: '未执行' })[value.result] || value.result
+          task.verification.length ? h('ul', { className: 'pangea-fi-records pangea-fi-scroll', 'aria-label': '验证历史' }, [...task.verification].reverse().map((original, index) => {
+            const value = reviewVerification(task, original)
+            const legacyLabel = value.evidence_pending ? '原记录为通过，实测证据不足，待重新核验'
+              : value.execution_status === 'infra_error' ? '结论待定' : ({ passed: '通过', failed: '失败', not_triggered: '目标故障未触发', not_run: '未执行' })[value.result] || value.result
             const dimLabel = value.execution_status === 'infra_error'
               ? '执行/清理异常'
               : ({ confirmed: '风险实锤', excluded: '实测排除', not_triggered: '桩未命中', blocked: '环境阻断', unknown: '结论待定' })[value.risk_verdict] || ''
             return h('li', { key: index }, `${value.at} · ${readable(task.cases.find(item => item.case_key === value.case_key)?.title || value.case_key)} · ${legacyLabel} · ${value.hits}${dimLabel ? ` · ${dimLabel}` : ''}`,
+              value.request_binding ? h('p', null, bindingSummary(value.request_binding)) : null,
               value.notes ? h('details', null, h('summary', null, '查看验证记录'), h('pre', null, value.notes)) : null,
               h('p', { className: 'b05-subtle', style: { fontSize: 12 } }, `构建：${value.build?.build_id || '未绑定'}；验证包：${value.build?.package_id || '未填写'}；提交：${(value.build?.commits || []).map(repo => `${repo.repo_id} ${String(repo.commit || '').slice(0, 12)}`).join('、')}`),
               value.build?.url ? h('a', { href: value.build.url, target: '_blank', rel: 'noreferrer' }, '查看本次构建') : null)

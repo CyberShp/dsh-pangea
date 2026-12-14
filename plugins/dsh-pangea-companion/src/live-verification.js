@@ -4,6 +4,8 @@ import { appendFile, chmod, mkdir, readFile, readdir, realpath, unlink, writeFil
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeTaskStoreFile } from './task-store.js'
+import { casePointIds, hasPositiveHitCount } from './verification-evidence.js'
+import { validateExclusion } from './live-verification-evidence.js'
 import { createDshSession, runtimeService } from './workbench-api.js'
 import { requireAgentModel } from './agent-models.js'
 import { workspaceRoot } from './pangea-api.js'
@@ -19,7 +21,6 @@ import {
 import {
   LIVE_VERDICT_VALUES,
   collectJsonCandidates,
-  hasPositiveHitCount,
   readResultJson,
   salvageResultFromTurnText,
   validateVerificationResult,
@@ -1251,9 +1252,9 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     '',
     '刚性刹车纪律与四态枚举：',
     '- 宿主网关内置防误操作安全带（拦截整机 reboot/poweroff/mkfs/分区破坏/sysrq/断管理口/向管理口打流/杀 sshd 等高危命令，并非安全沙箱）；每个目标必须引用真实 command_id，禁止伪造。',
-    '- 零命中铁律：打桩模式下，只要未观测到非零桩命中（hits=0 或无命中），哪怕业务命令 exit 0，也严禁判为 confirmed 或 excluded（宿主校验会拒收），必须按实情判为 not_triggered。',
-    '- "confirmed"：桩实际命中（hits > 0）且复现了预期风险现象/异常后果（崩溃、PID 重生、ASAN、泄漏增长或脏状态）；',
-    '- "excluded"：桩实际命中（hits > 0）、业务路径已覆盖，但真机完整容错/排空未发生所述风险且符合排除条件；',
+    '- 打桩时请按本用例记录桩点 ID 和实际次数。计数尚未落盘时保留原值，引用含该桩点执行轨迹的真实回执。仅命令成功、重试次数或其他用例命中均不能证明本目标已触发。',
+    '- "confirmed"：有本目标的触发依据，且复现了风险现象或异常后果。',
+    '- "excluded"：本目标已触发，引用有效的业务结果和恢复对照，并符合排除条件。主机有在途请求但零完成、未下发业务和缺采样须分别记录。缺少业务依据时保留未决原因，不能排除。',
     '- "not_triggered"：执行完成但目标桩点未命中，无法定性；',
     '- "blocked"：环境、权限、前置对象或激励工具缺失导致无法完成核验。',
     '',
@@ -1543,6 +1544,7 @@ export class LiveVerificationService {
         ...(item.preconditions ? { preconditions: item.preconditions } : {}),
         ...(item.steps ? { steps: item.steps } : {}),
         ...(item.expected_results ? { expected_results: item.expected_results } : {}),
+        ...(item.execution_readiness ? { execution_readiness: item.execution_readiness } : {}),
         ...(item.observability ? { observability: item.observability } : {}),
         ...(item.cleanup ? { cleanup: item.cleanup } : {}),
         ...(Array.isArray(item.source_evidence) && item.source_evidence.length ? { source_evidence: item.source_evidence } : {}),
@@ -1551,7 +1553,10 @@ export class LiveVerificationService {
         ...(item.source_fi_task_id ? { source_fi_task_id: item.source_fi_task_id } : {}),
         ...(item.source_run_id ? { source_run_id: item.source_run_id } : {}),
       }
-      if (!normalized.target_key) return normalized
+      if (mode !== 'direct_risk') {
+        const scope = Array.isArray(item.point_ids) ? item.point_ids : casePointIds({ points, profiles }, normalized.case_key || normalized.target_key)
+        if (scope) normalized.point_ids = scope
+      }
       return normalized
     }).filter(item => item.target_key)
     const keyCounts = new Map()
@@ -2498,7 +2503,13 @@ export class LiveVerificationService {
       }
       if (syncRevision !== record.sync_revision) throw serviceError('归档结论已更新，请刷新后再补回填', 409)
       if (!record.pending_sync_targets.length) return record
-      const normalized = await this.validateConfirmation(dataRoot, record, record.confirmed_verdicts)
+      const normalized = await this.validateConfirmation(dataRoot, record, record.confirmed_verdicts, faultInjectionService)
+      for (const item of normalized) {
+        const saved = record.confirmed_verdicts.find(v => v.target_key === item.target_key)?.request_binding
+        if (saved && JSON.stringify(saved) !== JSON.stringify(item.request_binding)) {
+          throw serviceError('命中或业务实录已变化，请重新核对后再归档。', 409)
+        }
+      }
       return this.syncConfirmed(dataRoot, record, normalized, faultInjectionService, true)
     })
   }
@@ -2518,7 +2529,7 @@ export class LiveVerificationService {
     const record = await this.readRecord(dataRoot, verifyId)
     if (record.status === 'unreadable' || record.id !== verifyId) throw serviceError('核验记录不可读或标识不匹配', 400)
     if (ACTIVE_STATUSES.has(record.status)) throw serviceError('核验仍在运行中，完成后再确认归档', 409)
-    const normalized = await this.validateConfirmation(dataRoot, record, verdicts)
+    const normalized = await this.validateConfirmation(dataRoot, record, verdicts, faultInjectionService)
     record.confirmed_verdicts = normalized
     record.confirmed_at = new Date().toISOString()
     record.status = record.status === 'blocked' || record.preflight?.ok === false ? 'blocked' : 'confirmed'
@@ -2535,7 +2546,7 @@ export class LiveVerificationService {
     return this.syncConfirmed(dataRoot, record, normalized, faultInjectionService)
   }
 
-  async validateConfirmation(dataRoot, record, verdicts) {
+  async validateConfirmation(dataRoot, record, verdicts, faultInjectionService) {
     const verifyId = record.id
     if (!Array.isArray(verdicts) || !verdicts.length) throw serviceError('请至少提供一条确认结论')
     const preflightBlocked = record.status === 'blocked' || record.preflight?.ok === false
@@ -2546,16 +2557,46 @@ export class LiveVerificationService {
     if (!targetKeys.length) throw serviceError('核验记录缺少目标，无法确认归档', 400)
     // Re-read the host transcript. Command IDs are only unique within a session.
     const transcript = await this.readTranscript(dataRoot, verifyId)
-    const receipts = new Map(transcript
-      .filter(entry => entry.command_id && (entry.session_id == null || entry.session_id === verifyId))
-      .map(entry => [entry.command_id, entry]))
+    const receipts = new Map()
+    for (const entry of transcript) {
+      if (!entry.command_id || (entry.session_id != null && entry.session_id !== verifyId)) continue
+      if (receipts.has(entry.command_id)) throw serviceError('实录中命令编号重复，无法确定证据归属', 400)
+      receipts.set(entry.command_id, entry)
+    }
     const checked = validateVerificationResult({ items: verdicts }, { targetKeys, validCommandIds: new Set(receipts.keys()) })
     if (!checked.ok) throw serviceError(checked.error, 400)
     const normalized = checked.value.items
+    const targets = new Map(record.targets.map(t => [t.target_key, t]))
+    const original = new Map(verdicts.map(v => [v.target_key.trim(), v]))
+    const plans = new Map()
+    const usedHits = new Map()
     for (const item of normalized) {
       if (item.verdict !== 'blocked' && !item.evidence_command_ids.some(id => !receipts.get(id).blocked)) {
         throw serviceError(`目标「${item.target_key}」仅引用了被阻断的命令，无法确认为实测结论`, 400)
       }
+      if (record.mode === 'direct_risk' || item.verdict !== 'excluded') continue
+      const target = targets.get(item.target_key)
+      const key = target.case_key || target.target_key
+      let pointIds = target.point_ids
+      // Older records did not persist profiles. Read each source task at most
+      // once per batch and never combine same-named cases across source runs.
+      if (!Array.isArray(pointIds)) {
+        const run = target.source_run_id || record.run_id
+        const task = target.source_fi_task_id || record.fault_injection_task_id
+        if (run && task && faultInjectionService?.read) {
+          const source = JSON.stringify([run, task])
+          if (!plans.has(source)) plans.set(source, (await faultInjectionService.read(dataRoot, run, task)).result)
+          pointIds = casePointIds(plans.get(source), key)
+        }
+        pointIds ??= casePointIds(record, key)
+      }
+      const exclusion = validateExclusion(record, item, original.get(item.target_key), receipts, pointIds, target)
+      if (exclusion.error) throw serviceError('目标「' + item.target_key + '」' + exclusion.error, 400)
+      if (usedHits.has(exclusion.hitKey)) {
+        throw serviceError('目标「' + item.target_key + '」和「' + usedHits.get(exclusion.hitKey) + '」共用同一命中证据，请分别核对实录。', 400)
+      }
+      usedHits.set(exclusion.hitKey, item.target_key)
+      Object.assign(item, exclusion.value)
     }
     return normalized
   }
@@ -2585,7 +2626,7 @@ export class LiveVerificationService {
       const executionStatus = item.verdict === 'blocked' ? 'not_run' : 'completed'
       const noteText = `[真机核验 ${record.id} · ${LIVE_VERDICT_LABELS[item.verdict]}] ${item.observed_behavior || item.notes || ''}${binaryPath ? ` (二进制: ${binaryPath})` : ''}${item.evidence_command_ids.length ? ` (证据: ${item.evidence_command_ids.join(', ')})` : ''}`.trim()
       const syncKey = `${targetRunId}\0${fiTaskId}\0${fiCaseKey}`
-      const fingerprint = JSON.stringify([mappedResult, item.verdict, item.hits, noteText])
+      const fingerprint = JSON.stringify([mappedResult, item.verdict, item.hits, noteText, item.business_command_id, item.hit_trace, item.request_binding])
       // The source marker can be stale if a later correction reached the task
       // but the verification record failed to save. Let the destination decide.
       try {
@@ -2601,7 +2642,8 @@ export class LiveVerificationService {
             notes: noteText,
           },
         }, {
-          sourceVerifyId: verifyId, previouslySynced: syncedMap[syncKey] === fingerprint,
+          sourceVerifyId: verifyId, syncOnly: true, reviewedTrace: item.hit_trace, reviewedBinding: item.request_binding,
+          previouslySynced: syncedMap[syncKey] === fingerprint,
           ...(retry ? { retryConfirmedAt: record.confirmed_at } : {}),
         })
         pending.delete(item.target_key)

@@ -1,3 +1,4 @@
+import { checkResults, matchCounter } from './request-evidence.js'
 import { repositoryOperation } from './repositories/operations.js'
 import { inspectSource, readRepositorySettings, compareSnapshot, readRemoteDefaultBranch } from './repositories/git-source.js'
 import { execFile } from 'node:child_process'
@@ -16,6 +17,7 @@ import {
   resolveCommitMessage, setBacktrackingMatcherRunner, validateRawCommitMessage,
 } from './fault-injection-candidates.js'
 import { runInNewContext } from 'node:vm'
+import { casePointIds, hasBusinessNotes, hasCaseHit, hasReviewedTrace, positiveHitCounts } from './verification-evidence.js'
 
 setBacktrackingMatcherRunner((v8Regex, text, timeoutMs = DEFAULT_REGEX_TIMEOUT_MS) => {
   const budget = Math.max(1, Math.ceil(timeoutMs))
@@ -1373,13 +1375,14 @@ export class FaultInjectionService {
     if (operation && !activeBuildStates.has(build.status)) return { ...build, status: operation.status }
     return build
   }
-  async listBuilds(dataRoot) {
+  async listBuilds(dataRoot, { onlyBuildId } = {}) {
     const base = await this.buildsRoot(dataRoot, { create: false })
     let entries
     try { entries = await readdir(base, { withFileTypes: true }) }
     catch (error) { if (error.code === 'ENOENT') return []; throw error }
     const builds = []
     for (const item of entries) {
+      if (onlyBuildId && item.name !== onlyBuildId) continue
       if (!item.isDirectory() || !id(item.name)) continue
       try { builds.push(await this.readBuild(dataRoot, item.name)) }
       catch (error) {
@@ -1389,10 +1392,10 @@ export class FaultInjectionService {
     }
     return builds.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
   }
-  async taskBuildIndex(dataRoot) {
+  async taskBuildIndex(dataRoot, options) {
     const latestAny = new Map(), latestPushed = new Map(), pushedBuilds = new Map()
     let builds = []
-    try { builds = await this.listBuilds(dataRoot) } catch { return { builds: [], latestAny, latestPushed, pushedBuilds } }
+    try { builds = await this.listBuilds(dataRoot, options) } catch { return { builds: [], latestAny, latestPushed, pushedBuilds } }
     for (const build of builds) {
       const summary = buildSummaryForTask(build)
       if (!summary) continue
@@ -2735,12 +2738,18 @@ export class FaultInjectionService {
         pipeline_url: previous.pipeline_url, name: previous.name,
         ...(mode === 'reuse' ? { reuse_task_id: taskId } : mode === 'reference' ? { reference_task_id: taskId, reference_error: previous.error || '' } : {}) } }, { requireReceipt: false })
   }
-  async recordVerification(dataRoot, runId, taskId, input, { sourceVerifyId, previouslySynced = false, retryConfirmedAt } = {}) {
+  async recordVerification(dataRoot, runId, taskId, input, {
+    sourceVerifyId, reviewedTrace, reviewedBinding, previouslySynced = false, retryConfirmedAt, syncOnly = false,
+  } = {}) {
     return this.exclusive(dataRoot, runId, taskId, async () => {
-      const record = await this.read(dataRoot, runId, taskId)
+      const requestedBuildId = String(input?.build_id || input?.build?.build_id || '').trim() || null
+      // Live sync names a specific package and consumes no task listing.
+      // Revalidate that package inside each write lock, even on retry.
+      const bound = syncOnly && sourceVerifyId && requestedBuildId
+      const buildIndex = bound ? await this.taskBuildIndex(dataRoot, { onlyBuildId: requestedBuildId }) : null
+      const record = await this.read(dataRoot, runId, taskId, { buildIndex })
       const pushedBuilds = Array.isArray(record.pushed_builds) ? record.pushed_builds : (record.latest_pushed_build ? [record.latest_pushed_build] : [])
       const legacyCommits = (record.repositories || []).filter(repo => repo.commit).map(repo => ({ repo_id: repo.repo_id, commit: repo.commit }))
-      const requestedBuildId = String(input?.build_id || input?.build?.build_id || '').trim() || null
       let selectedBuild = null
       if (requestedBuildId) {
         selectedBuild = pushedBuilds.find(b => b.build_id === requestedBuildId) || null
@@ -2794,6 +2803,28 @@ export class FaultInjectionService {
         }
         const hits = String(value.hits || '')
         const verificationNotes = String(value.notes || '')
+        const hitTrace = sourceVerifyId && value.result === 'passed' && hasReviewedTrace(record, value.case_key, reviewedTrace)
+          ? reviewedTrace : null
+        if (value.result === 'passed' && !hitTrace && !hasCaseHit(record, value.case_key, hits)) {
+          throw serviceError('通过需要本用例的正命中计数。未命中请选择目标故障未触发，有独立命中轨迹请在真机核验中核对原文。')
+        }
+        if (value.result === 'passed' && !hasBusinessNotes(record, value.case_key, value.notes)) {
+          throw serviceError('通过需要记录实际核对的业务结果或测试断言，不能只填写命中次数。')
+        }
+        let binding
+        if (value.result === 'passed') {
+          if (sourceVerifyId) binding = reviewedBinding
+          else {
+            const target = record.cases?.find(c => (c.case_key || c.projection_id) === value.case_key)
+            const pointIds = casePointIds(record.result, value.case_key)
+            const options = { pointIds, allowTotal: !(record.case_keys?.length > 1) }
+            const hit = matchCounter([{ stdout: hits }], positiveHitCounts(hits, options), options)
+            if (hit.error) throw serviceError(hit.error)
+            const lines = verificationNotes.trim().split(/\r?\n/).filter(Boolean)
+            const proof = checkResults(hit.row, lines, lines, target, { manual: true })
+            if (proof.error) throw serviceError(proof.error)
+          }
+        }
         if (sourceVerifyId) {
           // A crash can happen after this write but before the live record saves its sync marker.
           // Compare only the last revision of this source: changing a verdict back is a real edit.
@@ -2801,10 +2832,12 @@ export class FaultInjectionService {
             entry.source_verify_id === sourceVerifyId && entry.case_key === value.case_key
             && (entry.build?.build_id || null) === buildId)
           // Old task rows have no source ID. Keep their existing sync receipt valid.
-          if (!previous && previouslySynced) return record
+          if (!previous && previouslySynced) return bound ? undefined : record
           if (previous && previous.result === value.result && previous.execution_status === executionStatus
-            && previous.risk_verdict === riskVerdict && previous.notes === verificationNotes && previous.hits === hits) {
-            return record
+            && previous.risk_verdict === riskVerdict && previous.notes === verificationNotes && previous.hits === hits
+            && JSON.stringify(previous.hit_trace ?? null) === JSON.stringify(hitTrace)
+            && JSON.stringify(previous.request_binding) === JSON.stringify(binding)) {
+            return bound ? undefined : record
           }
           if (retryConfirmedAt && record.verification.some(entry => entry.case_key === value.case_key
             && (entry.build?.build_id || null) === buildId && entry.at > retryConfirmedAt)) {
@@ -2813,6 +2846,8 @@ export class FaultInjectionService {
         }
         record.verification.push({
           ...(sourceVerifyId ? { source_verify_id: sourceVerifyId } : {}),
+          ...(hitTrace ? { hit_trace: hitTrace } : {}),
+          ...(binding ? { request_binding: binding } : {}),
           case_key: value.case_key,
           result: value.result,
           execution_status: executionStatus,
@@ -2835,6 +2870,7 @@ export class FaultInjectionService {
       delete persisted.latest_pushed_build
       delete persisted.pushed_builds
       await this.save(await this.directory(dataRoot, runId, taskId), persisted)
+      if (bound) return
       return { ...persisted, latest_build: record.latest_build, latest_pushed_build: record.latest_pushed_build, pushed_builds: record.pushed_builds }
     })
   }

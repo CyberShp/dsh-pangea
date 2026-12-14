@@ -88,13 +88,15 @@ test('#17 fused package with same case_key across two Runs keeps distinct identi
   await writeFile(path.join(verifyDir, 'record.json'), JSON.stringify(record, null, 2))
 
   await writeFile(path.join(verifyDir, 'ssh-transcript.jsonl'), ['c1', 'c2']
-    .map(command_id => JSON.stringify({ command_id, session_id: record.id, blocked: false })).join('\n'))
+    .map(command_id => JSON.stringify({ command_id, session_id: record.id, blocked: false,
+      success: true, stdout: command_id === 'c1' ? 'A=1\nreadback matched' : 'A=2' })).join('\n'))
 
   // Also check validateVerificationResult accepts both distinct composite keys
   const validated = validateVerificationResult(
     {
       items: [
-        { target_key: 'run-1::fi-1::unit-0001/rec-000001', verdict: 'excluded', hits: 'A=1', evidence_command_ids: ['c1'] },
+        { target_key: 'run-1::fi-1::unit-0001/rec-000001', verdict: 'excluded', hits: 'A=1', evidence_command_ids: ['c1'],
+          observed_behavior: 'readback matched', cleanup_verified: true },
         { target_key: 'run-2::fi-2::unit-0001/rec-000001', verdict: 'confirmed', hits: 'A=2', evidence_command_ids: ['c2'] },
       ],
     },
@@ -112,7 +114,8 @@ test('#17 fused package with same case_key across two Runs keeps distinct identi
   await service.confirm({
     dataRoot: root,
     verifyId: 'lv-fused',
-    verdicts: validated.value.items,
+    verdicts: validated.value.items.map(v => v.verdict === 'excluded'
+      ? { ...v, business_command_id: 'c1', business_outcome: 'met' } : v),
     sync_to_fault_injection: true,
     faultInjectionService: fakeFi,
   })

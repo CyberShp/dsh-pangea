@@ -1,4 +1,5 @@
 import { caseReadinessState } from './case-review-projection.js'
+import { hasCaseHit, positiveHitCounts, reviewVerification } from './verification-evidence.js'
 
 const FAULT_TEXT_PATTERN = /(?:故障注入|代码打桩|打桩|注入(?:故障|错误|异常|超时|延迟|测试条件)|模拟(?!台|器|平台)[^\n。；]{0,24}(?:失败|超时|断连|掉电|坏块|满|耗尽|异常|错误码|崩溃|重入|竞态)|构造[^\n。；]{0,20}(?:分配失败|内部错误|I\/O\s*错误|网络中断|超时)|fault[-_\s]?inject|\b(?:ENOMEM|EIO|ETIMEDOUT|ENOSPC|ECONNRESET)\b)/i
 
@@ -9,7 +10,9 @@ function flattenText(value) {
   if (value == null) return ''
   if (typeof value === 'string') return value
   if (Array.isArray(value)) return value.map(flattenText).filter(Boolean).join('\n')
-  if (typeof value === 'object') return Object.values(value).map(flattenText).filter(Boolean).join('\n')
+  // A return value (including an error example) is not a proposed stimulus.
+  if (typeof value === 'object') return Object.entries(value).filter(([key]) => key !== 'request_returns' && key !== 'request_states')
+    .map(([, field]) => flattenText(field)).filter(Boolean).join('\n')
   return String(value)
 }
 
@@ -23,6 +26,8 @@ export function latestBuildVerifications(task, buildId) {
     const previous = latest.get(item.case_key)
     if (!previous || String(item.at || '') >= String(previous.at || '')) latest.set(item.case_key, item)
   }
+  // Pick the latest receipt first, so a weak correction cannot revive an older pass.
+  for (const [key, item] of latest) latest.set(key, reviewVerification(task, item))
   return latest
 }
 
@@ -65,7 +70,14 @@ export function classifyInjectionCandidate(item, duplicateKeys = new Set()) {
     }
   }
   const readiness = caseReadinessState(item).key
-  if (instrumentation || readiness === 'needs_instrumentation') {
+  // A projected ready case may carry {} or { points: [] }. Preserve any
+  // authored plan, including extension fields, in either representation.
+  const emptyPlan = plan => plan == null || (typeof plan === 'object' && !Array.isArray(plan)
+    && Object.keys(plan).every(field => field === 'points' && Array.isArray(plan.points) && plan.points.length === 0))
+  const emptyExternalPlan = instrumentation && item.format_version === 'behavior-test-case-v1'
+    && item.execution_readiness === 'ready' && ['business_blackbox', 'interface_contract'].includes(item.test_level)
+    && emptyPlan(item.instrumentation) && emptyPlan(item.source_record?.body?.instrumentation)
+  if ((instrumentation && !emptyExternalPlan) || readiness === 'needs_instrumentation') {
     return {
       key,
       selectable: true,
@@ -515,8 +527,12 @@ function countOccurrences(haystack, needle) {
   while (true) {
     const idx = haystack.indexOf(needle, offset)
     if (idx < 0) break
-    count += 1
     offset = idx + needle.length
+    const adjacent = /[A-Za-z0-9_.-]/
+    if (adjacent.test(needle[0]) && adjacent.test(haystack[idx - 1] || '')) continue
+    if (adjacent.test(needle.at(-1)) && (adjacent.test(haystack[offset] || '')
+        || /^[ \t]*[:=][ \t]*[-+]?\d/.test(haystack.slice(offset)))) continue
+    count += 1
   }
   return count
 }
@@ -561,17 +577,14 @@ function countPointHitsInLines(lines, points) {
   const bodyLines = lines.filter(line => !/^\[PANGEA_(?:CASE_BEGIN|CASE_END|VERIFY)\]/.test(line.trim()))
   const body = bodyLines.join('\n')
   const counts = new Map(), samples = []
+  const counters = positiveHitCounts(body, { pointIds: points.map(p => p?.id), allowTotal: false })
   for (const point of points) {
     if (!point?.id) continue
     let count = 0
     const observe = typeof point.observe === 'string' ? point.observe.trim() : ''
     if (observe) count = countOccurrences(body, observe)
     if (!count) count = countOccurrences(body, `hit:${point.id}`)
-    if (!count) {
-      const kvRegex = new RegExp(`(?:^|[\\s,;\\[\\(])${point.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*=\\s*(\\d+)`, 'g')
-      let match
-      while ((match = kvRegex.exec(body)) !== null) count = Math.max(count, Number(match[1]))
-    }
+    if (!count) count = counters.get(point.id) || 0
     if (count > 0) {
       counts.set(point.id, count)
       const sample = bodyLines.find(line => (observe && line.includes(observe)) || line.includes(`hit:${point.id}`) || line.includes(`${point.id}=`))
@@ -622,7 +635,7 @@ export function parseVerificationLog(logText, task) {
     const verifyMatch = line.match(/\[PANGEA_VERIFY\]\s+case=(\S+)(?:\s+result=(passed|failed|not_triggered|not_run))?(?:\s+hits=(.+))?/)
     if (verifyMatch) {
       structuredByCase.set(verifyMatch[1], {
-        result: verifyMatch[2] || 'passed',
+        result: verifyMatch[2] || '',
         hits: (verifyMatch[3] || '').trim(),
         line: line.trim(),
       })
@@ -677,7 +690,13 @@ export function parseVerificationLog(logText, task) {
       || (nonZeroExitCases.has(caseKey) && !hasCompleteBoundedTestFailure)
     if (isInfraError || hasCompleteBoundedTestFailure) result = 'failed'
     if (!result && !hits) continue
-    const finalResult = result || 'passed'
+    if (result === 'passed' && hasFailureSignal) result = 'failed'
+    const missingHit = (!result || result === 'passed') && !hasCaseHit(task, caseKey, hits)
+    // A bare hit or exit 0 says nothing about the assertions. Recognize
+    // the positive counterparts of the existing GTest / CTest failure summaries.
+    const testPassed = /\[\s*PASSED\s*\]\s*[1-9]\d*\s+tests?\b|\b0\s+tests?\s+failed\s+out\s+of\s+[1-9]\d*\b/i.test(scopedText)
+    const missingResult = (!result || result === 'passed') && !missingHit && structured?.result !== 'passed' && !testPassed
+    const finalResult = missingHit ? 'not_triggered' : missingResult ? 'not_run' : result || 'passed'
     const executionStatus = isInfraError
       ? 'infra_error'
       : finalResult === 'not_run'
@@ -703,6 +722,7 @@ export function parseVerificationLog(logText, task) {
         ? (notRunInfraFailure ? '检测到测试未启动（Not Run / 缺少测试程序），归为执行环境异常，不能判为风险已证实' : '执行退出码非零、清理失败或缺少完整退出清理记录；不能判为通过')
         : hasZeroTests
         ? `检测到 0 条测试实际执行（未触发桩点）：\n${zeroTestLine}`
+        : missingResult ? '已找到命中记录，缺少业务结果或测试断言，请核对后再登记。'
         : excerptLines.length ? `日志自动识别：\n${[...new Set(excerptLines)].slice(0, 3).join('\n')}` : '由执行日志自动解析填入',
     })
   }

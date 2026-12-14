@@ -884,7 +884,7 @@ test('new task records advisory notice for missing safety contract instead of fa
 
   // Manual verification recording works even before pushing a build
   const verified = await service.recordVerification(f.dataRoot, f.run.run_id, started.id, {
-    verification: { case_key: ready.case_keys[0], result: 'passed', notes: 'local debug verification' },
+    verification: { case_key: ready.case_keys[0], result: 'passed', hits: 'A=1', notes: 'local debug verification' },
   })
   assert.equal(verified.verification.length, 1)
   assert.equal(verified.verification[0].result, 'passed')

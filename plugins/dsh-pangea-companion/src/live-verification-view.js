@@ -1,3 +1,4 @@
+import { bindingSummary, requestReturnSummary } from './verification-evidence.js'
 import { analysisExecutionState, loadAnalysisAgentModels } from './agent-model-selection.js'
 
 export const LIVE_VERDICT_LABELS = {
@@ -165,6 +166,59 @@ const DEFAULT_ACP_PROVIDERS = [
 ]
 
 const SHOW_VERIFY_EXPERT_UI = true
+
+// The worker supplies a draft. These fields are edited only during review.
+function exclusionReview(h, item, target, transcript, update) {
+  const trace = item.hit_trace
+  const cited = new Set(item.evidence_command_ids || [])
+  const commands = transcript.filter(c => cited.has(c.command_id) && !c.blocked && (!c.phase || c.phase === 'worker')
+    && (!c.target_key || c.target_key === item.target_key))
+  const field = (label, control) => h('label', { className: 'pangea-lv-field' }, h('span', null, label), control)
+  const selectReceipt = (label, id, select) => {
+    const current = commands.find(c => c.command_id === id)
+    return h('div', null, field(label, h('select', {
+      'aria-label': label, value: id || '', onChange: e => select(e.target.value),
+    }, h('option', { value: '' }, '选择已引用的实测回执'), commands.map(c =>
+      h('option', { key: c.command_id, value: c.command_id }, c.command_id + (c.target ? ' · ' + c.target : ''))))),
+    current ? h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 130, overflow: 'auto' } },
+      [current.stdout, current.stderr, current.body].filter(Boolean).join('\n') || '回执没有输出') : null)
+  }
+  const checkbox = (label, text, checked, change) => h('label', { style: { display: 'flex', gap: 6, alignItems: 'center', margin: '8px 0' } },
+    h('input', { type: 'checkbox', 'aria-label': label, checked, onChange: e => change(e.target.checked) }), text)
+  const options = [['', '请选择本次观测结果'], ['met', '有有效样本，业务达到预期'], ['expected_rejection', '操作按预期被业务拒绝'],
+    ['no_completion', '有请求在途，完成数为零'], ['no_load', '未下发业务'], ['missing_sample', '缺少有效采样'], ['mismatch', '实际结果不符合预期']]
+  const returns = requestReturnSummary(target?.steps)
+  const setTrace = patch => update({ hit_trace: { ...trace, ...patch } })
+  return h('fieldset', { style: { minWidth: 0, border: '1px solid #d5dbe3', borderRadius: 8, margin: '12px 0' } },
+    h('legend', null, '排除依据'),
+    item.request_binding ? h('p', { 'aria-label': '已归档的对应关系' }, bindingSummary(item.request_binding)) : null,
+    h('p', null, '核对同一请求的命中和返回。多笔请求请摘录完整编号、预期和实际结果。缺少采样时保留待确认，目标未触发时请选择桩未命中。'),
+    !returns && target?.execution_readiness === 'unknown'
+      ? h('p', null, '用例依据待核实。逐笔返回需要用例预期或对应命中中的独立预置值，不能只用人工登记。') : null,
+    returns ? h('div', { 'aria-label': '用例逐笔预期', style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, returns) : null,
+    target?.steps?.some(step => step?.request_states)
+      ? h('p', null, '请在同一命令的同一输出中按实测顺序记录 seq、步骤号 step（均从 1 起）、request_id 和 status。等待 pending、取消 cancelled 需 has_value=false，完成 completed 需 actual。') : null,
+    target?.point_ids?.length ? h('p', null, '本用例桩点 · ' + target.point_ids.join('、')) : null,
+    checkbox('独立命中轨迹', '计数未落盘，引用独立执行轨迹', Boolean(trace),
+      checked => update({ hit_trace: checked ? { point_id: target?.point_ids?.length === 1 ? target.point_ids[0] : '' } : undefined })),
+    trace ? h('div', null,
+      selectReceipt('命中轨迹回执', trace.command_id, command_id => setTrace({ command_id, quote: '' })),
+      field('命中桩点', h('input', { 'aria-label': '命中桩点', value: trace.point_id || '', onChange: e => setTrace({ point_id: e.target.value }) })),
+      field('命中轨迹原文', h('textarea', { 'aria-label': '命中轨迹原文', placeholder: '摘录包含桩点编号和执行事件的原文', value: trace.quote || '', onChange: e => setTrace({ quote: e.target.value }) }))) : null,
+    selectReceipt('业务结果回执', item.business_command_id, business_command_id => update({ business_command_id, business_quote: '', business_outcome: '' })),
+    field('业务结果原文', h('textarea', { 'aria-label': '业务结果原文', placeholder: '请摘录业务结果。观察现象已逐字引用时可留空。',
+      value: item.business_quote || '', onChange: e => update({ business_quote: e.target.value }) })),
+    field('业务核对结果', h('select', { 'aria-label': '业务核对结果', value: item.business_outcome || '',
+      onChange: e => update({ business_outcome: e.target.value }) }, options.map(([value, text]) => h('option', { key: value, value }, text)))),
+    checkbox('恢复已核对', '已核对清理和业务恢复情况', Boolean(item.cleanup_verified), cleanup_verified => update({ cleanup_verified })))
+}
+
+function needsReview(item) {
+  const trace = item.hit_trace
+  return item.verdict === 'excluded' && (!item.business_command_id || !['met', 'expected_rejection'].includes(item.business_outcome)
+    || !item.cleanup_verified || !item.observed_behavior?.trim()
+    || (trace ? !trace.command_id || !trace.point_id?.trim() || !trace.quote?.trim() : !item.hits?.trim()))
+}
 
 export function createLiveVerificationWorkspace(React) {
   const h = React.createElement
@@ -890,6 +944,8 @@ export function createLiveVerificationWorkspace(React) {
             placeholder: '例如：使用 0控1槽0口 / Slot 1 Port 0 自动创建临时 NFS 共享并打流验证，测完自动拆除；或补充 pgd / diagnose_usr / itest 参数…',
             onChange: e => setCreateForm(prev => ({ ...prev, instructions: e.target.value })),
           })),
+        createForm.mode === 'fault_injection' ? h('p', { className: 'b05-subtle' },
+          '单目标可在核验说明中预先登记请求和预期返回，每笔独占一行，例如 request_id=21 expected=222。多目标按各用例的预期核对。') : null,
         h('details', { style: { margin: '4px 0 10px', borderTop: '1px solid #eef0f3', paddingTop: 8 } },
           h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } },
             SHOW_VERIFY_EXPERT_UI
@@ -925,6 +981,9 @@ export function createLiveVerificationWorkspace(React) {
       const canConfirm = ['completed', 'blocked', 'confirmed'].includes(activeTask.status) && verdictDrafts.length > 0
       const activeIdx = Math.min(selectedVerdictIdx, Math.max(0, verdictDrafts.length - 1))
       const currentVerdict = verdictDrafts[activeIdx] || null
+      const needsEvidence = activeTask.mode !== 'direct_risk'
+      const pendingReview = needsEvidence && verdictDrafts.find(needsReview)
+      const updateVerdict = patch => setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, ...patch, request_binding: undefined } : v))
       const preview = cardPreview?.verify_id === activeTask.id && cardPreview.target_key === currentVerdict?.target_key ? cardPreview : null
       const baseline = activeTask.preflight?.baseline
       const jumpToCmd = cmdId => {
@@ -1083,17 +1142,20 @@ export function createLiveVerificationWorkspace(React) {
                         h('span', { className: `pangea-lv-pill ${verdictTone(currentVerdict.verdict)}` }, LIVE_VERDICT_LABELS[currentVerdict.verdict] || currentVerdict.verdict)),
                       h('div', { className: 'pangea-lv-grid' },
                         h('label', { className: 'pangea-lv-field' }, h('span', null, '四态核验结论'),
-                          h('select', { value: currentVerdict.verdict, onChange: e => setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, verdict: e.target.value } : v)) },
+                          h('select', { value: currentVerdict.verdict, onChange: e => updateVerdict({ verdict: e.target.value }) },
                             Object.entries(LIVE_VERDICT_LABELS)
                               .filter(([k]) => (activeTask.status !== 'blocked' && activeTask.preflight?.ok !== false) || k === 'blocked')
                               .map(([k, label]) => h('option', { key: k, value: k }, label)))),
                         h('label', { className: 'pangea-lv-field' }, h('span', null, '桩点命中计数'),
-                          h('input', { value: currentVerdict.hits || '', onChange: e => setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, hits: e.target.value } : v)) }))),
+                          h('input', { value: currentVerdict.hits || '', onChange: e => updateVerdict({ hits: e.target.value }) }))),
                       currentVerdict.evidence_command_ids?.length ? h('div', { style: { marginBottom: 8, fontSize: 12, color: '#5e6773' } },
                         '引用真实回执（点击定位）：',
                         currentVerdict.evidence_command_ids.map(cid => h('button', { key: cid, type: 'button', className: 'pangea-lv-cmd-chip', onClick: () => jumpToCmd(cid) }, cid))) : null,
                       h('label', { className: 'pangea-lv-field' }, h('span', null, '实际观察现象与备注'),
-                        h('textarea', { value: currentVerdict.observed_behavior || currentVerdict.notes || '', onChange: e => setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, observed_behavior: e.target.value } : v)) }))) : null),
+                        h('textarea', { value: currentVerdict.observed_behavior ?? currentVerdict.notes ?? '', onChange: e => updateVerdict({ observed_behavior: e.target.value }) })),
+                      needsEvidence && currentVerdict.verdict === 'excluded' ? exclusionReview(h, currentVerdict,
+                        activeTask.targets?.find(t => t.target_key === currentVerdict.target_key), transcript, updateVerdict) : null) : null),
+                  pendingReview ? h('p', { role: 'status' }, pendingReview.target_key + ' 待核对。请补全命中、观察现象和业务实录，或按实际情况修改结论。') : null,
                   preview ? h('section', { 'aria-label': '能力卡预览', style: { background: '#f6f8fa', padding: 12, overflowWrap: 'anywhere' } },
                     h('strong', null, preview.card.title + ' · ' + preview.target_key),
                     h('p', null, '使用已保存结论 · ' + (LIVE_VERDICT_LABELS[preview.verdict] || preview.verdict)),
@@ -1122,7 +1184,7 @@ export function createLiveVerificationWorkspace(React) {
                             onClick: () => void handleExtractCard(activeTask.id, currentVerdict.target_key),
                           }, '预览本目标能力卡')
                         : null,
-                      h('button', { type: 'button', className: 'lv-btn primary', disabled: busy, onClick: () => void handleConfirmVerdicts() }, activeTask.status === 'confirmed' ? '更新归档结论' : '确认归档'))))
+                      h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(pendingReview), onClick: () => void handleConfirmVerdicts() }, activeTask.status === 'confirmed' ? '更新归档结论' : '确认归档'))))
           ) : detailTab === 'transcript' ? (
             h('div', { 'data-testid': 'lv-transcript-list' },
               !pagedTranscript.length

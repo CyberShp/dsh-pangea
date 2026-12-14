@@ -1,6 +1,7 @@
 import { readdir, readFile, realpath, lstat } from 'node:fs/promises'
 import path from 'node:path'
 import { isVerifiedExecution, latestBuildVerifications } from './fault-injection-candidates.js'
+import { REVIEWED_VERIFICATION, reviewVerification } from './verification-evidence.js'
 
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)
 
@@ -16,6 +17,7 @@ function projectCase(task, caseKey, build, item) {
     build_id: buildId,
     branch: build?.branch || (buildId ? '' : task.branch || ''),
     verified: isVerifiedExecution(item),
+    ...(item?.evidence_pending ? { evidence_pending: true } : {}),
     result,
     execution_status: item?.execution_status || (result === 'not_run' ? 'not_run' : 'completed'),
     risk_verdict: item?.risk_verdict || (item?.execution_status === 'infra_error' ? 'unknown'
@@ -59,11 +61,22 @@ function projectRun(tasks, pushedByTask, incomplete) {
     }
   }
   for (const task of tasks) {
+    // Select the latest revision per historical build before checking evidence.
+    // Otherwise a pending correction could resurrect an older pass.
+    const history = new Map()
     for (const item of Array.isArray(task.verification) ? task.verification : []) {
       const current = byCase[item?.case_key]
-      if (!current || !isVerifiedExecution(item)) continue
       const buildId = item.build?.build_id || ''
-      if (current.task_id === task.id && current.build_id === buildId) continue
+      if (!current || (current.task_id === task.id && current.build_id === buildId)) continue
+      const key = JSON.stringify([item.case_key, buildId])
+      const saved = history.get(key)
+      if (!saved || String(item.at || '') >= String(saved.at || '')) history.set(key, item)
+    }
+    for (const entry of history.values()) {
+      const item = reviewVerification(task, entry)
+      if (!isVerifiedExecution(item)) continue
+      const current = byCase[item.case_key]
+      const buildId = item.build?.build_id || ''
       const previous = projectCase(task, item.case_key, pushedByTask.get(task.id)?.get(buildId), item)
       if (!current.previous_verification || previous.at >= current.previous_verification.at) {
         current.previous_verification = previous
@@ -123,9 +136,13 @@ function taskHeader(record) {
     cases: (cases ?? []).map(({ projection_id, case_key, test_case_id, title, priority }) =>
       ({ projection_id, case_key, test_case_id, title, priority })),
     build_metadata: Object.fromEntries(Object.entries(build_metadata ?? {}).map(([key, value]) => [key, { package_id: value?.package_id }])),
-    verification: (verification ?? []).map(({ case_key, result, execution_status, risk_verdict, at, build }) => ({
-      case_key, result, execution_status, risk_verdict, at, build: { build_id: build?.build_id, package_id: build?.package_id },
-    })),
+    // Review before dropping the source evidence. The symbol only exists in this
+    // in-memory cache, so a persisted flag cannot bypass the evidence check.
+    verification: (verification ?? []).map(item => {
+      const { case_key, result, execution_status, risk_verdict, evidence_pending, at, build } = reviewVerification(record, item)
+      return { [REVIEWED_VERIFICATION]: true, case_key, result, execution_status, risk_verdict, evidence_pending,
+        at, build: { build_id: build?.build_id, package_id: build?.package_id } }
+    }),
   }
 }
 
@@ -251,11 +268,13 @@ export async function homeVerificationQueue(dataRoot, tasks, summaries) {
       }
       for (const row of homeCases(run)) {
         if (!row.build_id || (row.verified && ['passed', 'failed'].includes(row.result))) continue
-        const reason = row.execution_status === 'infra_error' ? 'infra_error'
+        const reason = row.evidence_pending ? 'unknown'
+          : row.execution_status === 'infra_error' ? 'infra_error'
           : row.result === 'not_triggered' ? 'not_triggered'
             : row.result === 'not_run' && row.execution_status === 'not_run' ? 'not_run' : 'unknown'
         items.push({ run_id, task_id: owners.get(run_id), case_key: row.case_key, case_title: row.case_title,
           injection_task_id: row.task_id, build_id: row.build_id,
+          ...(row.evidence_pending ? { evidence_pending: true } : {}),
           package_id: row.build_package_id, priority: row.priority, reason, updated_at: row.at,
           previous_build_id: row.previous_verification?.build_id || null })
       }

@@ -186,7 +186,7 @@ test('#11/#13 verification defaults to latest pushed build, supports pinning exa
   // Omitting build_id defaults cleanly to the latest pushed build (buildB)
   const defaultRecorded = await service.recordVerification(fix.dataRoot, task.run_id, task.id, {
     build: { package_id: 'pkg-B-default', package_sha256: 'sha-B-default' },
-    verification: { case_key: 'unit-0001/rec-000001', result: 'passed', hits: 'A=1' },
+    verification: { case_key: 'unit-0001/rec-000001', result: 'passed', hits: 'A=1', notes: 'readback matched' },
   })
   const defaultEntry = defaultRecorded.verification.at(-1)
   assert.equal(defaultEntry.build.build_id, buildB.id)
@@ -207,7 +207,7 @@ test('#11/#13 verification defaults to latest pushed build, supports pinning exa
   const recordedA = await service.recordVerification(fix.dataRoot, task.run_id, task.id, {
     build_id: buildA.id,
     build: { package_id: 'pkg-A', package_sha256: 'sha-A' },
-    verification: { case_key: 'unit-0001/rec-000001', result: 'passed', hits: 'A=1' },
+    verification: { case_key: 'unit-0001/rec-000001', result: 'passed', hits: 'A=1', notes: 'readback matched' },
   })
   const entryA = recordedA.verification.at(-1)
   assert.equal(entryA.build.build_id, buildA.id)

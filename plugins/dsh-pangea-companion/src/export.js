@@ -1,4 +1,6 @@
 import { CASE_TYPE_LABELS, caseIdentity, caseField } from './case-review-projection.js'
+import { requestReturnLines } from './verification-evidence.js'
+
 function cell(value) {
   if (Array.isArray(value)) return value.map(item => cell(item)).join('；')
   if (value === null || value === undefined) return ''
@@ -17,7 +19,7 @@ function caseSteps(item) {
   // instead of splitting that text, which may legitimately contain arrows.
   const steps = list(item.step_pairs?.length ? item.step_pairs : item.steps)
   const pairs = steps.map(step => step && typeof step === 'object'
-    ? { action: cell(step.action ?? step.step), expected: cell(step.expected ?? step.expected_result) }
+    ? { action: cell(step.action ?? step.step), expected: [cell(step.expected ?? step.expected_result), ...requestReturnLines(step)].filter(Boolean).join('\n') }
     : { action: cell(step), expected: '' })
   const hasExpected = pairs.some(step => step.expected)
   let actions = numbered(pairs.map(step => step.action || '未提供操作'))

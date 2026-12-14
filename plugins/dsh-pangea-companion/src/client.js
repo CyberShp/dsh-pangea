@@ -12,6 +12,7 @@ window.__ModuleLoader__.load({
     // Temporarily suspend review execution; retain its controls for a future explicit re-enable.
     const MODEL_REVIEW_ENABLED = false
     /* @inline-shared-modules */
+    const { requestReturnLines } = __verificationEvidence
     const { normalizeFlow: sharedNormalizeFlow } = __flowNormalize
     const { buildModuleOverview } = __moduleOverview
     const { diagramDiagnostics } = __diagramContract
@@ -5253,7 +5254,7 @@ window.__ModuleLoader__.load({
           `${item.display_id ?? item.test_case_id} · ${text(item.title, '未命名用例')}`,
           formatField('前置条件', item.preconditions),
           ...(Array.isArray(item.step_pairs) && item.step_pairs.length
-            ? item.step_pairs.map((step, index) => `${index + 1}. ${step.action || '未提供操作'} → ${step.expected || '未提供逐步预期'}`)
+            ? item.step_pairs.map((step, index) => `${index + 1}. ${step.action || '未提供操作'} → ${[step.expected || '未提供逐步预期', ...requestReturnLines(step)].join('\n')}`)
             : [formatField('步骤', item.steps)]),
           formatField('整体预期', item.expected_results),
           formatField('观察点', item.observability),
@@ -6507,7 +6508,7 @@ window.__ModuleLoader__.load({
             !pending.length && queueKnown ? muted('当前已推送的构建中没有待验证用例。') : null,
             pending.slice(page * size, (page + 1) * size).map(row => {
               const task = byId.get(row.task_id)
-              const reason = reasons[row.reason] || reasons.unknown
+              const reason = row.evidence_pending ? '待重新核验' : reasons[row.reason] || reasons.unknown
               const title = row.case_title || row.case_key
               const build = row.package_id || row.build_id
               const context = ['构建 ' + build, taskRunLabel(row.run_id),
@@ -7360,6 +7361,7 @@ window.__ModuleLoader__.load({
       }
 
       function testOutcome(info) {
+        if (info?.evidence_pending) return '待重新核验'
         if (info?.execution_status === 'infra_error' || info?.risk_verdict === 'blocked') return '环境异常'
         if (!info?.verified) return '待测'
         return ({ passed: '通过', failed: '风险复现', not_triggered: '未触发' })[info.result] || '待测'
@@ -7368,7 +7370,7 @@ window.__ModuleLoader__.load({
       function riskTestSummary(risk) {
         if (reviewError) return '实测记录读取失败 · ' + reviewError
         if (!reviews?.injection_by_case) return '正在读取实测记录…'
-        const counts = { 风险复现: 0, 环境异常: 0, 未触发: 0, 待测: 0, 通过: 0, 关联缺失: 0 }
+        const counts = { 风险复现: 0, 环境异常: 0, 未触发: 0, 待重新核验: 0, 待测: 0, 通过: 0, 关联缺失: 0 }
         const keys = new Set(risk.linked_test_case_ids || [])
         let multiple = false, otherReproduced = false
         for (const key of keys) {
@@ -7426,6 +7428,7 @@ window.__ModuleLoader__.load({
 
       function injectionBadgeOf(info) {
         if (!info) return null
+        if (info.evidence_pending) return { label: '待重新核验', tone: 'warn', detail: '原通过记录证据不足，未计入通过。请核对命中证据或重新实测。' }
         if (info.execution_status === 'infra_error') return { label: '环境异常', tone: 'warn', detail: '执行环境或清理异常，风险尚无结论，请重测' }
         if (info.result === 'passed') return { label: '打桩已通过', tone: 'adopted', detail: info.hits ? `打桩验证：通过（${info.hits}）` : '打桩验证：通过' }
         if (info.result === 'failed') return { label: '打桩未通过', tone: 'danger', detail: info.hits ? `打桩验证：未通过（${info.hits}）` : '打桩验证：未通过' }
@@ -7863,7 +7866,8 @@ window.__ModuleLoader__.load({
                       return h('tr', { key: index },
                         h('td', { className: 'b05-mono' }, String(index + 1).padStart(2, '0')),
                         h('td', null, renderBeatCell(step.action, '未提供操作')),
-                        h('td', { className: 'pangea-step-expected-cell' }, renderBeatCell(step.expected, '未提供逐步预期，请核对整体预期及原文')))
+                        h('td', { className: 'pangea-step-expected-cell' }, renderBeatCell(step.expected, '未提供逐步预期，请核对整体预期及原文'),
+                          ...requestReturnLines(step).map((line, i) => h('div', { key: i }, line))))
                     }))))
                   : h('p', null, '原文未提供可识别的操作步骤，请核对分析原文。'),
                 item.expected_results?.length ? (item.expected_results.length > 1
@@ -7983,7 +7987,7 @@ window.__ModuleLoader__.load({
           if (!items.length) return `${label}：${empty}`
           return items.length === 1 ? `${label}：${items[0]}` : `${label}：\n${items.map(entry => `- ${entry}`).join('\n')}`
         }
-        const pairs = Array.isArray(item.step_pairs) && item.step_pairs.length ? item.step_pairs.map((step, index) => `${index + 1}. ${step.action || '未提供操作'} → ${step.expected || '未提供逐步预期'}`) : (Array.isArray(item.steps) ? item.steps : []).map((step, index) => `${index + 1}. ${step}`)
+        const pairs = Array.isArray(item.step_pairs) && item.step_pairs.length ? item.step_pairs.map((step, index) => `${index + 1}. ${step.action || '未提供操作'} → ${[step.expected || '未提供逐步预期', ...requestReturnLines(step)].join('\n')}`) : (Array.isArray(item.steps) ? item.steps : []).map((step, index) => `${index + 1}. ${step}`)
         const content = [`${item.display_id || item.test_case_id || '待编号'} · ${text(item.title, '未命名用例')}`, `验证目标：${text(item.verification_goal, '未记录')}`, formatField('前置条件', item.preconditions), ...pairs, formatField('整体预期', item.expected_results), ...(item.observability?.some(value => sourceFirstRecordBody(value).trim()) ? [formatField('补充观测', item.observability)] : []), ...(item.summary != null ? [`补测依据：\n${sourceFirstRecordBody(item.summary)}`] : []), ...(item.source_evidence?.length ? [`源码依据：\n${sourceFirstRecordBody(item.source_evidence)}`] : []), formatField('清理', item.cleanup), ...caseVariantLines(item), ...caseParseCopyLines(item)].join('\n')
         try { await globalThis.navigator.clipboard.writeText(content); showActionNotice('已复制完整测试用例。') }
         catch (reason) { showActionNotice(`复制失败：${reason instanceof Error ? reason.message : String(reason)}`, true) }

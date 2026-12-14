@@ -66,6 +66,42 @@ test('ready external cases stay selectable without keyword recommendations after
   }
 })
 
+test('empty instrumentation placeholders leave ready external cases selectable and out of recommended picks', () => {
+  const records = ['business_blackbox', 'interface_contract'].flatMap(test_level =>
+    [{}, { points: [] }].map((instrumentation, i) => ({
+      record_id: test_level + i, kind: 'test_case', body: {
+        format_version: 'behavior-test-case-v1', test_level, execution_readiness: 'ready', instrumentation,
+        steps: [{ action: '提交超额订单', expected: '返回 ENOSPC，原交易记录不变' }],
+      },
+    })))
+  const { test_cases } = sourceFirstProjection([{ stage: 'unit_analysis', action_id: 'a', records }])
+  assert.equal(test_cases.length, 4)
+  for (const item of test_cases) {
+    const candidate = classifyInjectionCandidate(item)
+    assert.equal(candidate.tier, 'on_demand')
+    assert.equal(candidate.selectable, true)
+  }
+})
+
+test('empty placeholder handling preserves explicit, assisted, unresolved and legacy signals', () => {
+  const item = {
+    projection_id: 'u/c', format_version: 'behavior-test-case-v1', test_level: 'business_blackbox',
+    execution_readiness: 'ready', instrumentation: { points: [] },
+  }
+  for (const fields of [
+    { verification_status: 'needs_runtime_verification' },
+    { execution_readiness: 'needs_instrumentation' },
+    { execution_readiness: 'unknown' },
+    { test_level: 'developer_assisted' },
+    { format_version: undefined },
+    { instrumentation: { points: [{ id: 'P' }] } },
+    { instrumentation: { points: [], notes: '既有方案另附' } },
+    { source_record: { body: { instrumentation: { points: [{ id: 'P' }] } } } },
+  ]) {
+    assert.equal(classifyInjectionCandidate({ ...item, ...fields }).tier, 'explicit', JSON.stringify(fields))
+  }
+})
+
 test('explicit signals outrank readiness and wording, including original record fields', () => {
   const item = { projection_id: 'a', readiness: 'ready', readiness_reason: '无需打桩' }
   for (const body of [
@@ -243,7 +279,7 @@ test('summarizeRunVerifications projects read-only overlay onto case-reviews wit
     updated_at: '2026-11-17T00:05:00Z',
     case_keys: ['unit/case-a', 'unit/case-b'],
     verification: [
-      { case_key: 'unit/case-a', result: 'passed', hits: 'P1=1', at: '2026-11-17T00:06:00Z' },
+      { case_key: 'unit/case-a', result: 'passed', hits: 'P1=1', notes: 'readback matched', at: '2026-11-17T00:06:00Z' },
     ],
   }))
 
@@ -303,4 +339,24 @@ test('summarizeRunVerifications projects read-only overlay onto case-reviews wit
   const v3Summary = await summarizeRunVerifications(dataRoot, 'run-fi-2')
   assert.equal(v3Summary.injection_by_case['unit/case-c'].task_status, 'pushed')
   assert.equal(v3Summary.injection_by_case['unit/case-c'].branch, 'personal/fi')
+})
+
+test('import distinguishes an assertion result from a bare marker, a prefix, and an invalid counter', () => {
+  const task = { case_keys: ['c'], result: { points: [{ id: 'A', observe: 'hit:A' }], profiles: [{ case_key: 'c', point_ids: ['A'] }] } }
+  const parse = text => parseVerificationLog(text, task).entries[0]
+  for (const input of ['[PANGEA_VERIFY] case=c result=passed hits=A=0', '[PANGEA_VERIFY] case=c hits=A=1',
+    'hit:A', 'hit:A = 0\n[ PASSED ] 1 test.', 'hit:A:0\n[ PASSED ] 1 test.', 'hit:AA\n[ PASSED ] 1 test.', 'A=1.5\n[ PASSED ] 1 test.', 'A=1\nA=0\n[ PASSED ] 1 test.']) {
+    assert.notEqual(parse(input)?.result, 'passed', input)
+  }
+  assert.equal(parse('hit:A\n[ PASSED ] 1 test.').result, 'passed')
+  assert.equal(parse('[PANGEA_VERIFY] case=c result=passed hits=A=1').result, 'passed')
+  assert.equal(parse('hit:A\nAssertionError').result, 'failed')
+})
+
+test('an error value in the return comparison is not an instruction to inject faults', () => {
+  const step = { action: '按编号查询', expected: '查到原单结果' }
+  const annotated = { ...step, request_returns: [{ request_id: '1', expected: '0', wrong_examples: ['EIO'] }] }
+  const classify = value => classifyInjectionCandidate({ projection_id: 'u/c', execution_readiness: 'unknown', step_pairs: [value] })
+  assert.deepEqual(classify(annotated), classify(step))
+  assert.equal(classify({ ...annotated, action: '通过故障注入复测' }).tier, 'recommended')
 })

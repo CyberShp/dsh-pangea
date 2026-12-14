@@ -176,7 +176,9 @@ export function sourceFirstProjection(artifacts) {
     } else if (['test_case', 'test_case_group'].includes(kind)) {
       const pairedSteps = list(row.steps ?? row.test_steps).map(step =>
         step && typeof step === 'object'
-          ? { action: plain(step.action ?? step.step), expected: plain(step.expected ?? step.expected_result) }
+          ? { action: plain(step.action ?? step.step), expected: plain(step.expected ?? step.expected_result),
+              ...(Object.hasOwn(step, 'request_states') ? { request_states: step.request_states } : {}),
+              ...(Object.hasOwn(step, 'request_returns') ? { request_returns: step.request_returns } : {}) }
           : { action: plain(step), expected: '' })
       result.test_cases.push({ ...row, test_case_id: row.projection_id,
         case_type: plain(caseField(row, 'test_level', 'case_type')),

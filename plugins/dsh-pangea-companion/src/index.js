@@ -27,6 +27,7 @@ import { discoverAgentModels, requireAgentModel, requireExternalAnalysisProvider
 import { EnvironmentStore } from './execution/environment.js'
 import { PangeaSshRuntime } from './execution/ssh.js'
 import { LiveVerificationService, createLiveVerificationRunner, directRiskSummary } from './live-verification.js'
+import { casePointIds } from './verification-evidence.js'
 import {
   buildTrainerBootstrapPrompt,
   exportVerifyLocalBundle,
@@ -478,6 +479,7 @@ function hydrateTargetFromItem(item, { sourceFiTaskId = null, sourceRunId = null
   const body = item?.source_record?.body && typeof item.source_record.body === 'object' ? item.source_record.body : {}
   const targetKey = String(item?.target_key || item?.case_key || item?.risk_id || item?.projection_id || item?.test_case_id || item?.key || '').trim()
   const kind = item?.kind === 'risk' || Boolean(item?.risk_id && !item?.case_key && !item?.test_case_id) ? 'risk' : 'case'
+  const readiness = item?.execution_readiness ?? body.execution_readiness
   const expectedResults = item?.expected_results || body?.expected_results || item?.expected || body?.expected || undefined
   return {
     target_key: targetKey,
@@ -493,6 +495,7 @@ function hydrateTargetFromItem(item, { sourceFiTaskId = null, sourceRunId = null
     external_observation: item?.external_observation || body?.external_observation || '',
     exclusion_condition: item?.exclusion_condition || body?.exclusion_condition || '',
     entry: item?.entry || body?.entry || '',
+    ...(readiness ? { execution_readiness: readiness } : {}),
     preconditions: item?.preconditions || body?.preconditions || undefined,
     steps: item?.step_pairs?.length ? item.step_pairs : (item?.steps || body?.steps || undefined),
     ...(expectedResults ? { expected_results: expectedResults } : {}),
@@ -630,7 +633,9 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
               const taskRisks = Array.isArray(fiTask.analysis_context?.risks) ? fiTask.analysis_context.risks : []
               mergedRisks.push(...taskRisks)
               for (const c of (fiTask.cases || [])) {
-                mergedTargets.push(hydrateTargetFromItem(c, { sourceFiTaskId: fiTask.id, sourceRunId: item.run_id || fiTask.run_id }))
+                const target = hydrateTargetFromItem(c, { sourceFiTaskId: fiTask.id, sourceRunId: item.run_id || fiTask.run_id })
+                // Resolve before flattening: two runs can have the same case key.
+                mergedTargets.push({ ...target, point_ids: casePointIds(fiTask.result, target.case_key) })
               }
             }
             const compactRisks = compactAnalysisRisks(mergedRisks)

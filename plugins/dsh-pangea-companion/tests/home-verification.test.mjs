@@ -42,7 +42,8 @@ async function fixture(t) {
     return path.join(dir, 'build.json')
   }
   const verify = (run, id, result, patch = {}) => fi.recordVerification(dataRoot, run, 'fi', {
-    build_id: id, build: { package_id: 'pkg-' + id }, verification: { case_key: key, result, notes: 'private notes', ...patch },
+    build_id: id, build: { package_id: 'pkg-' + id },
+    verification: { case_key: key, result, notes: 'private notes', ...(result === 'passed' ? { hits: 'A=1' } : {}), ...patch },
   })
   return { dataRoot, tasks, analysis, injection, push, read, queue, verify }
 }
@@ -88,6 +89,68 @@ test('home follows one current build per Run and case, independently of report p
   assert.equal((await queue()).total, 1)
   tasks.shift()
   assert.equal((await queue()).total, 0, 'a deleted analysis must not be revived by a build')
+})
+
+test('old passes without target evidence stay on disk but need rechecking in the report and home queue', async t => {
+  const { dataRoot, analysis, injection, push, queue } = await fixture(t)
+  await analysis('one')
+  const file = await injection('one')
+  await push('a', 1, ['one'])
+  const task = JSON.parse(await readFile(file, 'utf8'))
+  task.result = { points: [{ id: 'A', case_keys: [key] }], profiles: [{ case_key: key, point_ids: ['A'] }] }
+  const saved = { case_key: key, result: 'passed', execution_status: 'completed', risk_verdict: 'excluded',
+    build: { build_id: 'a' }, notes: 'private notes' }
+  task.verification.push({ ...saved, hits: 'A=1', at: '2026-12-01' })
+  await writeFile(file, JSON.stringify(task))
+  const report = () => summarizeRunVerifications(dataRoot, 'one')
+  assert.equal((await queue()).total, 0)
+  assert.equal((await report()).injection_counts.passed, 1)
+
+  // A more recent claim must not revive the earlier pass for this build.
+  task.verification.push({ ...saved, hits: 'A=0; retries=1', source_verify_id: 'lv-old', at: '2026-12-02' })
+  const original = JSON.stringify(task)
+  await writeFile(file, original)
+  const state = await queue()
+  assert.equal(state.total, 1)
+  assert.equal(state.items[0].evidence_pending, true)
+  assert.equal(state.items[0].reason, 'unknown')
+  assert.doesNotMatch(JSON.stringify(state), /private|retries|lv-old/)
+  const result = await report()
+  const row = result.injection_by_case[key]
+  assert.equal(row.evidence_pending, true)
+  assert.equal(row.result, 'not_run')
+  assert.equal(row.risk_verdict, 'unknown')
+  assert.equal(row.verified, false)
+  assert.equal(result.injection_counts.passed, 0)
+  assert.equal(result.injection_counts.verified, 0)
+
+  await push('b', 2, ['one'])
+  assert.equal((await queue()).items[0].previous_build_id, null)
+  assert.equal((await report()).injection_by_case[key].previous_verification, undefined)
+  assert.equal(await readFile(file, 'utf8'), original)
+})
+
+test('home evaluates archived alternative hit traces before discarding evidence from its cache', async t => {
+  const { dataRoot, analysis, injection, push, queue } = await fixture(t)
+  await analysis('one')
+  const file = await injection('one')
+  await push('a', 1, ['one'])
+  const task = JSON.parse(await readFile(file, 'utf8'))
+  task.result = { profiles: [{ case_key: key, point_ids: ['A'] }] }
+  const hit_trace = { point_id: 'A', command_id: 'cmd-01', quote: 'private trace A' }
+  task.verification.push({ case_key: key, build: { build_id: 'a' }, result: 'passed',
+    source_verify_id: 'lv-1', hits: 'A=0', notes: 'readback matched', hit_trace })
+  for (const point of ['A', 'other-point', 'A']) {
+    hit_trace.point_id = point
+    await writeFile(file, JSON.stringify(task))
+    const state = await queue()
+    const report = await summarizeRunVerifications(dataRoot, 'one')
+    const valid = point === 'A'
+    assert.equal(state.total, valid ? 0 : 1)
+    assert.equal(report.injection_counts.passed, valid ? 1 : 0)
+    assert.equal(report.injection_by_case[key].verified, valid)
+    assert.doesNotMatch(JSON.stringify(state), /private trace|cmd-01|lv-1/)
+  }
 })
 
 test('unreadable verification data is never an empty queue and recovers on the next read', async t => {

@@ -1066,8 +1066,151 @@ window.__ModuleLoader__.load({
     return { requestAgentModels, analysisExecutionState, loadAnalysisAgentModels }
     })()
 
+    const __verificationEvidence = (() => {
+    // Shared by the host and the browser. A successful test process is not a hit.
+    const NON_HIT_FIELDS = new Set([
+      'retry', 'retries', 'attempt', 'attempts', 'duration', 'duration_ms', 'elapsed', 'elapsed_ms',
+      'timeout', 'timeout_ms', 'exit', 'exit_code', 'status', 'status_code', 'code', 'pid', 'port',
+      'ms', 'sec', 'secs', 'seconds', 'rc', 'errno',
+    ])
+    const REVIEWED_VERIFICATION = Symbol('reviewed verification')
+
+    // Display the author's values verbatim. Never parse this human-readable
+    // label to obtain an assertion or a machine observation.
+    function requestReturnLines(step) {
+      const lines = Array.isArray(step?.request_states) ? step.request_states.map(row => {
+        const state = row?.status === 'pending' ? '等待，无返回值' : row?.status === 'cancelled' ? '已取消，无返回值' : '状态待核对'
+        return '请求 ' + (row?.request_id ?? '未提供') + ' · ' + state
+      }) : []
+      if (!Array.isArray(step?.request_returns)) return lines
+      return lines.concat(step.request_returns.map(row => {
+        const wrong = Array.isArray(row?.wrong_examples) ? row.wrong_examples.join('、') : ''
+        return '请求 ' + (row?.request_id ?? '未提供') + ' · 正确返回 ' + (row?.expected ?? '未提供')
+          + (wrong ? ' · 错误示例 ' + wrong + '（不能通过）' : '')
+      }))
+    }
+
+    function requestReturnSummary(steps) {
+      if (!Array.isArray(steps)) return ''
+      return steps.flatMap((step, i) => requestReturnLines(step).map(line => '第 ' + (i + 1) + ' 步 · ' + line)).join('\n')
+    }
+
+    const ids = values => [...new Set(values.filter(v => typeof v === 'string' && v.trim()).map(v => v.trim()))]
+
+    // null denotes a legacy record without a point manifest. An explicit empty
+    // list means the manifest has no points for this particular case.
+    function casePointIds(plan, caseKey) {
+      const profiles = Array.isArray(plan?.profiles) ? plan.profiles : []
+      const points = Array.isArray(plan?.points) ? plan.points : []
+      const matches = profiles.filter(p => p?.case_key === caseKey)
+      if (matches.length > 1) return []
+      if (Array.isArray(matches[0]?.point_ids)) return ids(matches[0].point_ids)
+      if (!points.length && !profiles.length) return null
+      return ids(points.filter(p => p && (!Array.isArray(p.case_keys) || p.case_keys.includes(caseKey))).map(p => p.id ?? p.point_id))
+    }
+
+    // Without a manifest only accept an identifiable legacy point, not arbitrary metrics.
+    function isPointId(key, pointIds) {
+      return pointIds ? pointIds.includes(key) : /^(?:[A-Z]|(?:INJ|FI|POINT|P)[_.-]?\d+|(?:INJ|FI|POINT)[_.-][a-zA-Z0-9_.-]+|point)$/.test(key)
+    }
+
+    // A human note and a quoted business result must both add evidence beyond a count.
+    function onlyCounters(text, pointIds) {
+      if (typeof text !== 'string' || !text.trim()) return true
+      text = text.trim()
+      const counter = name => NON_HIT_FIELDS.has(name.toLowerCase()) || /^hits?$/i.test(name) || isPointId(name, pointIds)
+      if (text.startsWith('{')) {
+        try {
+          const fields = Object.keys(JSON.parse(text))
+          return fields.every(counter)
+        } catch { /* A quoted fragment need not contain the whole JSON document. */ }
+      }
+      const fields = text.replace(/[ \t]*([:=])[ \t]*/g, '$1').split(/[\s,;，；]+/).filter(Boolean)
+      return fields.every(field => {
+        const pair = /^([^=:]+)[:=]/.exec(field)
+        return pair ? counter(pair[1]) : /^[+-]?\d+(?:\.\d+)?$/.test(field)
+      })
+    }
+
+    function hasBusinessNotes(task, key, notes) {
+      return !onlyCounters(notes, casePointIds(task?.result, key))
+    }
+
+    function hitCounts(hits, { pointIds = null, allowTotal = true } = {}) {
+      const text = String(hits ?? '').trim()
+      if (!text || pointIds?.length === 0) return new Map()
+      // Counts must be whole tokens. Do not read the leading 1 in 1.5, 1e-2 or 1ms.
+      const whole = value => /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0
+      if (whole(text) || /^0+$/.test(text)) return allowTotal ? new Map([[null, Number(text)]]) : new Map()
+      const counters = new Map()
+      let named = false
+      const pairs = /(?:^|[\s,;，；[(])([^\s=,:;，；()[\]]+)[ \t]*[:=][ \t]*([^\s,;，；)\]]+)/gu
+      let fields = Array.from(text.matchAll(pairs), match => [match[1], match[2]])
+      if (text.startsWith('{')) {
+        try { fields = Object.entries(JSON.parse(text)) } catch { /* May be a log fragment. */ }
+      }
+      for (const [key, value] of fields) {
+        if (NON_HIT_FIELDS.has(key.toLowerCase())) continue
+        if (/^hits?$/i.test(key)) {
+          counters.set(null, whole(value) ? Number(value) : 0)
+          continue
+        }
+        named = true
+        if (isPointId(key, pointIds)) counters.set(key, whole(value) ? Number(value) : 0)
+      }
+      if (named || !allowTotal) counters.delete(null)
+      return counters
+    }
+
+    function positiveHitCounts(hits, options) {
+      const counters = hitCounts(hits, options)
+      for (const [id, count] of counters) if (!count) counters.delete(id)
+      return counters
+    }
+
+    function hasPositiveHitCount(hits, options) {
+      return positiveHitCounts(hits, options).size > 0
+    }
+
+    function hasCaseHit(task, key, hits) {
+      return hasPositiveHitCount(hits, {
+        pointIds: casePointIds(task?.result, key),
+        allowTotal: !(task?.case_keys?.length > 1),
+      })
+    }
+
+    // The alternative is produced only by live confirmation after looking up
+    // the verbatim excerpt. Never accept a client-supplied flag on manual writes.
+    function hasReviewedTrace(task, key, trace) {
+      if (![trace?.point_id, trace?.command_id, trace?.quote].every(v => typeof v === 'string' && v.trim())) return false
+      const allowed = casePointIds(task?.result, key)
+      return allowed === null || allowed.includes(trace.point_id)
+    }
+
+    function reviewVerification(task, item) {
+      if (item?.[REVIEWED_VERIFICATION] || item?.result !== 'passed') return item
+      const hit = hasCaseHit(task, item.case_key, item.hits)
+        || (item.source_verify_id && hasReviewedTrace(task, item.case_key, item.hit_trace))
+      if (hit && hasBusinessNotes(task, item.case_key, item.notes)) return item
+      return { ...item, evidence_pending: true, result: 'not_run', risk_verdict: 'unknown', execution_status: 'not_run' }
+    }
+
+    // Only render the server-derived binding. Editing a verdict clears the preview.
+    function bindingSummary(binding) {
+      if (!binding?.hit_command_id || !binding.business_command_id || !Array.isArray(binding.checks)) return ''
+      const labels = { cancelled: '已核对取消且无返回值', target: '核验前预期', hit: '命中记录预置值', receipt: '回执内对照', observation: '业务观测' }
+      const checks = binding.checks.map(check => (check.request_id == null ? '整批' : '请求 ' + check.request_id)
+        + '（' + (labels[check.source] || '待核对') + '）')
+      return ['桩点 ' + (binding.point_id || '总计'), '命中回执 ' + binding.hit_command_id,
+        '业务回执 ' + binding.business_command_id, ...checks].join(' · ')
+    }
+
+    return { NON_HIT_FIELDS, REVIEWED_VERIFICATION, requestReturnLines, requestReturnSummary, casePointIds, onlyCounters, hasBusinessNotes, hitCounts, positiveHitCounts, hasPositiveHitCount, hasCaseHit, hasReviewedTrace, reviewVerification, bindingSummary }
+    })()
+
     const __faultInjectionCandidates = (() => {
     const { caseReadinessState } = __caseReviewProjection
+    const { hasCaseHit, positiveHitCounts, reviewVerification } = __verificationEvidence
     const FAULT_TEXT_PATTERN = /(?:故障注入|代码打桩|打桩|注入(?:故障|错误|异常|超时|延迟|测试条件)|模拟(?!台|器|平台)[^\n。；]{0,24}(?:失败|超时|断连|掉电|坏块|满|耗尽|异常|错误码|崩溃|重入|竞态)|构造[^\n。；]{0,20}(?:分配失败|内部错误|I\/O\s*错误|网络中断|超时)|fault[-_\s]?inject|\b(?:ENOMEM|EIO|ETIMEDOUT|ENOSPC|ECONNRESET)\b)/i
 
     // Strip only the denied action. A separate condition may still require a fault.
@@ -1077,7 +1220,9 @@ window.__ModuleLoader__.load({
       if (value == null) return ''
       if (typeof value === 'string') return value
       if (Array.isArray(value)) return value.map(flattenText).filter(Boolean).join('\n')
-      if (typeof value === 'object') return Object.values(value).map(flattenText).filter(Boolean).join('\n')
+      // A return value (including an error example) is not a proposed stimulus.
+      if (typeof value === 'object') return Object.entries(value).filter(([key]) => key !== 'request_returns' && key !== 'request_states')
+        .map(([, field]) => flattenText(field)).filter(Boolean).join('\n')
       return String(value)
     }
 
@@ -1091,6 +1236,8 @@ window.__ModuleLoader__.load({
         const previous = latest.get(item.case_key)
         if (!previous || String(item.at || '') >= String(previous.at || '')) latest.set(item.case_key, item)
       }
+      // Pick the latest receipt first, so a weak correction cannot revive an older pass.
+      for (const [key, item] of latest) latest.set(key, reviewVerification(task, item))
       return latest
     }
 
@@ -1133,7 +1280,14 @@ window.__ModuleLoader__.load({
         }
       }
       const readiness = caseReadinessState(item).key
-      if (instrumentation || readiness === 'needs_instrumentation') {
+      // A projected ready case may carry {} or { points: [] }. Preserve any
+      // authored plan, including extension fields, in either representation.
+      const emptyPlan = plan => plan == null || (typeof plan === 'object' && !Array.isArray(plan)
+        && Object.keys(plan).every(field => field === 'points' && Array.isArray(plan.points) && plan.points.length === 0))
+      const emptyExternalPlan = instrumentation && item.format_version === 'behavior-test-case-v1'
+        && item.execution_readiness === 'ready' && ['business_blackbox', 'interface_contract'].includes(item.test_level)
+        && emptyPlan(item.instrumentation) && emptyPlan(item.source_record?.body?.instrumentation)
+      if ((instrumentation && !emptyExternalPlan) || readiness === 'needs_instrumentation') {
         return {
           key,
           selectable: true,
@@ -1583,8 +1737,12 @@ window.__ModuleLoader__.load({
       while (true) {
         const idx = haystack.indexOf(needle, offset)
         if (idx < 0) break
-        count += 1
         offset = idx + needle.length
+        const adjacent = /[A-Za-z0-9_.-]/
+        if (adjacent.test(needle[0]) && adjacent.test(haystack[idx - 1] || '')) continue
+        if (adjacent.test(needle.at(-1)) && (adjacent.test(haystack[offset] || '')
+            || /^[ \t]*[:=][ \t]*[-+]?\d/.test(haystack.slice(offset)))) continue
+        count += 1
       }
       return count
     }
@@ -1629,17 +1787,14 @@ window.__ModuleLoader__.load({
       const bodyLines = lines.filter(line => !/^\[PANGEA_(?:CASE_BEGIN|CASE_END|VERIFY)\]/.test(line.trim()))
       const body = bodyLines.join('\n')
       const counts = new Map(), samples = []
+      const counters = positiveHitCounts(body, { pointIds: points.map(p => p?.id), allowTotal: false })
       for (const point of points) {
         if (!point?.id) continue
         let count = 0
         const observe = typeof point.observe === 'string' ? point.observe.trim() : ''
         if (observe) count = countOccurrences(body, observe)
         if (!count) count = countOccurrences(body, `hit:${point.id}`)
-        if (!count) {
-          const kvRegex = new RegExp(`(?:^|[\\s,;\\[\\(])${point.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*=\\s*(\\d+)`, 'g')
-          let match
-          while ((match = kvRegex.exec(body)) !== null) count = Math.max(count, Number(match[1]))
-        }
+        if (!count) count = counters.get(point.id) || 0
         if (count > 0) {
           counts.set(point.id, count)
           const sample = bodyLines.find(line => (observe && line.includes(observe)) || line.includes(`hit:${point.id}`) || line.includes(`${point.id}=`))
@@ -1690,7 +1845,7 @@ window.__ModuleLoader__.load({
         const verifyMatch = line.match(/\[PANGEA_VERIFY\]\s+case=(\S+)(?:\s+result=(passed|failed|not_triggered|not_run))?(?:\s+hits=(.+))?/)
         if (verifyMatch) {
           structuredByCase.set(verifyMatch[1], {
-            result: verifyMatch[2] || 'passed',
+            result: verifyMatch[2] || '',
             hits: (verifyMatch[3] || '').trim(),
             line: line.trim(),
           })
@@ -1745,7 +1900,13 @@ window.__ModuleLoader__.load({
           || (nonZeroExitCases.has(caseKey) && !hasCompleteBoundedTestFailure)
         if (isInfraError || hasCompleteBoundedTestFailure) result = 'failed'
         if (!result && !hits) continue
-        const finalResult = result || 'passed'
+        if (result === 'passed' && hasFailureSignal) result = 'failed'
+        const missingHit = (!result || result === 'passed') && !hasCaseHit(task, caseKey, hits)
+        // A bare hit or exit 0 says nothing about the assertions. Recognize
+        // the positive counterparts of the existing GTest / CTest failure summaries.
+        const testPassed = /\[\s*PASSED\s*\]\s*[1-9]\d*\s+tests?\b|\b0\s+tests?\s+failed\s+out\s+of\s+[1-9]\d*\b/i.test(scopedText)
+        const missingResult = (!result || result === 'passed') && !missingHit && structured?.result !== 'passed' && !testPassed
+        const finalResult = missingHit ? 'not_triggered' : missingResult ? 'not_run' : result || 'passed'
         const executionStatus = isInfraError
           ? 'infra_error'
           : finalResult === 'not_run'
@@ -1771,6 +1932,7 @@ window.__ModuleLoader__.load({
             ? (notRunInfraFailure ? '检测到测试未启动（Not Run / 缺少测试程序），归为执行环境异常，不能判为风险已证实' : '执行退出码非零、清理失败或缺少完整退出清理记录；不能判为通过')
             : hasZeroTests
             ? `检测到 0 条测试实际执行（未触发桩点）：\n${zeroTestLine}`
+            : missingResult ? '已找到命中记录，缺少业务结果或测试断言，请核对后再登记。'
             : excerptLines.length ? `日志自动识别：\n${[...new Set(excerptLines)].slice(0, 3).join('\n')}` : '由执行日志自动解析填入',
         })
       }
@@ -2294,6 +2456,7 @@ window.__ModuleLoader__.load({
 
     const __faultInjectionView = (() => {
     const { analysisExecutionState, loadAnalysisAgentModels } = __agentModelSelection
+    const { bindingSummary, requestReturnSummary, reviewVerification } = __verificationEvidence
     const {
       ARTIFACT_KIND_LABELS, BUILD_VARIANT_LABELS, DEFAULT_INTRANET_COMMIT_REGEX, DELIVERY_MODE_LABELS,
       MULTILINE_GATE_COMMIT_TEMPLATE, SINGLELINE_GATE_COMMIT_TEMPLATE,
@@ -2537,6 +2700,7 @@ window.__ModuleLoader__.load({
         const selectedKeys = standalone ? chosen.filter(key => selectableKeys.includes(key)) : cases.map(keyOf).filter(Boolean)
         const selectedCases = cases.filter(item => selectedKeys.includes(keyOf(item)))
         const focusedCase = cases.find(item => keyOf(item) === focused) || selectedCases[0] || cases[0]
+        const returns = requestReturnSummary(focusedCase?.step_pairs ?? focusedCase?.steps)
         const scope = JSON.stringify([runId, dataRoot, cwd])
         const request = (payload = null) => injectionRequest({ run_id: runId, ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}), ...payload })
         React.useEffect(() => {
@@ -2633,7 +2797,8 @@ window.__ModuleLoader__.load({
                     readable(focusedCase.title)),
                   ...[['preconditions', '前置条件', focusedCase.preconditions],
                     ['steps', '操作步骤', Array.isArray(focusedCase.steps) && focusedCase.steps.length ? focusedCase.steps : Array.isArray(focusedCase.step_pairs) ? focusedCase.step_pairs.map((s, i) => s?.action ? `${i + 1}. ${s.action}` : '').filter(Boolean) : focusedCase.steps],
-                    ['expected_results', '预期结果', Array.isArray(focusedCase.expected_results) && focusedCase.expected_results.length ? focusedCase.expected_results : Array.isArray(focusedCase.step_pairs) ? focusedCase.step_pairs.map((s, i) => s?.expected ? `${i + 1}. ${s.expected}` : '').filter(Boolean) : focusedCase.expected_results]].map(([key, label, val]) => h('section', { key }, h('h4', null, label), h('pre', null, readable(val) || '未提供'))),
+                    ['expected_results', '预期结果', Array.isArray(focusedCase.expected_results) && focusedCase.expected_results.length ? focusedCase.expected_results : Array.isArray(focusedCase.step_pairs) ? focusedCase.step_pairs.map((s, i) => s?.expected ? `${i + 1}. ${s.expected}` : '').filter(Boolean) : focusedCase.expected_results],
+                    ...(returns ? [['request_returns', '逐笔核对业务返回', returns]] : [])].map(([key, label, val]) => h('section', { key }, h('h4', null, label), h('pre', null, readable(val) || '未提供'))),
                   h('h4', null, '打桩信息'), renderPoints((focusedCase.instrumentation || focusedCase.source_record?.body?.instrumentation)?.points),
                   h('details', null, h('summary', null, '完整用例信息'), renderCaseSummaryFields(focusedCase))) : h('p', null, '当前分析任务暂无用例'))),
               h('footer', { className: 'pangea-fi-footer' },
@@ -2983,6 +3148,7 @@ window.__ModuleLoader__.load({
                   setVerification({ ...verification, result: nextResult, execution_status: nextExecutionStatus, risk_verdict: nextRiskVerdict })
                 } }, [['not_run', '未执行'], ['passed', '通过（风险未复现）'], ['failed', '失败（风险复现）'], ['infra_error', '环境或清理异常（待重测）'], ['not_triggered', '目标故障未触发']].map(([value, label]) => h('option', { key: value, value }, label)))),
                 field('桩点实际命中', verification.hits, value => setVerification({ ...verification, hits: value }))),
+              verification.result === 'passed' ? h('p', null, '逐笔核对时，命中行和业务记录需带同一请求号，例如 request_id=21 A=1 和 request_id=21 expected=222 actual=222。整批观测可直接填写桩点次数和业务结果。') : null,
               field('验证现象与记录', verification.notes, value => setVerification({ ...verification, notes: value }), { multiline: true }),
               h('button', { type: 'button', className: 'btn primary', disabled: working || busy(task), onClick: () => {
                 if (pushedBuilds.length && !selectedPushedBuild) {
@@ -2995,12 +3161,15 @@ window.__ModuleLoader__.load({
                 else delete buildPayload.build_id
                 return act('verify', { build_id: explicitBuildId, build: buildPayload, verification })
               } }, '保存构建与验证记录'),
-              task.verification.length ? h('ul', { className: 'pangea-fi-records pangea-fi-scroll', 'aria-label': '验证历史' }, [...task.verification].reverse().map((value, index) => {
-                const legacyLabel = value.execution_status === 'infra_error' ? '结论待定' : ({ passed: '通过', failed: '失败', not_triggered: '目标故障未触发', not_run: '未执行' })[value.result] || value.result
+              task.verification.length ? h('ul', { className: 'pangea-fi-records pangea-fi-scroll', 'aria-label': '验证历史' }, [...task.verification].reverse().map((original, index) => {
+                const value = reviewVerification(task, original)
+                const legacyLabel = value.evidence_pending ? '原记录为通过，实测证据不足，待重新核验'
+                  : value.execution_status === 'infra_error' ? '结论待定' : ({ passed: '通过', failed: '失败', not_triggered: '目标故障未触发', not_run: '未执行' })[value.result] || value.result
                 const dimLabel = value.execution_status === 'infra_error'
                   ? '执行/清理异常'
                   : ({ confirmed: '风险实锤', excluded: '实测排除', not_triggered: '桩未命中', blocked: '环境阻断', unknown: '结论待定' })[value.risk_verdict] || ''
                 return h('li', { key: index }, `${value.at} · ${readable(task.cases.find(item => item.case_key === value.case_key)?.title || value.case_key)} · ${legacyLabel} · ${value.hits}${dimLabel ? ` · ${dimLabel}` : ''}`,
+                  value.request_binding ? h('p', null, bindingSummary(value.request_binding)) : null,
                   value.notes ? h('details', null, h('summary', null, '查看验证记录'), h('pre', null, value.notes)) : null,
                   h('p', { className: 'b05-subtle', style: { fontSize: 12 } }, `构建：${value.build?.build_id || '未绑定'}；验证包：${value.build?.package_id || '未填写'}；提交：${(value.build?.commits || []).map(repo => `${repo.repo_id} ${String(repo.commit || '').slice(0, 12)}`).join('、')}`),
                   value.build?.url ? h('a', { href: value.build.url, target: '_blank', rel: 'noreferrer' }, '查看本次构建') : null)
@@ -3614,6 +3783,7 @@ window.__ModuleLoader__.load({
     })()
 
     const __liveVerificationView = (() => {
+    const { bindingSummary, requestReturnSummary } = __verificationEvidence
     const { analysisExecutionState, loadAnalysisAgentModels } = __agentModelSelection
     const LIVE_VERDICT_LABELS = {
       confirmed: '风险实锤',
@@ -3780,6 +3950,59 @@ window.__ModuleLoader__.load({
     ]
 
     const SHOW_VERIFY_EXPERT_UI = true
+
+    // The worker supplies a draft. These fields are edited only during review.
+    function exclusionReview(h, item, target, transcript, update) {
+      const trace = item.hit_trace
+      const cited = new Set(item.evidence_command_ids || [])
+      const commands = transcript.filter(c => cited.has(c.command_id) && !c.blocked && (!c.phase || c.phase === 'worker')
+        && (!c.target_key || c.target_key === item.target_key))
+      const field = (label, control) => h('label', { className: 'pangea-lv-field' }, h('span', null, label), control)
+      const selectReceipt = (label, id, select) => {
+        const current = commands.find(c => c.command_id === id)
+        return h('div', null, field(label, h('select', {
+          'aria-label': label, value: id || '', onChange: e => select(e.target.value),
+        }, h('option', { value: '' }, '选择已引用的实测回执'), commands.map(c =>
+          h('option', { key: c.command_id, value: c.command_id }, c.command_id + (c.target ? ' · ' + c.target : ''))))),
+        current ? h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 130, overflow: 'auto' } },
+          [current.stdout, current.stderr, current.body].filter(Boolean).join('\n') || '回执没有输出') : null)
+      }
+      const checkbox = (label, text, checked, change) => h('label', { style: { display: 'flex', gap: 6, alignItems: 'center', margin: '8px 0' } },
+        h('input', { type: 'checkbox', 'aria-label': label, checked, onChange: e => change(e.target.checked) }), text)
+      const options = [['', '请选择本次观测结果'], ['met', '有有效样本，业务达到预期'], ['expected_rejection', '操作按预期被业务拒绝'],
+        ['no_completion', '有请求在途，完成数为零'], ['no_load', '未下发业务'], ['missing_sample', '缺少有效采样'], ['mismatch', '实际结果不符合预期']]
+      const returns = requestReturnSummary(target?.steps)
+      const setTrace = patch => update({ hit_trace: { ...trace, ...patch } })
+      return h('fieldset', { style: { minWidth: 0, border: '1px solid #d5dbe3', borderRadius: 8, margin: '12px 0' } },
+        h('legend', null, '排除依据'),
+        item.request_binding ? h('p', { 'aria-label': '已归档的对应关系' }, bindingSummary(item.request_binding)) : null,
+        h('p', null, '核对同一请求的命中和返回。多笔请求请摘录完整编号、预期和实际结果。缺少采样时保留待确认，目标未触发时请选择桩未命中。'),
+        !returns && target?.execution_readiness === 'unknown'
+          ? h('p', null, '用例依据待核实。逐笔返回需要用例预期或对应命中中的独立预置值，不能只用人工登记。') : null,
+        returns ? h('div', { 'aria-label': '用例逐笔预期', style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, returns) : null,
+        target?.steps?.some(step => step?.request_states)
+          ? h('p', null, '请在同一命令的同一输出中按实测顺序记录 seq、步骤号 step（均从 1 起）、request_id 和 status。等待 pending、取消 cancelled 需 has_value=false，完成 completed 需 actual。') : null,
+        target?.point_ids?.length ? h('p', null, '本用例桩点 · ' + target.point_ids.join('、')) : null,
+        checkbox('独立命中轨迹', '计数未落盘，引用独立执行轨迹', Boolean(trace),
+          checked => update({ hit_trace: checked ? { point_id: target?.point_ids?.length === 1 ? target.point_ids[0] : '' } : undefined })),
+        trace ? h('div', null,
+          selectReceipt('命中轨迹回执', trace.command_id, command_id => setTrace({ command_id, quote: '' })),
+          field('命中桩点', h('input', { 'aria-label': '命中桩点', value: trace.point_id || '', onChange: e => setTrace({ point_id: e.target.value }) })),
+          field('命中轨迹原文', h('textarea', { 'aria-label': '命中轨迹原文', placeholder: '摘录包含桩点编号和执行事件的原文', value: trace.quote || '', onChange: e => setTrace({ quote: e.target.value }) }))) : null,
+        selectReceipt('业务结果回执', item.business_command_id, business_command_id => update({ business_command_id, business_quote: '', business_outcome: '' })),
+        field('业务结果原文', h('textarea', { 'aria-label': '业务结果原文', placeholder: '请摘录业务结果。观察现象已逐字引用时可留空。',
+          value: item.business_quote || '', onChange: e => update({ business_quote: e.target.value }) })),
+        field('业务核对结果', h('select', { 'aria-label': '业务核对结果', value: item.business_outcome || '',
+          onChange: e => update({ business_outcome: e.target.value }) }, options.map(([value, text]) => h('option', { key: value, value }, text)))),
+        checkbox('恢复已核对', '已核对清理和业务恢复情况', Boolean(item.cleanup_verified), cleanup_verified => update({ cleanup_verified })))
+    }
+
+    function needsReview(item) {
+      const trace = item.hit_trace
+      return item.verdict === 'excluded' && (!item.business_command_id || !['met', 'expected_rejection'].includes(item.business_outcome)
+        || !item.cleanup_verified || !item.observed_behavior?.trim()
+        || (trace ? !trace.command_id || !trace.point_id?.trim() || !trace.quote?.trim() : !item.hits?.trim()))
+    }
 
     function createLiveVerificationWorkspace(React) {
       const h = React.createElement
@@ -4505,6 +4728,8 @@ window.__ModuleLoader__.load({
                 placeholder: '例如：使用 0控1槽0口 / Slot 1 Port 0 自动创建临时 NFS 共享并打流验证，测完自动拆除；或补充 pgd / diagnose_usr / itest 参数…',
                 onChange: e => setCreateForm(prev => ({ ...prev, instructions: e.target.value })),
               })),
+            createForm.mode === 'fault_injection' ? h('p', { className: 'b05-subtle' },
+              '单目标可在核验说明中预先登记请求和预期返回，每笔独占一行，例如 request_id=21 expected=222。多目标按各用例的预期核对。') : null,
             h('details', { style: { margin: '4px 0 10px', borderTop: '1px solid #eef0f3', paddingTop: 8 } },
               h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } },
                 SHOW_VERIFY_EXPERT_UI
@@ -4540,6 +4765,9 @@ window.__ModuleLoader__.load({
           const canConfirm = ['completed', 'blocked', 'confirmed'].includes(activeTask.status) && verdictDrafts.length > 0
           const activeIdx = Math.min(selectedVerdictIdx, Math.max(0, verdictDrafts.length - 1))
           const currentVerdict = verdictDrafts[activeIdx] || null
+          const needsEvidence = activeTask.mode !== 'direct_risk'
+          const pendingReview = needsEvidence && verdictDrafts.find(needsReview)
+          const updateVerdict = patch => setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, ...patch, request_binding: undefined } : v))
           const preview = cardPreview?.verify_id === activeTask.id && cardPreview.target_key === currentVerdict?.target_key ? cardPreview : null
           const baseline = activeTask.preflight?.baseline
           const jumpToCmd = cmdId => {
@@ -4698,17 +4926,20 @@ window.__ModuleLoader__.load({
                             h('span', { className: `pangea-lv-pill ${verdictTone(currentVerdict.verdict)}` }, LIVE_VERDICT_LABELS[currentVerdict.verdict] || currentVerdict.verdict)),
                           h('div', { className: 'pangea-lv-grid' },
                             h('label', { className: 'pangea-lv-field' }, h('span', null, '四态核验结论'),
-                              h('select', { value: currentVerdict.verdict, onChange: e => setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, verdict: e.target.value } : v)) },
+                              h('select', { value: currentVerdict.verdict, onChange: e => updateVerdict({ verdict: e.target.value }) },
                                 Object.entries(LIVE_VERDICT_LABELS)
                                   .filter(([k]) => (activeTask.status !== 'blocked' && activeTask.preflight?.ok !== false) || k === 'blocked')
                                   .map(([k, label]) => h('option', { key: k, value: k }, label)))),
                             h('label', { className: 'pangea-lv-field' }, h('span', null, '桩点命中计数'),
-                              h('input', { value: currentVerdict.hits || '', onChange: e => setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, hits: e.target.value } : v)) }))),
+                              h('input', { value: currentVerdict.hits || '', onChange: e => updateVerdict({ hits: e.target.value }) }))),
                           currentVerdict.evidence_command_ids?.length ? h('div', { style: { marginBottom: 8, fontSize: 12, color: '#5e6773' } },
                             '引用真实回执（点击定位）：',
                             currentVerdict.evidence_command_ids.map(cid => h('button', { key: cid, type: 'button', className: 'pangea-lv-cmd-chip', onClick: () => jumpToCmd(cid) }, cid))) : null,
                           h('label', { className: 'pangea-lv-field' }, h('span', null, '实际观察现象与备注'),
-                            h('textarea', { value: currentVerdict.observed_behavior || currentVerdict.notes || '', onChange: e => setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, observed_behavior: e.target.value } : v)) }))) : null),
+                            h('textarea', { value: currentVerdict.observed_behavior ?? currentVerdict.notes ?? '', onChange: e => updateVerdict({ observed_behavior: e.target.value }) })),
+                          needsEvidence && currentVerdict.verdict === 'excluded' ? exclusionReview(h, currentVerdict,
+                            activeTask.targets?.find(t => t.target_key === currentVerdict.target_key), transcript, updateVerdict) : null) : null),
+                      pendingReview ? h('p', { role: 'status' }, pendingReview.target_key + ' 待核对。请补全命中、观察现象和业务实录，或按实际情况修改结论。') : null,
                       preview ? h('section', { 'aria-label': '能力卡预览', style: { background: '#f6f8fa', padding: 12, overflowWrap: 'anywhere' } },
                         h('strong', null, preview.card.title + ' · ' + preview.target_key),
                         h('p', null, '使用已保存结论 · ' + (LIVE_VERDICT_LABELS[preview.verdict] || preview.verdict)),
@@ -4737,7 +4968,7 @@ window.__ModuleLoader__.load({
                                 onClick: () => void handleExtractCard(activeTask.id, currentVerdict.target_key),
                               }, '预览本目标能力卡')
                             : null,
-                          h('button', { type: 'button', className: 'lv-btn primary', disabled: busy, onClick: () => void handleConfirmVerdicts() }, activeTask.status === 'confirmed' ? '更新归档结论' : '确认归档'))))
+                          h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(pendingReview), onClick: () => void handleConfirmVerdicts() }, activeTask.status === 'confirmed' ? '更新归档结论' : '确认归档'))))
               ) : detailTab === 'transcript' ? (
                 h('div', { 'data-testid': 'lv-transcript-list' },
                   !pagedTranscript.length
@@ -7999,6 +8230,7 @@ window.__ModuleLoader__.load({
     return { SEQUENCE_FORMAT, normalizeSequence, layoutSequence, renderSequenceTree }
     })()
 
+    const { requestReturnLines } = __verificationEvidence
     const { normalizeFlow: sharedNormalizeFlow } = __flowNormalize
     const { buildModuleOverview } = __moduleOverview
     const { diagramDiagnostics } = __diagramContract
@@ -13240,7 +13472,7 @@ window.__ModuleLoader__.load({
           `${item.display_id ?? item.test_case_id} · ${text(item.title, '未命名用例')}`,
           formatField('前置条件', item.preconditions),
           ...(Array.isArray(item.step_pairs) && item.step_pairs.length
-            ? item.step_pairs.map((step, index) => `${index + 1}. ${step.action || '未提供操作'} → ${step.expected || '未提供逐步预期'}`)
+            ? item.step_pairs.map((step, index) => `${index + 1}. ${step.action || '未提供操作'} → ${[step.expected || '未提供逐步预期', ...requestReturnLines(step)].join('\n')}`)
             : [formatField('步骤', item.steps)]),
           formatField('整体预期', item.expected_results),
           formatField('观察点', item.observability),
@@ -14494,7 +14726,7 @@ window.__ModuleLoader__.load({
             !pending.length && queueKnown ? muted('当前已推送的构建中没有待验证用例。') : null,
             pending.slice(page * size, (page + 1) * size).map(row => {
               const task = byId.get(row.task_id)
-              const reason = reasons[row.reason] || reasons.unknown
+              const reason = row.evidence_pending ? '待重新核验' : reasons[row.reason] || reasons.unknown
               const title = row.case_title || row.case_key
               const build = row.package_id || row.build_id
               const context = ['构建 ' + build, taskRunLabel(row.run_id),
@@ -15347,6 +15579,7 @@ window.__ModuleLoader__.load({
       }
 
       function testOutcome(info) {
+        if (info?.evidence_pending) return '待重新核验'
         if (info?.execution_status === 'infra_error' || info?.risk_verdict === 'blocked') return '环境异常'
         if (!info?.verified) return '待测'
         return ({ passed: '通过', failed: '风险复现', not_triggered: '未触发' })[info.result] || '待测'
@@ -15355,7 +15588,7 @@ window.__ModuleLoader__.load({
       function riskTestSummary(risk) {
         if (reviewError) return '实测记录读取失败 · ' + reviewError
         if (!reviews?.injection_by_case) return '正在读取实测记录…'
-        const counts = { 风险复现: 0, 环境异常: 0, 未触发: 0, 待测: 0, 通过: 0, 关联缺失: 0 }
+        const counts = { 风险复现: 0, 环境异常: 0, 未触发: 0, 待重新核验: 0, 待测: 0, 通过: 0, 关联缺失: 0 }
         const keys = new Set(risk.linked_test_case_ids || [])
         let multiple = false, otherReproduced = false
         for (const key of keys) {
@@ -15413,6 +15646,7 @@ window.__ModuleLoader__.load({
 
       function injectionBadgeOf(info) {
         if (!info) return null
+        if (info.evidence_pending) return { label: '待重新核验', tone: 'warn', detail: '原通过记录证据不足，未计入通过。请核对命中证据或重新实测。' }
         if (info.execution_status === 'infra_error') return { label: '环境异常', tone: 'warn', detail: '执行环境或清理异常，风险尚无结论，请重测' }
         if (info.result === 'passed') return { label: '打桩已通过', tone: 'adopted', detail: info.hits ? `打桩验证：通过（${info.hits}）` : '打桩验证：通过' }
         if (info.result === 'failed') return { label: '打桩未通过', tone: 'danger', detail: info.hits ? `打桩验证：未通过（${info.hits}）` : '打桩验证：未通过' }
@@ -15850,7 +16084,8 @@ window.__ModuleLoader__.load({
                       return h('tr', { key: index },
                         h('td', { className: 'b05-mono' }, String(index + 1).padStart(2, '0')),
                         h('td', null, renderBeatCell(step.action, '未提供操作')),
-                        h('td', { className: 'pangea-step-expected-cell' }, renderBeatCell(step.expected, '未提供逐步预期，请核对整体预期及原文')))
+                        h('td', { className: 'pangea-step-expected-cell' }, renderBeatCell(step.expected, '未提供逐步预期，请核对整体预期及原文'),
+                          ...requestReturnLines(step).map((line, i) => h('div', { key: i }, line))))
                     }))))
                   : h('p', null, '原文未提供可识别的操作步骤，请核对分析原文。'),
                 item.expected_results?.length ? (item.expected_results.length > 1
@@ -15970,7 +16205,7 @@ window.__ModuleLoader__.load({
           if (!items.length) return `${label}：${empty}`
           return items.length === 1 ? `${label}：${items[0]}` : `${label}：\n${items.map(entry => `- ${entry}`).join('\n')}`
         }
-        const pairs = Array.isArray(item.step_pairs) && item.step_pairs.length ? item.step_pairs.map((step, index) => `${index + 1}. ${step.action || '未提供操作'} → ${step.expected || '未提供逐步预期'}`) : (Array.isArray(item.steps) ? item.steps : []).map((step, index) => `${index + 1}. ${step}`)
+        const pairs = Array.isArray(item.step_pairs) && item.step_pairs.length ? item.step_pairs.map((step, index) => `${index + 1}. ${step.action || '未提供操作'} → ${[step.expected || '未提供逐步预期', ...requestReturnLines(step)].join('\n')}`) : (Array.isArray(item.steps) ? item.steps : []).map((step, index) => `${index + 1}. ${step}`)
         const content = [`${item.display_id || item.test_case_id || '待编号'} · ${text(item.title, '未命名用例')}`, `验证目标：${text(item.verification_goal, '未记录')}`, formatField('前置条件', item.preconditions), ...pairs, formatField('整体预期', item.expected_results), ...(item.observability?.some(value => sourceFirstRecordBody(value).trim()) ? [formatField('补充观测', item.observability)] : []), ...(item.summary != null ? [`补测依据：\n${sourceFirstRecordBody(item.summary)}`] : []), ...(item.source_evidence?.length ? [`源码依据：\n${sourceFirstRecordBody(item.source_evidence)}`] : []), formatField('清理', item.cleanup), ...caseVariantLines(item), ...caseParseCopyLines(item)].join('\n')
         try { await globalThis.navigator.clipboard.writeText(content); showActionNotice('已复制完整测试用例。') }
         catch (reason) { showActionNotice(`复制失败：${reason instanceof Error ? reason.message : String(reason)}`, true) }
