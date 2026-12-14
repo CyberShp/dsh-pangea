@@ -68,7 +68,7 @@ export async function prepare(directory) {
     risk_applicable: health.collection_status.risks === 'readable',
     reviewer: null, configuration: { executor: null, model: null, rules: null, knowledge: null },
     risks: riskIds.map(id => ({ id, verdict: 'unreviewed', issue_id: null })),
-    cases: caseIds.map(id => ({ id, execution: 'unreviewed', adoption: 'unreviewed', branches: [] })),
+    cases: caseIds.map(id => ({ id, execution: 'unreviewed', adoption: 'unreviewed', multi_object: 'unreviewed', branches: [] })),
     usage: { model_calls: null, retries: null, elapsed_ms: null, bill: null },
   }
 }
@@ -88,6 +88,32 @@ function checkedRows(rows, expected, field) {
   requireValid(Array.isArray(rows) && rows.length === expectedIds.size, field + ' 标注数量不匹配')
   unique(rows.map(row => row?.id), field + ' 标注编号', value => expectedIds.has(value))
   return rows
+}
+
+// Evaluate only the reviewer's explicit verdicts. Execution can require unrelated edits.
+function objectCounts() {
+  return { correct: 0, incorrect: 0, unknown: 0, not_applicable: 0, unreviewed: 0 }
+}
+
+function objectSummary(counts) {
+  const { correct, incorrect, unknown, unreviewed } = counts
+  return { ...counts, correct_rate: unknown || unreviewed ? null : ratio(correct, correct + incorrect) }
+}
+
+function pooledObjects(scores) {
+  const counts = objectCounts()
+  for (const { cases } of scores) {
+    if (!cases.multi_object) return null // Legacy scores have no verdicts.
+    let total = 0
+    for (const key of Object.keys(counts)) {
+      const n = cases.multi_object[key]
+      requireValid(Number.isSafeInteger(n) && n >= 0, '多对象预期计数无效')
+      counts[key] += n
+      total += n
+    }
+    requireValid(total === cases.total, '多对象预期标注数量不匹配')
+  }
+  return objectSummary(counts)
 }
 
 export function score(template, sample, review) {
@@ -119,7 +145,12 @@ export function score(template, sample, review) {
   }
   const execution = { as_is: 0, edited: 0, blocked: 0, unreviewed: 0 }
   const adoption = { accepted: 0, rejected: 0, unreviewed: 0 }
+  const objects = objectCounts()
   for (const row of cases) {
+    const { multi_object: verdict = 'unreviewed' } = row
+    requireValid(typeof verdict === 'string' && Object.hasOwn(objects, verdict), '多对象预期标注无效')
+    requireValid(verdict !== 'incorrect' || row.execution !== 'as_is', '多对象预期错误的用例不能原样通过')
+    objects[verdict]++
     requireValid(typeof row.execution === 'string' && Object.hasOwn(execution, row.execution)
       && typeof row.adoption === 'string' && Object.hasOwn(adoption, row.adoption), '用例标注意见无效')
     execution[row.execution]++
@@ -140,7 +171,8 @@ export function score(template, sample, review) {
     risks: { applicable: template.risk_applicable, known: issues.length, found: hits, missed: pending ? null : issues.filter(key => !found.has(key)),
       recall: pending ? null : ratio(hits.length, issues.length), unique_confirmed: found.size, duplicates: confirmed - found.size,
       false_positives: falsePositives, reviewed_false_share: ratio(falsePositives, confirmed + falsePositives), unreviewed: pending },
-    cases: { total: cases.length, execution, adoption, as_is_rate: ratio(execution.as_is, cases.length - execution.unreviewed),
+    cases: { total: cases.length, execution, adoption, multi_object: objectSummary(objects),
+      as_is_rate: ratio(execution.as_is, cases.length - execution.unreviewed),
       as_is_covered: [...original].sort(), as_is_missing: execution.unreviewed ? null : branches.filter(key => !original.has(key)),
       as_is_branch_rate: execution.unreviewed ? null : ratio(original.size, branches.length),
       edited_only: execution.unreviewed ? null : [...covered].filter(key => !original.has(key)).sort(),
@@ -174,7 +206,7 @@ function groupSummary(scores) {
   }
   return {
     as_is_branch_rate: mean(s => s.cases.as_is_branch_rate), as_is_branch_rounds: originalRounds,
-    edited_only_rounds: editedOnlyRounds,
+    edited_only_rounds: editedOnlyRounds, multi_object: pooledObjects(scores),
     rounds: scores.length, recall: mean(s => s.risks.recall), reviewed_false_share: mean(s => s.risks.reviewed_false_share),
     as_is_rate: mean(s => s.cases.as_is_rate), branch_rate: mean(s => s.cases.branch_rate),
     edited: mean(s => s.cases.execution.edited), accepted: mean(s => s.cases.adoption.accepted),

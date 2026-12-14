@@ -42,6 +42,48 @@ test('known issue recall counts a repeated finding once and keeps execution sepa
   assert.equal(evaluate().usage.cost_per_confirmed, 0)
 })
 
+test('multi-object review is explicit and independent of other edits', () => {
+  const { review, evaluate } = fixture()
+  const [a, b, c] = review.cases
+  const results = () => evaluate().cases.multi_object
+  assert.equal(results().unreviewed, 3)
+  a.multi_object = 'correct'
+  b.multi_object = 'incorrect'
+  assert.equal(results().correct_rate, null)
+  c.multi_object = 'unknown'
+  assert.equal(results().correct_rate, null)
+  c.multi_object = 'not_applicable'
+  assert.deepEqual(results(), { correct: 1, incorrect: 1, unknown: 0, not_applicable: 1, unreviewed: 0, correct_rate: 0.5 })
+  b.multi_object = 'correct'
+  assert.equal(results().correct, 2)
+  assert.equal(evaluate().cases.execution.edited, 1)
+  a.multi_object = b.multi_object = 'not_applicable'
+  assert.equal(results().correct_rate, null)
+  for (const value of ['incorrect', 'toString', null, true, ['correct']]) {
+    a.multi_object = value
+    assert.throws(evaluate, /多对象/)
+  }
+})
+
+test('comparison pools reviewed cases across runs, without filling gaps in old scores', () => {
+  function group(rules) {
+    return [0, 1, 2].map(i => {
+      const { template, review, evaluate } = fixture()
+      template.run_id = review.run_id = rules + i
+      review.configuration.rules = rules
+      review.cases[0].multi_object = i ? 'correct' : 'not_applicable'
+      review.cases[1].multi_object = i === 2 ? 'incorrect' : 'not_applicable'
+      review.cases[2].multi_object = 'not_applicable'
+      return evaluate()
+    })
+  }
+  const before = group('v1'), after = group('v2')
+  assert.equal(compare(before, after).after.multi_object.correct_rate, 2 / 3)
+  delete before[1].cases.multi_object
+  assert.equal(compare(before, after).before.multi_object, null)
+  assert.equal(compare(before, after).after.multi_object.incorrect, 1)
+})
+
 test('original recovery coverage excludes edited steps and counts each branch once per run', () => {
   function trial(run, original) {
     const { template, sample, review, evaluate } = fixture()
@@ -176,6 +218,7 @@ test('prepare fingerprints actual saved inputs and records without exporting aut
   await writeFile(file, 'int private_fixture(void) { return 1; }')
   const template = await prepare(run)
   assert.deepEqual(template.cases.map(item => item.id), ['tls/c1', 'tls/c2'])
+  assert.deepEqual(template.cases.map(item => item.multi_object), ['unreviewed', 'unreviewed'])
   assert.doesNotMatch(JSON.stringify(template), /private_fixture|TLS session|Connect|Reject|pangea-evaluation-/)
   assert.equal(template.usage.bill, null)
   assert.deepEqual(template, await prepare(run))
