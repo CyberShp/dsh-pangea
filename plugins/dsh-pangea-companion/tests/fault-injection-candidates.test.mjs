@@ -11,6 +11,7 @@ import {
   parseVerificationLog,
 } from '../src/fault-injection-candidates.js'
 import { summarizeRunVerifications } from '../src/fault-injection-summary.js'
+import { sourceFirstProjection } from '../src/source-first-projection.js'
 import { caseReviewRouteHandler } from '../src/index.js'
 
 test('classifyInjectionCandidate unlocks unique untagged cases and ranks explicit/recommended/on_demand tiers', () => {
@@ -45,6 +46,48 @@ test('classifyInjectionCandidate unlocks unique untagged cases and ranks explici
 
   assert.equal(classifyInjectionCandidate(cases[4], duplicates).selectable, false)
   assert.equal(classifyInjectionCandidate(cases[6], duplicates).selectable, false)
+})
+
+test('ready external cases stay selectable without keyword recommendations after projection', () => {
+  const records = [
+    { readiness_reason: '无需打桩' },
+    { title: '模拟台返回认证失败后重试', readiness_reason: '不依赖故障注入' },
+    { test_level: 'interface_contract', steps: [{ action: '请求数据', expected: '设备返回 EIO' }] },
+  ].map((fields, i) => ({ record_id: 'r' + i, kind: 'test_case', body: {
+    format_version: 'behavior-test-case-v1', test_level: 'business_blackbox', execution_readiness: 'ready', ...fields,
+  } }))
+  const { test_cases } = sourceFirstProjection([{ stage: 'unit_analysis', action_id: 'a', records }])
+  assert.equal(test_cases.length, records.length)
+  for (const item of test_cases) {
+    const candidate = classifyInjectionCandidate(item)
+    assert.equal(candidate.tier, 'on_demand')
+    assert.equal(candidate.selectable, true)
+    assert.equal(item.execution_readiness, 'ready')
+  }
+})
+
+test('explicit signals outrank readiness and wording, including original record fields', () => {
+  const item = { projection_id: 'a', readiness: 'ready', readiness_reason: '无需打桩' }
+  for (const body of [
+    { execution_readiness: 'needs_instrumentation' },
+    { execution_readiness: 'ready', instrumentation: { points: [{ id: 'p' }] } },
+    { verification_status: 'needs_runtime_verification' },
+  ]) {
+    assert.equal(classifyInjectionCandidate({ ...item, source_record: { body } }).tier, 'explicit')
+  }
+  assert.equal(classifyInjectionCandidate({ ...item, title: '模拟网络异常' }).tier, 'on_demand')
+  assert.equal(classifyInjectionCandidate({ projection_id: 'b', execution_readiness: 'ready', test_level: 'developer_assisted' }).tier, 'recommended')
+})
+
+test('legacy hints ignore local negations and simulator names without hiding a separate fault request', () => {
+  const classify = title => classifyInjectionCandidate({ projection_id: 'a', title })
+  for (const title of ['无需打桩', '不需要额外代码打桩', '不依赖故障注入', '模拟台返回认证失败', '模拟器报告超时']) {
+    assert.equal(classify(title).tier, 'on_demand', title)
+  }
+  for (const title of ['模拟内存分配失败', '需要故障注入', '无需打桩，但需注入超时', '不依赖故障注入，另需代码打桩']) {
+    assert.equal(classify(title).tier, 'recommended', title)
+  }
+  assert.match(classify('无需打桩，但需注入超时').reason, /注入超时/)
 })
 
 test('buildVerificationShellScript and parseVerificationLog support structured markers and raw observe hits', () => {

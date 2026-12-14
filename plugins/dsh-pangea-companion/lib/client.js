@@ -1061,7 +1061,11 @@ window.__ModuleLoader__.load({
     })()
 
     const __faultInjectionCandidates = (() => {
-    const FAULT_TEXT_PATTERN = /(?:故障注入|代码打桩|打桩|注入(?:故障|错误|异常|超时|延迟|测试条件)|模拟[^\n。；]{0,24}(?:失败|超时|断连|掉电|坏块|满|耗尽|异常|错误码|崩溃|重入|竞态)|构造[^\n。；]{0,20}(?:分配失败|内部错误|I\/O\s*错误|网络中断|超时)|fault[-_\s]?inject|\b(?:ENOMEM|EIO|ETIMEDOUT|ENOSPC|ECONNRESET)\b)/i
+    const { caseReadinessState } = __caseReviewProjection
+    const FAULT_TEXT_PATTERN = /(?:故障注入|代码打桩|打桩|注入(?:故障|错误|异常|超时|延迟|测试条件)|模拟(?!台|器|平台)[^\n。；]{0,24}(?:失败|超时|断连|掉电|坏块|满|耗尽|异常|错误码|崩溃|重入|竞态)|构造[^\n。；]{0,20}(?:分配失败|内部错误|I\/O\s*错误|网络中断|超时)|fault[-_\s]?inject|\b(?:ENOMEM|EIO|ETIMEDOUT|ENOSPC|ECONNRESET)\b)/i
+
+    // Strip only the denied action. A separate condition may still require a fault.
+    const NEGATED_INJECTION = /(?:无[需须]|不需要?|不必|不用|不依赖|不涉及|不要求|不使用)[ \t]*(?:额外|新增|进行|使用|任何|再)?[ \t]*(?:代码打桩|打桩|故障注入|注入故障|fault[-_ ]?injection)/gi
 
     function flattenText(value) {
       if (value == null) return ''
@@ -1122,7 +1126,8 @@ window.__ModuleLoader__.load({
           reason: item?.runtime_uncertainty || (Array.isArray(points) && points.length ? `风险分析已锁定 ${points.length} 个运行时验证桩点` : '风险分析标记需运行时故障注入/拉窗实锤'),
         }
       }
-      if (instrumentation || item?.execution_readiness === 'needs_instrumentation') {
+      const readiness = caseReadinessState(item).key
+      if (instrumentation || readiness === 'needs_instrumentation') {
         return {
           key,
           selectable: true,
@@ -1130,6 +1135,12 @@ window.__ModuleLoader__.load({
           label: '预设桩点',
           reason: Array.isArray(points) && points.length ? `${points.length} 个预设桩点` : '分析阶段已标记需代码打桩',
         }
+      }
+      // Text hints fill gaps in legacy or unresolved records. Ready cases can
+      // describe a failure returned by the product without needing any stubs.
+      const assisted = item.test_level === 'developer_assisted' || item.case_type === 'graybox' || item.case_type === 'developer_assisted'
+      if (readiness === 'ready' && !assisted) {
+        return { key, selectable: true, tier: 'on_demand', label: '可按需打桩', reason: '已具备执行条件，可按需选择打桩' }
       }
       const corpus = flattenText([
         item?.title,
@@ -1140,12 +1151,12 @@ window.__ModuleLoader__.load({
         item?.steps,
         item?.step_pairs,
       ])
-      const match = corpus.match(FAULT_TEXT_PATTERN)
+      const match = corpus.replace(NEGATED_INJECTION, '').match(FAULT_TEXT_PATTERN)
       if (match) {
         const snippet = match[0].trim().slice(0, 18)
         return { key, selectable: true, tier: 'recommended', label: '建议打桩', reason: `规则识别：含「${snippet}」` }
       }
-      if (item?.test_level === 'developer_assisted' || item?.case_type === 'graybox' || item?.case_type === 'developer_assisted') {
+      if (assisted) {
         return { key, selectable: true, tier: 'recommended', label: '建议打桩', reason: '灰盒/开发辅助用例，可按需生成桩点' }
       }
       return { key, selectable: true, tier: 'on_demand', label: '可按需打桩', reason: '按需结合源码定位桩点' }

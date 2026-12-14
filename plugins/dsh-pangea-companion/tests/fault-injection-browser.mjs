@@ -44,6 +44,7 @@ const assets = {
   '/panel.js': new URL('../src/fault-injection-view.js', import.meta.url),
   '/repository-settings-view.js': new URL('../src/repository-settings-view.js', import.meta.url),
   '/fault-injection-candidates.js': new URL('../src/fault-injection-candidates.js', import.meta.url),
+  '/case-review-projection.js': new URL('../src/case-review-projection.js', import.meta.url),
 }
 const server = createServer(async (req, res) => {
   try {
