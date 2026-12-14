@@ -143,6 +143,7 @@ export function score(template, sample, review) {
     cases: { total: cases.length, execution, adoption, as_is_rate: ratio(execution.as_is, cases.length - execution.unreviewed),
       as_is_covered: [...original].sort(), as_is_missing: execution.unreviewed ? null : branches.filter(key => !original.has(key)),
       as_is_branch_rate: execution.unreviewed ? null : ratio(original.size, branches.length),
+      edited_only: execution.unreviewed ? null : [...covered].filter(key => !original.has(key)).sort(),
       covered: [...covered].sort(), missing: execution.unreviewed ? null : branches.filter(key => !covered.has(key)),
       branch_rate: execution.unreviewed ? null : ratio(covered.size, branches.length) },
     usage: { ...usage, cost_per_confirmed: !pending && usage.bill ? ratio(usage.bill.amount, found.size) : null },
@@ -155,17 +156,25 @@ function groupSummary(scores) {
     return values.every(Number.isFinite) ? values.reduce((a, b) => a + b, 0) / values.length : null
   }
   // Older score files combine original and edited cases. Do not infer original hits from them.
-  let originalRounds = null
+  let originalRounds = null, editedOnlyRounds = null
   if (scores.every(s => Array.isArray(s.cases.as_is_covered) && Array.isArray(s.cases.as_is_missing))) {
     const first = scores[0].cases
     const counts = new Map([...first.as_is_covered, ...first.as_is_missing].map(branch => [branch, 0]))
+    const editedCounts = new Map(counts)
     for (const { cases } of scores) {
-      for (const branch of new Set(cases.as_is_covered)) counts.set(branch, counts.get(branch) + 1)
+      const original = new Set(cases.as_is_covered)
+      for (const branch of original) counts.set(branch, counts.get(branch) + 1)
+      // Also support scores written before edited_only was added.
+      for (const branch of new Set(cases.covered)) {
+        if (!original.has(branch)) editedCounts.set(branch, editedCounts.get(branch) + 1)
+      }
     }
     originalRounds = Object.fromEntries(counts)
+    editedOnlyRounds = Object.fromEntries(editedCounts)
   }
   return {
     as_is_branch_rate: mean(s => s.cases.as_is_branch_rate), as_is_branch_rounds: originalRounds,
+    edited_only_rounds: editedOnlyRounds,
     rounds: scores.length, recall: mean(s => s.risks.recall), reviewed_false_share: mean(s => s.risks.reviewed_false_share),
     as_is_rate: mean(s => s.cases.as_is_rate), branch_rate: mean(s => s.cases.branch_rate),
     edited: mean(s => s.cases.execution.edited), accepted: mean(s => s.cases.adoption.accepted),

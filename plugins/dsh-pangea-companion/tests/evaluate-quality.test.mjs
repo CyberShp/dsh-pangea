@@ -57,7 +57,14 @@ test('original recovery coverage excludes edited steps and counts each branch on
   assert.equal(a[1].cases.branch_rate, 1)
   assert.equal(a[1].cases.as_is_branch_rate, 0.5)
   assert.deepEqual(a[1].cases.as_is_missing, ['restore'])
+  assert.deepEqual(a[0].cases.edited_only, [])
+  assert.deepEqual(a[1].cases.edited_only, ['restore'])
   const { before, after } = compare(a, b)
+  assert.deepEqual(before.edited_only_rounds, { normal: 0, restore: 2 })
+  assert.deepEqual(after.edited_only_rounds, { normal: 0, restore: 0 })
+  // A prior score with original and combined coverage remains comparable.
+  delete a[1].cases.edited_only
+  assert.deepEqual(compare(a, b).before.edited_only_rounds, before.edited_only_rounds)
   assert.deepEqual(before.as_is_branch_rounds, { normal: 3, restore: 1 })
   assert.deepEqual(after.as_is_branch_rounds, { normal: 3, restore: 3 })
   assert.equal(after.as_is_branch_rate, 1)
@@ -65,8 +72,17 @@ test('original recovery coverage excludes edited steps and counts each branch on
   // Older scores did not distinguish originally executable cases.
   delete a[0].cases.as_is_covered
   delete a[0].cases.as_is_branch_rate
+  assert.equal(compare(a, b).before.edited_only_rounds, null)
   assert.equal(compare(a, b).before.as_is_branch_rounds, null)
   assert.equal(compare(a, b).before.as_is_branch_rate, null)
+})
+
+test('multiple edits count once and an uncovered branch stays missing', () => {
+  const { review, evaluate } = fixture()
+  review.cases[0].execution = 'edited'
+  const { cases } = evaluate()
+  assert.deepEqual(cases.edited_only, ['one'])
+  assert.deepEqual(cases.missing, ['two'])
 })
 
 test('cleanup alone is not a reviewed recovery hit and a zero denominator stays unknown', () => {
@@ -76,6 +92,7 @@ test('cleanup alone is not a reviewed recovery hit and a zero denominator stays 
   review.cases[0].reason = 'reset in cleanup only'
   review.cases[1].branches = []
   assert.deepEqual(evaluate().cases.as_is_missing, ['recover'])
+  assert.deepEqual(evaluate().cases.edited_only, [])
   assert.equal(evaluate().cases.as_is_branch_rate, 0)
   sample.branches = []
   assert.equal(evaluate().cases.as_is_branch_rate, null)
@@ -92,6 +109,7 @@ test('pending assessments do not turn into confirmed misses or zero cost', () =>
   assert.equal(result.cases.branch_rate, null)
   assert.equal(result.cases.as_is_branch_rate, null)
   assert.equal(result.cases.as_is_missing, null)
+  assert.equal(result.cases.edited_only, null)
   assert.equal(result.usage.cost_per_confirmed, null)
 })
 

@@ -250,6 +250,8 @@ node scripts/evaluate-quality.mjs compare a1.json a2.json a3.json -- b1.json b2.
 
 `cases.as_is_covered`、`as_is_missing` 和 `as_is_branch_rate` 只统计原样可执行的用例。原有 `covered`、`missing` 和 `branch_rate` 仍包含修订后可执行的用例。对照结果中 `as_is_branch_rounds` 列出每个分支原样覆盖的轮数，同轮重复命中只算一次。旧评分文件缺少原样覆盖信息时，该组相应指标为 null。
 
+`edited_only` 只列本轮修订后才覆盖的分支。若另一条原样用例也覆盖了同一分支，该分支不计入。仍有用例待评时返回 null。对照结果中的 `edited_only_rounds` 按分支统计这样的轮数，可从同时保存 `covered` 和原样覆盖信息的旧评分文件复算。
+
 对照读取评分 JSON，要求同一样本、任务、评价来源及组内配置，组间只改一个因素，且 Run 编号不能重复。请保留原始输出以备追溯，不要重命名同一个 Run 充当多轮。输出为各轮指标的算术平均，任一轮缺失该指标时显示 null。gained、lost 只统计一组每轮都出现而另一组从未出现的业务分支。样本较少时仅作观察。
 
 ## 开发与验证
