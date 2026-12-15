@@ -40,6 +40,7 @@ window.__ModuleLoader__.load({
     const FaultInjectionHome = __faultInjectionView.createFaultInjectionHome(React)
     const FaultInjectionBuild = __faultInjectionView.createFaultInjectionBuild(React)
     const LiveVerificationWorkspace = __liveVerificationView.createLiveVerificationWorkspace(React)
+    const CaseVerificationPanel = __liveVerificationView.createCaseVerificationPanel(React)
     const { classifyRiskGrounding, summarizeIncrementalInputs } = __riskIncrementalInsights
     function sourceFirstRecordBody(body) {
       if (body == null) return ''
@@ -4150,6 +4151,7 @@ window.__ModuleLoader__.load({
       const [caseReviewOrder, setCaseReviewOrder] = React.useState([])
       const reviewScope = `${cwd}\u0000${snapshot?.data_root ?? ''}\u0000${current?.run_id ?? ''}`
       const activeReviewScope = React.useRef(reviewScope)
+      const verificationVariants = React.useRef(new Map())
       activeReviewScope.current = reviewScope
       const reviews = caseReview?.scope === reviewScope ? caseReview : null
       const reviewByKey = Object.fromEntries((reviews?.cases ?? []).filter(row => row.case_key).map(row => [row.case_key, row]))
@@ -7360,6 +7362,57 @@ window.__ModuleLoader__.load({
         })) showActionNotice('真机核验当前不可用，请检查插件是否已加载。', true)
       }
 
+      function renderCaseVerification(keys, variantId = null) {
+        if (!visible || !current?.run_id || !keys.length) return null
+        const notice = message => h('p', { className: 'notice warn', role: 'status' }, message)
+        if (keys.some(key => !key || identityCounts.get(key) !== 1 || !caseById.has(key))) {
+          return notice('核验范围缺少唯一用例标识，请重新选择原用例。')
+        }
+        const cases = []
+        const needsBuild = []
+        const missingSteps = []
+        for (const key of keys) {
+          const item = caseById.get(key)
+          const body = item.source_record?.body
+          if ((item.execution_readiness ?? body?.execution_readiness ?? item.readiness ?? body?.readiness) === 'needs_instrumentation') {
+            needsBuild.push(item.display_id || key)
+            continue
+          }
+          const steps = item.step_pairs?.length ? item.step_pairs : (item.steps?.length ? item.steps : body?.step_pairs || body?.steps)
+          if (!Array.isArray(steps) || !steps.length) {
+            missingSteps.push(item.display_id || key)
+            continue
+          }
+          const variants = item.variants ?? item.source_record?.body?.variants
+          cases.push({ target_key: key, hash: reviewByKey[key]?.content_hash, variants: Array.isArray(variants) ? variants : [] })
+        }
+        const skipped = h(React.Fragment, null,
+          needsBuild.length ? notice('需使用对应打桩构建复测，未纳入普通核验 · ' + needsBuild.join('、')) : null,
+          missingSteps.length ? notice('缺少原始步骤，未纳入普通核验 · ' + missingSteps.join('、')) : null)
+        if (!cases.length) return skipped
+        const verificationKey = JSON.stringify([reviewScope, cases.map(c => [c.target_key, c.hash]), variantId])
+        const savedVariant = verificationVariants.current.get(verificationKey)
+        let initialVariant = cases.length === 1 && cases[0].variants[savedVariant] ? savedVariant : null
+        if (variantId != null) {
+          const variants = cases[0].variants
+          if (variants.filter(v => v.variant_id === variantId).length !== 1) return notice('参数变体已变化或编号重复，请重新打开原用例。')
+          initialVariant = variants.findIndex(v => v.variant_id === variantId)
+        }
+        const task = selectedTask?.run_id === current.run_id ? selectedTask : null
+        return h(React.Fragment, null, skipped, h(CaseVerificationPanel, {
+          key: verificationKey,
+          cwd, dataRoot: snapshot.data_root || current.data_root || workbench?.data_root || '', runId: current.run_id, cases, initialVariant,
+          defaultProviderId: task?.provider || createForm.provider_id || '',
+          defaultAgentModel: task?.provider ? task.agent_model || '' : createForm.agent_model || '',
+          onVariant: index => {
+            if (index == null) verificationVariants.current.delete(verificationKey)
+            else if (cases[0].hash) verificationVariants.current.set(verificationKey, index)
+          },
+          onEnvironment: () => openLiveDraft({ mode: 'configure_environment' }),
+          onReload: () => { void load({ foreground: true }) },
+        }))
+      }
+
       function testOutcome(info) {
         if (info?.evidence_pending) return '待重新核验'
         if (info?.execution_status === 'infra_error' || info?.risk_verdict === 'blocked') return '环境异常'
@@ -7499,6 +7552,7 @@ window.__ModuleLoader__.load({
             })))),
           filtered.length === 0 ? h('div', { className: 'b05-card', role: collectionWarning(health, 'test_cases') ? 'alert' : 'status' }, collectionEmpty('test_cases', '没有符合条件的测试用例。')) : null,
           h('div', { className: 'pangea-case-paging' }, h('button', { type: 'button', className: 'btn', disabled: page <= 1, onClick: () => setCasePage(page - 1) }, '上一页'), h('span', null, `第 ${page} / ${pages} 页 · 共 ${filtered.length} 条`), h('button', { type: 'button', className: 'btn', disabled: page >= pages, onClick: () => setCasePage(page + 1) }, '下一页')),
+          selectedCaseIds.length ? renderCaseVerification(selectedCaseIds) : null,
           selectedCaseIds.length ? h('div', { className: 'b05-selected-bar' }, h('div', null, `已选择 ${selectedCaseIds.length} 条用例`, h('small', null, `含 ${selectedCaseIds.filter(id => !selectableIds.includes(id)).length} 条筛选外选择；可复制、导出或打桩` )),
             h('div', { className: 'b05-head-actions' }, h('button', { type: 'button', onClick: () => setSelectedCaseIds([]) }, '清空选择'),
               h('button', { type: 'button', onClick: () => openFaultInjection(selectedCaseIds) }, '打桩所选'),
@@ -7812,6 +7866,7 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', onClick: () => openFaultInjection(caseIdentity(item) ? [caseIdentity(item)] : []) }, '打开代码打桩'),
               h('button', { type: 'button', onClick: copyCase }, '复制用例'),
               h('button', { type: 'button', onClick: () => addToConversation('case', item, 'executable') }, '与 AI 讨论'))),
+          !target ? renderCaseVerification([caseIdentity(item)], screen.variant_id) : null,
           parseNotice ? h('div', { className: 'notice warn', role: 'status', 'aria-label': '原始用例记录格式说明' },
             h('strong', null, parseNotice.summary), h('p', null, parseNotice.detail),
             h('details', null, h('summary', null, '解析说明'),

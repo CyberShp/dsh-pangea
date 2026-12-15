@@ -2065,11 +2065,13 @@ test('createLiveVerificationRunner handles text salvage, failure-specific repair
   assert.match(promptText, /乐观直达快车道/)
   assert.doesNotMatch(promptText, /使用前须先以只读命令核对/)
 
-  // 10. Stage-0 probe checks mount/showmount/itest and network isolation blocks NAS mount against management IP
+  // 10. itest is nested in diagnose. Standalone binary discovery is opt-in.
   const probeCmd = buildStage0ProbeCommand()
   assert.match(probeCmd, /\bmount\b/)
   assert.match(probeCmd, /\bshowmount\b/)
-  assert.match(probeCmd, /\bitest\b/)
+  assert.match(probeCmd, /\bdiagnose\b/)
+  assert.doesNotMatch(probeCmd, /\bitest\b/)
+  assert.match(buildStage0ProbeCommand({ extraTools: ['itest'] }), /\bitest\b/)
   const node = {
     id: 'host',
     ip: '10.10.20.11',

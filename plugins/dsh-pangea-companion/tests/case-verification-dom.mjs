@@ -1,0 +1,235 @@
+// Exercise real React and the live-verification API contract without a device or model.
+import assert from 'node:assert/strict'
+import { createCaseVerificationPanel, createLiveVerificationWorkspace } from '../src/live-verification-view.js'
+
+const { Window } = await import(process.env.HAPPY_DOM_MODULE || 'happy-dom')
+const window = new Window({ url: 'http://localhost/' })
+for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Event']) {
+  Object.defineProperty(globalThis, key, { value: key === 'window' ? window : window[key], configurable: true, writable: true })
+}
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+const React = await import('react')
+const { act, createElement: h } = React
+const { createRoot } = await import('react-dom/client')
+const CasePanel = createCaseVerificationPanel(React)
+const Workspace = createLiveVerificationWorkspace(React)
+const container = document.body.appendChild(document.createElement('div'))
+const root = createRoot(container)
+const button = title => [...container.querySelectorAll('button')].find(b => b.textContent === title)
+const select = async (label, value) => act(async () => {
+  const el = container.querySelector('select[aria-label="' + label + '"]')
+  assert.ok(el, label)
+  el.value = value
+  el.dispatchEvent(new Event('change', { bubbles: true }))
+})
+const click = async title => act(async () => {
+  assert.equal(button(title)?.disabled, false, title)
+  button(title).click()
+})
+
+const env = { id: 'lab-a', name: '测试一', host: { ip: '192.0.2.17' } }
+const env2 = { id: 'lab-b', name: '测试二', array: { ip: '192.0.2.18' } }
+const scope = { cwd: '/project', data_root: '/data', run_id: 'run-a' }
+const first = { target_key: 'unit/a', hash: 'case-a', variants: [{ variant_id: 'one' }, { variant_id: 'two' }] }
+const second = { target_key: 'unit/b', hash: 'case-b' }
+const providers = [{ id: 'agent-a', label: 'Agent A', available: true, registered: true }]
+const target = { target_key: first.target_key, case_hash: first.hash, title: '检查列表', steps: [{ action: '打开列表' }] }
+const attempt = {
+  id: 'try-1', name: '第一次核验', run_id: scope.run_id, mode: 'case', status: 'running', environment: env,
+  targets: [target], progress: { message: '等待列表加载', step_index: 1 },
+}
+const result = {
+  target_key: first.target_key, business_outcome: 'met', observed_behavior: '列表已显示', cleanup_verified: true,
+  coverage: { outcome: 'unverified', observation: '未记录覆盖' },
+  steps: [{ step_index: 1, observation: '表头已出现', evidence_command_ids: ['cl-1'] }],
+}
+const done = { ...attempt, status: 'completed', cleanup: { status: 'ok' }, case_results: [result] }
+let environments = [env], locks = {}, current = null, history = [], caseHash = first.hash, opened = 0, refreshed = 0
+let lateReply = false
+const posts = [], reads = []
+const response = payload => ({ ok: true, json: async () => ({ status: 'ok', ...payload }) })
+const transcript = [
+  { command_id: 'cl-1', session_id: 'try-1', phase: 'worker', command: 'raw-record', stdout: 'sample data' },
+  { command_id: 'cl-clean', session_id: 'try-1', phase: 'cleanup', stdout: 'state recovered' },
+  { command_id: 'cl-v0', target_key: 'v0', phase: 'worker', stdout: 'variant zero receipt' },
+  { command_id: 'cl-v1', target_key: 'v1', phase: 'worker', stdout: 'variant one receipt' },
+]
+globalThis.fetch = async (path, options = {}) => {
+  const { pathname, searchParams } = new URL(path, 'http://localhost/')
+  if (pathname.endsWith('/environments')) return response({ environments, locks })
+  if (pathname.endsWith('/fault-injection')) return response({ tasks: [], builds: [] })
+  if (pathname.endsWith('/acp-settings')) {
+    const body = JSON.parse(options.body)
+    posts.push(body)
+    return response({ provider_id: body.provider_id, catalog_id: 'cat', current_model: 'default', models: [{ id: 'default' }, { id: 'model-a' }] })
+  }
+  assert.equal(pathname, '/api/pangea-companion/live-verification')
+  if (options.method === 'POST') {
+    const body = JSON.parse(options.body)
+    posts.push(body)
+    if (body.action === 'start_case') {
+      current = { ...attempt, targets: body.target_keys ? [target, { target_key: second.target_key, case_hash: second.hash }]
+        : [{ ...target, variant_index: body.variant_index }] }
+      if (lateReply) throw new Error('启动应答中断')
+    } else if (body.action === 'cancel') current = {
+      ...current, status: 'cancelled', reference_warnings: ['资料只覆盖部分步骤'],
+      skill_context: [{ target_key: first.target_key, skills: ['demo'], sources: [
+        { kind: '说明', location: 'README.md', line: 26, sha256: 'abc123' },
+      ] }, { target_key: 'other', skills: ['extra-demo'], sources: [] }],
+      cleanup: { status: 'ok', steps: [{ ok: true, description: '恢复原始状态', command_id: 'cl-clean' }] },
+    }
+    else throw new Error('unexpected write')
+    return response({ task: current })
+  }
+  if (searchParams.get('action') === 'case_status') {
+    reads.push(Object.fromEntries(searchParams))
+    return response({ case_hash: caseHash, locks, providers, task: current, history, transcript })
+  }
+  if (searchParams.get('verify_id')) {
+    const task = [current, ...history].find(t => t.id === searchParams.get('verify_id'))
+    return response({ task, transcript })
+  }
+  return response({ tasks: current ? [current] : [], runs: [], providers, locks })
+}
+
+let mount = 0
+const render = async (props = {}) => act(async () => root.render(h(CasePanel, {
+  key: ++mount, cwd: scope.cwd, dataRoot: scope.data_root, runId: scope.run_id, cases: [first],
+  defaultProviderId: 'agent-a', defaultAgentModel: 'model-a', onEnvironment: () => opened++, onReload: () => refreshed++,
+  ...props,
+})))
+
+try {
+  await render()
+  assert.deepEqual(reads[0], { ...scope, action: 'case_status', target_key: first.target_key })
+  assert.equal(posts.length, 0, 'viewing a case performs no writes or model probes')
+  assert.match(container.textContent, /测试一 · 192.0.2.17/)
+  await act(async () => { const start = button('开始核验'); start.click(); start.click() })
+  assert.deepEqual(posts, [{ ...scope, action: 'start_case', environment_id: env.id, provider_id: 'agent-a',
+    agent_model: 'model-a', target_key: first.target_key, expected_content_hash: first.hash }])
+  assert.match(container.textContent, /第 1 步 · 等待列表加载 · 打开列表/)
+  await act(async () => root.render(null))
+  await render()
+  assert.equal(posts.length, 1, 'leaving and returning only resumes the status read')
+  await click('停止并清理')
+  assert.deepEqual(posts.at(-1), { action: 'cancel', verify_id: 'try-1', cwd: scope.cwd, data_root: scope.data_root })
+  assert.match(container.textContent, /已停止/)
+  assert.match(container.textContent, /环境恢复未确认/)
+  const diagnostics = container.querySelector('[data-testid="case-diagnostics"]')
+  assert.equal(diagnostics.open, false)
+  assert.match(diagnostics.textContent, /资料只覆盖部分步骤/)
+  assert.match(diagnostics.textContent, /unit\/a · demo/)
+  assert.match(diagnostics.textContent, /说明 · README.md · 第 26 行/)
+  assert.match(diagnostics.textContent, /SHA-256 abc123/)
+  assert.doesNotMatch(diagnostics.textContent, /extra-demo/)
+  assert.match(diagnostics.textContent, /恢复原始状态/)
+  assert.match(diagnostics.textContent, /state recovered/)
+  assert.equal(diagnostics.querySelector('details').open, false)
+
+  environments = [env, env2]
+  current = null
+  await render()
+  assert.ok(button('开始核验').disabled)
+  await select('本次核验环境', env2.id)
+  await select('核验参数变体', '0')
+  assert.equal(reads.at(-1).variant_index, '0')
+  assert.equal(container.querySelector('[aria-label="本次核验环境"]').value, env2.id)
+  await click('开始核验')
+  assert.equal(posts.at(-1).environment_id, env2.id)
+  assert.equal(posts.at(-1).variant_index, 0)
+  assert.ok(button('停止并清理'))
+
+  environments = []
+  current = null
+  await render()
+  await click('配置测试环境')
+  assert.equal(opened, 1)
+  environments = [env]
+  locks = { [env.host.ip]: { id: 'other' } }
+  await click('重新读取状态')
+  assert.ok(button('开始核验').disabled)
+  locks = {}
+  caseHash = 'newer-case'
+  await render()
+  assert.ok(button('开始核验').disabled)
+  assert.equal(refreshed, 1, 'a changed source automatically reloads the original case')
+  await click('刷新原用例')
+  assert.equal(refreshed, 2)
+  caseHash = first.hash
+  current = { ...done, run_id: 'wrong-run' }
+  await render()
+  assert.match(container.textContent, /核验记录与当前用例不一致/)
+  assert.doesNotMatch(container.textContent, /列表已显示/)
+  current = { ...done, targets: [{ ...target, variant_index: 1 }] }
+  await render()
+  assert.ok(button('开始核验').disabled)
+  assert.doesNotMatch(container.textContent, /列表已显示/)
+
+  current = done
+  history = [{ ...done, id: 'try-0', case_results: [{ ...result, business_outcome: 'not_met', observed_behavior: '上次未出现' }],
+    cleanup: { status: 'failed' } }, { ...done, id: 'wrong-version', targets: [{ ...target, case_hash: 'old' }] }]
+  await render()
+  assert.match(container.textContent, /业务 · 满足预期/)
+  assert.match(container.textContent, /覆盖 · 未证实/)
+  assert.match(container.textContent, /环境恢复 · 已核实/)
+  assert.match(container.textContent, /风险 · 未作判定/)
+  assert.match(container.textContent, /表头已出现/)
+  assert.equal(container.querySelector('pre')?.closest('details')?.open, false)
+  assert.doesNotMatch([...container.querySelectorAll('summary')].map(s => s.textContent).join(''), /raw-record/)
+  assert.match(container.textContent, /历史尝试（1）/)
+  await click('测试一 · try-0')
+  assert.match(container.textContent, /上次未出现/)
+  assert.match(container.textContent, /业务 · 不满足预期/)
+  assert.match(container.textContent, /环境恢复 · 失败/)
+  assert.equal((container.textContent.match(/sample data/g) || []).length, 1, 'receipts never cross sessions')
+
+  const expanded = {
+    ...done, targets: [{ ...target, variants: first.variants }], case_results: [
+      { ...result, variant_index: 0, execution_target_key: 'v0', steps: [], evidence_command_ids: ['cl-v0', 'cl-v1'] },
+      { ...result, variant_index: 1, execution_target_key: 'v1', steps: [], evidence_command_ids: ['cl-v1'], business_outcome: 'not_met' },
+    ],
+  }
+  current = expanded
+  history = []
+  await render()
+  const variants = [...container.querySelectorAll('[aria-label^="业务核验结果"]')]
+  assert.equal(variants.length, 2)
+  assert.match(variants[0].textContent, /变体 1 · one/)
+  assert.match(variants[0].textContent, /满足预期/)
+  assert.match(variants[0].textContent, /variant zero receipt/)
+  assert.doesNotMatch(variants[0].textContent, /variant one receipt/)
+  assert.match(variants[1].textContent, /变体 2 · two/)
+  assert.match(variants[1].textContent, /不满足预期/)
+  assert.match(variants[1].textContent, /variant one receipt/)
+  current = { ...attempt, targets: expanded.targets, progress: { ...attempt.progress, variant_index: 1 } }
+  await render()
+  assert.match(container.textContent, /变体 2 · two · 第 1 步/)
+
+  current = { ...done, cleanup: { status: 'ok', post_check: { pid_changed: true } } }
+  history = []
+  await render()
+  assert.match(container.textContent, /恢复检查发现进程已变化/)
+  assert.match(container.textContent, /环境恢复 · 未确认/)
+  await render({ cases: [first, second] })
+  assert.doesNotMatch(container.textContent, /列表已显示/, 'one previous case is not a batch result')
+  lateReply = true
+  await click('核验所选 2 条')
+  assert.deepEqual(posts.at(-1).target_keys, [first.target_key, second.target_key])
+  assert.deepEqual(posts.at(-1).expected_content_hashes, { [first.target_key]: first.hash, [second.target_key]: second.hash })
+  assert.ok(button('停止整批并清理（2 条）'), 'a lost launch response is reconciled before offering another start')
+
+  current = done
+  await act(async () => root.render(h(Workspace, { cwd: scope.cwd, dataRoot: scope.data_root })))
+  assert.match(container.textContent, /用例核验/)
+  assert.match(container.textContent, /结果已保存/)
+  await click('第一次核验')
+  assert.ok(button('用例结果'))
+  assert.equal(button('确认归档'), undefined)
+  assert.match(container.textContent, /业务 · 满足预期/)
+  await act(async () => root.render(h(Workspace, { cwd: scope.cwd, dataRoot: scope.data_root,
+    draft: { requestId: 1, mode: 'configure_environment' } })))
+  assert.ok(container.querySelector('[aria-label="新增直连环境"]'))
+} finally {
+  await act(async () => root.unmount())
+  await window.happyDOM.close()
+}

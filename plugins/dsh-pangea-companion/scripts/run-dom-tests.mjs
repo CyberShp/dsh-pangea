@@ -9,6 +9,7 @@ const suites = [
   'tests/fault-injection-workspace-dom.mjs',
   'tests/repository-settings-dom.mjs',
   'tests/live-verification-dom.mjs',
+  'tests/case-verification-dom.mjs',
 ]
 
 let hasHappyDom = false

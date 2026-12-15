@@ -13,7 +13,8 @@ import { companionSnapshot, discoverPangeaDataRoot, listRuns, summarizeRun } fro
 import { readSourceFirstSnippet, readEvidenceSnippet, readSavedSupplementalSources } from './source.js'
 import { buildTestCaseCsv, buildTestCaseXlsx, buildTestCaseCsvBundle } from './export.js'
 import { buildOfflineReport, reportSnapshotHash } from './offline-report.js'
-import { CaseReviewStore, selectExportCases } from './case-review-store.js'
+import { CaseReviewStore, caseContentHash, selectExportCases } from './case-review-store.js'
+import { caseIdentity } from './case-review-projection.js'
 import { readFile, writeFile, mkdtemp, rm, realpath } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -433,17 +434,17 @@ async function readFrozenToolReferenceFiles(dataRoot, runId) {
       const rel = typeof item?.path === 'string' ? item.path.trim().replaceAll('\\', '/') : ''
       if (!repoId || !rel || /[\\/:\x00-\x1f]/.test(repoId) || repoId === '.' || repoId === '..') continue
       const resolved = path.resolve(sourceRoot, repoId, rel)
-      const relative = path.relative(sourceRoot, resolved)
+      const relative = path.relative(path.join(sourceRoot, repoId), resolved)
       if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue
       const dedupeKey = `${repoId}\0${rel}`
       if (seen.has(dedupeKey)) continue
       seen.add(dedupeKey)
       files.push({
         repo_id: repoId,
+        source_run_id: runId,
         relative_path: rel,
         frozen_path: resolved,
       })
-      if (files.length >= 40) return files
     }
     return files
   } catch {
@@ -479,8 +480,17 @@ function hydrateTargetFromItem(item, { sourceFiTaskId = null, sourceRunId = null
   const body = item?.source_record?.body && typeof item.source_record.body === 'object' ? item.source_record.body : {}
   const targetKey = String(item?.target_key || item?.case_key || item?.risk_id || item?.projection_id || item?.test_case_id || item?.key || '').trim()
   const kind = item?.kind === 'risk' || Boolean(item?.risk_id && !item?.case_key && !item?.test_case_id) ? 'risk' : 'case'
-  const readiness = item?.execution_readiness ?? body.execution_readiness
-  const expectedResults = item?.expected_results || body?.expected_results || item?.expected || body?.expected || undefined
+  const readiness = item?.execution_readiness ?? body.execution_readiness ?? item?.readiness ?? body.readiness
+  const expectedResults = item?.expected_results || body.expected_results || item?.expected_result || body.expected_result || item?.expected || body.expected || undefined
+  const toolNotes = (Array.isArray(item?.linked_notes) ? item.linked_notes : []).map(note => {
+    const detail = note?.source_record?.body ?? note
+    return {
+      unit_id: note?.unit_id, record_id: note?.source_record?.record_id ?? note?.projection_id,
+      title: detail?.title ?? note?.title,
+      content: typeof detail === 'string' ? detail : detail?.content ?? note?.content,
+      source_evidence: detail?.source_evidence ?? note?.source_evidence,
+    }
+  }).filter(note => note.content)
   return {
     target_key: targetKey,
     case_key: String(item?.case_key || targetKey).trim(),
@@ -496,15 +506,69 @@ function hydrateTargetFromItem(item, { sourceFiTaskId = null, sourceRunId = null
     exclusion_condition: item?.exclusion_condition || body?.exclusion_condition || '',
     entry: item?.entry || body?.entry || '',
     ...(readiness ? { execution_readiness: readiness } : {}),
+    ...Object.fromEntries(['unit_id', 'verification_goal', 'readiness_reason', 'coverage_refs', 'linked_risk_ids',
+      'variants', 'constraints', 'domain', 'test_level', 'instrumentation', 'missing_execution_conditions'].flatMap(field => {
+      const value = item?.[field] ?? body[field]
+      return value == null ? [] : [[field, value]]
+    })),
+    ...(toolNotes.length ? { tool_notes: toolNotes } : Array.isArray(item?.tool_notes) ? { tool_notes: item.tool_notes } : {}),
     preconditions: item?.preconditions || body?.preconditions || undefined,
-    steps: item?.step_pairs?.length ? item.step_pairs : (item?.steps || body?.steps || undefined),
+    steps: item?.step_pairs?.length ? item.step_pairs : (item?.steps?.length ? item.steps : body.step_pairs || body.steps),
     ...(expectedResults ? { expected_results: expectedResults } : {}),
-    observability: item?.observability || item?.external_observations || body?.external_observations || undefined,
+    observability: item?.observability || item?.external_observations || body.observability || body.external_observations || undefined,
     cleanup: item?.cleanup || body?.cleanup || undefined,
-    source_evidence: Array.isArray(item?.source_evidence) ? item.source_evidence : undefined,
+    source_evidence: Array.isArray(item?.source_evidence) ? item.source_evidence : body.source_evidence,
     ...(sourceFiTaskId ? { source_fi_task_id: sourceFiTaskId } : {}),
     ...(sourceRunId ? { source_run_id: sourceRunId } : {}),
   }
+}
+
+function caseRequestError(message, statusCode = 400) {
+  return Object.assign(new Error(message), { statusCode })
+}
+
+// Never substitute a display alias or a same-named risk for the selected source case.
+async function resolveCaseTargets(dataRoot, input, readRun) {
+  const runId = String(input.run_id || '').trim()
+  const keys = [...new Set((Array.isArray(input.target_keys) ? input.target_keys : [input.target_key])
+    .map(key => String(key || '').trim()))]
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId) || !keys.length || keys.some(key => !key)) {
+    throw caseRequestError('缺少有效的来源 Run 或用例标识')
+  }
+  const run = await readRun(dataRoot, runId, { includeDetails: true })
+  if (run?.run_id && run.run_id !== runId) throw caseRequestError('来源分析任务不匹配', 409)
+  const cases = run?.details?.test_cases || []
+  const targets = keys.map(key => {
+    const matches = cases.filter(item => caseIdentity(item) === key)
+    if (matches.length !== 1) throw caseRequestError(`用例「${key}」不存在或标识重复，请重新加载原始用例`, 409)
+    const item = matches[0]
+    const hash = caseContentHash(item)
+    const expected = input.expected_content_hashes?.[key] ?? (keys.length === 1 ? input.expected_content_hash : undefined)
+    if (expected && hash !== expected) throw caseRequestError('用例内容已变化，重新加载后再核验', 409)
+    const target = hydrateTargetFromItem({ ...item, kind: 'case', case_key: key, target_key: key }, { sourceRunId: runId })
+    target.case_hash = hash
+    if (input.variant_index != null) {
+      const index = Number(input.variant_index)
+      if (keys.length !== 1 || input.variant_index === '' || !Number.isInteger(index) || !target.variants?.[index]) {
+        throw caseRequestError('所选变体不在当前用例中', 409)
+      }
+      target.variant_index = index
+      target.variants = [target.variants[index]]
+    }
+    return target
+  })
+  const riskIds = new Set(targets.flatMap(t => t.linked_risk_ids || []))
+  const risks = compactAnalysisRisks((run?.details?.risks || []).filter(r => riskIds.has(r.risk_id)))
+  const references = (run?.input_materials || []).flatMap(asset =>
+    (asset.structured_items || []).filter(row => row.item_type === 'reference'))
+  return { runId, targets, risks, references }
+}
+
+function verificationProviders(runtime) {
+  return acpProviderOptions().map(provider => ({
+    id: provider.id, label: provider.label, available: provider.available,
+    registered: Boolean(runtimeService(runtime, 'subagents')?.getProvider?.(provider.id)),
+  }))
 }
 
 export async function liveVerificationRouteHandler(req, res, service, faultInjection, runtime, { resolveRoot = discoverPangeaDataRoot, readRun = summarizeRun, readRuns = listRuns, readSnapshot = null } = {}) {
@@ -516,6 +580,20 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       const dataRootParam = url.searchParams.get('data_root') ?? undefined
       const dataRoot = await resolveRoot({ cwd, dataRoot: dataRootParam })
       const view = url.searchParams.get('view')
+      if (view === 'case_status' || url.searchParams.get('action') === 'case_status') {
+        const { runId, targets: [target] } = await resolveCaseTargets(dataRoot, Object.fromEntries(url.searchParams), readRun)
+        const history = (await service.list(dataRoot)).filter(task => task.mode === 'case' && task.run_id === runId
+          && task.targets?.some(t => t.target_key === target.target_key && t.case_hash === target.case_hash
+            && (t.variant_index ?? null) === (target.variant_index ?? null)))
+        const current = history.find(t => ['preflight', 'running'].includes(t.status)) ?? history[0]
+        const detail = current ? await service.get(dataRoot, current.id) : { task: null, transcript: [] }
+        const attempts = history.map(({ id, mode, run_id, created_at, environment, targets }) => ({
+          id, mode, run_id, created_at, environment,
+          targets: targets.map(({ target_key, case_hash, variant_index }) => ({ target_key, case_hash, variant_index })),
+        }))
+        return json(res, 200, { status: 'ok', ...detail, case_hash: target.case_hash, history: attempts,
+          locks: service.getLocks(), providers: verificationProviders(runtime) })
+      }
       if (view === 'case-scope') {
         const scope = await singleVerificationScope(faultInjection, dataRoot, {
           ...Object.fromEntries(url.searchParams), mode: 'fault_injection', case_keys: url.searchParams.getAll('case_key'),
@@ -572,12 +650,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
         return json(res, 200, { status: 'ok', ...detail, locks: service.getLocks() })
       }
       const tasks = await service.list(dataRoot)
-      const providers = acpProviderOptions().map(provider => ({
-        id: provider.id,
-        label: provider.label,
-        available: provider.available,
-        registered: Boolean(runtimeService(runtime, 'subagents')?.getProvider?.(provider.id)),
-      }))
+      const providers = verificationProviders(runtime)
       const verifySettings = await readVerifySettings(dataRoot)
       const verifyEngine = await getPangeaVerifyBridgeStatus({ dataRoot, packDir: verifySettings.knowledge_pack_dir })
       const trainerSessions = await readTrainerSessions(dataRoot)
@@ -596,7 +669,25 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       const input = await requestJson(req)
       const dataRoot = await resolveRoot({ cwd: input.cwd, dataRoot: input.data_root })
       const action = input.action
+      if (action === 'start_case') {
+        const { runId, targets, risks, references } = await resolveCaseTargets(dataRoot, input, readRun)
+        for (const target of targets) {
+          if (target.execution_readiness === 'needs_instrumentation') {
+            throw caseRequestError(`「${target.title}」需要打桩，请使用对应构建复测`, 409)
+          }
+          if (!target.steps?.length) throw caseRequestError(`「${target.title}」缺少原始用例步骤`, 409)
+        }
+        const task = await service.start({
+          mode: 'case', dataRoot, cwd: input.cwd, run_id: runId, targets,
+          environment_id: input.environment_id, provider_id: input.provider_id, agent_model: input.agent_model,
+          name: targets.length === 1 ? `核验 · ${targets[0].title}` : `批量核验 · ${targets.length} 条用例`,
+          instructions: input.instructions, analysis_context: risks.length ? { risks } : null,
+          tool_reference_files: await readFrozenToolReferenceFiles(dataRoot, runId), reference_items: references,
+        })
+        return json(res, 202, { status: 'ok', task, locks: service.getLocks() })
+      }
       if (action === 'start') {
+        if (input.mode === 'case') throw caseRequestError('请从原始用例发起核验')
         const referenceWarnings = []
         let enriched = { ...input, dataRoot }
         if (Object.hasOwn(input, 'case_keys')) {

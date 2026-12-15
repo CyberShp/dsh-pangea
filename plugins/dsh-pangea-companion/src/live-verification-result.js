@@ -4,15 +4,150 @@ const posixPath = value => String(value ?? '').replaceAll('\\', '/')
 
 export const LIVE_VERDICT_VALUES = Object.freeze(['confirmed', 'excluded', 'not_triggered', 'blocked'])
 
+export const CASE_RESULT_SCHEMA = 'live-case-result-v1'
+export const CASE_RESULT_SCHEMA_EXAMPLE = JSON.stringify({
+  schema_version: CASE_RESULT_SCHEMA,
+  summary: '总体核验摘要',
+  items: [{
+    target_key: '<输入中的target_key>', business_outcome: 'met|not_met|inconclusive|not_run',
+    observed_behavior: '本次对象与实际结果', evidence_command_ids: ['cmd-0001'],
+    steps: [{ step_index: 1, observation: '对应原步骤的实际观察', evidence_command_ids: ['cmd-0001'] }],
+    coverage: { outcome: 'unverified', observation: '缺少目标分支的独立证据', evidence_command_ids: [] },
+    cleanup_verified: false, notes: '未决原因或补充说明',
+  }],
+})
+export const CASE_RESULT_INSTRUCTIONS = [
+  '每个 target_key 各提交一项业务结果，不填风险 verdict。按原用例判断 met（满足，包括符合预期的拒绝）、not_met（不满足）、inconclusive（已尝试但触发或证据不足）、not_run（未执行）。',
+  '满足或不满足都要记录实际观察并引用本次目标的业务回执，不能仅引用预检、拦截、超时或清理。不同目标不得共用业务证据。未决或未执行可无回执，写明原因。',
+  'steps 按原步骤从 1 编号，每项写观察和真实回执。met 需要覆盖全部步骤。步骤未做完时按事实记录已做的部分和未决原因。每个变体单独执行、观察和清理。cleanup_verified 仅在回读核实后填 true。',
+  '覆盖与业务分开。coverage 可省略，默认有覆盖要求时未证实（unverified），否则不要求（not_required）。声明命中（hit）或可靠观测下未命中（not_hit）须在 coverage.observation 逐字摘录相应覆盖实录，并单列其 evidence_command_ids。业务成功不能证明分支命中。',
+].join('\n')
+
+const text = value => typeof value === 'string' ? value.trim() : ''
+const evidenceIdsOf = obj => Array.isArray(obj?.evidence_command_ids)
+  ? [...new Set(obj.evidence_command_ids.map(text).filter(Boolean))]
+  : []
+
+// Worker turns first validate against the gateway's live ID set. CLI submission
+// and final acceptance also check the actual receipts from this verification.
+function caseReceipts(transcript, verifyId) {
+  if (!Array.isArray(transcript)) return null
+  const receipts = new Map()
+  for (const row of transcript) {
+    const id = text(row?.command_id)
+    if (!id || (verifyId && row.session_id != null && row.session_id !== verifyId)) continue
+    receipts.set(id, receipts.has(id) ? null : row)
+  }
+  return receipts
+}
+
+function isBusinessReceipt(row) {
+  if (row.blocked || row.timed_out || row.error || (row.phase && row.phase !== 'worker')) return false
+  // A product rejection may be the expected response. Transport failure alone
+  // cannot demonstrate a product result.
+  return row.success === true || (Number.isInteger(row.exit_code) && row.exit_code >= 0) || row.status_code > 0
+    || (row.kind === 'bg-read' && Boolean(text(row.stdout)))
+}
+
+function hasCoverageEvidence(coverage, receipts) {
+  if (!coverage.observation || !coverage.evidence_command_ids.length) return false
+  if (!receipts) return true
+  return coverage.evidence_command_ids.some(id => {
+    const row = receipts.get(id)
+    return isBusinessReceipt(row)
+      && [row.stdout, row.stderr, row.body].some(value => text(value).includes(coverage.observation))
+  })
+}
+
+function validateCaseItem(item, target, { receipts, validCommandIds, owners }) {
+  const key = text(item.target_key)
+  const error = message => ({ ok: false, error: `items[${key}] ${message}` })
+  const outcome = text(item.business_outcome)
+  if (!['met', 'not_met', 'inconclusive', 'not_run'].includes(outcome)) return error('business_outcome 无效')
+  const decisive = outcome === 'met' || outcome === 'not_met'
+  const observed = text(item.observed_behavior)
+  const notes = text(item.notes)
+  const steps = []
+  if (item.steps != null && !Array.isArray(item.steps)) return error('steps 必须是数组')
+  const stepCount = target?.steps?.length || target?.step_pairs?.length
+  const seenSteps = new Set()
+  for (const step of item.steps ?? []) {
+    const index = step?.step_index
+    if (!Number.isInteger(index) || index < 1 || (stepCount && index > stepCount) || seenSteps.has(index)) {
+      return error('step_index 必须对应原用例的步骤，从 1 开始且不能重复')
+    }
+    seenSteps.add(index)
+    const observation = text(step.observation)
+    const evidence = evidenceIdsOf(step)
+    if (!observation || !evidence.length) return error(`步骤 ${index} 需提供 observation 和 evidence_command_ids`)
+    steps.push({ step_index: index, observation, evidence_command_ids: evidence })
+  }
+
+  const ids = [...new Set([...evidenceIdsOf(item), ...steps.flatMap(step => step.evidence_command_ids)])]
+  const required = Boolean(target?.coverage_refs?.length)
+  if (item.coverage != null && (typeof item.coverage !== 'object' || Array.isArray(item.coverage))) {
+    return error('coverage 必须是对象')
+  }
+  const coverage = {
+    outcome: item.coverage?.outcome ?? (required ? 'unverified' : 'not_required'),
+    observation: text(item.coverage?.observation),
+    evidence_command_ids: evidenceIdsOf(item.coverage),
+  }
+  if (!['hit', 'not_hit', 'unverified', 'not_required'].includes(coverage.outcome)
+      || (required && coverage.outcome === 'not_required')) return error('coverage.outcome 与用例覆盖要求不符')
+  const measured = ['hit', 'not_hit'].includes(coverage.outcome)
+  for (const id of new Set([...ids, ...coverage.evidence_command_ids])) {
+    const row = receipts?.get(id)
+    if (row === null) return error(`实录中 command_id「${id}」重复`)
+    if ((receipts && !row) || (validCommandIds && !validCommandIds.has(id)) || (!receipts && !validCommandIds)) {
+      return error(`本次核验不存在 command_id「${id}」`)
+    }
+    if (row?.target_key && row.target_key !== key) return error(`回执「${id}」属于其他目标`)
+    if ((!decisive && !measured) || (row && !isBusinessReceipt(row))) continue
+    if (owners.has(id)) return error(`不能与「${owners.get(id)}」共用业务回执「${id}」`)
+    owners.set(id, key)
+  }
+  const hasReceipt = list => list.length && (!receipts || list.some(id => isBusinessReceipt(receipts.get(id))))
+  if (decisive && (!hasReceipt(ids) || (!observed && !steps.length))) {
+    return error('确认业务结果需提供实际观察和有效业务回执 evidence_command_ids')
+  }
+  if (outcome === 'met' && stepCount && seenSteps.size !== stepCount) {
+    return error('未提供原用例全部步骤的回执，不能确认满足预期')
+  }
+  if (outcome === 'met' && steps.some(step => !hasReceipt(step.evidence_command_ids))) {
+    return error('步骤证据中缺少有效业务回执，不能确认满足预期')
+  }
+  if (!decisive && !observed && !notes) return error('未决或未执行需在 observed_behavior 或 notes 中说明原因')
+  if (measured && !hasCoverageEvidence(coverage, receipts)) {
+    return error('判定覆盖命中或未命中需在 coverage.observation 摘录本次覆盖实录并提供对应回执')
+  }
+
+  return { ok: true, value: {
+    target_key: key, business_outcome: outcome, observed_behavior: observed, evidence_command_ids: ids,
+    steps, coverage, cleanup_verified: item.cleanup_verified === true, notes,
+  } }
+}
+
 // Draft validation deliberately retains zero counters. The confirmation step
 // checks the saved transcript and the operator’s review before any pass.
-export function validateVerificationResult(result, { targetKeys = [], validCommandIds = new Set(), requireNonZeroHits = false, pointIdsByTarget = null } = {}) {
+export function validateVerificationResult(result, options = {}) {
+  const { mode, targets = [], targetKeys = targets.map(t => t.target_key), validCommandIds = new Set() } = options
   if (!result || typeof result !== 'object' || Array.isArray(result)) {
     return { ok: false, error: '结果 JSON 必须是对象' }
   }
   if (!Array.isArray(result.items) || result.items.length === 0) {
     return { ok: false, error: '结果 JSON 必须包含非空 items 数组' }
   }
+  const isCase = mode === 'case'
+  if (isCase && !targetKeys.length) return { ok: false, error: '缺少本次业务核验目标' }
+  if (isCase && result.schema_version != null && result.schema_version !== CASE_RESULT_SCHEMA) {
+    return { ok: false, error: '不支持的业务核验结果版本' }
+  }
+  const caseContext = isCase ? {
+    receipts: caseReceipts(options.transcript, options.verifyId),
+    validCommandIds: options.validCommandIds,
+    owners: new Map(),
+  } : null
   const expectedSet = new Set(targetKeys)
   const seen = new Set()
   const normalizedItems = []
@@ -25,14 +160,18 @@ export function validateVerificationResult(result, { targetKeys = [], validComma
     }
     if (seen.has(targetKey)) return { ok: false, error: `items[].target_key「${targetKey}」重复` }
     seen.add(targetKey)
+    if (isCase) {
+      const checked = validateCaseItem(item, targets.find(t => t.target_key === targetKey), caseContext)
+      if (!checked.ok) return checked
+      normalizedItems.push(checked.value)
+      continue
+    }
     const verdict = typeof item.verdict === 'string' ? item.verdict.trim() : ''
     if (!LIVE_VERDICT_VALUES.includes(verdict)) {
       return { ok: false, error: `items[${targetKey}].verdict 无效（须为 ${LIVE_VERDICT_VALUES.join(' / ')}）` }
     }
     const hits = typeof item.hits === 'string' ? item.hits.trim() : ''
-    const evidenceIds = Array.isArray(item.evidence_command_ids)
-      ? [...new Set(item.evidence_command_ids.map(v => typeof v === 'string' ? v.trim() : '').filter(Boolean))]
-      : []
+    const evidenceIds = evidenceIdsOf(item)
     if (verdict !== 'blocked' && evidenceIds.length === 0) {
       return { ok: false, error: `items[${targetKey}] 给出 ${verdict} 结论时必须提供至少一条真实 evidence_command_ids` }
     }
@@ -57,6 +196,7 @@ export function validateVerificationResult(result, { targetKeys = [], validComma
   return {
     ok: true,
     value: {
+      ...(isCase ? { schema_version: CASE_RESULT_SCHEMA } : {}),
       summary: typeof result.summary === 'string' ? result.summary.trim() : '',
       items: normalizedItems,
       ...(Array.isArray(result.card_feedback) && result.card_feedback.length ? { card_feedback: result.card_feedback } : {}),

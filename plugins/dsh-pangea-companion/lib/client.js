@@ -3806,6 +3806,12 @@ window.__ModuleLoader__.load({
 
     const ACTIVE_STATUSES = new Set(['preflight', 'running'])
     const TRANSCRIPT_PAGE_SIZE = 20
+    const LIVE_API = '/api/pangea-companion/live-verification'
+    const CASE_OUTCOMES = { met: '满足预期', not_met: '不满足预期', inconclusive: '未决', not_run: '未执行' }
+    const CASE_COVERAGE = { hit: '已命中', not_hit: '未命中', unverified: '未证实', not_required: '不要求' }
+    const RECEIPT_PHASES = { preflight: '现场预检', worker: '业务执行', cleanup: '环境清理', post_check: '恢复检查' }
+    const taskModeLabel = task => task.mode === 'case' ? '用例核验' : task.mode === 'direct_risk' ? '免打桩直测' : '打桩实锤'
+    const taskStatusLabel = task => task.mode === 'case' && task.status === 'completed' ? '结果已保存' : LIVE_STATUS_LABELS[task.status] || task.status
 
     const LV_CSS = `
       .pangea-lv { min-width: 0; font-size: 13px; color: var(--pangea-ink, #1d232a); padding: 18px 24px 24px; }
@@ -3950,6 +3956,321 @@ window.__ModuleLoader__.load({
     ]
 
     const SHOW_VERIFY_EXPERT_UI = true
+
+    function receiptBody(h, entry) {
+      return h('div', null,
+        entry.error ? h('div', { className: 'pangea-lv-banner danger' }, entry.error) : null,
+        [entry.command, entry.stdout, entry.stderr, entry.body].map((value, i) => value
+          ? h('pre', { key: i, className: 'pangea-lv-pre', style: i === 2 ? { color: '#9c2330' } : null },
+            typeof value === 'string' ? value : JSON.stringify(value, null, 2)) : null))
+    }
+
+    function caseStepAction(target, index) {
+      const step = target?.steps?.[index - 1]
+      const text = typeof step === 'string' ? step : step?.action
+      return typeof text === 'string' ? text : ''
+    }
+
+    function caseVariantLabel(target, row) {
+      const index = row?.variant_index ?? target?.variant_index
+      if (!Number.isInteger(index)) return ''
+      const id = target?.variants?.[target.variant_index != null ? 0 : index]?.variant_id
+      return '变体 ' + (index + 1) + (id ? ' · ' + id : '')
+    }
+
+    function renderCaseDiagnostics(h, task, receipts, selectedKeys) {
+      const references = (task.skill_context || []).filter(row => !selectedKeys || selectedKeys.includes(row.target_key))
+      const warnings = task.reference_warnings || []
+      const cleanup = task.cleanup?.steps || []
+      const post = task.cleanup?.post_check
+      if (!references.length && !warnings.length && !cleanup.length && !post) return null
+      const receipt = id => {
+        const entry = receipts.get(id)
+        if (!id) return null
+        return entry ? h('details', null, h('summary', null, '查看回执 · ' + id), receiptBody(h, entry))
+          : h('small', null, id + ' · 未载入原文')
+      }
+      return h('details', { 'data-testid': 'case-diagnostics' },
+        h('summary', null, '本次依据与清理记录' + (warnings.length ? ' · ' + warnings.length + ' 条提醒' : '')),
+        warnings.map((warning, i) => h('p', { key: i, className: 'pangea-lv-banner warn' }, warning)),
+        references.map((row, index) => h('div', { key: JSON.stringify([row.target_key, index]) },
+          h('strong', null, [row.target_key, caseVariantLabel(task.targets?.find(t => t.target_key === row.target_key), row),
+            (row.skills || []).join('、')].filter(Boolean).join(' · ')),
+          row.scope?.label ? h('div', null, row.scope.label) : null,
+          h('ul', null, (row.sources || []).map((source, i) => h('li', { key: i },
+            [source.kind, source.location, source.line != null && '第 ' + source.line + ' 行'].filter(Boolean).join(' · '),
+            source.sha256 ? h('div', null, h('code', null, 'SHA-256 ' + source.sha256)) : null))))),
+        cleanup.length || post ? h('div', null,
+          h('strong', null, '任务清理与恢复检查'),
+          h('ol', null, cleanup.map((step, index) => h('li', { key: index },
+            [step.ok === true ? '已执行' : step.ok === false ? '失败' : '待确认', step.target, step.description, step.error].filter(Boolean).join(' · '),
+            receipt(step.command_id)))),
+          post ? h('div', null,
+            post.process_alive === false ? '未找到原进程' : post.pid_changed ? '进程已变化' : post.process_alive ? '进程存活' : '进程状态未确认',
+            receipt(post.command_id)) : null) : null)
+    }
+
+    // A case reports business, coverage and restoration independently. There is no
+    // implicit risk verdict, even when all business expectations are satisfied.
+    function renderCaseAttempt(h, task, transcript, selectedKeys = null) {
+      const active = ACTIVE_STATUSES.has(task.status)
+      const results = (task.case_results || []).filter(row => !selectedKeys || selectedKeys.includes(row.target_key))
+      const receipts = new Map((transcript || []).filter(row => !row.session_id || row.session_id === task.id)
+        .map(row => [row.command_id, row]))
+      const post = task.cleanup?.post_check
+      const failed = task.cleanup?.status === 'failed' || task.cleanup?.steps?.some(step => step.ok === false)
+      const changed = post?.pid_changed || post?.process_alive === false
+      const progress = task.progress
+      const stepLabel = progress?.step_index ? '第 ' + progress.step_index + ' 步' : ''
+      const runningTarget = task.targets?.find(t => t.target_key === progress?.target_key) ||
+        (task.targets?.length === 1 ? task.targets[0] : null)
+      const summary = progress?.message || (task.status === 'preflight' ? '正在核对环境和用例条件' : '正在执行用例，等待业务回执')
+      return h('div', { className: 'pangea-case-attempt', 'data-testid': 'case-attempt' },
+        h('div', { role: 'status' }, h('strong', null, taskStatusLabel(task)),
+          ' · ', [task.environment?.name || '环境未记录', task.environment?.host_ip, task.environment?.array_ip].filter(Boolean).join(' · '),
+          task.created_at ? ' · ' + new Date(task.created_at).toLocaleString() : '',
+          active ? ' · ' + [task.targets?.length > 1 && (runningTarget?.title || progress?.target_key), caseVariantLabel(runningTarget, progress),
+            stepLabel && !summary.includes(stepLabel) && stepLabel, summary,
+            stepLabel && caseStepAction(runningTarget, progress.step_index)].filter(Boolean).join(' · ') : ''),
+        task.error ? h('div', { role: 'alert', className: 'pangea-lv-banner danger' }, task.error) : null,
+        changed ? h('div', { role: 'alert', className: 'pangea-lv-banner warn' },
+          post.process_alive === false ? '恢复检查未找到原进程，请核对环境。' : '恢复检查发现进程已变化，请核对环境。') : null,
+        !active && !results.length ? h('p', null, failed ? '环境恢复失败，未取得业务结论。' :
+          task.preflight?.ok === false ? '预检未通过，用例未执行。' : '未取得业务结论，环境恢复未确认。') : null,
+        results.map(row => {
+          const target = task.targets?.find(t => t.target_key === row.target_key)
+          const variant = caseVariantLabel(target, row)
+          const variantIndex = row.variant_index ?? target?.variant_index
+          const recovery = failed ? '失败' : !changed && task.cleanup?.status === 'ok' && row.cleanup_verified === true ? '已核实' : '未确认'
+          const steps = row.steps || []
+          const ids = [...new Set([...(row.evidence_command_ids || []), ...(row.coverage?.evidence_command_ids || []),
+            ...steps.flatMap(step => step.evidence_command_ids || [])])]
+          return h('section', { key: JSON.stringify([row.target_key, variantIndex]),
+            'aria-label': ['业务核验结果', row.target_key, variant].filter(Boolean).join(' ') },
+            results.length > 1 || variant ? h('strong', null, [target?.title || row.target_key, variant].filter(Boolean).join(' · ')) : null,
+            h('div', { className: 'pangea-lv-strip', style: { margin: '8px 0' } },
+              h('span', null, '业务 · ' + (CASE_OUTCOMES[row.business_outcome] || '未决')),
+              h('span', null, '覆盖 · ' + (CASE_COVERAGE[row.coverage?.outcome] || '未证实')),
+              h('span', { style: recovery !== '已核实' ? { color: '#9c2330' } : undefined }, '环境恢复 · ' + recovery),
+              h('span', null, '风险 · 未作判定')),
+            [row.observed_behavior, row.coverage?.observation, row.notes].filter(Boolean).map((text, i) => h('div', { key: i }, text)),
+            h('details', null, h('summary', null, '步骤与依据 · ' + ids.length + ' 条回执'),
+              h('small', null, [task.run_id, row.target_key, task.id].join(' · ')),
+              steps.map(step => h('p', { key: step.step_index },
+                h('strong', null, '第 ' + step.step_index + ' 步 ' + caseStepAction(target, step.step_index)),
+                h('br'), step.observation, ' ', h('small', null, step.evidence_command_ids?.join('、')))),
+              ids.map(id => {
+                const entry = receipts.get(id)
+                if (!entry || (entry.target_key && entry.target_key !== (row.execution_target_key || row.target_key)) ||
+                    (entry.variant_index != null && entry.variant_index !== variantIndex)) return h('div', { key: id }, id + ' · 未载入原文')
+                return h('details', { key: id }, h('summary', null, id + ' · ' + (RECEIPT_PHASES[entry.phase] || '实录')), receiptBody(h, entry))
+              })))
+        }),
+        renderCaseDiagnostics(h, task, receipts, selectedKeys))
+    }
+
+    // Opening a case only reads project metadata and existing results. Model
+    // discovery is deferred to an explicit override or the server-side start.
+    function createCaseVerificationPanel(React) {
+      const h = React.createElement
+      function Session({ cwd, dataRoot, runId, cases, variantIndex, onVariant, settings, setSettings, onEnvironment, onReload }) {
+        const keys = cases.map(item => item.target_key)
+        const firstKey = keys[0]
+        const batch = keys.length > 1
+        const scope = { cwd, data_root: dataRoot, run_id: runId }
+        const query = new URLSearchParams({ ...scope, action: 'case_status', target_key: firstKey })
+        if (variantIndex != null) query.set('variant_index', String(variantIndex))
+        const statusUrl = LIVE_API + '?' + query.toString()
+        const [snapshot, setSnapshot] = React.useState(null)
+        const [readError, setReadError] = React.useState('')
+        const [failure, setFailure] = React.useState('')
+        const [busy, setBusy] = React.useState('')
+        const [revision, setRevision] = React.useState(0)
+        const { envId, instructions, provider, model } = settings
+        const [editing, setEditing] = React.useState(false)
+        const [models, setModels] = React.useState({ status: 'idle' })
+        const [past, setPast] = React.useState(null)
+        const writing = React.useRef(false)
+        const reload = () => setRevision(n => n + 1)
+        const changed = cases[0].hash && snapshot?.case_hash && cases[0].hash !== snapshot.case_hash
+        const current = changed ? null : snapshot?.task
+        const active = ACTIVE_STATUSES.has(current?.status)
+        const loaded = snapshot?.revision === revision && !readError
+        const environments = snapshot?.environments || []
+        const selected = environments.find(env => env.id === envId) || (!envId && environments.length === 1 ? environments[0] : null)
+        const chooseEnvironment = environments.length > 1 || (environments.length && !selected)
+        const holder = selected && (snapshot.locks?.[selected.host?.ip] || snapshot.locks?.[selected.array?.ip])
+        const providers = (snapshot?.providers || []).filter(p => p.registered && p.available !== false)
+        const providerId = (providers.find(p => p.id === provider) || providers[0])?.id || ''
+        const selectedModel = providerId === provider ? model : ''
+        const missingHash = cases.some(item => !item.hash)
+        const modelState = analysisExecutionState({ provider_id: providerId, agent_model: selectedModel }, providers, models, cwd)
+        const matchesCase = (task, hash) => task?.run_id === runId && task.mode === 'case' &&
+          task.targets?.some(t => t.target_key === firstKey && t.case_hash === hash && (t.variant_index ?? null) === variantIndex)
+
+        React.useEffect(() => {
+          if (changed) onReload?.()
+        }, [changed])
+
+        React.useEffect(() => {
+          if (!editing || !providerId) return
+          return loadAnalysisAgentModels({ providerId, cwd, onState: setModels })
+        }, [editing, providerId, cwd, revision])
+
+        // A late GET cannot roll the visible state back across a start or stop.
+        React.useEffect(() => {
+          if (busy) return
+          const controller = new AbortController()
+          const { signal } = controller
+          let timer
+          let envData
+          let pending
+          async function read() {
+            try {
+              // The Run and its history are stable during an attempt. Poll just
+              // the live task, then reconcile the source once the attempt ends.
+              if (pending) {
+                const params = new URLSearchParams({ cwd, data_root: dataRoot, verify_id: pending.id })
+                const detail = await apiRequest(LIVE_API + '?' + params, { signal })
+                if (signal.aborted || writing.current) return
+                if (detail.task?.id !== pending.id || !matchesCase(detail.task, pending.hash)) {
+                  throw new Error('核验记录与当前用例不一致，请刷新后重试。')
+                }
+                if (ACTIVE_STATUSES.has(detail.task.status)) {
+                  setSnapshot(prev => ({ ...prev, ...detail }))
+                  timer = setTimeout(read, 1500)
+                  return
+                }
+              }
+              const [res, env] = await Promise.all([
+                apiRequest(statusUrl, { signal }),
+                envData || apiRequest('/api/pangea-companion/environments', { signal }),
+              ])
+              if (signal.aborted || writing.current) return
+              envData = env
+              if (!res.case_hash) throw new Error('未取得用例版本，请刷新后重试。')
+              const task = res.task
+              if (task && !matchesCase(task, res.case_hash)) {
+                throw new Error('核验记录与当前用例不一致，请刷新后重试。')
+              }
+              // A selection can include cases with unrelated earlier attempts.
+              // Never display the first case's prior result as the whole batch.
+              const relevant = !batch || (task?.targets?.length === keys.length && cases.every(c =>
+                task.targets.some(t => t.target_key === c.target_key && t.case_hash === c.hash && t.variant_index == null)))
+              setSnapshot({ ...res, task: relevant ? task : null, environments: env.environments,
+                locks: res.locks || env.locks, revision })
+              setReadError('')
+              if (relevant && ACTIVE_STATUSES.has(task?.status)) {
+                pending = { id: task.id, hash: res.case_hash }
+                timer = setTimeout(read, 1500)
+              }
+            } catch (error) {
+              if (!signal.aborted && !writing.current) setReadError(error.message)
+            }
+          }
+          void read()
+          return () => { controller.abort(); clearTimeout(timer) }
+        }, [statusUrl, busy, revision])
+
+        const submit = async () => {
+          if (writing.current || (!active && actionBlocked)) return
+          const body = active ? { action: 'cancel', cwd, data_root: dataRoot, verify_id: current.id } : {
+            action: 'start_case', ...scope, environment_id: selected.id, provider_id: providerId, agent_model: selectedModel,
+            ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
+            ...(batch ? { target_keys: keys, expected_content_hashes: Object.fromEntries(cases.map(c => [c.target_key, c.hash])) }
+              : { target_key: firstKey, expected_content_hash: snapshot.case_hash }),
+            ...(variantIndex != null ? { variant_index: variantIndex } : {}),
+          }
+          writing.current = true
+          setBusy(body.action)
+          setEditing(false)
+          setPast(null)
+          setFailure('')
+          try {
+            await apiRequest(LIVE_API, { method: 'POST', body: JSON.stringify(body) })
+          } catch (error) {
+            // An interrupted response may have followed a successful launch.
+            // Reconcile with the server before offering a new attempt. Never replay.
+            setFailure(error.message)
+          } finally {
+            writing.current = false
+            reload()
+            setBusy('')
+          }
+        }
+        const loadPast = async id => {
+          setPast({ id })
+          try {
+            const params = new URLSearchParams({ cwd, data_root: dataRoot, verify_id: id })
+            const res = await apiRequest(LIVE_API + '?' + params)
+            if (res.task?.id !== id || !matchesCase(res.task, snapshot.case_hash)) throw new Error('该记录与当前用例不符。')
+            setPast(value => value?.id === id ? { id, ...res } : value)
+          } catch (error) {
+            setPast(value => value?.id === id ? { id, error: error.message } : value)
+          }
+        }
+        const history = !batch && snapshot?.history?.filter(t => t.id && t.id !== current?.id && matchesCase(t, snapshot.case_hash))
+        const actionBlocked = !loaded || !selected || holder || !providerId || changed || missingHash ||
+          (editing && !modelState.ready)
+        const envLabel = env => [env.name, env.host?.ip, env.array?.ip, env.id].filter(Boolean).join(' · ')
+        const extras = selected && [formatEndpointDataSummary(selected.host), formatEndpointDataSummary(selected.array)].filter(Boolean)
+        const action = busy === 'cancel' ? '正在停止并清理…' : busy ? '正在启动…' :
+          active ? (current.targets?.length > 1 ? '停止整批并清理（' + current.targets.length + ' 条）' : '停止并清理')
+            : batch ? '核验所选 ' + keys.length + ' 条' : current ? '再次核验' : '开始核验'
+        return h('section', { 'aria-label': '用例真机核验', 'data-testid': 'case-verification', className: 'pangea-lv pangea-lv-card',
+          style: { minWidth: 0, padding: '12px 16px', margin: '10px 0', lineHeight: 1.65, overflowWrap: 'anywhere' } },
+          h('style', null, LV_CSS),
+          h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
+            h('strong', null, '真机核验'),
+            !active && loaded && !chooseEnvironment && selected ? h('span', null, envLabel(selected)) : null,
+            !active && loaded && chooseEnvironment ? h('select', { 'aria-label': '本次核验环境', value: selected?.id || '',
+              disabled: Boolean(busy), style: { width: 'auto', maxWidth: '100%' }, onChange: e => setSettings({ ...settings, envId: e.target.value }) },
+              h('option', { value: '' }, '请选择测试环境'), environments.map(env => h('option', { key: env.id, value: env.id }, envLabel(env)))) : null,
+            !batch && cases[0].variants?.length ? h('select', { 'aria-label': '核验参数变体', value: variantIndex ?? '',
+              style: { width: 'auto', maxWidth: '100%' }, disabled: Boolean(busy || active),
+              onChange: e => onVariant(e.target.value === '' ? null : Number(e.target.value)) },
+              h('option', { value: '' }, '全部变体（' + cases[0].variants.length + '）'),
+              cases[0].variants.map((variant, i) => h('option', { key: i, value: i }, (i + 1) + ' · ' + (variant.variant_id || variant.input || '参数变体')))) : null,
+            !snapshot && !readError ? h('span', { role: 'status' }, '正在读取用例与已有结果…') : null,
+            h('span', { style: { flex: 1 } }),
+            !active && loaded && !environments.length ? h('button', { type: 'button', className: 'lv-btn primary', onClick: onEnvironment }, '配置测试环境')
+              : h('button', { type: 'button', className: 'lv-btn ' + (active ? 'danger' : 'primary'),
+                disabled: Boolean(busy || (!active && actionBlocked)), onClick: submit }, action)),
+          selected && !active && extras.length ? h('small', null, extras.join(' · ')) : null,
+          loaded && !active && !environments.length ? h('p', null, '尚未配置测试环境，配置后返回本用例即可。') : null,
+          holder && !active ? h('div', { role: 'status' }, '当前环境正在使用，请等待该任务结束或选择其他环境。') : null,
+          (readError || failure) ? h('div', { role: 'alert' }, readError || failure) : null,
+          changed || missingHash || readError || failure ? h('div', { role: 'status' }, changed ? '用例已变更，请刷新原用例后再核验。' : missingHash ? '正在核对所选用例版本。' : '',
+            h('button', { type: 'button', className: 'pangea-lv-link', onClick: onReload }, '刷新原用例')) : null,
+          !active && loaded && !providerId ? h('div', { role: 'alert' }, '暂无可用执行器，请检查 Agent 设置。') : null,
+          !active && loaded && providerId && selected ? h('details', { open: editing, onToggle: e => setEditing(e.currentTarget.open) },
+            h('summary', { style: { cursor: 'pointer' } }, '执行设置 · ' + (providers.find(p => p.id === providerId)?.label || providerId)
+              + ' · ' + (selectedModel || '默认模型')),
+            h('div', { className: 'pangea-lv-grid' },
+              h('select', { 'aria-label': '用例执行器', value: providerId, onChange: e => setSettings({ ...settings, provider: e.target.value, model: '' }) },
+                providers.map(p => h('option', { key: p.id, value: p.id }, p.label || p.id))),
+              h('select', { 'aria-label': '用例执行模型', value: selectedModel, onChange: e => setSettings({ ...settings, model: e.target.value }) },
+                h('option', { value: '' }, '默认模型'), models.catalog?.models?.map(m => h('option', { key: m.id, value: m.id }, m.label || m.id)))),
+            h('small', null, modelState.message),
+            h('label', { className: 'pangea-lv-field' }, '本次附加约束（可选）',
+              h('textarea', { value: instructions, onChange: e => setSettings({ ...settings, instructions: e.target.value }) }))) : null,
+          !changed && current ? renderCaseAttempt(h, current, snapshot.transcript, keys) : null,
+          history?.length && !changed ? h('details', null,
+            h('summary', null, '历史尝试（' + history.length + '）'),
+            history.map(entry => h('div', { key: entry.id },
+              h('button', { type: 'button', className: 'pangea-lv-link', onClick: () => void loadPast(entry.id) },
+                [entry.created_at ? new Date(entry.created_at).toLocaleString() : '', entry.environment?.name, entry.id].filter(Boolean).join(' · ')))),
+            past?.task ? renderCaseAttempt(h, past.task, past.transcript, keys) : past?.error ? h('p', { role: 'alert' }, past.error) : null) : null,
+          readError || failure || holder || (loaded && (!environments.length || !providerId)) ? h('button', { type: 'button', className: 'pangea-lv-link',
+            disabled: Boolean(busy), onClick: reload }, '重新读取状态') : null)
+      }
+      return function CaseVerificationPanel(props) {
+        const [variant, setVariant] = React.useState(props.initialVariant ?? null)
+        const [settings, setSettings] = React.useState({ envId: '', instructions: '', provider: props.defaultProviderId, model: props.defaultAgentModel })
+        return h(Session, { ...props, key: variant ?? 'all', settings, setSettings, variantIndex: variant,
+          onVariant: index => { props.onVariant?.(index); setVariant(index) } })
+      }
+    }
 
     // The worker supplies a draft. These fields are edited only during review.
     function exclusionReview(h, item, target, transcript, update) {
@@ -4115,12 +4436,15 @@ window.__ModuleLoader__.load({
           }
         }, [availableProviders, querySuffix])
 
+        const detailRequest = React.useRef(0)
         const loadDetail = React.useCallback(async verifyId => {
           if (!verifyId) return
+          const request = ++detailRequest.current
           try {
             const params = new URLSearchParams(querySuffix)
             params.set('verify_id', verifyId)
             const res = await apiRequest(`/api/pangea-companion/live-verification?${params.toString()}`)
+            if (detailRequest.current !== request || res.task?.id !== verifyId) return
             setActiveTask(res.task)
             setTranscript(Array.isArray(res.transcript) ? res.transcript : [])
             if (res.locks) setLocks(res.locks)
@@ -4129,7 +4453,7 @@ window.__ModuleLoader__.load({
               ? prev
               : sourceVerdicts.map(v => ({ ...v, _verify_id: verifyId })))
           } catch (reason) {
-            setError(reason instanceof Error ? reason.message : String(reason))
+            if (detailRequest.current === request) setError(reason instanceof Error ? reason.message : String(reason))
           }
         }, [querySuffix])
 
@@ -4187,6 +4511,13 @@ window.__ModuleLoader__.load({
         React.useEffect(() => {
           if (!draft || !draft.requestId || draft.requestId === lastDraftReq.current) return
           lastDraftReq.current = draft.requestId
+          if (draft.mode === 'configure_environment') {
+            setTab('environments')
+            setSubView('list')
+            openNewEnvDrawer()
+            onConsumeDraft?.()
+            return
+          }
           setTab('tasks')
           setSubView('create')
           setSelectedDirectKeys([])
@@ -4762,7 +5093,8 @@ window.__ModuleLoader__.load({
             activeTask.gateway_calls_used || 0,
             transcript.filter(t => t.phase === 'worker' && ['exec', 'bg-start', 'interactive', 'http'].includes(t.kind)).length,
           )
-          const canConfirm = ['completed', 'blocked', 'confirmed'].includes(activeTask.status) && verdictDrafts.length > 0
+          const isCase = activeTask.mode === 'case'
+          const canConfirm = !isCase && ['completed', 'blocked', 'confirmed'].includes(activeTask.status) && verdictDrafts.length > 0
           const activeIdx = Math.min(selectedVerdictIdx, Math.max(0, verdictDrafts.length - 1))
           const currentVerdict = verdictDrafts[activeIdx] || null
           const needsEvidence = activeTask.mode !== 'direct_risk'
@@ -4787,9 +5119,9 @@ window.__ModuleLoader__.load({
                 h('div', null,
                   h('h3', { style: { margin: 0, fontSize: 15 } }, activeTask.name),
                   h('div', { style: { fontSize: 12, color: '#5e6773', marginTop: 3 } },
-                    `${activeTask.id} · ${activeTask.environment?.name || ''} · ${activeTask.mode === 'direct_risk' ? '免打桩直测' : '打桩实锤'}`)),
+                    `${activeTask.id} · ${activeTask.environment?.name || ''} · ${taskModeLabel(activeTask)}`)),
                 h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-                  h('span', { className: `pangea-lv-pill ${statusTone(activeTask.status)}` }, LIVE_STATUS_LABELS[activeTask.status] || activeTask.status),
+                  h('span', { className: `pangea-lv-pill ${isCase && activeTask.status === 'completed' ? 'info' : statusTone(activeTask.status)}` }, taskStatusLabel(activeTask)),
                   ACTIVE_STATUSES.has(activeTask.status) ? h('button', { type: 'button', className: 'lv-btn danger', disabled: busy, onClick: () => void handleCancelActive() }, '停止并清理') : null,
                   h('button', { type: 'button', className: 'lv-btn', onClick: () => void loadDetail(activeTask.id) }, '刷新'),
                   h('button', { type: 'button', className: 'lv-btn', onClick: () => setSubView('list') }, '返回列表'))),
@@ -4825,7 +5157,7 @@ window.__ModuleLoader__.load({
                     h('button', { type: 'button', className: 'lv-btn', disabled: busy, style: { marginLeft: 8 }, onClick: () => void handleRetrySync() }, '仅补回填'))
                 : activeTask.sync_warnings?.length && !activeTask.sync_revision
                   ? h('p', null, '旧归档未记录回填范围，请人工核对来源任务。') : null,
-              Array.isArray(activeTask.reference_warnings) && activeTask.reference_warnings.length
+              !isCase && Array.isArray(activeTask.reference_warnings) && activeTask.reference_warnings.length
                 ? h('div', { className: 'pangea-lv-banner warn' }, `关联分析参考告警：${activeTask.reference_warnings.join('；')}`) : null,
               (!activeTask.cleanup && Array.isArray(activeTask.registered_cleanups) && activeTask.registered_cleanups.length && !ACTIVE_STATUSES.has(activeTask.status))
                 ? h('div', { className: 'pangea-lv-banner danger' },
@@ -4857,7 +5189,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'pangea-lv-card', style: { marginBottom: 0 } },
               h('div', { className: 'pangea-lv-subtabs' },
                 h('div', { className: 'pangea-lv-tabs', role: 'tablist' },
-                  h('button', { type: 'button', role: 'tab', 'aria-selected': detailTab === 'verdicts', onClick: () => setDetailTab('verdicts') }, `核验结论（${verdictDrafts.length}）`),
+                  h('button', { type: 'button', role: 'tab', 'aria-selected': detailTab === 'verdicts', onClick: () => setDetailTab('verdicts') }, isCase ? '用例结果' : `核验结论（${verdictDrafts.length}）`),
                   h('button', { type: 'button', role: 'tab', 'aria-selected': detailTab === 'transcript', onClick: () => setDetailTab('transcript') }, `SSH 命令实录（${transcript.length}）`),
                   h('button', { type: 'button', role: 'tab', 'aria-selected': detailTab === 'checks', onClick: () => setDetailTab('checks') }, '预检与清理明细')),
                 detailTab === 'transcript'
@@ -4910,7 +5242,7 @@ window.__ModuleLoader__.load({
                   : null),
 
               detailTab === 'verdicts' ? (
-                !canConfirm
+                isCase ? renderCaseAttempt(h, activeTask, transcript) : !canConfirm
                   ? h('p', { style: { color: '#5e6773', margin: '8px 0' } }, ACTIVE_STATUSES.has(activeTask.status) ? '核验执行中，完成后将在此生成四态结论草稿…' : '暂无待确认结论。')
                   : h('div', null,
                       h('div', { className: verdictDrafts.length > 1 ? 'pangea-lv-split' : '' },
@@ -4978,10 +5310,8 @@ window.__ModuleLoader__.load({
                           h('code', { style: { marginRight: 8 } }, entry.command_id),
                           h('span', { className: `pangea-lv-pill ${entry.blocked ? 'danger' : entry.exit_code === 0 ? 'good' : 'warn'}`, style: { marginRight: 8 } },
                             entry.blocked ? '已拦截' : `${entry.target} · exit ${entry.exit_code ?? '—'}`),
-                          entry.command || entry.kind),
-                        entry.error ? h('div', { className: 'pangea-lv-banner danger' }, entry.error) : null,
-                        entry.stdout ? h('pre', { className: 'pangea-lv-pre' }, entry.stdout) : null,
-                        entry.stderr ? h('pre', { className: 'pangea-lv-pre', style: { color: '#9c2330' } }, entry.stderr) : null)))
+                          RECEIPT_PHASES[entry.phase] || entry.kind || '实录'),
+                        receiptBody(h, entry))))
               ) : (
                 h('div', { className: 'pangea-lv-scroll' },
                   h('h4', { style: { margin: '0 0 6px', fontSize: 13 } }, 'Stage-0 在位预检明细'),
@@ -5010,17 +5340,20 @@ window.__ModuleLoader__.load({
             h('h3', { style: { margin: 0, fontSize: 15 } }, `真机核验任务（${tasks.length}）`),
             h('button', { type: 'button', className: 'lv-btn primary', onClick: () => setSubView('create') }, '新建真机核验')),
           !tasks.length
-            ? h('p', { style: { color: '#5e6773', margin: 0 } }, '暂无真机核验记录。打桩推送并手动完成出包、烧包后，点击“新建真机核验”上真机实锤风险。')
+            ? h('p', { style: { color: '#5e6773', margin: 0 } }, '暂无真机核验记录。请在分析用例中开始核验，也可在这里新建风险或构建核验。')
             : h('table', { className: 'pangea-lv-table', 'aria-label': '真机核验任务列表' },
                 h('thead', null, h('tr', null, ...['名称', '模式', '目标环境', '状态', '结论概览', '创建时间'].map(t => h('th', { key: t }, t)))),
                 h('tbody', null, tasks.map(task => {
                   const verdicts = task.confirmed_verdicts?.length ? task.confirmed_verdicts : (task.draft_verdicts || [])
-                  const summaryText = verdicts.length ? verdicts.map(v => `${v.target_key}:${LIVE_VERDICT_LABELS[v.verdict] || v.verdict}`).join(' / ') : '—'
+                  const summaryText = task.mode === 'case'
+                    ? (task.case_results || []).map(row => [row.target_key, caseVariantLabel(task.targets?.find(t => t.target_key === row.target_key), row),
+                      CASE_OUTCOMES[row.business_outcome] || '未决'].filter(Boolean).join(' · ')).join(' / ') || task.progress?.message || '—'
+                    : verdicts.length ? verdicts.map(v => `${v.target_key}:${LIVE_VERDICT_LABELS[v.verdict] || v.verdict}`).join(' / ') : '—'
                   return h('tr', { key: task.id },
-                    h('td', null, h('button', { type: 'button', className: 'pangea-lv-link', onClick: () => { setActiveTask(task); setTranscriptPage(1); setFocusedCmdId(''); setSelectedVerdictIdx(0); setDetailTab('verdicts'); setSubView('detail'); void loadDetail(task.id) } }, task.name || task.id)),
-                    h('td', null, task.mode === 'direct_risk' ? '免打桩直测' : '打桩实锤'),
+                    h('td', null, h('button', { type: 'button', className: 'pangea-lv-link', onClick: () => { setActiveTask(task); setTranscript([]); setVerdictDrafts([]); setTranscriptPage(1); setFocusedCmdId(''); setSelectedVerdictIdx(0); setDetailTab('verdicts'); setSubView('detail'); void loadDetail(task.id) } }, task.name || task.id)),
+                    h('td', null, taskModeLabel(task)),
                     h('td', null, task.environment?.name || '—'),
-                    h('td', null, h('span', { className: `pangea-lv-pill ${statusTone(task.status)}` }, LIVE_STATUS_LABELS[task.status] || task.status),
+                    h('td', null, h('span', { className: `pangea-lv-pill ${task.mode === 'case' && task.status === 'completed' ? 'info' : statusTone(task.status)}` }, taskStatusLabel(task)),
                       task.pending_sync_targets?.length > 0 ? h('span', { className: 'pangea-lv-pill warn' }, `待回填 ${task.pending_sync_targets.length} 条`) : null),
                     h('td', null, summaryText),
                     h('td', null, task.created_at ? new Date(task.created_at).toLocaleString() : ''))
@@ -5423,7 +5756,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    return { LIVE_VERDICT_LABELS, LIVE_STATUS_LABELS, TRANSCRIPT_PAGE_SIZE, createLiveVerificationWorkspace }
+    return { LIVE_VERDICT_LABELS, LIVE_STATUS_LABELS, TRANSCRIPT_PAGE_SIZE, createCaseVerificationPanel, createLiveVerificationWorkspace }
     })()
 
     const __riskIncrementalInsights = (() => {
@@ -8258,6 +8591,7 @@ window.__ModuleLoader__.load({
     const FaultInjectionHome = __faultInjectionView.createFaultInjectionHome(React)
     const FaultInjectionBuild = __faultInjectionView.createFaultInjectionBuild(React)
     const LiveVerificationWorkspace = __liveVerificationView.createLiveVerificationWorkspace(React)
+    const CaseVerificationPanel = __liveVerificationView.createCaseVerificationPanel(React)
     const { classifyRiskGrounding, summarizeIncrementalInputs } = __riskIncrementalInsights
     function sourceFirstRecordBody(body) {
       if (body == null) return ''
@@ -12368,6 +12702,7 @@ window.__ModuleLoader__.load({
       const [caseReviewOrder, setCaseReviewOrder] = React.useState([])
       const reviewScope = `${cwd}\u0000${snapshot?.data_root ?? ''}\u0000${current?.run_id ?? ''}`
       const activeReviewScope = React.useRef(reviewScope)
+      const verificationVariants = React.useRef(new Map())
       activeReviewScope.current = reviewScope
       const reviews = caseReview?.scope === reviewScope ? caseReview : null
       const reviewByKey = Object.fromEntries((reviews?.cases ?? []).filter(row => row.case_key).map(row => [row.case_key, row]))
@@ -15578,6 +15913,57 @@ window.__ModuleLoader__.load({
         })) showActionNotice('真机核验当前不可用，请检查插件是否已加载。', true)
       }
 
+      function renderCaseVerification(keys, variantId = null) {
+        if (!visible || !current?.run_id || !keys.length) return null
+        const notice = message => h('p', { className: 'notice warn', role: 'status' }, message)
+        if (keys.some(key => !key || identityCounts.get(key) !== 1 || !caseById.has(key))) {
+          return notice('核验范围缺少唯一用例标识，请重新选择原用例。')
+        }
+        const cases = []
+        const needsBuild = []
+        const missingSteps = []
+        for (const key of keys) {
+          const item = caseById.get(key)
+          const body = item.source_record?.body
+          if ((item.execution_readiness ?? body?.execution_readiness ?? item.readiness ?? body?.readiness) === 'needs_instrumentation') {
+            needsBuild.push(item.display_id || key)
+            continue
+          }
+          const steps = item.step_pairs?.length ? item.step_pairs : (item.steps?.length ? item.steps : body?.step_pairs || body?.steps)
+          if (!Array.isArray(steps) || !steps.length) {
+            missingSteps.push(item.display_id || key)
+            continue
+          }
+          const variants = item.variants ?? item.source_record?.body?.variants
+          cases.push({ target_key: key, hash: reviewByKey[key]?.content_hash, variants: Array.isArray(variants) ? variants : [] })
+        }
+        const skipped = h(React.Fragment, null,
+          needsBuild.length ? notice('需使用对应打桩构建复测，未纳入普通核验 · ' + needsBuild.join('、')) : null,
+          missingSteps.length ? notice('缺少原始步骤，未纳入普通核验 · ' + missingSteps.join('、')) : null)
+        if (!cases.length) return skipped
+        const verificationKey = JSON.stringify([reviewScope, cases.map(c => [c.target_key, c.hash]), variantId])
+        const savedVariant = verificationVariants.current.get(verificationKey)
+        let initialVariant = cases.length === 1 && cases[0].variants[savedVariant] ? savedVariant : null
+        if (variantId != null) {
+          const variants = cases[0].variants
+          if (variants.filter(v => v.variant_id === variantId).length !== 1) return notice('参数变体已变化或编号重复，请重新打开原用例。')
+          initialVariant = variants.findIndex(v => v.variant_id === variantId)
+        }
+        const task = selectedTask?.run_id === current.run_id ? selectedTask : null
+        return h(React.Fragment, null, skipped, h(CaseVerificationPanel, {
+          key: verificationKey,
+          cwd, dataRoot: snapshot.data_root || current.data_root || workbench?.data_root || '', runId: current.run_id, cases, initialVariant,
+          defaultProviderId: task?.provider || createForm.provider_id || '',
+          defaultAgentModel: task?.provider ? task.agent_model || '' : createForm.agent_model || '',
+          onVariant: index => {
+            if (index == null) verificationVariants.current.delete(verificationKey)
+            else if (cases[0].hash) verificationVariants.current.set(verificationKey, index)
+          },
+          onEnvironment: () => openLiveDraft({ mode: 'configure_environment' }),
+          onReload: () => { void load({ foreground: true }) },
+        }))
+      }
+
       function testOutcome(info) {
         if (info?.evidence_pending) return '待重新核验'
         if (info?.execution_status === 'infra_error' || info?.risk_verdict === 'blocked') return '环境异常'
@@ -15717,6 +16103,7 @@ window.__ModuleLoader__.load({
             })))),
           filtered.length === 0 ? h('div', { className: 'b05-card', role: collectionWarning(health, 'test_cases') ? 'alert' : 'status' }, collectionEmpty('test_cases', '没有符合条件的测试用例。')) : null,
           h('div', { className: 'pangea-case-paging' }, h('button', { type: 'button', className: 'btn', disabled: page <= 1, onClick: () => setCasePage(page - 1) }, '上一页'), h('span', null, `第 ${page} / ${pages} 页 · 共 ${filtered.length} 条`), h('button', { type: 'button', className: 'btn', disabled: page >= pages, onClick: () => setCasePage(page + 1) }, '下一页')),
+          selectedCaseIds.length ? renderCaseVerification(selectedCaseIds) : null,
           selectedCaseIds.length ? h('div', { className: 'b05-selected-bar' }, h('div', null, `已选择 ${selectedCaseIds.length} 条用例`, h('small', null, `含 ${selectedCaseIds.filter(id => !selectableIds.includes(id)).length} 条筛选外选择；可复制、导出或打桩` )),
             h('div', { className: 'b05-head-actions' }, h('button', { type: 'button', onClick: () => setSelectedCaseIds([]) }, '清空选择'),
               h('button', { type: 'button', onClick: () => openFaultInjection(selectedCaseIds) }, '打桩所选'),
@@ -16030,6 +16417,7 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', onClick: () => openFaultInjection(caseIdentity(item) ? [caseIdentity(item)] : []) }, '打开代码打桩'),
               h('button', { type: 'button', onClick: copyCase }, '复制用例'),
               h('button', { type: 'button', onClick: () => addToConversation('case', item, 'executable') }, '与 AI 讨论'))),
+          !target ? renderCaseVerification([caseIdentity(item)], screen.variant_id) : null,
           parseNotice ? h('div', { className: 'notice warn', role: 'status', 'aria-label': '原始用例记录格式说明' },
             h('strong', null, parseNotice.summary), h('p', null, parseNotice.detail),
             h('details', null, h('summary', null, '解析说明'),

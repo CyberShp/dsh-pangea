@@ -416,9 +416,9 @@ export const DEFAULT_STORAGE_DOMAIN_PRESETS = Object.freeze([
     id: 'platform-itest-nas',
     title: '平台 itest 用户态模拟业务规范',
     trigger_tools: ['itest'],
-    summary: '阵列间文件存储/NAS 场景常由平台 itest 在用户态模拟，节点上可能无常规 Linux mount.nfs/smbd/fio。',
+    summary: '本项目模拟 NAS 使用 diagnose 内的 itest 子命令。按环境核实版本和调用方式。',
     conventions: [
-      '在 host 或 array 上未发现标准 Linux NFS/SMB 命令或进程时，不得直接判 blocked，应检查双端 tool_paths 中的 itest 与 pgd/diagnose_usr。',
+      '模拟场景不以独立 itest 程序或 Linux 客户端工具存在为前提。要求真实客户端的用例不得替换为模拟业务。',
     ],
   },
 ])
@@ -469,7 +469,7 @@ export function environmentToVerifyTopology(environment, resolvedHosts = {}) {
     const ep = environment.array
     const rawProt = ep.protected && typeof ep.protected === 'object' ? ep.protected : {}
     const rawTest = ep.test_resources && typeof ep.test_resources === 'object' ? ep.test_resources : {}
-    const arrayProbeTools = [...new Set(['pgd', 'anytest', 'diagnose_usr', 'diagsh', 'hinicadm3', 'hinicadm', 'itest', ...(ep.probe_tools || [])])]
+    const arrayProbeTools = [...new Set(['pgd', 'anytest', 'diagnose', 'diagnose_usr', 'diagsh', 'hinicadm3', 'hinicadm', ...(ep.probe_tools || [])])]
     nodes.array = {
       id: 'array',
       role: 'controller',

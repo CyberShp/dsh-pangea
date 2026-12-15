@@ -10,11 +10,12 @@ async function fixture(items, { reviews, filters, exportScope, fetch, onEffect, 
   const current = { run_id: 'run-a', data_root: '/data', workflow_version: 'source-first-v1', terminal: true, lifecycle_status: 'complete', details: { test_cases: items } }
   const task = { task_id: 'task-a', run_id: 'run-a', title: 'TLS', data_root: '/data', status: 'completed' }
   const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run-a', 5: 'task-a', 16: { type: 'cases' }, ...(filters ? { 84: filters } : {}), ...(reviews ? { 86: { ...reviews, scope: '/workspace\u0000/data\u0000run-a' } } : {}), ...(exportScope ? { 89: exportScope } : {}) }
-  let cursor = 0, client, copied = ''
-  const react = { Fragment: 'fragment', createElement: (type, props, ...children) => ({ type, props: props || {}, children }), useEffect(fn, deps) { onEffect?.(fn, deps) }, useMemo: fn => fn(), useCallback: fn => fn, useRef: value => ({ current: value }), useState(initial) { const key = cursor++; if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] } }
+  const refs = []
+  let cursor = 0, refIndex = 0, client, copied = ''
+  const react = { Fragment: 'fragment', createElement: (type, props, ...children) => ({ type, props: props || {}, children }), useEffect(fn, deps) { onEffect?.(fn, deps) }, useMemo: fn => fn(), useCallback: fn => fn, useRef: value => refs[refIndex++] ??= { current: value }, useState(initial) { const key = cursor++; if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] } }
   vm.runInNewContext(await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'), { URLSearchParams, AbortController, console, fetch, navigator: { clipboard: { async writeText(value) { copied = value } } }, window: { __ModuleLoader__: { load: spec => { client = spec.factory(name => name === 'react' ? react : {}) } } } })
   const ctx = { pangea: { registerPage() {}, requestLiveVerification, requestFaultInjection }, effect: fn => fn() }
-  const render = (visible = true) => { cursor = 0; return nodes(client.PangeaPanel({ ctx, scope: { cwd: '/workspace' }, visible })) }
+  const render = (visible = true, cwd = '/workspace') => { cursor = 0; refIndex = 0; return nodes(client.PangeaPanel({ ctx, scope: { cwd }, visible })) }
   return { states, render, copied: () => copied }
 }
 
@@ -28,7 +29,55 @@ test('duplicate stable IDs remain separately readable while review and selection
   app.states[16] = { type: 'cases' }; app.render().filter(node => node.type === 'button' && node.children[0] === '查看 ›')[1].props.onClick()
   const detail = app.render(); assert.ok(detail.some(node => node.type === 'h2' && node.children.includes('Second source case')))
   assert.equal(detail.find(node => node.type === 'button' && node.children.includes('采纳此用例')).props.disabled, true)
+  assert.equal(detail.some(node => node.type?.name === 'CaseVerificationPanel'), false)
 })
+
+test('original cases carry only selected stable keys and revisions into the inline verification panel', async () => {
+  const items = [
+    { projection_id: 'unit/a', test_case_id: 'short-a', title: 'A', display_id: 'TC-A', steps: ['view A'] },
+    { projection_id: 'unit/b', title: 'B', display_id: 'TC-B', execution_readiness: 'needs_instrumentation', steps: ['view B'] },
+    { projection_id: 'unit/c', title: 'C', display_id: 'TC-C', steps: ['view C'] },
+    { projection_id: 'unit/d', title: 'D', display_id: 'TC-D' },
+  ]
+  const reviews = { cases: items.map(item => ({ case_key: item.projection_id, content_hash: 'hash-' + item.title })), counts: {} }
+  const app = await fixture(items, { reviews })
+  const panel = nodes => nodes.find(node => node.type?.name === 'CaseVerificationPanel')?.props
+  assert.equal(panel(app.render()), undefined)
+  for (const id of ['A', 'B', 'D']) app.render().find(node => node.props['aria-label'] === '选择 TC-' + id).props.onChange()
+  const selected = app.render()
+  const options = panel(selected)
+  assert.deepEqual([options.cwd, options.dataRoot, options.runId], ['/workspace', '/data', 'run-a'])
+  assert.deepEqual(Array.from(options.cases, row => [row.target_key, row.hash]), [['unit/a', 'hash-A']])
+  assert.ok(selected.some(node => String(node.children[0]).includes('需使用对应打桩构建复测')))
+  assert.ok(selected.some(node => String(node.children[0]).includes('缺少原始步骤')))
+  app.states[16] = { type: 'case', id: 'unit/b' }
+  assert.equal(panel(app.render()), undefined)
+  app.states[16] = { type: 'case', id: 'unit/c' }
+  assert.equal(panel(app.render()).cases[0].target_key, 'unit/c')
+  assert.equal(panel(app.render(false)), undefined)
+  app.states[16].verification = { task_id: 'task-a', run_id: 'run-a', case_key: 'unit/c', build_id: 'build' }
+  assert.equal(panel(app.render()), undefined)
+})
+test('returning to a variant remembers only the same workspace, Run, key and content', async () => {
+  const items = ['A', 'B'].map(title => ({ title, test_case_id: title, steps: ['view'], variants: [{ variant_id: 'v1' }] }))
+  const reviews = { cases: items.map(item => ({ case_key: item.title, content_hash: 'revision' })), counts: {} }
+  const app = await fixture(items, { reviews })
+  const show = (id, cwd = '/workspace', run = 'run-a') => {
+    app.states[0].current.run_id = app.states[4] = app.states[1].tasks.items[0].run_id = run
+    app.states[86].scope = [cwd, '/data', run].join('\0')
+    app.states[16] = { type: 'case', id }
+    return app.render(true, cwd).find(node => node.type?.name === 'CaseVerificationPanel').props
+  }
+  show('A').onVariant(0)
+  assert.equal(show('B').initialVariant, null)
+  assert.equal(show('A').initialVariant, 0)
+  assert.equal(show('A', '/project2').initialVariant, null)
+  assert.equal(show('A', '/workspace', 'run-b').initialVariant, null)
+  assert.equal(show('A').initialVariant, 0)
+  reviews.cases[0].content_hash = 'changed'
+  assert.equal(show('A').initialVariant, null)
+})
+
 test('unknown execution conditions belong to the unclassified filter and display IDs never identify reviews', () => {
   const items = [{ projection_id: 'unit/a', display_id: 'TC-01', readiness: 'unknown' }, { projection_id: 'unit/b', display_id: 'TC-01', readiness: 'ready' }]
   assert.deepEqual(filterTestCases(items, { readiness: 'unclassified' }), [items[0]])

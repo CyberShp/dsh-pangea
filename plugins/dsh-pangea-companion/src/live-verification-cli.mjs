@@ -31,6 +31,26 @@ async function readStdinText() {
   return Buffer.concat(chunks).toString('utf8')
 }
 
+async function writeJsonAtomic(outputPath, value) {
+  const tmpPath = `${outputPath}.${randomUUID()}.tmp`
+  try {
+    await writeFile(tmpPath, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+    await rename(tmpPath, outputPath)
+  } catch (error) {
+    await rm(tmpPath, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
+async function showCaseProgress(flags) {
+  const key = flags['case-key']?.trim()
+  const index = Number(flags.step)
+  if (!flags.config || !key || !/^[1-9]\d*$/.test(flags.step) || !Number.isSafeInteger(index)) return
+  const file = path.join(path.dirname(path.resolve(flags.config)), 'case-progress.json')
+  // This is a display hint only. It neither authorizes actions nor proves a step ran.
+  await writeJsonAtomic(file, { target_key: key, step_index: index }).catch(() => {})
+}
+
 async function submitResult(flags) {
   const cfgPath = flags.config
   if (!cfgPath && !flags.output) {
@@ -62,13 +82,12 @@ async function submitResult(flags) {
     throw new Error('提交的内容不是合法 JSON 对象')
   }
 
-  let targetKeys = []
+  let input = {}
   let requireNonZeroHits = false
   let preflightCommandIds = []
   if (inputPath) {
     try {
-      const input = JSON.parse(await readFile(inputPath, 'utf8'))
-      targetKeys = Array.isArray(input?.targets) ? input.targets.map(t => t?.target_key).filter(Boolean) : []
+      input = JSON.parse(await readFile(inputPath, 'utf8'))
       requireNonZeroHits = input?.mode === 'fault_injection' && Array.isArray(input?.points) && input.points.length > 0
       preflightCommandIds = Array.isArray(input?.preflight?.command_ids) ? input.preflight.command_ids.filter(Boolean) : []
     } catch (err) {
@@ -76,7 +95,9 @@ async function submitResult(flags) {
     }
   }
 
+  const targets = Array.isArray(input?.targets) ? input.targets.filter(t => t?.target_key) : []
   const validCommandIds = new Set(preflightCommandIds)
+  const transcript = []
   if (transcriptPath) {
     try {
       const transcriptText = await readFile(transcriptPath, 'utf8')
@@ -87,6 +108,7 @@ async function submitResult(flags) {
           const row = JSON.parse(trimmed)
           if (typeof row?.command_id === 'string' && row.command_id.trim()) {
             validCommandIds.add(row.command_id.trim())
+            if (input?.mode === 'case') transcript.push(row)
           }
         } catch {}
       }
@@ -95,20 +117,16 @@ async function submitResult(flags) {
     }
   }
 
-  const checked = validateVerificationResult(candidateObj, { targetKeys, validCommandIds, requireNonZeroHits })
+  const checked = validateVerificationResult(candidateObj, {
+    mode: input?.mode, verifyId: input?.verify_id || cfg.session_id,
+    targets, validCommandIds, transcript, requireNonZeroHits,
+  })
   if (!checked.ok) {
     throw new Error(`结果校验未通过：${checked.error}`)
   }
 
   await mkdir(path.dirname(outputPath), { recursive: true })
-  const tmpPath = `${outputPath}.${randomUUID()}.tmp`
-  try {
-    await writeFile(tmpPath, `${JSON.stringify(checked.value, null, 2)}\n`, 'utf8')
-    await rename(tmpPath, outputPath)
-  } catch (error) {
-    await rm(tmpPath, { force: true }).catch(() => {})
-    throw error
-  }
+  await writeJsonAtomic(outputPath, checked.value)
   return {
     ok: true,
     output_path: outputPath,
@@ -154,6 +172,7 @@ async function main() {
   if (!command) throw new Error('usage: live-verification-cli.mjs <exec|bg-start|bg-read|bg-stop|interactive|register-cleanup|submit-result> ...')
   let result
   const cfg = flags.config
+  if (['exec', 'bg-start', 'interactive', 'http'].includes(command)) await showCaseProgress(flags)
   if (command === 'status') {
     result = await callGateway('/status', {}, cfg)
   } else if (command === 'exec') {
