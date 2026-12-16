@@ -1247,11 +1247,11 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     '',
     ...(unifiedGateway ? [
       '网关初始为 PROBE_READONLY。只读观察可直接进行。变更前用 register-cleanup 登记逆序恢复动作后进入 ARMED。仅对确实自恢复的动作使用 noop，并说明原因。',
-      `查询阶段与清理数：${cli} status ${cfgFlag}`,
+      `${ordinary ? '复用预检，仅在阶段不明或出错时' : ''}查询阶段与清理数：${cli} status ${cfgFlag}`,
     ] : ['当前为兼容网关。变更前先登记恢复，只使用下面列出的能力。']),
     `可用宿主受控 SSH 网关命令（${callCapClause}每次执行都会返回唯一 command_id 供证据引用）：`,
     `- 非交互命令（含引号、$变量、管道或复杂脚本时优先写入 scratch 文件并用 --cmd-file 避免本地 shell 二次解析）：`,
-    `  ${cli} exec ${cfgFlag} --target host|array --cmd "<命令>" [--timeout-ms 60000]`,
+    `  ${cli} exec ${cfgFlag} --target host|array --cmd "<命令>"${ordinary ? ' [--cmd "<下一条命令>" ...]' : ''} [--timeout-ms 60000]`,
     `  ${cli} exec ${cfgFlag} --target host|array --cmd-file "<scratch内命令文件>" [--timeout-ms 60000]`,
     `- 后台长驻命令（如 Host 持续打流 / Array 尾随日志，亦支持 --cmd-file）：`,
     `  ${cli} bg-start ${cfgFlag} --target host|array --cmd "<命令>"`,
@@ -1264,7 +1264,7 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     `  ${cli} register-cleanup ${cfgFlag} --target host|array --kind noop --desc "<无需回滚原因>"`,
     `  ${cli} register-cleanup ${cfgFlag} --items-file "<scratch内JSON数组文件:[{target,command,description}]>"`,
     `- 提交并校验核验结果（推荐优先使用，在本地完成格式与 command_id 确定性校验并原子写入 ${posixPath(outputPath)}，避免文件写工具权限拦截）：`,
-    `  ${cli} submit-result ${cfgFlag} --file "<scratch内JSON文件>"`,
+    ...(!ordinary ? [`  ${cli} submit-result ${cfgFlag} --file "<scratch内JSON文件>"`] : []),
     `  ${cli} submit-result ${cfgFlag} --stdin`,
     '',
     '管理口与在用 IP 物理禁区及卡槽位/业务端口规则（最高红线）：',
@@ -1277,7 +1277,11 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
       '禁止将 SSH 管理口用于业务操作或改动它。网口身份不清时先只读核对路径，只暂停仍无法区分的网口变更。只读业务观察及其他明确的业务接口可继续。',
       '复用预检快照。首条设备命令应完成用例所需的实际观察，不发 which、--help 或空命令探路。资料只用本次任务所附内容。缺必要字段、版本不符或实际回显冲突时，才按需从本次 manual_files、tool_reference_files 和 source_snapshot_root 定向核对相关片段。不查其他 Run、历史会话或宿主实现。仍缺依据时写明缺口，不猜测私有命令。',
       '逐步核对原用例要求的每个对象和时点。变更前先查齐要求的基线及明细，逐项引用当时的回执。汇总值或事后回读不能补证事前明细。',
-      '只在同一业务步骤内合并无依赖的查询。依赖前一步回执时先读取回执，记录本步观察和 command_id 后再继续。临时对象以本次核验唯一标识区分，变更前登记只针对本次资源的幂等恢复。结束前主动恢复并回读，宿主会逆序兜底清理。',
+      ...(ordinary ? [
+        '同一步、同一目标内，参数已知且只需前一条执行成功时，优先一次 exec 重复传 --cmd，按顺序执行到下一个判断点。例如启用开关→推进→分别查询，或停止→释放→拆除→回读。每条独立返回 command_id，多条按序返回数组，首错即停，先核对已执行部分，勿重放整批。',
+        '下一条要用前一条返回的新编号、确认异步生效或根据回显选择下一步时才拆开。不要用并发或拼接远端命令代替顺序执行。每步保留原始观察和对应的 command_id。',
+      ] : ['只在同一业务步骤内合并无依赖的查询。依赖前一步回执时先读取回执，记录本步观察和 command_id 后再继续。']),
+      '临时对象以本次核验唯一标识区分，变更前登记只针对本次资源的幂等恢复。结束前主动恢复并回读，宿主会逆序兜底清理。',
       ...(ordinary ? ['调用 exec、interactive 或 bg-start 时追加 --case-key "<原 target_key>" --step <从1开始的原步骤序号> 更新实时进度。准备工作不要标成已完成的步骤。'] : ['涉及打桩时严格依照本次 points 与 profiles 控桩、观测和撤桩。']),
       skillPrompt,
     ] : [
@@ -1300,7 +1304,7 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     ]),
     ...(ordinary ? [
       CASE_RESULT_INSTRUCTIONS, CASE_RESULT_SCHEMA_EXAMPLE,
-      `使用 submit-result 将完整 JSON 写入 ${posixPath(outputPath)}。未执行和未证实的目标也要逐条写明原因。`,
+      '在一次工具调用里用管道或当前终端支持的多行文本将完整 JSON 送给 submit-result --stdin，由 CLI 校验并写入结果。不要先写文件再提交。未执行和未证实的目标也要逐条写明原因。',
     ] : [
       '刚性刹车纪律与四态枚举：',
       '- 宿主网关内置防误操作安全带（拦截整机 reboot/poweroff/mkfs/分区破坏/sysrq/断管理口/向管理口打流/杀 sshd 等高危命令，并非安全沙箱）；每个目标必须引用真实 command_id，禁止伪造。',

@@ -204,6 +204,47 @@ test('CLI selects case schema from host input and preserves the previous result 
   assert.equal(saved.business_outcome, 'met')
 })
 
+test('CLI exec keeps single receipts, runs repeated --cmd in order and stops on the first failure', async t => {
+  const calls = []
+  const first = { command_id: 'c1', success: true, exit_code: 0, stdout: 'bad=18' }
+  const second = { ...first, command_id: 'c2', stdout: 'ready' }
+  let reply = second
+  const server = createServer(async (req, res) => {
+    let data = ''
+    for await (const chunk of req) data += chunk
+    const { command } = JSON.parse(data)
+    calls.push(command)
+    if (command === 'first') await new Promise(resolve => setTimeout(resolve, 20))
+    const result = command === 'second' ? reply : first
+    if (result.blocked) res.statusCode = 403
+    res.end(JSON.stringify(result))
+    calls.push('sent ' + result.command_id)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const env = { PANGEA_VERIFY_GATEWAY_URL: 'http://127.0.0.1:' + server.address().port, PANGEA_VERIFY_GATEWAY_TOKEN: 'test' }
+  const send = (...args) => run(process.execPath, [cli, 'exec', '--target', 'array', '--cmd', 'first', ...args], { env })
+  const file = path.join(await tempDir(t), 'command')
+  await writeFile(file, 'third')
+  await assert.rejects(send('--cmd', 'second', '--cmd-file', file))
+  assert.equal(calls.length, 0)
+  assert.deepEqual(JSON.parse((await send()).stdout), first)
+  calls.length = 0
+  assert.deepEqual(JSON.parse((await send('--cmd', 'second')).stdout), [first, second])
+  const sequence = ['first', 'sent c1', 'second', 'sent c2']
+  assert.deepEqual(calls, sequence)
+  for (const failure of [{ success: false }, { exit_code: 2 }, { timed_out: true }, { blocked: true }]) {
+    calls.length = 0
+    reply = { ...second, ...failure }
+    await assert.rejects(send('--cmd', 'second', '--cmd', 'third'), err => {
+      assert.equal(err.code, 1)
+      assert.deepEqual(JSON.parse(err.stdout), [first, reply])
+      return true
+    })
+    assert.deepEqual(calls, sequence)
+  }
+})
+
 test('CLI step hints stay local for four execution routes and failed progress writes never break the gateway', async t => {
   const root = await tempDir(t)
   const cfg = path.join(root, '.gateway.json')

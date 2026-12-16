@@ -17,7 +17,14 @@ function parseArgs(argv) {
       continue
     }
     if (value === undefined) throw new Error(`missing value for --${key}`)
-    flags[key] = value
+    if (command === 'exec' && key === 'target' && flags.target && flags.target !== value) {
+      throw new Error('exec requires a single --target')
+    }
+    if (command === 'exec' && key === 'cmd') {
+      if (!value.trim() || value === '--cmd') throw new Error('missing value for --cmd')
+      flags.cmd ??= []
+      flags.cmd.push(value)
+    } else flags[key] = value
     i += 1
   }
   return { command, flags }
@@ -167,6 +174,35 @@ async function readCommand(flags) {
   return flags.cmd
 }
 
+async function execute(flags) {
+  const commands = flags.cmd || []
+  if (flags['cmd-file'] && commands.length) throw new Error('use --cmd or --cmd-file, not both')
+  const send = command => callGateway('/exec', {
+    target: flags.target, command,
+    ...(flags['timeout-ms'] ? { timeout_ms: Number(flags['timeout-ms']) } : {}),
+  }, flags.config)
+  if (commands.length <= 1) return send(commands[0] ?? await readCommand(flags))
+
+  // Keep one gateway check and receipt per command. HTTP 200 alone does not mean success.
+  const receipts = []
+  for (const command of commands) {
+    let row
+    try {
+      row = await send(command)
+    } catch (error) {
+      receipts.push(error.payload || { error: error.message })
+      process.exitCode = 1
+      break
+    }
+    receipts.push(row)
+    if (!row?.success || row.blocked || row.timed_out || row.exit_code !== 0) {
+      process.exitCode = 1
+      break
+    }
+  }
+  return receipts
+}
+
 async function main() {
   const { command, flags } = parseArgs(process.argv.slice(2))
   if (!command) throw new Error('usage: live-verification-cli.mjs <exec|bg-start|bg-read|bg-stop|interactive|register-cleanup|submit-result> ...')
@@ -176,11 +212,7 @@ async function main() {
   if (command === 'status') {
     result = await callGateway('/status', {}, cfg)
   } else if (command === 'exec') {
-    result = await callGateway('/exec', {
-      target: flags.target,
-      command: await readCommand(flags),
-      ...(flags['timeout-ms'] ? { timeout_ms: Number(flags['timeout-ms']) } : {}),
-    }, cfg)
+    result = await execute(flags)
   } else if (command === 'bg-start') {
     result = await callGateway('/bg-start', { target: flags.target, command: await readCommand(flags) }, cfg)
   } else if (command === 'bg-read') {
