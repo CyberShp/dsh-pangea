@@ -20,7 +20,7 @@ export const CASE_RESULT_INSTRUCTIONS = [
   '每个 target_key 各提交一项业务结果，不填风险 verdict。按原用例判断 met（满足，包括符合预期的拒绝）、not_met（不满足）、inconclusive（已尝试但触发或证据不足）、not_run（未执行）。',
   '满足或不满足都要记录实际观察并引用本次目标的业务回执，不能仅引用预检、拦截、超时或清理。不同目标不得共用业务证据。未决或未执行可无回执，写明原因。',
   'steps 按原步骤从 1 编号，每项写观察和真实回执。met 需要覆盖全部步骤。步骤未做完时按事实记录已做的部分和未决原因。每个变体单独执行、观察和清理。cleanup_verified 仅在回读核实后填 true。',
-  '覆盖与业务分开。coverage 可省略，默认有覆盖要求时未证实（unverified），否则不要求（not_required）。声明命中（hit）或可靠观测下未命中（not_hit）须在 coverage.observation 逐字摘录相应覆盖实录，并单列其 evidence_command_ids。业务成功不能证明分支命中。',
+  '无独立覆盖实录时省略 coverage，有覆盖要求默认未证实（unverified），否则不要求（not_required）。只有独立采集回执逐行给出全部目标的「覆盖编号=次数」时才逐行原样摘录到 coverage.observation，单列其 evidence_command_ids。全部正数才报 hit，可靠观测下全部为零才报 not_hit。不能复用业务回执或自行构造计数。',
 ].join('\n')
 
 const text = value => typeof value === 'string' ? value.trim() : ''
@@ -49,14 +49,30 @@ function isBusinessReceipt(row) {
     || (row.kind === 'bg-read' && Boolean(text(row.stdout)))
 }
 
-function hasCoverageEvidence(coverage, receipts) {
-  if (!coverage.observation || !coverage.evidence_command_ids.length) return false
+function hasCoverageEvidence(coverage, receipts, businessIds, refs) {
+  // Worker drafts only have IDs. Validate counters when the host supplies the transcript.
   if (!receipts) return true
-  return coverage.evidence_command_ids.some(id => {
+  if (!Array.isArray(refs) || !refs.length) return false
+  const pending = new Set(refs.map(ref => text(typeof ref === 'string' ? ref : ref?.coverage_id)))
+  const counters = new Map()
+  for (const id of coverage.evidence_command_ids) {
     const row = receipts.get(id)
-    return isBusinessReceipt(row)
-      && [row.stdout, row.stderr, row.body].some(value => text(value).includes(coverage.observation))
-  })
+    if (businessIds.includes(id) || !isBusinessReceipt(row) || row.success === false
+        || (row.exit_code != null && row.exit_code !== 0) || row.status_code >= 400) return false
+    for (const value of [row.stdout, row.stderr, row.body]) {
+      for (const line of text(value).split(/\r?\n/)) {
+        const counter = /^([^=]+)=(\d+)$/.exec(line.trim())
+        if (!counter || !pending.has(counter[1])) continue
+        // A selected excerpt cannot override contradictory counters in the cited receipts.
+        if ((Number(counter[2]) > 0) !== (coverage.outcome === 'hit')) return false
+        counters.set(counter[0], counter[1])
+      }
+    }
+  }
+  for (const line of coverage.observation.split(/\r?\n/)) {
+    if (!pending.delete(counters.get(line))) return false
+  }
+  return pending.size === 0
 }
 
 function validateCaseItem(item, target, { receipts, validCommandIds, owners }) {
@@ -118,8 +134,10 @@ function validateCaseItem(item, target, { receipts, validCommandIds, owners }) {
     return error('步骤证据中缺少有效业务回执，不能确认满足预期')
   }
   if (!decisive && !observed && !notes) return error('未决或未执行需在 observed_behavior 或 notes 中说明原因')
-  if (measured && !hasCoverageEvidence(coverage, receipts)) {
-    return error('判定覆盖命中或未命中需在 coverage.observation 摘录本次覆盖实录并提供对应回执')
+  if (measured && !hasCoverageEvidence(coverage, receipts, ids, target?.coverage_refs)) {
+    coverage.outcome = 'unverified'
+    coverage.observation = '缺少能证实全部目标覆盖结论的独立计数回执'
+    coverage.evidence_command_ids = []
   }
 
   return { ok: true, value: {

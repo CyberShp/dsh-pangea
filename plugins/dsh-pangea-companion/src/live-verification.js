@@ -18,6 +18,7 @@ import {
   readVerifySettings,
   recordLiveVerificationCardFeedback,
 } from './pangea-verify-bridge.js'
+import { liveSkillMaterials } from './live-skill-materials.js'
 import { prepareLiveSkills, publishLiveSkills } from './live-skill-learning.js'
 import { buildLiveSkillContext, saveLiveSkillLearning } from './live-skill-context.js'
 import {
@@ -1233,7 +1234,7 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
   const guided = ordinary || Boolean(skillPrompt)
   return [
     `你正在执行 PANGEA「${ordinary ? '普通用例真机核验' : '真机风险动态核验'}」任务。所有远端操作只通过宿主网关 CLI 执行，不直接 ssh 或读取凭据。辅助文件只写入本次工作目录 ${posixPath(path.dirname(outputPath || '.'))}。`,
-    `任务输入 JSON：${posixPath(inputPath)}，含原始目标、预期、环境、冻结资料路径和预检快照。${hasInlineInput ? '任务输入 JSON 已直接内联在本文末 <task_input_json> 中，首轮无需再读取该文件。' : '开始前读取该文件，按目标查阅资料。'}`,
+    `任务输入 JSON：${posixPath(inputPath)}，含原始目标、预期、环境、冻结资料路径和预检快照。${hasInlineInput ? '任务输入 JSON 已直接内联在本文末 <task_input_json> 中，首轮无需再读取该文件。' : '开始前读取该文件。'}`,
     ...(quickBrief ? ['', quickBrief] : []),
     ...(hasKnowledgePack && !guided ? [
       '已挂载只读 Knowledge Pack 与领域先验规范（见 input.json.knowledge_catalog，已自动合并官方只读层 + 本地个人层）：',
@@ -1274,7 +1275,8 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     ...(guided ? [
       '按 targets 逐条核验，遵守 preconditions、原始 steps、variants、expected_results、observability、constraints 和 cleanup。不得把被测过程替换成另一个成功示例。保留原始对象标识，按约定窗口观察，不得通过人工恢复冒充自动恢复。',
       '禁止将 SSH 管理口用于业务操作或改动它。网口身份不清时先只读核对路径，只暂停仍无法区分的网口变更。只读业务观察及其他明确的业务接口可继续。',
-      '复用预检快照。对照版本手册、自动化的实际调用和断言、原用例工具备注。按需从 tool_reference_files 和 source_snapshot_root 中核对引用的片段。冻结资料摘要只提供查找线索，不据此猜测私有命令。缺必要语法或单对象证据时写明缺口，继续不受影响的其他目标。',
+      '复用预检快照。首条设备命令应完成用例所需的实际观察，不发 which、--help 或空命令探路。资料只用本次任务所附内容。缺必要字段、版本不符或实际回显冲突时，才按需从本次 manual_files、tool_reference_files 和 source_snapshot_root 定向核对相关片段。不查其他 Run、历史会话或宿主实现。仍缺依据时写明缺口，不猜测私有命令。',
+      '逐步核对原用例要求的每个对象和时点。变更前先查齐要求的基线及明细，逐项引用当时的回执。汇总值或事后回读不能补证事前明细。',
       '只在同一业务步骤内合并无依赖的查询。依赖前一步回执时先读取回执，记录本步观察和 command_id 后再继续。临时对象以本次核验唯一标识区分，变更前登记只针对本次资源的幂等恢复。结束前主动恢复并回读，宿主会逆序兜底清理。',
       ...(ordinary ? ['调用 exec、interactive 或 bg-start 时追加 --case-key "<原 target_key>" --step <从1开始的原步骤序号> 更新实时进度。准备工作不要标成已完成的步骤。'] : ['涉及打桩时严格依照本次 points 与 profiles 控桩、观测和撤桩。']),
       skillPrompt,
@@ -1892,7 +1894,10 @@ export class LiveVerificationService {
         })))
       }
       signal.throwIfAborted()
+      // Keep frozen manual paths for targeted lookups, even on a cache hit.
+      const manuals = generated && await liveSkillMaterials({ dataRoot, runId: record.run_id })
       const inputPayload = {
+        ...(manuals ? { manual_files: manuals.files } : {}),
         verify_id: record.id,
         mode: record.mode,
         ...(record.skill_context ? { skill_context: record.skill_context.map(entry => ({

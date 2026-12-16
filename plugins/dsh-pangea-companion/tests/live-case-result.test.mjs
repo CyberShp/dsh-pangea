@@ -107,20 +107,71 @@ test('only completed steps can support met, while failure or missing evidence ca
   assert.equal(check({ business_outcome: 'inconclusive' }, opts).ok, true)
 })
 
-test('coverage requires its own cited transcript excerpt and cannot be inferred from a business response', () => {
+test('independent coverage counters survive worker draft and transcript validation', () => {
   assert.equal(check({ coverage: 'hit' }).ok, false)
   assert.equal(check({ coverage: { outcome: 'not_required' } }).ok, false)
   for (const outcome of ['hit', 'not_hit']) {
-    const observation = outcome === 'hit' ? 'B1=1' : 'B1=0'
+    const observation = outcome === 'hit' ? 'B1=12' : 'B1=0'
     const coverage = { outcome, observation, evidence_command_ids: ['c2'] }
-    const transcript = [receipt, { ...receipt, command_id: 'c2', stdout: observation }]
+    const transcript = [receipt, { ...receipt, command_id: 'c2', stdout: 'B10=5\n' + observation + '\n' }]
     assert.equal(check({ coverage }).ok, false)
-    assert.equal(check({ coverage: { ...coverage, evidence_command_ids: [] } }, { transcript }).ok, false)
-    assert.equal(check({ coverage: { ...coverage, observation: 'B2=1' } }, { transcript }).ok, false)
-    const checked = check({ coverage }, { transcript })
+    const draft = check({ coverage }, { transcript: undefined, validCommandIds: new Set(['c1', 'c2']) })
+    const checked = validateVerificationResult(draft.value, {
+      ...options, targets: [{ ...target, coverage_refs: [{ coverage_id: 'B1' }] }], transcript,
+    })
     assert.deepEqual(checked.value.items[0].coverage, coverage)
     assert.deepEqual(checked.value.items[0].evidence_command_ids, ['c1'])
   }
+})
+
+test('an unsupported coverage claim becomes unverified without losing valid business evidence', () => {
+  const business = '{"rc":"OK","data":{"done":24,"good":9,"bad":15}}'
+  for (const [observation, patch, ids = ['c2'], outcome = 'hit'] of [
+    [business, {}, ['c1']], // A verbatim task reply is not branch telemetry.
+    [business, {}], ['B1=1', {}, ['c1']], ['B1=1', {}, []],
+    ['B1=1', { stdout: 'B1=10' }], ['B1=1', { stdout: 'XB1=1' }],
+    ['B1=1', { stdout: 'B1=0\nB1=1' }], ['B1=0', { stdout: 'B1=0\nB1=1' }, ['c2'], 'not_hit'],
+    ['B1=1', { phase: 'cleanup' }], ['B1=1', { exit_code: 1 }], ['B1=1', { success: false }],
+    ['B2=1', {}], ['B1=0', {}], ['B1=1', {}, ['c2'], 'not_hit'],
+  ]) {
+    const coverage = { outcome, observation, evidence_command_ids: ids }
+    const transcript = [
+      { ...receipt, stdout: ids[0] === 'c1' ? observation : business },
+      { ...receipt, command_id: 'c2', stdout: observation, ...patch },
+    ]
+    const saved = check({ coverage }, { transcript })
+    assert.equal(saved.ok, true)
+    const [row] = saved.value.items
+    assert.equal(row.business_outcome, 'met')
+    assert.deepEqual(row.steps, item.steps)
+    assert.equal(row.coverage.outcome, 'unverified', JSON.stringify(coverage))
+    assert.equal(row.coverage.evidence_command_ids.length, 0)
+    assert.match(row.coverage.observation, /独立/)
+    assert.deepEqual(validateVerificationResult(saved.value, { ...options, transcript }), saved)
+  }
+})
+
+test('an independent coverage receipt cannot already be used by another business step', () => {
+  const steps = [...item.steps, { step_index: 2, observation: '完成', evidence_command_ids: ['c2'] }]
+  const coverage = { outcome: 'hit', observation: 'B1=1', evidence_command_ids: ['c2'] }
+  const saved = check({ steps, coverage }, {
+    targets: [{ ...target, steps: ['submit', 'observe'] }],
+    transcript: [receipt, { ...receipt, command_id: 'c2', stdout: 'B1=1' }],
+  })
+  assert.equal(saved.value.items[0].coverage.outcome, 'unverified')
+})
+
+test('a single coverage conclusion must hold for every planned branch', () => {
+  const targets = [{ ...target, coverage_refs: ['B1', { coverage_id: 'B2' }] }]
+  const result = (observation, refs = targets) => check({
+    coverage: { outcome: 'hit', observation, evidence_command_ids: ['c2'] },
+  }, {
+    targets: refs, transcript: [receipt, { ...receipt, command_id: 'c2', stdout: observation }],
+  }).value.items[0].coverage.outcome
+  assert.equal(result('B1=1'), 'unverified')
+  assert.equal(result('B1=1\nB2=0'), 'unverified')
+  assert.equal(result('B1=1\nB2=2'), 'hit')
+  assert.equal(result('B1=1', [{ ...target, coverage_refs: [] }]), 'unverified')
 })
 
 async function tempDir(t) {
@@ -136,7 +187,9 @@ test('CLI selects case schema from host input and preserves the previous result 
   const output = path.join(root, 'result.json')
   await writeFile(config, JSON.stringify({ transcript_path: transcript, session_id: 'v1' }))
   await writeFile(path.join(root, 'input.json'), JSON.stringify({ mode: 'case', targets: [target] }))
-  const submit = () => run(process.execPath, [cli, 'submit-result', '--config', config, '--json', JSON.stringify({ items: [item] })])
+  const submit = (candidate = item) => run(process.execPath, [
+    cli, 'submit-result', '--config', config, '--json', JSON.stringify({ items: [candidate] }),
+  ])
   await writeFile(transcript, JSON.stringify(receipt))
   await submit()
   const first = await readFile(output, 'utf8')
@@ -144,6 +197,11 @@ test('CLI selects case schema from host input and preserves the previous result 
   await writeFile(transcript, JSON.stringify({ ...receipt, session_id: 'older' }))
   await assert.rejects(submit, err => err.code === 1 && err.stderr.includes('c1'))
   assert.equal(await readFile(output, 'utf8'), first)
+  await writeFile(transcript, JSON.stringify(receipt))
+  await submit({ ...item, coverage: { outcome: 'hit', observation: receipt.stdout, evidence_command_ids: ['c1'] } })
+  const [saved] = JSON.parse(await readFile(output, 'utf8')).items
+  assert.equal(saved.coverage.outcome, 'unverified')
+  assert.equal(saved.business_outcome, 'met')
 })
 
 test('CLI step hints stay local for four execution routes and failed progress writes never break the gateway', async t => {

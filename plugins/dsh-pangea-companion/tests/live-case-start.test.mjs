@@ -317,7 +317,8 @@ async function coldFixture(t, runWorker) {
 }
 
 function draft(name) {
-  return `---\nname: ${name}\ndescription: 文档说明\n---\n版本 3.7.2 的 ${name} 独立指引\n`
+  const example = name === 'diagnose' ? '`diagnose itest start pool=example mode=read`' : ''
+  return `---\nname: ${name}\ndescription: 文档说明\n---\n版本 3.7.2 的 ${name} 独立指引\n${example}\n`
 }
 
 async function writeDraft({ scratchDirectory }) {
@@ -342,6 +343,8 @@ test('cold NAS learns separately, then reuses the exact verified pair across cas
       assert.equal(opts.agentOptions.model, 'test-model')
       assert.equal(path.basename(opts.scratchDirectory), 'learner')
       assert.doesNotMatch(opts.prompt[0].text, /nas-07|BR-17|查本次任务|\.gateway/)
+      assert.match(opts.prompt[0].text, /最终发送.*字段名.*顺序/)
+      assert.match(opts.prompt[0].text, /完整命令.*示例/)
       const material = JSON.parse(await readFile(path.join(opts.scratchDirectory, 'materials.json'), 'utf8'))
       assert.equal(material.files.length, 1)
       assert.match(material.files[0], /reference\.md$/)
@@ -358,19 +361,48 @@ test('cold NAS learns separately, then reuses the exact verified pair across cas
   for (const name of ['nas', 'diagnose']) {
     assert.equal(await readFile(path.join(f.dataRoot, first.skill_generation.folder, 'skills', name, 'SKILL.md'), 'utf8'), draft(name))
   }
+  assert.doesNotMatch(starts[0].prompt, /资料标记7|对照版本手册/)
+  assert.deepEqual(first.skill_context[0].sources.map(s => s.kind), ['Skill', 'Skill'])
+  assert.equal(starts[0].input.tool_reference_files.length, 1, 'still able to resolve missing syntax in this Run')
+  assert.match(starts[0].prompt, /直接执行.*不要.*探/)
+  assert.match(starts[0].prompt, /不查其他 Run/)
   await rm(f.manifest)
+  const assets = path.join(path.dirname(f.manifest), 'assets')
+  await mkdir(assets, { recursive: true })
+  await writeFile(path.join(assets, 'manual.md'), '新手册标记')
+  await writeFile(path.join(assets, 'manifest.json'), JSON.stringify({ assets: [{ frozen_source_path: 'manual.md' }] }))
   f.cases[0].step_pairs[0].action = '观察另一个新任务'
   const second = await f.run()
   assert.equal(second.skill_generation?.status, 'reused')
   assert.equal(second.learner_session, undefined)
   assert.equal(starts[1].input.tool_reference_files, undefined)
+  assert.deepEqual(starts[1].input.manual_files, [path.join(assets, 'manual.md')])
+  assert.doesNotMatch(starts[1].prompt, /新手册标记/)
   assert.match(starts[1].prompt, /观察另一个新任务/)
   assert.match(starts[1].prompt, /nas 独立指引/)
   assert.match(starts[1].prompt, /diagnose 独立指引/)
   assert.doesNotMatch(starts[1].prompt, /资料标记7|查本次任务/)
+  await rm(path.join(assets, 'manifest.json'))
   f.env.firmware_version = '4.0'
   assert.equal((await f.run()).skill_generation, undefined)
   assert.doesNotMatch(starts[2].prompt, /独立指引/)
+})
+
+test('a wrapper and an entry prefix alone cannot become a reusable diagnose page', async t => {
+  const f = await coldFixture(t, async w => {
+    assert.match(w.prompt, /资料标记7/)
+    const entry = await cli(w, 'exec', '--target', 'array', '--cmd', 'observe')
+    return { items: [outcome(entry.command_id)] }
+  })
+  f.service.learnSkills = async opts => {
+    await writeDraft(opts)
+    const page = draft('diagnose').replace('`diagnose itest start pool=example mode=read`', '# itest NAS 参数说明\n入口 `diagnose itest`，调用 start(pool, mode)')
+    await writeFile(path.join(opts.scratchDirectory, 'skills/diagnose/SKILL.md'), page)
+  }
+  const result = await f.run()
+  assert.equal(result.status, 'completed')
+  assert.equal(result.skill_generation.status, 'skipped')
+  assert.match(result.reference_warnings.join(' '), /命令示例/)
 })
 
 test('failed cleanup, unconfirmed business or a broken draft cannot publish learned pages', async t => {

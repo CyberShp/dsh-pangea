@@ -16,6 +16,11 @@ async function readPair(dataRoot, folder) {
     if (declared !== name || !/^description:[ \t]*\S/m.test(match[1]) || !match[2].trim() || text.length > 4800) {
       throw new Error(`${name} 的 Skill 名称、说明、篇幅或正文不符合要求`)
     }
+    // A wrapper signature or the bare console prefix cannot show argument encoding.
+    if (name === 'diagnose' && !match[2].match(/`+[^`]+`+/g)?.some(code =>
+      /\bitest[ \t]+[\w.-]+[ \t]+[^\s`|]/i.test(code))) {
+      throw new Error('diagnose 缺少带参数的 itest 完整命令示例')
+    }
     pages[name] = text
   }
   return pages
@@ -27,7 +32,8 @@ export async function prepareLiveSkills({ record, cwd, dataRoot, targets, enviro
   // Without a declared firmware version, only the same frozen Run can reuse the pair.
   const scope = [environment.id, environment.name, version, version ? null : record.run_id, environment.array?.ip,
     environment.service_topology, environment.stimulus_playbook]
-  const folder = learningPath(createHash('sha256').update(JSON.stringify(['nas', ...scope])).digest('hex'))
+  // Older auto-generated pages may only describe wrapper signatures. Leave them intact.
+  const folder = learningPath(createHash('sha256').update(JSON.stringify(['nas-with-commands', ...scope])).digest('hex'))
   try {
     const pages = await readPair(dataRoot, folder)
     record.skill_generation = { status: 'reused', folder, version }
@@ -51,6 +57,10 @@ export async function prepareLiveSkills({ record, cwd, dataRoot, targets, enviro
     `先读 ${path.join(scratchDirectory, manifest)}。files 是所选工具资料，sourceRoot 非空时可在该目录定向查产品实现。只读这些材料，不运行参考工程，不联网、不接触设备、不读取其他目录或会话。`,
     '从手册查入口和参数，沿自动化封装反查发送、解析、断言和回收，再从产品实现核对关键语义。先搜索再局部阅读。核对版本，分清受理、任务完成和业务成功。不要猜测私有语法。',
     `NAS 页只写业务步骤如何组合、对象身份、成功判断、清理和误判条件，具体命令语法集中到 diagnose 页。业务页写入 ${path.join(scratchDirectory, page('nas'))}。`,
+    'NAS 页说明如何在变更前列全旧对象及其下属任务、保存身份和基线，清理后逐项对比。全局汇总不能替代明细。',
+    '追到编码器最终发送的字符串，核对操作码、字段名、顺序、值映射和分隔符。Python 形参可能不是线上字段。不要让下一位读者再查源码。',
+    'diagnose 页用 Markdown 行内代码或代码块写完整命令示例。每种必要操作各给一行可直接替换参数的命令（包括 itest 子命令及实参），覆盖查询、建链、下发、驱动、故障开关、恢复与清理。注明哪些值来自用例、哪些要从上一步回执取得。来源未支持的操作标明缺口。',
+    '交付前逐行用封装的编码顺序及产品解析逻辑反查示例，尤其检查重命名的参数、持续模式及开关的真实取值。只写代码中能核实的内容。',
     `把准确调用、参数来源与取值、返回含义、异常处理和恢复方法写入 ${path.join(scratchDirectory, page('diagnose'))}。`,
     '每份均为自包含中文 Markdown，含适用版本和可定位的出处。文件以 --- 包围的 YAML 开头，name 为父目录名，description 为一行非空简介。每份总长不超过 4500 字符。不要抄入现场地址或凭据。只写这两份文件。',
     '若材料不能证实本环境的模拟方式、命令或版本有冲突，不生成文件，简要说明缺口。直接完成，无需询问。',
