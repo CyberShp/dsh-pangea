@@ -68,6 +68,27 @@ test('environment store encrypts passwords at rest, redacts public reads, preser
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
+test('environment firmware version is optional, retained on partial edits and explicitly clearable', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-firmware-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = new EnvironmentStore(path.join(root, 'environments.json'))
+  for (const profile of [
+    { id: 'array', name: '阵列', array: { ip: '192.0.2.1', username: 'tester', auth_kind: 'key', key_path: '/test/id' } },
+    { id: 'legacy', name: '旧环境', host_alias: '', array_alias: 'array-lab', automation_id: 'lab' },
+  ]) {
+    assert.equal(Object.hasOwn(await store.save(profile), 'firmware_version'), false)
+    const saved = await store.save({ ...profile, firmware_version: ' 3.7.2 ' })
+    assert.equal(saved.firmware_version, '3.7.2')
+    await store.save({ ...profile, name: '已更新' })
+    assert.equal((await store.get(profile.id)).firmware_version, '3.7.2')
+    assert.equal((await store.list()).find(item => item.id === profile.id).firmware_version, '3.7.2')
+    await store.save({ ...profile, firmware_version: '3.8.0-B02' })
+    assert.equal((await store.getResolved(profile.id)).firmware_version, '3.8.0-B02')
+    await store.save({ ...profile, firmware_version: '  ' })
+    assert.equal(Object.hasOwn(await store.getResolved(profile.id), 'firmware_version'), false)
+  }
+})
+
 test('dangerous command guard blocks destructive system commands while allowing L1/L2 fault injection actions', () => {
   for (const dangerous of [
     'reboot',

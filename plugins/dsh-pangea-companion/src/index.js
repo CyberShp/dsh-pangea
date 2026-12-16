@@ -27,7 +27,7 @@ import { createAcpSettingsStore } from './acp-settings.js'
 import { discoverAgentModels, requireAgentModel, requireExternalAnalysisProvider } from './agent-models.js'
 import { EnvironmentStore } from './execution/environment.js'
 import { PangeaSshRuntime } from './execution/ssh.js'
-import { LiveVerificationService, createLiveVerificationRunner, directRiskSummary } from './live-verification.js'
+import { LiveVerificationService, createLiveVerificationRunner, createLiveSkillLearner, directRiskSummary } from './live-verification.js'
 import { casePointIds } from './verification-evidence.js'
 import {
   buildTrainerBootstrapPrompt,
@@ -2806,6 +2806,7 @@ export function apply(ctx) {
     environments,
     ssh,
     runWorker: createLiveVerificationRunner(ctx),
+    learnSkills: createLiveSkillLearner(ctx),
     validateModel: options => requireAgentModel(ctx, options),
   })
   registerUpdateParticipant(ctx, 'repository-operations', repositoryOperationsBusy, stopRepositoryOperations)

@@ -120,7 +120,7 @@ function emptyEndpoint(kind) {
 }
 
 function emptyEnvForm() {
-  return { id: '', name: '', notes: '', service_topology: '', stimulus_playbook: '', host: emptyEndpoint('host'), array: emptyEndpoint('array') }
+  return { id: '', name: '', notes: '', firmware_version: '', service_topology: '', stimulus_playbook: '', host: emptyEndpoint('host'), array: emptyEndpoint('array') }
 }
 
 function envToForm(env) {
@@ -159,6 +159,7 @@ function envToForm(env) {
   }
   return {
     id: env.id || '', name: env.name || '', notes: env.notes || '',
+    firmware_version: env.firmware_version || '',
     service_topology: env.service_topology || '',
     stimulus_playbook: env.stimulus_playbook || '',
     host: mapEp(env.host, 'host'), array: mapEp(env.array, 'array'),
@@ -199,7 +200,18 @@ function renderCaseDiagnostics(h, task, receipts, selectedKeys) {
   const warnings = task.reference_warnings || []
   const cleanup = task.cleanup?.steps || []
   const post = task.cleanup?.post_check
-  if (!references.length && !warnings.length && !cleanup.length && !post) return null
+  const learning = {
+    learning: '正在学习 NAS 业务和 diagnose 用法',
+    candidate: '已生成两份 Skill，等待独立核验和清理结果',
+    unconfirmed: '本次生成的 Skill 未保存供其他任务复用',
+    saved: task.skill_generation?.version
+      ? `已保存 NAS 和 diagnose Skill，同环境版本 ${task.skill_generation.version} 可复用`
+      : '已保存 NAS 和 diagnose Skill，未指定固件版本，仅本次分析可复用',
+    reused: '本次复用了已保存的 NAS 和 diagnose Skill',
+    skipped: '本次沿用可用的原始资料',
+    interrupted: '学习已中止，未保存新 Skill',
+  }[task.skill_generation?.status]
+  if (!learning && !references.length && !warnings.length && !cleanup.length && !post) return null
   const receipt = id => {
     const entry = receipts.get(id)
     if (!id) return null
@@ -208,6 +220,7 @@ function renderCaseDiagnostics(h, task, receipts, selectedKeys) {
   }
   return h('details', { 'data-testid': 'case-diagnostics' },
     h('summary', null, '本次依据与清理记录' + (warnings.length ? ' · ' + warnings.length + ' 条提醒' : '')),
+    learning ? h('p', { 'data-testid': 'case-skill-learning' }, learning) : null,
     warnings.map((warning, i) => h('p', { key: i, className: 'pangea-lv-banner warn' }, warning)),
     references.map((row, index) => h('div', { key: JSON.stringify([row.target_key, index]) },
       h('strong', null, [row.target_key, caseVariantLabel(task.targets?.find(t => t.target_key === row.target_key), row),
@@ -877,6 +890,7 @@ export function createLiveVerificationWorkspace(React) {
             id: envForm.id || undefined,
             name: envForm.name.trim(),
             notes: envForm.notes.trim(),
+            firmware_version: envForm.firmware_version.trim(),
             service_topology: envForm.service_topology.trim(),
             stimulus_playbook: envForm.stimulus_playbook.trim(),
             host,
@@ -1114,8 +1128,11 @@ export function createLiveVerificationWorkspace(React) {
           renderEndpointFields('array', '存储阵列（Array · 推荐必填）'),
           renderEndpointFields('host', '测试主机 / 对端阵列（Host · 可选，亦可用于阵列间文件存储对端）'),
           h('details', { style: { marginTop: 6, borderTop: '1px solid #eef0f3', paddingTop: 8 } },
-            h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } }, '环境级复用知识：服务拓扑与常用刺激手册（可选，自动透传给核验 Agent）'),
+            h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } }, '固件版本、服务拓扑与常用刺激手册（可选）'),
             h('div', { style: { marginTop: 8 } },
+              h('label', { className: 'pangea-lv-field' },
+                h('span', null, '阵列固件版本'),
+                h('input', { value: envForm.firmware_version, placeholder: '用于区分不同版本的业务和命令用法', onChange: e => setEnvForm(prev => ({ ...prev, firmware_version: e.target.value })) })),
               h('label', { className: 'pangea-lv-field' },
                 h('span', null, '服务拓扑 / 常用路径与进程（service_topology）'),
                 h('textarea', { value: envForm.service_topology, placeholder: '例如：主进程 storage_daemon、日志 /var/log/storage/、调测 CLI，或阵列间文件存储/NAS 共享与平台 itest 模拟环境说明', onChange: e => setEnvForm(prev => ({ ...prev, service_topology: e.target.value })) })),

@@ -18,6 +18,7 @@ import {
   readVerifySettings,
   recordLiveVerificationCardFeedback,
 } from './pangea-verify-bridge.js'
+import { prepareLiveSkills, publishLiveSkills } from './live-skill-learning.js'
 import { buildLiveSkillContext, saveLiveSkillLearning } from './live-skill-context.js'
 import {
   CASE_RESULT_INSTRUCTIONS,
@@ -912,6 +913,7 @@ function buildRuntimeProtectionState(environment, resolvedHosts = {}, snapshots 
 function buildInputEnvironmentPayload(environment) {
   return {
     name: environment.name,
+    ...(environment.firmware_version ? { firmware_version: environment.firmware_version } : {}),
     ...(environment.service_topology ? { service_topology: environment.service_topology } : {}),
     ...(environment.stimulus_playbook ? { stimulus_playbook: environment.stimulus_playbook } : {}),
     network_isolation_policy: NETWORK_ISOLATION_POLICY,
@@ -1230,7 +1232,7 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
   const ordinary = record.mode === 'case'
   const guided = ordinary || Boolean(skillPrompt)
   return [
-    `你正在执行 PANGEA「${ordinary ? '普通用例真机核验' : '真机风险动态核验'}」任务。所有远端操作只通过宿主网关 CLI 执行，不直接 ssh 或读取凭据。`,
+    `你正在执行 PANGEA「${ordinary ? '普通用例真机核验' : '真机风险动态核验'}」任务。所有远端操作只通过宿主网关 CLI 执行，不直接 ssh 或读取凭据。辅助文件只写入本次工作目录 ${posixPath(path.dirname(outputPath || '.'))}。`,
     `任务输入 JSON：${posixPath(inputPath)}，含原始目标、预期、环境、冻结资料路径和预检快照。${hasInlineInput ? '任务输入 JSON 已直接内联在本文末 <task_input_json> 中，首轮无需再读取该文件。' : '开始前读取该文件，按目标查阅资料。'}`,
     ...(quickBrief ? ['', quickBrief] : []),
     ...(hasKnowledgePack && !guided ? [
@@ -1314,20 +1316,48 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
   ].join('\n')
 }
 
+async function verificationSession(runtime, { record, cwd, signal, resolveModel, createSession }, role) {
+  const rawRoot = workspaceRoot(cwd)
+  const root = await realpath(rawRoot).catch(() => rawRoot)
+  const model = await resolveModel(runtime, { providerId: record.provider_id, model: record.agent_model, cwd: root })
+  signal.throwIfAborted()
+  const sessionId = await createSession(runtimeService(runtime, 'apiProxy'), root, `PANGEA ${role} · ${record.id.slice(0, 8)}`)
+  const parent = runtimeService(runtime, 'agents')?.get?.(sessionId)
+  if (!parent) throw new Error(role + '会话尚未就绪')
+  const subagents = runtimeService(runtime, 'subagents')
+  signal.throwIfAborted()
+  return { model, sessionId, parent, subagents }
+}
+
+export function createLiveSkillLearner(runtime, {
+  resolveModel = requireAgentModel, createSession = createDshSession,
+} = {}) {
+  return async ({ record, cwd, scratchDirectory, prompt, signal, onStarted }) => {
+    const { parent, model, subagents, sessionId } = await verificationSession(runtime,
+      { record, cwd, signal, resolveModel, createSession }, 'Skill 学习')
+    const worker = await subagents.start(record.provider_id, {
+      parent, signal, label: `Skill 学习 · ${record.id}`, scratchDirectory,
+      pangeaCliWorker: true, agentOptions: { model }, prompt: [{ type: 'text', text: prompt }],
+    })
+    try {
+      await onStarted({ owner_session_id: sessionId, agent_session_id: String(worker.id) })
+      const result = await worker.result
+      signal.throwIfAborted()
+      if (result?.stopReason && result.stopReason !== 'completed') throw new Error('学习会话未完成 ' + result.stopReason)
+    } finally {
+      try { await worker.dispose?.() } catch {}
+    }
+  }
+}
+
 export function createLiveVerificationRunner(runtime, {
   resolveModel = requireAgentModel,
   createSession = createDshSession,
   hardDurationMs = null,
 } = {}) {
   return async ({ record, cwd, scratchDirectory, outputPath, prompt, signal, validateOutput, onStarted, onDiagnostics, cliPath = '', gatewayConfigPath = '' }) => {
-    const rawRoot = workspaceRoot(cwd)
-    const root = await realpath(rawRoot).catch(() => rawRoot)
-    const model = await resolveModel(runtime, { providerId: record.provider_id, model: record.agent_model, cwd: root })
-    signal.throwIfAborted()
-    const sessionId = await createSession(runtimeService(runtime, 'apiProxy'), root, `PANGEA 真机核验 · ${record.id.slice(0, 8)}`)
-    const parent = runtimeService(runtime, 'agents')?.get?.(sessionId)
-    if (!parent) throw new Error('真机核验会话尚未就绪')
-    const subagents = runtimeService(runtime, 'subagents')
+    const { parent, model, subagents, sessionId } = await verificationSession(runtime,
+      { record, cwd, signal, resolveModel, createSession }, '真机核验')
     let worker
     let hardTimer
     let diagnosticsCollected = false
@@ -1467,10 +1497,11 @@ function sourceIdentity(row, target) {
 }
 
 export class LiveVerificationService {
-  constructor({ environments, ssh, runWorker = null, validateModel = null, maxGatewayCalls = null } = {}) {
+  constructor({ environments, ssh, runWorker = null, learnSkills = null, validateModel = null, maxGatewayCalls = null } = {}) {
     this.environments = environments
     this.ssh = ssh
     this.runWorker = runWorker
+    this.learnSkills = learnSkills
     this.validateModel = validateModel
     this.maxGatewayCalls = Number.isInteger(maxGatewayCalls) && maxGatewayCalls > 0 ? maxGatewayCalls : null
     this.active = new Map()
@@ -1723,6 +1754,7 @@ export class LiveVerificationService {
         environment: {
           id: environment.id,
           name: environment.name,
+          ...(environment.firmware_version ? { firmware_version: environment.firmware_version } : {}),
           host_ip: environment.host?.ip || '',
           array_ip: environment.array?.ip || '',
         },
@@ -1785,7 +1817,7 @@ export class LiveVerificationService {
     const ordinary = record.mode === 'case'
     const inputPath = path.join(scratchDirectory, 'input.json')
     const outputPath = path.join(scratchDirectory, 'result.json')
-    let skillContext, workerResults
+    let skillContext, workerResults, generated
     const targets = executionTargets(record)
     const byKey = new Map(targets.map(t => [t.target_key, t]))
     const sourceRows = rows => rows.map(row => sourceIdentity(row, byKey.get(row.target_key)))
@@ -1835,7 +1867,21 @@ export class LiveVerificationService {
         record.reference_warnings = [...(record.reference_warnings || []), kpBridge.warning]
       }
 
+      if (ordinary && this.learnSkills) {
+        try {
+          generated = await prepareLiveSkills({
+            record, dataRoot, cwd, targets, environment, toolReferenceFiles, signal,
+            learn: this.learnSkills, save: () => this.saveRecord(dataRoot, record),
+          })
+        } catch (error) {
+          signal.throwIfAborted()
+          record.skill_generation = { status: 'skipped' }
+          record.reference_warnings.push(`未生成可用的项目 Skill，将按原资料核验。${error.message}`)
+        }
+      }
+      signal.throwIfAborted()
       skillContext = await buildLiveSkillContext({
+        generated,
         dataRoot, targets, environment, toolReferenceFiles, referenceItems,
         instructions: record.instructions, verifyId: record.id,
       })
@@ -1945,6 +1991,17 @@ export class LiveVerificationService {
             transcript: await this.readTranscript(dataRoot, record.id),
           }))
         } catch (error) { record.reference_warnings.push(`经验未保存：${error.message}`) }
+      }
+      if (record.skill_generation?.status === 'learning') record.skill_generation.status = 'interrupted'
+      if (record.skill_generation?.status === 'candidate') {
+        record.skill_generation.status = 'unconfirmed'
+        if (!signal.aborted && generated && record.status === 'completed' && record.cleanup?.status === 'ok'
+          && record.case_results?.length && record.case_results.every(r => r.business_outcome === 'met' && r.cleanup_verified === true)) {
+          try {
+            await publishLiveSkills(dataRoot, record.id, generated)
+            record.skill_generation.status = 'saved'
+          } catch (error) { record.reference_warnings.push(`本次学习未保存，已有资料保持不变。${error.message}`) }
+        }
       }
       if (ordinary) record.progress = { stage: record.status, message: record.error || '用例核验结束' }
       await this.saveRecord(dataRoot, record)

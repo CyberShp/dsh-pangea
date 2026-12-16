@@ -7,7 +7,7 @@ import { Readable } from 'node:stream'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { liveVerificationRouteHandler } from '../src/index.js'
-import { LiveVerificationService, createLiveVerificationRunner, parseStage0Snapshot } from '../src/live-verification.js'
+import { LiveVerificationService, createLiveSkillLearner, createLiveVerificationRunner, parseStage0Snapshot } from '../src/live-verification.js'
 
 const key = 'unit/nas-07'
 const request = { action: 'start_case', run_id: 'run-1', target_key: key, environment_id: 'lab' }
@@ -61,7 +61,7 @@ async function fixture(t, runWorker, probe = snapshot) {
     if (running) await running.done
     return await service.get(dataRoot, id)
   }
-  return { dataRoot, service, cases, api, executed, wait }
+  return { dataRoot, service, cases, env, api, executed, wait }
 }
 
 async function cli(worker, action, ...args) {
@@ -295,4 +295,182 @@ test('preflight failure and preflight-only evidence never give a successful case
   assert.equal(result.task.status, 'failed')
   assert.match(result.task.error, /业务回执/)
   assert.deepEqual(result.task.case_results, [])
+})
+
+async function coldFixture(t, runWorker) {
+  const f = await fixture(t, runWorker)
+  f.env.firmware_version = '3.7.2'
+  const root = path.join(f.dataRoot, 'runs/run-1/inputs')
+  await mkdir(path.join(root, 'source/tool'), { recursive: true })
+  await writeFile(path.join(root, 'source/tool/reference.md'), '# itest 命令手册\n资料标记7')
+  const manifest = path.join(root, 'source-manifest.json')
+  const context_files = [{ repo_id: 'tool', path: 'reference.md', reason: 'test_tool_reference' }]
+  await writeFile(manifest, JSON.stringify({ scope_expansion: { context_files } }))
+  await mkdir(path.join(f.dataRoot, '.agents/pangea'), { recursive: true })
+  await writeFile(path.join(f.dataRoot, '.agents/pangea/dsh.md'), '# Test workspace\n')
+  const run = async () => {
+    const res = await f.api({ ...request, cwd: f.dataRoot })
+    assert.equal(res.code, 202, JSON.stringify(res.body))
+    return (await f.wait(res.body.task.id)).task
+  }
+  return { ...f, manifest, run }
+}
+
+function draft(name) {
+  return `---\nname: ${name}\ndescription: 文档说明\n---\n版本 3.7.2 的 ${name} 独立指引\n`
+}
+
+async function writeDraft({ scratchDirectory }) {
+  for (const name of ['nas', 'diagnose']) {
+    await writeFile(path.join(scratchDirectory, 'skills', name, 'SKILL.md'), draft(name))
+  }
+}
+
+test('cold NAS learns separately, then reuses the exact verified pair across cases without original references', async t => {
+  const starts = []
+  const f = await coldFixture(t, async w => {
+    const input = JSON.parse(await readFile(w.inputPath, 'utf8'))
+    starts.push({ prompt: w.prompt, input })
+    const entry = await cli(w, 'exec', '--target', 'array', '--cmd', 'observe')
+    return { items: [outcome(entry.command_id)] }
+  })
+  let disposed = false
+  f.service.learnSkills = createLiveSkillLearner({
+    agents: { get: id => ({ id }) },
+    subagents: { start: async (_, opts) => {
+      assert.equal(opts.parent.id, 'learning-owner')
+      assert.equal(opts.agentOptions.model, 'test-model')
+      assert.equal(path.basename(opts.scratchDirectory), 'learner')
+      assert.doesNotMatch(opts.prompt[0].text, /nas-07|BR-17|查本次任务|\.gateway/)
+      const material = JSON.parse(await readFile(path.join(opts.scratchDirectory, 'materials.json'), 'utf8'))
+      assert.equal(material.files.length, 1)
+      assert.match(material.files[0], /reference\.md$/)
+      await writeDraft(opts)
+      return { id: 'learner-session', result: Promise.resolve({ stopReason: 'completed' }), dispose() { disposed = true } }
+    } },
+  }, { resolveModel: async () => 'test-model', createSession: async () => 'learning-owner' })
+  const first = await f.run()
+  assert.equal(first.skill_generation?.status, 'saved', JSON.stringify(first.reference_warnings))
+  assert.equal(first.learner_session.agent_session_id, 'learner-session')
+  assert.ok(disposed)
+  assert.equal(starts[0].input.environment.firmware_version, '3.7.2')
+  assert.match(starts[0].prompt, /与当前版本一致的完整项目 Skill/)
+  for (const name of ['nas', 'diagnose']) {
+    assert.equal(await readFile(path.join(f.dataRoot, first.skill_generation.folder, 'skills', name, 'SKILL.md'), 'utf8'), draft(name))
+  }
+  await rm(f.manifest)
+  f.cases[0].step_pairs[0].action = '观察另一个新任务'
+  const second = await f.run()
+  assert.equal(second.skill_generation?.status, 'reused')
+  assert.equal(second.learner_session, undefined)
+  assert.equal(starts[1].input.tool_reference_files, undefined)
+  assert.match(starts[1].prompt, /观察另一个新任务/)
+  assert.match(starts[1].prompt, /nas 独立指引/)
+  assert.match(starts[1].prompt, /diagnose 独立指引/)
+  assert.doesNotMatch(starts[1].prompt, /资料标记7|查本次任务/)
+  f.env.firmware_version = '4.0'
+  assert.equal((await f.run()).skill_generation, undefined)
+  assert.doesNotMatch(starts[2].prompt, /独立指引/)
+})
+
+test('failed cleanup, unconfirmed business or a broken draft cannot publish learned pages', async t => {
+  let trial = 0
+  const f = await coldFixture(t, async w => {
+    if (trial === 1) await cli(w, 'register-cleanup', '--target', 'array', '--cmd', 'cleanup-failure')
+    if (trial === 2) return { items: [{ target_key: key, business_outcome: 'not_run', notes: '缺少确认' }] }
+    if (trial === 3) {
+      assert.doesNotMatch(w.prompt, /nas 独立指引/)
+      assert.match(w.prompt, /资料标记7/)
+    }
+    const entry = await cli(w, 'exec', '--target', 'array', '--cmd', 'observe')
+    return { items: [outcome(entry.command_id)] }
+  })
+  f.service.learnSkills = async opts => {
+    trial++
+    await writeDraft(opts)
+    if (trial === 3) await writeFile(path.join(opts.scratchDirectory, 'skills/diagnose/SKILL.md'), '')
+  }
+  for (const expected of ['unconfirmed', 'unconfirmed', 'skipped']) {
+    const task = await f.run()
+    assert.equal(task.status, 'completed', task.error)
+    assert.equal(task.skill_generation?.status, expected)
+  }
+  assert.equal(trial, 3)
+})
+
+test('cancelling during learning never starts verification and releases the environment', async t => {
+  const ready = Promise.withResolvers()
+  const f = await coldFixture(t, async () => assert.fail('must not verify'))
+  f.service.learnSkills = async opts => {
+    ready.resolve()
+    await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+  }
+  const res = await f.api(request)
+  await ready.promise
+  const task = await f.service.cancel({ dataRoot: f.dataRoot, verifyId: res.body.task.id })
+  assert.equal(task.status, 'cancelled')
+  assert.equal(f.executed.length, 1)
+  assert.deepEqual(f.service.getLocks(), {})
+  assert.equal(task.skill_generation?.status, 'interrupted')
+})
+
+test('explicit project guidance, real clients and unrelated cases are left alone', async t => {
+  const f = await coldFixture(t, async () => ({
+    items: [{ target_key: key, business_outcome: 'not_run', notes: '未执行' }],
+  }))
+  const learned = []
+  f.service.learnSkills = async ({ record }) => { learned.push(record.targets[0].title) }
+  f.cases[0].constraints = ['必须用真实客户端，禁止模拟']
+  await f.run()
+  f.cases[0] = { projection_id: key, title: 'iSCSI 断链', steps: ['检查块存储'] }
+  await f.run()
+  f.cases[0] = { projection_id: key, title: '块写入', domain: 'iSCSI', constraints: ['不得使用 NAS 或 itest'], steps: ['检查计数'] }
+  await f.run()
+  f.cases[0] = { projection_id: key, title: 'NAS 挂载', steps: ['客户端挂载并创建文件'] }
+  await f.run()
+  await mkdir(path.join(f.dataRoot, 'skills/nas'), { recursive: true })
+  await writeFile(path.join(f.dataRoot, 'skills/nas/SKILL.md'), '# 手写项目说明')
+  f.cases[0] = { projection_id: key, title: 'NAS 模拟业务', steps: ['检查建链'] }
+  await f.run()
+  assert.deepEqual(learned, [])
+})
+
+test('an undeclared version confines reuse to the original analysis, even with an identical environment', async t => {
+  const f = await coldFixture(t, async w => {
+    const entry = await cli(w, 'exec', '--target', 'array', '--cmd', 'read-current')
+    return { items: [outcome(entry.command_id)] }
+  })
+  delete f.env.firmware_version
+  delete f.env.version
+  f.service.learnSkills = writeDraft
+  const first = await f.run()
+  assert.equal(first.skill_generation.status, 'saved')
+  await rm(f.manifest)
+  const same = await f.run()
+  assert.equal(same.skill_generation.status, 'reused')
+  const task = await f.service.start({
+    cwd: f.dataRoot, dataRoot: f.dataRoot, mode: 'case', run_id: 'different-analysis',
+    environment_id: f.env.id, targets: [{ ...first.targets[0], source_run_id: 'different-analysis' }],
+  })
+  const { task: other } = await f.wait(task.id)
+  assert.equal(other.status, 'completed', other.error)
+  assert.equal(other.skill_generation, undefined)
+  assert.ok(!other.skill_context[0].sources.some(s => s.location.startsWith('项目学习/')))
+})
+
+test('an incomplete ACP turn discards its output even if two valid-looking files were left', async t => {
+  const f = await coldFixture(t, async w => {
+    assert.doesNotMatch(w.prompt, /nas 独立指引/)
+    return { items: [{ target_key: key, business_outcome: 'not_run', notes: '未执行' }] }
+  })
+  f.service.learnSkills = createLiveSkillLearner({
+    agents: { get: () => ({}) }, subagents: { start: async (_, opts) => {
+      await writeDraft(opts)
+      return { id: 'cut-short', result: Promise.resolve({ stopReason: 'max-tokens' }) }
+    } },
+  }, { resolveModel: async () => 'test-model', createSession: async () => 'owner' })
+  const result = await f.run()
+  assert.equal(result.status, 'completed', result.error)
+  assert.equal(result.skill_generation.status, 'skipped')
+  assert.match(result.reference_warnings.join(' '), /max-tokens/)
 })

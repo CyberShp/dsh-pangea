@@ -73,6 +73,7 @@ globalThis.fetch = async (path, options = {}) => {
       if (lateReply) throw new Error('启动应答中断')
     } else if (body.action === 'cancel') current = {
       ...current, status: 'cancelled', reference_warnings: ['资料只覆盖部分步骤'],
+      skill_generation: { status: 'reused' },
       skill_context: [{ target_key: first.target_key, skills: ['demo'], sources: [
         { kind: '说明', location: 'README.md', line: 26, sha256: 'abc123' },
       ] }, { target_key: 'other', skills: ['extra-demo'], sources: [] }],
@@ -116,6 +117,7 @@ try {
   assert.match(container.textContent, /已停止/)
   assert.match(container.textContent, /环境恢复未确认/)
   const diagnostics = container.querySelector('[data-testid="case-diagnostics"]')
+  assert.match(diagnostics.querySelector('[data-testid="case-skill-learning"]').textContent, /复用.*NAS.*diagnose/)
   assert.equal(diagnostics.open, false)
   assert.match(diagnostics.textContent, /资料只覆盖部分步骤/)
   assert.match(diagnostics.textContent, /unit\/a · demo/)

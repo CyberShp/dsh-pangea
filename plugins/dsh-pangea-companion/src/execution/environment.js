@@ -59,6 +59,7 @@ export function redactEnvironment(record) {
       id: record.id,
       name: record.name,
       ...(record.notes ? { notes: record.notes } : {}),
+      ...(record.firmware_version ? { firmware_version: record.firmware_version } : {}),
       host_alias: record.host_alias,
       array_alias: record.array_alias,
       automation_id: record.automation_id ?? '',
@@ -71,6 +72,7 @@ export function redactEnvironment(record) {
     id: record.id,
     name: record.name,
     ...(record.notes ? { notes: record.notes } : {}),
+    ...(record.firmware_version ? { firmware_version: record.firmware_version } : {}),
     ...(record.service_topology ? { service_topology: record.service_topology } : {}),
     ...(record.stimulus_playbook ? { stimulus_playbook: record.stimulus_playbook } : {}),
     host,
@@ -177,6 +179,7 @@ async function normalizeRecordForStorage(profile, { existing = null, keyDir, pla
   if (!name) throw new Error('环境名称不能为空')
   if (!ID.test(id)) throw new Error('id 只能包含字母、数字、点、连字符或下划线')
   const notes = profile.notes === undefined ? cleanText(existing?.notes) : cleanText(profile.notes)
+  const firmwareVersion = cleanText(profile.firmware_version === undefined ? existing?.firmware_version : profile.firmware_version)
   const serviceTopology = profile.service_topology === undefined ? cleanText(existing?.service_topology) : cleanText(profile.service_topology)
   const stimulusPlaybook = profile.stimulus_playbook === undefined ? cleanText(existing?.stimulus_playbook) : cleanText(profile.stimulus_playbook)
 
@@ -189,6 +192,7 @@ async function normalizeRecordForStorage(profile, { existing = null, keyDir, pla
     if (Object.values(bindings).some(value => typeof value !== 'string')) throw new Error('binding 值必须是字符串')
     return {
       id, name, ...(notes ? { notes } : {}),
+      ...(firmwareVersion ? { firmware_version: firmwareVersion } : {}),
       host_alias: profile.host_alias.trim(),
       array_alias: profile.array_alias.trim(),
       automation_id: profile.automation_id.trim(),
@@ -206,6 +210,7 @@ async function normalizeRecordForStorage(profile, { existing = null, keyDir, pla
     id,
     name,
     ...(notes ? { notes } : {}),
+    ...(firmwareVersion ? { firmware_version: firmwareVersion } : {}),
     ...(serviceTopology ? { service_topology: serviceTopology } : {}),
     ...(stimulusPlaybook ? { stimulus_playbook: stimulusPlaybook } : {}),
     host,
