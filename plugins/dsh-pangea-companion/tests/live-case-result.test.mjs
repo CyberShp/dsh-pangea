@@ -279,4 +279,7 @@ test('CLI step hints stay local for four execution routes and failed progress wr
   await mkdir(file)
   await send('exec', 5, ['--cmd', 'sample'])
   assert.equal(calls.length, 6)
+  const items = ['A', 'B'].map(id => ({ target: 'array', command: 'release ' + id, description: '回收 ' + id }))
+  await run(process.execPath, [cli, 'register-cleanup', '--config', cfg, '--items', JSON.stringify(items)])
+  assert.deepEqual(calls.slice(6), [{ route: '/register-cleanup', body: { items } }])
 })

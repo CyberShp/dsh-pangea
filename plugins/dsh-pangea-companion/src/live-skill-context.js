@@ -284,6 +284,8 @@ export async function buildLiveSkillContext({
     '与当前版本一致的完整项目 Skill 可直接执行。用给出的命令格式替换参数，不要重新探测入口、试拼语法或重新阅读工程。仅有内置指引、摘要、候选经验或正文缺失、冲突、版次不符时，仅查本次资料的相关原文，不运行参考工程、不猜语法。未验证的变更须有明确适用的隔离实验授权和恢复保障，缺条件只暂停相关步骤。',
     '确有可复用的新认识时，在该目标结果 notes 单独一行写“经验建议：简短的适用条件和判断方法”。不得包含命令、地址、对象号、用户资料、示例值或本次结论。候选仍需独立验证。',
   ]
+  // Keep the execution example separate from both newly learned and cached source pages.
+  if (generated) prompt.push(await readFile(new URL('./skills/nas/observation.md', import.meta.url), 'utf8'))
   for (const target of targets) {
     const match = identify(target, environment, instructions, targets.length === 1)
     if (!match || !target.target_key) continue
