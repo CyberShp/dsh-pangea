@@ -1234,7 +1234,10 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
   const guided = ordinary || Boolean(skillPrompt)
   return [
     `你正在执行 PANGEA「${ordinary ? '普通用例真机核验' : '真机风险动态核验'}」任务。所有远端操作只通过宿主网关 CLI 执行，不直接 ssh 或读取凭据。辅助文件只写入本次工作目录 ${posixPath(path.dirname(outputPath || '.'))}。`,
-    `任务输入 JSON：${posixPath(inputPath)}，含原始目标、预期、环境、冻结资料路径和预检快照。${hasInlineInput ? '任务输入 JSON 已直接内联在本文末 <task_input_json> 中，首轮无需再读取该文件。' : '开始前读取该文件。'}`,
+    `任务输入 JSON：${posixPath(inputPath)}，含原始目标、预期、环境和预检快照。${hasInlineInput ? '任务输入 JSON 已直接内联在本文末 <task_input_json> 中，首轮无需再读取该文件。' : '开始前读取该文件。'}`,
+    ...(ordinary && skillPrompt ? [
+      '读完输入，若所附 Skill 与版本匹配且足够执行，第一步就用网关做用例要求的基线观察。不要先列目录、搜索源码或查网关状态。只有具体参数缺失或回显与资料冲突时，才定向查证。',
+    ] : []),
     ...(quickBrief ? ['', quickBrief] : []),
     ...(hasKnowledgePack && !guided ? [
       '已挂载只读 Knowledge Pack 与领域先验规范（见 input.json.knowledge_catalog，已自动合并官方只读层 + 本地个人层）：',
@@ -1278,8 +1281,8 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
       '复用预检快照。首条设备命令应完成用例所需的实际观察，不发 which、--help 或空命令探路。资料只用本次任务所附内容。缺必要字段、版本不符或实际回显冲突时，才按需从本次 manual_files、tool_reference_files 和 source_snapshot_root 定向核对相关片段。不查其他 Run、历史会话或宿主实现。仍缺依据时写明缺口，不猜测私有命令。',
       '逐步核对原用例要求的每个对象和时点。变更前先查齐要求的基线及明细，逐项引用当时的回执。汇总值或事后回读不能补证事前明细。',
       ...(ordinary ? [
-        '同一步、同一目标内，参数已知且只需前一条执行成功时，优先一次 exec 重复传 --cmd，按顺序执行到下一个判断点。例如启用开关→推进→分别查询，或停止→释放→拆除→回读。每条独立返回 command_id，多条按序返回数组，首错即停，先核对已执行部分，勿重放整批。',
-        '下一条要用前一条返回的新编号、确认异步生效或根据回显选择下一步时才拆开。不要用并发或拼接远端命令代替顺序执行。每步保留原始观察和对应的 command_id。',
+        '同一步、同一目标内，参数已知且只需上一条执行成功就继续的命令，一次 exec 重复传 --cmd 执行到下一个判断点。逐时点观察也可同批，例如撤销→立即查→推进→逐项查→再推进→逐项查；收尾同批回收→列清单→回读已知旧对象。每条保留独立 command_id，按序返回数组，首错即停，核对已执行部分，勿重放整批。',
+        '需要用前一条返回的新编号、等异步状态达标才能继续、或根据回显决定是否执行下一条时必须拆开。批量不改变时点和顺序，不省略中间观察，不并发或拼接远端命令。',
       ] : ['只在同一业务步骤内合并无依赖的查询。依赖前一步回执时先读取回执，记录本步观察和 command_id 后再继续。']),
       '临时对象以本次核验唯一标识区分，变更前登记只针对本次资源的幂等恢复。结束前主动恢复并回读，宿主会逆序兜底清理。',
       ...(ordinary ? ['调用 exec、interactive 或 bg-start 时追加 --case-key "<原 target_key>" --step <从1开始的原步骤序号> 更新实时进度。准备工作不要标成已完成的步骤。'] : ['涉及打桩时严格依照本次 points 与 profiles 控桩、观测和撤桩。']),
@@ -1900,6 +1903,9 @@ export class LiveVerificationService {
       signal.throwIfAborted()
       // Keep frozen manual paths for targeted lookups, even on a cache hit.
       const manuals = generated && await liveSkillMaterials({ dataRoot, runId: record.run_id })
+      // An empty source root is not a reference. Keep real snapshots available for gaps.
+      const sourceRoot = ordinary && record.run_id && path.join(dataRoot, 'runs', record.run_id, 'inputs', 'source')
+      const hasSource = sourceRoot && (await readdir(sourceRoot).catch(() => [])).length > 0
       const inputPayload = {
         ...(manuals ? { manual_files: manuals.files } : {}),
         verify_id: record.id,
@@ -1907,7 +1913,7 @@ export class LiveVerificationService {
         ...(record.skill_context ? { skill_context: record.skill_context.map(entry => ({
           ...entry, target_key: entry.execution_target_key || entry.target_key,
         })) } : {}),
-        ...(ordinary && record.run_id ? { source_snapshot_root: path.join(dataRoot, 'runs', record.run_id, 'inputs', 'source') } : {}),
+        ...(hasSource ? { source_snapshot_root: sourceRoot } : {}),
         environment: buildInputEnvironmentPayload(environment),
         preflight: record.preflight,
         targets,

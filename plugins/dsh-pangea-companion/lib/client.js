@@ -3966,6 +3966,28 @@ window.__ModuleLoader__.load({
             typeof value === 'string' ? value : JSON.stringify(value, null, 2)) : null))
     }
 
+    // Keep each reading tied to its receipt, in gateway order even when the
+    // worker cites them out of order. Unstructured output stays in the raw view.
+    function stepReadings(h, step, receipts) {
+      const cited = new Set(step.evidence_command_ids)
+      const lines = []
+      for (const [id, entry] of receipts) {
+        if (!cited.has(id) || entry.phase !== 'worker' || entry.blocked || entry.timed_out || entry.error ||
+            entry.success === false || (entry.exit_code != null ? entry.exit_code !== 0 : entry.success !== true)) continue
+        let reply
+        try { reply = JSON.parse(entry.stdout) } catch { continue }
+        const data = reply?.data ?? reply
+        if (!data || typeof data !== 'object' || Array.isArray(data)) continue
+        const fields = Object.entries(data)
+        if (!fields.some(([, value]) => Number.isSafeInteger(value))) continue
+        const values = fields.filter(([key, value]) => Number.isSafeInteger(value) || typeof value === 'boolean'
+          || (typeof value === 'string' && value.length <= 64 && /^(?:pin|arc|phase|state|status|(?:\w+_)?id)$/i.test(key)))
+        lines.push(h('div', { key: id }, h('code', null, id), ' · ', values.map(([k, v]) => k + '=' + v).join(' ')))
+      }
+      return lines.length ? h('div', { 'data-testid': 'step-readings', style: { overflowWrap: 'anywhere', fontSize: 13 } },
+        h('strong', null, '设备回执读数'), lines) : null
+    }
+
     function caseStepAction(target, index) {
       const step = target?.steps?.[index - 1]
       const text = typeof step === 'string' ? step : step?.action
@@ -4058,6 +4080,9 @@ window.__ModuleLoader__.load({
           const steps = row.steps || []
           const ids = [...new Set([...(row.evidence_command_ids || []), ...(row.coverage?.evidence_command_ids || []),
             ...steps.flatMap(step => step.evidence_command_ids || [])])]
+          const scoped = new Map([...receipts].filter(([, entry]) =>
+            (!entry.target_key || entry.target_key === (row.execution_target_key || row.target_key)) &&
+            (entry.variant_index == null || entry.variant_index === variantIndex)))
           return h('section', { key: JSON.stringify([row.target_key, variantIndex]),
             'aria-label': ['业务核验结果', row.target_key, variant].filter(Boolean).join(' ') },
             results.length > 1 || variant ? h('strong', null, [target?.title || row.target_key, variant].filter(Boolean).join(' · ')) : null,
@@ -4069,13 +4094,13 @@ window.__ModuleLoader__.load({
             [row.observed_behavior, row.coverage?.observation, row.notes].filter(Boolean).map((text, i) => h('div', { key: i }, text)),
             h('details', null, h('summary', null, '步骤与依据 · ' + ids.length + ' 条回执'),
               h('small', null, [task.run_id, row.target_key, task.id].join(' · ')),
-              steps.map(step => h('p', { key: step.step_index },
+              steps.map(step => h('div', { key: step.step_index, style: { margin: '12px 0' } },
                 h('strong', null, '第 ' + step.step_index + ' 步 ' + caseStepAction(target, step.step_index)),
-                h('br'), step.observation, ' ', h('small', null, step.evidence_command_ids?.join('、')))),
+                h('br'), step.observation, ' ', h('small', null, step.evidence_command_ids?.join('、')),
+                stepReadings(h, step, scoped))),
               ids.map(id => {
-                const entry = receipts.get(id)
-                if (!entry || (entry.target_key && entry.target_key !== (row.execution_target_key || row.target_key)) ||
-                    (entry.variant_index != null && entry.variant_index !== variantIndex)) return h('div', { key: id }, id + ' · 未载入原文')
+                const entry = scoped.get(id)
+                if (!entry) return h('div', { key: id }, id + ' · 未载入原文')
                 return h('details', { key: id }, h('summary', null, id + ' · ' + (RECEIPT_PHASES[entry.phase] || '实录')), receiptBody(h, entry))
               })))
         }),

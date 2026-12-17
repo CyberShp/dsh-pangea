@@ -184,10 +184,31 @@ try {
   assert.match(container.textContent, /业务 · 不满足预期/)
   assert.match(container.textContent, /环境恢复 · 失败/)
   assert.equal((container.textContent.match(/sample data/g) || []).length, 1, 'receipts never cross sessions')
+  assert.equal(container.querySelector('[data-testid="step-readings"]'), null)
 
+  const reading = (command_id, data, overrides) => ({
+    command_id, phase: 'worker', session_id: done.id, target_key: 'v0', variant_index: 0,
+    exit_code: 0, success: true, stdout: JSON.stringify(data), ...overrides,
+  })
+  const samples = [
+    reading('start', { rc: 'OK', data: { pin: 'J-A', phase: 'LIVE', veil: true, done: 6, good: 6, bad: 0 } }),
+    reading('advance', { data: { tick: 5 } }),
+    reading('end', { data: { pin: 'J-A', done: 15, good: 6, bad: 9 } }),
+    reading('count', { queue_id: 'q1', requests: 17 }),
+    reading('foreign', { count: 99 }, { session_id: 'other' }),
+    reading('wrong-target', { count: 99 }, { target_key: 'v1' }),
+    reading('wrong-variant', { count: 99 }, { variant_index: 1 }),
+    reading('cleanup', { count: 99 }, { phase: 'cleanup' }),
+    reading('failed', { count: 99 }, { exit_code: 1 }),
+    reading('blocked', { count: 99 }, { blocked: true }),
+    reading('uncited', { count: 99 }),
+  ]
+  transcript.push(...samples)
   const expanded = {
     ...done, targets: [{ ...target, variants: first.variants }], case_results: [
-      { ...result, variant_index: 0, execution_target_key: 'v0', steps: [], evidence_command_ids: ['cl-v0', 'cl-v1'] },
+      { ...result, variant_index: 0, execution_target_key: 'v0', evidence_command_ids: ['cl-v0', 'cl-v1'],
+        steps: [{ step_index: 1, observation: '模型误写 bad=88',
+          evidence_command_ids: samples.slice(0, -1).map(r => r.command_id).reverse() }] },
       { ...result, variant_index: 1, execution_target_key: 'v1', steps: [], evidence_command_ids: ['cl-v1'], business_outcome: 'not_met' },
     ],
   }
@@ -200,6 +221,15 @@ try {
   assert.match(variants[0].textContent, /满足预期/)
   assert.match(variants[0].textContent, /variant zero receipt/)
   assert.doesNotMatch(variants[0].textContent, /variant one receipt/)
+  const readings = variants[0].querySelector('[data-testid="step-readings"]')
+  assert.deepEqual([...readings.querySelectorAll('div')].map(el => el.textContent), [
+    'start · pin=J-A phase=LIVE veil=true done=6 good=6 bad=0',
+    'advance · tick=5',
+    'end · pin=J-A done=15 good=6 bad=9',
+    'count · queue_id=q1 requests=17',
+  ])
+  assert.match(variants[0].textContent, /模型误写 bad=88/, 'original observation is preserved')
+  assert.equal(variants[1].querySelector('[data-testid="step-readings"]'), null)
   assert.match(variants[1].textContent, /变体 2 · two/)
   assert.match(variants[1].textContent, /不满足预期/)
   assert.match(variants[1].textContent, /variant one receipt/)
