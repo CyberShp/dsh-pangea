@@ -1222,7 +1222,7 @@ function formatPreflightQuickBrief(record, knowledgeContext = null) {
   return lines.join('\n')
 }
 
-export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath, configPath, maxGatewayCalls = null, hasKnowledgePack = false, knowledgeContext = null, inlineInput = '', skillPrompt = '', unifiedGateway = true }) {
+export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath, configPath, maxGatewayCalls = null, hasKnowledgePack = false, knowledgeContext = null, inlineInput = '', skillPrompt = '', script, unifiedGateway = true }) {
   const cli = `node "${posixPath(cliPath)}"`
   const cfgFlag = `--config "${posixPath(configPath)}"`
   const callCapClause = Number.isInteger(maxGatewayCalls) && maxGatewayCalls > 0
@@ -1289,6 +1289,11 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
       '临时对象以本次核验唯一标识区分，变更前登记只针对本次资源的幂等恢复。结束前主动恢复并回读，宿主会逆序兜底清理。',
       ...(ordinary ? ['调用 exec、interactive 或 bg-start 时追加 --case-key "<原 target_key>" --step <从1开始的原步骤序号> 更新实时进度。准备工作不要标成已完成的步骤。'] : ['涉及打桩时严格依照本次 points 与 profiles 控桩、观测和撤桩。']),
       skillPrompt,
+      ...(ordinary && script ? [
+        'NAS Skill 附带以下已核对的脚本。符合说明时优先直接调用，使用原步骤参数和本次回执。一次传齐本步能确定的操作。它自动展开命令并按序执行，每条保留独立回执。不要查看或另行执行脚本，不再重复发送已执行的命令。范围外按原方式执行。',
+        `${cli} exec ${cfgFlag} --target array --case-key "<原 target_key>" --step <原步骤序号> --script ${script.name} --params '<JSON对象>'`,
+        script.usage,
+      ] : []),
     ] : [
       '极速核验与领域 CLI / 进程复用纪律：',
       '- 直接复用 input.json.preflight（含 baseline 自动探测的业务进程/PID/二进制或 .so 路径、snapshots 中的 discovered_daemons、tool_paths 主力工具 pgd / diagnose_usr 绝对路径及 extra_cli_tools 附加诊断工具），禁止对已知的网卡、PID、常见工具做重复单行探活。',
@@ -1343,11 +1348,11 @@ async function verificationSession(runtime, { record, cwd, signal, resolveModel,
 export function createLiveSkillLearner(runtime, {
   resolveModel = requireAgentModel, createSession = createDshSession,
 } = {}) {
-  return async ({ record, cwd, scratchDirectory, prompt, signal, onStarted }) => {
+  return async ({ record, cwd, scratchDirectory, prompt, signal, onStarted, label = 'Skill 学习' }) => {
     const { parent, model, subagents, sessionId } = await verificationSession(runtime,
-      { record, cwd, signal, resolveModel, createSession }, 'Skill 学习')
+      { record, cwd, signal, resolveModel, createSession }, label)
     const worker = await subagents.start(record.provider_id, {
-      parent, signal, label: `Skill 学习 · ${record.id}`, scratchDirectory,
+      parent, signal, label: `${label} · ${record.id}`, scratchDirectory,
       pangeaCliWorker: true, agentOptions: { model }, prompt: [{ type: 'text', text: prompt }],
     })
     try {
@@ -1931,6 +1936,11 @@ export class LiveVerificationService {
       const compactInputText = JSON.stringify(inputPayload)
       const inlineInput = compactInputText.length <= INLINE_VERIFY_INPUT_MAX_CHARS ? compactInputText : ''
 
+      if (generated?.script) {
+        const config = JSON.parse(await readFile(gatewayConfigPath, 'utf8'))
+        const { name, source } = generated.script
+        await writeFile(gatewayConfigPath, JSON.stringify({ ...config, skill_script: { name, source } }), { mode: 0o600 })
+      }
       const prompt = buildVerificationPrompt({
         record,
         inputPath,
@@ -1940,7 +1950,7 @@ export class LiveVerificationService {
         maxGatewayCalls: effectiveMaxCalls,
         hasKnowledgePack: Boolean(kpBridge.context),
         knowledgeContext: kpBridge.context,
-        inlineInput, skillPrompt: skillContext?.prompt, unifiedGateway: usePvGateway,
+        inlineInput, skillPrompt: skillContext?.prompt, script: generated?.script, unifiedGateway: usePvGateway,
       })
       const targetKeys = [...byKey.keys()]
       const requireNonZeroHits = record.mode === 'fault_injection' && Array.isArray(points) && points.length > 0

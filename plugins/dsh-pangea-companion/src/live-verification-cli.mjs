@@ -174,8 +174,20 @@ async function readCommand(flags) {
   return flags.cmd
 }
 
+async function scriptCommands(flags) {
+  if (!flags.config || !flags.script || !flags.params || flags.cmd || flags['cmd-file'] !== undefined) {
+    throw new Error('use --script <name.py> with --params <JSON object> and --config, without --cmd or --cmd-file')
+  }
+  const { skill_script: script } = JSON.parse(await readFile(flags.config, 'utf8'))
+  if (!/^[\w-]+\.py$/.test(flags.script) || flags.script !== script?.name) {
+    throw new Error('script is not available in this verification')
+  }
+  const { expandSkillScript } = await import('./live-skill-script.js')
+  return expandSkillScript(script.source, JSON.parse(flags.params))
+}
+
 async function execute(flags) {
-  const commands = flags.cmd || []
+  const commands = flags.script !== undefined || flags.params !== undefined ? await scriptCommands(flags) : flags.cmd || []
   if (flags['cmd-file'] && commands.length) throw new Error('use --cmd or --cmd-file, not both')
   const send = command => callGateway('/exec', {
     target: flags.target, command,
