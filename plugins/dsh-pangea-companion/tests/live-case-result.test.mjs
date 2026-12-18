@@ -107,6 +107,22 @@ test('only completed steps can support met, while failure or missing evidence ca
   assert.equal(check({ business_outcome: 'inconclusive' }, opts).ok, true)
 })
 
+test('a mismatched receipt can fail a case with dependent steps skipped and cleanup at its original index', () => {
+  const opts = {
+    targets: [{ ...target, steps: ['提交持续写', '推进', '注障', '恢复', '清理'] }],
+    transcript: [{ ...receipt, stdout: 'accepted, limit=12' }, { ...receipt, command_id: 'c2', stdout: 'baseline restored' }],
+  }
+  const report = {
+    business_outcome: 'not_met', observed_behavior: '持续写受理为有限写', notes: '受理不符，跳过第 2 至 4 步',
+    steps: [
+      { step_index: 1, observation: 'limit=12', evidence_command_ids: ['c1'] },
+      { step_index: 5, observation: 'baseline restored', evidence_command_ids: ['c2'] },
+    ],
+  }
+  assert.deepEqual(check(report, opts).value.items[0].steps, report.steps)
+  assert.match(check({ ...report, business_outcome: 'met' }, opts).error, /全部步骤/)
+})
+
 test('independent coverage counters survive worker draft and transcript validation', () => {
   assert.equal(check({ coverage: 'hit' }).ok, false)
   assert.equal(check({ coverage: { outcome: 'not_required' } }).ok, false)
