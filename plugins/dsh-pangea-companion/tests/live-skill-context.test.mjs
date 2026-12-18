@@ -52,10 +52,12 @@ test('explicit real client trumps environment hints, notes select simulated NAS 
   const real = await buildLiveSkillContext({ ...options, environment, targets: [{ ...target, constraints: ['必须运行在真实客户端'] }] })
   assert.deepEqual(real.targets[0].skills, ['nas'])
   assert.match(real.prompt, /禁用模拟替代/)
+  assert.doesNotMatch(real.prompt, /用首次下发回执反查/)
   const noted = await buildLiveSkillContext({ ...options, verifyId: 'v2', targets: [{ target_key: 'C2', tool_notes: [{ content: 'diagnose 内的 itest' }] }] })
   assert.deepEqual(noted.targets[0].skills, ['nas', 'diagnose'])
   const vague = await buildLiveSkillContext({ ...options, verifyId: 'v3', environment, targets: [{ target_key: 'C3', title: '业务自动恢复' }] })
   assert.match(vague.prompt, /只有环境线索/)
+  assert.doesNotMatch(vague.prompt, /用首次下发回执反查/)
 })
 
 test('ordinary Markdown and the linked itest page are read, later changes do not mutate the completed snapshot', async t => {
