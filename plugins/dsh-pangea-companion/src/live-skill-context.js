@@ -329,6 +329,7 @@ export async function buildLiveSkillContext({
     prompt.push(`\n## ${JSON.stringify(current.target_key)} · ${scope.label}`, `候选说明（待核实）　${candidate}`)
     if (match.mode === '真实客户端') prompt.push('必须保留真实客户端要求，禁用模拟替代。')
     if (match.skills.includes('nas') && !match.ambiguous && match.mode === '模拟环境待核实') {
+      prompt.push('只读采集基线，无法只读查询就注明未知，禁止用推进时间或驱动业务代替查询。清理按用例要求，优先合批核对回收回执、清单差异与旧对象明细，证据充分就不逐个反查已删除对象。')
       prompt.push('下发前按原用例的中文负载查实际参数。用首次下发回执反查每个任务的读写方向、运行模式和所属链路，逐项与原题比对后再推进。已有字段直接用，缺项才补查。错发时先停下，按用例允许的范围纠正并重新核对，禁止重建时保留差异。该步简记任务号、回执原值和对应业务，错发结果不能证明原题。')
     }
     for (const w of current.warnings) prompt.push(`资料提示　${w}`)

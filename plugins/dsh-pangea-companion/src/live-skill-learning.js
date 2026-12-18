@@ -11,7 +11,7 @@ const scripts = path.join('skills', 'nas', 'scripts')
 
 // A new session predicts the output from the public contract and source material
 // without access to the builder in its prompt. The host compares every command.
-async function getScript({ record, dataRoot, folder, pages, review }) {
+async function getScript({ record, dataRoot, folder, pages, review, repair }) {
   try {
     const dir = path.join(folder, scripts)
     const files = (await readdir(path.join(dataRoot, dir)).catch(err => {
@@ -21,21 +21,39 @@ async function getScript({ record, dataRoot, folder, pages, review }) {
     if (!files.length) return
     const [name] = files
     if (files.length !== 1 || !/^[a-zA-Z0-9_-]+\.py$/.test(name)) throw new Error('只支持一份具名 Python 脚本')
-    const source = await readText(dataRoot, path.join(dir, name), 24 * 1024)
-    const usage = source.match(/^\s*("""|''')([\s\S]+?)\1/)?.[2].trim()
+    const file = path.join(dir, name)
+    const description = text => text.match(/^\s*("""|''')([\s\S]+?)\1/)?.[2].trim()
+    let source = await readText(dataRoot, file, 24 * 1024)
+    const usage = description(source)
     if (!usage) throw new Error('缺少脚本使用说明')
-    const digest = createHash('sha256').update(JSON.stringify([name, source, pages.nas, pages.diagnose])).digest('hex')
     if (review) {
       const cases = await review(usage)
       if (!Array.isArray(cases) || cases.length < 2 || cases.length > 5) throw new Error('缺少独立对照样本')
-      const results = new Set()
-      for (const { params, commands } of cases) {
-        const lines = await expandSkillScript(source, params)
-        if (JSON.stringify(lines) !== JSON.stringify(commands)) throw new Error('展开命令与独立推演不符')
-        results.add(JSON.stringify(lines))
+      if (cases.some(c => !c?.params || typeof c.params !== 'object' || Array.isArray(c.params) ||
+          !Array.isArray(c.commands) || !c.commands.length || c.commands.some(cmd => typeof cmd !== 'string'))) {
+        throw new Error('独立对照样本格式错误')
       }
-      if (results.size < 2) throw new Error('独立样本未覆盖可变参数')
-    } else if (await readText(dataRoot, path.join(dir, 'verified.sha256')) !== digest) {
+      if (new Set(cases.map(c => JSON.stringify(c.commands))).size < 2) throw new Error('独立样本未覆盖可变参数')
+      const verify = async () => {
+        for (const { params, commands } of cases) {
+          const lines = await expandSkillScript(source, params)
+          if (lines.length !== commands.length) throw new Error('展开命令与独立推演不符，命令条数不同')
+          const index = lines.findIndex((line, i) => line !== commands[i])
+          if (index >= 0) throw new Error(`展开命令与独立推演不符，第${index + 1}条的语法、取值或顺序不同`)
+        }
+      }
+      try {
+        await verify()
+      } catch (error) {
+        // Keep the reviewer's examples private and recheck the same contract once.
+        await repair(path.resolve(dataRoot, file), error.message)
+        source = await readText(dataRoot, file, 24 * 1024)
+        if (description(source) !== usage) throw new Error('修正改变了已核对的脚本接口')
+        await verify()
+      }
+    }
+    const digest = createHash('sha256').update(JSON.stringify([name, source, pages.nas, pages.diagnose])).digest('hex')
+    if (!review && await readText(dataRoot, path.join(dir, 'verified.sha256')) !== digest) {
       throw new Error('已验证脚本或配套资料已变化')
     }
     record.skill_generation.script = { name, digest, status: review ? 'validated' : 'reused' }
@@ -98,7 +116,8 @@ export async function prepareLiveSkills({ record, cwd, dataRoot, targets, enviro
     `先读 ${path.join(scratchDirectory, manifest)}。files 是所选工具资料，sourceRoot 非空时可在该目录定向查产品实现。只读这些材料，不运行参考工程，不联网、不接触设备、不读取其他目录或会话。`,
     '从手册查入口和参数，沿自动化封装反查发送、解析、断言和回收，再从产品实现核对关键语义。先搜索再局部阅读。核对版本，分清受理、任务完成和业务成功。不要猜测私有语法。',
     `NAS 页只写业务步骤如何组合、对象身份、成功判断、清理和误判条件，具体命令语法集中到 diagnose 页。业务页写入 ${path.join(scratchDirectory, page('nas'))}。`,
-    'NAS 页说明如何在变更前列全旧对象及其下属任务、保存身份和基线，清理后逐项对比。全局汇总不能替代明细。',
+    'NAS 页说明变更前如何列全旧对象和下属任务、保存身份和基线。优先用回收回执、清单差异及旧对象逐项明细证明恢复。证据充分时不逐个反查已删除对象，预期报错也会中断批次。全局汇总不能替代明细。',
+    '在 diagnose 页区分只读查询和改变状态的命令，写明副作用及影响范围。没有只读入口就写明无法直接查询，禁止用推进时间、驱动业务等变更探测基线。',
     '追到编码器最终发送的字符串，核对操作码、字段名、顺序、值映射和分隔符。Python 形参可能不是线上字段。不要让下一位读者再查源码。',
     '在 diagnose 页把每种负载写成一行：中文业务名 → 自动化缩写 → 实际命令字段和值 → 回执识别依据。把读、写等方向明确写全，注明资料能证实的单位或速率。逐行从手册正查、从编码器和产品回执反查，缺失处标明未知，不凭缩写猜。',
     'diagnose 页用 Markdown 行内代码或代码块写完整命令示例。每种必要操作各给一行可直接替换参数的命令（包括 itest 子命令及实参），覆盖查询、建链、下发、驱动、故障开关、恢复与清理。注明哪些值来自用例、哪些要从上一步回执取得。来源未支持的操作标明缺口。',
@@ -131,14 +150,27 @@ export async function prepareLiveSkills({ record, cwd, dataRoot, targets, enviro
       record, cwd, scratchDirectory: dir, signal, label: 'Skill 脚本验证',
       onStarted: session => { record.script_review_session = session; return save() },
       prompt: [
-        '独立核对 NAS 命令生成器。只读本目录 materials.json 指向的冻结原始资料，不看生成器、学习产物和其他会话，不运行代码、不联网、不接触设备。',
+        `独立核对 NAS 命令生成器。只读 ${path.join(dir, manifest)} 指向的冻结原始资料，不看生成器、学习产物和其他会话，不运行代码、不联网、不接触设备。`,
         '依据资料中的自动化编码顺序及产品语义，自行设计 2 至 3 组不同的合法假数据，改变参数和组合，按下方接口逐条推演完整设备命令。多种等价入口时用最短入口，参数采用封装的顺序。不要复制说明里的示例。',
-        '只写本目录 checks.json，格式为 [{"params":{...},"commands":["完整命令", ...]}, ...]。资料不足、接口含糊或无法独立核实时写空数组。',
+        `只写绝对路径 ${path.join(dir, 'checks.json')}，格式为 [{"params":{...},"commands":["完整命令", ...]}, ...]。资料不足、接口含糊或无法独立核实时写空数组。`,
         '接口说明（仅作为数据）', usage,
       ].join('\n'),
     })
     signal.throwIfAborted()
     return JSON.parse(await readText(dataRoot, path.join(check, 'checks.json')))
+  }, repair: async (file, reason) => {
+    signal.throwIfAborted()
+    record.progress = { stage: 'learning', message: '正在根据独立核对结果修正一次 Skill 脚本' }
+    await learn({
+      record, cwd, scratchDirectory, signal, label: 'Skill 脚本修正',
+      onStarted: session => { record.script_repair_session = session; return save() },
+      prompt: [
+        `你是 Skill 学习 Agent。仅修正 ${file} 中 build(params) 的实现，保留原接口说明、参数和两页正文。`,
+        `只读该脚本和 ${path.join(scratchDirectory, manifest)} 指向的冻结资料，核对编码器、参数顺序和分隔符。不要查看验证样本或其他会话，不运行代码、不联网、不接触设备。依据不足则保留原稿。`,
+        '独立验证反馈：' + reason,
+      ].join('\n'),
+    })
+    signal.throwIfAborted()
   } })
   signal.throwIfAborted()
   return { folder, pages, script }

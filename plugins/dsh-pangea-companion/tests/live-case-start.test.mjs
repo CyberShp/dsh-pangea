@@ -345,6 +345,8 @@ test('cold NAS learns separately, then reuses the exact verified pair across cas
       assert.doesNotMatch(opts.prompt[0].text, /nas-07|BR-17|查本次任务|\.gateway/)
       assert.match(opts.prompt[0].text, /最终发送.*字段名.*顺序/)
       assert.match(opts.prompt[0].text, /中文业务名.*自动化缩写.*命令字段和值.*回执识别依据/)
+      assert.match(opts.prompt[0].text, /回收回执.*清单差异.*旧对象.*不逐个反查/)
+      assert.match(opts.prompt[0].text, /副作用.*禁止用推进时间/)
       assert.doesNotMatch(opts.prompt[0].text, /ri8|wo3|WA5|NAS-1[1-5]/i)
       assert.match(opts.prompt[0].text, /完整命令.*示例/)
       const material = JSON.parse(await readFile(path.join(opts.scratchDirectory, 'materials.json'), 'utf8'))
@@ -373,6 +375,7 @@ test('cold NAS learns separately, then reuses the exact verified pair across cas
   assert.match(starts[0].prompt, /独立 command_id.*首错即停/)
   assert.match(starts[0].prompt, /NAS 模拟业务的多阶段观测/)
   assert.match(starts[0].prompt, /用首次下发回执反查.*读写方向.*运行模式.*所属链路.*再推进/)
+  assert.match(starts[0].prompt, /只读采集基线.*禁止用推进时间.*优先合批.*不逐个反查/)
   assert.match(starts[0].prompt, /register-cleanup .* --items '\[\{"target":"array"/)
   assert.match(starts[0].prompt, /短清单直接用 --items.*--items-file.*登记成功后再变更/)
   assert.match(starts[0].prompt, /等异步状态达标才能继续.*必须拆开/)
@@ -430,6 +433,7 @@ test('optional builder is checked in a separate session, reused verbatim and dis
       await writeFile(path.join(opts.scratchDirectory, script), source)
     } else {
       assert.match(opts.prompt, /按 id 查询任务/)
+      for (const file of ['materials.json', 'checks.json']) assert.ok(opts.prompt.includes(path.resolve(opts.scratchDirectory, file)))
       assert.doesNotMatch(opts.prompt, /diagnose itest show|查本次任务|BR-17/)
       const checks = ['a', 'b'].map(id => ({ params: { id }, commands: ['diagnose itest show id~' + id] }))
       await writeFile(path.join(opts.scratchDirectory, 'checks.json'), JSON.stringify(checks))
@@ -447,13 +451,47 @@ test('optional builder is checked in a separate session, reused verbatim and dis
   assert.deepEqual(sessions, ['learner', 'script-review'])
 })
 
+test('one repair keeps independent examples private and publishes only the rechecked source', async t => {
+  const f = await coldFixture(t, async w => {
+    assert.match(w.prompt, /--script/)
+    return { items: [outcome((await cli(w, 'exec', '--target', 'array', '--script', 'read.py', '--params', '{"id":"live"}')).command_id)] }
+  })
+  const file = 'skills/nas/scripts/read.py'
+  const fixed = '"""按 id 读取"""\ndef build(params):\n    return ["diagnose itest read id~" + params["id"]]'
+  const calls = []
+  f.service.learnSkills = async opts => {
+    calls.push(opts.label)
+    if (!opts.label) {
+      await writeDraft(opts)
+      return writeFile(path.join(opts.scratchDirectory, file), fixed.replace('id~', 'id='))
+    }
+    if (opts.label === 'Skill 脚本验证') {
+      const checks = ['secretA', 'secretB'].map(id => ({ params: { id }, commands: ['diagnose itest read id~' + id] }))
+      return writeFile(path.join(opts.scratchDirectory, 'checks.json'), JSON.stringify(checks))
+    }
+    assert.match(opts.prompt, /独立推演不符/)
+    assert.doesNotMatch(opts.prompt, /secretA|secretB|read id~|checks\.json/)
+    await opts.onStarted({ agent_session_id: 'repair' })
+    await writeFile(path.join(opts.scratchDirectory, file), fixed)
+  }
+  const first = await f.run()
+  assert.equal(first.script_repair_session.agent_session_id, 'repair')
+  assert.equal(first.skill_generation.script.status, 'validated')
+  assert.equal(await readFile(path.join(f.dataRoot, first.skill_generation.folder, file), 'utf8'), fixed)
+  assert.equal((await f.run()).skill_generation.script.status, 'reused')
+  assert.equal(f.executed.filter(x => x === 'diagnose itest read id~live').length, 2)
+  assert.deepEqual(calls, [undefined, 'Skill 脚本验证', 'Skill 脚本修正'])
+})
+
 test('mismatched independent commands keep the usable Markdown without enabling the script', async t => {
   const f = await coldFixture(t, async w => {
     assert.doesNotMatch(w.prompt, /--script/)
     assert.match(w.prompt, /nas 独立指引/)
     return { items: [outcome((await cli(w, 'exec', '--target', 'array', '--cmd', 'observe')).command_id)] }
   })
+  let repairs = 0
   f.service.learnSkills = async opts => {
+    if (opts.label === 'Skill 脚本修正') { repairs++; return }
     if (opts.label) {
       const checks = [1, 2].map(i => ({ params: { i }, commands: ['diagnose itest read n~' + i] }))
       return writeFile(path.join(opts.scratchDirectory, 'checks.json'), JSON.stringify(checks))
@@ -467,6 +505,7 @@ test('mismatched independent commands keep the usable Markdown without enabling 
   assert.equal(result.skill_generation.script.status, 'skipped')
   assert.match(result.reference_warnings.join(' '), /独立推演不符/)
   assert.equal((await f.run()).skill_generation.script, undefined)
+  assert.equal(repairs, 1)
 })
 
 test('a wrapper and an entry prefix alone cannot become a reusable diagnose page', async t => {
