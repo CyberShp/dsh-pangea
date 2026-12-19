@@ -13,7 +13,7 @@ export const LIVE_STATUS_LABELS = {
   running: '真机核验中',
   completed: '待确认归档',
   confirmed: '已确认归档',
-  blocked: '预检阻断',
+  blocked: '环境阻断',
   failed: '执行失败',
   cancelled: '已停止',
   interrupted: '已中断',
@@ -107,6 +107,46 @@ function formatEndpointDataSummary(ep) {
   const nics = Array.isArray(ep?.test_resources?.data_nics) ? ep.test_resources.data_nics : []
   const parts = [...slots, ...ips, ...nics].filter(Boolean)
   return parts.length ? `业务口: ${parts.join(', ')}` : ''
+}
+
+// These are hints for one launch, separate from saved SSH endpoints and allowed resources.
+const TASK_HINT_FIELDS = [
+  ['array_model', '阵列型号', 'array'],
+  ['firmware_version', '阵列固件版本', 'array'],
+  ['controller', '目标控制器', 'array', '如 0 控'],
+  ['array_port', '阵列业务端口', 'array', '如 0控1槽0口'],
+  ['array_ip', '阵列业务 IP', 'array'],
+  ['host_ip', '主机业务 IP', 'host'],
+  ['host_nic', '主机业务网口', 'host', '如 ens2f0'],
+  ['resources', '已有业务资源', null, '如存储池、LUN、文件系统的名称或 ID'],
+  ['notes', '其他环境信息', null, '如组网方式、已有挂载关系'],
+]
+
+function useTaskHints(React, env, task, busy) {
+  const h = React.createElement
+  const scope = JSON.stringify([env?.id, env?.array?.ip, env?.host?.ip, ...task])
+  const [draft, setDraft] = React.useState(null)
+  React.useEffect(() => setDraft(null), [scope])
+  if (!env) return { fields: null }
+  const values = draft?.scope === scope ? draft.values : {}
+  const fields = TASK_HINT_FIELDS.filter(([, , node]) => !node || env[node])
+  const hints = Object.fromEntries(fields.filter(([key]) => values[key]?.trim()).map(([key]) => [key, values[key].trim()]))
+  const count = Object.keys(hints).length
+  return {
+    payload: count ? hints : undefined,
+    fields: h('details', { key: scope, style: { margin: '6px 0' }, 'data-testid': 'task-hints' },
+      h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, '本次核验条件（选填）',
+        h('small', { style: { fontWeight: 400, color: '#5e6773' } }, count ? `已填 ${count} 项` : '留空按需探测')),
+      h('small', null, '仅用于本次任务。业务 IP 每栏填一个地址，不带掩码，请避开管理地址。'),
+      h('div', { className: 'pangea-lv-grid', style: { marginTop: 6 } },
+        fields.map(([key, label, node, placeholder]) => h('label', { key, className: 'pangea-lv-field' },
+          h('span', null, label),
+          h(node ? 'input' : 'textarea', {
+            'aria-label': label, autoComplete: 'off', disabled: Boolean(busy), placeholder,
+            maxLength: node ? 128 : 1000, value: values[key] || '',
+            onChange: e => setDraft({ scope, values: { ...values, [key]: e.target.value } }),
+          }))))),
+  }
 }
 
 function emptyEndpoint(kind) {
@@ -351,6 +391,7 @@ export function createCaseVerificationPanel(React) {
     const loaded = snapshot?.revision === revision && !readError
     const environments = snapshot?.environments || []
     const selected = environments.find(env => env.id === envId) || (!envId && environments.length === 1 ? environments[0] : null)
+    const hints = useTaskHints(React, selected, [cwd, dataRoot, runId, keys, current?.id], busy)
     const chooseEnvironment = environments.length > 1 || (environments.length && !selected)
     const holder = selected && (snapshot.locks?.[selected.host?.ip] || snapshot.locks?.[selected.array?.ip])
     const providers = (snapshot?.providers || []).filter(p => p.registered && p.available !== false)
@@ -429,6 +470,7 @@ export function createCaseVerificationPanel(React) {
       if (writing.current || (!active && actionBlocked)) return
       const body = active ? { action: 'cancel', cwd, data_root: dataRoot, verify_id: current.id } : {
         action: 'start_case', ...scope, environment_id: selected.id, provider_id: providerId, agent_model: selectedModel,
+        task_hints: hints.payload,
         ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
         ...(batch ? { target_keys: keys, expected_content_hashes: Object.fromEntries(cases.map(c => [c.target_key, c.hash])) }
           : { target_key: firstKey, expected_content_hash: snapshot.case_hash }),
@@ -490,6 +532,7 @@ export function createCaseVerificationPanel(React) {
           : h('button', { type: 'button', className: 'lv-btn ' + (active ? 'danger' : 'primary'),
             disabled: Boolean(busy || (!active && actionBlocked)), onClick: submit }, action)),
       selected && !active && extras.length ? h('small', null, extras.join(' · ')) : null,
+      loaded && !active ? hints.fields : null,
       loaded && !active && !environments.length ? h('p', null, '尚未配置测试环境，配置后返回本用例即可。') : null,
       holder && !active ? h('div', { role: 'status' }, '当前环境正在使用，请等待该任务结束或选择其他环境。') : null,
       (readError || failure) ? h('div', { role: 'alert' }, readError || failure) : null,
@@ -960,10 +1003,13 @@ export function createLiveVerificationWorkspace(React) {
       } finally { setBusy(false) }
     }
 
+    const selectedEnv = environments.find(e => e.id === createForm.environment_id)
+    const hints = useTaskHints(React, selectedEnv, [querySuffix, subView, lastDraftReq.current,
+      createForm.mode, createForm.run_id, createForm.fault_injection_key], busy)
     const handleStartVerification = async () => {
       setBusy(true); setError(''); setNotice('')
       try {
-        if (!createForm.environment_id) throw new Error('请选择目标真机环境')
+        if (!selectedEnv) throw new Error('请选择目标真机环境')
         if (!modelSelection.ready) throw new Error(modelSelection.message || '请先确认可用的执行 Agent 与模型')
         let payload = {
           action: 'start',
@@ -972,6 +1018,7 @@ export function createLiveVerificationWorkspace(React) {
           name: createForm.name.trim(),
           mode: createForm.mode,
           environment_id: createForm.environment_id,
+          task_hints: hints.payload,
           provider_id: createForm.provider_id,
           agent_model: modelSelection.model,
           target_process: createForm.target_process.trim(),
@@ -1110,7 +1157,7 @@ export function createLiveVerificationWorkspace(React) {
           : null,
         kind === 'array'
           ? h('div', { className: 'pangea-lv-grid' },
-              h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认目标守护进程名（可选 · 留空由 Stage-0 自动探测业务进程与补丁 .so）'), h('input', { value: ep.default_process || '', placeholder: '留空自动探测（或填如 storage_daemon）', onChange: e => setEp({ default_process: e.target.value }) })),
+              h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认目标守护进程名（可选）'), h('input', { value: ep.default_process || '', placeholder: '如 storage_daemon', onChange: e => setEp({ default_process: e.target.value }) })),
               h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '附加探测 CLI 工具（可选）'), h('input', { value: ep.probe_tools || '', placeholder: '其他领域可补充，如 other_cli, dev_adm', onChange: e => setEp({ probe_tools: e.target.value }) })))
           : h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认测试工作目录（可选）'), h('input', { value: ep.default_workdir || '', placeholder: '如 /root/test-work', onChange: e => setEp({ default_workdir: e.target.value }) })),
         h('details', { open: Boolean(ep.port_slots || ep.data_ips || ep.data_nics || ep.mgmt_nics || ep.strict_isolation) || undefined, style: { marginTop: 8, borderTop: '1px solid #eef0f3', paddingTop: 6 } },
@@ -1209,7 +1256,6 @@ export function createLiveVerificationWorkspace(React) {
     }
 
     const renderCreateView = () => {
-      const selectedEnv = environments.find(e => e.id === createForm.environment_id)
       const lockedHolder = (selectedEnv?.array?.ip && locks[selectedEnv.array.ip]) || (selectedEnv?.host?.ip && locks[selectedEnv.host.ip])
       return h('div', { className: 'pangea-lv-card', 'data-testid': 'lv-create-form' },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 } },
@@ -1309,11 +1355,12 @@ export function createLiveVerificationWorkspace(React) {
                 onClick: () => setModelRefresh(value => value + 1),
               }, '刷新模型')))),
         lockedHolder ? h('div', { className: 'pangea-lv-banner warn' }, `当前所选环境正被任务 ${lockedHolder.verify_id} 占用，启动将被互斥锁拦截。`) : null,
+        hints.fields,
         h('label', { className: 'pangea-lv-field', style: { marginTop: 6 } },
-          h('span', null, '本次核验说明（推荐填写本次要操作的业务卡槽/端口，AI 将按知识包自动建临时业务并测后拆除）'),
+          h('span', null, '本次核验说明（选填）'),
           h('textarea', {
             value: createForm.instructions,
-            placeholder: '例如：使用 0控1槽0口 / Slot 1 Port 0 创建临时业务验证，测完自动拆除…',
+            placeholder: '补充核验目标、操作限制或预期结果',
             onChange: e => setCreateForm(prev => ({ ...prev, instructions: e.target.value })),
           })),
         createForm.mode === 'fault_injection' ? h('p', { className: 'b05-subtle' },
@@ -1324,7 +1371,7 @@ export function createLiveVerificationWorkspace(React) {
               ? '高级选项：Knowledge Pack 本地目录覆写与 Stage-0 进程/二进制覆写（可选）'
               : '高级选项：Stage-0 进程/二进制覆写（可选）'),
           h('div', { className: 'pangea-lv-grid', style: { marginTop: 8 } },
-            h('label', { className: 'pangea-lv-field' }, h('span', null, '目标守护进程名'), h('input', { value: createForm.target_process, placeholder: selectedEnv?.array?.default_process || '留空由 Stage-0 自动探测', onChange: e => setCreateForm(prev => ({ ...prev, target_process: e.target.value })) })),
+            h('label', { className: 'pangea-lv-field' }, h('span', null, '目标守护进程名'), h('input', { value: createForm.target_process, placeholder: selectedEnv?.array?.default_process || '按需填写', onChange: e => setCreateForm(prev => ({ ...prev, target_process: e.target.value })) })),
             h('label', { className: 'pangea-lv-field' }, h('span', null, '部署二进制绝对路径'), h('input', { value: createForm.target_binary, placeholder: '留空自动定位进程或 .so', onChange: e => setCreateForm(prev => ({ ...prev, target_binary: e.target.value })) }))),
           SHOW_VERIFY_EXPERT_UI
             ? h('label', { className: 'pangea-lv-field' },
@@ -1546,7 +1593,7 @@ export function createLiveVerificationWorkspace(React) {
                   h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginTop: 12, paddingTop: 10, borderTop: '1px solid #eef0f3' } },
                     (activeTask.fault_injection_task_id || activeTask.fault_injection_build_id) ? h('label', { style: { display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 } },
                       h('input', { type: 'checkbox', checked: syncToFi && !(activeTask.status === 'blocked' || activeTask.preflight?.ok === false), disabled: activeTask.status === 'blocked' || activeTask.preflight?.ok === false, onChange: e => setSyncToFi(e.target.checked) }),
-                      (activeTask.status === 'blocked' || activeTask.preflight?.ok === false) ? '预检已阻断，不能同步为实测通过/排除' : '将各条实测结果同步到对应的来源打桩任务') : h('span'),
+                      (activeTask.status === 'blocked' || activeTask.preflight?.ok === false) ? '环境已阻断，不能同步为实测通过/排除' : '将各条实测结果同步到对应的来源打桩任务') : h('span'),
                     h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
                       currentVerdict && ['completed', 'confirmed'].includes(activeTask.status) && activeTask.preflight?.ok !== false
                         ? h('button', {

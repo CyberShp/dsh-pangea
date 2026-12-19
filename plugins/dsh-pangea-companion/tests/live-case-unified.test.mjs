@@ -30,6 +30,54 @@ const work = 'echo CASE_READY'
 const cleanup = 'echo CASE_RELEASE'
 const wrongInterface = 'ip link set dev mockmgmt0 up'
 
+for (const offlineAt of ['worker', 'cleanup']) {
+  test('unified array reports offline at ' + offlineAt + ' despite exit 0', { skip, timeout: 10000 }, async t => {
+    const dataRoot = await mkdtemp(path.join(tmpdir(), 'pangea-array-down-'))
+    const env = { id: 'test', name: 'fixture', array: { ip: '192.0.2.8', username: 'fixture' } }
+    const seen = []
+    const command = "diagsh '--attach=*12' --cmd='inspect fixture'"
+    const release = "diagsh '--attach=*12' --cmd='restore fixture'"
+    t.mock.method(engine.mod.SshTransport.prototype, 'exec', async (_, line) => {
+      const probe = line.includes('PANGEA_PREFLIGHT_OK')
+      seen.push(probe ? 'probe' : line)
+      const offline = line === (offlineAt === 'worker' ? command : release)
+      return { success: true, exit_code: 0, stdout: probe ? snapshot : offline ? 'Error: process 12 is not running' : 'OK' }
+    })
+    const service = new LiveVerificationService({
+      environments: { get: async () => env },
+      ssh: { createSession: () => assert.fail('expected unified gateway') },
+      runWorker: async ({ signal, cliPath, gatewayConfigPath }) => {
+        const cli = (op, ...args) => run(process.execPath, [cliPath, op, '--config', gatewayConfigPath, '--target', 'array', ...args])
+        await cli('register-cleanup', '--cmd', release, '--desc', 'restore fixture')
+        if (offlineAt === 'worker') {
+          await assert.rejects(cli('exec', '--cmd', command, '--cmd', 'never'))
+          if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+          throw signal.reason
+        }
+        const row = JSON.parse((await cli('exec', '--cmd', command)).stdout)
+        return { items: [{
+          target_key: target.target_key, business_outcome: 'met', observed_behavior: 'OK',
+          steps: [{ step_index: 1, observation: 'OK', evidence_command_ids: [row.command_id] }],
+          cleanup_verified: true,
+        }] }
+      },
+    })
+    t.after(async () => {
+      await service.dispose()
+      await rm(dataRoot, { recursive: true, force: true })
+    })
+    const started = await service.start({ dataRoot, mode: 'case', environment_id: env.id, targets: [target] })
+    await Promise.all([...service.active.values()].map(item => item.done))
+    const { task } = await service.get(dataRoot, started.id)
+    assert.equal(task.status, offlineAt === 'worker' ? 'blocked' : 'completed', task.error)
+    assert.deepEqual(seen, ['probe', command, release])
+    assert.equal(task.cleanup.status, offlineAt === 'worker' ? 'ok' : 'failed')
+    assert.equal(task.case_results[0].cleanup_verified, false)
+    assert.equal(task.skill_learning, undefined)
+    assert.deepEqual(service.getLocks(), {})
+  })
+}
+
 for (const scenario of ['success', 'protected interface', 'cleanup failure', 'cancel']) {
   test(`case start and CLI through the unified gateway: ${scenario}`, { skip }, async t => {
     const blocked = scenario === 'protected interface'

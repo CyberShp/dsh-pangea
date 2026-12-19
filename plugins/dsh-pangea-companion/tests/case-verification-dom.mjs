@@ -26,6 +26,15 @@ const click = async title => act(async () => {
   assert.equal(button(title)?.disabled, false, title)
   button(title).click()
 })
+const hints = () => container.querySelector('[data-testid="task-hints"]')
+const hint = label => hints()?.querySelector('[aria-label="' + label + '"]')
+const fillHint = async (label, value) => act(async () => {
+  const el = hint(label)
+  assert.ok(el, label)
+  hints().open = true
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+})
 
 const env = { id: 'lab-a', name: '测试一', host: { ip: '192.0.2.17' } }
 const env2 = { id: 'lab-b', name: '测试二', array: { ip: '192.0.2.18' } }
@@ -105,6 +114,9 @@ try {
   assert.deepEqual(reads[0], { ...scope, action: 'case_status', target_key: first.target_key })
   assert.equal(posts.length, 0, 'viewing a case performs no writes or model probes')
   assert.match(container.textContent, /测试一 · 192.0.2.17/)
+  assert.match(hints().textContent, /本次核验条件（选填）.*按需探测/)
+  assert.equal(hint('阵列业务 IP'), null)
+  assert.ok(hint('主机业务 IP'))
   await act(async () => { const start = button('开始核验'); start.click(); start.click() })
   assert.deepEqual(posts, [{ ...scope, action: 'start_case', environment_id: env.id, provider_id: 'agent-a',
     agent_model: 'model-a', target_key: first.target_key, expected_content_hash: first.hash }])
@@ -132,13 +144,38 @@ try {
   current = null
   await render()
   assert.ok(button('开始核验').disabled)
+  assert.equal(hints(), null, 'select an environment before entering task-specific values')
+  await select('本次核验环境', env.id)
+  await fillHint('主机业务 IP', '192.0.2.33')
+  await fillHint('已有业务资源', 'previous resource')
   await select('本次核验环境', env2.id)
+  assert.equal(hint('主机业务 IP'), null)
+  assert.equal(hint('已有业务资源').value, '')
+  await select('本次核验环境', env.id)
+  assert.equal(hint('主机业务 IP').value, '', 'returning to a previous environment must not restore its old values')
+  await select('本次核验环境', env2.id)
+  await fillHint('阵列业务端口', 'previous port')
   await select('核验参数变体', '0')
   assert.equal(reads.at(-1).variant_index, '0')
   assert.equal(container.querySelector('[aria-label="本次核验环境"]').value, env2.id)
+  assert.equal(hint('阵列业务端口').value, '', 'hints do not cross variant boundaries')
+  const priorWrites = posts.length
+  await fillHint('阵列型号', '  fixture  ')
+  await fillHint('阵列固件版本', '3.7')
+  await fillHint('目标控制器', '0')
+  await fillHint('阵列业务端口', '0控1槽0口')
+  await fillHint('阵列业务 IP', '2001:db8::5')
+  await fillHint('已有业务资源', '   ')
+  await fillHint('其他环境信息', '已挂载')
+  assert.match(hints().querySelector('summary').textContent, /已填 6 项/)
+  assert.equal(posts.length, priorWrites, 'editing task hints does not trigger model discovery or save an environment')
   await click('开始核验')
   assert.equal(posts.at(-1).environment_id, env2.id)
   assert.equal(posts.at(-1).variant_index, 0)
+  assert.deepEqual(posts.at(-1).task_hints, {
+    array_model: 'fixture', firmware_version: '3.7', controller: '0', array_port: '0控1槽0口', array_ip: '2001:db8::5', notes: '已挂载',
+  })
+  assert.equal(hints(), null)
   assert.ok(button('停止并清理'))
 
   environments = []
@@ -166,6 +203,11 @@ try {
   await render()
   assert.ok(button('开始核验').disabled)
   assert.doesNotMatch(container.textContent, /列表已显示/)
+
+  current = { ...attempt, status: 'blocked', preflight: { ok: true }, error: '业务进程不可用' }
+  await render()
+  assert.match(container.textContent, /环境阻断.*业务进程不可用/)
+  assert.doesNotMatch(container.textContent, /预检阻断|预检未通过/)
 
   current = done
   history = [{ ...done, id: 'try-0', case_results: [{ ...result, business_outcome: 'not_met', observed_behavior: '上次未出现' }],
@@ -246,8 +288,12 @@ try {
   assert.match(container.textContent, /环境恢复 · 未确认/)
   await render({ cases: [first, second] })
   assert.doesNotMatch(container.textContent, /列表已显示/, 'one previous case is not a batch result')
+  await fillHint('主机业务 IP', '192.0.2.42')
+  await fillHint('主机业务网口', 'ens3')
+  await fillHint('已有业务资源', 'vol1')
   lateReply = true
   await click('核验所选 2 条')
+  assert.deepEqual(posts.at(-1).task_hints, { host_ip: '192.0.2.42', host_nic: 'ens3', resources: 'vol1' })
   assert.deepEqual(posts.at(-1).target_keys, [first.target_key, second.target_key])
   assert.deepEqual(posts.at(-1).expected_content_hashes, { [first.target_key]: first.hash, [second.target_key]: second.hash })
   assert.ok(button('停止整批并清理（2 条）'), 'a lost launch response is reconciled before offering another start')

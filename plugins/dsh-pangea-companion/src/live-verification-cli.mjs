@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { extractResultCandidateObject, validateVerificationResult } from './live-verification-result.js'
 
 function parseArgs(argv) {
@@ -49,7 +50,7 @@ async function writeJsonAtomic(outputPath, value) {
   }
 }
 
-async function showCaseProgress(flags) {
+export async function showCaseProgress(flags) {
   const key = flags['case-key']?.trim()
   const index = Number(flags.step)
   if (!flags.config || !key || !/^[1-9]\d*$/.test(flags.step) || !Number.isSafeInteger(index)) return
@@ -58,7 +59,7 @@ async function showCaseProgress(flags) {
   await writeJsonAtomic(file, { target_key: key, step_index: index }).catch(() => {})
 }
 
-async function submitResult(flags) {
+export async function submitResult(flags, config) {
   const cfgPath = flags.config
   if (!cfgPath && !flags.output) {
     throw new Error('缺少 --config 或 --output 参数')
@@ -66,7 +67,7 @@ async function submitResult(flags) {
   let cfg = {}
   let scratchDir = ''
   if (cfgPath) {
-    cfg = JSON.parse(await readFile(cfgPath, 'utf8'))
+    cfg = config ?? JSON.parse(await readFile(cfgPath, 'utf8'))
     scratchDir = path.dirname(path.resolve(cfgPath))
   }
   const outputPath = flags.output || cfg.output_path || path.join(scratchDir, 'result.json')
@@ -141,17 +142,22 @@ async function submitResult(flags) {
   }
 }
 
-async function callGateway(endpoint, body, configPath) {
+export async function callGateway(endpoint, body, configOrPath, { cancelled, disconnected } = {}) {
   let baseUrl = process.env.PANGEA_VERIFY_GATEWAY_URL
   let token = process.env.PANGEA_VERIFY_GATEWAY_TOKEN
-  if (configPath) {
-    const cfg = JSON.parse(await readFile(configPath, 'utf8'))
+  if (configOrPath) {
+    const cfg = typeof configOrPath === 'string' ? JSON.parse(await readFile(configOrPath, 'utf8')) : configOrPath
     baseUrl = cfg.url || baseUrl
     token = cfg.token || token
   }
   if (!baseUrl || !token) throw new Error('missing gateway url or token (pass --config or set PANGEA_VERIFY_GATEWAY_URL/PANGEA_VERIFY_GATEWAY_TOKEN)')
+  // Cancelling a tool cannot undo a command the host accepted. Wait for that
+  // receipt before releasing the queue, but never dispatch the rest of its batch.
+  cancelled?.throwIfAborted()
   const response = await fetch(`${baseUrl.replace(/\/$/, '')}${endpoint}`, {
     method: 'POST',
+    signal: disconnected,
+    redirect: 'error',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
@@ -166,6 +172,11 @@ async function callGateway(endpoint, body, configPath) {
     err.payload = data
     throw err
   }
+  if (endpoint === '/exec' && body.target === 'array') {
+    const { arrayBlockReason } = await import('./live-array-state.js')
+    const reason = arrayBlockReason(data)
+    if (reason) return { ...data, success: false, environment_blocked: true, error: reason }
+  }
   return data
 }
 
@@ -174,11 +185,11 @@ async function readCommand(flags) {
   return flags.cmd
 }
 
-async function scriptCommands(flags) {
+async function scriptCommands(flags, config) {
   if (!flags.config || !flags.script || !flags.params || flags.cmd || flags['cmd-file'] !== undefined) {
     throw new Error('use --script <name.py> with --params <JSON object> and --config, without --cmd or --cmd-file')
   }
-  const { skill_script: script } = JSON.parse(await readFile(flags.config, 'utf8'))
+  const { skill_script: script } = config ?? JSON.parse(await readFile(flags.config, 'utf8'))
   if (!/^[\w-]+\.py$/.test(flags.script) || flags.script !== script?.name) {
     throw new Error('script is not available in this verification')
   }
@@ -186,13 +197,17 @@ async function scriptCommands(flags) {
   return expandSkillScript(script.source, JSON.parse(flags.params))
 }
 
-async function execute(flags) {
-  const commands = flags.script !== undefined || flags.params !== undefined ? await scriptCommands(flags) : flags.cmd || []
+export function failedExecution(row) {
+  return !row?.success || row.blocked || row.timed_out || row.exit_code !== 0
+}
+
+export async function execute(flags, config, signals) {
+  const commands = flags.script !== undefined || flags.params !== undefined ? await scriptCommands(flags, config) : flags.cmd || []
   if (flags['cmd-file'] && commands.length) throw new Error('use --cmd or --cmd-file, not both')
   const send = command => callGateway('/exec', {
     target: flags.target, command,
     ...(flags['timeout-ms'] ? { timeout_ms: Number(flags['timeout-ms']) } : {}),
-  }, flags.config)
+  }, config ?? flags.config, signals)
   if (commands.length <= 1) return send(commands[0] ?? await readCommand(flags))
 
   // Keep one gateway check and receipt per command. HTTP 200 alone does not mean success.
@@ -203,14 +218,10 @@ async function execute(flags) {
       row = await send(command)
     } catch (error) {
       receipts.push(error.payload || { error: error.message })
-      process.exitCode = 1
       break
     }
     receipts.push(row)
-    if (!row?.success || row.blocked || row.timed_out || row.exit_code !== 0) {
-      process.exitCode = 1
-      break
-    }
+    if (failedExecution(row)) break
   }
   return receipts
 }
@@ -220,11 +231,25 @@ async function main() {
   if (!command) throw new Error('usage: live-verification-cli.mjs <exec|bg-start|bg-read|bg-stop|interactive|register-cleanup|submit-result> ...')
   let result
   const cfg = flags.config
+  if (flags.route !== undefined || flags['process-id'] !== undefined) {
+    if (!['exec', 'register-cleanup'].includes(command) || flags.target !== 'array' || !cfg ||
+        flags.script || flags.params || flags.items || flags['items-file'] || flags.kind ||
+        Boolean(flags.cmd) === Boolean(flags['cmd-file'])) {
+      throw new Error('阵列路由仅用于本次阵列的 exec 或单条 register-cleanup，请传子命令')
+    }
+    if (!(JSON.parse(await readFile(cfg, 'utf8'))).has_array) throw new Error('当前任务未配置阵列')
+    const { buildArrayCommand } = await import('./live-array-command.js')
+    const route = { route: flags.route, process_id: flags['process-id'] === undefined ? undefined : Number(flags['process-id']) }
+    const lines = [await readCommand(flags)].flat().map(line => buildArrayCommand(line, route))
+    delete flags['cmd-file']
+    flags.cmd = command === 'exec' ? lines : lines[0]
+  }
   if (['exec', 'bg-start', 'interactive', 'http'].includes(command)) await showCaseProgress(flags)
   if (command === 'status') {
     result = await callGateway('/status', {}, cfg)
   } else if (command === 'exec') {
     result = await execute(flags)
+    if (result?.environment_blocked || (Array.isArray(result) && result.some(failedExecution))) process.exitCode = 1
   } else if (command === 'bg-start') {
     result = await callGateway('/bg-start', { target: flags.target, command: await readCommand(flags) }, cfg)
   } else if (command === 'bg-read') {
@@ -301,7 +326,7 @@ async function main() {
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
 }
 
-main().catch(error => {
+if (import.meta.main ?? (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))) main().catch(error => {
   process.stderr.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error), ...(error?.payload ? { details: error.payload } : {}) })}\n`)
   process.exit(1)
 })

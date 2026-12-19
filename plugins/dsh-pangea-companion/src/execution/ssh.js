@@ -445,7 +445,7 @@ export class PangeaSshRuntime {
           for (const exchange of exchanges) {
             const pattern = new RegExp(exchange.expect, 'm')
             const offset = transcript.length
-            stream.write(`${exchange.send}\n`)
+            if (exchange.send != null) stream.write(`${exchange.send}\n`)
             await new Promise((resolveExchange, rejectExchange) => {
               const timer = setTimeout(() => {
                 pending = undefined

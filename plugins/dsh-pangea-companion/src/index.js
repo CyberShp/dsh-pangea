@@ -681,7 +681,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
           mode: 'case', dataRoot, cwd: input.cwd, run_id: runId, targets,
           environment_id: input.environment_id, provider_id: input.provider_id, agent_model: input.agent_model,
           name: targets.length === 1 ? `核验 · ${targets[0].title}` : `批量核验 · ${targets.length} 条用例`,
-          instructions: input.instructions, analysis_context: risks.length ? { risks } : null,
+          instructions: input.instructions, task_hints: input.task_hints, analysis_context: risks.length ? { risks } : null,
           tool_reference_files: await readFrozenToolReferenceFiles(dataRoot, runId), reference_items: references,
         })
         return json(res, 202, { status: 'ok', task, locks: service.getLocks() })

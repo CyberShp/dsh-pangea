@@ -369,10 +369,10 @@ export const DEFAULT_STORAGE_DOMAIN_PRESETS = Object.freeze([
     title: 'pgd 交互与 anytest 单行发送规范',
     always_on: true,
     trigger_tools: ['pgd', 'anytest'],
-    summary: '直接运行 pgd 会进入 ">" 交互命令行；单行非交互命令首选 anytest 直接发送。',
+    summary: 'pgd 的查询和操作均可通过 anytest 非交互发送，直接使用已登录的阵列环境。',
     conventions: [
       '直接敲 pgd 会进入 ">" 交互命令行，严禁在无标准输入的情况下通过 exec 裸跑 pgd 导致超时挂起。',
-      '非交互单行执行 pgd 命令首选：anytest <pgd子命令>（无需手工处理交互提示符）。',
+      '使用 array_command 的 pgd 路由，传入 pgd 子命令，自动封装 anytest。使用 CLI 时按 anytest <pgd子命令> 发送。',
       '若环境无 anytest 或必须多步交互，改用受控网关 interactive PTY，等待 ">" 提示符发送命令并在收尾发送退出指令。',
     ],
     examples: [
@@ -381,19 +381,19 @@ export const DEFAULT_STORAGE_DOMAIN_PRESETS = Object.freeze([
   },
   {
     id: 'array-diagnose-usr-diagsh',
-    title: 'diagnose_usr 交互与 diagsh 模块直连规范（*21 devm / *12 appdata）',
+    title: 'diagnose_usr 业务命令与 diagsh 进程选择（*21 devm / *12 appdata）',
     always_on: true,
     trigger_tools: ['diagnose_usr', 'diagsh'],
-    summary: '直接运行 diagnose_usr 会进入 ">" 交互命令行；单行非交互首选 diagsh --attach 挂载目标进程模块执行。',
+    summary: 'diagnose_usr 包含业务、查询及操作命令。直接通过 diagsh 非交互执行，无需切用户或加载环境变量。',
     conventions: [
       '直接敲 diagnose_usr 会进入 ">" 交互命令行，严禁无输入裸跑 exec 导致卡死在 ">" 提示符。',
-      '单行非交互执行首选：diagsh \'--attach=*<模块号>\' --cmd="<diagnose_usr命令>"（--attach 参数务必加单引号防止 shell 展开星号 *）。',
-      '--attach=*21 对应 devm 进程：用于 PCIe、FRU、板卡及底层硬件设备类查询与控制命令。',
-      '--attach=*12 对应 appdata 进程：用于 DTOE、iSCSI、NTT 等用户态协议与应用层诊断/控制命令。',
+      '使用 array_command 传入子命令。--attach 指定进程代号，与系统 PID 无关，其他进程按资料指定 process_id。',
+      '--attach=*21 对应 devm 进程，用于卡件、控制器等 FRU 的查询与操作。',
+      '--attach=*12 对应 appdata 进程，NAS、NTT、XNET、NOF 业务一般使用此进程，以当前版本的资料为准。',
     ],
     examples: [
-      'diagsh \'--attach=*21\' --cmd="<devm诊断命令>"',
-      'diagsh \'--attach=*12\' --cmd="<appdata/dtoe/iscsi/ntt命令>"',
+      "diagsh '--attach=*21' --cmd='<FRU子命令>'",
+      "diagsh '--attach=*12' --cmd='<业务子命令>'",
     ],
   },
   {
@@ -403,7 +403,7 @@ export const DEFAULT_STORAGE_DOMAIN_PRESETS = Object.freeze([
     trigger_tools: ['hinicadm3', 'hinicadm', 'ethtool'],
     summary: '除常规 Linux ethtool 外，智能网卡按芯片代际分别使用 hinicadm3（1823 卡）或 hinicadm（1822 卡）。',
     conventions: [
-      '先查看 preflight.snapshots[target].tool_paths 确认当前节点在位工具，严禁无谓试错或刷 --help。',
+      '若 preflight.snapshots[target].tool_paths 已含目标工具则复用。其余按卡型和资料选择，避免试错或刷 --help。',
       '1823 卡件使用 hinicadm3 开头命令；1822 卡件使用 hinicadm 开头命令；常规标准网口使用 ethtool。',
       '涉及修改网口/卡件状态的变更操作前，须先调用 register-cleanup 解锁 ARMED，且严禁触碰管理网口。',
     ],

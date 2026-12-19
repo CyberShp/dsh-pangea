@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
+import { BlockList, isIP } from 'node:net'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { appendFile, chmod, mkdir, readFile, readdir, realpath, unlink, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, readFile, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeTaskStoreFile } from './task-store.js'
@@ -11,6 +12,7 @@ import { requireAgentModel } from './agent-models.js'
 import { workspaceRoot } from './pangea-api.js'
 import { endpointAlias } from './execution/environment.js'
 import { checkDangerousCommand } from './execution/ssh.js'
+import { arrayBlockReason, followArrayReceipts } from './live-array-state.js'
 import {
   buildKnowledgeContextForLiveVerification,
   environmentToVerifyTopology,
@@ -41,6 +43,7 @@ export {
 }
 
 const CLI_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'live-verification-cli.mjs')
+const MCP_PATH = fileURLToPath(new URL('./live-verification-mcp.mjs', import.meta.url))
 const VERIFY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const ACTIVE_STATUSES = new Set(['preflight', 'running'])
 const MAX_TRANSCRIPT_FIELD = 16000
@@ -58,7 +61,7 @@ export const LIVE_STATUS_LABELS = Object.freeze({
   running: '真机核验执行中',
   completed: '核验完成待确认',
   confirmed: '已确认归档',
-  blocked: '预检阻断',
+  blocked: '环境阻断',
   failed: '执行失败',
   cancelled: '已停止',
   interrupted: '已中断',
@@ -69,8 +72,28 @@ const serviceError = (message, statusCode = 400) => Object.assign(new Error(mess
 const shellSingleQuote = text => `'${String(text ?? '').replace(/'/g, "'\\''")}'`
 const posixPath = value => String(value ?? '').replaceAll('\\', '/')
 
-const STAGE0_TOOLS = Object.freeze(['ip', 'ethtool', 'tc', 'nvme', 'iscsiadm', 'multipath', 'fio', 'dd', 'mount', 'showmount', 'pgd', 'anytest', 'diagnose', 'diagnose_usr', 'diagsh', 'hinicadm3', 'hinicadm'])
-const DOMAIN_SEARCH_DIRS = Object.freeze(['/OSM/bin', '/OSM/sbin', '/OSM/script', '/usr/local/bin', '/opt/bin', '/sbin', '/usr/sbin'])
+// Business addresses are per-task input. Never merge them into SSH endpoints,
+// resource allowlists, or verified observations.
+function taskHints(value) {
+  if (value == null) return {}
+  if (typeof value !== 'object' || Array.isArray(value)) throw serviceError('本次核验条件必须是对象')
+  const hints = {}
+  for (const key of ['array_model', 'firmware_version', 'controller', 'array_port', 'array_ip', 'host_ip', 'host_nic', 'resources', 'notes']) {
+    if (!Object.hasOwn(value, key)) continue
+    if (typeof value[key] !== 'string') throw serviceError('核验条件必须填写文本')
+    const field = value[key].trim()
+    if (!field) continue
+    const multiline = key === 'resources' || key === 'notes'
+    if (field.length > (multiline ? 1000 : 128) || field.includes('\0') || (!multiline && /[\r\n]/.test(field))) {
+      throw serviceError('请检查核验条件的长度和换行')
+    }
+    if (key.endsWith('_ip') && (!isIP(field) || field.includes('%'))) throw serviceError('业务 IP 请填写单个 IPv4 或 IPv6 地址')
+    hints[key] = field
+  }
+  return hints
+}
+
+const ARRAY_BUILTINS = new Set(['anytest', 'pgd', 'diagsh', 'diagnose_usr'])
 const OS_DAEMON_NOISE = new Set([
   'systemd', 'init', 'kthreadd', 'sshd', 'sh', 'bash', 'dash', 'zsh', 'ksh', 'csh',
   'ps', 'awk', 'gawk', 'mawk', 'head', 'sed', 'grep', 'sleep', 'cat', 'tr', 'cut',
@@ -88,36 +111,34 @@ export function buildPidLookupCommand(processName) {
   return `pidof ${quoted} 2>/dev/null || pgrep -x ${quoted} 2>/dev/null`
 }
 
-export function buildStage0ProbeCommand({ extraTools = [], probeArrayPorts = true } = {}) {
-  const tools = [...new Set([
-    ...STAGE0_TOOLS,
-    ...(Array.isArray(extraTools) ? extraTools : [])
-      .map(t => String(t || '').trim())
-      .filter(t => /^[A-Za-z0-9._-]+$/.test(t)),
-  ])]
-  const quotedDirs = DOMAIN_SEARCH_DIRS.map(shellSingleQuote).join(' ')
-  const toolProbe = [
-    '_tlist=""; _tpaths=""; _pgd_bin=""; _anytest_bin=""',
-    `for t in ${tools.join(' ')}; do _tp=$(command -v "$t" 2>/dev/null || true); if [ -z "$_tp" ]; then for _d in ${quotedDirs}; do if [ -x "$_d/$t" ]; then _tp="$_d/$t"; break; fi; done; fi; if [ -n "$_tp" ]; then _tlist="$_tlist $t"; _tpaths="$_tpaths$t=$_tp\\n"; [ "$t" = pgd ] && _pgd_bin="$_tp"; [ "$t" = anytest ] && _anytest_bin="$_tp"; fi; done 2>/dev/null || true`,
-    'printf \'TOOLS:%s\\n\' "$_tlist"',
-    '[ -n "$_tpaths" ] && printf \'%b\' "$_tpaths" | while IFS= read -r _tpl; do [ -n "$_tpl" ] && printf \'TOOL_PATH:%s\\n\' "$_tpl"; done 2>/dev/null || true',
-    '_xc=0; for _xd in /OSM/bin /OSM/sbin /OSM/script /opt/bin /usr/local/bin; do [ -d "$_xd" ] || continue; for _xf in "$_xd"/*; do [ -f "$_xf" ] && [ -x "$_xf" ] || continue; _xn=${_xf##*/}; case "$_xn" in *cli*|*adm*|*ctl*|*diag*|pgd*|anytest*) printf \'EXTRA_CLI:%s=%s\\n\' "$_xn" "$_xf"; _xc=$((_xc+1)); [ "$_xc" -ge 15 ] && break 2 ;; esac; done; done 2>/dev/null || true',
-  ].join('; ')
+export function buildStage0ProbeCommand({
+  extraTools = [], probeArrayPorts = false, probeProcesses = false, probeHardware = false,
+} = {}) {
+  // Known array entry points work in the login shell. Only look up tools
+  // explicitly requested by the environment. Never enumerate tool directories.
+  const tools = [...new Set((Array.isArray(extraTools) ? extraTools : [])
+    .map(t => String(t || '').trim())
+    .filter(t => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(t) && !ARRAY_BUILTINS.has(t)))]
+  const toolProbe = tools.length
+    ? `for t in ${tools.join(' ')}; do _tp=$(command -v "$t" 2>/dev/null || true); if [ -n "$_tp" ]; then printf 'TOOL_PATH:%s=%s\\n' "$t" "$_tp"; fi; done`
+    : ''
 
   const nicHwProbe = [
     'for _np in /sys/class/net/*; do [ -e "$_np" ] || continue; _nif=${_np##*/}; [ "$_nif" = lo ] && continue',
     'for _lower in "$_np"/lower_*; do [ -e "$_lower" ] && printf \'LOWER:%s %s\\n\' "$_nif" "${_lower##*/lower_}"; done',
-    '_dp=$(readlink -f "$_np/device" 2>/dev/null || true); _bdf=""',
-    'case "$_dp" in */[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]:*) _bdf=${_dp##*/} ;; esac',
-    '_dvp=""; [ -r "$_np/dev_port" ] && read -r _dvp < "$_np/dev_port" 2>/dev/null || true',
-    '_slot=""; if [ -n "$_bdf" ]; then _bp=${_bdf%.*}; for _sf in /sys/bus/pci/slots/*/address; do [ -r "$_sf" ] || continue; read -r _sa < "$_sf" 2>/dev/null || continue; case "$_bp" in "$_sa"*) _sd=${_sf%/address}; _slot=${_sd##*/}; break ;; esac; done; fi',
-    '[ -n "$_bdf$_slot$_dvp" ] && printf \'NIC_HW:%s bdf=%s slot=%s dev_port=%s\\n\' "$_nif" "$_bdf" "$_slot" "$_dvp"',
+    ...(probeHardware ? [
+      '_dp=$(readlink -f "$_np/device" 2>/dev/null || true); _bdf=""',
+      'case "$_dp" in */[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]:*) _bdf=${_dp##*/} ;; esac',
+      '_dvp=""; [ -r "$_np/dev_port" ] && read -r _dvp < "$_np/dev_port" 2>/dev/null || true',
+      '_slot=""; if [ -n "$_bdf" ]; then _bp=${_bdf%.*}; for _sf in /sys/bus/pci/slots/*/address; do [ -r "$_sf" ] || continue; read -r _sa < "$_sf" 2>/dev/null || continue; case "$_bp" in "$_sa"*) _sd=${_sf%/address}; _slot=${_sd##*/}; break ;; esac; done; fi',
+      '[ -n "$_bdf$_slot$_dvp" ] && printf \'NIC_HW:%s bdf=%s slot=%s dev_port=%s\\n\' "$_nif" "$_bdf" "$_slot" "$_dvp"',
+    ] : []),
     'done 2>/dev/null || true',
   ].join('; ')
 
   const procProbe = 'ps -eo pid=,comm=,args= 2>/dev/null | awk \'$3 !~ /^\\[/ { print "PROC:" $1 " " $2 }\' 2>/dev/null | head -n 80 2>/dev/null || true'
   const arrayPortProbe = probeArrayPorts
-    ? 'if [ -n "$_anytest_bin" ]; then (if command -v timeout >/dev/null 2>&1; then timeout 3 "$_anytest_bin" show port 2>/dev/null || timeout 3 "$_anytest_bin" port show 2>/dev/null; else "$_anytest_bin" show port 2>/dev/null; fi || true) | awk \'/CTE|IOM|\\.P[0-9]|[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+/ { print "ARRAY_PORT:" $0 }\' | head -n 64; elif [ -n "$_pgd_bin" ]; then (printf \'show port\\nq\\n\' | (if command -v timeout >/dev/null 2>&1; then timeout 3 "$_pgd_bin" 2>/dev/null; else "$_pgd_bin" 2>/dev/null; fi) || true) | awk \'/CTE|IOM|\\.P[0-9]|[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+/ { print "ARRAY_PORT:" $0 }\' | head -n 64; fi 2>/dev/null || true'
+    ? `(if command -v timeout >/dev/null 2>&1; then timeout 3 anytest show port; else anytest show port; fi) 2>&1 | awk '/CTE|IOM|[.]P[0-9]|[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+/ { print "ARRAY_PORT:" $0; next } NR <= 3 { print "PORT_STATUS:" $0 }' | head -n 64`
     : ''
 
   return [
@@ -129,8 +150,8 @@ export function buildStage0ProbeCommand({ extraTools = [], probeArrayPorts = tru
     '(ip -o addr show 2>/dev/null || true) | while IFS= read -r l; do if [ -n "$l" ]; then printf \'ADDR:%s\\n\' "$l"; fi; done',
     '(ip -br link show 2>/dev/null || ip -o link show 2>/dev/null || true) | while IFS= read -r l; do if [ -n "$l" ]; then printf \'LINK:%s\\n\' "$l"; fi; done',
     nicHwProbe,
-    procProbe,
-    toolProbe,
+    ...(probeProcesses ? [procProbe] : []),
+    ...(toolProbe ? [toolProbe] : []),
     ...(arrayPortProbe ? [arrayPortProbe] : []),
     "printf '%s\\n' '---PANGEA_SNAP_END---'",
   ].join('; ')
@@ -375,6 +396,7 @@ export function parseStage0Snapshot(stdout, {
   dataNics = [],
   portSlots = [],
   slotHintText = '',
+  requestedPort = '',
   strictIsolation = false,
 } = {}) {
   const text = String(stdout ?? '')
@@ -666,6 +688,7 @@ export function parseStage0Snapshot(stdout, {
   const hasExplicitWhitelist = rawExplicitDataNics.length > 0 || rawExplicitDataIps.length > 0 || cleanPortSlots.length > 0
   const enforceInUseLock = strictIsolation === true || hasExplicitWhitelist
   const nonMgmtPortMap = portMap.filter(entry => !mgmtNics.has(entry.nic))
+  const requested = requestedPort ? resolvePortSlotSpecs([requestedPort], portMap) : null
   const availableDataNics = enforceInUseLock
     ? [...new Set([...whitelistedDataNics, ...unconfiguredNics])]
     : [...new Set([
@@ -701,6 +724,7 @@ export function parseStage0Snapshot(stdout, {
     ...(Object.keys(toolPaths).length > 0 ? { tool_paths: toolPaths } : {}),
     ...(Object.keys(extraCliTools).length > 0 ? { extra_cli_tools: extraCliTools } : {}),
     port_map: nonMgmtPortMap,
+    ...(requested?.nics.some(nic => mgmtNics.has(nic)) ? { requested_management_port: true } : {}),
     ...(slotResolution.specs.length > 0 ? {
       resolved_slot_specs: slotResolution.specs,
       resolved_ports: slotResolution.matched_ports.filter(entry => !mgmtNics.has(entry.nic)),
@@ -1041,6 +1065,7 @@ async function readWorkerDiagnosticsSummary(worker) {
     : []
   return {
     model: diag.model ?? null,
+    ...(diag.verificationMcpFallback === true ? { verification_mcp_fallback: true } : {}),
     tool_calls: Number.isFinite(diag.toolCalls) ? diag.toolCalls : null,
     tool_failures: Number.isFinite(diag.toolFailures) ? diag.toolFailures : null,
     message_chunks: Number.isFinite(diag.messageChunks) ? diag.messageChunks : null,
@@ -1101,7 +1126,7 @@ function buildRepairPrompt({ outputPath, failureKind, failureError, record, cliP
     : []
   const targetLine = targetKeys.length ? `本次必须覆盖的全部 target_key：${targetKeys.join('、')}` : ''
   const submitHint = cliPath && configPath
-    ? `也可以直接执行 \`node "${posixPath(cliPath)}" submit-result --config "${posixPath(configPath)}" --stdin\`（或 \`--file <scratch内JSON文件>\`）完成校验并写入 ${displayPath}，避免文件写工具权限拦截。`
+    ? `优先用 liveverify 的 submit_result 工具重新提交修正后的 result 对象。仅当工具未列出时，执行 \`node "${posixPath(cliPath)}" submit-result --config "${posixPath(configPath)}" --stdin\`（或 \`--file <scratch内JSON文件>\`）完成校验并写入 ${displayPath}，避免文件写工具权限拦截。`
     : ''
   const textErrorNote = textValidationError
     ? `注意：你在上一回合对话文本中输出了候选 JSON，但既未写入结果文件，且存在字段校验错误：${textValidationError}。请一并修正后再落盘。`
@@ -1211,7 +1236,7 @@ function formatPreflightQuickBrief(record, knowledgeContext = null) {
 
   if (baselineParts.length === 0 && nodeLines.length === 0 && !hasKnowledgeSummary) return ''
 
-  const lines = ['【Stage-0 实测环境与工具速查卡（宿主已探明，严禁重复摸底）】']
+  const lines = ['【Stage-0 本次实测摘要，已列出的信息无需重复探测】']
   if (baselineParts.length > 0) {
     lines.push(`- baseline: ${baselineParts.join(' | ')}`)
   }
@@ -1222,9 +1247,41 @@ function formatPreflightQuickBrief(record, knowledgeContext = null) {
   return lines.join('\n')
 }
 
-export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath, configPath, maxGatewayCalls = null, hasKnowledgePack = false, knowledgeContext = null, inlineInput = '', skillPrompt = '', script, unifiedGateway = true }) {
-  const cli = `node "${posixPath(cliPath)}"`
+// Keep shell quoting and flag examples out of the normal MCP worker prompt.
+function gatewayCliHelp({ configPath, unifiedGateway, ordinary, script, hasArray }) {
+  const cli = `node "${posixPath(CLI_PATH)}"`
   const cfgFlag = `--config "${posixPath(configPath)}"`
+  return [
+    '执行器没有提供 liveverify 时，只通过以下宿主网关命令执行，仍然复用原会话。不得自行登录。',
+    ...(unifiedGateway ? [
+      '网关初始为 PROBE_READONLY。只读观察可直接进行。变更前用 register-cleanup 登记逆序恢复动作后进入 ARMED。仅对确实自恢复的动作使用 noop，并说明原因。',
+      `${ordinary ? '复用预检，仅在阶段不明或出错时' : ''}查询阶段与清理数：${cli} status ${cfgFlag}`,
+    ] : ['当前为兼容网关。变更前先登记恢复，只使用下面列出的能力。']),
+    `可用宿主受控 SSH 网关命令（每次执行都会返回唯一 command_id 供证据引用）：`,
+    `- 非交互命令（含引号、$变量、管道或复杂脚本时优先写入 scratch 文件并用 --cmd-file 避免本地 shell 二次解析）：`,
+    `  ${cli} exec ${cfgFlag} --target host|array --cmd "<命令>"${ordinary ? ' [--cmd "<下一条命令>" ...]' : ''} [--timeout-ms 60000]`,
+    `  ${cli} exec ${cfgFlag} --target host|array --cmd-file "<scratch内命令文件>" [--timeout-ms 60000]`,
+    ...(hasArray ? ['阵列 exec 和单条 register-cleanup 可在 --target array 后加 --route pgd|nas|ntt|xnet|nof|fru|process，再用 --cmd 传子命令。仅 process 需要 --process-id <进程代号>。'] : []),
+    `- 后台长驻命令（如 Host 持续打流 / Array 尾随日志，亦支持 --cmd-file）：`,
+    `  ${cli} bg-start ${cfgFlag} --target host|array --cmd "<命令>"`,
+    `  ${cli} bg-read ${cfgFlag} --job-id "<job_id>" [--wait-ms 2000]`,
+    `  ${cli} bg-stop ${cfgFlag} --job-id "<job_id>"`,
+    `- 交互式 PTY（exchanges-file 为 JSON 数组 [{send, expect, timeout_seconds}]）：`,
+    `  ${cli} interactive ${cfgFlag} --target host|array --exchanges-file "<scratch内json文件>"`,
+    `- 登记对偶恢复/撤桩命令并解锁 ARMED 阶段（${ordinary ? '确认基线及对象归属后，短清单直接用 --items 一次登记，不写文件。长清单或引号复杂时用 --items-file。登记成功后再变更' : '多条清理优先用 --items-file 一次批量登记'}）：`,
+    ...(ordinary ? [`  ${cli} register-cleanup ${cfgFlag} --items '[{"target":"array","command":"<恢复命令一>","description":"<说明一>"},{"target":"array","command":"<恢复命令二>","description":"<说明二>"}]'`] : []),
+    `  ${cli} register-cleanup ${cfgFlag} --target host|array --cmd "<撤桩/恢复命令>" --desc "<说明>"`,
+    `  ${cli} register-cleanup ${cfgFlag} --target host|array --kind noop --desc "<无需回滚原因>"`,
+    `  ${cli} register-cleanup ${cfgFlag} --items-file "<scratch内JSON数组文件:[{target,command,description}]>"`,
+    `- 提交并校验核验结果（推荐优先使用，在本地完成格式与 command_id 确定性校验并原子写入结果文件）：`,
+    ...(!ordinary ? [`  ${cli} submit-result ${cfgFlag} --file "<scratch内JSON文件>"`] : []),
+    `  ${cli} submit-result ${cfgFlag} --stdin`,
+    ...(ordinary ? ['涉及原步骤时，在 exec、interactive、bg-start 后追加 --case-key "<原 target_key>" --step <从1开始的原步骤序号>。'] : []),
+    ...(ordinary && script ? [`${cli} exec ${cfgFlag} --target host|array --script ${script.name} --params '<JSON对象>'`] : []),
+  ].join('\n')
+}
+
+export function buildVerificationPrompt({ record, inputPath, outputPath, maxGatewayCalls = null, hasKnowledgePack = false, knowledgeContext = null, inlineInput = '', skillPrompt = '', script, unifiedGateway = true }) {
   const callCapClause = Number.isInteger(maxGatewayCalls) && maxGatewayCalls > 0
     ? `单次任务总调用上限 ${maxGatewayCalls} 次；`
     : ''
@@ -1233,7 +1290,7 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
   const ordinary = record.mode === 'case'
   const guided = ordinary || Boolean(skillPrompt)
   return [
-    `你正在执行 PANGEA「${ordinary ? '普通用例真机核验' : '真机风险动态核验'}」任务。所有远端操作只通过宿主网关 CLI 执行，不直接 ssh 或读取凭据。辅助文件只写入本次工作目录 ${posixPath(path.dirname(outputPath || '.'))}。`,
+    `你正在执行 PANGEA「${ordinary ? '普通用例真机核验' : '真机风险动态核验'}」任务。宿主预检已完成登录，直接使用 liveverify 操作已连接的节点。不要自行 SSH、试公钥、查找 Paramiko、编写登录脚本或读取凭据。辅助文件只写入本次工作目录 ${posixPath(path.dirname(outputPath || '.'))}。`,
     `任务输入 JSON：${posixPath(inputPath)}，含原始目标、预期、环境和预检快照。${hasInlineInput ? '任务输入 JSON 已直接内联在本文末 <task_input_json> 中，首轮无需再读取该文件。' : '开始前读取该文件。'}`,
     ...(ordinary && skillPrompt ? [
       '读完输入，若所附 Skill 与版本匹配且足够执行，第一步就用网关做用例要求的基线观察。不要先列目录、搜索源码或查网关状态。只有具体参数缺失或回显与资料冲突时，才定向查证。',
@@ -1248,31 +1305,24 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     ] : []),
     `最终结果 JSON 写入路径：${posixPath(outputPath)}。`,
     '',
-    ...(unifiedGateway ? [
-      '网关初始为 PROBE_READONLY。只读观察可直接进行。变更前用 register-cleanup 登记逆序恢复动作后进入 ARMED。仅对确实自恢复的动作使用 noop，并说明原因。',
-      `${ordinary ? '复用预检，仅在阶段不明或出错时' : ''}查询阶段与清理数：${cli} status ${cfgFlag}`,
-    ] : ['当前为兼容网关。变更前先登记恢复，只使用下面列出的能力。']),
-    `可用宿主受控 SSH 网关命令（${callCapClause}每次执行都会返回唯一 command_id 供证据引用）：`,
-    `- 非交互命令（含引号、$变量、管道或复杂脚本时优先写入 scratch 文件并用 --cmd-file 避免本地 shell 二次解析）：`,
-    `  ${cli} exec ${cfgFlag} --target host|array --cmd "<命令>"${ordinary ? ' [--cmd "<下一条命令>" ...]' : ''} [--timeout-ms 60000]`,
-    `  ${cli} exec ${cfgFlag} --target host|array --cmd-file "<scratch内命令文件>" [--timeout-ms 60000]`,
-    `- 后台长驻命令（如 Host 持续打流 / Array 尾随日志，亦支持 --cmd-file）：`,
-    `  ${cli} bg-start ${cfgFlag} --target host|array --cmd "<命令>"`,
-    `  ${cli} bg-read ${cfgFlag} --job-id "<job_id>" [--wait-ms 2000]`,
-    `  ${cli} bg-stop ${cfgFlag} --job-id "<job_id>"`,
-    `- 交互式 PTY（exchanges-file 为 JSON 数组 [{send, expect, timeout_seconds}]）：`,
-    `  ${cli} interactive ${cfgFlag} --target host|array --exchanges-file "<scratch内json文件>"`,
-    `- 登记对偶恢复/撤桩命令并解锁 ARMED 阶段（${ordinary ? '确认基线及对象归属后，短清单直接用 --items 一次登记，不写文件。长清单或引号复杂时用 --items-file。登记成功后再变更' : '多条清理优先用 --items-file 一次批量登记'}）：`,
-    ...(ordinary ? [`  ${cli} register-cleanup ${cfgFlag} --items '[{"target":"array","command":"<恢复命令一>","description":"<说明一>"},{"target":"array","command":"<恢复命令二>","description":"<说明二>"}]'`] : []),
-    `  ${cli} register-cleanup ${cfgFlag} --target host|array --cmd "<撤桩/恢复命令>" --desc "<说明>"`,
-    `  ${cli} register-cleanup ${cfgFlag} --target host|array --kind noop --desc "<无需回滚原因>"`,
-    `  ${cli} register-cleanup ${cfgFlag} --items-file "<scratch内JSON数组文件:[{target,command,description}]>"`,
-    `- 提交并校验核验结果（推荐优先使用，在本地完成格式与 command_id 确定性校验并原子写入 ${posixPath(outputPath)}，避免文件写工具权限拦截）：`,
-    ...(!ordinary ? [`  ${cli} submit-result ${cfgFlag} --file "<scratch内JSON文件>"`] : []),
-    `  ${cli} submit-result ${cfgFlag} --stdin`,
+    `使用本次 liveverify MCP 工具（名称可能带 liveverify_ 前缀）。${callCapClause}设备执行回执中的 command_id 用于举证。`,
+    'exec 传 target（host 或 array）与 commands 字符串数组。交互终端用 interactive，长任务用 bg_start、bg_read、bg_stop。',
+    ...(record.has_array || record.environment?.array_ip ? [
+      '阵列已登录，直接用 array_command 传 route 和同一路由的 commands 子命令数组。原用例进度仍传 case_key、step。不要找路径、切用户、加载环境变量或试探交互提示符。',
+      'pgd 里的查询和操作选 route=pgd，自动由 anytest 发送。diagnose_usr 包含业务、查询和操作，自动由 diagsh 发送。nas、ntt、xnet、nof 路由默认进程代号 12，卡件或控制器等 FRU 操作用 fru（21）。资料指定其他进程时用 process 并传 process_id，代号与操作系统 PID 分开。',
+      '仅封装已知子命令。以原用例、匹配当前版本的本地 Skill、知识库和冻结资料为依据。已带完整入口的脚本按原样用 exec。变更前 register_cleanup 的阵列项也可传 route 和单条子命令 command，必要时加 process_id。',
+      '阵列明确报告环境未开工或目标进程未运行时，停止后续核验，按环境阻断记录。不要拉起、重启或反复探测进程。单条语法、对象、业务错误不能推断整机未开工。',
+    ] : []),
+    ...(record.task_hints ? [
+      'task_hints 是用户为本次任务提供的业务条件。优先使用已填值，只补缺失且用例需要的内容。array_ip、host_ip 在此对象内是业务地址。不扩展资源授权，不替代业务基线、生效回读或清理证据。与实测冲突时暂停相关步骤并说明，禁止删除已有业务资源。',
+      ...(!hasInlineInput ? ['本次条件 ' + JSON.stringify(record.task_hints)] : []),
+    ] : []),
+    '变更前先确认基线与对象归属，用 register_cleanup 一次提交 items 数组（每项含 target、command、description）。登记成功后再变更。仅对确实自恢复的操作使用 kind=noop 并说明原因。',
+    ...(unifiedGateway ? ['初始阶段 PROBE_READONLY，登记后进入 ARMED。仅在阶段不明时调用 status。'] : []),
+    `仅当执行器未列出 liveverify 工具时，读取 ${posixPath(path.join(path.dirname(outputPath), 'gateway-cli.txt'))} 使用同一网关的 CLI。已调用工具后若超时或回执不明，先核对现场，不要换通道重放。`,
     '',
     '管理口与在用 IP 物理禁区及卡槽位/业务端口规则（最高红线）：',
-    '- host_ip / array_ip（及 host_mgmt_ssh_ip / array_mgmt_ssh_ip、mgmt_ips / mgmt_nics）与系统启动盘（boot_disks）为物理禁区，严禁用作业务端口、挂载、打流、写盘或注入故障。',
+    '- environment.host_ip / environment.array_ip（及 host_mgmt_ssh_ip / array_mgmt_ssh_ip、mgmt_ips / mgmt_nics）与系统启动盘（boot_disks）为物理禁区，严禁用作业务端口、挂载、打流、写盘或注入故障。',
     '- 业务端口寻址：优先读取 input.json.instructions 中指定的本次操作卡槽/端口，结合 input.json.preflight.snapshots[target] 中的 resolved_ports（已将「0控1槽0口 / CTE0.IOM0.P0 / Slot 1 Port 0」等自动映射为真实逻辑口/内核网卡与 IP）、port_map、available_data_nics 与 available_data_ips；若阵列侧卡槽位尚未映射，依据资料只读核实逻辑端口实时映射。',
     '- 当 snapshots[target].enforce_in_use_lock=false（默认非管理口开放模式）时，除管理网口/管理 IP 外的业务网口与业务 IP 均允许用于测试，严禁因 test_resources.data_nics / data_ips 留空而误判 blocked！仅当 enforce_in_use_lock=true（开启了共享环境严格隔离或显式白名单）时，严禁操作 unlisted_in_use_nics / unlisted_in_use_ips，若此时 available_data_nics / available_data_ips 为空才报告缺少可用业务端口。',
     '',
@@ -1282,39 +1332,39 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
       '复用预检快照。首条设备命令应完成用例所需的实际观察，不发 which、--help 或空命令探路。资料只用本次任务所附内容。缺必要字段、版本不符或实际回显冲突时，才按需从本次 manual_files、tool_reference_files 和 source_snapshot_root 定向核对相关片段。不查其他 Run、历史会话或宿主实现。仍缺依据时写明缺口，不猜测私有命令。',
       '逐步核对原用例要求的每个对象和时点。变更前先查齐要求的基线及明细，逐项引用当时的回执。汇总值或事后回读不能补证事前明细。',
       ...(ordinary ? [
-        '同一步、同一目标内，默认一次 exec 重复传 --cmd 执行完整步，直接调用，不单独输出计划。假设前面执行成功，若现在就能写出下一条且无需看回显决定是否继续，必须追加到本批。',
+        '同一步、同一目标内，默认一次 exec 用 commands 数组执行完整步，直接调用，不单独输出计划。假设前面执行成功，若现在就能写出下一条且无需看回显决定是否继续，必须追加到本批。',
         '逐段、逐对象单查和“读完再切换”只约束顺序，不在采样处拆批。收尾同批回收→列清单→回读已知旧对象。需要用前一条返回的新编号、等异步状态达标才能继续、或根据回显选择后续动作时必须拆开。',
-        '不省略中间观察，不并发或拼接远端命令。每条保留独立 command_id，按序返回数组，首错即停，核对已执行部分，勿重放整批。',
+        '不省略中间观察，不并发或拼接远端命令。每条保留独立 command_id，单条返回一份回执，多条按序返回数组，首错即停，核对已执行部分，勿重放整批。',
       ] : ['只在同一业务步骤内合并无依赖的查询。依赖前一步回执时先读取回执，记录本步观察和 command_id 后再继续。']),
       '临时对象以本次核验唯一标识区分，变更前登记只针对本次资源的幂等恢复。结束前主动恢复并回读，宿主会逆序兜底清理。',
-      ...(ordinary ? ['调用 exec、interactive 或 bg-start 时追加 --case-key "<原 target_key>" --step <从1开始的原步骤序号> 更新实时进度。准备工作不要标成已完成的步骤。'] : ['涉及打桩时严格依照本次 points 与 profiles 控桩、观测和撤桩。']),
+      ...(ordinary ? ['调用 exec、interactive 或 bg_start 时填 case_key（原 target_key）和 step（从 1 开始的原步骤序号），更新实时进度。准备工作不要标成已完成的步骤。'] : ['涉及打桩时严格依照本次 points 与 profiles 控桩、观测和撤桩。']),
       skillPrompt,
       ...(ordinary && script ? [
         '本次 Skill 附带已核对的单节点脚本。按使用说明选目标，跨节点操作分开执行。符合说明时优先直接调用，使用原步骤参数和本次回执。一次传齐本步能确定的操作。它自动展开命令并按序执行，每条保留独立回执。不要查看或另行执行脚本，不再重复发送已执行的命令。范围外按原方式执行。',
-        `${cli} exec ${cfgFlag} --target host|array --case-key "<原 target_key>" --step <原步骤序号> --script ${script.name} --params '<JSON对象>'`,
+        `调用 exec 时用 script="${script.name}" 和 params 对象代替 commands，保留 target、case_key 和 step。`,
         script.usage,
       ] : []),
     ] : [
       '极速核验与领域 CLI / 进程复用纪律：',
-      '- 直接复用 input.json.preflight（含 baseline 自动探测的业务进程/PID/二进制或 .so 路径、snapshots 中的 discovered_daemons、tool_paths 实测工具路径及 extra_cli_tools 附加诊断工具），禁止对已知的网卡、PID、常见工具做重复单行探活。',
-      '- 同一节点多步检查或操作合并写入 scratch 脚本通过 --cmd-file 一次执行；多条清理优先通过 register-cleanup --items-file 一次批量登记。',
+      '- 直接复用 input.json.preflight 里的已知网口、目标进程、打桩文件和工具信息，不重复探测。',
+      '- 同一节点的独立操作用 exec 的 commands 数组依次执行。多条清理用 register_cleanup 一次登记。',
       '',
       '乐观直达快车道（读到命令先行动，遇错再解决）与四级命令寻址纪律（严禁凭空猜测私有命令）：',
-      '- 严禁在动手前分多轮摸网口、摸 IP、摸可用工具、试探交互命令语法或单独跑一轮观察命令确认（Stage-0 速查卡已探明以上事实）。',
+      '- 本次任务已指定的条件直接使用。仅补齐本步所缺的业务信息，必须保留用例要求的现场观察。',
       '1. 控桩与查命中：严格按 input.json 的 points[].enable / disable / observe 与 profiles[].safety 操作。',
       '2. 业务激励与自动建业务命令来源（按优先级依次读取）：① input.json.instructions（含本次任务指定的卡件/槽位与业务目标）→ ② knowledge_catalog（已内联正文的 cards、command_references.matched_entries、domain_presets）→ ③ environment.service_topology 与 environment.stimulus_playbook → ④ profiles[].steps、targets[].tool_notes 与本地冻结的 tool_reference_files。',
-      '3. 乐观直达执行（跳过单独的只读探活回合）：只要 instructions、knowledge_catalog（cards / command_references / domain_presets）、stimulus_playbook 或 points 已提供控桩、业务交互与观察日志命令且所需工具已在 Stage-0 快照就位：',
-      '   - 第一步直接调用 register-cleanup（优先 `--items-file` 一次批量登记撤桩与 `pangea_lv_*` 临时业务对象逆序拆除命令，拆除命令可带 `|| true` 幂等容错）解锁 ARMED；',
-      '   - 第二步直接用 `--cmd-file` 合并脚本一次性下发「（若现场未建好业务对象则依据 setup.* 或命令参考使用 `pangea_lv_` 前缀自动创建临时业务对象，严禁删除环境原有对象）→ 开桩 → 业务激励 → 读取 Array 实际命中日志（observe）与业务现象」。',
+      '3. 已由本次资料确认命令时直接执行。可用的阵列入口无需再到 Stage-0 工具列表中查找。',
+      '   - 第一步直接调用 register_cleanup（用 items 一次批量登记撤桩与 `pangea_lv_*` 临时业务对象逆序拆除命令，拆除命令可带 `|| true` 幂等容错）解锁 ARMED；',
+      '   - 第二步用 exec 按依赖顺序执行「（若现场未建好业务对象则依据 setup.* 或命令参考使用 `pangea_lv_` 前缀自动创建临时业务对象，严禁删除环境原有对象）→ 开桩 → 业务激励 → 读取 Array 实际命中日志（observe）与业务现象」。',
       '4. 遇错按需最小化诊断与平台异构拓扑防误判铁律：',
       '   - 仅当合并脚本执行返回非预期错误、桩命中为 0（hits=0）或确实无匹配命令参考时，再针对具体报错做最小化诊断（如查双端业务口连通性、读取 command_references.sheets[].path 全表），修复后重跑，最后主动撤桩/拆除本次 `pangea_lv_*` 对象并写入结果 JSON。',
-      '   - 端点的实际角色由拓扑和资料决定。缺少常见命令或进程不能直接判 blocked。核实当前版本的替代入口，禁止用模拟结果代替要求的真实业务。',
+      '   - 预检仅检查本次所需项目。未列出工具或进程不代表不可用。仅在资料或回显冲突时核对当前版本，禁止用模拟结果代替要求的真实业务。',
       '   - 仅当核实材料、预检和现场反馈后仍缺可用手段或目标不可用时，输出 verdict="blocked" 并写明原因。',
       '',
     ]),
     ...(ordinary ? [
       CASE_RESULT_INSTRUCTIONS, CASE_RESULT_SCHEMA_EXAMPLE,
-      '在一次工具调用里用管道或当前终端支持的多行文本将完整 JSON 送给 submit-result --stdin，由 CLI 校验并写入结果。不要先写文件再提交。未执行和未证实的目标也要逐条写明原因。',
+      '在一次工具调用里用 submit_result 提交完整 JSON 对象到 result 字段，由宿主校验并写入结果。不要先写文件再提交。未执行和未证实的目标也要逐条写明原因。',
     ] : [
       '刚性刹车纪律与四态枚举：',
       '- 宿主网关内置防误操作安全带（拦截整机 reboot/poweroff/mkfs/分区破坏/sysrq/断管理口/向管理口打流/杀 sshd 等高危命令，并非安全沙箱）；每个目标必须引用真实 command_id，禁止伪造。',
@@ -1326,7 +1376,7 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
       '',
       `输出 JSON 格式写入 ${posixPath(outputPath)}：`,
       RESULT_SCHEMA_EXAMPLE,
-      `收尾硬性纪律：结束回合前必须将上述纯 JSON 实际写入 ${posixPath(outputPath)} 文件（推荐优先通过 \`${cli} submit-result ${cfgFlag} --file "<scratch内JSON文件>"\` 或 \`--stdin\` 一键校验落盘，也兼容直接写入 ${posixPath(outputPath)}；不要只在对话回复中口头总结或输出 Markdown），未写出结果文件将被宿主直接判为核验失败；若因环境、工具或预算限制无法完成核验，也必须先写出 verdict="blocked" 的结果文件再结束回合。`,
+      `收尾硬性纪律：结束回合前必须将上述纯 JSON 实际写入 ${posixPath(outputPath)} 文件（优先调用 submit_result，将完整 JSON 对象传给 result 字段校验落盘，也兼容直接写入 ${posixPath(outputPath)}；不要只在对话回复中口头总结或输出 Markdown），未写出结果文件将被宿主直接判为核验失败；若因环境、工具或预算限制无法完成核验，也必须先写出 verdict="blocked" 的结果文件再结束回合。`,
     ]),
     ...(hasInlineInput ? ['', '<task_input_json>', inlineInput, '</task_input_json>'] : []),
   ].join('\n')
@@ -1394,6 +1444,15 @@ export function createLiveVerificationRunner(runtime, {
         label: `真机核验 · ${record.id.slice(0, 8)}`,
         scratchDirectory,
         pangeaCliWorker: true,
+        ...(gatewayConfigPath ? { pangeaVerificationMcp: {
+          name: 'liveverify',
+          command: process.execPath,
+          args: [MCP_PATH, '--config', path.resolve(gatewayConfigPath)],
+          env: [
+            ...(process.versions.electron ? [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }] : []),
+            ...(path.isAbsolute(process.env.PANGEA_PYTHON || '') ? [{ name: 'PANGEA_PYTHON', value: process.env.PANGEA_PYTHON }] : []),
+          ],
+        } } : {}),
         agentOptions: { model },
         prompt: [{ type: 'text', text: prompt }],
       })
@@ -1644,7 +1703,7 @@ export class LiveVerificationService {
 
   async start(input = {}) {
     if (input.mode !== 'case') return this.startTask(input)
-    const key = JSON.stringify([input.dataRoot, input.environment_id, input.run_id, input.targets])
+    const key = JSON.stringify([input.dataRoot, input.environment_id, input.run_id, input.targets, taskHints(input.task_hints), input.instructions || ''])
     if (this.startingCases.has(key)) return this.startingCases.get(key)
     const start = this.startTask(input)
     this.startingCases.set(key, start)
@@ -1665,8 +1724,14 @@ export class LiveVerificationService {
     } = input
     if (!dataRoot) throw serviceError('data_root 不能为空')
     if (!envId) throw serviceError('请选择目标真机环境')
-    const environment = await this.environments?.get(envId)
-    if (!environment) throw serviceError(`未找到目标环境：${envId}`, 404)
+    const saved = await this.environments?.get(envId)
+    if (!saved) throw serviceError(`未找到目标环境：${envId}`, 404)
+    const hints = taskHints(input.task_hints)
+    const environment = {
+      ...saved,
+      ...(hints.array_model ? { array_model: hints.array_model } : {}),
+      ...(hints.firmware_version ? { firmware_version: hints.firmware_version } : {}),
+    }
     if (!Array.isArray(targets) || targets.length === 0) throw serviceError('请至少选择一个待核验的风险或用例')
     const normalizedTargets = targets.map(item => {
       const normalized = {
@@ -1725,6 +1790,8 @@ export class LiveVerificationService {
     if (holder && this.active.has(`${path.resolve(dataRoot)}\0${holder.verify_id}`)) {
       const current = await this.readRecord(dataRoot, holder.verify_id)
       if (current.mode === 'case' && current.run_id === runId && ACTIVE_STATUSES.has(current.status)
+          && JSON.stringify(current.task_hints || {}) === JSON.stringify(hints)
+          && current.instructions === String(instructions || '').trim()
           && current.targets.length === normalizedTargets.length
           && normalizedTargets.every(t => current.targets.some(other => other.content_hash === t.content_hash))) {
         return current
@@ -1753,8 +1820,12 @@ export class LiveVerificationService {
       const effectiveMaxCalls = Number.isInteger(maxGatewayCallsInput) && maxGatewayCallsInput > 0
         ? maxGatewayCallsInput
         : this.maxGatewayCalls
-      const verifySettings = mode === 'case' ? null : await readVerifySettings(dataRoot)
-      const effectiveKnowledgePackDir = String(knowledgePackDir || verifySettings?.knowledge_pack_dir || '').trim()
+      const verifySettings = await readVerifySettings(dataRoot)
+      const includePack = mode !== 'case' || (await Promise.all(
+        [verifySettings.knowledge_pack_dir, verifySettings.official_knowledge_pack_dir].filter(Boolean)
+          .map(dir => stat(dir).then(info => info.isDirectory()).catch(() => false)),
+      )).some(Boolean)
+      const effectiveKnowledgePackDir = String(knowledgePackDir || (includePack && verifySettings.knowledge_pack_dir) || '').trim()
       record = {
         schema_version: 1,
         id: verifyId,
@@ -1774,6 +1845,7 @@ export class LiveVerificationService {
           host_ip: environment.host?.ip || '',
           array_ip: environment.array?.ip || '',
         },
+        has_array: Boolean(environment.array),
         provider_id: providerId,
         agent_model: resolvedModel,
         target_process: effectiveProcess,
@@ -1782,6 +1854,7 @@ export class LiveVerificationService {
         knowledge_pack_dir: effectiveKnowledgePackDir,
         marker_strings: markers,
         targets: normalizedTargets,
+        ...(Object.keys(hints).length ? { task_hints: hints } : {}),
         instructions: String(instructions || '').trim(),
         max_gateway_calls: effectiveMaxCalls,
         gateway_calls_used: 0,
@@ -1837,24 +1910,49 @@ export class LiveVerificationService {
     const targets = executionTargets(record)
     const byKey = new Map(targets.map(t => [t.target_key, t]))
     const sourceRows = rows => rows.map(row => sourceIdentity(row, byKey.get(row.target_key)))
+    const stopWorker = new AbortController()
+    const workerSignal = AbortSignal.any([signal, stopWorker.signal])
+    let receipts
+    const stopForArray = row => {
+      const reason = arrayBlockReason(row)
+      if (!reason || workerSignal.aborted) return
+      record.environment_block = { reason, command_id: row.command_id }
+      stopWorker.abort(new Error(reason))
+    }
+    const markUnavailable = (message, commandIds, guidance) => {
+      record.error = message
+      const unavailable = targets.map(t => ({
+        target_key: t.target_key,
+        ...(ordinary
+          ? { business_outcome: 'not_run', steps: [], coverage: { outcome: t.coverage_refs?.length ? 'unverified' : 'not_required' } }
+          : { verdict: 'blocked', hits: '' }),
+        evidence_command_ids: commandIds, observed_behavior: message,
+        cleanup_verified: !ordinary && !record.environment_block, notes: guidance,
+      }))
+      if (ordinary) {
+        record.progress = { stage: 'blocked', message }
+        record.case_results = sourceRows(unavailable)
+      } else record.draft_verdicts = unavailable
+    }
+    const onFailure = error => {
+      if (record.environment_block) {
+        record._pending_terminal_status = 'blocked'
+        const { reason, command_id } = record.environment_block
+        markUnavailable(reason + '，已停止核验', [command_id], '未尝试拉起进程。已执行的操作和恢复情况见回执及清理记录。')
+      } else if (signal.aborted) {
+        record._pending_terminal_status = 'cancelled'
+        record.error = '用户已停止本次真机核验'
+      } else {
+        record._pending_terminal_status = 'failed'
+        record.error = error instanceof Error ? error.message : String(error)
+      }
+    }
     const acceptPreflight = async preflight => {
       record.preflight = preflight
       signal.throwIfAborted()
       if (!preflight.ok) {
         record.status = 'blocked'
-        record.error = preflight.error || 'Stage-0 在位预检未通过'
-        const unavailable = targets.map(t => ({
-          target_key: t.target_key,
-          ...(ordinary
-            ? { business_outcome: 'not_run', steps: [], coverage: { outcome: t.coverage_refs?.length ? 'unverified' : 'not_required' } }
-            : { verdict: 'blocked', hits: '' }),
-          evidence_command_ids: preflight.command_ids || [],
-          observed_behavior: record.error, cleanup_verified: !ordinary, notes: preflight.guidance || '',
-        }))
-        if (ordinary) {
-          record.progress = { stage: 'blocked', message: record.error }
-          record.case_results = sourceRows(unavailable)
-        } else record.draft_verdicts = unavailable
+        markUnavailable(preflight.error || 'Stage-0 在位预检未通过', preflight.command_ids || [], preflight.guidance || '')
         await this.saveRecord(dataRoot, record)
         return false
       }
@@ -1862,6 +1960,10 @@ export class LiveVerificationService {
       if (ordinary) record.progress = { stage: 'learning', message: '正在核对业务步骤和工具资料' }
       await this.saveRecord(dataRoot, record)
       return true
+    }
+    const runMonitoredWorker = async options => {
+      if (usePvGateway && environment.array) receipts = await followArrayReceipts(tFile, stopForArray)
+      try { return await this.runWorker(options) } finally { await receipts?.close() }
     }
     const runVerification = async (gatewayUrl, gatewayToken, validCommandIds) => {
       const detectedTools = [...new Set(
@@ -1871,6 +1973,7 @@ export class LiveVerificationService {
           ...Object.keys(snap?.extra_cli_tools || {}),
         ]),
       )]
+      if (environment.array) detectedTools.push(...ARRAY_BUILTINS)
       // An ordinary case learns from its frozen inputs. Legacy risk presets
       // must not silently supply the business-to-tool mapping.
       const kpBridge = ordinary && !record.knowledge_pack_dir ? {} : await buildKnowledgeContextForLiveVerification({
@@ -1925,6 +2028,7 @@ export class LiveVerificationService {
         })) } : {}),
         ...(hasSource ? { source_snapshot_root: sourceRoot } : {}),
         environment: buildInputEnvironmentPayload(environment),
+        ...(record.task_hints ? { task_hints: record.task_hints } : {}),
         preflight: record.preflight,
         targets,
         ...(analysisContext ? { analysis_context: analysisContext } : {}),
@@ -1939,17 +2043,22 @@ export class LiveVerificationService {
       const compactInputText = JSON.stringify(inputPayload)
       const inlineInput = compactInputText.length <= INLINE_VERIFY_INPUT_MAX_CHARS ? compactInputText : ''
 
-      if (generated?.script) {
+      if (environment.array || generated?.script) {
         const config = JSON.parse(await readFile(gatewayConfigPath, 'utf8'))
-        const { name, source } = generated.script
-        await writeFile(gatewayConfigPath, JSON.stringify({ ...config, skill_script: { name, source } }), { mode: 0o600 })
+        if (environment.array) config.has_array = true
+        if (generated?.script) {
+          const { name, source } = generated.script
+          config.skill_script = { name, source }
+        }
+        await writeFile(gatewayConfigPath, JSON.stringify(config), { mode: 0o600 })
       }
+      await writeFile(path.join(scratchDirectory, 'gateway-cli.txt'), gatewayCliHelp({
+        configPath: gatewayConfigPath, unifiedGateway: usePvGateway, ordinary, script: generated?.script, hasArray: Boolean(environment.array),
+      }), 'utf8')
       const prompt = buildVerificationPrompt({
         record,
         inputPath,
         outputPath,
-        cliPath: CLI_PATH,
-        configPath: gatewayConfigPath,
         maxGatewayCalls: effectiveMaxCalls,
         hasKnowledgePack: Boolean(kpBridge.context),
         knowledgeContext: kpBridge.context,
@@ -1960,7 +2069,7 @@ export class LiveVerificationService {
       const validation = { mode: record.mode, targets, targetKeys, verifyId: record.id, validCommandIds, requireNonZeroHits }
       if (ordinary) record.progress = { stage: 'running', message: '正在按原用例核验' }
       await this.saveRecord(dataRoot, record)
-      const verified = await this.runWorker({
+      const verified = await runMonitoredWorker({
         record: ordinary ? { ...record, targets } : record,
         cwd,
         scratchDirectory,
@@ -1971,7 +2080,7 @@ export class LiveVerificationService {
         gatewayToken,
         gatewayConfigPath,
         cliPath: CLI_PATH,
-        signal,
+        signal: workerSignal,
         validateOutput: candidate => validateVerificationResult(candidate, validation),
         onStarted: async sessionInfo => {
           record.worker_session = sessionInfo
@@ -1981,7 +2090,7 @@ export class LiveVerificationService {
           record.worker_diagnostics = diag
         },
       })
-      signal.throwIfAborted()
+      workerSignal.throwIfAborted()
       if (ordinary) validation.transcript = await this.readTranscript(dataRoot, record.id)
       const checked = validateVerificationResult(verified, validation)
       if (!checked.ok) throw new Error(`核验结果校验失败：${checked.error}`)
@@ -2011,8 +2120,25 @@ export class LiveVerificationService {
       if (!record._pending_terminal_status) return
       record.status = record._pending_terminal_status
       delete record._pending_terminal_status
+      // An entry point can report an offline process on stdout and still exit 0
+      // during automatic recovery. Neither gateway can infer that from SSH.
+      const arraySteps = record.cleanup?.steps?.filter(s => s.target === 'array' && s.ok && s.command_id) || []
+      if (arraySteps.length) {
+        const rows = await this.readTranscript(dataRoot, record.id).catch(() => [])
+        const results = new Map(rows.filter(r => r.phase === 'cleanup').map(r => [r.command_id, r]))
+        for (const step of arraySteps) {
+          const row = results.get(step.command_id)
+          const reason = row ? arrayBlockReason(row) : '清理回执不可读'
+          if (!reason) continue
+          step.ok = false
+          step.error = reason
+          record.cleanup.status = 'failed'
+          const item = record.registered_cleanups.find(r => r.last_step?.command_id === step.command_id)
+          if (item) Object.assign(item, { executed: false, succeeded: false, last_step: step })
+        }
+      }
       if (record.cleanup?.status === 'failed' || record.cleanup?.post_check?.pid_changed || record.cleanup?.post_check?.process_alive === false) {
-        for (const item of record.case_results || []) item.cleanup_verified = false
+        for (const item of record.case_results || record.draft_verdicts) item.cleanup_verified = false
       } else if (record.status === 'completed' && skillContext && record.cleanup?.status === 'ok') {
         try {
           record.skill_learning = sourceRows(await saveLiveSkillLearning({
@@ -2054,6 +2180,8 @@ export class LiveVerificationService {
           actorPhaseLabel: 'worker',
           signal,
           onStateChange: async ({ phase, callsUsed, registeredCleanups }) => {
+            await receipts?.drain()
+            workerSignal.throwIfAborted()
             record.gate_phase = phase
             record.gateway_calls_used = callsUsed
             record.registered_cleanups = registeredCleanups
@@ -2100,13 +2228,7 @@ export class LiveVerificationService {
 
         await runVerification(pvSession.gatewayUrl, pvSession.token, pvSession.validCommandIds)
       } catch (error) {
-        if (signal.aborted) {
-          record._pending_terminal_status = 'cancelled'
-          record.error = '用户已停止本次真机核验'
-        } else {
-          record._pending_terminal_status = 'failed'
-          record.error = error instanceof Error ? error.message : String(error)
-        }
+        onFailure(error)
       } finally {
         if (pvSession) {
           if (record.preflight?.ok) {
@@ -2240,7 +2362,7 @@ export class LiveVerificationService {
             return respond(401, { error: 'unauthorized' })
           }
           const body = await readBodyJson(req)
-          if (signal.aborted) return respond(409, { error: '核验已停止' })
+          if (workerSignal.aborted) return respond(409, { error: record.environment_block?.reason || '核验已停止' })
           const route = new URL(req.url || '/', 'http://127.0.0.1').pathname
           if (['/exec', '/bg-start', '/interactive'].includes(route)) {
             if (effectiveMaxCalls !== null && gatewayCalls >= effectiveMaxCalls) {
@@ -2252,6 +2374,7 @@ export class LiveVerificationService {
           if (route === '/exec') {
             const clampedTimeout = Math.min(Math.max(Number(body.timeout_ms) || 60_000, 1000), 180_000)
             const result = await execLogged(body.target, String(body.command || ''), { timeoutMs: clampedTimeout, guard: true, phase: 'worker', execSignal: signal })
+            stopForArray(result)
             return respond(result.blocked ? 403 : 200, result)
           }
           if (route === '/bg-start') {
@@ -2299,7 +2422,7 @@ export class LiveVerificationService {
             const resInteractive = await this.ssh.interactive(alias, exchanges, { guard: false, host: resolvedHosts[body.target] || null, session: sshSessions[body.target] || null, signal })
             const signed = await appendTranscript({
               phase: 'worker', target: body.target, kind: 'interactive',
-              command: exchanges.map(e => e.send).join(' -> '),
+              command: exchanges.map(e => e.send ?? '<wait>').join(' -> '),
               blocked: false, success: resInteractive.success, exit_code: resInteractive.exit_code,
               duration_ms: resInteractive.duration_ms ?? 0,
               stdout: truncateOutput(resInteractive.stdout),
@@ -2363,13 +2486,7 @@ export class LiveVerificationService {
 
       await runVerification(gatewayUrl, token, validCommandIds)
     } catch (error) {
-      if (signal.aborted) {
-        record._pending_terminal_status = 'cancelled'
-        record.error = '用户已停止本次真机核验'
-      } else {
-        record._pending_terminal_status = 'failed'
-        record.error = error instanceof Error ? error.message : String(error)
-      }
+      onFailure(error)
     } finally {
       await beginCleanup()
       try { await unlink(gatewayConfigPath) } catch {}
@@ -2429,11 +2546,27 @@ export class LiveVerificationService {
       ...(environment.array ? ['array'] : []),
     ]
     const slotHintText = [environment.service_topology || '', record.instructions || ''].filter(Boolean).join('\n')
+    const hints = record.task_hints || {}
+    const hasSlot = parseSlotExpressions(slotHintText).length > 0
+    const hasArraySlot = parseSlotExpressions(hints.array_port).length > 0
+    const needsNetwork = hasSlot || /网口|业务口|端口|网卡|组网|挂载|\b(?:nas|xnet|ntt|nof|nfs|iscsi|nvme|port|nic)\b/i.test(
+      JSON.stringify([record.instructions, record.targets?.map(t => [t.domain, t.title, t.verification_goal, t.steps])]),
+    )
+    const needsProcess = record.mode === 'fault_injection' && record.marker_strings?.length > 0
+      && !record.target_process && !record.target_pid && !record.target_binary
     const probeSettled = await Promise.all(endpointsToCheck.map(async target => {
       try {
+        const array = target === 'array'
+        const resources = environment[target].test_resources || {}
+        // Existing configured slots must be resolved for isolation. Task hints
+        // never become trusted slot mappings or change allowed resources.
+        const configuredSlots = Boolean(resources.port_slots?.length)
+        const needsPort = needsNetwork && !(hints.array_ip || hints.array_port || resources.data_ips?.length || resources.data_nics?.length)
         const probeCmd = buildStage0ProbeCommand({
           extraTools: environment[target]?.probe_tools || [],
-          probeArrayPorts: target === 'array' || Boolean(environment.service_topology),
+          probeArrayPorts: array && (configuredSlots || needsPort || (hasArraySlot && !hints.array_ip)),
+          probeHardware: configuredSlots || (hasSlot && !(array ? hints.array_port : hints.host_nic)),
+          probeProcesses: array && needsProcess,
         })
         const res = await execLogged(target, probeCmd, { timeoutMs: 15_000, guard: false, phase: 'preflight' })
         return { target, res, error: null }
@@ -2466,6 +2599,13 @@ export class LiveVerificationService {
         }
       }
       const ep = environment[target]
+      if (target === 'array') {
+        const status = String(res.stdout || '').split(/\r?\n/).filter(s => s.startsWith('PORT_STATUS:'))
+        for (const line of status) {
+          const reason = arrayBlockReason({ target, command: 'anytest show port', stdout: line.slice(12) })
+          if (reason) return { ok: false, error: reason, checks, command_ids: commandIds, baseline: null }
+        }
+      }
       const snap = parseStage0Snapshot(res.stdout, {
         sshIp: resolvedHosts?.[target]?.host || ep?.ip || '',
         configuredMgmtIps: ep?.protected?.mgmt_ips || [],
@@ -2474,9 +2614,24 @@ export class LiveVerificationService {
         dataNics: ep?.test_resources?.data_nics || [],
         portSlots: ep?.test_resources?.port_slots || [],
         slotHintText,
+        requestedPort: target === 'array' ? hints.array_port : hints.host_nic,
         strictIsolation: ep?.protected?.strict_isolation === true,
       })
       if (snap) snapshots[target] = snap
+    }
+
+    const management = new BlockList()
+    for (const ip of endpointsToCheck.flatMap(key => [
+      environment[key].ip, resolvedHosts[key]?.host, ...(environment[key].protected?.mgmt_ips || []),
+      ...(snapshots[key]?.mgmt_ips || []),
+    ]).filter(Boolean).map(normalizeSnapIp)) {
+      if (isIP(ip)) management.addAddress(ip, isIP(ip) === 6 ? 'ipv6' : 'ipv4')
+    }
+    if ([hints.host_ip, hints.array_ip].some(ip => ip && management.check(ip, isIP(ip) === 6 ? 'ipv6' : 'ipv4'))
+        || Object.values(snapshots).some(snap => snap.requested_management_port)
+        || (hints.host_nic && snapshots.host?.mgmt_nics.includes(normalizeNicName(hints.host_nic)))
+        || (hints.array_port && snapshots.array?.mgmt_nics.includes(normalizeNicName(hints.array_port)))) {
+      return { ok: false, error: '本次业务地址或端口与管理链路冲突，请更换业务参数', checks, command_ids: commandIds, snapshots, baseline: null }
     }
 
     const baseline = { process: record.target_process || '', pid: record.target_pid || '', binary_path: record.target_binary || '' }
@@ -2486,20 +2641,17 @@ export class LiveVerificationService {
       const pidRes = await execLogged('array', pidCmd, { timeoutMs: 15_000, guard: false, phase: 'preflight' })
       commandIds.push(pidRes.command_id)
       const pids = parsePidList(pidRes.stdout)
+      if (!pids.length && pidRes.exit_code === 1 && !pidRes.timed_out && !pidRes.error && !pidRes.stderr?.trim()) {
+        return { ok: false, error: '指定的阵列目标进程未运行，已停止核验', checks, command_ids: commandIds, snapshots, baseline }
+      }
       if (pids.length === 1) baseline.pid = pids[0]
       else if (pids.length > 1) {
         ambiguousPids = pids
         baseline.candidate_pids = pids
       }
-    } else if (environment.array && !baseline.process && !baseline.pid) {
+    } else if (environment.array && needsProcess) {
       const daemons = snapshots.array?.discovered_daemons || []
-      if (daemons.length === 1 && record.mode !== 'fault_injection') {
-        baseline.process = daemons[0].name
-        baseline.pid = daemons[0].pids?.[0] || ''
-        baseline.auto_discovered = true
-      } else if (daemons.length > 0) {
-        baseline.candidate_daemons = daemons
-      }
+      if (daemons.length > 0) baseline.candidate_daemons = daemons
     }
 
     const warnings = []
@@ -2709,6 +2861,7 @@ export class LiveVerificationService {
     if (!Array.isArray(verdicts) || !verdicts.length) throw serviceError('请至少提供一条确认结论')
     const preflightBlocked = record.status === 'blocked' || record.preflight?.ok === false
     if (preflightBlocked && verdicts.some(item => item?.verdict !== 'blocked')) {
+      if (record.environment_block) throw serviceError('运行时环境已阻断，请保留阻断结论或恢复环境后重测', 400)
       throw serviceError(`预检已阻断（${record.preflight?.error || 'Stage-0 未通过'}），请保留环境阻断结论或修复环境后重测`, 400)
     }
     const targetKeys = (record.targets || []).map(target => target.target_key)

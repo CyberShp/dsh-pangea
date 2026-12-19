@@ -116,6 +116,7 @@ test('dangerous command guard blocks destructive system commands while allowing 
 })
 
 test('password SSH executes commands, controls a background job, and keeps one interactive PTY', async () => {
+  const received = []
   const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-ssh-'))
   const previousDshHome = process.env.DSH_HOME
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
@@ -143,12 +144,14 @@ test('password SSH executes commands, controls a background job, and keeps one i
       })
       session.on('shell', acceptShell => {
         const stream = acceptShell()
+        stream.write('welcome\n')
         let input = ''
         stream.on('data', chunk => {
           input += chunk.toString('utf8')
           while (input.includes('\n')) {
             const index = input.indexOf('\n')
             const line = input.slice(0, index).replace(/\r$/, '')
+            received.push(line)
             input = input.slice(index + 1)
             if (line === 'diagnose_usr') stream.write('diag> ')
             else if (line === 'attach xx') stream.write('attach> ')
@@ -190,11 +193,13 @@ test('password SSH executes commands, controls a background job, and keeps one i
     assert.equal(afterDispose.stopped, true)
 
     const interactive = await runtime.interactive('lab-host', [
+      { expect: 'welcome', timeout_seconds: 2 },
       { send: 'diagnose_usr', expect: 'diag>', timeout_seconds: 2 },
       { send: 'attach xx', expect: 'attach>', timeout_seconds: 2 },
       { send: 'dtoe chiperr', expect: 'chiperr ok', timeout_seconds: 2 },
     ])
     assert.equal(interactive.success, true)
+    assert.deepEqual(received, ['diagnose_usr', 'attach xx', 'dtoe chiperr'])
     assert.match(interactive.stdout, /diag>/)
     assert.match(interactive.stdout, /chiperr ok/)
   } finally {

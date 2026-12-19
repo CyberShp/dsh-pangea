@@ -85,7 +85,8 @@ export async function prepareLiveSkills({ record, cwd, dataRoot, targets, enviro
   const version = environment.firmware_version || environment.product_version || environment.version || ''
   // No case IDs or expected answers. Without a version reuse only within this frozen Run.
   const folder = learningPath(digest(['skills-v3', domain.toLowerCase(), environment.id, environment.name,
-    version, version ? null : record.run_id, environment.array?.ip, environment.service_topology, environment.stimulus_playbook]))
+    ...(environment.array_model ? [environment.array_model] : []), version, version ? null : record.run_id,
+    environment.array?.ip, environment.service_topology, environment.stimulus_playbook]))
   try {
     const pages = await readPages(dataRoot, folder)
     if (await readText(dataRoot, path.join(folder, 'verified.sha256')) !== digest(pages)) throw new Error('已核对的 Skill 正文已变化')
@@ -111,7 +112,7 @@ export async function prepareLiveSkills({ record, cwd, dataRoot, targets, enviro
   const learner = path.join(task, 'learner')
   const scratchDirectory = path.resolve(dataRoot, learner)
   const manifest = 'materials.json'
-  const goals = JSON.stringify({ domain, version })
+  const goals = JSON.stringify({ domain, version, ...(environment.array_model ? { array_model: environment.array_model } : {}) })
   const inputs = JSON.stringify(materials, null, 2)
   await saveText(dataRoot, path.join(learner, manifest), inputs)
   await mkdir(path.join(scratchDirectory, 'skills'), { recursive: true })

@@ -206,7 +206,7 @@ function scopeOf(target, skills, environment, pages, instructions) {
   const label = skills.join(' / ') || '未匹配 Skill'
   const fingerprint = digest(JSON.stringify([
     label, skillDomain(target), target.title, target.verification_goal, target.scenario, target.constraints, instructions,
-    environment.id || environment.name, version, version ? null : target.source_run_id,
+    environment.id || environment.name, ...(environment.array_model ? [environment.array_model] : []), version, version ? null : target.source_run_id,
     environment.service_topology, environment.stimulus_playbook,
     distinct(pages.map(s => s.sha256)).sort(),
   ]))

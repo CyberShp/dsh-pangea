@@ -1584,7 +1584,7 @@ test('Environment data_ips/data_nics/mgmt_nics roundtrip & input.json hydration 
     ssh,
     runWorker: async ({ inputPath, prompt }) => {
       assert.match(prompt, /管理口与在用 IP 物理禁区/)
-      assert.match(prompt, /register-cleanup.*--items-file/)
+      assert.match(prompt, /register_cleanup.*items 数组/)
       assert.doesNotMatch(prompt, /总调用上限/)
       hydratedInput = JSON.parse(await readFile(inputPath, 'utf8'))
       return {
@@ -2052,8 +2052,8 @@ test('createLiveVerificationRunner handles text salvage, failure-specific repair
   })
   assert.match(promptText, /结束回合前必须将上述纯 JSON 实际写入 \/tmp\/scratch\/result\.json/)
   assert.match(promptText, /未写出结果文件将被宿主直接判为核验失败/)
-  assert.match(promptText, /interactive .* --target host\|array/)
-  assert.match(promptText, /缺少常见命令或进程不能直接判 blocked/)
+  assert.match(promptText, /target（host 或 array）.*interactive/)
+  assert.match(promptText, /未列出工具或进程不代表不可用/)
   assert.doesNotMatch(promptText, /\bitest\b/)
   assert.match(promptText, /command_references/)
   assert.match(promptText, /topology_tags/)
@@ -2064,11 +2064,10 @@ test('createLiveVerificationRunner handles text salvage, failure-specific repair
   assert.match(promptText, /乐观直达快车道/)
   assert.doesNotMatch(promptText, /使用前须先以只读命令核对/)
 
-  // 10. itest is nested in diagnose. Standalone binary discovery is opt-in.
+  // 10. No fixed tool inventory. Additional tool lookup is opt-in.
   const probeCmd = buildStage0ProbeCommand()
-  assert.match(probeCmd, /\bmount\b/)
-  assert.match(probeCmd, /\bshowmount\b/)
-  assert.match(probeCmd, /\bdiagnose\b/)
+  assert.doesNotMatch(probeCmd, /\b(?:mount|showmount|diagnose|anytest|diagsh)\b|\/OSM\/|ps -eo|pci\/slots/)
+  assert.match(probeCmd, /LOWER:/)
   assert.doesNotMatch(probeCmd, /\bitest\b/)
   assert.match(buildStage0ProbeCommand({ extraTools: ['itest'] }), /\bitest\b/)
   const node = {
@@ -2083,7 +2082,7 @@ test('createLiveVerificationRunner handles text salvage, failure-specific repair
   assert.equal(checkRuntimeNetworkIsolation('mount | grep nfs', node, allMgmt).blocked, false)
 })
 
-test('Zero-manual-process auto-discovery + pgd/diagnose_usr Stage-0 probing + card-slot mapping + non-mgmt open mode + false-positive guard relief', async t => {
+test('Fault injection process discovery, targeted array port probe, slot mapping and non-mgmt open mode', async t => {
   // 1. Direct unit checks for checkDangerousCommand false-positive relief
   assert.equal(checkDangerousCommand("grep -rn 'ctx->state' /var/log/messages | grep -E 'kill|rm|fdisk|reboot'").blocked, false)
   assert.equal(checkDangerousCommand('fdisk -l /dev/nvme0n1').blocked, false)
@@ -2310,12 +2309,11 @@ test('Zero-manual-process auto-discovery + pgd/diagnose_usr Stage-0 probing + ca
   assert.equal(arraySnap.resolved_ports[0].logical_port, 'CTE0.IOM1.P0')
 
   // Verify builtin domain_presets (pgd/anytest, diagnose_usr/diagsh *21/*12, hinicadm3/hinicadm) are injected even without knowledge_pack_dir
-  const stage0Cmd = buildStage0ProbeCommand()
-  assert.match(stage0Cmd, /\banytest\b/)
-  assert.match(stage0Cmd, /\bdiagsh\b/)
-  assert.match(stage0Cmd, /\bhinicadm3\b/)
-  assert.match(stage0Cmd, /\bhinicadm\b/)
-  assert.match(stage0Cmd, /\$_anytest_bin/)
+  const stage0Cmd = buildStage0ProbeCommand({ probeArrayPorts: true, probeProcesses: true, extraTools: ['diagsh', 'san_adm'] })
+  assert.match(stage0Cmd, /anytest show port/)
+  assert.match(stage0Cmd, /ps -eo/)
+  assert.match(stage0Cmd, /san_adm/)
+  assert.doesNotMatch(stage0Cmd, /\bdiagsh\b|\bpgd\b|\bhinicadm3?\b|port show|EXTRA_CLI/)
   const presets = workerInput.knowledge_catalog?.domain_presets || []
   const presetIds = presets.map(p => p.id)
   assert.ok(presetIds.includes('array-pgd-anytest'))
@@ -2438,7 +2436,7 @@ test('createLiveVerificationRunner normalizes symlinked cwd via realpath and Liv
   await waitTerminal(service, dataRoot, smallRun.id)
   assert.match(captured[0].prompt, /<task_input_json>\n\{.*\}\n<\/task_input_json>/s)
   assert.match(captured[0].prompt, /首轮无需再读取该文件/)
-  assert.match(captured[0].prompt, /submit-result/)
+  assert.match(captured[0].prompt, /submit_result/)
   assert.ok(captured[0].cfg.input_path.endsWith('input.json'))
   assert.ok(captured[0].cfg.output_path.endsWith('result.json'))
   assert.ok(captured[0].cfg.transcript_path.endsWith('ssh-transcript.jsonl'))
@@ -2597,6 +2595,7 @@ test('createLiveVerificationRunner collects worker.readDiagnostics() on permissi
     continuePrompt: async () => ({ stopReason: 'completed', output: [] }),
     readDiagnostics: () => ({
       model: 'm1',
+      verificationMcpFallback: true,
       toolCalls: 3,
       toolFailures: 1,
       messageChunks: 2,
@@ -2621,6 +2620,7 @@ test('createLiveVerificationRunner collects worker.readDiagnostics() on permissi
     err => /文件写权限被拒\(write: .*result\.json\)/.test(err.message),
   )
   assert.equal(capturedDiag1?.last_permission_decision, 'reject')
+  assert.equal(capturedDiag1?.verification_mcp_fallback, true)
   assert.equal(capturedDiag1?.tool_calls, 3)
 
   // 2. Silent session error: completed + toolCalls: 0 + stderrSummary
@@ -2761,6 +2761,43 @@ test('createLiveVerificationRunner preserves turn-text candidate JSON validation
   )
   assert.match(capturedRepairPrompt, /上一回合对话文本中输出了候选 JSON.*cmd-8888/)
   assert.match(capturedRepairPrompt, /submit-result --config "\/tmp\/scratch\/\.gateway\.json" --stdin/)
+})
+
+test('preflight limits discovery by node and task, and treats explicit startup failures as a blocker', async t => {
+  const service = new LiveVerificationService({})
+  t.after(() => service.dispose())
+  const environment = { host: { ip: '192.0.2.8' }, array: { ip: '2001:db8::1' }, service_topology: 'lab' }
+  const probes = {}
+  const preflight = (extra = {}, status = '') => service.runPreflight({
+    record: { mode: 'case', targets: [{ domain: 'NAS' }], ...extra },
+    environment,
+    execLogged: async (target, cmd) => {
+      if (cmd.includes('pidof')) return { command_id: 'pid', exit_code: 1, stdout: '', stderr: '' }
+      probes[target] = cmd
+      const stdout = [
+        'PANGEA_PREFLIGHT_OK', '---PANGEA_SNAP_BEGIN---', 'SSH_DEV:mgmt0',
+        'LOWER:mgmt0 eth0', 'PROC:41 unrelated',
+        ...(target === 'array' ? [status] : []), '---PANGEA_SNAP_END---',
+      ].join('\n')
+      return { success: true, stdout, command_id: target }
+    },
+  })
+  const result = await preflight()
+  assert.equal(result.ok, true)
+  assert.equal(result.baseline.process, '')
+  assert.doesNotMatch(probes.host, /anytest|diagsh|ps -eo|EXTRA_CLI/)
+  assert.match(probes.array, /anytest show port/)
+  const noprobes = await preflight({ task_hints: { array_port: '0控1槽0口', array_ip: '192.0.2.88' } })
+  assert.equal(noprobes.ok, true)
+  assert.doesNotMatch(probes.array, /anytest|command -v|pci\/slots|ps -eo/)
+  assert.ok(noprobes.snapshots.array.mgmt_nics.includes('eth0'))
+  assert.equal((await preflight({ task_hints: { array_ip: '2001:db8:0:0:0:0:0:1' } })).ok, false)
+  const conflict = await preflight({ task_hints: { array_port: '0控1槽0口' } }, 'ARRAY_PORT:CTE0.IOM1.P0 nic=eth0')
+  assert.match(conflict.error, /管理链路/)
+  assert.match((await preflight({}, 'PORT_STATUS:环境未开工')).error, /环境未开工/)
+  assert.match((await preflight({ target_process: 'fixture' })).error, /进程未运行/)
+  assert.equal((await preflight({ targets: [{ domain: 'FRU' }] })).ok, true)
+  assert.doesNotMatch(probes.array, /anytest|command -v|pci\/slots|ps -eo/)
 })
 
 test('matching markers never identify an installed build and digest failures stay explicit', async t => {

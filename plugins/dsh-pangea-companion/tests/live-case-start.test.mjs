@@ -145,6 +145,78 @@ test('ordinary case goes from frozen run through CLI and back, without promoting
   assert.equal((await api(start)).code, 409)
 })
 
+test('case hints are scoped to a launch, never change SSH or turn a requested port into a granted resource', async t => {
+  const inputs = []
+  const f = await fixture(t, async w => {
+    inputs.push({ input: JSON.parse(await readFile(w.inputPath, 'utf8')), prompt: w.prompt })
+    const entry = await cli(w, 'exec', '--target', 'array', '--cmd', 'observe')
+    return { items: [outcome(entry.command_id)] }
+  })
+  f.env.firmware_version = 'installed'
+  f.env.array.protected = { strict_isolation: true }
+  const hints = {
+    array_model: 'fixture', controller: '0', firmware_version: 'selected',
+    array_ip: '192.0.2.3', array_port: 'data0', resources: 'existing-vol', notes: 'test fixture',
+  }
+  const response = await f.api({ ...request, task_hints: { ...hints, password: 'do-not-copy', unknown: true } })
+  assert.equal(response.code, 202)
+  const { task } = await f.wait(response.body.task.id)
+  assert.equal(task.status, 'completed', task.error)
+  assert.deepEqual(task.task_hints, hints)
+  assert.deepEqual(inputs[0].input.task_hints, hints)
+  assert.equal(inputs[0].input.environment.array_ip, f.env.array.ip)
+  assert.equal(inputs[0].input.environment.firmware_version, 'selected')
+  assert.equal(f.env.firmware_version, 'installed')
+  assert.equal(f.env.task_hints, undefined)
+  assert.deepEqual(inputs[0].input.preflight.snapshots.array.whitelisted_data_nics, [])
+  assert.match(inputs[0].prompt, /array_command.*route/)
+  assert.doesNotMatch(inputs[0].prompt, /do-not-copy/)
+  assert.doesNotMatch(f.executed[0], /anytest|ps -eo|command -v|\/OSM\//)
+  const second = await f.wait((await f.api(request)).body.task.id)
+  assert.equal(second.task.status, 'completed', second.task.error)
+  assert.equal(inputs[1].input.task_hints, undefined)
+  assert.equal(inputs[1].input.environment.firmware_version, 'installed')
+  assert.match(f.executed[2], /anytest show port/)
+  assert.notEqual(task.skill_context[0].scope.fingerprint, second.task.skill_context[0].scope.fingerprint)
+})
+
+test('invalid task fields fail before SSH and management addresses cannot be used for business', async t => {
+  let ran = false
+  const f = await fixture(t, () => { ran = true })
+  for (const task_hints of [{ array_ip: 'invalid' }, { resources: ['no'] }, { controller: 'a\nb' }, { notes: 'x'.repeat(1001) }]) {
+    assert.equal((await f.api({ ...request, task_hints })).code, 400)
+  }
+  assert.deepEqual(f.executed, [])
+  const result = await f.api({ ...request, task_hints: { array_ip: f.env.array.ip } })
+  const { task } = await f.wait(result.body.task.id)
+  assert.equal(task.status, 'blocked')
+  assert.match(task.error, /管理链路/)
+  assert.equal(ran, false)
+})
+
+test('an explicit offline diagnostic receipt stops a zero-exit CLI batch and the host still cleans up', async t => {
+  const f = await fixture(t, async worker => {
+    await cli(worker, 'register-cleanup', '--target', 'array', '--route', 'pgd', '--cmd', 'restore', '--desc', 'cleanup fixture')
+    await cli(worker, 'exec', '--target', 'array', '--route', 'nas', '--cmd', 'inspect fixture', '--cmd', 'must-not-run')
+    throw new Error('the command should have failed')
+  })
+  const exec = f.service.ssh.exec
+  f.service.ssh.exec = async (alias, cmd) => {
+    const res = await exec(alias, cmd)
+    if (cmd.startsWith('diagsh')) res.stdout = 'Error: process 12 is not running'
+    return res
+  }
+  const { task, transcript } = await f.wait((await f.api(request)).body.task.id)
+  assert.equal(task.status, 'blocked', task.error)
+  assert.equal(task.environment_block.command_id, transcript[1].command_id)
+  assert.equal(task.case_results[0].business_outcome, 'not_run')
+  assert.equal(task.cleanup.status, 'ok')
+  assert.deepEqual(transcript.map(r => r.phase), ['preflight', 'worker', 'cleanup'])
+  assert.equal(f.executed[1], "diagsh '--attach=*12' --cmd='inspect fixture'")
+  assert.equal(f.executed.at(-1), 'anytest restore')
+  assert.deepEqual(f.service.getLocks(), {})
+})
+
 test('the worker repairs a missing file using the case schema without replaying operations', async t => {
   let repair, starts = 0
   const runner = createLiveVerificationRunner({
@@ -346,6 +418,7 @@ test('cold learning uses only domain and version, an independent review and the 
     agents: { get: id => ({ id }) },
     subagents: { start: async (_, opts) => {
       assert.equal(opts.parent.id, 'learning-owner')
+      assert.equal(opts.pangeaVerificationMcp, undefined)
       assert.equal(opts.agentOptions.model, 'test-model')
       const prompt = opts.prompt[0].text
       assert.doesNotMatch(prompt, /nas-07|BR-17|查本次任务|\.gateway|NAS 模拟写入|确认原任务完成/)
@@ -384,19 +457,19 @@ test('cold learning uses only domain and version, an independent review and the 
   assert.equal(starts[0].input.tool_reference_files.length, 1, 'still able to resolve missing syntax in this Run')
   assert.match(starts[0].prompt, /直接执行.*不要.*探/)
   assert.match(starts[0].prompt, /不查其他 Run/)
-  assert.match(starts[0].prompt, /一次 exec 重复传 --cmd.*无需看回显.*必须追加到本批/)
+  assert.match(starts[0].prompt, /一次 exec 用 commands 数组.*无需看回显.*必须追加到本批/)
   assert.match(starts[0].prompt, /不在采样处拆批.*同批回收/)
   assert.match(starts[0].prompt, /独立 command_id.*首错即停/)
   assert.doesNotMatch(starts[0].prompt, /NAS 模拟业务的多阶段观测|所属链路|运行模式及上限/)
   assert.match(starts[0].prompt, /首次回执.*逐项核对/)
   assert.match(starts[0].prompt, /只读采集基线/)
-  assert.match(starts[0].prompt, /register-cleanup .* --items '\[\{"target":"array"/)
-  assert.match(starts[0].prompt, /短清单直接用 --items.*--items-file.*登记成功后再变更/)
+  assert.match(starts[0].prompt, /register_cleanup 一次提交 items 数组.*登记成功后再变更/)
+  assert.match(starts[0].prompt, /宿主预检已完成登录.*liveverify.*不要自行 SSH/)
   assert.match(starts[0].prompt, /等异步状态达标才能继续.*必须拆开/)
   assert.match(starts[0].prompt, /数值、布尔值和短文本由界面按回执顺序展示.*非结构化/)
   assert.match(starts[0].prompt, /用前一条返回的新编号.*拆开/)
-  assert.match(starts[0].prompt, /一次工具调用.*submit-result --stdin/)
-  assert.doesNotMatch(starts[0].prompt, /submit-result .*--file/)
+  assert.match(starts[0].prompt, /一次工具调用.*submit_result.*result 字段/)
+  assert.doesNotMatch(starts[0].prompt, /--config|--cmd|--items-file|--stdin|\.gateway\.json/)
   assert.doesNotMatch(starts[0].prompt, /只在同一业务步骤内合并无依赖的查询|依赖前一步回执或观察时分步执行/)
   await rm(f.manifest)
   await rm(path.join(path.dirname(f.manifest), 'source/tool'), { recursive: true })
@@ -430,11 +503,38 @@ test('cold learning uses only domain and version, an independent review and the 
   assert.doesNotMatch(starts[2].prompt, /独立指引|NAS 模拟业务的多阶段观测/)
 })
 
+test('only verified skills for the selected model and version are reused across task-specific resources', async t => {
+  const f = await coldFixture(t, async w => {
+    const entry = await cli(w, 'exec', '--target', 'array', '--cmd', 'observe')
+    return { items: [outcome(entry.command_id)] }
+  })
+  let learns = 0
+  f.service.learnSkills = async opts => {
+    if (opts.label) return review(opts)
+    learns++
+    assert.doesNotMatch(opts.prompt, /per-launch-resource/)
+    await writeDraft(opts)
+  }
+  const run = async (array_model, firmware_version, resources) => {
+    const res = await f.api({ ...request, cwd: f.dataRoot, task_hints: { array_model, firmware_version, resources } })
+    return (await f.wait(res.body.task.id)).task.skill_generation
+  }
+  const first = await run('array-a', 'v1', 'per-launch-resource')
+  assert.equal(first.status, 'saved')
+  const reused = await run('array-a', 'v1', 'other')
+  assert.equal(reused.status, 'reused')
+  assert.equal(first.folder, reused.folder)
+  assert.notEqual((await run('array-b', 'v1', 'other')).folder, first.folder)
+  assert.notEqual((await run('array-a', 'v2', 'other')).folder, first.folder)
+  assert.equal(learns, 3)
+  assert.equal(f.env.firmware_version, '3.7.2')
+})
+
 test('optional builder is checked in a separate session, reused verbatim and disabled on drift', async t => {
   const prompts = []
   const f = await coldFixture(t, async w => {
     prompts.push(w.prompt)
-    const args = w.prompt.includes('--script')
+    const args = w.prompt.includes('script="choose.py"')
       ? ['--script', 'choose.py', '--params', '{"id":"live"}'] : ['--cmd', 'observe']
     const entry = await cli(w, 'exec', '--target', 'array', ...args)
     return { items: [outcome(entry.command_id)] }
@@ -466,13 +566,13 @@ test('optional builder is checked in a separate session, reused verbatim and dis
   assert.equal(f.executed.filter(x => x === 'diagnose itest show id~live').length, 2)
   await writeFile(file, source + '\n# changed')
   assert.equal((await f.run()).skill_generation.script.status, 'skipped')
-  assert.doesNotMatch(prompts[2], /--script/)
+  assert.doesNotMatch(prompts[2], /script="[^"]+\.py"/)
   assert.deepEqual(sessions, ['learner', 'skill-review'])
 })
 
 test('one repair keeps independent examples private and publishes only the rechecked source', async t => {
   const f = await coldFixture(t, async w => {
-    assert.match(w.prompt, /--script/)
+    assert.match(w.prompt, /script="[^"]+\.py"/)
     return { items: [outcome((await cli(w, 'exec', '--target', 'array', '--script', 'read.py', '--params', '{"id":"live"}')).command_id)] }
   })
   const file = 'skills/how-to/scripts/read.py'
@@ -504,7 +604,7 @@ test('one repair keeps independent examples private and publishes only the reche
 
 test('mismatched independent commands keep the usable Markdown without enabling the script', async t => {
   const f = await coldFixture(t, async w => {
-    assert.doesNotMatch(w.prompt, /--script/)
+    assert.doesNotMatch(w.prompt, /script="[^"]+\.py"/)
     assert.match(w.prompt, /how-to 独立指引/)
     return { items: [outcome((await cli(w, 'exec', '--target', 'array', '--cmd', 'observe')).command_id)] }
   })
