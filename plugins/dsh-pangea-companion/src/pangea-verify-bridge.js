@@ -412,15 +412,6 @@ export const DEFAULT_STORAGE_DOMAIN_PRESETS = Object.freeze([
       'hinicadm info',
     ],
   },
-  {
-    id: 'platform-itest-nas',
-    title: '平台 itest 用户态模拟业务规范',
-    trigger_tools: ['itest'],
-    summary: '本项目模拟 NAS 使用 diagnose 内的 itest 子命令。按环境核实版本和调用方式。',
-    conventions: [
-      '模拟场景不以独立 itest 程序或 Linux 客户端工具存在为前提。要求真实客户端的用例不得替换为模拟业务。',
-    ],
-  },
 ])
 
 export function environmentToVerifyTopology(environment, resolvedHosts = {}) {

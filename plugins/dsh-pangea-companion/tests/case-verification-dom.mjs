@@ -117,7 +117,7 @@ try {
   assert.match(container.textContent, /已停止/)
   assert.match(container.textContent, /环境恢复未确认/)
   const diagnostics = container.querySelector('[data-testid="case-diagnostics"]')
-  assert.match(diagnostics.querySelector('[data-testid="case-skill-learning"]').textContent, /复用.*NAS.*diagnose/)
+  assert.match(diagnostics.querySelector('[data-testid="case-skill-learning"]').textContent, /复用.*项目 Skill/)
   assert.equal(diagnostics.open, false)
   assert.match(diagnostics.textContent, /资料只覆盖部分步骤/)
   assert.match(diagnostics.textContent, /unit\/a · demo/)
@@ -193,6 +193,7 @@ try {
   const samples = [
     reading('start', { rc: 'OK', data: { pin: 'J-A', phase: 'LIVE', veil: true, done: 6, good: 6, bad: 0 } }),
     reading('advance', { data: { tick: 5 } }),
+    reading('state', { data: { placement: 'remote', healthy: false } }),
     reading('end', { data: { pin: 'J-A', done: 15, good: 6, bad: 9 } }),
     reading('count', { queue_id: 'q1', requests: 17 }),
     reading('foreign', { count: 99 }, { session_id: 'other' }),
@@ -225,6 +226,7 @@ try {
   assert.deepEqual([...readings.querySelectorAll('div')].map(el => el.textContent), [
     'start · pin=J-A phase=LIVE veil=true done=6 good=6 bad=0',
     'advance · tick=5',
+    'state · placement=remote healthy=false',
     'end · pin=J-A done=15 good=6 bad=9',
     'count · queue_id=q1 requests=17',
   ])

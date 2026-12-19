@@ -22,7 +22,7 @@ async function fixture(t, runWorker, probe = snapshot) {
   const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'pangea-case-run-'))
   const env = { id: 'lab', name: '模拟阵列', version: 'test', array: { ip: '10.1.1.2' }, service_topology: 'NAS 通过 diagnose 的 itest 模拟' }
   const cases = [{
-    projection_id: key, display_id: 'TC1', title: 'NAS 模拟写入', unit_id: 'unit', execution_readiness: 'ready',
+    projection_id: key, display_id: 'TC1', domain: 'NAS', title: 'NAS 模拟写入', unit_id: 'unit', execution_readiness: 'ready',
     verification_goal: '确认原任务完成', step_pairs: [{ action: '查本次任务', expected: '有新增完成记录' }],
     expected_results: ['在原任务中看到新增完成'], constraints: ['禁止重启'], cleanup: ['恢复临时资源'],
     linked_notes: [{ title: '工具', content: '模拟 NAS 必须核对任务身份' }],
@@ -100,7 +100,7 @@ test('ordinary case goes from frozen run through CLI and back, without promoting
     repo_id: 'suite', path: i === 41 ? 'tiny.py' : i + '.md', reason: 'test_tool_reference',
   }))
   await Promise.all(context_files.map((file, i) => writeFile(path.join(root, 'source/suite', file.path),
-    i === 41 ? '# itest 断言必须读取这个任务的独立计数' : '普通资料')))
+    i === 41 ? '# NAS 断言必须读取这个任务的独立计数' : '普通资料')))
   await writeFile(path.join(root, 'source-manifest.json'), JSON.stringify({ scope_expansion: { context_files } }))
   const before = (await api(status)).body
   assert.equal(before.task, null)
@@ -119,7 +119,7 @@ test('ordinary case goes from frozen run through CLI and back, without promoting
     assert.deepEqual(input.targets[0].variants, [cases[0].variants[1]])
     assert.deepEqual(input.analysis_context.risks.map(r => r.risk_id), ['R1'])
     assert.equal(input.tool_reference_files.length, 42)
-    assert.deepEqual(input.skill_context[0].skills, ['nas', 'diagnose'])
+    assert.deepEqual(input.skill_context[0].skills, [])
     assert.match(w.prompt, /必须读取这个任务的独立计数/)
     assert.match(w.prompt, /原任务标识须连续/)
     assert.doesNotMatch(w.prompt, /无关知识/)
@@ -302,7 +302,7 @@ async function coldFixture(t, runWorker) {
   f.env.firmware_version = '3.7.2'
   const root = path.join(f.dataRoot, 'runs/run-1/inputs')
   await mkdir(path.join(root, 'source/tool'), { recursive: true })
-  await writeFile(path.join(root, 'source/tool/reference.md'), '# itest 命令手册\n资料标记7')
+  await writeFile(path.join(root, 'source/tool/reference.md'), '# NAS 命令手册\n资料标记7')
   const manifest = path.join(root, 'source-manifest.json')
   const context_files = [{ repo_id: 'tool', path: 'reference.md', reason: 'test_tool_reference' }]
   await writeFile(manifest, JSON.stringify({ scope_expansion: { context_files } }))
@@ -317,17 +317,23 @@ async function coldFixture(t, runWorker) {
 }
 
 function draft(name) {
-  const example = name === 'diagnose' ? '`diagnose itest start pool=example mode=read`' : ''
+  const example = name === 'controls' ? '`diagnose itest start pool=example mode=read`' : ''
   return `---\nname: ${name}\ndescription: 文档说明\n---\n版本 3.7.2 的 ${name} 独立指引\n${example}\n`
 }
 
-async function writeDraft({ scratchDirectory }) {
-  for (const name of ['nas', 'diagnose']) {
-    await writeFile(path.join(scratchDirectory, 'skills', name, 'SKILL.md'), draft(name))
+async function writeDraft({ scratchDirectory }, names = ['how-to', 'controls']) {
+  for (const name of names) {
+    const dir = path.join(scratchDirectory, 'skills', name)
+    await mkdir(path.join(dir, 'scripts'), { recursive: true })
+    await writeFile(path.join(dir, 'SKILL.md'), draft(name))
   }
 }
 
-test('cold NAS learns separately, then reuses the exact verified pair across cases without original references', async t => {
+async function review({ scratchDirectory }, checks = []) {
+  await writeFile(path.join(scratchDirectory, 'checks.json'), JSON.stringify({ ok: true, checks }))
+}
+
+test('cold learning uses only domain and version, an independent review and the same verified pages across new cases', async t => {
   const starts = []
   const f = await coldFixture(t, async w => {
     const input = JSON.parse(await readFile(w.inputPath, 'utf8'))
@@ -341,14 +347,19 @@ test('cold NAS learns separately, then reuses the exact verified pair across cas
     subagents: { start: async (_, opts) => {
       assert.equal(opts.parent.id, 'learning-owner')
       assert.equal(opts.agentOptions.model, 'test-model')
+      const prompt = opts.prompt[0].text
+      assert.doesNotMatch(prompt, /nas-07|BR-17|查本次任务|\.gateway|NAS 模拟写入|确认原任务完成/)
+      assert.match(prompt, /"domain":"NAS","version":"3\.7\.2"/)
+      if (path.basename(opts.scratchDirectory) === 'skill-review') {
+        assert.match(prompt, /controls 独立指引/)
+        assert.match(prompt, /独立核对/)
+        await review(opts)
+        return { id: 'review-session', result: Promise.resolve({ stopReason: 'completed' }) }
+      }
       assert.equal(path.basename(opts.scratchDirectory), 'learner')
-      assert.doesNotMatch(opts.prompt[0].text, /nas-07|BR-17|查本次任务|\.gateway/)
-      assert.match(opts.prompt[0].text, /最终发送.*字段名.*顺序/)
-      assert.match(opts.prompt[0].text, /中文业务名.*自动化缩写.*命令字段和值.*回执识别依据/)
-      assert.match(opts.prompt[0].text, /回收回执.*清单差异.*旧对象.*不逐个反查/)
-      assert.match(opts.prompt[0].text, /副作用.*禁止用推进时间/)
-      assert.doesNotMatch(opts.prompt[0].text, /ri8|wo3|WA5|NAS-1[1-5]/i)
-      assert.match(opts.prompt[0].text, /完整命令.*示例/)
+      assert.match(prompt, /实际命令.*参数取值.*回执/)
+      assert.match(prompt, /实际入口|完整命令示例/)
+      assert.doesNotMatch(prompt, /diagnose|itest|模拟阵列|读写方向|所属链路|ri8|wo3|WA5|NAS-1[1-5]/i)
       const material = JSON.parse(await readFile(path.join(opts.scratchDirectory, 'materials.json'), 'utf8'))
       assert.equal(material.files.length, 1)
       assert.match(material.files[0], /reference\.md$/)
@@ -359,10 +370,13 @@ test('cold NAS learns separately, then reuses the exact verified pair across cas
   const first = await f.run()
   assert.equal(first.skill_generation?.status, 'saved', JSON.stringify(first.reference_warnings))
   assert.equal(first.learner_session.agent_session_id, 'learner-session')
+  assert.equal(first.skill_review_session.agent_session_id, 'review-session')
+  assert.equal(first.skill_generation.reviewed, true)
+  assert.deepEqual(first.skill_generation.names, ['controls', 'how-to'])
   assert.ok(disposed)
   assert.equal(starts[0].input.environment.firmware_version, '3.7.2')
   assert.match(starts[0].prompt, /与当前版本一致的完整项目 Skill/)
-  for (const name of ['nas', 'diagnose']) {
+  for (const name of ['controls', 'how-to']) {
     assert.equal(await readFile(path.join(f.dataRoot, first.skill_generation.folder, 'skills', name, 'SKILL.md'), 'utf8'), draft(name))
   }
   assert.doesNotMatch(starts[0].prompt, /资料标记7|对照版本手册/)
@@ -373,13 +387,13 @@ test('cold NAS learns separately, then reuses the exact verified pair across cas
   assert.match(starts[0].prompt, /一次 exec 重复传 --cmd.*无需看回显.*必须追加到本批/)
   assert.match(starts[0].prompt, /不在采样处拆批.*同批回收/)
   assert.match(starts[0].prompt, /独立 command_id.*首错即停/)
-  assert.match(starts[0].prompt, /NAS 模拟业务的多阶段观测/)
-  assert.match(starts[0].prompt, /用首次下发回执反查.*读写方向.*运行模式.*所属链路.*再推进/)
-  assert.match(starts[0].prompt, /只读采集基线.*禁止用推进时间.*优先合批.*不逐个反查/)
+  assert.doesNotMatch(starts[0].prompt, /NAS 模拟业务的多阶段观测|所属链路|运行模式及上限/)
+  assert.match(starts[0].prompt, /首次回执.*逐项核对/)
+  assert.match(starts[0].prompt, /只读采集基线/)
   assert.match(starts[0].prompt, /register-cleanup .* --items '\[\{"target":"array"/)
   assert.match(starts[0].prompt, /短清单直接用 --items.*--items-file.*登记成功后再变更/)
   assert.match(starts[0].prompt, /等异步状态达标才能继续.*必须拆开/)
-  assert.match(starts[0].prompt, /整数原值和新值由界面按回执顺序展示.*非结构化/)
+  assert.match(starts[0].prompt, /数值、布尔值和短文本由界面按回执顺序展示.*非结构化/)
   assert.match(starts[0].prompt, /用前一条返回的新编号.*拆开/)
   assert.match(starts[0].prompt, /一次工具调用.*submit-result --stdin/)
   assert.doesNotMatch(starts[0].prompt, /submit-result .*--file/)
@@ -391,23 +405,24 @@ test('cold NAS learns separately, then reuses the exact verified pair across cas
   await writeFile(path.join(assets, 'manual.md'), '新手册标记')
   await writeFile(path.join(assets, 'manifest.json'), JSON.stringify({ assets: [{ frozen_source_path: 'manual.md' }] }))
   f.cases[0].step_pairs[0].action = '观察另一个新任务'
+  f.cases[0].title = '另一项用例'
   const second = await f.run()
   assert.equal(second.skill_generation?.status, 'reused')
   assert.equal(second.learner_session, undefined)
+  assert.equal(second.skill_review_session, undefined)
   assert.equal(starts[1].input.tool_reference_files, undefined)
   assert.equal(starts[1].input.source_snapshot_root, undefined)
   assert.match(starts[1].prompt, /第一步就用网关.*不要先列目录/)
   assert.deepEqual(starts[1].input.manual_files, [path.join(assets, 'manual.md')])
   assert.doesNotMatch(starts[1].prompt, /新手册标记/)
   assert.match(starts[1].prompt, /观察另一个新任务/)
-  assert.match(starts[1].prompt, /nas 独立指引/)
-  assert.match(starts[1].prompt, /已有字段直接用，缺项才只读补查.*合批和脚本也不得越过/)
-  assert.match(starts[1].prompt, /任何有限上限都不满足持续要求.*观测窗口/)
-  assert.match(starts[1].prompt, /禁止重建.*跳过依赖步骤，只做清理和基线复查.*禁止重发.*推进或注障/)
+  assert.match(starts[1].prompt, /how-to 独立指引/)
+  assert.match(starts[1].prompt, /缺项.*只读补证/)
+  assert.match(starts[1].prompt, /短期观察.*明确冲突/)
+  assert.match(starts[1].prompt, /禁止重建.*跳过依赖步骤.*只做清理和基线复查/)
   assert.match(starts[1].prompt, /回执已证明原步骤不满足预期时判 not_met/)
-  assert.ok(starts[1].prompt.indexOf('用首次下发回执反查') > starts[1].prompt.indexOf('diagnose 独立指引'))
-  assert.equal(starts[1].prompt.match(/NAS 模拟业务的多阶段观测/g)?.length, 1)
-  assert.match(starts[1].prompt, /diagnose 独立指引/)
+  assert.ok(starts[1].prompt.indexOf('首次回执') > starts[1].prompt.indexOf('controls 独立指引'))
+  assert.match(starts[1].prompt, /controls 独立指引/)
   assert.doesNotMatch(starts[1].prompt, /资料标记7|查本次任务/)
   await rm(path.join(assets, 'manifest.json'))
   f.env.firmware_version = '4.0'
@@ -424,7 +439,7 @@ test('optional builder is checked in a separate session, reused verbatim and dis
     const entry = await cli(w, 'exec', '--target', 'array', ...args)
     return { items: [outcome(entry.command_id)] }
   })
-  const script = 'skills/nas/scripts/choose.py'
+  const script = 'skills/how-to/scripts/choose.py'
   const source = '"""按 id 查询任务"""\ndef build(params):\n    return ["diagnose itest show id~" + params["id"]]'
   const sessions = []
   f.service.learnSkills = async opts => {
@@ -440,7 +455,7 @@ test('optional builder is checked in a separate session, reused verbatim and dis
       for (const file of ['materials.json', 'checks.json']) assert.ok(opts.prompt.includes(path.resolve(opts.scratchDirectory, file)))
       assert.doesNotMatch(opts.prompt, /diagnose itest show|查本次任务|BR-17/)
       const checks = ['a', 'b'].map(id => ({ params: { id }, commands: ['diagnose itest show id~' + id] }))
-      await writeFile(path.join(opts.scratchDirectory, 'checks.json'), JSON.stringify(checks))
+      await review(opts, checks)
     }
   }
   const first = await f.run()
@@ -452,7 +467,7 @@ test('optional builder is checked in a separate session, reused verbatim and dis
   await writeFile(file, source + '\n# changed')
   assert.equal((await f.run()).skill_generation.script.status, 'skipped')
   assert.doesNotMatch(prompts[2], /--script/)
-  assert.deepEqual(sessions, ['learner', 'script-review'])
+  assert.deepEqual(sessions, ['learner', 'skill-review'])
 })
 
 test('one repair keeps independent examples private and publishes only the rechecked source', async t => {
@@ -460,7 +475,7 @@ test('one repair keeps independent examples private and publishes only the reche
     assert.match(w.prompt, /--script/)
     return { items: [outcome((await cli(w, 'exec', '--target', 'array', '--script', 'read.py', '--params', '{"id":"live"}')).command_id)] }
   })
-  const file = 'skills/nas/scripts/read.py'
+  const file = 'skills/how-to/scripts/read.py'
   const fixed = '"""按 id 读取"""\ndef build(params):\n    return ["diagnose itest read id~" + params["id"]]'
   const calls = []
   f.service.learnSkills = async opts => {
@@ -469,9 +484,9 @@ test('one repair keeps independent examples private and publishes only the reche
       await writeDraft(opts)
       return writeFile(path.join(opts.scratchDirectory, file), fixed.replace('id~', 'id='))
     }
-    if (opts.label === 'Skill 脚本验证') {
+    if (opts.label === 'Skill 独立核对') {
       const checks = ['secretA', 'secretB'].map(id => ({ params: { id }, commands: ['diagnose itest read id~' + id] }))
-      return writeFile(path.join(opts.scratchDirectory, 'checks.json'), JSON.stringify(checks))
+      return review(opts, checks)
     }
     assert.match(opts.prompt, /独立推演不符/)
     assert.doesNotMatch(opts.prompt, /secretA|secretB|read id~|checks\.json/)
@@ -484,13 +499,13 @@ test('one repair keeps independent examples private and publishes only the reche
   assert.equal(await readFile(path.join(f.dataRoot, first.skill_generation.folder, file), 'utf8'), fixed)
   assert.equal((await f.run()).skill_generation.script.status, 'reused')
   assert.equal(f.executed.filter(x => x === 'diagnose itest read id~live').length, 2)
-  assert.deepEqual(calls, [undefined, 'Skill 脚本验证', 'Skill 脚本修正'])
+  assert.deepEqual(calls, [undefined, 'Skill 独立核对', 'Skill 脚本修正'])
 })
 
 test('mismatched independent commands keep the usable Markdown without enabling the script', async t => {
   const f = await coldFixture(t, async w => {
     assert.doesNotMatch(w.prompt, /--script/)
-    assert.match(w.prompt, /nas 独立指引/)
+    assert.match(w.prompt, /how-to 独立指引/)
     return { items: [outcome((await cli(w, 'exec', '--target', 'array', '--cmd', 'observe')).command_id)] }
   })
   let repairs = 0
@@ -498,10 +513,10 @@ test('mismatched independent commands keep the usable Markdown without enabling 
     if (opts.label === 'Skill 脚本修正') { repairs++; return }
     if (opts.label) {
       const checks = [1, 2].map(i => ({ params: { i }, commands: ['diagnose itest read n~' + i] }))
-      return writeFile(path.join(opts.scratchDirectory, 'checks.json'), JSON.stringify(checks))
+      return review(opts, checks)
     }
     await writeDraft(opts)
-    await writeFile(path.join(opts.scratchDirectory, 'skills/nas/scripts/read.py'),
+    await writeFile(path.join(opts.scratchDirectory, 'skills/how-to/scripts/read.py'),
       '"""read by number"""\ndef build(params):\n    return ["diagnose itest read n~1"]')
   }
   const result = await f.run()
@@ -512,16 +527,20 @@ test('mismatched independent commands keep the usable Markdown without enabling 
   assert.equal(repairs, 1)
 })
 
-test('a wrapper and an entry prefix alone cannot become a reusable diagnose page', async t => {
+test('a factually wrong Markdown draft rejected by independent review never reaches the worker or cache', async t => {
   const f = await coldFixture(t, async w => {
     assert.match(w.prompt, /资料标记7/)
     const entry = await cli(w, 'exec', '--target', 'array', '--cmd', 'observe')
     return { items: [outcome(entry.command_id)] }
   })
   f.service.learnSkills = async opts => {
+    if (opts.label) {
+      assert.match(opts.prompt, /start\(pool, mode\)/)
+      return writeFile(path.join(opts.scratchDirectory, 'checks.json'), JSON.stringify({ ok: false, reason: '命令示例缺参数' }))
+    }
     await writeDraft(opts)
-    const page = draft('diagnose').replace('`diagnose itest start pool=example mode=read`', '# itest NAS 参数说明\n入口 `diagnose itest`，调用 start(pool, mode)')
-    await writeFile(path.join(opts.scratchDirectory, 'skills/diagnose/SKILL.md'), page)
+    const page = draft('controls').replace('`diagnose itest start pool=example mode=read`', '# itest NAS 参数说明\n入口 `diagnose itest`，调用 start(pool, mode)')
+    await writeFile(path.join(opts.scratchDirectory, 'skills/controls/SKILL.md'), page)
   }
   const result = await f.run()
   assert.equal(result.status, 'completed')
@@ -535,16 +554,17 @@ test('failed cleanup, unconfirmed business or a broken draft cannot publish lear
     if (trial === 1) await cli(w, 'register-cleanup', '--target', 'array', '--cmd', 'cleanup-failure')
     if (trial === 2) return { items: [{ target_key: key, business_outcome: 'not_run', notes: '缺少确认' }] }
     if (trial === 3) {
-      assert.doesNotMatch(w.prompt, /nas 独立指引/)
+      assert.doesNotMatch(w.prompt, /how-to 独立指引/)
       assert.match(w.prompt, /资料标记7/)
     }
     const entry = await cli(w, 'exec', '--target', 'array', '--cmd', 'observe')
     return { items: [outcome(entry.command_id)] }
   })
   f.service.learnSkills = async opts => {
+    if (opts.label) return review(opts)
     trial++
     await writeDraft(opts)
-    if (trial === 3) await writeFile(path.join(opts.scratchDirectory, 'skills/diagnose/SKILL.md'), '')
+    if (trial === 3) await writeFile(path.join(opts.scratchDirectory, 'skills/controls/SKILL.md'), '')
   }
   for (const expected of ['unconfirmed', 'unconfirmed', 'skipped']) {
     const task = await f.run()
@@ -570,25 +590,32 @@ test('cancelling during learning never starts verification and releases the envi
   assert.equal(task.skill_generation?.status, 'interrupted')
 })
 
-test('explicit project guidance, real clients and unrelated cases are left alone', async t => {
-  const f = await coldFixture(t, async () => ({
-    items: [{ target_key: key, business_outcome: 'not_run', notes: '未执行' }],
-  }))
+test('new domains learn independently from a blank slate and explicit project guidance takes priority', async t => {
+  const f = await coldFixture(t, async w => {
+    const cmd = await cli(w, 'exec', '--target', 'array', '--cmd', 'check')
+    return { items: [{ ...outcome(cmd.command_id), business_outcome: 'not_met' }] }
+  })
   const learned = []
-  f.service.learnSkills = async ({ record }) => { learned.push(record.targets[0].title) }
-  f.cases[0].constraints = ['必须用真实客户端，禁止模拟']
-  await f.run()
-  f.cases[0] = { projection_id: key, title: 'iSCSI 断链', steps: ['检查块存储'] }
-  await f.run()
-  f.cases[0] = { projection_id: key, title: '块写入', domain: 'iSCSI', constraints: ['不得使用 NAS 或 itest'], steps: ['检查计数'] }
-  await f.run()
-  f.cases[0] = { projection_id: key, title: 'NAS 挂载', steps: ['客户端挂载并创建文件'] }
-  await f.run()
+  f.service.learnSkills = async opts => {
+    if (opts.label) return review(opts)
+    learned.push(opts.record.targets[0].domain)
+    await writeDraft(opts, ['ops'])
+  }
+  const folders = []
+  for (const domain of ['iSCSI', 'RAID', '另一领域']) {
+    f.cases[0] = { projection_id: key, domain, title: '校验', steps: ['检查计数'] }
+    const task = await f.run()
+    assert.equal(task.skill_generation?.status, 'saved', JSON.stringify(task.reference_warnings))
+    folders.push(task.skill_generation.folder)
+    assert.deepEqual(task.skill_context[0].skills, ['ops'])
+    assert.equal((await f.run()).skill_generation.status, 'reused')
+  }
+  assert.equal(new Set(folders).size, 3)
   await mkdir(path.join(f.dataRoot, 'skills/nas'), { recursive: true })
   await writeFile(path.join(f.dataRoot, 'skills/nas/SKILL.md'), '# 手写项目说明')
-  f.cases[0] = { projection_id: key, title: 'NAS 模拟业务', steps: ['检查建链'] }
-  await f.run()
-  assert.deepEqual(learned, [])
+  f.cases[0] = { projection_id: key, domain: 'NAS', title: 'NAS 模拟业务', steps: ['检查建链'] }
+  assert.equal((await f.run()).skill_generation, undefined)
+  assert.deepEqual(learned, ['iSCSI', 'RAID', '另一领域'])
 })
 
 test('an undeclared version confines reuse to the original analysis, even with an identical environment', async t => {
@@ -598,7 +625,7 @@ test('an undeclared version confines reuse to the original analysis, even with a
   })
   delete f.env.firmware_version
   delete f.env.version
-  f.service.learnSkills = writeDraft
+  f.service.learnSkills = opts => opts.label ? review(opts) : writeDraft(opts)
   const first = await f.run()
   assert.equal(first.skill_generation.status, 'saved')
   await rm(f.manifest)
@@ -616,7 +643,7 @@ test('an undeclared version confines reuse to the original analysis, even with a
 
 test('an incomplete ACP turn discards its output even if two valid-looking files were left', async t => {
   const f = await coldFixture(t, async w => {
-    assert.doesNotMatch(w.prompt, /nas 独立指引/)
+    assert.doesNotMatch(w.prompt, /how-to 独立指引/)
     return { items: [{ target_key: key, business_outcome: 'not_run', notes: '未执行' }] }
   })
   f.service.learnSkills = createLiveSkillLearner({

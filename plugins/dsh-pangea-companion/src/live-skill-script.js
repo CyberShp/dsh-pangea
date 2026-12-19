@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const helper = fileURLToPath(new URL('./live-skill-script.py', import.meta.url))
-const command = /^diagnose(?:[ \t]+plane:[\w.-]+)?[ \t]+itest[ \t]+[\w.-]+(?:[ \t]+[\w.:~=,@/-]+)*$/
+// Builders return plain argv-style command lines for one gateway target.
+const command = /^[\p{L}\p{N}_.\/-][\p{L}\p{N}\t _.:\[\]~=,@\/+%'"-]*$/u
 
 // Expand a captured source string. Only the normal CLI execution path contacts the gateway.
 export async function expandSkillScript(source, params) {
@@ -21,7 +22,7 @@ export async function expandSkillScript(source, params) {
   })
   const lines = JSON.parse(stdout)
   if (!Array.isArray(lines) || !lines.length || lines.some(line => typeof line !== 'string' || !command.test(line))) {
-    throw new Error('build(params) must return a nonempty list of single-line diagnose itest commands')
+    throw new Error('build(params) must return a nonempty list of single-line commands without shell operators')
   }
   return lines
 }

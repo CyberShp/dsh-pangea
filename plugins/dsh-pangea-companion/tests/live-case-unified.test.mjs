@@ -75,7 +75,8 @@ for (const scenario of ['success', 'protected interface', 'cleanup failure', 'ca
         const input = JSON.parse(await readFile(inputPath, 'utf8'))
         assert.equal(input.mode, 'case')
         assert.ok(input.preflight.snapshots.host.mgmt_nics.includes('mockmgmt0'))
-        assert.ok(input.skill_context[0].skills.includes('nas'))
+        assert.deepEqual(input.skill_context[0].skills, [])
+        assert.equal(input.knowledge_catalog, undefined)
         const gateway = JSON.parse(await readFile(gatewayConfigPath, 'utf8'))
         assert.equal(new URL(gateway.url).hostname, '127.0.0.1')
         const cli = async (...args) => {

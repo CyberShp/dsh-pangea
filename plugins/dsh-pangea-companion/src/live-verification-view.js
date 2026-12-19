@@ -194,10 +194,9 @@ function stepReadings(h, step, receipts) {
     try { reply = JSON.parse(entry.stdout) } catch { continue }
     const data = reply?.data ?? reply
     if (!data || typeof data !== 'object' || Array.isArray(data)) continue
-    const fields = Object.entries(data)
-    if (!fields.some(([, value]) => Number.isSafeInteger(value))) continue
-    const values = fields.filter(([key, value]) => Number.isSafeInteger(value) || typeof value === 'boolean'
-      || (typeof value === 'string' && value.length <= 64 && /^(?:pin|arc|phase|state|status|(?:\w+_)?id)$/i.test(key)))
+    const values = Object.entries(data).filter(([, value]) => Number.isFinite(value)
+      || typeof value === 'boolean' || (typeof value === 'string' && value.length <= 64 && !/[\r\n]/.test(value)))
+    if (!values.length) continue
     lines.push(h('div', { key: id }, h('code', null, id), ' · ', values.map(([k, v]) => k + '=' + v).join(' ')))
   }
   return lines.length ? h('div', { 'data-testid': 'step-readings', style: { overflowWrap: 'anywhere', fontSize: 13 } },
@@ -223,13 +222,13 @@ function renderCaseDiagnostics(h, task, receipts, selectedKeys) {
   const cleanup = task.cleanup?.steps || []
   const post = task.cleanup?.post_check
   const learning = {
-    learning: '正在学习 NAS 业务和 diagnose 用法',
-    candidate: '已生成两份 Skill，等待独立核验和清理结果',
+    learning: '正在从本次资料学习业务和工具用法',
+    candidate: '已生成 Skill，等待独立核验和清理结果',
     unconfirmed: '本次生成的 Skill 未保存供其他任务复用',
     saved: task.skill_generation?.version
-      ? `已保存 NAS 和 diagnose Skill，同环境版本 ${task.skill_generation.version} 可复用`
-      : '已保存 NAS 和 diagnose Skill，未指定固件版本，仅本次分析可复用',
-    reused: '本次复用了已保存的 NAS 和 diagnose Skill',
+      ? `已保存 项目 Skill，同环境版本 ${task.skill_generation.version} 可复用`
+      : '已保存 项目 Skill，未指定固件版本，仅本次分析可复用',
+    reused: '本次复用了已保存的 项目 Skill',
     skipped: '本次沿用可用的原始资料',
     interrupted: '学习已中止，未保存新 Skill',
   }[task.skill_generation?.status]
@@ -1112,7 +1111,7 @@ export function createLiveVerificationWorkspace(React) {
         kind === 'array'
           ? h('div', { className: 'pangea-lv-grid' },
               h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认目标守护进程名（可选 · 留空由 Stage-0 自动探测业务进程与补丁 .so）'), h('input', { value: ep.default_process || '', placeholder: '留空自动探测（或填如 storage_daemon）', onChange: e => setEp({ default_process: e.target.value }) })),
-              h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '附加探测 CLI 工具（可选 · 默认已内置探测 pgd / diagnose_usr / itest）'), h('input', { value: ep.probe_tools || '', placeholder: '其他领域可补充，如 other_cli, dev_adm', onChange: e => setEp({ probe_tools: e.target.value }) })))
+              h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '附加探测 CLI 工具（可选）'), h('input', { value: ep.probe_tools || '', placeholder: '其他领域可补充，如 other_cli, dev_adm', onChange: e => setEp({ probe_tools: e.target.value }) })))
           : h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认测试工作目录（可选）'), h('input', { value: ep.default_workdir || '', placeholder: '如 /root/test-work', onChange: e => setEp({ default_workdir: e.target.value }) })),
         h('details', { open: Boolean(ep.port_slots || ep.data_ips || ep.data_nics || ep.mgmt_nics || ep.strict_isolation) || undefined, style: { marginTop: 8, borderTop: '1px solid #eef0f3', paddingTop: 6 } },
           h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } }, '卡槽位 / 业务端口配置与管理口保护（可选 · 默认仅锁死管理网口/IP 与系统盘，非管理口直接可用）'),
@@ -1160,10 +1159,10 @@ export function createLiveVerificationWorkspace(React) {
                 h('input', { value: envForm.firmware_version, placeholder: '用于区分不同版本的业务和命令用法', onChange: e => setEnvForm(prev => ({ ...prev, firmware_version: e.target.value })) })),
               h('label', { className: 'pangea-lv-field' },
                 h('span', null, '服务拓扑 / 常用路径与进程（service_topology）'),
-                h('textarea', { value: envForm.service_topology, placeholder: '例如：主进程 storage_daemon、日志 /var/log/storage/、调测 CLI，或阵列间文件存储/NAS 共享与平台 itest 模拟环境说明', onChange: e => setEnvForm(prev => ({ ...prev, service_topology: e.target.value })) })),
+                h('textarea', { value: envForm.service_topology, placeholder: '例如：主进程 storage_daemon、日志 /var/log/storage/、节点角色、业务端口和模拟环境说明', onChange: e => setEnvForm(prev => ({ ...prev, service_topology: e.target.value })) })),
               h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
                 h('span', null, '常用外部刺激与调测命令手册（stimulus_playbook）'),
-                h('textarea', { value: envForm.stimulus_playbook, placeholder: '例如：主机侧 fio / nvme-cli、平台 itest 工具模拟 NAS 应用、阵列间文件存储/NFS·SMB 挂载或管理 CLI 命令模板', onChange: e => setEnvForm(prev => ({ ...prev, stimulus_playbook: e.target.value })) }))))),
+                h('textarea', { value: envForm.stimulus_playbook, placeholder: '例如：业务启动条件、操作入口、预期回执和恢复步骤', onChange: e => setEnvForm(prev => ({ ...prev, stimulus_playbook: e.target.value })) }))))),
         h('div', { className: 'pangea-lv-drawer-foot' },
           h('button', { type: 'button', className: 'lv-btn', onClick: () => setEnvDrawerOpen(false) }, '取消'),
           h('button', { type: 'button', className: 'lv-btn primary', disabled: busy, onClick: () => void handleSaveEnvironment() }, envForm.id ? '保存修改' : '加密保存环境'))))
@@ -1314,7 +1313,7 @@ export function createLiveVerificationWorkspace(React) {
           h('span', null, '本次核验说明（推荐填写本次要操作的业务卡槽/端口，AI 将按知识包自动建临时业务并测后拆除）'),
           h('textarea', {
             value: createForm.instructions,
-            placeholder: '例如：使用 0控1槽0口 / Slot 1 Port 0 自动创建临时 NFS 共享并打流验证，测完自动拆除；或补充 pgd / diagnose_usr / itest 参数…',
+            placeholder: '例如：使用 0控1槽0口 / Slot 1 Port 0 创建临时业务验证，测完自动拆除…',
             onChange: e => setCreateForm(prev => ({ ...prev, instructions: e.target.value })),
           })),
         createForm.mode === 'fault_injection' ? h('p', { className: 'b05-subtle' },

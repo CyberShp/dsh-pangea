@@ -16,8 +16,9 @@ const source = `def build(params):
 test('command builder accepts JSON and rejects invalid input or commands before dispatch', async () => {
   const expand = ids => expandSkillScript(source, { ids })
   assert.deepEqual(await expand(['B', 'A']), ['diagnose plane:test itest read id~B', 'diagnose plane:test itest read id~A'])
+  assert.deepEqual(await expandSkillScript('def build(p): return ["/bin/demo-cli --ref dev:7/2 --list"]', {}), ['/bin/demo-cli --ref dev:7/2 --list'])
   await assert.rejects(expand(null), /missing ids/)
-  for (const ids of [[], ['A', 'B\nextra'], ['A;other']]) await assert.rejects(expand(ids), /single-line/)
+  for (const ids of [[], ['A', 'B\nextra'], ['A;other'], ['x && y'], ['x||y'], ['A\rB'], ['X\n'], ['$(echo)'], ['A>B']]) await assert.rejects(expand(ids), /single-line/)
   await assert.rejects(expandSkillScript('import os\n' + source, {}), /imports/)
   await assert.rejects(expandSkillScript('def build(p): return p.__class__', {}), /private/)
   await assert.rejects(expandSkillScript('def build(p): return open("unused")', {}), /not defined/)

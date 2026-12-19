@@ -81,7 +81,7 @@ const OS_DAEMON_NOISE = new Set([
   'containerd-shim', 'dockerd', 'sshd-session',
 ])
 
-const NETWORK_ISOLATION_POLICY = 'host_ip / array_ip 仅为 SSH 管控通道（与 protected.mgmt_*、boot_disks 同属物理禁区），严禁跑业务流量、建链挂载（含 NFS/SMB）、覆写系统盘或注入网卡故障。业务测试优先使用 preflight.snapshots 中的 resolved_ports（卡槽位自动映射）与 available_data_nics / available_data_ips：默认非管理口开放模式（enforce_in_use_lock=false）下所有非管理网口/IP 均可直接用于测试；仅当开启 strict_isolation 或显式配置了白名单（enforce_in_use_lock=true）时锁死未列入白名单的在用网口/IP。'
+const NETWORK_ISOLATION_POLICY = 'host_ip / array_ip 仅为 SSH 管控通道（与 protected.mgmt_*、boot_disks 同属物理禁区），严禁跑业务流量、建链挂载、覆写系统盘或注入网卡故障。业务测试优先使用 preflight.snapshots 中的 resolved_ports（卡槽位自动映射）与 available_data_nics / available_data_ips：默认非管理口开放模式（enforce_in_use_lock=false）下所有非管理网口/IP 均可直接用于测试；仅当开启 strict_isolation 或显式配置了白名单（enforce_in_use_lock=true）时锁死未列入白名单的在用网口/IP。'
 
 export function buildPidLookupCommand(processName) {
   const quoted = shellSingleQuote(String(processName ?? '').trim())
@@ -1241,7 +1241,7 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     ...(quickBrief ? ['', quickBrief] : []),
     ...(hasKnowledgePack && !guided ? [
       '已挂载只读 Knowledge Pack 与领域先验规范（见 input.json.knowledge_catalog，已自动合并官方只读层 + 本地个人层）：',
-      '- 优先读取 knowledge_catalog.domain_presets（已内置及内网补充的工具交互与模块号规范，如 pgd/anytest 单行发送、diagnose_usr/diagsh --attach=*21(devm)/*12(appdata)、1823 卡 hinicadm3 / 1822 卡 hinicadm），严禁对这些已知工具盲试 --help 或无输入裸跑 pgd/diagnose_usr 卡死在 ">" 交互提示符。',
+      '- 优先读取 knowledge_catalog.domain_presets 中的交互规范。先确认命令运行方式，避免非交互会话等待输入。',
       '- Top 命中的正式能力卡（knowledge_catalog.cards）已直接内联完整 precheck / execute / verify_effect / cleanup 四段步骤模板，直接按本次任务卡槽/参数套用即可；另可复用 command_references.sheets 与白盒 code_cli_hints。',
       '- 严禁修改官方或本地知识包文件；若某张卡片或参考表的 topology_tags / environment_scope / precheck 与当前环境组网不适用，请直接跳过（not_applicable），不要强行执行、也不要误记进 card_feedback；仅当适用组网前提满足但正式卡片命令在当前固件版本失效时，才在最终结果 JSON 的可选字段 card_feedback:[{card_id,command_id,error_summary}] 中记账。',
       '- command_references.matched_entries 已内联匹配的操作命令参考：只要所需工具已在 Stage-0 快照（tool_paths / extra_cli_tools）就位，严禁先单独跑只读命令核对工具路径或试探参数语法——直接按命令集组装执行，遇实际报错再根据回显排障修正！',
@@ -1260,7 +1260,7 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     `  ${cli} bg-start ${cfgFlag} --target host|array --cmd "<命令>"`,
     `  ${cli} bg-read ${cfgFlag} --job-id "<job_id>" [--wait-ms 2000]`,
     `  ${cli} bg-stop ${cfgFlag} --job-id "<job_id>"`,
-    `- 交互式 PTY（如阵列 pgd / diagnose 内的 itest 交互会话，exchanges-file 为 JSON 数组 [{send, expect, timeout_seconds}]）：`,
+    `- 交互式 PTY（exchanges-file 为 JSON 数组 [{send, expect, timeout_seconds}]）：`,
     `  ${cli} interactive ${cfgFlag} --target host|array --exchanges-file "<scratch内json文件>"`,
     `- 登记对偶恢复/撤桩命令并解锁 ARMED 阶段（${ordinary ? '确认基线及对象归属后，短清单直接用 --items 一次登记，不写文件。长清单或引号复杂时用 --items-file。登记成功后再变更' : '多条清理优先用 --items-file 一次批量登记'}）：`,
     ...(ordinary ? [`  ${cli} register-cleanup ${cfgFlag} --items '[{"target":"array","command":"<恢复命令一>","description":"<说明一>"},{"target":"array","command":"<恢复命令二>","description":"<说明二>"}]'`] : []),
@@ -1272,8 +1272,8 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
     `  ${cli} submit-result ${cfgFlag} --stdin`,
     '',
     '管理口与在用 IP 物理禁区及卡槽位/业务端口规则（最高红线）：',
-    '- host_ip / array_ip（及 host_mgmt_ssh_ip / array_mgmt_ssh_ip、mgmt_ips / mgmt_nics）与系统启动盘（boot_disks）为物理禁区，严禁用于 nvme connect / iscsiadm 挂载 / NFS·SMB 挂载 / 业务打流 / 端口闪断。',
-    '- 业务端口寻址：优先读取 input.json.instructions 中指定的本次操作卡槽/端口，结合 input.json.preflight.snapshots[target] 中的 resolved_ports（已将「0控1槽0口 / CTE0.IOM0.P0 / Slot 1 Port 0」等自动映射为真实逻辑口/内核网卡与 IP）、port_map、available_data_nics 与 available_data_ips；若阵列侧卡槽位尚未映射，可用 pgd / diagnose_usr 只读查询逻辑端口实时映射。',
+    '- host_ip / array_ip（及 host_mgmt_ssh_ip / array_mgmt_ssh_ip、mgmt_ips / mgmt_nics）与系统启动盘（boot_disks）为物理禁区，严禁用作业务端口、挂载、打流、写盘或注入故障。',
+    '- 业务端口寻址：优先读取 input.json.instructions 中指定的本次操作卡槽/端口，结合 input.json.preflight.snapshots[target] 中的 resolved_ports（已将「0控1槽0口 / CTE0.IOM0.P0 / Slot 1 Port 0」等自动映射为真实逻辑口/内核网卡与 IP）、port_map、available_data_nics 与 available_data_ips；若阵列侧卡槽位尚未映射，依据资料只读核实逻辑端口实时映射。',
     '- 当 snapshots[target].enforce_in_use_lock=false（默认非管理口开放模式）时，除管理网口/管理 IP 外的业务网口与业务 IP 均允许用于测试，严禁因 test_resources.data_nics / data_ips 留空而误判 blocked！仅当 enforce_in_use_lock=true（开启了共享环境严格隔离或显式白名单）时，严禁操作 unlisted_in_use_nics / unlisted_in_use_ips，若此时 available_data_nics / available_data_ips 为空才报告缺少可用业务端口。',
     '',
     ...(guided ? [
@@ -1290,26 +1290,26 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, cliPath
       ...(ordinary ? ['调用 exec、interactive 或 bg-start 时追加 --case-key "<原 target_key>" --step <从1开始的原步骤序号> 更新实时进度。准备工作不要标成已完成的步骤。'] : ['涉及打桩时严格依照本次 points 与 profiles 控桩、观测和撤桩。']),
       skillPrompt,
       ...(ordinary && script ? [
-        'NAS Skill 附带以下已核对的脚本。符合说明时优先直接调用，使用原步骤参数和本次回执。一次传齐本步能确定的操作。它自动展开命令并按序执行，每条保留独立回执。不要查看或另行执行脚本，不再重复发送已执行的命令。范围外按原方式执行。',
-        `${cli} exec ${cfgFlag} --target array --case-key "<原 target_key>" --step <原步骤序号> --script ${script.name} --params '<JSON对象>'`,
+        '本次 Skill 附带已核对的单节点脚本。按使用说明选目标，跨节点操作分开执行。符合说明时优先直接调用，使用原步骤参数和本次回执。一次传齐本步能确定的操作。它自动展开命令并按序执行，每条保留独立回执。不要查看或另行执行脚本，不再重复发送已执行的命令。范围外按原方式执行。',
+        `${cli} exec ${cfgFlag} --target host|array --case-key "<原 target_key>" --step <原步骤序号> --script ${script.name} --params '<JSON对象>'`,
         script.usage,
       ] : []),
     ] : [
       '极速核验与领域 CLI / 进程复用纪律：',
-      '- 直接复用 input.json.preflight（含 baseline 自动探测的业务进程/PID/二进制或 .so 路径、snapshots 中的 discovered_daemons、tool_paths 主力工具 pgd / diagnose_usr 绝对路径及 extra_cli_tools 附加诊断工具），禁止对已知的网卡、PID、常见工具做重复单行探活。',
+      '- 直接复用 input.json.preflight（含 baseline 自动探测的业务进程/PID/二进制或 .so 路径、snapshots 中的 discovered_daemons、tool_paths 实测工具路径及 extra_cli_tools 附加诊断工具），禁止对已知的网卡、PID、常见工具做重复单行探活。',
       '- 同一节点多步检查或操作合并写入 scratch 脚本通过 --cmd-file 一次执行；多条清理优先通过 register-cleanup --items-file 一次批量登记。',
       '',
       '乐观直达快车道（读到命令先行动，遇错再解决）与四级命令寻址纪律（严禁凭空猜测私有命令）：',
       '- 严禁在动手前分多轮摸网口、摸 IP、摸可用工具、试探交互命令语法或单独跑一轮观察命令确认（Stage-0 速查卡已探明以上事实）。',
-      '1. 控桩与查命中：严格按 input.json 的 points[].enable / disable / observe 与 profiles[].safety 操作（如 pgd / diagnose_usr -> attach 或 /dev/shm 单次控制文件）。',
+      '1. 控桩与查命中：严格按 input.json 的 points[].enable / disable / observe 与 profiles[].safety 操作。',
       '2. 业务激励与自动建业务命令来源（按优先级依次读取）：① input.json.instructions（含本次任务指定的卡件/槽位与业务目标）→ ② knowledge_catalog（已内联正文的 cards、command_references.matched_entries、domain_presets）→ ③ environment.service_topology 与 environment.stimulus_playbook → ④ profiles[].steps、targets[].tool_notes 与本地冻结的 tool_reference_files。',
       '3. 乐观直达执行（跳过单独的只读探活回合）：只要 instructions、knowledge_catalog（cards / command_references / domain_presets）、stimulus_playbook 或 points 已提供控桩、业务交互与观察日志命令且所需工具已在 Stage-0 快照就位：',
       '   - 第一步直接调用 register-cleanup（优先 `--items-file` 一次批量登记撤桩与 `pangea_lv_*` 临时业务对象逆序拆除命令，拆除命令可带 `|| true` 幂等容错）解锁 ARMED；',
       '   - 第二步直接用 `--cmd-file` 合并脚本一次性下发「（若现场未建好业务对象则依据 setup.* 或命令参考使用 `pangea_lv_` 前缀自动创建临时业务对象，严禁删除环境原有对象）→ 开桩 → 业务激励 → 读取 Array 实际命中日志（observe）与业务现象」。',
       '4. 遇错按需最小化诊断与平台异构拓扑防误判铁律：',
-      '   - 仅当合并脚本执行返回非预期错误、桩命中为 0（hits=0）或确实无匹配命令参考时，再针对具体报错做最小化诊断（如查双端业务口连通性、查 pgd/diagnose_usr 或读取 command_references.sheets[].path 全表），修复后重跑，最后主动撤桩/拆除本次 `pangea_lv_*` 对象并写入结果 JSON。',
-      '   - 平台异构拓扑防误判铁律：host 端点本身很可能是另一台存储阵列（阵列间互联跑文件存储），且 NAS 业务可能由平台 itest 工具在用户态/阵列框架内模拟，节点上并不会出现常规 Linux NFS/SMB 命令或系统进程（如 mount.nfs、showmount、exportfs、nfsstat、nfsd、rpcbind、smbd）及块设备/LUN/fio。严禁在 host（或 array）上检测到上述标准 Linux nfs/smb/mount 命令或进程不存在就直接退出或判 blocked！未见标准 OS 命令/进程时，必须继续排查双端（host 与 array）的 pgd、diagnose_usr、extra_cli_tools、discovered_daemons 以及 diagnose 中的平台 itest 工具，不能要求独立 itest 可执行文件。',
-      '   - 仅当排查完标准工具、pgd / diagnose_usr 等领域 CLI、knowledge_catalog 与平台 itest 后仍确认缺少可用激励手段、或目标硬件/卡槽物理离线时，才停机输出 verdict="blocked" 并写明缺什么，严禁硬闯或瞎凑无关命令。',
+      '   - 仅当合并脚本执行返回非预期错误、桩命中为 0（hits=0）或确实无匹配命令参考时，再针对具体报错做最小化诊断（如查双端业务口连通性、读取 command_references.sheets[].path 全表），修复后重跑，最后主动撤桩/拆除本次 `pangea_lv_*` 对象并写入结果 JSON。',
+      '   - 端点的实际角色由拓扑和资料决定。缺少常见命令或进程不能直接判 blocked。核实当前版本的替代入口，禁止用模拟结果代替要求的真实业务。',
+      '   - 仅当核实材料、预检和现场反馈后仍缺可用手段或目标不可用时，输出 verdict="blocked" 并写明原因。',
       '',
     ]),
     ...(ordinary ? [
@@ -1356,7 +1356,7 @@ export function createLiveSkillLearner(runtime, {
       pangeaCliWorker: true, agentOptions: { model }, prompt: [{ type: 'text', text: prompt }],
     })
     try {
-      await onStarted({ owner_session_id: sessionId, agent_session_id: String(worker.id) })
+      await onStarted({ owner_session_id: sessionId, agent_session_id: String(worker.id), remote_session_id: worker.remoteSessionId ?? null })
       const result = await worker.result
       signal.throwIfAborted()
       if (result?.stopReason && result.stopReason !== 'completed') throw new Error('学习会话未完成 ' + result.stopReason)
@@ -1753,8 +1753,8 @@ export class LiveVerificationService {
       const effectiveMaxCalls = Number.isInteger(maxGatewayCallsInput) && maxGatewayCallsInput > 0
         ? maxGatewayCallsInput
         : this.maxGatewayCalls
-      const verifySettings = await readVerifySettings(dataRoot)
-      const effectiveKnowledgePackDir = String(knowledgePackDir || verifySettings.knowledge_pack_dir || '').trim()
+      const verifySettings = mode === 'case' ? null : await readVerifySettings(dataRoot)
+      const effectiveKnowledgePackDir = String(knowledgePackDir || verifySettings?.knowledge_pack_dir || '').trim()
       record = {
         schema_version: 1,
         id: verifyId,
@@ -1871,7 +1871,10 @@ export class LiveVerificationService {
           ...Object.keys(snap?.extra_cli_tools || {}),
         ]),
       )]
-      const kpBridge = await buildKnowledgeContextForLiveVerification({
+      // An ordinary case learns from its frozen inputs. Legacy risk presets
+      // must not silently supply the business-to-tool mapping.
+      const kpBridge = ordinary && !record.knowledge_pack_dir ? {} : await buildKnowledgeContextForLiveVerification({
+        ...(ordinary ? { presetProfiles: [] } : {}),
         dataRoot,
         packDir: record.knowledge_pack_dir,
         targets,
@@ -1897,7 +1900,7 @@ export class LiveVerificationService {
       }
       signal.throwIfAborted()
       skillContext = await buildLiveSkillContext({
-        generated,
+        generated, ordinary,
         dataRoot, targets, environment, toolReferenceFiles, referenceItems,
         instructions: record.instructions, verifyId: record.id,
       })
@@ -1909,7 +1912,7 @@ export class LiveVerificationService {
       }
       signal.throwIfAborted()
       // Keep frozen manual paths for targeted lookups, even on a cache hit.
-      const manuals = generated && await liveSkillMaterials({ dataRoot, runId: record.run_id })
+      const manuals = ordinary && await liveSkillMaterials({ dataRoot, runId: record.run_id })
       // An empty source root is not a reference. Keep real snapshots available for gaps.
       const sourceRoot = ordinary && record.run_id && path.join(dataRoot, 'runs', record.run_id, 'inputs', 'source')
       const hasSource = sourceRoot && (await readdir(sourceRoot).catch(() => [])).length > 0
@@ -2023,7 +2026,9 @@ export class LiveVerificationService {
       if (record.skill_generation?.status === 'candidate') {
         record.skill_generation.status = 'unconfirmed'
         if (!signal.aborted && generated && record.status === 'completed' && record.cleanup?.status === 'ok'
-          && record.case_results?.length && record.case_results.every(r => r.business_outcome === 'met' && r.cleanup_verified === true)) {
+          && record.skill_generation.reviewed && record.case_results?.length
+          && record.case_results.every(r => r.cleanup_verified === true && r.evidence_command_ids.length
+            && (r.business_outcome === 'met' || (r.business_outcome === 'not_met' && r.steps.length)))) {
           try {
             await publishLiveSkills(dataRoot, record.id, generated)
             record.skill_generation.status = 'saved'
