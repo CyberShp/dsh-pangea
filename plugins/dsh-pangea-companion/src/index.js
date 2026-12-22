@@ -1250,13 +1250,13 @@ export async function faultInjectionRouteHandler(req, res, service, runtime, { r
         if (input.action === 'configure') return json(res, 200, { status: 'ok', ...await service.configurePipeline(dataRoot, input.run_id, input.task_id, input.pipeline_url) })
         if (input.action === 'set-variant') task = await service.setBuildVariant(dataRoot, input.run_id, input.task_id, input.build_variant)
         else if (input.action === 'revalidate') task = await service.revalidate(dataRoot, input.run_id, input.task_id)
-        else if (input.action === 'retry') task = await service.retry(dataRoot, input.run_id, input.task_id, input.cwd)
+        else if (input.action === 'retry') task = await service.retry(dataRoot, input.run_id, input.task_id, input.cwd, { budget: input.budget })
         else if (['inspect-reuse', 'reuse-result', 'retry-with-reference'].includes(input.action)) {
           const run = await readRun(dataRoot, input.run_id, { includeDetails: true })
           if (run.run_id !== input.run_id) throw Object.assign(new Error('读取的用例不属于当前 Run'), { statusCode: 409 })
           if (input.action === 'inspect-reuse') return json(res, 200, { status: 'ok', plan: await service.inspectReuse(dataRoot, run, input.task_id) })
           task = await service.retry(dataRoot, input.run_id, input.task_id, input.cwd, {
-            mode: input.action === 'reuse-result' ? 'reuse' : 'reference', run, revision: input.reuse_revision,
+            mode: input.action === 'reuse-result' ? 'reuse' : 'reference', run, revision: input.reuse_revision, budget: input.budget,
           })
         }
         else if (input.action === 'verify') task = await service.recordVerification(dataRoot, input.run_id, input.task_id, input)
@@ -2791,7 +2791,13 @@ export function sourceFirstTools(ctx, execute = executeSourceFirst) {
   ]
 }
 
-export function apply(ctx) {
+export function apply(ctx, config = {}) {
+  const budget = config?.injectionBudget
+  const faultInjection = new FaultInjectionService({
+    budget,
+    generate: createInjectionGenerator(ctx, { budget }),
+    validateModel: options => requireAgentModel(ctx, options),
+  })
   const monitor = createRuntimeMonitor()
   const disposeMonitor = monitor.start(ctx)
   const tasks = createTaskStore()
@@ -2801,7 +2807,6 @@ export function apply(ctx) {
   const launchLocks = new Set()
   const environments = new EnvironmentStore()
   const ssh = new PangeaSshRuntime(environments)
-  const faultInjection = new FaultInjectionService({ generate: createInjectionGenerator(ctx), validateModel: options => requireAgentModel(ctx, options) })
   const liveVerification = new LiveVerificationService({
     environments,
     ssh,

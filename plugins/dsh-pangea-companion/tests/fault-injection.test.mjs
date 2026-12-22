@@ -7,6 +7,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { FaultInjectionService, injectionGit, applyInjectionEdits } from '../src/fault-injection.js'
+import { createInjectionGenerator } from '../src/fault-injection-agent.js'
 import { MULTILINE_GATE_COMMIT_TEMPLATE, DEFAULT_INTRANET_COMMIT_REGEX } from '../src/fault-injection-candidates.js'
 
 const exec = promisify(execFile)
@@ -769,6 +770,142 @@ test('retry preserves captured cases and resolved baseline in a new task', async
   assert.deepEqual(ready.case_keys, first.case_keys)
   assert.equal(ready.repositories[0].base_commit, first.repositories[0].base_commit)
   assert.equal((await service.read(f.dataRoot, f.run.run_id, first.id)).status, 'failed')
+})
+
+test('generation budget follows plugin defaults, explicit task overrides and partial retries', async t => {
+  const f = await fixture(t)
+  const calls = []
+  const service = new FaultInjectionService({
+    budget: { softToolCalls: 45, hardDurationMs: 70 * 60_000 },
+    generate: async ({ record, prompt, budget }) => {
+      calls.push({ budget, prompt })
+      return generated(record)
+    },
+  })
+  t.after(() => service.dispose())
+  const defaults = await service.defaults(f.dataRoot, f.run)
+  assert.equal(defaults.budget_auto_tools, false)
+  assert.equal(defaults.budget_defaults.softToolCalls, 45)
+  assert.equal(defaults.budget_defaults.hardDurationMs, 70 * 60_000)
+  for (const budget of [{ softToolCalls: 0 }, { pollMs: 1 }, { softDurationMs: 70 * 60_000 }]) {
+    await assert.rejects(service.start({ ...f, input: { ...f.input, budget } }), { statusCode: 400 })
+  }
+  assert.equal(service.active.size, 0)
+  assert.equal(calls.length, 0)
+
+  const budget = { softDurationMs: 31 * 60_000 }
+  const first = await service.start({ ...f, input: { ...f.input, budget } })
+  await wait(service)
+  assert.deepEqual((await service.read(f.dataRoot, f.run.run_id, first.id)).budget, budget)
+  assert.deepEqual(calls[0].budget, budget)
+  assert.match(calls[0].prompt, /45 次只读工具调用/)
+  const second = await service.retry(f.dataRoot, f.run.run_id, first.id, f.root, { budget: { softToolCalls: 51 } })
+  await wait(service)
+  const third = await service.retry(f.dataRoot, f.run.run_id, second.id, f.root)
+  await wait(service)
+  for (const call of calls.slice(1)) {
+    assert.deepEqual(call.budget, { ...budget, softToolCalls: 51 })
+    assert.match(call.prompt, /51 次只读工具调用/)
+  }
+  assert.equal(calls.length, 3)
+  assert.equal((await service.read(f.dataRoot, f.run.run_id, third.id)).status, 'ready')
+  await assert.rejects(service.retry(f.dataRoot, f.run.run_id, third.id, f.root, { budget: { hardDurationMs: 30 * 60_000 } }), { statusCode: 400 })
+})
+
+test('draft-only failure preserves executor diagnostics on disk without exposing a reusable result', async t => {
+  const f = await fixture(t)
+  const diagnostic = { kind: 'process_exit', exit_code: 1, stderr_tail: 'spawn clangd.exe ENOENT' }
+  const fallback = { kind: 'connection', session_error: 'ConnectionRefused' }
+  const prompts = []
+  const service = new FaultInjectionService({
+    generate: async ({ scratchDirectory, prompt, onTelemetry }) => {
+      prompts.push(prompt)
+      await writeFile(path.join(scratchDirectory, 'result.draft.json'), JSON.stringify({ edits: [] }))
+      await onTelemetry({ diagnostic: fallback })
+      if (prompts.length === 1) throw Object.assign(new Error('执行器进程已退出（exitCode=1）'), { diagnostic, stderr: 'secondary stderr' })
+      throw new Error('执行器连接失败')
+    },
+  })
+  t.after(() => service.dispose())
+  const defaults = await service.defaults(f.dataRoot, f.run)
+  assert.equal(defaults.budget_auto_tools, true)
+  const task = await service.start(f)
+  await wait(service)
+  const dir = await service.directory(f.dataRoot, f.run.run_id, task.id)
+  const saved = JSON.parse(await readFile(path.join(dir, 'task.json'), 'utf8'))
+  assert.equal(saved.status, 'failed')
+  assert.equal(saved.failure_phase, 'generating')
+  assert.equal(saved.error, '执行器进程已退出（exitCode=1）')
+  assert.deepEqual(saved.diagnostic, diagnostic)
+  assert.equal((await service.read(f.dataRoot, f.run.run_id, task.id)).result_saved, false)
+  assert.ok(prompts[0].includes(`${defaults.budget_defaults.softToolCalls + 8} 次只读工具调用`))
+  assert.match(prompts[0], /generation\/result\.draft\.json.*草稿不能作为最终交付.*generation\/result\.json/)
+  const retry = await service.retry(f.dataRoot, f.run.run_id, task.id, f.root)
+  await wait(service)
+  const failed = await service.read(f.dataRoot, f.run.run_id, retry.id)
+  assert.deepEqual(failed.diagnostic, fallback)
+  assert.equal(failed.error, '执行器连接失败')
+})
+
+test('ACP delivery failure persists redacted executor evidence in task.json without misclassifying a missing result', async t => {
+  const f = await fixture(t)
+  await mkdir(path.join(f.root, '.agents', 'pangea'), { recursive: true })
+  await writeFile(path.join(f.root, '.agents', 'pangea', 'dsh.md'), '# fixture')
+  // Keep the actual model-catalogue probe's launch log inside this fixture.
+  const home = process.env.DSH_HOME
+  process.env.DSH_HOME = path.join(f.root, 'dsh')
+  t.after(() => { if (home === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = home })
+  const ok = value => ({ result: { ok: true, value } })
+  const provider = { discoverModels: async () => ({ models: [{ id: f.input.agent_model }] }) }
+  let launches = 0
+  const runtime = {
+    agents: { get: () => ({ session: { header: { cwd: f.root } } }) },
+    apiProxy: { sessions: { create: async () => ok({ sessionId: 'owner' }), rename: async () => ok({}) } },
+    subagents: {
+      getProvider: () => provider,
+      start: async (_, { onSessionEvent }) => {
+        const crash = ++launches === 1
+        if (crash) onSessionEvent({ type: 'session.error', properties: {
+          error: { message: 'ConnectionRefused api_key="private-session-key"' },
+        } })
+        onSessionEvent({ type: 'turn_end', stop_reason: 'completed', protocol_stop_reason: 'end_turn' })
+        if (crash) onSessionEvent({ type: 'process_exit', exit_code: 2 })
+        return {
+          id: 'worker', remoteSessionId: 'remote-fixture',
+          result: Promise.resolve({ stopReason: 'completed', protocolStopReason: 'end_turn' }),
+          readDiagnostics: () => crash ? {
+            stderrSummary: 'uncaughtException: spawn clangd.exe ENOENT\nAuthorization: Bearer private-stderr-token',
+          } : {},
+          dispose: async () => {},
+        }
+      },
+    },
+  }
+  const service = new FaultInjectionService({ generate: createInjectionGenerator(runtime) })
+  t.after(() => service.dispose())
+  const run = async () => {
+    const task = await service.start({ ...f, cwd: f.root })
+    await wait(service)
+    const directory = await service.directory(f.dataRoot, f.run.run_id, task.id)
+    const raw = await readFile(path.join(directory, 'task.json'), 'utf8')
+    assert.doesNotMatch(raw, /private-session-key|private-stderr-token/)
+    const saved = JSON.parse(raw)
+    assert.equal(saved.status, 'failed')
+    assert.equal(saved.failure_phase, 'generating')
+    assert.equal(saved.telemetry?.stop_reason, 'completed', saved.error)
+    assert.equal(saved.result_saved, false)
+    return saved
+  }
+  const crashed = await run()
+  assert.equal(crashed.diagnostic?.kind, 'process_exit', crashed.error)
+  assert.equal(crashed.diagnostic.exit_code, 2)
+  assert.match(crashed.diagnostic.session_error, /ConnectionRefused/)
+  assert.match(crashed.diagnostic.stderr_tail, /spawn clangd.exe ENOENT/)
+  assert.match(crashed.error, /exitCode=2/)
+  const missing = await run()
+  assert.equal(missing.diagnostic, null)
+  assert.match(missing.error, /未交付.*remote-fixture/)
+  assert.doesNotMatch(missing.error, /进程已退出|ConnectionRefused|clangd|exitCode/)
 })
 
 test('defaults use the selected Run frozen model contract, with legacy progress fallback', async t => {

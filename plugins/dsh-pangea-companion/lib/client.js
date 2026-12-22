@@ -2627,6 +2627,41 @@ window.__ModuleLoader__.load({
       return ''
     }
 
+    const budgetFields = [
+      ['softDurationMs', '探索时长（分钟）', 60000, 1440],
+      ['softToolCalls', '探索工具调用次数', 1, 10000],
+      ['hardDurationMs', '总时长上限（分钟）', 60000, 1440],
+      ['stallDurationMs', '无进展超时（分钟）', 60000, 1440],
+    ]
+
+    function readBudgetInputs(inputs, defaults) {
+      if (!defaults) return {}
+      const budget = {}
+      for (const [key, label, scale, max] of budgetFields) {
+        const value = inputs[key]?.trim()
+        if (!value) continue
+        if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > max) {
+          return { error: `${label}请填写 1 至 ${max} 的整数。` }
+        }
+        budget[key] = Number(value) * scale
+      }
+      if ((budget.hardDurationMs ?? defaults.hardDurationMs) <= (budget.softDurationMs ?? defaults.softDurationMs)) {
+        return { error: '总时长上限须大于探索时长，给生成结果留出时间。' }
+      }
+      return { budget: Object.keys(budget).length ? budget : undefined }
+    }
+
+    function executionSummary(t) {
+      return [
+        `模型轮次 ${t.turns ?? 0}`, `工具调用 ${t.tool_calls ?? 0} 次`, `上下文压缩 ${t.compactions ?? 0} 次`,
+        t.soft_duration_ms && `探索时长预算 ${t.soft_duration_ms / 60000} 分钟`,
+        t.soft_tool_budget && `探索工具预算 ${t.soft_tool_budget} 次`,
+        t.hard_duration_ms && `总时长上限 ${t.hard_duration_ms / 60000} 分钟`,
+        t.length_continuations && `截断后续写 ${t.length_continuations} 次`,
+        t.budget_wrapup_triggered && (t.stall_detected ? '已触发无进展恢复' : '已触发探索预算收口'),
+      ].filter(Boolean).join(' · ')
+    }
+
     function viewHelpers(h, { working, openPoints }) {
       const field = (label, value, change, options = {}) => h('label', { className: 'pangea-fi-field' }, h('span', null, label),
         h(options.multiline ? 'textarea' : 'input', { 'aria-label': label, value: readable(value), onChange: event => change(event.target.value),
@@ -2663,6 +2698,7 @@ window.__ModuleLoader__.load({
         const [query, setQuery] = React.useState('')
         const [focused, setFocused] = React.useState('')
         const [settings, setSettings] = React.useState(null)
+        const [budgetInputs, setBudgetInputs] = React.useState({})
         const [providers, setProviders] = React.useState([])
         const repoDetailsRef = React.useRef(null)
         const [error, setError] = React.useState('')
@@ -2698,10 +2734,15 @@ window.__ModuleLoader__.load({
           : settings
         const modelSelection = analysisExecutionState(effectiveSettings || {}, providers.map(item => ({ ...item, registered: true })), modelState, cwd)
         const selectedKeys = standalone ? chosen.filter(key => selectableKeys.includes(key)) : cases.map(keyOf).filter(Boolean)
+        const { budget_defaults: baseBudget, budget_auto_tools: autoTools, ...generationSettings } = effectiveSettings ?? {}
+        const extraTools = autoTools === false ? 0 : Math.min(6, Math.max(0, selectedKeys.length - 1)) * 4
+        const defaults = baseBudget && { ...baseBudget, softToolCalls: baseBudget.softToolCalls + extraTools }
+        const { budget, error: budgetError } = readBudgetInputs(budgetInputs, defaults)
         const selectedCases = cases.filter(item => selectedKeys.includes(keyOf(item)))
         const focusedCase = cases.find(item => keyOf(item) === focused) || selectedCases[0] || cases[0]
         const returns = requestReturnSummary(focusedCase?.step_pairs ?? focusedCase?.steps)
         const scope = JSON.stringify([runId, dataRoot, cwd])
+        React.useEffect(() => { setBudgetInputs({}) }, [scope])
         const request = (payload = null) => injectionRequest({ run_id: runId, ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}), ...payload })
         React.useEffect(() => {
           if (!open) return
@@ -2846,6 +2887,14 @@ window.__ModuleLoader__.load({
                     : h('ul', { className: 'pangea-fi-inline-list' }, enabledRepos.map(repo => h('li', { key: repo.repo_id }, `${repo.repo_id} → ${sourceLabel(repo.source)}`)))),
                 h('details', { ref: repoDetailsRef, className: 'pangea-fi-technical', open: needsRepoSetup || repoSetupOpen || undefined },
                   h('summary', null, '代码来源与高级设置'),
+                  defaults ? h('fieldset', { className: 'pangea-fi-repo-box' },
+                    h('legend', null, '本次打桩预算'),
+                    h('p', { className: 'b05-subtle', style: { fontSize: 12 } }, '留空使用默认值。达到探索预算后，执行器会尝试停止探索并写出结果。总时长已包含写出时间。'),
+                    h('div', { style: grid }, budgetFields.map(([key, label, scale]) => h('label', { key, className: 'pangea-fi-field' },
+                      h('span', null, label),
+                      h('input', { type: 'text', inputMode: 'numeric', 'aria-label': label, disabled: working,
+                        placeholder: `默认 ${defaults[key] / scale}`, value: budgetInputs[key] ?? '',
+                        onChange: event => setBudgetInputs({ ...budgetInputs, [key]: event.target.value }) }))))) : null,
                   h(RepositorySettings, { cwd, dataRoot, defaultOpen: needsRepoSetup || repoSetupOpen, repositories: settings.repositories || [], onSaved: async () => { const value = await request(); setSettings(previous => ({ ...previous, repositories: value.defaults.repositories, pipeline_url: value.defaults.pipeline_url })) } }),
                   (settings.repositories ?? []).map((repo, index) => h('fieldset', { key: repo.repo_id, className: 'pangea-fi-repo-box' },
                     h('legend', null, h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 } }, h('input', { type: 'checkbox', checked: repo.enabled !== false, disabled: working, 'aria-label': `本次包含 ${repo.repo_id}`, onChange: event => setSettings({ ...settings, repositories: settings.repositories.map((item, at) => at === index ? { ...item, enabled: event.target.checked } : item) }) }), readable(repo.repo_id))),
@@ -2854,12 +2903,13 @@ window.__ModuleLoader__.load({
                     repo.comparison?.eol_only_count ? h('p', { style: { fontSize: 12, color: '#5e6773' } }, `${repo.comparison.eol_only_count} 个文件仅 CRLF/LF 换行符不同，单独记录，不计入内容变化。`) : null,
                     repo.comparison?.error ? h('p', { role: 'alert', style: { color: '#b62836', fontSize: 12 } }, repo.comparison.error) : null,
                     h('p', { style: { fontSize: 12, color: '#5e6773' } }, `Git 仓库：${repo.source_path}；远端：${repo.remote}；个人分支：${repo.personal_branch || '未配置（可在合成出包前配置）'}`)))),
+                budgetError ? h('div', { role: 'alert', className: 'pangea-fi-banner danger' }, `高级设置中的${budgetError}`) : null,
                 h('p', { className: 'b05-subtle', style: { fontSize: 12 } }, '在独立副本中基于当前分析目录 HEAD 生成打桩补丁；生成过程不触碰分析目录与本地分支，门禁提交信息与推送统一在“合成出包”完成。'),
                 field('补充说明', settings.instructions, value => setSettings({ ...settings, instructions: value }), { multiline: true, placeholder: '可选：补充模块 diagnose/pgd 命令参数、单次触发控制文件路径（如 /dev/shm/...）或构建约束…' }),
                 h('footer', { className: 'pangea-fi-footer' },
                   standalone ? h('button', { type: 'button', disabled: working, onClick: () => setStep(2) }, '上一步') : h('span', null),
-                  h('button', { type: 'button', className: 'btn primary', disabled: working || !modelSelection.ready || !selectedKeys.length || !enabledRepos.length || blockingErrors.length > 0,
-                    onClick: () => generate({ ...effectiveSettings, agent_model: modelSelection.model, agent_catalog_id: modelSelection.catalogId, repositories: enabledRepos, case_keys: selectedKeys }) }, working ? '正在提交…' : standalone ? '生成打桩修改' : `生成打桩修改（${selectedKeys.length} 条用例）`))))
+                  h('button', { type: 'button', className: 'btn primary', disabled: working || !modelSelection.ready || !selectedKeys.length || !enabledRepos.length || blockingErrors.length > 0 || Boolean(budgetError),
+                    onClick: () => generate({ ...generationSettings, budget, agent_model: modelSelection.model, agent_catalog_id: modelSelection.catalogId, repositories: enabledRepos, case_keys: selectedKeys }) }, working ? '正在提交…' : standalone ? '生成打桩修改' : `生成打桩修改（${selectedKeys.length} 条用例）`))))
               : !settings ? h('p', null, '正在读取打桩设置…') : null,
             ) : null)
       }
@@ -2975,7 +3025,7 @@ window.__ModuleLoader__.load({
               h('details', { open: Boolean(task.generation_complete) || undefined }, h('summary', null, '查看错误详情'), h('pre', { style: { whiteSpace: 'pre-wrap', margin: '6px 0 0' } }, task.error))) : null,
             Array.isArray(task.notices) && task.notices.length ? h('div', { role: 'status', className: 'pangea-fi-banner warn', style: { display: 'block' } }, task.notices.map((text, index) => h('p', { key: index, style: { margin: index ? '6px 0 0' : 0 } }, text))) : null,
             task.reused_from ? h('p', { className: 'b05-subtle', style: { fontSize: 12 } }, '本任务直接复用了已留存的生成结果，未调用模型。') : null,
-            task.telemetry ? h('p', { className: 'b05-subtle', style: { fontSize: 12, margin: '6px 0 0' } }, `执行账本：模型轮次 ${task.telemetry.turns ?? 0} · 工具调用 ${task.telemetry.tool_calls ?? 0} 次 · 上下文压缩 ${task.telemetry.compactions ?? 0} 次${task.telemetry.budget_wrapup_triggered ? ' · 已触发探索预算收口' : ''}`) : null,
+            task.telemetry ? h('p', { className: 'b05-subtle', style: { fontSize: 12, margin: '6px 0 0' } }, executionSummary(task.telemetry)) : null,
             !running && task.result_saved ? h('section', { className: 'pangea-fi-repo-box', 'aria-label': '打桩复用核对' },
               h('button', { type: 'button', disabled: working, onClick: () => act('inspect-reuse') }, reuse ? '重新核对复用条件' : '核对打桩复用'),
               reuse ? h('div', { style: { fontSize: 13, overflowWrap: 'anywhere' } },

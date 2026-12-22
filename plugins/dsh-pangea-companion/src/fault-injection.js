@@ -11,6 +11,7 @@ import { caseIdentity } from './case-review-projection.js'
 import { caseContentHash } from './case-review-store.js'
 import { withGitLongPaths, disabledHooksPath } from './repositories/git-environment.js'
 import { protectedBranchReason } from './repositories/branch-policy.js'
+import { injectionBudgetOverrides, resolveInjectionBudget } from './fault-injection-budget.js'
 import {
   DEFAULT_INTRANET_COMMIT_REGEX, DEFAULT_REGEX_TIMEOUT_MS, extractMarkerStrings, extractRemoteHookRegex,
   isVerifiedExecution, latestBuildVerifications, normalizeBuildVariant, normalizeCommitConfig, normalizeDeliveryMode, normalizeReplaceFiles,
@@ -983,8 +984,9 @@ export function compactGenerationInput(record, analysisSource) {
 
 const INLINE_INPUT_MAX_CHARS = 40000
 
-export function injectionPrompt({ record, inputPath, outputPath, compactInput = '', referencePath = null, referenceError = '' }) {
+export function injectionPrompt({ record, inputPath, outputPath, compactInput = '', referencePath = null, referenceError = '', limits = resolveInjectionBudget(record, {}, record.budget) }) {
   const posixInput = posixPath(inputPath), posixOutput = posixPath(outputPath), posixRef = referencePath ? posixPath(referencePath) : null
+  const draftPath = posixOutput.slice(0, posixOutput.lastIndexOf('/') + 1) + 'result.draft.json'
   const inlined = typeof compactInput === 'string' && compactInput.length > 0 && compactInput.length <= INLINE_INPUT_MAX_CHARS
   const deliveryMode = normalizeDeliveryMode(record?.delivery_mode)
   const buildVariant = normalizeBuildVariant(record?.build_variant)
@@ -998,7 +1000,8 @@ export function injectionPrompt({ record, inputPath, outputPath, compactInput = 
       : `先读取任务输入 JSON：${posixInput}。其中 cases 是已选用例，analysis_context 是关联风险/覆盖率缺口/流程证据，repositories 含本次独立源码副本、固定提交及宿主预扫描的 harness 事实。输入中 {"$same_as": "<路径>"} 表示该处内容与所指路径（$ 为输入根）的值完全相同，已去重以缩短输入。`,
     '宿主已确认的事实，无需再用工具探测：源码副本是宿主刚检出的干净固定提交（不必运行 git status/log 确认）；宿主写入 edits 时按每个文件现有的 CRLF/LF 风格换行，before/after 用 \\n 即可，不必检查换行符；Git、构建与推送均由宿主完成。',
     ...(posixRef ? [`参考结果：${posixRef} 是本任务上一次生成的完整结果 JSON。优先复用其中仍然成立的桩点设计、profiles 与 edits，只针对当前源码重新定位 before 原文并修正失效或被指出的问题；不要从零重新调查。与当前源码冲突时以源码为准。${referenceError ? `上一次未完成的原因：${referenceError}` : ''}`] : []),
-    '探索步数预算严格受限（<= 10 次只读工具调用）：repositories[].harness.target_snippets 已预附带目标源码区间的带行号原文，diagnose_snippets 与 diagnose_hooks 已自动扫描同模块及邻近 diag/dbg/cli/dfx/pgd 目录并附带完整回调函数签名与注册宏样板，build_targets 已预附带组件构建目标线索，sample_test_snippet 与 existing_symbol_tests 已预附带同目录测试头部样板及目标函数既有测试调用定位；若预切片上下文已足够唯一定位 edits[].before 与构建归属，无需重复 read 同一文件，仅按需补读缺失头文件或调用点后旋即构造并落盘输出 JSON；禁止用 bash 执行 ls/find 遍历目录，禁止研究全仓构建脚本。',
+    `读取任务输入后，先在 ${draftPath} 保存 JSON 草稿，含已选用例的 case_key 及 points、profiles、edits、delivery 骨架。定位桩点后及时补全草稿，续写时复用已确认内容。草稿不能作为最终交付，完整结果只写入 ${posixOutput}。`,
+    `本次探索预算为 ${limits.softToolCalls} 次只读工具调用。优先使用 repositories[].harness.target_snippets 中带行号的源码、diagnose_snippets 与 diagnose_hooks 中的回调签名与注册样板、build_targets 中的构建目标线索、sample_test_snippet 与 existing_symbol_tests 中的测试样板及既有调用位置。能唯一定位 edits[].before 与构建归属时立即生成结果，按需补读缺失头文件或调用点，禁止用 bash 执行 ls/find 遍历目录，禁止研究全仓构建脚本。`,
     modeGuidance,
     '只在这些仓库内调查需要的实现与既有调测入口。核对所选用例引用的 analysis_source 冻结片段与本次源码副本，分析基线与本次基线不同则重新定位；只比较相关位置，差异对注入方案的影响写入 summary，不重做全仓分析。',
     '不要修改或推送源码仓库，不运行构建或安装命令。唯一交付是下述 JSON 文件；宿主负责精确写入、提交和推送。',
@@ -1289,7 +1292,15 @@ function validateHttpPipelineUrl(value) {
 }
 
 export class FaultInjectionService {
-  constructor({ generate, git = injectionGit, validateModel } = {}) { this.validateModel = validateModel; this.generate = generate; this.git = git; this.active = new Map(); this.queues = new Map(); this.branchQueues = new Map() }
+  constructor({ generate, git = injectionGit, validateModel, budget } = {}) {
+    this.budget = injectionBudgetOverrides(budget)
+    this.validateModel = validateModel
+    this.generate = generate
+    this.git = git
+    this.active = new Map()
+    this.queues = new Map()
+    this.branchQueues = new Map()
+  }
   key(dataRoot, runId, taskId) { return JSON.stringify([path.resolve(dataRoot), runId, taskId]) }
   buildKey(dataRoot, buildId) { return JSON.stringify([path.resolve(dataRoot), '__build__', buildId]) }
   async directory(dataRoot, runId, taskId) {
@@ -1682,6 +1693,8 @@ export class FaultInjectionService {
     }
     const projectPipeline = repositories.find(repo => repo.project_pipeline_configured)
     return { pipeline_url: projectPipeline ? projectPipeline.pipeline_url : pipeline.pipeline_url || '',
+      budget_defaults: resolveInjectionBudget({}, this.budget),
+      budget_auto_tools: this.budget.softToolCalls === undefined,
       provider_id: contract.model_settings?.provider ?? progress.model_settings?.provider ?? '', agent_model: contract.model_id ?? progress.model_id ?? '', commit_config, repositories }
   }
 
@@ -1746,6 +1759,9 @@ export class FaultInjectionService {
     const keys = input.case_keys
     const cases = run.details?.test_cases ?? []
     if (!Array.isArray(keys) || !keys.length || new Set(keys).size !== keys.length) throw serviceError('请选择需要打桩的用例')
+    const budget = injectionBudgetOverrides(input.budget)
+    const limits = resolveInjectionBudget({ case_keys: keys }, this.budget, budget)
+    if (limits.hardDurationMs <= limits.softDurationMs) throw serviceError('打桩总时长上限必须大于探索时长')
     const selected = keys.map(key => {
       const matches = cases.filter(item => caseIdentity(item) === key)
       if (matches.length !== 1) throw serviceError(`用例不存在或身份重复：${key}`)
@@ -1803,7 +1819,7 @@ export class FaultInjectionService {
       build_variant: normalizeBuildVariant(input.build_variant),
       generated_variant: normalizeBuildVariant(input.build_variant),
       branch: [...new Set(selectedRepositories.map(repo => repo.personal_branch).filter(Boolean))].join('、'),
-      case_keys: keys, cases: selected,
+      case_keys: keys, cases: selected, budget,
       analysis_context: run.analysis_context ?? extractAnalysisContext(run, selected), repositories: [], source_repositories: selectedRepositories,
       provider_id: providerId, agent_model: model, agent_catalog_id: input.agent_catalog_id || null,
       baseline_acknowledged: input.baseline_acknowledged === true, instructions: String(input.instructions || ''),
@@ -1814,8 +1830,14 @@ export class FaultInjectionService {
     const operation = { controller, done: null, status: 'generating' }
     this.active.set(key, operation)
     const published = this.save(directory, record)
-    operation.done = published.then(() => this.prepareAndGenerate({ dataRoot, directory, record, cwd, signal: controller.signal }))
-      .catch(async error => { record.failure_phase = record.status; record.status = controller.signal.aborted ? 'cancelled' : 'failed'; record.error = cleanError(error); await this.save(directory, record) })
+    operation.done = published.then(() => this.prepareAndGenerate({ dataRoot, directory, record, cwd, signal: controller.signal, limits }))
+      .catch(async error => {
+        record.failure_phase = record.status
+        record.status = controller.signal.aborted ? 'cancelled' : 'failed'
+        record.diagnostic = error?.diagnostic ?? record.telemetry?.diagnostic ?? null
+        record.error ||= cleanError(record.diagnostic && error?.message ? error.message : error)
+        await this.save(directory, record)
+      })
       .finally(() => this.active.delete(key))
     await published
     return record
@@ -1833,7 +1855,7 @@ export class FaultInjectionService {
       return { ...persisted, latest_build: record.latest_build, latest_pushed_build: record.latest_pushed_build, pushed_builds: record.pushed_builds }
     })
   }
-  async prepareAndGenerate({ dataRoot, directory, record, cwd, signal }) {
+  async prepareAndGenerate({ dataRoot, directory, record, cwd, signal, limits }) {
     for (const source of record.source_repositories) {
       await repositoryOperation(dataRoot, source.repo_id, async operationSignal => {
         const signal = operationSignal
@@ -1930,8 +1952,8 @@ export class FaultInjectionService {
           await applyInjectionEdits(repo.path, edits, { dryRun: true })
         }
       }
-      const result = await this.generate({ record, cwd, scratchDirectory, inputPath, outputPath, signal,
-        prompt: injectionPrompt({ record, inputPath, outputPath, compactInput, referencePath, referenceError: record.reference_from?.error }) + `\n用户补充说明：${record.instructions || '无'}`,
+      const result = await this.generate({ record, cwd, scratchDirectory, inputPath, outputPath, signal, budget: record.budget,
+        prompt: injectionPrompt({ record, inputPath, outputPath, compactInput, referencePath, referenceError: record.reference_from?.error, limits }) + `\n用户补充说明：${record.instructions || '无'}`,
         validateOutput,
         onStarted: async session => { record.agent_session = session; await this.save(directory, record) },
         onTelemetry: async telemetry => { record.telemetry = telemetry; await this.save(directory, record) } })
@@ -2724,7 +2746,7 @@ export class FaultInjectionService {
   }
   // mode: 'regenerate' (fresh generation), 'reference' (generation starting from
   // this task's saved result) or 'reuse' (apply the saved result; no model call).
-  async retry(dataRoot, runId, taskId, cwd, { mode = 'regenerate', run, revision } = {}) {
+  async retry(dataRoot, runId, taskId, cwd, { mode = 'regenerate', run, revision, budget } = {}) {
     if (run && run.run_id !== runId) throw serviceError('打桩任务与当前分析不一致', 409)
     const previous = await this.read(dataRoot, runId, taskId)
     if (activeStates.has(previous.status)) throw serviceError('请先停止当前任务')
@@ -2733,6 +2755,7 @@ export class FaultInjectionService {
     return this.start({ dataRoot, cwd,
       run: run ?? { run_id: runId, analysis_context: previous.analysis_context ?? null, source_snapshot: { repositories: previous.source_repositories.map(repo => ({ repo_id: repo.repo_id })) }, details: { test_cases: previous.cases } },
       input: { case_keys: previous.case_keys, reuse_revision: revision, repositories: previous.source_repositories.map(repo => ({ repo_id: repo.repo_id })),
+        budget: { ...previous.budget, ...injectionBudgetOverrides(budget) },
         baseline_acknowledged: previous.baseline_acknowledged, provider_id: previous.provider_id, agent_model: previous.agent_model, instructions: previous.instructions,
         delivery_mode: previous.delivery_mode, build_variant: previous.build_variant,
         pipeline_url: previous.pipeline_url, name: previous.name,

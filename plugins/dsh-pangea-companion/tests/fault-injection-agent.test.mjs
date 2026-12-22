@@ -275,8 +275,8 @@ test('multi-case batch dynamically expands default softToolCalls and non-user-ab
       start: async (_provider, req) => {
         const turn = (async () => {
           req.onSessionEvent({ type: 'turn_start' })
-          // 24 read calls: exceeds single-case 18, within 4-case scaled budget (18 + 3*4 = 30)
-          for (let i = 1; i <= 24; i++) {
+          // 44 reads exceed the single-case 40 but fit the 4-case budget of 52
+          for (let i = 1; i <= 44; i++) {
             req.onSessionEvent({ type: 'session_update', update: { sessionUpdate: 'tool_call', toolCallId: `r-${i}`, kind: 'read', status: 'completed' } })
           }
           await new Promise(resolve => setTimeout(resolve, 35))
@@ -312,7 +312,7 @@ test('multi-case batch dynamically expands default softToolCalls and non-user-ab
   assert.equal(cancelCalls, 0)
   assert.equal(result.summary, 'salvaged')
   assert.equal(telemetry.salvaged_disk_result, true)
-  assert.equal(telemetry.soft_tool_budget, 30)
+  assert.equal(telemetry.soft_tool_budget, 52)
 })
 
 test('F6 stall watchdog: authoring-phase stream stall triggers stopExecution and single loadSession resume without hitting hardDurationMs', async t => {
@@ -542,4 +542,276 @@ test('v3 wrap-up prompt includes delivery contract and runWatchedContinue aborts
   assert.equal(telemetry.repair_turns, 1)
   assert.ok(elapsedMs >= 70 && elapsedMs < 2000, `expected breakout near stallDurationMs (~80ms), got ${elapsedMs}ms`)
   assert.equal(stopped, 1, 'must invoke stopExecution when continue turn stalls')
+})
+
+// Keep the real session/watchdog/file hand-off. Only the external CLI is a fixture.
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+const delivered = { summary: 'complete', edits: [{ repo_id: 'r', path: 'a.c', before: '0', after: '1' }] }
+async function execution(t, budget, launch, options = {}) {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'fi-long-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  await mkdir(path.join(cwd, '.agents/pangea'), { recursive: true })
+  await writeFile(path.join(cwd, '.agents/pangea/dsh.md'), 'fixture')
+  const outputPath = path.join(cwd, 'result.json')
+  const controller = new AbortController()
+  const state = { controller, prompts: [], cancels: 0, disposed: 0, starts: 0,
+    deliver: (data = delivered) => writeFile(outputPath, JSON.stringify(data)),
+    draft: () => writeFile(path.join(cwd, 'result.draft.json'), JSON.stringify(delivered)) }
+  const runtime = { agents: { get: () => ({}) }, subagents: { start: async (_, req) => {
+    state.starts++
+    state.update = update => req.onSessionEvent({ type: 'session_update', update })
+    state.tool = (status, id = 'r', kind = 'read') => state.update({ sessionUpdate: 'tool_call', toolCallId: id, status, kind })
+    const custom = await launch(state, req)
+    return {
+      id: 'worker', remoteSessionId: 'remote', result: new Promise(() => {}),
+      dispose: async () => { state.disposed++; await custom.dispose?.() },
+      ...custom,
+      cancelTurn: async () => { state.cancels++; return custom.cancelTurn ? await custom.cancelTurn() : { confirmed: true } },
+      continuePrompt: async parts => {
+        state.prompts.push(parts[0].text)
+        if (custom.continuePrompt) return await custom.continuePrompt(parts)
+        await state.deliver()
+        return { stopReason: 'completed' }
+      },
+    }
+  } } }
+  const generate = createInjectionGenerator(runtime, {
+    resolveModel: async () => 'fixture', createSession: async () => 'parent',
+    budget: { pollMs: 10, hardDurationMs: 4000, ...budget },
+  })
+  state.result = generate({ record: { id: 'task', provider_id: 'fixture', generation_contract_version: 3 },
+    cwd, outputPath, scratchDirectory: cwd, prompt: 'generate', signal: controller.signal,
+    onStarted: async () => {}, onTelemetry: async value => {
+      state.telemetry = value
+      await options.telemetry?.(value, state)
+    }, validateOutput: options.validateOutput })
+  return state
+}
+
+test('default single-case budgets cover all four historical deliveries and scale only without explicit overrides', async () => {
+  const { resolveInjectionBudget, injectionBudgetOverrides } = await import('../src/fault-injection-budget.js')
+  const single = resolveInjectionBudget({ case_keys: ['one'] })
+  for (const [minutes, calls] of [[12, 7], [14, 17], [21, 21], [25, 18]]) {
+    assert.ok(single.softDurationMs > minutes * 60_000 && single.softToolCalls > calls)
+  }
+  assert.equal(single.hardDurationMs, 60 * 60_000)
+  assert.equal(single.stallDurationMs, 10 * 60_000)
+  assert.equal(single.idleWaitMs, 30_000)
+  const batch = { case_keys: Array(20) }
+  assert.equal(resolveInjectionBudget(batch).softToolCalls, 64)
+  assert.equal(resolveInjectionBudget(batch, { softToolCalls: 42 }, { softToolCalls: 49 }).softToolCalls, 49)
+  for (const invalid of [null, [], { softToolCalls: '30' }, { hardDurationMs: -1 }, { pollMs: 0 }, { softToolCalls: 1.2 }]) {
+    assert.throws(() => injectionBudgetOverrides(invalid), { statusCode: 400 })
+  }
+})
+
+test('12 simulated minutes of live reasoning survive a spent exploration budget and an outstanding read', async t => {
+  let time = Date.now()
+  t.mock.method(Date, 'now', () => time)
+  const state = await execution(t, { softToolCalls: 1, softDurationMs: 60_000, hardDurationMs: 3600_000 }, s => {
+    s.tool('in_progress')
+    return { result: (async () => {
+      for (let i = 0; i < 24; i++) {
+        time += 30_000
+        s.update({ sessionUpdate: i % 2 ? 'agent_thought_chunk' : 'agent_message_chunk', content: { type: 'text', text: 'private chunk' } })
+        await pause(17)
+      }
+      s.tool('completed')
+      await s.deliver()
+      return { stopReason: 'completed' }
+    })() }
+  })
+  assert.deepEqual(await state.result, delivered)
+  assert.equal(state.cancels, 0)
+  assert.equal(state.telemetry.duration_ms, 720_000)
+  assert.equal(state.telemetry.thought_chunks, 12)
+  assert.equal(state.telemetry.stream_chunks, 24)
+  assert.doesNotMatch(JSON.stringify(state.telemetry), /private chunk/)
+})
+
+test('usage heartbeats, replay and an old draft cannot mask a genuinely stalled turn', async t => {
+  const state = await execution(t, { stallDurationMs: 80 }, async (s, req) => {
+    await s.draft()
+    const timer = setInterval(() => {
+      s.update({ sessionUpdate: 'usage_update', used: 130000, size: 160000 })
+      req.onSessionEvent({ type: 'session_update', replay: true, update: { sessionUpdate: 'agent_thought_chunk', text: 'replay' } })
+    }, 8)
+    t.after(() => clearInterval(timer))
+    return { readDiagnostics: () => ({ lastActivityAt: Date.now() }), cancelTurn: async () => {
+      clearInterval(timer)
+      return { confirmed: true }
+    } }
+  })
+  assert.deepEqual(await state.result, delivered)
+  assert.equal(state.telemetry.stall_detected, true)
+  assert.equal(state.telemetry.stream_chunks, 0)
+  assert.equal(state.telemetry.salvaged_disk_result, false)
+  assert.equal(state.prompts.length, 1)
+  assert.match(state.prompts[0], /result\.draft\.json/)
+})
+
+test('a prior draft write does not exempt later exploration, delayed stream and tool finalization block admission', async t => {
+  const state = await execution(t, { softToolCalls: 1, streamQuietMs: 65, idleWaitMs: 1500 }, async s => {
+    s.tool('completed', 'draft', 'write')
+    await s.draft()
+    s.tool('completed')
+    let last, closed = false
+    return {
+      cancelTurn: async () => {
+        s.update({ sessionUpdate: 'agent_message_chunk', text: 'last' })
+        setTimeout(() => s.tool('in_progress', 'late', 'execute'), 20)
+        setTimeout(() => {
+          last = Date.now()
+          s.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'last thought' } })
+          s.update({ sessionUpdate: 'tool_call_update', toolCallId: 'late', status: 'failed' })
+          closed = true
+        }, 93)
+        return { confirmed: true }
+      },
+      continuePrompt: async () => {
+        assert.ok(closed && Date.now() - last >= 65)
+        await s.deliver()
+        return { stopReason: 'completed' }
+      },
+    }
+  })
+  assert.deepEqual(await state.result, delivered)
+  assert.equal(state.cancels, 1)
+  assert.equal(state.prompts.length, 1)
+  assert.equal(state.telemetry.budget_wrapup_reason, 'tool_budget')
+})
+
+test('a late driver refusal is retried only before prompt admission and does not count as another turn', async t => {
+  const state = await execution(t, { softToolCalls: 1 }, s => {
+    s.tool('completed')
+    return { continuePrompt: async () => {
+      if (s.prompts.length === 1) throw Object.assign(new Error('not idle for continuation'), { code: 'ACP_CONTINUATION_NOT_IDLE' })
+      await s.deliver()
+      return { stopReason: 'completed' }
+    } }
+  })
+  assert.deepEqual(await state.result, delivered)
+  assert.equal(state.cancels, 1)
+  assert.equal(state.prompts.length, 2)
+  assert.equal(state.telemetry.turns, 2)
+  assert.ok(state.telemetry.quiescence_wait_ms >= 0)
+})
+
+test('never dispatch when hung tools outlive the shared deadline and the original process tree is unconfirmed', async t => {
+  const state = await execution(t, { softToolCalls: 1, idleWaitMs: 115 }, (s, req) => {
+    s.tool('in_progress')
+    return { readDiagnostics: () => ({ activeToolCount: 1, canLoadSession: true }),
+      stopExecution: async () => {
+        req.onSessionEvent({ type: 'process_exit', exit_signal: 'SIGTERM' })
+        return { confirmed: false, processTreeStopped: false }
+      } }
+  })
+  await assert.rejects(state.result, /等待原回合结束超时/)
+  assert.equal(state.starts, 1)
+  assert.equal(state.prompts.length, 0)
+  assert.equal(state.disposed, 1)
+  assert.equal(state.telemetry.diagnostic, undefined)
+})
+
+test('an original result delivered during the budget notification wins over cancellation', async t => {
+  let finish
+  const state = await execution(t, { softToolCalls: 1 }, s => {
+    s.tool('completed')
+    return { result: new Promise(resolve => { finish = resolve }) }
+  }, { telemetry: async (value, s) => {
+    if (!value.budget_wrapup_triggered || value.finished_at) return
+    await s.deliver()
+    finish({ stopReason: 'completed' })
+  } })
+  assert.deepEqual(await state.result, delivered)
+  assert.equal(state.prompts.length, 0)
+  assert.equal(state.cancels, 0)
+  assert.equal(state.telemetry.budget_wrapup_triggered, false)
+})
+
+test('manual cancellation during quiescence prevents both automatic delivery and session recovery', async t => {
+  const state = await execution(t, { softToolCalls: 1 }, s => {
+    s.tool('in_progress')
+    return { cancelTurn: () => {
+      setTimeout(() => s.controller.abort(new Error('user stop')), 40)
+      return { confirmed: true }
+    }, readDiagnostics: () => ({ canLoadSession: true, activeToolCount: 1 }) }
+  })
+  await assert.rejects(state.result, /user stop/)
+  assert.equal(state.prompts.length, 0)
+  assert.equal(state.starts, 1)
+  assert.equal(state.telemetry.salvaged_disk_result, false)
+})
+
+test('finish=length with only a draft continues once in the original session, even when the second turn is truncated', async t => {
+  const state = await execution(t, {}, async s => {
+    await s.draft()
+    return { result: Promise.resolve({ stopReason: 'completed', finish: 'length' }),
+      continuePrompt: async () => ({ stopReason: 'max-tokens' }) }
+  })
+  await assert.rejects(state.result, /max-tokens.*输出达到长度上限/)
+  assert.equal(state.prompts.length, 1)
+  assert.match(state.prompts[0], /减少思考.*完整结果 JSON/)
+  assert.equal(state.telemetry.length_continuations, 1)
+  assert.equal(state.telemetry.salvaged_disk_result, false)
+})
+
+test('truncation with saved edits still runs the existing validation repair when required', async t => {
+  const state = await execution(t, {}, async s => {
+    await s.deliver({ ...delivered, summary: 'partial' })
+    return { result: Promise.resolve({ stopReason: 'max-tokens' }) }
+  }, { validateOutput: result => { if (result.summary === 'partial') throw new Error('缺失 profiles') } })
+  assert.deepEqual(await state.result, delivered)
+  assert.equal(state.prompts.length, 1)
+  assert.match(state.prompts[0], /缺失 profiles/)
+  assert.equal(state.telemetry.repair_turns, 1)
+  assert.equal(state.telemetry.length_continuations, 0)
+})
+
+test('the hard stop also bounds a missing cancellation acknowledgement', async t => {
+  const state = await execution(t, { hardDurationMs: 165, softToolCalls: 1 }, s => {
+    s.tool('in_progress')
+    return { cancelTurn: () => new Promise(() => {}) }
+  })
+  await assert.rejects(state.result, /超过总时长上限/)
+  assert.equal(state.prompts.length, 0)
+  assert.equal(state.disposed, 1)
+})
+
+test('time budget with 13 reads waits for live thought chunks to stop before a single wrap-up', async t => {
+  const state = await execution(t, { softDurationMs: 30, progressLeaseMs: 55, streamQuietMs: 45 }, s => {
+    for (let i = 0; i < 13; i++) s.tool('completed', `r${i}`)
+    let chunks = 0, last
+    const timer = setInterval(() => {
+      s.update({ sessionUpdate: 'agent_thought_chunk', text: 'x' })
+      last = Date.now()
+      if (++chunks === 6) clearInterval(timer)
+    }, 16)
+    t.after(() => clearInterval(timer))
+    return { cancelTurn: async () => {
+      assert.equal(chunks, 6)
+      assert.ok(Date.now() - last >= 45)
+      return { confirmed: true }
+    } }
+  })
+  assert.deepEqual(await state.result, delivered)
+  assert.equal(state.prompts.length, 1)
+  assert.equal(state.telemetry.explore_tool_calls, 13)
+  assert.equal(state.telemetry.budget_wrapup_reason, 'time_budget')
+})
+
+test('a completed cancellation with a saved delivery does not run checkout preflight while a tool may be active', async t => {
+  let validations = 0
+  const state = await execution(t, { softToolCalls: 1 }, s => {
+    s.tool('in_progress')
+    return { cancelTurn: async () => {
+      await s.deliver()
+      return { confirmed: true, outcome: { stopReason: 'aborted' } }
+    } }
+  }, { validateOutput: () => { validations++ } })
+  assert.deepEqual(await state.result, delivered)
+  assert.equal(state.disposed, 1)
+  assert.equal(validations, 0)
+  assert.equal(state.prompts.length, 0)
+  assert.equal(state.telemetry.salvaged_disk_result, true)
 })
