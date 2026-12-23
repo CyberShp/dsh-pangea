@@ -7,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, realpath, lstat, writeFile, open, unlink, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { writeTaskStoreFile } from './task-store.js'
+import { mapRecords, newestFirst, WorkspaceSummaries } from './workspace-summaries.js'
 import { caseIdentity } from './case-review-projection.js'
 import { caseContentHash } from './case-review-store.js'
 import { withGitLongPaths, disabledHooksPath } from './repositories/git-environment.js'
@@ -1230,6 +1231,38 @@ export function checkInjectionResult(value, record) {
   return value
 }
 
+// Check each history row before either projecting it or passing it to the
+// shared index. Older builds may omit optional fields and entire lists.
+function validateListedBuild(build) {
+  const row = value => value && typeof value === 'object' && !Array.isArray(value)
+  const text = value => value == null || typeof value === 'string'
+  const list = (value, check) => value == null || (Array.isArray(value) && value.every(check))
+  const time = value => text(value) || Number.isFinite(value)
+  if (!row(build) || !id(build.id) || typeof build.status !== 'string' || !build.status.trim()
+    || Object.hasOwn(Object.prototype, build.status)
+    || !time(build.created_at) || !time(build.updated_at) || !text(build.error) || !text(build.pipeline_url)
+    || !list(build.notices, text)
+    || !list(build.items, item => row(item) && id(item.run_id) && id(item.task_id) && text(item.name))
+    || !list(build.repositories, repo => row(repo) && text(repo.repo_id) && text(repo.commit) && text(repo.base_commit)
+      && text(repo.remote_branch) && text(repo.personal_branch)
+      && list(repo.applied, item => row(item) && text(item.name) && list(item.files, text))
+      && list(repo.failures, item => row(item) && text(item.name) && text(item.error)))) {
+    throw serviceError('出包记录格式无效')
+  }
+  return build
+}
+
+// Retries reuse the original ID and created_at. A running retry must stay
+// visible even before its first save. Do not move receipts to another build.
+function newerAttempt(candidate, current) {
+  if (!current) return true
+  const running = activeBuildStates.has(candidate.status)
+  if (running !== activeBuildStates.has(current.status)) return running
+  const timestamp = value => typeof value === 'number' ? value : Date.parse(value)
+  const when = item => timestamp(item.updated_at) || timestamp(item.created_at) || 0
+  return when(candidate) > when(current)
+}
+
 function buildSummaryForTask(build) {
   if (!build || build.status === 'unreadable') return null
   const branch = [...new Set((build.repositories || []).map(repo => repo.remote_branch || repo.personal_branch).filter(Boolean))].join('、')
@@ -1247,35 +1280,37 @@ function buildSummaryForTask(build) {
   }
 }
 
-function taskSummary(task, { latestBuild = null, latestPushedBuild = null } = {}) {
+function taskSummary(task, { latestBuild = null, latestPushedBuild = null, overview = false } = {}) {
   if (task.status === 'unreadable') return task
   const latest = latestBuildVerifications(task, latestPushedBuild?.build_id)
   const verified = [...latest.values()].filter(isVerifiedExecution)
   const repoIds = (task.repositories || []).length
     ? task.repositories.map(repo => repo.repo_id)
     : (task.source_repositories || []).map(repo => repo.repo_id)
-  const replaceFiles = normalizeReplaceFiles(task.result?.delivery?.replace_files)
-  const markerStrings = extractMarkerStrings(task)
-  return {
-    id: task.id, run_id: task.run_id, name: task.name || task.cases?.[0]?.title || '', status: task.status, failure_phase: task.failure_phase, error: task.error,
-    created_at: task.created_at, updated_at: task.updated_at, schema_version: task.schema_version,
-    delivery_mode: normalizeDeliveryMode(task.delivery_mode),
-    build_variant: normalizeBuildVariant(task.build_variant),
-    replace_files: replaceFiles,
-    marker_strings: markerStrings,
+  const common = {
+    id: task.id, run_id: task.run_id, name: task.name || task.cases?.[0]?.title || '', status: task.status, failure_phase: task.failure_phase,
+    created_at: task.created_at, updated_at: task.updated_at,
     case_count: task.case_keys?.length ?? 0, point_count: task.result?.points?.length ?? 0,
     repo_ids: repoIds,
     result_saved: Boolean(task.result_saved),
-    result_sha256: task.result_sha256 || null,
     includable: Boolean(task.result_saved && task.generation_complete !== false && ['ready', 'pushed'].includes(task.status)),
+    passed_count: verified.filter(item => item.result === 'passed').length,
+    verified_count: verified.length,
+    infra_error_count: [...latest.values()].filter(item => item.execution_status === 'infra_error').length,
+  }
+  if (overview) return common
+  return {
+    ...common, error: task.error, schema_version: task.schema_version,
+    delivery_mode: normalizeDeliveryMode(task.delivery_mode),
+    build_variant: normalizeBuildVariant(task.build_variant),
+    replace_files: normalizeReplaceFiles(task.result?.delivery?.replace_files),
+    marker_strings: extractMarkerStrings(task),
+    result_sha256: task.result_sha256 || null,
     base_commits: Object.fromEntries((task.repositories || []).map(repo => [repo.repo_id, repo.base_commit || null])),
     analysis_commits: Object.fromEntries(
       ((task.repositories || []).length ? task.repositories : (task.source_repositories || []))
         .map(repo => [repo.repo_id, repo.analysis_commit ?? null]),
     ),
-    passed_count: verified.filter(item => item.result === 'passed').length,
-    verified_count: verified.length,
-    infra_error_count: [...latest.values()].filter(item => item.execution_status === 'infra_error').length,
     latest_build: latestBuild,
     latest_pushed_build: latestPushedBuild,
   }
@@ -1298,6 +1333,7 @@ export class FaultInjectionService {
     this.generate = generate
     this.git = git
     this.active = new Map()
+    this.summaries = new WorkspaceSummaries()
     this.queues = new Map()
     this.branchQueues = new Map()
   }
@@ -1386,33 +1422,47 @@ export class FaultInjectionService {
     if (operation && !activeBuildStates.has(build.status)) return { ...build, status: operation.status }
     return build
   }
-  async listBuilds(dataRoot, { onlyBuildId } = {}) {
+  async listBuilds(dataRoot, { onlyBuildId, overview = false } = {}) {
     const base = await this.buildsRoot(dataRoot, { create: false })
     let entries
     try { entries = await readdir(base, { withFileTypes: true }) }
     catch (error) { if (error.code === 'ENOENT') return []; throw error }
-    const builds = []
-    for (const item of entries) {
-      if (onlyBuildId && item.name !== onlyBuildId) continue
-      if (!item.isDirectory() || !id(item.name)) continue
-      try { builds.push(await this.readBuild(dataRoot, item.name)) }
-      catch (error) {
-        if (error.code === 'ENOENT') continue
-        builds.push({ id: item.name, status: 'unreadable', error: `出包记录不可读：${error.message}` })
+    const dirs = entries.filter(item => (!onlyBuildId || item.name === onlyBuildId) && item.isDirectory() && id(item.name))
+    const builds = await mapRecords(dirs, async ({ name }) => {
+      try {
+        if (!overview) return validateListedBuild(await this.readBuild(dataRoot, name))
+        const file = path.join(base, name, 'build.json')
+        return await this.summaries.read(file, async () => {
+          const build = validateListedBuild(await this.readBuild(dataRoot, name))
+          return {
+            id: build.id, status: build.status, created_at: build.created_at, updated_at: build.updated_at,
+            items: (build.items || []).map(({ run_id, task_id }) => ({ run_id, task_id })),
+            repositories: (build.repositories || []).map(({ repo_id, commit, personal_branch, remote_branch }) =>
+              ({ repo_id, commit, personal_branch, remote_branch })),
+          }
+        }, { active: () => this.active.has(this.buildKey(dataRoot, name)) })
+      } catch (error) {
+        if (error.code === 'ENOENT') return null
+        return { id: name, status: 'unreadable', error: overview ? '出包记录不可读' : `出包记录不可读：${error.message}` }
       }
-    }
-    return builds.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+    })
+    return builds.filter(Boolean).sort(newestFirst)
   }
   async taskBuildIndex(dataRoot, options) {
-    const latestAny = new Map(), latestPushed = new Map(), pushedBuilds = new Map()
     let builds = []
-    try { builds = await this.listBuilds(dataRoot, options) } catch { return { builds: [], latestAny, latestPushed, pushedBuilds } }
+    try { builds = await this.listBuilds(dataRoot, options) } catch { /* Details remain available if build storage is unavailable. */ }
+    return this.#indexBuilds(builds)
+  }
+  #indexBuilds(builds, overview = false) {
+    const latestAny = new Map(), latestPushed = new Map(), pushedBuilds = new Map()
+    const latestAttempt = overview ? new Map() : undefined
     for (const build of builds) {
       const summary = buildSummaryForTask(build)
       if (!summary) continue
       for (const item of Array.isArray(build.items) ? build.items : []) {
         const taskKey = `${item.run_id}\0${item.task_id}`
         if (!latestAny.has(taskKey)) latestAny.set(taskKey, summary)
+        if (latestAttempt && newerAttempt(summary, latestAttempt.get(taskKey))) latestAttempt.set(taskKey, summary)
         if (build.status === 'pushed') {
           if (!latestPushed.has(taskKey)) latestPushed.set(taskKey, summary)
           const list = pushedBuilds.get(taskKey) || []
@@ -1421,7 +1471,7 @@ export class FaultInjectionService {
         }
       }
     }
-    return { builds, latestAny, latestPushed, pushedBuilds }
+    return { builds, latestAny, latestPushed, pushedBuilds, ...(overview ? { latestAttempt } : {}) }
   }
   async collectRecordedInjectionCommits(dataRoot, repoId, { includeRestore = false, limit = 64 } = {}) {
     const root = await realpath(dataRoot)
@@ -1480,11 +1530,11 @@ export class FaultInjectionService {
     }
     return matched
   }
-  async read(dataRoot, runId, taskId, { buildIndex = null } = {}) {
-    const directory = await this.directory(dataRoot, runId, taskId)
+  async #readTaskRecord(dataRoot, runId, taskId, directory, { overview = false } = {}) {
     // Tasks written before result_saved existed (or aborted right after result.json
     // landed on disk) still expose their saved result for revalidate / reuse.
     const withSavedResult = async value => {
+      if (overview) return value
       const savedFile = await this.resolveSavedResultFile(directory)
       if (savedFile) {
         value.result_saved = true
@@ -1506,6 +1556,11 @@ export class FaultInjectionService {
       const operation = this.active.get(this.key(dataRoot, runId, taskId))
       if (operation && !activeStates.has(record.status)) record = { ...record, status: operation.status }
     }
+    return record
+  }
+  async read(dataRoot, runId, taskId, { buildIndex = null } = {}) {
+    const directory = await this.directory(dataRoot, runId, taskId)
+    const record = await this.#readTaskRecord(dataRoot, runId, taskId, directory)
     const index = buildIndex || await this.taskBuildIndex(dataRoot)
     const taskKey = `${runId}\0${taskId}`
     const latestPushed = index.latestPushed.get(taskKey) || null
@@ -1531,23 +1586,66 @@ export class FaultInjectionService {
     return records.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
   }
   async listAll(dataRoot) {
+    return this.#workspaceTasks(dataRoot, await this.taskBuildIndex(dataRoot), false)
+  }
+  async listWorkspace(dataRoot, { overview = false } = {}) {
+    // Both columns must refer to the same build snapshot, even during a push.
+    const builds = await this.listBuilds(dataRoot, { overview })
+    const tasks = await this.#workspaceTasks(dataRoot, this.#indexBuilds(builds, overview), overview)
+    return { tasks, builds }
+  }
+  async #workspaceTasks(dataRoot, index, overview) {
     const root = await realpath(dataRoot)
-    const index = await this.taskBuildIndex(dataRoot)
-    let entries
-    try { entries = await readdir(path.join(root, '.pangea', 'fault-injection'), { withFileTypes: true }) }
-    catch (error) { if (error.code === 'ENOENT') return []; throw error }
-    const tasks = []
-    for (const item of entries) {
-      if (!item.isDirectory() || !id(item.name)) continue
-      for (const task of await this.list(dataRoot, item.name, { buildIndex: index })) {
-        const taskKey = `${task.run_id}\0${task.id}`
-        tasks.push(taskSummary(task, {
-          latestBuild: index.latestPushed.get(taskKey) || index.latestAny.get(taskKey) || null,
-          latestPushedBuild: index.latestPushed.get(taskKey) || null,
-        }))
+    const base = path.join(root, '.pangea', 'fault-injection')
+    const directories = async dir => {
+      try {
+        if (!inside(root, await realpath(dir))) throw serviceError('打桩任务目录越出数据目录')
+        const entries = await readdir(dir, { withFileTypes: true })
+        return entries.filter(entry => entry.isDirectory() && id(entry.name))
+      } catch (error) {
+        if (error.code === 'ENOENT') return []
+        throw error
       }
     }
-    return tasks.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+    const runs = await mapRecords(await directories(base), async ({ name: runId }) => {
+      const entries = await directories(path.join(base, runId))
+      return entries.map(({ name: taskId }) => ({ runId, taskId }))
+    })
+    const tasks = await mapRecords(runs.flat(), async ({ runId, taskId }) => {
+      try {
+        const taskKey = `${runId}\0${taskId}`
+        const latestPushedBuild = index.latestPushed.get(taskKey) || null
+        const latestBuild = latestPushedBuild || index.latestAny.get(taskKey) || null
+        if (!overview) {
+          const task = await this.read(dataRoot, runId, taskId, { buildIndex: index })
+          return taskSummary(task, { latestBuild, latestPushedBuild })
+        }
+        const directory = path.join(base, runId, taskId)
+        // A new push changes which verification receipts count, even if the
+        // task itself did not change. Attach changing build labels after lookup.
+        const row = await this.summaries.read(path.join(directory, 'task.json'), async () => {
+          const task = await this.#readTaskRecord(dataRoot, runId, taskId, directory, { overview })
+          if (typeof task.status !== 'string' || !task.status || task.status === 'unreadable') throw serviceError('记录不可读')
+          const summary = taskSummary(task, { latestPushedBuild, overview })
+          if (typeof summary.name !== 'string' || summary.repo_ids.some(id => id != null && typeof id !== 'string')) {
+            throw serviceError('记录不可读')
+          }
+          return { ...summary, generation_complete: task.generation_complete }
+        }, { revision: latestPushedBuild?.build_id, active: () => this.active.has(this.key(dataRoot, runId, taskId)) })
+        // Legacy files may have landed independently of task.json. Recheck
+        // presence on refresh, without hashing the full result on the list page.
+        const { generation_complete, ...summary } = row
+        if (!summary.result_saved && generation_complete !== false && ['ready', 'pushed'].includes(summary.status)) {
+          summary.result_saved = summary.includable = Boolean(await this.resolveSavedResultFile(directory))
+        }
+        return { ...summary, latest_build: latestBuild, latest_pushed_build: latestPushedBuild,
+          latest_attempt: index.latestAttempt.get(taskKey) || null }
+      } catch (error) {
+        if (error.code === 'ENOENT') return null
+        return { id: taskId, run_id: runId, status: 'unreadable', error: overview ? '记录不可读' : `记录不可读：${error.message}` }
+      }
+    })
+    return tasks.filter(Boolean).sort(newestFirst)
   }
   async configurePipeline(dataRoot, runId, taskId, value) {
     const url = validateHttpPipelineUrl(value)
@@ -2142,8 +2240,7 @@ export class FaultInjectionService {
   }
   async buildContext(dataRoot) {
     const root = await realpath(dataRoot)
-    const tasks = await this.listAll(dataRoot)
-    const builds = await this.listBuilds(dataRoot)
+    const { tasks, builds } = await this.listWorkspace(dataRoot)
     const includableSet = new Set(tasks.filter(task => task.includable).map(task => `${task.run_id}\0${task.id}`))
     const pushedItemsByRepoSet = {}
     let defaultItems = []

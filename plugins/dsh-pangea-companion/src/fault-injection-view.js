@@ -37,11 +37,6 @@ function buildForm(task, selected) {
   }
 }
 
-function verificationForm(task, buildId, caseKey) {
-  const saved = latestBuildVerifications(task, buildId).get(caseKey)
-  return { result: 'not_run', hits: '', notes: '', ...saved, case_key: caseKey }
-}
-
 const PANEL_CSS = `
         .pangea-injection-panel { min-width: 0; font-size: 14px; color: var(--pangea-ink, #1d232a); }
         .pangea-injection-panel.is-standalone { background: transparent; border: 0; padding: 0; box-shadow: none; }
@@ -96,6 +91,17 @@ const PANEL_CSS = `
         .pangea-fi-table th { color: var(--pangea-muted, #5e6773); font-weight: 600; background: var(--pangea-subtle, #f8f9fb); }
         .pangea-fi-table td button.link-btn { min-height: 0; padding: 0; border: 0; background: transparent; color: var(--pangea-red, #b62836); font-weight: 600; text-align: left; }
         .pangea-fi-table small { display: block; margin-top: 4px; color: var(--pangea-muted, #5e6773); }
+        .pangea-fi-overview { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+        .pangea-injection-panel .pangea-fi-overview button { margin: 0; display: inline-flex; align-items: center; gap: 8px; }
+        .pangea-injection-panel .pangea-fi-overview button[aria-pressed=true] { color: var(--pangea-red,#b62836); border-color: currentColor; background: var(--pangea-red-soft,#fbf0f2); }
+        .pangea-fi-overview b { font-variant-numeric: tabular-nums; }
+        .pangea-fi-refresh { margin: 0 0 12px; color: var(--pangea-muted,#5e6773); font-size: 12px; }
+        .pangea-fi-pager { margin: 12px 0; display: flex; justify-content: flex-end; align-items: center; gap: 8px; font-size: 13px; }
+        .pangea-fi-pager span { margin-right: auto; }
+        .pangea-fi-home-list { overflow-x: auto; }
+        .pangea-fi-home-list table { min-width: 780px; }
+        .pangea-fi-home-list td:first-child { width: 24%; }
+        .pangea-fi-home-list td > small { line-height: 1.5; }
         .pangea-fi-inline-list { margin: 4px 0 0; padding-left: 18px; line-height: 1.65; }
         .pangea-fi-inline-list li { margin: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
         .pangea-fi-picker { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 1.85fr); gap: 20px; margin: 16px 0; align-items: start; }
@@ -136,13 +142,69 @@ const grid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(mi
 
 const itemKey = (runId, taskId) => `${runId}\0${taskId}`
 
-async function injectionRequest(input) {
+async function injectionRequest(input, signal) {
   const url = '/api/pangea-companion/fault-injection'
   const response = await fetch(input.action ? url : `${url}?${new URLSearchParams(input)}`, input.action
-    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) } : {})
+    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) } : { signal })
   const value = await response.json()
   if (!response.ok || value.status === 'error') throw new Error(value.error || '打桩操作失败')
   return value
+}
+
+// Refresh only after the previous read has settled. A hidden page or a write
+// cancels the outstanding read before it can overwrite a newer server reply.
+function useInjectionRead(React, { query, visible, reload, select, active, interval = 1000 }) {
+  const key = JSON.stringify(query)
+  const [snapshot, setSnapshot] = React.useState(null)
+  const [retry, setRetry] = React.useState(0)
+  const current = React.useRef(null)
+  const publish = data => setSnapshot({ key, data, updated: new Date() })
+  React.useEffect(() => {
+    if (!visible) return
+    const controller = new AbortController()
+    const { signal } = controller
+    current.current = controller
+    let timer
+    let running = Boolean(query.build_id)
+    const read = async () => {
+      if (signal.aborted) return
+      try {
+        const value = await injectionRequest(query, signal)
+        if (signal.aborted) return
+        const data = select(value)
+        running = active(data)
+        publish(data)
+        if (running) timer = setTimeout(read, interval)
+      } catch (reason) {
+        if (signal.aborted) return
+        setSnapshot(prev => ({ ...(prev?.key === key ? prev : {}), key, error: reason.message || '读取失败' }))
+        if (running) timer = setTimeout(read, 4000)
+      }
+    }
+    void read()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [key, visible, reload, retry])
+  return {
+    ...(snapshot?.key === key ? snapshot : {}),
+    stop: () => current.current?.abort(),
+    publish,
+    retry: () => setRetry(count => count + 1),
+  }
+}
+
+function readFailure(h, snapshot, disabled = false) {
+  return snapshot.error ? h('div', { key: 'read-error', className: 'pangea-fi-banner warn', role: 'alert' },
+    h('span', null, snapshot.data ? '刷新失败，保留上次结果。' : '读取失败。', snapshot.error),
+    h('button', { type: 'button', disabled, onClick: snapshot.retry }, '重试读取')) : null
+}
+
+const PAGE_SIZE = 25
+function pageControls(h, count, page, change, label) {
+  if (count <= PAGE_SIZE) return null
+  return h('nav', { className: 'pangea-fi-pager', 'aria-label': label },
+    h('span', null, `第 ${page * PAGE_SIZE + 1}–${Math.min((page + 1) * PAGE_SIZE, count)} 条，共 ${count} 条`),
+    h('button', { type: 'button', disabled: page === 0, onClick: () => change(page - 1) }, '上一页'),
+    h('button', { type: 'button', disabled: (page + 1) * PAGE_SIZE >= count, onClick: () => change(page + 1) }, '下一页'))
 }
 
 const buildCommitDraft = (sourceConfig, fallbackMessage = '') => {
@@ -461,108 +523,160 @@ export function createFaultInjectionPanel(React) {
 
 export function createFaultInjectionTaskDetail(React) {
   const h = React.createElement
-  return function FaultInjectionTaskDetail({ runId, taskId, inspect = false, dataRoot, cwd, onSwitch, onOpenBuild, onOpenLiveVerification }) {
+  return function FaultInjectionTaskDetail({ runId, taskId, inspect = false, dataRoot, cwd, visible = true, reload = 0, initialBuildId, initialCaseKey, handoffId, onSwitch, onOpenBuild, onOpenLiveVerification }) {
     const [reuse, setReuse] = React.useState(null)
-    const [task, setTask] = React.useState(null)
+    const [historyPage, setHistoryPage] = React.useState(0)
     const [profileKey, setProfileKey] = React.useState('')
-    const drafts = React.useRef({})
-    const buildDrafts = React.useRef(new Map())
+    const [selection, setSelection] = React.useState(null)
+    const [drafts, setDrafts] = React.useState(() => new Map())
+    const [buildDrafts, setBuildDrafts] = React.useState(() => new Map())
     const [notice, setNotice] = React.useState('')
     const [error, setError] = React.useState('')
     const [working, setWorking] = React.useState(false)
-    const [build, setBuild] = React.useState({ url: '', package_id: '', package_sha256: '', notes: '' })
-    const [verification, setVerification] = React.useState({ case_key: '', result: 'not_run', hits: '', notes: '' })
-    const [logText, setLogText] = React.useState('')
     const scope = JSON.stringify([runId, taskId, dataRoot, cwd])
-    const request = payload => injectionRequest({ run_id: runId, ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}), task_id: taskId, ...payload })
+    const handoff = JSON.stringify([scope, handoffId, initialBuildId, initialCaseKey])
+    const query = { run_id: runId, ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}), task_id: taskId }
+    const request = payload => injectionRequest({ ...query, ...payload })
+    const snapshot = useInjectionRead(React, {
+      query, visible: visible && !working, reload: JSON.stringify([reload, handoff]), active: busy,
+      select: ({ task }) => {
+        if (!task || task.id !== taskId || (task.run_id && task.run_id !== runId)) throw new Error('打桩任务与当前分析不匹配。')
+        return task
+      },
+    })
+    const task = snapshot.data
+    const activeAction = React.useRef(0)
     React.useEffect(() => {
-      let live = true
-      request().then(value => { if (live) setTask(value.task) }).catch(reason => { if (live) setError(reason.message) })
-      return () => { live = false }
+      setWorking(false)
+      setSelection(null)
+      setBuildDrafts(new Map())
+      setDrafts(new Map())
+      return () => { activeAction.current++ }
     }, [scope])
+    React.useEffect(() => {
+      setHistoryPage(0)
+      setError('')
+      setNotice('')
+    }, [handoff])
     React.useEffect(() => {
       let live = true
       setReuse(null)
-      if (inspect && task?.result_saved && !busy(task)) {
+      if (visible && inspect && task?.result_saved && !busy(task)) {
         request({ action: 'inspect-reuse' }).then(value => { if (live) setReuse(value.plan) })
           .catch(reason => { if (live) setError(reason.message) })
       }
       return () => { live = false }
-    }, [scope, inspect, task?.result_saved, task?.status, task?.build_variant])
+    }, [scope, visible, inspect, task?.result_saved, task?.status, task?.build_variant])
     const running = busy(task)
-    React.useEffect(() => {
-      if (!running) return
-      let live = true, pending = false
-      const timer = setInterval(async () => {
-        if (pending) return
-        pending = true
-        try { const value = await request(); if (live) setTask(value.task) }
-        catch (reason) { if (live) setError(reason.message) }
-        finally { pending = false }
-      }, 1000)
-      return () => { live = false; clearInterval(timer) }
-    }, [scope, running])
-    React.useEffect(() => {
-      if (!task) return
-      const taskPushedBuilds = Array.isArray(task.pushed_builds) && task.pushed_builds.length
-        ? task.pushed_builds
-        : (task.latest_pushed_build ? [task.latest_pushed_build] : [])
-      const selected = taskPushedBuilds[0]
-      drafts.current = {}
-      buildDrafts.current.clear()
-      setBuild(buildForm(task, selected))
-      setVerification(verificationForm(task, selected?.build_id, task.case_keys?.[0] || ''))
-      setLogText('')
-    }, [task?.id, task?.latest_pushed_build?.build_id])
     const act = async (action, extra = {}) => {
+      const version = ++activeAction.current
+      snapshot.stop()
       setWorking(true); setError(''); setNotice('')
       try {
         const value = await request({ action, ...extra })
+        if (version !== activeAction.current) return
         if (action === 'inspect-reuse') { setReuse(value.plan); return }
         if (value.task.id !== taskId) { onSwitch(value.task); return }
-        setTask(value.task)
+        snapshot.publish(value.task)
+        if (action === 'verify') {
+          setDrafts(previous => {
+            const next = new Map(previous)
+            next.delete(draftKey(extra.verification.case_key))
+            return next
+          })
+          setBuildDrafts(previous => new Map(previous).set(buildId, { logText: previous.get(buildId)?.logText }))
+        }
         if (['configure', 'verify'].includes(action)) setNotice('已保存')
-      } catch (reason) { setError(reason.message) }
-      finally { setWorking(false) }
+      } catch (reason) { if (version === activeAction.current) setError(reason.message) }
+      finally {
+        if (version === activeAction.current) {
+          setWorking(false)
+          snapshot.retry()
+        }
+      }
     }
     const { field, renderSteps, renderPoints } = viewHelpers(h, { working, openPoints: true })
     const banners = [
+      readFailure(h, snapshot, working),
       error ? h('div', { key: 'error', role: 'alert', className: 'pangea-fi-banner danger' }, h('span', null, error)) : null,
       notice ? h('div', { key: 'notice', role: 'status', className: 'pangea-fi-banner good' }, h('span', null, notice)) : null,
     ]
     if (!task) return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-task' }, h('style', null, PANEL_CSS),
-      ...banners, error ? null : h('p', { role: 'status' }, '正在读取打桩任务…'))
+      ...banners, snapshot.error ? null : h('p', { role: 'status' }, '正在读取打桩任务…'))
     const profiles = Array.isArray(task.result?.profiles) ? task.result.profiles : []
     const profile = profiles.find(item => item.case_key === profileKey) || profiles[0]
     const includable = Boolean(task.result_saved && task.generation_complete !== false && ['ready', 'pushed'].includes(task.status))
     const pushedBuilds = Array.isArray(task.pushed_builds) && task.pushed_builds.length
       ? task.pushed_builds
       : (task.latest_pushed_build ? [task.latest_pushed_build] : [])
-    const selectedPushedBuild = pushedBuilds.find(item => item.build_id === build.build_id)
-    const currentResults = latestBuildVerifications(task, selectedPushedBuild?.build_id)
-    const passedCount = [...currentResults.values()].filter(item => isVerifiedExecution(item) && item.result === 'passed').length
-    const branchText = selectedPushedBuild?.branch || (!pushedBuilds.length ? task.branch : '')
+    // The handoff selects a build and case even when two consecutive visits
+    // have the same target. Only local edits override a refreshed receipt.
+    const cursor = selection?.handoff === handoff ? selection : null
+    const buildId = cursor?.buildId || initialBuildId || pushedBuilds[0]?.build_id || ''
+    const selectedPushedBuild = pushedBuilds.find(item => item.build_id === buildId)
+    const needsBuild = Boolean(buildId && !selectedPushedBuild)
+    const requestedCase = cursor?.caseKey ?? (initialCaseKey || task.case_keys[0] || '')
+    const caseKey = task.case_keys.includes(requestedCase) ? requestedCase : ''
+    const currentResults = needsBuild ? new Map() : latestBuildVerifications(task, buildId)
+    const draftKey = key => JSON.stringify([buildId, key])
+    const build = needsBuild ? { build_id: '', url: '', package_id: '', package_sha256: '', notes: '' }
+      : buildDrafts.get(buildId)?.build ?? buildForm(task, selectedPushedBuild)
+    const logText = needsBuild ? '' : buildDrafts.get(buildId)?.logText || ''
+    const verification = {
+      result: 'not_run', hits: '', notes: '',
+      ...(!needsBuild && caseKey ? drafts.get(draftKey(caseKey)) ?? currentResults.get(caseKey) : null),
+      case_key: caseKey,
+    }
+    const select = (key, id = buildId) => setSelection({ handoff, buildId: id, caseKey: key })
+    const updateBuild = patch => {
+      select(caseKey)
+      setBuildDrafts(previous => new Map(previous).set(buildId, { ...previous.get(buildId), ...patch }))
+    }
+    const setBuild = build => updateBuild({ build })
+    const setLogText = logText => updateBuild({ logText })
+    const setVerification = (value, entries = [value]) => {
+      select(value.case_key)
+      setDrafts(previous => {
+        const next = new Map(previous)
+        for (const entry of entries) next.set(draftKey(entry.case_key), entry)
+        return next
+      })
+    }
+    const history = Array.isArray(task.verification) ? task.verification : []
+    const historyIndex = Math.min(historyPage, Math.max(0, Math.ceil(history.length / PAGE_SIZE) - 1))
+    const historyEnd = history.length - historyIndex * PAGE_SIZE
+    const verificationSource = receipt => {
+      const buildId = receipt?.build?.build_id
+      if (!onOpenLiveVerification || !receipt?.source_verify_id || !buildId || task.id !== taskId || task.run_id !== runId
+          || !task.case_keys.includes(receipt.case_key) || !pushedBuilds.some(item => item.build_id === buildId)) return null
+      return h('button', { type: 'button', className: 'btn', disabled: working,
+        onClick: () => onOpenLiveVerification({ mode: 'view_verification', verifyId: receipt.source_verify_id,
+          runId, faultInjectionTaskId: taskId, faultInjectionBuildId: buildId, caseKeys: [receipt.case_key] }),
+      }, '查看来源核验')
+    }
+    const passedCount = task.case_keys.filter(key => isVerifiedExecution(currentResults.get(key)) && currentResults.get(key).result === 'passed').length
+    const branchText = selectedPushedBuild?.branch || (!needsBuild && !pushedBuilds.length ? task.branch : '')
     const canVerify = Boolean(includable || pushedBuilds.length || (task.repositories || []).some(repo => repo.commit))
-    const activeCommits = selectedPushedBuild?.commits
+    const activeCommits = needsBuild ? [] : selectedPushedBuild?.commits
       || (!pushedBuilds.length && task.build?.commits)
       || (task.repositories || []).filter(repo => repo.commit).map(repo => ({ repo_id: repo.repo_id, commit: repo.commit }))
-    const draftKey = (key, buildId = build.build_id) => JSON.stringify([scope, buildId || '', key])
-    const changeVerification = (key, buildId = build.build_id) => {
-      if (verification.case_key) drafts.current[draftKey(verification.case_key)] = verification
-      setVerification(drafts.current[draftKey(key, buildId)] ?? verificationForm(task, buildId, key))
-    }
     return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-task' }, h('style', null, PANEL_CSS),
       ...banners,
       h('div', { className: 'pangea-fi-task-card' },
+        requestedCase && !caseKey ? h('div', { className: 'pangea-fi-banner warn', role: 'alert' },
+          `当前任务没有用例 ${requestedCase}，请重新选择。`) : null,
+        needsBuild ? h('div', { className: 'pangea-fi-banner warn', role: 'alert' },
+          `未找到原核验对应的构建 ${buildId}。`, pushedBuilds.length ? '如需查看其他构建，请手动选择。' : '当前没有可选构建。') : null,
+        running && snapshot.updated ? h('div', { className: 'pangea-fi-refresh' }, '运行中 · 自动刷新 · 最近同步 ', snapshot.updated.toLocaleTimeString()) : null,
         h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
           h('div', null,
             h('h3', { style: { margin: 0 } }, `正在查看：${task.name || task.cases?.[0]?.title || '打桩任务'}`),
             h('p', { className: 'b05-subtle', style: { margin: '6px 0 0', fontSize: 13 } },
-              `${task.case_keys.length} 条用例 · ${task.result?.points?.length || 0} 个桩点 · 当前构建 ${passedCount}/${task.case_keys.length} 通过`,
+              `${task.case_keys.length} 条用例 · ${task.result?.points?.length || 0} 个桩点 · ${needsBuild ? '尚未选择构建' : `当前构建 ${passedCount}/${task.case_keys.length} 通过`}`,
               branchText ? h(React.Fragment, null, ' · 个人分支 ', h('code', null, branchText)) : null)),
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
             h('span', { role: 'status', className: `pangea-fi-status-pill ${statusTone(task.status)}` }, task.status === 'failed' && task.failure_phase === 'preparing' ? '准备源码失败' : INJECTION_STATUS_LABELS[task.status] || task.status),
-            includable && onOpenLiveVerification ? h('button', { type: 'button', className: 'primary', disabled: working, onClick: () => onOpenLiveVerification({ mode: 'fault_injection', runId, faultInjectionTaskId: task.id, taskBuildId: selectedPushedBuild?.build_id, name: `核验 · ${task.name || task.id}` }) }, '烧包后去真机核验') : null,
+            includable && onOpenLiveVerification ? h('button', { type: 'button', className: 'primary', disabled: working || needsBuild, onClick: () => onOpenLiveVerification({ mode: 'fault_injection', runId, faultInjectionTaskId: task.id, taskBuildId: selectedPushedBuild?.build_id, name: `核验 · ${task.name || task.id}` }) }, '烧包后去真机核验') : null,
             busy(task) ? h('button', { type: 'button', className: 'btn', disabled: working, onClick: () => act('cancel') }, '停止本次操作') : null)),
         task.error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger', style: { display: 'block' } },
           h('p', { style: { margin: 0, fontWeight: 600 } }, task.failure_phase === 'preparing' ? '准备源码失败，尚未开始生成打桩修改。' : '本次操作未完成。'),
@@ -658,26 +772,20 @@ export function createFaultInjectionTaskDetail(React) {
                 verifyInfo.safe_relink_cmd ? h('button', { type: 'button', style: { minHeight: 30, padding: '3px 10px', fontSize: 12, marginLeft: 0 }, onClick: () => copyText(verifyInfo.safe_relink_cmd, '已复制盒上临时安全重链代理命令') }, '复制：盒上临时安全重链命令（可选 · 重启还原）') : null)) : null)
         })() : null,
         !includable && !busy(task) && task.schema_version === 1 ? h('div', { role: 'status', className: 'pangea-fi-banner warn' }, '此历史任务缺少可复用的结构化修改记录，请按当前最新代码重新生成。') : null,
-        canVerify ? h('details', { key: `verification:${task.id}`, style: { marginTop: 12 } },
+        canVerify ? h('details', { key: handoff, open: Boolean(initialBuildId) || undefined, style: { marginTop: 12 } },
           h('summary', null, '构建包与验证记录'),
           h('p', { className: 'b05-subtle', style: { fontSize: 12 } },
             '当前关联提交：',
-            activeCommits.map(item => `${item.repo_id} ${String(item.commit || '').slice(0, 12)}`).join('、'),
+            needsBuild ? '未选择构建' : activeCommits.map(item => `${item.repo_id} ${String(item.commit || '').slice(0, 12)}`).join('、') || '未记录',
             '。烧包测试后，在这里记录验证结果。'),
-          pushedBuilds.length > 1 ? h('label', { className: 'pangea-fi-field', style: { marginBottom: 8 } },
+          pushedBuilds.length > 1 || (needsBuild && pushedBuilds.length) ? h('label', { className: 'pangea-fi-field', style: { marginBottom: 8 } },
             h('span', null, '验证对应构建'),
             h('select', {
               'aria-label': '验证对应构建',
               value: selectedPushedBuild?.build_id || '',
               disabled: working,
               onChange: event => {
-                const nextId = event.target.value
-                const matched = pushedBuilds.find(item => item.build_id === nextId)
-                buildDrafts.current.set(build.build_id, { build, logText })
-                const draft = buildDrafts.current.get(nextId)
-                setBuild(draft?.build ?? buildForm(task, matched))
-                changeVerification(verification.case_key, nextId)
-                setLogText(draft?.logText ?? '')
+                select(caseKey, event.target.value)
                 setNotice('')
                 setError('')
               },
@@ -686,7 +794,8 @@ export function createFaultInjectionTaskDetail(React) {
               ...pushedBuilds.map(item => h('option', { key: item.build_id, value: item.build_id },
                 `${item.build_id} (${(item.commits || []).map(c => `${c.repo_id} ${String(c.commit || '').slice(0, 8)}`).join(', ')})`)),
             ]),
-            !selectedPushedBuild ? h('span', { role: 'status', style: { fontSize: 12, color: '#8c5a12', marginTop: 4 } }, '本任务存在多个已推送构建，请先明确选择本次验证对应的构建，再保存记录。') : null) : null,
+            !selectedPushedBuild ? h('span', { role: 'status', style: { fontSize: 12, color: '#8c5a12', marginTop: 4 } }, '请先选择对应的已推送构建，再保存记录。') : null) : null,
+          selectedPushedBuild && pushedBuilds.length === 1 ? h('p', { className: 'b05-subtle' }, '当前构建 ', h('code', null, selectedPushedBuild.build_id)) : null,
           h('div', { style: grid }, field('构建链接', build.url, value => setBuild({ ...build, url: value })), field('个人包名称或版本', build.package_id, value => setBuild({ ...build, package_id: value })), field('包 SHA256（可选）', build.package_sha256, value => setBuild({ ...build, package_sha256: value }))),
           h('details', { style: { margin: '4px 0 12px' } },
             h('summary', null, '从执行日志自动填充'),
@@ -710,10 +819,8 @@ export function createFaultInjectionTaskDetail(React) {
                   return
                 }
                 setError('')
-                if (verification.case_key) drafts.current[draftKey(verification.case_key)] = verification
-                for (const entry of parsed.entries) drafts.current[draftKey(entry.case_key)] = entry
                 const target = parsed.entries.find(item => item.case_key === verification.case_key) || parsed.entries[0]
-                setVerification(target)
+                setVerification(target, parsed.entries)
                 setNotice(`已从日志自动填充 ${parsed.matchedCount} 条用例结果，请核对后点击“保存构建与验证记录”`)
               } }, '解析日志填充')))),
           selectedPushedBuild && verification.case_key && onOpenLiveVerification ? h('button', {
@@ -723,8 +830,9 @@ export function createFaultInjectionTaskDetail(React) {
           }, '只复测这一条') : null,
           h('div', { style: grid },
             h('label', { className: 'pangea-fi-field' }, h('span', null, '验证用例'), h('select', { 'aria-label': '验证用例', value: verification.case_key, onChange: event => {
-              changeVerification(event.target.value)
-            } }, task.cases.map(item => h('option', { key: item.case_key, value: item.case_key }, readable(item.title))))),
+              select(event.target.value)
+            } }, !verification.case_key ? h('option', { value: '', disabled: true }, '请选择验证用例') : null,
+              task.cases.map(item => h('option', { key: item.case_key, value: item.case_key }, readable(item.title))))),
             h('label', { className: 'pangea-fi-field' }, h('span', null, '实际结果'), h('select', { 'aria-label': '实际结果', value: verification.execution_status === 'infra_error' ? 'infra_error' : verification.result, onChange: event => {
               if (event.target.value === 'infra_error') {
                 setVerification({ ...verification, result: 'failed', execution_status: 'infra_error', risk_verdict: 'unknown' })
@@ -744,8 +852,8 @@ export function createFaultInjectionTaskDetail(React) {
             field('桩点实际命中', verification.hits, value => setVerification({ ...verification, hits: value }))),
           verification.result === 'passed' ? h('p', null, '逐笔核对时，命中行和业务记录需带同一请求号，例如 request_id=21 A=1 和 request_id=21 expected=222 actual=222。整批观测可直接填写桩点次数和业务结果。') : null,
           field('验证现象与记录', verification.notes, value => setVerification({ ...verification, notes: value }), { multiline: true }),
-          h('button', { type: 'button', className: 'btn primary', disabled: working || busy(task), onClick: () => {
-            if (pushedBuilds.length && !selectedPushedBuild) {
+          h('button', { type: 'button', className: 'btn primary', disabled: working || busy(task) || needsBuild || !verification.case_key, onClick: () => {
+            if (needsBuild) {
               setError('本打桩任务存在多个已推送构建，请先在上方“验证对应构建”中选择本次验证对应的构建后再保存。')
               return
             }
@@ -755,19 +863,24 @@ export function createFaultInjectionTaskDetail(React) {
             else delete buildPayload.build_id
             return act('verify', { build_id: explicitBuildId, build: buildPayload, verification })
           } }, '保存构建与验证记录'),
-          task.verification.length ? h('ul', { className: 'pangea-fi-records pangea-fi-scroll', 'aria-label': '验证历史' }, [...task.verification].reverse().map((original, index) => {
+          history.length ? h(React.Fragment, null,
+            h('h4', null, '全部构建的验证历史（', history.length, '）'),
+            pageControls(h, history.length, historyIndex, setHistoryPage, '验证历史分页'),
+            h('ul', { className: 'pangea-fi-records pangea-fi-scroll', 'aria-label': '验证历史' },
+              history.slice(Math.max(0, historyEnd - PAGE_SIZE), historyEnd).reverse().map((original, index) => {
             const value = reviewVerification(task, original)
             const legacyLabel = value.evidence_pending ? '原记录为通过，实测证据不足，待重新核验'
               : value.execution_status === 'infra_error' ? '结论待定' : ({ passed: '通过', failed: '失败', not_triggered: '目标故障未触发', not_run: '未执行' })[value.result] || value.result
             const dimLabel = value.execution_status === 'infra_error'
               ? '执行/清理异常'
               : ({ confirmed: '风险实锤', excluded: '实测排除', not_triggered: '桩未命中', blocked: '环境阻断', unknown: '结论待定' })[value.risk_verdict] || ''
-            return h('li', { key: index }, `${value.at} · ${readable(task.cases.find(item => item.case_key === value.case_key)?.title || value.case_key)} · ${legacyLabel} · ${value.hits}${dimLabel ? ` · ${dimLabel}` : ''}`,
+            return h('li', { key: historyEnd - index }, `${value.at} · ${readable(task.cases.find(item => item.case_key === value.case_key)?.title || value.case_key)} · ${legacyLabel} · ${value.hits}${dimLabel ? ` · ${dimLabel}` : ''}`,
               value.request_binding ? h('p', null, bindingSummary(value.request_binding)) : null,
               value.notes ? h('details', null, h('summary', null, '查看验证记录'), h('pre', null, value.notes)) : null,
               h('p', { className: 'b05-subtle', style: { fontSize: 12 } }, `构建：${value.build?.build_id || '未绑定'}；验证包：${value.build?.package_id || '未填写'}；提交：${(value.build?.commits || []).map(repo => `${repo.repo_id} ${String(repo.commit || '').slice(0, 12)}`).join('、')}`),
+              verificationSource(original),
               value.build?.url ? h('a', { href: value.build.url, target: '_blank', rel: 'noreferrer' }, '查看本次构建') : null)
-          })) : null) : null,
+          }))) : null) : null,
         task.result?.summary ? h('details', null, h('summary', null, '修改摘要与用例'), h('div', { className: 'pangea-fi-scroll' }, h('p', { style: { whiteSpace: 'pre-wrap' } }, readable(task.result.summary)), h('p', { style: { fontSize: 12, color: '#5e6773' } }, task.cases.map(item => readable(item.title)).join('、')))) : null,
         task.result?.points?.length ? h('details', null, h('summary', null, `桩点说明（${task.result.points.length}）`), h('div', { className: 'pangea-fi-scroll' }, renderPoints(task.result.points))) : null,
         profiles.length ? h('details', { key: `profiles:${task.id}` }, h('summary', null, `逐用例执行说明（${profiles.length}）`),
@@ -810,74 +923,139 @@ export function createFaultInjectionTaskDetail(React) {
   }
 }
 
+// A retry of an earlier build can be active while the most recent push
+// remains the source of the verification counts.
+const latestAttempt = task => busy(task.latest_attempt) ? task.latest_attempt
+  : busy(task.latest_build) ? task.latest_build : task.latest_attempt || task.latest_build
+const inProgress = task => busy(task) || busy(latestAttempt(task))
+const overviewSections = [
+  ['all', '全部'], ['active', '进行中'], ['attention', '需处理'], ['ready', '待出包'],
+  ['verify', '待核验'], ['passed', '全部通过'], ['other', '其他'],
+]
+
+function overviewStage(task) {
+  if (inProgress(task)) return 'active'
+  if ([task.status, latestAttempt(task)?.status].some(state => statusTone(state) === 'danger')) return 'attention'
+  if (task.latest_pushed_build?.build_id) {
+    if (task.infra_error_count || task.verified_count > task.passed_count) return 'attention'
+    return task.case_count > 0 && task.passed_count === task.case_count && task.verified_count === task.case_count ? 'passed' : 'verify'
+  }
+  return task.includable ? 'ready' : 'other'
+}
+
+function buildLabel(task) {
+  if (task.status === 'unreadable') return ''
+  const build = latestAttempt(task)
+  if (!build) return task.status === 'pushed' ? '历史推送' : '未出包'
+  if (busy(build) || !build.pushed) return BUILD_STATUS_LABELS[build.status] || build.status
+  const shortSha = String(build.commits?.[0]?.commit || '').slice(0, 8)
+  return shortSha ? `已推送 ${shortSha}` : '已推送'
+}
+
+const overviewDefaults = { stage: 'all', status: '', run_id: '', repo_id: '', order: 'desc', search: '' }
+
 export function createFaultInjectionHome(React) {
   const h = React.createElement
-  return function FaultInjectionHome({ dataRoot, cwd, reload = 0, analysisLabel, onOpen, onCreate, onOpenBuild }) {
-    const [tasks, setTasks] = React.useState(null)
-    const [error, setError] = React.useState('')
-    const [filters, setFilters] = React.useState({ status: '', run_id: '', repo_id: '', order: 'desc' })
-    React.useEffect(() => {
-      let live = true
-      setError('')
-      injectionRequest({ view: 'all', ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}) })
-        .then(value => { if (live) setTasks(value.tasks) })
-        .catch(reason => { if (live) setError(reason.message) })
-      return () => { live = false }
-    }, [dataRoot, cwd, reload])
-    const statusLabel = task => task.status === 'failed' && task.failure_phase === 'preparing' ? '准备源码失败' : INJECTION_STATUS_LABELS[task.status] || task.status
-    const buildLabel = task => {
-      if (task.status === 'unreadable') return ''
-      if (task.latest_build) {
-        if (task.latest_build.pushed) {
-          const shortSha = String(task.latest_build.commits?.[0]?.commit || '').slice(0, 8)
-          return shortSha ? `已推送 ${shortSha}` : '已推送'
-        }
-        return BUILD_STATUS_LABELS[task.latest_build.status] || task.latest_build.status
-      }
-      if (task.status === 'pushed') return '历史推送'
-      return '未出包'
-    }
-    const all = tasks || []
-    const includableCount = all.filter(task => task.includable).length
+  return function FaultInjectionHome({ dataRoot, cwd, reload = 0, visible = true, analysisLabel = id => id, onOpen, onCreate, onOpenBuild, onOpenLiveVerification }) {
+    const [filters, setFilters] = React.useState(overviewDefaults)
+    const [page, setPage] = React.useState(0)
+    const snapshot = useInjectionRead(React, {
+      query: { view: 'overview', ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}) },
+      visible, reload, interval: 1500, active: ({ tasks }) => tasks.some(inProgress),
+      select: ({ tasks, unreadable_build_count = 0 }) => {
+        if (!Array.isArray(tasks)) throw new Error('未收到打桩任务列表。')
+        return { tasks, unreadable: unreadable_build_count }
+      },
+    })
+    const { tasks: all = [], unreadable = 0 } = snapshot.data || {}
+    const update = patch => { setFilters({ ...filters, ...patch }); setPage(0) }
     const options = values => [...new Set(values)].sort()
-    const shown = all
-      .filter(task => (!filters.status || task.status === filters.status) && (!filters.run_id || task.run_id === filters.run_id) && (!filters.repo_id || task.repo_ids?.includes(filters.repo_id)))
-      .sort((a, b) => (filters.order === 'asc' ? 1 : -1) * String(a.created_at || '').localeCompare(String(b.created_at || '')))
-    const filter = (label, key, values) => h('label', null, label, h('select', { 'aria-label': label, value: filters[key], onChange: event => setFilters({ ...filters, [key]: event.target.value }) }, ...values))
+    const labels = new Map(options(all.map(task => task.run_id)).map(id => [id, analysisLabel(id)]))
+    const counts = { all: all.length }
+    const term = filters.search.trim().toLowerCase()
+    const shown = all.filter(task => {
+      const stage = overviewStage(task)
+      counts[stage] = (counts[stage] || 0) + 1
+      return (filters.stage === 'all' || stage === filters.stage)
+        && (!filters.status || task.status === filters.status)
+        && (!filters.run_id || task.run_id === filters.run_id)
+        && (!filters.repo_id || task.repo_ids?.includes(filters.repo_id))
+        && (!term || [task.id, task.name, task.run_id, labels.get(task.run_id), ...(task.repo_ids || []),
+          latestAttempt(task)?.build_id, task.latest_pushed_build?.build_id].join(' ').toLowerCase().includes(term))
+    }).sort((a, b) => (filters.order === 'asc' ? 1 : -1) * String(a.created_at || '').localeCompare(String(b.created_at || '')))
+    const current = Math.min(page, Math.max(0, Math.ceil(shown.length / PAGE_SIZE) - 1))
+    const includableCount = all.filter(task => task.includable).length
+    const filter = (label, key, values) => h('label', null, label, h('select', {
+      'aria-label': label, value: filters[key], onChange: event => update({ [key]: event.target.value }),
+    }, ...values))
+    const renderRow = task => {
+      const attempt = latestAttempt(task)
+      const pushed = task.latest_pushed_build
+      const newerAttempt = pushed && attempt && attempt.build_id !== pushed.build_id
+      const stage = overviewStage(task)
+      const status = task.status === 'failed' && task.failure_phase === 'preparing' ? '准备源码失败' : INJECTION_STATUS_LABELS[task.status] || task.status
+      const results = [task.verified_count ? `${task.passed_count}/${task.case_count} 通过` : '',
+        task.infra_error_count ? `环境异常 ${task.infra_error_count} 条` : ''].filter(Boolean).join(' · ')
+      const openTask = () => onOpen(task)
+      const action = stage === 'ready' && onOpenBuild
+        ? ['选入出包', () => onOpenBuild({ run_id: task.run_id, task_id: task.id })]
+        : stage === 'verify' && pushed?.build_id && !newerAttempt && !unreadable && onOpenLiveVerification
+          ? ['去核验', () => onOpenLiveVerification({ mode: 'fault_injection', runId: task.run_id,
+              faultInjectionTaskId: task.id, taskBuildId: pushed.build_id, name: `核验 · ${task.name || task.id}` })]
+          : [stage === 'active' ? '查看进度' : stage === 'attention' ? '查看原因' : '查看详情', openTask]
+      return h('tr', { key: itemKey(task.run_id, task.id) },
+        h('td', null, task.status === 'unreadable'
+          ? h(React.Fragment, null, task.id, h('small', { role: 'alert' }, task.error))
+          : h('button', { type: 'button', className: 'link-btn', onClick: openTask }, task.name || '打桩任务'),
+          h('small', null, labels.get(task.run_id))),
+        h('td', null, task.status !== 'unreadable' ? `${task.case_count ?? 0} 用例 · ${task.point_count ?? 0} 桩点` : '',
+          task.repo_ids?.length ? h('small', null, task.repo_ids.join('、')) : null),
+        h('td', null, h('span', { className: `pangea-fi-status-pill ${statusTone(task.status)}` }, status),
+          task.updated_at ? h('small', null, '更新于 ', new Date(task.updated_at).toLocaleString()) : null),
+        h('td', null, unreadable > 0 && !attempt && task.status !== 'unreadable' ? '无匹配的可读记录' : buildLabel(task), attempt?.build_id ? h('small', null, attempt.build_id) : null),
+        h('td', null, task.status !== 'unreadable' ? results || '未记录' : null,
+          newerAttempt ? h('small', null, '上次已推送构建 ', pushed.build_id) : null,
+          !pushed && results ? h('small', null, '历史记录') : null),
+        h('td', null, task.created_at ? new Date(task.created_at).toLocaleString() : ''),
+        h('td', null, task.status !== 'unreadable' ? h('button', { type: 'button', className: 'link-btn', onClick: action[1] }, action[0]) : null))
+    }
     return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-home' }, h('style', null, PANEL_CSS),
-      h('div', { className: 'b05-head-actions', style: { justifyContent: 'space-between', marginBottom: 14 } },
-        h('h3', { style: { margin: 0 } }, `打桩任务（${all.length}）`),
+      h('div', { className: 'b05-head-actions', style: { justifyContent: 'space-between', marginBottom: 14, flexWrap: 'wrap' } },
+        h('h3', { style: { margin: 0 } }, snapshot.data ? `打桩任务（${all.length}）` : '打桩任务'),
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
           onOpenBuild ? h('button', { type: 'button', onClick: () => onOpenBuild() }, includableCount ? `合成出包（${includableCount} 个可用）` : '合成出包') : null,
           h('button', { type: 'button', className: 'primary', onClick: onCreate }, '新建打桩任务'))),
-      h('div', { className: 'pangea-fi-filters' },
-        filter('按状态筛选', 'status', [h('option', { key: '', value: '' }, '全部状态'), ...options(all.map(task => task.status)).map(value => h('option', { key: value, value }, INJECTION_STATUS_LABELS[value] || value))]),
-        filter('按分析任务筛选', 'run_id', [h('option', { key: '', value: '' }, '全部分析任务'), ...options(all.map(task => task.run_id)).map(value => h('option', { key: value, value }, analysisLabel(value)))]),
-        filter('按仓库筛选', 'repo_id', [h('option', { key: '', value: '' }, '全部仓库'), ...options(all.flatMap(task => task.repo_ids || [])).map(value => h('option', { key: value, value }, value))]),
-        filter('排序', 'order', [h('option', { key: 'desc', value: 'desc' }, '最新在前'), h('option', { key: 'asc', value: 'asc' }, '最早在前')])),
-      error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger' }, h('span', null, error)) : null,
-      !tasks && !error ? h('p', { role: 'status' }, '正在读取打桩任务…') : null,
-      tasks && !all.length ? h('p', { role: 'status' }, '暂无打桩任务。点击“新建打桩任务”从分析结果选择用例。') : null,
-      all.length ? h('table', { className: 'pangea-fi-table', 'aria-label': '打桩任务列表' },
-        h('thead', null, h('tr', null, ...['名称', '分析任务', '用例', '桩点', '状态', '最近出包', '验证', '创建时间'].map(label => h('th', { key: label }, label)))),
-        h('tbody', null, shown.map(task => h('tr', { key: `${task.run_id}/${task.id}` },
-          h('td', null, task.status === 'unreadable'
-            ? h(React.Fragment, null, task.id, h('small', { role: 'alert' }, task.error))
-            : h('button', { type: 'button', className: 'link-btn', onClick: () => onOpen(task) }, task.name || '打桩任务')),
-          h('td', null, analysisLabel(task.run_id)),
-          h('td', null, task.case_count ?? ''),
-          h('td', null, task.point_count ?? ''),
-          h('td', null, h('span', { className: `pangea-fi-status-pill ${statusTone(task.status)}` }, statusLabel(task))),
-          h('td', null, buildLabel(task)),
-          h('td', null, task.status === 'unreadable' ? '' : [task.verified_count ? `${task.passed_count}/${task.case_count} 通过` : '', task.infra_error_count ? `环境异常 ${task.infra_error_count} 条` : ''].filter(Boolean).join(' · ') || '未记录'),
-          h('td', null, task.created_at ? new Date(task.created_at).toLocaleString() : ''))))) : null)
+      readFailure(h, snapshot),
+      unreadable > 0 ? h('div', { role: 'alert', className: 'pangea-fi-banner warn' },
+        `部分出包记录不可读，以下按可读记录显示（${unreadable} 条不可读）。`) : null,
+      !snapshot.data && !snapshot.error ? h('p', { role: 'status' }, '正在读取打桩任务…') : null,
+      snapshot.data && !all.length ? h('p', { role: 'status' }, '暂无打桩任务。点击“新建打桩任务”从分析结果选择用例。') : null,
+      all.length ? h(React.Fragment, null,
+        h('div', { className: 'pangea-fi-overview', role: 'group', 'aria-label': '打桩任务阶段' },
+          overviewSections.map(([stage, label]) => stage === 'other' && !counts[stage] && filters.stage !== stage ? null
+            : h('button', { type: 'button', key: stage, 'aria-pressed': filters.stage === stage, onClick: () => update({ stage }) },
+                unreadable && stage === 'ready' ? '可出包' : label, h('b', null, counts[stage] || 0)))),
+        h('div', { className: 'pangea-fi-filters' },
+          h('input', { type: 'search', 'aria-label': '搜索打桩任务', placeholder: '任务、仓库或构建编号', value: filters.search,
+            onChange: event => update({ search: event.target.value }) }),
+          filter('按状态筛选', 'status', [h('option', { key: '', value: '' }, '全部状态'), ...options(all.map(task => task.status).concat(filters.status || [])).map(value => h('option', { key: value, value }, INJECTION_STATUS_LABELS[value] || value))]),
+          filter('按分析任务筛选', 'run_id', [h('option', { key: '', value: '' }, '全部分析任务'), ...[...labels].map(([value, label]) => h('option', { key: value, value }, label))]),
+          filter('按仓库筛选', 'repo_id', [h('option', { key: '', value: '' }, '全部仓库'), ...options(all.flatMap(task => task.repo_ids || [])).map(value => h('option', { key: value, value }, value))]),
+          filter('排序', 'order', [h('option', { key: 'desc', value: 'desc' }, '最新在前'), h('option', { key: 'asc', value: 'asc' }, '最早在前')]),
+          h('button', { type: 'button', onClick: () => update(overviewDefaults) }, '清除筛选')),
+        h('div', { className: 'pangea-fi-refresh' }, `共 ${shown.length} 条 · ${counts.active ? '运行中自动刷新 · ' : ''}最近同步 ${snapshot.updated.toLocaleTimeString()}`),
+        !shown.length ? h('p', { role: 'status' }, '没有符合筛选条件的打桩任务。') : h('div', { className: 'pangea-fi-home-list' },
+          h('table', { className: 'pangea-fi-table', 'aria-label': '打桩任务列表' },
+            h('thead', null, h('tr', null, ...['名称 / 分析任务', '规模 / 仓库', '状态', '最近出包', '验证', '创建时间', '操作'].map(label => h('th', { key: label }, label)))),
+            h('tbody', null, shown.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE).map(renderRow)))),
+        pageControls(h, shown.length, current, setPage, '打桩任务分页')) : null)
   }
 }
 
 export function createFaultInjectionBuild(React) {
   const h = React.createElement
   const RepositorySettings = createRepositorySettings(React)
-  return function FaultInjectionBuild({ dataRoot, cwd, reload = 0, initialItems = null, analysisLabel = id => id, onOpenTask, onOpenPipeline, onOpenLiveVerification, onBack }) {
+  return function FaultInjectionBuild({ dataRoot, cwd, reload = 0, visible = true, initialItems = null, analysisLabel = id => id, onOpenTask, onOpenPipeline, onOpenLiveVerification, onBack }) {
     const [context, setContext] = React.useState(null)
     const [selectedKeys, setSelectedKeys] = React.useState([])
     const [activeBuild, setActiveBuild] = React.useState(null)
@@ -889,12 +1067,29 @@ export function createFaultInjectionBuild(React) {
     const [working, setWorking] = React.useState(false)
     const [notice, setNotice] = React.useState('')
     const [error, setError] = React.useState('')
+    const contextRequest = React.useRef(null)
+    const [contextError, setContextError] = React.useState('')
+    const [listPage, setListPage] = React.useState(0)
+    const [buildPage, setBuildPage] = React.useState(0)
     const initializedSelection = React.useRef('')
     const initialSignature = JSON.stringify(initialItems || [])
-    const request = payload => injectionRequest({ ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}), ...payload })
+    const location = { ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}) }
+    const request = payload => injectionRequest({ ...location, ...payload })
 
     const loadContext = React.useCallback(async ({ preserveSelection = false } = {}) => {
-      const value = await request({ view: 'build-context' })
+      contextRequest.current?.abort()
+      const controller = new AbortController()
+      contextRequest.current = controller
+      let value
+      try {
+        value = await injectionRequest({ ...location, view: 'build-context' }, controller.signal)
+        if (!Array.isArray(value.tasks) || !Array.isArray(value.builds)) throw new Error('未收到出包列表。')
+      } catch (reason) {
+        if (!controller.signal.aborted) setContextError(reason.message)
+        return
+      }
+      if (controller.signal.aborted) return
+      setContextError('')
       setContext(value)
       const includableKeys = new Set((value.tasks || []).filter(item => item.includable).map(item => itemKey(item.run_id, item.id)))
       const selectionToken = `${dataRoot || ''}:${cwd || ''}:${initialSignature}`
@@ -912,49 +1107,41 @@ export function createFaultInjectionBuild(React) {
         setActiveBuild(runningOrLatest)
       } else {
         setSelectedKeys(prev => prev.filter(key => includableKeys.has(key)))
+        setActiveBuild(previous => busy(previous) ? previous
+          : value.builds.find(busy) || value.builds.find(item => item.id === previous?.id) || value.builds[0] || null)
       }
       return value
     }, [dataRoot, cwd, initialSignature])
 
     React.useEffect(() => {
-      let live = true
-      setError('')
-      loadContext({ preserveSelection: initializedSelection.current === `${dataRoot || ''}:${cwd || ''}:${initialSignature}` })
-        .catch(reason => { if (live) setError(reason.message) })
-      return () => { live = false }
-    }, [loadContext, reload])
+      if (!visible) return
+      void loadContext()
+      return () => contextRequest.current?.abort()
+    }, [visible, loadContext, reload])
 
     const buildRunning = busy(activeBuild)
+    const watchBuild = useInjectionRead(React, {
+      query: { ...location, build_id: activeBuild?.id },
+      visible: visible && buildRunning && Boolean(activeBuild?.id) && !working, reload,
+      active: busy,
+      select: ({ build }) => {
+        if (!build || build.id !== activeBuild.id) throw new Error('出包记录与选中构建不符。')
+        return build
+      },
+    })
     React.useEffect(() => {
-      if (!buildRunning || !activeBuild?.id || working) return
-      let live = true, pending = false
-      const poll = async () => {
-        if (pending || !live) return
-        pending = true
-        try {
-          const value = await request({ build_id: activeBuild.id })
-          if (!live) return
-          if (!busy(value.build)) {
-            try { await loadContext({ preserveSelection: true }) } catch (err) { if (live) setError(err.message) }
-          }
-          if (!live) return
-          setActiveBuild(value.build)
-        } catch (reason) {
-          if (live) setError(reason.message)
-        } finally {
-          pending = false
-        }
-      }
-      const fast = setTimeout(poll, 120)
-      const timer = setInterval(poll, 1000)
-      return () => { live = false; clearTimeout(fast); clearInterval(timer) }
-    }, [buildRunning, activeBuild?.id, working, dataRoot, cwd, loadContext])
+      const build = watchBuild.data
+      if (!build) return
+      setActiveBuild(previous => previous?.id === build.id && busy(previous) ? build : previous)
+      if (!busy(build)) void loadContext({ preserveSelection: true })
+    }, [watchBuild.data, loadContext])
 
     const { field } = viewHelpers(h, { working: working || buildRunning, openPoints: false })
+    const contextFailure = readFailure(h, { error: contextError, data: context, retry: () => void loadContext() }, working)
     if (!context) {
       return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-build' },
         h('style', null, PANEL_CSS),
-        error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger' }, h('span', null, error)) : h('p', { role: 'status' }, '正在读取合成出包上下文…'))
+        contextFailure || h('p', { role: 'status' }, '正在读取合成出包上下文…'))
     }
 
     const includableTasks = (context.tasks || []).filter(item => item.includable)
@@ -1061,6 +1248,7 @@ export function createFaultInjectionBuild(React) {
 
     const cancelActive = async () => {
       if (!activeBuild?.id) return
+      watchBuild.stop()
       setWorking(true); setError('')
       let latestBuild = null
       try {
@@ -1091,11 +1279,16 @@ export function createFaultInjectionBuild(React) {
       }
     }
 
-    const filteredTasks = includableTasks.filter(task =>
-      `${task.name || ''} ${analysisLabel(task.run_id)} ${(task.repo_ids || []).join(' ')}`.toLowerCase().includes(query.trim().toLowerCase()))
+    const search = query.trim().toLowerCase()
+    const filteredTasks = !search ? includableTasks : includableTasks.filter(task =>
+      `${task.name || ''} ${analysisLabel(task.run_id)} ${(task.repo_ids || []).join(' ')}`.toLowerCase().includes(search))
+    const taskPage = Math.min(listPage, Math.max(0, Math.ceil(filteredTasks.length / PAGE_SIZE) - 1))
+    const historyPage = Math.min(buildPage, Math.max(0, Math.ceil(context.builds.length / PAGE_SIZE) - 1))
 
     return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-build' },
       h('style', null, PANEL_CSS),
+      contextFailure,
+      buildRunning ? readFailure(h, watchBuild, working) : null,
       error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger' }, h('span', null, error)) : null,
       notice ? h('div', { role: 'status', className: 'pangea-fi-banner good' }, h('span', null, notice)) : null,
       h('div', { className: 'pangea-fi-task-card' },
@@ -1108,7 +1301,7 @@ export function createFaultInjectionBuild(React) {
 
         h('h4', null, `1. 选择纳入本次出包的打桩任务（已选 ${selectedTasks.length} / 可用 ${includableTasks.length}）`),
         h('div', { className: 'pangea-fi-toolbar', style: { marginBottom: 12 } },
-          h('input', { type: 'search', 'aria-label': '搜索可出包任务', placeholder: '搜索任务名称、分析任务或仓库…', value: query, onChange: event => setQuery(event.target.value) }),
+          h('input', { type: 'search', 'aria-label': '搜索可出包任务', placeholder: '搜索任务名称、分析任务或仓库…', value: query, onChange: event => { setQuery(event.target.value); setListPage(0) } }),
           includableTasks.length ? h('button', { type: 'button', disabled: working || buildRunning || selectedTasks.length === includableTasks.length, onClick: () => setSelectedKeys(includableTasks.map(t => itemKey(t.run_id, t.id))) }, `全选可用（${includableTasks.length}）`) : null,
           defaultForRepoSet.length ? h('button', { type: 'button', disabled: working || buildRunning, onClick: () => setSelectedKeys(defaultForRepoSet.map(i => itemKey(i.run_id, i.task_id))) }, `恢复上次已推送勾选（${defaultForRepoSet.length}）`) : null,
           selectedTasks.length ? h('button', { type: 'button', disabled: working || buildRunning, onClick: () => setSelectedKeys([]) }, '清空勾选') : null),
@@ -1117,7 +1310,7 @@ export function createFaultInjectionBuild(React) {
           ? h('p', { role: 'status', className: 'b05-subtle' }, '当前没有就绪的打桩任务。请先新建打桩任务并等待补丁生成完成。')
           : h('table', { className: 'pangea-fi-table', 'aria-label': '可出包打桩任务列表' },
               h('thead', null, h('tr', null, ...['选择', '打桩任务', '分析任务', '规模', '源码基线对比', '创建时间'].map(label => h('th', { key: label }, label)))),
-              h('tbody', null, filteredTasks.map(task => {
+              h('tbody', null, filteredTasks.slice(taskPage * PAGE_SIZE, (taskPage + 1) * PAGE_SIZE).map(task => {
                 const key = itemKey(task.run_id, task.id)
                 const checked = selectedSet.has(key)
                 const baselineNotes = (task.repo_ids || []).map(repoId => {
@@ -1145,6 +1338,9 @@ export function createFaultInjectionBuild(React) {
                   h('td', null, baselineNotes.map((line, idx) => h('div', { key: idx, style: { fontSize: 12, color: '#5e6773' } }, line))),
                   h('td', null, task.created_at ? new Date(task.created_at).toLocaleString() : ''))
               }))),
+
+        includableTasks.length && !filteredTasks.length ? h('p', { role: 'status' }, '没有匹配的可出包任务。') : null,
+        pageControls(h, filteredTasks.length, taskPage, setListPage, '可出包任务分页'),
 
         h('h4', null, '2. 目标仓库与基线检查'),
         blockingErrors.length ? h('div', { role: 'alert', className: 'pangea-fi-banner danger' },
@@ -1258,9 +1454,9 @@ export function createFaultInjectionBuild(React) {
         activeBuild ? h('section', { className: 'pangea-fi-build', style: { marginTop: 16 }, 'data-testid': 'fault-injection-build-result' },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
             h('div', null,
-              h('h3', { style: { margin: 0 } }, activeBuild.restore_baseline ? '最近一次基线恢复结果' : '最近一次合成出包结果'),
+              h('h3', { style: { margin: 0 } }, activeBuild.restore_baseline ? '基线恢复结果' : '合成出包结果'),
               h('p', { className: 'b05-subtle', style: { margin: '4px 0 0', fontSize: 12 } },
-                `${activeBuild.restore_baseline ? '恢复干净基线（清空打桩）' : `包含 ${(activeBuild.items || []).length} 个打桩任务`}${activeBuild.created_at ? ` · ${new Date(activeBuild.created_at).toLocaleString()}` : ''}`)),
+                `${activeBuild.id} · ${activeBuild.restore_baseline ? '恢复干净基线（清空打桩）' : `包含 ${(activeBuild.items || []).length} 个打桩任务`}${activeBuild.created_at ? ` · ${new Date(activeBuild.created_at).toLocaleString()}` : ''}`)),
             h('span', { role: 'status', className: `pangea-fi-status-pill ${statusTone(activeBuild.status)}` }, BUILD_STATUS_LABELS[activeBuild.status] || activeBuild.status)),
           activeBuild.status === 'pushing' && activeBuild.current_repository ? h('p', { className: 'pangea-fi-banner info' }, `正在推送仓库：${activeBuild.current_repository}`) : null,
           activeBuild.error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger', style: { display: 'block' } },
@@ -1366,8 +1562,9 @@ export function createFaultInjectionBuild(React) {
 
         (context.builds || []).length > 1 ? h('details', { style: { marginTop: 14 } },
           h('summary', null, `历史出包记录（${context.builds.length}）`),
-          h('ul', { className: 'pangea-fi-records pangea-fi-scroll' }, context.builds.map(b => h('li', { key: b.id },
-            h('button', { type: 'button', className: 'link-btn', onClick: () => setActiveBuild(b) },
+          pageControls(h, context.builds.length, historyPage, setBuildPage, '出包历史分页'),
+          h('ul', { className: 'pangea-fi-records pangea-fi-scroll' }, context.builds.slice(historyPage * PAGE_SIZE, (historyPage + 1) * PAGE_SIZE).map(b => h('li', { key: b.id },
+            h('button', { type: 'button', className: 'link-btn', disabled: working || buildRunning, onClick: () => setActiveBuild(b) },
               `${b.created_at ? new Date(b.created_at).toLocaleString() : b.id} · ${BUILD_STATUS_LABELS[b.status] || b.status} · ${b.restore_baseline ? '恢复干净基线（清空打桩）' : ((b.items || []).map(i => i.name).join('、') || b.id)}`))))) : null),
     )
   }

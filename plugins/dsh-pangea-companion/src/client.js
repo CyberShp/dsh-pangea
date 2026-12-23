@@ -3433,7 +3433,7 @@ window.__ModuleLoader__.load({
       const [screen, setScreen] = React.useState({ type: initialScreen })
       const panelRootRef = React.useRef(null)
       const pendingViewportRef = React.useRef(null)
-      const needsRunSnapshot = pageMode === 'analysis' || pageMode === 'injection'
+      const needsRunSnapshot = pageMode === 'analysis' || (pageMode === 'injection' && Boolean(selectedRun))
       const panelScopeRef = React.useRef({ cwd, pageMode, screen })
       panelScopeRef.current = { cwd, pageMode, screen }
       const repositoryRequestRef = React.useRef(0)
@@ -3642,7 +3642,7 @@ window.__ModuleLoader__.load({
         }
       }, [cwd, selectedDataRoot, selectedRun, selectedTask?.run_id, scope?.sessionId])
 
-      const workbenchRunId = pageMode === 'home' ? undefined : selectedRun === undefined ? snapshot?.current?.run_id : selectedRun
+      const workbenchRunId = pageMode !== 'analysis' ? undefined : selectedRun === undefined ? snapshot?.current?.run_id : selectedRun
       const workbenchTaskId = pageMode === 'analysis' ? selectedTaskId : undefined
       const workbenchSessionId = pageMode === 'analysis' ? scope?.sessionId : undefined
       const loadWorkbench = React.useCallback(async ({ background = false } = {}) => {
@@ -3655,7 +3655,7 @@ window.__ModuleLoader__.load({
         try {
           const body = await requestWorkbench({
             cwd,
-            view: pageMode === 'home' ? 'home' : undefined,
+            view: pageMode === 'home' || pageMode === 'injection' ? pageMode : undefined,
             runId: workbenchRunId,
             taskId: workbenchTaskId,
             sessionId: workbenchSessionId,
@@ -3945,7 +3945,6 @@ window.__ModuleLoader__.load({
         void loadWorkbench()
         return () => workbenchRequestRef.current.controller?.abort()
       }, [loadWorkbench, pageMode, visible])
-      React.useEffect(() => { if (visible && pageMode === 'execution') void loadEnvironments() }, [visible, pageMode, loadEnvironments])
       React.useEffect(() => { if (visible && pageMode === 'home') void loadRepositories() }, [visible, pageMode, loadRepositories])
 
       const snapshotCurrent = snapshot?.current
@@ -4223,18 +4222,24 @@ window.__ModuleLoader__.load({
         return ctx?.pangea?.subscribeLiveVerificationDraft?.(sync)
       }, [ctx?.pangea, pageMode])
       React.useEffect(() => {
-        if (pageMode !== 'injection' || !injectionDraft?.requestId || injectionDraft.requestId === handledInjectionDraftRequest.current) return
+        if (!visible || pageMode !== 'injection' || !injectionDraft?.requestId || injectionDraft.requestId === handledInjectionDraftRequest.current) return
+        if (injectionDraft.workspace && injectionDraft.workspace !== cwd) return
         handledInjectionDraftRequest.current = injectionDraft.requestId
+        ctx?.pangea?.consumeInjectionDraft?.(injectionDraft.requestId)
         if (injectionDraft.runId) {
           const reuse = injectionDraft.reuseTaskId
-          setInjectionTask(reuse ? { run_id: injectionDraft.runId, task_id: reuse, inspect: true } : null)
+          const openTask = injectionDraft.openTaskId || reuse
+          setInjectionTask(openTask ? {
+            run_id: injectionDraft.runId, task_id: openTask, inspect: Boolean(reuse),
+            build_id: injectionDraft.buildId, case_key: injectionDraft.caseKeys?.[0], handoffId: injectionDraft.requestId,
+          } : null)
           setInjectionBuild(null)
-          setInjectionPicking(!reuse)
-          setSelectedTaskId(injectionDraft.taskId)
-          setSelectedRun(injectionDraft.runId)
-          setInjectionRun(injectionDraft.runId)
+          setInjectionPicking(!openTask)
+          setSelectedTaskId(openTask ? undefined : injectionDraft.taskId)
+          setSelectedRun(openTask ? undefined : injectionDraft.runId)
+          setInjectionRun(openTask ? '' : injectionDraft.runId)
         }
-      }, [pageMode, injectionDraft?.requestId, injectionDraft?.runId, injectionDraft?.taskId])
+      }, [visible, cwd, pageMode, injectionDraft, ctx?.pangea])
       const createScopeKey = JSON.stringify([cwd, workbench?.data_root, createForm.repository, createForm.source_scope_text])
       const validScopePreview = scopePreview?.key === createScopeKey && scopePreview.preview_state === 'complete' ? scopePreview : null
       const methodologyDetailAvailable = workbench?.run?.run_id === current?.run_id && Array.isArray(workbench?.run?.methodologies)
@@ -5453,7 +5458,7 @@ window.__ModuleLoader__.load({
         onClick: () => jump(type),
       }, label))) : null
 
-      const refreshBusy = loading || workbenchLoading
+      const refreshBusy = (needsRunSnapshot && loading) || workbenchLoading
       function renderRefreshButton() {
         return h('button', {
           type: 'button',
@@ -5464,6 +5469,7 @@ window.__ModuleLoader__.load({
             if (pageMode === 'injection') setInjectionReload(value => value + 1)
             void (pageMode === 'execution' ? loadEnvironments()
               : pageMode === 'home' ? Promise.all([loadWorkbench(), loadRepositories()])
+                : !needsRunSnapshot ? loadWorkbench()
                 : Promise.all([load({ foreground: true }), loadWorkbench()]))
           },
         }, refreshBusy ? '刷新中…' : '刷新')
@@ -7564,7 +7570,12 @@ window.__ModuleLoader__.load({
       function renderInjectionWorkspace() {
         const available = workbench?.tasks?.items || []
         const allRuns = workbench?.runs?.items ?? snapshot?.runs ?? []
-        const back = () => { setInjectionRun(''); setSelectedRun(undefined); setSelectedTaskId(undefined) }
+        const back = () => {
+          setInjectionRun('')
+          setInjectionDraft({ requestId: 0, caseKeys: [] })
+          setSelectedRun(undefined)
+          setSelectedTaskId(undefined)
+        }
         const dataRoot = workbench?.data_root ?? snapshot?.data_root
         const home = () => { back(); setInjectionPicking(false); setInjectionTask(null); setInjectionBuild(null) }
         const openTask = task => { back(); setInjectionPicking(false); setInjectionBuild(null); setInjectionTask({ run_id: task.run_id, task_id: task.id }) }
@@ -7580,7 +7591,8 @@ window.__ModuleLoader__.load({
         }
         const analysisLabel = runId => {
           const task = available.find(item => item.run_id === runId)
-          return task ? taskDisplayName(task, allRuns.find(run => run.run_id === runId)) : `Run ${runId}（分析任务已删除或不在当前工作区）`
+          if (task) return taskDisplayName(task, allRuns.find(run => run.run_id === runId))
+          return workbench && !workbenchError ? `Run ${runId}（分析任务已删除或不在当前工作区）` : `Run ${runId}`
         }
         const openLiveVerification = patch => ctx?.pangea?.requestLiveVerification?.(scope, { faultInjectionBuildId: null, taskBuildId: null, targets: [], caseKeys: [], ...patch })
         const matchedTasks = available.filter(task => [taskDisplayName(task), task.repository, task.target, task.run_id].filter(Boolean).join(' ').toLowerCase().includes(taskQuery.trim().toLowerCase()))
@@ -7588,6 +7600,7 @@ window.__ModuleLoader__.load({
           pageHeader({ title: '代码打桩', subtitle: '基于当前代码生成独立打桩补丁，按需勾选多个打桩任务合成并推送到个人测试分支。', ui: ctx.pangea?.ui, actions: renderRefreshButton() }),
           injectionBuild ? h(FaultInjectionBuild, {
             key: `${cwd}:${dataRoot}:build`,
+            visible,
             dataRoot,
             cwd,
             reload: injectionReload,
@@ -7602,7 +7615,12 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 } },
               h('span', { style: { fontSize: 13, color: '#6b7280' } }, `分析任务：${analysisLabel(injectionTask.run_id)}`),
               h('button', { type: 'button', className: 'b03-task-action', onClick: home }, '返回打桩任务列表')),
-            h(FaultInjectionTaskDetail, { key: `${cwd}:${dataRoot}:${injectionTask.run_id}:${injectionTask.task_id}:${injectionReload}`, runId: injectionTask.run_id, taskId: injectionTask.task_id, inspect: injectionTask.inspect, dataRoot, cwd, onSwitch: openTask, onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
+            h(FaultInjectionTaskDetail, {
+              key: `${cwd}:${dataRoot}:${injectionTask.run_id}:${injectionTask.task_id}`,
+              runId: injectionTask.run_id, taskId: injectionTask.task_id, inspect: injectionTask.inspect,
+              initialBuildId: injectionTask.build_id, initialCaseKey: injectionTask.case_key, handoffId: injectionTask.handoffId,
+              visible, reload: injectionReload, dataRoot, cwd, onSwitch: openTask, onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification,
+            }))
           : injectionRun ? (current?.run_id !== injectionRun ? h('div', { className: 'b05-card', style: { padding: 24 } }, h('p', { role: error ? 'alert' : 'status', style: { margin: '0 0 12px' } }, error || '正在读取所选分析任务的用例…'), h('div', { style: { display: 'flex', gap: 10 } }, error ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => { void load({ foreground: true }) } }, '重试读取用例') : null, h('button', { type: 'button', className: 'b03-task-action', onClick: back }, '返回选择任务')))
           : h(FaultInjectionPanel, { key: `${cwd}:${current.data_root ?? snapshot?.data_root}:${injectionRun}`, standalone: true, onBack: () => { back(); setInjectionPicking(true) }, runId: injectionRun, dataRoot: current.data_root ?? snapshot?.data_root, cwd, cases: testCases,
             initialCaseKeys: injectionDraft?.runId === injectionRun ? injectionDraft.caseKeys : [],
@@ -7623,7 +7641,12 @@ window.__ModuleLoader__.load({
               return h('button', {
                 key: task.task_id, type: 'button', disabled: !task.run_id,
                 className: 'pangea-injection-task-card',
-                onClick: () => { setSelectedTaskId(task.task_id); setSelectedRun(task.run_id); setInjectionRun(task.run_id) },
+                onClick: () => {
+                  setInjectionDraft({ requestId: 0, caseKeys: [] })
+                  setSelectedTaskId(task.task_id)
+                  setSelectedRun(task.run_id)
+                  setInjectionRun(task.run_id)
+                },
               },
                 h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
                   h('strong', { style: { fontSize: 15, color: '#25292e' } }, taskDisplayName(task, linkedRun)),
@@ -7632,7 +7655,7 @@ window.__ModuleLoader__.load({
                   h('span', null, scopeText),
                   h('span', { style: { color: task.run_id ? '#b62836' : '#8a919a', fontWeight: task.run_id ? 600 : 400 } }, task.run_id ? '选择用例 →' : '尚未生成分析结果')))
             })))
-          : h(FaultInjectionHome, { key: `${cwd}:${dataRoot}`, dataRoot, cwd, reload: injectionReload, analysisLabel, onOpen: openTask, onCreate: () => setInjectionPicking(true), onOpenBuild: openBuild }))
+          : h(FaultInjectionHome, { key: cwd, cwd, visible, reload: injectionReload, analysisLabel, onOpen: openTask, onCreate: () => setInjectionPicking(true), onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
       }
 
       function renderCaseExportDialog() {
@@ -8096,9 +8119,15 @@ window.__ModuleLoader__.load({
       else if (screen.type === 'coverage-cases') body = renderCoverageCases()
       else if (screen.type === 'execution') body = renderExecutionResults()
       else if (screen.type === 'environment') body = h(LiveVerificationWorkspace, {
+        key: cwd,
         cwd,
+        visible,
         dataRoot: snapshot?.data_root || workbench?.data_root || '',
-        draft: liveVerificationDraft,
+        draft: visible && (!liveVerificationDraft?.workspace || liveVerificationDraft.workspace === cwd) ? liveVerificationDraft : undefined,
+        onConsumeDraft: ctx?.pangea?.consumeLiveVerificationDraft,
+        onOpenInjection: patch => {
+          if (patch.runId && patch.openTaskId) ctx?.pangea?.requestFaultInjection?.(scope, patch)
+        },
         availableProviders: workbench?.acp_providers?.length ? workbench.acp_providers : undefined,
         defaultProviderId: createForm.provider_id || '',
         defaultAgentModel: createForm.agent_model || '',

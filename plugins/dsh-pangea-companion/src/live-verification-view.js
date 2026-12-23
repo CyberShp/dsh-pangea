@@ -28,6 +28,30 @@ const CASE_COVERAGE = { hit: '已命中', not_hit: '未命中', unverified: '未
 const RECEIPT_PHASES = { preflight: '现场预检', worker: '业务执行', cleanup: '环境清理', post_check: '恢复检查' }
 const taskModeLabel = task => task.mode === 'case' ? '用例核验' : task.mode === 'direct_risk' ? '免打桩直测' : '打桩实锤'
 const taskStatusLabel = task => task.mode === 'case' && task.status === 'completed' ? '结果已保存' : LIVE_STATUS_LABELS[task.status] || task.status
+const pendingCount = task => task.pending_sync_count ?? task.pending_sync_targets?.length ?? 0
+const awaitingArchive = task => task.status === 'completed' && task.mode !== 'case'
+const failureStates = new Set(['blocked', 'failed', 'interrupted', 'unreadable'])
+
+function environmentHolder(locks, env) {
+  if (!env || !locks) return null
+  const alias = name => name && locks['alias:' + name]
+  return locks['env:' + env.id] || (env.host?.ip && locks[env.host.ip]) || (env.array?.ip && locks[env.array.ip]) ||
+    alias(env.host?.legacy_alias || env.host_alias) || alias(env.array?.legacy_alias || env.array_alias) ||
+    Object.values(locks).find(holder => holder?.environment_id && holder.environment_id === env.id) || null
+}
+
+function taskOverview(task) {
+  if (task.error) return task.error
+  if (ACTIVE_STATUSES.has(task.status)) return task.progress?.message || task.progress?.stage || taskStatusLabel(task)
+  if (task.outcome_summary) return task.outcome_summary
+  // Detail responses include the full record instead of a projected summary.
+  const verdicts = task.confirmed_verdicts?.length ? task.confirmed_verdicts : (task.draft_verdicts || [])
+  const text = task.mode === 'case'
+    ? (task.case_results || []).map(row => [row.target_key, caseVariantLabel(task.targets?.find(t => t.target_key === row.target_key), row),
+        CASE_OUTCOMES[row.business_outcome] || '未决'].filter(Boolean).join(' · ')).join(' / ')
+    : verdicts.map(v => v.target_key + ' · ' + (LIVE_VERDICT_LABELS[v.verdict] || v.verdict)).join(' / ')
+  return text || task.summary || task.progress?.message || '—'
+}
 
 const LV_CSS = `
   .pangea-lv { min-width: 0; font-size: 13px; color: var(--pangea-ink, #1d232a); padding: 18px 24px 24px; }
@@ -68,6 +92,15 @@ const LV_CSS = `
   .pangea-lv-table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e2e6ec; border-radius: 8px; overflow: hidden; }
   .pangea-lv-table th, .pangea-lv-table td { padding: 8px 10px; border-bottom: 1px solid #e2e6ec; text-align: left; vertical-align: middle; font-size: 13px; }
   .pangea-lv-table th { color: #5e6773; font-weight: 600; background: #f8f9fb; }
+  .pangea-lv-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .pangea-lv-tools input[type=search] { flex: 1 1 200px; min-width: 0; }
+  .pangea-lv-tools select { flex: 0 1 154px; }
+  .pangea-lv-meta { color: #5e6773; font-size: 12px; line-height: 1.6; }
+  .pangea-lv-table-wrap { overflow-x: auto; }
+  .pangea-lv-table-wrap .pangea-lv-table { min-width: 680px; }
+  .pangea-lv-table-wrap td { overflow-wrap: anywhere; }
+  .pangea-lv-summary { max-width: 32ch; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .pangea-lv-page { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   .pangea-lv-pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 Consolas, monospace; background: #f8f9fb; border: 1px solid #e2e6ec; border-radius: 6px; padding: 8px 10px; max-height: 180px; overflow: auto; margin: 6px 0 0; }
   .pangea-lv-link { border: 0; background: transparent; padding: 0; color: var(--pangea-red, #b62836); font-weight: 600; cursor: pointer; text-align: left; font-size: 13px; }
   .pangea-lv-cmd-chip { display: inline-flex; align-items: center; padding: 2px 7px; margin: 0 5px 4px 0; border-radius: 4px; border: 1px solid #d5dbe3; background: #f8f9fb; font: 600 11px Consolas, monospace; color: #365a7d; cursor: pointer; }
@@ -393,7 +426,7 @@ export function createCaseVerificationPanel(React) {
     const selected = environments.find(env => env.id === envId) || (!envId && environments.length === 1 ? environments[0] : null)
     const hints = useTaskHints(React, selected, [cwd, dataRoot, runId, keys, current?.id], busy)
     const chooseEnvironment = environments.length > 1 || (environments.length && !selected)
-    const holder = selected && (snapshot.locks?.[selected.host?.ip] || snapshot.locks?.[selected.array?.ip])
+    const holder = environmentHolder(snapshot?.locks, selected)
     const providers = (snapshot?.providers || []).filter(p => p.registered && p.available !== false)
     const providerId = (providers.find(p => p.id === provider) || providers[0])?.id || ''
     const selectedModel = providerId === provider ? model : ''
@@ -623,12 +656,93 @@ function needsReview(item) {
 
 export function createLiveVerificationWorkspace(React) {
   const h = React.createElement
+  let sequence = 0
 
-  return function LiveVerificationWorkspace({
+  // Each pane owns its request. Replacing a read cancels its predecessor, and
+  // the next poll is scheduled only after the previous body has been consumed.
+  function useRead(url, accept, pollMs = 0) {
+    const [state, setState] = React.useState({})
+    const current = React.useRef(null)
+    const handler = React.useRef(accept)
+    handler.current = accept
+    const refresh = React.useCallback(async () => {
+      if (!url) return
+      current.current?.abort()
+      const controller = new AbortController()
+      current.current = controller
+      const ticket = ++sequence
+      setState(prev => ({ url, ready: prev.url === url && prev.ready, updated: prev.url === url ? prev.updated : null, loading: true }))
+      try {
+        const data = await apiRequest(url, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        handler.current(data, ticket)
+        setState({ url, ready: true, loading: false, updated: new Date() })
+      } catch (reason) {
+        if (!controller.signal.aborted) setState(prev => ({
+          ...prev, loading: false, error: reason instanceof Error ? reason.message : String(reason),
+        }))
+      }
+    }, [url])
+    React.useEffect(() => {
+      void refresh()
+      return () => current.current?.abort()
+    }, [refresh])
+    React.useEffect(() => {
+      if (!url || state.url !== url || !pollMs || state.loading) return
+      const timer = setTimeout(refresh, pollMs)
+      return () => clearTimeout(timer)
+    }, [refresh, url, state, pollMs])
+    return { ...(state.url === url ? state : { loading: !!url }), refresh }
+  }
+
+  function readMessage(read, title, showLoading = true) {
+    if (read.error) return h('div', { role: 'alert', className: 'pangea-lv-banner danger' },
+      h('span', null, title + '读取失败。' + (read.ready ? '显示上次数据。' : '') + read.error),
+      h('button', { type: 'button', className: 'lv-btn', onClick: read.refresh }, '重试'))
+    return showLoading && read.loading && !read.ready
+      ? h('p', { role: 'status', className: 'pangea-lv-meta' }, '正在读取' + title + '…') : null
+  }
+
+  function refreshIfStale(read) {
+    if (!read.loading && (read.error || !read.updated || Date.now() - read.updated.getTime() >= 1000)) void read.refresh()
+  }
+
+  function useTable(rows, match) {
+    const [search, setSearch] = React.useState('')
+    const [filter, setFilter] = React.useState('')
+    const [page, setPage] = React.useState(1)
+    const query = search.trim().toLowerCase()
+    const results = rows.filter(row => match(row, filter, query))
+    const pages = Math.max(1, Math.ceil(results.length / 20))
+    const current = Math.min(page, pages)
+    const select = value => { setFilter(value); setPage(1) }
+    const controls = (title, placeholder, options) => h('div', { className: 'pangea-lv-tools' },
+      h('input', { type: 'search', value: search, 'aria-label': '搜索' + title, placeholder,
+        onChange: e => { setSearch(e.target.value); setPage(1) } }),
+      h('select', { value: filter, 'aria-label': title + '状态筛选', onChange: e => select(e.target.value) },
+        h('option', { value: '' }, '全部状态'),
+        options.map(([key, label]) => h('option', { key, value: key }, label))),
+      (filter || query) ? h('button', { type: 'button', className: 'lv-btn', onClick: () => { setSearch(''); select('') } }, '清空筛选') : null)
+    const pager = results.length > 0 && (pages > 1 || filter || query) ? h('div', { className: 'pangea-lv-page' },
+      h('span', { className: 'pangea-lv-meta' }, '共 ' + results.length + ' 条 · 第 ' + current + ' / ' + pages + ' 页'),
+      pages > 1 ? h(React.Fragment, null,
+        h('button', { type: 'button', className: 'lv-btn', disabled: current <= 1, onClick: () => setPage(current - 1) }, '上一页'),
+        h('button', { type: 'button', className: 'lv-btn', disabled: current >= pages, onClick: () => setPage(current + 1) }, '下一页')) : null) : null
+    return { controls, pager, rows: results.slice((current - 1) * 20, current * 20) }
+  }
+
+  // Keep requests, drafts and historical detail bound to one data root.
+  return function LiveVerificationWorkspace(props) {
+    return h(Workspace, { ...props, key: JSON.stringify([props.cwd, props.dataRoot]) })
+  }
+
+  function Workspace({
     cwd = '',
     dataRoot = '',
     draft = null,
     onConsumeDraft = null,
+    visible = true,
+    onOpenInjection = null,
     availableProviders = null,
     defaultProviderId = '',
     defaultAgentModel = '',
@@ -663,10 +777,12 @@ export function createLiveVerificationWorkspace(React) {
     const [runCandidates, setRunCandidates] = React.useState({ run_id: '', risks: [], test_cases: [], loading: false })
     const [selectedDirectKeys, setSelectedDirectKeys] = React.useState([])
     const [activeTask, setActiveTask] = React.useState(null)
+    const [detailId, setDetailId] = React.useState('')
     const [transcript, setTranscript] = React.useState([])
     const [transcriptFilter, setTranscriptFilter] = React.useState('all')
     const [transcriptPage, setTranscriptPage] = React.useState(1)
     const [verdictDrafts, setVerdictDrafts] = React.useState([])
+    const verdictEdits = React.useRef(false)
     const [cardPreview, setCardPreview] = React.useState(null)
     React.useEffect(() => { setCardPreview(null) }, [activeTask?.id, activeTask?.updated_at, selectedVerdictIdx])
     const [syncToFi, setSyncToFi] = React.useState(true)
@@ -694,94 +810,155 @@ export function createLiveVerificationWorkspace(React) {
       return params.toString()
     }, [cwd, dataRoot])
 
-    const loadAll = React.useCallback(async () => {
-      try {
-        const [lvRes, envRes, fiRes, runsRes] = await Promise.all([
-          apiRequest(`/api/pangea-companion/live-verification${querySuffix ? `?${querySuffix}` : ''}`),
-          apiRequest('/api/pangea-companion/environments'),
-          apiRequest(`/api/pangea-companion/fault-injection?view=all${querySuffix ? `&${querySuffix}` : ''}`).catch(() => ({ tasks: [], builds: [] })),
-          apiRequest(`/api/pangea-companion/live-verification?view=run-candidates${querySuffix ? `&${querySuffix}` : ''}`).catch(() => ({ runs: [] })),
-        ])
-        setTasks(Array.isArray(lvRes.tasks) ? lvRes.tasks : [])
-        setLocks(lvRes.locks || envRes.locks || {})
-        if (SHOW_VERIFY_EXPERT_UI && lvRes.verify_engine) {
-          setVerifyEngine(lvRes.verify_engine)
-          const packDir = lvRes.verify_engine.pack_dir || lvRes.verify_engine.default_knowledge_pack_dir || ''
-          setPackDirInput(prev => prev || packDir)
-          setOfficialPackDirInput(prev => prev || lvRes.verify_engine.official_pack_dir || '')
-          setOfficialGitUrlInput(prev => prev || lvRes.verify_engine.official_git_url || '')
-          setOfficialGitBranchInput(prev => prev || lvRes.verify_engine.official_git_branch || '')
-        }
-        if (Array.isArray(lvRes.trainer_sessions)) {
-          setTrainerSessions(lvRes.trainer_sessions)
-          if (lvRes.trainer_sessions.length > 0) {
-            setActiveTrainerSessionId(prev => prev || lvRes.trainer_sessions[0].session_id)
+    const urlFor = (view, params = {}) => {
+      const query = new URLSearchParams(querySuffix)
+      if (view) query.set('view', view)
+      for (const [key, value] of Object.entries(params)) query.set(key, value)
+      return LIVE_API + '?' + query
+    }
+    const lastLocks = React.useRef(0)
+    const lastDetail = React.useRef(new Map())
+    const acceptLocks = (value, ticket) => {
+      if (!value || ticket < lastLocks.current) return
+      lastLocks.current = ticket
+      setLocks(value)
+    }
+    const acceptTask = (task, ticket) => {
+      // Keep only rows changed during a concurrent summary read.
+      lastDetail.current.set(task.id, ticket)
+      const { id, name, status, mode, created_at, updated_at, run_id, fault_injection_task_id, fault_injection_build_id } = task
+      const row = { id, name, status, mode, created_at, updated_at, run_id, fault_injection_task_id, fault_injection_build_id,
+        environment: { id: task.environment?.id || task.environment_id, name: task.environment?.name || task.environment_name },
+        pending_sync_count: pendingCount(task), outcome_summary: String(taskOverview(task)).slice(0, 240), progress: task.progress }
+      setTasks(prev => prev.some(item => item.id === task.id)
+        ? prev.map(item => item.id === task.id ? row : item)
+        : [row, ...prev])
+    }
+    const activeCount = tasks.filter(item => ACTIVE_STATUSES.has(item.status)).length
+    const viewingDetail = tab === 'tasks' && subView === 'detail'
+    const creating = tab === 'tasks' && subView === 'create'
+    const summaryRead = useRead(visible ? urlFor('summary') : null, (data, ticket) => {
+      if (!Array.isArray(data.tasks)) throw new Error('核验任务列表格式异常。')
+      const newer = new Set()
+      for (const [id, stamp] of lastDetail.current) {
+        if (stamp > ticket) newer.add(id)
+        else lastDetail.current.delete(id)
+      }
+      setTasks(prev => newer.size ? [
+        ...prev.filter(row => newer.has(row.id)), ...data.tasks.filter(row => !newer.has(row.id)),
+      ] : data.tasks)
+      acceptLocks(data.locks, ticket)
+      if (data.providers?.length) setProviders(data.providers)
+      else setProviders(prev => prev.length ? prev : DEFAULT_ACP_PROVIDERS)
+    }, !viewingDetail && activeCount ? 1500 : 0)
+    const environmentRead = useRead(visible ? '/api/pangea-companion/environments' : null, (data, ticket) => {
+      if (!Array.isArray(data.environments)) throw new Error('环境列表格式异常。')
+      setEnvironments(data.environments)
+      acceptLocks(data.locks, ticket)
+    }, tab === 'environments' || creating ? 1500 : 0)
+    const showEnvironments = () => {
+      setTab('environments')
+      refreshIfStale(environmentRead)
+    }
+    const showTasks = () => {
+      setTab('tasks')
+      if (subView === 'list') refreshIfStale(summaryRead)
+    }
+    const expertRead = useRead(visible && SHOW_VERIFY_EXPERT_UI ? urlFor('expert') : null, data => {
+      if (data.verify_engine) {
+        const engine = data.verify_engine
+        setVerifyEngine(engine)
+        setPackDirInput(prev => prev || engine.pack_dir || engine.default_knowledge_pack_dir || '')
+        setOfficialPackDirInput(prev => prev || engine.official_pack_dir || '')
+        setOfficialGitUrlInput(prev => prev || engine.official_git_url || '')
+        setOfficialGitBranchInput(prev => prev || engine.official_git_branch || '')
+      }
+      if (Array.isArray(data.trainer_sessions)) {
+        setTrainerSessions(data.trainer_sessions)
+        if (data.trainer_sessions.length) setActiveTrainerSessionId(prev => prev || data.trainer_sessions[0].session_id)
+      }
+    })
+    const injectionRead = useRead(visible && creating && createForm.mode === 'fault_injection'
+      ? '/api/pangea-companion/fault-injection?view=all' + (querySuffix ? '&' + querySuffix : '') : null, data => {
+      if (!Array.isArray(data.tasks) || !Array.isArray(data.builds)) throw new Error('打桩列表格式异常。')
+      setFiTasks(data.tasks.filter(t => ['ready', 'pushed'].includes(t.status)))
+      setFiBuilds(data.builds.filter(b => ['ready', 'pushed'].includes(b.status) && !b.restore_baseline && b.items?.length !== 0))
+    })
+    const runRead = useRead(visible && creating && createForm.mode === 'direct_risk' ? urlFor('run-candidates') : null, data => {
+      if (!Array.isArray(data.runs)) throw new Error('分析任务列表格式异常。')
+      setAnalysisRuns(data.runs)
+    })
+    const requestedSource = React.useRef(null)
+    const detailRead = useRead(visible && viewingDetail && detailId && !busy ? urlFor('', { verify_id: detailId }) : null,
+      (data, ticket) => {
+        const task = data.task
+        if (task?.id !== detailId) throw new Error('核验记录与所选任务不一致。')
+        const source = task.confirmed_verdicts?.length ? task.confirmed_verdicts : (task.draft_verdicts || [])
+        const link = requestedSource.current
+        if (link?.caseKeys?.length || link?.faultInjectionTaskId || link?.faultInjectionBuildId) {
+          const matches = (task.targets || []).filter(target =>
+            (!link.runId || (target.source_run_id || task.run_id) === link.runId) &&
+            (!link.faultInjectionTaskId || (target.source_fi_task_id || task.fault_injection_task_id) === link.faultInjectionTaskId) &&
+            (!link.caseKeys?.length || (target.case_key || target.target_key) === link.caseKeys[0]))
+          if (!matches.length || (link.caseKeys?.length && matches.length !== 1) ||
+            (link.faultInjectionBuildId && task.fault_injection_build_id !== link.faultInjectionBuildId)) {
+            throw new Error('该核验记录与来源打桩任务、构建或用例不匹配，请返回来源核对。')
+          }
+          const index = source.findIndex(verdict => matches.some(target => target.target_key === verdict.target_key))
+          if (index < 0 && (source.length || !ACTIVE_STATUSES.has(task.status))) {
+            throw new Error('当前归档中没有找到该来源的核验结论，请返回来源核对。')
+          }
+          if (index >= 0) {
+            setSelectedVerdictIdx(index)
+            requestedSource.current = null
           }
         }
-        if (Array.isArray(lvRes.providers) && lvRes.providers.length) {
-          setProviders(lvRes.providers)
-        } else {
-          setProviders(prev => prev.length ? prev : (Array.isArray(availableProviders) && availableProviders.length ? availableProviders : DEFAULT_ACP_PROVIDERS))
-        }
-        setEnvironments(Array.isArray(envRes.environments) ? envRes.environments : [])
-        setFiTasks((Array.isArray(fiRes.tasks) ? fiRes.tasks : []).filter(t => ['ready', 'pushed'].includes(t.status)))
-        setFiBuilds((Array.isArray(fiRes.builds) ? fiRes.builds : []).filter(b => ['ready', 'pushed'].includes(b.status)))
-        setAnalysisRuns(Array.isArray(runsRes.runs) ? runsRes.runs : [])
-      } catch (reason) {
-        setError(reason instanceof Error ? reason.message : String(reason))
-      }
-    }, [availableProviders, querySuffix])
-
-    const detailRequest = React.useRef(0)
-    const loadDetail = React.useCallback(async verifyId => {
-      if (!verifyId) return
-      const request = ++detailRequest.current
-      try {
-        const params = new URLSearchParams(querySuffix)
-        params.set('verify_id', verifyId)
-        const res = await apiRequest(`/api/pangea-companion/live-verification?${params.toString()}`)
-        if (detailRequest.current !== request || res.task?.id !== verifyId) return
-        setActiveTask(res.task)
-        setTranscript(Array.isArray(res.transcript) ? res.transcript : [])
-        if (res.locks) setLocks(res.locks)
-        const sourceVerdicts = res.task?.confirmed_verdicts?.length ? res.task.confirmed_verdicts : (res.task?.draft_verdicts || [])
-        setVerdictDrafts(prev => (prev.length && prev[0]?._verify_id === verifyId && res.task?.status !== 'confirmed')
+        setActiveTask(task)
+        setTranscript(Array.isArray(data.transcript) ? data.transcript : [])
+        acceptLocks(data.locks, ticket)
+        acceptTask(task, ticket)
+        setVerdictDrafts(prev => (verdictEdits.current && prev[0]?._verify_id === task.id)
           ? prev
-          : sourceVerdicts.map(v => ({ ...v, _verify_id: verifyId })))
-      } catch (reason) {
-        if (detailRequest.current === request) setError(reason instanceof Error ? reason.message : String(reason))
+          : source.map(v => ({ ...v, _verify_id: task.id })))
+      }, ACTIVE_STATUSES.has(activeTask?.status) ? 1500 : 0)
+
+    const openDetail = (id, initial = null, source = null) => {
+      requestedSource.current = source
+      verdictEdits.current = false
+      setError('')
+      setNotice('')
+      setTab('tasks')
+      setDetailId(id)
+      setActiveTask(initial)
+      setTranscript([])
+      setTranscriptPage(1)
+      setTranscriptFilter('all')
+      setFocusedCmdId('')
+      setVerdictDrafts([])
+      setSelectedVerdictIdx(0)
+      setDetailTab('verdicts')
+      setSubView('detail')
+      if (viewingDetail && id === detailId) void detailRead.refresh()
+    }
+    const returnToList = () => {
+      setSubView('list')
+      setDetailId('')
+      setActiveTask(null)
+      setTranscript([])
+      setError('')
+    }
+
+    const candidateRun = creating && createForm.mode === 'direct_risk' && createForm.run_id
+    const candidateRead = useRead(visible && candidateRun ? urlFor('run-candidates', { run_id: candidateRun }) : null, data => {
+      if (data.run_id !== candidateRun || !Array.isArray(data.risks) || !Array.isArray(data.test_cases)) {
+        throw new Error('候选项与所选分析任务不一致。')
       }
-    }, [querySuffix])
-
-    React.useEffect(() => { void loadAll() }, [loadAll])
-
+      setRunCandidates({ run_id: candidateRun, risks: data.risks, test_cases: data.test_cases })
+    })
     React.useEffect(() => {
-      if (tab !== 'tasks' || subView !== 'create' || createForm.mode !== 'direct_risk' || !createForm.run_id) {
-        setRunCandidates({ run_id: '', risks: [], test_cases: [], loading: false })
-        setSelectedDirectKeys([])
-        return undefined
-      }
-      let cancelled = false
-      setRunCandidates(prev => ({ ...prev, run_id: createForm.run_id, loading: true }))
       setSelectedDirectKeys([])
-      const params = new URLSearchParams(querySuffix)
-      params.set('view', 'run-candidates')
-      params.set('run_id', createForm.run_id)
-      apiRequest(`/api/pangea-companion/live-verification?${params.toString()}`)
-        .then(res => {
-          if (cancelled) return
-          setRunCandidates({
-            run_id: createForm.run_id,
-            risks: Array.isArray(res.risks) ? res.risks : [],
-            test_cases: Array.isArray(res.test_cases) ? res.test_cases : [],
-            loading: false,
-          })
-        })
-        .catch(() => {
-          if (!cancelled) setRunCandidates({ run_id: createForm.run_id, risks: [], test_cases: [], loading: false })
-        })
-      return () => { cancelled = true }
-    }, [tab, subView, createForm.mode, createForm.run_id, querySuffix])
+      setRunCandidates({ run_id: '', risks: [], test_cases: [] })
+    }, [candidateRun])
 
     const caseQuery = React.useMemo(() => {
       if (!createForm.case_keys) return ''
@@ -805,13 +982,18 @@ export function createLiveVerificationWorkspace(React) {
     const preview = casePreview?.query === caseQuery ? casePreview : null
     const lastDraftReq = React.useRef(0)
     React.useEffect(() => {
-      if (!draft || !draft.requestId || draft.requestId === lastDraftReq.current) return
+      if (!visible || !draft?.requestId || draft.requestId === lastDraftReq.current) return
       lastDraftReq.current = draft.requestId
+      if (draft.mode === 'view_verification' && draft.verifyId) {
+        openDetail(draft.verifyId, null, draft)
+        onConsumeDraft?.(draft.requestId)
+        return
+      }
       if (draft.mode === 'configure_environment') {
-        setTab('environments')
+        showEnvironments()
         setSubView('list')
         openNewEnvDrawer()
-        onConsumeDraft?.()
+        onConsumeDraft?.(draft.requestId)
         return
       }
       setTab('tasks')
@@ -829,18 +1011,12 @@ export function createLiveVerificationWorkspace(React) {
         fault_injection_key: fiKey,
         case_keys: fiKey.startsWith('task:') && draft.caseKeys?.length ? draft.caseKeys : null,
         instructions: '',
-        name: draft.name || prev.name,
+        name: draft.name || '',
         direct_target_key: draft.targets?.[0]?.target_key || '',
         direct_target_title: draft.targets?.[0]?.title || '',
       }))
-      onConsumeDraft?.()
-    }, [draft, onConsumeDraft])
-
-    React.useEffect(() => {
-      if (tab !== 'tasks' || subView !== 'detail' || !activeTask?.id || !ACTIVE_STATUSES.has(activeTask.status)) return undefined
-      const timer = setInterval(() => { void loadDetail(activeTask.id) }, 1500)
-      return () => clearInterval(timer)
-    }, [tab, subView, activeTask?.id, activeTask?.status, loadDetail])
+      onConsumeDraft?.(draft.requestId)
+    }, [draft, onConsumeDraft, visible])
 
     const normalizedProviders = React.useMemo(
       () => providers.map(p => ({ ...p, registered: p.registered !== false && p.available !== false })),
@@ -863,7 +1039,7 @@ export function createLiveVerificationWorkspace(React) {
     const providerRegistered = normalizedProviders.some(p => p.id === createForm.provider_id && p.registered)
 
     React.useEffect(() => {
-      if (tab !== 'tasks' || subView !== 'create' || !createForm.provider_id || !providerRegistered) {
+      if (!visible || tab !== 'tasks' || subView !== 'create' || !createForm.provider_id || !providerRegistered) {
         setModelState({ status: 'idle' })
         return undefined
       }
@@ -872,7 +1048,7 @@ export function createLiveVerificationWorkspace(React) {
         cwd,
         onState: setModelState,
       })
-    }, [tab, subView, createForm.provider_id, providerRegistered, cwd, modelRefresh])
+    }, [visible, tab, subView, createForm.provider_id, providerRegistered, cwd, modelRefresh])
 
     const modelCatalog = modelState.provider_id === createForm.provider_id && modelState.cwd === cwd && modelState.status === 'ready' ? modelState.catalog : null
     const catalogModels = Array.isArray(modelCatalog?.models) ? modelCatalog.models : []
@@ -968,7 +1144,7 @@ export function createLiveVerificationWorkspace(React) {
         setEnvTests({ host: { state: 'idle' }, array: { state: 'idle' } })
         setEnvDrawerOpen(false)
         setNotice('直连环境已加密保存（磁盘不存储明文密码）')
-        await loadAll()
+        void environmentRead.refresh()
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : String(reason))
       } finally { setBusy(false) }
@@ -997,7 +1173,7 @@ export function createLiveVerificationWorkspace(React) {
       try {
         await apiRequest(`/api/pangea-companion/environments?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
         setNotice('环境已删除')
-        await loadAll()
+        void environmentRead.refresh()
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : String(reason))
       } finally { setBusy(false) }
@@ -1057,32 +1233,32 @@ export function createLiveVerificationWorkspace(React) {
           }
         }
         const res = await apiRequest('/api/pangea-companion/live-verification', { method: 'POST', body: JSON.stringify(payload) })
-        setActiveTask(res.task)
-        setTranscript([])
-        setTranscriptPage(1)
-        setFocusedCmdId('')
-        setVerdictDrafts([])
-        setSelectedVerdictIdx(0)
-        setDetailTab('verdicts')
-        setSubView('detail')
+        const stamp = ++sequence
+        acceptLocks(res.locks, stamp)
+        acceptTask(res.task, stamp)
+        openDetail(res.task.id, res.task)
         setNotice('已启动真机核验（正在执行 Stage-0 在位预检）')
-        await loadAll()
-        await loadDetail(res.task.id)
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : String(reason))
       } finally { setBusy(false) }
     }
 
+    const acceptMutation = result => {
+      const stamp = ++sequence
+      acceptLocks(result.locks, stamp)
+      if (!result.task || result.task.id !== activeTask?.id) return
+      acceptTask(result.task, stamp)
+      setActiveTask(previous => previous?.id === result.task.id ? result.task : previous)
+    }
     const handleCancelActive = async () => {
       if (!activeTask?.id) return
       setBusy(true); setError('')
       try {
-        await apiRequest('/api/pangea-companion/live-verification', {
+        const res = await apiRequest('/api/pangea-companion/live-verification', {
           method: 'POST',
           body: JSON.stringify({ action: 'cancel', cwd, data_root: dataRoot || undefined, verify_id: activeTask.id }),
         })
-        await loadDetail(activeTask.id)
-        await loadAll()
+        acceptMutation(res)
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : String(reason))
       } finally { setBusy(false) }
@@ -1092,14 +1268,13 @@ export function createLiveVerificationWorkspace(React) {
       if (busy || !activeTask?.sync_revision) return
       setBusy(true); setError(''); setNotice('')
       try {
-        const { task } = await apiRequest('/api/pangea-companion/live-verification', {
+        const res = await apiRequest('/api/pangea-companion/live-verification', {
           method: 'POST',
           body: JSON.stringify({ action: 'retry-sync', cwd, data_root: dataRoot || undefined,
             verify_id: activeTask.id, sync_revision: activeTask.sync_revision }),
         })
-        setActiveTask(previous => previous?.id === task.id ? task : previous)
-        setTasks(previous => previous.map(item => item.id === task.id ? task : item))
-        if (!task.pending_sync_targets?.length) setNotice('已补回填，原归档时间保持不变。')
+        acceptMutation(res)
+        if (!res.task.pending_sync_targets?.length) setNotice('已补回填，原归档时间保持不变。')
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : String(reason))
       } finally { setBusy(false) }
@@ -1110,7 +1285,7 @@ export function createLiveVerificationWorkspace(React) {
       setBusy(true); setError(''); setNotice('')
       try {
         const verdicts = verdictDrafts.map(({ _verify_id, ...rest }) => rest)
-        await apiRequest('/api/pangea-companion/live-verification', {
+        const res = await apiRequest('/api/pangea-companion/live-verification', {
           method: 'POST',
           body: JSON.stringify({
             action: 'confirm',
@@ -1122,8 +1297,8 @@ export function createLiveVerificationWorkspace(React) {
           }),
         })
         setNotice('真机核验结论已确认归档')
-        await loadDetail(activeTask.id)
-        await loadAll()
+        verdictEdits.current = false
+        acceptMutation(res)
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : String(reason))
       } finally { setBusy(false) }
@@ -1214,41 +1389,70 @@ export function createLiveVerificationWorkspace(React) {
           h('button', { type: 'button', className: 'lv-btn', onClick: () => setEnvDrawerOpen(false) }, '取消'),
           h('button', { type: 'button', className: 'lv-btn primary', disabled: busy, onClick: () => void handleSaveEnvironment() }, envForm.id ? '保存修改' : '加密保存环境'))))
 
+    const latestByEnvironment = React.useMemo(() => {
+      const latest = new Map()
+      for (const task of tasks) {
+        const id = task.environment?.id || task.environment_id
+        if (id && (!latest.has(id) || (task.created_at || '') > (latest.get(id).created_at || ''))) latest.set(id, task)
+      }
+      return latest
+    }, [tasks])
+    const envRows = React.useMemo(() => environments.map(environment => ({
+      environment, holder: environmentHolder(locks, environment), latest: latestByEnvironment.get(environment.id),
+    })), [environments, locks, latestByEnvironment])
+    const envTable = useTable(envRows, ({ environment: env, holder }, filter, query) =>
+      (!filter || Boolean(holder) === (filter === 'occupied')) &&
+      (!query || [env.name, env.id, env.host?.ip, env.array?.ip, env.host_alias, env.array_alias, env.notes,
+        env.host?.legacy_alias, env.array?.legacy_alias, holder?.verify_id].join(' ').toLowerCase().includes(query)))
+    const occupied = envRows.filter(row => row.holder).length
     const renderEnvironmentsTab = () => h('div', { 'data-testid': 'lv-environments-tab' },
       h('div', { className: 'pangea-lv-card' },
-        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 } },
+        h('div', { className: 'pangea-lv-tools' },
           h('div', null,
-            h('h3', { style: { margin: 0, fontSize: 15 } }, `已配置直连环境（${environments.length}）`),
-            h('div', { style: { fontSize: 12, color: '#5e6773', marginTop: 2 } }, 'SSH 密码本地加密落盘，对外接口与模型会话全程脱敏；同 IP 并发自动互斥加锁。')),
+            h('h3', { style: { margin: 0, fontSize: 15 } }, '已配置环境'),
+            environmentRead.ready ? h('div', { className: 'pangea-lv-meta' },
+              '空闲 ' + (envRows.length - occupied) + ' · 占用中 ' + occupied + ' · 最近同步 ' + environmentRead.updated.toLocaleTimeString(),
+              occupied ? ' · 点击占用任务查看进度' : null) : null),
+          h('button', { type: 'button', className: 'lv-btn', style: { marginLeft: 'auto' }, disabled: environmentRead.loading,
+            onClick: environmentRead.refresh }, '刷新环境'),
           h('button', { type: 'button', className: 'lv-btn primary', onClick: openNewEnvDrawer }, '新增直连环境')),
-        !environments.length
-          ? h('p', { style: { color: '#5e6773', margin: '10px 0 4px' } }, '尚未配置真机环境。点击右上角“新增直连环境”添加测试主机或存储阵列。')
-          : h('table', { className: 'pangea-lv-table', 'aria-label': '已配置环境列表' },
+        readMessage(environmentRead, '测试环境'),
+        envRows.length ? envTable.controls('环境', '搜索环境、别名、IP 或占用任务', [['available', '空闲'], ['occupied', '占用中']]) : null,
+        !envTable.rows.length
+          ? environmentRead.ready ? h('p', { className: 'pangea-lv-meta' }, environments.length ? '没有匹配的环境。' : '尚未配置真机环境。点击右上角“新增直连环境”添加测试主机或存储阵列。') : null
+          : h('div', { className: 'pangea-lv-table-wrap' }, h('table', { className: 'pangea-lv-table', 'aria-label': '已配置环境列表' },
               h('thead', null, h('tr', null, ...['环境名称', '测试主机（Host）', '存储阵列（Array）', '占用锁状态', '操作'].map(t => h('th', { key: t }, t)))),
-              h('tbody', null, environments.map(env => {
-                const locked = (env.host?.ip && locks[env.host.ip]) || (env.array?.ip && locks[env.array.ip])
+              h('tbody', null, envTable.rows.map(({ environment: env, holder: locked, latest }) => {
                 const hostDataSummary = formatEndpointDataSummary(env.host)
                 const arrayDataSummary = formatEndpointDataSummary(env.array)
                 return h('tr', { key: env.id },
-                  h('td', null, h('strong', null, env.name), env.notes ? h('div', { style: { fontSize: 12, color: '#5e6773' } }, env.notes) : null),
+                  h('td', null, h('strong', null, env.name), env.notes ? h('div', { className: 'pangea-lv-meta' }, env.notes) : null,
+                    latest ? h('div', { className: 'pangea-lv-meta' }, '最近核验 · ',
+                      h('button', { type: 'button', className: 'pangea-lv-link', title: latest.id,
+                        onClick: () => openDetail(latest.id) }, latest.name || latest.id), ' · ', taskStatusLabel(latest)) : null),
                   h('td', null, env.host?.ip
                     ? h(React.Fragment, null,
                         `${env.host.username}@${env.host.ip}:${env.host.port}`,
                         hostDataSummary ? h('div', { style: { fontSize: 12, color: '#20765a' } }, hostDataSummary) : null)
-                    : '未配置'),
+                    : env.host?.legacy_alias || env.host_alias || '未配置'),
                   h('td', null, env.array?.ip
                     ? h(React.Fragment, null,
                         `${env.array.username}@${env.array.ip}:${env.array.port}`,
                         arrayDataSummary ? h('div', { style: { fontSize: 12, color: '#20765a' } }, arrayDataSummary) : null,
                         env.array.default_process ? h('div', { style: { fontSize: 12, color: '#5e6773' } }, `进程: ${env.array.default_process}`) : null)
-                    : '未配置'),
-                  h('td', null, locked ? h('span', { className: 'pangea-lv-pill warn' }, `占用中 (${locked.verify_id.slice(0, 14)})`) : h('span', { className: 'pangea-lv-pill good' }, '空闲')),
+                    : env.array?.legacy_alias || env.array_alias || '未配置'),
+                  h('td', null, locked ? h('div', null,
+                    h('span', { className: 'pangea-lv-pill warn' }, '占用中'),
+                    locked.verify_id ? h('div', null, h('button', { type: 'button', className: 'pangea-lv-link',
+                      title: locked.verify_id, onClick: () => openDetail(locked.verify_id) },
+                    tasks.find(t => t.id === locked.verify_id)?.name || locked.verify_id)) : null)
+                    : h('span', { className: 'pangea-lv-pill good' }, '空闲')),
                   h('td', null, h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
                     env.array?.ip ? h('button', { type: 'button', className: 'lv-btn', onClick: () => void handleTestEndpoint('array', env.id) }, '测阵列') : null,
                     env.host?.ip ? h('button', { type: 'button', className: 'lv-btn', onClick: () => void handleTestEndpoint('host', env.id) }, '测主机') : null,
-                    h('button', { type: 'button', className: 'lv-btn', onClick: () => openEditEnvDrawer(env) }, '编辑'),
+                    h('button', { type: 'button', className: 'lv-btn', disabled: Boolean(locked) || busy, onClick: () => openEditEnvDrawer(env) }, '编辑'),
                     h('button', { type: 'button', className: 'lv-btn danger', disabled: Boolean(locked) || busy, onClick: () => void handleDeleteEnvironment(env.id) }, '删除'))))
-              })))),
+              })))), envTable.pager),
       renderEnvDrawer())
 
     const toggleDirectKey = key => {
@@ -1256,11 +1460,16 @@ export function createLiveVerificationWorkspace(React) {
     }
 
     const renderCreateView = () => {
-      const lockedHolder = (selectedEnv?.array?.ip && locks[selectedEnv.array.ip]) || (selectedEnv?.host?.ip && locks[selectedEnv.host.ip])
+      const lockedHolder = environmentHolder(locks, selectedEnv)
       return h('div', { className: 'pangea-lv-card', 'data-testid': 'lv-create-form' },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 } },
           h('h3', { style: { margin: 0, fontSize: 15 } }, '新建真机风险核验'),
-          h('button', { type: 'button', className: 'lv-btn', onClick: () => setSubView('list') }, '返回核验列表')),
+          h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, '返回核验列表')),
+        readMessage(environmentRead, '测试环境'),
+        readMessage(summaryRead, '核验任务与执行器', false),
+        readMessage(injectionRead, '打桩任务'),
+        readMessage(runRead, '分析任务'),
+        readMessage(candidateRead, '风险和用例'),
         h('div', { className: 'pangea-lv-grid' },
           h('label', { className: 'pangea-lv-field' }, h('span', null, '核验来源模式'),
             h('select', { 'aria-label': '核验来源模式', value: createForm.mode, onChange: e => setCreateForm(prev => ({ ...prev, mode: e.target.value, name: prev.case_keys || prev.direct_target_key ? '' : prev.name, case_keys: null, fault_injection_key: '', fault_injection_build_id: '', direct_target_key: '', direct_target_title: '' })) },
@@ -1273,7 +1482,7 @@ export function createLiveVerificationWorkspace(React) {
               h('select', { 'aria-label': '选择已打桩任务', value: createForm.fault_injection_key, onChange: e => setCreateForm(prev => ({ ...prev, fault_injection_key: e.target.value, fault_injection_build_id: '', case_keys: null, name: prev.case_keys ? '' : prev.name })) },
                 h('option', { value: '' }, '请选择融合出包或打桩任务…'),
                 fiBuilds.length ? h('optgroup', { label: '已推送融合出包 (Build)' },
-                  fiBuilds.map(b => h('option', { key: `build:${b.id}`, value: `build:${b.id}` }, `[融合包] ${b.name || b.id}（${b.task_refs?.length ?? 0} 任务 · ${b.point_count ?? 0} 桩点 · ${b.status}）`))) : null,
+                  fiBuilds.map(b => h('option', { key: `build:${b.id}`, value: `build:${b.id}` }, `[融合包] ${b.name || b.id}（${b.items?.length ?? b.task_refs?.length ?? 0} 任务 · ${b.point_count ?? 0} 桩点 · ${b.status}）`))) : null,
                 fiTasks.length ? h('optgroup', { label: '已打桩单任务 (Task)' },
                   fiTasks.map(t => h('option', { key: `task:${t.run_id}\0${t.id}`, value: `task:${t.run_id}\0${t.id}` }, `${t.name || t.id}（${t.case_count ?? 0} 用例 · ${t.point_count ?? 0} 桩点 · ${t.status}）`))) : null),
               createForm.fault_injection_key.startsWith('task:') && createForm.fault_injection_build_id
@@ -1293,9 +1502,9 @@ export function createLiveVerificationWorkspace(React) {
                 h('select', { 'aria-label': '关联分析任务', value: createForm.run_id, onChange: e => setCreateForm(prev => ({ ...prev, run_id: e.target.value, name: prev.direct_target_key ? '' : prev.name, direct_target_key: '', direct_target_title: '' })) },
                   h('option', { value: '' }, '不关联（仅手动填写目标）'),
                   analysisRuns.map(r => h('option', { key: r.run_id, value: r.run_id }, `${r.title || r.run_id} (${r.run_id})`)))) : null,
-              createForm.run_id && (runCandidates.loading || runCandidates.risks.length || runCandidates.test_cases.length)
+              createForm.run_id && (runCandidates.risks.length || runCandidates.test_cases.length)
                 ? h('div', { style: { marginBottom: 8, padding: '8px 10px', border: '1px solid #e2e6ec', borderRadius: 6, background: '#f8f9fb', maxHeight: 150, overflowY: 'auto' } },
-                    runCandidates.loading
+                    candidateRead.loading
                       ? h('span', { style: { fontSize: 12, color: '#5e6773' } }, '正在读取该分析任务的风险与用例…')
                       : h('div', { style: { display: 'grid', gap: 5 } },
                           runCandidates.risks.map(item => h('label', { key: `r:${item.target_key}`, style: { display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, cursor: 'pointer' } },
@@ -1315,7 +1524,7 @@ export function createLiveVerificationWorkspace(React) {
         h('div', { className: 'pangea-lv-grid' },
           h('label', { className: 'pangea-lv-field' }, h('span', null, '目标真机环境（SSH 直连）'),
             h('select', { 'aria-label': '目标真机环境', value: createForm.environment_id, onChange: e => setCreateForm(prev => ({ ...prev, environment_id: e.target.value })) },
-              h('option', { value: '' }, environments.length ? '请选择环境…' : '暂无环境，请先去「环境管理」新增'),
+              h('option', { value: '' }, environments.length ? '请选择环境…' : !environmentRead.ready ? '正在读取环境…' : '暂无环境，请先去「环境管理」新增'),
               environments.map(env => h('option', { key: env.id, value: env.id }, `${env.name} (${[env.host?.ip ? `Host:${env.host.ip}` : '', env.array?.ip ? `Array:${env.array.ip}` : ''].filter(Boolean).join(' / ')})`)))),
           h('label', { className: 'pangea-lv-field' }, h('span', null, '核验执行 Agent（外部 ACP）'),
             h('select', {
@@ -1380,11 +1589,13 @@ export function createLiveVerificationWorkspace(React) {
             : null),
         h('div', { style: { display: 'flex', gap: 8 } },
           h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(lockedHolder) || !modelSelection.ready || Boolean(caseQuery && !preview?.data), onClick: () => void handleStartVerification() }, '启动真机核验（先执行 Stage-0 验包）'),
-          !environments.length ? h('button', { type: 'button', className: 'lv-btn', onClick: () => { setTab('environments'); openNewEnvDrawer() } }, '去新增环境') : null))
+          environmentRead.ready && !environments.length ? h('button', { type: 'button', className: 'lv-btn', onClick: () => { setTab('environments'); openNewEnvDrawer() } }, '去新增环境') : null))
     }
 
     const renderDetailView = () => {
-      if (!activeTask) return null
+      if (!activeTask) return h('div', { className: 'pangea-lv-card' },
+        readMessage(detailRead, '核验详情'),
+        h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, '返回列表'))
       const filteredTranscript = transcript.filter(item => transcriptFilter === 'all' ? true : transcriptFilter === 'blocked' ? item.blocked : item.target === transcriptFilter)
       const orderedTranscript = [...filteredTranscript].reverse()
       const totalTranscriptPages = Math.max(1, Math.ceil(orderedTranscript.length / TRANSCRIPT_PAGE_SIZE))
@@ -1401,9 +1612,25 @@ export function createLiveVerificationWorkspace(React) {
       const canConfirm = !isCase && ['completed', 'blocked', 'confirmed'].includes(activeTask.status) && verdictDrafts.length > 0
       const activeIdx = Math.min(selectedVerdictIdx, Math.max(0, verdictDrafts.length - 1))
       const currentVerdict = verdictDrafts[activeIdx] || null
+      // A merged build has no single source Run. Until there is a matching
+      // verdict, let the user choose an exact Run/task pair from the targets.
+      const linked = (activeTask.targets || []).filter(item => item?.source_run_id && item.source_fi_task_id)
+      const matches = currentVerdict ? linked.filter(item => item.target_key === currentVerdict.target_key) : linked
+      const choices = matches.length ? matches : linked
+      const source = matches.length === 1 ? matches[0] : null
+      const runId = source?.source_run_id || activeTask.run_id
+      const openTaskId = source?.source_fi_task_id || activeTask.fault_injection_task_id
+      const buildId = activeTask.fault_injection_build_id
+      const caseKey = source?.case_key || activeTask.targets?.find(item => item?.target_key === currentVerdict?.target_key)?.case_key || currentVerdict?.target_key
+      const returnToInjection = (runId, openTaskId, caseKey) => {
+        if (runId && openTaskId) onOpenInjection({ runId, openTaskId, ...(buildId ? { buildId } : {}), ...(caseKey ? { caseKeys: [caseKey] } : {}) })
+      }
       const needsEvidence = activeTask.mode !== 'direct_risk'
       const pendingReview = needsEvidence && verdictDrafts.find(needsReview)
-      const updateVerdict = patch => setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, ...patch, request_binding: undefined } : v))
+      const updateVerdict = patch => {
+        verdictEdits.current = true
+        setVerdictDrafts(prev => prev.map((v, i) => i === activeIdx ? { ...v, ...patch, request_binding: undefined } : v))
+      }
       const preview = cardPreview?.verify_id === activeTask.id && cardPreview.target_key === currentVerdict?.target_key ? cardPreview : null
       const baseline = activeTask.preflight?.baseline
       const jumpToCmd = cmdId => {
@@ -1417,6 +1644,7 @@ export function createLiveVerificationWorkspace(React) {
       }
 
       return h('div', { 'data-testid': 'lv-detail-view' },
+        readMessage(detailRead, '核验详情', false),
         // Compact header card
         h('div', { className: 'pangea-lv-card' },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
@@ -1424,11 +1652,25 @@ export function createLiveVerificationWorkspace(React) {
               h('h3', { style: { margin: 0, fontSize: 15 } }, activeTask.name),
               h('div', { style: { fontSize: 12, color: '#5e6773', marginTop: 3 } },
                 `${activeTask.id} · ${activeTask.environment?.name || ''} · ${taskModeLabel(activeTask)}`)),
-            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
               h('span', { className: `pangea-lv-pill ${isCase && activeTask.status === 'completed' ? 'info' : statusTone(activeTask.status)}` }, taskStatusLabel(activeTask)),
+              onOpenInjection && runId && openTaskId ? h('button', {
+                type: 'button', className: 'lv-btn',
+                onClick: () => returnToInjection(runId, openTaskId, caseKey),
+              }, '返回打桩') : onOpenInjection && choices.length ? h('select', {
+                'aria-label': '返回来源打桩任务', value: '', style: { maxWidth: 250 },
+                onChange: event => {
+                  const target = choices[event.target.value]
+                  if (target) returnToInjection(target.source_run_id, target.source_fi_task_id, target.case_key || target.target_key)
+                },
+              }, h('option', { value: '', disabled: true }, '选择来源打桩任务'),
+              choices.map((item, i) => h('option', { key: i, value: String(i) },
+                [item.source_run_id, item.source_fi_task_id, item.case_key || item.target_key].join(' · ')))) : null,
               ACTIVE_STATUSES.has(activeTask.status) ? h('button', { type: 'button', className: 'lv-btn danger', disabled: busy, onClick: () => void handleCancelActive() }, '停止并清理') : null,
-              h('button', { type: 'button', className: 'lv-btn', onClick: () => void loadDetail(activeTask.id) }, '刷新'),
-              h('button', { type: 'button', className: 'lv-btn', onClick: () => setSubView('list') }, '返回列表'))),
+              h('button', { type: 'button', className: 'lv-btn', disabled: busy || detailRead.loading, onClick: detailRead.refresh }, '刷新'),
+              h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, '返回列表'))),
+          ACTIVE_STATUSES.has(activeTask.status) && activeTask.progress?.message
+            ? h('div', { className: 'pangea-lv-banner info', role: 'status' }, activeTask.progress.message) : null,
           activeTask.error ? h('div', { className: 'pangea-lv-banner danger' },
             h('div', { style: { minWidth: 0 } },
               h('div', null, activeTask.error),
@@ -1639,29 +1881,47 @@ export function createLiveVerificationWorkspace(React) {
                 : null))))
     }
 
+    const taskTable = useTable(tasks, (task, filter, query) => {
+      if (filter === 'active' && !ACTIVE_STATUSES.has(task.status)) return false
+      if (filter === 'archive' && !awaitingArchive(task)) return false
+      if (filter === 'saved' && !(task.status === 'completed' && task.mode === 'case')) return false
+      if (filter === 'pending' && !pendingCount(task)) return false
+      if (filter && !['active', 'archive', 'saved', 'pending'].includes(filter) && task.status !== filter) return false
+      return !query || [task.name, task.id, task.environment?.name, task.run_id, task.fault_injection_task_id,
+        task.fault_injection_build_id, taskModeLabel(task), taskOverview(task)].join(' ').toLowerCase().includes(query)
+    })
     const renderListView = () => h('div', { className: 'pangea-lv-card', 'data-testid': 'lv-task-list' },
-      h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 } },
-        h('h3', { style: { margin: 0, fontSize: 15 } }, `真机核验任务（${tasks.length}）`),
+      h('div', { className: 'pangea-lv-tools' },
+        h('div', null,
+          h('h3', { style: { margin: 0, fontSize: 15 } }, '真机核验任务'),
+          summaryRead.ready ? h('div', { className: 'pangea-lv-meta' },
+            '进行中 ' + activeCount + ' · 待归档 ' + tasks.filter(awaitingArchive).length +
+            ' · 待回填 ' + tasks.filter(task => pendingCount(task)).length + ' · 异常 ' + tasks.filter(task => failureStates.has(task.status)).length,
+            ' · 最近同步 ' + summaryRead.updated.toLocaleTimeString()) : null),
+        h('button', { type: 'button', className: 'lv-btn', style: { marginLeft: 'auto' }, disabled: summaryRead.loading, onClick: summaryRead.refresh }, '刷新任务'),
         h('button', { type: 'button', className: 'lv-btn primary', onClick: () => setSubView('create') }, '新建真机核验')),
-      !tasks.length
-        ? h('p', { style: { color: '#5e6773', margin: 0 } }, '暂无真机核验记录。请在分析用例中开始核验，也可在这里新建风险或构建核验。')
-        : h('table', { className: 'pangea-lv-table', 'aria-label': '真机核验任务列表' },
-            h('thead', null, h('tr', null, ...['名称', '模式', '目标环境', '状态', '结论概览', '创建时间'].map(t => h('th', { key: t }, t)))),
-            h('tbody', null, tasks.map(task => {
-              const verdicts = task.confirmed_verdicts?.length ? task.confirmed_verdicts : (task.draft_verdicts || [])
-              const summaryText = task.mode === 'case'
-                ? (task.case_results || []).map(row => [row.target_key, caseVariantLabel(task.targets?.find(t => t.target_key === row.target_key), row),
-                  CASE_OUTCOMES[row.business_outcome] || '未决'].filter(Boolean).join(' · ')).join(' / ') || task.progress?.message || '—'
-                : verdicts.length ? verdicts.map(v => `${v.target_key}:${LIVE_VERDICT_LABELS[v.verdict] || v.verdict}`).join(' / ') : '—'
-              return h('tr', { key: task.id },
-                h('td', null, h('button', { type: 'button', className: 'pangea-lv-link', onClick: () => { setActiveTask(task); setTranscript([]); setVerdictDrafts([]); setTranscriptPage(1); setFocusedCmdId(''); setSelectedVerdictIdx(0); setDetailTab('verdicts'); setSubView('detail'); void loadDetail(task.id) } }, task.name || task.id)),
-                h('td', null, taskModeLabel(task)),
-                h('td', null, task.environment?.name || '—'),
-                h('td', null, h('span', { className: `pangea-lv-pill ${task.mode === 'case' && task.status === 'completed' ? 'info' : statusTone(task.status)}` }, taskStatusLabel(task)),
-                  task.pending_sync_targets?.length > 0 ? h('span', { className: 'pangea-lv-pill warn' }, `待回填 ${task.pending_sync_targets.length} 条`) : null),
-                h('td', null, summaryText),
-                h('td', null, task.created_at ? new Date(task.created_at).toLocaleString() : ''))
-            }))))
+      readMessage(summaryRead, '核验任务'),
+      tasks.length ? taskTable.controls('核验任务', '搜索任务、环境、来源编号或结论', [
+        ['active', '进行中'], ['archive', '待确认归档'], ['pending', '待回填'], ['saved', '结果已保存'],
+        ...Object.entries(LIVE_STATUS_LABELS).filter(([key]) => !['completed'].includes(key)),
+      ]) : null,
+      !taskTable.rows.length
+        ? summaryRead.ready ? h('p', { className: 'pangea-lv-meta' }, tasks.length ? '没有匹配的核验任务。' : '暂无真机核验记录。请在分析用例中开始核验，也可在这里新建风险或构建核验。') : null
+        : h('div', { className: 'pangea-lv-table-wrap' },
+            h('table', { className: 'pangea-lv-table', 'aria-label': '真机核验任务列表' },
+              h('thead', null, h('tr', null, ...['名称', '模式', '目标环境', '状态', '进度与结论', '创建时间'].map(t => h('th', { key: t }, t)))),
+              h('tbody', null, taskTable.rows.map(task => {
+                const summary = taskOverview(task)
+                return h('tr', { key: task.id },
+                  h('td', null, h('button', { type: 'button', className: 'pangea-lv-link', title: task.id,
+                    onClick: () => openDetail(task.id) }, task.name || task.id)),
+                  h('td', null, taskModeLabel(task)),
+                  h('td', null, task.environment?.name || '—'),
+                  h('td', null, h('span', { className: 'pangea-lv-pill ' + (task.mode === 'case' && task.status === 'completed' ? 'info' : statusTone(task.status)) }, taskStatusLabel(task)),
+                    pendingCount(task) ? h('span', { className: 'pangea-lv-pill warn' }, '待回填 ' + pendingCount(task) + ' 条') : null),
+                  h('td', null, h('span', { className: 'pangea-lv-summary', title: summary }, summary)),
+                  h('td', null, task.created_at ? new Date(task.created_at).toLocaleString() : ''))
+              })))), taskTable.pager)
 
     const handleSaveKnowledgePack = async () => {
       setBusy(true); setError(''); setNotice('')
@@ -1994,8 +2254,9 @@ export function createLiveVerificationWorkspace(React) {
               }, '真机知识专家')
             : null,
           h('div', { className: 'pangea-lv-tabs', role: 'tablist' },
-            h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'tasks', onClick: () => setTab('tasks') }, `核验任务（${tasks.length}）`),
-            h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'environments', onClick: () => setTab('environments') }, `环境管理（${environments.length}）`)))),
+            h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'tasks', onClick: showTasks }, `核验任务（${summaryRead.ready ? tasks.length : '—'}）`),
+            h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'environments', onClick: showEnvironments }, `环境管理（${environmentRead.ready ? environments.length : '—'}）`)))),
+      readMessage(expertRead, '真机知识库', false),
       SHOW_VERIFY_EXPERT_UI && verifyEngine?.available
         ? h('div', { className: 'pangea-lv-strip', 'data-testid': 'lv-knowledge-strip', style: { justifyContent: 'space-between' } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },

@@ -1711,6 +1711,7 @@ window.__ModuleLoader__.load({
       let runDraft = Object.freeze({ revision: 0, requestId: 0, intent: 'create', runId: null, assetIds: Object.freeze([]) })
       let injectionDraft = Object.freeze({ revision: 0, requestId: 0, runId: null, taskId: null, caseKeys: Object.freeze([]) })
       let liveVerificationDraft = Object.freeze({ revision: 0, requestId: 0, mode: 'fault_injection', runId: null, faultInjectionTaskId: null, faultInjectionBuildId: null, targets: Object.freeze([]) })
+      let nextHandoff = 0
       let selectedTaskId
       const initializedDefaultSessions = new Set()
       const productSessions = new Set()
@@ -1948,8 +1949,19 @@ window.__ModuleLoader__.load({
       }
       function subscribeInjectionDraft(listener) { injectionDraftListeners.add(listener); return () => injectionDraftListeners.delete(listener) }
       function requestFaultInjection(scope, patch = {}) {
-        updateInjectionDraft({ ...patch, requestId: injectionDraft.requestId + 1 })
+        if (!pages.has('injection')) return false
+        updateInjectionDraft({
+          runId: null, taskId: null, reuseTaskId: null, openTaskId: null, buildId: null, caseKeys: [],
+          ...patch, workspace: scope?.cwd, requestId: ++nextHandoff,
+        })
         return openPage(scope, 'injection')
+      }
+      // A later tab mount must not replay a navigation. The current panel keeps
+      // its own immutable copy for the lifetime of the selection or draft.
+      function consumeInjectionDraft(requestId) {
+        if (requestId && requestId === injectionDraft.requestId) {
+          injectionDraft = Object.freeze({ revision: injectionDraft.revision, requestId: 0, caseKeys: Object.freeze([]) })
+        }
       }
 
       function getLiveVerificationDraft() { return liveVerificationDraft }
@@ -1961,8 +1973,18 @@ window.__ModuleLoader__.load({
       }
       function subscribeLiveVerificationDraft(listener) { liveVerificationDraftListeners.add(listener); return () => liveVerificationDraftListeners.delete(listener) }
       function requestLiveVerification(scope, patch = {}) {
-        updateLiveVerificationDraft({ ...patch, requestId: liveVerificationDraft.requestId + 1 })
+        if (!pages.has('execution')) return false
+        updateLiveVerificationDraft({
+          mode: 'fault_injection', name: '', runId: null, verifyId: null, faultInjectionTaskId: null,
+          faultInjectionBuildId: null, taskBuildId: null, targets: [], caseKeys: [],
+          ...patch, workspace: scope?.cwd, requestId: ++nextHandoff,
+        })
         return openPage(scope, 'execution')
+      }
+      function consumeLiveVerificationDraft(requestId) {
+        if (requestId && requestId === liveVerificationDraft.requestId) {
+          liveVerificationDraft = Object.freeze({ revision: liveVerificationDraft.revision, requestId: 0, targets: Object.freeze([]) })
+        }
       }
 
       const disposePolicy = installSidebarPolicy(betterSidebar, registeredNativeIds)
@@ -1986,10 +2008,12 @@ window.__ModuleLoader__.load({
         updateInjectionDraft,
         subscribeInjectionDraft,
         requestFaultInjection,
+        consumeInjectionDraft,
         getLiveVerificationDraft,
         updateLiveVerificationDraft,
         subscribeLiveVerificationDraft,
         requestLiveVerification,
+        consumeLiveVerificationDraft,
         registerProductSession,
         selectTask,
         getSelectedTaskId,

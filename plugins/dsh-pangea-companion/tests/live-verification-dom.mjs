@@ -156,7 +156,7 @@ globalThis.fetch = async (url, options = {}) => {
     if (parsed?.action === 'start') startPostPayload = parsed
     await liveVerificationRouteHandler(req, res, service, fi, runtime, { resolveRoot: async () => dataRoot })
     if (parsed?.action === 'confirm') confirmationStatuses.push(status)
-    if (req.method === 'GET' && !urlStr.includes('view=') && !urlStr.includes('verify_id=')) {
+    if (req.method === 'GET' && new URL(urlStr, 'http://localhost').searchParams.get('view') === 'expert') {
       const payload = JSON.parse(body)
       payload.verify_engine = {
         ...(payload.verify_engine || {}),

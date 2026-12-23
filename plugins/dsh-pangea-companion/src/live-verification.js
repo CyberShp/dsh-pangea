@@ -5,6 +5,7 @@ import { appendFile, chmod, mkdir, readFile, readdir, realpath, stat, unlink, wr
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeTaskStoreFile } from './task-store.js'
+import { mapRecords, newestFirst, WorkspaceSummaries } from './workspace-summaries.js'
 import { casePointIds, hasPositiveHitCount } from './verification-evidence.js'
 import { validateExclusion } from './live-verification-evidence.js'
 import { createDshSession, runtimeService } from './workbench-api.js'
@@ -985,6 +986,38 @@ function recordFile(dataRoot, verifyId) {
   return path.join(taskDir(dataRoot, verifyId), 'record.json')
 }
 
+const caseOutcomeLabels = { met: '满足预期', not_met: '不满足预期', inconclusive: '未决', not_run: '未执行' }
+
+function outcomeSummary(task) {
+  const ordinary = task.mode === 'case'
+  const rows = ordinary ? task.case_results
+    : task.confirmed_verdicts?.length ? task.confirmed_verdicts : task.draft_verdicts
+  const labels = ordinary ? caseOutcomeLabels : LIVE_VERDICT_LABELS
+  const counts = new Map()
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const key = ordinary ? row?.business_outcome : row?.verdict
+    const label = Object.hasOwn(labels, key) ? labels[key] : '未决'
+    counts.set(label, (counts.get(label) || 0) + 1)
+  }
+  return Array.from(counts, ([label, n]) => `${label} ${n}`).join('，')
+}
+
+function verificationSummary(task) {
+  const text = value => typeof value === 'string' ? value.slice(0, 240) : ''
+  const environmentId = task.environment?.id || task.environment_id
+  const environmentName = text(task.environment?.name || task.environment_name)
+  return {
+    id: task.id, name: text(task.name), mode: task.mode, status: task.status,
+    run_id: task.run_id, fault_injection_task_id: task.fault_injection_task_id,
+    fault_injection_build_id: task.fault_injection_build_id,
+    created_at: task.created_at, updated_at: task.updated_at,
+    environment: environmentId || environmentName ? { id: environmentId, name: environmentName } : null,
+    progress: task.progress ? { stage: task.progress.stage, message: text(task.progress.message) } : null,
+    error: text(task.error), summary: text(task.summary), outcome_summary: outcomeSummary(task),
+    pending_sync_count: Array.isArray(task.pending_sync_targets) ? task.pending_sync_targets.length : 0,
+  }
+}
+
 function transcriptFile(dataRoot, verifyId) {
   return path.join(taskDir(dataRoot, verifyId), 'ssh-transcript.jsonl')
 }
@@ -1581,6 +1614,7 @@ export class LiveVerificationService {
     this.maxGatewayCalls = Number.isInteger(maxGatewayCalls) && maxGatewayCalls > 0 ? maxGatewayCalls : null
     this.active = new Map()
     this.lockedIps = new Map()
+    this.summaries = new WorkspaceSummaries()
     this.startingCases = new Map()
     this.confirmations = new Map()
   }
@@ -1675,6 +1709,34 @@ export class LiveVerificationService {
     return tasks.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
   }
 
+  async listSummaries(dataRoot) {
+    const root = liveVerificationRoot(dataRoot)
+    let entries
+    try { entries = await readdir(root, { withFileTypes: true }) } catch (error) {
+      if (error.code === 'ENOENT') return []
+      throw error
+    }
+    const dirs = entries.filter(entry => entry.isDirectory() && VERIFY_ID_RE.test(entry.name))
+    const rows = await mapRecords(dirs, async ({ name: verifyId }) => {
+      const key = `${path.resolve(dataRoot)}\0${verifyId}`
+      try {
+        return await this.summaries.read(recordFile(dataRoot, verifyId), async () => {
+          // Reuse recovery of interrupted tasks, without loading the transcript.
+          const task = await this.readRecord(dataRoot, verifyId)
+          if (task?.id !== verifyId || typeof task.status !== 'string' || !task.status || task.status === 'unreadable') {
+            throw new Error('核验记录不可读')
+          }
+          await this.readCaseProgress(dataRoot, verifyId, task)
+          return verificationSummary(task)
+        }, { active: () => this.active.has(key) })
+      } catch (error) {
+        if (error.code === 'ENOENT' || error.statusCode === 404) return null
+        return { id: verifyId, status: 'unreadable', error: '核验记录不可读' }
+      }
+    })
+    return rows.filter(Boolean).sort(newestFirst)
+  }
+
   getTranscriptPath(dataRoot, verifyId) {
     return transcriptFile(dataRoot, verifyId)
   }
@@ -1682,6 +1744,11 @@ export class LiveVerificationService {
   async get(dataRoot, verifyId) {
     const task = await this.readRecord(dataRoot, verifyId)
     const transcript = await this.readTranscript(dataRoot, verifyId)
+    await this.readCaseProgress(dataRoot, verifyId, task)
+    return { task, transcript }
+  }
+
+  async readCaseProgress(dataRoot, verifyId, task) {
     if (task.mode === 'case' && task.status === 'running' && task.progress?.stage === 'running') {
       try {
         const file = path.join(taskDir(dataRoot, verifyId), 'scratch', 'case-progress.json')
@@ -1692,7 +1759,6 @@ export class LiveVerificationService {
         }
       } catch { /* No business command has reported progress yet. */ }
     }
-    return { task, transcript }
   }
 
   async saveRecord(dataRoot, record) {

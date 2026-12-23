@@ -571,7 +571,18 @@ function verificationProviders(runtime) {
   }))
 }
 
-export async function liveVerificationRouteHandler(req, res, service, faultInjection, runtime, { resolveRoot = discoverPangeaDataRoot, readRun = summarizeRun, readRuns = listRuns, readSnapshot = null } = {}) {
+// A newly created nested workspace may not have runs yet. Never borrow the
+// parent's records while waiting for the workbench to resolve its data root.
+function verificationDataRoot({ cwd, dataRoot }) {
+  if (dataRoot === undefined && cwd) {
+    let root
+    try { root = workspaceRoot(cwd) } catch { /* standalone, markerless data directory */ }
+    if (root) dataRoot = dataRootFor(root)
+  }
+  return discoverPangeaDataRoot({ cwd, dataRoot })
+}
+
+export async function liveVerificationRouteHandler(req, res, service, faultInjection, runtime, { resolveRoot = verificationDataRoot, readRun = summarizeRun, readRuns = listRuns, readSnapshot = null } = {}) {
   if (!sameOriginBrowserRequest(req)) return json(res, 403, { status: 'error', error: 'same-origin-browser-request-required' })
   try {
     if (req.method === 'GET') {
@@ -649,16 +660,21 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
         const detail = await service.get(dataRoot, verifyId)
         return json(res, 200, { status: 'ok', ...detail, locks: service.getLocks() })
       }
-      const tasks = await service.list(dataRoot)
-      const providers = verificationProviders(runtime)
+      if (view === 'summary') {
+        const tasks = await service.listSummaries(dataRoot)
+        return json(res, 200, { status: 'ok', tasks, locks: service.getLocks(), providers: verificationProviders(runtime) })
+      }
+      // Keep the combined response for existing clients. The expert panel can
+      // initialize independently without blocking the task or environment list.
+      const tasks = view === 'expert' ? undefined : await service.list(dataRoot)
       const verifySettings = await readVerifySettings(dataRoot)
-      const verifyEngine = await getPangeaVerifyBridgeStatus({ dataRoot, packDir: verifySettings.knowledge_pack_dir })
-      const trainerSessions = await readTrainerSessions(dataRoot)
+      const [verifyEngine, trainerSessions] = await Promise.all([
+        getPangeaVerifyBridgeStatus({ dataRoot, packDir: verifySettings.knowledge_pack_dir }),
+        readTrainerSessions(dataRoot),
+      ])
       return json(res, 200, {
         status: 'ok',
-        tasks,
-        locks: service.getLocks(),
-        providers,
+        ...(tasks ? { tasks, locks: service.getLocks(), providers: verificationProviders(runtime) } : {}),
         verify_settings: verifySettings,
         verify_engine: verifyEngine,
         trainer_sessions: trainerSessions,
@@ -1212,16 +1228,19 @@ function jobOwner(runtime, task) {
   return runtimeService(runtime, 'agents')?.get?.(task.owner_session_id)
 }
 
-export async function faultInjectionRouteHandler(req, res, service, runtime, { readRun = summarizeRun, resolveRoot = discoverPangeaDataRoot } = {}) {
+export async function faultInjectionRouteHandler(req, res, service, runtime, { readRun = summarizeRun, resolveRoot = verificationDataRoot } = {}) {
   if (!['GET', 'POST'].includes(req.method)) return json(res, 405, { status: 'error', error: 'method-not-allowed' })
   if (!sameOriginBrowserRequest(req)) return json(res, 403, { status: 'error', error: 'same-origin-browser-request-required' })
   try {
     const url = new URL(req.url ?? FAULT_INJECTION_API_PATH, 'http://localhost')
     const input = req.method === 'POST' ? await requestJson(req) : Object.fromEntries(url.searchParams)
     const dataRoot = await resolveRoot({ cwd: input.cwd, dataRoot: input.data_root })
-    if (req.method === 'GET' && input.view === 'all') {
-      const [tasks, builds] = await Promise.all([service.listAll(dataRoot), service.listBuilds(dataRoot)])
-      return json(res, 200, { status: 'ok', tasks, builds })
+    if (req.method === 'GET' && (input.view === 'all' || input.view === 'overview')) {
+      const overview = input.view === 'overview'
+      const { tasks, builds } = await service.listWorkspace(dataRoot, { overview })
+      return json(res, 200, { status: 'ok', tasks, ...(overview
+        ? { unreadable_build_count: builds.filter(item => item.status === 'unreadable').length }
+        : { builds }) })
     }
     if (req.method === 'GET' && input.view === 'build-context') {
       return json(res, 200, { status: 'ok', ...await service.buildContext(dataRoot) })
@@ -1982,6 +2001,21 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
           ? await sessions.read(sessionId, { cursor: url.searchParams.get('cursor') ?? 0, limit: url.searchParams.get('limit') ?? 100 })
           : await sessions.list()
         return json(res, 200, result)
+      }
+      if (url.searchParams.get('view') === 'injection') {
+        // Labels and the Run picker need only saved, workspace-owned tasks.
+        // Fetch the expensive analysis snapshot once a Run is actually opened.
+        const root = workspaceRoot(cwd)
+        const resolved = dataRootFor(root, dataRoot)
+        const items = (await tasks.list()).filter(task => taskBelongsToWorkspace(task, root, resolved))
+          .map(task => ({
+            task_id: task.task_id, run_id: task.run_id, title: task.title, repository: task.repository,
+            data_root: task.data_root, target: task.target, source_scope: task.source_scope,
+            analysis_profile: task.analysis_profile, scenario: task.scenario ?? task.analysis_settings?.scenario,
+            objective: task.objective ?? task.analysis_scene?.objective ?? task.analysis_settings?.objective,
+            status: task.status, execution_status: task.execution_status,
+          }))
+        return json(res, 200, { status: 'ok', data_root: resolved, tasks: { items, total: items.length } })
       }
       if (url.searchParams.get('view') === 'home') {
         const taskItems = await tasks.list()

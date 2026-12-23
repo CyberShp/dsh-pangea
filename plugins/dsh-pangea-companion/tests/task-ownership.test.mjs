@@ -7,7 +7,7 @@ import { Readable } from 'node:stream'
 import test from 'node:test'
 
 import { desktopMigrationOwner, taskBelongsToWorkspace } from '../src/task-ownership.js'
-import { workbenchRouteHandler } from '../src/index.js'
+import { faultInjectionRouteHandler, liveVerificationRouteHandler, workbenchRouteHandler } from '../src/index.js'
 import { companionSnapshot } from '../src/reader.js'
 import { createTaskStore } from '../src/task-store.js'
 
@@ -125,4 +125,53 @@ test('portable workspace alias keeps the saved Task and report visible after res
   assert.equal(taskBelongsToWorkspace(aliasTask, alias, path.join(base, 'unrelated', 'pangea-data')), false,
     'matching workspace names cannot bridge distinct data directories')
   t.diagnostic(`${largeDirectoryCount} unrelated payload files; home report lookup ${elapsedMs.toFixed(1)} ms on ${process.platform}/${process.arch}`)
+})
+
+test('verification and injection do not borrow runs from a parent workspace during first load', async t => {
+  const parent = await mkdtemp(path.join(os.tmpdir(), 'nested-verification-'))
+  t.after(() => rm(parent, { recursive: true, force: true }))
+  const cwd = path.join(parent, 'child')
+  await workspace(parent)
+  await workspace(cwd)
+  await mkdir(path.join(parent, 'pangea-data', 'runs'), { recursive: true })
+  const calls = []
+  const service = {
+    listWorkspace: async root => { calls.push(root); return { tasks: [], builds: [] } },
+    listSummaries: async root => { calls.push(root); return [] },
+    getLocks: () => ({}),
+  }
+  for (const [handler, view] of [[faultInjectionRouteHandler, 'overview'], [liveVerificationRouteHandler, 'summary']]) {
+    const url = '/?' + new URLSearchParams({ cwd, view })
+    const response = {}
+    await handler({ method: 'GET', url, headers: { 'sec-fetch-site': 'same-origin' } }, {
+      writeHead(code) { response.code = code }, end(body) { response.data = JSON.parse(body) },
+    }, service)
+    assert.equal(response.data.status, 'error')
+    assert.match(response.data.error, /does not contain runs/)
+  }
+  assert.deepEqual(calls, [])
+})
+
+test('injection picker reads only the current workspace labels without a Python snapshot or conversation details', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'injection-owner-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await workspace(root)
+  const dataRoot = path.join(root, 'pangea-data')
+  await mkdir(dataRoot)
+  const own = { task_id: 't1', run_id: 'r1', title: 'queue', workspace: root, data_root: dataRoot,
+    source_scope: ['src'], analysis_settings: { objective: 'module', prompt: 'private' },
+    conversations: [{ session_id: 'private' }], result: 'private' }
+  const tasks = { list: async () => [own, { ...own, workspace: dataRoot }, { ...own, data_root: root }] }
+  const response = {}
+  const url = '/api/pangea-companion/workbench?' + new URLSearchParams({ cwd: root, view: 'injection' })
+  let invoked = false
+  await workbenchRouteHandler({ method: 'GET', url, headers: { 'sec-fetch-site': 'same-origin' } }, {
+    writeHead(code) { response.code = code }, end(body) { response.data = JSON.parse(body) },
+  }, {}, tasks, new Set(), {}, {}, {}, async () => { invoked = true })
+  assert.equal(invoked, false)
+  assert.equal(response.code, 200)
+  assert.equal(response.data.data_root, dataRoot)
+  assert.deepEqual(response.data.tasks, { total: 1, items: [
+    { task_id: 't1', run_id: 'r1', title: 'queue', data_root: dataRoot, source_scope: ['src'], objective: 'module' },
+  ] })
 })
