@@ -11,6 +11,7 @@ window.__ModuleLoader__.load({
     const ReactDOM = require('react-dom')
     const h = React.createElement
     /* PRODUCT_UI_COMPONENTS */
+    /* EXTENSION_SETTINGS */
     const productUi = createProductUi(React)
     const inject = ['betterSidebar', 'workspaces', 'sessions']
     const PAGE_PREFIX = 'dsh-pangea:'
@@ -671,9 +672,13 @@ window.__ModuleLoader__.load({
     settingsIcons.FolderOpen = [["path",{"d":"M6 14 7.5 11a2 2 0 0 1 1.8-1H20a2 2 0 0 1 1.9 2.5l-1.5 6A2 2 0 0 1 18.5 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.7.9l.8 1.2A2 2 0 0 0 12 6H18a2 2 0 0 1 2 2v2"}]]
     settingsIcons.Activity = [["path",{"d":"M2 12h4l3-8 4 16 3-8h6"}]]
     settingsIcons.Upload = [["path",{"d":"M12 16V3m-4 4 4-4 4 4"}],["path",{"d":"M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"}]]
+    settingsIcons.Plug = [["path",{"d":"M12 22v-5M6 8V3m12 5V3M4 8h16m-2 0v3a6 6 0 0 1-12 0V8"}]]
+    settingsIcons.BookOpen = [["path",{"d":"M12 6c-3-2-7-2-10-1v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14"}]]
     function settingsIcon(name) {
       return React.cloneElement(lineIcon(settingsIcons[name].map(([tag, props], key) => h(tag, { ...props, key })), 17, 1.65), { className: 'lucide' })
     }
+
+    const ExtensionSettings = createExtensionSettings(React, settingsIcon)
 
     function SettingsPage({ scope, service }) {
       const bridge = globalThis.dshDesktop
@@ -935,6 +940,8 @@ window.__ModuleLoader__.load({
         metrics, node('div', 'settings-overview-foot', node('span', 'settings-form-note', note)))
       const modelCard = card('讨论助手模型', '为讨论助手配置模型接口与 API 凭据。', 'Cpu', badge(modelStatus, modelCatalog.status === 'ready' && modelCatalog.modelAvailable ? 'good' : ''), modelMetrics, '外部 Agent 的模型在新建分析时选择', button('打开模型设置', openModels, true))
       const executorCard = card('分析执行器', '源码分析由外部 Agent 执行；每次创建前检查 Agent 和模型是否就绪。', 'Activity', badge('创建时检查'), null, '执行器的就绪状态以新建分析页的实时检查为准', button('选择分析执行器', () => service.requestRunCreation(scope)))
+      const mcpCard = card('MCP 服务', '连接本地程序或 HTTP 服务，测试连接并查看工具列表。', 'Plug', null, null, '可分别为分析执行器和讨论助手启用', button('管理 MCP 服务', () => setSection('mcp')))
+      const skillsCard = card('Skills 管理', '导入本地技能包，查看技能说明、来源和内容。', 'BookOpen', null, null, '可分别为分析执行器和讨论助手启用自定义技能', button('管理 Skills', () => setSection('skills')))
       const versionCard = card('版本与升级', '导入并校验 PANGEA Desktop 签名升级包。', 'PackageCheck', badge('Windows'),
         node('div', 'settings-overview-metrics', node('div', '', node('span', '', '当前版本'), node('strong', '', updateStatus?.currentVersion ?? '待读取')), node('div', '', node('span', '', '升级状态'), node('strong', '', actionError ? '读取失败' : !updateStatus ? '正在读取' : updateStatus.phase === 'idle' ? '暂无待安装包' : updateStatusCopy(updateStatus)))),
         '支持完整包与严格匹配基线的增量补丁', button('管理版本', () => setSection('update')))
@@ -965,12 +972,14 @@ window.__ModuleLoader__.load({
       return node('section', 'pangea-ui pangea-settings-workspace',
         h(productUi.PageHeader, { title: '设置', onBack: () => service.openPage(scope, 'workbench'), backLabel: '返回工作台' }),
         node('div', 'settings-layout', h('nav', { className: 'settings-nav', 'aria-label': '设置分类' }, node('div', 'settings-nav-label', 'PANGEA DESKTOP'),
-          [['general', '概览', 'SlidersHorizontal'], ['models', '讨论助手模型', 'Cpu'], ['update', '版本与升级', 'PackageCheck']].map(([id, title, icon]) => h('button', { key: id, type: 'button', className: section === id ? 'active' : '', 'aria-current': section === id ? 'page' : undefined, onClick: () => setSection(id) }, settingsIcon(icon), title)),
-          node('div', 'divider'), node('div', 'settings-form-note', '本地模型接入', h('br'), '版本与签名升级')),
-          node('div', 'settings-content', section === 'update' ? updatePanel() : h(React.Fragment, null,
-            node('div', 'settings-section-head', node('div', '', h('h2', null, section === 'general' ? '分析执行器与讨论助手模型' : '讨论助手模型'), h('p', null, section === 'general' ? '分别查看分析执行器和讨论助手的配置入口。' : modelCreating ? '连接一个内部模型接口。' : modelsEmpty ? '连接讨论助手模型；源码分析请在新建分析中选择外部分析执行器。' : '配置内部自定义模型接口与凭据。')), section === 'models' && !modelsEmpty && button('打开模型设置', () => openModels(), true, 'Settings2')),
+          [['general', '概览', 'SlidersHorizontal'], ['models', '讨论助手模型', 'Cpu'], ['mcp', 'MCP 服务', 'Plug'], ['skills', 'Skills 管理', 'BookOpen'], ['update', '版本与升级', 'PackageCheck']].map(([id, title, icon]) => h('button', { key: id, type: 'button', className: section === id ? 'active' : '', 'aria-current': section === id ? 'page' : undefined, onClick: () => setSection(id) }, settingsIcon(icon), title)),
+          node('div', 'divider'), node('div', 'settings-form-note', '模型与扩展', h('br'), '版本与签名升级')),
+          node('div', 'settings-content', section === 'update' ? updatePanel()
+            : section === 'mcp' || section === 'skills' ? h(ExtensionSettings, { key: section, section, bridge })
+            : h(React.Fragment, null,
+            node('div', 'settings-section-head', node('div', '', h('h2', null, section === 'general' ? '模型与扩展' : '讨论助手模型'), h('p', null, section === 'general' ? '管理分析执行器和讨论助手使用的模型、工具与技能。' : modelCreating ? '连接一个内部模型接口。' : modelsEmpty ? '连接讨论助手模型；源码分析请在新建分析中选择外部分析执行器。' : '配置内部自定义模型接口与凭据。')), section === 'models' && !modelsEmpty && button('打开模型设置', () => openModels(), true, 'Settings2')),
             modelCatalog.status === 'error' && h('p', { role: 'alert' }, modelCatalog.error ?? '模型目录读取失败'),
-            section === 'models' ? modelsBody : node('div', 'settings-main-cols', node('div', 'stack', executorCard, modelCard, versionCard), help)))))
+            section === 'models' ? modelsBody : node('div', 'settings-main-cols', node('div', 'stack', executorCard, modelCard, mcpCard, skillsCard, versionCard), help)))))
     }
 
     function chinesePhase(value) {

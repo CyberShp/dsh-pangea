@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import test from 'node:test'
+import vm from 'node:vm'
+
+// Render the built product page and use an in-memory Desktop bridge. Nothing
+// here reads user settings, imports a real folder, or starts an MCP process.
+test('Desktop settings routes, editing, independent scopes, and safe previews', async t => {
+  let Window, React, createRoot
+  try {
+    ;({ Window } = await import('happy-dom'))
+    const win = new Window({ url: 'http://localhost/' })
+    Object.assign(globalThis, { window: win, document: win.document, IS_REACT_ACT_ENVIRONMENT: true })
+    React = await import('react')
+    ;({ createRoot } = await import('react-dom/client'))
+  } catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND' || process.env.PANGEA_REQUIRE_DOM_TESTS === '1') throw error
+    return t.skip('Desktop React DOM test dependencies not installed')
+  }
+  const { act } = React
+  const snapshot = {
+    revision: '0', servers: [],
+    skills: [{ source: 'builtin', name: 'example', path: '/app/example/SKILL.md', description: '产品技能' }],
+  }
+  const actions = []
+  let failTest = false, failChange = false
+  const bridge = {
+    async listExtensions() { return structuredClone(snapshot) },
+    async testExtensionServer(name) {
+      assert.equal(name, 'docs')
+      if (failTest) throw new Error('测试失败')
+      return { tools: ['docs_search', 'docs_list'] }
+    },
+    async readExtensionSkill(path) {
+      return '技能正文\n<img src="offline">\n' + path
+    },
+    async changeExtensions(action) {
+      assert.equal(action.revision, snapshot.revision)
+      if (failChange) throw new Error("Error invoking remote method 'extensions:change': Error: 配置已变化，请刷新。")
+      actions.push(structuredClone(action))
+      switch (action.type) {
+        case 'saveServer':
+          snapshot.servers = [action.server]
+          break
+        case 'setScope':
+          snapshot[action.kind === 'server' ? 'servers' : 'skills'].find(item => item.name === action.name)[action.scope] = action.enabled
+          break
+        case 'importSkill':
+          snapshot.skills.push({ source: 'managed', name: 'review', path: '/private/review/SKILL.md', description: '代码检查', analysis: false, assistant: false })
+          break
+        case 'removeSkill':
+          snapshot.skills = snapshot.skills.filter(item => item.name !== action.name)
+          break
+        case 'removeServer':
+          snapshot.servers = snapshot.servers.filter(item => item.name !== action.name)
+          break
+        default: assert.fail(action.type)
+      }
+      snapshot.revision = String(actions.length)
+      return structuredClone(snapshot)
+    },
+  }
+
+  let plugin, service
+  const source = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8')
+  window.__ModuleLoader__ = { load(spec) { plugin = spec.factory(id => id === 'react' ? React : {}) } }
+  vm.runInNewContext(source, { window, console, CustomEvent: window.CustomEvent, dshDesktop: bridge })
+  plugin.apply({
+    betterSidebar: { subscribe() { return () => {} }, getTab() {}, registerTab() { return () => {} } },
+    provide(_key, api) { service = api },
+    effect(factory, label) { if (label === 'dsh-pangea: product settings page') factory() },
+  })
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  t.after(async () => {
+    await act(async () => root.unmount())
+    await window.happyDOM.abort()
+  })
+  const page = service.getPages().find(item => item.id === 'settings')
+  await act(async () => root.render(page.component({ scope: { sessionId: 'test' }, service })))
+  const click = async (label, parent = container) => {
+    const button = [...parent.querySelectorAll('button')].find(btn => btn.textContent === label)
+    assert.ok(button && !button.disabled, label + ' unavailable in ' + parent.textContent)
+    await act(async () => button.click())
+  }
+  const change = async (label, value) => {
+    const input = container.querySelector(`[aria-label="${label}"]`)
+    assert.ok(input, label)
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, value)
+      input.dispatchEvent(new window.Event(input.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+    })
+  }
+  const states = () => [...container.querySelectorAll('[role="switch"]')].map(el => el.getAttribute('aria-checked') === 'true')
+  const checkScopes = async () => {
+    assert.deepEqual(states(), [false, false])
+    await click('分析执行器')
+    assert.deepEqual(states(), [true, false])
+    await click('讨论助手')
+    assert.deepEqual(states(), [true, true])
+    await click('分析执行器')
+    assert.deepEqual(states(), [false, true])
+    failChange = true
+    await click('讨论助手')
+    assert.deepEqual(states(), [false, true])
+    assert.equal(container.querySelector('[role=alert]').textContent, '配置已变化，请刷新。')
+    failChange = false
+  }
+  await click('管理 MCP 服务')
+  await click('添加服务')
+  await change('服务名称', 'docs')
+  await change('启动命令', 'node')
+  await change('启动参数', 'C:\\Work Space\\docs.js\n--trace')
+  await change('环境变量', 'TOKEN=raw')
+  await click('保存服务')
+  assert.equal(actions.length, 0)
+  assert.match(container.querySelector('[role=alert]').textContent, /仅支持/)
+  await change('环境变量', 'TOKEN=${DOCS_TOKEN}')
+  await click('保存服务')
+  assert.deepEqual(actions[0].server, {
+    name: 'docs', command: 'node', transport: 'stdio', args: ['C:\\Work Space\\docs.js', '--trace'],
+    env: { TOKEN: '${DOCS_TOKEN}' }, analysis: false, assistant: false,
+  })
+  await checkScopes()
+  await click('测试连接')
+  assert.match(container.textContent, /docs_search/)
+  failTest = true
+  await click('测试连接')
+  assert.doesNotMatch(container.textContent, /docs_search/)
+  assert.match(container.textContent, /测试失败/)
+  await click('编辑')
+  await change('连接方式', 'streamable-http')
+  await change('服务地址', 'https://example.com/mcp')
+  await change('请求头', 'Authorization=Bearer ${DOCS_TOKEN}')
+  await click('保存服务')
+  assert.equal(actions.at(-1).previousName, 'docs')
+  assert.deepEqual(actions.at(-1).server, {
+    name: 'docs', url: 'https://example.com/mcp', transport: 'streamable-http',
+    headers: { Authorization: 'Bearer ${DOCS_TOKEN}' }, analysis: false, assistant: true,
+  })
+
+  await click('Skills 管理')
+  assert.deepEqual(states(), [])
+  await click('查看内容')
+  assert.match(container.querySelector('pre').textContent, /<img/)
+  assert.equal(container.querySelector('pre img'), null)
+  await click('导入技能')
+  assert.deepEqual(actions.at(-1), { type: 'importSkill', revision: String(actions.length - 1) })
+  await checkScopes()
+  await click('移除')
+  await click('取消')
+  assert.equal(snapshot.skills.length, 2)
+  await click('移除')
+  await click('确认移除')
+  assert.deepEqual(snapshot.skills.map(skill => skill.name), ['example'])
+  await click('MCP 服务')
+  assert.deepEqual(states(), [false, true])
+  await click('移除')
+  await click('确认移除')
+  assert.equal(snapshot.servers.length, 0)
+})

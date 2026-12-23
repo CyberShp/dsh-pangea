@@ -2791,6 +2791,15 @@ export function sourceFirstTools(ctx, execute = executeSourceFirst) {
   ]
 }
 
+// A workspace, session title or selected model cannot distinguish a discussion
+// from the owner of an analysis. Only a live task's saved binding can do that.
+export async function isDiscussionSession(tasks, sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return false
+  const task = await tasks.getBySession(sessionId)
+  return task?.deleted_at === null &&
+    task.conversations.some(item => item.session_id === sessionId && item.kind === 'assistant')
+}
+
 export function apply(ctx, config = {}) {
   const budget = config?.injectionBudget
   const faultInjection = new FaultInjectionService({
@@ -2801,6 +2810,7 @@ export function apply(ctx, config = {}) {
   const monitor = createRuntimeMonitor()
   const disposeMonitor = monitor.start(ctx)
   const tasks = createTaskStore()
+  ctx.on('pangea/is-discussion', sessionId => isDiscussionSession(tasks, sessionId))
   const launchLogs = createLaunchLogStore()
   const acpSettings = createAcpSettingsStore()
   acpSettings.loadIntoEnvironment()

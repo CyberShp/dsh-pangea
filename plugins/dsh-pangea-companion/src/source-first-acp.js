@@ -330,6 +330,7 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
     stage: context.action_stage ?? context.stage })
   const bindingsPath = acpBindingsPath(dataRoot, runId)
   let bindings = {}
+  let extensions
   let owner = { pid: process.pid, instance_id: instanceId, attempt_id: attemptId ?? null, active: true, pending_starts: [] }
   state.pendingStarts = () => owner.pending_starts.length
   let stateWrites = Promise.resolve()
@@ -338,7 +339,9 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
     stateWrites = result.catch(() => {})
     return result
   }
-  const persist = () => writeTaskStoreFile(bindingsPath, JSON.stringify({ runId, owner, workers: bindings }, null, 2))
+  const persist = () => writeTaskStoreFile(bindingsPath, JSON.stringify({
+    runId, owner, workers: bindings, extensionSelection: extensions?.selection,
+  }, null, 2))
   const remember = (worker, scratchDirectory = bindings[String(worker.id)]?.scratchDirectory, facts = {}) => serial(async () => {
     const diagnostics = worker.readDiagnostics?.() ?? {}
     bindings[String(worker.id)] = { ...bindings[String(worker.id)], providerId, agentModel,
@@ -447,7 +450,10 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
     const ms = progressPolicy?.readyIdleMs ?? ACP_PROGRESS_DEFAULTS.readyIdleMs
     let timer
     const warning = setTimeout(() => { void event({ stage: 'source_first_waiting', status: 'info', message: '等待 ACP 初始化或恢复会话', duration_ms: progressPolicy?.readyWarnMs ?? ACP_PROGRESS_DEFAULTS.readyWarnMs }) }, progressPolicy?.readyWarnMs ?? ACP_PROGRESS_DEFAULTS.readyWarnMs)
-    const attempt = Promise.resolve().then(() => subagents.start(providerId, { ...request, pangeaCliWorker: true, signal: startSignal })).catch(async error => {
+    const attempt = Promise.resolve().then(() => subagents.start(providerId, {
+      ...request, pangeaCliWorker: true, signal: startSignal,
+      ...(extensions?.selection.length ? { pangeaAnalysis: extensions } : {}),
+    })).catch(async error => {
       // Provider start rejects only after cleaning its own failed launch. A
       // host crash or an unresolved timeout keeps pending_starts durable.
       await serial(async () => { owner.pending_starts = owner.pending_starts.filter(id => id !== startId); await persist() })
@@ -626,7 +632,10 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
       emit: value => event({ ...actionContext, ...value }) })
     // One ACP prompt can contain many model requests and tool calls. Its first
     // session/update is not a first token, and the reported model may be absent.
+    // Use one ACP text block for clients that accept only a single task prompt.
+    const withExtensions = prompt => extensions?.prompt ? prompt + '\n\n' + extensions.prompt : prompt
     const submitPrompt = async (content, phase) => {
+      if (phase === 'tool_recovery' || phase === 'recovery') content = text(withExtensions(content[0].text))
       const started = performance.now(), before = worker.readDiagnostics?.() ?? {}
       const promptText = content.filter(item => item.type === 'text').map(item => item.text).join('\n')
       actionContext.request_id = randomUUID()
@@ -841,7 +850,9 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
         && (diagUsage.used / diagUsage.size) >= 0.72
         ? `上下文窗口占用已达 ${Math.round((diagUsage.used / diagUsage.size) * 100)}%，请优先将已核实的流程、用例或依据通过 result-write 增量落盘，再继续剩余源码核查，避免触发上下文截断。`
         : ''
-      const prompt = (readyPending ? workerPrompt : workerContinuationPrompt)({ action, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory, sameAction, contextHint })
+      const prompt = withExtensions((readyPending ? workerPrompt : workerContinuationPrompt)({
+        action, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory, sameAction, contextHint,
+      }))
       await event({ stage: 'source_first_prompt_ready', action_id: action.action_id,
         prompt_kind: promptKind, prompt_chars: prompt.length, prompt_bytes: Buffer.byteLength(prompt, 'utf8') })
       const runMonitored = async () => {
@@ -1095,6 +1106,10 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
         if (!recovery.can_resume) return { stopReason: 'completed', attentionRequired: true, diagnostic: recovery.blocked_reason }
         bindings = saved.workers
         for (const binding of Object.values(bindings)) Object.assign(binding, { inflight: false, quiescent: true, blocked: false })
+      }
+      if (process.env.PANGEA_EXTENSIONS_ROOT) {
+        const { prepareAnalysisExtensions } = await import('dsh-pangea-product/analysis-extensions')
+        extensions = await prepareAnalysisExtensions(saved ? saved.extensionSelection ?? [] : undefined)
       }
       state.generation = generation
       state.disposeWorker = disposed

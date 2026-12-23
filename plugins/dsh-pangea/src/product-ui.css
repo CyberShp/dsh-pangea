@@ -377,6 +377,64 @@ body:has([data-pangea-model-settings-overlay]) .pangea-settings-workspace .setti
 .pangea-settings-workspace .settings-empty h3{font-size:19px;margin:19px 0 10px}
 .pangea-settings-workspace .settings-empty p{font-size:12px;max-width:460px;margin:0 auto 23px;color:var(--muted);line-height:1.9}
 
+/* MCP and Skills share the same independent scope controls. */
+.pangea-settings-workspace .ext-settings{container:extensions / inline-size;overflow-wrap:anywhere}
+.ext-settings .settings-section-head{flex-wrap:wrap;gap:12px}
+.ext-settings .settings-section-head>div:first-child{flex:1 1 330px}
+.ext-settings .ext-actions,.ext-settings .ext-heading,.ext-settings .ext-scopes,.ext-settings .ext-tool-list{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ext-settings .ext-list.panel{padding:0 20px}
+.ext-settings .ext-item{padding:19px 0}
+.ext-settings .ext-item+.ext-item{border-top:1px solid var(--line)}
+.ext-settings .ext-main,.ext-settings .ext-confirm,.ext-settings .ext-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ext-settings .ext-copy{min-width:0;flex:1 1 190px}
+.ext-settings .ext-heading h3{font-size:15px}
+.ext-settings .ext-copy p{margin-top:5px}
+.ext-settings .ext-item .btn{padding:6px 9px;min-height:32px}
+.ext-settings .ext-item .btn.ghost:hover{background:var(--soft)}
+.ext-settings .ext-item .btn.danger:hover{background:var(--red-soft)}
+.ext-settings .ext-scopes{gap:16px;margin-right:10px}
+.ext-settings .ext-switch{padding:6px 0;display:inline-flex;align-items:center;gap:7px;background:transparent;border:0;font-size:12px;min-height:32px}
+.ext-settings .ext-track{display:flex;width:30px;height:18px;border-radius:12px;background:#848992;padding:3px}
+.ext-settings .ext-track:before{content:"";border-radius:50%;width:12px;height:12px;background:white}
+.ext-settings .ext-switch[aria-checked=true] .ext-track{background:var(--green);justify-content:flex-end}
+.ext-settings .ext-switch:hover .ext-track{box-shadow:0 0 0 3px var(--soft)}
+.ext-settings .ext-error,.ext-settings .ext-confirm{background:var(--red-soft);color:var(--red);margin:12px 0 0;border-radius:6px;padding:10px 13px;font-size:13px}
+.ext-settings>.ext-error{margin:0 0 12px}
+.ext-settings .ext-confirm .btn:not(.danger){color:var(--text)}
+.ext-settings .ext-preview,.ext-settings .ext-tools{padding:13px 16px;margin:14px 0 0;border-radius:6px;background:var(--soft)}
+.ext-settings .ext-preview pre{line-height:1.7;font-size:13px;white-space:pre-wrap;max-height:340px;overflow:auto;margin:10px 0 0}
+.ext-settings .ext-tools summary{cursor:pointer;color:var(--green);font-size:13px;font-weight:500}
+.ext-settings .ext-tool-list{max-height:210px;overflow:auto}
+.ext-settings .ext-tool-list:not(:empty){margin-top:10px}
+.ext-settings .ext-tool-list code{padding:3px 6px;background:var(--panel);border-radius:4px;border:1px solid var(--line);font-size:12px}
+.ext-settings>.settings-form-note{margin-top:10px}
+.ext-settings .ext-readonly{margin-top:24px}
+.ext-settings .ext-readonly>p{margin:6px 0 12px}
+.ext-settings .settings-empty .settings-brand-icon{width:48px;height:48px;margin:auto}
+.ext-settings .settings-empty .settings-brand-icon svg{width:23px;height:23px}
+.ext-settings .ext-editor{display:grid;gap:17px}
+.ext-settings .ext-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:16px}
+.ext-settings .ext-field{display:grid;gap:6px;min-width:0;font-size:13px;font-weight:500}
+.ext-settings .ext-field .settings-form-note{font-weight:400}
+.ext-settings .ext-field :is(input,select,textarea){width:100%;min-width:0;padding:8px 10px;min-height:36px;border:1px solid #ced3d2;background:var(--panel);color:var(--text);font:inherit;font-weight:400;border-radius:6px}
+.ext-settings .ext-field textarea{font-family:Consolas,monospace;resize:vertical;line-height:1.5}
+.ext-settings .ext-field :is(input,select,textarea):focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.ext-settings .ext-footer{border-top:1px solid var(--line);padding-top:15px}
+.ext-settings .ext-footer p{flex:1 1 220px}
+@container extensions (max-width:680px){
+  .ext-settings .ext-main:has(.ext-scopes) .ext-copy{flex-basis:100%}
+  .ext-settings .ext-scopes{margin-right:0}
+}
+@container(max-width:620px){
+  .pangea-settings-workspace .settings-nav{flex-wrap:wrap}
+  .pangea-settings-workspace .settings-nav button{gap:6px;padding:6px 8px}
+}
+@container extensions (max-width:490px){
+  .ext-settings .ext-list.panel,.ext-settings .ext-editor{padding-inline:14px}
+  .ext-settings .ext-fields{grid-template-columns:minmax(0,1fr)}
+  .ext-settings .ext-field :is(input,select,textarea){font-size:12px}
+}
+
 /* Version and upgrade page: status content is driven by the Desktop update bridge. */
 .pangea-settings-workspace .settings-update-card{min-width:0;padding:22px}
 .pangea-settings-workspace .settings-version-hero{display:flex;align-items:center;gap:12px;margin-bottom:16px}
