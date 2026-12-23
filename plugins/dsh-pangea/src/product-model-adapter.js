@@ -101,31 +101,29 @@
   function createOnboarding() {
     const overlay = document.createElement('div')
     overlay.setAttribute(ONBOARDING_ATTR, 'true')
-    overlay.style.cssText = 'position:fixed;inset:0;z-index:11000;display:grid;place-items:center;padding:24px;background:rgba(20,24,32,.42)'
 
     const card = document.createElement('section')
     card.setAttribute('role', 'dialog')
     card.setAttribute('aria-modal', 'true')
     card.setAttribute('aria-label', '首次配置模型与 API')
-    card.style.cssText = 'box-sizing:border-box;width:min(600px,calc(100vw - 48px));padding:24px;border:1px solid #e1e5eb;border-radius:12px;background:#fff;box-shadow:0 24px 70px rgba(0,0,0,.24);color:#17191d;font-family:"Huawei Sans","HarmonyOS Sans SC","PingFang SC","Microsoft YaHei UI",sans-serif'
 
+    const mark = document.createElement('span')
+    mark.setAttribute('data-pangea-mark', 'true')
+    mark.setAttribute('aria-hidden', 'true')
+    mark.append(document.createElement('i'), document.createElement('i'), document.createElement('i'))
     const title = document.createElement('h2')
     title.textContent = '配置模型与 API'
-    title.style.cssText = 'margin:0;font-size:22px;line-height:30px'
     const description = document.createElement('p')
     description.textContent = '请配置模型提供方或自定义 API，并选择默认模型。'
-    description.style.cssText = 'margin:10px 0 22px;color:#68707c;font-size:14px;line-height:22px'
 
     const action = document.createElement('button')
     action.type = 'button'
     action.textContent = '打开模型与 API 设置'
-    action.style.cssText = 'width:100%;min-height:44px;border:0;border-radius:7px;padding:0 16px;background:#b62836;color:#fff;font:inherit;font-weight:650;cursor:pointer'
     action.addEventListener('click', openInternalModels)
 
     const later = document.createElement('button')
     later.type = 'button'
     later.textContent = '稍后配置'
-    later.style.cssText = 'margin-top:14px;border:0;background:transparent;color:#68707c;font:inherit;font-size:13px;cursor:pointer'
     later.addEventListener('click', () => {
       dismissed = true
       removeOnboarding()
@@ -137,7 +135,7 @@
       if (event.shiftKey && document.activeElement === action) { event.preventDefault(); later.focus() }
       else if (!event.shiftKey && document.activeElement === later) { event.preventDefault(); action.focus() }
     })
-    card.append(title, description, action, later)
+    card.append(mark, title, description, action, later)
     overlay.appendChild(card)
     return overlay
   }

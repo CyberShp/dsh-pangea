@@ -41,7 +41,7 @@ const PANEL_CSS = `
         .pangea-injection-panel { min-width: 0; font-size: 14px; color: var(--pangea-ink, #1d232a); }
         .pangea-injection-panel.is-standalone { background: transparent; border: 0; padding: 0; box-shadow: none; }
         .pangea-injection-panel .pangea-fi-workspace { overflow: visible; overscroll-behavior: contain; scrollbar-gutter: stable; }
-        .pangea-injection-panel .pangea-fi-workspace:focus-visible { outline: 2px solid var(--pangea-red, #b62836); outline-offset: 4px; border-radius: 8px; }
+        .pangea-injection-panel .pangea-fi-workspace:focus-visible { outline: 2px solid var(--fi-accent); outline-offset: 4px; border-radius: 8px; }
         .pangea-injection-panel .pangea-fi-workspace > * { min-width: 0; }
         .pangea-injection-panel details { border-top: 1px solid var(--pangea-line, #e2e6ec); margin-top: 8px; padding-top: 4px; }
         .pangea-injection-panel .pangea-fi-build { padding: 16px 18px; border: 1px solid var(--pangea-line, #e2e6ec); border-radius: 10px; background: #fff; }
@@ -53,16 +53,16 @@ const PANEL_CSS = `
         .pangea-injection-panel .pangea-fi-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 14px; border: 1px solid var(--pangea-line, #e2e6ec); border-radius: 8px; background: #fff; }
         .pangea-injection-panel .pangea-fi-toolbar input[type=search] { flex: 1; min-width: 200px; max-width: 360px; }
         .pangea-injection-panel .pangea-fi-toolbar button + button { margin-left: 0; }
-        .pangea-injection-panel input:not([type=checkbox]), .pangea-injection-panel select, .pangea-injection-panel textarea { font: inherit; font-size: 13px; min-height: 36px; min-width: 0; max-width: 100%; padding: 7px 11px; border: 1px solid #d5dbe3; border-radius: 6px; background: #fff; color: var(--pangea-ink, #1d232a); box-sizing: border-box; }
+        .pangea-injection-panel input:not([type=checkbox]), .pangea-injection-panel select, .pangea-injection-panel textarea { font: inherit; font-size: 13px; min-height: 36px; min-width: 0; max-width: 100%; padding: 7px 11px; border: 1px solid #d9dce4; border-radius: 10px; background: #fff; color: var(--pangea-ink, #1d232a); box-sizing: border-box; }
         .pangea-injection-panel textarea { min-height: 76px; resize: vertical; }
-        .pangea-injection-panel input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--pangea-red, #b62836); flex-shrink: 0; cursor: pointer; }
+        .pangea-injection-panel input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--fi-accent); flex-shrink: 0; cursor: pointer; }
         .pangea-injection-panel .pangea-fi-field { display: grid; gap: 6px; align-content: start; margin-bottom: 12px; font-size: 13px; font-weight: 600; }
         .pangea-injection-panel label > select { display: block; width: 100%; margin-top: 6px; }
         .pangea-injection-panel .pangea-fi-field > select { margin-top: 0; }
-        .pangea-injection-panel button { font: inherit; font-size: 13px; min-height: 36px; padding: 6px 13px; border: 1px solid #d5dbe3; border-radius: 6px; background: #fff; color: var(--pangea-ink, #1d232a); cursor: pointer; transition: background .15s ease, border-color .15s ease; }
+        .pangea-injection-panel button { font: inherit; font-size: 13px; min-height: 36px; padding: 6px 13px; border: 1px solid #d9dce4; border-radius: 10px; background: #fff; color: var(--pangea-ink, #1d232a); cursor: pointer; transition: background .15s ease, border-color .15s ease; }
         .pangea-injection-panel button:hover:not(:disabled) { background: var(--pangea-subtle, #f1f3f6); }
-        .pangea-injection-panel button.primary { background: var(--pangea-red, #b62836) !important; border-color: var(--pangea-red, #b62836) !important; color: #fff !important; font-weight: 600; }
-        .pangea-injection-panel button.primary:hover:not(:disabled) { background: var(--pangea-red-hover, #981f2b) !important; border-color: var(--pangea-red-hover, #981f2b) !important; }
+        .pangea-injection-panel button.primary { background: var(--fi-accent) !important; border-color: var(--fi-accent) !important; color: #fff !important; font-weight: 600; }
+        .pangea-injection-panel button.primary:hover:not(:disabled) { background: #0065d9 !important; border-color: #0065d9 !important; }
         .pangea-injection-panel button:disabled { opacity: .5; cursor: default; }
         .pangea-injection-panel .pangea-fi-banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 15px; margin: 12px 0; border-radius: 8px; font-size: 13px; line-height: 1.6; border: 1px solid transparent; }
         .pangea-injection-panel .pangea-fi-banner.danger { background: #fbefef; border-color: #f2c9cd; color: #9c2330; }
@@ -80,8 +80,8 @@ const PANEL_CSS = `
         .pangea-fi-progress li { display: flex; align-items: center; gap: 9px; padding: 8px 0 12px; border-bottom: 2px solid var(--pangea-line, #e2e6ec); color: var(--pangea-muted, #5e6773); font-size: 13px; }
         .pangea-fi-progress li b { width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--pangea-line, #d5dbe3); background: #fff; display: inline-flex; align-items: center; justify-content: center; font: 600 11px Consolas, monospace; flex-shrink: 0; }
         .pangea-fi-progress li[data-done="true"] b { background: #eaf5ee; border-color: transparent; color: #20765a; }
-        .pangea-fi-progress li[aria-current="step"] { color: var(--pangea-ink, #1d232a); border-bottom-color: var(--pangea-red, #b62836); font-weight: 600; }
-        .pangea-fi-progress li[aria-current="step"] b { background: var(--pangea-red, #b62836); border-color: var(--pangea-red, #b62836); color: #fff; }
+        .pangea-fi-progress li[aria-current="step"] { color: var(--pangea-ink, #1d232a); border-bottom-color: var(--fi-accent); font-weight: 600; }
+        .pangea-fi-progress li[aria-current="step"] b { background: var(--fi-accent); border-color: var(--fi-accent); color: #fff; }
         .pangea-fi-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 14px; }
         .pangea-fi-filters label { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
         .pangea-fi-filters label > select { margin-top: 0; width: auto; font-weight: 400; }
@@ -89,19 +89,15 @@ const PANEL_CSS = `
         .pangea-fi-table th, .pangea-fi-table td { padding: 10px 12px; border-bottom: 1px solid var(--pangea-line, #e2e6ec); text-align: left; vertical-align: top; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
         .pangea-fi-table td { white-space: pre-wrap; }
         .pangea-fi-table th { color: var(--pangea-muted, #5e6773); font-weight: 600; background: var(--pangea-subtle, #f8f9fb); }
-        .pangea-fi-table td button.link-btn { min-height: 0; padding: 0; border: 0; background: transparent; color: var(--pangea-red, #b62836); font-weight: 600; text-align: left; }
+        .pangea-fi-table td button.link-btn { min-height: 0; padding: 0; border: 0; background: transparent; color: var(--fi-accent); font-weight: 600; text-align: left; }
         .pangea-fi-table small { display: block; margin-top: 4px; color: var(--pangea-muted, #5e6773); }
         .pangea-fi-overview { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
         .pangea-injection-panel .pangea-fi-overview button { margin: 0; display: inline-flex; align-items: center; gap: 8px; }
-        .pangea-injection-panel .pangea-fi-overview button[aria-pressed=true] { color: var(--pangea-red,#b62836); border-color: currentColor; background: var(--pangea-red-soft,#fbf0f2); }
+        .pangea-injection-panel .pangea-fi-overview button[aria-pressed=true] { color: var(--fi-link); border-color: currentColor; background: #eaf3ff; }
         .pangea-fi-overview b { font-variant-numeric: tabular-nums; }
         .pangea-fi-refresh { margin: 0 0 12px; color: var(--pangea-muted,#5e6773); font-size: 12px; }
         .pangea-fi-pager { margin: 12px 0; display: flex; justify-content: flex-end; align-items: center; gap: 8px; font-size: 13px; }
         .pangea-fi-pager span { margin-right: auto; }
-        .pangea-fi-home-list { overflow-x: auto; }
-        .pangea-fi-home-list table { min-width: 780px; }
-        .pangea-fi-home-list td:first-child { width: 24%; }
-        .pangea-fi-home-list td > small { line-height: 1.5; }
         .pangea-fi-inline-list { margin: 4px 0 0; padding-left: 18px; line-height: 1.65; }
         .pangea-fi-inline-list li { margin: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
         .pangea-fi-picker { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 1.85fr); gap: 20px; margin: 16px 0; align-items: start; }
@@ -110,13 +106,12 @@ const PANEL_CSS = `
         .pangea-fi-case-row:last-child { border-bottom: 0; }
         .pangea-fi-case-row input[type=checkbox] { margin-top: 12px; }
         .pangea-fi-case-row button { flex: 1; text-align: left; border: 0; border-radius: 7px; padding: 10px 12px; min-height: 0; background: transparent; }
-        .pangea-fi-case-row button[aria-pressed=true] { background: var(--pangea-red-soft, #fbf0f2); box-shadow: inset 3px 0 var(--pangea-red, #b62836); }
         .pangea-fi-case-id { display: inline-block; margin-right: 7px; font: 600 11px/1.4 Consolas, monospace; color: var(--pangea-muted, #5e6773); background: var(--pangea-subtle, #f1f3f6); padding: 1px 6px; border-radius: 4px; }
         .pangea-fi-case-row small { display: block; margin-top: 5px; color: var(--pangea-muted, #5e6773); font-size: 12px; }
         .pangea-fi-case-detail { min-width: 0; padding: 20px 22px; border: 1px solid var(--pangea-line, #e2e6ec); border-radius: 10px; background: #fff; }
         .pangea-fi-case-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.7 inherit; margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--pangea-subtle, #f1f3f6); }
         .pangea-fi-footer { position: sticky; bottom: 0; z-index: 3; display: flex; justify-content: space-between; align-items: center; gap: 12px; background: rgba(255,255,255,.96); backdrop-filter: blur(4px); padding: 14px 18px; margin-top: 18px; border: 1px solid var(--pangea-line, #e2e6ec); border-radius: 10px; }
-        .pangea-fi-create, .pangea-fi-task-card { padding: 20px 22px; border: 1px solid var(--pangea-line, #e2e6ec); border-radius: 10px; background: #fff; }
+        .pangea-fi-create { padding: 20px 22px; border: 1px solid var(--pangea-line, #e2e6ec); border-radius: 10px; background: #fff; }
         .pangea-fi-technical { margin: 16px 0; padding: 12px 14px; border: 1px solid var(--pangea-line, #e2e6ec) !important; border-radius: 8px; background: var(--pangea-subtle, #f8f9fb); }
         .pangea-fi-repo-box { border: 1px solid var(--pangea-line, #e2e6ec); border-radius: 8px; padding: 10px 14px; margin: 10px 0; background: #fff; }
         .pangea-fi-status-pill { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; }
@@ -124,14 +119,192 @@ const PANEL_CSS = `
         .pangea-fi-status-pill.danger { background: #fbefef; color: #9c2330; }
         .pangea-fi-status-pill.info { background: #edf3f8; color: #365a7d; }
         .pangea-fi-tier { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600; vertical-align: middle; }
-        .pangea-fi-tier.explicit { background: #fbf0f2; color: #b62836; }
         .pangea-fi-tier.recommended { background: #fbf4e6; color: #8c5a12; }
         .pangea-fi-tier.on_demand { background: #eef1f5; color: #5e6773; font-weight: 500; }
         .pangea-fi-tier.ineligible { background: #f3f4f6; color: #9ca3af; font-weight: 500; }
         .pangea-fi-filter-pills { display: inline-flex; gap: 4px; background: #f1f3f6; padding: 3px; border-radius: 7px; }
         .pangea-fi-filter-pills button { min-height: 28px; padding: 3px 10px; border: 0; border-radius: 5px; background: transparent; font-size: 12px; }
-        .pangea-fi-filter-pills button[aria-pressed="true"] { background: #fff; color: var(--pangea-red, #b62836); font-weight: 600; box-shadow: 0 1px 2px rgba(16,24,40,.08); }
-        @media(max-width: 820px) { .pangea-fi-picker { grid-template-columns: 1fr; } .pangea-fi-progress { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+        .pangea-fi-filter-pills button[aria-pressed="true"] { background: #fff; color: var(--fi-accent); font-weight: 600; box-shadow: 0 1px 2px rgba(16,24,40,.08); }
+        /* Shared appearance for the embedded wizard, detail, and build screens. */
+        .pangea-injection-panel {
+          --fi-accent: var(--pangea-blue, #0079f8);
+          --fi-link: #0564cd;
+          --fi-hairline: var(--pangea-hairline, #171b251a);
+          --fi-canvas: var(--pangea-canvas, #f3f4f7);
+          --fi-white: var(--pangea-surface, #fff);
+          --fi-quiet: #676d78;
+          --fi-shadow: 0 1px 2px #10182f06;
+          container: injection / inline-size;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+          overflow-wrap: anywhere;
+        }
+        .pangea-injection-panel *, .pangea-injection-panel *::before { box-sizing: border-box; }
+        .pangea-injection-panel :where(button, input, select, textarea, summary):focus-visible { outline: 3px solid #54a6ff80; outline-offset: 1px; }
+        .pangea-injection-panel :where(fieldset, .pangea-fi-field, .pangea-fi-task-card, .pangea-fi-build, .pangea-fi-technical) { min-width: 0; }
+        .pangea-injection-panel .pangea-fi-surface, .pangea-injection-panel :is(.pangea-fi-create, .pangea-fi-case-list, .pangea-fi-case-detail, .pangea-fi-toolbar, .pangea-fi-build, .pangea-fi-footer, .pangea-fi-repo-box),
+        .pangea-injection-panel .pangea-fi-task-card > details {
+          background: var(--fi-white); border: 1px solid var(--fi-hairline); box-shadow: var(--fi-shadow); border-radius: 16px;
+        }
+        .pangea-injection-panel .pangea-fi-surface, .pangea-injection-panel .pangea-fi-task-card > .pangea-fi-repo-box { padding: 17px 21px; }
+        .pangea-injection-panel .pangea-fi-task-card > details { padding: 7px 20px; margin-block: 12px; }
+        .pangea-injection-panel .pangea-fi-task-card > details[open] > summary { border-bottom: 1px solid var(--fi-hairline); padding-bottom: 13px; margin-bottom: 13px; }
+        .pangea-injection-panel .pangea-fi-task-card { padding: 0; background: transparent; box-shadow: none; border: none; }
+        .pangea-injection-panel .fi-reuse-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .pangea-injection-panel .fi-reuse-head p { color: var(--fi-quiet); font-size: 12px; margin: 4px 0 0; }
+        .pangea-injection-panel .pangea-fi-field :is(select,input,textarea) { font-weight: 400; }
+        .pangea-injection-panel .pangea-fi-records a { color: var(--fi-link); }
+        .pangea-injection-panel .fi-form-heading { margin: 0 0 16px; }
+        .pangea-injection-panel .fi-form-heading > div:first-child { flex: 1 1 320px; min-width: 0; }
+        .pangea-injection-panel .fi-form-heading > div:first-child > p, .pangea-injection-panel .pangea-fi-create .b05-subtle { color: var(--fi-quiet); }
+        .pangea-injection-panel .fi-form-heading h3, .pangea-injection-panel .pangea-fi-create > h3 { font-size: 21px; letter-spacing: -.4px; }
+        .pangea-injection-panel .fi-form-step > h4 { font-size: 16px; margin: 0 0 14px; padding-bottom: 12px; color: inherit; border-bottom: 1px solid var(--fi-hairline); }
+        .pangea-injection-panel .fi-form-step { margin: 14px 0; }
+        .pangea-injection-panel .fi-form-step > .pangea-fi-toolbar { border: none; box-shadow: none; padding: 0; }
+        .pangea-injection-panel .pangea-fi-banner { border-radius: 12px; flex-wrap: wrap; }
+        .pangea-injection-panel .pangea-fi-task-card :is(pre, code), .pangea-injection-panel .pangea-fi-create code { white-space: pre-wrap; overflow-wrap: anywhere; }
+        .pangea-injection-panel .pangea-fi-case-row button { min-width: 0; overflow-wrap: anywhere; }
+        .pangea-injection-panel .pangea-fi-case-row button[aria-pressed=true] { background: #e9f3ff; box-shadow: none; color: #064f9e; }
+        .pangea-injection-panel .pangea-fi-tier.explicit { background: #e9f3ff; color: #0564cd; }
+        .pangea-injection-panel .pangea-fi-footer { flex-wrap: wrap; backdrop-filter: none; box-shadow: 0 2px 12px #1625570a; }
+        .pangea-injection-panel .pangea-fi-footer > div, .pangea-injection-panel .b05-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+        .pangea-injection-panel .pangea-fi-table { table-layout: fixed; }
+        .pangea-injection-panel .fi-build-list { overflow-x: auto; }
+        .pangea-injection-panel .fi-build-list table { min-width: 670px; }
+        .pangea-injection-panel .fi-build-list th:first-child { width: 58px; }
+        .pangea-injection-panel .fi-build-list th:nth-child(5) { width: 26%; }
+        .pangea-injection-panel .fi-build-list tr:has(input:checked) { background: #eff6ff; }
+        .pangea-injection-panel .pangea-fi-progress { margin-bottom: 14px; padding: 5px 12px; background: #e9eaf0; border-radius: 13px; gap: 4px; }
+        .pangea-injection-panel .pangea-fi-progress li { padding: 6px 12px; border: 0; justify-content: center; border-radius: 10px; }
+        .pangea-injection-panel .pangea-fi-progress li[aria-current=step] { background: var(--fi-white); box-shadow: 0 1px 4px #15214314; }
+        .pangea-injection-panel .pangea-fi-progress li[aria-current=step] b { background: var(--fi-accent); border-color: transparent; }
+        .pangea-injection-panel button.destructive { border-color: #bb263c40; color: #ad1933; }
+        .pangea-injection-panel .fi-empty { min-height: 230px; display: grid; justify-items: center; align-content: center; color: var(--fi-quiet); text-align: center; padding: 20px; }
+        .pangea-injection-panel .fi-empty svg { width: 32px; height: 32px; margin-bottom: 10px; }
+        /* Queue and inspector share one summary request and page of visible rows. */
+        .pangea-fi-home { display: grid; grid-template-columns: clamp(260px, 30%, 342px) minmax(0,1fr); min-width: 0; min-height: 510px; height: calc(100vh - 178px); background: var(--fi-canvas); border: 1px solid var(--fi-hairline); border-radius: 18px; overflow: hidden; }
+        .pangea-fi-home .fi-queue, .pangea-fi-home .fi-pane, .pangea-fi-home .fi-inspector { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+        .pangea-fi-home .fi-queue { padding: 14px 10px 10px; background: var(--fi-white); border-right: 1px solid var(--fi-hairline); }
+        .pangea-fi-home .fi-queue-head, .pangea-fi-home .fi-count, .pangea-fi-home .fi-title, .pangea-fi-home .pangea-fi-surface > header, .pangea-fi-home .fi-facts > div,
+        .pangea-fi-home .fi-next, .pangea-injection-panel .fi-tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+        .pangea-injection-panel .fi-tools { justify-content: flex-end; flex-wrap: wrap; }
+        .pangea-fi-home .fi-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px clamp(14px, 2.3cqi, 31px); border-bottom: 1px solid var(--fi-hairline); background: #ffffff70; }
+        .pangea-fi-home .fi-pane > .fi-tools { padding: 14px 19px; }
+        .pangea-fi-home .fi-tools button { min-height: 32px; border-radius: 16px; padding-block: 5px; }
+        .pangea-fi-home .fi-inspector { flex: 1; }
+        .pangea-fi-home .fi-queue-head { margin: 0 6px 9px 9px; }
+        .pangea-fi-home .fi-queue-head h3 { font-size: 18px; margin: 0; }
+        .pangea-fi-home .fi-queue-head small { margin-left: 8px; font-size: 13px; font-weight: 500; color: var(--fi-quiet); }
+        .pangea-injection-panel .pangea-fi-home button + button, .pangea-injection-panel .fi-tools button + button { margin-left: 0; }
+        .pangea-injection-panel .pangea-fi-home button:not(.fi-tools button, .pangea-fi-pager button, .pangea-fi-overview button) { min-height: 0; background: transparent; border: 0; padding: 0; }
+        .pangea-fi-home button.fi-filter-toggle { width: 30px; height: 30px; display: grid; place-items: center; }
+        .pangea-injection-panel .pangea-fi-home button.fi-filter-toggle:is(:hover, [aria-expanded=true]) { background: #eaf3ff; color: var(--fi-link); }
+        .pangea-fi-home .fi-search { margin: 0 5px; position: relative; color: var(--fi-quiet); }
+        .pangea-fi-home .fi-search svg { width: 16px; height: 16px; position: absolute; left: 10px; top: calc(50% - 8px); pointer-events: none; }
+        .pangea-fi-home .fi-search input[type=search] { background: #eef0f4; border: 0; border-radius: 10px; padding-left: 31px; width: 100%; min-height: 33px; }
+        .pangea-fi-home .fi-query { max-height: 48%; padding: 10px 5px; overflow-y: auto; }
+        .pangea-fi-home .fi-query .pangea-fi-overview { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 5px; margin-bottom: 10px; }
+        .pangea-fi-home .fi-query .pangea-fi-overview button { justify-content: space-between; min-height: 28px; padding: 5px 8px; font-size: 12px; }
+        .pangea-fi-home .fi-query .pangea-fi-overview button[aria-pressed=true] { color: var(--fi-link); background: #eaf3ff; border-color: transparent; }
+        .pangea-fi-home .fi-query .pangea-fi-filters { display: grid; gap: 7px; margin-bottom: 0; }
+        .pangea-fi-home .fi-query .pangea-fi-filters label { display: grid; grid-template-columns: 86px minmax(0,1fr); font-size: 12px; font-weight: 500; }
+        .pangea-fi-home .fi-query .pangea-fi-filters select { min-height: 28px; padding: 4px; margin-top: 0; font-size: 12px; }
+        .pangea-fi-home .fi-count { min-height: 34px; color: var(--fi-quiet); font-size: 12px; margin: 2px 8px; }
+        .pangea-fi-home .fi-count i { height: 1px; background: var(--fi-hairline); flex: 1; }
+        .pangea-fi-home .pangea-fi-home-list { flex: 1; overflow-y: auto; overscroll-behavior: contain; min-height: 80px; scrollbar-width: thin; }
+        .pangea-fi-home-list table { table-layout: fixed; width: 100%; border-collapse: collapse; }
+        .pangea-fi-home-list td { padding: 0; border: none; }
+        .pangea-fi-home [data-stage] { --fi-state: var(--fi-accent); }
+        .pangea-fi-home [data-stage=attention] { --fi-state: #d47a00; }
+        .pangea-fi-home [data-stage=passed] { --fi-state: #239551; }
+        .pangea-fi-home [data-stage=ready] { --fi-state: #7955ce; }
+        .pangea-fi-home [data-stage=other] { --fi-state: #757c88; }
+        .pangea-fi-home-list .fi-row { position: relative; display: grid; width: 100%; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 0 5px; padding: 11px 10px; border-radius: 11px; }
+        .pangea-fi-home-list tr + tr .fi-row::before { position: absolute; content: ""; height: 1px; background: var(--fi-hairline); top: 0; left: 38px; right: 9px; }
+        .pangea-fi-home-list tr[aria-current=true] .fi-row::before, .pangea-fi-home-list tr[aria-current=true] + tr .fi-row::before { display: none; }
+        .pangea-fi-home-list .fi-row:hover { background: #f2f4f8; }
+        .pangea-fi-home-list tr[aria-current=true] .fi-row { background: var(--fi-accent); }
+        .pangea-fi-home-list .fi-row button.fi-pick { display: grid; grid-template-columns: 19px minmax(0,1fr); grid-template-rows: 21px 21px; gap: 4px 7px; text-align: left; align-items: center; grid-column: 1; grid-row: 1/3; width: 100%; }
+        .pangea-fi-home-list .fi-pick svg { color: var(--fi-state); }
+        .pangea-fi-home-list .fi-pick strong, .pangea-fi-home-list .fi-pick small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.45; }
+        .pangea-fi-home-list .fi-pick strong { font-size: 14px; font-weight: 580; }
+        .pangea-fi-home-list .fi-pick small { grid-column: 2; font-size: 12px; color: var(--fi-quiet); }
+        .pangea-fi-home-list time, .pangea-fi-home-list .fi-row button.fi-open { grid-row: 1; grid-column: 2; align-self: center; justify-self: end; font-size: 12px; line-height: 21px; font-variant-numeric: tabular-nums; color: var(--fi-quiet); }
+        .pangea-fi-home-list .fi-row button.fi-open { display: inline-flex; justify-content: flex-end; width: 100%; opacity: 0; z-index: 1; }
+        .pangea-fi-home-list .fi-row:is(:hover,:focus-within) button.fi-open { opacity: 1; }
+        .pangea-fi-home-list .fi-row:is(:hover,:focus-within):has(.fi-open) time { opacity: 0; }
+        .pangea-fi-home-list .fi-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+        .pangea-fi-home-list .fi-row button.fi-action { grid-column: 2; grid-row: 2; color: var(--fi-quiet); font-size: 12px; line-height: 21px; text-align: right; }
+        .pangea-fi-home-list .fi-row button.fi-action:hover { color: var(--fi-link); text-decoration: underline; }
+        .pangea-fi-home-list tr[aria-current=true] .fi-row :is(button, small, time, svg) { color: white; }
+        .pangea-fi-home-list tr[aria-current=true] .fi-row button:focus-visible { outline-color: white; }
+        .pangea-fi-home .pangea-fi-pager { flex-wrap: wrap; gap: 5px; font-size: 11px; padding: 10px 4px 0; margin: 0; border-top: 1px solid var(--fi-hairline); }
+        .pangea-fi-home .pangea-fi-pager button { padding: 3px 6px; font-size: 12px; min-height: 26px; }
+        .pangea-fi-home .pangea-fi-refresh { margin: 9px 6px 1px; font-size: 11.5px; color: var(--fi-quiet); }
+        .pangea-fi-home .fi-tabs { display: flex; align-self: center; padding: 3px; border-radius: 10px; background: #e4e6ec; gap: 2px; }
+        .pangea-fi-home .fi-tabs button { width: 68px; height: 26px; border-radius: 7px; }
+        .pangea-injection-panel .pangea-fi-home .fi-tabs button[aria-pressed=true] { background: #fff; font-weight: 580; box-shadow: 0 1px 3px #151b3321; }
+        .pangea-fi-home .fi-sheet { padding: 21px clamp(14px, 2.3cqi, 31px) 20px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+        .pangea-fi-home .fi-title { margin: 0 4px 15px; }
+        .pangea-fi-home .fi-title h3 { margin: 0 0 4px; font-size: clamp(19px, 2.3cqi, 26px); letter-spacing: -.45px; }
+        .pangea-fi-home .fi-title small { color: var(--fi-quiet); font-size: 12px; }
+        .pangea-fi-home .fi-state { display: inline-flex; gap: 7px; align-items: center; font-size: 13px; white-space: nowrap; }
+        .pangea-fi-home .fi-state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--fi-state); box-shadow: 0 0 0 4px color-mix(in srgb, var(--fi-state) 12%, transparent); }
+        .pangea-fi-home .fi-groups { display: grid; gap: 13px; }
+        .pangea-fi-home .fi-groups > * { min-width: 0; }
+        .pangea-fi-home .pangea-fi-surface > header { margin-bottom: 9px; }
+        .pangea-fi-home .pangea-fi-surface h4 { display: flex; align-items: center; gap: 7px; color: var(--pangea-ink, #1d1d20); font-size: 15px; margin: 0; }
+        .pangea-fi-home .pangea-fi-surface svg { color: var(--fi-state, var(--fi-accent)); }
+        .pangea-fi-home .fi-path { display: grid; grid-template-columns: minmax(0,1fr) .55fr minmax(0,1fr) .55fr minmax(0,1fr); align-items: start; gap: 6px; padding: 16px 0 4px; }
+        .pangea-fi-home .fi-step { display: flex; flex-direction: column; align-items: center; gap: 3px; border-radius: 12px; }
+        .pangea-fi-home .fi-step:disabled { opacity: 1; }
+        .pangea-fi-home .fi-step strong { font-size: 13px; font-weight: 560; margin-top: 6px; }
+        .pangea-fi-home .fi-step strong, .pangea-fi-home .fi-step small { display: block; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.5; }
+        .pangea-fi-home .fi-step small { font-size: 12px; color: var(--fi-quiet); }
+        .pangea-fi-home .fi-step:hover strong { color: var(--fi-link); }
+        .pangea-fi-home .fi-symbol { width: 52px; height: 52px; display: grid; place-items: center; background: linear-gradient(143deg,#5acaff,#0878f9 60%,#084ed7); border-radius: 14px; box-shadow: inset 0 1px 2px #ffffffc9,0 3px 7px #152c6b1c; }
+        .pangea-fi-home .fi-symbol[data-tone=build] { background: linear-gradient(143deg,#b9a2ff,#7458de 58%,#5d44c7); }
+        .pangea-fi-home .fi-symbol[data-tone=none] { background: linear-gradient(143deg,#c1c9d8,#78879c); }
+        .pangea-fi-home .fi-symbol[data-tone=attention] { background: linear-gradient(143deg,#ffcf70,#f08200); }
+        .pangea-fi-home .fi-symbol[data-tone=passed] { background: linear-gradient(143deg,#71df9d,#17954d); }
+        .pangea-fi-home .fi-symbol svg { width: 29px; height: 29px; color: white; }
+        .pangea-fi-home .fi-path > i { margin-top: 26px; height: 1px; background: #acb6c8; position: relative; }
+        .pangea-fi-home .fi-path > i::after { content: ""; position: absolute; right: 0; top: -3px; width: 7px; height: 7px; border: solid #acb6c8; border-width: 1px 1px 0 0; transform: rotate(45deg); }
+        .pangea-fi-home button.fi-link { color: var(--fi-link); white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; font-size: 13px; }
+        .pangea-fi-home button.fi-link svg { color: inherit; width: 13px; height: 13px; }
+        .pangea-fi-home button.fi-link:hover { text-decoration: underline; }
+        .pangea-fi-home .fi-next p { color: var(--fi-quiet); font-size: 13px; margin: 6px 0 0; }
+        .pangea-fi-home .fi-facts { margin: 0; font-size: 13px; }
+        .pangea-fi-home .fi-facts > div { padding: 10px 0; border-top: 1px solid var(--fi-hairline); }
+        .pangea-fi-home .fi-facts > div:last-child { padding-bottom: 0; }
+        .pangea-fi-home .fi-facts dt { color: var(--fi-quiet); flex-shrink: 0; }
+        .pangea-fi-home .fi-facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+        @container injection (max-width: 900px) {
+          .pangea-fi-home .fi-tabs button { width: 48px; }
+          .pangea-fi-home .fi-tools { gap: 6px; }
+          .pangea-fi-home .fi-tools button { font-size: 12px; padding-inline: 10px; }
+          .pangea-fi-home .fi-sheet { padding-top: 15px; }
+          .pangea-fi-home .fi-facts > div { padding-block: 8px; }
+        }
+        @container injection (max-width: 830px) {
+          .pangea-injection-panel .pangea-fi-surface { padding: 14px 15px; }
+          .pangea-fi-home .fi-path { grid-template-columns: minmax(0,1fr) .22fr minmax(0,1fr) .22fr minmax(0,1fr); }
+          .pangea-fi-picker { grid-template-columns: 1fr; }
+        }
+        @container injection (max-width: 680px) {
+          .pangea-fi-home { grid-template-columns: 1fr; height: auto; }
+          .pangea-fi-home .fi-queue { max-height: 395px; border-bottom: 1px solid var(--fi-hairline); border-right: none; }
+          .pangea-fi-home .fi-sheet { overflow-y: visible; }
+          .pangea-fi-home .fi-bar, .pangea-fi-home .fi-tools { justify-content: center; }
+          .pangea-fi-home .fi-query { max-height: 130px; flex-shrink: 0; }
+          .pangea-fi-home .fi-queue:has(.fi-filter-toggle[aria-expanded=true]) { max-height: 525px; }
+          .pangea-fi-home .fi-path { grid-template-columns: minmax(0,1fr) 12px minmax(0,1fr) 12px minmax(0,1fr); }
+          .pangea-fi-home .fi-symbol { width: 40px; height: 40px; border-radius: 10px; }
+          .pangea-fi-home .fi-path > i { margin-top: 20px; }
+          .pangea-injection-panel .pangea-fi-progress { grid-template-columns: 1fr; }
+          .pangea-injection-panel .pangea-fi-progress li { justify-content: flex-start; }
+          .pangea-injection-panel .pangea-fi-filter-pills { flex-wrap: wrap; }
+        }
+        @media(prefers-reduced-motion: reduce) { .pangea-injection-panel button { transition: none; } }
 `
 
 const statusTone = status => status === 'pushed' || status === 'ready' ? 'good' : ['failed', 'cancelled', 'interrupted', 'unreadable'].includes(status) ? 'danger' : 'info'
@@ -516,7 +689,7 @@ export function createFaultInjectionPanel(React) {
               standalone ? h('button', { type: 'button', disabled: working, onClick: () => setStep(2) }, '上一步') : h('span', null),
               h('button', { type: 'button', className: 'btn primary', disabled: working || !modelSelection.ready || !selectedKeys.length || !enabledRepos.length || blockingErrors.length > 0 || Boolean(budgetError),
                 onClick: () => generate({ ...generationSettings, budget, agent_model: modelSelection.model, agent_catalog_id: modelSelection.catalogId, repositories: enabledRepos, case_keys: selectedKeys }) }, working ? '正在提交…' : standalone ? '生成打桩修改' : `生成打桩修改（${selectedKeys.length} 条用例）`))))
-          : !settings ? h('p', null, '正在读取打桩设置…') : null,
+          : !settings && !error ? h('p', { className: 'pangea-fi-surface', role: 'status' }, '正在读取打桩设置…') : null,
         ) : null)
   }
 }
@@ -602,7 +775,7 @@ export function createFaultInjectionTaskDetail(React) {
       notice ? h('div', { key: 'notice', role: 'status', className: 'pangea-fi-banner good' }, h('span', null, notice)) : null,
     ]
     if (!task) return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-task' }, h('style', null, PANEL_CSS),
-      ...banners, snapshot.error ? null : h('p', { role: 'status' }, '正在读取打桩任务…'))
+      ...banners, snapshot.error ? null : h('p', { role: 'status', className: 'pangea-fi-surface' }, '正在读取打桩任务…'))
     const profiles = Array.isArray(task.result?.profiles) ? task.result.profiles : []
     const profile = profiles.find(item => item.case_key === profileKey) || profiles[0]
     const includable = Boolean(task.result_saved && task.generation_complete !== false && ['ready', 'pushed'].includes(task.status))
@@ -668,16 +841,16 @@ export function createFaultInjectionTaskDetail(React) {
         needsBuild ? h('div', { className: 'pangea-fi-banner warn', role: 'alert' },
           `未找到原核验对应的构建 ${buildId}。`, pushedBuilds.length ? '如需查看其他构建，请手动选择。' : '当前没有可选构建。') : null,
         running && snapshot.updated ? h('div', { className: 'pangea-fi-refresh' }, '运行中 · 自动刷新 · 最近同步 ', snapshot.updated.toLocaleTimeString()) : null,
-        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
+        h('div', { className: 'fi-form-heading', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
           h('div', null,
             h('h3', { style: { margin: 0 } }, `正在查看：${task.name || task.cases?.[0]?.title || '打桩任务'}`),
             h('p', { className: 'b05-subtle', style: { margin: '6px 0 0', fontSize: 13 } },
               `${task.case_keys.length} 条用例 · ${task.result?.points?.length || 0} 个桩点 · ${needsBuild ? '尚未选择构建' : `当前构建 ${passedCount}/${task.case_keys.length} 通过`}`,
               branchText ? h(React.Fragment, null, ' · 个人分支 ', h('code', null, branchText)) : null)),
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 } },
             h('span', { role: 'status', className: `pangea-fi-status-pill ${statusTone(task.status)}` }, task.status === 'failed' && task.failure_phase === 'preparing' ? '准备源码失败' : INJECTION_STATUS_LABELS[task.status] || task.status),
             includable && onOpenLiveVerification ? h('button', { type: 'button', className: 'primary', disabled: working || needsBuild, onClick: () => onOpenLiveVerification({ mode: 'fault_injection', runId, faultInjectionTaskId: task.id, taskBuildId: selectedPushedBuild?.build_id, name: `核验 · ${task.name || task.id}` }) }, '烧包后去真机核验') : null,
-            busy(task) ? h('button', { type: 'button', className: 'btn', disabled: working, onClick: () => act('cancel') }, '停止本次操作') : null)),
+            busy(task) ? h('button', { type: 'button', className: 'btn destructive', disabled: working, onClick: () => act('cancel') }, '停止本次操作') : null)),
         task.error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger', style: { display: 'block' } },
           h('p', { style: { margin: 0, fontWeight: 600 } }, task.failure_phase === 'preparing' ? '准备源码失败，尚未开始生成打桩修改。' : '本次操作未完成。'),
           h('details', { open: Boolean(task.generation_complete) || undefined }, h('summary', null, '查看错误详情'), h('pre', { style: { whiteSpace: 'pre-wrap', margin: '6px 0 0' } }, task.error))) : null,
@@ -685,7 +858,10 @@ export function createFaultInjectionTaskDetail(React) {
         task.reused_from ? h('p', { className: 'b05-subtle', style: { fontSize: 12 } }, '本任务直接复用了已留存的生成结果，未调用模型。') : null,
         task.telemetry ? h('p', { className: 'b05-subtle', style: { fontSize: 12, margin: '6px 0 0' } }, executionSummary(task.telemetry)) : null,
         !running && task.result_saved ? h('section', { className: 'pangea-fi-repo-box', 'aria-label': '打桩复用核对' },
-          h('button', { type: 'button', disabled: working, onClick: () => act('inspect-reuse') }, reuse ? '重新核对复用条件' : '核对打桩复用'),
+          h('header', { className: 'fi-reuse-head' },
+            h('div', null, h('strong', null, '复用已有补丁'),
+              h('p', { className: 'b05-subtle' }, '对照当前代码和所选用例，检查这份补丁能否继续使用。')),
+            h('button', { type: 'button', disabled: working, onClick: () => act('inspect-reuse') }, reuse ? '重新核对复用条件' : '核对打桩复用')),
           reuse ? h('div', { style: { fontSize: 13, overflowWrap: 'anywhere' } },
             h('p', null, '本次操作包含原打桩任务全部 ' + reuse.case_keys.length + ' 条用例 · ' + reuse.case_keys.join('、')),
             h('p', null, DELIVERY_MODE_LABELS[reuse.delivery_mode] + ' · ' + BUILD_VARIANT_LABELS[reuse.build_variant] + ' · 仅使用已提交的 HEAD，新包需重新实测。'),
@@ -727,13 +903,13 @@ export function createFaultInjectionTaskDetail(React) {
                 h('p', { className: 'b05-subtle', style: { margin: '4px 0 0', fontSize: 12 } },
                   `交付形态：${DELIVERY_MODE_LABELS[normalizeDeliveryMode(task.delivery_mode ?? delivery?.mode)]} · 当前变体：${verifyInfo.variant_label}`)),
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-                h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600 } },
+                h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' } },
                   '目标部署变体',
                   h('select', {
                     'aria-label': '切换目标部署变体',
                     value: verifyInfo.variant,
                     disabled: working || busy(task),
-                    style: { minHeight: 30, padding: '3px 8px', fontSize: 12 },
+                    style: { minHeight: 30, padding: '3px 8px', fontSize: 12, width: 'auto', marginTop: 0 },
                     onChange: event => act('set-variant', { build_variant: event.target.value }),
                   },
                   h('option', { value: 'debug' }, BUILD_VARIANT_LABELS.debug),
@@ -953,12 +1129,131 @@ function buildLabel(task) {
 }
 
 const overviewDefaults = { stage: 'all', status: '', run_id: '', repo_id: '', order: 'desc', search: '' }
+const sectionLabels = Object.fromEntries(overviewSections)
+const queueKey = task => itemKey(task.run_id, task.id)
+const displayDate = value => {
+  const date = value && new Date(value)
+  return date && Number.isFinite(date.getTime()) ? date.toLocaleString() : '未记录'
+}
+
+function injectionIcon(h, type) {
+  const paths = {
+    source: 'M6 5v14 M18 9v1c0 5-8 2-11 7 M3.5 5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0 M3.5 19a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0 M15.5 6a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0',
+    build: 'm12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10',
+    verify: 'M12 2 3 6v5c0 5 4 9 9 11 5-2 9-6 9-11V6z M7 12h2l2-3 2 6 2-3h2',
+    attention: 'M12 8v5m0 3v.1 M2.5 17.5 11 3a1.2 1.2 0 0 1 2 0l8.5 14.5q1 2-1.5 2H4q-2.5 0-1.5-2Z',
+    passed: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0 M8 12l3 3 5-6',
+    active: 'M12 3a9 9 0 1 1-9 9 M3.7 8.5 4 8 M7 4.5l.6-.3',
+    other: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0 M12 7v5l4 2',
+    filter: 'M3 7h2m6 0h10 M3 17h10m6 0h2 M5 7a3 3 0 1 0 6 0a3 3 0 1 0-6 0 M13 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
+    search: 'M3 10.5a7.5 7.5 0 1 0 15 0a7.5 7.5 0 1 0-15 0 M16 16l5 5',
+    next: 'M9 5l7 7-7 7',
+  }
+  return h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+  h('path', { d: paths[type === 'ready' ? 'build' : type] }))
+}
+
+// Only use the overview payload. In particular, the most recent attempt may
+// differ from the pushed build to which the verification counts belong.
+function queueEntry(task, unreadable, { onOpen, onOpenBuild, onOpenLiveVerification }) {
+  const attempt = latestAttempt(task)
+  const pushed = task.latest_pushed_build
+  const newer = Boolean(pushed && attempt && attempt.build_id !== pushed.build_id)
+  const stage = overviewStage(task)
+  const broken = task.status === 'unreadable'
+  const name = task.name || task.id
+  const status = task.status === 'failed' && task.failure_phase === 'preparing'
+    ? '准备源码失败' : INJECTION_STATUS_LABELS[task.status] || task.status
+  const build = unreadable && !attempt && !broken ? '无匹配的可读记录' : buildLabel(task)
+  const result = [task.verified_count ? `${task.passed_count}/${task.case_count} 通过` : '',
+    task.infra_error_count ? `环境异常 ${task.infra_error_count} 条` : ''].filter(Boolean).join(' · ')
+  const open = !broken && onOpen ? () => onOpen(task) : null
+  const action = stage === 'ready' && onOpenBuild
+    ? ['选入出包', () => onOpenBuild({ run_id: task.run_id, task_id: task.id })]
+    : stage === 'verify' && pushed?.build_id && !newer && !unreadable && onOpenLiveVerification
+      ? ['去核验', () => onOpenLiveVerification({ mode: 'fault_injection', runId: task.run_id,
+          faultInjectionTaskId: task.id, taskBuildId: pushed.build_id, name: `核验 · ${name}` })]
+      : [stage === 'active' ? '查看进度' : stage === 'attention' ? '查看原因' : '查看详情', open]
+  return { task, name, stage, attempt, pushed, newer, status, build, result, broken, open, action,
+    label: unreadable && stage === 'ready' ? '可出包' : sectionLabels[stage] }
+}
+
+function injectionPreview(h, entry, source, tab, setTab, tools) {
+  const { task, name, stage, attempt, pushed, newer, status, build, result, broken, open, action, label } = entry
+  const card = (title, content, link) => h('section', { className: 'pangea-fi-surface' },
+    h('header', null, h('h4', null, title), link), content)
+  const link = (text, onClick) => onClick ? h('button', { type: 'button', className: 'fi-link', onClick }, text, injectionIcon(h, 'next')) : null
+  const facts = pairs => h('dl', { className: 'fi-facts' }, pairs.map(([key, value]) =>
+    h('div', { key }, h('dt', null, key), h('dd', null, value || '未记录'))))
+  const step = (icon, title, value, onClick, tone) => h('button', { type: 'button', className: 'fi-step', disabled: !onClick, onClick },
+    h('span', { className: 'fi-symbol', 'data-tone': tone || icon }, injectionIcon(h, icon)),
+    h('strong', { title }, title), h('small', { title: value }, value))
+  const builds = () => {
+    const info = [['最近出包', build], ['构建编号', attempt?.build_id]]
+    if (attempt?.branch) info.push(['个人分支', attempt.branch])
+    if (attempt?.commits?.length) info.push(['提交', attempt.commits.map(c => c.repo_id + ' · ' + String(c.commit || '').slice(0, 12)).join('、')])
+    if (attempt?.updated_at) info.push(['更新时间', displayDate(attempt.updated_at)])
+    if (newer) info.push(['上次已推送构建', pushed.build_id])
+    return card('构建信息', facts(info), link('任务详情', open))
+  }
+  const progress = result || '暂无记录'
+  const target = newer ? '上次已推送构建 ' + pushed.build_id : pushed?.build_id
+  const verified = () => card('核验记录', facts([
+    ['对应构建', target || (result ? '历史记录' : '未记录')],
+    ['用例总数', String(task.case_count ?? 0)], ['已核验', String(task.verified_count ?? 0)],
+    ['通过', String(task.passed_count ?? 0)], ['环境异常', String(task.infra_error_count ?? 0)],
+  ]), link('任务详情', open))
+  const stageMessage = newer ? `${build} · ${target} · ${progress}`
+    : !pushed && result ? '历史记录 · ' + result
+      : stage === 'active' ? (busy(attempt) ? build : status)
+        : statusTone(task.status) === 'danger' ? status
+          : attempt && statusTone(attempt.status) === 'danger' ? build
+            : stage === 'ready' ? '补丁已就绪，可选入合成出包。'
+              : pushed?.build_id && !result ? '个人分支已推送，尚无核验结果。' : result || status
+  const resultLabel = newer ? '上次推送' : !pushed && result ? '历史核验' : '核验结果'
+  const resultTone = !result ? 'none' : task.infra_error_count || task.verified_count > task.passed_count
+    ? 'attention' : stage === 'passed' ? 'passed' : 'verify'
+  return h('article', { className: 'fi-inspector', 'aria-label': '打桩任务概览' },
+    h('header', { className: 'fi-bar' },
+      h('div', { className: 'fi-tabs', role: 'group', 'aria-label': '打桩任务视图' },
+        ['概览', '构建', '核验'].map((text, i) => h('button', { key: text, type: 'button',
+          'aria-pressed': i === tab, disabled: broken && i !== 0, onClick: () => setTab(i) }, text))),
+      tools),
+    h('div', { className: 'fi-sheet', key: JSON.stringify([task.run_id, task.id, tab]) },
+      h('header', { className: 'fi-title' },
+        h('div', null, h('h3', null, name), h('small', null, task.id, '　·　', status)),
+        h('span', { className: 'fi-state', 'data-stage': stage }, label)),
+      broken ? h('div', { className: 'pangea-fi-banner danger', role: 'alert' }, task.error || '记录不可读')
+        : h('div', { className: 'fi-groups' },
+          tab === 0 ? card('打桩流程', h('div', { className: 'fi-path' },
+            step('source', status, task.id, open),
+            h('i', { 'aria-hidden': true }),
+            step('build', build, attempt?.build_id || '构建', () => setTab(1), attempt ? 'build' : 'none'),
+            h('i', { 'aria-hidden': true }),
+            step(resultTone === 'none' ? 'verify' : resultTone, resultLabel, progress, () => setTab(2), resultTone)),
+            link('任务详情', open)) : tab === 1 ? builds() : verified(),
+          h('section', { className: 'pangea-fi-surface fi-next', 'data-stage': stage },
+            h('div', null, h('h4', null, injectionIcon(h, stage), label), h('p', null, stageMessage)), link(...action)),
+          card('关联记录', facts([
+            ['分析任务', source], ['代码仓库', task.repo_ids?.join('、')],
+            ['任务规模', `${task.case_count ?? 0} 用例 · ${task.point_count ?? 0} 桩点`],
+            ['创建时间', displayDate(task.created_at)], ['更新时间', displayDate(task.updated_at)],
+          ])))))
+}
 
 export function createFaultInjectionHome(React) {
   const h = React.createElement
-  return function FaultInjectionHome({ dataRoot, cwd, reload = 0, visible = true, analysisLabel = id => id, onOpen, onCreate, onOpenBuild, onOpenLiveVerification }) {
-    const [filters, setFilters] = React.useState(overviewDefaults)
-    const [page, setPage] = React.useState(0)
+  return function FaultInjectionHome({ dataRoot, cwd, reload = 0, visible = true, analysisLabel = id => id, onOpen, onCreate, onOpenBuild, onOpenLiveVerification, queueRef }) {
+    const scope = JSON.stringify([cwd, dataRoot])
+    const saved = queueRef?.current?.scope === scope ? queueRef.current : null
+    const [filters, setFilters] = React.useState(saved?.filters || overviewDefaults)
+    const [page, setPage] = React.useState(saved?.page || 0)
+    const [focus, setFocus] = React.useState(saved?.focus || '')
+    const [tab, setTab] = React.useState(saved?.tab || 0)
+    const [expanded, setExpanded] = React.useState(false)
+    const list = React.useRef(null)
+    const restore = React.useRef(saved?.top || 0)
     const snapshot = useInjectionRead(React, {
       query: { view: 'overview', ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}) },
       visible, reload, interval: 1500, active: ({ tasks }) => tasks.some(inProgress),
@@ -968,7 +1263,12 @@ export function createFaultInjectionHome(React) {
       },
     })
     const { tasks: all = [], unreadable = 0 } = snapshot.data || {}
-    const update = patch => { setFilters({ ...filters, ...patch }); setPage(0) }
+    const changePage = next => {
+      setPage(next)
+      setFocus('')
+      if (list.current) list.current.scrollTop = 0
+    }
+    const update = patch => { setFilters({ ...filters, ...patch }); changePage(0) }
     const options = values => [...new Set(values)].sort()
     const labels = new Map(options(all.map(task => task.run_id)).map(id => [id, analysisLabel(id)]))
     const counts = { all: all.length }
@@ -983,72 +1283,98 @@ export function createFaultInjectionHome(React) {
         && (!term || [task.id, task.name, task.run_id, labels.get(task.run_id), ...(task.repo_ids || []),
           latestAttempt(task)?.build_id, task.latest_pushed_build?.build_id].join(' ').toLowerCase().includes(term))
     }).sort((a, b) => (filters.order === 'asc' ? 1 : -1) * String(a.created_at || '').localeCompare(String(b.created_at || '')))
-    const current = Math.min(page, Math.max(0, Math.ceil(shown.length / PAGE_SIZE) - 1))
+    const focusedIndex = focus ? shown.findIndex(row => queueKey(row) === focus) : -1
+    const current = focusedIndex < 0 ? Math.min(page, Math.max(0, Math.ceil(shown.length / PAGE_SIZE) - 1))
+      : Math.floor(focusedIndex / PAGE_SIZE)
     const includableCount = all.filter(task => task.includable).length
+    const entries = shown.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE)
+      .map(task => queueEntry(task, unreadable, { onOpen, onOpenBuild, onOpenLiveVerification }))
+    const active = entries[focusedIndex < 0 ? 0 : focusedIndex % PAGE_SIZE]
+    React.useLayoutEffect(() => {
+      if (!list.current || !restore.current) return
+      list.current.scrollTop = restore.current
+      restore.current = 0
+    }, [snapshot.data])
+    const remember = task => {
+      if (queueRef) queueRef.current = { scope, filters, page: current, focus: queueKey(task), tab, top: list.current?.scrollTop || 0 }
+    }
+    const choose = task => {
+      setFocus(queueKey(task))
+      setExpanded(false)
+    }
     const filter = (label, key, values) => h('label', null, label, h('select', {
       'aria-label': label, value: filters[key], onChange: event => update({ [key]: event.target.value }),
     }, ...values))
-    const renderRow = task => {
-      const attempt = latestAttempt(task)
-      const pushed = task.latest_pushed_build
-      const newerAttempt = pushed && attempt && attempt.build_id !== pushed.build_id
-      const stage = overviewStage(task)
-      const status = task.status === 'failed' && task.failure_phase === 'preparing' ? '准备源码失败' : INJECTION_STATUS_LABELS[task.status] || task.status
-      const results = [task.verified_count ? `${task.passed_count}/${task.case_count} 通过` : '',
-        task.infra_error_count ? `环境异常 ${task.infra_error_count} 条` : ''].filter(Boolean).join(' · ')
-      const openTask = () => onOpen(task)
-      const action = stage === 'ready' && onOpenBuild
-        ? ['选入出包', () => onOpenBuild({ run_id: task.run_id, task_id: task.id })]
-        : stage === 'verify' && pushed?.build_id && !newerAttempt && !unreadable && onOpenLiveVerification
-          ? ['去核验', () => onOpenLiveVerification({ mode: 'fault_injection', runId: task.run_id,
-              faultInjectionTaskId: task.id, taskBuildId: pushed.build_id, name: `核验 · ${task.name || task.id}` })]
-          : [stage === 'active' ? '查看进度' : stage === 'attention' ? '查看原因' : '查看详情', openTask]
-      return h('tr', { key: itemKey(task.run_id, task.id) },
-        h('td', null, task.status === 'unreadable'
-          ? h(React.Fragment, null, task.id, h('small', { role: 'alert' }, task.error))
-          : h('button', { type: 'button', className: 'link-btn', onClick: openTask }, task.name || '打桩任务'),
-          h('small', null, labels.get(task.run_id))),
-        h('td', null, task.status !== 'unreadable' ? `${task.case_count ?? 0} 用例 · ${task.point_count ?? 0} 桩点` : '',
-          task.repo_ids?.length ? h('small', null, task.repo_ids.join('、')) : null),
-        h('td', null, h('span', { className: `pangea-fi-status-pill ${statusTone(task.status)}` }, status),
-          task.updated_at ? h('small', null, '更新于 ', new Date(task.updated_at).toLocaleString()) : null),
-        h('td', null, unreadable > 0 && !attempt && task.status !== 'unreadable' ? '无匹配的可读记录' : buildLabel(task), attempt?.build_id ? h('small', null, attempt.build_id) : null),
-        h('td', null, task.status !== 'unreadable' ? results || '未记录' : null,
-          newerAttempt ? h('small', null, '上次已推送构建 ', pushed.build_id) : null,
-          !pushed && results ? h('small', null, '历史记录') : null),
-        h('td', null, task.created_at ? new Date(task.created_at).toLocaleString() : ''),
-        h('td', null, task.status !== 'unreadable' ? h('button', { type: 'button', className: 'link-btn', onClick: action[1] }, action[0]) : null))
+    const filtered = Object.keys(overviewDefaults).some(key => key !== 'order' && filters[key] !== overviewDefaults[key])
+    const renderRow = (entry, index) => {
+      const { task, name, stage, build, status, broken, label, open, action } = entry
+      const selected = active === entry
+      const created = task.created_at && new Date(task.created_at)
+      const stamp = created && Number.isFinite(created.getTime())
+        ? String(created.getHours()).padStart(2, '0') + ':' + String(created.getMinutes()).padStart(2, '0') : ''
+      return h('tr', { key: queueKey(task), 'data-stage': stage, 'aria-current': selected },
+        h('td', null, h('div', { className: 'fi-row', onClick: event => {
+          if (event.target === event.currentTarget) choose(task)
+        } },
+          h('button', { type: 'button', className: 'fi-pick', 'aria-pressed': selected, 'aria-label': '预览 ' + name,
+            title: [name, labels.get(task.run_id), status, build].filter(Boolean).join(' · '),
+            onClick: () => choose(task),
+            onKeyDown: event => {
+              const direction = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
+              if (!direction) return
+              event.preventDefault()
+              const next = entries[index + direction]
+              if (!next) return
+              choose(next.task)
+              list.current?.querySelectorAll('.fi-pick')[index + direction]?.focus()
+            },
+          }, injectionIcon(h, stage), h('strong', null, name),
+          h('small', null, broken ? task.error || status : `${stage === 'ready' ? status : label} · ${build}`)),
+          h('time', { title: displayDate(task.created_at) }, stamp),
+          !broken ? h('button', { type: 'button', className: 'fi-open', disabled: !open, title: '打开任务详情', onClick: () => { remember(task); open() } },
+            h('span', { className: 'fi-label' }, name), injectionIcon(h, 'next')) : null,
+          !broken ? h('button', { type: 'button', className: 'fi-action', disabled: !action[1], onClick: () => { remember(task); action[1]() } }, action[0]) : null)))
     }
-    return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-home' }, h('style', null, PANEL_CSS),
-      h('div', { className: 'b05-head-actions', style: { justifyContent: 'space-between', marginBottom: 14, flexWrap: 'wrap' } },
-        h('h3', { style: { margin: 0 } }, snapshot.data ? `打桩任务（${all.length}）` : '打桩任务'),
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-          onOpenBuild ? h('button', { type: 'button', onClick: () => onOpenBuild() }, includableCount ? `合成出包（${includableCount} 个可用）` : '合成出包') : null,
-          h('button', { type: 'button', className: 'primary', onClick: onCreate }, '新建打桩任务'))),
+    const tools = h('div', { className: 'fi-tools' },
+      onOpenBuild ? h('button', { type: 'button', onClick: () => onOpenBuild() }, includableCount ? `合成出包（${includableCount} 个可用）` : '合成出包') : null,
+      h('button', { type: 'button', className: 'primary', onClick: onCreate }, '新建打桩任务'))
+    const empty = message => h('div', { className: 'fi-empty', role: 'status' }, injectionIcon(h, 'source'), h('p', null, message))
+    return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-home' },
+      h('style', null, PANEL_CSS),
       readFailure(h, snapshot),
       unreadable > 0 ? h('div', { role: 'alert', className: 'pangea-fi-banner warn' },
         `部分出包记录不可读，以下按可读记录显示（${unreadable} 条不可读）。`) : null,
-      !snapshot.data && !snapshot.error ? h('p', { role: 'status' }, '正在读取打桩任务…') : null,
-      snapshot.data && !all.length ? h('p', { role: 'status' }, '暂无打桩任务。点击“新建打桩任务”从分析结果选择用例。') : null,
-      all.length ? h(React.Fragment, null,
-        h('div', { className: 'pangea-fi-overview', role: 'group', 'aria-label': '打桩任务阶段' },
-          overviewSections.map(([stage, label]) => stage === 'other' && !counts[stage] && filters.stage !== stage ? null
-            : h('button', { type: 'button', key: stage, 'aria-pressed': filters.stage === stage, onClick: () => update({ stage }) },
-                unreadable && stage === 'ready' ? '可出包' : label, h('b', null, counts[stage] || 0)))),
-        h('div', { className: 'pangea-fi-filters' },
-          h('input', { type: 'search', 'aria-label': '搜索打桩任务', placeholder: '任务、仓库或构建编号', value: filters.search,
-            onChange: event => update({ search: event.target.value }) }),
-          filter('按状态筛选', 'status', [h('option', { key: '', value: '' }, '全部状态'), ...options(all.map(task => task.status).concat(filters.status || [])).map(value => h('option', { key: value, value }, INJECTION_STATUS_LABELS[value] || value))]),
-          filter('按分析任务筛选', 'run_id', [h('option', { key: '', value: '' }, '全部分析任务'), ...[...labels].map(([value, label]) => h('option', { key: value, value }, label))]),
-          filter('按仓库筛选', 'repo_id', [h('option', { key: '', value: '' }, '全部仓库'), ...options(all.flatMap(task => task.repo_ids || [])).map(value => h('option', { key: value, value }, value))]),
-          filter('排序', 'order', [h('option', { key: 'desc', value: 'desc' }, '最新在前'), h('option', { key: 'asc', value: 'asc' }, '最早在前')]),
-          h('button', { type: 'button', onClick: () => update(overviewDefaults) }, '清除筛选')),
-        h('div', { className: 'pangea-fi-refresh' }, `共 ${shown.length} 条 · ${counts.active ? '运行中自动刷新 · ' : ''}最近同步 ${snapshot.updated.toLocaleTimeString()}`),
-        !shown.length ? h('p', { role: 'status' }, '没有符合筛选条件的打桩任务。') : h('div', { className: 'pangea-fi-home-list' },
-          h('table', { className: 'pangea-fi-table', 'aria-label': '打桩任务列表' },
-            h('thead', null, h('tr', null, ...['名称 / 分析任务', '规模 / 仓库', '状态', '最近出包', '验证', '创建时间', '操作'].map(label => h('th', { key: label }, label)))),
-            h('tbody', null, shown.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE).map(renderRow)))),
-        pageControls(h, shown.length, current, setPage, '打桩任务分页')) : null)
+      !all.length ? h('div', { className: 'pangea-fi-surface' }, tools,
+        !snapshot.data ? snapshot.error ? null : empty('正在读取打桩任务…')
+          : empty('暂无打桩任务。点击“新建打桩任务”从分析结果选择用例。'))
+        : h('div', { className: 'pangea-fi-home' },
+          h('div', { className: 'fi-queue' },
+            h('div', { className: 'fi-queue-head' },
+              h('h3', null, '打桩任务', h('small', null, all.length)),
+              h('button', { type: 'button', className: 'fi-filter-toggle', 'aria-label': '筛选与排序', title: '筛选与排序',
+                'aria-expanded': expanded, onClick: () => setExpanded(!expanded) }, injectionIcon(h, 'filter'))),
+            h('div', { className: 'fi-search' }, injectionIcon(h, 'search'),
+              h('input', { type: 'search', 'aria-label': '搜索打桩任务', placeholder: '任务、仓库或构建编号', value: filters.search,
+                onChange: event => update({ search: event.target.value }) })),
+            h('div', { className: 'fi-query', hidden: !expanded },
+              h('div', { className: 'pangea-fi-overview', role: 'group', 'aria-label': '打桩任务阶段' },
+                overviewSections.map(([stage, label]) => stage === 'other' && !counts[stage] && filters.stage !== stage ? null
+                  : h('button', { type: 'button', key: stage, 'aria-pressed': filters.stage === stage, onClick: () => update({ stage }) },
+                      unreadable && stage === 'ready' ? '可出包' : label, h('b', null, counts[stage] || 0)))),
+              h('div', { className: 'pangea-fi-filters' },
+                filter('按状态筛选', 'status', [h('option', { key: '', value: '' }, '全部状态'), ...options(all.map(task => task.status).concat(filters.status || [])).map(value => h('option', { key: value, value }, INJECTION_STATUS_LABELS[value] || value))]),
+                filter('按分析任务筛选', 'run_id', [h('option', { key: '', value: '' }, '全部分析任务'), ...[...labels].map(([value, label]) => h('option', { key: value, value }, label))]),
+                filter('按仓库筛选', 'repo_id', [h('option', { key: '', value: '' }, '全部仓库'), ...options(all.flatMap(task => task.repo_ids || [])).map(value => h('option', { key: value, value }, value))]),
+                filter('排序', 'order', [h('option', { key: 'desc', value: 'desc' }, '最新在前'), h('option', { key: 'asc', value: 'asc' }, '最早在前')]))),
+            h('div', { className: 'fi-count' }, h('span', null, filtered ? `已筛选 · ${shown.length} 条` : filters.order === 'asc' ? '最早在前' : '最新在前'),
+              h('i', null), filtered || filters.order !== overviewDefaults.order ? h('button', { type: 'button', className: 'fi-link', onClick: () => update(overviewDefaults) }, '清除筛选') : null),
+            h('div', { className: 'pangea-fi-home-list', ref: list },
+              shown.length ? h('table', { 'aria-label': '打桩任务列表' }, h('tbody', null, entries.map(renderRow))) : null),
+            pageControls(h, shown.length, current, changePage, '打桩任务分页'),
+            h('div', { className: 'pangea-fi-refresh' }, `${counts.active ? '运行中自动刷新 · ' : ''}最近同步 ${snapshot.updated.toLocaleTimeString()}`)),
+          h('div', { className: 'fi-pane', onClickCapture: () => { if (active) remember(active.task) } },
+            active ? injectionPreview(h, active, labels.get(active.task.run_id), active.broken ? 0 : tab, setTab, tools)
+              : h(React.Fragment, null, tools, empty('没有符合筛选条件的打桩任务。')))))
   }
 }
 
@@ -1141,7 +1467,7 @@ export function createFaultInjectionBuild(React) {
     if (!context) {
       return h('section', { className: 'pangea-injection-panel is-standalone', 'data-testid': 'fault-injection-build' },
         h('style', null, PANEL_CSS),
-        contextFailure || h('p', { role: 'status' }, '正在读取合成出包上下文…'))
+        contextFailure || h('p', { role: 'status', className: 'pangea-fi-surface' }, '正在读取合成出包上下文…'))
     }
 
     const includableTasks = (context.tasks || []).filter(item => item.includable)
@@ -1292,13 +1618,14 @@ export function createFaultInjectionBuild(React) {
       error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger' }, h('span', null, error)) : null,
       notice ? h('div', { role: 'status', className: 'pangea-fi-banner good' }, h('span', null, notice)) : null,
       h('div', { className: 'pangea-fi-task-card' },
-        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 } },
+        h('div', { className: 'fi-form-heading', style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
           h('div', null,
             h('h3', { style: { margin: 0 } }, '合成打桩补丁并推送个人分支'),
             h('p', { className: 'b05-subtle', style: { margin: '4px 0 0', fontSize: 13 } },
               '每次出包从分析目录当前 HEAD 干净合成所选打桩任务：勾上的进入个人分支，取消勾选的自动不包含；不触碰分析目录工作区，不使用强推。')),
           onBack ? h('button', { type: 'button', onClick: onBack }, '返回打桩任务列表') : null),
 
+        h('section', { className: 'pangea-fi-surface fi-form-step' },
         h('h4', null, `1. 选择纳入本次出包的打桩任务（已选 ${selectedTasks.length} / 可用 ${includableTasks.length}）`),
         h('div', { className: 'pangea-fi-toolbar', style: { marginBottom: 12 } },
           h('input', { type: 'search', 'aria-label': '搜索可出包任务', placeholder: '搜索任务名称、分析任务或仓库…', value: query, onChange: event => { setQuery(event.target.value); setListPage(0) } }),
@@ -1308,7 +1635,7 @@ export function createFaultInjectionBuild(React) {
 
         !includableTasks.length
           ? h('p', { role: 'status', className: 'b05-subtle' }, '当前没有就绪的打桩任务。请先新建打桩任务并等待补丁生成完成。')
-          : h('table', { className: 'pangea-fi-table', 'aria-label': '可出包打桩任务列表' },
+          : h('div', { className: 'fi-build-list' }, h('table', { className: 'pangea-fi-table', 'aria-label': '可出包打桩任务列表' },
               h('thead', null, h('tr', null, ...['选择', '打桩任务', '分析任务', '规模', '源码基线对比', '创建时间'].map(label => h('th', { key: label }, label)))),
               h('tbody', null, filteredTasks.slice(taskPage * PAGE_SIZE, (taskPage + 1) * PAGE_SIZE).map(task => {
                 const key = itemKey(task.run_id, task.id)
@@ -1337,11 +1664,12 @@ export function createFaultInjectionBuild(React) {
                   h('td', null, `${task.case_count ?? 0} 用例 · ${task.point_count ?? 0} 桩点`),
                   h('td', null, baselineNotes.map((line, idx) => h('div', { key: idx, style: { fontSize: 12, color: '#5e6773' } }, line))),
                   h('td', null, task.created_at ? new Date(task.created_at).toLocaleString() : ''))
-              }))),
+              })))),
 
         includableTasks.length && !filteredTasks.length ? h('p', { role: 'status' }, '没有匹配的可出包任务。') : null,
-        pageControls(h, filteredTasks.length, taskPage, setListPage, '可出包任务分页'),
+        pageControls(h, filteredTasks.length, taskPage, setListPage, '可出包任务分页')),
 
+        h('section', { className: 'pangea-fi-surface fi-form-step' },
         h('h4', null, '2. 目标仓库与基线检查'),
         blockingErrors.length ? h('div', { role: 'alert', className: 'pangea-fi-banner danger' },
           h('div', null, blockingErrors.map((msg, idx) => h('p', { key: idx, style: { margin: idx ? '4px 0 0' : 0 } }, msg))),
@@ -1387,8 +1715,9 @@ export function createFaultInjectionBuild(React) {
                 h('td', null, (item.task_names || []).join('、') || '—'),
                 h('td', null, item.source_files.map((src, sIdx) => h('div', { key: sIdx }, h('code', null, src)))),
                 h('td', null, item.post_replace_action || '—'))))) : null)
-        })() : null,
+        })() : null),
 
+        h('section', { className: 'pangea-fi-surface fi-form-step' },
         h('h4', null, '3. 提交门禁信息与构建流水线'),
         h('div', { className: 'pangea-fi-repo-box' },
           showRemoteGateHelper ? h('div', { role: 'status', className: 'pangea-fi-banner warn', style: { marginTop: 0 } },
@@ -1438,7 +1767,7 @@ export function createFaultInjectionBuild(React) {
               onClick: () => startBuild(),
             }, buildRunning ? (BUILD_STATUS_LABELS[activeBuild?.status] || '正在出包…') : `合成并推送到个人分支（${selectedTasks.length} 个任务）`),
             restoreTargetRepos.length ? h('button', {
-              type: 'button',
+              type: 'button', className: 'destructive',
               style: { marginLeft: 0 },
               disabled: working || buildRunning || restoreBlockingErrors.length > 0 || !restoreCommitCheck.ok,
               onClick: () => startBuild({ restoreBaseline: true }),
@@ -1449,7 +1778,7 @@ export function createFaultInjectionBuild(React) {
               disabled: working || buildRunning || !commitCheck.ok,
               onClick: () => startBuild({ retryId: activeBuild.id }),
             }, '重试本次出包') : null,
-            buildRunning ? h('button', { type: 'button', style: { marginLeft: 0 }, disabled: working, onClick: cancelActive }, '停止本次出包') : null)),
+            buildRunning ? h('button', { type: 'button', style: { marginLeft: 0 }, disabled: working, className: 'destructive', onClick: cancelActive }, '停止本次出包') : null))),
 
         activeBuild ? h('section', { className: 'pangea-fi-build', style: { marginTop: 16 }, 'data-testid': 'fault-injection-build-result' },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },

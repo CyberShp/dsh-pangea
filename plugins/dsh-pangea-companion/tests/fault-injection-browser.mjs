@@ -7,7 +7,8 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import os from 'node:os'
 import { FaultInjectionService, injectionGit } from '../src/fault-injection.js'
-import { faultInjectionRouteHandler } from '../src/index.js'
+import { acpSettingsRouteHandler, faultInjectionRouteHandler } from '../src/index.js'
+import { requireAgentModel } from '../src/agent-models.js'
 
 const require = createRequire(import.meta.url)
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
@@ -30,9 +31,20 @@ await writeFile(path.join(dataRoot, '.pangea', 'repository-settings', 'target.js
 const run = { run_id: 'browser-run', source_snapshot: { repositories: [{ repo_id: 'target', git: { commit: base } }] },
   details: { test_cases: [{ projection_id: 'unit/allocation', title: '队列资源申请失败后的恢复', instrumentation: { points: [{ id: 'queue-fail', trigger_scope: { current_input: 'fixture operation argument', excluded_inputs: ['previous operations'] }, repo_id: 'target', path: 'target.c', action: '资源申请失败' }] } }] } }
 await mkdir(path.join(dataRoot, 'runs', run.run_id), { recursive: true })
-await writeFile(path.join(dataRoot, 'runs', run.run_id, 'progress.json'), JSON.stringify({ model_settings: { provider: 'fixture' }, model_id: 'fixture-model' }))
-const service = new FaultInjectionService({ generate: async ({ record }) => ({
+await writeFile(path.join(dataRoot, 'runs', run.run_id, 'progress.json'), JSON.stringify({ model_settings: { provider: 'pangea-nga' }, model_id: 'fixture-model' }))
+await mkdir(path.join(root, '.agents', 'pangea'), { recursive: true })
+await writeFile(path.join(root, '.agents', 'pangea', 'dsh.md'), '# fixture')
+const provider = { discoverModels: async () => ({ current_model: 'fixture-model', models: [{ id: 'fixture-model' }] }) }
+const runtime = { subagents: { getProvider: () => provider } }
+const service = new FaultInjectionService({ validateModel: options => requireAgentModel(runtime, options), generate: async ({ record }) => ({
   summary: '为所选队列增加一次性资源申请失败注入。',
+  delivery: {
+    mode: record.delivery_mode || 'product_package',
+    build_requirement: '测试夹具静态库',
+    replace_files: [{ artifact: 'libtarget.a', kind: 'static_lib', source_files: ['target.c'], build_evidence: 'CMakeLists.txt:1', post_replace_action: '重链测试夹具' }],
+    marker_strings: ['browser fixture'],
+    artifact_verify: ['grep -aFq "browser fixture" libtarget.a'],
+  },
   points: [{ id: 'queue-fail', case_keys: record.case_keys, repo_id: 'target', path: 'target.c', action: '模拟一次资源申请失败', trigger: '创建测试队列时', times: 1,
     enable: '测试夹具开启 queue-fail', disable: '测试夹具关闭 queue-fail', observe: '检查 queue-fail 命中次数', cleanup: '重新建立测试队列', depends_on: [], exclusive_with: [] }],
   profiles: record.case_keys.map(case_key => ({ case_key, point_ids: ['queue-fail'], safety: { setup: [':'], negative_steps: [':'], negative_point_ids: ['queue-fail'], cleanup: [':'], cleanup_verify: [':'] }, steps: ['开启目标桩', '创建测试队列并检查失败上报', '撤桩后重新创建队列'] })),
@@ -41,6 +53,8 @@ const service = new FaultInjectionService({ generate: async ({ record }) => ({
 const assets = {
   '/react.js': path.join(path.dirname(require.resolve('react/package.json')), 'umd', 'react.development.js'),
   '/react-dom.js': path.join(path.dirname(require.resolve('react-dom/package.json')), 'umd', 'react-dom.development.js'),
+  '/verification-evidence.js': new URL('../src/verification-evidence.js', import.meta.url),
+  '/agent-model-selection.js': new URL('../src/agent-model-selection.js', import.meta.url),
   '/panel.js': new URL('../src/fault-injection-view.js', import.meta.url),
   '/repository-settings-view.js': new URL('../src/repository-settings-view.js', import.meta.url),
   '/fault-injection-candidates.js': new URL('../src/fault-injection-candidates.js', import.meta.url),
@@ -49,12 +63,13 @@ const assets = {
 const server = createServer(async (req, res) => {
   try {
     if (assets[req.url]) { res.writeHead(200, { 'content-type': 'text/javascript;charset=utf-8' }); res.end(await readFile(assets[req.url])); return }
+    if (req.url === '/api/pangea-companion/acp-settings') return await acpSettingsRouteHandler(req, res, {}, runtime)
     if (req.url.startsWith('/api/')) {
-      await faultInjectionRouteHandler(req, res, service, {}, { resolveRoot: async () => dataRoot, readRun: async () => run }); return
+      await faultInjectionRouteHandler(req, res, service, runtime, { resolveRoot: async () => dataRoot, readRun: async () => run }); return
     }
     if (req.url !== '/') { res.writeHead(404); res.end('Not found'); return }
     res.writeHead(200, { 'content-type': 'text/html;charset=utf-8' })
-    res.end(`<!doctype html><html lang="zh"><meta charset="utf-8"><title>用例打桩工作区</title><style>body{font:15px system-ui;background:#f5f7fb;color:#19243b;margin:32px}main{max-width:1040px;margin:auto}.b05-card{padding:24px;border:1px solid #e2e7ef;border-radius:16px;background:white}.b05-head-actions{display:flex;gap:12px;align-items:center}.b05-subtle{color:#66758b}button,input,textarea,select{font:inherit;padding:9px;border:1px solid #cfd7e5;border-radius:7px}button{cursor:pointer;background:white}.primary{background:#3157d5;color:white}dt{font-weight:600}dd{margin:4px 0 12px}summary{cursor:pointer;padding:12px 0}label select{display:block;width:100%;margin-top:6px}pre{white-space:pre-wrap}</style><main><h1>队列资源申请失败后的恢复</h1><div id="app"></div></main><script src="/react.js"></script><script src="/react-dom.js"></script><script type="module">import {createFaultInjectionBuild,createFaultInjectionHome,createFaultInjectionPanel,createFaultInjectionTaskDetail} from '/panel.js'; const Home=createFaultInjectionHome(React),Panel=createFaultInjectionPanel(React),Detail=createFaultInjectionTaskDetail(React),Build=createFaultInjectionBuild(React),props=${JSON.stringify({ runId: run.run_id, dataRoot, cases: run.details.test_cases })}; const App=()=>{const [view,setView]=React.useState({mode:location.hash==='#home'?'home':'create'}); return view.mode==='home'?React.createElement(Home,{dataRoot:props.dataRoot,analysisLabel:id=>id,onOpen:t=>setView({mode:'detail',task:t}),onCreate:()=>setView({mode:'create'}),onOpenBuild:()=>setView({mode:'build',initialItems:null})}):view.mode==='build'?React.createElement(Build,{dataRoot:props.dataRoot,initialItems:view.initialItems,onOpenTask:t=>setView({mode:'detail',task:t}),onBack:()=>setView({mode:'home'})}):view.mode==='detail'?React.createElement(Detail,{runId:view.task.run_id,taskId:view.task.id,dataRoot:props.dataRoot,onSwitch:t=>setView({mode:'detail',task:t}),onOpenBuild:item=>setView({mode:'build',initialItems:[item]})}):React.createElement(Panel,{...props,onCreated:t=>setView({mode:'detail',task:t})});}; ReactDOM.createRoot(document.getElementById('app')).render(React.createElement(App));</script></html>`)
+    res.end(`<!doctype html><html lang="zh"><meta charset="utf-8"><title>用例打桩工作区</title><style>body{font:15px system-ui;background:#f5f7fb;color:#19243b;margin:32px}main{max-width:1040px;margin:auto}.b05-card{padding:24px;border:1px solid #e2e7ef;border-radius:16px;background:white}.b05-head-actions{display:flex;gap:12px;align-items:center}.b05-subtle{color:#66758b}button,input,textarea,select{font:inherit;padding:9px;border:1px solid #cfd7e5;border-radius:7px}button{cursor:pointer;background:white}.primary{background:#3157d5;color:white}dt{font-weight:600}dd{margin:4px 0 12px}summary{cursor:pointer;padding:12px 0}label select{display:block;width:100%;margin-top:6px}pre{white-space:pre-wrap}</style><main><h1>队列资源申请失败后的恢复</h1><div id="app"></div></main><script src="/react.js"></script><script src="/react-dom.js"></script><script type="module">import {createFaultInjectionBuild,createFaultInjectionHome,createFaultInjectionPanel,createFaultInjectionTaskDetail} from '/panel.js'; const Home=createFaultInjectionHome(React),Panel=createFaultInjectionPanel(React),Detail=createFaultInjectionTaskDetail(React),Build=createFaultInjectionBuild(React),props=${JSON.stringify({ runId: run.run_id, cwd: root, dataRoot, cases: run.details.test_cases })}; const App=()=>{const [view,setView]=React.useState({mode:location.hash==='#home'?'home':'create'}); return view.mode==='home'?React.createElement(Home,{dataRoot:props.dataRoot,analysisLabel:id=>id,onOpen:t=>setView({mode:'detail',task:t}),onCreate:()=>setView({mode:'create'}),onOpenBuild:()=>setView({mode:'build',initialItems:null})}):view.mode==='build'?React.createElement(Build,{dataRoot:props.dataRoot,initialItems:view.initialItems,onOpenTask:t=>setView({mode:'detail',task:t}),onBack:()=>setView({mode:'home'})}):view.mode==='detail'?React.createElement(Detail,{runId:view.task.run_id,taskId:view.task.id,dataRoot:props.dataRoot,onSwitch:t=>setView({mode:'detail',task:t}),onOpenBuild:item=>setView({mode:'build',initialItems:[item]})}):React.createElement(Panel,{...props,onCreated:t=>setView({mode:'detail',task:t})});}; ReactDOM.createRoot(document.getElementById('app')).render(React.createElement(App));</script></html>`)
   } catch (error) { res.writeHead(500); res.end(error.message) }
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -89,7 +104,16 @@ try {
   assert.equal(stored.verification[0].result, 'passed')
   assert.equal(await injectionGit(remote, ['rev-parse', 'refs/heads/personal']), builds[0].repositories[0].commit)
   await page.goto(`http://127.0.0.1:${server.address().port}/#home`)
-  await page.getByRole('button', { name: stored.name || '队列资源申请失败后的恢复' }).click()
+  // Navigating only the fragment keeps the current React root. Reopen the saved task from a fresh list.
+  await page.reload()
+  const home = page.getByTestId('fault-injection-home')
+  const preview = home.getByLabel('打桩任务概览')
+  await home.getByRole('button', { name: '预览 ' + (stored.name || '队列资源申请失败后的恢复'), exact: true }).click()
+  await preview.getByRole('button', { name: '构建', exact: true }).click()
+  assert.ok((await preview.innerText()).includes(builds[0].id))
+  await preview.getByRole('button', { name: '核验', exact: true }).click()
+  assert.match(await preview.innerText(), /1\/1 通过/)
+  await preview.getByRole('button', { name: '任务详情', exact: true }).click()
   await page.getByText('构建包与验证记录', { exact: true }).click()
   await page.getByText(/通过 · queue-fail=1/).waitFor()
   assert.equal(await page.getByLabel('个人包名称或版本').inputValue(), 'personal-001.zip')

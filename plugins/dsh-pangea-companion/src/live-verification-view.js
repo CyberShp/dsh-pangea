@@ -1,3 +1,4 @@
+import { verificationDeviceArt } from './verification-device-art.js'
 import { bindingSummary, requestReturnSummary } from './verification-evidence.js'
 import { analysisExecutionState, loadAnalysisAgentModels } from './agent-model-selection.js'
 
@@ -59,7 +60,7 @@ const LV_CSS = `
   .pangea-lv-head h2 { margin: 0; font-size: 18px; font-weight: 650; }
   .pangea-lv-tabs { display: inline-flex; gap: 4px; background: #f1f3f6; padding: 3px; border-radius: 8px; }
   .pangea-lv-tabs button { min-height: 30px; padding: 4px 13px; border: 0; border-radius: 6px; background: transparent; font-size: 13px; cursor: pointer; color: #5e6773; }
-  .pangea-lv-tabs button[aria-selected="true"] { background: #fff; color: var(--pangea-red, #b62836); font-weight: 600; box-shadow: 0 1px 2px rgba(16,24,40,.08); }
+  .pangea-lv-tabs button[aria-selected="true"] { background: #fff; color: var(--pangea-blue, #0079f8); font-weight: 600; box-shadow: 0 1px 2px rgba(16,24,40,.08); }
   .pangea-lv-card { padding: 14px 16px; border: 1px solid var(--pangea-line, #e2e6ec); border-radius: 10px; background: #fff; margin-bottom: 12px; }
   .pangea-lv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px 14px; align-items: start; }
   .pangea-lv-row3 { display: grid; grid-template-columns: minmax(0, 1.5fr) 84px minmax(0, 1fr); gap: 8px; }
@@ -68,7 +69,7 @@ const LV_CSS = `
   .pangea-lv textarea { min-height: 60px; resize: vertical; }
   .pangea-lv button.lv-btn { font: inherit; font-size: 13px; min-height: 32px; padding: 4px 12px; border: 1px solid #d5dbe3; border-radius: 6px; background: #fff; color: var(--pangea-ink, #1d232a); cursor: pointer; }
   .pangea-lv button.lv-btn:hover:not(:disabled) { background: #f1f3f6; }
-  .pangea-lv button.lv-btn.primary { background: var(--pangea-red, #b62836); border-color: var(--pangea-red, #b62836); color: #fff; font-weight: 600; }
+  .pangea-lv button.lv-btn.primary { background: var(--pangea-blue, #0079f8); border-color: var(--pangea-blue, #0079f8); color: #fff; font-weight: 600; }
   .pangea-lv button.lv-btn.danger { color: #9c2330; border-color: #f2c9cd; }
   .pangea-lv button.lv-btn:disabled { opacity: .5; cursor: default; }
   .pangea-lv-banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 9px 12px; margin: 8px 0; border-radius: 8px; font-size: 13px; line-height: 1.5; border: 1px solid transparent; }
@@ -88,7 +89,7 @@ const LV_CSS = `
   .pangea-lv-split { display: grid; grid-template-columns: minmax(210px, 260px) minmax(0, 1fr); gap: 14px; align-items: start; }
   .pangea-lv-target-list { display: grid; gap: 6px; max-height: 52vh; overflow-y: auto; }
   .pangea-lv-target-btn { text-align: left; padding: 9px 11px; border: 1px solid #e2e6ec; border-radius: 8px; background: #fff; cursor: pointer; display: grid; gap: 4px; }
-  .pangea-lv-target-btn[aria-pressed="true"] { border-color: var(--pangea-red, #b62836); background: #fbf0f2; }
+  .pangea-lv-target-btn[aria-pressed="true"] { border-color: var(--pangea-blue, #0079f8); background: #eaf4ff; }
   .pangea-lv-table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e2e6ec; border-radius: 8px; overflow: hidden; }
   .pangea-lv-table th, .pangea-lv-table td { padding: 8px 10px; border-bottom: 1px solid #e2e6ec; text-align: left; vertical-align: middle; font-size: 13px; }
   .pangea-lv-table th { color: #5e6773; font-weight: 600; background: #f8f9fb; }
@@ -102,9 +103,9 @@ const LV_CSS = `
   .pangea-lv-summary { max-width: 32ch; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .pangea-lv-page { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   .pangea-lv-pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 Consolas, monospace; background: #f8f9fb; border: 1px solid #e2e6ec; border-radius: 6px; padding: 8px 10px; max-height: 180px; overflow: auto; margin: 6px 0 0; }
-  .pangea-lv-link { border: 0; background: transparent; padding: 0; color: var(--pangea-red, #b62836); font-weight: 600; cursor: pointer; text-align: left; font-size: 13px; }
+  .pangea-lv-link { border: 0; background: transparent; padding: 0; color: var(--pangea-blue, #0079f8); font-weight: 600; cursor: pointer; text-align: left; font-size: 13px; }
   .pangea-lv-cmd-chip { display: inline-flex; align-items: center; padding: 2px 7px; margin: 0 5px 4px 0; border-radius: 4px; border: 1px solid #d5dbe3; background: #f8f9fb; font: 600 11px Consolas, monospace; color: #365a7d; cursor: pointer; }
-  .pangea-lv-cmd-chip:hover { border-color: var(--pangea-red, #b62836); color: var(--pangea-red, #b62836); }
+  .pangea-lv-cmd-chip:hover { border-color: var(--pangea-blue, #0079f8); color: var(--pangea-blue, #0079f8); }
   .pangea-lv-modal-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(17,24,39,.38); display: flex; justify-content: flex-end; }
   .pangea-lv-drawer { width: min(760px, 94vw); height: 100%; background: #fff; box-shadow: -8px 0 28px rgba(15,23,42,.16); display: flex; flex-direction: column; }
   .pangea-lv-drawer-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid #e2e6ec; }
@@ -113,6 +114,151 @@ const LV_CSS = `
   .pangea-lv-drawer.pangea-lv-trainer-panel { width: min(960px, 95vw); }
   .pangea-lv-drawer-foot.pangea-lv-trainer-foot { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; align-items: stretch; gap: 8px; }
   .pangea-lv-drawer-foot.pangea-lv-trainer-foot textarea { width: 100%; min-width: 0; }
+  /* The queue and inspector share the same two independently fetched summaries. */
+  .pangea-lv[data-testid="live-verification-workspace"] {
+    --lv-blue: var(--pangea-blue,#0079f8); --lv-line: var(--pangea-hairline,#151f3717);
+    --lv-base: var(--pangea-canvas,#f3f4f7); --lv-paper: var(--pangea-surface,#fff);
+    --lv-dim: #69717e; --lv-shadow: 0 0 0 1px #151f3710, 0 1px 3px #19243b09;
+    display:flex; flex:1; flex-direction:column; background:var(--lv-base); color:var(--pangea-ink,#1d1d20);
+    height:100%; min-height:0; padding:0; container:verification / inline-size; overflow:auto;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  }
+  .pangea-lv *, .pangea-lv *:before, .pangea-lv *:after { box-sizing:border-box }
+  .pangea-lv-head { flex:none; background:#fbfbfd; padding:12px 20px; margin:0; border-bottom:1px solid var(--lv-line) }
+  .pangea-lv .pangea-lv-tabs { background:#eaeaf0; padding:3px; border-radius:11px; gap:1px }
+  .pangea-lv .pangea-lv-tabs button { border-radius:8px; min-height:28px; color:#424751 }
+  .pangea-lv .pangea-lv-tabs button[aria-selected="true"] { color:#17181a; box-shadow:0 1px 3px #13183328 }
+  .pangea-lv button.lv-btn { border-radius:9px; background:white; color:#343943; border:1px solid #17243c20; padding:5px 12px; box-shadow:0 1px 2px #11213c0b }
+  .pangea-lv button.lv-btn.primary, .pangea-lv button.lv-btn.primary:hover:not(:disabled) { background:var(--pangea-blue,#0079f8); border-color:transparent; color:white }
+  .pangea-lv button.lv-btn.danger { color:#bd302c; border-color:#d7383626 }
+  .pangea-lv button.lv-btn:active:not(:disabled) { filter:brightness(.95) }
+  .pangea-lv :is(input:not([type=checkbox]),select,textarea) { font:inherit; background:#f6f7fa; border:1px solid #17243c1c; padding:8px 10px; border-radius:9px; color:#242936; max-width:100% }
+  .pangea-lv :is(input,select,textarea,button,summary):focus-visible { outline:3px solid #448fff70; outline-offset:1px }
+  .pangea-lv .pangea-lv-link { font-weight:500; color:#066fdd; overflow-wrap:anywhere }
+  .pangea-lv .pangea-lv-link:hover { text-decoration:underline }
+  .pangea-lv .pangea-lv-strip[hidden] { display:none }
+  .pangea-lv .pangea-lv-card, .pangea-lv .pangea-lv-strip { background:white; border:0; border-radius:16px; padding:18px 20px; box-shadow:var(--lv-shadow); min-width:0; overflow-wrap:anywhere }
+  .pangea-lv [data-testid=lv-detail-view], .pangea-lv > .pangea-lv-card, .pangea-lv > .pangea-lv-banner, .pangea-lv > .pangea-lv-strip { flex:none; margin:16px 20px }
+  .pangea-lv [data-testid=lv-detail-view] .pangea-lv-card { margin-bottom:15px }
+  .pangea-lv [data-testid=lv-detail-view] > .pangea-lv-card:first-of-type h3, .pangea-lv [data-testid=lv-create-form] > div:first-child h3 { font-size:20px!important; letter-spacing:-.3px }
+  .pangea-lv [data-testid=lv-create-form] > .pangea-lv-grid, .pangea-lv-drawer-body > .pangea-lv-grid { padding:16px; background:#f4f5f8; border-radius:13px; margin:14px 0; gap:14px }
+  .pangea-lv [data-testid=lv-create-form] .pangea-lv-grid :is(input,select,textarea), .pangea-lv .pangea-lv-drawer-body .pangea-lv-grid :is(input,select,textarea) { background:white }
+  .pangea-lv .pangea-lv-field { gap:6px; margin-bottom:12px }
+  .pangea-lv .pangea-lv-target-btn { border-radius:11px }
+  .pangea-lv .pangea-lv-target-btn[aria-pressed=true] { background:#eaf4ff; color:#075fb9 }
+  .pangea-lv .pangea-lv-pre { border-radius:10px; background:#f5f6f9; border-color:#1118270e }
+  .pangea-lv .pangea-lv-banner { border-radius:12px }
+  .pangea-lv .pangea-lv-modal-backdrop { background:#111d343b; padding:10px }
+  .pangea-lv .pangea-lv-drawer { border-radius:20px; overflow:hidden; box-shadow:0 15px 60px #17213d3d }
+  .pangea-lv .pangea-lv-drawer-body { background:var(--lv-base,#f4f5f8); padding:20px }
+  .pangea-lv .pangea-lv-drawer-head,.pangea-lv .pangea-lv-drawer-foot { background:#fff; padding:16px 20px }
+  .pangea-lv .pangea-lv-drawer-body > .pangea-lv-grid { background:white; box-shadow:0 1px 3px #1926430b,0 0 0 1px #1926430a }
+  .pangea-lv .pangea-lv-drawer-body > .pangea-lv-card { margin-bottom:14px }
+  .pangea-lv .pangea-lv-subtabs { flex-wrap:wrap; gap:8px }
+  .pangea-lv > [data-testid=lv-environments-tab], .pangea-lv > .lv-desk { flex:1 0 400px; min-height:0 }
+  .pangea-lv .lv-desk { display:grid; grid-template-columns:clamp(314px,28cqw,372px) minmax(0,1fr); height:100%; background:var(--lv-base) }
+  .pangea-lv .lv-queue { min-height:0; background:white; border-right:1px solid var(--lv-line); display:flex; flex-direction:column; gap:10px; padding:17px 12px 10px }
+  .lv-queue > header,.lv-group > header,.lv-heading,.lv-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px }
+  .lv-group > header,.lv-heading,.lv-queue > header { min-width:0 }
+  .lv-heading > div { min-width:0; flex:1 1 200px }
+  .lv-queue > header,.lv-queue > .pangea-lv-meta,.lv-queue > .pangea-lv-tools { margin:0 5px }
+  .pangea-lv .lv-actions { justify-content:flex-start; gap:6px }
+  .pangea-lv .lv-queue button.lv-btn,.lv-actions button.lv-btn { font-size:12px; padding:4px 9px; min-height:29px; white-space:nowrap }
+  .lv-queue h3,.lv-inspector h3,.lv-inspector summary { font-size:16px; line-height:1.4; margin:0; font-weight:600; letter-spacing:-.15px }
+  .lv-queue > .pangea-lv-meta { color:var(--lv-dim); font-size:12px; font-variant-numeric:tabular-nums }
+  .lv-queue > .pangea-lv-tools { display:grid; grid-template-columns:minmax(0,1fr) 99px; gap:6px; flex:none }
+  .pangea-lv .lv-queue .pangea-lv-tools :is(input[type=search],select) { background:#f1f2f5; padding:7px 8px; font-size:12px; width:100%; min-width:0; height:33px; border:0 }
+  .pangea-lv .lv-queue .pangea-lv-tools button { grid-column:1/-1 }
+  .lv-entries { flex:1; min-height:110px; overflow:auto; scrollbar-width:thin; scrollbar-color:#cbd0da transparent; overscroll-behavior:contain }
+  .lv-entries table,.lv-entries tbody { display:block; padding:0; width:100%; margin:0; border:0; color:inherit }
+  .lv-entries tr { display:grid; position:relative; min-height:69px; grid-template-columns:minmax(0,1fr) auto; align-content:center; gap:6px; cursor:pointer; padding:12px 12px 12px 37px; border-radius:11px }
+  .lv-entries td { padding:0; border:none; font-size:12px; line-height:1.4; overflow:hidden; min-width:0; color:var(--lv-dim); text-overflow:ellipsis; white-space:nowrap }
+  .lv-entries tr+tr:after { content:""; position:absolute; inset:0 10px auto 36px; height:1px; background:var(--lv-line) }
+  .pangea-lv [data-tone=active] { --status:#0079f8 }
+  .pangea-lv [data-tone=info] { --status:#4477c4 }
+  .pangea-lv [data-tone=good] { --status:#28ac63 }
+  .pangea-lv [data-tone=neutral] { --status:#9198a5 }
+  .pangea-lv [data-tone=warn] { --status:#d8890c }
+  .pangea-lv [data-tone=danger] { --status:#e05344 }
+  .lv-entries tr:before { content:""; position:absolute; width:12px; height:12px; box-sizing:border-box; background:var(--status); top:17px; left:13px; border-radius:50%; color:white; font:bold 10px/12px system-ui; text-align:center }
+  .lv-entries tr[data-tone=good]:before { content:"✓" }
+  .lv-entries tr[data-tone=danger]:before { content:"!" }
+  .lv-entries tr[data-tone=active]:before { background:none; border:2px solid var(--status); border-top-color:#babfc75e }
+  .lv-entries tr:hover { background:#f2f4f8 }
+  .lv-entries tr[aria-selected=true] { background:linear-gradient(130deg,#1389ff,#0877f7); color:white; --lv-dim:#ffffffea }
+  .lv-entries tr[aria-selected=true]:before { --status:white; color:#007af0 }
+  .lv-entries tr[aria-selected=true]:after,.lv-entries tr[aria-selected=true]+tr:after { content:none }
+  .lv-entries tr:focus-within { box-shadow:inset 0 0 0 2px #69b6ff }
+  .lv-entries button.lv-preview,.lv-entries .lv-entry-title button { border:none; box-shadow:none; padding:0; min-height:0; display:block; cursor:pointer; color:inherit; font:inherit; text-align:left; width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; background:none }
+  .lv-entries td.lv-entry-title { color:inherit; font-size:14px; font-weight:560 }
+  .lv-entries td.lv-entry-title > button { color:inherit; font-size:inherit; font-weight:inherit }
+  .lv-entries td.lv-entry-info { grid-column:1/-1 }
+  .lv-entries td.lv-clock { font-variant-numeric:tabular-nums; text-align:right }
+  .lv-entry-note { font-size:12px; font-weight:400; color:var(--lv-dim); margin-top:5px; text-overflow:ellipsis; overflow:hidden }
+  .pangea-lv .lv-entry-note button.pangea-lv-link { display:inline; width:auto; font:inherit; color:inherit; vertical-align:bottom; text-decoration:underline; text-decoration-color:color-mix(in srgb,currentColor 26%,transparent) }
+  .pangea-lv .lv-entries .lv-lock { grid-area:1/2; text-align:right }
+  .pangea-lv .lv-entries .lv-lock button { color:inherit; font-size:12px }
+  .lv-entries td.lv-subline { grid-column:1/-1; grid-row:2; max-width:49% }
+  .lv-entries td.lv-subline+.lv-subline { justify-self:end }
+  .pangea-lv .lv-queue .pangea-lv-page { margin:0; padding:9px 2px 0; border-top:1px solid var(--lv-line); justify-content:space-between; gap:5px; font-variant-numeric:tabular-nums }
+  .lv-queue .pangea-lv-page .pangea-lv-meta { margin-right:auto; font-size:11.5px }
+  .lv-inspector { min-width:0; min-height:0; overflow:auto; padding:clamp(20px,2.6cqw,36px); display:flex; flex-direction:column; gap:16px; scrollbar-width:thin; overflow-wrap:anywhere }
+  .lv-inspector > * { flex:none; width:100%; max-width:960px; margin-inline:auto }
+  .lv-heading { padding:0 2px 4px }
+  .lv-heading h2 { font-size:clamp(21px,2.15cqw,29px); line-height:1.35; letter-spacing:-.5px; margin:0; font-weight:650 }
+  .lv-heading p { color:var(--lv-dim); font-size:13px; margin:6px 0 0; white-space:pre-wrap }
+  .lv-state { font-size:13px; display:inline-flex; align-items:center; gap:9px; color:#484e59 }
+  .lv-state:before { content:""; width:8px; height:8px; border-radius:50%; background:var(--status); box-shadow:0 0 0 4px color-mix(in srgb,var(--status) 12%,transparent) }
+  .lv-group { background:var(--lv-paper); padding:clamp(16px,1.8cqw,22px) clamp(18px,2cqw,26px); border-radius:17px; box-shadow:var(--lv-shadow) }
+  .lv-group summary { cursor:pointer; width:fit-content; list-style:none }
+  .lv-group summary::-webkit-details-marker { display:none }
+  .lv-group summary:after { content:"›"; display:inline-block; margin-left:10px; color:#7e8491 }
+  .lv-group[open] summary:after { transform:rotate(90deg) }
+  .lv-group p { margin:9px 0 0; font-size:14px; line-height:1.65 }
+  .lv-group dl { margin:11px 0 0 }
+  .lv-fact { display:flex; justify-content:space-between; gap:20px; align-items:baseline; border-top:1px solid var(--lv-line); padding:10px 0; font-size:13px }
+  .lv-fact:last-child { padding-bottom:1px }
+  .lv-fact dt { color:var(--lv-dim); flex:none }
+  .lv-fact dd { margin:0; text-align:right; min-width:0 }
+  .lv-group > .lv-actions { margin-top:14px }
+  .lv-outcome h3 { display:flex; gap:9px; align-items:center }
+  .lv-outcome h3:before { content:""; width:4px; border-radius:5px; height:15px; background:var(--status) }
+  .lv-outcome p { white-space:pre-wrap }
+  .lv-outcome .pangea-lv-pill { margin-top:9px }
+  .lv-setup { background:linear-gradient(177deg,#fff 54%,#fbfcff) }
+  .lv-devices { display:grid; grid-template-columns:minmax(0,1fr) minmax(70px,.72fr) minmax(0,1fr); align-items:start; --art:clamp(100px,min(16vh,13cqw),169px); margin:6px 0 3px }
+  .lv-device { display:grid; grid-template-columns:100%; grid-template-rows:var(--art) auto auto; justify-items:center; align-items:end; gap:3px; text-align:center }
+  .lv-device-art { position:relative; width:min(100%,calc(var(--art) * 1.5)); aspect-ratio:3/2; transform:translateY(4px); isolation:isolate }
+  .lv-device-art img { width:100%; height:100%; position:absolute; inset:0 }
+  .lv-device-art:before { content:""; position:absolute; z-index:-1; inset:56% 12% 23% 10%; transform:rotate(8deg) skewX(-37deg); border-radius:8%; background:#14162142; box-shadow:0 3px 10px #1d202a25; filter:blur(3px) }
+  .lv-device[data-kind=host] .lv-device-art { width:min(83%,calc(var(--art) * 1.245)); transform:translateY(-3px) }
+  .lv-device[data-kind=host] .lv-device-art:before { inset:54% 15% 13.2%; border-radius:50%; transform:none }
+  .lv-device[data-configured=false] .lv-device-art { opacity:.34 }
+  .lv-device strong { font-size:14px; font-weight:560 }
+  .lv-device > span { font-size:12px; color:var(--lv-dim) }
+  .lv-connection { display:grid; place-items:center; gap:7px; position:relative; color:#697581; margin-top:calc(var(--art) * .53 - 17px) }
+  .lv-connection:before { content:""; position:absolute; top:17px; left:0; right:0; border-top:1px dashed #adb8ca }
+  .lv-connection span { width:35px; height:35px; border-radius:50%; background:white; display:grid; place-items:center; font-size:18px; box-shadow:0 1px 4px #131b3718,0 4px 13px #002d6210; z-index:1 }
+  .lv-connection small { font-size:12px }
+  .lv-connection[data-paired=true] { color:#0073e4 }
+  .lv-connection[data-paired=true]:before { border-color:#63aaf4 }
+  @container verification (max-width:1000px) {
+    .pangea-lv .lv-desk { grid-template-columns:296px minmax(0,1fr) }
+    .pangea-lv .lv-queue { padding-inline:9px }
+    .pangea-lv .lv-queue button.lv-btn { padding-inline:7px }
+    .lv-inspector { padding:18px; gap:13px }
+    .lv-group { padding:15px 17px }
+    .lv-inspector h3,.lv-inspector summary,.lv-queue h3 { font-size:15px }
+    .lv-heading p { font-size:12px }
+    .pangea-lv .pangea-lv-head { padding:10px 14px }
+  }
+  @container verification (max-width:735px) {
+    .pangea-lv .lv-desk { display:flex; flex-direction:column; height:auto; flex-basis:auto }
+    .pangea-lv > [data-testid=lv-environments-tab] { flex-basis:auto }
+    .pangea-lv .lv-queue { max-height:330px; border-bottom:1px solid var(--lv-line); border-right:none }
+    .lv-inspector { overflow:visible }
+    .pangea-lv .pangea-lv-tabs button { padding:4px 7px; font-size:12px }
+  }
   @media(max-width: 860px) { .pangea-lv-split { grid-template-columns: 1fr; } .pangea-lv-row3 { grid-template-columns: 1fr; } }
 `
 
@@ -657,6 +803,11 @@ function needsReview(item) {
 export function createLiveVerificationWorkspace(React) {
   const h = React.createElement
   let sequence = 0
+  const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'numeric', day: 'numeric' })
+  function shortDate(value) {
+    const date = value ? Date.parse(value) : NaN
+    return Number.isFinite(date) ? dayFormat.format(date) : ''
+  }
 
   // Each pane owns its request. Replacing a read cancels its predecessor, and
   // the next poll is scheduled only after the previous body has been consumed.
@@ -707,12 +858,36 @@ export function createLiveVerificationWorkspace(React) {
     if (!read.loading && (read.error || !read.updated || Date.now() - read.updated.getTime() >= 1000)) void read.refresh()
   }
 
+  const useQueueScroll = (table, active) => {
+    const element = React.useRef(null)
+    const saved = React.useRef(0)
+    const page = table.position
+    React.useLayoutEffect(() => {
+      saved.current = 0
+      if (element.current) element.current.scrollTop = 0
+    }, [page])
+    React.useLayoutEffect(() => {
+      if (active && element.current) element.current.scrollTop = saved.current
+    }, [active])
+    // Reveal cross-page links once, without interrupting scroll on background refresh.
+    const reveal = React.useRef(false)
+    React.useLayoutEffect(() => {
+      if (!active || !reveal.current || !element.current) return
+      reveal.current = false
+      element.current.querySelector('tr[aria-selected=true]')?.scrollIntoView?.({ block: 'nearest' })
+    }, [active, page])
+    return {
+      bind: { ref: element, onScroll: e => { saved.current = e.currentTarget.scrollTop } },
+      revealSelection: () => { reveal.current = true },
+    }
+  }
+
   function useTable(rows, match) {
     const [search, setSearch] = React.useState('')
     const [filter, setFilter] = React.useState('')
     const [page, setPage] = React.useState(1)
     const query = search.trim().toLowerCase()
-    const results = rows.filter(row => match(row, filter, query))
+    const results = filter || query ? rows.filter(row => match(row, filter, query)) : rows
     const pages = Math.max(1, Math.ceil(results.length / 20))
     const current = Math.min(page, pages)
     const select = value => { setFilter(value); setPage(1) }
@@ -728,7 +903,13 @@ export function createLiveVerificationWorkspace(React) {
       pages > 1 ? h(React.Fragment, null,
         h('button', { type: 'button', className: 'lv-btn', disabled: current <= 1, onClick: () => setPage(current - 1) }, '上一页'),
         h('button', { type: 'button', className: 'lv-btn', disabled: current >= pages, onClick: () => setPage(current + 1) }, '下一页')) : null) : null
-    return { controls, pager, rows: results.slice((current - 1) * 20, current * 20) }
+    const locate = (id, identify) => {
+      const index = rows.findIndex(item => identify(item) === id)
+      setSearch('')
+      setFilter('')
+      setPage(index < 0 ? 1 : Math.floor(index / 20) + 1)
+    }
+    return { controls, pager, locate, position: JSON.stringify([current, search, filter]), rows: results.slice((current - 1) * 20, current * 20) }
   }
 
   // Keep requests, drafts and historical detail bound to one data root.
@@ -834,7 +1015,16 @@ export function createLiveVerificationWorkspace(React) {
         ? prev.map(item => item.id === task.id ? row : item)
         : [row, ...prev])
     }
-    const activeCount = tasks.filter(item => ACTIVE_STATUSES.has(item.status)).length
+    const counts = React.useMemo(() => {
+      const result = { active: 0, archive: 0, pending: 0, failed: 0 }
+      for (const task of tasks) {
+        if (ACTIVE_STATUSES.has(task.status)) result.active++
+        if (awaitingArchive(task)) result.archive++
+        if (pendingCount(task)) result.pending++
+        if (failureStates.has(task.status)) result.failed++
+      }
+      return result
+    }, [tasks])
     const viewingDetail = tab === 'tasks' && subView === 'detail'
     const creating = tab === 'tasks' && subView === 'create'
     const summaryRead = useRead(visible ? urlFor('summary') : null, (data, ticket) => {
@@ -850,7 +1040,7 @@ export function createLiveVerificationWorkspace(React) {
       acceptLocks(data.locks, ticket)
       if (data.providers?.length) setProviders(data.providers)
       else setProviders(prev => prev.length ? prev : DEFAULT_ACP_PROVIDERS)
-    }, !viewingDetail && activeCount ? 1500 : 0)
+    }, !viewingDetail && counts.active ? 1500 : 0)
     const environmentRead = useRead(visible ? '/api/pangea-companion/environments' : null, (data, ticket) => {
       if (!Array.isArray(data.environments)) throw new Error('环境列表格式异常。')
       setEnvironments(data.environments)
@@ -928,6 +1118,7 @@ export function createLiveVerificationWorkspace(React) {
       setError('')
       setNotice('')
       setTab('tasks')
+      setPreviewTaskId(id)
       setDetailId(id)
       setActiveTask(initial)
       setTranscript([])
@@ -1405,54 +1596,108 @@ export function createLiveVerificationWorkspace(React) {
       (!query || [env.name, env.id, env.host?.ip, env.array?.ip, env.host_alias, env.array_alias, env.notes,
         env.host?.legacy_alias, env.array?.legacy_alias, holder?.verify_id].join(' ').toLowerCase().includes(query)))
     const occupied = envRows.filter(row => row.holder).length
+    // Only select a visible row. A refresh must not replace a user's preview
+    // with an item from a different environment or an earlier filter.
+    const [previewTaskId, setPreviewTaskId] = React.useState('')
+    const [previewEnvId, setPreviewEnvId] = React.useState('')
+    const [knowledgeOpen, setKnowledgeOpen] = React.useState(false)
+    const previewEnv = envTable.rows.find(row => row.environment.id === previewEnvId) || envTable.rows[0]
+
+    const envScroll = useQueueScroll(envTable, tab === 'environments')
+    const movePreview = event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
+      const tr = event.target.closest('tr')
+      const sibling = event.key === 'ArrowUp' ? tr?.previousElementSibling : tr?.nextElementSibling
+      const button = sibling?.querySelector('[data-preview]')
+      if (!button) return
+      event.preventDefault()
+      button.focus()
+      button.click()
+      sibling.scrollIntoView?.({ block: 'nearest' })
+    }
+
+    const fact = (key, value) => value ? h('div', { className: 'lv-fact' }, h('dt', null, key), h('dd', null, value)) : null
+    const stamp = value => value ? new Date(value).toLocaleString() : null
+    const link = (label, onClick, title) => h('button', { type: 'button', className: 'pangea-lv-link', title, onClick }, label)
+    const deviceAddress = (env, type) => env?.[type]?.ip || env?.[type]?.legacy_alias || env?.[type + '_alias']
+    const devices = (env, taskEnv) => {
+      const address = type => deviceAddress(env, type)
+      const device = (type, title) => h('div', { className: 'lv-device', 'data-kind': type, 'data-configured': Boolean(address(type)) },
+        h('div', { className: 'lv-device-art' }, h('img', { alt: '', width: 228, height: 152, decoding: 'async', src: verificationDeviceArt[type] })),
+        h('strong', null, title),
+        h('span', null, address(type) || (env ? '未配置' : environmentRead.ready ? '无当前配置' : environmentRead.error ? '读取失败' : '正在读取…')))
+      const paired = address('host') && address('array')
+      return h('section', { className: 'lv-group lv-setup' },
+        h('header', null, h('h3', null, taskEnv ? '核验环境' : '设备配置'),
+          taskEnv && env ? link(env.name || env.id, () => {
+            envScroll.revealSelection()
+            envTable.locate(env.id, item => item.environment.id)
+            setPreviewEnvId(env.id)
+            showEnvironments()
+          }, '查看当前环境配置') : h('span', { className: 'pangea-lv-meta' }, taskEnv?.name || env?.firmware_version || '')),
+        h('div', { className: 'lv-devices' },
+          device('host', '测试主机'),
+          h('div', { className: 'lv-connection', 'data-paired': !!paired, title: '显示当前设备配置，不代表实时连接状态' },
+            h('span', { 'aria-hidden': true }, '⇄'),
+            h('small', null, paired ? '已配置' : env ? '未配对' : '配置示意')),
+          device('array', '存储阵列')))
+    }
+
+    const renderEnvironmentPreview = ({ environment: env, holder, latest }) => {
+      const endpoint = type => {
+        const ep = env[type]
+        const value = ep?.ip ? (ep.username ? ep.username + '@' : '') + ep.ip + (ep.port ? ':' + ep.port : '') : deviceAddress(env, type)
+        const info = [value, formatEndpointDataSummary(ep), ep?.default_process].filter(Boolean)
+        return info.length ? fact(type === 'host' ? '测试主机' : '存储阵列', info.join(' · ')) : null
+      }
+      return h('article', { className: 'lv-inspector', key: env.id, 'aria-label': '环境概览' },
+        h('header', { className: 'lv-heading' }, h('div', null, h('h2', null, env.name || env.id), h('p', null, env.id)),
+          h('span', { className: 'lv-state', 'data-tone': holder ? 'warn' : 'neutral' }, holder ? '占用中' : '空闲')),
+        devices(env),
+        h('section', { className: 'lv-group' },
+          h('header', null, h('h3', null, '环境管理'),
+            h('div', { className: 'lv-actions' },
+              h('button', { type: 'button', className: 'lv-btn', disabled: Boolean(holder) || busy, onClick: () => openEditEnvDrawer(env) }, '编辑'),
+              h('button', { type: 'button', className: 'lv-btn danger', disabled: Boolean(holder) || busy, onClick: () => void handleDeleteEnvironment(env.id) }, '删除'))),
+          h('dl', null, endpoint('host'), endpoint('array'), fact('备注', env.notes),
+            fact('占用任务', holder?.verify_id && link(holder.verify_id, () => openDetail(holder.verify_id)))),
+          (env.array?.ip || env.host?.ip) ? h('div', { className: 'lv-actions' },
+            env.host?.ip ? h('button', { type: 'button', className: 'lv-btn', onClick: () => void handleTestEndpoint('host', env.id) }, '测主机') : null,
+            env.array?.ip ? h('button', { type: 'button', className: 'lv-btn', onClick: () => void handleTestEndpoint('array', env.id) }, '测阵列') : null) : null),
+        h('details', { className: 'lv-group', open: true },
+          h('summary', null, '最近核验'),
+          latest ? h('dl', null, fact('任务', link(latest.name || latest.id, () => openDetail(latest.id))),
+            fact('状态', taskStatusLabel(latest)), fact('创建时间', stamp(latest.created_at))) :
+            readMessage(summaryRead, '最近核验') || h('p', { className: 'pangea-lv-meta' }, '没有此环境的核验记录。')))
+    }
     const renderEnvironmentsTab = () => h('div', { 'data-testid': 'lv-environments-tab' },
-      h('div', { className: 'pangea-lv-card' },
-        h('div', { className: 'pangea-lv-tools' },
-          h('div', null,
-            h('h3', { style: { margin: 0, fontSize: 15 } }, '已配置环境'),
-            environmentRead.ready ? h('div', { className: 'pangea-lv-meta' },
-              '空闲 ' + (envRows.length - occupied) + ' · 占用中 ' + occupied + ' · 最近同步 ' + environmentRead.updated.toLocaleTimeString(),
-              occupied ? ' · 点击占用任务查看进度' : null) : null),
-          h('button', { type: 'button', className: 'lv-btn', style: { marginLeft: 'auto' }, disabled: environmentRead.loading,
-            onClick: environmentRead.refresh }, '刷新环境'),
-          h('button', { type: 'button', className: 'lv-btn primary', onClick: openNewEnvDrawer }, '新增直连环境')),
-        readMessage(environmentRead, '测试环境'),
-        envRows.length ? envTable.controls('环境', '搜索环境、别名、IP 或占用任务', [['available', '空闲'], ['occupied', '占用中']]) : null,
-        !envTable.rows.length
-          ? environmentRead.ready ? h('p', { className: 'pangea-lv-meta' }, environments.length ? '没有匹配的环境。' : '尚未配置真机环境。点击右上角“新增直连环境”添加测试主机或存储阵列。') : null
-          : h('div', { className: 'pangea-lv-table-wrap' }, h('table', { className: 'pangea-lv-table', 'aria-label': '已配置环境列表' },
-              h('thead', null, h('tr', null, ...['环境名称', '测试主机（Host）', '存储阵列（Array）', '占用锁状态', '操作'].map(t => h('th', { key: t }, t)))),
-              h('tbody', null, envTable.rows.map(({ environment: env, holder: locked, latest }) => {
-                const hostDataSummary = formatEndpointDataSummary(env.host)
-                const arrayDataSummary = formatEndpointDataSummary(env.array)
-                return h('tr', { key: env.id },
-                  h('td', null, h('strong', null, env.name), env.notes ? h('div', { className: 'pangea-lv-meta' }, env.notes) : null,
-                    latest ? h('div', { className: 'pangea-lv-meta' }, '最近核验 · ',
-                      h('button', { type: 'button', className: 'pangea-lv-link', title: latest.id,
-                        onClick: () => openDetail(latest.id) }, latest.name || latest.id), ' · ', taskStatusLabel(latest)) : null),
-                  h('td', null, env.host?.ip
-                    ? h(React.Fragment, null,
-                        `${env.host.username}@${env.host.ip}:${env.host.port}`,
-                        hostDataSummary ? h('div', { style: { fontSize: 12, color: '#20765a' } }, hostDataSummary) : null)
-                    : env.host?.legacy_alias || env.host_alias || '未配置'),
-                  h('td', null, env.array?.ip
-                    ? h(React.Fragment, null,
-                        `${env.array.username}@${env.array.ip}:${env.array.port}`,
-                        arrayDataSummary ? h('div', { style: { fontSize: 12, color: '#20765a' } }, arrayDataSummary) : null,
-                        env.array.default_process ? h('div', { style: { fontSize: 12, color: '#5e6773' } }, `进程: ${env.array.default_process}`) : null)
-                    : env.array?.legacy_alias || env.array_alias || '未配置'),
-                  h('td', null, locked ? h('div', null,
-                    h('span', { className: 'pangea-lv-pill warn' }, '占用中'),
-                    locked.verify_id ? h('div', null, h('button', { type: 'button', className: 'pangea-lv-link',
-                      title: locked.verify_id, onClick: () => openDetail(locked.verify_id) },
-                    tasks.find(t => t.id === locked.verify_id)?.name || locked.verify_id)) : null)
-                    : h('span', { className: 'pangea-lv-pill good' }, '空闲')),
-                  h('td', null, h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-                    env.array?.ip ? h('button', { type: 'button', className: 'lv-btn', onClick: () => void handleTestEndpoint('array', env.id) }, '测阵列') : null,
-                    env.host?.ip ? h('button', { type: 'button', className: 'lv-btn', onClick: () => void handleTestEndpoint('host', env.id) }, '测主机') : null,
-                    h('button', { type: 'button', className: 'lv-btn', disabled: Boolean(locked) || busy, onClick: () => openEditEnvDrawer(env) }, '编辑'),
-                    h('button', { type: 'button', className: 'lv-btn danger', disabled: Boolean(locked) || busy, onClick: () => void handleDeleteEnvironment(env.id) }, '删除'))))
-              })))), envTable.pager),
+      h('div', { className: 'lv-desk' },
+        h('div', { className: 'lv-queue' },
+          h('header', null, h('h3', null, '已配置环境'),
+            h('div', { className: 'lv-actions' },
+              h('button', { type: 'button', className: 'lv-btn', disabled: environmentRead.loading, onClick: environmentRead.refresh }, '刷新环境'),
+              h('button', { type: 'button', className: 'lv-btn primary', onClick: openNewEnvDrawer }, '新增直连环境'))),
+          environmentRead.ready ? h('div', { className: 'pangea-lv-meta' },
+            '空闲 ' + (envRows.length - occupied) + ' · 占用中 ' + occupied + ' · 最近同步 ' + environmentRead.updated.toLocaleTimeString()) : null,
+          readMessage(environmentRead, '测试环境'),
+          envRows.length ? envTable.controls('环境', '搜索环境、别名、IP 或占用任务', [['available', '空闲'], ['occupied', '占用中']]) : null,
+          !envTable.rows.length
+            ? environmentRead.ready ? h('p', { className: 'pangea-lv-meta' }, environments.length ? '没有匹配的环境。' : '尚未配置真机环境。点击“新增直连环境”添加测试主机或存储阵列。') : null
+            : h('div', { ...envScroll.bind, className: 'lv-entries' },
+                h('table', { 'aria-label': '已配置环境列表', onKeyDown: movePreview },
+                  h('tbody', null, envTable.rows.map(({ environment: env, holder, latest }) => {
+                    const current = previewEnv.environment.id === env.id
+                    const pick = () => setPreviewEnvId(env.id)
+                    return h('tr', { key: env.id, 'aria-selected': current, onClick: pick, 'data-tone': holder ? 'warn' : 'neutral' },
+                      h('td', { className: 'lv-entry-title' },
+                        h('button', { type: 'button', className: 'lv-preview', 'data-preview': true, 'aria-pressed': current, onClick: pick }, env.name || env.id),
+                        latest ? h('div', { className: 'lv-entry-note' }, '最近核验 · ',
+                          link(latest.name || latest.id, () => openDetail(latest.id), latest.id)) : null),
+                      h('td', { className: 'lv-subline' }, deviceAddress(env, 'host') || '主机未配置'),
+                      h('td', { className: 'lv-subline' }, deviceAddress(env, 'array') || '阵列未配置'),
+                      h('td', { className: 'lv-lock' }, holder?.verify_id ? link('占用中', () => openDetail(holder.verify_id), holder.verify_id) : holder ? '占用中' : '空闲'))
+                  })))), envTable.pager),
+        previewEnv ? renderEnvironmentPreview(previewEnv) : null),
       renderEnvDrawer())
 
     const toggleDirectKey = key => {
@@ -1552,10 +1797,11 @@ export function createLiveVerificationWorkspace(React) {
                   : modelState.status === 'loading' ? '读取模型中…' : '请选择可用模型'),
                 catalogModels.map(m => h('option', { key: m.id, value: m.id }, m.label && m.label !== m.id ? `${m.label} · ${m.id}` : m.id)))),
             h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 2 } },
-              h('span', {
-                role: modelState.status === 'error' ? 'alert' : 'status',
-                style: { fontSize: 12, fontWeight: 400, color: modelState.status === 'error' ? '#9c2330' : '#5e6773' },
-              }, modelSelection.message),
+              modelState.status === 'error'
+                ? h('details', { style: { minWidth: 0, fontSize: 12, color: '#9c2330' } },
+                    h('summary', { style: { cursor: 'pointer' } }, h('span', { role: 'alert' }, '未能读取执行模型')),
+                    h('pre', { className: 'pangea-lv-pre' }, modelSelection.message))
+                : h('span', { role: 'status', className: 'pangea-lv-meta' }, modelSelection.message),
               h('button', {
                 type: 'button',
                 className: 'lv-btn',
@@ -1890,38 +2136,61 @@ export function createLiveVerificationWorkspace(React) {
       return !query || [task.name, task.id, task.environment?.name, task.run_id, task.fault_injection_task_id,
         task.fault_injection_build_id, taskModeLabel(task), taskOverview(task)].join(' ').toLowerCase().includes(query)
     })
-    const renderListView = () => h('div', { className: 'pangea-lv-card', 'data-testid': 'lv-task-list' },
-      h('div', { className: 'pangea-lv-tools' },
-        h('div', null,
-          h('h3', { style: { margin: 0, fontSize: 15 } }, '真机核验任务'),
-          summaryRead.ready ? h('div', { className: 'pangea-lv-meta' },
-            '进行中 ' + activeCount + ' · 待归档 ' + tasks.filter(awaitingArchive).length +
-            ' · 待回填 ' + tasks.filter(task => pendingCount(task)).length + ' · 异常 ' + tasks.filter(task => failureStates.has(task.status)).length,
-            ' · 最近同步 ' + summaryRead.updated.toLocaleTimeString()) : null),
-        h('button', { type: 'button', className: 'lv-btn', style: { marginLeft: 'auto' }, disabled: summaryRead.loading, onClick: summaryRead.refresh }, '刷新任务'),
-        h('button', { type: 'button', className: 'lv-btn primary', onClick: () => setSubView('create') }, '新建真机核验')),
-      readMessage(summaryRead, '核验任务'),
-      tasks.length ? taskTable.controls('核验任务', '搜索任务、环境、来源编号或结论', [
-        ['active', '进行中'], ['archive', '待确认归档'], ['pending', '待回填'], ['saved', '结果已保存'],
-        ...Object.entries(LIVE_STATUS_LABELS).filter(([key]) => !['completed'].includes(key)),
-      ]) : null,
-      !taskTable.rows.length
-        ? summaryRead.ready ? h('p', { className: 'pangea-lv-meta' }, tasks.length ? '没有匹配的核验任务。' : '暂无真机核验记录。请在分析用例中开始核验，也可在这里新建风险或构建核验。') : null
-        : h('div', { className: 'pangea-lv-table-wrap' },
-            h('table', { className: 'pangea-lv-table', 'aria-label': '真机核验任务列表' },
-              h('thead', null, h('tr', null, ...['名称', '模式', '目标环境', '状态', '进度与结论', '创建时间'].map(t => h('th', { key: t }, t)))),
-              h('tbody', null, taskTable.rows.map(task => {
-                const summary = taskOverview(task)
-                return h('tr', { key: task.id },
-                  h('td', null, h('button', { type: 'button', className: 'pangea-lv-link', title: task.id,
-                    onClick: () => openDetail(task.id) }, task.name || task.id)),
-                  h('td', null, taskModeLabel(task)),
-                  h('td', null, task.environment?.name || '—'),
-                  h('td', null, h('span', { className: 'pangea-lv-pill ' + (task.mode === 'case' && task.status === 'completed' ? 'info' : statusTone(task.status)) }, taskStatusLabel(task)),
-                    pendingCount(task) ? h('span', { className: 'pangea-lv-pill warn' }, '待回填 ' + pendingCount(task) + ' 条') : null),
-                  h('td', null, h('span', { className: 'pangea-lv-summary', title: summary }, summary)),
-                  h('td', null, task.created_at ? new Date(task.created_at).toLocaleString() : ''))
-              })))), taskTable.pager)
+    const previewTask = taskTable.rows.find(row => row.id === previewTaskId) || taskTable.rows[0]
+    const taskScroll = useQueueScroll(taskTable, tab === 'tasks' && subView === 'list')
+    const taskTone = task => failureStates.has(task.status) ? 'danger' : ACTIVE_STATUSES.has(task.status) ? 'active' :
+      awaitingArchive(task) || pendingCount(task) ? 'warn' : task.status === 'cancelled' ? 'neutral' : statusTone(task.status)
+    const renderTaskPreview = task => {
+      const tone = taskTone(task)
+      const env = environments.find(item => item.id === (task.environment?.id || task.environment_id))
+      const summary = taskOverview(task)
+      return h('article', { key: task.id, className: 'lv-inspector', 'aria-label': '核验概览' },
+        h('header', { className: 'lv-heading' },
+          h('div', null,
+            h('h2', null, task.name || task.id),
+            h('p', null, [task.id, taskModeLabel(task), stamp(task.created_at)].filter(Boolean).join('  ·  '))),
+          h('span', { className: 'lv-state', 'data-tone': tone }, taskStatusLabel(task))),
+        devices(env, task.environment || {}),
+        h('section', { className: 'lv-group lv-outcome', 'data-tone': tone },
+          h('header', null, h('h3', null, ACTIVE_STATUSES.has(task.status) ? '当前进度' : failureStates.has(task.status) ? '异常信息' : '核验摘要'),
+            link('查看详情', () => openDetail(task.id))),
+          h('p', null, summary === '—' ? '暂无摘要' : summary),
+          pendingCount(task) ? h('span', { className: 'pangea-lv-pill warn' }, '待回填 ' + pendingCount(task) + ' 条') : null),
+        h('details', { className: 'lv-group', open: true }, h('summary', null, '关联记录'),
+          h('dl', null,
+            fact('分析运行', task.run_id), fact('打桩任务', task.fault_injection_task_id),
+            fact('构建', task.fault_injection_build_id), fact('最近更新', stamp(task.updated_at) || stamp(task.created_at) || '—'))))
+    }
+    const renderListView = () => h('div', { className: 'lv-desk', 'data-testid': 'lv-task-list' },
+      h('div', { className: 'lv-queue' },
+        h('header', null, h('h3', null, '核验任务'),
+          h('div', { className: 'lv-actions' },
+            h('button', { type: 'button', className: 'lv-btn', disabled: summaryRead.loading, onClick: summaryRead.refresh }, '刷新任务'),
+            h('button', { type: 'button', className: 'lv-btn primary', onClick: () => setSubView('create') }, '新建真机核验'))),
+        summaryRead.ready ? h('div', { className: 'pangea-lv-meta', title: '最近同步 ' + summaryRead.updated.toLocaleTimeString() },
+          '进行中 ' + counts.active + ' · 待归档 ' + counts.archive +
+          ' · 待回填 ' + counts.pending + ' · 异常 ' + counts.failed) : null,
+        readMessage(summaryRead, '核验任务'),
+        tasks.length ? taskTable.controls('核验任务', '搜索任务、环境或编号', [
+          ['active', '进行中'], ['archive', '待确认归档'], ['pending', '待回填'], ['saved', '结果已保存'],
+          ...Object.entries(LIVE_STATUS_LABELS).filter(([key]) => key !== 'completed'),
+        ]) : null,
+        !taskTable.rows.length
+          ? summaryRead.ready ? h('p', { className: 'pangea-lv-meta' }, tasks.length ? '没有匹配的核验任务。' : '暂无真机核验记录。请在分析用例中开始核验，也可在这里新建风险或构建核验。') : null
+          : h('div', { ...taskScroll.bind, className: 'lv-entries' },
+              h('table', { 'aria-label': '真机核验任务列表', onKeyDown: movePreview },
+                h('tbody', null, taskTable.rows.map(task => {
+                  const selected = previewTask.id === task.id
+                  const pick = () => setPreviewTaskId(task.id)
+                  return h('tr', { key: task.id, 'aria-selected': selected, 'data-tone': taskTone(task), onClick: pick },
+                    h('td', { className: 'lv-entry-title' }, link(task.name || task.id, () => openDetail(task.id), '打开核验详情 · ' + task.id)),
+                    h('td', { className: 'lv-clock' }, shortDate(task.created_at)),
+                    h('td', { className: 'lv-entry-info' },
+                      h('button', { type: 'button', className: 'lv-preview', 'data-preview': true, 'aria-pressed': selected,
+                        'aria-label': '预览 ' + (task.name || task.id), onClick: pick },
+                      [task.environment?.name || taskModeLabel(task), taskStatusLabel(task), pendingCount(task) ? '待回填 ' + pendingCount(task) + ' 条' : null].filter(Boolean).join(' · '))))
+                })))), taskTable.pager),
+      previewTask ? renderTaskPreview(previewTask) : null)
 
     const handleSaveKnowledgePack = async () => {
       setBusy(true); setError(''); setNotice('')
@@ -2245,9 +2514,12 @@ export function createLiveVerificationWorkspace(React) {
         h('h2', null, '真机核验'),
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
           SHOW_VERIFY_EXPERT_UI && verifyEngine?.available
+            ? h('button', { type: 'button', className: 'lv-btn', 'aria-expanded': knowledgeOpen,
+                onClick: () => setKnowledgeOpen(open => !open) }, '知识包') : null,
+          SHOW_VERIFY_EXPERT_UI && verifyEngine?.available
             ? h('button', {
                 type: 'button',
-                className: 'lv-btn primary',
+                className: 'lv-btn',
                 disabled: busy,
                 'data-testid': 'lv-open-trainer-btn',
                 onClick: () => void handleOpenTrainer(),
@@ -2258,7 +2530,7 @@ export function createLiveVerificationWorkspace(React) {
             h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'environments', onClick: showEnvironments }, `环境管理（${environmentRead.ready ? environments.length : '—'}）`)))),
       readMessage(expertRead, '真机知识库', false),
       SHOW_VERIFY_EXPERT_UI && verifyEngine?.available
-        ? h('div', { className: 'pangea-lv-strip', 'data-testid': 'lv-knowledge-strip', style: { justifyContent: 'space-between' } },
+        ? h('div', { className: 'pangea-lv-strip', 'data-testid': 'lv-knowledge-strip', hidden: !knowledgeOpen, style: { justifyContent: 'space-between' } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
               h('span', { className: 'pangea-lv-strip-item' },
                 h('strong', null, '双层知识包'),

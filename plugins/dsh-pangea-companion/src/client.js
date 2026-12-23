@@ -159,18 +159,18 @@ window.__ModuleLoader__.load({
       }
       return h('div', { className: 'pangea-derivation-overlay', onKeyDown,
         style: { position: 'fixed', inset: 0, zIndex: 1200, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, background: 'rgba(25,31,28,.35)' } },
-        h('section', { ref: dialog, role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'pangea-derivation-title',
-          style: { width: 772, maxWidth: '100%', boxSizing: 'border-box', maxHeight: 'calc(100vh - 40px)', overflowY: 'auto', padding: 26, borderRadius: 12, background: '#fff', color: '#25292e', boxShadow: '0 16px 60px #0002', fontFamily: 'var(--pangea-font, "Segoe UI", "Microsoft YaHei UI", sans-serif)' } },
+        h('section', { ref: dialog, className: 'pangea-derivation-dialog', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'pangea-derivation-title',
+          style: { width: 772, maxWidth: '100%', boxSizing: 'border-box', maxHeight: 'calc(100vh - 40px)', overflowY: 'auto', padding: 26, borderRadius: 20, background: 'var(--workflow-surface,var(--pangea-surface,#fff))', color: 'var(--pangea-ink, #1e2128)', boxShadow: '0 16px 60px #0002', fontFamily: 'var(--pangea-font, "Segoe UI", "Microsoft YaHei UI", sans-serif)' } },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 18, alignItems: 'start' } },
             h('div', null, h('h2', { id: 'pangea-derivation-title', style: { margin: 0, fontSize: 21 } }, '基于此结果继续分析'),
               h('p', { style: { fontSize: 12, color: '#70767d', lineHeight: 1.8 } }, `来源：${state.title} · ${state.run_id}`)),
             h('button', { type: 'button', 'aria-label': '关闭增量分析', disabled: state.pending === 'create', onClick: onClose, style: styles.button }, runIcon('X'))),
           state.related_repositories?.length ? h('p', { className: 'b05-subtle', style: { overflowWrap: 'anywhere' } },
             `沿用主仓 ${state.repository} 和关联源码仓 ${state.related_repositories.join('、')}。${RELATED_REPOSITORY_SCOPE}`) : null,
-          h('div', { role: 'group', 'aria-label': '继续分析方式', style: { display: 'flex', gap: 10, margin: '8px 0 18px' } },
+          h('div', { role: 'group', 'aria-label': '继续分析方式', style: { display: 'flex', margin: '8px 0 18px' } },
             [['supplement', '定向补充'], ['changed-files', '按变更文件分析']].map(([mode, label]) => h('button', { key: mode, type: 'button', 'aria-pressed': draft.mode === mode, disabled: busy,
-              onClick: () => change({ mode }), style: { ...styles.button, borderColor: draft.mode === mode ? '#c7000b' : '#e5e7e4', color: draft.mode === mode ? '#c7000b' : '#505956' } }, label))),
-          h('p', { style: { fontSize: 14, color: '#59655e', lineHeight: 1.8, padding: 13, borderRadius: 7, background: '#f5f7f5' } }, draft.mode === 'supplement'
+              onClick: () => change({ mode }), className: 'pangea-derivation-choice' }, label))),
+          h('p', { style: { fontSize: 14, color: '#59655e', lineHeight: 1.8, padding: 13, borderRadius: 10, background: 'var(--workflow-field)' } }, draft.mode === 'supplement'
             ? '使用原分析保存的源码和资料，补充指定场景。新结果单独保存，并关联原分析。'
             : '读取当前工作区仓库中的指定文件，与原分析保存的版本对照，检查受影响的流程和用例。请先将新源码放入该仓库。'),
           h('label', { style: { display: 'block', fontSize: 14, margin: '18px 0 8px' } }, draft.mode === 'changed-files' ? '本次分析要求（选填）' : '本次分析要求',
@@ -856,8 +856,8 @@ window.__ModuleLoader__.load({
             h('strong', null, '部分交付'), h('p', null, '已有结果可查看，未解决事项仍需确认。'),
             current.workflow?.unresolved?.length ? h('ul', null, current.workflow.unresolved.map((item, index) => h('li', { key: index }, sourceFirstRecordBody(typeof item === 'string' ? item : item.message ?? item.title ?? item)))) : null) : null,
           h('section', { className: 'run-agent-execution', 'aria-label': '执行 Agent 详情' },
-            h('div', { className: 'execution-tools' }, h('button', { type: 'button', className: 'btn', disabled: !current?.run_id || !cwd, onClick: () => setSessionsOpen(true) }, 'Agent 会话管理')),
-            h(ExecutionTimelineView, { timeline: current.execution_timeline, stale: Boolean(error), onSession: selection => setSessionsOpen(selection) })),
+            h(ExecutionTimelineView, { timeline: current.execution_timeline, stale: Boolean(error), onSession: selection => setSessionsOpen(selection) },
+              h('button', { type: 'button', className: 'btn', disabled: !current?.run_id || !cwd, onClick: () => setSessionsOpen(true) }, 'Agent 会话管理'))),
           h('details', { className: 'run-execution-details run-detail-disclosure', key: current.run_id },
             h('summary', null, '更多运行信息'),
             node('div', 'metrics', stat('阶段已完成', h(React.Fragment, null, current.workflow?.completed_steps?.length ?? steps.filter(step => step.status === 'completed').length, node('span', 'small muted', ` / ${steps.length}`))), stat('运行时长', duration), stat('用户介入', attention || p.failed ? '需要' : '无需')),
@@ -1453,12 +1453,11 @@ window.__ModuleLoader__.load({
       .pangea-companion * { box-sizing: border-box; }
       .pangea-companion button, .pangea-companion input, .pangea-companion select, .pangea-companion textarea { font-family: inherit; }
       .pangea-companion button { transition: box-shadow .15s, border-color .15s; }
-      .pangea-companion button:not(:disabled):hover { box-shadow: inset 0 0 0 1px #c7000b55; }
       .pangea-companion button:disabled { opacity: .55; cursor: not-allowed; }
-      .pangea-companion :is(button,input,select,textarea,summary,[tabindex]):focus-visible { outline: 3px solid #b72237 !important; outline-offset: 3px; }
+      .pangea-companion :is(button,input,select,textarea,summary,[tabindex]):focus-visible { outline: 3px solid #53a9ff9c !important; outline-offset: 2px; }
       .pangea-companion summary { cursor: pointer; line-height: 1.7; }
       .pangea-companion .pangea-content { min-width: 0; }
-      .pangea-companion.b03-task-screen { background: #f7f7f5; }
+      .pangea-companion.b03-task-screen { background: var(--pangea-canvas, #f3f4f7); }
       .pangea-page-heading { margin: 0; }
       .pangea-page-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; flex-shrink: 0; }
       .b03-task-breadcrumb { display: flex; align-items: center; gap: 8px; margin-bottom: 17px; color: #70767d; font-size: 12px; line-height: normal; }
@@ -1533,9 +1532,8 @@ window.__ModuleLoader__.load({
       .b03-task-filter-empty-icon { display: grid; width: 52px; height: 52px; place-items: center; margin-bottom: 22px; border: 1px solid #e5e7e4; border-radius: 13px; color: #70767d; }
       .b03-task-filter-empty-icon svg { width: 22px; height: 22px; }
       .pangea-companion:has(.b03-run-record-screen) > div:has(> .pangea-panel-header) { display: none !important; }
-      .pangea-companion:has(.b03-run-record-screen) > .pangea-content { padding: 20px 24px 28px !important; max-width: none !important; margin: 0 !important; }
-      .b03-run-record-screen { min-height: 100%; background: #f7f7f5; color: #25292e; font-family:var(--pangea-font,"Segoe UI","Microsoft YaHei UI",sans-serif); font-synthesis: none; text-rendering: auto; -webkit-font-smoothing: auto; }
-      .b03-run-record-layout { display: grid; gap: 18px; min-width: 0; }
+      .b03-run-record-screen { min-height: 100%; background: var(--workflow-canvas); color: var(--pangea-ink,#1e2128); font-family:var(--pangea-font,"Segoe UI","Microsoft YaHei UI",sans-serif); font-synthesis: none; text-rendering: auto; -webkit-font-smoothing: auto; }
+      .b03-run-record-layout { display: grid; gap: var(--workflow-gap); min-width: 0; }
       .b03-run-record-breadcrumb { display: flex; align-items: center; gap: 8px; margin-bottom: 17px; color: #70767d; font-size: 12px; line-height: normal; }
       .b03-run-record-breadcrumb button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
       .b03-run-record-breadcrumb [aria-current="page"] { color: #4f5964; }
@@ -1565,7 +1563,7 @@ window.__ModuleLoader__.load({
       .b03-run-record-inputs dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
       .b03-run-record-inputs .mono { font-family: Consolas, monospace; font-size: 12px; }
       .b03-run-record-status { color: #20765a; }
-      .b03-overview-screen { color: #25292e !important; background: #f7f7f5 !important; font-family:var(--pangea-font,"Segoe UI","Microsoft YaHei UI",sans-serif); font-synthesis: none; text-rendering: auto; -webkit-font-smoothing: auto !important; }
+      .b03-overview-screen { color: var(--pangea-ink, #1e2128); background: var(--pangea-canvas, #f3f4f7); font-family:var(--pangea-font,"Segoe UI","Microsoft YaHei UI",sans-serif); font-synthesis: none; text-rendering: auto; -webkit-font-smoothing: auto !important; }
       .b03-overview-screen button { font-family: inherit; }
       .b03-overview-hero { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 6px 0 23px; border-bottom: 1px solid #e5e7e4; margin: 25px 0 26px; }
       .b03-overview-breadcrumb { display: flex; align-items: center; gap: 8px; margin: 0 0 17px; color: #70767d; font-size: 12px; line-height: 18px; }
@@ -1579,7 +1577,7 @@ window.__ModuleLoader__.load({
       .b03-overview-page-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
       .b03-overview-nav { display: flex !important; align-items: stretch; gap: 28px !important; margin: 0 !important; overflow-x: auto; border-bottom: 1px solid #e5e7e4; }
       .b03-overview-nav button { flex: 0 0 auto; padding: 9px 0 13px !important; color: #70767d !important; font-size:14px !important; }
-      .b03-overview-nav button[aria-current="page"] { color: #25292e !important; border-bottom-color: #b62836 !important; font-weight: 600 !important; }
+      .b03-overview-nav button[aria-current="page"] { color: #25292e !important; border-bottom-color: var(--workflow-accent) !important; font-weight: 600 !important; }
       .b03-overview-hero h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 23px; font-weight: 600; line-height: 1.5; }
       .b03-overview-status { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 4px; font-size:12px; font-weight: 500; line-height: 1.6; white-space: nowrap; }
       .b03-overview-status-complete { background: #e9f7ef; color: #26754e; }
@@ -1645,9 +1643,9 @@ window.__ModuleLoader__.load({
       .b03-report-page-action svg { width: 15px; height: 15px; }
       .b03-report-tabs { display: flex; gap: 28px; margin: 7px 0 25px; border-bottom: 1px solid #e5e7e4; flex-wrap: wrap; }
       .b03-report-tabs button { display: inline-flex; align-items: center; border: 0; border-bottom: 2px solid transparent; padding: 9px 0 13px; background: transparent; color: #70767d; font-size:14px; white-space: nowrap; }
-      .b03-report-tabs button[aria-current="page"] { color: #25292e; border-bottom-color: #b62836; font-weight: 600; }
+      .b03-report-tabs button[aria-current="page"] { color: #25292e; border-bottom-color: var(--workflow-accent); font-weight: 600; }
       .b03-report-tabs small { margin-left: 5px; color: #70767d; font-size:12px; }
-      .b03-report-layout { position: relative; left: 50%; display: grid; width: min(1362px, calc(100vw - 238px)); max-width: none; margin: 0; transform: translateX(-50%); grid-template-columns: minmax(0,1fr) 310px; gap: 24px; align-items: start; }
+      .b03-report-layout { display: grid; width: 100%; margin: 0; grid-template-columns: minmax(0,1fr) 310px; gap: 24px; align-items: start; }
       .b03-report-document { padding: 22px; border: 1px solid #e5e7e4; border-radius: 10px; background: #fff; line-height: 1.9; }
       .b03-report-document { color: #25292e; }
       .b03-report-nav { color: #25292e; }
@@ -1691,7 +1689,7 @@ window.__ModuleLoader__.load({
       .b03-report-traceability p { margin: 4px 0 0; font-size: 12px; }
       .pangea-empty-state { padding: 36px 24px; text-align: center; }
       .pangea-empty-state p { color: #68707c; line-height: 1.7; margin: 8px 0 18px; }
-      .pangea-task-row:hover, .pangea-home-row:hover { background: #fff7f7 !important; }
+      .pangea-task-row:hover, .pangea-home-row:hover { background: var(--workflow-hover) !important; }
       .pangea-task-row > span, .pangea-home-row > span { min-width: 0; overflow-wrap: anywhere; }
       .pangea-companion .pangea-reader { line-height: 1.8; overflow-wrap: anywhere; font-size: 14px; min-width: 0; }
       .pangea-companion .pangea-reader :is(h2,h3,h4,h5,h6) { color: inherit; line-height: 1.5; margin: 24px 0 10px; font-size: 14px; font-weight: 650; }
@@ -1736,8 +1734,6 @@ window.__ModuleLoader__.load({
       .pangea-companion .pangea-correction-note { margin: 6px 0 0; color: var(--pangea-muted,#626b78); font-size: 12px; line-height: 1.7; }
       .pangea-companion .pangea-correction-reason { margin: 12px 0 0; padding: 10px 12px; border-left: 2px solid var(--pangea-line,#e4e7eb); background: #f5f6f8; white-space: pre-wrap; line-height: 1.7; overflow-wrap: anywhere; }
       .pangea-flow-modes { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; background: #f0f2f5; border: 1px solid #e3e6eb; border-radius: 10px; }
-      .pangea-flow-modes button { border: 0 !important; background: transparent !important; padding: 9px 13px !important; color: #667085 !important; box-shadow: none !important; }
-      .pangea-flow-modes button[aria-pressed="true"] { background: white !important; color: #ad0b1b !important; box-shadow: 0 1px 4px #172b4d14 !important; font-weight: 650; }
       .pangea-diagram-header { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 18px 20px; }
       .pangea-diagram-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 18px; border-top: 1px solid #edf0f3; border-bottom: 1px solid #edf0f3; background: #fbfcfd; }
       .pangea-diagram-status { display: inline-flex; align-items: center; flex-shrink: 0; gap: 6px; padding: 5px 10px; border-radius: 20px; background: #edf0f4; color: #667085; font-size: 12px; }
@@ -1779,8 +1775,8 @@ window.__ModuleLoader__.load({
       .b04-flow-tab { flex: 0 0 auto; width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: #59625d; cursor: pointer; text-align: left; }
       .b04-flow-tab strong { display: block; font-size: 14px; white-space: normal; overflow-wrap: anywhere; }
       .b04-flow-tab small { display: block; margin-top: 5px; font-size:12px; }
-      .b04-flow-tab[aria-selected="true"] { border-color: #e9c7cb; background: #faf0f0; color: #922532; }
-      .b04-flow-tab:focus-visible, .b04-flow-panel:focus-visible { outline: 2px solid #922532; outline-offset: 2px; }
+      .b04-flow-tab[aria-selected="true"] { border-color: transparent; background: var(--workflow-accent); color: #fff; }
+      .b04-flow-tab:focus-visible, .b04-flow-panel:focus-visible { outline: 2px solid var(--workflow-accent); outline-offset: 2px; }
       .b04-flow-panel { min-width: 0; min-height: 320px; max-height: calc(100vh - 340px); overflow: auto; scrollbar-gutter: stable; }
       .b04-flow-nav-foot { border-top: 1px solid #e7e9e5; padding-top: 17px; margin-top: 17px; font-size:12px; line-height: 1.75; color: #919792; }
       .b04-modebar { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-bottom: 18px; }
@@ -1837,7 +1833,7 @@ window.__ModuleLoader__.load({
       .b05-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 20px 0 15px; }.b05-toolbar input { border: 1px solid #dfe4df; border-radius: 5px; padding: 10px 12px; width: 215px; font: inherit; font-size: 12px; background: #fff; }.b05-filters { display: flex; gap: 7px; }.b05-filters button { background: #fff; border: 1px solid #e0e4df; border-radius: 5px; padding: 6px 11px; font-size: 12px; cursor: pointer; }.b05-filters button[aria-pressed="true"] { background: #25292e; color: #fff; border-color: #25292e; }
       .b05-group-label { display: flex; justify-content: space-between; color: #798285; font-size: 12px; margin: 20px 0 10px; }.b05-risk-row { display: grid; grid-template-columns: minmax(0,1fr) 142px 160px 20px; gap: 18px; align-items: center; width: 100%; text-align: left; border: 1px solid #e5e7e4; border-radius: 9px; background: #fff; padding: 21px 24px; margin: 11px 0; cursor: pointer; }.b05-risk-row:hover { border-color: #b62836; }.b05-risk-row h3 { font-size: 16px; margin: 0 0 9px; }.b05-risk-row p { font-size:14px; line-height: 1.65; color: #747c80; margin: 0 0 10px; }.b05-risk-row small { display: block; color: #778186; font-size: 12px; line-height: 1.7; }.b05-risk-row .b05-risk-meta { display: flex; align-items: center; gap: 8px; font-size:12px; color: #7a8285; }.b05-risk-row .b05-risk-meta span { padding: 3px 7px; border-radius: 4px; background: #f8f4e9; color: #a6732b; }.b05-risk-row .b05-risk-meta span:first-child { background: #fbeded; color: #b62836; }
       .b05-detail-title { font-size: 21px; margin: 9px 0; }.b05-detail-grid { display: grid; grid-template-columns: 1fr 1fr 1.12fr; gap: 18px; margin-top: 20px; }.b05-card { background: #fff; border: 1px solid #e5e7e4; border-radius: 9px; padding: 20px; min-width: 0; }.b05-card h3 { font-size: 15px; margin: 0 0 15px; }.b05-card p { font-size:14px; line-height: 1.8; }.b05-card h4 { font-size: 12px; margin: 18px 0 6px; }.b05-step-label { font-size:12px; font-weight: 650; letter-spacing: .8px; color: #969d9e; margin-bottom: 13px; }.b05-detail-bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 17px; margin-top: 18px; }
-      .b05-case-table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e5e7e4; }.b05-case-table th { color: #828987; background: #fafbf8; font-size: 12px; font-weight: 500; text-align: left; padding: 12px 14px; }.b05-case-table td { border-top: 1px solid #eff0ed; padding: 12px 14px; font-size: 12px; line-height: 1.7; vertical-align: middle; }.b05-case-table a,.b05-case-table button { color: #466484; }.b05-case-table input { accent-color: #b62836; }
+      .b05-case-table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e5e7e4; }.b05-case-table th { color: #828987; background: #fafbf8; font-size: 12px; font-weight: 500; text-align: left; padding: 12px 14px; }.b05-case-table td { border-top: 1px solid #eff0ed; padding: 12px 14px; font-size: 12px; line-height: 1.7; vertical-align: middle; }.b05-case-table a,.b05-case-table button { color: #466484; }.b05-case-table input { accent-color: var(--workflow-accent); }
       .b05-head-actions { display: flex; align-items: center; gap: 9px; }.b05-head-actions button,.b05-selected-bar button { border: 1px solid #dfe4df; background: #fff; border-radius: 6px; padding: 9px 13px; font-size: 12px; color: #4b5d67; cursor: pointer; }.b05-head-actions button.primary,.b05-export-modal button.primary { background: #27372d; border-color: #27372d; color: #fff; }.b05-table-scroll { overflow-x: auto; border-radius: 8px; }.b05-case-table { min-width: 850px; }.b05-case-table td:nth-child(3) { min-width: 240px; }.b05-case-table td small { display: block; max-width: 350px; color: #929a98; margin-top: 4px; }.b05-text-link { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; font: inherit; }.b05-mono { font-family: Consolas,monospace; color: #6b7580; }.b05-risk-chip,.b05-readiness { display: inline-block; padding: 4px 8px; border-radius: 4px; background: #f1f3f4; color: #6d777d; white-space: nowrap; }.b05-readiness.good { background: #edf5eb; color: #64855f; }.b05-readiness.warn { background: #fff5e6; color: #ad7a27; }.b05-selected-bar { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 14px 18px; background: #f4f5f2; border: 1px solid #e7ebe5; border-radius: 7px; margin-top: 17px; font-size: 12px; }.b05-selected-bar small { display: block; color: #949d99; margin-top: 4px; }.b05-subtle { color: #929a99; font-size:12px; }
       .b05-modal-backdrop { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; background: #17201866; backdrop-filter: blur(2px); }.b05-export-modal { width: min(490px, 88vw); max-height: 88vh; overflow: auto; box-sizing: border-box; background: #fff; border-radius: 9px; box-shadow: 0 18px 60px #17201830; padding: 24px; }.b05-export-modal header,.b05-export-modal footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; }.b05-export-modal header small { font-size:12px; color: #8a9490; }.b05-export-modal header h2 { font-size: 20px; margin: 6px 0 0; }.b05-export-modal header button { width: 30px; height: 30px; border: 1px solid #e0e5df; border-radius: 5px; background: #fff; cursor: pointer; }.b05-export-modal p { color: #7d8583; font-size: 12px; line-height: 1.7; }.b05-export-modal h3 { font-size: 12px; margin: 23px 0 11px; }.b05-export-scope { background: #f5f7f4; padding: 16px; border-radius: 6px; font-size: 12px; }.b05-export-scope span { float: right; color: #63825d; }.b05-export-scope p { margin: 8px 0; }.b05-export-scope small { color: #8f9894; }.b05-export-choice { display: grid; grid-template-columns: 18px 46px minmax(0,1fr) auto; gap: 12px; align-items: center; border: 1px solid #e3e7e2; border-radius: 7px; padding: 13px; margin: 8px 0; cursor: pointer; }.b05-export-choice.selected { border-color: #9eb6a1; background: #fbfdfb; }.b05-export-choice strong { font-size: 12px; }.b05-export-choice small { display: block; color: #929b96; font-size:12px; margin-top: 4px; }.b05-export-choice em { font-size:12px; color: #5c8b5d; font-style: normal; }.b05-file-icon { font: bold 10px Consolas,monospace; color: #508460; }.b05-export-modal footer { border-top: 1px solid #e6eae5; margin-top: 20px; padding-top: 18px; justify-content: flex-end; }.b05-export-modal footer button { border: 1px solid #dfe5de; border-radius: 5px; padding: 9px 15px; background: #fff; cursor: pointer; }.b05-export-error { color: #b62836 !important; }
       .pangea-case-basis { overflow-wrap: anywhere; min-width: 0; }.pangea-case-basis > summary { cursor: pointer; font-weight: 600; }.pangea-case-basis pre { white-space: pre-wrap; overflow-wrap: anywhere; }.pangea-case-basis h4 { margin: 16px 0 8px; }
@@ -1863,7 +1859,7 @@ window.__ModuleLoader__.load({
       .pangea-behavior-column { background: #f5f7f3; border: 1px solid #e3e8df; border-radius: 8px; padding: 14px; overflow-wrap: anywhere; }.pangea-behavior-column > header { border-bottom: 1px solid #dfe5db; margin-bottom: 12px; }.pangea-behavior-column h3 { margin: 0; font-size: 14px; }.pangea-behavior-column summary { cursor: pointer; }.pangea-behavior-column p { margin: 6px 0; font-size: 12px; line-height: 1.6; }
       .pangea-behavior-card { background: #fff; border: 1px solid #dfe6db; border-radius: 7px; padding: 14px; margin-top: 12px; font-size: 12px; }.pangea-behavior-card h4 { margin: 10px 0; font-size: 14px; }.pangea-behavior-card-head { display: flex; gap: 8px; justify-content: space-between; }.pangea-behavior-card-head span { color: #596851; background: #eff3eb; border-radius: 4px; padding: 2px 6px; }.pangea-behavior-card[data-status="missing"] { border-left: 3px solid #b87930; }.pangea-behavior-card[data-status="unresolved"] { border-left: 3px solid #8d79ad; }.pangea-behavior-card details { border-top: 1px solid #edf0e9; margin-top: 12px; padding-top: 10px; }.pangea-behavior-card pre { white-space: pre-wrap; }.pangea-behavior-empty { padding: 20px 4px; color: #687560; }
       @media (max-width: 600px) { .pangea-bottom-drawer > header { padding: 15px; }.pangea-bottom-content { padding: 8px 15px 24px; }.pangea-feasibility-metrics { grid-template-columns: 1fr; }.pangea-behavior-columns { grid-auto-columns: minmax(280px,85vw); } }
-      .b05-source-layer { position: fixed; inset: 0; z-index: 70; display: flex; justify-content: flex-end; background: rgba(19,24,25,.2); }.b05-source-drawer { box-sizing: border-box; width: min(650px, 82vw); height: 100%; overflow: auto; overscroll-behavior: contain; background: #fff; padding: 28px; box-shadow: -12px 0 30px rgba(0,0,0,.12); }.b05-source-drawer header { display: flex; align-items: flex-start; justify-content: space-between; border-bottom: 1px solid #e5e7e4; padding-bottom: 22px; }.b05-source-drawer header button { width: 32px; height: 32px; padding: 0; }.b05-source-drawer header small { color: #b62836; letter-spacing: .8px; font-size:12px; }.b05-source-drawer h2 { font-size: 20px; margin: 8px 0 2px; }.b05-source-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid #e5e7e4; padding: 18px 0; font-size: 12px; overflow-wrap: anywhere; }.b05-source-context { background: #f5f6f4; border-radius: 6px; padding: 15px; margin: 20px 0; font-size: 12px; line-height: 1.7; }.b05-source-code { background: #f7f8f6; border: 1px solid #e4e8e2; border-radius: 6px; overflow: auto; padding: 12px 0; font: 11px/2.05 Consolas,monospace; }.b05-source-code-line { display: grid; grid-template-columns: 44px minmax(max-content,1fr); white-space: pre; }.b05-source-code-line[data-target="true"] { background: #fcebec; color: #a52b35; }.b05-source-code-line span { text-align: right; padding: 0 10px; color: #929aa0; }.b05-source-code-line code { padding: 0 10px; }.b05-source-failure { background: #fff7e8; color: #9b651a; border-radius: 6px; padding: 18px; margin: 20px 0; }.b05-source-drawer footer { display: flex; justify-content: space-between; border-top: 1px solid #e5e7e4; margin-top: 20px; padding-top: 20px; }.b05-source-drawer button { border: 1px solid #e0e4df; background: #fff; border-radius: 6px; padding: 8px 11px; cursor: pointer; }
+      .b05-source-layer { position: fixed; inset: 0; z-index: 70; display: flex; justify-content: flex-end; background: rgba(19,24,25,.2); }.b05-source-drawer { box-sizing: border-box; width: min(650px, 82vw); height: 100%; overflow: auto; overscroll-behavior: contain; background: #fff; padding: 28px; box-shadow: -12px 0 30px rgba(0,0,0,.12); }.b05-source-drawer header { display: flex; align-items: flex-start; justify-content: space-between; border-bottom: 1px solid #e5e7e4; padding-bottom: 22px; }.b05-source-drawer header button { width: 32px; height: 32px; padding: 0; }.b05-source-drawer header small { color: var(--workflow-link); letter-spacing: .8px; font-size:12px; }.b05-source-drawer h2 { font-size: 20px; margin: 8px 0 2px; }.b05-source-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid #e5e7e4; padding: 18px 0; font-size: 12px; overflow-wrap: anywhere; }.b05-source-context { background: #f5f6f4; border-radius: 6px; padding: 15px; margin: 20px 0; font-size: 12px; line-height: 1.7; }.b05-source-code { background: #f7f8f6; border: 1px solid #e4e8e2; border-radius: 6px; overflow: auto; padding: 12px 0; font: 11px/2.05 Consolas,monospace; }.b05-source-code-line { display: grid; grid-template-columns: 44px minmax(max-content,1fr); white-space: pre; }.b05-source-code-line[data-target="true"] { background: #fcebec; color: #a52b35; }.b05-source-code-line span { text-align: right; padding: 0 10px; color: #929aa0; }.b05-source-code-line code { padding: 0 10px; }.b05-source-failure { background: #fff7e8; color: #9b651a; border-radius: 6px; padding: 18px; margin: 20px 0; }.b05-source-drawer footer { display: flex; justify-content: space-between; border-top: 1px solid #e5e7e4; margin-top: 20px; padding-top: 20px; }.b05-source-drawer button { border: 1px solid #e0e4df; background: #fff; border-radius: 6px; padding: 8px 11px; cursor: pointer; }
       @container pangea-panel (max-width: 760px) { .b05-detail-grid,.b05-detail-bottom { grid-template-columns: 1fr; }.b05-risk-row { grid-template-columns: minmax(0,1fr) 110px 110px 14px; gap: 10px; }.b05-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 16px; }.b05-metric:nth-child(2) { border: 0; } }
       .b04-source-overlay { position: fixed; inset: 0; z-index: 110; background: #17201866; }.b04-source-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(650px, 88vw); background: #fff; box-shadow: -16px 0 50px #18201424; display: flex; flex-direction: column; }.b04-source-drawer header, .b04-source-drawer footer { padding: 20px 24px; border-bottom: 1px solid #e6ebe3; }.b04-source-drawer footer { margin-top: auto; border-top: 1px solid #e6ebe3; border-bottom: 0; }.b04-source-drawer main { padding: 22px 24px; overflow: auto; }.b04-source-drawer .b04-code { overflow: auto; border: 1px solid #e2e7e0; border-radius: 8px; background: #fafcf8; font: 12px/1.7 Consolas,monospace; }.b04-source-drawer .b04-code-line { display: grid; grid-template-columns: 48px minmax(max-content,1fr); white-space: pre; }.b04-source-drawer .b04-code-line span:first-child { color: #9da69b; text-align: right; padding-right: 12px; border-right: 1px solid #e2e7e0; }.b04-source-drawer .b04-code-line code { padding: 0 12px; }.b04-source-drawer .b04-code-line[data-target="true"] { background: #f4e9e9; }
       .pangea-diagram-dialog.b04-fullscreen[open] { display: flex; flex-direction: column; }.b04-fullscreen .b04-canvas { flex: 1; min-height: 0; }.b04-fullscreen .b04-canvas iframe { height: 100%; min-height: 0; }
@@ -1877,38 +1873,36 @@ window.__ModuleLoader__.load({
       }
       .pangea-companion :is(.task-tabs,.b03-overview-nav,.b03-report-tabs) {
         display:flex !important; align-items:center; flex-wrap:wrap; gap:4px !important; padding:4px;
-        width:fit-content; max-width:100%; box-sizing:border-box; border:0; border-radius:12px; background:#e9eef3;
+        width:fit-content; max-width:100%; box-sizing:border-box; border:0; border-radius:12px; background:#e8e9ee;
       }
       .pangea-companion :is(.task-tabs,.b03-overview-nav,.b03-report-tabs) button,
       .pangea-companion :is(.b03-task-filter,.b03-task-filter-chip) {
-        display:inline-flex; align-items:center; justify-content:center; flex:none; height:auto; min-height:34px;
-        padding:6px 13px !important; border:0 !important; border-radius:8px; color:#46576a !important;
+        display:inline-flex; align-items:center; justify-content:center; flex:none; height:auto; min-height:30px;
+        padding:5px 13px !important; border:0 !important; border-radius:8px; color:#454751 !important;
         background:transparent; font-size:14px; line-height:1.5; cursor:pointer; white-space:nowrap;
       }
-      .pangea-companion .b03-task-filters { flex-wrap:wrap; gap:4px; padding:4px; border-radius:12px; background:#edf1f5; }
+      .pangea-companion .b03-task-filters { flex-wrap:wrap; gap:4px; padding:4px; border-radius:12px; background:#eaeaf0; }
       .pangea-companion :is(.task-tabs,.b03-overview-nav,.b03-report-tabs) button:not(:disabled):hover,
       .pangea-companion :is(.b03-task-filter,.b03-task-filter-chip):not(:disabled):hover {
-        background:#dce5ee; box-shadow:none;
+        background:#dde0e7; box-shadow:none;
       }
       .pangea-companion :is(.task-tabs,.b03-overview-nav,.b03-report-tabs) button[aria-current="page"],
       .pangea-companion :is(.b03-task-filter,.b03-task-filter-chip)[aria-pressed="true"] {
-        background:#fff !important; color:#17486e !important; font-weight:650; box-shadow:0 1px 4px #23394e30;
+        background:#fff !important; color:var(--pangea-ink,#1e2128) !important; font-weight:560; box-shadow:0 1px 3px #10182f26;
       }
-      .pangea-companion .pangea-task-row:is(:hover,:focus-within) { background:#eff5fa !important; }
-      .pangea-companion .pangea-task-row button:not(:disabled):hover { color:#20577f; box-shadow:none; text-decoration:underline; text-underline-offset:3px; }
+      .pangea-companion .pangea-task-row:is(:hover,:focus-within) { background:var(--workflow-hover) !important; }
+      .pangea-companion .pangea-task-row button:not(.pangea-task-delete-btn,:disabled):hover { color:var(--workflow-link); box-shadow:none; text-decoration:underline; text-underline-offset:3px; }
       .pangea-companion :is(.task-tabs,.b03-overview-nav,.b03-report-tabs,.b03-task-controls,.pangea-task-row,.run-execution-details) :is(button,summary):focus-visible {
-        outline:2px solid #376a91 !important; outline-offset:1px; border-radius:6px;
+        outline:2px solid var(--workflow-accent) !important; outline-offset:1px; border-radius:6px;
       }
       .pangea-companion .run-execution-details > summary { padding:6px 2px; font-weight:600; color:#354758; }
-      .pangea-companion .execution-tools { display:flex; justify-content:flex-end; padding:10px 0; border-top:1px solid #e3e8ed; margin-top:8px; }
-      .pangea-companion .execution-tools .btn { min-height:34px; border-radius:8px; background:#f0f5f9; border:1px solid #cedbe6; color:#285372; }
       .pangea-companion .execution-metric { min-width:0; padding:12px 14px; border-radius:8px; background:#f3f6f8; }
       .pangea-companion .execution-metric dd { font-weight:600; font-variant-numeric:tabular-nums; }
       .pangea-companion .execution-handoff { display:grid; gap:5px; margin-top:18px; border-top:1px solid #dce4ea; padding-top:15px; font-size:14px; line-height:1.6; }
       .pangea-companion .execution-handoff p { margin:0; overflow-wrap:anywhere; }
       .pangea-companion .execution-summary details > summary { padding:6px 0; color:#305c7e; }
       @container pangea-panel (max-width: 700px) {
-        .pangea-content { padding: 20px 16px 32px !important; }
+        .pangea-companion[data-workflow] > .pangea-content { padding: 20px 16px 32px; }
         .pangea-table-heading { display: none !important; }
         .b03-task-page-head { align-items: flex-start; flex-wrap: wrap; }
         .b03-report-page-head { align-items: flex-start; }
@@ -1932,9 +1926,8 @@ window.__ModuleLoader__.load({
         .b03-overview-findings { min-width: 640px; }
         .b03-overview-card { overflow-x: auto; }
         .b03-report-document { padding: 20px; }
-        .pangea-task-row, .pangea-home-row { grid-template-columns: minmax(0,1fr) auto !important; gap: 10px !important; padding: 16px !important; }
-        .pangea-task-row > :first-child, .pangea-home-row > :first-child { grid-column: 1 / -1; white-space: normal !important; }
-        .pangea-task-row > :nth-child(4) { grid-column: 1 / -1; }
+        .pangea-home-row { grid-template-columns: minmax(0,1fr) auto !important; gap: 10px !important; padding: 16px !important; }
+        .pangea-home-row > :first-child { grid-column: 1 / -1; white-space: normal !important; }
         .pangea-home-row > :nth-child(3) { grid-column: 1 / -1; }
         .pangea-home-row > :last-child { display: none; }
         .pangea-panel-header { flex-wrap: wrap; }
@@ -1949,7 +1942,7 @@ window.__ModuleLoader__.load({
           .b03-task-table col:nth-child(2) { width: 12.8% !important; }
         }
       @media (prefers-reduced-motion: reduce) { .pangea-companion button { transition: none; } }
-      .b06-home-screen { background:#f7f7f5 !important; color:#25292e !important; font-family:var(--pangea-font,"Segoe UI","Microsoft YaHei UI",sans-serif); font-synthesis:none; -webkit-font-smoothing:auto; }
+      .b06-home-screen { background:var(--pangea-canvas, #f3f4f7); color:var(--pangea-ink, #1e2128); font-family:var(--pangea-font,"Segoe UI","Microsoft YaHei UI",sans-serif); font-synthesis:none; -webkit-font-smoothing:auto; }
       .b06-home-screen .pangea-content { box-sizing:border-box; }
       .b06-breadcrumb { display:flex; align-items:center; gap:11px; color:#7c878a; font-size:12px; margin-bottom:20px; }
       .b06-home-head { display:flex; align-items:flex-start; justify-content:space-between; gap:20px; margin-bottom:25px; }
@@ -1963,28 +1956,28 @@ window.__ModuleLoader__.load({
       .b06-attention { border-left:3px solid #b72638; border-radius:0 8px 8px 0; background:#fffaf8; padding:19px 21px; }.b06-attention h3 { margin:8px 0; font-size:17px; }.b06-attention p { margin:0; color:#7d8892; font-size:12px; line-height:1.7; }.b06-attention-foot { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:17px; }.b06-meta { color:#7d8892; font-size:12px; }.b06-badge { display:inline-flex; align-items:center; border-radius:3px; padding:4px 7px; color:#a66a16; background:#fff0d7; font-size:12px; }.b06-badge.blue { color:#416b95; background:#edf3f8; }.b06-badge.green { color:#27784e; background:#e8f5ec; }
       .b06-running { display:grid; grid-template-columns:37px minmax(0,1fr) auto; align-items:center; gap:13px; min-height:73px; }.b06-running strong,.b06-report strong { display:block; font-size:14px; }.b06-running p { color:#7d8892; font-size:12px; margin:5px 0 0; }.b06-shortcuts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px; }.b06-shortcut { display:flex; align-items:flex-start; gap:15px; text-align:left; cursor:pointer; }.b06-shortcut strong { display:block; font-size:14px; margin:3px 0 7px; }.b06-shortcut p { color:#7d8892; font-size:12px; margin:0; line-height:1.6; }
       .b06-report { width:100%; display:grid; grid-template-columns:37px minmax(0,1fr) 14px; align-items:center; gap:12px; background:transparent; border:0; border-bottom:1px solid #e3e6e3; text-align:left; padding:20px 0; cursor:pointer; }.b06-report:last-child { border-bottom:0; }.b06-report .b06-meta { display:block; margin-top:5px; }.b06-repo { display:flex; align-items:center; justify-content:space-between; gap:15px; background:#f2f4f2; padding:14px 17px; border-radius:7px; font-size:12px; }.b06-repo-note { color:#7d8892; font-size:12px; line-height:1.8; margin:14px 0; }.b06-divider { border-top:1px solid #e2e5e2; margin:17px 0; }.b06-muted { color:#7d8892; font-size:14px; line-height:1.9; padding:18px 8px; }.b06-skeleton { display:block; height:14px; border-radius:5px; background:#eef0ee; animation:b06-pulse 1.4s ease-in-out infinite alternate; }@keyframes b06-pulse { to { opacity:.5; } }
-      .b06-onboard-head { margin-bottom:25px; }.b06-onboard-grid { width:min(1080px,100%); display:grid; grid-template-columns:minmax(0,1.55fr) minmax(280px,1fr); gap:25px; margin:0 auto; }.b06-onboard-grid .b06-panel { padding:30px; }.b06-onboard-grid h2 { font-size:23px; margin:12px 0; }.b06-onboard-lead { color:#7d8892; font-size:14px; line-height:1.9; margin:0 0 24px; }.b06-eyebrow { font-size:12px; letter-spacing:1.3px; color:#b72638; }.b06-field { display:block; margin-top:20px; font-size:12px; font-weight:600; }.b06-field input { box-sizing:border-box; width:100%; height:42px; border:1px solid #dbe0dd; border-radius:5px; padding:10px 13px; font:inherit; font-weight:400; margin-top:8px; background:#fff; }.b06-field-row { display:flex; gap:12px; }.b06-field-row input { flex:1; min-width:0; }.b06-hint { color:#7d8892; font-size:12px; line-height:1.7; margin:10px 0 0; }.b06-onboard-step { display:flex; gap:13px; padding:18px 0; border-bottom:1px solid #e3e6e3; }.b06-onboard-step b { display:grid; place-items:center; width:25px; height:25px; flex:none; border-radius:50%; background:#f2f4f2; color:#78848c; font:12px Consolas; }.b06-onboard-step.done b { background:#e8f5ec; color:#278452; }.b06-onboard-step.current b { background:#fbecee; color:#bc2b3d; }.b06-onboard-step strong { font-size:12px; }.b06-onboard-step p { color:#7d8892; font-size:12px; margin:5px 0 0; }.b06-onboard-foot { display:flex; justify-content:space-between; align-items:center; gap:15px; border-top:1px solid #e3e6e3; margin-top:24px; padding-top:20px; }.b06-copy-progress { height:5px; border-radius:5px; background:#eef0ee; overflow:hidden; margin:20px 0; }.b06-copy-progress::before { display:block; content:""; width:34%; height:100%; background:#4b6b8c; animation:b06-progress 1.7s ease-in-out infinite alternate; }@keyframes b06-progress { from { transform:translateX(-100%); } to { transform:translateX(300%); } }
+      .b06-onboard-head { margin-bottom:25px; }.b06-onboard-grid { width:min(1080px,100%); display:grid; grid-template-columns:minmax(0,1.55fr) minmax(280px,1fr); gap:25px; margin:0 auto; }.b06-onboard-grid .b06-panel { padding:30px; }.b06-onboard-grid h2 { font-size:23px; margin:12px 0; }.b06-onboard-lead { color:#7d8892; font-size:14px; line-height:1.9; margin:0 0 24px; }.b06-eyebrow { font-size:12px; letter-spacing:1.3px; color:var(--workflow-link); }.b06-field { display:block; margin-top:20px; font-size:12px; font-weight:600; }.b06-field input { box-sizing:border-box; width:100%; height:42px; border:1px solid #dbe0dd; border-radius:5px; padding:10px 13px; font:inherit; font-weight:400; margin-top:8px; background:#fff; }.b06-field-row { display:flex; gap:12px; }.b06-field-row input { flex:1; min-width:0; }.b06-hint { color:#7d8892; font-size:12px; line-height:1.7; margin:10px 0 0; }.b06-onboard-step { display:flex; gap:13px; padding:18px 0; border-bottom:1px solid #e3e6e3; }.b06-onboard-step b { display:grid; place-items:center; width:25px; height:25px; flex:none; border-radius:50%; background:#f2f4f2; color:#78848c; font:12px Consolas; }.b06-onboard-step.done b { background:#e8f5ec; color:#278452; }.b06-onboard-step.current b { background:var(--workflow-accent); color:white; }.b06-onboard-step strong { font-size:12px; }.b06-onboard-step p { color:#7d8892; font-size:12px; margin:5px 0 0; }.b06-onboard-foot { display:flex; justify-content:space-between; align-items:center; gap:15px; border-top:1px solid #e3e6e3; margin-top:24px; padding-top:20px; }.b06-copy-progress { height:5px; border-radius:5px; background:#eef0ee; overflow:hidden; margin:20px 0; }.b06-copy-progress::before { display:block; content:""; width:34%; height:100%; background:var(--workflow-accent); animation:b06-progress 1.7s ease-in-out infinite alternate; }@keyframes b06-progress { from { transform:translateX(-100%); } to { transform:translateX(300%); } }
       @container pangea-panel (max-width:900px) { .b06-home-grid,.b06-onboard-grid { grid-template-columns:1fr; }.b06-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }.b06-home-screen .pangea-page-heading { font-size:27px !important; }
       ${__workflowLayout.workflowLayoutCss}
     `
 
     const styles = {
-      root: { height: '100%', overflow: 'auto', containerType: 'inline-size', containerName: 'pangea-panel', boxSizing: 'border-box', color: '#17191d', background: '#f5f6f8', fontFamily: 'var(--pangea-font, "Segoe UI", "Microsoft YaHei UI", sans-serif)', fontSize: 14, WebkitFontSmoothing: 'antialiased' },
+      root: { height: '100%', overflow: 'auto', containerType: 'inline-size', containerName: 'pangea-panel', boxSizing: 'border-box', color: 'var(--pangea-ink, #1e2128)', background: 'var(--pangea-canvas, #f3f4f7)', fontFamily: 'var(--pangea-font, "Segoe UI", "Microsoft YaHei UI", sans-serif)', fontSize: 14, WebkitFontSmoothing: 'antialiased' },
       sticky: { position: 'sticky', top: 0, zIndex: 5, padding: '17px 22px 0', background: 'var(--dsw-alias-bg-layer-1, #fff)', borderBottom: '1px solid var(--dsw-alias-border-l2, rgba(31,35,41,.14))' },
       header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
       headerLeft: { minWidth: 0, display: 'flex', alignItems: 'center', gap: 7 },
       title: { fontSize: 20, fontWeight: 600, letterSpacing: '-0.012em', lineHeight: 1.25, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
       subline: { marginTop: 5, color: 'var(--dsw-alias-label-tertiary, #7a818b)', fontSize: 12, lineHeight: 1.45, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
       backButton: { border: 0, background: 'transparent', color: 'var(--dsw-alias-label-secondary, inherit)', padding: '4px 2px', cursor: 'pointer', fontSize: 14, whiteSpace: 'nowrap' },
-      button: { border: '1px solid var(--dsw-alias-border-l2, #555)', background: 'var(--dsw-alias-bg-layer-2, transparent)', color: 'inherit', borderRadius: 6, padding: '7px 10px', cursor: 'pointer', fontSize: 14 },
-      primaryButton: { width: '100%', border: '1px solid var(--pangea-red, #c7000b)', background: 'var(--pangea-red, #c7000b)', color: '#fff', borderRadius: 8, padding: '10px 16px', cursor: 'pointer', fontSize: 14, fontWeight: 600 },
+      button: { border: '1px solid var(--workflow-line,var(--pangea-hairline,#e3e5ea))', background: 'var(--workflow-surface,var(--pangea-surface,#fff))', color: 'inherit', borderRadius: 10, padding: '7px 11px', cursor: 'pointer', fontSize: 14 },
+      primaryButton: { width: '100%', border: '1px solid var(--workflow-accent,var(--pangea-blue,#0079f8))', background: 'var(--workflow-accent,var(--pangea-blue,#0079f8))', color: '#fff', borderRadius: 10, padding: '10px 16px', cursor: 'pointer', fontSize: 14, fontWeight: 600 },
       buttonDisabled: { cursor: 'default', opacity: 0.55 },
       nav: { display: 'grid', gridAutoFlow: 'column', gridAutoColumns: 'minmax(72px, 1fr)', gap: 0, marginTop: 12, overflowX: 'auto' },
       navButton: { border: 0, borderBottom: '2px solid transparent', background: 'transparent', color: 'var(--dsw-alias-label-tertiary, inherit)', padding: '11px 4px 10px', cursor: 'pointer', fontSize: 14 },
       navActive: { color: 'var(--dsw-alias-label-primary, inherit)', fontWeight: 700, borderBottomColor: 'var(--dsw-alias-state-business-primary, #4d9ad6)' },
       content: { padding: '24px 28px 40px', maxWidth: 1320, margin: '0 auto' },
       homeContent: { padding: '32px 36px 42px', maxWidth: 1440, margin: '0 auto', background: '#f5f6f8' },
-      card: { border: '1px solid var(--dsw-alias-border-l2, #dfe3e8)', background: 'var(--dsw-alias-bg-layer-1, #fff)', borderRadius: 10, padding: 18, marginBottom: 14 },
+      card: { border: '1px solid var(--workflow-line,var(--pangea-hairline,#e3e5ea))', background: 'var(--workflow-surface,var(--pangea-surface,#fff))', borderRadius: 16, padding: 'var(--workflow-inset,20px)', marginBottom: 'var(--workflow-gap,16px)', boxShadow: 'var(--workflow-shadow,0 1px 3px #19243b09)' },
       healthOk: { borderColor: 'var(--dsw-alias-state-success-secondary, #4fb8a8)', background: 'var(--dsw-alias-state-success-tertiary, var(--dsw-alias-bg-layer-1, transparent))' },
       healthError: { borderColor: 'var(--dsw-alias-state-error-secondary, #e66767)', background: 'var(--dsw-alias-interactive-bg-hover-danger, var(--dsw-alias-bg-layer-1, transparent))' },
       healthWarning: { borderColor: 'var(--dsw-alias-state-warn-secondary, #c9974f)', background: 'var(--dsw-alias-state-warn-tertiary, var(--dsw-alias-bg-layer-1, transparent))' },
@@ -2764,6 +2757,7 @@ window.__ModuleLoader__.load({
     // Native diagrams: element trees from flow-graph/render.js mapped to React SVG elements.
     function svgAttrName(name) {
       if (name === 'class') return 'className'
+      if (name === 'tabindex') return 'tabIndex'
       if (/^(data|aria)-/.test(name) || !name.includes('-')) return name
       return name.replace(/-([a-z])/g, (_, char) => char.toUpperCase())
     }
@@ -4198,6 +4192,7 @@ window.__ModuleLoader__.load({
       const [injectionRun, setInjectionRun] = React.useState('')
       const [injectionTask, setInjectionTask] = React.useState(null)
       const [injectionPicking, setInjectionPicking] = React.useState(false)
+      const injectionQueueRef = React.useRef(null)
       const [injectionBuild, setInjectionBuild] = React.useState(null)
       const [injectionReload, setInjectionReload] = React.useState(0)
       const [injectionDraft, setInjectionDraft] = React.useState(() => ctx?.pangea?.getInjectionDraft?.() ?? { requestId: 0, caseKeys: [] })
@@ -6185,7 +6180,7 @@ window.__ModuleLoader__.load({
         const tabs = ordered.length ? h('aside', { className: 'b04-flow-directory', 'aria-label': '流程目录' },
           h('div', { className: 'b04-flow-directory-heading' }, h('strong', null, '流程目录'), h('small', { role: 'status' }, query ? `${filtered.length} / ${ordered.length}` : `共 ${ordered.length} 个`)),
           h('input', { 'aria-label': '搜索业务流程', value: flowQuery, placeholder: '搜索流程…', onChange: event => setFlowQuery(event.target.value),
-            style: { ...styles.search, width: '100%', boxSizing: 'border-box', fontSize: 12, marginBottom: 10 } }),
+            style: { width: '100%', boxSizing: 'border-box', marginBottom: 10 } }),
           h('div', { className: 'b04-flow-tabs', role: 'tablist', 'aria-label': '业务流程', 'aria-orientation': 'vertical' },
             filtered.map((item, index) => h('button', { key: cardScope(item), type: 'button', className: 'b04-flow-tab', role: 'tab', 'data-flow-parent': item.attach_to || undefined, style: { paddingLeft: item.attach_to ? 24 : 12 },
               id: `${cardId(item)}-tab`, 'aria-controls': cardId(item), 'aria-selected': selectionKey(item) === selectionKey(flow),
@@ -6494,10 +6489,11 @@ window.__ModuleLoader__.load({
           void loadWorkbench().then(result => { if (result) setHomeRefreshed(true) })
         }
         const button = (label, action, primary = false, disabled = false, iconName, busy = false) => h('button', { type: 'button', className: `b06-button${primary ? ' primary' : ''}`, disabled, 'aria-busy': busy, onClick: action }, iconName && runIcon(iconName), label)
-        const section = (title, extra, body) => h('section', { className: 'b06-panel' }, h('div', { className: 'b06-section-head' }, h('h2', null, title), extra), body)
+        const section = (title, extra, body) => h('details', { className: 'b06-panel', open: true },
+          h('summary', { className: 'b06-section-head' }, h('h2', null, title, runIcon('ChevronRight')), extra), body)
         const muted = value => h('div', { className: 'b06-muted', role: 'status' }, value)
         const skeleton = height => h('span', { className: 'b06-skeleton', style: { height } })
-        const metric = (iconName, label, value) => h('section', { className: 'b06-metric' }, h('span', { className: 'b06-icon' }, runIcon(iconName)), h('div', null, h('small', null, label), h('strong', null, available ? value : '—')))
+        const metric = (iconName, label, value) => h('section', { className: 'b06-metric', 'data-glyph': iconName }, h('span', { className: 'b06-icon' }, runIcon(iconName)), h('div', null, h('small', null, label), h('strong', null, available ? value : '—')))
         const notice = failedHome ? ['工作台暂时无法同步', '任务与报告尚未读取成功，请重试连接。', '重新同步']
           : incompatibleHome ? ['当前工作区需要更新', '当前接口版本不支持分析工作台。更新 PANGEA 工作区后重新检测。', '重新检测']
             : staleHome ? ['同步中断，保留上次结果', `最后同步于${workbench.__clientSyncedAt ? taskUpdatedLabel(workbench.__clientSyncedAt) : '上次成功读取时'} · 当前执行状态待重新确认。`, '重新同步'] : null
@@ -6671,7 +6667,7 @@ window.__ModuleLoader__.load({
           return h('tr', { key: task.task_id, className: 'pangea-task-row' },
             h('td', null,
               h('div', { className: 'b03-task-first-cell' },
-                h('span', { className: 'b03-task-icon', 'aria-hidden': true }, runIcon(status === 'needs_attention' ? 'CircleAlert' : 'ScanLine')),
+                h('span', { className: 'b03-task-icon', 'data-status': status, 'aria-hidden': true }, runIcon(status === 'completed' ? 'CircleCheck' : ['needs_attention', 'failed'].includes(status) ? 'CircleAlert' : 'ScanLine')),
                 h('div', { style: { minWidth: 0 } },
                   h('button', { type: 'button', className: 'b03-task-title', onClick: () => chooseTask(task), 'aria-label': '打开任务 ' + taskDisplayName(task, linkedRun) }, h('span', { className: 'pangea-preview-title' }, taskDisplayName(task, linkedRun)), runIcon('ArrowUpRight')),
                   h('div', { className: 'b03-task-subtitle' }, taskScenarioLabel(task, linkedRun))))),
@@ -6959,22 +6955,23 @@ window.__ModuleLoader__.load({
           overviewBreadcrumb, overviewPageHero, navigation,
             analysisExecutorBlockedReason(selectedTask) ? h('p', { role: 'status', className: 'b03-task-subtitle' }, analysisExecutorBlockedReason(selectedTask)) : null,
           renderDerivationOrigin(),
-          h('div', { className: 'b03-overview-hero pangea-result-status' },
-            h('div', null, h('h2', null, statusTitle,
-              h('span', { className: `b03-overview-status b03-overview-status-${error ? 'unknown' : current.partial_delivery ? 'partial' : presentation.statusKey}` },
-                error ? '上次记录' : current.partial_delivery ? '部分交付' : presentation.statusLabel)),
-              h('p', null, statusHint)),
-            h('div', { className: 'pangea-result-actions' },
-            reportAvailableFor(current) && (progressAction || testCases.length) ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析报告') : null,
-            h('button', { type: 'button', className: 'b03-overview-hero-action', onClick: () => progressAction ? jump('workflow') : testCases.length ? jump('cases') : reportAvailableFor(current) ? jump('report') : jump('workflow') },
-              runIcon(progressAction ? 'ArrowRight' : reportAvailableFor(current) ? 'FileText' : 'ScanLine'),
-              progressAction ? progressActionLabel : testCases.length ? '评审测试用例' : reportAvailableFor(current) ? '查看分析报告' : '查看运行过程'))),
-          presentation.failed ? h('div', { className: 'pangea-ui', style: { padding: 0, background: 'transparent' } }, h('p', { role: 'alert', className: 'notice danger' }, sourceFirstRecordBody(current.terminal_error || selectedTask.launch_error || current.blocking_reason || '未记录具体原因，请查看运行过程中的执行诊断。'))) : null,
-          presentation.needsAttention && unresolvedItems.length ? h('section', { className: 'b03-overview-attention', role: 'alert' },
-            h('div', null, h('strong', null, unresolvedItems[0].text), h('p', null, '可直接保留待确认项并交付当前已生成的分析结果。')),
-            h('button', { type: 'button', onClick: () => jump('workflow') }, '查看处理方式')) : null,
-          ['warning', 'error'].includes(health?.status) ? renderHealthCard(false) : null,
-          h('details', { className: 'run-execution-details pangea-result-execution' }, h('summary', null, '执行状态详情'), h(RunExecutionSummary, { current, task: selectedTask, stale: Boolean(error), compact: true })),
+          h('section', { className: 'pangea-result-group', 'aria-label': '分析状态' },
+            h('div', { className: 'b03-overview-hero pangea-result-status' },
+              h('div', null, h('h2', null, statusTitle,
+                h('span', { className: `b03-overview-status b03-overview-status-${error ? 'unknown' : current.partial_delivery ? 'partial' : presentation.statusKey}` },
+                  error ? '上次记录' : current.partial_delivery ? '部分交付' : presentation.statusLabel)),
+                h('p', null, statusHint)),
+              h('div', { className: 'pangea-result-actions' },
+              reportAvailableFor(current) && (progressAction || testCases.length) ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析报告') : null,
+              h('button', { type: 'button', className: 'b03-overview-hero-action', onClick: () => progressAction ? jump('workflow') : testCases.length ? jump('cases') : reportAvailableFor(current) ? jump('report') : jump('workflow') },
+                runIcon(progressAction ? 'ArrowRight' : reportAvailableFor(current) ? 'FileText' : 'ScanLine'),
+                progressAction ? progressActionLabel : testCases.length ? '评审测试用例' : reportAvailableFor(current) ? '查看分析报告' : '查看运行过程'))),
+            presentation.failed ? h('div', { className: 'pangea-ui', style: { padding: 0, background: 'transparent' } }, h('p', { role: 'alert', className: 'notice danger' }, sourceFirstRecordBody(current.terminal_error || selectedTask.launch_error || current.blocking_reason || '未记录具体原因，请查看运行过程中的执行诊断。'))) : null,
+            presentation.needsAttention && unresolvedItems.length ? h('section', { className: 'b03-overview-attention', role: 'alert' },
+              h('div', null, h('strong', null, unresolvedItems[0].text), h('p', null, '可直接保留待确认项并交付当前已生成的分析结果。')),
+              h('button', { type: 'button', onClick: () => jump('workflow') }, '查看处理方式')) : null,
+            ['warning', 'error'].includes(health?.status) ? renderHealthCard(false) : null,
+            h('details', { className: 'run-execution-details pangea-result-execution' }, h('summary', null, '执行状态详情'), h(RunExecutionSummary, { current, task: selectedTask, stale: Boolean(error), compact: true }))),
           h('div', { className: 'b03-overview-layout' },
             h('div', { className: 'b03-overview-main' },
               h('section', { className: 'b03-overview-card pangea-result-summary' },
@@ -7090,7 +7087,7 @@ window.__ModuleLoader__.load({
             h('article', { className: 'b03-report-document' },
               h('div', { className: 'b03-report-head' },
                 h('div', null,
-                  h('div', { className: 'pangea-eyebrow', style: { color: '#b62836', letterSpacing: '1.4px', fontSize: 12, fontWeight: 600 } }, 'PANGEA · ANALYSIS REPORT'),
+                  h('div', { className: 'pangea-eyebrow', style: { color: 'var(--workflow-link)', letterSpacing: '1px', fontSize: 12, fontWeight: 600 } }, 'PANGEA · ANALYSIS REPORT'),
                   h('h2', null, reportTitle),
                   h('p', null, [reportScope, 'RUN ' + reportRunNumber, partial ? '部分交付' : '已完成'].filter(Boolean).join(' · '))),
                 h('span', { className: `b03-report-status${partial ? ' partial' : ''}`, role: 'status' }, partial ? '部分交付' : '已保存')),
@@ -7216,7 +7213,7 @@ window.__ModuleLoader__.load({
           filtered.length ? [...groups.entries()].map(([unitId, items]) => {
             const unit = unitById.get(unitId)
             const flows = flowsByUnit.get(unitId) ?? []
-            return h('section', { key: unitId },
+            return h('section', { key: unitId, className: 'pangea-risk-group' },
               h('div', { className: 'b05-group-label' }, h('span', null, unit ? `${unit.unit_id} · ${text(unit.title, '未命名单元')}` : '未归入分析单元'),
                 h('span', null, flows.length ? `业务流程 · ${flows.map(flow => flow.title || flow.flow_id).join('、')}` : '暂无直接关联流程')),
               items.map(risk => {
@@ -7225,7 +7222,7 @@ window.__ModuleLoader__.load({
                 return h('button', { key: riskKeyByItem.get(risk), type: 'button', className: 'b05-risk-row', onClick: () => navigate({ type: 'risk', id: riskKeyByItem.get(risk) }) },
                   h('div', null, h('h3', null, h('small', { style: { display: 'inline', marginRight: 8 } }, risk.display_id || risk.risk_id || '未编号'), text(risk.title, '未命名风险')),
                     h('p', null, text(risk.trigger, '触发条件尚未记录。')),
-                    h('div', { className: 'b05-risk-meta' }, h('span', null, SEVERITY[riskSeverityLevel(risk)] ? `${SEVERITY[riskSeverityLevel(risk)]}风险` : '未分级'),
+                    h('div', { className: 'b05-risk-meta' }, h('span', { 'data-severity': riskSeverityLevel(risk) }, SEVERITY[riskSeverityLevel(risk)] ? `${SEVERITY[riskSeverityLevel(risk)]}风险` : '未分级'),
                       h('span', { className: 'pangea-review-pill', 'data-status': grounding.tone, title: grounding.reason }, grounding.label),
                       h('span', null, '分析判断 · ', riskVerificationLabel(risk, '验证状态未提供')),
                       h('span', null, riskTestSummary(risk)),
@@ -7504,7 +7501,7 @@ window.__ModuleLoader__.load({
         const pages = Math.max(1, Math.ceil(filtered.length / 50)), page = Math.min(casePage, pages)
         const pageItems = filtered.slice((page - 1) * 50, page * 50)
         const designCounts = caseDesignCounts(testCases)
-        const selectableIds = filtered.map(caseIdentity).filter(key => key && testCases.filter(item => caseIdentity(item) === key).length === 1)
+        const selectableIds = filtered.map(caseIdentity).filter(key => key && identityCounts.get(key) === 1)
         const selectedVisible = selectableIds.filter(id => selectedCaseIds.includes(id))
         const allSelected = selectableIds.length > 0 && selectedVisible.length === selectableIds.length
         const unitCount = new Set(testCases.map(item => item.unit_id).filter(hasText)).size
@@ -7537,7 +7534,7 @@ window.__ModuleLoader__.load({
             h('thead', null, h('tr', null,
               h('th', null, h('input', { type: 'checkbox', 'aria-label': '选择当前列表', checked: allSelected, disabled: selectableIds.length === 0, onChange: () => setSelectedCaseIds(previous => allSelected ? previous.filter(id => !selectableIds.includes(id)) : [...new Set([...previous, ...selectableIds])]) })),
               ...['编号', '用例名称', '类型', '关联风险', '准备事项', ''].map(label => h('th', { key: label }, label)))),
-            h('tbody', null, pageItems.map((item, index) => { const key = caseKeyByItem.get(item); const idKey = caseIdentity(item); const selectable = Boolean(idKey) && testCases.filter(other => caseIdentity(other) === idKey).length === 1; const linked = formatRisk(item); const reviewStatus = idKey && reviewByKey[idKey]?.review_status || 'unreviewed'; const injectionBadge = injectionBadgeOf(idKey && reviews?.injection_by_case?.[idKey]); const readinessState = caseReadinessState(item); const instPoints = (item.instrumentation ?? item.source_record?.body?.instrumentation)?.points; const instCount = Array.isArray(instPoints) ? instPoints.length : 0; return h('tr', { key: `${key}:${index}` },
+            h('tbody', null, pageItems.map((item, index) => { const key = caseKeyByItem.get(item); const idKey = caseIdentity(item); const selectable = Boolean(idKey) && identityCounts.get(idKey) === 1; const linked = formatRisk(item); const reviewStatus = idKey && reviewByKey[idKey]?.review_status || 'unreviewed'; const injectionBadge = injectionBadgeOf(idKey && reviews?.injection_by_case?.[idKey]); const readinessState = caseReadinessState(item); const instPoints = (item.instrumentation ?? item.source_record?.body?.instrumentation)?.points; const instCount = Array.isArray(instPoints) ? instPoints.length : 0; return h('tr', { key: `${key}:${index}` },
               h('td', null, h('input', { type: 'checkbox', checked: selectable && selectedCaseIds.includes(idKey), disabled: !selectable, 'aria-label': selectable ? `选择 ${item.display_id || item.test_case_id}` : '用例尚未编号，不能选择', onChange: () => toggleCase(idKey) })),
               h('td', { className: 'b05-mono' }, h('div', null, item.display_id || item.test_case_id || '待编号'),
                 reviews && selectable && reviewStatus !== 'unreviewed' ? h('em', { className: 'pangea-review-pill', 'data-status': reviewStatus, style: { fontStyle: 'normal', marginTop: 4 } }, REVIEW_LABELS[reviewStatus]) : null,
@@ -7635,7 +7632,7 @@ window.__ModuleLoader__.load({
             h('input', { type: 'search', className: 'b03-task-search', 'aria-label': '搜索打桩分析任务', placeholder: '搜索分析任务、仓库或范围…', value: taskQuery, onChange: event => setTaskQuery(event.target.value), style: { maxWidth: '100%', width: '100%', boxSizing: 'border-box', marginBottom: 16 } }),
             workbenchError ? h('p', { role: 'alert', style: { color: '#9c2330' } }, workbenchError) : null,
             !workbench ? h('p', { role: 'status', style: { color: '#6b7280' } }, '正在读取分析任务…') : !available.length ? h('div', { className: 'pangea-empty-state' }, h('p', null, '暂无分析任务，请先创建分析。'), h('button', { type: 'button', className: 'b03-task-action b03-task-action-primary', onClick: () => openAnalysisTasks() }, '前往分析任务')) : null,
-            h('div', { style: { display: 'grid', gap: 10 } }, matchedTasks.map(task => {
+            h('div', { className: 'pangea-injection-choices' }, matchedTasks.map(task => {
               const linkedRun = task.run_id ? allRuns.find(run => run.run_id === task.run_id) : null
               const scopeText = [task.repository || linkedRun?.repository || '当前仓库', taskScopeLabel(task, linkedRun)].filter(Boolean).join(' · ')
               return h('button', {
@@ -7653,9 +7650,9 @@ window.__ModuleLoader__.load({
                   h('span', { className: `b03-task-status ${taskStatusTone(task.status)}` }, task.run_id ? taskRunLabel(task.run_id) : '待生成结果')),
                 h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginTop: 6, fontSize: 12, color: '#6b7280' } },
                   h('span', null, scopeText),
-                  h('span', { style: { color: task.run_id ? '#b62836' : '#8a919a', fontWeight: task.run_id ? 600 : 400 } }, task.run_id ? '选择用例 →' : '尚未生成分析结果')))
+                  h('span', { style: { color: task.run_id ? 'var(--pangea-blue, #0079f8)' : '#737780', fontWeight: task.run_id ? 600 : 400 } }, task.run_id ? '选择用例 →' : '尚未生成分析结果')))
             })))
-          : h(FaultInjectionHome, { key: cwd, cwd, visible, reload: injectionReload, analysisLabel, onOpen: openTask, onCreate: () => setInjectionPicking(true), onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
+          : h(FaultInjectionHome, { key: cwd, cwd, queueRef: injectionQueueRef, visible, reload: injectionReload, analysisLabel, onOpen: openTask, onCreate: () => setInjectionPicking(true), onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
       }
 
       function renderCaseExportDialog() {
@@ -7664,7 +7661,7 @@ window.__ModuleLoader__.load({
         const counts = { all: testCases.length, filtered: filteredCaseRows.length, selected: selectedCaseIds.length, adopted: reviews?.counts?.adopted ?? 0 }
         return h('div', { className: 'b05-modal-backdrop', onClick: event => { if (event.target === event.currentTarget) close() } },
           h('section', { role: 'dialog', 'aria-modal': 'true', 'aria-label': '导出测试用例', className: 'b05-export-modal', onKeyDown: event => { if (event.key === 'Escape') close(); if (event.key === 'Tab') { const controls = [...event.currentTarget.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled)')]; if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls.at(-1)?.focus() } else if (!event.shiftKey && document.activeElement === controls.at(-1)) { event.preventDefault(); controls[0]?.focus() } } } },
-            h('header', null, h('h2', null, '导出测试用例'), h('button', { type: 'button', onClick: close, autoFocus: true, 'aria-label': '关闭导出窗口' }, '关闭')),
+            h('header', null, h('h2', null, '导出测试用例'), h('button', { type: 'button', onClick: close, autoFocus: true, 'aria-label': '关闭导出窗口' }, runIcon('X'))),
             h('fieldset', null, h('legend', null, '导出范围'), [['all', '全部用例'], ['filtered', '当前筛选结果'], ['selected', '已勾选'], ['adopted', '已采纳']].map(([value, label]) => h('label', { key: value, className: 'pangea-export-scope-option' }, h('input', { type: 'radio', name: 'case-export-scope', value, checked: caseExportScope === value, disabled: caseExportBusy || value !== 'all' && !reviews, onChange: () => setCaseExportScope(value) }), `${label} · ${counts[value]} 条`))),
             h('label', null, '文件格式', h('select', { 'aria-label': '文件格式', value: caseExportFormat, onChange: event => setCaseExportFormat(event.target.value) }, h('option', { value: 'xlsx' }, 'Excel 工作簿及执行依据'), h('option', { value: 'csv-bundle' }, 'CSV及执行依据（ZIP）'))),
             h('p', { className: 'b05-subtle' }, '八列：用例ID、标题、类型、前置条件、操作步骤、预期结果、观察点、清理动作（环境恢复）。'),
@@ -7868,35 +7865,37 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', disabled: position < 0 || position >= order.length - 1, onClick: () => selectReviewCase(order[position + 1]) }, '下一条'),
           h('span', { className: 'pangea-status' }, REVIEW_LABELS[savedReview?.review_status ?? 'unreviewed']),
           h('button', { type: 'button', disabled: reviewSaving || !savedReview, onClick: () => { void saveReview(item, 'excluded') } }, '暂不采纳'),
-          h('button', { type: 'button', disabled: reviewSaving || !savedReview, onClick: () => { void saveReview(item, 'adopted') } }, reviewSaving ? '保存中…' : '采纳此用例'),
+          h('button', { type: 'button', className: 'pangea-review-adopt', disabled: reviewSaving || !savedReview, onClick: () => { void saveReview(item, 'adopted') } }, reviewSaving ? '保存中…' : '采纳此用例'),
           savedReview?.decision ? h('button', { type: 'button', disabled: reviewSaving, onClick: () => { void saveReview(item, 'unreviewed') } }, '撤销决定') : null)
         const detailContent = h(React.Fragment, null,
-          target && reviews && (source?.task_id !== target.injection_task_id || source?.build_id !== target.build_id)
-            ? h('p', { role: 'alert' }, '待验证清单中的构建已变化，请核对当前实测来源。') : null,
-          reviewError ? h('p', { role: 'alert' }, reviewError) : null,
-          reviews && !savedReview ? h('p', { role: 'status' }, '该用例缺少唯一身份，可阅读或随全部导出，暂不能保存评审。') : null,
-          !filteredCaseRows.includes(item) ? h('p', { role: 'status' }, '当前用例已不符合筛选条件，仍保留本次阅读；上一条与下一条沿用进入详情时的顺序。') : null,
+          h('section', { className: 'pangea-case-review-head', 'aria-label': '用例评审' },
+            target && reviews && (source?.task_id !== target.injection_task_id || source?.build_id !== target.build_id)
+              ? h('p', { role: 'alert' }, '待验证清单中的构建已变化，请核对当前实测来源。') : null,
+            reviewError ? h('p', { role: 'alert' }, reviewError) : null,
+            reviews && !savedReview ? h('p', { role: 'status' }, '该用例缺少唯一身份，可阅读或随全部导出，暂不能保存评审。') : null,
+            !filteredCaseRows.includes(item) ? h('p', { role: 'status' }, '当前用例已不符合筛选条件，仍保留本次阅读；上一条与下一条沿用进入详情时的顺序。') : null,
 
-          h('div', { className: 'b05-section-head pangea-detail-head' }, h('div', null,
-            h('h2', { className: 'b05-detail-title' }, titlePresentation.title),
-            h('div', { className: 'pangea-detail-meta' }, h('code', null, item.display_id || item.test_case_id || '待编号'),
-              h('span', { className: 'pangea-result-tag' }, CASE_TYPE_LABELS[item.case_type] || text(item.case_type, '类型未标注')),
-              h('span', { className: 'pangea-result-tag' }, hasText(item.priority) ? `优先级 ${item.priority}` : '优先级未标注'),
-              (() => { const rs = caseReadinessState(item); return rs.key !== 'unclassified' ? h('span', { className: 'pangea-review-pill', 'data-status': rs.tone }, rs.label) : null })(),
-              (() => { const badge = injectionBadgeOf(caseIdentity(item) && reviews?.injection_by_case?.[caseIdentity(item)]); return badge ? h('span', { className: 'pangea-review-pill', 'data-status': badge.tone }, badge.detail) : null })()),
-            h('p', { className: 'pangea-case-goal' }, h('span', null, '验证目标'), text(item.verification_goal, '当前记录未单独声明，请核对用例原文。'))),
-            h('div', { className: 'b05-head-actions' },
-              h('button', { type: 'button', onClick: () => openFaultInjection(caseIdentity(item) ? [caseIdentity(item)] : []) }, '打开代码打桩'),
-              h('button', { type: 'button', onClick: copyCase }, '复制用例'),
-              h('button', { type: 'button', onClick: () => addToConversation('case', item, 'executable') }, '与 AI 讨论'))),
-          !target ? renderCaseVerification([caseIdentity(item)], screen.variant_id) : null,
-          parseNotice ? h('div', { className: 'notice warn', role: 'status', 'aria-label': '原始用例记录格式说明' },
-            h('strong', null, parseNotice.summary), h('p', null, parseNotice.detail),
-            h('details', null, h('summary', null, '解析说明'),
-              (item.record_parse.diagnostics ?? []).map((entry, index) => h('p', { key: index },
-                Number.isInteger(entry.line) && Number.isInteger(entry.column) ? `原文第 ${entry.line} 行、第 ${entry.column} 列：` : '', entry.message)))) : null,
-          !parseNotice && titlePresentation.issue ? h('div', { className: 'notice warn', role: 'status' }, titlePresentation.issue, '，请查看原始用例记录。') : null,
-          titlePresentation.original !== titlePresentation.title ? h('details', { className: 'pangea-basis-original' }, h('summary', null, '标题原文'), renderReadableBody(titlePresentation.original)) : null,
+            h('div', { className: 'b05-section-head pangea-detail-head' }, h('div', null,
+              h('h2', { className: 'b05-detail-title' }, titlePresentation.title),
+              h('div', { className: 'pangea-detail-meta' }, h('code', null, item.display_id || item.test_case_id || '待编号'),
+                h('span', { className: 'pangea-result-tag' }, CASE_TYPE_LABELS[item.case_type] || text(item.case_type, '类型未标注')),
+                h('span', { className: 'pangea-result-tag' }, hasText(item.priority) ? `优先级 ${item.priority}` : '优先级未标注'),
+                (() => { const rs = caseReadinessState(item); return rs.key !== 'unclassified' ? h('span', { className: 'pangea-review-pill', 'data-status': rs.tone }, rs.label) : null })(),
+                (() => { const badge = injectionBadgeOf(caseIdentity(item) && reviews?.injection_by_case?.[caseIdentity(item)]); return badge ? h('span', { className: 'pangea-review-pill', 'data-status': badge.tone }, badge.detail) : null })()),
+              h('p', { className: 'pangea-case-goal' }, h('span', null, '验证目标'), text(item.verification_goal, '当前记录未单独声明，请核对用例原文。'))),
+              h('div', { className: 'b05-head-actions' },
+                h('button', { type: 'button', onClick: () => openFaultInjection(caseIdentity(item) ? [caseIdentity(item)] : []) }, '打开代码打桩'),
+                h('button', { type: 'button', onClick: copyCase }, '复制用例'),
+                h('button', { type: 'button', onClick: () => addToConversation('case', item, 'executable') }, '与 AI 讨论'))),
+            !target ? renderCaseVerification([caseIdentity(item)], screen.variant_id) : null,
+            parseNotice ? h('div', { className: 'notice warn', role: 'status', 'aria-label': '原始用例记录格式说明' },
+              h('strong', null, parseNotice.summary), h('p', null, parseNotice.detail),
+              h('details', null, h('summary', null, '解析说明'),
+                (item.record_parse.diagnostics ?? []).map((entry, index) => h('p', { key: index },
+                  Number.isInteger(entry.line) && Number.isInteger(entry.column) ? `原文第 ${entry.line} 行、第 ${entry.column} 列：` : '', entry.message)))) : null,
+            !parseNotice && titlePresentation.issue ? h('div', { className: 'notice warn', role: 'status' }, titlePresentation.issue, '，请查看原始用例记录。') : null,
+            titlePresentation.original !== titlePresentation.title ? h('details', { className: 'pangea-basis-original' }, h('summary', null, '标题原文'), renderReadableBody(titlePresentation.original)) : null,
+          ),
           controls,
           h('div', { className: 'b05-case-layout' },
             h('main', null,
@@ -8160,7 +8159,10 @@ window.__ModuleLoader__.load({
       const flowScreen = screen.type === 'flows' && pageMode === 'analysis' && (selectedTask || current)
       const resultScreen = ['risks', 'risk', 'cases', 'case', 'coverage-cases'].includes(screen.type) && pageMode === 'analysis' && (selectedTask || current)
       const rootClassName = `pangea-companion${screen.type === 'home' ? ' b06-home-screen' : ''}${screen.type === 'tasks' || screen.type === 'injection' ? ' b03-task-screen' : ''}${screen.type === 'overview' || flowScreen || resultScreen ? ' b03-overview-screen' : ''}${flowScreen ? ' b04-flow-screen' : ''}${resultScreen ? ' b05-result-screen' : ''}`
-      const rootStyle = screen.type === 'home' || screen.type === 'tasks' || screen.type === 'injection' || screen.type === 'environment' || flowScreen || resultScreen ? { ...styles.root, height: 'auto', minHeight: '100%', overflow: 'visible', background: '#f7f7f5', color: '#25292e', fontFamily: 'var(--pangea-font, "Segoe UI", "Microsoft YaHei UI", sans-serif)', fontSynthesis: 'none', WebkitFontSmoothing: 'auto', textRendering: 'auto' } : styles.root
+      const groupedScreen = pageMode === 'analysis' || pageMode === 'home' ? screen.type : undefined
+      const rootStyle = screen.type === 'environment'
+        ? { ...styles.root, height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'auto' }
+        : screen.type === 'home' || screen.type === 'tasks' || screen.type === 'injection' || flowScreen || resultScreen ? { ...styles.root, height: 'auto', minHeight: '100%', overflow: 'visible', fontSynthesis: 'none', WebkitFontSmoothing: 'antialiased', textRendering: 'auto' } : styles.root
       const flowTargetLabel = taskDisplayName(selectedTask, current)
       const resultScopeLabel = [selectedTask?.repository || current?.repository || '当前仓库',
         selectedTask?.source_scope?.join('、')].filter(Boolean).join(' / ')
@@ -8169,19 +8171,16 @@ window.__ModuleLoader__.load({
         pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: '业务流程', ui: ctx.pangea?.ui, onBack: flowBranchDetail ? () => { setFlowBranchDetail(''); setBranchSelection('') } : () => jump('tasks'), actions: h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析原文') }), navigation) : null
       const resultHeader = resultScreen ? h(React.Fragment, null,
         pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: ['cases', 'coverage-cases'].includes(screen.type) ? '测试用例' : screen.type === 'case' ? '用例详情' : screenTitle, ui: ctx.pangea?.ui, onBack: ['risk', 'case', 'coverage-cases'].includes(screen.type) ? goBack : () => jump('tasks'), backLabel: screen.type === 'case' ? '返回用例' : screen.type === 'risk' ? '返回风险' : '返回任务列表', actions: derivationButton(screen.type === 'case' ? caseById.get(screen.id) : screen.type === 'risk' ? riskById.get(screen.id) : undefined) }), navigation) : null
-      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', style: styles.root }, h('style', null, panelCss), monitorPersistenceNotice, renderSourceFirstWorkflow())
-      return h('div', { ref: panelRootRef, className: rootClassName, style: rootStyle, role: 'region', 'aria-label': pageMode === 'home' ? 'PANGEA 测试工作台' : pageMode === 'analysis' ? 'PANGEA 分析' : pageMode === 'injection' ? 'PANGEA 代码打桩' : 'PANGEA 真机核验' },
+      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, h('style', null, panelCss), monitorPersistenceNotice, renderSourceFirstWorkflow())
+      return h('div', { ref: panelRootRef, className: rootClassName, 'data-workflow': groupedScreen, style: rootStyle, role: 'region', 'aria-label': pageMode === 'home' ? 'PANGEA 测试工作台' : pageMode === 'analysis' ? 'PANGEA 分析' : pageMode === 'injection' ? 'PANGEA 代码打桩' : 'PANGEA 真机核验' },
         h('style', null, panelCss),
         taskActionDialog ? h(TaskLifecycleDialog, { state: { ...taskActionDialog, task: taskItems.find(task => task.task_id === taskActionDialog.task.task_id && task.attempt_id === taskActionDialog.task.attempt_id) ?? taskActionDialog.task }, onRefresh: () => { void loadWorkbench({ background: true }) },
           onClose: () => { if (!taskActionDialog.busy) setTaskActionDialog(null) }, onConfirm: () => { void confirmTaskAction() } }) : null,
         derivation ? h(RunDerivationDialog, { state: derivation, onChange: draft => setDerivation(value => value && ({ ...value, draft })),
           onClose: closeDerivation, onSubmit: input => { void submitDerivation(input) }, onRetry: () => { void openDerivation(null, derivation) } }) : null,
         ['injection', 'home', 'tasks', 'create', 'environment', 'repository-import', 'report', 'run-record'].includes(screen.type) || (screen.type === 'overview' && selectedTask) || flowScreen || resultScreen ? null : header,
-        h('div', { className: 'pangea-content', style: screen.type === 'home' || screen.type === 'injection' ? { padding: '24px 31px 30px', maxWidth: 'none', margin: 0 }
-            : screen.type === 'tasks' ? { padding: '25px 31px 27px', maxWidth: 'none', margin: 0 }
-              : (screen.type === 'overview' && selectedTask) || flowScreen || resultScreen ? { padding: '24px 31px 27px', maxWidth: 'none', margin: 0 }
-              : screen.type === 'report' ? { padding: '25px 31px 27px', maxWidth: 'none', margin: 0 }
-                : ['environment', 'repository-import', 'create'].includes(screen.type) ? { padding: 0 } : styles.content }, monitorPersistenceNotice, flowHeader, resultHeader, actionFeedback, errorNotice, contentBody))
+        h('div', { className: 'pangea-content', style: screen.type === 'injection' ? { padding: '24px 31px 30px' }
+          : screen.type === 'environment' ? { padding: 0, flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : undefined }, monitorPersistenceNotice, flowHeader, resultHeader, actionFeedback, errorNotice, contentBody))
     }
 
     function apply(ctx) {

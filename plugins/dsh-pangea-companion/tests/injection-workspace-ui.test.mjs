@@ -73,6 +73,59 @@ test('打桩总览、核验来源及出包查询', async t => {
       assert.equal(field('打桩任务列表').querySelectorAll('tbody tr').length, 1)
     })
 
+    await t.test('队列切换与摘要页签不发请求，同名任务按 Run 区分，返回保留检索和选中位置', async () => {
+      const queueRef = { current: null }
+      const details = []
+      const props = { queueRef, cwd: '/one', onOpen: row => details.push(row.run_id) }
+      answer = () => response({ tasks: [
+        { ...task, run_id: 'alpha', latest_pushed_build: older, latest_attempt: older },
+        { ...task, run_id: 'beta', latest_pushed_build: modern, latest_attempt: modern },
+        { ...task, run_id: 'gamma', name: '其他用例' },
+      ] })
+      const label = '打桩任务概览'
+      await render(Home, { ...props, key: 'queue' })
+      const offset = requests.length
+      await change('搜索打桩任务', task.name)
+      const picks = () => [...field('打桩任务列表').querySelectorAll('[aria-pressed]')]
+      assert.equal(picks().length, 2)
+      assert.match(field(label).textContent, /old/)
+      await act(async () => picks()[1].click())
+      assert.equal(picks()[1].getAttribute('aria-pressed'), 'true')
+      assert.match(field(label).textContent, /new/)
+      assert.doesNotMatch(field(label).textContent, /old|全部通过/)
+      await click('构建')
+      assert.match(field(label).textContent, /构建信息.*new/)
+      await click('核验')
+      assert.match(field(label).textContent, /核验记录.*new/)
+      assert.equal(requests.length, offset)
+      await click('任务详情')
+      assert.deepEqual(details, ['beta'])
+      await render(Home, { ...props, key: 'return' })
+      assert.equal(field('搜索打桩任务').value, task.name)
+      assert.equal(picks()[1].getAttribute('aria-pressed'), 'true')
+      assert.match(field(label).textContent, /核验记录.*new/)
+      await render(Home, { ...props, cwd: '/other', key: 'other' })
+      assert.equal(field('搜索打桩任务').value, '')
+      assert.equal(picks()[0].getAttribute('aria-pressed'), 'true')
+      assert.match(field(label).textContent, /打桩流程.*old/)
+      await change('搜索打桩任务', '没有匹配的任务')
+      assert.equal(field(label), null)
+      assert.match(container.textContent, /没有符合筛选/)
+    })
+
+    await t.test('不可读任务仍能定位，不展示前一条的构建或核验操作', async () => {
+      answer = () => response({ tasks: [task, { id: 'bad', run_id: 'broken', status: 'unreadable', error: '任务记录损坏' }] })
+      await render(Home, { key: 'unreadable-task', onOpen: () => assert.fail('不应跳转') })
+      await act(async () => field('预览 bad').click())
+      assert.match(field('打桩任务概览').textContent, /任务记录损坏/)
+      assert.equal(button('构建').disabled, true)
+      assert.equal(button('核验').disabled, true)
+      assert.doesNotMatch(field('打桩任务概览').textContent, /查看详情|去核验|选入出包/)
+      await act(async () => field('预览 ' + task.name).click())
+      assert.match(field('打桩任务概览').textContent, /未出包/)
+      assert.equal(button('构建').disabled, false)
+    })
+
     await t.test('最近一次失败与上次通过分开显示，失败重试保留已加载记录', async () => {
       answer = () => response({ tasks: [{ ...task, latest_attempt: { build_id: 'newer', status: 'failed' },
         latest_pushed_build: modern, passed_count: 2, verified_count: 2 }] })

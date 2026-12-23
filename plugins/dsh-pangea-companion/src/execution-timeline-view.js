@@ -16,7 +16,7 @@ export function createExecutionTimelineView(React) {
   const labels = { running: '执行中', finished: '执行结束', paused: '已暂停', unknown: '边界未知' }
   const time = value => Number.isFinite(value) ? new Date(value).toLocaleTimeString('zh-CN', { hour12: false }) : '未知'
   const preciseTime = value => Number.isFinite(value) ? new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, fractionalSecondDigits: 3 }) : '未知'
-  return function ExecutionTimelineView({ timeline, stale = false, onSession }) {
+  return function ExecutionTimelineView({ timeline, stale = false, onSession, children }) {
     const [now, setNow] = React.useState(Date.now())
     const [eventSelection, setEventSelection] = React.useState(null)
     React.useEffect(() => {
@@ -38,7 +38,7 @@ export function createExecutionTimelineView(React) {
     const selectedEvents = selectedLane ? (selectedLane.events ?? []).filter(event => Number.isFinite(event.at_ms) && (!eventSelection.events || eventSelection.events.some(key => key === `${event.seq}:${event.at_ms}:${event.kind}`))) : []
     const eventKey = event => `${event.seq}:${event.at_ms}:${event.kind}`
     return h('section', { className: 'pangea-execution-timeline', 'aria-label': '执行与 Agent 会话时间轴' },
-      h('div', { className: 'pangea-timeline-heading' }, h('h3', null, '执行与 Agent 会话时间轴'), h('span', null, live ? '实时 · 当前时间线' : stale ? '读取中断 · 保留最后观测' : '历史记录')),
+      h('div', { className: 'pangea-timeline-heading' }, h('h3', null, '执行与 Agent 会话时间轴'), h('span', null, live ? '实时 · 当前时间线' : stale ? '读取中断 · 保留最后观测' : '历史记录'), children),
       h('p', { className: 'small muted' }, '横条表示已记录的执行区间，空白表示没有已知执行区间。相邻事件合并显示，可展开查看。'),
       !lanes.length ? h('p', { role: 'status', className: 'small muted' }, '尚无可读取的时间轴记录；仍可使用 Agent 会话管理查看已有内容。') : h('div', { className: 'pangea-timeline-scroll', tabIndex: 0, role: 'region', 'aria-label': '执行泳道横向浏览' },
         h('div', { className: 'pangea-timeline-grid' },

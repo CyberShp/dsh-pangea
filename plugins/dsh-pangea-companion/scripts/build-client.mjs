@@ -22,6 +22,7 @@ const SHARED = [
   ['__verificationEvidence', 'src/verification-evidence.js'],
   ['__faultInjectionCandidates', 'src/fault-injection-candidates.js'],
   ['__faultInjectionView', 'src/fault-injection-view.js'],
+  ['__verificationDeviceArt', 'src/verification-device-art.js'],
   ['__liveVerificationView', 'src/live-verification-view.js'],
   ['__riskIncrementalInsights', 'src/risk-and-incremental-insights.js'],
   ['__reviewPresentation', 'src/review-presentation.js'],

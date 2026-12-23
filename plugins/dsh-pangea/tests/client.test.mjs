@@ -49,6 +49,8 @@ async function assistantHeaderHarness(context) {
         tree, text: text(tree),
         select: nodes.find(node => node.type === 'select'),
         create: nodes.find(node => node.type === 'button' && 'data-pangea-assistant-new' in node.props),
+        contextToggle: nodes.find(node => 'data-pangea-assistant-context-toggle' in node.props),
+        contextPanel: nodes.find(node => 'data-pangea-assistant-right' in node.props),
         analysisRecord: nodes.find(node => 'data-pangea-assistant-analysis-record' in node.props),
         feedback: nodes.find(node => 'data-pangea-assistant-feedback' in node.props),
         options: nodes.filter(node => node.type === 'option').map(text),
@@ -56,6 +58,20 @@ async function assistantHeaderHarness(context) {
     },
   }
 }
+
+test('discussion context can be expanded on compact screens without changing the conversation', async () => {
+  const harness = await assistantHeaderHarness({
+    taskId: 'extended-title', activeConversationKind: 'assistant', activeConversationId: 'notes',
+    conversations: [{ conversation_id: 'notes', kind: 'assistant', title: '接入条件' }],
+  })
+  for (const expanded of [false, true, false]) {
+    const view = harness.render()
+    assert.equal(view.contextToggle.props['aria-expanded'], expanded)
+    assert.equal(view.contextPanel.props['data-expanded'], expanded)
+    assert.equal(view.select.props.value, 'notes')
+    view.contextToggle.props.onClick()
+  }
+})
 
 test('assistant survives returning from a Run to an empty task context', async () => {
   const harness = await assistantHeaderHarness({ taskId: 'run-task', taskTitle: '当前分析' })
@@ -352,6 +368,25 @@ async function updateSettingsPageHarness(updateStatus, options = {}) {
   }
   return { ...render(), calls, statusReads, state, render, mountEffects }
 }
+
+test('settings overview groups related controls and keeps MCP and Skills independently reachable', async () => {
+  const view = await updateSettingsPageHarness({ phase: 'idle' }, { section: 'general' })
+  const groups = view.nodes.filter(node => node.type === 'section' && node.props['aria-label'])
+  assert.deepEqual(groups.map(group => [group.props['aria-label'], group.children.map(row => row.props['data-icon'])]), [
+    ['执行器和模型', ['Activity', 'Cpu']],
+    ['工具与技能', ['Plug', 'BookOpen']],
+    ['版本', ['PackageCheck']],
+  ])
+  const select = (nodes, label) => nodes.find(node => node.type === 'button' && node.children.includes(label)).props.onClick()
+  for (const [action, label, section] of [['管理 MCP 服务', 'MCP 服务', 'mcp'], ['管理 Skills', 'Skills 管理', 'skills']]) {
+    select(view.render().nodes, action)
+    const next = view.render()
+    assert.equal(next.nodes.find(node => node.type?.name === 'ExtensionSettings').props.section, section)
+    assert.ok(next.nodes.find(node => node.props['aria-current'] === 'page').children.includes(label))
+    select(next.nodes, '概览')
+  }
+  assert.deepEqual(view.calls, [])
+})
 
 test('intranet update page has no network configuration entry even on older bridges', async () => {
   for (const phase of ['idle', 'checking', 'error', 'downloaded']) {
