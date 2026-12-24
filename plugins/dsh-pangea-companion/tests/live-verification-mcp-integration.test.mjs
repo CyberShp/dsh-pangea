@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
+import { createServer as createTcpServer } from 'node:net'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -10,6 +11,8 @@ import { createInterface } from 'node:readline'
 import test from 'node:test'
 import ssh2 from 'ssh2'
 
+import { createSshMcpGateway } from '../src/ssh-mcp.js'
+import { EnvironmentStore } from '../src/execution/environment.js'
 import { PangeaSshRuntime } from '../src/execution/ssh.js'
 import { createLiveVerificationRunner, LiveVerificationService } from '../src/live-verification.js'
 
@@ -51,7 +54,7 @@ async function runTools({ pangeaVerificationMcp: server, prompt, scratchDirector
 async function withPeer({ server, scratchDirectory, signal }, exercise) {
   const child = spawn(server.command, server.args, {
     cwd: scratchDirectory, signal, timeout: 15_000, stdio: ['pipe', 'pipe', 'inherit'],
-    env: { ...process.env, ...Object.fromEntries(server.env.map(({ name, value }) => [name, value])) },
+    env: { ...process.env, ...(Array.isArray(server.env) ? Object.fromEntries(server.env.map(({ name, value }) => [name, value])) : server.env) },
   })
   const closed = once(child, 'close')
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
@@ -84,17 +87,7 @@ async function withPeer({ server, scratchDirectory, signal }, exercise) {
   }
 }
 
-test('one SSH login covers preflight, MCP batch with distinct receipts and host cleanup', async t => {
-  const dataRoot = await mkdtemp(path.join(tmpdir(), 'live MCP 空格 '))
-  const previous = process.env.PANGEA_LOCAL_SKILLS_ROOT
-  process.env.PANGEA_LOCAL_SKILLS_ROOT = path.join(dataRoot, 'skills')
-  t.after(async () => {
-    if (previous === undefined) delete process.env.PANGEA_LOCAL_SKILLS_ROOT
-    else process.env.PANGEA_LOCAL_SKILLS_ROOT = previous
-    await rm(dataRoot, { recursive: true, force: true })
-  })
-  await mkdir(path.join(dataRoot, '.agents', 'pangea'), { recursive: true })
-  await writeFile(path.join(dataRoot, '.agents', 'pangea', 'dsh.md'), '# fixture\n')
+async function loopbackSsh(t) {
   const commands = [], auth = []
   let connections = 0
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
@@ -120,6 +113,23 @@ test('one SSH login covers preflight, MCP batch with distinct receipts and host 
   const env = { id: 'fixture', name: 'loopback', array: {
     ip: '127.0.0.1', port: server.address().port, username: 'tester', auth_kind: 'password',
   } }
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  return { env, commands, auth, get connections() { return connections } }
+}
+
+test('one SSH login covers preflight, MCP batch with distinct receipts and host cleanup', async t => {
+  const dataRoot = await mkdtemp(path.join(tmpdir(), 'live MCP 空格 '))
+  const previous = process.env.PANGEA_LOCAL_SKILLS_ROOT
+  process.env.PANGEA_LOCAL_SKILLS_ROOT = path.join(dataRoot, 'skills')
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PANGEA_LOCAL_SKILLS_ROOT
+    else process.env.PANGEA_LOCAL_SKILLS_ROOT = previous
+    await rm(dataRoot, { recursive: true, force: true })
+  })
+  await mkdir(path.join(dataRoot, '.agents', 'pangea'), { recursive: true })
+  await writeFile(path.join(dataRoot, '.agents', 'pangea', 'dsh.md'), '# fixture\n')
+  const fixture = await loopbackSsh(t)
+  const { env, commands, auth } = fixture
   const environments = {
     get: async () => env, getResolved: async () => ({ ...env, array: { ...env.array, password: 'fixture-pass' } }),
   }
@@ -132,7 +142,6 @@ test('one SSH login covers preflight, MCP batch with distinct receipts and host 
   t.after(async () => {
     await service.dispose()
     await ssh.dispose()
-    await new Promise(resolve => server.close(resolve))
   })
   const task = await service.start({
     dataRoot, cwd: dataRoot, mode: 'case', environment_id: env.id, provider_id: 'pangea-opencode',
@@ -141,7 +150,7 @@ test('one SSH login covers preflight, MCP batch with distinct receipts and host 
   await Promise.all([...service.active.values()].map(item => item.done))
   const { task: done, transcript } = await service.get(dataRoot, task.id)
   assert.equal(done.status, 'completed', done.error)
-  assert.equal(connections, 1)
+  assert.equal(fixture.connections, 1)
   assert.deepEqual(auth, ['password'])
   assert.deepEqual(commands, ['preflight', 'anytest inspect fixture', 'echo first', 'echo second', "diagsh '--attach=*12' --cmd='finish fixture'"])
   assert.equal(done.gateway_calls_used, 3)
@@ -222,4 +231,129 @@ test('stdio validates batches, preserves failure receipts and drains accepted wo
     assert.notEqual(rows[0].command_id, rows[1].command_id)
     assert.deepEqual(sent.slice(before), ["diagsh '--attach=*21' --cmd='one'", "diagsh '--attach=*21' --cmd='failed'"])
   })
+})
+
+test('built-in SSH MCP uses the selected encrypted environment and shares verification locks, never verification tools', { timeout: 15000 }, async t => {
+  const scratchDirectory = await mkdtemp(path.join(tmpdir(), 'SSH 环境 '))
+  t.after(() => rm(scratchDirectory, { recursive: true, force: true }))
+  const { env, commands } = await loopbackSsh(t)
+  const store = new EnvironmentStore(path.join(scratchDirectory, 'env.json'), { platform: 'linux' })
+  const saved = await store.save({ ...env, array: { ...env.array, password: 'fixture-pass', protected: { mgmt_nics: ['mgmt0'] } } })
+  const ssh = new PangeaSshRuntime(store)
+  const service = new LiveVerificationService({ environments: store, ssh })
+  const gateway = createSshMcpGateway({}, store, ssh, service)
+  t.after(async () => { await gateway.dispose(); await service.dispose(); await ssh.dispose() })
+  let enabled = true
+  const binding = { environmentId: saved.id, environmentUpdatedAt: saved.updated_at, scope: 'analysis', isEnabled: async () => enabled }
+  for (const override of [{ scope: 'other' }, { environmentUpdatedAt: 'older' }, { environmentId: 'unknown' }, { isEnabled: async () => false }]) {
+    assert.equal(await gateway.bind({ ...binding, ...override }), undefined)
+  }
+  const server = await gateway.bind(binding)
+  const other = await gateway.bind({ ...binding, scope: 'assistant' })
+  assert.equal(server.env.PANGEA_SSH_URL, other.env.PANGEA_SSH_URL)
+  assert.notEqual(server.env.PANGEA_SSH_TOKEN, other.env.PANGEA_SSH_TOKEN)
+  assert.equal(server.name, 'liveverify')
+  assert.equal(server.transport, 'stdio')
+  assert.doesNotMatch(JSON.stringify(server), /fixture-pass|tester|env\.json/)
+  assert.doesNotMatch(JSON.stringify(server.args), new RegExp(server.env.PANGEA_SSH_TOKEN))
+  const post = (token, extra) => fetch(server.env.PANGEA_SSH_URL + '/exec', {
+    method: 'POST', headers: { authorization: 'Bearer ' + token },
+    body: JSON.stringify({ target: 'array', command: 'echo ignored', ...extra }),
+  })
+  assert.equal((await post('not-authorized')).status, 403)
+  for (const bad of [{ target: 'host' }, { environmentId: 'other' }, { command: '' }, { timeout_ms: -1 }]) {
+    assert.match((await (await post(server.env.PANGEA_SSH_TOKEN, bad)).json()).error, /有效/)
+  }
+  await withPeer({ server, scratchDirectory }, async ({ tools, call }) => {
+    assert.deepEqual(tools.map(row => row.name), ['exec'])
+    assert.deepEqual(tools[0].inputSchema.properties.target.enum, ['array'])
+    const args = { target: 'array', commands: ['echo expected'] }
+    await call('submit_result', { result: { items: [{}] } }, true)
+    await call('exec', { ...args, target: 'host' }, true)
+    await call('exec', { ...args, case_key: 'C-1', step: 1 }, true)
+    for (const command of ['reboot', 'ip link set mgmt0 down']) {
+      assert.equal((await call('exec', { ...args, commands: [command] }, true)).blocked, true)
+    }
+    const locks = service.acquireLocks(saved, 'verification')
+    assert.match((await call('exec', args, true)).error, /正在核验/)
+    service.releaseLocks(locks, 'verification')
+    assert.deepEqual(commands, [])
+    assert.equal((await call('exec', args)).stdout.trim(), 'expected')
+    assert.deepEqual(service.getLocks(), {})
+    enabled = false
+    assert.match((await call('exec', args, true)).error, /授权/)
+    enabled = true
+    const changed = await store.save({ ...saved, array: { ...saved.array, port: saved.array.port + (saved.array.port < 65535 ? 1 : -1) } })
+    assert.notEqual(saved.updated_at, changed.updated_at)
+    assert.equal(await gateway.bind(binding), undefined)
+    assert.match((await call('exec', args, true)).error, /已变化/)
+    assert.deepEqual(commands, ['echo expected'])
+  })
+})
+
+test('SSH gateway masks failures and releases the environment when a pending call is cancelled', { timeout: 10000 }, async t => {
+  const record = { id: 'test', updated_at: 'v1', host: { ip: '192.0.2.10', username: 'user' } }
+  const store = { get: async () => record, getResolved: async () => record }
+  const service = new LiveVerificationService()
+  const started = Promise.withResolvers()
+  const cancelled = Promise.withResolvers()
+  const ssh = {
+    async exec(alias, command, timeout, options) {
+      assert.equal(alias, 'pangea-environment/test/host')
+      assert.equal(options.guard, true)
+      assert.equal(timeout, 30000)
+      if (command !== 'wait') throw new Error('private-key-path')
+      started.resolve()
+      await once(options.signal, 'abort')
+      cancelled.resolve()
+      return { success: false, aborted: true }
+    },
+  }
+  const gateway = createSshMcpGateway({}, store, ssh, service)
+  t.after(() => gateway.dispose())
+  const server = await gateway.bind({ environmentId: 'test', environmentUpdatedAt: 'v1', scope: 'assistant', isEnabled: async () => true })
+  await withPeer({ server }, async ({ send, call }) => {
+    const args = { target: 'host', commands: ['inspect'], timeout_ms: 999999 }
+    assert.match((await call('exec', args, true)).error, /环境管理中测试连接/)
+    assert.deepEqual(service.getLocks(), {})
+    send({ id: 'waiting', method: 'tools/call', params: { name: 'exec', arguments: { ...args, commands: ['wait'] } } })
+    await started.promise
+    const holder = service.getLocks()[record.host.ip]
+    assert.equal(holder.activity, 'SSH MCP · 讨论助手')
+    assert.equal(holder.verify_id, undefined)
+    assert.deepEqual(service.getEnvironmentLock(record.id), holder)
+    assert.throws(() => service.acquireLocks(record, 'conflict'), /SSH MCP · 讨论助手 占用/)
+    send({ method: 'notifications/cancelled', params: { requestId: 'waiting' } })
+    await cancelled.promise
+  })
+  assert.deepEqual(service.getLocks(), {})
+})
+
+test('disposing the SSH gateway releases a lock during SSH login and invalidates the old transport', { timeout: 10000 }, async t => {
+  const listener = createTcpServer(socket => socket.resume())
+  listener.listen(0, '127.0.0.1')
+  await once(listener, 'listening')
+  const env = { id: 'stall', updated_at: 'v1', host: {
+    ip: '127.0.0.1', port: listener.address().port, username: 'tester', password: 'fixture-pass',
+  } }
+  const store = { get: async () => env, getResolved: async () => env }
+  const service = new LiveVerificationService()
+  const gateway = createSshMcpGateway({}, store, new PangeaSshRuntime(store), service)
+  t.after(async () => { await gateway.dispose(); listener.close() })
+  const binding = { environmentId: env.id, environmentUpdatedAt: env.updated_at, scope: 'assistant', isEnabled: async () => true }
+  const server = await gateway.bind(binding)
+  const accepted = once(listener, 'connection')
+  const request = fetch(server.env.PANGEA_SSH_URL + '/exec', {
+    method: 'POST', headers: { authorization: 'Bearer ' + server.env.PANGEA_SSH_TOKEN },
+    body: JSON.stringify({ target: 'host', command: 'echo ignored' }),
+  }).catch(() => null)
+  const [socket] = await accepted
+  const closed = once(socket, 'close')
+  assert.ok(service.getEnvironmentLock(env.id))
+  await gateway.dispose()
+  await closed
+  await request
+  assert.deepEqual(service.getLocks(), {})
+  const reopened = await gateway.bind(binding)
+  assert.notEqual(reopened.env.PANGEA_SSH_TOKEN, server.env.PANGEA_SSH_TOKEN)
 })

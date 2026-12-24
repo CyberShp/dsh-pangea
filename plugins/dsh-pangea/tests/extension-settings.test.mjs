@@ -5,7 +5,7 @@ import vm from 'node:vm'
 
 // Render the built product page and use an in-memory Desktop bridge. Nothing
 // here reads user settings, imports a real folder, or starts an MCP process.
-test('Desktop settings routes, editing, independent scopes, and safe previews', async t => {
+async function renderSettings(t, fetch) {
   let Window, React, createRoot
   try {
     ;({ Window } = await import('happy-dom'))
@@ -42,8 +42,14 @@ test('Desktop settings routes, editing, independent scopes, and safe previews', 
         case 'saveServer':
           snapshot.servers = [action.server]
           break
+        case 'setSshEnvironment':
+          snapshot.ssh = {
+            environmentId: action.environmentId, environmentUpdatedAt: action.environmentUpdatedAt, analysis: false, assistant: false,
+          }
+          break
         case 'setScope':
-          snapshot[action.kind === 'server' ? 'servers' : 'skills'].find(item => item.name === action.name)[action.scope] = action.enabled
+          if (action.kind === 'ssh') snapshot.ssh[action.scope] = action.enabled
+          else snapshot[action.kind === 'server' ? 'servers' : 'skills'].find(item => item.name === action.name)[action.scope] = action.enabled
           break
         case 'importSkill':
           snapshot.skills.push({ source: 'managed', name: 'review', path: '/private/review/SKILL.md', description: '代码检查', analysis: false, assistant: false })
@@ -64,7 +70,7 @@ test('Desktop settings routes, editing, independent scopes, and safe previews', 
   let plugin, service
   const source = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8')
   window.__ModuleLoader__ = { load(spec) { plugin = spec.factory(id => id === 'react' ? React : {}) } }
-  vm.runInNewContext(source, { window, console, CustomEvent: window.CustomEvent, dshDesktop: bridge })
+  vm.runInNewContext(source, { window, console, CustomEvent: window.CustomEvent, dshDesktop: bridge, fetch, AbortSignal })
   plugin.apply({
     betterSidebar: { subscribe() { return () => {} }, getTab() {}, registerTab() { return () => {} } },
     provide(_key, api) { service = api },
@@ -107,7 +113,15 @@ test('Desktop settings routes, editing, independent scopes, and safe previews', 
     assert.equal(container.querySelector('[role=alert]').textContent, '配置已变化，请刷新。')
     failChange = false
   }
+  return { click, change, states, checkScopes, container, snapshot, actions, failTest: () => { failTest = true } }
+}
+
+test('Desktop settings routes, editing, independent scopes, and safe previews', async t => {
+  const app = await renderSettings(t)
+  if (!app) return
+  const { click, change, states, checkScopes, container, snapshot, actions } = app
   await click('管理 MCP 服务')
+  assert.doesNotMatch(container.textContent, /SSH MCP/)
   await click('添加服务')
   await change('服务名称', 'docs')
   await change('启动命令', 'node')
@@ -125,7 +139,7 @@ test('Desktop settings routes, editing, independent scopes, and safe previews', 
   await checkScopes()
   await click('测试连接')
   assert.match(container.textContent, /docs_search/)
-  failTest = true
+  app.failTest()
   await click('测试连接')
   assert.doesNotMatch(container.textContent, /docs_search/)
   assert.match(container.textContent, /测试失败/)
@@ -159,4 +173,79 @@ test('Desktop settings routes, editing, independent scopes, and safe previews', 
   await click('移除')
   await click('确认移除')
   assert.equal(snapshot.servers.length, 0)
+})
+
+test('built-in SSH uses saved direct endpoints only and keeps verification independent', async t => {
+  const requests = []
+  let environments = []
+  const app = await renderSettings(t, async (path, { body, redirect }) => {
+    const request = body && JSON.parse(body)
+    requests.push({ path, request, redirect })
+    if (!environments || request?.endpoint.kind === 'array') throw new Error('sensitive-ssh-error')
+    return { ok: true, json: async () => request ? { result: { connected: true } } : { environments } }
+  })
+  if (!app) return
+  const { click, change, states, container, snapshot, actions } = app
+  snapshot.ssh = { environmentId: '', environmentUpdatedAt: '', analysis: false, assistant: false }
+  const switches = () => [...container.querySelectorAll('[role="switch"]')].map(el => el.disabled)
+  const card = () => container.querySelector('article[aria-label="SSH MCP"]')
+  await click('Skills 管理')
+  assert.equal(requests.length, 0)
+  await click('MCP 服务')
+  assert.match(card().textContent, /内置.*liveverify/)
+  assert.doesNotMatch(card().textContent, /编辑|移除/)
+  assert.match(card().textContent, /环境管理/)
+  assert.deepEqual(switches(), [true, true])
+  assert.equal(actions.length, 0)
+  environments = [
+    { id: 'legacy', name: '别名环境', host: { legacy_alias: 'old' } },
+    { id: 'lab', name: '双端', updated_at: '2026-12-21T00:00:00.000Z', host: { ip: '192.0.2.1', key_path: 'sensitive-key' }, array: { ip: '192.0.2.2' } },
+    { id: 'host', name: '单主机', updated_at: '2026-12-22T00:00:00.000Z', host: { ip: '192.0.2.3' } },
+  ]
+  await click('刷新')
+  assert.doesNotMatch(card().textContent, /别名环境|sensitive|192\.0\.2\./)
+  assert.match(card().textContent, /双端 · 测试主机、存储阵列/)
+  await change('SSH 环境', 'lab')
+  assert.deepEqual(actions.at(-1), { type: 'setSshEnvironment', environmentId: 'lab', environmentUpdatedAt: '2026-12-21T00:00:00.000Z', revision: '0' })
+  assert.deepEqual(states(), [false, false])
+  await click('分析执行器')
+  assert.deepEqual(actions.at(-1), { type: 'setScope', kind: 'ssh', name: 'liveverify', scope: 'analysis', enabled: true, revision: '1' })
+  assert.deepEqual(states(), [true, false])
+  await click('讨论助手')
+  assert.deepEqual(states(), [true, true])
+  assert.equal(requests.length, 2)
+  await click('测试 SSH 连接')
+  assert.deepEqual(requests.slice(-2), ['host', 'array'].map(kind => ({
+    path: '/api/pangea-companion/environments', request: { action: 'test', endpoint: { environment_id: 'lab', kind } }, redirect: 'error',
+  })))
+  assert.match(card().textContent, /测试主机已连接.*存储阵列连接失败/)
+  assert.doesNotMatch(card().textContent, /sensitive/)
+  await change('SSH 环境', 'host')
+  assert.doesNotMatch(card().textContent, /已连接|连接失败/)
+  assert.deepEqual(states(), [false, false])
+  await click('讨论助手')
+  await click('测试 SSH 连接')
+  assert.equal(requests.length, 5)
+  assert.equal(requests.at(-1).request.endpoint.environment_id, 'host')
+  environments[2].updated_at = '2026-12-23T00:00:00.000Z'
+  await click('刷新')
+  assert.match(card().textContent, /配置已更新/)
+  assert.deepEqual(switches(), [true, false])
+  await change('SSH 环境', 'host')
+  assert.equal(actions.at(-1).environmentUpdatedAt, '2026-12-23T00:00:00.000Z')
+  assert.deepEqual(states(), [false, false])
+  await click('分析执行器')
+  environments = null
+  await click('刷新')
+  assert.match(card().textContent, /刷新重试/)
+  assert.doesNotMatch(card().textContent, /sensitive/)
+  assert.deepEqual(switches(), [false, true])
+  environments = []
+  await click('刷新')
+  assert.match(card().textContent, /原环境已删除/)
+  await click('分析执行器')
+  assert.deepEqual(states(), [false, false])
+  await change('SSH 环境', '')
+  assert.equal(actions.at(-1).environmentId, '')
+  assert.equal(actions.at(-1).environmentUpdatedAt, '')
 })

@@ -47,6 +47,36 @@ function createExtensionSettings(React, icon) {
   const note = text => h('p', { className: 'settings-form-note' }, text)
   const pairs = values => Object.entries(values ?? {}).map(([key, value]) => `${key}=${value}`).join('\n')
 
+  const environmentApi = '/api/pangea-companion/environments'
+  const targetNames = { host: '测试主机', array: '存储阵列' }
+
+  async function listSshEnvironments() {
+    try {
+      const response = await fetch(environmentApi, { redirect: 'error', signal: AbortSignal.timeout(8000) })
+      if (!response.ok) return null
+      const { environments } = await response.json()
+      // Keep only the selector and endpoint kinds. Credentials stay in Companion.
+      return environments.map(env => ({
+        id: env.id, name: env.name, updatedAt: env.updated_at || '',
+        targets: Object.keys(targetNames).filter(kind => env[kind]?.ip),
+      })).filter(item => item.targets.length)
+    } catch {
+      return null
+    }
+  }
+
+  async function checkSshTarget(environmentId, kind) {
+    try {
+      const response = await fetch(environmentApi, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'test', endpoint: { environment_id: environmentId, kind } }),
+      })
+      if (response.ok && (await response.json()).result?.connected === true) return targetNames[kind] + '已连接'
+    } catch { /* Never render raw SSH errors, which may include connection details. */ }
+    return targetNames[kind] + '连接失败，请在环境管理中检查连接'
+  }
+
   function parsePairs(text, label) {
     const result = Object.create(null)
     for (const line of text.split(/\r?\n/)) {
@@ -142,6 +172,12 @@ function createExtensionSettings(React, icon) {
     const [removing, setRemoving] = React.useState(null)
     const [detail, setDetail] = React.useState(null)
     const [tests, setTests] = React.useState(new Map())
+    const [environments, setEnvironments] = React.useState([])
+    const [sshResult, setSshResult] = React.useState('')
+    const ssh = mcp && snapshot?.ssh
+    const saved = ssh && environments?.find(item => item.id === ssh.environmentId)
+    const selected = saved && saved.updatedAt === ssh.environmentUpdatedAt ? saved : null
+    const stale = ssh?.environmentId && !selected
     const locked = React.useRef(false)
     const supported = ['listExtensions', 'changeExtensions', mcp ? 'testExtensionServer' : 'readExtensionSkill']
       .every(method => typeof bridge?.[method] === 'function')
@@ -164,7 +200,10 @@ function createExtensionSettings(React, icon) {
       }
     }
     const reload = () => run('load', async () => {
-      setSnapshot(await bridge.listExtensions())
+      const next = await bridge.listExtensions()
+      setSnapshot(next)
+      setSshResult('')
+      if (mcp && next.ssh) setEnvironments(await listSshEnvironments())
       setTests(new Map())
       setDetail(null)
       setRemoving(null)
@@ -177,6 +216,7 @@ function createExtensionSettings(React, icon) {
       setSnapshot(next)
       setRemoving(null)
       if (action.type !== 'setScope') setDetail(null)
+      if (action.type === 'setSshEnvironment') setSshResult('')
       if (action.type === 'saveServer' || action.type === 'removeServer') {
         setEditor(null)
         const updated = new Map(tests)
@@ -198,12 +238,55 @@ function createExtensionSettings(React, icon) {
     const action = (label, onClick, style = '', glyph, props = {}) => h('button', {
       type: 'button', className: ('btn ' + style).trim(), onClick, disabled: Boolean(pending), ...props,
     }, glyph && icon(glyph), label)
-    const toggle = (item, [scope, label]) => h('button', {
-      key: scope, type: 'button', className: 'ext-switch', role: 'switch',
-      'aria-checked': item[scope], 'aria-label': item.name + ' · ' + label,
-      disabled: Boolean(pending) || Boolean(item.error && !item[scope]),
-      onClick: () => change({ type: 'setScope', kind: mcp ? 'server' : 'skill', name: item.name, scope, enabled: !item[scope] }, item),
-    }, h('span', { className: 'ext-track', 'aria-hidden': true }), label)
+    const toggle = (item, [scope, label]) => {
+      const kind = item === ssh ? 'ssh' : mcp ? 'server' : 'skill'
+      const name = item === ssh ? 'liveverify' : item.name
+      const unavailable = item === ssh ? !selected : item.error
+      return h('button', {
+        key: scope, type: 'button', className: 'ext-switch', role: 'switch',
+        'aria-checked': item[scope], 'aria-label': (item === ssh ? 'SSH MCP' : name) + ' · ' + label,
+        disabled: Boolean(pending) || Boolean(unavailable && !item[scope]),
+        onClick: () => change({ type: 'setScope', kind, name, scope, enabled: !item[scope] }, item),
+      }, h('span', { className: 'ext-track', 'aria-hidden': true }), label)
+    }
+    const testSsh = () => run('testSsh', async () => {
+      setSshResult('')
+      const results = await Promise.all(selected.targets.map(kind => checkSshTarget(selected.id, kind)))
+      setSshResult(results.join(' · '))
+    }, ssh)
+    const sshCard = () => h('div', { className: 'ext-list panel' },
+      h('article', { className: 'ext-item settings-groups', 'aria-label': 'SSH MCP' },
+        h('div', { className: 'ext-main' },
+          h('div', { className: 'ext-copy' },
+            h('div', { className: 'ext-heading' }, h('h3', null, 'SSH MCP'), h('span', { className: 'badge' }, '内置')),
+            note('真机核验自动使用 liveverify，独立于这两个开关。')),
+          h('div', { className: 'ext-scopes' }, scopes.map(scope => toggle(ssh, scope)))),
+        h('div', { className: 'ext-main', style: { alignItems: 'flex-end' } },
+          h('label', { className: 'ext-field ext-copy', style: { flexBasis: '260px' } }, 'SSH 环境',
+            h('select', {
+              'aria-label': 'SSH 环境', value: stale ? '!stale' : ssh.environmentId,
+              title: selected ? selected.name + ' · ' + selected.id : undefined,
+              disabled: Boolean(pending) || (!environments?.length && !ssh.environmentId),
+              onChange: event => {
+                const environmentId = event.target.value
+                const environmentUpdatedAt = environments?.find(item => item.id === environmentId)?.updatedAt || ''
+                change({ type: 'setSshEnvironment', environmentId, environmentUpdatedAt }, ssh)
+              },
+            },
+            h('option', { value: '' }, '未选择环境'),
+            stale && h('option', { value: '!stale', disabled: true }, saved ? saved.name + ' · 配置已更新' : '原环境不可用'),
+            environments?.map(env => h('option', { key: env.id, value: env.id },
+              env.name + ' · ' + env.targets.map(kind => targetNames[kind]).join('、') + ' · ' + env.id)))),
+          action(pending === 'testSsh' ? '测试中…' : '测试 SSH 连接', testSsh, '', null, { disabled: Boolean(pending) || !selected })),
+        pending === 'load' ? note('正在读取环境…')
+          : !environments ? alert('无法读取 SSH 环境，请刷新重试。')
+          : stale && saved ? alert('SSH 配置已更新，请重新选择环境后启用。')
+          : stale ? alert('原环境已删除或缺少 SSH 直连配置，请重新选择或关闭开关。')
+          : !environments.length ? note('请先在「真机核验」的环境管理中添加测试主机或存储阵列，再刷新此页。')
+          : note('启用后可在所选环境执行 SSH 命令。切换环境会关闭两个开关。'),
+        sshResult && h('p', { role: 'status', className: 'settings-form-note' }, sshResult),
+        error?.item === ssh && alert(error.text)))
+
     const renderItem = item => {
       const writable = mcp || item.source === 'managed'
       const tools = mcp && tests.get(item.name)
@@ -253,16 +336,18 @@ function createExtensionSettings(React, icon) {
         : h(React.Fragment, null,
             !error?.item && alert(error?.text),
             !snapshot && pending && h('p', { role: 'status' }, '正在读取配置…'),
-            snapshot && h('div', { className: 'ext-list panel' },
-              managed.length ? managed.map(renderItem)
-                : h('div', { className: 'settings-empty' },
-                    h('div', { className: 'settings-brand-icon' }, icon(mcp ? 'Plug' : 'BookOpen')),
-                    h('h3', null, mcp ? '尚未添加 MCP 服务' : '尚未导入自定义技能'),
-                    h('p', null, mcp ? '连接本地程序或 HTTP 服务，测试连接后即可查看工具列表。'
-                      : '选择包含 SKILL.md 的可信文件夹。导入后会保留原文件，两个开关默认关闭。'),
-                    add())),
+            snapshot && h('div', { className: 'settings-groups' },
+              ssh && sshCard(),
+              h('div', { className: 'ext-list panel' },
+                managed.length ? managed.map(renderItem)
+                  : h('div', { className: 'settings-empty' },
+                      h('div', { className: 'settings-brand-icon' }, icon(mcp ? 'Plug' : 'BookOpen')),
+                      h('h3', null, mcp ? '尚未添加自定义 MCP 服务' : '尚未导入自定义技能'),
+                      h('p', null, mcp ? '连接本地程序或 HTTP 服务，测试连接后即可查看工具列表。'
+                        : '选择包含 SKILL.md 的可信文件夹。导入后会保留原文件，两个开关默认关闭。'),
+                      add()))),
             Boolean(managed?.length) && note(mcp
-              ? '测试连接会启动本地程序或访问远程服务，仅获取工具列表。工具能否使用还取决于执行器的支持情况。'
+              ? '测试自定义服务时会启动本地程序或访问远程服务，仅获取工具列表。工具能否使用还取决于执行器的支持情况。'
               : '导入时选择包含 SKILL.md 的文件夹。仅导入可信技能，启用前请检查内容。'),
             Boolean(readonly?.length) && h('section', { className: 'ext-readonly' },
               h('h3', null, '内置与本地技能'),

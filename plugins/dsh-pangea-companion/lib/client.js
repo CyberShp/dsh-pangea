@@ -5620,7 +5620,7 @@ window.__ModuleLoader__.load({
           selected && !active && extras.length ? h('small', null, extras.join(' · ')) : null,
           loaded && !active ? hints.fields : null,
           loaded && !active && !environments.length ? h('p', null, '尚未配置测试环境，配置后返回本用例即可。') : null,
-          holder && !active ? h('div', { role: 'status' }, '当前环境正在使用，请等待该任务结束或选择其他环境。') : null,
+          holder && !active ? h('div', { role: 'status' }, holder.activity ? `${holder.activity} 正在使用当前环境，请稍后重试或选择其他环境。` : '当前环境正在使用，请等待该任务结束或选择其他环境。') : null,
           (readError || failure) ? h('div', { role: 'alert' }, readError || failure) : null,
           changed || missingHash || readError || failure ? h('div', { role: 'status' }, changed ? '用例已变更，请刷新原用例后再核验。' : missingHash ? '正在核对所选用例版本。' : '',
             h('button', { type: 'button', className: 'pangea-lv-link', onClick: onReload }, '刷新原用例')) : null,
@@ -6501,7 +6501,7 @@ window.__ModuleLoader__.load({
         const envTable = useTable(envRows, ({ environment: env, holder }, filter, query) =>
           (!filter || Boolean(holder) === (filter === 'occupied')) &&
           (!query || [env.name, env.id, env.host?.ip, env.array?.ip, env.host_alias, env.array_alias, env.notes,
-            env.host?.legacy_alias, env.array?.legacy_alias, holder?.verify_id].join(' ').toLowerCase().includes(query)))
+            env.host?.legacy_alias, env.array?.legacy_alias, holder?.activity, holder?.verify_id].join(' ').toLowerCase().includes(query)))
         const occupied = envRows.filter(row => row.holder).length
         // Only select a visible row. A refresh must not replace a user's preview
         // with an item from a different environment or an earlier filter.
@@ -6567,7 +6567,7 @@ window.__ModuleLoader__.load({
                   h('button', { type: 'button', className: 'lv-btn', disabled: Boolean(holder) || busy, onClick: () => openEditEnvDrawer(env) }, '编辑'),
                   h('button', { type: 'button', className: 'lv-btn danger', disabled: Boolean(holder) || busy, onClick: () => void handleDeleteEnvironment(env.id) }, '删除'))),
               h('dl', null, endpoint('host'), endpoint('array'), fact('备注', env.notes),
-                fact('占用任务', holder?.verify_id && link(holder.verify_id, () => openDetail(holder.verify_id)))),
+                fact('占用任务', holder?.activity || (holder?.verify_id && link(holder.verify_id, () => openDetail(holder.verify_id))))),
               (env.array?.ip || env.host?.ip) ? h('div', { className: 'lv-actions' },
                 env.host?.ip ? h('button', { type: 'button', className: 'lv-btn', onClick: () => void handleTestEndpoint('host', env.id) }, '测主机') : null,
                 env.array?.ip ? h('button', { type: 'button', className: 'lv-btn', onClick: () => void handleTestEndpoint('array', env.id) }, '测阵列') : null) : null),
@@ -6716,7 +6716,7 @@ window.__ModuleLoader__.load({
                     disabled: busy || !createForm.provider_id || !providerRegistered || modelState.status === 'loading',
                     onClick: () => setModelRefresh(value => value + 1),
                   }, '刷新模型')))),
-            lockedHolder ? h('div', { className: 'pangea-lv-banner warn' }, `当前所选环境正被任务 ${lockedHolder.verify_id} 占用，启动将被互斥锁拦截。`) : null,
+            lockedHolder ? h('div', { className: 'pangea-lv-banner warn' }, `当前环境正由 ${lockedHolder.activity || `任务 ${lockedHolder.verify_id}`} 使用，请稍后再启动核验。`) : null,
             hints.fields,
             h('label', { className: 'pangea-lv-field', style: { marginTop: 6 } },
               h('span', null, '本次核验说明（选填）'),

@@ -131,7 +131,7 @@ async function hostByAlias(alias) {
   return host
 }
 
-function endpointHost(endpoint) {
+export function endpointHost(endpoint) {
   const authKind = endpoint.auth_kind === 'key' ? 'key' : 'password'
   return {
     host: endpoint.ip,
@@ -154,7 +154,8 @@ async function resolvedHost(alias, environments) {
   return endpointHost(endpoint)
 }
 
-async function connectHost(host) {
+async function connectHost(host, signal) {
+  signal?.throwIfAborted()
   const config = {
     host: host.host,
     port: host.port ?? 22,
@@ -170,18 +171,28 @@ async function connectHost(host) {
   } else throw new Error('SSH authentication is not configured')
   return await new Promise((resolve, reject) => {
     const client = new Client()
+    const abort = () => fail(signal.reason)
+    const closed = () => fail(new Error('SSH connection closed before authentication'))
+    const cleanup = () => {
+      signal?.removeEventListener('abort', abort)
+      client.removeListener('close', closed)
+      client.removeListener('error', fail)
+      client.on('error', () => {})
+    }
     const fail = error => {
-      client.removeAllListeners()
-      try { client.end() } catch {}
+      cleanup()
+      client.removeAllListeners('ready')
+      client.destroy()
       reject(error)
     }
     client.once('ready', () => {
-      client.removeListener('error', fail)
-      client.on('error', () => {})
+      cleanup()
       resolve(client)
     })
     client.once('error', fail)
-    client.connect(config)
+    client.once('close', closed)
+    signal?.addEventListener('abort', abort, { once: true })
+    try { client.connect(config) } catch (error) { fail(error) }
   })
 }
 
@@ -269,12 +280,13 @@ export class PangeaSshRuntime {
     }
     const started = Date.now()
     const ownedClient = !session
-    const client = session ? await session.getClient() : await (host ? connectHost(host) : connect(alias, this.environments))
+    const client = session ? await session.getClient() : await (host ? connectHost(host, signal) : connect(alias, this.environments))
     return await new Promise((resolve) => {
       let stdout = ''
       let stderr = ''
       let settled = false
       let activeStream = null
+      let timer
       const finish = value => {
         if (settled) return
         settled = true
@@ -292,7 +304,7 @@ export class PangeaSshRuntime {
         if (signal.aborted) { onAbort(); return }
         signal.addEventListener('abort', onAbort, { once: true })
       }
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         try { activeStream?.signal('TERM') } catch {}
         try { activeStream?.close() } catch {}
         finish({ success: false, exit_code: null, timed_out: true, error: 'timeout' })

@@ -54,7 +54,7 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
     confirmed_verdicts: ['A', 'B'].map(id => ({ target_key: id + '-same', verdict: 'blocked' })) }
   const tasks = [live, history, ...Array.from({ length: 21 }, (_, i) => ({ id: 'old-' + i, status: 'failed', error: '读取中断' }))]
   Object.assign(tasks[2], { environment: { id: 'lab1' }, created_at: '2026-01-01T00:00:00Z' })
-  let locks = { 'alias:hostA': { verify_id: live.id }, 'env:lab2': { verify_id: history.id }, '192.0.2.2': { verify_id: live.id } }
+  let locks = { 'alias:hostA': { activity: 'SSH MCP · 分析执行器' }, 'env:lab2': { verify_id: history.id }, '192.0.2.2': { verify_id: live.id } }
   let summary = () => first.promise
   let detail = () => delayed.promise
   const respond = value => new Response(JSON.stringify(value))
@@ -101,6 +101,8 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
   assert.equal(count('environments'), 1, 'immediate navigation should reuse the environment prefetch')
   assert.match(text(), /最近同步/)
   assert.match(text(), /占用中 3/)
+  assert.match(text(), /SSH MCP · 分析执行器/)
+  assert.equal(container.querySelector('tbody tr .lv-lock').querySelectorAll('button').length, 0)
   assert.equal(button('编辑').disabled, true)
   assert.equal(count('all') + count('run-candidates'), 0)
   await click('核验任务')

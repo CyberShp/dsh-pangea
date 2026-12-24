@@ -6,33 +6,39 @@ import { callGateway, execute, failedExecution, showCaseProgress, submitResult }
 import { ARRAY_ROUTES, buildArrayCommand } from './live-array-command.js'
 
 const [, , flag, configPath] = process.argv
-if (flag !== '--config' || !configPath) throw new Error('Expected --config <task gateway>')
-const config = JSON.parse(await readFile(configPath, 'utf8'))
+const sshOnly = flag === '--ssh'
+if (!sshOnly && (flag !== '--config' || !configPath)) throw new Error('Expected --config <task gateway>')
+const config = sshOnly
+  ? { url: process.env.PANGEA_SSH_URL, token: process.env.PANGEA_SSH_TOKEN }
+  : JSON.parse(await readFile(configPath, 'utf8'))
 if (!/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(config.url) || !config.token) throw new Error('Invalid local verification gateway')
 
 const text = { type: 'string', minLength: 1 }
-const target = { type: 'string', enum: ['host', 'array'] }
+const target = { type: 'string', enum: ['host', 'array'].filter(key => !sshOnly || process.env.PANGEA_SSH_TARGETS?.split(',').includes(key)) }
 const positive = { type: 'integer', minimum: 1 }
-const progress = { case_key: text, step: positive }
+const progress = sshOnly ? {} : { case_key: text, step: positive }
 const list = items => ({ type: 'array', items, minItems: 1 })
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
 const script = config.skill_script
 const arrayRoute = config.has_array === true ? { route: { type: 'string', enum: ARRAY_ROUTES }, process_id: positive } : null
-const tools = [
+const execTool = {
+  name: 'exec',
+  description: sshOnly
+    ? '通过 SSH 在所选环境的已配置节点按序执行 commands。host 为主机，array 为阵列。每条最多 30 秒，首错即停。'
+    : '在已连接的节点上按序执行 commands。每条独立回执，首错即停，不要重放已执行部分。' +
+    (script ? '也可只传本次 script 和 params 代替 commands。' : ''),
+  inputSchema: object({
+    target, commands: list(text), timeout_ms: positive, ...progress,
+    ...(script ? { script: { type: 'string', enum: [script.name] }, params: { type: 'object' } } : {}),
+  }, script ? ['target'] : ['target', 'commands']),
+}
+const tools = sshOnly ? [execTool] : [
   ...(arrayRoute ? [{
     name: 'array_command',
     description: '直接执行本次资料中的阵列子命令。pgd 经 anytest，nas/ntt/xnet/nof 经 diagsh 进程 12，fru 经 21。其他进程选 process 并填进程代号 process_id。commands 仅填子命令，每条独立回执，首错即停。变更前登记恢复命令。',
     inputSchema: object({ ...arrayRoute, commands: list(text), timeout_ms: positive, ...progress }, ['route', 'commands']),
   }] : []),
-  {
-    name: 'exec',
-    description: '在已连接的节点上按序执行 commands。每条独立回执，首错即停，不要重放已执行部分。' +
-      (script ? '也可只传本次 script 和 params 代替 commands。' : ''),
-    inputSchema: object({
-      target, commands: list(text), timeout_ms: positive, ...progress,
-      ...(script ? { script: { type: 'string', enum: [script.name] }, params: { type: 'object' } } : {}),
-    }, script ? ['target'] : ['target', 'commands']),
-  },
+  execTool,
   {
     name: 'interactive', description: '在同一终端按顺序发送文本并等待 expect 正则。省略 send 时只等待。',
     inputSchema: object({ target, exchanges: list(object({
@@ -86,9 +92,9 @@ function check(schema, value, key) {
 
 const lifetime = new AbortController()
 async function call({ name, arguments: args = {} }, cancelled) {
-  const signals = { cancelled, disconnected: lifetime.signal }
+  const signals = { cancelled, disconnected: sshOnly ? AbortSignal.any([cancelled, lifetime.signal]) : lifetime.signal }
   const tool = tools.find(item => item.name === name)
-  if (!tool) throw new Error('本次核验未提供此工具')
+  if (!tool) throw new Error(sshOnly ? 'SSH MCP 仅支持 exec' : '本次核验未提供此工具')
   check(tool.inputSchema, args, name)
   const { case_key, step, ...body } = args
   if (name === 'submit_result') return submitResult({ config: configPath, json: JSON.stringify(body.result) }, config)

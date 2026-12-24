@@ -27,6 +27,7 @@ import { createAcpSettingsStore } from './acp-settings.js'
 import { discoverAgentModels, requireAgentModel, requireExternalAnalysisProvider } from './agent-models.js'
 import { EnvironmentStore } from './execution/environment.js'
 import { PangeaSshRuntime } from './execution/ssh.js'
+import { createSshMcpGateway } from './ssh-mcp.js'
 import { LiveVerificationService, createLiveVerificationRunner, createLiveSkillLearner, directRiskSummary } from './live-verification.js'
 import { casePointIds } from './verification-evidence.js'
 import {
@@ -402,7 +403,7 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
       const input = await requestJson(req)
       if (input?.action === 'test') return json(res, 200, { status: 'ok', result: await ssh.test(input.endpoint) })
       const lock = input?.id ? liveVerification?.getEnvironmentLock?.(String(input.id).trim()) : null
-      if (lock) return json(res, 409, { status: 'error', error: `该环境正被真机核验任务「${lock.verify_id}」占用，请等待完成或停止后再修改` })
+      if (lock) return json(res, 409, { status: 'error', error: `该环境正被${lock.activity || `真机核验任务「${lock.verify_id}」`}占用，请等待完成或停止后再修改` })
       return json(res, 200, { status: 'ok', environment: await store.save(input) })
     }
     if (req.method === 'DELETE') {
@@ -410,7 +411,7 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
       const id = url.searchParams.get('id')
       if (!id) return json(res, 400, { status: 'error', error: 'id-is-required' })
       const lock = liveVerification?.getEnvironmentLock?.(id)
-      if (lock) return json(res, 409, { status: 'error', error: `该环境正被真机核验任务「${lock.verify_id}」占用，请等待完成或停止后再删除` })
+      if (lock) return json(res, 409, { status: 'error', error: `该环境正被${lock.activity || `真机核验任务「${lock.verify_id}」`}占用，请等待完成或停止后再删除` })
       return json(res, 200, { status: 'ok', removed: await store.remove(id) })
     }
     return json(res, 405, { status: 'error', error: 'method-not-allowed' })
@@ -2868,6 +2869,8 @@ export function apply(ctx, config = {}) {
     learnSkills: createLiveSkillLearner(ctx),
     validateModel: options => requireAgentModel(ctx, options),
   })
+  const sshMcp = createSshMcpGateway(ctx, environments, ssh, liveVerification)
+  ctx.on('pangea/ssh-mcp', sshMcp.bind)
   registerUpdateParticipant(ctx, 'repository-operations', repositoryOperationsBusy, stopRepositoryOperations)
   registerUpdateParticipant(ctx, 'fault-injection', () => faultInjection.busy(), () => faultInjection.dispose())
   registerUpdateParticipant(ctx, 'live-verification', () => liveVerification.busy(), () => liveVerification.dispose())
@@ -2884,6 +2887,7 @@ export function apply(ctx, config = {}) {
     const results = await Promise.allSettled(pending.map(task => requestTaskStop({
       api: ctx.apiProxy, tasks, task, launchLocks, launchLogs, runtime: ctx, runner: runPangea,
     })))
+    await sshMcp.dispose()
     await liveVerification.dispose()
     await ssh.dispose()
     const failures = results.filter(result => result.status === 'rejected' || !result.value.stop_confirmed)
@@ -2968,6 +2972,7 @@ export function apply(ctx, config = {}) {
     disposeExportRoute()
     disposeCaseReviewRoute()
     disposeFaultInjectionRoute()
+    await sshMcp.dispose()
     await liveVerification.dispose()
     await faultInjection.dispose()
     disposeStateRoute()

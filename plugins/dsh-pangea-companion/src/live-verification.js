@@ -858,7 +858,7 @@ export function checkRuntimeNetworkIsolation(command, targetNode = null, allMgmt
   return { blocked: false, code: 'OK', reason: '' }
 }
 
-function buildRuntimeProtectionState(environment, resolvedHosts = {}, snapshots = {}) {
+export function buildRuntimeProtectionState(environment, resolvedHosts = {}, snapshots = {}) {
   const nodes = {}
   const allMgmtIpsSet = new Set()
   for (const target of ['host', 'array']) {
@@ -965,7 +965,7 @@ function parsePidList(stdout) {
   return [...new Set(String(stdout || '').trim().split(/\s+/).filter(token => /^\d+$/.test(token)))]
 }
 
-function truncateOutput(text) {
+export function truncateOutput(text) {
   const value = String(text ?? '')
   if (value.length <= MAX_TRANSCRIPT_FIELD) return value
   return `${value.slice(0, 7500)}\n…（输出过长，中间已省略 ${value.length - 15000} 字符）…\n${value.slice(-7500)}`
@@ -1049,14 +1049,14 @@ export async function directRiskSummary(dataRoot, runId) {
   return { direct_by_risk: byRisk, ...(incomplete ? { direct_warning: '部分免打桩核验记录不可读。' } : {}) }
 }
 
-function safeTokenEqual(provided, expected) {
+export function safeTokenEqual(provided, expected) {
   const a = Buffer.from(String(provided ?? ''), 'utf8')
   const b = Buffer.from(String(expected ?? ''), 'utf8')
   if (a.length !== b.length) return false
   return timingSafeEqual(a, b)
 }
 
-function readBodyJson(req, limit = 1024 * 1024) {
+export function readBodyJson(req, limit = 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let total = 0
     const chunks = []
@@ -1624,18 +1624,18 @@ export class LiveVerificationService {
   }
 
   getLocks() {
-    return Object.fromEntries([...this.lockedIps.entries()].map(([ip, info]) => [ip, { ...info }]))
+    return Object.fromEntries([...this.lockedIps.entries()].map(([ip, { info }]) => [ip, { ...info }]))
   }
 
   getEnvironmentLock(envId) {
     if (!envId) return null
-    for (const info of this.lockedIps.values()) {
+    for (const { info } of this.lockedIps.values()) {
       if (info.environment_id === envId) return { ...info }
     }
     return null
   }
 
-  acquireLocks(environment, verifyId) {
+  acquireLocks(environment, owner, activity = null) {
     const keys = [...new Set([
       environment?.host?.ip,
       environment?.array?.ip,
@@ -1645,18 +1645,19 @@ export class LiveVerificationService {
     ].filter(Boolean))]
     for (const key of keys) {
       const holder = this.lockedIps.get(key)
-      if (holder && holder.verify_id !== verifyId) {
-        throw serviceError(`目标环境 ${key} 正被核验任务「${holder.verify_id}」占用，请等待其完成或停止后再启动`, 409)
+      if (holder && holder.owner !== owner) {
+        if (holder.info.activity) throw serviceError(`目标环境 ${key} 正被 ${holder.info.activity} 占用，请稍后再试`, 409)
+        throw serviceError(`目标环境 ${key} 正被核验任务「${holder.info.verify_id}」占用，请等待其完成或停止后再启动`, 409)
       }
     }
-    const info = { verify_id: verifyId, environment_id: environment.id, environment_name: environment.name, started_at: new Date().toISOString() }
-    for (const key of keys) this.lockedIps.set(key, info)
+    const info = { ...(activity ? { activity } : { verify_id: owner }), environment_id: environment.id, environment_name: environment.name, started_at: new Date().toISOString() }
+    for (const key of keys) this.lockedIps.set(key, { owner, info })
     return keys
   }
 
-  releaseLocks(ips, verifyId) {
+  releaseLocks(ips, owner) {
     for (const ip of ips || []) {
-      if (this.lockedIps.get(ip)?.verify_id === verifyId) this.lockedIps.delete(ip)
+      if (this.lockedIps.get(ip)?.owner === owner) this.lockedIps.delete(ip)
     }
   }
 
@@ -1853,7 +1854,7 @@ export class LiveVerificationService {
     }
 
     const holder = mode === 'case' && this.getEnvironmentLock(envId)
-    if (holder && this.active.has(`${path.resolve(dataRoot)}\0${holder.verify_id}`)) {
+    if (holder?.verify_id && this.active.has(`${path.resolve(dataRoot)}\0${holder.verify_id}`)) {
       const current = await this.readRecord(dataRoot, holder.verify_id)
       if (current.mode === 'case' && current.run_id === runId && ACTIVE_STATUSES.has(current.status)
           && JSON.stringify(current.task_hints || {}) === JSON.stringify(hints)

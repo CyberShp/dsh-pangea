@@ -302,7 +302,7 @@ export function workerPrompt({ action, opened, cwd, dataRoot, runId, taskId, pyt
   ].filter(Boolean).join('\n')
 }
 
-export function createSourceFirstAcpRun({ subagents, parent, providerId, agentModel, cwd, dataRoot, runId, runner, signal, onEvent = async () => {}, python, mode, closureBudgetMs, planningSoftBudgetMs = 600000, progressPolicy, attemptId, executionIds = true, admission }) {
+export function createSourceFirstAcpRun({ subagents, parent, providerId, agentModel, cwd, dataRoot, runId, runner, signal, onEvent = async () => {}, python, mode, closureBudgetMs, planningSoftBudgetMs = 600000, progressPolicy, attemptId, executionIds = true, admission, runtime }) {
   admission?.assertOpen()
   const key = JSON.stringify([path.resolve(dataRoot), runId])
   let state = liveRuns.get(key)
@@ -1109,7 +1109,7 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
       }
       if (process.env.PANGEA_EXTENSIONS_ROOT) {
         const { prepareAnalysisExtensions } = await import('dsh-pangea-product/analysis-extensions')
-        extensions = await prepareAnalysisExtensions(saved ? saved.extensionSelection ?? [] : undefined)
+        extensions = await prepareAnalysisExtensions(saved ? saved.extensionSelection ?? [] : undefined, runtime)
       }
       state.generation = generation
       state.disposeWorker = disposed

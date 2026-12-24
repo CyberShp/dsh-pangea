@@ -1093,7 +1093,7 @@ export async function launchAnalysisSession(
       onTurnEvent: event => emitLaunch(onEvent, { status: 'ok', provider: selectedProvider, run_id: run.run_id, ...event }),
       ...(semantic ? {
         startRun: ({ subagents, parent, signal }) => createSourceFirstAcpRun({
-          subagents, parent, signal, providerId: selectedProvider, agentModel: request.agent_model,
+          runtime, subagents, parent, signal, providerId: selectedProvider, agentModel: request.agent_model,
           admission: updateAdmission(runtime),
           cwd: root, dataRoot: resolvedDataRoot, runId: run.run_id, runner, python: env.PANGEA_PYTHON, mode: request.mode,
           attemptId: lifecycle.attemptId,
