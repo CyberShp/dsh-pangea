@@ -1198,6 +1198,14 @@ window.__ModuleLoader__.load({
       return source?.error || '尚未读取 Git 状态'
     }
 
+    async function repositoryRequest(cwd, dataRoot, body) {
+      const query = new URLSearchParams({ ...(cwd ? { cwd } : {}), ...(dataRoot ? { data_root: dataRoot } : {}) })
+      const response = await fetch(`/api/pangea-companion/repositories?${query}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
+      const result = await response.json()
+      if (!response.ok || result.status !== 'ok') throw new Error(result.error || '仓库配置读取失败')
+      return result
+    }
+
     function createRepositorySettings(React) {
       const h = React.createElement
       return function RepositorySettings({ cwd, dataRoot, repositories = [], defaultOpen = false, onSaved }) {
@@ -1209,12 +1217,8 @@ window.__ModuleLoader__.load({
         const [branchError, setBranchError] = React.useState('')
         const [refresh, setRefresh] = React.useState(0)
         React.useEffect(() => { if (defaultOpen) setOpen(true) }, [defaultOpen])
-        const query = new URLSearchParams({ ...(cwd ? { cwd } : {}), ...(dataRoot ? { data_root: dataRoot } : {}) })
-        const request = async body => {
-          const response = await fetch(`/api/pangea-companion/repositories?${query}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
-          const result = await response.json(); if (!response.ok || result.status !== 'ok') throw new Error(result.error || '仓库配置读取失败')
-          return result
-        }
+        const request = body => repositoryRequest(cwd, dataRoot, body)
+        const lastRefresh = React.useRef(0)
         const choose = (id, list = items) => {
           const settings = list.find(item => item.repository_id === id)?.settings || {}
           setSelected(id)
@@ -1226,6 +1230,8 @@ window.__ModuleLoader__.load({
             personal_branch: settings.personal_branch || '',
             remote: settings.remote || 'origin',
             remote_branch: settings.remote_branch || settings.personal_branch || '',
+            sync_branch: settings.sync_branch || 'master',
+            auto_sync: settings.auto_sync !== false,
             lfs_include: '',
           })
           setMode('local')
@@ -1242,17 +1248,23 @@ window.__ModuleLoader__.load({
           return () => { live = false }
         }, [open, cwd, dataRoot])
         React.useEffect(() => {
-          if (!open || !selected || mode === 'remote') return
+          if (!open || !selected || mode === 'remote') { setBranches(null); setBranchError(''); return }
           let live = true
           setBranches(null); setBranchError('')
-          request({ action: 'repository-branches', repository_name: selected, git_path: form.git_path || undefined, remote: form.remote || 'origin', refresh: refresh > 0 })
-            .then(value => { if (live) setBranches(value) }).catch(error => { if (live) setBranchError(error.message) })
+          const liveRefresh = refresh !== lastRefresh.current
+          lastRefresh.current = refresh
+          request({ action: 'repository-branches', repository_name: selected, git_path: form.git_path || undefined, remote: form.remote || 'origin', refresh: liveRefresh })
+            .then(value => {
+              if (!live) return
+              setBranches(value)
+              setBranchError(value.source_error || value.remote_error || '')
+            }).catch(error => { if (live) setBranchError(error.message) })
           return () => { live = false }
         }, [open, selected, form.git_path, form.remote, mode, refresh])
         const select = (label, key, options) => h('label', { className: 'pangea-repo-field' }, h('span', null, label),
           h('select', { 'aria-label': label, value: form[key] || '', disabled: busy || !branches, onChange: event => setForm({ ...form, [key]: event.target.value,
             ...(key === 'remote' ? { remote_branch: '' } : key === 'personal_branch' ? { remote_branch: event.target.value } : {}) }) },
-            h('option', { value: '' }, '请选择'),
+            key === 'sync_branch' ? null : h('option', { value: '' }, '请选择'),
             form[key] && !options.some(item => item.name === form[key]) ? h('option', { value: form[key] }, `${form[key]}（待核实）`) : null,
             options.map(item => h('option', { key: item.name, value: item.name }, item.url ? `${item.name} · ${item.url}` : item.name))))
         const createBranch = async () => {
@@ -1293,6 +1305,8 @@ window.__ModuleLoader__.load({
           setBusy(true); setMessage(''); setIsError(false)
           try {
             const payload = { action: 'configure-repository', repository_name: selected, pipeline_url: form.pipeline_url, base_ref: form.base_ref, ...(form.personal_branch ? { personal_branch: form.personal_branch, remote: form.remote, remote_branch: form.remote_branch || form.personal_branch } : {}) }
+            payload.sync_branch = form.sync_branch || 'master'
+            payload.auto_sync = form.auto_sync !== false
             if (mode === 'remote') payload.git_url = form.git_url
             else if (form.git_path) payload.git_path = form.git_path
             if (mode === 'remote' && !payload.git_url) throw new Error('请输入关联仓库地址')
@@ -1332,12 +1346,21 @@ window.__ModuleLoader__.load({
             h('div', { className: 'pangea-repo-grid' },
               select('个人开发分支', 'personal_branch', branches?.local || []),
               select('推送远端', 'remote', branches?.remotes || []),
-              select('远端目标分支', 'remote_branch', branches?.remote_branches || [])),
+              select('远端目标分支', 'remote_branch', branches?.remote_branches || []),
+              select('同步来源分支', 'sync_branch', (branches?.source_branches || branches?.remote_branches || [])
+                .filter(item => item.name !== form.remote_branch && item.name !== form.personal_branch))),
+            h('label', { className: 'pangea-repo-actions', style: { fontSize: 13 } },
+              h('input', { type: 'checkbox', 'aria-label': '打桩前自动同步', checked: form.auto_sync !== false, disabled: busy,
+                onChange: event => setForm({ ...form, auto_sync: event.target.checked }) }),
+              '打桩前自动同步',
+              h('span', { style: { color: '#5e6773', fontSize: 12 } }, form.auto_sync === false
+                ? '请在代码打桩中手动同步。分支更新后需再次同步。'
+                : '生成、出包和恢复时均检查来源分支及个人分支的最新提交。')),
             h('div', { className: 'pangea-repo-actions' },
-              h('button', { type: 'button', className: 'btn', disabled: busy || !selected, onClick: () => setRefresh(value => value + 1) }, '刷新远端分支'),
-              h('button', { type: 'button', className: 'btn', disabled: busy || !form.remote_branch || !branches || branches.local.some(item => item.name === form.remote_branch), onClick: createBranch }, '创建本地跟踪分支'),
-              h('span', { role: 'status', style: { fontSize: 12, color: branchError ? '#b62836' : '#5e6773' } }, branchError || (branches?.live ? '已读取推送端的远端分支' : '远端分支为本地缓存，可刷新查询服务器'))),
-            h('p', { style: { margin: 0, fontSize: 12, color: '#5e6773' } }, '请使用专用打桩构建分支，勿填正在开发的特性分支；打桩推送会将该分支同步为当前基线与所选桩代码，任务不会自动新建分支。'),
+              h('button', { type: 'button', className: 'btn', disabled: busy || !selected || mode === 'remote', onClick: () => setRefresh(value => value + 1) }, '刷新远端分支'),
+              h('button', { type: 'button', className: 'btn', disabled: busy || mode === 'remote' || !form.remote_branch || !branches || branches.local.some(item => item.name === form.remote_branch), onClick: createBranch }, '创建本地跟踪分支'),
+              h('span', { role: 'status', style: { fontSize: 12, color: branchError ? '#b62836' : '#5e6773' } }, branchError || (branches?.live ? '已读取同步来源与推送端分支' : '远端分支为本地缓存，可刷新查询服务器'))),
+            h('p', { style: { margin: 0, fontSize: 12, color: '#5e6773' } }, '在独立副本中将来源分支合入个人分支。仅出包或恢复时推送到远端目标分支，分析目录保持不变。'),
             h('details', { className: 'pangea-repo-subdetails', open: needsGitLink || undefined },
               h('summary', null, '关联或更换打桩 Git 仓库'),
               h('p', { style: { margin: '6px 0 10px', fontSize: 12, color: '#5e6773' } }, '选择与分析源码对应的 Git 仓库。关联后保留原分析目录；打桩前展示源码差异。'),
@@ -1361,7 +1384,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    return { sourceLabel, createRepositorySettings }
+    return { sourceLabel, repositoryRequest, createRepositorySettings }
     })()
 
     const __agentModelSelection = (() => {
@@ -2809,7 +2832,7 @@ window.__ModuleLoader__.load({
       normalizeBuildVariant, normalizeCommitConfig, normalizeDeliveryMode,
       isVerifiedExecution, latestBuildVerifications, parseVerificationLog, resolveCommitMessage,
     } = __faultInjectionCandidates
-    const { createRepositorySettings, sourceLabel } = __repositorySettingsView
+    const { createRepositorySettings, repositoryRequest, sourceLabel } = __repositorySettingsView
     const INJECTION_STATUS_LABELS = {
       preparing: '准备源码', generating: '生成打桩修改', ready: '补丁就绪',
       composing: '合成补丁中', pushing: '推送个人分支中',
@@ -3104,6 +3127,19 @@ window.__ModuleLoader__.load({
               .pangea-injection-panel .pangea-fi-progress li { justify-content: flex-start; }
               .pangea-injection-panel .pangea-fi-filter-pills { flex-wrap: wrap; }
             }
+            .pangea-injection-panel .fi-sync { font-size: 13px; margin: 14px 0; }
+            .pangea-injection-panel .fi-sync :is(header,.fi-sync-actions) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+            .pangea-injection-panel .fi-sync header { justify-content: space-between; }
+            .pangea-injection-panel .fi-sync-entry { border-top: 1px solid var(--fi-hairline); padding: 12px 0; }
+            .pangea-injection-panel .fi-sync-row { display: grid; grid-template-columns: minmax(110px,1fr) minmax(180px,1.4fr) auto; gap: 10px; align-items: center; }
+            .pangea-injection-panel .fi-sync-row > div { min-width: 0; overflow-wrap: anywhere; }
+            .pangea-injection-panel .fi-sync small { display: block; color: var(--fi-quiet); font-size: 12px; margin: 4px 0; }
+            .pangea-injection-panel .fi-sync button { font-size: 12px; min-height: 30px; padding: 4px 10px; margin: 0; }
+            .pangea-injection-panel .fi-sync select { flex: 1; min-width: min(130px,100%); max-width: 100%; margin: 0; font-size: 13px; }
+            .pangea-injection-panel .fi-sync input[type=checkbox] { vertical-align: middle; margin-right: 4px; }
+            @container injection (max-width: 830px) {
+              .pangea-injection-panel .fi-sync-row { grid-template-columns: repeat(auto-fit, minmax(min(205px,100%),1fr)); }
+            }
             @media(prefers-reduced-motion: reduce) { .pangea-injection-panel button { transition: none; } }
     `
 
@@ -3195,7 +3231,7 @@ window.__ModuleLoader__.load({
         .slice(0, 5)
         .map(item => `${String(item.commit || '').slice(0, 12)}（${item.source_type === 'build' ? `出包 ${String(item.source_id || '').slice(0, 8)}` : `旧任务 ${String(item.source_id || '').slice(0, 8)}`}）`)
         .join('、')
-      return `${repo.repo_id}：当前分析目录 HEAD 含有历史打桩提交 ${listed}。宿主不会自动回退分析目录，请确认当前基线是否为预期开发代码。`
+      return `${repo.repo_id}：分析目录包含历史打桩提交 ${listed}。同步会在独立副本中处理历史打桩，分析目录保持不变。`
     }
 
     function repoBlockingReason(repo, { requirePersonalBranch = false } = {}) {
@@ -3204,6 +3240,144 @@ window.__ModuleLoader__.load({
       if (requirePersonalBranch && !repo.personal_branch) return `${repo.repo_id}：尚未配置个人开发分支`
       if (repo.protected_branch_error) return `${repo.repo_id}：${repo.protected_branch_error}`
       return ''
+    }
+
+    const syncBranch = repo => repo.sync_branch || 'master'
+    const personalTarget = repo => repo.remote_branch || repo.personal_branch
+    const syncKey = repos => JSON.stringify(repos.map(repo => [repo.repo_id, repo.remote, repo.personal_branch, repo.remote_branch, repo.sync_branch, repo.auto_sync, repo.source_path]))
+    const syncRoute = repo => `${repo.remote || 'origin'}/${syncBranch(repo)} → ${personalTarget(repo) || '未配置个人分支'}`
+
+    function syncResult(h, result, retry, disabled) {
+      if (!result) return null
+      const labels = {
+        current: '个人分支已包含来源提交',
+        behind: `个人分支落后 ${result.behind} 个提交`,
+        ready: '副本已同步',
+        conflict: '存在合并冲突',
+        error: '操作失败',
+        saved: '同步配置已保存',
+      }
+      const failed = result.status === 'error' || result.status === 'conflict'
+      const revisions = [['来源', result.source_commit], ['个人分支', result.personal_commit], ['副本', result.base_commit]]
+        .filter(([, value]) => value).map(([label, value]) => label + ' ' + value.slice(0, 10))
+      return h('div', { role: failed ? 'alert' : 'status' },
+        h('div', { className: 'fi-sync-actions' },
+          h('strong', { style: { color: failed ? '#b62836' : result.status === 'behind' ? '#935217' : '#20765a' } }, labels[result.status] || '未检查'),
+          revisions.length ? h('small', null, revisions.join(' · ')) : null),
+        result.error ? h('p', { style: { color: '#b62836', whiteSpace: 'pre-wrap' } }, result.error) : null,
+        result.status === 'conflict' ? h('details', { open: true },
+          h('summary', null, '查看冲突与处理方式'),
+          h('ul', null, (result.conflicts || []).map(file => h('li', { key: file }, h('code', null, file)))),
+          h('p', null, '请在个人分支处理冲突并提交、推送，再重新同步。也可以更换同步来源。'),
+          h('button', { type: 'button', disabled, onClick: retry }, '重新同步')) : null)
+    }
+
+    // The queue loads repository state on demand. Generation and build views
+    // already have the repository list, so neither needs an extra request.
+    function createSyncPanel(React) {
+      const h = React.createElement
+      const RepositorySettings = createRepositorySettings(React)
+      return function SyncPanel({ cwd, dataRoot, visible = true, reload = 0, repositories, disabled, onBusy, onBack }) {
+        const manage = !repositories
+        const location = { ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}) }
+        const snapshot = useInjectionRead(React, {
+          query: { ...location, view: 'sync-context' }, visible: manage && visible, reload,
+          active: () => false, select: value => value.repositories || [],
+        })
+        const [results, setResults] = React.useState(new Map())
+        const [branches, setBranches] = React.useState(new Map())
+        const [running, setRunning] = React.useState(null)
+        const [edit, setEdit] = React.useState(false)
+        const controller = React.useRef(null)
+        React.useEffect(() => () => { controller.current?.abort() }, [])
+        const repos = repositories || snapshot.data || []
+        const available = repos.filter(repo => !repoBlockingReason(repo, { requirePersonalBranch: true }))
+        const locked = Boolean(running || disabled)
+        const update = (set, id, value) => set(prev => new Map(prev).set(id, value))
+        const execute = async (action, targets, patch) => {
+          if (locked || controller.current) return
+          const operation = new AbortController()
+          controller.current = operation
+          onBusy?.(true)
+          try {
+            for (const repo of targets) {
+              if (operation.signal.aborted) break
+              const id = repo.repo_id
+              setRunning({ id, action })
+              try {
+                if (action === 'repository-branches') {
+                  const value = await repositoryRequest(cwd, dataRoot, { action, repository_name: id, remote: repo.remote || 'origin', refresh: true })
+                  if (value.source_error) throw new Error(value.source_error)
+                  const sources = value.source_branches || value.remote_branches
+                  update(setBranches, id, sources.map(item => item.name).filter(name => name !== repo.personal_branch && name !== personalTarget(repo)))
+                  if (value.remote_error) update(setResults, id, { status: 'error', error: value.remote_error })
+                  else if (results.get(id)?.status === 'error') update(setResults, id, null)
+                } else if (action === 'configure-repository') {
+                  await repositoryRequest(cwd, dataRoot, { action, repository_name: id, ...patch })
+                  snapshot.publish(repos.map(item => item.repo_id === id ? { ...item, ...patch } : item))
+                  update(setResults, id, { status: 'saved' })
+                } else {
+                  const { sync } = await injectionRequest({ ...location, action, repo_id: id })
+                  update(setResults, id, sync)
+                }
+              } catch (error) {
+                update(setResults, id, { status: 'error', error: error.message })
+              }
+            }
+          } finally {
+            controller.current = null
+            setRunning(null)
+            onBusy?.(false)
+          }
+        }
+        const button = (label, action, targets, aria) => h('button', {
+          type: 'button', 'aria-label': aria, disabled: locked || !targets.length, onClick: () => execute(action, targets),
+        }, label)
+        if (!manage && !repos.length) return null
+        return h('section', { className: manage ? 'pangea-fi-surface fi-sync' : 'fi-sync', 'aria-label': '代码同步' },
+          h('header', null, h('strong', null, manage ? '代码同步' : '同步来源与个人分支'),
+            h('div', { className: 'fi-sync-actions' },
+              (manage || available.length > 1) && !edit ? button('检查全部更新', 'sync-check', available) : null,
+              (manage || available.length > 1) && !edit ? button('同步全部仓库', 'sync-prepare', available) : null,
+              manage && repos.length ? h('button', { type: 'button', disabled: locked, onClick: () => setEdit(!edit) }, edit ? '返回同步' : '仓库配置') : null,
+              onBack ? h('button', { type: 'button', disabled: locked, onClick: onBack }, '返回打桩任务列表') : null)),
+          manage ? readFailure(h, snapshot, locked) : null,
+          manage && !repos.length && !snapshot.error ? h('p', { role: 'status' }, snapshot.data ? '还没有仓库，请先在项目中添加代码仓库。' : '正在读取仓库配置…') : null,
+          edit ? h(RepositorySettings, { cwd, dataRoot, defaultOpen: true, onSaved: () => {
+            setBranches(new Map()); setResults(new Map()); snapshot.retry(); setEdit(false)
+          } }) : null,
+          !edit && repos.length ? h('small', null, '同步只更新独立副本，出包或恢复时才推送到个人分支。', manage ? '刷新分支后可更换来源，选择后自动保存。' : '') : null,
+          !edit ? repos.map(repo => {
+            const id = repo.repo_id
+            const reason = repoBlockingReason(repo, { requirePersonalBranch: true })
+            const names = branches.get(id)
+            const source = syncBranch(repo)
+            const runningHere = running?.id === id
+            const save = patch => execute('configure-repository', [repo], patch)
+            return h('div', { className: 'fi-sync-entry', key: id },
+              h('div', { className: 'fi-sync-row' },
+                h('div', null, h('strong', null, id), h('small', null, manage
+                  ? `个人分支 · ${repo.personal_branch || '未配置'}${repo.remote_branch && repo.remote_branch !== repo.personal_branch ? ' → ' + repo.remote_branch : ''}`
+                  : syncRoute(repo))),
+                !manage || reason ? h('div', null, reason || (repo.auto_sync === false ? '手动同步 · 分支变化后请重新同步' : '自动同步'))
+                  : h('div', null,
+                    h('div', { className: 'fi-sync-actions' },
+                      h('label', { htmlFor: 'fi-branch-' + id }, `来源 · ${repo.remote || 'origin'}`),
+                      h('select', { id: 'fi-branch-' + id, 'aria-label': '同步来源分支 ' + id, value: source, disabled: locked,
+                        onChange: event => save({ sync_branch: event.target.value }) },
+                        [...new Set([source, ...(names || [])])].map(name => h('option', { key: name, value: name }, name))),
+                      button('刷新分支', 'repository-branches', [repo], '刷新分支 ' + id)),
+                    names && !names.includes(source) ? h('small', { role: 'alert', style: { color: '#b62836' } }, '当前来源不可用，请重新选择。') : null,
+                    h('label', null, h('input', { type: 'checkbox', 'aria-label': '打桩前自动同步 ' + id,
+                      checked: repo.auto_sync !== false, disabled: locked, onChange: event => save({ auto_sync: event.target.checked }) }), '打桩前自动同步')),
+                !reason ? h('div', { className: 'fi-sync-actions' },
+                  button('检查更新', 'sync-check', [repo], '检查更新 ' + id),
+                  button('立即同步', 'sync-prepare', [repo], '立即同步 ' + id)) : null),
+              runningHere ? h('small', { role: 'status' }, ({ 'sync-check': '正在检查更新…', 'sync-prepare': '正在同步代码…',
+                'repository-branches': '正在刷新分支…', 'configure-repository': '正在保存…' })[running.action])
+                : syncResult(h, results.get(id), () => execute('sync-prepare', [repo]), locked))
+          }) : null)
+      }
     }
 
     const budgetFields = [
@@ -3267,11 +3441,13 @@ window.__ModuleLoader__.load({
 
     function createFaultInjectionPanel(React) {
       const h = React.createElement
+      const SyncPanel = createSyncPanel(React)
       const RepositorySettings = createRepositorySettings(React)
       return function FaultInjectionPanel({ runId, dataRoot, cwd, cases = [], standalone = false, onBack, onCreated, initialCaseKeys = [], handoffRevision = 0 }) {
         const [open, setOpen] = React.useState(standalone)
         const [step, setStep] = React.useState(2)
         const [chosen, setChosen] = React.useState(() => Array.isArray(initialCaseKeys) ? [...initialCaseKeys] : [])
+        const [syncing, setSyncing] = React.useState(false)
         const [handoffNote, setHandoffNote] = React.useState('')
         const [repoSetupOpen, setRepoSetupOpen] = React.useState(false)
         const [query, setQuery] = React.useState('')
@@ -3361,7 +3537,7 @@ window.__ModuleLoader__.load({
             ...rows.flatMap(([label, value]) => [h('dt', { key: `${label}-dt` }, label), h('dd', { key: `${label}-dd`, style: { whiteSpace: 'pre-wrap' } }, renderValueList(value))]))
         }
         const enabledRepos = (settings?.repositories || []).filter(repo => repo.enabled !== false)
-        const blockingErrors = enabledRepos.map(repo => repoBlockingReason(repo, { requirePersonalBranch: false })).filter(Boolean)
+        const blockingErrors = enabledRepos.map(repo => repoBlockingReason(repo, { requirePersonalBranch: true })).filter(Boolean)
         const headInjectionNotices = enabledRepos.map(formatInjectionCommitNotice).filter(Boolean)
         const dirtyRepos = enabledRepos.filter(repo => repo.source?.dirty)
         const needsRepoSetup = blockingErrors.length > 0
@@ -3435,7 +3611,7 @@ window.__ModuleLoader__.load({
               headInjectionNotices.length ? h('div', { role: 'status', className: 'pangea-fi-banner warn', style: { display: 'block' } },
                 headInjectionNotices.map((msg, idx) => h('p', { key: idx, style: { margin: idx ? '4px 0 0' : 0 } }, msg))) : null,
               dirtyRepos.length ? h('div', { role: 'status', className: 'pangea-fi-banner info' },
-                h('span', null, `${dirtyRepos.map(repo => repo.repo_id).join('、')} 工作区存在未提交改动；打桩基线仅读取当前 HEAD 已提交内容，不会修改分析目录或带入未提交改动。`)) : null,
+                h('span', null, `${dirtyRepos.map(repo => repo.repo_id).join('、')} 工作区存在未提交改动，这些改动保留在本地，不参与打桩。`)) : null,
               h('div', { style: { marginTop: 14 } },
                 h('div', { style: grid },
                   h('label', { className: 'pangea-fi-field' }, h('span', null, '执行器'), h('select', { 'aria-label': '打桩执行器', value: settings.provider_id, disabled: working, onChange: event => setSettings({ ...settings, provider_id: event.target.value, agent_model: '', agent_model_inherited: false }) },
@@ -3460,10 +3636,8 @@ window.__ModuleLoader__.load({
                           h('option', { value: 'hitest' }, BUILD_VARIANT_LABELS.hitest)),
                         h('span', { style: { fontSize: 12, fontWeight: 400, color: '#5e6773' } }, '两种变体共用同一份业务桩源码补丁（不依赖测试宏）；部署核验与防顶包指引随所选变体切换。'))
                     : null),
-                h('div', { style: { fontSize: 13, margin: '8px 0' } }, h('strong', null, '当前代码基线：'),
-                  enabledRepos.length <= 1
-                    ? (enabledRepos[0] ? `${enabledRepos[0].repo_id} → ${sourceLabel(enabledRepos[0].source)}` : '未选择仓库')
-                    : h('ul', { className: 'pangea-fi-inline-list' }, enabledRepos.map(repo => h('li', { key: repo.repo_id }, `${repo.repo_id} → ${sourceLabel(repo.source)}`)))),
+                enabledRepos.length ? h(SyncPanel, { key: syncKey(enabledRepos), cwd, dataRoot, repositories: enabledRepos, disabled: working, onBusy: setSyncing })
+                  : h('p', { role: 'alert' }, '请在代码来源与高级设置中选择仓库。'),
                 h('details', { ref: repoDetailsRef, className: 'pangea-fi-technical', open: needsRepoSetup || repoSetupOpen || undefined },
                   h('summary', null, '代码来源与高级设置'),
                   defaults ? h('fieldset', { className: 'pangea-fi-repo-box' },
@@ -3474,20 +3648,25 @@ window.__ModuleLoader__.load({
                       h('input', { type: 'text', inputMode: 'numeric', 'aria-label': label, disabled: working,
                         placeholder: `默认 ${defaults[key] / scale}`, value: budgetInputs[key] ?? '',
                         onChange: event => setBudgetInputs({ ...budgetInputs, [key]: event.target.value }) }))))) : null,
-                  h(RepositorySettings, { cwd, dataRoot, defaultOpen: needsRepoSetup || repoSetupOpen, repositories: settings.repositories || [], onSaved: async () => { const value = await request(); setSettings(previous => ({ ...previous, repositories: value.defaults.repositories, pipeline_url: value.defaults.pipeline_url })) } }),
+                  h(RepositorySettings, { cwd, dataRoot, defaultOpen: needsRepoSetup || repoSetupOpen, repositories: settings.repositories || [], onSaved: async () => {
+                    const value = await request()
+                    setSettings(previous => ({ ...previous, repositories: value.defaults.repositories.map(repo => ({
+                      ...repo, enabled: previous.repositories.find(item => item.repo_id === repo.repo_id)?.enabled !== false,
+                    })), pipeline_url: value.defaults.pipeline_url }))
+                  } }),
                   (settings.repositories ?? []).map((repo, index) => h('fieldset', { key: repo.repo_id, className: 'pangea-fi-repo-box' },
-                    h('legend', null, h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 } }, h('input', { type: 'checkbox', checked: repo.enabled !== false, disabled: working, 'aria-label': `本次包含 ${repo.repo_id}`, onChange: event => setSettings({ ...settings, repositories: settings.repositories.map((item, at) => at === index ? { ...item, enabled: event.target.checked } : item) }) }), readable(repo.repo_id))),
+                    h('legend', null, h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 } }, h('input', { type: 'checkbox', checked: repo.enabled !== false, disabled: working || syncing, 'aria-label': `本次包含 ${repo.repo_id}`, onChange: event => setSettings({ ...settings, repositories: settings.repositories.map((item, at) => at === index ? { ...item, enabled: event.target.checked } : item) }) }), readable(repo.repo_id))),
                     h('p', { style: { fontSize: 12, color: '#5e6773' } }, '分析目录当前源码：', sourceLabel(repo.source)),
-                    repo.comparison?.changed_count ? h('p', { style: { fontSize: 12 } }, `分析快照中有 ${repo.comparison.changed_count} 个文件与当前 HEAD 不同。生成时将基于当前 HEAD 代码重新定位桩点。`) : null,
+                    repo.comparison?.changed_count ? h('p', { style: { fontSize: 12 } }, `分析快照中有 ${repo.comparison.changed_count} 个文件与本地提交不同。生成时会在同步后的副本重新定位桩点。`) : null,
                     repo.comparison?.eol_only_count ? h('p', { style: { fontSize: 12, color: '#5e6773' } }, `${repo.comparison.eol_only_count} 个文件仅 CRLF/LF 换行符不同，单独记录，不计入内容变化。`) : null,
                     repo.comparison?.error ? h('p', { role: 'alert', style: { color: '#b62836', fontSize: 12 } }, repo.comparison.error) : null,
-                    h('p', { style: { fontSize: 12, color: '#5e6773' } }, `Git 仓库：${repo.source_path}；远端：${repo.remote}；个人分支：${repo.personal_branch || '未配置（可在合成出包前配置）'}`)))),
+                    h('p', { style: { fontSize: 12, color: '#5e6773' } }, `Git 仓库：${repo.source_path}；远端：${repo.remote}；个人分支：${repo.personal_branch || '未配置（生成前需配置）'}`)))),
                 budgetError ? h('div', { role: 'alert', className: 'pangea-fi-banner danger' }, `高级设置中的${budgetError}`) : null,
-                h('p', { className: 'b05-subtle', style: { fontSize: 12 } }, '在独立副本中基于当前分析目录 HEAD 生成打桩补丁；生成过程不触碰分析目录与本地分支，门禁提交信息与推送统一在“合成出包”完成。'),
+                h('p', { className: 'b05-subtle', style: { fontSize: 12 } }, '生成前先核对分支更新。合并冲突会在调用模型前提示。'),
                 field('补充说明', settings.instructions, value => setSettings({ ...settings, instructions: value }), { multiline: true, placeholder: '可选：补充模块 diagnose/pgd 命令参数、单次触发控制文件路径（如 /dev/shm/...）或构建约束…' }),
                 h('footer', { className: 'pangea-fi-footer' },
-                  standalone ? h('button', { type: 'button', disabled: working, onClick: () => setStep(2) }, '上一步') : h('span', null),
-                  h('button', { type: 'button', className: 'btn primary', disabled: working || !modelSelection.ready || !selectedKeys.length || !enabledRepos.length || blockingErrors.length > 0 || Boolean(budgetError),
+                  standalone ? h('button', { type: 'button', disabled: working || syncing, onClick: () => setStep(2) }, '上一步') : h('span', null),
+                  h('button', { type: 'button', className: 'btn primary', disabled: working || syncing || !modelSelection.ready || !selectedKeys.length || !enabledRepos.length || blockingErrors.length > 0 || Boolean(budgetError),
                     onClick: () => generate({ ...generationSettings, budget, agent_model: modelSelection.model, agent_catalog_id: modelSelection.catalogId, repositories: enabledRepos, case_keys: selectedKeys }) }, working ? '正在提交…' : standalone ? '生成打桩修改' : `生成打桩修改（${selectedKeys.length} 条用例）`))))
               : !settings && !error ? h('p', { className: 'pangea-fi-surface', role: 'status' }, '正在读取打桩设置…') : null,
             ) : null)
@@ -3653,7 +3832,7 @@ window.__ModuleLoader__.load({
                 busy(task) ? h('button', { type: 'button', className: 'btn destructive', disabled: working, onClick: () => act('cancel') }, '停止本次操作') : null)),
             task.error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger', style: { display: 'block' } },
               h('p', { style: { margin: 0, fontWeight: 600 } }, task.failure_phase === 'preparing' ? '准备源码失败，尚未开始生成打桩修改。' : '本次操作未完成。'),
-              h('details', { open: Boolean(task.generation_complete) || undefined }, h('summary', null, '查看错误详情'), h('pre', { style: { whiteSpace: 'pre-wrap', margin: '6px 0 0' } }, task.error))) : null,
+              h('details', { open: task.failure_phase === 'preparing' || Boolean(task.generation_complete) || undefined }, h('summary', null, '查看错误详情'), h('pre', { style: { whiteSpace: 'pre-wrap', margin: '6px 0 0' } }, task.error))) : null,
             Array.isArray(task.notices) && task.notices.length ? h('div', { role: 'status', className: 'pangea-fi-banner warn', style: { display: 'block' } }, task.notices.map((text, index) => h('p', { key: index, style: { margin: index ? '6px 0 0' : 0 } }, text))) : null,
             task.reused_from ? h('p', { className: 'b05-subtle', style: { fontSize: 12 } }, '本任务直接复用了已留存的生成结果，未调用模型。') : null,
             task.telemetry ? h('p', { className: 'b05-subtle', style: { fontSize: 12, margin: '6px 0 0' } }, executionSummary(task.telemetry)) : null,
@@ -3664,7 +3843,7 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', disabled: working, onClick: () => act('inspect-reuse') }, reuse ? '重新核对复用条件' : '核对打桩复用')),
               reuse ? h('div', { style: { fontSize: 13, overflowWrap: 'anywhere' } },
                 h('p', null, '本次操作包含原打桩任务全部 ' + reuse.case_keys.length + ' 条用例 · ' + reuse.case_keys.join('、')),
-                h('p', null, DELIVERY_MODE_LABELS[reuse.delivery_mode] + ' · ' + BUILD_VARIANT_LABELS[reuse.build_variant] + ' · 仅使用已提交的 HEAD，新包需重新实测。'),
+                h('p', null, DELIVERY_MODE_LABELS[reuse.delivery_mode] + ' · ' + BUILD_VARIANT_LABELS[reuse.build_variant] + ' · 复用前重新检查同步基线，新包需重新实测。'),
                 reuse.repositories.map(repo => h('div', { key: repo.repo_id }, repo.repo_id + ' · ' + (repo.path || '仓库不可用'),
                   h('code', null, ' ' + (repo.before?.slice(0, 12) || '未知') + ' → ' + (repo.after?.slice(0, 12) || '未知')),
                   repo.before !== repo.after ? ' · 基线已变化' : '', repo.dirty ? ' · 未提交改动不参与' : '')),
@@ -3684,7 +3863,7 @@ window.__ModuleLoader__.load({
                   h('p', { className: 'b05-subtle', style: { margin: '4px 0 0', fontSize: 12 } },
                     task.latest_build
                       ? `最近出包状态：${BUILD_STATUS_LABELS[task.latest_build.status] || task.latest_build.status}${task.latest_build.commits?.length ? `（${task.latest_build.commits.map(c => `${c.repo_id} ${String(c.commit || '').slice(0, 12)}`).join('、')}）` : ''}`
-                      : '本任务只保存打桩补丁与执行说明，可与其他打桩任务一起按当前分析目录 HEAD 合成并推送到个人分支。')),
+                      : '出包时会再次检查来源分支和个人分支的更新，然后合成勾选的补丁。')),
                 h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
                   onOpenBuild ? h('button', { type: 'button', className: 'btn primary', disabled: working, onClick: () => onOpenBuild({ run_id: task.run_id, task_id: task.id }) }, '加入出包 / 推送个人分支') : null,
                   h('button', { type: 'button', style: { marginLeft: 0 }, disabled: working, onClick: () => act('retry') }, '沿用本任务配置重新生成')))) : null,
@@ -3891,6 +4070,7 @@ window.__ModuleLoader__.load({
             (task.repositories || []).map(repo => h('details', { key: repo.repo_id, open: Boolean(repo.diff), style: { marginTop: 12 } },
               h('summary', null, `${repo.repo_id}${repo.base_branch ? ` · 基线分支 ${repo.base_branch}` : ''} · ${repo.diff ? '待合成补丁差异' : '未修改'}`),
               h('p', { style: { fontSize: 12, color: '#5e6773' } },
+                repo.sync_branch ? `同步来源：${repo.sync_branch} ${repo.source_commit?.slice(0, 10) || ''} · ` : null,
                 '生成基线：', h('code', null, repo.base_commit),
                 repo.analysis_commit && repo.analysis_commit !== repo.base_commit ? h(React.Fragment, null, ' · 分析快照：', h('code', null, repo.analysis_commit)) : null,
                 repo.commit ? h(React.Fragment, null, ' · 历史单任务提交：', h('code', null, repo.commit)) : null),
@@ -4044,6 +4224,7 @@ window.__ModuleLoader__.load({
 
     function createFaultInjectionHome(React) {
       const h = React.createElement
+      const SyncPanel = createSyncPanel(React)
       return function FaultInjectionHome({ dataRoot, cwd, reload = 0, visible = true, analysisLabel = id => id, onOpen, onCreate, onOpenBuild, onOpenLiveVerification, queueRef }) {
         const scope = JSON.stringify([cwd, dataRoot])
         const saved = queueRef?.current?.scope === scope ? queueRef.current : null
@@ -4052,6 +4233,7 @@ window.__ModuleLoader__.load({
         const [focus, setFocus] = React.useState(saved?.focus || '')
         const [tab, setTab] = React.useState(saved?.tab || 0)
         const [expanded, setExpanded] = React.useState(false)
+        const [syncOpen, setSyncOpen] = React.useState(false)
         const list = React.useRef(null)
         const restore = React.useRef(saved?.top || 0)
         const snapshot = useInjectionRead(React, {
@@ -4094,7 +4276,7 @@ window.__ModuleLoader__.load({
           if (!list.current || !restore.current) return
           list.current.scrollTop = restore.current
           restore.current = 0
-        }, [snapshot.data])
+        }, [snapshot.data, syncOpen])
         const remember = task => {
           if (queueRef) queueRef.current = { scope, filters, page: current, focus: queueKey(task), tab, top: list.current?.scrollTop || 0 }
         }
@@ -4135,7 +4317,11 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'fi-label' }, name), injectionIcon(h, 'next')) : null,
               !broken ? h('button', { type: 'button', className: 'fi-action', disabled: !action[1], onClick: () => { remember(task); action[1]() } }, action[0]) : null)))
         }
+        if (syncOpen) return h('section', { className: 'pangea-injection-panel is-standalone' },
+          h('style', null, PANEL_CSS),
+          h(SyncPanel, { key: scope, cwd, dataRoot, visible, reload, onBack: () => setSyncOpen(false) }))
         const tools = h('div', { className: 'fi-tools' },
+          h('button', { type: 'button', onClick: () => { restore.current = list.current?.scrollTop || 0; setSyncOpen(true) } }, '代码同步'),
           onOpenBuild ? h('button', { type: 'button', onClick: () => onOpenBuild() }, includableCount ? `合成出包（${includableCount} 个可用）` : '合成出包') : null,
           h('button', { type: 'button', className: 'primary', onClick: onCreate }, '新建打桩任务'))
         const empty = message => h('div', { className: 'fi-empty', role: 'status' }, injectionIcon(h, 'source'), h('p', null, message))
@@ -4180,9 +4366,11 @@ window.__ModuleLoader__.load({
 
     function createFaultInjectionBuild(React) {
       const h = React.createElement
+      const SyncPanel = createSyncPanel(React)
       const RepositorySettings = createRepositorySettings(React)
       return function FaultInjectionBuild({ dataRoot, cwd, reload = 0, visible = true, initialItems = null, analysisLabel = id => id, onOpenTask, onOpenPipeline, onOpenLiveVerification, onBack }) {
         const [context, setContext] = React.useState(null)
+        const [syncing, setSyncing] = React.useState(false)
         const [selectedKeys, setSelectedKeys] = React.useState([])
         const [activeBuild, setActiveBuild] = React.useState(null)
         const [commitDraft, setCommitDraft] = React.useState(() => ({ ...normalizeCommitConfig({}), summary: null }))
@@ -4325,8 +4513,8 @@ window.__ModuleLoader__.load({
 
         const startBuild = async ({ retryId = null, restoreBaseline = false } = {}) => {
           if (restoreBaseline) {
-            const targets = restoreTargetRepos.map(r => `${r.repo_id}（${r.remote}/${r.remote_branch}）`).join('、')
-            if (typeof window?.confirm === 'function' && !window.confirm(`确认将 ${targets} 恢复为分析目录当前干净基线（清空所有打桩改动）并推送到远端个人分支？\n该操作不会修改本地分析目录，也不使用强推。`)) {
+            const targets = restoreTargetRepos.map(r => `${r.repo_id}（${syncRoute(r)}）`).join('、')
+            if (typeof window?.confirm === 'function' && !window.confirm(`确认同步 ${targets}，清除历史打桩并推送到远端个人分支？\n保留个人开发提交和本地分析目录。`)) {
               return
             }
           }
@@ -4390,11 +4578,17 @@ window.__ModuleLoader__.load({
         }
 
         const savePipeline = async () => {
+          // The post-push refresh can contain the old URL. Never let it
+          // overwrite the save response or the target of the Open button.
+          contextRequest.current?.abort()
           setWorking(true); setError(''); setNotice('')
           try {
             const nextUrl = displayedPipelineUrl.trim()
             const value = await request({ action: 'build-configure', ...(activeBuild?.id ? { build_id: activeBuild.id } : {}), pipeline_url: nextUrl })
-            if (value.build) setActiveBuild(value.build)
+            if (value.build) {
+              setActiveBuild(value.build)
+              void loadContext({ preserveSelection: true })
+            }
             setPipelineUrl(value.pipeline_url || '')
             setPipelineEdited(false)
             setNotice('已保存流水线地址')
@@ -4422,7 +4616,7 @@ window.__ModuleLoader__.load({
               h('div', null,
                 h('h3', { style: { margin: 0 } }, '合成打桩补丁并推送个人分支'),
                 h('p', { className: 'b05-subtle', style: { margin: '4px 0 0', fontSize: 13 } },
-                  '每次出包从分析目录当前 HEAD 干净合成所选打桩任务：勾上的进入个人分支，取消勾选的自动不包含；不触碰分析目录工作区，不使用强推。')),
+                  '出包前重新检查两个分支，保留个人开发修改，只合成本次勾选的补丁。')),
               onBack ? h('button', { type: 'button', onClick: onBack }, '返回打桩任务列表') : null),
 
             h('section', { className: 'pangea-fi-surface fi-form-step' },
@@ -4441,12 +4635,12 @@ window.__ModuleLoader__.load({
                     const key = itemKey(task.run_id, task.id)
                     const checked = selectedSet.has(key)
                     const baselineNotes = (task.repo_ids || []).map(repoId => {
-                      const headSha = repoMap.get(repoId)?.source?.commit || ''
+                      const repo = repoMap.get(repoId)
                       const genSha = task.base_commits?.[repoId] || ''
                       const anaSha = task.analysis_commits?.[repoId] || ''
                       const parts = [`${repoId}: 生成 ${genSha ? genSha.slice(0, 8) : '未知'}`]
-                      if (headSha && genSha && headSha !== genSha) parts.push(`当前 HEAD ${headSha.slice(0, 8)}`)
-                      if (headSha && anaSha && headSha !== anaSha) parts.push(`分析快照 ${anaSha.slice(0, 8)} ≠ 当前 HEAD`)
+                      if (anaSha && genSha !== anaSha) parts.push(`分析快照 ${anaSha.slice(0, 8)}`)
+                      if (repo) parts.push(`本次来源 ${syncBranch(repo)}`)
                       return parts.join(' · ')
                     })
                     return h('tr', { key },
@@ -4477,10 +4671,8 @@ window.__ModuleLoader__.load({
             headInjectionNotices.length ? h('div', { role: 'status', className: 'pangea-fi-banner warn', style: { display: 'block' } },
               headInjectionNotices.map((msg, idx) => h('p', { key: idx, style: { margin: idx ? '4px 0 0' : 0 } }, msg))) : null,
             dirtyRepos.length ? h('div', { role: 'status', className: 'pangea-fi-banner info' },
-              h('span', null, `${dirtyRepos.map(r => r.repo_id).join('、')} 分析目录存在未提交修改；合成基线仅读取当前 HEAD 提交，不触碰分析目录工作区。`)) : null,
-            shownRepos.map(repo => h('div', { key: repo.repo_id, className: 'pangea-fi-repo-box', style: { fontSize: 13 } },
-              h('strong', null, repo.repo_id),
-              h('span', { style: { marginLeft: 10, color: '#5e6773' } }, `当前基线：${sourceLabel(repo.source)} · 远端 ${repo.remote} · 个人分支 `, h('code', null, repo.personal_branch || '未配置')))),
+              h('span', null, `${dirtyRepos.map(r => r.repo_id).join('、')} 分析目录存在未提交修改，这些改动保留在本地，不参与出包。`)) : null,
+            h(SyncPanel, { key: syncKey(shownRepos), cwd, dataRoot, repositories: shownRepos, disabled: working || buildRunning, onBusy: setSyncing }),
             h('details', { className: 'pangea-fi-technical', open: blockingErrors.length > 0 || repoSetupOpen || undefined },
               h('summary', null, '仓库与个人分支配置'),
               h(RepositorySettings, {
@@ -4563,19 +4755,19 @@ window.__ModuleLoader__.load({
                 h('button', {
                   type: 'button',
                   className: 'btn primary',
-                  disabled: working || buildRunning || !selectedTasks.length || blockingErrors.length > 0 || !commitCheck.ok,
+                  disabled: working || syncing || buildRunning || !selectedTasks.length || blockingErrors.length > 0 || !commitCheck.ok,
                   onClick: () => startBuild(),
                 }, buildRunning ? (BUILD_STATUS_LABELS[activeBuild?.status] || '正在出包…') : `合成并推送到个人分支（${selectedTasks.length} 个任务）`),
                 restoreTargetRepos.length ? h('button', {
                   type: 'button', className: 'destructive',
                   style: { marginLeft: 0 },
-                  disabled: working || buildRunning || restoreBlockingErrors.length > 0 || !restoreCommitCheck.ok,
+                  disabled: working || syncing || buildRunning || restoreBlockingErrors.length > 0 || !restoreCommitCheck.ok,
                   onClick: () => startBuild({ restoreBaseline: true }),
                 }, '恢复干净基线（清空打桩）') : null,
                 canRetryActiveBuild ? h('button', {
                   type: 'button',
                   style: { marginLeft: 0 },
-                  disabled: working || buildRunning || !commitCheck.ok,
+                  disabled: working || syncing || buildRunning || !commitCheck.ok,
                   onClick: () => startBuild({ retryId: activeBuild.id }),
                 }, '重试本次出包') : null,
                 buildRunning ? h('button', { type: 'button', style: { marginLeft: 0 }, disabled: working, className: 'destructive', onClick: cancelActive }, '停止本次出包') : null))),
@@ -4589,7 +4781,7 @@ window.__ModuleLoader__.load({
                 h('span', { role: 'status', className: `pangea-fi-status-pill ${statusTone(activeBuild.status)}` }, BUILD_STATUS_LABELS[activeBuild.status] || activeBuild.status)),
               activeBuild.status === 'pushing' && activeBuild.current_repository ? h('p', { className: 'pangea-fi-banner info' }, `正在推送仓库：${activeBuild.current_repository}`) : null,
               activeBuild.error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger', style: { display: 'block' } },
-                h('p', { style: { margin: 0, fontWeight: 600 } }, hasPatchFailures ? '部分打桩补丁与当前 HEAD 失配，本次未提交且未推送。' : '本次出包未完成。'),
+                h('p', { style: { margin: 0, fontWeight: 600 } }, hasPatchFailures ? '部分打桩补丁与同步后的基线失配，本次未提交且未推送。' : '本次出包未完成。'),
                 h('details', { open: true }, h('summary', null, '查看错误详情'), h('pre', { style: { whiteSpace: 'pre-wrap', margin: '6px 0 0' } }, activeBuild.error))) : null,
               Array.isArray(activeBuild.notices) && activeBuild.notices.length ? h('div', { role: 'status', className: 'pangea-fi-banner warn', style: { display: 'block' } },
                 activeBuild.notices.map((msg, idx) => h('p', { key: idx, style: { margin: idx ? '4px 0 0' : 0 } }, msg))) : null,
@@ -4599,6 +4791,7 @@ window.__ModuleLoader__.load({
                   h('span', { style: { color: repo.pushed ? '#20765a' : repo.failures?.length ? '#9c2330' : '#5e6773', fontWeight: 600 } },
                     repo.pushed ? (repo.push_result === 'unchanged' ? '远端分支内容已一致（无需新提交）' : '已推送') : repo.failures?.length ? '补丁失配' : '待推送')),
                 h('p', { style: { fontSize: 12, color: '#5e6773', margin: '4px 0' } },
+                  repo.sync_branch ? `同步来源：${repo.sync_branch} ${repo.source_commit?.slice(0, 10) || ''} · ` : null,
                   '合成基线：', h('code', null, repo.base_commit || '待读取'),
                   repo.commit ? h(React.Fragment, null, ' · 个人分支提交：', h('code', null, repo.commit)) : null),
                 repo.applied?.length ? h('div', { style: { fontSize: 12, margin: '4px 0' } },
@@ -11449,11 +11642,11 @@ window.__ModuleLoader__.load({
       return body
     }
 
-    async function requestRepositoryImport({ cwd, sourcePath, repositoryName, gitUrl, baseRef, pipelineUrl, fetcher = fetch }) {
+    async function requestRepositoryImport({ cwd, sourcePath, repositoryName, gitUrl, baseRef, pipelineUrl, syncBranch, autoSync, fetcher = fetch }) {
       const response = await fetcher(`${REPOSITORY_API_PATH}?${new URLSearchParams({ cwd })}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ source_path: sourcePath, repository_name: repositoryName, git_url: gitUrl, base_ref: baseRef, pipeline_url: pipelineUrl }),
+        body: JSON.stringify({ source_path: sourcePath, repository_name: repositoryName, git_url: gitUrl, base_ref: baseRef, pipeline_url: pipelineUrl, sync_branch: syncBranch, auto_sync: autoSync }),
       })
       const body = await response.json()
       if (!response.ok || body.status !== 'ok') throw new Error(body.error ?? `HTTP ${response.status}`)
@@ -14934,6 +15127,8 @@ window.__ModuleLoader__.load({
             sourcePath: repositoryForm.sourcePath,
             repositoryName: repositoryForm.repositoryName,
             gitUrl: repositoryForm.mode === 'git' ? repositoryForm.gitUrl : undefined, baseRef: repositoryForm.baseRef, pipelineUrl: repositoryForm.pipelineUrl,
+            syncBranch: repositoryForm.mode === 'git' ? repositoryForm.syncBranch || 'master' : undefined,
+            autoSync: repositoryForm.mode === 'git' ? repositoryForm.autoSync !== false : undefined,
           })
           if (!stillCurrent()) return
           const nextState = await requestRepositoryStatus({ cwd })
@@ -16508,10 +16703,16 @@ window.__ModuleLoader__.load({
           repositoryForm.sourceError ? h('p', { role: 'alert' }, repositoryForm.sourceError) : null,
           h('label', { className: 'field' }, '源码来源', h('select', { 'aria-label': '源码来源', disabled: repositoryImporting, value: gitMode ? 'git' : 'local', onChange: event => setRepositoryForm(value => ({ ...value, mode: event.target.value })) }, h('option', { value: 'local' }, '本地文件夹'), h('option', { value: 'git' }, 'Git 仓库地址'))),
           gitMode ? h(React.Fragment, null,
-            h('label', { className: 'field' }, 'Git 仓库地址', h('input', { 'aria-label': 'Git 仓库地址', disabled: repositoryImporting, value: repositoryForm.gitUrl || '', placeholder: 'https://… 或 git@…', onChange: event => setRepositoryForm(value => ({ ...value, gitUrl: event.target.value, repositoryName: !value.repositoryName || value.repositoryName === repositoryNameFromPath(value.gitUrl).replace(/\.git$/, '') ? repositoryNameFromPath(event.target.value).replace(/\.git$/, '') : value.repositoryName })) })),
+            h('label', { className: 'field' }, 'Git 仓库地址', h('input', { 'aria-label': 'Git 仓库地址', disabled: repositoryImporting, value: repositoryForm.gitUrl || '', placeholder: 'https://… 或 git@…', onChange: event => setRepositoryForm(value => ({ ...value, gitUrl: event.target.value, syncBranch: 'master', repositoryName: !value.repositoryName || value.repositoryName === repositoryNameFromPath(value.gitUrl).replace(/\.git$/, '') ? repositoryNameFromPath(event.target.value).replace(/\.git$/, '') : value.repositoryName })) })),
             h('label', { className: 'field' }, '分析分支', h('select', { 'aria-label': '分析分支', disabled: repositoryImporting || repositoryForm.branchesUrl !== repositoryForm.gitUrl, value: repositoryForm.baseRef || '', onChange: event => setRepositoryForm(value => ({ ...value, baseRef: event.target.value })) }, h('option', { value: '' }, '请先读取远端分支'), (repositoryForm.branchesUrl === repositoryForm.gitUrl ? repositoryForm.branches || [] : []).map(item => h('option', { key: item.name, value: item.name }, item.name)))),
             h('button', { type: 'button', disabled: repositoryImporting || !repositoryForm.gitUrl || repositoryForm.branchesLoading, onClick: refreshRepositoryBranches }, repositoryForm.branchesLoading ? '正在读取分支…' : '读取远端分支'),
             repositoryForm.branchError ? h('p', { role: 'alert' }, repositoryForm.branchError) : null,
+            repositoryForm.branchesUrl === repositoryForm.gitUrl && repositoryForm.branches ? h('details', null,
+              h('summary', null, '打桩同步设置'),
+              h('label', { className: 'field' }, '同步来源分支', h('select', { 'aria-label': '同步来源分支', disabled: repositoryImporting, value: repositoryForm.syncBranch || 'master', onChange: event => setRepositoryForm(value => ({ ...value, syncBranch: event.target.value })) },
+                !repositoryForm.branches.some(item => item.name === 'master') ? h('option', { value: 'master' }, 'master（远端缺失，打桩前需重新选择）') : null,
+                repositoryForm.branches.map(item => h('option', { key: item.name, value: item.name }, item.name)))),
+              h('label', null, h('input', { type: 'checkbox', 'aria-label': '打桩前自动同步', disabled: repositoryImporting, checked: repositoryForm.autoSync !== false, onChange: event => setRepositoryForm(value => ({ ...value, autoSync: event.target.checked })) }), '打桩前自动同步')) : null,
             h('p', null, '使用本机 Git 凭据；LFS 默认保留指针，子模块不自动下载。')) : null,
           h('label', { className: 'field' }, '项目构建流水线 URL', h('input', { 'aria-label': '项目构建流水线 URL', disabled: repositoryImporting, value: repositoryForm.pipelineUrl || '', placeholder: '可稍后在代码仓库与构建中设置', onChange: event => setRepositoryForm(value => ({ ...value, pipelineUrl: event.target.value })) })))
         const copyReady = folderReady && Boolean(repositoryForm.repositoryName.trim()) && (!gitMode || (repositoryForm.branchesUrl === repositoryForm.gitUrl && repositoryForm.branches?.some(item => item.name === repositoryForm.baseRef)))
@@ -17696,7 +17897,7 @@ window.__ModuleLoader__.load({
         const openLiveVerification = patch => ctx?.pangea?.requestLiveVerification?.(scope, { faultInjectionBuildId: null, taskBuildId: null, targets: [], caseKeys: [], ...patch })
         const matchedTasks = available.filter(task => [taskDisplayName(task), task.repository, task.target, task.run_id].filter(Boolean).join(' ').toLowerCase().includes(taskQuery.trim().toLowerCase()))
         return h('section', { className: 'pangea-injection-page', 'aria-label': '代码打桩工作区' },
-          pageHeader({ title: '代码打桩', subtitle: '基于当前代码生成独立打桩补丁，按需勾选多个打桩任务合成并推送到个人测试分支。', ui: ctx.pangea?.ui, actions: renderRefreshButton() }),
+          pageHeader({ title: '代码打桩', subtitle: '先同步来源分支与个人分支，再生成补丁。出包时只推送到个人分支。', ui: ctx.pangea?.ui, actions: renderRefreshButton() }),
           injectionBuild ? h(FaultInjectionBuild, {
             key: `${cwd}:${dataRoot}:build`,
             visible,
@@ -17754,7 +17955,7 @@ window.__ModuleLoader__.load({
                   h('span', null, scopeText),
                   h('span', { style: { color: task.run_id ? 'var(--pangea-blue, #0079f8)' : '#737780', fontWeight: task.run_id ? 600 : 400 } }, task.run_id ? '选择用例 →' : '尚未生成分析结果')))
             })))
-          : h(FaultInjectionHome, { key: cwd, cwd, queueRef: injectionQueueRef, visible, reload: injectionReload, analysisLabel, onOpen: openTask, onCreate: () => setInjectionPicking(true), onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
+          : h(FaultInjectionHome, { key: cwd, cwd, dataRoot, queueRef: injectionQueueRef, visible, reload: injectionReload, analysisLabel, onOpen: openTask, onCreate: () => setInjectionPicking(true), onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
       }
 
       function renderCaseExportDialog() {

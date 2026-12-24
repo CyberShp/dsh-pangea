@@ -74,14 +74,40 @@ function configPath(dataRoot, repoId) {
   if (!repoId || /[\\/\x00-\x1f]/.test(repoId) || ['.', '..'].includes(repoId)) throw new Error('仓库标识无效')
   return path.join(dataRoot, '.pangea', 'repository-settings', `${repoId}.json`)
 }
+const DEFAULT_SYNC_BRANCH = 'master'
 export async function readRepositorySettings(dataRoot, repoId) {
-  try { return JSON.parse(await readFile(configPath(dataRoot, repoId), 'utf8')) } catch (error) { if (error.code === 'ENOENT') return {}; throw error }
+  const defaults = { sync_branch: DEFAULT_SYNC_BRANCH, auto_sync: true }
+  try { return { ...defaults, ...JSON.parse(await readFile(configPath(dataRoot, repoId), 'utf8')) } }
+  catch (error) { if (error.code === 'ENOENT') return defaults; throw error }
+}
+async function validateSyncBranch(root, value) {
+  const branch = typeof value === 'string' ? value.trim() : ''
+  // Plain folders can use the default even when Git is not installed.
+  if (branch === DEFAULT_SYNC_BRANCH) return branch
+  if (!branch || branch === 'HEAD' || branch.startsWith('refs/') || branch.startsWith('-') || branch.includes('\0')) {
+    throw new Error('请填写同步来源分支名称，不能使用 HEAD 或完整引用')
+  }
+  // Check the literal ref, not --branch which can resolve @{-1} from the reflog.
+  try { await sourceGit(root, ['check-ref-format', `refs/heads/${branch}`]) }
+  catch (error) {
+    if (error.gitDiagnostic?.exit_code !== 1) throw error
+    throw new Error('同步来源分支名称无效')
+  }
+  return branch
 }
 export async function saveRepositorySettings(dataRoot, repoId, input) {
   const file = configPath(dataRoot, repoId)
   await realpath(path.join(dataRoot, 'repositories', repoId))
   const previous = await readRepositorySettings(dataRoot, repoId)
-  const next = { ...previous, pipeline_url: validatePipeline(input.pipeline_url ?? previous.pipeline_url) }
+  const next = { ...previous }
+  // An absent pipeline_url inherits the Run's pipeline. A sync-only patch must
+  // not turn it into an explicit empty project override.
+  if (input.pipeline_url !== undefined) next.pipeline_url = validatePipeline(input.pipeline_url ?? previous.pipeline_url)
+  if (input.auto_sync !== undefined) {
+    if (typeof input.auto_sync !== 'boolean') throw new Error('自动同步设置必须为布尔值')
+    next.auto_sync = input.auto_sync
+  }
+  if (input.sync_branch !== undefined) next.sync_branch = await validateSyncBranch(dataRoot, input.sync_branch)
   if (input.git_path !== undefined) {
     if (input.git_path) {
       const info = await inspectSource(input.git_path)
@@ -115,7 +141,10 @@ export async function saveRepositorySettings(dataRoot, repoId, input) {
       throw new Error(exists ? `本地分支 ${branch} 不存在；请选择“创建本地跟踪分支”，或执行 git branch --track ${branch} ${tracked}` : `本地分支 ${branch} 不存在，缓存中也没有 ${remote}/${remoteBranch}；请刷新分支后选择。`)
     }
   }
-  if (input.personal_branch !== undefined || previous.personal_branch) {
+  if (next.sync_branch === branch || next.sync_branch === remoteBranch) {
+    throw new Error('同步来源分支不能与个人开发分支或远端目标分支同名')
+  }
+  if (input.personal_branch !== undefined || (previous.personal_branch && (input.remote !== undefined || input.remote_branch !== undefined))) {
     next.personal_branch = branch; next.remote = remote; next.remote_branch = remoteBranch
   }
   await writeTaskStoreFile(file, JSON.stringify(next, null, 2))
@@ -215,9 +244,17 @@ export async function discoverRemoteBranches(cwd, url) {
   }
   return { branches, default_branch, refreshed_at: new Date().toISOString() }
 }
-export async function repositoryBranches(dataRoot, repoId, { git_path, remote = 'origin', refresh = false } = {}) {
+async function listRemoteHeads(root, url) {
+  const output = await sourceGit(root, ['ls-remote', '--heads', '--', url])
+  return output.split('\n').filter(Boolean).map(line => {
+    const [commit, ref] = line.split('\t')
+    return { name: ref.slice(11), commit }
+  })
+}
+export async function repositoryBranches(dataRoot, repoId, { git_path, remote: selectedRemote, refresh = false } = {}) {
   configPath(dataRoot, repoId)
   const settings = await readRepositorySettings(dataRoot, repoId)
+  const remote = selectedRemote || settings.remote || 'origin'
   const root = git_path || settings.git_path || path.join(dataRoot, 'repositories', repoId)
   const info = await inspectSource(root)
   if (info.kind !== 'git') throw new Error(info.error || '请选择完整 Git 仓库')
@@ -228,15 +265,34 @@ export async function repositoryBranches(dataRoot, repoId, { git_path, remote = 
   }
   const refs = (await sourceGit(root, ['for-each-ref', '--format=%(refname) %(objectname) %(upstream)', 'refs/heads', 'refs/remotes'])).split('\n').filter(Boolean)
   const local = refs.filter(line => line.startsWith('refs/heads/')).map(line => { const [ref, commit, upstream] = line.split(' '); return { name: ref.slice(11), commit, upstream } })
-  let remote_branches = refs.filter(line => line.startsWith(`refs/remotes/${remote}/`) && !line.startsWith(`refs/remotes/${remote}/HEAD `)).map(line => { const [ref, commit] = line.split(' '); return { name: ref.slice(`refs/remotes/${remote}/`.length), commit } })
-  if (refresh) {
-    const selected = remotes.find(item => item.name === remote)
-    if (!selected || selected.multiple) throw new Error('请选择具有唯一推送地址的远端')
-    const pushUrl = await sourceGit(root, ['remote', 'get-url', '--push', remote])
-    const output = await sourceGit(root, ['ls-remote', '--heads', '--', pushUrl])
-    remote_branches = output.split('\n').filter(Boolean).map(line => { const [commit, ref] = line.split('\t'); return { name: ref.slice(11), commit } })
+  const catalog = { local, remotes, current_branch: info.branch, live: refresh }
+  const selected = remotes.find(item => item.name === remote)
+  if (!selected || selected.multiple) {
+    if (refresh) throw new Error('请选择具有唯一推送地址的远端')
+    return { ...catalog, source_branches: [], remote_branches: [] }
   }
-  return { local, remotes, remote_branches, current_branch: info.branch, live: refresh }
+  // Tracking refs describe the fetch endpoint. A separate push URL may be
+  // a fork with entirely different branch names.
+  const sourceUrl = await sourceGit(root, ['remote', 'get-url', remote])
+  const pushUrl = await sourceGit(root, ['remote', 'get-url', '--push', remote])
+  if (!refresh) {
+    const prefix = `refs/remotes/${remote}/`
+    const cached = refs.filter(line => line.startsWith(prefix) && !line.startsWith(prefix + 'HEAD ')).map(line => {
+      const [ref, commit] = line.split(' ')
+      return { name: ref.slice(prefix.length), commit }
+    })
+    return { ...catalog, source_branches: cached, remote_branches: sourceUrl === pushUrl ? cached : [] }
+  }
+  if (sourceUrl === pushUrl) {
+    const heads = await listRemoteHeads(root, sourceUrl)
+    return { ...catalog, source_branches: heads, remote_branches: heads }
+  }
+  const [source, target] = await Promise.allSettled([listRemoteHeads(root, sourceUrl), listRemoteHeads(root, pushUrl)])
+  repositoryOperationSignal()?.throwIfAborted()
+  if (source.status === 'rejected' && target.status === 'rejected') throw target.reason
+  return { ...catalog, source_branches: source.value || [], remote_branches: target.value || [],
+    ...(source.status === 'rejected' ? { source_error: '读取同步来源分支失败：' + source.reason.message } : {}),
+    ...(target.status === 'rejected' ? { remote_error: '读取推送端分支失败：' + target.reason.message } : {}) }
 }
 export async function createTrackingBranch(dataRoot, repoId, input) {
   configPath(dataRoot, repoId)

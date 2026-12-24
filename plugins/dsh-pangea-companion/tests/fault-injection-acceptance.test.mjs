@@ -48,7 +48,7 @@ async function fixture(t, { branch = 'main', personalBranch = 'personal', lfs = 
   await injectionGit(source, ['remote', 'add', 'origin', remote])
   await injectionGit(source, ['push', 'origin', ...pushRefs])
   await mkdir(path.join(dataRoot, '.pangea', 'repository-settings'), { recursive: true })
-  await writeFile(path.join(dataRoot, '.pangea', 'repository-settings', 'target.json'), JSON.stringify({ git_path: source, personal_branch: personalBranch, remote: 'origin' }))
+  await writeFile(path.join(dataRoot, '.pangea', 'repository-settings', 'target.json'), JSON.stringify({ git_path: source, personal_branch: personalBranch, remote: 'origin', sync_branch: branch }))
   if (withCommitDefaults) {
     await mkdir(path.join(dataRoot, '.pangea', 'fault-injection'), { recursive: true })
     await writeFile(path.join(dataRoot, '.pangea', 'fault-injection', 'commit-defaults.json'), JSON.stringify({ mode: 'default', explicit_default_mode: true }))
@@ -189,7 +189,7 @@ test('reuse applies a saved result to a fresh checkout without calling the model
   assert.match(ready.repositories[0].diff, /INIT_HANG/)
   const built = await service.build(f.dataRoot, { items: [{ run_id: f.run.run_id, task_id: reused.id }] })
   assert.equal(built.status, 'pushed', built.error)
-  // Analysis directory stayed clean on main, so reusing again still matches with 0 model calls.
+  // The previous injection is stripped before reuse without invoking the model again.
   const again = await service.retry(f.dataRoot, f.run.run_id, reused.id, f.root, { mode: 'reuse' }); await wait(service)
   const restubbed = await service.read(f.dataRoot, f.run.run_id, again.id)
   assert.equal(restubbed.status, 'ready', restubbed.error); assert.equal(calls, 1)
@@ -197,6 +197,7 @@ test('reuse applies a saved result to a fresh checkout without calling the model
   await writeFile(path.join(f.source, 'init.c'), 'int init_check(void) { return 1; }\n')
   await injectionGit(f.source, ['add', 'init.c'])
   await injectionGit(f.source, ['commit', '-m', 'upstream refactor'])
+  await injectionGit(f.source, ['push', 'origin', 'main'])
   const stale = await service.retry(f.dataRoot, f.run.run_id, reused.id, f.root, { mode: 'reuse' })
   await wait(service)
   const staleRead = await service.read(f.dataRoot, f.run.run_id, stale.id)
@@ -212,10 +213,11 @@ test('stale reuse explains that only relocation is needed; reference regeneratio
   } })
   t.after(() => service.dispose())
   const first = await service.start(f); await wait(service)
-  // Advance f.source so saved before-anchor no longer matches current HEAD
+  // Advance the remote synchronization source so the saved before-anchor no longer matches.
   await writeFile(path.join(f.source, 'init.c'), 'int init_check(void) { return 2; }\n')
   await injectionGit(f.source, ['add', 'init.c'])
   await injectionGit(f.source, ['commit', '-m', 'upstream modifies init_check'])
+  await injectionGit(f.source, ['push', 'origin', 'main'])
   const stale = await service.retry(f.dataRoot, f.run.run_id, first.id, f.root, { mode: 'reuse' }); await wait(service)
   const failed = await service.read(f.dataRoot, f.run.run_id, stale.id)
   assert.equal(failed.status, 'failed'); assert.match(failed.error, /复用的结果与当前源码不一致.*参考上次结果重新生成/s)

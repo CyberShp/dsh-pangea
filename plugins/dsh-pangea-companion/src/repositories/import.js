@@ -169,7 +169,7 @@ export async function repositoryStatus(dataRoot, { forceRefresh = false } = {}) 
   return structuredClone(value)
 }
 
-export async function importRepository({ dataRoot, sourcePath, repositoryId, gitUrl, baseRef, pipelineUrl }) {
+export async function importRepository({ dataRoot, sourcePath, repositoryId, gitUrl, baseRef, pipelineUrl, syncBranch, autoSync }) {
   if (!gitUrl && (typeof sourcePath !== 'string' || !sourcePath.trim())) throw new Error('source folder is required')
   const name = normalizeRepositoryId(repositoryId)
   const pipeline = validatePipeline(pipelineUrl)
@@ -246,7 +246,7 @@ export async function importRepository({ dataRoot, sourcePath, repositoryId, git
     phase = 'publish'
     await rename(temporaryDestination, destination)
     destinationCreated = true
-    await saveRepositorySettings(dataRoot, name, { pipeline_url: pipeline })
+    await saveRepositorySettings(dataRoot, name, { pipeline_url: pipeline, sync_branch: syncBranch, auto_sync: autoSync })
     await writeMarker(dataRoot, name)
   } catch (error) {
     // Keep a completed download even when checkout/validation/publication fails.

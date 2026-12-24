@@ -48,6 +48,7 @@ async function makeFixture(t, { repos = ['target'], pipelines = {} } = {}) {
       JSON.stringify({
         git_path: source,
         personal_branch: 'personal',
+        sync_branch: 'main',
         remote: 'origin',
         ...(pipelines[repo_id] ? { pipeline_url: pipelines[repo_id] } : {}),
       }),
@@ -87,15 +88,15 @@ function makeGenerator() {
   })
 }
 
-async function pushManualCommit(root, remotePath, filename, content, message) {
+async function pushManualCommit(root, remotePath, filename, content, message, branch = 'personal') {
   const work = await mkdtemp(path.join(root, 'manual-'))
-  await injectionGit(work, ['clone', '-b', 'personal', remotePath, '.'])
+  await injectionGit(work, ['clone', '-b', branch, remotePath, '.'])
   await injectionGit(work, ['config', 'user.name', 'Manual'])
   await injectionGit(work, ['config', 'user.email', 'manual@example.test'])
   await writeFile(path.join(work, filename), content)
   await injectionGit(work, ['add', filename])
   await injectionGit(work, ['commit', '-m', message])
-  await injectionGit(work, ['push', 'origin', 'personal'])
+  await injectionGit(work, ['push', 'origin', branch])
   const head = await injectionGit(work, ['rev-parse', 'HEAD'])
   await rm(work, { recursive: true, force: true })
   return head
@@ -128,6 +129,34 @@ test('#8/#10 personal branch fast-forward pushes directly even when remote has o
   // Prior remote commits remain ancestors via fast-forward parent (never force-pushed)
   assert.equal(await injectionGit(fix.repositories[0].remote_path, ['merge-base', targetManualHead, targetHead]), targetManualHead)
   assert.equal(await injectionGit(fix.repositories[1].remote_path, ['merge-base', helperManualHead, helperHead]), helperManualHead)
+  assert.equal(await injectionGit(fix.repositories[0].remote_path, ['show', `${targetHead}:manual-target.txt`]), 't1')
+  assert.equal(await injectionGit(fix.repositories[1].remote_path, ['show', `${helperHead}:manual-helper.txt`]), 'h1')
+})
+
+test('split fetch/push URLs: synchronize the upstream source with the personal fork and push only to the fork', async t => {
+  const f = await makeFixture(t)
+  const { source_path: source, remote_path: upstream, git } = f.repositories[0]
+  const fork = path.join(f.root, 'fork.git')
+  await injectionGit(f.root, ['init', '--bare', fork])
+  await injectionGit(source, ['push', fork, 'personal'])
+  await injectionGit(source, ['remote', 'set-url', '--push', 'origin', fork])
+  const sourceCommit = await pushManualCommit(f.root, upstream, 'api.h', '#define API 7\n', 'update upstream', 'main')
+  const personalCommit = await pushManualCommit(f.root, fork, 'feature.h', '#define FEATURE 1\n', 'update personal')
+  const service = new FaultInjectionService({ generate: makeGenerator() })
+  t.after(() => service.dispose())
+  const task = await createReadyTask(service, f)
+  assert.equal(task.status, 'ready', task.error)
+  const checkout = task.repositories[0].path
+  assert.equal(await injectionGit(checkout, ['show', 'HEAD:api.h']), '#define API 7')
+  assert.equal(await injectionGit(checkout, ['show', 'HEAD:feature.h']), '#define FEATURE 1')
+  const pushed = await service.build(f.dataRoot, { items: [{ run_id: task.run_id, task_id: task.id }] })
+  assert.equal(pushed.status, 'pushed', pushed.error)
+  assert.equal(await injectionGit(fork, ['merge-base', 'personal', personalCommit]), personalCommit)
+  assert.equal(await injectionGit(fork, ['show', 'personal:api.h']), '#define API 7')
+  assert.equal(await injectionGit(fork, ['show', 'personal:feature.h']), '#define FEATURE 1')
+  assert.equal(await injectionGit(fork, ['show', 'personal:main.c']), instrumented.trimEnd())
+  assert.equal(await injectionGit(upstream, ['rev-parse', 'personal']), git.commit)
+  assert.equal(await injectionGit(upstream, ['rev-parse', 'main']), sourceCommit)
 })
 
 test('#9 changing source remote origin after failed build pushes retry to new remote B instead of old remote A', async t => {

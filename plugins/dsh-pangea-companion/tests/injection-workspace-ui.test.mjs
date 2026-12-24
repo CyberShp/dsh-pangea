@@ -40,7 +40,7 @@ test('打桩总览、核验来源及出包查询', async t => {
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const params = Object.fromEntries(new URL(url, window.location.href).searchParams)
     requests.push({ ...params, signal: options.signal })
-    return answer(params)
+    return answer(params, options?.body ? JSON.parse(options.body) : null)
   })
   const task = { id: 't', run_id: 'r', name: '数据校验', status: 'ready', includable: true, case_count: 2, point_count: 1,
     repo_ids: ['repo1'], verified_count: 0, passed_count: 0, infra_error_count: 0 }
@@ -71,6 +71,62 @@ test('打桩总览、核验来源及出包查询', async t => {
       await click('清除筛选')
       await click('待核验1')
       assert.equal(field('打桩任务列表').querySelectorAll('tbody tr').length, 1)
+    })
+
+    await t.test('代码同步按需加载，多仓排队、排除未关联仓，冲突与重试分别反馈', async () => {
+      const repos = ['alpha', 'beta', 'gamma'].map(repo_id => ({
+        repo_id, personal_branch: 'alice', remote: 'origin', remote_branch: 'users/alice',
+        source: { kind: 'git', commit: '1'.repeat(40) },
+      }))
+      repos.push({ repo_id: 'plain', source: { kind: 'folder' } })
+      const history = []
+      const first = Promise.withResolvers()
+      let conflict = true
+      answer = async ({ view }, body) => {
+        if (view === 'overview') return response({ tasks: [] })
+        if (view === 'sync-context') return response({ repositories: repos })
+        history.push(body)
+        if (body.action === 'repository-branches') return response({
+          source_branches: [{ name: 'alice' }, { name: 'users/alice' }, { name: 'release/2026' }],
+          remote_branches: [{ name: 'users/alice' }, { name: 'push-only' }],
+        })
+        if (body.action === 'configure-repository') return response({})
+        if (body.action === 'sync-check') return response({ sync: { status: 'behind', behind: 7 } })
+        if (body.repo_id === 'alpha') return first.promise
+        if (body.repo_id === 'beta' && conflict) return response({ sync: { status: 'conflict', conflicts: ['src/updated.c'] } })
+        return response({ sync: { status: 'ready', base_commit: 'd'.repeat(40) } })
+      }
+      await render(Home, { key: 'sync', dataRoot: '/work/data', cwd: '/work' })
+      assert.equal(requests.at(-1).view, 'overview')
+      await click('代码同步')
+      assert.equal(requests.at(-1).view, 'sync-context')
+      assert.deepEqual(history, [])
+      const select = () => field('同步来源分支 alpha')
+      assert.equal(select().value, 'master')
+      await act(async () => field('刷新分支 alpha').click())
+      assert.deepEqual([...select().querySelectorAll('option')].map(el => el.value), ['master', 'release/2026'])
+      await change('同步来源分支 alpha', 'release/2026')
+      assert.deepEqual(history.at(-1), { action: 'configure-repository', repository_name: 'alpha', sync_branch: 'release/2026' })
+      await act(async () => field('打桩前自动同步 alpha').click())
+      assert.deepEqual(history.at(-1), { action: 'configure-repository', repository_name: 'alpha', auto_sync: false })
+      assert.equal(select().value, 'release/2026')
+      await act(async () => field('检查更新 beta').click())
+      assert.match(container.textContent, /落后 7 个提交/)
+      await click('同步全部仓库')
+      assert.equal(button('同步全部仓库').disabled, true)
+      assert.deepEqual(history.filter(row => row.action === 'sync-prepare').map(row => row.repo_id), ['alpha'])
+      await act(async () => first.resolve(Response.json({ status: 'error', error: '无法连接来源仓库' }, { status: 409 })))
+      assert.deepEqual(history.filter(row => row.action === 'sync-prepare').map(row => row.repo_id), ['alpha', 'beta', 'gamma'])
+      assert.match(container.textContent, /无法连接来源仓库/)
+      assert.match(container.textContent, /src\/updated\.c/)
+      assert.match(container.textContent, /副本已同步/)
+      conflict = false
+      await click('重新同步')
+      assert.equal(history.at(-1).repo_id, 'beta')
+      assert.equal(history.at(-1).data_root, '/work/data')
+      assert.doesNotMatch(container.textContent, /src\/updated\.c/)
+      await click('返回打桩任务列表')
+      assert.ok(button('代码同步'))
     })
 
     await t.test('队列切换与摘要页签不发请求，同名任务按 Run 区分，返回保留检索和选中位置', async () => {

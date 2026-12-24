@@ -4,6 +4,14 @@ export function sourceLabel(source) {
   return source?.error || '尚未读取 Git 状态'
 }
 
+export async function repositoryRequest(cwd, dataRoot, body) {
+  const query = new URLSearchParams({ ...(cwd ? { cwd } : {}), ...(dataRoot ? { data_root: dataRoot } : {}) })
+  const response = await fetch(`/api/pangea-companion/repositories?${query}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
+  const result = await response.json()
+  if (!response.ok || result.status !== 'ok') throw new Error(result.error || '仓库配置读取失败')
+  return result
+}
+
 export function createRepositorySettings(React) {
   const h = React.createElement
   return function RepositorySettings({ cwd, dataRoot, repositories = [], defaultOpen = false, onSaved }) {
@@ -15,12 +23,8 @@ export function createRepositorySettings(React) {
     const [branchError, setBranchError] = React.useState('')
     const [refresh, setRefresh] = React.useState(0)
     React.useEffect(() => { if (defaultOpen) setOpen(true) }, [defaultOpen])
-    const query = new URLSearchParams({ ...(cwd ? { cwd } : {}), ...(dataRoot ? { data_root: dataRoot } : {}) })
-    const request = async body => {
-      const response = await fetch(`/api/pangea-companion/repositories?${query}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
-      const result = await response.json(); if (!response.ok || result.status !== 'ok') throw new Error(result.error || '仓库配置读取失败')
-      return result
-    }
+    const request = body => repositoryRequest(cwd, dataRoot, body)
+    const lastRefresh = React.useRef(0)
     const choose = (id, list = items) => {
       const settings = list.find(item => item.repository_id === id)?.settings || {}
       setSelected(id)
@@ -32,6 +36,8 @@ export function createRepositorySettings(React) {
         personal_branch: settings.personal_branch || '',
         remote: settings.remote || 'origin',
         remote_branch: settings.remote_branch || settings.personal_branch || '',
+        sync_branch: settings.sync_branch || 'master',
+        auto_sync: settings.auto_sync !== false,
         lfs_include: '',
       })
       setMode('local')
@@ -48,17 +54,23 @@ export function createRepositorySettings(React) {
       return () => { live = false }
     }, [open, cwd, dataRoot])
     React.useEffect(() => {
-      if (!open || !selected || mode === 'remote') return
+      if (!open || !selected || mode === 'remote') { setBranches(null); setBranchError(''); return }
       let live = true
       setBranches(null); setBranchError('')
-      request({ action: 'repository-branches', repository_name: selected, git_path: form.git_path || undefined, remote: form.remote || 'origin', refresh: refresh > 0 })
-        .then(value => { if (live) setBranches(value) }).catch(error => { if (live) setBranchError(error.message) })
+      const liveRefresh = refresh !== lastRefresh.current
+      lastRefresh.current = refresh
+      request({ action: 'repository-branches', repository_name: selected, git_path: form.git_path || undefined, remote: form.remote || 'origin', refresh: liveRefresh })
+        .then(value => {
+          if (!live) return
+          setBranches(value)
+          setBranchError(value.source_error || value.remote_error || '')
+        }).catch(error => { if (live) setBranchError(error.message) })
       return () => { live = false }
     }, [open, selected, form.git_path, form.remote, mode, refresh])
     const select = (label, key, options) => h('label', { className: 'pangea-repo-field' }, h('span', null, label),
       h('select', { 'aria-label': label, value: form[key] || '', disabled: busy || !branches, onChange: event => setForm({ ...form, [key]: event.target.value,
         ...(key === 'remote' ? { remote_branch: '' } : key === 'personal_branch' ? { remote_branch: event.target.value } : {}) }) },
-        h('option', { value: '' }, '请选择'),
+        key === 'sync_branch' ? null : h('option', { value: '' }, '请选择'),
         form[key] && !options.some(item => item.name === form[key]) ? h('option', { value: form[key] }, `${form[key]}（待核实）`) : null,
         options.map(item => h('option', { key: item.name, value: item.name }, item.url ? `${item.name} · ${item.url}` : item.name))))
     const createBranch = async () => {
@@ -99,6 +111,8 @@ export function createRepositorySettings(React) {
       setBusy(true); setMessage(''); setIsError(false)
       try {
         const payload = { action: 'configure-repository', repository_name: selected, pipeline_url: form.pipeline_url, base_ref: form.base_ref, ...(form.personal_branch ? { personal_branch: form.personal_branch, remote: form.remote, remote_branch: form.remote_branch || form.personal_branch } : {}) }
+        payload.sync_branch = form.sync_branch || 'master'
+        payload.auto_sync = form.auto_sync !== false
         if (mode === 'remote') payload.git_url = form.git_url
         else if (form.git_path) payload.git_path = form.git_path
         if (mode === 'remote' && !payload.git_url) throw new Error('请输入关联仓库地址')
@@ -138,12 +152,21 @@ export function createRepositorySettings(React) {
         h('div', { className: 'pangea-repo-grid' },
           select('个人开发分支', 'personal_branch', branches?.local || []),
           select('推送远端', 'remote', branches?.remotes || []),
-          select('远端目标分支', 'remote_branch', branches?.remote_branches || [])),
+          select('远端目标分支', 'remote_branch', branches?.remote_branches || []),
+          select('同步来源分支', 'sync_branch', (branches?.source_branches || branches?.remote_branches || [])
+            .filter(item => item.name !== form.remote_branch && item.name !== form.personal_branch))),
+        h('label', { className: 'pangea-repo-actions', style: { fontSize: 13 } },
+          h('input', { type: 'checkbox', 'aria-label': '打桩前自动同步', checked: form.auto_sync !== false, disabled: busy,
+            onChange: event => setForm({ ...form, auto_sync: event.target.checked }) }),
+          '打桩前自动同步',
+          h('span', { style: { color: '#5e6773', fontSize: 12 } }, form.auto_sync === false
+            ? '请在代码打桩中手动同步。分支更新后需再次同步。'
+            : '生成、出包和恢复时均检查来源分支及个人分支的最新提交。')),
         h('div', { className: 'pangea-repo-actions' },
-          h('button', { type: 'button', className: 'btn', disabled: busy || !selected, onClick: () => setRefresh(value => value + 1) }, '刷新远端分支'),
-          h('button', { type: 'button', className: 'btn', disabled: busy || !form.remote_branch || !branches || branches.local.some(item => item.name === form.remote_branch), onClick: createBranch }, '创建本地跟踪分支'),
-          h('span', { role: 'status', style: { fontSize: 12, color: branchError ? '#b62836' : '#5e6773' } }, branchError || (branches?.live ? '已读取推送端的远端分支' : '远端分支为本地缓存，可刷新查询服务器'))),
-        h('p', { style: { margin: 0, fontSize: 12, color: '#5e6773' } }, '请使用专用打桩构建分支，勿填正在开发的特性分支；打桩推送会将该分支同步为当前基线与所选桩代码，任务不会自动新建分支。'),
+          h('button', { type: 'button', className: 'btn', disabled: busy || !selected || mode === 'remote', onClick: () => setRefresh(value => value + 1) }, '刷新远端分支'),
+          h('button', { type: 'button', className: 'btn', disabled: busy || mode === 'remote' || !form.remote_branch || !branches || branches.local.some(item => item.name === form.remote_branch), onClick: createBranch }, '创建本地跟踪分支'),
+          h('span', { role: 'status', style: { fontSize: 12, color: branchError ? '#b62836' : '#5e6773' } }, branchError || (branches?.live ? '已读取同步来源与推送端分支' : '远端分支为本地缓存，可刷新查询服务器'))),
+        h('p', { style: { margin: 0, fontSize: 12, color: '#5e6773' } }, '在独立副本中将来源分支合入个人分支。仅出包或恢复时推送到远端目标分支，分析目录保持不变。'),
         h('details', { className: 'pangea-repo-subdetails', open: needsGitLink || undefined },
           h('summary', null, '关联或更换打桩 Git 仓库'),
           h('p', { style: { margin: '6px 0 10px', fontSize: 12, color: '#5e6773' } }, '选择与分析源码对应的 Git 仓库。关联后保留原分析目录；打桩前展示源码差异。'),

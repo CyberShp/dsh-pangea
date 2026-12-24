@@ -25,7 +25,7 @@ test('fault injection HTTP acceptance', async t => {
   await injectionGit(source, ['remote', 'add', 'origin', remote])
   await injectionGit(source, ['push', 'origin', 'main', 'personal'])
   await mkdir(path.join(dataRoot, '.pangea', 'repository-settings'), { recursive: true })
-  await writeFile(path.join(dataRoot, '.pangea', 'repository-settings', 'target.json'), JSON.stringify({ personal_branch: 'personal', remote: 'origin' }))
+  await writeFile(path.join(dataRoot, '.pangea', 'repository-settings', 'target.json'), JSON.stringify({ personal_branch: 'personal', remote: 'origin', sync_branch: 'main' }))
   const run = { run_id: 'http-run', source_snapshot: { repositories: [{ repo_id: 'target', git: { commit: base } }] }, details: { test_cases: [{ projection_id: 'unit/A', title: '资源申请失败' }] } }
   await mkdir(path.join(dataRoot, 'runs', run.run_id), { recursive: true })
   await writeFile(path.join(dataRoot, 'runs', run.run_id, 'progress.json'), JSON.stringify({ model_settings: { provider: 'fixture' }, model_id: 'fixture-model' }))

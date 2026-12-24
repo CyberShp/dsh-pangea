@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import os from 'node:os'
 import { FaultInjectionService, injectionGit } from '../src/fault-injection.js'
-import { acpSettingsRouteHandler, faultInjectionRouteHandler } from '../src/index.js'
+import { acpSettingsRouteHandler, faultInjectionRouteHandler, repositoryRouteHandler } from '../src/index.js'
 import { requireAgentModel } from '../src/agent-models.js'
 
 const require = createRequire(import.meta.url)
@@ -64,12 +64,13 @@ const server = createServer(async (req, res) => {
   try {
     if (assets[req.url]) { res.writeHead(200, { 'content-type': 'text/javascript;charset=utf-8' }); res.end(await readFile(assets[req.url])); return }
     if (req.url === '/api/pangea-companion/acp-settings') return await acpSettingsRouteHandler(req, res, {}, runtime)
+    if (req.url.startsWith('/api/pangea-companion/repositories?')) return await repositoryRouteHandler(req, res)
     if (req.url.startsWith('/api/')) {
       await faultInjectionRouteHandler(req, res, service, runtime, { resolveRoot: async () => dataRoot, readRun: async () => run }); return
     }
     if (req.url !== '/') { res.writeHead(404); res.end('Not found'); return }
     res.writeHead(200, { 'content-type': 'text/html;charset=utf-8' })
-    res.end(`<!doctype html><html lang="zh"><meta charset="utf-8"><title>用例打桩工作区</title><style>body{font:15px system-ui;background:#f5f7fb;color:#19243b;margin:32px}main{max-width:1040px;margin:auto}.b05-card{padding:24px;border:1px solid #e2e7ef;border-radius:16px;background:white}.b05-head-actions{display:flex;gap:12px;align-items:center}.b05-subtle{color:#66758b}button,input,textarea,select{font:inherit;padding:9px;border:1px solid #cfd7e5;border-radius:7px}button{cursor:pointer;background:white}.primary{background:#3157d5;color:white}dt{font-weight:600}dd{margin:4px 0 12px}summary{cursor:pointer;padding:12px 0}label select{display:block;width:100%;margin-top:6px}pre{white-space:pre-wrap}</style><main><h1>队列资源申请失败后的恢复</h1><div id="app"></div></main><script src="/react.js"></script><script src="/react-dom.js"></script><script type="module">import {createFaultInjectionBuild,createFaultInjectionHome,createFaultInjectionPanel,createFaultInjectionTaskDetail} from '/panel.js'; const Home=createFaultInjectionHome(React),Panel=createFaultInjectionPanel(React),Detail=createFaultInjectionTaskDetail(React),Build=createFaultInjectionBuild(React),props=${JSON.stringify({ runId: run.run_id, cwd: root, dataRoot, cases: run.details.test_cases })}; const App=()=>{const [view,setView]=React.useState({mode:location.hash==='#home'?'home':'create'}); return view.mode==='home'?React.createElement(Home,{dataRoot:props.dataRoot,analysisLabel:id=>id,onOpen:t=>setView({mode:'detail',task:t}),onCreate:()=>setView({mode:'create'}),onOpenBuild:()=>setView({mode:'build',initialItems:null})}):view.mode==='build'?React.createElement(Build,{dataRoot:props.dataRoot,initialItems:view.initialItems,onOpenTask:t=>setView({mode:'detail',task:t}),onBack:()=>setView({mode:'home'})}):view.mode==='detail'?React.createElement(Detail,{runId:view.task.run_id,taskId:view.task.id,dataRoot:props.dataRoot,onSwitch:t=>setView({mode:'detail',task:t}),onOpenBuild:item=>setView({mode:'build',initialItems:[item]})}):React.createElement(Panel,{...props,onCreated:t=>setView({mode:'detail',task:t})});}; ReactDOM.createRoot(document.getElementById('app')).render(React.createElement(App));</script></html>`)
+    res.end(`<!doctype html><html lang="zh"><meta charset="utf-8"><title>用例打桩工作区</title><style>body{font:15px system-ui;background:#f5f7fb;color:#19243b;margin:32px}main{max-width:1040px;margin:auto}.b05-card{padding:24px;border:1px solid #e2e7ef;border-radius:16px;background:white}.b05-head-actions{display:flex;gap:12px;align-items:center}.b05-subtle{color:#66758b}button,input,textarea,select{font:inherit;padding:9px;border:1px solid #cfd7e5;border-radius:7px}button{cursor:pointer;background:white}.primary{background:#3157d5;color:white}dt{font-weight:600}dd{margin:4px 0 12px}summary{cursor:pointer;padding:12px 0}label select{display:block;width:100%;margin-top:6px}pre{white-space:pre-wrap}</style><main><h1>队列资源申请失败后的恢复</h1><div id="app"></div></main><script src="/react.js"></script><script src="/react-dom.js"></script><script type="module">import {createFaultInjectionBuild,createFaultInjectionHome,createFaultInjectionPanel,createFaultInjectionTaskDetail} from '/panel.js'; const Home=createFaultInjectionHome(React),Panel=createFaultInjectionPanel(React),Detail=createFaultInjectionTaskDetail(React),Build=createFaultInjectionBuild(React),props=${JSON.stringify({ runId: run.run_id, cwd: root, dataRoot, cases: run.details.test_cases })}; const App=()=>{const [view,setView]=React.useState({mode:location.hash==='#home'?'home':'create'}); return view.mode==='home'?React.createElement(Home,{cwd:props.cwd,dataRoot:props.dataRoot,analysisLabel:id=>id,onOpen:t=>setView({mode:'detail',task:t}),onCreate:()=>setView({mode:'create'}),onOpenBuild:()=>setView({mode:'build',initialItems:null})}):view.mode==='build'?React.createElement(Build,{dataRoot:props.dataRoot,initialItems:view.initialItems,onOpenTask:t=>setView({mode:'detail',task:t}),onBack:()=>setView({mode:'home'})}):view.mode==='detail'?React.createElement(Detail,{runId:view.task.run_id,taskId:view.task.id,dataRoot:props.dataRoot,onSwitch:t=>setView({mode:'detail',task:t}),onOpenBuild:item=>setView({mode:'build',initialItems:[item]})}):React.createElement(Panel,{...props,onCreated:t=>setView({mode:'detail',task:t})});}; ReactDOM.createRoot(document.getElementById('app')).render(React.createElement(App));</script></html>`)
   } catch (error) { res.writeHead(500); res.end(error.message) }
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -78,9 +79,20 @@ try {
   browser = await playwright.chromium.launch({ headless: true, ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : {}) })
   const page = await browser.newPage({ viewport: { width: 1365, height: 1000 } }), errors = []
   page.on('pageerror', error => errors.push(error.message))
+  await page.goto(`http://127.0.0.1:${server.address().port}/#home`)
+  await page.getByRole('button', { name: '代码同步' }).click()
+  const branch = page.getByLabel('同步来源分支 target')
+  assert.equal(await branch.inputValue(), 'master')
+  await page.getByRole('button', { name: '刷新分支 target' }).click()
+  await branch.selectOption('main')
+  await page.getByText('同步配置已保存', { exact: true }).waitFor()
   await page.goto(`http://127.0.0.1:${server.address().port}/`)
+  await page.reload()
   await page.getByRole('button', { name: '打开打桩工作区' }).click()
   await page.getByLabel('打桩模型').waitFor()
+  await page.getByRole('button', { name: '立即同步 target' }).click()
+  await page.getByText('副本已同步', { exact: true }).waitFor()
+  assert.equal(await injectionGit(remote, ['rev-parse', 'refs/heads/personal']), base)
   await page.getByRole('button', { name: '生成打桩修改（1 条用例）' }).click()
   await page.getByRole('button', { name: '加入出包 / 推送个人分支', exact: true }).waitFor({ timeout: 20000 })
   assert.match(await page.locator('[data-testid="fault-injection-task"]').innerText(), /逐用例执行说明/)
@@ -107,6 +119,15 @@ try {
   // Navigating only the fragment keeps the current React root. Reopen the saved task from a fresh list.
   await page.reload()
   const home = page.getByTestId('fault-injection-home')
+  await home.getByRole('button', { name: '代码同步' }).click()
+  const sync = page.getByRole('region', { name: '代码同步' })
+  assert.equal(await branch.inputValue(), 'main')
+  await sync.getByRole('button', { name: '检查全部更新' }).click()
+  await sync.getByText('个人分支已包含来源提交', { exact: true }).waitFor()
+  await page.setViewportSize({ width: 460, height: 920 })
+  assert.equal(await sync.evaluate(node => node.scrollWidth <= node.clientWidth + 1), true)
+  await page.setViewportSize({ width: 1365, height: 1000 })
+  await sync.getByRole('button', { name: '返回打桩任务列表' }).click()
   const preview = home.getByLabel('打桩任务概览')
   await home.getByRole('button', { name: '预览 ' + (stored.name || '队列资源申请失败后的恢复'), exact: true }).click()
   await preview.getByRole('button', { name: '构建', exact: true }).click()

@@ -7,7 +7,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { FaultInjectionService, injectionGit } from '../src/fault-injection.js'
 import { requireAgentModel } from '../src/agent-models.js'
-import { acpSettingsRouteHandler, faultInjectionRouteHandler } from '../src/index.js'
+import { acpSettingsRouteHandler, faultInjectionRouteHandler, repositoryRouteHandler } from '../src/index.js'
 import { createFaultInjectionPanel } from '../src/fault-injection-view.js'
 
 const { Window } = await import(process.env.HAPPY_DOM_MODULE || 'happy-dom')
@@ -81,6 +81,13 @@ globalThis.fetch = async (url, options = {}) => {
   const query = new URL(url, 'http://localhost'); const selected = query.searchParams.get('run_id') === run2.run_id ? run2 : run
   if (query.pathname.endsWith('/workbench')) return Response.json({ status: 'ok', data_root: dataRoot, tasks: { items: tasks }, compatibility: { compatible: true } })
   if (query.pathname.endsWith('/state')) return Response.json({ status: 'ok', data_root: dataRoot, current: { ...selected, data_root: dataRoot } })
+  if (query.pathname.endsWith('/repositories')) {
+    const req = Readable.from(options.body ? [Buffer.from(options.body)] : [])
+    req.url = url; req.method = options.method || 'GET'; req.headers = { 'sec-fetch-site': 'same-origin' }
+    let status, response
+    await repositoryRouteHandler(req, { writeHead(code) { status = code }, end(body) { response = body } })
+    return new Response(response, { status })
+  }
   if (query.pathname.endsWith('/acp-settings')) {
     const req = Readable.from(options.body ? [Buffer.from(options.body)] : [])
     req.url = url; req.method = options.method || 'GET'; req.headers = { 'sec-fetch-site': 'same-origin' }
@@ -136,6 +143,25 @@ try {
   await until(() => container.textContent.includes('暂无打桩任务') && enabled('新建打桩任务') && enabled('合成出包'))
   assert.equal(container.querySelector('[aria-label="新建打桩步骤"]'), null)
 
+  // A legacy project defaults to master. Explicitly select the real remote branch
+  // before the first task, without switching HEAD or pushing a personal commit.
+  assert.equal(calls.some(item => item.action.startsWith('sync-')), false)
+  await click('代码同步')
+  const syncSelect = () => container.querySelector('[aria-label="同步来源分支 target"]')
+  await until(() => syncSelect()?.value === 'master')
+  await click('刷新分支')
+  await until(() => syncSelect().querySelector('[value="main"]') && enabled('检查全部更新'))
+  assert.equal(syncSelect().querySelector('[value="personal"]'), null)
+  await change('同步来源分支 target', 'main')
+  await until(() => syncSelect().value === 'main' && enabled('检查全部更新'))
+  await click('检查全部更新')
+  await until(() => container.textContent.includes('个人分支已包含来源提交'))
+  await click('立即同步')
+  await until(() => container.textContent.includes('副本已同步'))
+  assert.equal(await injectionGit(remote, ['rev-parse', 'refs/heads/personal']), base)
+  assert.equal(await injectionGit(source, ['rev-parse', 'HEAD']), developerHead)
+  await click('返回打桩任务列表')
+
   // Create Task 1 from 任务甲 via 3-step wizard (Step 1 → Step 2 → Step 3 设置与生成)
   await click('新建打桩任务')
   await until(() => container.textContent.includes('任务甲'))
@@ -166,6 +192,7 @@ try {
   assert.match(container.querySelector('[aria-label="打桩用例详情"]').textContent, /模拟资源不足/)
   await until(() => enabled('下一步：设置与生成'))
   await click('下一步：设置与生成')
+  assert.match(container.textContent, /origin\/main → personal/)
   assert.equal(button('核对打桩基线'), undefined)
   assert.equal(container.querySelector('[aria-label="使用所选 Git 提交作为打桩基线"]'), null)
   await click('上一步')
@@ -225,6 +252,7 @@ try {
     'set -eu',
     'RULE=\'^(\\s*【问题单号\\/AR\\/STORY\\/CR】[:：]\\s*((SR\\d{14}|AR\\d{14}|DTS\\d{13}|DTS\\d{8}\\w{11})[;；]*)+([^\\diISAD;；].*)*\\s+【修改人】[:：]\\s*.+\\s+【审核人】[:：]\\s*.+\\s+【修改说明】[:：]\\s*.+\\s*)+$\'',
     'while read oldrev newrev refname; do',
+    '  [ "$refname" = refs/heads/personal ] || continue',
     '  full=$(git log -1 --format=%B "$newrev")',
     '  case "$full" in',
     '    *【问题单号/AR/STORY/CR】：AR2026*【修改人】：*【审核人】：*【修改说明】：*) ;;',
@@ -237,6 +265,7 @@ try {
 
   await click('加入出包 / 推送个人分支')
   await until(() => container.querySelector('[aria-label="可出包打桩任务列表"]'))
+  assert.match(container.textContent, /origin\/main → personal/)
   assert.equal(container.querySelector('[aria-label="勾选出包任务 乙任务用例"]').checked, true)
   await act(async () => container.querySelector('[aria-label="勾选出包任务 资源申请失败后的恢复"]').click())
   await until(() => button('合成并推送到个人分支（2 个任务）'))
@@ -313,13 +342,14 @@ try {
   await injectionGit(source, ['add', 'target.c'])
   await injectionGit(source, ['commit', '-m', 'upstream target.c refactor'])
   const advancedHead = await injectionGit(source, ['rev-parse', 'HEAD'])
+  await injectionGit(source, ['push', 'origin', 'main'])
   await click('加入出包 / 推送个人分支')
   await until(() => button('合成并推送到个人分支（2 个任务）'))
   await change('问题单号', 'AR20261118000001')
   await until(() => enabled('合成并推送到个人分支（2 个任务）'))
   await click('合成并推送到个人分支（2 个任务）')
   await until(() => enabled('打开任务重新生成'))
-  assert.match(container.textContent, /部分打桩补丁与当前 HEAD 失配，本次未提交且未推送/)
+  assert.match(container.textContent, /部分打桩补丁与同步后的基线失配，本次未提交且未推送/)
   assert.match(container.textContent, /任务「资源申请失败后的恢复」失配/)
   assert.equal(await injectionGit(source, ['rev-parse', 'HEAD']), advancedHead)
   await click('打开任务重新生成')

@@ -1347,11 +1347,11 @@ window.__ModuleLoader__.load({
       return body
     }
 
-    async function requestRepositoryImport({ cwd, sourcePath, repositoryName, gitUrl, baseRef, pipelineUrl, fetcher = fetch }) {
+    async function requestRepositoryImport({ cwd, sourcePath, repositoryName, gitUrl, baseRef, pipelineUrl, syncBranch, autoSync, fetcher = fetch }) {
       const response = await fetcher(`${REPOSITORY_API_PATH}?${new URLSearchParams({ cwd })}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ source_path: sourcePath, repository_name: repositoryName, git_url: gitUrl, base_ref: baseRef, pipeline_url: pipelineUrl }),
+        body: JSON.stringify({ source_path: sourcePath, repository_name: repositoryName, git_url: gitUrl, base_ref: baseRef, pipeline_url: pipelineUrl, sync_branch: syncBranch, auto_sync: autoSync }),
       })
       const body = await response.json()
       if (!response.ok || body.status !== 'ok') throw new Error(body.error ?? `HTTP ${response.status}`)
@@ -4832,6 +4832,8 @@ window.__ModuleLoader__.load({
             sourcePath: repositoryForm.sourcePath,
             repositoryName: repositoryForm.repositoryName,
             gitUrl: repositoryForm.mode === 'git' ? repositoryForm.gitUrl : undefined, baseRef: repositoryForm.baseRef, pipelineUrl: repositoryForm.pipelineUrl,
+            syncBranch: repositoryForm.mode === 'git' ? repositoryForm.syncBranch || 'master' : undefined,
+            autoSync: repositoryForm.mode === 'git' ? repositoryForm.autoSync !== false : undefined,
           })
           if (!stillCurrent()) return
           const nextState = await requestRepositoryStatus({ cwd })
@@ -6406,10 +6408,16 @@ window.__ModuleLoader__.load({
           repositoryForm.sourceError ? h('p', { role: 'alert' }, repositoryForm.sourceError) : null,
           h('label', { className: 'field' }, '源码来源', h('select', { 'aria-label': '源码来源', disabled: repositoryImporting, value: gitMode ? 'git' : 'local', onChange: event => setRepositoryForm(value => ({ ...value, mode: event.target.value })) }, h('option', { value: 'local' }, '本地文件夹'), h('option', { value: 'git' }, 'Git 仓库地址'))),
           gitMode ? h(React.Fragment, null,
-            h('label', { className: 'field' }, 'Git 仓库地址', h('input', { 'aria-label': 'Git 仓库地址', disabled: repositoryImporting, value: repositoryForm.gitUrl || '', placeholder: 'https://… 或 git@…', onChange: event => setRepositoryForm(value => ({ ...value, gitUrl: event.target.value, repositoryName: !value.repositoryName || value.repositoryName === repositoryNameFromPath(value.gitUrl).replace(/\.git$/, '') ? repositoryNameFromPath(event.target.value).replace(/\.git$/, '') : value.repositoryName })) })),
+            h('label', { className: 'field' }, 'Git 仓库地址', h('input', { 'aria-label': 'Git 仓库地址', disabled: repositoryImporting, value: repositoryForm.gitUrl || '', placeholder: 'https://… 或 git@…', onChange: event => setRepositoryForm(value => ({ ...value, gitUrl: event.target.value, syncBranch: 'master', repositoryName: !value.repositoryName || value.repositoryName === repositoryNameFromPath(value.gitUrl).replace(/\.git$/, '') ? repositoryNameFromPath(event.target.value).replace(/\.git$/, '') : value.repositoryName })) })),
             h('label', { className: 'field' }, '分析分支', h('select', { 'aria-label': '分析分支', disabled: repositoryImporting || repositoryForm.branchesUrl !== repositoryForm.gitUrl, value: repositoryForm.baseRef || '', onChange: event => setRepositoryForm(value => ({ ...value, baseRef: event.target.value })) }, h('option', { value: '' }, '请先读取远端分支'), (repositoryForm.branchesUrl === repositoryForm.gitUrl ? repositoryForm.branches || [] : []).map(item => h('option', { key: item.name, value: item.name }, item.name)))),
             h('button', { type: 'button', disabled: repositoryImporting || !repositoryForm.gitUrl || repositoryForm.branchesLoading, onClick: refreshRepositoryBranches }, repositoryForm.branchesLoading ? '正在读取分支…' : '读取远端分支'),
             repositoryForm.branchError ? h('p', { role: 'alert' }, repositoryForm.branchError) : null,
+            repositoryForm.branchesUrl === repositoryForm.gitUrl && repositoryForm.branches ? h('details', null,
+              h('summary', null, '打桩同步设置'),
+              h('label', { className: 'field' }, '同步来源分支', h('select', { 'aria-label': '同步来源分支', disabled: repositoryImporting, value: repositoryForm.syncBranch || 'master', onChange: event => setRepositoryForm(value => ({ ...value, syncBranch: event.target.value })) },
+                !repositoryForm.branches.some(item => item.name === 'master') ? h('option', { value: 'master' }, 'master（远端缺失，打桩前需重新选择）') : null,
+                repositoryForm.branches.map(item => h('option', { key: item.name, value: item.name }, item.name)))),
+              h('label', null, h('input', { type: 'checkbox', 'aria-label': '打桩前自动同步', disabled: repositoryImporting, checked: repositoryForm.autoSync !== false, onChange: event => setRepositoryForm(value => ({ ...value, autoSync: event.target.checked })) }), '打桩前自动同步')) : null,
             h('p', null, '使用本机 Git 凭据；LFS 默认保留指针，子模块不自动下载。')) : null,
           h('label', { className: 'field' }, '项目构建流水线 URL', h('input', { 'aria-label': '项目构建流水线 URL', disabled: repositoryImporting, value: repositoryForm.pipelineUrl || '', placeholder: '可稍后在代码仓库与构建中设置', onChange: event => setRepositoryForm(value => ({ ...value, pipelineUrl: event.target.value })) })))
         const copyReady = folderReady && Boolean(repositoryForm.repositoryName.trim()) && (!gitMode || (repositoryForm.branchesUrl === repositoryForm.gitUrl && repositoryForm.branches?.some(item => item.name === repositoryForm.baseRef)))
@@ -7594,7 +7602,7 @@ window.__ModuleLoader__.load({
         const openLiveVerification = patch => ctx?.pangea?.requestLiveVerification?.(scope, { faultInjectionBuildId: null, taskBuildId: null, targets: [], caseKeys: [], ...patch })
         const matchedTasks = available.filter(task => [taskDisplayName(task), task.repository, task.target, task.run_id].filter(Boolean).join(' ').toLowerCase().includes(taskQuery.trim().toLowerCase()))
         return h('section', { className: 'pangea-injection-page', 'aria-label': '代码打桩工作区' },
-          pageHeader({ title: '代码打桩', subtitle: '基于当前代码生成独立打桩补丁，按需勾选多个打桩任务合成并推送到个人测试分支。', ui: ctx.pangea?.ui, actions: renderRefreshButton() }),
+          pageHeader({ title: '代码打桩', subtitle: '先同步来源分支与个人分支，再生成补丁。出包时只推送到个人分支。', ui: ctx.pangea?.ui, actions: renderRefreshButton() }),
           injectionBuild ? h(FaultInjectionBuild, {
             key: `${cwd}:${dataRoot}:build`,
             visible,
@@ -7652,7 +7660,7 @@ window.__ModuleLoader__.load({
                   h('span', null, scopeText),
                   h('span', { style: { color: task.run_id ? 'var(--pangea-blue, #0079f8)' : '#737780', fontWeight: task.run_id ? 600 : 400 } }, task.run_id ? '选择用例 →' : '尚未生成分析结果')))
             })))
-          : h(FaultInjectionHome, { key: cwd, cwd, queueRef: injectionQueueRef, visible, reload: injectionReload, analysisLabel, onOpen: openTask, onCreate: () => setInjectionPicking(true), onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
+          : h(FaultInjectionHome, { key: cwd, cwd, dataRoot, queueRef: injectionQueueRef, visible, reload: injectionReload, analysisLabel, onOpen: openTask, onCreate: () => setInjectionPicking(true), onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
       }
 
       function renderCaseExportDialog() {

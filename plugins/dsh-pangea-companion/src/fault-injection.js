@@ -1,4 +1,5 @@
 import { checkResults, matchCounter } from './request-evidence.js'
+import { openSyncStore, prepareSync, publicationParents, verifyDelivery } from './fault-injection-sync.js'
 import { repositoryOperation } from './repositories/operations.js'
 import { inspectSource, readRepositorySettings, compareSnapshot, readRemoteDefaultBranch } from './repositories/git-source.js'
 import { execFile } from 'node:child_process'
@@ -61,7 +62,11 @@ export async function injectionGit(cwd, args, signal) {
   } catch (error) {
     if (error.code === 'ENOENT') throw serviceError('生成和推送打桩代码需要 Git，请安装 Git 或将其加入 PATH；普通分析不受影响')
     if (signal?.aborted) throw signal.reason ?? error
-    throw serviceError(cleanError(error), 422)
+    const failure = serviceError(cleanError(error), 422)
+    if (args[0] === 'merge-tree' && error.code === 1 && error.stdout) {
+      failure.mergeConflicts = String(error.stdout).split('\0').slice(1).filter(Boolean)
+    }
+    throw failure
   }
 }
 
@@ -974,6 +979,7 @@ export function compactGenerationInput(record, analysisSource) {
     ...(record.analysis_context ? { analysis_context: record.analysis_context } : {}),
     repositories: record.repositories.map(repo => ({
       repo_id: repo.repo_id, path: repo.path, base_commit: repo.base_commit,
+      sync_branch: repo.sync_branch, source_commit: repo.source_commit, personal_commit: repo.personal_commit,
       ...(repo.base_branch ? { base_branch: repo.base_branch } : {}),
       analysis_commit: repo.analysis_commit ?? null,
       analysis_snapshot_comparison: comparison(sources.get(repo.repo_id)?.comparison),
@@ -1476,9 +1482,9 @@ export class FaultInjectionService {
   async collectRecordedInjectionCommits(dataRoot, repoId, { includeRestore = false, limit = 64 } = {}) {
     const root = await realpath(dataRoot)
     const seen = new Map()
-    const addCommit = (commit, source_type, source_id) => {
+    const addCommit = (commit, source_type, source_id, base_commit) => {
       if (typeof commit === 'string' && /^[0-9a-f]{7,64}$/i.test(commit) && !seen.has(commit) && seen.size < limit) {
-        seen.set(commit, { commit, source_type, source_id })
+        seen.set(commit, { commit, source_type, source_id, base_commit })
       }
     }
     try {
@@ -1490,7 +1496,7 @@ export class FaultInjectionService {
           if (build?.restore_baseline && !includeRestore) continue
           for (const repo of build?.repositories || []) {
             if (repo?.repo_id === repoId && repo.commit && repo.push_result !== 'unchanged') {
-              addCommit(repo.commit, build?.restore_baseline ? 'restore_baseline' : 'build', entry.name)
+              addCommit(repo.commit, build?.restore_baseline ? 'restore_baseline' : 'build', entry.name, repo.base_commit)
             }
           }
         } catch {}
@@ -1506,7 +1512,7 @@ export class FaultInjectionService {
             try {
               const task = JSON.parse(await readFile(path.join(fiDir, runEntry.name, taskEntry.name, 'task.json'), 'utf8'))
               for (const repo of task?.repositories || []) {
-                if (repo?.repo_id === repoId && repo.commit) addCommit(repo.commit, 'legacy_task', taskEntry.name)
+                if (repo?.repo_id === repoId && repo.commit) addCommit(repo.commit, 'legacy_task', taskEntry.name, repo.base_commit)
               }
             } catch {}
           }
@@ -1748,7 +1754,9 @@ export class FaultInjectionService {
     return {
       repo_id: repoId,
       source_path: sourcePath,
-      base_ref: 'HEAD',
+      base_ref: settings.sync_branch,
+      sync_branch: settings.sync_branch,
+      auto_sync: settings.auto_sync,
       current_branch: currentBranch,
       personal_branch: personalBranch,
       remote_branch: remoteBranch,
@@ -1798,17 +1806,15 @@ export class FaultInjectionService {
 
   async previewBaseline(dataRoot, run, input) {
     const defaults = await this.defaults(dataRoot, run)
-    const known = new Set(defaults.repositories.map(repo => repo.repo_id))
+    const known = new Map(defaults.repositories.map(repo => [repo.repo_id, repo]))
     const repositories = []
-    for (const repo of input.repositories || defaults.repositories) {
-      if (!known.has(repo.repo_id)) throw serviceError('请选择当前分析的源码仓库')
-      const source = await inspectSource(repo.source_path)
-      if (source.kind !== 'git') throw serviceError(source.error || `${repo.repo_id} 是普通目录，请先关联 Git 仓库`)
-      const ref = String(repo.base_ref || 'HEAD')
-      if (ref.startsWith('-') || /[\x00-\x20]/.test(ref)) throw serviceError('源码基线无效')
-      const base_ref = await this.git(source.path, ['rev-parse', '--verify', `${ref}^{commit}`])
-      const comparison = await compareSnapshot(source.path, base_ref, path.join(dataRoot, 'runs', run.run_id, 'inputs', 'source', repo.repo_id))
-      repositories.push({ ...repo, source, base_ref, comparison })
+    for (const { repo_id: repoId } of input.repositories || defaults.repositories) {
+      const repo = known.get(repoId)
+      if (!repo) throw serviceError('请选择当前分析的源码仓库')
+      if (repo.source.kind !== 'git') throw serviceError(repo.source.error || repoId + ' 是普通目录，请先关联 Git 仓库')
+      const { sync, store } = await this.synchronizedPreview(dataRoot, repoId)
+      const comparison = await compareSnapshot(store, sync.base_commit, path.join(dataRoot, 'runs', run.run_id, 'inputs', 'source', repoId))
+      repositories.push({ ...repo, ...sync, base_ref: sync.base_commit, comparison })
     }
     return repositories
   }
@@ -1837,14 +1843,21 @@ export class FaultInjectionService {
     const original = previous.source_repositories
     const repoIds = (input?.repositories ?? (input ? known.repositories : original)).map(repo => repo.repo_id)
     if (!sameKeys(repoIds, original.map(repo => repo.repo_id))) blockers.push('仓库范围与原任务不一致')
-    const repositories = original.map(repo => {
+    const repositories = []
+    for (const repo of original) {
       const current = known.repositories.find(item => item.repo_id === repo.repo_id)?.source
       const old = previous.repositories.find(item => item.repo_id === repo.repo_id)
       if (!current?.commit || !current.path) blockers.push(repo.repo_id + ' 当前 Git 基线不可用')
       else if (current.path !== (old?.source_path || repo.source?.path || repo.source_path)) blockers.push(repo.repo_id + ' 仓库路径已改变')
       if (!old?.base_commit) reasons.push(repo.repo_id + ' 缺少原基线')
-      return { repo_id: repo.repo_id, path: current?.path, before: old?.base_commit, after: current?.commit, dirty: current?.dirty }
-    })
+      const entry = { repo_id: repo.repo_id, path: current?.path, before: old?.base_commit, dirty: current?.dirty }
+      if (!blockers.length) {
+        const { sync, revision } = await this.synchronizedPreview(dataRoot, repo.repo_id)
+        entry.after = sync.base_commit
+        entry.sync_revision = revision
+      }
+      repositories.push(entry)
+    }
     const delivery_mode = normalizeDeliveryMode((input ?? previous).delivery_mode)
     const build_variant = normalizeBuildVariant((input ?? previous).build_variant)
     if (delivery_mode !== normalizeDeliveryMode(previous.delivery_mode) ||
@@ -1889,7 +1902,8 @@ export class FaultInjectionService {
       const plan = await this.inspectReuse(dataRoot, run, taskId, { input, defaults })
       if (input.reuse_revision && input.reuse_revision !== plan.revision) throw serviceError('复用条件已变化，请重新核对', 409)
       if (!plan.can_reference || (input.reuse_task_id && !plan.can_reuse)) throw serviceError([...plan.blockers, ...plan.reasons].join('；'), 409)
-      return { task_id: taskId, file, sha256: plan.sha256 }
+      return { task_id: taskId, file, sha256: plan.sha256,
+        sync_revisions: Object.fromEntries(plan.repositories.map(repo => [repo.repo_id, repo.sync_revision])) }
     }
     const reused = await savedResult(input.reuse_task_id, '复用')
     const reference = reused ? null : await savedResult(input.reference_task_id, '参考')
@@ -1959,29 +1973,23 @@ export class FaultInjectionService {
         const signal = operationSignal
         signal.throwIfAborted()
         const settings = await readRepositorySettings(dataRoot, source.repo_id)
-        const sourcePath = await realpath(settings.git_path || source.source_path)
-        const top = await this.git(sourcePath, ['rev-parse', '--show-toplevel'], signal)
-        if (await realpath(top) !== sourcePath) throw serviceError(`请指定 Git 仓库根目录：${source.repo_id}`)
-        const personalBranch = settings.personal_branch || source.personal_branch || ''
-        const remoteBranch = settings.remote_branch || source.remote_branch || personalBranch
-        if (personalBranch) {
-          const forbidden = protectedBranchReason(personalBranch) || protectedBranchReason(remoteBranch)
-          if (forbidden) throw serviceError(`${source.repo_id}：${forbidden}。请在项目配置改选个人开发分支`)
-        }
-        const currentBranch = await this.git(sourcePath, ['branch', '--show-current'], signal)
-        const baseCommit = await this.git(sourcePath, ['rev-parse', '--verify', 'HEAD^{commit}'], signal)
-        if ((record.reused_from || record.reference_from) && (baseCommit !== source.source?.commit || sourcePath !== source.source?.path)) {
-          throw serviceError('仓库或基线已变化，请重新核对打桩复用条件')
+        const sourcePath = await realpath(settings.git_path || path.join(dataRoot, 'repositories', source.repo_id))
+        const personalBranch = settings.personal_branch
+        const remoteBranch = settings.remote_branch || personalBranch
+        if ((record.reused_from || record.reference_from) && sourcePath !== source.source?.path) {
+          throw serviceError('仓库路径已变化，请重新核对打桩复用条件')
         }
         const dirty = Boolean(await this.git(sourcePath, ['status', '--porcelain'], signal))
         source.working_tree_dirty = dirty
-        const ancestorInjections = await this.findAncestorInjectionCommits(dataRoot, source.repo_id, sourcePath, baseCommit, signal)
-        if (ancestorInjections.length) {
-          const listed = ancestorInjections.slice(0, 5).map(item => `${item.commit.slice(0, 12)}（${item.source_type === 'build' ? `出包 ${item.source_id.slice(0, 8)}` : `旧任务 ${item.source_id.slice(0, 8)}`}）`).join('、')
-          record.notices.push(`${source.repo_id}：当前分析目录 HEAD 含有历史打桩提交 ${listed}。宿主不会代为回退分析目录，请确认当前基线是否为预期开发代码。`)
-        }
+        const ctx = await openSyncStore({ git: this.git, dataRoot, repoId: source.repo_id, sourcePath, settings, signal })
+        const approved = (record.reused_from || record.reference_from)?.sync_revisions?.[source.repo_id]
+        if (approved && approved !== ctx.revision) throw serviceError('同步基线已变化，请重新核对打桩复用条件')
+        const sync = await this.prepareBaseline(dataRoot, ctx)
+        const baseCommit = sync.base_commit
+        if (sync.removed_commit) record.notices.push(source.repo_id + '：已在独立副本移除上次打桩修改 ' + sync.removed_commit.slice(0, 12))
         const checkout = path.join(directory, 'repositories', source.repo_id)
-        await cloneIsolatedCheckout(this.git, directory, sourcePath, checkout, signal)
+        await cloneIsolatedCheckout(this.git, directory, ctx.store, checkout, signal)
+        await this.git(checkout, ['remote', 'remove', 'origin'], signal)
         for (const setting of ['user.name', 'user.email']) {
           try { const value = await this.git(sourcePath, ['config', '--get', setting], signal); if (value) await this.git(checkout, ['config', setting, value], signal) }
           catch (error) { if (signal.aborted) throw error }
@@ -1997,7 +2005,11 @@ export class FaultInjectionService {
           path: checkout,
           source_path: sourcePath,
           base_commit: baseCommit,
-          base_branch: currentBranch || '',
+          base_branch: personalBranch,
+          sync_branch: sync.sync_branch,
+          source_commit: sync.source_commit,
+          local_commit: sync.local_commit,
+          personal_commit: sync.personal_commit,
           analysis_commit: source.analysis_commit ?? null,
           working_tree_dirty: dirty,
           branch: personalBranch,
@@ -2238,8 +2250,58 @@ export class FaultInjectionService {
       return await guarded(0, signal)
     } finally { for (const release of releases.reverse()) await release() }
   }
-  async buildContext(dataRoot) {
+  async syncContext(dataRoot, tasks = []) {
     const root = await realpath(dataRoot)
+    const repoIds = new Set(tasks.flatMap(task => task.repo_ids || []))
+    for (const dirPath of [path.join(root, '.pangea', 'repository-settings'), path.join(root, 'repositories')]) {
+      try {
+        for (const entry of await readdir(dirPath, { withFileTypes: true })) {
+          const name = entry.isFile() && entry.name.endsWith('.json') ? entry.name.slice(0, -5) : entry.isDirectory() ? entry.name : ''
+          if (id(name)) repoIds.add(name)
+        }
+      } catch {}
+    }
+    const repositories = []
+    for (const repoId of [...repoIds].sort()) {
+      repositories.push(await this.inspectRepositoryStatus(dataRoot, repoId))
+    }
+    return repositories
+  }
+
+  async synchronizedPreview(dataRoot, repoId) {
+    return this.withSyncStore(dataRoot, repoId, async ctx => {
+      await this.prepareBaseline(dataRoot, ctx)
+      return ctx
+    })
+  }
+
+  async withSyncStore(dataRoot, repoId, callback) {
+    if (!id(repoId)) throw serviceError('仓库标识无效')
+    return repositoryOperation(dataRoot, repoId, async signal => {
+      const settings = await readRepositorySettings(dataRoot, repoId)
+      const sourcePath = await realpath(settings.git_path || path.join(dataRoot, 'repositories', repoId))
+      const ctx = await openSyncStore({ git: this.git, dataRoot, repoId, sourcePath, settings, signal })
+      return callback(ctx)
+    }, { wait: true })
+  }
+
+  async syncRepository(dataRoot, repoId, { prepare = false } = {}) {
+    return this.withSyncStore(dataRoot, repoId, async ctx => {
+      if (!prepare) return ctx.sync
+      try { return await this.prepareBaseline(dataRoot, ctx, { manual: true }) }
+      catch (error) {
+        if (!error.conflicts) throw error
+        return { ...ctx.sync, status: 'conflict', conflicts: error.conflicts, error: error.message }
+      }
+    })
+  }
+
+  async prepareBaseline(dataRoot, ctx, options) {
+    return prepareSync(ctx, () => this.collectRecordedInjectionCommits(dataRoot, ctx.sync.repo_id,
+      { includeRestore: true, limit: Infinity }), options)
+  }
+
+  async buildContext(dataRoot) {
     const { tasks, builds } = await this.listWorkspace(dataRoot)
     const includableSet = new Set(tasks.filter(task => task.includable).map(task => `${task.run_id}\0${task.id}`))
     const pushedItemsByRepoSet = {}
@@ -2259,19 +2321,7 @@ export class FaultInjectionService {
         pushedItemsByRepoSet[repoSetKey] = validItems
       }
     }
-    const repoIds = new Set(tasks.flatMap(task => task.repo_ids || []))
-    for (const dirPath of [path.join(root, '.pangea', 'repository-settings'), path.join(root, 'repositories')]) {
-      try {
-        for (const entry of await readdir(dirPath, { withFileTypes: true })) {
-          const name = entry.isFile() && entry.name.endsWith('.json') ? entry.name.slice(0, -5) : entry.isDirectory() ? entry.name : ''
-          if (id(name)) repoIds.add(name)
-        }
-      } catch {}
-    }
-    const repositories = []
-    for (const repoId of [...repoIds].sort()) {
-      repositories.push(await this.inspectRepositoryStatus(dataRoot, repoId))
-    }
+    const repositories = await this.syncContext(dataRoot, tasks)
     let buildPipeline = {}
     try { buildPipeline = JSON.parse(await readFile(path.join(await this.buildsRoot(dataRoot, { create: false }), 'pipeline.json'), 'utf8')) } catch {}
     const configuredRepoPipelines = repositories
@@ -2501,41 +2551,59 @@ export class FaultInjectionService {
       operation.done = published.then(async () => {
         try {
           const signal = controller.signal
+          const inputs = hash(JSON.stringify(loadedTasks.map(task => task.resultSha256)))
           // Phase A: compose clean detached baseline + apply selected tasks' edits per repository
           for (const repo of build.repositories) {
             signal.throwIfAborted()
             const checkout = path.join(buildDir, 'repositories', repo.repo_id)
             repo.checkout = checkout
             if (repo.pushed) continue
-            let hasReusableTree = false
-            if (repo.tree && repo.base_commit) {
-              try { hasReusableTree = (await lstat(checkout)).isDirectory() } catch { hasReusableTree = false }
-            }
-            if (hasReusableTree) {
-              continue
-            }
             await repositoryOperation(dataRoot, repo.repo_id, async opSignal => {
               opSignal.throwIfAborted()
               const cfg = repoConfigs.get(repo.repo_id)
               const sourcePath = await realpath(cfg.source_path)
-              const top = await this.git(sourcePath, ['rev-parse', '--show-toplevel'], opSignal)
-              if (await realpath(top) !== sourcePath) throw serviceError(`请指定 Git 仓库根目录：${repo.repo_id}`)
-              const baseBranch = await this.git(sourcePath, ['branch', '--show-current'], opSignal)
-              const baseCommit = repo.base_commit || await this.git(sourcePath, ['rev-parse', '--verify', 'HEAD^{commit}'], opSignal)
-              const remoteUrl = await this.git(sourcePath, ['remote', 'get-url', '--push', cfg.remote], opSignal)
-              const ancestorInjections = await this.findAncestorInjectionCommits(dataRoot, repo.repo_id, sourcePath, baseCommit, opSignal)
-              if (ancestorInjections.length) {
-                const listed = ancestorInjections.slice(0, 5).map(item => `${item.commit.slice(0, 12)}（${item.source_type === 'build' ? `出包 ${item.source_id.slice(0, 8)}` : `旧任务 ${item.source_id.slice(0, 8)}`}）`).join('、')
-                const notice = `${repo.repo_id}：当前分析目录 HEAD 含有历史打桩提交 ${listed}；宿主不会自动回退分析目录。`
-                if (!build.notices.includes(notice)) build.notices.push(notice)
+              const settings = await readRepositorySettings(dataRoot, repo.repo_id)
+              if (repo.personal_branch !== settings.personal_branch || repo.remote_branch !== (settings.remote_branch || settings.personal_branch)) {
+                throw serviceError(repo.repo_id + '：个人分支配置已变更，请重新发起出包')
               }
-              repo.source_path = sourcePath
-              repo.base_commit = baseCommit
-              repo.base_branch = baseBranch || ''
-              repo.remote_url = remoteUrl
-              repo.applied = []
-              repo.failures = []
-              await cloneIsolatedCheckout(this.git, buildDir, sourcePath, checkout, opSignal)
+              const ctx = await openSyncStore({ git: this.git, dataRoot, repoId: repo.repo_id, sourcePath, settings, signal: opSignal })
+              const remoteUrl = ctx.targetUrl
+              // A transport error may have occurred after the server accepted
+              // the commit. Confirm that delivery before trying to strip old
+              // injections or reapply the same task on a newer commit.
+              if (repo.commit && repo.push_result === 'unconfirmed') {
+                let delivered = repo.commit === ctx.sync.personal_commit
+                if (!delivered) {
+                  try { delivered = await ctx.run('merge-base', repo.commit, ctx.sync.personal_commit) === repo.commit }
+                  catch { opSignal.throwIfAborted() }
+                }
+                if (delivered) {
+                  await verifyDelivery(ctx, repo, inputs, restoreBaseline)
+                  repo.remote_head = ctx.sync.personal_commit
+                  repo.pushed = true
+                  repo.push_result = 'confirmed'
+                  await this.saveBuild(buildDir, build)
+                  return
+                }
+              }
+              const sync = await this.prepareBaseline(dataRoot, ctx)
+              const baseCommit = sync.base_commit
+              if (repo.tree && repo.sync_revision === ctx.revision && repo.base_commit === baseCommit && repo.inputs_hash === inputs) {
+                try {
+                  await this.git(checkout, ['cat-file', '-e', repo.tree + '^{tree}'], opSignal)
+                  if (repo.commit) await this.git(checkout, ['cat-file', '-e', repo.commit + '^{commit}'], opSignal)
+                  repo.remote_url = remoteUrl
+                  return
+                } catch { opSignal.throwIfAborted() }
+              }
+              Object.assign(repo, {
+                source_path: sourcePath, remote_url: remoteUrl, remote: sync.remote,
+                base_commit: baseCommit, base_branch: sync.personal_branch, sync_branch: sync.sync_branch,
+                personal_commit: sync.personal_commit, source_commit: sync.source_commit, local_commit: sync.local_commit,
+                sync_revision: ctx.revision, sync_identity: ctx.identity, inputs_hash: inputs, removed_commit: sync.removed_commit,
+                applied: [], failures: [], tree: null, commit: null, committed_message: null, remote_head: null, push_result: null,
+              })
+              await cloneIsolatedCheckout(this.git, buildDir, ctx.store, checkout, opSignal)
               for (const setting of ['user.name', 'user.email']) {
                 try { const value = await this.git(sourcePath, ['config', '--get', setting], opSignal); if (value) await this.git(checkout, ['config', setting, value], opSignal) }
                 catch { if (opSignal.aborted) throw opSignal.reason }
@@ -2647,7 +2715,7 @@ export class FaultInjectionService {
             await rm(path.join(buildDir, 'repositories'), { recursive: true, force: true })
             return build
           }
-          // Phase B: inside branchExclusive, fetch remote personal branch, synthesize commit-tree, and fast-forward push
+          // Phase B: recheck all synchronized inputs under the branch locks before publishing.
           operation.status = 'pushing'
           build.status = 'pushing'
           delete build.remote_diverged_repo
@@ -2660,7 +2728,6 @@ export class FaultInjectionService {
             // Pass 1: verify settings, fetch remote head, reconcile or synthesize commit-tree for every unfinished repository
             for (const repo of build.repositories) {
               lockSignal.throwIfAborted()
-              if (repo.pushed) continue
               const configured = await readRepositorySettings(dataRoot, repo.repo_id)
               const configuredPath = await realpath(configured.git_path || path.join(dataRoot, 'repositories', repo.repo_id))
               if (configuredPath !== repo.source_path) throw serviceError(`${repo.repo_id}：仓库目录已变更，请重新发起出包`)
@@ -2671,91 +2738,30 @@ export class FaultInjectionService {
               }
               const forbidden = protectedBranchReason(personalBranch) || protectedBranchReason(remoteBranch)
               if (forbidden) throw serviceError(`${repo.repo_id}：${forbidden}；本次不会提交或推送`)
-              const sourceRemote = configured.remote || 'origin'
-              let sourcePushUrls = []
-              try {
-                sourcePushUrls = (await this.git(repo.source_path, ['remote', 'get-url', '--push', '--all', sourceRemote], lockSignal))
-                  .split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-              } catch {
-                lockSignal.throwIfAborted()
-                const single = (await this.git(repo.source_path, ['remote', 'get-url', '--push', sourceRemote], lockSignal)).trim()
-                if (single) sourcePushUrls = [single]
+              const fresh = await openSyncStore({
+                git: this.git, dataRoot, repoId: repo.repo_id, sourcePath: configuredPath, settings: configured, signal: lockSignal,
+              })
+              if (repo.pushed) {
+                await verifyDelivery(fresh, repo, inputs, restoreBaseline)
+                continue
               }
-              const uniqueSourcePushUrls = [...new Set(sourcePushUrls)]
-              if (uniqueSourcePushUrls.length !== 1) {
-                throw serviceError(`${repo.repo_id}：无法确认远端 ${sourceRemote} 的唯一推送地址（发现 ${uniqueSourcePushUrls.length} 个），已停止推送`)
+              if (fresh.revision !== repo.sync_revision) {
+                throw serviceError(repo.repo_id + '：合成期间个人分支或同步来源已更新，已暂停推送。重试本次出包将重新同步并合成提交。', 409)
               }
-              const remoteUrl = uniqueSourcePushUrls[0]
-              const readCheckoutPushUrls = async () => {
-                try {
-                  return (await this.git(repo.checkout, ['remote', 'get-url', '--push', '--all', 'origin'], lockSignal))
-                    .split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-                } catch {
-                  lockSignal.throwIfAborted()
-                  try {
-                    const single = (await this.git(repo.checkout, ['remote', 'get-url', '--push', 'origin'], lockSignal)).trim()
-                    return single ? [single] : []
-                  } catch {
-                    lockSignal.throwIfAborted()
-                    return []
-                  }
-                }
-              }
-              const checkoutPushUrls = await readCheckoutPushUrls()
-              const checkoutMatches = checkoutPushUrls.length === 1 && checkoutPushUrls[0] === remoteUrl
-              if (!checkoutMatches || remoteUrl !== repo.remote_url) {
-                await this.git(repo.checkout, ['remote', 'set-url', 'origin', remoteUrl], lockSignal)
+              // A cached retry checkout must not redirect a push to an old URL.
+              const urls = await this.git(repo.checkout, ['remote', 'get-url', '--push', '--all', 'origin'], lockSignal)
+              if (urls !== fresh.targetUrl) {
+                await this.git(repo.checkout, ['remote', 'set-url', 'origin', fresh.targetUrl], lockSignal)
                 try { await this.git(repo.checkout, ['config', '--local', '--unset-all', 'remote.origin.pushurl'], lockSignal) }
                 catch { lockSignal.throwIfAborted() }
-                if (checkoutPushUrls.length && !checkoutMatches) {
-                  repo.remote_head = null
-                  repo.commit = null
-                  repo.committed_message = null
-                }
-                repo.remote_url = remoteUrl
-                await this.saveBuild(buildDir, build)
-              }
-              const effectivePushUrls = await readCheckoutPushUrls()
-              const originPushMatches = effectivePushUrls.length === 1 && effectivePushUrls[0] === remoteUrl
-              let originFetchMatches = originPushMatches
-              if (originFetchMatches) {
-                try {
-                  const fetchUrl = (await this.git(repo.checkout, ['remote', 'get-url', 'origin'], lockSignal)).trim()
-                  originFetchMatches = fetchUrl === remoteUrl
-                } catch {
-                  lockSignal.throwIfAborted()
-                  originFetchMatches = false
+                if (await this.git(repo.checkout, ['remote', 'get-url', '--push', '--all', 'origin'], lockSignal) !== fresh.targetUrl) {
+                  throw serviceError(repo.repo_id + '：个人分支推送地址不一致，请重新发起出包')
                 }
               }
-              const gitFetchTarget = originFetchMatches ? 'origin' : remoteUrl
-              const gitPushTarget = originPushMatches ? 'origin' : remoteUrl
-              repo.effective_push_target = gitPushTarget
-              try {
-                await this.git(repo.checkout, ['fetch', '--no-tags', gitFetchTarget, `refs/heads/${repo.remote_branch}`], lockSignal)
-              } catch (fetchError) {
-                lockSignal.throwIfAborted()
-                if (/couldn't find remote ref|not found/i.test(String(fetchError?.message || ''))) {
-                  throw serviceError(`${repo.repo_id}：远端 ${repo.remote} 上不存在个人分支 ${repo.remote_branch}，请先在远端创建该分支`)
-                }
-                throw fetchError
-              }
-              const remoteHead = (await this.git(repo.checkout, ['rev-parse', 'FETCH_HEAD'], lockSignal)).trim()
-              if (repo.commit) {
-                let delivered = remoteHead === repo.commit
-                if (!delivered) {
-                  try { delivered = await this.git(repo.checkout, ['merge-base', repo.commit, remoteHead], lockSignal) === repo.commit }
-                  catch { lockSignal.throwIfAborted() }
-                }
-                if (delivered) {
-                  repo.remote_head = remoteHead
-                  repo.pushed = true
-                  repo.push_result = 'confirmed'
-                  await this.saveBuild(buildDir, build)
-                  continue
-                }
-              }
+              const remoteHead = fresh.sync.personal_commit
+              const parents = await publicationParents(this.git, repo.checkout, repo, lockSignal)
               const remoteTree = (await this.git(repo.checkout, ['rev-parse', `${remoteHead}^{tree}`], lockSignal)).trim()
-              if (remoteTree === repo.tree) {
+              if (remoteTree === repo.tree && parents.length === 2) {
                 repo.remote_head = remoteHead
                 repo.commit = remoteHead
                 repo.pushed = true
@@ -2764,12 +2770,6 @@ export class FaultInjectionService {
                 continue
               }
               if (!repo.commit || repo.remote_head !== remoteHead || repo.committed_message !== desiredMessage) {
-                let baseIsAncestor = remoteHead === repo.base_commit
-                if (!baseIsAncestor) {
-                  try { baseIsAncestor = await this.git(repo.checkout, ['merge-base', repo.base_commit, remoteHead], lockSignal) === repo.base_commit }
-                  catch { lockSignal.throwIfAborted() }
-                }
-                const parents = ['-p', remoteHead, ...(baseIsAncestor ? [] : ['-p', repo.base_commit])]
                 const author = ['-c', 'commit.gpgsign=false']
                 for (const [name, fallback] of [['user.name', 'PANGEA'], ['user.email', 'pangea@localhost']]) {
                   try { await this.git(repo.checkout, ['config', '--get', name], lockSignal) }
@@ -2789,9 +2789,8 @@ export class FaultInjectionService {
               build.current_repository = repo.repo_id
               repo.push_result = 'unconfirmed'
               await this.saveBuild(buildDir, build)
-              const pushTarget = repo.effective_push_target || 'origin'
               try {
-                await this.git(repo.checkout, ['push', pushTarget, `${repo.commit}:refs/heads/${repo.remote_branch}`], lockSignal)
+                await this.git(repo.checkout, ['push', 'origin', `${repo.commit}:refs/heads/${repo.remote_branch}`], lockSignal)
               } catch (pushError) {
                 if (isRemotePushRejected(pushError) || /non-fast-forward|fetch first/i.test(String(pushError?.stderr || pushError?.message || ''))) {
                   repo.push_result = 'rejected'

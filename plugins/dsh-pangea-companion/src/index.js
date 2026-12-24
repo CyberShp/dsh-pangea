@@ -1245,6 +1245,15 @@ export async function faultInjectionRouteHandler(req, res, service, runtime, { r
     if (req.method === 'GET' && input.view === 'build-context') {
       return json(res, 200, { status: 'ok', ...await service.buildContext(dataRoot) })
     }
+    if (req.method === 'GET' && input.view === 'sync-context') {
+      return json(res, 200, { status: 'ok', repositories: await service.syncContext(dataRoot) })
+    }
+    if (req.method === 'POST' && ['sync-check', 'sync-prepare'].includes(input.action)) {
+      updateAdmission(runtime)?.assertOpen()
+      if (typeof input.repo_id !== 'string' || !input.repo_id.trim()) return json(res, 400, { status: 'error', error: 'repo_id 无效' })
+      const sync = await service.syncRepository(dataRoot, input.repo_id, { prepare: input.action === 'sync-prepare' })
+      return json(res, 200, { status: 'ok', sync })
+    }
     if (req.method === 'GET' && input.build_id && !input.run_id) {
       return json(res, 200, { status: 'ok', build: await service.readBuild(dataRoot, input.build_id) })
     }
@@ -2500,6 +2509,7 @@ export async function repositoryRouteHandler(req, res, runner = runPangea) {
       dataRoot,
       sourcePath: body.source_path,
       repositoryId: body.repository_name, gitUrl: body.git_url, baseRef: body.base_ref, pipelineUrl: body.pipeline_url,
+      syncBranch: body.sync_branch, autoSync: body.auto_sync,
     }))
     invalidateRepositoryStatusCache(dataRoot)
     return json(res, 200, { status: 'ok', repository: imported })

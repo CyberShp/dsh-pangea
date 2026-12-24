@@ -90,7 +90,7 @@ test('plain project → link Git → compare analysis snapshot → relocate on t
   await sourceGit(f.source, ['push', 'origin', 'personal'])
   await writeFile(path.join(plain, 'target.c'), 'analysis-only change\n')
   assert.equal((await f.request({ source_path: plain, repository_name: 'target' })).code, 200)
-  const configured = await f.request({ action: 'configure-repository', repository_name: 'target', git_path: f.source, base_ref: 'main', personal_branch: 'personal', pipeline_url: 'https://ci.example.test/pipeline' })
+  const configured = await f.request({ action: 'configure-repository', repository_name: 'target', git_path: f.source, base_ref: 'main', sync_branch: 'main', personal_branch: 'personal', pipeline_url: 'https://ci.example.test/pipeline' })
   assert.equal(configured.code, 200, configured.error)
   const snapshot = path.join(f.dataRoot, 'runs', 'run', 'inputs', 'source', 'target'); await mkdir(snapshot, { recursive: true })
   await writeFile(path.join(snapshot, 'target.c'), 'analysis-only change\n')

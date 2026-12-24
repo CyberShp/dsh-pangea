@@ -26,7 +26,7 @@ await injectionGit(source, ['branch', 'personal'])
 await injectionGit(root, ['init', '--bare', remote]); await injectionGit(source, ['remote', 'add', 'origin', remote])
 await injectionGit(source, ['push', 'origin', 'main', 'personal'])
 await mkdir(path.join(dataRoot, '.pangea', 'repository-settings'), { recursive: true })
-await writeFile(path.join(dataRoot, '.pangea', 'repository-settings', 'target.json'), JSON.stringify({ personal_branch: 'personal', remote: 'origin' }))
+await writeFile(path.join(dataRoot, '.pangea', 'repository-settings', 'target.json'), JSON.stringify({ personal_branch: 'personal', remote: 'origin', sync_branch: 'main' }))
 const cases = [{ projection_id: 'unit/A', title: '资源申请失败后的恢复', instrumentation: { points: [{ id: 'A', action: '模拟资源不足' }] } }]
 cases.push({ projection_id: 'unit/B', title: '第二个故障场景' })
 const run = { run_id: 'dom-run', source_snapshot: { repositories: [{ repo_id: 'target', git: { commit: base } }] }, details: { test_cases: cases } }
@@ -58,6 +58,8 @@ const service = new FaultInjectionService({ validateModel: options => requireAge
 }) })
 const calls = []
 let runReadable = true
+const staleContext = Promise.withResolvers()
+let delayed = false
 globalThis.fetch = async (url, options = {}) => {
   const parsed = new URL(url, 'http://localhost')
   const req = Readable.from(options.body ? [Buffer.from(options.body)] : [])
@@ -69,6 +71,10 @@ globalThis.fetch = async (url, options = {}) => {
   }
   if (options.body) calls.push(JSON.parse(options.body))
   await faultInjectionRouteHandler(req, { writeHead(code) { status = code }, end(body) { response = body } }, service, runtime, { resolveRoot: async () => dataRoot, readRun: async () => { if (!runReadable) throw new Error('fixture Run read failure'); return run } })
+  if (!delayed && parsed.searchParams.get('view') === 'build-context' && JSON.parse(response).builds?.some(item => item.status === 'pushed')) {
+    delayed = true
+    await staleContext.promise
+  }
   return new Response(response, { status, headers: { 'content-type': 'application/json' } })
 }
 const container = document.createElement('div'); document.body.append(container)
@@ -155,8 +161,10 @@ try {
   assert.deepEqual(openedPipelines, ['https://ci.example.test/pipeline'])
   await change('构建流水线 URL', 'https://ci.example.test/updated')
   assert.equal(button('在系统浏览器打开构建流水线').disabled, true)
+  await until(() => delayed)
   await click('保存流水线地址')
   await until(() => enabled('在系统浏览器打开构建流水线'))
+  await act(async () => { staleContext.resolve() })
   await click('在系统浏览器打开构建流水线')
   assert.equal(openedPipelines.at(-1), 'https://ci.example.test/updated')
   await click('资源申请失败后的恢复')

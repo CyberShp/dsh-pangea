@@ -57,7 +57,7 @@ const instrumented = [
   '',
 ].join('\n')
 
-async function fixture(t, { multi = false } = {}) {
+async function fixture(t, { multi = false, syncBranch = 'main', autoSync, remoteBranch } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-injection-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const dataRoot = path.join(root, 'data'); await mkdir(dataRoot)
@@ -77,7 +77,10 @@ async function fixture(t, { multi = false } = {}) {
     await injectionGit(source, ['remote', 'add', 'origin', remote])
     await injectionGit(source, ['push', 'origin', 'main', 'personal'])
     await mkdir(path.join(dataRoot, '.pangea', 'repository-settings'), { recursive: true })
-    await writeFile(path.join(dataRoot, '.pangea', 'repository-settings', `${repo_id}.json`), JSON.stringify({ git_path: source, personal_branch: 'personal', remote: 'origin' }))
+    await writeFile(path.join(dataRoot, '.pangea', 'repository-settings', `${repo_id}.json`), JSON.stringify({
+      git_path: source, personal_branch: 'personal', remote: 'origin', remote_branch: remoteBranch,
+      sync_branch: syncBranch || undefined, auto_sync: autoSync,
+    }))
     repositories.push({ repo_id, source_path: source, source_root: source, remote_path: remote, git: { commit }, base_ref: commit })
   }
   await mkdir(path.join(dataRoot, '.pangea', 'fault-injection'), { recursive: true })
@@ -120,12 +123,12 @@ function generated(record) {
 
 async function wait(service) { await Promise.all([...service.active.values()].map(operation => operation.done)) }
 
-// §7 #1: HEAD baseline + source_path worktree, status, refs/heads/*, and HEAD remain untouched after build
-test('real Git + compiled C: generate from HEAD without touching personal branch, synthesize build, and record verification', async t => {
+// §7 #1: synchronized baseline + source_path worktree, status, refs/heads/*, and HEAD remain untouched after build
+test('real Git + compiled C: generate from remote personal without touching local refs, synthesize build, and record verification', async t => {
   const f = await fixture(t)
   const source = f.repositories[0].source_path
   const remote = f.repositories[0].remote_path
-  // Advance remote personal branch ahead of main to prove generation uses analysis dir HEAD, NOT personal branch.
+  // Advance personal remotely, leaving the analysis checkout and all its local branch refs stale.
   const otherClone = path.join(f.root, 'other-personal')
   await injectionGit(f.root, ['clone', '--branch', 'personal', remote, otherClone])
   await injectionGit(otherClone, ['config', 'user.name', 'Other'])
@@ -154,10 +157,12 @@ test('real Git + compiled C: generate from HEAD without touching personal branch
   const ready = await service.read(f.dataRoot, f.run.run_id, task.id)
   assert.equal(ready.schema_version, 3)
   assert.equal(ready.status, 'ready', ready.error)
-  assert.equal(ready.repositories[0].base_commit, beforeHead)
-  assert.equal(ready.repositories[0].base_branch, 'main')
-  // Generation never fetched remote personal branch
-  assert.equal(gitCalls.some(call => call.args[0] === 'fetch'), false)
+  assert.equal(ready.repositories[0].base_commit, priorRemotePersonal)
+  assert.equal(ready.repositories[0].base_branch, 'personal')
+  assert.equal(ready.repositories[0].sync_branch, 'main')
+  assert.equal(gitCalls.some(call => call.args[0] === 'fetch' && call.cwd !== source), true)
+  assert.equal((await readFile(path.join(ready.repositories[0].path, 'personal-only.txt'), 'utf8')).trim(), 'old personal commit')
+  assert.equal(await injectionGit(remote, ['rev-parse', 'refs/heads/personal']), priorRemotePersonal)
   assert.equal(await readFile(path.join(source, 'main.c'), 'utf8'), original)
 
   const repo = ready.repositories[0], binary = path.join(f.root, process.platform === 'win32' ? 'sample.exe' : 'sample')
@@ -180,8 +185,8 @@ test('real Git + compiled C: generate from HEAD without touching personal branch
   const wantedCommit = built.repositories[0].commit
   assert.equal(await injectionGit(remote, ['rev-parse', 'refs/heads/personal']), wantedCommit)
   assert.equal(await injectionGit(remote, ['merge-base', priorRemotePersonal, wantedCommit]), priorRemotePersonal)
-  // Remote personal tree equals exact clean HEAD + patch (does NOT carry personal-only.txt from prior personal branch!)
-  await assert.rejects(injectionGit(remote, ['cat-file', '-e', `${wantedCommit}:personal-only.txt`]))
+  // Ancestry alone cannot tell whether the new tree accidentally deleted the personal file.
+  assert.equal(await injectionGit(remote, ['show', `${wantedCommit}:personal-only.txt`]), 'old personal commit')
 
   // Analysis directory worktree, status, refs/heads/*, and HEAD are 100% untouched!
   assert.equal(await readFile(path.join(source, 'main.c'), 'utf8'), original)
@@ -213,6 +218,7 @@ test('cross-Run synthesis composes multiple tasks into one merge commit, and des
   await writeFile(path.join(source, 'dev.h'), '#define DEV_REV 2\n')
   await injectionGit(source, ['add', 'dev.h'])
   await injectionGit(source, ['commit', '-m', 'developer feature'])
+  await injectionGit(source, ['push', 'origin', 'main'])
   const devHead = await injectionGit(source, ['rev-parse', 'HEAD'])
   const remoteBase = await injectionGit(remote, ['rev-parse', 'refs/heads/personal'])
 
@@ -281,8 +287,8 @@ test('cross-Run synthesis composes multiple tasks into one merge commit, and des
   assert.doesNotMatch(mainCOnlyA, /hit:B/)
 })
 
-// §7 #3: User pulls/advances HEAD -> unchanged anchor succeeds, changed-line anchor mismatches -> 0 commits, 0 pushes
-test('advancing analysis HEAD fails overall build without committing or pushing when one selected task anchor changed', async t => {
+// §7 #3: Synchronized source advances after generation -> unchanged anchor succeeds, changed-line anchor mismatches -> 0 commits, 0 pushes
+test('advancing the remote source branch fails overall build without committing or pushing when one selected task anchor changed', async t => {
   const f = await fixture(t)
   const source = f.repositories[0].source_path
   const remote = f.repositories[0].remote_path
@@ -315,6 +321,7 @@ test('advancing analysis HEAD fails overall build without committing or pushing 
   await writeFile(path.join(source, 'main.c'), updated)
   await injectionGit(source, ['add', 'main.c'])
   await injectionGit(source, ['commit', '-m', 'upstream modifies step_beta'])
+  await injectionGit(source, ['push', 'origin', 'main'])
 
   const failedBuild = await service.build(f.dataRoot, {
     items: [
@@ -406,6 +413,8 @@ test('concurrent remote personal branch update fails fast-forward push without f
   assert.equal(retried.status, 'pushed', retried.error)
   assert.notEqual(retried.repositories[0].commit, firstAttempt.repositories[0].commit)
   assert.equal(await injectionGit(remote, ['merge-base', colleagueHead, retried.repositories[0].commit]), colleagueHead)
+  assert.equal(await injectionGit(remote, ['show', 'refs/heads/personal:colleague.txt']), 'concurrent push')
+  assert.match(await injectionGit(remote, ['show', 'refs/heads/personal:main.c']), /hit:A queue_failed/)
   assert.equal(pushArgsSeen.length, 2)
 })
 
@@ -474,7 +483,7 @@ test('checking out personal_branch in analysis directory allows generation and b
   await assert.rejects(service.build(f.dataRoot, { items: [{ run_id: f.run.run_id, task_id: readyTask.id }] }), /正式出包分支/)
 
   // Missing remote branch fails build without creating remote branch
-  await writeFile(settingsFile, JSON.stringify({ git_path: source, personal_branch: 'nonexistent-remote-branch', remote: 'origin' }))
+  await writeFile(settingsFile, JSON.stringify({ git_path: source, personal_branch: 'nonexistent-remote-branch', remote: 'origin', sync_branch: 'main' }))
   const missingBranchBuild = await service.build(f.dataRoot, { items: [{ run_id: f.run.run_id, task_id: readyTask.id }] })
   assert.equal(missingBranchBuild.status, 'failed')
   assert.match(missingBranchBuild.error, /不存在个人分支 nonexistent-remote-branch/)
@@ -1190,7 +1199,424 @@ test('WP1.4: build fast-forward pushes directly onto remote personal branch even
   const newHead = await injectionGit(remote, ['rev-parse', 'refs/heads/personal'])
   assert.notEqual(newHead, manualHead)
   assert.equal(await injectionGit(remote, ['merge-base', manualHead, newHead]), manualHead)
+  assert.equal(await injectionGit(remote, ['show', 'refs/heads/personal:feature.txt']), 'unmerged feature work')
 })
 
+// Simulate another developer, leaving all branch refs (including remote tracking refs)
+// in the analysis checkout unchanged.
+async function publishFiles(f, branch, files, from = branch) {
+  const work = await mkdtemp(path.join(f.root, 'dev-'))
+  await injectionGit(work, ['clone', '-q', '-b', from, f.repositories[0].remote_path, '.'])
+  for (const [name, content] of Object.entries(files)) await writeFile(path.join(work, name), content)
+  await injectionGit(work, ['add', '--', ...Object.keys(files)])
+  await injectionGit(work, ['-c', 'user.name=Dev', '-c', 'user.email=dev@example.test', 'commit', '-m', 'developer update'])
+  await injectionGit(work, ['push', 'origin', 'HEAD:refs/heads/' + branch])
+  return injectionGit(work, ['rev-parse', 'HEAD'])
+}
 
+async function generateTask(service, f) {
+  const task = await service.start(f)
+  await wait(service)
+  return service.read(f.dataRoot, f.run.run_id, task.id)
+}
 
+test('default master sync preserves local and remote personal commits, excludes unrelated checked-out code, and refreshes at build', async t => {
+  const f = await fixture(t, { syncBranch: null })
+  const { source_path: source, remote_path: remote } = f.repositories[0]
+  await injectionGit(source, ['checkout', 'personal'])
+  await writeFile(path.join(source, 'local.h'), '#define LOCAL 1\n')
+  await injectionGit(source, ['add', 'local.h'])
+  await injectionGit(source, ['commit', '-m', 'unpublished personal feature'])
+  const local = await injectionGit(source, ['rev-parse', 'HEAD'])
+  await injectionGit(source, ['checkout', 'main'])
+  await writeFile(path.join(source, 'unrelated.h'), '#error unrelated work\n')
+  await injectionGit(source, ['add', 'unrelated.h'])
+  await injectionGit(source, ['commit', '-m', 'unrelated analysis work'])
+  const analysis = await injectionGit(source, ['rev-parse', 'HEAD'])
+  const upstream = await publishFiles(f, 'master', { 'api.h': '#define API 1\n' }, 'main')
+  const personal = await publishFiles(f, 'personal', { 'remote.h': '#define REMOTE 1\n' })
+  const refs = await injectionGit(source, ['show-ref'])
+  let calls = 0
+  const service = new FaultInjectionService({ generate: async ({ record }) => {
+    calls++
+    const root = record.repositories[0].path
+    assert.equal((await readFile(path.join(root, 'api.h'), 'utf8')).trim(), '#define API 1')
+    assert.equal((await readFile(path.join(root, 'remote.h'), 'utf8')).trim(), '#define REMOTE 1')
+    assert.equal((await readFile(path.join(root, 'local.h'), 'utf8')).trim(), '#define LOCAL 1')
+    await assert.rejects(readFile(path.join(root, 'unrelated.h')), { code: 'ENOENT' })
+    const result = generated(record)
+    result.edits[0].after = '#include "api.h"\n#include "remote.h"\n#include "local.h"\n' + instrumented
+    return result
+  } })
+  t.after(() => service.dispose())
+  const check = await service.syncRepository(f.dataRoot, 'target', { prepare: false })
+  assert.equal(check.sync_branch, 'master')
+  assert.equal(check.source_commit, upstream)
+  assert.equal(check.personal_commit, personal)
+  assert.equal(check.status, 'behind')
+  assert.equal(check.behind, 1)
+  const task = await generateTask(service, f)
+  assert.equal(task.status, 'ready', task.error)
+  assert.equal(task.repositories[0].sync_branch, 'master')
+  assert.equal(task.repositories[0].analysis_commit, f.repositories[0].git.commit)
+  assert.equal(await injectionGit(remote, ['rev-parse', 'personal']), personal)
+
+  const newest = await publishFiles(f, 'master', { 'api.h': '#define API 2\n' })
+  const build = await service.build(f.dataRoot, { items: [{ run_id: task.run_id, task_id: task.id }] })
+  assert.equal(build.status, 'pushed', build.error)
+  assert.equal(calls, 1)
+  assert.equal(await injectionGit(remote, ['rev-parse', 'master']), newest)
+  assert.equal(await injectionGit(remote, ['show', 'personal:api.h']), '#define API 2')
+  assert.equal(await injectionGit(remote, ['show', 'personal:local.h']), '#define LOCAL 1')
+  assert.equal(await injectionGit(remote, ['show', 'personal:remote.h']), '#define REMOTE 1')
+  assert.match(await injectionGit(remote, ['show', 'personal:main.c']), /hit:A queue_failed/)
+  await assert.rejects(injectionGit(remote, ['cat-file', '-e', 'personal:unrelated.h']))
+  for (const head of [personal, newest, local]) {
+    assert.equal(await injectionGit(remote, ['merge-base', 'personal', head]), head)
+  }
+  assert.equal(await injectionGit(source, ['show-ref']), refs)
+  assert.equal(await injectionGit(source, ['rev-parse', 'HEAD']), analysis)
+  assert.equal(await injectionGit(source, ['status', '--porcelain']), '')
+  // Compile the exact tree seen by the downstream build, not the generation checkout.
+  await t.test('fresh clone of the pushed branch compiles with all synchronized headers and executes the injection', async t => {
+    try { await exec('cc', ['--version']) } catch (error) { if (error.code !== 'ENOENT') throw error; t.skip('C compiler is unavailable'); return }
+    const ci = path.join(f.root, 'ci'), binary = path.join(ci, process.platform === 'win32' ? 'sample.exe' : 'sample')
+    await injectionGit(f.root, ['clone', '-q', '-b', 'personal', remote, ci])
+    await exec('cc', ['main.c', '-o', binary], { cwd: ci })
+    assert.equal((await exec(binary, [], { env: { ...process.env, PANGEA_FI: 'A' } })).stdout.trim(), 'hit:A queue_failed')
+  })
+})
+
+test('selectable release source with manual sync blocks stale generation and stale build until re-prepared', async t => {
+  const branch = 'release/team-1', target = 'users/alice'
+  const f = await fixture(t, { syncBranch: branch, autoSync: false, remoteBranch: target })
+  const { remote_path: remote, git } = f.repositories[0]
+  const personal = await publishFiles(f, target, { 'personal.txt': 'alice\n' }, 'personal')
+  await publishFiles(f, 'master', { 'api.h': '#error wrong branch\n' }, 'main')
+  const sourceCommit = await publishFiles(f, branch, { 'api.h': '#define API 7\n' }, 'main')
+  let calls = 0
+  const service = new FaultInjectionService({ generate: async ({ record }) => { calls++; return generated(record) } })
+  t.after(() => service.dispose())
+  const check = await service.syncRepository(f.dataRoot, 'target', { prepare: false })
+  assert.equal(check.source_commit, sourceCommit)
+  assert.equal(check.personal_commit, personal)
+  assert.equal(check.status, 'behind')
+  const blocked = await generateTask(service, f)
+  assert.equal(blocked.status, 'failed')
+  assert.match(blocked.error, /同步/)
+  assert.equal(calls, 0)
+  const sync = await service.syncRepository(f.dataRoot, 'target', { prepare: true })
+  assert.equal(sync.status, 'ready', sync.error)
+  assert.equal(sync.sync_branch, branch)
+  assert.equal(await injectionGit(remote, ['rev-parse', target]), personal)
+  const task = await generateTask(service, f)
+  assert.equal(task.status, 'ready', task.error)
+  assert.equal(task.repositories[0].base_commit, sync.base_commit)
+  assert.equal((await readFile(path.join(task.repositories[0].path, 'api.h'), 'utf8')).trim(), '#define API 7')
+
+  await publishFiles(f, branch, { 'api.h': '#define API 8\n' })
+  const stale = await service.build(f.dataRoot, { items: [{ run_id: task.run_id, task_id: task.id }] })
+  assert.equal(stale.status, 'failed')
+  assert.match(stale.error, /同步/)
+  assert.equal(await injectionGit(remote, ['rev-parse', target]), personal)
+  const updated = await service.syncRepository(f.dataRoot, 'target', { prepare: true })
+  assert.equal(updated.status, 'ready', updated.error)
+  assert.notEqual(updated.base_commit, sync.base_commit)
+  const built = await service.build(f.dataRoot, { build_id: stale.id })
+  assert.equal(built.status, 'pushed', built.error)
+  assert.equal(await injectionGit(remote, ['show', target + ':api.h']), '#define API 8')
+  assert.equal(await injectionGit(remote, ['show', target + ':personal.txt']), 'alice')
+  assert.equal(await injectionGit(remote, ['rev-parse', 'personal']), git.commit)
+  assert.equal(calls, 1)
+})
+
+test('missing master never falls back to the checked-out branch or starts the generator', async t => {
+  const f = await fixture(t, { syncBranch: null })
+  let calls = 0
+  const service = new FaultInjectionService({ generate: async () => { calls++ } })
+  t.after(() => service.dispose())
+  const failed = await generateTask(service, f)
+  assert.equal(failed.status, 'failed')
+  assert.match(failed.error, /master/)
+  assert.match(failed.error, /同步来源|来源分支/)
+  assert.equal(calls, 0)
+})
+
+test('a conflict between personal and source reports file names, stops generation and prevents pushes', async t => {
+  const f = await fixture(t)
+  const { remote_path: remote } = f.repositories[0]
+  let calls = 0
+  const service = new FaultInjectionService({ generate: async ({ record }) => { calls++; return generated(record) } })
+  t.after(() => service.dispose())
+  const task = await generateTask(service, f)
+  assert.equal(task.status, 'ready', task.error)
+  const personal = await publishFiles(f, 'personal', { 'api.h': '#define API 1\n' })
+  const upstream = await publishFiles(f, 'main', { 'api.h': '#define API 2\n' })
+  const sync = await service.syncRepository(f.dataRoot, 'target', { prepare: true })
+  assert.equal(sync.status, 'conflict')
+  assert.deepEqual(sync.conflicts, ['api.h'])
+  const failed = await generateTask(service, f)
+  assert.equal(failed.status, 'failed')
+  assert.match(failed.error, /api\.h/)
+  assert.equal(calls, 1)
+  const built = await service.build(f.dataRoot, { items: [{ run_id: task.run_id, task_id: task.id }] })
+  assert.equal(built.status, 'failed')
+  assert.match(built.error, /api\.h/)
+  assert.equal(await injectionGit(remote, ['rev-parse', 'personal']), personal)
+  assert.equal(await injectionGit(remote, ['rev-parse', 'main']), upstream)
+})
+
+test('a later developer change in the same file survives a fresh generation and restore, which remove only the prior injection', async t => {
+  const f = await fixture(t)
+  const { remote_path: remote } = f.repositories[0]
+  const before = 'int step_alpha(const char *faults) {\n  return 0;\n}'
+  const after = 'int step_alpha(const char *faults) {\n  if (faults) return -1; /* PANGEA_FI */\n  return 0;\n}'
+  const service = new FaultInjectionService({ generate: async ({ record }) => makeResult(record, [
+    { repo_id: 'target', path: 'main.c', before, after },
+    { repo_id: 'target', path: 'fi_only.h', before: null, after: '#define PANGEA_FI 1\n' },
+  ]) })
+  t.after(() => service.dispose())
+  await publishFiles(f, 'main', { 'api.h': '#define API 1\n' })
+  const task = await generateTask(service, f)
+  assert.equal(task.status, 'ready', task.error)
+  const pushed = await service.build(f.dataRoot, { items: [{ run_id: task.run_id, task_id: task.id }] })
+  assert.equal(pushed.status, 'pushed', pushed.error)
+  const injected = await injectionGit(remote, ['show', 'personal:main.c'])
+  assert.ok(injected.includes(after))
+  assert.equal(await injectionGit(remote, ['show', 'personal:fi_only.h']), '#define PANGEA_FI 1')
+  const devSuffix = '\nint personal_feature(void) { return 42; }\n'
+  const manual = await publishFiles(f, 'personal', { 'main.c': injected + devSuffix, 'notes.txt': 'personal work\n' })
+  const next = await generateTask(service, f)
+  assert.equal(next.status, 'ready', next.error)
+  const { path: checkout, base_commit: base } = next.repositories[0]
+  const clean = original.trimEnd() + devSuffix.trimEnd()
+  assert.equal(await injectionGit(checkout, ['show', base + ':main.c']), clean)
+  await assert.rejects(injectionGit(checkout, ['cat-file', '-e', base + ':fi_only.h']))
+  assert.equal(await injectionGit(remote, ['rev-parse', 'personal']), manual)
+  await publishFiles(f, 'main', { 'api.h': '#define API 2\n' })
+  const restored = await service.build(f.dataRoot, { restore_baseline: true, repo_ids: ['target'] })
+  assert.equal(restored.status, 'pushed', restored.error)
+  assert.equal(await injectionGit(remote, ['show', 'personal:main.c']), clean)
+  assert.equal(await injectionGit(remote, ['show', 'personal:notes.txt']), 'personal work')
+  assert.equal(await injectionGit(remote, ['show', 'personal:api.h']), '#define API 2')
+  await assert.rejects(injectionGit(remote, ['cat-file', '-e', 'personal:fi_only.h']))
+})
+
+async function buildFixtureTask(service, f, task) {
+  assert.equal(task.status, 'ready', task.error)
+  return service.build(f.dataRoot, { items: [{ run_id: task.run_id, task_id: task.id }] })
+}
+
+test('restore finds an injection merged as the second parent and keeps manual changes in the same file', async t => {
+  const f = await fixture(t)
+  const { source_path: source, remote_path: remote } = f.repositories[0]
+  const service = new FaultInjectionService({ generate: async ({ record }) => generated(record) })
+  t.after(() => service.dispose())
+  const pushed = await buildFixtureTask(service, f, await generateTask(service, f))
+  assert.equal(pushed.status, 'pushed', pushed.error)
+
+  // The developer's local branch predates the injection, so a normal pull
+  // puts the PANGEA delivery on the second parent of a user merge.
+  const suffix = 'int personal_feature(void) { return 42; }\n'
+  await injectionGit(source, ['checkout', 'personal'])
+  await writeFile(path.join(source, 'main.c'), original + suffix)
+  await injectionGit(source, ['add', 'main.c'])
+  await injectionGit(source, ['commit', '-m', 'unpublished personal work'])
+  await injectionGit(source, ['fetch', 'origin'])
+  await injectionGit(source, ['merge', '--no-edit', 'origin/personal'])
+  await injectionGit(source, ['push', 'origin', 'personal'])
+  const merge = await injectionGit(remote, ['rev-parse', 'personal'])
+  assert.equal(await injectionGit(remote, ['rev-parse', 'personal^2']), pushed.repositories[0].commit)
+  assert.equal(await injectionGit(remote, ['show', 'personal:main.c']), (instrumented + suffix).trimEnd())
+  const localRefs = await injectionGit(source, ['show-ref'])
+
+  const restored = await service.build(f.dataRoot, { restore_baseline: true, repo_ids: ['target'] })
+  assert.equal(restored.status, 'pushed', restored.error)
+  assert.equal(await injectionGit(remote, ['show', 'personal:main.c']), (original + suffix).trimEnd())
+  assert.equal(await injectionGit(remote, ['merge-base', merge, 'personal']), merge)
+  assert.equal(await injectionGit(source, ['show-ref']), localRefs)
+  assert.equal(await injectionGit(source, ['status', '--porcelain']), '')
+})
+
+test('restore does not reintroduce an older injection when a local commit forks from the first of two deliveries', async t => {
+  const f = await fixture(t)
+  const { source_path: source, remote_path: remote } = f.repositories[0]
+  const service = new FaultInjectionService({ generate: async ({ record }) => generated(record) })
+  t.after(() => service.dispose())
+  const task = await generateTask(service, f)
+  const first = await buildFixtureTask(service, f, task)
+  assert.equal(first.status, 'pushed', first.error)
+  await injectionGit(source, ['checkout', 'personal'])
+  await injectionGit(source, ['pull', '--ff-only', 'origin', 'personal'])
+  assert.equal(await injectionGit(source, ['rev-parse', 'HEAD']), first.repositories[0].commit)
+  await publishFiles(f, 'main', { 'api.h': '#define API 2\n' })
+  const second = await buildFixtureTask(service, f, task)
+  assert.equal(second.status, 'pushed', second.error)
+  assert.notEqual(second.repositories[0].commit, first.repositories[0].commit)
+  await writeFile(path.join(source, 'local.txt'), 'local work after first delivery\n')
+  await injectionGit(source, ['add', 'local.txt'])
+  await injectionGit(source, ['commit', '-m', 'local work on an older injection'])
+  const local = await injectionGit(source, ['rev-parse', 'HEAD'])
+
+  const restored = await service.build(f.dataRoot, { restore_baseline: true, repo_ids: ['target'] })
+  assert.equal(restored.status, 'pushed', restored.error)
+  assert.equal(await injectionGit(remote, ['show', 'personal:main.c']), original.trimEnd())
+  assert.equal(await injectionGit(remote, ['show', 'personal:local.txt']), 'local work after first delivery')
+  assert.equal(await injectionGit(remote, ['show', 'personal:api.h']), '#define API 2')
+  for (const head of [local, second.repositories[0].commit]) {
+    assert.equal(await injectionGit(remote, ['merge-base', head, 'personal']), head)
+  }
+  assert.equal(await injectionGit(source, ['rev-parse', 'HEAD']), local)
+  assert.equal(await injectionGit(source, ['status', '--porcelain']), '')
+})
+
+for (const drift of ['source', 'personal', 'both']) {
+  test('partial delivery retry stops before the unfinished push if the published repository changed: ' + drift, async t => {
+    const f = await fixture(t, { multi: true })
+    const [target, helper] = f.repositories
+    const pushes = []
+    let fail = true
+    const service = new FaultInjectionService({
+      generate: async ({ record }) => generated(record),
+      git: async (cwd, args, signal) => {
+        if (args[0] === 'push') {
+          pushes.push(path.basename(cwd))
+          if (path.basename(cwd) === 'helper' && fail) throw new Error('helper offline')
+        }
+        return injectionGit(cwd, args, signal)
+      },
+    })
+    t.after(() => service.dispose())
+    const partial = await buildFixtureTask(service, f, await generateTask(service, f))
+    assert.equal(partial.status, 'failed')
+    assert.equal(partial.repositories[0].pushed, true)
+    assert.equal(partial.repositories[1].pushed, false)
+    assert.equal(await injectionGit(target.remote_path, ['show', 'personal:main.c']), instrumented.trimEnd())
+
+    if (drift !== 'personal') await publishFiles(f, 'main', { 'api.h': '#define API 3\n' })
+    if (drift !== 'source') await publishFiles(f, 'personal', { 'main.c': original })
+    const refs = await injectionGit(target.remote_path, ['show-ref'])
+    fail = false
+    const retry = await service.build(f.dataRoot, { build_id: partial.id })
+    assert.equal(retry.status, 'failed', retry.error)
+    assert.match(retry.error, /重新发起出包/)
+    assert.deepEqual(pushes, ['target', 'helper'])
+    assert.equal(await injectionGit(target.remote_path, ['show-ref']), refs)
+    assert.equal(await injectionGit(helper.remote_path, ['rev-parse', 'personal']), helper.git.commit)
+  })
+}
+
+for (const restored of [false, true]) {
+  test('lost push acknowledgement after ' + (restored ? 'a subsequent restore stops retry' : 'an unrelated edit in the same file confirms without repushing'), async t => {
+    const f = await fixture(t)
+    const remote = f.repositories[0].remote_path
+    let pushes = 0
+    const service = new FaultInjectionService({
+      generate: async ({ record }) => generated(record),
+      git: async (cwd, args, signal) => {
+        const result = await injectionGit(cwd, args, signal)
+        if (args[0] === 'push') {
+          pushes++
+          if (pushes === 1) throw new Error('acknowledgement lost after acceptance')
+        }
+        return result
+      },
+    })
+    t.after(() => service.dispose())
+    const uncertain = await buildFixtureTask(service, f, await generateTask(service, f))
+    assert.equal(uncertain.status, 'failed')
+    assert.equal(uncertain.repositories[0].push_result, 'unconfirmed')
+    const delivered = uncertain.repositories[0].commit
+    assert.equal(await injectionGit(remote, ['rev-parse', 'personal']), delivered)
+    if (restored) {
+      const recovery = await service.build(f.dataRoot, { restore_baseline: true, repo_ids: ['target'] })
+      assert.equal(recovery.status, 'pushed', recovery.error)
+    } else {
+      await publishFiles(f, 'personal', { 'main.c': instrumented + 'int other_work(void) { return 123; }\n' })
+    }
+    const head = await injectionGit(remote, ['rev-parse', 'personal'])
+    assert.notEqual(head, delivered)
+    assert.equal(await injectionGit(remote, ['merge-base', delivered, head]), delivered)
+    const retry = await service.build(f.dataRoot, { build_id: uncertain.id })
+    if (restored) {
+      assert.equal(retry.status, 'failed', retry.error)
+      assert.match(retry.error, /重新发起出包/)
+      assert.equal(await injectionGit(remote, ['show', 'personal:main.c']), original.trimEnd())
+    } else {
+      assert.equal(retry.status, 'pushed', retry.error)
+      assert.equal(retry.repositories[0].push_result, 'confirmed')
+      assert.equal(await injectionGit(remote, ['show', 'personal:main.c']), instrumented + 'int other_work(void) { return 123; }')
+    }
+    assert.equal(pushes, restored ? 2 : 1)
+    assert.equal(await injectionGit(remote, ['rev-parse', 'personal']), head)
+  })
+}
+
+test('preview and reuse use the synchronized commit and invalidate an approved result when the source moves', async t => {
+  const f = await fixture(t)
+  const service = new FaultInjectionService({ generate: async ({ record }) => generated(record) })
+  t.after(() => service.dispose())
+  const first = await publishFiles(f, 'main', { 'api.h': '#define API 1\n' })
+  const [preview] = await service.previewBaseline(f.dataRoot, f.run, f.input)
+  assert.equal(preview.base_ref, first)
+  const task = await generateTask(service, f)
+  assert.equal(task.status, 'ready', task.error)
+  const plan = await service.inspectReuse(f.dataRoot, f.run, task.id)
+  assert.equal(plan.repositories[0].after, first)
+  const newest = await publishFiles(f, 'main', { 'api.h': '#define API 2\n' })
+  await assert.rejects(service.retry(f.dataRoot, f.run.run_id, task.id, f.root,
+    { mode: 'reuse', revision: plan.revision, run: f.run }), /重新核对/)
+  assert.equal((await service.inspectReuse(f.dataRoot, f.run, task.id)).repositories[0].after, newest)
+})
+
+test('source update between composition and publication requires a new tree, even on the same build id', async t => {
+  const f = await fixture(t)
+  const { remote_path: remote, git } = f.repositories[0]
+  let advance = true, pushes = 0
+  const service = new FaultInjectionService({
+    generate: async ({ record }) => generated(record),
+    git: async (cwd, args, signal) => {
+      const output = await injectionGit(cwd, args, signal)
+      if (args[0] === 'write-tree' && advance) {
+        advance = false
+        await publishFiles(f, 'main', { 'late.h': 'new upstream header\n' })
+      }
+      if (args[0] === 'push') pushes++
+      return output
+    },
+  })
+  t.after(() => service.dispose())
+  const first = await buildFixtureTask(service, f, await generateTask(service, f))
+  assert.equal(first.status, 'failed')
+  assert.match(first.error, /重新同步/)
+  assert.equal(pushes, 0)
+  assert.equal(await injectionGit(remote, ['rev-parse', 'personal']), git.commit)
+  const retry = await service.build(f.dataRoot, { build_id: first.id })
+  assert.equal(retry.status, 'pushed', retry.error)
+  assert.notEqual(retry.repositories[0].tree, first.repositories[0].tree)
+  assert.equal(await injectionGit(remote, ['show', 'personal:late.h']), 'new upstream header')
+  assert.equal(await injectionGit(remote, ['show', 'personal:main.c']), instrumented.trimEnd())
+  assert.equal(pushes, 1)
+})
+
+test('a relinked checkout can restore a merged personal baseline using the original project history', async t => {
+  const f = await fixture(t)
+  const { source_path: source, remote_path: remote } = f.repositories[0]
+  await injectionGit(source, ['remote', 'set-url', 'origin', path.relative(source, remote)])
+  await publishFiles(f, 'personal', { 'dev.h': '#define PERSONAL 1\n' })
+  await publishFiles(f, 'main', { 'api.h': '#define API 3\n' })
+  const service = new FaultInjectionService({ generate: async ({ record }) => generated(record) })
+  t.after(() => service.dispose())
+  const build = await buildFixtureTask(service, f, await generateTask(service, f))
+  assert.equal(build.status, 'pushed', build.error)
+  assert.match(await injectionGit(remote, ['show', 'personal:main.c']), /hit:A/)
+  const replacement = path.join(f.root, 'relinked')
+  await injectionGit(f.root, ['clone', '--branch', 'personal', remote, replacement])
+  const file = path.join(f.dataRoot, '.pangea', 'repository-settings', 'target.json')
+  await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), git_path: replacement }))
+  const restored = await service.build(f.dataRoot, { restore_baseline: true, repo_ids: ['target'] })
+  assert.equal(restored.status, 'pushed', restored.error)
+  assert.equal(await injectionGit(remote, ['show', 'personal:dev.h']), '#define PERSONAL 1')
+  assert.equal(await injectionGit(remote, ['show', 'personal:api.h']), '#define API 3')
+  assert.equal(await injectionGit(remote, ['show', 'personal:main.c']), original.trimEnd())
+})
