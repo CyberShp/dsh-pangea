@@ -103,7 +103,9 @@ test('one build scan per workspace, including build context, with fresh push tot
     verification: [{ case_key: 'unit/A', result: 'passed', notes: 'matched', hits: 'A=1', build: { build_id: 'first' } }],
   }
   await write('fault-injection/run/task/task.json', task)
-  const build = (id, status, created_at) => write(`fault-injection-builds/${id}/build.json`, {
+  // Publish exactly as the service does. In-place rewrites of "failed" to
+  // "pushed" can keep the same file ID, size and timestamps on Windows.
+  const build = async (id, status, created_at) => fi.saveBuild(await fi.buildDirectory(root, id), {
     id, status, created_at, items: [item], notices: ['detail-only'],
   })
   await build('first', 'pushed', '2026-10-01')
