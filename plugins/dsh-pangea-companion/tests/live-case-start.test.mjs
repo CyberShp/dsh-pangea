@@ -132,6 +132,9 @@ test('ordinary case goes from frozen run through CLI and back, without promoting
   } finally { proceed.resolve() }
   const { task } = await wait(id)
   assert.equal(task.status, 'completed', task.error)
+  assert.equal(task.execution_stage, 'cleanup')
+  assert.equal(task.failure_stage, undefined)
+  assert.equal((await service.listSummaries(dataRoot))[0].not_met_count, undefined)
   assert.equal(task.case_results[0].business_outcome, 'met')
   assert.equal(task.case_results[0].coverage.outcome, 'unverified')
   assert.deepEqual(task.draft_verdicts, [])
@@ -337,6 +340,7 @@ test('stop awaits reverse cleanup, protects the SSH interface and releases the e
   await ready.promise
   const task = await service.cancel({ dataRoot, verifyId: id })
   assert.equal(task.status, 'cancelled')
+  assert.equal(task.failure_stage, undefined)
   assert.deepEqual(executed.slice(1), ['fixture-write', 'undo-second', 'undo-first'])
   assert.equal(task.cleanup.status, 'ok')
   assert.equal(task.case_results.length, 0)
@@ -352,6 +356,7 @@ test('failed cleanup cannot report recovery or produce a learning note', async t
   const { task } = await wait((await api(request)).body.task.id)
   assert.equal(task.status, 'completed', task.error)
   assert.equal(task.cleanup.status, 'failed')
+  assert.equal(task.failure_stage, 'cleanup')
   assert.equal(task.case_results[0].cleanup_verified, false)
   assert.equal(task.skill_learning, undefined)
 })
@@ -360,14 +365,90 @@ test('preflight failure and preflight-only evidence never give a successful case
   const f = await fixture(t, async () => assert.fail('worker should not run'), 'offline')
   const { task } = await f.wait((await f.api(request)).body.task.id)
   assert.equal(task.status, 'blocked')
+  assert.equal(task.execution_stage, 'preflight')
+  assert.equal(task.failure_stage, 'preflight')
+  assert.equal(task.cleanup, null)
   assert.equal(task.case_results[0].business_outcome, 'not_run')
   assert.deepEqual(task.draft_verdicts, [])
   const g = await fixture(t, async w => ({ items: [outcome(w.record.preflight.command_ids[0])] }))
   const result = await g.wait((await g.api(request)).body.task.id)
   assert.equal(result.task.status, 'failed')
+  assert.equal(result.task.failure_stage, 'running')
+  assert.equal(result.task.progress.step_index, undefined)
   assert.match(result.task.error, /业务回执/)
   assert.deepEqual(result.task.case_results, [])
 })
+
+test('a reported step survives worker and cleanup failures without assigning blame to that step', async t => {
+  const f = await fixture(t, async w => {
+    await cli(w, 'register-cleanup', '--target', 'array', '--cmd', 'cleanup-failure')
+    await cli(w, 'exec', '--target', 'array', '--cmd', 'observe', '--case-key', key, '--step', '1')
+    throw new Error('worker unavailable after reporting')
+  })
+  const { task } = await f.wait((await f.api(request)).body.task.id)
+  const [row] = await f.service.listSummaries(f.dataRoot)
+  for (const item of [task, row]) {
+    assert.equal(item.status, 'failed')
+    assert.equal(item.execution_stage, 'cleanup')
+    assert.equal(item.failure_stage, 'running')
+    assert.equal(item.error, 'worker unavailable after reporting')
+    assert.equal(item.progress.step_index, 1)
+    assert.equal(item.progress.step_count, 1)
+    assert.equal(item.cleanup.status, 'failed')
+  }
+  assert.deepEqual(row.cleanup, { status: 'failed' })
+})
+
+test('a failed process check stays visible even after successful cleanup commands', async t => {
+  const f = await fixture(t, async w => {
+    const entry = await cli(w, 'exec', '--target', 'array', '--cmd', 'observe')
+    return { items: [{ target_key: key, verdict: 'excluded', evidence_command_ids: [entry.command_id], cleanup_verified: true }] }
+  })
+  const started = await f.service.start({
+    dataRoot: f.dataRoot, mode: 'direct_risk', environment_id: f.env.id, targets: [{ target_key: key }],
+    target_process: 'fixture', target_pid: '42',
+  })
+  const { task } = await f.wait(started.id)
+  assert.equal(task.status, 'completed', task.error)
+  assert.equal(task.draft_verdicts[0].cleanup_verified, false)
+  const [row] = await f.service.listSummaries(f.dataRoot)
+  assert.equal(row.failure_stage, 'cleanup')
+  assert.deepEqual(row.cleanup, { status: 'ok', post_check: { process_alive: false, pid_changed: false } })
+})
+
+for (const mode of ['direct_risk', 'fault_injection']) {
+  test(mode + ' publishes actual preparation, worker and cleanup stages, retaining the first failure', async t => {
+    const f = await fixture(t, async () => { throw new Error('worker unavailable') })
+    const { service, dataRoot } = f
+    const save = service.saveRecord.bind(service)
+    const published = []
+    t.mock.method(service, 'saveRecord', async (root, record) => {
+      await save(root, record)
+      if (record.status === 'running') {
+        const [row] = await service.listSummaries(root)
+        published.push([row.execution_stage, row.progress.stage, row.failure_stage])
+        if (mode === 'direct_risk' && record.execution_stage === 'preparing') throw new Error('preparation interrupted')
+      }
+      return record
+    })
+    const started = await service.start({ dataRoot, mode, environment_id: f.env.id, targets: [{ target_key: key }] })
+    const { task } = await f.wait(started.id)
+    const failure = mode === 'direct_risk' ? 'preparing' : 'running'
+    assert.deepEqual(published, [
+      ['preparing', 'preparing', undefined],
+      ...(failure === 'running' ? [['running', 'running', undefined]] : []),
+      ['cleanup', 'cleanup', failure],
+    ])
+    const [row] = await service.listSummaries(dataRoot)
+    for (const item of [row, task]) {
+      assert.equal(item.status, 'failed')
+      assert.equal(item.execution_stage, 'cleanup')
+      assert.equal(item.failure_stage, failure)
+      assert.equal(item.cleanup.status, 'ok')
+    }
+    assert.deepEqual(service.getLocks(), {})
+  })
+}
 
 async function coldFixture(t, runWorker) {
   const f = await fixture(t, runWorker)

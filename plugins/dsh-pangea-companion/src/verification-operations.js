@@ -1,0 +1,27 @@
+// Common safe vocabulary for pending requests and completed device receipts.
+const programs = new Set([
+  'diagsh', 'diagnose_usr', 'anytest', 'iscsiadm', 'multipath', 'blockdev', 'nvme', 'lsblk', 'lsscsi',
+  'mount', 'umount', 'findmnt', 'df', 'du', 'ip', 'ping', 'ss', 'ethtool', 'hostname',
+  'uname', 'ls', 'cat', 'tail', 'head', 'stat', 'grep', 'find', 'dmesg', 'journalctl',
+  'systemctl', 'pidof', 'ps', 'pgrep', 'sha256sum', 'fio', 'dd',
+])
+export const checks = new Map([
+  ['multipath -ll', '检查多路径状态'], ['blockdev --getsize64', '读取卷容量'],
+  ['lsblk', '读取块设备列表'], ['lsscsi', '列出 SCSI 设备'], ['nvme list', '列出 NVMe 设备'],
+  ['iscsiadm -m session', '查看 iSCSI 会话'], ['findmnt', '查看挂载点'], ['df', '检查磁盘空间'],
+  ['ip link show', '查看网络接口状态'], ['ip addr show', '查看网络地址'], ['ip route show', '查看路由表'],
+  ['anytest show port', '检查阵列端口'], ['ps', '查看进程列表'], ['pgrep', '查找目标进程'],
+  ['pidof', '查询进程标识'], ['sha256sum', '计算文件摘要'], ['stat', '查看文件状态'],
+])
+
+export function knownCommand(command) {
+  if (typeof command !== 'string') return
+  const words = command.trim().replace(/^\/(?:usr\/)?s?bin\//, '').split(/\s+/, 4)
+  // An additional session flag can change a query into a logout.
+  if (words[0] === 'iscsiadm' && words.length > 3) return 'iscsiadm'
+  for (let length = Math.min(3, words.length); length; length--) {
+    const prefix = words.slice(0, length).join(' ')
+    if (checks.has(prefix)) return prefix
+  }
+  if (programs.has(words[0])) return words[0]
+}

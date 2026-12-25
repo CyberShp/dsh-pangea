@@ -323,6 +323,19 @@ test('advancing analysis HEAD fails overall build without committing or pushing 
     ],
   })
   assert.equal(failedBuild.status, 'failed')
+  assert.equal(failedBuild.failure_phase, 'composing')
+  const overview = await service.listWorkspace(f.dataRoot, { overview: true })
+  for (const row of overview.tasks) {
+    assert.equal(row.latest_attempt.failure_phase, 'composing')
+    assert.equal(row.latest_attempt.failure_reason, '有补丁未能合入本次出包')
+    assert.equal(row.latest_attempt.activity, undefined)
+  }
+  const mismatch = failedBuild.activity.at(-1)
+  assert.equal(mismatch.state, 'failed')
+  assert.equal(mismatch.path, 'main.c')
+  assert.equal(mismatch.repo_id, 'target')
+  assert.equal(mismatch.message, '合并文件修改')
+  assert.equal(mismatch.error, '无法合并文件修改')
   assert.equal(failedBuild.repositories[0].applied.length, 1)
   assert.equal(failedBuild.repositories[0].applied[0].task_id, taskA.id)
   assert.equal(failedBuild.repositories[0].failures.length, 1)
@@ -360,6 +373,7 @@ test('two tasks modifying overlapping lines fail build with overlap attribution 
   assert.equal(failed.status, 'failed')
   assert.equal(failed.repositories[0].failures.length, 1)
   assert.equal(failed.repositories[0].failures[0].task_id, second.id)
+  assert.ok(failed.activity.some(row => row.message === '合并文件修改' && row.state === 'failed' && row.path === 'main.c'))
   assert.match(failed.repositories[0].failures[0].error, /与已应用的打桩任务修改同一文件冲突.*桩任务一/)
   assert.equal(failed.repositories[0].commit, null)
   assert.equal(await injectionGit(remote, ['rev-parse', 'refs/heads/personal']), initialRemoteHead)
@@ -399,11 +413,18 @@ test('concurrent remote personal branch update fails fast-forward push without f
   const firstAttempt = await service.build(f.dataRoot, { items: [{ run_id: f.run.run_id, task_id: task.id }] })
   assert.equal(firstAttempt.status, 'failed')
   assert.equal(firstAttempt.repositories[0].push_result, 'rejected')
+  const detail = await service.read(f.dataRoot, f.run.run_id, task.id)
+  assert.equal(detail.latest_attempt.failure_phase, 'pushing')
+  assert.equal(detail.latest_attempt.failure_reason, '远端拒绝了本次推送')
+  assert.equal(detail.latest_attempt.activity.at(-1).error, '远端拒绝了本次推送')
   assert.match(firstAttempt.error, /重新合成提交/)
   const colleagueHead = await injectionGit(remote, ['rev-parse', 'refs/heads/personal'])
 
   const retried = await service.build(f.dataRoot, { build_id: firstAttempt.id, confirmed_remote_diverged: { target: colleagueHead } })
   assert.equal(retried.status, 'pushed', retried.error)
+  assert.equal(retried.failure_phase, undefined)
+  assert.equal(retried.failure_kind, undefined)
+  assert.ok(!retried.activity.some(row => row.state === 'failed'))
   assert.notEqual(retried.repositories[0].commit, firstAttempt.repositories[0].commit)
   assert.equal(await injectionGit(remote, ['merge-base', colleagueHead, retried.repositories[0].commit]), colleagueHead)
   assert.equal(pushArgsSeen.length, 2)
@@ -548,9 +569,14 @@ test('multi-repository partial push is recorded and build retry pushes only the 
   assert.equal(partial.status, 'failed')
   assert.equal(partial.repositories[0].pushed, true)
   assert.equal(partial.repositories[1].pushed, false)
+  assert.ok(partial.activity.some(row => row.message === '推送个人分支' && row.repo_id === 'target' && row.state === 'done'))
+  assert.equal(partial.activity.at(-1).repo_id, 'helper')
+  assert.equal(partial.activity.at(-1).error, '推送结果待确认')
+  assert.doesNotMatch(JSON.stringify(partial.activity), /simulated remote unavailable/)
   fail = false
   const completed = await service.build(f.dataRoot, { build_id: partial.id })
   assert.equal(completed.status, 'pushed', completed.error)
+  assert.deepEqual(completed.activity.filter(row => row.message === '推送个人分支').map(row => row.repo_id), ['helper'])
   assert.deepEqual(calls, ['target', 'helper', 'helper'])
 })
 
@@ -646,6 +672,11 @@ test('unmatched edits fail only the injection task; original case and source sta
   const task = await service.start(f); await wait(service)
   const failed = await service.read(f.dataRoot, f.run.run_id, task.id)
   assert.equal(failed.status, 'failed'); assert.match(failed.error, /未唯一匹配/)
+  const failure = failed.activity.at(-1)
+  assert.deepEqual(failure, {
+    at: new Date(failure.at).toISOString(), phase: 'validating', state: 'failed', message: '核对补丁原文',
+    repo_id: 'target', path: 'main.c', error: '文件原文未唯一匹配',
+  })
   assert.equal(await readFile(path.join(f.repositories[0].source_path, 'main.c'), 'utf8'), original)
   assert.equal(f.run.details.test_cases.length, 3)
 })
@@ -660,6 +691,8 @@ test('generation cancellation terminates the task and keeps the captured inputs'
   const task = await service.start(f); await started
   const cancelled = await service.cancel(f.dataRoot, f.run.run_id, task.id)
   assert.equal(cancelled.status, 'cancelled'); assert.equal(service.busy(), false); assert.equal(cancelled.case_keys.length, 3)
+  assert.equal(cancelled.activity.at(-1).state, 'stopped')
+  assert.equal(cancelled.activity.at(-1).phase, 'generating')
 })
 
 test('edits preserve CRLF, create support files and reject traversal/symlink writes before applying', async t => {
@@ -687,6 +720,8 @@ test('missing execution profiles retain the authored output without committing a
   const task = await service.start(f); await wait(service)
   const failed = await service.read(f.dataRoot, f.run.run_id, task.id)
   assert.equal(failed.status, 'failed'); assert.match(failed.error, /执行说明/)
+  assert.equal(failed.failure_phase, 'validating')
+  assert.equal(failed.failure_reason, '生成结果未通过补丁验收')
   const raw = JSON.parse(await readFile(path.join(await service.directory(f.dataRoot, f.run.run_id, task.id), 'generation', 'authored-result.json'), 'utf8'))
   assert.equal(raw.edits.length, 1)
 })
@@ -700,6 +735,92 @@ test('an interrupted generation cannot be included in a build', async t => {
   await service.save(await service.directory(f.dataRoot, f.run.run_id, task.id), record)
   assert.equal((await service.read(f.dataRoot, f.run.run_id, task.id)).status, 'interrupted')
   await assert.rejects(service.build(f.dataRoot, { items: [{ run_id: f.run.run_id, task_id: task.id }] }), /完整生成/)
+})
+
+test('task and build activity exposes live file work, persists receipts and stays out of overview', async t => {
+  const f = await fixture(t)
+  const gate = () => ({ entered: Promise.withResolvers(), release: Promise.withResolvers() })
+  const tool = gate(), checking = gate(), composing = gate()
+  let current = checking
+  const pause = async point => {
+    point.entered.resolve(true)
+    await point.release.promise
+  }
+  const service = new FaultInjectionService({
+    generate: async ({ record, onActivity }) => {
+      const read = { phase: 'generating', repo_id: 'target', message: '读取源码', state: 'done' }
+      const saved = saves.mock.callCount()
+      for (let i = 0; i < 100; i++) onActivity({ ...read, path: 'src/file-' + i + '.c' })
+      onActivity({ ...read, message: 'private-value' })
+      onActivity({ ...read, path: '../private-value' })
+      onActivity({ ...read, path: '/private-value' })
+      onActivity({ ...read, path: 'C:\\private-value' })
+      onActivity({ ...read, path: '.env.private-value' })
+      onActivity({ ...read, repo_id: undefined, path: 'private-value' })
+      onActivity({ ...read, repo_id: 'unknown', path: 'private-value' })
+      onActivity({ ...read, path: 'src/other.c', state: 'failed', error: 'private-value' })
+      for (let i = 0; i < 5; i++) onActivity({ ...read, path: 'main.c', state: 'running' })
+      assert.equal(saves.mock.callCount(), saved)
+      await pause(tool)
+      onActivity({ ...read, path: 'main.c' })
+      return generated(record)
+    },
+    git: async (cwd, args, signal) => {
+      if (args[0] === 'check-attr' && args.at(-1) === 'main.c') await pause(current)
+      return injectionGit(cwd, args, signal)
+    },
+  })
+  const saves = t.mock.method(service, 'save')
+  t.after(async () => {
+    for (const point of [tool, checking, composing]) point.release.resolve()
+    await service.dispose()
+  })
+  const task = await service.start(f)
+  const detail = () => service.read(f.dataRoot, f.run.run_id, task.id)
+  const overview = async () => (await service.listWorkspace(f.dataRoot, { overview: true })).tasks[0]
+  const enter = async point => assert.equal(await Promise.race([point.entered.promise, wait(service)]), true)
+  await enter(tool)
+  const live = await detail()
+  assert.equal(live.activity.length, 80)
+  assert.equal(live.activity.filter(row => row.state === 'running').length, 1)
+  assert.equal(live.activity.at(-1).path, 'main.c')
+  assert.equal(live.activity.at(-2).error, '工具执行失败')
+  assert.doesNotMatch(JSON.stringify(live.activity), /private-value/)
+  assert.equal((await overview()).activity, undefined)
+  tool.release.resolve()
+  await enter(checking)
+  const check = (await detail()).activity.at(-1)
+  assert.deepEqual(check, {
+    at: new Date(check.at).toISOString(), phase: 'validating', state: 'running', message: '检查文件属性',
+    repo_id: 'target', path: 'main.c',
+  })
+  assert.equal(live.activity.at(-1).state, 'running', 'earlier snapshots remain immutable')
+  checking.release.resolve()
+  await wait(service)
+  const ready = await detail()
+  assert.equal(ready.status, 'ready', ready.error)
+  assert.ok(ready.activity.some(row => row.message === '写入补丁' && row.path === 'main.c' && row.state === 'done'))
+  assert.equal(ready.activity.at(-1).message, '验收补丁')
+  assert.doesNotMatch(JSON.stringify(ready.activity), /private-value|PANGEA_FI|git diff/)
+  current = composing
+  const build = await service.build(f.dataRoot, { items: [{ run_id: f.run.run_id, task_id: task.id }], background: true })
+  await enter(composing)
+  const snapshot = await detail()
+  assert.deepEqual(snapshot.activity, ready.activity)
+  const attempt = snapshot.latest_attempt
+  assert.equal(attempt.activity.at(-1).phase, 'composing')
+  assert.equal(attempt.activity.at(-1).path, 'main.c')
+  assert.equal(attempt.activity.at(-1).state, 'running')
+  assert.deepEqual(attempt.activity, (await service.readBuild(f.dataRoot, build.id)).activity)
+  assert.equal((await overview()).latest_attempt.activity, undefined)
+  composing.release.resolve()
+  await wait(service)
+  const saved = await service.readBuild(f.dataRoot, build.id)
+  assert.equal(saved.status, 'pushed', saved.error)
+  assert.ok(saved.activity.some(row => row.message === '写入补丁' && row.path === 'main.c' && row.state === 'done'))
+  assert.ok(saved.activity.some(row => row.message === '推送个人分支' && row.repo_id === 'target' && row.state === 'done'))
+  assert.deepEqual(saved.activity, (await detail()).latest_attempt.activity)
+  assert.equal((await overview()).latest_attempt.activity, undefined)
 })
 
 test('background build returns while blocked, can stop via cancelBuild, and resumes the exact synthesized commit', async t => {
@@ -723,11 +844,28 @@ test('background build returns while blocked, can stop via cancelBuild, and resu
   const accepted = await service.build(f.dataRoot, { items: [{ run_id: f.run.run_id, task_id: task.id }], background: true })
   assert.ok(['composing', 'pushing'].includes(accepted.status))
   await began
+  const { latest_attempt } = await service.read(f.dataRoot, f.run.run_id, task.id)
+  assert.equal(latest_attempt.status, 'pushing')
+  assert.equal(latest_attempt.branch, 'personal')
+  assert.equal(latest_attempt.repository_count, 1)
+  assert.equal(latest_attempt.pushed_count, 0)
+  assert.equal(latest_attempt.activity.at(-1).state, 'running')
+  assert.equal(latest_attempt.activity.at(-1).message, '推送个人分支')
+  assert.equal(latest_attempt.activity.at(-1).repo_id, 'target')
   const stopped = await service.cancelBuild(f.dataRoot, accepted.id)
   assert.equal(stopped.status, 'cancelled'); assert.match(stopped.error, /已停止/)
+  assert.equal(stopped.activity.at(-1).state, 'stopped')
+  assert.equal(stopped.activity.at(-1).error, '推送结果待确认')
+  const stoppedAttempt = (await service.listWorkspace(f.dataRoot, { overview: true })).tasks[0].latest_attempt
+  assert.equal(stoppedAttempt.failure_phase, 'pushing')
+  assert.equal(stoppedAttempt.failure_reason, '推送结果待确认')
   block = false
   const resumed = await service.build(f.dataRoot, { build_id: accepted.id })
   assert.equal(resumed.status, 'pushed', resumed.error)
+  const resumedAttempt = (await service.read(f.dataRoot, f.run.run_id, task.id)).latest_attempt
+  assert.equal(resumedAttempt.pushed_count, 1)
+  assert.equal(resumedAttempt.failure_reason, undefined)
+  assert.ok(!resumedAttempt.activity.some(row => row.state === 'stopped'))
   assert.equal(resumed.repositories[0].commit, stopped.repositories[0].commit)
 })
 
@@ -767,6 +905,8 @@ test('retry preserves captured cases and resolved baseline in a new task', async
   const retry = await service.retry(f.dataRoot, f.run.run_id, first.id, f.root); await wait(service)
   const ready = await service.read(f.dataRoot, f.run.run_id, retry.id)
   assert.equal(ready.status, 'ready'); assert.notEqual(first.id, retry.id)
+  assert.equal(first.activity.at(-1).state, 'failed')
+  assert.ok(!ready.activity.some(row => row.state === 'failed'))
   assert.deepEqual(ready.case_keys, first.case_keys)
   assert.equal(ready.repositories[0].base_commit, first.repositories[0].base_commit)
   assert.equal((await service.read(f.dataRoot, f.run.run_id, first.id)).status, 'failed')
@@ -939,6 +1079,68 @@ test('a terminal publication racing a read is not reported as interrupted', asyn
   assert.equal((await service.read(root, 'run', 'task')).status, 'interrupted')
 })
 
+test('injection timeline uses the latest attempt without copying diagnostics or moving older receipts', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'fi-progress-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const service = new FaultInjectionService()
+  const taskDir = await service.directory(root, 'r', 't')
+  const secret = 'private-fi-progress-detail'
+  const overview = async () => (await service.listWorkspace(root, { overview: true })).tasks[0]
+  const detail = () => service.read(root, 'r', 't')
+  await service.save(taskDir, {
+    id: 't', run_id: 'r', status: 'failed', failure_phase: 'generating', error: secret,
+    diagnostic: { kind: 'connection', session_error: secret }, telemetry: { repair_error: secret },
+  })
+  assert.equal((await overview()).failure_reason, '执行器连接失败')
+  assert.doesNotMatch(JSON.stringify(await overview()), /private-fi-progress-detail/)
+  await service.save(taskDir, { id: 't', run_id: 'r', status: 'preparing' })
+  assert.equal((await overview()).failure_phase, 'preparing')
+  await service.save(taskDir, { id: 't', run_id: 'r', status: 'ready', result_saved: true })
+  const saveBuild = async (id, status, created_at, props) => writeFile(
+    path.join(await service.buildDirectory(root, id), 'build.json'),
+    JSON.stringify({ id, status, items: [{ run_id: 'r', task_id: 't' }], created_at, ...props }))
+  await saveBuild('released', 'pushed', '2026-10-02')
+  await saveBuild('retry', 'failed', '2026-10-01', {
+    updated_at: '2026-10-03', error: secret, pipeline_url: secret, failure_phase: secret, failure_kind: secret,
+    repositories: [{ source_path: secret, remote_url: secret, remote_branch: 'personal', pushed: true }, { pushed: false }],
+  })
+  const row = await overview()
+  assert.doesNotMatch(JSON.stringify(row), /private-fi-progress-detail/)
+  assert.equal(row.latest_attempt.failure_phase, undefined)
+  assert.equal(row.latest_attempt.pushed_count, 1)
+  assert.equal(row.latest_attempt.repository_count, 2)
+  assert.equal(row.latest_attempt.branch, 'personal')
+  assert.equal(row.latest_attempt.build_id, 'retry')
+  assert.deepEqual((await detail()).latest_attempt, row.latest_attempt)
+  assert.equal((await detail()).latest_pushed_build.build_id, 'released')
+  await service.save(taskDir, await detail())
+  assert.equal(JSON.parse(await readFile(path.join(taskDir, 'task.json'), 'utf8')).latest_attempt, undefined)
+  const repositories = [{ repo_id: 'api', pushed: true }, { repo_id: 'io', pushed: false }]
+  await saveBuild('retry', 'failed', '2026-10-01', {
+    updated_at: '2026-10-04', repositories, failure_repository: 'io', failure_kind: 'rejected', failure_phase: 'pushing',
+  })
+  assert.equal((await overview()).latest_attempt.failure_repository, 'io')
+  assert.equal((await detail()).latest_attempt.failure_reason, '远端拒绝了本次推送')
+  await saveBuild('retry', 'composing', '2026-10-01', { updated_at: '2026-10-04',
+    activity: [{ at: new Date().toISOString(), phase: 'composing', state: 'running', message: '合成补丁' }] })
+  assert.equal((await detail()).latest_attempt.failure_phase, 'composing')
+  assert.equal((await detail()).latest_attempt.activity.at(-1).state, 'info')
+  const key = service.buildKey(root, 'retry')
+  service.active.set(key, { status: 'composing' })
+  try {
+    for (const get of [overview, detail]) {
+      const active = await get()
+      assert.equal(active.latest_attempt.status, 'composing')
+      assert.equal(active.latest_attempt.failure_phase, undefined)
+      assert.equal(active.latest_attempt.failure_reason, undefined)
+      assert.equal(active.latest_build.build_id, 'released')
+    }
+    await saveBuild('retry', 'pushing', '2026-10-01', { repositories, current_repository: 'io' })
+    assert.equal((await overview()).latest_attempt.current_repository, 'io')
+    assert.equal((await detail()).latest_attempt.failure_repository, undefined)
+  } finally { service.active.delete(key) }
+})
+
 test('initial publication is already owned while another request reads it', async t => {
   const f = await fixture(t)
   const service = new FaultInjectionService({ generate: async ({ record }) => generated(record) })
@@ -969,6 +1171,9 @@ test('source preparation failure records its phase and never starts the generato
   const failed = await service.read(f.dataRoot, f.run.run_id, task.id)
   assert.equal(failed.status, 'failed')
   assert.equal(failed.failure_phase, 'preparing')
+  assert.equal(failed.activity.at(-1).state, 'failed')
+  assert.equal(failed.activity.at(-1).repo_id, 'target')
+  assert.doesNotMatch(JSON.stringify(failed.activity), /nested|Filename too long/)
   assert.match(failed.error, /Filename too long/)
   assert.equal(generatedCount, 0)
   assert.equal(await injectionGit(f.repositories[0].source_path, ['status', '--porcelain']), '')

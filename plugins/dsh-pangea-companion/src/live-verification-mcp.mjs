@@ -86,7 +86,7 @@ function check(schema, value, key) {
 
 const lifetime = new AbortController()
 async function call({ name, arguments: args = {} }, cancelled) {
-  const signals = { cancelled, disconnected: lifetime.signal }
+  const signals = { cancelled, disconnected: lifetime.signal, configPath }
   const tool = tools.find(item => item.name === name)
   if (!tool) throw new Error('本次核验未提供此工具')
   check(tool.inputSchema, args, name)

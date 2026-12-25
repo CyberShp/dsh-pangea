@@ -142,11 +142,13 @@ export async function submitResult(flags, config) {
   }
 }
 
-export async function callGateway(endpoint, body, configOrPath, { cancelled, disconnected } = {}) {
+export async function callGateway(endpoint, body, configOrPath, { cancelled, disconnected, configPath } = {}) {
   let baseUrl = process.env.PANGEA_VERIFY_GATEWAY_URL
   let token = process.env.PANGEA_VERIFY_GATEWAY_TOKEN
+  let cfg
   if (configOrPath) {
-    const cfg = typeof configOrPath === 'string' ? JSON.parse(await readFile(configOrPath, 'utf8')) : configOrPath
+    if (typeof configOrPath === 'string') configPath = configOrPath
+    cfg = typeof configOrPath === 'string' ? JSON.parse(await readFile(configOrPath, 'utf8')) : configOrPath
     baseUrl = cfg.url || baseUrl
     token = cfg.token || token
   }
@@ -154,17 +156,25 @@ export async function callGateway(endpoint, body, configOrPath, { cancelled, dis
   // Cancelling a tool cannot undo a command the host accepted. Wait for that
   // receipt before releasing the queue, but never dispatch the rest of its batch.
   cancelled?.throwIfAborted()
-  const response = await fetch(`${baseUrl.replace(/\/$/, '')}${endpoint}`, {
-    method: 'POST',
-    signal: disconnected,
-    redirect: 'error',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(body),
-  })
-  const text = await response.text()
+  const clear = cfg?.session_id && configPath ? await import('./live-activity.js')
+    .then(mod => mod.reportGatewayActivity(configPath, cfg, endpoint, body)).catch(() => {}) : null
+  let response, text
+  try {
+    cancelled?.throwIfAborted()
+    response = await fetch(`${baseUrl.replace(/\/$/, '')}${endpoint}`, {
+      method: 'POST',
+      signal: disconnected,
+      redirect: 'error',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(body),
+    })
+    text = await response.text()
+  } finally {
+    await clear?.()
+  }
   let data
   try { data = JSON.parse(text) } catch { data = { error: text } }
   if (!response.ok) {

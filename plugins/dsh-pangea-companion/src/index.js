@@ -50,6 +50,7 @@ import { inspectSource, configureRepository } from './repositories/git-source.js
 import { importRepository, invalidateRepositoryStatusCache, reimportRepository, repositoryStatus } from './repositories/import.js'
 import { scopeTree, validateScope, validateRelatedRoots, previewScope, confirmScope, previewTestTools, confirmTestTools } from './repositories/scope.js'
 import { FaultInjectionService } from './fault-injection.js'
+import { activitySnapshot } from './verification-activity.js'
 import { singleVerificationScope } from './single-verification.js'
 import { summarizeRunVerifications } from './fault-injection-summary.js'
 import { createInjectionGenerator } from './fault-injection-agent.js'
@@ -657,7 +658,10 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       }
       const verifyId = url.searchParams.get('verify_id')
       if (verifyId) {
-        const detail = await service.get(dataRoot, verifyId)
+        const detail = await service.get(dataRoot, verifyId, { recent: view === 'activity' })
+        if (view === 'activity') return json(res, 200, {
+          status: 'ok', activity: activitySnapshot('live', detail.task, detail.transcript),
+        })
         return json(res, 200, { status: 'ok', ...detail, locks: service.getLocks() })
       }
       if (view === 'summary') {
@@ -1260,7 +1264,12 @@ export async function faultInjectionRouteHandler(req, res, service, runtime, { r
       return json(res, 200, { status: 'ok', build })
     }
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(input.run_id || '')) throw Object.assign(new Error('run_id 无效'), { statusCode: 400 })
-    if (req.method === 'GET' && input.task_id) return json(res, 200, { status: 'ok', task: await service.read(dataRoot, input.run_id, input.task_id) })
+    if (req.method === 'GET' && input.task_id) {
+      const task = await service.read(dataRoot, input.run_id, input.task_id,
+        input.view === 'activity' ? { activityBuildId: input.build_id } : undefined)
+      if (input.view === 'activity') return json(res, 200, { status: 'ok', activity: activitySnapshot('injection', task) })
+      return json(res, 200, { status: 'ok', task })
+    }
     if (req.method === 'POST') {
       let task
       if (input.action === 'cancel') task = await service.cancel(dataRoot, input.run_id, input.task_id)

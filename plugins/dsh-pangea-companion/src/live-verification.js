@@ -1,7 +1,7 @@
 import { createServer } from 'node:http'
 import { BlockList, isIP } from 'node:net'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { appendFile, chmod, mkdir, readFile, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, open, readFile, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeTaskStoreFile } from './task-store.js'
@@ -14,6 +14,7 @@ import { workspaceRoot } from './pangea-api.js'
 import { endpointAlias } from './execution/environment.js'
 import { checkDangerousCommand } from './execution/ssh.js'
 import { arrayBlockReason, followArrayReceipts } from './live-array-state.js'
+import { LiveActivity } from './live-activity.js'
 import {
   buildKnowledgeContextForLiveVerification,
   environmentToVerifyTopology,
@@ -47,6 +48,7 @@ const CLI_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'liv
 const MCP_PATH = fileURLToPath(new URL('./live-verification-mcp.mjs', import.meta.url))
 const VERIFY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const ACTIVE_STATUSES = new Set(['preflight', 'running'])
+const EXECUTION_STAGES = new Set(['preflight', 'preparing', 'running', 'cleanup'])
 const MAX_TRANSCRIPT_FIELD = 16000
 const INLINE_VERIFY_INPUT_MAX_CHARS = 32000
 
@@ -994,26 +996,56 @@ function outcomeSummary(task) {
     : task.confirmed_verdicts?.length ? task.confirmed_verdicts : task.draft_verdicts
   const labels = ordinary ? caseOutcomeLabels : LIVE_VERDICT_LABELS
   const counts = new Map()
+  let notMet = 0
   for (const row of Array.isArray(rows) ? rows : []) {
     const key = ordinary ? row?.business_outcome : row?.verdict
-    const label = Object.hasOwn(labels, key) ? labels[key] : '未决'
+    if (ordinary && key === 'not_met') notMet++
+    const label = typeof key === 'string' && Object.hasOwn(labels, key) ? labels[key] : '未决'
     counts.set(label, (counts.get(label) || 0) + 1)
   }
-  return Array.from(counts, ([label, n]) => `${label} ${n}`).join('，')
+  return {
+    outcome_summary: Array.from(counts, ([label, n]) => `${label} ${n}`).join('，'),
+    ...(notMet ? { not_met_count: notMet } : {}),
+  }
+}
+
+function cleanupSummary(cleanup) {
+  if (!['ok', 'failed'].includes(cleanup?.status)) return undefined
+  const result = { status: cleanup.status }
+  const post = cleanup.post_check
+  if (post) {
+    const checks = {}
+    if (typeof post.pid_changed === 'boolean') checks.pid_changed = post.pid_changed
+    if (typeof post.process_alive === 'boolean') checks.process_alive = post.process_alive
+    if (Object.keys(checks).length) result.post_check = checks
+  }
+  return result
 }
 
 function verificationSummary(task) {
   const text = value => typeof value === 'string' ? value.slice(0, 240) : ''
   const environmentId = task.environment?.id || task.environment_id
   const environmentName = text(task.environment?.name || task.environment_name)
+  const { step_index, step_count, target_index, target_count } = task.progress || {}
+  const hasStep = task.mode === 'case' && (task.progress?.stage === 'running' || task.failure_stage === 'running')
+    && Number.isSafeInteger(step_index) && step_index > 0 && Number.isSafeInteger(step_count) && step_index <= step_count
+  const cleanup = cleanupSummary(task.cleanup)
   return {
     id: task.id, name: text(task.name), mode: task.mode, status: task.status,
     run_id: task.run_id, fault_injection_task_id: task.fault_injection_task_id,
     fault_injection_build_id: task.fault_injection_build_id,
     created_at: task.created_at, updated_at: task.updated_at,
     environment: environmentId || environmentName ? { id: environmentId, name: environmentName } : null,
-    progress: task.progress ? { stage: task.progress.stage, message: text(task.progress.message) } : null,
-    error: text(task.error), summary: text(task.summary), outcome_summary: outcomeSummary(task),
+    ...(EXECUTION_STAGES.has(task.execution_stage) ? { execution_stage: task.execution_stage } : {}),
+    ...(EXECUTION_STAGES.has(task.failure_stage) ? { failure_stage: task.failure_stage } : {}),
+    progress: task.progress ? {
+      stage: task.progress.stage, message: text(task.progress.message),
+      ...(hasStep ? { step_index, step_count } : {}),
+      ...(hasStep && Number.isSafeInteger(target_count) && target_count > 1 &&
+        Number.isSafeInteger(target_index) && target_index > 0 && target_index <= target_count ? { target_index, target_count } : {}),
+    } : null,
+    ...(cleanup ? { cleanup } : {}),
+    error: text(task.error), summary: text(task.summary), ...outcomeSummary(task),
     pending_sync_count: Array.isArray(task.pending_sync_targets) ? task.pending_sync_targets.length : 0,
   }
 }
@@ -1676,15 +1708,32 @@ export class LiveVerificationService {
         try { return JSON.parse(await readFile(file, 'utf8')) } catch {}
       }
       record = { ...record, status: 'interrupted', error: record.error || '宿主进程重启，原核验任务已中断' }
-      if (record.mode === 'case') record.progress = { stage: 'interrupted', message: '任务中断，环境恢复未确认。请先核对上次实录。' }
+      if (EXECUTION_STAGES.has(record.execution_stage)) record.failure_stage ??= record.execution_stage
+      if (record.mode === 'case' || record.execution_stage) {
+        record.progress = { ...record.progress, stage: 'interrupted', message: '任务中断，环境恢复未确认。请先核对上次实录。' }
+      }
       try { await writeTaskStoreFile(file, `${JSON.stringify(record, null, 2)}\n`) } catch {}
     }
     return record
   }
 
-  async readTranscript(dataRoot, verifyId) {
+  async readTranscript(dataRoot, verifyId, { recent = false } = {}) {
     try {
-      const text = await readFile(transcriptFile(dataRoot, verifyId), 'utf8')
+      const file = transcriptFile(dataRoot, verifyId)
+      let text
+      if (recent) {
+        // Polling the compact inspector must not repeatedly load a long run's
+        // entire output. Archive, evidence and detail reads still use all rows.
+        const handle = await open(file, 'r')
+        try {
+          const { size } = await handle.stat()
+          const buffer = Buffer.alloc(Math.min(size, 512 * 1024))
+          const start = size - buffer.length
+          const { bytesRead } = await handle.read(buffer, 0, buffer.length, start)
+          const first = start ? buffer.indexOf(10) : -1
+          text = start && first < 0 ? '' : buffer.toString('utf8', first + 1, bytesRead)
+        } finally { await handle.close() }
+      } else text = await readFile(file, 'utf8')
       return text.split(/\r?\n/).filter(Boolean).map(line => {
         try { return JSON.parse(line) } catch { return null }
       }).filter(Boolean)
@@ -1741,10 +1790,13 @@ export class LiveVerificationService {
     return transcriptFile(dataRoot, verifyId)
   }
 
-  async get(dataRoot, verifyId) {
+  async get(dataRoot, verifyId, { recent = false } = {}) {
     const task = await this.readRecord(dataRoot, verifyId)
-    const transcript = await this.readTranscript(dataRoot, verifyId)
+    const transcript = await this.readTranscript(dataRoot, verifyId, { recent })
     await this.readCaseProgress(dataRoot, verifyId, task)
+    const active = this.active.get(`${path.resolve(dataRoot)}\0${verifyId}`)
+    task.activity = task.id === verifyId && ACTIVE_STATUSES.has(task.status) && active?.activity
+      ? await active.activity.read(task.execution_stage) : []
     return { task, transcript }
   }
 
@@ -1753,9 +1805,15 @@ export class LiveVerificationService {
       try {
         const file = path.join(taskDir(dataRoot, verifyId), 'scratch', 'case-progress.json')
         const { target_key, step_index } = JSON.parse(await readFile(file, 'utf8'))
-        const target = executionTargets(task).find(t => t.target_key === target_key)
+        const targets = executionTargets(task)
+        const position = targets.findIndex(t => t.target_key === target_key)
+        const target = targets[position]
         if (Number.isInteger(step_index) && step_index > 0 && step_index <= target?.steps?.length) {
-          task.progress = sourceIdentity({ stage: 'running', target_key, step_index, message: `正在核验第 ${step_index} 步` }, target)
+          task.progress = sourceIdentity({
+            stage: 'running', target_key, step_index, step_count: target.steps.length,
+            ...(targets.length > 1 ? { target_index: position + 1, target_count: targets.length } : {}),
+            message: `正在核验第 ${step_index} 步`,
+          }, target)
         }
       } catch { /* No business command has reported progress yet. */ }
     }
@@ -1897,7 +1955,9 @@ export class LiveVerificationService {
         id: verifyId,
         name: String(name || '').trim() || `真机核验 · ${environment.name}`,
         mode: ['case', 'direct_risk'].includes(mode) ? mode : 'fault_injection',
-        ...(mode === 'case' ? { case_results: [], progress: { stage: 'preflight', message: '正在核对目标环境与 SSH 管理口' } } : {}),
+        ...(mode === 'case' ? { case_results: [] } : {}),
+        execution_stage: 'preflight',
+        progress: { stage: 'preflight', message: '正在核对目标环境与 SSH 管理口' },
         status: 'preflight',
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -1946,21 +2006,22 @@ export class LiveVerificationService {
 
     const controller = new AbortController()
     const key = `${path.resolve(dataRoot)}\0${verifyId}`
+    const activity = new LiveActivity()
     const runPromise = this.executeTask({
-      dataRoot, cwd, record, environment, resolvedHosts, lockedIps, scratchDirectory, points, profiles, replaceFiles,
+      dataRoot, cwd, record, environment, resolvedHosts, lockedIps, scratchDirectory, points, profiles, replaceFiles, activity,
       analysisContext, toolReferenceFiles, referenceItems, maxGatewayCalls: record.max_gateway_calls, signal: controller.signal,
     }).finally(() => {
       this.releaseLocks(lockedIps, verifyId)
       this.active.delete(key)
     })
-    this.active.set(key, { controller, done: runPromise, verifyId })
+    this.active.set(key, { controller, done: runPromise, verifyId, activity })
     // A failed final save must not terminate the Desktop host. Keep the
     // original promise observable to cancel/shutdown callers.
     runPromise.catch(error => console.error('[live-verification]', verifyId, error.message))
     return record
   }
 
-  async executeTask({ dataRoot, cwd, record, environment, resolvedHosts = {}, scratchDirectory, points, profiles, replaceFiles, analysisContext = null, toolReferenceFiles = [], referenceItems = [], maxGatewayCalls = null, signal }) {
+  async executeTask({ dataRoot, cwd, record, environment, resolvedHosts = {}, scratchDirectory, points, profiles, replaceFiles, analysisContext = null, toolReferenceFiles = [], referenceItems = [], maxGatewayCalls = null, signal, activity }) {
     const effectiveMaxCalls = Number.isInteger(maxGatewayCalls) && maxGatewayCalls > 0 ? maxGatewayCalls : null
     const tFile = transcriptFile(dataRoot, record.id)
     const gatewayConfigPath = path.join(scratchDirectory, '.gateway.json')
@@ -1995,12 +2056,13 @@ export class LiveVerificationService {
         evidence_command_ids: commandIds, observed_behavior: message,
         cleanup_verified: !ordinary && !record.environment_block, notes: guidance,
       }))
-      if (ordinary) {
-        record.progress = { stage: 'blocked', message }
-        record.case_results = sourceRows(unavailable)
-      } else record.draft_verdicts = unavailable
+      if (record.status === 'blocked') record.progress = { stage: 'blocked', message }
+      if (ordinary) record.case_results = sourceRows(unavailable)
+      else record.draft_verdicts = unavailable
     }
     const onFailure = error => {
+      // Record the triggering phase before either gateway enters its finally block.
+      if (record.environment_block || !signal.aborted) record.failure_stage = record.execution_stage
       if (record.environment_block) {
         record._pending_terminal_status = 'blocked'
         const { reason, command_id } = record.environment_block
@@ -2018,18 +2080,24 @@ export class LiveVerificationService {
       signal.throwIfAborted()
       if (!preflight.ok) {
         record.status = 'blocked'
+        record.failure_stage = 'preflight'
         markUnavailable(preflight.error || 'Stage-0 在位预检未通过', preflight.command_ids || [], preflight.guidance || '')
         await this.saveRecord(dataRoot, record)
         return false
       }
       record.status = 'running'
-      if (ordinary) record.progress = { stage: 'learning', message: '正在核对业务步骤和工具资料' }
+      record.execution_stage = 'preparing'
+      record.progress = { stage: ordinary ? 'learning' : 'preparing', message: '正在核对业务步骤和工具资料' }
       await this.saveRecord(dataRoot, record)
       return true
     }
     const runMonitoredWorker = async options => {
       if (usePvGateway && environment.array) receipts = await followArrayReceipts(tFile, stopForArray)
-      try { return await this.runWorker(options) } finally { await receipts?.close() }
+      if (usePvGateway) activity.workerScratch = scratchDirectory
+      try { return await this.runWorker(options) } finally {
+        activity.workerScratch = null
+        await receipts?.close()
+      }
     }
     const runVerification = async (gatewayUrl, gatewayToken, validCommandIds) => {
       const detectedTools = [...new Set(
@@ -2042,25 +2110,26 @@ export class LiveVerificationService {
       if (environment.array) detectedTools.push(...ARRAY_BUILTINS)
       // An ordinary case learns from its frozen inputs. Legacy risk presets
       // must not silently supply the business-to-tool mapping.
-      const kpBridge = ordinary && !record.knowledge_pack_dir ? {} : await buildKnowledgeContextForLiveVerification({
-        ...(ordinary ? { presetProfiles: [] } : {}),
-        dataRoot,
-        packDir: record.knowledge_pack_dir,
-        targets,
-        environment,
-        instructions: record.instructions,
-        detectedTools,
-      })
+      const kpBridge = ordinary && !record.knowledge_pack_dir ? {} : await activity.during('preparing',
+        { message: '检索核验参考资料' }, () => buildKnowledgeContextForLiveVerification({
+          ...(ordinary ? { presetProfiles: [] } : {}),
+          dataRoot,
+          packDir: record.knowledge_pack_dir,
+          targets,
+          environment,
+          instructions: record.instructions,
+          detectedTools,
+        }))
       if (kpBridge.warning) {
         record.reference_warnings = [...(record.reference_warnings || []), kpBridge.warning]
       }
 
       if (ordinary && this.learnSkills) {
         try {
-          generated = await prepareLiveSkills({
+          generated = await activity.during('preparing', { message: '学习用例和工具的对应关系' }, () => prepareLiveSkills({
             record, dataRoot, cwd, targets, environment, toolReferenceFiles, signal,
             learn: this.learnSkills, save: () => this.saveRecord(dataRoot, record),
-          })
+          }))
         } catch (error) {
           signal.throwIfAborted()
           record.skill_generation = { status: 'skipped' }
@@ -2068,11 +2137,11 @@ export class LiveVerificationService {
         }
       }
       signal.throwIfAborted()
-      skillContext = await buildLiveSkillContext({
+      skillContext = await activity.during('preparing', { message: '核对用例与工具资料' }, () => buildLiveSkillContext({
         generated, ordinary,
         dataRoot, targets, environment, toolReferenceFiles, referenceItems,
         instructions: record.instructions, verifyId: record.id,
-      })
+      }))
       if (skillContext) {
         record.reference_warnings.push(...skillContext.warnings)
         record.skill_context = sourceRows(skillContext.targets.map(({ target_key, skills, sources, scope }) => ({
@@ -2133,7 +2202,8 @@ export class LiveVerificationService {
       const targetKeys = [...byKey.keys()]
       const requireNonZeroHits = record.mode === 'fault_injection' && Array.isArray(points) && points.length > 0
       const validation = { mode: record.mode, targets, targetKeys, verifyId: record.id, validCommandIds, requireNonZeroHits }
-      if (ordinary) record.progress = { stage: 'running', message: '正在按原用例核验' }
+      record.execution_stage = 'running'
+      record.progress = { stage: 'running', message: ordinary ? '正在按原用例核验' : '正在执行真机核验' }
       await this.saveRecord(dataRoot, record)
       const verified = await runMonitoredWorker({
         record: ordinary ? { ...record, targets } : record,
@@ -2177,8 +2247,12 @@ export class LiveVerificationService {
       record._pending_terminal_status = 'completed'
     }
     const beginCleanup = async () => {
-      if (ordinary && record.preflight?.ok) {
-        record.progress = { stage: 'cleanup', message: '正在清理本次资源并核对环境' }
+      if (record.preflight?.ok) {
+        // A worker may have reported a step before failing. This is its last
+        // observed position, not proof that this particular step failed.
+        if (ordinary && record.failure_stage === 'running') await this.readCaseProgress(dataRoot, record.id, record)
+        record.execution_stage = 'cleanup'
+        record.progress = { ...record.progress, stage: 'cleanup', message: '正在清理本次资源并核对环境' }
         await this.saveRecord(dataRoot, record).catch(() => {})
       }
     }
@@ -2204,6 +2278,7 @@ export class LiveVerificationService {
         }
       }
       if (record.cleanup?.status === 'failed' || record.cleanup?.post_check?.pid_changed || record.cleanup?.post_check?.process_alive === false) {
+        record.failure_stage ??= 'cleanup'
         for (const item of record.case_results || record.draft_verdicts) item.cleanup_verified = false
       } else if (record.status === 'completed' && skillContext && record.cleanup?.status === 'ok') {
         try {
@@ -2227,7 +2302,7 @@ export class LiveVerificationService {
           } catch (error) { record.reference_warnings.push(`本次学习未保存，已有资料保持不变。${error.message}`) }
         }
       }
-      if (ordinary) record.progress = { stage: record.status, message: record.error || '用例核验结束' }
+      record.progress = { ...record.progress, stage: record.status, message: record.error || (ordinary ? '用例核验结束' : '真机核验结束') }
       await this.saveRecord(dataRoot, record)
     }
 
@@ -2260,6 +2335,7 @@ export class LiveVerificationService {
 
         const preflight = await this.runPreflight({
           record,
+          activity,
           environment,
           resolvedHosts,
           replaceFiles,
@@ -2299,19 +2375,21 @@ export class LiveVerificationService {
         if (pvSession) {
           if (record.preflight?.ok) {
             await beginCleanup()
-            const cleanupReport = await pvSession.runCleanups({ onlyPending: true }).catch(error => ({
+            const cleanupReport = await activity.during('cleanup', { message: '处理待恢复的操作' },
+              () => pvSession.runCleanups({ onlyPending: true })).catch(error => ({
               status: 'failed', steps: [{ ok: false, error: error.message }],
             }))
             let postCheck = null
             if (record.preflight?.baseline?.process && environment.array) {
               try {
-                const pidRes = await pvSession.execInternalSsh('array', buildPidLookupCommand(record.preflight.baseline.process), {
-                  timeoutMs: 15_000,
-                  enforceSafety: false,
-                  safetyPhase: 'post_check',
-                  phaseLabel: 'post_check',
-                  execSignal: null,
-                })
+                const pidRes = await activity.during('cleanup', { target: 'array', message: '复查阵列进程' },
+                  () => pvSession.execInternalSsh('array', buildPidLookupCommand(record.preflight.baseline.process), {
+                    timeoutMs: 15_000,
+                    enforceSafety: false,
+                    safetyPhase: 'post_check',
+                    phaseLabel: 'post_check',
+                    execSignal: null,
+                  }))
                 const afterPids = parsePidList(pidRes.stdout)
                 const afterPid = afterPids[0] || ''
                 const baselinePid = record.preflight.baseline.pid || ''
@@ -2386,12 +2464,13 @@ export class LiveVerificationService {
           return { ...signed, success: false }
         }
       }
-      const res = await this.ssh.exec(alias, command, timeoutMs, {
+      const run = () => this.ssh.exec(alias, command, timeoutMs, {
         guard: false,
         host: resolvedHosts[target] || null,
         session: sshSessions[target] || null,
         signal: execSignal,
       })
+      const res = phase === 'worker' ? await activity.gateway('/exec', { target, command }, run) : await run()
       const signed = await appendTranscript({
         phase, target, kind: 'exec', command, blocked: false,
         success: res.success, exit_code: res.exit_code, timed_out: Boolean(res.timed_out),
@@ -2406,7 +2485,7 @@ export class LiveVerificationService {
     let gatewayServer = null
     try {
       // Stage 0: Host Pre-flight
-      const preflight = await this.runPreflight({ record, environment, resolvedHosts, replaceFiles, execLogged: (t, cmd, opts) => execLogged(t, cmd, { ...opts, execSignal: signal }) })
+      const preflight = await this.runPreflight({ record, activity, environment, resolvedHosts, replaceFiles, execLogged: (t, cmd, opts) => execLogged(t, cmd, { ...opts, execSignal: signal }) })
       if (!await acceptPreflight(preflight)) return
 
       const updatedProtection = buildRuntimeProtectionState(environment, resolvedHosts, preflight.snapshots || {})
@@ -2456,17 +2535,18 @@ export class LiveVerificationService {
               const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, blocked: true, code: isoCheck.code, exit_code: null, duration_ms: 0, stdout: '', stderr: '', error: isoCheck.reason })
               return respond(403, signed)
             }
-            const job = await this.ssh.start(alias, cmd, { ownerId: record.id, guard: false, host: resolvedHosts[body.target] || null })
+            const job = await activity.gateway(route, body,
+              () => this.ssh.start(alias, cmd, { ownerId: record.id, guard: false, host: resolvedHosts[body.target] || null }))
             const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, job_id: job.job_id, blocked: false, exit_code: job.exit_code, duration_ms: 0, stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) })
             return respond(200, { ...job, command_id: signed.command_id })
           }
           if (route === '/bg-read') {
-            const job = await this.ssh.read(String(body.job_id || ''), Number(body.wait_ms) || 0)
+            const job = await activity.gateway(route, {}, () => this.ssh.read(String(body.job_id || ''), Number(body.wait_ms) || 0))
             const signed = await appendTranscript({ phase: 'worker', target: 'bg', kind: 'bg-read', job_id: job.job_id, blocked: false, exit_code: job.exit_code, duration_ms: 0, stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) })
             return respond(200, { ...job, command_id: signed.command_id })
           }
           if (route === '/bg-stop') {
-            const job = await this.ssh.stop(String(body.job_id || ''))
+            const job = await activity.gateway(route, {}, () => this.ssh.stop(String(body.job_id || '')))
             const signed = await appendTranscript({ phase: 'worker', target: 'bg', kind: 'bg-stop', job_id: job.job_id, blocked: false, exit_code: job.exit_code, duration_ms: 0, stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) })
             return respond(200, { ...job, command_id: signed.command_id })
           }
@@ -2485,7 +2565,8 @@ export class LiveVerificationService {
                 return respond(403, signed)
               }
             }
-            const resInteractive = await this.ssh.interactive(alias, exchanges, { guard: false, host: resolvedHosts[body.target] || null, session: sshSessions[body.target] || null, signal })
+            const resInteractive = await activity.gateway(route, { target: body.target },
+              () => this.ssh.interactive(alias, exchanges, { guard: false, host: resolvedHosts[body.target] || null, session: sshSessions[body.target] || null, signal }))
             const signed = await appendTranscript({
               phase: 'worker', target: body.target, kind: 'interactive',
               command: exchanges.map(e => e.send ?? '<wait>').join(' -> '),
@@ -2570,7 +2651,8 @@ export class LiveVerificationService {
             continue
           }
           try {
-            const res = await execLogged(item.target, item.command, { timeoutMs: 30_000, guard: true, phase: 'cleanup' })
+            const res = await activity.during('cleanup', { target: item.target, message: '执行已登记的恢复操作' },
+              () => execLogged(item.target, item.command, { timeoutMs: 30_000, guard: true, phase: 'cleanup' }))
             cleanupReport.steps.push({ target: item.target, description: item.description, command_id: res.command_id, ok: res.success, exit_code: res.exit_code })
             if (!res.success) cleanupReport.status = 'failed'
           } catch (cleanupErr) {
@@ -2580,7 +2662,8 @@ export class LiveVerificationService {
         }
         if (record.preflight?.baseline?.process && environment.array) {
           try {
-            const pidRes = await execLogged('array', buildPidLookupCommand(record.preflight.baseline.process), { timeoutMs: 15_000, guard: false, phase: 'post_check' })
+            const pidRes = await activity.during('cleanup', { target: 'array', message: '复查阵列进程' },
+              () => execLogged('array', buildPidLookupCommand(record.preflight.baseline.process), { timeoutMs: 15_000, guard: false, phase: 'post_check' }))
             const afterPids = parsePidList(pidRes.stdout)
             const afterPid = afterPids[0] || ''
             const baselinePid = record.preflight.baseline.pid || ''
@@ -2603,7 +2686,9 @@ export class LiveVerificationService {
     }
   }
 
-  async runPreflight({ record, environment, resolvedHosts = {}, replaceFiles = [], execLogged }) {
+  async runPreflight({ record, environment, resolvedHosts = {}, replaceFiles = [], execLogged: execute, activity = new LiveActivity() }) {
+    const execLogged = (target, command, options, message) =>
+      activity.during('preflight', { target, message }, () => execute(target, command, options))
     const commandIds = []
     const checks = []
     const snapshots = {}
@@ -2634,7 +2719,7 @@ export class LiveVerificationService {
           probeHardware: configuredSlots || (hasSlot && !(array ? hints.array_port : hints.host_nic)),
           probeProcesses: array && needsProcess,
         })
-        const res = await execLogged(target, probeCmd, { timeoutMs: 15_000, guard: false, phase: 'preflight' })
+        const res = await execLogged(target, probeCmd, { timeoutMs: 15_000, guard: false, phase: 'preflight' }, '检查连接与网络配置')
         return { target, res, error: null }
       } catch (error) {
         return { target, res: null, error }
@@ -2704,7 +2789,7 @@ export class LiveVerificationService {
     let ambiguousPids = []
     if (environment.array && !baseline.pid && baseline.process) {
       const pidCmd = buildPidLookupCommand(baseline.process)
-      const pidRes = await execLogged('array', pidCmd, { timeoutMs: 15_000, guard: false, phase: 'preflight' })
+      const pidRes = await execLogged('array', pidCmd, { timeoutMs: 15_000, guard: false, phase: 'preflight' }, '检查阵列目标进程')
       commandIds.push(pidRes.command_id)
       const pids = parsePidList(pidRes.stdout)
       if (!pids.length && pidRes.exit_code === 1 && !pidRes.timed_out && !pidRes.error && !pidRes.stderr?.trim()) {
@@ -2746,7 +2831,7 @@ export class LiveVerificationService {
             'if [ -z "$_found" ]; then for _p in /proc/[0-9]*; do [ -L "$_p/exe" ] || continue; _exe=$(readlink -f "$_p/exe" 2>/dev/null || true); [ -n "$_exe" ] || continue; case "$_exe" in /bin/*|/sbin/*|/usr/bin/bash|/usr/bin/dash|/usr/bin/sh|/usr/sbin/sshd*|/lib/systemd/*|/usr/lib/systemd/*) continue ;; esac; if grep -aFq -- "$_m" "$_exe" 2>/dev/null; then _pid=${_p#/proc/}; _cm=""; [ -r "$_p/comm" ] && read -r _cm < "$_p/comm" 2>/dev/null || true; printf \'FOUND:%s\\t%s\\t%s\\n\' "$_pid" "$_cm" "$_exe"; _found=1; break; fi; done; fi',
             'if [ -z "$_found" ]; then for _so in $(awk \'$6 ~ /\\.so(\\.|$)/ && $6 !~ /^\\/(usr\\/)?lib(64)?\\/(x86_64|aarch64|gnu|systemd|security|locale)/ {print $6}\' /proc/[0-9]*/maps 2>/dev/null | sort -u); do [ -r "$_so" ] || continue; if grep -aFq -- "$_m" "$_so" 2>/dev/null; then _mp=$(grep -lF -- "$_so" /proc/[0-9]*/maps 2>/dev/null | head -n 1); _pid=${_mp#/proc/}; _pid=${_pid%/maps}; _cm=""; [ -n "$_pid" ] && [ -r "/proc/$_pid/comm" ] && read -r _cm < "/proc/$_pid/comm" 2>/dev/null || true; printf \'FOUND:%s\\t%s\\t%s\\n\' "$_pid" "$_cm" "$_so"; break; fi; done; fi',
           ]
-          const discRes = await execLogged('array', discoverParts.join('; '), { timeoutMs: 20_000, guard: false, phase: 'preflight' })
+          const discRes = await execLogged('array', discoverParts.join('; '), { timeoutMs: 20_000, guard: false, phase: 'preflight' }, '定位阵列目标程序')
           commandIds.push(discRes.command_id)
           const foundLine = String(discRes.stdout || '').split(/\r?\n/).find(l => l.startsWith('FOUND:'))
           if (foundLine) {
@@ -2778,7 +2863,7 @@ export class LiveVerificationService {
             if (record.marker_strings.length === 1) {
               const marker = record.marker_strings[0]
               const cmd = `grep -aFq -- ${shellSingleQuote(marker)} ${shellSingleQuote(verifyTarget)}`
-              const res = await execLogged('array', cmd, { timeoutMs: 20_000, guard: false, phase: 'preflight' })
+              const res = await execLogged('array', cmd, { timeoutMs: 20_000, guard: false, phase: 'preflight' }, '检查打桩标记')
               commandIds.push(res.command_id)
               if (res.exit_code !== 0 && res.exit_code !== 1) {
                 unreadableReason = (res.stderr || res.error || `grep exit ${res.exit_code}`).trim()
@@ -2793,7 +2878,7 @@ export class LiveVerificationService {
               const quotedMarkers = record.marker_strings.map(shellSingleQuote).join(' ')
               const quotedTarget = shellSingleQuote(verifyTarget)
               const cmd = `for m in ${quotedMarkers}; do if grep -aFq -- "$m" ${quotedTarget}; then printf 'OK:%s\\n' "$m"; else r=$?; if [ "$r" -gt 1 ]; then exit "$r"; fi; printf 'MISS:%s\\n' "$m"; fi; done`
-              const res = await execLogged('array', cmd, { timeoutMs: 30_000, guard: false, phase: 'preflight' })
+              const res = await execLogged('array', cmd, { timeoutMs: 30_000, guard: false, phase: 'preflight' }, '检查打桩标记')
               commandIds.push(res.command_id)
               if (res.exit_code !== 0) {
                 unreadableReason = (res.stderr || res.error || `grep exit ${res.exit_code}`).trim()
@@ -2829,7 +2914,7 @@ export class LiveVerificationService {
         baseline.binary_path = binary
         baseline.binary_source = /^\/proc\/\d+\/exe$/.test(binary) ? 'process' : 'file'
         try {
-          const result = await execLogged('array', 'sha256sum -- ' + shellSingleQuote(binary), { timeoutMs: 15_000, guard: false, phase: 'preflight' })
+          const result = await execLogged('array', 'sha256sum -- ' + shellSingleQuote(binary), { timeoutMs: 15_000, guard: false, phase: 'preflight' }, '核对程序摘要')
           commandIds.push(result.command_id)
           const digest = /^([a-f0-9]{64})\s/i.exec(result.stdout || '')
           if (result.success && digest) {

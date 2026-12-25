@@ -55,6 +55,10 @@ const assets = {
   '/react-dom.js': path.join(path.dirname(require.resolve('react-dom/package.json')), 'umd', 'react-dom.development.js'),
   '/verification-evidence.js': new URL('../src/verification-evidence.js', import.meta.url),
   '/agent-model-selection.js': new URL('../src/agent-model-selection.js', import.meta.url),
+  '/verification-operations.js': new URL('../src/verification-operations.js', import.meta.url),
+  '/verification-activity.js': new URL('../src/verification-activity.js', import.meta.url),
+  '/verification-process.js': new URL('../src/verification-process.js', import.meta.url),
+  '/verification-workspace-ui.js': new URL('../src/verification-workspace-ui.js', import.meta.url),
   '/panel.js': new URL('../src/fault-injection-view.js', import.meta.url),
   '/repository-settings-view.js': new URL('../src/repository-settings-view.js', import.meta.url),
   '/fault-injection-candidates.js': new URL('../src/fault-injection-candidates.js', import.meta.url),
@@ -83,6 +87,9 @@ try {
   await page.getByLabel('打桩模型').waitFor()
   await page.getByRole('button', { name: '生成打桩修改（1 条用例）' }).click()
   await page.getByRole('button', { name: '加入出包 / 推送个人分支', exact: true }).waitFor({ timeout: 20000 })
+  const cursor = page.locator('.vd-process [aria-current=step]')
+  assert.equal(await cursor.textContent(), '合成补丁')
+  assert.equal(await cursor.getAttribute('data-state'), 'next')
   assert.match(await page.locator('[data-testid="fault-injection-task"]').innerText(), /逐用例执行说明/)
   await page.getByRole('button', { name: '加入出包 / 推送个人分支', exact: true }).click()
   await page.getByLabel('问题单号', { exact: true }).fill('DTS2026111111059')
@@ -90,6 +97,8 @@ try {
   await page.getByLabel('审核人', { exact: true }).fill('h00600350')
   await page.getByRole('button', { name: '合成并推送到个人分支（1 个任务）', exact: true }).click()
   await page.getByRole('status').filter({ hasText: '个人分支已推送' }).waitFor()
+  assert.equal(await cursor.textContent(), '推送分支')
+  assert.equal(await cursor.getAttribute('data-state'), 'done')
   await page.getByRole('button', { name: '队列资源申请失败后的恢复' }).click()
   await page.getByText('构建包与验证记录', { exact: true }).click()
   await page.getByLabel('构建链接', { exact: true }).fill('https://ci.example.test/build/001')
@@ -109,9 +118,16 @@ try {
   const home = page.getByTestId('fault-injection-home')
   const preview = home.getByLabel('打桩任务概览')
   await home.getByRole('button', { name: '预览 ' + (stored.name || '队列资源申请失败后的恢复'), exact: true }).click()
-  await preview.getByRole('button', { name: '构建', exact: true }).click()
+  assert.equal(await cursor.textContent(), '真机核验')
+  assert.equal(await preview.locator('.vd-process li[data-state=done]').count(), 5)
+  await preview.locator('.vd-process > li').nth(1).getByRole('button').click()
+  const write = preview.locator('.vp-events > li[data-state=done]').filter({ hasText: '写入补丁' }).first()
+  await write.waitFor()
+  assert.equal(await write.locator('code').innerText(), 'target.c')
+  await preview.getByRole('button', { name: '关闭执行明细' }).click()
+  await home.getByRole('button', { name: '构建', exact: true }).click()
   assert.ok((await preview.innerText()).includes(builds[0].id))
-  await preview.getByRole('button', { name: '核验', exact: true }).click()
+  await home.getByRole('button', { name: '核验', exact: true }).click()
   assert.match(await preview.innerText(), /1\/1 通过/)
   await preview.getByRole('button', { name: '任务详情', exact: true }).click()
   await page.getByText('构建包与验证记录', { exact: true }).click()
