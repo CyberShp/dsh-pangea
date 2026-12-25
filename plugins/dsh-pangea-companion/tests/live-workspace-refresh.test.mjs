@@ -45,7 +45,7 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
   const terminal = pending()
   const environment = { id: 'lab1', name: '实验室甲', host_alias: 'hostA' }
   let envs = [environment, { id: 'lab2', name: '实验室乙' }, { id: 'lab3', name: '实验室丙', array: { ip: '192.0.2.2' } }]
-  const live = { id: 'verify-1', name: '核验甲', mode: 'direct_risk', status: 'running', progress: { message: '正在核对结果' },
+  const live = { id: 'verify-1', run_id: 'run-live', name: '核验甲', mode: 'direct_risk', status: 'running', progress: { stage: 'running', message: '正在核对结果' },
     environment: { id: 'lab1', name: '实验室甲' }, created_at: '2026-02-02T00:00:00Z' }
   const history = { id: 'verify-2', name: '核验乙', mode: 'fault_injection', status: 'confirmed',
     environment_id: 'lab2', environment: { name: '实验室甲' },
@@ -53,7 +53,7 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
     targets: ['A', 'B'].map(id => ({ source_fi_task_id: 'task-' + id, source_run_id: 'run-' + id, case_key: 'same', target_key: id + '-same' })),
     confirmed_verdicts: ['A', 'B'].map(id => ({ target_key: id + '-same', verdict: 'blocked' })) }
   const tasks = [live, history, ...Array.from({ length: 21 }, (_, i) => ({ id: 'old-' + i, status: 'failed', error: '读取中断' }))]
-  Object.assign(tasks[2], { environment: { id: 'lab1' }, created_at: '2026-01-01T00:00:00Z' })
+  Object.assign(tasks[2], { run_id: 'run-old', environment: { id: 'lab1' }, created_at: '2026-01-01T00:00:00Z' })
   let locks = { 'alias:hostA': { activity: 'SSH MCP · 分析执行器' }, 'env:lab2': { verify_id: history.id }, '192.0.2.2': { verify_id: live.id } }
   let summary = () => first.promise
   let detail = () => delayed.promise
@@ -116,27 +116,64 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
   const preview = () => container.querySelector('.lv-inspector')
   const queue = () => container.querySelectorAll('tbody [data-preview]')
   const selected = () => container.querySelector('tbody tr[aria-selected=true] [data-preview]')
+  const outcome = () => preview().querySelector('.lv-outcome')
+  const devices = () => preview().querySelector('.lv-setup .lv-devices')?.closest('details')
+  const records = () => [...preview().querySelectorAll('details > summary')]
+    .find(el => el.textContent.includes('关联记录'))?.parentElement
+  const folds = () => [devices()?.open, records()?.open]
+  const toggle = section => act(async () => section.querySelector('summary').click())
   const beforeSelection = requests.length
-  assert.match(preview().textContent, /正在核对结果/)
+  assert.ok(outcome().compareDocumentPosition(preview().querySelector('.lv-setup')) & window.Node.DOCUMENT_POSITION_FOLLOWING,
+    'show the result before the equipment')
+  assert.match(outcome().textContent, /正在核对结果/)
+  const track = () => outcome().querySelector('.vd-process')
+  assert.equal(outcome().dataset.tone, 'active')
+  assert.equal(track().querySelectorAll('li').length, 5)
+  assert.equal(track().querySelector('[aria-current=step]').textContent, '执行核验')
+  assert.deepEqual(folds(), [false, false], 'equipment and linked records start collapsed')
   assert.equal(preview().querySelector('[data-kind=host] span').textContent, 'hostA')
   assert.equal(preview().querySelector('[data-kind=array] span').textContent, '未配置')
+  await act(async () => queue()[2].click())
+  assert.match(outcome().textContent, /读取中断/)
+  assert.equal(outcome().dataset.tone, 'danger')
+  assert.equal(track().querySelector('[aria-current=step]'), null, 'unknown failures must not inherit an active step')
+  assert.match(outcome().textContent, /阶段未记录/)
+  const previousTrack = track()
+  assert.equal(outcome().closest('details'), null, 'failures must not be hidden behind a disclosure')
+  await toggle(devices())
+  assert.equal(track(), previousTrack, 'disclosures keep the same track mounted')
   await act(async () => queue()[1].click())
   assert.equal(selected(), queue()[1])
   assert.equal(preview().querySelector('h2').textContent, history.name)
+  assert.deepEqual(folds(), [true, false], 'keep the equipment open across task changes')
+  assert.match(records().textContent, /build/)
   assert.equal(preview().querySelector('.lv-setup button').textContent, envs[1].name, 'use the environment ID even when the name is stale')
+  await toggle(devices())
+  await toggle(records())
   await act(async () => selected().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })))
   assert.equal(selected(), queue()[0])
   assert.equal(preview().querySelector('h2').textContent, live.name)
+  assert.deepEqual(folds(), [false, true], 'keyboard navigation keeps independent disclosure choices')
+  assert.match(records().textContent, /run-live/)
+  assert.doesNotMatch(records().textContent, /build/, 'replace the previous task’s build when switching rows')
+  await toggle(records())
   assert.equal(requests.length, beforeSelection, 'previewing rows must not fetch details')
   await act(async () => queue()[1].click())
+  assert.deepEqual(folds(), [false, false])
+  assert.equal(preview().querySelector('.lv-setup button').closest('details'), null, 'jump to the environment without expanding equipment')
   await act(async () => preview().querySelector('.lv-setup button').click())
   assert.equal(selected().textContent, envs[1].name)
   assert.equal(preview().querySelector('h2').textContent, envs[1].name)
   await click('核验任务')
   await click('下一页')
   assert.equal(rows(), 3)
+  await change('核验任务状态筛选', 'issues')
+  assert.equal(rows(), 20)
+  assert.match(outcome().textContent, /执行失败.*读取中断/)
+  assert.equal(preview().querySelector('.lv-outcome button').textContent, '查看详情')
   await change('核验任务状态筛选', 'pending')
   assert.equal(rows(), 1)
+  assert.equal(preview().querySelector('.lv-outcome button').textContent, '查看回填')
   await change('搜索核验任务', '不匹配')
   assert.equal(rows(), 0)
   assert.equal(preview(), null, 'no stale preview for an empty filter')
@@ -197,6 +234,12 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
   const builds = container.querySelectorAll('[aria-label="选择已打桩任务"] optgroup option')
   assert.equal(builds.length, 1)
   assert.match(builds[0].textContent, /current（1 任务/)
+  assert.match(builds[0].textContent, /已推送/)
+  const form = container.querySelector('[data-testid=lv-create-form]')
+  const optional = form.querySelector('textarea').closest('details')
+  assert.equal(optional.open, false)
+  assert.match(optional.querySelector('summary').textContent, /任务名称与说明/)
+  assert.equal(form.querySelector('[aria-label="执行模型"]').closest('details'), null)
   await render({ visible: false })
   assert.equal(polls.size, 0)
   assert.ok(requests.find(r => r.key === 'expert').signal.aborted)

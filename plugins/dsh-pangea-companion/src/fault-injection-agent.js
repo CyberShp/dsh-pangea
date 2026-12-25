@@ -78,6 +78,49 @@ function isAuthoringToolUpdate(update, scratchDirectory, outputPath) {
   return false
 }
 
+// A tool title or shell input can contain prompts, source and credentials.
+// Only structured paths inside a known checkout can name a source file.
+function generationActivity(record, root, outputPath, emit) {
+  const calls = new Map()
+  return update => {
+    if (!emit || !update.toolCallId) return
+    const id = update.toolCallId
+    const previous = calls.get(id)
+    const state = update.status === 'completed' ? 'done' : update.status === 'failed' ? 'failed'
+      : ['cancelled', 'canceled'].includes(update.status) ? 'stopped' : 'running'
+    const kind = typeof update.kind === 'string' ? update.kind : previous?.kind
+    if (!kind || (previous && previous.state !== 'running')) return
+    const entry = { ...previous?.entry, phase: 'generating', state }
+    if (!previous || update.kind) {
+      entry.message = AUTHORING_TOOL_KIND.test(kind) ? '编辑源码'
+        : kind === 'read' ? '读取源码' : kind === 'search' ? '搜索源码' : '运行工具'
+    }
+    const locations = Array.isArray(update.locations) ? update.locations : []
+    const file = locations.find(item => typeof item?.path === 'string' && item.path)?.path
+    if (file && !/[\0-\x1f]/.test(file)) {
+      const absolute = path.resolve(root, file)
+      if (outputPath && absolute === path.resolve(outputPath) && AUTHORING_TOOL_KIND.test(kind)) {
+        entry.message = '写入补丁方案'
+      } else {
+        for (const repo of record.repositories || []) {
+          if (!repo.path || !repo.repo_id) continue
+          const relative = path.relative(repo.path, absolute)
+          if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) continue
+          entry.path = relative.split(path.sep).join('/')
+          entry.repo_id = repo.repo_id
+          break
+        }
+      }
+    }
+    // Authoring scratch files does not mean a product file has been modified.
+    if (!entry.path && entry.message === '编辑源码') entry.message = '运行工具'
+    if (state === 'failed') entry.error = '工具执行失败'
+    if (previous && previous.state === state && previous.entry.message === entry.message && previous.entry.path === entry.path) return
+    calls.set(id, { state, kind, entry })
+    emit(entry)
+  }
+}
+
 async function fileFingerprint(filePath) {
   if (!filePath) return ''
   try {
@@ -118,7 +161,7 @@ export function createInjectionGenerator(runtime, {
   createSession = createDshSession,
   budget: defaultBudget = {},
 } = {}) {
-  return async ({ record, cwd, scratchDirectory, outputPath, prompt, signal, onStarted, onTelemetry, validateOutput, budget: callBudget = {} }) => {
+  return async ({ record, cwd, scratchDirectory, outputPath, prompt, signal, onStarted, onTelemetry, onActivity, validateOutput, budget: callBudget = {} }) => {
     const limits = resolveInjectionBudget(record, defaultBudget, callBudget)
     const rawRoot = workspaceRoot(cwd)
     const root = await realpath(rawRoot).catch(() => rawRoot)
@@ -200,6 +243,7 @@ export function createInjectionGenerator(runtime, {
       }
     }
     const terminalToolStatus = status => ['completed', 'failed', 'cancelled', 'canceled'].includes(status)
+    const reportActivity = generationActivity(record, root, outputPath, onActivity)
     const onSessionEvent = event => {
       if (!event || event.replay) return
       diagnostics.observeEvent(event)
@@ -222,7 +266,10 @@ export function createInjectionGenerator(runtime, {
           if (update.sessionUpdate !== 'agent_message_chunk') telemetry.thought_chunks++
         }
       }
-      if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') markProgress()
+      if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+        markProgress()
+        try { reportActivity(update) } catch { /* Progress reporting cannot interrupt generation. */ }
+      }
       if (update.sessionUpdate === 'tool_call') {
         const id = update.toolCallId || `tool-${seenToolIds.size + 1}`
         const isAuthoring = isAuthoringToolUpdate(update, scratchDirectory, outputPath)

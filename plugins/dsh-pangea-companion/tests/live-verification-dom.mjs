@@ -1,5 +1,7 @@
 // Real React DOM, environment & live-verification routes, and local ssh2.Server.
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { generateKeyPairSync } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -32,6 +34,7 @@ await mkdir(path.join(root, '.agents', 'pangea'), { recursive: true })
 await writeFile(path.join(root, '.agents', 'pangea', 'dsh.md'), '# test workspace\n')
 
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+const firstCommand = Promise.withResolvers()
 const sshServer = new Server({ hostKeys: [privateKey.export({ type: 'pkcs1', format: 'pem' })] }, client => {
   client.on('authentication', ctx => {
     if (ctx.method === 'password' && ctx.username === 'admin' && ctx.password === 'dom-secret') ctx.accept()
@@ -39,8 +42,9 @@ const sshServer = new Server({ hostKeys: [privateKey.export({ type: 'pkcs1', for
   })
   client.on('ready', () => client.on('session', acceptSession => {
     const session = acceptSession()
-    session.on('exec', (acceptExec, _reject, info) => {
+    session.on('exec', async (acceptExec, _reject, info) => {
       const stream = acceptExec()
+      if (info.command.includes('multipath -ll dom-vol')) await firstCommand.promise
       if (info.command.includes('PANGEA_PREFLIGHT_OK')) stream.write('PANGEA_PREFLIGHT_OK\n')
       else if (info.command.includes('pidof')) stream.write('5150\n')
       else stream.write('ok\n')
@@ -97,7 +101,7 @@ const service = new LiveVerificationService({
   environments: envStore,
   ssh,
   validateModel: options => requireAgentModel(runtime, options),
-  runWorker: async ({ record, gatewayUrl, gatewayToken }) => {
+  runWorker: async ({ record, gatewayUrl, gatewayToken, cliPath, gatewayConfigPath }) => {
     startedRecord = record
     const callGw = async (endpoint, payload) => {
       const r = await realFetch(`${gatewayUrl}${endpoint}`, {
@@ -108,7 +112,8 @@ const service = new LiveVerificationService({
       return await r.json()
     }
     await callGw('/register-cleanup', { target: 'array', command: 'echo DOM_CLEANUP_OK', description: 'DOM 清理' })
-    for (let i = 1; i <= 21; i += 1) {
+    await promisify(execFile)(process.execPath, [cliPath, 'exec', '--config', gatewayConfigPath, '--target', 'array', '--cmd', 'multipath -ll dom-vol'])
+    for (let i = 2; i <= 21; i += 1) {
       await callGw('/exec', { target: 'array', command: `echo probe-step-${i}` })
     }
     return {
@@ -341,6 +346,19 @@ try {
   await setInputByLabel('已有业务资源', 'vol1')
   await clickButton('启动真机核验')
 
+  // Keep the local SSH operation open until the actual workspace poll shows it.
+  const current = () => container.querySelector('.vd-process > [aria-current="step"] button')
+  await until(() => current()?.textContent === '执行核验')
+  await act(async () => current().click())
+  const running = '.vp-inspect .vp-events > [data-state="running"]'
+  await until(() => container.querySelector(running)?.textContent.includes('检查多路径状态'))
+  assert.equal(container.querySelector(running + ' code').textContent, 'multipath -ll')
+  firstCommand.resolve()
+  await until(() => [...container.querySelectorAll('.vp-events > [data-state="done"] code')]
+    .some(node => node.textContent === 'multipath -ll dom-vol'))
+  await clickButton('执行核验')
+  assert.equal(container.querySelector('.vp-inspect'), null)
+
   // 3. Wait for detail view to complete Stage-0 + worker + cleanup, verify pagination + newest-first + cross-page cmd jump, then confirm archive
   await until(() => container.textContent.includes('待确认归档') && container.textContent.includes('风险实锤'))
   assert.equal(startedRecord?.provider_id, 'pangea-nga')
@@ -449,6 +467,7 @@ try {
   assert.deepEqual((await fi.read(dataRoot, 'run', 'fi')).verification.map(row => row.result), ['passed', 'failed'])
   console.log('PASS: React DOM → mixed verdicts → missing evidence held → mismatched quote rejected → alternate hit trace archived and synchronized')
 } finally {
+  firstCommand.resolve()
   await act(async () => renderer.unmount())
   await service.dispose()
   await fi.dispose()

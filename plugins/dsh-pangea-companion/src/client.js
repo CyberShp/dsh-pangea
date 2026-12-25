@@ -35,6 +35,7 @@ window.__ModuleLoader__.load({
     const SourceScopePicker = __sourceScopePicker.createSourceScopePicker(React)
     const RepositorySettings = __repositorySettingsView.createRepositorySettings(React)
     const { requestAgentModels, analysisExecutionState, loadAnalysisAgentModels } = __agentModelSelection
+    const { deskIcon, deskCss } = __verificationWorkspaceUi
     const FaultInjectionPanel = __faultInjectionView.createFaultInjectionPanel(React)
     const FaultInjectionTaskDetail = __faultInjectionView.createFaultInjectionTaskDetail(React)
     const FaultInjectionHome = __faultInjectionView.createFaultInjectionHome(React)
@@ -5456,19 +5457,20 @@ window.__ModuleLoader__.load({
       }, label))) : null
 
       const refreshBusy = (needsRunSnapshot && loading) || workbenchLoading
+      function refreshPage() {
+        if (pageMode === 'injection') setInjectionReload(value => value + 1)
+        void (pageMode === 'execution' ? loadEnvironments()
+          : pageMode === 'home' ? Promise.all([loadWorkbench(), loadRepositories()])
+            : !needsRunSnapshot ? loadWorkbench()
+            : Promise.all([load({ foreground: true }), loadWorkbench()]))
+      }
       function renderRefreshButton() {
         return h('button', {
           type: 'button',
           disabled: refreshBusy,
           'aria-busy': refreshBusy,
           style: { ...styles.button, ...(refreshBusy ? styles.buttonDisabled : {}) },
-          onClick: () => {
-            if (pageMode === 'injection') setInjectionReload(value => value + 1)
-            void (pageMode === 'execution' ? loadEnvironments()
-              : pageMode === 'home' ? Promise.all([loadWorkbench(), loadRepositories()])
-                : !needsRunSnapshot ? loadWorkbench()
-                : Promise.all([load({ foreground: true }), loadWorkbench()]))
-          },
+          onClick: refreshPage,
         }, refreshBusy ? '刷新中…' : '刷新')
       }
 
@@ -7601,9 +7603,11 @@ window.__ModuleLoader__.load({
         }
         const openLiveVerification = patch => ctx?.pangea?.requestLiveVerification?.(scope, { faultInjectionBuildId: null, taskBuildId: null, targets: [], caseKeys: [], ...patch })
         const matchedTasks = available.filter(task => [taskDisplayName(task), task.repository, task.target, task.run_id].filter(Boolean).join(' ').toLowerCase().includes(taskQuery.trim().toLowerCase()))
-        return h('section', { className: 'pangea-injection-page', 'aria-label': '代码打桩工作区' },
-          pageHeader({ title: '代码打桩', subtitle: '先同步来源分支与个人分支，再生成补丁。出包时只推送到个人分支。', ui: ctx.pangea?.ui, actions: renderRefreshButton() }),
-          injectionBuild ? h(FaultInjectionBuild, {
+        if (!injectionBuild && !injectionTask && !injectionRun && !injectionPicking) {
+          return h('section', { className: 'pangea-injection-page is-queue', 'aria-label': '代码打桩工作区' },
+            h(FaultInjectionHome, { key: cwd, cwd, dataRoot, queueRef: injectionQueueRef, visible, reload: injectionReload, onRefresh: refreshPage, refreshBusy, analysisLabel, onOpen: openTask, onCreate: () => setInjectionPicking(true), onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
+        }
+        const content = injectionBuild ? h(FaultInjectionBuild, {
             key: `${cwd}:${dataRoot}:build`,
             visible,
             dataRoot,
@@ -7616,22 +7620,18 @@ window.__ModuleLoader__.load({
             onOpenLiveVerification: openLiveVerification,
             onBack: home,
           })
-          : injectionTask ? h(React.Fragment, null,
-            h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 } },
-              h('span', { style: { fontSize: 13, color: '#6b7280' } }, `分析任务：${analysisLabel(injectionTask.run_id)}`),
-              h('button', { type: 'button', className: 'b03-task-action', onClick: home }, '返回打桩任务列表')),
-            h(FaultInjectionTaskDetail, {
+          : injectionTask ? h(FaultInjectionTaskDetail, {
               key: `${cwd}:${dataRoot}:${injectionTask.run_id}:${injectionTask.task_id}`,
               runId: injectionTask.run_id, taskId: injectionTask.task_id, inspect: injectionTask.inspect,
               initialBuildId: injectionTask.build_id, initialCaseKey: injectionTask.case_key, handoffId: injectionTask.handoffId,
               visible, reload: injectionReload, dataRoot, cwd, onSwitch: openTask, onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification,
-            }))
+            })
           : injectionRun ? (current?.run_id !== injectionRun ? h('div', { className: 'b05-card', style: { padding: 24 } }, h('p', { role: error ? 'alert' : 'status', style: { margin: '0 0 12px' } }, error || '正在读取所选分析任务的用例…'), h('div', { style: { display: 'flex', gap: 10 } }, error ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => { void load({ foreground: true }) } }, '重试读取用例') : null, h('button', { type: 'button', className: 'b03-task-action', onClick: back }, '返回选择任务')))
           : h(FaultInjectionPanel, { key: `${cwd}:${current.data_root ?? snapshot?.data_root}:${injectionRun}`, standalone: true, onBack: () => { back(); setInjectionPicking(true) }, runId: injectionRun, dataRoot: current.data_root ?? snapshot?.data_root, cwd, cases: testCases,
             initialCaseKeys: injectionDraft?.runId === injectionRun ? injectionDraft.caseKeys : [],
             handoffRevision: injectionDraft?.runId === injectionRun ? injectionDraft.requestId : 0,
             onCreated: openTask }))
-          : injectionPicking ? h('section', { className: 'b03-task-panel', style: { padding: 20 } },
+          : h('section', { className: 'b03-task-panel', style: { padding: 20 } },
             h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 14 } },
               h('div', null,
                 h('h2', { style: { margin: 0, fontSize: 16, fontWeight: 600, color: '#25292e' } }, '第一步 · 选择分析任务'),
@@ -7660,7 +7660,18 @@ window.__ModuleLoader__.load({
                   h('span', null, scopeText),
                   h('span', { style: { color: task.run_id ? 'var(--pangea-blue, #0079f8)' : '#737780', fontWeight: task.run_id ? 600 : 400 } }, task.run_id ? '选择用例 →' : '尚未生成分析结果')))
             })))
-          : h(FaultInjectionHome, { key: cwd, cwd, dataRoot, queueRef: injectionQueueRef, visible, reload: injectionReload, analysisLabel, onOpen: openTask, onCreate: () => setInjectionPicking(true), onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
+        const source = injectionTask ? '分析任务 · ' + analysisLabel(injectionTask.run_id) : ''
+        return h('section', { className: 'pangea-injection-page vd-workspace vd-subpage', 'aria-label': '代码打桩工作区' },
+          h('style', null, deskCss),
+          h('header', { className: 'vd-bar' },
+            h('h2', null, '代码打桩'),
+            source ? h('span', { className: 'vd-source', title: source }, source) : null,
+            h('div', { className: 'vd-tools' },
+              h('button', { type: 'button', className: 'vd-subtle', disabled: refreshBusy, 'aria-busy': refreshBusy,
+                onClick: refreshPage, title: '刷新', 'aria-label': '刷新' }, deskIcon(h, 'refresh')),
+              injectionTask ? h('button', { type: 'button', className: 'vd-subtle', onClick: home },
+                deskIcon(h, 'back'), '返回打桩任务列表') : null)),
+          h('div', { className: 'vd-content' }, content))
       }
 
       function renderCaseExportDialog() {
@@ -8168,9 +8179,10 @@ window.__ModuleLoader__.load({
       const resultScreen = ['risks', 'risk', 'cases', 'case', 'coverage-cases'].includes(screen.type) && pageMode === 'analysis' && (selectedTask || current)
       const rootClassName = `pangea-companion${screen.type === 'home' ? ' b06-home-screen' : ''}${screen.type === 'tasks' || screen.type === 'injection' ? ' b03-task-screen' : ''}${screen.type === 'overview' || flowScreen || resultScreen ? ' b03-overview-screen' : ''}${flowScreen ? ' b04-flow-screen' : ''}${resultScreen ? ' b05-result-screen' : ''}`
       const groupedScreen = pageMode === 'analysis' || pageMode === 'home' ? screen.type : undefined
-      const rootStyle = screen.type === 'environment'
+      const fullHeightWorkspace = screen.type === 'environment' || screen.type === 'injection'
+      const rootStyle = fullHeightWorkspace
         ? { ...styles.root, height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'auto' }
-        : screen.type === 'home' || screen.type === 'tasks' || screen.type === 'injection' || flowScreen || resultScreen ? { ...styles.root, height: 'auto', minHeight: '100%', overflow: 'visible', fontSynthesis: 'none', WebkitFontSmoothing: 'antialiased', textRendering: 'auto' } : styles.root
+        : screen.type === 'home' || screen.type === 'tasks' || flowScreen || resultScreen ? { ...styles.root, height: 'auto', minHeight: '100%', overflow: 'visible', fontSynthesis: 'none', WebkitFontSmoothing: 'antialiased', textRendering: 'auto' } : styles.root
       const flowTargetLabel = taskDisplayName(selectedTask, current)
       const resultScopeLabel = [selectedTask?.repository || current?.repository || '当前仓库',
         selectedTask?.source_scope?.join('、')].filter(Boolean).join(' / ')
@@ -8187,8 +8199,7 @@ window.__ModuleLoader__.load({
         derivation ? h(RunDerivationDialog, { state: derivation, onChange: draft => setDerivation(value => value && ({ ...value, draft })),
           onClose: closeDerivation, onSubmit: input => { void submitDerivation(input) }, onRetry: () => { void openDerivation(null, derivation) } }) : null,
         ['injection', 'home', 'tasks', 'create', 'environment', 'repository-import', 'report', 'run-record'].includes(screen.type) || (screen.type === 'overview' && selectedTask) || flowScreen || resultScreen ? null : header,
-        h('div', { className: 'pangea-content', style: screen.type === 'injection' ? { padding: '24px 31px 30px' }
-          : screen.type === 'environment' ? { padding: 0, flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : undefined }, monitorPersistenceNotice, flowHeader, resultHeader, actionFeedback, errorNotice, contentBody))
+        h('div', { className: 'pangea-content', style: fullHeightWorkspace ? { padding: 0, flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : undefined }, monitorPersistenceNotice, flowHeader, resultHeader, actionFeedback, errorNotice, contentBody))
     }
 
     function apply(ctx) {

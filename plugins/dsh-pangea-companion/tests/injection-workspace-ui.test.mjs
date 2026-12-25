@@ -132,7 +132,7 @@ test('打桩总览、核验来源及出包查询', async t => {
     await t.test('队列切换与摘要页签不发请求，同名任务按 Run 区分，返回保留检索和选中位置', async () => {
       const queueRef = { current: null }
       const details = []
-      const props = { queueRef, cwd: '/one', onOpen: row => details.push(row.run_id) }
+      const props = { queueRef, cwd: '/one', onOpen: row => details.push(row.run_id), onCreate: () => {}, onOpenBuild: () => {} }
       answer = () => response({ tasks: [
         { ...task, run_id: 'alpha', latest_pushed_build: older, latest_attempt: older },
         { ...task, run_id: 'beta', latest_pushed_build: modern, latest_attempt: modern },
@@ -160,6 +160,20 @@ test('打桩总览、核验来源及出包查询', async t => {
       assert.equal(field('搜索打桩任务').value, task.name)
       assert.equal(picks()[1].getAttribute('aria-pressed'), 'true')
       assert.match(field(label).textContent, /核验记录.*new/)
+      // Leaving from the toolbar must save the current task, not the last detail opened.
+      await act(async () => picks()[0].click())
+      await click('概览')
+      await click('新建打桩任务')
+      await render(Home, { ...props, key: 'from-create' })
+      assert.equal(picks()[0].getAttribute('aria-pressed'), 'true')
+      assert.match(field(label).textContent, /打桩流程.*old/)
+      await act(async () => picks()[1].click())
+      await click('构建')
+      await act(async () => [...container.querySelectorAll('button')].find(b => b.textContent.startsWith('合成出包')).click())
+      await render(Home, { ...props, key: 'from-build' })
+      assert.equal(picks()[1].getAttribute('aria-pressed'), 'true')
+      assert.match(field(label).textContent, /构建信息.*new/)
+      assert.equal(field('搜索打桩任务').value, task.name)
       await render(Home, { ...props, cwd: '/other', key: 'other' })
       assert.equal(field('搜索打桩任务').value, '')
       assert.equal(picks()[0].getAttribute('aria-pressed'), 'true')
@@ -167,6 +181,64 @@ test('打桩总览、核验来源及出包查询', async t => {
       await change('搜索打桩任务', '没有匹配的任务')
       assert.equal(field(label), null)
       assert.match(container.textContent, /没有符合筛选/)
+    })
+
+    await t.test('概览只突出当前结论，展开状态按任务保存，刷新、切页和返回不会打断查看', async () => {
+      const queueRef = { current: null }
+      const props = { key: 'preview', queueRef, onOpen: row => opened.push(row.run_id) }
+      const items = [
+        { ...task, run_id: 'first', latest_pushed_build: modern, latest_attempt: modern, verified_count: 1, infra_error_count: 1 },
+        { ...task, run_id: 'second', latest_pushed_build: older, latest_attempt: older },
+      ]
+      answer = () => response({ tasks: [...items, ...rows] })
+      await render(Home, props)
+      const preview = () => field('打桩任务概览')
+      const controls = () => [...preview().querySelectorAll('button.fi-toggle[aria-expanded]')]
+      const picks = () => [...field('打桩任务列表').querySelectorAll('[aria-pressed]')]
+      const expanded = () => controls().map(control => {
+        assert.equal(control.nextElementSibling.hidden, control.getAttribute('aria-expanded') === 'false')
+        assert.equal(control.nextElementSibling.hasAttribute('inert'), control.nextElementSibling.hidden,
+          'content losing focusability must not wait for the closing transition')
+        return control.getAttribute('aria-expanded') === 'true'
+      })
+      const arrow = (index, key) => act(async () => {
+        picks()[index].dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }))
+      })
+      assert.deepEqual(expanded(), [false, false])
+      const next = preview().querySelector('.fi-next')
+      assert.match(next.textContent, /核验需处理.*0\/2 通过.*环境异常 1 条/)
+      assert.equal(next.querySelector('button:only-of-type').textContent, '查看原因')
+      assert.equal(preview().querySelector('.fi-title button'), null, 'the primary action already opens the task')
+      assert.match(preview().querySelector('.fi-title').textContent, /repo1.*new/)
+      const count = requests.length
+      await act(async () => controls()[0].click())
+      await act(async () => controls()[1].click())
+      await arrow(0, 'ArrowDown')
+      assert.equal(document.activeElement, picks()[1])
+      assert.deepEqual(expanded(), [false, false])
+      await arrow(1, 'ArrowUp')
+      assert.equal(document.activeElement, picks()[0])
+      assert.deepEqual(expanded(), [true, true])
+      await click('下一页')
+      assert.deepEqual(expanded(), [false, false])
+      await click('上一页')
+      const track = () => preview().querySelector('.vd-process')
+      const original = track()
+      assert.equal(original.querySelectorAll('li').length, 5)
+      assert.equal(original.querySelector('[aria-current=step][data-state=issue]').textContent, '真机核验')
+      await click('构建')
+      assert.equal(track(), original, 'changing tabs preserves the execution track')
+      assert.deepEqual(expanded(), [true])
+      await click('概览')
+      assert.equal(requests.length, count)
+      await render(Home, { ...props, reload: 1 })
+      assert.equal(track(), original, 'refresh updates steps in place')
+      assert.deepEqual(expanded(), [true, true])
+      await act(async () => controls()[1].click())
+      await act(async () => preview().querySelector('.fi-next button').click())
+      assert.equal(opened.pop(), 'first')
+      await render(Home, { ...props, key: 'preview-return' })
+      assert.deepEqual(expanded(), [true, false])
     })
 
     await t.test('不可读任务仍能定位，不展示前一条的构建或核验操作', async () => {
@@ -189,6 +261,7 @@ test('打桩总览、核验来源及出包查询', async t => {
       assert.ok(button('需处理1'))
       assert.match(container.textContent, /出包失败/)
       assert.match(container.textContent, /上次已推送构建 new/)
+      assert.match(field('打桩任务概览').querySelector('.fi-next').textContent, /出包失败.*上次已推送构建 new.*2\/2 通过/)
       assert.ok(!button('去核验'))
       answer = () => { throw new Error('暂时不可用') }
       await render(Home, { key: 'failed', reload: 2 })
@@ -210,6 +283,16 @@ test('打桩总览、核验来源及出包查询', async t => {
       assert.ok(!button('去核验'))
     })
 
+    await t.test('重试较早的构建成功后，其他构建的通过数仍不属于本次推送', async () => {
+      answer = () => response({ tasks: [{ ...task, latest_attempt: older, latest_pushed_build: modern, passed_count: 2, verified_count: 2 }] })
+      await render(Home, { key: 'other-push' })
+      const preview = field('打桩任务概览').querySelector('.fi-next')
+      assert.equal(preview.querySelector('h4').textContent, '个人分支已推送')
+      assert.equal(preview.querySelector('[aria-current=step]').textContent, '推送分支')
+      assert.equal(preview.querySelector('li:last-child').dataset.state, 'unknown')
+      assert.ok(!button('全部通过1'))
+    })
+
     await t.test('不可读出包记录明确计数，不能据此断言从未出包', async () => {
       answer = () => response({ tasks: [task], unreadable_build_count: 2 })
       await render(Home, { key: 'unreadable' })
@@ -219,7 +302,8 @@ test('打桩总览、核验来源及出包查询', async t => {
       answer = () => response({ tasks: [task], unreadable_build_count: 0 })
       await render(Home, { key: 'unreadable', reload: 1 })
       assert.doesNotMatch(container.textContent, /部分出包记录不可读/)
-      assert.match(field('打桩任务列表').textContent, /未出包/)
+      assert.match(field('打桩任务列表').textContent, /待出包/)
+      assert.match(field('打桩任务概览').textContent, /未出包/)
     })
 
     await t.test('活动任务慢响应期间不重复发请求，回到终态停止轮询', async t => {
@@ -239,6 +323,27 @@ test('打桩总览、核验来源及出包查询', async t => {
       assert.equal(requests.length, offset + 1)
     })
 
+    await t.test('任务本身已就绪时，详情仍自动跟随出包、推送和失败', async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+      let attempt = { build_id: 'retry', status: 'composing' }
+      answer = () => response({ task: { ...task, result_saved: true, case_keys: ['c1'], cases: [{ case_key: 'c1', title: 'A' }], repositories: [],
+        pushed_builds: [modern], latest_pushed_build: modern, latest_attempt: attempt } })
+      await render(Detail, { key: 'active-build', taskId: 't', runId: 'r' })
+      const track = () => field('执行过程')
+      assert.equal(track().querySelector('[aria-current=step]').textContent, '合成补丁')
+      attempt = { ...attempt, status: 'pushing', current_repository: 'api', pushed_count: 1, repository_count: 2 }
+      await act(async () => t.mock.timers.tick(1000))
+      assert.equal(track().querySelector('[aria-current=step]').textContent, '推送分支')
+      assert.match(field('执行进度').textContent, /api.*已推送 1\/2/)
+      attempt = { ...attempt, status: 'failed', failure_repository: 'api', failure_phase: 'pushing', failure_reason: '推送结果待确认' }
+      await act(async () => t.mock.timers.tick(1000))
+      assert.equal(track().querySelector('[data-state=failed]').textContent, '推送分支')
+      assert.match(field('执行进度').textContent, /api.*推送结果待确认/)
+      const offset = requests.length
+      await act(async () => t.mock.timers.tick(6000))
+      assert.equal(requests.length, offset)
+    })
+
     await t.test('精确返回来源构建与用例，手动刷新保留草稿，无匹配记录时禁止误用新构建', async () => {
       const receipt = { case_key: 'c2', result: 'failed', execution_status: 'completed', risk_verdict: 'confirmed', hits: '', notes: '历史记录', build: older, source_verify_id: 'v' }
       answer = () => response({ task: { ...task, case_keys: ['c1', 'c2'], cases: [{ case_key: 'c1', title: 'A' }, { case_key: 'c2', title: 'B' }],
@@ -250,6 +355,12 @@ test('打桩总览、核验来源及出包查询', async t => {
       assert.equal(field('验证对应构建').value, 'old')
       assert.equal(field('验证用例').value, 'c2')
       assert.equal(field('实际结果').value, 'failed')
+      const issues = () => field('当前构建异常用例')
+      assert.match(issues().textContent, /风险已复现 · old.*c2 · B.*历史记录/)
+      assert.equal(issues().closest('details'), null)
+      assert.equal(issues().querySelectorAll('button').length, 1)
+      await click('打开核验详情')
+      assert.deepEqual(opened.pop(), { mode: 'view_verification', verifyId: 'v', runId: 'r', faultInjectionTaskId: 't', faultInjectionBuildId: 'old', caseKeys: ['c2'] })
       assert.equal([...container.querySelectorAll('button')].filter(el => el.textContent === '查看来源核验').length, 1)
       await click('查看来源核验')
       assert.deepEqual(opened.pop(), { mode: 'view_verification', verifyId: 'v', runId: 'r', faultInjectionTaskId: 't', faultInjectionBuildId: 'old', caseKeys: ['c2'] })
@@ -258,10 +369,30 @@ test('打桩总览、核验来源及出包查询', async t => {
       assert.equal(field('个人包名称或版本').value, 'draft')
       await change('验证对应构建', 'new')
       assert.equal(field('实际结果').value, 'not_run')
+      assert.equal(issues(), null, 'the previously selected build cannot explain this build')
       await render(Detail, { ...props, initialBuildId: 'gone', initialCaseKey: 'unknown' })
       assert.equal(field('验证对应构建').value, '')
       assert.equal(field('验证用例').value, '')
       assert.equal(button('保存构建与验证记录').disabled, true)
+    })
+
+    await t.test('多条异常区分环境异常和未触发，只展示当前构建每个用例的最新回执', async () => {
+      const receipt = { case_key: 'a', result: 'failed', build: modern, source_verify_id: 'v1', at: '2026-01-01' }
+      answer = () => response({ task: { ...task, case_keys: ['a', 'b', 'c'], cases: ['a', 'b', 'c'].map(case_key => ({ case_key })),
+        repositories: [], pushed_builds: [modern, older], verification: [
+          { ...receipt, notes: '已过时' },
+          { ...receipt, at: '2026-01-02', execution_status: 'infra_error', notes: '清理异常' },
+          { ...receipt, case_key: 'b', source_verify_id: 'v2', result: 'not_triggered' },
+          { ...receipt, case_key: 'c', at: '2026-01-03', build: older, notes: '其他构建' },
+        ] } })
+      await render(Detail, { runId: 'r', taskId: 't', key: 'multiple' })
+      const issues = field('当前构建异常用例')
+      assert.match(issues.textContent, /执行或清理异常，结论待定.*另有 1 条异常用例.*目标故障未触发/)
+      assert.doesNotMatch(issues.textContent, /已过时|其他构建|风险已复现|用例未通过/)
+      assert.equal(issues.querySelector('details').open, false)
+      await act(async () => issues.querySelector('summary').click())
+      await act(async () => issues.querySelector('details button').click())
+      assert.deepEqual(opened.pop(), { mode: 'view_verification', verifyId: 'v2', runId: 'r', faultInjectionTaskId: 't', faultInjectionBuildId: 'new', caseKeys: ['b'] })
     })
 
     await t.test('重复跳回同一核验时重选构建和用例，刷新和新增构建不覆盖独立草稿', async () => {

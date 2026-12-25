@@ -47,6 +47,10 @@ test('live summaries omit detail, isolate damage and notice external replacement
   const transcripts = t.mock.method(lv, 'readTranscript')
   const [one] = await lv.listSummaries(root)
   assert.equal(one.outcome_summary, '满足预期 2，不满足预期 1')
+  assert.equal(one.not_met_count, 1)
+  assert.equal(one.failure_stage, undefined)
+  assert.equal(one.execution_stage, undefined, 'old records do not imply a particular execution stage')
+  assert.equal(one.cleanup, undefined)
   assert.equal(one.summary.length, 240)
   assert.deepEqual(one.environment, { id: 'env', name: 'lab' })
   assert.doesNotMatch(JSON.stringify(one), /detail-only/)
@@ -58,6 +62,9 @@ test('live summaries omit detail, isolate damage and notice external replacement
   await write('live-verification/lv-2/record.json', {
     id: 'lv-2', status: 'confirmed', created_at: '2026-10-02', mode: 'fault_injection',
     environment_id: 'env', environment_name: 'previous name',
+    case_results: [{ business_outcome: 'not_met' }],
+    cleanup: { status: 'ok', steps: [{ command: 'detail-only' }],
+      post_check: { pid_changed: true, process_alive: true, after_pid: 'detail-only' } },
     draft_verdicts: [{ verdict: 'blocked' }], confirmed_verdicts: [{ verdict: 'confirmed' }, { verdict: 'excluded' }],
     pending_sync_targets: ['a'], fault_injection_task_id: 'fi', fault_injection_build_id: 'b',
   })
@@ -67,6 +74,8 @@ test('live summaries omit detail, isolate damage and notice external replacement
   assert.equal(rows[0].pending_sync_count, 1)
   assert.deepEqual(rows[0].environment, { id: 'env', name: 'previous name' })
   assert.equal(rows[0].outcome_summary, '风险实锤 1，实测排除 1')
+  assert.equal(rows[0].not_met_count, undefined)
+  assert.deepEqual(rows[0].cleanup, { status: 'ok', post_check: { pid_changed: true, process_alive: true } })
   assert.equal(rows[0].fault_injection_build_id, 'b')
   assert.equal(rows[1].name, 'name')
   assert.equal(rows[2].status, 'unreadable')
@@ -87,11 +96,39 @@ test('running case progress is fresh and orphan recovery retains the existing se
   lv.active.set(key, {})
   for (const step_index of [1, 2]) {
     await write('live-verification/lv/scratch/case-progress.json', { step_index, target_key: 'case' })
-    assert.equal((await lv.listSummaries(root))[0].progress.message, `正在核验第 ${step_index} 步`)
+    assert.deepEqual((await lv.listSummaries(root))[0].progress, {
+      stage: 'running', message: `正在核验第 ${step_index} 步`, step_index, step_count: 2,
+    })
   }
+  await write('live-verification/lv/scratch/case-progress.json', { step_index: 3, target_key: 'case' })
+  assert.equal((await lv.listSummaries(root))[0].progress.step_index, undefined)
+  await write('live-verification/lv/record.json', {
+    id: 'lv', status: 'running', mode: 'case', progress: { stage: 'running' },
+    targets: [{ target_key: 'first' }, { target_key: 'private-id', steps: ['detail-only'] }],
+  })
+  await write('live-verification/lv/scratch/case-progress.json', { step_index: 1, target_key: 'private-id' })
+  assert.deepEqual((await lv.listSummaries(root))[0].progress, {
+    stage: 'running', message: '正在核验第 1 步', step_index: 1, step_count: 1, target_index: 2, target_count: 2,
+  })
   lv.active.delete(key)
-  assert.equal((await lv.listSummaries(root))[0].status, 'interrupted')
+  const [interrupted] = await lv.listSummaries(root)
+  assert.equal(interrupted.status, 'interrupted')
+  assert.equal(interrupted.failure_stage, undefined, 'legacy progress cannot determine the cause of interruption')
   assert.equal(JSON.parse(await readFile(file, 'utf8')).status, 'interrupted')
+})
+
+test('interrupting cleanup keeps the original failure, or the last known phase when no failure was recorded', async t => {
+  const { root, write, lv } = await fixture(t)
+  for (const failure_stage of [undefined, 'running']) {
+    const id = failure_stage || 'lost'
+    await write(`live-verification/${id}/record.json`, {
+      id, mode: 'direct_risk', status: 'running', execution_stage: 'cleanup', failure_stage,
+    })
+    const row = (await lv.listSummaries(root)).find(item => item.id === id)
+    assert.equal(row.status, 'interrupted')
+    assert.equal(row.failure_stage, failure_stage || 'cleanup')
+    assert.equal(row.cleanup, undefined)
+  }
 })
 
 test('one build scan per workspace, including build context, with fresh push totals and separate latest attempt', async t => {
@@ -211,6 +248,8 @@ test('workspace routes keep history, expert metadata and injection detail off th
   const items = [{ run_id: 'r', task_id: 'f' }]
   await write('fault-injection-builds/b/build.json', {
     id: 'b', status: 'pushed', items, notices: ['detail-only'], created_at: '2026-10-02',
+    activity: [{ phase: 'composing', state: 'done', at: '2026-10-02T00:00:01.000Z',
+      message: '合并文件修改', path: 'src/queue.c', repo_id: 'storage' }],
   })
   await write('fault-injection-builds/a/build.json', { id: 'a', status: 'failed', items, created_at: '2026-10-01' })
   await write('fault-injection-builds/bad/build.json', 'malformed')
@@ -249,6 +288,23 @@ test('workspace routes keep history, expert metadata and injection detail off th
   assert.equal(overview.tasks[0].latest_attempt.build_id, 'b')
   assert.equal(overview.builds, undefined)
   assert.equal(overview.unreadable_build_count, 4)
+  assert.doesNotMatch(JSON.stringify(overview), /queue\.c|detail-only/)
+  const old = JSON.stringify({ phase: 'preflight', command: 'ps', stdout: 'x'.repeat(530000) })
+  const latest = JSON.stringify({ phase: 'worker', command_id: 'cmd-001', command: 'lsblk',
+    exit_code: 2, stderr: 'device offline', stdout: 'detail-only' })
+  await write('live-verification/v/ssh-transcript.jsonl', old + '\n' + latest + '\n')
+  const live = await get('live-verification', 'activity&verify_id=v')
+  assert.equal(live.activity.groups[2][0].error, 'device offline')
+  assert.equal(live.activity.groups[0].length, 0)
+  assert.equal((await lv.get(root, 'v')).transcript.length, 2)
+  const index = t.mock.method(fi, 'taskBuildIndex')
+  const patch = await get('fault-injection', 'activity&run_id=r&task_id=f&build_id=b')
+  assert.equal(patch.activity.groups[2][0].subject, 'src/queue.c')
+  assert.equal(patch.activity.build_id, 'b')
+  assert.equal(index.mock.callCount(), 0)
+  assert.equal(summaries.mock.callCount(), 1)
+  assert.equal(list.mock.callCount(), 0)
+  assert.doesNotMatch(JSON.stringify([live, patch]), /detail-only/)
   const key = fi.buildKey(root, 'a')
   fi.active.set(key, { status: 'composing' })
   const [retry] = (await get('fault-injection', 'overview')).tasks

@@ -92,7 +92,9 @@ function check(schema, value, key) {
 
 const lifetime = new AbortController()
 async function call({ name, arguments: args = {} }, cancelled) {
-  const signals = { cancelled, disconnected: sshOnly ? AbortSignal.any([cancelled, lifetime.signal]) : lifetime.signal }
+  const signals = sshOnly
+    ? { cancelled, disconnected: AbortSignal.any([cancelled, lifetime.signal]) }
+    : { cancelled, disconnected: lifetime.signal, configPath }
   const tool = tools.find(item => item.name === name)
   if (!tool) throw new Error(sshOnly ? 'SSH MCP 仅支持 exec' : '本次核验未提供此工具')
   check(tool.inputSchema, args, name)
