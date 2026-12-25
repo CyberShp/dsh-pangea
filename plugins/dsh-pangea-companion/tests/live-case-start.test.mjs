@@ -321,6 +321,29 @@ test('SSH route, stacked links and their aliases override a conflicting business
   assert.ok(!snap.available_data_ips.includes('192.0.2.55'))
 })
 
+test('cancelling an in-flight preflight retains that stage if the probe subsequently succeeds', { timeout: 10000 }, async t => {
+  const ready = Promise.withResolvers()
+  const { service, dataRoot, api } = await fixture(t, async () => assert.fail('worker should not run'))
+  const exec = service.ssh.exec
+  t.mock.method(service.ssh, 'exec', async (...args) => {
+    const { signal } = args[3]
+    ready.resolve()
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    return exec(...args)
+  })
+  const verifyId = (await api(request)).body.task.id
+  await ready.promise
+  const task = await service.cancel({ dataRoot, verifyId })
+  const [summary] = await service.listSummaries(dataRoot)
+  for (const item of [task, summary]) {
+    assert.equal(item.status, 'cancelled')
+    assert.equal(item.failure_stage, 'preflight')
+    assert.equal(item.execution_stage, 'cleanup')
+    assert.equal(item.cancelling, undefined)
+  }
+  assert.deepEqual(service.getLocks(), {})
+})
+
 test('stop awaits reverse cleanup, protects the SSH interface and releases the environment', async t => {
   const ready = Promise.withResolvers()
   const { api, dataRoot, service, executed } = await fixture(t, async w => {
@@ -331,16 +354,32 @@ test('stop awaits reverse cleanup, protects the SSH interface and releases the e
       for (const name of ['first', 'second']) {
         await cli(w, 'register-cleanup', '--target', 'array', '--cmd', 'undo-' + name)
       }
-      await cli(w, 'exec', '--target', 'array', '--cmd', 'fixture-write')
+      await cli(w, 'exec', '--target', 'array', '--cmd', 'fixture-write', '--case-key', key, '--step', '1')
       ready.resolve()
     } catch (e) { ready.reject(e); throw e }
     await new Promise(resolve => w.signal.addEventListener('abort', resolve, { once: true }))
   })
   const id = (await api(request)).body.task.id
   await ready.promise
+  const during = []
+  const exec = service.ssh.exec
+  t.mock.method(service.ssh, 'exec', async (...args) => {
+    if (args[1] === 'undo-second') {
+      during.push((await service.get(dataRoot, id)).task, ...(await service.listSummaries(dataRoot)))
+    }
+    return exec(...args)
+  })
   const task = await service.cancel({ dataRoot, verifyId: id })
-  assert.equal(task.status, 'cancelled')
-  assert.equal(task.failure_stage, undefined)
+  assert.equal(during.length, 2)
+  const [summary] = await service.listSummaries(dataRoot)
+  for (const item of [...during, task, summary]) {
+    assert.equal(item.status, during.includes(item) ? 'running' : 'cancelled')
+    assert.equal(item.cancelling, during.includes(item) ? true : undefined)
+    assert.equal(item.failure_stage, 'running')
+    assert.equal(item.execution_stage, 'cleanup')
+    assert.equal(item.progress.step_index, 1)
+    assert.equal(item.progress.step_count, 1)
+  }
   assert.deepEqual(executed.slice(1), ['fixture-write', 'undo-second', 'undo-first'])
   assert.equal(task.cleanup.status, 'ok')
   assert.equal(task.case_results.length, 0)
@@ -766,6 +805,8 @@ test('cancelling during learning never starts verification and releases the envi
   await ready.promise
   const task = await f.service.cancel({ dataRoot: f.dataRoot, verifyId: res.body.task.id })
   assert.equal(task.status, 'cancelled')
+  assert.equal(task.failure_stage, 'preparing')
+  assert.equal((await f.service.listSummaries(f.dataRoot))[0].failure_stage, 'preparing')
   assert.equal(f.executed.length, 1)
   assert.deepEqual(f.service.getLocks(), {})
   assert.equal(task.skill_generation?.status, 'interrupted')

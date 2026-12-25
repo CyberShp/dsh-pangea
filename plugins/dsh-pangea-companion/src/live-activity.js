@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { lstat, open, readdir, realpath, unlink } from 'node:fs/promises'
 import path from 'node:path'
-import { checks, knownCommand } from './verification-operations.js'
+import { checks, knownCommand, receiptOperation } from './verification-operations.js'
 
 const limit = 12
 const heartbeat = 5000
@@ -11,15 +11,25 @@ const actions = new Map([
   ['/http', '等待 HTTP 请求回执'], ['/register-cleanup', '登记恢复操作'], ['/run-cleanups', '执行已登记的恢复操作'],
 ])
 // Never forward a command line, arguments, interaction data, filenames or error text.
-function operation(endpoint, { target, command }) {
+function operation(endpoint, { target, command, items }) {
   const message = actions.get(endpoint)
   if (!message) return
+  if (endpoint === '/register-cleanup' && Array.isArray(items)) {
+    target = items.length && items.every(item => item?.target === items[0]?.target) ? items[0]?.target : undefined
+  }
   const tool = endpoint === '/exec' || endpoint === '/bg-start' ? knownCommand(command) : undefined
   return {
     message: (endpoint === '/exec' && checks.get(tool)) || message,
     ...(target === 'host' || target === 'array' ? { target } : {}),
     ...(tool ? { command: tool } : {}),
   }
+}
+
+// Background reads and stops have no device field. Match their opaque job
+// reference to this session's start receipt without storing the raw job ID.
+function jobReference(session, job) {
+  if (typeof job !== 'string' || !job) return
+  return 'job-' + createHash('sha256').update(session).update(job).digest('hex').slice(0, 16)
 }
 
 // The unified gateway lives outside the plugin. Its CLI and MCP clients can
@@ -39,7 +49,8 @@ export async function reportGatewayActivity(configPath, config, endpoint, body) 
   const scratch = path.join(await realpath(root), relative, 'scratch')
   if (await realpath(file) !== path.join(scratch, '.gateway.json')) return
 
-  const name = ['.activity', Date.now(), endpoint.slice(1), op.target || '-', op.command || '-', randomUUID()].join('.')
+  const ref = endpoint === '/bg-read' || endpoint === '/bg-stop' ? jobReference(id, body.job_id) : op.target
+  const name = ['.activity', Date.now(), endpoint.slice(1), ref || '-', op.command || '-', randomUUID()].join('.')
   const marker = path.join(scratch, name)
   const handle = await open(marker, 'wx', 0o600)
   // If the client is killed mid-request, stop showing the orphan promptly.
@@ -55,13 +66,19 @@ export async function reportGatewayActivity(configPath, config, endpoint, body) 
   }
 }
 
-async function pendingRequests(scratch) {
+async function pendingRequests(scratch, session, transcript) {
   const files = await readdir(scratch).catch(() => [])
   const names = files.filter(name => name.startsWith('.activity.')).sort().slice(-limit)
   const rows = await Promise.all(names.map(async name => {
-    const match = /^\.activity\.(\d{13})\.([a-z-]+)\.(host|array|-)\.([a-z0-9_ -]+)\.[a-f0-9-]{36}$/.exec(name)
+    const match = /^\.activity\.(\d{13})\.([a-z-]+)\.(host|array|job-[a-f0-9]{16}|-)\.([a-z0-9_ -]+)\.[a-f0-9-]{36}$/.exec(name)
     if (!match) return
-    const [, time, route, target, command] = match
+    const [, time, route, ref, command] = match
+    let target = ref
+    if (route === 'bg-read' || route === 'bg-stop') {
+      target = session && transcript.findLast(row =>
+        row.session_id === session && row.phase === 'worker' && row.kind === 'bg-start' &&
+        !row.blocked && row.success !== false && jobReference(session, row.job_id) === ref)?.target
+    }
     const op = operation('/' + route, { target, command })
     if (!op || Number(time) > Date.now()) return
     const meta = await lstat(path.join(scratch, name)).catch(() => null)
@@ -76,7 +93,7 @@ export class LiveActivity {
   pending = new Set()
 
   async during(phase, details, run) {
-    const row = { at: new Date().toISOString(), phase, state: 'running', ...details }
+    const row = { at: new Date().toISOString(), phase, state: 'running', details }
     this.pending.add(row)
     try { return await run() } finally { this.pending.delete(row) }
   }
@@ -85,9 +102,30 @@ export class LiveActivity {
     return this.during('running', operation(endpoint, body), run)
   }
 
-  async read(phase) {
-    const requests = phase === 'running' && this.workerScratch ? await pendingRequests(this.workerScratch) : []
-    const rows = [...this.pending].filter(row => row.phase === phase).map(row => ({ ...row }))
+  cleanup(items, run) {
+    // Unified cleanup is one host call. The gateway marks each registration
+    // attempted on receipt. Don't guess the device from registration order.
+    return this.during('cleanup', () => {
+      const pending = items.filter(item => item.kind !== 'noop' && !item.attempted && !item.succeeded)
+      if (!pending.length) return null
+      const [first] = pending
+      const same = pending.every(item => item.target === first.target)
+      const target = same && ['host', 'array'].includes(first.target) ? first.target : undefined
+      const command = pending.length === 1 && first.kind === 'ssh' && knownCommand(first.command)
+      const message = pending.length > 1 ? '处理待恢复的操作' :
+        receiptOperation({ phase: 'cleanup', kind: first.kind, command: first.command })
+      return { message, ...(target ? { target } : {}), ...(command ? { command } : {}) }
+    }, run)
+  }
+
+  async read(phase, session, transcript = []) {
+    const requests = phase === 'running' && this.workerScratch ? await pendingRequests(this.workerScratch, session, transcript) : []
+    const rows = []
+    for (const { details, ...row } of this.pending) {
+      if (row.phase !== phase) continue
+      const current = typeof details === 'function' ? details() : details
+      if (current) rows.push({ ...row, ...current })
+    }
     return [...rows, ...(this.workerScratch ? requests : [])].sort((a, b) => a.at.localeCompare(b.at)).slice(-limit)
   }
 }

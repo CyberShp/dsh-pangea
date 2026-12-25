@@ -95,6 +95,7 @@ globalThis.fetch = async (url, options = {}) => {
     await acpSettingsRouteHandler(req, { on() {}, once() {}, off() {}, removeListener() {}, writeHead(code) { status = code }, end(body) { response = body } }, {}, runtime)
     return new Response(response, { status, headers: { 'content-type': 'application/json' } })
   }
+  if (query.pathname.endsWith('/live-verification')) return Response.json({ status: 'ok', tasks: [] })
   if (!query.pathname.endsWith('/fault-injection')) return Response.json({ status: 'ok' })
   const req = Readable.from(options.body ? [Buffer.from(options.body)] : [])
   req.url = url; req.method = options.method || 'GET'; req.headers = { 'sec-fetch-site': 'same-origin' }
@@ -160,7 +161,7 @@ try {
   await until(() => container.textContent.includes('副本已同步'))
   assert.equal(await injectionGit(remote, ['rev-parse', 'refs/heads/personal']), base)
   assert.equal(await injectionGit(source, ['rev-parse', 'HEAD']), developerHead)
-  await click('返回打桩任务列表')
+  await click('返回执行工作台')
 
   // Create Task 1 from 任务甲 via 3-step wizard (Step 1 → Step 2 → Step 3 设置与生成)
   await click('新建打桩任务')
@@ -209,6 +210,8 @@ try {
   await click('下一步：设置与生成')
   await until(() => enabled('生成打桩修改'))
   await click('生成打桩修改')
+  await until(() => container.querySelector('.ed-row[data-kind="injection"][data-selected="true"]') && enabled('管理打桩'))
+  await click('管理打桩')
   await until(() => enabled('加入出包 / 推送个人分支'))
   const generate = calls.find(item => item.action === 'generate')
   assert.deepEqual(generate.case_keys, ['unit/A', 'unit/B', 'unit/C'])
@@ -227,7 +230,9 @@ try {
   assert.equal(await injectionGit(source, ['rev-parse', 'HEAD']), developerHead)
 
   // Return to Home and create Task 2 from 任务乙 (exercising preparing failure + hotfix revalidate)
-  await click('返回打桩任务列表')
+  await click('返回执行工作台')
+  await until(() => container.querySelector('.ed-row[data-kind="injection"] .ed-task')?.textContent.includes('资源申请失败后的恢复'))
+  await click('概览')
   await until(() => container.querySelector('[aria-label="打桩任务列表"]') && enabled('合成出包（1 个可用）'))
   assert.match(container.textContent, /任务甲/)
   await click('新建打桩任务')
@@ -241,6 +246,8 @@ try {
   await until(() => enabled('生成打桩修改'))
   failCheckout = true
   await click('生成打桩修改')
+  await until(() => container.querySelector('.ed-row[data-kind="injection"][data-selected="true"]') && enabled('管理打桩'))
+  await click('管理打桩')
   await until(() => container.textContent.includes('准备源码失败，尚未开始生成打桩修改。') && enabled('沿用本任务配置重新生成'))
   assert.match(container.textContent, /Filename too long/)
   assert.equal(button('加入出包 / 推送个人分支'), undefined)
@@ -319,7 +326,9 @@ try {
   assert.equal(await injectionGit(source, ['branch', '--list', 'main_*', 'personal_*', 'pangea-fi/*']), '')
 
   // Re-enter 合成出包 from Home: default selection equals the 2 tasks from the latest pushed build
-  await click('返回打桩任务列表')
+  await click('返回执行工作台')
+  await until(() => enabled('管理打桩'))
+  await click('概览')
   await until(() => enabled('合成出包（2 个可用）'))
   await click('合成出包（2 个可用）')
   await until(() => container.querySelector('[aria-label="可出包打桩任务列表"]'))

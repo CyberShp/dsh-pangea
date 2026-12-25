@@ -38,6 +38,7 @@ window.__ModuleLoader__.load({
     const { deskIcon, deskCss } = __verificationWorkspaceUi
     const FaultInjectionPanel = __faultInjectionView.createFaultInjectionPanel(React)
     const FaultInjectionTaskDetail = __faultInjectionView.createFaultInjectionTaskDetail(React)
+    const ExecutionDesk = __executionDesk.createExecutionDesk(React)
     const FaultInjectionHome = __faultInjectionView.createFaultInjectionHome(React)
     const FaultInjectionBuild = __faultInjectionView.createFaultInjectionBuild(React)
     const LiveVerificationWorkspace = __liveVerificationView.createLiveVerificationWorkspace(React)
@@ -3404,7 +3405,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function PangeaPanel({ ctx, scope, visible, initialScreen = 'overview', pageMode = 'analysis', panelCache }) {
+    function PangeaPanel({ ctx, scope, visible, initialScreen = 'overview', pageMode = 'analysis', panelCache, standaloneEnvironments = false }) {
       const cwd = scope?.cwd
       const workbenchCacheKey = cwd ? `${cwd}\0${pageMode}` : ''
       const [snapshot, setSnapshot] = React.useState(undefined)
@@ -4198,6 +4199,7 @@ window.__ModuleLoader__.load({
       const [injectionReload, setInjectionReload] = React.useState(0)
       const [injectionDraft, setInjectionDraft] = React.useState(() => ctx?.pangea?.getInjectionDraft?.() ?? { requestId: 0, caseKeys: [] })
       const [liveVerificationDraft, setLiveVerificationDraft] = React.useState(() => ctx?.pangea?.getLiveVerificationDraft?.() ?? { requestId: 0, targets: [] })
+      const environmentDraft = ['configure_environment', 'view_environment'].includes(liveVerificationDraft?.mode)
       const [riskGroundingFilter, setRiskGroundingFilter] = React.useState('all')
       const [verificationPage, setVerificationPage] = React.useState(0)
       const [includeLocalPathsFor, setIncludeLocalPathsFor] = React.useState(null)
@@ -7584,6 +7586,8 @@ window.__ModuleLoader__.load({
           setSelectedTaskId(undefined)
         }
         const dataRoot = workbench?.data_root ?? snapshot?.data_root
+        const queue = injectionQueueRef.current
+        const backLabel = queue?.scope === JSON.stringify([cwd, dataRoot]) && queue.tab === -1 ? '返回执行工作台' : '返回打桩任务列表'
         const home = () => { back(); setInjectionPicking(false); setInjectionTask(null); setInjectionBuild(null) }
         const openTask = task => { back(); setInjectionPicking(false); setInjectionBuild(null); setInjectionTask({ run_id: task.run_id, task_id: task.id }) }
         const openBuild = item => {
@@ -7605,7 +7609,7 @@ window.__ModuleLoader__.load({
         const matchedTasks = available.filter(task => [taskDisplayName(task), task.repository, task.target, task.run_id].filter(Boolean).join(' ').toLowerCase().includes(taskQuery.trim().toLowerCase()))
         if (!injectionBuild && !injectionTask && !injectionRun && !injectionPicking) {
           return h('section', { className: 'pangea-injection-page is-queue', 'aria-label': '代码打桩工作区' },
-            h(FaultInjectionHome, { key: cwd, cwd, dataRoot, queueRef: injectionQueueRef, visible, reload: injectionReload, onRefresh: refreshPage, refreshBusy, analysisLabel, onOpen: openTask, onCreate: () => setInjectionPicking(true), onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
+            h(FaultInjectionHome, { key: cwd, cwd, dataRoot, ExecutionDesk, queueRef: injectionQueueRef, visible, reload: injectionReload, onRefresh: refreshPage, refreshBusy, analysisLabel, onOpen: openTask, onCreate: () => setInjectionPicking(true), onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
         }
         const content = injectionBuild ? h(FaultInjectionBuild, {
             key: `${cwd}:${dataRoot}:build`,
@@ -7618,7 +7622,7 @@ window.__ModuleLoader__.load({
             onOpenTask: openTask,
             onOpenPipeline: openPipeline,
             onOpenLiveVerification: openLiveVerification,
-            onBack: home,
+            onBack: home, backLabel,
           })
           : injectionTask ? h(FaultInjectionTaskDetail, {
               key: `${cwd}:${dataRoot}:${injectionTask.run_id}:${injectionTask.task_id}`,
@@ -7630,13 +7634,17 @@ window.__ModuleLoader__.load({
           : h(FaultInjectionPanel, { key: `${cwd}:${current.data_root ?? snapshot?.data_root}:${injectionRun}`, standalone: true, onBack: () => { back(); setInjectionPicking(true) }, runId: injectionRun, dataRoot: current.data_root ?? snapshot?.data_root, cwd, cases: testCases,
             initialCaseKeys: injectionDraft?.runId === injectionRun ? injectionDraft.caseKeys : [],
             handoffRevision: injectionDraft?.runId === injectionRun ? injectionDraft.requestId : 0,
-            onCreated: openTask }))
+            onCreated: task => {
+              injectionQueueRef.current = { scope: JSON.stringify([cwd, dataRoot]), tab: -1,
+                deskTask: { id: task.id, run_id: task.run_id } }
+              home()
+            } }))
           : h('section', { className: 'b03-task-panel', style: { padding: 20 } },
             h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 14 } },
               h('div', null,
                 h('h2', { style: { margin: 0, fontSize: 16, fontWeight: 600, color: '#25292e' } }, '第一步 · 选择分析任务'),
                 h('p', { style: { margin: '4px 0 0', fontSize: 13, color: '#6b7280' } }, '选择一个已完成或已生成用例的分析任务作为打桩起点。')),
-              h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } }, h('span', { style: { fontSize: 12, color: '#6b7280' } }, `共 ${matchedTasks.length} 个任务`), h('button', { type: 'button', className: 'b03-task-action', onClick: home }, '返回打桩任务列表'))),
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } }, h('span', { style: { fontSize: 12, color: '#6b7280' } }, `共 ${matchedTasks.length} 个任务`), h('button', { type: 'button', className: 'b03-task-action', onClick: home }, backLabel))),
             h('input', { type: 'search', className: 'b03-task-search', 'aria-label': '搜索打桩分析任务', placeholder: '搜索分析任务、仓库或范围…', value: taskQuery, onChange: event => setTaskQuery(event.target.value), style: { maxWidth: '100%', width: '100%', boxSizing: 'border-box', marginBottom: 16 } }),
             workbenchError ? h('p', { role: 'alert', style: { color: '#9c2330' } }, workbenchError) : null,
             !workbench ? h('p', { role: 'status', style: { color: '#6b7280' } }, '正在读取分析任务…') : !available.length ? h('div', { className: 'pangea-empty-state' }, h('p', null, '暂无分析任务，请先创建分析。'), h('button', { type: 'button', className: 'b03-task-action b03-task-action-primary', onClick: () => openAnalysisTasks() }, '前往分析任务')) : null,
@@ -7670,7 +7678,7 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'vd-subtle', disabled: refreshBusy, 'aria-busy': refreshBusy,
                 onClick: refreshPage, title: '刷新', 'aria-label': '刷新' }, deskIcon(h, 'refresh')),
               injectionTask ? h('button', { type: 'button', className: 'vd-subtle', onClick: home },
-                deskIcon(h, 'back'), '返回打桩任务列表') : null)),
+                deskIcon(h, 'back'), backLabel) : null)),
           h('div', { className: 'vd-content' }, content))
       }
 
@@ -8137,11 +8145,16 @@ window.__ModuleLoader__.load({
       else if (screen.type === 'coverage-cases') body = renderCoverageCases()
       else if (screen.type === 'execution') body = renderExecutionResults()
       else if (screen.type === 'environment') body = h(LiveVerificationWorkspace, {
-        key: cwd,
+        ExecutionDesk,
+        standaloneEnvironments,
+        key: JSON.stringify([cwd, standaloneEnvironments]),
         cwd,
         visible,
         dataRoot: snapshot?.data_root || workbench?.data_root || '',
-        draft: visible && (!liveVerificationDraft?.workspace || liveVerificationDraft.workspace === cwd) ? liveVerificationDraft : undefined,
+        draft: visible && environmentDraft === standaloneEnvironments &&
+          (!liveVerificationDraft?.workspace || liveVerificationDraft.workspace === cwd) ? liveVerificationDraft : undefined,
+        onOpenEnvironment: patch => ctx.pangea.requestLiveVerification?.(scope, patch),
+        onOpenVerification: patch => ctx.pangea.requestLiveVerification?.(scope, patch),
         onConsumeDraft: ctx?.pangea?.consumeLiveVerificationDraft,
         onOpenInjection: patch => {
           if (patch.runId && patch.openTaskId) ctx?.pangea?.requestFaultInjection?.(scope, patch)
@@ -8192,7 +8205,7 @@ window.__ModuleLoader__.load({
       const resultHeader = resultScreen ? h(React.Fragment, null,
         pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: ['cases', 'coverage-cases'].includes(screen.type) ? '测试用例' : screen.type === 'case' ? '用例详情' : screenTitle, ui: ctx.pangea?.ui, onBack: ['risk', 'case', 'coverage-cases'].includes(screen.type) ? goBack : () => jump('tasks'), backLabel: screen.type === 'case' ? '返回用例' : screen.type === 'risk' ? '返回风险' : '返回任务列表', actions: derivationButton(screen.type === 'case' ? caseById.get(screen.id) : screen.type === 'risk' ? riskById.get(screen.id) : undefined) }), navigation) : null
       if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, h('style', null, panelCss), monitorPersistenceNotice, renderSourceFirstWorkflow())
-      return h('div', { ref: panelRootRef, className: rootClassName, 'data-workflow': groupedScreen, style: rootStyle, role: 'region', 'aria-label': pageMode === 'home' ? 'PANGEA 测试工作台' : pageMode === 'analysis' ? 'PANGEA 分析' : pageMode === 'injection' ? 'PANGEA 代码打桩' : 'PANGEA 真机核验' },
+      return h('div', { ref: panelRootRef, className: rootClassName, 'data-workflow': groupedScreen, style: rootStyle, role: 'region', 'aria-label': pageMode === 'home' ? 'PANGEA 测试工作台' : pageMode === 'analysis' ? 'PANGEA 分析' : pageMode === 'injection' ? 'PANGEA 代码打桩' : standaloneEnvironments ? 'PANGEA 环境管理' : 'PANGEA 真机核验' },
         h('style', null, panelCss),
         taskActionDialog ? h(TaskLifecycleDialog, { state: { ...taskActionDialog, task: taskItems.find(task => task.task_id === taskActionDialog.task.task_id && task.attempt_id === taskActionDialog.task.attempt_id) ?? taskActionDialog.task }, onRefresh: () => { void loadWorkbench({ background: true }) },
           onClose: () => { if (!taskActionDialog.busy) setTaskActionDialog(null) }, onConfirm: () => { void confirmTaskAction() } }) : null,
@@ -8226,6 +8239,12 @@ window.__ModuleLoader__.load({
         available: (_ctx, scope) => Boolean(scope?.cwd),
         component: props => h(PangeaPanel, { ...props, ctx, initialScreen: 'environment', pageMode: 'execution', panelCache }),
       }), 'dsh-pangea-companion: execution page')
+      ctx.effect(() => pangea.registerPage({
+        id: 'environments', title: () => '环境管理', icon, order: 25,
+        available: (_ctx, scope) => Boolean(scope?.cwd),
+        component: props => h(PangeaPanel, { ...props, ctx, initialScreen: 'environment', pageMode: 'execution',
+          standaloneEnvironments: true, panelCache }),
+      }), 'dsh-pangea-companion: environments page')
       ctx.effect(() => pangea.registerPage({
         id: 'agent-runtime', title: () => 'Agent Runtime', icon, order: 30,
         available: () => false,

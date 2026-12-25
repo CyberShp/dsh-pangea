@@ -1,5 +1,6 @@
 import { checkResults, matchCounter } from './request-evidence.js'
 import { openSyncStore, prepareSync, publicationParents, verifyDelivery } from './fault-injection-sync.js'
+import { patchPreview, replacementPreview } from './fault-injection-preview.js'
 import { repositoryOperation } from './repositories/operations.js'
 import { inspectSource, readRepositorySettings, compareSnapshot, readRemoteDefaultBranch } from './repositories/git-source.js'
 import { execFile } from 'node:child_process'
@@ -52,6 +53,9 @@ const cleanError = error => {
 // Per-attempt receipts, in chronological order. The running operation and its
 // record share this small buffer. Only the usual checkpoints write it to disk.
 const ACTIVITY_LIMIT = 80
+// Do not attach source text to the operation or its persisted activity rows.
+const livePreviews = new WeakMap()
+const isConflictLine = value => Number.isSafeInteger(value) && value > 0
 const toolActions = new Set(['读取源码', '搜索源码', '编辑源码', '写入补丁方案', '运行工具'])
 const activityMessages = new Set([
   ...toolActions,
@@ -83,17 +87,23 @@ function safeActivityEvent(event) {
       file.split('/').every(part => part && part !== '.' && part !== '..' &&
         !/^(?:\.git|\.env|\.ssh|id_rsa|id_ed25519)(?:\.|$)|\.(?:pem|p12|key)$|^sk-[\w-]{12}/i.test(part))) row.path = file
   if (activityErrors.has(error)) row.error = error
+  if (row.path && phase === 'composing' && state === 'failed' && ['合并文件修改', '合成补丁'].includes(message) &&
+      row.error === '无法合并文件修改' && isConflictLine(event.conflict_line)) row.conflict_line = event.conflict_line
   return row
 }
 
-function addActivity(record, phase, state, message, repoId, file, error) {
-  const event = safeActivityEvent({ at: new Date().toISOString(), phase, state, message, repo_id: repoId, path: file, error })
+function addActivity(record, phase, state, message, repoId, file, { error, preview, conflict_line } = {}) {
+  const event = safeActivityEvent({ at: new Date().toISOString(), phase, state, message, repo_id: repoId, path: file, error, conflict_line })
   if (!event) return
+  if (preview && event.path) livePreviews.set(event, preview)
   const rows = record.activity ??= []
   const last = rows.at(-1)
   if (last?.state === 'running' && last.phase === phase && last.message === message &&
       last.repo_id === event.repo_id && last.path === event.path) {
-    if (state !== 'running') rows[rows.length - 1] = event
+    if (state !== 'running') {
+      if (!preview && livePreviews.has(last)) livePreviews.set(event, livePreviews.get(last))
+      rows[rows.length - 1] = event
+    }
     return
   }
   // A new observation supersedes the cursor, not evidence that a prior
@@ -104,7 +114,7 @@ function addActivity(record, phase, state, message, repoId, file, error) {
 }
 
 function activityFor(record, phase, repoId) {
-  return (message, state = 'running', file) => addActivity(record, phase, state, message, repoId, file)
+  return (message, state = 'running', file, preview) => addActivity(record, phase, state, message, repoId, file, { preview })
 }
 
 function activityFailure(record, phase, error, reason, stopped = false) {
@@ -122,13 +132,41 @@ function activityFailure(record, phase, error, reason, stopped = false) {
   const current = last?.phase === phase && last.state === 'running' ? last : null
   const fallback = { preparing: '准备源码副本', generating: '生成补丁', validating: '验收补丁', composing: '合成补丁', pushing: '推送个人分支' }
   addActivity(record, phase, stopped ? 'stopped' : 'failed', current?.message || fallback[phase],
-    current?.repo_id || record.failure_repository, current?.path, reason)
+    current?.repo_id || record.failure_repository, current?.path, { error: reason, conflict_line: error?.conflict_line })
 }
 
-function projectActivity(record, operation) {
+function projectPreview(record, rows, events) {
+  // A failed lookup or a new validation must never inherit a previous patch.
+  const seen = new Set()
+  for (let i = events.length - 1; i >= 0 && seen.size < 3; i--) {
+    const row = events[i]
+    if (rows[i]?.message === '重新验收补丁') break
+    if (!row?.path || !['generating', 'validating'].includes(row.phase) ||
+        !['核对补丁原文', '写入补丁'].includes(row.message)) continue
+    const key = row.repo_id + ':' + row.path
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (!['running', 'done', 'failed'].includes(row.state)) continue
+    const current = livePreviews.get(rows[i])
+    if (current) {
+      row.preview = structuredClone(current)
+      continue
+    }
+    if (row.phase !== 'validating' || row.message !== '写入补丁' || row.state !== 'done') continue
+    const repo = Array.isArray(record.repositories) && record.repositories.find(item => item?.repo_id === row.repo_id)
+    if (!Array.isArray(repo?.files) || !repo.files.includes(row.path)) continue
+    const replay = patchPreview(row.path, repo.diff)
+    if (replay && repo.diff_sha256 === hash(repo.diff)) row.preview = replay
+  }
+}
+
+function projectActivity(record, operation, preview = false) {
   const rows = operation?.activity ?? record.activity
   if (Array.isArray(rows)) {
-    record.activity = rows.slice(-ACTIVITY_LIMIT).map(safeActivityEvent).filter(Boolean)
+    const recent = rows.slice(-ACTIVITY_LIMIT)
+    const events = recent.map(safeActivityEvent)
+    if (preview) projectPreview(record, recent, events)
+    record.activity = events.filter(Boolean)
     const last = record.activity.at(-1)
     if (record.status === 'interrupted' && last?.state === 'running') last.state = 'info'
   } else delete record.activity
@@ -318,9 +356,10 @@ async function readSafeRepoFile(root, name) {
 
 // The agent supplies the behavior and exact replacement. The host only checks
 // file boundaries and matching bytes; it never decides whether a fault is useful.
-export async function applyInjectionEdits(repositoryRoot, edits, { dryRun = false, report } = {}) {
+export async function applyInjectionEdits(repositoryRoot, edits, { dryRun = false, report, preview = false } = {}) {
   const root = await realpath(repositoryRoot)
   const staged = new Map()
+  const writes = new Map()
   for (const edit of edits) {
     const name = edit?.path
     report?.('核对补丁原文', 'running', name)
@@ -340,7 +379,11 @@ export async function applyInjectionEdits(repositoryRoot, edits, { dryRun = fals
       if (at < 0 || current.indexOf(before, at + 1) >= 0) throw serviceError(`原文未唯一匹配：${name}；请重新生成此修改`)
       staged.set(name, current.slice(0, at) + after + current.slice(at + before.length))
     }
-    report?.('核对补丁原文', 'done', name)
+    const change = preview && replacementPreview(name, current ?? '', staged.get(name), dryRun)
+    // Multiple sequential edits can move or supersede the first change. Wait
+    // for the actual staged diff before showing that file's final write.
+    if (preview && !dryRun) writes.set(name, writes.has(name) || !change ? null : { ...change, mode: 'write' })
+    report?.('核对补丁原文', 'done', name, change)
   }
   for (const [name, content] of staged) {
     if (IS_CMAKE_FILE.test(name)) {
@@ -352,7 +395,7 @@ export async function applyInjectionEdits(repositoryRoot, edits, { dryRun = fals
   if (dryRun) return [...staged.keys()]
   // Validate every replacement before touching any file in this repository.
   for (const [name, content] of staged) {
-    report?.('写入补丁', 'running', name)
+    report?.('写入补丁', 'running', name, writes.get(name))
     const file = path.join(root, name)
     await mkdir(path.dirname(file), { recursive: true })
     await writeFile(file, content, 'utf8')
@@ -445,6 +488,22 @@ function resolveCmakeAppendConflict(conflictText) {
   return out.join(eol)
 }
 
+// Count lines in Git's merged output, not either input. Only accept complete
+// diff3 blocks bearing our own labels, with no pre-existing marker lines.
+function firstConflictLine(merged, inputs) {
+  const marker = /^[ \t]*(?:<{7}|\|{7}|={7}|>{7})/m
+  if (inputs.some(text => marker.test(text))) return
+  const labels = ['<<<<<<< current', '||||||| base', '=======', '>>>>>>> incoming']
+  let first, next = 0
+  for (const [index, line] of merged.split(/\r?\n/).entries()) {
+    if (!marker.test(line)) continue
+    if (line !== labels[next]) return
+    first ??= index + 1
+    next = (next + 1) % labels.length
+  }
+  if (next === 0) return first
+}
+
 async function mergeFileContent(git, checkout, tmpDir, filePath, { baseContent, oursContent, theirsContent }, signal) {
   if (baseContent === null) {
     if (oursContent === null) return theirsContent
@@ -482,7 +541,9 @@ async function mergeFileContent(git, checkout, tmpDir, filePath, { baseContent, 
         return resolved
       }
     }
-    throw serviceError(`多任务三方合并发生行级冲突：${filePath}；请调整所选任务组合或合并后重新生成`)
+    const error = serviceError(`多任务三方合并发生行级冲突：${filePath}；请调整所选任务组合或合并后重新生成`)
+    if (!cleanMerge) error.conflict_line = firstConflictLine(mergedText, [baseContent, oursContent, theirsContent])
+    throw error
   } finally {
     await Promise.all([scratchFile, baseFile, theirsFile].map(f => rm(f, { force: true }).catch(() => {})))
   }
@@ -1401,6 +1462,7 @@ function buildProgress(build) {
   const problem = repos.find(repo => repo.repo_id && repo.repo_id === build.failure_repository)
     || (build.failure_kind === 'patch_mismatch' && repos.find(repo => repo.failures?.length))
   if (problem?.repo_id) progress.failure_repository = problem.repo_id
+  if (build.failure_kind === 'patch_mismatch' && isConflictLine(build.conflict_line)) progress.conflict_line = build.conflict_line
   if (activeBuildStates.has(build.failure_phase)) progress.failure_phase = build.failure_phase
   if (repos.some(repo => !repo.pushed && repo.push_result === 'unconfirmed')) progress.failure_reason = '推送结果待确认'
   else if (build.status === 'interrupted') progress.failure_reason = '出包任务已中断'
@@ -1524,6 +1586,7 @@ export class FaultInjectionService {
     record.updated_at = new Date().toISOString()
     // Derived projections must not become stale snapshots when a detail record is saved.
     const { latest_attempt, failure_reason, ...persisted } = record
+    if (Array.isArray(record.activity)) persisted.activity = record.activity.map(safeActivityEvent).filter(Boolean)
     await writeTaskStoreFile(path.join(directory, 'task.json'), JSON.stringify(persisted, null, 2) + '\n')
   }
   async saveBuild(directory, build) {
@@ -1572,7 +1635,7 @@ export class FaultInjectionService {
     }
     const operation = this.active.get(key)
     if (operation && !activeBuildStates.has(build.status)) {
-      const { failure_phase, failure_kind, failure_repository, ...retry } = build
+      const { failure_phase, failure_kind, failure_repository, conflict_line, ...retry } = build
       return projectActivity({ ...retry, status: operation.status, error: null }, operation)
     }
     return projectActivity(build, operation)
@@ -1689,7 +1752,7 @@ export class FaultInjectionService {
     }
     return matched
   }
-  async #readTaskRecord(dataRoot, runId, taskId, directory, { overview = false } = {}) {
+  async #readTaskRecord(dataRoot, runId, taskId, directory, { overview = false, preview = false } = {}) {
     // Tasks written before result_saved existed (or aborted right after result.json
     // landed on disk) still expose their saved result for revalidate / reuse.
     const withSavedResult = async value => {
@@ -1715,11 +1778,11 @@ export class FaultInjectionService {
       const operation = this.active.get(this.key(dataRoot, runId, taskId))
       if (operation && !activeStates.has(record.status)) record = { ...record, status: operation.status }
     }
-    return overview ? record : projectActivity(record, this.active.get(this.key(dataRoot, runId, taskId)))
+    return overview ? record : projectActivity(record, this.active.get(this.key(dataRoot, runId, taskId)), preview)
   }
   async read(dataRoot, runId, taskId, { buildIndex = null, activityBuildId } = {}) {
     const directory = await this.directory(dataRoot, runId, taskId)
-    const raw = await this.#readTaskRecord(dataRoot, runId, taskId, directory)
+    const raw = await this.#readTaskRecord(dataRoot, runId, taskId, directory, { preview: !buildIndex })
     const { failure_phase, failure_reason, ...record } = raw
     // Scope the queue inspector to its selected attempt. Reading all builds
     // every second would compete with both the UI and the active writer.
@@ -2237,7 +2300,7 @@ export class FaultInjectionService {
             if (attributes.split('\0')[2] === 'lfs') throw serviceError(`本轮打桩不支持修改 LFS 文件：${edit.path}`)
             fileReport('检查文件属性', 'done', edit.path)
           }
-          await applyInjectionEdits(repo.path, edits, { dryRun: true, report: fileReport })
+          await applyInjectionEdits(repo.path, edits, { dryRun: true, report: fileReport, preview: true })
         }
         report('预检生成结果', 'done')
       }
@@ -2254,7 +2317,7 @@ export class FaultInjectionService {
           if (record.status !== 'generating' || record.result_saved || signal.aborted || !toolActions.has(event?.message)) return
           const repo = record.repositories.find(item => item.repo_id === event.repo_id)
           addActivity(record, 'generating', event.state, event.message, repo?.repo_id,
-            event.path, event.state === 'failed' ? '工具执行失败' : undefined)
+            event.path, { error: event.state === 'failed' ? '工具执行失败' : undefined })
         },
         onStarted: async session => {
           report('执行器已启动', 'info')
@@ -2326,7 +2389,7 @@ export class FaultInjectionService {
       // Validate all repositories before staging the first one.
       for (const repo of record.repositories) {
         const edits = generated.edits.filter(edit => edit.repo_id === repo.repo_id)
-        try { await applyInjectionEdits(repo.path, edits, { dryRun: true, report: activityFor(record, 'validating', repo.repo_id) }) }
+        try { await applyInjectionEdits(repo.path, edits, { dryRun: true, report: activityFor(record, 'validating', repo.repo_id), preview: true }) }
         catch (error) { throw serviceError('复用的结果与当前源码不一致：' + error.message + '。请用“参考上次结果重新生成”') }
       }
       record.notices.push('已在隔离副本上试应用通过。请重新构建并核验，本次不继承历史实测结论。')
@@ -2355,7 +2418,7 @@ export class FaultInjectionService {
         report('检查文件属性', 'done', edit.path)
       }
       let files
-      try { files = await applyInjectionEdits(repo.path, edits, { report }) }
+      try { files = await applyInjectionEdits(repo.path, edits, { report, preview: true }) }
       catch (error) {
         if (record.reused_from && /未唯一匹配|新文件已存在/.test(error.message)) error.message = `复用的结果与当前源码不一致：${error.message}。请用“参考上次结果重新生成”，执行器只需重新定位变化的位置`
         throw error
@@ -2399,7 +2462,8 @@ export class FaultInjectionService {
         await this.save(directory, record)
         throw error
       }
-      return record
+      // Drop projections from the previous read before returning this pass.
+      return projectActivity(record, null, true)
     })
   }
   async exclusive(dataRoot, runId, taskId, callback) {
@@ -2764,6 +2828,7 @@ export class FaultInjectionService {
         delete build.failure_phase
         delete build.failure_kind
         delete build.failure_repository
+        delete build.conflict_line
         delete build.current_repository
         build.status = 'composing'
       }
@@ -2933,13 +2998,15 @@ export class FaultInjectionService {
                 } catch (applyErr) {
                   opSignal.throwIfAborted()
                   activityFailure(build, 'composing', applyErr, '无法合并文件修改')
-                  firstFailure ??= build.activity.at(-1)
+                  const failure = build.activity.at(-1)
+                  firstFailure ??= failure
                   const overlaps = [...new Set(edits.flatMap(edit => {
                     const norm = posixPath(edit?.path || '')
                     return (touchedBy.get(norm) || []).map(other => `「${other.name || other.id}」（${norm}）`)
                   }))]
                   const overlapHint = overlaps.length ? `；与已应用的打桩任务修改同一文件冲突：${overlaps.join('、')}` : ''
                   repo.failures.push({
+                    ...(failure.conflict_line && { conflict_line: failure.conflict_line }),
                     task_id: entry.record.id,
                     run_id: entry.record.run_id,
                     name: entry.record.name || entry.record.id,
@@ -2962,10 +3029,11 @@ export class FaultInjectionService {
             build.failure_phase = 'composing'
             build.failure_kind = 'patch_mismatch'
             build.failure_repository = failedRepos[0].repo_id
+            if (firstFailure?.conflict_line) build.conflict_line = firstFailure.conflict_line
             build.status = 'failed'
             if (build.activity.at(-1) !== firstFailure) {
               addActivity(build, 'composing', 'failed', '合成补丁', build.failure_repository,
-                firstFailure?.path, firstFailure?.error || '有补丁未能合入本次出包')
+                firstFailure?.path, { error: firstFailure?.error || '有补丁未能合入本次出包', conflict_line: firstFailure?.conflict_line })
             }
             const details = failedRepos.flatMap(repo => repo.failures.map(item => `${repo.repo_id} · 任务「${item.name}」：${item.error}`))
             build.error = `共有 ${details.length} 项补丁失配，本次未生成提交且未推送：\n${details.join('\n')}`

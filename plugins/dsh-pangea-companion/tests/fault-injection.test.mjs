@@ -7,6 +7,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { FaultInjectionService, injectionGit, applyInjectionEdits } from '../src/fault-injection.js'
+import { patchPreview, replacementPreview } from '../src/fault-injection-preview.js'
 import { createInjectionGenerator } from '../src/fault-injection-agent.js'
 import { MULTILINE_GATE_COMMIT_TEMPLATE, DEFAULT_INTRANET_COMMIT_REGEX } from '../src/fault-injection-candidates.js'
 
@@ -343,6 +344,7 @@ test('advancing the remote source branch fails overall build without committing 
   assert.equal(mismatch.repo_id, 'target')
   assert.equal(mismatch.message, '合并文件修改')
   assert.equal(mismatch.error, '无法合并文件修改')
+  assert.equal(mismatch.conflict_line, 8)
   assert.equal(failedBuild.repositories[0].applied.length, 1)
   assert.equal(failedBuild.repositories[0].applied[0].task_id, taskA.id)
   assert.equal(failedBuild.repositories[0].failures.length, 1)
@@ -381,9 +383,53 @@ test('two tasks modifying overlapping lines fail build with overlap attribution 
   assert.equal(failed.repositories[0].failures.length, 1)
   assert.equal(failed.repositories[0].failures[0].task_id, second.id)
   assert.ok(failed.activity.some(row => row.message === '合并文件修改' && row.state === 'failed' && row.path === 'main.c'))
+  assert.equal(failed.activity.at(-1).conflict_line, 5)
+  const detail = await service.read(f.dataRoot, f.run.run_id, second.id, { activityBuildId: failed.id })
+  assert.equal(detail.latest_attempt.activity.at(-1).conflict_line, 5)
+  assert.equal(detail.latest_attempt.conflict_line, 5)
+  assert.doesNotMatch(JSON.stringify(detail.latest_attempt), /<<<<<<<|>>>>>>>|return -1/)
   assert.match(failed.repositories[0].failures[0].error, /与已应用的打桩任务修改同一文件冲突.*桩任务一/)
   assert.equal(failed.repositories[0].commit, null)
   assert.equal(await injectionGit(remote, ['rev-parse', 'refs/heads/personal']), initialRemoteHead)
+})
+
+test('conflict line uses the first verified diff3 block, ignores input markers and clears stale positions on retry', async t => {
+  const f = await fixture(t)
+  let incomplete = false
+  const service = new FaultInjectionService({
+    git: async (cwd, args, signal) => {
+      if (incomplete && args[0] === 'merge-file') {
+        await writeFile(args.at(-3), '<<<<<<< current\nprivate fragment\n||||||| base\n')
+        throw new Error('incomplete merge')
+      }
+      return injectionGit(cwd, args, signal)
+    },
+    generate: async ({ record }) => makeResult(record, [{
+      repo_id: 'target', path: 'main.c',
+      before: 'int step_alpha(const char *faults) {\n  return 0;\n}',
+      after: 'int step_alpha(const char *faults) {\n' +
+        (record.name === 'marker' ? '<<<<<<< current\nprivate fragment\n||||||| base\n=======\n>>>>>>> incoming\n' : '') +
+        '  return ' + (record.name === 'one' ? '-1' : '-2') + ';\n}',
+    }]),
+  })
+  t.after(() => service.dispose())
+  const items = []
+  for (const name of ['one', 'two', 'marker']) {
+    const task = await service.start({ ...f, input: { ...f.input, name } })
+    await wait(service)
+    items.push({ run_id: f.run.run_id, task_id: task.id })
+  }
+  const failed = await service.build(f.dataRoot, { items })
+  assert.equal(failed.status, 'failed')
+  assert.deepEqual(failed.repositories[0].failures.map(row => row.conflict_line), [5, undefined])
+  assert.deepEqual(failed.activity.filter(row => row.state === 'failed').map(row => row.conflict_line), [5, undefined, 5])
+  assert.equal(failed.activity.at(-1).message, '合成补丁')
+  assert.equal(failed.conflict_line, 5)
+  assert.doesNotMatch(JSON.stringify(failed), /private fragment|<<<<<<<|>>>>>>>/)
+  incomplete = true
+  const retried = await service.build(f.dataRoot, { build_id: failed.id })
+  assert.equal(retried.status, 'failed')
+  assert.doesNotMatch(JSON.stringify(retried), /conflict_line|private fragment|<<<<<<<|>>>>>>>/)
 })
 
 // §7 #6: Non-fast-forward on remote personal branch is rejected without --force, and retry re-synthesizes on new remote head
@@ -744,6 +790,111 @@ test('an interrupted generation cannot be included in a build', async t => {
   await service.save(await service.directory(f.dataRoot, f.run.run_id, task.id), record)
   assert.equal((await service.read(f.dataRoot, f.run.run_id, task.id)).status, 'interrupted')
   await assert.rejects(service.build(f.dataRoot, { items: [{ run_id: f.run.run_id, task_id: task.id }] }), /完整生成/)
+})
+
+test('patch preview distinguishes dry runs from isolated writes and never persists source in activity', async t => {
+  const f = await fixture(t)
+  let inspect, preflight, written
+  const service = new FaultInjectionService({
+    generate: async ({ record, validateOutput, onActivity }) => {
+      inspect = () => service.read(f.dataRoot, f.run.run_id, record.id, { activityBuildId: '' })
+      onActivity({ message: '编辑源码', path: 'main.c', repo_id: 'target', state: 'done', preview: { before: ['forged'] } })
+      const result = generated(record)
+      await validateOutput(result)
+      preflight = await inspect()
+      assert.equal(await readFile(path.join(record.repositories[0].path, 'main.c'), 'utf8'), original)
+      return result
+    },
+    git: async (cwd, args, signal) => {
+      if (args[0] === 'add' && args.includes('main.c')) {
+        written = await inspect()
+        assert.equal(await readFile(path.join(cwd, 'main.c'), 'utf8'), instrumented)
+      }
+      return injectionGit(cwd, args, signal)
+    },
+  })
+  t.after(() => service.dispose())
+  const task = await service.start(f)
+  await wait(service)
+  const ready = await inspect()
+  assert.equal(ready.status, 'ready', ready.error)
+  const change = { line: 5, before: [], after: [instrumented.split('\n')[4]], truncated: true }
+  const preview = ({ activity }) => activity.filter(row => row.preview)
+  assert.deepEqual(preview(preflight).map(row => row.preview), [{ ...change, mode: 'preflight' }])
+  assert.ok(!preflight.activity.some(row => row.message === '写入补丁'))
+  for (const snapshot of [written, ready]) {
+    const [row] = preview(snapshot)
+    assert.equal(preview(snapshot).length, 1)
+    assert.equal(row.message, '写入补丁')
+    assert.equal(row.state, 'done')
+    assert.equal(row.path, 'main.c')
+    assert.deepEqual(row.preview, { ...change, mode: 'write' })
+  }
+  assert.equal(await readFile(path.join(f.repositories[0].source_path, 'main.c'), 'utf8'), original)
+  const directory = await service.directory(f.dataRoot, f.run.run_id, task.id)
+  await service.save(directory, ready)
+  const disk = JSON.parse(await readFile(path.join(directory, 'task.json'), 'utf8'))
+  assert.doesNotMatch(JSON.stringify(disk.activity), /preview|strchr|forged/)
+  assert.doesNotMatch(JSON.stringify(await service.listWorkspace(f.dataRoot, { overview: true })), /preview|strchr|forged/)
+  assert.deepEqual(preview(await inspect()), preview(ready))
+  const again = await service.revalidate(f.dataRoot, f.run.run_id, task.id)
+  const boundary = again.activity.findLastIndex(row => row.message === '重新验收补丁')
+  assert.ok(boundary >= 0)
+  assert.equal(preview(again).length, 1)
+  assert.ok(again.activity.findIndex(row => row.preview) > boundary)
+  disk.activity.find(row => row.message === '写入补丁').preview = { before: ['forged'] }
+  disk.repositories[0].diff_sha256 = 'incorrect'
+  await writeFile(path.join(directory, 'task.json'), JSON.stringify(disk))
+  assert.deepEqual(preview(await inspect()), [])
+})
+
+test('patch preview limits replay to three distinct files and never crosses revalidation', async t => {
+  const f = await fixture(t)
+  const files = ['alpha.h', 'beta.h', 'gamma.h']
+  const service = new FaultInjectionService({
+    generate: async ({ record }) => makeResult(record, [
+      ...generated(record).edits,
+      ...files.map((file, index) => ({ repo_id: 'target', path: file, before: null, after: 'int value_' + index + ' = 0;\n' })),
+    ]),
+  })
+  t.after(() => service.dispose())
+  const task = await service.start(f)
+  await wait(service)
+  const read = () => service.read(f.dataRoot, f.run.run_id, task.id)
+  const ready = await read()
+  assert.equal(ready.status, 'ready', ready.error)
+  const previews = async () => (await read()).activity.filter(row => row.preview)
+  assert.deepEqual((await previews()).map(row => row.path), files)
+  assert.deepEqual((await previews()).map(row => row.preview.after[0]), files.map((_, i) => 'int value_' + i + ' = 0;'))
+  const directory = await service.directory(f.dataRoot, f.run.run_id, task.id)
+  const at = new Date().toISOString()
+  ready.activity.push({ at, phase: 'validating', state: 'failed', message: '核对补丁原文', repo_id: 'target', path: files[2] })
+  await service.save(directory, ready)
+  assert.deepEqual((await previews()).map(row => row.path), files.slice(0, 2))
+  ready.activity.push({ at, phase: 'validating', state: 'info', message: '重新验收补丁' })
+  await service.save(directory, ready)
+  assert.deepEqual(await previews(), [])
+})
+
+test('patch preview uses bounded exact changes and suppresses sensitive or ambiguous patches', () => {
+  const change = replacementPreview('src/queue.c', 'init();\r\n  return 0;\r\n', 'init();\r\n  return -1;\r\n', false)
+  assert.deepEqual(change, { line: 2, before: ['  return 0;'], after: ['  return -1;'], mode: 'check' })
+  const patch = ['diff --git a/src/queue.c b/src/queue.c', 'index 00..11 100644', '--- a/src/queue.c', '+++ b/src/queue.c',
+    '@@ -1,2 +1,2 @@', ' init();', '-  return 0;', '+  return -1;'].join('\n')
+  assert.deepEqual(patchPreview('src/queue.c', patch), { ...change, mode: 'write' })
+  assert.equal(patchPreview('other.c', patch), undefined)
+  assert.equal(patchPreview('src/queue.c', patch + '\n' + patch), undefined)
+  assert.equal(patchPreview('src/queue.c', patch + 'x'.repeat(300000)), undefined)
+  for (const file of ['../secret.c', 'config/api_keys.h', 'src/auth.c', 'src/.env.js', 'secrets.ini', '/source.c']) {
+    assert.equal(replacementPreview(file, 'return 0;', 'return 1;', false), undefined)
+  }
+  for (const line of ['password = 123456;', 'token = abc;', 'return getenv("PANGEA_FI");',
+    '/* user prompt */', 'return 0; /* comment */', 'return private_key;', 'printf("hit:A");', 'return \u202e;', 'x'.repeat(140) + '();']) {
+    assert.equal(replacementPreview('src/queue.c', 'return 0;', line, false), undefined)
+    assert.equal(patchPreview('src/queue.c', patch.replace('  return -1;', line)), undefined)
+  }
+  const insert = replacementPreview('src/queue.c', '', 'f();\ng();\nh();\nj();', true)
+  assert.deepEqual(insert, { line: 1, before: [], after: ['f();', 'g();', 'h();'], mode: 'preflight', truncated: true })
 })
 
 test('task and build activity exposes live file work, persists receipts and stays out of overview', async t => {
@@ -1374,6 +1525,8 @@ test('WP1.3: multi-task build three-way merges overlapping CMakeLists.txt append
   })
   assert.equal(conflictBuild.status, 'failed')
   assert.match(conflictBuild.error, /行级冲突.*CMakeLists\.txt/)
+  assert.equal(conflictBuild.activity.at(-1).conflict_line, 1)
+  assert.ok(!built.activity.some(row => row.conflict_line))
 })
 
 test('WP1.4: build fast-forward pushes directly onto remote personal branch even when remote has other commits', async t => {

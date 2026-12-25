@@ -26,6 +26,7 @@ import { createLaunchLogStore } from './launch-log.js'
 import { createAcpSettingsStore } from './acp-settings.js'
 import { discoverAgentModels, requireAgentModel, requireExternalAnalysisProvider } from './agent-models.js'
 import { EnvironmentStore } from './execution/environment.js'
+import { ManualTopologyStore } from './execution/manual-topology.js'
 import { PangeaSshRuntime } from './execution/ssh.js'
 import { createSshMcpGateway } from './ssh-mcp.js'
 import { LiveVerificationService, createLiveVerificationRunner, createLiveSkillLearner, directRiskSummary } from './live-verification.js'
@@ -51,7 +52,7 @@ import { inspectSource, configureRepository } from './repositories/git-source.js
 import { importRepository, invalidateRepositoryStatusCache, reimportRepository, repositoryStatus } from './repositories/import.js'
 import { scopeTree, validateScope, validateRelatedRoots, previewScope, confirmScope, previewTestTools, confirmTestTools } from './repositories/scope.js'
 import { FaultInjectionService } from './fault-injection.js'
-import { activitySnapshot } from './verification-activity.js'
+import { activitySnapshot, verificationReceipts } from './verification-activity.js'
 import { singleVerificationScope } from './single-verification.js'
 import { summarizeRunVerifications } from './fault-injection-summary.js'
 import { createInjectionGenerator } from './fault-injection-agent.js'
@@ -67,6 +68,7 @@ const EXPORT_API_PATH = '/api/pangea-companion/export'
 const CASE_REVIEW_API_PATH = '/api/pangea-companion/case-reviews'
 const FAULT_INJECTION_API_PATH = '/api/pangea-companion/fault-injection'
 const ENVIRONMENT_API_PATH = '/api/pangea-companion/environments'
+const MANUAL_TOPOLOGY_API_PATH = '/api/pangea-companion/manual-topology'
 const LIVE_VERIFICATION_API_PATH = '/api/pangea-companion/live-verification'
 const WORKBENCH_API_PATH = '/api/pangea-companion/workbench'
 const LAUNCH_LOG_API_PATH = '/api/pangea-companion/launch-log'
@@ -394,6 +396,29 @@ async function launchLogRouteHandler(req, res, launchLogs) {
   }
 }
 
+export async function manualTopologyRouteHandler(req, res, store) {
+  if (!sameOriginBrowserRequest(req)) return json(res, 403, { status: 'error', error: 'same-origin-browser-request-required' })
+  if (req.method !== 'GET' && req.method !== 'POST') return json(res, 405, { status: 'error', error: 'method-not-allowed' })
+  let input
+  if (req.method === 'POST') {
+    try {
+      // A multibyte port or device name can span several request chunks.
+      req.setEncoding?.('utf8')
+      input = await requestJson(req)
+    } catch (error) {
+      const message = error.message === 'request body is too large' ? '接线数据过大' : '接线数据格式有误'
+      return json(res, 400, { status: 'error', error: message })
+    }
+  }
+  try {
+    const snapshot = req.method === 'GET' ? await store.read() : await store.save(input)
+    return json(res, 200, { status: 'ok', ...snapshot })
+  } catch (error) {
+    const known = error.statusCode === 400 || error.statusCode === 409
+    return json(res, known ? error.statusCode : 500, { status: 'error', error: known ? error.message : '读写设备与接线数据失败，请检查本地文件及权限' })
+  }
+}
+
 export async function environmentRouteHandler(req, res, store, ssh, liveVerification = null) {
   if (!sameOriginBrowserRequest(req)) return json(res, 403, { status: 'error', error: 'same-origin-browser-request-required' })
   try {
@@ -593,6 +618,12 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       const dataRootParam = url.searchParams.get('data_root') ?? undefined
       const dataRoot = await resolveRoot({ cwd, dataRoot: dataRootParam })
       const view = url.searchParams.get('view')
+      const verifyId = url.searchParams.get('verify_id')
+      if (view === 'receipts') {
+        if (!verifyId) return json(res, 400, { status: 'error', error: '缺少 verify_id' })
+        const { task, transcript } = await service.get(dataRoot, verifyId)
+        return json(res, 200, { status: 'ok', id: task.id, run_id: task.run_id, receipts: verificationReceipts(task, transcript) })
+      }
       if (view === 'case_status' || url.searchParams.get('action') === 'case_status') {
         const { runId, targets: [target] } = await resolveCaseTargets(dataRoot, Object.fromEntries(url.searchParams), readRun)
         const history = (await service.list(dataRoot)).filter(task => task.mode === 'case' && task.run_id === runId
@@ -657,7 +688,6 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
         })).filter(c => c.target_key)
         return json(res, 200, { status: 'ok', run_id: runId, risks, test_cases: testCases })
       }
-      const verifyId = url.searchParams.get('verify_id')
       if (verifyId) {
         const detail = await service.get(dataRoot, verifyId, { recent: view === 'activity' })
         if (view === 'activity') return json(res, 200, {
@@ -2870,6 +2900,7 @@ export function apply(ctx, config = {}) {
   acpSettings.loadIntoEnvironment()
   const launchLocks = new Set()
   const environments = new EnvironmentStore()
+  const topology = new ManualTopologyStore()
   const ssh = new PangeaSshRuntime(environments)
   const liveVerification = new LiveVerificationService({
     environments,
@@ -2955,6 +2986,7 @@ export function apply(ctx, config = {}) {
   const disposeDiagnosticBundleRoute = ctx.webServer.register({ kind: 'exact', path: DIAGNOSTIC_BUNDLE_API_PATH, handler: diagnosticBundleRouteHandler })
   const disposeLaunchLogRoute = ctx.webServer.register({ kind: 'exact', path: LAUNCH_LOG_API_PATH, handler: (req, res) => launchLogRouteHandler(req, res, launchLogs) })
   const disposeEnvironmentRoute = ctx.webServer.register({ kind: 'exact', path: ENVIRONMENT_API_PATH, handler: (req, res) => environmentRouteHandler(req, res, environments, ssh, liveVerification) })
+  const disposeTopologyRoute = ctx.webServer.register({ kind: 'exact', path: MANUAL_TOPOLOGY_API_PATH, handler: (req, res) => manualTopologyRouteHandler(req, res, topology) })
   const disposeLiveVerificationRoute = ctx.webServer.register({ kind: 'exact', path: LIVE_VERIFICATION_API_PATH, handler: (req, res) => liveVerificationRouteHandler(req, res, liveVerification, faultInjection, ctx) })
   const disposeAcpSettingsRoute = ctx.webServer.register({ kind: 'exact', path: ACP_SETTINGS_API_PATH, handler: (req, res) => acpSettingsRouteHandler(req, res, acpSettings, ctx) })
   const jobs = ctx.jobs ?? ctx.get?.('jobs')
@@ -2975,6 +3007,7 @@ export function apply(ctx, config = {}) {
     disposeLiveVerificationRoute()
     disposeAcpSettingsRoute()
     disposeEnvironmentRoute()
+    disposeTopologyRoute()
     disposeLaunchLogRoute()
     disposeDiagnosticBundleRoute()
     disposeSourceRoute()

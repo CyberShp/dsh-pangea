@@ -11,6 +11,8 @@ import { LiveActivity, reportGatewayActivity } from '../src/live-activity.js'
 import { LiveVerificationService } from '../src/live-verification.js'
 import { callGateway } from '../src/live-verification-cli.mjs'
 import { loadPangeaVerify } from '../src/pangea-verify-bridge.js'
+import { receiptOperation } from '../src/verification-operations.js'
+import { activitySnapshot } from '../src/verification-activity.js'
 
 const engine = await loadPangeaVerify()
 const probe = [
@@ -98,6 +100,7 @@ for (const gateway of ['legacy', 'unified CLI', 'unified MCP', 'unified without 
       assert.equal(task.activity.length, 1)
       const [item] = task.activity
       assert.equal(item.phase, phase)
+      assert.equal(item.target, 'host')
       assert.equal(item.state, 'running')
       assert.ok(item.message)
       assert.equal(new Date(item.at).toISOString(), item.at)
@@ -109,7 +112,6 @@ for (const gateway of ['legacy', 'unified CLI', 'unified MCP', 'unified without 
       assert.doesNotMatch(files.join(''), /PRIVATE/)
       if (phase === 'running') {
         assert.equal(item.message, '检查多路径状态')
-        assert.equal(item.target, 'host')
         assert.equal(item.command, 'multipath -ll')
         item.message = 'modified'
         assert.equal((await service.get(dataRoot, id)).task.activity[0].message, '检查多路径状态')
@@ -122,13 +124,124 @@ for (const gateway of ['legacy', 'unified CLI', 'unified MCP', 'unified without 
       gate.release.resolve()
     }
     await done
-    const { task } = await service.get(dataRoot, id)
+    const { task, transcript } = await service.get(dataRoot, id)
     assert.equal(task.status, 'failed')
     assert.equal(task.failure_stage, 'running')
     assert.equal(task.error, 'PRIVATE-FAILURE')
     assert.equal(task.cleanup.status, 'failed')
     assert.deepEqual(task.activity, [])
     assert.deepEqual(seen, ['preflight', 'running', 'cleanup'])
+    assert.deepEqual(transcript.map(row => [row.phase, row.target, row.command_id]), [
+      ['preflight', 'host', 'cmd-0001'], ['worker', 'host', 'cmd-0002'], ['cleanup', 'host', 'cmd-0003'],
+    ])
+    assert.equal(receiptOperation(transcript[0]), '检查连接与网络配置')
+    assert.equal(receiptOperation(transcript[2]), '执行已登记的恢复操作')
+  })
+}
+
+for (const unified of [false, true]) {
+  const skip = unified && !engine && !process.env.PANGEA_VERIFY_ROOT && 'requires the pinned pangea-verify checkout'
+  const name = (unified ? 'unified' : 'legacy') + ' tracks two devices, background jobs and cleanup from real receipts'
+  test(name, { skip, timeout: 15000 }, async t => {
+    const dataRoot = await mkdtemp(path.join(tmpdir(), 'device-activity-'))
+    const phases = ['both', 'read', 'stop', 'restoreArray', 'restoreHost', 'post']
+    const gates = Object.fromEntries(phases.map(key => [key, { entered: Promise.withResolvers(), resume: Promise.withResolvers() }]))
+    const pause = async key => {
+      gates[key].entered.resolve()
+      await gates[key].resume.promise
+    }
+    let probes = 0, checks = 0
+    const exec = async (_, command) => {
+      let stdout = ''
+      if (command.includes('PANGEA_PREFLIGHT_OK')) {
+        if (++probes === 2) gates.both.entered.resolve()
+        await gates.both.resume.promise
+        stdout = probe
+      } else if (command.startsWith('pidof ')) {
+        if (++checks === 2) await pause('post')
+        stdout = '4321'
+      } else await pause(command === 'echo array-cleanup' ? 'restoreArray' : 'restoreHost')
+      return { success: true, exit_code: 0, stdout }
+    }
+    const job = { job_id: 'PRIVATE-JOB', target: 'array', running: true, exit_code: null }
+    const start = async () => job
+    const read = async () => { await pause('read'); return job }
+    const stop = async () => { await pause('stop'); return { ...job, running: false, stopped: true, exit_code: 0 } }
+    if (unified) {
+      const methods = { exec, startBackground: start, readBackground: read, stopBackground: stop,
+        openNodeClient: () => assert.fail('unexpected connection') }
+      for (const [name, mock] of Object.entries(methods)) t.mock.method(engine.mod.SshTransport.prototype, name, mock)
+    }
+    const service = new LiveVerificationService({
+      environments: { get: async () => ({
+        id: 'fixture', host: { ip: '192.0.2.8', username: 'fixture' }, array: { ip: '192.0.2.9', username: 'fixture' },
+      }) },
+      ssh: unified ? { createSession: () => assert.fail('legacy path') } : { exec, start, read, stop },
+      runWorker: async ({ gatewayConfigPath }) => {
+        const call = (route, body) => callGateway(route, body, gatewayConfigPath)
+        await call('/register-cleanup', { items: [
+          { target: 'host', command: 'lsblk PRIVATE-RESTORE', description: 'PRIVATE-HOST' },
+          { target: 'array', command: 'echo array-cleanup', description: 'PRIVATE-ARRAY' },
+        ] })
+        const { job_id } = await call('/bg-start', { target: 'array', command: 'echo PRIVATE-BACKGROUND' })
+        // An untrusted target on the read/stop request cannot override the start receipt.
+        await call('/bg-read', { job_id, target: 'host' })
+        await call('/bg-stop', { job_id, target: 'host' })
+        throw new Error('controlled worker failure')
+      },
+    })
+    t.after(async () => {
+      for (const gate of Object.values(gates)) gate.resume.resolve()
+      await service.dispose()
+      await rm(dataRoot, { recursive: true, force: true })
+    })
+    const { id } = await service.start({
+      dataRoot, mode: 'case', environment_id: 'fixture', target_process: 'fixture-daemon',
+      targets: [{ target_key: 'CASE', steps: [{ action: '核对设备状态' }] }],
+    })
+    const [{ done }] = service.active.values()
+    for (const key of phases) {
+      const gate = gates[key]
+      await Promise.race([gate.entered.promise, done])
+      const { task, transcript } = await service.get(dataRoot, id, { recent: true })
+      const active = task.activity
+      assert.equal(active.length, key === 'both' ? 2 : 1, key + ' ' + task.error)
+      assert.doesNotMatch(JSON.stringify(active), /PRIVATE|fixture|192\.0\.2/)
+      const { groups } = activitySnapshot('live', task, transcript)
+      const current = groups.flat().filter(row => row.state === 'running')
+      assert.deepEqual(current.map(row => row.target).sort(), active.map(row => row.target).sort())
+      assert.doesNotMatch(JSON.stringify(groups), /PRIVATE|fixture|192\.0\.2/)
+      if (key === 'both') {
+        assert.deepEqual(active.map(row => row.target).sort(), ['array', 'host'])
+      } else if (key === 'restoreArray' && unified) {
+        assert.equal(active[0].target, undefined, 'the gateway has not yet distinguished the two pending devices')
+      } else if (key === 'restoreHost') {
+        assert.equal(active[0].target, 'host')
+        assert.equal(active[0].command, 'lsblk')
+      } else assert.equal(active[0].target, 'array', key)
+      if (key === 'read' || key === 'stop') {
+        const scratch = path.join(dataRoot, '.pangea', 'live-verification', id, 'scratch')
+        assert.doesNotMatch((await readdir(scratch)).join(''), /PRIVATE/)
+      }
+      gate.resume.resolve()
+    }
+    await done
+    const { task, transcript } = await service.get(dataRoot, id, { recent: true })
+    assert.deepEqual(task.activity, [])
+    assert.equal(task.cleanup.status, 'ok')
+    assert.deepEqual(transcript.filter(row => row.phase === 'worker').map(row => [row.kind, row.target]),
+      [['bg-start', 'array'], ['bg-read', 'array'], ['bg-stop', 'array']])
+    assert.deepEqual(transcript.filter(row => row.phase === 'cleanup').map(row => row.target), ['array', 'host'])
+    assert.equal(receiptOperation(transcript.at(-1)), '复查阵列进程')
+    assert.equal(transcript.at(-1).command_id, task.cleanup.post_check.command_id)
+    const { groups } = activitySnapshot('live', task, transcript)
+    for (const entry of transcript) {
+      const receipt = groups.flat().find(row => row.note.includes(entry.command_id))
+      assert.equal(receipt.target, entry.target)
+      assert.equal(receipt.context, entry.target === 'host' ? '主机' : '阵列')
+      if (entry.phase !== 'worker') assert.equal(receipt.message, receiptOperation(entry))
+    }
+    assert.doesNotMatch(JSON.stringify(groups), /PRIVATE|fixture|192\.0\.2/)
   })
 }
 

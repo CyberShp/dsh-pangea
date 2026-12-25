@@ -1022,6 +1022,12 @@ function cleanupSummary(cleanup) {
   return result
 }
 
+// Cancellation is still active while the host restores the environment.
+// Derive this flag for readers only, so it cannot survive the final save.
+function cancelling(task) {
+  return task.status === 'running' && task.execution_stage === 'cleanup' && task._pending_terminal_status === 'cancelled'
+}
+
 function verificationSummary(task) {
   const text = value => typeof value === 'string' ? value.slice(0, 240) : ''
   const environmentId = task.environment?.id || task.environment_id
@@ -1038,6 +1044,7 @@ function verificationSummary(task) {
     environment: environmentId || environmentName ? { id: environmentId, name: environmentName } : null,
     ...(EXECUTION_STAGES.has(task.execution_stage) ? { execution_stage: task.execution_stage } : {}),
     ...(EXECUTION_STAGES.has(task.failure_stage) ? { failure_stage: task.failure_stage } : {}),
+    ...(cancelling(task) ? { cancelling: true } : {}),
     progress: task.progress ? {
       stage: task.progress.stage, message: text(task.progress.message),
       ...(hasStep ? { step_index, step_count } : {}),
@@ -1795,9 +1802,10 @@ export class LiveVerificationService {
     const task = await this.readRecord(dataRoot, verifyId)
     const transcript = await this.readTranscript(dataRoot, verifyId, { recent })
     await this.readCaseProgress(dataRoot, verifyId, task)
+    if (cancelling(task)) task.cancelling = true
     const active = this.active.get(`${path.resolve(dataRoot)}\0${verifyId}`)
     task.activity = task.id === verifyId && ACTIVE_STATUSES.has(task.status) && active?.activity
-      ? await active.activity.read(task.execution_stage) : []
+      ? await active.activity.read(task.execution_stage, verifyId, transcript) : []
     return { task, transcript }
   }
 
@@ -2063,7 +2071,7 @@ export class LiveVerificationService {
     }
     const onFailure = error => {
       // Record the triggering phase before either gateway enters its finally block.
-      if (record.environment_block || !signal.aborted) record.failure_stage = record.execution_stage
+      record.failure_stage = record.execution_stage
       if (record.environment_block) {
         record._pending_terminal_status = 'blocked'
         const { reason, command_id } = record.environment_block
@@ -2203,6 +2211,7 @@ export class LiveVerificationService {
       const targetKeys = [...byKey.keys()]
       const requireNonZeroHits = record.mode === 'fault_injection' && Array.isArray(points) && points.length > 0
       const validation = { mode: record.mode, targets, targetKeys, verifyId: record.id, validCommandIds, requireNonZeroHits }
+      workerSignal.throwIfAborted()
       record.execution_stage = 'running'
       record.progress = { stage: 'running', message: ordinary ? '正在按原用例核验' : '正在执行真机核验' }
       await this.saveRecord(dataRoot, record)
@@ -2249,9 +2258,11 @@ export class LiveVerificationService {
     }
     const beginCleanup = async () => {
       if (record.preflight?.ok) {
-        // A worker may have reported a step before failing. This is its last
-        // observed position, not proof that this particular step failed.
+        // Keep the last reported position across failure or cancellation.
+        // It does not prove that this particular step failed.
         if (ordinary && record.failure_stage === 'running') await this.readCaseProgress(dataRoot, record.id, record)
+        // A preflight probe can finish successfully after cancellation.
+        record.status = 'running'
         record.execution_stage = 'cleanup'
         record.progress = { ...record.progress, stage: 'cleanup', message: '正在清理本次资源并核对环境' }
         await this.saveRecord(dataRoot, record).catch(() => {})
@@ -2376,7 +2387,7 @@ export class LiveVerificationService {
         if (pvSession) {
           if (record.preflight?.ok) {
             await beginCleanup()
-            const cleanupReport = await activity.during('cleanup', { message: '处理待恢复的操作' },
+            const cleanupReport = await activity.cleanup(record.registered_cleanups,
               () => pvSession.runCleanups({ onlyPending: true })).catch(error => ({
               status: 'failed', steps: [{ ok: false, error: error.message }],
             }))
@@ -2418,6 +2429,7 @@ export class LiveVerificationService {
     let seq = 0
     const validCommandIds = new Set()
     const registeredCleanups = []
+    const backgroundTargets = new Map()
     let { nodes: runtimeNodes, allMgmtIps } = buildRuntimeProtectionState(environment, resolvedHosts, {})
     const sshSessions = {}
     if (typeof this.ssh?.createSession === 'function') {
@@ -2538,17 +2550,17 @@ export class LiveVerificationService {
             }
             const job = await activity.gateway(route, body,
               () => this.ssh.start(alias, cmd, { ownerId: record.id, guard: false, host: resolvedHosts[body.target] || null }))
+            if (job.job_id) backgroundTargets.set(job.job_id, body.target)
             const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, job_id: job.job_id, blocked: false, exit_code: job.exit_code, duration_ms: 0, stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) })
             return respond(200, { ...job, command_id: signed.command_id })
           }
-          if (route === '/bg-read') {
-            const job = await activity.gateway(route, {}, () => this.ssh.read(String(body.job_id || ''), Number(body.wait_ms) || 0))
-            const signed = await appendTranscript({ phase: 'worker', target: 'bg', kind: 'bg-read', job_id: job.job_id, blocked: false, exit_code: job.exit_code, duration_ms: 0, stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) })
-            return respond(200, { ...job, command_id: signed.command_id })
-          }
-          if (route === '/bg-stop') {
-            const job = await activity.gateway(route, {}, () => this.ssh.stop(String(body.job_id || '')))
-            const signed = await appendTranscript({ phase: 'worker', target: 'bg', kind: 'bg-stop', job_id: job.job_id, blocked: false, exit_code: job.exit_code, duration_ms: 0, stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) })
+          if (route === '/bg-read' || route === '/bg-stop') {
+            const id = String(body.job_id || '')
+            // Only the start receipt from this verification binds a job to a device.
+            const target = backgroundTargets.get(id) || 'bg'
+            const job = await activity.gateway(route, { target }, () =>
+              route === '/bg-read' ? this.ssh.read(id, Number(body.wait_ms) || 0) : this.ssh.stop(id))
+            const signed = await appendTranscript({ phase: 'worker', target, kind: route.slice(1), job_id: job.job_id, blocked: false, exit_code: job.exit_code, duration_ms: 0, stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) })
             return respond(200, { ...job, command_id: signed.command_id })
           }
           if (route === '/interactive') {
@@ -2652,7 +2664,7 @@ export class LiveVerificationService {
             continue
           }
           try {
-            const res = await activity.during('cleanup', { target: item.target, message: '执行已登记的恢复操作' },
+            const res = await activity.cleanup([item],
               () => execLogged(item.target, item.command, { timeoutMs: 30_000, guard: true, phase: 'cleanup' }))
             cleanupReport.steps.push({ target: item.target, description: item.description, command_id: res.command_id, ok: res.success, exit_code: res.exit_code })
             if (!res.success) cleanupReport.status = 'failed'

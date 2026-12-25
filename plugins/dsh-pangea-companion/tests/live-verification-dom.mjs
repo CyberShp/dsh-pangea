@@ -134,6 +134,7 @@ const service = new LiveVerificationService({
 let startPostPayload = null
 const fi = new FaultInjectionService()
 const confirmationStatuses = []
+let detailRead
 globalThis.fetch = async (url, options = {}) => {
   const urlStr = String(url)
   if (urlStr.startsWith('/api/pangea-companion/fault-injection')) {
@@ -156,10 +157,14 @@ globalThis.fetch = async (url, options = {}) => {
     await acpSettingsRouteHandler(req, res, { read: async () => ({ version: 1, providers: {} }), save: async v => v }, runtime)
   } else if (urlStr.startsWith('/api/pangea-companion/environments')) {
     await environmentRouteHandler(req, res, envStore, ssh, service)
+  } else if (urlStr.startsWith('/api/pangea-companion/manual-topology')) {
+    return Response.json({ status: 'ok', devices: [], networks: [], revision: 0 })
   } else if (urlStr.startsWith('/api/pangea-companion/live-verification')) {
     const parsed = req.method === 'POST' && options.body ? JSON.parse(options.body) : null
     if (parsed?.action === 'start') startPostPayload = parsed
-    await liveVerificationRouteHandler(req, res, service, fi, runtime, { resolveRoot: async () => dataRoot })
+    const response = liveVerificationRouteHandler(req, res, service, fi, runtime, { resolveRoot: async () => dataRoot })
+    if (req.method === 'GET' && new URL(urlStr, 'http://localhost').searchParams.has('verify_id')) detailRead = response
+    await response
     if (parsed?.action === 'confirm') confirmationStatuses.push(status)
     if (req.method === 'GET' && new URL(urlStr, 'http://localhost').searchParams.get('view') === 'expert') {
       const payload = JSON.parse(body)
@@ -247,16 +252,19 @@ async function seedReview() {
 
 try {
   await seedReview()
-  // Mount without defaultProviderId (matches real Desktop execution page where workbench is not loaded)
+  // 1. Create an encrypted environment on its own page and test its saved connection.
   await act(async () => renderer.render(React.createElement(Workspace, {
     cwd: root,
     dataRoot,
+    standaloneEnvironments: true,
   })))
-
-  // 1. Switch to Environment Management tab, open drawer, and create encrypted direct SSH environment
-  await clickButton('环境管理')
+  assert.ok(container.querySelector('[data-testid="environment-management-workspace"]'))
+  assert.equal(container.querySelector('[role=tablist]'), null)
+  await clickButton('直连配置')
   await clickButton('新增直连环境')
-  await until(() => container.textContent.includes('存储阵列（Array'))
+  await until(() => field('阵列系列'))
+  assert.equal(field('主机系列').value, '')
+  await setControl(field('阵列系列'), 'OceanStor')
   await setInputByLabel('环境名称', '实验室真机 01')
   await setInputByLabel('阵列固件版本', '3.7.2')
   // Array card is first in the drawer (index 0)
@@ -270,16 +278,25 @@ try {
   await setInputByLabel('受保护管理网口', 'mgmt0', 0)
   await clickButton('加密保存环境')
   await until(() => container.textContent.includes('实验室真机 01') && container.textContent.includes('业务口: 192.168.100.21, ens2f0') && container.textContent.includes('空闲'))
+  assert.equal(container.querySelector('.lv-device[data-kind=array]').dataset.series, 'OceanStor')
+  assert.match(container.querySelector('.lv-device[data-kind=array] img').alt, /OceanStor Dorado/)
+  await clickButton('测阵列')
+  await until(() => container.textContent.includes('阵列直连测试成功 (127.0.0.1:' + sshPort + ')'))
   const rawEnvDisk = await readFile(envFile, 'utf8')
   assert.doesNotMatch(rawEnvDisk, /dom-secret/, 'disk must not store plaintext password')
   const parsedEnvDisk = JSON.parse(rawEnvDisk)
   assert.equal(parsedEnvDisk.environments[0].firmware_version, '3.7.2')
+  assert.equal(parsedEnvDisk.environments[0].array.device_series, 'OceanStor')
   assert.deepEqual(parsedEnvDisk.environments[0].array.test_resources.data_ips, ['192.168.100.21'])
   assert.deepEqual(parsedEnvDisk.environments[0].array.test_resources.data_nics, ['ens2f0'])
   assert.deepEqual(parsedEnvDisk.environments[0].array.protected.mgmt_nics, ['mgmt0'])
 
-  // 2. Switch to Tasks tab, open create view, verify real ACP providers & model dropdown + error/refresh recovery
-  await clickButton('核验任务')
+  // 2. Mount verification without a preset provider, as on Desktop before workbench discovery.
+  await act(async () => renderer.render(React.createElement(Workspace, {
+    cwd: root, dataRoot, onOpenEnvironment: () => assert.fail('unexpected navigation'),
+  })))
+  await until(() => container.querySelector('[data-testid="lv-open-trainer-btn"]'))
+  assert.doesNotMatch(container.querySelector('.vd-bar').textContent, /环境管理/)
   assert.ok(container.querySelector('[data-testid="lv-open-trainer-btn"]'), 'trainer button must be visible')
   assert.ok(container.querySelector('[data-testid="lv-knowledge-strip"]'), 'dual-layer knowledge pack strip must be visible')
   assert.match(container.textContent, /真机知识专家|双层知识包/)
@@ -400,6 +417,9 @@ try {
   assert.equal(field('业务结果回执'), null, 'direct risk verification does not require injection evidence')
   await clickButton('更新归档结论')
   await until(() => [...container.querySelectorAll('button')].some(b => b.textContent === '更新归档结论' && !b.disabled))
+  // Confirming a verdict re-enables the detail read. Wait for that response
+  // before examining files so the resulting React updates stay inside act.
+  await act(async () => { await detailRead })
   assert.equal((await service.readRecord(dataRoot, startedRecord.id)).confirmed_verdicts[0].verdict, 'excluded')
   console.log('PASS: LiveVerificationWorkspace React DOM → real ACP provider/model discovery → encrypted env → real ssh2 preflight/worker/cleanup → newest-first paginated transcript → confirm archive')
 
@@ -441,6 +461,7 @@ try {
   assert.equal(confirmationStatuses.length, before)
   await clickButton('确认归档')
   await until(() => container.querySelector('[role="alert"]'))
+  await act(async () => { await detailRead })
   assert.match(container.querySelector('[role="alert"]').textContent, /read-A.*业务/)
   assert.deepEqual(confirmationStatuses.slice(before), [400], 'the API rejected the mismatched quote')
   assert.equal((await service.readRecord(dataRoot, verifyId)).status, 'completed')
@@ -448,6 +469,7 @@ try {
   await setControl(field('业务结果原文'), business)
   await clickButton('确认归档')
   await until(() => container.textContent.includes('更新归档结论'))
+  await act(async () => { await detailRead })
   assert.deepEqual(confirmationStatuses.slice(before), [400, 200])
   const archived = await service.readRecord(dataRoot, verifyId)
   assert.deepEqual(archived.pending_sync_targets, [])

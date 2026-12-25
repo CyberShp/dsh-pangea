@@ -1,3 +1,4 @@
+import { Elapsed, executionScene, motionCss, operationKey } from './verification-motion.js'
 import { activitySnapshot } from './verification-activity.js'
 
 // Only server observations move the cursor. Finish, failure and cleanup are
@@ -21,7 +22,7 @@ export function unmetCases(task) {
 
 export function liveIssue(task) {
   return Boolean(['blocked', 'failed', 'interrupted', 'unreadable'].includes(task.status) ||
-    task.failure_stage || recoveryIssue(task) || unmetCases(task))
+    (task.failure_stage && task.status !== 'cancelled' && !task.cancelling) || recoveryIssue(task) || unmetCases(task))
 }
 
 export function liveProcess(task) {
@@ -31,7 +32,7 @@ export function liveProcess(task) {
   const active = status === 'running' || status === 'preflight'
   const completed = status === 'completed' || status === 'confirmed'
   const awaitingArchive = completed && !ordinary && status !== 'confirmed'
-  const aborted = stopped.includes(status)
+  const aborted = task.cancelling || stopped.includes(status)
   const recovery = recoveryIssue(task)
   const count = unmetCases(task)
   const phase = task.execution_stage || (progress?.stage === 'learning' ? 'preparing' : progress?.stage)
@@ -62,11 +63,11 @@ export function liveProcess(task) {
   if (active) {
     title = running >= 0 ? ['环境预检中', '准备核验中', ordinary ? '正在执行用例' : '正在执行核验', '正在清理环境'][running] : ''
     message = running === 2 && step ? join(batch, step) : progress?.message
-    if (failed >= 0 && running !== failed) message = join(labels[failed] + '失败', cause)
+    if (failed >= 0 && running !== failed) message = join(labels[failed] + (aborted ? '已停止' : '失败'), cause)
     else if (running === 3 && task.error) message = task.error
   } else if (problem >= 0 || liveIssue(task)) {
     if (problem >= 0) {
-      const suffix = aborted ? '中断' : status === 'blocked' ? '受阻'
+      const suffix = status === 'cancelled' ? '已停止' : aborted ? '中断' : status === 'blocked' ? '受阻'
         : recovery && problem === 3 ? '异常' : states[problem] === 'issue' ? '未达预期' : '失败'
       title = labels[problem] + suffix
     }
@@ -161,19 +162,36 @@ export function processTrack(React, model, options) {
   return React.createElement(Track, { ...options, key, React, model })
 }
 
-function Track({ React, model, kind, task, url, build, transcript, visible = true }) {
+const hasIssue = state => ['failed', 'issue', 'stopped'].includes(state)
+
+function Track({ React, model, kind, task, url, build, transcript, visible = true, monitor = false, env, stale = false }) {
   const h = React.createElement
-  const [index, select] = React.useState(null)
+  // Only the selected active task gets a live glance. History stays on demand.
+  const watch = monitor && model.states[model.cursor] === 'running'
+  const problem = model.states.findIndex(hasIssue)
+  const focus = problem < 0 ? model.cursor : problem
+  const [index, select] = React.useState(watch ? focus : null)
+  const [expanded, expand] = React.useState(false)
+  const dismissed = React.useRef(false)
   const [snapshot, setSnapshot] = React.useState(null)
   const [failed, setFailed] = React.useState(false)
   const [retry, reload] = React.useState(0)
   const opener = React.useRef(null)
-  const follow = React.useRef(false)
+  const follow = React.useRef(watch)
   const panel = React.useRef(null)
   const id = React.useId()
   const active = model.states.includes('running') || ['running', 'preflight'].includes(task.status)
   const open = index != null
+  const detailed = expanded || hasIssue(model.states[index])
+  React.useLayoutEffect(() => {
+    if (watch && !open && !dismissed.current) {
+      follow.current = true
+      select(focus)
+    }
+  }, [watch, open, focus])
   const close = () => {
+    dismissed.current = true
+    expand(false)
     select(null)
     opener.current?.focus({ preventScroll: true })
   }
@@ -209,26 +227,28 @@ function Track({ React, model, kind, task, url, build, transcript, visible = tru
   }, [url, visible, open, retry, active, kind, task.id, task.run_id, build?.build_id])
 
   React.useLayoutEffect(() => {
-    if (open) panel.current?.scrollIntoView?.({ block: 'nearest' })
-  }, [open])
+    if (expanded) panel.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [expanded])
 
   // Follow a normal transition only when the user opened the running step.
   // Never take a failed operation off screen just because cleanup started.
   React.useLayoutEffect(() => {
     if (!open || !follow.current || model.cursor === index) return
-    if (model.states[index] === 'done' && ['running', 'failed', 'issue'].includes(model.states[model.cursor])) {
+    if (model.states[index] === 'done' && (model.states[model.cursor] === 'running' || hasIssue(model.states[model.cursor]))) {
       select(model.cursor)
     } else follow.current = false
   }, [open, index, model.cursor, model.states])
 
   const toggle = (event, i) => {
-    if (i === index) { close(); return }
+    if (i === index && detailed) { close(); return }
+    expand(true)
     opener.current = event.currentTarget
     follow.current = model.states[i] === 'running'
     if (!open) { setSnapshot(null); setFailed(false) }
     select(i)
   }
-  const steps = h('ol', { className: 'vd-process', 'aria-label': '执行过程' }, model.labels.map((label, i) => {
+  const steps = h('ol', { className: 'vd-process', 'aria-label': '执行过程',
+    style: { '--vp-count': model.states.length, '--vp-position': model.cursor, '--vp-active': watch ? 1 : 0 } }, model.labels.map((label, i) => {
     const state = model.states[i]
     const current = model.cursor === i
     const available = state !== 'idle' || i === index
@@ -237,7 +257,7 @@ function Track({ React, model, kind, task, url, build, transcript, visible = tru
       i > 0 ? h('span', { 'aria-hidden': true, className: 'vp-line', 'data-linked': model.states[i - 1] === 'done' }) : null,
       h('button', { className: 'vp-step', type: 'button', disabled: !available,
         'aria-label': label + '，' + stateText[state] + (available ? '，查看执行明细' : ''),
-        'aria-expanded': available ? index === i : undefined, 'aria-controls': index === i ? id : undefined,
+        'aria-expanded': available ? index === i && detailed : undefined, 'aria-controls': index === i ? id : undefined,
         onClick: event => toggle(event, i), onKeyDown: event => { if (open && event.key === 'Escape') close() } },
         h('span', { className: 'vp-dot', 'aria-hidden': true },
           glyph[state] ? h('svg', { width: 18, height: 18, viewBox: '0 0 20 20', fill: 'none',
@@ -248,19 +268,23 @@ function Track({ React, model, kind, task, url, build, transcript, visible = tru
   if (!open) return h(React.Fragment, null, steps)
   const data = url ? snapshot : activitySnapshot(kind, task, transcript, build)
   const state = model.states[index]
-  const priority = ['failed', 'issue', 'stopped'].includes(state)
-  const records = data?.groups[index] || []
+  const priority = hasIssue(state)
+  const records = (data?.groups[index] || []).filter(row => row.state !== 'running' || state === 'running')
   const rows = priority ? [...records].sort((a, b) => Number(b.state === state) - Number(a.state === state)) : records
   const running = state === 'running'
-  const title = model.labels[index] + '明细'
+  const title = model.labels[index] + (detailed ? '明细' : '')
+  const offline = failed || stale
+  const live = running && visible && !offline
+  const seen = new Map()
   const empty = !data ? '正在读取操作记录…' : running ? '等待执行器上报具体操作…'
     : state === 'next' ? '这一步尚未开始' : '这一步没有留下操作记录'
-  const summary = failed ? '同步中断' : running ? '实时更新' : stateText[state]
+  const summary = offline ? '同步中断' : running ? '实时更新' : stateText[state]
   return h(React.Fragment, null, steps,
     h('section', { className: 'vp-inspect', id, ref: panel, 'aria-label': title,
       onKeyDown: event => { if (event.key === 'Escape') { event.stopPropagation(); close() } } },
       h('header', null, h('b', null, title),
-        h('span', { 'data-state': failed ? 'failed' : state, role: 'status' }, summary),
+        h('span', { 'data-state': offline ? 'failed' : state, role: 'status' }, summary),
+        !detailed && h('button', { className: 'vm-expand', type: 'button', onClick: () => expand(true) }, '展开记录'),
         h('button', { type: 'button', 'aria-label': '关闭执行明细', title: '收起明细', className: 'vp-dismiss', onClick: close },
           h('svg', { width: 16, height: 16, viewBox: '0 0 20 20', 'aria-hidden': true, stroke: 'currentColor',
             strokeWidth: 1.8, strokeLinecap: 'round' }, h('path', { d: 'M5 5l10 10M5 15 15 5' })))),
@@ -268,19 +292,25 @@ function Track({ React, model, kind, task, url, build, transcript, visible = tru
         data ? '读取失败，保留上次记录' : '暂时无法读取执行记录',
         h('button', { type: 'button', onClick: () => reload(n => n + 1) }, '重试')) : null,
       !failed && !rows.length ? h('div', { className: 'vp-wait' }, empty) : null,
+      // The terminal summary and receipt can arrive in either order. Never
+      // present an older successful operation as the source of a fresh error.
+      (!priority || rows[0]?.state === state) && executionScene(React, kind, rows, visible && !offline, env, index),
       h('ol', { className: 'vp-events', 'aria-label': priority ? '操作记录，异常在前' : '操作记录，最新在前', tabIndex: rows.length ? 0 : undefined, key: index },
-        rows.map((item, i) => {
+        (detailed ? rows : rows.slice(0, 1)).map(item => {
           const { at, context, message, note, subject, error } = item
           const label = { done: '已完成', failed: '失败', issue: '异常', running: '执行中', info: '记录', stopped: '已停止' }[item.state]
-          return h('li', { key: [at, i].join('-'), 'data-state': item.state },
+          const key = operationKey(item)
+          seen.set(key, (seen.get(key) || 0) + 1)
+          return h('li', { key: key + seen.get(key), 'data-state': item.state },
             h('time', { dateTime: at || undefined, title: at || undefined },
               at ? new Date(at).toLocaleTimeString('zh-CN', { hour12: false }) : '—'),
             h('div', { className: 'vp-op' },
               h('div', { className: 'vp-caption' }, context && h('span', null, context), message || '操作记录',
                 note && h('small', null, note)),
-              subject && h('code', null, subject),
+              subject && h('code', null, subject, item.conflict_line ? ' · 合成结果第 ' + item.conflict_line + ' 行' : ''),
               error && h('div', { className: 'vp-reason' }, error)),
-            h('span', { className: 'vp-outcome' }, label))
+            h('span', { className: 'vp-outcome' }, offline && item.state === 'running' ? '上次状态' : label,
+              item.state === 'running' && live && at && h(Elapsed, { React, at })))
         }))))
 }
 
@@ -293,7 +323,7 @@ export function processDetail(React, model, fallback, options) {
     processTrack(React, model, options))
 }
 
-export const processCss = `
+export const processCss = motionCss + `
   .vp-detail {
     margin:14px 0; border:1px solid #dfe8f3; padding:17px 20px 18px; border-radius:14px;
     container:vpDetail / inline-size; background:linear-gradient(to bottom,#f7faff,#fff)
@@ -304,7 +334,12 @@ export const processCss = `
   ol.vd-process {
     --vp-blue:#2167dc; --vp-done:#12806b; --vp-ring:#e1edff; --vp-light:#c7d5e6;
     list-style:none; grid-column:1/-1; display:flex; padding:0; margin:0; align-self:center;
-    width:100%; max-width:900px; justify-self:center; margin-inline:auto
+    width:100%; max-width:900px; justify-self:center; margin-inline:auto; position:relative
+  }
+  ol.vd-process:before {
+    content:""; position:absolute; top:-5px; left:0; width:calc(100% / var(--vp-count)); height:38px;
+    background:radial-gradient(circle closest-side,#dceaff 97%,transparent); opacity:var(--vp-active);
+    transform:translateX(calc(100% * var(--vp-position))); pointer-events:none
   }
   .vd-process > li {
     display:grid; justify-items:center; align-content:start; flex:1 1 0; position:relative;
@@ -389,7 +424,7 @@ export const processCss = `
   .vd-process [data-state=done][aria-current=step] .vp-dot { background:var(--vp-done); color:white; border-color:transparent }
   .vd-process :is(li[data-state=running],li[data-state=next]) { color:#155bc6 }
   .vd-process :is(li[data-state=running],li[data-state=next]) .vp-dot {
-    background:var(--vp-blue); border-color:var(--vp-blue); color:white; box-shadow:0 0 0 5px var(--vp-ring)
+    background:var(--vp-blue); border-color:var(--vp-blue); color:white; box-shadow:0 0 0 3px var(--vp-ring)
   }
   .vd-process [data-state=next] .vp-dot { background:white; color:var(--vp-blue) }
   .vd-process [data-state=running] .vp-dot:after { background:#fff; width:10px; height:10px }
@@ -399,9 +434,8 @@ export const processCss = `
   }
   .vd-process [data-state=stopped] .vp-dot { background:#52647d; color:white; border-color:transparent }
   @media (prefers-reduced-motion:no-preference) {
-    .vd-process .vp-line:after { transition:transform .38s ease-out }
-    .vd-process .vp-dot { transition:background-color .25s,box-shadow .25s,border-color .25s }
-    .vd-process [data-state=running] .vp-dot { animation:vp-focus 2s ease-in-out infinite }
-    @keyframes vp-focus { 50% { box-shadow:0 0 0 7px #236ae014,0 0 0 3px #236ae022 } }
+    .vd-process .vp-line:after { transition:transform .28s ease-out }
+    .vd-process .vp-dot { transition:background-color .16s,box-shadow .16s,border-color .16s }
+    ol.vd-process:before { transition:transform .28s cubic-bezier(.2,.8,.2,1), opacity .1s }
   }
 `

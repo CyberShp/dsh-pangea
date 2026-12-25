@@ -654,6 +654,13 @@ test('product navigation can be explicitly collapsed and expanded without changi
   assert.equal(rendered.props['data-pangea-nav-collapsed'], 'true')
   assert.equal(toggle().props['aria-label'], '展开导航')
   assert.equal(nodes(rendered).find(node => node.props?.['data-pangea-nav-button'])?.props['aria-current'], 'page')
+  service.registerPage({ id: 'environments', title: 'Devices', component: () => null })
+  const devices = nodes(render()).find(node => node.props?.['aria-label'] === '环境管理')
+  assert.equal(devices.props.title, '环境管理')
+  assert.equal(nodes(devices).filter(node => node.type === 'rect').length, 2, 'rack icon stays visible in collapsed navigation')
+  devices.props.onClick()
+  assert.equal(sidebar.opened.at(-1).seed.type, 'dsh-pangea:environments')
+  assert.equal(service.getLiveVerificationDraft().requestId, 0)
   service.registerPage({ id: 'assets', title: '资产', component: () => null })
   const assetTab = { id: 'asset-tab', type: 'dsh-pangea:assets', meta: {} }
   const assetShell = sidebar.getTab(assetTab.type).component({ scope, tab: assetTab, visible: true })
@@ -1230,6 +1237,71 @@ test('assistant page header retains back action and respects riskApplicable', as
   const labels = walk(noRisk).filter(node => node.type === 'button').map(node => node.children.join(''))
   assert.ok(labels.includes('← 返回任务'))
   assert.equal(labels.some(label => label.includes('风险')), false)
+})
+
+test('environment handoffs route by mode and consumption clears both mounted pages', async () => {
+  const { exported } = await loadClient()
+  const sidebar = fakeSidebar()
+  const service = exported.createPangeaService(sidebar)
+  const scope = { sessionId: 'session-1', cwd: '/lab' }
+  for (const id of ['execution', 'environments']) service.registerPage({ id, title: id, component: () => null })
+  const snapshots = new Map()
+  const subscriptions = ['execution', 'environments'].map(id =>
+    service.subscribeLiveVerificationDraft(() => snapshots.set(id, service.getLiveVerificationDraft())))
+  const request = (patch, target) => {
+    assert.equal(service.requestLiveVerification(scope, patch), true)
+    assert.equal(sidebar.opened.at(-1).seed.type, 'dsh-pangea:' + target)
+    const draft = service.getLiveVerificationDraft()
+    assert.equal(snapshots.get('execution'), draft)
+    assert.equal(snapshots.get('environments'), draft)
+    assert.equal(draft.workspace, scope.cwd)
+    assert.equal(draft.mode, patch.mode)
+    return draft
+  }
+  const verify = request({ mode: 'view_verification', verifyId: 'v1' }, 'execution')
+  const view = request({ mode: 'view_environment', environmentId: 'lab-A' }, 'environments')
+  assert.equal(view.environmentId, 'lab-A')
+  assert.equal(view.verifyId, null)
+  service.consumeLiveVerificationDraft(verify.requestId)
+  assert.equal(service.getLiveVerificationDraft(), view)
+  service.consumeLiveVerificationDraft(view.requestId)
+  for (const draft of snapshots.values()) {
+    assert.equal(draft.requestId, 0)
+    assert.equal(draft.environmentId, undefined)
+  }
+  request({ mode: 'view_environment', environmentId: 'lab-B' }, 'environments')
+  const create = request({ mode: 'configure_environment', runId: 'r1' }, 'environments')
+  assert.equal(create.environmentId, null)
+  assert.equal(create.runId, 'r1')
+  request({ mode: 'direct_risk', environmentId: 'lab-C' }, 'execution')
+  assert.equal(request({ mode: 'fault_injection' }, 'execution').environmentId, null)
+  for (const dispose of subscriptions) dispose()
+})
+
+test('legacy configuration still works and unsupported environment links never create verification tasks', async () => {
+  const { exported } = await loadClient()
+  const sidebar = fakeSidebar()
+  const service = exported.createPangeaService(sidebar)
+  const scope = { sessionId: 'session-1', cwd: '/lab' }
+  const configure = { mode: 'configure_environment' }
+  const view = { mode: 'view_environment', environmentId: 'lab-A' }
+  assert.equal(service.requestLiveVerification(scope, configure), false)
+  assert.equal(service.getLiveVerificationDraft().requestId, 0)
+  const removeExecution = service.registerPage({ id: 'execution', title: '核验', component: () => null })
+  assert.equal(service.requestLiveVerification(scope, configure), true)
+  assert.equal(sidebar.opened.at(-1).seed.type, 'dsh-pangea:execution')
+  const draft = service.getLiveVerificationDraft()
+  assert.equal(service.requestLiveVerification(scope, view), false)
+  service.registerPage({ id: 'environments', title: '环境', component: () => null })
+  for (const environmentId of [null, undefined, '  ', 42]) {
+    assert.equal(service.requestLiveVerification(scope, { ...view, environmentId }), false)
+  }
+  assert.equal(service.getLiveVerificationDraft(), draft)
+  assert.equal(sidebar.opened.length, 1)
+  removeExecution()
+  assert.equal(service.requestLiveVerification(scope, view), true)
+  assert.equal(sidebar.opened.at(-1).seed.type, 'dsh-pangea:environments')
+  assert.equal(service.requestLiveVerification(scope, { mode: 'direct_risk' }), false)
 })
 
 test('verification and injection links are consumed once without leaking a prior task or build', async () => {

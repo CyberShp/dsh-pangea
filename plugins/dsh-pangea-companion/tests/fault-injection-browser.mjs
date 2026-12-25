@@ -48,7 +48,7 @@ const service = new FaultInjectionService({ validateModel: options => requireAge
   points: [{ id: 'queue-fail', case_keys: record.case_keys, repo_id: 'target', path: 'target.c', action: '模拟一次资源申请失败', trigger: '创建测试队列时', times: 1,
     enable: '测试夹具开启 queue-fail', disable: '测试夹具关闭 queue-fail', observe: '检查 queue-fail 命中次数', cleanup: '重新建立测试队列', depends_on: [], exclusive_with: [] }],
   profiles: record.case_keys.map(case_key => ({ case_key, point_ids: ['queue-fail'], safety: { setup: [':'], negative_steps: [':'], negative_point_ids: ['queue-fail'], cleanup: [':'], cleanup_verify: [':'] }, steps: ['开启目标桩', '创建测试队列并检查失败上报', '撤桩后重新创建队列'] })),
-  edits: [{ repo_id: 'target', path: 'target.c', before: 'return 0;', after: 'return -1; /* browser fixture */' }], limitations: ['此处为浏览器工程测试夹具，不用于产品验证。'],
+  edits: [{ repo_id: 'target', path: 'target.c', before: 'return 0;', after: 'return -1;' }], limitations: ['此处为浏览器工程测试夹具，不用于产品验证。'],
 }) })
 const assets = {
   '/react.js': path.join(path.dirname(require.resolve('react/package.json')), 'umd', 'react.development.js'),
@@ -57,6 +57,7 @@ const assets = {
   '/agent-model-selection.js': new URL('../src/agent-model-selection.js', import.meta.url),
   '/verification-operations.js': new URL('../src/verification-operations.js', import.meta.url),
   '/verification-activity.js': new URL('../src/verification-activity.js', import.meta.url),
+  '/verification-motion.js': new URL('../src/verification-motion.js', import.meta.url),
   '/verification-process.js': new URL('../src/verification-process.js', import.meta.url),
   '/verification-workspace-ui.js': new URL('../src/verification-workspace-ui.js', import.meta.url),
   '/panel.js': new URL('../src/fault-injection-view.js', import.meta.url),
@@ -145,6 +146,9 @@ try {
   const write = preview.locator('.vp-events > li[data-state=done]').filter({ hasText: '写入补丁' }).first()
   await write.waitFor()
   assert.equal(await write.locator('code').innerText(), 'target.c')
+  const diff = preview.locator('.vm-diff[data-mode=write]')
+  assert.match(await diff.locator('[data-sign="−"]').innerText(), /return 0;/)
+  assert.match(await diff.locator('[data-sign="+"]').innerText(), /return -1;/)
   await preview.getByRole('button', { name: '关闭执行明细' }).click()
   await home.getByRole('button', { name: '构建', exact: true }).click()
   assert.ok((await preview.innerText()).includes(builds[0].id))

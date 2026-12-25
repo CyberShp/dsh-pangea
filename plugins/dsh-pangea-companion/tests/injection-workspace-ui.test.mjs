@@ -309,18 +309,27 @@ test('打桩总览、核验来源及出包查询', async t => {
     await t.test('活动任务慢响应期间不重复发请求，回到终态停止轮询', async t => {
       t.mock.timers.enable({ apis: ['setTimeout'] })
       const tick = ms => act(async () => t.mock.timers.tick(ms))
-      answer = () => response({ tasks: [{ ...task, status: 'generating' }] })
+      const activity = () => response({ activity: { id: task.id, run_id: task.run_id, groups: [[], [], [], [], []] } })
+      answer = ({ view }) => view === 'activity' ? activity() : response({ tasks: [{ ...task, status: 'generating' }] })
       await render(Home, { key: 'watch' })
       const offset = requests.length
       const pending = Promise.withResolvers()
-      answer = () => pending.promise
+      const waiting = Promise.withResolvers()
+      let terminal = false
+      answer = ({ view }) => view === 'overview' ? pending.promise : terminal ? activity() : waiting.promise
       await tick(1500)
       await tick(6000)
-      assert.equal(requests.length, offset + 1)
+      assert.deepEqual(requests.slice(offset).map(r => r.view).sort(), ['activity', 'overview'])
+      const inflight = requests.slice(offset).find(r => r.view === 'activity')
+      assert.equal(inflight.task_id, task.id)
+      terminal = true
       await act(async () => pending.resolve(response({ tasks: [task] })))
+      assert.equal(inflight.signal.aborted, true)
       assert.ok(button('待出包1'))
+      await act(async () => waiting.resolve(activity()))
       await tick(6000)
-      assert.equal(requests.length, offset + 1)
+      // One final snapshot supersedes the interrupted read, then both polls stop.
+      assert.deepEqual(requests.slice(offset).map(r => r.view).sort(), ['activity', 'activity', 'overview'])
     })
 
     await t.test('任务本身已就绪时，详情仍自动跟随出包、推送和失败', async t => {

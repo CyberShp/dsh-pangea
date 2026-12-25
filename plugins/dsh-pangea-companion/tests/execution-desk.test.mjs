@@ -1,0 +1,339 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createExecutionDesk } from '../src/execution-desk.js'
+import { activitySnapshot, verificationReceipts } from '../src/verification-activity.js'
+
+const at = n => new Date(Date.UTC(2026, 11, 25, 9, 0, n)).toISOString()
+const receipt = (n, command, extra) => ({
+  session_id: 'lv-one', phase: 'worker', kind: 'exec', target: 'host', command_id: 'cmd-' + n,
+  at: at(n), command, success: true, exit_code: 0, duration_ms: 9, ...extra,
+})
+const patch = (id, path, run_id = 'run-one') => ({
+  id, run_id, name: '重试分支', repo_ids: ['storage'], status: 'generating', result_saved: true,
+  activity: [{ phase: 'validating', repo_id: 'storage', path, message: '写入补丁', at: at(1), state: 'running' }],
+})
+
+// Summary and overview never contain the actual operation records. Only the
+// corresponding activity request can populate the timeline and the inspector.
+function summary({ activity, transcript, latest_attempt, ...task }) {
+  if (latest_attempt) task.latest_attempt = summary(latest_attempt)
+  return task
+}
+
+function deskTest(name, run) {
+  test(name, async t => {
+    let Window
+    try {
+      ;({ Window } = await import(process.env.HAPPY_DOM_MODULE || 'happy-dom'))
+    } catch (error) {
+      if (error.code !== 'ERR_MODULE_NOT_FOUND' || process.env.PANGEA_REQUIRE_DOM_TESTS === '1' || process.env.CI) throw error
+      return t.skip('React DOM test dependencies not installed')
+    }
+    const window = new Window({ url: 'http://localhost/' })
+    Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true })
+    const React = await import('react')
+    const { act } = React
+    const { createRoot } = await import('react-dom/client')
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    t.after(async () => { await act(async () => root.unmount()); await window.happyDOM.abort() })
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+    const Desk = createExecutionDesk(React)
+    const data = { live: [], injection: [] }
+    const pending = new Map()
+    const requests = []
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      requests.push({ url, method: options?.method || 'GET' })
+      const { pathname, searchParams } = new URL(url, window.location.href)
+      const { view, verify_id, run_id, task_id } = Object.fromEntries(searchParams)
+      const kind = pathname.endsWith('/live-verification') ? 'live' : 'injection'
+      if (view === (kind === 'live' ? 'summary' : 'overview')) return Response.json({ tasks: data[kind].map(summary) })
+      const task = data[kind].find(row => kind === 'live' ? row.id === verify_id : row.id === task_id && row.run_id === run_id)
+      if (view === 'receipts' && task && kind === 'live') return Response.json({
+        status: 'ok', id: task.id, run_id: task.run_id, receipts: verificationReceipts(task, task.transcript),
+      })
+      if (view !== 'activity' || !task) throw new Error('Unexpected request ' + url)
+      const activity = activitySnapshot(kind, task, task.transcript)
+      await pending.get(task)?.()
+      return Response.json({ status: 'ok', activity })
+    })
+    const find = selector => container.querySelector(selector)
+    const click = (selector, label = '') => act(async () => {
+      const button = [...container.querySelectorAll(selector)].find(el => el.textContent.includes(label))
+      assert.ok(button, 'missing button ' + selector + ' ' + label)
+      button.click()
+    })
+    await run({
+      data, pending, act, find, click, requests, advance: n => act(async () => t.mock.timers.tick(n)), output: () => find('.ed-output').textContent,
+      tick: () => act(async () => t.mock.timers.tick(1500)),
+      mount: props => act(async () => root.render(React.createElement(Desk, { initialKind: 'live', ...props }))),
+    })
+    assert.equal(find('[role=alert]')?.textContent, undefined)
+  })
+}
+
+deskTest('核验不混入打桩，查看历史时保留所选操作，返回当前后跟随回执，清理期间保留原始错误',
+  async ({ data, mount, find, click, tick, output }) => {
+    const task = {
+      id: 'lv-one', run_id: 'run-one', name: '副本核验', mode: 'case', status: 'running', execution_stage: 'running',
+      progress: { stage: 'running', step_index: 2, step_count: 4 }, transcript: [receipt(1, 'df -k .', { phase: 'preflight' })],
+      activity: [{ phase: 'running', target: 'array', message: '检查阵列端口', command: 'anytest show port',
+        command_id: 'cmd-2', state: 'running', at: at(2) }],
+    }
+    data.live.push(task)
+    data.injection.push(patch('fi-one', 'src/io/retry.c'))
+    const actions = []
+    await mount({ onManage: row => actions.push(['live', row.id]) })
+    const live = '[data-kind=live] .ed-task'
+    const injection = '[data-kind=injection] .ed-task'
+    assert.match(find(live).textContent, /检查阵列端口/)
+    assert.equal(find(injection), null)
+    assert.match(find('.ed-step').textContent, /2\s*\/\s*4/)
+    assert.match(output(), /等待回执/)
+    assert.match(output(), /anytest show port/)
+    await click('.ed-stage', '环境预检')
+    const pinned = find('.ed-log[aria-pressed=true]')
+    assert.match(output(), /主机/)
+    assert.match(output(), /退出码 0/)
+    await click('[role=tab]', '命令记录')
+    assert.match(output(), /cmd-1/)
+    task.transcript.push(receipt(2, 'anytest show port', { target: 'array' }))
+    task.activity = [{ phase: 'running', target: 'array', command_id: 'cmd-3', message: '查看文件状态',
+      command: 'stat', state: 'running', at: at(3) }]
+    await tick()
+    assert.match(find(live).textContent, /查看文件状态/)
+    await click('[role=tab]', '执行现场')
+    assert.match(output(), /cmd-1/)
+    assert.match(find('.ed-follow').textContent, /回到当前/)
+    const selected = find('.ed-log[aria-pressed=true]')
+    assert.equal(selected.title, pinned.title)
+    task.transcript.push(receipt(3, 'stat replica.ready', {
+      target: 'array', success: false, exit_code: 1, stderr: 'stat: replica.ready: No such file or directory',
+    }))
+    Object.assign(task, {
+      execution_stage: 'cleanup', failure_stage: 'running', error: '找不到就绪标记',
+      activity: [{ phase: 'cleanup', target: 'host', message: '执行已登记的恢复操作', state: 'running', at: at(4) }],
+    })
+    await tick()
+    assert.ok(find('.ed-log[aria-pressed=true]') === selected)
+    assert.match(output(), /cmd-1/)
+    assert.match(find('.ed-attention').textContent, /异常/)
+    assert.equal(find('[data-kind=live] [title=执行用例]').dataset.state, 'failed')
+    assert.equal(find('[data-kind=live] [title=清理环境]').dataset.state, 'running')
+    await click('.ed-follow')
+    assert.match(output(), /阵列/)
+    assert.match(output(), /replica\.ready: No such file or directory/)
+    assert.match(output(), /退出码 1/)
+    await click('.ed-stage', '清理环境')
+    assert.match(output(), /主机/)
+    assert.doesNotMatch(output(), /replica\.ready/)
+    await click('.ed-follow')
+    assert.match(output(), /cmd-3/)
+    await click('.ed-manage')
+    assert.deepEqual(actions, [['live', 'lv-one']])
+  })
+
+deskTest('自动跟随时按实际操作和回执切换，不重复展示同一条命令',
+  async ({ data, mount, click, find, output, tick }) => {
+    const task = {
+      id: 'lv-one', run_id: 'run-one', name: '挂载核验', mode: 'case', status: 'running', execution_stage: 'running',
+      progress: { stage: 'running', step_index: 1, step_count: 2 }, transcript: [],
+      activity: [{ phase: 'running', target: 'host', command_id: 'cmd-1', command: 'findmnt',
+        message: '查看挂载点', state: 'running', at: at(1) }],
+    }
+    data.live.push(task)
+    await mount()
+    assert.match(output(), /查看挂载点/)
+    assert.match(output(), /等待回执/)
+    await click('.ed-follow')
+    task.transcript.push(receipt(1, 'findmnt'))
+    task.activity.push({ phase: 'running', target: 'array', command_id: 'cmd-2', command: 'pidof',
+      message: '查询进程标识', state: 'running', at: at(2) })
+    task.progress.step_index++
+    await tick()
+    assert.match(output(), /查看挂载点/)
+    assert.match(output(), /历史快照/)
+    assert.doesNotMatch(output(), /等待回执/)
+    await click('.ed-follow')
+    assert.match(find('.ed-step').textContent, /2\s*\/\s*2/)
+    assert.match(output(), /查询进程标识/)
+    assert.match(output(), /等待回执/)
+    task.transcript.push(receipt(2, 'pidof replica', { target: 'array' }))
+    await tick()
+    assert.equal(find('.ed-stages').querySelectorAll('.ed-stage').length, 5)
+    await click('[role=tab]', '命令记录')
+    assert.equal(find('.vr-list').querySelectorAll('.ed-log').length, 2)
+    await click('[role=tab]', '执行现场')
+    assert.match(output(), /阵列/)
+    assert.match(output(), /cmd-2.*退出码 0/)
+    assert.doesNotMatch(output(), /等待回执/)
+    task.execution_stage = 'cleanup'
+    task.activity.push({ phase: 'cleanup', target: 'host', state: 'running', at: at(3), message: '卸载文件系统' })
+    await tick()
+    assert.match(output(), /卸载文件系统/)
+    assert.match(output(), /主机/)
+    assert.equal(find('.ed-step'), null)
+  })
+
+deskTest('合成冲突定位到文件和行，点开历史文件查看实际差异，再返回冲突',
+  async ({ data, mount, click, find, output, tick }) => {
+    const task = patch('fi-one', 'src/io/retry.c')
+    const file = task.activity[0]
+    file.state = 'done'
+    file.preview = { mode: 'write', line: 19, before: ['int result = 0;'], after: ['int result = inject ? -1 : 0;'] }
+    task.activity.push({ ...file, at: at(2), path: 'src/io/queue.c', state: 'running', preview: undefined })
+    data.injection.push(task)
+    await mount({ initialKind: 'injection' })
+    assert.match(output(), /queue\.c/)
+    await click('.ed-log', 'retry.c')
+    assert.match(output(), /已写入隔离副本.*19 行/)
+    assert.match(find('code[data-sign="−"]').textContent, /int result = 0;/)
+    assert.match(find('code[data-sign="+"]').textContent, /int result = inject \? -1 : 0;/)
+    task.status = 'ready'
+    task.activity[1].state = 'done'
+    task.latest_attempt = {
+      build_id: 'build-one', status: 'failed', failure_phase: 'composing', failure_repository: 'storage',
+      failure_reason: '补丁合成失败', activity: [{ phase: 'composing', repo_id: 'storage', path: 'src/io/queue.c',
+        message: '合并文件修改', state: 'failed', conflict_line: 32, error: '无法合并文件修改', at: at(3) }],
+    }
+    await tick()
+    assert.match(output(), /src\/io\/queue\.c/)
+    assert.match(output(), /第 32 行发生冲突/)
+    assert.match(output(), /无法合并文件修改/)
+    assert.equal(find('.vm-diff'), null)
+    await click('.ed-log', 'retry.c')
+    assert.match(output(), /int result = inject/)
+    assert.doesNotMatch(output(), /发生冲突/)
+    await click('.ed-follow')
+    assert.match(output(), /第 32 行发生冲突/)
+  })
+
+deskTest('同名任务按 Run 和任务编号选择，切换后丢弃旧的固定记录与迟到回包',
+  async ({ data, mount, click, tick, output, find, pending, act }) => {
+    const a = patch('fi-one', 'src/alpha.c')
+    const b = patch('fi-two', 'src/beta.c')
+    const c = patch('fi-two', 'src/gamma.c', 'run-two')
+    data.injection.push(c, b, a)
+    await mount({ initialKind: 'injection', initialTask: { id: a.id, run_id: a.run_id } })
+    assert.match(output(), /alpha\.c/)
+    await click('.ed-log', 'alpha.c')
+    const delayed = Promise.withResolvers()
+    let requested = false
+    pending.set(a, () => { requested = true; return delayed.promise })
+    await tick()
+    assert.ok(requested)
+    await click('.ed-pick')
+    await click('.ed-menu button', 'run-one · fi-two')
+    assert.match(output(), /beta\.c/)
+    assert.equal(find('.ed-follow').getAttribute('aria-pressed'), 'true')
+    await act(async () => delayed.resolve())
+    assert.match(output(), /beta\.c/)
+    assert.doesNotMatch(find('.ed-inspect').textContent, /alpha\.c/)
+    await click('.ed-pick')
+    await click('.ed-menu button', 'run-two · fi-two')
+    assert.match(output(), /gamma\.c/)
+    assert.doesNotMatch(find('.ed-inspect').textContent, /beta\.c/)
+  })
+
+deskTest('并行任务继续执行时不移走当前任务的首条失败，清理和首错分别标示',
+  async ({ data, mount, tick, find, output, click }) => {
+    const task = {
+      id: 'lv-one', run_id: 'run-one', name: '主备核验', status: 'running', execution_stage: 'running',
+      transcript: [], activity: [{ phase: 'running', target: 'array', command_id: 'cmd-1',
+        message: '查看文件状态', state: 'running', at: at(1) }],
+    }
+    const other = { ...task, id: 'lv-two', name: '并行核验', activity: [] }
+    data.live.push(task, other)
+    await mount()
+    assert.match(output(), /等待回执/)
+    task.transcript.push(
+      receipt(1, 'stat replica.ready', { target: 'array', success: false, exit_code: 1, stderr: 'first failure' }),
+      receipt(2, 'df', { success: false, exit_code: 1, stderr: 'second failure' }))
+    task.execution_stage = 'cleanup'
+    task.failure_stage = 'running'
+    data.live.reverse()
+    await tick()
+    const row = () => find('.ed-task').textContent
+    assert.match(row(), /阵列.*查看文件状态失败.*清理环境/)
+    assert.match(output(), /first failure/)
+    Object.assign(task, { status: 'failed', cleanup: { status: 'ok' } })
+    await tick()
+    assert.match(row(), /主备核验/)
+    assert.match(output(), /first failure/)
+    await click('.ed-pick')
+    await click('.ed-menu button', '并行核验')
+    assert.match(row(), /并行核验/)
+    assert.doesNotMatch(output(), /first failure/)
+  })
+
+deskTest('等待新动作时显示本步说明，阶段变化后旧命令停止计时',
+  async ({ data, mount, tick, find, output }) => {
+    const task = {
+      id: 'lv-one', run_id: 'run-one', name: '主备核验', status: 'running', execution_stage: 'running', mode: 'case',
+      progress: { stage: 'running', target_key: 'unit', step_index: 2, step_count: 2 },
+      targets: [{ target_key: 'unit', steps: ['检查空间', '检查标记'] }],
+      transcript: [receipt(1, 'df')], activity: [],
+    }
+    data.live.push(task)
+    await mount()
+    assert.match(output(), /第 2 步.*检查标记/)
+    assert.doesNotMatch(output(), /cmd-1/)
+    task.activity.push({ phase: 'running', state: 'running', target: 'array', message: '查询文件', at: at(2) })
+    await tick()
+    assert.match(output(), /等待回执/)
+    assert.match(find('.ed-purpose').textContent, /第 2 步.*检查标记/)
+    task.execution_stage = 'cleanup'
+    await tick()
+    assert.doesNotMatch(output(), /等待回执|检查标记|查询文件/)
+    assert.equal(find('.vm-elapsed'), null)
+    assert.match(find('.ed-stage[data-state=running]').textContent, /清理环境/)
+    assert.equal(find('.ed-stage[data-state=running]').disabled, true)
+  })
+
+deskTest('核验单独订阅，长列表按需读，跳转异常并只读回放，返回现场后保留任务',
+  async ({ data, requests, click, find, output, mount, advance }) => {
+    const task = {
+      id: 'lv-one', run_id: 'run-one', mode: 'case', name: '预检', status: 'completed',
+      transcript: Array.from({ length: 41 }, (_, i) => receipt(i + 1, 'df', i !== 1 ? {} : {
+        success: false, exit_code: 2, stderr: 'failure from the first batch', target: 'array',
+      })),
+    }
+    data.live.push(task)
+    data.injection.push(patch('fi-one', 'src/io/queue.c'))
+    await mount()
+    assert.equal(find('[role=tablist]').querySelectorAll('[role=tab]').length, 4)
+    assert.equal(find('[role=tab][aria-selected=true]').textContent, '执行现场')
+    assert.ok(requests.every(r => !r.url.includes('fault-injection') && !r.url.includes('receipts')))
+    await click('[role=tab]', '命令记录')
+    assert.match(find('.vr-tools').textContent, /41 条回执/)
+    assert.ok(find('.vr-list').querySelectorAll('button').length <= 6)
+    assert.match(output(), /cmd-41/)
+    await click('.vr-pages button', '下一页')
+    assert.doesNotMatch(output(), /cmd-41/)
+    await click('[role=tab]', '异常定位')
+    assert.match(output(), /first batch/)
+    await click('.vr-link')
+    assert.equal(find('[role=tab][aria-selected=true]').textContent, '命令回放')
+    assert.equal(find('[aria-label=回放位置]').value, '2')
+    await click('.vr-transport button', '上一条')
+    assert.match(output(), /cmd-1 /)
+    await click('.vr-play')
+    await advance(1800)
+    assert.equal(find('.vr-play').textContent, '播放')
+    assert.match(output(), /first batch/)
+    await advance(3500)
+    assert.match(output(), /first batch/)
+    await click('.vr-play')
+    await click('[role=tab]', '命令记录')
+    await advance(5000)
+    await click('[role=tab]', '命令回放')
+    assert.match(output(), /first batch/)
+    await click('.vr-link')
+    assert.equal(find('[role=tab][aria-selected=true]').textContent, '执行现场')
+    assert.equal(find('[data-kind=injection]'), null)
+    assert.ok(requests.every(r => !r.url.includes('fault-injection') && r.method === 'GET'))
+    await mount({ initialKind: 'injection' })
+    assert.equal(find('[data-kind=live]'), null)
+    assert.equal(find('.vr-tabs'), null)
+    assert.match(output(), /queue\.c/)
+  })

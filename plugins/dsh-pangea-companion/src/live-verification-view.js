@@ -1,6 +1,7 @@
 import { liveIssue, liveProcess, processCss, processDetail, processTrack, unmetCases } from './verification-process.js'
 import { deskCss, deskEmpty, deskIcon, useDeskMarker } from './verification-workspace-ui.js'
 import { verificationDeviceArt } from './verification-device-art.js'
+import { createManualTopology } from './manual-topology-view.js'
 import { bindingSummary, requestReturnSummary } from './verification-evidence.js'
 import { analysisExecutionState, loadAnalysisAgentModels } from './agent-model-selection.js'
 
@@ -114,7 +115,7 @@ const LV_CSS = processCss + `
   .pangea-lv-drawer-foot.pangea-lv-trainer-foot { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; align-items: stretch; gap: 8px; }
   .pangea-lv-drawer-foot.pangea-lv-trainer-foot textarea { width: 100%; min-width: 0; }
   /* The queue and inspector share the same two independently fetched summaries. */
-  .pangea-lv[data-testid="live-verification-workspace"] {
+  .pangea-lv.vd-workspace {
     --lv-blue: var(--pangea-blue,#0079f8); --lv-line: var(--pangea-hairline,#151f3717);
     --lv-base: var(--pangea-canvas,#f3f4f7); --lv-paper: var(--pangea-surface,#fff);
     --lv-dim: #69717e; --lv-shadow: 0 0 0 1px #151f3710, 0 1px 3px #19243b09;
@@ -167,6 +168,7 @@ const LV_CSS = processCss + `
   .pangea-lv .pangea-lv-drawer-body > .pangea-lv-card { margin-bottom:14px }
   .pangea-lv .pangea-lv-subtabs { flex-wrap:wrap; gap:8px }
   .pangea-lv > [data-testid=lv-environments-tab], .pangea-lv > .lv-desk { flex:1 0 400px; min-height:0 }
+  .pangea-lv.ed-shell > .ed-main { flex:1; min-height:0 }
   .pangea-lv .lv-desk { height:100% }
   .lv-queue > header,.lv-group > header,.lv-heading,.lv-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px }
   .lv-group > header,.lv-heading,.lv-queue > header { min-width:0 }
@@ -232,6 +234,40 @@ const LV_CSS = processCss + `
   .lv-group > .lv-actions { margin-top:14px }
   .pangea-lv .vd-blank { display:flex; flex:1; min-height:260px }
   .pangea-lv.vd-workspace { --lv-base:var(--vd-wash); --lv-line:var(--vd-line); --lv-dim:var(--vd-muted); --lv-shadow:0 0 0 1px var(--vd-line),0 4px 14px #23416207; color:var(--vd-ink) }
+  .lv-catalog { display:flex; flex-direction:column; justify-content:center; min-height:100%; width:min(1060px,92%); margin:auto; padding:32px 0 12vh; text-align:center }
+  .lv-catalog h2 { font-size:clamp(22px,2.3cqw,28px); margin:0; letter-spacing:-.4px }
+  .lv-catalog p { color:var(--vd-muted); margin:10px 0 32px; font-size:14px }
+  .lv-products { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px }
+  .lv-environments .lv-products button { --art:clamp(64px,9cqw,105px); display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:var(--art) 1fr auto; gap:6px; text-align:center;
+    padding:18px 14px 24px; background:#fff; border:1px solid var(--vd-line); color:var(--vd-ink); border-radius:14px; cursor:pointer }
+  .lv-environments .lv-products button:is(:hover,:focus-visible) { border-color:var(--vd-blue); background:#fff; box-shadow:0 6px 20px #192d2e0a }
+  .lv-products strong { font-size:clamp(14px,1.4cqw,16px); letter-spacing:-.2px; margin-top:6px; white-space:normal; text-wrap:balance; align-self:center }
+  .lv-products span { color:var(--vd-muted); font-size:13px }
+  @container verification (max-width:720px) {
+    .lv-products { grid-template-columns:repeat(2,minmax(0,1fr)) }
+    .lv-catalog { max-width:510px; padding-bottom:32px }
+  }
+  .lv-environments.vd-workspace .vd-sheet {
+    background:var(--vd-wash); padding:clamp(18px,2.7cqw,34px); gap:18px
+  }
+  .lv-environments .vd-sheet > .lv-group { background:#fff; padding:18px 22px; border-radius:14px }
+  .lv-environments.vd-workspace .vd-queue .vd-row[aria-selected=true] {
+    color:var(--vd-blue); --lv-dim:#42635f; background:#e8f2ef; box-shadow:inset 0 0 0 1px #d3e5df
+  }
+  .lv-environments.vd-workspace .vd-queue .vd-row[aria-selected=true]:after { background:inherit; box-shadow:inherit }
+  .lv-environments .vd-queue .pangea-lv-tools :is(.vd-search input[type=search],select) { background:var(--vd-wash); border-color:var(--vd-line) }
+  .lv-environments .lv-devices { --art:clamp(86px,min(14vh,12cqw),148px); grid-template-columns:minmax(0,1fr) minmax(54px,.55fr) minmax(0,1fr); gap:16px; margin:6px 0 2px }
+  .lv-environments .lv-device { min-width:0; gap:6px }
+  .lv-environments .lv-device > span { font-size:13px; font-variant-numeric:tabular-nums }
+  .lv-environments .lv-connection[data-paired=true],.lv-environments .lv-inspector .pangea-lv-link { color:var(--vd-blue) }
+  .lv-environments .lv-connection[data-paired=true]:before { border-color:#7ab8ac }
+  .lv-environments .lv-device button.lv-btn { margin-top:6px; min-height:32px; background:#eef5f2; border-color:#dae8e3; color:var(--vd-blue); font-size:13px }
+  .lv-environments .lv-device button.lv-btn:hover:not(:disabled) { background:#e0efea }
+  .lv-device [role=status],.lv-device [role=alert] { font-size:12px; line-height:1.6; color:#116963 }
+  .lv-device [role=alert] { color:#ad392f }
+  .lv-environments .lv-group .lv-fact { padding:8px 0 }
+  .lv-environments .lv-group .lv-fact:last-child { padding-bottom:0 }
+  .lv-environments .lv-inspector .lv-actions button { min-height:31px; padding-inline:12px; font-size:13px }
   .lv-overview summary:after { display:none }
   .lv-overview dl { margin:0 0 18px }
   .lv-overview .lv-setup { display:grid; grid-template-columns:minmax(0,1fr) }
@@ -240,14 +276,23 @@ const LV_CSS = processCss + `
   .lv-overview .lv-setup > :is(button,span) { grid-area:1/1; align-self:start; justify-self:end; max-width:calc(50% - 40px); margin-right:32px; min-height:66px; line-height:66px; z-index:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
   .lv-overview .lv-devices { margin:0 0 20px; --art:clamp(85px,10cqw,130px) }
   .lv-devices { display:grid; grid-template-columns:minmax(0,1fr) minmax(70px,.72fr) minmax(0,1fr); align-items:start; --art:clamp(100px,min(16vh,13cqw),169px); margin:6px 0 3px }
-  .lv-device { display:grid; grid-template-columns:100%; grid-template-rows:var(--art) auto auto; justify-items:center; align-items:end; gap:3px; text-align:center }
-  .lv-device-art { position:relative; width:min(100%,calc(var(--art) * 1.5)); aspect-ratio:3/2; transform:translateY(4px); isolation:isolate }
-  .lv-device-art img { width:100%; height:100%; position:absolute; inset:0 }
-  .lv-device-art:before { content:""; position:absolute; z-index:-1; inset:56% 12% 23% 10%; transform:rotate(8deg) skewX(-37deg); border-radius:8%; background:#14162142; box-shadow:0 3px 10px #1d202a25; filter:blur(3px) }
-  .lv-device[data-kind=host] .lv-device-art { width:min(83%,calc(var(--art) * 1.245)); transform:translateY(-3px) }
-  .lv-device[data-kind=host] .lv-device-art:before { inset:54% 15% 13.2%; border-radius:50%; transform:none }
+  .lv-device { display:grid; min-width:0; overflow-wrap:anywhere; grid-template-columns:100%; grid-template-rows:var(--art) auto auto; justify-items:center; align-items:end; gap:3px; text-align:center }
+  .lv-device-art { width:100%; height:var(--art); display:grid; place-items:center; min-width:0 }
+  .lv-device-art img { width:100%; height:100%; min-height:0; object-fit:contain; filter:drop-shadow(0 6px 4px #182d2e20) }
+  .lv-device .lv-example { color:var(--lv-dim); font-size:12px }
+  .lv-product-editor { display:flex; gap:12px; align-items:center; margin-bottom:14px; flex-wrap:wrap }
+  .lv-product-editor .lv-device-art { width:86px; --art:42px; flex-shrink:0 }
+  .lv-product-editor strong { margin-right:auto; font-size:15px }
+  .pangea-lv .lv-product-editor select { width:auto; min-width:148px; background:var(--vd-wash); border:1px solid var(--vd-line); font-size:13px; min-height:33px; padding:4px 8px }
+  .lv-environments .pangea-lv-drawer { --pangea-blue:#1d3836 }
   .lv-device[data-configured=false] .lv-device-art { opacity:.34 }
   .lv-device strong { font-size:14px; font-weight:560 }
+  .lv-device .lv-series { display:block; margin-top:3px; text-wrap:balance }
+  .lv-environments .lv-group [data-tone=danger] { color:#ad392f; font-weight:550 }
+  @container verification (max-width:900px) {
+    .lv-environments .lv-devices { gap:10px }
+    .lv-environments .lv-inspector .lv-device > span { font-size:12px }
+  }
   .lv-device > span { font-size:12px; color:var(--lv-dim) }
   .lv-connection { display:grid; place-items:center; gap:7px; position:relative; color:#697581; margin-top:calc(var(--art) * .53 - 17px) }
   .lv-connection:before { content:""; position:absolute; top:17px; left:0; right:0; border-top:1px dashed #adb8ca }
@@ -337,7 +382,7 @@ function useTaskHints(React, env, task, busy) {
 
 function emptyEndpoint(kind) {
   return {
-    ip: '', port: '22', username: '', auth_kind: 'password', password: '', key_path: '', passphrase: '',
+    device_series: '', ip: '', port: '22', username: '', auth_kind: 'password', password: '', key_path: '', passphrase: '',
     port_slots: '', data_ips: '', data_nics: '', mgmt_nics: '', strict_isolation: false, probe_tools: '',
     preserved_protected: null,
     preserved_test_resources: null,
@@ -355,6 +400,7 @@ function envToForm(env) {
     const rawProt = ep.protected && typeof ep.protected === 'object' ? ep.protected : null
     const rawTest = ep.test_resources && typeof ep.test_resources === 'object' ? ep.test_resources : null
     return {
+      device_series: ep.device_series || '',
       ip: ep.ip || '', port: String(ep.port ?? 22), username: ep.username || '',
       auth_kind: ep.auth_kind === 'key' ? 'key' : 'password',
       password: '', key_path: ep.key_path || '', passphrase: '',
@@ -736,7 +782,7 @@ export function createCaseVerificationPanel(React) {
         h('small', null, modelState.message),
         h('label', { className: 'pangea-lv-field' }, '本次附加约束（可选）',
           h('textarea', { value: instructions, onChange: e => setSettings({ ...settings, instructions: e.target.value }) }))) : null,
-      !changed && current && (active || liveIssue(current)) ? processTrack(React, liveProcess(current), { kind: 'live', task: current, transcript: snapshot.transcript }) : null,
+      !changed && current && (active || liveIssue(current)) ? processTrack(React, liveProcess(current), { kind: 'live', monitor: true, stale: Boolean(readError), task: current, transcript: snapshot.transcript }) : null,
       !changed && current ? renderCaseAttempt(h, current, snapshot.transcript, keys) : null,
       history?.length && !changed ? h('details', null,
         h('summary', null, '历史尝试（' + history.length + '）'),
@@ -810,6 +856,7 @@ function needsReview(item) {
 
 export function createLiveVerificationWorkspace(React) {
   const h = React.createElement
+  const ManualTopology = createManualTopology(React, apiRequest)
   let sequence = 0
   const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'numeric', day: 'numeric' })
   function shortDate(value) {
@@ -881,28 +928,35 @@ export function createLiveVerificationWorkspace(React) {
     const reveal = React.useRef(false)
     React.useLayoutEffect(() => {
       if (!active || !reveal.current || !element.current) return
+      const row = element.current.querySelector('tr[aria-selected=true]')
+      if (!row) return
       reveal.current = false
-      element.current.querySelector('tr[aria-selected=true]')?.scrollIntoView?.({ block: 'nearest' })
-    }, [active, page])
+      row.scrollIntoView?.({ block: 'nearest' })
+    })
     return {
       bind: { ref: element, onScroll: e => { saved.current = e.currentTarget.scrollTop } },
       revealSelection: () => { reveal.current = true },
     }
   }
 
-  function useTable(rows, match) {
+  function useTable(rows, match, identify) {
     const [search, setSearch] = React.useState('')
     const [filter, setFilter] = React.useState('')
     const [page, setPage] = React.useState(1)
+    const [selectedId, pick] = React.useState('')
     const query = search.trim().toLowerCase()
     const results = filter || query ? rows.filter(row => match(row, filter, query)) : rows
     const pages = Math.max(1, Math.ceil(results.length / 20))
-    const current = Math.min(page, pages)
-    const select = value => { setFilter(value); setPage(1) }
+    // A deep link may precede the first response. Find its page by ID on
+    // every refresh until the user changes the search, filter or page.
+    const index = selectedId && identify ? results.findIndex(row => identify(row) === selectedId) : -1
+    const current = index < 0 ? Math.min(page, pages) : Math.floor(index / 20) + 1
+    const goTo = value => { pick(''); setPage(value) }
+    const select = value => { setFilter(value); goTo(1) }
     const controls = (title, placeholder, options) => h('div', { className: 'pangea-lv-tools' },
       h('div', { className: 'vd-search' }, deskIcon(h, 'search', 16),
         h('input', { type: 'search', value: search, 'aria-label': '搜索' + title, placeholder,
-          onChange: e => { setSearch(e.target.value); setPage(1) } })),
+          onChange: e => { setSearch(e.target.value); goTo(1) } })),
       h('select', { value: filter, 'aria-label': title + '状态筛选', onChange: e => select(e.target.value) },
         h('option', { value: '' }, '全部状态'),
         options.map(([key, label]) => h('option', { key, value: key }, label))),
@@ -910,36 +964,86 @@ export function createLiveVerificationWorkspace(React) {
     const pager = results.length > 0 && (pages > 1 || filter || query) ? h('div', { className: 'pangea-lv-page' },
       h('span', { className: 'pangea-lv-meta' }, '共 ' + results.length + ' 条 · 第 ' + current + ' / ' + pages + ' 页'),
       pages > 1 ? h(React.Fragment, null,
-        h('button', { type: 'button', className: 'lv-btn', disabled: current <= 1, onClick: () => setPage(current - 1) }, '上一页'),
-        h('button', { type: 'button', className: 'lv-btn', disabled: current >= pages, onClick: () => setPage(current + 1) }, '下一页')) : null) : null
-    const locate = (id, identify) => {
-      const index = rows.findIndex(item => identify(item) === id)
+        h('button', { type: 'button', className: 'lv-btn', disabled: current <= 1, onClick: () => goTo(current - 1) }, '上一页'),
+        h('button', { type: 'button', className: 'lv-btn', disabled: current >= pages, onClick: () => goTo(current + 1) }, '下一页')) : null) : null
+    const locate = id => {
       setSearch('')
       setFilter('')
-      setPage(index < 0 ? 1 : Math.floor(index / 20) + 1)
+      pick(id)
     }
-    return { controls, pager, locate, position: JSON.stringify([current, search, filter]), rows: results.slice((current - 1) * 20, current * 20) }
+    return { controls, pager, locate, pick, selectedId, selected: results[index],
+      position: JSON.stringify([current, search, filter]), rows: results.slice((current - 1) * 20, current * 20) }
+  }
+
+  const seriesOptions = Object.keys(verificationDeviceArt)
+  // Display names can change independently of the saved device_series key.
+  const seriesName = series => verificationDeviceArt[series]?.label || series
+  function productPhoto(kind, series, compact = false) {
+    const specified = seriesOptions.includes(series)
+    const example = kind === 'host' ? '2288H' : 'OceanStor'
+    const art = verificationDeviceArt[specified ? series : example]
+    const caption = (specified ? '系列示例' : '未指定系列，示例') + ' · ' + art.model
+    return h('div', { className: 'lv-device-art', title: caption },
+      h('img', { alt: compact ? '' : caption, decoding: 'async', src: art.src }))
+  }
+
+  async function probeEndpoint(endpoint) {
+    const res = await apiRequest('/api/pangea-companion/environments', {
+      method: 'POST', body: JSON.stringify({ action: 'test', endpoint }),
+    })
+    return [res.result?.ip, res.result?.port].filter(Boolean).join(':')
+  }
+
+  // Keep a saved connection result with the tested endpoint, even if the
+  // user selects another environment or opens the editor during a probe.
+  function EndpointProbe({ id, kind, busy }) {
+    const [result, setResult] = React.useState(null)
+    const label = kind === 'array' ? '阵列' : '主机'
+    const pending = result?.state === 'testing'
+    const test = async () => {
+      setResult({ state: 'testing' })
+      try {
+        const address = await probeEndpoint({ environment_id: id, kind })
+        setResult({ state: 'ok', message: label + '直连测试成功' + (address ? ' (' + address + ')' : '') })
+      } catch (reason) {
+        setResult({ state: 'error', message: label + '连接失败：' + (reason instanceof Error ? reason.message : String(reason)) })
+      }
+    }
+    return h(React.Fragment, null,
+      h('button', { type: 'button', className: 'lv-btn', disabled: busy || pending, 'aria-busy': pending, onClick: test },
+        pending ? '测试中…' : '测' + label),
+      result?.message && h('small', { role: result.state === 'error' ? 'alert' : 'status' }, result.message))
   }
 
   // Keep requests, drafts and historical detail bound to one data root.
   return function LiveVerificationWorkspace(props) {
-    return h(Workspace, { ...props, key: JSON.stringify([props.cwd, props.dataRoot]) })
+    return h(Workspace, { ...props, key: JSON.stringify([props.cwd, props.dataRoot, Boolean(props.standaloneEnvironments)]) })
   }
 
   function Workspace({
     cwd = '',
     dataRoot = '',
+    ExecutionDesk = null,
     draft = null,
     onConsumeDraft = null,
     visible = true,
     onOpenInjection = null,
+    standaloneEnvironments = false,
+    onOpenEnvironment = null,
+    onOpenVerification = null,
     availableProviders = null,
     defaultProviderId = '',
     defaultAgentModel = '',
   }) {
     const markRow = useDeskMarker(React, 'top')
     const markTab = useDeskMarker(React, 'left')
-    const [tab, setTab] = React.useState('tasks') // 'tasks' | 'environments'
+    const [tab, setTab] = React.useState(standaloneEnvironments ? 'environments' : ExecutionDesk && !draft?.requestId ? 'desk' : 'tasks')
+    const [environmentPane, setEnvironmentPane] = React.useState(
+      ['view_environment', 'configure_environment'].includes(draft?.mode) ? 'direct' : 'networks')
+    const manual = standaloneEnvironments && environmentPane !== 'direct'
+    const [deskTask, setDeskTask] = React.useState(null)
+    const [backToDesk, setBackToDesk] = React.useState(false)
+    const showingDesk = tab === 'desk'
     const [subView, setSubView] = React.useState('list') // 'list' | 'create' | 'detail'
     const [detailTab, setDetailTab] = React.useState('verdicts') // 'verdicts' | 'transcript' | 'checks'
     const [selectedVerdictIdx, setSelectedVerdictIdx] = React.useState(0)
@@ -1021,7 +1125,7 @@ export function createLiveVerificationWorkspace(React) {
       const { id, name, status, mode, created_at, updated_at, run_id, fault_injection_task_id, fault_injection_build_id } = task
       const row = { id, name, status, mode, created_at, updated_at, run_id, fault_injection_task_id, fault_injection_build_id,
         environment: { id: task.environment?.id || task.environment_id, name: task.environment?.name || task.environment_name },
-        execution_stage: task.execution_stage, failure_stage: task.failure_stage, error: task.error, not_met_count: unmetCases(task),
+        execution_stage: task.execution_stage, cancelling: task.cancelling, failure_stage: task.failure_stage, error: task.error, not_met_count: unmetCases(task),
         cleanup: task.cleanup ? { status: task.cleanup.status, post_check: task.cleanup.post_check } : undefined,
         pending_sync_count: pendingCount(task), outcome_summary: String(taskOverview(task)).slice(0, 240), progress: task.progress }
       setTasks(prev => prev.some(item => item.id === task.id)
@@ -1040,7 +1144,8 @@ export function createLiveVerificationWorkspace(React) {
     }, [tasks])
     const viewingDetail = tab === 'tasks' && subView === 'detail'
     const creating = tab === 'tasks' && subView === 'create'
-    const summaryRead = useRead(visible ? urlFor('summary') : null, (data, ticket) => {
+    // The execution desk reads its own task list while mounted.
+    const summaryRead = useRead(visible && !showingDesk && !manual ? urlFor('summary') : null, (data, ticket) => {
       if (!Array.isArray(data.tasks)) throw new Error('核验任务列表格式异常。')
       const newer = new Set()
       for (const [id, stamp] of lastDetail.current) {
@@ -1054,7 +1159,7 @@ export function createLiveVerificationWorkspace(React) {
       if (data.providers?.length) setProviders(data.providers)
       else setProviders(prev => prev.length ? prev : DEFAULT_ACP_PROVIDERS)
     }, !viewingDetail && counts.active ? 1500 : 0)
-    const environmentRead = useRead(visible ? '/api/pangea-companion/environments' : null, (data, ticket) => {
+    const environmentRead = useRead(visible && !showingDesk && !manual ? '/api/pangea-companion/environments' : null, (data, ticket) => {
       if (!Array.isArray(data.environments)) throw new Error('环境列表格式异常。')
       setEnvironments(data.environments)
       acceptLocks(data.locks, ticket)
@@ -1067,7 +1172,7 @@ export function createLiveVerificationWorkspace(React) {
       setTab('tasks')
       if (subView === 'list') refreshIfStale(summaryRead)
     }
-    const expertRead = useRead(visible && SHOW_VERIFY_EXPERT_UI ? urlFor('expert') : null, data => {
+    const expertRead = useRead(visible && !standaloneEnvironments && SHOW_VERIFY_EXPERT_UI ? urlFor('expert') : null, data => {
       if (data.verify_engine) {
         const engine = data.verify_engine
         setVerifyEngine(engine)
@@ -1126,6 +1231,7 @@ export function createLiveVerificationWorkspace(React) {
       }, ACTIVE_STATUSES.has(activeTask?.status) ? 1500 : 0)
 
     const openDetail = (id, initial = null, source = null) => {
+      setBackToDesk(showingDesk && !source)
       requestedSource.current = source
       verdictEdits.current = false
       setError('')
@@ -1145,6 +1251,7 @@ export function createLiveVerificationWorkspace(React) {
       if (viewingDetail && id === detailId) void detailRead.refresh()
     }
     const returnToList = () => {
+      if (backToDesk) setTab('desk')
       setSubView('list')
       setDetailId('')
       setActiveTask(null)
@@ -1187,16 +1294,20 @@ export function createLiveVerificationWorkspace(React) {
     const lastDraftReq = React.useRef(0)
     React.useEffect(() => {
       if (!visible || !draft?.requestId || draft.requestId === lastDraftReq.current) return
+      const environmentRequest = draft.mode === 'configure_environment' || draft.mode === 'view_environment'
+      if (standaloneEnvironments && !environmentRequest) return
       lastDraftReq.current = draft.requestId
-      if (draft.mode === 'view_verification' && draft.verifyId) {
-        openDetail(draft.verifyId, null, draft)
+      setBackToDesk(false)
+      if (environmentRequest) {
+        if (standaloneEnvironments) setEnvironmentPane('direct')
+        if (draft.mode === 'configure_environment') openEnvironment()
+        else if (draft.environmentId) openEnvironment(draft.environmentId)
+        else setError('缺少要查看的环境编号。')
         onConsumeDraft?.(draft.requestId)
         return
       }
-      if (draft.mode === 'configure_environment') {
-        showEnvironments()
-        setSubView('list')
-        openNewEnvDrawer()
+      if (draft.mode === 'view_verification' && draft.verifyId) {
+        openDetail(draft.verifyId, null, draft)
         onConsumeDraft?.(draft.requestId)
         return
       }
@@ -1220,7 +1331,7 @@ export function createLiveVerificationWorkspace(React) {
         direct_target_title: draft.targets?.[0]?.title || '',
       }))
       onConsumeDraft?.(draft.requestId)
-    }, [draft, onConsumeDraft, visible])
+    }, [draft, onConsumeDraft, standaloneEnvironments, visible])
 
     const normalizedProviders = React.useMemo(
       () => providers.map(p => ({ ...p, registered: p.registered !== false && p.available !== false })),
@@ -1277,6 +1388,7 @@ export function createLiveVerificationWorkspace(React) {
       const hasProtected = mgmtNics.length > 0 || strictIsolation || Boolean(ep.preserved_protected)
       const hasTestResources = portSlots.length > 0 || dataIps.length > 0 || dataNics.length > 0 || Boolean(ep.preserved_test_resources)
       return {
+        device_series: ep.device_series,
         ip: ep.ip.trim(),
         port: Number(ep.port || 22),
         username: ep.username.trim(),
@@ -1310,8 +1422,10 @@ export function createLiveVerificationWorkspace(React) {
       }
     }
 
-    const openNewEnvDrawer = () => {
-      setEnvForm(emptyEnvForm())
+    const openNewEnvDrawer = series => {
+      const form = emptyEnvForm()
+      if (seriesOptions.includes(series)) form[series === 'OceanStor' ? 'array' : 'host'].device_series = series
+      setEnvForm(form)
       setEnvTests({ host: { state: 'idle' }, array: { state: 'idle' } })
       setError('')
       setEnvDrawerOpen(true)
@@ -1331,7 +1445,7 @@ export function createLiveVerificationWorkspace(React) {
         const array = buildEndpointPayload(envForm.array, 'array')
         if (!envForm.name.trim()) throw new Error('请填写环境名称')
         if (!host && !array) throw new Error('请至少配置测试主机或存储阵列连接')
-        await apiRequest('/api/pangea-companion/environments', {
+        const saved = await apiRequest('/api/pangea-companion/environments', {
           method: 'POST',
           body: JSON.stringify({
             id: envForm.id || undefined,
@@ -1348,27 +1462,23 @@ export function createLiveVerificationWorkspace(React) {
         setEnvTests({ host: { state: 'idle' }, array: { state: 'idle' } })
         setEnvDrawerOpen(false)
         setNotice('直连环境已加密保存（磁盘不存储明文密码）')
+        if (standaloneEnvironments && saved.environment?.id) openEnvironment(saved.environment.id)
         void environmentRead.refresh()
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : String(reason))
       } finally { setBusy(false) }
     }
 
-    const handleTestEndpoint = async (kind, savedEnvId = null) => {
+    const handleTestEndpoint = async kind => {
       setEnvTests(prev => ({ ...prev, [kind]: { state: 'testing', message: '正在测试直连…' } }))
       try {
-        const endpoint = savedEnvId ? { environment_id: savedEnvId, kind } : buildEndpointPayload(envForm[kind], kind)
+        const endpoint = buildEndpointPayload(envForm[kind], kind)
         if (!endpoint) throw new Error('请先填写 IP、用户名与认证信息')
-        const res = await apiRequest('/api/pangea-companion/environments', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'test', endpoint }),
-        })
-        setEnvTests(prev => ({ ...prev, [kind]: { state: 'ok', message: `连接成功 (${res.result?.ip}:${res.result?.port})` } }))
-        if (savedEnvId) setNotice(`${kind === 'array' ? '阵列' : '主机'}直连测试成功 (${res.result?.ip}:${res.result?.port})`)
+        const address = await probeEndpoint(endpoint)
+        setEnvTests(prev => ({ ...prev, [kind]: { state: 'ok', message: '连接成功' + (address ? ' (' + address + ')' : '') } }))
       } catch (reason) {
         const msg = reason instanceof Error ? reason.message : String(reason)
         setEnvTests(prev => ({ ...prev, [kind]: { state: 'error', message: msg } }))
-        if (savedEnvId) setError(`${kind === 'array' ? '阵列' : '主机'}连接失败：${msg}`)
       }
     }
 
@@ -1440,8 +1550,14 @@ export function createLiveVerificationWorkspace(React) {
         const stamp = ++sequence
         acceptLocks(res.locks, stamp)
         acceptTask(res.task, stamp)
-        openDetail(res.task.id, res.task)
-        setNotice('已启动真机核验（正在执行 Stage-0 在位预检）')
+        if (ExecutionDesk) {
+          setDeskTask({ id: res.task.id, run_id: res.task.run_id })
+          setSubView('list')
+          setTab('desk')
+        } else {
+          openDetail(res.task.id, res.task)
+          setNotice('已启动真机核验（正在执行 Stage-0 在位预检）')
+        }
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : String(reason))
       } finally { setBusy(false) }
@@ -1512,9 +1628,16 @@ export function createLiveVerificationWorkspace(React) {
       const ep = envForm[kind]
       const setEp = patch => setEnvForm(prev => ({ ...prev, [kind]: { ...prev[kind], ...patch } }))
       const testState = envTests[kind]
+      const seriesLabel = kind === 'host' ? '主机系列' : '阵列系列'
+      const options = kind === 'host' ? seriesOptions : ['OceanStor', ...seriesOptions.filter(name => name !== 'OceanStor')]
       return h('div', { className: 'pangea-lv-card', style: { marginBottom: 10, padding: '12px 14px' } },
-        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
+        h('header', { className: 'lv-product-editor' },
+          productPhoto(kind, ep.device_series, true),
           h('strong', null, title),
+          h('select', { 'aria-label': seriesLabel, value: ep.device_series, title: '设备系列用于展示，不影响连接',
+            onChange: e => setEp({ device_series: e.target.value }) },
+            h('option', { value: '' }, seriesLabel + '（可选）'),
+            options.map(series => h('option', { value: series, key: series }, seriesName(series)))),
           h('button', { type: 'button', className: 'lv-btn', disabled: busy || testState.state === 'testing', onClick: () => void handleTestEndpoint(kind) }, testState.state === 'testing' ? '测试中…' : '测试连接')),
         testState.message ? h('div', { className: `pangea-lv-banner ${testState.state === 'ok' ? 'good' : testState.state === 'error' ? 'danger' : 'info'}`, style: { margin: '0 0 8px' } }, testState.message) : null,
         h('div', { className: 'pangea-lv-row3' },
@@ -1575,8 +1698,8 @@ export function createLiveVerificationWorkspace(React) {
           h('div', { className: 'pangea-lv-grid' },
             h('label', { className: 'pangea-lv-field' }, h('span', null, '环境名称'), h('input', { value: envForm.name, placeholder: '如 昆仑实验室 03 · NVMe-oF 联调', onChange: e => setEnvForm(prev => ({ ...prev, name: e.target.value })) })),
             h('label', { className: 'pangea-lv-field' }, h('span', null, '备注（可选）'), h('input', { value: envForm.notes, placeholder: '机型、版本或独占说明', onChange: e => setEnvForm(prev => ({ ...prev, notes: e.target.value })) }))),
-          renderEndpointFields('array', '存储阵列（Array · 推荐必填）'),
-          renderEndpointFields('host', '测试主机 / 对端阵列（Host · 可选，亦可用于阵列间文件存储对端）'),
+          renderEndpointFields('array', '存储阵列'),
+          renderEndpointFields('host', '测试主机 / 对端阵列'),
           h('details', { style: { marginTop: 6, borderTop: '1px solid #eef0f3', paddingTop: 8 } },
             h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } }, '固件版本、服务拓扑与常用刺激手册（可选）'),
             h('div', { style: { marginTop: 8 } },
@@ -1607,16 +1730,33 @@ export function createLiveVerificationWorkspace(React) {
     const envTable = useTable(envRows, ({ environment: env, holder }, filter, query) =>
       (!filter || Boolean(holder) === (filter === 'occupied')) &&
       (!query || [env.name, env.id, env.host?.ip, env.array?.ip, env.host_alias, env.array_alias, env.notes,
-        env.host?.legacy_alias, env.array?.legacy_alias, holder?.activity, holder?.verify_id].join(' ').toLowerCase().includes(query)))
+        env.host?.device_series, env.array?.device_series, seriesName(env.host?.device_series), seriesName(env.array?.device_series),
+        verificationDeviceArt[env.host?.device_series]?.model, verificationDeviceArt[env.array?.device_series]?.model,
+        env.host?.legacy_alias, env.array?.legacy_alias, holder?.activity, holder?.verify_id].join(' ').toLowerCase().includes(query)),
+      row => row.environment.id)
     const occupied = envRows.filter(row => row.holder).length
     // Only select a visible row. A refresh must not replace a user's preview
     // with an item from a different environment or an earlier filter.
     const [previewTaskId, setPreviewTaskId] = React.useState('')
-    const [previewEnvId, setPreviewEnvId] = React.useState('')
     const [knowledgeOpen, setKnowledgeOpen] = React.useState(false)
-    const previewEnv = envTable.rows.find(row => row.environment.id === previewEnvId) || envTable.rows[0]
+    const previewEnv = envTable.selectedId ? envTable.selected : envTable.rows[0]
 
     const envScroll = useQueueScroll(envTable, tab === 'environments')
+    const openEnvironment = environmentId => {
+      if (onOpenEnvironment && !standaloneEnvironments) {
+        return onOpenEnvironment(environmentId ? { mode: 'view_environment', environmentId } : { mode: 'configure_environment' })
+      }
+      if (!standaloneEnvironments) showEnvironments()
+      if (!environmentId) return openNewEnvDrawer()
+      setEnvDrawerOpen(false)
+      setError('')
+      envScroll.revealSelection()
+      envTable.locate(environmentId)
+    }
+    const openEnvironmentTask = verifyId => {
+      if (onOpenVerification) return onOpenVerification({ mode: 'view_verification', verifyId })
+      if (!standaloneEnvironments) openDetail(verifyId)
+    }
     const movePreview = event => {
       if (event.altKey || event.ctrlKey || event.metaKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
       const tr = event.target.closest('tr')
@@ -1633,12 +1773,25 @@ export function createLiveVerificationWorkspace(React) {
     const stamp = value => value ? new Date(value).toLocaleString() : null
     const link = (label, onClick, title) => h('button', { type: 'button', className: 'pangea-lv-link', title, onClick }, label)
     const deviceAddress = (env, type) => env?.[type]?.ip || env?.[type]?.legacy_alias || env?.[type + '_alias']
-    const devices = (env, taskEnv) => {
+    const devices = (env, taskEnv, holder) => {
       const address = type => deviceAddress(env, type)
-      const device = (type, title) => h('div', { className: 'lv-device', 'data-kind': type, 'data-configured': Boolean(address(type)) },
-        h('div', { className: 'lv-device-art' }, h('img', { alt: '', width: 228, height: 152, decoding: 'async', src: verificationDeviceArt[type] })),
-        h('strong', null, title),
-        h('span', null, address(type) || (env ? '未配置' : environmentRead.ready ? '无当前配置' : environmentRead.error ? '读取失败' : '正在读取…')))
+      const device = (kind, title) => {
+        const ep = env?.[kind]
+        const series = seriesOptions.includes(ep?.device_series) ? ep.device_series : ''
+        const role = kind === 'host' && series === 'OceanStor' ? '对端阵列' : title
+        const fallback = env ? '未配置' : environmentRead.ready ? '无当前配置' : environmentRead.error ? '读取失败' : '正在读取…'
+        const location = !taskEnv && ep?.ip
+          ? (ep.username ? ep.username + '@' : '') + ep.ip + (ep.port ? ':' + ep.port : '')
+          : address(kind) || fallback
+        return h('div', { className: 'lv-device', 'data-kind': kind, 'data-series': series, 'data-configured': Boolean(address(kind)) },
+          productPhoto(kind, series),
+          h('strong', null, role, series && h('span', { className: 'lv-series' }, seriesName(series))),
+          h('span', null, location),
+          !series && address(kind) && h('small', { className: 'lv-example' }, '系列未指定 · 示例图'),
+          !taskEnv && ep?.ip && h(EndpointProbe, {
+            key: JSON.stringify([env.id, kind, ep.ip, ep.port, ep.username, env.updated_at]), id: env.id, kind, busy,
+          }))
+      }
       const paired = address('host') && address('array')
       const diagram = h('div', { className: 'lv-devices' },
         device('host', '测试主机'),
@@ -1648,49 +1801,52 @@ export function createLiveVerificationWorkspace(React) {
         device('array', '存储阵列'))
       if (taskEnv) {
         const fallback = taskEnv.name || taskEnv.id || (environmentRead.error ? '读取失败' : environmentRead.ready ? '未记录' : '正在读取…')
+        const environmentId = env?.id || (onOpenEnvironment && taskEnv.id)
+        const name = env?.name || env?.id || fallback
         return h('section', { className: 'lv-setup vd-section' },
           h('details', null, h('summary', { className: 'vd-fold' }, deskIcon(h, 'host', 18), '核验环境',
             h('span', { className: 'vd-chevron' }, deskIcon(h, 'next', 16))), diagram),
-          env ? link(env.name || env.id, () => {
-            envScroll.revealSelection()
-            envTable.locate(env.id, item => item.environment.id)
-            setPreviewEnvId(env.id)
-            showEnvironments()
-          }, '查看当前环境配置 · ' + (env.name || env.id)) : h('span', { className: 'pangea-lv-meta', title: fallback }, fallback))
+          environmentId ? link(name, () => openEnvironment(environmentId), '查看当前环境配置 · ' + name)
+            : h('span', { className: 'pangea-lv-meta', title: fallback }, fallback))
       }
+      const details = type => {
+        const ep = env[type]
+        const info = [formatEndpointDataSummary(ep), ep?.default_process].filter(Boolean)
+        return info.length ? fact(type === 'host' ? '主机配置' : '阵列配置', info.join(' · ')) : null
+      }
+      const facts = [details('host'), details('array'), fact('固件版本', env.firmware_version), fact('备注', env.notes),
+        fact('占用任务', holder?.activity || (holder?.verify_id && link(holder.verify_id, () => openEnvironmentTask(holder.verify_id))))]
       return h('section', { className: 'lv-group lv-setup' },
-        h('header', null, h('h3', null, '设备配置'), h('span', { className: 'pangea-lv-meta' }, env?.firmware_version || '')),
-        diagram)
+        h('header', null, h('h3', null, '设备配置'),
+          h('div', { className: 'lv-actions' },
+            h('button', { type: 'button', className: 'lv-btn', disabled: Boolean(holder) || busy, onClick: () => openEditEnvDrawer(env) }, '编辑'),
+            h('button', { type: 'button', className: 'lv-btn danger', disabled: Boolean(holder) || busy, onClick: () => void handleDeleteEnvironment(env.id) }, '删除'))),
+        diagram, facts.some(Boolean) && h('dl', null, ...facts))
     }
 
     const renderEnvironmentPreview = ({ environment: env, holder, latest }) => {
-      const endpoint = type => {
-        const ep = env[type]
-        const value = ep?.ip ? (ep.username ? ep.username + '@' : '') + ep.ip + (ep.port ? ':' + ep.port : '') : deviceAddress(env, type)
-        const info = [value, formatEndpointDataSummary(ep), ep?.default_process].filter(Boolean)
-        return info.length ? fact(type === 'host' ? '测试主机' : '存储阵列', info.join(' · ')) : null
-      }
       return h('article', { className: 'lv-inspector vd-sheet', key: env.id, 'aria-label': '环境概览' },
-        h('header', { className: 'lv-heading vd-heading' }, h('div', null, h('h2', { title: env.name || env.id }, env.name || env.id), h('p', { className: 'vd-meta' }, h('span', { title: env.id }, env.id))),
+        h('header', { className: 'lv-heading vd-heading' }, h('div', null, h('h2', { title: env.name || env.id }, env.name || env.id),
+          env.name && env.name !== env.id && h('p', { className: 'vd-meta' }, h('span', { title: env.id }, env.id))),
           h('span', { className: 'lv-state', 'data-tone': holder ? 'warn' : 'neutral' }, holder ? '占用中' : '空闲')),
-        devices(env),
-        h('section', { className: 'lv-group' },
-          h('header', null, h('h3', null, '环境管理'),
-            h('div', { className: 'lv-actions' },
-              h('button', { type: 'button', className: 'lv-btn', disabled: Boolean(holder) || busy, onClick: () => openEditEnvDrawer(env) }, '编辑'),
-              h('button', { type: 'button', className: 'lv-btn danger', disabled: Boolean(holder) || busy, onClick: () => void handleDeleteEnvironment(env.id) }, '删除'))),
-          h('dl', null, endpoint('host'), endpoint('array'), fact('备注', env.notes),
-            fact('占用任务', holder?.activity || (holder?.verify_id && link(holder.verify_id, () => openDetail(holder.verify_id))))),
-          (env.array?.ip || env.host?.ip) ? h('div', { className: 'lv-actions' },
-            env.host?.ip ? h('button', { type: 'button', className: 'lv-btn', onClick: () => void handleTestEndpoint('host', env.id) }, '测主机') : null,
-            env.array?.ip ? h('button', { type: 'button', className: 'lv-btn', onClick: () => void handleTestEndpoint('array', env.id) }, '测阵列') : null) : null),
+        devices(env, null, holder),
         h('details', { className: 'lv-group', open: true },
           h('summary', null, '最近核验'),
-          latest ? h('dl', null, fact('任务', link(latest.name || latest.id, () => openDetail(latest.id))),
-            fact('状态', taskStatusLabel(latest)), fact('创建时间', stamp(latest.created_at))) :
+          latest ? h('dl', null, fact('任务', link(latest.name || latest.id, () => openEnvironmentTask(latest.id))),
+            fact('状态', h('span', { 'data-tone': statusTone(latest.status) }, taskStatusLabel(latest))),
+            fact('创建时间', stamp(latest.created_at))) :
             readMessage(summaryRead, '最近核验') || h('p', { className: 'pangea-lv-meta' }, '没有此环境的核验记录。')))
     }
+    const firstEnvironment = standaloneEnvironments && environmentRead.ready && !environmentRead.error && !environments.length && !envTable.selectedId
     const renderEnvironmentsTab = () => h('div', { 'data-testid': 'lv-environments-tab' },
+      firstEnvironment ? h('section', { className: 'lv-catalog', 'aria-label': '选择设备系列' },
+        h('h2', null, '添加第一套环境'),
+        h('p', null, '选择华为设备，自动填入对应的主机或阵列系列。'),
+        h('div', { className: 'lv-products' }, seriesOptions.map(series => {
+          const kind = series === 'OceanStor' ? 'array' : 'host'
+          return h('button', { type: 'button', key: series, onClick: () => openNewEnvDrawer(series) },
+            productPhoto(kind, series, true), h('strong', null, seriesName(series)), h('span', null, kind === 'array' ? '存储阵列' : '测试主机'))
+        }))) :
       h('div', { className: 'lv-desk vd-grid' },
         h('div', { className: 'lv-queue vd-queue' },
           h('header', { className: 'vd-queue-head' },
@@ -1700,24 +1856,25 @@ export function createLiveVerificationWorkspace(React) {
           environmentRead.ready ? h('div', { className: 'pangea-lv-meta' },
             '空闲 ' + (envRows.length - occupied) + ' · 占用中 ' + occupied + ' · 最近同步 ' + environmentRead.updated.toLocaleTimeString()) : null,
           readMessage(environmentRead, '测试环境'),
-          envRows.length ? envTable.controls('环境', '搜索环境或 IP', [['available', '空闲'], ['occupied', '占用中']]) : null,
+          envRows.length ? envTable.controls('环境', '名称、系列或 IP', [['available', '空闲'], ['occupied', '占用中']]) : null,
           !envTable.rows.length
             ? environmentRead.ready ? h('p', { className: 'pangea-lv-meta' }, environments.length ? '没有匹配的环境。' : '尚未配置真机环境。点击“新增直连环境”添加测试主机或存储阵列。') : null
             : h('div', { ...envScroll.bind, className: 'lv-entries' },
                 h('table', { 'aria-label': '已配置环境列表', onKeyDown: movePreview },
                   h('tbody', null, envTable.rows.map(({ environment: env, holder, latest }) => {
-                    const current = previewEnv.environment.id === env.id
-                    const pick = () => setPreviewEnvId(env.id)
+                    const current = previewEnv?.environment.id === env.id
+                    const pick = () => envTable.pick(env.id)
                     return h('tr', { className: 'vd-row', key: env.id, ref: current ? markRow : null, 'aria-selected': current, onClick: pick, 'data-tone': holder ? 'warn' : 'neutral' },
                       h('td', { className: 'lv-entry-title' },
                         h('button', { type: 'button', className: 'lv-preview', 'data-preview': true, 'aria-pressed': current, onClick: pick }, env.name || env.id),
                         latest ? h('div', { className: 'lv-entry-note' }, '最近核验 · ',
-                          link(latest.name || latest.id, () => openDetail(latest.id), latest.id)) : null),
+                          link(latest.name || latest.id, () => openEnvironmentTask(latest.id), latest.id)) : null),
                       h('td', { className: 'lv-subline' }, deviceAddress(env, 'host') || '主机未配置'),
                       h('td', { className: 'lv-subline' }, deviceAddress(env, 'array') || '阵列未配置'),
-                      h('td', { className: 'lv-lock' }, holder?.verify_id ? link('占用中', () => openDetail(holder.verify_id), holder.verify_id) : holder ? '占用中' : '空闲'))
+                      h('td', { className: 'lv-lock' }, holder?.verify_id ? link('占用中', () => openEnvironmentTask(holder.verify_id), holder.verify_id) : holder ? '占用中' : '空闲'))
                   })))), envTable.pager),
-        previewEnv ? renderEnvironmentPreview(previewEnv) : null),
+        previewEnv ? renderEnvironmentPreview(previewEnv) : envTable.selectedId && environmentRead.ready && !environmentRead.error
+          ? h('p', { role: 'status', className: 'pangea-lv-meta' }, '未找到指定环境，请重新选择。') : null),
       renderEnvDrawer())
 
     const toggleDirectKey = key => {
@@ -1729,7 +1886,7 @@ export function createLiveVerificationWorkspace(React) {
       return h('div', { className: 'pangea-lv-card', 'data-testid': 'lv-create-form' },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 } },
           h('h3', { style: { margin: 0, fontSize: 15 } }, '新建真机风险核验'),
-          h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, '返回核验列表')),
+          h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, backToDesk ? '返回执行工作台' : '返回核验列表')),
         readMessage(environmentRead, '测试环境'),
         readMessage(summaryRead, '核验任务与执行器', false),
         readMessage(injectionRead, '打桩任务'),
@@ -1854,13 +2011,13 @@ export function createLiveVerificationWorkspace(React) {
         h('div', { className: 'lv-launch' },
           h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(lockedHolder) || !modelSelection.ready || Boolean(caseQuery && !preview?.data), onClick: () => void handleStartVerification() }, '启动真机核验'),
           h('span', { className: 'pangea-lv-meta' }, createForm.mode === 'fault_injection' ? '启动后先预检并核对真机二进制标记' : '启动后先预检真机环境'),
-          environmentRead.ready && !environments.length ? h('button', { type: 'button', className: 'lv-btn', onClick: () => { setTab('environments'); openNewEnvDrawer() } }, '去新增环境') : null))
+          environmentRead.ready && !environments.length ? h('button', { type: 'button', className: 'lv-btn', onClick: () => openEnvironment() }, '去新增环境') : null))
     }
 
     const renderDetailView = () => {
       if (!activeTask) return h('div', { className: 'pangea-lv-card' },
         readMessage(detailRead, '核验详情'),
-        h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, '返回列表'))
+        h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, backToDesk ? '返回执行工作台' : '返回列表'))
       const filteredTranscript = transcript.filter(item => transcriptFilter === 'all' ? true : transcriptFilter === 'blocked' ? item.blocked : item.target === transcriptFilter)
       const orderedTranscript = [...filteredTranscript].reverse()
       const totalTranscriptPages = Math.max(1, Math.ceil(orderedTranscript.length / TRANSCRIPT_PAGE_SIZE))
@@ -1939,8 +2096,8 @@ export function createLiveVerificationWorkspace(React) {
                 [item.source_run_id, item.source_fi_task_id, item.case_key || item.target_key].join(' · ')))) : null,
               ACTIVE_STATUSES.has(activeTask.status) ? h('button', { type: 'button', className: 'lv-btn danger', disabled: busy, onClick: () => void handleCancelActive() }, '停止并清理') : null,
               h('button', { type: 'button', className: 'lv-btn', disabled: busy || detailRead.loading, onClick: detailRead.refresh }, '刷新'),
-              h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, '返回列表'))),
-          processDetail(React, progressModel, taskStatusLabel(activeTask), { kind: 'live', task: activeTask, transcript }),
+              h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, backToDesk ? '返回执行工作台' : '返回列表'))),
+          processDetail(React, progressModel, taskStatusLabel(activeTask), { kind: 'live', monitor: true, visible, stale: Boolean(detailRead.error), task: activeTask, transcript }),
           activeTask.error ? h('div', { className: 'pangea-lv-banner danger' },
             h('div', { style: { minWidth: 0 } },
               h('div', null, activeTask.error),
@@ -2190,8 +2347,8 @@ export function createLiveVerificationWorkspace(React) {
               h('h3', null, status, pending ? h('span', { className: 'pangea-lv-pill warn' }, '待回填 ' + pending + ' 条') : null),
               summary !== '—' && summary !== status ? h('p', { key: process.step?.join('-'), className: summary.length > 16 ? 'vd-copy' : undefined }, summary) : null),
             h('button', { type: 'button', className: 'vd-action', onClick: () => openDetail(task.id) }, action, deskIcon(h, 'arrow', 16)),
-            processTrack(React, process, { kind: 'live', task, visible, url: urlFor('activity', { verify_id: task.id }) })),
-          devices(env, task.environment || { id: task.environment_id }),
+            processTrack(React, process, { kind: 'live', task, visible, env, stale: Boolean(summaryRead.error), monitor: Boolean(task.execution_stage), url: urlFor('activity', { verify_id: task.id }) })),
+          devices(env, { id: task.environment?.id || task.environment_id, name: task.environment?.name }),
           h('details', { className: 'vd-section' },
             h('summary', { className: 'vd-fold' }, deskIcon(h, 'link', 18), '关联记录',
               h('span', { className: 'vd-chevron' }, deskIcon(h, 'next', 16))),
@@ -2548,14 +2705,36 @@ export function createLiveVerificationWorkspace(React) {
                 h('button', { type: 'button', className: 'lv-btn primary', disabled: trainerBusy || !trainerInput.trim() || !activeTrainerSessionId, onClick: () => void handleSendTrainerMessage() }, '发送'))))))
     }
 
-    return h('section', { className: 'pangea-lv vd-workspace', 'data-testid': 'live-verification-workspace' },
+    const addEnvironment = tab === 'environments'
+      ? h('button', { type: 'button', className: 'vd-create', onClick: () => openNewEnvDrawer() }, deskIcon(h, 'add'), '新增直连环境') : null
+    const banners = h(React.Fragment, null,
+      !envDrawerOpen && error ? h('div', { role: 'alert', className: 'pangea-lv-banner danger' }, error) : null,
+      notice ? h('div', { role: 'status', className: 'pangea-lv-banner good' }, notice) : null)
+    if (standaloneEnvironments) return h('section', { className: 'pangea-lv vd-workspace lv-environments', 'data-testid': 'environment-management-workspace' },
+      h('style', null, LV_CSS + deskCss),
+      h('header', { className: 'vd-bar' }, h('h2', null, '环境管理'),
+        h('div', { className: 'vd-tabs', role: 'group', 'aria-label': '环境管理视图' },
+          [['devices', '设备管理'], ['networks', '环境组网']].map(([key, label]) =>
+            h('button', { type: 'button', key, 'aria-pressed': environmentPane === key,
+              onClick: () => setEnvironmentPane(key) }, label))),
+        h('div', { className: 'vd-tools' },
+          h('button', { type: 'button', className: 'vd-subtle', 'aria-pressed': !manual,
+            onClick: () => setEnvironmentPane('direct') }, deskIcon(h, 'host'), '直连配置'),
+          !manual && addEnvironment)),
+      h(ManualTopology, { pane: environmentPane, setPane: setEnvironmentPane, visible: visible && manual }),
+      !manual && banners, !manual && renderEnvironmentsTab())
+
+    return h('section', { className: 'pangea-lv vd-workspace' + (showingDesk ? ' ed-shell' : ''), 'data-testid': 'live-verification-workspace' },
       h('style', null, LV_CSS + deskCss),
       h('header', { className: 'vd-bar' },
         h('h2', null, '真机核验'),
-        h('div', { className: 'vd-tabs', role: 'tablist', 'aria-label': '真机核验视图' },
+        !showingDesk && h('div', { className: 'vd-tabs', role: 'tablist', 'aria-label': '真机核验视图' },
+          ExecutionDesk ? h('button', { type: 'button', role: 'tab', 'aria-selected': showingDesk, ref: showingDesk ? markTab : null, onClick: () => setTab('desk') }, '执行工作台') : null,
           h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'tasks', ref: tab === 'tasks' ? markTab : null, onClick: showTasks }, '核验任务'),
-          h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'environments', ref: tab === 'environments' ? markTab : null, onClick: showEnvironments }, '环境管理')),
+          !onOpenEnvironment && h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'environments', ref: tab === 'environments' ? markTab : null, onClick: showEnvironments }, '环境管理')),
         h('div', { className: 'vd-tools' },
+          showingDesk && h('button', { type: 'button', className: 'vd-subtle', onClick: showTasks }, deskIcon(h, 'book'), '核验任务'),
+          showingDesk && !onOpenEnvironment && h('button', { type: 'button', className: 'vd-subtle', onClick: showEnvironments }, deskIcon(h, 'host'), '环境管理'),
           SHOW_VERIFY_EXPERT_UI && verifyEngine?.available
             ? h('button', { type: 'button', className: 'vd-subtle', 'aria-expanded': knowledgeOpen,
                 onClick: () => setKnowledgeOpen(open => !open) }, deskIcon(h, 'book'), '知识包') : null,
@@ -2564,10 +2743,13 @@ export function createLiveVerificationWorkspace(React) {
                 'data-testid': 'lv-open-trainer-btn', onClick: () => void handleOpenTrainer() },
                 deskIcon(h, 'expert'), '真机知识专家') : null,
           tab === 'tasks' && subView === 'list' && emptyQueue ? taskRefresh : null,
-          tab === 'tasks' && subView === 'list'
-            ? h('button', { type: 'button', className: 'vd-create', onClick: () => setSubView('create') }, deskIcon(h, 'add'), '新建真机核验') : null,
-          tab === 'environments'
-            ? h('button', { type: 'button', className: 'vd-create', onClick: openNewEnvDrawer }, deskIcon(h, 'add'), '新增直连环境') : null)),
+          showingDesk || (tab === 'tasks' && subView === 'list')
+            ? h('button', { type: 'button', className: 'vd-create', onClick: () => {
+              setBackToDesk(showingDesk)
+              setTab('tasks')
+              setSubView('create')
+            } }, deskIcon(h, 'add'), '新建真机核验') : null,
+          addEnvironment)),
       readMessage(expertRead, '真机知识库', false),
       SHOW_VERIFY_EXPERT_UI && verifyEngine?.available
         ? h('div', { className: 'pangea-lv-strip', 'data-testid': 'lv-knowledge-strip', hidden: !knowledgeOpen, style: { justifyContent: 'space-between' } },
@@ -2620,9 +2802,13 @@ export function createLiveVerificationWorkspace(React) {
                 h('button', { type: 'button', className: 'lv-btn', disabled: busy, onClick: () => void handleResolveConflict(c.card_id, 'official') }, '用官方新版'),
                 h('button', { type: 'button', className: 'lv-btn', disabled: busy, onClick: () => void handleResolveConflict(c.card_id, 'local') }, '保留本地版')))))
         : null,
-      !envDrawerOpen && error ? h('div', { role: 'alert', className: 'pangea-lv-banner danger' }, error) : null,
-      notice ? h('div', { role: 'status', className: 'pangea-lv-banner good' }, notice) : null,
-      tab === 'environments'
+      banners,
+      showingDesk ? h(ExecutionDesk, { cwd, dataRoot, visible, initialKind: 'live', initialTask: deskTask,
+        onManage: task => {
+          setDeskTask({ id: task.id, run_id: task.run_id })
+          openDetail(task.id)
+        },
+      }) : tab === 'environments'
         ? renderEnvironmentsTab()
         : subView === 'create'
           ? renderCreateView()

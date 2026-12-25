@@ -5,6 +5,7 @@ import path from 'node:path'
 import { decryptSecret, encryptSecret, isEncryptedSecret } from './credentials.js'
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const DEVICE_SERIES = new Set(['2288H', 'TaiShan', 'DP', 'OceanStor'])
 
 function dshHome() {
   return path.resolve(process.env.DSH_HOME || path.join(homedir(), '.dsh'))
@@ -27,6 +28,12 @@ function cleanStringList(value) {
   return [...new Set(value.map(item => cleanText(item)).filter(Boolean))]
 }
 
+// Presentation metadata is optional and independent of the endpoint's role.
+function deviceSeriesFields(value) {
+  const series = cleanText(value)
+  return DEVICE_SERIES.has(series) ? { device_series: series } : {}
+}
+
 function redactEndpoint(endpoint) {
   if (!endpoint) return null
   if (endpoint.legacy_alias) {
@@ -35,6 +42,7 @@ function redactEndpoint(endpoint) {
   const authKind = endpoint.auth_kind === 'key' ? 'key' : 'password'
   return {
     ip: endpoint.ip,
+    ...deviceSeriesFields(endpoint.device_series),
     port: endpoint.port ?? 22,
     username: endpoint.username,
     auth_kind: authKind,
@@ -116,6 +124,7 @@ async function normalizeEndpointForStorage(value, field, { existing = null, keyD
     .filter(t => /^[A-Za-z0-9._-]+$/.test(t))
   const portSlots = rawTest ? cleanStringList(rawTest.port_slots) : []
   const extra = {
+    ...deviceSeriesFields(value.device_series === undefined && existing?.ip === ip ? existing.device_series : value.device_series),
     ...(field === 'host' && resolvedWorkdir ? { default_workdir: resolvedWorkdir } : {}),
     ...(field === 'array' && resolvedProcess ? { default_process: resolvedProcess } : {}),
     ...(field === 'array' && resolvedLogPaths.length ? { default_log_paths: resolvedLogPaths } : {}),

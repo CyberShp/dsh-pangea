@@ -12,6 +12,7 @@ export const checks = new Map([
   ['ip link show', '查看网络接口状态'], ['ip addr show', '查看网络地址'], ['ip route show', '查看路由表'],
   ['anytest show port', '检查阵列端口'], ['ps', '查看进程列表'], ['pgrep', '查找目标进程'],
   ['pidof', '查询进程标识'], ['sha256sum', '计算文件摘要'], ['stat', '查看文件状态'],
+  ['anytest', '调用阵列管理工具'], ['diagsh', '调用阵列诊断工具'], ['diagnose_usr', '调用阵列诊断工具'],
 ])
 
 export function knownCommand(command) {
@@ -24,4 +25,23 @@ export function knownCommand(command) {
     if (checks.has(prefix)) return prefix
   }
   if (programs.has(words[0])) return words[0]
+}
+
+// Use phase and fixed signatures from the host's own verification scripts.
+// The scripts themselves can contain sensitive environment data.
+export function receiptOperation({ phase, kind, command }) {
+  if (phase === 'post_check') return '复查阵列进程'
+  if (phase === 'preflight' && typeof command === 'string') {
+    if (command.startsWith('echo PANGEA_PREFLIGHT_OK;')) return '检查连接与网络配置'
+    if (command.startsWith('pidof ')) return '检查阵列目标进程'
+    if (command.startsWith('_m=')) return '定位阵列目标程序'
+    if (command.startsWith('grep -aFq -- ') || command.startsWith('for m in ')) return '检查打桩标记'
+    if (command.startsWith('sha256sum -- ')) return '核对程序摘要'
+  }
+  if (phase === 'cleanup') {
+    if (kind === 'http') return '执行 HTTP 恢复操作'
+    if (knownCommand(command) === 'umount') return '卸载文件系统'
+    return '执行已登记的恢复操作'
+  }
+  return ''
 }

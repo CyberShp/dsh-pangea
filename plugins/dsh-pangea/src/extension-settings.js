@@ -245,7 +245,7 @@ export function createExtensionSettings(React, icon) {
           : !environments ? alert('无法读取 SSH 环境，请刷新重试。')
           : stale && saved ? alert('SSH 配置已更新，请重新选择环境后启用。')
           : stale ? alert('原环境已删除或缺少 SSH 直连配置，请重新选择或关闭开关。')
-          : !environments.length ? note('请先在「真机核验」的环境管理中添加测试主机或存储阵列，再刷新此页。')
+          : !environments.length ? note('请先在「环境管理」中添加测试主机或存储阵列，再刷新此页。')
           : note('启用后可在所选环境执行 SSH 命令。切换环境会关闭两个开关。'),
         sshResult && h('p', { role: 'status', className: 'settings-form-note' }, sshResult),
         error?.item === ssh && alert(error.text)))

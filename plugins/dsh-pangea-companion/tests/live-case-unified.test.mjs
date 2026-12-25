@@ -70,6 +70,8 @@ for (const offlineAt of ['worker', 'cleanup']) {
     await Promise.all([...service.active.values()].map(item => item.done))
     const { task } = await service.get(dataRoot, started.id)
     assert.equal(task.status, offlineAt === 'worker' ? 'blocked' : 'completed', task.error)
+    assert.equal(task.failure_stage, offlineAt === 'worker' ? 'running' : 'cleanup')
+    assert.equal(task.cancelling, undefined)
     assert.deepEqual(seen, ['probe', command, release])
     assert.equal(task.cleanup.status, offlineAt === 'worker' ? 'ok' : 'failed')
     assert.equal(task.case_results[0].cleanup_verified, false)
@@ -191,6 +193,13 @@ for (const scenario of ['success', 'protected interface', 'cleanup failure', 'ca
     assert.equal(task.cleanup.steps[0].command_id, release.command_id)
     assert.deepEqual(service.getLocks(), {})
     if (stop) {
+      const [summary] = await service.listSummaries(dataRoot)
+      for (const item of [task, summary]) {
+        assert.equal(item.failure_stage, 'running')
+        assert.equal(item.execution_stage, 'cleanup')
+        assert.equal(item.cancelling, undefined)
+        assert.equal(item.progress.step_index, 1)
+      }
       assert.deepEqual(task.case_results, [])
       assert.equal(task.skill_learning, undefined)
       return

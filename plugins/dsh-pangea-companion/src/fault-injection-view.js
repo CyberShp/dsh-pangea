@@ -430,7 +430,7 @@ function syncResult(h, result, retry, disabled) {
 function createSyncPanel(React) {
   const h = React.createElement
   const RepositorySettings = createRepositorySettings(React)
-  return function SyncPanel({ cwd, dataRoot, visible = true, reload = 0, repositories, disabled, onBusy, onBack }) {
+  return function SyncPanel({ cwd, dataRoot, visible = true, reload = 0, repositories, disabled, onBusy, onBack, backLabel = '返回打桩任务列表' }) {
     const manage = !repositories
     const location = { ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}) }
     const snapshot = useInjectionRead(React, {
@@ -493,7 +493,7 @@ function createSyncPanel(React) {
           (manage || available.length > 1) && !edit ? button('检查全部更新', 'sync-check', available) : null,
           (manage || available.length > 1) && !edit ? button('同步全部仓库', 'sync-prepare', available) : null,
           manage && repos.length ? h('button', { type: 'button', disabled: locked, onClick: () => setEdit(!edit) }, edit ? '返回同步' : '仓库配置') : null,
-          onBack ? h('button', { type: 'button', disabled: locked, onClick: onBack }, '返回打桩任务列表') : null)),
+          onBack ? h('button', { type: 'button', disabled: locked, onClick: onBack }, backLabel) : null)),
       manage ? readFailure(h, snapshot, locked) : null,
       manage && !repos.length && !snapshot.error ? h('p', { role: 'status' }, snapshot.data ? '还没有仓库，请先在项目中添加代码仓库。' : '正在读取仓库配置…') : null,
       edit ? h(RepositorySettings, { cwd, dataRoot, defaultOpen: true, onSaved: () => {
@@ -1010,7 +1010,7 @@ export function createFaultInjectionTaskDetail(React) {
           h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 } },
             includable && !previous && onOpenLiveVerification ? h('button', { type: 'button', className: 'primary', disabled: working || needsBuild, onClick: () => onOpenLiveVerification({ mode: 'fault_injection', runId, faultInjectionTaskId: task.id, taskBuildId: selectedPushedBuild?.build_id, name: `核验 · ${task.name || task.id}` }) }, '烧包后去真机核验') : null,
             busy(task) ? h('button', { type: 'button', className: 'btn destructive', disabled: working, onClick: () => act('cancel') }, '停止本次操作') : null)),
-        !needsBuild ? processDetail(React, process, INJECTION_STATUS_LABELS[task.status], { kind: 'injection', task, build: attempt }) : null,
+        !needsBuild ? processDetail(React, process, INJECTION_STATUS_LABELS[task.status], { kind: 'injection', monitor: true, visible, stale: Boolean(snapshot.error), task, build: attempt }) : null,
         task.error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger', style: { display: 'block' } },
           h('p', { style: { margin: 0, fontWeight: 600 } }, task.failure_phase === 'preparing' ? '准备源码失败，尚未开始生成打桩修改。' : '本次操作未完成。'),
           h('details', { open: task.failure_phase === 'preparing' || Boolean(task.generation_complete) || undefined }, h('summary', null, '查看错误详情'), h('pre', { style: { whiteSpace: 'pre-wrap', margin: '6px 0 0' } }, task.error))) : null,
@@ -1413,7 +1413,7 @@ function injectionPreview(React, entry, source, tab, setTab, sections, toggleSec
               stageMessage ? h('p', { className: stageMessage.length > 16 ? 'vd-copy' : undefined }, stageMessage) : null,
               prior ? h('small', { className: 'vp-prior' }, prior) : null),
             action[1] ? h('button', { type: 'button', className: 'vd-action', onClick: action[1] }, primaryLabel, deskIcon(h, 'arrow', 16)) : null,
-            processTrack(React, process, { kind: 'injection', task, build: attempt, visible: options.visible,
+            processTrack(React, process, { kind: 'injection', monitor: true, task, build: attempt, visible: options.visible, stale: options.stale,
               url: '/api/pangea-companion/fault-injection?' + new URLSearchParams({
                 view: 'activity', run_id: task.run_id, task_id: task.id, build_id: attempt?.build_id || '',
                 ...(options.dataRoot ? { data_root: options.dataRoot } : {}), ...(options.cwd ? { cwd: options.cwd } : {}),
@@ -1434,7 +1434,7 @@ function injectionPreview(React, entry, source, tab, setTab, sections, toggleSec
 export function createFaultInjectionHome(React) {
   const h = React.createElement
   const SyncPanel = createSyncPanel(React)
-  return function FaultInjectionHome({ dataRoot, cwd, reload = 0, onRefresh, refreshBusy, visible = true, analysisLabel = id => id, onOpen, onCreate, onOpenBuild, onOpenLiveVerification, queueRef }) {
+  return function FaultInjectionHome({ dataRoot, cwd, reload = 0, onRefresh, refreshBusy, visible = true, analysisLabel = id => id, onOpen, onCreate, onOpenBuild, onOpenLiveVerification, queueRef, ExecutionDesk }) {
     const scope = JSON.stringify([cwd, dataRoot])
     const saved = queueRef?.current?.scope === scope ? queueRef.current : null
     const [filters, setFilters] = React.useState(saved?.filters || overviewDefaults)
@@ -1442,7 +1442,8 @@ export function createFaultInjectionHome(React) {
     const [focus, setFocus] = React.useState(saved?.focus || '')
     const markRow = useDeskMarker(React, 'top')
     const markTab = useDeskMarker(React, 'left')
-    const [tab, setTab] = React.useState(saved?.tab || 0)
+    const [tab, setTab] = React.useState(saved?.tab ?? (ExecutionDesk ? -1 : 0))
+    const desk = Boolean(ExecutionDesk && tab === -1)
     const [expanded, setExpanded] = React.useState(false)
     const [syncOpen, setSyncOpen] = React.useState(false)
     const [sections, setSections] = React.useState(() => saved?.sections || new Map())
@@ -1450,7 +1451,7 @@ export function createFaultInjectionHome(React) {
     const restore = React.useRef(saved?.top || 0)
     const snapshot = useInjectionRead(React, {
       query: { view: 'overview', ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}) },
-      visible, reload, interval: 1500, active: ({ tasks }) => tasks.some(inProgress),
+      visible: visible && !desk && !syncOpen, reload, interval: 1500, active: ({ tasks }) => tasks.some(inProgress),
       select: ({ tasks, unreadable_build_count = 0 }) => {
         if (!Array.isArray(tasks)) throw new Error('未收到打桩任务列表。')
         return { tasks, unreadable: unreadable_build_count }
@@ -1484,7 +1485,7 @@ export function createFaultInjectionHome(React) {
     const entries = shown.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE)
       .map(task => queueEntry(task, unreadable, { onOpen, onOpenBuild, onOpenLiveVerification }))
     const active = entries[focusedIndex < 0 ? 0 : focusedIndex % PAGE_SIZE]
-    const activeTab = active?.broken ? 0 : tab
+    const activeTab = desk ? -1 : active?.broken ? 0 : tab
     const sectionKey = active && JSON.stringify([scope, active.task.run_id, active.task.id])
     const toggleSection = id => setSections(previous => {
       const next = new Map(previous)
@@ -1501,7 +1502,12 @@ export function createFaultInjectionHome(React) {
       restore.current = 0
     }, [snapshot.data, syncOpen])
     const remember = task => {
-      if (queueRef) queueRef.current = { scope, filters, page: current, focus: task ? queueKey(task) : '', tab, sections, top: list.current?.scrollTop || 0 }
+      if (!queueRef) return
+      if (desk) {
+        queueRef.current = { ...saved, scope, tab, deskTask: task ? { id: task.id, run_id: task.run_id } : saved?.deskTask }
+        return
+      }
+      queueRef.current = { scope, filters, page: current, focus: task ? queueKey(task) : '', tab, sections, top: list.current?.scrollTop || 0 }
     }
     const choose = task => {
       setFocus(queueKey(task))
@@ -1543,25 +1549,35 @@ export function createFaultInjectionHome(React) {
     if (syncOpen) return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace vd-subpage' },
       h('style', null, PANEL_CSS + deskCss),
       h('div', { className: 'vd-content', style: { width: '100%' } },
-        h(SyncPanel, { key: scope, cwd, dataRoot, visible, reload, onBack: () => setSyncOpen(false) })))
+        h(SyncPanel, { key: scope, cwd, dataRoot, visible, reload, onBack: () => setSyncOpen(false),
+          backLabel: desk ? '返回执行工作台' : undefined })))
     const refresh = onRefresh ? h('button', { type: 'button', className: 'vd-subtle', disabled: refreshBusy, 'aria-busy': refreshBusy,
       'aria-label': '刷新', title: '刷新', onClick: onRefresh }, deskIcon(h, 'refresh')) : null
-    const tools = h('div', { className: 'vd-tools', onClickCapture: () => remember(active?.task) },
-      !all.length ? refresh : null,
+    const tools = h('div', { className: 'vd-tools', onClickCapture: () => remember(desk ? null : active?.task) },
+      !desk && !all.length ? refresh : null,
       h('button', { type: 'button', className: 'vd-subtle', onClick: () => {
         restore.current = list.current?.scrollTop || 0
         setSyncOpen(true)
       } }, deskIcon(h, 'branch'), '代码同步'),
-      onOpenBuild ? h('button', { type: 'button', className: 'vd-subtle', onClick: () => onOpenBuild() }, deskIcon(h, 'box'), includableCount ? `合成出包（${includableCount} 个可用）` : '合成出包') : null,
+      onOpenBuild ? h('button', { type: 'button', className: 'vd-subtle', onClick: () => onOpenBuild() }, deskIcon(h, 'box'), !desk && includableCount ? `合成出包（${includableCount} 个可用）` : '合成出包') : null,
       h('button', { type: 'button', className: 'vd-create', onClick: onCreate }, deskIcon(h, 'add'), '新建打桩任务'))
-    return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace', 'data-testid': 'fault-injection-home' },
+    return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace' + (desk ? ' ed-shell' : ''), 'data-testid': 'fault-injection-home' },
       h('style', null, PANEL_CSS + deskCss),
       h('header', { className: 'fi-bar vd-bar' },
         h('h2', null, '代码打桩'),
         h('div', { className: 'fi-tabs vd-tabs', role: 'group', 'aria-label': '打桩任务视图' },
+          ExecutionDesk && h('button', { type: 'button', 'aria-pressed': desk, ref: desk ? markTab : null,
+            onClick: () => setTab(-1) }, '执行工作台'),
           ['概览', '构建', '核验'].map((text, i) => h('button', { key: text, type: 'button',
-            'aria-pressed': i === activeTab, ref: i === activeTab ? markTab : null, disabled: !active || (active.broken && i !== 0), onClick: () => setTab(i) }, text))),
+            'aria-pressed': i === activeTab, ref: i === activeTab ? markTab : null, disabled: !desk && (!active || (active.broken && i !== 0)), onClick: () => setTab(i) }, text))),
         tools),
+      desk ? h(ExecutionDesk, { key: scope, cwd, dataRoot, visible, reload, initialKind: 'injection',
+        initialTask: saved?.deskTask,
+        onManage: task => {
+          remember(task)
+          onOpen?.(task)
+        },
+      }) : h(React.Fragment, null,
       readFailure(h, snapshot),
       unreadable > 0 ? h('div', { role: 'alert', className: 'pangea-fi-banner warn' },
         `部分出包记录不可读，以下按可读记录显示（${unreadable} 条不可读）。`) : null,
@@ -1596,8 +1612,8 @@ export function createFaultInjectionHome(React) {
             h('div', { className: 'pangea-fi-refresh' }, `${counts.active ? '运行中自动刷新 · ' : ''}最近同步 ${snapshot.updated.toLocaleTimeString()}`)),
           h('div', { className: 'fi-pane', onClickCapture: () => { if (active) remember(active.task) } },
             active ? injectionPreview(React, active, labels.get(active.task.run_id), activeTab, setTab,
-              sections.get(sectionKey) || new Set(), toggleSection, { visible, dataRoot, cwd })
-              : deskEmpty(h, 'patch', '没有符合筛选条件的打桩任务', '试试其他关键词，或清除筛选。'))))
+              sections.get(sectionKey) || new Set(), toggleSection, { visible, dataRoot, cwd, stale: Boolean(snapshot.error) })
+              : deskEmpty(h, 'patch', '没有符合筛选条件的打桩任务', '试试其他关键词，或清除筛选。')))))
   }
 }
 
@@ -1605,7 +1621,7 @@ export function createFaultInjectionBuild(React) {
   const h = React.createElement
   const SyncPanel = createSyncPanel(React)
   const RepositorySettings = createRepositorySettings(React)
-  return function FaultInjectionBuild({ dataRoot, cwd, reload = 0, visible = true, initialItems = null, analysisLabel = id => id, onOpenTask, onOpenPipeline, onOpenLiveVerification, onBack }) {
+  return function FaultInjectionBuild({ dataRoot, cwd, reload = 0, visible = true, initialItems = null, analysisLabel = id => id, onOpenTask, onOpenPipeline, onOpenLiveVerification, onBack, backLabel = '返回打桩任务列表' }) {
     const [context, setContext] = React.useState(null)
     const [syncing, setSyncing] = React.useState(false)
     const [selectedKeys, setSelectedKeys] = React.useState([])
@@ -1865,7 +1881,7 @@ export function createFaultInjectionBuild(React) {
             h('h3', { style: { margin: 0 } }, '合成打桩补丁并推送个人分支'),
             h('p', { className: 'b05-subtle', style: { margin: '4px 0 0', fontSize: 13 } },
               '出包前重新检查两个分支，保留个人开发修改，只合成本次勾选的补丁。')),
-          onBack ? h('button', { type: 'button', onClick: onBack }, '返回打桩任务列表') : null),
+          onBack ? h('button', { type: 'button', onClick: onBack }, backLabel) : null),
 
         h('section', { className: 'pangea-fi-surface fi-form-step' },
         h('h4', null, `1. 选择纳入本次出包的打桩任务（已选 ${selectedTasks.length} / 可用 ${includableTasks.length}）`),
@@ -2026,7 +2042,7 @@ export function createFaultInjectionBuild(React) {
               h('h3', { style: { margin: 0 } }, activeBuild.restore_baseline ? '基线恢复结果' : '合成出包结果'),
               h('p', { className: 'b05-subtle', style: { margin: '4px 0 0', fontSize: 12 } },
                 `${activeBuild.id} · ${activeBuild.restore_baseline ? '恢复干净基线（清空打桩）' : `包含 ${(activeBuild.items || []).length} 个打桩任务`}${activeBuild.created_at ? ` · ${new Date(activeBuild.created_at).toLocaleString()}` : ''}`))),
-          processDetail(React, buildProcess(activeBuild), BUILD_STATUS_LABELS[activeBuild.status], { kind: 'build', task: activeBuild }),
+          processDetail(React, buildProcess(activeBuild), BUILD_STATUS_LABELS[activeBuild.status], { kind: 'build', monitor: true, visible, stale: Boolean(watchBuild.error), task: activeBuild }),
           activeBuild.error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger', style: { display: 'block' } },
             h('p', { style: { margin: 0, fontWeight: 600 } }, hasPatchFailures ? '部分打桩补丁与同步后的基线失配，本次未提交且未推送。' : '本次出包未完成。'),
             h('details', { open: true }, h('summary', null, '查看错误详情'), h('pre', { style: { whiteSpace: 'pre-wrap', margin: '6px 0 0' } }, activeBuild.error))) : null,

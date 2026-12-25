@@ -369,4 +369,17 @@ export const deskCss = `
     .vd-workspace .vd-sheet { padding:16px; overflow:visible }
     .vd-workspace .vd-tools { margin-left:0 }
   }
+  .vd-workspace:is(.ed-shell,.lv-environments) {
+    --vd-blue:#12645e; --vd-wash:#f6f7f5; --vd-ink:#192d2e; --vd-muted:#586869; --vd-line:#dde3e0;
+    --ed-green:#116963; --ed-quiet:#637270; --ed-pick:#eaf3f0; --ed-bad:#b24032;
+    --ed-mono:"SFMono-Regular",Menlo,Consolas,"Liberation Mono",monospace;
+    background:var(--vd-wash); color:var(--vd-ink)
+  }
+  :is(.ed-shell,.lv-environments).vd-workspace .vd-bar { background:#fefefd; border-color:var(--vd-line) }
+  :is(.ed-shell,.lv-environments).vd-workspace .vd-tabs button:is([aria-selected=true],[aria-pressed=true]):after { background:var(--ed-green) }
+  :is(.ed-shell,.lv-environments).vd-workspace .vd-bar h2 { color:var(--vd-ink) }
+  :is(.ed-shell,.lv-environments).vd-workspace .vd-tabs button:not([aria-selected=true],[aria-pressed=true]),:is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-subtle { color:#526361 }
+  :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-create { color:#fff; background:#1d3836; box-shadow:0 1px 3px #0a252324; border-color:transparent; border-radius:9px }
+  :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-create:hover:not(:disabled) { background:#265953; box-shadow:0 3px 9px #133c361f }
+  :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-subtle:hover:not(:disabled) { background:#e9f2ee; color:var(--ed-green) }
 `

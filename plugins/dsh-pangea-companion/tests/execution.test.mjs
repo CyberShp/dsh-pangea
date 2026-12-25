@@ -68,6 +68,37 @@ test('environment store encrypts passwords at rest, redacts public reads, preser
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
+test('device series round-trip per endpoint, survive older clients and clear on removal or IP change', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-devices-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = path.join(root, 'environments.json')
+  const store = new EnvironmentStore(file)
+  const host = { ip: '192.0.2.1', username: 'tester' }
+  const array = { ip: '192.0.2.2', username: 'admin', auth_kind: 'key', key_path: '/test/id' }
+  const profile = { id: 'lab', name: '实验室', host, array }
+  const initial = await store.save({ ...profile, host: { ...host, password: 'fixture-password' } })
+  assert.equal(Object.hasOwn(initial.host, 'device_series'), false)
+
+  for (const [hostSeries, arraySeries] of [['2288H', 'OceanStor'], ['TaiShan', 'DP'], ['DP', 'TaiShan'], ['OceanStor', '2288H']]) {
+    await store.save({ ...profile, host: { ...host, device_series: hostSeries }, array: { ...array, device_series: arraySeries } })
+    await store.save({ ...profile, name: '改名' })
+    const [visible] = await new EnvironmentStore(file).list()
+    assert.equal(visible.host.device_series, hostSeries)
+    assert.equal(visible.array.device_series, arraySeries)
+    assert.equal(visible.host.password, undefined)
+    assert.equal(visible.host.password_encrypted, undefined)
+  }
+  await store.save({ ...profile, host: { ...host, device_series: '' }, array: { ...array, ip: '192.0.2.3' } })
+  const cleared = await store.getResolved('lab')
+  assert.equal(Object.hasOwn(cleared.host, 'device_series'), false)
+  assert.equal(Object.hasOwn(cleared.array, 'device_series'), false)
+  assert.equal(cleared.host.password, 'fixture-password')
+
+  const unknown = await store.save({ ...profile, host: { ...host, device_series: 'unknown-series' } })
+  assert.equal(Object.hasOwn(unknown.host, 'device_series'), false)
+  assert.doesNotMatch(await readFile(file, 'utf8'), /fixture-password|unknown-series/)
+})
+
 test('environment firmware version is optional, retained on partial edits and explicitly clearable', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-firmware-'))
   t.after(() => rm(root, { recursive: true, force: true }))

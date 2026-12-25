@@ -1,8 +1,8 @@
-import { checks, knownCommand } from './verification-operations.js'
+import { checks, knownCommand, receiptOperation } from './verification-operations.js'
 import { isVerifiedExecution, latestBuildVerifications } from './fault-injection-candidates.js'
 
 // Shared by the narrow on-demand route and the already loaded detail views.
-// Never send the raw transcript, stdout, file contents or generation prompts
+// Never send the raw transcript, stdout, whole files or generation prompts
 // to a queue inspector. Keep a bounded window per stage, newest records first.
 const limit = 30
 const list = value => Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : []
@@ -38,17 +38,34 @@ function receipt(entry) {
   const status = entry.blocked ? '已拦截' : entry.timed_out ? '执行超时' :
     Number.isInteger(entry.exit_code) ? '退出码 ' + entry.exit_code : Number.isInteger(entry.status_code) ? 'HTTP ' + entry.status_code : ''
   const command = entry.kind === 'interactive' || entry.kind === 'http' ? '' : receiptCommand(entry.command)
-  return { ...entry, command,
+  // Accept only receipt fields. In particular an HTTP path, request body or
+  // repository name in the transcript is never a command or a device label.
+  const id = entry.command_id
+  const command_id = typeof id === 'string' && /^[\w.-]{1,40}$/.test(id) && !sensitive.test(id) ? id : ''
+  return { at: entry.at, target: entry.target, command, command_id,
+    ...(Number.isFinite(entry.duration_ms) && entry.duration_ms >= 0 ? { duration_ms: entry.duration_ms } : {}),
     state: failed ? 'failed' : entry.success === true || status ? 'done' : 'info',
-    message: (entry.kind === 'exec' && checks.get(knownCommand(command))) || kinds[entry.kind] || '操作回执', status,
+    message: receiptOperation(entry) || (entry.kind === 'exec' && checks.get(knownCommand(command))) || kinds[entry.kind] || '操作回执', status,
     error: failed ? brief(entry.error || entry.stderr) || status || '操作未成功' : '' }
 }
 
-function live(task, transcript, add) {
+function addReceipts(task, entries, add) {
   const actions = list(task.activity)
+  // An appliance can report a stopped process even though SSH exited 0.
+  // Trust the service's assessment of this exact receipt, never parse stdout here.
+  const issues = new Map()
+  const block = task.environment_block
+  if (block?.command_id) issues.set(block.command_id, brief(block.reason) || '设备环境已阻断')
+  for (const step of list(task.cleanup?.steps)) {
+    if (step.command_id && step.ok === false) issues.set(step.command_id, brief(step.error) || '恢复操作失败')
+  }
+  const post = task.cleanup?.post_check
+  let postError = post?.process_alive === false ? '未找到目标进程' : post?.pid_changed ? '进程编号已变化' : ''
   const byId = new Map(actions.filter(row => row.command_id).map(row => [row.command_id, row]))
-  for (const entry of list(transcript).slice(-200)) {
-    if (entry.session_id && entry.session_id !== task.id) continue
+  for (const entry of entries) {
+    if (entry.session_id != null && entry.session_id !== task.id) continue
+    const stage = phases[entry.phase]
+    if (!Number.isInteger(stage) || !(entry.command_id || entry.command || Object.hasOwn(kinds, entry.kind))) continue
     const action = byId.get(entry.command_id)
     const item = receipt(entry)
     if (action) {
@@ -56,11 +73,34 @@ function live(task, transcript, add) {
       item.message = action.message || item.message
       item.error ||= action.error
     }
-    add(phases[entry.phase], item)
+    if (issues.has(entry.command_id)) {
+      item.state = 'failed'
+      item.error = issues.get(entry.command_id)
+    }
+    if (postError && post.command_id && post.command_id === entry.command_id) {
+      item.state = 'failed'
+      item.error ||= postError
+      postError = ''
+    }
+    add(stage, item)
   }
-  for (const item of actions) {
-    if (!item.command_id || byId.has(item.command_id)) add(phases[item.phase], item)
-  }
+  return { unmatched: actions.filter(item => !item.command_id || byId.has(item.command_id)), postError }
+}
+
+// The command tab follows append order, including equal or reversed timestamps.
+// Pending operations, result summaries and other synthetic events have no receipt.
+export function verificationReceipts(task, transcript) {
+  const rows = []
+  addReceipts(task, list(transcript), (stage, item) => {
+    rows.push({ ...activityRow('live', stage, item), stage, command_id: item.command_id,
+      ...(item.duration_ms != null ? { duration_ms: item.duration_ms } : {}) })
+  })
+  return rows
+}
+
+function live(task, transcript, add) {
+  const { unmatched, postError } = addReceipts(task, list(transcript).slice(-200), add)
+  for (const item of unmatched) add(phases[item.phase], item)
   const p = task.progress
   const target = list(task.targets).find(row => row.target_key === p?.target_key)
   const step = target?.steps?.[p?.step_index - 1]
@@ -68,7 +108,11 @@ function live(task, transcript, add) {
   if (action && p?.stage === 'running' && task.status === 'running') {
     add(2, { state: 'info', current: true, message: '第 ' + p.step_index + ' 步 · ' + action })
   }
-  if (task.failure_stage && task.error) add(phases[task.failure_stage], {
+  const stopped = task.cancelling || ['cancelled', 'interrupted'].includes(task.status)
+  if (stopped && task.failure_stage) add(phases[task.failure_stage], {
+    state: 'stopped', message: task.status === 'interrupted' ? '核验中断' : '核验已停止', at: task.updated_at,
+  }, true)
+  else if (task.failure_stage && task.error) add(phases[task.failure_stage], {
     state: 'failed', message: '核验异常', error: task.error, at: task.updated_at,
   }, true)
   for (const result of list(task.case_results)) {
@@ -76,13 +120,22 @@ function live(task, transcript, add) {
       state: 'issue', message: '不满足预期', path: result.target_key, error: result.observed_behavior,
     })
   }
-  if (task.cleanup?.post_check?.process_alive === false || task.cleanup?.post_check?.pid_changed) {
-    add(3, { state: 'failed', message: '恢复检查', error: task.cleanup.post_check.process_alive === false ? '未找到目标进程' : '进程编号已变化' })
-  }
+  if (postError) add(3, { state: 'failed', message: '恢复检查', error: postError })
   if (task.status === 'confirmed' || task.status === 'completed') {
     add(4, { at: task.confirmed_at || task.updated_at, state: task.mode === 'case' || task.status === 'confirmed' ? 'done' : 'info',
       message: task.mode === 'case' ? '已保存用例结果' : task.status === 'confirmed' ? '已确认归档' : '等待确认归档' })
   }
+}
+
+// Only project structured excerpts from the service's checked edit or Git diff.
+// Never relay unknown preview fields or embed a file's full contents.
+function excerpt(item) {
+  const p = item.preview
+  if (!p || !['preflight', 'check', 'write'].includes(p.mode) || !Number.isSafeInteger(p.line) || p.line < 1) return
+  if (![p.before, p.after].every(side => Array.isArray(side) && side.length <= 3 &&
+    side.every(line => typeof line === 'string' && line.length <= 120 && !sensitive.test(line) && !/[\r\n]/.test(line)))) return
+  if (!p.before.length && !p.after.length) return
+  return { mode: p.mode, line: p.line, before: p.before, after: p.after, truncated: p.truncated === true }
 }
 
 function injection(task, build, add, buildOnly) {
@@ -125,6 +178,28 @@ function injection(task, build, add, buildOnly) {
   }
 }
 
+function activityRow(kind, index, item) {
+  const state = ['running', 'failed', 'done', 'stopped', 'issue'].includes(item.state) ? item.state : 'info'
+  const timestamp = typeof item.at === 'string' ? Date.parse(item.at) : NaN
+  const command = brief(item.command)
+  const status = brief(item.status, 30)
+  const error = brief(item.error, 360)
+  const file = fileName(item.path)
+  const source = kind !== 'live' && index !== 4 && file
+  const preview = source && index === 1 && kind === 'injection' ? excerpt(item) : null
+  return {
+    at: Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : '',
+    state, ...(item.current === true ? { current: true } : {}), message: brief(item.message), context: Object.hasOwn(names, item.target) ? names[item.target] : brief(item.repo_id, 100),
+    subject: file || command, error,
+    ...(source && item.phase === 'composing' && state === 'failed' && Number.isSafeInteger(item.conflict_line) &&
+      item.conflict_line > 0 ? { conflict_line: item.conflict_line } : {}),
+    ...(['composing', 'pushing'].includes(item.phase) && kind !== 'live' ? { phase: item.phase } : {}),
+    ...(source ? { file: true } : {}), ...(preview ? { preview } : {}),
+    ...(kind === 'live' && ['host', 'array'].includes(item.target) ? { target: item.target } : {}),
+    note: [brief(item.command_id, 40), status !== error && status, Number.isFinite(item.duration_ms) && item.duration_ms + ' ms'].filter(Boolean).join(' · '),
+  }
+}
+
 export function activitySnapshot(kind, task, transcript, build = task.latest_attempt || task.latest_build || task.latest_pushed_build) {
   const standalone = kind === 'build'
   const groups = Array.from({ length: standalone ? 2 : 5 }, () => [])
@@ -132,17 +207,7 @@ export function activitySnapshot(kind, task, transcript, build = task.latest_att
     const group = groups[index]
     if (!group || !Number.isInteger(index)) return
     if (fallback && group.some(row => row.state === 'failed' || row.state === 'stopped')) return
-    const state = ['running', 'failed', 'done', 'stopped', 'issue'].includes(item.state) ? item.state : 'info'
-    const timestamp = typeof item.at === 'string' ? Date.parse(item.at) : NaN
-    const command = brief(item.command)
-    const status = brief(item.status, 30)
-    const error = brief(item.error, 360)
-    group.push({
-      at: Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : '',
-      state, ...(item.current === true ? { current: true } : {}), message: brief(item.message), context: Object.hasOwn(names, item.target) ? names[item.target] : brief(item.repo_id, 100),
-      subject: fileName(item.path) || command, error,
-      note: [brief(item.command_id, 40), status !== error && status, Number.isFinite(item.duration_ms) && item.duration_ms + ' ms'].filter(Boolean).join(' · '),
-    })
+    group.push(activityRow(kind, index, item))
   }
   if (kind === 'live') live(task, transcript, add)
   else injection(task, standalone ? task : build, add, standalone)

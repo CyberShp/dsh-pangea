@@ -194,7 +194,7 @@ test('built-in SSH uses saved direct endpoints only and keeps verification indep
   await click('MCP 服务')
   assert.match(card().textContent, /内置.*liveverify/)
   assert.doesNotMatch(card().textContent, /编辑|移除/)
-  assert.match(card().textContent, /环境管理/)
+  assert.match(card().textContent, /请先在「环境管理」中添加/)
   assert.deepEqual(switches(), [true, true])
   assert.equal(actions.length, 0)
   environments = [

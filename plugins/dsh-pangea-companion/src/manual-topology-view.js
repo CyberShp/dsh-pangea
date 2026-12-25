@@ -1,0 +1,235 @@
+import { createManualDevices } from './manual-devices.js'
+import { createManualBoard } from './manual-board.js'
+import { missingConnections, touches } from './manual-wiring.js'
+import { topologyCss } from './manual-topology-style.js'
+import { portIdentity } from './manual-slots.js'
+
+const api = '/api/pangea-companion/manual-topology'
+const empty = { id: '', name: '', deviceIds: [], links: [] }
+const kinds = { host: '主机', array: '阵列', switch: '交换机' }
+
+function checkSnapshot(data) {
+  if (!Number.isSafeInteger(data?.revision) || !Array.isArray(data.devices) || !Array.isArray(data.networks)) {
+    throw new Error('未能读取手动接线数据，请检查工作台版本。')
+  }
+  return data
+}
+
+export function createManualTopology(React, request) {
+  const h = React.createElement
+  const Devices = createManualDevices(React)
+  const Board = createManualBoard(React)
+  return function ManualTopology({ pane, setPane, visible }) {
+    const [snapshot, setSnapshot] = React.useState(null)
+    const [draft, setDraft] = React.useState(empty)
+    const [history, setHistory] = React.useState([])
+    const [note, setNote] = React.useState('')
+    const [error, setError] = React.useState('')
+    const [pending, setPending] = React.useState(null)
+    const [busy, setBusy] = React.useState(false)
+    const [addRequest, setAddRequest] = React.useState(0)
+    const [deviceDirty, setDeviceDirty] = React.useState(false)
+    const [generation, setGeneration] = React.useState(0)
+    const inflight = React.useRef(null)
+    const { devices = [], networks = [] } = snapshot || {}
+    const base = networks.find(n => n.id === draft.id) || empty
+    const changed = JSON.stringify(base) !== JSON.stringify(draft)
+    const selected = React.useMemo(() => {
+      const byId = new Map(devices.map(d => [d.id, d]))
+      return draft.deviceIds.map(id => byId.get(id)).filter(Boolean)
+    }, [devices, draft.deviceIds])
+
+    function show(network, message = '') {
+      setDraft(network || empty)
+      setHistory([])
+      setNote(message)
+      setPending(null)
+      setError('')
+    }
+    async function load() {
+      if (inflight.current) return
+      const controller = new AbortController()
+      inflight.current = controller
+      setError('')
+      setBusy(true)
+      try {
+        const data = checkSnapshot(await request(api, { signal: controller.signal }))
+        if (controller.signal.aborted) return
+        setSnapshot(data)
+        setGeneration(v => v + 1)
+        setDeviceDirty(false)
+        setAddRequest(0)
+        show(data.networks.find(n => n.id === draft.id) || data.networks[0])
+      } catch (e) {
+        if (!controller.signal.aborted) setError(e.message)
+      } finally {
+        if (inflight.current === controller) {
+          setBusy(false)
+          inflight.current = null
+        }
+      }
+    }
+    React.useEffect(() => {
+      if (visible && !snapshot) void load()
+      return () => {
+        if (inflight.current instanceof AbortController) {
+          inflight.current.abort()
+          inflight.current = null
+          setBusy(false)
+        }
+      }
+    }, [visible, Boolean(snapshot)])
+
+    async function persist(nextDevices, nextNetworks) {
+      if (inflight.current || !snapshot) throw new Error('上次操作还没结束，请稍后再试。')
+      inflight.current = 'write'
+      setBusy(true)
+      setError('')
+      try {
+        const data = checkSnapshot(await request(api, { method: 'POST', body: JSON.stringify({
+          revision: snapshot.revision, devices: nextDevices, networks: nextNetworks,
+        }) }))
+        setSnapshot(data)
+        return data
+      } finally {
+        inflight.current = null
+        setBusy(false)
+      }
+    }
+    function edit(patch, message = '') {
+      if (busy) return
+      setPending(null)
+      setError('')
+      setNote(message)
+      setHistory(previous => [...previous.slice(-39), draft])
+      setDraft({ ...draft, ...patch })
+    }
+    function undo() {
+      if (!history.length) return
+      setDraft({ ...history[history.length - 1], name: draft.name })
+      setHistory(history.slice(0, -1))
+      setNote('已撤销上一步')
+      setPending(null)
+      setError('')
+    }
+    function confirm(message, action, submit) {
+      setError('')
+      setPending({ message, action, submit })
+    }
+    function changeNetwork(next) {
+      if (changed) return confirm('放弃当前组网的未保存修改？', '放弃并切换', () => show(next))
+      show(next)
+    }
+    function reload() {
+      if (changed || deviceDirty) {
+        confirm('重新读取会放弃设备和组网的未保存修改。', '放弃并刷新', load)
+      } else void load()
+    }
+    async function saveDevices(next) {
+      const byId = new Map(next.map(d => [d.id, portIdentity(d)]))
+      const was = new Map(devices.map(d => [d.id, portIdentity(d)]))
+      const same = end => byId.get(end.deviceId)?.get(end.portId) === was.get(end.deviceId)?.get(end.portId)
+      const intact = n => n.deviceIds.every(id => byId.has(id)) &&
+        n.links.every(({ a, b }) => same(a) && same(b))
+      if (![...networks, draft].every(intact)) throw new Error('已有组网或草稿使用此设备或端口，请取消编辑或先移除接线。')
+      try {
+        await persist(next, networks)
+        setNote('')
+        setPending(null)
+      } catch (e) {
+        setError('设备库未更新，重新读取前请保留需要的修改。')
+        throw e
+      }
+      if (!history.every(intact)) setHistory([])
+    }
+    function include(id) {
+      if (!draft.deviceIds.includes(id)) edit({ deviceIds: [...draft.deviceIds, id] })
+      setPane('networks')
+    }
+    function toggleDevice(device) {
+      const { id, name } = device
+      if (!draft.deviceIds.includes(id)) return include(id)
+      const keep = draft.links.filter(l => !touches(l, id))
+      const count = draft.links.length - keep.length
+      const drop = () => edit({ links: keep, deviceIds: draft.deviceIds.filter(k => k !== id) })
+      if (count) confirm('移出「' + name + '」会同时移除 ' + count + ' 条接线。', '移出设备', drop)
+      else drop()
+    }
+    async function saveNetwork() {
+      const name = draft.name.trim()
+      if (!name) return setError('请填写组网名称。')
+      const message = missingConnections(selected, draft.links)
+      if (message) return setError(message)
+      const next = { ...draft, id: draft.id || crypto.randomUUID(), name }
+      try {
+        const data = await persist(devices, draft.id ? networks.map(n => n.id === draft.id ? next : n) : [next, ...networks])
+        show(data.networks.find(n => n.id === next.id), '已保存 · ' + name)
+      } catch (e) { setError(e.message) }
+    }
+    async function removeNetwork() {
+      try {
+        const data = await persist(devices, networks.filter(n => n.id !== draft.id))
+        show(data.networks[0], '组网已删除，设备仍在设备库中')
+      } catch (e) { setError(e.message) }
+    }
+    function addDevice() {
+      setAddRequest(n => n + 1)
+      setPane('devices')
+    }
+    const btn = (name, onClick, opts = {}) => h('button', { type: 'button', onClick, disabled: busy, ...opts }, name)
+    const building = pane === 'networks'
+    const pool = () => h('aside', { className: 'mt-pool', 'aria-label': '选择组网设备' },
+      h('header', null, h('strong', null, '设备库'), h('span', null, '已选 ' + selected.length)),
+      h('div', { className: 'mt-members' },
+        devices.map(d => h('label', { key: d.id, 'data-kind': d.kind, 'data-chosen': draft.deviceIds.includes(d.id) },
+          h('input', { type: 'checkbox', disabled: busy, 'aria-label': d.name, checked: draft.deviceIds.includes(d.id), onChange: () => toggleDevice(d) }),
+          h('span', null, h('b', null, d.name), h('small', null, kinds[d.kind] + ' · ' + d.ports.length + ' 口' + (d.address ? ' · ' + d.address : ''))))),
+        !devices.length && h('p', null, '设备库为空')),
+      btn('＋ 添加设备', addDevice))
+    const choose = () => h('div', { className: 'mt-intro' },
+      h('svg', { viewBox: '0 0 190 68', width: 190, height: 68, 'aria-hidden': true, fill: 'none', stroke: 'currentColor' },
+        [2, 125].map(x => h('g', { key: x, transform: 'translate(' + x + ',24)' },
+          h('rect', { width: 62, height: 32, rx: 6, fill: 'white' }),
+          [8, 25, 42].map(offset => h('rect', { key: offset, x: offset, y: 11, width: 12, height: 10, rx: 2, fill: '#dcece9' })))),
+        h('path', { d: 'M50 40V16Q50 7 60 7H86M140 40V16Q140 7 130 7H104', strokeWidth: 2 }),
+        h('path', { d: 'M95 2V12M90 7H100', strokeWidth: 2 })),
+      h('h3', null, devices.length < 2 ? '添加设备，开始组网' : selected.length ? '再选一台设备' : '选择要连接的设备'),
+      h('p', null, devices.length < 2 ? '至少需要两台设备，可直连主机和阵列，也可接入交换机。' :
+        selected.length ? '已选「' + selected[0].name + '」' : '在设备库勾选至少两台设备，然后点选两端的物理口。'),
+      devices.length < 2 && btn('去添加设备', addDevice, { className: 'mt-primary' }))
+
+    if (!snapshot && pane === 'direct') return null
+    return h('div', { className: 'mt-shell', hidden: pane === 'direct', 'data-testid': 'manual-topology' },
+      h('style', null, topologyCss),
+      error && h('div', { className: 'mt-message', role: 'alert' }, h('span', null, error), btn('重新读取', reload)),
+      pending && h('div', { className: 'mt-message', role: 'alert' }, h('span', null, pending.message),
+        btn('取消', () => setPending(null)), btn(pending.action, () => { setPending(null); void pending.submit() }, { className: 'mt-danger' })),
+      !snapshot && !error && h('div', { className: 'mt-wait', role: 'status' }, '正在读取设备库…'),
+      snapshot && h('div', { hidden: pane !== 'devices', className: 'mt-library' },
+        h(Devices, { key: generation, devices, networks, onSave: saveDevices, busy, onBuild: include, addRequest,
+          onDirtyChange: setDeviceDirty })),
+      snapshot && h('div', { hidden: !building, className: 'mt-work' },
+        h('div', { className: 'mt-rail' },
+          h('div', { className: 'mt-picker' },
+            h('select', { 'aria-label': '切换组网', disabled: busy, value: draft.id,
+              onChange: e => changeNetwork(networks.find(n => n.id === e.target.value)) },
+            !draft.id && h('option', { value: '' }, '新组网'),
+            networks.map(n => h('option', { key: n.id, value: n.id }, n.name))),
+            btn('新建', () => changeNetwork(), { 'aria-label': '新建组网', disabled: busy || !draft.id && !changed })),
+          pool()),
+        h('div', { className: 'mt-editor' },
+          h('div', { className: 'mt-heading' },
+            h('input', { 'aria-label': '组网名称', placeholder: '填写组网名称', maxLength: 96, value: draft.name, disabled: busy,
+              onChange: e => { setError(''); setPending(null); setNote(''); setDraft({ ...draft, name: e.target.value }) } }),
+            changed && h('small', null, '未保存'),
+            h('div', { className: 'mt-actions' },
+              btn('刷新', reload),
+              draft.id && btn('删除', () => confirm('删除「' + base.name + '」和它的接线记录？设备会保留。', '确认删除', removeNetwork),
+                { className: 'mt-danger', 'aria-label': '删除组网' }),
+              btn('保存组网', saveNetwork, { className: 'mt-primary', disabled: busy || !changed }))),
+          selected.length < 2 ? choose() : h(Board, { devices: selected, links: draft.links, note,
+            onChange: (links, message) => edit({ links }, message), onUndo: undo, canUndo: !!history.length,
+            busy, visible: visible && building })),
+        selected.length < 2 && history.length > 0 && h('div', { className: 'mt-restore' }, btn('撤销', undo))))
+  }
+}
