@@ -26,6 +26,8 @@ import { createLaunchLogStore } from './launch-log.js'
 import { createAcpSettingsStore } from './acp-settings.js'
 import { discoverAgentModels, requireAgentModel, requireExternalAnalysisProvider } from './agent-models.js'
 import { EnvironmentStore } from './execution/environment.js'
+import { collectDorado } from './execution/dorado-collect.js'
+import { verificationNetworks, guardNetworkEdit } from './execution/verification-networks.js'
 import { ManualTopologyStore } from './execution/manual-topology.js'
 import { PangeaSshRuntime } from './execution/ssh.js'
 import { createSshMcpGateway } from './ssh-mcp.js'
@@ -396,7 +398,7 @@ async function launchLogRouteHandler(req, res, launchLogs) {
   }
 }
 
-export async function manualTopologyRouteHandler(req, res, store) {
+export async function manualTopologyRouteHandler(req, res, store, liveVerification = null) {
   if (!sameOriginBrowserRequest(req)) return json(res, 403, { status: 'error', error: 'same-origin-browser-request-required' })
   if (req.method !== 'GET' && req.method !== 'POST') return json(res, 405, { status: 'error', error: 'method-not-allowed' })
   let input
@@ -411,6 +413,7 @@ export async function manualTopologyRouteHandler(req, res, store) {
     }
   }
   try {
+    if (req.method === 'POST') await guardNetworkEdit(store, input, liveVerification?.getLocks?.() || {})
     const snapshot = req.method === 'GET' ? await store.read() : await store.save(input)
     return json(res, 200, { status: 'ok', ...snapshot })
   } catch (error) {
@@ -423,10 +426,36 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
   if (!sameOriginBrowserRequest(req)) return json(res, 403, { status: 'error', error: 'same-origin-browser-request-required' })
   try {
     if (req.method === 'GET') {
-      return json(res, 200, { status: 'ok', environments: await store.list(), locks: liveVerification?.getLocks?.() ?? {} })
+      const environments = await store.list()
+      const response = { status: 'ok', environments, locks: liveVerification?.getLocks?.() ?? {} }
+      if (liveVerification?.topology && new URL(req.url || ENVIRONMENT_API_PATH, 'http://localhost').searchParams.get('include_networks') === '1') {
+        try {
+          response.networks = verificationNetworks(await liveVerification.topology.read(), environments)
+        } catch {
+          response.network_error = '无法读取环境组网，请在环境管理中检查接线数据。直连配置仍可使用。'
+        }
+      }
+      return json(res, 200, response)
     }
     if (req.method === 'POST') {
       const input = await requestJson(req)
+      if (input?.action === 'collect_dorado') {
+        if (Object.keys(input).some(k => k !== 'action' && k !== 'profiles')) {
+          return json(res, 400, { status: 'error', error: '采集只接受已保存的阵列连接。' })
+        }
+        const abort = new AbortController()
+        const cancel = () => { if (!res.writableEnded) abort.abort() }
+        res.on?.('close', cancel)
+        try {
+          const result = await collectDorado({ profiles: input.profiles, environments: store, ssh, liveVerification, signal: abort.signal })
+          return json(res, 200, { status: 'ok', ...result })
+        } catch (error) {
+          const known = [400, 409, 502, 504].includes(error.statusCode)
+          return json(res, known ? error.statusCode : 502, { status: 'error', error: known ? error.message : '采集失败，请检查阵列 SSH 连接和命令权限。' })
+        } finally {
+          res.removeListener?.('close', cancel)
+        }
+      }
       if (input?.action === 'test') return json(res, 200, { status: 'ok', result: await ssh.test(input.endpoint) })
       const lock = input?.id ? liveVerification?.getEnvironmentLock?.(String(input.id).trim()) : null
       if (lock) return json(res, 409, { status: 'error', error: `该环境正被${lock.activity || `真机核验任务「${lock.verify_id}」`}占用，请等待完成或停止后再修改` })
@@ -731,6 +760,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
         const task = await service.start({
           mode: 'case', dataRoot, cwd: input.cwd, run_id: runId, targets,
           environment_id: input.environment_id, provider_id: input.provider_id, agent_model: input.agent_model,
+          ...(input.network_selection ? { network_selection: input.network_selection } : {}),
           name: targets.length === 1 ? `核验 · ${targets[0].title}` : `批量核验 · ${targets.length} 条用例`,
           instructions: input.instructions, task_hints: input.task_hints, analysis_context: risks.length ? { risks } : null,
           tool_reference_files: await readFrozenToolReferenceFiles(dataRoot, runId), reference_items: references,
@@ -2903,7 +2933,7 @@ export function apply(ctx, config = {}) {
   const topology = new ManualTopologyStore()
   const ssh = new PangeaSshRuntime(environments)
   const liveVerification = new LiveVerificationService({
-    environments,
+    environments, topology,
     ssh,
     runWorker: createLiveVerificationRunner(ctx),
     learnSkills: createLiveSkillLearner(ctx),
@@ -2986,7 +3016,7 @@ export function apply(ctx, config = {}) {
   const disposeDiagnosticBundleRoute = ctx.webServer.register({ kind: 'exact', path: DIAGNOSTIC_BUNDLE_API_PATH, handler: diagnosticBundleRouteHandler })
   const disposeLaunchLogRoute = ctx.webServer.register({ kind: 'exact', path: LAUNCH_LOG_API_PATH, handler: (req, res) => launchLogRouteHandler(req, res, launchLogs) })
   const disposeEnvironmentRoute = ctx.webServer.register({ kind: 'exact', path: ENVIRONMENT_API_PATH, handler: (req, res) => environmentRouteHandler(req, res, environments, ssh, liveVerification) })
-  const disposeTopologyRoute = ctx.webServer.register({ kind: 'exact', path: MANUAL_TOPOLOGY_API_PATH, handler: (req, res) => manualTopologyRouteHandler(req, res, topology) })
+  const disposeTopologyRoute = ctx.webServer.register({ kind: 'exact', path: MANUAL_TOPOLOGY_API_PATH, handler: (req, res) => manualTopologyRouteHandler(req, res, topology, liveVerification) })
   const disposeLiveVerificationRoute = ctx.webServer.register({ kind: 'exact', path: LIVE_VERIFICATION_API_PATH, handler: (req, res) => liveVerificationRouteHandler(req, res, liveVerification, faultInjection, ctx) })
   const disposeAcpSettingsRoute = ctx.webServer.register({ kind: 'exact', path: ACP_SETTINGS_API_PATH, handler: (req, res) => acpSettingsRouteHandler(req, res, acpSettings, ctx) })
   const jobs = ctx.jobs ?? ctx.get?.('jobs')

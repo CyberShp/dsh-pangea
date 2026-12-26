@@ -1,0 +1,117 @@
+import { endpointAlias } from './environment.js'
+import { parseBoards, parseController, parsePorts } from './dorado-output.js'
+
+function failure(message, statusCode) {
+  return Object.assign(new Error(message), { statusCode })
+}
+
+async function selectedArrays(profiles, environments) {
+  if (!Array.isArray(profiles) || !profiles.length || profiles.length > 4 ||
+    profiles.some(p => !p || typeof p.id !== 'string' || !p.id || typeof p.ip !== 'string' || !p.ip ||
+      Object.keys(p).some(key => key !== 'id' && key !== 'ip'))) {
+    throw failure('请选择 1 至 4 个已保存的阵列连接。', 400)
+  }
+  let saved
+  try {
+    saved = await environments.list()
+  } catch {
+    throw failure('读取阵列连接失败，请检查直连配置。', 500)
+  }
+  const seen = new Set()
+  return profiles.map(({ id, ip }) => {
+    const env = saved.find(item => item.id === id)
+    if (!env?.array?.ip || env.array.ip !== ip || env.array.legacy_alias) {
+      throw failure('选中的阵列连接已变更，请重新读取直连配置。', 409)
+    }
+    const destination = JSON.stringify([ip, env.array.port || 22])
+    if (seen.has(destination)) throw failure('请勿重复选择同一阵列 SSH 地址和端口。', 400)
+    seen.add(destination)
+    // Only the array is queried. A paired host is not part of this operation.
+    return { id, name: env.name, array: env.array }
+  })
+}
+
+async function collectOne(env, ssh, signal) {
+  const warnings = []
+  const alias = endpointAlias(env.id, 'array')
+  const label = '「' + env.name + '」'
+  let session
+  try {
+    const host = await ssh.resolve(alias)
+    if (host.host !== env.array.ip || host.port !== env.array.port || host.user !== env.array.username) {
+      return { warnings: [label + '阵列连接已变更，请重新采集。'] }
+    }
+    signal?.throwIfAborted()
+    session = ssh.createSession(host, signal)
+    // createSession normally reconnects when a socket closes. Pin this scan
+    // to one connection so a floating management IP cannot change owners
+    // between reading Slot ID and reading controller-local BoardIDs.
+    const client = await session.getClient()
+    const fixedSession = { getClient: () => client }
+    async function read(command, parse, timeout) {
+      let result
+      try {
+        signal?.throwIfAborted()
+        result = await ssh.exec(alias, command, timeout, { guard: true, session: fixedSession, signal })
+      } catch {
+        // SSH errors, stderr and unparsed output can contain private details.
+      }
+      if (!result?.success) {
+        warnings.push(label + command + (result?.timed_out ? ' 执行超时。' : ' 执行失败。'))
+        return null
+      }
+      try {
+        const rows = parse(result.stdout)
+        for (const notice of rows.warnings || []) warnings.push(label + notice)
+        return rows
+      } catch {
+        warnings.push(label + command + ' 未识别到有效数据。')
+        return null
+      }
+    }
+    const controller = await read('head -n 16 /proc/osp/bsp', parseController, 5000)
+    if (!controller) return { warnings }
+    const boards = await read('anytest intfboardallinfo', parseBoards, 15000)
+    const ports = await read('anytest sysshowport', parsePorts, 15000)
+    return { controller, profileId: env.id, boards, ports, warnings }
+  } catch {
+    return { warnings: [label + '无法建立 SSH 连接，请在直连配置中测试阵列连接。'] }
+  } finally {
+    session?.close()
+  }
+}
+
+export async function collectDorado({ profiles, environments, ssh, liveVerification, signal }) {
+  const arrays = await selectedArrays(profiles, environments)
+  const owner = Symbol('dorado-collect')
+  const locks = []
+  const results = []
+  try {
+    for (const env of arrays) {
+      // Multiple forwarded SSH ports may share one IP lock.
+      const profile_ids = arrays.filter(item => item.array.ip === env.array.ip).map(item => item.id)
+      locks.push(...liveVerification.acquireLocks({ ...env, profile_ids }, owner, 'Dorado 卡件和端口采集'))
+    }
+    for (let i = 0; i < arrays.length; i += 2) {
+      signal?.throwIfAborted()
+      results.push(...await Promise.all(arrays.slice(i, i + 2).map(env => collectOne(env, ssh, signal))))
+    }
+    signal?.throwIfAborted()
+  } finally {
+    liveVerification.releaseLocks(locks, owner)
+  }
+  const warnings = results.flatMap(row => row.warnings)
+  const reports = []
+  const controllers = new Set(results.map(row => row.controller).filter(Boolean))
+  for (const controller of controllers) {
+    const matches = results.filter(row => row.controller === controller)
+    if (matches.length !== 1) {
+      warnings.push('多个连接均指向 ' + controller + ' 控，已跳过该控，请检查管理地址。')
+      continue
+    }
+    const { profileId, boards, ports } = matches[0]
+    if (boards?.length || ports?.length) reports.push({ controller, profileId, boards, ports })
+  }
+  if (!reports.length) throw failure(warnings.join(' ') || '未采集到卡件或端口。', 502)
+  return { reports, warnings, collectedAt: new Date().toISOString() }
+}

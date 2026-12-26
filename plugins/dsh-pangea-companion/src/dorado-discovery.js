@@ -1,0 +1,159 @@
+import { doradoProfile } from './dorado-catalog.js'
+
+export function observedLink(status) {
+  const value = (status || '').trim().toUpperCase()
+  return value === 'LINK_UP' ? 'up' : value === 'LINK_DOWN' ? 'down' : 'unknown'
+}
+
+// BoardID is local. A port list may also include remote controllers, so
+// the port's own Slot-Port takes precedence over the source of the list.
+function groupReports(reports, warnings) {
+  const groups = new Map()
+  const ports = new Map()
+  function group(controller, boardId) {
+    const source = controller + boardId
+    if (!groups.has(source)) groups.set(source, { source, ports: [] })
+    return groups.get(source)
+  }
+  for (const report of reports) {
+    for (const board of report.boards || []) {
+      group(report.controller, board.boardId).card = board
+    }
+    for (const p of report.ports || []) {
+      const key = p.slotPort
+      const list = ports.get(key) || []
+      list.push({ local: p.controller === report.controller, port: p })
+      ports.set(key, list)
+    }
+  }
+  for (const [key, list] of ports) {
+    const local = list.find(row => row.local)
+    const p = (local || list[0]).port
+    if (list.some(({ port }) => port.portId !== p.portId || port.linkStatus !== p.linkStatus)) {
+      warnings.push(key + ' 在不同控制器的回显不一致，' + (local ? '采用本控结果。' : '本次暂不更新。'))
+      if (!local) continue
+    }
+    group(p.controller, p.boardId).ports.push({ portId: p.portId, slotPort: key, linkStatus: p.linkStatus })
+  }
+  for (const group of groups.values()) group.ports.sort((a, b) => portIndex(a) - portIndex(b))
+  return [...groups.values()].sort((a, b) => a.source.localeCompare(b.source, 'en', { numeric: true }))
+}
+
+const portIndex = p => Number(p.slotPort.split('-')[1])
+export const slotIndex = (name, slot) => {
+  const label = name.toLowerCase()
+  const suffix = label.startsWith(slot.toLowerCase() + '.') ? label.slice(slot.length + 1) : label
+  const match = /^p?(\d+)$/.exec(suffix)
+  return match ? Number(match[1]) : null
+}
+
+// A matrix bay can only be reused after it was assigned explicitly. No
+// relationship between A/B/C/D numbering and the H/L silk screen is assumed.
+function previousSource(slot, byId) {
+  if (slot.observed) return slot.observed.controller + slot.observed.boardId
+  for (const id of slot.portIds) {
+    const observed = byId.get(id)?.observed
+    if (observed) return observed.slotPort.split('-')[0]
+  }
+}
+
+function applyGroups(device, groups, target, makeId, warnings) {
+  const { collectedAt } = device.discovery
+  const byId = new Map(device.ports.map(p => [p.id, p]))
+  const names = new Set(device.ports.map(p => p.name.toLowerCase()))
+  const slots = new Map(device.slots.map(s => [s.name, s]))
+  const unplaced = []
+  for (const { source, card, ports } of groups) {
+    const slot = slots.get(target(source))
+    if (!slot) {
+      unplaced.push({ source, ...(card && { card }), ports })
+      continue
+    }
+    const ids = [...slot.portIds]
+    const matches = new Map()
+    for (const id of ids) {
+      const port = byId.get(id)
+      const index = port.observed ? portIndex(port.observed) : slotIndex(port.name, slot.name)
+      if (index !== null) matches.set(index, matches.has(index) ? null : port)
+    }
+    for (const p of ports) {
+      const index = portIndex(p)
+      const previous = matches.get(index)
+      const name = slot.name + '.P' + index
+      if (previous === null || (!previous && names.has(name.toLowerCase()))) {
+        warnings.push(name + ' 对应的原有端口不唯一或未分槽，已保留原记录。')
+        continue
+      }
+      const port = previous || { id: makeId(), name }
+      if (!previous) {
+        ids.push(port.id)
+        names.add(name.toLowerCase())
+      }
+      byId.set(port.id, { ...port, link: observedLink(p.linkStatus), observed: { ...p, collectedAt } })
+    }
+    const position = id => {
+      const port = byId.get(id)
+      return port.observed ? portIndex(port.observed) : slotIndex(port.name, slot.name) ?? Infinity
+    }
+    ids.sort((a, b) => position(a) - position(b))
+    const next = { ...slot, portIds: ids }
+    if (card) {
+      next.observed = { ...card, controller: source[0], collectedAt }
+      next.type = card.model || ''
+    }
+    slots.set(slot.name, next)
+  }
+  return {
+    ...device, ports: [...byId.values()], slots: [...slots.values()],
+    discovery: { ...device.discovery, unplaced },
+  }
+}
+
+const createId = () => globalThis.crypto.randomUUID()
+
+export function mergeDorado(device, result, profiles, makeId = createId) {
+  const model = doradoProfile(device)
+  if (!model) throw new Error('请先选择 Dorado 机型。')
+  if (!result?.reports?.length || !result.collectedAt) throw new Error('未收到卡件或端口数据，已保留原有记录。')
+  const warnings = [...(result.warnings || [])]
+  const controllers = result.reports.map(row => row.controller).sort()
+  const groups = groupReports(result.reports, warnings)
+  if (!groups.length) throw new Error('没有可确认的卡件或端口位置，已保留原有记录。')
+  const matrix = model.layout === 'matrix'
+  const byId = new Map(device.ports.map(p => [p.id, p]))
+  const mapped = new Map(device.slots.map(s => [previousSource(s, byId), s.name]))
+  const target = source => matrix ? mapped.get(source) : source[0] + '.IOM' + source.slice(1)
+  const discovery = { collectedAt: result.collectedAt, controllers, profiles: profiles.map(({ id, ip }) => ({ id, ip })) }
+  // Preserve existing socket identities and wiring when a command is partial,
+  // a controller is offline or the card was removed. Never keep a stale green LED.
+  const ports = device.ports.map(p => p.observed ? { ...p, link: 'unknown' } : p)
+  const draft = { ...device, address: device.address?.trim() || profiles[0].ip, discovery, ports }
+  const next = applyGroups(draft, groups, target, makeId, warnings)
+  const stale = next.ports.filter(p => p.observed && p.observed.collectedAt !== discovery.collectedAt)
+  if (stale.length) warnings.push(stale.length + ' 个历史端口本次未确认，已保留接线，灯态为未知。')
+  return { device: next, warnings }
+}
+
+export function placeDoradoGroup(device, source, name, makeId = createId) {
+  const slot = device.slots.find(s => s.name === name)
+  const pending = device.discovery.unplaced
+  const group = pending.find(item => item.source === source)
+  if (doradoProfile(device)?.layout !== 'matrix' || !slot || !group) throw new Error('请选择有效的 H/L 槽位。')
+  const ports = new Map(device.ports.map(p => [p.id, p]))
+  if (previousSource(slot, ports)) throw new Error('此位置已绑定其他槽位。')
+  const warnings = []
+  const next = applyGroups(device, [group], () => name, makeId, warnings)
+  if (warnings.length) throw new Error(warnings[0])
+  next.discovery.unplaced = pending.filter(item => item.source !== source)
+  return next
+}
+
+export function scanDorado(request, device, profiles, signal) {
+  if (!profiles?.length) throw new Error('请选择阵列直连配置。')
+  if (device.address?.trim() && !profiles.some(p => p.ip === device.address.trim())) {
+    throw new Error('所选连接中需包含设备的管理地址。')
+  }
+  return request('/api/pangea-companion/environments', {
+    method: 'POST', body: JSON.stringify({ action: 'collect_dorado', profiles }), signal,
+  }).then(result => mergeDorado(device, result, profiles))
+}

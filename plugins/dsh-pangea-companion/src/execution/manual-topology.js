@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { processPresence } from '../acp-recovery.js'
+import { doradoProfile } from '../dorado-catalog.js'
+import { observedLink, slotIndex } from '../dorado-discovery.js'
 import { portIdentity } from '../manual-slots.js'
 import { environmentStorePath } from './environment.js'
 
@@ -37,7 +39,95 @@ function namedList(items, label, fields) {
   })
 }
 
-function slotList(slots, ports) {
+function scanTime(value) {
+  const at = text(value, '采集时间', 40)
+  if (!/^\d{4}-\d\d-\d\dT/.test(at) || !Number.isFinite(Date.parse(at))) fail('采集时间无效')
+  return at
+}
+
+function scannedCard(row) {
+  if (!Number.isSafeInteger(row?.boardId) || row.boardId < 0) fail('采集卡件 BoardID 无效')
+  return {
+    boardId: row.boardId, model: text(row.model, '采集卡件型号', 128, false),
+    runningState: text(row.runningState, '卡件运行状态', 64, false),
+    healthState: text(row.healthState, '卡件健康状态', 64, false),
+  }
+}
+
+function scannedPort(row) {
+  const slotPort = text(row?.slotPort, 'Slot-Port', 48)
+  const portId = text(row?.portId, 'PortId', 96)
+  const match = /^[A-D](0|[1-9]\d*)-(0|[1-9]\d*)$/.exec(slotPort)
+  if (!match || !Number.isSafeInteger(Number(match[1])) || !Number.isSafeInteger(Number(match[2]))) fail('Slot-Port 无效')
+  if (!/^[a-z\d][a-z\d_.-]*$/i.test(portId) || /^(?:null|none|unknown|undefined)$/i.test(portId)) fail('PortId 无效')
+  return { slotPort, portId, linkStatus: text(row.linkStatus, '端口链路状态', 64, false) }
+}
+
+function controllerId(id) {
+  if (!['A', 'B', 'C', 'D'].includes(id)) fail('采集控制器无效')
+  return id
+}
+
+function discoveryFields(data) {
+  const collectedAt = scanTime(data?.collectedAt)
+  if (!Array.isArray(data.controllers) || !data.controllers.length ||
+      new Set(data.controllers).size !== data.controllers.length) fail('采集控制器列表无效')
+  const controllers = data.controllers.map(controllerId)
+  if (!Array.isArray(data.profiles) || data.profiles.length < controllers.length || data.profiles.length > 4) fail('采集连接列表无效')
+  const profiles = data.profiles.map(p => {
+    const id = text(p?.id, '直连配置标识', 255)
+    const ip = text(p?.ip, '采集地址', 255)
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) || /[\s/@?#\\]/.test(ip)) fail('采集连接无效')
+    return { id, ip }
+  })
+  if (new Set(profiles.map(p => p.id)).size !== profiles.length) fail('采集连接重复')
+  if (!Array.isArray(data.unplaced)) fail('待映射槽位列表无效')
+  const unplaced = data.unplaced.map(group => {
+    const source = text(group?.source, '待映射槽位', 24)
+    if (!/^[A-D](0|[1-9]\d*)$/.test(source) || !Array.isArray(group.ports)) fail('待映射槽位无效')
+    const ports = group.ports.map(scannedPort)
+    const card = group.card === undefined ? null : scannedCard(group.card)
+    if (card && (!controllers.includes(source[0]) || source !== source[0] + card.boardId)) fail('待映射卡件与槽位不匹配')
+    if ((!card && !ports.length) || ports.some(p => !p.slotPort.startsWith(source + '-')) ||
+        new Set(ports.map(p => p.slotPort)).size !== ports.length) fail('待映射端口与槽位不匹配')
+    return { source, ...(card && { card }), ports }
+  })
+  return { collectedAt, controllers, profiles, unplaced }
+}
+
+// A physical source can only occupy one bay. H/L bays have no inferred
+// controller, so all observations in a manually mapped bay must agree.
+function checkDiscovery(device, profile) {
+  const { controllers, collectedAt, unplaced } = device.discovery
+  const sources = new Set(unplaced.map(g => g.source))
+  if (sources.size !== unplaced.length) fail('待映射槽位重复')
+  const pending = new Map(device.ports.filter(p => p.observed).map(p => [p.id, p]))
+  for (const slot of device.slots) {
+    const card = slot.observed
+    if (card?.collectedAt === collectedAt && !controllers.includes(card.controller)) fail('卡件所属控制器本次未采集')
+    let source = card && card.controller + card.boardId
+    const names = new Set()
+    for (const id of slot.portIds) {
+      const port = pending.get(id)
+      if (!port) continue
+      pending.delete(id)
+      const { slotPort } = port.observed
+      const [location, index] = slotPort.split('-')
+      source ||= location
+      if (source !== location || names.has(slotPort) || slotIndex(port.name, slot.name) !== Number(index)) {
+        fail('采集端口与物理槽位或端口编号不匹配')
+      }
+      names.add(slotPort)
+    }
+    if (!source) continue
+    if (profile.layout !== 'matrix' && slot.name !== source[0] + '.IOM' + source.slice(1)) fail('采集位置与机型槽位不匹配')
+    if (sources.has(source)) fail('同一采集位置不能重复映射')
+    sources.add(source)
+  }
+  if (pending.size) fail('采集端口必须属于对应槽位')
+}
+
+function slotList(slots, ports, discovery) {
   if (!Array.isArray(slots)) fail('槽位列表格式有误')
   const available = new Set(ports.map(p => p.id))
   const assigned = new Set()
@@ -47,32 +137,50 @@ function slotList(slots, ports) {
     const key = name.toLowerCase()
     if (names.has(key)) fail('槽位名称重复')
     names.add(key)
-    const type = text(slot.type, '卡件型号', 64, false)
+    const observed = discovery && slot.observed !== undefined ? {
+      ...scannedCard(slot.observed), controller: controllerId(slot.observed.controller), collectedAt: scanTime(slot.observed.collectedAt),
+    } : null
+    const type = text(slot.type, '卡件型号', observed ? 128 : 64, false)
+    if (observed && type !== observed.model) fail('卡件型号与采集结果不一致')
     if (!Array.isArray(slot.portIds)) fail('槽位端口列表格式有误')
-    if (!slot.portIds.length && type) fail('空槽不能填写卡件型号')
+    if (!slot.portIds.length && type && !observed) fail('空槽不能填写卡件型号')
     for (const id of slot.portIds) {
       if (!available.has(id)) fail('槽位引用了本设备不存在的端口')
       if (assigned.has(id)) fail('端口重复分配，每个端口只能属于一个槽位')
       assigned.add(id)
     }
-    return { name, type, portIds: [...slot.portIds] }
+    return { name, type, portIds: [...slot.portIds], ...(observed && { observed }) }
   })
 }
 
 // Rebuild each record from allowed fields. Execution profiles and credentials
 // are never copied into the device library or the topology API.
-function deviceFields({ kind, model, address, ports, slots }) {
+function deviceFields({ kind, model, address, ports, slots, discovery }) {
   if (!['host', 'array', 'switch'].includes(kind)) fail('设备类型无效')
   model = text(model, '设备型号', 128, false)
   address = text(address, '管理地址', 255, false)
   if (/[\s/@?#\\]/.test(address)) fail('管理地址只能填写 IP 或主机名')
-  if (!Array.isArray(ports) || !ports.length) fail('每台设备至少需要一个端口')
-  ports = namedList(ports, '端口', ({ link }) => {
+  if (!Array.isArray(ports)) fail('每台设备至少需要一个端口')
+  const profile = doradoProfile({ kind, model, slots })
+  if (discovery !== undefined) {
+    if (!profile) fail('仅已选 Dorado 机型可保存采集记录')
+    discovery = discoveryFields(discovery)
+  }
+  ports = namedList(ports, '端口', ({ link, observed }) => {
+    if (discovery && observed !== undefined) {
+      const row = { ...scannedPort(observed), collectedAt: scanTime(observed.collectedAt) }
+      return { link: row.collectedAt === discovery.collectedAt ? observedLink(row.linkStatus) : 'unknown', observed: row }
+    }
     if (!['up', 'down', 'unknown'].includes(link)) fail('端口 Link 状态无效')
     return { link }
   })
   const device = { kind, model, address, ports }
-  if (slots !== undefined) device.slots = slotList(slots, ports)
+  if (slots !== undefined) device.slots = slotList(slots, ports, discovery)
+  if (discovery) {
+    device.discovery = discovery
+    checkDiscovery(device, profile)
+  }
+  if (!ports.length && !doradoProfile(device)) fail('每台设备至少需要一个端口')
   return device
 }
 

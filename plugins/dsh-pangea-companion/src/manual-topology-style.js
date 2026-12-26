@@ -1,4 +1,7 @@
+import { doradoPanelCss } from './dorado-panel.js'
+
 export const topologyCss = `
+  ${doradoPanelCss}
   .lv-environments .mt-shell { --edge:#dce4e1; --sub:#586e6a; --teal:#11695f; --pale:#e9f5f1; --paper:#f5f8f7; flex:1; min-height:0; display:flex; flex-direction:column; color:var(--vd-ink) }
   .mt-shell[hidden],.mt-shell > [hidden] { display:none!important }
   .mt-shell .mt-library,.mt-shell .mt-work { flex:1; min-height:0; display:flex }
@@ -69,7 +72,7 @@ export const topologyCss = `
   .mt-work .mt-port b { font-weight:inherit; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
   .mt-work .mt-led { display:inline-block; height:7px; width:7px; flex:none; background:#16844e; border-radius:50%; box-shadow:0 0 0 2px #15844d1a }
   .mt-work .mt-led[data-link=unknown] { background:transparent; box-shadow:none; border:1.4px solid var(--sub) }
-  .mt-work .mt-led[data-link=down] { height:2px; border-radius:2px; background:var(--sub); box-shadow:none }
+  .mt-work .mt-led[data-link=down] { height:3px; border-radius:2px; background:#bb600e; box-shadow:none }
   .mt-work .mt-port .mt-socket { display:flex; flex:none; position:relative; align-items:center; justify-content:center; width:29px; height:18px; border-radius:3px; background:linear-gradient(165deg,#b7c3c6,#e2e8e8 50%,#a8b6b8); border:1px solid #88999b; box-shadow:0 1px 2px #1d413711 }
   .mt-work .mt-socket:before { content:""; display:block; width:23px; height:12px; background:linear-gradient(#202d31,#384246); border:1px solid #142427; border-radius:2px }
   .mt-work .mt-socket:after { position:absolute; content:""; height:3px; width:15px; bottom:3px; background:repeating-linear-gradient(to right,#b3a181 0 1.5px,transparent 1.5px 3.35px) }
@@ -103,7 +106,7 @@ export const topologyCss = `
   .mt-work .mt-warn { width:100%; color:#a5442f; overflow-wrap:anywhere }
   .mt-work .mt-lines { background:white; border-top:1px solid var(--edge); max-height:150px; overflow:auto; padding:6px 16px }
   .mt-work .mt-lines button { display:flex; align-items:center; justify-content:space-between; gap:12px; overflow-wrap:anywhere; width:100%; text-align:left; border-color:transparent }
-  .mt-work .mt-lines small { flex:none }
+  .mt-work .mt-lines small { flex:0 1 auto; text-align:right }
   .mt-work .mt-restore { align-self:flex-end; position:absolute; bottom:14px; right:16px }
   .mt-work { position:relative }
   @container mt-editor (max-width:650px) {
@@ -154,6 +157,7 @@ export const topologyCss = `
   .mt-work .mt-bay header :is(b,span) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
   .mt-work .mt-bay header b { font-weight:600; flex-shrink:0; max-width:65% }
   .mt-work .mt-bay header span { color:var(--sub); font-size:10px }
+  .mt-work .mt-bay .mt-bay-state { display:block; min-width:0; font:11px/1.4 monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:center; color:#40595a }
   .mt-work .mt-bay[data-empty=true] { background:#e6edea; border-color:#d3dfdb; box-shadow:none; color:#637671 }
   .mt-work .mt-blank { height:32px; background:radial-gradient(#becdc9 1.05px,transparent 1.2px) 50% / 5px 5px; mask-image:linear-gradient(90deg,transparent,#111 15%,#111 85%,transparent) }
   .mt-work .mt-bay:has([data-state=selected]) { border-color:var(--teal); box-shadow:0 0 0 1px var(--teal) }
@@ -169,14 +173,39 @@ export const topologyCss = `
   .mt-work .mt-face .mt-socket:after { width:10px; height:2px; left:2px; bottom:1px }
   .mt-work .mt-face .mt-led { position:absolute; right:calc(50% - 9px); top:2px; width:6px; height:6px; border:1px solid white; box-shadow:0 0 0 1px #b2d8c1; background:#109b55 }
   .mt-work .mt-face .mt-led[data-link=unknown] { background:white; border:1px solid #839592; box-shadow:none }
-  .mt-work .mt-face .mt-led[data-link=down] { background:#6d7c7a; height:4px; box-shadow:none }
+  .mt-work .mt-face .mt-led[data-link=down] { background:#ca6714; height:5px; box-shadow:none }
   .mt-work .mt-face .mt-port[data-used=true] { color:#085d50; font-weight:650; background:#d9eee7 }
-  .mt-work .mt-face [data-used=true] .mt-socket:after { height:6px; border:0; background:#328b7c; box-shadow:none; bottom:2px }
+  .mt-work .mt-face [data-used=true] .mt-socket:after { height:6px; border:0; background:#7894a4; box-shadow:none; bottom:2px }
   .mt-work .mt-face .mt-port[data-state=dim] { color:#6e817c }
   .mt-work .mt-face .mt-port[data-state=valid] { box-shadow:inset 0 0 0 1px #78baab; background:#e3f5ef }
   .mt-work .mt-face [data-state=valid] .mt-socket:after { width:8px; height:8px; left:3px; bottom:1px; background:linear-gradient(white,white) center/2px 8px no-repeat,linear-gradient(white,white) center/8px 2px no-repeat }
   .mt-work .mt-face .mt-port:is(:hover:enabled,[data-state=selected]) { background:#d4efe8; box-shadow:inset 0 0 0 1.5px #11695f }
   .mt-work .mt-face .mt-port[data-state=replace] { box-shadow:inset 0 0 0 1.5px #bd6a2e }
+  .mt-work .mt-row .mt-node.mt-dorado {
+    width:max(300px,min(calc(96cqw - 32px),980px),calc(var(--terminations) * 29px + 24px));
+    padding:0 9px; overflow:hidden; font-variant-numeric:tabular-nums
+  }
+  .mt-work .mt-dorado .mt-caption { padding-inline:4px; flex-wrap:wrap; gap:4px 10px; padding-block:5px }
+  .mt-work .mt-dorado .mt-bay { display:flex; flex-direction:column; align-items:stretch; justify-content:center }
+  .mt-work .mt-dorado .mt-blank { flex:1; min-height:30px }
+  .mt-work .mt-dorado .mt-face { grid-template-columns:repeat(auto-fit,minmax(22px,1fr)); max-height:174px; overflow:auto; scrollbar-width:thin }
+  .mt-work .mt-dorado .mt-face .mt-port { font-size:11px }
+  .mt-work .mt-dorado .dp-fixed:has(.mt-built-in) { min-width:108px }
+  .mt-work .mt-dorado .mt-built-in { width:100%; min-width:0; color:#193c37; background:#eff5f2; border-radius:4px; padding:3px; text-align:center }
+  .mt-work .mt-dorado :is(.mt-built-in,.mt-extra) strong { font-size:11px; font-weight:600 }
+  .mt-work .mt-dorado .mt-extra { padding:6px 4px }
+  .mt-work .mt-dorado .mt-extra .mt-face { grid-template-columns:repeat(auto-fit,minmax(100px,1fr)) }
+  .mt-work .mt-dorado[data-layout=matrix] .mt-bay { justify-content:flex-start; padding:3px 2px }
+  .mt-work .mt-dorado[data-layout=matrix] .mt-bay header { flex-direction:column; align-items:center; gap:0 }
+  .mt-work .mt-dorado[data-layout=matrix] .mt-bay header :is(b,span) { max-width:100% }
+  .mt-work .mt-dorado[data-layout=matrix] .mt-bay .mt-face { grid-template-columns:minmax(0,1fr) }
+  .mt-work .mt-dorado .mt-terminations { padding:4px 0; gap:3px }
+  .mt-work .mt-dorado .mt-terminations .mt-termination {
+    container:mt-anchor / inline-size; flex:0 1 126px; padding:3px 4px; min-width:26px; justify-content:center
+  }
+  @container mt-anchor (max-width:65px) {
+    .mt-work .mt-dorado .mt-termination span { display:none }
+  }
   @container mt-editor (max-width:730px) {
     .mt-work .mt-has-chassis .mt-scene { padding:7px }
     .mt-work .mt-has-chassis .mt-row { gap:9px }
@@ -190,6 +219,8 @@ export const topologyCss = `
     .mt-work .mt-face { margin-top:0 }
     .mt-work .mt-caption { min-height:32px; padding:2px 10px }
     .mt-work .mt-terminations { min-height:33px }
+    .mt-work .mt-row .mt-node.mt-dorado { width:max(265px,calc(100cqw - 18px),calc(var(--terminations) * 29px + 24px)); padding:0 5px }
+    .mt-work .mt-dorado .mt-caption .mt-device-image { display:none }
   }
   @media (prefers-reduced-motion:reduce) {
     .mt-work .mt-line .mt-actual { animation:none }

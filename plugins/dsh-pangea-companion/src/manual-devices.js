@@ -1,6 +1,9 @@
 import { verificationDeviceArt } from './verification-device-art.js'
 import { deskIcon } from './verification-workspace-ui.js'
 import { deviceSlots } from './manual-slots.js'
+import { doradoModels, doradoProfile } from './dorado-catalog.js'
+import { createDoradoEditor, displayPortLink, doradoEditorCss, fitDorado } from './dorado-editor.js'
+import { createDoradoDiscovery, discoveryCss, scanSummary } from './dorado-discovery-view.js'
 
 const kinds = { host: '主机', array: '阵列', switch: '交换机' }
 const hostModels = { '2288H': 'FusionServer Pro', TaiShan: 'TaiShan', DP: 'DP' }
@@ -35,7 +38,8 @@ const series = (prefix, start, count) => Array.from({ length: count }, (_, index
   id: id(), link: 'unknown', name: prefix + String(Number(start) + index).padStart(start.length, '0'),
 }))
 
-function newDevice(kind) {
+function newDevice(kind, manual = false) {
+  if (kind === 'array' && !manual) return { id: id(), name: '', kind, model: '', address: '', ports: [], slots: [] }
   const { model, prefix, start } = templates[kind]
   const device = { id: id(), name: '', kind, model, address: '', ports: series(prefix, start, 4) }
   return { ...device, slots: deviceSlots(device) }
@@ -53,7 +57,7 @@ function validate(device, devices) {
   if (!device.name) return '请填写设备名称'
   if (devices.some(item => item.id !== device.id && keyOf(item.name) === keyOf(device.name))) return '设备名称已存在，请换一个名称'
   if (/[\s/\\@?#]/.test(device.address)) return '管理地址只填写 IP 或主机名，请去掉账号、路径和空格'
-  if (!device.ports.length) return '请至少保留一个端口'
+  if (!device.ports.length && !doradoProfile(device)) return device.kind === 'array' ? '请选择阵列机型或添加端口' : '请至少保留一个端口'
   const names = new Set()
   for (const [index, port] of device.ports.entries()) {
     if (!port.name) return '请填写第 ' + (index + 1) + ' 个端口的名称'
@@ -78,7 +82,7 @@ function nextRange(device, bank, slot) {
   return { prefix: last.slice(0, number.index), start, count: '4' }
 }
 
-const css = `
+const css = doradoEditorCss + discoveryCss + `
   .mt-devices { flex:1; min-height:0; overflow:auto; color:#1c3433; background:#f5f7f6; container-type:inline-size; }
   .mt-devices * { box-sizing:border-box; }
   .mt-devices .md-page { max-width:1360px; margin:auto; padding:clamp(14px,2.5cqw,32px); }
@@ -154,8 +158,10 @@ const css = `
   }
 `
 
-export function createManualDevices(React) {
+export function createManualDevices(React, request) {
   const h = React.createElement
+  const DoradoEditor = createDoradoEditor(React)
+  const Discovery = request && createDoradoDiscovery(React, request)
   const button = (label, onClick, cls = '', attrs = {}) =>
     h('button', { type: 'button', className: 'md-btn ' + cls, onClick, ...attrs }, label)
   const iconLabel = (icon, text) => h(React.Fragment, null, deskIcon(h, icon, 15), text)
@@ -164,26 +170,31 @@ export function createManualDevices(React) {
   const status = link => h('span', { className: 'md-led', 'data-link': link, 'aria-hidden': true })
   const title = device => device.kind === 'host' && Object.hasOwn(hostModels, device.model) ? hostModels[device.model] : device.model
 
-  return function ManualDevices({ devices = [], networks = [], onSave, busy, initialKind, onBuild, onDirtyChange, addRequest }) {
+  return function ManualDevices({ devices = [], networks = [], onSave, busy, initialKind, onBuild, onDirtyChange, addRequest,
+    active = true, onDirect, onRefresh }) {
     const [draft, setDraft] = React.useState(() => initialKind ? newDevice(initialKind) : null)
     const [confirm, setConfirm] = React.useState(null)
+    const [customCard, setCustomCard] = React.useState(null)
     const [range, setRange] = React.useState(null)
     const [selectedSlot, selectSlot] = React.useState(null)
     const [slotForm, setSlotForm] = React.useState(null)
     const [error, setError] = React.useState('')
     const [pending, setPending] = React.useState(false)
+    const [collecting, setCollecting] = React.useState(false)
     const saving = React.useRef(false)
     const page = React.useRef(null)
     const ports = React.useRef(null)
     const revealEnd = React.useRef(false)
     const sent = React.useRef(null)
-    const locked = pending || busy
+    const locked = pending || busy || collecting
     const existing = draft && devices.find(d => d.id === draft.id)
+    const profile = doradoProfile(draft)
+    const choosing = draft?.kind === 'array' && !draft.ports.length && !draft.slots.length && !draft.model
     const slots = draft?.slots || []
     const slot = selectedSlot === null ? slots[0] : slots.find(s => s.name === selectedSlot)
     const grouped = new Set(slot ? slot.portIds : slots.flatMap(s => s.portIds))
     const bank = draft?.ports.filter(p => grouped.has(p.id) === !!slot) || []
-    const occupied = slots.filter(s => s.portIds.length).length
+    const occupied = slots.filter(s => s.observed || s.portIds.length).length
     const editing = !!draft
     const uses = device => networks.filter(network => network.deviceIds.includes(device.id))
     const reserved = new Set()
@@ -195,6 +206,7 @@ export function createManualDevices(React) {
     }
 
     function open(value) {
+      setCustomCard(null)
       setDraft(value ? { ...value, slots: deviceSlots(value) } : null)
       selectSlot(null)
       setSlotForm(null)
@@ -234,6 +246,7 @@ export function createManualDevices(React) {
 
     function submit(e) {
       e.preventDefault()
+      if (customCard) return setError('请先应用或取消自定义卡件')
       if (slotForm) return applySlot()
       const device = { ...draft, name: draft.name.trim(), model: draft.model.trim(), address: draft.address.trim(),
         ports: draft.ports.map(port => ({ ...port, name: port.name.trim() })) }
@@ -245,11 +258,11 @@ export function createManualDevices(React) {
 
     function card(device) {
       const refs = uses(device)
-      const up = device.ports.filter(p => p.link === 'up').length
-      const marked = device.ports.some(p => p.link !== 'unknown')
+      const up = device.ports.filter(p => displayPortLink(device, p) === 'up').length
+      const marked = device.ports.some(p => displayPortLink(device, p) !== 'unknown')
       const inUse = refs.length > 0
       const inventory = deviceSlots(device)
-      const cards = inventory.filter(s => s.portIds.length).length
+      const cards = inventory.filter(s => s.observed || s.portIds.length).length
       return h('article', { key: device.id, className: 'md-item md-card', 'data-device-id': device.id, 'aria-label': device.name },
         h('div', { className: 'md-row md-between' },
           h('span', { className: 'md-tag' }, kinds[device.kind]),
@@ -257,10 +270,13 @@ export function createManualDevices(React) {
         manualDeviceImage(h, device),
         h('div', null, h('h4', null, device.name),
           h('div', { className: 'md-muted' }, [title(device), device.address].filter(Boolean).join(' · ')),
-          inventory.length > 0 && h('div', { className: 'md-muted' }, cards + ' 张卡 · ' + (inventory.length - cards) + ' 个空槽')),
+          device.discovery ? h('div', { className: 'md-muted' }, '上次采集 · ' + new Date(device.discovery.collectedAt).toLocaleString())
+            : inventory.length > 0 && h('div', { className: 'md-muted' }, cards + ' 张卡 · ' + (inventory.length - cards) + ' 个空槽')),
         h('div', { className: 'md-status' },
-          device.ports.length + ' 个端口 · ', status(up ? 'up' : marked ? 'down' : 'unknown'),
-          marked ? '手动标记 ' + up + ' 个 Link Up' : 'Link 未知'),
+          status(up ? 'up' : marked ? 'down' : 'unknown'),
+          device.discovery ? scanSummary(device) : device.ports.length + ' 个端口 · ' + (marked ? '手动标记 ' + up + ' 个 Link Up' : 'Link 未知')),
+        device.discovery && onRefresh && button('刷新卡件和端口', () => onRefresh([device]), 'md-use',
+          { disabled: locked, 'aria-label': '刷新 ' + device.name + ' 卡件和端口' }),
         confirm === device.id
           ? h('div', { className: 'md-row md-between md-footer' },
             h('strong', null, '确认删除设备？'), h('div', { className: 'md-row' },
@@ -272,7 +288,8 @@ export function createManualDevices(React) {
               disabled: locked || inUse, title: inUse ? '请先从组网中移除设备' : '删除设备', 'data-testid': 'mt-device-delete' }),
             h('div', { className: 'md-row' },
               button('编辑', () => open(device), '', { disabled: locked, 'data-testid': 'mt-device-edit' }),
-              button('加入组网', () => onBuild(device.id), 'md-use', { disabled: locked, 'data-testid': 'mt-device-use' }))))
+              button('加入组网', () => onBuild(device.id), 'md-use', { disabled: locked || !device.ports.length,
+                title: !device.ports.length ? '请先在设备中插入卡件' : undefined, 'data-testid': 'mt-device-use' }))))
     }
 
     function change(patch) { setDraft({ ...draft, ...patch }); setError('') }
@@ -282,12 +299,59 @@ export function createManualDevices(React) {
       const { prefix, start } = templates[draft.kind]
       const defaultSlots = draft.kind === 'array' ? slots.length === 1 && slots[0].name === 'A.IOM0' &&
         !slots[0].type && slots[0].portIds.length === 4 : !slots.length
-      const pristine = defaultSlots && draft.ports.length === 4 && draft.ports.every((port, i) =>
+      const pristine = choosing || (profile && !occupied && draft.ports.every(p => profile.onboardPorts.includes(p.name))) ||
+        defaultSlots && draft.ports.length === 4 && draft.ports.every((port, i) =>
         port.link === 'unknown' && port.name === prefix + String(Number(start) + i).padStart(start.length, '0'))
-      change({ kind, model: reset.model, ...(pristine ? { ports: reset.ports, slots: reset.slots } : {}) })
+      if (profile && occupied) return setError('切换设备类型前，请先拔出卡件。')
+      setCustomCard(null)
+      change({ kind, model: reset.model, discovery: undefined, ...(pristine ? { ports: reset.ports, slots: reset.slots } : {}) })
       if (pristine) selectSlot(null)
       setSlotForm(null)
       setRange(null)
+    }
+
+    function changeModel(value) {
+      try {
+        let next
+        if (value === 'manual') {
+          if (draft.discovery && slots.some(s => s.observed && (!s.portIds.length || s.type.length > 64))) {
+            return setError('存在无端口或型号过长的采集卡件，请先处理这些槽位再转为自定义阵列。')
+          }
+          if (choosing || !draft.ports.length) {
+            const manual = newDevice('array', true)
+            next = { model: manual.model, slots: manual.slots, ports: manual.ports }
+          } else {
+            next = { model: 'OceanStor', slots, ports: draft.ports }
+          }
+        } else {
+          next = fitDorado(draft, value, id)
+        }
+        if (draft.discovery && value === 'manual') {
+          next.discovery = undefined
+          next.slots = next.slots.map(({ observed, ...slot }) => slot)
+          next.ports = next.ports.map(({ observed, ...port }) => observed ? { ...port, link: 'unknown' } : port)
+        }
+        if (reserved.size && [...reserved].some(pid => !next.ports.some(p => p.id === pid))) {
+          return setError('目标机型缺少已接线的板载口，请先解除相关接线。')
+        }
+        change(next)
+        setCustomCard(null)
+        chooseSlot(null)
+      } catch (e) { setError(e.message) }
+    }
+
+    function modelPicker(input) {
+      if (draft.kind === 'host') return field('设备型号', h('select', {
+        value: draft.model, 'aria-label': '设备型号', disabled: locked, onChange: e => change({ model: e.target.value }),
+      }, !Object.hasOwn(hostModels, draft.model) && h('option', { value: draft.model }, draft.model || '未填写'), options(hostModels)))
+      if (draft.kind === 'switch') return field('设备型号', input('设备型号', 'model', 128, '交换机型号（可选）'))
+      return h(React.Fragment, null,
+        field('阵列机型', h('select', { value: choosing ? '' : profile?.id ?? 'manual', 'aria-label': '阵列机型',
+          disabled: locked || !!customCard || !!slotForm, onChange: e => changeModel(e.target.value) },
+          choosing && h('option', { value: '', disabled: true }, '请选择阵列机型'),
+          doradoModels.map(item => h('option', { key: item.id, value: item.id }, item.label)),
+          h('option', { value: 'manual' }, '其他阵列（自定义）'))),
+        !profile && !choosing && field('设备型号', input('设备型号', 'model', 128, '阵列型号')))
     }
 
     function append(next) {
@@ -424,25 +488,26 @@ export function createManualDevices(React) {
           onChange: e => change({ [key]: e.target.value }) })
       return h('form', { onSubmit: submit },
         h('div', { className: 'md-heading md-row md-between' },
-          h('h3', null, existing ? '编辑设备' : '添加设备'), h('span', { className: 'md-muted' }, '手动录入')),
-        h('div', { className: 'md-columns' },
-          h('div', { className: 'md-card md-column' },
-            h('div', { className: 'md-stage' }, manualDeviceImage(h, draft)),
-            field('设备类型', h('select', { value: draft.kind, disabled: !!existing || locked, 'aria-label': '设备类型',
+          h('h3', null, existing ? '编辑设备' : '添加设备')),
+        h('div', { className: profile || choosing ? 'md-array-form' : 'md-columns' },
+          h('div', { className: 'md-card md-column' + (profile || choosing ? ' md-array-fields' : '') },
+            !profile && !choosing && h('div', { className: 'md-stage' }, manualDeviceImage(h, draft)),
+            field('设备类型', h('select', { value: draft.kind, disabled: !!existing || locked || !!customCard, 'aria-label': '设备类型',
               onChange: e => changeKind(e.target.value) }, options(kinds))),
             field('设备名称', input('设备名称', 'name', 96, kinds[draft.kind] + '名称')),
-            field('设备型号', draft.kind === 'host'
-              ? h('select', { value: draft.model, 'aria-label': '设备型号', disabled: locked,
-                onChange: e => change({ model: e.target.value }) },
-              !Object.hasOwn(hostModels, draft.model) && h('option', { value: draft.model }, draft.model || '未填写'),
-              options(hostModels))
-              : input('设备型号', 'model', 128, draft.kind === 'array' ? 'OceanStor 型号' : '交换机型号（可选）')),
+            modelPicker(input),
             field('管理地址（可选）', input('管理地址', 'address', 255, 'IP 或主机名'))),
-          portPanel()),
+          profile && Discovery && h(Discovery, { key: draft.id + profile.id, device: draft, model: profile,
+            locked: locked || !!customCard, change, setCollecting, active, goDirect: onDirect }),
+          choosing ? h('div', { className: 'md-card md-empty' },
+            manualDeviceImage(h, draft), h('h4', null, '选择机型后显示实际槽位'),
+            h('span', { className: 'md-muted' }, '选择阵列直连配置自动采集，也可以手动装卡。')) :
+            profile ? h(DoradoEditor, { key: profile.id, model: profile, draft, reserved, locked, change, makeId: id,
+              custom: customCard, setCustom: setCustomCard, setError }) : portPanel()),
         h('div', { className: 'md-form-bottom' },
           error && h('div', { role: 'alert', className: 'md-alert' }, error),
           button('取消', () => open(null), '', { disabled: locked, 'data-testid': 'mt-device-cancel' }),
-          h('button', { type: 'submit', className: 'md-btn md-primary', disabled: locked || !!slotForm, 'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备')))
+          h('button', { type: 'submit', className: 'md-btn md-primary', disabled: locked || !!slotForm || !!customCard || choosing, 'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备')))
     }
 
     const add = button(iconLabel('add', '添加设备'), () => open(newDevice('host')), 'md-primary', { disabled: locked, 'data-testid': 'mt-device-add' })
@@ -453,7 +518,7 @@ export function createManualDevices(React) {
         devices.length === 0
           ? h('div', { className: 'md-empty' },
             h('div', { className: 'md-gallery' }, ...['host', 'switch', 'array'].map(kind => manualDeviceImage(h, { kind, model: templates[kind].model }))),
-            h('h3', null, '添加第一台设备'), h('div', { className: 'md-muted' }, '先录入主机、阵列或交换机的端口，再选择两台以上设备组网。'), add)
+            h('h3', null, '添加第一台设备'), h('div', { className: 'md-muted' }, '添加主机、阵列或交换机，再选择两台以上设备组网。'), add)
           : h(React.Fragment, null,
             h('div', { className: 'md-heading md-row md-between' },
               h('div', { className: 'md-row' }, h('h3', null, '设备库'), h('span', { className: 'md-muted' }, devices.length + ' 台')), add),

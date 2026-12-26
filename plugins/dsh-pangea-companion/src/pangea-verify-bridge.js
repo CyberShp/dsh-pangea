@@ -497,7 +497,9 @@ export function environmentToVerifyTopology(environment, resolvedHosts = {}) {
   }
   return {
     schema_version: 1,
-    id: environment.id || 'env-bridged',
+    // The UI uses a colon to separate network IDs from direct profiles.
+    // The verification engine accepts only letters, digits, dots, dashes and underscores.
+    id: environment.network?.id ? 'network-' + environment.network.id : environment.id || 'env-bridged',
     name: environment.name || 'Bridged Environment',
     nodes,
     vars: { _pangea_env_managed: '1' },

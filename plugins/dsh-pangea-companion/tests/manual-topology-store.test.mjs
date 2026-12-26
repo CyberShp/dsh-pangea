@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
+import { doradoDevice, doradoModels } from '../src/dorado-catalog.js'
+import { mergeDorado, placeDoradoGroup } from '../src/dorado-discovery.js'
 import { ManualTopologyStore } from '../src/execution/manual-topology.js'
 import { manualTopologyRouteHandler } from '../src/index.js'
 
@@ -260,4 +262,111 @@ test('manual wiring route accepts Chinese device names split across request chun
   const res = { writeHead(code) { assert.equal(code, 200) }, end(body) { this.data = JSON.parse(body) } }
   await manualTopologyRouteHandler(req, res, store)
   assert.equal(res.data.devices[0].name, '主机')
+})
+
+test('允许保存全空的已知机框，不凭空添加端口；残缺面板和任意空设备仍不可保存', async t => {
+  const { store, file } = await setup(t)
+  const devices = doradoModels.map(({ id, label }) =>
+    ({ id, name: label, kind: 'array', address: '', ...doradoDevice(id) }))
+  await store.save({ revision: 0, devices, networks: [] })
+  const read = await new ManualTopologyStore(file).read()
+  assert.deepEqual(read.devices, devices)
+  const bare = read.devices.find(d => d.ports.length === 0)
+  assert.ok(bare)
+  bare.slots.pop()
+  await assert.rejects(store.save(read), /至少需要一个端口/)
+})
+
+const scanTime = '2026-12-26T03:04:05.000Z'
+const scanProfiles = [{ id: 'controller-b', ip: '192.0.2.2' }]
+const scanCard = (boardId, model) => ({ boardId, model, runningState: 'RUNNING', healthState: 'NORMAL' })
+const scanPort = (controller, boardId, index, linkStatus) => ({
+  controller, boardId, index, slotPort: controller + boardId + '-' + index,
+  portId: '0x' + controller + boardId + index, linkStatus,
+})
+
+function collected(model = '5000-v6-nvme') {
+  const device = { id: 'array', name: '实验阵列', kind: 'array', ...doradoDevice(model) }
+  const reports = [{
+    controller: 'B', boards: [scanCard(0, '25G RoCE'), scanCard(1, 'X'.repeat(128))],
+    ports: [scanPort('A', 0, 0, 'LINK_DOWN'), scanPort('B', 0, 0, 'LINK_UP'), scanPort('C', 0, 1, 'PENDING')],
+  }]
+  return mergeDorado(device, { collectedAt: scanTime, reports }, scanProfiles).device
+}
+
+test('Dorado 采集结果只持久化受支持的字段，已采到卡件但无端口也可保存', async t => {
+  const { file, store } = await setup(t)
+  const device = collected()
+  const snapshot = { revision: 0, devices: [device], networks: [] }
+  const expected = structuredClone(snapshot)
+  expected.revision++
+  const slot = device.slots.find(s => s.name === 'B.IOM0')
+  const port = device.ports.find(p => p.name === 'B.IOM0.P0')
+  const pending = device.discovery.unplaced[0]
+  for (const value of [device.discovery, device.discovery.profiles[0], slot.observed, port.observed, pending, pending.ports[0]]) {
+    Object.assign(value, { password: 'private', key_path: 'private', raw: 'private' })
+  }
+  port.link = 'down'
+  device.ports.find(p => p.name === 'A.IOM0.P0').link = 'up'
+  assert.deepEqual(await store.save(snapshot), expected)
+  assert.deepEqual(await new ManualTopologyStore(file).read(), expected)
+  assert.doesNotMatch(await readFile(file, 'utf8'), /private|password|key_path|raw/)
+  const blank = { id: 'other', name: '无口阵列', kind: 'array', ...doradoDevice('5000-v6-sas') }
+  const reports = [{ controller: 'B', boards: [scanCard(0, 'UNKNOWN')], ports: null }]
+  const next = mergeDorado(blank, { collectedAt: scanTime, reports }, scanProfiles).device
+  assert.equal(next.ports.length, 0)
+  assert.deepEqual((await store.save({ ...expected, devices: [next] })).devices, [next])
+})
+
+test('Dorado 重采缺失端口时保留接线与历史 Link 原文，实际灯态为未知', async t => {
+  const { file, store } = await setup(t)
+  const device = collected()
+  const port = device.ports.find(p => p.name === 'B.IOM0.P0')
+  const host = sample().devices[0]
+  const networks = [{ id: 'direct', name: '直连', deviceIds: ['host', 'array'], links: [cable('host', 'p0', 'array', port.id)] }]
+  const prior = await store.save({ revision: 0, devices: [host, device], networks })
+  const reports = [{ controller: 'A', boards: [scanCard(0, '25G TOE')], ports: null }]
+  const updated = mergeDorado(device, { collectedAt: '2026-12-26T03:10:00.000Z', reports },
+    [{ id: 'controller-a', ip: '192.0.2.1' }]).device
+  updated.ports.find(p => p.id === port.id).link = 'up'
+  await store.save({ ...prior, devices: [host, updated] })
+  const read = await new ManualTopologyStore(file).read()
+  const stored = read.devices[1].ports.find(p => p.id === port.id)
+  assert.equal(stored.link, 'unknown')
+  assert.equal(stored.observed.linkStatus, 'LINK_UP')
+  assert.equal(stored.observed.collectedAt, scanTime)
+  assert.deepEqual(read.networks, networks)
+})
+
+test('Dorado H/L 手工绑定保留已映射及待映射记录，拒绝错控、错槽、错序号及多重绑定', async t => {
+  const { file, store } = await setup(t)
+  const device = collected('8000-v6')
+  const snapshot = { revision: 0, devices: [device], networks: [] }
+  const expected = structuredClone(snapshot)
+  device.discovery.unplaced.find(g => g.card).card.private_key = 'private'
+  const first = await store.save(snapshot)
+  assert.deepEqual(first.devices, expected.devices)
+  const mapped = placeDoradoGroup(first.devices[0], 'B0', 'IOM.H7')
+  assert.deepEqual((await store.save({ ...first, devices: [mapped] })).devices, [mapped])
+  const prior = await new ManualTopologyStore(file).read()
+  assert.deepEqual(prior.devices, [mapped])
+  const before = await readFile(file, 'utf8')
+  const active = d => d.slots.find(s => s.name === 'IOM.H7')
+  for (const mutate of [
+    d => { d.model = '其他阵列' },
+    d => { d.discovery.controllers = ['A'] },
+    d => { d.discovery.profiles[0].ip = 'ssh://secret' },
+    d => { d.discovery.unplaced[0].source = 'D3' },
+    d => { d.discovery.unplaced.push({ source: 'B0', card: scanCard(0, 'M'), ports: [] }) },
+    d => { active(d).observed.boardId = 1 },
+    d => { d.ports[0].observed.slotPort = 'C0-0' },
+    d => { d.ports[0].observed.slotPort = 'B0-1' },
+    d => { d.ports[0].observed.collectedAt = 'bad-date' },
+    d => { active(d).portIds = [] },
+  ]) {
+    const bad = structuredClone(prior)
+    mutate(bad.devices[0])
+    await assert.rejects(store.save(bad), { statusCode: 400 })
+  }
+  assert.equal(await readFile(file, 'utf8'), before)
 })

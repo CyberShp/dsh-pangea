@@ -11,6 +11,7 @@ import { validateExclusion } from './live-verification-evidence.js'
 import { createDshSession, runtimeService } from './workbench-api.js'
 import { requireAgentModel } from './agent-models.js'
 import { workspaceRoot } from './pangea-api.js'
+import { isNetworkId, resolveVerificationNetwork } from './execution/verification-networks.js'
 import { endpointAlias } from './execution/environment.js'
 import { checkDangerousCommand } from './execution/ssh.js'
 import { arrayBlockReason, followArrayReceipts } from './live-array-state.js'
@@ -941,8 +942,11 @@ export function buildRuntimeProtectionState(environment, resolvedHosts = {}, sna
 function buildInputEnvironmentPayload(environment) {
   return {
     name: environment.name,
+    ...(environment.network && environment.array_model ? { array_model: environment.array_model } : {}),
     ...(environment.firmware_version ? { firmware_version: environment.firmware_version } : {}),
     ...(environment.service_topology ? { service_topology: environment.service_topology } : {}),
+    // Wiring is descriptive. Do not infer live Link or add ports to a resource whitelist.
+    ...(environment.network ? { manual_network: environment.network } : {}),
     ...(environment.stimulus_playbook ? { stimulus_playbook: environment.stimulus_playbook } : {}),
     network_isolation_policy: NETWORK_ISOLATION_POLICY,
     has_host: Boolean(environment.host),
@@ -1041,7 +1045,8 @@ function verificationSummary(task) {
     run_id: task.run_id, fault_injection_task_id: task.fault_injection_task_id,
     fault_injection_build_id: task.fault_injection_build_id,
     created_at: task.created_at, updated_at: task.updated_at,
-    environment: environmentId || environmentName ? { id: environmentId, name: environmentName } : null,
+    environment: environmentId || environmentName ? { id: environmentId, name: environmentName,
+      ...(isNetworkId(environmentId) ? { host_ip: task.environment?.host_ip, array_ip: task.environment?.array_ip } : {}) } : null,
     ...(EXECUTION_STAGES.has(task.execution_stage) ? { execution_stage: task.execution_stage } : {}),
     ...(EXECUTION_STAGES.has(task.failure_stage) ? { failure_stage: task.failure_stage } : {}),
     ...(cancelling(task) ? { cancelling: true } : {}),
@@ -1644,8 +1649,9 @@ function sourceIdentity(row, target) {
 }
 
 export class LiveVerificationService {
-  constructor({ environments, ssh, runWorker = null, learnSkills = null, validateModel = null, maxGatewayCalls = null } = {}) {
+  constructor({ environments, topology = null, ssh, runWorker = null, learnSkills = null, validateModel = null, maxGatewayCalls = null } = {}) {
     this.environments = environments
+    this.topology = topology
     this.ssh = ssh
     this.runWorker = runWorker
     this.learnSkills = learnSkills
@@ -1669,7 +1675,7 @@ export class LiveVerificationService {
   getEnvironmentLock(envId) {
     if (!envId) return null
     for (const { info } of this.lockedIps.values()) {
-      if (info.environment_id === envId) return { ...info }
+      if (info.environment_id === envId || info.profile_ids?.includes(envId)) return { ...info }
     }
     return null
   }
@@ -1678,6 +1684,7 @@ export class LiveVerificationService {
     const keys = [...new Set([
       environment?.host?.ip,
       environment?.array?.ip,
+      environment?.network ? `env:${environment.id}` : '',
       environment?.host?.legacy_alias ? `alias:${environment.host.legacy_alias}` : '',
       environment?.array?.legacy_alias ? `alias:${environment.array.legacy_alias}` : '',
       !environment?.host?.ip && !environment?.array?.ip && !environment?.host?.legacy_alias && !environment?.array?.legacy_alias && environment?.id ? `env:${environment.id}` : '',
@@ -1690,6 +1697,7 @@ export class LiveVerificationService {
       }
     }
     const info = { ...(activity ? { activity } : { verify_id: owner }), environment_id: environment.id, environment_name: environment.name, started_at: new Date().toISOString() }
+    if (environment.profile_ids) info.profile_ids = environment.profile_ids
     for (const key of keys) this.lockedIps.set(key, { owner, info })
     return keys
   }
@@ -1836,7 +1844,7 @@ export class LiveVerificationService {
 
   async start(input = {}) {
     if (input.mode !== 'case') return this.startTask(input)
-    const key = JSON.stringify([input.dataRoot, input.environment_id, input.run_id, input.targets, taskHints(input.task_hints), input.instructions || ''])
+    const key = JSON.stringify([input.dataRoot, input.environment_id, input.network_selection, input.run_id, input.targets, taskHints(input.task_hints), input.instructions || ''])
     if (this.startingCases.has(key)) return this.startingCases.get(key)
     const start = this.startTask(input)
     this.startingCases.set(key, start)
@@ -1857,7 +1865,9 @@ export class LiveVerificationService {
     } = input
     if (!dataRoot) throw serviceError('data_root 不能为空')
     if (!envId) throw serviceError('请选择目标真机环境')
-    const saved = await this.environments?.get(envId)
+    const saved = isNetworkId(envId) && this.topology
+      ? await resolveVerificationNetwork(this.topology, this.environments, envId, input.network_selection)
+      : await this.environments?.get(envId)
     if (!saved) throw serviceError(`未找到目标环境：${envId}`, 404)
     const hints = taskHints(input.task_hints)
     const environment = {
@@ -1922,7 +1932,9 @@ export class LiveVerificationService {
     const holder = mode === 'case' && this.getEnvironmentLock(envId)
     if (holder?.verify_id && this.active.has(`${path.resolve(dataRoot)}\0${holder.verify_id}`)) {
       const current = await this.readRecord(dataRoot, holder.verify_id)
-      if (current.mode === 'case' && current.run_id === runId && ACTIVE_STATUSES.has(current.status)
+      if (current.environment?.id === envId
+          && JSON.stringify(current.environment?.network) === JSON.stringify(environment.network)
+          && current.mode === 'case' && current.run_id === runId && ACTIVE_STATUSES.has(current.status)
           && JSON.stringify(current.task_hints || {}) === JSON.stringify(hints)
           && current.instructions === String(instructions || '').trim()
           && current.targets.length === normalizedTargets.length
@@ -1936,6 +1948,11 @@ export class LiveVerificationService {
     let record
     const resolvedHosts = {}
     try {
+      if (environment.network) {
+        // Model validation may have taken time. Recheck the selected references under lock.
+        const fresh = await resolveVerificationNetwork(this.topology, this.environments, envId, input.network_selection)
+        if (JSON.stringify(fresh) !== JSON.stringify(saved)) throw serviceError('组网连接已变更，请重新选择核验环境。', 409)
+      }
       if (typeof this.ssh?.resolve === 'function') {
         if (environment.host) {
           resolvedHosts.host = await this.ssh.resolve(environment.host_alias || endpointAlias(environment.id, 'host'))
@@ -1976,6 +1993,7 @@ export class LiveVerificationService {
         environment: {
           id: environment.id,
           name: environment.name,
+          ...(environment.network ? { network: environment.network } : {}),
           ...(environment.firmware_version ? { firmware_version: environment.firmware_version } : {}),
           host_ip: environment.host?.ip || '',
           array_ip: environment.array?.ip || '',

@@ -419,3 +419,69 @@ test('双控槽位图展示已录入的每个物理口，跨卡同号端口独�
   assert.deepEqual(state.networks[0].links.map(l => l.b.portId), ['A00', 'B20'])
   assert.deepEqual(state.devices[1], array)
 })
+
+test('从已有设备采集双控卡件，保存后在组网重采保持接线和未保存草稿，失败时保留快照', async t => {
+  const ui = await setup(t)
+  if (!ui) return
+  const { act, click, find, render } = ui
+  const { doradoDevice, doradoSetCard } = await import('../src/dorado-catalog.js')
+  const profiles = [{ id: 'left', ip: '192.0.2.1' }, { id: 'right', ip: '192.0.2.2' }]
+  const array = doradoSetCard({ id: 'd', kind: 'array', name: 'Dorado', address: profiles[0].ip,
+    ...doradoDevice('5000-v6-nvme') }, 'B.IOM0', '25g-eth')
+  const host = { id: 'h', kind: 'host', name: 'Host', address: '', model: '', ports: [{ id: 'e', name: 'eth0', link: 'unknown' }] }
+  const wired = array.ports[0].id
+  const links = [{ a: { deviceId: 'h', portId: 'e' }, b: { deviceId: 'd', portId: wired } }]
+  const networks = [{ id: 'net', name: '测试组网', deviceIds: ['h', 'd'], links }]
+  let state = { revision: 0, devices: [array, host], networks }
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    if (url.endsWith('/environments')) {
+      if (!body) return Response.json({ environments: profiles.map(({ id, ip }) => ({
+        name: id, id, array: { ip, port: 22, username: 'unused' },
+      })) })
+      requests.push(JSON.parse(body))
+      if (requests.length > 2) return Response.json({ error: '无法建立 SSH 连接' }, { status: 502 })
+      return Response.json({ collectedAt: '2026-12-26T07:00:0' + requests.length + '.000Z', warnings: [],
+        reports: ['A', 'B'].map((controller, i) => ({ controller, profileId: profiles[i].id,
+          boards: [{ boardId: 0, model: i ? '25G RoCE' : '25G TOE', runningState: 'RUNNING', healthState: '' }],
+          ports: [{ slotPort: controller + '0-0', controller, boardId: 0, index: 0, portId: '0x0' + i,
+            linkStatus: i && requests.length === 1 ? 'LINK_UP' : 'LINK_DOWN' }],
+        })) })
+    }
+    assert.ok(url.endsWith('/manual-topology'))
+    if (body) state = { ...JSON.parse(body), revision: state.revision + 1 }
+    return Response.json(state)
+  })
+  const tap = selector => act(async () => find(selector).click())
+  await render({ standaloneEnvironments: true })
+  await click('设备管理')
+  await tap('[data-device-id=d] [data-testid=mt-device-edit]')
+  assert.equal(find('[aria-label=阵列直连配置]').value, 'left')
+  await tap('.md-peer input')
+  await click('采集卡件和端口', '.md-scan button')
+  assert.deepEqual(requests, [{ action: 'collect_dorado', profiles }])
+  assert.match(find('.md-scan-result').textContent, /2 张卡、2 口.*1 亮.*1 灭/)
+  assert.equal(state.revision, 0)
+  await tap('[data-testid=mt-device-save]')
+  assert.equal(state.revision, 1, find('.md-alert')?.textContent)
+  assert.equal(state.devices[0].slots.find(s => s.name === 'B.IOM0').type, '25G RoCE')
+  await click('环境组网')
+  const led = () => find('[data-device=Dorado] [data-name="B.IOM0.P0"] [data-link]').dataset.link
+  assert.equal(led(), 'up')
+  await act(async () => {
+    const input = find('[aria-label=组网名称]')
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, '草稿')
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await click('采集卡件和端口', '.mt-heading button')
+  assert.deepEqual(requests[1], requests[0])
+  assert.equal(led(), 'down')
+  assert.equal(state.revision, 2)
+  assert.equal(state.devices[0].ports.find(p => p.id === wired).observed.portId, '0x01')
+  assert.equal(find('[aria-label=组网名称]').value, '草稿')
+  assert.deepEqual(state.networks, networks)
+  await click('设备管理')
+  await click('刷新卡件和端口')
+  assert.match(find('.mt-message').textContent, /未刷新.*保留上次结果.*SSH/)
+  assert.equal(state.revision, 2)
+})

@@ -1,6 +1,7 @@
 import { liveIssue, liveProcess, processCss, processDetail, processTrack, unmetCases } from './verification-process.js'
 import { deskCss, deskEmpty, deskIcon, useDeskMarker } from './verification-workspace-ui.js'
 import { verificationDeviceArt } from './verification-device-art.js'
+import { verificationEnvironmentsUrl, verificationOptions, verificationWiring, useVerificationNetwork } from './verification-networks-view.js'
 import { createManualTopology } from './manual-topology-view.js'
 import { bindingSummary, requestReturnSummary } from './verification-evidence.js'
 import { analysisExecutionState, loadAnalysisAgentModels } from './agent-model-selection.js'
@@ -554,6 +555,7 @@ function renderCaseAttempt(h, task, transcript, selectedKeys = null) {
       active ? ' · ' + [task.targets?.length > 1 && (runningTarget?.title || progress?.target_key), caseVariantLabel(runningTarget, progress),
         stepLabel && !summary.includes(stepLabel) && stepLabel, summary,
         stepLabel && caseStepAction(runningTarget, progress.step_index)].filter(Boolean).join(' · ') : ''),
+    verificationWiring(h, task.environment?.network),
     task.error ? h('div', { role: 'alert', className: 'pangea-lv-banner danger' }, task.error) : null,
     changed ? h('div', { role: 'alert', className: 'pangea-lv-banner warn' },
       post.process_alive === false ? '恢复检查未找到原进程，请核对环境。' : '恢复检查发现进程已变化，请核对环境。') : null,
@@ -622,9 +624,13 @@ export function createCaseVerificationPanel(React) {
     const active = ACTIVE_STATUSES.has(current?.status)
     const loaded = snapshot?.revision === revision && !readError
     const environments = snapshot?.environments || []
-    const selected = environments.find(env => env.id === envId) || (!envId && environments.length === 1 ? environments[0] : null)
+    const networks = snapshot?.networks || []
+    const available = networks.length + environments.length
+    const network = useVerificationNetwork(React, { network: networks.find(n => n.id === envId),
+      environments, busy, refresh: reload, request: apiRequest, error: snapshot?.network_error })
+    const selected = network.env || environments.find(env => env.id === envId) || (!envId && available === 1 ? environments[0] : null)
     const hints = useTaskHints(React, selected, [cwd, dataRoot, runId, keys, current?.id], busy)
-    const chooseEnvironment = environments.length > 1 || (environments.length && !selected)
+    const chooseEnvironment = networks.length || environments.length > 1 || (environments.length && !selected)
     const holder = environmentHolder(snapshot?.locks, selected)
     const providers = (snapshot?.providers || []).filter(p => p.registered && p.available !== false)
     const providerId = (providers.find(p => p.id === provider) || providers[0])?.id || ''
@@ -670,7 +676,7 @@ export function createCaseVerificationPanel(React) {
           }
           const [res, env] = await Promise.all([
             apiRequest(statusUrl, { signal }),
-            envData || apiRequest('/api/pangea-companion/environments', { signal }),
+            envData || apiRequest(verificationEnvironmentsUrl, { signal }),
           ])
           if (signal.aborted || writing.current) return
           envData = env
@@ -684,6 +690,7 @@ export function createCaseVerificationPanel(React) {
           const relevant = !batch || (task?.targets?.length === keys.length && cases.every(c =>
             task.targets.some(t => t.target_key === c.target_key && t.case_hash === c.hash && t.variant_index == null)))
           setSnapshot({ ...res, task: relevant ? task : null, environments: env.environments,
+            networks: env.networks, network_error: env.network_error,
             locks: res.locks || env.locks, revision })
           setReadError('')
           if (relevant && ACTIVE_STATUSES.has(task?.status)) {
@@ -702,7 +709,7 @@ export function createCaseVerificationPanel(React) {
       if (writing.current || (!active && actionBlocked)) return
       const body = active ? { action: 'cancel', cwd, data_root: dataRoot, verify_id: current.id } : {
         action: 'start_case', ...scope, environment_id: selected.id, provider_id: providerId, agent_model: selectedModel,
-        task_hints: hints.payload,
+        ...network.payload, task_hints: hints.payload,
         ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
         ...(batch ? { target_keys: keys, expected_content_hashes: Object.fromEntries(cases.map(c => [c.target_key, c.hash])) }
           : { target_key: firstKey, expected_content_hash: snapshot.case_hash }),
@@ -737,7 +744,7 @@ export function createCaseVerificationPanel(React) {
       }
     }
     const history = !batch && snapshot?.history?.filter(t => t.id && t.id !== current?.id && matchesCase(t, snapshot.case_hash))
-    const actionBlocked = !loaded || !selected || holder || !providerId || changed || missingHash ||
+    const actionBlocked = !loaded || !selected || network.issue || holder || !providerId || changed || missingHash ||
       (editing && !modelState.ready)
     const envLabel = env => [env.name, env.host?.ip, env.array?.ip, env.id].filter(Boolean).join(' · ')
     const extras = selected && [formatEndpointDataSummary(selected.host), formatEndpointDataSummary(selected.array)].filter(Boolean)
@@ -752,7 +759,7 @@ export function createCaseVerificationPanel(React) {
         !active && loaded && !chooseEnvironment && selected ? h('span', null, envLabel(selected)) : null,
         !active && loaded && chooseEnvironment ? h('select', { 'aria-label': '本次核验环境', value: selected?.id || '',
           disabled: Boolean(busy), style: { width: 'auto', maxWidth: '100%' }, onChange: e => setSettings({ ...settings, envId: e.target.value }) },
-          h('option', { value: '' }, '请选择测试环境'), environments.map(env => h('option', { key: env.id, value: env.id }, envLabel(env)))) : null,
+          h('option', { value: '' }, '请选择测试环境'), verificationOptions(h, environments, networks, envLabel)) : null,
         !batch && cases[0].variants?.length ? h('select', { 'aria-label': '核验参数变体', value: variantIndex ?? '',
           style: { width: 'auto', maxWidth: '100%' }, disabled: Boolean(busy || active),
           onChange: e => onVariant(e.target.value === '' ? null : Number(e.target.value)) },
@@ -760,12 +767,13 @@ export function createCaseVerificationPanel(React) {
           cases[0].variants.map((variant, i) => h('option', { key: i, value: i }, (i + 1) + ' · ' + (variant.variant_id || variant.input || '参数变体')))) : null,
         !snapshot && !readError ? h('span', { role: 'status' }, '正在读取用例与已有结果…') : null,
         h('span', { style: { flex: 1 } }),
-        !active && loaded && !environments.length ? h('button', { type: 'button', className: 'lv-btn primary', onClick: onEnvironment }, '配置测试环境')
+        !active && loaded && !available ? h('button', { type: 'button', className: 'lv-btn primary', onClick: onEnvironment }, '配置测试环境')
           : h('button', { type: 'button', className: 'lv-btn ' + (active ? 'danger' : 'primary'),
             disabled: Boolean(busy || (!active && actionBlocked)), onClick: submit }, action)),
       selected && !active && extras.length ? h('small', null, extras.join(' · ')) : null,
+      loaded && !active ? network.fields : null,
       loaded && !active ? hints.fields : null,
-      loaded && !active && !environments.length ? h('p', null, '尚未配置测试环境，配置后返回本用例即可。') : null,
+      loaded && !active && !available ? h('p', null, '尚未配置测试环境，配置后返回本用例即可。') : null,
       holder && !active ? h('div', { role: 'status' }, holder.activity ? `${holder.activity} 正在使用当前环境，请稍后重试或选择其他环境。` : '当前环境正在使用，请等待该任务结束或选择其他环境。') : null,
       (readError || failure) ? h('div', { role: 'alert' }, readError || failure) : null,
       changed || missingHash || readError || failure ? h('div', { role: 'status' }, changed ? '用例已变更，请刷新原用例后再核验。' : missingHash ? '正在核对所选用例版本。' : '',
@@ -790,7 +798,7 @@ export function createCaseVerificationPanel(React) {
           h('button', { type: 'button', className: 'pangea-lv-link', onClick: () => void loadPast(entry.id) },
             [entry.created_at ? new Date(entry.created_at).toLocaleString() : '', entry.environment?.name, entry.id].filter(Boolean).join(' · ')))),
         past?.task ? renderCaseAttempt(h, past.task, past.transcript, keys) : past?.error ? h('p', { role: 'alert' }, past.error) : null) : null,
-      readError || failure || holder || (loaded && (!environments.length || !providerId)) ? h('button', { type: 'button', className: 'pangea-lv-link',
+      readError || failure || holder || (loaded && (!available || !providerId || (envId && !selected))) ? h('button', { type: 'button', className: 'pangea-lv-link',
         disabled: Boolean(busy), onClick: reload }, '重新读取状态') : null)
   }
   return function CaseVerificationPanel(props) {
@@ -1067,6 +1075,8 @@ export function createLiveVerificationWorkspace(React) {
     const [trainerBusy, setTrainerBusy] = React.useState(false)
     const [providers, setProviders] = React.useState(() => (Array.isArray(availableProviders) && availableProviders.length ? availableProviders : []))
     const [environments, setEnvironments] = React.useState([])
+    const [networks, setNetworks] = React.useState([])
+    const [networkError, setNetworkError] = React.useState('')
     const [fiTasks, setFiTasks] = React.useState([])
     const [fiBuilds, setFiBuilds] = React.useState([])
     const [analysisRuns, setAnalysisRuns] = React.useState([])
@@ -1124,7 +1134,8 @@ export function createLiveVerificationWorkspace(React) {
       lastDetail.current.set(task.id, ticket)
       const { id, name, status, mode, created_at, updated_at, run_id, fault_injection_task_id, fault_injection_build_id } = task
       const row = { id, name, status, mode, created_at, updated_at, run_id, fault_injection_task_id, fault_injection_build_id,
-        environment: { id: task.environment?.id || task.environment_id, name: task.environment?.name || task.environment_name },
+        environment: { id: task.environment?.id || task.environment_id, name: task.environment?.name || task.environment_name,
+          host_ip: task.environment?.host_ip, array_ip: task.environment?.array_ip },
         execution_stage: task.execution_stage, cancelling: task.cancelling, failure_stage: task.failure_stage, error: task.error, not_met_count: unmetCases(task),
         cleanup: task.cleanup ? { status: task.cleanup.status, post_check: task.cleanup.post_check } : undefined,
         pending_sync_count: pendingCount(task), outcome_summary: String(taskOverview(task)).slice(0, 240), progress: task.progress }
@@ -1159,9 +1170,12 @@ export function createLiveVerificationWorkspace(React) {
       if (data.providers?.length) setProviders(data.providers)
       else setProviders(prev => prev.length ? prev : DEFAULT_ACP_PROVIDERS)
     }, !viewingDetail && counts.active ? 1500 : 0)
-    const environmentRead = useRead(visible && !showingDesk && !manual ? '/api/pangea-companion/environments' : null, (data, ticket) => {
+    const environmentUrl = standaloneEnvironments ? '/api/pangea-companion/environments' : verificationEnvironmentsUrl
+    const environmentRead = useRead(visible && !showingDesk && !manual ? environmentUrl : null, (data, ticket) => {
       if (!Array.isArray(data.environments)) throw new Error('环境列表格式异常。')
       setEnvironments(data.environments)
+      setNetworks(data.networks || [])
+      setNetworkError(data.network_error || '')
       acceptLocks(data.locks, ticket)
     }, tab === 'environments' || creating ? 1500 : 0)
     const showEnvironments = () => {
@@ -1493,12 +1507,15 @@ export function createLiveVerificationWorkspace(React) {
       } finally { setBusy(false) }
     }
 
-    const selectedEnv = environments.find(e => e.id === createForm.environment_id)
+    const network = useVerificationNetwork(React, { network: networks.find(n => n.id === createForm.environment_id),
+      environments, busy, refresh: environmentRead.refresh, request: apiRequest, error: networkError })
+    const selectedEnv = network.env || environments.find(e => e.id === createForm.environment_id)
     const hints = useTaskHints(React, selectedEnv, [querySuffix, subView, lastDraftReq.current,
       createForm.mode, createForm.run_id, createForm.fault_injection_key], busy)
     const handleStartVerification = async () => {
       setBusy(true); setError(''); setNotice('')
       try {
+        if (network.issue) throw new Error(network.issue)
         if (!selectedEnv) throw new Error('请选择目标真机环境')
         if (!modelSelection.ready) throw new Error(modelSelection.message || '请先确认可用的执行 Agent 与模型')
         let payload = {
@@ -1508,7 +1525,7 @@ export function createLiveVerificationWorkspace(React) {
           name: createForm.name.trim(),
           mode: createForm.mode,
           environment_id: createForm.environment_id,
-          task_hints: hints.payload,
+          ...network.payload, task_hints: hints.payload,
           provider_id: createForm.provider_id,
           agent_model: modelSelection.model,
           target_process: createForm.target_process.trim(),
@@ -1801,7 +1818,7 @@ export function createLiveVerificationWorkspace(React) {
         device('array', '存储阵列'))
       if (taskEnv) {
         const fallback = taskEnv.name || taskEnv.id || (environmentRead.error ? '读取失败' : environmentRead.ready ? '未记录' : '正在读取…')
-        const environmentId = env?.id || (onOpenEnvironment && taskEnv.id)
+        const environmentId = !taskEnv.id?.startsWith('network:') && (env?.id || (onOpenEnvironment && taskEnv.id))
         const name = env?.name || env?.id || fallback
         return h('section', { className: 'lv-setup vd-section' },
           h('details', null, h('summary', { className: 'vd-fold' }, deskIcon(h, 'host', 18), '核验环境',
@@ -1942,10 +1959,10 @@ export function createLiveVerificationWorkspace(React) {
                 h('label', { className: 'pangea-lv-field' }, h('span', null, '待核验风险编号'), h('input', { value: createForm.direct_target_key, placeholder: '如 R-CONC-001（勾选上方风险时可留空）', onChange: e => setCreateForm(prev => ({ ...prev, direct_target_key: e.target.value })) })),
                 h('label', { className: 'pangea-lv-field' }, h('span', null, '风险标题 / 核验目标'), h('input', { value: createForm.direct_target_title, placeholder: '简要描述待复现现象', onChange: e => setCreateForm(prev => ({ ...prev, direct_target_title: e.target.value })) }))))),
         h('div', { className: 'pangea-lv-grid' },
-          h('label', { className: 'pangea-lv-field' }, h('span', null, '目标真机环境（SSH 直连）'),
+          h('label', { className: 'pangea-lv-field' }, h('span', null, '目标真机环境'),
             h('select', { 'aria-label': '目标真机环境', value: createForm.environment_id, onChange: e => setCreateForm(prev => ({ ...prev, environment_id: e.target.value })) },
-              h('option', { value: '' }, environments.length ? '请选择环境…' : !environmentRead.ready ? '正在读取环境…' : '暂无环境，请先去「环境管理」新增'),
-              environments.map(env => h('option', { key: env.id, value: env.id }, `${env.name} (${[env.host?.ip ? `Host:${env.host.ip}` : '', env.array?.ip ? `Array:${env.array.ip}` : ''].filter(Boolean).join(' / ')})`)))),
+              h('option', { value: '' }, environments.length || networks.length ? '请选择环境…' : !environmentRead.ready ? '正在读取环境…' : '暂无环境，请先去「环境管理」新增'),
+              verificationOptions(h, environments, networks, env => `${env.name} (${[env.host?.ip ? `Host:${env.host.ip}` : '', env.array?.ip ? `Array:${env.array.ip}` : ''].filter(Boolean).join(' / ')})`))),
           h('label', { className: 'pangea-lv-field' }, h('span', null, '核验执行 Agent'),
             h('select', {
               'aria-label': '核验执行 Agent',
@@ -1984,6 +2001,7 @@ export function createLiveVerificationWorkspace(React) {
                 disabled: busy || !createForm.provider_id || !providerRegistered || modelState.status === 'loading',
                 onClick: () => setModelRefresh(value => value + 1),
               }, '刷新模型')))),
+        network.fields,
         lockedHolder ? h('div', { className: 'pangea-lv-banner warn' }, `当前环境正由 ${lockedHolder.activity || `任务 ${lockedHolder.verify_id}`} 使用，请稍后再启动核验。`) : null,
         hints.fields,
         h('details', null,
@@ -2009,9 +2027,9 @@ export function createLiveVerificationWorkspace(React) {
                 h('input', { value: createForm.knowledge_pack_dir, placeholder: '留空使用默认工作区知识包', onChange: e => setCreateForm(prev => ({ ...prev, knowledge_pack_dir: e.target.value })) }))
             : null),
         h('div', { className: 'lv-launch' },
-          h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(lockedHolder) || !modelSelection.ready || Boolean(caseQuery && !preview?.data), onClick: () => void handleStartVerification() }, '启动真机核验'),
+          h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(network.issue || lockedHolder) || !modelSelection.ready || Boolean(caseQuery && !preview?.data), onClick: () => void handleStartVerification() }, '启动真机核验'),
           h('span', { className: 'pangea-lv-meta' }, createForm.mode === 'fault_injection' ? '启动后先预检并核对真机二进制标记' : '启动后先预检真机环境'),
-          environmentRead.ready && !environments.length ? h('button', { type: 'button', className: 'lv-btn', onClick: () => openEnvironment() }, '去新增环境') : null))
+          environmentRead.ready && !environments.length && !networks.length ? h('button', { type: 'button', className: 'lv-btn', onClick: () => openEnvironment() }, '去新增环境') : null))
     }
 
     const renderDetailView = () => {
@@ -2097,6 +2115,7 @@ export function createLiveVerificationWorkspace(React) {
               ACTIVE_STATUSES.has(activeTask.status) ? h('button', { type: 'button', className: 'lv-btn danger', disabled: busy, onClick: () => void handleCancelActive() }, '停止并清理') : null,
               h('button', { type: 'button', className: 'lv-btn', disabled: busy || detailRead.loading, onClick: detailRead.refresh }, '刷新'),
               h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, backToDesk ? '返回执行工作台' : '返回列表'))),
+          !isCase && verificationWiring(h, activeTask.environment?.network),
           processDetail(React, progressModel, taskStatusLabel(activeTask), { kind: 'live', monitor: true, visible, stale: Boolean(detailRead.error), task: activeTask, transcript }),
           activeTask.error ? h('div', { className: 'pangea-lv-banner danger' },
             h('div', { style: { minWidth: 0 } },
@@ -2329,7 +2348,9 @@ export function createLiveVerificationWorkspace(React) {
       awaitingArchive(task) || pendingCount(task) ? 'warn' : task.status === 'cancelled' ? 'neutral' : statusTone(task.status)
     const renderTaskPreview = task => {
       const tone = taskTone(task)
-      const env = environments.find(item => item.id === (task.environment?.id || task.environment_id))
+      const env = task.environment?.id?.startsWith('network:')
+        ? { name: task.environment.name, host: { ip: task.environment.host_ip }, array: { ip: task.environment.array_ip } }
+        : environments.find(item => item.id === (task.environment?.id || task.environment_id))
       const process = liveProcess(task)
       const summary = process.message || taskOverview(task)
       const status = process.title || taskStatusLabel(task)

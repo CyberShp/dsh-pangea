@@ -240,7 +240,7 @@ export class PangeaSshRuntime {
     return resolvedHost(alias, this.environments)
   }
 
-  createSession(host) {
+  createSession(host, signal = null) {
     let client = null
     let connecting = null
     let closed = false
@@ -248,7 +248,7 @@ export class PangeaSshRuntime {
       if (closed) throw new Error('SSH session is closed')
       if (client) return client
       if (!connecting) {
-        connecting = connectHost(host).then(conn => {
+        connecting = connectHost(host, signal).then(conn => {
           if (closed) { try { conn.end() } catch {}; throw new Error('SSH session is closed') }
           client = conn
           const clear = () => { if (client === conn) client = null }

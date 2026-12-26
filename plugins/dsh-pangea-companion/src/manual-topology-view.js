@@ -3,6 +3,7 @@ import { createManualBoard } from './manual-board.js'
 import { missingConnections, touches } from './manual-wiring.js'
 import { topologyCss } from './manual-topology-style.js'
 import { portIdentity } from './manual-slots.js'
+import { scanDorado } from './dorado-discovery.js'
 
 const api = '/api/pangea-companion/manual-topology'
 const empty = { id: '', name: '', deviceIds: [], links: [] }
@@ -17,7 +18,7 @@ function checkSnapshot(data) {
 
 export function createManualTopology(React, request) {
   const h = React.createElement
-  const Devices = createManualDevices(React)
+  const Devices = createManualDevices(React, request)
   const Board = createManualBoard(React)
   return function ManualTopology({ pane, setPane, visible }) {
     const [snapshot, setSnapshot] = React.useState(null)
@@ -27,6 +28,7 @@ export function createManualTopology(React, request) {
     const [error, setError] = React.useState('')
     const [pending, setPending] = React.useState(null)
     const [busy, setBusy] = React.useState(false)
+    const [scanNote, setScanNote] = React.useState('')
     const [addRequest, setAddRequest] = React.useState(0)
     const [deviceDirty, setDeviceDirty] = React.useState(false)
     const [generation, setGeneration] = React.useState(0)
@@ -40,6 +42,7 @@ export function createManualTopology(React, request) {
     }, [devices, draft.deviceIds])
 
     function show(network, message = '') {
+      setScanNote('')
       setDraft(network || empty)
       setHistory([])
       setNote(message)
@@ -75,6 +78,7 @@ export function createManualTopology(React, request) {
         if (inflight.current instanceof AbortController) {
           inflight.current.abort()
           inflight.current = null
+          setScanNote('')
           setBusy(false)
         }
       }
@@ -84,6 +88,7 @@ export function createManualTopology(React, request) {
       if (inflight.current || !snapshot) throw new Error('上次操作还没结束，请稍后再试。')
       inflight.current = 'write'
       setBusy(true)
+      setScanNote('')
       setError('')
       try {
         const data = checkSnapshot(await request(api, { method: 'POST', body: JSON.stringify({
@@ -142,6 +147,42 @@ export function createManualTopology(React, request) {
       }
       if (!history.every(intact)) setHistory([])
     }
+    // Only refresh devices that were explicitly bound by a previous scan.
+    // Save against the same revision and preserve any unsaved wiring draft.
+    async function refreshDevices(targets) {
+      if (inflight.current || deviceDirty || !targets.length) return
+      const controller = new AbortController()
+      inflight.current = controller
+      setBusy(true)
+      setError('')
+      const changes = new Map()
+      const notices = []
+      try {
+        for (const device of targets) {
+          setScanNote('正在采集「' + device.name + '」的卡件和端口…')
+          try {
+            const result = await scanDorado(request, device, device.discovery.profiles, controller.signal)
+            changes.set(device.id, result.device)
+            notices.push(...result.warnings.map(w => device.name + ' · ' + w))
+            if (result.device.discovery.unplaced.length) notices.push(device.name + ' 有待定位的槽位，请在设备管理中查看。')
+          } catch (e) {
+            notices.push(device.name + ' 未刷新，保留上次结果。' + e.message)
+          }
+          if (controller.signal.aborted) return
+        }
+        if (changes.size) {
+          inflight.current = null
+          await saveDevices(devices.map(d => changes.get(d.id) || d))
+        }
+        setScanNote(['已刷新 ' + changes.size + ' / ' + targets.length + ' 台阵列。', ...notices].join(' '))
+      } catch (e) {
+        setScanNote('')
+        setError(e.message)
+      } finally {
+        if (inflight.current === controller) inflight.current = null
+        if (!controller.signal.aborted) setBusy(false)
+      }
+    }
     function include(id) {
       if (!draft.deviceIds.includes(id)) edit({ deviceIds: [...draft.deviceIds, id] })
       setPane('networks')
@@ -163,7 +204,9 @@ export function createManualTopology(React, request) {
       const next = { ...draft, id: draft.id || crypto.randomUUID(), name }
       try {
         const data = await persist(devices, draft.id ? networks.map(n => n.id === draft.id ? next : n) : [next, ...networks])
-        show(data.networks.find(n => n.id === next.id), '已保存 · ' + name)
+        const usable = selected.some(device => device.kind === 'host' || device.kind === 'array')
+        show(data.networks.find(n => n.id === next.id), '已保存 · ' + name +
+          (usable ? '，可在真机核验的「目标真机环境」中选择。' : ''))
       } catch (e) { setError(e.message) }
     }
     async function removeNetwork() {
@@ -178,12 +221,13 @@ export function createManualTopology(React, request) {
     }
     const btn = (name, onClick, opts = {}) => h('button', { type: 'button', onClick, disabled: busy, ...opts }, name)
     const building = pane === 'networks'
+    const bound = selected.filter(d => d.discovery?.profiles?.length)
     const pool = () => h('aside', { className: 'mt-pool', 'aria-label': '选择组网设备' },
       h('header', null, h('strong', null, '设备库'), h('span', null, '已选 ' + selected.length)),
       h('div', { className: 'mt-members' },
         devices.map(d => h('label', { key: d.id, 'data-kind': d.kind, 'data-chosen': draft.deviceIds.includes(d.id) },
-          h('input', { type: 'checkbox', disabled: busy, 'aria-label': d.name, checked: draft.deviceIds.includes(d.id), onChange: () => toggleDevice(d) }),
-          h('span', null, h('b', null, d.name), h('small', null, kinds[d.kind] + ' · ' + d.ports.length + ' 口' + (d.address ? ' · ' + d.address : ''))))),
+          h('input', { type: 'checkbox', disabled: busy || !d.ports.length, 'aria-label': d.name, checked: draft.deviceIds.includes(d.id), onChange: () => toggleDevice(d) }),
+          h('span', null, h('b', null, d.name), h('small', null, kinds[d.kind] + ' · ' + (d.ports.length ? d.ports.length + ' 口' : '待插卡') + (d.address ? ' · ' + d.address : ''))))),
         !devices.length && h('p', null, '设备库为空')),
       btn('＋ 添加设备', addDevice))
     const choose = () => h('div', { className: 'mt-intro' },
@@ -201,13 +245,16 @@ export function createManualTopology(React, request) {
     if (!snapshot && pane === 'direct') return null
     return h('div', { className: 'mt-shell', hidden: pane === 'direct', 'data-testid': 'manual-topology' },
       h('style', null, topologyCss),
+      scanNote && h('div', { className: 'mt-message', role: 'status', style: { color: '#195f52', background: '#eaf6f1' } },
+        h('span', null, scanNote), !busy && btn('关闭', () => setScanNote(''))),
       error && h('div', { className: 'mt-message', role: 'alert' }, h('span', null, error), btn('重新读取', reload)),
       pending && h('div', { className: 'mt-message', role: 'alert' }, h('span', null, pending.message),
         btn('取消', () => setPending(null)), btn(pending.action, () => { setPending(null); void pending.submit() }, { className: 'mt-danger' })),
       !snapshot && !error && h('div', { className: 'mt-wait', role: 'status' }, '正在读取设备库…'),
       snapshot && h('div', { hidden: pane !== 'devices', className: 'mt-library' },
         h(Devices, { key: generation, devices, networks, onSave: saveDevices, busy, onBuild: include, addRequest,
-          onDirtyChange: setDeviceDirty })),
+          onDirtyChange: setDeviceDirty, active: visible && pane === 'devices', onDirect: () => setPane('direct'),
+          onRefresh: refreshDevices })),
       snapshot && h('div', { hidden: !building, className: 'mt-work' },
         h('div', { className: 'mt-rail' },
           h('div', { className: 'mt-picker' },
@@ -223,6 +270,9 @@ export function createManualTopology(React, request) {
               onChange: e => { setError(''); setPending(null); setNote(''); setDraft({ ...draft, name: e.target.value }) } }),
             changed && h('small', null, '未保存'),
             h('div', { className: 'mt-actions' },
+              bound.length > 0 && btn('采集卡件和端口', () => refreshDevices(bound), {
+                disabled: busy || deviceDirty, title: deviceDirty ? '请先保存或取消正在编辑的设备' : '刷新已配置采集的阵列',
+              }),
               btn('刷新', reload),
               draft.id && btn('删除', () => confirm('删除「' + base.name + '」和它的接线记录？设备会保留。', '确认删除', removeNetwork),
                 { className: 'mt-danger', 'aria-label': '删除组网' }),

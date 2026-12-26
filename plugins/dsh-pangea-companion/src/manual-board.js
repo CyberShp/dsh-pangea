@@ -1,6 +1,9 @@
 import { manualDeviceImage } from './manual-devices.js'
 import { socketKey, sameSocket, otherSocket, wireIndex, connectionError, deviceRows, visibleBank, cableRoutes } from './manual-wiring.js'
 import { fullPortName, slotBanks, slotNames } from './manual-slots.js'
+import { doradoProfile } from './dorado-catalog.js'
+import { doradoPanel } from './dorado-panel.js'
+import { cardObservation, displayPortLink, portObservationText } from './dorado-editor.js'
 
 const lights = { up: 'Link Up', down: 'Down', unknown: '未知' }
 const kinds = { host: '主机', array: '阵列', switch: '交换机' }
@@ -164,7 +167,8 @@ export function createManualBoard(React) {
       const valid = source && !connectionError(source, end, socketIndex)
       const active = sameSocket(source, end) || (i !== undefined && i === focus)
       const tag = sameSocket(replacing, end) ? 'replace' : active ? 'selected' : valid ? 'valid' : source ? 'dim' : ''
-      const title = text(end) + ' · ' + lights[port.link] + (i === undefined ? ' · 未记录接线' : ' · 已接至 ' + text(otherSocket(links[i], end)))
+      const title = text(end) + ' · ' + portObservationText(device, port) +
+        (i === undefined ? ' · 未记录接线' : ' · 已接至 ' + text(otherSocket(links[i], end)))
       const peek = () => setHover(valid ? end : i ?? null)
       return h('button', {
         type: 'button', disabled: busy, key, className: 'mt-port', 'aria-label': title, title,
@@ -173,14 +177,14 @@ export function createManualBoard(React) {
         onFocus: e => { if (e.currentTarget.matches(':focus-visible')) peek() }, onBlur: () => setHover(null),
         onClick: () => choose(end),
       }, h('i', { className: 'mt-socket', 'data-socket': face ? undefined : key }),
-      h('span', null, h('i', { className: 'mt-led', 'data-link': port.link }), h('b', null, port.name.slice(prefix.length))))
+      h('span', null, h('i', { className: 'mt-led', 'data-link': displayPortLink(device, port) }), h('b', null, port.name.slice(prefix.length))))
     }
     function enclosure(device, banks) {
       const cards = banks.flatMap(bank => bank.cards).filter(card => card.name)
-      const count = cards.filter(card => card.ports.length).length
+      const count = cards.filter(card => card.observed || card.ports.length).length
       // Project only the ends of cables onto the lip of the chassis. This
       // keeps lines clear of every other slot, including cards on lower rows.
-      const ends = bank => bank.cards.flatMap(card => card.ports).flatMap(port => {
+      const ends = portsOnFace => portsOnFace.flatMap(port => {
         const end = { deviceId: device.id, portId: port.id }
         const key = socketKey(end)
         const index = socketIndex.get(key)
@@ -190,21 +194,61 @@ export function createManualBoard(React) {
           onClick: () => choose(end), onMouseEnter: () => setHover(index ?? null), onMouseLeave: () => setHover(null) },
           h('i', { 'data-socket': key }), h('span', null, ports.get(key).name))]
       })
-      const bay = card => h('section', { className: 'mt-bay', key: card.name, 'data-bay': card.name,
-        'data-empty': !card.ports.length, 'aria-label': card.name || card.label },
-        h('header', null, h('b', { title: card.name }, card.label),
-          h('span', { title: card.type }, !card.ports.length ? '空槽' : card.type || card.ports.length + ' 口')),
-        card.ports.length ? h('div', { className: 'mt-face' }, card.ports.map(port => {
-          const prefix = card.name && fullPortName(port.name, card.name) === port.name ? card.name + '.' : ''
-          return portButton(device, port, prefix, true)
-        })) : h('div', { className: 'mt-blank', 'aria-hidden': true }))
-      const groups = banks.map(bank => ({ ...bank, ends: ends(bank) }))
+      const bay = card => {
+        const info = cardObservation(device, card)
+        return h('section', { className: 'mt-bay', key: card.name, 'data-bay': card.name,
+          'data-empty': !info.present, 'aria-label': card.name || card.label, title: info.detail },
+          h('header', null, h('b', { title: card.name }, card.label),
+            h('span', null, info.label)),
+          info.state && h('small', { className: 'mt-bay-state' }, info.state),
+          card.ports.length ? h('div', { className: 'mt-face' }, card.ports.map(port => {
+            const prefix = card.name && fullPortName(port.name, card.name) === port.name ? card.name + '.' : ''
+            return portButton(device, port, prefix, true)
+          })) : info.present ? h('small', { className: 'mt-bay-state' }, '未采到端口')
+            : h('div', { className: 'mt-blank', 'aria-hidden': true }))
+      }
+      const caption = h('div', { className: 'mt-caption' }, manualDeviceImage(h, device), h('h4', { title: device.name }, device.name),
+        h('span', { title: device.model }, device.model === '2288H' ? 'FusionServer Pro' : device.model),
+        h('small', null, cards.length + ' 槽 · ' + count + ' 张卡 · ' + device.ports.length + ' 口'))
+      const model = doradoProfile(device)
+      if (model) {
+        const slots = new Map(cards.map(card => [card.name, card]))
+        const loose = banks.flatMap(bank => bank.cards).filter(card => !card.name).flatMap(card => card.ports)
+        const byName = new Map(loose.map(port => [port.name, port]))
+        const extra = loose.filter(port => !model.onboardPorts?.includes(port.name))
+        const onboard = (controller, names) => {
+          const groups = new Map()
+          for (const name of names) {
+            const port = byName.get(name)
+            if (!port) continue
+            const prefix = name.slice(0, name.lastIndexOf('.') + 1)
+            if (!groups.has(prefix)) groups.set(prefix, [])
+            groups.get(prefix).push(port)
+          }
+          if (!groups.size) return null
+          return h('div', { className: 'mt-built-in', 'aria-label': controller + ' 板载口' },
+            [...groups].map(([prefix, group]) => h('div', { key: prefix },
+              h('strong', null, prefix.slice(0, -1).split('.').pop()),
+              h('div', { className: 'mt-face' }, group.map(p => portButton(device, p, prefix, true))))))
+        }
+        const renderSlot = name => bay({ ...slots.get(name), label: name.split('.').pop() })
+        const terminals = ends(device.ports)
+        // Keep the cable anchors outside the scrollable face. Panning a dense
+        // panel only moves the jacks; the wiring layer still has one anchor per end.
+        return h('section', { className: 'mt-node mt-enclosure mt-dorado', key: device.id, 'data-device': device.name,
+          'data-kind': device.kind, 'data-layout': model.layout, 'aria-label': device.name,
+          style: { '--terminations': terminals.length } },
+          caption,
+          extra.length > 0 && h('div', { className: 'mt-extra' }, h('strong', null, '独立端口'),
+            h('div', { className: 'mt-face' }, extra.map(p => portButton(device, p, '', true)))),
+          doradoPanel(h, model, renderSlot, onboard),
+          h('div', { className: 'mt-terminations' }, terminals))
+      }
+      const groups = banks.map(bank => ({ ...bank, ends: ends(bank.cards.flatMap(card => card.ports)) }))
       const width = Math.max(...groups.map(b => b.ends.length)) * groups.length
       return h('section', { className: 'mt-node mt-enclosure', key: device.id, 'data-device': device.name,
         'data-kind': device.kind, 'aria-label': device.name, style: { '--terminations': width, minWidth: groups.length * 273 + 24 } },
-        h('div', { className: 'mt-caption' }, manualDeviceImage(h, device), h('h4', { title: device.name }, device.name),
-          h('span', { title: device.model }, device.model === '2288H' ? 'FusionServer Pro' : device.model),
-          h('small', null, cards.length + ' 槽 · ' + count + ' 张卡 · ' + device.ports.length + ' 口')),
+        caption,
         h('div', { className: 'mt-controllers' }, groups.map(bank =>
           h('div', { className: 'mt-controller', key: bank.name || bank.cards[0].name, 'data-controller': bank.name },
             h('div', { className: 'mt-terminations' },
@@ -229,21 +273,29 @@ export function createManualBoard(React) {
           h('select', { 'aria-label': device.name + ' 更多端口', disabled: busy, value: '',
             onChange: e => e.target.value && choose({ deviceId: device.id, portId: e.target.value }) },
           h('option', { disabled: true, value: '' }, '更多端口'),
-          overflow.map(p => h('option', { key: p.id, value: p.id }, p.name + ' · ' + lights[p.link]))))))
+          overflow.map(p => h('option', { key: p.id, value: p.id }, p.name + ' · ' + portObservationText(device, p)))))))
     }
     const row = (banks, top) => banks.length ? h('div', { className: 'mt-row' + (top ? ' mt-top' : '') },
       banks.map(node)) : null
-    function lightSummary(wire) {
-      return [wire.a, wire.b].map(end => lights[value(end)?.port.link] || '未知').join('  /  ')
+    function lightSummary(wire, detailed = false) {
+      return [wire.a, wire.b].map(end => {
+        const ref = value(end)
+        if (!ref) return '未知'
+        const state = lights[displayPortLink(ref.device, ref.port)]
+        if (ref.port.observed) return detailed ? state + ' · ' + portObservationText(ref.device, ref.port) : state
+        return state === '未知' ? state : '手动 ' + state
+      }).join('  /  ')
     }
     const action = (name, onClick, props) => h('button', { type: 'button', onClick, disabled: busy, ...props }, name)
     let headline = note?.message || note || '点选两个端口，记录接线'
-    const status = source ? '' : line ? lightSummary(line) : note?.status || ''
-    let detail = status ? '两端状态（手动）  ' + status : '点线或已接端口，可改接或移除'
+    const status = source ? '' : line ? lightSummary(line, true) : note?.status || ''
+    let detail = status ? '两端状态  ' + status : '点线或已接端口，可改接或移除'
     if (source) {
       headline = replacing ? '改接 ' + text(replacing) : text(source) + '  →  选择对端'
       detail = replacing ? '保留 ' + text(source) + '，选好新端口后换线' : '带加号的端口可选，按 Esc 取消'
       if (!devices.some(d => d.id !== source.deviceId && d.ports.some(p => !socketIndex.has(socketKey({ deviceId: d.id, portId: p.id }))))) detail = '其他设备没有可选端口'
+      const ref = value(source)
+      if (ref?.port.observed) detail = portObservationText(ref.device, ref.port) + ' · ' + detail
     } else if (line) {
       headline = label(line)
     }
@@ -259,7 +311,7 @@ export function createManualBoard(React) {
           h(WireLayer, { gap, rows, links, ghost, focus, onPick: inspect, onHover: setHover, busy }))),
       h('div', { className: 'mt-legend' },
         action(links.length + ' 条接线 ' + (list ? '⌃' : '⌄'), () => setList(!list), { 'aria-expanded': list, 'aria-label': '接线清单' }),
-        h('div', null, '手动标注', Object.keys(lights).map(k => h('span', { key: k },
+        h('div', null, devices.some(d => d.discovery) ? '端口状态' : '手动标注', Object.keys(lights).map(k => h('span', { key: k },
           h('i', { className: 'mt-led', 'data-link': k }), lights[k])))),
       list && h('div', { className: 'mt-lines', 'aria-label': '接线清单' },
         !links.length ? '还没有接线' : links.map((wire, i) => action(
