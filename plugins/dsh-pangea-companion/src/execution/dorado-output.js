@@ -1,3 +1,5 @@
+import { physicalMac } from '../switch-discovery.js'
+
 // Decode only the explicit controller, board and port fields. A No001 prefix
 // delimits a record, and is never an address. Diagnostics omit raw SSH output.
 function lines(text) {
@@ -18,9 +20,9 @@ export function parseController(text) {
 }
 
 const boardKeys = ['boardid', 'model', 'runningstate', 'healthstate']
-const portKeys = ['portid', 'slotport', 'linkstatus']
+const portKeys = ['portid', 'slotport', 'linkstatus', 'mac', 'macaddr', 'macaddress']
 const keyOf = word => word.toLowerCase().replace(/[-_\s]/g, '')
-const field = /(?:^|[\s,;|])((?:board|port)[-_ ]?id|slot[-_ ]?port|link[-_ ]?status|model|(?:running|health)[-_ ]?state|[a-z]\w*(?=\s*[:=]))\b\s*(?:[:=：]\s*)?/gi
+const field = /(?:^|[\s,;|])((?:board|port)[-_ ]?id|slot[-_ ]?port|link[-_ ]?status|mac(?:[-_ ]?addr(?:ess)?)?|model|(?:running|health)[-_ ]?state|[a-z]\w*(?=\s*[:=]))\b\s*(?:[:=：]\s*)?/gi
 
 function cells(line, delimiter) {
   return line.replace(/^\||\|$/g, '').trim().split(delimiter).map(s => s.trim())
@@ -154,7 +156,8 @@ export function parsePorts(text) {
     const linkStatus = row.linkstatus || ''
     const state = linkStatus.toUpperCase()
     const link = state === 'LINK_UP' ? 'up' : state === 'LINK_DOWN' ? 'down' : 'unknown'
-    return { portId: row.portid, slotPort, controller, boardId, index, link, linkStatus }
+    const mac = physicalMac(row.mac || row.macaddr || row.macaddress)
+    return { portId: row.portid, slotPort, controller, boardId, index, link, linkStatus, ...(mac && { mac }) }
   })
   const unknown = ports.filter(p => p.link === 'unknown').length
   if (unknown) ports.warnings.push(unknown + ' 个端口的 link_status 缺失或未识别，保留为未知')

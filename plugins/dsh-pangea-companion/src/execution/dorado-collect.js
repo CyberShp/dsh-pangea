@@ -1,11 +1,13 @@
 import { endpointAlias } from './environment.js'
 import { parseBoards, parseController, parsePorts } from './dorado-output.js'
+import { arrayNicsCommand, arrayNicInventory } from './array-nics.js'
+import { lacpCommand, parseLacp } from './lacp.js'
 
 function failure(message, statusCode) {
   return Object.assign(new Error(message), { statusCode })
 }
 
-async function selectedArrays(profiles, environments) {
+export async function selectedArrays(profiles, environments) {
   if (!Array.isArray(profiles) || !profiles.length || profiles.length > 4 ||
     profiles.some(p => !p || typeof p.id !== 'string' || !p.id || typeof p.ip !== 'string' || !p.ip ||
       Object.keys(p).some(key => key !== 'id' && key !== 'ip'))) {
@@ -48,7 +50,7 @@ async function collectOne(env, ssh, signal) {
     // between reading Slot ID and reading controller-local BoardIDs.
     const client = await session.getClient()
     const fixedSession = { getClient: () => client }
-    async function read(command, parse, timeout) {
+    async function read(command, parse, timeout, title = command) {
       let result
       try {
         signal?.throwIfAborted()
@@ -57,7 +59,7 @@ async function collectOne(env, ssh, signal) {
         // SSH errors, stderr and unparsed output can contain private details.
       }
       if (!result?.success) {
-        warnings.push(label + command + (result?.timed_out ? ' 执行超时。' : ' 执行失败。'))
+        warnings.push(label + title + (result?.timed_out ? ' 执行超时。' : ' 执行失败。'))
         return null
       }
       try {
@@ -65,7 +67,7 @@ async function collectOne(env, ssh, signal) {
         for (const notice of rows.warnings || []) warnings.push(label + notice)
         return rows
       } catch {
-        warnings.push(label + command + ' 未识别到有效数据。')
+        warnings.push(label + title + ' 未识别到有效数据。')
         return null
       }
     }
@@ -73,6 +75,25 @@ async function collectOne(env, ssh, signal) {
     if (!controller) return { warnings }
     const boards = await read('anytest intfboardallinfo', parseBoards, 15000)
     const ports = await read('anytest sysshowport', parsePorts, 15000)
+    if (ports?.some(p => p.controller === controller)) {
+      const inventory = await read(arrayNicsCommand + '\n' + lacpCommand, stdout => ({
+        ...arrayNicInventory(controller, ports, stdout), partners: parseLacp(stdout),
+      }), 10000, '物理网口与 Bond4 信息')
+      if (inventory) {
+        const { nics, masters, physical, partners } = inventory
+        for (const p of ports) {
+          const nic = nics.get(p.slotPort)
+          if (!nic) continue
+          p.nic = nic
+          const lacp = partners.get(nic)
+          const bond = masters.get(nic) || lacp?.bond
+          if (bond) p.bond = bond
+          if (lacp && lacp.bond === bond && p.link === 'up') p.lacp = lacp
+          if (!bond && !p.mac && physical.get(nic)) p.mac = physical.get(nic)
+        }
+        if (!nics.size) warnings.push(label + '未匹配本控物理网卡名，已保留卡件和端口。')
+      }
+    }
     return { controller, profileId: env.id, boards, ports, warnings }
   } catch {
     return { warnings: [label + '无法建立 SSH 连接，请在直连配置中测试阵列连接。'] }

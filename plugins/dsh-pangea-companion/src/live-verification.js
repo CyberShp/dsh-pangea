@@ -13,6 +13,9 @@ import { requireAgentModel } from './agent-models.js'
 import { workspaceRoot } from './pangea-api.js'
 import { isNetworkId, resolveVerificationNetwork } from './execution/verification-networks.js'
 import { endpointAlias } from './execution/environment.js'
+import { parsePorts } from './execution/dorado-output.js'
+import { normalizeNicName, normalizeSnapIp, isIgnoredIp, normalizeControllerId, parseArrayPortLine } from './execution/array-nics.js'
+import { networkScope, compareNetwork } from './live-network-check.js'
 import { checkDangerousCommand } from './execution/ssh.js'
 import { arrayBlockReason, followArrayReceipts } from './live-array-state.js'
 import { LiveActivity } from './live-activity.js'
@@ -116,7 +119,8 @@ export function buildPidLookupCommand(processName) {
 }
 
 export function buildStage0ProbeCommand({
-  extraTools = [], probeArrayPorts = false, probeProcesses = false, probeHardware = false,
+  extraTools = [], probeArrayPorts = false, probeDoradoLinks = false,
+  probeProcesses = false, probeHardware = false, networkOnly = false,
 } = {}) {
   // Known array entry points work in the login shell. Only look up tools
   // explicitly requested by the environment. Never enumerate tool directories.
@@ -142,49 +146,28 @@ export function buildStage0ProbeCommand({
 
   const procProbe = 'ps -eo pid=,comm=,args= 2>/dev/null | awk \'$3 !~ /^\\[/ { print "PROC:" $1 " " $2 }\' 2>/dev/null | head -n 80 2>/dev/null || true'
   const arrayPortProbe = probeArrayPorts
-    ? `(if command -v timeout >/dev/null 2>&1; then timeout 3 anytest show port; else anytest show port; fi) 2>&1 | awk '/CTE|IOM|[.]P[0-9]|[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+/ { print "ARRAY_PORT:" $0; next } NR <= 3 { print "PORT_STATUS:" $0 }' | head -n 64`
+    ? `(if command -v timeout >/dev/null 2>&1; then timeout 3 anytest show port; else anytest show port; fi) 2>&1 | awk '/CTE|IOM|[.]P[0-9]|[A-D][0-9]+-[0-9]+|[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+/ { print "ARRAY_PORT:" $0; next } NR <= 3 { print "PORT_STATUS:" $0 }' | head -n 64`
     : ''
 
   return [
-    'echo PANGEA_PREFLIGHT_OK',
+    networkOnly ? 'echo PANGEA_NETWORK_CHECK' : 'echo PANGEA_PREFLIGHT_OK',
     "printf '%s\\n' '---PANGEA_SNAP_BEGIN---'",
-    'printf \'SSH_CONN:%s\\n\' "${SSH_CONNECTION:-}"',
-    'if [ -n "${SSH_CONNECTION:-}" ]; then ip -o route get "${SSH_CONNECTION%% *}" 2>/dev/null | awk \'{for(i=1;i<NF;i++) if($i=="dev") print "SSH_DEV:" $(i+1)}\'; fi',
-    '(ip -o route show default 2>/dev/null || true) | while IFS= read -r l; do if [ -n "$l" ]; then printf \'DEF_DEV:%s\\n\' "$l"; fi; done',
-    '(ip -o addr show 2>/dev/null || true) | while IFS= read -r l; do if [ -n "$l" ]; then printf \'ADDR:%s\\n\' "$l"; fi; done',
+    ...(networkOnly ? [] : [
+      'printf \'SSH_CONN:%s\\n\' "${SSH_CONNECTION:-}"',
+      'if [ -n "${SSH_CONNECTION:-}" ]; then ip -o route get "${SSH_CONNECTION%% *}" 2>/dev/null | awk \'{for(i=1;i<NF;i++) if($i=="dev") print "SSH_DEV:" $(i+1)}\'; fi',
+      '(ip -o route show default 2>/dev/null || true) | while IFS= read -r l; do if [ -n "$l" ]; then printf \'DEF_DEV:%s\\n\' "$l"; fi; done',
+    ]),
+    '(ip -o addr show 2>/dev/null && echo PANGEA_ADDR_OK) | while IFS= read -r l; do if [ -n "$l" ]; then printf \'ADDR:%s\\n\' "$l"; fi; done',
     '(ip -br link show 2>/dev/null || ip -o link show 2>/dev/null || true) | while IFS= read -r l; do if [ -n "$l" ]; then printf \'LINK:%s\\n\' "$l"; fi; done',
-    nicHwProbe,
+    ...(networkOnly ? [] : [nicHwProbe]),
     ...(probeProcesses ? [procProbe] : []),
     ...(toolProbe ? [toolProbe] : []),
     ...(arrayPortProbe ? [arrayPortProbe] : []),
+    ...(probeDoradoLinks ? [
+      `(if command -v timeout >/dev/null 2>&1; then timeout 4 anytest sysshowport; else anytest sysshowport; fi || echo PANGEA_PORT_READ_FAILED) 2>/dev/null | sed 's/^/DORADO:/'`,
+    ] : []),
     "printf '%s\\n' '---PANGEA_SNAP_END---'",
   ].join('; ')
-}
-
-function normalizeNicName(raw) {
-  return String(raw || '').trim().replace(/:$/, '').replace(/@.*$/, '')
-}
-
-function normalizeSnapIp(raw) {
-  let ip = String(raw || '').trim().replace(/\/\d+$/, '')
-  if (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(ip)) ip = ip.slice(7)
-  return ip
-}
-
-function isIgnoredIp(raw) {
-  const ip = normalizeSnapIp(raw)
-  if (!ip) return true
-  const lower = ip.toLowerCase()
-  return lower.startsWith('127.') || lower === '::1' || lower.startsWith('fe80:')
-}
-
-function normalizeControllerId(raw) {
-  const s = String(raw ?? '').trim().toUpperCase()
-  if (!s) return ''
-  if (/^\d+$/.test(s)) return String(Number(s))
-  const code = s.charCodeAt(0)
-  if (s.length === 1 && code >= 65 && code <= 72) return String(code - 65)
-  return s.toLowerCase()
 }
 
 function inferNicSlotPort(nic, { bdf = '', slot = '', devPort = '' } = {}) {
@@ -218,58 +201,6 @@ function inferNicSlotPort(nic, { bdf = '', slot = '', devPort = '' } = {}) {
   return { slot: outSlot, port: outPort }
 }
 
-function parseArrayPortLine(rawBody) {
-  const text = String(rawBody || '').trim()
-  if (!text) return null
-  const kv = {}
-  for (const m of text.matchAll(/\b(id|port_id|logical_port|nic|dev|ip|ips|state|link|ctrl|slot|port)=([^\s,;]+)/gi)) {
-    kv[m[1].toLowerCase()] = m[2]
-  }
-  let logicalId = kv.id || kv.port_id || kv.logical_port || ''
-  let ctrl = kv.ctrl ? normalizeControllerId(kv.ctrl) : ''
-  let slot = kv.slot !== undefined ? String(Number(kv.slot)) : ''
-  let port = kv.port !== undefined ? String(Number(kv.port)) : ''
-
-  const dotMatch = /\b(?:(CTE|CT|ENG|SP|CTRL_?)([0-9A-Da-d])\.)?(?:(IOM|HBA|ETH|SLOT|MOD)(\d+)\.)?P(\d+)\b/i.exec(text)
-  if (dotMatch) {
-    if (!logicalId) logicalId = dotMatch[0].toUpperCase()
-    if (!ctrl && dotMatch[2] !== undefined) ctrl = normalizeControllerId(dotMatch[2])
-    if (!slot && dotMatch[4] !== undefined) slot = String(Number(dotMatch[4]))
-    if (!port && dotMatch[5] !== undefined) port = String(Number(dotMatch[5]))
-  }
-  if (!logicalId && slot !== '' && port !== '') {
-    logicalId = ctrl !== '' ? `CTE${ctrl}.IOM${slot}.P${port}` : `IOM${slot}.P${port}`
-  }
-  if (!logicalId) return null
-
-  const nicMatch = kv.nic || kv.dev || (/\b((?:eth|ens|enp|eno|bond)\w+)\b/i.exec(text)?.[1] ?? '')
-  const stateMatch = kv.state || kv.link || (/\b(LINK_UP|LINK_DOWN|UP|DOWN|ONLINE|OFFLINE)\b/i.exec(text)?.[1] ?? '')
-  const ips = []
-  if (kv.ip || kv.ips) {
-    for (const part of String(kv.ip || kv.ips).split(',')) {
-      const clean = normalizeSnapIp(part)
-      if (!isIgnoredIp(clean)) ips.push(clean)
-    }
-  }
-  for (const ipMatch of text.matchAll(/\b(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2})?\b/g)) {
-    const clean = normalizeSnapIp(ipMatch[0])
-    if (!isIgnoredIp(clean) && !ips.includes(clean)) ips.push(clean)
-  }
-
-  return {
-    id: logicalId,
-    kind: 'array_port',
-    logical_port: logicalId,
-    nic: normalizeNicName(nicMatch) || logicalId,
-    controller: ctrl,
-    slot,
-    port,
-    bdf: '',
-    state: stateMatch ? stateMatch.toUpperCase() : '',
-    ips,
-  }
-}
-
 function parseSlotExpressions(specsOrText) {
   const rawItems = Array.isArray(specsOrText) ? specsOrText : [specsOrText]
   const parsed = []
@@ -285,18 +216,19 @@ function parseSlotExpressions(specsOrText) {
     const text = String(rawItem ?? '').trim()
     if (!text) continue
 
-    for (const m of text.matchAll(/\b(?:(?:CTE|CT|ENG|CTRL_?|CONTROLLER_?|SP)([0-9A-Da-d])\s*[./_-]\s*)?(?:IOM|SLOT|MOD|HBA)(\d+)\s*[./_-]\s*(?:P|PORT)(\d+)\b/gi)) {
-      const ctrl = m[1] !== undefined ? normalizeControllerId(m[1]) : ''
-      const slot = String(Number(m[2]))
-      const port = String(Number(m[3]))
-      pushSpec({
-        raw: m[0],
-        controller: ctrl,
-        slot,
-        port,
-        canonical: ctrl !== '' ? `CTE${ctrl}.IOM${slot}.P${port}` : `IOM${slot}.P${port}`,
-      })
+    // A bare letter before IOM is the controller, not decoration. Short
+    // Slot-Port tokens are accepted as individual values or labelled fields,
+    // never from arbitrary prose such as a build number or test case ID.
+    const addPort = (raw, owner, board, index) => {
+      const controller = normalizeControllerId(owner)
+      const slot = String(Number(board))
+      const port = String(Number(index))
+      pushSpec({ raw, controller, slot, port, canonical: controller !== '' ? `CTE${controller}.IOM${slot}.P${port}` : `IOM${slot}.P${port}` })
     }
+    const qualified = /(?<![\w.])(?:(?:(?:CTE|CT|ENG|CTRL_?|CONTROLLER_?|SP)([0-9A-D])|([A-D]))\s*[./_-]\s*)?(?:IOM|SLOT|MOD|HBA)(\d+)\s*[./_-]\s*(?:P|PORT)(\d+)\b(?!\.\w)/gi
+    for (const m of text.matchAll(qualified)) addPort(m[0], m[1] || m[2], m[3], m[4])
+    const compact = /(?:^(?=[A-D]\d+-\d+$)|\bslot[-_ ]?port\s*[:=：]?\s*|端口\s*[:=：]?\s*)([A-D])(\d{1,3})-(\d{1,3})(?=$|[\s,;|，。])/gi
+    for (const m of text.matchAll(compact)) addPort(m[1] + m[2] + '-' + m[3], m[1], m[2], m[3])
 
     const cnRe = /(?:([0-9A-Da-d])\s*控|控制器\s*([0-9A-Da-d]))?\s*(?:第?\s*(\d+)\s*(?:号)?(?:卡?槽位?|接口卡|板卡|IOM)|(?:卡?槽位?|接口卡|IOM)\s*(\d+))\s*[,，\s]*(?:第?\s*(\d+)\s*(?:号)?(?:端?口|网口|口|P)|(?:端?口|网口|P)\s*(\d+))((?:\s*(?:和|、|\/|,|，|及|与)\s*(?:第?\s*\d+\s*(?:号)?(?:端?口|网口|口|P)?|(?:端?口|网口|P)\s*\d+))*)/gi
     for (const m of text.matchAll(cnRe)) {
@@ -350,7 +282,6 @@ export function resolvePortSlotSpecs(specsOrText, portMap = []) {
   const matchedEntries = []
   const matchedNics = new Set()
   const matchedIps = new Set()
-  const hasExplicitCtrlEntries = entries.some(e => e.controller !== undefined && e.controller !== '')
 
   for (const spec of specs) {
     for (const entry of entries) {
@@ -370,9 +301,7 @@ export function resolvePortSlotSpecs(specsOrText, portMap = []) {
         const slotMatches = String(entry.slot ?? '') === spec.slot
         const portMatches = String(entry.port ?? '') === spec.port
         const entryCtrl = String(entry.controller ?? '')
-        const ctrlMatches = !spec.controller
-          || entryCtrl === spec.controller
-          || (!hasExplicitCtrlEntries && entryCtrl === '')
+        const ctrlMatches = !spec.controller || normalizeControllerId(entryCtrl) === spec.controller
         if (slotMatches && portMatches && ctrlMatches) hit = true
       }
       if (hit) {
@@ -423,6 +352,8 @@ export function parseStage0Snapshot(stdout, {
   const extraCliTools = {}
   const nicHwByNic = new Map()
   const arrayPorts = []
+  const dorado = []
+  let addressesRead = false
   const daemonPidsByName = new Map()
 
   const addNic = nic => {
@@ -504,6 +435,12 @@ export function parseStage0Snapshot(stdout, {
       const rest = line.slice(line.indexOf(':') + 1)
       currentSection = rest.trim() ? '' : 'DEF_DEV'
       if (rest.trim()) parseDefDevLine(rest)
+    } else if (line === 'ADDR:PANGEA_ADDR_OK') {
+      currentSection = ''
+      addressesRead = true
+    } else if (line.startsWith('DORADO:')) {
+      currentSection = ''
+      dorado.push(line.slice('DORADO:'.length))
     } else if (line.startsWith('ADDR:')) {
       const rest = line.slice('ADDR:'.length)
       currentSection = rest.trim() ? '' : 'ADDR'
@@ -578,6 +515,14 @@ export function parseStage0Snapshot(stdout, {
     }
   }
 
+  // Keep observations separate from the resource map. A selected cable
+  // describes what to observe and never contributes to whitelisted NICs.
+  let doradoLinks
+  if (dorado.length && !dorado.includes('PANGEA_PORT_READ_FAILED')) {
+    try {
+      doradoLinks = Object.fromEntries(parsePorts(dorado.join('\n')).map(p => [p.slotPort, p.linkStatus]))
+    } catch { /* No valid report means unknown, not a disconnected cable. */ }
+  }
   const portMap = [...arrayPorts]
   for (const nic of allNics) {
     const hw = nicHwByNic.get(nic) || {}
@@ -728,6 +673,9 @@ export function parseStage0Snapshot(stdout, {
     ...(Object.keys(toolPaths).length > 0 ? { tool_paths: toolPaths } : {}),
     ...(Object.keys(extraCliTools).length > 0 ? { extra_cli_tools: extraCliTools } : {}),
     port_map: nonMgmtPortMap,
+    ...(endIdx < 0 ? { partial_read: true } : {}),
+    ...(addressesRead && endIdx >= 0 ? { addresses_read: true } : {}),
+    ...(doradoLinks ? { dorado_links: doradoLinks } : {}),
     ...(requested?.nics.some(nic => mgmtNics.has(nic)) ? { requested_management_port: true } : {}),
     ...(slotResolution.specs.length > 0 ? {
       resolved_slot_specs: slotResolution.specs,
@@ -1016,6 +964,10 @@ function outcomeSummary(task) {
 function cleanupSummary(cleanup) {
   if (!['ok', 'failed'].includes(cleanup?.status)) return undefined
   const result = { status: cleanup.status }
+  if (cleanup.network_check) {
+    const { status, checked, unknown } = cleanup.network_check
+    result.network_check = { status, checked, unknown }
+  }
   const post = cleanup.post_check
   if (post) {
     const checks = {}
@@ -1389,6 +1341,11 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, maxGate
       'pgd 里的查询和操作选 route=pgd，自动由 anytest 发送。diagnose_usr 包含业务、查询和操作，自动由 diagsh 发送。nas、ntt、xnet、nof 路由默认进程代号 12，卡件或控制器等 FRU 操作用 fru（21）。资料指定其他进程时用 process 并传 process_id，代号与操作系统 PID 分开。',
       '仅封装已知子命令。以原用例、匹配当前版本的本地 Skill、知识库和冻结资料为依据。已带完整入口的脚本按原样用 exec。变更前 register_cleanup 的阵列项也可传 route 和单条子命令 command，必要时加 process_id。',
       '阵列明确报告环境未开工或目标进程未运行时，停止后续核验，按环境阻断记录。不要拉起、重启或反复探测进程。单条语法、对象、业务错误不能推断整机未开工。',
+    ] : []),
+    ...(record.environment?.network?.paths ? [
+      'environment.manual_network.paths.target 是本次目标路径，control 是对照路径。link_indices 从 0 开始指向 links 中的接线。task_hints 手填值优先。array.login_controller 是登录控，目标口所属控由 controller 指定，两者可不同。',
+      'host_physical_nic 是物理接线口，host_nic、host_ip 是业务接口和地址，host_candidates 仅供参考。不要默认用 bond 成员承载业务，也不要把同一 bond 的成员当作独立对照路径。交换机接线不能证明实际转发关系。',
+      '仅对用例要求的目标施加刺激，同时观察对照路径。接线和采集灯态只作定位参考，不代表实时连通性或操作授权。',
     ] : []),
     ...(record.task_hints ? [
       'task_hints 是用户为本次任务提供的业务条件。优先使用已填值，只补缺失且用例需要的内容。array_ip、host_ip 在此对象内是业务地址。不扩展资源授权，不替代业务基线、生效回读或清理证据。与实测冲突时暂停相关步骤并说明，禁止删除已有业务资源。',
@@ -2286,6 +2243,41 @@ export class LiveVerificationService {
         await this.saveRecord(dataRoot, record).catch(() => {})
       }
     }
+    // Both gateways run this after registered cleanups but before closing
+    // the SSH sessions. Read only network state, once per relevant endpoint.
+    const checkNetwork = async execute => {
+      const scope = networkScope(environment.network, record.task_hints)
+      if (!Object.keys(scope).length) return
+      const before = record.preflight.snapshots
+      const after = {}
+      const ids = {}
+      await Promise.all(Object.entries(scope).map(async ([target, { dorado }]) => {
+        const baseline = before?.[target]
+        if (!baseline || baseline.partial_read || (!baseline.port_map.length && !baseline.dorado_links)) return
+        const command = buildStage0ProbeCommand({
+          networkOnly: true,
+          probeArrayPorts: target === 'array' && (!dorado || baseline.port_map.some(row => row.kind === 'array_port')),
+          probeDoradoLinks: dorado,
+        })
+        try {
+          const result = await activity.during('cleanup', { target, message: '复查组网端口' },
+            () => execute(target, command))
+          ids[target] = result.command_id
+          if (result.success && !result.timed_out && result.stdout?.includes('---PANGEA_SNAP_END---')) {
+            after[target] = parseStage0Snapshot(result.stdout, {
+              sshIp: resolvedHosts[target]?.host || environment[target].ip,
+              configuredMgmtIps: environment[target]?.protected?.mgmt_ips,
+              configuredMgmtNics: baseline.mgmt_nics,
+            })
+          }
+        } catch { /* Missing observations remain unknown. Other endpoints still count. */ }
+      }))
+      record.cleanup.network_check = {
+        ...compareNetwork(scope, before, after, resolvePortSlotSpecs),
+        before_command_ids: record.preflight.checks.filter(c => c.kind === 'ssh' && scope[c.target]).map(c => c.command_id),
+        command_ids: Object.keys(scope).map(target => ids[target]).filter(Boolean),
+      }
+    }
     const finish = async () => {
       if (!record._pending_terminal_status) return
       record.status = record._pending_terminal_status
@@ -2307,8 +2299,12 @@ export class LiveVerificationService {
           if (item) Object.assign(item, { executed: false, succeeded: false, last_step: step })
         }
       }
-      if (record.cleanup?.status === 'failed' || record.cleanup?.post_check?.pid_changed || record.cleanup?.post_check?.process_alive === false) {
-        record.failure_stage ??= 'cleanup'
+      // A changed path needs review. Preserve the business outcome and the
+      // actual result of each cleanup command, but don't claim restoration.
+      const cleanupFailed = record.cleanup?.status === 'failed' || record.cleanup?.post_check?.pid_changed
+        || record.cleanup?.post_check?.process_alive === false
+      if (cleanupFailed || record.cleanup?.network_check?.status === 'changed') {
+        if (cleanupFailed) record.failure_stage ??= 'cleanup'
         for (const item of record.case_results || record.draft_verdicts) item.cleanup_verified = false
       } else if (record.status === 'completed' && skillContext && record.cleanup?.status === 'ok') {
         try {
@@ -2434,6 +2430,9 @@ export class LiveVerificationService {
               } catch {}
             }
             record.cleanup = { ...cleanupReport, post_check: postCheck }
+            await checkNetwork((target, command) => pvSession.execInternalSsh(target, command, {
+              timeoutMs: 10_000, enforceSafety: false, safetyPhase: 'post_check', phaseLabel: 'post_check', execSignal: null,
+            }))
           }
           try { await pvSession.close({ runCleanups: false }) } catch (error) {
             record.reference_warnings.push(`网关关闭异常：${error.message}`)
@@ -2709,6 +2708,9 @@ export class LiveVerificationService {
           } catch {}
         }
         record.cleanup = cleanupReport
+        await checkNetwork((target, command) => execLogged(target, command, {
+          timeoutMs: 10_000, guard: false, phase: 'post_check',
+        }))
       }
       await finish()
       for (const session of Object.values(sshSessions)) {
@@ -2729,6 +2731,7 @@ export class LiveVerificationService {
     ]
     const slotHintText = [environment.service_topology || '', record.instructions || ''].filter(Boolean).join('\n')
     const hints = record.task_hints || {}
+    const scope = networkScope(environment.network, hints)
     const hasSlot = parseSlotExpressions(slotHintText).length > 0
     const hasArraySlot = parseSlotExpressions(hints.array_port).length > 0
     const needsNetwork = hasSlot || /网口|业务口|端口|网卡|组网|挂载|\b(?:nas|xnet|ntt|nof|nfs|iscsi|nvme|port|nic)\b/i.test(
@@ -2746,7 +2749,9 @@ export class LiveVerificationService {
         const needsPort = needsNetwork && !(hints.array_ip || hints.array_port || resources.data_ips?.length || resources.data_nics?.length)
         const probeCmd = buildStage0ProbeCommand({
           extraTools: environment[target]?.probe_tools || [],
-          probeArrayPorts: array && (configuredSlots || needsPort || (hasArraySlot && !hints.array_ip)),
+          probeArrayPorts: array && (configuredSlots || needsPort || (hasArraySlot && !hints.array_ip)
+            || (scope.array && !scope.array.dorado)),
+          probeDoradoLinks: array && scope.array?.dorado,
           probeHardware: configuredSlots || (hasSlot && !(array ? hints.array_port : hints.host_nic)),
           probeProcesses: array && needsProcess,
         })

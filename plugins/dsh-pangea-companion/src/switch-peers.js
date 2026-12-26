@@ -1,0 +1,376 @@
+import { socketKey } from './manual-wiring.js'
+import { physicalMac, switchPortKey } from './switch-discovery.js'
+
+const text = value => (value || '').trim().toLowerCase()
+const end = (device, port) => ({ deviceId: device.id, portId: port.id })
+
+function add(index, key, value) {
+  if (!key) return
+  if (!index.has(key)) index.set(key, new Set())
+  index.get(key).add(value)
+}
+
+// Index only the selected inventory. A saved label can outlive a renamed NIC,
+// and a missing scan row remains in the editor to preserve the user's wiring.
+function inventory(devices) {
+  const systems = new Map(), addresses = new Map(), names = new Map(), terminals = new Map()
+  for (const device of devices) {
+    const host = device.hostDiscovery
+    for (const label of [device.name, device.address, host?.system?.hostname]) add(systems, text(label), device)
+    for (const profile of device.discovery?.profiles || []) {
+      if (profile.controller) add(systems, text(profile.ip), device)
+    }
+    if (device.kind === 'switch' || host?.system?.virtual || host?.failedAt || device.discovery?.failedAt) continue
+    const byName = new Map()
+    names.set(device, byName)
+    for (const p of device.ports) {
+      const nic = p.hostObserved, array = p.observed
+      if (nic && (!host?.collectedAt || nic.collectedAt !== host.collectedAt || nic.wwpn ||
+          (nic.kind && nic.kind !== 'physical') || nic.vlan)) continue
+      if (array && (!device.discovery?.collectedAt || array.collectedAt !== device.discovery.collectedAt)) continue
+      const permanent = physicalMac(nic?.permanentMac || array?.mac) || physicalMac(p.peerMac)
+      const peer = { device, port: p, b: end(device, p), permanent, bond: nic?.bond || array?.bond,
+        down: p.link === 'down' || nic?.link === 'down' || array?.linkStatus === 'LINK_DOWN' }
+      terminals.set(socketKey(peer.b), peer)
+      add(addresses, permanent, peer)
+      // Current addresses may be borrowed from a bond or changed at runtime.
+      // Keep even duplicates so that another member cannot claim that MAC.
+      add(addresses, physicalMac(nic?.currentMac), peer)
+      const labels = [physicalMac(p.peerPortId) || p.peerPortId, nic?.name, array?.slotPort, array?.nic]
+      if (!nic && (array || (!device.discovery && !host))) labels.push(p.name)
+      for (const label of labels) add(byName, text(label), peer)
+    }
+  }
+  return { systems, addresses, names, terminals }
+}
+
+const unresolved = (reason, evidence) => ({ status: 'unresolved', reason, evidence })
+const conflict = (reason, evidence) => ({ status: 'conflict', reason, evidence })
+
+// A chassis ID identifies the box, never the socket. Its MAC can be that of
+// a completely different adapter on the same machine.
+function lldp(neighbor, index) {
+  const { systemName, chassisId, portId, portDescription } = neighbor
+  const system = index.systems.get(text(systemName))
+  const chassisMac = physicalMac(chassisId)
+  const chassisPorts = [...(index.addresses.get(chassisMac) || [])]
+  const chassis = chassisMac ? chassisPorts.map(p => p.device) : index.systems.get(text(chassisId))
+  const owners = new Set([...(system || []), ...(chassis || [])])
+  const identity = owners.size === 1 ? [...owners][0] : null
+  const named = index.names.get(identity)
+  const address = physicalMac(portId)
+  const evidence = ['LLDP', identity?.name, address ? 'Port ID · MAC 尾号 ' + address.slice(-5) :
+    portId && 'Port ID ' + portId].filter(Boolean).join(' · ')
+  if (owners.size > 1) return conflict('邻居设备标识不唯一，请核对系统名和机箱 ID', evidence)
+  if (identity?.kind === 'switch') return unresolved('邻居为交换机，不能据此推断下游接线', evidence)
+  if (identity?.hostDiscovery?.logical?.some(row => text(row.name) === text(portId))) {
+    return unresolved('邻居通告的是逻辑接口，无法定位物理成员口', evidence)
+  }
+  // Only a Port ID carrying a unique, stable MAC can stand on its own.
+  const byMac = index.addresses.get(address)
+  const byName = named?.get(address || text(portId))
+  const ports = byMac || byName
+  const descriptions = named?.get(text(portDescription))
+  if (ports?.size > 1) return unresolved('端口标识由多个物理口共用', evidence)
+  const peer = ports?.size ? [...ports][0] : null
+  if (!peer) {
+    if (!address && descriptions?.size === 1) return {
+      peer: [...descriptions][0], status: 'candidate', reason: '仅端口描述吻合，请核对实际插口',
+      evidence: evidence + ' · 描述 ' + portDescription,
+    }
+    return unresolved(identity ? '设备已识别，未匹配物理口，请核对 Port ID' : '未能定位已选设备及物理口', evidence)
+  }
+  if ((identity && peer.device !== identity) || (descriptions?.size && !descriptions.has(peer)) ||
+      (byMac && byName && (byName.size > 1 || !byName.has(peer)))) {
+    return conflict('邻居的设备或端口信息相互矛盾', evidence)
+  }
+  if (byMac && peer.permanent !== address) {
+    if (peer.bond) return unresolved('当前 MAC 无法确定 bond 成员口', evidence)
+    return { peer, status: 'candidate', reason: '仅匹配主机当前 MAC，请核对物理口', evidence }
+  }
+  if (!byMac && !system?.size && chassisMac && !chassisPorts.some(row => row.permanent === chassisMac)) {
+    return { peer, status: 'candidate', reason: '机箱 ID 仅匹配当前 MAC，请核对设备', evidence }
+  }
+  return { peer, status: 'matched', reason: byMac ? '端口 MAC 唯一吻合' : '设备和物理端口标识吻合', evidence }
+}
+
+function identify(reading, index) {
+  const neighbors = reading.neighbors || []
+  if (neighbors.length > 1) return unresolved('同一端口发现多个邻居', 'LLDP · ' + neighbors.length + ' 个邻居')
+  if (neighbors.length) return lldp(neighbors[0], index)
+  // A learned address can belong to a station behind another switch. Even a
+  // single permanent address is only a candidate, never a direct-cable fact.
+  const learned = new Set((reading.macs || []).map(physicalMac).filter(Boolean))
+  const id = [...learned].find(key => index.addresses.has(key))
+  if (!id) return null
+  if (learned.size > 1) return unresolved('可能为上联口，无法确定直连对象', '动态表 · ' + learned.size + ' 个 MAC')
+  const ports = index.addresses.get(id)
+  const evidence = '动态 MAC 表 · 尾号 ' + id.slice(-5)
+  if (ports.size !== 1) return unresolved('该 MAC 由多个物理口共用', evidence)
+  const peer = [...ports][0]
+  if (peer.bond) return unresolved('动态 MAC 无法确定 bond 成员口', evidence)
+  return { peer, status: 'candidate', reason: '仅学习到 MAC，需确认是否直连', evidence }
+}
+
+const chassisKey = value => physicalMac(value) || text(value)
+const portKey = value => physicalMac(value) || switchPortKey(value || '')
+
+// Query results come from existing neighbor records only. Missing or old
+// telemetry never causes the editor to start a network operation.
+function cachedNeighbors(devices) {
+  const rows = []
+  for (const device of devices) {
+    if (device.kind !== 'host' || !device.hostDiscovery?.collectedAt || device.hostDiscovery.failedAt) continue
+    const { collectedAt } = device.hostDiscovery
+    for (const port of device.ports) {
+      const obs = port.hostObserved
+      if (obs?.collectedAt !== collectedAt || !obs.lldpNeighbor) continue
+      rows.push({ b: end(device, port), neighbor: obs.lldpNeighbor, collectedAt })
+    }
+  }
+  return rows
+}
+
+function reversePeers(devices, received, terminals, direct) {
+  const hits = new Map()
+  if (!received.length) return hits
+  const switches = []
+  for (const d of devices) {
+    const scan = d.switchDiscovery
+    if (d.kind !== 'switch' || scan?.failedAt) continue
+    const ports = new Map()
+    for (const p of d.ports) {
+      if (scan && (!scan.collectedAt || p.switchObserved?.collectedAt !== scan.collectedAt)) continue
+      add(ports, portKey(p.name), p)
+      if (scan) add(ports, portKey(p.switchObserved.localPortId), p)
+    }
+    switches.push({ d, ports, chassis: chassisKey(scan?.local?.chassisId), system: text(scan?.local?.systemName) })
+  }
+  for (const { b, neighbor, collectedAt } of received) {
+    const peer = b && terminals.get(socketKey(b))
+    if (!peer || !collectedAt || !neighbor?.portId) continue
+    const chassis = chassisKey(neighbor.chassisId), system = text(neighbor.systemName)
+    const byChassis = switches.filter(sw => chassis && sw.chassis === chassis)
+    const byName = switches.filter(sw => system && (sw.system || text(sw.d.name)) === system)
+    const owners = byChassis.length ? byChassis : byName
+    const key = portKey(neighbor.portId)
+    if (!key || (!chassis && !system)) continue
+    // A terminal heard an unlisted switch/port. It cannot also be a
+    // confirmed direct cable to another port in the selected network.
+    if (!owners.some(sw => sw.ports.has(key))) {
+      add(direct, socketKey(peer.b), 'unlisted')
+      continue
+    }
+    for (const sw of owners) {
+      const ports = sw.ports.get(key)
+      if (!ports) continue
+      const description = sw.ports.get(portKey(neighbor.portDescription))
+      const verified = byChassis.length > 0 || Boolean(sw.system)
+      const portLabel = physicalMac(key) ? 'MAC 尾号 ' + key.slice(-5) : neighbor.portId
+      const evidence = '主机 LLDP 缓存 · ' +
+        (byChassis.length ? '机箱 ID' : '系统名') + ' · ' + portLabel
+      for (const port of ports) {
+        const source = socketKey(end(sw.d, port))
+        add(direct, socketKey(peer.b), source)
+        let detail
+        if (owners.length > 1 || ports.size > 1) {
+          detail = conflict('交换机或通告的 Port ID 不唯一', evidence)
+        } else if ((chassis && sw.chassis && chassis !== sw.chassis) ||
+            (system && sw.system && system !== sw.system) ||
+            (byChassis.length && byName.length && !byName.includes(sw))) {
+          detail = conflict('交换机机箱 ID 与系统名不一致', evidence)
+        } else if (description && !description.has(port)) {
+          detail = conflict('交换机端口标识与描述指向不同端口', evidence)
+        } else if (!verified) {
+          detail = { status: 'candidate', reason: '仅匹配手动设备名，请核对交换机', evidence }
+        } else {
+          detail = { status: 'matched', reason: '接收口与交换机通告的物理端口吻合', evidence }
+        }
+        const old = hits.get(source)
+        if (old && old.peer !== peer) {
+          hits.set(source, conflict('多个终端收到同一交换机口的通告', evidence))
+        } else if (!old || detail.status === 'conflict' || (old.status === 'candidate' && detail.status === 'matched')) {
+          hits.set(source, { peer, ...detail })
+        }
+      }
+    }
+  }
+  return hits
+}
+
+function reconcile(reading, forward, reverse) {
+  if (!reverse) return forward
+  if (reverse.status === 'conflict' || !forward || !reading?.neighbors?.length) return reverse
+  const evidence = reverse.evidence.replace(/^主机 LLDP 缓存/, '双向 LLDP')
+  if (reading.neighbors.length > 1 || forward.status === 'conflict' ||
+      (forward.peer && forward.peer !== reverse.peer)) {
+    return conflict('交换机和终端收到的邻居信息冲突', evidence)
+  }
+  if (!forward.peer) return { ...reverse, status: 'candidate', reason: '交换机收到的另一端身份尚未确认' }
+  const result = forward.status === 'matched' ? forward : reverse
+  return { ...result, evidence }
+}
+
+// LACP port numbers are scoped to their system, not to a controller or
+// panel. Require a reciprocal match on both ends of the physical member.
+function memberPeer(nic, index) {
+  const local = nic.lacp
+  if (!local || !nic.bond || local.bond !== nic.bond) return null
+  const evidence = 'LACP · ' + local.bond + ' · ' + local.actorPort + ' ↔ ' + local.partnerPort
+  const terminals = [...index.terminals.values()]
+  if (terminals.filter(p => {
+    const other = p.port.hostObserved?.lacp
+    return other?.actorSystem === local.actorSystem && other.actorPort === local.actorPort
+  }).length !== 1) return conflict('主机 LACP 成员标识重复', evidence)
+  const owners = terminals.filter(p => {
+    const remote = p.port.observed?.lacp
+    return p.device.kind === 'array' && remote && remote.bond === p.bond &&
+      remote.actorSystem === local.partnerSystem && remote.actorPort === local.partnerPort
+  })
+  if (owners.length > 1) return conflict('阵列 LACP 成员标识重复', evidence)
+  const peer = owners[0]
+  if (!peer) return null
+  const reverse = peer.port.observed.lacp
+  if (reverse.partnerSystem !== local.actorSystem || reverse.partnerPort !== local.actorPort) {
+    return conflict('两端 LACP 记录指向不同成员口', evidence)
+  }
+  return { peer, status: 'matched', evidence, reason: 'Bond4 两端系统和成员端口号互相吻合' }
+}
+
+function directReading(nic, index) {
+  const member = memberPeer(nic, index)
+  if (nic.lldpNeighbor) {
+    const result = lldp(nic.lldpNeighbor, index)
+    if (result.peer && result.peer.device.kind !== 'array') {
+      return unresolved('收到的邻居并非所选阵列', result.evidence)
+    }
+    if (member && (member.status === 'conflict' || (result.peer && result.peer !== member.peer))) {
+      return conflict('LLDP 与 LACP 信息不一致，请核对端口', result.evidence)
+    }
+    if (member && result.status !== 'matched' && result.status !== 'conflict') return member
+    return result
+  }
+  if (member) return member
+  if (nic.bond) return unresolved('缺少可交叉核对的 LACP 成员记录', nic.bond)
+  const mac = physicalMac(nic.neighborMac)
+  if (!mac) return unresolved('可通过物理口收发计数核对', '无可用的邻居记录')
+  const evidence = 'ARP / ND · MAC 尾号 ' + mac.slice(-5)
+  const peers = index.addresses.get(mac)
+  if (peers?.size > 1) return unresolved('该 MAC 由多个物理口共用', evidence)
+  const peer = peers && [...peers][0]
+  if (peer?.device.kind !== 'array') return unresolved('所选阵列未找到对应的物理口 MAC', evidence)
+  if (peer.bond) return unresolved('聚合地址无法区分阵列成员口', evidence)
+  return { peer, status: 'matched', evidence, reason: '直连物理口的邻居 MAC 唯一吻合' }
+}
+
+export function findDirectPeers(devices, links = [], measurements = []) {
+  if (devices.some(d => d.kind === 'switch') || !devices.some(d => d.kind === 'array')) return []
+  const index = inventory(devices)
+  const rows = [], claims = new Map()
+  const measured = new Map(measurements.map(r => [socketKey(r.a), r]))
+  const used = new Map(links.flatMap(w => [[socketKey(w.a), w.b], [socketKey(w.b), w.a]]))
+  for (const { device, port, b: a } of index.terminals.values()) {
+    const nic = port.hostObserved
+    if (device.kind !== 'host' || !nic || nic.link !== 'up' || port.link === 'down' || nic.parent) continue
+    const result = directReading(nic, index)
+    const available = result.status === 'unresolved' && !nic.lldpNeighbor && !!device.hostDiscovery?.profile &&
+      /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(nic.name)
+    const saved = used.get(socketKey(a))
+    const canProbe = available && !saved
+    const sample = available && measured.get(socketKey(a))
+    const target = sample?.b && index.terminals.get(socketKey(sample.b))
+    if (target?.device.kind === 'array' && target.port.observed?.nic && sample.rounds?.join('/') === '7/13') {
+      Object.assign(result, { peer: target, status: 'matched', evidence: '二层探测 · 7 + 13 帧',
+        reason: target.port.observed.nic + ' 两轮收发增量唯一吻合' })
+    } else if (sample?.reason) {
+      result.evidence = '二层探测'
+      result.reason = sample.reason
+    }
+    if (saved && !result.peer && result.status === 'unresolved' && !nic.lldpNeighbor) {
+      rows.push({ a, b: saved, status: 'existing', evidence: '已记录接线', reason: '缺少新的邻居记录，保留原接线' })
+      continue
+    }
+    const { peer, ...details } = result
+    const row = { a, ...details, ...(canProbe && !peer && { canProbe: true, attempted: !!sample }) }
+    rows.push(row)
+    if (!peer) continue
+    row.b = peer.b
+    if (peer.down) {
+      Object.assign(row, conflict('阵列端口处于 Down，请重新采集两端状态', row.evidence))
+      continue
+    }
+    if (row.status === 'matched' && ((!peer.port.observed && !physicalMac(peer.port.peerMac)) || peer.port.link !== 'up')) {
+      row.status = 'candidate'
+      row.reason = '阵列口状态未确认，请核对接线'
+    }
+    add(claims, socketKey(row.b), row)
+  }
+  checkClaims(claims, links, null)
+  return rows
+}
+
+export function findSwitchPeers(devices, links = [], received = cachedNeighbors(devices)) {
+  const index = inventory(devices)
+  const claims = new Map(), direct = new Map(), rows = []
+  const receivedAt = reversePeers(devices, received, index.terminals, direct)
+  for (const device of devices) {
+    const scan = device.switchDiscovery
+    if (device.kind !== 'switch' || scan?.failedAt) continue
+    for (const port of device.ports) {
+      const a = end(device, port), source = socketKey(a)
+      const reverse = receivedAt.get(source)
+      const reading = port.switchObserved
+      const down = reading?.link === 'down' || port.link === 'down'
+      const fresh = scan?.collectedAt && reading?.collectedAt === scan.collectedAt
+      if (!reverse && (!fresh || down)) continue
+      const forward = fresh && !down && identify(reading, index)
+      if (forward?.peer && reading.neighbors?.length) add(direct, socketKey(forward.peer.b), source)
+      const result = reconcile(reading, forward, reverse)
+      if (!result) continue
+      const { peer, ...details } = result
+      const row = { a, ...details }
+      rows.push(row)
+      if (!peer) continue
+      row.b = peer.b
+      if (row.status === 'conflict') continue
+      if (peer.down || down) {
+        Object.assign(row, conflict('端口处于 Down，请重新采集两端状态', row.evidence))
+        continue
+      }
+      if (row.status === 'matched' && reading?.link !== 'up') {
+        row.status = 'candidate'
+        row.reason = '交换机端口状态未知，请核对接线'
+      }
+      add(claims, socketKey(row.b), row)
+    }
+  }
+  checkClaims(claims, links, direct)
+  return rows
+}
+
+function checkClaims(claims, links, direct) {
+  const saved = new Map()
+  for (const { a, b } of links) {
+    saved.set(socketKey(a), socketKey(b))
+    saved.set(socketKey(b), socketKey(a))
+  }
+  // Resolve all claims before examining the saved plan. Input order must
+  // never determine which competing source gets the same physical endpoint.
+  for (const [key, group] of claims) {
+    const confirmed = [...group].filter(r => r.status === 'matched')
+    const sources = direct?.get(key)
+    for (const row of group) {
+      const source = socketKey(row.a)
+      if (sources && !sources.has(source)) {
+        Object.assign(row, conflict('LLDP 指向其他交换机端口', row.evidence))
+      } else if (sources?.size > 1 || (group.size > 1 && !(direct && confirmed.length === 1 && confirmed[0] === row))) {
+        Object.assign(row, conflict(direct ? '多个交换机端口指向同一物理口' : '多个主机口指向同一阵列口', row.evidence))
+      } else if (saved.get(source) === key) {
+        row.reason = row.status === 'matched' ? '与已有接线一致' : '与已有接线相符，仍需核对直连关系'
+        row.status = 'existing'
+      } else if (saved.has(source) || saved.has(key)) {
+        Object.assign(row, conflict('端口已连接到其他位置，请先核对原接线', row.evidence))
+      }
+    }
+  }
+}

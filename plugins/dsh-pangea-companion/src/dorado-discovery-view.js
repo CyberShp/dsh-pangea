@@ -53,9 +53,9 @@ function unplacedRows(h, device, model, disabled, change, setError) {
 
 export function createDoradoDiscovery(React, request) {
   const h = React.createElement
-  return function DoradoDiscovery({ device, model, change, locked, setCollecting, active, goDirect }) {
+  return function DoradoDiscovery({ device, model, change, locked, setCollecting, active, goDirect, initialProfileId }) {
     const [options, setOptions] = React.useState(null)
-    const [choice, choose] = React.useState(null)
+    const [choice, choose] = React.useState(initialProfileId ? [initialProfileId] : null)
     const [error, setError] = React.useState('')
     const [warnings, setWarnings] = React.useState([])
     const [updated, setUpdated] = React.useState(false)
@@ -77,7 +77,10 @@ export function createDoradoDiscovery(React, request) {
       return () => abort.abort()
     }, [active, reload])
     React.useEffect(() => () => { pending.current?.abort() }, [])
-    const all = options || []
+    const all = (options || []).map(p => {
+      const ctrl = saved.find(s => s.id === p.id && s.ip === p.ip)?.controller
+      return ctrl ? { ...p, label: ctrl + ' 控 · ' + p.label } : p
+    })
     const byId = new Map(all.map(p => [p.id, p]))
     const preferred = saved.filter(p => byId.get(p.id)?.ip === p.ip)
     const match = all.filter(p => p.ip === address)

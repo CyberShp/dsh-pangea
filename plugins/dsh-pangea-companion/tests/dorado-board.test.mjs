@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { doradoDevice, doradoModel, doradoModels, doradoSetCard } from '../src/dorado-catalog.js'
 import { createManualBoard } from '../src/manual-board.js'
+import { createPortLocator } from '../src/host-locate.js'
 import { createDoradoEditor, fitDorado } from '../src/dorado-editor.js'
 
 function arrayWithCards(modelId, positions) {
@@ -12,7 +13,7 @@ function arrayWithCards(modelId, positions) {
   return array
 }
 
-async function mount(t, array) {
+async function mount(t, array, hostOverrides, request) {
   let Window
   try {
     ;({ Window } = await import(process.env.HAPPY_DOM_MODULE || 'happy-dom'))
@@ -29,12 +30,17 @@ async function mount(t, array) {
   t.after(async () => { await React.act(async () => root.unmount()); await window.happyDOM.close() })
   const Board = createManualBoard(React)
   const host = { kind: 'host', name: '主机', id: 'h', ports: Array.from({ length: 4 },
-    (_, i) => ({ id: 'h' + i, name: 'eth' + i, link: 'unknown' })) }
+    (_, i) => ({ id: 'h' + i, name: 'eth' + i, link: 'unknown' })), ...hostOverrides }
   const state = { devices: [array, host], links: [], visible: true, onChange: links => {
     state.links = links
     render()
   } }
-  const render = () => root.render(React.createElement(Board, state))
+  const useLights = createPortLocator(React, request)
+  function Wiring(props) {
+    const { renderLocate } = useLights(props.visible)
+    return React.createElement(Board, { ...props, renderLocate })
+  }
+  const render = () => root.render(React.createElement(Wiring, state))
   await React.act(async () => render())
   const find = selector => document.querySelector(selector)
   const click = selector => React.act(async () => {
@@ -49,6 +55,44 @@ async function mount(t, array) {
   return { state, find, click, show, editor, port: name => click('[data-name="' + name + '"]') }
 }
 
+test('主机面板沿用网口身份，插口有槽位、接口名和主动闪灯入口，选口或改接不自动发送命令', async t => {
+  const collectedAt = '2026-12-26T02:00:00Z', ip = '192.0.2.10'
+  const host = { model: '2288H-V6', address: ip, hostDiscovery: { profile: { ip, id: 'lab' }, collectedAt },
+    ports: [{ id: 'stable', name: 'eth0', link: 'up', hostObserved: { name: 'ens4f0', slot: 'SLOT 4',
+      portName: 'P0', kind: 'physical', collectedAt, link: 'up', ips: [] } }] }
+  const calls = []
+  const ui = await mount(t, arrayWithCards('5000-v6-nvme', ['B.IOM1']), host, async (_, options) => {
+    calls.push(JSON.parse(options.body))
+    return { simulated: true }
+  })
+  if (!ui) return
+  const { find, state, port, click } = ui
+  const jack = find('.mt-top .mt-host [data-bay="SLOT 4"] [data-name=eth0]')
+  assert.equal(jack.querySelector('.mt-socket').dataset.socket, 'h/stable')
+  assert.match(jack.title, /SLOT 4.*ens4f0/)
+  assert.equal(find('[data-testid=host-locate]'), null)
+  await port('eth0')
+  assert.ok(find('.mt-dock [data-testid=host-locate]'))
+  await port('B.IOM1.P0')
+  assert.equal(state.links[0].a.portId, 'stable')
+  await port('B.IOM1.P0')
+  assert.equal(calls.length, 0)
+  await click('.mt-dock [data-testid=host-locate]')
+  assert.deepEqual(calls.map(c => [c.action, c.nic]), [['identify_host_port', 'ens4f0']])
+  await click('[aria-label="改接 阵列 · B.IOM1.P0"]')
+  await port('B.IOM1.P1')
+  assert.equal(calls.length, 1)
+  assert.equal(state.links[0].a.portId, 'stable')
+})
+
+test('未采集主机隐藏 auto 标记并保留旧自定义槽位', async t => {
+  const ui = await mount(t, arrayWithCards('5000-v6-nvme', ['A.IOM0']), { model: 'auto',
+    slots: [{ name: 'My NIC', type: '25GE', portIds: ['h0', 'h1', 'h2', 'h3'] }] })
+  if (!ui) return
+  assert.match(ui.find('.mt-top .mt-caption').textContent, /通用 Linux 主机/)
+  assert.equal(ui.find('[data-bay="My NIC"] [data-name="eth2"] .mt-socket').dataset.socket, 'h/h2')
+})
+
 test('所有机型满配时，每个物理口和板载业务口都在接线画布上出现且仅出现一次', async t => {
   const ui = await mount(t, arrayWithCards('5000-v6-nvme', []))
   if (!ui) return
@@ -59,6 +103,9 @@ test('所有机型满配时，每个物理口和板载业务口都在接线画�
     const rack = ui.find('.mt-dorado')
     const names = [...rack.querySelectorAll('[data-name]')].map(e => e.dataset.name)
     assert.deepEqual(names.sort(), array.ports.map(p => p.name).sort(), model.id)
+    const anchors = [...rack.querySelectorAll('.mt-port .mt-socket[data-socket]')].map(e => e.dataset.socket)
+    assert.deepEqual(anchors.sort(), array.ports.map(p => array.id + '/' + p.id).sort(), model.id)
+    assert.equal(rack.querySelectorAll('[data-socket]').length, anchors.length)
     assert.deepEqual([...rack.querySelectorAll('[data-bay]')].map(e => e.dataset.bay), positions, model.id)
   }
 })
@@ -80,15 +127,20 @@ test('双控实物顺序独立于录入顺序，空槽保持占位，同号端�
   await port('eth1')
   await port('B.IOM5.P2')
   assert.deepEqual(state.links.map(l => l.b.portId), [jack('A.IOM5.P2'), jack('B.IOM5.P2')])
-  assert.equal(node.querySelectorAll('[data-socket]').length, 2)
+  for (const slot of ['A.IOM5', 'B.IOM5']) {
+    const anchor = find('[data-bay="' + slot + '"] [data-used=true] .mt-socket')
+    assert.equal(anchor.dataset.socket, 'a/' + jack(slot + '.P2'))
+  }
   assert.equal(node.querySelectorAll('[data-used=true] [data-link=unknown]').length, 2)
+  await click('[aria-label="接线清单"]')
+  await click('.mt-lines button:nth-child(2)')
   await click('[aria-label="定位 阵列 · B.IOM5.P2"]')
   await click('[aria-label="改接 阵列 · B.IOM5.P2"]')
   await port('B.IOM5.P1')
   assert.deepEqual(state.links.map(l => l.b.portId), [jack('A.IOM5.P2'), jack('B.IOM5.P1')])
 })
 
-test('高端框按 H/L 实物顺序保留所有槽位，末卡末口可接线，滚动面板与接线锚点分开', async t => {
+test('高端框按 H/L 实物顺序保留所有槽位，末卡末口的接线锚点跟随插口', async t => {
   const positions = doradoModel('8000-v6').rows.flat()
   const array = arrayWithCards('8000-v6', [positions.at(-1), positions[0]])
   const ui = await mount(t, array)
@@ -103,8 +155,8 @@ test('高端框按 H/L 实物顺序保留所有槽位，末卡末口可接线，
   await port('eth0')
   assert.equal(state.links[0].a.portId, array.ports.find(p => p.name === last).id)
   assert.equal(rack.querySelectorAll('[data-name]').length, array.ports.length)
-  assert.equal(rack.querySelectorAll('.dp-scroll [data-socket]').length, 0)
-  assert.equal(rack.querySelectorAll('.mt-termination [data-socket]').length, 1)
+  assert.equal(rack.querySelectorAll('.dp-scroll [data-socket]').length, array.ports.length)
+  assert.equal(rack.querySelector('[data-name="' + last + '"] .mt-socket').dataset.socket, 'a/' + state.links[0].a.portId)
 })
 
 test('板载接口在对应控制器中可接线，自定义独立口只出现一次，不挤占真实槽位', async t => {
@@ -125,6 +177,8 @@ test('板载接口在对应控制器中可接线，自定义独立口只出现�
   await port('eth1')
   await port('调试接口')
   assert.deepEqual(state.links.map(l => l.b.portId), [array.ports.find(p => p.name === 'B.10GE.P4').id, 'aux'])
+  assert.equal(controller.querySelector('.dp-grid [data-used=true] .mt-socket').dataset.socket, 'a/' + state.links[0].b.portId)
+  assert.equal(rack.querySelector('.mt-extra [data-used=true] .mt-socket').dataset.socket, 'a/aux')
 })
 
 test('同名历史阵列未完整映射时保留通用面板，不推造空槽', async t => {

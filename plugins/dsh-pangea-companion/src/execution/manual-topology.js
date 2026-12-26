@@ -1,3 +1,4 @@
+import { physicalMac, switchPortKey } from '../switch-discovery.js'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -5,6 +6,8 @@ import { processPresence } from '../acp-recovery.js'
 import { doradoProfile } from '../dorado-catalog.js'
 import { observedLink, slotIndex } from '../dorado-discovery.js'
 import { portIdentity } from '../manual-slots.js'
+import { normalizeLacp } from './lacp.js'
+import { normalizeHostFields } from './host-topology.js'
 import { environmentStorePath } from './environment.js'
 
 const writes = new Set()
@@ -60,7 +63,11 @@ function scannedPort(row) {
   const match = /^[A-D](0|[1-9]\d*)-(0|[1-9]\d*)$/.exec(slotPort)
   if (!match || !Number.isSafeInteger(Number(match[1])) || !Number.isSafeInteger(Number(match[2]))) fail('Slot-Port 无效')
   if (!/^[a-z\d][a-z\d_.-]*$/i.test(portId) || /^(?:null|none|unknown|undefined)$/i.test(portId)) fail('PortId 无效')
-  return { slotPort, portId, linkStatus: text(row.linkStatus, '端口链路状态', 64, false) }
+  const nic = text(row.nic, '物理网卡名', 15, false)
+  const bond = text(row.bond, '聚合接口', 15, false)
+  if ([nic, bond].some(s => s && !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(s))) fail('阵列接口名无效')
+  const lacp = nic && bond && row.lacp?.bond === bond && normalizeLacp(row.lacp)
+  return { slotPort, portId, ...(nic && { nic }), ...(bond && { bond }), ...(lacp && { lacp }), ...(physicalMac(row.mac) && { mac: physicalMac(row.mac) }), linkStatus: text(row.linkStatus, '端口链路状态', 64, false) }
 }
 
 function controllerId(id) {
@@ -78,8 +85,13 @@ function discoveryFields(data) {
     const id = text(p?.id, '直连配置标识', 255)
     const ip = text(p?.ip, '采集地址', 255)
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) || /[\s/@?#\\]/.test(ip)) fail('采集连接无效')
-    return { id, ip }
+    if (p.controller == null) return { id, ip }
+    const controller = controllerId(p.controller)
+    if (!controllers.includes(controller)) fail('采集连接与控制器记录不匹配')
+    return { id, ip, controller }
   })
+  const bound = profiles.map(p => p.controller).filter(Boolean)
+  if (new Set(bound).size !== bound.length) fail('控制器连接重复')
   if (new Set(profiles.map(p => p.id)).size !== profiles.length) fail('采集连接重复')
   if (!Array.isArray(data.unplaced)) fail('待映射槽位列表无效')
   const unplaced = data.unplaced.map(group => {
@@ -92,7 +104,7 @@ function discoveryFields(data) {
         new Set(ports.map(p => p.slotPort)).size !== ports.length) fail('待映射端口与槽位不匹配')
     return { source, ...(card && { card }), ports }
   })
-  return { collectedAt, controllers, profiles, unplaced }
+  return { collectedAt, controllers, profiles, unplaced, ...(data.failedAt && { failedAt: scanTime(data.failedAt) }) }
 }
 
 // A physical source can only occupy one bay. H/L bays have no inferred
@@ -153,9 +165,47 @@ function slotList(slots, ports, discovery) {
   })
 }
 
+function switchFields(data, kind, address) {
+  const id = text(data?.profile?.id, '交换机连接标识')
+  const ip = text(data?.profile?.ip, '交换机地址', 255)
+  if (kind !== 'switch' || ip !== address || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) fail('交换机连接已变更，请重新采集')
+  const scan = { profile: { id, ip }, collectedAt: scanTime(data.collectedAt) }
+  if (data.local) scan.local = { chassisId: text(data.local.chassisId, '交换机机箱 ID', 255, false),
+    systemName: text(data.local.systemName, '交换机系统名称', 255, false) }
+  if (data.failedAt) scan.failedAt = scanTime(data.failedAt)
+  if (Array.isArray(data.warnings)) scan.warnings = data.warnings.map(w => text(w, '采集提示', 512, false))
+  return scan
+}
+
+function switchPort(row, name, scan) {
+  if (!row) return { link: 'unknown' }
+  if (!['up', 'down', 'unknown'].includes(row.link) || typeof row.name !== 'string' ||
+    switchPortKey(row.name) !== switchPortKey(name) || !Array.isArray(row.neighbors) || !Array.isArray(row.macs)) {
+    fail('交换机端口记录无效，请重新采集')
+  }
+  const collectedAt = scanTime(row.collectedAt)
+  const neighbors = row.neighbors.map(n => Object.fromEntries(['systemName', 'chassisId', 'portId', 'portDescription']
+    .map(key => [key, text(n?.[key], 'LLDP 邻居字段', 256, false)])))
+  const macs = [...new Set(row.macs.map(physicalMac).filter(Boolean))]
+  return { link: !scan.failedAt && collectedAt === scan.collectedAt ? row.link : 'unknown',
+    switchObserved: { name: text(row.name, '交换机物理口'),
+      ...(row.localPortId && { localPortId: text(row.localPortId, '交换机端口标识', 255) }), link: row.link, collectedAt, neighbors, macs } }
+}
+
+function peerFields(kind, mac, port) {
+  if (kind === 'switch') return {}
+  const result = {}
+  if (mac) {
+    result.peerMac = physicalMac(mac)
+    if (!result.peerMac) fail('请检查物理口的 MAC 地址')
+  }
+  if (port) result.peerPortId = text(port, 'LLDP 端口标识', 255)
+  return result
+}
+
 // Rebuild each record from allowed fields. Execution profiles and credentials
 // are never copied into the device library or the topology API.
-function deviceFields({ kind, model, address, ports, slots, discovery }) {
+function deviceFields({ kind, model, address, ports, slots, discovery, hostDiscovery, switchDiscovery }) {
   if (!['host', 'array', 'switch'].includes(kind)) fail('设备类型无效')
   model = text(model, '设备型号', 128, false)
   address = text(address, '管理地址', 255, false)
@@ -166,21 +216,27 @@ function deviceFields({ kind, model, address, ports, slots, discovery }) {
     if (!profile) fail('仅已选 Dorado 机型可保存采集记录')
     discovery = discoveryFields(discovery)
   }
-  ports = namedList(ports, '端口', ({ link, observed }) => {
+  const host = normalizeHostFields({ kind, hostDiscovery, ports })
+  const sw = switchDiscovery !== undefined ? switchFields(switchDiscovery, kind, address) : null
+  ports = namedList(host.ports, '端口', ({ name, link, observed, hostObserved, hostPlacement, switchObserved, peerMac, peerPortId }) => {
+    if (sw) return switchPort(switchObserved, name, sw)
+    const peer = peerFields(kind, peerMac, peerPortId)
     if (discovery && observed !== undefined) {
       const row = { ...scannedPort(observed), collectedAt: scanTime(observed.collectedAt) }
-      return { link: row.collectedAt === discovery.collectedAt ? observedLink(row.linkStatus) : 'unknown', observed: row }
+      return { ...peer, link: !discovery.failedAt && row.collectedAt === discovery.collectedAt ? observedLink(row.linkStatus) : 'unknown', observed: row }
     }
     if (!['up', 'down', 'unknown'].includes(link)) fail('端口 Link 状态无效')
-    return { link }
+    return { link, ...peer, ...(hostObserved && { hostObserved }), ...(hostPlacement && { hostPlacement }) }
   })
   const device = { kind, model, address, ports }
+  if (sw) device.switchDiscovery = sw
+  if (host.hostDiscovery) device.hostDiscovery = host.hostDiscovery
   if (slots !== undefined) device.slots = slotList(slots, ports, discovery)
   if (discovery) {
     device.discovery = discovery
     checkDiscovery(device, profile)
   }
-  if (!ports.length && !doradoProfile(device)) fail('每台设备至少需要一个端口')
+  if (!ports.length && !doradoProfile(device) && !host.hostDiscovery?.cards?.length) fail('每台设备至少需要一个端口')
   return device
 }
 
@@ -209,7 +265,9 @@ function networkFields({ deviceIds, links }, inventory) {
     if (a.deviceId === b.deviceId) fail('不能连接同一台设备的两个端口')
     neighbors.get(a.deviceId).add(b.deviceId)
     neighbors.get(b.deviceId).add(a.deviceId)
-    return { a, b }
+    const label = text(line.label, '业务标签', 48, false)
+    const note = text(line.note, '接线备注', 160, false)
+    return { a, b, ...(label && { label }), ...(note && { note }) }
   })
   const reached = new Set([deviceIds[0]])
   for (const id of reached) {

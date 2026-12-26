@@ -1,3 +1,11 @@
+import { createPeerEditor, createSwitchDiscovery, switchEditorCss } from './switch-discovery-view.js'
+import { manualSwitchPorts, physicalMac } from './switch-discovery.js'
+import { createHostHardware, hostHardwareStyle } from './host-hardware.js'
+import { hasHostPanel, hostModelOptions, hostProfile } from './host-panel.js'
+import { hostPanelStyle } from './host-panel-style.js'
+import { locatorStyle } from './host-locate.js'
+import { hostInterfaceText, hostScanSummary, manualHostPorts } from './host-discovery.js'
+import { createHostDiscovery, createProfileImport } from './host-discovery-view.js'
 import { verificationDeviceArt } from './verification-device-art.js'
 import { deskIcon } from './verification-workspace-ui.js'
 import { deviceSlots } from './manual-slots.js'
@@ -6,18 +14,30 @@ import { createDoradoEditor, displayPortLink, doradoEditorCss, fitDorado } from 
 import { createDoradoDiscovery, discoveryCss, scanSummary } from './dorado-discovery-view.js'
 
 const kinds = { host: '主机', array: '阵列', switch: '交换机' }
-const hostModels = { '2288H': 'FusionServer Pro', TaiShan: 'TaiShan', DP: 'DP' }
+const legacyHostModels = { '2288H': 'FusionServer Pro', TaiShan: 'TaiShan', DP: 'DP' }
+function hostTitle(device) {
+  if (hasHostPanel(device)) return hostProfile(device).label
+  if (!device.model || device.model === 'auto') return '通用主机'
+  return Object.hasOwn(legacyHostModels, device.model) ? legacyHostModels[device.model] : device.model
+}
 const linkLabels = { unknown: '未知', up: 'Link Up', down: 'Link Down' }
+const kindIcons = { host: 'host', array: 'box', switch: 'branch' }
+const scanDate = new Intl.DateTimeFormat('zh-CN', {
+  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
 const templates = {
-  host: { model: '2288H', prefix: 'eth', start: '0' },
+  host: { model: 'auto', prefix: 'eth', start: '0' },
   array: { model: 'OceanStor', prefix: 'A.IOM0.P', start: '0' },
   switch: { model: '', prefix: '', start: '01' },
 }
 
 export function manualDeviceImage(h, device) {
   const className = 'mt-device-image'
+  const template = hasHostPanel(device) ? hostProfile(device).id : ''
+  const art = template === 'TS200-2280' ? 'TaiShan' : template === '2288H-V6' ? '2288H' :
+    !template && Object.hasOwn(legacyHostModels, device.model) ? device.model : null
   const image = device.kind === 'array' ? verificationDeviceArt.OceanStor
-    : device.kind === 'host' && Object.hasOwn(hostModels, device.model) ? verificationDeviceArt[device.model] : null
+    : device.kind === 'host' && art ? verificationDeviceArt[art] : null
   if (image) return h('img', { className, src: image.src, alt: image.model + ' 系列示意图', draggable: false })
   // Unidentified hardware uses an illustration, never a guessed vendor model.
   return h('svg', { className, role: 'img', 'aria-label': kinds[device.kind] + '示意图', viewBox: '0 0 200 54' },
@@ -54,12 +74,15 @@ function nextSlotName(device) {
 }
 
 function validate(device, devices) {
+  if (device.switchDiscovery && device.address !== device.switchDiscovery.profile.ip) return '请通过交换机 SSH 连接修改管理地址，或转为手动维护'
+  if (device.hostDiscovery && device.address !== device.hostDiscovery.profile.ip) return '主机管理地址已更改，请重新采集或转为手动端口'
   if (!device.name) return '请填写设备名称'
   if (devices.some(item => item.id !== device.id && keyOf(item.name) === keyOf(device.name))) return '设备名称已存在，请换一个名称'
   if (/[\s/\\@?#]/.test(device.address)) return '管理地址只填写 IP 或主机名，请去掉账号、路径和空格'
-  if (!device.ports.length && !doradoProfile(device)) return device.kind === 'array' ? '请选择阵列机型或添加端口' : '请至少保留一个端口'
+  if (!device.ports.length && !doradoProfile(device) && !device.hostDiscovery?.cards?.length) return device.kind === 'array' ? '请选择阵列机型或添加端口' : '请至少保留一个端口'
   const names = new Set()
   for (const [index, port] of device.ports.entries()) {
+    if (port.peerMac && !physicalMac(port.peerMac)) return '请检查 ' + port.name + ' 的物理 MAC 地址'
     if (!port.name) return '请填写第 ' + (index + 1) + ' 个端口的名称'
     if (port.name.length > 96) return '端口名称不能超过 96 个字符'
     if (names.has(keyOf(port.name))) return '端口名称重复，请检查 ' + port.name
@@ -82,76 +105,135 @@ function nextRange(device, bank, slot) {
   return { prefix: last.slice(0, number.index), start, count: '4' }
 }
 
-const css = doradoEditorCss + discoveryCss + `
-  .mt-devices { flex:1; min-height:0; overflow:auto; color:#1c3433; background:#f5f7f6; container-type:inline-size; }
+const css = doradoEditorCss + discoveryCss + hostPanelStyle + hostHardwareStyle + locatorStyle + `
+  .mt-devices { flex:1; min-height:0; min-width:0; overflow:auto; color:#172c3d; font-variant-numeric:tabular-nums; scrollbar-width:thin; background:#f4f7fa; container-type:inline-size; }
   .mt-devices * { box-sizing:border-box; }
-  .mt-devices .md-page { max-width:1360px; margin:auto; padding:clamp(14px,2.5cqw,32px); }
+  .mt-devices .md-page { max-width:1392px; margin:auto; padding:clamp(14px,2.2cqw,28px); }
   .mt-devices .md-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
   .mt-devices .md-between { justify-content:space-between; }
+  .mt-devices .md-filters { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px; }
+  .mt-devices .md-filters :is(input,select) { min-width:0; min-height:36px; font:inherit; font-size:13px; border:1px solid #d4dfe8; background:white; padding:6px 10px; border-radius:7px; color:#233d54; }
+  .mt-devices .md-search { position:relative; display:flex; flex:1 1 165px; max-width:480px; align-items:center; min-width:0; color:#74899c; }
+  .mt-devices .md-search .vd-icon { position:absolute; left:11px; pointer-events:none; }
+  .mt-devices .md-filters input { width:100%; padding-inline-start:34px; }
+  .mt-devices .md-filters input::placeholder,.mt-devices .md-card input::placeholder { color:#778a9c; }
+  .mt-devices .md-filters :is(input,select):focus-visible,.mt-devices :is(button,summary):focus-visible {
+    outline:2px solid #11918b; outline-offset:2px;
+  }
+  .mt-devices .md-heading .md-count { min-width:28px; text-align:center; color:#4d657c; background:#e5edf4; padding:2px 8px; border-radius:6px; }
+  .mt-devices .md-basic { gap:15px; }
+  .mt-devices .md-basic-title { display:flex; align-items:center; gap:8px; font-size:15px; font-weight:600; }
+  .mt-devices .md-basic-title svg { color:#087e79; }
+  .mt-devices .md-filters select { width:auto; flex:0 1 128px; }
+  .mt-devices .md-import { margin:0 auto 18px; max-width:680px; }
+  .mt-devices .md-import-rows { display:grid; grid-template-columns:minmax(0,1fr); gap:7px; max-height:32vh; overflow:auto; }
+  .mt-devices .md-import-rows button { justify-content:flex-start; white-space:normal; text-align:left; overflow-wrap:anywhere; }
+  .mt-devices .md-import-rows .md-tag { flex:none; }
+  .mt-devices .md-host-scan { overflow-wrap:anywhere; border-top:1px solid #e2eaf0; padding-top:14px; }
+  .mt-devices .md-host-scan .md-row { gap:6px; }
+  .mt-devices .md-host-scan .md-use { padding-inline:9px; }
+  .mt-devices .md-host-scan .md-muted { line-height:1.85; }
+  .mt-devices .md-scan-log { display:flex; flex-direction:column; align-items:flex-start; }
+  .mt-devices .md-host-scan .md-muted .md-light { padding:2px 0; min-height:24px; margin-top:4px; font-size:12px; color:#067973; }
+  .mt-devices .md-host-info { grid-column:1/-1; overflow-wrap:anywhere; margin-top:-5px; }
+  .mt-devices .md-logical { padding:9px; border-radius:7px; background:#f4f7fa; font-size:13px; }
+  .mt-devices .md-logical summary, .mt-devices .md-changes summary { cursor:pointer; }
+  .mt-devices .md-changes { padding:7px 10px; background:#eaf7f5; color:#066f6b; border-radius:7px; font-size:12px; overflow-wrap:anywhere; }
+  .mt-devices .md-changes ul { margin:6px 0 0; padding:0; max-height:150px; overflow:auto; list-style:none; }
+  .mt-devices .md-changes li { padding:6px 0; border-top:1px solid #d8e8eb; line-height:1.55; }
+  .mt-devices .md-changes strong { display:block; }
+  .mt-devices .md-logical .md-row { padding-top:6px; overflow-wrap:anywhere; }
   .mt-devices .md-heading { margin-bottom:18px; }
-  .mt-devices .md-heading h3 { letter-spacing:-.3px; font-size:20px; color:#192f2f; }
+  .mt-devices .md-heading h3 { letter-spacing:-.3px; font-size:21px; color:#172c3d; }
   .mt-devices :is(h3,h4) { margin:0; font-size:15px; font-weight:600; line-height:1.5; }
-  .mt-devices .md-muted { color:#607370; font-size:12px; line-height:1.6; font-weight:400; }
-  .mt-devices .md-card { min-width:0; border-radius:14px; border:1px solid #dce4e0; background:#fff; box-shadow:0 3px 12px #17393406; padding:20px; }
-  .mt-devices .md-btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; font:inherit; font-size:13px; font-weight:500; min-height:34px; padding:6px 12px; border:1px solid #d6e0dc; background:#fff; border-radius:8px; color:#264641; white-space:nowrap; cursor:pointer; }
-  .mt-devices .md-btn.md-light { border-color:transparent; color:#526b66; padding-inline:6px; }
-  .mt-devices .md-btn.md-use { background:#edf6f2; color:#195f52; border-color:#d3e9df; }
+  .mt-devices .md-muted { color:#5c7186; font-size:12px; line-height:1.6; font-weight:400; }
+  .mt-devices .md-card { min-width:0; border-radius:11px; border:1px solid #dbe4ec; background:#fff; box-shadow:0 2px 5px #17344b06; padding:20px; }
+  .mt-devices .md-btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; font:inherit; font-size:13px; font-weight:540; min-height:34px; padding:6px 12px; border:1px solid #cfdce5; background:#fff; border-radius:7px; color:#30485d; white-space:nowrap; cursor:pointer; }
+  .mt-devices .md-btn.md-light { background:transparent; border-color:transparent; color:#5c7186; padding-inline:6px; }
+  .mt-devices .md-btn.md-use { background:#eaf7f5; color:#066f6b; border-color:#c3e4e1; }
   .mt-devices .md-btn.md-danger { color:#ab3e34; }
-  .mt-devices .md-btn.md-primary { background:#1c3936; border-color:#1c3936; color:#fff; padding-inline:16px; }
-  .mt-devices .md-btn:enabled:hover { border-color:#86ada3; background:#eff8f4; color:#145e55; }
-  .mt-devices .md-btn.md-primary:enabled:hover { color:#fff; background:#15544d; }
+  .mt-devices .md-btn.md-primary { background:#087e79; border-color:#087e79; color:#fff; padding-inline:16px; }
+  .mt-devices .md-btn:enabled:hover { border-color:#81c4bf; background:#edf9f8; color:#006963; }
+  .mt-devices .md-btn.md-primary:enabled:hover { color:#fff; background:#046c67; }
   .mt-devices .md-btn.md-danger:enabled:hover { border-color:#e6b8b3; background:#fdf0ef; color:#962e24; }
   .mt-devices :is(button,input,select):disabled { opacity:.5; cursor:default; }
   .mt-devices .md-alert { color:#a33126; padding:8px 12px; border-radius:7px; background:#fff0ee; font-size:13px; overflow-wrap:anywhere; margin-bottom:10px; }
-  .mt-devices .md-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,265px),1fr)); gap:16px; }
-  .mt-devices .md-item { display:flex; flex-direction:column; gap:14px; padding:17px; }
-  .mt-devices .md-tag { color:#226458; background:#edf6f2; border-radius:5px; padding:3px 8px; font-size:12px; }
-  .mt-devices .md-item h4 { font-size:17px; overflow-wrap:anywhere; }
-  .mt-devices .md-item .md-muted { overflow-wrap:anywhere; min-height:1.6em; }
+  .mt-devices .md-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr)); gap:16px; }
+  .mt-devices .md-item { display:flex; flex-direction:column; gap:11px; padding:16px 17px 14px; overflow-wrap:anywhere; }
+  .mt-devices .md-item:focus-within { border-color:#91c7c4; }
+  .mt-devices .md-tag { display:inline-flex; align-items:center; gap:5px; color:#076f68; background:#e6f6f3; border-radius:5px; padding:3px 8px; font-size:12px; font-weight:550; }
+  .mt-devices .md-item[data-kind=array] .md-tag { color:#275a92; background:#eaf2fe; }
+  .mt-devices .md-item[data-kind=switch] .md-tag { color:#625593; background:#f0eefb; }
+  .mt-devices .md-identity { min-width:0; display:grid; gap:2px; }
+  .mt-devices .md-item h4 { font-size:17px; font-weight:630; line-height:1.35; }
+  .mt-devices .md-identity .md-address { font:12px/1.5 ui-monospace,"Cascadia Mono",monospace; color:#395471; }
+  .mt-devices .md-identity .md-muted { margin-top:1px; }
+  .mt-devices .md-belongs { display:inline-flex; align-items:center; gap:5px; }
+  .mt-devices .md-belongs[data-used=true] { color:#365b76; font-weight:500; }
   .mt-devices .mt-device-image { width:100%; object-fit:contain; max-width:225px; height:74px; display:block; margin:0 auto; }
-  .mt-devices .md-status { display:flex; align-items:center; gap:7px; flex-wrap:wrap; font-size:12px; color:#435d58; }
-  .mt-devices .md-led { display:inline-block; width:8px; height:8px; border-radius:50%; border:1px solid #80928c; flex:none; }
-  .mt-devices .md-led[data-link=up] { background:#208354; border-color:#208354; box-shadow:0 0 0 3px #e1f3e8; }
-  .mt-devices .md-led[data-link=down] { background:#72837e; border-color:#72837e; height:2px; border-radius:1px; }
-  .mt-devices .md-footer { margin-top:auto; padding-top:12px; border-top:1px solid #e5ece9; gap:4px; }
-  .mt-devices .md-footer .md-row { gap:4px; }
+  .mt-devices .md-item .mt-device-image { height:65px; max-width:240px; margin:2px auto 4px; }
+  .mt-devices .md-readout { display:grid; gap:7px; }
+  .mt-devices .md-status { display:grid; grid-template-columns:8px minmax(0,1fr); align-items:center; gap:9px; font-size:12px; line-height:1.65; color:#354e66; }
+  .mt-devices .md-scan-at { display:flex; align-items:center; gap:5px; font-size:12px; min-height:26px; flex-wrap:wrap; }
+  .mt-devices .md-scan-at time { display:inline-flex; align-items:center; gap:5px; }
+  .mt-devices .md-scan-at .md-btn { min-height:26px; font-size:12px; color:#067a74; margin-left:auto; gap:4px; padding:2px 0; border:0; }
+  .mt-devices .md-scan-at .md-btn:hover:enabled { background:none; text-decoration:underline; text-underline-offset:3px; }
+  .mt-devices .md-led { display:inline-block; width:8px; height:8px; border-radius:50%; border:1px solid #90a2b3; flex:none; }
+  .mt-devices .md-led[data-link=up] { background:#169665; border-color:#169665; box-shadow:0 0 0 3px #e1f5eb; }
+  .mt-devices .md-led[data-link=down] { background:#768da4; border-color:#768da4; height:2px; border-radius:1px; }
+  .mt-devices .md-footer { margin-top:auto; padding-top:12px; border-top:1px solid #e4ebf1; gap:4px; }
+  .mt-devices .md-footer .md-row { gap:7px; }
+  .mt-devices .md-footer .md-btn { font-size:13px; padding:5px 11px; min-height:31px; }
+  .mt-devices .md-footer .md-light { padding-inline:3px; }
+  .mt-devices .md-footer [data-testid=mt-device-delete]:enabled:hover { color:#a33d3c; border-color:transparent; background:#fff2ef; }
+  .mt-devices .md-footer strong { font-size:13px; color:#a33d3c; }
   .mt-devices .md-empty { text-align:center; margin:clamp(22px,11cqw,130px) auto; max-width:650px; }
   .mt-devices .md-empty h3 { font-size:22px; margin-bottom:6px; }
   .mt-devices .md-gallery { display:flex; align-items:center; gap:4%; margin-bottom:32px; }
   .mt-devices .md-gallery .mt-device-image { width:30%; }
   .mt-devices .md-empty button { margin-top:22px; }
   .mt-devices .md-columns { display:grid; grid-template-columns:minmax(225px, .85fr) minmax(330px, 1.45fr); align-items:start; gap:16px; }
-  .mt-devices .md-column { display:grid; gap:13px; }
-  .mt-devices .md-field { display:grid; min-width:0; gap:6px; font-weight:500; font-size:13px; }
-  .mt-devices .md-card input:not([type=checkbox]),.mt-devices .md-card select { display:block; min-width:0; min-height:35px; width:100%; font-size:13px; font-weight:400; font-family:inherit; padding:6px 9px; background:#fff; border:1px solid #d7e1dd; border-radius:7px; color:#1f3532; }
-  .mt-devices .md-card :is(input,select):focus-visible { border-color:#247d70; outline:2px solid #e3f3ef; }
+  .mt-devices .md-column { display:grid; gap:14px; min-width:0; }
+  .mt-devices .md-column:not(.md-array-fields) { grid-template-columns:minmax(0,1fr); }
+  .mt-devices .md-field { display:grid; min-width:0; gap:6px; font-weight:550; font-size:13px; color:#344e65; }
+  .mt-devices .md-card input:not([type=checkbox]),.mt-devices .md-card select { display:block; min-width:0; min-height:36px; width:100%; font-size:13px; font-weight:400; font-family:inherit; padding:7px 10px; text-overflow:ellipsis; background:#fff; border:1px solid #d4dfe8; border-radius:7px; color:#172c3d; }
+  .mt-devices .md-card :is(input:not([type=checkbox]),select):focus-visible { border-color:#087e79; outline:2px solid #d9f2f0; }
   .mt-devices .md-ports { max-height:314px; overflow:auto; padding:3px; margin:-3px; display:grid; gap:9px; }
   .mt-devices .md-port { display:grid; gap:10px; align-items:center; grid-template-columns:minmax(0,1fr) 8px 115px 32px; }
-  .mt-devices .md-range { display:grid; align-items:end; grid-template-columns:minmax(70px,1fr) 75px 65px auto; gap:8px; padding:12px; border-radius:9px; background:#f0f6f3; }
+  .mt-devices .md-range { display:grid; align-items:end; grid-template-columns:minmax(70px,1fr) 75px 65px auto; gap:8px; padding:12px; border-radius:9px; background:#f0f5f9; }
   .mt-devices .md-stage { padding:6px 0; }
   .mt-devices .md-stage .mt-device-image { height:63px; }
   .mt-devices .md-slots { display:flex; flex-wrap:wrap; gap:6px; max-height:132px; overflow:auto; padding:3px; margin:-3px; }
-  .mt-devices .md-slots .md-row { gap:0; border:1px solid #dce4e0; border-radius:8px; max-width:100%; }
-  .mt-devices .md-slots .md-row:has([aria-pressed=true]) { background:#edf6f2; border-color:#237565; }
+  .mt-devices .md-slots .md-row { gap:0; border:1px solid #dbe4ec; border-radius:7px; max-width:100%; }
+  .mt-devices .md-slots .md-row:has([aria-pressed=true]) { background:#eaf7f5; border-color:#087e79; }
   .mt-devices .md-slots .md-btn { min-height:30px; padding:4px 8px; background:transparent; border:0; gap:6px; font-size:12px; white-space:normal; overflow-wrap:anywhere; }
-  .mt-devices .md-slots .md-btn[aria-pressed=true] { color:#145c50; font-weight:600; }
-  .mt-devices .md-slots .md-btn+.md-btn { color:#23685c; border-left:1px solid #dce4e0; border-radius:0 7px 7px 0; }
+  .mt-devices .md-slots .md-btn[aria-pressed=true] { color:#026963; font-weight:600; }
+  .mt-devices .md-slots .md-btn+.md-btn { color:#08716b; border-left:1px solid #dbe4ec; border-radius:0 7px 7px 0; }
   .mt-devices .md-slot-config { display:flex; align-items:center; gap:8px; }
   .mt-devices .md-slot-config input { flex:1; }
-  .mt-devices .md-slot-form { display:flex; align-items:end; flex-wrap:wrap; gap:8px; padding:12px; border-radius:9px; background:#f0f6f3; }
+  .mt-devices .md-slot-form { display:flex; align-items:end; flex-wrap:wrap; gap:8px; padding:12px; border-radius:9px; background:#f0f5f9; }
   .mt-devices .md-slot-form .md-field { flex:1 1 105px; }
   .mt-devices .md-slot-form .md-field:last-of-type:not(:only-of-type) { flex:0 1 74px; }
   .mt-devices .md-tools { display:flex; align-items:center; flex-wrap:wrap; gap:5px; }
   .mt-devices .md-tools .md-btn { padding-inline:8px; }
-  .mt-devices .md-form-bottom { position:sticky; bottom:0; display:flex; flex-wrap:wrap; align-items:center; gap:12px; justify-content:flex-end; padding-block:16px; background:#f5f7f6; }
+  .mt-devices .md-form-bottom { position:sticky; bottom:0; display:flex; flex-wrap:wrap; align-items:center; gap:12px; justify-content:flex-end; padding-block:14px; margin-top:12px; border-top:1px solid #dce5ed; background:#f4f7fa; z-index:2; }
   .mt-devices .md-form-bottom .md-alert { margin:0 auto 0 0; flex:1 1 220px; }
   @container(max-width:900px) {
-    .mt-devices .md-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,231px),1fr)); gap:12px; }
+    .mt-devices .md-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,265px),1fr)); gap:12px; }
     .mt-devices .md-item { padding:14px; }
     .mt-devices .md-footer .md-btn { padding-inline:7px; }
   }
   @container(max-width:670px) {
+    .mt-devices .md-search { flex-basis:150px; }
+    .mt-devices .md-page { padding:14px; }
+    .mt-devices .md-heading { margin-bottom:14px; }
+    .mt-devices .md-filters { margin-bottom:13px; }
+    .mt-devices .md-form-bottom { padding:10px 0; }
+    .mt-devices .md-heading .md-row { gap:7px; }
+    .mt-devices .md-heading .md-btn { padding-inline:10px; }
     .mt-devices .md-columns { grid-template-columns:minmax(0,1fr); }
+    .mt-devices .md-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,265px),1fr)); }
+    .mt-devices .md-filters select { flex:0 1 98px; }
     .mt-devices .md-card { padding:14px; }
     .mt-devices .md-range { grid-template-columns:minmax(80px,1fr) 72px 72px; }
     .mt-devices .md-port { gap:6px; grid-template-columns:minmax(0,1fr) 8px 95px 28px; }
@@ -161,6 +243,11 @@ const css = doradoEditorCss + discoveryCss + `
 export function createManualDevices(React, request) {
   const h = React.createElement
   const DoradoEditor = createDoradoEditor(React)
+  const HostHardware = createHostHardware(React)
+  const SwitchDiscovery = request && createSwitchDiscovery(React, request)
+  const PeerEditor = createPeerEditor(React)
+  const ProfileImport = request && createProfileImport(React, request)
+  const HostDiscovery = request && createHostDiscovery(React, request)
   const Discovery = request && createDoradoDiscovery(React, request)
   const button = (label, onClick, cls = '', attrs = {}) =>
     h('button', { type: 'button', className: 'md-btn ' + cls, onClick, ...attrs }, label)
@@ -168,11 +255,15 @@ export function createManualDevices(React, request) {
   const field = (label, child) => h('label', { className: 'md-field' }, label, child)
   const options = map => Object.entries(map).map(([value, label]) => h('option', { key: value, value }, label))
   const status = link => h('span', { className: 'md-led', 'data-link': link, 'aria-hidden': true })
-  const title = device => device.kind === 'host' && Object.hasOwn(hostModels, device.model) ? hostModels[device.model] : device.model
+  const title = device => device.kind === 'host' ? hostTitle(device) : device.model
 
   return function ManualDevices({ devices = [], networks = [], onSave, busy, initialKind, onBuild, onDirtyChange, addRequest,
-    active = true, onDirect, onRefresh }) {
+    active = true, onDirect, onRefresh, wiringDraft, compared, renderLocate }) {
     const [draft, setDraft] = React.useState(() => initialKind ? newDevice(initialKind) : null)
+    const [importing, setImporting] = React.useState(false)
+    const [initialProfileId, setInitialProfileId] = React.useState('')
+    const [query, setQuery] = React.useState('')
+    const [kindFilter, setKindFilter] = React.useState('')
     const [confirm, setConfirm] = React.useState(null)
     const [customCard, setCustomCard] = React.useState(null)
     const [range, setRange] = React.useState(null)
@@ -180,6 +271,7 @@ export function createManualDevices(React, request) {
     const [slotForm, setSlotForm] = React.useState(null)
     const [error, setError] = React.useState('')
     const [pending, setPending] = React.useState(false)
+    const [needsScan, setNeedsScan] = React.useState(false)
     const [collecting, setCollecting] = React.useState(false)
     const saving = React.useRef(false)
     const page = React.useRef(null)
@@ -195,17 +287,27 @@ export function createManualDevices(React, request) {
     const grouped = new Set(slot ? slot.portIds : slots.flatMap(s => s.portIds))
     const bank = draft?.ports.filter(p => grouped.has(p.id) === !!slot) || []
     const occupied = slots.filter(s => s.observed || s.portIds.length).length
+    const hardware = draft && hasHostPanel(draft)
     const editing = !!draft
     const uses = device => networks.filter(network => network.deviceIds.includes(device.id))
     const reserved = new Set()
-    if (existing) for (const network of uses(existing)) {
+    const references = existing ? uses(existing) : []
+    if (existing && wiringDraft?.deviceIds.includes(existing.id)) {
+      const current = references.find(n => n.id === wiringDraft.id)
+      if (!current || JSON.stringify(current.links) !== JSON.stringify(wiringDraft.links)) {
+        references.push({ ...wiringDraft, name: (wiringDraft.name || '新组网') + ' · 草稿' })
+      }
+    }
+    for (const network of references) {
       for (const { a, b } of network.links) {
         if (a.deviceId === existing.id) reserved.add(a.portId)
         if (b.deviceId === existing.id) reserved.add(b.portId)
       }
     }
 
-    function open(value) {
+    function open(value, profileId = '') {
+      setImporting(false)
+      setInitialProfileId(profileId)
       setCustomCard(null)
       setDraft(value ? { ...value, slots: deviceSlots(value) } : null)
       selectSlot(null)
@@ -214,6 +316,24 @@ export function createManualDevices(React, request) {
       setRange(null)
       setError('')
       if (page.current) page.current.scrollTop = 0
+    }
+
+    function importDevice(profile) {
+      // Reopening a secondary controller should retain its entire saved
+      // collection set, including the primary management connection.
+      const matches = p => p?.id === profile.id && p.ip === profile.ip
+      const bound = devices.find(d => d.kind === profile.kind &&
+        (matches(d.hostDiscovery?.profile) || d.discovery?.profiles.some(matches)))
+      if (bound) return open(bound)
+      const unbound = devices.filter(d => d.kind === profile.kind && d.address === profile.ip && !d.hostDiscovery && !d.discovery)
+      if (unbound.length === 1) return open(unbound[0], profile.id)
+      const next = newDevice(profile.kind)
+      const base = profile.name?.trim().slice(0, 84) || profile.ip.slice(0, 84)
+      const names = new Set(devices.map(d => keyOf(d.name)))
+      let name = base
+      for (let i = 1; names.has(keyOf(name)); i++) name = base + ' · ' + kinds[profile.kind] + (i === 1 ? '' : ' ' + i)
+      if (profile.kind === 'host') next.ports = []
+      open({ ...next, address: profile.ip, name }, profile.id)
     }
 
     React.useEffect(() => {
@@ -235,6 +355,7 @@ export function createManualDevices(React, request) {
       setError('')
       try {
         await onSave(next)
+        if (draft) { setQuery(''); setKindFilter('') }
         open(null)
       } catch (e) {
         setError(e.message || '设备保存失败，请重试')
@@ -246,6 +367,7 @@ export function createManualDevices(React, request) {
 
     function submit(e) {
       e.preventDefault()
+      if (needsScan) return setError('请先采集交换机端口或切换到手动维护')
       if (customCard) return setError('请先应用或取消自定义卡件')
       if (slotForm) return applySlot()
       const device = { ...draft, name: draft.name.trim(), model: draft.model.trim(), address: draft.address.trim(),
@@ -258,25 +380,44 @@ export function createManualDevices(React, request) {
 
     function card(device) {
       const refs = uses(device)
+      const changes = compared?.get(device.id)
       const up = device.ports.filter(p => displayPortLink(device, p) === 'up').length
       const marked = device.ports.some(p => displayPortLink(device, p) !== 'unknown')
       const inUse = refs.length > 0
+      const scan = device.hostDiscovery || device.discovery || device.switchDiscovery
       const inventory = deviceSlots(device)
       const cards = inventory.filter(s => s.observed || s.portIds.length).length
-      return h('article', { key: device.id, className: 'md-item md-card', 'data-device-id': device.id, 'aria-label': device.name },
+      const model = title(device)
+      const collected = scan && new Date(scan.collectedAt)
+      const refreshLabel = device.hostDiscovery ? '主机信息' : device.switchDiscovery ? '交换机端口' : '卡件和端口'
+      return h('article', { key: device.id, className: 'md-item md-card', 'data-kind': device.kind, 'data-device-id': device.id, 'aria-label': device.name },
         h('div', { className: 'md-row md-between' },
-          h('span', { className: 'md-tag' }, kinds[device.kind]),
-          h('span', { className: 'md-muted', title: refs.map(n => n.name).join('、') }, inUse ? refs.length + ' 套组网' : '未组网')),
+          h('span', { className: 'md-tag' }, iconLabel(kindIcons[device.kind], kinds[device.kind])),
+          h('span', { className: 'md-muted md-belongs', 'data-used': inUse, title: refs.map(n => n.name).join('、') },
+            inUse ? iconLabel('link', refs.length + ' 套组网') : '未组网')),
         manualDeviceImage(h, device),
-        h('div', null, h('h4', null, device.name),
-          h('div', { className: 'md-muted' }, [title(device), device.address].filter(Boolean).join(' · ')),
-          device.discovery ? h('div', { className: 'md-muted' }, '上次采集 · ' + new Date(device.discovery.collectedAt).toLocaleString())
+        h('div', { className: 'md-identity' },
+          h('h4', null, device.name),
+          model && model !== device.name && h('div', { className: 'md-muted' }, model),
+          device.address && h('div', { className: 'md-address', title: '管理地址' }, device.address)),
+        h('div', { className: 'md-readout' },
+          h('div', { className: 'md-status' },
+            status(up ? 'up' : marked ? 'down' : 'unknown'),
+            device.hostDiscovery ? hostScanSummary(device) : device.discovery ? scanSummary(device) :
+              device.switchDiscovery ? (scan.failedAt ? '上次采集失败 · 端口状态未知' :
+                (device.simulated ? '模拟采集' : 'SSH 采集') + ' · ' + up + ' / ' + device.ports.length + ' Up · ' +
+                  device.ports.filter(p => p.switchObserved?.collectedAt === scan.collectedAt && p.switchObserved.neighbors.length).length + ' 个口有邻居') :
+              device.ports.length + ' 个端口 · ' + (device.simulated ? '模拟 ' : '手动标记 ') + (marked ? up + ' 个 Link Up' : 'Link 未知')),
+          scan ? h('div', { className: 'md-scan-at md-muted' },
+            h('time', { dateTime: scan.collectedAt, title: collected.toLocaleString('zh-CN') },
+              deskIcon(h, 'time', 14), '上次采集 · ' + scanDate.format(collected)),
+            onRefresh && button(iconLabel('refresh', '刷新' + refreshLabel), () => onRefresh([device]), 'md-light',
+              { disabled: locked, 'aria-label': '刷新 ' + device.name + ' ' + refreshLabel }))
             : inventory.length > 0 && h('div', { className: 'md-muted' }, cards + ' 张卡 · ' + (inventory.length - cards) + ' 个空槽')),
-        h('div', { className: 'md-status' },
-          status(up ? 'up' : marked ? 'down' : 'unknown'),
-          device.discovery ? scanSummary(device) : device.ports.length + ' 个端口 · ' + (marked ? '手动标记 ' + up + ' 个 Link Up' : 'Link 未知')),
-        device.discovery && onRefresh && button('刷新卡件和端口', () => onRefresh([device]), 'md-use',
-          { disabled: locked, 'aria-label': '刷新 ' + device.name + ' 卡件和端口' }),
+        changes?.length > 0 && h('details', { className: 'md-changes' },
+          h('summary', null, '最近采集变化（' + changes.length + '）'),
+          h('ul', null, changes.map((row, i) => h('li', { key: i },
+            h('strong', null, row.name + ' · ' + row.field), row.before + ' → ' + row.after)))),
         confirm === device.id
           ? h('div', { className: 'md-row md-between md-footer' },
             h('strong', null, '确认删除设备？'), h('div', { className: 'md-row' },
@@ -288,7 +429,7 @@ export function createManualDevices(React, request) {
               disabled: locked || inUse, title: inUse ? '请先从组网中移除设备' : '删除设备', 'data-testid': 'mt-device-delete' }),
             h('div', { className: 'md-row' },
               button('编辑', () => open(device), '', { disabled: locked, 'data-testid': 'mt-device-edit' }),
-              button('加入组网', () => onBuild(device.id), 'md-use', { disabled: locked || !device.ports.length,
+              button(iconLabel('link', '加入组网'), () => onBuild(device.id), 'md-use', { disabled: locked || !device.ports.length,
                 title: !device.ports.length ? '请先在设备中插入卡件' : undefined, 'data-testid': 'mt-device-use' }))))
     }
 
@@ -304,7 +445,9 @@ export function createManualDevices(React, request) {
         port.link === 'unknown' && port.name === prefix + String(Number(start) + i).padStart(start.length, '0'))
       if (profile && occupied) return setError('切换设备类型前，请先拔出卡件。')
       setCustomCard(null)
-      change({ kind, model: reset.model, discovery: undefined, ...(pristine ? { ports: reset.ports, slots: reset.slots } : {}) })
+      setInitialProfileId('')
+      change({ kind, model: reset.model, discovery: undefined, hostDiscovery: undefined, switchDiscovery: undefined,
+        ...(pristine ? { ports: reset.ports, slots: reset.slots } : draft.hostDiscovery ? { ports: manualHostPorts(draft.ports).map(({ hostPlacement, ...p }) => p) } : { ports: manualSwitchPorts(draft.ports).map(({ hostPlacement, ...p }) => p) }) })
       if (pristine) selectSlot(null)
       setSlotForm(null)
       setRange(null)
@@ -341,9 +484,14 @@ export function createManualDevices(React, request) {
     }
 
     function modelPicker(input) {
-      if (draft.kind === 'host') return field('设备型号', h('select', {
-        value: draft.model, 'aria-label': '设备型号', disabled: locked, onChange: e => change({ model: e.target.value }),
-      }, !Object.hasOwn(hostModels, draft.model) && h('option', { value: draft.model }, draft.model || '未填写'), options(hostModels)))
+      if (draft.kind === 'host') {
+        const selected = Object.hasOwn(hostModelOptions, draft.model) ? draft.model : 'auto'
+        return h('details', { className: 'hh-correction' },
+          h('summary', null, selected !== 'auto' ? '修正识别结果 · 已手动指定机型' :
+            draft.hostDiscovery ? '修正识别结果' : '自动识别机型 · 可手动指定'),
+          field('设备型号', h('select', { value: selected, 'aria-label': '设备型号', disabled: locked,
+            onChange: e => change({ model: e.target.value }) }, options(hostModelOptions))))
+      }
       if (draft.kind === 'switch') return field('设备型号', input('设备型号', 'model', 128, '交换机型号（可选）'))
       return h(React.Fragment, null,
         field('阵列机型', h('select', { value: choosing ? '' : profile?.id ?? 'manual', 'aria-label': '阵列机型',
@@ -449,17 +597,30 @@ export function createManualDevices(React, request) {
       const label = '端口 ' + (i + 1)
       const rename = patch => change({ ports: draft.ports.map(p => p.id === port.id ? { ...p, ...patch } : p) })
       const used = reserved.has(port.id)
+      const observed = port.hostObserved
+      const fresh = observed && observed.collectedAt === draft.hostDiscovery?.collectedAt
       return h('div', { key: port.id, className: 'md-port' },
-        h('input', { value: port.name, 'aria-label': label + ' 名称', maxLength: 96, disabled: locked || used,
+        h('input', { value: port.name, 'aria-label': label + ' 名称', maxLength: 96, disabled: locked || used || !!observed,
           title: used ? '已接线，改名或移除前请先解除接线' : undefined, onChange: e => rename({ name: e.target.value }) }),
         status(port.link),
-        h('select', { value: port.link, 'aria-label': label + ' Link', disabled: locked,
+        h('select', { value: port.link, 'aria-label': label + ' Link', disabled: locked || !!observed,
           onChange: e => rename({ link: e.target.value }) }, options(linkLabels)),
         button('−', () => removePorts([port.id]), 'md-light', {
-          'aria-label': '移除' + label, title: used ? '已接线，无法移除' : '移除端口', disabled: locked || used || draft.ports.length === 1 }))
+          'aria-label': '移除' + label, title: used ? '已接线，无法移除' : '移除端口', disabled: locked || used || draft.ports.length === 1 }),
+        observed && h('span', { className: 'md-muted md-host-info' },
+          fresh ? hostInterfaceText(observed) || '本次采集' : '本次未采到 · 已保留接线位置'))
     }
 
-    function portPanel() {
+    function logicalInterfaces(rows) {
+      if (!rows?.length) return null
+      return h('details', { className: 'md-logical' },
+        h('summary', null, '逻辑接口（' + rows.length + '）'),
+        rows.map(row => h('div', { className: 'md-row', key: row.name },
+          status(row.link), h('strong', null, row.name),
+          h('span', { className: 'md-muted' }, [row.kind, hostInterfaceText(row)].filter(Boolean).join(' · ')))))
+    }
+
+    function portPanel(manualOnly = false) {
       const order = new Map(draft.ports.map((p, i) => [p.id, i]))
       const canAdd = !slot || slot.portIds.length > 0
       const rangeField = (label, key, maxLength) => field(label, h('input', { value: range[key], 'aria-label': label, maxLength, disabled: locked,
@@ -467,11 +628,12 @@ export function createManualDevices(React, request) {
       return h('div', { className: 'md-card md-column' },
         h('div', { className: 'md-row md-between' }, h('h4', null, '卡件与端口'),
           h('span', { className: 'md-muted' }, (slots.length ? occupied + ' 张卡 · ' + (slots.length - occupied) + ' 个空槽 · ' : '') +
-            draft.ports.length + ' 个端口 · 手动 Link')),
+            draft.ports.length + (draft.hostDiscovery ? ' 个端口' : ' 个端口 · 手动 Link'))),
+        !manualOnly && logicalInterfaces(draft.hostDiscovery?.logical),
         slots.length > 0 && slotPicker(),
         slotForm ? slotEditor() : slot && slotConfig(),
         !slotForm && bank.length > 0 && h('div', { className: 'md-ports', ref: ports }, bank.map(p => portRow(p, order.get(p.id)))),
-        !slotForm && bank.some(p => reserved.has(p.id)) && h('div', { className: 'md-muted' }, '已接线的端口仅可更新 Link 状态'),
+        !slotForm && bank.some(p => !p.hostObserved && reserved.has(p.id)) && h('div', { className: 'md-muted' }, '已接线的端口仅可更新 Link 状态'),
         !slotForm && h('div', { className: 'md-tools' },
           button(iconLabel('add', '添加卡件'), () => beginSlot(false), 'md-use', { disabled: locked, 'data-testid': 'mt-slot-add' }),
           button('添加空槽', () => beginSlot(true), '', { disabled: locked, 'data-testid': 'mt-slot-empty' }),
@@ -489,39 +651,74 @@ export function createManualDevices(React, request) {
       return h('form', { onSubmit: submit },
         h('div', { className: 'md-heading md-row md-between' },
           h('h3', null, existing ? '编辑设备' : '添加设备')),
-        h('div', { className: profile || choosing ? 'md-array-form' : 'md-columns' },
-          h('div', { className: 'md-card md-column' + (profile || choosing ? ' md-array-fields' : '') },
-            !profile && !choosing && h('div', { className: 'md-stage' }, manualDeviceImage(h, draft)),
+        h('div', { className: profile || choosing ? 'md-array-form' : hardware ? 'md-columns md-host-form' : 'md-columns' },
+          h('div', { className: 'md-card md-column' + (profile || choosing ? ' md-array-fields' : ' md-basic') },
+            hardware && h('div', { className: 'md-basic-title' }, deskIcon(h, 'host'), '设备信息'),
+            !profile && !choosing && !hardware && h('div', { className: 'md-stage' }, manualDeviceImage(h, draft)),
             field('设备类型', h('select', { value: draft.kind, disabled: !!existing || locked || !!customCard, 'aria-label': '设备类型',
               onChange: e => changeKind(e.target.value) }, options(kinds))),
             field('设备名称', input('设备名称', 'name', 96, kinds[draft.kind] + '名称')),
             modelPicker(input),
-            field('管理地址（可选）', input('管理地址', 'address', 255, 'IP 或主机名'))),
-          profile && Discovery && h(Discovery, { key: draft.id + profile.id, device: draft, model: profile,
+            field('管理地址（可选）', input('管理地址', 'address', 255, 'IP 或主机名')),
+            draft.kind === 'host' && HostDiscovery && h(HostDiscovery, { key: draft.id, device: draft, active, initialProfileId,
+              locked: locked || !!slotForm, change, setCollecting, goDirect: onDirect,
+              discardDefaults: !existing && !draft.hostDiscovery && !slots.length && draft.ports.length === 4 &&
+                draft.ports.every((p, i) => p.name === 'eth' + i && p.link === 'unknown') })),
+          profile && Discovery && h(Discovery, { key: draft.id + profile.id, device: draft, model: profile, initialProfileId,
             locked: locked || !!customCard, change, setCollecting, active, goDirect: onDirect }),
+          draft.kind === 'switch' && SwitchDiscovery ? h(SwitchDiscovery, {
+            key: draft.id, device: draft, active, change, manual: () => portPanel(), locked: locked || !!slotForm,
+            setCollecting, onMode: setNeedsScan, onScan: () => { setRange(null); selectSlot(null) },
+            discardDefaults: !existing && !draft.switchDiscovery && !slots.length && draft.ports.length === 4 &&
+              draft.ports.every((p, i) => p.name === '0' + (i + 1) && p.link === 'unknown'),
+          }) : hardware ? h('div', { className: 'md-column' },
+            h(HostHardware, { key: draft.id, device: draft, change, locked, renderLocate, frontImage: manualDeviceImage(h, draft) }),
+            logicalInterfaces(draft.hostDiscovery?.logical),
+            h('details', { className: 'hh-more' },
+              h('summary', null, '端口清单与手动添加'), portPanel(true))) :
           choosing ? h('div', { className: 'md-card md-empty' },
             manualDeviceImage(h, draft), h('h4', null, '选择机型后显示实际槽位'),
             h('span', { className: 'md-muted' }, '选择阵列直连配置自动采集，也可以手动装卡。')) :
-            profile ? h(DoradoEditor, { key: profile.id, model: profile, draft, reserved, locked, change, makeId: id,
+            profile ? h(DoradoEditor, { key: profile.id, model: profile, draft, reserved, locked, change, makeId: id, networks: references, devices,
               custom: customCard, setCustom: setCustomCard, setError }) : portPanel()),
+        draft.kind !== 'switch' && draft.ports.length > 0 && h(PeerEditor, { device: draft, locked, change }),
         h('div', { className: 'md-form-bottom' },
           error && h('div', { role: 'alert', className: 'md-alert' }, error),
           button('取消', () => open(null), '', { disabled: locked, 'data-testid': 'mt-device-cancel' }),
-          h('button', { type: 'submit', className: 'md-btn md-primary', disabled: locked || !!slotForm || !!customCard || choosing, 'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备')))
+          h('button', { type: 'submit', className: 'md-btn md-primary', disabled: locked || needsScan || !!slotForm || !!customCard || choosing, 'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备')))
     }
 
-    const add = button(iconLabel('add', '添加设备'), () => open(newDevice('host')), 'md-primary', { disabled: locked, 'data-testid': 'mt-device-add' })
+    const add = h('div', { className: 'md-row', style: { justifyContent: 'center' } },
+      ProfileImport && button(iconLabel('link', '从直连导入'), () => setImporting(!importing), '', { disabled: locked, 'aria-expanded': importing }),
+      button(iconLabel('add', '添加设备'), () => open(newDevice('host')), 'md-primary', { disabled: locked, 'data-testid': 'mt-device-add' }))
+    const picker = importing && h(ProfileImport, { active, locked, goDirect: onDirect, onCancel: () => setImporting(false), onPick: importDevice })
+    const words = keyOf(query).split(/\s+/).filter(Boolean)
+    const filtered = devices.filter(d => {
+      if (kindFilter && d.kind !== kindFilter) return false
+      if (!words.length) return true
+      const fields = [d.name, d.address, d.model, title(d), d.hostDiscovery?.system?.product, kinds[d.kind], ...uses(d).map(n => n.name)].join(' ').toLowerCase()
+      return words.every(word => fields.includes(word))
+    })
     return h('div', { className: 'mt-devices', ref: page },
-      h('style', null, css),
+      h('style', null, css + switchEditorCss),
       h('div', { className: 'md-page' }, draft ? form() : h(React.Fragment, null,
         error && h('div', { className: 'md-alert', role: 'alert' }, error),
         devices.length === 0
-          ? h('div', { className: 'md-empty' },
+          ? picker || h('div', { className: 'md-empty' },
             h('div', { className: 'md-gallery' }, ...['host', 'switch', 'array'].map(kind => manualDeviceImage(h, { kind, model: templates[kind].model }))),
             h('h3', null, '添加第一台设备'), h('div', { className: 'md-muted' }, '添加主机、阵列或交换机，再选择两台以上设备组网。'), add)
           : h(React.Fragment, null,
             h('div', { className: 'md-heading md-row md-between' },
-              h('div', { className: 'md-row' }, h('h3', null, '设备库'), h('span', { className: 'md-muted' }, devices.length + ' 台')), add),
-            h('div', { className: 'md-grid' }, devices.map(card))))))
+              h('div', { className: 'md-row' }, h('h3', null, '设备库'), h('span', { className: 'md-muted md-count' }, devices.length + ' 台')), add),
+            picker,
+            h('div', { className: 'md-filters', role: 'search', 'aria-label': '筛选设备' },
+              h('label', { className: 'md-search' }, deskIcon(h, 'search', 16),
+                h('input', { value: query, type: 'search', 'aria-label': '搜索设备', placeholder: '名称、管理地址、型号或组网',
+                  onChange: e => setQuery(e.target.value) })),
+              h('select', { value: kindFilter, 'aria-label': '筛选设备类型', onChange: e => setKindFilter(e.target.value) },
+                h('option', { value: '' }, '全部类型'), options(kinds)),
+              (query || kindFilter) && button('清除筛选', () => { setKindFilter(''); setQuery('') }, 'md-light')),
+            !filtered.length && h('span', { role: 'status', className: 'md-muted' }, '没有匹配的设备'),
+            h('div', { className: 'md-grid' }, filtered.map(card))))))
   }
 }

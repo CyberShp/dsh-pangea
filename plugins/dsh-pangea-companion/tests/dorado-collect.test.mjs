@@ -8,12 +8,14 @@ import path from 'node:path'
 import test from 'node:test'
 import ssh2 from 'ssh2'
 import { collectDorado } from '../src/execution/dorado-collect.js'
+import { arrayNicsCommand } from '../src/execution/array-nics.js'
+import { lacpCommand } from '../src/execution/lacp.js'
 import { EnvironmentStore } from '../src/execution/environment.js'
 import { PangeaSshRuntime } from '../src/execution/ssh.js'
 import { LiveVerificationService } from '../src/live-verification.js'
 import { environmentRouteHandler } from '../src/index.js'
 
-const commands = ['head -n 16 /proc/osp/bsp', 'anytest intfboardallinfo', 'anytest sysshowport']
+const commands = ['head -n 16 /proc/osp/bsp', 'anytest intfboardallinfo', 'anytest sysshowport', arrayNicsCommand + '\n' + lacpCommand]
 const password = 'mock-private-credential'
 // Synthetic controller output. The SSH servers below are local, with no access to physical arrays.
 const bsp = id => 'Product: Dorado\nSlot ID is ' + id + '\n'
@@ -58,7 +60,13 @@ test('Dorado 双控使用已保存的阵列 SSH，按控复用同一连接，保
   const liveVerification = new LiveVerificationService({ environments, ssh })
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const key = privateKey.export({ type: 'pkcs1', format: 'pem' })
-  const first = await server(t, key, [bsp(0), board('25G TOE'), ports])
+  const nicInfo = ['A.IOM0.P0 nic=eth0', 'B.IOM0.P0 nic=eth0', 'ARRAY_NETDEV_LIST',
+    'ARRAY_NETDEV\teth0\t02:00:00:00:09:01\tbond1',
+    ...['Bonding Mode: IEEE 802.3ad Dynamic link aggregation', 'Slave Interface: eth0', 'MII Status: up',
+      'details actor lacp pdu:', 'system mac address: 02:00:00:00:09:01', 'port number: 6', 'port state: 61',
+      'details partner lacp pdu:', 'system mac address: 02:00:00:00:09:02', 'port number: 1', 'port state: 61',
+    ].map(row => 'LACP\tbond1\t' + row)].join('\n')
+  const first = await server(t, key, [bsp(0), board('25G TOE'), ports, nicInfo])
   const second = await server(t, key, [bsp(1), board('25G RoCE'), null])
   const profiles = []
   for (const [id, node] of [['primary', first], ['secondary', second]]) {
@@ -87,13 +95,21 @@ test('Dorado 双控使用已保存的阵列 SSH，按控复用同一连接，保
   assert.equal(response.status, 200, result.error)
   assert.equal(result.status, 'ok')
   for (const node of [first, second]) {
-    assert.deepEqual(node.requests, commands)
+    assert.deepEqual(node.requests, node === first ? commands : commands.slice(0, 3))
     assert.equal(node.connections(), 1)
   }
   assert.deepEqual(result.reports.map(r => [r.controller, r.profileId, r.boards[0].boardId, r.boards[0].model]),
     [['A', 'primary', 0, '25G TOE'], ['B', 'secondary', 0, '25G RoCE']])
   assert.deepEqual(result.reports[0].ports.map(p => [p.portId, p.slotPort, p.link]),
     [['0x80001', 'A0-0', 'up'], ['0x80002', 'B0-0', 'down']])
+  const [local, remote] = result.reports[0].ports
+  assert.equal(local.nic, 'eth0')
+  assert.equal(local.mac, undefined)
+  assert.equal(local.bond, 'bond1')
+  assert.deepEqual(local.lacp, { bond: 'bond1', actorSystem: '02:00:00:00:09:01', actorPort: 6,
+    partnerSystem: '02:00:00:00:09:02', partnerPort: 1 })
+  assert.equal(remote.nic, undefined)
+  assert.equal(remote.bond, undefined)
   assert.equal(result.reports[1].ports, null)
   assert.match(result.warnings.join(), /secondary.*sysshowport/)
   assert.ok(Number.isFinite(Date.parse(result.collectedAt)))
@@ -156,6 +172,27 @@ test('已有核验锁阻止采集，前面已取的锁释放，已有锁不受�
   assert.equal(f.clients.length, 0)
   assert.deepEqual(f.liveVerification.getLocks(), before)
   f.liveVerification.releaseLocks(keys, 'in-use')
+})
+
+test('同名网卡按控制器区分，独立口补充 MAC，聚合成员缺少 LACP 时仍标记所属 bond', async () => {
+  const f = fixture(2, (i, step) => [bsp(i), board('25G'), ports,
+    ['0x80001 A0-0 nic=eth0', '0x80002 B0-0 nic=eth0', 'ARRAY_NETDEV_LIST',
+      'ARRAY_NETDEV\teth0\t02:00:00:00:00:01\t' + (i ? 'bond0' : '-')].join('\n')][step])
+  const { reports } = await collectDorado(f)
+  assert.deepEqual(reports.map(r => r.ports.map(p => p.nic)), [['eth0', undefined], [undefined, 'eth0']])
+  assert.equal(reports[0].ports[0].mac, '02:00:00:00:00:01')
+  assert.equal(reports[1].ports[1].bond, 'bond0')
+  assert.equal(reports[1].ports[1].mac, undefined)
+  assert.equal(reports[1].ports[1].lacp, undefined)
+})
+
+test('可选网口采集失败时原有卡件和链路仍可用，不回传命令或诊断原文', async () => {
+  const f = fixture(1, (_, step) => [bsp(0), board('25G'), ports, { success: false, stderr: password }][step])
+  const data = await collectDorado(f)
+  assert.equal(data.reports[0].ports[0].link, 'up')
+  assert.equal(data.reports[0].boards[0].model, '25G')
+  assert.match(data.warnings.join(), /物理网口与 Bond4 信息/)
+  assert.doesNotMatch(JSON.stringify(data), /mock-private-credential|ARRAY_NETDEV|_path/)
 })
 
 test('控制器不明时跳过，重复指向同一控时不混用。单条命令超时仍返回另一条结果', async () => {

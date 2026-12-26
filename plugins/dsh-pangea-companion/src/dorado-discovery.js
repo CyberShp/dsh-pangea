@@ -33,7 +33,11 @@ function groupReports(reports, warnings) {
       warnings.push(key + ' 在不同控制器的回显不一致，' + (local ? '采用本控结果。' : '本次暂不更新。'))
       if (!local) continue
     }
-    group(p.controller, p.boardId).ports.push({ portId: p.portId, slotPort: key, linkStatus: p.linkStatus })
+    const macs = new Set(list.map(row => row.port.mac).filter(Boolean))
+    if (macs.size > 1) warnings.push(key + ' 在不同控制器的 MAC 不一致，跳过此端口的 MAC 匹配。')
+    group(p.controller, p.boardId).ports.push({ portId: p.portId, slotPort: key, linkStatus: p.linkStatus,
+      ...(local && p.nic && { nic: p.nic, ...(p.bond && { bond: p.bond }), ...(p.lacp && { lacp: p.lacp }) }),
+      ...(macs.size === 1 && { mac: [...macs][0] }) })
   }
   for (const group of groups.values()) group.ports.sort((a, b) => portIndex(a) - portIndex(b))
   return [...groups.values()].sort((a, b) => a.source.localeCompare(b.source, 'en', { numeric: true }))
@@ -123,7 +127,13 @@ export function mergeDorado(device, result, profiles, makeId = createId) {
   const byId = new Map(device.ports.map(p => [p.id, p]))
   const mapped = new Map(device.slots.map(s => [previousSource(s, byId), s.name]))
   const target = source => matrix ? mapped.get(source) : source[0] + '.IOM' + source.slice(1)
-  const discovery = { collectedAt: result.collectedAt, controllers, profiles: profiles.map(({ id, ip }) => ({ id, ip })) }
+  // Profiles stay in the chosen order. A sorted list of responding controllers
+  // is not an SSH mapping, especially if one controller did not respond.
+  const owners = new Map(result.reports.map(row => [row.profileId, row.controller]))
+  const discovery = {
+    collectedAt: result.collectedAt, controllers,
+    profiles: profiles.map(({ id, ip }) => ({ id, ip, ...(owners.has(id) && { controller: owners.get(id) }) })),
+  }
   // Preserve existing socket identities and wiring when a command is partial,
   // a controller is offline or the card was removed. Never keep a stale green LED.
   const ports = device.ports.map(p => p.observed ? { ...p, link: 'unknown' } : p)
@@ -154,6 +164,6 @@ export function scanDorado(request, device, profiles, signal) {
     throw new Error('所选连接中需包含设备的管理地址。')
   }
   return request('/api/pangea-companion/environments', {
-    method: 'POST', body: JSON.stringify({ action: 'collect_dorado', profiles }), signal,
+    method: 'POST', body: JSON.stringify({ action: 'collect_dorado', profiles: profiles.map(({ id, ip }) => ({ id, ip })) }), signal,
   }).then(result => mergeDorado(device, result, profiles))
 }

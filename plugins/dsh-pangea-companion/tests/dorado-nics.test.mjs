@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { arrayNicsCommand, arrayNicInventory, mapArrayNics } from '../src/execution/array-nics.js'
+import { parsePorts } from '../src/execution/dorado-output.js'
+import { parseStage0Snapshot } from '../src/live-verification.js'
+import { doradoDevice } from '../src/dorado-catalog.js'
+import { mergeDorado } from '../src/dorado-discovery.js'
+
+const addr = '02:00:00:00:00:01'
+const output = ['PortID Slot-Port Link_Status', '0x01 A0-0 LINK_UP', '0x02 A0-1 LINK_UP', '0x01 B0-0 LINK_UP'].join('\n')
+const ports = parsePorts(output)
+const map = (...lines) => [...mapArrayNics('A', ports, lines.join('\n'))]
+
+test('真机核验与阵列网卡使用同一物理位置解析，复用同名网卡时按控隔离', () => {
+  for (const row of ['CTE0.IOM0.P0 nic=eth0', 'A.IOM0.P0 dev=eth0', '0x01 A0-0 LINK_UP eth0',
+    'ctrl=0 slot=0 port=0 nic=eth0', 'CTE0.A.IOM0.P0 eth0', 'ctrl=A;slot=0;port=0;nic=eth0;state=up']) {
+    const snap = parseStage0Snapshot(['PANGEA_PREFLIGHT_OK', '---PANGEA_SNAP_BEGIN---',
+      'ARRAY_PORT:' + row, '---PANGEA_SNAP_END---'].join('\n'))
+    const p = snap.port_map.find(item => item.kind === 'array_port')
+    assert.equal(p?.controller, '0', row)
+    assert.equal(p?.nic, 'eth0', row)
+    assert.deepEqual(map('B0-0 nic=eth0', row, row), [['A0-0', p.nic]], row)
+  }
+  assert.deepEqual(map('port_id=0x02 ctrl=A nic=ens4f0'), [['A0-1', 'ens4f0']])
+  assert.deepEqual(map('port_id=A.IOM0.P1 nic=eth2'), [['A0-1', 'eth2']])
+  assert.deepEqual(map('A0-0 nic=eth0', 'A0-1 nic=eth10'), [['A0-0', 'eth0'], ['A0-1', 'eth10']])
+})
+
+test('不按端口顺序猜测，不把逻辑口、跨控、重复、前缀近似或不存在的 NIC 当作计数来源', () => {
+  for (const line of ['IOM0.P0 nic=eth1', 'B0-0 nic=eth1', 'id=eth1 A0-0', 'A0-0', 'A0-0 eth0.101',
+    'A0-0 nic=eth0@bond0', 'A0-0 nic=bond0', 'A0-0 dev=vlan100', 'A0-0 nic=eth1 dev=eth2',
+    'A0-0 nic=eth0 nic=eth1', 'A0-0 eth0 eth1', 'A0-0 nic=eth1/bad', 'A0-01junk nic=eth1',
+    'A0-0 ctrl=B nic=eth1', 'A0-0 portid=0x02 nic=eth1', 'A0-0 port=1 nic=eth1', 'A0-0 nic=eth0.200',
+    'A0-0 B0-0 nic=eth0', 'A.IOM0.P0 B0-0 nic=eth0']) {
+    assert.deepEqual(map(line), [], line)
+  }
+  assert.deepEqual(map('A0-0 nic=eth0', 'A0-1 nic=eth0'), [])
+  assert.deepEqual(map('A0-0 nic=eth1', 'A0-0 nic=eth0'), [])
+  assert.deepEqual(map('A0-0 nic=eth1', 'ARRAY_NETDEV_LIST', 'ARRAY_NETDEV\teth10\t' + addr + '\t-'), [])
+})
+
+test('仅用本控独立口唯一 MAC 补足网口，聚合成员、重复 MAC、冲突回显不回退', () => {
+  const source = structuredClone(ports)
+  source[0].mac = addr
+  const sys = (...lines) => [...mapArrayNics('A', source, ['ARRAY_NETDEV_LIST', ...lines].join('\n'))]
+  const one = 'ARRAY_NETDEV\teth1\t' + addr + '\t-'
+  assert.deepEqual(sys(one), [['A0-0', 'eth1']])
+  assert.deepEqual(sys(one, 'ARRAY_NETDEV\teth2\t' + addr + '\t-'), [])
+  assert.deepEqual(sys(one, 'A0-0 nic=eth1', 'A0-0 nic=eth2'), [])
+  assert.deepEqual(sys(one, 'ARRAY_NETDEV\teth2\t02:00:00:00:00:02\t-', 'A0-0 nic=eth2'), [])
+  assert.deepEqual(sys('ARRAY_NETDEV\teth1\t' + addr + '\tbond0'), [])
+  assert.deepEqual(sys(one, 'LACP\tbond1\tSlave Interface: eth1'), [])
+  source[1].mac = addr
+  assert.deepEqual(sys(one), [])
+})
+
+test('物理口与 master 采集只读本地模拟 sysfs，忽略 VLAN 和 VF，不依赖已配置 IP', { skip: process.platform === 'win32' }, t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'array-nics-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const name of ['eth0', 'eth1', 'eth2']) {
+    mkdirSync(path.join(root, name, 'device'), { recursive: true })
+    writeFileSync(path.join(root, name, 'address'), addr + '\n')
+  }
+  mkdirSync(path.join(root, 'eth2/device/physfn'))
+  mkdirSync(path.join(root, 'eth0.42'))
+  symlinkSync('../bond4', path.join(root, 'eth1/master'))
+  const script = 'anytest() { echo "A0-0 nic=eth0"; echo "A0-1 nic=eth1"; }\n' +
+    arrayNicsCommand.replaceAll('/sys/class/net', '"$FIXTURE"')
+  const run = spawnSync('sh', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH, FIXTURE: root } })
+  assert.equal(run.status, 0, run.stderr)
+  assert.doesNotMatch(run.stdout, /eth2|eth0\.42/)
+  const inv = arrayNicInventory('A', ports, run.stdout)
+  assert.deepEqual([...inv.nics], [['A0-0', 'eth0'], ['A0-1', 'eth1']])
+  assert.deepEqual([...inv.masters], [['eth1', 'bond4']])
+  assert.equal(inv.physical.get('eth0'), addr)
+})
+
+test('Dorado 重采只保留本控当前网口证据，跨控带回的名称不覆盖，断开后不沿用历史成员', () => {
+  const d = { ...doradoDevice('5000-v6-nvme'), name: 'Dorado', id: 'd', kind: 'array' }
+  const profile = { id: 'a', ip: '192.0.2.40' }
+  const merge = (device, data, stamp) => mergeDorado(device, {
+    collectedAt: stamp, reports: [{ controller: 'A', profileId: 'a', ports: data }],
+  }, [profile]).device
+  const lacp = { bond: 'bond2', actorSystem: addr, actorPort: 2, partnerSystem: '02:00:00:00:00:02', partnerPort: 8 }
+  const first = merge(d, ports.map(p => ({ ...p, nic: 'eth' + p.index, bond: 'bond2', lacp })), '2026-12-26T06:00:00Z')
+  const local = first.ports.find(p => p.name === 'A.IOM0.P0')
+  assert.deepEqual(local.observed.lacp, lacp)
+  assert.equal(local.observed.nic, 'eth0')
+  assert.equal(first.ports.find(p => p.name === 'B.IOM0.P0').observed.nic, undefined)
+  const again = merge(first, ports, '2026-12-26T06:01:00Z')
+  const fresh = again.ports.find(p => p.id === local.id).observed
+  for (const field of ['nic', 'lacp', 'bond']) assert.equal(fresh[field], undefined)
+})

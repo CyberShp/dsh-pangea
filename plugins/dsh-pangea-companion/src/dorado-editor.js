@@ -1,3 +1,4 @@
+import { switchPortText } from './switch-discovery.js'
 import { doradoCards, doradoDevice, doradoProfile, doradoSetCard } from './dorado-catalog.js'
 import { doradoPanel, doradoPanelCss } from './dorado-panel.js'
 
@@ -23,23 +24,36 @@ export function fitDorado(device, modelId, makeId) {
 // Wiring can outlive a scan. Keep older observations for inspection, but
 // never light a socket from an earlier or manual observation after a refresh.
 function fresh(device, item) {
-  return !device.discovery || Boolean(item.observed?.collectedAt && item.observed.collectedAt === device.discovery.collectedAt)
+  return !device.discovery || Boolean(!device.discovery.failedAt && item.observed?.collectedAt && item.observed.collectedAt === device.discovery.collectedAt)
 }
 
 export function displayPortLink(device, port) {
+  if (device.switchDiscovery) return !device.switchDiscovery.failedAt && port.switchObserved?.collectedAt === device.switchDiscovery.collectedAt
+    ? port.switchObserved.link : 'unknown'
+  if (port.hostObserved) return !device.hostDiscovery?.failedAt && device.hostDiscovery?.collectedAt === port.hostObserved.collectedAt ? port.hostObserved.link : 'unknown'
   return fresh(device, port) ? port.link : 'unknown'
 }
 
 export function portObservationText(device, port) {
+  if (device.switchDiscovery) return switchPortText(device, port)
+  if (port.hostObserved) {
+    const host = port.hostObserved
+    return !device.hostDiscovery?.failedAt && device.hostDiscovery?.collectedAt === host.collectedAt
+      ? ['采集', port.hostPlacement?.slot || host.slot, port.hostPlacement?.portName || host.portName, host.name !== port.name && host.name,
+        host.model, host.wwpn, host.lldpNeighbor && 'LLDP 缓存 ' + (host.lldpNeighbor.systemName || host.lldpNeighbor.chassisId) + ' / ' + host.lldpNeighbor.portId,
+        host.link.toUpperCase(), host.speedMbps && host.speedMbps + ' Mbps', host.bond, ...host.ips].filter(Boolean).join(' · ')
+      : '本次未采到 · 旧记录'
+  }
   const observation = port.observed
   const current = fresh(device, port)
   if (!observation) {
     if (port.link === 'unknown') return 'Link 未知'
-    const manual = '手动 ' + (port.link === 'up' ? 'Up' : 'Down')
+    const manual = (device.simulated ? '模拟 ' : '手动 ') + (port.link === 'up' ? 'Up' : 'Down')
     return current ? manual : '本次未知 · 原' + manual
   }
   return [current ? '采集' : '本次未知 · 旧记录', observation.slotPort,
-    'PortId ' + observation.portId, observation.linkStatus || 'Link 未知'].join(' · ')
+    'PortId ' + observation.portId, observation.nic, observation.bond, observation.lacp && 'LACP 端口 ' + observation.lacp.actorPort,
+    observation.linkStatus || 'Link 未知'].filter(Boolean).join(' · ')
 }
 
 export function cardObservation(device, slot) {
@@ -66,24 +80,27 @@ export const doradoEditorCss = doradoPanelCss + `
   .mt-devices .md-array-form .md-column { min-width:0; }
   .mt-devices .md-array-panel { display:grid; grid-template-columns:minmax(0,1fr); row-gap:14px; min-width:0; }
   .mt-devices .md-array-panel .md-row { min-width:0; }
-  .mt-devices .md-faces { display:flex; gap:3px; padding:3px; background:#eff3f2; border-radius:8px; }
+  .mt-devices .md-faces { display:flex; gap:3px; padding:3px; background:#edf2f7; border-radius:8px; }
   .mt-devices .md-faces .md-btn { background:transparent; border:1px solid transparent; min-height:29px; padding:4px 9px; font-size:12px; }
-  .mt-devices .md-faces .md-btn[aria-pressed=true] { background:white; color:#086453; border-color:#d8e2df; border-radius:6px; }
+  .mt-devices .md-faces .md-btn[aria-pressed=true] { background:white; color:#06746f; font-weight:600; border-color:#dce5ef; border-radius:6px; box-shadow:0 1px 3px #1e374815; }
   .mt-devices .dp-grid .dp-cell { min-height:61px; }
   .mt-devices .md-bay { display:flex; flex-direction:column; justify-content:center; gap:5px; min-width:0; align-items:center;
-    border:1px solid #74888c; border-radius:2px; background:#516267; color:#f2f7f7; cursor:pointer; line-height:1.3;
+    border:1px solid #777a7c; border-radius:3px; background:linear-gradient(95deg,#bcbec0,#e1e2e3 22%,#cccdce 90%,#b0b1b3);
+    box-shadow:inset 0 1px white,0 1px #5557; color:#464b51; cursor:pointer; line-height:1.3;
     padding:6px 4px; overflow:hidden; font-family:inherit; font-size:12px; }
-  .mt-devices .md-bay:enabled:hover,.mt-devices .md-bay:focus-visible { border-color:#82dcc7; }
-  .mt-devices .md-bay[data-filled=true] { color:#22383b; background:#d3dedf; border-color:#aababc; }
-  .mt-devices .md-bay[aria-pressed=true] { border-color:#7ce8cb; box-shadow:inset 0 0 0 2px #7ce8cb; background:#235b55; color:#fff; }
-  .mt-devices .md-bay[data-filled=true][aria-pressed=true] { color:#11473c; background:#d3f2e8; box-shadow:inset 0 0 0 2px #31ba99; }
+  .mt-devices .md-bay:not([data-filled=true]) .md-bay-name { border-radius:2px; padding:1px 6px; color:white; background:#727577; }
+  .mt-devices .md-bay[data-filled=true] { color:#22262a; background:linear-gradient(#fdfdfd,#e6e7e8 85%,#ccc); }
+  .mt-devices .md-bay:enabled:hover,.mt-devices .md-bay:focus-visible { border-color:#137469; }
+  .mt-devices .md-bay[aria-pressed=true] { border-color:#087e79; box-shadow:inset 0 0 0 1px #087e79; background:#ebfaf7; color:#163c39; }
   .mt-devices .md-bay-name { display:flex; justify-content:center; gap:6px; max-width:100%; overflow:hidden; white-space:nowrap; }
   .mt-devices .md-bay-name span { text-overflow:ellipsis; overflow:hidden; }
   .mt-devices .md-bay-state { max-width:100%; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; font-size:11px; }
-  .mt-devices .md-sockets { display:flex; flex-wrap:wrap; justify-content:center; gap:3px; max-width:100%; }
-  .mt-devices .md-sockets i { display:block; width:20px; height:13px; border:1px solid #8fa3a7; border-radius:2px; background:#172529; box-shadow:inset 0 -2px #415357; }
-  .mt-devices .md-sockets i[data-link=up] { box-shadow:inset 0 -3px #41db8e; }
-  .mt-devices .md-sockets i[data-link=down] { box-shadow:inset 0 -3px #eca041; }
+  .mt-devices .md-sockets { display:flex; flex-wrap:wrap; justify-content:center; gap:7px; max-width:100%; }
+  .mt-devices .md-sockets i { position:relative; display:block; width:20px; height:13px; border:1px solid #aab7c5; border-radius:2px; background:linear-gradient(#09131d 55%,#1b2936); box-shadow:inset 0 1px 2px #000b; }
+  .mt-devices .md-sockets i:before { content:""; position:absolute; bottom:1px; left:2px; width:13px; height:3px; background:repeating-linear-gradient(90deg,#e1b666 0 1px,transparent 1px 2px); }
+  .mt-devices .md-sockets i:after { content:""; position:absolute; right:-4px; top:-3px; width:6px; height:6px; border:1px solid #97a9b9; border-radius:50%; background:#182838; }
+  .mt-devices .md-sockets i[data-link=up]:after { background:#54e7aa; border-color:#182838; box-shadow:0 0 5px #51edac99; }
+  .mt-devices .md-sockets i[data-link=down]:after { background:#575b60; border-color:#575b60; height:3px; border-radius:2px; }
   .mt-devices .dp-matrix .md-bay { min-height:115px; }
   .mt-devices .dp-matrix .md-sockets { flex-direction:column; }
   .mt-devices .dp-matrix .md-bay-name { flex-direction:column; max-width:100%; }
@@ -96,18 +113,17 @@ export const doradoEditorCss = doradoPanelCss + `
   .mt-devices .md-port-chip { background:#f3f6f5; border:1px solid #dce6e1; display:inline-flex; gap:7px; align-items:center; max-width:100%; flex-wrap:wrap;
     padding:7px 10px; border-radius:6px; font-size:12px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
   .mt-devices .md-port-chip[data-wired=true] { color:#165e50; background:#e2f4ec; }
-  .mt-devices .md-port-chip .md-led[data-link=down] { background:#bb600e; border-color:#bb600e; height:4px; }
   .mt-devices .md-port-chip .md-muted { min-width:0; white-space:normal; overflow-wrap:anywhere; }
-  .mt-devices .md-drive-face { display:flex; border-radius:4px; gap:2px; background:#26383c; padding:7px 18px; }
-  .mt-devices .md-drive { flex:1; min-width:0; min-height:132px; text-align:center; font:12px/2 monospace; background:#5a6d72; color:#f5fbfc; }
-  .mt-devices .md-drive::after { content:""; display:block; height:90px; background:radial-gradient(#17292d 1px, transparent 1.5px) center/5px 5px; border-top:4px solid #9fb1b3; }
+  .mt-devices .md-drive-face { display:flex; border-radius:4px; gap:2px; background:#18283d; padding:7px 18px; }
+  .mt-devices .md-drive { flex:1; min-width:0; min-height:132px; text-align:center; font:12px/2 monospace; background:#405269; color:#f5fbfc; }
+  .mt-devices .md-drive::after { content:""; display:block; height:90px; background:radial-gradient(#152335 1px, transparent 1.5px) center/5px 5px; border-top:4px solid #9fb1b3; }
   @container(max-width:900px){.mt-devices .md-array-fields { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }}
   @container(max-width:510px){.mt-devices .md-array-fields { grid-template-columns:minmax(0,1fr); }}
 `
 
 export function createDoradoEditor(React) {
   const h = React.createElement
-  return function DoradoEditor({ model, draft, reserved, locked, change, makeId, custom, setCustom, setError }) {
+  return function DoradoEditor({ model, draft, reserved, locked, change, makeId, custom, setCustom, setError, networks = [], devices = [] }) {
     const [front, setFront] = React.useState(false)
     const byName = new Map(draft.slots.map(s => [s.name, s]))
     const byId = new Map(draft.ports.map(p => [p.id, p]))
@@ -139,9 +155,24 @@ export function createDoradoEditor(React) {
       setError('')
     }
     function install(name, card) {
-      if (locked || byName.get(name).portIds.some(id => reserved.has(id))) return
+      if (locked) return
       try {
         const next = doradoSetCard(draft, name, card, makeId)
+        const retained = new Set(next.ports.map(p => p.id))
+        const lost = byName.get(name).portIds.filter(id => reserved.has(id) && !retained.has(id))
+        if (lost.length) {
+          const details = networks.flatMap(n => n.links.flatMap(({ a, b }) => {
+            const end = [a, b].find(e => e.deviceId === draft.id && lost.includes(e.portId))
+            if (!end) return []
+            const peer = end === a ? b : a
+            const device = devices.find(d => d.id === peer.deviceId)
+            const port = device?.ports.find(p => p.id === peer.portId)
+            return ['「' + n.name + '」' + byId.get(end.portId).name + ' ↔ ' +
+              [device?.name, port?.name].filter(Boolean).join(' ')]
+          }))
+          return setError('新卡不含已接线的端口，请先改接' +
+            (details.length ? details.join('、') : '草稿中的 ' + lost.map(id => byId.get(id).name).join('、')) + '。')
+        }
         if (new Set(next.ports.map(p => p.name.toLowerCase())).size !== next.ports.length) {
           return setError('该槽位的端口名与已有端口重复，请检查独立端口。')
         }
@@ -185,8 +216,8 @@ export function createDoradoEditor(React) {
     const station = selected && h('div', { className: 'md-row' },
       h('label', { className: 'md-field' }, '卡件型号',
         h('select', { value: custom ? 'custom' : existing?.id || (chosen.present ? 'original' : ''),
-          'aria-label': '卡件型号', disabled: locked || wired, onChange: e => setCard(e.target.value) },
-        h('option', { value: '' }, draft.discovery && !chosen.present ? '未确认' : '空槽'),
+          'aria-label': '卡件型号', disabled: locked, onChange: e => setCard(e.target.value) },
+        h('option', { value: '', disabled: wired }, draft.discovery && !chosen.present ? '未确认' : '空槽'),
         !existing && chosen.present && h('option', { value: 'original', disabled: true }, chosen.label),
         doradoCards.map(c => h('option', { key: c.id, value: c.id }, c.label + ' · ' + c.count + ' 口')),
         h('option', { value: 'custom' }, '其他卡件…'))),
@@ -200,7 +231,7 @@ export function createDoradoEditor(React) {
         button('取消自定义', () => setCustom(null))) :
         h(React.Fragment, null, oppositeSlot(),
           chosen.present && button('拔出卡件', () => install(picked, null), { disabled: locked || wired })),
-      wired && h('span', { className: 'md-muted' }, '已接线，换卡前请先移除相关接线。'))
+      wired && h('span', { className: 'md-muted' }, '换卡保留同槽同名端口的接线，灯态待重新采集。'))
     return h('section', { className: 'md-card md-array-panel', 'aria-label': 'Dorado 机框' },
       h('div', { className: 'md-row md-between' },
         h('div', null, h('h4', null, model.label),

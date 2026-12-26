@@ -1,6 +1,19 @@
 // Shared by the live verification and fault injection workspaces. All artwork
 // is local and decorative. Task state comes only from the visible labels.
 const paths = {
+  server: 'M4 3h16q1 0 1 1v6H3V4q0-1 1-1ZM3 14h18v6q0 1-1 1H4q-1 0-1-1ZM6.5 6.5h.1m-.1 11h.1m7.4-11h3m-3 11h3',
+  array: 'M3 6C3 1.5 21 1.5 21 6S3 10.5 3 6Zm0 0v12c0 4.5 18 4.5 18 0V6M3 12c0 4.5 18 4.5 18 0',
+  switch: 'M3 5h18q1 0 1 1v12q0 1-1 1H3q-1 0-1-1V6q0-1 1-1Zm3 5h12m-3-2.5L18 10l-3 2.5M18 14H6m3-2.5L6 14l3 2.5',
+  topology: 'M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4',
+  save: 'M4 3h13l4 4v13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM7 3v6h9V3M7 21v-8h10v8',
+  undo: 'M8 5 3 10l5 5M3 10h11a6 6 0 0 1 6 6v2',
+  fit: 'M3 9V4h5M16 4h5v5M21 15v5h-5M8 20H3v-5M8 9h8v6H8z',
+  minus: 'M5 12h14',
+  panel: 'M4 4h16q1 0 1 1v14q0 1-1 1H4q-1 0-1-1V5q0-1 1-1Zm5 0v16',
+  cable: 'M5 3v4m4-4v4M3 7h8v2a4 4 0 0 1-8 0ZM7 13v2a4 4 0 0 0 4 4h2a4 4 0 0 0 4-4v-4m-4 0h8V7a4 4 0 1 0-8 0Zm2 0v3m4-3v3',
+  cursor: 'M4 3l6 17 2.9-7.1L20 10 4 3Zm9 10 7 7',
+  pen: 'M4 16 16 4l4 4L8 20l-5 1 1-5Zm10-10 4 4',
+  checked: 'M5 12l4.5 4.5L19 7',
   add: 'M12 5v14M5 12h14',
   back: 'M20 12H4m6-6-6 6 6 6',
   arrow: 'M4 12h16m-6-6 6 6-6 6',

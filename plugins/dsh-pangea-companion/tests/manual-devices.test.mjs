@@ -73,7 +73,8 @@ deviceTest('独立录入主机、阵列和交换机，切换类型不覆盖自�
       assert.equal(item.ports[0].link, kind === 'switch' ? 'up' : 'unknown')
       assert.equal(new Set(item.ports.map(p => p.id)).size, 4)
     }
-    assert.match(find('.md-grid').textContent, /FusionServer Pro/)
+    assert.match(find('.md-grid').textContent, /通用主机/)
+    assert.doesNotMatch(find('.md-grid').textContent, /FusionServer Pro/)
     assert.match(find('.md-grid').textContent, /OceanStor Dorado 6000/)
     assert.match(find('.md-grid').textContent, /手动标记 1 个 Link Up/)
     await click('加入组网')
@@ -321,7 +322,7 @@ deviceTest('高端 H/L 槽位支持未收录卡件，切换机型时不误删板
     assert.equal(field('阵列机型').value, '3000-v6-sas')
   })
 
-deviceTest('旧阵列选机型补齐空槽，已接端口的名称、ID 和状态均保留，禁止直接换卡',
+deviceTest('旧阵列选机型补齐空槽，已接端口的名称、ID 和状态均保留，可选择同名口换卡',
   async ({ mount, actions, field, find, input, click }) => {
     const ports = [{ id: 'p', name: 'B.IOM1.P0', link: 'down' }]
     actions.devices = [{ id: 'a', kind: 'array', name: '旧设备', address: '', model: 'OceanStor', ports }]
@@ -331,10 +332,39 @@ deviceTest('旧阵列选机型补齐空槽，已接端口的名称、ID 和状�
     await click('编辑')
     await input('阵列机型', '5000-v6-nvme')
     await click('选择 B.IOM1')
-    assert.equal(field('卡件型号').disabled, true)
+    assert.equal(field('卡件型号').disabled, false)
     assert.match(find('.md-port-tags').textContent, /已接线/)
     await click('保存设备')
     assert.deepEqual(actions.devices[0].ports, ports)
     assert.equal(actions.devices[0].slots.length, 12)
     assert.deepEqual(actions.devices[0].slots[7].portIds, ['p'])
+  })
+
+deviceTest('已接线四口卡可换双口卡，复用 P0 与 P1；占用 P3 时指出具体组网和对端',
+  async ({ mount, actions, field, find, input, click }) => {
+    const { doradoDevice, doradoSetCard } = await import('../src/dorado-catalog.js')
+    const array = doradoSetCard({ id: 'd', name: '双控阵列', kind: 'array', address: '',
+      ...doradoDevice('5000-v6-nvme') }, 'B.IOM1', '25g-toe')
+    const host = { id: 'h', name: '测试主机', kind: 'host', address: '', model: '',
+      ports: [0, 1].map(i => ({ id: 'e' + i, name: 'ens2f' + i, link: 'unknown' })) }
+    const wire = (p, i) => ({ a: { deviceId: 'h', portId: host.ports[i].id },
+      b: { deviceId: 'd', portId: array.ports[p].id } })
+    const group = (name, p) => ({ id: 'n' + p, name, deviceIds: ['h', 'd'], links: [wire(0, 0), wire(p, 1)] })
+    actions.devices = [array, host]
+    actions.networks = [group('正常组网', 1), group('另一套组网', 3)]
+    await mount()
+    await click('编辑')
+    await click('选择 B.IOM1')
+    await input('卡件型号', '100g-eth')
+    assert.match(find('.md-alert').textContent, /另一套组网.*B.IOM1.P3.*测试主机 ens2f1/)
+    assert.equal(field('卡件型号').value, '25g-toe')
+    await click('取消')
+    actions.networks.pop()
+    await mount()
+    await click('编辑')
+    await click('选择 B.IOM1')
+    await input('卡件型号', '100g-eth')
+    await click('保存设备')
+    assert.deepEqual(actions.devices[0].ports.map(p => p.id), array.ports.slice(0, 2).map(p => p.id))
+    assert.equal(actions.devices[0].slots.find(s => s.name === 'B.IOM1').type, '100G ETH')
   })

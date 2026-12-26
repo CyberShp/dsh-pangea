@@ -6,24 +6,30 @@ export const doradoPanelCss = `
   @container(max-width:519px) { .dp-scroll .dp-pan { display:block; } }
   @container(max-width:759px) { .dp-scroll .dp-pan.dp-wide { display:block; } }
   .dp-rack { display:grid; grid-template-columns:minmax(0,1fr); gap:5px; min-width:var(--dp-min-width,520px);
-    background:#35454b; padding:5px; border:1px solid #27363b; box-shadow:inset 0 0 0 1px #718287; border-radius:5px; }
+    background:linear-gradient(#a7a9ab,#d4d6d7 45%,#a7aaac 50%,#d1d2d3 55%,#a5a7a9);
+    padding:9px; border:1px solid #66696d; border-radius:5px; box-shadow:inset 0 0 0 2px #f0f1f1,inset 0 0 0 4px #9b9d9f,0 1px 2px #12191f1c; }
   .dp-rack.dp-matrix { min-width:var(--dp-min-width,760px); }
-  .dp-tier { display:flex; align-items:stretch; gap:4px; min-width:0; }
-  .dp-tier+.dp-tier { border-top:2px solid #192b2f; padding-top:5px; }
-  .dp-grid { flex:1 1 0; min-width:0; display:grid; align-items:stretch; gap:3px; }
+  .dp-tier { display:flex; align-items:stretch; gap:7px; min-width:0; }
+  .dp-tier+.dp-tier { border-top:2px solid #4a4c4e; padding-top:5px; }
+  .dp-grid { flex:1 1 0; min-width:0; display:grid; align-items:stretch; gap:5px 7px; }
   .dp-cell { min-width:0; display:grid; grid-template-columns:minmax(0,1fr); position:relative; }
   .dp-label,.dp-fixed,.dp-power { display:flex; flex-direction:column; flex-shrink:0; align-items:center;
-    justify-content:space-evenly; background:#495e65; color:#eef4f3; border-radius:2px; text-align:center; gap:5px;
+    justify-content:space-evenly; background:linear-gradient(100deg,#d4d5d6,#f0f0f0 37%,#dadbdc 88%,#cacbcd); border:1px solid #737678; color:#292e33;
+    box-shadow:inset 0 1px white,0 1px #5557; border-radius:2px; text-align:center; gap:5px;
     padding:6px 2px; font:500 11px/1.3 "Segoe UI","Microsoft YaHei UI",sans-serif; }
-  .dp-label { width:25px; font-size:16px; justify-content:space-between; background:#61767a; }
-  .dp-label::before,.dp-label::after { content:""; background:#243338; width:7px; height:7px; border-radius:50%; box-shadow:0 1px #a9b5b8; }
+  .dp-label { width:30px; font-size:17px; font-weight:700; justify-content:space-between; background:linear-gradient(90deg,#adadae,#e0e0e0 47%,#bcbdbe); }
+  .dp-label::before,.dp-label::after { content:""; background:linear-gradient(40deg,#808183 42%,#393b3d 42% 55%,#9d9e9f 55%); width:7px; height:7px; border-radius:50%; box-shadow:0 1px #fff,0 -1px #444; }
   .dp-fixed { width:17%; min-width:80px; max-width:160px; }
-  .dp-admin { display:flex; gap:4px; justify-content:center; width:100%; }
-  .dp-admin i { width:22%; max-width:21px; height:14px; border:1px solid #a5b7bc; border-radius:1px;
-    background:#15252a; box-shadow:inset 0 -3px #30474c; }
-  .dp-power { width:10%; max-width:96px; min-width:53px; color:#d4e2e4; }
-  .dp-fan { flex:none; width:32px; height:32px; border-radius:50%; border:2px solid #90a5a8;
-    background:radial-gradient(circle,#263539 0 22%,transparent 24%),repeating-conic-gradient(#182628 0deg 33deg,#84999c 34deg 43deg,#182628 44deg 45deg); }
+  .dp-admin { display:flex; gap:7px; justify-content:center; width:100%; }
+  .dp-admin i { width:22%; max-width:21px; height:14px; border:1px solid #dcdede; border-radius:1px;
+    background:repeating-linear-gradient(90deg,#bba475 0 1px,transparent 1px 2px) center bottom 2px / 70% 2px no-repeat,#101113;
+    box-shadow:0 0 0 1px #495055,inset 0 -2px #393a3c; }
+  .dp-admin i:last-child { box-shadow:0 0 0 1px #495055,0 -3px #95ab49,inset 0 -2px #393a3c; }
+  .dp-power { width:10%; max-width:96px; min-width:53px; }
+  .dp-fan { flex:none; width:75%; max-width:49px; aspect-ratio:1; position:relative; border:2px solid #b0b0b1;
+    border-radius:5px; box-shadow:0 0 0 1px #646568,inset 0 0 5px #000;
+    background:linear-gradient(45deg,transparent 46%,#acadae 47%,#eee 52%,transparent 53%),linear-gradient(-45deg,transparent 46%,#adaeb0 47%,#eee 52%,transparent 53%),#17181a; }
+  .dp-fan:after { content:""; position:absolute; left:-4%; top:41%; width:108%; height:16%; border:1px solid #6a6b6d; border-radius:2px; background:linear-gradient(#f7f7f7,#9b9b9b); }
   .dp-matrix .dp-fixed { width:38px; min-width:38px; }
   .dp-matrix .dp-admin { flex-direction:column; align-items:center; }
   .dp-matrix .dp-admin i { width:19px; }

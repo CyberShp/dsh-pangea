@@ -327,4 +327,4 @@ export class EnvironmentStore {
   }
 }
 
-export { normalizeRecordForStorage as normalizeEnvironment }
+export { normalizeRecordForStorage as normalizeEnvironment, normalizeEndpointForStorage, redactEndpoint, resolveEndpointSecret }

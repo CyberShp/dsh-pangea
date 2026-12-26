@@ -26,6 +26,11 @@ import { createLaunchLogStore } from './launch-log.js'
 import { createAcpSettingsStore } from './acp-settings.js'
 import { discoverAgentModels, requireAgentModel, requireExternalAnalysisProvider } from './agent-models.js'
 import { EnvironmentStore } from './execution/environment.js'
+import { SwitchProfileStore } from './execution/switch-profiles.js'
+import { collectSwitch } from './execution/switch-collect.js'
+import { collectHost } from './execution/host-collect.js'
+import { hostLights, identifyHostPort, stopHostLight } from './execution/host-identify.js'
+import { probeDirect } from './execution/direct-probe.js'
 import { collectDorado } from './execution/dorado-collect.js'
 import { verificationNetworks, guardNetworkEdit } from './execution/verification-networks.js'
 import { ManualTopologyStore } from './execution/manual-topology.js'
@@ -415,20 +420,26 @@ export async function manualTopologyRouteHandler(req, res, store, liveVerificati
   try {
     if (req.method === 'POST') await guardNetworkEdit(store, input, liveVerification?.getLocks?.() || {})
     const snapshot = req.method === 'GET' ? await store.read() : await store.save(input)
-    return json(res, 200, { status: 'ok', ...snapshot })
+    const { lights } = await hostLights(liveVerification?.ssh)
+    return json(res, 200, { status: 'ok', ...snapshot, ...(lights.length && { lights }) })
   } catch (error) {
     const known = error.statusCode === 400 || error.statusCode === 409
     return json(res, known ? error.statusCode : 500, { status: 'error', error: known ? error.message : '读写设备与接线数据失败，请检查本地文件及权限' })
   }
 }
 
-export async function environmentRouteHandler(req, res, store, ssh, liveVerification = null) {
+export async function environmentRouteHandler(req, res, store, ssh, liveVerification = null, profiles = new SwitchProfileStore(store)) {
   if (!sameOriginBrowserRequest(req)) return json(res, 403, { status: 'error', error: 'same-origin-browser-request-required' })
   try {
     if (req.method === 'GET') {
+      const query = new URL(req.url || ENVIRONMENT_API_PATH, 'http://localhost').searchParams
+      if (query.get('switch_profiles') === '1') return json(res, 200, { status: 'ok', profiles: await profiles.list() })
+      if (query.get('host_lights') === '1') {
+        return json(res, 200, { status: 'ok', ...await hostLights(ssh) })
+      }
       const environments = await store.list()
       const response = { status: 'ok', environments, locks: liveVerification?.getLocks?.() ?? {} }
-      if (liveVerification?.topology && new URL(req.url || ENVIRONMENT_API_PATH, 'http://localhost').searchParams.get('include_networks') === '1') {
+      if (liveVerification?.topology && query.get('include_networks') === '1') {
         try {
           response.networks = verificationNetworks(await liveVerification.topology.read(), environments)
         } catch {
@@ -439,19 +450,40 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
     }
     if (req.method === 'POST') {
       const input = await requestJson(req)
-      if (input?.action === 'collect_dorado') {
-        if (Object.keys(input).some(k => k !== 'action' && k !== 'profiles')) {
-          return json(res, 400, { status: 'error', error: '采集只接受已保存的阵列连接。' })
+      if (input.action === 'save_switch_profile') {
+        return json(res, 200, { status: 'ok', profile: await profiles.save(input, liveVerification?.topology) })
+      }
+      if (input.action === 'delete_switch_profile') {
+        return json(res, 200, { status: 'ok', removed: await profiles.remove(input.id, liveVerification?.topology) })
+      }
+      if (input?.action === 'stop_host_light') return json(res, 200, { status: 'ok', ...await stopHostLight(ssh, input.id) })
+      const identify = input?.action === 'identify_host_port'
+      const probe = input?.action === 'probe_direct'
+      const host = identify || input?.action === 'collect_host'
+      const isSwitch = input?.action === 'collect_switch'
+      if (probe || host || isSwitch || input?.action === 'collect_dorado') {
+        const role = host ? '主机' : isSwitch ? '交换机' : '阵列'
+        const keys = probe ? ['action', 'revision', 'deviceIds', 'hostId', 'portIds'] : identify ? ['action', 'profile', 'nic', 'bdf', 'seconds'] : ['action', host || isSwitch ? 'profile' : 'profiles']
+        if (Object.keys(input).some(k => !keys.includes(k))) {
+          return json(res, 400, { status: 'error', error: identify || probe ? '请选择已采集的主机物理网口。' : '采集只接受已保存的' + role + '连接。' })
         }
         const abort = new AbortController()
         const cancel = () => { if (!res.writableEnded) abort.abort() }
         res.on?.('close', cancel)
         try {
-          const result = await collectDorado({ profiles: input.profiles, environments: store, ssh, liveVerification, signal: abort.signal })
+          if (isSwitch) {
+            const result = await collectSwitch({ profiles, ssh, profile: input.profile, signal: abort.signal })
+            return json(res, 200, { status: 'ok', ...result })
+          }
+          const common = { environments: store, ssh, liveVerification, signal: abort.signal }
+          const result = probe ? await probeDirect({ ...common, input })
+            : identify ? await identifyHostPort({ ...common, profile: input.profile, nic: input.nic, bdf: input.bdf, seconds: input.seconds })
+            : host ? await collectHost({ ...common, profile: input.profile })
+            : await collectDorado({ ...common, profiles: input.profiles })
           return json(res, 200, { status: 'ok', ...result })
         } catch (error) {
           const known = [400, 409, 502, 504].includes(error.statusCode)
-          return json(res, known ? error.statusCode : 502, { status: 'error', error: known ? error.message : '采集失败，请检查阵列 SSH 连接和命令权限。' })
+          return json(res, known ? error.statusCode : 502, { status: 'error', error: known ? error.message : probe ? '直连探测未完成，请检查主机与阵列连接。' : identify ? '闪灯失败，请检查主机 SSH 连接。' : '采集失败，请检查' + role + ' SSH 连接和命令权限。' })
         } finally {
           res.removeListener?.('close', cancel)
         }
@@ -2930,6 +2962,7 @@ export function apply(ctx, config = {}) {
   acpSettings.loadIntoEnvironment()
   const launchLocks = new Set()
   const environments = new EnvironmentStore()
+  const switchProfiles = new SwitchProfileStore(environments)
   const topology = new ManualTopologyStore()
   const ssh = new PangeaSshRuntime(environments)
   const liveVerification = new LiveVerificationService({
@@ -3015,7 +3048,7 @@ export function apply(ctx, config = {}) {
   const disposeExportRoute = ctx.webServer.register({ kind: 'exact', path: EXPORT_API_PATH, handler: exportRouteHandler })
   const disposeDiagnosticBundleRoute = ctx.webServer.register({ kind: 'exact', path: DIAGNOSTIC_BUNDLE_API_PATH, handler: diagnosticBundleRouteHandler })
   const disposeLaunchLogRoute = ctx.webServer.register({ kind: 'exact', path: LAUNCH_LOG_API_PATH, handler: (req, res) => launchLogRouteHandler(req, res, launchLogs) })
-  const disposeEnvironmentRoute = ctx.webServer.register({ kind: 'exact', path: ENVIRONMENT_API_PATH, handler: (req, res) => environmentRouteHandler(req, res, environments, ssh, liveVerification) })
+  const disposeEnvironmentRoute = ctx.webServer.register({ kind: 'exact', path: ENVIRONMENT_API_PATH, handler: (req, res) => environmentRouteHandler(req, res, environments, ssh, liveVerification, switchProfiles) })
   const disposeTopologyRoute = ctx.webServer.register({ kind: 'exact', path: MANUAL_TOPOLOGY_API_PATH, handler: (req, res) => manualTopologyRouteHandler(req, res, topology, liveVerification) })
   const disposeLiveVerificationRoute = ctx.webServer.register({ kind: 'exact', path: LIVE_VERIFICATION_API_PATH, handler: (req, res) => liveVerificationRouteHandler(req, res, liveVerification, faultInjection, ctx) })
   const disposeAcpSettingsRoute = ctx.webServer.register({ kind: 'exact', path: ACP_SETTINGS_API_PATH, handler: (req, res) => acpSettingsRouteHandler(req, res, acpSettings, ctx) })

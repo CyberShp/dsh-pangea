@@ -33,6 +33,16 @@ export function fullPortName(name, slot) {
   return slot + ' · ' + name
 }
 
+// Presentation only. A corrected slot must not change the stable identities
+// used to save existing links. The Linux name stays last for path selection.
+export function endpointLabel(port, slot) {
+  const seen = port.hostObserved
+  const bay = port.hostPlacement?.slot || seen?.slot || slot
+  const name = seen?.name || port.name
+  const label = port.hostPlacement?.portName || seen?.portName
+  return label && label !== name ? [bay, label, name].filter(Boolean).join(' · ') : fullPortName(name, bay)
+}
+
 // Controller names are taken from the inventory, never from the enclosure
 // model. Unqualified custom ports remain usable alongside assigned cards.
 export function slotBanks(device) {

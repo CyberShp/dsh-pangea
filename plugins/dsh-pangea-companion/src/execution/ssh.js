@@ -321,7 +321,7 @@ export class PangeaSshRuntime {
     })
   }
 
-  async start(alias, command, { ownerId = null, guard = false, host = null } = {}) {
+  async start(alias, command, { ownerId = null, guard = false, host = null, terminalInterrupt = false } = {}) {
     if (guard) {
       const check = checkDangerousCommand(command)
       if (check.blocked) throw new Error(check.reason)
@@ -337,7 +337,7 @@ export class PangeaSshRuntime {
         }
         let complete
         const done = new Promise(doneResolve => { complete = doneResolve })
-        const job = { job_id: jobId, owner_id: ownerId, alias, client, stream, stdout: '', stderr: '', running: true, exit_code: null, error: undefined, started_at: new Date().toISOString(), done }
+        const job = { job_id: jobId, owner_id: ownerId, alias, client, stream, terminalInterrupt, stdout: '', stderr: '', running: true, exit_code: null, error: undefined, started_at: new Date().toISOString(), done }
         stream.on('data', chunk => { job.stdout = append(job.stdout, chunk) })
         stream.stderr.on('data', chunk => { job.stderr = append(job.stderr, chunk) })
         stream.once('close', code => {
@@ -384,10 +384,17 @@ export class PangeaSshRuntime {
     return this.snapshot(job)
   }
 
+  forget(jobId) {
+    if (this.jobs.get(jobId)?.running === false) this.jobs.delete(jobId)
+  }
+
   async stop(jobId) {
     const job = this.jobs.get(jobId)
     if (!job) throw new Error(`background job not found: ${jobId}`)
     if (job.running) {
+      // An interactive PTY can deliver Ctrl+C even on hosts that ignore the
+      // SSH signal request. Only opt-in identify sessions use this fallback.
+      if (job.terminalInterrupt) { try { job.stream.write('\x03') } catch {} }
       try { job.stream.signal('INT') } catch {}
       job.stopped = true
       await Promise.race([job.done, new Promise(resolve => setTimeout(resolve, 1000))])

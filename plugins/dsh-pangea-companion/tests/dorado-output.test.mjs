@@ -77,9 +77,12 @@ test('sysshowport 单行多字段、键值块、列顺序变化及缺少 link_st
     'No001 PortID=0x00A2\nNo001 Slot-Port = B0-0\nNo001 link_status=LINK_UP',
     'PortId 0x00A2   slot-port B0-0   link_status LINK_UP',
     '| slot-port | link_status | PortID |\n| B0-0 | LINK_UP | 0x00A2 |',
-    'slot-port   MAC                portID    link_status\nB0-0        00:0a:12:34:56:78  0x00A2    LINK_UP',
     'PortId\tSlot-Port\tLINK_STATUS\n0x00A2\tB00-00\t\x1b[32mLINK_UP\x1b[0m',
   ]) assert.deepEqual(parsePorts(sample), [expected])
+  for (const sample of [
+    'slot-port   MAC                portID    link_status\nB0-0        00:0a:12:34:56:78  0x00A2    LINK_UP',
+    'PortId: 0x00A2, slot-port: B0-0, link_status: LINK_UP, MAC Address: 000a-1234-5678',
+  ]) assert.deepEqual(parsePorts(sample), [{ ...expected, mac: '00:0a:12:34:56:78' }])
   const rows = parsePorts('PortID: 1\nslot-port: A0-0\nRunningState: LINK_UP\nPortID: 2\nslot-port: A0-1\nlink_status=LINK_DOWN')
   assert.deepEqual(rows.map(p => p.link), ['unknown', 'down'])
   assert.equal(rows.warnings.length, 1)

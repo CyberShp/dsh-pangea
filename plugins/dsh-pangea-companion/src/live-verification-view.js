@@ -1,7 +1,7 @@
 import { liveIssue, liveProcess, processCss, processDetail, processTrack, unmetCases } from './verification-process.js'
 import { deskCss, deskEmpty, deskIcon, useDeskMarker } from './verification-workspace-ui.js'
 import { verificationDeviceArt } from './verification-device-art.js'
-import { verificationEnvironmentsUrl, verificationOptions, verificationWiring, useVerificationNetwork } from './verification-networks-view.js'
+import { verificationEnvironmentsUrl, verificationOptions, verificationWiring, networkRecovery, useVerificationNetwork } from './verification-networks-view.js'
 import { createManualTopology } from './manual-topology-view.js'
 import { bindingSummary, requestReturnSummary } from './verification-evidence.js'
 import { analysisExecutionState, loadAnalysisAgentModels } from './agent-model-selection.js'
@@ -42,6 +42,13 @@ function environmentHolder(locks, env) {
   return locks['env:' + env.id] || (env.host?.ip && locks[env.host.ip]) || (env.array?.ip && locks[env.array.ip]) ||
     alias(env.host?.legacy_alias || env.host_alias) || alias(env.array?.legacy_alias || env.array_alias) ||
     Object.values(locks).find(holder => holder?.environment_id && holder.environment_id === env.id) || null
+}
+
+function networkSummary(task) {
+  const check = task.cleanup?.network_check
+  if (check?.status === 'changed') return '网络仍有变化'
+  if (check?.status === 'unknown') return '网络复查未采全'
+  return ''
 }
 
 function taskOverview(task) {
@@ -343,41 +350,102 @@ function formatEndpointDataSummary(ep) {
 
 // These are hints for one launch, separate from saved SSH endpoints and allowed resources.
 const TASK_HINT_FIELDS = [
+  ['host_nic', '主机业务网口', 'host', '如 ens2f0'],
+  ['host_ip', '主机业务 IP', 'host'],
+  ['controller', '目标控制器', 'array', '如 A 控'],
+  ['array_port', '阵列业务端口', 'array', '如 A.IOM0.P0'],
+  ['array_ip', '阵列业务 IP', 'array'],
   ['array_model', '阵列型号', 'array'],
   ['firmware_version', '阵列固件版本', 'array'],
-  ['controller', '目标控制器', 'array', '如 0 控'],
-  ['array_port', '阵列业务端口', 'array', '如 0控1槽0口'],
-  ['array_ip', '阵列业务 IP', 'array'],
-  ['host_ip', '主机业务 IP', 'host'],
-  ['host_nic', '主机业务网口', 'host', '如 ens2f0'],
   ['resources', '已有业务资源', null, '如存储池、LUN、文件系统的名称或 ID'],
   ['notes', '其他环境信息', null, '如组网方式、已有挂载关系'],
 ]
 
-function useTaskHints(React, env, task, busy) {
+const routeFields = ['controller', 'array_port', 'array_ip', 'host_nic', 'host_ip']
+const commonHints = edits => Object.fromEntries(Object.entries(edits).filter(([key]) => !routeFields.includes(key)))
+
+function controllerLetter(value) {
+  const id = /^([A-D0-3])(?:\s*控)?$/i.exec(value?.trim())?.[1]
+  return id && ('ABCD'[id] || id.toUpperCase())
+}
+
+function portController(value) {
+  const token = /^(?:(?:CTE|CT|CTRL_?)?([A-D0-3])\.IOM\d+\.P\d+|([A-D])\d+-\d+|([A-D0-3])控\d+槽\d+口)$/i.exec(value?.trim())
+  return token && controllerLetter(token[1] || token[2] || token[3])
+}
+
+// A new logical interface changes only the host-side arguments. Keep edits
+// to the array and test resources while the physical route stays the same.
+function retainedHints(draft, scope, pathKey, hostKey) {
+  if (draft?.scope !== scope) return {}
+  if (draft.pathKey !== pathKey) return commonHints(draft.values)
+  if (draft.hostKey === hostKey) return draft.values
+  const { host_nic, host_ip, ...other } = draft.values
+  return other
+}
+
+function useTaskHints(React, env, task, busy, { defaults, pathKey, hostKey, deviceScope }) {
   const h = React.createElement
-  const scope = JSON.stringify([env?.id, env?.array?.ip, env?.host?.ip, ...task])
+  const scope = JSON.stringify([deviceScope || [env?.id, env?.array?.ip, env?.host?.ip], ...task])
   const [draft, setDraft] = React.useState(null)
-  React.useEffect(() => setDraft(null), [scope])
+  // Forget old overrides when the target changes, including A → B → A.
+  React.useEffect(() => setDraft(prev => {
+    if (prev?.scope !== scope) return null
+    if (prev.pathKey === pathKey && prev.hostKey === hostKey) return prev
+    return { scope, pathKey, hostKey, values: retainedHints(prev, scope, pathKey, hostKey) }
+  }), [scope, pathKey, hostKey])
   if (!env) return { fields: null }
-  const values = draft?.scope === scope ? draft.values : {}
+  const retained = retainedHints(draft, scope, pathKey, hostKey)
+  const values = { ...defaults, ...retained }
+  function update(key, value) {
+    const next = { ...retained, [key]: value }
+    if (defaults && key === 'host_nic') {
+      // An address inferred for the old NIC is not a default for a new one.
+      const nic = value.trim()
+      const match = defaults.host_candidates?.find(row => row.nic === nic)
+      if (nic === defaults.host_nic) delete next.host_ip
+      else next.host_ip = match?.ips.length === 1 ? match.ips[0] : ''
+    } else if (defaults && key === 'array_port') {
+      const owner = portController(value)
+      if (owner && owner !== controllerLetter(values.controller)) next.controller = owner
+    } else if (defaults && key === 'controller') {
+      const owner = portController(values.array_port)
+      const id = controllerLetter(value)
+      if (owner && id && owner !== id) next.array_port = ''
+    }
+    setDraft({ scope, pathKey, hostKey, values: next })
+  }
+  const overrides = defaults && routeFields.filter(key => (values[key] || '') !== (defaults[key] || ''))
+    .map(key => values[key] || '已清空' + TASK_HINT_FIELDS.find(([field]) => field === key)[1]).join(' · ')
   const fields = TASK_HINT_FIELDS.filter(([, , node]) => !node || env[node])
   const hints = Object.fromEntries(fields.filter(([key]) => values[key]?.trim()).map(([key]) => [key, values[key].trim()]))
   const count = Object.keys(hints).length
+  const group = (role, title) => {
+    const rows = fields.filter(([, , node]) => node === role)
+    if (!rows.length) return null
+    return h('div', { role: 'group', 'aria-label': title, key: title,
+      style: { marginTop: 8, borderTop: '1px solid #dce3e9', paddingTop: 8 } },
+    h('strong', { style: { fontSize: 13 } }, title),
+    h('div', { className: 'pangea-lv-grid', style: { marginTop: 5, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 150px), 1fr))' } },
+      rows.map(([key, label, node, placeholder]) => h('label', { key, className: 'pangea-lv-field', style: { minWidth: 0, marginBottom: 0 } },
+        h('span', null, label, defaults?.[key] && !Object.hasOwn(retained, key) &&
+          h('small', { style: { marginInlineStart: 6, color: '#166455' } }, '已带入')),
+        h(node ? 'input' : 'textarea', {
+          'aria-label': label, autoComplete: 'off', disabled: Boolean(busy), placeholder,
+          maxLength: node ? 128 : 1000, value: values[key] || '',
+          onChange: e => update(key, e.target.value),
+        })))))
+  }
   return {
     payload: count ? hints : undefined,
     fields: h('details', { key: scope, style: { margin: '6px 0' }, 'data-testid': 'task-hints' },
       h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, '本次核验条件（选填）',
-        h('small', { style: { fontWeight: 400, color: '#5e6773' } }, count ? `已填 ${count} 项` : '留空按需探测')),
-      h('small', null, '仅用于本次任务。业务 IP 每栏填一个地址，不带掩码，请避开管理地址。'),
-      h('div', { className: 'pangea-lv-grid', style: { marginTop: 6 } },
-        fields.map(([key, label, node, placeholder]) => h('label', { key, className: 'pangea-lv-field' },
-          h('span', null, label),
-          h(node ? 'input' : 'textarea', {
-            'aria-label': label, autoComplete: 'off', disabled: Boolean(busy), placeholder,
-            maxLength: node ? 128 : 1000, value: values[key] || '',
-            onChange: e => setDraft({ scope, values: { ...values, [key]: e.target.value } }),
-          }))))),
+        h('small', { style: { fontWeight: 400, color: '#5e6773' } }, count ? `已填 ${count} 项` : '留空按需探测'),
+        overrides && h('small', { style: { marginInlineStart: 8, color: '#91581c', overflowWrap: 'anywhere' } }, '手动调整 · ' + overrides)),
+      overrides && h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy),
+        onClick: () => setDraft({ scope, pathKey, hostKey, values: commonHints(retained) }) }, '恢复目标路径参数'),
+      h('small', null, defaults ? '已带入目标路径，可以修改。' : '仅用于本次任务。', '业务 IP 每栏填一个地址，不带掩码，请避开管理地址。'),
+      group('host', '测试主机'), group('array', '存储阵列'), group(null, '业务资源与说明')),
   }
 }
 
@@ -548,14 +616,22 @@ function renderCaseAttempt(h, task, transcript, selectedKeys = null) {
   const runningTarget = task.targets?.find(t => t.target_key === progress?.target_key) ||
     (task.targets?.length === 1 ? task.targets[0] : null)
   const summary = progress?.message || (task.status === 'preflight' ? '正在核对环境和用例条件' : '正在执行用例，等待业务回执')
-  return h('div', { className: 'pangea-case-attempt', 'data-testid': 'case-attempt' },
+  const wiring = verificationWiring(h, task.environment?.network, null, task.task_hints)
+  return h('div', { className: 'pangea-case-attempt', 'data-testid': 'case-attempt',
+    style: wiring && !active ? { marginTop: 12, borderTop: '1px solid #dce3e9', paddingTop: 10 } : undefined },
     h('div', { role: 'status' }, h('strong', null, taskStatusLabel(task)),
       ' · ', [task.environment?.name || '环境未记录', task.environment?.host_ip, task.environment?.array_ip].filter(Boolean).join(' · '),
       task.created_at ? ' · ' + new Date(task.created_at).toLocaleString() : '',
       active ? ' · ' + [task.targets?.length > 1 && (runningTarget?.title || progress?.target_key), caseVariantLabel(runningTarget, progress),
         stepLabel && !summary.includes(stepLabel) && stepLabel, summary,
         stepLabel && caseStepAction(runningTarget, progress.step_index)].filter(Boolean).join(' · ') : ''),
-    verificationWiring(h, task.environment?.network),
+    wiring && !active && task.environment.network.paths
+      ? h('details', { style: { marginTop: 5 } },
+        h('summary', { style: { cursor: 'pointer' } }, '核验时的路径 · ',
+          [task.task_hints?.host_nic || task.environment.network.paths.target.host_nic || task.environment.network.paths.target.host_physical_nic,
+            task.task_hints?.array_port || task.environment.network.paths.target.array_port].filter(Boolean).join(' → ')), wiring)
+      : wiring,
+    networkRecovery(h, task.cleanup?.network_check),
     task.error ? h('div', { role: 'alert', className: 'pangea-lv-banner danger' }, task.error) : null,
     changed ? h('div', { role: 'alert', className: 'pangea-lv-banner warn' },
       post.process_alive === false ? '恢复检查未找到原进程，请核对环境。' : '恢复检查发现进程已变化，请核对环境。') : null,
@@ -565,7 +641,11 @@ function renderCaseAttempt(h, task, transcript, selectedKeys = null) {
       const target = task.targets?.find(t => t.target_key === row.target_key)
       const variant = caseVariantLabel(target, row)
       const variantIndex = row.variant_index ?? target?.variant_index
-      const recovery = failed ? '失败' : !changed && task.cleanup?.status === 'ok' && row.cleanup_verified === true ? '已核实' : '未确认'
+      const networkCheck = task.cleanup?.network_check
+      const recovery = failed ? '失败' : networkCheck?.status === 'changed'
+        ? (task.targets?.length > 1 ? '批次结束后网络仍有变化' : '网络仍有变化') :
+        !changed && (!networkCheck || networkCheck.status === 'unchanged') &&
+        task.cleanup?.status === 'ok' && row.cleanup_verified === true ? '已核实' : '未确认'
       const steps = row.steps || []
       const ids = [...new Set([...(row.evidence_command_ids || []), ...(row.coverage?.evidence_command_ids || []),
         ...steps.flatMap(step => step.evidence_command_ids || [])])]
@@ -629,7 +709,7 @@ export function createCaseVerificationPanel(React) {
     const network = useVerificationNetwork(React, { network: networks.find(n => n.id === envId),
       environments, busy, refresh: reload, request: apiRequest, error: snapshot?.network_error })
     const selected = network.env || environments.find(env => env.id === envId) || (!envId && available === 1 ? environments[0] : null)
-    const hints = useTaskHints(React, selected, [cwd, dataRoot, runId, keys, current?.id], busy)
+    const hints = useTaskHints(React, selected, [cwd, dataRoot, runId, keys, current?.id], busy, network)
     const chooseEnvironment = networks.length || environments.length > 1 || (environments.length && !selected)
     const holder = environmentHolder(snapshot?.locks, selected)
     const providers = (snapshot?.providers || []).filter(p => p.registered && p.available !== false)
@@ -722,6 +802,7 @@ export function createCaseVerificationPanel(React) {
       setFailure('')
       try {
         await apiRequest(LIVE_API, { method: 'POST', body: JSON.stringify(body) })
+        if (!active) network.remember?.()
       } catch (error) {
         // An interrupted response may have followed a successful launch.
         // Reconcile with the server before offering a new attempt. Never replay.
@@ -1133,11 +1214,13 @@ export function createLiveVerificationWorkspace(React) {
       // Keep only rows changed during a concurrent summary read.
       lastDetail.current.set(task.id, ticket)
       const { id, name, status, mode, created_at, updated_at, run_id, fault_injection_task_id, fault_injection_build_id } = task
+      const check = task.cleanup?.network_check
       const row = { id, name, status, mode, created_at, updated_at, run_id, fault_injection_task_id, fault_injection_build_id,
         environment: { id: task.environment?.id || task.environment_id, name: task.environment?.name || task.environment_name,
           host_ip: task.environment?.host_ip, array_ip: task.environment?.array_ip },
         execution_stage: task.execution_stage, cancelling: task.cancelling, failure_stage: task.failure_stage, error: task.error, not_met_count: unmetCases(task),
-        cleanup: task.cleanup ? { status: task.cleanup.status, post_check: task.cleanup.post_check } : undefined,
+        cleanup: task.cleanup ? { status: task.cleanup.status, post_check: task.cleanup.post_check,
+          ...(check && { network_check: { status: check.status, checked: check.checked, unknown: check.unknown } }) } : undefined,
         pending_sync_count: pendingCount(task), outcome_summary: String(taskOverview(task)).slice(0, 240), progress: task.progress }
       setTasks(prev => prev.some(item => item.id === task.id)
         ? prev.map(item => item.id === task.id ? row : item)
@@ -1511,7 +1594,7 @@ export function createLiveVerificationWorkspace(React) {
       environments, busy, refresh: environmentRead.refresh, request: apiRequest, error: networkError })
     const selectedEnv = network.env || environments.find(e => e.id === createForm.environment_id)
     const hints = useTaskHints(React, selectedEnv, [querySuffix, subView, lastDraftReq.current,
-      createForm.mode, createForm.run_id, createForm.fault_injection_key], busy)
+      createForm.mode, createForm.run_id, createForm.fault_injection_key], busy, network)
     const handleStartVerification = async () => {
       setBusy(true); setError(''); setNotice('')
       try {
@@ -1564,6 +1647,7 @@ export function createLiveVerificationWorkspace(React) {
           }
         }
         const res = await apiRequest('/api/pangea-companion/live-verification', { method: 'POST', body: JSON.stringify(payload) })
+        network.remember?.()
         const stamp = ++sequence
         acceptLocks(res.locks, stamp)
         acceptTask(res.task, stamp)
@@ -2115,7 +2199,8 @@ export function createLiveVerificationWorkspace(React) {
               ACTIVE_STATUSES.has(activeTask.status) ? h('button', { type: 'button', className: 'lv-btn danger', disabled: busy, onClick: () => void handleCancelActive() }, '停止并清理') : null,
               h('button', { type: 'button', className: 'lv-btn', disabled: busy || detailRead.loading, onClick: detailRead.refresh }, '刷新'),
               h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, backToDesk ? '返回执行工作台' : '返回列表'))),
-          !isCase && verificationWiring(h, activeTask.environment?.network),
+          !isCase && verificationWiring(h, activeTask.environment?.network, null, activeTask.task_hints),
+          !isCase && networkRecovery(h, activeTask.cleanup?.network_check),
           processDetail(React, progressModel, taskStatusLabel(activeTask), { kind: 'live', monitor: true, visible, stale: Boolean(detailRead.error), task: activeTask, transcript }),
           activeTask.error ? h('div', { className: 'pangea-lv-banner danger' },
             h('div', { style: { minWidth: 0 } },
@@ -2335,7 +2420,7 @@ export function createLiveVerificationWorkspace(React) {
       if (filter === 'issues' && !liveIssue(task)) return false
       if (filter && !['active', 'archive', 'saved', 'pending', 'issues'].includes(filter) && task.status !== filter) return false
       return !query || [task.name, task.id, task.environment?.name, task.run_id, task.fault_injection_task_id,
-        task.fault_injection_build_id, taskModeLabel(task), taskOverview(task)].join(' ').toLowerCase().includes(query)
+        task.fault_injection_build_id, taskModeLabel(task), taskOverview(task), networkSummary(task)].join(' ').toLowerCase().includes(query)
     })
     const previewTask = taskTable.rows.find(row => row.id === previewTaskId) || taskTable.rows[0]
     // Keep the same native disclosures mounted as the user scans the queue.
@@ -2365,7 +2450,9 @@ export function createLiveVerificationWorkspace(React) {
         h('div', { className: 'lv-group lv-overview vd-panel' },
           h('section', { className: 'lv-outcome vd-result', 'data-tone': tone },
             h('div', { key: task.id, role: 'status', 'aria-atomic': true },
-              h('h3', null, status, pending ? h('span', { className: 'pangea-lv-pill warn' }, '待回填 ' + pending + ' 条') : null),
+              h('h3', null, status,
+                networkSummary(task) && h('span', { className: 'pangea-lv-pill warn' }, networkSummary(task)),
+                pending ? h('span', { className: 'pangea-lv-pill warn' }, '待回填 ' + pending + ' 条') : null),
               summary !== '—' && summary !== status ? h('p', { key: process.step?.join('-'), className: summary.length > 16 ? 'vd-copy' : undefined }, summary) : null),
             h('button', { type: 'button', className: 'vd-action', onClick: () => openDetail(task.id) }, action, deskIcon(h, 'arrow', 16)),
             processTrack(React, process, { kind: 'live', task, visible, env, stale: Boolean(summaryRead.error), monitor: Boolean(task.execution_stage), url: urlFor('activity', { verify_id: task.id }) })),
@@ -2405,7 +2492,7 @@ export function createLiveVerificationWorkspace(React) {
                         h('td', { className: 'lv-entry-info' },
                           h('button', { type: 'button', className: 'lv-preview', 'data-preview': true, 'aria-pressed': selected,
                             'aria-label': '预览 ' + (task.name || task.id), onClick: pick },
-                          [liveProcess(task).title || taskStatusLabel(task), pendingCount(task) ? '待回填 ' + pendingCount(task) + ' 条' : null, task.environment?.name || taskModeLabel(task)].filter(Boolean).join(' · '))))
+                          [liveProcess(task).title || taskStatusLabel(task), networkSummary(task), pendingCount(task) ? '待回填 ' + pendingCount(task) + ' 条' : null, task.environment?.name || taskModeLabel(task)].filter(Boolean).join(' · '))))
                     })))), taskTable.pager),
           previewTask ? renderTaskPreview(previewTask) : tasks.length
             ? deskEmpty(h, 'live', '没有匹配的核验任务', '试试其他关键词，或清空筛选。') : null)
@@ -2733,11 +2820,11 @@ export function createLiveVerificationWorkspace(React) {
       notice ? h('div', { role: 'status', className: 'pangea-lv-banner good' }, notice) : null)
     if (standaloneEnvironments) return h('section', { className: 'pangea-lv vd-workspace lv-environments', 'data-testid': 'environment-management-workspace' },
       h('style', null, LV_CSS + deskCss),
-      h('header', { className: 'vd-bar' }, h('h2', null, '环境管理'),
+      h('header', { className: 'vd-bar' }, h('h2', null, deskIcon(h, 'topology', 20), '环境管理'),
         h('div', { className: 'vd-tabs', role: 'group', 'aria-label': '环境管理视图' },
           [['devices', '设备管理'], ['networks', '环境组网']].map(([key, label]) =>
             h('button', { type: 'button', key, 'aria-pressed': environmentPane === key,
-              onClick: () => setEnvironmentPane(key) }, label))),
+              onClick: () => setEnvironmentPane(key) }, deskIcon(h, key === 'devices' ? 'server' : 'cable', 16), label))),
         h('div', { className: 'vd-tools' },
           h('button', { type: 'button', className: 'vd-subtle', 'aria-pressed': !manual,
             onClick: () => setEnvironmentPane('direct') }, deskIcon(h, 'host'), '直连配置'),

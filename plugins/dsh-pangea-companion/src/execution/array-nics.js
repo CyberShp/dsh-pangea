@@ -1,0 +1,179 @@
+import { physicalMac } from '../switch-discovery.js'
+
+export function normalizeNicName(raw) {
+  return String(raw || '').trim().replace(/:$/, '').replace(/@.*$/, '')
+}
+
+export function normalizeSnapIp(raw) {
+  let ip = String(raw || '').trim().replace(/\/\d+$/, '')
+  if (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(ip)) ip = ip.slice(7)
+  return ip
+}
+
+export function isIgnoredIp(raw) {
+  const ip = normalizeSnapIp(raw)
+  if (!ip) return true
+  const lower = ip.toLowerCase()
+  return lower.startsWith('127.') || lower === '::1' || lower.startsWith('fe80:')
+}
+
+export function normalizeControllerId(raw) {
+  const s = String(raw ?? '').trim().toUpperCase()
+  if (!s) return ''
+  if (/^\d+$/.test(s)) return String(Number(s))
+  const code = s.charCodeAt(0)
+  if (s.length === 1 && code >= 65 && code <= 72) return String(code - 65)
+  return s.toLowerCase()
+}
+
+// Shared with Stage-0 verification. The latter also accepts logical IDs and
+// unqualified ports for display. Those cannot identify a physical interface.
+export function parseArrayPortLine(rawBody, physical = false) {
+  const text = String(rawBody || '').trim()
+  if (!text) return null
+  const kv = {}
+  for (const m of text.matchAll(/\b(id|port_?id|logical_port|nic|dev|ip|ips|state|link|ctrl|slot|port)=([^\s,;|]+)/gi)) {
+    const key = m[1].toLowerCase()
+    if (physical && kv[key] && kv[key] !== m[2]) return null
+    kv[key] = m[2]
+  }
+  let logicalId = kv.id || kv.port_id || kv.logical_port || ''
+  let ctrl = kv.ctrl ? normalizeControllerId(kv.ctrl) : ''
+  let slot = kv.slot !== undefined ? String(Number(kv.slot)) : ''
+  let port = kv.port !== undefined ? String(Number(kv.port)) : ''
+
+  const full = /(?<![\w.])(?:CTE\d+\.(?=[A-D]\.))?(?:(?:CTE|CT|ENG|SP|CTRL_?|CONTROLLER_?|(?=[A-D]))([0-9A-D])\.)?(?:(?:IOM|HBA|ETH|SLOT|MOD)(\d+)\.)?P(\d+)\b(?!\.\w)/i
+  const short = /(?<![\w.-])([A-D])(\d+)-(\d+)(?=$|[\s,;|])/i
+  const address = full.exec(text) || short.exec(text)
+  if (address) {
+    if (physical && ((ctrl && address[1] && ctrl !== normalizeControllerId(address[1])) ||
+        (slot && address[2] && slot !== String(Number(address[2]))) ||
+        (port && port !== String(Number(address[3]))))) return null
+    if (physical) {
+      const rest = text.replace(address[0], ' ')
+      if (short.test(rest) || full.test(rest)) return null
+    }
+    logicalId ||= address[0].toUpperCase()
+    ctrl ||= normalizeControllerId(address[1])
+    if (!slot && address[2] !== undefined) slot = String(Number(address[2]))
+    if (!port) port = String(Number(address[3]))
+  }
+  if (!logicalId && slot !== '' && port !== '') {
+    logicalId = ctrl !== '' ? `CTE${ctrl}.IOM${slot}.P${port}` : `IOM${slot}.P${port}`
+  }
+  if (physical) {
+    // Do not use a fallback logical port name as the kernel device. In
+    // particular, eth0.100 and eth0@bond0 must never be shortened to eth0.
+    const bare = text.split(/[\s,;|]+/).filter(s => /^(?:eth|ens|enp|eno)[\w-]*\d[\w-]*$/i.test(s))
+    const candidates = new Set([kv.nic, kv.dev, ...bare].filter(Boolean))
+    if (candidates.size !== 1) return null
+    const [nic] = candidates
+    if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,14}$/.test(nic) ||
+        /^(?:lo$|bond|vlan|veth|virbr|br\d|team|tun\d|tap\d|dummy|vxlan)/i.test(nic)) return null
+    const portId = kv.portid || kv.port_id
+    return { controller: ctrl, slot, port, nic, portId: portId === address?.[0] ? undefined : portId }
+  }
+  if (!logicalId) return null
+
+  const nicMatch = kv.nic || kv.dev || (/\b((?:eth|ens|enp|eno|bond)\w+)\b/i.exec(text)?.[1] ?? '')
+  const stateMatch = kv.state || kv.link || (/\b(LINK_UP|LINK_DOWN|UP|DOWN|ONLINE|OFFLINE)\b/i.exec(text)?.[1] ?? '')
+  const ips = []
+  if (kv.ip || kv.ips) {
+    for (const part of String(kv.ip || kv.ips).split(',')) {
+      const clean = normalizeSnapIp(part)
+      if (!isIgnoredIp(clean)) ips.push(clean)
+    }
+  }
+  for (const ipMatch of text.matchAll(/\b(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2})?\b/g)) {
+    const clean = normalizeSnapIp(ipMatch[0])
+    if (!isIgnoredIp(clean) && !ips.includes(clean)) ips.push(clean)
+  }
+
+  return {
+    id: logicalId,
+    kind: 'array_port',
+    logical_port: logicalId,
+    nic: normalizeNicName(nicMatch) || logicalId,
+    controller: ctrl,
+    slot,
+    port,
+    bdf: '',
+    state: stateMatch ? stateMatch.toUpperCase() : '',
+    ips,
+  }
+}
+
+// One read on the owner controller. A member's current MAC can be inherited
+// from its bond, so keep master membership even when the LACP table is empty.
+export const arrayNicsCommand = `if _rows=$(anytest show port 2>/dev/null); then printf '%s\\n' "$_rows"; fi
+if [ -d /sys/class/net ]; then
+  printf 'ARRAY_NETDEV_LIST\\n'
+  for _path in /sys/class/net/*; do
+    [ -e "$_path/device" ] && [ ! -e "$_path/device/physfn" ] || continue
+    _master=-
+    if [ -L "$_path/master" ]; then _master=$(readlink "$_path/master") || _master=unknown; fi
+    read -r _mac < "$_path/address" || _mac=-
+    printf 'ARRAY_NETDEV\\t%s\\t%s\\t%s\\n' "\${_path##*/}" "$_mac" "\${_master##*/}"
+  done
+fi`
+
+function unique(index, key, value) {
+  if (key) index.set(key, index.has(key) && index.get(key) !== value ? null : value)
+}
+
+// Device names, PortIds and PCI addresses can all repeat on the other
+// controller. Only a current controller-local slot may get a counter source.
+export function arrayNicInventory(controller, ports, stdout) {
+  const ctrl = normalizeControllerId(controller)
+  const local = ports.filter(p => p.controller === controller)
+  const byId = new Map(local.map(p => [p.portId.toLowerCase(), p.slotPort]))
+  const locations = new Set(local.map(p => p.slotPort))
+  const explicit = new Map(), physical = new Map(), masters = new Map(), macs = new Map()
+  let sysfs = false
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    if (line === 'ARRAY_NETDEV_LIST') sysfs = true
+    if (line.startsWith('ARRAY_NETDEV\t')) {
+      const [, nic, raw, master] = line.split('\t')
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,14}$/.test(nic)) continue
+      const mac = physicalMac(raw)
+      physical.set(nic, mac)
+      unique(macs, mac, nic)
+      if (master !== '-') masters.set(nic, /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$/.test(master || '') ? master : 'unknown')
+      continue
+    }
+    if (line.startsWith('LACP\t')) {
+      const member = /^LACP\t([\w.-]{1,15})\t\s*Slave Interface:\s*([\w.-]{1,15})\s*$/.exec(line)
+      if (member) {
+        const [, bond, nic] = member
+        masters.set(nic, masters.has(nic) && masters.get(nic) !== bond ? 'unknown' : bond)
+      }
+      continue
+    }
+    const parsed = parseArrayPortLine(line, true)
+    if (parsed?.controller !== ctrl) continue
+    const { slot, port, nic, portId } = parsed
+    const key = portId && byId.get(portId.toLowerCase())
+    const location = slot === '' && port === '' ? key : controller + slot + '-' + port
+    if (locations.has(location)) unique(explicit, location, portId && key !== location ? null : nic)
+  }
+  const owners = new Map(), nics = new Map()
+  for (const p of local) {
+    let nic = explicit.get(p.slotPort)
+    // A unique current MAC is only a fallback for standalone interfaces.
+    // A known-but-conflicting explicit mapping cannot be repaired this way.
+    const byMac = macs.get(physicalMac(p.mac))
+    if (nic === undefined) {
+      nic = byMac
+      if (masters.has(nic)) continue
+    }
+    if (byMac && byMac !== nic && !masters.has(nic) && !masters.has(byMac)) continue
+    if (!nic || (sysfs && !physical.has(nic))) continue
+    unique(owners, nic, p.slotPort)
+  }
+  for (const [nic, slot] of owners) if (slot) nics.set(slot, nic)
+  return { nics, masters, physical }
+}
+
+export function mapArrayNics(controller, ports, stdout) {
+  return arrayNicInventory(controller, ports, stdout).nics
+}
