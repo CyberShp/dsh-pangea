@@ -332,7 +332,7 @@ async function apiRequest(url, options = {}) {
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
   })
   const payload = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`)
+  if (!response.ok) throw Object.assign(new Error(payload?.error || `HTTP ${response.status}`), payload?.progress ? { progress: payload.progress } : {})
   return payload
 }
 
@@ -1410,12 +1410,19 @@ export function createLiveVerificationWorkspace(React) {
       }
       setTab('tasks')
       setSubView('create')
+      if (draft.mode === 'network_path') {
+        setCreateForm(prev => ({ ...prev, environment_id: draft.environmentId,
+          wiring: { ...draft.wiring, requestId: draft.requestId, id: draft.environmentId } }))
+        onConsumeDraft?.(draft.requestId)
+        return
+      }
       setSelectedDirectKeys([])
       const fiKey = draft.faultInjectionBuildId
         ? `build:${draft.faultInjectionBuildId}`
         : (draft.runId && draft.faultInjectionTaskId ? `task:${draft.runId}\0${draft.faultInjectionTaskId}` : '')
       setCreateForm(prev => ({
         ...prev,
+        wiring: null,
         mode: draft.mode === 'direct_risk' ? 'direct_risk' : 'fault_injection',
         run_id: draft.runId || '',
         fault_injection_task_id: draft.faultInjectionTaskId || '',
@@ -1590,7 +1597,7 @@ export function createLiveVerificationWorkspace(React) {
       } finally { setBusy(false) }
     }
 
-    const network = useVerificationNetwork(React, { network: networks.find(n => n.id === createForm.environment_id),
+    const network = useVerificationNetwork(React, { network: networks.find(n => n.id === createForm.environment_id), handoff: createForm.wiring,
       environments, busy, refresh: environmentRead.refresh, request: apiRequest, error: networkError })
     const selectedEnv = network.env || environments.find(e => e.id === createForm.environment_id)
     const hints = useTaskHints(React, selectedEnv, [querySuffix, subView, lastDraftReq.current,
@@ -2044,7 +2051,7 @@ export function createLiveVerificationWorkspace(React) {
                 h('label', { className: 'pangea-lv-field' }, h('span', null, '风险标题 / 核验目标'), h('input', { value: createForm.direct_target_title, placeholder: '简要描述待复现现象', onChange: e => setCreateForm(prev => ({ ...prev, direct_target_title: e.target.value })) }))))),
         h('div', { className: 'pangea-lv-grid' },
           h('label', { className: 'pangea-lv-field' }, h('span', null, '目标真机环境'),
-            h('select', { 'aria-label': '目标真机环境', value: createForm.environment_id, onChange: e => setCreateForm(prev => ({ ...prev, environment_id: e.target.value })) },
+            h('select', { 'aria-label': '目标真机环境', value: createForm.environment_id, onChange: e => setCreateForm(prev => ({ ...prev, environment_id: e.target.value, wiring: null })) },
               h('option', { value: '' }, environments.length || networks.length ? '请选择环境…' : !environmentRead.ready ? '正在读取环境…' : '暂无环境，请先去「环境管理」新增'),
               verificationOptions(h, environments, networks, env => `${env.name} (${[env.host?.ip ? `Host:${env.host.ip}` : '', env.array?.ip ? `Array:${env.array.ip}` : ''].filter(Boolean).join(' / ')})`))),
           h('label', { className: 'pangea-lv-field' }, h('span', null, '核验执行 Agent'),
@@ -2829,7 +2836,7 @@ export function createLiveVerificationWorkspace(React) {
           h('button', { type: 'button', className: 'vd-subtle', 'aria-pressed': !manual,
             onClick: () => setEnvironmentPane('direct') }, deskIcon(h, 'host'), '直连配置'),
           !manual && addEnvironment)),
-      h(ManualTopology, { pane: environmentPane, setPane: setEnvironmentPane, visible: visible && manual }),
+      h(ManualTopology, { onVerify: onOpenVerification, pane: environmentPane, setPane: setEnvironmentPane, visible: visible && manual }),
       !manual && banners, !manual && renderEnvironmentsTab())
 
     return h('section', { className: 'pangea-lv vd-workspace' + (showingDesk ? ' ed-shell' : ''), 'data-testid': 'live-verification-workspace' },

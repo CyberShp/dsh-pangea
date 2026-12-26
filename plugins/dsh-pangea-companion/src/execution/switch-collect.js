@@ -11,7 +11,7 @@ const failure = (message, statusCode) => Object.assign(new Error(message), { sta
 
 // VRP normally offers an interactive user view, not a Linux exec shell.
 // Keep one connection, advance its pager with Space and never change settings.
-function readShell(client, signal) {
+function readShell(client, signal, progress) {
   if (!client.shell) return null
   return new Promise(resolve => {
     const replies = []
@@ -56,6 +56,7 @@ function readShell(client, signal) {
       if (replies.length === commands.length) return finish(replies)
       buffer = ''
       arm()
+      progress?.('collect', commands[replies.length], replies.length, commands.length)
       send(commands[replies.length] + '\n')
     }
     signal?.addEventListener('abort', abort, { once: true })
@@ -76,13 +77,14 @@ function readShell(client, signal) {
 
 // Some switches support SSH exec only. Pin all commands to this connection.
 // Never accept truncated output or the first page as a complete neighbor table.
-async function readExec(client, ssh, signal) {
+async function readExec(client, ssh, signal, progress) {
   const session = { getClient: () => client }
   const replies = []
   let interrupted = false
   for (const command of commands) {
     signal?.throwIfAborted()
     if (interrupted && command === localCommand) break
+    progress?.('collect', command, replies.length, commands.length)
     let result
     try { result = await ssh.exec('', command, timeout(command), { guard: true, session, signal }) } catch {}
     if (result?.success && result.stdout?.length < maxOutput && !more.test(result.stdout)) {
@@ -98,7 +100,7 @@ async function readExec(client, ssh, signal) {
   return replies
 }
 
-export async function collectSwitch({ profiles, ssh, profile, signal }) {
+export async function collectSwitch({ profiles, ssh, profile, signal, progress }) {
   if (!profile || typeof profile.id !== 'string' || !profile.id || typeof profile.ip !== 'string' || !profile.ip ||
       Object.keys(profile).some(k => !['id', 'ip'].includes(k))) {
     throw failure('请选择已保存的交换机 SSH 连接。', 400)
@@ -114,10 +116,11 @@ export async function collectSwitch({ profiles, ssh, profile, signal }) {
   let session, replies
   try {
     signal?.throwIfAborted()
+    progress?.('collect', '建立交换机 SSH 会话')
     session = ssh.createSession(endpointHost(record.switch), signal)
     const client = await session.getClient()
     signal?.throwIfAborted()
-    replies = await readShell(client, signal) ?? await readExec(client, ssh, signal)
+    replies = await readShell(client, signal, progress) ?? await readExec(client, ssh, signal, progress)
   } catch {
     signal?.throwIfAborted()
     throw failure('无法建立交换机 SSH 连接，请检查交换机地址和登录配置。', 502)
@@ -130,5 +133,6 @@ export async function collectSwitch({ profiles, ssh, profile, signal }) {
   if (!ports.length) throw failure('display interface brief 未返回完整的物理端口数据，请核对交换机类型和命令权限。', 502)
   const warnings = attachSwitchEvidence(ports, replies[1], replies[2])
   const local = attachSwitchLocal(ports, replies[3])
+  progress?.('collect', '识别 ' + ports.length + ' 个物理口，' + ports.filter(p => p.neighbors?.length).length + ' 个口有邻居记录')
   return { collectedAt: new Date().toISOString(), ports, warnings, ...(local && { local }) }
 }

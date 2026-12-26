@@ -33,12 +33,14 @@ export async function selectedArrays(profiles, environments) {
   })
 }
 
-async function collectOne(env, ssh, signal) {
+async function collectOne(env, ssh, signal, progress, ordinal) {
   const warnings = []
   const alias = endpointAlias(env.id, 'array')
   const label = '「' + env.name + '」'
+  let source = '连接 ' + ordinal
   let session
   try {
+    progress?.('collect', source + ' · 建立阵列 SSH 会话')
     const host = await ssh.resolve(alias)
     if (host.host !== env.array.ip || host.port !== env.array.port || host.user !== env.array.username) {
       return { warnings: [label + '阵列连接已变更，请重新采集。'] }
@@ -54,11 +56,13 @@ async function collectOne(env, ssh, signal) {
       let result
       try {
         signal?.throwIfAborted()
+        progress?.('collect', source + ' · ' + title)
         result = await ssh.exec(alias, command, timeout, { guard: true, session: fixedSession, signal })
       } catch {
         // SSH errors, stderr and unparsed output can contain private details.
       }
       if (!result?.success) {
+        if (!signal?.aborted) progress?.('collect', source + ' · ' + title + (result?.timed_out ? ' 超时' : ' 执行失败'))
         warnings.push(label + title + (result?.timed_out ? ' 执行超时。' : ' 执行失败。'))
         return null
       }
@@ -67,14 +71,18 @@ async function collectOne(env, ssh, signal) {
         for (const notice of rows.warnings || []) warnings.push(label + notice)
         return rows
       } catch {
+        progress?.('collect', source + ' · ' + title + ' 未识别到有效数据')
         warnings.push(label + title + ' 未识别到有效数据。')
         return null
       }
     }
     const controller = await read('head -n 16 /proc/osp/bsp', parseController, 5000)
     if (!controller) return { warnings }
+    source = controller + ' 控'
     const boards = await read('anytest intfboardallinfo', parseBoards, 15000)
+    if (boards) progress?.('collect', source + ' · 识别 ' + boards.length + ' 张卡件')
     const ports = await read('anytest sysshowport', parsePorts, 15000)
+    if (ports) progress?.('collect', source + ' · 读取 ' + ports.length + ' 条端口记录')
     if (ports?.some(p => p.controller === controller)) {
       const inventory = await read(arrayNicsCommand + '\n' + lacpCommand, stdout => ({
         ...arrayNicInventory(controller, ports, stdout), partners: parseLacp(stdout),
@@ -96,13 +104,14 @@ async function collectOne(env, ssh, signal) {
     }
     return { controller, profileId: env.id, boards, ports, warnings }
   } catch {
+    if (!signal?.aborted) progress?.('collect', source + ' · SSH 会话失败')
     return { warnings: [label + '无法建立 SSH 连接，请在直连配置中测试阵列连接。'] }
   } finally {
     session?.close()
   }
 }
 
-export async function collectDorado({ profiles, environments, ssh, liveVerification, signal }) {
+export async function collectDorado({ profiles, environments, ssh, liveVerification, signal, progress }) {
   const arrays = await selectedArrays(profiles, environments)
   const owner = Symbol('dorado-collect')
   const locks = []
@@ -115,7 +124,7 @@ export async function collectDorado({ profiles, environments, ssh, liveVerificat
     }
     for (let i = 0; i < arrays.length; i += 2) {
       signal?.throwIfAborted()
-      results.push(...await Promise.all(arrays.slice(i, i + 2).map(env => collectOne(env, ssh, signal))))
+      results.push(...await Promise.all(arrays.slice(i, i + 2).map((env, j) => collectOne(env, ssh, signal, progress, i + j + 1))))
     }
     signal?.throwIfAborted()
   } finally {
@@ -134,5 +143,6 @@ export async function collectDorado({ profiles, environments, ssh, liveVerificat
     if (boards?.length || ports?.length) reports.push({ controller, profileId, boards, ports })
   }
   if (!reports.length) throw failure(warnings.join(' ') || '未采集到卡件或端口。', 502)
+  progress?.('collect', '有效控制器 ' + reports.map(r => r.controller).join('、'), reports.length, arrays.length)
   return { reports, warnings, collectedAt: new Date().toISOString() }
 }

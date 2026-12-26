@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
 import { createServer } from 'node:http'
+import { randomUUID } from 'node:crypto'
+import { setTimeout as wait } from 'node:timers/promises'
 import test from 'node:test'
 import { environmentRouteHandler } from '../src/index.js'
 import { LiveVerificationService } from '../src/live-verification.js'
@@ -82,6 +84,7 @@ async function lab(t) {
             assert.equal(state.channels.size, 2)
             assert.equal(tag.slice(-8), i === 0 ? '00000001' : '00000002')
             state.sends.push([nic.name, tag])
+            await state.onSend?.(opts.signal)
             if (state.fault === 'send') return { success: false, exit_code: 46 }
             if (state.fault === 'timeout') return { timed_out: true }
             const payload = ('HIT eth5 ' + tag + '\n').repeat(3)
@@ -130,7 +133,7 @@ async function lab(t) {
   const api = createServer((req, res) => environmentRouteHandler(req, res, environments, ssh, live))
   api.listen(0, '127.0.0.1')
   await once(api, 'listening')
-  t.after(() => new Promise(resolve => api.close(resolve)))
+  t.after(() => new Promise(resolve => { api.close(resolve); api.closeAllConnections() }))
   const origin = 'http://127.0.0.1:' + api.address().port
   async function post(extra = {}, status = 200) {
     const response = await fetch(origin + '/api/pangea-companion/environments', {
@@ -142,7 +145,7 @@ async function lab(t) {
     assert.deepEqual([...state.opened].sort(), [...state.closed].sort())
     return data
   }
-  return { state, post }
+  return { state, post, origin, live }
 }
 
 test('直连路由按控制器复核网卡，以两轮计数核对跨控制器交叉接线，释放三个会话及锁', async t => {
@@ -188,10 +191,73 @@ test('控制器归属、网卡映射变化或统计读取超时，发包前停�
 
 const capture = { method: 'tcpdump' }
 
+test('浏览器能在发包期间读取真实的上传和就绪状态，取消后继续查询清理结果', { timeout: 6000 }, async t => {
+  const { state, origin, live } = await lab(t)
+  const progressId = randomUUID()
+  async function request(body, signal) {
+    const res = await fetch(origin + '/api/pangea-companion/environments', {
+      method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body), signal,
+    })
+    assert.equal(res.status, 200)
+    return res.json()
+  }
+  const ready = Promise.withResolvers()
+  state.onSend = async signal => {
+    ready.resolve()
+    await once(signal, 'abort')
+    signal.throwIfAborted()
+  }
+  const stop = new AbortController()
+  t.after(() => stop.abort())
+  const flight = assert.rejects(request({ ...input, ...capture, progressId }, stop.signal), { name: 'AbortError' })
+  const poll = () => request({ action: 'progress', progressId })
+  await ready.promise
+  const liveRead = await poll()
+  assert.equal(liveRead.state, 'running')
+  assert.equal(liveRead.cleanup, undefined)
+  assert.ok(liveRead.events.some(e => e.stage === 'upload' && e.message.includes('A 控')))
+  assert.deepEqual(liveRead.events.filter(e => e.stage === 'upload').map(e => e.done), [0, 1, 1, 2])
+  assert.ok(liveRead.events.some(e => e.stage === 'listen' && e.done === 2 && e.total === 2))
+  assert.equal(liveRead.events.at(-1).stage, 'match')
+  assert.equal(state.cleaned.length, 0)
+  stop.abort()
+  await flight
+  let receipt = await poll()
+  for (let i = 0; i < 40 && receipt.state === 'running'; i++) {
+    await wait(10)
+    receipt = await poll()
+  }
+  assert.equal(receipt.state, 'cancelled')
+  assert.equal(receipt.cleanup, 'verified')
+  assert.equal(receipt.events.at(-1).stage, 'cancelled')
+  assert.equal(receipt.events.at(-2).done, 2)
+  assert.equal(receipt.events.at(-2).cleanup, 'verified')
+  assert.deepEqual(state.cleaned, ['A', 'B'])
+  assert.deepEqual(live.getLocks(), {})
+  assert.equal(state.sends.length, 1)
+  assert.ok(!JSON.stringify(receipt).includes(state.sends[0][1]))
+})
+
+test('计数复核只记录实际发送的轮次，不产生工具上传或清理步骤', async t => {
+  const { post } = await lab(t)
+  const { progress } = await post({ progressId: randomUUID() })
+  assert.equal(progress.state, 'done')
+  assert.deepEqual(progress.events.filter(e => e.message.includes('已发送')).map(e => e.message.match(/发送 (\d+)/)[1]), ['7', '13', '7', '13'])
+  assert.ok(!progress.events.some(e => ['upload', 'listen', 'cleanup'].includes(e.stage)))
+  assert.equal(progress.cleanup, undefined)
+})
+
 test('标记帧探测给两控各上传对应架构一次，按物理口匹配，清理后才响应，重试换标记', async t => {
   const { state, post } = await lab(t)
   for (let i = 0; i < 2; i++) {
-    const { measurements, cleanup } = await post(capture)
+    const { measurements, cleanup, progress } = await post(i ? { ...capture, progressId: randomUUID() } : capture)
+    if (i) {
+      assert.equal(progress.state, 'done')
+      assert.equal(progress.cleanup, 'verified')
+      assert.equal(progress.events.at(-2).stage, 'cleanup')
+      assert.equal(progress.events.at(-1).stage, 'done')
+      assert.deepEqual(progress.events.filter(e => e.message.includes('待核对')).map(e => e.done), [1, 2])
+    } else assert.equal(progress, undefined)
     assert.equal(cleanup, 'verified')
     assert.deepEqual(state.uploaded.slice(i * 2), [['A', 62], ['B', 183]])
     assert.deepEqual(state.cleaned.slice(i * 2), ['A', 'B'])
@@ -208,11 +274,18 @@ test('架构和映射预检失败时所有控制器都不上传，任何监听�
   const { state, post } = await lab(t)
   for (const fault of ['mapping', 'arch']) {
     state.fault = fault
-    assert.match((await post(capture, fault === 'mapping' ? 409 : 502)).error, /未上传工具/)
+    const { error, progress } = await post({ ...capture, progressId: randomUUID() }, fault === 'mapping' ? 409 : 502)
+    assert.match(error, /未上传工具/)
+    assert.equal(progress.cleanup, 'not-started')
+    assert.equal(progress.state, 'error')
+    assert.ok(!progress.events.some(e => e.stage === 'upload'))
     assert.deepEqual(state.uploaded, [])
   }
   state.fault = 'denied'
-  assert.match((await post(capture, 502)).error, /监听失败.*已清理/)
+  const denied = await post({ ...capture, progressId: randomUUID() }, 502)
+  assert.match(denied.error, /监听失败.*已清理/)
+  assert.equal(denied.progress.events.filter(e => e.stage === 'listen').at(-1).done, 1)
+  assert.ok(!denied.progress.events.some(e => e.stage === 'match'))
   assert.deepEqual(state.sends, [])
   assert.deepEqual(state.cleaned, ['A', 'B'])
 })
@@ -221,13 +294,18 @@ test('主机拒绝发包或超时仍清理两个控制器，断线或缺回执�
   for (const fault of ['send', 'timeout', 'disconnect', 'residue']) {
     const { state, post } = await lab(t)
     state.fault = fault
-    const response = await post(capture, fault === 'timeout' ? 504 : 502)
+    const response = await post({ ...capture, progressId: randomUUID() }, fault === 'timeout' ? 504 : 502)
+    assert.equal(response.progress.state, 'error')
     assert.equal(response.measurements, undefined)
     if (fault === 'disconnect' || fault === 'residue') {
+      assert.equal(response.progress.cleanup, 'unconfirmed')
+      assert.equal(response.progress.events.at(-2).done, 1)
+      assert.equal(response.progress.events.at(-2).total, 2)
       assert.match(response.error, fault === 'disconnect' ? /待确认.*B 控/ : /待确认.*A 控/)
       assert.deepEqual(state.cleaned, [fault === 'disconnect' ? 'A' : 'B'])
     } else {
       assert.match(response.error, fault === 'timeout' ? /超时.*已清理/ : /CAP_NET_RAW.*已清理/)
+      assert.equal(response.progress.cleanup, 'verified')
       assert.deepEqual(state.cleaned, ['A', 'B'])
     }
   }

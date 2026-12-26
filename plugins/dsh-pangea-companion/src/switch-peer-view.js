@@ -5,8 +5,10 @@ const labels = { matched: '已识别', candidate: '待确认', conflict: '有冲
 const css = `
   .mt-work .mt-editor { position:relative }
   .mt-work .sp-shade { display:grid; position:absolute; inset:0; z-index:7; background:#172c3d35; place-items:center; padding:16px; grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr) }
-  .mt-work .sp-pane { display:flex; flex-direction:column; max-height:100%; width:min(820px,100%); background:white; border-radius:14px; box-shadow:0 16px 55px #1428382c; overflow:hidden; color:#21394d; font-size:13px; line-height:1.55 }
+  .mt-work .sp-pane { display:flex; flex-direction:column; max-height:100%; width:min(820px,100%); background:white; border-radius:14px; box-shadow:0 16px 55px #1428382c; overflow:auto; color:#21394d; font-size:13px; line-height:1.55 }
   .sp-pane .sp-title,.sp-pane .sp-footer { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:15px 20px; justify-content:space-between }
+  .mt-work .sp-pane .ep-list { max-height:clamp(82px,calc(100vh - 580px),215px) }
+  .sp-pane .sp-footer { position:sticky; bottom:0 }
   .sp-pane .sp-title b { font-size:17px }
   .sp-pane small { display:block; font-size:12px; color:#5c7186; margin-top:3px; overflow-wrap:anywhere }
   .sp-pane .sp-tip { padding:10px 20px; background:#eef5f9; color:#405d73; border-block:1px solid #deeaef }
@@ -14,7 +16,7 @@ const css = `
   .sp-pane .sp-probe { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 18px; background:#f4f9fa; border-top:1px solid #dce9ec; color:#385a69 }
   .sp-pane .sp-probe span { flex:1 1 180px }
   .sp-pane .sp-probe button { color:#046a62; border-color:#a5ccc8; font-weight:550 }
-  .sp-pane .sp-msg { padding:8px 18px; background:#fff7e6; color:#804906; overflow-wrap:anywhere; max-height:20vh; overflow:auto }
+  .sp-pane .sp-msg { padding:8px 18px; background:#fff7e6; color:#804906; overflow-wrap:anywhere; max-height:20vh; flex-shrink:0; overflow:auto }
   .sp-pane .sp-method { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; color:#254359 }
   .sp-pane .sp-method label { display:inline-flex; align-items:center; gap:5px; cursor:pointer }
   .sp-pane .sp-method input[type=radio] { appearance:auto; width:15px; height:15px; min-height:0; margin:0; padding:0; accent-color:#087e79 }
@@ -60,7 +62,7 @@ export function selectedWires(rows, selected, links) {
 
 export function createPeerReview(React) {
   const h = React.createElement
-  return function PeerReview({ devices, rows, links, onClose, onApply, onProbe, probe, onRefresh, busy, dirty }) {
+  return function PeerReview({ devices, rows, links, onClose, onApply, onProbe, probe, onRefresh, busy, dirty, progressView, targetPort }) {
     const [targets, setTargets] = React.useState(null)
     const [progress, setProgress] = React.useState('')
     const [method, setMethod] = React.useState('tcpdump')
@@ -117,6 +119,9 @@ export function createPeerReview(React) {
         setProgress('')
       }
     }
+    const warning = probe?.receipt
+      ? progressView ? '' : probe.receipt.message
+      : probe?.warning
     const display = row => mapped && row.canProbe && !row.attempted ? 'ready' : row.status
     const stats = Object.keys(labels).map(k => {
       const count = rows.filter(r => display(r) === k).length
@@ -148,7 +153,8 @@ export function createPeerReview(React) {
             h('small', null, direct
               ? '优先核对 LLDP、Bond4 成员和唯一邻居 MAC。已识别的接线会自动勾选。'
               : '对照交换机邻居与主机已有的 LLDP 缓存。仅预选唯一匹配项，动态 MAC 需核对。原有接线保持不变。')),
-        probe?.warning && h('div', { className: 'sp-msg', role: 'alert' }, probe.warning),
+        progressView,
+        warning && h('div', { className: 'sp-msg', role: probe?.receipt?.cleanup === 'verified' ? 'status' : 'alert' }, warning),
         h('div', { className: 'sp-items' },
           (targets ? eligible : rows).map(row => {
             const { a, b, reason, status, evidence } = row
@@ -167,7 +173,7 @@ export function createPeerReview(React) {
             : '没有能定位到物理口的邻居记录或动态 MAC。可在设备管理补录物理口标识，也可直接手动接线。')),
         !targets && eligible.length > 0 && h('div', { className: 'sp-probe' },
           h('span', null, mapped ? eligible.length + ' 个物理口可用标记帧或收发计数核对。' : '未找到在线阵列口对应的网卡名，请重新采集并核对映射。'),
-          mapped && btn('逐口探测', () => setTargets(new Set()), { disabled: busy || dirty })),
+          mapped && btn('逐口探测', () => setTargets(new Set(eligible.filter(r => socketKey(r.a) === targetPort).map(r => socketKey(r.a)))), { disabled: busy || dirty })),
         targets ? h('div', { className: 'sp-footer' },
           h('span', { role: 'status' }, progress || '已选 ' + targets.size + ' 个口'),
           progress ? btn('停止探测', () => operation.current?.abort(), { disabled: false })

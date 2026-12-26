@@ -121,7 +121,7 @@ async function openSession(ctx, alias, host, label) {
 
 async function receivers(ctx, arrays, owner) {
   const groups = []
-  for (const d of arrays) {
+  for (const [i, d] of arrays.entries()) {
     const scan = d.discovery
     if (!scan?.collectedAt || scan.failedAt) continue
     const ready = d.ports.filter(p => p.observed?.collectedAt === scan.collectedAt &&
@@ -141,11 +141,12 @@ async function receivers(ctx, arrays, owner) {
       }
       const { client, exec } = await openSession(ctx, alias, host, label)
       const changed = () => failure(label + ' 端口映射已变化，请先重新采集。', 409)
-      const controller = await exec('head -n 16 /proc/osp/bsp')
+      ctx.progress?.('prepare', '阵列 ' + (i + 1) + ' · 复核控制器归属、端口和网卡映射')
+      const slotInfo = await exec('head -n 16 /proc/osp/bsp')
       const current = await exec('anytest sysshowport')
       let inventory
       try {
-        if (parseController(controller) !== ctrl) throw changed()
+        if (parseController(slotInfo) !== ctrl) throw changed()
         inventory = parsePorts(current)
       } catch { throw changed() }
       const nics = mapArrayNics(ctrl, inventory, await exec(arrayNicsCommand))
@@ -154,7 +155,9 @@ async function receivers(ctx, arrays, owner) {
         if (!p || p.link !== 'up' || p.portId !== observed.portId || nics.get(p.slotPort) !== observed.nic) throw changed()
         return { b: { deviceId: d.id, portId: id }, nic: observed.nic }
       })
-      groups.push({ client, exec, label, targets, cmd: counterCommand(targets.map(p => p.nic)) })
+      const controller = (arrays.length > 1 ? '阵列 ' + (i + 1) + ' · ' : '') + ctrl + ' 控'
+      ctx.progress?.('prepare', controller + ' · 已核对 ' + targets.length + ' 个在线物理口')
+      groups.push({ client, exec, label, controller, targets, cmd: counterCommand(targets.map(p => p.nic)) })
     }
   }
   if (!groups.length) throw failure('没有已映射且在线的阵列物理口，请重新采集阵列并核对网卡名。', 409)
@@ -203,7 +206,7 @@ export async function measurePort({ read, send, signal, pause = wait }) {
   return { b: before.rx[winner].b, rounds: [...rounds] }
 }
 
-export async function probeDirect({ input, liveVerification, environments, ssh, signal = new AbortController().signal }) {
+export async function probeDirect({ input, liveVerification, environments, ssh, signal = new AbortController().signal, progress }) {
   const { revision, deviceIds, hostId, portIds, method = 'counter' } = input
   if (method !== 'tcpdump' && method !== 'counter') throw failure('请选择有效的直连探测方式。', 400)
   const ids = list => Array.isArray(list) && list.length && list.length === new Set(list).size && list.every(v => typeof v === 'string')
@@ -218,7 +221,7 @@ export async function probeDirect({ input, liveVerification, environments, ssh, 
   }
   const eligible = findDirectPeers(devices).filter(r => r.a.deviceId === hostId && r.canProbe)
   if (portIds.some(id => !eligible.some(r => r.a.portId === id))) throw failure('请选择未识别且在线的主机物理口。', 409)
-  const ctx = { liveVerification, environments, ssh, signal, sessions: [], locks: [] }
+  const ctx = { liveVerification, environments, ssh, signal, progress, sessions: [], locks: [] }
   return withHostSession({ ...ctx, profile: server.hostDiscovery.profile }, '直连接线探测', async (alias, host, owner) => {
     try {
       const groups = await receivers(ctx, arrays, owner)
@@ -232,14 +235,19 @@ export async function probeDirect({ input, liveVerification, environments, ssh, 
         if (reply.trim() !== 'PANGEA_SENT ' + count) throw failure('主机未确认本轮发包，已停止。')
       }
       if (method === 'tcpdump') {
-        return await captureLinks({ groups, sources, signal,
+        return await captureLinks({ groups, sources, signal, progress,
           send: (nic, tag, active) => transmit(nic, 3, tag, active) })
       }
       const measurements = []
       for (const { a, nic } of sources) {
         signal.throwIfAborted()
+        const port = '主机口 ' + (measurements.length + 1)
+        progress?.('match', port + ' · 读取双端物理计数', measurements.length, sources.length)
         const read = () => counters(exec, nic.name, groups)
-        const send = count => transmit(nic, count)
+        const send = async count => {
+          await transmit(nic, count)
+          progress?.('match', port + ' · 已发送 ' + count + ' 帧，核对计数增量', measurements.length, sources.length)
+        }
         try {
           const result = await measurePort({ read, send, signal })
           measurements.push({ a, ...result })
@@ -247,6 +255,7 @@ export async function probeDirect({ input, liveVerification, environments, ssh, 
           if (!e.skipPort) throw e
           measurements.push({ a, reason: e.message })
         }
+        progress?.('match', port + (measurements.at(-1).b ? ' · 两轮计数一致' : ' · 未确认唯一对端'), measurements.length, sources.length)
       }
       return { measurements }
     } finally {

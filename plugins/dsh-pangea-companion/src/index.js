@@ -26,6 +26,7 @@ import { createLaunchLogStore } from './launch-log.js'
 import { createAcpSettingsStore } from './acp-settings.js'
 import { discoverAgentModels, requireAgentModel, requireExternalAnalysisProvider } from './agent-models.js'
 import { EnvironmentStore } from './execution/environment.js'
+import { beginEnvironmentProgress, readEnvironmentProgress } from './execution/environment-progress.js'
 import { SwitchProfileStore } from './execution/switch-profiles.js'
 import { collectSwitch } from './execution/switch-collect.js'
 import { collectHost } from './execution/host-collect.js'
@@ -450,6 +451,12 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
     }
     if (req.method === 'POST') {
       const input = await requestJson(req)
+      if (input?.action === 'progress') {
+        if (Object.keys(input).some(k => k !== 'action' && k !== 'progressId')) {
+          return json(res, 400, { status: 'error', error: '请仅提供进度标识。' })
+        }
+        return json(res, 200, { status: 'ok', ...readEnvironmentProgress(store, input.progressId) })
+      }
       if (input.action === 'save_switch_profile') {
         return json(res, 200, { status: 'ok', profile: await profiles.save(input, liveVerification?.topology) })
       }
@@ -464,29 +471,37 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
       if (probe || host || isSwitch || input?.action === 'collect_dorado') {
         const role = host ? '主机' : isSwitch ? '交换机' : '阵列'
         const keys = probe ? ['action', 'revision', 'deviceIds', 'hostId', 'portIds', 'method'] : identify ? ['action', 'profile', 'nic', 'bdf', 'seconds'] : ['action', host || isSwitch ? 'profile' : 'profiles']
+        if (!identify) keys.push('progressId')
         if (Object.keys(input).some(k => !keys.includes(k))) {
           return json(res, 400, { status: 'error', error: identify || probe ? '请选择已采集的主机物理网口。' : '采集只接受已保存的' + role + '连接。' })
         }
+        const progress = beginEnvironmentProgress(store, input.progressId)
+        const receipt = () => progress && { progress: readEnvironmentProgress(store, input.progressId) }
+        const operation = probe ? '直连探测' : role + '采集'
+        progress?.send('prepare', probe ? '校验组网版本和探测端口' : '校验' + role + '连接和占用状态')
         const abort = new AbortController()
         const cancel = () => { if (!res.writableEnded) abort.abort() }
         res.on?.('close', cancel)
         try {
-          if (isSwitch) {
-            const result = await collectSwitch({ profiles, ssh, profile: input.profile, signal: abort.signal })
-            return json(res, 200, { status: 'ok', ...result })
-          }
-          const common = { environments: store, ssh, liveVerification, signal: abort.signal }
-          const result = probe ? await probeDirect({ ...common, input })
+          const common = { environments: store, ssh, liveVerification, signal: abort.signal, progress: progress?.send }
+          const result = isSwitch ? await collectSwitch({ ...common, profiles, profile: input.profile })
+            : probe ? await probeDirect({ ...common, input })
             : identify ? await identifyHostPort({ ...common, profile: input.profile, nic: input.nic, bdf: input.bdf, seconds: input.seconds })
             : host ? await collectHost({ ...common, profile: input.profile })
             : await collectDorado({ ...common, profiles: input.profiles })
-          return json(res, 200, { status: 'ok', ...result })
+          const detail = probe ? '，' + result.measurements.filter(row => row.b).length + ' / ' + result.measurements.length + ' 个端口有单一命中'
+            : result.warnings?.length ? '，' + result.warnings.length + ' 项提示' : ''
+          progress?.finish('done', operation + '完成' + detail)
+          return json(res, 200, { status: 'ok', ...result, ...receipt() })
         } catch (error) {
           const known = [400, 409, 502, 504].includes(error.statusCode)
           const message = known ? error.message : probe ? '直连探测未完成，请检查主机与阵列连接。'
             : identify ? '闪灯失败，请检查主机 SSH 连接。' : '采集失败，请检查' + role + ' SSH 连接和命令权限。'
           const preflight = probe && input.method === 'tcpdump' && !error.probeCleanup
-          return json(res, known ? error.statusCode : 502, { status: 'error', error: message + (preflight ? ' 未上传工具' : '') })
+          if (preflight) progress?.send('cleanup', '未上传临时工具', undefined, undefined, 'not-started')
+          if (abort.signal.aborted) progress?.finish('cancelled', operation + '已取消')
+          else progress?.finish('error', operation + (error.statusCode === 504 ? '超时' : '未完成'))
+          return json(res, known ? error.statusCode : 502, { status: 'error', error: message + (preflight ? ' 未上传工具' : ''), ...receipt() })
         } finally {
           res.removeListener?.('close', cancel)
         }

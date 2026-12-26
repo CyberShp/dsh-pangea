@@ -1,0 +1,186 @@
+const endpoint = '/api/pangea-companion/environments'
+const actions = { collect_host: '读取主机网卡', collect_dorado: '读取阵列卡件和端口',
+  collect_switch: '读取交换机物理口和邻居', probe_direct: '核对直连端口' }
+function key() {
+  // Plain HTTP on an intranet may not expose randomUUID.
+  const crypto = globalThis.crypto
+  if (crypto?.randomUUID) return crypto.randomUUID()
+  if (crypto?.getRandomValues) {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+  }
+}
+const time = () => new Date().toISOString()
+const receipts = {
+  verified: '收到全部清理回执，临时工具已清理。本轮结果未采用。',
+  'not-started': '已确认未上传工具。本轮结果未采用。',
+  unconfirmed: '远端清理待确认，本轮结果未采用。',
+}
+
+// The operation response is authoritative. A slow or failed progress read
+// must never fail a scan or turn a missing cleanup receipt into success.
+export async function observeOperation(request, url, options, emit) {
+  const input = typeof options?.body === 'string' && url === endpoint && JSON.parse(options.body)
+  if (!Object.hasOwn(actions, input?.action)) return request(url, options)
+  const progressId = key()
+  if (!progressId) return request(url, options)
+  options.signal?.throwIfAborted()
+  let cursor = 0, timer, polling, recoveryTimer, interrupted = false
+  const stopPoll = () => {
+    clearTimeout(timer)
+    polling?.abort()
+    polling = null
+  }
+  const receipt = cleanup => {
+    stopPoll()
+    clearTimeout(recoveryTimer)
+    if (!Object.hasOwn(receipts, cleanup)) cleanup = 'unconfirmed'
+    emit({ at: time(), stage: 'receipt', cleanup, message: receipts[cleanup] })
+  }
+  const deliver = progress => {
+    if (!Array.isArray(progress?.events)) return
+    for (const event of progress.events) {
+      if (event.seq > cursor) {
+        cursor = event.seq
+        emit(event)
+      }
+    }
+  }
+  const poll = async () => {
+    const control = new AbortController()
+    polling = control
+    const limit = setTimeout(() => control.abort(), 2500)
+    try {
+      const progress = await request(endpoint, { method: 'POST', signal: control.signal,
+        body: JSON.stringify({ action: 'progress', progressId }) })
+      if (control !== polling || control.signal.aborted) return
+      deliver(progress)
+      if (interrupted && ['done', 'error', 'cancelled'].includes(progress?.state)) receipt(progress.cleanup)
+    } catch { /* a later poll or the final response carries the same events */ }
+    finally {
+      clearTimeout(limit)
+      if (polling === control) timer = setTimeout(poll, 450)
+    }
+  }
+  emit({ at: time(), stage: 'request', message: actions[input.action] })
+  timer = setTimeout(poll, 350)
+  try {
+    const result = await request(url, { ...options, body: JSON.stringify({ ...input, progressId }) })
+    deliver(result.progress)
+    return result
+  } catch (error) {
+    deliver(error?.progress)
+    if (input.action === 'probe_direct' && input.method === 'tcpdump' && !error?.progress) {
+      interrupted = true
+      // The capture may still be completing on the remote side after the
+      // original HTTP channel is closed. Never reuse its measurements.
+      emit({ at: time(), stage: 'interrupted', message: '连接中止，等待远端清理回执。' })
+    }
+    throw error
+  } finally {
+    stopPoll()
+    if (interrupted) {
+      // Do not block cancellation, re-run a probe or inherit the aborted
+      // signal. Only poll this operation's ticket for a bounded interval.
+      timer = setTimeout(poll, 250)
+      recoveryTimer = setTimeout(() => receipt('unconfirmed'), 9000)
+    }
+  }
+}
+
+export function createEnvironmentProcess(React, request) {
+  const h = React.createElement
+  function useProcess() {
+    const [log, setLog] = React.useState(null)
+    const current = React.useRef(null)
+    function begin(label, total) {
+      const run = { label, total, index: 0, active: true, events: [], failures: 0 }
+      current.current = run
+      const update = patch => {
+        if (current.current !== run) return
+        Object.assign(run, patch)
+        setLog({ ...run })
+      }
+      const append = event => update({
+        ...(event.stage === 'receipt' && { receipt: event, message: event.message }),
+        events: [...run.events.slice(-299), { at: time(), device: run.device, ...event }],
+      })
+      update({})
+      return {
+        step: (index, device) => update({ index, device }),
+        append,
+        fail: message => { update({ failures: run.failures + 1 }); append({ stage: 'error', message }) },
+        finish: (message, stopped = false) => update({ active: false, message, stopped }),
+        request: (url, options) => observeOperation(request, url, options, append),
+      }
+    }
+    const formRequest = React.useCallback(async (url, options) => {
+      const data = url === endpoint && typeof options?.body === 'string' && JSON.parse(options.body)
+      if (!Object.hasOwn(actions, data?.action)) return request(url, options)
+      const run = begin(actions[data.action], 1)
+      run.step(1, '')
+      try {
+        const result = await run.request(url, options)
+        run.finish('采集请求已完成')
+        return result
+      } catch (e) {
+        if (!options.signal?.aborted) run.fail(e.message)
+        run.finish(options.signal?.aborted ? '采集已停止' : '采集失败', options.signal?.aborted)
+        throw e
+      }
+    }, [])
+    return { log, begin, formRequest, dismiss: () => { current.current = null; setLog(null) } }
+  }
+
+  function Process({ log, onDismiss, onStop }) {
+    const [open, setOpen] = React.useState(false)
+    const list = React.useRef(null)
+    const follow = React.useRef(true)
+    React.useLayoutEffect(() => {
+      if (list.current && follow.current) list.current.scrollTop = list.current.scrollHeight
+    }, [log, open])
+    if (!log) return null
+    const phases = log.label === '直连探测'
+      ? [['upload', '上传工具'], ['listen', '监听就绪'], ['match', '标记命中'], ['cleanup', '清理回执']] : []
+    const slice = log.events.slice(log.events.findLastIndex(e => e.stage === 'request'))
+    const latest = log.events.at(-1)
+    const badge = log.active ? log.label + (log.total > 1 ? ' ' + log.index + '/' + log.total : '') : log.message
+    return h('div', { className: 'ep-log', 'data-error': !!(log.failures || log.stopped), 'data-busy': log.active },
+      h('div', { className: 'ep-bar' },
+        h('b', { role: 'status' }, badge),
+        h('span', null, log.active ? [log.device, latest?.message].filter(Boolean).join(' · ') :
+          log.failures && !log.receipt ? log.events.findLast(r => r.stage === 'error')?.message : ''),
+        h('button', { type: 'button', onClick: () => { follow.current = true; setOpen(v => !v) }, 'aria-expanded': open }, open ? '收起过程' : '执行明细'),
+        log.active ? onStop && h('button', { type: 'button', onClick: onStop }, '停止采集')
+          : h('button', { type: 'button', onClick: onDismiss, 'aria-label': '关闭执行记录' }, '×')),
+      phases.length > 0 && h('div', { className: 'ep-stages' }, phases.map(([stage, label]) => {
+        const event = slice.findLast(e => e.stage === stage && e.total > 0)
+        const started = slice.some(e => e.stage === stage)
+        const complete = stage === 'cleanup' ? slice.some(e => e.cleanup === 'verified') : event && event.done === event.total
+        return h('span', { key: stage, 'data-status': complete ? 'done' : started ? 'seen' : 'pending' },
+          label, event ? ' ' + event.done + '/' + event.total : '')
+      })),
+      open && h('div', { className: 'ep-list', 'aria-label': '执行明细', ref: list,
+        onScroll: e => { const el = e.currentTarget; follow.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8 } },
+        log.events.map((e, i) => h('div', { key: i, 'data-stage': e.stage },
+          h('time', { dateTime: e.at }, new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false })),
+          h('span', null, e.device), h('span', null, e.message)))))
+  }
+  return { useProcess, Process }
+}
+
+export const processCss = `
+.mt-shell .ep-log { background:#f0f8f7; color:#1c504f; font-size:12px; border-bottom:1px solid #cee7e3; flex:none; min-width:0 }
+.mt-shell .ep-log[data-error=true] { color:#924127; background:#fff6ee; border-color:#efdece }
+.mt-shell .ep-bar { display:flex; align-items:center; gap:9px; padding:7px 16px; flex-wrap:wrap }
+.mt-shell .ep-bar>span { flex:1; min-width:10ch; overflow-wrap:anywhere; max-height:4.5em; overflow:auto }
+.mt-shell .ep-log .ep-bar button { padding:4px 7px; min-height:28px; background:transparent; color:inherit; font-size:12px; border:1px solid #859da950; border-radius:6px; cursor:pointer }
+.mt-shell .ep-stages { display:flex; flex-wrap:wrap; padding:0 16px 10px; gap:6px }
+.mt-shell .ep-stages span { flex:1 1 96px; font-variant-numeric:tabular-nums; border-top:3px solid #c5d6de; padding-top:4px; color:#51677a }
+.mt-shell .ep-stages [data-status=seen] { border-color:#bf772e; color:#8f4815 }
+.mt-shell .ep-stages [data-status=done] { border-color:#15917c; color:#066454 }
+.mt-shell .ep-list { max-height:min(28vh,215px); overflow:auto; overscroll-behavior:contain; background:white; color:#31495f }
+.mt-shell .ep-list>div { display:grid; grid-template-columns:62px minmax(64px,17%) 1fr; padding:6px 16px; gap:8px; overflow-wrap:anywhere; border-top:1px solid #e5ebee }
+.mt-shell .ep-list time { color:#596f80; font-variant-numeric:tabular-nums }
+.mt-shell .ep-list [data-stage=error] { color:#ad3828 }
+.mt-shell .ep-log[data-busy=true] .ep-bar b::before { content:''; display:inline-block; width:7px; height:7px; background:#108577; border-radius:50%; margin-right:7px }
+`

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { generateKeyPairSync } from 'node:crypto'
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -90,10 +90,16 @@ test('Dorado 双控使用已保存的阵列 SSH，按控复用同一连接，保
     assert.doesNotMatch(await invalid.text(), /mock-private-credential/)
   }
   assert.equal(first.connections() + second.connections(), 0)
-  const response = await request()
+  const response = await request({ progressId: randomUUID() })
   const result = await response.json()
   assert.equal(response.status, 200, result.error)
   assert.equal(result.status, 'ok')
+  assert.equal(result.progress.state, 'done')
+  const messages = result.progress.events.map(e => e.message)
+  assert.ok(messages.includes('A 控 · anytest intfboardallinfo'))
+  assert.ok(messages.includes('B 控 · anytest sysshowport 执行失败'))
+  assert.equal(result.progress.events.at(-2).done, 2)
+  assert.doesNotMatch(JSON.stringify(result.progress), /primary|secondary|127\.0\.0\.1|eth0|LACP|02:00:00/)
   for (const node of [first, second]) {
     assert.deepEqual(node.requests, node === first ? commands : commands.slice(0, 3))
     assert.equal(node.connections(), 1)

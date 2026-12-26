@@ -175,7 +175,10 @@ async function switchServer(t, shell) {
 
 test('本地 SSH2 交换机交互式终端自动翻页，单次登录只读四条命令', async t => {
   const server = await switchServer(t, true)
-  const result = await collectSwitch(options(server.port))
+  const messages = []
+  const result = await collectSwitch({ ...options(server.port), progress: (_, text) => messages.push(text) })
+  assert.deepEqual(messages.filter(text => text.startsWith('display ')), commands)
+  assert.doesNotMatch(messages.join(), /internal banner|test-switch-secret|switch-reader|Welcome|CE-lab/)
   assert.equal(server.connections(), 1)
   assert.deepEqual(server.writes, [commands[0] + '\n', commands[1] + '\n', ' ', commands[2] + '\n', commands[3] + '\n'])
   assert.deepEqual(result.warnings, [])
@@ -192,7 +195,10 @@ test('本地 SSH2 交换机交互式终端自动翻页，单次登录只读四�
 
 test('仅支持 exec 的 SSH2，LLDP 权限不足时保留接口状态与 MAC', async t => {
   const server = await switchServer(t, false)
-  const result = await collectSwitch(options(server.port))
+  const messages = []
+  const result = await collectSwitch({ ...options(server.port), progress: (_, text) => messages.push(text) })
+  assert.deepEqual(messages.filter(text => text.startsWith('display ')), commands)
+  assert.doesNotMatch(messages.join(), /test-switch-secret|switch-reader/)
   assert.equal(server.connections(), 1)
   assert.deepEqual(server.writes, commands)
   assert.equal(result.ports[0].link, 'up')

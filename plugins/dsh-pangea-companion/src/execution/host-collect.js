@@ -328,12 +328,16 @@ export async function withHostSession({ profile, environments, ssh, liveVerifica
 }
 
 export async function collectHost(options) {
-  const { ssh, signal } = options
+  const { ssh, signal, progress } = options
   return withHostSession(options, '主机网卡采集', async (alias, host) => {
+    progress?.('collect', '读取主机型号、PCI 插槽、物理网口和邻居缓存')
     const res = await ssh.exec(alias, hostInventoryCommand, 15000, { host, guard: true, signal }).catch(() => null)
     signal?.throwIfAborted()
     if (res?.timed_out) throw failure('主机网卡采集超时。', 504)
     if (!res?.success) throw failure('主机网卡采集失败，请检查 SSH 连接和 Linux 的 ip 命令。')
-    return { ...parseHostInventory(res.stdout), collectedAt: new Date().toISOString() }
+    const inventory = parseHostInventory(res.stdout)
+    const ports = inventory.interfaces.filter(nic => nic.kind === 'physical')
+    progress?.('collect', '识别 ' + ports.length + ' 个物理口，' + ports.filter(p => p.link === 'up').length + ' 个 Link Up')
+    return { ...inventory, collectedAt: new Date().toISOString() }
   })
 }

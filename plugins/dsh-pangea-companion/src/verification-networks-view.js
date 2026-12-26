@@ -279,13 +279,34 @@ function Connection({ React, request, role, device, revision, refresh, disabled 
       address ? '加密保存到直连配置' : '保存到设备管理'))
 }
 
-export function useVerificationNetwork(React, { network, environments, busy, refresh, request, error }) {
+// Handoffs contain only a saved revision and stable endpoint IDs. Never
+// substitute another link at the same ordinal or choose among SSH profiles.
+export function wireHandoff(network, handoff) {
+  if (!handoff || network?.id !== handoff.id) return null
+  const at = network.link_keys?.indexOf(handoff.key) ?? -1
+  if (handoff.revision !== network.revision || at < 0) return { stale: true }
+  const ids = handoff.key.split('|').map(ref => ref.split('/')[0])
+  const choice = {}, devices = {}
+  for (const role of Object.keys(labels)) {
+    const matches = network.targets[role].filter(item => ids.includes(item.device_id))
+    if (matches.length) devices[role] = matches[0].device_id
+    if (matches.length === 1) choice[role] = matches[0].key
+  }
+  return { choice, devices, refs: { target: [handoff.key] }, revision: network.revision, at }
+}
+
+export function useVerificationNetwork(React, { network, environments, busy, refresh, request, error, handoff }) {
   const h = React.createElement
   const [choice, setChoice] = React.useState({})
   const [draft, setDraft] = React.useState(null)
   const MapView = React.useMemo(() => createVerificationMap(React), [])
   const [showMap, setShowMap] = React.useState(false)
-  React.useEffect(() => { setChoice({}); setDraft(null); setShowMap(false) }, [network?.id])
+  React.useEffect(() => {
+    const start = wireHandoff(network, handoff)
+    setChoice(start?.choice || {})
+    setDraft(start)
+    setShowMap(!!start && !start.stale)
+  }, [network?.id, handoff?.requestId])
   if (!network) return { fields: error && h('div', { role: 'alert' }, error) }
   const env = { id: network.id, name: network.name }
   const selected = {}
@@ -309,7 +330,9 @@ export function useVerificationNetwork(React, { network, environments, busy, ref
         : h('label', { className: 'pangea-lv-field', style: { gridTemplateColumns: 'minmax(0,1fr)', marginBottom: 0 } }, h('span', null, labels[role]),
           h('select', { 'aria-label': '组网' + labels[role], disabled: Boolean(busy), value: item?.key || '',
             onChange: e => {
-              if (item?.device_id !== items.find(o => o.key === e.target.value)?.device_id) setDraft(null)
+              const next = items.find(o => o.key === e.target.value)?.device_id
+              const bound = draft?.devices?.[role] || item?.device_id
+              if (bound && bound !== next) setDraft(null)
               setChoice({ ...choice, [role]: e.target.value })
             } },
             h('option', { value: '' }, '请选择设备和 SSH 连接'),
@@ -332,7 +355,10 @@ export function useVerificationNetwork(React, { network, environments, busy, ref
   const savedKey = 'pangea.wiring.v1:' + JSON.stringify([network.id, selected.host?.device_id, selected.array?.device_id])
   const refs = network.link_keys || network.links.map((_, i) => network.revision + ':' + i)
   const index = new Map(refs.map((id, i) => [id, i]))
-  const activeDraft = savedKey === draft?.scope ? draft : null
+  const incoming = draft?.refs && !draft.scope
+  const stale = draft?.stale || (incoming && (draft.revision !== network.revision || !index.has(draft.refs.target[0])))
+  if (stale) issue = '组网已变更，带入的接线已失效。请重新选择。'
+  const activeDraft = !stale && (incoming || savedKey === draft?.scope) ? draft : null
   const picked = activeDraft ? pathRefs(activeDraft.refs, id => index.get(id)) : {}
   const previous = !issue && rememberedPaths(savedKey, network, selected, index)
   const hasPath = Boolean(picked.target || picked.control)
@@ -394,6 +420,9 @@ export function useVerificationNetwork(React, { network, environments, busy, ref
       h('header', { style: { ...flexRow, justifyContent: 'space-between' } },
         h('strong', null, '组网 · ' + network.name),
         h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy), onClick: refresh }, '重新读取组网')),
+      stale && h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy), onClick: () => setDraft(null) }, '取消带入，手动选路'),
+      incoming && !stale && h('small', null, '已带入接线 #' + String(draft.at + 1).padStart(2, '0') + '。' +
+        (paths?.target ? '请确认目标路径。' : '请补齐设备和目标路径。')),
       h('div', { className: 'pangea-lv-grid' }, fields), verificationWiring(h, network, picker),
       issue && h('div', { role: 'status', style: { color: '#905110' } }, issue)),
   }

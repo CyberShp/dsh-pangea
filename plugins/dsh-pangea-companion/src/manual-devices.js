@@ -21,7 +21,7 @@ function hostTitle(device) {
   return Object.hasOwn(legacyHostModels, device.model) ? legacyHostModels[device.model] : device.model
 }
 const linkLabels = { unknown: '未知', up: 'Link Up', down: 'Link Down' }
-const kindIcons = { host: 'host', array: 'box', switch: 'branch' }
+const libraryFilters = { attention: '需关注', diff: '接线不符', failed: '采集失败', stale: '历史数据', unplaced: '待定位', down: '已接线口 Down', unused: '未组网' }
 const scanDate = new Intl.DateTimeFormat('zh-CN', {
   month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 })
@@ -29,6 +29,40 @@ const templates = {
   host: { model: 'auto', prefix: 'eth', start: '0' },
   array: { model: 'OceanStor', prefix: 'A.IOM0.P', start: '0' },
   switch: { model: '', prefix: '', start: '01' },
+}
+
+// Keep inventory and wiring separate. A spare Down socket is normal, and a
+// retained historical reading is never evidence of a current Link Up.
+function libraryEntry(device, refs, conflicts) {
+  const scan = device.hostDiscovery || device.discovery || device.switchDiscovery
+  const failed = !!scan?.failedAt
+  const inventory = deviceSlots(device)
+  const cards = inventory.filter(s => s.observed || s.portIds.length).length
+  const wired = new Set()
+  for (const group of refs) {
+    for (const { a, b } of group.links) {
+      if (a.deviceId === device.id) wired.add(a.portId)
+      if (b.deviceId === device.id) wired.add(b.portId)
+    }
+  }
+  let up = 0, marked = false, down = 0, stale = 0
+  for (const p of device.ports) {
+    const observation = p.hostObserved || p.switchObserved || p.observed
+    if (!failed && scan && (observation || device.switchDiscovery) && observation?.collectedAt !== scan.collectedAt) stale++
+    const link = failed ? 'unknown' : displayPortLink(device, p)
+    if (link === 'up') up++
+    if (link === 'down' && wired.has(p.id)) down++
+    if (link !== 'unknown') marked = true
+  }
+  const staleCards = !failed && device.discovery && inventory.filter(s => s.observed && s.observed.collectedAt !== scan.collectedAt).length
+  const unplaced = device.discovery?.unplaced?.length || 0
+  const diff = conflicts.get(device.id) || 0
+  const issues = failed ? ['采集失败 · 端口状态未知'] : [
+    diff && '当前组网 · ' + diff + ' 条接线不符', down && down + ' 个已接线口 Down', unplaced && unplaced + ' 处待定位',
+    stale && stale + ' 个历史端口未确认', staleCards && staleCards + ' 张历史卡件未确认',
+  ].filter(Boolean)
+  return { device, refs, scan, up, marked, cards, slots: inventory.length, issues,
+    flags: { attention: !!issues.length, diff: !!diff, failed, stale: !!(stale || staleCards), unplaced: !!unplaced, down: !!down, unused: !refs.length } }
 }
 
 export function manualDeviceImage(h, device) {
@@ -158,35 +192,53 @@ const css = doradoEditorCss + discoveryCss + hostPanelStyle + hostHardwareStyle 
   .mt-devices .md-btn.md-danger:enabled:hover { border-color:#e6b8b3; background:#fdf0ef; color:#962e24; }
   .mt-devices :is(button,input,select):disabled { opacity:.5; cursor:default; }
   .mt-devices .md-alert { color:#a33126; padding:8px 12px; border-radius:7px; background:#fff0ee; font-size:13px; overflow-wrap:anywhere; margin-bottom:10px; }
-  .mt-devices .md-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr)); gap:16px; }
-  .mt-devices .md-item { display:flex; flex-direction:column; gap:11px; padding:16px 17px 14px; overflow-wrap:anywhere; }
-  .mt-devices .md-item:focus-within { border-color:#91c7c4; }
   .mt-devices .md-tag { display:inline-flex; align-items:center; gap:5px; color:#076f68; background:#e6f6f3; border-radius:5px; padding:3px 8px; font-size:12px; font-weight:550; }
-  .mt-devices .md-item[data-kind=array] .md-tag { color:#275a92; background:#eaf2fe; }
-  .mt-devices .md-item[data-kind=switch] .md-tag { color:#625593; background:#f0eefb; }
-  .mt-devices .md-identity { min-width:0; display:grid; gap:2px; }
-  .mt-devices .md-item h4 { font-size:17px; font-weight:630; line-height:1.35; }
-  .mt-devices .md-identity .md-address { font:12px/1.5 ui-monospace,"Cascadia Mono",monospace; color:#395471; }
-  .mt-devices .md-identity .md-muted { margin-top:1px; }
-  .mt-devices .md-belongs { display:inline-flex; align-items:center; gap:5px; }
-  .mt-devices .md-belongs[data-used=true] { color:#365b76; font-weight:500; }
   .mt-devices .mt-device-image { width:100%; object-fit:contain; max-width:225px; height:74px; display:block; margin:0 auto; }
-  .mt-devices .md-item .mt-device-image { height:65px; max-width:240px; margin:2px auto 4px; }
-  .mt-devices .md-readout { display:grid; gap:7px; }
-  .mt-devices .md-status { display:grid; grid-template-columns:8px minmax(0,1fr); align-items:center; gap:9px; font-size:12px; line-height:1.65; color:#354e66; }
-  .mt-devices .md-scan-at { display:flex; align-items:center; gap:5px; font-size:12px; min-height:26px; flex-wrap:wrap; }
-  .mt-devices .md-scan-at time { display:inline-flex; align-items:center; gap:5px; }
-  .mt-devices .md-scan-at .md-btn { min-height:26px; font-size:12px; color:#067a74; margin-left:auto; gap:4px; padding:2px 0; border:0; }
-  .mt-devices .md-scan-at .md-btn:hover:enabled { background:none; text-decoration:underline; text-underline-offset:3px; }
+  .mt-devices.md-library {
+    --md-surface:light-dark(#fff,#19212b); --md-ink:light-dark(#172931,#e8eef6); --md-dim:light-dark(#566875,#b1c2d1);
+    --md-edge:light-dark(#dbe3e8,#374652); --md-bg:light-dark(#f4f7fa,#121921); --md-teal:light-dark(#086e68,#6bd6c2);
+    --md-tint:light-dark(#e7f5f1,#173834); --md-error:light-dark(#b02f3a,#ff979f); --md-amber:light-dark(#9c480c,#ffb562);
+    color:var(--md-ink); background:var(--md-bg);
+  }
+  .md-library .md-heading h3 { font-size:18px; color:inherit; }
+  .md-library .md-muted,.md-library .md-filters input::placeholder { color:var(--md-dim); }
+  .md-library .md-heading .md-count { background:var(--md-surface); color:var(--md-dim); }
+  .md-library .md-grid { background:var(--md-surface); border:1px solid var(--md-edge); border-radius:12px; }
+  .md-library .md-item { display:grid; align-items:center; grid-template-columns:minmax(0,1.5fr) minmax(0,1.1fr) minmax(0,.8fr) 144px; gap:14px; padding:14px 18px; overflow-wrap:anywhere; }
+  .md-library .md-item+.md-item { border-top:1px solid var(--md-edge); }
+  .md-library .md-item:is(:focus-within,:hover) { background:color-mix(in srgb,var(--md-tint) 35%,transparent); }
+  .md-library .md-hardware { display:grid; grid-template-columns:clamp(62px,8cqw,104px) minmax(0,1fr); align-items:center; gap:14px; }
+  .md-library .md-item .mt-device-image { height:42px; }
+  .md-library .md-item h4 { font-size:14px; font-weight:630; }
+  .md-library .md-identity { display:grid; }
+  .md-library .md-address { font:12px/1.5 ui-monospace,"Cascadia Mono",monospace; color:var(--md-dim); }
+  .md-library .md-readout { min-width:0; display:grid; gap:3px; }
+  .md-library .md-status { display:flex; align-items:center; gap:8px; font-size:13px; line-height:1.6; }
+  .md-library .md-status[data-tone=error] { color:var(--md-error); font-weight:600; }
+  .md-library .md-status[data-tone=warning] { color:var(--md-amber); font-weight:600; }
+  .md-library .md-changes { padding:0; color:var(--md-teal); background:transparent; }
+  .md-library .md-changes li { border-color:var(--md-edge); }
+  .md-library .md-belongs { min-width:0; }
+  .md-library .md-belongs .md-btn { max-width:100%; white-space:normal; text-align:left; }
+  .md-library .md-belongs svg { flex:none; }
+  .md-library .md-belongs select { font:inherit; max-width:100%; min-height:32px; padding:4px 8px; border:1px solid; border-radius:7px; cursor:pointer; text-overflow:ellipsis; }
+  .md-library .md-filters :is(input,select),.md-library .md-belongs select,.md-library .md-btn:not(.md-primary):not(.md-light) { background:var(--md-surface); color:var(--md-ink); border-color:var(--md-edge); }
+  .md-library .md-btn.md-light { color:var(--md-dim); }
+  .md-library .md-btn.md-open,.md-library .md-belongs .md-btn.md-use { color:var(--md-teal); background:transparent; border-color:transparent; padding-inline:4px; }
+  .md-library .md-btn.md-retry:not(.md-primary):not(.md-light) { color:var(--md-error); margin-left:auto; }
+  .md-library .md-btn:enabled:hover:not(.md-primary) { color:var(--md-teal); background:var(--md-tint); border-color:var(--md-edge); }
+  .md-library .md-btn.md-danger:not(.md-primary):not(.md-light) { color:var(--md-error); }
+  .md-library .md-visually-hidden { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; }
+  .mt-devices .md-form-bottom .md-join { max-width:100%; overflow-wrap:anywhere; white-space:normal; }
   .mt-devices .md-led { display:inline-block; width:8px; height:8px; border-radius:50%; border:1px solid #90a2b3; flex:none; }
   .mt-devices .md-led[data-link=up] { background:#169665; border-color:#169665; box-shadow:0 0 0 3px #e1f5eb; }
   .mt-devices .md-led[data-link=down] { background:#768da4; border-color:#768da4; height:2px; border-radius:1px; }
-  .mt-devices .md-footer { margin-top:auto; padding-top:12px; border-top:1px solid #e4ebf1; gap:4px; }
-  .mt-devices .md-footer .md-row { gap:7px; }
+  .md-library .md-item .md-led[data-link=up] { box-shadow:0 0 0 3px var(--md-tint); }
+  .mt-devices .md-footer { gap:7px; justify-content:flex-end; }
   .mt-devices .md-footer .md-btn { font-size:13px; padding:5px 11px; min-height:31px; }
   .mt-devices .md-footer .md-light { padding-inline:3px; }
   .mt-devices .md-footer [data-testid=mt-device-delete]:enabled:hover { color:#a33d3c; border-color:transparent; background:#fff2ef; }
-  .mt-devices .md-footer strong { font-size:13px; color:#a33d3c; }
+  .mt-devices .md-footer strong { font-size:13px; color:var(--md-error); }
   .mt-devices .md-empty { text-align:center; margin:clamp(22px,11cqw,130px) auto; max-width:650px; }
   .mt-devices .md-empty h3 { font-size:22px; margin-bottom:6px; }
   .mt-devices .md-gallery { display:flex; align-items:center; gap:4%; margin-bottom:32px; }
@@ -219,9 +271,19 @@ const css = doradoEditorCss + discoveryCss + hostPanelStyle + hostHardwareStyle 
   .mt-devices .md-form-bottom { position:sticky; bottom:0; display:flex; flex-wrap:wrap; align-items:center; gap:12px; justify-content:flex-end; padding-block:14px; margin-top:12px; border-top:1px solid #dce5ed; background:#f4f7fa; z-index:2; }
   .mt-devices .md-form-bottom .md-alert { margin:0 auto 0 0; flex:1 1 220px; }
   @container(max-width:900px) {
-    .mt-devices .md-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,265px),1fr)); gap:12px; }
-    .mt-devices .md-item { padding:14px; }
-    .mt-devices .md-footer .md-btn { padding-inline:7px; }
+    .md-library .md-item { grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(100px,.7fr) 140px; padding:12px; gap:8px; }
+    .md-library .md-hardware { grid-template-columns:56px minmax(0,1fr); gap:9px; }
+    .mt-devices .md-footer .md-btn:not(.md-light) { padding-inline:7px; }
+  }
+  @container(max-width:720px) {
+    .md-library .md-item { grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:10px; }
+    .md-library .md-filters .md-search { flex-basis:100%; max-width:none; }
+    .md-library .md-btn.md-retry:not(.md-primary):not(.md-light) { margin-left:0; }
+  }
+  @container(max-width:430px) {
+    .md-library .md-hardware,.md-library .md-readout { grid-column:1/-1; }
+    .md-library .md-item { grid-template-columns:minmax(0,1fr) 140px; }
+    .md-library .md-readout { padding-left:65px; }
   }
   @container(max-width:670px) {
     .mt-devices .md-search { flex-basis:150px; }
@@ -232,7 +294,6 @@ const css = doradoEditorCss + discoveryCss + hostPanelStyle + hostHardwareStyle 
     .mt-devices .md-heading .md-row { gap:7px; }
     .mt-devices .md-heading .md-btn { padding-inline:10px; }
     .mt-devices .md-columns { grid-template-columns:minmax(0,1fr); }
-    .mt-devices .md-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,265px),1fr)); }
     .mt-devices .md-filters select { flex:0 1 98px; }
     .mt-devices .md-card { padding:14px; }
     .mt-devices .md-range { grid-template-columns:minmax(80px,1fr) 72px 72px; }
@@ -258,12 +319,15 @@ export function createManualDevices(React, request) {
   const title = device => device.kind === 'host' ? hostTitle(device) : device.model
 
   return function ManualDevices({ devices = [], networks = [], onSave, busy, initialKind, onBuild, onDirtyChange, addRequest,
-    active = true, onDirect, onRefresh, wiringDraft, compared, renderLocate }) {
+    active = true, onDirect, onRefresh, wiringDraft, compared, renderLocate,
+    addToNetwork, onSaveAndInclude, onOpenNetwork, operationProgress, wireStatuses }) {
     const [draft, setDraft] = React.useState(() => initialKind ? newDevice(initialKind) : null)
     const [importing, setImporting] = React.useState(false)
     const [initialProfileId, setInitialProfileId] = React.useState('')
     const [query, setQuery] = React.useState('')
     const [kindFilter, setKindFilter] = React.useState('')
+    const [stateFilter, setStateFilter] = React.useState('')
+    const [fromNetwork, setFromNetwork] = React.useState(false)
     const [confirm, setConfirm] = React.useState(null)
     const [customCard, setCustomCard] = React.useState(null)
     const [range, setRange] = React.useState(null)
@@ -305,7 +369,8 @@ export function createManualDevices(React, request) {
       }
     }
 
-    function open(value, profileId = '') {
+    function open(value, profileId = '', include = false) {
+      setFromNetwork(include)
       setImporting(false)
       setInitialProfileId(profileId)
       setCustomCard(null)
@@ -339,7 +404,7 @@ export function createManualDevices(React, request) {
     React.useEffect(() => {
       if (addRequest && sent.current !== addRequest) {
         sent.current = addRequest
-        if (!editing && !locked) open(newDevice(initialKind || 'host'))
+        if (!editing && !locked) open(newDevice(initialKind || 'host'), '', true)
       }
     }, [addRequest, editing, locked, initialKind])
     React.useEffect(() => { onDirtyChange?.(editing) }, [editing, onDirtyChange])
@@ -348,14 +413,21 @@ export function createManualDevices(React, request) {
       revealEnd.current = false
     }, [draft?.ports.length])
 
-    async function persist(next) {
+    function clearFilters() {
+      setQuery('')
+      setKindFilter('')
+      setStateFilter('')
+    }
+
+    async function persist(next, includeId) {
       if (locked || saving.current) return
       saving.current = true
       setPending(true)
       setError('')
       try {
-        await onSave(next)
-        if (draft) { setQuery(''); setKindFilter('') }
+        if (includeId) await onSaveAndInclude(next, includeId)
+        else await onSave(next)
+        if (draft) clearFilters()
         open(null)
       } catch (e) {
         setError(e.message || '设备保存失败，请重试')
@@ -365,7 +437,7 @@ export function createManualDevices(React, request) {
       }
     }
 
-    function submit(e) {
+    function submit(e, include = false) {
       e.preventDefault()
       if (needsScan) return setError('请先采集交换机端口或切换到手动维护')
       if (customCard) return setError('请先应用或取消自定义卡件')
@@ -375,62 +447,74 @@ export function createManualDevices(React, request) {
       const problem = validate(device, devices)
       if (problem) return setError(problem)
       const next = existing ? devices.map(d => d.id === device.id ? device : d) : [...devices, device]
-      return persist(next)
+      return persist(next, include ? device.id : null)
     }
 
-    function card(device) {
-      const refs = uses(device)
+    function membership(device, refs) {
+      const inDraft = wiringDraft?.deviceIds.includes(device.id)
+      const build = onBuild && !inDraft && button(iconLabel('link', '加入组网'), () => onBuild(device.id), 'md-use', {
+        disabled: locked || !device.ports.length, 'data-testid': 'mt-device-use',
+        title: !device.ports.length ? '请先在设备中插入卡件' : '加入「' + (wiringDraft?.name || '新组网') + '」草稿',
+      })
+      if (!refs.length) return inDraft ? h('span', { className: 'md-muted' }, '组网草稿中') :
+        build || h('span', { className: 'md-muted' }, '未组网')
+      if (!onOpenNetwork) return h('span', { className: 'md-muted', title: refs.map(n => n.name).join('、') }, refs.length + ' 套组网')
+      if (refs.length === 1 && !build) return button(iconLabel('topology', refs[0].name), () => onOpenNetwork(refs[0].id, device.id),
+        'md-light md-open', { disabled: locked, title: '定位到「' + refs[0].name + '」中的' + device.name })
+      return h('select', { value: '', disabled: locked, 'aria-label': '定位 ' + device.name + ' 所在组网',
+        onChange: e => {
+          const value = e.target.value
+          if (value === '+') onBuild(device.id)
+          else if (value) onOpenNetwork(value, device.id)
+        } },
+        h('option', { value: '', disabled: true }, refs.length + ' 套组网'),
+        refs.map(n => h('option', { key: n.id, value: n.id }, n.name)),
+        build && h('option', { value: '+', disabled: !device.ports.length }, '加入「' + (wiringDraft?.name || '新组网') + '」草稿'))
+    }
+
+    function card({ device, refs, scan, up, marked, cards, slots, issues, flags }) {
       const changes = compared?.get(device.id)
-      const up = device.ports.filter(p => displayPortLink(device, p) === 'up').length
-      const marked = device.ports.some(p => displayPortLink(device, p) !== 'unknown')
-      const inUse = refs.length > 0
-      const scan = device.hostDiscovery || device.discovery || device.switchDiscovery
-      const inventory = deviceSlots(device)
-      const cards = inventory.filter(s => s.observed || s.portIds.length).length
+      const inUse = refs.length > 0 || wiringDraft?.deviceIds.includes(device.id)
       const model = title(device)
-      const collected = scan && new Date(scan.collectedAt)
       const refreshLabel = device.hostDiscovery ? '主机信息' : device.switchDiscovery ? '交换机端口' : '卡件和端口'
-      return h('article', { key: device.id, className: 'md-item md-card', 'data-kind': device.kind, 'data-device-id': device.id, 'aria-label': device.name },
-        h('div', { className: 'md-row md-between' },
-          h('span', { className: 'md-tag' }, iconLabel(kindIcons[device.kind], kinds[device.kind])),
-          h('span', { className: 'md-muted md-belongs', 'data-used': inUse, title: refs.map(n => n.name).join('、') },
-            inUse ? iconLabel('link', refs.length + ' 套组网') : '未组网')),
-        manualDeviceImage(h, device),
-        h('div', { className: 'md-identity' },
-          h('h4', null, device.name),
-          model && model !== device.name && h('div', { className: 'md-muted' }, model),
-          device.address && h('div', { className: 'md-address', title: '管理地址' }, device.address)),
-        h('div', { className: 'md-readout' },
-          h('div', { className: 'md-status' },
-            status(up ? 'up' : marked ? 'down' : 'unknown'),
-            device.hostDiscovery ? hostScanSummary(device) : device.discovery ? scanSummary(device) :
-              device.switchDiscovery ? (scan.failedAt ? '上次采集失败 · 端口状态未知' :
-                (device.simulated ? '模拟采集' : 'SSH 采集') + ' · ' + up + ' / ' + device.ports.length + ' Up · ' +
-                  device.ports.filter(p => p.switchObserved?.collectedAt === scan.collectedAt && p.switchObserved.neighbors.length).length + ' 个口有邻居') :
-              device.ports.length + ' 个端口 · ' + (device.simulated ? '模拟 ' : '手动标记 ') + (marked ? up + ' 个 Link Up' : 'Link 未知')),
-          scan ? h('div', { className: 'md-scan-at md-muted' },
-            h('time', { dateTime: scan.collectedAt, title: collected.toLocaleString('zh-CN') },
-              deskIcon(h, 'time', 14), '上次采集 · ' + scanDate.format(collected)),
-            onRefresh && button(iconLabel('refresh', '刷新' + refreshLabel), () => onRefresh([device]), 'md-light',
-              { disabled: locked, 'aria-label': '刷新 ' + device.name + ' ' + refreshLabel }))
-            : inventory.length > 0 && h('div', { className: 'md-muted' }, cards + ' 张卡 · ' + (inventory.length - cards) + ' 个空槽')),
-        changes?.length > 0 && h('details', { className: 'md-changes' },
-          h('summary', null, '最近采集变化（' + changes.length + '）'),
-          h('ul', null, changes.map((row, i) => h('li', { key: i },
-            h('strong', null, row.name + ' · ' + row.field), row.before + ' → ' + row.after)))),
+      const time = scan && new Date(scan.collectedAt)
+      const detail = flags.failed ? '上次尝试 · ' + new Date(scan.failedAt).toLocaleString('zh-CN') :
+        device.hostDiscovery ? hostScanSummary(device) : device.discovery ? scanSummary(device) :
+          device.switchDiscovery ? device.ports.filter(p => p.switchObserved?.collectedAt === scan.collectedAt &&
+            p.switchObserved.neighbors.length).length + ' 个口有邻居' : ''
+      return h('article', { key: device.id, className: 'md-item', 'data-kind': device.kind,
+        'data-device-id': device.id, 'aria-label': device.name },
+        h('div', { className: 'md-hardware' }, manualDeviceImage(h, device),
+          h('div', { className: 'md-identity' },
+            h('h4', null, device.name),
+            h('span', { className: 'md-muted' }, [kinds[device.kind], model !== device.name && model].filter(Boolean).join(' · ')),
+            device.address && h('span', { className: 'md-address', title: '管理地址' }, device.address))),
+        h('div', { className: 'md-readout', title: detail || undefined },
+          h('div', { className: 'md-status', 'data-tone': flags.failed || flags.down ? 'error' : flags.attention ? 'warning' : undefined },
+            !issues.length && status(up ? 'up' : marked ? 'down' : 'unknown'),
+            (device.simulated ? '模拟 · ' : '') + (issues.length ? issues.join(' · ') : scan ?
+              (marked ? up + ' / ' + device.ports.length + ' 口 Up' : 'Link 未知') :
+              device.ports.length + ' 个端口 · 手动标记 ' + (marked ? up + ' 个 Link Up' : 'Link 未知'))),
+          scan && Number.isFinite(time.getTime()) ? h('time', { className: 'md-muted', dateTime: scan.collectedAt,
+            title: '上次成功采集 · ' + time.toLocaleString('zh-CN') }, (flags.failed ? '上次成功' : '采集') + ' · ' + scanDate.format(time)) :
+            !scan && slots > 0 && h('div', { className: 'md-muted' }, cards + ' 张卡 · ' + (slots - cards) + ' 个空槽'),
+          changes?.length > 0 && h('details', { className: 'md-changes' },
+            h('summary', null, '最近采集变化（' + changes.length + '）'),
+            h('ul', null, changes.map((row, i) => h('li', { key: i },
+              h('strong', null, row.name + ' · ' + row.field), row.before + ' → ' + row.after))))),
+        h('div', { className: 'md-belongs' }, membership(device, refs)),
         confirm === device.id
-          ? h('div', { className: 'md-row md-between md-footer' },
-            h('strong', null, '确认删除设备？'), h('div', { className: 'md-row' },
-              button('取消', () => setConfirm(null), 'md-light', { disabled: locked }),
-              button('确认删除', () => persist(devices.filter(d => d.id !== device.id)), 'md-danger',
-                { disabled: locked || inUse, 'data-testid': 'mt-device-confirm' })))
-          : h('div', { className: 'md-row md-between md-footer' },
+          ? h('div', { className: 'md-row md-footer' },
+            h('strong', null, '确认删除设备？'),
+            button('取消', () => setConfirm(null), 'md-light', { disabled: locked }),
+            button('确认删除', () => persist(devices.filter(d => d.id !== device.id)), 'md-danger',
+              { disabled: locked || inUse, 'data-testid': 'mt-device-confirm' }))
+          : h('div', { className: 'md-row md-footer' },
+            scan && onRefresh && button(h(React.Fragment, null, deskIcon(h, 'refresh', 15), h('span', { className: 'md-visually-hidden' }, '刷新' + refreshLabel)),
+              () => onRefresh([device]), 'md-light', { disabled: locked, title: '刷新' + refreshLabel, 'aria-label': '刷新 ' + device.name + ' ' + refreshLabel }),
+            button('编辑', () => open(device), '', { disabled: locked, 'data-testid': 'mt-device-edit' }),
             button('删除', () => { setConfirm(device.id); setError('') }, 'md-light', {
-              disabled: locked || inUse, title: inUse ? '请先从组网中移除设备' : '删除设备', 'data-testid': 'mt-device-delete' }),
-            h('div', { className: 'md-row' },
-              button('编辑', () => open(device), '', { disabled: locked, 'data-testid': 'mt-device-edit' }),
-              button(iconLabel('link', '加入组网'), () => onBuild(device.id), 'md-use', { disabled: locked || !device.ports.length,
-                title: !device.ports.length ? '请先在设备中插入卡件' : undefined, 'data-testid': 'mt-device-use' }))))
+              disabled: locked || inUse, title: inUse ? '请先从组网中移除设备' : '删除设备', 'data-testid': 'mt-device-delete' })))
     }
 
     function change(patch) { setDraft({ ...draft, ...patch }); setError('') }
@@ -645,6 +729,8 @@ export function createManualDevices(React, request) {
     }
 
     function form() {
+      const joining = fromNetwork && addToNetwork && onSaveAndInclude
+      const cannotSave = locked || needsScan || !!slotForm || !!customCard || choosing
       const input = (label, key, maxLength, placeholder) =>
         h('input', { value: draft[key], 'aria-label': label, disabled: locked, maxLength, placeholder, autoFocus: key === 'name',
           onChange: e => change({ [key]: e.target.value }) })
@@ -685,7 +771,12 @@ export function createManualDevices(React, request) {
         h('div', { className: 'md-form-bottom' },
           error && h('div', { role: 'alert', className: 'md-alert' }, error),
           button('取消', () => open(null), '', { disabled: locked, 'data-testid': 'mt-device-cancel' }),
-          h('button', { type: 'submit', className: 'md-btn md-primary', disabled: locked || needsScan || !!slotForm || !!customCard || choosing, 'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备')))
+          h('button', { type: 'submit', className: 'md-btn' + (joining ? '' : ' md-primary'), disabled: cannotSave,
+            'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备'),
+          joining && button('保存并加入「' + addToNetwork + '」', e => submit(e, true), 'md-primary md-join', {
+            disabled: cannotSave || !draft.ports.length, 'data-testid': 'mt-device-join',
+            title: draft.ports.length ? '返回组网草稿，接线后保存组网' : '请先在设备中插入卡件',
+          })))
     }
 
     const add = h('div', { className: 'md-row', style: { justifyContent: 'center' } },
@@ -693,15 +784,26 @@ export function createManualDevices(React, request) {
       button(iconLabel('add', '添加设备'), () => open(newDevice('host')), 'md-primary', { disabled: locked, 'data-testid': 'mt-device-add' }))
     const picker = importing && h(ProfileImport, { active, locked, goDirect: onDirect, onCancel: () => setImporting(false), onPick: importDevice })
     const words = keyOf(query).split(/\s+/).filter(Boolean)
-    const filtered = devices.filter(d => {
+    const rows = React.useMemo(() => {
+      const conflicts = new Map()
+      for (const row of wireStatuses || []) {
+        if (row.state !== 'diff') continue
+        const affected = new Set([row.left, row.right, row.actual].map(end => end?.end.deviceId))
+        for (const id of affected) if (id) conflicts.set(id, (conflicts.get(id) || 0) + 1)
+      }
+      return devices.map(device => libraryEntry(device, uses(device), conflicts))
+    }, [devices, networks, wireStatuses])
+    const filtered = rows.filter(({ device: d, refs, flags }) => {
+      if (stateFilter && !flags[stateFilter]) return false
       if (kindFilter && d.kind !== kindFilter) return false
       if (!words.length) return true
-      const fields = [d.name, d.address, d.model, title(d), d.hostDiscovery?.system?.product, kinds[d.kind], ...uses(d).map(n => n.name)].join(' ').toLowerCase()
+      const fields = [d.name, d.address, d.model, title(d), d.hostDiscovery?.system?.product, kinds[d.kind], ...refs.map(n => n.name)].join(' ').toLowerCase()
       return words.every(word => fields.includes(word))
     })
-    return h('div', { className: 'mt-devices', ref: page },
+    const failed = filtered.filter(row => row.flags.failed).map(row => row.device)
+    return h('div', { className: 'mt-devices' + (draft ? '' : ' md-library'), ref: page },
       h('style', null, css + switchEditorCss),
-      h('div', { className: 'md-page' }, draft ? form() : h(React.Fragment, null,
+      h('div', { className: 'md-page' }, draft && operationProgress, draft ? form() : h(React.Fragment, null,
         error && h('div', { className: 'md-alert', role: 'alert' }, error),
         devices.length === 0
           ? picker || h('div', { className: 'md-empty' },
@@ -709,7 +811,7 @@ export function createManualDevices(React, request) {
             h('h3', null, '添加第一台设备'), h('div', { className: 'md-muted' }, '添加主机、阵列或交换机，再选择两台以上设备组网。'), add)
           : h(React.Fragment, null,
             h('div', { className: 'md-heading md-row md-between' },
-              h('div', { className: 'md-row' }, h('h3', null, '设备库'), h('span', { className: 'md-muted md-count' }, devices.length + ' 台')), add),
+              h('div', { className: 'md-row' }, h('h3', null, '设备库'), h('span', { className: 'md-muted md-count' }, (filtered.length !== devices.length ? filtered.length + ' / ' : '') + devices.length + ' 台')), add),
             picker,
             h('div', { className: 'md-filters', role: 'search', 'aria-label': '筛选设备' },
               h('label', { className: 'md-search' }, deskIcon(h, 'search', 16),
@@ -717,7 +819,11 @@ export function createManualDevices(React, request) {
                   onChange: e => setQuery(e.target.value) })),
               h('select', { value: kindFilter, 'aria-label': '筛选设备类型', onChange: e => setKindFilter(e.target.value) },
                 h('option', { value: '' }, '全部类型'), options(kinds)),
-              (query || kindFilter) && button('清除筛选', () => { setKindFilter(''); setQuery('') }, 'md-light')),
+              h('select', { value: stateFilter, 'aria-label': '筛选设备状态', onChange: e => setStateFilter(e.target.value) },
+                h('option', { value: '' }, '全部状态'), options(libraryFilters)),
+              (query || kindFilter || stateFilter) && button('清除筛选', clearFilters, 'md-light'),
+              !!failed.length && onRefresh && button(iconLabel('refresh', '重试失败项 · ' + failed.length),
+                () => onRefresh(failed), 'md-retry', { disabled: locked, title: '仅重试当前列表中的采集失败设备' })),
             !filtered.length && h('span', { role: 'status', className: 'md-muted' }, '没有匹配的设备'),
             h('div', { className: 'md-grid' }, filtered.map(card))))))
   }

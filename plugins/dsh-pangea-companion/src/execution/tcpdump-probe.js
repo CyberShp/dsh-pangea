@@ -47,7 +47,7 @@ const remoteErrors = {
 
 // Use the pinned controller transport. A fresh connection through a floating
 // address could run cleanup on the wrong controller. EOF also cancels remotely.
-function openReceiver({ client, label, targets, cmd, bundle }, marker, slots, abort) {
+function openReceiver({ client, label, targets, cmd, bundle, controller }, marker, slots, abort, report) {
   const ready = Promise.withResolvers()
   const closed = Promise.withResolvers()
   const ports = new Map(targets.map(t => [t.nic, t]))
@@ -74,6 +74,7 @@ function openReceiver({ client, label, targets, cmd, bundle }, marker, slots, ab
     if (row === 'CLEAN') { verified = true; return }
     if (row === 'UPLOAD' && !uploading && !stopping) {
       uploading = true
+      report?.('uploading', controller)
       stream.write(bundle.bytes)
       return
     }
@@ -82,7 +83,11 @@ function openReceiver({ client, label, targets, cmd, bundle }, marker, slots, ab
     if (!ports.has(nic)) return fault('监听响应无法识别。')
     if (op === 'ERROR') return fault('监听失败，请检查阵列执行权限、抓包权限和物理口。')
     if (op === 'READY' && uploading && !listening.has(nic)) {
+      // READY is the first proof that the binary arrived and passed its
+      // checksum. The earlier UPLOAD token is only a request for bytes.
+      if (!listening.size) report?.('uploaded', controller)
       listening.add(nic)
+      report?.('listen', controller)
       if (listening.size === ports.size) ready.resolve()
     } else if (op === 'END' && stopping && !ended.has(nic)) {
       ended.add(nic)
@@ -93,6 +98,7 @@ function openReceiver({ client, label, targets, cmd, bundle }, marker, slots, ab
       if (!hits.has(index)) hits.set(index, new Map())
       const peers = hits.get(index)
       const target = ports.get(nic)
+      if (!peers.has(target)) report?.('match', controller, index)
       peers.set(target, (peers.get(target) || 0) + 1)
     } else fault('监听提前结束或结果不完整。')
   }
@@ -119,7 +125,7 @@ function openReceiver({ client, label, targets, cmd, bundle }, marker, slots, ab
   client.once('close', lost)
   try { client.exec(cmd, opened) } catch { lost() }
   return {
-    ready: ready.promise, hits, label,
+    ready: ready.promise, hits, label, controller,
     get verified() { return verified && finished },
     get error() { return error },
     async stop(commit) {
@@ -150,18 +156,34 @@ function measurement(a, index, receivers) {
   return { ...row, b: target.b, hits }
 }
 
-export async function captureLinks({ groups, sources, signal, send }) {
+export async function captureLinks({ groups, sources, signal, send, progress }) {
   const abort = new AbortController()
   const clock = AbortSignal.timeout(75000)
   const active = AbortSignal.any([signal, clock, abort.signal])
   const receivers = []
   const skipped = new Map()
+  const observed = new Set()
+  const ports = groups.reduce((n, group) => n + group.targets.length, 0)
+  let uploads = 0, listening = 0, cleaning = false
+  function report(stage, controller, index) {
+    if (cleaning) return
+    if (stage === 'uploading') progress('upload', controller + ' · 开始上传临时 tcpdump', uploads, groups.length)
+    if (stage === 'uploaded') progress('upload', controller + ' · 临时工具已通过校验', ++uploads, groups.length)
+    if (stage === 'listen') progress(stage, controller + ' · 物理口监听就绪', ++listening, ports)
+    if (stage === 'match') {
+      // A single hit is not proof of a unique peer. Use the final measurement
+      // only after all channels have drained and acknowledged cleanup.
+      observed.add(index)
+      progress(stage, controller + ' · 收到主机口 ' + index + ' 的标记，待核对', observed.size, sources.length)
+    }
+  }
   let error
   try {
     const script = (await readFile(new URL('./tcpdump-receiver.sh', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
     const marker = randomBytes(12).toString('hex')
     const plans = []
     for (const group of groups) {
+      progress?.('prepare', group.controller + ' · 核对系统架构和内置工具')
       const platform = await group.exec('uname -sm')
       const bundle = await bundledTcpdump(platform)
       plans.push({ ...group, bundle, cmd: receiverCommand(script, bundle, marker, group.targets) })
@@ -170,24 +192,36 @@ export async function captureLinks({ groups, sources, signal, send }) {
       active.addEventListener('abort', () => reject(active.reason), { once: true })
     })
     active.throwIfAborted()
-    for (const plan of plans) receivers.push(openReceiver(plan, marker, sources.length, abort))
+    for (const plan of plans) receivers.push(openReceiver(plan, marker, sources.length, abort, progress && report))
     await Promise.race([Promise.all(receivers.map(r => r.ready)), interrupted])
     for (const [i, source] of sources.entries()) {
       active.throwIfAborted()
       try {
+        progress?.('match', '主机口 ' + (i + 1) + ' · 核对管理路径并尝试发送标记帧', observed.size, sources.length)
         await send(source.nic, marker + (i + 1).toString(16).padStart(8, '0'), active)
       } catch (e) {
         if (!e.skipPort) throw e
         skipped.set(i, e.message)
+        progress?.('match', '主机口 ' + (i + 1) + ' · 跳过发包', observed.size, sources.length)
       }
     }
     await wait(500, undefined, { signal: active })
   } catch (e) {
     error = clock.aborted ? fail('探测超时。', 504) : abort.signal.reason || e
   } finally {
-    await Promise.allSettled(receivers.map(r => r.stop(!error)))
+    cleaning = true
+    let cleaned = 0
+    if (receivers.length) progress?.('cleanup', '停止监听，等待各控删除临时工具', 0, receivers.length)
+    await Promise.allSettled(receivers.map(async r => {
+      await r.stop(!error)
+      if (r.verified) cleaned++
+      progress?.('cleanup', r.controller + (r.verified ? ' · 收到清理回执' : ' · 清理待确认'), cleaned, receivers.length)
+    }))
   }
   const missing = receivers.filter(r => !r.verified)
+  if (!receivers.length) progress?.('cleanup', '未上传临时工具', undefined, undefined, 'not-started')
+  else progress?.('cleanup', missing.length ? '远端清理待确认' : '临时工具已清理',
+    receivers.length - missing.length, receivers.length, missing.length ? 'unconfirmed' : 'verified')
   error ||= receivers.find(r => r.error)?.error
   if (error || missing.length || signal.aborted) {
     const state = !receivers.length ? '未上传工具' : missing.length

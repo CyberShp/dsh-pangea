@@ -9248,7 +9248,7 @@ window.__ModuleLoader__.load({
       return Object.hasOwn(legacyHostModels, device.model) ? legacyHostModels[device.model] : device.model
     }
     const linkLabels = { unknown: '未知', up: 'Link Up', down: 'Link Down' }
-    const kindIcons = { host: 'host', array: 'box', switch: 'branch' }
+    const libraryFilters = { attention: '需关注', diff: '接线不符', failed: '采集失败', stale: '历史数据', unplaced: '待定位', down: '已接线口 Down', unused: '未组网' }
     const scanDate = new Intl.DateTimeFormat('zh-CN', {
       month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     })
@@ -9256,6 +9256,40 @@ window.__ModuleLoader__.load({
       host: { model: 'auto', prefix: 'eth', start: '0' },
       array: { model: 'OceanStor', prefix: 'A.IOM0.P', start: '0' },
       switch: { model: '', prefix: '', start: '01' },
+    }
+
+    // Keep inventory and wiring separate. A spare Down socket is normal, and a
+    // retained historical reading is never evidence of a current Link Up.
+    function libraryEntry(device, refs, conflicts) {
+      const scan = device.hostDiscovery || device.discovery || device.switchDiscovery
+      const failed = !!scan?.failedAt
+      const inventory = deviceSlots(device)
+      const cards = inventory.filter(s => s.observed || s.portIds.length).length
+      const wired = new Set()
+      for (const group of refs) {
+        for (const { a, b } of group.links) {
+          if (a.deviceId === device.id) wired.add(a.portId)
+          if (b.deviceId === device.id) wired.add(b.portId)
+        }
+      }
+      let up = 0, marked = false, down = 0, stale = 0
+      for (const p of device.ports) {
+        const observation = p.hostObserved || p.switchObserved || p.observed
+        if (!failed && scan && (observation || device.switchDiscovery) && observation?.collectedAt !== scan.collectedAt) stale++
+        const link = failed ? 'unknown' : displayPortLink(device, p)
+        if (link === 'up') up++
+        if (link === 'down' && wired.has(p.id)) down++
+        if (link !== 'unknown') marked = true
+      }
+      const staleCards = !failed && device.discovery && inventory.filter(s => s.observed && s.observed.collectedAt !== scan.collectedAt).length
+      const unplaced = device.discovery?.unplaced?.length || 0
+      const diff = conflicts.get(device.id) || 0
+      const issues = failed ? ['采集失败 · 端口状态未知'] : [
+        diff && '当前组网 · ' + diff + ' 条接线不符', down && down + ' 个已接线口 Down', unplaced && unplaced + ' 处待定位',
+        stale && stale + ' 个历史端口未确认', staleCards && staleCards + ' 张历史卡件未确认',
+      ].filter(Boolean)
+      return { device, refs, scan, up, marked, cards, slots: inventory.length, issues,
+        flags: { attention: !!issues.length, diff: !!diff, failed, stale: !!(stale || staleCards), unplaced: !!unplaced, down: !!down, unused: !refs.length } }
     }
 
     function manualDeviceImage(h, device) {
@@ -9385,35 +9419,53 @@ window.__ModuleLoader__.load({
       .mt-devices .md-btn.md-danger:enabled:hover { border-color:#e6b8b3; background:#fdf0ef; color:#962e24; }
       .mt-devices :is(button,input,select):disabled { opacity:.5; cursor:default; }
       .mt-devices .md-alert { color:#a33126; padding:8px 12px; border-radius:7px; background:#fff0ee; font-size:13px; overflow-wrap:anywhere; margin-bottom:10px; }
-      .mt-devices .md-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr)); gap:16px; }
-      .mt-devices .md-item { display:flex; flex-direction:column; gap:11px; padding:16px 17px 14px; overflow-wrap:anywhere; }
-      .mt-devices .md-item:focus-within { border-color:#91c7c4; }
       .mt-devices .md-tag { display:inline-flex; align-items:center; gap:5px; color:#076f68; background:#e6f6f3; border-radius:5px; padding:3px 8px; font-size:12px; font-weight:550; }
-      .mt-devices .md-item[data-kind=array] .md-tag { color:#275a92; background:#eaf2fe; }
-      .mt-devices .md-item[data-kind=switch] .md-tag { color:#625593; background:#f0eefb; }
-      .mt-devices .md-identity { min-width:0; display:grid; gap:2px; }
-      .mt-devices .md-item h4 { font-size:17px; font-weight:630; line-height:1.35; }
-      .mt-devices .md-identity .md-address { font:12px/1.5 ui-monospace,"Cascadia Mono",monospace; color:#395471; }
-      .mt-devices .md-identity .md-muted { margin-top:1px; }
-      .mt-devices .md-belongs { display:inline-flex; align-items:center; gap:5px; }
-      .mt-devices .md-belongs[data-used=true] { color:#365b76; font-weight:500; }
       .mt-devices .mt-device-image { width:100%; object-fit:contain; max-width:225px; height:74px; display:block; margin:0 auto; }
-      .mt-devices .md-item .mt-device-image { height:65px; max-width:240px; margin:2px auto 4px; }
-      .mt-devices .md-readout { display:grid; gap:7px; }
-      .mt-devices .md-status { display:grid; grid-template-columns:8px minmax(0,1fr); align-items:center; gap:9px; font-size:12px; line-height:1.65; color:#354e66; }
-      .mt-devices .md-scan-at { display:flex; align-items:center; gap:5px; font-size:12px; min-height:26px; flex-wrap:wrap; }
-      .mt-devices .md-scan-at time { display:inline-flex; align-items:center; gap:5px; }
-      .mt-devices .md-scan-at .md-btn { min-height:26px; font-size:12px; color:#067a74; margin-left:auto; gap:4px; padding:2px 0; border:0; }
-      .mt-devices .md-scan-at .md-btn:hover:enabled { background:none; text-decoration:underline; text-underline-offset:3px; }
+      .mt-devices.md-library {
+        --md-surface:light-dark(#fff,#19212b); --md-ink:light-dark(#172931,#e8eef6); --md-dim:light-dark(#566875,#b1c2d1);
+        --md-edge:light-dark(#dbe3e8,#374652); --md-bg:light-dark(#f4f7fa,#121921); --md-teal:light-dark(#086e68,#6bd6c2);
+        --md-tint:light-dark(#e7f5f1,#173834); --md-error:light-dark(#b02f3a,#ff979f); --md-amber:light-dark(#9c480c,#ffb562);
+        color:var(--md-ink); background:var(--md-bg);
+      }
+      .md-library .md-heading h3 { font-size:18px; color:inherit; }
+      .md-library .md-muted,.md-library .md-filters input::placeholder { color:var(--md-dim); }
+      .md-library .md-heading .md-count { background:var(--md-surface); color:var(--md-dim); }
+      .md-library .md-grid { background:var(--md-surface); border:1px solid var(--md-edge); border-radius:12px; }
+      .md-library .md-item { display:grid; align-items:center; grid-template-columns:minmax(0,1.5fr) minmax(0,1.1fr) minmax(0,.8fr) 144px; gap:14px; padding:14px 18px; overflow-wrap:anywhere; }
+      .md-library .md-item+.md-item { border-top:1px solid var(--md-edge); }
+      .md-library .md-item:is(:focus-within,:hover) { background:color-mix(in srgb,var(--md-tint) 35%,transparent); }
+      .md-library .md-hardware { display:grid; grid-template-columns:clamp(62px,8cqw,104px) minmax(0,1fr); align-items:center; gap:14px; }
+      .md-library .md-item .mt-device-image { height:42px; }
+      .md-library .md-item h4 { font-size:14px; font-weight:630; }
+      .md-library .md-identity { display:grid; }
+      .md-library .md-address { font:12px/1.5 ui-monospace,"Cascadia Mono",monospace; color:var(--md-dim); }
+      .md-library .md-readout { min-width:0; display:grid; gap:3px; }
+      .md-library .md-status { display:flex; align-items:center; gap:8px; font-size:13px; line-height:1.6; }
+      .md-library .md-status[data-tone=error] { color:var(--md-error); font-weight:600; }
+      .md-library .md-status[data-tone=warning] { color:var(--md-amber); font-weight:600; }
+      .md-library .md-changes { padding:0; color:var(--md-teal); background:transparent; }
+      .md-library .md-changes li { border-color:var(--md-edge); }
+      .md-library .md-belongs { min-width:0; }
+      .md-library .md-belongs .md-btn { max-width:100%; white-space:normal; text-align:left; }
+      .md-library .md-belongs svg { flex:none; }
+      .md-library .md-belongs select { font:inherit; max-width:100%; min-height:32px; padding:4px 8px; border:1px solid; border-radius:7px; cursor:pointer; text-overflow:ellipsis; }
+      .md-library .md-filters :is(input,select),.md-library .md-belongs select,.md-library .md-btn:not(.md-primary):not(.md-light) { background:var(--md-surface); color:var(--md-ink); border-color:var(--md-edge); }
+      .md-library .md-btn.md-light { color:var(--md-dim); }
+      .md-library .md-btn.md-open,.md-library .md-belongs .md-btn.md-use { color:var(--md-teal); background:transparent; border-color:transparent; padding-inline:4px; }
+      .md-library .md-btn.md-retry:not(.md-primary):not(.md-light) { color:var(--md-error); margin-left:auto; }
+      .md-library .md-btn:enabled:hover:not(.md-primary) { color:var(--md-teal); background:var(--md-tint); border-color:var(--md-edge); }
+      .md-library .md-btn.md-danger:not(.md-primary):not(.md-light) { color:var(--md-error); }
+      .md-library .md-visually-hidden { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; }
+      .mt-devices .md-form-bottom .md-join { max-width:100%; overflow-wrap:anywhere; white-space:normal; }
       .mt-devices .md-led { display:inline-block; width:8px; height:8px; border-radius:50%; border:1px solid #90a2b3; flex:none; }
       .mt-devices .md-led[data-link=up] { background:#169665; border-color:#169665; box-shadow:0 0 0 3px #e1f5eb; }
       .mt-devices .md-led[data-link=down] { background:#768da4; border-color:#768da4; height:2px; border-radius:1px; }
-      .mt-devices .md-footer { margin-top:auto; padding-top:12px; border-top:1px solid #e4ebf1; gap:4px; }
-      .mt-devices .md-footer .md-row { gap:7px; }
+      .md-library .md-item .md-led[data-link=up] { box-shadow:0 0 0 3px var(--md-tint); }
+      .mt-devices .md-footer { gap:7px; justify-content:flex-end; }
       .mt-devices .md-footer .md-btn { font-size:13px; padding:5px 11px; min-height:31px; }
       .mt-devices .md-footer .md-light { padding-inline:3px; }
       .mt-devices .md-footer [data-testid=mt-device-delete]:enabled:hover { color:#a33d3c; border-color:transparent; background:#fff2ef; }
-      .mt-devices .md-footer strong { font-size:13px; color:#a33d3c; }
+      .mt-devices .md-footer strong { font-size:13px; color:var(--md-error); }
       .mt-devices .md-empty { text-align:center; margin:clamp(22px,11cqw,130px) auto; max-width:650px; }
       .mt-devices .md-empty h3 { font-size:22px; margin-bottom:6px; }
       .mt-devices .md-gallery { display:flex; align-items:center; gap:4%; margin-bottom:32px; }
@@ -9446,9 +9498,19 @@ window.__ModuleLoader__.load({
       .mt-devices .md-form-bottom { position:sticky; bottom:0; display:flex; flex-wrap:wrap; align-items:center; gap:12px; justify-content:flex-end; padding-block:14px; margin-top:12px; border-top:1px solid #dce5ed; background:#f4f7fa; z-index:2; }
       .mt-devices .md-form-bottom .md-alert { margin:0 auto 0 0; flex:1 1 220px; }
       @container(max-width:900px) {
-        .mt-devices .md-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,265px),1fr)); gap:12px; }
-        .mt-devices .md-item { padding:14px; }
-        .mt-devices .md-footer .md-btn { padding-inline:7px; }
+        .md-library .md-item { grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(100px,.7fr) 140px; padding:12px; gap:8px; }
+        .md-library .md-hardware { grid-template-columns:56px minmax(0,1fr); gap:9px; }
+        .mt-devices .md-footer .md-btn:not(.md-light) { padding-inline:7px; }
+      }
+      @container(max-width:720px) {
+        .md-library .md-item { grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:10px; }
+        .md-library .md-filters .md-search { flex-basis:100%; max-width:none; }
+        .md-library .md-btn.md-retry:not(.md-primary):not(.md-light) { margin-left:0; }
+      }
+      @container(max-width:430px) {
+        .md-library .md-hardware,.md-library .md-readout { grid-column:1/-1; }
+        .md-library .md-item { grid-template-columns:minmax(0,1fr) 140px; }
+        .md-library .md-readout { padding-left:65px; }
       }
       @container(max-width:670px) {
         .mt-devices .md-search { flex-basis:150px; }
@@ -9459,7 +9521,6 @@ window.__ModuleLoader__.load({
         .mt-devices .md-heading .md-row { gap:7px; }
         .mt-devices .md-heading .md-btn { padding-inline:10px; }
         .mt-devices .md-columns { grid-template-columns:minmax(0,1fr); }
-        .mt-devices .md-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,265px),1fr)); }
         .mt-devices .md-filters select { flex:0 1 98px; }
         .mt-devices .md-card { padding:14px; }
         .mt-devices .md-range { grid-template-columns:minmax(80px,1fr) 72px 72px; }
@@ -9485,12 +9546,15 @@ window.__ModuleLoader__.load({
       const title = device => device.kind === 'host' ? hostTitle(device) : device.model
 
       return function ManualDevices({ devices = [], networks = [], onSave, busy, initialKind, onBuild, onDirtyChange, addRequest,
-        active = true, onDirect, onRefresh, wiringDraft, compared, renderLocate }) {
+        active = true, onDirect, onRefresh, wiringDraft, compared, renderLocate,
+        addToNetwork, onSaveAndInclude, onOpenNetwork, operationProgress, wireStatuses }) {
         const [draft, setDraft] = React.useState(() => initialKind ? newDevice(initialKind) : null)
         const [importing, setImporting] = React.useState(false)
         const [initialProfileId, setInitialProfileId] = React.useState('')
         const [query, setQuery] = React.useState('')
         const [kindFilter, setKindFilter] = React.useState('')
+        const [stateFilter, setStateFilter] = React.useState('')
+        const [fromNetwork, setFromNetwork] = React.useState(false)
         const [confirm, setConfirm] = React.useState(null)
         const [customCard, setCustomCard] = React.useState(null)
         const [range, setRange] = React.useState(null)
@@ -9532,7 +9596,8 @@ window.__ModuleLoader__.load({
           }
         }
 
-        function open(value, profileId = '') {
+        function open(value, profileId = '', include = false) {
+          setFromNetwork(include)
           setImporting(false)
           setInitialProfileId(profileId)
           setCustomCard(null)
@@ -9566,7 +9631,7 @@ window.__ModuleLoader__.load({
         React.useEffect(() => {
           if (addRequest && sent.current !== addRequest) {
             sent.current = addRequest
-            if (!editing && !locked) open(newDevice(initialKind || 'host'))
+            if (!editing && !locked) open(newDevice(initialKind || 'host'), '', true)
           }
         }, [addRequest, editing, locked, initialKind])
         React.useEffect(() => { onDirtyChange?.(editing) }, [editing, onDirtyChange])
@@ -9575,14 +9640,21 @@ window.__ModuleLoader__.load({
           revealEnd.current = false
         }, [draft?.ports.length])
 
-        async function persist(next) {
+        function clearFilters() {
+          setQuery('')
+          setKindFilter('')
+          setStateFilter('')
+        }
+
+        async function persist(next, includeId) {
           if (locked || saving.current) return
           saving.current = true
           setPending(true)
           setError('')
           try {
-            await onSave(next)
-            if (draft) { setQuery(''); setKindFilter('') }
+            if (includeId) await onSaveAndInclude(next, includeId)
+            else await onSave(next)
+            if (draft) clearFilters()
             open(null)
           } catch (e) {
             setError(e.message || '设备保存失败，请重试')
@@ -9592,7 +9664,7 @@ window.__ModuleLoader__.load({
           }
         }
 
-        function submit(e) {
+        function submit(e, include = false) {
           e.preventDefault()
           if (needsScan) return setError('请先采集交换机端口或切换到手动维护')
           if (customCard) return setError('请先应用或取消自定义卡件')
@@ -9602,62 +9674,74 @@ window.__ModuleLoader__.load({
           const problem = validate(device, devices)
           if (problem) return setError(problem)
           const next = existing ? devices.map(d => d.id === device.id ? device : d) : [...devices, device]
-          return persist(next)
+          return persist(next, include ? device.id : null)
         }
 
-        function card(device) {
-          const refs = uses(device)
+        function membership(device, refs) {
+          const inDraft = wiringDraft?.deviceIds.includes(device.id)
+          const build = onBuild && !inDraft && button(iconLabel('link', '加入组网'), () => onBuild(device.id), 'md-use', {
+            disabled: locked || !device.ports.length, 'data-testid': 'mt-device-use',
+            title: !device.ports.length ? '请先在设备中插入卡件' : '加入「' + (wiringDraft?.name || '新组网') + '」草稿',
+          })
+          if (!refs.length) return inDraft ? h('span', { className: 'md-muted' }, '组网草稿中') :
+            build || h('span', { className: 'md-muted' }, '未组网')
+          if (!onOpenNetwork) return h('span', { className: 'md-muted', title: refs.map(n => n.name).join('、') }, refs.length + ' 套组网')
+          if (refs.length === 1 && !build) return button(iconLabel('topology', refs[0].name), () => onOpenNetwork(refs[0].id, device.id),
+            'md-light md-open', { disabled: locked, title: '定位到「' + refs[0].name + '」中的' + device.name })
+          return h('select', { value: '', disabled: locked, 'aria-label': '定位 ' + device.name + ' 所在组网',
+            onChange: e => {
+              const value = e.target.value
+              if (value === '+') onBuild(device.id)
+              else if (value) onOpenNetwork(value, device.id)
+            } },
+            h('option', { value: '', disabled: true }, refs.length + ' 套组网'),
+            refs.map(n => h('option', { key: n.id, value: n.id }, n.name)),
+            build && h('option', { value: '+', disabled: !device.ports.length }, '加入「' + (wiringDraft?.name || '新组网') + '」草稿'))
+        }
+
+        function card({ device, refs, scan, up, marked, cards, slots, issues, flags }) {
           const changes = compared?.get(device.id)
-          const up = device.ports.filter(p => displayPortLink(device, p) === 'up').length
-          const marked = device.ports.some(p => displayPortLink(device, p) !== 'unknown')
-          const inUse = refs.length > 0
-          const scan = device.hostDiscovery || device.discovery || device.switchDiscovery
-          const inventory = deviceSlots(device)
-          const cards = inventory.filter(s => s.observed || s.portIds.length).length
+          const inUse = refs.length > 0 || wiringDraft?.deviceIds.includes(device.id)
           const model = title(device)
-          const collected = scan && new Date(scan.collectedAt)
           const refreshLabel = device.hostDiscovery ? '主机信息' : device.switchDiscovery ? '交换机端口' : '卡件和端口'
-          return h('article', { key: device.id, className: 'md-item md-card', 'data-kind': device.kind, 'data-device-id': device.id, 'aria-label': device.name },
-            h('div', { className: 'md-row md-between' },
-              h('span', { className: 'md-tag' }, iconLabel(kindIcons[device.kind], kinds[device.kind])),
-              h('span', { className: 'md-muted md-belongs', 'data-used': inUse, title: refs.map(n => n.name).join('、') },
-                inUse ? iconLabel('link', refs.length + ' 套组网') : '未组网')),
-            manualDeviceImage(h, device),
-            h('div', { className: 'md-identity' },
-              h('h4', null, device.name),
-              model && model !== device.name && h('div', { className: 'md-muted' }, model),
-              device.address && h('div', { className: 'md-address', title: '管理地址' }, device.address)),
-            h('div', { className: 'md-readout' },
-              h('div', { className: 'md-status' },
-                status(up ? 'up' : marked ? 'down' : 'unknown'),
-                device.hostDiscovery ? hostScanSummary(device) : device.discovery ? scanSummary(device) :
-                  device.switchDiscovery ? (scan.failedAt ? '上次采集失败 · 端口状态未知' :
-                    (device.simulated ? '模拟采集' : 'SSH 采集') + ' · ' + up + ' / ' + device.ports.length + ' Up · ' +
-                      device.ports.filter(p => p.switchObserved?.collectedAt === scan.collectedAt && p.switchObserved.neighbors.length).length + ' 个口有邻居') :
-                  device.ports.length + ' 个端口 · ' + (device.simulated ? '模拟 ' : '手动标记 ') + (marked ? up + ' 个 Link Up' : 'Link 未知')),
-              scan ? h('div', { className: 'md-scan-at md-muted' },
-                h('time', { dateTime: scan.collectedAt, title: collected.toLocaleString('zh-CN') },
-                  deskIcon(h, 'time', 14), '上次采集 · ' + scanDate.format(collected)),
-                onRefresh && button(iconLabel('refresh', '刷新' + refreshLabel), () => onRefresh([device]), 'md-light',
-                  { disabled: locked, 'aria-label': '刷新 ' + device.name + ' ' + refreshLabel }))
-                : inventory.length > 0 && h('div', { className: 'md-muted' }, cards + ' 张卡 · ' + (inventory.length - cards) + ' 个空槽')),
-            changes?.length > 0 && h('details', { className: 'md-changes' },
-              h('summary', null, '最近采集变化（' + changes.length + '）'),
-              h('ul', null, changes.map((row, i) => h('li', { key: i },
-                h('strong', null, row.name + ' · ' + row.field), row.before + ' → ' + row.after)))),
+          const time = scan && new Date(scan.collectedAt)
+          const detail = flags.failed ? '上次尝试 · ' + new Date(scan.failedAt).toLocaleString('zh-CN') :
+            device.hostDiscovery ? hostScanSummary(device) : device.discovery ? scanSummary(device) :
+              device.switchDiscovery ? device.ports.filter(p => p.switchObserved?.collectedAt === scan.collectedAt &&
+                p.switchObserved.neighbors.length).length + ' 个口有邻居' : ''
+          return h('article', { key: device.id, className: 'md-item', 'data-kind': device.kind,
+            'data-device-id': device.id, 'aria-label': device.name },
+            h('div', { className: 'md-hardware' }, manualDeviceImage(h, device),
+              h('div', { className: 'md-identity' },
+                h('h4', null, device.name),
+                h('span', { className: 'md-muted' }, [kinds[device.kind], model !== device.name && model].filter(Boolean).join(' · ')),
+                device.address && h('span', { className: 'md-address', title: '管理地址' }, device.address))),
+            h('div', { className: 'md-readout', title: detail || undefined },
+              h('div', { className: 'md-status', 'data-tone': flags.failed || flags.down ? 'error' : flags.attention ? 'warning' : undefined },
+                !issues.length && status(up ? 'up' : marked ? 'down' : 'unknown'),
+                (device.simulated ? '模拟 · ' : '') + (issues.length ? issues.join(' · ') : scan ?
+                  (marked ? up + ' / ' + device.ports.length + ' 口 Up' : 'Link 未知') :
+                  device.ports.length + ' 个端口 · 手动标记 ' + (marked ? up + ' 个 Link Up' : 'Link 未知'))),
+              scan && Number.isFinite(time.getTime()) ? h('time', { className: 'md-muted', dateTime: scan.collectedAt,
+                title: '上次成功采集 · ' + time.toLocaleString('zh-CN') }, (flags.failed ? '上次成功' : '采集') + ' · ' + scanDate.format(time)) :
+                !scan && slots > 0 && h('div', { className: 'md-muted' }, cards + ' 张卡 · ' + (slots - cards) + ' 个空槽'),
+              changes?.length > 0 && h('details', { className: 'md-changes' },
+                h('summary', null, '最近采集变化（' + changes.length + '）'),
+                h('ul', null, changes.map((row, i) => h('li', { key: i },
+                  h('strong', null, row.name + ' · ' + row.field), row.before + ' → ' + row.after))))),
+            h('div', { className: 'md-belongs' }, membership(device, refs)),
             confirm === device.id
-              ? h('div', { className: 'md-row md-between md-footer' },
-                h('strong', null, '确认删除设备？'), h('div', { className: 'md-row' },
-                  button('取消', () => setConfirm(null), 'md-light', { disabled: locked }),
-                  button('确认删除', () => persist(devices.filter(d => d.id !== device.id)), 'md-danger',
-                    { disabled: locked || inUse, 'data-testid': 'mt-device-confirm' })))
-              : h('div', { className: 'md-row md-between md-footer' },
+              ? h('div', { className: 'md-row md-footer' },
+                h('strong', null, '确认删除设备？'),
+                button('取消', () => setConfirm(null), 'md-light', { disabled: locked }),
+                button('确认删除', () => persist(devices.filter(d => d.id !== device.id)), 'md-danger',
+                  { disabled: locked || inUse, 'data-testid': 'mt-device-confirm' }))
+              : h('div', { className: 'md-row md-footer' },
+                scan && onRefresh && button(h(React.Fragment, null, deskIcon(h, 'refresh', 15), h('span', { className: 'md-visually-hidden' }, '刷新' + refreshLabel)),
+                  () => onRefresh([device]), 'md-light', { disabled: locked, title: '刷新' + refreshLabel, 'aria-label': '刷新 ' + device.name + ' ' + refreshLabel }),
+                button('编辑', () => open(device), '', { disabled: locked, 'data-testid': 'mt-device-edit' }),
                 button('删除', () => { setConfirm(device.id); setError('') }, 'md-light', {
-                  disabled: locked || inUse, title: inUse ? '请先从组网中移除设备' : '删除设备', 'data-testid': 'mt-device-delete' }),
-                h('div', { className: 'md-row' },
-                  button('编辑', () => open(device), '', { disabled: locked, 'data-testid': 'mt-device-edit' }),
-                  button(iconLabel('link', '加入组网'), () => onBuild(device.id), 'md-use', { disabled: locked || !device.ports.length,
-                    title: !device.ports.length ? '请先在设备中插入卡件' : undefined, 'data-testid': 'mt-device-use' }))))
+                  disabled: locked || inUse, title: inUse ? '请先从组网中移除设备' : '删除设备', 'data-testid': 'mt-device-delete' })))
         }
 
         function change(patch) { setDraft({ ...draft, ...patch }); setError('') }
@@ -9872,6 +9956,8 @@ window.__ModuleLoader__.load({
         }
 
         function form() {
+          const joining = fromNetwork && addToNetwork && onSaveAndInclude
+          const cannotSave = locked || needsScan || !!slotForm || !!customCard || choosing
           const input = (label, key, maxLength, placeholder) =>
             h('input', { value: draft[key], 'aria-label': label, disabled: locked, maxLength, placeholder, autoFocus: key === 'name',
               onChange: e => change({ [key]: e.target.value }) })
@@ -9912,7 +9998,12 @@ window.__ModuleLoader__.load({
             h('div', { className: 'md-form-bottom' },
               error && h('div', { role: 'alert', className: 'md-alert' }, error),
               button('取消', () => open(null), '', { disabled: locked, 'data-testid': 'mt-device-cancel' }),
-              h('button', { type: 'submit', className: 'md-btn md-primary', disabled: locked || needsScan || !!slotForm || !!customCard || choosing, 'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备')))
+              h('button', { type: 'submit', className: 'md-btn' + (joining ? '' : ' md-primary'), disabled: cannotSave,
+                'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备'),
+              joining && button('保存并加入「' + addToNetwork + '」', e => submit(e, true), 'md-primary md-join', {
+                disabled: cannotSave || !draft.ports.length, 'data-testid': 'mt-device-join',
+                title: draft.ports.length ? '返回组网草稿，接线后保存组网' : '请先在设备中插入卡件',
+              })))
         }
 
         const add = h('div', { className: 'md-row', style: { justifyContent: 'center' } },
@@ -9920,15 +10011,26 @@ window.__ModuleLoader__.load({
           button(iconLabel('add', '添加设备'), () => open(newDevice('host')), 'md-primary', { disabled: locked, 'data-testid': 'mt-device-add' }))
         const picker = importing && h(ProfileImport, { active, locked, goDirect: onDirect, onCancel: () => setImporting(false), onPick: importDevice })
         const words = keyOf(query).split(/\s+/).filter(Boolean)
-        const filtered = devices.filter(d => {
+        const rows = React.useMemo(() => {
+          const conflicts = new Map()
+          for (const row of wireStatuses || []) {
+            if (row.state !== 'diff') continue
+            const affected = new Set([row.left, row.right, row.actual].map(end => end?.end.deviceId))
+            for (const id of affected) if (id) conflicts.set(id, (conflicts.get(id) || 0) + 1)
+          }
+          return devices.map(device => libraryEntry(device, uses(device), conflicts))
+        }, [devices, networks, wireStatuses])
+        const filtered = rows.filter(({ device: d, refs, flags }) => {
+          if (stateFilter && !flags[stateFilter]) return false
           if (kindFilter && d.kind !== kindFilter) return false
           if (!words.length) return true
-          const fields = [d.name, d.address, d.model, title(d), d.hostDiscovery?.system?.product, kinds[d.kind], ...uses(d).map(n => n.name)].join(' ').toLowerCase()
+          const fields = [d.name, d.address, d.model, title(d), d.hostDiscovery?.system?.product, kinds[d.kind], ...refs.map(n => n.name)].join(' ').toLowerCase()
           return words.every(word => fields.includes(word))
         })
-        return h('div', { className: 'mt-devices', ref: page },
+        const failed = filtered.filter(row => row.flags.failed).map(row => row.device)
+        return h('div', { className: 'mt-devices' + (draft ? '' : ' md-library'), ref: page },
           h('style', null, css + switchEditorCss),
-          h('div', { className: 'md-page' }, draft ? form() : h(React.Fragment, null,
+          h('div', { className: 'md-page' }, draft && operationProgress, draft ? form() : h(React.Fragment, null,
             error && h('div', { className: 'md-alert', role: 'alert' }, error),
             devices.length === 0
               ? picker || h('div', { className: 'md-empty' },
@@ -9936,7 +10038,7 @@ window.__ModuleLoader__.load({
                 h('h3', null, '添加第一台设备'), h('div', { className: 'md-muted' }, '添加主机、阵列或交换机，再选择两台以上设备组网。'), add)
               : h(React.Fragment, null,
                 h('div', { className: 'md-heading md-row md-between' },
-                  h('div', { className: 'md-row' }, h('h3', null, '设备库'), h('span', { className: 'md-muted md-count' }, devices.length + ' 台')), add),
+                  h('div', { className: 'md-row' }, h('h3', null, '设备库'), h('span', { className: 'md-muted md-count' }, (filtered.length !== devices.length ? filtered.length + ' / ' : '') + devices.length + ' 台')), add),
                 picker,
                 h('div', { className: 'md-filters', role: 'search', 'aria-label': '筛选设备' },
                   h('label', { className: 'md-search' }, deskIcon(h, 'search', 16),
@@ -9944,7 +10046,11 @@ window.__ModuleLoader__.load({
                       onChange: e => setQuery(e.target.value) })),
                   h('select', { value: kindFilter, 'aria-label': '筛选设备类型', onChange: e => setKindFilter(e.target.value) },
                     h('option', { value: '' }, '全部类型'), options(kinds)),
-                  (query || kindFilter) && button('清除筛选', () => { setKindFilter(''); setQuery('') }, 'md-light')),
+                  h('select', { value: stateFilter, 'aria-label': '筛选设备状态', onChange: e => setStateFilter(e.target.value) },
+                    h('option', { value: '' }, '全部状态'), options(libraryFilters)),
+                  (query || kindFilter || stateFilter) && button('清除筛选', clearFilters, 'md-light'),
+                  !!failed.length && onRefresh && button(iconLabel('refresh', '重试失败项 · ' + failed.length),
+                    () => onRefresh(failed), 'md-retry', { disabled: locked, title: '仅重试当前列表中的采集失败设备' })),
                 !filtered.length && h('span', { role: 'status', className: 'md-muted' }, '没有匹配的设备'),
                 h('div', { className: 'md-grid' }, filtered.map(card))))))
       }
@@ -10588,8 +10694,10 @@ window.__ModuleLoader__.load({
     const css = `
       .mt-work .mt-editor { position:relative }
       .mt-work .sp-shade { display:grid; position:absolute; inset:0; z-index:7; background:#172c3d35; place-items:center; padding:16px; grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr) }
-      .mt-work .sp-pane { display:flex; flex-direction:column; max-height:100%; width:min(820px,100%); background:white; border-radius:14px; box-shadow:0 16px 55px #1428382c; overflow:hidden; color:#21394d; font-size:13px; line-height:1.55 }
+      .mt-work .sp-pane { display:flex; flex-direction:column; max-height:100%; width:min(820px,100%); background:white; border-radius:14px; box-shadow:0 16px 55px #1428382c; overflow:auto; color:#21394d; font-size:13px; line-height:1.55 }
       .sp-pane .sp-title,.sp-pane .sp-footer { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:15px 20px; justify-content:space-between }
+      .mt-work .sp-pane .ep-list { max-height:clamp(82px,calc(100vh - 580px),215px) }
+      .sp-pane .sp-footer { position:sticky; bottom:0 }
       .sp-pane .sp-title b { font-size:17px }
       .sp-pane small { display:block; font-size:12px; color:#5c7186; margin-top:3px; overflow-wrap:anywhere }
       .sp-pane .sp-tip { padding:10px 20px; background:#eef5f9; color:#405d73; border-block:1px solid #deeaef }
@@ -10597,7 +10705,7 @@ window.__ModuleLoader__.load({
       .sp-pane .sp-probe { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 18px; background:#f4f9fa; border-top:1px solid #dce9ec; color:#385a69 }
       .sp-pane .sp-probe span { flex:1 1 180px }
       .sp-pane .sp-probe button { color:#046a62; border-color:#a5ccc8; font-weight:550 }
-      .sp-pane .sp-msg { padding:8px 18px; background:#fff7e6; color:#804906; overflow-wrap:anywhere; max-height:20vh; overflow:auto }
+      .sp-pane .sp-msg { padding:8px 18px; background:#fff7e6; color:#804906; overflow-wrap:anywhere; max-height:20vh; flex-shrink:0; overflow:auto }
       .sp-pane .sp-method { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; color:#254359 }
       .sp-pane .sp-method label { display:inline-flex; align-items:center; gap:5px; cursor:pointer }
       .sp-pane .sp-method input[type=radio] { appearance:auto; width:15px; height:15px; min-height:0; margin:0; padding:0; accent-color:#087e79 }
@@ -10643,7 +10751,7 @@ window.__ModuleLoader__.load({
 
     function createPeerReview(React) {
       const h = React.createElement
-      return function PeerReview({ devices, rows, links, onClose, onApply, onProbe, probe, onRefresh, busy, dirty }) {
+      return function PeerReview({ devices, rows, links, onClose, onApply, onProbe, probe, onRefresh, busy, dirty, progressView, targetPort }) {
         const [targets, setTargets] = React.useState(null)
         const [progress, setProgress] = React.useState('')
         const [method, setMethod] = React.useState('tcpdump')
@@ -10700,6 +10808,9 @@ window.__ModuleLoader__.load({
             setProgress('')
           }
         }
+        const warning = probe?.receipt
+          ? progressView ? '' : probe.receipt.message
+          : probe?.warning
         const display = row => mapped && row.canProbe && !row.attempted ? 'ready' : row.status
         const stats = Object.keys(labels).map(k => {
           const count = rows.filter(r => display(r) === k).length
@@ -10731,7 +10842,8 @@ window.__ModuleLoader__.load({
                 h('small', null, direct
                   ? '优先核对 LLDP、Bond4 成员和唯一邻居 MAC。已识别的接线会自动勾选。'
                   : '对照交换机邻居与主机已有的 LLDP 缓存。仅预选唯一匹配项，动态 MAC 需核对。原有接线保持不变。')),
-            probe?.warning && h('div', { className: 'sp-msg', role: 'alert' }, probe.warning),
+            progressView,
+            warning && h('div', { className: 'sp-msg', role: probe?.receipt?.cleanup === 'verified' ? 'status' : 'alert' }, warning),
             h('div', { className: 'sp-items' },
               (targets ? eligible : rows).map(row => {
                 const { a, b, reason, status, evidence } = row
@@ -10750,7 +10862,7 @@ window.__ModuleLoader__.load({
                 : '没有能定位到物理口的邻居记录或动态 MAC。可在设备管理补录物理口标识，也可直接手动接线。')),
             !targets && eligible.length > 0 && h('div', { className: 'sp-probe' },
               h('span', null, mapped ? eligible.length + ' 个物理口可用标记帧或收发计数核对。' : '未找到在线阵列口对应的网卡名，请重新采集并核对映射。'),
-              mapped && btn('逐口探测', () => setTargets(new Set()), { disabled: busy || dirty })),
+              mapped && btn('逐口探测', () => setTargets(new Set(eligible.filter(r => socketKey(r.a) === targetPort).map(r => socketKey(r.a)))), { disabled: busy || dirty })),
             targets ? h('div', { className: 'sp-footer' },
               h('span', { role: 'status' }, progress || '已选 ' + targets.size + ' 个口'),
               progress ? btn('停止探测', () => operation.current?.abort(), { disabled: false })
@@ -11729,14 +11841,927 @@ window.__ModuleLoader__.load({
     return { topologyCss }
     })()
 
+    const __topologyEvidence = (() => {
+    const { displayPortLink } = __doradoEditor
+    const { endpointLabel, slotNames } = __manualSlots
+    const { sameSocket, socketKey, wireNumber } = __manualWiring
+    const wireLabels = { diff: '接线不符', down: '端口 Down', wait: '待核对', ok: '已核对' }
+
+    function endpointIndex(devices) {
+      const index = new Map()
+      for (const device of devices) {
+        const slots = slotNames(device)
+        const scan = device.hostDiscovery || device.discovery || device.switchDiscovery
+        for (const port of device.ports) {
+          const end = { deviceId: device.id, portId: port.id }
+          index.set(socketKey(end), {
+            device, port, end, slot: slots.get(port.id),
+            link: scan?.failedAt ? 'unknown' : displayPortLink(device, port),
+            label: device.name + ' · ' + endpointLabel(port, slots.get(port.id)),
+            failedAt: scan?.failedAt, collectedAt: scan?.collectedAt,
+          })
+        }
+      }
+      return index
+    }
+
+    // Compare the plan against independent observations. In the assignment dialog
+    // a row can be "existing" even when it has no new peer evidence.
+    function assessWires(links, endpoints, observations) {
+      const sources = new Map(), claims = new Map()
+      for (const row of observations) {
+        sources.set(socketKey(row.a), row)
+        if (row.status === 'matched' && row.b) claims.set(socketKey(row.b), row)
+      }
+      const info = ref => endpoints.get(socketKey(ref))
+      return links.map(({ a, b }, index) => {
+        const direct = sources.get(socketKey(a)) || sources.get(socketKey(b))
+        const inverse = claims.get(socketKey(a)) || claims.get(socketKey(b))
+        const row = direct?.status === 'matched' ? direct : inverse || direct
+        // Keep the common port on the left when the discrepancy is discovered in reverse.
+        const reverse = row === inverse && row !== direct
+        const source = reverse ? row?.b : row?.a
+        const [left, right] = sameSocket(source, b) ? [info(b), info(a)] : [info(a), info(b)]
+        const match = row?.status === 'matched' && row.b
+        const actual = match && info(reverse ? row.a : row.b)
+        const down = [left, right].filter(x => x.link === 'down')
+        const failed = [left, right].filter(x => x.failedAt)
+        let state = 'wait', reason = row?.reason || '没有可确认对端的邻居或探测记录。'
+        if (down.length) {
+          state = 'down'
+          reason = down.map(x => x.label).join('、') + ' 为 Down，请检查对应模块与接线。'
+        } else if (failed.length) {
+          reason = failed.map(x => x.device.name).join('、') + ' 最近采集失败，请重新采集。'
+        } else if (actual && !sameSocket(actual.end, right.end)) {
+          state = 'diff'
+          reason = '实测对端与登记不符，原接线保持不变。'
+        } else if (actual && left.link === 'up' && right.link === 'up') {
+          state = 'ok'
+          reason = '识别结果与登记一致。'
+        } else if (actual) {
+          reason = '对端相符，仍有端口的 Link 未确认。'
+        } else if (row?.status === 'candidate') {
+          reason = '仅有候选对端。' + reason
+        }
+        return { index, number: wireNumber(index), state, label: wireLabels[state],
+          left, right, actual: failed.length ? null : actual, evidence: failed.length ? '' : row?.evidence, reason }
+      })
+    }
+
+    function networkHandoff(network, revision, index) {
+      const { a, b } = network.links[index]
+      return { mode: 'network_path', environmentId: 'network:' + network.id,
+        wiring: { revision, key: [socketKey(a), socketKey(b)].sort().join('|') } }
+    }
+
+    return { wireLabels, endpointIndex, assessWires, networkHandoff }
+    })()
+
+    const __topologyMap = (() => {
+    const { endpointIndex, wireLabels } = __topologyEvidence
+    const { manualDeviceImage } = __manualDevices
+    const { slotBanks } = __manualSlots
+    const { socketKey, wireNumber } = __manualWiring
+    const { deskIcon } = __verificationWorkspaceUi
+    const lights = { up: 'Link Up', down: 'Link Down', unknown: 'Link 未知' }
+    const kindLabel = { host: '主机', switch: '交换机', array: '阵列' }
+
+    // Share one projection between the overview and the slot inspector. H/L
+    // positions have no implicit controller. Use only unambiguous observations,
+    // and keep unidentified cards and custom ports in a single separate bank.
+    function inspectionBanks(device) {
+      const banks = slotBanks(device)
+      if (device.kind !== 'array') return banks
+      const controllers = new Map()
+      function add(name, card) {
+        if (!controllers.has(name)) controllers.set(name, [])
+        controllers.get(name).push(card)
+      }
+      const loose = []
+      for (const bank of banks) for (const card of bank.cards) {
+        if (!card.name) {
+          loose.push(...card.ports)
+          continue
+        }
+        const owners = new Set([bank.name, card.observed?.controller,
+          ...card.ports.map(port => port.observed?.slotPort?.match(/^([A-D])\d+-\d+$/)?.[1])].filter(Boolean))
+        add(owners.size === 1 ? [...owners][0] : '', card)
+      }
+      if (!banks.length) loose.push(...device.ports)
+      const extras = new Map()
+      for (const port of loose) {
+        const match = /^([A-Z])\.(10GE|GE)\.P\d+$/i.exec(port.name)
+        const name = match ? match[1].toUpperCase() : ''
+        const label = match ? '板载 ' + match[2].toUpperCase() : '未分槽'
+        const key = name + ':' + label
+        if (!extras.has(key)) {
+          const card = { name: '', label, type: '', ports: [] }
+          extras.set(key, card)
+          add(name, card)
+        }
+        extras.get(key).ports.push(port)
+      }
+      return [...controllers].sort(([a], [b]) => !a ? 1 : !b ? -1 : a.localeCompare(b))
+        .map(([name, cards]) => ({ name, cards }))
+    }
+
+    function shelf(device, sockets) {
+      const groups = device.kind === 'array' ? inspectionBanks(device) : []
+      if (!groups.length) groups.push({ name: '', cards: [{ name: '', ports: device.ports }] })
+      const banks = groups.map(({ name, cards }) => {
+        const slots = cards.filter(card => card.name)
+        const bank = { controller: name, slots: slots.length, cards: slots.filter(s => s.observed || s.ports.length).length,
+          ports: 0, top: [], bottom: [] }
+        for (const card of cards) for (const port of card.ports) {
+          bank.ports++
+          const key = socketKey({ deviceId: device.id, portId: port.id })
+          Object.assign(sockets.get(key), { bank, key })
+        }
+        return bank
+      })
+      return { device, banks }
+    }
+
+    // Preserve the saved line index even when the UI groups endpoints by controller
+    // or the wire was originally entered in the opposite direction.
+    function topologyRows(devices, links) {
+      let tiers = ['host', 'switch', 'array'].map(kind => devices.filter(d => d.kind === kind)).filter(row => row.length)
+      if (tiers.length === 1 && devices.length > 1) {
+        const split = Math.ceil(devices.length / 2)
+        tiers = [devices.slice(0, split), devices.slice(split)]
+      }
+      const sockets = endpointIndex(devices)
+      const rows = tiers.map(tier => tier.map(device => shelf(device, sockets)))
+      let order = 0
+      rows.forEach((row, rank) => row.forEach(unit => unit.banks.forEach(b => Object.assign(b, { rank, order: order++ }))))
+      const bundles = new Map()
+      const missing = []
+      links.forEach(({ a, b }, index) => {
+        let left = sockets.get(socketKey(a)), right = sockets.get(socketKey(b))
+        if (!left || !right) { missing.push(index); return }
+        if (left.bank.order > right.bank.order) [left, right] = [right, left]
+        const from = left.bank, to = right.bank
+        const key = from.order + ':' + to.order
+        if (!bundles.has(key)) {
+          const across = to.rank - from.rank
+          const bundle = { across, lines: [], from: from.order, to: to.order }
+          // Same-tier wires turn in the space above or below that row.
+          from[across || !from.rank ? 'bottom' : 'top'].push(bundle)
+          to[!across && !from.rank ? 'bottom' : 'top'].push(bundle)
+          bundles.set(key, bundle)
+        }
+        bundles.get(key).lines.push({ left, right, index })
+      })
+      const width = groups => groups.reduce((sum, group) => sum + 10 + group.lines.length * 19, 0)
+      for (const row of rows) for (const { banks } of row) for (const bank of banks) {
+        for (const side of [bank.top, bank.bottom]) side.sort((a, b) => a.from + a.to - b.from - b.to)
+        bank.min = Math.max(118, width(bank.top) + 10, width(bank.bottom) + 10)
+      }
+      return { rows, bundles: [...bundles.values()], missing }
+    }
+
+    // The same physical socket is the hit target and cable anchor. Leave the
+    // intermediate row clear when direct and switched connections coexist.
+    function topologyPath(a, b, across, width, lane = 0, offset = 0) {
+      const p = (x, y) => x + ' ' + y
+      const start = 'M' + p(a.x, a.y)
+      const end = p(b.x, b.y)
+      if (!across) {
+        const lift = (a.top ? -1 : 1) * (33 + lane % 4 * 5)
+        return { path: start + ' C' + p(a.x, a.y + lift) + ' ' + p(b.x, b.y + lift) + ' ' + end,
+          tags: [{ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + lift * .75 }] }
+      }
+      if (across > 1) {
+        const gap = 7 + lane % 3 * 4
+        const x = a.x + b.x < width ? gap : width - gap
+        return { path: start + ' C' + p(a.x, a.y + 33) + ' ' + p(x, a.y + 18) + ' ' + p(x, a.y + 52) +
+          ' L' + p(x, b.y - 52) + ' C' + p(x, b.y - 18) + ' ' + p(b.x, b.y - 33) + ' ' + end,
+          tags: [{ x: a.x * .784 + x * .216, y: a.y + 19 }, { x: b.x * .784 + x * .216, y: b.y - 19 }] }
+      }
+      // Bring each bank's 19px sockets into a ribbon of 5px-spaced strands.
+      // Bias the bend on long diagonals so the lines stay visually separate.
+      const x = a.x - offset * 14, u = b.x - offset * 14
+      const y = a.y + 10, v = b.y - 10
+      const shift = Math.max(-10, Math.min(10, (x - u) / 25 * offset))
+      const h = (v - y) * .52
+      const path = start + ' C' + p(a.x, a.y + 6) + ' ' + p(x, y - 5) + ' ' + p(x, y) +
+        ' C' + p(x, y + h + shift) + ' ' + p(u, v - h + shift) + ' ' + p(u, v) +
+        ' C' + p(u, v + 5) + ' ' + p(b.x, b.y - 6) + ' ' + end
+      // Evaluate the same cubic at both ends for a label that sits on the wire.
+      const tags = [.17, .83].map(t => {
+        const ease = t * t * (3 - 2 * t)
+        return { x: x + (u - x) * ease, y: y + (v - y) * ease + 3 * t * (1 - t) * (h * (1 - 2 * t) + shift) }
+      })
+      return { path, tags }
+    }
+
+    function measureScene(node, model) {
+      const bounds = node.getBoundingClientRect()
+      if (!bounds.width) return []
+      const scale = node.offsetWidth / bounds.width || 1
+      const points = new Map()
+      for (const anchor of node.querySelectorAll('[data-tm-port]')) {
+        const box = anchor.getBoundingClientRect()
+        const top = anchor.closest('.tm-top') !== null
+        points.set(anchor.dataset.tmPort, {
+          x: (box.left + box.width / 2 - bounds.left) * scale,
+          y: ((top ? box.top : box.bottom) - bounds.top) * scale, top,
+        })
+      }
+      return model.bundles.flatMap((bundle, lane) => bundle.lines.flatMap(({ left, right, index }, j) => {
+        const a = points.get(left.key), b = points.get(right.key)
+        if (!a || !b) return []
+        const label = left.label + ' ↔ ' + right.label
+        const offset = j - (bundle.lines.length - 1) / 2
+        const route = topologyPath(a, b, bundle.across, bounds.width * scale, lane + j, offset)
+        if (bundle.across && right.device.kind === 'array') route.tags.reverse()
+        return [{ index, label, lane, ...route }]
+      }))
+    }
+
+    function severity(state) {
+      return { down: 3, diff: 2, wait: 1, ok: 0 }[state]
+    }
+
+    function badges(lines, active) {
+      const out = []
+      const used = new Set()
+      // Prefer the outer edges of the diagram. Skip colliding badges, never the
+      // wire itself. Keyboard focus and selection always get first choice.
+      for (const item of lines) {
+        const { index, lane, tags, state } = item
+        if (used.has(lane) || item.dim || (index !== active && (state === 'ok' || out.length >= 8))) continue
+        for (const { x, y } of tags) {
+          if (out.some(other => Math.abs(other.x - x) < 52 && Math.abs(other.y - y) < 25)) continue
+          out.push({ ...item, x, y })
+          used.add(lane)
+          break
+        }
+      }
+      return out
+    }
+
+    function createTopologyMap(React) {
+      const h = React.createElement
+      return function TopologyMap({ devices, links, statuses = [], focus = -1, filter = '', onSelect, onDevice, busy }) {
+        const scene = React.useRef(null)
+        const [geometry, setGeometry] = React.useState([])
+        const [hover, setHover] = React.useState(-1)
+        const model = React.useMemo(() => topologyRows(devices, links), [devices, links])
+        React.useLayoutEffect(() => {
+          const node = scene.current
+          if (!node) return
+          const measure = () => setGeometry(measureScene(node, model))
+          measure()
+          if (typeof ResizeObserver === 'undefined') return
+          const observer = new ResizeObserver(measure)
+          observer.observe(node)
+          for (const row of node.querySelectorAll('.tm-row,.tm-bank')) observer.observe(row)
+          return () => observer.disconnect()
+        }, [model])
+        const tone = i => statuses[i]?.state || 'wait'
+        const number = i => '#' + (statuses[i]?.number || wireNumber(i))
+        const active = links[focus] ? focus : !busy && links[hover] ? hover : -1
+        const dim = i => active >= 0 ? active !== i : !!filter && tone(i) !== filter
+        const caption = (i, label) => [number(i), label, statuses[i]?.label || wireLabels[tone(i)]].join(' · ')
+        const events = i => busy ? {} : {
+          onMouseEnter: () => setHover(i), onMouseLeave: () => setHover(-1),
+          onClick: () => onSelect(i),
+        }
+        const cables = geometry.map(line => ({ ...line, state: tone(line.index), dim: dim(line.index) }))
+        const priority = line => line.index === active ? 5 : line.dim ? -1 : severity(line.state)
+        const sorted = [...cables].sort((a, b) => priority(b) - priority(a))
+        function layer() {
+          return h('svg', { className: 'tm-cables', 'aria-hidden': true },
+            [...sorted].reverse().map(({ index, path, state, dim }) => h('g', {
+              key: index, 'data-state': state, className: dim ? 'tm-fade' : index === active ? 'tm-highlight' : '',
+            }, h('path', { d: path, className: 'tm-halo' }), h('path', { d: path, className: 'tm-thread' }))),
+            !busy && cables.map(({ index, path, label }) => h('path', {
+              key: 'hit' + index, 'data-tm-wire': index, d: path, className: 'tm-hit', ...events(index),
+            }, h('title', null, caption(index, label)))))
+        }
+        function connectors(bank, side) {
+          if (!bank[side].length) return null
+          return h('div', { className: 'tm-bank tm-' + side }, bank[side].map(bundle =>
+            h('span', { key: bundle.from + ':' + bundle.to, className: 'tm-set' },
+              bundle.lines.map(({ index, left, right }) => {
+                const { key, link } = left.bank === bank ? left : right
+                const label = caption(index, left.label + ' ↔ ' + right.label) + ' · 本端 ' + (lights[link] || lights.unknown)
+                return h('button', {
+                  key, type: 'button', className: 'tm-plug', 'data-tm-port': key, 'data-state': tone(index),
+                  'aria-label': label, title: label, disabled: busy, 'aria-pressed': index === active,
+                  ...events(index), onFocus: () => setHover(index), onBlur: () => setHover(-1),
+                }, h('i', { className: 'tm-jack', 'data-link': link }))
+              }))))
+        }
+        function unit({ device, banks }) {
+          const array = device.kind === 'array'
+          const failed = device.hostDiscovery?.failedAt || device.discovery?.failedAt || device.switchDiscovery?.failedAt
+          const deviceButton = (controller, content, className = 'tm-face') => h('button', {
+            type: 'button', className, disabled: busy, onClick: () => onDevice(device, controller),
+            'aria-label': '查看' + device.name + (controller ? ' 的 ' + controller + ' 控' : '') + (array ? '槽位' : '端口'),
+            title: device.name + (device.model && device.model !== 'auto' ? ' · ' + device.model : ''),
+          }, content)
+          return h('div', { className: 'tm-unit' + (array && banks.some(b => b.bottom.length) ? ' tm-reverse' : ''), key: device.id, 'data-tm-device': device.id,
+            style: { flexGrow: banks.length, minWidth: banks.reduce((n, bank) => n + bank.min, 2) } },
+            h('div', { className: 'tm-panels' }, banks.map(bank => {
+              const ends = [...bank.top, ...bank.bottom].flatMap(g => g.lines)
+              const chosen = ends.some(l => l.index === active)
+              const faded = (active >= 0 || filter) && !ends.some(l => !dim(l.index))
+              const title = array ? bank.controller ? '控制器' : banks.length > 1 ? '未分控' : '阵列接口' : device.name
+              const sub = array && bank.slots ? bank.cards + ' 卡 · ' + bank.slots + ' 槽' : kindLabel[device.kind] + ' · ' + bank.ports + ' 口'
+              return h('div', {
+                key: bank.controller, 'data-tm-controller': bank.controller || undefined, style: { minWidth: bank.min },
+                className: 'tm-node' + (chosen ? ' tm-picked' : faded ? ' tm-muted' : ''), 'data-state': chosen ? tone(active) : undefined,
+              }, connectors(bank, 'top'),
+              deviceButton(bank.controller, h(React.Fragment, null,
+                array ? bank.controller && h('b', { className: 'tm-letter' }, bank.controller) : manualDeviceImage(h, device),
+                h('span', { className: 'tm-name' }, h('strong', null, title),
+                  h('small', null, failed ? '采集失败 · 状态未知' : sub)))),
+              connectors(bank, 'bottom'))
+            })),
+            array && deviceButton(undefined, h(React.Fragment, null, manualDeviceImage(h, device),
+              h('strong', null, device.name), h('small', null, device.model),
+              h('span', null, deskIcon(h, 'server', 14), '查看槽位')), 'tm-array'))
+        }
+        const bundled = model.bundles.some(group => group.lines.length > 1)
+        return h('div', { className: 'tm-map', 'data-testid': 'topology-map' },
+          h('style', null, mapStyle),
+          h('div', { className: 'tm-scroll' }, h('div', { className: 'tm-scene', ref: scene },
+            layer(),
+            model.rows.map((row, i) => h('div', { className: 'tm-row tm-' + row[0].device.kind, key: i }, row.map(unit))),
+            badges(sorted, active).map(({ index, state, label, x, y }) => h('button', {
+              key: index, type: 'button', className: 'tm-number', style: { left: x, top: y }, 'data-state': state,
+              'aria-label': caption(index, label), title: caption(index, label), disabled: busy, ...events(index),
+            }, number(index))))),
+          h('div', { className: 'tm-legend' },
+            !devices.length ? '暂未选择设备' : !links.length ? '尚未接线' :
+              h('span', null, deskIcon(h, 'cable', 14), links.length + ' 条物理线' + (bundled ? ' · ' + model.bundles.length + ' 束' : '')),
+            !!model.missing.length && h('span', { role: 'alert' }, model.missing.length + ' 条接线缺少端口，请查看线表'),
+            h('span', null, h('i', { className: 'tm-jack', 'data-link': 'up' }), '亮灯仅表示 Link Up')))
+      }
+    }
+
+    const mapStyle = `
+      .tm-map { --tm-card:#fff; --tm-canvas:var(--paper,#f3f6fa); --tm-edge:#cedae3; --tm-ink:#1b3141;
+        --tm-sub:#576c7b; --tm-wire:#879bab; --tm-accent:var(--teal,#087e79); --tm-active:#eaf6f4;
+        color:var(--tm-ink); background:var(--tm-canvas); min-width:0; container:topo-map / inline-size }
+      .tm-map [data-state=down] { --tm-wire:#c33842 }
+      .tm-map [data-state=diff] { --tm-wire:#b4580b }
+      .tm-map [data-state=wait] { --tm-wire:#637aa7 }
+      .tm-map .tm-picked[data-state=ok],.tm-map .tm-highlight[data-state=ok],.tm-map button[data-state=ok] { --tm-wire:var(--tm-accent) }
+      .tm-map .tm-scroll { overflow-x:auto; scrollbar-width:thin; background-image:radial-gradient(#93aebe40 .8px,transparent .8px); background-size:14px 14px }
+      .tm-map .tm-scene { box-sizing:border-box; min-width:min-content; padding:17px clamp(22px,3cqw,44px) 8px; position:relative; isolation:isolate }
+      .tm-map .tm-row { display:flex; justify-content:center; gap:clamp(12px,3cqw,38px); position:relative; pointer-events:none }
+      .tm-map .tm-row + .tm-row { margin-top:clamp(62px,7.6cqw,88px) }
+      .tm-map .tm-row.tm-switch { gap:clamp(18px,9cqw,130px) }
+      .tm-map .tm-unit { box-sizing:border-box; flex:1 1 0; display:flex; flex-direction:column; border-radius:12px; background:var(--tm-card);
+        border:1px solid var(--tm-edge); box-shadow:0 2px 4px #1939450a,0 8px 18px #19394505; pointer-events:auto }
+      .tm-map .tm-host .tm-unit { max-width:350px }
+      .tm-map .tm-switch .tm-unit { max-width:39% }
+      .tm-map .tm-panels { display:flex; flex:1 }
+      .tm-map .tm-node { position:relative; flex:1 1 0; display:flex; flex-direction:column; border-radius:10px; transition:box-shadow .2s,opacity .2s }
+      .tm-map .tm-node+.tm-node:after { content:''; position:absolute; left:0; top:10px; bottom:10px; border-left:1px solid var(--tm-edge) }
+      .tm-map .tm-node.tm-picked { box-shadow:0 0 0 1.5px var(--tm-wire),0 0 0 5px color-mix(in srgb,var(--tm-wire) 9%,transparent); z-index:1 }
+      .tm-map .tm-node.tm-muted:not(:hover,:focus-within) { opacity:.52 }
+      .tm-map .tm-scene button { cursor:pointer; appearance:none; display:flex; align-items:center; justify-content:center; text-align:left;
+        margin:0; border:0; background:transparent; color:var(--tm-ink); min-height:0; min-width:0; box-shadow:none; padding:0; border-radius:7px }
+      .tm-map .tm-scene button:disabled { opacity:1; cursor:default }
+      .tm-map .tm-scene button:hover:enabled { color:var(--tm-accent); background:var(--tm-active) }
+      .tm-map .tm-scene button.tm-face { flex:1; width:100%; padding:9px 6px; gap:9px; min-height:53px; flex-wrap:wrap }
+      .tm-map .tm-scene .mt-device-image { flex:none; width:clamp(43px,6cqw,75px); height:25px; object-fit:contain }
+      .tm-map .tm-scene .tm-letter { display:grid; place-items:center; width:26px; height:26px; border:1px solid var(--tm-edge);
+        border-radius:6px; font-size:14px; background:var(--tm-canvas) }
+      .tm-map .tm-scene .tm-name { min-width:0; max-width:100% }
+      .tm-map .tm-scene :is(strong,small) { display:block; line-height:1.45; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+      .tm-map .tm-scene strong { font-weight:600; font-size:13px }
+      .tm-map .tm-scene small { color:var(--tm-sub); font-size:11.5px; margin-top:2px }
+      .tm-map .tm-scene button.tm-array { width:100%; padding:8px 14px; display:flex; gap:9px; border-top:1px solid var(--tm-edge); border-radius:0 0 11px 11px }
+      .tm-map .tm-reverse button.tm-array { order:-1; border-top:0; border-bottom:1px solid var(--tm-edge) }
+      .tm-map button.tm-array span { display:flex; gap:5px; align-items:center; flex-shrink:0; margin-left:auto; font-size:12px; color:var(--tm-accent) }
+      .tm-map button.tm-array .mt-device-image { height:22px }
+      .tm-map .tm-bank { display:flex; justify-content:space-evenly; gap:4px; padding-inline:4px }
+      .tm-map .tm-set { display:flex; background:var(--tm-canvas); padding-inline:2px; border:1px solid var(--tm-edge); border-bottom:0; border-radius:6px 6px 0 0 }
+      .tm-map .tm-top .tm-set { border-top:0; border-bottom:1px solid var(--tm-edge); border-radius:0 0 6px 6px }
+      .tm-map .tm-scene button.tm-plug { width:19px; height:18px }
+      .tm-map .tm-jack { position:relative; display:inline-block; width:14px; height:10px; box-sizing:border-box; border:1px solid #75818a; border-radius:2px;
+        background:linear-gradient(#14252f 65%,#334550 65%); box-shadow:inset 0 0 0 1px #09121c }
+      .tm-map .tm-jack:before { content:''; position:absolute; left:2px; right:2px; bottom:1px; height:2px;
+        background:repeating-linear-gradient(90deg,#cfb376 0 1px,transparent 1px 2px) }
+      .tm-map .tm-jack:after { content:''; position:absolute; right:1px; top:1px; width:3px; height:3px; border-radius:50%; background:#a1a9b0 }
+      .tm-map .tm-jack[data-link=up]:after { background:#58e5aa; box-shadow:0 0 3px #62e7a8 }
+      .tm-map .tm-plug[aria-pressed=true] .tm-jack { outline:2px solid var(--tm-wire); outline-offset:1px }
+      .tm-map .tm-cables { display:block; position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+      .tm-map .tm-cables path { fill:none; stroke-linecap:round; stroke-linejoin:round }
+      .tm-map .tm-cables g { transition:opacity .2s }
+      .tm-map .tm-fade { opacity:.15 }
+      .tm-map .tm-halo { stroke:var(--tm-canvas); stroke-width:4.5 }
+      .tm-map .tm-thread { stroke:var(--tm-wire); stroke-width:1.9 }
+      .tm-map .tm-highlight .tm-thread { stroke-width:3 }
+      .tm-map [data-state=down] .tm-thread { stroke-dasharray:9 5 }
+      .tm-map [data-state=wait] .tm-thread { stroke-dasharray:4 5 }
+      .tm-map .tm-hit { stroke:transparent; stroke-width:6; cursor:pointer; pointer-events:stroke }
+      .tm-map .tm-scene button.tm-number { position:absolute; transform:translate(-50%,-50%); border-radius:6px; padding:2px 6px; background:var(--tm-card);
+        line-height:15px; color:var(--tm-wire); border:1px solid var(--tm-wire); font-size:11px; font-weight:650 }
+      .tm-map .tm-scene button.tm-number:hover:enabled { color:var(--tm-wire); background:var(--tm-card); box-shadow:0 0 0 3px color-mix(in srgb,var(--tm-wire) 15%,transparent) }
+      .tm-map .tm-legend { display:flex; align-items:center; justify-content:space-between; gap:9px; flex-wrap:wrap; color:var(--tm-sub); font-size:12px; padding:8px 16px }
+      .tm-map .tm-legend span { display:flex; gap:6px; align-items:center }
+      .tm-map .tm-legend [role=alert] { color:#a0461d }
+      @container topo-map (max-width:740px) {
+        .tm-map .tm-row { gap:10px }
+        .tm-map .tm-row.tm-switch { gap:20px }
+        .tm-map .tm-scene button.tm-face { gap:5px }
+        .tm-map .tm-scene button.tm-array small { display:none }
+        .tm-map .tm-scene strong { font-size:12px }
+      }
+      @media (prefers-reduced-motion:reduce) {
+        .tm-map .tm-cables g,.tm-map .tm-node { transition:none }
+      }
+    `
+
+    return { inspectionBanks, topologyRows, topologyPath, createTopologyMap }
+    })()
+
+    const __topologyStudioStyle = (() => {
+    const studioCss = `
+    .mt-work .ts-page { display:flex; flex:1; min-height:0; flex-direction:column; font-size:13px; background:#f5f8fa; color:#1b3040 }
+    .mt-work .ts-scroll { container:ts-space / size; min-height:130px; overflow:auto; scrollbar-width:thin; flex:1; overscroll-behavior:contain }
+    .mt-work .ts-canvas { min-height:100%; display:flex; flex-direction:column }
+    .mt-work .ts-canvas>* { flex:1 0 auto }
+    .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-row,.mt-work .ts-counts,.mt-work .ts-search,.mt-work .ts-seg { display:flex; align-items:center; gap:9px; flex-wrap:wrap }
+    .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-search { justify-content:space-between; padding:14px 20px }
+    .mt-work .ts-head { background:white; border-bottom:1px solid var(--edge); flex:none }
+    .mt-work .ts-head select { text-overflow:ellipsis; max-width:min(65cqw,400px); background:transparent; color:#172c3d; border:0; padding:0 12px 0 0; font-size:17px; height:auto; font-weight:650; cursor:pointer }
+    .mt-work .ts-head small { display:block; margin-top:4px }
+    .mt-work .ts-tools { padding-block:10px }
+    .mt-work .ts-seg { background:white; border:1px solid var(--edge); border-radius:9px; padding:3px; gap:3px }
+    .mt-work .ts-seg button,.mt-work .ts-ghost { color:#596f80; display:inline-flex; align-items:center; gap:5px; border:none; min-height:28px; font-size:12px; padding:4px 10px; border-radius:6px }
+    .mt-work .ts-seg button>span { display:flex }
+    .mt-work .ts-seg [aria-pressed=true] { color:#04695f; background:#e6f5f1; font-weight:650 }
+    .mt-work [data-tone=ok] { --tone:#167365 }
+    .mt-work [data-tone=wait] { --tone:#5365a0 }
+    .mt-work [data-tone=down] { --tone:#c43446 }
+    .mt-work [data-tone=diff] { --tone:#ad5316 }
+    .mt-work .ts-state,.mt-work .ts-counts button[data-tone] { display:inline-flex; align-items:center; justify-content:center; gap:7px; font-size:12px; color:var(--tone); font-weight:600; white-space:nowrap }
+    .mt-work .ts-counts button { padding:5px 9px; min-height:30px }
+    .mt-work .ts-counts [aria-pressed=true] { background:color-mix(in srgb,var(--tone) 7%,white); border-color:var(--tone) }
+    .mt-work .ts-state:before,.mt-work .ts-counts button[data-tone]:before { content:''; width:6px; height:6px; border-radius:50%; background:var(--tone) }
+    .mt-work .ts-dock { flex:none; min-width:0; background:white; padding:12px 20px; border-top:1px solid var(--edge); max-height:max(180px,46%); overflow:auto; scrollbar-width:thin }
+    .mt-work .ts-fill { flex:1 1 150px; overflow-wrap:anywhere }
+    .mt-work .ts-row>span.ts-fill { color:#4a6274; font-size:12px }
+    .mt-work .ts-route,.mt-work .ts-slots { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); margin:10px 0; gap:9px }
+    .mt-work .ts-slots { grid-template-columns:repeat(auto-fill,minmax(min(100%,244px),1fr)) }
+    .mt-work .ts-end,.mt-work .ts-slots>div { background:#f5f8fa; border:1px solid #e8edf1; border-radius:9px; padding:9px 12px; overflow-wrap:anywhere }
+    .mt-work .ts-end:nth-child(3) { color:#9d4e0c; border-color:#eed7bc; background:#fff9f1 }
+    .mt-work .ts-endpoint { display:flex; align-items:center; gap:6px; margin-block:3px }
+    .mt-work .ts-led { display:inline-block; flex:none; width:7px; height:7px; border-radius:50%; border:1px solid #7d8e9b }
+    .mt-work .ts-led[data-link=up] { background:#0e9d70; border-color:#0e9d70; box-shadow:0 0 0 2px #24b5881c }
+    .mt-work .ts-led[data-link=down] { background:#c53b45; border-color:#c53b45 }
+    .mt-work .ts-slots [data-bank=false] { grid-column:1/-1 }
+    .mt-work .ts-slots [data-empty=true] { background:repeating-linear-gradient(-45deg,transparent,transparent 4px,#f5f8fa 4px,#f5f8fa 6px); border:1px dashed var(--edge); display:grid; place-items:center; color:var(--sub) }
+    .mt-work .ts-ports { display:grid; grid-template-columns:repeat(auto-fit,minmax(46px,1fr)); gap:5px; margin-top:7px }
+    .mt-work [data-bank=false] .ts-ports { grid-template-columns:repeat(auto-fill,minmax(94px,1fr)) }
+    .mt-work .ts-ports button { padding:5px 1px; display:grid; gap:3px; min-width:0; justify-items:center; align-content:start; font-size:12px; overflow-wrap:anywhere }
+    .mt-work .ts-ports button small { font-size:11px }
+    .mt-work .ts-ports button>span { background:#213b48; border-radius:3px; height:13px; width:21px; display:grid; place-items:center; border:1px solid #57707d }
+    .mt-work .ts-ports .ts-led { width:5px; height:5px }
+    .mt-work .ts-ports .ts-led[data-link=up] { background:#58edab }
+    .mt-work .ts-ports [data-mark=recorded] { border-color:#c66518; background:#fff6ec; opacity:1 }
+    .mt-work .ts-ports [data-mark=seen],.mt-work .ts-ports [aria-pressed=true] { border-color:#087d75; background:var(--pale); opacity:1 }
+    .mt-work .ts-ports [aria-pressed=true] { box-shadow:inset 0 0 0 1px #087d75 }
+    .mt-work .ts-search { padding-block:5px 12px }
+    .mt-work .ts-search input { min-width:0; flex:1; max-width:430px; border:1px solid var(--edge); background:white; color:#193246; border-radius:8px; padding:8px 12px }
+    .mt-work .ts-list,.mt-work .ts-change { margin:0 20px 14px; background:white; border:1px solid var(--edge); border-radius:10px; overflow:hidden }
+    .mt-work .ts-list button,.mt-work .ts-change button { border:none; border-bottom:1px solid #edf1f4; width:100%; text-align:left; padding:13px 14px; border-radius:0; overflow-wrap:anywhere }
+    .mt-work .ts-list button { display:grid; grid-template-columns:44px 1fr 22px 1fr 100px; gap:8px; align-items:center }
+    .mt-work .ts-list p { padding:22px; text-align:center }
+    .mt-work .ts-list button:last-child { border:0 }
+
+    .mt-work .ts-dock:has(.ts-slots) { max-height:60% }
+    .mt-work .ts-slots + .ts-row { position:sticky; bottom:-12px; background:white; padding:8px 0; border-top:1px solid var(--edge) }
+    @media (max-height:850px) {
+      .mt-work .ts-head { padding-block:9px }
+      .mt-work .ts-tools,.mt-work .ts-dock { padding-block:7px }
+      .mt-work .ts-slots + .ts-row { bottom:-7px }
+      .mt-work .ts-route,.mt-work .ts-slots { margin-block:6px }
+      .mt-work .ts-end,.mt-work .ts-slots>div { padding-block:5px }
+    }
+    @container ts-space (max-height:535px) {
+      .ts-page .tm-map .tm-scene { padding-block:10px 6px }
+      .ts-page .tm-map .tm-row + .tm-row { margin-top:clamp(48px,calc(50cqh - 148px),86px) }
+      .ts-page .tm-map .tm-scene button.tm-face { padding-block:4px; min-height:44px }
+      .ts-page .tm-map .tm-scene button.tm-array { padding-block:5px }
+      .ts-page .tm-map .tm-legend { padding-block:5px }
+    }
+    @container ts-space (max-height:395px) {
+      .ts-page .tm-map .tm-scene button.tm-face { min-height:30px; padding-block:2px }
+      .ts-page .tm-map .tm-scene .tm-face small { display:none }
+      .ts-page .tm-map .tm-scene .tm-face .mt-device-image { height:21px }
+      .ts-page .tm-map .tm-row + .tm-row { margin-top:clamp(43px,calc(50cqh - 128px),66px) }
+    }
+    @container mt-editor (max-width:685px) {
+      .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-dock { padding:10px 12px }
+      .mt-work .ts-counts,.mt-work .ts-row { gap:5px }
+      .mt-work .ts-head button { padding:6px 8px; font-size:12px }
+      .mt-work .ts-list button { grid-template-columns:34px 1fr 88px; gap:5px; padding-inline:8px }
+      .mt-work .ts-list button>:nth-child(3) { display:none }
+      .mt-work .ts-list button>:nth-child(4) { grid-area:2/2 }
+      .mt-work .ts-list button>:last-child { grid-area:1/3/3/4 }
+      .mt-work .ts-slots { grid-template-columns:repeat(auto-fit,minmax(min(100%,211px),1fr)) }
+    }
+    `
+
+    return { studioCss }
+    })()
+
+    const __topologyStudio = (() => {
+    const { createTopologyMap, inspectionBanks } = __topologyMap
+    const { wireLabels } = __topologyEvidence
+    const { sameSocket, socketKey, wireIndex } = __manualWiring
+    const { deskIcon } = __verificationWorkspaceUi
+    function createTopologyStudio(React) {
+      const h = React.createElement
+      const MapView = createTopologyMap(React)
+      const icon = name => deskIcon(h, name, 15)
+      const state = item => h('span', { className: 'ts-state', 'data-tone': item.state }, item.label)
+      const led = x => h('span', { className: 'ts-led', 'data-link': x.link, title: 'Link ' + x.link, 'aria-label': 'Link ' + x.link })
+      function address(x) {
+        return h('div', { className: 'ts-endpoint' }, led(x), h('b', null, x.label))
+      }
+
+      return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire, renderLocate, changes }) {
+        const [view, setView] = React.useState('map')
+        const [focus, setFocus] = React.useState(-1)
+        const [filter, setFilter] = React.useState('')
+        const [query, setQuery] = React.useState('')
+        const [inspector, setInspector] = React.useState(initialDevice ? { id: initialDevice } : null)
+        const [replacement, setReplacement] = React.useState(null)
+        const dock = React.useRef(null)
+        const canvas = React.useRef(null)
+        const active = statuses[focus]
+        const index = React.useMemo(() => wireIndex(links), [links])
+        const detail = devices.find(d => d.id === inspector?.id)
+        const lookup = end => endpoints.get(socketKey(end))
+        const btn = (label, onClick, attrs = {}) => h('button', { type: 'button', onClick, disabled: busy, ...attrs }, label)
+        const wanted = query.trim().toLowerCase()
+        const text = item => [item.number, item.left.label, item.right.label, item.actual?.label,
+          links[item.index].label, links[item.index].note].filter(Boolean).join(' ').toLowerCase()
+        const shown = statuses.filter(s => (!filter || s.state === filter) && (!wanted || text(s).includes(wanted)))
+        const first = shown.find(s => s.state === 'diff') || shown.find(s => s.state === 'down') || shown.find(s => s.state === 'wait')
+        function reset() { setFocus(-1); setInspector(null); setReplacement(null) }
+        function select(i) {
+          if (busy) return
+          reset()
+          setFocus(i)
+          if (filter && statuses[i]?.state !== filter) setFilter('')
+          setView('map')
+          setQuery('')
+        }
+        function inspect(device, controller, editing = false, suggested = null) {
+          if (busy) return
+          setInspector({ id: device.id, controller, editing })
+          setReplacement(suggested)
+        }
+        function locate(x, editing = false) {
+          const bank = inspectionBanks(x.device).find(b => b.cards.some(card => card.ports.includes(x.port)))
+          inspect(x.device, bank?.name, editing, editing && active?.state === 'diff' && x.link === 'up' && !index.has(socketKey(x.end)) ? x.end : null)
+        }
+        function changeFilter(key) {
+          reset()
+          const next = filter === key ? '' : key
+          setFilter(next)
+          if (next && view === 'map') setFocus(statuses.findIndex(s => s.state === next))
+        }
+        React.useEffect(() => {
+          if (dock.current) dock.current.scrollTop = 0
+          const area = canvas.current
+          if (!area) return
+          const lower = detail?.kind === 'array' || active && [active.left, active.right].some(x => x.device.kind === 'array')
+          area.scrollTop = lower ? area.scrollHeight : 0
+          const selected = area.querySelector('.tm-picked')
+          if (selected && area.querySelector('.tm-scroll')?.scrollWidth > area.clientWidth) {
+            selected.scrollIntoView?.({ block: 'nearest', inline: 'center' })
+          }
+        }, [detail, focus, inspector?.editing, view])
+
+        const tools = h('div', { className: 'ts-tools' },
+          h('div', { className: 'ts-seg' },
+            [['map', '拓扑', 'topology'], ['list', '线表', 'cable'], ...(changes.length ? [['changes', '变化 ' + changes.length, 'branch']] : [])].map(([key, label, glyph]) =>
+              btn([h('span', { key: 'i' }, icon(glyph)), label], () => { reset(); setQuery(''); setView(key) },
+                { key, 'aria-pressed': view === key, 'aria-label': label }))),
+          view !== 'changes' && h('div', { className: 'ts-counts' },
+            ['down', 'diff', 'wait', 'ok'].map(key => {
+              const count = statuses.filter(s => s.state === key).length
+              return count ? btn([wireLabels[key], h('b', { key }, count)], () => changeFilter(key), {
+                key, 'aria-pressed': filter === key, 'data-tone': key, 'aria-label': wireLabels[key] + ' ' + count }) : null
+            }), filter && btn('全部', () => changeFilter(filter), { className: 'ts-ghost' })))
+
+        const table = items => h('div', { className: 'ts-list' },
+          items.map(item => btn([h('b', { key: 1 }, '#' + item.number),
+            h('span', { key: 2 }, item.left.label), h('span', { key: 3 }, '↔'),
+            h('span', { key: 4 }, item.right.label), h('span', { key: 5 }, state(item))],
+          () => select(item.index), { key: item.index, 'data-wire': item.number, title: links[item.index].label || undefined })),
+          !items.length && h('p', null, '没有符合条件的接线'))
+        const endColumn = (x, label) => h('div', { className: 'ts-end' },
+          h('small', null, label, ' · ', x.link === 'unknown' ? 'Link 未知' : 'Link ' + x.link.toUpperCase()),
+          address(x), x.collectedAt && h('small', null, x.failedAt ? '采集失败 · ' : '采集于 ',
+            new Date(x.failedAt || x.collectedAt).toLocaleString('zh-CN', { hour12: false })))
+        const close = btn('收起', reset, { className: 'ts-ghost' })
+        const summary = first ? h('div', { className: 'ts-row' }, state(first), h('span', null, '#' + first.number),
+          h('b', { className: 'ts-fill' }, first.left.label + ' → ' + first.right.label),
+          btn(first.state === 'diff' ? '查看差异' : '定位接线', () => select(first.index))) :
+          h('div', { className: 'ts-row' }, h('small', null, shown.length ? '所选接线均已核对' : '没有符合条件的接线'))
+
+        function line(item) {
+          const { left, right, actual, number } = item
+          const group = statuses.filter(s => [s.left, s.right].some(x => x.device === left.device) &&
+            [s.left, s.right].some(x => x.device === right.device))
+          const pos = group.indexOf(item)
+          const jump = offset => () => select(group[(pos + offset + group.length) % group.length].index)
+          const location = actual || right
+          const annotation = [links[focus].label, links[focus].note].filter(Boolean).join(' · ')
+          const locatable = [left, right].find(x => x.device.kind === 'host')
+          return h(React.Fragment, null,
+            h('div', { className: 'ts-row' },
+              h('b', null, '#' + number), state(item),
+              group.length > 1 && h('div', { className: 'ts-seg' },
+                btn('‹', jump(-1), { 'aria-label': '同设备上一条线' }),
+                h('small', null, (pos + 1) + ' / ' + group.length),
+                btn('›', jump(1), { 'aria-label': '同设备下一条线' })),
+              h('small', { className: 'ts-fill' }, annotation), close),
+            h('div', { className: 'ts-route' }, endColumn(left, '本端'), endColumn(right, '登记对端'),
+              actual && actual !== right && endColumn(actual, '识别对端')),
+            h('div', { className: 'ts-row' },
+              h('span', { className: 'ts-fill' }, [item.evidence, item.reason].filter(Boolean).join(' · ')),
+              locatable && renderLocate(locatable.device, locatable.port),
+              btn('定位槽位', () => locate(location)),
+              onReview && btn('重新复核', () => onReview(item)),
+              item.state === 'ok' && onVerify && btn('带入真机核验', () => onVerify(focus), { className: 'mt-primary' }),
+              btn(item.state === 'diff' ? '预览改接' : '编辑对端', () => locate(location, true),
+                { className: item.state === 'diff' ? 'mt-primary' : '' })))
+        }
+
+        function slots(device) {
+          const banks = inspectionBanks(device)
+          const editing = inspector.editing && active
+          const bank = banks.find(b => b.name === inspector.controller) || banks[0]
+          const groups = bank?.cards || [{ name: '物理口', label: '物理口', ports: device.ports }]
+          const to = replacement && lookup(replacement)
+          const free = to && !index.has(socketKey(to.end)) && to.device !== active?.left.device
+          const peerTaken = active?.actual && active.actual !== active.right && index.has(socketKey(active.actual.end))
+          function portButton(port) {
+            const x = lookup({ deviceId: device.id, portId: port.id })
+            const i = index.get(socketKey(x.end))
+            const recorded = x === active?.right
+            const seen = x === active?.actual
+            const chosen = sameSocket(x.end, replacement)
+            const disabled = editing ? i !== undefined || x.device === active.left.device : i === undefined
+            const hint = i !== undefined ? '接线 #' + statuses[i].number : '未登记'
+            const short = port.name.replace(/^.*[./:]([Pp][0-9]+)$/, '$1')
+            return btn([h('span', { key: 0 }, led(x)), h('b', { key: 1 }, bank ? short : port.name),
+              h('small', { key: 2 }, seen ? '识别' : recorded ? '登记' : i !== undefined ? '#' + statuses[i].number : '未登记')],
+            () => editing ? setReplacement(x.end) : select(i), { key: port.id, title: x.label + ' · ' + hint, 'aria-label': x.label + ' · ' + hint,
+              disabled: busy || disabled, 'aria-pressed': chosen, 'data-mark': seen ? 'seen' : recorded ? 'recorded' : undefined })
+          }
+          return h(React.Fragment, null,
+            h('div', { className: 'ts-row' }, h('b', null, device.name),
+              banks.length > 1 && h('div', { className: 'ts-seg' }, banks.map((b, i) => btn(b.name ? b.name + ' 控' : '其他',
+                () => inspect(device, b.name, !!editing), { key: i, 'aria-pressed': bank === b }))),
+              h('small', { className: 'ts-fill' }, active && '#' + active.number + ' · ' + active.left.label + ' → ' + active.right.label),
+              active && btn('返回接线', () => select(focus), { className: 'ts-ghost' }), close),
+            h('div', { className: 'ts-slots' }, groups.map((group, i) => h('div', {
+              key: i, 'data-empty': !group.ports.length, 'data-bank': !!bank },
+              h('div', { className: 'ts-row' }, h('b', null, group.label), h('small', null, group.type || (!group.ports.length ? '未配置卡件' : ''))),
+              h('div', { className: 'ts-ports' }, group.ports.map(portButton))))),
+            editing && h('div', { className: 'ts-row' },
+              h('span', { className: 'ts-fill' }, to ? '拟改接到 ' + to.label : peerTaken ? '识别到的端口已占用，请先在编辑接线中核对。' : '请选择未占用的物理口'),
+              btn('取消', () => select(focus)), btn('应用到草稿', () => onRewire(focus, active.left.end, to.end), {
+                disabled: busy || !free, className: 'mt-primary' })))
+        }
+        const showChanges = view === 'changes' && changes.length
+        return h('section', { className: 'ts-page', 'aria-label': '组网总览' }, tools,
+          h('div', { className: 'ts-scroll', ref: canvas },
+            showChanges ? h('div', { className: 'ts-change' }, changes.map((row, i) => {
+              const device = devices.find(d => d.id === row.deviceId)
+              const n = index.get(socketKey(row))
+              return btn(device.name + ' · ' + row.name + '　' + row.field + '　' + row.before + ' → ' + row.after,
+                () => { setView('map'); n === undefined ? inspect(device) : select(n) }, { key: i })
+            })) : view === 'list' ? h(React.Fragment, null,
+              h('div', { className: 'ts-search' }, h('input', { type: 'search', placeholder: '搜索线号、设备、槽位或端口', 'aria-label': '搜索接线', value: query, onChange: e => setQuery(e.target.value) }),
+                h('small', null, shown.length + ' 条接线')), table(shown))
+              : h('div', { className: 'ts-canvas' },
+                h(MapView, { devices, links, statuses, focus, filter, onSelect: select, onDevice: (device, owner) => { reset(); inspect(device, owner) }, busy }))),
+          view !== 'list' && !showChanges && h('div', { ref: dock, className: 'ts-dock', 'aria-label': '当前选择' },
+            detail ? slots(detail) : active ? line(active) : summary))
+      }
+    }
+
+    return { createTopologyStudio }
+    })()
+
+    const __environmentProcess = (() => {
+    const endpoint = '/api/pangea-companion/environments'
+    const actions = { collect_host: '读取主机网卡', collect_dorado: '读取阵列卡件和端口',
+      collect_switch: '读取交换机物理口和邻居', probe_direct: '核对直连端口' }
+    function key() {
+      // Plain HTTP on an intranet may not expose randomUUID.
+      const crypto = globalThis.crypto
+      if (crypto?.randomUUID) return crypto.randomUUID()
+      if (crypto?.getRandomValues) {
+        return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+      }
+    }
+    const time = () => new Date().toISOString()
+    const receipts = {
+      verified: '收到全部清理回执，临时工具已清理。本轮结果未采用。',
+      'not-started': '已确认未上传工具。本轮结果未采用。',
+      unconfirmed: '远端清理待确认，本轮结果未采用。',
+    }
+
+    // The operation response is authoritative. A slow or failed progress read
+    // must never fail a scan or turn a missing cleanup receipt into success.
+    async function observeOperation(request, url, options, emit) {
+      const input = typeof options?.body === 'string' && url === endpoint && JSON.parse(options.body)
+      if (!Object.hasOwn(actions, input?.action)) return request(url, options)
+      const progressId = key()
+      if (!progressId) return request(url, options)
+      options.signal?.throwIfAborted()
+      let cursor = 0, timer, polling, recoveryTimer, interrupted = false
+      const stopPoll = () => {
+        clearTimeout(timer)
+        polling?.abort()
+        polling = null
+      }
+      const receipt = cleanup => {
+        stopPoll()
+        clearTimeout(recoveryTimer)
+        if (!Object.hasOwn(receipts, cleanup)) cleanup = 'unconfirmed'
+        emit({ at: time(), stage: 'receipt', cleanup, message: receipts[cleanup] })
+      }
+      const deliver = progress => {
+        if (!Array.isArray(progress?.events)) return
+        for (const event of progress.events) {
+          if (event.seq > cursor) {
+            cursor = event.seq
+            emit(event)
+          }
+        }
+      }
+      const poll = async () => {
+        const control = new AbortController()
+        polling = control
+        const limit = setTimeout(() => control.abort(), 2500)
+        try {
+          const progress = await request(endpoint, { method: 'POST', signal: control.signal,
+            body: JSON.stringify({ action: 'progress', progressId }) })
+          if (control !== polling || control.signal.aborted) return
+          deliver(progress)
+          if (interrupted && ['done', 'error', 'cancelled'].includes(progress?.state)) receipt(progress.cleanup)
+        } catch { /* a later poll or the final response carries the same events */ }
+        finally {
+          clearTimeout(limit)
+          if (polling === control) timer = setTimeout(poll, 450)
+        }
+      }
+      emit({ at: time(), stage: 'request', message: actions[input.action] })
+      timer = setTimeout(poll, 350)
+      try {
+        const result = await request(url, { ...options, body: JSON.stringify({ ...input, progressId }) })
+        deliver(result.progress)
+        return result
+      } catch (error) {
+        deliver(error?.progress)
+        if (input.action === 'probe_direct' && input.method === 'tcpdump' && !error?.progress) {
+          interrupted = true
+          // The capture may still be completing on the remote side after the
+          // original HTTP channel is closed. Never reuse its measurements.
+          emit({ at: time(), stage: 'interrupted', message: '连接中止，等待远端清理回执。' })
+        }
+        throw error
+      } finally {
+        stopPoll()
+        if (interrupted) {
+          // Do not block cancellation, re-run a probe or inherit the aborted
+          // signal. Only poll this operation's ticket for a bounded interval.
+          timer = setTimeout(poll, 250)
+          recoveryTimer = setTimeout(() => receipt('unconfirmed'), 9000)
+        }
+      }
+    }
+
+    function createEnvironmentProcess(React, request) {
+      const h = React.createElement
+      function useProcess() {
+        const [log, setLog] = React.useState(null)
+        const current = React.useRef(null)
+        function begin(label, total) {
+          const run = { label, total, index: 0, active: true, events: [], failures: 0 }
+          current.current = run
+          const update = patch => {
+            if (current.current !== run) return
+            Object.assign(run, patch)
+            setLog({ ...run })
+          }
+          const append = event => update({
+            ...(event.stage === 'receipt' && { receipt: event, message: event.message }),
+            events: [...run.events.slice(-299), { at: time(), device: run.device, ...event }],
+          })
+          update({})
+          return {
+            step: (index, device) => update({ index, device }),
+            append,
+            fail: message => { update({ failures: run.failures + 1 }); append({ stage: 'error', message }) },
+            finish: (message, stopped = false) => update({ active: false, message, stopped }),
+            request: (url, options) => observeOperation(request, url, options, append),
+          }
+        }
+        const formRequest = React.useCallback(async (url, options) => {
+          const data = url === endpoint && typeof options?.body === 'string' && JSON.parse(options.body)
+          if (!Object.hasOwn(actions, data?.action)) return request(url, options)
+          const run = begin(actions[data.action], 1)
+          run.step(1, '')
+          try {
+            const result = await run.request(url, options)
+            run.finish('采集请求已完成')
+            return result
+          } catch (e) {
+            if (!options.signal?.aborted) run.fail(e.message)
+            run.finish(options.signal?.aborted ? '采集已停止' : '采集失败', options.signal?.aborted)
+            throw e
+          }
+        }, [])
+        return { log, begin, formRequest, dismiss: () => { current.current = null; setLog(null) } }
+      }
+
+      function Process({ log, onDismiss, onStop }) {
+        const [open, setOpen] = React.useState(false)
+        const list = React.useRef(null)
+        const follow = React.useRef(true)
+        React.useLayoutEffect(() => {
+          if (list.current && follow.current) list.current.scrollTop = list.current.scrollHeight
+        }, [log, open])
+        if (!log) return null
+        const phases = log.label === '直连探测'
+          ? [['upload', '上传工具'], ['listen', '监听就绪'], ['match', '标记命中'], ['cleanup', '清理回执']] : []
+        const slice = log.events.slice(log.events.findLastIndex(e => e.stage === 'request'))
+        const latest = log.events.at(-1)
+        const badge = log.active ? log.label + (log.total > 1 ? ' ' + log.index + '/' + log.total : '') : log.message
+        return h('div', { className: 'ep-log', 'data-error': !!(log.failures || log.stopped), 'data-busy': log.active },
+          h('div', { className: 'ep-bar' },
+            h('b', { role: 'status' }, badge),
+            h('span', null, log.active ? [log.device, latest?.message].filter(Boolean).join(' · ') :
+              log.failures && !log.receipt ? log.events.findLast(r => r.stage === 'error')?.message : ''),
+            h('button', { type: 'button', onClick: () => { follow.current = true; setOpen(v => !v) }, 'aria-expanded': open }, open ? '收起过程' : '执行明细'),
+            log.active ? onStop && h('button', { type: 'button', onClick: onStop }, '停止采集')
+              : h('button', { type: 'button', onClick: onDismiss, 'aria-label': '关闭执行记录' }, '×')),
+          phases.length > 0 && h('div', { className: 'ep-stages' }, phases.map(([stage, label]) => {
+            const event = slice.findLast(e => e.stage === stage && e.total > 0)
+            const started = slice.some(e => e.stage === stage)
+            const complete = stage === 'cleanup' ? slice.some(e => e.cleanup === 'verified') : event && event.done === event.total
+            return h('span', { key: stage, 'data-status': complete ? 'done' : started ? 'seen' : 'pending' },
+              label, event ? ' ' + event.done + '/' + event.total : '')
+          })),
+          open && h('div', { className: 'ep-list', 'aria-label': '执行明细', ref: list,
+            onScroll: e => { const el = e.currentTarget; follow.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8 } },
+            log.events.map((e, i) => h('div', { key: i, 'data-stage': e.stage },
+              h('time', { dateTime: e.at }, new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false })),
+              h('span', null, e.device), h('span', null, e.message)))))
+      }
+      return { useProcess, Process }
+    }
+
+    const processCss = `
+    .mt-shell .ep-log { background:#f0f8f7; color:#1c504f; font-size:12px; border-bottom:1px solid #cee7e3; flex:none; min-width:0 }
+    .mt-shell .ep-log[data-error=true] { color:#924127; background:#fff6ee; border-color:#efdece }
+    .mt-shell .ep-bar { display:flex; align-items:center; gap:9px; padding:7px 16px; flex-wrap:wrap }
+    .mt-shell .ep-bar>span { flex:1; min-width:10ch; overflow-wrap:anywhere; max-height:4.5em; overflow:auto }
+    .mt-shell .ep-log .ep-bar button { padding:4px 7px; min-height:28px; background:transparent; color:inherit; font-size:12px; border:1px solid #859da950; border-radius:6px; cursor:pointer }
+    .mt-shell .ep-stages { display:flex; flex-wrap:wrap; padding:0 16px 10px; gap:6px }
+    .mt-shell .ep-stages span { flex:1 1 96px; font-variant-numeric:tabular-nums; border-top:3px solid #c5d6de; padding-top:4px; color:#51677a }
+    .mt-shell .ep-stages [data-status=seen] { border-color:#bf772e; color:#8f4815 }
+    .mt-shell .ep-stages [data-status=done] { border-color:#15917c; color:#066454 }
+    .mt-shell .ep-list { max-height:min(28vh,215px); overflow:auto; overscroll-behavior:contain; background:white; color:#31495f }
+    .mt-shell .ep-list>div { display:grid; grid-template-columns:62px minmax(64px,17%) 1fr; padding:6px 16px; gap:8px; overflow-wrap:anywhere; border-top:1px solid #e5ebee }
+    .mt-shell .ep-list time { color:#596f80; font-variant-numeric:tabular-nums }
+    .mt-shell .ep-list [data-stage=error] { color:#ad3828 }
+    .mt-shell .ep-log[data-busy=true] .ep-bar b::before { content:''; display:inline-block; width:7px; height:7px; background:#108577; border-radius:50%; margin-right:7px }
+    `
+
+    return { observeOperation, createEnvironmentProcess, processCss }
+    })()
+
     const __manualTopologyView = (() => {
+    const { createEnvironmentProcess, observeOperation, processCss } = __environmentProcess
+    const { createTopologyStudio } = __topologyStudio
+    const { studioCss } = __topologyStudioStyle
+    const { assessWires, endpointIndex, networkHandoff } = __topologyEvidence
     const { findDirectPeers, findSwitchPeers } = __switchPeers
     const { createPeerReview } = __switchPeerView
     const { scanSwitch } = __switchDiscovery
     const { deskIcon } = __verificationWorkspaceUi
     const { createManualDevices } = __manualDevices
     const { createManualBoard } = __manualBoard
-    const { missingConnections, socketKey, touches } = __manualWiring
+    const { connectionError, missingConnections, socketKey, touches, wireIndex, sameSocket } = __manualWiring
     const { createPortLocator, locatorStyle } = __hostLocate
     const { hasHostPanel, hostProfile } = __hostPanel
     const { hostPanelStyle } = __hostPanelStyle
@@ -11770,11 +12795,18 @@ window.__ModuleLoader__.load({
     function createManualTopology(React, request) {
       const h = React.createElement
       const icon = (name, size = 16) => deskIcon(h, name, size)
-      const Devices = createManualDevices(React, request)
+      const Studio = createTopologyStudio(React)
+      const { useProcess, Process } = createEnvironmentProcess(React, request)
       const PeerReview = createPeerReview(React)
       const Board = createManualBoard(React)
       const useLights = createPortLocator(React, request)
-      return function ManualTopology({ pane, setPane, visible }) {
+      return function ManualTopology({ pane, setPane, visible, onVerify }) {
+        const process = useProcess()
+        const Devices = React.useMemo(() => createManualDevices(React, process.formRequest), [process.formRequest])
+        const [editing, setEditing] = React.useState(false)
+        const [initialDevice, setInitialDevice] = React.useState('')
+        const [targetPort, setTargetPort] = React.useState('')
+        const [adding, setAdding] = React.useState(false)
         const lights = useLights(visible)
         const [snapshot, setSnapshot] = React.useState(null)
         const [draft, setDraft] = React.useState(empty)
@@ -11788,7 +12820,6 @@ window.__ModuleLoader__.load({
         const [filter, setFilter] = React.useState('')
         const [review, setReview] = React.useState(false)
         const [probeResult, setProbeResult] = React.useState(null)
-        const [scanNote, setScanNote] = React.useState('')
         const [addRequest, setAddRequest] = React.useState(0)
         const [deviceDirty, setDeviceDirty] = React.useState(false)
         const [generation, setGeneration] = React.useState(0)
@@ -11801,10 +12832,13 @@ window.__ModuleLoader__.load({
           return draft.deviceIds.map(id => byId.get(id)).filter(Boolean)
         }, [devices, draft.deviceIds])
 
-        function show(network, message = '') {
+        function show(network, message = '', deviceId = '') {
+          setEditing(false)
+          setInitialDevice(deviceId)
+          setAdding(false)
+          process.dismiss()
           setReview(false)
           setProbeResult(null)
-          setScanNote('')
           setDraft(network || empty)
           setHistory([])
           setNote(message)
@@ -11842,7 +12876,6 @@ window.__ModuleLoader__.load({
             if (inflight.current instanceof AbortController) {
               inflight.current.abort()
               inflight.current = null
-              setScanNote('')
               setBusy(false)
             }
           }
@@ -11852,7 +12885,6 @@ window.__ModuleLoader__.load({
           if (inflight.current || !snapshot) throw new Error('上次操作还没结束，请稍后再试。')
           inflight.current = 'write'
           setBusy(true)
-          setScanNote('')
           setError('')
           try {
             const data = checkSnapshot(await request(api, { method: 'POST', body: JSON.stringify({
@@ -11886,9 +12918,9 @@ window.__ModuleLoader__.load({
           setError('')
           setPending({ message, action, submit })
         }
-        function changeNetwork(next) {
-          if (changed) return confirm('放弃当前组网的未保存修改？', '放弃并切换', () => show(next))
-          show(next)
+        function changeNetwork(next, deviceId) {
+          if (changed) return confirm('放弃当前组网的未保存修改？', '放弃并切换', () => show(next, '', deviceId))
+          show(next, '', deviceId)
         }
         function reload() {
           if (changed || deviceDirty) {
@@ -11914,6 +12946,7 @@ window.__ModuleLoader__.load({
                 JSON.stringify(d.slots) === JSON.stringify(old?.slots)) review.set(d.id, compared.get(d.id))
             }
             setCompared(review)
+            setAdding(false)
             setNote('')
             setPending(null)
           } catch (e) {
@@ -11931,23 +12964,31 @@ window.__ModuleLoader__.load({
           setBusy(true)
           setError('')
           const changes = new Map()
+          const run = process.begin('采集设备', targets.length)
           let refreshed = 0
           const notices = []
           try {
-            for (const device of targets) {
-              setScanNote('正在采集「' + device.name + '」' + (device.kind === 'host' ? '的网卡…' : device.kind === 'switch' ? '的物理口和邻居…' : '的卡件和端口…'))
+            for (const [i, device] of targets.entries()) {
+              run.step(i + 1, device.name)
               try {
                 const result = device.kind === 'switch'
-                  ? await scanSwitch(request, device, device.switchDiscovery.profile, controller.signal)
+                  ? await scanSwitch(run.request, device, device.switchDiscovery.profile, controller.signal)
                   : device.kind === 'host'
-                  ? await scanHost(request, device, device.hostDiscovery.profile, controller.signal)
-                  : await scanDorado(request, device, device.discovery.profiles, controller.signal)
+                  ? await scanHost(run.request, device, device.hostDiscovery.profile, controller.signal)
+                  : await scanDorado(run.request, device, device.discovery.profiles, controller.signal)
                 changes.set(device.id, result.device)
                 refreshed++
+                run.append({ stage: 'inventory', message: '已读取 ' + result.device.ports.length + ' 个端口' })
+                for (const message of result.warnings) run.append({ stage: 'warning', message })
                 notices.push(...result.warnings.map(w => device.name + ' · ' + w))
-                if (result.device.discovery?.unplaced?.length) notices.push(device.name + ' 有待定位的槽位，请在设备管理中查看。')
+                if (result.device.discovery?.unplaced?.length) {
+                  const message = '有待定位的槽位，请在设备管理中查看。'
+                  notices.push(message)
+                  run.append({ stage: 'warning', message })
+                }
               } catch (e) {
                 if (controller.signal.aborted) return
+                run.fail(device.name + ' · ' + e.message)
                 // Keep the last inventory and socket IDs for the editor, but never
                 // match a failed poll against another device's new observations.
                 const field = device.kind === 'switch' ? 'switchDiscovery' : device.kind === 'host' ? 'hostDiscovery' : 'discovery'
@@ -11959,26 +13000,26 @@ window.__ModuleLoader__.load({
             }
             if (changes.size) {
               const next = devices.map(d => changes.get(d.id) || d)
-              if (refreshed || targets.some(d => d.kind === 'switch')) {
-                inflight.current = null
-                await saveDevices(next)
-              } else {
-                // A failed host/array-only refresh has no new inventory to write.
-                // Suppress old matches in this view without advancing its revision.
-                setSnapshot({ ...snapshot, devices: next })
-                setGeneration(v => v + 1)
-              }
+              // Persist failedAt even if every endpoint failed. Reloading must
+              // never revive an old Link Up or reuse that scan in verification.
+              inflight.current = null
+              await saveDevices(next)
             }
-            setScanNote(['已刷新 ' + refreshed + ' / ' + targets.length + ' 台设备。', ...notices].join(' '))
+            run.finish('已刷新 ' + refreshed + ' / ' + targets.length + ' 台设备' + (notices.length ? ' · ' + notices.length + ' 项提示' : ''))
           } catch (e) {
-            setScanNote('')
+            run.fail(e.message)
+            run.finish('设备库未更新')
             setError(e.message)
           } finally {
-            if (inflight.current === controller) inflight.current = null
-            if (!controller.signal.aborted) setBusy(false)
+            if (controller.signal.aborted) run.finish('已取消采集，本轮未保存', true)
+            if (inflight.current === controller) {
+              inflight.current = null
+              setBusy(false)
+            }
           }
         }
         function include(id) {
+          setEditing(true)
           if (!draft.deviceIds.includes(id)) edit({ deviceIds: [...draft.deviceIds, id] })
           setPane('networks')
         }
@@ -12000,9 +13041,12 @@ window.__ModuleLoader__.load({
           const next = { ...draft, id: draft.id || crypto.randomUUID(), name }
           try {
             const data = await persist(devices, draft.id ? networks.map(n => n.id === draft.id ? next : n) : [next, ...networks])
+            const preserve = probe?.samples?.length && !probe.warning
             const usable = selected.some(device => device.kind === 'host' || device.kind === 'array')
             show(data.networks.find(n => n.id === next.id), '已保存 · ' + name +
               (usable ? '，可在真机核验的「目标真机环境」中选择。' : ''))
+            // Saving only the wiring does not refresh the underlying inventory.
+            if (preserve) setProbeResult({ ...probe, scope: JSON.stringify([data.revision, generation, next.id, next.deviceIds]) })
           } catch (e) { setError(e.message) }
         }
         async function removeNetwork() {
@@ -12012,6 +13056,7 @@ window.__ModuleLoader__.load({
           } catch (e) { setError(e.message) }
         }
         function addDevice() {
+          setAdding(true)
           setAddRequest(n => n + 1)
           setPane('devices')
         }
@@ -12019,6 +13064,7 @@ window.__ModuleLoader__.load({
           const { glyph, ...attrs } = opts
           return h('button', { type: 'button', onClick, disabled: busy, ...attrs }, glyph && icon(glyph), name)
         }
+        const overview = !!draft.id && draft.links.length > 0 && !editing
         const building = pane === 'networks'
         const bound = selected.filter(d => d.discovery?.profiles?.length || d.hostDiscovery?.profile || d.switchDiscovery?.profile)
         const changes = React.useMemo(() => selected.flatMap(d => compared.get(d.id) || []), [compared, selected])
@@ -12029,35 +13075,76 @@ window.__ModuleLoader__.load({
         const withSwitch = selected.some(d => d.kind === 'switch') && selected.some(d => d.kind !== 'switch')
         const hasSwitch = bound.some(d => d.kind === 'switch')
         const canReview = withSwitch || (selected.some(d => d.kind === 'host') && selected.some(d => d.kind === 'array'))
-        const scope = JSON.stringify([snapshot?.revision, generation, draft.deviceIds])
+        const scope = JSON.stringify([snapshot?.revision, generation, draft.id, draft.deviceIds])
         const probe = probeResult?.scope === scope ? probeResult : null
         const samples = probe?.samples
-        const peers = React.useMemo(() => withSwitch ? findSwitchPeers(selected, draft.links)
-          : canReview ? findDirectPeers(selected, draft.links, samples) : [], [selected, draft.links, withSwitch, canReview, samples])
+        const observations = React.useMemo(() => withSwitch ? findSwitchPeers(selected)
+          : canReview ? findDirectPeers(selected, [], samples) : [], [selected, withSwitch, canReview, samples])
+        const endpoints = React.useMemo(() => endpointIndex(selected), [selected])
+        const statuses = React.useMemo(() => assessWires(draft.links, endpoints, observations), [draft.links, endpoints, observations])
+        const peers = React.useMemo(() => {
+          if (withSwitch) return findSwitchPeers(selected, draft.links)
+          if (!canReview) return []
+          const allowed = new Map(observations.filter(r => r.canProbe).map(r => [socketKey(r.a), r]))
+          return findDirectPeers(selected, draft.links, samples).map(row => {
+            // A recorded wire can also be wrong. Match the same eligibility
+            // checks as the server without treating a saved wire as evidence.
+            const observed = allowed.get(socketKey(row.a))
+            if (!observed || row.canProbe) return row
+            const details = observed.status === 'unresolved' ? observed : row
+            return { ...details, canProbe: true, attempted: observed.attempted }
+          })
+        }, [selected, draft.links, withSwitch, canReview, samples, observations])
+        function openReview(item) {
+          if (item && withSwitch && bound.length && !deviceDirty) {
+            void refreshDevices(bound)
+            return
+          }
+          const port = item && [item.left, item.right].find(x => x.device.kind === 'host')
+          setTargetPort(port ? socketKey(port.end) : '')
+          setReview(true)
+        }
+        function rewire(index, anchor, end) {
+          const wire = draft.links[index]
+          if (!wire || busy || !endpoints.has(socketKey(end))) return
+          const problem = connectionError(anchor, end, wireIndex(draft.links))
+          if (problem) return setError(problem)
+          const updated = sameSocket(anchor, wire.a) ? { ...wire, b: end } : { ...wire, a: end }
+          edit({ links: draft.links.map((l, i) => i === index ? updated : l) }, '改接已加入草稿，保存组网后生效。')
+        }
         async function probePorts(ports, controller, progress, method) {
           if (inflight.current || deviceDirty || withSwitch || !ports.length) return
           inflight.current = controller
           setBusy(true)
           const capture = method === 'tcpdump'
+          const hosts = selected.filter(d => d.kind === 'host' && ports.some(p => p.deviceId === d.id))
+          const run = process.begin(capture ? '直连探测' : '收发计数', hosts.length)
           // A failed recheck must not resurrect an earlier match. Keep results
           // for other ports and publish this batch only after every host replies.
           const picked = new Set(ports.map(socketKey))
           const kept = (samples || []).filter(r => !picked.has(socketKey(r.a)))
           const next = [...kept]
           setProbeResult({ scope, samples: kept })
+          // A cleanup receipt can arrive after the log was closed. Attach it
+          // only to this batch, even when another batch has the same scope.
+          const receive = event => {
+            run.append(event)
+            if (event.stage === 'receipt') setProbeResult(prev =>
+              prev?.scope === scope && prev.samples === kept ? { ...prev, receipt: event } : prev)
+          }
           const stopped = () => setProbeResult({ scope, samples: kept,
             warning: capture ? '已请求停止探测，远端清理待确认。' : '已请求停止探测，未修改接线。' })
           controller.signal.addEventListener('abort', stopped, { once: true })
           try {
-            const hosts = selected.filter(d => d.kind === 'host' && ports.some(p => p.deviceId === d.id))
             for (const [i, d] of hosts.entries()) {
+              run.step(i + 1, d.name)
               const portIds = ports.filter(p => p.deviceId === d.id).map(p => p.portId)
               progress((hosts.length > 1 ? (i + 1) + '/' + hosts.length + ' · ' : '') + d.name +
                 ' · ' + portIds.length + ' 个口' + (capture ? ' · tcpdump 探测与清理中' : ' · 正在核对收发计数'))
-              const result = await request('/api/pangea-companion/environments', {
+              const result = await observeOperation(request, '/api/pangea-companion/environments', {
                 method: 'POST', signal: controller.signal, body: JSON.stringify({ action: 'probe_direct', method,
                   revision: snapshot.revision, deviceIds: draft.deviceIds, hostId: d.id, portIds }),
-              })
+              }, receive)
               if (controller.signal.aborted) return
               if (capture && result?.cleanup !== 'verified') throw new Error('远端清理待确认，未采用本轮结果。')
               if (!probeMatches(result?.measurements, d.id, portIds, method)) {
@@ -12066,14 +13153,18 @@ window.__ModuleLoader__.load({
               next.push(...result.measurements)
             }
             const results = findDirectPeers(selected, draft.links, next)
+            run.finish('已复核 ' + ports.length + ' 个物理口' + (capture ? ' · 临时工具已清理' : ''))
             setProbeResult({ scope, samples: next, cleaned: capture })
             return results
           } catch (e) {
             if (controller.signal.aborted) return
             let warning = e?.message || '未收到探测结果。'
             if (capture && !/临时工具已清理|远端清理待确认|未上传工具/.test(warning)) warning += ' · 远端清理待确认'
+            run.fail(warning)
+            run.finish('探测失败，未采用本轮结果')
             setProbeResult({ scope, samples: kept, warning })
           } finally {
+            if (controller.signal.aborted) run.finish('已停止探测，未采用本轮结果', true)
             controller.signal.removeEventListener('abort', stopped)
             if (inflight.current === controller) {
               inflight.current = null
@@ -12109,11 +13200,31 @@ window.__ModuleLoader__.load({
             selected.length ? '已选「' + selected[0].name + '」' : '在设备库勾选至少两台设备，然后点选两端的物理口。'),
           devices.length < 2 && btn('去添加设备', addDevice, { className: 'mt-primary' }))
 
+        const progress = process.log && h(Process, { log: process.log, onDismiss: process.dismiss,
+          onStop: process.log.label === '采集设备' && inflight.current instanceof AbortController ? () => inflight.current?.abort?.() : null })
+        const restoreView = () => { setEditing(false); setInitialDevice(''); setReview(false) }
+        const switcher = h('select', { 'aria-label': '切换组网', disabled: busy, value: draft.id,
+          onChange: e => changeNetwork(networks.find(n => n.id === e.target.value)) },
+          !draft.id && h('option', { value: '' }, '新组网'),
+          networks.map(n => h('option', { key: n.id, value: n.id }, n.name)))
+        const collect = bound.length > 0 && btn(scanLabel, () => refreshDevices(bound), {
+          glyph: 'refresh', disabled: busy || deviceDirty, title: deviceDirty ? '请先保存或取消正在编辑的设备' : '刷新已绑定的 ' + bound.length + ' 台设备',
+        })
+        const heading = () => h('div', { className: 'ts-head' },
+          h('div', null, switcher, h('small', null, selected.length + ' 台设备　·　' + draft.links.length + ' 条接线' +
+            (changed ? '　·　草稿未保存' : bound.length ? '　·　' + bound.length + ' 台已绑定' : '　·　手动登记'))),
+          h('div', { className: 'ts-row' },
+            btn('新建', () => changeNetwork(), { glyph: 'add', 'aria-label': '新建组网' }),
+            btn('编辑接线', () => { setEditing(true); setFold(false) }, { glyph: 'pen' }),
+            changed && history.length > 0 && btn('撤销', undo, { glyph: 'undo' }),
+            collect,
+            canReview && btn(withSwitch ? '复核接线' : '直连探测', () => openReview(),
+              { glyph: 'link', className: changed ? '' : 'mt-primary', title: '核对邻居记录、候选对端和接线冲突' }),
+            changed && btn('保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary' })))
         if (!snapshot && pane === 'direct') return null
         return h('div', { className: 'mt-shell', hidden: pane === 'direct', 'data-testid': 'manual-topology' },
-          h('style', null, topologyCss + hostPanelStyle + locatorStyle), lights.banner,
-          scanNote && h('div', { className: 'mt-message', role: 'status', style: { color: '#195f52', background: '#eaf6f1' } },
-            h('span', null, scanNote), !busy && btn('关闭', () => setScanNote(''))),
+          h('style', null, topologyCss + hostPanelStyle + locatorStyle + studioCss + processCss), lights.banner,
+          !deviceDirty && !(review && building) && progress,
           error && h('div', { className: 'mt-message', role: 'alert' }, h('span', null, error), btn('重新读取', reload)),
           pending && h('div', { className: 'mt-message', role: 'alert' }, h('span', null, pending.message),
             btn('取消', () => setPending(null)), btn(pending.action, () => { setPending(null); void pending.submit() }, { className: 'mt-danger' })),
@@ -12121,18 +13232,24 @@ window.__ModuleLoader__.load({
           snapshot && h('div', { hidden: pane !== 'devices', className: 'mt-library' },
             h(Devices, { key: generation, devices, networks, renderLocate: lights.renderLocate, wiringDraft: draft, compared, onSave: saveDevices, busy, onBuild: include, addRequest,
               onDirtyChange: setDeviceDirty, active: visible && pane === 'devices', onDirect: () => setPane('direct'),
-              onRefresh: refreshDevices })),
+              onRefresh: refreshDevices, wireStatuses: changed ? null : statuses, operationProgress: progress,
+              onOpenNetwork: (id, deviceId) => {
+                const network = networks.find(n => n.id === id)
+                if (!network) return
+                if (id === draft.id) { setInitialDevice(deviceId); setEditing(false); setReview(false) }
+                else changeNetwork(network, deviceId)
+                setPane('networks')
+              },
+              addToNetwork: adding && (draft.name || '新组网'),
+              onSaveAndInclude: async (next, id) => { await saveDevices(next); include(id) } })),
           snapshot && h('div', { hidden: !building, className: 'mt-work', 'data-fold': fold },
-            h('div', { className: 'mt-rail' },
+            !overview && h('div', { className: 'mt-rail' },
               h('div', { className: 'mt-picker' },
-                h('select', { 'aria-label': '切换组网', disabled: busy, value: draft.id,
-                  onChange: e => changeNetwork(networks.find(n => n.id === e.target.value)) },
-                !draft.id && h('option', { value: '' }, '新组网'),
-                networks.map(n => h('option', { key: n.id, value: n.id }, n.name))),
+                switcher,
                 btn('新建', () => changeNetwork(), { glyph: 'add', 'aria-label': '新建组网', disabled: busy || !draft.id && !changed })),
               pool()),
             h('div', { className: 'mt-editor' },
-              h('div', { className: 'mt-heading' },
+              overview ? heading() : h('div', { className: 'mt-heading' },
                 btn(null, () => setFold(!fold), { className: 'mt-fold', glyph: 'panel', 'aria-expanded': !fold,
                   'aria-label': fold ? '展开设备库' : '收起设备库', title: fold ? '展开设备库' : '收起设备库' }),
                 h('div', { className: 'mt-title' },
@@ -12143,10 +13260,9 @@ window.__ModuleLoader__.load({
                     icon('pen', 14)),
                   changed ? h('small', null, '未保存') : draft.id && h('small', { className: 'mt-saved' }, icon('checked', 14), '已保存')),
                 h('div', { className: 'mt-actions' },
-                  bound.length > 0 && btn(scanLabel, () => refreshDevices(bound), {
-                    glyph: 'refresh', disabled: busy || deviceDirty, title: deviceDirty ? '请先保存或取消正在编辑的设备' : '刷新已绑定的 ' + bound.length + ' 台设备',
-                  }),
-                  canReview && btn('识别接线' + (suggested ? ' · ' + suggested : ''), () => setReview(true),
+                  draft.id && draft.links.length > 0 && btn('查看拓扑', restoreView, { glyph: 'topology' }),
+                  collect,
+                  canReview && btn('识别接线' + (suggested ? ' · ' + suggested : ''), () => openReview(),
                     { 'aria-label': '识别接线', glyph: 'link', className: suggested ? 'mt-detect' : '', title: '查看 LLDP 邻居、MAC 候选和接线冲突' }),
                   btn('保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary', disabled: busy || !changed }),
                   h('details', { className: 'mt-more',
@@ -12161,9 +13277,16 @@ window.__ModuleLoader__.load({
                         { className: 'mt-danger', 'aria-label': '删除组网' }))))),
               review && visible && building && canReview && h(PeerReview, {
                 key: generation + '/' + snapshot.revision, devices: selected, rows: peers, links: draft.links, busy, dirty: deviceDirty,
-                onProbe: probePorts, probe, onRefresh: bound.length ? () => refreshDevices(bound) : null, onClose: () => setReview(false),
+                onProbe: probePorts, probe, progressView: progress, targetPort,
+                onRefresh: bound.length ? () => refreshDevices(bound) : null, onClose: () => setReview(false),
                 onApply: added => edit({ links: [...draft.links, ...added] }, '已添加 ' + added.length + ' 条接线 · 保存组网后生效'),
               }),
+              overview ? h(Studio, { key: JSON.stringify([draft.id, initialDevice, history.length]),
+                devices: selected, links: draft.links, statuses, endpoints, busy, initialDevice, changes,
+                onReview: canReview ? openReview : null, onRewire: rewire,
+                onVerify: !changed && onVerify ? index => {
+                  if (onVerify(networkHandoff(draft, snapshot.revision, index)) === false) setError('无法打开真机核验页面。')
+                } : null, renderLocate: (device, port) => lights.renderLocate(device, port, busy) }) :
               selected.length < 2 ? choose() : h(Board, { key: draft.id, devices: selected, links: draft.links, changes, suggestions: peers,
                 note: note || (suggested ? { suggestion: true, message: '发现 ' + suggested + ' 条待核对接线', status: '虚线框标出未录入的端口，点击「识别接线」查看' } : ''),
                 renderLocate: (device, port) => lights.renderLocate(device, port, busy),
@@ -12689,13 +13812,34 @@ window.__ModuleLoader__.load({
           address ? '加密保存到直连配置' : '保存到设备管理'))
     }
 
-    function useVerificationNetwork(React, { network, environments, busy, refresh, request, error }) {
+    // Handoffs contain only a saved revision and stable endpoint IDs. Never
+    // substitute another link at the same ordinal or choose among SSH profiles.
+    function wireHandoff(network, handoff) {
+      if (!handoff || network?.id !== handoff.id) return null
+      const at = network.link_keys?.indexOf(handoff.key) ?? -1
+      if (handoff.revision !== network.revision || at < 0) return { stale: true }
+      const ids = handoff.key.split('|').map(ref => ref.split('/')[0])
+      const choice = {}, devices = {}
+      for (const role of Object.keys(labels)) {
+        const matches = network.targets[role].filter(item => ids.includes(item.device_id))
+        if (matches.length) devices[role] = matches[0].device_id
+        if (matches.length === 1) choice[role] = matches[0].key
+      }
+      return { choice, devices, refs: { target: [handoff.key] }, revision: network.revision, at }
+    }
+
+    function useVerificationNetwork(React, { network, environments, busy, refresh, request, error, handoff }) {
       const h = React.createElement
       const [choice, setChoice] = React.useState({})
       const [draft, setDraft] = React.useState(null)
       const MapView = React.useMemo(() => createVerificationMap(React), [])
       const [showMap, setShowMap] = React.useState(false)
-      React.useEffect(() => { setChoice({}); setDraft(null); setShowMap(false) }, [network?.id])
+      React.useEffect(() => {
+        const start = wireHandoff(network, handoff)
+        setChoice(start?.choice || {})
+        setDraft(start)
+        setShowMap(!!start && !start.stale)
+      }, [network?.id, handoff?.requestId])
       if (!network) return { fields: error && h('div', { role: 'alert' }, error) }
       const env = { id: network.id, name: network.name }
       const selected = {}
@@ -12719,7 +13863,9 @@ window.__ModuleLoader__.load({
             : h('label', { className: 'pangea-lv-field', style: { gridTemplateColumns: 'minmax(0,1fr)', marginBottom: 0 } }, h('span', null, labels[role]),
               h('select', { 'aria-label': '组网' + labels[role], disabled: Boolean(busy), value: item?.key || '',
                 onChange: e => {
-                  if (item?.device_id !== items.find(o => o.key === e.target.value)?.device_id) setDraft(null)
+                  const next = items.find(o => o.key === e.target.value)?.device_id
+                  const bound = draft?.devices?.[role] || item?.device_id
+                  if (bound && bound !== next) setDraft(null)
                   setChoice({ ...choice, [role]: e.target.value })
                 } },
                 h('option', { value: '' }, '请选择设备和 SSH 连接'),
@@ -12742,7 +13888,10 @@ window.__ModuleLoader__.load({
       const savedKey = 'pangea.wiring.v1:' + JSON.stringify([network.id, selected.host?.device_id, selected.array?.device_id])
       const refs = network.link_keys || network.links.map((_, i) => network.revision + ':' + i)
       const index = new Map(refs.map((id, i) => [id, i]))
-      const activeDraft = savedKey === draft?.scope ? draft : null
+      const incoming = draft?.refs && !draft.scope
+      const stale = draft?.stale || (incoming && (draft.revision !== network.revision || !index.has(draft.refs.target[0])))
+      if (stale) issue = '组网已变更，带入的接线已失效。请重新选择。'
+      const activeDraft = !stale && (incoming || savedKey === draft?.scope) ? draft : null
       const picked = activeDraft ? pathRefs(activeDraft.refs, id => index.get(id)) : {}
       const previous = !issue && rememberedPaths(savedKey, network, selected, index)
       const hasPath = Boolean(picked.target || picked.control)
@@ -12804,12 +13953,15 @@ window.__ModuleLoader__.load({
           h('header', { style: { ...flexRow, justifyContent: 'space-between' } },
             h('strong', null, '组网 · ' + network.name),
             h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy), onClick: refresh }, '重新读取组网')),
+          stale && h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy), onClick: () => setDraft(null) }, '取消带入，手动选路'),
+          incoming && !stale && h('small', null, '已带入接线 #' + String(draft.at + 1).padStart(2, '0') + '。' +
+            (paths?.target ? '请确认目标路径。' : '请补齐设备和目标路径。')),
           h('div', { className: 'pangea-lv-grid' }, fields), verificationWiring(h, network, picker),
           issue && h('div', { role: 'status', style: { color: '#905110' } }, issue)),
       }
     }
 
-    return { verificationEnvironmentsUrl, verificationOptions, verificationWiring, networkRecovery, useVerificationNetwork }
+    return { verificationEnvironmentsUrl, verificationOptions, verificationWiring, networkRecovery, wireHandoff, useVerificationNetwork }
     })()
 
     const __liveVerificationView = (() => {
@@ -13146,7 +14298,7 @@ window.__ModuleLoader__.load({
         headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
       })
       const payload = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`)
+      if (!response.ok) throw Object.assign(new Error(payload?.error || `HTTP ${response.status}`), payload?.progress ? { progress: payload.progress } : {})
       return payload
     }
 
@@ -14224,12 +15376,19 @@ window.__ModuleLoader__.load({
           }
           setTab('tasks')
           setSubView('create')
+          if (draft.mode === 'network_path') {
+            setCreateForm(prev => ({ ...prev, environment_id: draft.environmentId,
+              wiring: { ...draft.wiring, requestId: draft.requestId, id: draft.environmentId } }))
+            onConsumeDraft?.(draft.requestId)
+            return
+          }
           setSelectedDirectKeys([])
           const fiKey = draft.faultInjectionBuildId
             ? `build:${draft.faultInjectionBuildId}`
             : (draft.runId && draft.faultInjectionTaskId ? `task:${draft.runId}\0${draft.faultInjectionTaskId}` : '')
           setCreateForm(prev => ({
             ...prev,
+            wiring: null,
             mode: draft.mode === 'direct_risk' ? 'direct_risk' : 'fault_injection',
             run_id: draft.runId || '',
             fault_injection_task_id: draft.faultInjectionTaskId || '',
@@ -14404,7 +15563,7 @@ window.__ModuleLoader__.load({
           } finally { setBusy(false) }
         }
 
-        const network = useVerificationNetwork(React, { network: networks.find(n => n.id === createForm.environment_id),
+        const network = useVerificationNetwork(React, { network: networks.find(n => n.id === createForm.environment_id), handoff: createForm.wiring,
           environments, busy, refresh: environmentRead.refresh, request: apiRequest, error: networkError })
         const selectedEnv = network.env || environments.find(e => e.id === createForm.environment_id)
         const hints = useTaskHints(React, selectedEnv, [querySuffix, subView, lastDraftReq.current,
@@ -14858,7 +16017,7 @@ window.__ModuleLoader__.load({
                     h('label', { className: 'pangea-lv-field' }, h('span', null, '风险标题 / 核验目标'), h('input', { value: createForm.direct_target_title, placeholder: '简要描述待复现现象', onChange: e => setCreateForm(prev => ({ ...prev, direct_target_title: e.target.value })) }))))),
             h('div', { className: 'pangea-lv-grid' },
               h('label', { className: 'pangea-lv-field' }, h('span', null, '目标真机环境'),
-                h('select', { 'aria-label': '目标真机环境', value: createForm.environment_id, onChange: e => setCreateForm(prev => ({ ...prev, environment_id: e.target.value })) },
+                h('select', { 'aria-label': '目标真机环境', value: createForm.environment_id, onChange: e => setCreateForm(prev => ({ ...prev, environment_id: e.target.value, wiring: null })) },
                   h('option', { value: '' }, environments.length || networks.length ? '请选择环境…' : !environmentRead.ready ? '正在读取环境…' : '暂无环境，请先去「环境管理」新增'),
                   verificationOptions(h, environments, networks, env => `${env.name} (${[env.host?.ip ? `Host:${env.host.ip}` : '', env.array?.ip ? `Array:${env.array.ip}` : ''].filter(Boolean).join(' / ')})`))),
               h('label', { className: 'pangea-lv-field' }, h('span', null, '核验执行 Agent'),
@@ -15643,7 +16802,7 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'vd-subtle', 'aria-pressed': !manual,
                 onClick: () => setEnvironmentPane('direct') }, deskIcon(h, 'host'), '直连配置'),
               !manual && addEnvironment)),
-          h(ManualTopology, { pane: environmentPane, setPane: setEnvironmentPane, visible: visible && manual }),
+          h(ManualTopology, { onVerify: onOpenVerification, pane: environmentPane, setPane: setEnvironmentPane, visible: visible && manual }),
           !manual && banners, !manual && renderEnvironmentsTab())
 
         return h('section', { className: 'pangea-lv vd-workspace' + (showingDesk ? ' ed-shell' : ''), 'data-testid': 'live-verification-workspace' },
