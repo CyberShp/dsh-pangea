@@ -182,6 +182,8 @@ export async function injectionGit(cwd, args, signal) {
       signal, windowsHide: true, maxBuffer: 16 * 1024 * 1024,
       env: { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_LFS_SKIP_SMUDGE: '1' },
     }), { signal, cwd })
+    // A blob is file content. Its trailing whitespace and final newline are part of the patch anchor.
+    if (args[0] === 'cat-file' && args[1] === 'blob') return result.stdout
     return result.stdout.trimEnd()
   } catch (error) {
     if (error.code === 'ENOENT') throw serviceError('生成和推送打桩代码需要 Git，请安装 Git 或将其加入 PATH；普通分析不受影响')
@@ -2916,11 +2918,12 @@ export class FaultInjectionService {
               const baseSnapshots = new Map()
               const allFiles = new Set()
               const mergeTmpDir = path.join(buildDir, '.merge-tmp')
-              const readRepoTextAt = async (commit, relPath, fallbackEol = '\n') => {
+              const readRepoTextAt = async (commit, relPath, checkoutEol) => {
                 if (commit === baseCommit && baseSnapshots.has(relPath)) return baseSnapshots.get(relPath)
                 try {
-                  const raw = await this.git(checkout, ['show', `${commit}:${relPath}`], opSignal)
-                  return raw ? (raw.endsWith(fallbackEol) ? raw : raw + fallbackEol) : raw
+                  // Git can store LF even when the isolated checkout uses CRLF. Compare all three sides in checkout form.
+                  const raw = await this.git(checkout, ['cat-file', 'blob', `${commit}:${relPath}`], opSignal)
+                  return raw.replace(/\r?\n/g, checkoutEol)
                 } catch (err) {
                   if (opSignal.aborted) throw err
                   return null
@@ -2971,8 +2974,8 @@ export class FaultInjectionService {
                         if (IS_CMAKE_FILE.test(norm)) checkCmakeSyntax(direct, norm)
                         mergedStage.set(norm, direct)
                       } else {
-                        const fallbackEol = typeof oursContent === 'string' && oursContent.includes('\r\n') ? '\r\n' : '\n'
-                        const baseContent = await readRepoTextAt(taskBaseCommit, norm, fallbackEol)
+                        const checkoutEol = oursContent?.includes('\r\n') ? '\r\n' : '\n'
+                        const baseContent = await readRepoTextAt(taskBaseCommit, norm, checkoutEol)
                         const theirsContent = applyFileEditsToText(norm, baseContent, fileEdits)
                         const merged = await mergeFileContent(this.git, checkout, mergeTmpDir, norm, { baseContent, oursContent, theirsContent }, opSignal)
                         mergedStage.set(norm, merged)

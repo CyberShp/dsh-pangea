@@ -58,7 +58,7 @@ const instrumented = [
   '',
 ].join('\n')
 
-async function fixture(t, { multi = false, syncBranch = 'main', autoSync, remoteBranch } = {}) {
+async function fixture(t, { multi = false, syncBranch = 'main', autoSync, remoteBranch, checkoutEol } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-injection-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const dataRoot = path.join(root, 'data'); await mkdir(dataRoot)
@@ -69,6 +69,11 @@ async function fixture(t, { multi = false, syncBranch = 'main', autoSync, remote
     await injectionGit(source, ['init', '-b', 'main'])
     await injectionGit(source, ['config', 'user.name', 'Fixture'])
     await injectionGit(source, ['config', 'user.email', 'fixture@example.test'])
+    // Keep the analysis file LF, but control fresh checkouts independently of the host's Git settings.
+    if (checkoutEol) {
+      await writeFile(path.join(source, '.gitattributes'), 'main.c text eol=' + checkoutEol + '\n')
+      await injectionGit(source, ['add', '.gitattributes'])
+    }
     await writeFile(path.join(source, 'main.c'), original)
     await injectionGit(source, ['add', 'main.c'])
     await injectionGit(source, ['commit', '-m', 'baseline'])
@@ -288,9 +293,37 @@ test('cross-Run synthesis composes multiple tasks into one merge commit, and des
   assert.doesNotMatch(mainCOnlyA, /hit:B/)
 })
 
+test('advanced baseline merges independent edits with CRLF checkout and an unterminated last line', async t => {
+  const f = await fixture(t, { checkoutEol: 'crlf' })
+  const baseline = original.trimEnd() + '  '
+  const tail = baseline.slice(baseline.indexOf('  puts("ok");'))
+  await publishFiles(f, 'main', { 'main.c': baseline })
+  const edits = {
+    alpha: { before: 'int step_alpha(const char *faults) {\n  return 0;', after: 'int step_alpha(const char *faults) {\n  return -1;' },
+    tail: { before: tail, after: tail.replace('"ok"', '"done"') },
+  }
+  const service = new FaultInjectionService({
+    generate: async ({ record }) => makeResult(record, [{ repo_id: 'target', path: 'main.c', ...edits[record.name] }]),
+  })
+  t.after(() => service.dispose())
+  const items = []
+  for (const name of Object.keys(edits)) {
+    const task = await generateTask(service, { ...f, input: { ...f.input, name } })
+    assert.equal(task.status, 'ready', task.error)
+    items.push({ run_id: f.run.run_id, task_id: task.id })
+  }
+  const advanced = baseline.replace('#include <stdio.h>', '#include <stdio.h> // upstream')
+  await publishFiles(f, 'main', { 'main.c': advanced })
+  const build = await service.build(f.dataRoot, { items })
+  assert.equal(build.status, 'pushed', build.error)
+  const expected = advanced.replace('return 0;', 'return -1;').replace('"ok"', '"done"')
+  const { stdout } = await exec('git', ['show', 'personal:main.c'], { cwd: f.repositories[0].remote_path })
+  assert.equal(stdout, expected)
+})
+
 // §7 #3: Synchronized source advances after generation -> unchanged anchor succeeds, changed-line anchor mismatches -> 0 commits, 0 pushes
 test('advancing the remote source branch fails overall build without committing or pushing when one selected task anchor changed', async t => {
-  const f = await fixture(t)
+  const f = await fixture(t, { checkoutEol: 'crlf' })
   const source = f.repositories[0].source_path
   const remote = f.repositories[0].remote_path
   const initialRemoteHead = await injectionGit(remote, ['rev-parse', 'refs/heads/personal'])
@@ -792,23 +825,32 @@ test('an interrupted generation cannot be included in a build', async t => {
   await assert.rejects(service.build(f.dataRoot, { items: [{ run_id: f.run.run_id, task_id: task.id }] }), /完整生成/)
 })
 
-test('patch preview distinguishes dry runs from isolated writes and never persists source in activity', async t => {
-  const f = await fixture(t)
+for (const checkoutEol of ['lf', 'crlf']) {
+  test('patch preview distinguishes dry runs from isolated writes and never persists source in activity: ' + checkoutEol,
+    t => checkPatchPreview(t, checkoutEol))
+}
+
+async function checkPatchPreview(t, checkoutEol) {
+  const f = await fixture(t, { checkoutEol })
+  const eol = checkoutEol === 'crlf' ? '\r\n' : '\n'
   let inspect, preflight, written
   const service = new FaultInjectionService({
     generate: async ({ record, validateOutput, onActivity }) => {
       inspect = () => service.read(f.dataRoot, f.run.run_id, record.id, { activityBuildId: '' })
       onActivity({ message: '编辑源码', path: 'main.c', repo_id: 'target', state: 'done', preview: { before: ['forged'] } })
       const result = generated(record)
+      const file = path.join(record.repositories[0].path, 'main.c')
+      const initial = await readFile(file)
+      assert.equal(initial.toString('utf8'), original.replaceAll('\n', eol))
       await validateOutput(result)
       preflight = await inspect()
-      assert.equal(await readFile(path.join(record.repositories[0].path, 'main.c'), 'utf8'), original)
+      assert.deepEqual(await readFile(file), initial)
       return result
     },
     git: async (cwd, args, signal) => {
       if (args[0] === 'add' && args.includes('main.c')) {
         written = await inspect()
-        assert.equal(await readFile(path.join(cwd, 'main.c'), 'utf8'), instrumented)
+        assert.equal(await readFile(path.join(cwd, 'main.c'), 'utf8'), instrumented.replaceAll('\n', eol))
       }
       return injectionGit(cwd, args, signal)
     },
@@ -846,7 +888,7 @@ test('patch preview distinguishes dry runs from isolated writes and never persis
   disk.repositories[0].diff_sha256 = 'incorrect'
   await writeFile(path.join(directory, 'task.json'), JSON.stringify(disk))
   assert.deepEqual(preview(await inspect()), [])
-})
+}
 
 test('patch preview limits replay to three distinct files and never crosses revalidation', async t => {
   const f = await fixture(t)
