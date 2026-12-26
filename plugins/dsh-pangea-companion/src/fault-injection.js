@@ -1,6 +1,7 @@
 import { checkResults, matchCounter } from './request-evidence.js'
 import { openSyncStore, prepareSync, publicationParents, verifyDelivery } from './fault-injection-sync.js'
 import { pointOwnership, pointManifest, annotateMarkers, indexPointVersions, pointState, selectPointEdits } from './fault-injection-points.js'
+import { historicalTask, HistoricalPoints } from './fault-injection-history.js'
 import { rollbackInjection } from './fault-injection-rollback.js'
 import { patchPreview, replacementPreview } from './fault-injection-preview.js'
 import { repositoryOperation } from './repositories/operations.js'
@@ -66,7 +67,7 @@ const activityMessages = new Set([
   '检查打桩结果', '重新验收补丁', '检查源码副本', '检查文件属性', '核对补丁原文', '检查构建语法',
   '写入补丁', '检查补丁差异', '验收补丁', '合成补丁', '复用已合成的修改', '读取合成基线',
   '合并文件修改', '核对合成结果', '核对个人分支', '准备推送', '生成提交', '推送个人分支',
-  '核对撤回范围', '校验原始出包', '保留其他桩点', '检查个人修改', '撤回本次打桩',
+  '核对撤回范围', '核对恢复范围', '校验原始出包', '保留其他桩点', '检查个人修改', '撤回本次打桩', '撤回所选桩点', '恢复桩点',
   '远端已包含本次提交', '远端内容一致，无需推送', '个人分支已确认',
 ])
 const activityErrors = new Set([
@@ -1482,7 +1483,7 @@ function buildProgress(build) {
 }
 
 function pointFields({ run_id, task_id, result_sha256, point_manifest, active_point_ids, point_revision, affected_case_keys }) {
-  return { run_id, task_id, ...(point_manifest && { point_manifest, result_sha256 }),
+  return { run_id, task_id, ...(result_sha256 && { result_sha256 }), ...(point_manifest && { point_manifest }),
     ...(active_point_ids && { active_point_ids, point_revision, affected_case_keys }) }
 }
 
@@ -1560,6 +1561,7 @@ export class FaultInjectionService {
     this.validateModel = validateModel
     this.generate = generate
     this.git = git
+    this.history = new HistoricalPoints({ git, apply: applyFileEditsToText, applyEdits: applyInjectionEdits, readSafe: readSafeRepoFile })
     this.active = new Map()
     this.summaries = new WorkspaceSummaries()
     this.queues = new Map()
@@ -1807,7 +1809,7 @@ export class FaultInjectionService {
     }
     return overview ? record : projectActivity(record, this.active.get(this.key(dataRoot, runId, taskId)), preview)
   }
-  async read(dataRoot, runId, taskId, { buildIndex = null, activityBuildId } = {}) {
+  async read(dataRoot, runId, taskId, { buildIndex = null, activityBuildId, recognizeLegacy = !buildIndex } = {}) {
     const directory = await this.directory(dataRoot, runId, taskId)
     const raw = await this.#readTaskRecord(dataRoot, runId, taskId, directory, { preview: !buildIndex })
     const { failure_phase, failure_reason, ...record } = raw
@@ -1826,7 +1828,11 @@ export class FaultInjectionService {
     record.latest_attempt = index.latestAttempt?.get(taskKey) || null
     if (index.latestRollback?.has(taskKey)) record.latest_rollback = index.latestRollback.get(taskKey)
     record.pushed_builds = index.pushedBuilds?.get(taskKey) || []
-    record.point_state = pointState(record, index.versions?.get(taskKey))
+    const version = index.versions?.get(taskKey)
+    record.point_state = pointState(record, version)
+    if (recognizeLegacy && historicalTask(record)) {
+      await this.history.identify(directory, record, version, () => this.#savedResult(directory, record))
+    }
     return { ...record, ...taskFailure(raw) }
   }
   async list(dataRoot, runId, { buildIndex = null } = {}) {
@@ -2664,7 +2670,7 @@ export class FaultInjectionService {
       repositories,
     }
   }
-  async loadAndValidateBuildTask(dataRoot, item) {
+  async loadAndValidateBuildTask(dataRoot, item, { resolvePoints = false } = {}) {
     if (!item || !id(item.run_id) || !id(item.task_id)) throw serviceError('所选打桩任务标识无效')
     const directory = await this.directory(dataRoot, item.run_id, item.task_id)
     try { JSON.parse(await readFile(path.join(directory, 'task.json'), 'utf8')) }
@@ -2672,13 +2678,24 @@ export class FaultInjectionService {
       if (error.code === 'ENOENT') throw serviceError(`打桩任务不存在：${item.task_id}`)
       throw serviceError(`打桩任务记录不可读（${item.task_id}）：${error.message}`)
     }
-    const record = await this.read(dataRoot, item.run_id, item.task_id)
+    const buildIndex = await this.taskBuildIndex(dataRoot)
+    const record = await this.read(dataRoot, item.run_id, item.task_id, { buildIndex })
     if (activeStates.has(record.status)) throw serviceError(`打桩任务「${record.name || record.id}」仍在生成中，请等待完成后再出包`)
     if (!['ready', 'pushed'].includes(record.status) || record.generation_complete === false) {
       throw serviceError(`请先完整生成打桩任务「${record.name || record.id}」后再加入出包`)
     }
+    const saved = await this.#savedResult(directory, record)
+    const version = buildIndex.versions?.get(item.run_id + '\0' + item.task_id)
+    const resolve = resolvePoints || version?.revised || item.active_point_ids !== undefined
+    const history = resolve && historicalTask(record)
+      ? await this.history.identify(directory, record, version, () => saved) : null
+    const result = history?.result || saved.result
+    const ownership = history?.reason ? { supported: false, reason: history.reason } : pointOwnership(result)
+    return { record, result, ownership, edits: result.edits, resultSha256: saved.resultSha256, manifest: history?.manifest }
+  }
+  async #savedResult(directory, record) {
     const savedFile = await this.resolveSavedResultFile(directory)
-    if (!savedFile) throw serviceError(`打桩任务「${record.name || record.id}」缺少已保存的结果文件，请重新生成`)
+    if (!savedFile || !inside(await realpath(directory), await realpath(savedFile))) throw serviceError(`打桩任务「${record.name || record.id}」缺少已保存的结果文件，请重新生成`)
     const bytes = await readFile(savedFile)
     const actualSha = hash(bytes)
     let parsed
@@ -2688,7 +2705,7 @@ export class FaultInjectionService {
     if (!Array.isArray(parsed?.edits) || !parsed.edits.length) {
       throw serviceError(`打桩任务「${record.name || record.id}」结果文件不包含代码修改`)
     }
-    return { record, result: parsed, ownership: pointOwnership(parsed), edits: parsed.edits, resultSha256: actualSha }
+    return { result: parsed, resultSha256: actualSha }
   }
   async loadBuildSelection(dataRoot, item, retry = false) {
     const task = await this.loadAndValidateBuildTask(dataRoot, item)
@@ -2958,7 +2975,7 @@ export class FaultInjectionService {
             name: entry.record.name || entry.record.cases?.[0]?.title || entry.record.id,
             created_at: entry.record.created_at,
             result_sha256: entry.resultSha256,
-            ...(entry.ownership.supported && { point_manifest: pointManifest(entry.result) }),
+            ...(entry.ownership.supported && { point_manifest: entry.manifest || pointManifest(entry.result) }),
             ...(entry.activeIds && { active_point_ids: entry.activeIds, point_revision: true }),
           })),
           repositories: targetRepoIds.map(repoId => {
@@ -3117,10 +3134,12 @@ export class FaultInjectionService {
           await this.branchExclusive(build, async lockSignal => {
             // A queued build may have loaded its edits before a point operation
             // took the same lock. Re-read membership before *any* publication.
-            if (loadedTasks.some(t => t.ownership.supported)) {
+            // Historical tasks gain a verified manifest on first selection,
+            // possibly after this build already loaded the original edits.
+            if (loadedTasks.some(t => t.result.points?.length)) {
               const { versions } = await this.taskBuildIndex(dataRoot)
               for (const task of loadedTasks) {
-                if (!task.ownership.supported) continue
+                if (!task.result.points?.length) continue
                 const version = versions.get(task.record.run_id + '\0' + task.record.id)
                 if (JSON.stringify(version?.active_point_ids) !== JSON.stringify(task.activeIds))
                   throw serviceError('合成期间桩点选择已变化，请按最新桩点重新出包', 409)

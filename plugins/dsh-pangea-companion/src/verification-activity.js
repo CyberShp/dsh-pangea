@@ -278,6 +278,8 @@ export function activitySnapshot(kind, task, transcript, build = task.latest_att
     }
   }
   return { id: task.id, run_id: task.run_id, build_id: build?.build_id, groups,
+    ...(kind === 'injection' && task.point_state?.recognition
+      ? { point_state: { recognition: { status: task.point_state.recognition.status } } } : {}),
     ...(kind === 'injection' && currentRollback(task) ? { rollback_id: currentRollback(task).build_id } : {}),
     ...(kind === 'live' ? { scene: { ...verificationScene(task, transcript, brief), older } } : {}) }
 }

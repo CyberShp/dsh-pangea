@@ -332,6 +332,18 @@ test('打桩总览、核验来源及出包查询', async t => {
       assert.deepEqual(requests.slice(offset).map(r => r.view).sort(), ['activity', 'activity', 'overview'])
     })
 
+    await t.test('旧任务详情直接进入同一 Run 的桩点变更，识别失败仍可查看原因', async () => {
+      const selected = []
+      for (const status of ['verified', 'blocked']) {
+        const recognition = { status, confirmed: status === 'verified' ? 1 : 0, total: 1 }
+        answer = () => response({ task: { ...task, case_keys: ['c1'], cases: [{ case_key: 'c1', title: 'A' }], repositories: [],
+          pushed_builds: [modern], latest_pushed_build: modern, point_state: { recognition } } })
+        await render(Detail, { key: status, taskId: task.id, runId: task.run_id, onOpenPoints: row => selected.push([row.run_id, row.id]) })
+        await click(status === 'verified' ? '桩点变更 · 已识别 1/1' : '查看未确认的桩点归属')
+        assert.deepEqual(selected.pop(), ['r', 't'])
+      }
+    })
+
     await t.test('任务本身已就绪时，详情仍自动跟随出包、推送和失败', async t => {
       t.mock.timers.enable({ apis: ['setTimeout'] })
       let attempt = { build_id: 'retry', status: 'composing' }

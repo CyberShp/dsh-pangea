@@ -1,4 +1,8 @@
 import test from 'node:test'
+import { createHash } from 'node:crypto'
+import { activitySnapshot } from '../src/verification-activity.js'
+import { injectionChanges } from '../src/fault-injection-workbench.js'
+import { verificationSource } from '../src/single-verification.js'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, writeFile, readdir, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -389,4 +393,158 @@ test('禁止断开依赖，未声明归属不能按桩点操作', async t => {
     await apply()
     assert.equal(await contents(remote), retained)
   }
+})
+
+// A pre-point-ownership task only persisted points and a staged diff in the
+// task record. All edits remained in the saved generation, without point_ids.
+async function historyFixture(t) {
+  const fx = await fixture(t)
+  const { data, service, files, root, repos: [{ source, remote, base_commit }] } = fx
+  const directory = await service.directory(data, a.run_id, a.task_id)
+  const taskFile = path.join(directory, 'task.json')
+  const record = JSON.parse(await readFile(taskFile))
+  const resultFile = files[0]
+  const cache = path.join(directory, 'point-ownership-v1.json')
+  const repo = { repo_id: 'core', path: 'io.c' }
+  const helper = 'static int fi(int v, const char *key) { (void)key; return -v; }\n'
+  const markers = ['FI_READ', 'FI_READ_2']
+  const points = markers.map((id, i) => ({ ...repo, id, symbol: i ? 'check' : 'read' }))
+  const profiles = points.map(p => ({ case_key: p.id, point_ids: [p.id] }))
+  const result = { points, profiles, delivery: { marker_strings: [...markers, 'LIB_COMMON'] } }
+  const after = helper + original.replace('return 1;', 'return fi(1, "FI_READ");').replace('return 3;', 'return fi(3, "FI_READ_2");')
+  const edits = [
+    { ...repo, before: 'int read(void)', after: helper + 'int read(void)' },
+    { ...repo, before: 'return 1;', after: 'return fi(1, "FI_READ");' },
+    { ...repo, before: 'return 3;', after: 'return fi(3, "FI_READ_2");' },
+  ]
+  // Use a real isolated generation checkout, never the developer's index.
+  const checkout = path.join(directory, 'repositories', 'core')
+  await git(root, 'clone', '--shared', '--no-checkout', source, checkout)
+  await git(checkout, 'checkout', '--detach', base_commit)
+  await writeFile(path.join(checkout, repo.path), after)
+  await git(checkout, 'add', '--', repo.path)
+  const diff = await git(checkout, 'diff', '--cached', '--no-ext-diff', '--no-textconv')
+  const sha = input => createHash('sha256').update(input).digest('hex')
+  const generated = JSON.stringify({ ...result, edits })
+  await writeFile(resultFile, generated)
+  const originalRecord = { ...record, result, result_sha256: sha(generated), case_keys: markers,
+    verification: [{ case_key: 'FI_READ', result: 'passed', note: '历史核验' }],
+    repositories: [{ repo_id: 'core', base_commit, diff, diff_sha256: sha(diff), files: [repo.path] }] }
+  await writeFile(taskFile, JSON.stringify(originalRecord))
+  const delivery = await service.build(data, { items: [a], commit_config: { mode: 'default' } })
+  assert.equal(delivery.status, 'pushed', delivery.error)
+  assert.equal(await contents(remote), after)
+  assert.equal(delivery.items[0].point_manifest, undefined)
+  const receipt = path.join(await service.buildDirectory(data, delivery.id), 'build.json')
+  const snapshot = () => Promise.all([taskFile, resultFile, receipt].map(f => readFile(f).then(sha)))
+  return { ...fx, delivery, cache, originalRecord, after, generated, resultFile, taskFile, snapshot }
+}
+
+test('历史任务首次打开核对原文，重启后只复用匹配的记录，单点撤回和恢复保留共用代码与旧核验', async t => {
+  const { service, root, data, cache, snapshot, repos: [{ source, remote }], after } = await historyFixture(t)
+  const before = await snapshot()
+  const personalTip = await userEdit(root, remote, personal(after))
+  await writeFile(path.join(source, 'io.c'), 'developer index')
+  await git(source, 'add', 'io.c')
+  await writeFile(path.join(source, 'io.c'), 'developer working tree')
+  const refs = await git(source, 'show-ref')
+  await service.listWorkspace(data, { overview: true })
+  await service.listWorkspace(data)
+  await assert.rejects(readFile(cache), { code: 'ENOENT' })
+  const open = s => s.read(data, a.run_id, a.task_id)
+  const saved = await Promise.all([open(service), open(service)])
+  const first = saved[0].point_state
+  assert.equal(first.recognition.status, 'verified', first.recognition.reason)
+  assert.equal(first.recognition.confirmed, 2)
+  assert.equal(first.recognition.cached, false)
+  assert.ok(first.supported && first.points.every(p => p.shared))
+  assert.deepEqual(first.points.map(p => p.marker_strings), [['FI_READ'], ['FI_READ_2']])
+  assert.deepEqual(activitySnapshot('injection', saved[0]).point_state, { recognition: { status: 'verified' } })
+  assert.equal(injectionChanges(saved[0]).point_state.points[0].marker_strings, undefined)
+  const receipt = JSON.parse(await readFile(cache))
+  assert.ok(!JSON.stringify(receipt).includes('return fi'))
+  assert.deepEqual(receipt.owners[0], ['FI_READ', 'FI_READ_2'])
+  assert.deepEqual(await snapshot(), before)
+  assert.equal(await tip(remote), personalTip)
+  const fresh = new FaultInjectionService({ git: () => assert.fail('cache hit must not start Git'), generate: () => assert.fail('must not regenerate') })
+  t.after(() => fresh.dispose())
+  assert.equal((await open(fresh)).point_state.recognition.cached, true)
+  await writeFile(cache, JSON.stringify({ ...receipt, owners: [['FI_READ']] }))
+  assert.equal((await open(service)).point_state.recognition.cached, false)
+  assert.deepEqual(JSON.parse(await readFile(cache)), receipt)
+  for (const operation of ['withdraw', 'restore']) {
+    const input = { ...a, operation, point_ids: ['FI_READ'] }
+    const plan = await service.rollback(data, input)
+    assert.deepEqual(plan.shared_files, ['io.c'])
+    const changed = await service.rollback(data, { ...input, confirm_token: plan.confirm_token })
+    assert.equal(changed.status, 'pushed', changed.error)
+    const { activity } = await service.readBuild(data, changed.id)
+    assert.equal(activity[0].message, operation === 'withdraw' ? '核对撤回范围' : '核对恢复范围')
+    assert.equal(activity.at(-1).message, operation === 'withdraw' ? '撤回所选桩点' : '恢复桩点')
+    const detail = await open(fresh)
+    assert.equal(detail.point_state.recognition.cached, true)
+    assert.ok(detail.point_state.requires_rebuild)
+    assert.equal(await contents(remote), personal(operation === 'withdraw' ? after.replace('return fi(1, "FI_READ");', 'return 1;') : after))
+    if (operation === 'withdraw') {
+      const eligible = verificationSource({ ...detail, build_metadata: {}, point_state: { ...detail.point_state, requires_rebuild: false } }, changed.id)
+      assert.deepEqual(eligible.marker_strings, ['LIB_COMMON', 'FI_READ_2'])
+      assert.deepEqual(eligible.case_keys, ['FI_READ_2'])
+    }
+    assert.deepEqual(await snapshot(), before)
+    assert.equal(await git(source, 'show-ref'), refs)
+    assert.equal(await git(source, 'show', ':io.c'), 'developer index')
+    assert.equal(await readFile(path.join(source, 'io.c'), 'utf8'), 'developer working tree')
+  }
+})
+
+test('历史缓存不能授权原始补丁或归属已变化的操作，失败时不改旧记录和个人分支', async t => {
+  const { service, data, originalRecord, resultFile, taskFile, cache, snapshot, generated, repos: [{ remote }] } = await historyFixture(t)
+  const read = () => service.read(data, a.run_id, a.task_id)
+  const head = await tip(remote)
+  assert.equal((await read()).point_state.recognition.status, 'verified')
+  const cached = await readFile(cache)
+  for (const [target, dataToWrite, reason] of [
+    [resultFile, generated + ' ', /摘要/],
+    [taskFile, JSON.stringify({ ...originalRecord, repositories: [{ ...originalRecord.repositories[0], diff: 'other' }] }), /补丁/],
+    [taskFile, JSON.stringify({ ...originalRecord, result: { ...originalRecord.result, points: [...originalRecord.result.points].reverse() } }), /桩点信息/],
+  ]) {
+    const original = await readFile(target)
+    await writeFile(target, dataToWrite)
+    const baseline = await snapshot()
+    const state = (await read()).point_state
+    assert.equal(state.recognition.status, 'blocked')
+    assert.match(state.reason, reason)
+    await assert.rejects(service.rollback(data, { ...a, operation: 'withdraw', point_ids: ['FI_READ'] }), reason)
+    assert.equal(await tip(remote), head)
+    assert.deepEqual(await snapshot(), baseline)
+    assert.deepEqual(await readFile(cache), cached)
+    await writeFile(target, original)
+  }
+})
+
+test('历史任务首次单点撤回后，排队中的全量构建不能重新推上被撤回的桩点', async t => {
+  const { service, data, repos: [{ remote }] } = await historyFixture(t)
+  const load = service.loadBuildSelection.bind(service)
+  const loaded = Promise.withResolvers(), release = Promise.withResolvers()
+  service.loadBuildSelection = async (...args) => {
+    const task = await load(...args)
+    loaded.resolve()
+    await release.promise
+    return task
+  }
+  const waiting = service.build(data, { items: [a], commit_config: { mode: 'default' } })
+  await Promise.race([loaded.promise, waiting.then(() => assert.fail('普通出包提前结束'))])
+  let head
+  try {
+    const request = { ...a, operation: 'withdraw', point_ids: ['FI_READ'] }
+    const preview = await service.rollback(data, request)
+    const result = await service.rollback(data, { ...request, confirm_token: preview.confirm_token })
+    assert.equal(result.status, 'pushed', result.error)
+    head = await tip(remote)
+  } finally { release.resolve() }
+  const queued = await waiting
+  assert.equal(queued.status, 'failed')
+  assert.match(queued.error, /桩点选择已变化/)
+  assert.equal(await tip(remote), head)
+  assert.doesNotMatch(await contents(remote), /"FI_READ"/)
 })

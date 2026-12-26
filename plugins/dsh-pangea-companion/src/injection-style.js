@@ -13,6 +13,8 @@ export const injectionStyle = `
 .ed-shell .iw-main .iw-nav button[aria-selected=true] { font-weight:620; color:var(--ed-green) }
 .ed-shell .iw-main .iw-nav button[aria-selected=true]:after { content:""; position:absolute; inset:auto 0 -1px; height:2.5px; background:var(--ed-green); border-radius:4px }
 .ed-shell .iw-main .iw-nav button.ed-manage { font-size:13px }
+.ed-shell .iw-main .iw-nav button.iw-origin { margin-left:auto; font-size:13px; color:#815019; gap:5px }
+.ed-shell .iw-main .iw-nav .iw-origin[data-verified=true] { color:var(--ed-green) }
 .ed-shell .iw-main .iw-nav button.ed-manage:after { content:"›"; font:20px/1 sans-serif; margin-top:-2px }
 .ed-shell .iw-main .ed-grid { grid-template-columns:minmax(218px,28fr) minmax(0,72fr); gap:clamp(18px,2.5cqw,30px) }
 .ed-shell .iw-main .ed-grid>div,.ed-shell .iw-main .ed-grid>section { min-width:0 }
@@ -72,6 +74,15 @@ export const injectionStyle = `
 .ed-shell .iw-main .iw-point-head h3 { margin:0 5px 0 0 }
 .ed-shell .iw-main .iw-point-head>span { font-size:13px; color:var(--ed-quiet); margin-right:auto }
 .ed-shell .iw-main .iw-point-head button.iw-rebuild { color:#815019; background:#fff3e4 }
+.ed-shell .iw-main .iw-ownership { display:grid; gap:4px; padding:9px 20px; color:#815019; background:#fff6e9; font-size:13px; line-height:1.6 }
+.ed-shell .iw-main .iw-ownership[data-verified=true] { color:#176950; background:#eef7f3 }
+.ed-shell .iw-main .iw-ownership :is(summary,summary>span,[role=status]) { display:flex; align-items:center; flex-wrap:wrap; gap:4px 7px }
+.ed-shell .iw-main .iw-ownership b { font-weight:590 }
+.ed-shell .iw-main .iw-ownership summary { cursor:pointer; justify-content:space-between }
+.ed-shell .iw-main .iw-ownership summary::-webkit-details-marker { display:none }
+.ed-shell .iw-main .iw-ownership details[open] summary>span:last-child svg { transform:rotate(90deg) }
+.ed-shell .iw-main .iw-basis { margin-block:8px 4px; max-height:24vh; overflow:auto; color:#405652; scrollbar-width:thin }
+.ed-shell .iw-main .iw-basis>div { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:10px; margin-top:5px }
 .ed-shell .iw-main .iw-point-list { max-height:clamp(210px,43vh,520px); overflow-y:auto; scrollbar-width:thin }
 .ed-shell .iw-main .iw-point { display:grid; grid-template-columns:18px minmax(0,1.45fr) minmax(0,1fr) 70px 54px; align-items:center; gap:4px clamp(8px,1.6cqw,20px); padding:12px 16px 12px 20px; border-top:1px solid #e6edea }
 .ed-shell .iw-main .iw-point:hover { background:#f8fbfa }
@@ -107,6 +118,7 @@ export const injectionStyle = `
 }
 @container ed (max-width:680px) {
   .ed-shell .iw-main .iw-point-head { padding:9px 12px }
+  .ed-shell .iw-main .iw-ownership { padding-inline:12px }
   .ed-shell .iw-main .iw-point { grid-template-columns:16px minmax(0,1fr) 61px 47px; padding:10px 12px }
   .ed-shell .iw-main .iw-point-file { grid-area:2/2/3/5; justify-self:start; max-width:100% }
   .ed-shell .iw-main button.iw-point-file { padding:2px 0 }

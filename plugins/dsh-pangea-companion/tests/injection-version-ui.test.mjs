@@ -53,9 +53,10 @@ function versionTest(name, run) {
           const query = Object.fromEntries(searchParams)
           if (query.view === 'overview') return Response.json({ tasks })
           const selected = tasks.find(row => row.run_id === query.run_id && row.id === query.task_id)
-          if (selected && query.view === 'activity') return Response.json({ status: 'ok', activity: activitySnapshot('injection', selected) })
+          if (selected && query.view === 'activity') return Response.json({ status: 'ok',
+            activity: activitySnapshot('injection', state.activity ? state.activity(selected) : selected) })
           if (selected && query.view === 'changes') return Response.json({ status: 'ok', detail: {
-            run_id: selected.run_id, task_id: selected.id, point_state: selected.point_state,
+            run_id: selected.run_id, task_id: selected.id, point_state: state.detail ? await state.detail(selected) : selected.point_state,
             files: [{ repo_id: 'core', path: 'src/read.c', points: ['read', 'write'] }],
           } })
           if (selected && query.view === 'pipeline' && selected.latest_pushed_build.build_id === query.build_id) {
@@ -252,6 +253,7 @@ versionTest('同文件桩点单选撤回展示共享与保留范围，回执切�
       return { progress }
     }
     await openPoints(state, click, points)
+    assert.equal(find('.iw-ownership'), null)
     assert.match(panel(), /读超时.*共享.*写失败.*共享.*链路异常/)
     await click('', '[aria-label="查看原始文件变更 读超时"]')
     assert.match(find('.iw-focus').textContent, /原始补丁.*read\.c/)
@@ -333,6 +335,110 @@ versionTest('全部撤回后保留批量恢复入口，预览与选择不符时�
     await click('预览恢复 · 2')
     assert.match(panel(), /确认恢复 2 个桩点.*读超时、写失败/)
     assert.deepEqual(state.posts[1], { ...rollback('run-a'), operation: 'restore', point_ids: ['read', 'write'] })
+  })
+
+const historical = {
+  ...pointState('build-run-a'), supported: false, reason: '仅支持整任务撤回',
+}
+const recognized = {
+  ...pointState('build-run-a'),
+  recognition: { status: 'verified', confirmed: 3, total: 3, cached: false,
+    evidence: ids.map(id => ({ id, basis: '原始修改和桩点标记一致', shared: true })) },
+}
+
+versionTest('首次打开历史任务，现场显示识别结果，进入详情时以当前补丁核对结果为准',
+  async ({ state, click, panel, find }) => {
+    const b = state.tasks[1]
+    b.point_state = { ...historical, build_id: 'build-run-b' }
+    state.activity = row => ({ ...row, point_state: recognized })
+    state.detail = () => ({ ...b.point_state, recognition: { status: 'blocked', reason: '补丁已变化', total: 3, confirmed: 0 } })
+    await click('', '.ed-pick')
+    await click('写入重试', '.ed-menu button')
+    await click('已识别历史桩点归属', '.iw-origin')
+    assert.match(panel(), /暂不能按桩点操作.*补丁已变化/)
+    assert.ok(find('[aria-label="撤回桩点 读超时"]').disabled)
+    await click('执行现场', '[role=tab]')
+    assert.equal(find('.iw-origin').textContent, '历史桩点归属未确认')
+    assert.deepEqual(state.posts, [])
+  })
+
+versionTest('历史归属按详情自动识别，依据默认折叠，单点撤回、恢复均需核对范围后确认',
+  async ({ state, click, find, panel, act }) => {
+    const delayed = Promise.withResolvers()
+    state.detail = () => delayed.promise
+    state.tasks[0].point_state = historical
+    await click('', '[aria-label=刷新执行工作台]')
+    await click('查看桩点归属')
+    assert.match(panel(), /正在核对原始补丁和桩点归属/)
+    assert.equal(find('.iw-point-action'), null)
+    await act(async () => delayed.resolve(recognized))
+    assert.match(find('.iw-ownership summary').textContent, /已识别历史桩点归属.*已确认 3 \/ 3.*识别依据/)
+    assert.doesNotMatch(panel(), /仅支持整任务撤回/)
+    assert.equal(find('.iw-ownership details').open, false)
+    await click('识别依据', 'summary')
+    assert.equal(find('.iw-ownership details').open, true)
+    assert.match(find('.iw-basis').textContent, /读超时.*原始修改和桩点标记一致.*共享代码.*写失败.*链路异常/)
+    assert.deepEqual(state.posts, [])
+    state.post = body => pointPlan(body.operation, body.point_ids, body.operation === 'restore' ? ids : ['write', 'link'])
+    await click('', '[aria-label="撤回桩点 读超时"]')
+    assert.match(panel(), /确认撤回 1 个桩点.*保留桩点.*写失败、链路异常.*共享代码.*个人修改/)
+    await click('取消')
+    state.detail = () => ({ ...pointState('build-run-a', ['write', 'link'], true),
+      recognition: { ...recognized.recognition, cached: true } })
+    await click('执行现场', '[role=tab]')
+    await click('桩点变更', '[role=tab]')
+    assert.match(find('.iw-basis').textContent, /沿用历史补丁的识别记录/)
+    await click('', '[aria-label="恢复桩点 读超时"]')
+    assert.match(panel(), /确认恢复 1 个桩点.*读超时.*保留 3 个桩点/)
+    assert.deepEqual(state.posts, ['withdraw', 'restore'].map(operation =>
+      ({ ...rollback('run-a'), operation, point_ids: ['read'] })))
+  })
+
+versionTest('历史补丁无法确认归属时禁用单点和批量操作，仍可查看原始补丁和预览整任务撤回',
+  async ({ state, click, find, panel }) => {
+    state.detail = () => ({ ...historical, recognition: { status: 'blocked', confirmed: 1, total: 3,
+      reason: '共享修改缺少明确归属', evidence: [{ id: 'read', basis: '桩点标记', shared: true }] } })
+    await openPoints(state, click, recognized)
+    assert.match(panel(), /暂不能按桩点操作.*已确认 1 \/ 3.*共享修改缺少明确归属/)
+    assert.doesNotMatch(panel(), /已识别历史桩点归属/)
+    assert.ok(find('[aria-label="撤回桩点 读超时"]').disabled)
+    assert.ok(find('[aria-label="选择桩点 写失败"]').disabled)
+    await click('查看原始补丁')
+    assert.match(find('.iw-focus').textContent, /原始补丁.*read\.c/)
+    await click('返回桩点')
+    await click('查看整任务撤回')
+    assert.deepEqual(state.posts, [])
+    state.post = () => plan('b'.repeat(64))
+    await click('预览撤回范围')
+    assert.deepEqual(state.posts, [rollback('run-a')])
+  })
+
+versionTest('历史记录缺失桩点清单时显示原因，保留文件入口，不伪造识别依据',
+  async ({ state, click, find, panel }) => {
+    state.detail = () => ({ supported: false, recognition: { status: 'blocked', total: 0, confirmed: 0,
+      reason: '缺少历史桩点清单', evidence: [] } })
+    await click('桩点变更', '[role=tab]')
+    assert.match(panel(), /暂不能按桩点操作.*缺少历史桩点清单/)
+    assert.equal(find('.iw-ownership summary'), null)
+    assert.equal(find('.iw-point-action'), null)
+    await click('查看原始补丁')
+    await click('返回桩点')
+    assert.deepEqual(state.posts, [])
+  })
+
+versionTest('同名跨 Run 切换后，迟到的历史识别结果不能解锁当前任务',
+  async ({ state, click, find, panel, act }) => {
+    const delayed = Promise.withResolvers()
+    state.detail = row => row.run_id === 'run-a' ? delayed.promise : { ...pointState('build-run-b'), supported: false,
+      recognition: { status: 'blocked', reason: '文件记录无法核实', total: 3, confirmed: 0 } }
+    await openPoints(state, click, historical)
+    await click('', '.ed-pick')
+    await click('写入重试', '.ed-menu button')
+    await click('桩点变更', '[role=tab]')
+    await act(async () => delayed.resolve(recognized))
+    assert.match(panel(), /文件记录无法核实/)
+    assert.ok(find('[aria-label="撤回桩点 读超时"]').disabled)
+    assert.deepEqual(state.posts, [])
   })
 
 versionTest('旧任务缺少归属时禁用单点和批量操作，始终保留整任务撤回',

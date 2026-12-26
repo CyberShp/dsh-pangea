@@ -34,13 +34,19 @@ export function pointManifest(result) {
   return manifest
 }
 
+function hasMarker(text, marker) {
+  if (typeof text !== 'string') return false
+  if (!/^[A-Za-z_]\w*$/.test(marker)) return text.includes(marker)
+  return new RegExp('(?<![\\w.-])' + marker + '(?![\\w.-])').test(text)
+}
+
 export function annotateMarkers(result) {
   const { supported, owners } = pointOwnership(result)
   if (!supported) return
   const markers = list(result.delivery?.marker_strings).filter(m => typeof m === 'string' && m)
   for (const point of result.points) {
     const literals = markers.filter(m => result.edits.some((edit, i) => owners[i].includes(point.id) &&
-      typeof edit.after === 'string' && edit.after.includes(m) && !edit.before?.includes(m)))
+      hasMarker(edit.after, m) && !hasMarker(edit.before, m)))
     if (literals.length) point.marker_strings = [...new Set([...list(point.marker_strings), ...literals])]
   }
 }

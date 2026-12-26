@@ -96,10 +96,28 @@ function checkPointPlan(plan, operation, ids, points) {
   }
 }
 
+function Ownership({ React, result, labels, stale, reason }) {
+  const h = React.createElement
+  const { status, confirmed, total, evidence, cached } = result
+  const verified = status === 'verified'
+  const caption = h('span', { role: 'status' },
+    deskIcon(h, verified && !stale ? 'checked' : 'book', 16),
+    h('b', null, stale ? '上次识别结果' : verified ? '已识别历史桩点归属' : '暂不能按桩点操作'),
+    total > 0 && h('span', null, '已确认 ' + confirmed + ' / ' + total))
+  return h('div', { className: 'iw-ownership', 'data-verified': verified && !stale },
+    evidence?.length ? h('details', null,
+      h('summary', null, caption, h('span', null, '识别依据', deskIcon(h, 'next', 14))),
+      h('div', { className: 'iw-basis' },
+        h('span', null, cached ? '沿用历史补丁的识别记录' : '根据历史补丁识别'),
+        evidence.map(({ id, basis, shared }) => h('div', { key: id },
+          h('b', { title: id }, labels.get(id) || id), h('span', null, basis, shared && ' · 共享代码'))))) : caption,
+    !verified && h('div', null, result.reason || reason || '历史补丁无法确认每处修改的归属。'))
+}
+
 export function InjectionPoints({ React, trace, scope, visible, refresh, state, retry, stale, showFile, setTab }) {
   const h = React.createElement
   const { task } = trace
-  const { points, active_point_ids: active, withdrawn_point_ids: removed } = state
+  const { points = [], active_point_ids: active = [], withdrawn_point_ids: removed = [], recognition } = state
   const labels = pointLabels(points)
   const [chosen, select] = React.useState([])
   const [plan, preview] = React.useState(null)
@@ -110,7 +128,7 @@ export function InjectionPoints({ React, trace, scope, visible, refresh, state, 
   const identity = { ...scope, run_id: task.run_id, task_id: task.id }
   const last = progress || (ongoing(task.latest_rollback) && task.latest_rollback)
   const disabled = !visible || stale || pending || trace.stale || trace.running || ongoing(last) || task.status === 'unreadable'
-  const blocked = !state.supported || !state.build_id
+  const blocked = !state.supported || !state.build_id || (recognition && recognition.status !== 'verified')
   const changed = state.revised && state.requires_rebuild
   const restoring = chosen.length > 0 && removed.includes(chosen[0])
   const execute = async (operation, ids, token) => {
@@ -150,7 +168,7 @@ export function InjectionPoints({ React, trace, scope, visible, refresh, state, 
   return h('section', { className: 'iw-panel iw-point-panel', 'aria-label': '桩点清单' },
     h('div', { className: 'iw-point-head' },
       h('h3', null, '任务桩点'),
-      h('span', null, state.build_id ? '当前 ' + active.length + ' · 已撤回 ' + removed.length : points.length + ' 个'),
+      points.length > 0 && h('span', null, state.build_id ? '当前 ' + active.length + ' · 已撤回 ' + removed.length : points.length + ' 个'),
       chosen.length ? h(React.Fragment, null,
         h('button', { type: 'button', disabled: pending, onClick: () => select([]) }, '取消选择'),
         button(h, (restoring ? '预览恢复' : '预览撤回') + ' · ' + chosen.length,
@@ -159,7 +177,9 @@ export function InjectionPoints({ React, trace, scope, visible, refresh, state, 
           '待重新构建', deskIcon(h, 'next', 14))),
     error && h('p', { role: 'alert', className: 'iw-caution' }, error),
     pending && h('p', { role: 'status' }, '正在核对个人分支和共享代码…'),
-    blocked && h('p', null, state.reason || (state.build_id ? '缺少可验证的修改归属，请在版本管理中查看整任务操作。' : '个人分支推送确认后可按桩点操作。')),
+    recognition && h(Ownership, { React, result: recognition, labels, stale: stale || trace.stale, reason: state.reason }),
+    blocked && (!recognition || recognition.status === 'verified') &&
+      h('p', null, state.reason || (state.build_id ? '缺少可验证的修改归属，请在版本管理中查看整任务操作。' : '个人分支推送确认后可按桩点操作。')),
     h('div', { className: 'iw-point-list' }, points.map(point => {
       const { id, active, path, repo_id: repo, shared, case_keys: cases } = point
       const name = labels.get(id)
@@ -268,9 +288,9 @@ function VersionAction({ React, action, scope, task, trace, visible, repo, refre
       rebase ? '正在检查隔离仓库中的提交…' : '正在核对同步来源…'),
     error && h('p', { role: 'alert', className: 'iw-caution' }, error),
     h('div', { className: 'iw-bottom' },
-      undo && single && !plan && !pending && !ongoing(last) &&
+      undo && points?.build_id && !plan && !pending && !ongoing(last) &&
         h('button', { type: 'button', onClick: () => { selectFile(null); setTab('changes') } },
-          points.withdrawn_point_ids.length ? '选择桩点恢复' : '按桩点选择'),
+          !single ? '查看桩点归属' : points.withdrawn_point_ids.length ? '选择桩点恢复' : '按桩点选择'),
       clear ? onOpenBuild && button(h, '选择清理范围', () => onOpenBuild({ run_id: task.run_id, task_id: task.id }), disabled) :
       plan?.confirm_token ? h(React.Fragment, null,
         h('button', { type: 'button', onClick: () => setAnswer(null) }, '取消'),

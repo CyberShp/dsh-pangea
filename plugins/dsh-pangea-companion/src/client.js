@@ -7629,6 +7629,11 @@ window.__ModuleLoader__.load({
               runId: injectionTask.run_id, taskId: injectionTask.task_id, inspect: injectionTask.inspect,
               initialBuildId: injectionTask.build_id, initialCaseKey: injectionTask.case_key, handoffId: injectionTask.handoffId,
               visible, reload: injectionReload, dataRoot, cwd, onSwitch: openTask, onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification,
+              onOpenPoints: task => {
+                injectionQueueRef.current = { scope: JSON.stringify([cwd, dataRoot]), tab: -1,
+                  deskTask: { id: task.id, run_id: task.run_id, tab: 'changes' } }
+                home()
+              },
             })
           : injectionRun ? (current?.run_id !== injectionRun ? h('div', { className: 'b05-card', style: { padding: 24 } }, h('p', { role: error ? 'alert' : 'status', style: { margin: '0 0 12px' } }, error || '正在读取所选分析任务的用例…'), h('div', { style: { display: 'flex', gap: 10 } }, error ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => { void load({ foreground: true }) } }, '重试读取用例') : null, h('button', { type: 'button', className: 'b03-task-action', onClick: back }, '返回选择任务')))
           : h(FaultInjectionPanel, { key: `${cwd}:${current.data_root ?? snapshot?.data_root}:${injectionRun}`, standalone: true, onBack: () => { back(); setInjectionPicking(true) }, runId: injectionRun, dataRoot: current.data_root ?? snapshot?.data_root, cwd, cases: testCases,

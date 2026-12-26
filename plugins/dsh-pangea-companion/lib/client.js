@@ -3333,6 +3333,8 @@ window.__ModuleLoader__.load({
         }
       }
       return { id: task.id, run_id: task.run_id, build_id: build?.build_id, groups,
+        ...(kind === 'injection' && task.point_state?.recognition
+          ? { point_state: { recognition: { status: task.point_state.recognition.status } } } : {}),
         ...(kind === 'injection' && currentRollback(task) ? { rollback_id: currentRollback(task).build_id } : {}),
         ...(kind === 'live' ? { scene: { ...verificationScene(task, transcript, brief), older } } : {}) }
     }
@@ -5891,7 +5893,7 @@ window.__ModuleLoader__.load({
 
     function createFaultInjectionTaskDetail(React) {
       const h = React.createElement
-      return function FaultInjectionTaskDetail({ runId, taskId, inspect = false, dataRoot, cwd, visible = true, reload = 0, initialBuildId, initialCaseKey, handoffId, onSwitch, onOpenBuild, onOpenLiveVerification }) {
+      return function FaultInjectionTaskDetail({ runId, taskId, inspect = false, dataRoot, cwd, visible = true, reload = 0, initialBuildId, initialCaseKey, handoffId, onSwitch, onOpenBuild, onOpenLiveVerification, onOpenPoints }) {
         const [reuse, setReuse] = React.useState(null)
         const [historyPage, setHistoryPage] = React.useState(0)
         const [profileKey, setProfileKey] = React.useState('')
@@ -5984,6 +5986,7 @@ window.__ModuleLoader__.load({
         const buildId = cursor?.buildId || initialBuildId || pushedBuilds[0]?.build_id || ''
         const selectedPushedBuild = pushedBuilds.find(item => item.build_id === buildId)
         const needsBuild = Boolean(buildId && !selectedPushedBuild)
+        const recognition = task.point_state?.recognition
         const revised = task.point_state?.revised
         const historical = revised && task.point_state.build_id !== buildId
         const availableCases = revised && !historical ? task.point_state.eligible_case_keys : task.case_keys
@@ -6075,6 +6078,9 @@ window.__ModuleLoader__.load({
                   `${availableCases.length} 条用例 · ${revised && !historical ? task.point_state.active_point_ids.length : task.result?.points?.length || 0} 个桩点 · ${needsBuild ? '尚未选择构建' : selectedPushedBuild ? `${scopeLabel} ${passedCount}/${availableCases.length} 通过` : '尚未推送'}`,
                   branchText ? h(React.Fragment, null, ' · 个人分支 ', h('code', null, branchText)) : null)),
               h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 } },
+                recognition && onOpenPoints && h('button', { type: 'button', className: 'btn', disabled: working || Boolean(snapshot.error),
+                  onClick: () => onOpenPoints(task) }, recognition.status === 'verified'
+                  ? '桩点变更 · 已识别 ' + recognition.confirmed + '/' + recognition.total : '查看未确认的桩点归属'),
                 includable && !previous && canStart && onOpenLiveVerification ? h('button', { type: 'button', className: 'primary', disabled: working || needsBuild, onClick: () => onOpenLiveVerification({ mode: 'fault_injection', runId, faultInjectionTaskId: task.id, taskBuildId: selectedPushedBuild?.build_id, name: `核验 · ${task.name || task.id}` }) }, '烧包后去真机核验') : null,
                 busy(task) ? h('button', { type: 'button', className: 'btn destructive', disabled: working, onClick: () => act('cancel') }, '停止本次操作') : null)),
             revised && h('p', { className: 'pangea-fi-banner warn', role: 'status' }, historical ? '这是历史构建，原有记录仅供查阅。'
@@ -10552,6 +10558,8 @@ window.__ModuleLoader__.load({
     .ed-shell .iw-main .iw-nav button[aria-selected=true] { font-weight:620; color:var(--ed-green) }
     .ed-shell .iw-main .iw-nav button[aria-selected=true]:after { content:""; position:absolute; inset:auto 0 -1px; height:2.5px; background:var(--ed-green); border-radius:4px }
     .ed-shell .iw-main .iw-nav button.ed-manage { font-size:13px }
+    .ed-shell .iw-main .iw-nav button.iw-origin { margin-left:auto; font-size:13px; color:#815019; gap:5px }
+    .ed-shell .iw-main .iw-nav .iw-origin[data-verified=true] { color:var(--ed-green) }
     .ed-shell .iw-main .iw-nav button.ed-manage:after { content:"›"; font:20px/1 sans-serif; margin-top:-2px }
     .ed-shell .iw-main .ed-grid { grid-template-columns:minmax(218px,28fr) minmax(0,72fr); gap:clamp(18px,2.5cqw,30px) }
     .ed-shell .iw-main .ed-grid>div,.ed-shell .iw-main .ed-grid>section { min-width:0 }
@@ -10611,6 +10619,15 @@ window.__ModuleLoader__.load({
     .ed-shell .iw-main .iw-point-head h3 { margin:0 5px 0 0 }
     .ed-shell .iw-main .iw-point-head>span { font-size:13px; color:var(--ed-quiet); margin-right:auto }
     .ed-shell .iw-main .iw-point-head button.iw-rebuild { color:#815019; background:#fff3e4 }
+    .ed-shell .iw-main .iw-ownership { display:grid; gap:4px; padding:9px 20px; color:#815019; background:#fff6e9; font-size:13px; line-height:1.6 }
+    .ed-shell .iw-main .iw-ownership[data-verified=true] { color:#176950; background:#eef7f3 }
+    .ed-shell .iw-main .iw-ownership :is(summary,summary>span,[role=status]) { display:flex; align-items:center; flex-wrap:wrap; gap:4px 7px }
+    .ed-shell .iw-main .iw-ownership b { font-weight:590 }
+    .ed-shell .iw-main .iw-ownership summary { cursor:pointer; justify-content:space-between }
+    .ed-shell .iw-main .iw-ownership summary::-webkit-details-marker { display:none }
+    .ed-shell .iw-main .iw-ownership details[open] summary>span:last-child svg { transform:rotate(90deg) }
+    .ed-shell .iw-main .iw-basis { margin-block:8px 4px; max-height:24vh; overflow:auto; color:#405652; scrollbar-width:thin }
+    .ed-shell .iw-main .iw-basis>div { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:10px; margin-top:5px }
     .ed-shell .iw-main .iw-point-list { max-height:clamp(210px,43vh,520px); overflow-y:auto; scrollbar-width:thin }
     .ed-shell .iw-main .iw-point { display:grid; grid-template-columns:18px minmax(0,1.45fr) minmax(0,1fr) 70px 54px; align-items:center; gap:4px clamp(8px,1.6cqw,20px); padding:12px 16px 12px 20px; border-top:1px solid #e6edea }
     .ed-shell .iw-main .iw-point:hover { background:#f8fbfa }
@@ -10646,6 +10663,7 @@ window.__ModuleLoader__.load({
     }
     @container ed (max-width:680px) {
       .ed-shell .iw-main .iw-point-head { padding:9px 12px }
+      .ed-shell .iw-main .iw-ownership { padding-inline:12px }
       .ed-shell .iw-main .iw-point { grid-template-columns:16px minmax(0,1fr) 61px 47px; padding:10px 12px }
       .ed-shell .iw-main .iw-point-file { grid-area:2/2/3/5; justify-self:start; max-width:100% }
       .ed-shell .iw-main button.iw-point-file { padding:2px 0 }
@@ -10765,10 +10783,28 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function Ownership({ React, result, labels, stale, reason }) {
+      const h = React.createElement
+      const { status, confirmed, total, evidence, cached } = result
+      const verified = status === 'verified'
+      const caption = h('span', { role: 'status' },
+        deskIcon(h, verified && !stale ? 'checked' : 'book', 16),
+        h('b', null, stale ? '上次识别结果' : verified ? '已识别历史桩点归属' : '暂不能按桩点操作'),
+        total > 0 && h('span', null, '已确认 ' + confirmed + ' / ' + total))
+      return h('div', { className: 'iw-ownership', 'data-verified': verified && !stale },
+        evidence?.length ? h('details', null,
+          h('summary', null, caption, h('span', null, '识别依据', deskIcon(h, 'next', 14))),
+          h('div', { className: 'iw-basis' },
+            h('span', null, cached ? '沿用历史补丁的识别记录' : '根据历史补丁识别'),
+            evidence.map(({ id, basis, shared }) => h('div', { key: id },
+              h('b', { title: id }, labels.get(id) || id), h('span', null, basis, shared && ' · 共享代码'))))) : caption,
+        !verified && h('div', null, result.reason || reason || '历史补丁无法确认每处修改的归属。'))
+    }
+
     function InjectionPoints({ React, trace, scope, visible, refresh, state, retry, stale, showFile, setTab }) {
       const h = React.createElement
       const { task } = trace
-      const { points, active_point_ids: active, withdrawn_point_ids: removed } = state
+      const { points = [], active_point_ids: active = [], withdrawn_point_ids: removed = [], recognition } = state
       const labels = pointLabels(points)
       const [chosen, select] = React.useState([])
       const [plan, preview] = React.useState(null)
@@ -10779,7 +10815,7 @@ window.__ModuleLoader__.load({
       const identity = { ...scope, run_id: task.run_id, task_id: task.id }
       const last = progress || (ongoing(task.latest_rollback) && task.latest_rollback)
       const disabled = !visible || stale || pending || trace.stale || trace.running || ongoing(last) || task.status === 'unreadable'
-      const blocked = !state.supported || !state.build_id
+      const blocked = !state.supported || !state.build_id || (recognition && recognition.status !== 'verified')
       const changed = state.revised && state.requires_rebuild
       const restoring = chosen.length > 0 && removed.includes(chosen[0])
       const execute = async (operation, ids, token) => {
@@ -10819,7 +10855,7 @@ window.__ModuleLoader__.load({
       return h('section', { className: 'iw-panel iw-point-panel', 'aria-label': '桩点清单' },
         h('div', { className: 'iw-point-head' },
           h('h3', null, '任务桩点'),
-          h('span', null, state.build_id ? '当前 ' + active.length + ' · 已撤回 ' + removed.length : points.length + ' 个'),
+          points.length > 0 && h('span', null, state.build_id ? '当前 ' + active.length + ' · 已撤回 ' + removed.length : points.length + ' 个'),
           chosen.length ? h(React.Fragment, null,
             h('button', { type: 'button', disabled: pending, onClick: () => select([]) }, '取消选择'),
             button(h, (restoring ? '预览恢复' : '预览撤回') + ' · ' + chosen.length,
@@ -10828,7 +10864,9 @@ window.__ModuleLoader__.load({
               '待重新构建', deskIcon(h, 'next', 14))),
         error && h('p', { role: 'alert', className: 'iw-caution' }, error),
         pending && h('p', { role: 'status' }, '正在核对个人分支和共享代码…'),
-        blocked && h('p', null, state.reason || (state.build_id ? '缺少可验证的修改归属，请在版本管理中查看整任务操作。' : '个人分支推送确认后可按桩点操作。')),
+        recognition && h(Ownership, { React, result: recognition, labels, stale: stale || trace.stale, reason: state.reason }),
+        blocked && (!recognition || recognition.status === 'verified') &&
+          h('p', null, state.reason || (state.build_id ? '缺少可验证的修改归属，请在版本管理中查看整任务操作。' : '个人分支推送确认后可按桩点操作。')),
         h('div', { className: 'iw-point-list' }, points.map(point => {
           const { id, active, path, repo_id: repo, shared, case_keys: cases } = point
           const name = labels.get(id)
@@ -10937,9 +10975,9 @@ window.__ModuleLoader__.load({
           rebase ? '正在检查隔离仓库中的提交…' : '正在核对同步来源…'),
         error && h('p', { role: 'alert', className: 'iw-caution' }, error),
         h('div', { className: 'iw-bottom' },
-          undo && single && !plan && !pending && !ongoing(last) &&
+          undo && points?.build_id && !plan && !pending && !ongoing(last) &&
             h('button', { type: 'button', onClick: () => { selectFile(null); setTab('changes') } },
-              points.withdrawn_point_ids.length ? '选择桩点恢复' : '按桩点选择'),
+              !single ? '查看桩点归属' : points.withdrawn_point_ids.length ? '选择桩点恢复' : '按桩点选择'),
           clear ? onOpenBuild && button(h, '选择清理范围', () => onOpenBuild({ run_id: task.run_id, task_id: task.id }), disabled) :
           plan?.confirm_token ? h(React.Fragment, null,
             h('button', { type: 'button', onClick: () => setAnswer(null) }, '取消'),
@@ -11084,6 +11122,17 @@ window.__ModuleLoader__.load({
       const h = React.createElement
       const { logs } = trace
       const snapshot = useDetail(props, 'changes')
+      const state = snapshot.data?.point_state
+      const stale = Boolean(snapshot.error || (trace.task.point_state?.build_id && trace.task.point_state.build_id !== state?.build_id))
+      // Don't show a previous success when returning to the scene after a failed recheck.
+      React.useEffect(() => {
+        if (trace.point_state && (snapshot.data || snapshot.error)) {
+          props.setReview({ activity: trace.point_state, status: stale ? undefined : state?.recognition?.status })
+        }
+      }, [snapshot.data, snapshot.error, stale, trace.point_state, props.setReview])
+      if (!snapshot.data && !snapshot.error && !selection && trace.task.point_state?.supported === false) {
+        return h('div', { className: 'iw-panel', role: 'status' }, '正在核对原始补丁和桩点归属…')
+      }
       const files = new Map()
       for (const entry of snapshot.data?.files || []) {
         files.set(fileKey(entry.repo_id, entry.path), { context: entry.repo_id, subject: entry.path, preview: entry.preview,
@@ -11107,18 +11156,19 @@ window.__ModuleLoader__.load({
       const row = files.get(key)
       const patch = row?.patch || row
       const items = [...files].map(([id, entry]) => [id, pathName(entry.subject), entry.context])
-      const state = snapshot.data?.point_state
-      const hasPoints = Boolean(state?.points?.length)
+      const hasPoints = Boolean(state?.points?.length || state?.recognition)
       const showingFile = Boolean(selection && hasPoints)
       if (hasPoints && !showingFile) {
-        const revision = JSON.stringify([props.scope, state.build_id, state.active_point_ids, state.withdrawn_point_ids])
+        const revision = JSON.stringify([props.scope, state.build_id, state.active_point_ids, state.withdrawn_point_ids,
+          state.supported, state.recognition?.status])
+        const whole = state.recognition?.status === 'blocked' && trace.task.latest_pushed_build && !currentRollback(trace.task)
         return h(React.Fragment, null,
           snapshot.error && h('div', { role: 'alert' }, snapshot.error, button(h, '重新读取', snapshot.retry)),
-          h(InjectionPoints, { ...props, key: revision, state, retry: snapshot.retry,
-            stale: Boolean(snapshot.error || (trace.task.point_state?.build_id && trace.task.point_state.build_id !== state.build_id)),
+          h(InjectionPoints, { ...props, key: revision, state, retry: snapshot.retry, stale,
             showFile: (repo, path) => selectFile(fileKey(repo, path)) }),
-          files.size > 0 && h('div', { className: 'iw-bottom' },
-            button(h, '查看原始补丁 · ' + files.size + ' 个文件', () => selectFile(key))))
+          (files.size > 0 || whole) && h('div', { className: 'iw-bottom' },
+            files.size > 0 && button(h, '查看原始补丁 · ' + files.size + ' 个文件', () => selectFile(key)),
+            whole && button(h, '查看整任务撤回', () => setTab('version'))))
       }
       return h('div', { className: 'ed-grid' },
         menu(h, '涉及文件', items, key, selectFile),
@@ -11243,14 +11293,17 @@ window.__ModuleLoader__.load({
       const { React, trace, tab, setTab, onManage, cwd, dataRoot } = props
       const h = React.createElement
       const [selection, selectFile] = React.useState(null)
+      const [review, setReview] = React.useState(null)
       const { task } = trace
       const id = React.useId()
       const scope = { ...(cwd ? { cwd } : {}), ...(dataRoot ? { data_root: dataRoot } : {}) }
       const locate = row => { selectFile(fileKey(row.context, row.subject)); setTab('changes') }
       const undo = currentRollback(task)
       const withdrawn = undo?.status === 'pushed' && !task.point_state?.active_point_ids?.length
+      const recognition = tab === 'scene' && !trace.stale && trace.point_state &&
+        (review?.activity === trace.point_state ? review.status : trace.point_state.recognition?.status)
       const action = undo?.operation === 'restore' ? '恢复' : '撤回'
-      const part = { ...props, selection, selectFile, scope, locate, withdrawn }
+      const part = { ...props, selection, selectFile, scope, locate, withdrawn, setReview }
       const View = { scene: Scene, changes: Changes, pipeline: Pipeline, version: InjectionVersions }[tab] || Scene
       const go = key => {
         if (key === 'changes' && tab !== key) selectFile(null)
@@ -11269,6 +11322,9 @@ window.__ModuleLoader__.load({
                 go(keys[i]); document.getElementById(id + keys[i])?.focus()
               },
             }))),
+          recognition && button(h, h(React.Fragment, null, deskIcon(h, 'book', 15),
+            recognition === 'verified' ? '已识别历史桩点归属' : '历史桩点归属未确认', deskIcon(h, 'next', 13)),
+          () => go('changes'), { className: 'iw-origin', 'data-verified': recognition === 'verified' }),
           onManage && task.status !== 'unreadable' && button(h, '管理打桩', () => onManage(task), { className: 'ed-manage' })),
         undo && tab !== 'version' && tab !== 'scene' && !(tab === 'changes' && ['pushing', 'composing'].includes(undo.status)) &&
           button(h, withdrawn ? '已撤回 · 查看回执' : ['pushing', 'composing'].includes(undo.status) ? '正在' + action + ' · 查看进度' : action + '未完成 · 查看结果', () => setTab('version'), { className: 'iw-notice' }),
@@ -11356,7 +11412,7 @@ window.__ModuleLoader__.load({
         (['failed', 'blocked', 'unreadable'].includes(task.status) ? 'failed' : 'info')
       const firstError = kind === 'live' && !running && !problem(state) &&
         ['completed', 'confirmed'].includes(task.status) && logs.find(row => row.command_id && problem(row.state))
-      return { ...item, scene: data?.scene, running, logs, model, current, firstError, state, focus, fault,
+      return { ...item, scene: data?.scene, point_state: data?.point_state, running, logs, model, current, firstError, state, focus, fault,
         stepAction: step && ongoing?.stage === step.stage ? step.message : '' }
     }
 
@@ -11515,7 +11571,7 @@ window.__ModuleLoader__.load({
       function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage, onEnvironment, onOpenBuild, onOpenLiveVerification }) {
         const [pick, choose] = React.useState(initialTask)
         const [pin, remember] = React.useState(null)
-        const [tab, setTab] = React.useState('scene')
+        const [chosenTab, setTab] = React.useState(null)
         const data = useDeskData(React, { cwd, dataRoot, visible, reload, kind,
           watch: (live, injection) => {
             const item = deskItem(kind, kind === 'live' ? live : injection, pick)
@@ -11523,6 +11579,7 @@ window.__ModuleLoader__.load({
           } })
         const rows = data[kind]
         const item = deskItem(kind, rows, pick)
+        const tab = chosenTab ?? (kind === 'injection' && pick?.tab === 'changes' && item && sameTask(item.task, pick) ? 'changes' : 'scene')
         React.useEffect(() => {
           if (!pick && item && active(item.task)) choose(identity(item.task))
         }, [rows, pick])
@@ -29529,6 +29586,11 @@ window.__ModuleLoader__.load({
               runId: injectionTask.run_id, taskId: injectionTask.task_id, inspect: injectionTask.inspect,
               initialBuildId: injectionTask.build_id, initialCaseKey: injectionTask.case_key, handoffId: injectionTask.handoffId,
               visible, reload: injectionReload, dataRoot, cwd, onSwitch: openTask, onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification,
+              onOpenPoints: task => {
+                injectionQueueRef.current = { scope: JSON.stringify([cwd, dataRoot]), tab: -1,
+                  deskTask: { id: task.id, run_id: task.run_id, tab: 'changes' } }
+                home()
+              },
             })
           : injectionRun ? (current?.run_id !== injectionRun ? h('div', { className: 'b05-card', style: { padding: 24 } }, h('p', { role: error ? 'alert' : 'status', style: { margin: '0 0 12px' } }, error || '正在读取所选分析任务的用例…'), h('div', { style: { display: 'flex', gap: 10 } }, error ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => { void load({ foreground: true }) } }, '重试读取用例') : null, h('button', { type: 'button', className: 'b03-task-action', onClick: back }, '返回选择任务')))
           : h(FaultInjectionPanel, { key: `${cwd}:${current.data_root ?? snapshot?.data_root}:${injectionRun}`, standalone: true, onBack: () => { back(); setInjectionPicking(true) }, runId: injectionRun, dataRoot: current.data_root ?? snapshot?.data_root, cwd, cases: testCases,

@@ -11,19 +11,20 @@ const reject = message => Object.assign(new Error(message), { statusCode: 409 })
 const key = item => item.run_id + '\0' + item.task_id
 const sha = value => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value)
 const paths = output => output.split('\0').filter(Boolean)
-const stale = () => reject('分支、任务或撤回范围已变化，请重新预览后再撤回')
+const stale = () => reject('分支、任务或桩点范围已变化，请重新预览后再确认')
 
 // Activity lists may outlive a failed push. Never copy raw transport diagnostics
 // (remote URLs, paths, credentials or command lines) into these receipts.
 function failureSummary(error, build, cancelled) {
   if (build.repositories.some(repo => !repo.pushed && repo.push_result === 'unconfirmed')) return '推送结果待确认，请重新预览以核对远端分支'
-  if (cancelled) return '撤回已停止，请核对各仓库的推送结果'
+  const action = build.rollback?.operation === 'restore' ? '恢复' : '撤回'
+  if (cancelled) return action + '已停止，请核对各仓库的推送结果'
   if (error?.conflicts || /个人修改与桩点重叠/.test(error?.message)) return '个人修改与桩点冲突，请保留现场并手动核对'
   if (/重新预览|stale info|non-fast-forward|fetch first/i.test(error?.message)) return stale().message
   if (/无需再次推送/.test(error?.message)) return '此任务已撤回，无需再次推送'
-  if (/补丁已变化|无法重放|无法单独分离|安全撤回|任务清单|文件清单/.test(error?.message)) return '补丁或归属记录无法核对，已停止撤回'
-  if (build.failure_phase === 'pushing') return '远端未接受撤回，请核对个人分支和提交门禁'
-  return '无法核对当前分支的有效出包，请重新预览撤回范围'
+  if (/补丁已变化|无法重放|无法单独分离|安全撤回|任务清单|文件清单/.test(error?.message)) return '补丁或归属记录无法核对，已停止' + action
+  if (build.failure_phase === 'pushing') return '远端未接受' + action + '，请核对个人分支和提交门禁'
+  return '无法核对当前分支的有效出包，请重新预览' + action + '范围'
 }
 
 // Compare the actual removed and added lines, ignoring blob IDs and hunk offsets.
@@ -211,7 +212,7 @@ export async function rollbackInjection(service, dataRoot, input, hooks) {
   const { run_id, task_id, confirm_token } = input
   const execute = confirm_token !== undefined
   if (execute && (typeof confirm_token !== 'string' || !/^[a-f0-9]{64}$/.test(confirm_token))) throw stale()
-  const selected = await service.loadAndValidateBuildTask(dataRoot, { run_id, task_id })
+  const selected = await service.loadAndValidateBuildTask(dataRoot, { run_id, task_id }, { resolvePoints: true })
   const target = { run_id, task_id, name: selected.record.name || task_id, result_sha256: selected.resultSha256 }
   const scoped = input.operation !== undefined || input.point_ids !== undefined
   if (scoped && (!['withdraw', 'restore'].includes(input.operation) || !Array.isArray(input.point_ids) || !input.point_ids.length))
@@ -224,7 +225,7 @@ export async function rollbackInjection(service, dataRoot, input, hooks) {
     const before = state?.active_point_ids ?? selected.ownership.ids
     if (!scoped && !before.length) throw reject('此任务已撤回，无需再次推送')
     Object.assign(target, { operation: input.operation || 'withdraw',
-      ...(scoped && { point_ids: [...input.point_ids].sort() }), point_manifest: pointManifest(selected.result) })
+      ...(scoped && { point_ids: [...input.point_ids].sort() }), point_manifest: selected.manifest || pointManifest(selected.result) })
     change = { ...changePoints(selected, { active_point_ids: before }, target), before }
     Object.assign(target, { active_point_ids: change.active_point_ids, affected_case_keys: change.affected_case_keys })
   }
@@ -249,7 +250,8 @@ export async function rollbackInjection(service, dataRoot, input, hooks) {
   const operation = { controller, status: build.status, activity: build.activity }
   const save = () => service.saveBuild(dir, build)
   const report = (message, state = 'running', repo) => hooks.addActivity(build, build.status, state, message, repo?.repo_id)
-  report('核对撤回范围')
+  const scopeMessage = restoring ? '核对恢复范围' : '核对撤回范围'
+  report(scopeMessage)
   const perform = async signal => {
     const scratch = await mkdtemp(path.join(await realpath(dataRoot), '.pangea', 'rollback-'))
     try {
@@ -293,7 +295,7 @@ export async function rollbackInjection(service, dataRoot, input, hooks) {
         preserved: [...preserved.values()].filter(item => key(item) !== key(target)).map(({ run_id, task_id, name }) =>
         ({ run_id, task_id, name })), commit_message: message.message }
       if (token !== confirm_token) throw stale()
-      report('核对撤回范围', 'done')
+      report(scopeMessage, 'done')
       build.status = operation.status = 'pushing'
       await save()
       // Complete all checks and synthesize all one-parent commits before the

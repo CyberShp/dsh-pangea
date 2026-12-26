@@ -76,7 +76,7 @@ export function deskTrace(item, data) {
     (['failed', 'blocked', 'unreadable'].includes(task.status) ? 'failed' : 'info')
   const firstError = kind === 'live' && !running && !problem(state) &&
     ['completed', 'confirmed'].includes(task.status) && logs.find(row => row.command_id && problem(row.state))
-  return { ...item, scene: data?.scene, running, logs, model, current, firstError, state, focus, fault,
+  return { ...item, scene: data?.scene, point_state: data?.point_state, running, logs, model, current, firstError, state, focus, fault,
     stepAction: step && ongoing?.stage === step.stage ? step.message : '' }
 }
 
@@ -235,7 +235,7 @@ export function createExecutionDesk(React) {
   function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage, onEnvironment, onOpenBuild, onOpenLiveVerification }) {
     const [pick, choose] = React.useState(initialTask)
     const [pin, remember] = React.useState(null)
-    const [tab, setTab] = React.useState('scene')
+    const [chosenTab, setTab] = React.useState(null)
     const data = useDeskData(React, { cwd, dataRoot, visible, reload, kind,
       watch: (live, injection) => {
         const item = deskItem(kind, kind === 'live' ? live : injection, pick)
@@ -243,6 +243,7 @@ export function createExecutionDesk(React) {
       } })
     const rows = data[kind]
     const item = deskItem(kind, rows, pick)
+    const tab = chosenTab ?? (kind === 'injection' && pick?.tab === 'changes' && item && sameTask(item.task, pick) ? 'changes' : 'scene')
     React.useEffect(() => {
       if (!pick && item && active(item.task)) choose(identity(item.task))
     }, [rows, pick])

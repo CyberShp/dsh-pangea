@@ -830,7 +830,7 @@ export function createFaultInjectionPanel(React) {
 
 export function createFaultInjectionTaskDetail(React) {
   const h = React.createElement
-  return function FaultInjectionTaskDetail({ runId, taskId, inspect = false, dataRoot, cwd, visible = true, reload = 0, initialBuildId, initialCaseKey, handoffId, onSwitch, onOpenBuild, onOpenLiveVerification }) {
+  return function FaultInjectionTaskDetail({ runId, taskId, inspect = false, dataRoot, cwd, visible = true, reload = 0, initialBuildId, initialCaseKey, handoffId, onSwitch, onOpenBuild, onOpenLiveVerification, onOpenPoints }) {
     const [reuse, setReuse] = React.useState(null)
     const [historyPage, setHistoryPage] = React.useState(0)
     const [profileKey, setProfileKey] = React.useState('')
@@ -923,6 +923,7 @@ export function createFaultInjectionTaskDetail(React) {
     const buildId = cursor?.buildId || initialBuildId || pushedBuilds[0]?.build_id || ''
     const selectedPushedBuild = pushedBuilds.find(item => item.build_id === buildId)
     const needsBuild = Boolean(buildId && !selectedPushedBuild)
+    const recognition = task.point_state?.recognition
     const revised = task.point_state?.revised
     const historical = revised && task.point_state.build_id !== buildId
     const availableCases = revised && !historical ? task.point_state.eligible_case_keys : task.case_keys
@@ -1014,6 +1015,9 @@ export function createFaultInjectionTaskDetail(React) {
               `${availableCases.length} 条用例 · ${revised && !historical ? task.point_state.active_point_ids.length : task.result?.points?.length || 0} 个桩点 · ${needsBuild ? '尚未选择构建' : selectedPushedBuild ? `${scopeLabel} ${passedCount}/${availableCases.length} 通过` : '尚未推送'}`,
               branchText ? h(React.Fragment, null, ' · 个人分支 ', h('code', null, branchText)) : null)),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 } },
+            recognition && onOpenPoints && h('button', { type: 'button', className: 'btn', disabled: working || Boolean(snapshot.error),
+              onClick: () => onOpenPoints(task) }, recognition.status === 'verified'
+              ? '桩点变更 · 已识别 ' + recognition.confirmed + '/' + recognition.total : '查看未确认的桩点归属'),
             includable && !previous && canStart && onOpenLiveVerification ? h('button', { type: 'button', className: 'primary', disabled: working || needsBuild, onClick: () => onOpenLiveVerification({ mode: 'fault_injection', runId, faultInjectionTaskId: task.id, taskBuildId: selectedPushedBuild?.build_id, name: `核验 · ${task.name || task.id}` }) }, '烧包后去真机核验') : null,
             busy(task) ? h('button', { type: 'button', className: 'btn destructive', disabled: working, onClick: () => act('cancel') }, '停止本次操作') : null)),
         revised && h('p', { className: 'pangea-fi-banner warn', role: 'status' }, historical ? '这是历史构建，原有记录仅供查阅。'

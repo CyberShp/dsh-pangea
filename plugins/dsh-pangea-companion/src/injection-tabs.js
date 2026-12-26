@@ -111,6 +111,17 @@ function Changes(props) {
   const h = React.createElement
   const { logs } = trace
   const snapshot = useDetail(props, 'changes')
+  const state = snapshot.data?.point_state
+  const stale = Boolean(snapshot.error || (trace.task.point_state?.build_id && trace.task.point_state.build_id !== state?.build_id))
+  // Don't show a previous success when returning to the scene after a failed recheck.
+  React.useEffect(() => {
+    if (trace.point_state && (snapshot.data || snapshot.error)) {
+      props.setReview({ activity: trace.point_state, status: stale ? undefined : state?.recognition?.status })
+    }
+  }, [snapshot.data, snapshot.error, stale, trace.point_state, props.setReview])
+  if (!snapshot.data && !snapshot.error && !selection && trace.task.point_state?.supported === false) {
+    return h('div', { className: 'iw-panel', role: 'status' }, '正在核对原始补丁和桩点归属…')
+  }
   const files = new Map()
   for (const entry of snapshot.data?.files || []) {
     files.set(fileKey(entry.repo_id, entry.path), { context: entry.repo_id, subject: entry.path, preview: entry.preview,
@@ -134,18 +145,19 @@ function Changes(props) {
   const row = files.get(key)
   const patch = row?.patch || row
   const items = [...files].map(([id, entry]) => [id, pathName(entry.subject), entry.context])
-  const state = snapshot.data?.point_state
-  const hasPoints = Boolean(state?.points?.length)
+  const hasPoints = Boolean(state?.points?.length || state?.recognition)
   const showingFile = Boolean(selection && hasPoints)
   if (hasPoints && !showingFile) {
-    const revision = JSON.stringify([props.scope, state.build_id, state.active_point_ids, state.withdrawn_point_ids])
+    const revision = JSON.stringify([props.scope, state.build_id, state.active_point_ids, state.withdrawn_point_ids,
+      state.supported, state.recognition?.status])
+    const whole = state.recognition?.status === 'blocked' && trace.task.latest_pushed_build && !currentRollback(trace.task)
     return h(React.Fragment, null,
       snapshot.error && h('div', { role: 'alert' }, snapshot.error, button(h, '重新读取', snapshot.retry)),
-      h(InjectionPoints, { ...props, key: revision, state, retry: snapshot.retry,
-        stale: Boolean(snapshot.error || (trace.task.point_state?.build_id && trace.task.point_state.build_id !== state.build_id)),
+      h(InjectionPoints, { ...props, key: revision, state, retry: snapshot.retry, stale,
         showFile: (repo, path) => selectFile(fileKey(repo, path)) }),
-      files.size > 0 && h('div', { className: 'iw-bottom' },
-        button(h, '查看原始补丁 · ' + files.size + ' 个文件', () => selectFile(key))))
+      (files.size > 0 || whole) && h('div', { className: 'iw-bottom' },
+        files.size > 0 && button(h, '查看原始补丁 · ' + files.size + ' 个文件', () => selectFile(key)),
+        whole && button(h, '查看整任务撤回', () => setTab('version'))))
   }
   return h('div', { className: 'ed-grid' },
     menu(h, '涉及文件', items, key, selectFile),
@@ -270,14 +282,17 @@ export function InjectionTabs(props) {
   const { React, trace, tab, setTab, onManage, cwd, dataRoot } = props
   const h = React.createElement
   const [selection, selectFile] = React.useState(null)
+  const [review, setReview] = React.useState(null)
   const { task } = trace
   const id = React.useId()
   const scope = { ...(cwd ? { cwd } : {}), ...(dataRoot ? { data_root: dataRoot } : {}) }
   const locate = row => { selectFile(fileKey(row.context, row.subject)); setTab('changes') }
   const undo = currentRollback(task)
   const withdrawn = undo?.status === 'pushed' && !task.point_state?.active_point_ids?.length
+  const recognition = tab === 'scene' && !trace.stale && trace.point_state &&
+    (review?.activity === trace.point_state ? review.status : trace.point_state.recognition?.status)
   const action = undo?.operation === 'restore' ? '恢复' : '撤回'
-  const part = { ...props, selection, selectFile, scope, locate, withdrawn }
+  const part = { ...props, selection, selectFile, scope, locate, withdrawn, setReview }
   const View = { scene: Scene, changes: Changes, pipeline: Pipeline, version: InjectionVersions }[tab] || Scene
   const go = key => {
     if (key === 'changes' && tab !== key) selectFile(null)
@@ -296,6 +311,9 @@ export function InjectionTabs(props) {
             go(keys[i]); document.getElementById(id + keys[i])?.focus()
           },
         }))),
+      recognition && button(h, h(React.Fragment, null, deskIcon(h, 'book', 15),
+        recognition === 'verified' ? '已识别历史桩点归属' : '历史桩点归属未确认', deskIcon(h, 'next', 13)),
+      () => go('changes'), { className: 'iw-origin', 'data-verified': recognition === 'verified' }),
       onManage && task.status !== 'unreadable' && button(h, '管理打桩', () => onManage(task), { className: 'ed-manage' })),
     undo && tab !== 'version' && tab !== 'scene' && !(tab === 'changes' && ['pushing', 'composing'].includes(undo.status)) &&
       button(h, withdrawn ? '已撤回 · 查看回执' : ['pushing', 'composing'].includes(undo.status) ? '正在' + action + ' · 查看进度' : action + '未完成 · 查看结果', () => setTab('version'), { className: 'iw-notice' }),

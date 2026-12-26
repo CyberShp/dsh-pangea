@@ -26,7 +26,9 @@ export function verificationSource(task, buildId, item) {
   const samePoints = list => Array.isArray(list) && list.length === active.size && new Set(list).size === active.size && list.every(id => active.has(id))
   if (item?.active_point_ids != null && !samePoints(item.active_point_ids)) stale('构建的有效桩点与当前任务不一致。')
   const result = task.result || {}
-  const points = (result.points || []).filter(point => active.has(point.id))
+  const recognized = new Map((state.points || []).filter(p => p.marker_strings?.length).map(p => [p.id, p.marker_strings]))
+  const allPoints = (result.points || []).map(p => recognized.has(p.id) ? { ...p, marker_strings: recognized.get(p.id) } : p)
+  const points = allPoints.filter(point => active.has(point.id))
   if (points.length !== active.size || !samePoints(points.map(point => point.id))
       || points.some(p => p.depends_on != null && (!Array.isArray(p.depends_on) || p.depends_on.some(id => !active.has(id))))) {
     stale('当前构建的桩点或依赖缺失，请重新核对打桩任务。')
@@ -46,7 +48,7 @@ export function verificationSource(task, buildId, item) {
     stale('当前构建的用例清单与任务不一致。')
   }
   const delivery = result.delivery || {}
-  const owned = new Set(result.points.flatMap(p => p.marker_strings || []))
+  const owned = new Set(allPoints.flatMap(p => p.marker_strings || []))
   const common = (delivery.marker_strings || task.marker_strings || []).filter(marker => !owned.has(marker))
   const marker_strings = [...new Set([...common, ...points.flatMap(p => p.marker_strings || [])])]
   return { ...task, marker_strings, cases: cases.map(row => ({ ...row, case_key: keyFor(row), target_key: keyFor(row) })), case_keys: [...eligible],

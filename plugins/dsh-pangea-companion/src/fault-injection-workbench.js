@@ -30,7 +30,10 @@ export function injectionChanges(task) {
         ...(location ? { location } : {}) })
     }
   }
-  return { run_id: task.run_id, task_id: task.id, files, ...(task.point_state && { point_state: task.point_state }) }
+  const state = task.point_state
+  const point_state = state?.recognition
+    ? { ...state, points: list(state.points).map(({ marker_strings, ...point }) => point) } : state
+  return { run_id: task.run_id, task_id: task.id, files, ...(point_state && { point_state }) }
 }
 
 // Intranet Skill v1. The adapter is injected by the host only. The UI can
