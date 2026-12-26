@@ -1,5 +1,18 @@
 // Ports are stable identities, independent of both their labels and Link readings.
 export const socketKey = endpoint => endpoint.deviceId + '/' + endpoint.portId
+export const wireHistoryKey = (networkId, { a, b }) => networkId + ':' + [socketKey(a), socketKey(b)].sort().join('|')
+const evidenceSources = { lldp: 'LLDP', lacp: 'LACP', mac: 'MAC', arp: 'ARP / ND',
+  dual_marker: '双标记', tcpdump: '标记帧', counter: '收发计数' }
+
+// Each record describes one historical segment, independent of current Link.
+export function wireRecord(evidence) {
+  const source = evidenceSources[evidence?.source]
+  if (!source || !evidence.checked_at) return { label: '手动登记', detail: '暂无采集依据', review: true }
+  const candidate = evidence.strength !== 'observed'
+  const label = source + (/[A-Z]$/.test(source) ? ' ' : '') + (candidate ? '候选' : '记录') + (evidence.stale ? ' · 旧版' : '')
+  const detail = new Date(evidence.checked_at).toLocaleString('zh-CN', { hour12: false }) + ' · 组网 v' + evidence.revision
+  return { label, detail, review: candidate || evidence.stale }
+}
 export const sameSocket = (a, b) => Boolean(a && b && socketKey(a) === socketKey(b))
 export const otherSocket = (line, end) => sameSocket(line.a, end) ? line.b : line.a
 export const touches = (line, id) => line.a.deviceId === id || line.b.deviceId === id

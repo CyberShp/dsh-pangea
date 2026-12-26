@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
 import { hasHostPanel, hostProfile } from '../host-panel.js'
 import { endpointLabel, slotNames } from '../manual-slots.js'
+import { wireHistoryKey } from '../manual-wiring.js'
+import { wireEvidence } from './wire-history.js'
 import { resolveWiringPaths } from '../verification-paths.js'
 import { endpointAlias } from './environment.js'
 
@@ -45,7 +47,7 @@ export function verificationNetworks(snapshot, environments) {
   const devices = new Map(snapshot.devices.map(d => [d.id, d]))
   const ref = end => end.deviceId + '/' + end.portId
   return snapshot.networks.map(n => ({
-    ...choices(n, devices, environments), revision: snapshot.revision, links: wiring(n, devices, { includeManual: true }),
+    ...choices(n, devices, environments), revision: snapshot.revision, links: wiring(n, devices, snapshot, true),
     // Keep the last selection usable after a refresh or cable reorder, never
     // apply an old index to a new wire.
     link_keys: n.links.map(({ a, b }) => [ref(a), ref(b)].sort().join('|')),
@@ -84,7 +86,7 @@ function hostLayers(discovery) {
   }
 }
 
-function wiring(network, devices, { includeManual = false } = {}) {
+function wiring(network, devices, snapshot, includeManual = false) {
   const endpoints = new Map()
   for (const id of network.deviceIds) {
     const device = devices.get(id)
@@ -123,7 +125,8 @@ function wiring(network, devices, { includeManual = false } = {}) {
     })))
   }
   const end = ({ deviceId, portId }) => endpoints.get(deviceId).get(portId)
-  return network.links.map(({ a, b, label, note }) => ({ a: end(a), b: end(b), ...(label && { label }), ...(note && { note }) }))
+  return network.links.map(({ a, b, label, note }) => ({ a: end(a), b: end(b), ...(label && { label }), ...(note && { note }),
+    evidence: wireEvidence(snapshot.wire_history?.[wireHistoryKey(network.id, { a, b })], snapshot.revision) }))
 }
 
 // Re-resolve the server-owned snapshot, role and address at launch. The browser
@@ -138,7 +141,7 @@ export async function resolveVerificationNetwork(topology, store, id, selection)
   const selected = {}
   const result = {
     id, name: network.name, host: null, array: null,
-    network: { id: network.id, name: network.name, revision: snapshot.revision, links: wiring(network, devices) },
+    network: { id: network.id, name: network.name, revision: snapshot.revision, links: wiring(network, devices, snapshot) },
   }
   for (const role of roles) {
     if (!targets[role].length) continue

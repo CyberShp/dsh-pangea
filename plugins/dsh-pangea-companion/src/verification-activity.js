@@ -1,3 +1,4 @@
+import { receiptLocation, verificationScene } from './verification-scene-data.js'
 import { checks, knownCommand, receiptOperation } from './verification-operations.js'
 import { isVerifiedExecution, latestBuildVerifications } from './fault-injection-candidates.js'
 
@@ -11,9 +12,13 @@ const sensitive = /pass(?:word|phrase|wd)|authorization|credential|token|api[-_]
 const brief = (text, max = 200) => {
   if (typeof text !== 'string' || !text.trim()) return ''
   if (sensitive.test(text)) return '已隐藏敏感内容'
-  const clean = text.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
+  const clean = text.replace(/(?:\d{1,3}\.){3}\d{1,3}|(?:[\da-f]{0,4}:){2,}[\da-f:]+/gi, '•••').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
   return clean.length > max ? clean.slice(0, max) + '…' : clean
 }
+export function verificationArchiveScene(task, transcript) {
+  return verificationScene(task, transcript, brief, true)
+}
+
 function fileName(path) {
   if (typeof path !== 'string' || /^(?:[\\/]|[a-z]:)|(?:^|[\\/])\.\.(?:[\\/]|$)|[\u0000-\u001f]/i.test(path)) return ''
   if (path.split(/[\\/]/).some(part => /^(?:\.env|\.ssh|\.git|id_rsa|id_ed25519)(?:\.|$)|\.(?:pem|p12|key)$|^sk-[\w-]{12}/i.test(part))) return ''
@@ -49,7 +54,26 @@ function receipt(entry) {
     error: failed ? brief(entry.error || entry.stderr) || status || '操作未成功' : '' }
 }
 
+// A step can cite multiple receipts. Do not attribute a shared observation to
+// the last device that happened to answer, or infer a step from its timestamp.
+function receiptSteps(task) {
+  const byId = new Map()
+  const targets = new Map(list(task.targets).map(t => [t.target_key, t]))
+  for (const result of list(task.case_results)) {
+    const target = targets.get(result.target_key)
+    for (const step of list(result.steps)) {
+      if (!Number.isSafeInteger(step.step_index) || step.step_index < 1 || !Array.isArray(step.evidence_command_ids)) continue
+      const input = target?.steps?.[step.step_index - 1]
+      const info = { index: step.step_index, action: brief(typeof input === 'string' ? input : input?.action, 120),
+        expected: brief(input?.expected, 160), observed: brief(step.observation, 180) }
+      for (const id of new Set(step.evidence_command_ids)) byId.set(id, byId.has(id) ? null : info)
+    }
+  }
+  return byId
+}
+
 function addReceipts(task, entries, add) {
+  const steps = receiptSteps(task)
   const actions = list(task.activity)
   // An appliance can report a stopped process even though SSH exited 0.
   // Trust the service's assessment of this exact receipt, never parse stdout here.
@@ -67,7 +91,10 @@ function addReceipts(task, entries, add) {
     const stage = phases[entry.phase]
     if (!Number.isInteger(stage) || !(entry.command_id || entry.command || Object.hasOwn(kinds, entry.kind))) continue
     const action = byId.get(entry.command_id)
-    const item = receipt(entry)
+    const item = { ...receipt(entry), ...receiptLocation(task, entry) }
+    if (steps.get(item.command_id)) item.case_step = steps.get(item.command_id)
+    const checks = task.cleanup?.network_check?.command_ids
+    if (stage === 3 && Array.isArray(checks) && checks.includes(item.command_id)) item.message = '复查组网端口'
     if (action) {
       byId.delete(entry.command_id)
       item.message = action.message || item.message
@@ -92,7 +119,7 @@ function addReceipts(task, entries, add) {
 export function verificationReceipts(task, transcript) {
   const rows = []
   addReceipts(task, list(transcript), (stage, item) => {
-    rows.push({ ...activityRow('live', stage, item), stage, command_id: item.command_id,
+    rows.push({ ...activityRow('live', stage, item), stage, command_id: item.command_id, ...(item.case_step ? { case_step: item.case_step } : {}),
       ...(item.duration_ms != null ? { duration_ms: item.duration_ms } : {}) })
   })
   return rows
@@ -100,7 +127,7 @@ export function verificationReceipts(task, transcript) {
 
 function live(task, transcript, add) {
   const { unmatched, postError } = addReceipts(task, list(transcript).slice(-200), add)
-  for (const item of unmatched) add(phases[item.phase], item)
+  for (const item of unmatched) add(phases[item.phase], { ...item, case_step: undefined, ...receiptLocation(task, item) })
   const p = task.progress
   const target = list(task.targets).find(row => row.target_key === p?.target_key)
   const step = target?.steps?.[p?.step_index - 1]
@@ -190,12 +217,17 @@ function activityRow(kind, index, item) {
   return {
     at: Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : '',
     state, ...(item.current === true ? { current: true } : {}), message: brief(item.message), context: Object.hasOwn(names, item.target) ? names[item.target] : brief(item.repo_id, 100),
-    subject: file || command, error,
+    subject: kind === 'live' ? brief(file) || command : file || command, error,
     ...(source && item.phase === 'composing' && state === 'failed' && Number.isSafeInteger(item.conflict_line) &&
       item.conflict_line > 0 ? { conflict_line: item.conflict_line } : {}),
     ...(['composing', 'pushing'].includes(item.phase) && kind !== 'live' ? { phase: item.phase } : {}),
     ...(source ? { file: true } : {}), ...(preview ? { preview } : {}),
     ...(kind === 'live' && ['host', 'array'].includes(item.target) ? { target: item.target } : {}),
+    ...(kind === 'live' && item.command_id && /^[\w.-]{1,40}$/.test(item.command_id) && !sensitive.test(item.command_id) ? { command_id: item.command_id } : {}),
+    ...(kind === 'live' && Number.isFinite(item.duration_ms) && item.duration_ms >= 0 ? { duration_ms: item.duration_ms } : {}),
+    ...(kind === 'live' && state === 'running' && Number.isFinite(timestamp) ? { started_at: new Date(timestamp).toISOString() } : {}),
+    ...(kind === 'live' && ['target', 'control'].includes(item.query_path) ? { query_path: item.query_path } : {}),
+    ...(kind === 'live' && /^[A-D]$/.test(item.controller) ? { controller: item.controller } : {}),
     note: [brief(item.command_id, 40), status !== error && status, Number.isFinite(item.duration_ms) && item.duration_ms + ' ms'].filter(Boolean).join(' · '),
   }
 }
@@ -207,14 +239,19 @@ export function activitySnapshot(kind, task, transcript, build = task.latest_att
     const group = groups[index]
     if (!group || !Number.isInteger(index)) return
     if (fallback && group.some(row => row.state === 'failed' || row.state === 'stopped')) return
-    group.push(activityRow(kind, index, item))
+    group.push({ ...activityRow(kind, index, item), ...(kind === 'live' && item.case_step && item.state !== 'running' ? { case_step: item.case_step } : {}) })
   }
   if (kind === 'live') live(task, transcript, add)
   else injection(task, standalone ? task : build, add, standalone)
   const rank = row => row.state === 'running' ? 2 : row.current ? 1 : 0
-  for (const rows of groups) {
+  const older = []
+  for (const [stage, rows] of groups.entries()) {
     rows.reverse().sort((a, b) => rank(b) - rank(a) || b.at.localeCompare(a.at))
-    rows.splice(limit)
+    const extra = rows.splice(limit)
+    if (kind === 'live') for (const row of extra) {
+      if (row.command_id) older.push({ ...row, stage })
+    }
   }
-  return { id: task.id, run_id: task.run_id, build_id: build?.build_id, groups }
+  return { id: task.id, run_id: task.run_id, build_id: build?.build_id, groups,
+    ...(kind === 'live' ? { scene: { ...verificationScene(task, transcript, brief), older } } : {}) }
 }

@@ -49,11 +49,13 @@ export function deskTrace(item, data) {
   const counts = new Map()
   const running = active(task)
   for (let i = 0; i < model.labels.length; i++) {
-    for (const row of [...(data?.groups[i] || [])].reverse()) {
+    const older = kind === 'live' && data?.scene?.older?.filter(row => row.stage === i)
+    for (const row of [...(data?.groups[i] || []), ...(older || [])].reverse()) {
       // The summary can advance while the previous activity read is in flight.
       if ((row.state === 'running' || row.current) &&
           (!running || (model.cursor >= 0 && model.cursor !== i))) continue
-      const base = i + ':' + operationKey(row)
+      // Parallel queries of the same tool can start in the same millisecond.
+      const base = i + ':' + operationKey(row) + (row.query_path ? ':' + row.query_path : '')
       counts.set(base, (counts.get(base) || 0) + 1)
       logs.push({ ...row, key: base + ':' + counts.get(base), stage: i, label: model.labels[i] })
     }
@@ -72,7 +74,9 @@ export function deskTrace(item, data) {
     : ongoing || recent || (!running && logs.at(-1))
   const state = failed >= 0 ? model.states[failed] : stopped >= 0 ? 'stopped' : model.states[model.cursor] ||
     (['failed', 'blocked', 'unreadable'].includes(task.status) ? 'failed' : 'info')
-  return { ...item, running, logs, model, current, state, focus, fault,
+  const firstError = kind === 'live' && !running && !problem(state) &&
+    ['completed', 'confirmed'].includes(task.status) && logs.find(row => row.command_id && problem(row.state))
+  return { ...item, scene: data?.scene, running, logs, model, current, firstError, state, focus, fault,
     stepAction: step && ongoing?.stage === step.stage ? step.message : '' }
 }
 
@@ -117,7 +121,7 @@ function taskRow(React, trace, onSelect, rows, onChoose) {
   const title = stale ? '同步中断' : failure || (current?.state === 'running'
     ? join(current.context, current.message) : model.title || current?.message || task.outcome_summary || '暂无执行记录')
   const subject = (current?.file && current.subject) || (bad && (current?.error || model.message)) ||
-    current?.subject || current?.context || (loading ? '正在读取操作…' : current?.message || model.message || task.outcome_summary)
+    current?.subject || current?.context || (loading ? '正在读取操作…' : task.outcome_summary || current?.message || model.message)
   const source = kind === 'live' ? task.environment?.name : task.repo_ids?.join('、')
   const phase = stage && join(state === 'next' ? '下一步' : (index + 1) + '/' + model.labels.length, stage)
   return h('div', { className: 'ed-row', 'data-kind': kind, 'data-state': stale ? 'stale' : state,
@@ -127,7 +131,7 @@ function taskRow(React, trace, onSelect, rows, onChoose) {
       h('span', { className: 'ed-ident' }, graphic(h, kind, 21), h('span', null,
         h('b', { title: label(task) }, label(task)), h('small', { title: source }, join(types[kind], source)))),
       h('span', { className: 'ed-now' }, h('b', { key: title, title }, title),
-        subject && h('code', { key: 'sub-' + subject, title: subject }, subject)),
+        subject && title !== subject && h('code', { key: 'sub-' + subject, title: subject }, subject)),
       h('span', { className: 'ed-progress', 'data-phase': model.states[index], title: model.message || undefined },
         h('span', null, phase || (task.status === 'unreadable' ? '记录不可读' : '阶段未记录')),
         h('span', { className: 'ed-bars', 'aria-hidden': true }, model.states.map((s, i) =>
@@ -148,6 +152,8 @@ function evidence(React, trace, row, archived) {
   const waiting = state === 'running'
   const target = !past && row.target && (state === 'done' || state === 'failed' ? [row.context, '执行器'] : ['执行器', row.context])
   const location = kind === 'live' ? row.context || row.label : row.subject || row.context || row.label
+  const port = row.query_path && trace.scene?.paths.find(path => path.role === row.query_path)?.wires
+    .flatMap(w => [w.a, w.b]).find(end => end.kind === row.target)?.port
   const stepAction = waiting && trace.current?.key === row.key && trace.stepAction
   const outcome = archived ? '历史快照' : stale ? '上次同步' : waiting && row.target ? '等待回执' : status[state]
   return h('div', { className: 'ed-output', 'data-state': state, 'aria-label': '操作现场' },
@@ -161,10 +167,14 @@ function evidence(React, trace, row, archived) {
       row.preview && !past ? h('div', { key: row.key }, diffLines(h, row)) : h('div', { key: row.key, className: 'ed-action' },
         stepAction && h('small', { className: 'ed-purpose' }, stepAction),
         h('strong', null, row.message),
-        row.subject && kind === 'live' && h('code', null, h('span', { 'aria-hidden': true }, '$ '), row.subject),
+        row.subject && kind === 'live' && h('code', null, h('span', { 'aria-hidden': true }, '$ '), row.subject, port && h('small', { className: 'vs-command-port' }, '  ·  ', port)),
         row.file && row.context && h('code', null, row.context + ' / ' + row.subject)),
       row.conflict_line && h('span', { className: 'ed-reason' }, '合成结果第 ' + row.conflict_line + ' 行发生冲突'),
       row.error && h('span', { className: 'ed-reason' }, row.error)),
+    row.case_step && h('div', { className: 'vs-step' },
+      h('b', null, '第 ' + row.case_step.index + ' 步 · ' + row.case_step.action),
+      row.case_step.expected && h('div', null, '预期　', row.case_step.expected),
+      row.case_step.observed && h('div', null, '实测　', row.case_step.observed)),
     h('div', { className: 'ed-foot' }, h('span', null, join(row.label, row.note)),
       row.at && h('time', { dateTime: row.at, title: row.at }, clock(row.at))))
 }
@@ -187,11 +197,11 @@ function phaseList(h, trace, selected, pin, setPin) {
     }))
 }
 
-function Inspection({ React, trace, pin, setPin, onManage, visible }) {
+function Inspection({ React, trace, pin, setPin, onManage, onReplay, visible }) {
   const h = React.createElement
   const { logs, current, stale, fault, model, kind } = trace
   const previous = pin && logs.find(row => row.key === pin.key)
-  const selected = previous || pin || current
+  const selected = previous || pin || trace.firstError || current
   const list = React.useRef(null)
   const restored = React.useRef(false)
   const latest = logs.at(-1)?.key
@@ -208,15 +218,17 @@ function Inspection({ React, trace, pin, setPin, onManage, visible }) {
     else if (end > box.scrollTop + box.clientHeight) box.scrollTop = end - box.clientHeight
   }, [visible, tracking, selected?.key, latest])
   const freeze = () => {
-    if (tracking && current) setPin(current)
+    if (tracking && selected) setPin(selected)
   }
-  const action = pin ? '回到当前' : fault ? '保留首错' : trace.running ? '跟随最新' : '最新记录'
+  const action = pin ? '回到当前' : trace.firstError ? '固定回执' : fault ? '保留首错' : trace.running ? '跟随最新' : '最新记录'
   return h('section', { className: 'ed-inspect', 'aria-label': '执行现场' },
     h('header', { className: 'ed-subhead' },
-      h('h3', null, kind === 'live' ? '执行阶段' : '打桩记录'),
+      h('h3', null, kind === 'live' ? (trace.firstError && !pin ? trace.scene?.windowed ? '近期异常回执' : '首条异常回执' : '操作详情') : '打桩记录'),
       model.step && h('span', { className: 'ed-step' }, '用例第 ' + model.step.join(' / ') + ' 步'),
       h('div', { className: 'ed-actions' },
         pin && fault && selected?.key !== fault.key && h('span', { className: 'ed-attention' }, '有异常'),
+        onReplay && selected?.command_id && selected.state !== 'running' && h('button', {
+          className: 'vs-replay-at', type: 'button', onClick: () => onReplay(selected.command_id) }, '从这条回放'),
         (pin || current) && h('button', { className: 'ed-follow', type: 'button', 'aria-pressed': tracking,
           title: pin ? '继续跟随任务' : '固定当前记录', onClick: () => pin ? setPin(null) : freeze() },
         graphic(h, pin ? 'follow' : 'pin', 14), action),
@@ -240,7 +252,7 @@ function Inspection({ React, trace, pin, setPin, onManage, visible }) {
 
 export function createExecutionDesk(React) {
   const h = React.createElement
-  function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage }) {
+  function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage, onEnvironment }) {
     const [pick, choose] = React.useState(initialTask)
     const [pin, remember] = React.useState(null)
     const [tab, setTab] = React.useState('scene')
@@ -268,7 +280,7 @@ export function createExecutionDesk(React) {
     const resume = () => { setPin(null); setTab('scene') }
     const warning = data.errors[kind] || (read?.error && types[kind] + '操作记录同步中断')
     const count = rows.filter(active).length
-    const scene = trace && h(Inspection, { React, key: item.key, trace, visible,
+    const scene = onReplay => trace && h(Inspection, { React, key: item.key, trace, visible, onReplay,
       pin: pin?.scope === item.key ? pin.row : null, setPin, onManage: kind === 'injection' ? onManage : null })
     return h('div', { className: 'ed-main', 'data-testid': 'execution-desk' },
       h('style', null, deskStyle),
@@ -284,7 +296,8 @@ export function createExecutionDesk(React) {
         trace && h('div', { className: 'ed-tasks', role: 'group', 'aria-label': '跟踪任务' },
           taskRow(React, trace, resume, rows, chooseTask)),
         kind === 'live' ? h(VerificationTabs, { key: item?.key || 'empty', React, cwd, dataRoot, visible,
-          reload, trace, tab, setTab, onManage, resume, evidence, graphic, clock }, scene) : scene,
+          reload, trace, tab, setTab, onManage, onEnvironment, resume, evidence, graphic, clock,
+          pin: pin?.scope === item?.key ? pin?.row : null, setPin, scene }) : scene(),
         !trace && !warning && h('div', { className: 'ed-empty', role: 'status' },
           graphic(h, kind, 28),
           h('strong', null, data.loading ? '正在读取任务…' : kind === 'live' ? '暂无真机核验记录' : '暂无打桩任务'),

@@ -1,3 +1,4 @@
+import { queriedPort, queryPath } from './verification-scene-data.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, open, readdir, realpath, unlink } from 'node:fs/promises'
 import path from 'node:path'
@@ -32,6 +33,12 @@ function jobReference(session, job) {
   return 'job-' + createHash('sha256').update(session).update(job).digest('hex').slice(0, 16)
 }
 
+// Pending markers carry only a session-local token, never a NIC argument.
+// Compare against the selected physical endpoints, never against arbitrary text.
+function portRef(id, port) {
+  return port && createHash('sha256').update(id + '\0' + port).digest('hex').slice(0, 24)
+}
+
 // The unified gateway lives outside the plugin. Its CLI and MCP clients can
 // report a pending request, never a verdict. Only create empty, exclusive
 // markers beside the current session's own config. Never take a destination
@@ -50,7 +57,8 @@ export async function reportGatewayActivity(configPath, config, endpoint, body) 
   if (await realpath(file) !== path.join(scratch, '.gateway.json')) return
 
   const ref = endpoint === '/bg-read' || endpoint === '/bg-stop' ? jobReference(id, body.job_id) : op.target
-  const name = ['.activity', Date.now(), endpoint.slice(1), ref || '-', op.command || '-', randomUUID()].join('.')
+  const token = endpoint === '/exec' && portRef(id, queriedPort(op.target, body.command))
+  const name = ['.activity', Date.now(), endpoint.slice(1), ref || '-', op.command || '-', ...(token ? [token] : []), randomUUID()].join('.')
   const marker = path.join(scratch, name)
   const handle = await open(marker, 'wx', 0o600)
   // If the client is killed mid-request, stop showing the orphan promptly.
@@ -66,13 +74,13 @@ export async function reportGatewayActivity(configPath, config, endpoint, body) 
   }
 }
 
-async function pendingRequests(scratch, session, transcript) {
+async function pendingRequests(scratch, session, transcript, network) {
   const files = await readdir(scratch).catch(() => [])
   const names = files.filter(name => name.startsWith('.activity.')).sort().slice(-limit)
   const rows = await Promise.all(names.map(async name => {
-    const match = /^\.activity\.(\d{13})\.([a-z-]+)\.(host|array|job-[a-f0-9]{16}|-)\.([a-z0-9_ -]+)\.[a-f0-9-]{36}$/.exec(name)
+    const match = /^\.activity\.(\d{13})\.([a-z-]+)\.(host|array|job-[a-f0-9]{16}|-)\.([a-z0-9_ -]+)\.(?:([a-f0-9]{24})\.)?[a-f0-9-]{36}$/.exec(name)
     if (!match) return
-    const [, time, route, ref, command] = match
+    const [, time, route, ref, command, token] = match
     let target = ref
     if (route === 'bg-read' || route === 'bg-stop') {
       target = session && transcript.findLast(row =>
@@ -83,6 +91,13 @@ async function pendingRequests(scratch, session, transcript) {
     if (!op || Number(time) > Date.now()) return
     const meta = await lstat(path.join(scratch, name)).catch(() => null)
     if (!meta?.isFile() || meta.size || Math.abs(Date.now() - meta.mtimeMs) > 3 * heartbeat) return
+    if (token && route === 'exec' && network?.paths && op.target) {
+      const roles = ['target', 'control'].filter(role => {
+        const path = network.paths[role]
+        return path && portRef(session, op.target === 'host' ? path.host_physical_nic || path.host_nic : path.array_port) === token
+      })
+      if (roles.length === 1) op.query_path = roles[0]
+    }
     return { at: new Date(Number(time)).toISOString(), phase: 'running', state: 'running', ...op }
   }))
   return rows.filter(Boolean)
@@ -91,6 +106,7 @@ async function pendingRequests(scratch, session, transcript) {
 // One instance per active verification. Completed commands belong to the transcript.
 export class LiveActivity {
   pending = new Set()
+  constructor(network) { this.network = network }
 
   async during(phase, details, run) {
     const row = { at: new Date().toISOString(), phase, state: 'running', details }
@@ -99,7 +115,10 @@ export class LiveActivity {
   }
 
   gateway(endpoint, body, run) {
-    return this.during('running', operation(endpoint, body), run)
+    const op = operation(endpoint, body)
+    const path = endpoint === '/exec' && queryPath(this.network, body.target, body.command)
+    if (path) op.query_path = path
+    return this.during('running', op, run)
   }
 
   cleanup(items, run) {
@@ -119,7 +138,7 @@ export class LiveActivity {
   }
 
   async read(phase, session, transcript = []) {
-    const requests = phase === 'running' && this.workerScratch ? await pendingRequests(this.workerScratch, session, transcript) : []
+    const requests = phase === 'running' && this.workerScratch ? await pendingRequests(this.workerScratch, session, transcript, this.network) : []
     const rows = []
     for (const { details, ...row } of this.pending) {
       if (row.phase !== phase) continue

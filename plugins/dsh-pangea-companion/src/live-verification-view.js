@@ -1127,8 +1127,9 @@ export function createLiveVerificationWorkspace(React) {
     const markRow = useDeskMarker(React, 'top')
     const markTab = useDeskMarker(React, 'left')
     const [tab, setTab] = React.useState(standaloneEnvironments ? 'environments' : ExecutionDesk && !draft?.requestId ? 'desk' : 'tasks')
+    const [networkLocate, setNetworkLocate] = React.useState(null)
     const [environmentPane, setEnvironmentPane] = React.useState(
-      ['view_environment', 'configure_environment'].includes(draft?.mode) ? 'direct' : 'networks')
+      ['view_environment', 'configure_environment'].includes(draft?.mode) && !draft?.environmentId?.startsWith?.('network:') ? 'direct' : 'networks')
     const manual = standaloneEnvironments && environmentPane !== 'direct'
     const [deskTask, setDeskTask] = React.useState(null)
     const [backToDesk, setBackToDesk] = React.useState(false)
@@ -1396,6 +1397,12 @@ export function createLiveVerificationWorkspace(React) {
       lastDraftReq.current = draft.requestId
       setBackToDesk(false)
       if (environmentRequest) {
+        if (standaloneEnvironments && draft.mode === 'view_environment' && draft.environmentId?.startsWith?.('network:')) {
+          setEnvironmentPane('networks')
+          setNetworkLocate({ id: draft.environmentId.slice(8), request: draft.requestId })
+          onConsumeDraft?.(draft.requestId)
+          return
+        }
         if (standaloneEnvironments) setEnvironmentPane('direct')
         if (draft.mode === 'configure_environment') openEnvironment()
         else if (draft.environmentId) openEnvironment(draft.environmentId)
@@ -2836,7 +2843,7 @@ export function createLiveVerificationWorkspace(React) {
           h('button', { type: 'button', className: 'vd-subtle', 'aria-pressed': !manual,
             onClick: () => setEnvironmentPane('direct') }, deskIcon(h, 'host'), '直连配置'),
           !manual && addEnvironment)),
-      h(ManualTopology, { onVerify: onOpenVerification, pane: environmentPane, setPane: setEnvironmentPane, visible: visible && manual }),
+      h(ManualTopology, { locate: networkLocate, onVerify: onOpenVerification, pane: environmentPane, setPane: setEnvironmentPane, visible: visible && manual }),
       !manual && banners, !manual && renderEnvironmentsTab())
 
     return h('section', { className: 'pangea-lv vd-workspace' + (showingDesk ? ' ed-shell' : ''), 'data-testid': 'live-verification-workspace' },
@@ -2919,6 +2926,7 @@ export function createLiveVerificationWorkspace(React) {
         : null,
       banners,
       showingDesk ? h(ExecutionDesk, { cwd, dataRoot, visible, initialKind: 'live', initialTask: deskTask,
+        onEnvironment: onOpenEnvironment ? openEnvironment : null,
         onManage: task => {
           setDeskTask({ id: task.id, run_id: task.run_id })
           openDetail(task.id)

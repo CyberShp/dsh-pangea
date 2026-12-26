@@ -1,7 +1,7 @@
 import { resolveWiringPaths } from './verification-paths.js'
 import { createVerificationMap } from './verification-map.js'
 import { observedLink } from './dorado-discovery.js'
-import { cableStatus, wireNumber } from './manual-wiring.js'
+import { cableStatus, wireNumber, wireRecord } from './manual-wiring.js'
 
 // Shared by the case/batch panel and the direct-risk / fault-injection workspace.
 const endpoint = '/api/pangea-companion/environments'
@@ -12,8 +12,11 @@ export function verificationOptions(h, environments, networks, label) {
   const direct = environments.map(env => h('option', { key: env.id, value: env.id }, label(env)))
   if (!networks.length) return direct
   return [
-    h('optgroup', { key: 'networks', label: '环境组网' }, networks.map(n =>
-      h('option', { key: n.id, value: n.id }, n.name + ' · ' + n.links.length + ' 条接线'))),
+    h('optgroup', { key: 'networks', label: '环境组网' }, networks.map(n => {
+      const pending = n.links.filter(line => line.evidence?.strength === 'candidate' || line.evidence?.stale).length
+      return h('option', { key: n.id, value: n.id }, n.name + ' · ' + n.links.length + ' 条接线' +
+        (pending ? ' · ' + pending + ' 条待复核' : ''))
+    })),
     direct.length ? h('optgroup', { key: 'direct', label: '直连配置' }, direct) : null,
   ]
 }
@@ -87,6 +90,8 @@ function pathOverview(h, paths, links, picker, hints) {
       }
       const hops = [...switches].map(([device, ports]) => device + ' (' + ports.join(' / ') + ')')
       const route = host ? [host, ...hops, array] : [array, ...hops]
+      const records = path.link_indices.map(i => wireRecord(links[i].evidence))
+      const review = records.some(record => record.review)
       const overrides = role === 'target' && hints
       return h('div', { key: role, 'data-testid': 'path-' + role,
         style: { display: 'grid', gridTemplateColumns: 'auto minmax(0,1fr)', gap: 8, alignItems: 'baseline',
@@ -95,6 +100,10 @@ function pathOverview(h, paths, links, picker, hints) {
         h('div', { style: { minWidth: 0 } },
           h('div', null, route.filter(Boolean).join(' → ') || '已选 ' + path.link_indices.length + ' 段',
             path.controller && h('small', { style: { ...muted, display: 'inline-block', marginInlineStart: 6 } }, '端口所属 ' + path.controller + ' 控')),
+          h('div', { style: { ...muted, color: review ? '#865511' : muted.color }, 'data-testid': 'wiring-evidence-' + role },
+            records.map((record, i) => '#' + wireNumber(path.link_indices[i]) + ' ' + record.label).join('　'),
+            review && ' · 建议执行前复核',
+            switches.size > 0 && ' · 交换机转发待验证'),
           host && businessInterface(h, path, role, picker, overrides),
           overrides?.array_port && overrides.array_port !== path.array_port &&
             h('div', { style: muted }, '本次指定阵列端口 · ' + overrides.array_port)))
@@ -120,8 +129,9 @@ export function verificationWiring(h, network, picker, hints) {
   const info = end => [end.host_missing && '本次未采到', end.card_model, end.wwpn && 'WWPN ' + end.wwpn, end.port_id && 'PortId ' + end.port_id,
     end.ips?.join('、'), end.bond, end.link_status, end.collected_at && new Date(end.collected_at).toLocaleString()].filter(Boolean).join(' · ')
   const jack = end => h('span', { title: info(end), style: { minWidth: 0 } }, end.device + ' · ' + end.port)
-  const rows = network.links.map(({ a, b, label, note }, i) => {
+  const rows = network.links.map(({ a, b, label, note, evidence }, i) => {
     const status = statuses[i]
+    const record = wireRecord(evidence)
     const assigned = Object.keys(pathLabels).find(role => (picker?.picked[role] || paths?.[role]?.link_indices)?.includes(i))
     const disabled = picker && ![a, b].every(end => end.role === 'switch' || picker.selected[end.role]?.name === end.device)
     const metadata = [a, b].filter(end => info(end))
@@ -135,6 +145,8 @@ export function verificationWiring(h, network, picker, hints) {
           h('b', { style: { color: status.ink, background: status.color, borderRadius: 5, padding: '1px 5px' } }, wireNumber(i)),
           ' ', status.label),
         h('small', { style: muted }, linkText(b))),
+      h('small', { style: { ...muted, color: record.review ? '#865511' : muted.color },
+        'data-wire-source': evidence?.source || 'manual' }, record.label, ' · ', record.detail),
       metadata.length ? h('details', { style: muted },
         h('summary', { style: { cursor: 'pointer' } }, [label, '端口记录'].filter(Boolean).join(' · ')),
         metadata.map(end => h('div', { key: end.device }, end.device + ' · ' + info(end))),

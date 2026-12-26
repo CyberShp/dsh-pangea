@@ -60,7 +60,7 @@ import { inspectSource, configureRepository } from './repositories/git-source.js
 import { importRepository, invalidateRepositoryStatusCache, reimportRepository, repositoryStatus } from './repositories/import.js'
 import { scopeTree, validateScope, validateRelatedRoots, previewScope, confirmScope, previewTestTools, confirmTestTools } from './repositories/scope.js'
 import { FaultInjectionService } from './fault-injection.js'
-import { activitySnapshot, verificationReceipts } from './verification-activity.js'
+import { activitySnapshot, verificationReceipts, verificationArchiveScene } from './verification-activity.js'
 import { singleVerificationScope } from './single-verification.js'
 import { summarizeRunVerifications } from './fault-injection-summary.js'
 import { createInjectionGenerator } from './fault-injection-agent.js'
@@ -489,6 +489,7 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
             : identify ? await identifyHostPort({ ...common, profile: input.profile, nic: input.nic, bdf: input.bdf, seconds: input.seconds })
             : host ? await collectHost({ ...common, profile: input.profile })
             : await collectDorado({ ...common, profiles: input.profiles })
+          if (!identify && !abort.signal.aborted) liveVerification?.topology?.recordObservation?.(input, result)
           const detail = probe ? '，' + result.measurements.filter(row => row.b).length + ' / ' + result.measurements.length + ' 个端口有单一命中'
             : result.warnings?.length ? '，' + result.warnings.length + ' 项提示' : ''
           progress?.finish('done', operation + '完成' + detail)
@@ -701,7 +702,8 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       if (view === 'receipts') {
         if (!verifyId) return json(res, 400, { status: 'error', error: '缺少 verify_id' })
         const { task, transcript } = await service.get(dataRoot, verifyId)
-        return json(res, 200, { status: 'ok', id: task.id, run_id: task.run_id, receipts: verificationReceipts(task, transcript) })
+        return json(res, 200, { status: 'ok', id: task.id, run_id: task.run_id, receipts: verificationReceipts(task, transcript),
+          ...(url.searchParams.get('scene') === '1' && { scene: verificationArchiveScene(task, transcript) }) })
       }
       if (view === 'case_status' || url.searchParams.get('action') === 'case_status') {
         const { runId, targets: [target] } = await resolveCaseTargets(dataRoot, Object.fromEntries(url.searchParams), readRun)

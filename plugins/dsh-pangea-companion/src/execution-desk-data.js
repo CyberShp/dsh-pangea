@@ -191,16 +191,16 @@ export function useDeskReceipts(React, options) {
   const { scope, enabled: foreground, revision, refresh } = useReadOptions(React, options)
   const id = task?.id, runId = task?.run_id ?? ''
   const requested = options.enabled && typeof id === 'string' && id && task.status !== 'unreadable'
-  const url = requested ? endpoints.live + '?' + scope + new URLSearchParams({ view: 'receipts', verify_id: id }) : ''
+  const url = requested ? endpoints.live + '?' + scope + new URLSearchParams({ view: 'receipts', verify_id: id, scene: '1' }) : ''
   const enabled = foreground && !!url
   const select = React.useCallback(payload => {
     const rows = payload.receipts
     if (payload.status !== 'ok' || payload.id !== id || (payload.run_id ?? '') !== runId ||
         !Array.isArray(rows) || !rows.every(row => row && typeof row === 'object' && !Array.isArray(row) &&
           (row.session_id == null || row.session_id === id))) throw new Error()
-    return rows
+    return { rows, scene: payload.scene }
   }, [id, runId])
   const feed = useFeed(React, { url, enabled, revision, select, identity: JSON.stringify([url, runId, running]),
     interval: running ? receiptDelay : once, error: '命令回执同步中断' })
-  return { rows: feed?.data || empty, loading: enabled && !feed, error: feed?.error, refresh }
+  return { rows: feed?.data?.rows || empty, scene: feed?.data?.scene, loading: enabled && !feed, error: feed?.error, refresh }
 }

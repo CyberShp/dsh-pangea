@@ -8,7 +8,7 @@ import { scanSwitch } from './switch-discovery.js'
 import { deskIcon } from './verification-workspace-ui.js'
 import { createManualDevices } from './manual-devices.js'
 import { createManualBoard } from './manual-board.js'
-import { connectionError, missingConnections, socketKey, touches, wireIndex, sameSocket } from './manual-wiring.js'
+import { connectionError, missingConnections, socketKey, touches, wireIndex, sameSocket, wireHistoryKey, wireRecord } from './manual-wiring.js'
 import { createPortLocator, locatorStyle } from './host-locate.js'
 import { hasHostPanel, hostProfile } from './host-panel.js'
 import { hostPanelStyle } from './host-panel-style.js'
@@ -49,7 +49,7 @@ export function createManualTopology(React, request) {
   const PeerReview = createPeerReview(React)
   const Board = createManualBoard(React)
   const useLights = createPortLocator(React, request)
-  return function ManualTopology({ pane, setPane, visible, onVerify }) {
+  return function ManualTopology({ pane, setPane, visible, onVerify, locate }) {
     const process = useProcess()
     const Devices = React.useMemo(() => createManualDevices(React, process.formRequest), [process.formRequest])
     const [editing, setEditing] = React.useState(false)
@@ -95,6 +95,9 @@ export function createManualTopology(React, request) {
       setPending(null)
       setError('')
     }
+    const destination = React.useRef(null)
+    destination.current = locate
+    const located = React.useRef(null)
     async function load() {
       if (inflight.current) return
       const controller = new AbortController()
@@ -110,7 +113,11 @@ export function createManualTopology(React, request) {
         setCompared(new Map())
         setDeviceDirty(false)
         setAddRequest(0)
-        show(data.networks.find(n => n.id === draft.id) || data.networks[0])
+        // The handoff may arrive while an initial inventory read is in flight.
+        const route = destination.current
+        const requested = route && route.request !== located.current
+        const wanted = requested ? route.id : draft.id
+        show(data.networks.find(n => n.id === wanted) || (requested ? empty : data.networks[0]))
       } catch (e) {
         if (!controller.signal.aborted) setError(e.message)
       } finally {
@@ -173,6 +180,19 @@ export function createManualTopology(React, request) {
       if (changed) return confirm('放弃当前组网的未保存修改？', '放弃并切换', () => show(next, '', deviceId))
       show(next, '', deviceId)
     }
+    // A verification points at the saved network ID, never the first or a
+    // similarly named diagram. Reuse the existing draft-discard confirmation.
+    React.useEffect(() => {
+      if (!visible || !snapshot || busy || !locate || located.current === locate.request) return
+      located.current = locate.request
+      const target = networks.find(n => n.id === locate.id)
+      if (!target) {
+        if (!changed && !deviceDirty) show(empty)
+        setError('该核验引用的组网在当前设备库中找不到，请重新读取后核对。')
+        return
+      }
+      if (target.id !== draft.id) changeNetwork(target)
+    }, [visible, snapshot, busy, locate])
     function reload() {
       if (changed || deviceDirty) {
         confirm('重新读取会放弃设备和组网的未保存修改。', '放弃并刷新', load)
@@ -358,7 +378,13 @@ export function createManualTopology(React, request) {
     const samples = probe?.samples
     const observations = React.useMemo(() => canReview ? findTopologyPeers(selected, [], samples) : [], [selected, canReview, samples])
     const endpoints = React.useMemo(() => endpointIndex(selected), [selected])
-    const statuses = React.useMemo(() => assessWires(draft.links, endpoints, observations), [draft.links, endpoints, observations])
+    const statuses = React.useMemo(() => assessWires(draft.links, endpoints, observations).map(item => {
+      const wire = draft.links[item.index]
+      const saved = snapshot?.wire_history?.[wireHistoryKey(draft.id, wire)]
+      if (!saved || item.state !== 'wait' || samples?.some(row => sameSocket(row.a, wire.a) || sameSocket(row.a, wire.b))) return item
+      const { label, detail } = wireRecord(saved)
+      return { ...item, evidence: label + ' · ' + detail }
+    }), [draft.id, draft.links, endpoints, observations, samples, snapshot])
     const peers = React.useMemo(() => {
       if (withSwitch) return findTopologyPeers(selected, draft.links, samples)
       if (!canReview) return []

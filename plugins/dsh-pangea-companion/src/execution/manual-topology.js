@@ -9,6 +9,7 @@ import { portIdentity } from '../manual-slots.js'
 import { normalizeLacp } from './lacp.js'
 import { normalizeHostFields } from './host-topology.js'
 import { environmentStorePath } from './environment.js'
+import { WireHistory } from './wire-history.js'
 
 const writes = new Set()
 const conflict = '接线数据已变更或正在保存，请刷新后重试'
@@ -312,8 +313,14 @@ function protectWiring(previous, next) {
 }
 
 export class ManualTopologyStore {
+  #history = new WireHistory()
+
   constructor(file = path.join(path.dirname(environmentStorePath()), 'manual-topology.json')) {
     this.file = path.resolve(file)
+  }
+
+  recordObservation(input, result) {
+    this.#history.record(input, result)
   }
 
   async read() {
@@ -327,7 +334,7 @@ export class ManualTopologyStore {
     try {
       const data = JSON.parse(raw)
       if (data?.version !== 1) throw new Error('unsupported topology version')
-      return snapshot(data)
+      return this.#history.project(snapshot(data), data)
     } catch (cause) {
       // An unreadable snapshot must never be treated as an empty library.
       throw new Error('接线文件格式有误', { cause })
@@ -337,6 +344,13 @@ export class ManualTopologyStore {
   async save(input) {
     const next = snapshot(input)
     if (!Number.isSafeInteger(next.revision + 1)) fail('接线数据版本超出范围')
+    // Build provenance from server records only. The revision is rechecked
+    // under the cross-process writer claim before publishing this snapshot.
+    if (next.networks.length) {
+      const baseline = await this.read()
+      if (baseline.revision !== next.revision) fail(conflict, 409)
+      this.#history.project(next, baseline, deviceFields)
+    }
     const body = JSON.stringify({ version: 1, ...next, revision: next.revision + 1 })
     // Keep the canonical form small enough to send back in one edit request.
     if (Buffer.byteLength(body) > 1024 * 1024) fail('接线数据过大')

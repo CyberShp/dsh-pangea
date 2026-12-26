@@ -337,3 +337,68 @@ deskTest('核验单独订阅，长列表按需读，跳转异常并只读回放�
     assert.equal(find('.vr-tabs'), null)
     assert.match(output(), /queue\.c/)
   })
+
+deskTest('SSH 全部成功仍能区分两条业务异常，定位第二个用例的证据和回放', async ({ data, mount, find, click, output }) => {
+  data.live.push({ id: 'lv-one', run_id: 'run-one', mode: 'case', name: '案例核验', status: 'completed', not_met_count: 2,
+    transcript: [receipt(1, 'ls'), receipt(2, 'df')],
+    case_results: [1, 2].map(n => ({ target_key: 'tc' + n, business_outcome: 'not_met', observed_behavior: 'err' + n,
+      evidence_command_ids: ['cmd-' + n] })) })
+  await mount()
+  await click('[role=tab]', '异常定位')
+  assert.equal(find('.vr-list').querySelectorAll('button').length, 2)
+  await click('.vr-list button', 'tc2')
+  assert.match(find('.vs-observed').textContent, /tc2.*err2.*cmd-2/)
+  assert.doesNotMatch(find('.vs-observed').textContent, /err1|cmd-1/)
+  await click('.vs-refs button', 'cmd-2')
+  assert.match(output(), /cmd-2/)
+  await click('.vr-link')
+  assert.equal(find('[aria-label=回放位置]').value, '2')
+  assert.match(output(), /退出码 0/)
+})
+
+deskTest('选中时间轴的物理端口，接线、预检回执与环境管理始终指向原任务', async ({ data, mount, find, click, output }) => {
+  const env = { id: 'network:link24', network: { host: { name: 'h' }, array: { name: 'a' }, revision: 2,
+    paths: { target: { host_nic: 'eth0', link_indices: [0], controller: 'B', array_port: 'B.IOM0.P0' } },
+    links: [{ a: { role: 'host', device: 'h', port: 'eth0' }, b: { role: 'array', device: 'a', port: 'B.IOM0.P0' },
+      evidence: { source: 'mac', strength: 'candidate', stale: true } }] } }
+  data.live.push({ id: 'lv-one', mode: 'case', status: 'completed', environment: env,
+    transcript: [receipt(1, 'ls', { phase: 'preflight' }), receipt(2, 'ip link show dev eth0')],
+    cleanup: { status: 'ok', network_check: { status: 'unknown', before_command_ids: ['cmd-1'],
+      rows: [{ target: 'host', port: 'eth0', field: 'link', roles: ['target'], before: 'UP', status: 'unknown' }] } } })
+  let opened
+  await mount({ onEnvironment: id => { opened = id } })
+  await click('.vt-hit[aria-label*="cmd-2"]')
+  assert.equal(find('.vs-line').dataset.focus, 'true')
+  assert.match(output(), /eth0/)
+  await click('.vs-replay-at')
+  assert.equal(find('[aria-label=回放位置]').value, '2')
+  assert.match(output(), /cmd-2/)
+  await click('.vr-link', '回到现场')
+  await click('.vs-line')
+  assert.match(find('.vs-details').textContent, /候选.*需重查/)
+  await click('.vs-open')
+  assert.equal(opened, 'network:link24')
+  await click('.vs-details button', '预检')
+  assert.match(output(), /cmd-1/)
+  assert.equal(find('[role=tab][aria-selected=true]').textContent, '命令记录')
+})
+
+deskTest('同一毫秒读取两个端口，回执先后到达不会把已固定的端口换成另一个', async ({ data, mount, find, click, tick, output }) => {
+  const active = role => ({ at: at(1), phase: 'running', target: 'host', message: '查询接口', state: 'running',
+    query_path: role, command: 'ip link show' })
+  const env = { id: 'network:link24', network: { host: { name: 'h' }, array: { name: 'a' }, revision: 2,
+    paths: { target: { host_nic: 'eth0', link_indices: [0] }, control: { host_nic: 'eth1', link_indices: [1] } },
+    links: [0, 1].map(i => ({ a: { role: 'host', device: 'h', port: 'eth' + i }, b: { role: 'array', device: 'a', port: 'P' + i } })) } }
+  const task = { id: 'lv-one', mode: 'case', status: 'running', execution_stage: 'running',
+    environment: env, activity: [active('target'), active('control')] }
+  data.live.push(task)
+  await mount()
+  await click('.vt-hit')
+  assert.match(output(), /eth0/)
+  task.activity = [active('control')]
+  await tick()
+  assert.match(output(), /历史快照.*eth0/)
+  await click('.ed-follow')
+  assert.match(output(), /等待回执.*eth1/)
+  assert.equal(find('.vs-line[data-focus=true]').dataset.role, 'control')
+})

@@ -30,6 +30,7 @@ export function knownCommand(command) {
 // Use phase and fixed signatures from the host's own verification scripts.
 // The scripts themselves can contain sensitive environment data.
 export function receiptOperation({ phase, kind, command }) {
+  if (['post_check', 'cleanup'].includes(phase) && typeof command === 'string' && command.startsWith('echo PANGEA_NETWORK_CHECK;')) return '复查组网端口'
   if (phase === 'post_check') return '复查阵列进程'
   if (phase === 'preflight' && typeof command === 'string') {
     if (command.startsWith('echo PANGEA_PREFLIGHT_OK;')) return '检查连接与网络配置'

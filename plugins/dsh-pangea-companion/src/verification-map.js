@@ -1,5 +1,5 @@
 import { createWireLayer } from './manual-board.js'
-import { cableStates, deviceRows, socketKey } from './manual-wiring.js'
+import { cableStates, deviceRows, socketKey, wireRecord } from './manual-wiring.js'
 
 // Build only the connected ports from the exact same snapshot as the list.
 // Switch ports are separate choices. No implicit pairing across a switch.
@@ -77,13 +77,15 @@ export function createVerificationMap(React) {
         h('strong', null, device.name),
         h('div', { className: 'mt-jacks' }, device.ports.map(({ i, socket, end }) => {
           const title = [device.name, end.port, links[i].label, assigned[i] && labels[assigned[i]] + '路径'].filter(Boolean).join(' · ')
-          const detail = linkText(end) + ' · ' + statuses[i].label
+          const record = wireRecord(links[i].evidence)
+          const detail = [linkText(end), statuses[i].label, record.label, record.detail].join(' · ')
           return h('button', { key: i, type: 'button', disabled: !enabled[i], title: title + ' · ' + detail, 'aria-label': title,
             'aria-description': detail, 'data-cable-state': statuses[i].state,
             'aria-pressed': assigned[i] === role, style: paint(assigned[i]), onClick: () => pick(i),
             onMouseEnter: () => setHover(i), onMouseLeave: () => setHover(null),
             onFocus: () => setHover(i), onBlur: () => setHover(null) },
           end.port, h('small', null, assigned[i] && labels[assigned[i]] + ' · ', linkText(end)),
+          h('small', null, record.label),
           h('i', { 'data-socket': socketKey(socket) }))
         })))))
     return h('div', null,

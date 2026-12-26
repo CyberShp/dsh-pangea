@@ -37,8 +37,8 @@ test('按落盘顺序列出当前核验的命令，使用与活动视图一致�
   assert.equal(rows[3].message, '复查阵列进程')
   assert.deepEqual(rows.map(r => r.duration_ms), [0, 17, undefined, undefined])
   const { groups } = activitySnapshot('live', task, transcript)
-  for (const { stage, command_id, duration_ms, ...projection } of rows) {
-    assert.deepEqual(projection, groups[stage].find(row => row.note.startsWith(command_id)))
+  for (const { stage, ...projection } of rows) {
+    assert.deepEqual(projection, groups[stage].find(row => row.command_id === projection.command_id))
   }
   assert.deepEqual(verificationReceipts(task, []), [])
   // A successful SSH check can report a different process. Mark that exact
@@ -75,6 +75,7 @@ test('回执 API 从完整实录读取超过 512 KiB 和 200 条的历史，活�
   t.after(() => rm(root, { recursive: true, force: true }))
   const service = new LiveVerificationService()
   const task = { id: 'lv-one', run_id: 'run-one', status: 'completed', instructions: 'private-value' }
+  task.preflight = { ok: true, command_ids: ['cmd-0001'] }
   await service.saveRecord(root, task)
   const transcript = Array.from({ length: 250 }, (_, index) => ({
     session_id: task.id, command_id: 'cmd-' + String(index + 1).padStart(4, '0'),
@@ -93,7 +94,11 @@ test('回执 API 从完整实录读取超过 512 KiB 和 200 条的历史，活�
   assert.deepEqual(body, { status: 'ok', id: task.id, run_id: task.run_id, receipts: verificationReceipts(task, transcript) })
   assert.deepEqual(body.receipts.map(row => row.command_id), transcript.map(row => row.command_id))
   assert.doesNotMatch(JSON.stringify(body), /private-value/)
-  assert.equal((await get('view=activity&verify_id=lv-one')).body.activity.groups[2].length, 30)
+  const recent = (await get('view=activity&verify_id=lv-one')).body.activity
+  assert.equal(recent.groups[2].length, 30)
+  assert.equal(recent.scene.windowed, true)
+  assert.deepEqual(recent.scene.facts[0].ids, [])
+  assert.deepEqual((await get(query + '&scene=1')).body.scene.facts[0].ids, ['cmd-0001'])
   assert.equal((await get('view=receipts')).code, 400)
   assert.equal((await get('view=receipts&verify_id=missing')).code, 404)
   assert.equal((await get(query, 'cross-site')).code, 403)

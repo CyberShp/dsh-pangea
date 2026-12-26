@@ -1990,7 +1990,7 @@ export class LiveVerificationService {
 
     const controller = new AbortController()
     const key = `${path.resolve(dataRoot)}\0${verifyId}`
-    const activity = new LiveActivity()
+    const activity = new LiveActivity(environment.network)
     const runPromise = this.executeTask({
       dataRoot, cwd, record, environment, resolvedHosts, lockedIps, scratchDirectory, points, profiles, replaceFiles, activity,
       analysisContext, toolReferenceFiles, referenceItems, maxGatewayCalls: record.max_gateway_calls, signal: controller.signal,
