@@ -1,7 +1,7 @@
 import { currentRollback } from './verification-activity.js'
-import { useInjectionRead } from './fault-injection-view.js'
+import { injectionRequest, useInjectionRead } from './fault-injection-view.js'
 import { deskIcon } from './verification-workspace-ui.js'
-import { InjectionVersions } from './injection-versions.js'
+import { InjectionPoints, InjectionVersions } from './injection-versions.js'
 import { injectionStyle } from './injection-style.js'
 
 const pages = { scene: '执行现场', changes: '桩点变更', pipeline: '内网构建', version: '版本管理' }
@@ -20,7 +20,7 @@ function useDetail({ React, trace, scope, visible, reload }, view) {
   return useInjectionRead(React, {
     query: { ...scope, view, run_id: task.run_id, task_id: task.id, ...(id ? { build_id: id } : {}) },
     visible: visible && (view !== 'pipeline' || Boolean(id)),
-    reload: JSON.stringify([reload, task.updated_at, build?.updated_at, running]),
+    reload: JSON.stringify([reload, task.updated_at, build?.updated_at, task.point_state?.build_id, task.latest_rollback?.status, running]),
     select: ({ detail }) => {
       if (detail?.run_id !== task.run_id || detail.task_id !== task.id || (id && detail.build_id !== id)) {
         throw new Error('任务已切换，请重新读取')
@@ -100,7 +100,7 @@ function Scene(props) {
           canLocate && button(h, '定位到桩点', () => locate(selected), { className: 'iw-primary' }),
           !canLocate && task.includable && !trace.build && onOpenBuild &&
             button(h, '选入出包', () => onOpenBuild({ run_id: task.run_id, task_id: task.id }), { className: 'iw-primary' }),
-          !canLocate && currentRollback(task) && button(h, '查看撤回结果', () => setTab('version'), { className: 'iw-primary' }),
+          !canLocate && currentRollback(task) && button(h, currentRollback(task).operation === 'restore' ? '查看恢复结果' : '查看撤回结果', () => setTab('version'), { className: 'iw-primary' }),
           !canLocate && trace.build && !currentRollback(task) && button(h, '查看构建记录', () => setTab('pipeline'), { className: 'iw-primary' }),
           !selected && model.message && h('small', null, model.message)))),
     h(Timeline, { ...props, selected }))
@@ -134,10 +134,25 @@ function Changes(props) {
   const row = files.get(key)
   const patch = row?.patch || row
   const items = [...files].map(([id, entry]) => [id, pathName(entry.subject), entry.context])
+  const state = snapshot.data?.point_state
+  const hasPoints = Boolean(state?.points?.length)
+  const showingFile = Boolean(selection && hasPoints)
+  if (hasPoints && !showingFile) {
+    const revision = JSON.stringify([props.scope, state.build_id, state.active_point_ids, state.withdrawn_point_ids])
+    return h(React.Fragment, null,
+      snapshot.error && h('div', { role: 'alert' }, snapshot.error, button(h, '重新读取', snapshot.retry)),
+      h(InjectionPoints, { ...props, key: revision, state, retry: snapshot.retry,
+        stale: Boolean(snapshot.error || (trace.task.point_state?.build_id && trace.task.point_state.build_id !== state.build_id)),
+        showFile: (repo, path) => selectFile(fileKey(repo, path)) }),
+      files.size > 0 && h('div', { className: 'iw-bottom' },
+        button(h, '查看原始补丁 · ' + files.size + ' 个文件', () => selectFile(key))))
+  }
   return h('div', { className: 'ed-grid' },
     menu(h, '涉及文件', items, key, selectFile),
     h('div', { className: 'iw-focus' },
       snapshot.error && h('div', { role: 'alert' }, snapshot.error, button(h, '重新读取', snapshot.retry)),
+      showingFile && h('div', { className: 'iw-back' },
+        button(h, h(React.Fragment, null, deskIcon(h, 'back', 15), '返回桩点'), () => selectFile(null)), '原始补丁 · 不含后续版本变更'),
       !row ? !snapshot.error && h('p', { role: 'status' }, !snapshot.data ? '正在读取补丁…' : selection ? '未找到精确匹配的仓库和文件' : '尚无文件操作或已保存的补丁') :
       h(React.Fragment, null,
         h('div', { className: 'iw-path' }, deskIcon(h, 'branch'), row.context, h('code', null, row.subject)),
@@ -146,6 +161,48 @@ function Changes(props) {
         evidence(React, trace, patch, false),
         h('div', { className: 'iw-bottom' }, button(h, '返回现场', () => setTab('scene')),
           trace.build && button(h, '查看构建记录', () => setTab('pipeline'), { className: 'iw-primary' })))))
+}
+
+function RegisterPackage({ React, scope, task, buildId, refresh, reload }) {
+  const h = React.createElement
+  const [name, setName] = React.useState('')
+  const [checksum, setChecksum] = React.useState('')
+  const [error, fail] = React.useState('')
+  const [pending, wait] = React.useState(false)
+  const lock = React.useRef(false)
+  const package_id = name.trim()
+  const package_sha256 = checksum.trim().toLowerCase()
+  const invalid = package_sha256 && !/^[0-9a-f]{64}$/.test(package_sha256)
+  const disabled = pending || invalid || (!package_id && !package_sha256)
+  const submit = async event => {
+    event.preventDefault()
+    if (disabled || lock.current) return
+    lock.current = true
+    wait(true)
+    fail('')
+    try {
+      const { task: saved } = await injectionRequest({ ...scope, action: 'verify', run_id: task.run_id,
+        task_id: task.id, build_id: buildId, build: { build_id: buildId, package_id, package_sha256 } })
+      if (saved?.id !== task.id || saved.run_id !== task.run_id || saved.build?.build_id !== buildId) {
+        throw new Error('登记回执与当前构建不一致，请刷新核对。')
+      }
+      reload()
+      refresh()
+    } catch (e) {
+      fail(e.message)
+      lock.current = false
+      wait(false)
+    }
+  }
+  return h('form', { className: 'iw-register', 'aria-label': '登记新包', onSubmit: submit },
+    h('label', null, '个人包名称或版本', h('input', { value: name, maxLength: 180, disabled: pending, autoComplete: 'off',
+      placeholder: '填写本次构建的包标识，或只填下方校验值', onInput: e => setName(e.currentTarget.value) })),
+    h('label', null, '包 SHA-256（可选）', h('input', { value: checksum, spellCheck: false, disabled: pending,
+      placeholder: '64 位十六进制校验值', 'aria-invalid': !!invalid, onInput: e => setChecksum(e.currentTarget.value) })),
+    invalid && h('span', { className: 'iw-caution' }, '请填写 64 位十六进制校验值。'),
+    error && h('span', { role: 'alert', className: 'iw-caution' }, error),
+    h('div', { className: 'iw-bottom' }, h('button', { type: 'submit', className: 'iw-primary', disabled },
+      pending ? '正在登记…' : '登记新包')))
 }
 
 function Pipeline(props) {
@@ -159,7 +216,13 @@ function Pipeline(props) {
   const repos = record?.repositories || []
   const links = [...new Map([...(record?.pipeline_url ? [['已配置流水线', record.pipeline_url]] : []),
     ...repos.filter(repo => repo.pipeline_url).map(repo => [repo.repo_id, repo.pipeline_url])].map(([name, url]) => [url, name])).entries()]
-  const ready = build?.status === 'pushed' && record?.status === 'pushed' && !currentRollback(task) && !trace.stale && !snapshot.error
+  const points = task.point_state
+  const ready = build?.status === 'pushed' && record?.status === 'pushed' && !currentRollback(task) && !trace.stale && !snapshot.error &&
+    (!points?.build_id || points.build_id === record.build_id)
+  const eligible = points?.eligible_case_keys
+  const register = ready && points?.requires_rebuild && points.build_id === record.build_id &&
+    task.latest_pushed_build?.build_id === record.build_id && props.visible && !trace.running
+  const verify = ready && !points?.requires_rebuild && (!eligible || eligible.length > 0)
   return h('div', { className: 'ed-grid' },
     menu(h, '构建明细', Object.entries(titles), tab, set),
     h('div', { className: 'iw-panel' }, h('h3', null, titles[tab]),
@@ -167,6 +230,12 @@ function Pipeline(props) {
       build && !record && !snapshot.error && h('p', null, '正在读取出包记录…'),
       !build && h('p', null, task.includable ? '补丁已就绪，尚未合成出包。' : '生成并验收补丁后可合成出包。'),
       withdrawn && h('p', { className: 'iw-caution' }, '本次打桩已撤回，以下为历史出包记录。'),
+      points?.revised && !withdrawn && h('div', { className: 'iw-build-points' },
+        h('b', null, points.requires_rebuild ? '桩点已变更，需重新构建' : '当前版本桩点'),
+        h('span', null, '保留 ' + points.active_point_ids.length + ' 个 · ' + (points.requires_rebuild ? '新包登记后可核验 ' : '可核验 ') + eligible.length + ' 个用例'),
+        points.affected_case_keys?.length > 0 && h('details', null,
+          h('summary', null, '受影响用例 · ' + points.affected_case_keys.length), h('code', null, points.affected_case_keys.join('、'))),
+        points.requires_rebuild && tab !== 'output' && h('p', null, '请按当前提交构建，在「构建产物」登记新包后再核验。')),
       record && h('small', null, record.build_id),
       record && tab === 'manifest' && h(React.Fragment, null,
         repos.map(repo => h('div', { key: repo.repo_id, className: 'iw-fact' },
@@ -177,13 +246,21 @@ function Pipeline(props) {
         ready && links.map(([url, name]) => h('a', { key: url, href: url, target: '_blank', rel: 'noreferrer noopener' }, '打开' + name)),
         ready && !links.length && h('small', null, '未配置流水线地址'),
         ready && record.skill?.request && h('details', null, h('summary', null, '查看 Skill 输入'), h('pre', null, JSON.stringify(record.skill.request, null, 2)))),
-      record && tab === 'output' && (record.package_id || record.package_sha256 ?
-        h('p', null, '人工登记 · ', record.package_id, h('code', null, record.package_sha256)) : h('p', null, '暂无该版本对应的产物记录。')),
+      tab === 'output' && register && h(RegisterPackage, {
+        key: JSON.stringify([props.scope, task.run_id, task.id, record.build_id]),
+        React, scope: props.scope, task, buildId: record.build_id, refresh: props.refresh, reload: snapshot.retry,
+      }),
+      record && tab === 'output' && !register && (record.package_id || record.package_sha256 ?
+        h(React.Fragment, null,
+          h('p', null, '人工登记', record.package_id && ' · ' + record.package_id),
+          record.package_sha256 && h('details', null, h('summary', null, '包 SHA-256 · ' + record.package_sha256.slice(0, 12) + '…'),
+            h('code', { style: { overflowWrap: 'anywhere' } }, record.package_sha256))) : h('p', null, '暂无该版本对应的产物记录。')),
       h('div', { className: 'iw-bottom' },
         onManage && button(h, '查看任务', () => onManage(task)),
-        onOpenBuild && task.includable && button(h, '合成出包', () => onOpenBuild({ run_id: task.run_id, task_id: task.id })),
-        ready && tab === 'manifest' && button(h, '查看流水线', () => set('run'), { className: 'iw-primary' }),
-        ready && tab === 'output' && onOpenLiveVerification && button(h, '选择核验环境', () => onOpenLiveVerification({
+        onOpenBuild && task.includable && !withdrawn && button(h, '合成出包', () => onOpenBuild({ run_id: task.run_id, task_id: task.id })),
+        ready && tab === 'manifest' && button(h, '查看流水线', () => set('run'), { className: register ? '' : 'iw-primary' }),
+        register && tab !== 'output' && button(h, '登记新包', () => set('output'), { className: 'iw-primary' }),
+        verify && tab === 'output' && onOpenLiveVerification && button(h, '选择核验环境', () => onOpenLiveVerification({
           mode: 'fault_injection', runId: task.run_id, faultInjectionTaskId: task.id, taskBuildId: record.build_id,
           name: '核验 · ' + (task.name || task.id),
         }), { className: 'iw-primary' }))))
@@ -198,7 +275,8 @@ export function InjectionTabs(props) {
   const scope = { ...(cwd ? { cwd } : {}), ...(dataRoot ? { data_root: dataRoot } : {}) }
   const locate = row => { selectFile(fileKey(row.context, row.subject)); setTab('changes') }
   const undo = currentRollback(task)
-  const withdrawn = undo?.status === 'pushed'
+  const withdrawn = undo?.status === 'pushed' && !task.point_state?.active_point_ids?.length
+  const action = undo?.operation === 'restore' ? '恢复' : '撤回'
   const part = { ...props, selection, selectFile, scope, locate, withdrawn }
   const View = { scene: Scene, changes: Changes, pipeline: Pipeline, version: InjectionVersions }[tab] || Scene
   const go = key => {
@@ -219,7 +297,7 @@ export function InjectionTabs(props) {
           },
         }))),
       onManage && task.status !== 'unreadable' && button(h, '管理打桩', () => onManage(task), { className: 'ed-manage' })),
-    undo && tab !== 'version' && tab !== 'scene' &&
-      button(h, withdrawn ? '已撤回 · 查看回执' : ['pushing', 'composing'].includes(undo.status) ? '正在撤回 · 查看进度' : '撤回未完成 · 查看结果', () => setTab('version'), { className: 'iw-notice' }),
+    undo && tab !== 'version' && tab !== 'scene' && !(tab === 'changes' && ['pushing', 'composing'].includes(undo.status)) &&
+      button(h, withdrawn ? '已撤回 · 查看回执' : ['pushing', 'composing'].includes(undo.status) ? '正在' + action + ' · 查看进度' : action + '未完成 · 查看结果', () => setTab('version'), { className: 'iw-notice' }),
     h('div', { role: 'tabpanel', id, 'aria-labelledby': id + tab }, h(View, part)))
 }

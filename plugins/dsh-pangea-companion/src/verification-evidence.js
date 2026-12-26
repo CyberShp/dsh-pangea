@@ -6,6 +6,33 @@ export const NON_HIT_FIELDS = new Set([
 ])
 export const REVIEWED_VERIFICATION = Symbol('reviewed verification')
 
+export function hasPointRevision(task) {
+  const state = task.point_state
+  return Boolean(state?.revised || state?.withdrawn_point_ids?.length || state?.requires_rebuild)
+}
+
+// A failed preflight leaves the last package usable. A partial or unconfirmed
+// publication does not. A later successful publication supersedes either.
+export function pointVerificationIssue(task, buildId) {
+  const change = task.latest_rollback
+  if (['composing', 'pushing'].includes(change?.status)) return '桩点变更中，请等待推送完成'
+  if (change && (change.created_at || '') >= (task.latest_pushed_build?.created_at || '')) {
+    if (['failed', 'cancelled', 'interrupted'].includes(change.status)
+        && (change.pushed_count > 0 || change.failure_reason === '推送结果待确认')) return '桩点变更未全部确认，请先核对各仓推送结果'
+    if (change.status === 'pushed' && !task.point_state?.active_point_ids?.length
+        && change.build_id !== task.latest_pushed_build?.build_id) return '桩点已全部撤回'
+  }
+  if (!hasPointRevision(task)) return ''
+  const state = task.point_state
+  if (!state.active_point_ids?.length) return '桩点已全部撤回'
+  if (state.supported === false) return state.reason || '桩点来源无法核对'
+  if (!state.build_id || state.build_id !== task.latest_pushed_build?.build_id
+      || (buildId && state.build_id !== buildId)) return '桩点已变更，请选择最新构建'
+  if (state.requires_rebuild) return '待重新构建并登记新包'
+  if (!state.eligible_case_keys?.length) return '没有桩点完整的用例'
+  return ''
+}
+
 // Display the author's values verbatim. Never parse this human-readable
 // label to obtain an assertion or a machine observation.
 export function requestReturnLines(step) {

@@ -1442,6 +1442,33 @@ window.__ModuleLoader__.load({
     ])
     const REVIEWED_VERIFICATION = Symbol('reviewed verification')
 
+    function hasPointRevision(task) {
+      const state = task.point_state
+      return Boolean(state?.revised || state?.withdrawn_point_ids?.length || state?.requires_rebuild)
+    }
+
+    // A failed preflight leaves the last package usable. A partial or unconfirmed
+    // publication does not. A later successful publication supersedes either.
+    function pointVerificationIssue(task, buildId) {
+      const change = task.latest_rollback
+      if (['composing', 'pushing'].includes(change?.status)) return '桩点变更中，请等待推送完成'
+      if (change && (change.created_at || '') >= (task.latest_pushed_build?.created_at || '')) {
+        if (['failed', 'cancelled', 'interrupted'].includes(change.status)
+            && (change.pushed_count > 0 || change.failure_reason === '推送结果待确认')) return '桩点变更未全部确认，请先核对各仓推送结果'
+        if (change.status === 'pushed' && !task.point_state?.active_point_ids?.length
+            && change.build_id !== task.latest_pushed_build?.build_id) return '桩点已全部撤回'
+      }
+      if (!hasPointRevision(task)) return ''
+      const state = task.point_state
+      if (!state.active_point_ids?.length) return '桩点已全部撤回'
+      if (state.supported === false) return state.reason || '桩点来源无法核对'
+      if (!state.build_id || state.build_id !== task.latest_pushed_build?.build_id
+          || (buildId && state.build_id !== buildId)) return '桩点已变更，请选择最新构建'
+      if (state.requires_rebuild) return '待重新构建并登记新包'
+      if (!state.eligible_case_keys?.length) return '没有桩点完整的用例'
+      return ''
+    }
+
     // Display the author's values verbatim. Never parse this human-readable
     // label to obtain an assertion or a machine observation.
     function requestReturnLines(step) {
@@ -1572,7 +1599,7 @@ window.__ModuleLoader__.load({
         '业务回执 ' + binding.business_command_id, ...checks].join(' · ')
     }
 
-    return { NON_HIT_FIELDS, REVIEWED_VERIFICATION, requestReturnLines, requestReturnSummary, casePointIds, onlyCounters, hasBusinessNotes, hitCounts, positiveHitCounts, hasPositiveHitCount, hasCaseHit, hasReviewedTrace, reviewVerification, bindingSummary }
+    return { NON_HIT_FIELDS, REVIEWED_VERIFICATION, hasPointRevision, pointVerificationIssue, requestReturnLines, requestReturnSummary, casePointIds, onlyCounters, hasBusinessNotes, hitCounts, positiveHitCounts, hasPositiveHitCount, hasCaseHit, hasReviewedTrace, reviewVerification, bindingSummary }
     })()
 
     const __faultInjectionCandidates = (() => {
@@ -3200,6 +3227,7 @@ window.__ModuleLoader__.load({
       if (!undo?.build_id) return null
       if (['composing', 'pushing'].includes(undo.status)) return undo
       const push = task.latest_pushed_build
+      if (push?.build_id === undo.build_id && undo.status === 'pushed') return null
       return (push?.created_at || '') > (undo.created_at || '') ? null : undo
     }
 
@@ -3236,10 +3264,14 @@ window.__ModuleLoader__.load({
         }
         if (undo.status === 'pushed') add(4, { state: 'done', message: '本次打桩已撤回', at: undo.updated_at })
         else if (!['composing', 'pushing'].includes(undo.status)) add(4, { state: 'failed',
-          message: '撤回未完成', error: undo.error || '请核对个人分支', at: undo.updated_at }, true)
+          message: undo.operation === 'restore' ? '恢复未完成' : '撤回未完成', error: undo.error || '请核对个人分支', at: undo.updated_at }, true)
         return
       }
       if (buildOnly || !build.build_id || build.status !== 'pushed') return
+      if (task.point_state?.requires_rebuild && task.point_state.build_id === build.build_id) {
+        add(4, { state: 'info', message: '桩点已变更，请按新提交构建并登记产物', at: build.updated_at })
+        return
+      }
       const current = latestBuildVerifications(task, build.build_id)
       for (const key of task.case_keys || []) {
         const row = current.get(key)
@@ -3706,9 +3738,11 @@ window.__ModuleLoader__.load({
         const active = buildPhases.includes(undo.status)
         const done = undo.status === 'pushed'
         const states = statesBefore(labels, 4)
-        labels[4] = '撤回打桩'
+        const restore = undo.operation === 'restore'
+        labels[4] = restore ? '恢复桩点' : undo.point_ids?.length ? '撤回桩点' : '撤回打桩'
         states[4] = active ? 'running' : done ? 'done' : 'failed'
-        const title = active ? undo.status === 'pushing' ? '正在推送撤回提交' : '正在重新合成' : done ? '本次打桩已撤回' : '撤回未完成'
+        const title = active ? undo.status === 'pushing' ? (restore ? '正在推送恢复提交' : '正在推送撤回提交') : '正在重新合成'
+          : done ? '本次打桩已撤回' : restore ? '恢复未完成' : '撤回未完成'
         return { labels, states, cursor: 4, title, message: undo.error || (done ? '原构建已归档' : '请查看版本管理') }
       }
       if (attempt?.status === 'pushed' && attempt.build_id !== push?.build_id) {
@@ -3717,6 +3751,14 @@ window.__ModuleLoader__.load({
         return { labels, states, cursor: 3, title: '个人分支已推送', message: '请在详情中查看该构建的核验记录' }
       }
       if (push?.build_id && (!attempt || push.build_id === attempt.build_id)) {
+        if (task.point_state?.requires_rebuild || (task.point_state?.revised && !task.point_state.eligible_case_keys?.length)) {
+          const states = statesBefore(labels, 4)
+          const rebuild = task.point_state.requires_rebuild
+          if (rebuild) labels[4] = '重新构建'
+          states[4] = rebuild ? 'next' : 'stopped'
+          return { labels, states, cursor: 4, title: rebuild ? '待重新构建' : '暂无可核验用例',
+            message: rebuild ? '请为当前提交登记新包' : '请先恢复用例依赖的桩点' }
+        }
         const issue = infra_error_count > 0 || verified_count > passed_count
         const passed = case_count > 0 && passed_count === case_count && verified_count === case_count
         const states = statesBefore(labels, 4)
@@ -5931,7 +5973,8 @@ window.__ModuleLoader__.load({
           ...banners, snapshot.error ? null : h('p', { role: 'status', className: 'pangea-fi-surface' }, '正在读取打桩任务…'))
         const profiles = Array.isArray(task.result?.profiles) ? task.result.profiles : []
         const profile = profiles.find(item => item.case_key === profileKey) || profiles[0]
-        const includable = Boolean(task.result_saved && task.generation_complete !== false && ['ready', 'pushed'].includes(task.status))
+        const includable = Boolean(task.result_saved && task.generation_complete !== false && ['ready', 'pushed'].includes(task.status)
+          && (!task.point_state?.revised || task.point_state.active_point_ids.length))
         const pushedBuilds = Array.isArray(task.pushed_builds) && task.pushed_builds.length
           ? task.pushed_builds
           : (task.latest_pushed_build ? [task.latest_pushed_build] : [])
@@ -5941,7 +5984,11 @@ window.__ModuleLoader__.load({
         const buildId = cursor?.buildId || initialBuildId || pushedBuilds[0]?.build_id || ''
         const selectedPushedBuild = pushedBuilds.find(item => item.build_id === buildId)
         const needsBuild = Boolean(buildId && !selectedPushedBuild)
-        const requestedCase = cursor?.caseKey ?? (initialCaseKey || task.case_keys[0] || '')
+        const revised = task.point_state?.revised
+        const historical = revised && task.point_state.build_id !== buildId
+        const availableCases = revised && !historical ? task.point_state.eligible_case_keys : task.case_keys
+        const canStart = !historical && !task.point_state?.requires_rebuild && (!revised || availableCases.length > 0)
+        const requestedCase = cursor?.caseKey ?? (initialCaseKey || availableCases[0] || '')
         const caseKey = task.case_keys.includes(requestedCase) ? requestedCase : ''
         const currentResults = needsBuild ? new Map() : latestBuildVerifications(task, buildId)
         const draftKey = key => JSON.stringify([buildId, key])
@@ -6000,10 +6047,10 @@ window.__ModuleLoader__.load({
         const passedCount = task.case_keys.filter(key => isVerifiedExecution(currentResults.get(key)) && currentResults.get(key).result === 'passed').length
         const pinned = Boolean(cursor?.buildId || initialBuildId)
         const attempt = pinned ? selectedPushedBuild : latestAttempt(task)
-        const previous = selectedPushedBuild && (Boolean(currentRollback(task)) || busy(task) || (attempt && (attempt.build_id !== buildId || busy(attempt) || statusTone(attempt.status) === 'danger')))
+        const previous = selectedPushedBuild && (historical || Boolean(currentRollback(task)) || busy(task) || (attempt && (attempt.build_id !== buildId || busy(attempt) || statusTone(attempt.status) === 'danger')))
         const saved = task.case_keys.map(key => currentResults.get(key)).filter(Boolean)
         const process = injectionProcess({
-          ...task, includable, latest_pushed_build: selectedPushedBuild, case_count: task.case_keys.length,
+          ...task, includable, latest_pushed_build: selectedPushedBuild, case_count: availableCases.length,
           passed_count: passedCount, verified_count: saved.filter(isVerifiedExecution).length,
           infra_error_count: saved.filter(item => item.execution_status === 'infra_error').length,
         }, attempt)
@@ -6025,11 +6072,14 @@ window.__ModuleLoader__.load({
               h('div', null,
                 h('h3', { style: { margin: 0 } }, task.name || task.cases?.[0]?.title || '打桩任务'),
                 h('p', { className: 'b05-subtle', style: { margin: '6px 0 0', fontSize: 13 } },
-                  `${task.case_keys.length} 条用例 · ${task.result?.points?.length || 0} 个桩点 · ${needsBuild ? '尚未选择构建' : selectedPushedBuild ? `${scopeLabel} ${passedCount}/${task.case_keys.length} 通过` : '尚未推送'}`,
+                  `${availableCases.length} 条用例 · ${revised && !historical ? task.point_state.active_point_ids.length : task.result?.points?.length || 0} 个桩点 · ${needsBuild ? '尚未选择构建' : selectedPushedBuild ? `${scopeLabel} ${passedCount}/${availableCases.length} 通过` : '尚未推送'}`,
                   branchText ? h(React.Fragment, null, ' · 个人分支 ', h('code', null, branchText)) : null)),
               h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 } },
-                includable && !previous && onOpenLiveVerification ? h('button', { type: 'button', className: 'primary', disabled: working || needsBuild, onClick: () => onOpenLiveVerification({ mode: 'fault_injection', runId, faultInjectionTaskId: task.id, taskBuildId: selectedPushedBuild?.build_id, name: `核验 · ${task.name || task.id}` }) }, '烧包后去真机核验') : null,
+                includable && !previous && canStart && onOpenLiveVerification ? h('button', { type: 'button', className: 'primary', disabled: working || needsBuild, onClick: () => onOpenLiveVerification({ mode: 'fault_injection', runId, faultInjectionTaskId: task.id, taskBuildId: selectedPushedBuild?.build_id, name: `核验 · ${task.name || task.id}` }) }, '烧包后去真机核验') : null,
                 busy(task) ? h('button', { type: 'button', className: 'btn destructive', disabled: working, onClick: () => act('cancel') }, '停止本次操作') : null)),
+            revised && h('p', { className: 'pangea-fi-banner warn', role: 'status' }, historical ? '这是历史构建，原有记录仅供查阅。'
+              : task.point_state.requires_rebuild ? '桩点已变更。请在内网构建的产物页登记当前提交的新包，再启动核验。'
+              : '仅核验仍具备全部所需桩点的用例。'),
             !needsBuild ? processDetail(React, process, INJECTION_STATUS_LABELS[task.status], { kind: 'injection', monitor: true, visible, stale: Boolean(snapshot.error), task, build: attempt }) : null,
             task.error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger', style: { display: 'block' } },
               h('p', { style: { margin: 0, fontWeight: 600 } }, task.failure_phase === 'preparing' ? '准备源码失败，尚未开始生成打桩修改。' : '本次操作未完成。'),
@@ -6184,7 +6234,7 @@ window.__ModuleLoader__.load({
                     setVerification(target, parsed.entries)
                     setNotice(`已从日志自动填充 ${parsed.matchedCount} 条用例结果，请核对后点击“保存构建与验证记录”`)
                   } }, '解析日志填充')))),
-              selectedPushedBuild && verification.case_key && onOpenLiveVerification ? h('button', {
+              selectedPushedBuild && canStart && availableCases.includes(verification.case_key) && onOpenLiveVerification ? h('button', {
                 type: 'button', className: 'btn', disabled: working,
                 onClick: () => onOpenLiveVerification({ mode: 'fault_injection', runId, faultInjectionTaskId: task.id,
                   taskBuildId: selectedPushedBuild.build_id, caseKeys: [verification.case_key], name: `复测 · ${verification.case_key}` }),
@@ -6193,7 +6243,8 @@ window.__ModuleLoader__.load({
                 h('label', { className: 'pangea-fi-field' }, h('span', null, '验证用例'), h('select', { 'aria-label': '验证用例', value: verification.case_key, onChange: event => {
                   select(event.target.value)
                 } }, !verification.case_key ? h('option', { value: '', disabled: true }, '请选择验证用例') : null,
-                  task.cases.map(item => h('option', { key: item.case_key, value: item.case_key }, readable(item.title))))),
+                  task.cases.map(item => h('option', { key: item.case_key, value: item.case_key, disabled: !availableCases.includes(item.case_key) },
+                    readable(item.title) + (availableCases.includes(item.case_key) ? '' : ' · 缺少桩点'))))),
                 h('label', { className: 'pangea-fi-field' }, h('span', null, '实际结果'), h('select', { 'aria-label': '实际结果', value: verification.execution_status === 'infra_error' ? 'infra_error' : verification.result, onChange: event => {
                   if (event.target.value === 'infra_error') {
                     setVerification({ ...verification, result: 'failed', execution_status: 'infra_error', risk_verdict: 'unknown' })
@@ -6213,7 +6264,7 @@ window.__ModuleLoader__.load({
                 field('桩点实际命中', verification.hits, value => setVerification({ ...verification, hits: value }))),
               verification.result === 'passed' ? h('p', null, '逐笔核对时，命中行和业务记录需带同一请求号，例如 request_id=21 A=1 和 request_id=21 expected=222 actual=222。整批观测可直接填写桩点次数和业务结果。') : null,
               field('验证现象与记录', verification.notes, value => setVerification({ ...verification, notes: value }), { multiline: true }),
-              h('button', { type: 'button', className: 'btn primary', disabled: working || busy(task) || needsBuild || !verification.case_key, onClick: () => {
+              h('button', { type: 'button', className: 'btn primary', disabled: working || busy(task) || needsBuild || historical || !availableCases.includes(verification.case_key), onClick: () => {
                 if (needsBuild) {
                   setError('本打桩任务存在多个已推送构建，请先在上方“验证对应构建”中选择本次验证对应的构建后再保存。')
                   return
@@ -6298,6 +6349,7 @@ window.__ModuleLoader__.load({
     function overviewStage(task) {
       if (inProgress(task)) return 'active'
       if (currentRollback(task)) return currentRollback(task).status === 'pushed' ? 'other' : 'attention'
+      if (task.point_state?.requires_rebuild || (task.point_state?.revised && !task.case_count)) return 'other'
       if ([task.status, latestAttempt(task)?.status].some(state => statusTone(state) === 'danger')) return 'attention'
       const attempt = latestAttempt(task)
       if (attempt?.status === 'pushed' && attempt.build_id !== task.latest_pushed_build?.build_id) return 'other'
@@ -10553,12 +10605,53 @@ window.__ModuleLoader__.load({
     .ed-shell .iw-main .iw-desk .iw-caution { color:#9c3c2d; overflow-wrap:anywhere }
     .ed-shell .iw-main .iw-desk .iw-notice { padding:6px 10px; color:#7d4813; background:#fff1dc; margin-bottom:12px; font-size:13px }
     .ed-shell .iw-main .iw-desk select { border-radius:7px; padding:7px; color:inherit; background:white; border:1px solid var(--vd-line); margin:0 0 10px; max-width:100% }
+    .ed-shell .iw-main .iw-panel.iw-point-panel { padding:0; overflow:hidden }
+    .ed-shell .iw-main .iw-point-panel p { margin:8px 20px 14px; font-size:13px }
+    .ed-shell .iw-main .iw-point-head { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-height:61px; padding:9px 15px 9px 20px }
+    .ed-shell .iw-main .iw-point-head h3 { margin:0 5px 0 0 }
+    .ed-shell .iw-main .iw-point-head>span { font-size:13px; color:var(--ed-quiet); margin-right:auto }
+    .ed-shell .iw-main .iw-point-head button.iw-rebuild { color:#815019; background:#fff3e4 }
+    .ed-shell .iw-main .iw-point-list { max-height:clamp(210px,43vh,520px); overflow-y:auto; scrollbar-width:thin }
+    .ed-shell .iw-main .iw-point { display:grid; grid-template-columns:18px minmax(0,1.45fr) minmax(0,1fr) 70px 54px; align-items:center; gap:4px clamp(8px,1.6cqw,20px); padding:12px 16px 12px 20px; border-top:1px solid #e6edea }
+    .ed-shell .iw-main .iw-point:hover { background:#f8fbfa }
+    .ed-shell .iw-main .iw-point[data-picked=true] { background:#edf7f3; box-shadow:inset 3px 0 #187568 }
+    .ed-shell .iw-main .iw-point input[type=checkbox] { margin:0; width:16px; height:16px; accent-color:var(--ed-green); cursor:pointer; padding:0 }
+    .ed-shell .iw-main .iw-point input:disabled { cursor:default }
+    .ed-shell .iw-main .iw-point-ident { display:flex; align-items:center; flex-wrap:wrap; gap:3px 7px; min-width:0 }
+    .ed-shell .iw-main .iw-point-ident b { color:#193d37; font-weight:580; line-height:1.4; overflow-wrap:anywhere }
+    .ed-shell .iw-main .iw-point-ident small { width:100%; margin:0; font-size:12px; line-height:1.5 }
+    .ed-shell .iw-main .iw-point-ident .iw-shared { padding:1px 6px; display:inline-flex; align-items:center; gap:4px; border-radius:5px; background:#edf1f6; color:#465c71; font-size:12px }
+    .ed-shell .iw-main button.iw-point-file { justify-content:flex-start; padding:6px; color:#4d635f; font:12px var(--ed-mono) }
+    .ed-shell .iw-main .iw-point-file span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left }
+    .ed-shell .iw-main .iw-point-state { display:flex; gap:6px; align-items:center; color:#687874; font-size:13px }
+    .ed-shell .iw-main .iw-point-state:before { content:""; width:6px; height:6px; border-radius:100%; background:currentColor; opacity:.6 }
+    .ed-shell .iw-main .iw-point-state[data-present=true] { color:#0d7057 }
+    .ed-shell .iw-main .iw-point-state[data-present=true]:before { opacity:.9 }
+    .ed-shell .iw-main .iw-point button.iw-point-action { color:#174c41; font-weight:570; border:1px solid var(--vd-line); background:white; padding:6px }
+    .ed-shell .iw-main .iw-point button.iw-point-action:hover:not(:disabled) { background:#f1f9f5; border-color:#80ae9f }
+    .ed-shell .iw-main .iw-back { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding-bottom:10px; font-size:12px; color:var(--ed-quiet) }
+    .ed-shell .iw-main .iw-back button { padding:5px 8px; font-size:13px; color:var(--ed-green); background:#e0ede8 }
+    .ed-shell .iw-main .iw-build-points { display:grid; gap:5px; padding:12px 14px; border-radius:8px; background:#eef6f3; margin:12px 0; font-size:13px; line-height:1.6; color:#34534d }
+    .ed-shell .iw-main .iw-build-points b { font-weight:610 }
+    .ed-shell .iw-main .iw-build-points summary { cursor:pointer }
+    .ed-shell .iw-main .iw-build-points p { margin:0; font-size:13px; color:#815019 }
+    .ed-shell .iw-main .iw-register { display:grid; gap:10px; font-size:13px; color:#34534d }
+    .ed-shell .iw-main .iw-register label { display:grid; gap:5px; min-width:0 }
+    .ed-shell .iw-main .iw-register input { width:100%; min-width:0; border:1px solid var(--vd-line); border-radius:7px; padding:8px 10px; font:inherit; color:var(--vd-ink); background:white; box-shadow:none; height:auto }
+    .ed-shell .iw-main .iw-register .iw-bottom { margin-top:2px }
     @media (prefers-reduced-motion:no-preference) {
       .iw-main .iw-nav [aria-selected=true]:after { animation:iw-select .18s ease-out; transform-origin:left }
       .iw-main [role=tabpanel]>.ed-grid,.iw-main .iw-chain,.iw-main .iw-receipt h3 { animation:ed-event .18s ease-out }
       @keyframes iw-select { from { transform:scaleX(.25) } }
     }
     @container ed (max-width:680px) {
+      .ed-shell .iw-main .iw-point-head { padding:9px 12px }
+      .ed-shell .iw-main .iw-point { grid-template-columns:16px minmax(0,1fr) 61px 47px; padding:10px 12px }
+      .ed-shell .iw-main .iw-point-file { grid-area:2/2/3/5; justify-self:start; max-width:100% }
+      .ed-shell .iw-main button.iw-point-file { padding:2px 0 }
+      .ed-shell .iw-main .iw-point-ident .iw-shared { font-size:11px }
+      .ed-shell .iw-main .iw-point-ident b { font-size:13px }
+
       .ed-shell .iw-main .ed-grid { display:flex; flex-direction:column; gap:12px }
       .ed-shell .iw-main .ed-grid>* { width:100% }
       .ed-shell .iw-main .iw-menu,.ed-shell .iw-main .ed-stages { display:flex; overflow:auto; max-height:none; padding-bottom:3px }
@@ -10599,14 +10692,17 @@ window.__ModuleLoader__.load({
       })
       const state = snapshot.data || initial
       const done = state.status === 'pushed'
+      const verb = actionLabel(state.operation || initial.operation)
+      const count = (state.point_ids || initial.point_ids)?.length
+      const complete = count ? '已' + verb + ' ' + count + ' 个桩点' : '本次打桩已撤回'
       const rows = state.groups?.flat() || []
       const latest = rows.find(r => r.state === 'failed') || rows.find(r => r.state === 'running') || state.groups?.[1]?.[0] || rows[0]
       React.useEffect(() => {
         if (snapshot.data && !ongoing(snapshot.data)) { refresh(); settle(snapshot.data) }
       }, [snapshot.data, refresh])
       return h('div', { className: 'iw-receipt' },
-        h('h3', { role: 'status' }, snapshot.error ? '撤回状态同步中断' : done ? '本次打桩已撤回' :
-          ongoing(state) ? state.status === 'pushing' ? '正在推送撤回提交' : '正在重新合成' : '撤回未完成'),
+        h('h3', { role: 'status' }, snapshot.error ? verb + '状态同步中断' : done ? complete :
+          ongoing(state) ? state.status === 'pushing' ? '正在推送' + verb + '提交' : '正在重新合成' : verb + '未完成'),
         snapshot.error && h('div', { role: 'alert' }, snapshot.error, button(h, '重新读取', snapshot.retry)),
         h('small', null, id),
         state.repositories?.map(repo => h('div', { key: repo.repo_id, className: 'iw-fact' },
@@ -10617,23 +10713,162 @@ window.__ModuleLoader__.load({
         !done && !ongoing(state) && h('p', null, '请核对各仓库的推送结果，重新预检后再操作。'))
     }
 
+    function scopeFiles(h, plan) {
+      return plan.repositories.map(repo => h('div', { className: 'iw-scope', key: repo.repo_id },
+        fact(h, repo.repo_id + ' / ' + repo.branch, short(repo.head)),
+        h('div', null, repo.files.map(file => h('code', { key: file, style: { display: 'block' } }, file)))))
+    }
+
+    const actionLabel = operation => operation === 'restore' ? '恢复' : '撤回'
+    function pointLabels(points) {
+      const counts = new Map()
+      for (const point of points) {
+        const name = point.name || point.id
+        counts.set(name, (counts.get(name) || 0) + 1)
+      }
+      return new Map(points.map(({ name, id }) => [id, counts.get(name) > 1 ? name + ' · ' + id : name || id]))
+    }
+
+    function PointPlan({ React, points, plan, disabled, confirm, cancel }) {
+      const h = React.createElement
+      const verb = actionLabel(plan.operation)
+      const labels = pointLabels(points)
+      const namesFor = ids => ids.map(id => labels.get(id) || id).join('、')
+      const selected = new Set(plan.point_ids)
+      const retained = plan.active_point_ids.filter(id => !selected.has(id))
+      const cases = plan.affected_case_keys || []
+      return h('section', { className: 'iw-panel iw-point-plan', 'aria-label': '核对桩点范围' },
+        h('h3', null, '确认' + verb + ' ' + selected.size + ' 个桩点'),
+        h('div', { className: 'iw-chain' }, h(plan.operation === 'restore' ? 'b' : 'del', null, namesFor(plan.point_ids)),
+          deskIcon(h, 'arrow'), h('span', null, '变更后保留 ' + plan.active_point_ids.length + ' 个桩点')),
+        retained.length > 0 && fact(h, '保留桩点', namesFor(retained)),
+        plan.shared_files?.length > 0 && fact(h, plan.operation === 'withdraw' ? '保留共享代码' : '共用代码', plan.shared_files.join('、')),
+        cases.length > 0 && fact(h, '受影响用例', cases.join('、')),
+        scopeFiles(h, plan),
+        h('div', { className: 'iw-keep' }, '保留', h('span', null, '个人修改'),
+          plan.preserved?.map(item => h('span', { key: JSON.stringify([item.run_id, item.task_id]) }, item.name || item.task_id))),
+        h('p', null, '将以新提交推送至个人分支，变更后需要重新构建。', plan.repositories.length > 1 && '多仓逐个推送，部分成功时请核对每个仓库。'),
+        h('div', { className: 'iw-bottom' },
+          h('button', { type: 'button', onClick: cancel }, '取消'),
+          button(h, '确认' + verb + '并推送', confirm, disabled)))
+    }
+
+    // Never let a legacy server's task-wide preview authorize a point operation.
+    function checkPointPlan(plan, operation, ids, points) {
+      const selected = new Set(ids)
+      const expected = points.filter(p => selected.has(p.id) ? operation === 'restore' : p.active)
+      const sameSet = (rows, values) => Array.isArray(rows) && rows.length === values.size &&
+        new Set(rows).size === values.size && rows.every(id => values.has(id))
+      if (!plan?.confirm_token || plan.operation !== operation || !sameSet(plan.point_ids, selected) ||
+          !sameSet(plan.active_point_ids, new Set(expected.map(p => p.id))) || !plan.repositories?.length) {
+        throw new Error('桩点范围与预览不一致，请刷新任务后重试。')
+      }
+    }
+
+    function InjectionPoints({ React, trace, scope, visible, refresh, state, retry, stale, showFile, setTab }) {
+      const h = React.createElement
+      const { task } = trace
+      const { points, active_point_ids: active, withdrawn_point_ids: removed } = state
+      const labels = pointLabels(points)
+      const [chosen, select] = React.useState([])
+      const [plan, preview] = React.useState(null)
+      const [error, fail] = React.useState('')
+      const [pending, wait] = React.useState(false)
+      const [progress, setProgress] = React.useState(null)
+      const lock = React.useRef(false)
+      const identity = { ...scope, run_id: task.run_id, task_id: task.id }
+      const last = progress || (ongoing(task.latest_rollback) && task.latest_rollback)
+      const disabled = !visible || stale || pending || trace.stale || trace.running || ongoing(last) || task.status === 'unreadable'
+      const blocked = !state.supported || !state.build_id
+      const changed = state.revised && state.requires_rebuild
+      const restoring = chosen.length > 0 && removed.includes(chosen[0])
+      const execute = async (operation, ids, token) => {
+        if (disabled || blocked || lock.current || !ids.length) return
+        lock.current = true
+        wait(true)
+        fail('')
+        preview(null)
+        try {
+          const result = await injectionRequest({ ...identity, action: 'rollback', operation, point_ids: ids,
+            ...(token && { confirm_token: token }) })
+          if (token) {
+            if (!result.progress?.build_id) throw new Error('未收到变更编号，请先刷新并核对个人分支。')
+            setProgress(result.progress)
+            select([])
+            refresh()
+          } else {
+            checkPointPlan(result.plan, operation, ids, points)
+            preview(result.plan)
+          }
+        } catch (e) {
+          fail(e.message)
+          refresh()
+          retry()
+        } finally {
+          lock.current = false
+          wait(false)
+        }
+      }
+      if (plan) return h(PointPlan, { React, plan, points, disabled: disabled || blocked, cancel: () => preview(null),
+        confirm: () => execute(plan.operation, plan.point_ids, plan.confirm_token) })
+      if (last) return h('section', { className: 'iw-panel', 'aria-label': '桩点变更进度' },
+        h(Progress, { key: last.build_id, React, scope: identity, initial: last, visible, refresh,
+          settle: result => { setProgress(result); retry() } }),
+        !ongoing(last) && h('div', { className: 'iw-bottom' },
+          button(h, '返回桩点', () => { setProgress(null); retry(); refresh() })))
+      return h('section', { className: 'iw-panel iw-point-panel', 'aria-label': '桩点清单' },
+        h('div', { className: 'iw-point-head' },
+          h('h3', null, '任务桩点'),
+          h('span', null, state.build_id ? '当前 ' + active.length + ' · 已撤回 ' + removed.length : points.length + ' 个'),
+          chosen.length ? h(React.Fragment, null,
+            h('button', { type: 'button', disabled: pending, onClick: () => select([]) }, '取消选择'),
+            button(h, (restoring ? '预览恢复' : '预览撤回') + ' · ' + chosen.length,
+              () => execute(restoring ? 'restore' : 'withdraw', chosen), disabled)) :
+            changed && h('button', { type: 'button', className: 'iw-rebuild', onClick: () => setTab('pipeline') },
+              '待重新构建', deskIcon(h, 'next', 14))),
+        error && h('p', { role: 'alert', className: 'iw-caution' }, error),
+        pending && h('p', { role: 'status' }, '正在核对个人分支和共享代码…'),
+        blocked && h('p', null, state.reason || (state.build_id ? '缺少可验证的修改归属，请在版本管理中查看整任务操作。' : '个人分支推送确认后可按桩点操作。')),
+        h('div', { className: 'iw-point-list' }, points.map(point => {
+          const { id, active, path, repo_id: repo, shared, case_keys: cases } = point
+          const name = labels.get(id)
+          const picked = chosen.includes(id)
+          const other = chosen.length > 0 && (restoring ? active : !active)
+          const verb = active ? '撤回' : '恢复'
+          return h('div', { key: id, className: 'iw-point', 'data-picked': picked },
+            h('input', { type: 'checkbox', checked: picked, 'aria-label': '选择桩点 ' + name, disabled: disabled || blocked || other,
+              title: other ? '撤回和恢复需分开选择' : id,
+              onChange: () => select(picked ? chosen.filter(key => key !== id) : [...chosen, id]) }),
+            h('div', { className: 'iw-point-ident' },
+              h('b', { title: id }, point.name || id),
+              shared && h('span', { className: 'iw-shared', title: '多个桩点共用代码，后端将重新核对保留范围' }, deskIcon(h, 'link', 13), '共享'),
+              h('small', { title: cases?.join('、') }, name !== id && id, name !== id && cases?.length > 0 ? ' · ' : '', cases?.length ? cases.length + ' 个用例' : '')),
+            h('button', { type: 'button', className: 'iw-point-file', title: repo + ' / ' + path, disabled: !path || pending || chosen.length > 0,
+              'aria-label': '查看原始文件变更 ' + name, onClick: () => showFile(repo, path) },
+              h('span', null, path || repo), deskIcon(h, 'next', 14)),
+            h('span', { className: 'iw-point-state', 'data-present': Boolean(active && state.build_id) },
+              !state.build_id ? '待推送' : active ? '已推送' : '已撤回'),
+            h('button', { type: 'button', className: 'iw-point-action', 'aria-label': verb + '桩点 ' + name,
+              disabled: disabled || blocked || chosen.length > 0, onClick: () => execute(active ? 'withdraw' : 'restore', [id]) }, verb))
+        })))
+    }
+
     function RollbackPlan({ React, plan, task }) {
       const h = React.createElement
       return h(React.Fragment, null,
         h('div', { className: 'iw-chain' },
           h('span', null, '当前分支'), deskIcon(h, 'arrow'),
           h('del', { title: task.id }, task.name || task.id), deskIcon(h, 'arrow'), h('b', null, '新提交')),
-        plan.repositories.map(repo => h('div', { className: 'iw-scope', key: repo.repo_id },
-          fact(h, repo.repo_id + ' / ' + repo.branch, short(repo.head)),
-          h('div', null, repo.files.map(file => h('code', { key: file, style: { display: 'block' } }, file))))),
+        scopeFiles(h, plan),
         h('div', { className: 'iw-keep' }, '保留', plan.preserved.length
           ? plan.preserved.map(item => h('span', { key: JSON.stringify([item.run_id, item.task_id]), title: item.run_id + ' / ' + item.task_id },
               item.name || item.task_id))
           : h('span', null, '无其他已记录任务'), h('span', null, '个人修改')),
+        plan.affected_case_keys?.length > 0 && fact(h, '受影响用例', plan.affected_case_keys.join('、')),
         h('p', null, '仅撤回上述任务并推送至个人分支。', plan.repositories.length > 1 && '多仓分别推送，部分成功时请核对每个仓库。'))
     }
 
-    function VersionAction({ React, action, scope, task, trace, visible, repo, refresh, onOpenBuild, onManage }) {
+    function VersionAction({ React, action, scope, task, trace, visible, repo, refresh, onOpenBuild, onManage, setTab, selectFile }) {
       const h = React.createElement
       const [answer, setAnswer] = React.useState(null)
       const [error, setError] = React.useState('')
@@ -10672,13 +10907,15 @@ window.__ModuleLoader__.load({
       const heading = undo ? '撤回本次打桩' : sync ? '同步基线' : rebase ? 'Rebase 预检' : '按仓库清除全部桩'
       const info = answer?.sync
       const submitted = ongoing(last) || last?.status === 'pushed'
+      const points = task.point_state
+      const single = points?.supported && points?.build_id
       const canPreview = !disabled && (!undo || Boolean(task.latest_pushed_build)) && (undo || Boolean(repo))
       return h('section', { className: 'iw-panel', 'aria-label': heading },
         h('h3', null, heading),
         undo && h('small', null, task.run_id, ' / ', task.id),
         undo && last && !plan && !pending && h(Progress, { key: last.build_id, React, scope: identity, initial: last, visible, refresh, settle: progress => setAnswer({ progress }) }),
         undo && !plan && !submitted && !pending && h('p', null, !task.latest_pushed_build ? '该任务没有已确认的推送记录。' :
-          '按当前远端版本检查本次修改，只移除所选任务。未提交的本地文件保持原样。'),
+          '将撤回当前任务' + (single ? '的全部 ' + points.active_point_ids.length + ' 个有效桩点' : '的全部桩点') + '。未提交的本地文件保持原样。'),
         undo && plan && h(RollbackPlan, { React, plan, task }),
         rebase && !plan && h('p', null, '检查个人分支的提交、同步来源和冲突。重放结果只写入隔离分支。'),
         rebase && plan && h(React.Fragment, null,
@@ -10700,6 +10937,9 @@ window.__ModuleLoader__.load({
           rebase ? '正在检查隔离仓库中的提交…' : '正在核对同步来源…'),
         error && h('p', { role: 'alert', className: 'iw-caution' }, error),
         h('div', { className: 'iw-bottom' },
+          undo && single && !plan && !pending && !ongoing(last) &&
+            h('button', { type: 'button', onClick: () => { selectFile(null); setTab('changes') } },
+              points.withdrawn_point_ids.length ? '选择桩点恢复' : '按桩点选择'),
           clear ? onOpenBuild && button(h, '选择清理范围', () => onOpenBuild({ run_id: task.run_id, task_id: task.id }), disabled) :
           plan?.confirm_token ? h(React.Fragment, null,
             h('button', { type: 'button', onClick: () => setAnswer(null) }, '取消'),
@@ -10725,17 +10965,17 @@ window.__ModuleLoader__.load({
         h('div', null, scoped && (repos.length > 1 ? h('select', { 'aria-label': '版本操作仓库', value: repo,
           onChange: e => choose(e.target.value) }, repos.map(id => h('option', { key: id, value: id }, id))) :
           h('div', { className: 'iw-repo' }, repo || '没有关联的仓库')),
-        h(VersionAction, { ...props, key: JSON.stringify([action, repo]), action, repo, task })))
+        h(VersionAction, { ...props, key: JSON.stringify([action, repo, props.scope, task.point_state?.build_id]), action, repo, task })))
     }
 
-    return { InjectionVersions }
+    return { InjectionPoints, InjectionVersions }
     })()
 
     const __injectionTabs = (() => {
     const { currentRollback } = __verificationActivity
-    const { useInjectionRead } = __faultInjectionView
+    const { injectionRequest, useInjectionRead } = __faultInjectionView
     const { deskIcon } = __verificationWorkspaceUi
-    const { InjectionVersions } = __injectionVersions
+    const { InjectionPoints, InjectionVersions } = __injectionVersions
     const { injectionStyle } = __injectionStyle
     const pages = { scene: '执行现场', changes: '桩点变更', pipeline: '内网构建', version: '版本管理' }
     const join = (...parts) => parts.filter(Boolean).join(' · ')
@@ -10753,7 +10993,7 @@ window.__ModuleLoader__.load({
       return useInjectionRead(React, {
         query: { ...scope, view, run_id: task.run_id, task_id: task.id, ...(id ? { build_id: id } : {}) },
         visible: visible && (view !== 'pipeline' || Boolean(id)),
-        reload: JSON.stringify([reload, task.updated_at, build?.updated_at, running]),
+        reload: JSON.stringify([reload, task.updated_at, build?.updated_at, task.point_state?.build_id, task.latest_rollback?.status, running]),
         select: ({ detail }) => {
           if (detail?.run_id !== task.run_id || detail.task_id !== task.id || (id && detail.build_id !== id)) {
             throw new Error('任务已切换，请重新读取')
@@ -10833,7 +11073,7 @@ window.__ModuleLoader__.load({
               canLocate && button(h, '定位到桩点', () => locate(selected), { className: 'iw-primary' }),
               !canLocate && task.includable && !trace.build && onOpenBuild &&
                 button(h, '选入出包', () => onOpenBuild({ run_id: task.run_id, task_id: task.id }), { className: 'iw-primary' }),
-              !canLocate && currentRollback(task) && button(h, '查看撤回结果', () => setTab('version'), { className: 'iw-primary' }),
+              !canLocate && currentRollback(task) && button(h, currentRollback(task).operation === 'restore' ? '查看恢复结果' : '查看撤回结果', () => setTab('version'), { className: 'iw-primary' }),
               !canLocate && trace.build && !currentRollback(task) && button(h, '查看构建记录', () => setTab('pipeline'), { className: 'iw-primary' }),
               !selected && model.message && h('small', null, model.message)))),
         h(Timeline, { ...props, selected }))
@@ -10867,10 +11107,25 @@ window.__ModuleLoader__.load({
       const row = files.get(key)
       const patch = row?.patch || row
       const items = [...files].map(([id, entry]) => [id, pathName(entry.subject), entry.context])
+      const state = snapshot.data?.point_state
+      const hasPoints = Boolean(state?.points?.length)
+      const showingFile = Boolean(selection && hasPoints)
+      if (hasPoints && !showingFile) {
+        const revision = JSON.stringify([props.scope, state.build_id, state.active_point_ids, state.withdrawn_point_ids])
+        return h(React.Fragment, null,
+          snapshot.error && h('div', { role: 'alert' }, snapshot.error, button(h, '重新读取', snapshot.retry)),
+          h(InjectionPoints, { ...props, key: revision, state, retry: snapshot.retry,
+            stale: Boolean(snapshot.error || (trace.task.point_state?.build_id && trace.task.point_state.build_id !== state.build_id)),
+            showFile: (repo, path) => selectFile(fileKey(repo, path)) }),
+          files.size > 0 && h('div', { className: 'iw-bottom' },
+            button(h, '查看原始补丁 · ' + files.size + ' 个文件', () => selectFile(key))))
+      }
       return h('div', { className: 'ed-grid' },
         menu(h, '涉及文件', items, key, selectFile),
         h('div', { className: 'iw-focus' },
           snapshot.error && h('div', { role: 'alert' }, snapshot.error, button(h, '重新读取', snapshot.retry)),
+          showingFile && h('div', { className: 'iw-back' },
+            button(h, h(React.Fragment, null, deskIcon(h, 'back', 15), '返回桩点'), () => selectFile(null)), '原始补丁 · 不含后续版本变更'),
           !row ? !snapshot.error && h('p', { role: 'status' }, !snapshot.data ? '正在读取补丁…' : selection ? '未找到精确匹配的仓库和文件' : '尚无文件操作或已保存的补丁') :
           h(React.Fragment, null,
             h('div', { className: 'iw-path' }, deskIcon(h, 'branch'), row.context, h('code', null, row.subject)),
@@ -10879,6 +11134,48 @@ window.__ModuleLoader__.load({
             evidence(React, trace, patch, false),
             h('div', { className: 'iw-bottom' }, button(h, '返回现场', () => setTab('scene')),
               trace.build && button(h, '查看构建记录', () => setTab('pipeline'), { className: 'iw-primary' })))))
+    }
+
+    function RegisterPackage({ React, scope, task, buildId, refresh, reload }) {
+      const h = React.createElement
+      const [name, setName] = React.useState('')
+      const [checksum, setChecksum] = React.useState('')
+      const [error, fail] = React.useState('')
+      const [pending, wait] = React.useState(false)
+      const lock = React.useRef(false)
+      const package_id = name.trim()
+      const package_sha256 = checksum.trim().toLowerCase()
+      const invalid = package_sha256 && !/^[0-9a-f]{64}$/.test(package_sha256)
+      const disabled = pending || invalid || (!package_id && !package_sha256)
+      const submit = async event => {
+        event.preventDefault()
+        if (disabled || lock.current) return
+        lock.current = true
+        wait(true)
+        fail('')
+        try {
+          const { task: saved } = await injectionRequest({ ...scope, action: 'verify', run_id: task.run_id,
+            task_id: task.id, build_id: buildId, build: { build_id: buildId, package_id, package_sha256 } })
+          if (saved?.id !== task.id || saved.run_id !== task.run_id || saved.build?.build_id !== buildId) {
+            throw new Error('登记回执与当前构建不一致，请刷新核对。')
+          }
+          reload()
+          refresh()
+        } catch (e) {
+          fail(e.message)
+          lock.current = false
+          wait(false)
+        }
+      }
+      return h('form', { className: 'iw-register', 'aria-label': '登记新包', onSubmit: submit },
+        h('label', null, '个人包名称或版本', h('input', { value: name, maxLength: 180, disabled: pending, autoComplete: 'off',
+          placeholder: '填写本次构建的包标识，或只填下方校验值', onInput: e => setName(e.currentTarget.value) })),
+        h('label', null, '包 SHA-256（可选）', h('input', { value: checksum, spellCheck: false, disabled: pending,
+          placeholder: '64 位十六进制校验值', 'aria-invalid': !!invalid, onInput: e => setChecksum(e.currentTarget.value) })),
+        invalid && h('span', { className: 'iw-caution' }, '请填写 64 位十六进制校验值。'),
+        error && h('span', { role: 'alert', className: 'iw-caution' }, error),
+        h('div', { className: 'iw-bottom' }, h('button', { type: 'submit', className: 'iw-primary', disabled },
+          pending ? '正在登记…' : '登记新包')))
     }
 
     function Pipeline(props) {
@@ -10892,7 +11189,13 @@ window.__ModuleLoader__.load({
       const repos = record?.repositories || []
       const links = [...new Map([...(record?.pipeline_url ? [['已配置流水线', record.pipeline_url]] : []),
         ...repos.filter(repo => repo.pipeline_url).map(repo => [repo.repo_id, repo.pipeline_url])].map(([name, url]) => [url, name])).entries()]
-      const ready = build?.status === 'pushed' && record?.status === 'pushed' && !currentRollback(task) && !trace.stale && !snapshot.error
+      const points = task.point_state
+      const ready = build?.status === 'pushed' && record?.status === 'pushed' && !currentRollback(task) && !trace.stale && !snapshot.error &&
+        (!points?.build_id || points.build_id === record.build_id)
+      const eligible = points?.eligible_case_keys
+      const register = ready && points?.requires_rebuild && points.build_id === record.build_id &&
+        task.latest_pushed_build?.build_id === record.build_id && props.visible && !trace.running
+      const verify = ready && !points?.requires_rebuild && (!eligible || eligible.length > 0)
       return h('div', { className: 'ed-grid' },
         menu(h, '构建明细', Object.entries(titles), tab, set),
         h('div', { className: 'iw-panel' }, h('h3', null, titles[tab]),
@@ -10900,6 +11203,12 @@ window.__ModuleLoader__.load({
           build && !record && !snapshot.error && h('p', null, '正在读取出包记录…'),
           !build && h('p', null, task.includable ? '补丁已就绪，尚未合成出包。' : '生成并验收补丁后可合成出包。'),
           withdrawn && h('p', { className: 'iw-caution' }, '本次打桩已撤回，以下为历史出包记录。'),
+          points?.revised && !withdrawn && h('div', { className: 'iw-build-points' },
+            h('b', null, points.requires_rebuild ? '桩点已变更，需重新构建' : '当前版本桩点'),
+            h('span', null, '保留 ' + points.active_point_ids.length + ' 个 · ' + (points.requires_rebuild ? '新包登记后可核验 ' : '可核验 ') + eligible.length + ' 个用例'),
+            points.affected_case_keys?.length > 0 && h('details', null,
+              h('summary', null, '受影响用例 · ' + points.affected_case_keys.length), h('code', null, points.affected_case_keys.join('、'))),
+            points.requires_rebuild && tab !== 'output' && h('p', null, '请按当前提交构建，在「构建产物」登记新包后再核验。')),
           record && h('small', null, record.build_id),
           record && tab === 'manifest' && h(React.Fragment, null,
             repos.map(repo => h('div', { key: repo.repo_id, className: 'iw-fact' },
@@ -10910,13 +11219,21 @@ window.__ModuleLoader__.load({
             ready && links.map(([url, name]) => h('a', { key: url, href: url, target: '_blank', rel: 'noreferrer noopener' }, '打开' + name)),
             ready && !links.length && h('small', null, '未配置流水线地址'),
             ready && record.skill?.request && h('details', null, h('summary', null, '查看 Skill 输入'), h('pre', null, JSON.stringify(record.skill.request, null, 2)))),
-          record && tab === 'output' && (record.package_id || record.package_sha256 ?
-            h('p', null, '人工登记 · ', record.package_id, h('code', null, record.package_sha256)) : h('p', null, '暂无该版本对应的产物记录。')),
+          tab === 'output' && register && h(RegisterPackage, {
+            key: JSON.stringify([props.scope, task.run_id, task.id, record.build_id]),
+            React, scope: props.scope, task, buildId: record.build_id, refresh: props.refresh, reload: snapshot.retry,
+          }),
+          record && tab === 'output' && !register && (record.package_id || record.package_sha256 ?
+            h(React.Fragment, null,
+              h('p', null, '人工登记', record.package_id && ' · ' + record.package_id),
+              record.package_sha256 && h('details', null, h('summary', null, '包 SHA-256 · ' + record.package_sha256.slice(0, 12) + '…'),
+                h('code', { style: { overflowWrap: 'anywhere' } }, record.package_sha256))) : h('p', null, '暂无该版本对应的产物记录。')),
           h('div', { className: 'iw-bottom' },
             onManage && button(h, '查看任务', () => onManage(task)),
-            onOpenBuild && task.includable && button(h, '合成出包', () => onOpenBuild({ run_id: task.run_id, task_id: task.id })),
-            ready && tab === 'manifest' && button(h, '查看流水线', () => set('run'), { className: 'iw-primary' }),
-            ready && tab === 'output' && onOpenLiveVerification && button(h, '选择核验环境', () => onOpenLiveVerification({
+            onOpenBuild && task.includable && !withdrawn && button(h, '合成出包', () => onOpenBuild({ run_id: task.run_id, task_id: task.id })),
+            ready && tab === 'manifest' && button(h, '查看流水线', () => set('run'), { className: register ? '' : 'iw-primary' }),
+            register && tab !== 'output' && button(h, '登记新包', () => set('output'), { className: 'iw-primary' }),
+            verify && tab === 'output' && onOpenLiveVerification && button(h, '选择核验环境', () => onOpenLiveVerification({
               mode: 'fault_injection', runId: task.run_id, faultInjectionTaskId: task.id, taskBuildId: record.build_id,
               name: '核验 · ' + (task.name || task.id),
             }), { className: 'iw-primary' }))))
@@ -10931,7 +11248,8 @@ window.__ModuleLoader__.load({
       const scope = { ...(cwd ? { cwd } : {}), ...(dataRoot ? { data_root: dataRoot } : {}) }
       const locate = row => { selectFile(fileKey(row.context, row.subject)); setTab('changes') }
       const undo = currentRollback(task)
-      const withdrawn = undo?.status === 'pushed'
+      const withdrawn = undo?.status === 'pushed' && !task.point_state?.active_point_ids?.length
+      const action = undo?.operation === 'restore' ? '恢复' : '撤回'
       const part = { ...props, selection, selectFile, scope, locate, withdrawn }
       const View = { scene: Scene, changes: Changes, pipeline: Pipeline, version: InjectionVersions }[tab] || Scene
       const go = key => {
@@ -10952,8 +11270,8 @@ window.__ModuleLoader__.load({
               },
             }))),
           onManage && task.status !== 'unreadable' && button(h, '管理打桩', () => onManage(task), { className: 'ed-manage' })),
-        undo && tab !== 'version' && tab !== 'scene' &&
-          button(h, withdrawn ? '已撤回 · 查看回执' : ['pushing', 'composing'].includes(undo.status) ? '正在撤回 · 查看进度' : '撤回未完成 · 查看结果', () => setTab('version'), { className: 'iw-notice' }),
+        undo && tab !== 'version' && tab !== 'scene' && !(tab === 'changes' && ['pushing', 'composing'].includes(undo.status)) &&
+          button(h, withdrawn ? '已撤回 · 查看回执' : ['pushing', 'composing'].includes(undo.status) ? '正在' + action + ' · 查看进度' : action + '未完成 · 查看结果', () => setTab('version'), { className: 'iw-notice' }),
         h('div', { role: 'tabpanel', id, 'aria-labelledby': id + tab }, h(View, part)))
     }
 
@@ -15819,7 +16137,7 @@ window.__ModuleLoader__.load({
     const { verificationDeviceArt } = __verificationDeviceArt
     const { verificationEnvironmentsUrl, verificationOptions, verificationWiring, networkRecovery, useVerificationNetwork } = __verificationNetworksView
     const { createManualTopology } = __manualTopologyView
-    const { bindingSummary, requestReturnSummary } = __verificationEvidence
+    const { bindingSummary, requestReturnSummary, pointVerificationIssue } = __verificationEvidence
     const { analysisExecutionState, loadAnalysisAgentModels } = __agentModelSelection
     const LIVE_VERDICT_LABELS = {
       confirmed: '风险实锤',
@@ -15841,6 +16159,28 @@ window.__ModuleLoader__.load({
     }
 
     const ACTIVE_STATUSES = new Set(['preflight', 'running'])
+
+    function verificationInjectionSources(tasks, builds) {
+      const byId = new Map(tasks.map(task => [task.run_id + '\0' + task.id, task]))
+      const available = row => ['ready', 'pushed'].includes(row.status)
+      return {
+        tasks: tasks.filter(available).map(task => {
+          const state = task.point_state
+          return { ...task, issue: pointVerificationIssue(task), ...(state?.revised && {
+            case_count: state.eligible_case_keys?.length ?? 0,
+            point_count: state.active_point_ids?.length ?? 0,
+          }) }
+        }),
+        builds: builds.filter(b => available(b) && !b.restore_baseline && b.items?.length !== 0).map(build => {
+          const issue = (build.items || []).map(item => {
+            const task = byId.get(item.run_id + '\0' + item.task_id)
+            return task && pointVerificationIssue(task, build.id)
+          }).find(Boolean)
+          return { ...build, issue }
+        }),
+      }
+    }
+
     const TRANSCRIPT_PAGE_SIZE = 20
     const LIVE_API = '/api/pangea-companion/live-verification'
     const CASE_OUTCOMES = { met: '满足预期', not_met: '不满足预期', inconclusive: '未决', not_run: '未执行' }
@@ -17102,8 +17442,9 @@ window.__ModuleLoader__.load({
         const injectionRead = useRead(visible && creating && createForm.mode === 'fault_injection'
           ? '/api/pangea-companion/fault-injection?view=all' + (querySuffix ? '&' + querySuffix : '') : null, data => {
           if (!Array.isArray(data.tasks) || !Array.isArray(data.builds)) throw new Error('打桩列表格式异常。')
-          setFiTasks(data.tasks.filter(t => ['ready', 'pushed'].includes(t.status)))
-          setFiBuilds(data.builds.filter(b => ['ready', 'pushed'].includes(b.status) && !b.restore_baseline && b.items?.length !== 0))
+          const sources = verificationInjectionSources(data.tasks, data.builds)
+          setFiTasks(sources.tasks)
+          setFiBuilds(sources.builds)
         })
         const runRead = useRead(visible && creating && createForm.mode === 'direct_risk' ? urlFor('run-candidates') : null, data => {
           if (!Array.isArray(data.runs)) throw new Error('分析任务列表格式异常。')
@@ -17422,11 +17763,15 @@ window.__ModuleLoader__.load({
         const network = useVerificationNetwork(React, { network: networks.find(n => n.id === createForm.environment_id), handoff: createForm.wiring,
           environments, busy, refresh: environmentRead.refresh, request: apiRequest, error: networkError })
         const selectedEnv = network.env || environments.find(e => e.id === createForm.environment_id)
+        const fiSource = createForm.mode === 'fault_injection' && fiTasks.find(t => 'task:' + t.run_id + '\0' + t.id === createForm.fault_injection_key)
+        const sourceIssue = fiSource ? pointVerificationIssue(fiSource, createForm.fault_injection_build_id)
+          : createForm.mode === 'fault_injection' && fiBuilds.find(b => 'build:' + b.id === createForm.fault_injection_key)?.issue
         const hints = useTaskHints(React, selectedEnv, [querySuffix, subView, lastDraftReq.current,
           createForm.mode, createForm.run_id, createForm.fault_injection_key], busy, network)
         const handleStartVerification = async () => {
           setBusy(true); setError(''); setNotice('')
           try {
+            if (sourceIssue) throw new Error(sourceIssue)
             if (network.issue) throw new Error(network.issue)
             if (!selectedEnv) throw new Error('请选择目标真机环境')
             if (!modelSelection.ready) throw new Error(modelSelection.message || '请先确认可用的执行 Agent 与模型')
@@ -17456,7 +17801,8 @@ window.__ModuleLoader__.load({
                 const normalized = rawKey.startsWith('task:') ? rawKey.slice('task:'.length) : rawKey
                 const [runId, taskId] = normalized.split('\0')
                 if (!runId || !taskId) throw new Error('请选择一个已就绪/已推送的融合出包或打桩任务')
-                payload = { ...payload, run_id: runId, fault_injection_task_id: taskId, fault_injection_build_id: createForm.fault_injection_build_id || undefined }
+                const version = fiSource?.point_state?.revised && fiSource.point_state.build_id
+                payload = { ...payload, run_id: runId, fault_injection_task_id: taskId, fault_injection_build_id: createForm.fault_injection_build_id || version || undefined }
                 if (createForm.case_keys) payload.case_keys = createForm.case_keys
               }
             } else {
@@ -17832,20 +18178,22 @@ window.__ModuleLoader__.load({
                   h('select', { 'aria-label': '选择已打桩任务', value: createForm.fault_injection_key, onChange: e => setCreateForm(prev => ({ ...prev, fault_injection_key: e.target.value, fault_injection_build_id: '', case_keys: null, name: prev.case_keys ? '' : prev.name })) },
                     h('option', { value: '' }, '请选择融合出包或打桩任务…'),
                     fiBuilds.length ? h('optgroup', { label: '融合出包' },
-                      fiBuilds.map(b => h('option', { key: `build:${b.id}`, value: `build:${b.id}` }, `[融合包] ${b.name || b.id}（${b.items?.length ?? b.task_refs?.length ?? 0} 任务 · ${b.point_count ?? 0} 桩点 · ${b.status === 'pushed' ? '已推送' : '已就绪'}）`))) : null,
+                      fiBuilds.map(b => h('option', { key: `build:${b.id}`, value: `build:${b.id}`, disabled: Boolean(b.issue) }, `[融合包] ${b.name || b.id}（${b.items?.length ?? b.task_refs?.length ?? 0} 任务 · ${b.point_count ?? 0} 桩点 · ${b.issue || (b.status === 'pushed' ? '已推送' : '已就绪')}）`))) : null,
                     fiTasks.length ? h('optgroup', { label: '已打桩单任务' },
-                      fiTasks.map(t => h('option', { key: `task:${t.run_id}\0${t.id}`, value: `task:${t.run_id}\0${t.id}` }, `${t.name || t.id}（${t.case_count ?? 0} 用例 · ${t.point_count ?? 0} 桩点 · ${t.status === 'pushed' ? '已推送' : '补丁就绪'}）`))) : null),
+                      fiTasks.map(t => h('option', { key: `task:${t.run_id}\0${t.id}`, value: `task:${t.run_id}\0${t.id}`, disabled: Boolean(t.issue) }, `${t.name || t.id}（${t.case_count ?? 0} 用例 · ${t.point_count ?? 0} 桩点 · ${t.issue || (t.status === 'pushed' || t.point_state?.revised ? '已推送' : '补丁就绪')}）`))) : null),
                   createForm.fault_injection_key.startsWith('task:') && createForm.fault_injection_build_id
                     ? h('small', null, `核验指定构建 · ${createForm.fault_injection_build_id}`) : null,
-                  caseQuery ? h('span', { className: 'pangea-lv-banner info', role: 'status' },
+                  sourceIssue ? h('span', { role: 'alert' }, sourceIssue)
+                  : caseQuery ? h('span', { className: 'pangea-lv-banner info', role: 'status' },
                     h('strong', null, `仅复测 1 条 · ${createForm.case_keys[0]}`),
                     preview?.data ? h('span', { style: { display: 'block', whiteSpace: 'pre-wrap' } },
                       [preview.data.title, `涉及桩点 · ${preview.data.points.join('、')}`,
                         ...[['准备', preview.data.setup], ['清理', preview.data.cleanup], ['清理检查', preview.data.cleanup_verify]]
                           .filter(([, steps]) => Array.isArray(steps) && steps.length).map(([label, steps]) => label + ' · ' + steps.join('\n'))].filter(Boolean).join('\n'))
                       : h('span', { role: preview?.error ? 'alert' : undefined }, preview?.error || ' 正在核对复测范围…'))
+                    : fiSource?.point_state?.revised ? h('small', null, `仅核验桩点完整的 ${fiSource.case_count} 条用例，已撤回 ${fiSource.point_state.withdrawn_point_ids.length} 个桩点。`)
                     : createForm.fault_injection_key ? h('small', null, createForm.fault_injection_key.startsWith('build:')
-                      ? '将核验融合包中的全部任务和用例。' : '将核验所选任务的全部用例。') : null)
+                      ? '将核验融合包中桩点完整的用例。' : '将核验所选任务的全部用例。') : null)
               : h('div', { className: 'lv-direct' },
                   analysisRuns.length ? h('label', { className: 'pangea-lv-field' },
                     h('span', null, '关联分析任务（可选）'),
@@ -17940,7 +18288,7 @@ window.__ModuleLoader__.load({
                     h('input', { value: createForm.knowledge_pack_dir, placeholder: '留空使用默认工作区知识包', onChange: e => setCreateForm(prev => ({ ...prev, knowledge_pack_dir: e.target.value })) }))
                 : null),
             h('div', { className: 'lv-launch' },
-              h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(network.issue || lockedHolder) || !modelSelection.ready || Boolean(caseQuery && !preview?.data), onClick: () => void handleStartVerification() }, '启动真机核验'),
+              h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(sourceIssue || network.issue || lockedHolder) || !modelSelection.ready || Boolean(caseQuery && !preview?.data), onClick: () => void handleStartVerification() }, '启动真机核验'),
               h('span', { className: 'pangea-lv-meta' }, createForm.mode === 'fault_injection' ? '启动后先预检并核对真机二进制标记' : '启动后先预检真机环境'),
               environmentRead.ready && !environments.length && !networks.length ? h('button', { type: 'button', className: 'lv-btn', onClick: () => openEnvironment() }, '去新增环境') : null))
         }
@@ -18757,7 +19105,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    return { LIVE_VERDICT_LABELS, LIVE_STATUS_LABELS, TRANSCRIPT_PAGE_SIZE, createCaseVerificationPanel, createLiveVerificationWorkspace }
+    return { LIVE_VERDICT_LABELS, LIVE_STATUS_LABELS, verificationInjectionSources, TRANSCRIPT_PAGE_SIZE, createCaseVerificationPanel, createLiveVerificationWorkspace }
     })()
 
     const __riskIncrementalInsights = (() => {

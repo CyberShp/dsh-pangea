@@ -267,3 +267,126 @@ test('remote head moving between the last check and push is protected by a lease
   assert.equal(await tip(remote), personalHead)
   assert.equal(await contents(remote), personal(injected))
 })
+
+async function pointFixture(t, { dependent = false, missing = false } = {}) {
+  const fx = await fixture(t)
+  const { service, data, files } = fx
+  // The independent task must be applicable by itself on a personal baseline.
+  // Its original fixture intentionally anchors the entire outdated source.
+  const other = JSON.parse(await readFile(files[1]))
+  Object.assign(other.edits[0], { before: 'return 2;', after: 'return -2; /* FI B */' })
+  await writeFile(files[1], JSON.stringify(other))
+  const points = ['read', 'check'].map(id => ({ id, repo_id: 'core', path: 'io.c' }))
+  if (dependent) points[1].depends_on = ['read']
+  const edit = (point_ids, before, after) => ({ repo_id: 'core', path: 'io.c', point_ids, before, after })
+  const profiles = [{ case_key: 'read', point_ids: ['read'] }, { case_key: 'check', point_ids: ['check'] },
+    { case_key: 'pair', point_ids: ['read', 'check'] }, { case_key: 'negative', point_ids: ['check'], safety: { negative_point_ids: ['read'] } }]
+  const edits = [
+    edit(['read', 'check'], 'int read(void)', 'static int fi(int v) { return -v; }\nint read(void)'),
+    edit(['read'], 'return 1;', 'return fi(1);'),
+    edit(['check'], 'return 3;', 'return fi(3);'),
+  ]
+  if (missing) delete edits[0].point_ids
+  await writeFile(files[0], JSON.stringify({ points, profiles, edits }))
+  const directory = await service.directory(data, a.run_id, a.task_id)
+  const taskFile = path.join(directory, 'task.json')
+  const record = JSON.parse(await readFile(taskFile))
+  await writeFile(taskFile, JSON.stringify({ ...record, result: { points, profiles }, case_keys: profiles.map(p => p.case_key) }))
+  const build = () => service.build(data, { items: [a, b], commit_config: { mode: 'default' } })
+  const start = await build()
+  assert.equal(start.status, 'pushed', start.error)
+  const read = () => service.read(data, a.run_id, a.task_id)
+  const apply = async (operation, ...point_ids) => {
+    const request = operation ? { ...a, operation, point_ids } : a
+    const plan = await service.rollback(data, request)
+    const result = await service.rollback(data, { ...request, confirm_token: plan.confirm_token })
+    assert.equal(result.status, 'pushed', result.error)
+    return { plan, result, state: (await read()).point_state }
+  }
+  return { ...fx, build, start, read, apply }
+}
+
+test('同任务同文件共享辅助函数，逐桩撤回、重新出包、整撤与批量恢复保留个人改动和其他任务', async t => {
+  const { root, data, repos: [{ source, remote }], service, build, read, apply, start } = await pointFixture(t)
+  const initial = personal(await contents(remote))
+  await userEdit(root, remote, initial)
+  await writeFile(path.join(source, 'io.c'), 'staged')
+  await git(source, 'add', 'io.c')
+  await writeFile(path.join(source, 'io.c'), 'unstaged')
+  await writeFile(path.join(source, 'private'), 'private')
+  const refs = await git(source, 'show-ref')
+  const first = await apply('withdraw', 'read')
+  assert.deepEqual(first.plan.shared_files, ['io.c'])
+  assert.deepEqual(first.plan.affected_case_keys, ['read', 'pair', 'negative'])
+  assert.deepEqual(first.state.active_point_ids, ['check'])
+  assert.deepEqual(first.state.eligible_case_keys, ['check'])
+  assert.equal(first.state.requires_rebuild, true)
+  assert.equal(first.state.build_id, first.result.id)
+  const afterRead = initial.replace('return fi(1);', 'return 1;')
+  assert.equal(await contents(remote), afterRead)
+  await assert.rejects(service.recordVerification(data, a.run_id, a.task_id, {
+    build_id: start.id, verification: { case_key: 'read', result: 'not_run' },
+  }), /失效/)
+  await service.recordVerification(data, a.run_id, a.task_id, { build_id: first.result.id, build: { package_id: 'fresh' } })
+  assert.equal((await read()).point_state.requires_rebuild, false)
+  const again = await build()
+  assert.equal(again.status, 'pushed', again.error)
+  assert.equal(await contents(remote), afterRead)
+  assert.deepEqual(again.items.find(row => row.run_id === a.run_id).active_point_ids, ['check'])
+  assert.equal((await read()).point_state.requires_rebuild, true)
+  const removed = await apply()
+  assert.deepEqual(removed.state.active_point_ids, [])
+  assert.equal(await contents(remote), personal(retained))
+  await assert.rejects(build(), /已全部撤回/)
+  // A later build containing only the other task must preserve the ability
+  // to restore from an ancestor without overwriting newer upstream changes.
+  await userEdit(root, remote, original, 'main')
+  const others = await service.build(data, { items: [b], commit_config: { mode: 'default' } })
+  assert.equal(others.status, 'pushed', others.error)
+  assert.equal(await contents(remote), personal(retained))
+  const back = await apply('restore', 'check', 'read')
+  assert.equal(await git(remote, 'rev-parse', 'personal^'), others.repositories[0].commit)
+  assert.deepEqual(back.state.active_point_ids, ['read', 'check'])
+  assert.equal(await contents(remote), initial)
+  await apply('withdraw', 'read', 'check')
+  assert.equal(await contents(remote), personal(retained))
+  await apply('restore', 'check')
+  assert.equal(await contents(remote), afterRead)
+  assert.equal(await git(source, 'show-ref'), refs)
+  assert.equal(await git(source, 'show', ':io.c'), 'staged')
+  assert.equal(await readFile(path.join(source, 'io.c'), 'utf8'), 'unstaged')
+  assert.equal(await readFile(path.join(source, 'private'), 'utf8'), 'private')
+})
+
+test('桩点预览绑定操作和选择，同一行个人改动使恢复失败，不得覆盖远端', async t => {
+  const { root, data, repos: [{ remote }], service, apply } = await pointFixture(t)
+  const request = { ...a, operation: 'withdraw', point_ids: ['read'] }
+  const before = await tip(remote)
+  for (const point_ids of [[], ['read', 'read'], ['unknown'], null]) {
+    await assert.rejects(service.rollback(data, { ...request, point_ids }), /桩点/)
+  }
+  const { confirm_token } = await service.rollback(data, request)
+  await assert.rejects(service.rollback(data, { ...request, confirm_token, point_ids: ['check'] }), /重新预览/)
+  await assert.rejects(service.rollback(data, { ...a, confirm_token }), /重新预览/)
+  assert.equal(await tip(remote), before)
+  await apply('withdraw', 'read')
+  const restore = { ...request, operation: 'restore' }
+  const plan = await service.rollback(data, restore)
+  const user = (await contents(remote)).replace('return 1;', 'return 81;')
+  const tipWithEdit = await userEdit(root, remote, user)
+  await assert.rejects(service.rollback(data, { ...restore, confirm_token: plan.confirm_token }), /冲突|个人修改|重新预览/)
+  await assert.rejects(service.rollback(data, restore), /冲突|个人修改/)
+  assert.equal(await tip(remote), tipWithEdit)
+  assert.equal(await contents(remote), user)
+})
+
+test('禁止断开依赖，未声明归属不能按桩点操作', async t => {
+  for (const option of [{ dependent: true }, { missing: true }]) {
+    const { data, service, repos: [{ remote }], apply } = await pointFixture(t, option)
+    const before = await tip(remote)
+    await assert.rejects(service.rollback(data, { ...a, operation: 'withdraw', point_ids: ['read'] }), /依赖|归属/)
+    assert.equal(await tip(remote), before)
+    await apply()
+    assert.equal(await contents(remote), retained)
+  }
+})

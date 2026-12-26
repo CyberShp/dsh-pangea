@@ -135,9 +135,11 @@ export function injectionProcess(task, attempt) {
     const active = buildPhases.includes(undo.status)
     const done = undo.status === 'pushed'
     const states = statesBefore(labels, 4)
-    labels[4] = '撤回打桩'
+    const restore = undo.operation === 'restore'
+    labels[4] = restore ? '恢复桩点' : undo.point_ids?.length ? '撤回桩点' : '撤回打桩'
     states[4] = active ? 'running' : done ? 'done' : 'failed'
-    const title = active ? undo.status === 'pushing' ? '正在推送撤回提交' : '正在重新合成' : done ? '本次打桩已撤回' : '撤回未完成'
+    const title = active ? undo.status === 'pushing' ? (restore ? '正在推送恢复提交' : '正在推送撤回提交') : '正在重新合成'
+      : done ? '本次打桩已撤回' : restore ? '恢复未完成' : '撤回未完成'
     return { labels, states, cursor: 4, title, message: undo.error || (done ? '原构建已归档' : '请查看版本管理') }
   }
   if (attempt?.status === 'pushed' && attempt.build_id !== push?.build_id) {
@@ -146,6 +148,14 @@ export function injectionProcess(task, attempt) {
     return { labels, states, cursor: 3, title: '个人分支已推送', message: '请在详情中查看该构建的核验记录' }
   }
   if (push?.build_id && (!attempt || push.build_id === attempt.build_id)) {
+    if (task.point_state?.requires_rebuild || (task.point_state?.revised && !task.point_state.eligible_case_keys?.length)) {
+      const states = statesBefore(labels, 4)
+      const rebuild = task.point_state.requires_rebuild
+      if (rebuild) labels[4] = '重新构建'
+      states[4] = rebuild ? 'next' : 'stopped'
+      return { labels, states, cursor: 4, title: rebuild ? '待重新构建' : '暂无可核验用例',
+        message: rebuild ? '请为当前提交登记新包' : '请先恢复用例依赖的桩点' }
+    }
     const issue = infra_error_count > 0 || verified_count > passed_count
     const passed = case_count > 0 && passed_count === case_count && verified_count === case_count
     const states = statesBefore(labels, 4)

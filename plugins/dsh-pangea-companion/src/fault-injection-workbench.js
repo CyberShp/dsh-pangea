@@ -30,7 +30,7 @@ export function injectionChanges(task) {
         ...(location ? { location } : {}) })
     }
   }
-  return { run_id: task.run_id, task_id: task.id, files }
+  return { run_id: task.run_id, task_id: task.id, files, ...(task.point_state && { point_state: task.point_state }) }
 }
 
 // Intranet Skill v1. The adapter is injected by the host only. The UI can
@@ -108,6 +108,7 @@ export function rollbackProgress(build, input) {
   if (!same(build.rollback, { run_id: input.run_id, id: input.task_id })) throw invalid('撤回记录与所选任务不符')
   const { groups } = activitySnapshot('build', build)
   return {
+    operation: build.rollback.operation, point_ids: build.rollback.point_ids,
     build_id: build.id, status: build.status, updated_at: build.updated_at, error: build.error || null,
     repositories: list(build.repositories).map(repo => ({
       repo_id: repo.repo_id, branch: repo.remote_branch, commit: repo.commit, pushed: repo.pushed === true, push_result: repo.push_result,

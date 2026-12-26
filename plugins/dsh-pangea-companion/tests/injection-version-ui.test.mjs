@@ -54,8 +54,12 @@ function versionTest(name, run) {
           if (query.view === 'overview') return Response.json({ tasks })
           const selected = tasks.find(row => row.run_id === query.run_id && row.id === query.task_id)
           if (selected && query.view === 'activity') return Response.json({ status: 'ok', activity: activitySnapshot('injection', selected) })
+          if (selected && query.view === 'changes') return Response.json({ status: 'ok', detail: {
+            run_id: selected.run_id, task_id: selected.id, point_state: selected.point_state,
+            files: [{ repo_id: 'core', path: 'src/read.c', points: ['read', 'write'] }],
+          } })
           if (selected && query.view === 'pipeline' && selected.latest_pushed_build.build_id === query.build_id) {
-            return Response.json({ status: 'ok', detail: { ...query, status: 'pushed', package_id: query.build_id + '.tar.gz' } })
+            return Response.json({ status: 'ok', detail: { ...query, status: 'pushed', package_id: query.build_id + '.tar.gz', ...selected.build } })
           }
           if (selected && query.view === 'rollback-status' && state.progress) {
             polls.push(query)
@@ -209,4 +213,188 @@ versionTest('撤回后只可查看历史产物，重新出包后才允许使用�
     assert.equal(state.live[0].runId, row.run_id)
     assert.equal(state.live[0].faultInjectionTaskId, row.id)
     assert.deepEqual(state.posts, [])
+  })
+
+const enter = (act, field, value) => act(async () => {
+  field.value = value
+  field.dispatchEvent(new window.Event('input', { bubbles: true }))
+})
+const ids = ['read', 'write', 'link']
+function pointState(build_id, active = ids, revised = false) {
+  return { build_id, supported: true, active_point_ids: active, withdrawn_point_ids: ids.filter(id => !active.includes(id)),
+    eligible_case_keys: active.map(id => 'case-' + id), affected_case_keys: ['case-read'], revised,
+    requires_rebuild: revised && Boolean(active.length),
+    points: ids.map((id, i) => ({ id, name: ['读超时', '写失败', '链路异常'][i], repo_id: 'core', path: 'src/read.c',
+      shared: true, active: active.includes(id), case_keys: ['case-' + id] })),
+  }
+}
+const pointPlan = (operation, point_ids, active_point_ids) => ({ plan: {
+  ...plan('e'.repeat(64)).plan, operation, point_ids, active_point_ids, shared_files: ['src/common.c'],
+  affected_case_keys: point_ids.map(id => 'case-' + id),
+} })
+const openPoints = async (state, click, points) => {
+  state.tasks[0].point_state = points
+  await click('', '[aria-label=刷新执行工作台]')
+  await click('桩点变更', '[role=tab]')
+}
+
+versionTest('同文件桩点单选撤回展示共享与保留范围，回执切换到新版本，重新构建前不允许带旧包核验',
+  async ({ state, click, panel, find, tick, button, act }) => {
+    const row = state.tasks[0]
+    const points = pointState(row.latest_pushed_build.build_id)
+    const request = { ...rollback('run-a'), operation: 'withdraw', point_ids: ['read'] }
+    const keep = ['write', 'link']
+    const progress = { build_id: 'partial', status: 'composing', operation: 'withdraw', point_ids: ['read'] }
+    state.post = body => {
+      if (!body.confirm_token) return pointPlan('withdraw', ['read'], keep)
+      row.latest_rollback = progress
+      state.progress = progress
+      return { progress }
+    }
+    await openPoints(state, click, points)
+    assert.match(panel(), /读超时.*共享.*写失败.*共享.*链路异常/)
+    await click('', '[aria-label="查看原始文件变更 读超时"]')
+    assert.match(find('.iw-focus').textContent, /原始补丁.*read\.c/)
+    await click('返回桩点')
+    await click('', '[aria-label="撤回桩点 读超时"]')
+    assert.match(panel(), /确认撤回 1 个桩点.*读超时.*保留桩点.*写失败、链路异常.*共享代码.*common\.c.*case-read.*个人修改/)
+    assert.deepEqual(state.posts, [request])
+    await click('确认撤回并推送')
+    assert.deepEqual(state.posts[1], { ...request, confirm_token: 'e'.repeat(64) })
+    assert.match(panel(), /正在重新合成/)
+    progress.status = 'pushing'
+    await tick()
+    assert.match(panel(), /正在推送撤回提交/)
+    progress.status = 'pushed'
+    row.latest_pushed_build = { build_id: 'partial', status: 'pushed', created_at: '2026-02-02T00:00:00Z' }
+    row.point_state = pointState('partial', keep, true)
+    await tick()
+    assert.match(panel(), /当前 2.*已撤回 1.*待重新构建/)
+    assert.equal(find('[aria-label="恢复桩点 读超时"]').disabled, false)
+    await click('待重新构建', '.iw-rebuild')
+    assert.match(panel(), /需重新构建.*可核验 2.*case-read/)
+    await click('构建产物', '.iw-menu button')
+    assert.equal(button('选择核验环境'), undefined)
+    state.post = body => {
+      row.build = body.build
+      row.point_state.requires_rebuild = false
+      return { task: row }
+    }
+    assert.equal(find('.iw-register button').disabled, true)
+    await enter(act, find('.iw-register input'), '  io-read-off.tgz  ')
+    await click('登记新包', '.iw-register button')
+    assert.deepEqual(state.posts.at(-1), { ...scope, run_id: row.run_id, task_id: row.id, action: 'verify', build_id: 'partial',
+      build: { build_id: 'partial', package_id: 'io-read-off.tgz', package_sha256: '' } })
+    assert.equal(find('.iw-register'), null)
+    assert.match(panel(), /人工登记.*io-read-off.tgz/)
+    await click('选择核验环境')
+    assert.equal(state.live[0].taskBuildId, 'partial')
+    assert.equal(state.live[0].caseKeys, undefined)
+    assert.equal(state.live[0].faultInjectionBuildId, undefined)
+  })
+
+versionTest('批量选择只允许同状态桩点，取消不会推送，恢复使用所选编号',
+  async ({ state, click, act, panel, find }) => {
+    const points = pointState('build-run-a', ['read', 'link'], true)
+    state.post = body => body.confirm_token ? { progress: state.progress = {
+      status: 'failed', build_id: 'rejected', operation: 'restore', point_ids: ['write'], error: '个人修改冲突',
+    } } : pointPlan(body.operation, body.point_ids, body.operation === 'withdraw' ? [] : ids)
+    await openPoints(state, click, points)
+    const check = name => find('[aria-label="选择桩点 ' + name + '"]')
+    await act(async () => check('读超时').click())
+    assert.equal(check('写失败').disabled, true)
+    assert.equal(find('[aria-label="撤回桩点 链路异常"]').disabled, true)
+    await act(async () => check('链路异常').click())
+    await click('预览撤回 · 2')
+    assert.match(panel(), /确认撤回 2 个桩点.*保留 0 个桩点/)
+    assert.deepEqual(state.posts, [{ ...rollback('run-a'), operation: 'withdraw', point_ids: ['read', 'link'] }])
+    await click('取消')
+    await click('取消选择')
+    await click('', '[aria-label="恢复桩点 写失败"]')
+    assert.match(panel(), /确认恢复 1 个桩点.*写失败.*保留 3 个桩点/)
+    await click('确认恢复并推送')
+    assert.match(panel(), /恢复未完成.*个人修改冲突/)
+    assert.deepEqual(state.posts[2], { ...rollback('run-a'), operation: 'restore', point_ids: ['write'], confirm_token: 'e'.repeat(64) })
+    await click('返回桩点')
+    assert.match(panel(), /当前 2.*已撤回 1/)
+  })
+
+versionTest('全部撤回后保留批量恢复入口，预览与选择不符时不允许确认',
+  async ({ state, click, act, panel, find, button }) => {
+    state.tasks[0].latest_rollback = state.progress = { build_id: 'fully-removed', status: 'pushed', created_at: '2026-02-02T00:00:00Z' }
+    await openPoints(state, click, pointState('fully-removed', [], true))
+    assert.match(panel(), /当前 0.*已撤回 3/)
+    state.post = () => plan('f'.repeat(64))
+    await click('', '[aria-label="恢复桩点 写失败"]')
+    assert.match(panel(), /范围与预览不一致/)
+    assert.equal(button('确认恢复并推送'), undefined)
+    state.post = body => pointPlan(body.operation, body.point_ids, body.point_ids)
+    for (const name of ['读超时', '写失败']) await act(async () => find('[aria-label="选择桩点 ' + name + '"]').click())
+    await click('预览恢复 · 2')
+    assert.match(panel(), /确认恢复 2 个桩点.*读超时、写失败/)
+    assert.deepEqual(state.posts[1], { ...rollback('run-a'), operation: 'restore', point_ids: ['read', 'write'] })
+  })
+
+versionTest('旧任务缺少归属时禁用单点和批量操作，始终保留整任务撤回',
+  async ({ state, click, find, panel }) => {
+    await openPoints(state, click, { ...pointState('build-run-a'), supported: false, reason: '仅支持整任务撤回' })
+    assert.match(panel(), /仅支持整任务撤回/)
+    assert.ok(find('[aria-label="撤回桩点 读超时"]').disabled)
+    assert.ok(find('[aria-label="选择桩点 读超时"]').disabled)
+    state.post = () => plan('b'.repeat(64))
+    await click('版本管理', '[role=tab]')
+    await click('预览撤回范围')
+    assert.deepEqual(state.posts, [rollback('run-a')])
+  })
+
+versionTest('跨 Run 切换时丢弃迟到的桩点预览，整任务撤回后可直接切至桩点恢复',
+  async ({ state, click, act, panel, button }) => {
+    const delayed = Promise.withResolvers()
+    const b = state.tasks[1]
+    b.latest_rollback = state.progress = { build_id: 'removed-b', status: 'pushed', created_at: '2026-02-02T00:00:00Z' }
+    b.point_state = pointState('removed-b', [], true)
+    state.post = body => body.run_id === 'run-a' ? delayed.promise : pointPlan('restore', ['link'], ['link'])
+    await openPoints(state, click, pointState('build-run-a'))
+    await click('', '[aria-label="撤回桩点 读超时"]')
+    await click('', '.ed-pick')
+    await click('写入重试', '.ed-menu button')
+    await click('版本管理', '[role=tab]')
+    await click('选择桩点恢复')
+    await click('', '[aria-label="恢复桩点 链路异常"]')
+    await act(async () => delayed.resolve(pointPlan('withdraw', ['read'], ['write', 'link'])))
+    assert.match(panel(), /确认恢复 1 个桩点.*链路异常/)
+    assert.equal(button('确认撤回并推送'), undefined)
+    assert.deepEqual(state.posts, [
+      { ...rollback('run-a'), operation: 'withdraw', point_ids: ['read'] },
+      { ...rollback('run-b'), operation: 'restore', point_ids: ['link'] },
+    ])
+  })
+
+versionTest('登记新包仅绑定当前桩点版本，拒绝无效校验值，支持只填 SHA-256 且不写入核验结果',
+  async ({ state, click, act, panel, find, button }) => {
+    const row = state.tasks[0]
+    row.point_state = pointState('unrelated', ['read'], true)
+    await click('', '[aria-label=刷新执行工作台]')
+    await click('内网构建', '[role=tab]')
+    await click('构建产物', '.iw-menu button')
+    assert.equal(button('登记新包'), undefined)
+    assert.equal(button('选择核验环境'), undefined)
+    row.point_state.build_id = row.latest_pushed_build.build_id
+    await click('', '[aria-label=刷新执行工作台]')
+    await enter(act, find('.iw-register label:last-of-type input'), 'ABC')
+    assert.equal(find('.iw-register button').disabled, true)
+    assert.match(panel(), /64 位十六进制/)
+    await enter(act, find('.iw-register label:last-of-type input'), 'F'.repeat(64))
+    assert.deepEqual(state.posts, [])
+    state.post = body => {
+      row.point_state.requires_rebuild = false
+      row.build = body.build
+      return { task: row }
+    }
+    await click('登记新包', '.iw-register button')
+    assert.deepEqual(state.posts, [{ ...scope, action: 'verify', run_id: 'run-a', task_id: row.id, build_id: 'build-run-a',
+      build: { build_id: 'build-run-a', package_id: '', package_sha256: 'f'.repeat(64) } }])
+    assert.match(panel(), /人工登记.*f{64}/)
+    assert.ok(button('选择核验环境'))
+    assert.equal(button('登记新包'), undefined)
   })

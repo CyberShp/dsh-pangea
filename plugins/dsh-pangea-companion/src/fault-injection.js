@@ -1,5 +1,6 @@
 import { checkResults, matchCounter } from './request-evidence.js'
 import { openSyncStore, prepareSync, publicationParents, verifyDelivery } from './fault-injection-sync.js'
+import { pointOwnership, pointManifest, annotateMarkers, indexPointVersions, pointState, selectPointEdits } from './fault-injection-points.js'
 import { rollbackInjection } from './fault-injection-rollback.js'
 import { patchPreview, replacementPreview } from './fault-injection-preview.js'
 import { repositoryOperation } from './repositories/operations.js'
@@ -1192,7 +1193,8 @@ export function injectionPrompt({ record, inputPath, outputPath, compactInput = 
     '空文件（零字节/空 base64 字符串）是合法的原始快照，必须与字段不存在、备份损坏分开判定，不能用字符串 truthiness 判断备份是否存在。覆盖正常存在、原本不存在、原本为空三种恢复基线。登录等资源分配调用前持久化本轮唯一所有权标识；获得凭据后立即落盘，先于任何后续身份探测或断言。后续探测失败或调用结果未知时，也要能按本轮唯一标识回收并核验；不能把“尚未登记 token”当作“未创建会话”而报告成功。',
     '核对运行时库的真实数据形状：数据库驱动默认 tuple 行不能直接 dict(row)，需显式字典行工厂或按列名转换；不能仅凭语法检查推断运行成功。控制开关与次数必须严格校验类型，字符串 false 等非布尔值不能因 truthy 被当作启用；异常或不完整控制数据默认禁用。',
     '交付契约 v3：顶层必须包含 delivery:{mode:"product_package"|"unit_test", build_requirement:string, replace_files:[{artifact:string, kind:"static_lib"|"shared_lib"|"kernel_module"|"executable"|"script"|"other", source_files:[string], build_evidence:string, post_replace_action:string}], marker_strings:[string], artifact_verify:[string]}。其中 marker_strings 为编入目标产物的唯一字面量（如命中日志标识、diagnose 子命令名或控制文件名），必须逐字出现在 edits[].after 中；replace_files 必须覆盖本次修改的全部业务源码文件。',
-    'JSON 结构：{summary:string, delivery:{mode,build_requirement,replace_files:[{artifact,kind,source_files:[string],build_evidence,post_replace_action}],marker_strings:[string],artifact_verify:[string]}, points:[{id,case_keys:[string],repo_id,path,symbol,action,trigger,trigger_scope:{current_input:string,excluded_inputs:[string]},times,enable,disable,observe,cleanup,depends_on:[id],exclusive_with:[id]}], profiles:[{case_key,point_ids:[id],safety:{setup:[string],negative_steps:[string],negative_point_ids:[id],cleanup:[string],cleanup_verify:[string]},steps:[string]}], edits:[{repo_id,path,before:string|null,after:string}], limitations:[string]}。',
+    'JSON 结构：{summary:string, delivery:{mode,build_requirement,replace_files:[{artifact,kind,source_files:[string],build_evidence,post_replace_action}],marker_strings:[string],artifact_verify:[string]}, points:[{id,case_keys:[string],repo_id,path,symbol,action,trigger,trigger_scope:{current_input:string,excluded_inputs:[string]},times,enable,disable,observe,cleanup,depends_on:[id],exclusive_with:[id]}], profiles:[{case_key,point_ids:[id],safety:{setup:[string],negative_steps:[string],negative_point_ids:[id],cleanup:[string],cleanup_verify:[string]},steps:[string]}], edits:[{repo_id,path,point_ids:[id],before:string|null,after:string}], limitations:[string]}。',
+    '为支持独立撤回，edits 每一项都要填写 point_ids。每个桩点必须在声明的 repo_id/path 有独立的修改，只列自身 id；同文件也要逐桩拆分，不要把多处逻辑合成整文件替换。共用函数、声明、构建接入各写一项，列全所有依赖者 id。每条独立修改须使用未打桩原文作为唯一锚点。桩点依赖写入 depends_on。',
     'case_key 必须逐字使用输入的 case_key。points/profiles 是业务说明；edits 才是实际修改。before 为当前文件中唯一出现的原文，after 为替换内容；新增文件 before=null。path 为仓库相对路径。不要包含 .git 文件，不删除文件。',
     'profiles 必须与输入 case_keys 一一对应：总数相同、case_key 集合相同且每个 case_key 只出现一次；同一用例的多轮场景合并在同一个 profile.steps 中，steps 数组每个元素都必须是非空的可执行命令或 # 注释行（禁止放入空字符串 "" 或纯空白元素，分节请用 # 注释），给出能直接执行的启用、关闭及命中检查方法，变量先定义后使用，不用伪命令或“同上”。',
     '宿主会将同一 profile.steps 按顺序原样拼入头部带 set -euo pipefail 的单个 bash 脚本执行，并需兼容 macOS 默认 bash 3.2（UTF-8/C.UTF-8）：禁止 declare -A、mapfile/readarray、|&、${var,,} 等 Bash 4+ 语法；变量紧邻中文或非 ASCII 标点时必须写作 ${VAR}；严禁把缺少末尾换行的数据交给 read（如 curl 应用 code=$(curl -sS -o "$body_file" -w \'%{http_code}\' ...) 分离响应体与状态码，或用 read -r var || [[ -n "$var" ]]）；pipefail 下“无匹配”断言用 ! grep -q；内嵌 Python 用 True/False/None，SQL 聚合遵守 GROUP BY，关键断言失败须非零退出。',
@@ -1479,6 +1481,11 @@ function buildProgress(build) {
   return progress
 }
 
+function pointFields({ run_id, task_id, result_sha256, point_manifest, active_point_ids, point_revision, affected_case_keys }) {
+  return { run_id, task_id, ...(point_manifest && { point_manifest, result_sha256 }),
+    ...(active_point_ids && { active_point_ids, point_revision, affected_case_keys }) }
+}
+
 function buildSummaryForTask(build) {
   if (!build || build.status === 'unreadable') return null
   const branch = [...new Set((build.repositories || []).map(repo => repo.remote_branch || repo.personal_branch).filter(Boolean))].join('、')
@@ -1498,7 +1505,8 @@ function buildSummaryForTask(build) {
 
 function taskSummary(task, { latestBuild = null, latestPushedBuild = null, overview = false } = {}) {
   if (task.status === 'unreadable') return task
-  const latest = latestBuildVerifications(task, latestPushedBuild?.build_id)
+  const latest = task.point_state?.revised && !task.point_state.active_point_ids.length
+    ? new Map() : latestBuildVerifications(task, latestPushedBuild?.build_id)
   const verified = [...latest.values()].filter(isVerifiedExecution)
   const repoIds = (task.repositories || []).length
     ? task.repositories.map(repo => repo.repo_id)
@@ -1506,10 +1514,13 @@ function taskSummary(task, { latestBuild = null, latestPushedBuild = null, overv
   const common = {
     id: task.id, run_id: task.run_id, name: task.name || task.cases?.[0]?.title || '', status: task.status, ...taskFailure(task),
     created_at: task.created_at, updated_at: task.updated_at,
-    case_count: task.case_keys?.length ?? 0, point_count: task.result?.points?.length ?? 0,
+    ...(task.point_state && { point_state: task.point_state }),
+    case_count: task.point_state?.revised ? task.point_state.eligible_case_keys.length : task.case_keys?.length ?? 0,
+    point_count: task.point_state?.revised ? task.point_state.active_point_ids.length : task.result?.points?.length ?? 0,
     repo_ids: repoIds,
     result_saved: Boolean(task.result_saved),
-    includable: Boolean(task.result_saved && task.generation_complete !== false && ['ready', 'pushed'].includes(task.status)),
+    includable: Boolean(task.result_saved && task.generation_complete !== false && ['ready', 'pushed'].includes(task.status) &&
+      (!task.point_state?.revised || task.point_state.active_point_ids.length)),
     passed_count: verified.filter(item => item.result === 'passed').length,
     verified_count: verified.length,
     infra_error_count: [...latest.values()].filter(item => item.execution_status === 'infra_error').length,
@@ -1590,7 +1601,7 @@ export class FaultInjectionService {
   async save(directory, record) {
     record.updated_at = new Date().toISOString()
     // Derived projections must not become stale snapshots when a detail record is saved.
-    const { latest_attempt, latest_rollback, failure_reason, ...persisted } = record
+    const { latest_attempt, latest_rollback, point_state, failure_reason, ...persisted } = record
     if (Array.isArray(record.activity)) persisted.activity = record.activity.map(safeActivityEvent).filter(Boolean)
     await writeTaskStoreFile(path.join(directory, 'task.json'), JSON.stringify(persisted, null, 2) + '\n')
   }
@@ -1660,9 +1671,9 @@ export class FaultInjectionService {
           return {
             id: build.id, status: build.status, created_at: build.created_at, updated_at: build.updated_at,
             progress: buildProgress(build),
-            ...(build.rollback && { rollback: { run_id: build.rollback.run_id, task_id: build.rollback.task_id },
+            ...(build.rollback && { rollback: { ...pointFields(build.rollback), operation: build.rollback.operation, point_ids: build.rollback.point_ids },
               ...(build.error && { error: build.error }) }),
-            items: (build.items || []).map(({ run_id, task_id }) => ({ run_id, task_id })),
+            items: (build.items || []).map(pointFields),
             repositories: (build.repositories || []).map(({ repo_id, commit, personal_branch, remote_branch }) =>
               ({ repo_id, commit, personal_branch, remote_branch })),
           }
@@ -1681,17 +1692,18 @@ export class FaultInjectionService {
   }
   #indexBuilds(builds, overview = false) {
     const latestAny = new Map(), latestPushed = new Map(), pushedBuilds = new Map()
-    const latestAttempt = new Map(), latestRollback = new Map()
+    const latestAttempt = new Map(), latestRollback = new Map(), versions = new Map()
     for (const build of builds) {
       const summary = buildSummaryForTask(build)
       if (!summary) continue
       const { error, pipeline_url, ...identity } = summary
       const attempt = { ...identity, ...(overview ? build.progress : buildProgress(build)) }
-      // A rollback targets a task that is deliberately absent from the new composition.
-      // Keep the receipt separate from that task's published verification versions.
+      indexPointVersions(build, versions)
+      // Full removal has no live item. Partial changes also create a new verification version.
       if (id(build.rollback?.run_id) && id(build.rollback?.task_id)) {
         const key = `${build.rollback.run_id}\0${build.rollback.task_id}`
-        if (newerAttempt(attempt, latestRollback.get(key))) latestRollback.set(key, { ...attempt, ...(error && { error }) })
+        if (newerAttempt(attempt, latestRollback.get(key))) latestRollback.set(key, { ...attempt, operation: build.rollback.operation,
+          point_ids: build.rollback.point_ids, ...(error && { error }) })
       }
       if (!overview && build.activity?.length) attempt.activity = build.activity
       for (const item of Array.isArray(build.items) ? build.items : []) {
@@ -1706,7 +1718,7 @@ export class FaultInjectionService {
         }
       }
     }
-    return { builds, latestAny, latestPushed, pushedBuilds, latestAttempt, latestRollback }
+    return { builds, latestAny, latestPushed, pushedBuilds, latestAttempt, latestRollback, versions }
   }
   async collectRecordedInjectionCommits(dataRoot, repoId, { includeRestore = false, limit = 64 } = {}) {
     const root = await realpath(dataRoot)
@@ -1814,6 +1826,7 @@ export class FaultInjectionService {
     record.latest_attempt = index.latestAttempt?.get(taskKey) || null
     if (index.latestRollback?.has(taskKey)) record.latest_rollback = index.latestRollback.get(taskKey)
     record.pushed_builds = index.pushedBuilds?.get(taskKey) || []
+    record.point_state = pointState(record, index.versions?.get(taskKey))
     return { ...record, ...taskFailure(raw) }
   }
   async list(dataRoot, runId, { buildIndex = null } = {}) {
@@ -1872,12 +1885,13 @@ export class FaultInjectionService {
         const row = await this.summaries.read(path.join(directory, 'task.json'), async () => {
           const task = await this.#readTaskRecord(dataRoot, runId, taskId, directory, { overview })
           if (typeof task.status !== 'string' || !task.status || task.status === 'unreadable') throw serviceError('记录不可读')
+          task.point_state = pointState(task, index.versions.get(taskKey), false)
           const summary = taskSummary(task, { latestPushedBuild, overview })
           if (typeof summary.name !== 'string' || summary.repo_ids.some(id => id != null && typeof id !== 'string')) {
             throw serviceError('记录不可读')
           }
           return { ...summary, generation_complete: task.generation_complete }
-        }, { revision: latestPushedBuild?.build_id, active: () => this.active.has(this.key(dataRoot, runId, taskId)) })
+        }, { revision: index.versions.get(taskKey)?.build_id || latestPushedBuild?.build_id, active: () => this.active.has(this.key(dataRoot, runId, taskId)) })
         // Legacy files may have landed independently of task.json. Recheck
         // presence on refresh, without hashing the full result on the list page.
         const { generation_complete, ...summary } = row
@@ -2399,7 +2413,11 @@ export class FaultInjectionService {
     for (const notice of collectConsistencyNotices(generated, record)) {
       if (!record.notices.includes(notice)) record.notices.push(notice)
     }
-    record.result = { ...generated }; delete record.result.edits
+    record.point_ownership = pointManifest(generated)
+    if (!record.point_ownership.supported) record.notices.push(record.point_ownership.reason)
+    record.result = { ...generated, points: structuredClone(generated.points) }
+    annotateMarkers(record.result)
+    delete record.result.edits
     addActivity(record, 'validating', 'done', '检查打桩结果')
     await this.save(directory, record)
     if (record.reused_from && !isRevalidate) {
@@ -2670,7 +2688,18 @@ export class FaultInjectionService {
     if (!Array.isArray(parsed?.edits) || !parsed.edits.length) {
       throw serviceError(`打桩任务「${record.name || record.id}」结果文件不包含代码修改`)
     }
-    return { record, edits: parsed.edits, resultSha256: actualSha }
+    return { record, result: parsed, ownership: pointOwnership(parsed), edits: parsed.edits, resultSha256: actualSha }
+  }
+  async loadBuildSelection(dataRoot, item, retry = false) {
+    const task = await this.loadAndValidateBuildTask(dataRoot, item)
+    const state = task.record.point_state
+    if (retry && JSON.stringify(item.active_point_ids) !== JSON.stringify(state?.revised ? state.active_point_ids : undefined)) {
+      throw serviceError('桩点选择已变化，请重新合成出包', 409)
+    }
+    if (!state?.revised) return task
+    if (state.active_point_ids.length === 0) throw serviceError('该任务已全部撤回，请先在桩点变更中恢复', 409)
+    if (!state.supported || task.record.result_sha256 !== task.resultSha256) throw serviceError('桩点归属或补丁已变化，请重新核对', 409)
+    return selectPointEdits(task, state.active_point_ids)
   }
   // Rollback and ordinary publication must resolve identical overlaps (including CMake).
   async composeInjectionTree({ build, buildDir, repo, checkout, baseCommit, loadedTasks, opSignal }) {
@@ -2808,7 +2837,7 @@ export class FaultInjectionService {
         restoreBaseline = build.restore_baseline === true
         loadedTasks = []
         for (const item of build.items || []) {
-          loadedTasks.push(await this.loadAndValidateBuildTask(dataRoot, item))
+          loadedTasks.push(await this.loadBuildSelection(dataRoot, item, true))
         }
       } else if (input.restore_baseline === true) {
         if (Array.isArray(input.items) && input.items.length) throw serviceError('恢复干净基线模式不能同时包含打桩任务')
@@ -2822,7 +2851,7 @@ export class FaultInjectionService {
         if (new Set(itemKeys).size !== itemKeys.length) throw serviceError('出包任务列表中包含重复项')
         const unsorted = []
         for (const item of rawItems) {
-          unsorted.push(await this.loadAndValidateBuildTask(dataRoot, item))
+          unsorted.push(await this.loadBuildSelection(dataRoot, item))
         }
         loadedTasks = unsorted.sort((a, b) =>
           String(a.record.created_at || '').localeCompare(String(b.record.created_at || ''))
@@ -2929,6 +2958,8 @@ export class FaultInjectionService {
             name: entry.record.name || entry.record.cases?.[0]?.title || entry.record.id,
             created_at: entry.record.created_at,
             result_sha256: entry.resultSha256,
+            ...(entry.ownership.supported && { point_manifest: pointManifest(entry.result) }),
+            ...(entry.activeIds && { active_point_ids: entry.activeIds, point_revision: true }),
           })),
           repositories: targetRepoIds.map(repoId => {
             const cfg = repoConfigs.get(repoId)
@@ -2983,7 +3014,7 @@ export class FaultInjectionService {
       operation.done = published.then(async () => {
         try {
           const signal = controller.signal
-          const inputs = hash(JSON.stringify(loadedTasks.map(task => task.resultSha256)))
+          const inputs = hash(JSON.stringify(loadedTasks.map(task => task.activeIds ? [task.resultSha256, task.activeIds] : task.resultSha256)))
           // Phase A: compose clean detached baseline + apply selected tasks' edits per repository
           let firstFailure
           for (const repo of build.repositories) {
@@ -3084,6 +3115,17 @@ export class FaultInjectionService {
           delete build.remote_diverged_commits
           await this.saveBuild(buildDir, build)
           await this.branchExclusive(build, async lockSignal => {
+            // A queued build may have loaded its edits before a point operation
+            // took the same lock. Re-read membership before *any* publication.
+            if (loadedTasks.some(t => t.ownership.supported)) {
+              const { versions } = await this.taskBuildIndex(dataRoot)
+              for (const task of loadedTasks) {
+                if (!task.ownership.supported) continue
+                const version = versions.get(task.record.run_id + '\0' + task.record.id)
+                if (JSON.stringify(version?.active_point_ids) !== JSON.stringify(task.activeIds))
+                  throw serviceError('合成期间桩点选择已变化，请按最新桩点重新出包', 409)
+              }
+            }
             const msgFile = path.join(buildDir, 'commit-message.txt')
             await writeFile(msgFile, desiredMessage, 'utf8')
             // Pass 1: verify settings, fetch remote head, reconcile or synthesize commit-tree for every unfinished repository
@@ -3257,6 +3299,10 @@ export class FaultInjectionService {
       }
       const commits = selectedBuild?.commits?.length ? selectedBuild.commits : legacyCommits
       const buildId = selectedBuild?.build_id || null
+      if (!sourceVerifyId && record.point_state?.revised && (buildId !== record.point_state.build_id ||
+        !record.point_state.active_point_ids.length)) {
+        throw serviceError('该构建已失效，请重新选择当前有效桩点对应的构建', 409)
+      }
       const sameBuild = Boolean(buildId ? record.build?.build_id === buildId : !record.build?.build_id)
       const recordedForBuild = buildId
         ? (record.build_metadata?.[buildId]
@@ -3281,6 +3327,12 @@ export class FaultInjectionService {
       }
       if (input.verification) {
         const value = input.verification
+        if (record.point_state?.revised && (!sourceVerifyId || record.point_state.build_id === buildId)) {
+          if (record.point_state.build_id !== buildId || !record.point_state.eligible_case_keys.includes(value.case_key))
+            throw serviceError('本次桩点变更后，该构建或用例已失效，请使用有效桩点重新核验', 409)
+          if (!buildSnapshot.package_id.trim() && !/^[0-9a-f]{64}$/i.test(buildSnapshot.package_sha256))
+            throw serviceError('桩点已变更，请先登记新构建的包标识或 SHA-256', 409)
+        }
         if (!record.case_keys.includes(value.case_key) || !['not_run', 'passed', 'failed', 'not_triggered'].includes(value.result)) throw serviceError('验证用例或结果无效')
         const executionStatus = ['completed', 'infra_error', 'not_run'].includes(value.execution_status)
           ? value.execution_status

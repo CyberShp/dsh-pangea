@@ -3,6 +3,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { latestDelivery, mergedTree, openSyncStore, snapshot } from './fault-injection-sync.js'
 import { readRepositorySettings } from './repositories/git-source.js'
+import { changePoints, pointManifest, selectPointEdits } from './fault-injection-points.js'
 import { resolveCommitMessage } from './fault-injection-candidates.js'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -44,7 +45,7 @@ async function openRepository(service, dataRoot, repo, signal) {
 
 // The latest *reachable* composition, not the last selected checkboxes, owns
 // the stubs. Verify both its recorded membership and exact result bytes.
-async function membership(service, dataRoot, ctx, target, tasks, unchanged) {
+async function membership(service, dataRoot, ctx, target, tasks, unchanged, change) {
   const repoId = ctx.sync.repo_id
   const records = await service.collectRecordedInjectionCommits(dataRoot, repoId, { includeRestore: true, limit: Infinity })
   const previous = await latestDelivery(ctx, records, { includeRestore: true })
@@ -65,36 +66,79 @@ async function membership(service, dataRoot, ctx, target, tasks, unchanged) {
     const competingTip = await latestDelivery(ctx, [previous, ...competing], { includeRestore: true })
     if (competingTip !== previous) throw reject(repoId + '：当前提交被其他任务复用，无法单独分离桩点')
   }
-  if (delivery.rollback && key(delivery.rollback) === key(target) && delivery.rollback.result_sha256 === target.result_sha256) {
+  const previousAction = delivery.rollback && key(delivery.rollback) === key(target) &&
+    delivery.rollback.result_sha256 === target.result_sha256
+  if (previousAction && !change && !delivery.rollback.active_point_ids?.length) {
     // A multi-repository push is not atomic. Resume only repositories whose
     // rollback has not reached the remote. Never publish a second inverse.
     return { original, already: true }
   }
-  if (!original.applied?.some(item => key(item) === key(target))) {
+  const dormant = [...(original.dormant || [])]
+  // A later ordinary package may contain only the other tasks. Recover an
+  // inactive selection only from its proven withdrawal in this branch's history.
+  if (target.operation === 'restore' && !change.before.length && !delivery.restore_baseline &&
+      ![...(original.applied || []), ...dormant].some(item => key(item) === key(target))) {
+    const version = tasks.get(key(target)).record.point_state
+    const removed = version?.build_id && await latestDelivery(ctx,
+      records.filter(record => record.source_id === version.build_id), { includeRestore: true })
+    if (removed) {
+      const receipt = await service.readBuild(dataRoot, removed.source_id)
+      const old = receipt.repositories.find(row => row.repo_id === repoId && row.commit === removed.commit)
+      const prior = old?.dormant?.find(item => key(item) === key(target))
+      if (old?.remote_branch === original.remote_branch && old.personal_branch === original.personal_branch &&
+          receipt.status === 'pushed' && receipt.rollback && key(receipt.rollback) === key(target) &&
+          prior?.active_point_ids?.length === 0 && prior.result_sha256 === target.result_sha256) dormant.push(prior)
+    }
+  }
+  const scope = [...(original.applied || []), ...dormant]
+  if (original.composition_order) {
+    const order = new Map(original.composition_order.map((id, index) => [id, index]))
+    scope.sort((a, b) => (order.get(key(a)) ?? scope.length) - (order.get(key(b)) ?? scope.length))
+  }
+  if (!scope.some(item => key(item) === key(target))) {
     throw reject(repoId + '：当前个人分支的有效出包中没有此任务，已停止撤回')
   }
   const entries = []
-  for (const applied of original.applied) {
-    const item = [...(delivery.items || []), ...(delivery.preserved_partial || [])].find(candidate => key(candidate) === key(applied))
+  for (const applied of scope) {
+    const item = dormant.includes(applied) ? applied :
+      [...(delivery.items || []), ...(delivery.preserved_partial || [])].find(candidate => key(candidate) === key(applied))
     if (!item || entries.some(row => key(row.item) === key(item))) throw reject(repoId + '：出包任务清单不完整或重复')
     if (!tasks.has(key(item))) tasks.set(key(item), await service.loadAndValidateBuildTask(dataRoot, item))
-    const task = tasks.get(key(item))
-    if (item.result_sha256 !== task.resultSha256) throw reject(repoId + '：历史任务补丁已变化，不能安全撤回')
-    const files = [...new Set(task.edits.filter(edit => edit.repo_id === repoId).map(edit => edit.path))].sort()
-    if (!files.length || digest(files) !== digest([...(applied.files || [])].sort())) throw reject(repoId + '：任务文件清单不一致')
+    const raw = tasks.get(key(item))
+    if (item.result_sha256 !== raw.resultSha256) throw reject(repoId + '：历史任务补丁已变化，不能安全撤回')
+    const task = selectPointEdits(raw, item.active_point_ids)
+    const local = entry => entry.edits.filter(edit => edit.repo_id === repoId)
+    if (change && key(item) === key(target)) {
+      const expected = selectPointEdits(raw, change.before)
+      if (digest(local(task)) !== digest(local(expected)) &&
+          !(previousAction && delivery.status !== 'pushed' && digest(local(task)) === digest(local(change.selected)) &&
+            digest(delivery.rollback.active_point_ids) === digest(target.active_point_ids))) throw stale()
+    }
+    const files = [...new Set(local(task).map(edit => edit.path))].sort()
+    if ((!files.length !== dormant.includes(applied)) || digest(files) !== digest([...(applied.files || [])].sort()))
+      throw reject(repoId + '：任务文件清单不一致')
     entries.push({ item, task, files })
   }
   return { original, entries }
 }
 
-async function composeRollback(service, build, repo, ctx, target, membership, scratch, hooks) {
+async function composeRollback(service, build, repo, ctx, target, membership, scratch, hooks, change) {
   const { original, entries } = membership
   const { signal } = ctx
   const { repo_id: repoId } = repo
   const tip = ctx.sync.personal_commit
   const report = (name, state = 'running') => hooks.addActivity(build, 'composing', state, name, repoId)
-  const kept = entries.filter(row => key(row.item) !== key(target))
   const selected = entries.find(row => key(row.item) === key(target))
+  const localEdits = task => task.edits.filter(edit => edit.repo_id === repoId)
+  const replacement = change && { task: change.selected,
+    item: { ...selected.item, point_revision: true, active_point_ids: change.active_point_ids,
+      point_manifest: target.point_manifest, affected_case_keys: change.affected_case_keys },
+    files: [...new Set(localEdits(change.selected).map(edit => edit.path))] }
+  const next = entries.map(row => row === selected ? replacement : row).filter(Boolean)
+  const kept = next.filter(row => row.task.edits.length)
+  const before = localEdits(selected.task), after = change ? localEdits(change.selected) : []
+  const edits = before.filter(edit => !after.includes(edit)).concat(after.filter(edit => !before.includes(edit)))
+  const allowed = new Set(edits.map(edit => edit.path))
   const checkout = path.join(scratch, repoId)
   const run = (...args) => service.git(checkout, args, signal)
   const local = { ...ctx, run }
@@ -102,7 +146,8 @@ async function composeRollback(service, build, repo, ctx, target, membership, sc
   await hooks.cloneIsolatedCheckout(service.git, scratch, ctx.store, checkout, signal)
   // Hydrate only registered files. Keep the entire base tree in the scratch
   // index, including unchanged binaries and LFS pointers. Never edit source_path.
-  const files = [...new Set(entries.flatMap(row => row.files))]
+  const previousFiles = [...new Set(entries.flatMap(row => row.files))]
+  const files = [...new Set([...previousFiles, ...allowed])]
   // The synchronization base can contain later personal edits. Replaying
   // broad (whole-file) anchors must use the immutable original input instead.
   const base = original.composition_base || original.base_commit
@@ -125,12 +170,11 @@ async function composeRollback(service, build, repo, ctx, target, membership, sc
   }
   report('校验原始出包', 'done')
   report('保留其他桩点')
-  await run('--literal-pathspecs', 'restore', '--source=' + base, '--staged', '--worktree', '--', ...files)
+  if (previousFiles.length) await run('--literal-pathspecs', 'restore', '--source=' + base, '--staged', '--worktree', '--', ...previousFiles)
   const retained = await compose(kept)
   const changed = paths(await run('diff', '--no-renames', '--name-only', '-z', all.tree, retained.tree, '--'))
-  const sharedEdits = selected.task.edits.some(edit => edit.repo_id === repoId && edit.before != null &&
-    edit.before !== edit.after && !changed.includes(edit.path))
-  if (sharedEdits || !changed.length || changed.some(file => !selected.files.includes(file))) {
+  const sharedEdits = edits.some(edit => edit.before != null && edit.before !== edit.after && !changed.includes(edit.path))
+  if (sharedEdits || (!changed.length && edits.length) || changed.some(file => !allowed.has(file))) {
     throw reject(repoId + '：无法单独分离此任务的修改，已停止撤回')
   }
   report('保留其他桩点', 'done')
@@ -152,6 +196,11 @@ async function composeRollback(service, build, repo, ctx, target, membership, sc
     }
   }
   report('检查个人修改', 'done')
+  const dormant = next.filter(row => !row.files.length).map(row => row.item)
+  if (dormant.length) {
+    repo.dormant = dormant
+    repo.composition_order = next.map(row => key(row.item))
+  }
   Object.assign(repo, { applied: retained.applied, files: changed, base_commit: clean, tree,
     composition_base: base, composition_tree: retained.tree,
     removed_commit: original.commit, personal_commit: tip, remote_head: tip, sync_revision: ctx.revision })
@@ -164,6 +213,21 @@ export async function rollbackInjection(service, dataRoot, input, hooks) {
   if (execute && (typeof confirm_token !== 'string' || !/^[a-f0-9]{64}$/.test(confirm_token))) throw stale()
   const selected = await service.loadAndValidateBuildTask(dataRoot, { run_id, task_id })
   const target = { run_id, task_id, name: selected.record.name || task_id, result_sha256: selected.resultSha256 }
+  const scoped = input.operation !== undefined || input.point_ids !== undefined
+  if (scoped && (!['withdraw', 'restore'].includes(input.operation) || !Array.isArray(input.point_ids) || !input.point_ids.length))
+    throw reject('请指定桩点操作及非空桩点清单')
+  const restoring = input.operation === 'restore'
+  const state = selected.record.point_state
+  let change
+  if (scoped || (selected.ownership.supported && state)) {
+    if (state?.revised && !state.supported) throw reject(state.reason)
+    const before = state?.active_point_ids ?? selected.ownership.ids
+    if (!scoped && !before.length) throw reject('此任务已撤回，无需再次推送')
+    Object.assign(target, { operation: input.operation || 'withdraw',
+      ...(scoped && { point_ids: [...input.point_ids].sort() }), point_manifest: pointManifest(selected.result) })
+    change = { ...changePoints(selected, { active_point_ids: before }, target), before }
+    Object.assign(target, { active_point_ids: change.active_point_ids, affected_case_keys: change.affected_case_keys })
+  }
   const repos = []
   for (const repo_id of [...new Set(selected.edits.map(edit => edit.repo_id))].sort()) {
     if (typeof repo_id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo_id)) throw reject('仓库标识无效')
@@ -173,8 +237,10 @@ export async function rollbackInjection(service, dataRoot, input, hooks) {
       remote_branch: settings.remote_branch || settings.personal_branch, applied: [], failures: [], pushed: false })
   }
   const config = await service.readCommitDefaults(dataRoot)
-  const message = resolveCommitMessage({ ...config, summary: '撤回打桩 ' + target.name,
-    custom_message: 'revert: remove fault injection ' + task_id }, { id: task_id })
+  const label = restoring ? '恢复桩点' : scoped ? '撤回桩点' : '撤回打桩'
+  const message = resolveCommitMessage({ ...config, summary: label + ' ' + target.name,
+    custom_message: (restoring ? 'test: restore fault injection ' : 'revert: remove fault injection ') + task_id +
+      (scoped ? ' (' + target.point_ids.join(', ') + ')' : '') }, { id: task_id })
   if (!message.ok) throw reject(message.error)
   const build = { id: randomUUID(), created_at: new Date().toISOString(), status: 'composing',
     rollback: target, items: [], repositories: repos, notices: [], error: null, activity: [], commit_message: message.message }
@@ -194,14 +260,14 @@ export async function rollbackInjection(service, dataRoot, input, hooks) {
         signal.throwIfAborted()
         build.current_repository = repo.repo_id
         const ctx = await openRepository(service, dataRoot, repo, signal)
-        const members = await membership(service, dataRoot, ctx, target, tasks, unchanged)
+        const members = await membership(service, dataRoot, ctx, target, tasks, unchanged, change)
         identities.push([repo.source_path, ctx.revision, members.original.commit])
         if (members.already) continue
-        const plan = await composeRollback(service, build, repo, ctx, target, members, scratch, hooks)
+        const plan = await composeRollback(service, build, repo, ctx, target, members, scratch, hooks, change)
         for (const { item } of plan.kept) preserved.set(key(item), item)
         plans.push({ repo, ctx, ...plan })
       }
-      if (!plans.length) throw reject('此任务已撤回，无需再次推送')
+      if (!plans.some(plan => plan.repo.files.length)) throw reject('此任务已撤回或无法单独分离桩点，无需再次推送')
       build.repositories = plans.map(plan => plan.repo)
       // A multi-repository task can survive in repositories outside this
       // rollback. Keep its membership for future undo, without certifying a
@@ -215,12 +281,16 @@ export async function rollbackInjection(service, dataRoot, input, hooks) {
       }
       if (partial.length) build.preserved_partial = partial
       delete build.current_repository
-      const repositories = build.repositories.map(repo => ({
+      const repositories = build.repositories.filter(repo => repo.files.length).map(repo => ({
         repo_id: repo.repo_id, branch: repo.remote_branch, head: repo.personal_commit, files: repo.files,
       }))
       const token = digest([target, identities, repositories, build.items, partial, message.message,
         plans.map(({ repo, cleanTree }) => [repo.tree, cleanTree])])
-      if (!execute) return { confirm_token: token, repositories, preserved: [...preserved.values()].map(({ run_id, task_id, name }) =>
+      if (!execute) return { confirm_token: token, repositories,
+        ...(change && { operation: target.operation, point_ids: target.point_ids || change.before,
+          active_point_ids: change.active_point_ids, withdrawn_point_ids: change.withdrawn_point_ids,
+          shared_files: change.shared_files, affected_case_keys: change.affected_case_keys }),
+        preserved: [...preserved.values()].filter(item => key(item) !== key(target)).map(({ run_id, task_id, name }) =>
         ({ run_id, task_id, name })), commit_message: message.message }
       if (token !== confirm_token) throw stale()
       report('核对撤回范围', 'done')
@@ -235,6 +305,12 @@ export async function rollbackInjection(service, dataRoot, input, hooks) {
         if (fresh.revision !== ctx.revision) throw stale()
         await ctx.run('update-ref', 'refs/pangea/bases/' + repo.base_commit, repo.base_commit)
         report('核对个人分支', 'done', repo)
+        if (!repo.files.length) {
+          repo.commit = repo.personal_commit
+          repo.push_result = 'unchanged'
+          repo.pushed = true
+          continue
+        }
         const author = ['-c', 'commit.gpgsign=false']
         for (const [name, fallback] of [['user.name', 'PANGEA'], ['user.email', 'pangea@localhost']]) {
           let value
@@ -249,6 +325,7 @@ export async function rollbackInjection(service, dataRoot, input, hooks) {
       for (const { repo, ctx, run } of plans) {
         signal.throwIfAborted()
         build.current_repository = repo.repo_id
+        if (repo.push_result === 'unchanged') continue
         report('推送个人分支', 'running', repo)
         repo.push_result = 'unconfirmed'
         await save()
@@ -267,7 +344,7 @@ export async function rollbackInjection(service, dataRoot, input, hooks) {
         await save()
       }
       delete build.current_repository
-      report('撤回本次打桩', 'done')
+      report(restoring ? '恢复桩点' : scoped ? '撤回所选桩点' : '撤回本次打桩', 'done')
       build.status = 'pushed'
       await save()
       return build

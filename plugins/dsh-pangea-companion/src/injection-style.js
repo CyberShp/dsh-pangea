@@ -66,12 +66,53 @@ export const injectionStyle = `
 .ed-shell .iw-main .iw-desk .iw-caution { color:#9c3c2d; overflow-wrap:anywhere }
 .ed-shell .iw-main .iw-desk .iw-notice { padding:6px 10px; color:#7d4813; background:#fff1dc; margin-bottom:12px; font-size:13px }
 .ed-shell .iw-main .iw-desk select { border-radius:7px; padding:7px; color:inherit; background:white; border:1px solid var(--vd-line); margin:0 0 10px; max-width:100% }
+.ed-shell .iw-main .iw-panel.iw-point-panel { padding:0; overflow:hidden }
+.ed-shell .iw-main .iw-point-panel p { margin:8px 20px 14px; font-size:13px }
+.ed-shell .iw-main .iw-point-head { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-height:61px; padding:9px 15px 9px 20px }
+.ed-shell .iw-main .iw-point-head h3 { margin:0 5px 0 0 }
+.ed-shell .iw-main .iw-point-head>span { font-size:13px; color:var(--ed-quiet); margin-right:auto }
+.ed-shell .iw-main .iw-point-head button.iw-rebuild { color:#815019; background:#fff3e4 }
+.ed-shell .iw-main .iw-point-list { max-height:clamp(210px,43vh,520px); overflow-y:auto; scrollbar-width:thin }
+.ed-shell .iw-main .iw-point { display:grid; grid-template-columns:18px minmax(0,1.45fr) minmax(0,1fr) 70px 54px; align-items:center; gap:4px clamp(8px,1.6cqw,20px); padding:12px 16px 12px 20px; border-top:1px solid #e6edea }
+.ed-shell .iw-main .iw-point:hover { background:#f8fbfa }
+.ed-shell .iw-main .iw-point[data-picked=true] { background:#edf7f3; box-shadow:inset 3px 0 #187568 }
+.ed-shell .iw-main .iw-point input[type=checkbox] { margin:0; width:16px; height:16px; accent-color:var(--ed-green); cursor:pointer; padding:0 }
+.ed-shell .iw-main .iw-point input:disabled { cursor:default }
+.ed-shell .iw-main .iw-point-ident { display:flex; align-items:center; flex-wrap:wrap; gap:3px 7px; min-width:0 }
+.ed-shell .iw-main .iw-point-ident b { color:#193d37; font-weight:580; line-height:1.4; overflow-wrap:anywhere }
+.ed-shell .iw-main .iw-point-ident small { width:100%; margin:0; font-size:12px; line-height:1.5 }
+.ed-shell .iw-main .iw-point-ident .iw-shared { padding:1px 6px; display:inline-flex; align-items:center; gap:4px; border-radius:5px; background:#edf1f6; color:#465c71; font-size:12px }
+.ed-shell .iw-main button.iw-point-file { justify-content:flex-start; padding:6px; color:#4d635f; font:12px var(--ed-mono) }
+.ed-shell .iw-main .iw-point-file span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left }
+.ed-shell .iw-main .iw-point-state { display:flex; gap:6px; align-items:center; color:#687874; font-size:13px }
+.ed-shell .iw-main .iw-point-state:before { content:""; width:6px; height:6px; border-radius:100%; background:currentColor; opacity:.6 }
+.ed-shell .iw-main .iw-point-state[data-present=true] { color:#0d7057 }
+.ed-shell .iw-main .iw-point-state[data-present=true]:before { opacity:.9 }
+.ed-shell .iw-main .iw-point button.iw-point-action { color:#174c41; font-weight:570; border:1px solid var(--vd-line); background:white; padding:6px }
+.ed-shell .iw-main .iw-point button.iw-point-action:hover:not(:disabled) { background:#f1f9f5; border-color:#80ae9f }
+.ed-shell .iw-main .iw-back { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding-bottom:10px; font-size:12px; color:var(--ed-quiet) }
+.ed-shell .iw-main .iw-back button { padding:5px 8px; font-size:13px; color:var(--ed-green); background:#e0ede8 }
+.ed-shell .iw-main .iw-build-points { display:grid; gap:5px; padding:12px 14px; border-radius:8px; background:#eef6f3; margin:12px 0; font-size:13px; line-height:1.6; color:#34534d }
+.ed-shell .iw-main .iw-build-points b { font-weight:610 }
+.ed-shell .iw-main .iw-build-points summary { cursor:pointer }
+.ed-shell .iw-main .iw-build-points p { margin:0; font-size:13px; color:#815019 }
+.ed-shell .iw-main .iw-register { display:grid; gap:10px; font-size:13px; color:#34534d }
+.ed-shell .iw-main .iw-register label { display:grid; gap:5px; min-width:0 }
+.ed-shell .iw-main .iw-register input { width:100%; min-width:0; border:1px solid var(--vd-line); border-radius:7px; padding:8px 10px; font:inherit; color:var(--vd-ink); background:white; box-shadow:none; height:auto }
+.ed-shell .iw-main .iw-register .iw-bottom { margin-top:2px }
 @media (prefers-reduced-motion:no-preference) {
   .iw-main .iw-nav [aria-selected=true]:after { animation:iw-select .18s ease-out; transform-origin:left }
   .iw-main [role=tabpanel]>.ed-grid,.iw-main .iw-chain,.iw-main .iw-receipt h3 { animation:ed-event .18s ease-out }
   @keyframes iw-select { from { transform:scaleX(.25) } }
 }
 @container ed (max-width:680px) {
+  .ed-shell .iw-main .iw-point-head { padding:9px 12px }
+  .ed-shell .iw-main .iw-point { grid-template-columns:16px minmax(0,1fr) 61px 47px; padding:10px 12px }
+  .ed-shell .iw-main .iw-point-file { grid-area:2/2/3/5; justify-self:start; max-width:100% }
+  .ed-shell .iw-main button.iw-point-file { padding:2px 0 }
+  .ed-shell .iw-main .iw-point-ident .iw-shared { font-size:11px }
+  .ed-shell .iw-main .iw-point-ident b { font-size:13px }
+
   .ed-shell .iw-main .ed-grid { display:flex; flex-direction:column; gap:12px }
   .ed-shell .iw-main .ed-grid>* { width:100% }
   .ed-shell .iw-main .iw-menu,.ed-shell .iw-main .ed-stages { display:flex; overflow:auto; max-height:none; padding-bottom:3px }

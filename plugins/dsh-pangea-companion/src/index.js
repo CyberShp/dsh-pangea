@@ -38,7 +38,7 @@ import { ManualTopologyStore } from './execution/manual-topology.js'
 import { PangeaSshRuntime } from './execution/ssh.js'
 import { createSshMcpGateway } from './ssh-mcp.js'
 import { LiveVerificationService, createLiveVerificationRunner, createLiveSkillLearner, directRiskSummary } from './live-verification.js'
-import { casePointIds } from './verification-evidence.js'
+import { casePointIds, hasPointRevision } from './verification-evidence.js'
 import {
   buildTrainerBootstrapPrompt,
   exportVerifyLocalBundle,
@@ -63,7 +63,7 @@ import { FaultInjectionService } from './fault-injection.js'
 import { rebaseInjection } from './fault-injection-rebase.js'
 import { injectionChanges, injectionPipeline, rollbackProgress } from './fault-injection-workbench.js'
 import { activitySnapshot, verificationReceipts, verificationArchiveScene } from './verification-activity.js'
-import { singleVerificationScope } from './single-verification.js'
+import { singleVerificationScope, verificationSource } from './single-verification.js'
 import { summarizeRunVerifications } from './fault-injection-summary.js'
 import { createInjectionGenerator } from './fault-injection-agent.js'
 import { updateAdmission } from './update-admission.js'
@@ -833,11 +833,13 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
             analysis_context: risks.length ? { risks: compactAnalysisRisks(risks) } : null,
           }
         } else if (input.mode !== 'direct_risk' && faultInjection) {
+          if (input.fault_injection_task_id && !input.run_id) throw caseRequestError('请选择打桩任务所属的分析任务')
           if (input.fault_injection_build_id && !input.fault_injection_task_id) {
             const build = await faultInjection.readBuild(dataRoot, input.fault_injection_build_id)
             const items = Array.isArray(build?.items) ? build.items : []
             if (!items.length) throw Object.assign(new Error('所选合成出包不包含任何打桩任务'), { statusCode: 400 })
-            const mergedMarkers = new Set(Array.isArray(input.marker_strings) ? input.marker_strings : [])
+            const mergedMarkers = new Set()
+            let scoped = false
             const mergedPoints = []
             const mergedProfiles = []
             const mergedReplace = []
@@ -846,7 +848,9 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
             let firstRunId = input.run_id || ''
             for (const item of items) {
               if (!firstRunId && item.run_id) firstRunId = item.run_id
-              const fiTask = await faultInjection.read(dataRoot, item.run_id, item.task_id)
+              const saved = await faultInjection.read(dataRoot, item.run_id, item.task_id)
+              const fiTask = verificationSource(saved, input.fault_injection_build_id, item)
+              if (hasPointRevision(fiTask)) scoped = true
               for (const m of (fiTask.result?.delivery?.marker_strings ?? fiTask.marker_strings ?? [])) mergedMarkers.add(m)
               if (Array.isArray(fiTask.result?.points)) {
                 mergedPoints.push(...fiTask.result.points)
@@ -865,18 +869,23 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
               }
             }
             const compactRisks = compactAnalysisRisks(mergedRisks)
+            // A draft from before a withdrawal may still contain old steps.
+            // Once any task changed, take the entire package scope from disk.
+            const overrides = scoped ? {} : input
             enriched = {
               ...enriched,
               run_id: firstRunId,
-              marker_strings: [...mergedMarkers],
-              points: input.points?.length ? input.points : mergedPoints,
-              profiles: input.profiles?.length ? input.profiles : mergedProfiles,
-              replace_files: input.replace_files?.length ? input.replace_files : mergedReplace,
-              targets: input.targets?.length ? input.targets : mergedTargets,
+              marker_strings: Array.isArray(overrides.marker_strings) ? [...new Set([...overrides.marker_strings, ...mergedMarkers])] : [...mergedMarkers],
+              points: overrides.points?.length ? overrides.points : mergedPoints,
+              profiles: overrides.profiles?.length ? overrides.profiles : mergedProfiles,
+              replace_files: overrides.replace_files?.length ? overrides.replace_files : mergedReplace,
+              targets: overrides.targets?.length ? overrides.targets : mergedTargets,
               analysis_context: compactRisks.length ? { risks: compactRisks } : null,
             }
           } else if (input.run_id && input.fault_injection_task_id) {
-            const fiTask = await faultInjection.read(dataRoot, input.run_id, input.fault_injection_task_id)
+            const saved = await faultInjection.read(dataRoot, input.run_id, input.fault_injection_task_id)
+            const fiTask = verificationSource(saved, input.fault_injection_build_id)
+            const overrides = hasPointRevision(fiTask) ? {} : input
             if (input.fault_injection_build_id && !fiTask.pushed_builds?.some(build => build.build_id === input.fault_injection_build_id)) {
               throw Object.assign(new Error('指定构建未推送或未包含所选打桩任务，请重新选择构建'), { statusCode: 400 })
             }
@@ -911,12 +920,12 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
             enriched = {
               ...enriched,
               fault_injection_build_id: input.fault_injection_build_id || fiTask.latest_pushed_build?.build_id || '',
-              marker_strings: input.marker_strings?.length ? input.marker_strings : [...markerSet],
-              points: input.points?.length ? input.points : points,
-              profiles: input.profiles?.length ? input.profiles : (fiTask.result?.profiles ?? []),
-              replace_files: input.replace_files?.length ? input.replace_files : (fiTask.result?.delivery?.replace_files ?? []),
-              targets: input.targets?.length ? input.targets : rawCases.map(c => hydrateTargetFromItem(c, { sourceFiTaskId: fiTask.id, sourceRunId: input.run_id })),
-              analysis_context: input.analysis_context ?? fiTask.analysis_context ?? (compactRisks.length ? { risks: compactRisks } : null),
+              marker_strings: overrides.marker_strings?.length ? overrides.marker_strings : [...markerSet],
+              points: overrides.points?.length ? overrides.points : points,
+              profiles: overrides.profiles?.length ? overrides.profiles : (fiTask.result?.profiles ?? []),
+              replace_files: overrides.replace_files?.length ? overrides.replace_files : (fiTask.result?.delivery?.replace_files ?? []),
+              targets: overrides.targets?.length ? overrides.targets : rawCases.map(c => hydrateTargetFromItem(c, { sourceFiTaskId: fiTask.id, sourceRunId: input.run_id })),
+              analysis_context: overrides.analysis_context ?? fiTask.analysis_context ?? (compactRisks.length ? { risks: compactRisks } : null),
             }
           }
         } else if (input.mode === 'direct_risk' && input.run_id && Array.isArray(input.targets) && input.targets.length) {
@@ -1385,7 +1394,15 @@ export async function faultInjectionRouteHandler(req, res, service, runtime, { r
         return json(res, 200, { status: 'ok', rebase: await rebaseInjection(service, dataRoot, { repo_id, confirm_token }) })
       }
       if (!valid(run_id) || !valid(task_id)) return json(res, 400, { status: 'error', error: '打桩任务编号无效' })
-      const result = await service.rollback(dataRoot, { run_id, task_id, ...(confirm_token ? { confirm_token, background: true } : {}) })
+      const scoped = input.operation !== undefined || input.point_ids !== undefined
+      if (scoped && (!['withdraw', 'restore'].includes(input.operation) || !Array.isArray(input.point_ids) ||
+        !input.point_ids.length || new Set(input.point_ids).size !== input.point_ids.length ||
+        input.point_ids.some(id => typeof id !== 'string' || !id.trim()))) {
+        return json(res, 400, { status: 'error', error: '桩点操作或选择无效' })
+      }
+      const result = await service.rollback(dataRoot, { run_id, task_id,
+        ...(scoped && { operation: input.operation, point_ids: input.point_ids }),
+        ...(confirm_token ? { confirm_token, background: true } : {}) })
       if (!confirm_token) return json(res, 200, { status: 'ok', plan: result })
       return json(res, 202, { status: 'ok', progress: rollbackProgress(result, input) })
     }
@@ -1397,7 +1414,7 @@ export async function faultInjectionRouteHandler(req, res, service, runtime, { r
         const progress = rollbackProgress(await service.readBuild(dataRoot, input.build_id), input)
         return json(res, 200, { status: 'ok', progress })
       }
-      const task = await service.read(dataRoot, input.run_id, input.task_id, { activityBuildId: '' })
+      const task = await service.read(dataRoot, input.run_id, input.task_id)
       const detail = input.view === 'changes' ? injectionChanges(task) : injectionPipeline(task, await service.readBuild(dataRoot, input.build_id))
       return json(res, 200, { status: 'ok', detail })
     }
@@ -1426,6 +1443,7 @@ export async function faultInjectionRouteHandler(req, res, service, runtime, { r
             return json(res, 409, { status: 'error', error: '撤回记录与所选任务不符' })
           }
           task.latest_rollback = { build_id: build.id, status: build.status, activity: build.activity,
+            operation: build.rollback.operation, point_ids: build.rollback.point_ids,
             error: build.error, created_at: build.created_at, updated_at: build.updated_at }
         }
         return json(res, 200, { status: 'ok', activity: activitySnapshot('injection', task) })

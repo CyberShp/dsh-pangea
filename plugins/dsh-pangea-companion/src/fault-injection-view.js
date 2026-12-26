@@ -912,7 +912,8 @@ export function createFaultInjectionTaskDetail(React) {
       ...banners, snapshot.error ? null : h('p', { role: 'status', className: 'pangea-fi-surface' }, '正在读取打桩任务…'))
     const profiles = Array.isArray(task.result?.profiles) ? task.result.profiles : []
     const profile = profiles.find(item => item.case_key === profileKey) || profiles[0]
-    const includable = Boolean(task.result_saved && task.generation_complete !== false && ['ready', 'pushed'].includes(task.status))
+    const includable = Boolean(task.result_saved && task.generation_complete !== false && ['ready', 'pushed'].includes(task.status)
+      && (!task.point_state?.revised || task.point_state.active_point_ids.length))
     const pushedBuilds = Array.isArray(task.pushed_builds) && task.pushed_builds.length
       ? task.pushed_builds
       : (task.latest_pushed_build ? [task.latest_pushed_build] : [])
@@ -922,7 +923,11 @@ export function createFaultInjectionTaskDetail(React) {
     const buildId = cursor?.buildId || initialBuildId || pushedBuilds[0]?.build_id || ''
     const selectedPushedBuild = pushedBuilds.find(item => item.build_id === buildId)
     const needsBuild = Boolean(buildId && !selectedPushedBuild)
-    const requestedCase = cursor?.caseKey ?? (initialCaseKey || task.case_keys[0] || '')
+    const revised = task.point_state?.revised
+    const historical = revised && task.point_state.build_id !== buildId
+    const availableCases = revised && !historical ? task.point_state.eligible_case_keys : task.case_keys
+    const canStart = !historical && !task.point_state?.requires_rebuild && (!revised || availableCases.length > 0)
+    const requestedCase = cursor?.caseKey ?? (initialCaseKey || availableCases[0] || '')
     const caseKey = task.case_keys.includes(requestedCase) ? requestedCase : ''
     const currentResults = needsBuild ? new Map() : latestBuildVerifications(task, buildId)
     const draftKey = key => JSON.stringify([buildId, key])
@@ -981,10 +986,10 @@ export function createFaultInjectionTaskDetail(React) {
     const passedCount = task.case_keys.filter(key => isVerifiedExecution(currentResults.get(key)) && currentResults.get(key).result === 'passed').length
     const pinned = Boolean(cursor?.buildId || initialBuildId)
     const attempt = pinned ? selectedPushedBuild : latestAttempt(task)
-    const previous = selectedPushedBuild && (Boolean(currentRollback(task)) || busy(task) || (attempt && (attempt.build_id !== buildId || busy(attempt) || statusTone(attempt.status) === 'danger')))
+    const previous = selectedPushedBuild && (historical || Boolean(currentRollback(task)) || busy(task) || (attempt && (attempt.build_id !== buildId || busy(attempt) || statusTone(attempt.status) === 'danger')))
     const saved = task.case_keys.map(key => currentResults.get(key)).filter(Boolean)
     const process = injectionProcess({
-      ...task, includable, latest_pushed_build: selectedPushedBuild, case_count: task.case_keys.length,
+      ...task, includable, latest_pushed_build: selectedPushedBuild, case_count: availableCases.length,
       passed_count: passedCount, verified_count: saved.filter(isVerifiedExecution).length,
       infra_error_count: saved.filter(item => item.execution_status === 'infra_error').length,
     }, attempt)
@@ -1006,11 +1011,14 @@ export function createFaultInjectionTaskDetail(React) {
           h('div', null,
             h('h3', { style: { margin: 0 } }, task.name || task.cases?.[0]?.title || '打桩任务'),
             h('p', { className: 'b05-subtle', style: { margin: '6px 0 0', fontSize: 13 } },
-              `${task.case_keys.length} 条用例 · ${task.result?.points?.length || 0} 个桩点 · ${needsBuild ? '尚未选择构建' : selectedPushedBuild ? `${scopeLabel} ${passedCount}/${task.case_keys.length} 通过` : '尚未推送'}`,
+              `${availableCases.length} 条用例 · ${revised && !historical ? task.point_state.active_point_ids.length : task.result?.points?.length || 0} 个桩点 · ${needsBuild ? '尚未选择构建' : selectedPushedBuild ? `${scopeLabel} ${passedCount}/${availableCases.length} 通过` : '尚未推送'}`,
               branchText ? h(React.Fragment, null, ' · 个人分支 ', h('code', null, branchText)) : null)),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 } },
-            includable && !previous && onOpenLiveVerification ? h('button', { type: 'button', className: 'primary', disabled: working || needsBuild, onClick: () => onOpenLiveVerification({ mode: 'fault_injection', runId, faultInjectionTaskId: task.id, taskBuildId: selectedPushedBuild?.build_id, name: `核验 · ${task.name || task.id}` }) }, '烧包后去真机核验') : null,
+            includable && !previous && canStart && onOpenLiveVerification ? h('button', { type: 'button', className: 'primary', disabled: working || needsBuild, onClick: () => onOpenLiveVerification({ mode: 'fault_injection', runId, faultInjectionTaskId: task.id, taskBuildId: selectedPushedBuild?.build_id, name: `核验 · ${task.name || task.id}` }) }, '烧包后去真机核验') : null,
             busy(task) ? h('button', { type: 'button', className: 'btn destructive', disabled: working, onClick: () => act('cancel') }, '停止本次操作') : null)),
+        revised && h('p', { className: 'pangea-fi-banner warn', role: 'status' }, historical ? '这是历史构建，原有记录仅供查阅。'
+          : task.point_state.requires_rebuild ? '桩点已变更。请在内网构建的产物页登记当前提交的新包，再启动核验。'
+          : '仅核验仍具备全部所需桩点的用例。'),
         !needsBuild ? processDetail(React, process, INJECTION_STATUS_LABELS[task.status], { kind: 'injection', monitor: true, visible, stale: Boolean(snapshot.error), task, build: attempt }) : null,
         task.error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger', style: { display: 'block' } },
           h('p', { style: { margin: 0, fontWeight: 600 } }, task.failure_phase === 'preparing' ? '准备源码失败，尚未开始生成打桩修改。' : '本次操作未完成。'),
@@ -1165,7 +1173,7 @@ export function createFaultInjectionTaskDetail(React) {
                 setVerification(target, parsed.entries)
                 setNotice(`已从日志自动填充 ${parsed.matchedCount} 条用例结果，请核对后点击“保存构建与验证记录”`)
               } }, '解析日志填充')))),
-          selectedPushedBuild && verification.case_key && onOpenLiveVerification ? h('button', {
+          selectedPushedBuild && canStart && availableCases.includes(verification.case_key) && onOpenLiveVerification ? h('button', {
             type: 'button', className: 'btn', disabled: working,
             onClick: () => onOpenLiveVerification({ mode: 'fault_injection', runId, faultInjectionTaskId: task.id,
               taskBuildId: selectedPushedBuild.build_id, caseKeys: [verification.case_key], name: `复测 · ${verification.case_key}` }),
@@ -1174,7 +1182,8 @@ export function createFaultInjectionTaskDetail(React) {
             h('label', { className: 'pangea-fi-field' }, h('span', null, '验证用例'), h('select', { 'aria-label': '验证用例', value: verification.case_key, onChange: event => {
               select(event.target.value)
             } }, !verification.case_key ? h('option', { value: '', disabled: true }, '请选择验证用例') : null,
-              task.cases.map(item => h('option', { key: item.case_key, value: item.case_key }, readable(item.title))))),
+              task.cases.map(item => h('option', { key: item.case_key, value: item.case_key, disabled: !availableCases.includes(item.case_key) },
+                readable(item.title) + (availableCases.includes(item.case_key) ? '' : ' · 缺少桩点'))))),
             h('label', { className: 'pangea-fi-field' }, h('span', null, '实际结果'), h('select', { 'aria-label': '实际结果', value: verification.execution_status === 'infra_error' ? 'infra_error' : verification.result, onChange: event => {
               if (event.target.value === 'infra_error') {
                 setVerification({ ...verification, result: 'failed', execution_status: 'infra_error', risk_verdict: 'unknown' })
@@ -1194,7 +1203,7 @@ export function createFaultInjectionTaskDetail(React) {
             field('桩点实际命中', verification.hits, value => setVerification({ ...verification, hits: value }))),
           verification.result === 'passed' ? h('p', null, '逐笔核对时，命中行和业务记录需带同一请求号，例如 request_id=21 A=1 和 request_id=21 expected=222 actual=222。整批观测可直接填写桩点次数和业务结果。') : null,
           field('验证现象与记录', verification.notes, value => setVerification({ ...verification, notes: value }), { multiline: true }),
-          h('button', { type: 'button', className: 'btn primary', disabled: working || busy(task) || needsBuild || !verification.case_key, onClick: () => {
+          h('button', { type: 'button', className: 'btn primary', disabled: working || busy(task) || needsBuild || historical || !availableCases.includes(verification.case_key), onClick: () => {
             if (needsBuild) {
               setError('本打桩任务存在多个已推送构建，请先在上方“验证对应构建”中选择本次验证对应的构建后再保存。')
               return
@@ -1279,6 +1288,7 @@ const overviewSections = [
 function overviewStage(task) {
   if (inProgress(task)) return 'active'
   if (currentRollback(task)) return currentRollback(task).status === 'pushed' ? 'other' : 'attention'
+  if (task.point_state?.requires_rebuild || (task.point_state?.revised && !task.case_count)) return 'other'
   if ([task.status, latestAttempt(task)?.status].some(state => statusTone(state) === 'danger')) return 'attention'
   const attempt = latestAttempt(task)
   if (attempt?.status === 'pushed' && attempt.build_id !== task.latest_pushed_build?.build_id) return 'other'

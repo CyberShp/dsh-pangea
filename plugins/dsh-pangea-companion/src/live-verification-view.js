@@ -3,7 +3,7 @@ import { deskCss, deskEmpty, deskIcon, useDeskMarker } from './verification-work
 import { verificationDeviceArt } from './verification-device-art.js'
 import { verificationEnvironmentsUrl, verificationOptions, verificationWiring, networkRecovery, useVerificationNetwork } from './verification-networks-view.js'
 import { createManualTopology } from './manual-topology-view.js'
-import { bindingSummary, requestReturnSummary } from './verification-evidence.js'
+import { bindingSummary, requestReturnSummary, pointVerificationIssue } from './verification-evidence.js'
 import { analysisExecutionState, loadAnalysisAgentModels } from './agent-model-selection.js'
 
 export const LIVE_VERDICT_LABELS = {
@@ -26,6 +26,28 @@ export const LIVE_STATUS_LABELS = {
 }
 
 const ACTIVE_STATUSES = new Set(['preflight', 'running'])
+
+export function verificationInjectionSources(tasks, builds) {
+  const byId = new Map(tasks.map(task => [task.run_id + '\0' + task.id, task]))
+  const available = row => ['ready', 'pushed'].includes(row.status)
+  return {
+    tasks: tasks.filter(available).map(task => {
+      const state = task.point_state
+      return { ...task, issue: pointVerificationIssue(task), ...(state?.revised && {
+        case_count: state.eligible_case_keys?.length ?? 0,
+        point_count: state.active_point_ids?.length ?? 0,
+      }) }
+    }),
+    builds: builds.filter(b => available(b) && !b.restore_baseline && b.items?.length !== 0).map(build => {
+      const issue = (build.items || []).map(item => {
+        const task = byId.get(item.run_id + '\0' + item.task_id)
+        return task && pointVerificationIssue(task, build.id)
+      }).find(Boolean)
+      return { ...build, issue }
+    }),
+  }
+}
+
 export const TRANSCRIPT_PAGE_SIZE = 20
 const LIVE_API = '/api/pangea-companion/live-verification'
 const CASE_OUTCOMES = { met: '满足预期', not_met: '不满足预期', inconclusive: '未决', not_run: '未执行' }
@@ -1287,8 +1309,9 @@ export function createLiveVerificationWorkspace(React) {
     const injectionRead = useRead(visible && creating && createForm.mode === 'fault_injection'
       ? '/api/pangea-companion/fault-injection?view=all' + (querySuffix ? '&' + querySuffix : '') : null, data => {
       if (!Array.isArray(data.tasks) || !Array.isArray(data.builds)) throw new Error('打桩列表格式异常。')
-      setFiTasks(data.tasks.filter(t => ['ready', 'pushed'].includes(t.status)))
-      setFiBuilds(data.builds.filter(b => ['ready', 'pushed'].includes(b.status) && !b.restore_baseline && b.items?.length !== 0))
+      const sources = verificationInjectionSources(data.tasks, data.builds)
+      setFiTasks(sources.tasks)
+      setFiBuilds(sources.builds)
     })
     const runRead = useRead(visible && creating && createForm.mode === 'direct_risk' ? urlFor('run-candidates') : null, data => {
       if (!Array.isArray(data.runs)) throw new Error('分析任务列表格式异常。')
@@ -1607,11 +1630,15 @@ export function createLiveVerificationWorkspace(React) {
     const network = useVerificationNetwork(React, { network: networks.find(n => n.id === createForm.environment_id), handoff: createForm.wiring,
       environments, busy, refresh: environmentRead.refresh, request: apiRequest, error: networkError })
     const selectedEnv = network.env || environments.find(e => e.id === createForm.environment_id)
+    const fiSource = createForm.mode === 'fault_injection' && fiTasks.find(t => 'task:' + t.run_id + '\0' + t.id === createForm.fault_injection_key)
+    const sourceIssue = fiSource ? pointVerificationIssue(fiSource, createForm.fault_injection_build_id)
+      : createForm.mode === 'fault_injection' && fiBuilds.find(b => 'build:' + b.id === createForm.fault_injection_key)?.issue
     const hints = useTaskHints(React, selectedEnv, [querySuffix, subView, lastDraftReq.current,
       createForm.mode, createForm.run_id, createForm.fault_injection_key], busy, network)
     const handleStartVerification = async () => {
       setBusy(true); setError(''); setNotice('')
       try {
+        if (sourceIssue) throw new Error(sourceIssue)
         if (network.issue) throw new Error(network.issue)
         if (!selectedEnv) throw new Error('请选择目标真机环境')
         if (!modelSelection.ready) throw new Error(modelSelection.message || '请先确认可用的执行 Agent 与模型')
@@ -1641,7 +1668,8 @@ export function createLiveVerificationWorkspace(React) {
             const normalized = rawKey.startsWith('task:') ? rawKey.slice('task:'.length) : rawKey
             const [runId, taskId] = normalized.split('\0')
             if (!runId || !taskId) throw new Error('请选择一个已就绪/已推送的融合出包或打桩任务')
-            payload = { ...payload, run_id: runId, fault_injection_task_id: taskId, fault_injection_build_id: createForm.fault_injection_build_id || undefined }
+            const version = fiSource?.point_state?.revised && fiSource.point_state.build_id
+            payload = { ...payload, run_id: runId, fault_injection_task_id: taskId, fault_injection_build_id: createForm.fault_injection_build_id || version || undefined }
             if (createForm.case_keys) payload.case_keys = createForm.case_keys
           }
         } else {
@@ -2017,20 +2045,22 @@ export function createLiveVerificationWorkspace(React) {
               h('select', { 'aria-label': '选择已打桩任务', value: createForm.fault_injection_key, onChange: e => setCreateForm(prev => ({ ...prev, fault_injection_key: e.target.value, fault_injection_build_id: '', case_keys: null, name: prev.case_keys ? '' : prev.name })) },
                 h('option', { value: '' }, '请选择融合出包或打桩任务…'),
                 fiBuilds.length ? h('optgroup', { label: '融合出包' },
-                  fiBuilds.map(b => h('option', { key: `build:${b.id}`, value: `build:${b.id}` }, `[融合包] ${b.name || b.id}（${b.items?.length ?? b.task_refs?.length ?? 0} 任务 · ${b.point_count ?? 0} 桩点 · ${b.status === 'pushed' ? '已推送' : '已就绪'}）`))) : null,
+                  fiBuilds.map(b => h('option', { key: `build:${b.id}`, value: `build:${b.id}`, disabled: Boolean(b.issue) }, `[融合包] ${b.name || b.id}（${b.items?.length ?? b.task_refs?.length ?? 0} 任务 · ${b.point_count ?? 0} 桩点 · ${b.issue || (b.status === 'pushed' ? '已推送' : '已就绪')}）`))) : null,
                 fiTasks.length ? h('optgroup', { label: '已打桩单任务' },
-                  fiTasks.map(t => h('option', { key: `task:${t.run_id}\0${t.id}`, value: `task:${t.run_id}\0${t.id}` }, `${t.name || t.id}（${t.case_count ?? 0} 用例 · ${t.point_count ?? 0} 桩点 · ${t.status === 'pushed' ? '已推送' : '补丁就绪'}）`))) : null),
+                  fiTasks.map(t => h('option', { key: `task:${t.run_id}\0${t.id}`, value: `task:${t.run_id}\0${t.id}`, disabled: Boolean(t.issue) }, `${t.name || t.id}（${t.case_count ?? 0} 用例 · ${t.point_count ?? 0} 桩点 · ${t.issue || (t.status === 'pushed' || t.point_state?.revised ? '已推送' : '补丁就绪')}）`))) : null),
               createForm.fault_injection_key.startsWith('task:') && createForm.fault_injection_build_id
                 ? h('small', null, `核验指定构建 · ${createForm.fault_injection_build_id}`) : null,
-              caseQuery ? h('span', { className: 'pangea-lv-banner info', role: 'status' },
+              sourceIssue ? h('span', { role: 'alert' }, sourceIssue)
+              : caseQuery ? h('span', { className: 'pangea-lv-banner info', role: 'status' },
                 h('strong', null, `仅复测 1 条 · ${createForm.case_keys[0]}`),
                 preview?.data ? h('span', { style: { display: 'block', whiteSpace: 'pre-wrap' } },
                   [preview.data.title, `涉及桩点 · ${preview.data.points.join('、')}`,
                     ...[['准备', preview.data.setup], ['清理', preview.data.cleanup], ['清理检查', preview.data.cleanup_verify]]
                       .filter(([, steps]) => Array.isArray(steps) && steps.length).map(([label, steps]) => label + ' · ' + steps.join('\n'))].filter(Boolean).join('\n'))
                   : h('span', { role: preview?.error ? 'alert' : undefined }, preview?.error || ' 正在核对复测范围…'))
+                : fiSource?.point_state?.revised ? h('small', null, `仅核验桩点完整的 ${fiSource.case_count} 条用例，已撤回 ${fiSource.point_state.withdrawn_point_ids.length} 个桩点。`)
                 : createForm.fault_injection_key ? h('small', null, createForm.fault_injection_key.startsWith('build:')
-                  ? '将核验融合包中的全部任务和用例。' : '将核验所选任务的全部用例。') : null)
+                  ? '将核验融合包中桩点完整的用例。' : '将核验所选任务的全部用例。') : null)
           : h('div', { className: 'lv-direct' },
               analysisRuns.length ? h('label', { className: 'pangea-lv-field' },
                 h('span', null, '关联分析任务（可选）'),
@@ -2125,7 +2155,7 @@ export function createLiveVerificationWorkspace(React) {
                 h('input', { value: createForm.knowledge_pack_dir, placeholder: '留空使用默认工作区知识包', onChange: e => setCreateForm(prev => ({ ...prev, knowledge_pack_dir: e.target.value })) }))
             : null),
         h('div', { className: 'lv-launch' },
-          h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(network.issue || lockedHolder) || !modelSelection.ready || Boolean(caseQuery && !preview?.data), onClick: () => void handleStartVerification() }, '启动真机核验'),
+          h('button', { type: 'button', className: 'lv-btn primary', disabled: busy || Boolean(sourceIssue || network.issue || lockedHolder) || !modelSelection.ready || Boolean(caseQuery && !preview?.data), onClick: () => void handleStartVerification() }, '启动真机核验'),
           h('span', { className: 'pangea-lv-meta' }, createForm.mode === 'fault_injection' ? '启动后先预检并核对真机二进制标记' : '启动后先预检真机环境'),
           environmentRead.ready && !environments.length && !networks.length ? h('button', { type: 'button', className: 'lv-btn', onClick: () => openEnvironment() }, '去新增环境') : null))
     }

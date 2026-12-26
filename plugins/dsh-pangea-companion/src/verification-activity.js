@@ -172,6 +172,7 @@ export function currentRollback(task) {
   if (!undo?.build_id) return null
   if (['composing', 'pushing'].includes(undo.status)) return undo
   const push = task.latest_pushed_build
+  if (push?.build_id === undo.build_id && undo.status === 'pushed') return null
   return (push?.created_at || '') > (undo.created_at || '') ? null : undo
 }
 
@@ -208,10 +209,14 @@ function injection(task, build, add, buildOnly) {
     }
     if (undo.status === 'pushed') add(4, { state: 'done', message: '本次打桩已撤回', at: undo.updated_at })
     else if (!['composing', 'pushing'].includes(undo.status)) add(4, { state: 'failed',
-      message: '撤回未完成', error: undo.error || '请核对个人分支', at: undo.updated_at }, true)
+      message: undo.operation === 'restore' ? '恢复未完成' : '撤回未完成', error: undo.error || '请核对个人分支', at: undo.updated_at }, true)
     return
   }
   if (buildOnly || !build.build_id || build.status !== 'pushed') return
+  if (task.point_state?.requires_rebuild && task.point_state.build_id === build.build_id) {
+    add(4, { state: 'info', message: '桩点已变更，请按新提交构建并登记产物', at: build.updated_at })
+    return
+  }
   const current = latestBuildVerifications(task, build.build_id)
   for (const key of task.case_keys || []) {
     const row = current.get(key)
