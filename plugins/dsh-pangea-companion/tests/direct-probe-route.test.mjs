@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { createServer } from 'node:http'
 import test from 'node:test'
 import { environmentRouteHandler } from '../src/index.js'
@@ -35,7 +35,7 @@ async function lab(t) {
     [id === 'H' ? 'host' : 'array']: { ip, port: 22, username: 'lab' } }))
   const environments = { list: async () => endpoints }
   const topology = { read: async () => structuredClone(snapshot) }
-  const state = { fault: '', opened: [], closed: [], sends: [], checks: [] }
+  const state = { channels: new Map(), uploaded: [], cleaned: [], fault: '', opened: [], closed: [], sends: [], checks: [] }
   const count = { A: 89, B: 7, ens2f0: 5, ens2f1: 41 }
   const alias = id => endpointAlias(id, id === 'H' ? 'host' : 'array')
   const ssh = {
@@ -46,7 +46,27 @@ async function lab(t) {
     createSession({ id, host }) {
       assert.ok(live.getLocks()[host])
       state.opened.push(id)
-      return { getClient: async () => ({ id }), close: () => state.closed.push(id) }
+      const client = Object.assign(new EventEmitter(), { id })
+      client.exec = (command, open) => {
+        const channel = new EventEmitter()
+        state.channels.set(id, channel)
+        channel.write = bytes => {
+          state.uploaded.push([id, bytes.readUInt16LE(18)])
+          if (state.fault === 'disconnect' && id === 'B') return client.emit('close')
+          if (state.fault === 'denied' && id === 'B') return channel.emit('data', 'ERROR eth5\n')
+          channel.emit('data', 'READY eth')
+          channel.emit('data', '5\n')
+        }
+        channel.end = input => {
+          const clean = !(id === 'A' && state.fault === 'residue')
+          if (clean) state.cleaned.push(id)
+          channel.emit('data', clean ? 'END eth5\nCLEAN\n' : 'END eth5\n')
+          channel.emit('close', clean && input === 'FINISH\n' ? 0 : 54)
+        }
+        open(null, channel)
+        channel.emit('data', 'UPLOAD\n')
+      }
+      return { getClient: async () => client, close: () => state.closed.push(id) }
     },
     // Interpret only fixture commands. Never execute shell or Python.
     async exec(name, command, timeout, opts) {
@@ -57,6 +77,18 @@ async function lab(t) {
       assert.equal(opts.guard, true)
       if (id === 'H') {
         for (const [i, nic] of nics.entries()) {
+          const tag = /bytes[.]fromhex\('([0-9a-f]{32})'\)/.exec(command)?.[1]
+          if (tag && command === sendCommand(nic, 3, tag)) {
+            assert.equal(state.channels.size, 2)
+            assert.equal(tag.slice(-8), i === 0 ? '00000001' : '00000002')
+            state.sends.push([nic.name, tag])
+            if (state.fault === 'send') return { success: false, exit_code: 46 }
+            if (state.fault === 'timeout') return { timed_out: true }
+            const payload = ('HIT eth5 ' + tag + '\n').repeat(3)
+            if (state.fault !== 'nohit') state.channels.get(i ? 'A' : 'B').emit('data', payload)
+            if (state.fault === 'ambiguous') state.channels.get(i ? 'B' : 'A').emit('data', payload)
+            return reply('PANGEA_SENT 3')
+          }
           if (command === counterCommand([nic.name])) return stats(nic.name, 'tx', count[nic.name])
           for (const n of [7, 13]) if (command === sendCommand(nic, n)) {
             assert.equal(Object.keys(live.getLocks()).length, 3)
@@ -70,6 +102,9 @@ async function lab(t) {
           }
         }
       } else {
+        if (command === 'uname -sm') {
+          return reply(id === 'A' ? 'Linux x86_64' : state.fault === 'arch' ? 'Linux i686' : 'Linux aarch64')
+        }
         if (command === 'head -n 16 /proc/osp/bsp') {
           state.checks.push(id + '-controller')
           return reply('Slot ID is ' + (id === 'A' || state.fault === 'owner' ? 0 : 1))
@@ -123,7 +158,7 @@ test('直连路由按控制器复核网卡，以两轮计数核对跨控制器�
 
 test('拒绝透传命令、自选网卡和发包数、旧版本、含交换机或未采集的口，拒绝前不连接设备', async t => {
   const { state, post } = await lab(t)
-  for (const extra of [{ command: 'other' }, { nic: 'eth99' }, { count: 8 }, { portIds: ['p0', 'p0'] },
+  for (const extra of [{ method: 'shell' }, { path: '/tmp/tool' }, { filter: 'other' }, { command: 'other' }, { nic: 'eth99' }, { count: 8 }, { portIds: ['p0', 'p0'] },
     { deviceIds: ['h', 's', 'd'] }]) await post(extra, 400)
   await post({ revision: 7 }, 409)
   await post({ portIds: ['p9'] }, 409)
@@ -149,4 +184,65 @@ test('控制器归属、网卡映射变化或统计读取超时，发包前停�
   state.fault = 'send'
   assert.match((await post({}, 502)).error, /CAP_NET_RAW/)
   assert.deepEqual(state.sends, [['ens2f0', 7]])
+})
+
+const capture = { method: 'tcpdump' }
+
+test('标记帧探测给两控各上传对应架构一次，按物理口匹配，清理后才响应，重试换标记', async t => {
+  const { state, post } = await lab(t)
+  for (let i = 0; i < 2; i++) {
+    const { measurements, cleanup } = await post(capture)
+    assert.equal(cleanup, 'verified')
+    assert.deepEqual(state.uploaded.slice(i * 2), [['A', 62], ['B', 183]])
+    assert.deepEqual(state.cleaned.slice(i * 2), ['A', 'B'])
+    assert.deepEqual(measurements, ['B', 'A'].map((ctrl, j) => ({
+      a: { deviceId: 'h', portId: 'p' + j }, b: { deviceId: 'd', portId: 'port' + ctrl }, method: 'tcpdump', hits: 3,
+    })))
+  }
+  const keys = state.sends.map(([, tag]) => tag.slice(0, 24))
+  assert.equal(keys[0], keys[1])
+  assert.notEqual(keys[0], keys[2])
+})
+
+test('架构和映射预检失败时所有控制器都不上传，任何监听启动失败都不发送', async t => {
+  const { state, post } = await lab(t)
+  for (const fault of ['mapping', 'arch']) {
+    state.fault = fault
+    assert.match((await post(capture, fault === 'mapping' ? 409 : 502)).error, /未上传工具/)
+    assert.deepEqual(state.uploaded, [])
+  }
+  state.fault = 'denied'
+  assert.match((await post(capture, 502)).error, /监听失败.*已清理/)
+  assert.deepEqual(state.sends, [])
+  assert.deepEqual(state.cleaned, ['A', 'B'])
+})
+
+test('主机拒绝发包或超时仍清理两个控制器，断线或缺回执时不采纳任何接线', async t => {
+  for (const fault of ['send', 'timeout', 'disconnect', 'residue']) {
+    const { state, post } = await lab(t)
+    state.fault = fault
+    const response = await post(capture, fault === 'timeout' ? 504 : 502)
+    assert.equal(response.measurements, undefined)
+    if (fault === 'disconnect' || fault === 'residue') {
+      assert.match(response.error, fault === 'disconnect' ? /待确认.*B 控/ : /待确认.*A 控/)
+      assert.deepEqual(state.cleaned, [fault === 'disconnect' ? 'A' : 'B'])
+    } else {
+      assert.match(response.error, fault === 'timeout' ? /超时.*已清理/ : /CAP_NET_RAW.*已清理/)
+      assert.deepEqual(state.cleaned, ['A', 'B'])
+    }
+  }
+})
+
+test('无标记、同一标记命中多控都不产生接线建议', async t => {
+  const { state, post } = await lab(t)
+  for (const fault of ['nohit', 'ambiguous']) {
+    state.fault = fault
+    const { measurements, cleanup } = await post(capture)
+    assert.equal(cleanup, 'verified')
+    assert.equal(measurements.length, 2)
+    for (const m of measurements) {
+      assert.equal(m.b, undefined)
+      assert.match(m.reason, fault === 'nohit' ? /未收到/ : /多个阵列口/)
+    }
+  }
 })

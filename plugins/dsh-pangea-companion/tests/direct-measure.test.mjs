@@ -138,6 +138,7 @@ class Path(PurePosixPath):
     def is_symlink(self): return self.name == "master"
     def resolve(self): return Path("0000:05:00.1" if self.name == "device" else "bond0")
     def read_text(self):
+        if self.name == "carrier" and status == 42: raise OSError(22, "Invalid argument")
         return {"carrier": "1", "mode": mode, "address": "02:11:22:33:44:55"}[self.name]
     def glob(self, pattern):
         assert pattern == "lower_*"
@@ -160,10 +161,10 @@ def route(cmd):
 def stop(code): raise SystemExit(code)
 def fake_import(name, *args): return modules[name]
 safe = {k: vars(sys.modules["builtins"])[k] for k in
-    ["bytes", "any", "len", "int", "set", "range", "print", "PermissionError"]}
+    ["bytes", "any", "len", "int", "set", "range", "print", "PermissionError", "OSError"]}
 safe["__import__"] = fake_import
 for count, mode, management, status in [(7, "802.3ad 4", "eth0", 0), (13, "802.3ad 4", "eth0", 0),
-        (7, "active-backup 1", "eth0", 43), (7, "802.3ad 4", "vlan8", 44), (7, "802.3ad 4", "ens2f0", 44)]:
+        (7, "802.3ad 4", "eth0", 42), (7, "active-backup 1", "eth0", 43), (7, "802.3ad 4", "vlan8", 44), (7, "802.3ad 4", "ens2f0", 44)]:
     frames = []
     modules = {
         "socket": Obj(socket=Socket, AF_PACKET="packet", SOCK_RAW="raw"),

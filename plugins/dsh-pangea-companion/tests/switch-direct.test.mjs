@@ -12,6 +12,7 @@ import { findDirectPeers, findSwitchPeers } from '../src/switch-peers.js'
 import { selectedWires } from '../src/switch-peer-view.js'
 import { socketKey } from '../src/manual-wiring.js'
 import { displayPortLink } from '../src/dorado-editor.js'
+import { createManualTopology } from '../src/manual-topology-view.js'
 
 const collectedAt = '2026-12-26T01:00:00.000Z'
 const failedAt = '2026-12-26T01:30:00.000Z'
@@ -197,3 +198,157 @@ test('二层探测只补充无被动证据的端口，必须两轮命中同一�
   delete array.ports[1].observed.nic
   assert.equal(rows([7, 13])[0].status, 'unresolved')
 })
+
+test('标记帧只接受有效命中，不用计数结果代替，不覆盖已接线或矛盾记录', () => {
+  const devices = bonded()
+  const [host, array] = devices
+  for (const port of host.ports) delete port.hostObserved.lacp
+  const a = { deviceId: host.id, portId: host.ports[0].id }
+  const b = { deviceId: array.id, portId: array.ports[1].id }
+  const sample = { a, b, method: 'tcpdump', hits: 1 }
+  const rows = (patch, links = []) => findDirectPeers(devices, links, [{ ...sample, ...patch }])
+  assert.equal(rows()[0].status, 'matched')
+  assert.match(rows({ hits: 3 })[0].evidence, /tcpdump.*3 个标记帧/)
+  for (const hits of [undefined, 0, -1, 1.5, 4, '3']) {
+    assert.equal(rows({ hits, rounds: [7, 13] })[0].status, 'unresolved')
+  }
+  assert.equal(rows({ method: 'counter' })[0].status, 'unresolved')
+  assert.equal(rows({ reason: '多个端口命中' })[0].status, 'unresolved')
+  assert.equal(rows({}, [{ a, b }])[0].status, 'existing')
+  const other = { ...a, portId: host.ports[1].id }
+  assert.equal(rows({}, [{ a: other, b }])[0].status, 'conflict')
+  assert.deepEqual(all(findDirectPeers(devices, [], [sample, { ...sample, a: other }])), [])
+  array.ports[1].link = 'down'
+  assert.equal(rows()[0].status, 'conflict')
+})
+
+async function review(t, run) {
+  let Window
+  try { ({ Window } = await import(process.env.HAPPY_DOM_MODULE || 'happy-dom')) } catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND' || process.env.PANGEA_REQUIRE_DOM_TESTS === '1' || process.env.CI) throw error
+    return t.skip('React DOM test dependencies not installed')
+  }
+  const window = new Window({ url: 'http://localhost/' })
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true })
+  const React = await import('react')
+  const { act } = React
+  const { createRoot } = await import('react-dom/client')
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  t.after(async () => { await act(async () => root.unmount()); await window.happyDOM.close() })
+  const [host, array] = crossed()
+  const hosts = host.ports.map((port, i) => {
+    delete port.hostObserved.neighborMac
+    array.ports[i].observed.nic = 'eth' + i
+    return { ...host, id: 'h' + i, name: '主机' + i, ports: [port] }
+  })
+  const devices = [...hosts, array]
+  const plan = { id: 'plan', name: '直连', deviceIds: devices.map(d => d.id), links: [] }
+  const calls = []
+  const state = {}
+  const View = createManualTopology(React, async (path, options) => {
+    if (path.endsWith('/manual-topology') && !options.body) return { revision: 8, devices, networks: [plan] }
+    assert.equal(path, '/api/pangea-companion/environments')
+    const input = JSON.parse(options.body)
+    calls.push(input)
+    const a = { deviceId: input.hostId, portId: input.portIds[0] }
+    const b = { deviceId: 'd', portId: array.ports[input.hostId === 'h0' ? 1 : 0].id }
+    const result = input.method === 'tcpdump'
+      ? { measurements: [{ a, b, method: 'tcpdump', hits: 2 }], cleanup: 'verified' }
+      : { measurements: [{ a, b, rounds: [7, 13] }] }
+    return state.reply ? state.reply(result, input, options.signal) : result
+  })
+  const find = selector => container.querySelector(selector)
+  const button = text => [...container.querySelectorAll('button')].find(el =>
+    el.textContent.trim() === text || el.getAttribute('aria-label') === text)
+  const click = value => act(async () => {
+    const el = typeof value === 'string' ? button(value) : value
+    assert.equal(el?.disabled, false, '无法点击 ' + value)
+    el.click()
+  })
+  const select = index => click(find('.sp-row input[aria-label^="探测 主机' + index + '"]'))
+  await act(async () => root.render(React.createElement(View, { pane: 'networks', visible: true })))
+  await click('识别接线')
+  await click('逐口探测')
+  await run({ click, button, find, state, calls, select })
+}
+
+test('逐口探测默认标记帧并等清理确认，复测失败撤销旧匹配，收发计数必须手选', t =>
+  review(t, async ({ click, button, find, state, calls, select }) => {
+    assert.equal(find('input[value="tcpdump"]').checked, true)
+    assert.match(find('.sp-tip').textContent, /临时上传.*不保存报文.*删除工具/)
+    assert.equal(button('确认直连并探测').disabled, true)
+    await select(0)
+    assert.equal(calls.length, 0)
+    await click('确认直连并探测')
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].action, 'probe_direct')
+    assert.equal(calls[0].method, 'tcpdump')
+    assert.equal(calls[0].hostId, 'h0')
+    assert.match(find('.sp-clean').textContent, /临时工具已清理/)
+    assert.match(find('.sp-row[data-state=matched]').textContent, /tcpdump.*标记帧/)
+    assert.equal(button('加入组网草稿').disabled, false)
+    await click('逐口探测')
+    await select(0)
+    state.reply = () => { throw new Error('等待超时，临时工具已清理。') }
+    await click('确认直连并探测')
+    assert.equal(find('.sp-msg').textContent, '等待超时，临时工具已清理。')
+    await click('返回')
+    assert.equal(find('.sp-row[data-state=matched]'), null)
+    assert.equal(button('加入组网草稿').disabled, true)
+    assert.deepEqual(calls.map(r => r.method), ['tcpdump', 'tcpdump'])
+    await click('逐口探测')
+    await select(0)
+    await click(find('input[value="counter"]'))
+    assert.match(find('.sp-tip').textContent, /不上传工具/)
+    state.reply = null
+    await click('确认直连并探测')
+    assert.equal(calls.at(-1).method, 'counter')
+    assert.match(find('.sp-row[data-state=matched]').textContent, /7 \+ 13/)
+    assert.equal(find('.sp-clean'), null)
+  }))
+
+test('多主机不采纳缺少清理回执的部分结果，断线和取消不宣称已清理', t =>
+  review(t, async ({ click, button, find, state, calls, select }) => {
+    await select(0)
+    await select(1)
+    state.reply = (reply, input) => input.hostId === 'h1' ? { measurements: reply.measurements } : reply
+    await click('确认直连并探测')
+    assert.deepEqual(calls.map(r => r.hostId), ['h0', 'h1'])
+    assert.match(find('.sp-msg').textContent, /远端清理待确认/)
+    await click('返回')
+    assert.equal(find('.sp-row[data-state=matched]'), null)
+    assert.equal(button('加入组网草稿').disabled, true)
+    await click('逐口探测')
+    await select(0)
+    state.reply = () => { throw new Error('连接已断开') }
+    await click('确认直连并探测')
+    assert.match(find('.sp-msg').textContent, /连接已断开.*远端清理待确认/)
+    state.reply = (reply, input, signal) => new Promise(resolve =>
+      signal.addEventListener('abort', () => resolve(reply), { once: true }))
+    await click('确认直连并探测')
+    assert.equal(find('input[value="counter"]').disabled, true)
+    await click('停止探测')
+    assert.match(find('.sp-msg').textContent, /已请求停止.*待确认/)
+    assert.equal(find('.sp-clean'), null)
+    assert.equal(button('加入组网草稿').disabled, true)
+  }))
+
+test('工具未上传、返回错误主机或模式与未命中标记帧分别展示，不自动应用接线', t =>
+  review(t, async ({ click, button, find, state, select }) => {
+    await select(0)
+    state.reply = () => { throw new Error('架构不支持。未上传工具') }
+    await click('确认直连并探测')
+    assert.equal(find('.sp-msg').textContent, '架构不支持。未上传工具')
+    for (const change of [{ method: 'counter', rounds: [7, 13] }, { a: { deviceId: 'h1', portId: 'p1' } }]) {
+      state.reply = result => ({ ...result, measurements: [{ ...result.measurements[0], ...change }] })
+      await click('确认直连并探测')
+      assert.match(find('.sp-msg').textContent, /探测方式不符.*临时工具已清理/)
+    }
+    state.reply = ({ measurements: [{ a, method }] }) => ({ cleanup: 'verified',
+      measurements: [{ a, method, reason: '阵列未收到本轮标记帧。' }] })
+    await click('确认直连并探测')
+    assert.match(find('.sp-clean').textContent, /临时工具已清理/)
+    assert.match(find('.sp-row[data-state=unresolved]').textContent, /阵列未收到本轮标记帧/)
+    assert.equal(button('加入组网草稿').disabled, true)
+  }))

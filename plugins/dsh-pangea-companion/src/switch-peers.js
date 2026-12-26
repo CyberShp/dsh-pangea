@@ -253,7 +253,7 @@ function directReading(nic, index) {
   if (member) return member
   if (nic.bond) return unresolved('缺少可交叉核对的 LACP 成员记录', nic.bond)
   const mac = physicalMac(nic.neighborMac)
-  if (!mac) return unresolved('可通过物理口收发计数核对', '无可用的邻居记录')
+  if (!mac) return unresolved('可选择物理口进行直连探测', '无可用的邻居记录')
   const evidence = 'ARP / ND · MAC 尾号 ' + mac.slice(-5)
   const peers = index.addresses.get(mac)
   if (peers?.size > 1) return unresolved('该 MAC 由多个物理口共用', evidence)
@@ -279,19 +279,24 @@ export function findDirectPeers(devices, links = [], measurements = []) {
     const canProbe = available && !saved
     const sample = available && measured.get(socketKey(a))
     const target = sample?.b && index.terminals.get(socketKey(sample.b))
-    if (target?.device.kind === 'array' && target.port.observed?.nic && sample.rounds?.join('/') === '7/13') {
-      Object.assign(result, { peer: target, status: 'matched', evidence: '二层探测 · 7 + 13 帧',
-        reason: target.port.observed.nic + ' 两轮收发增量唯一吻合' })
-    } else if (sample?.reason) {
-      result.evidence = '二层探测'
+    const capture = sample?.method === 'tcpdump'
+    const valid = capture ? Number.isInteger(sample.hits) && sample.hits >= 1 && sample.hits <= 3
+      : (sample?.method ?? 'counter') === 'counter' && Array.isArray(sample?.rounds) &&
+        sample.rounds.length === 2 && sample.rounds[0] === 7 && sample.rounds[1] === 13
+    if (sample?.reason) {
+      result.evidence = capture ? 'tcpdump · 标记帧' : '二层探测'
       result.reason = sample.reason
+    } else if (valid && target?.device.kind === 'array' && target.port.observed?.nic) {
+      Object.assign(result, { peer: target, status: 'matched',
+        evidence: capture ? 'tcpdump · 收到 ' + sample.hits + ' 个标记帧' : '二层探测 · 7 + 13 帧',
+        reason: target.port.observed.nic + (capture ? ' 唯一收到本轮标记' : ' 两轮收发增量唯一吻合') })
     }
     if (saved && !result.peer && result.status === 'unresolved' && !nic.lldpNeighbor) {
       rows.push({ a, b: saved, status: 'existing', evidence: '已记录接线', reason: '缺少新的邻居记录，保留原接线' })
       continue
     }
     const { peer, ...details } = result
-    const row = { a, ...details, ...(canProbe && !peer && { canProbe: true, attempted: !!sample }) }
+    const row = { a, ...details, ...(canProbe && { canProbe: true, attempted: !!sample }) }
     rows.push(row)
     if (!peer) continue
     row.b = peer.b

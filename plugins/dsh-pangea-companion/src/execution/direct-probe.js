@@ -5,6 +5,7 @@ import { selectedArrays } from './dorado-collect.js'
 import { parseController, parsePorts } from './dorado-output.js'
 import { arrayNicsCommand, mapArrayNics } from './array-nics.js'
 import { counterCommand, counterDelta, parseCounters } from './port-counters.js'
+import { captureLinks } from './tcpdump-probe.js'
 import { findDirectPeers } from '../switch-peers.js'
 
 function failure(message, statusCode = 502) {
@@ -16,9 +17,13 @@ const nicName = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$/
 
 // Local experimental EtherType, fixed-size test frame. Protocol 0 on the
 // packet socket disables reception. No listener, file, IP or bond change.
-export function sendCommand(nic, count) {
+export function sendCommand(nic, count, tag) {
+  const tagged = tag !== undefined
+  if (tagged && (typeof tag !== 'string' || !/^[a-f0-9]{32}$/.test(tag) || count !== 3)) {
+    throw failure('标记帧参数无效。', 400)
+  }
   const { name, bond = '', bdf = '' } = nic || {}
-  if (![name, bond, bdf].every(v => typeof v === 'string') || !rounds.includes(count) || !nicName.test(name) || (bond && !nicName.test(bond)) ||
+  if (![name, bond, bdf].every(v => typeof v === 'string') || (!tagged && !rounds.includes(count)) || !nicName.test(name) || (bond && !nicName.test(bond)) ||
       (bdf && !/^[a-f\d]{4}:[a-f\d]{2}:[a-f\d]{2}\.[0-7]$/i.test(bdf))) {
     throw failure('请选择采集到的物理口。', 400)
   }
@@ -30,7 +35,12 @@ name, master, address, count = sys.argv[1:]
 root = Path('/sys/class/net')
 port = root / name
 device = port / 'device'
-if not device.exists() or (device / 'physfn').exists() or (port / 'carrier').read_text().strip() != '1':
+# An administratively down link can return EINVAL instead of carrier=0.
+try:
+    carrier = (port / 'carrier').read_text().strip()
+except OSError:
+    sys.exit(42)
+if not device.exists() or (device / 'physfn').exists() or carrier != '1':
     sys.exit(42)
 if address and device.resolve().name.lower() != address.lower():
     sys.exit(42)
@@ -60,7 +70,7 @@ while pending:
 src = bytes.fromhex((port / 'address').read_text().strip().replace(':', ''))
 if len(src) != 6 or not any(src) or src[0] & 1:
     sys.exit(42)
-frame = (bytes([255])*6 + src + bytes([136,181]) + b'PANGEA-LINK').ljust(60, bytes(1))
+frame = (bytes([255])*6 + src + bytes([136,181]) + ${tagged ? "bytes.fromhex('" + tag + "')" : "b'PANGEA-LINK'"}).ljust(60, bytes(1))
 try:
     with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0) as sock:
         sock.bind((name, 0))
@@ -74,7 +84,7 @@ PANGEA_FRAME`
 }
 
 const faults = {
-  42: '物理网口或聚合关系已变更，请重新采集',
+  42: '物理网口不可用或聚合关系已变更，请重新采集',
   43: '仅支持独立物理口和 Bond4 成员口',
   44: '该口承载 SSH 管理连接或无法区分管理路径，已跳过',
   46: '主机账号缺少二层发包权限（CAP_NET_RAW）',
@@ -90,10 +100,10 @@ async function openSession(ctx, alias, host, label) {
   sessions.push(session)
   const client = await session.getClient()
   const pinned = { getClient: () => client }
-  return async (cmd, sending = false) => {
-    signal.throwIfAborted()
-    const res = await ssh.exec(alias, cmd, 10000, { signal, guard: true, session: pinned })
-    signal.throwIfAborted()
+  const exec = async (cmd, sending = false, active = signal) => {
+    active.throwIfAborted()
+    const res = await ssh.exec(alias, cmd, 10000, { signal: active, guard: true, session: pinned })
+    active.throwIfAborted()
     if (res?.timed_out) throw failure(label + ' 读取或发包超时，已停止。', 504)
     if (!res?.success) {
       if (sending) {
@@ -106,6 +116,7 @@ async function openSession(ctx, alias, host, label) {
     }
     return res.stdout || ''
   }
+  return { client, exec }
 }
 
 async function receivers(ctx, arrays, owner) {
@@ -128,7 +139,7 @@ async function receivers(ctx, arrays, owner) {
       if (host?.host !== env.array.ip || host.port !== env.array.port || host.user !== env.array.username) {
         throw failure(label + ' 连接已变更，请重新采集。', 409)
       }
-      const exec = await openSession(ctx, alias, host, label)
+      const { client, exec } = await openSession(ctx, alias, host, label)
       const changed = () => failure(label + ' 端口映射已变化，请先重新采集。', 409)
       const controller = await exec('head -n 16 /proc/osp/bsp')
       const current = await exec('anytest sysshowport')
@@ -143,7 +154,7 @@ async function receivers(ctx, arrays, owner) {
         if (!p || p.link !== 'up' || p.portId !== observed.portId || nics.get(p.slotPort) !== observed.nic) throw changed()
         return { b: { deviceId: d.id, portId: id }, nic: observed.nic }
       })
-      groups.push({ exec, targets, cmd: counterCommand(targets.map(p => p.nic)) })
+      groups.push({ client, exec, label, targets, cmd: counterCommand(targets.map(p => p.nic)) })
     }
   }
   if (!groups.length) throw failure('没有已映射且在线的阵列物理口，请重新采集阵列并核对网卡名。', 409)
@@ -193,7 +204,8 @@ export async function measurePort({ read, send, signal, pause = wait }) {
 }
 
 export async function probeDirect({ input, liveVerification, environments, ssh, signal = new AbortController().signal }) {
-  const { revision, deviceIds, hostId, portIds } = input
+  const { revision, deviceIds, hostId, portIds, method = 'counter' } = input
+  if (method !== 'tcpdump' && method !== 'counter') throw failure('请选择有效的直连探测方式。', 400)
   const ids = list => Array.isArray(list) && list.length && list.length === new Set(list).size && list.every(v => typeof v === 'string')
   if (!ids(deviceIds) || !ids(portIds)) throw failure('请选择直连物理口。', 400)
   const snapshot = await liveVerification.topology.read()
@@ -210,17 +222,24 @@ export async function probeDirect({ input, liveVerification, environments, ssh, 
   return withHostSession({ ...ctx, profile: server.hostDiscovery.profile }, '直连接线探测', async (alias, host, owner) => {
     try {
       const groups = await receivers(ctx, arrays, owner)
-      const exec = await openSession(ctx, alias, host, server.name)
+      const { exec } = await openSession(ctx, alias, host, server.name)
+      const sources = portIds.map(portId => ({
+        a: { deviceId: hostId, portId },
+        nic: server.ports.find(p => p.id === portId).hostObserved,
+      }))
+      async function transmit(nic, count, tag, active) {
+        const reply = await exec(sendCommand(nic, count, tag), true, active)
+        if (reply.trim() !== 'PANGEA_SENT ' + count) throw failure('主机未确认本轮发包，已停止。')
+      }
+      if (method === 'tcpdump') {
+        return await captureLinks({ groups, sources, signal,
+          send: (nic, tag, active) => transmit(nic, 3, tag, active) })
+      }
       const measurements = []
-      for (const portId of portIds) {
+      for (const { a, nic } of sources) {
         signal.throwIfAborted()
-        const nic = server.ports.find(p => p.id === portId).hostObserved
         const read = () => counters(exec, nic.name, groups)
-        const send = async count => {
-          const reply = await exec(sendCommand(nic, count), true)
-          if (reply.trim() !== 'PANGEA_SENT ' + count) throw failure('主机未确认本轮发包，已停止。')
-        }
-        const a = { deviceId: hostId, portId }
+        const send = count => transmit(nic, count)
         try {
           const result = await measurePort({ read, send, signal })
           measurements.push({ a, ...result })

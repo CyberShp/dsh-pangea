@@ -25,6 +25,17 @@ function checkSnapshot(data) {
   return data
 }
 
+function probeMatches(rows, hostId, portIds, method) {
+  if (!Array.isArray(rows) || rows.length !== portIds.length) return false
+  const pending = new Set(portIds)
+  for (const row of rows) {
+    if (row?.a?.deviceId !== hostId || !pending.delete(row.a.portId)) return false
+    // Older versions only returned counter results, without a method tag.
+    if ((row.method ?? 'counter') !== method) return false
+  }
+  return !pending.size
+}
+
 export function createManualTopology(React, request) {
   const h = React.createElement
   const icon = (name, size = 16) => deskIcon(h, name, size)
@@ -288,29 +299,51 @@ export function createManualTopology(React, request) {
     const hasSwitch = bound.some(d => d.kind === 'switch')
     const canReview = withSwitch || (selected.some(d => d.kind === 'host') && selected.some(d => d.kind === 'array'))
     const scope = JSON.stringify([snapshot?.revision, generation, draft.deviceIds])
-    const samples = probeResult?.scope === scope ? probeResult.samples : undefined
+    const probe = probeResult?.scope === scope ? probeResult : null
+    const samples = probe?.samples
     const peers = React.useMemo(() => withSwitch ? findSwitchPeers(selected, draft.links)
       : canReview ? findDirectPeers(selected, draft.links, samples) : [], [selected, draft.links, withSwitch, canReview, samples])
-    async function probePorts(ports, controller, progress) {
-      if (inflight.current || deviceDirty || withSwitch) return
+    async function probePorts(ports, controller, progress, method) {
+      if (inflight.current || deviceDirty || withSwitch || !ports.length) return
       inflight.current = controller
       setBusy(true)
-      const next = new Map((samples || []).map(r => [socketKey(r.a), r]))
+      const capture = method === 'tcpdump'
+      // A failed recheck must not resurrect an earlier match. Keep results
+      // for other ports and publish this batch only after every host replies.
+      const picked = new Set(ports.map(socketKey))
+      const kept = (samples || []).filter(r => !picked.has(socketKey(r.a)))
+      const next = [...kept]
+      setProbeResult({ scope, samples: kept })
+      const stopped = () => setProbeResult({ scope, samples: kept,
+        warning: capture ? '已请求停止探测，远端清理待确认。' : '已请求停止探测，未修改接线。' })
+      controller.signal.addEventListener('abort', stopped, { once: true })
       try {
-        for (const d of selected.filter(d => d.kind === 'host')) {
+        const hosts = selected.filter(d => d.kind === 'host' && ports.some(p => p.deviceId === d.id))
+        for (const [i, d] of hosts.entries()) {
           const portIds = ports.filter(p => p.deviceId === d.id).map(p => p.portId)
-          if (!portIds.length) continue
-          progress(d.name + ' · 正在逐口核对 ' + portIds.length + ' 个物理口')
+          progress((hosts.length > 1 ? (i + 1) + '/' + hosts.length + ' · ' : '') + d.name +
+            ' · ' + portIds.length + ' 个口' + (capture ? ' · tcpdump 探测与清理中' : ' · 正在核对收发计数'))
           const result = await request('/api/pangea-companion/environments', {
-            method: 'POST', signal: controller.signal, body: JSON.stringify({ action: 'probe_direct',
+            method: 'POST', signal: controller.signal, body: JSON.stringify({ action: 'probe_direct', method,
               revision: snapshot.revision, deviceIds: draft.deviceIds, hostId: d.id, portIds }),
           })
           if (controller.signal.aborted) return
-          for (const m of result.measurements) next.set(socketKey(m.a), m)
-          setProbeResult({ scope, samples: [...next.values()] })
+          if (capture && result?.cleanup !== 'verified') throw new Error('远端清理待确认，未采用本轮结果。')
+          if (!probeMatches(result?.measurements, d.id, portIds, method)) {
+            throw new Error('返回的主机端口或探测方式不符，未采用本轮结果。' + (capture ? '临时工具已清理。' : ''))
+          }
+          next.push(...result.measurements)
         }
-        return findDirectPeers(selected, draft.links, [...next.values()])
+        const results = findDirectPeers(selected, draft.links, next)
+        setProbeResult({ scope, samples: next, cleaned: capture })
+        return results
+      } catch (e) {
+        if (controller.signal.aborted) return
+        let warning = e?.message || '未收到探测结果。'
+        if (capture && !/临时工具已清理|远端清理待确认|未上传工具/.test(warning)) warning += ' · 远端清理待确认'
+        setProbeResult({ scope, samples: kept, warning })
       } finally {
+        controller.signal.removeEventListener('abort', stopped)
         if (inflight.current === controller) {
           inflight.current = null
           setBusy(false)
@@ -397,7 +430,7 @@ export function createManualTopology(React, request) {
                     { className: 'mt-danger', 'aria-label': '删除组网' }))))),
           review && visible && building && canReview && h(PeerReview, {
             key: generation + '/' + snapshot.revision, devices: selected, rows: peers, links: draft.links, busy, dirty: deviceDirty,
-            onProbe: probePorts, onRefresh: bound.length ? () => refreshDevices(bound) : null, onClose: () => setReview(false),
+            onProbe: probePorts, probe, onRefresh: bound.length ? () => refreshDevices(bound) : null, onClose: () => setReview(false),
             onApply: added => edit({ links: [...draft.links, ...added] }, '已添加 ' + added.length + ' 条接线 · 保存组网后生效'),
           }),
           selected.length < 2 ? choose() : h(Board, { key: draft.id, devices: selected, links: draft.links, changes, suggestions: peers,

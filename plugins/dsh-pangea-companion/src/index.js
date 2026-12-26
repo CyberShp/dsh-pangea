@@ -463,7 +463,7 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
       const isSwitch = input?.action === 'collect_switch'
       if (probe || host || isSwitch || input?.action === 'collect_dorado') {
         const role = host ? '主机' : isSwitch ? '交换机' : '阵列'
-        const keys = probe ? ['action', 'revision', 'deviceIds', 'hostId', 'portIds'] : identify ? ['action', 'profile', 'nic', 'bdf', 'seconds'] : ['action', host || isSwitch ? 'profile' : 'profiles']
+        const keys = probe ? ['action', 'revision', 'deviceIds', 'hostId', 'portIds', 'method'] : identify ? ['action', 'profile', 'nic', 'bdf', 'seconds'] : ['action', host || isSwitch ? 'profile' : 'profiles']
         if (Object.keys(input).some(k => !keys.includes(k))) {
           return json(res, 400, { status: 'error', error: identify || probe ? '请选择已采集的主机物理网口。' : '采集只接受已保存的' + role + '连接。' })
         }
@@ -483,7 +483,10 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
           return json(res, 200, { status: 'ok', ...result })
         } catch (error) {
           const known = [400, 409, 502, 504].includes(error.statusCode)
-          return json(res, known ? error.statusCode : 502, { status: 'error', error: known ? error.message : probe ? '直连探测未完成，请检查主机与阵列连接。' : identify ? '闪灯失败，请检查主机 SSH 连接。' : '采集失败，请检查' + role + ' SSH 连接和命令权限。' })
+          const message = known ? error.message : probe ? '直连探测未完成，请检查主机与阵列连接。'
+            : identify ? '闪灯失败，请检查主机 SSH 连接。' : '采集失败，请检查' + role + ' SSH 连接和命令权限。'
+          const preflight = probe && input.method === 'tcpdump' && !error.probeCleanup
+          return json(res, known ? error.statusCode : 502, { status: 'error', error: message + (preflight ? ' 未上传工具' : '') })
         } finally {
           res.removeListener?.('close', cancel)
         }
