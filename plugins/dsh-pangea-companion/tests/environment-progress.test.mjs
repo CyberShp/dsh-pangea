@@ -8,6 +8,19 @@ import { beginEnvironmentProgress, readEnvironmentProgress } from '../src/execut
 import { hostInventoryCommand } from '../src/execution/host-collect.js'
 import { LiveVerificationService } from '../src/live-verification.js'
 
+test('进度仅记录正整数源口序号，未指定时省略且无需跟随子任务总数', () => {
+  const store = {}, id = randomUUID()
+  const task = beginEnvironmentProgress(store, id)
+  for (const value of [undefined, null, 0, -1, 1.5, 'eth0', '2', Number.MAX_SAFE_INTEGER + 1]) {
+    task.send('match', '核对', 1, 2, undefined, value)
+  }
+  task.send('verify', '已复核', 2, 2, undefined, 3)
+  task.finish('done', '完成')
+  const { events } = readEnvironmentProgress(store, id)
+  assert.deepEqual(events.filter(e => Object.hasOwn(e, 'sourceIndex')).map(e => e.sourceIndex), [3])
+  assert.equal(events.at(-2).total, 2)
+})
+
 test('设备进度按环境库隔离，历史限长、过期回收，不覆盖在途请求', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const store = {}

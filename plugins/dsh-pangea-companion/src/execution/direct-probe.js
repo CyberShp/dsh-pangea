@@ -3,85 +3,21 @@ import { endpointAlias } from './environment.js'
 import { withHostSession } from './host-collect.js'
 import { selectedArrays } from './dorado-collect.js'
 import { parseController, parsePorts } from './dorado-output.js'
-import { arrayNicsCommand, mapArrayNics } from './array-nics.js'
+import { arrayNicsCommand, arrayNicInventory } from './array-nics.js'
 import { counterCommand, counterDelta, parseCounters } from './port-counters.js'
 import { captureLinks } from './tcpdump-probe.js'
-import { findDirectPeers } from '../switch-peers.js'
+import { physicalMac } from '../switch-discovery.js'
+import { socketKey } from '../manual-wiring.js'
+import { findTopologyPeers } from '../switch-peers.js'
+import { sendCommand } from './link-frame.js'
+import { readSwitchEvidence, evaluateSwitchEvidence } from './mixed-switch.js'
+export { sendCommand }
 
 function failure(message, statusCode = 502) {
   return Object.assign(new Error(message), { statusCode })
 }
 
 const rounds = [7, 13]
-const nicName = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$/
-
-// Local experimental EtherType, fixed-size test frame. Protocol 0 on the
-// packet socket disables reception. No listener, file, IP or bond change.
-export function sendCommand(nic, count, tag) {
-  const tagged = tag !== undefined
-  if (tagged && (typeof tag !== 'string' || !/^[a-f0-9]{32}$/.test(tag) || count !== 3)) {
-    throw failure('标记帧参数无效。', 400)
-  }
-  const { name, bond = '', bdf = '' } = nic || {}
-  if (![name, bond, bdf].every(v => typeof v === 'string') || (!tagged && !rounds.includes(count)) || !nicName.test(name) || (bond && !nicName.test(bond)) ||
-      (bdf && !/^[a-f\d]{4}:[a-f\d]{2}:[a-f\d]{2}\.[0-7]$/i.test(bdf))) {
-    throw failure('请选择采集到的物理口。', 400)
-  }
-  return `command -v python3 >/dev/null 2>&1 || exit 127
-python3 - '${name}' '${bond}' '${bdf}' ${count} <<'PANGEA_FRAME'
-import os, socket, subprocess, sys
-from pathlib import Path
-name, master, address, count = sys.argv[1:]
-root = Path('/sys/class/net')
-port = root / name
-device = port / 'device'
-# An administratively down link can return EINVAL instead of carrier=0.
-try:
-    carrier = (port / 'carrier').read_text().strip()
-except OSError:
-    sys.exit(42)
-if not device.exists() or (device / 'physfn').exists() or carrier != '1':
-    sys.exit(42)
-if address and device.resolve().name.lower() != address.lower():
-    sys.exit(42)
-actual = (port / 'master').resolve().name if (port / 'master').is_symlink() else ''
-if actual != master:
-    sys.exit(42)
-if actual and (root / actual / 'bonding' / 'mode').read_text().split()[-1] != '4':
-    sys.exit(43)
-# Never send through the current SSH path, including a VLAN over a bond.
-client = os.environ.get('SSH_CONNECTION', '').split()
-if not client:
-    sys.exit(44)
-try:
-    route = subprocess.check_output(['ip', '-o', 'route', 'get', client[0]]).decode().split()
-except (OSError, subprocess.CalledProcessError):
-    sys.exit(44)
-if 'dev' not in route:
-    sys.exit(44)
-pending, seen = [route[route.index('dev') + 1]], set()
-while pending:
-    current = pending.pop()
-    if current == name:
-        sys.exit(44)
-    if current not in seen:
-        seen.add(current)
-        pending.extend(p.name[6:] for p in (root / current).glob('lower_*'))
-src = bytes.fromhex((port / 'address').read_text().strip().replace(':', ''))
-if len(src) != 6 or not any(src) or src[0] & 1:
-    sys.exit(42)
-frame = (bytes([255])*6 + src + bytes([136,181]) + ${tagged ? "bytes.fromhex('" + tag + "')" : "b'PANGEA-LINK'"}).ljust(60, bytes(1))
-try:
-    with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0) as sock:
-        sock.bind((name, 0))
-        for i in range(int(count)):
-            if sock.send(frame) != len(frame):
-                sys.exit(45)
-except PermissionError:
-    sys.exit(46)
-print('PANGEA_SENT', count)
-PANGEA_FRAME`
-}
 
 const faults = {
   42: '物理网口不可用或聚合关系已变更，请重新采集',
@@ -149,10 +85,23 @@ async function receivers(ctx, arrays, owner) {
         if (parseController(slotInfo) !== ctrl) throw changed()
         inventory = parsePorts(current)
       } catch { throw changed() }
-      const nics = mapArrayNics(ctrl, inventory, await exec(arrayNicsCommand))
+      const { nics, masters, physical } = arrayNicInventory(ctrl, inventory, await exec(arrayNicsCommand))
       const targets = ports.map(({ id, observed }) => {
         const p = inventory.find(item => item.slotPort === observed.slotPort)
         if (!p || p.link !== 'up' || p.portId !== observed.portId || nics.get(p.slotPort) !== observed.nic) throw changed()
+        if (ctx.mixed) {
+          const master = masters.get(observed.nic)
+          const current = physicalMac(physical.get(observed.nic))
+          const listed = physicalMac(p.mac)
+          if ((master || '') !== (observed.bond || '') || (!master && current && listed && current !== listed)) throw changed()
+          const mac = listed || current
+          if (mac && !master) {
+            if (observed.mac && physicalMac(observed.mac) !== mac) throw changed()
+            // This is a private copy. Index live NIC addresses for both
+            // table reads even on firmware without a MAC in sysshowport.
+            observed.mac = mac
+          }
+        }
         return { b: { deviceId: d.id, portId: id }, nic: observed.nic }
       })
       const controller = (arrays.length > 1 ? '阵列 ' + (i + 1) + ' · ' : '') + ctrl + ' 控'
@@ -206,47 +155,115 @@ export async function measurePort({ read, send, signal, pause = wait }) {
   return { b: before.rx[winner].b, rounds: [...rounds] }
 }
 
-export async function probeDirect({ input, liveVerification, environments, ssh, signal = new AbortController().signal, progress }) {
+// Never publish a broadcast hit. The physical endpoint must survive
+// independent source/receiver checks and both switch table snapshots.
+export function reconcileMixed(devices, before, after, measurements, progress, sources) {
+  const byId = new Map(devices.map(d => [d.id, d]))
+  const counts = new Map()
+  for (const { b } of measurements) if (b) counts.set(socketKey(b), (counts.get(socketKey(b)) || 0) + 1)
+  return measurements.map((row, i) => {
+    const source = byId.get(row.a.deviceId)
+    const from = source.ports.find(p => p.id === row.a.portId)
+    // captureLinks returns one row per source, excluding preflight skips.
+    const sourceIndex = sources?.[i]?.sourceIndex ?? i + 1
+    const label = '主机口 ' + sourceIndex
+    const target = byId.get(row.b?.deviceId)
+    const to = target?.ports.find(p => p.id === row.b.portId)
+    const verdict = row.b && counts.get(socketKey(row.b)) > 1
+      ? { reason: '多个主机口命中同一阵列口，不能确认直连。' }
+      : evaluateSwitchEvidence(before, after, source, from, target, to)
+    const full = row.method === 'tcpdump' && !row.reason && row.hits === 3 && row.nearHits === 3 &&
+      target?.kind === 'array' && to?.observed?.nic && !to.observed.bond && to.link === 'up'
+    const cleared = full && verdict.clear === true && !verdict.reason && !verdict.observedSwitch
+    // A transparent relay can pass both markers without learning either
+    // MAC. Even a clean snapshot only supports a candidate, never proof.
+    if (cleared) {
+      progress?.('verify', label + ' · 双标记吻合，列为直连候选', i + 1, measurements.length, undefined, sourceIndex)
+      return { ...row, switchChecked: true, directCandidate: true }
+    }
+    const reason = [!row.b && row.reason && verdict.missingTarget ? '' : verdict.reason, row.reason]
+      .filter(Boolean).join(' ') || '未通过双标记和交换机核对'
+    progress?.('verify', label + ' · ' + reason, i + 1, measurements.length, undefined, sourceIndex)
+    return { a: row.a, method: 'tcpdump', reason, ...(verdict.observedSwitch && { observedSwitch: verdict.observedSwitch }) }
+  })
+}
+
+export async function probeDirect({ input, liveVerification, environments, profiles, ssh, signal = new AbortController().signal, progress }) {
   const { revision, deviceIds, hostId, portIds, method = 'counter' } = input
   if (method !== 'tcpdump' && method !== 'counter') throw failure('请选择有效的直连探测方式。', 400)
   const ids = list => Array.isArray(list) && list.length && list.length === new Set(list).size && list.every(v => typeof v === 'string')
   if (!ids(deviceIds) || !ids(portIds)) throw failure('请选择直连物理口。', 400)
   const snapshot = await liveVerification.topology.read()
   if (snapshot.revision !== revision) throw failure('设备库已变化，请重新读取组网。', 409)
-  const devices = snapshot.devices.filter(d => deviceIds.includes(d.id))
+  const devices = structuredClone(snapshot.devices.filter(d => deviceIds.includes(d.id)))
   const server = devices.find(d => d.kind === 'host' && d.id === hostId)
   const arrays = devices.filter(d => d.kind === 'array')
-  if (!server || !arrays.length || devices.length !== deviceIds.length || devices.some(d => d.kind === 'switch')) {
-    throw failure('逐口探测仅适用于主机与阵列直连。', 400)
+  const mixed = devices.some(d => d.kind === 'switch')
+  if (!server || !arrays.length || devices.length !== deviceIds.length ||
+      (mixed ? input.mixed !== true || method !== 'tcpdump' : input.mixed !== undefined)) {
+    throw failure('请选择主机与阵列，含交换机时必须使用混合组网双标记探测。', 400)
   }
-  const eligible = findDirectPeers(devices).filter(r => r.a.deviceId === hostId && r.canProbe)
+  const eligible = findTopologyPeers(devices).filter(r => r.a.deviceId === hostId && r.canProbe)
   if (portIds.some(id => !eligible.some(r => r.a.portId === id))) throw failure('请选择未识别且在线的主机物理口。', 409)
-  const ctx = { liveVerification, environments, ssh, signal, progress, sessions: [], locks: [] }
+  const ctx = { liveVerification, environments, profiles, devices, mixed, ssh, signal, progress, sessions: [], locks: [] }
   return withHostSession({ ...ctx, profile: server.hostDiscovery.profile }, '直连接线探测', async (alias, host, owner) => {
     try {
       const groups = await receivers(ctx, arrays, owner)
+      if (mixed) progress?.('baseline', '发包前核对交换机邻居和动态 MAC 表', 0, 1)
+      const before = mixed && await readSwitchEvidence(ctx, 'before')
+      if (mixed) progress?.('baseline', '发包前交换机记录已核对', 1, 1)
+      const skipped = new Map()
+      const sources = []
+      for (const [i, portId] of portIds.entries()) {
+        const sourceIndex = i + 1
+        const port = server.ports.find(p => p.id === portId)
+        const a = { deviceId: hostId, portId }
+        const decision = mixed && evaluateSwitchEvidence(before, before, server, port)
+        if (mixed && !decision.clear) {
+          skipped.set(portId, { a, method: 'tcpdump', reason: decision.reason || '发包前交换机证据不足',
+            ...(decision.observedSwitch && { observedSwitch: decision.observedSwitch }) })
+          progress?.('prepare', '主机口 ' + sourceIndex + ' · 跳过发包 · ' + decision.reason,
+            undefined, undefined, undefined, sourceIndex)
+        } else sources.push({ a, nic: port.hostObserved, sourceIndex })
+      }
+      if (!sources.length) {
+        progress?.('cleanup', '全部端口已跳过，未上传工具', undefined, undefined, 'not-started')
+        return { cleanup: 'not-started', measurements: [...skipped.values()] }
+      }
       const { exec } = await openSession(ctx, alias, host, server.name)
-      const sources = portIds.map(portId => ({
-        a: { deviceId: hostId, portId },
-        nic: server.ports.find(p => p.id === portId).hostObserved,
-      }))
-      async function transmit(nic, count, tag, active) {
-        const reply = await exec(sendCommand(nic, count, tag), true, active)
+      async function transmit(nic, count, tag, active, nearTag) {
+        const reply = await exec(sendCommand(nic, count, tag, nearTag), true, active)
         if (reply.trim() !== 'PANGEA_SENT ' + count) throw failure('主机未确认本轮发包，已停止。')
       }
       if (method === 'tcpdump') {
-        return await captureLinks({ groups, sources, signal, progress,
-          send: (nic, tag, active) => transmit(nic, 3, tag, active) })
+        const result = await captureLinks({ groups, sources, signal, progress, mixed,
+          send: (nic, tag, active, nearTag) => transmit(nic, 3, tag, active, nearTag) })
+        if (!mixed) return result
+        try {
+          const after = await readSwitchEvidence(ctx, 'after')
+          signal.throwIfAborted()
+          if ((await liveVerification.topology.read()).revision !== revision) {
+            throw failure('组网在探测期间已变化，请重新读取。', 409)
+          }
+          const rows = reconcileMixed(devices, before, after, result.measurements, progress, sources)
+          const measured = new Map(rows.map(r => [r.a.portId, r]))
+          return { cleanup: result.cleanup, measurements: portIds.map(id => skipped.get(id) || measured.get(id)) }
+        } catch (e) {
+          const why = e.statusCode ? e.message : '交换机复查未完成。'
+          throw Object.assign(failure(why + ' 临时工具已清理，未采用本轮结果。', e.statusCode || 502),
+            { probeCleanup: '临时工具已清理' })
+        }
       }
       const measurements = []
-      for (const { a, nic } of sources) {
+      for (const { a, nic, sourceIndex } of sources) {
         signal.throwIfAborted()
-        const port = '主机口 ' + (measurements.length + 1)
-        progress?.('match', port + ' · 读取双端物理计数', measurements.length, sources.length)
+        const report = message => progress?.('match', '主机口 ' + sourceIndex + ' · ' + message,
+          measurements.length, sources.length, undefined, sourceIndex)
+        report('读取双端物理计数')
         const read = () => counters(exec, nic.name, groups)
         const send = async count => {
           await transmit(nic, count)
-          progress?.('match', port + ' · 已发送 ' + count + ' 帧，核对计数增量', measurements.length, sources.length)
+          report('已发送 ' + count + ' 帧，核对计数增量')
         }
         try {
           const result = await measurePort({ read, send, signal })
@@ -255,7 +272,7 @@ export async function probeDirect({ input, liveVerification, environments, ssh, 
           if (!e.skipPort) throw e
           measurements.push({ a, reason: e.message })
         }
-        progress?.('match', port + (measurements.at(-1).b ? ' · 两轮计数一致' : ' · 未确认唯一对端'), measurements.length, sources.length)
+        report(measurements.at(-1).b ? '两轮计数一致' : '未确认唯一对端')
       }
       return { measurements }
     } finally {

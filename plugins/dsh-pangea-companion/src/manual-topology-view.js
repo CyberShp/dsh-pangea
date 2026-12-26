@@ -2,7 +2,7 @@ import { createEnvironmentProcess, observeOperation, processCss } from './enviro
 import { createTopologyStudio } from './topology-studio.js'
 import { studioCss } from './topology-studio-style.js'
 import { assessWires, endpointIndex, networkHandoff } from './topology-evidence.js'
-import { findDirectPeers, findSwitchPeers } from './switch-peers.js'
+import { findTopologyPeers, isMixedCandidate } from './switch-peers.js'
 import { createPeerReview } from './switch-peer-view.js'
 import { scanSwitch } from './switch-discovery.js'
 import { deskIcon } from './verification-workspace-ui.js'
@@ -29,13 +29,14 @@ function checkSnapshot(data) {
   return data
 }
 
-function probeMatches(rows, hostId, portIds, method) {
+function probeMatches(rows, hostId, portIds, method, mixed) {
   if (!Array.isArray(rows) || rows.length !== portIds.length) return false
   const pending = new Set(portIds)
   for (const row of rows) {
     if (row?.a?.deviceId !== hostId || !pending.delete(row.a.portId)) return false
     // Older versions only returned counter results, without a method tag.
     if ((row.method ?? 'counter') !== method) return false
+    if (mixed && (row.b ? !isMixedCandidate(row) : !row.reason || row.directCandidate)) return false
   }
   return !pending.size
 }
@@ -72,6 +73,7 @@ export function createManualTopology(React, request) {
     const [deviceDirty, setDeviceDirty] = React.useState(false)
     const [generation, setGeneration] = React.useState(0)
     const inflight = React.useRef(null)
+    const discovery = React.useRef(null)
     const { devices = [], networks = [] } = snapshot || {}
     const base = networks.find(n => n.id === draft.id) || empty
     const changed = JSON.stringify(base) !== JSON.stringify(draft)
@@ -121,6 +123,7 @@ export function createManualTopology(React, request) {
     React.useEffect(() => {
       if (visible && !snapshot) void load()
       return () => {
+        discovery.current?.abort()
         if (inflight.current instanceof AbortController) {
           inflight.current.abort()
           inflight.current = null
@@ -197,27 +200,33 @@ export function createManualTopology(React, request) {
         setAdding(false)
         setNote('')
         setPending(null)
+        if (!history.every(intact)) setHistory([])
+        return data
       } catch (e) {
         setError('设备库未更新，重新读取前请保留需要的修改。')
         throw e
       }
-      if (!history.every(intact)) setHistory([])
     }
     // Only refresh devices that were explicitly bound by a previous scan.
     // Save against the same revision and preserve any unsaved wiring draft.
-    async function refreshDevices(targets) {
+    async function refreshDevices(targets, automatic = false) {
       if (inflight.current || deviceDirty || !targets.length) return
       const controller = new AbortController()
       inflight.current = controller
       setBusy(true)
       setError('')
       const changes = new Map()
-      const run = process.begin('采集设备', targets.length)
+      if (automatic) {
+        discovery.current = controller
+        setProbeResult(null)
+      }
+      const run = process.begin(automatic ? '自动发现' : '采集设备', targets.length)
+      let saved = false, probing = false
       let refreshed = 0
       const notices = []
       try {
         for (const [i, device] of targets.entries()) {
-          run.step(i + 1, device.name)
+          run.step(i + 1, device.name, device.id)
           try {
             const result = device.kind === 'switch'
               ? await scanSwitch(run.request, device, device.switchDiscovery.profile, controller.signal)
@@ -251,7 +260,25 @@ export function createManualTopology(React, request) {
           // Persist failedAt even if every endpoint failed. Reloading must
           // never revive an old Link Up or reuse that scan in verification.
           inflight.current = null
-          await saveDevices(next)
+          const fresh = await saveDevices(next)
+          saved = true
+          if (automatic && !controller.signal.aborted) {
+            const members = fresh.devices.filter(d => draft.deviceIds.includes(d.id))
+            const observed = findTopologyPeers(members)
+            const unresolved = observed.filter(row => row.canProbe).map(row => row.a)
+            const hasArray = members.some(d => d.kind === 'array' && !d.discovery?.failedAt &&
+              d.ports.some(p => p.observed?.nic && p.observed.collectedAt === d.discovery?.collectedAt && p.link === 'up'))
+            const unavailable = members.some(d => d.kind === 'switch' && (!d.switchDiscovery?.profile || d.switchDiscovery.failedAt))
+            const identified = observed.filter(row => row.status === 'matched').length
+            run.append({ stage: 'classify', message: '邻居记录定位 ' + identified + ' 条接线，剩余 ' + unresolved.length + ' 个主机口可核对' })
+            if (unavailable || !unresolved.length || !hasArray) {
+              run.finish('已识别 ' + identified + ' 条 · ' + (unavailable ? '交换机采集不完整，未发包'
+                : !hasArray ? '缺少在线阵列网卡映射，未发包' : '没有需要主动探测的独立物理口'))
+              return
+            }
+            probing = true
+            return await probePorts(unresolved, controller, () => {}, 'tcpdump', { members, revision: fresh.revision, run })
+          }
         }
         run.finish('已刷新 ' + refreshed + ' / ' + targets.length + ' 台设备' + (notices.length ? ' · ' + notices.length + ' 项提示' : ''))
       } catch (e) {
@@ -259,7 +286,8 @@ export function createManualTopology(React, request) {
         run.finish('设备库未更新')
         setError(e.message)
       } finally {
-        if (controller.signal.aborted) run.finish('已取消采集，本轮未保存', true)
+        if (discovery.current === controller) discovery.current = null
+        if (controller.signal.aborted && !probing) run.finish(saved ? '已更新设备，未探测接线' : '已取消采集，本轮未保存', true)
         if (inflight.current === controller) {
           inflight.current = null
           setBusy(false)
@@ -322,19 +350,20 @@ export function createManualTopology(React, request) {
     }
     const withSwitch = selected.some(d => d.kind === 'switch') && selected.some(d => d.kind !== 'switch')
     const hasSwitch = bound.some(d => d.kind === 'switch')
-    const canReview = withSwitch || (selected.some(d => d.kind === 'host') && selected.some(d => d.kind === 'array'))
+    const hasPair = selected.some(d => d.kind === 'host') && selected.some(d => d.kind === 'array')
+    const mixed = withSwitch && hasPair
+    const canReview = withSwitch || hasPair
     const scope = JSON.stringify([snapshot?.revision, generation, draft.id, draft.deviceIds])
     const probe = probeResult?.scope === scope ? probeResult : null
     const samples = probe?.samples
-    const observations = React.useMemo(() => withSwitch ? findSwitchPeers(selected)
-      : canReview ? findDirectPeers(selected, [], samples) : [], [selected, withSwitch, canReview, samples])
+    const observations = React.useMemo(() => canReview ? findTopologyPeers(selected, [], samples) : [], [selected, canReview, samples])
     const endpoints = React.useMemo(() => endpointIndex(selected), [selected])
     const statuses = React.useMemo(() => assessWires(draft.links, endpoints, observations), [draft.links, endpoints, observations])
     const peers = React.useMemo(() => {
-      if (withSwitch) return findSwitchPeers(selected, draft.links)
+      if (withSwitch) return findTopologyPeers(selected, draft.links, samples)
       if (!canReview) return []
       const allowed = new Map(observations.filter(r => r.canProbe).map(r => [socketKey(r.a), r]))
-      return findDirectPeers(selected, draft.links, samples).map(row => {
+      return findTopologyPeers(selected, draft.links, samples).map(row => {
         // A recorded wire can also be wrong. Match the same eligibility
         // checks as the server without treating a saved wire as evidence.
         const observed = allowed.get(socketKey(row.a))
@@ -344,7 +373,7 @@ export function createManualTopology(React, request) {
       })
     }, [selected, draft.links, withSwitch, canReview, samples, observations])
     function openReview(item) {
-      if (item && withSwitch && bound.length && !deviceDirty) {
+      if (item && withSwitch && !mixed && bound.length && !deviceDirty) {
         void refreshDevices(bound)
         return
       }
@@ -360,49 +389,64 @@ export function createManualTopology(React, request) {
       const updated = sameSocket(anchor, wire.a) ? { ...wire, b: end } : { ...wire, a: end }
       edit({ links: draft.links.map((l, i) => i === index ? updated : l) }, '改接已加入草稿，保存组网后生效。')
     }
-    async function probePorts(ports, controller, progress, method) {
-      if (inflight.current || deviceDirty || withSwitch || !ports.length) return
+    async function probePorts(ports, controller, progress, method, automatic) {
+      if (inflight.current || deviceDirty || (withSwitch && (!mixed || method !== 'tcpdump')) || !ports.length) return
+      const members = automatic?.members || selected
+      const revision = automatic?.revision ?? snapshot.revision
+      const batch = JSON.stringify([revision, generation, draft.id, draft.deviceIds])
       inflight.current = controller
       setBusy(true)
       const capture = method === 'tcpdump'
-      const hosts = selected.filter(d => d.kind === 'host' && ports.some(p => p.deviceId === d.id))
-      const run = process.begin(capture ? '直连探测' : '收发计数', hosts.length)
+      const hosts = members.filter(d => d.kind === 'host' && ports.some(p => p.deviceId === d.id))
+      const run = automatic?.run || process.begin(mixed ? '混合探测' : capture ? '直连探测' : '收发计数', hosts.length)
+      if (mixed) run.phase('双标记探测', hosts.length)
+      let uploaded = false
       // A failed recheck must not resurrect an earlier match. Keep results
       // for other ports and publish this batch only after every host replies.
       const picked = new Set(ports.map(socketKey))
-      const kept = (samples || []).filter(r => !picked.has(socketKey(r.a)))
+      const kept = (automatic ? [] : samples || []).filter(r => !picked.has(socketKey(r.a)))
       const next = [...kept]
-      setProbeResult({ scope, samples: kept })
+      setProbeResult({ scope: batch, samples: kept })
       // A cleanup receipt can arrive after the log was closed. Attach it
       // only to this batch, even when another batch has the same scope.
       const receive = event => {
         run.append(event)
         if (event.stage === 'receipt') setProbeResult(prev =>
-          prev?.scope === scope && prev.samples === kept ? { ...prev, receipt: event } : prev)
+          prev?.scope === batch && prev.samples === kept ? { ...prev, receipt: event } : prev)
       }
-      const stopped = () => setProbeResult({ scope, samples: kept,
+      const stopped = () => setProbeResult({ scope: batch, samples: kept,
         warning: capture ? '已请求停止探测，远端清理待确认。' : '已请求停止探测，未修改接线。' })
       controller.signal.addEventListener('abort', stopped, { once: true })
       try {
         for (const [i, d] of hosts.entries()) {
-          run.step(i + 1, d.name)
+          run.step(i + 1, d.name, d.id)
           const portIds = ports.filter(p => p.deviceId === d.id).map(p => p.portId)
           progress((hosts.length > 1 ? (i + 1) + '/' + hosts.length + ' · ' : '') + d.name +
             ' · ' + portIds.length + ' 个口' + (capture ? ' · tcpdump 探测与清理中' : ' · 正在核对收发计数'))
           const result = await observeOperation(request, '/api/pangea-companion/environments', {
             method: 'POST', signal: controller.signal, body: JSON.stringify({ action: 'probe_direct', method,
-              revision: snapshot.revision, deviceIds: draft.deviceIds, hostId: d.id, portIds }),
-          }, receive)
+              revision, deviceIds: draft.deviceIds, hostId: d.id, portIds, ...(mixed && { mixed: true }) }),
+          }, event => {
+            const portId = portIds[event.sourceIndex - 1]
+            if (!portId) return receive(event)
+            const port = d.ports.find(item => item.id === portId)
+            receive({ ...event, socket: socketKey({ deviceId: d.id, portId }),
+              message: (port.hostObserved?.name || port.name) + ' · ' + event.message })
+          })
           if (controller.signal.aborted) return
-          if (capture && result?.cleanup !== 'verified') throw new Error('远端清理待确认，未采用本轮结果。')
-          if (!probeMatches(result?.measurements, d.id, portIds, method)) {
-            throw new Error('返回的主机端口或探测方式不符，未采用本轮结果。' + (capture ? '临时工具已清理。' : ''))
+          const skipped = mixed && result?.cleanup === 'not-started' && result.measurements?.every(row => row.reason && !row.b)
+          if (capture && !skipped && result?.cleanup !== 'verified') throw new Error('远端清理待确认，未采用本轮结果。')
+          if (!probeMatches(result?.measurements, d.id, portIds, method, mixed)) {
+            throw new Error((mixed ? '端口或双标记回执不完整，未采用本轮结果。' : '返回的主机端口或探测方式不符，未采用本轮结果。') +
+              (skipped ? '未上传工具。' : capture ? '临时工具已清理。' : ''))
           }
+          if (capture && !skipped) uploaded = true
           next.push(...result.measurements)
         }
-        const results = findDirectPeers(selected, draft.links, next)
-        run.finish('已复核 ' + ports.length + ' 个物理口' + (capture ? ' · 临时工具已清理' : ''))
-        setProbeResult({ scope, samples: next, cleaned: capture })
+        const results = findTopologyPeers(members, draft.links, next)
+        const summary = mixed ? '已复核 ' + ports.length + ' 个主机口' : '已复核 ' + ports.length + ' 个物理口'
+        run.finish(summary + (uploaded ? ' · 临时工具已清理' : capture ? ' · 未上传工具' : ''))
+        setProbeResult({ scope: batch, samples: next, cleaned: uploaded, automatic: !!automatic })
         return results
       } catch (e) {
         if (controller.signal.aborted) return
@@ -410,7 +454,7 @@ export function createManualTopology(React, request) {
         if (capture && !/临时工具已清理|远端清理待确认|未上传工具/.test(warning)) warning += ' · 远端清理待确认'
         run.fail(warning)
         run.finish('探测失败，未采用本轮结果')
-        setProbeResult({ scope, samples: kept, warning })
+        setProbeResult({ scope: batch, samples: kept, warning })
       } finally {
         if (controller.signal.aborted) run.finish('已停止探测，未采用本轮结果', true)
         controller.signal.removeEventListener('abort', stopped)
@@ -449,7 +493,7 @@ export function createManualTopology(React, request) {
       devices.length < 2 && btn('去添加设备', addDevice, { className: 'mt-primary' }))
 
     const progress = process.log && h(Process, { log: process.log, onDismiss: process.dismiss,
-      onStop: process.log.label === '采集设备' && inflight.current instanceof AbortController ? () => inflight.current?.abort?.() : null })
+      onStop: ['采集设备', '自动发现'].includes(process.log.label) && inflight.current instanceof AbortController ? () => inflight.current?.abort?.() : null })
     const restoreView = () => { setEditing(false); setInitialDevice(''); setReview(false) }
     const switcher = h('select', { 'aria-label': '切换组网', disabled: busy, value: draft.id,
       onChange: e => changeNetwork(networks.find(n => n.id === e.target.value)) },
@@ -466,7 +510,7 @@ export function createManualTopology(React, request) {
         btn('编辑接线', () => { setEditing(true); setFold(false) }, { glyph: 'pen' }),
         changed && history.length > 0 && btn('撤销', undo, { glyph: 'undo' }),
         collect,
-        canReview && btn(withSwitch ? '复核接线' : '直连探测', () => openReview(),
+        canReview && btn(mixed ? '自动发现拓扑' : withSwitch ? '复核接线' : '直连探测', () => openReview(),
           { glyph: 'link', className: changed ? '' : 'mt-primary', title: '核对邻居记录、候选对端和接线冲突' }),
         changed && btn('保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary' })))
     if (!snapshot && pane === 'direct') return null
@@ -524,8 +568,10 @@ export function createManualTopology(React, request) {
                   draft.id && btn('删除', () => confirm('删除「' + base.name + '」和它的接线记录？设备会保留。', '确认删除', removeNetwork),
                     { className: 'mt-danger', 'aria-label': '删除组网' }))))),
           review && visible && building && canReview && h(PeerReview, {
-            key: generation + '/' + snapshot.revision, devices: selected, rows: peers, links: draft.links, busy, dirty: deviceDirty,
-            onProbe: probePorts, probe, progressView: progress, targetPort,
+            key: mixed ? generation : generation + '/' + snapshot.revision, revision: snapshot.revision,
+            devices: selected, rows: peers, links: draft.links, busy, dirty: deviceDirty,
+            onProbe: probePorts, probe, progressView: progress, log: process.log, targetPort, mixed,
+            onDiscover: mixed && bound.length ? () => refreshDevices(bound, true) : null,
             onRefresh: bound.length ? () => refreshDevices(bound) : null, onClose: () => setReview(false),
             onApply: added => edit({ links: [...draft.links, ...added] }, '已添加 ' + added.length + ' 条接线 · 保存组网后生效'),
           }),
@@ -536,7 +582,7 @@ export function createManualTopology(React, request) {
               if (onVerify(networkHandoff(draft, snapshot.revision, index)) === false) setError('无法打开真机核验页面。')
             } : null, renderLocate: (device, port) => lights.renderLocate(device, port, busy) }) :
           selected.length < 2 ? choose() : h(Board, { key: draft.id, devices: selected, links: draft.links, changes, suggestions: peers,
-            note: note || (suggested ? { suggestion: true, message: '发现 ' + suggested + ' 条待核对接线', status: '虚线框标出未录入的端口，点击「识别接线」查看' } : ''),
+            note: note || (suggested ? { suggestion: true, message: '发现 ' + suggested + ' 条待核对接线', status: '虚线框标出未录入的端口，点击「' + (mixed ? '自动发现拓扑' : withSwitch ? '复核接线' : '直连探测') + '」查看' } : ''),
             renderLocate: (device, port) => lights.renderLocate(device, port, busy),
             onChange: (links, message) => edit({ links }, message), onUndo: undo, canUndo: !!history.length,
             busy, visible: visible && building })),

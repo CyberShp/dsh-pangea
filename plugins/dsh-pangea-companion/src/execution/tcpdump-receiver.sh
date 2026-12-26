@@ -9,6 +9,15 @@ hash=$2
 marker=$3
 filter=$4
 shift 4
+near=$marker
+no_promisc=-p
+if [ "$1" = --mixed ]; then
+    near=$2
+    shift 2
+    # Mixed mode needs nearest-bridge multicast even when the NIC has no
+    # subscription. Let tcpdump request it for the lifetime of its socket.
+    no_promisc=
+fi
 dir=/tmp/pangea-link-$marker
 tool=$dir/tcpdump
 listeners=
@@ -49,7 +58,7 @@ report() {
             *"listening on $1, link-type EN10MB"*) printf 'READY %s\n' "$1" ;;
             *0x0000:*)
                 payload=$(printf '%s' "${line#*0x0000:}" | tr -d '[:space:]')
-                case "$payload" in "$marker"????????) printf 'HIT %s %s\n' "$1" "$payload" ;; *) return 1 ;; esac
+                case "$payload" in "$marker"????????|"$near"????????) printf 'HIT %s %s\n' "$1" "$payload" ;; *) return 1 ;; esac
                 received=$((received + 1)) ;;
             *" packets captured"|*" packet captured") [ "${line%% *}" = "$received" ] || return 1
                 counted=yes ;;
@@ -80,7 +89,7 @@ for nic do
     trap 'interrupted=yes' HUP INT TERM
     (report "$nic" || { printf 'ERROR %s\n' "$nic"; exit 1; }) <"$pipe" &
     readers="$readers $!"
-    "$tool" -p -Q in -t -nn -l --immediate-mode -s 30 -x -i "$nic" "$filter" >"$pipe" 2>&1 </dev/null &
+    "$tool" $no_promisc -Q in -t -nn -l --immediate-mode -s 30 -x -i "$nic" "$filter" >"$pipe" 2>&1 </dev/null &
     listeners="$listeners $!"
     trap 'exit 54' HUP INT TERM
     [ "$interrupted" = no ] || exit 54

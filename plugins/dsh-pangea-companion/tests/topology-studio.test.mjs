@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { assessWires, endpointIndex, networkHandoff } from '../src/topology-evidence.js'
 import { wireHandoff } from '../src/verification-networks-view.js'
+import { doradoDevice } from '../src/dorado-catalog.js'
 import { createManualTopology } from '../src/manual-topology-view.js'
 
 function sample() {
@@ -57,7 +58,7 @@ test('核验按版本及稳定的端口标识带入，多控制器不会擅自�
   assert.equal(wireHandoff({ ...networkInfo, id: 'network:different' }, handoff), null)
 })
 
-async function mount(t, reply) {
+async function mount(t, reply, fixture = sample()) {
   let Window
   try { ({ Window } = await import(process.env.HAPPY_DOM_MODULE || 'happy-dom')) } catch (err) {
     if (err.code !== 'ERR_MODULE_NOT_FOUND' || process.env.CI || process.env.PANGEA_REQUIRE_DOM_TESTS) throw err
@@ -71,7 +72,7 @@ async function mount(t, reply) {
   const { act } = React
   const root = createRoot(document.body.appendChild(document.createElement('div')))
   t.after(async () => { await act(async () => root.unmount()); await window.happyDOM.close() })
-  const { devices, network } = sample()
+  const { devices, network } = fixture
   const state = { revision: 5, devices, networks: [network] }
   const handoffs = []
   const Component = createManualTopology(React, async (url, options) => {
@@ -89,8 +90,18 @@ async function mount(t, reply) {
     assert.equal(el?.disabled, false, '按钮不可用 ' + name)
     el.click()
   })
+  const inspect = async socket => {
+    const line = find('.sp-graph button[data-socket="' + socket + '"]')
+    assert.equal(line?.disabled, false, '无法查看接线 ' + socket)
+    await act(async () => line.click())
+    const active = document.querySelectorAll('.sp-graph button[data-socket][aria-pressed=true]')
+    assert.deepEqual([...active].map(el => el.dataset.socket), [socket])
+    const panel = find('.sp-inspect')
+    assert.ok(panel, '缺少接线详情 ' + socket)
+    return panel
+  }
   await act(async () => root.render(React.createElement(Component, { pane: 'networks', visible: true, onVerify: x => handoffs.push(x) })))
-  return { state, click, find, button, handoffs }
+  return { state, click, find, button, handoffs, inspect }
 }
 
 test('已接线的直连口允许复核，清理后显示识别差异，改接只写草稿，保存后转入核验不自动执行', async t => {
@@ -173,4 +184,193 @@ test('先关执行记录再收到清理回执，只更新原探测，不复用�
   assert.equal(ui.find('.ep-log'), null)
   await ui.click('关闭')
   assert.match(ui.find('.ts-dock').textContent, /待核对/)
+})
+
+async function mixedStudio(t, fault, stream) {
+  const fixture = sample()
+  const { devices, host, array, network, b, actual } = fixture
+  const collectedAt = '2026-12-26T08:00:00.000Z'
+  const frame = doradoDevice('5000-v6-nvme')
+  array.model = frame.model
+  array.slots = frame.slots.map(s => s.name === 'A.IOM0' ? array.slots[0] : s)
+  host.ports = [0, 1, 2, 3].map(i => {
+    const name = 'eth' + i
+    return { id: name, name, link: 'up', hostObserved: { name, kind: 'physical', link: 'up', ips: [],
+      currentMac: '02:00:00:00:00:0' + i, collectedAt: host.hostDiscovery.collectedAt } }
+  })
+  const sw = { id: 's', kind: 'switch', name: 'S', address: '192.0.2.3', ports: [1, 2, 3].map(i => ({
+    id: 's' + i, name: '25GE1/0/' + i, link: 'up',
+  })), switchDiscovery: { collectedAt, profile: { id: 's', ip: '192.0.2.3' } } }
+  devices.push(sw)
+  network.deviceIds.push('s')
+  const calls = []
+  const ui = await mount(t, async data => {
+    calls.push(data)
+    if (data.action === 'collect_host') return { collectedAt, interfaces: host.ports.map(p => p.hostObserved) }
+    if (data.action === 'collect_dorado') return { collectedAt, reports: [{ controller: 'A', profileId: 'd',
+      ports: array.ports.map((p, i) => ({ ...p.observed, controller: 'A', boardId: 0, index: i, portId: '0x0' + i })) }] }
+    if (data.action === 'collect_switch') {
+      if (fault === 'offline') throw new Error('switch offline')
+      const neighbors = [[{ systemName: 'H', portId: 'eth2' }], [{ systemName: 'D', portId: 'A0-2' }], []]
+      return { collectedAt, ports: sw.ports.map((p, i) => ({ ...p, neighbors: neighbors[i], macs: [] })) }
+    }
+    if (stream && data.action === 'progress') return { state: 'running', events: stream.events }
+    if (data.action !== 'probe_direct') throw new Error('unexpected action')
+    if (stream) await stream.promise
+    const tx = portId => ({ a: { deviceId: 'h', portId }, method: 'tcpdump' })
+    return { cleanup: 'verified', measurements: [
+      { ...tx('eth0'), b: fault === 'conflict' ? actual : b, hits: 3, nearHits: 3, switchChecked: true, directCandidate: fault !== 'old' },
+      { ...tx('eth1'), observedSwitch: { deviceId: 's', portId: 's3' }, reason: '交换机新学到主机 MAC' },
+      { ...tx('eth3'), reason: '仅收到广播' },
+    ] }
+  }, fixture)
+  if (!ui) return
+  await ui.click('自动发现拓扑')
+  if (stream) t.mock.timers.enable({ apis: ['setTimeout'] })
+  await ui.click('开始自动发现')
+  return { ...ui, calls, original: network.links }
+}
+
+test('混合组网自动发现只探测剩余物理口，双标记、交换机学习和仅广播均不进入预选', async t => {
+  const ui = await mixedStudio(t)
+  if (!ui) return
+  const { calls, state, click, find, original } = ui
+  assert.deepEqual(calls.map(c => c.action), ['collect_host', 'collect_dorado', 'collect_switch', 'probe_direct'])
+  assert.deepEqual(calls.at(-1).portIds, ['eth0', 'eth1', 'eth3'])
+  assert.equal(calls.at(-1).mixed, true)
+  assert.equal(calls.at(-1).method, 'tcpdump')
+  assert.equal(calls.at(-1).revision, 6)
+  assert.deepEqual(calls.at(-1).deviceIds, ['h', 'd', 's'])
+  assert.deepEqual(state.networks[0].links, original)
+  assert.ok(find('.sp-graph'))
+  await click('明细表')
+  const checked = () => [...document.querySelectorAll('.sp-row input:checked')].map(el => el.getAttribute('aria-label'))
+  assert.deepEqual(checked(), ['S · 25GE1/0/1 接至 H · eth2', 'S · 25GE1/0/2 接至 D · A.IOM0.P2'])
+  await click('待核对 3')
+  assert.deepEqual(checked(), [])
+  assert.match(find('.sp-items').textContent, /交换机候选/)
+  assert.match(find('.sp-items').textContent, /仅收到广播/)
+  await click('直连方向 1')
+  assert.match(find('.sp-items').textContent, /eth0.*透明转发.*直连候选/)
+  assert.equal(find('.sp-row input'), null, '已登记的接线不能重复添加')
+  assert.match(find('.sp-footer').textContent, /全部分组共选 2 条/)
+  await click('已选 2')
+  assert.equal(document.querySelectorAll('.sp-row').length, 2)
+  assert.equal(checked().length, 2)
+  assert.doesNotMatch(find('.sp-items').textContent, /候选|仅收到广播/)
+  await click('交换机口 3')
+  assert.equal(checked().length, 2)
+  await click('加入组网草稿')
+  assert.deepEqual(state.networks[0].links, original)
+  await click('保存组网')
+  assert.deepEqual(state.networks[0].links.map(l => [l.a.portId, l.b.portId]), [['eth0', 'p0'], ['s1', 'eth2'], ['s2', 'p2']])
+})
+
+test('接线图逐口查看证据，切换分组及明细表时共享勾选，已登记和证据不足的接线不可重复加入', async t => {
+  const ui = await mixedStudio(t)
+  if (!ui) return
+  const { act } = await import('react')
+  const { click, inspect, find, state, original } = ui
+  assert.equal(ui.button('接线图').getAttribute('aria-pressed'), 'true')
+  const sockets = () => [...document.querySelectorAll('.sp-graph button[data-socket]')].map(el => el.dataset.socket).sort()
+  assert.deepEqual(sockets(), ['h/eth0', 'h/eth3', 's/s1', 's/s2', 's/s3'])
+  const strong = await inspect('s/s1')
+  assert.match(strong.textContent, /25GE1\/0\/1/)
+  assert.match(strong.textContent, /eth2/)
+  assert.match(strong.textContent, /LLDP/)
+  assert.equal(strong.querySelector('input').checked, true)
+  await click('待核对 3')
+  assert.deepEqual(sockets(), ['h/eth0', 'h/eth3', 's/s3'])
+  assert.doesNotMatch(find('.sp-inspect')?.textContent || '', /25GE1\/0\/1/)
+  const saved = await inspect('h/eth0')
+  assert.match(saved.textContent, /eth0/)
+  assert.match(saved.textContent, /A\.IOM0\.P0/)
+  assert.match(saved.textContent, /透明转发/)
+  assert.equal(saved.querySelector('input:enabled'), null)
+  const broadcast = await inspect('h/eth3')
+  assert.match(broadcast.textContent, /仅收到广播/)
+  assert.doesNotMatch(broadcast.textContent, /A\.IOM0\.P0/)
+  assert.equal(broadcast.querySelector('input:enabled'), null)
+  const candidate = await inspect('s/s3')
+  assert.match(candidate.textContent, /eth1/)
+  assert.match(candidate.textContent, /25GE1\/0\/3/)
+  assert.match(candidate.textContent, /交换机新学到主机 MAC/)
+  const pick = candidate.querySelector('input')
+  assert.equal(pick.checked, false)
+  await act(async () => pick.click())
+  await click('已选 3')
+  assert.deepEqual(sockets(), ['s/s1', 's/s2', 's/s3'])
+  await click('明细表')
+  assert.equal(ui.button('明细表').getAttribute('aria-pressed'), 'true')
+  const choice = find('.sp-items input[aria-label="S · 25GE1/0/3 接至 H · eth1"]')
+  assert.equal(choice.checked, true)
+  await act(async () => choice.click())
+  await click('接线图')
+  assert.deepEqual(sockets(), ['s/s1', 's/s2'])
+  await click('待核对 3')
+  assert.equal((await inspect('s/s3')).querySelector('input').checked, false)
+  assert.deepEqual(state.networks[0].links, original)
+})
+
+test('图上冲突的直连方向可查看实测对端和冲突原因，不可勾选或覆盖原接线', async t => {
+  const ui = await mixedStudio(t, 'conflict')
+  if (!ui) return
+  const panel = await ui.inspect('h/eth0')
+  assert.equal(ui.find('.sp-graph button[data-socket="h/eth0"]').dataset.state, 'conflict')
+  assert.match(panel.textContent, /A\.IOM0\.P1/)
+  assert.match(panel.textContent, /已登记.*不符/)
+  assert.equal(panel.querySelector('input:enabled'), null)
+  assert.deepEqual(ui.state.networks[0].links, ui.original)
+})
+
+test('进度事件按发起探测时的端口顺序逐条点亮，跳过发包后不串口，终态取消高亮', async t => {
+  const stream = { ...Promise.withResolvers(), events: [] }
+  const ui = await mixedStudio(t, undefined, stream)
+  if (!ui) return
+  const { act } = await import('react')
+  const active = () => [...document.querySelectorAll('.sp-graph button[data-active=true]')].map(line => line.dataset.socket)
+  const advance = async (stage, sourceIndex, message) => {
+    stream.events.push({ stage, sourceIndex, message, seq: stream.events.length + 1, at: new Date().toISOString() })
+    await act(async () => { t.mock.timers.tick(stream.events.length === 1 ? 350 : 450) })
+  }
+  try {
+    // eth2 was resolved by LLDP. The third requested port is eth3.
+    assert.deepEqual(ui.calls.at(-1).portIds, ['eth0', 'eth1', 'eth3'])
+    await advance('prepare', 2, '跳过发包')
+    assert.deepEqual(active(), ['h/eth1'])
+    assert.match(ui.find('.ep-bar').textContent, /eth1.*跳过发包/)
+    await advance('match', 3, '收到广播标记')
+    assert.deepEqual(active(), ['h/eth3'])
+    assert.match(ui.find('.ep-bar').textContent, /eth3.*收到广播标记/)
+    assert.match(ui.find('.sp-inspect').textContent, /eth3/)
+    assert.equal(ui.find('.sp-inspect input:enabled'), null)
+    assert.deepEqual(ui.state.networks[0].links, ui.original)
+  } finally {
+    await act(async () => stream.resolve())
+  }
+  assert.deepEqual(active(), [])
+  assert.match((await ui.inspect('h/eth3')).textContent, /仅收到广播/)
+})
+
+test('交换机采集失败后保留原线、标记失败、禁止自动发包', async t => {
+  const ui = await mixedStudio(t, 'offline')
+  if (!ui) return
+  assert.equal(ui.calls.length, 3)
+  assert.ok(ui.state.devices.find(d => d.kind === 'switch').switchDiscovery.failedAt)
+  assert.deepEqual(ui.state.networks[0].links, ui.original)
+  assert.match(ui.find('.ep-log').textContent, /交换机采集不完整.*未发包/)
+  assert.equal(ui.button('逐口探测'), undefined)
+})
+
+test('混合探测收到不完整的旧回执时整批不采用，保留独立邻居证据', async t => {
+  const ui = await mixedStudio(t, 'old')
+  if (!ui) return
+  assert.equal(ui.calls.length, 4)
+  assert.match(ui.find('.ep-log').textContent, /回执不完整/)
+  assert.ok(ui.find('.sp-graph'))
+  assert.equal(ui.find('.sp-graph button[data-state=candidate]'), null)
+  await ui.click('明细表')
+  assert.doesNotMatch(ui.find('.sp-items').textContent, /直连候选|交换机候选/)
+  assert.equal(document.querySelectorAll('.sp-row input:checked').length, 2)
+  assert.deepEqual(ui.state.networks[0].links, ui.original)
 })

@@ -48,6 +48,8 @@ const SHARED = [
   ['__manualDevices', 'src/manual-devices.js'],
   ['__manualWiring', 'src/manual-wiring.js'],
   ['__switchPeers', 'src/switch-peers.js'],
+  ['__discoveryGraph', 'src/discovery-graph.js'],
+  ['__discoveryGraphStyle', 'src/discovery-graph-style.js'],
   ['__switchPeerView', 'src/switch-peer-view.js'],
   ['__networkReview', 'src/network-review.js'],
   ['__manualBoard', 'src/manual-board.js'],

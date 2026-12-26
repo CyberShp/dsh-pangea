@@ -34,11 +34,12 @@ export function beginEnvironmentProgress(store, id) {
   }
   const item = { state: 'running', events: [], seq: 0 }
   entries.set(id, item)
-  function send(stage, message, done, total, cleanup) {
+  function send(stage, message, done, total, cleanup, sourceIndex) {
     if (item.state !== 'running') return
     const event = { seq: ++item.seq, at: new Date().toISOString(), stage, message }
     if (total > 0) Object.assign(event, { done, total })
     if (cleanup) item.cleanup = event.cleanup = cleanup
+    if (Number.isSafeInteger(sourceIndex) && sourceIndex > 0) event.sourceIndex = sourceIndex
     if (item.events.length === maxEvents) item.events.shift()
     item.events.push(event)
   }

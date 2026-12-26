@@ -470,14 +470,14 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
       const isSwitch = input?.action === 'collect_switch'
       if (probe || host || isSwitch || input?.action === 'collect_dorado') {
         const role = host ? '主机' : isSwitch ? '交换机' : '阵列'
-        const keys = probe ? ['action', 'revision', 'deviceIds', 'hostId', 'portIds', 'method'] : identify ? ['action', 'profile', 'nic', 'bdf', 'seconds'] : ['action', host || isSwitch ? 'profile' : 'profiles']
+        const keys = probe ? ['action', 'revision', 'deviceIds', 'hostId', 'portIds', 'method', 'mixed'] : identify ? ['action', 'profile', 'nic', 'bdf', 'seconds'] : ['action', host || isSwitch ? 'profile' : 'profiles']
         if (!identify) keys.push('progressId')
         if (Object.keys(input).some(k => !keys.includes(k))) {
           return json(res, 400, { status: 'error', error: identify || probe ? '请选择已采集的主机物理网口。' : '采集只接受已保存的' + role + '连接。' })
         }
         const progress = beginEnvironmentProgress(store, input.progressId)
         const receipt = () => progress && { progress: readEnvironmentProgress(store, input.progressId) }
-        const operation = probe ? '直连探测' : role + '采集'
+        const operation = probe ? input.mixed ? '混合组网探测' : '直连探测' : role + '采集'
         progress?.send('prepare', probe ? '校验组网版本和探测端口' : '校验' + role + '连接和占用状态')
         const abort = new AbortController()
         const cancel = () => { if (!res.writableEnded) abort.abort() }
@@ -485,7 +485,7 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
         try {
           const common = { environments: store, ssh, liveVerification, signal: abort.signal, progress: progress?.send }
           const result = isSwitch ? await collectSwitch({ ...common, profiles, profile: input.profile })
-            : probe ? await probeDirect({ ...common, input })
+            : probe ? await probeDirect({ ...common, input, profiles })
             : identify ? await identifyHostPort({ ...common, profile: input.profile, nic: input.nic, bdf: input.bdf, seconds: input.seconds })
             : host ? await collectHost({ ...common, profile: input.profile })
             : await collectDorado({ ...common, profiles: input.profiles })

@@ -14,13 +14,25 @@ function add(index, key, value) {
 // and a missing scan row remains in the editor to preserve the user's wiring.
 function inventory(devices) {
   const systems = new Map(), addresses = new Map(), names = new Map(), terminals = new Map()
+  const staleMacs = new Set()
   for (const device of devices) {
     const host = device.hostDiscovery
     for (const label of [device.name, device.address, host?.system?.hostname]) add(systems, text(label), device)
     for (const profile of device.discovery?.profiles || []) {
       if (profile.controller) add(systems, text(profile.ip), device)
     }
-    if (device.kind === 'switch' || host?.system?.virtual || host?.failedAt || device.discovery?.failedAt) continue
+    if (device.kind === 'switch' || host?.system?.virtual) continue
+    if (host?.failedAt || device.discovery?.failedAt) {
+      // A failed refresh cannot turn a previously shared MAC into a unique
+      // identity. Retain only the veto, never an endpoint from the old scan.
+      for (const p of device.ports) {
+        const nic = p.hostObserved
+        for (const mac of [nic?.currentMac, nic?.permanentMac, p.observed?.mac, p.peerMac].map(physicalMac)) {
+          if (mac) staleMacs.add(mac)
+        }
+      }
+      continue
+    }
     const byName = new Map()
     names.set(device, byName)
     for (const p of device.ports) {
@@ -41,7 +53,8 @@ function inventory(devices) {
       for (const label of labels) add(byName, text(label), peer)
     }
   }
-  return { systems, addresses, names, terminals }
+  for (const mac of staleMacs) addresses.delete(mac)
+  return { systems, addresses, names, terminals, staleMacs }
 }
 
 const unresolved = (reason, evidence) => ({ status: 'unresolved', reason, evidence })
@@ -61,6 +74,9 @@ function lldp(neighbor, index) {
   const address = physicalMac(portId)
   const evidence = ['LLDP', identity?.name, address ? 'Port ID · MAC 尾号 ' + address.slice(-5) :
     portId && 'Port ID ' + portId].filter(Boolean).join(' · ')
+  if (index.staleMacs.has(address) || index.staleMacs.has(chassisMac)) {
+    return unresolved('邻居 MAC 关联到采集失败的设备，请重新采集', evidence)
+  }
   if (owners.size > 1) return conflict('邻居设备标识不唯一，请核对系统名和机箱 ID', evidence)
   if (identity?.kind === 'switch') return unresolved('邻居为交换机，不能据此推断下游接线', evidence)
   if (identity?.hostDiscovery?.logical?.some(row => text(row.name) === text(portId))) {
@@ -101,11 +117,12 @@ function identify(reading, index) {
   // A learned address can belong to a station behind another switch. Even a
   // single permanent address is only a candidate, never a direct-cable fact.
   const learned = new Set((reading.macs || []).map(physicalMac).filter(Boolean))
-  const id = [...learned].find(key => index.addresses.has(key))
+  const id = [...learned].find(key => index.addresses.has(key) || index.staleMacs.has(key))
   if (!id) return null
   if (learned.size > 1) return unresolved('可能为上联口，无法确定直连对象', '动态表 · ' + learned.size + ' 个 MAC')
   const ports = index.addresses.get(id)
   const evidence = '动态 MAC 表 · 尾号 ' + id.slice(-5)
+  if (index.staleMacs.has(id)) return unresolved('该 MAC 关联到采集失败的设备，请重新采集', evidence)
   if (ports.size !== 1) return unresolved('该 MAC 由多个物理口共用', evidence)
   const peer = [...ports][0]
   if (peer.bond) return unresolved('动态 MAC 无法确定 bond 成员口', evidence)
@@ -263,8 +280,19 @@ function directReading(nic, index) {
   return { peer, status: 'matched', evidence, reason: '直连物理口的邻居 MAC 唯一吻合' }
 }
 
+export function isMixedCandidate(sample) {
+  return sample?.method === 'tcpdump' && sample.switchChecked === true && sample.directCandidate === true &&
+    sample.hits === 3 && sample.nearHits === 3 && !sample.observedSwitch && !sample.reason
+}
+
 export function findDirectPeers(devices, links = [], measurements = []) {
   if (devices.some(d => d.kind === 'switch') || !devices.some(d => d.kind === 'array')) return []
+  return directPeers(devices, links, measurements)
+}
+
+// Mixed networks require independent link-local evidence. ARP/ND, counters
+// and broadcast reachability can all cross a switch.
+function directPeers(devices, links, measurements, mixed) {
   const index = inventory(devices)
   const rows = [], claims = new Map()
   const measured = new Map(measurements.map(r => [socketKey(r.a), r]))
@@ -272,26 +300,38 @@ export function findDirectPeers(devices, links = [], measurements = []) {
   for (const { device, port, b: a } of index.terminals.values()) {
     const nic = port.hostObserved
     if (device.kind !== 'host' || !nic || nic.link !== 'up' || port.link === 'down' || nic.parent) continue
-    const result = directReading(nic, index)
-    const available = result.status === 'unresolved' && !nic.lldpNeighbor && !!device.hostDiscovery?.profile &&
+    if (mixed?.occupied.has(socketKey(a))) continue
+    const result = directReading(mixed && nic.neighborMac ? { ...nic, neighborMac: undefined } : nic, index)
+    const mac = physicalMac(nic.currentMac)
+    const unique = mac && !index.staleMacs.has(mac) && index.addresses.get(mac)?.size === 1
+    if (mixed && !nic.lldpNeighbor && result.status === 'unresolved') {
+      result.reason = !mixed.ready ? '交换机采集不完整，请检查连接并重新采集'
+        : !unique || nic.bond ? '当前 MAC 缺失、共用或属于聚合口，无法独立核对'
+        : '广播或邻居 MAC 不能确认直连，需核对双标记和交换机记录'
+      result.evidence = nic.neighborMac ? 'ARP / ND · 仅说明二层可达' : '缺少直连证据'
+    }
+    const available = (!mixed || mixed.ready && unique && !nic.bond && port.link === 'up') &&
+      result.status === 'unresolved' && !nic.lldpNeighbor && !!device.hostDiscovery?.profile &&
       /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(nic.name)
     const saved = used.get(socketKey(a))
-    const canProbe = available && !saved
+    const canProbe = available && (!saved || !!mixed)
     const sample = available && measured.get(socketKey(a))
     const target = sample?.b && index.terminals.get(socketKey(sample.b))
     const capture = sample?.method === 'tcpdump'
-    const valid = capture ? Number.isInteger(sample.hits) && sample.hits >= 1 && sample.hits <= 3
+    const valid = mixed ? isMixedCandidate(sample)
+      : capture ? Number.isInteger(sample.hits) && sample.hits >= 1 && sample.hits <= 3
       : (sample?.method ?? 'counter') === 'counter' && Array.isArray(sample?.rounds) &&
         sample.rounds.length === 2 && sample.rounds[0] === 7 && sample.rounds[1] === 13
     if (sample?.reason) {
       result.evidence = capture ? 'tcpdump · 标记帧' : '二层探测'
       result.reason = sample.reason
-    } else if (valid && target?.device.kind === 'array' && target.port.observed?.nic) {
-      Object.assign(result, { peer: target, status: 'matched',
-        evidence: capture ? 'tcpdump · 收到 ' + sample.hits + ' 个标记帧' : '二层探测 · 7 + 13 帧',
-        reason: target.port.observed.nic + (capture ? ' 唯一收到本轮标记' : ' 两轮收发增量唯一吻合') })
+    } else if (valid && target?.device.kind === 'array' && target.port.observed?.nic &&
+        (!mixed || target.port.observed.linkStatus === 'LINK_UP' && !target.bond)) {
+      Object.assign(result, { peer: target, status: mixed ? 'candidate' : 'matched',
+        evidence: mixed ? 'tcpdump · 广播 3 帧 · 最近桥 3 帧' : capture ? 'tcpdump · 收到 ' + sample.hits + ' 个标记帧' : '二层探测 · 7 + 13 帧',
+        reason: mixed ? '仅此口收到双标记，交换机无记录。仍需排除透明转发' : target.port.observed.nic + (capture ? ' 唯一收到本轮标记' : ' 两轮收发增量唯一吻合') })
     }
-    if (saved && !result.peer && result.status === 'unresolved' && !nic.lldpNeighbor) {
+    if (!mixed && saved && !result.peer && result.status === 'unresolved' && !nic.lldpNeighbor) {
       rows.push({ a, b: saved, status: 'existing', evidence: '已记录接线', reason: '缺少新的邻居记录，保留原接线' })
       continue
     }
@@ -300,6 +340,10 @@ export function findDirectPeers(devices, links = [], measurements = []) {
     rows.push(row)
     if (!peer) continue
     row.b = peer.b
+    if (mixed?.occupied.has(socketKey(peer.b))) {
+      Object.assign(row, conflict('阵列口另有交换机证据，不能确认直连', row.evidence))
+      continue
+    }
     if (peer.down) {
       Object.assign(row, conflict('阵列端口处于 Down，请重新采集两端状态', row.evidence))
       continue
@@ -378,4 +422,44 @@ function checkClaims(claims, links, direct) {
       }
     }
   }
+}
+
+// A switch claim reserves the physical socket even if its MAC is only
+// a candidate. Never derive a direct cable by subtracting saved wires.
+export function findTopologyPeers(devices, links = [], measurements = []) {
+  const switches = devices.filter(d => d.kind === 'switch')
+  if (!switches.length) return findDirectPeers(devices, links, measurements)
+  if (!devices.some(d => d.kind === 'host') || !devices.some(d => d.kind === 'array')) return findSwitchPeers(devices, links)
+  const via = findSwitchPeers(devices)
+  const occupied = new Set(via.filter(row => row.b).map(row => socketKey(row.b)))
+  const ready = switches.every(d => d.switchDiscovery?.profile && d.switchDiscovery.collectedAt && !d.switchDiscovery.failedAt)
+  const direct = directPeers(devices, [], measurements, { occupied, ready })
+  const learned = new Map()
+  const used = new Set(via.map(r => socketKey(r.a)))
+  for (const sample of measurements || []) {
+    const ref = sample.observedSwitch
+    if (!ref || !sample.reason || !ready) continue
+    const sw = switches.find(d => d.id === ref.deviceId)
+    const p = sw?.ports.find(p => p.id === ref.portId)
+    if (!p || p.link !== 'up' || used.has(socketKey(ref))) continue
+    add(learned, socketKey(ref), sample)
+  }
+  const kept = direct.filter(row => {
+    if (!row.attempted || row.b) return true
+    const sample = measurements.find(m => socketKey(m.a) === socketKey(row.a))
+    const ref = sample?.observedSwitch
+    if (!ref || learned.get(socketKey(ref))?.size !== 1) return true
+    const candidate = { a: ref, b: row.a, status: 'candidate',
+      evidence: '探测前后 · 交换机 MAC 表', reason: sample.reason }
+    via.push(candidate)
+    return false
+  })
+  const byPort = new Map(links.flatMap(({ a, b }) => [[socketKey(a), socketKey(b)], [socketKey(b), socketKey(a)]]))
+  return [...via, ...kept].map(row => {
+    if (!row.b || !['candidate', 'matched'].includes(row.status)) return row
+    const a = socketKey(row.a), b = socketKey(row.b)
+    if (byPort.get(a) === b) return { ...row, status: 'existing', confirmed: row.status === 'matched' }
+    if (byPort.has(a) || byPort.has(b)) return { ...row, status: 'conflict', reason: row.reason + ' · 与已登记的接线不符，请核对' }
+    return row
+  })
 }

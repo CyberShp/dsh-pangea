@@ -1,3 +1,5 @@
+import { createDiscoveryGraph } from './discovery-graph.js'
+import { graphCss } from './discovery-graph-style.js'
 import { endpointLabel, slotNames } from './manual-slots.js'
 import { socketKey, wireIndex } from './manual-wiring.js'
 
@@ -9,6 +11,13 @@ const css = `
   .sp-pane .sp-title,.sp-pane .sp-footer { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:15px 20px; justify-content:space-between }
   .mt-work .sp-pane .ep-list { max-height:clamp(82px,calc(100vh - 580px),215px) }
   .sp-pane .sp-footer { position:sticky; bottom:0 }
+  .sp-pane .sp-tabs { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px 16px; border-bottom:1px solid #e2e9ee }
+  .sp-pane .sp-tabs button { border:0; min-height:30px; padding:4px 10px; color:#536779; background:transparent }
+  .sp-pane .sp-tabs button[aria-pressed=true] { background:#e4f3ef; color:#05695e; font-weight:600 }
+  .sp-pane .sp-tabs small { margin:0 0 0 auto }
+  .sp-pane .sp-tip .sp-discover { display:flex; align-items:center; gap:14px; flex-wrap:wrap }
+  .sp-pane .sp-discover>div { flex:1 1 300px }
+  .sp-pane .sp-items .sp-row[data-state=unresolved] em { color:#905318; background:#fff0da }
   .sp-pane .sp-title b { font-size:17px }
   .sp-pane small { display:block; font-size:12px; color:#5c7186; margin-top:3px; overflow-wrap:anywhere }
   .sp-pane .sp-tip { padding:10px 20px; background:#eef5f9; color:#405d73; border-block:1px solid #deeaef }
@@ -62,17 +71,20 @@ export function selectedWires(rows, selected, links) {
 
 export function createPeerReview(React) {
   const h = React.createElement
-  return function PeerReview({ devices, rows, links, onClose, onApply, onProbe, probe, onRefresh, busy, dirty, progressView, targetPort }) {
+  const Graph = createDiscoveryGraph(React)
+  return function PeerReview({ log, devices, rows, links, onClose, onApply, onProbe, probe, onRefresh, busy, dirty, progressView, targetPort, mixed, onDiscover, revision }) {
     const [targets, setTargets] = React.useState(null)
     const [progress, setProgress] = React.useState('')
     const [method, setMethod] = React.useState('tcpdump')
+    const [graph, setGraph] = React.useState(true)
+    const [filter, setFilter] = React.useState('all')
     const capture = method === 'tcpdump'
     const operation = React.useRef(null)
     React.useEffect(() => () => operation.current?.abort(), [])
     const [chosen, setChosen] = React.useState(() => new Set(rows.filter(r => r.status === 'matched').map(r => socketKey(r.a))))
     const added = selectedWires(rows, chosen, links)
     const direct = !devices.some(d => d.kind === 'switch')
-    const eligible = direct && onProbe ? rows.filter(row => row.canProbe) : []
+    const eligible = (direct || mixed) && onProbe ? rows.filter(row => row.canProbe) : []
     const mapped = devices.some(d => d.kind === 'array' && d.discovery?.collectedAt && !d.discovery.failedAt &&
       d.ports.some(p => p.observed?.nic && p.observed.collectedAt === d.discovery.collectedAt && p.link === 'up'))
     const when = devices.flatMap(d => {
@@ -83,6 +95,25 @@ export function createPeerReview(React) {
     }).join('　')
     const byId = new Map(devices.map(d => [d.id, d]))
     const slots = new Map(devices.map(d => [d.id, slotNames(d)]))
+    const route = r => !r.b || !['matched', 'candidate', 'existing'].includes(r.status) ? 'pending'
+      : byId.get(r.a.deviceId)?.kind === 'switch' ? 'switch' : 'direct'
+    const pending = r => route(r) === 'pending' || r.status === 'candidate' || r.confirmed === false
+    const selectedKeys = new Set(added.map(row => socketKey(row.a)))
+    function group(key) {
+      if (key === 'all') return rows
+      if (key === 'selected') return rows.filter(r => selectedKeys.has(socketKey(r.a)))
+      return rows.filter(r => key === 'pending' ? pending(r) : route(r) === key)
+    }
+    // Show evidence that needs review ahead of already registered wires.
+    const priority = r => pending(r) ? 0 : r.status === 'existing' ? 2 : 1
+    const visible = mixed ? [...group(filter)].sort((a, b) => priority(a) - priority(b)) : rows
+    // A refreshed inventory invalidates old choices. Keep the dialog mounted
+    // so an open event log follows discovery across the save and probe phases.
+    React.useLayoutEffect(() => {
+      if (!mixed) return
+      setChosen(new Set(rows.filter(r => r.status === 'matched').map(r => socketKey(r.a))))
+      setFilter('all')
+    }, [mixed, revision, probe?.automatic])
     function name(end) {
       if (!end) return '未确定对端'
       const d = byId.get(end.deviceId)
@@ -102,6 +133,7 @@ export function createPeerReview(React) {
       const ctl = new AbortController()
       operation.current = ctl
       try {
+        if (mixed) { setGraph(true); setFilter('all') }
         const picked = eligible.filter(row => targets.has(socketKey(row.a))).map(row => row.a)
         const result = await onProbe(picked, ctl, setProgress, method)
         if (!result || ctl.signal.aborted) return
@@ -112,6 +144,7 @@ export function createPeerReview(React) {
           else if (targets.has(key) && r.status === 'matched') keys.add(key)
         }
         setChosen(keys)
+        setFilter('all')
         setTargets(null)
       } finally {
         if (ctl.signal.aborted) setTargets(null)
@@ -122,24 +155,44 @@ export function createPeerReview(React) {
     const warning = probe?.receipt
       ? progressView ? '' : probe.receipt.message
       : probe?.warning
-    const display = row => mapped && row.canProbe && !row.attempted ? 'ready' : row.status
+    const display = row => mixed && row.confirmed === false ? 'candidate'
+      : mapped && row.canProbe && !row.attempted ? 'ready' : row.status
+    const rowLabel = row => {
+      if (mixed && display(row) === 'candidate') return route(row) === 'direct' ? '直连候选' : '交换机候选'
+      if (mixed && row.status === 'existing') return '已核对'
+      if (mixed && display(row) === 'unresolved') return '待核对'
+      return labels[display(row)]
+    }
     const stats = Object.keys(labels).map(k => {
       const count = rows.filter(r => display(r) === k).length
       return count ? labels[k] + ' ' + count : ''
     }).filter(Boolean).join('　')
+    const empty = filter === 'selected' ? '暂未选择接线，候选项需核对后手动勾选。'
+      : rows.length ? '此分组暂无接线' : '暂无可识别的物理口，请绑定设备连接并采集。'
+    const plot = mixed && (targets ? !!progress : graph)
     const close = () => {
       if (busy) return
       if (targets) setTargets(null)
       else onClose()
     }
     const btn = (title, onClick, props = {}) => h('button', { type: 'button', onClick, disabled: busy, ...props }, title)
+    const choosePorts = () => setTargets(new Set(eligible.filter(r =>
+      (mixed && !targetPort) || socketKey(r.a) === targetPort).map(r => socketKey(r.a))))
     return h('div', { className: 'sp-shade', onClick: e => { if (e.target === e.currentTarget) close() },
       onKeyDown: e => { if (e.key === 'Escape') close() } },
-      h('style', null, css),
-      h('section', { className: 'sp-pane', role: 'dialog', 'aria-label': '识别接线' },
-        h('div', { className: 'sp-title' }, h('div', { style: { flex: '1 1 180px' } }, h('b', null, direct ? '主机与阵列直连' : '识别接线'), h('small', null, when || (direct ? '请先采集主机网卡' : '手动交换机 · 按设备名和端口名核对'))),
-          !targets && onRefresh && btn('重新采集', onRefresh, { disabled: busy || dirty, title: '刷新当前组网已绑定的设备并重新识别', autoFocus: true })),
-        targets ? h('div', { className: 'sp-tip' },
+      h('style', null, css + (mixed ? graphCss : '')),
+      h('section', { className: 'sp-pane', 'data-mixed': !!mixed, role: 'dialog', 'aria-label': '识别接线' },
+        h('div', { className: 'sp-title' }, h('div', { style: { flex: '1 1 180px' } },
+          h('b', null, mixed ? '混合组网 · 自动发现' : direct ? '主机与阵列直连' : '识别接线'),
+          h('small', mixed ? { title: when } : null, mixed
+            ? targets ? '仅探测勾选的独立主机口，双标记吻合仅列候选'
+              : '临时上传 tcpdump 到阵列，混杂监听本轮标记，结束后清理'
+            : when || (direct ? '请先采集主机网卡' : '手动交换机 · 按设备名和端口名核对'))),
+          mixed && !targets && onDiscover && !busy && btn('开始自动发现', () => { setFilter('all'); setGraph(true); onDiscover() },
+            { className: 'mt-primary', disabled: dirty, title: '刷新已绑定的设备，自动识别交换机接线并探测剩余端口' }),
+          !mixed && !targets && onRefresh && btn('重新采集', onRefresh, { disabled: busy || dirty, title: '刷新当前组网已绑定的设备并重新识别', autoFocus: true })),
+        mixed ? null
+          : targets ? h('div', { className: 'sp-tip' },
           h('div', { className: 'sp-method', role: 'radiogroup', 'aria-label': '探测方式' },
             h('b', null, '仅勾选与阵列直连的主机口'),
             [['tcpdump', '标记帧 · tcpdump'], ['counter', '收发计数']].map(([value, label]) =>
@@ -155,8 +208,16 @@ export function createPeerReview(React) {
               : '对照交换机邻居与主机已有的 LLDP 缓存。仅预选唯一匹配项，动态 MAC 需核对。原有接线保持不变。')),
         progressView,
         warning && h('div', { className: 'sp-msg', role: probe?.receipt?.cleanup === 'verified' ? 'status' : 'alert' }, warning),
-        h('div', { className: 'sp-items' },
-          (targets ? eligible : rows).map(row => {
+        mixed && !targets && h('div', { className: 'sp-tabs', 'aria-label': '接线分组' },
+          [['all', '全部'], ['direct', '直连方向'], ['switch', '交换机口'], ['pending', '待核对'], ['selected', '已选']].map(([key, title]) =>
+            btn(title + ' ' + group(key).length, () => setFilter(key),
+              { key, 'aria-pressed': filter === key })),
+          h('div', { className: 'sp-view' },
+            btn('接线图', () => setGraph(true), { 'aria-pressed': graph, disabled: false }),
+            btn('明细表', () => setGraph(false), { 'aria-pressed': !graph, disabled: false }))),
+        plot ? h(Graph, { key: filter, devices, rows: visible, log, busy, display, rowLabel, name, toggle, selected: selectedKeys, empty }) :
+        h('div', { className: 'sp-items', key: targets ? 'targets' : filter },
+          (targets ? eligible : visible).map(row => {
             const { a, b, reason, status, evidence } = row
             const key = socketKey(a)
             const can = targets || (b && ['matched', 'candidate'].includes(status))
@@ -166,19 +227,22 @@ export function createPeerReview(React) {
               h('span', null, h('b', null, name(a)), h('small', null, evidence)),
               h('span', { className: 'sp-arrow' }, targets ? '→' : '↔'),
               h('span', { className: 'sp-remote' }, h('b', null, targets ? '阵列在线物理口' : name(b)),
-                h('small', null, targets ? (capture ? '须由唯一物理口收到标记帧' : '两轮收发计数须唯一吻合') : reason)),
-              h('em', null, targets ? targets.has(key) ? '已选' : '跳过' : labels[display(row)]))
-          }), !rows.length && h('div', { className: 'sp-empty' },
-          direct ? '未采到可核对的主机物理口。请采集主机和阵列，或闪灯定位后手动接线。'
+                h('small', null, targets ? (mixed ? '两组标记与交换机前后记录须一致' : capture ? '须由唯一物理口收到标记帧' : '两轮收发计数须唯一吻合') : reason)),
+              h('em', null, targets ? targets.has(key) ? '已选' : '跳过' : rowLabel(row)))
+          }), !targets && !visible.length && h('div', { className: 'sp-empty' },
+          mixed ? empty : direct ? '未采到可核对的主机物理口。请采集主机和阵列，或闪灯定位后手动接线。'
             : '没有能定位到物理口的邻居记录或动态 MAC。可在设备管理补录物理口标识，也可直接手动接线。')),
-        !targets && eligible.length > 0 && h('div', { className: 'sp-probe' },
+        !targets && !mixed && eligible.length > 0 && h('div', { className: 'sp-probe' },
           h('span', null, mapped ? eligible.length + ' 个物理口可用标记帧或收发计数核对。' : '未找到在线阵列口对应的网卡名，请重新采集并核对映射。'),
-          mapped && btn('逐口探测', () => setTargets(new Set(eligible.filter(r => socketKey(r.a) === targetPort).map(r => socketKey(r.a)))), { disabled: busy || dirty })),
+          mapped && btn('逐口探测', choosePorts, { disabled: busy || dirty })),
         targets ? h('div', { className: 'sp-footer' },
           h('span', { role: 'status' }, progress || '已选 ' + targets.size + ' 个口'),
           progress ? btn('停止探测', () => operation.current?.abort(), { disabled: false })
-            : [btn('返回', close, { key: 'back' }), btn('确认直连并探测', start, { key: 'start', className: 'mt-primary', disabled: busy || !targets.size })])
-          : h('div', { className: 'sp-footer' }, h('span', null, busy ? '正在刷新…' : '已选 ' + added.length + ' 条'),
+            : [btn('返回', close, { key: 'back' }), btn(mixed ? '确认探测' : '确认直连并探测', start, { key: 'start', className: 'mt-primary', disabled: busy || !targets.size })])
+          : h('div', { className: 'sp-footer' }, h('span', null, busy ? '正在刷新…' :
+            (mixed ? '全部分组共选 ' : '已选 ') + added.length + ' 条'),
+          mixed && eligible.length > 0 && btn('逐口探测', choosePorts, { disabled: busy || dirty || !mapped,
+            title: mapped ? '选择单独复测的物理口' : '请先采集并映射在线阵列口' }),
           btn('关闭', close), btn('加入组网草稿', () => onApply(added), { className: 'mt-primary', disabled: busy || !added.length }))))
   }
 }

@@ -10318,13 +10318,25 @@ window.__ModuleLoader__.load({
     // and a missing scan row remains in the editor to preserve the user's wiring.
     function inventory(devices) {
       const systems = new Map(), addresses = new Map(), names = new Map(), terminals = new Map()
+      const staleMacs = new Set()
       for (const device of devices) {
         const host = device.hostDiscovery
         for (const label of [device.name, device.address, host?.system?.hostname]) add(systems, text(label), device)
         for (const profile of device.discovery?.profiles || []) {
           if (profile.controller) add(systems, text(profile.ip), device)
         }
-        if (device.kind === 'switch' || host?.system?.virtual || host?.failedAt || device.discovery?.failedAt) continue
+        if (device.kind === 'switch' || host?.system?.virtual) continue
+        if (host?.failedAt || device.discovery?.failedAt) {
+          // A failed refresh cannot turn a previously shared MAC into a unique
+          // identity. Retain only the veto, never an endpoint from the old scan.
+          for (const p of device.ports) {
+            const nic = p.hostObserved
+            for (const mac of [nic?.currentMac, nic?.permanentMac, p.observed?.mac, p.peerMac].map(physicalMac)) {
+              if (mac) staleMacs.add(mac)
+            }
+          }
+          continue
+        }
         const byName = new Map()
         names.set(device, byName)
         for (const p of device.ports) {
@@ -10345,7 +10357,8 @@ window.__ModuleLoader__.load({
           for (const label of labels) add(byName, text(label), peer)
         }
       }
-      return { systems, addresses, names, terminals }
+      for (const mac of staleMacs) addresses.delete(mac)
+      return { systems, addresses, names, terminals, staleMacs }
     }
 
     const unresolved = (reason, evidence) => ({ status: 'unresolved', reason, evidence })
@@ -10365,6 +10378,9 @@ window.__ModuleLoader__.load({
       const address = physicalMac(portId)
       const evidence = ['LLDP', identity?.name, address ? 'Port ID · MAC 尾号 ' + address.slice(-5) :
         portId && 'Port ID ' + portId].filter(Boolean).join(' · ')
+      if (index.staleMacs.has(address) || index.staleMacs.has(chassisMac)) {
+        return unresolved('邻居 MAC 关联到采集失败的设备，请重新采集', evidence)
+      }
       if (owners.size > 1) return conflict('邻居设备标识不唯一，请核对系统名和机箱 ID', evidence)
       if (identity?.kind === 'switch') return unresolved('邻居为交换机，不能据此推断下游接线', evidence)
       if (identity?.hostDiscovery?.logical?.some(row => text(row.name) === text(portId))) {
@@ -10405,11 +10421,12 @@ window.__ModuleLoader__.load({
       // A learned address can belong to a station behind another switch. Even a
       // single permanent address is only a candidate, never a direct-cable fact.
       const learned = new Set((reading.macs || []).map(physicalMac).filter(Boolean))
-      const id = [...learned].find(key => index.addresses.has(key))
+      const id = [...learned].find(key => index.addresses.has(key) || index.staleMacs.has(key))
       if (!id) return null
       if (learned.size > 1) return unresolved('可能为上联口，无法确定直连对象', '动态表 · ' + learned.size + ' 个 MAC')
       const ports = index.addresses.get(id)
       const evidence = '动态 MAC 表 · 尾号 ' + id.slice(-5)
+      if (index.staleMacs.has(id)) return unresolved('该 MAC 关联到采集失败的设备，请重新采集', evidence)
       if (ports.size !== 1) return unresolved('该 MAC 由多个物理口共用', evidence)
       const peer = [...ports][0]
       if (peer.bond) return unresolved('动态 MAC 无法确定 bond 成员口', evidence)
@@ -10567,8 +10584,19 @@ window.__ModuleLoader__.load({
       return { peer, status: 'matched', evidence, reason: '直连物理口的邻居 MAC 唯一吻合' }
     }
 
+    function isMixedCandidate(sample) {
+      return sample?.method === 'tcpdump' && sample.switchChecked === true && sample.directCandidate === true &&
+        sample.hits === 3 && sample.nearHits === 3 && !sample.observedSwitch && !sample.reason
+    }
+
     function findDirectPeers(devices, links = [], measurements = []) {
       if (devices.some(d => d.kind === 'switch') || !devices.some(d => d.kind === 'array')) return []
+      return directPeers(devices, links, measurements)
+    }
+
+    // Mixed networks require independent link-local evidence. ARP/ND, counters
+    // and broadcast reachability can all cross a switch.
+    function directPeers(devices, links, measurements, mixed) {
       const index = inventory(devices)
       const rows = [], claims = new Map()
       const measured = new Map(measurements.map(r => [socketKey(r.a), r]))
@@ -10576,26 +10604,38 @@ window.__ModuleLoader__.load({
       for (const { device, port, b: a } of index.terminals.values()) {
         const nic = port.hostObserved
         if (device.kind !== 'host' || !nic || nic.link !== 'up' || port.link === 'down' || nic.parent) continue
-        const result = directReading(nic, index)
-        const available = result.status === 'unresolved' && !nic.lldpNeighbor && !!device.hostDiscovery?.profile &&
+        if (mixed?.occupied.has(socketKey(a))) continue
+        const result = directReading(mixed && nic.neighborMac ? { ...nic, neighborMac: undefined } : nic, index)
+        const mac = physicalMac(nic.currentMac)
+        const unique = mac && !index.staleMacs.has(mac) && index.addresses.get(mac)?.size === 1
+        if (mixed && !nic.lldpNeighbor && result.status === 'unresolved') {
+          result.reason = !mixed.ready ? '交换机采集不完整，请检查连接并重新采集'
+            : !unique || nic.bond ? '当前 MAC 缺失、共用或属于聚合口，无法独立核对'
+            : '广播或邻居 MAC 不能确认直连，需核对双标记和交换机记录'
+          result.evidence = nic.neighborMac ? 'ARP / ND · 仅说明二层可达' : '缺少直连证据'
+        }
+        const available = (!mixed || mixed.ready && unique && !nic.bond && port.link === 'up') &&
+          result.status === 'unresolved' && !nic.lldpNeighbor && !!device.hostDiscovery?.profile &&
           /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(nic.name)
         const saved = used.get(socketKey(a))
-        const canProbe = available && !saved
+        const canProbe = available && (!saved || !!mixed)
         const sample = available && measured.get(socketKey(a))
         const target = sample?.b && index.terminals.get(socketKey(sample.b))
         const capture = sample?.method === 'tcpdump'
-        const valid = capture ? Number.isInteger(sample.hits) && sample.hits >= 1 && sample.hits <= 3
+        const valid = mixed ? isMixedCandidate(sample)
+          : capture ? Number.isInteger(sample.hits) && sample.hits >= 1 && sample.hits <= 3
           : (sample?.method ?? 'counter') === 'counter' && Array.isArray(sample?.rounds) &&
             sample.rounds.length === 2 && sample.rounds[0] === 7 && sample.rounds[1] === 13
         if (sample?.reason) {
           result.evidence = capture ? 'tcpdump · 标记帧' : '二层探测'
           result.reason = sample.reason
-        } else if (valid && target?.device.kind === 'array' && target.port.observed?.nic) {
-          Object.assign(result, { peer: target, status: 'matched',
-            evidence: capture ? 'tcpdump · 收到 ' + sample.hits + ' 个标记帧' : '二层探测 · 7 + 13 帧',
-            reason: target.port.observed.nic + (capture ? ' 唯一收到本轮标记' : ' 两轮收发增量唯一吻合') })
+        } else if (valid && target?.device.kind === 'array' && target.port.observed?.nic &&
+            (!mixed || target.port.observed.linkStatus === 'LINK_UP' && !target.bond)) {
+          Object.assign(result, { peer: target, status: mixed ? 'candidate' : 'matched',
+            evidence: mixed ? 'tcpdump · 广播 3 帧 · 最近桥 3 帧' : capture ? 'tcpdump · 收到 ' + sample.hits + ' 个标记帧' : '二层探测 · 7 + 13 帧',
+            reason: mixed ? '仅此口收到双标记，交换机无记录。仍需排除透明转发' : target.port.observed.nic + (capture ? ' 唯一收到本轮标记' : ' 两轮收发增量唯一吻合') })
         }
-        if (saved && !result.peer && result.status === 'unresolved' && !nic.lldpNeighbor) {
+        if (!mixed && saved && !result.peer && result.status === 'unresolved' && !nic.lldpNeighbor) {
           rows.push({ a, b: saved, status: 'existing', evidence: '已记录接线', reason: '缺少新的邻居记录，保留原接线' })
           continue
         }
@@ -10604,6 +10644,10 @@ window.__ModuleLoader__.load({
         rows.push(row)
         if (!peer) continue
         row.b = peer.b
+        if (mixed?.occupied.has(socketKey(peer.b))) {
+          Object.assign(row, conflict('阵列口另有交换机证据，不能确认直连', row.evidence))
+          continue
+        }
         if (peer.down) {
           Object.assign(row, conflict('阵列端口处于 Down，请重新采集两端状态', row.evidence))
           continue
@@ -10684,10 +10728,287 @@ window.__ModuleLoader__.load({
       }
     }
 
-    return { findDirectPeers, findSwitchPeers }
+    // A switch claim reserves the physical socket even if its MAC is only
+    // a candidate. Never derive a direct cable by subtracting saved wires.
+    function findTopologyPeers(devices, links = [], measurements = []) {
+      const switches = devices.filter(d => d.kind === 'switch')
+      if (!switches.length) return findDirectPeers(devices, links, measurements)
+      if (!devices.some(d => d.kind === 'host') || !devices.some(d => d.kind === 'array')) return findSwitchPeers(devices, links)
+      const via = findSwitchPeers(devices)
+      const occupied = new Set(via.filter(row => row.b).map(row => socketKey(row.b)))
+      const ready = switches.every(d => d.switchDiscovery?.profile && d.switchDiscovery.collectedAt && !d.switchDiscovery.failedAt)
+      const direct = directPeers(devices, [], measurements, { occupied, ready })
+      const learned = new Map()
+      const used = new Set(via.map(r => socketKey(r.a)))
+      for (const sample of measurements || []) {
+        const ref = sample.observedSwitch
+        if (!ref || !sample.reason || !ready) continue
+        const sw = switches.find(d => d.id === ref.deviceId)
+        const p = sw?.ports.find(p => p.id === ref.portId)
+        if (!p || p.link !== 'up' || used.has(socketKey(ref))) continue
+        add(learned, socketKey(ref), sample)
+      }
+      const kept = direct.filter(row => {
+        if (!row.attempted || row.b) return true
+        const sample = measurements.find(m => socketKey(m.a) === socketKey(row.a))
+        const ref = sample?.observedSwitch
+        if (!ref || learned.get(socketKey(ref))?.size !== 1) return true
+        const candidate = { a: ref, b: row.a, status: 'candidate',
+          evidence: '探测前后 · 交换机 MAC 表', reason: sample.reason }
+        via.push(candidate)
+        return false
+      })
+      const byPort = new Map(links.flatMap(({ a, b }) => [[socketKey(a), socketKey(b)], [socketKey(b), socketKey(a)]]))
+      return [...via, ...kept].map(row => {
+        if (!row.b || !['candidate', 'matched'].includes(row.status)) return row
+        const a = socketKey(row.a), b = socketKey(row.b)
+        if (byPort.get(a) === b) return { ...row, status: 'existing', confirmed: row.status === 'matched' }
+        if (byPort.has(a) || byPort.has(b)) return { ...row, status: 'conflict', reason: row.reason + ' · 与已登记的接线不符，请核对' }
+        return row
+      })
+    }
+
+    return { isMixedCandidate, findDirectPeers, findSwitchPeers, findTopologyPeers }
+    })()
+
+    const __discoveryGraph = (() => {
+    const { manualDeviceImage } = __manualDevices
+    const { socketKey } = __manualWiring
+    // The two sides of a switch are independent segments. The MAC table does
+    // not establish which ingress and egress ports forward to one another.
+    function discoveryLanes(devices, rows) {
+      const byId = new Map(devices.map(d => [d.id, d]))
+      const switches = new Map(devices.filter(d => d.kind === 'switch')
+        .map(device => [device.id, { device, hosts: [], arrays: [], unknown: [] }]))
+      const direct = [], pending = []
+      for (const row of rows) {
+        const sw = switches.get(row.a.deviceId)
+        const peer = byId.get(row.b?.deviceId)
+        if (sw) {
+          if (!peer) sw.unknown.push(row)
+          else if (peer.kind === 'array') sw.arrays.push(row)
+          else sw.hosts.push(row)
+        } else if (peer) direct.push(row)
+        else pending.push(row)
+      }
+      return { direct, pending, switches: [...switches.values()] }
+    }
+
+    function createDiscoveryGraph(React) {
+      const h = React.createElement
+      return function DiscoveryGraph({ devices, rows, busy, log, display, rowLabel, name, toggle, selected, empty }) {
+        const [focus, setFocus] = React.useState('')
+        const lane = discoveryLanes(devices, rows)
+        const hosts = devices.filter(d => d.kind === 'host')
+        const arrays = devices.filter(d => d.kind === 'array')
+        const sockets = React.useMemo(() => {
+          const ports = new Map()
+          for (const d of devices) for (const p of d.ports) {
+            ports.set(socketKey({ deviceId: d.id, portId: p.id }), { d, p })
+          }
+          return ports
+        }, [devices])
+        const event = log?.active && log.events.at(-1)
+        const live = event?.socket
+        const highlighted = rows.find(r => socketKey(r.a) === live) || rows.find(r => socketKey(r.a) === focus)
+          || rows.find(r => r.status === 'conflict') || rows[0]
+        const current = React.useRef(null)
+        const panel = React.useRef(null)
+        React.useLayoutEffect(() => {
+          if (!busy && panel.current) panel.current.scrollTop = 0
+        }, [busy])
+        React.useLayoutEffect(() => {
+          if (live && current.current?.scrollIntoView) current.current.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        }, [live])
+        function deviceTitle(list, label) {
+          const d = list[0]
+          const scanning = list.some(item => item.id === log?.deviceId) && log?.active && !log.phase
+          const failed = list.some(item => (item.hostDiscovery || item.switchDiscovery || item.discovery)?.failedAt)
+          return h('div', { className: 'dg-box', 'data-active': !!scanning, 'data-error': failed,
+            title: list.map(item => item.name).join('、') + (failed ? ' · 采集失败' : '') },
+            list.length === 1 && manualDeviceImage(h, d),
+            h('strong', null, list.length === 1 ? d.name : list.length + ' 台' + label),
+            h('small', null, failed ? '采集失败' : scanning ? '采集中' : label))
+        }
+        function pin(ref, left) {
+          if (!ref) return h('span', { className: 'dg-unknown' }, '？')
+          const { d, p } = sockets.get(socketKey(ref))
+          const separate = d.kind === 'host' && hosts.length > 1 || d.kind === 'array' && arrays.length > 1
+          const ctrl = p.observed?.slotPort?.match(/^([A-Z])\d+-\d+$/)?.[1]
+          const label = p.hostObserved?.name || p.name
+          return h('span', { className: 'dg-pin', 'data-side': left ? 'left' : 'right',
+            'data-kind': d.kind, title: name(ref) },
+            h('span', null, separate && h('small', null, d.name),
+              h('b', null, ctrl && !label.startsWith(ctrl + '.') && h('i', null, ctrl + '控'), label)))
+        }
+        function cable(row, kind) {
+          const key = socketKey(row.a)
+          const state = display(row)
+          const active = live === key
+          const chosen = selected.has(key)
+          const inspecting = row === highlighted
+          const reverse = kind === 'hosts' || kind === 'unknown'
+          const [start, end] = reverse ? [row.b, row.a] : [row.a, row.b]
+          const text = rowLabel(row)
+          const caption = kind === 'direct' ? state === 'candidate' || state === 'conflict' ? text : '直连'
+            : kind === 'pending' ? active ? '探测中' : text : state === 'conflict' ? '冲突' : ''
+          const alt = name(start) + ' ↔ ' + name(end) + ' · ' + text
+          return h('button', { key, className: 'dg-link dg-' + kind, type: 'button', title: alt,
+            'data-socket': key, 'data-state': state, 'aria-label': alt, 'aria-pressed': inspecting,
+            'data-active': active, 'data-chosen': chosen, ref: active ? current : undefined, onClick: () => setFocus(key) },
+            pin(start, true),
+            h('span', { className: 'dg-span' }, h('span', { className: 'dg-line' }),
+              (caption || chosen) && h('span', { className: 'dg-caption' }, chosen ? '✓ ' : '', caption)),
+            pin(end, false))
+        }
+        function bank({ device, hosts, arrays, unknown }) {
+          return h('div', { className: 'dg-bank', key: device.id },
+            deviceTitle([device], '交换机'),
+            h('div', { className: 'dg-legs' },
+              h('div', null, hosts.map(row => cable(row, 'hosts')), unknown.map(row => cable(row, 'unknown'))),
+              h('div', null, arrays.map(row => cable(row, 'arrays')))),
+            !hosts.length && !unknown.length && !arrays.length && h('small', { className: 'dg-none' }, '未定位交换机口'))
+        }
+        function inspector(row) {
+          const selectable = row.b && ['matched', 'candidate'].includes(row.status)
+          const key = socketKey(row.a)
+          return h('div', { className: 'sp-inspect', 'data-state': display(row) },
+            h('div', null,
+              h('strong', null, name(row.a), ' ↔ ', name(row.b)), h('em', null, live === key ? '探测中' : rowLabel(row)),
+              h('small', null, live === key ? event.message : row.evidence + ' · ' + row.reason)),
+            selectable && h('label', null, h('input', { type: 'checkbox', disabled: busy, checked: selected.has(key),
+              'aria-label': name(row.a) + ' 接至 ' + name(row.b), onChange: () => toggle(row) }), '选入草稿'))
+        }
+        const hubs = lane.switches.filter(s => s.hosts.length || s.arrays.length || s.unknown.length)
+        return h(React.Fragment, null,
+          h('div', { className: 'sp-graph', ref: panel, role: 'group', 'aria-label': '自动发现接线图' },
+            !rows.length ? h('div', { className: 'sp-empty' }, empty) :
+            h('div', { className: 'dg-canvas' },
+              h('header', null, deviceTitle(hosts, '主机'),
+                h('div', { className: 'dg-legend' }, h('span', null, '已识别'), h('span', null, '候选'), h('span', null, '未定位')),
+                deviceTitle(arrays, '阵列')),
+              lane.direct.map(row => cable(row, 'direct')),
+              (hubs.length || !lane.pending.length ? hubs : lane.switches).map(bank),
+              lane.pending.map(row => cable(row, 'pending')))),
+          highlighted && inspector(highlighted))
+      }
+    }
+
+    return { discoveryLanes, createDiscoveryGraph }
+    })()
+
+    const __discoveryGraphStyle = (() => {
+    const graphCss = `
+      .mt-work .sp-pane[data-mixed=true] { width:min(1040px,100%); box-shadow:0 22px 82px #152e4840; border:1px solid #cbd9df }
+      .mt-work .sp-pane[data-mixed=true] :is(.sp-title,.sp-footer) { padding:11px 18px }
+      .sp-pane[data-mixed=true] .ep-log { flex-shrink:0 }
+      .sp-pane .sp-view { display:flex; gap:2px; margin-left:auto; padding:3px; border-radius:8px; background:#edf2f5 }
+      .sp-pane .sp-view button { padding:3px 10px; min-height:26px }
+      .sp-pane .sp-view button[aria-pressed=true] { color:#164c53; background:white; box-shadow:0 1px 3px #19293b20 }
+      .sp-graph { flex:1 1 auto; overflow:auto; overflow-anchor:none; overscroll-behavior:contain; min-height:185px; max-height:55vh;
+        background:radial-gradient(#dfe7ed .8px,transparent 1px) 0 0 / 16px 16px,#f6f9fb; scrollbar-gutter:stable }
+      .dg-canvas { position:relative; isolation:isolate; padding:16px 20px 18px; min-width:604px;
+        --ok:#078477; --maybe:#bf7619; --muted:#889faf; --alert:#cc4a47; --side:21%; --hub:32%; --rail:34px }
+      .dg-canvas:before,.dg-canvas:after { content:""; position:absolute; top:16px; bottom:15px; width:calc((100% - 40px)*.21);
+        background:white; border:1px solid #d4e0e7; border-radius:12px; z-index:-1; box-shadow:0 3px 5px #14395007 }
+      .dg-canvas:before { left:20px }
+      .dg-canvas:after { right:20px }
+      .dg-canvas>header { display:grid; grid-template-columns:var(--side) 1fr var(--side); margin-bottom:5px }
+      .dg-legend { display:flex; gap:17px; align-items:center; justify-content:center; color:#5f7181; font-size:12px }
+      .dg-legend span { display:flex; align-items:center; gap:6px }
+      .dg-legend span:before { content:""; width:23px; border-top:2px solid var(--ok) }
+      .dg-legend span:nth-child(2):before { border-top:2px dashed var(--maybe) }
+      .dg-legend span:nth-child(3):before { border-top:2px dotted var(--muted) }
+      .dg-canvas .dg-box { display:flex; justify-content:center; align-items:center; flex-wrap:wrap; gap:4px 7px;
+        padding:9px 4px; border-radius:11px 11px 0 0; border-bottom:1px solid #dde7ec; min-width:0; color:#243a4c }
+      .dg-canvas .dg-box strong { max-width:100%; font-size:13px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+      .dg-canvas .dg-box small { font-size:11px; margin:0 }
+      .mt-work .dg-canvas .dg-box .mt-device-image { width:54px; height:24px; object-fit:contain; flex:none; margin:0 }
+      .dg-canvas .dg-box[data-active=true] { background:#e2f5f2; border-color:#189a86 }
+      .dg-canvas .dg-box[data-error=true] { background:#fdece8; border-color:var(--alert) }
+      .dg-bank { position:relative; padding-bottom:6px; margin-block:6px 9px }
+      .dg-bank:before { content:""; position:absolute; inset:0 34%; background:#fff; border:1px solid #bfcfdb; border-radius:12px; z-index:-1; box-shadow:0 4px 10px #153f6410 }
+      .dg-bank .dg-box { width:var(--hub); margin:0 auto 4px; background:#e9f0f5; padding:5px 4px }
+      .dg-bank .dg-none { text-align:center; margin:10px auto; width:var(--hub) }
+      .dg-legs { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
+      .dg-legs>div+div { border-left:1px solid #e3eaf0 }
+      .sp-graph .dg-canvas button.dg-link,.sp-graph .dg-canvas button.dg-link:hover:enabled {
+        position:relative; display:grid; grid-template-columns:var(--side) 1fr var(--side); width:100%; padding:0; align-items:center;
+        border:0; border-radius:6px; min-height:var(--rail); line-height:1.35; color:#33495b; background:none }
+      .dg-link { --wire:var(--ok); --tint:#e6f6f2 }
+      .sp-graph .dg-canvas .dg-legs button.dg-link { grid-template-columns:42% 1fr 32% }
+      .sp-graph .dg-canvas .dg-legs .dg-arrays.dg-link { grid-template-columns:32% 1fr 42% }
+      .sp-graph .dg-canvas button.dg-pending.dg-link { width:50%; grid-template-columns:42% 1fr 13% }
+      .sp-graph .dg-canvas button.dg-unknown.dg-link { grid-template-columns:42% 1fr 32% }
+      .sp-graph .dg-canvas button.dg-unknown.dg-link .dg-unknown { margin-right:4px }
+      .sp-graph .dg-canvas button.dg-link[data-state=candidate] { --wire:var(--maybe); --tint:#fff2d8 }
+      .sp-graph .dg-canvas button.dg-link:is([data-state=ready],[data-state=unresolved]) { --wire:var(--muted); --tint:#eaf0f5 }
+      .sp-graph .dg-canvas button.dg-link[data-state=conflict] { --wire:var(--alert); --tint:#fff0ec }
+      .sp-graph .dg-canvas button.dg-link[data-active=true] { --wire:#157fc1; --tint:#e1f3ff }
+      .dg-pin { display:flex; align-items:center; min-width:0; gap:8px; padding-block:3px }
+      .dg-pin[data-side=left] { justify-content:flex-end; text-align:right; padding-left:9px }
+      .dg-pin[data-side=right] { text-align:left; padding-right:9px }
+      .dg-pin>span { border-radius:5px; padding:3px 5px; min-width:0 }
+      .dg-pin b,.dg-pin small { margin:0; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+      .dg-pin b { font:550 12px/1.4 ui-monospace,Menlo,monospace }
+      .dg-pin i { margin-right:4px; font:500 11px/1.4 system-ui; color:#647789 }
+      .dg-pin[data-kind=switch] b { font-size:11px }
+      .dg-pin:before { content:""; display:block; flex:none; width:9px; height:9px; background:var(--wire); border-radius:3px; box-shadow:0 0 0 2px white,0 0 0 3px var(--wire) }
+      .dg-pin[data-side=left]:before { order:1; margin-right:-4px }
+      .dg-pin[data-side=right]:before { margin-left:-4px }
+      .dg-span { display:grid; place-items:center; position:relative; min-width:0; height:100%; z-index:-1 }
+      .dg-span .dg-line { height:0; width:100%; position:absolute; border-top:2px solid var(--wire) }
+      .dg-link[data-state=candidate] .dg-line { border-top-style:dashed }
+      .dg-link[data-state=conflict] .dg-line { border-top:3px double var(--wire) }
+      .dg-link:is([data-state=ready],[data-state=unresolved]) .dg-line { border-top-style:dotted }
+      .dg-link:is(:hover,:focus-visible,[aria-pressed=true]) .dg-pin>span { background:var(--tint); color:#162a38 }
+      .dg-link:is(:hover,:focus-visible,[aria-pressed=true]) .dg-line { box-shadow:0 0 0 3px var(--tint) }
+      .dg-link[aria-pressed=true] .dg-pin:before { border-radius:50%; box-shadow:0 0 0 2px white,0 0 0 4px var(--wire) }
+      .dg-link .dg-caption { position:relative; font-size:11px; font-weight:600; padding:2px 8px; border:1px solid var(--wire);
+        line-height:1.35; border-radius:12px; background:white; color:#435668 }
+      .dg-link[aria-pressed=true] .dg-caption { background:var(--tint) }
+      .dg-link .dg-unknown { justify-self:start; width:21px; height:21px; display:grid; place-items:center;
+        background:white; border:1px dashed var(--wire); font-size:13px; border-radius:50% }
+      .dg-unknown:first-child { justify-self:end }
+      .dg-link[data-state=conflict] .dg-caption { color:#b42c2c }
+      .sp-pane[data-mixed=true] .sp-view button { white-space:nowrap }
+      .dg-link[data-active=true] .dg-line:after { content:""; position:absolute; inset:-2px 0 auto; height:3px;
+        background:linear-gradient(90deg,transparent 25%,#047abb 50%,transparent 75%) 0 0/45% 100% no-repeat;
+        animation:dg-signal 1.4s linear infinite }
+      @keyframes dg-signal { from { background-position:-90% 0 } to { background-position:190% 0 } }
+      @media (prefers-reduced-motion:reduce) { .dg-link[data-active=true] .dg-line:after { animation:none } }
+      .sp-inspect { display:flex; align-items:center; justify-content:space-between; padding:10px 18px; gap:12px;
+        background:#fcfdfd; border-top:1px solid #dce6eb; overflow-wrap:anywhere }
+      .sp-inspect>div { min-width:0 }
+      .sp-inspect em { font-style:normal; font-size:12px; color:#217364; padding:3px 8px; border-radius:5px; background:#def3ea; margin-left:9px; white-space:nowrap }
+      .sp-inspect:is([data-state=ready],[data-state=unresolved]) em { color:#566975; background:#e8eff5 }
+      .sp-inspect label { display:flex; flex:none; align-items:center; gap:5px; cursor:pointer; font-size:13px }
+      .sp-inspect input { width:16px; height:16px; accent-color:#087e79; margin:0 }
+      @container mt-editor (max-width:820px) {
+        .dg-canvas { padding-inline:12px; --rail:34px }
+        .dg-canvas:before,.dg-canvas:after { width:calc((100% - 24px)*.21) }
+        .dg-canvas:before { left:12px }
+        .dg-canvas:after { right:12px }
+        .dg-legend { gap:10px }
+        .dg-pin { gap:5px }
+        .dg-pin b { font-size:11px }
+        .dg-pin[data-side=left] { padding-left:3px }
+        .dg-pin[data-side=right] { padding-right:3px }
+        .dg-canvas header .dg-box small { width:100%; text-align:center; font-size:10px }
+        .dg-canvas header .dg-box { flex-direction:column; flex-wrap:nowrap }
+        .dg-canvas header .dg-box strong { min-width:0 }
+        .dg-pin[data-kind=switch] b { font-size:10px }
+        .sp-pane .sp-tabs { padding-inline:10px; gap:2px }
+        .sp-pane .sp-tabs button { padding-inline:7px }
+      }
+    `
+
+    return { graphCss }
     })()
 
     const __switchPeerView = (() => {
+    const { createDiscoveryGraph } = __discoveryGraph
+    const { graphCss } = __discoveryGraphStyle
     const { endpointLabel, slotNames } = __manualSlots
     const { socketKey, wireIndex } = __manualWiring
     const labels = { matched: '已识别', candidate: '待确认', conflict: '有冲突', unresolved: '无法定位', ready: '待探测', existing: '已有接线' }
@@ -10698,6 +11019,13 @@ window.__ModuleLoader__.load({
       .sp-pane .sp-title,.sp-pane .sp-footer { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:15px 20px; justify-content:space-between }
       .mt-work .sp-pane .ep-list { max-height:clamp(82px,calc(100vh - 580px),215px) }
       .sp-pane .sp-footer { position:sticky; bottom:0 }
+      .sp-pane .sp-tabs { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px 16px; border-bottom:1px solid #e2e9ee }
+      .sp-pane .sp-tabs button { border:0; min-height:30px; padding:4px 10px; color:#536779; background:transparent }
+      .sp-pane .sp-tabs button[aria-pressed=true] { background:#e4f3ef; color:#05695e; font-weight:600 }
+      .sp-pane .sp-tabs small { margin:0 0 0 auto }
+      .sp-pane .sp-tip .sp-discover { display:flex; align-items:center; gap:14px; flex-wrap:wrap }
+      .sp-pane .sp-discover>div { flex:1 1 300px }
+      .sp-pane .sp-items .sp-row[data-state=unresolved] em { color:#905318; background:#fff0da }
       .sp-pane .sp-title b { font-size:17px }
       .sp-pane small { display:block; font-size:12px; color:#5c7186; margin-top:3px; overflow-wrap:anywhere }
       .sp-pane .sp-tip { padding:10px 20px; background:#eef5f9; color:#405d73; border-block:1px solid #deeaef }
@@ -10751,17 +11079,20 @@ window.__ModuleLoader__.load({
 
     function createPeerReview(React) {
       const h = React.createElement
-      return function PeerReview({ devices, rows, links, onClose, onApply, onProbe, probe, onRefresh, busy, dirty, progressView, targetPort }) {
+      const Graph = createDiscoveryGraph(React)
+      return function PeerReview({ log, devices, rows, links, onClose, onApply, onProbe, probe, onRefresh, busy, dirty, progressView, targetPort, mixed, onDiscover, revision }) {
         const [targets, setTargets] = React.useState(null)
         const [progress, setProgress] = React.useState('')
         const [method, setMethod] = React.useState('tcpdump')
+        const [graph, setGraph] = React.useState(true)
+        const [filter, setFilter] = React.useState('all')
         const capture = method === 'tcpdump'
         const operation = React.useRef(null)
         React.useEffect(() => () => operation.current?.abort(), [])
         const [chosen, setChosen] = React.useState(() => new Set(rows.filter(r => r.status === 'matched').map(r => socketKey(r.a))))
         const added = selectedWires(rows, chosen, links)
         const direct = !devices.some(d => d.kind === 'switch')
-        const eligible = direct && onProbe ? rows.filter(row => row.canProbe) : []
+        const eligible = (direct || mixed) && onProbe ? rows.filter(row => row.canProbe) : []
         const mapped = devices.some(d => d.kind === 'array' && d.discovery?.collectedAt && !d.discovery.failedAt &&
           d.ports.some(p => p.observed?.nic && p.observed.collectedAt === d.discovery.collectedAt && p.link === 'up'))
         const when = devices.flatMap(d => {
@@ -10772,6 +11103,25 @@ window.__ModuleLoader__.load({
         }).join('　')
         const byId = new Map(devices.map(d => [d.id, d]))
         const slots = new Map(devices.map(d => [d.id, slotNames(d)]))
+        const route = r => !r.b || !['matched', 'candidate', 'existing'].includes(r.status) ? 'pending'
+          : byId.get(r.a.deviceId)?.kind === 'switch' ? 'switch' : 'direct'
+        const pending = r => route(r) === 'pending' || r.status === 'candidate' || r.confirmed === false
+        const selectedKeys = new Set(added.map(row => socketKey(row.a)))
+        function group(key) {
+          if (key === 'all') return rows
+          if (key === 'selected') return rows.filter(r => selectedKeys.has(socketKey(r.a)))
+          return rows.filter(r => key === 'pending' ? pending(r) : route(r) === key)
+        }
+        // Show evidence that needs review ahead of already registered wires.
+        const priority = r => pending(r) ? 0 : r.status === 'existing' ? 2 : 1
+        const visible = mixed ? [...group(filter)].sort((a, b) => priority(a) - priority(b)) : rows
+        // A refreshed inventory invalidates old choices. Keep the dialog mounted
+        // so an open event log follows discovery across the save and probe phases.
+        React.useLayoutEffect(() => {
+          if (!mixed) return
+          setChosen(new Set(rows.filter(r => r.status === 'matched').map(r => socketKey(r.a))))
+          setFilter('all')
+        }, [mixed, revision, probe?.automatic])
         function name(end) {
           if (!end) return '未确定对端'
           const d = byId.get(end.deviceId)
@@ -10791,6 +11141,7 @@ window.__ModuleLoader__.load({
           const ctl = new AbortController()
           operation.current = ctl
           try {
+            if (mixed) { setGraph(true); setFilter('all') }
             const picked = eligible.filter(row => targets.has(socketKey(row.a))).map(row => row.a)
             const result = await onProbe(picked, ctl, setProgress, method)
             if (!result || ctl.signal.aborted) return
@@ -10801,6 +11152,7 @@ window.__ModuleLoader__.load({
               else if (targets.has(key) && r.status === 'matched') keys.add(key)
             }
             setChosen(keys)
+            setFilter('all')
             setTargets(null)
           } finally {
             if (ctl.signal.aborted) setTargets(null)
@@ -10811,24 +11163,44 @@ window.__ModuleLoader__.load({
         const warning = probe?.receipt
           ? progressView ? '' : probe.receipt.message
           : probe?.warning
-        const display = row => mapped && row.canProbe && !row.attempted ? 'ready' : row.status
+        const display = row => mixed && row.confirmed === false ? 'candidate'
+          : mapped && row.canProbe && !row.attempted ? 'ready' : row.status
+        const rowLabel = row => {
+          if (mixed && display(row) === 'candidate') return route(row) === 'direct' ? '直连候选' : '交换机候选'
+          if (mixed && row.status === 'existing') return '已核对'
+          if (mixed && display(row) === 'unresolved') return '待核对'
+          return labels[display(row)]
+        }
         const stats = Object.keys(labels).map(k => {
           const count = rows.filter(r => display(r) === k).length
           return count ? labels[k] + ' ' + count : ''
         }).filter(Boolean).join('　')
+        const empty = filter === 'selected' ? '暂未选择接线，候选项需核对后手动勾选。'
+          : rows.length ? '此分组暂无接线' : '暂无可识别的物理口，请绑定设备连接并采集。'
+        const plot = mixed && (targets ? !!progress : graph)
         const close = () => {
           if (busy) return
           if (targets) setTargets(null)
           else onClose()
         }
         const btn = (title, onClick, props = {}) => h('button', { type: 'button', onClick, disabled: busy, ...props }, title)
+        const choosePorts = () => setTargets(new Set(eligible.filter(r =>
+          (mixed && !targetPort) || socketKey(r.a) === targetPort).map(r => socketKey(r.a))))
         return h('div', { className: 'sp-shade', onClick: e => { if (e.target === e.currentTarget) close() },
           onKeyDown: e => { if (e.key === 'Escape') close() } },
-          h('style', null, css),
-          h('section', { className: 'sp-pane', role: 'dialog', 'aria-label': '识别接线' },
-            h('div', { className: 'sp-title' }, h('div', { style: { flex: '1 1 180px' } }, h('b', null, direct ? '主机与阵列直连' : '识别接线'), h('small', null, when || (direct ? '请先采集主机网卡' : '手动交换机 · 按设备名和端口名核对'))),
-              !targets && onRefresh && btn('重新采集', onRefresh, { disabled: busy || dirty, title: '刷新当前组网已绑定的设备并重新识别', autoFocus: true })),
-            targets ? h('div', { className: 'sp-tip' },
+          h('style', null, css + (mixed ? graphCss : '')),
+          h('section', { className: 'sp-pane', 'data-mixed': !!mixed, role: 'dialog', 'aria-label': '识别接线' },
+            h('div', { className: 'sp-title' }, h('div', { style: { flex: '1 1 180px' } },
+              h('b', null, mixed ? '混合组网 · 自动发现' : direct ? '主机与阵列直连' : '识别接线'),
+              h('small', mixed ? { title: when } : null, mixed
+                ? targets ? '仅探测勾选的独立主机口，双标记吻合仅列候选'
+                  : '临时上传 tcpdump 到阵列，混杂监听本轮标记，结束后清理'
+                : when || (direct ? '请先采集主机网卡' : '手动交换机 · 按设备名和端口名核对'))),
+              mixed && !targets && onDiscover && !busy && btn('开始自动发现', () => { setFilter('all'); setGraph(true); onDiscover() },
+                { className: 'mt-primary', disabled: dirty, title: '刷新已绑定的设备，自动识别交换机接线并探测剩余端口' }),
+              !mixed && !targets && onRefresh && btn('重新采集', onRefresh, { disabled: busy || dirty, title: '刷新当前组网已绑定的设备并重新识别', autoFocus: true })),
+            mixed ? null
+              : targets ? h('div', { className: 'sp-tip' },
               h('div', { className: 'sp-method', role: 'radiogroup', 'aria-label': '探测方式' },
                 h('b', null, '仅勾选与阵列直连的主机口'),
                 [['tcpdump', '标记帧 · tcpdump'], ['counter', '收发计数']].map(([value, label]) =>
@@ -10844,8 +11216,16 @@ window.__ModuleLoader__.load({
                   : '对照交换机邻居与主机已有的 LLDP 缓存。仅预选唯一匹配项，动态 MAC 需核对。原有接线保持不变。')),
             progressView,
             warning && h('div', { className: 'sp-msg', role: probe?.receipt?.cleanup === 'verified' ? 'status' : 'alert' }, warning),
-            h('div', { className: 'sp-items' },
-              (targets ? eligible : rows).map(row => {
+            mixed && !targets && h('div', { className: 'sp-tabs', 'aria-label': '接线分组' },
+              [['all', '全部'], ['direct', '直连方向'], ['switch', '交换机口'], ['pending', '待核对'], ['selected', '已选']].map(([key, title]) =>
+                btn(title + ' ' + group(key).length, () => setFilter(key),
+                  { key, 'aria-pressed': filter === key })),
+              h('div', { className: 'sp-view' },
+                btn('接线图', () => setGraph(true), { 'aria-pressed': graph, disabled: false }),
+                btn('明细表', () => setGraph(false), { 'aria-pressed': !graph, disabled: false }))),
+            plot ? h(Graph, { key: filter, devices, rows: visible, log, busy, display, rowLabel, name, toggle, selected: selectedKeys, empty }) :
+            h('div', { className: 'sp-items', key: targets ? 'targets' : filter },
+              (targets ? eligible : visible).map(row => {
                 const { a, b, reason, status, evidence } = row
                 const key = socketKey(a)
                 const can = targets || (b && ['matched', 'candidate'].includes(status))
@@ -10855,19 +11235,22 @@ window.__ModuleLoader__.load({
                   h('span', null, h('b', null, name(a)), h('small', null, evidence)),
                   h('span', { className: 'sp-arrow' }, targets ? '→' : '↔'),
                   h('span', { className: 'sp-remote' }, h('b', null, targets ? '阵列在线物理口' : name(b)),
-                    h('small', null, targets ? (capture ? '须由唯一物理口收到标记帧' : '两轮收发计数须唯一吻合') : reason)),
-                  h('em', null, targets ? targets.has(key) ? '已选' : '跳过' : labels[display(row)]))
-              }), !rows.length && h('div', { className: 'sp-empty' },
-              direct ? '未采到可核对的主机物理口。请采集主机和阵列，或闪灯定位后手动接线。'
+                    h('small', null, targets ? (mixed ? '两组标记与交换机前后记录须一致' : capture ? '须由唯一物理口收到标记帧' : '两轮收发计数须唯一吻合') : reason)),
+                  h('em', null, targets ? targets.has(key) ? '已选' : '跳过' : rowLabel(row)))
+              }), !targets && !visible.length && h('div', { className: 'sp-empty' },
+              mixed ? empty : direct ? '未采到可核对的主机物理口。请采集主机和阵列，或闪灯定位后手动接线。'
                 : '没有能定位到物理口的邻居记录或动态 MAC。可在设备管理补录物理口标识，也可直接手动接线。')),
-            !targets && eligible.length > 0 && h('div', { className: 'sp-probe' },
+            !targets && !mixed && eligible.length > 0 && h('div', { className: 'sp-probe' },
               h('span', null, mapped ? eligible.length + ' 个物理口可用标记帧或收发计数核对。' : '未找到在线阵列口对应的网卡名，请重新采集并核对映射。'),
-              mapped && btn('逐口探测', () => setTargets(new Set(eligible.filter(r => socketKey(r.a) === targetPort).map(r => socketKey(r.a)))), { disabled: busy || dirty })),
+              mapped && btn('逐口探测', choosePorts, { disabled: busy || dirty })),
             targets ? h('div', { className: 'sp-footer' },
               h('span', { role: 'status' }, progress || '已选 ' + targets.size + ' 个口'),
               progress ? btn('停止探测', () => operation.current?.abort(), { disabled: false })
-                : [btn('返回', close, { key: 'back' }), btn('确认直连并探测', start, { key: 'start', className: 'mt-primary', disabled: busy || !targets.size })])
-              : h('div', { className: 'sp-footer' }, h('span', null, busy ? '正在刷新…' : '已选 ' + added.length + ' 条'),
+                : [btn('返回', close, { key: 'back' }), btn(mixed ? '确认探测' : '确认直连并探测', start, { key: 'start', className: 'mt-primary', disabled: busy || !targets.size })])
+              : h('div', { className: 'sp-footer' }, h('span', null, busy ? '正在刷新…' :
+                (mixed ? '全部分组共选 ' : '已选 ') + added.length + ' 条'),
+              mixed && eligible.length > 0 && btn('逐口探测', choosePorts, { disabled: busy || dirty || !mapped,
+                title: mapped ? '选择单独复测的物理口' : '请先采集并映射在线阵列口' }),
               btn('关闭', close), btn('加入组网草稿', () => onApply(added), { className: 'mt-primary', disabled: busy || !added.length }))))
       }
     }
@@ -12623,7 +13006,7 @@ window.__ModuleLoader__.load({
           if (polling === control) timer = setTimeout(poll, 450)
         }
       }
-      emit({ at: time(), stage: 'request', message: actions[input.action] })
+      emit({ at: time(), stage: 'request', message: input.mixed ? '按物理口核对直连与交换机路径' : actions[input.action] })
       timer = setTimeout(poll, 350)
       try {
         const result = await request(url, { ...options, body: JSON.stringify({ ...input, progressId }) })
@@ -12668,7 +13051,8 @@ window.__ModuleLoader__.load({
           })
           update({})
           return {
-            step: (index, device) => update({ index, device }),
+            phase: (phase, total) => update({ phase, total, index: 0 }),
+            step: (index, device, deviceId) => update({ index, device, deviceId }),
             append,
             fail: message => { update({ failures: run.failures + 1 }); append({ stage: 'error', message }) },
             finish: (message, stopped = false) => update({ active: false, message, stopped }),
@@ -12701,18 +13085,20 @@ window.__ModuleLoader__.load({
           if (list.current && follow.current) list.current.scrollTop = list.current.scrollHeight
         }, [log, open])
         if (!log) return null
-        const phases = log.label === '直连探测'
-          ? [['upload', '上传工具'], ['listen', '监听就绪'], ['match', '标记命中'], ['cleanup', '清理回执']] : []
+        const phases = log.phase
+          ? [['baseline', '交换表初查'], ['listen', '监听就绪'], ['match', '收到标记'], ['cleanup', '清理回执'], ['verify', '交叉核对']]
+          : log.label === '直连探测'
+            ? [['upload', '上传工具'], ['listen', '监听就绪'], ['match', '标记命中'], ['cleanup', '清理回执']] : []
         const slice = log.events.slice(log.events.findLastIndex(e => e.stage === 'request'))
         const latest = log.events.at(-1)
-        const badge = log.active ? log.label + (log.total > 1 ? ' ' + log.index + '/' + log.total : '') : log.message
+        const badge = log.active ? (log.phase || log.label) + (log.total > 1 ? ' ' + log.index + '/' + log.total : '') : log.message
         return h('div', { className: 'ep-log', 'data-error': !!(log.failures || log.stopped), 'data-busy': log.active },
           h('div', { className: 'ep-bar' },
             h('b', { role: 'status' }, badge),
             h('span', null, log.active ? [log.device, latest?.message].filter(Boolean).join(' · ') :
               log.failures && !log.receipt ? log.events.findLast(r => r.stage === 'error')?.message : ''),
             h('button', { type: 'button', onClick: () => { follow.current = true; setOpen(v => !v) }, 'aria-expanded': open }, open ? '收起过程' : '执行明细'),
-            log.active ? onStop && h('button', { type: 'button', onClick: onStop }, '停止采集')
+            log.active ? onStop && h('button', { type: 'button', onClick: onStop }, log.label === '自动发现' ? '停止发现' : '停止采集')
               : h('button', { type: 'button', onClick: onDismiss, 'aria-label': '关闭执行记录' }, '×')),
           phases.length > 0 && h('div', { className: 'ep-stages' }, phases.map(([stage, label]) => {
             const event = slice.findLast(e => e.stage === stage && e.total > 0)
@@ -12755,7 +13141,7 @@ window.__ModuleLoader__.load({
     const { createTopologyStudio } = __topologyStudio
     const { studioCss } = __topologyStudioStyle
     const { assessWires, endpointIndex, networkHandoff } = __topologyEvidence
-    const { findDirectPeers, findSwitchPeers } = __switchPeers
+    const { findTopologyPeers, isMixedCandidate } = __switchPeers
     const { createPeerReview } = __switchPeerView
     const { scanSwitch } = __switchDiscovery
     const { deskIcon } = __verificationWorkspaceUi
@@ -12781,13 +13167,14 @@ window.__ModuleLoader__.load({
       return data
     }
 
-    function probeMatches(rows, hostId, portIds, method) {
+    function probeMatches(rows, hostId, portIds, method, mixed) {
       if (!Array.isArray(rows) || rows.length !== portIds.length) return false
       const pending = new Set(portIds)
       for (const row of rows) {
         if (row?.a?.deviceId !== hostId || !pending.delete(row.a.portId)) return false
         // Older versions only returned counter results, without a method tag.
         if ((row.method ?? 'counter') !== method) return false
+        if (mixed && (row.b ? !isMixedCandidate(row) : !row.reason || row.directCandidate)) return false
       }
       return !pending.size
     }
@@ -12824,6 +13211,7 @@ window.__ModuleLoader__.load({
         const [deviceDirty, setDeviceDirty] = React.useState(false)
         const [generation, setGeneration] = React.useState(0)
         const inflight = React.useRef(null)
+        const discovery = React.useRef(null)
         const { devices = [], networks = [] } = snapshot || {}
         const base = networks.find(n => n.id === draft.id) || empty
         const changed = JSON.stringify(base) !== JSON.stringify(draft)
@@ -12873,6 +13261,7 @@ window.__ModuleLoader__.load({
         React.useEffect(() => {
           if (visible && !snapshot) void load()
           return () => {
+            discovery.current?.abort()
             if (inflight.current instanceof AbortController) {
               inflight.current.abort()
               inflight.current = null
@@ -12949,27 +13338,33 @@ window.__ModuleLoader__.load({
             setAdding(false)
             setNote('')
             setPending(null)
+            if (!history.every(intact)) setHistory([])
+            return data
           } catch (e) {
             setError('设备库未更新，重新读取前请保留需要的修改。')
             throw e
           }
-          if (!history.every(intact)) setHistory([])
         }
         // Only refresh devices that were explicitly bound by a previous scan.
         // Save against the same revision and preserve any unsaved wiring draft.
-        async function refreshDevices(targets) {
+        async function refreshDevices(targets, automatic = false) {
           if (inflight.current || deviceDirty || !targets.length) return
           const controller = new AbortController()
           inflight.current = controller
           setBusy(true)
           setError('')
           const changes = new Map()
-          const run = process.begin('采集设备', targets.length)
+          if (automatic) {
+            discovery.current = controller
+            setProbeResult(null)
+          }
+          const run = process.begin(automatic ? '自动发现' : '采集设备', targets.length)
+          let saved = false, probing = false
           let refreshed = 0
           const notices = []
           try {
             for (const [i, device] of targets.entries()) {
-              run.step(i + 1, device.name)
+              run.step(i + 1, device.name, device.id)
               try {
                 const result = device.kind === 'switch'
                   ? await scanSwitch(run.request, device, device.switchDiscovery.profile, controller.signal)
@@ -13003,7 +13398,25 @@ window.__ModuleLoader__.load({
               // Persist failedAt even if every endpoint failed. Reloading must
               // never revive an old Link Up or reuse that scan in verification.
               inflight.current = null
-              await saveDevices(next)
+              const fresh = await saveDevices(next)
+              saved = true
+              if (automatic && !controller.signal.aborted) {
+                const members = fresh.devices.filter(d => draft.deviceIds.includes(d.id))
+                const observed = findTopologyPeers(members)
+                const unresolved = observed.filter(row => row.canProbe).map(row => row.a)
+                const hasArray = members.some(d => d.kind === 'array' && !d.discovery?.failedAt &&
+                  d.ports.some(p => p.observed?.nic && p.observed.collectedAt === d.discovery?.collectedAt && p.link === 'up'))
+                const unavailable = members.some(d => d.kind === 'switch' && (!d.switchDiscovery?.profile || d.switchDiscovery.failedAt))
+                const identified = observed.filter(row => row.status === 'matched').length
+                run.append({ stage: 'classify', message: '邻居记录定位 ' + identified + ' 条接线，剩余 ' + unresolved.length + ' 个主机口可核对' })
+                if (unavailable || !unresolved.length || !hasArray) {
+                  run.finish('已识别 ' + identified + ' 条 · ' + (unavailable ? '交换机采集不完整，未发包'
+                    : !hasArray ? '缺少在线阵列网卡映射，未发包' : '没有需要主动探测的独立物理口'))
+                  return
+                }
+                probing = true
+                return await probePorts(unresolved, controller, () => {}, 'tcpdump', { members, revision: fresh.revision, run })
+              }
             }
             run.finish('已刷新 ' + refreshed + ' / ' + targets.length + ' 台设备' + (notices.length ? ' · ' + notices.length + ' 项提示' : ''))
           } catch (e) {
@@ -13011,7 +13424,8 @@ window.__ModuleLoader__.load({
             run.finish('设备库未更新')
             setError(e.message)
           } finally {
-            if (controller.signal.aborted) run.finish('已取消采集，本轮未保存', true)
+            if (discovery.current === controller) discovery.current = null
+            if (controller.signal.aborted && !probing) run.finish(saved ? '已更新设备，未探测接线' : '已取消采集，本轮未保存', true)
             if (inflight.current === controller) {
               inflight.current = null
               setBusy(false)
@@ -13074,19 +13488,20 @@ window.__ModuleLoader__.load({
         }
         const withSwitch = selected.some(d => d.kind === 'switch') && selected.some(d => d.kind !== 'switch')
         const hasSwitch = bound.some(d => d.kind === 'switch')
-        const canReview = withSwitch || (selected.some(d => d.kind === 'host') && selected.some(d => d.kind === 'array'))
+        const hasPair = selected.some(d => d.kind === 'host') && selected.some(d => d.kind === 'array')
+        const mixed = withSwitch && hasPair
+        const canReview = withSwitch || hasPair
         const scope = JSON.stringify([snapshot?.revision, generation, draft.id, draft.deviceIds])
         const probe = probeResult?.scope === scope ? probeResult : null
         const samples = probe?.samples
-        const observations = React.useMemo(() => withSwitch ? findSwitchPeers(selected)
-          : canReview ? findDirectPeers(selected, [], samples) : [], [selected, withSwitch, canReview, samples])
+        const observations = React.useMemo(() => canReview ? findTopologyPeers(selected, [], samples) : [], [selected, canReview, samples])
         const endpoints = React.useMemo(() => endpointIndex(selected), [selected])
         const statuses = React.useMemo(() => assessWires(draft.links, endpoints, observations), [draft.links, endpoints, observations])
         const peers = React.useMemo(() => {
-          if (withSwitch) return findSwitchPeers(selected, draft.links)
+          if (withSwitch) return findTopologyPeers(selected, draft.links, samples)
           if (!canReview) return []
           const allowed = new Map(observations.filter(r => r.canProbe).map(r => [socketKey(r.a), r]))
-          return findDirectPeers(selected, draft.links, samples).map(row => {
+          return findTopologyPeers(selected, draft.links, samples).map(row => {
             // A recorded wire can also be wrong. Match the same eligibility
             // checks as the server without treating a saved wire as evidence.
             const observed = allowed.get(socketKey(row.a))
@@ -13096,7 +13511,7 @@ window.__ModuleLoader__.load({
           })
         }, [selected, draft.links, withSwitch, canReview, samples, observations])
         function openReview(item) {
-          if (item && withSwitch && bound.length && !deviceDirty) {
+          if (item && withSwitch && !mixed && bound.length && !deviceDirty) {
             void refreshDevices(bound)
             return
           }
@@ -13112,49 +13527,64 @@ window.__ModuleLoader__.load({
           const updated = sameSocket(anchor, wire.a) ? { ...wire, b: end } : { ...wire, a: end }
           edit({ links: draft.links.map((l, i) => i === index ? updated : l) }, '改接已加入草稿，保存组网后生效。')
         }
-        async function probePorts(ports, controller, progress, method) {
-          if (inflight.current || deviceDirty || withSwitch || !ports.length) return
+        async function probePorts(ports, controller, progress, method, automatic) {
+          if (inflight.current || deviceDirty || (withSwitch && (!mixed || method !== 'tcpdump')) || !ports.length) return
+          const members = automatic?.members || selected
+          const revision = automatic?.revision ?? snapshot.revision
+          const batch = JSON.stringify([revision, generation, draft.id, draft.deviceIds])
           inflight.current = controller
           setBusy(true)
           const capture = method === 'tcpdump'
-          const hosts = selected.filter(d => d.kind === 'host' && ports.some(p => p.deviceId === d.id))
-          const run = process.begin(capture ? '直连探测' : '收发计数', hosts.length)
+          const hosts = members.filter(d => d.kind === 'host' && ports.some(p => p.deviceId === d.id))
+          const run = automatic?.run || process.begin(mixed ? '混合探测' : capture ? '直连探测' : '收发计数', hosts.length)
+          if (mixed) run.phase('双标记探测', hosts.length)
+          let uploaded = false
           // A failed recheck must not resurrect an earlier match. Keep results
           // for other ports and publish this batch only after every host replies.
           const picked = new Set(ports.map(socketKey))
-          const kept = (samples || []).filter(r => !picked.has(socketKey(r.a)))
+          const kept = (automatic ? [] : samples || []).filter(r => !picked.has(socketKey(r.a)))
           const next = [...kept]
-          setProbeResult({ scope, samples: kept })
+          setProbeResult({ scope: batch, samples: kept })
           // A cleanup receipt can arrive after the log was closed. Attach it
           // only to this batch, even when another batch has the same scope.
           const receive = event => {
             run.append(event)
             if (event.stage === 'receipt') setProbeResult(prev =>
-              prev?.scope === scope && prev.samples === kept ? { ...prev, receipt: event } : prev)
+              prev?.scope === batch && prev.samples === kept ? { ...prev, receipt: event } : prev)
           }
-          const stopped = () => setProbeResult({ scope, samples: kept,
+          const stopped = () => setProbeResult({ scope: batch, samples: kept,
             warning: capture ? '已请求停止探测，远端清理待确认。' : '已请求停止探测，未修改接线。' })
           controller.signal.addEventListener('abort', stopped, { once: true })
           try {
             for (const [i, d] of hosts.entries()) {
-              run.step(i + 1, d.name)
+              run.step(i + 1, d.name, d.id)
               const portIds = ports.filter(p => p.deviceId === d.id).map(p => p.portId)
               progress((hosts.length > 1 ? (i + 1) + '/' + hosts.length + ' · ' : '') + d.name +
                 ' · ' + portIds.length + ' 个口' + (capture ? ' · tcpdump 探测与清理中' : ' · 正在核对收发计数'))
               const result = await observeOperation(request, '/api/pangea-companion/environments', {
                 method: 'POST', signal: controller.signal, body: JSON.stringify({ action: 'probe_direct', method,
-                  revision: snapshot.revision, deviceIds: draft.deviceIds, hostId: d.id, portIds }),
-              }, receive)
+                  revision, deviceIds: draft.deviceIds, hostId: d.id, portIds, ...(mixed && { mixed: true }) }),
+              }, event => {
+                const portId = portIds[event.sourceIndex - 1]
+                if (!portId) return receive(event)
+                const port = d.ports.find(item => item.id === portId)
+                receive({ ...event, socket: socketKey({ deviceId: d.id, portId }),
+                  message: (port.hostObserved?.name || port.name) + ' · ' + event.message })
+              })
               if (controller.signal.aborted) return
-              if (capture && result?.cleanup !== 'verified') throw new Error('远端清理待确认，未采用本轮结果。')
-              if (!probeMatches(result?.measurements, d.id, portIds, method)) {
-                throw new Error('返回的主机端口或探测方式不符，未采用本轮结果。' + (capture ? '临时工具已清理。' : ''))
+              const skipped = mixed && result?.cleanup === 'not-started' && result.measurements?.every(row => row.reason && !row.b)
+              if (capture && !skipped && result?.cleanup !== 'verified') throw new Error('远端清理待确认，未采用本轮结果。')
+              if (!probeMatches(result?.measurements, d.id, portIds, method, mixed)) {
+                throw new Error((mixed ? '端口或双标记回执不完整，未采用本轮结果。' : '返回的主机端口或探测方式不符，未采用本轮结果。') +
+                  (skipped ? '未上传工具。' : capture ? '临时工具已清理。' : ''))
               }
+              if (capture && !skipped) uploaded = true
               next.push(...result.measurements)
             }
-            const results = findDirectPeers(selected, draft.links, next)
-            run.finish('已复核 ' + ports.length + ' 个物理口' + (capture ? ' · 临时工具已清理' : ''))
-            setProbeResult({ scope, samples: next, cleaned: capture })
+            const results = findTopologyPeers(members, draft.links, next)
+            const summary = mixed ? '已复核 ' + ports.length + ' 个主机口' : '已复核 ' + ports.length + ' 个物理口'
+            run.finish(summary + (uploaded ? ' · 临时工具已清理' : capture ? ' · 未上传工具' : ''))
+            setProbeResult({ scope: batch, samples: next, cleaned: uploaded, automatic: !!automatic })
             return results
           } catch (e) {
             if (controller.signal.aborted) return
@@ -13162,7 +13592,7 @@ window.__ModuleLoader__.load({
             if (capture && !/临时工具已清理|远端清理待确认|未上传工具/.test(warning)) warning += ' · 远端清理待确认'
             run.fail(warning)
             run.finish('探测失败，未采用本轮结果')
-            setProbeResult({ scope, samples: kept, warning })
+            setProbeResult({ scope: batch, samples: kept, warning })
           } finally {
             if (controller.signal.aborted) run.finish('已停止探测，未采用本轮结果', true)
             controller.signal.removeEventListener('abort', stopped)
@@ -13201,7 +13631,7 @@ window.__ModuleLoader__.load({
           devices.length < 2 && btn('去添加设备', addDevice, { className: 'mt-primary' }))
 
         const progress = process.log && h(Process, { log: process.log, onDismiss: process.dismiss,
-          onStop: process.log.label === '采集设备' && inflight.current instanceof AbortController ? () => inflight.current?.abort?.() : null })
+          onStop: ['采集设备', '自动发现'].includes(process.log.label) && inflight.current instanceof AbortController ? () => inflight.current?.abort?.() : null })
         const restoreView = () => { setEditing(false); setInitialDevice(''); setReview(false) }
         const switcher = h('select', { 'aria-label': '切换组网', disabled: busy, value: draft.id,
           onChange: e => changeNetwork(networks.find(n => n.id === e.target.value)) },
@@ -13218,7 +13648,7 @@ window.__ModuleLoader__.load({
             btn('编辑接线', () => { setEditing(true); setFold(false) }, { glyph: 'pen' }),
             changed && history.length > 0 && btn('撤销', undo, { glyph: 'undo' }),
             collect,
-            canReview && btn(withSwitch ? '复核接线' : '直连探测', () => openReview(),
+            canReview && btn(mixed ? '自动发现拓扑' : withSwitch ? '复核接线' : '直连探测', () => openReview(),
               { glyph: 'link', className: changed ? '' : 'mt-primary', title: '核对邻居记录、候选对端和接线冲突' }),
             changed && btn('保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary' })))
         if (!snapshot && pane === 'direct') return null
@@ -13276,8 +13706,10 @@ window.__ModuleLoader__.load({
                       draft.id && btn('删除', () => confirm('删除「' + base.name + '」和它的接线记录？设备会保留。', '确认删除', removeNetwork),
                         { className: 'mt-danger', 'aria-label': '删除组网' }))))),
               review && visible && building && canReview && h(PeerReview, {
-                key: generation + '/' + snapshot.revision, devices: selected, rows: peers, links: draft.links, busy, dirty: deviceDirty,
-                onProbe: probePorts, probe, progressView: progress, targetPort,
+                key: mixed ? generation : generation + '/' + snapshot.revision, revision: snapshot.revision,
+                devices: selected, rows: peers, links: draft.links, busy, dirty: deviceDirty,
+                onProbe: probePorts, probe, progressView: progress, log: process.log, targetPort, mixed,
+                onDiscover: mixed && bound.length ? () => refreshDevices(bound, true) : null,
                 onRefresh: bound.length ? () => refreshDevices(bound) : null, onClose: () => setReview(false),
                 onApply: added => edit({ links: [...draft.links, ...added] }, '已添加 ' + added.length + ' 条接线 · 保存组网后生效'),
               }),
@@ -13288,7 +13720,7 @@ window.__ModuleLoader__.load({
                   if (onVerify(networkHandoff(draft, snapshot.revision, index)) === false) setError('无法打开真机核验页面。')
                 } : null, renderLocate: (device, port) => lights.renderLocate(device, port, busy) }) :
               selected.length < 2 ? choose() : h(Board, { key: draft.id, devices: selected, links: draft.links, changes, suggestions: peers,
-                note: note || (suggested ? { suggestion: true, message: '发现 ' + suggested + ' 条待核对接线', status: '虚线框标出未录入的端口，点击「识别接线」查看' } : ''),
+                note: note || (suggested ? { suggestion: true, message: '发现 ' + suggested + ' 条待核对接线', status: '虚线框标出未录入的端口，点击「' + (mixed ? '自动发现拓扑' : withSwitch ? '复核接线' : '直连探测') + '」查看' } : ''),
                 renderLocate: (device, port) => lights.renderLocate(device, port, busy),
                 onChange: (links, message) => edit({ links }, message), onUndo: undo, canUndo: !!history.length,
                 busy, visible: visible && building })),

@@ -19,17 +19,26 @@ export async function bundledTcpdump(platform) {
   return { sha, bytes }
 }
 
-// Ethernet payload = 96 random bits for this request + 32-bit physical port index.
-// Read only those 16 bytes after the Ethernet header. Nothing is saved as a pcap.
-function receiverCommand(script, bundle, marker, targets) {
+// The 16-byte payload carries a random 96-bit marker and the source index.
+// In mixed mode the top byte of the index distinguishes the three copies.
+function markerFilter(marker) {
+  return marker.match(/.{8}/g).map((part, i) => 'ether[' + (14 + i * 4) + ':4] = 0x' + part).join(' and ')
+}
+
+function receiverCommand(script, bundle, marker, targets, nearMarker) {
   const nics = targets.map(t => t.nic)
   if (!nics.length || new Set(nics).size !== nics.length ||
       nics.some(n => typeof n !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$/.test(n))) {
     throw fail('阵列物理网卡名无效或不唯一，请重新采集。', 409)
   }
-  const filter = ['ether broadcast', 'ether proto 0x88b5', ...marker.match(/.{8}/g)
-    .map((part, i) => 'ether[' + (14 + i * 4) + ':4] = 0x' + part)].join(' and ')
-  const args = [script, 'pangea-link', bundle.bytes.length, bundle.sha, marker, filter, ...nics]
+  // tcpdump -x strips the Ethernet header. Bind each destination to its own
+  // marker in the filter, while both values are still available together.
+  const filter = nearMarker
+    ? 'ether proto 0x88b5 and ((ether broadcast and ' + markerFilter(marker) +
+      ') or (ether dst 01:80:c2:00:00:0e and ' + markerFilter(nearMarker) + '))'
+    : 'ether broadcast and ether proto 0x88b5 and ' + markerFilter(marker)
+  const args = [script, 'pangea-link', bundle.bytes.length, bundle.sha, marker, filter,
+    ...(nearMarker ? ['--mixed', nearMarker] : []), ...nics]
   const cmd = 'timeout -k 6 90 sh -c ' + args.map(quote).join(' ')
   if (checkDangerousCommand(cmd).blocked) throw fail('临时探测命令未通过检查。')
   return cmd
@@ -47,12 +56,12 @@ const remoteErrors = {
 
 // Use the pinned controller transport. A fresh connection through a floating
 // address could run cleanup on the wrong controller. EOF also cancels remotely.
-function openReceiver({ client, label, targets, cmd, bundle, controller }, marker, slots, abort, report) {
+function openReceiver({ client, label, targets, cmd, bundle, controller, nearMarker }, marker, slots, abort, report) {
   const ready = Promise.withResolvers()
   const closed = Promise.withResolvers()
   const ports = new Map(targets.map(t => [t.nic, t]))
   const listening = new Set(), ended = new Set()
-  const hits = new Map()
+  const hits = new Map(), sourceCounts = new Map()
   let stream, stopping = false, finished = false, verified = false, uploading = false
   let pending = '', error
   function fault(message, code = 502) {
@@ -79,7 +88,7 @@ function openReceiver({ client, label, targets, cmd, bundle, controller }, marke
       return
     }
     if (stopping && !uploading) return
-    const [op, nic, payload] = row.split(' ')
+    const [op, nic, payload, extra] = row.split(' ')
     if (!ports.has(nic)) return fault('监听响应无法识别。')
     if (op === 'ERROR') return fault('监听失败，请检查阵列执行权限、抓包权限和物理口。')
     if (op === 'READY' && uploading && !listening.has(nic)) {
@@ -91,15 +100,31 @@ function openReceiver({ client, label, targets, cmd, bundle, controller }, marke
       if (listening.size === ports.size) ready.resolve()
     } else if (op === 'END' && stopping && !ended.has(nic)) {
       ended.add(nic)
-    } else if (op === 'HIT' && listening.has(nic) && !ended.has(nic) &&
-        /^[0-9a-f]{32}$/.test(payload) && payload.startsWith(marker)) {
-      const index = parseInt(payload.slice(24), 16)
-      if (index < 1 || index > slots) return fault('标记帧序号无效。')
+    } else if (op === 'HIT' && listening.has(nic) && !ended.has(nic) && extra === undefined &&
+        /^[0-9a-f]{32}$/.test(payload)) {
+      const near = nearMarker && payload.startsWith(nearMarker)
+      if (!near && !payload.startsWith(marker)) return fault('监听标记与本轮不符。')
+      const index = parseInt(payload.slice(nearMarker ? 26 : 24), 16)
+      const seq = nearMarker ? parseInt(payload.slice(24, 26), 16) : 0
+      if (index < 1 || index > slots || seq > 2) return fault('标记帧序号无效。')
       if (!hits.has(index)) hits.set(index, new Map())
       const peers = hits.get(index)
       const target = ports.get(nic)
-      if (!peers.has(target)) report?.('match', controller, index)
-      peers.set(target, (peers.get(target) || 0) + 1)
+      if (!peers.has(target)) {
+        peers.set(target, { count: 0, mask: 0, nearCount: 0, nearMask: 0 })
+        // Even one frame from another source contradicts a dedicated cable.
+        // Keep this evidence before dropping incomplete measurements.
+        if (nearMarker) sourceCounts.set(target, (sourceCounts.get(target) || 0) + 1)
+      }
+      const receipt = peers.get(target)
+      if (!(near ? receipt.nearCount : receipt.count)) report?.('match', controller, index, near)
+      if (near) {
+        receipt.nearCount++
+        receipt.nearMask |= 1 << seq
+      } else {
+        receipt.count++
+        receipt.mask |= 1 << seq
+      }
     } else fault('监听提前结束或结果不完整。')
   }
   function opened(err, channel) {
@@ -125,7 +150,7 @@ function openReceiver({ client, label, targets, cmd, bundle, controller }, marke
   client.once('close', lost)
   try { client.exec(cmd, opened) } catch { lost() }
   return {
-    ready: ready.promise, hits, label, controller,
+    ready: ready.promise, hits, sourceCounts, label, controller,
     get verified() { return verified && finished },
     get error() { return error },
     async stop(commit) {
@@ -146,17 +171,29 @@ function openReceiver({ client, label, targets, cmd, bundle, controller }, marke
   }
 }
 
-function measurement(a, index, receivers) {
+function measurement(a, index, receivers, mixed) {
   const matches = receivers.flatMap(r => [...(r.hits.get(index) || [])])
   const row = { a, method: 'tcpdump' }
   if (!matches.length) return { ...row, reason: '阵列未收到本轮标记帧。' }
-  if (matches.length > 1) return { ...row, reason: '多个阵列口收到同一标记，请核对是否直连。' }
-  const [[target, hits]] = matches
-  if (hits > 3) return { ...row, reason: '收到重复标记帧，请检查网络。' }
+  if (matches.length > 1) return { ...row, reason: mixed
+    ? '两类标记涉及多个阵列口，无法确认直连。' : '多个阵列口收到同一标记，请核对是否直连。' }
+  const [[target, { count: hits, mask, nearCount: nearHits, nearMask }]] = matches
+  if (hits > 3 || nearHits > 3) return { ...row, reason: '收到重复标记帧，请检查网络。' }
+  if (mixed) {
+    if (!nearHits) return { ...row, reason: '仅收到广播，最近桥组播可能被过滤，无法确认直连。' }
+    if (!hits) return { ...row, reason: '仅收到最近桥组播，缺少广播，无法确认直连。' }
+    // Both sequences must include frame numbers 0, 1 and 2 exactly once.
+    if (mask !== 7 || nearMask !== 7) return { ...row, reason: '标记帧丢失或重复，无法确认直连。' }
+    if (receivers.some(r => r.sourceCounts.get(target) > 1)) {
+      return { ...row, reason: '同一阵列口收到多个主机口的标记，无法确认直连。' }
+    }
+    return { ...row, b: target.b, hits, nearHits }
+  }
   return { ...row, b: target.b, hits }
 }
 
-export async function captureLinks({ groups, sources, signal, send, progress }) {
+export async function captureLinks({ groups, sources, signal, send, progress, mixed = false }) {
+  if (typeof mixed !== 'boolean' || (mixed && sources.length > 0xffffff)) throw fail('混合组网探测参数无效。', 400)
   const abort = new AbortController()
   const clock = AbortSignal.timeout(75000)
   const active = AbortSignal.any([signal, clock, abort.signal])
@@ -165,7 +202,13 @@ export async function captureLinks({ groups, sources, signal, send, progress }) 
   const observed = new Set()
   const ports = groups.reduce((n, group) => n + group.targets.length, 0)
   let uploads = 0, listening = 0, cleaning = false
-  function report(stage, controller, index) {
+  // Packet serials are dense even if preflight skipped some requested ports.
+  // Expose only the original request position to the progress consumer.
+  function match(index, message, prefix = '') {
+    const sourceIndex = sources[index - 1].sourceIndex ?? index
+    progress?.('match', prefix + '主机口 ' + sourceIndex + message, observed.size, sources.length, undefined, sourceIndex)
+  }
+  function report(stage, controller, index, near) {
     if (cleaning) return
     if (stage === 'uploading') progress('upload', controller + ' · 开始上传临时 tcpdump', uploads, groups.length)
     if (stage === 'uploaded') progress('upload', controller + ' · 临时工具已通过校验', ++uploads, groups.length)
@@ -174,19 +217,22 @@ export async function captureLinks({ groups, sources, signal, send, progress }) 
       // A single hit is not proof of a unique peer. Use the final measurement
       // only after all channels have drained and acknowledged cleanup.
       observed.add(index)
-      progress(stage, controller + ' · 收到主机口 ' + index + ' 的标记，待核对', observed.size, sources.length)
+      const kind = mixed ? (near ? '最近桥组播' : '广播') : ''
+      match(index, ' 的' + kind + '标记，待核对', controller + ' · 收到')
     }
   }
   let error
   try {
     const script = (await readFile(new URL('./tcpdump-receiver.sh', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
     const marker = randomBytes(12).toString('hex')
+    const nearMarker = mixed ? randomBytes(12).toString('hex') : ''
+    if (marker === nearMarker) throw fail('两类标记重复，已停止探测。')
     const plans = []
     for (const group of groups) {
       progress?.('prepare', group.controller + ' · 核对系统架构和内置工具')
       const platform = await group.exec('uname -sm')
       const bundle = await bundledTcpdump(platform)
-      plans.push({ ...group, bundle, cmd: receiverCommand(script, bundle, marker, group.targets) })
+      plans.push({ ...group, bundle, nearMarker, cmd: receiverCommand(script, bundle, marker, group.targets, nearMarker) })
     }
     const interrupted = new Promise((_, reject) => {
       active.addEventListener('abort', () => reject(active.reason), { once: true })
@@ -197,12 +243,15 @@ export async function captureLinks({ groups, sources, signal, send, progress }) 
     for (const [i, source] of sources.entries()) {
       active.throwIfAborted()
       try {
-        progress?.('match', '主机口 ' + (i + 1) + ' · 核对管理路径并尝试发送标记帧', observed.size, sources.length)
-        await send(source.nic, marker + (i + 1).toString(16).padStart(8, '0'), active)
+        const frames = mixed ? '广播和最近桥组播各 3 帧' : '标记帧'
+        match(i + 1, ' · 核对管理路径并尝试发送' + frames)
+        const suffix = (i + 1).toString(16).padStart(8, '0')
+        if (mixed) await send(source.nic, marker + suffix, active, nearMarker + suffix)
+        else await send(source.nic, marker + suffix, active)
       } catch (e) {
         if (!e.skipPort) throw e
         skipped.set(i, e.message)
-        progress?.('match', '主机口 ' + (i + 1) + ' · 跳过发包', observed.size, sources.length)
+        match(i + 1, ' · 跳过发包')
       }
     }
     await wait(500, undefined, { signal: active })
@@ -230,5 +279,5 @@ export async function captureLinks({ groups, sources, signal, send, progress }) 
     throw Object.assign(fail(reason + ' ' + state, error?.statusCode || 502), { probeCleanup: state })
   }
   return { cleanup: 'verified', measurements: sources.map(({ a }, i) => skipped.has(i)
-    ? { a, method: 'tcpdump', reason: skipped.get(i) } : measurement(a, i + 1, receivers)) }
+    ? { a, method: 'tcpdump', reason: skipped.get(i) } : measurement(a, i + 1, receivers, mixed)) }
 }

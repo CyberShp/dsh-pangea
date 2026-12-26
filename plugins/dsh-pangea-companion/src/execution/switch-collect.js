@@ -100,7 +100,7 @@ async function readExec(client, ssh, signal, progress) {
   return replies
 }
 
-export async function collectSwitch({ profiles, ssh, profile, signal, progress }) {
+export async function collectSwitch({ profiles, ssh, profile, signal, progress, validateTables }) {
   if (!profile || typeof profile.id !== 'string' || !profile.id || typeof profile.ip !== 'string' || !profile.ip ||
       Object.keys(profile).some(k => !['id', 'ip'].includes(k))) {
     throw failure('请选择已保存的交换机 SSH 连接。', 400)
@@ -132,6 +132,7 @@ export async function collectSwitch({ profiles, ssh, profile, signal, progress }
   const ports = switchInterfaces(replies[0] || '')
   if (!ports.length) throw failure('display interface brief 未返回完整的物理端口数据，请核对交换机类型和命令权限。', 502)
   const warnings = attachSwitchEvidence(ports, replies[1], replies[2])
+  validateTables?.({ ports, lldp: replies[1], fdb: replies[2] })
   const local = attachSwitchLocal(ports, replies[3])
   progress?.('collect', '识别 ' + ports.length + ' 个物理口，' + ports.filter(p => p.neighbors?.length).length + ' 个口有邻居记录')
   return { collectedAt: new Date().toISOString(), ports, warnings, ...(local && { local }) }

@@ -32,7 +32,7 @@ const snapshot = { revision: 8, devices: [host, array, { id: 's', kind: 'switch'
 const reply = stdout => ({ success: true, stdout })
 const stats = (nic, dir, n) => reply('PORT_COUNTERS\t' + nic + '\n' + dir + '_broadcast_phy: ' + n + '\nPORT_COUNTERS_END\n')
 
-async function lab(t) {
+async function lab(t, configure) {
   const endpoints = profiles.map(({ id, ip }) => ({ id, name: id,
     [id === 'H' ? 'host' : 'array']: { ip, port: 22, username: 'lab' } }))
   const environments = { list: async () => endpoints }
@@ -129,8 +129,9 @@ async function lab(t) {
       assert.fail('Unexpected fixture request ' + name + ' ' + command.slice(0, 64))
     },
   }
+  const switchProfiles = configure?.({ topology, ssh, state })
   const live = new LiveVerificationService({ environments, topology, ssh })
-  const api = createServer((req, res) => environmentRouteHandler(req, res, environments, ssh, live))
+  const api = createServer((req, res) => environmentRouteHandler(req, res, environments, ssh, live, switchProfiles))
   api.listen(0, '127.0.0.1')
   await once(api, 'listening')
   t.after(() => new Promise(resolve => { api.close(resolve); api.closeAllConnections() }))
@@ -162,7 +163,10 @@ test('直连路由按控制器复核网卡，以两轮计数核对跨控制器�
 test('拒绝透传命令、自选网卡和发包数、旧版本、含交换机或未采集的口，拒绝前不连接设备', async t => {
   const { state, post } = await lab(t)
   for (const extra of [{ method: 'shell' }, { path: '/tmp/tool' }, { filter: 'other' }, { command: 'other' }, { nic: 'eth99' }, { count: 8 }, { portIds: ['p0', 'p0'] },
-    { deviceIds: ['h', 's', 'd'] }]) await post(extra, 400)
+    { deviceIds: ['h', 's', 'd'] }, { method: 'tcpdump', deviceIds: ['h', 's', 'd'] },
+    { mixed: true, method: 'counter', deviceIds: ['h', 's', 'd'] },
+    { mixed: 'true', method: 'tcpdump', deviceIds: ['h', 's', 'd'] },
+    { mixed: true, method: 'tcpdump' }]) await post(extra, 400)
   await post({ revision: 7 }, 409)
   await post({ portIds: ['p9'] }, 409)
   assert.deepEqual(state.opened, [])
@@ -190,6 +194,57 @@ test('控制器归属、网卡映射变化或统计读取超时，发包前停�
 })
 
 const capture = { method: 'tcpdump' }
+
+test('混合探测保留原始请求序号，预检跳过、收到双标记、管理路径跳过及复核均不暴露网卡名', async t => {
+  const { post } = await lab(t, ({ topology, ssh, state }) => {
+    const data = structuredClone(snapshot)
+    const [server, , sw] = data.devices
+    server.ports = [0, 1, 2].map(i => ({ id: 'p' + i, name: 'source-' + i, link: 'up',
+      hostObserved: { name: 'ens2f' + i, kind: 'physical', currentMac: '02:00:00:00:00:0' + i, link: 'up', collectedAt } }))
+    const profile = { id: 'S', ip: '192.0.2.4' }
+    sw.address = profile.ip
+    sw.switchDiscovery = { collectedAt, profile, local: { systemName: 'switch-lab' } }
+    sw.ports = [{ id: 'j', name: '25GE1/0/1', link: 'up',
+      switchObserved: { name: '25GE1/0/1', link: 'up', collectedAt, macs: [], neighbors: [] } }]
+    topology.read = async () => structuredClone(data)
+    const { createSession, exec } = ssh
+    ssh.createSession = (host, signal) => host.host !== profile.ip ? createSession(host, signal)
+      : { getClient: async () => ({ id: 'S' }), close() {} }
+    ssh.exec = async (name, command, timeout, opts) => {
+      const { id } = await opts.session.getClient()
+      if (id === 'S') return reply({
+        'display interface brief': '25GE1/0/1 up up',
+        'display lldp local': 'System name : switch-lab',
+        'display lldp neighbor': 'No LLDP neighbor',
+        'display mac-address dynamic': '0200-0000-0002 100/- 25GE1/0/1 dynamic\nTotal items displayed = 1',
+      }[command])
+      if (id !== 'H') return exec(name, command, timeout, opts)
+      const tags = [...command.matchAll(/bytes[.]fromhex\('([0-9a-f]{32})'\)/g)].map(match => match[1])
+      assert.equal(tags.length, 2)
+      if (command === sendCommand(server.ports[0].hostObserved, 3, ...tags)) return { success: false, exit_code: 44 }
+      assert.equal(command, sendCommand(server.ports[1].hostObserved, 3, ...tags))
+      for (const tag of tags) for (const seq of [0, 1, 2]) {
+        state.channels.get('A').emit('data', 'HIT eth5 ' + tag.slice(0, 24) + '0' + seq + tag.slice(26) + '\n')
+      }
+      return reply('PANGEA_SENT 3')
+    }
+    return { get: async () => ({ id: profile.id, switch: { ip: profile.ip, username: 'tester' } }) }
+  })
+  // The requested order differs from the persisted host port order.
+  const { progress, measurements } = await post({ ...capture, mixed: true, deviceIds: ['h', 's', 'd'],
+    portIds: ['p2', 'p1', 'p0'], progressId: randomUUID() })
+  assert.equal(measurements[0].observedSwitch.portId, 'j')
+  assert.equal(measurements[1].directCandidate, true)
+  assert.match(measurements[2].reason, /管理/)
+  const indexed = progress.events.filter(e => e.sourceIndex !== undefined)
+  assert.deepEqual(indexed.map(e => [e.stage, e.sourceIndex]), [
+    ['prepare', 1], ['match', 2], ['match', 2], ['match', 2], ['match', 3], ['match', 3],
+    ['verify', 2], ['verify', 3],
+  ])
+  for (const event of indexed) assert.ok(event.message.includes('主机口 ' + event.sourceIndex))
+  assert.equal(indexed.at(-1).total, 2)
+  assert.doesNotMatch(JSON.stringify(progress), /ens2f|eth5|source-|192\.0\.2|02:00:|switch-lab|25GE1|[a-f0-9]{24}/i)
+})
 
 test('浏览器能在发包期间读取真实的上传和就绪状态，取消后继续查询清理结果', { timeout: 6000 }, async t => {
   const { state, origin, live } = await lab(t)
@@ -219,6 +274,7 @@ test('浏览器能在发包期间读取真实的上传和就绪状态，取消�
   assert.deepEqual(liveRead.events.filter(e => e.stage === 'upload').map(e => e.done), [0, 1, 1, 2])
   assert.ok(liveRead.events.some(e => e.stage === 'listen' && e.done === 2 && e.total === 2))
   assert.equal(liveRead.events.at(-1).stage, 'match')
+  assert.equal(liveRead.events.at(-1).sourceIndex, 1)
   assert.equal(state.cleaned.length, 0)
   stop.abort()
   await flight
@@ -243,6 +299,7 @@ test('计数复核只记录实际发送的轮次，不产生工具上传或清�
   const { progress } = await post({ progressId: randomUUID() })
   assert.equal(progress.state, 'done')
   assert.deepEqual(progress.events.filter(e => e.message.includes('已发送')).map(e => e.message.match(/发送 (\d+)/)[1]), ['7', '13', '7', '13'])
+  assert.deepEqual(progress.events.filter(e => e.message.includes('已发送')).map(e => e.sourceIndex), [1, 1, 2, 2])
   assert.ok(!progress.events.some(e => ['upload', 'listen', 'cleanup'].includes(e.stage)))
   assert.equal(progress.cleanup, undefined)
 })

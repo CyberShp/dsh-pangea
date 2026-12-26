@@ -61,7 +61,7 @@ export async function observeOperation(request, url, options, emit) {
       if (polling === control) timer = setTimeout(poll, 450)
     }
   }
-  emit({ at: time(), stage: 'request', message: actions[input.action] })
+  emit({ at: time(), stage: 'request', message: input.mixed ? '按物理口核对直连与交换机路径' : actions[input.action] })
   timer = setTimeout(poll, 350)
   try {
     const result = await request(url, { ...options, body: JSON.stringify({ ...input, progressId }) })
@@ -106,7 +106,8 @@ export function createEnvironmentProcess(React, request) {
       })
       update({})
       return {
-        step: (index, device) => update({ index, device }),
+        phase: (phase, total) => update({ phase, total, index: 0 }),
+        step: (index, device, deviceId) => update({ index, device, deviceId }),
         append,
         fail: message => { update({ failures: run.failures + 1 }); append({ stage: 'error', message }) },
         finish: (message, stopped = false) => update({ active: false, message, stopped }),
@@ -139,18 +140,20 @@ export function createEnvironmentProcess(React, request) {
       if (list.current && follow.current) list.current.scrollTop = list.current.scrollHeight
     }, [log, open])
     if (!log) return null
-    const phases = log.label === '直连探测'
-      ? [['upload', '上传工具'], ['listen', '监听就绪'], ['match', '标记命中'], ['cleanup', '清理回执']] : []
+    const phases = log.phase
+      ? [['baseline', '交换表初查'], ['listen', '监听就绪'], ['match', '收到标记'], ['cleanup', '清理回执'], ['verify', '交叉核对']]
+      : log.label === '直连探测'
+        ? [['upload', '上传工具'], ['listen', '监听就绪'], ['match', '标记命中'], ['cleanup', '清理回执']] : []
     const slice = log.events.slice(log.events.findLastIndex(e => e.stage === 'request'))
     const latest = log.events.at(-1)
-    const badge = log.active ? log.label + (log.total > 1 ? ' ' + log.index + '/' + log.total : '') : log.message
+    const badge = log.active ? (log.phase || log.label) + (log.total > 1 ? ' ' + log.index + '/' + log.total : '') : log.message
     return h('div', { className: 'ep-log', 'data-error': !!(log.failures || log.stopped), 'data-busy': log.active },
       h('div', { className: 'ep-bar' },
         h('b', { role: 'status' }, badge),
         h('span', null, log.active ? [log.device, latest?.message].filter(Boolean).join(' · ') :
           log.failures && !log.receipt ? log.events.findLast(r => r.stage === 'error')?.message : ''),
         h('button', { type: 'button', onClick: () => { follow.current = true; setOpen(v => !v) }, 'aria-expanded': open }, open ? '收起过程' : '执行明细'),
-        log.active ? onStop && h('button', { type: 'button', onClick: onStop }, '停止采集')
+        log.active ? onStop && h('button', { type: 'button', onClick: onStop }, log.label === '自动发现' ? '停止发现' : '停止采集')
           : h('button', { type: 'button', onClick: onDismiss, 'aria-label': '关闭执行记录' }, '×')),
       phases.length > 0 && h('div', { className: 'ep-stages' }, phases.map(([stage, label]) => {
         const event = slice.findLast(e => e.stage === stage && e.total > 0)
