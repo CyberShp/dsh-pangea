@@ -1,10 +1,11 @@
+import { currentRollback } from './verification-activity.js'
 const endpoints = {
   live: '/api/pangea-companion/live-verification',
   injection: '/api/pangea-companion/fault-injection',
 }
 const empty = Object.freeze([])
 const active = task => ['preflight', 'running', 'preparing', 'generating', 'validating', 'composing', 'pushing'].includes(task?.status)
-const inProgress = task => active(task) || active(task.latest_attempt) || active(task.latest_build)
+const inProgress = task => active(task) || active(task.latest_rollback) || active(task.latest_attempt) || active(task.latest_build)
 
 // Each feed schedules its own next request only after settlement. A slow Git
 // checkout must not hold up device receipts, or start overlapping reads.
@@ -68,16 +69,17 @@ function activityRequest(scope, { key, kind, task, build }, revision) {
       : task.latest_attempt || task.latest_build || task.latest_pushed_build
   }
   const buildId = kind === 'injection' ? build?.build_id || '' : ''
-  const query = kind === 'live' ? { verify_id: id } : { run_id, task_id: id, build_id: buildId }
+  const undo = kind === 'injection' && currentRollback(task)
+  const query = kind === 'live' ? { verify_id: id } : { run_id, task_id: id, build_id: buildId, ...(undo && { rollback_id: undo.build_id }) }
   const url = endpoints[kind] + '?' + scope + new URLSearchParams({ view: 'activity', ...query })
-  const running = active(task) || active(build)
+  const running = active(task) || active(build) || active(undo)
   // The terminal change supersedes a pending read even for a retry that kept
   // its build ID. An unchanged completed record needs no further polling.
   const identity = JSON.stringify([url, run_id])
   const version = JSON.stringify([identity, running ? 'active' : [task.status, task.updated_at,
-    build?.status, build?.updated_at, task.verified_count, task.passed_count, task.infra_error_count]])
+    build?.status, build?.updated_at, undo?.status, undo?.updated_at, task.verified_count, task.passed_count, task.infra_error_count]])
   return { key, url, identity, version, revision, running, select: ({ activity }) => {
-    if (!activity || activity.id !== id || (activity.run_id ?? '') !== (run_id ?? '') ||
+    if (!activity || (activity.rollback_id || '') !== (undo?.build_id || '') || activity.id !== id || (activity.run_id ?? '') !== (run_id ?? '') ||
         (activity.build_id ?? '') !== buildId || !Array.isArray(activity.groups) ||
         !activity.groups.every(group => Array.isArray(group) && group.every(row => row && typeof row === 'object'))) throw new Error()
     return activity

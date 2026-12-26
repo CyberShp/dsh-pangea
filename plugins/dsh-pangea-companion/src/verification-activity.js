@@ -165,6 +165,16 @@ function excerpt(item) {
   return { mode: p.mode, line: p.line, before: p.before, after: p.after, truncated: p.truncated === true }
 }
 
+// A rollback is a receipt about an earlier delivery. Do not count the old
+// build's verification as a result of the inverse, or mask a later re-delivery.
+export function currentRollback(task) {
+  const undo = task?.latest_rollback
+  if (!undo?.build_id) return null
+  if (['composing', 'pushing'].includes(undo.status)) return undo
+  const push = task.latest_pushed_build
+  return (push?.created_at || '') > (undo.created_at || '') ? null : undo
+}
+
 function injection(task, build, add, buildOnly) {
   if (!buildOnly) {
     const steps = { preparing: 0, generating: 1, validating: 1 }
@@ -190,6 +200,16 @@ function injection(task, build, add, buildOnly) {
   }, true)
   if (build.status === 'pushed' && !build.activity?.some?.(item => item?.phase === 'pushing')) {
     add(start + 1, { state: 'done', message: '个人分支已推送', repo_id: build.build_id || build.id, at: build.updated_at })
+  }
+  const undo = !buildOnly && currentRollback(task)
+  if (undo) {
+    for (const item of list(undo.activity)) {
+      if (item.message !== '撤回本次打桩' || undo.status !== 'pushed') add(4, item)
+    }
+    if (undo.status === 'pushed') add(4, { state: 'done', message: '本次打桩已撤回', at: undo.updated_at })
+    else if (!['composing', 'pushing'].includes(undo.status)) add(4, { state: 'failed',
+      message: '撤回未完成', error: undo.error || '请核对个人分支', at: undo.updated_at }, true)
+    return
   }
   if (buildOnly || !build.build_id || build.status !== 'pushed') return
   const current = latestBuildVerifications(task, build.build_id)
@@ -253,5 +273,6 @@ export function activitySnapshot(kind, task, transcript, build = task.latest_att
     }
   }
   return { id: task.id, run_id: task.run_id, build_id: build?.build_id, groups,
+    ...(kind === 'injection' && currentRollback(task) ? { rollback_id: currentRollback(task).build_id } : {}),
     ...(kind === 'live' ? { scene: { ...verificationScene(task, transcript, brief), older } } : {}) }
 }

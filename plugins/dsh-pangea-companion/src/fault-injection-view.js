@@ -1,3 +1,4 @@
+import { currentRollback } from './verification-activity.js'
 import { buildProcess, injectionProcess, processCss, processDetail, processTrack } from './verification-process.js'
 import { deskCss, deskEmpty, deskIcon, useDeskMarker } from './verification-workspace-ui.js'
 import { analysisExecutionState, loadAnalysisAgentModels } from './agent-model-selection.js'
@@ -304,7 +305,7 @@ const grid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(mi
 
 const itemKey = (runId, taskId) => `${runId}\0${taskId}`
 
-async function injectionRequest(input, signal) {
+export async function injectionRequest(input, signal) {
   const url = '/api/pangea-companion/fault-injection'
   const response = await fetch(input.action ? url : `${url}?${new URLSearchParams(input)}`, input.action
     ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) } : { signal })
@@ -315,7 +316,7 @@ async function injectionRequest(input, signal) {
 
 // Refresh only after the previous read has settled. A hidden page or a write
 // cancels the outstanding read before it can overwrite a newer server reply.
-function useInjectionRead(React, { query, visible, reload, select, active, interval = 1000 }) {
+export function useInjectionRead(React, { query, visible, reload, select, active, interval = 1000 }) {
   const key = JSON.stringify(query)
   const [snapshot, setSnapshot] = React.useState(null)
   const [retry, setRetry] = React.useState(0)
@@ -980,7 +981,7 @@ export function createFaultInjectionTaskDetail(React) {
     const passedCount = task.case_keys.filter(key => isVerifiedExecution(currentResults.get(key)) && currentResults.get(key).result === 'passed').length
     const pinned = Boolean(cursor?.buildId || initialBuildId)
     const attempt = pinned ? selectedPushedBuild : latestAttempt(task)
-    const previous = selectedPushedBuild && (busy(task) || (attempt && (attempt.build_id !== buildId || busy(attempt) || statusTone(attempt.status) === 'danger')))
+    const previous = selectedPushedBuild && (Boolean(currentRollback(task)) || busy(task) || (attempt && (attempt.build_id !== buildId || busy(attempt) || statusTone(attempt.status) === 'danger')))
     const saved = task.case_keys.map(key => currentResults.get(key)).filter(Boolean)
     const process = injectionProcess({
       ...task, includable, latest_pushed_build: selectedPushedBuild, case_count: task.case_keys.length,
@@ -1269,7 +1270,7 @@ export function createFaultInjectionTaskDetail(React) {
 // remains the source of the verification counts.
 const latestAttempt = task => busy(task.latest_attempt) ? task.latest_attempt
   : busy(task.latest_build) ? task.latest_build : task.latest_attempt || task.latest_build
-const inProgress = task => busy(task) || busy(latestAttempt(task))
+const inProgress = task => busy(task) || busy(latestAttempt(task)) || busy(task.latest_rollback)
 const overviewSections = [
   ['all', '全部'], ['active', '进行中'], ['attention', '需处理'], ['ready', '待出包'],
   ['verify', '待核验'], ['passed', '全部通过'], ['other', '其他'],
@@ -1277,6 +1278,7 @@ const overviewSections = [
 
 function overviewStage(task) {
   if (inProgress(task)) return 'active'
+  if (currentRollback(task)) return currentRollback(task).status === 'pushed' ? 'other' : 'attention'
   if ([task.status, latestAttempt(task)?.status].some(state => statusTone(state) === 'danger')) return 'attention'
   const attempt = latestAttempt(task)
   if (attempt?.status === 'pushed' && attempt.build_id !== task.latest_pushed_build?.build_id) return 'other'
@@ -1327,7 +1329,7 @@ function injectionIcon(h, type) {
 function queueEntry(task, unreadable, { onOpen, onOpenBuild, onOpenLiveVerification }) {
   const attempt = latestAttempt(task)
   const pushed = task.latest_pushed_build
-  const newer = Boolean(pushed && (busy(task) || (attempt && (attempt.build_id !== pushed.build_id || busy(attempt) || statusTone(attempt.status) === 'danger'))))
+  const newer = Boolean(pushed && (currentRollback(task) || busy(task) || (attempt && (attempt.build_id !== pushed.build_id || busy(attempt) || statusTone(attempt.status) === 'danger'))))
   const stage = overviewStage(task)
   const broken = task.status === 'unreadable'
   const name = task.name || task.id
@@ -1352,7 +1354,7 @@ function queueEntry(task, unreadable, { onOpen, onOpenBuild, onOpenLiveVerificat
   else if (stage === 'attention') label = '核验需处理'
   else if (stage === 'other') label = status
   const process = injectionProcess(task, attempt)
-  if (['attention', 'other'].includes(stage) && process.title) label = process.title
+  if ((currentRollback(task) || ['attention', 'other'].includes(stage)) && process.title) label = process.title
   return { task, name, stage, attempt, pushed, newer, status, build, result, broken, open, action, label, process }
 }
 
@@ -1416,6 +1418,7 @@ function injectionPreview(React, entry, source, tab, setTab, sections, toggleSec
             processTrack(React, process, { kind: 'injection', monitor: true, task, build: attempt, visible: options.visible, stale: options.stale,
               url: '/api/pangea-companion/fault-injection?' + new URLSearchParams({
                 view: 'activity', run_id: task.run_id, task_id: task.id, build_id: attempt?.build_id || '',
+                ...(currentRollback(task) && { rollback_id: task.latest_rollback.build_id }),
                 ...(options.dataRoot ? { data_root: options.dataRoot } : {}), ...(options.cwd ? { cwd: options.cwd } : {}),
               }) })),
           tab === 0 ? fold('flow', '打桩流程', [...new Set([status, build])].join(' · '), h('div', { className: 'fi-path' },
@@ -1568,11 +1571,16 @@ export function createFaultInjectionHome(React) {
         h('div', { className: 'fi-tabs vd-tabs', role: 'group', 'aria-label': '打桩任务视图' },
           ExecutionDesk && h('button', { type: 'button', 'aria-pressed': desk, ref: desk ? markTab : null,
             onClick: () => setTab(-1) }, '执行工作台'),
-          ['概览', '构建', '核验'].map((text, i) => h('button', { key: text, type: 'button',
+          (desk ? ['概览'] : ['概览', '构建', '核验']).map((text, i) => h('button', { key: text, type: 'button',
             'aria-pressed': i === activeTab, ref: i === activeTab ? markTab : null, disabled: !desk && (!active || (active.broken && i !== 0)), onClick: () => setTab(i) }, text))),
         tools),
       desk ? h(ExecutionDesk, { key: scope, cwd, dataRoot, visible, reload, initialKind: 'injection',
         initialTask: saved?.deskTask,
+        onOpenLiveVerification,
+        onOpenBuild: onOpenBuild && (item => {
+          remember({ run_id: item.run_id, id: item.task_id })
+          onOpenBuild(item)
+        }),
         onManage: task => {
           remember(task)
           onOpen?.(task)
@@ -1767,7 +1775,7 @@ export function createFaultInjectionBuild(React) {
     const pipelineDirty = pipelineEdited && Boolean(pipelineUrl.trim()) && pipelineUrl.trim() !== savedPipelineUrl
     const hasPatchFailures = Boolean(activeBuild?.repositories?.some(repo => repo.failures?.length > 0))
     const canRetryActiveBuild = Boolean(
-      activeBuild
+      activeBuild && !activeBuild.rollback
       && ['failed', 'cancelled', 'interrupted'].includes(activeBuild.status)
       && !hasPatchFailures,
     )
@@ -1775,7 +1783,7 @@ export function createFaultInjectionBuild(React) {
     const startBuild = async ({ retryId = null, restoreBaseline = false } = {}) => {
       if (restoreBaseline) {
         const targets = restoreTargetRepos.map(r => `${r.repo_id}（${syncRoute(r)}）`).join('、')
-        if (typeof window?.confirm === 'function' && !window.confirm(`确认同步 ${targets}，清除历史打桩并推送到远端个人分支？\n保留个人开发提交和本地分析目录。`)) {
+        if (typeof window?.confirm !== 'function' || !window.confirm(`确认同步 ${targets}，清除历史打桩并推送到远端个人分支？\n保留个人开发提交和本地分析目录。`)) {
           return
         }
       }
@@ -2039,7 +2047,7 @@ export function createFaultInjectionBuild(React) {
         activeBuild ? h('section', { ref: resultPanel, className: 'pangea-fi-build', style: { marginTop: 16 }, 'data-testid': 'fault-injection-build-result' },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
             h('div', null,
-              h('h3', { style: { margin: 0 } }, activeBuild.restore_baseline ? '基线恢复结果' : '合成出包结果'),
+              h('h3', { style: { margin: 0 } }, activeBuild.rollback ? '撤回结果' : activeBuild.restore_baseline ? '基线恢复结果' : '合成出包结果'),
               h('p', { className: 'b05-subtle', style: { margin: '4px 0 0', fontSize: 12 } },
                 `${activeBuild.id} · ${activeBuild.restore_baseline ? '恢复干净基线（清空打桩）' : `包含 ${(activeBuild.items || []).length} 个打桩任务`}${activeBuild.created_at ? ` · ${new Date(activeBuild.created_at).toLocaleString()}` : ''}`))),
           processDetail(React, buildProcess(activeBuild), BUILD_STATUS_LABELS[activeBuild.status], { kind: 'build', monitor: true, visible, stale: Boolean(watchBuild.error), task: activeBuild }),
@@ -2150,7 +2158,7 @@ export function createFaultInjectionBuild(React) {
           pageControls(h, context.builds.length, historyPage, setBuildPage, '出包历史分页'),
           h('ul', { className: 'pangea-fi-records pangea-fi-scroll' }, context.builds.slice(historyPage * PAGE_SIZE, (historyPage + 1) * PAGE_SIZE).map(b => h('li', { key: b.id },
             h('button', { type: 'button', className: 'link-btn', disabled: working || buildRunning, onClick: () => setActiveBuild(b) },
-              `${b.created_at ? new Date(b.created_at).toLocaleString() : b.id} · ${BUILD_STATUS_LABELS[b.status] || b.status} · ${b.restore_baseline ? '恢复干净基线（清空打桩）' : ((b.items || []).map(i => i.name).join('、') || b.id)}`))))) : null),
+              `${b.created_at ? new Date(b.created_at).toLocaleString() : b.id} · ${BUILD_STATUS_LABELS[b.status] || b.status} · ${b.rollback ? '撤回 ' + b.rollback.name : b.restore_baseline ? '恢复干净基线（清空打桩）' : ((b.items || []).map(i => i.name).join('、') || b.id)}`))))) : null),
     )
   }
 }

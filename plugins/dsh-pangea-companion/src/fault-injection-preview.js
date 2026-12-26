@@ -64,7 +64,7 @@ export function replacementPreview(file, previous, next, dryRun) {
 
 // Replay only the first changed block of this exact file. Reject quoted,
 // renamed, binary and ambiguous patches instead of guessing their location.
-export function patchPreview(file, diff) {
+function firstBlock(file, diff) {
   if (!sourceFile(file) || typeof diff !== 'string' || diff.length > MAX_INPUT) return
   const rows = lines(diff)
   const header = 'diff --git a/' + file + ' b/' + file
@@ -83,5 +83,19 @@ export function patchPreview(file, diff) {
   if (rows[i]?.startsWith('\\ ')) i++ // Git's "No newline at end of file" marker
   while (rows[i]?.startsWith('+')) added.push(rows[i++].slice(1))
   const line = Number(added.length ? hunk[2] : hunk[1]) + context
-  return snippet('write', line, removed, added)
+  if (removed.length || added.length) return { line, removed, added }
+}
+
+export function patchPreview(file, diff) {
+  const block = firstBlock(file, diff)
+  if (block) return snippet('write', block.line, block.removed, block.added)
+}
+
+// Even if a literal prevents showing the code, its hunk can be located.
+// This is the first block only, not a line count for the whole file.
+export function patchLocation(file, diff) {
+  const block = firstBlock(file, diff)
+  if (block && Number.isSafeInteger(block.line) && block.line > 0) {
+    return { line: block.line, removed: block.removed.length, added: block.added.length }
+  }
 }

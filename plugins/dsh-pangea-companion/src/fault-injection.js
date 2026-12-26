@@ -1,5 +1,6 @@
 import { checkResults, matchCounter } from './request-evidence.js'
 import { openSyncStore, prepareSync, publicationParents, verifyDelivery } from './fault-injection-sync.js'
+import { rollbackInjection } from './fault-injection-rollback.js'
 import { patchPreview, replacementPreview } from './fault-injection-preview.js'
 import { repositoryOperation } from './repositories/operations.js'
 import { inspectSource, readRepositorySettings, compareSnapshot, readRemoteDefaultBranch } from './repositories/git-source.js'
@@ -64,6 +65,7 @@ const activityMessages = new Set([
   '检查打桩结果', '重新验收补丁', '检查源码副本', '检查文件属性', '核对补丁原文', '检查构建语法',
   '写入补丁', '检查补丁差异', '验收补丁', '合成补丁', '复用已合成的修改', '读取合成基线',
   '合并文件修改', '核对合成结果', '核对个人分支', '准备推送', '生成提交', '推送个人分支',
+  '核对撤回范围', '校验原始出包', '保留其他桩点', '检查个人修改', '撤回本次打桩',
   '远端已包含本次提交', '远端内容一致，无需推送', '个人分支已确认',
 ])
 const activityErrors = new Set([
@@ -1527,6 +1529,7 @@ function taskSummary(task, { latestBuild = null, latestPushedBuild = null, overv
     ),
     latest_build: latestBuild,
     latest_pushed_build: latestPushedBuild,
+    ...(task.latest_rollback && { latest_rollback: task.latest_rollback }),
   }
 }
 
@@ -1587,7 +1590,7 @@ export class FaultInjectionService {
   async save(directory, record) {
     record.updated_at = new Date().toISOString()
     // Derived projections must not become stale snapshots when a detail record is saved.
-    const { latest_attempt, failure_reason, ...persisted } = record
+    const { latest_attempt, latest_rollback, failure_reason, ...persisted } = record
     if (Array.isArray(record.activity)) persisted.activity = record.activity.map(safeActivityEvent).filter(Boolean)
     await writeTaskStoreFile(path.join(directory, 'task.json'), JSON.stringify(persisted, null, 2) + '\n')
   }
@@ -1657,6 +1660,8 @@ export class FaultInjectionService {
           return {
             id: build.id, status: build.status, created_at: build.created_at, updated_at: build.updated_at,
             progress: buildProgress(build),
+            ...(build.rollback && { rollback: { run_id: build.rollback.run_id, task_id: build.rollback.task_id },
+              ...(build.error && { error: build.error }) }),
             items: (build.items || []).map(({ run_id, task_id }) => ({ run_id, task_id })),
             repositories: (build.repositories || []).map(({ repo_id, commit, personal_branch, remote_branch }) =>
               ({ repo_id, commit, personal_branch, remote_branch })),
@@ -1676,12 +1681,18 @@ export class FaultInjectionService {
   }
   #indexBuilds(builds, overview = false) {
     const latestAny = new Map(), latestPushed = new Map(), pushedBuilds = new Map()
-    const latestAttempt = new Map()
+    const latestAttempt = new Map(), latestRollback = new Map()
     for (const build of builds) {
       const summary = buildSummaryForTask(build)
       if (!summary) continue
       const { error, pipeline_url, ...identity } = summary
       const attempt = { ...identity, ...(overview ? build.progress : buildProgress(build)) }
+      // A rollback targets a task that is deliberately absent from the new composition.
+      // Keep the receipt separate from that task's published verification versions.
+      if (id(build.rollback?.run_id) && id(build.rollback?.task_id)) {
+        const key = `${build.rollback.run_id}\0${build.rollback.task_id}`
+        if (newerAttempt(attempt, latestRollback.get(key))) latestRollback.set(key, { ...attempt, ...(error && { error }) })
+      }
       if (!overview && build.activity?.length) attempt.activity = build.activity
       for (const item of Array.isArray(build.items) ? build.items : []) {
         const taskKey = `${item.run_id}\0${item.task_id}`
@@ -1695,7 +1706,7 @@ export class FaultInjectionService {
         }
       }
     }
-    return { builds, latestAny, latestPushed, pushedBuilds, latestAttempt }
+    return { builds, latestAny, latestPushed, pushedBuilds, latestAttempt, latestRollback }
   }
   async collectRecordedInjectionCommits(dataRoot, repoId, { includeRestore = false, limit = 64 } = {}) {
     const root = await realpath(dataRoot)
@@ -1714,7 +1725,9 @@ export class FaultInjectionService {
           if (build?.restore_baseline && !includeRestore) continue
           for (const repo of build?.repositories || []) {
             if (repo?.repo_id === repoId && repo.commit && repo.push_result !== 'unchanged') {
-              addCommit(repo.commit, build?.restore_baseline ? 'restore_baseline' : 'build', entry.name, repo.base_commit)
+              const cleared = build?.restore_baseline || (build?.rollback && repo.applied?.length === 0)
+              if (cleared && !includeRestore) continue
+              addCommit(repo.commit, cleared ? 'restore_baseline' : 'build', entry.name, repo.base_commit)
             }
           }
         } catch {}
@@ -1799,6 +1812,7 @@ export class FaultInjectionService {
     record.latest_pushed_build = latestPushed
     record.latest_build = latestPushed || latestAny
     record.latest_attempt = index.latestAttempt?.get(taskKey) || null
+    if (index.latestRollback?.has(taskKey)) record.latest_rollback = index.latestRollback.get(taskKey)
     record.pushed_builds = index.pushedBuilds?.get(taskKey) || []
     return { ...record, ...taskFailure(raw) }
   }
@@ -1871,6 +1885,7 @@ export class FaultInjectionService {
           summary.result_saved = summary.includable = Boolean(await this.resolveSavedResultFile(directory))
         }
         return { ...summary, latest_build: latestBuild, latest_pushed_build: latestPushedBuild,
+          ...(index.latestRollback.has(taskKey) && { latest_rollback: index.latestRollback.get(taskKey) }),
           latest_attempt: index.latestAttempt.get(taskKey) || null }
       } catch (error) {
         if (error.code === 'ENOENT') return null
@@ -2657,6 +2672,128 @@ export class FaultInjectionService {
     }
     return { record, edits: parsed.edits, resultSha256: actualSha }
   }
+  // Rollback and ordinary publication must resolve identical overlaps (including CMake).
+  async composeInjectionTree({ build, buildDir, repo, checkout, baseCommit, loadedTasks, opSignal }) {
+    const report = activityFor(build, 'composing', repo.repo_id)
+    let firstFailure
+    const touchedBy = new Map()
+    const baseSnapshots = new Map()
+    const allFiles = new Set()
+    const mergeTmpDir = path.join(buildDir, '.merge-tmp')
+    const readRepoTextAt = async (commit, relPath, checkoutEol) => {
+      if (commit === baseCommit && baseSnapshots.has(relPath)) return baseSnapshots.get(relPath)
+      try {
+        // Git can store LF even when the isolated checkout uses CRLF. Compare all three sides in checkout form.
+        const raw = await this.git(checkout, ['cat-file', 'blob', `${commit}:${relPath}`], opSignal)
+        return raw.replace(/\r?\n/g, checkoutEol)
+      } catch (err) {
+        if (opSignal.aborted) throw err
+        return null
+      }
+    }
+    for (const entry of loadedTasks) {
+      const edits = entry.edits.filter(edit => edit.repo_id === repo.repo_id)
+      if (!edits.length) continue
+      try {
+        for (const edit of edits) {
+          report('检查文件属性', 'running', edit.path)
+          const attributes = await this.git(checkout, ['check-attr', '-z', 'filter', '--', edit.path], opSignal)
+          if (attributes.split('\0')[2] === 'lfs') throw serviceError(`不支持修改 LFS 文件：${edit.path}`)
+          report('检查文件属性', 'done', edit.path)
+        }
+        const root = await realpath(checkout)
+        for (const edit of edits) {
+          const norm = posixPath(edit?.path || '')
+          if (!norm || baseSnapshots.has(norm) || touchedBy.has(norm)) continue
+          const targetFile = path.resolve(root, norm)
+          if (inside(root, targetFile)) {
+            report('读取合成基线', 'running', norm)
+            const snap = await readFile(targetFile, 'utf8').catch(err => (err.code === 'ENOENT' ? null : undefined))
+            if (snap !== undefined) {
+              baseSnapshots.set(norm, snap)
+              report('读取合成基线', 'done', norm)
+            }
+          }
+        }
+        const hasOverlap = edits.some(edit => touchedBy.has(posixPath(edit?.path || '')))
+        let files
+        if (!hasOverlap) {
+          files = await applyInjectionEdits(checkout, edits, { report })
+        } else {
+          const taskBaseCommit = entry.record.repositories?.find(r => r.repo_id === repo.repo_id)?.base_commit || baseCommit
+          const byFile = new Map()
+          for (const edit of edits) {
+            const norm = posixPath(edit?.path || '')
+            if (!byFile.has(norm)) byFile.set(norm, [])
+            byFile.get(norm).push(edit)
+          }
+          const mergedStage = new Map()
+          for (const [norm, fileEdits] of byFile) {
+            report('合并文件修改', 'running', norm)
+            const oursContent = await readSafeRepoFile(root, norm)
+            if (!touchedBy.has(norm)) {
+              const direct = applyFileEditsToText(norm, oursContent, fileEdits)
+              if (IS_CMAKE_FILE.test(norm)) checkCmakeSyntax(direct, norm)
+              mergedStage.set(norm, direct)
+            } else {
+              const checkoutEol = oursContent?.includes('\r\n') ? '\r\n' : '\n'
+              const baseContent = await readRepoTextAt(taskBaseCommit, norm, checkoutEol)
+              const theirsContent = applyFileEditsToText(norm, baseContent, fileEdits)
+              const merged = await mergeFileContent(this.git, checkout, mergeTmpDir, norm, { baseContent, oursContent, theirsContent }, opSignal)
+              mergedStage.set(norm, merged)
+            }
+            report('合并文件修改', 'done', norm)
+          }
+          for (const [norm, content] of mergedStage) {
+            report('写入补丁', 'running', norm)
+            const targetFile = path.join(root, norm)
+            await mkdir(path.dirname(targetFile), { recursive: true })
+            await writeFile(targetFile, content, 'utf8')
+            report('写入补丁', 'done', norm)
+          }
+          files = [...mergedStage.keys()]
+        }
+        repo.applied.push({ task_id: entry.record.id, run_id: entry.record.run_id, name: entry.record.name || entry.record.id, files })
+        for (const file of files) {
+          const norm = posixPath(file)
+          allFiles.add(norm)
+          if (!touchedBy.has(norm)) touchedBy.set(norm, [])
+          touchedBy.get(norm).push(entry.record)
+        }
+      } catch (applyErr) {
+        opSignal.throwIfAborted()
+        activityFailure(build, 'composing', applyErr, '无法合并文件修改')
+        const failure = build.activity.at(-1)
+        firstFailure ??= failure
+        const overlaps = [...new Set(edits.flatMap(edit => {
+          const norm = posixPath(edit?.path || '')
+          return (touchedBy.get(norm) || []).map(other => `「${other.name || other.id}」（${norm}）`)
+        }))]
+        const overlapHint = overlaps.length ? `；与已应用的打桩任务修改同一文件冲突：${overlaps.join('、')}` : ''
+        repo.failures.push({
+          ...(failure.conflict_line && { conflict_line: failure.conflict_line }),
+          task_id: entry.record.id,
+          run_id: entry.record.run_id,
+          name: entry.record.name || entry.record.id,
+          error: `${cleanError(applyErr)}${overlapHint}`,
+        })
+      }
+    }
+    await rm(mergeTmpDir, { recursive: true, force: true }).catch(() => {})
+    if (!repo.failures.length) {
+      report('核对合成结果')
+      if (allFiles.size) await this.git(checkout, [...(build.rollback ? ['--literal-pathspecs'] : []), 'add', '--', ...allFiles], opSignal)
+      repo.tree = (await this.git(checkout, ['write-tree'], opSignal)).trim()
+      report('核对合成结果', 'done')
+    }
+    return firstFailure
+  }
+  async rollback(dataRoot, input = {}) {
+    if (!id(input?.run_id) || !id(input?.task_id)) throw serviceError('所选打桩任务标识无效')
+    return rollbackInjection(this, dataRoot, input, {
+      cloneIsolatedCheckout, addActivity, activityFailure, isRemotePushRejected,
+    })
+  }
   async build(dataRoot, input = {}) {
     const background = input.background === true
     const retryBuildId = input.build_id ? String(input.build_id) : ''
@@ -2664,6 +2801,7 @@ export class FaultInjectionService {
       let build, buildDir, loadedTasks, restoreBaseline
       if (retryBuildId) {
         build = await this.readBuild(dataRoot, retryBuildId)
+        if (build.rollback) throw serviceError('撤回任务不可按普通出包重试，请重新预览撤回范围', 409)
         if (build.status === 'pushed') return build
         if (activeBuildStates.has(build.status)) throw serviceError('本次出包正在执行', 409)
         buildDir = await this.buildDirectory(dataRoot, retryBuildId)
@@ -2914,116 +3052,8 @@ export class FaultInjectionService {
               await this.git(checkout, ['remote', 'set-url', 'origin', remoteUrl], opSignal)
               await this.git(checkout, ['checkout', '--detach', baseCommit], opSignal)
               report('检出隔离副本', 'done')
-              const touchedBy = new Map()
-              const baseSnapshots = new Map()
-              const allFiles = new Set()
-              const mergeTmpDir = path.join(buildDir, '.merge-tmp')
-              const readRepoTextAt = async (commit, relPath, checkoutEol) => {
-                if (commit === baseCommit && baseSnapshots.has(relPath)) return baseSnapshots.get(relPath)
-                try {
-                  // Git can store LF even when the isolated checkout uses CRLF. Compare all three sides in checkout form.
-                  const raw = await this.git(checkout, ['cat-file', 'blob', `${commit}:${relPath}`], opSignal)
-                  return raw.replace(/\r?\n/g, checkoutEol)
-                } catch (err) {
-                  if (opSignal.aborted) throw err
-                  return null
-                }
-              }
-              for (const entry of loadedTasks) {
-                const edits = entry.edits.filter(edit => edit.repo_id === repo.repo_id)
-                if (!edits.length) continue
-                try {
-                  for (const edit of edits) {
-                    report('检查文件属性', 'running', edit.path)
-                    const attributes = await this.git(checkout, ['check-attr', '-z', 'filter', '--', edit.path], opSignal)
-                    if (attributes.split('\0')[2] === 'lfs') throw serviceError(`不支持修改 LFS 文件：${edit.path}`)
-                    report('检查文件属性', 'done', edit.path)
-                  }
-                  const root = await realpath(checkout)
-                  for (const edit of edits) {
-                    const norm = posixPath(edit?.path || '')
-                    if (!norm || baseSnapshots.has(norm) || touchedBy.has(norm)) continue
-                    const targetFile = path.resolve(root, norm)
-                    if (inside(root, targetFile)) {
-                      report('读取合成基线', 'running', norm)
-                      const snap = await readFile(targetFile, 'utf8').catch(err => (err.code === 'ENOENT' ? null : undefined))
-                      if (snap !== undefined) {
-                        baseSnapshots.set(norm, snap)
-                        report('读取合成基线', 'done', norm)
-                      }
-                    }
-                  }
-                  const hasOverlap = edits.some(edit => touchedBy.has(posixPath(edit?.path || '')))
-                  let files
-                  if (!hasOverlap) {
-                    files = await applyInjectionEdits(checkout, edits, { report })
-                  } else {
-                    const taskBaseCommit = entry.record.repositories?.find(r => r.repo_id === repo.repo_id)?.base_commit || baseCommit
-                    const byFile = new Map()
-                    for (const edit of edits) {
-                      const norm = posixPath(edit?.path || '')
-                      if (!byFile.has(norm)) byFile.set(norm, [])
-                      byFile.get(norm).push(edit)
-                    }
-                    const mergedStage = new Map()
-                    for (const [norm, fileEdits] of byFile) {
-                      report('合并文件修改', 'running', norm)
-                      const oursContent = await readSafeRepoFile(root, norm)
-                      if (!touchedBy.has(norm)) {
-                        const direct = applyFileEditsToText(norm, oursContent, fileEdits)
-                        if (IS_CMAKE_FILE.test(norm)) checkCmakeSyntax(direct, norm)
-                        mergedStage.set(norm, direct)
-                      } else {
-                        const checkoutEol = oursContent?.includes('\r\n') ? '\r\n' : '\n'
-                        const baseContent = await readRepoTextAt(taskBaseCommit, norm, checkoutEol)
-                        const theirsContent = applyFileEditsToText(norm, baseContent, fileEdits)
-                        const merged = await mergeFileContent(this.git, checkout, mergeTmpDir, norm, { baseContent, oursContent, theirsContent }, opSignal)
-                        mergedStage.set(norm, merged)
-                      }
-                      report('合并文件修改', 'done', norm)
-                    }
-                    for (const [norm, content] of mergedStage) {
-                      report('写入补丁', 'running', norm)
-                      const targetFile = path.join(root, norm)
-                      await mkdir(path.dirname(targetFile), { recursive: true })
-                      await writeFile(targetFile, content, 'utf8')
-                      report('写入补丁', 'done', norm)
-                    }
-                    files = [...mergedStage.keys()]
-                  }
-                  repo.applied.push({ task_id: entry.record.id, run_id: entry.record.run_id, name: entry.record.name || entry.record.id, files })
-                  for (const file of files) {
-                    const norm = posixPath(file)
-                    allFiles.add(norm)
-                    if (!touchedBy.has(norm)) touchedBy.set(norm, [])
-                    touchedBy.get(norm).push(entry.record)
-                  }
-                } catch (applyErr) {
-                  opSignal.throwIfAborted()
-                  activityFailure(build, 'composing', applyErr, '无法合并文件修改')
-                  const failure = build.activity.at(-1)
-                  firstFailure ??= failure
-                  const overlaps = [...new Set(edits.flatMap(edit => {
-                    const norm = posixPath(edit?.path || '')
-                    return (touchedBy.get(norm) || []).map(other => `「${other.name || other.id}」（${norm}）`)
-                  }))]
-                  const overlapHint = overlaps.length ? `；与已应用的打桩任务修改同一文件冲突：${overlaps.join('、')}` : ''
-                  repo.failures.push({
-                    ...(failure.conflict_line && { conflict_line: failure.conflict_line }),
-                    task_id: entry.record.id,
-                    run_id: entry.record.run_id,
-                    name: entry.record.name || entry.record.id,
-                    error: `${cleanError(applyErr)}${overlapHint}`,
-                  })
-                }
-              }
-              await rm(mergeTmpDir, { recursive: true, force: true }).catch(() => {})
-              if (!repo.failures.length) {
-                report('核对合成结果')
-                if (allFiles.size) await this.git(checkout, ['add', '--', ...allFiles], opSignal)
-                repo.tree = (await this.git(checkout, ['write-tree'], opSignal)).trim()
-                report('核对合成结果', 'done')
-              }
+              const failure = await this.composeInjectionTree({ build, buildDir, repo, checkout, baseCommit, loadedTasks, opSignal })
+              firstFailure ??= failure
               await this.saveBuild(buildDir, build)
             }, { wait: true, signal })
           }

@@ -60,6 +60,8 @@ import { inspectSource, configureRepository } from './repositories/git-source.js
 import { importRepository, invalidateRepositoryStatusCache, reimportRepository, repositoryStatus } from './repositories/import.js'
 import { scopeTree, validateScope, validateRelatedRoots, previewScope, confirmScope, previewTestTools, confirmTestTools } from './repositories/scope.js'
 import { FaultInjectionService } from './fault-injection.js'
+import { rebaseInjection } from './fault-injection-rebase.js'
+import { injectionChanges, injectionPipeline, rollbackProgress } from './fault-injection-workbench.js'
 import { activitySnapshot, verificationReceipts, verificationArchiveScene } from './verification-activity.js'
 import { singleVerificationScope } from './single-verification.js'
 import { summarizeRunVerifications } from './fault-injection-summary.js'
@@ -1371,6 +1373,34 @@ export async function faultInjectionRouteHandler(req, res, service, runtime, { r
       const sync = await service.syncRepository(dataRoot, input.repo_id, { prepare: input.action === 'sync-prepare' })
       return json(res, 200, { status: 'ok', sync })
     }
+    if (req.method === 'POST' && ['rollback', 'rebase'].includes(input.action)) {
+      updateAdmission(runtime)?.assertOpen()
+      const valid = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)
+      const { run_id, task_id, repo_id, confirm_token } = input
+      if (confirm_token !== undefined && (typeof confirm_token !== 'string' || !confirm_token.trim())) {
+        return json(res, 400, { status: 'error', error: '请重新预检并确认' })
+      }
+      if (input.action === 'rebase') {
+        if (!valid(repo_id)) return json(res, 400, { status: 'error', error: 'repo_id 无效' })
+        return json(res, 200, { status: 'ok', rebase: await rebaseInjection(service, dataRoot, { repo_id, confirm_token }) })
+      }
+      if (!valid(run_id) || !valid(task_id)) return json(res, 400, { status: 'error', error: '打桩任务编号无效' })
+      const result = await service.rollback(dataRoot, { run_id, task_id, ...(confirm_token ? { confirm_token, background: true } : {}) })
+      if (!confirm_token) return json(res, 200, { status: 'ok', plan: result })
+      return json(res, 202, { status: 'ok', progress: rollbackProgress(result, input) })
+    }
+    if (req.method === 'GET' && ['changes', 'pipeline', 'rollback-status'].includes(input.view)) {
+      if (!input.run_id || !input.task_id || (input.view !== 'changes' && !input.build_id)) {
+        return json(res, 400, { status: 'error', error: '缺少任务或出包编号' })
+      }
+      if (input.view === 'rollback-status') {
+        const progress = rollbackProgress(await service.readBuild(dataRoot, input.build_id), input)
+        return json(res, 200, { status: 'ok', progress })
+      }
+      const task = await service.read(dataRoot, input.run_id, input.task_id, { activityBuildId: '' })
+      const detail = input.view === 'changes' ? injectionChanges(task) : injectionPipeline(task, await service.readBuild(dataRoot, input.build_id))
+      return json(res, 200, { status: 'ok', detail })
+    }
     if (req.method === 'GET' && input.build_id && !input.run_id) {
       return json(res, 200, { status: 'ok', build: await service.readBuild(dataRoot, input.build_id) })
     }
@@ -1389,7 +1419,17 @@ export async function faultInjectionRouteHandler(req, res, service, runtime, { r
     if (req.method === 'GET' && input.task_id) {
       const task = await service.read(dataRoot, input.run_id, input.task_id,
         input.view === 'activity' ? { activityBuildId: input.build_id } : undefined)
-      if (input.view === 'activity') return json(res, 200, { status: 'ok', activity: activitySnapshot('injection', task) })
+      if (input.view === 'activity') {
+        if (input.rollback_id) {
+          const build = await service.readBuild(dataRoot, input.rollback_id)
+          if (build.rollback?.run_id !== task.run_id || build.rollback?.task_id !== task.id) {
+            return json(res, 409, { status: 'error', error: '撤回记录与所选任务不符' })
+          }
+          task.latest_rollback = { build_id: build.id, status: build.status, activity: build.activity,
+            error: build.error, created_at: build.created_at, updated_at: build.updated_at }
+        }
+        return json(res, 200, { status: 'ok', activity: activitySnapshot('injection', task) })
+      }
       return json(res, 200, { status: 'ok', task })
     }
     if (req.method === 'POST') {

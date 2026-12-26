@@ -1,3 +1,4 @@
+import { InjectionTabs } from './injection-tabs.js'
 import { VerificationTabs } from './verification-tabs.js'
 import { useDeskData } from './execution-desk-data.js'
 import { injectionProcess, liveProcess } from './verification-process.js'
@@ -21,14 +22,13 @@ h('path', { d: icons[name] || icons.info }))
 const advancing = item => ['composing', 'pushing'].includes(item?.status)
 const attempt = task => advancing(task.latest_attempt) ? task.latest_attempt : advancing(task.latest_build) ? task.latest_build
   : task.latest_attempt || task.latest_build || task.latest_pushed_build
-const active = task => ['preflight', 'running', 'preparing', 'generating', 'validating'].includes(task.status) || advancing(attempt(task))
+const active = task => ['preflight', 'running', 'preparing', 'generating', 'validating'].includes(task.status) || advancing(attempt(task)) || advancing(task.latest_rollback)
 const sameTask = (task, p) => p?.id === task.id && (!p.run_id || p.run_id === task.run_id)
 const identity = task => ({ id: task.id, run_id: task.run_id })
 const problem = state => state === 'failed' || state === 'issue'
 const label = task => task.name || task.id
 const join = (...items) => items.filter(Boolean).join(' · ')
 const clock = at => at ? new Date(at).toLocaleTimeString('zh-CN', { hour12: false }) : '—'
-const abbreviate = path => path?.split(/[\\/]/).at(-1)
 
 // A desk owns exactly one feed. Keep the selected job stable across summary
 // reorders and while a different job is still running.
@@ -122,14 +122,14 @@ function taskRow(React, trace, onSelect, rows, onChoose) {
     ? join(current.context, current.message) : model.title || current?.message || task.outcome_summary || '暂无执行记录')
   const subject = (current?.file && current.subject) || (bad && (current?.error || model.message)) ||
     current?.subject || current?.context || (loading ? '正在读取操作…' : task.outcome_summary || current?.message || model.message)
-  const source = kind === 'live' ? task.environment?.name : task.repo_ids?.join('、')
+  const source = kind === 'live' ? task.environment?.name : join(task.repo_ids?.join('、'), trace.build?.branch)
   const phase = stage && join(state === 'next' ? '下一步' : (index + 1) + '/' + model.labels.length, stage)
   return h('div', { className: 'ed-row', 'data-kind': kind, 'data-state': stale ? 'stale' : state,
     'data-selected': true, key: kind },
     h('button', { type: 'button', className: 'ed-task', title: '返回执行现场',
       'aria-label': join(types[kind], label(task), title, subject), onClick: onSelect },
       h('span', { className: 'ed-ident' }, graphic(h, kind, 21), h('span', null,
-        h('b', { title: label(task) }, label(task)), h('small', { title: source }, join(types[kind], source)))),
+        h('b', { title: label(task) }, label(task)), h('small', { title: source }, kind === 'live' ? join(types[kind], source) : source || task.id))),
       h('span', { className: 'ed-now' }, h('b', { key: title, title }, title),
         subject && title !== subject && h('code', { key: 'sub-' + subject, title: subject }, subject)),
       h('span', { className: 'ed-progress', 'data-phase': model.states[index], title: model.message || undefined },
@@ -155,6 +155,8 @@ function evidence(React, trace, row, archived) {
   const port = row.query_path && trace.scene?.paths.find(path => path.role === row.query_path)?.wires
     .flatMap(w => [w.a, w.b]).find(end => end.kind === row.target)?.port
   const stepAction = waiting && trace.current?.key === row.key && trace.stepAction
+  const receipt = kind === 'injection' && !past && state === 'done' && (row.stage === 3 ? trace.build : row.stage === 4 ? task.latest_rollback : null)
+  const delivered = receipt?.status === 'pushed' && row === trace.logs.findLast(item => item.stage === row.stage)
   const outcome = archived ? '历史快照' : stale ? '上次同步' : waiting && row.target ? '等待回执' : status[state]
   return h('div', { className: 'ed-output', 'data-state': state, 'aria-label': '操作现场' },
     h('div', { className: 'ed-outhead' },
@@ -167,6 +169,8 @@ function evidence(React, trace, row, archived) {
       row.preview && !past ? h('div', { key: row.key }, diffLines(h, row)) : h('div', { key: row.key, className: 'ed-action' },
         stepAction && h('small', { className: 'ed-purpose' }, stepAction),
         h('strong', null, row.message),
+        delivered && receipt.commits?.map(item => h('code', { key: item.repo_id, title: item.commit },
+          join(item.repo_id, receipt.branch, item.commit?.slice(0, 10)))),
         row.subject && kind === 'live' && h('code', null, h('span', { 'aria-hidden': true }, '$ '), row.subject, port && h('small', { className: 'vs-command-port' }, '  ·  ', port)),
         row.file && row.context && h('code', null, row.context + ' / ' + row.subject)),
       row.conflict_line && h('span', { className: 'ed-reason' }, '合成结果第 ' + row.conflict_line + ' 行发生冲突'),
@@ -186,7 +190,8 @@ function phaseList(h, trace, selected, pin, setPin) {
   return h('div', { className: 'ed-stages', role: 'group', 'aria-label': '执行阶段' },
     model.labels.map((label, stage) => {
       const state = model.states[stage]
-      const row = [fault, current].find(item => item?.stage === stage) || logs.findLast(item => item.stage === stage)
+      const file = trace.kind === 'injection' && logs.findLast(item => item.stage === stage && item.file && item.preview)
+      const row = [fault, current].find(item => item?.stage === stage) || file || logs.findLast(item => item.stage === stage)
       const picked = stage === (selected?.stage ?? trace.focus)
       const detail = status[state] || (state === 'unknown' ? '无记录' : running ? '待执行' : '未执行')
       return h('button', { key: stage, type: 'button', className: 'ed-log ed-stage', 'data-state': state,
@@ -202,28 +207,14 @@ function Inspection({ React, trace, pin, setPin, onManage, onReplay, visible }) 
   const { logs, current, stale, fault, model, kind } = trace
   const previous = pin && logs.find(row => row.key === pin.key)
   const selected = previous || pin || trace.firstError || current
-  const list = React.useRef(null)
-  const restored = React.useRef(false)
-  const latest = logs.at(-1)?.key
   const tracking = !pin
-  React.useLayoutEffect(() => {
-    const box = list.current
-    if (!visible || !box || (!tracking && restored.current)) return
-    const entry = box.querySelector('[aria-pressed=true]')
-    if (!entry) return
-    restored.current = true
-    const start = entry.offsetTop
-    const end = start + entry.offsetHeight
-    if (start < box.scrollTop) box.scrollTop = start
-    else if (end > box.scrollTop + box.clientHeight) box.scrollTop = end - box.clientHeight
-  }, [visible, tracking, selected?.key, latest])
   const freeze = () => {
     if (tracking && selected) setPin(selected)
   }
   const action = pin ? '回到当前' : trace.firstError ? '固定回执' : fault ? '保留首错' : trace.running ? '跟随最新' : '最新记录'
   return h('section', { className: 'ed-inspect', 'aria-label': '执行现场' },
     h('header', { className: 'ed-subhead' },
-      h('h3', null, kind === 'live' ? (trace.firstError && !pin ? trace.scene?.windowed ? '近期异常回执' : '首条异常回执' : '操作详情') : '打桩记录'),
+      h('h3', null, trace.firstError && !pin ? trace.scene?.windowed ? '近期异常回执' : '首条异常回执' : '操作详情'),
       model.step && h('span', { className: 'ed-step' }, '用例第 ' + model.step.join(' / ') + ' 步'),
       h('div', { className: 'ed-actions' },
         pin && fault && selected?.key !== fault.key && h('span', { className: 'ed-attention' }, '有异常'),
@@ -235,24 +226,13 @@ function Inspection({ React, trace, pin, setPin, onManage, onReplay, visible }) 
         onManage && trace.task.status !== 'unreadable' && h('button', { className: 'ed-manage', type: 'button',
           onClick: () => onManage(trace.task) }, kind === 'live' ? '管理核验' : '管理打桩', deskIcon(h, 'next', 14)))),
     h('div', { className: 'ed-grid' },
-      kind === 'live' ? phaseList(h, trace, selected, pin, setPin) : h('div', { className: 'ed-logs', ref: list, role: 'group', 'aria-label': '操作时间线',
-        onWheel: e => { if (e.deltaY < 0 && list.current?.scrollTop > 0) freeze() },
-        onKeyDown: e => { if (['ArrowUp', 'PageUp', 'Home'].includes(e.key)) freeze() } },
-        !logs.length && h('span', { className: 'ed-muted' }, trace.loading ? '读取中…' : '暂无操作记录'),
-        logs.map(row => {
-          const name = join(row.target && row.context, row.message || row.label, row.file && abbreviate(row.subject))
-          return h('button', { type: 'button', key: row.key, 'data-state': row.state, className: 'ed-log',
-            'aria-pressed': selected?.key === row.key, title: join(row.label, row.context, row.message, row.subject),
-            'aria-label': join(row.label, name, status[row.state], clock(row.at)),
-            onClick: () => setPin(pin?.key === row.key ? null : row) },
-          graphic(h, row.state, 15), h('span', null, name), row.at && h('time', { dateTime: row.at }, clock(row.at)))
-        })),
+      phaseList(h, trace, selected, pin, setPin),
       evidence(React, trace, selected, Boolean(pin && !previous) || !visible)))
 }
 
 export function createExecutionDesk(React) {
   const h = React.createElement
-  function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage, onEnvironment }) {
+  function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage, onEnvironment, onOpenBuild, onOpenLiveVerification }) {
     const [pick, choose] = React.useState(initialTask)
     const [pin, remember] = React.useState(null)
     const [tab, setTab] = React.useState('scene')
@@ -271,6 +251,7 @@ export function createExecutionDesk(React) {
       loading: read?.loading, error: read?.error }
     const chooseTask = task => {
       choose(identity(task))
+      if (kind === 'injection') setTab('scene')
       remember(null)
     }
     const setPin = row => {
@@ -282,7 +263,7 @@ export function createExecutionDesk(React) {
     const count = rows.filter(active).length
     const scene = onReplay => trace && h(Inspection, { React, key: item.key, trace, visible, onReplay,
       pin: pin?.scope === item.key ? pin.row : null, setPin, onManage: kind === 'injection' ? onManage : null })
-    return h('div', { className: 'ed-main', 'data-testid': 'execution-desk' },
+    return h('div', { className: 'ed-main' + (kind === 'injection' ? ' iw-main' : ''), 'data-testid': 'execution-desk' },
       h('style', null, deskStyle),
       h('div', { className: 'ed-inner' },
         h('header', { className: 'ed-heading' },
@@ -297,7 +278,10 @@ export function createExecutionDesk(React) {
           taskRow(React, trace, resume, rows, chooseTask)),
         kind === 'live' ? h(VerificationTabs, { key: item?.key || 'empty', React, cwd, dataRoot, visible,
           reload, trace, tab, setTab, onManage, onEnvironment, resume, evidence, graphic, clock,
-          pin: pin?.scope === item?.key ? pin?.row : null, setPin, scene }) : scene(),
+          pin: pin?.scope === item?.key ? pin?.row : null, setPin, scene }) :
+          trace && h(InjectionTabs, { key: item.key, React, trace, tab, setTab, cwd, dataRoot, visible, reload, onManage,
+            onOpenBuild, onOpenLiveVerification, pin: pin?.scope === item.key ? pin.row : null, setPin,
+            refresh: data.refresh, phaseList, evidence, graphic, clock }),
         !trace && !warning && h('div', { className: 'ed-empty', role: 'status' },
           graphic(h, kind, 28),
           h('strong', null, data.loading ? '正在读取任务…' : kind === 'live' ? '暂无真机核验记录' : '暂无打桩任务'),
@@ -382,7 +366,6 @@ const deskStyle = `
   .ed-shell .ed-actions button.ed-follow[aria-pressed=false] { color:#085b50; background:#dcefe7; font-weight:600 }
   .ed-shell .ed-actions .ed-attention { font-size:12px; color:var(--ed-bad) }
   .ed-shell .ed-main .ed-grid { display:grid; grid-template-columns:minmax(235px,34fr) minmax(0,66fr); gap:22px; align-items:start }
-  .ed-shell .ed-main .ed-logs { position:relative; max-height:237px; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain; padding-right:3px }
   .ed-shell .ed-main button.ed-log { width:100%; display:flex; justify-content:flex-start; padding:10px 11px; gap:10px; margin-bottom:3px; font-size:13px; line-height:17px; font-weight:480; color:#4d605d }
   .ed-shell .ed-main button.ed-log svg { color:var(--ed-quiet) }
   .ed-shell .ed-main button.ed-log[data-state=done] svg { color:#29836e }
@@ -447,11 +430,7 @@ const deskStyle = `
     .ed-main .ed-log { transition:background .16s,color .16s }
     @keyframes ed-event { from { opacity:.45; transform:translateY(-4px) } }
   }
-  @media(min-height:910px) {
-    .ed-shell .ed-main .ed-logs { max-height:317px }
-  }
   @media(max-height:740px) {
-    .ed-shell .ed-main .ed-logs { max-height:197px }
     .ed-shell .ed-main .ed-inner { padding-block:20px }
     .ed-shell .ed-main .ed-tasks { --ed-h:80px }
     .ed-shell .ed-main .ed-subhead { margin-block:18px 10px }
@@ -473,7 +452,7 @@ const deskStyle = `
     .ed-shell .ed-main .ed-now { grid-column:1/-1; gap:0 }
     .ed-shell .ed-main .ed-ident span { gap:0 }
     .ed-shell .ed-main .ed-grid { display:flex; flex-direction:column }
-    .ed-shell .ed-main :is(.ed-logs,.ed-output,.ed-stages,.ed-grid>div) { width:100% }
+    .ed-shell .ed-main :is(.ed-output,.ed-stages,.ed-grid>div) { width:100% }
     .ed-shell .ed-main .ed-output { order:-1 }
     .ed-shell .ed-main .ed-subhead { gap:4px 12px }
   }

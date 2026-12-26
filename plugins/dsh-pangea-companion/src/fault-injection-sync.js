@@ -91,7 +91,7 @@ export async function openSyncStore({ git, dataRoot, repoId, sourcePath, setting
   return { sync, store, revision, identity, receipt, run, targetUrl, signal }
 }
 
-async function mergedTree(ctx, ours, theirs, base) {
+export async function mergedTree(ctx, ours, theirs, base) {
   try {
     const tree = await ctx.run('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z',
       ...(base ? ['--merge-base=' + base] : []), ours, theirs)
@@ -111,7 +111,7 @@ async function mergedTree(ctx, ours, theirs, base) {
 
 // Temporary merge commits are local only. Publication names the actual remote,
 // local and upstream tips as parents, never these bookkeeping commits.
-const snapshot = (ctx, tree, ...parents) => ctx.run('-c', 'user.name=PANGEA', '-c', 'user.email=pangea@localhost',
+export const snapshot = (ctx, tree, ...parents) => ctx.run('-c', 'user.name=PANGEA', '-c', 'user.email=pangea@localhost',
   '-c', 'commit.gpgsign=false', 'commit-tree', tree, ...parents.flatMap(p => ['-p', p]), '-m', 'PANGEA synchronized baseline')
 
 async function merge(ctx, ours, theirs) {
@@ -124,7 +124,7 @@ async function merge(ctx, ours, theirs) {
 
 // Only the most recent composition on this branch is active. A restore is a
 // boundary: older injections must not be inverted a second time.
-async function latestDelivery(ctx, records) {
+export async function latestDelivery(ctx, records, { includeRestore = false } = {}) {
   if (!records.length) return null
   const byCommit = new Map(records.map(record => [record.commit, record]))
   // A developer may merge a delivered package as the second parent of a
@@ -132,13 +132,13 @@ async function latestDelivery(ctx, records) {
   const tip = ctx.sync.personal_commit
   if (byCommit.has(tip)) {
     const entry = byCommit.get(tip)
-    return entry.source_type === 'restore_baseline' ? null : entry
+    return !includeRestore && entry.source_type === 'restore_baseline' ? null : entry
   }
   for (let skip = 0; ; skip += 4096) {
     const page = (await ctx.run('rev-list', '--topo-order', '--max-count=4096', '--skip=' + skip, tip)).split('\n')
     for (const commit of page) {
       const entry = byCommit.get(commit)
-      if (entry) return entry.source_type === 'restore_baseline' ? null : entry
+      if (entry) return !includeRestore && entry.source_type === 'restore_baseline' ? null : entry
     }
     if (page.length < 4096) break
   }

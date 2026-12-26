@@ -1,5 +1,5 @@
 import { Elapsed, executionScene, motionCss, operationKey } from './verification-motion.js'
-import { activitySnapshot } from './verification-activity.js'
+import { activitySnapshot, currentRollback } from './verification-activity.js'
 
 // Only server observations move the cursor. Finish, failure and cleanup are
 // independent facts: a successful cleanup cannot erase an earlier failure.
@@ -129,6 +129,16 @@ export function injectionProcess(task, attempt) {
   if (attempt && (buildPhases.includes(attempt.status) || unsuccessful(attempt.status))) {
     const build = buildProcess(attempt)
     return { ...build, labels, states: ['done', 'done', ...build.states, 'idle'], cursor: build.cursor < 0 ? -1 : build.cursor + 2 }
+  }
+  const undo = currentRollback(task)
+  if (undo) {
+    const active = buildPhases.includes(undo.status)
+    const done = undo.status === 'pushed'
+    const states = statesBefore(labels, 4)
+    labels[4] = '撤回打桩'
+    states[4] = active ? 'running' : done ? 'done' : 'failed'
+    const title = active ? undo.status === 'pushing' ? '正在推送撤回提交' : '正在重新合成' : done ? '本次打桩已撤回' : '撤回未完成'
+    return { labels, states, cursor: 4, title, message: undo.error || (done ? '原构建已归档' : '请查看版本管理') }
   }
   if (attempt?.status === 'pushed' && attempt.build_id !== push?.build_id) {
     const states = statesBefore(labels, 4)

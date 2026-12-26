@@ -3193,6 +3193,16 @@ window.__ModuleLoader__.load({
       return { mode: p.mode, line: p.line, before: p.before, after: p.after, truncated: p.truncated === true }
     }
 
+    // A rollback is a receipt about an earlier delivery. Do not count the old
+    // build's verification as a result of the inverse, or mask a later re-delivery.
+    function currentRollback(task) {
+      const undo = task?.latest_rollback
+      if (!undo?.build_id) return null
+      if (['composing', 'pushing'].includes(undo.status)) return undo
+      const push = task.latest_pushed_build
+      return (push?.created_at || '') > (undo.created_at || '') ? null : undo
+    }
+
     function injection(task, build, add, buildOnly) {
       if (!buildOnly) {
         const steps = { preparing: 0, generating: 1, validating: 1 }
@@ -3218,6 +3228,16 @@ window.__ModuleLoader__.load({
       }, true)
       if (build.status === 'pushed' && !build.activity?.some?.(item => item?.phase === 'pushing')) {
         add(start + 1, { state: 'done', message: '个人分支已推送', repo_id: build.build_id || build.id, at: build.updated_at })
+      }
+      const undo = !buildOnly && currentRollback(task)
+      if (undo) {
+        for (const item of list(undo.activity)) {
+          if (item.message !== '撤回本次打桩' || undo.status !== 'pushed') add(4, item)
+        }
+        if (undo.status === 'pushed') add(4, { state: 'done', message: '本次打桩已撤回', at: undo.updated_at })
+        else if (!['composing', 'pushing'].includes(undo.status)) add(4, { state: 'failed',
+          message: '撤回未完成', error: undo.error || '请核对个人分支', at: undo.updated_at }, true)
+        return
       }
       if (buildOnly || !build.build_id || build.status !== 'pushed') return
       const current = latestBuildVerifications(task, build.build_id)
@@ -3281,10 +3301,11 @@ window.__ModuleLoader__.load({
         }
       }
       return { id: task.id, run_id: task.run_id, build_id: build?.build_id, groups,
+        ...(kind === 'injection' && currentRollback(task) ? { rollback_id: currentRollback(task).build_id } : {}),
         ...(kind === 'live' ? { scene: { ...verificationScene(task, transcript, brief), older } } : {}) }
     }
 
-    return { verificationArchiveScene, verificationReceipts, activitySnapshot }
+    return { verificationArchiveScene, verificationReceipts, currentRollback, activitySnapshot }
     })()
 
     const __verificationMotion = (() => {
@@ -3550,7 +3571,7 @@ window.__ModuleLoader__.load({
 
     const __verificationProcess = (() => {
     const { Elapsed, executionScene, motionCss, operationKey } = __verificationMotion
-    const { activitySnapshot } = __verificationActivity
+    const { activitySnapshot, currentRollback } = __verificationActivity
     // Only server observations move the cursor. Finish, failure and cleanup are
     // independent facts: a successful cleanup cannot erase an earlier failure.
     const liveStages = ['preflight', 'preparing', 'running', 'cleanup']
@@ -3679,6 +3700,16 @@ window.__ModuleLoader__.load({
       if (attempt && (buildPhases.includes(attempt.status) || unsuccessful(attempt.status))) {
         const build = buildProcess(attempt)
         return { ...build, labels, states: ['done', 'done', ...build.states, 'idle'], cursor: build.cursor < 0 ? -1 : build.cursor + 2 }
+      }
+      const undo = currentRollback(task)
+      if (undo) {
+        const active = buildPhases.includes(undo.status)
+        const done = undo.status === 'pushed'
+        const states = statesBefore(labels, 4)
+        labels[4] = '撤回打桩'
+        states[4] = active ? 'running' : done ? 'done' : 'failed'
+        const title = active ? undo.status === 'pushing' ? '正在推送撤回提交' : '正在重新合成' : done ? '本次打桩已撤回' : '撤回未完成'
+        return { labels, states, cursor: 4, title, message: undo.error || (done ? '原构建已归档' : '请查看版本管理') }
       }
       if (attempt?.status === 'pushed' && attempt.build_id !== push?.build_id) {
         const states = statesBefore(labels, 4)
@@ -4397,13 +4428,14 @@ window.__ModuleLoader__.load({
     })()
 
     const __executionDeskData = (() => {
+    const { currentRollback } = __verificationActivity
     const endpoints = {
       live: '/api/pangea-companion/live-verification',
       injection: '/api/pangea-companion/fault-injection',
     }
     const empty = Object.freeze([])
     const active = task => ['preflight', 'running', 'preparing', 'generating', 'validating', 'composing', 'pushing'].includes(task?.status)
-    const inProgress = task => active(task) || active(task.latest_attempt) || active(task.latest_build)
+    const inProgress = task => active(task) || active(task.latest_rollback) || active(task.latest_attempt) || active(task.latest_build)
 
     // Each feed schedules its own next request only after settlement. A slow Git
     // checkout must not hold up device receipts, or start overlapping reads.
@@ -4467,16 +4499,17 @@ window.__ModuleLoader__.load({
           : task.latest_attempt || task.latest_build || task.latest_pushed_build
       }
       const buildId = kind === 'injection' ? build?.build_id || '' : ''
-      const query = kind === 'live' ? { verify_id: id } : { run_id, task_id: id, build_id: buildId }
+      const undo = kind === 'injection' && currentRollback(task)
+      const query = kind === 'live' ? { verify_id: id } : { run_id, task_id: id, build_id: buildId, ...(undo && { rollback_id: undo.build_id }) }
       const url = endpoints[kind] + '?' + scope + new URLSearchParams({ view: 'activity', ...query })
-      const running = active(task) || active(build)
+      const running = active(task) || active(build) || active(undo)
       // The terminal change supersedes a pending read even for a retry that kept
       // its build ID. An unchanged completed record needs no further polling.
       const identity = JSON.stringify([url, run_id])
       const version = JSON.stringify([identity, running ? 'active' : [task.status, task.updated_at,
-        build?.status, build?.updated_at, task.verified_count, task.passed_count, task.infra_error_count]])
+        build?.status, build?.updated_at, undo?.status, undo?.updated_at, task.verified_count, task.passed_count, task.infra_error_count]])
       return { key, url, identity, version, revision, running, select: ({ activity }) => {
-        if (!activity || activity.id !== id || (activity.run_id ?? '') !== (run_id ?? '') ||
+        if (!activity || (activity.rollback_id || '') !== (undo?.build_id || '') || activity.id !== id || (activity.run_id ?? '') !== (run_id ?? '') ||
             (activity.build_id ?? '') !== buildId || !Array.isArray(activity.groups) ||
             !activity.groups.every(group => Array.isArray(group) && group.every(row => row && typeof row === 'object'))) throw new Error()
         return activity
@@ -4985,6 +5018,7 @@ window.__ModuleLoader__.load({
     })()
 
     const __faultInjectionView = (() => {
+    const { currentRollback } = __verificationActivity
     const { buildProcess, injectionProcess, processCss, processDetail, processTrack } = __verificationProcess
     const { deskCss, deskEmpty, deskIcon, useDeskMarker } = __verificationWorkspaceUi
     const { analysisExecutionState, loadAnalysisAgentModels } = __agentModelSelection
@@ -5966,7 +6000,7 @@ window.__ModuleLoader__.load({
         const passedCount = task.case_keys.filter(key => isVerifiedExecution(currentResults.get(key)) && currentResults.get(key).result === 'passed').length
         const pinned = Boolean(cursor?.buildId || initialBuildId)
         const attempt = pinned ? selectedPushedBuild : latestAttempt(task)
-        const previous = selectedPushedBuild && (busy(task) || (attempt && (attempt.build_id !== buildId || busy(attempt) || statusTone(attempt.status) === 'danger')))
+        const previous = selectedPushedBuild && (Boolean(currentRollback(task)) || busy(task) || (attempt && (attempt.build_id !== buildId || busy(attempt) || statusTone(attempt.status) === 'danger')))
         const saved = task.case_keys.map(key => currentResults.get(key)).filter(Boolean)
         const process = injectionProcess({
           ...task, includable, latest_pushed_build: selectedPushedBuild, case_count: task.case_keys.length,
@@ -6255,7 +6289,7 @@ window.__ModuleLoader__.load({
     // remains the source of the verification counts.
     const latestAttempt = task => busy(task.latest_attempt) ? task.latest_attempt
       : busy(task.latest_build) ? task.latest_build : task.latest_attempt || task.latest_build
-    const inProgress = task => busy(task) || busy(latestAttempt(task))
+    const inProgress = task => busy(task) || busy(latestAttempt(task)) || busy(task.latest_rollback)
     const overviewSections = [
       ['all', '全部'], ['active', '进行中'], ['attention', '需处理'], ['ready', '待出包'],
       ['verify', '待核验'], ['passed', '全部通过'], ['other', '其他'],
@@ -6263,6 +6297,7 @@ window.__ModuleLoader__.load({
 
     function overviewStage(task) {
       if (inProgress(task)) return 'active'
+      if (currentRollback(task)) return currentRollback(task).status === 'pushed' ? 'other' : 'attention'
       if ([task.status, latestAttempt(task)?.status].some(state => statusTone(state) === 'danger')) return 'attention'
       const attempt = latestAttempt(task)
       if (attempt?.status === 'pushed' && attempt.build_id !== task.latest_pushed_build?.build_id) return 'other'
@@ -6313,7 +6348,7 @@ window.__ModuleLoader__.load({
     function queueEntry(task, unreadable, { onOpen, onOpenBuild, onOpenLiveVerification }) {
       const attempt = latestAttempt(task)
       const pushed = task.latest_pushed_build
-      const newer = Boolean(pushed && (busy(task) || (attempt && (attempt.build_id !== pushed.build_id || busy(attempt) || statusTone(attempt.status) === 'danger'))))
+      const newer = Boolean(pushed && (currentRollback(task) || busy(task) || (attempt && (attempt.build_id !== pushed.build_id || busy(attempt) || statusTone(attempt.status) === 'danger'))))
       const stage = overviewStage(task)
       const broken = task.status === 'unreadable'
       const name = task.name || task.id
@@ -6338,7 +6373,7 @@ window.__ModuleLoader__.load({
       else if (stage === 'attention') label = '核验需处理'
       else if (stage === 'other') label = status
       const process = injectionProcess(task, attempt)
-      if (['attention', 'other'].includes(stage) && process.title) label = process.title
+      if ((currentRollback(task) || ['attention', 'other'].includes(stage)) && process.title) label = process.title
       return { task, name, stage, attempt, pushed, newer, status, build, result, broken, open, action, label, process }
     }
 
@@ -6402,6 +6437,7 @@ window.__ModuleLoader__.load({
                 processTrack(React, process, { kind: 'injection', monitor: true, task, build: attempt, visible: options.visible, stale: options.stale,
                   url: '/api/pangea-companion/fault-injection?' + new URLSearchParams({
                     view: 'activity', run_id: task.run_id, task_id: task.id, build_id: attempt?.build_id || '',
+                    ...(currentRollback(task) && { rollback_id: task.latest_rollback.build_id }),
                     ...(options.dataRoot ? { data_root: options.dataRoot } : {}), ...(options.cwd ? { cwd: options.cwd } : {}),
                   }) })),
               tab === 0 ? fold('flow', '打桩流程', [...new Set([status, build])].join(' · '), h('div', { className: 'fi-path' },
@@ -6554,11 +6590,16 @@ window.__ModuleLoader__.load({
             h('div', { className: 'fi-tabs vd-tabs', role: 'group', 'aria-label': '打桩任务视图' },
               ExecutionDesk && h('button', { type: 'button', 'aria-pressed': desk, ref: desk ? markTab : null,
                 onClick: () => setTab(-1) }, '执行工作台'),
-              ['概览', '构建', '核验'].map((text, i) => h('button', { key: text, type: 'button',
+              (desk ? ['概览'] : ['概览', '构建', '核验']).map((text, i) => h('button', { key: text, type: 'button',
                 'aria-pressed': i === activeTab, ref: i === activeTab ? markTab : null, disabled: !desk && (!active || (active.broken && i !== 0)), onClick: () => setTab(i) }, text))),
             tools),
           desk ? h(ExecutionDesk, { key: scope, cwd, dataRoot, visible, reload, initialKind: 'injection',
             initialTask: saved?.deskTask,
+            onOpenLiveVerification,
+            onOpenBuild: onOpenBuild && (item => {
+              remember({ run_id: item.run_id, id: item.task_id })
+              onOpenBuild(item)
+            }),
             onManage: task => {
               remember(task)
               onOpen?.(task)
@@ -6753,7 +6794,7 @@ window.__ModuleLoader__.load({
         const pipelineDirty = pipelineEdited && Boolean(pipelineUrl.trim()) && pipelineUrl.trim() !== savedPipelineUrl
         const hasPatchFailures = Boolean(activeBuild?.repositories?.some(repo => repo.failures?.length > 0))
         const canRetryActiveBuild = Boolean(
-          activeBuild
+          activeBuild && !activeBuild.rollback
           && ['failed', 'cancelled', 'interrupted'].includes(activeBuild.status)
           && !hasPatchFailures,
         )
@@ -6761,7 +6802,7 @@ window.__ModuleLoader__.load({
         const startBuild = async ({ retryId = null, restoreBaseline = false } = {}) => {
           if (restoreBaseline) {
             const targets = restoreTargetRepos.map(r => `${r.repo_id}（${syncRoute(r)}）`).join('、')
-            if (typeof window?.confirm === 'function' && !window.confirm(`确认同步 ${targets}，清除历史打桩并推送到远端个人分支？\n保留个人开发提交和本地分析目录。`)) {
+            if (typeof window?.confirm !== 'function' || !window.confirm(`确认同步 ${targets}，清除历史打桩并推送到远端个人分支？\n保留个人开发提交和本地分析目录。`)) {
               return
             }
           }
@@ -7025,7 +7066,7 @@ window.__ModuleLoader__.load({
             activeBuild ? h('section', { ref: resultPanel, className: 'pangea-fi-build', style: { marginTop: 16 }, 'data-testid': 'fault-injection-build-result' },
               h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
                 h('div', null,
-                  h('h3', { style: { margin: 0 } }, activeBuild.restore_baseline ? '基线恢复结果' : '合成出包结果'),
+                  h('h3', { style: { margin: 0 } }, activeBuild.rollback ? '撤回结果' : activeBuild.restore_baseline ? '基线恢复结果' : '合成出包结果'),
                   h('p', { className: 'b05-subtle', style: { margin: '4px 0 0', fontSize: 12 } },
                     `${activeBuild.id} · ${activeBuild.restore_baseline ? '恢复干净基线（清空打桩）' : `包含 ${(activeBuild.items || []).length} 个打桩任务`}${activeBuild.created_at ? ` · ${new Date(activeBuild.created_at).toLocaleString()}` : ''}`))),
               processDetail(React, buildProcess(activeBuild), BUILD_STATUS_LABELS[activeBuild.status], { kind: 'build', monitor: true, visible, stale: Boolean(watchBuild.error), task: activeBuild }),
@@ -7136,12 +7177,12 @@ window.__ModuleLoader__.load({
               pageControls(h, context.builds.length, historyPage, setBuildPage, '出包历史分页'),
               h('ul', { className: 'pangea-fi-records pangea-fi-scroll' }, context.builds.slice(historyPage * PAGE_SIZE, (historyPage + 1) * PAGE_SIZE).map(b => h('li', { key: b.id },
                 h('button', { type: 'button', className: 'link-btn', disabled: working || buildRunning, onClick: () => setActiveBuild(b) },
-                  `${b.created_at ? new Date(b.created_at).toLocaleString() : b.id} · ${BUILD_STATUS_LABELS[b.status] || b.status} · ${b.restore_baseline ? '恢复干净基线（清空打桩）' : ((b.items || []).map(i => i.name).join('、') || b.id)}`))))) : null),
+                  `${b.created_at ? new Date(b.created_at).toLocaleString() : b.id} · ${BUILD_STATUS_LABELS[b.status] || b.status} · ${b.rollback ? '撤回 ' + b.rollback.name : b.restore_baseline ? '恢复干净基线（清空打桩）' : ((b.items || []).map(i => i.name).join('、') || b.id)}`))))) : null),
         )
       }
     }
 
-    return { INJECTION_STATUS_LABELS, BUILD_STATUS_LABELS, createFaultInjectionPanel, createFaultInjectionTaskDetail, createFaultInjectionHome, createFaultInjectionBuild }
+    return { INJECTION_STATUS_LABELS, BUILD_STATUS_LABELS, injectionRequest, useInjectionRead, createFaultInjectionPanel, createFaultInjectionTaskDetail, createFaultInjectionHome, createFaultInjectionBuild }
     })()
 
     const __manualSlots = (() => {
@@ -10443,7 +10484,484 @@ window.__ModuleLoader__.load({
     return { VerificationTabs }
     })()
 
+    const __injectionStyle = (() => {
+    const injectionStyle = `
+    .ed-shell .iw-main .ed-inner { max-width:1160px; padding:clamp(15px,3.1vh,32px) clamp(18px,4.4cqw,56px) 24px }
+    .ed-shell .iw-main .ed-heading { margin:0 0 10px }
+    .ed-shell .iw-main .ed-heading h2 { font-size:15px; letter-spacing:.2px }
+    .ed-shell .iw-main .ed-tasks { --ed-h:84px; border-radius:12px; box-shadow:0 4px 12px -8px #213f3624 }
+    .ed-shell .iw-main .ed-ident b { font-size:17px }
+    .ed-shell .iw-main .ed-now b { font-weight:600 }
+    .ed-shell .iw-main .iw-desk { margin-top:12px; min-width:0 }
+    .ed-shell .iw-main .iw-nav,.ed-shell .iw-main [role=tablist] { display:flex; gap:clamp(14px,3cqw,32px); align-items:center; min-width:0 }
+    .ed-shell .iw-main .iw-nav { justify-content:space-between; flex-wrap:wrap; gap:6px; border-bottom:1px solid var(--vd-line); margin-bottom:20px }
+    .ed-shell .iw-main .iw-nav button { padding:9px 0; color:#536663; border-radius:0; min-height:42px; position:relative; white-space:nowrap }
+    .ed-shell .iw-main .iw-nav button:hover { background:none; color:var(--ed-green) }
+    .ed-shell .iw-main .iw-nav button[aria-selected=true] { font-weight:620; color:var(--ed-green) }
+    .ed-shell .iw-main .iw-nav button[aria-selected=true]:after { content:""; position:absolute; inset:auto 0 -1px; height:2.5px; background:var(--ed-green); border-radius:4px }
+    .ed-shell .iw-main .iw-nav button.ed-manage { font-size:13px }
+    .ed-shell .iw-main .iw-nav button.ed-manage:after { content:"›"; font:20px/1 sans-serif; margin-top:-2px }
+    .ed-shell .iw-main .ed-grid { grid-template-columns:minmax(218px,28fr) minmax(0,72fr); gap:clamp(18px,2.5cqw,30px) }
+    .ed-shell .iw-main .ed-grid>div,.ed-shell .iw-main .ed-grid>section { min-width:0 }
+    .ed-shell .iw-main button:disabled { cursor:default }
+    .ed-shell .iw-main .iw-desk button:not(.ed-stage):disabled { opacity:.52 }
+    .ed-shell .iw-main .ed-stage { height:46px }
+    .ed-shell .iw-main .ed-stage[data-state=running] { color:var(--ed-green) }
+    .ed-shell .iw-main .ed-output { background:#182725; box-shadow:none; min-height:226px }
+    .ed-shell .iw-main .ed-output[data-state=failed] .ed-result { color:#ffafa0 }
+    .ed-shell .iw-main .iw-panel,.ed-shell .iw-main .iw-focus { background:white; border-radius:14px; border:1px solid var(--vd-line); padding:18px 20px; overflow-wrap:anywhere; box-shadow:0 4px 14px -10px #092c2522 }
+    .ed-shell .iw-main .iw-focus { padding:10px }
+    .ed-shell .iw-main .iw-focus .ed-output { border-radius:9px }
+    .ed-shell .iw-main .iw-focus .iw-bottom { padding:0 2px; margin-top:10px }
+    .ed-shell .iw-main :is(.iw-bottom,.iw-path,.iw-track-head,.iw-keep,.iw-chain,.iw-fact) { display:flex; flex-wrap:wrap; align-items:center; gap:10px; min-width:0 }
+    .ed-shell .iw-main .iw-bottom { margin-top:18px; justify-content:flex-end; gap:6px }
+    .ed-shell .iw-main .iw-bottom button,.ed-shell .iw-main .iw-track-head button,.ed-shell .iw-main .iw-panel button { padding:7px 11px; font-size:13px; color:#425f5b }
+    .ed-shell .iw-main .iw-bottom button.ed-follow { margin-right:auto }
+    .ed-shell .iw-main .iw-bottom button.iw-primary,.ed-shell .iw-main .iw-panel button.iw-primary { color:#fff; background:#193d37; font-weight:550; padding:8px 14px; border-radius:8px }
+    .ed-shell .iw-main .iw-bottom button.iw-primary:hover:not(:disabled) { background:#11675b }
+    .ed-shell .iw-main .iw-track { margin-top:20px }
+    .ed-shell .iw-main .iw-track-head { gap:6px }
+    .ed-shell .iw-main .iw-track-head b { font-weight:600 }
+    .ed-shell .iw-main .iw-track-head small { margin-right:auto; font:12px var(--ed-mono); color:var(--ed-quiet) }
+    .ed-shell .iw-main .iw-rail { display:flex; gap:6px; position:relative; overflow-x:auto; padding:6px 0 2px; scrollbar-width:thin; overscroll-behavior-inline:contain }
+    .ed-shell .iw-main .iw-rail button.ed-log { display:grid; grid-template-columns:16px minmax(0,1fr); flex:0 0 auto; width:auto; min-width:122px; max-width:225px; padding:8px 11px; gap:3px 7px; border-radius:8px; border:1px solid var(--vd-line); background:#ffffff9e }
+    .ed-shell .iw-main .iw-rail button.ed-log[aria-pressed=true] { color:#0b5f51; border-color:#6ba99d; background:#e3f2ec }
+    .ed-shell .iw-main .iw-rail button.ed-log:is([data-state=failed],[data-state=issue]) { color:var(--ed-bad); border-color:#ddb1aa; background:#fff2ee }
+    .ed-shell .iw-main .iw-rail button.ed-log:hover { border-color:#65968e }
+    .ed-shell .iw-main .iw-rail time { margin:0; grid-column:2 }
+    .ed-shell .iw-main .iw-menu { display:grid; gap:4px; overflow:auto; max-height:clamp(230px,48vh,550px); scrollbar-width:thin }
+    .ed-shell .iw-main .iw-menu button { width:100%; padding:12px; gap:10px; justify-content:flex-start; min-width:0; color:#435e59; line-height:1.45 }
+    .ed-shell .iw-main .iw-menu button[aria-pressed=true] { background:#e0ede8; color:#11473e; font-weight:590 }
+    .ed-shell .iw-main .iw-menu button span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+    .ed-shell .iw-main .iw-menu button small { max-width:46%; font-size:12px; margin-left:auto; color:var(--ed-quiet); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+    .ed-shell .iw-main .iw-panel h3 { font-size:16px; font-weight:610; margin-bottom:7px }
+    .ed-shell .iw-main :is(.iw-panel,.iw-focus) p { font-size:14px; line-height:1.7; margin:12px 0; color:#455956 }
+    .ed-shell .iw-main .iw-panel small,.ed-shell .iw-main .iw-repo { color:var(--ed-quiet); font:12px/1.7 var(--ed-mono); display:block; margin-bottom:10px }
+    .ed-shell .iw-main .iw-panel :is(pre,code),.ed-shell .iw-main .iw-path code { font:13px/1.6 var(--ed-mono); white-space:pre-wrap; overflow-wrap:anywhere; min-width:0 }
+    .ed-shell .iw-main .iw-panel pre { background:#f1f6f4; color:#34534d; padding:12px; border-radius:8px; max-height:300px; overflow:auto }
+    .ed-shell .iw-main .iw-path,.ed-shell .iw-main .iw-points { padding:4px 8px 11px; color:var(--ed-green); font-size:13px }
+    .ed-shell .iw-main .iw-points { color:#526762; font:12px var(--ed-mono) }
+    .ed-shell .iw-main .iw-panel a { display:block; color:var(--ed-green); margin-block:8px }
+    .ed-shell .iw-main .iw-panel .iw-fact { justify-content:space-between; padding-block:11px; border-bottom:1px solid #e6edea }
+    .ed-shell .iw-main .iw-receipt { border-top:1px solid var(--vd-line); padding-top:15px }
+    .ed-shell .iw-main .iw-receipt h3 { color:var(--ed-green); font-size:14px }
+    .ed-shell .iw-main .iw-keep { margin-block:14px; color:#435751; font-size:13px }
+    .ed-shell .iw-main .iw-keep span { color:#12644f; background:#e3f4eb; border-radius:6px; padding:3px 7px }
+    .ed-shell .iw-main .iw-chain { margin:12px 0; background:#172e2a; color:#daeee7; padding:14px 17px; border-radius:9px; font-size:13px }
+    .ed-shell .iw-main .iw-chain del { color:#ffaf98; text-decoration-thickness:1px }
+    .ed-shell .iw-main .iw-chain svg { color:#80b7a9; flex:1; min-width:24px; max-width:65px }
+    .ed-shell .iw-main .iw-desk .iw-caution { color:#9c3c2d; overflow-wrap:anywhere }
+    .ed-shell .iw-main .iw-desk .iw-notice { padding:6px 10px; color:#7d4813; background:#fff1dc; margin-bottom:12px; font-size:13px }
+    .ed-shell .iw-main .iw-desk select { border-radius:7px; padding:7px; color:inherit; background:white; border:1px solid var(--vd-line); margin:0 0 10px; max-width:100% }
+    @media (prefers-reduced-motion:no-preference) {
+      .iw-main .iw-nav [aria-selected=true]:after { animation:iw-select .18s ease-out; transform-origin:left }
+      .iw-main [role=tabpanel]>.ed-grid,.iw-main .iw-chain,.iw-main .iw-receipt h3 { animation:ed-event .18s ease-out }
+      @keyframes iw-select { from { transform:scaleX(.25) } }
+    }
+    @container ed (max-width:680px) {
+      .ed-shell .iw-main .ed-grid { display:flex; flex-direction:column; gap:12px }
+      .ed-shell .iw-main .ed-grid>* { width:100% }
+      .ed-shell .iw-main .iw-menu,.ed-shell .iw-main .ed-stages { display:flex; overflow:auto; max-height:none; padding-bottom:3px }
+      .ed-shell .iw-main .iw-menu button,.ed-shell .iw-main button.ed-stage { flex:none; width:auto; font-size:13px; padding:8px; white-space:nowrap; height:36px }
+      .ed-shell .iw-main .ed-stage:after,.ed-shell .iw-main .ed-stage small { display:none }
+      .ed-shell .iw-main .iw-nav [role=tablist] { gap:13px; overflow-x:auto }
+      .ed-shell .iw-main .iw-nav button { font-size:13px }
+      .ed-shell .iw-main .iw-track-head button { padding:5px }
+      .ed-shell .iw-main .iw-panel { padding:14px }
+    }
+    `
+
+    return { injectionStyle }
+    })()
+
+    const __injectionVersions = (() => {
+    const { currentRollback } = __verificationActivity
+    const { injectionRequest, useInjectionRead } = __faultInjectionView
+    const { deskIcon } = __verificationWorkspaceUi
+    const controls = [
+      ['rollback', '撤回本次打桩', 'undo'], ['sync', '同步基线', 'refresh'],
+      ['rebase', 'Rebase', 'branch'], ['clear', '清除全部桩', 'minus'],
+    ]
+    const ongoing = row => ['composing', 'pushing'].includes(row?.status)
+    const short = value => value?.slice(0, 10)
+    const button = (h, text, click, disabled = false) => h('button', { type: 'button', className: 'iw-primary', onClick: click, disabled }, text)
+    const fact = (h, name, value) => h('div', { className: 'iw-fact' }, h('span', null, name), h('code', null, value || '—'))
+
+    function Progress({ React, scope, initial, refresh, visible, settle }) {
+      const h = React.createElement
+      const id = initial.build_id
+      const snapshot = useInjectionRead(React, {
+        query: { ...scope, view: 'rollback-status', build_id: id }, visible,
+        select: ({ progress }) => {
+          if (progress?.build_id !== id) throw new Error('撤回记录不匹配')
+          return progress
+        }, active: ongoing,
+      })
+      const state = snapshot.data || initial
+      const done = state.status === 'pushed'
+      const rows = state.groups?.flat() || []
+      const latest = rows.find(r => r.state === 'failed') || rows.find(r => r.state === 'running') || state.groups?.[1]?.[0] || rows[0]
+      React.useEffect(() => {
+        if (snapshot.data && !ongoing(snapshot.data)) { refresh(); settle(snapshot.data) }
+      }, [snapshot.data, refresh])
+      return h('div', { className: 'iw-receipt' },
+        h('h3', { role: 'status' }, snapshot.error ? '撤回状态同步中断' : done ? '本次打桩已撤回' :
+          ongoing(state) ? state.status === 'pushing' ? '正在推送撤回提交' : '正在重新合成' : '撤回未完成'),
+        snapshot.error && h('div', { role: 'alert' }, snapshot.error, button(h, '重新读取', snapshot.retry)),
+        h('small', null, id),
+        state.repositories?.map(repo => h('div', { key: repo.repo_id, className: 'iw-fact' },
+          h('span', null, repo.repo_id, ' / ', repo.branch),
+          h('code', { title: repo.commit || '' }, repo.pushed ? '已确认 · ' + short(repo.commit) :
+            repo.push_result === 'unconfirmed' ? '远端待确认' : '未推送'))),
+        !done && (state.error || latest) && h('p', null, state.error || [latest.context, latest.subject, latest.message, latest.error].filter(Boolean).join(' · ')),
+        !done && !ongoing(state) && h('p', null, '请核对各仓库的推送结果，重新预检后再操作。'))
+    }
+
+    function RollbackPlan({ React, plan, task }) {
+      const h = React.createElement
+      return h(React.Fragment, null,
+        h('div', { className: 'iw-chain' },
+          h('span', null, '当前分支'), deskIcon(h, 'arrow'),
+          h('del', { title: task.id }, task.name || task.id), deskIcon(h, 'arrow'), h('b', null, '新提交')),
+        plan.repositories.map(repo => h('div', { className: 'iw-scope', key: repo.repo_id },
+          fact(h, repo.repo_id + ' / ' + repo.branch, short(repo.head)),
+          h('div', null, repo.files.map(file => h('code', { key: file, style: { display: 'block' } }, file))))),
+        h('div', { className: 'iw-keep' }, '保留', plan.preserved.length
+          ? plan.preserved.map(item => h('span', { key: JSON.stringify([item.run_id, item.task_id]), title: item.run_id + ' / ' + item.task_id },
+              item.name || item.task_id))
+          : h('span', null, '无其他已记录任务'), h('span', null, '个人修改')),
+        h('p', null, '仅撤回上述任务并推送至个人分支。', plan.repositories.length > 1 && '多仓分别推送，部分成功时请核对每个仓库。'))
+    }
+
+    function VersionAction({ React, action, scope, task, trace, visible, repo, refresh, onOpenBuild, onManage }) {
+      const h = React.createElement
+      const [answer, setAnswer] = React.useState(null)
+      const [error, setError] = React.useState('')
+      const [pending, wait] = React.useState(false)
+      const lock = React.useRef(false)
+      const undo = action === 'rollback'
+      const sync = action === 'sync'
+      const clear = action === 'clear'
+      const rebase = action === 'rebase'
+      const disabled = trace.stale || trace.running || pending || ongoing(task.latest_rollback) || task.status === 'unreadable'
+      const identity = { ...scope, run_id: task.run_id, task_id: task.id }
+      const last = answer?.progress || currentRollback(task)
+      const plan = undo ? answer?.plan : answer?.rebase
+      const execute = async confirm => {
+        if (lock.current || disabled || (confirm && !sync && !plan?.confirm_token)) return
+        lock.current = true
+        wait(true)
+        setError('')
+        setAnswer(null)
+        try {
+          const result = await injectionRequest({
+            ...(undo ? identity : { ...scope, repo_id: repo }),
+            action: sync ? confirm ? 'sync-prepare' : 'sync-check' : action,
+            ...(confirm && !sync ? { confirm_token: plan.confirm_token } : {}),
+          })
+          setAnswer(result)
+          if (result.progress) refresh()
+        } catch (reason) {
+          setError(reason.message)
+          refresh()
+        } finally {
+          lock.current = false
+          wait(false)
+        }
+      }
+      const heading = undo ? '撤回本次打桩' : sync ? '同步基线' : rebase ? 'Rebase 预检' : '按仓库清除全部桩'
+      const info = answer?.sync
+      const submitted = ongoing(last) || last?.status === 'pushed'
+      const canPreview = !disabled && (!undo || Boolean(task.latest_pushed_build)) && (undo || Boolean(repo))
+      return h('section', { className: 'iw-panel', 'aria-label': heading },
+        h('h3', null, heading),
+        undo && h('small', null, task.run_id, ' / ', task.id),
+        undo && last && !plan && !pending && h(Progress, { key: last.build_id, React, scope: identity, initial: last, visible, refresh, settle: progress => setAnswer({ progress }) }),
+        undo && !plan && !submitted && !pending && h('p', null, !task.latest_pushed_build ? '该任务没有已确认的推送记录。' :
+          '按当前远端版本检查本次修改，只移除所选任务。未提交的本地文件保持原样。'),
+        undo && plan && h(RollbackPlan, { React, plan, task }),
+        rebase && !plan && h('p', null, '检查个人分支的提交、同步来源和冲突。重放结果只写入隔离分支。'),
+        rebase && plan && h(React.Fragment, null,
+          fact(h, '个人分支', plan.branch + ' · ' + short(plan.head)),
+          fact(h, '同步来源', plan.sync_branch + ' · ' + short(plan.source_head)),
+          fact(h, '待重放 / 已发布', plan.commits + ' / ' + plan.published),
+          plan.result_ref && fact(h, '隔离分支', plan.result_ref),
+          plan.result_repo && h('details', null, h('summary', null, '隔离仓库位置'), h('code', null, plan.result_repo)),
+          plan.result_commit && fact(h, '结果提交', plan.result_commit),
+          h('p', { role: 'status', className: plan.status === 'blocked' ? 'iw-caution' : '' }, plan.message)),
+        sync && (info ? h(React.Fragment, null,
+          fact(h, '个人分支', info.remote_branch + ' · ' + short(info.personal_commit)),
+          fact(h, '同步来源', info.sync_branch + ' · ' + short(info.source_commit)),
+          info.base_commit && fact(h, '隔离基线', short(info.base_commit)),
+          h('p', { role: 'status' }, info.error || (info.status === 'ready' ? '隔离副本已同步' : '来源分支有 ' + info.behind + ' 条待同步提交')))
+          : h('p', null, '把来源分支合入隔离副本，保留个人提交。不会切换分析目录或推送远端。')),
+        clear && h('p', { className: 'iw-caution' }, '这会移除所选仓库上所有已记录的桩，包括其他任务。请在合成出包中核对仓库及分支，再单独确认。'),
+        pending && h('p', { role: 'status' }, undo ? '正在核对个人分支和原始补丁…' :
+          rebase ? '正在检查隔离仓库中的提交…' : '正在核对同步来源…'),
+        error && h('p', { role: 'alert', className: 'iw-caution' }, error),
+        h('div', { className: 'iw-bottom' },
+          clear ? onOpenBuild && button(h, '选择清理范围', () => onOpenBuild({ run_id: task.run_id, task_id: task.id }), disabled) :
+          plan?.confirm_token ? h(React.Fragment, null,
+            h('button', { type: 'button', onClick: () => setAnswer(null) }, '取消'),
+            button(h, undo ? '确认撤回并推送' : '确认在隔离分支 Rebase', () => execute(true), disabled)) :
+          (!undo || !submitted) && button(h, pending ? '正在处理…' : undo ? '预览撤回范围' : sync ? '检查更新' : '预检 Rebase', () => execute(false), !canPreview),
+          info && !['ready', 'conflict'].includes(info.status) && button(h, '同步到隔离副本', () => execute(true), disabled),
+          undo && !task.latest_pushed_build && onManage && h('button', { type: 'button', onClick: () => onManage(task) }, '查看任务')))
+    }
+
+    function InjectionVersions(props) {
+      const { React, trace } = props
+      const h = React.createElement
+      const { task } = trace
+      const [action, select] = React.useState('rollback')
+      const [chosen, choose] = React.useState('')
+      const repos = [...new Set(task.repo_ids || [])]
+      const repo = repos.includes(chosen) ? chosen : repos[0]
+      const scoped = action === 'sync' || action === 'rebase'
+      return h('div', { className: 'ed-grid' },
+        h('div', { className: 'iw-menu', role: 'group', 'aria-label': '版本操作' },
+          controls.map(([id, name, icon]) => h('button', { type: 'button', key: id, 'aria-pressed': action === id,
+            onClick: () => select(id) }, deskIcon(h, icon), name, id === 'rebase' && h('small', null, '高级')))),
+        h('div', null, scoped && (repos.length > 1 ? h('select', { 'aria-label': '版本操作仓库', value: repo,
+          onChange: e => choose(e.target.value) }, repos.map(id => h('option', { key: id, value: id }, id))) :
+          h('div', { className: 'iw-repo' }, repo || '没有关联的仓库')),
+        h(VersionAction, { ...props, key: JSON.stringify([action, repo]), action, repo, task })))
+    }
+
+    return { InjectionVersions }
+    })()
+
+    const __injectionTabs = (() => {
+    const { currentRollback } = __verificationActivity
+    const { useInjectionRead } = __faultInjectionView
+    const { deskIcon } = __verificationWorkspaceUi
+    const { InjectionVersions } = __injectionVersions
+    const { injectionStyle } = __injectionStyle
+    const pages = { scene: '执行现场', changes: '桩点变更', pipeline: '内网构建', version: '版本管理' }
+    const join = (...parts) => parts.filter(Boolean).join(' · ')
+    const fileKey = (repo, file) => JSON.stringify([repo, file])
+    const pathName = path => path?.split('/').at(-1)
+    const button = (h, text, onClick, attrs) => h('button', { type: 'button', onClick, ...attrs }, text)
+    const failed = row => ['failed', 'issue'].includes(row?.state)
+    const menu = (h, name, keys, selected, choose) => h('div', { className: 'iw-menu', role: 'group', 'aria-label': name },
+      keys.map(([id, label, hint]) => button(h, [h('span', { key: 'name' }, label), hint && h('small', { key: 'hint' }, hint)],
+        () => choose(id), { key: id, 'aria-pressed': selected === id })))
+
+    function useDetail({ React, trace, scope, visible, reload }, view) {
+      const { task, build, running } = trace
+      const id = view === 'pipeline' ? build?.build_id : null
+      return useInjectionRead(React, {
+        query: { ...scope, view, run_id: task.run_id, task_id: task.id, ...(id ? { build_id: id } : {}) },
+        visible: visible && (view !== 'pipeline' || Boolean(id)),
+        reload: JSON.stringify([reload, task.updated_at, build?.updated_at, running]),
+        select: ({ detail }) => {
+          if (detail?.run_id !== task.run_id || detail.task_id !== task.id || (id && detail.build_id !== id)) {
+            throw new Error('任务已切换，请重新读取')
+          }
+          return detail
+        },
+        active: () => running, interval: 1800,
+      })
+    }
+
+    function Timeline({ React, trace, visible, pin, setPin, selected, graphic, clock }) {
+      const h = React.createElement
+      const { logs } = trace
+      const list = React.useRef(null)
+      const [playing, play] = React.useState(false)
+      const position = logs.findIndex(row => row.key === selected?.key)
+      const next = logs[position + 1]
+      const canPlay = position >= 0 && next && next.state !== 'running'
+      React.useLayoutEffect(() => {
+        const box = list.current
+        const row = box?.querySelector('[aria-pressed=true]')
+        if (!row || !visible) return
+        const start = row.offsetLeft
+        if (box.scrollLeft > start) box.scrollLeft = start
+        else if (start + row.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = start + row.offsetWidth - box.clientWidth
+      }, [position, selected?.key, visible])
+      const seek = row => { play(false); setPin(row) }
+      React.useEffect(() => {
+        if (!playing) return
+        if (trace.stale || !pin || !visible || !canPlay || document.visibilityState === 'hidden') { play(false); return }
+        const stop = () => { if (document.visibilityState === 'hidden') play(false) }
+        const timer = setTimeout(() => {
+          if (failed(next) || document.visibilityState === 'hidden') play(false)
+          if (document.visibilityState !== 'hidden') setPin(next)
+        }, 1500)
+        document.addEventListener('visibilitychange', stop)
+        return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', stop) }
+      }, [playing, pin?.key, visible, next?.key, Boolean(canPlay), trace.stale])
+      if (!logs.length) return null
+      return h('div', { className: 'iw-track' },
+        h('div', { className: 'iw-track-head' },
+          h('b', null, '操作记录'), h('small', null, (position < 0 ? '历史快照' : position + 1) + ' / ' + logs.length),
+          logs.length > 1 && button(h, playing ? '暂停' : '回放记录', () => {
+            if (playing) return play(false)
+            setPin(!pin || !canPlay ? logs[0] : selected)
+            play(true)
+          }, { disabled: trace.stale, title: '只回放当前窗口的操作记录，遇到异常自动暂停' }),
+          button(h, '上一步', () => seek(logs[position - 1]), { disabled: position < 1 }),
+          button(h, '下一步', () => seek(next), { disabled: position < 0 || !next })),
+        h('div', { className: 'iw-rail', role: 'group', 'aria-label': '操作时间线', ref: list },
+          logs.map(row => button(h, h(React.Fragment, null, graphic(h, row.state, 14),
+            h('span', null, join(row.message, row.file && pathName(row.subject))), h('time', null, clock(row.at))),
+          () => seek(pin?.key === row.key ? null : row), {
+            key: row.key, className: 'ed-log', 'data-state': row.state, 'aria-pressed': selected?.key === row.key,
+            title: join(row.label, row.context, row.subject, row.error), 'aria-label': join(row.label, row.context, row.message, row.subject, clock(row.at)),
+          }))))
+    }
+
+    function Scene(props) {
+      const { React, trace, pin, setPin, visible, phaseList, evidence, graphic, locate, onOpenBuild, setTab } = props
+      const h = React.createElement
+      const { current, logs, fault, task, model } = trace
+      const match = pin && logs.find(row => row.key === pin.key)
+      const selected = match || pin || current
+      const tracking = !pin
+      const label = !tracking ? '回到当前' : fault ? '保留首错' : trace.running ? '跟随最新' : '固定记录'
+      const canLocate = selected?.file && selected.subject && selected.context && (!pin || match)
+      return h('section', { className: 'ed-inspect', 'aria-label': '执行现场' },
+        h('div', { className: 'ed-grid' },
+          phaseList(h, trace, selected, pin, setPin),
+          h('div', { className: 'iw-focus' },
+            evidence(React, trace, selected, Boolean(pin && !match) || !visible),
+            h('div', { className: 'iw-bottom' },
+              selected && button(h, h(React.Fragment, null, graphic(h, pin ? 'follow' : 'pin', 14), label),
+                () => setPin(tracking ? selected : null), { className: 'ed-follow', 'aria-pressed': tracking }),
+              pin && fault && selected.key !== fault.key && button(h, '查看异常', () => setPin(null), { className: 'iw-caution' }),
+              canLocate && button(h, '定位到桩点', () => locate(selected), { className: 'iw-primary' }),
+              !canLocate && task.includable && !trace.build && onOpenBuild &&
+                button(h, '选入出包', () => onOpenBuild({ run_id: task.run_id, task_id: task.id }), { className: 'iw-primary' }),
+              !canLocate && currentRollback(task) && button(h, '查看撤回结果', () => setTab('version'), { className: 'iw-primary' }),
+              !canLocate && trace.build && !currentRollback(task) && button(h, '查看构建记录', () => setTab('pipeline'), { className: 'iw-primary' }),
+              !selected && model.message && h('small', null, model.message)))),
+        h(Timeline, { ...props, selected }))
+    }
+
+    function Changes(props) {
+      const { React, trace, evidence, selection, selectFile, setTab } = props
+      const h = React.createElement
+      const { logs } = trace
+      const snapshot = useDetail(props, 'changes')
+      const files = new Map()
+      for (const entry of snapshot.data?.files || []) {
+        files.set(fileKey(entry.repo_id, entry.path), { context: entry.repo_id, subject: entry.path, preview: entry.preview,
+          file: true, points: entry.points, state: 'done', label: '隔离副本', message: entry.location ?
+            '首处变更 · 第 ' + entry.location.line + ' 行　−' + entry.location.removed + '　+' + entry.location.added : '补丁变更已记录',
+          note: !entry.preview ? '片段未展示，可在管理打桩中查看原始差异' : '' })
+      }
+      for (const row of logs) {
+        if (!row.file) continue
+        const key = fileKey(row.context, row.subject)
+        const previous = files.get(key)
+        if (row.stage === 1 && failed(row)) {
+          files.set(key, { ...row, points: previous?.points })
+          continue
+        }
+        files.set(key, { ...row, points: previous?.points, patch: row.preview ? row : previous?.patch ||
+          (previous?.points && (previous.preview || previous.note) ? previous : null) })
+      }
+      const first = trace.current?.file && fileKey(trace.current.context, trace.current.subject)
+      const key = selection || (files.has(first) ? first : files.keys().next().value)
+      const row = files.get(key)
+      const patch = row?.patch || row
+      const items = [...files].map(([id, entry]) => [id, pathName(entry.subject), entry.context])
+      return h('div', { className: 'ed-grid' },
+        menu(h, '涉及文件', items, key, selectFile),
+        h('div', { className: 'iw-focus' },
+          snapshot.error && h('div', { role: 'alert' }, snapshot.error, button(h, '重新读取', snapshot.retry)),
+          !row ? !snapshot.error && h('p', { role: 'status' }, !snapshot.data ? '正在读取补丁…' : selection ? '未找到精确匹配的仓库和文件' : '尚无文件操作或已保存的补丁') :
+          h(React.Fragment, null,
+            h('div', { className: 'iw-path' }, deskIcon(h, 'branch'), row.context, h('code', null, row.subject)),
+            row.points?.length > 0 && h('div', { className: 'iw-points' }, '桩点　', row.points.join(' · ')),
+            failed(row) && patch !== row && h('p', { className: 'iw-caution' }, join(row.error, row.conflict_line && '合成结果第 ' + row.conflict_line + ' 行', '下方为原始补丁')),
+            evidence(React, trace, patch, false),
+            h('div', { className: 'iw-bottom' }, button(h, '返回现场', () => setTab('scene')),
+              trace.build && button(h, '查看构建记录', () => setTab('pipeline'), { className: 'iw-primary' })))))
+    }
+
+    function Pipeline(props) {
+      const { React, trace, onOpenBuild, onManage, onOpenLiveVerification, withdrawn, setTab, setPin } = props
+      const h = React.createElement
+      const { task, build, fault } = trace
+      const [tab, set] = React.useState('manifest')
+      const snapshot = useDetail(props, 'pipeline')
+      const record = snapshot.data
+      const titles = { manifest: '提交清单', run: '流水线', output: '构建产物' }
+      const repos = record?.repositories || []
+      const links = [...new Map([...(record?.pipeline_url ? [['已配置流水线', record.pipeline_url]] : []),
+        ...repos.filter(repo => repo.pipeline_url).map(repo => [repo.repo_id, repo.pipeline_url])].map(([name, url]) => [url, name])).entries()]
+      const ready = build?.status === 'pushed' && record?.status === 'pushed' && !currentRollback(task) && !trace.stale && !snapshot.error
+      return h('div', { className: 'ed-grid' },
+        menu(h, '构建明细', Object.entries(titles), tab, set),
+        h('div', { className: 'iw-panel' }, h('h3', null, titles[tab]),
+          snapshot.error && h('div', { role: 'alert' }, snapshot.error, button(h, '重新读取', snapshot.retry)),
+          build && !record && !snapshot.error && h('p', null, '正在读取出包记录…'),
+          !build && h('p', null, task.includable ? '补丁已就绪，尚未合成出包。' : '生成并验收补丁后可合成出包。'),
+          withdrawn && h('p', { className: 'iw-caution' }, '本次打桩已撤回，以下为历史出包记录。'),
+          record && h('small', null, record.build_id),
+          record && tab === 'manifest' && h(React.Fragment, null,
+            repos.map(repo => h('div', { key: repo.repo_id, className: 'iw-fact' },
+              h('span', null, repo.repo_id, ' / ', repo.branch),
+              h('code', { title: repo.commit || '' }, join(repo.commit?.slice(0, 10), repo.pushed ? '已推送' : '未确认推送')))),
+            fault && fault.stage >= 2 && button(h, join('查看异常', fault.error), () => { setPin(fault); setTab('scene') }, { className: 'iw-caution' })),
+          tab === 'run' && h(React.Fragment, null, h('p', null, '内网构建 Skill 尚未接入，暂无自动编译回执。'),
+            ready && links.map(([url, name]) => h('a', { key: url, href: url, target: '_blank', rel: 'noreferrer noopener' }, '打开' + name)),
+            ready && !links.length && h('small', null, '未配置流水线地址'),
+            ready && record.skill?.request && h('details', null, h('summary', null, '查看 Skill 输入'), h('pre', null, JSON.stringify(record.skill.request, null, 2)))),
+          record && tab === 'output' && (record.package_id || record.package_sha256 ?
+            h('p', null, '人工登记 · ', record.package_id, h('code', null, record.package_sha256)) : h('p', null, '暂无该版本对应的产物记录。')),
+          h('div', { className: 'iw-bottom' },
+            onManage && button(h, '查看任务', () => onManage(task)),
+            onOpenBuild && task.includable && button(h, '合成出包', () => onOpenBuild({ run_id: task.run_id, task_id: task.id })),
+            ready && tab === 'manifest' && button(h, '查看流水线', () => set('run'), { className: 'iw-primary' }),
+            ready && tab === 'output' && onOpenLiveVerification && button(h, '选择核验环境', () => onOpenLiveVerification({
+              mode: 'fault_injection', runId: task.run_id, faultInjectionTaskId: task.id, taskBuildId: record.build_id,
+              name: '核验 · ' + (task.name || task.id),
+            }), { className: 'iw-primary' }))))
+    }
+
+    function InjectionTabs(props) {
+      const { React, trace, tab, setTab, onManage, cwd, dataRoot } = props
+      const h = React.createElement
+      const [selection, selectFile] = React.useState(null)
+      const { task } = trace
+      const id = React.useId()
+      const scope = { ...(cwd ? { cwd } : {}), ...(dataRoot ? { data_root: dataRoot } : {}) }
+      const locate = row => { selectFile(fileKey(row.context, row.subject)); setTab('changes') }
+      const undo = currentRollback(task)
+      const withdrawn = undo?.status === 'pushed'
+      const part = { ...props, selection, selectFile, scope, locate, withdrawn }
+      const View = { scene: Scene, changes: Changes, pipeline: Pipeline, version: InjectionVersions }[tab] || Scene
+      const go = key => {
+        if (key === 'changes' && tab !== key) selectFile(null)
+        setTab(key)
+      }
+      return h('div', { className: 'iw-desk' }, h('style', null, injectionStyle),
+        h('div', { className: 'iw-nav' },
+          h('div', { role: 'tablist', 'aria-label': '打桩工作台' }, Object.entries(pages).map(([key, text]) =>
+            button(h, text, () => go(key), {
+              key, role: 'tab', id: id + key, 'aria-controls': id, 'aria-selected': tab === key, tabIndex: tab === key ? 0 : -1,
+              onKeyDown: e => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+                e.preventDefault()
+                const keys = Object.keys(pages)
+                const i = e.key === 'Home' ? 0 : e.key === 'End' ? keys.length - 1 : (keys.indexOf(key) + (e.key === 'ArrowLeft' ? -1 : 1) + keys.length) % keys.length
+                go(keys[i]); document.getElementById(id + keys[i])?.focus()
+              },
+            }))),
+          onManage && task.status !== 'unreadable' && button(h, '管理打桩', () => onManage(task), { className: 'ed-manage' })),
+        undo && tab !== 'version' && tab !== 'scene' &&
+          button(h, withdrawn ? '已撤回 · 查看回执' : ['pushing', 'composing'].includes(undo.status) ? '正在撤回 · 查看进度' : '撤回未完成 · 查看结果', () => setTab('version'), { className: 'iw-notice' }),
+        h('div', { role: 'tabpanel', id, 'aria-labelledby': id + tab }, h(View, part)))
+    }
+
+    return { InjectionTabs }
+    })()
+
     const __executionDesk = (() => {
+    const { InjectionTabs } = __injectionTabs
     const { VerificationTabs } = __verificationTabs
     const { useDeskData } = __executionDeskData
     const { injectionProcess, liveProcess } = __verificationProcess
@@ -10466,14 +10984,13 @@ window.__ModuleLoader__.load({
     const advancing = item => ['composing', 'pushing'].includes(item?.status)
     const attempt = task => advancing(task.latest_attempt) ? task.latest_attempt : advancing(task.latest_build) ? task.latest_build
       : task.latest_attempt || task.latest_build || task.latest_pushed_build
-    const active = task => ['preflight', 'running', 'preparing', 'generating', 'validating'].includes(task.status) || advancing(attempt(task))
+    const active = task => ['preflight', 'running', 'preparing', 'generating', 'validating'].includes(task.status) || advancing(attempt(task)) || advancing(task.latest_rollback)
     const sameTask = (task, p) => p?.id === task.id && (!p.run_id || p.run_id === task.run_id)
     const identity = task => ({ id: task.id, run_id: task.run_id })
     const problem = state => state === 'failed' || state === 'issue'
     const label = task => task.name || task.id
     const join = (...items) => items.filter(Boolean).join(' · ')
     const clock = at => at ? new Date(at).toLocaleTimeString('zh-CN', { hour12: false }) : '—'
-    const abbreviate = path => path?.split(/[\\/]/).at(-1)
 
     // A desk owns exactly one feed. Keep the selected job stable across summary
     // reorders and while a different job is still running.
@@ -10567,14 +11084,14 @@ window.__ModuleLoader__.load({
         ? join(current.context, current.message) : model.title || current?.message || task.outcome_summary || '暂无执行记录')
       const subject = (current?.file && current.subject) || (bad && (current?.error || model.message)) ||
         current?.subject || current?.context || (loading ? '正在读取操作…' : task.outcome_summary || current?.message || model.message)
-      const source = kind === 'live' ? task.environment?.name : task.repo_ids?.join('、')
+      const source = kind === 'live' ? task.environment?.name : join(task.repo_ids?.join('、'), trace.build?.branch)
       const phase = stage && join(state === 'next' ? '下一步' : (index + 1) + '/' + model.labels.length, stage)
       return h('div', { className: 'ed-row', 'data-kind': kind, 'data-state': stale ? 'stale' : state,
         'data-selected': true, key: kind },
         h('button', { type: 'button', className: 'ed-task', title: '返回执行现场',
           'aria-label': join(types[kind], label(task), title, subject), onClick: onSelect },
           h('span', { className: 'ed-ident' }, graphic(h, kind, 21), h('span', null,
-            h('b', { title: label(task) }, label(task)), h('small', { title: source }, join(types[kind], source)))),
+            h('b', { title: label(task) }, label(task)), h('small', { title: source }, kind === 'live' ? join(types[kind], source) : source || task.id))),
           h('span', { className: 'ed-now' }, h('b', { key: title, title }, title),
             subject && title !== subject && h('code', { key: 'sub-' + subject, title: subject }, subject)),
           h('span', { className: 'ed-progress', 'data-phase': model.states[index], title: model.message || undefined },
@@ -10600,6 +11117,8 @@ window.__ModuleLoader__.load({
       const port = row.query_path && trace.scene?.paths.find(path => path.role === row.query_path)?.wires
         .flatMap(w => [w.a, w.b]).find(end => end.kind === row.target)?.port
       const stepAction = waiting && trace.current?.key === row.key && trace.stepAction
+      const receipt = kind === 'injection' && !past && state === 'done' && (row.stage === 3 ? trace.build : row.stage === 4 ? task.latest_rollback : null)
+      const delivered = receipt?.status === 'pushed' && row === trace.logs.findLast(item => item.stage === row.stage)
       const outcome = archived ? '历史快照' : stale ? '上次同步' : waiting && row.target ? '等待回执' : status[state]
       return h('div', { className: 'ed-output', 'data-state': state, 'aria-label': '操作现场' },
         h('div', { className: 'ed-outhead' },
@@ -10612,6 +11131,8 @@ window.__ModuleLoader__.load({
           row.preview && !past ? h('div', { key: row.key }, diffLines(h, row)) : h('div', { key: row.key, className: 'ed-action' },
             stepAction && h('small', { className: 'ed-purpose' }, stepAction),
             h('strong', null, row.message),
+            delivered && receipt.commits?.map(item => h('code', { key: item.repo_id, title: item.commit },
+              join(item.repo_id, receipt.branch, item.commit?.slice(0, 10)))),
             row.subject && kind === 'live' && h('code', null, h('span', { 'aria-hidden': true }, '$ '), row.subject, port && h('small', { className: 'vs-command-port' }, '  ·  ', port)),
             row.file && row.context && h('code', null, row.context + ' / ' + row.subject)),
           row.conflict_line && h('span', { className: 'ed-reason' }, '合成结果第 ' + row.conflict_line + ' 行发生冲突'),
@@ -10631,7 +11152,8 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'ed-stages', role: 'group', 'aria-label': '执行阶段' },
         model.labels.map((label, stage) => {
           const state = model.states[stage]
-          const row = [fault, current].find(item => item?.stage === stage) || logs.findLast(item => item.stage === stage)
+          const file = trace.kind === 'injection' && logs.findLast(item => item.stage === stage && item.file && item.preview)
+          const row = [fault, current].find(item => item?.stage === stage) || file || logs.findLast(item => item.stage === stage)
           const picked = stage === (selected?.stage ?? trace.focus)
           const detail = status[state] || (state === 'unknown' ? '无记录' : running ? '待执行' : '未执行')
           return h('button', { key: stage, type: 'button', className: 'ed-log ed-stage', 'data-state': state,
@@ -10647,28 +11169,14 @@ window.__ModuleLoader__.load({
       const { logs, current, stale, fault, model, kind } = trace
       const previous = pin && logs.find(row => row.key === pin.key)
       const selected = previous || pin || trace.firstError || current
-      const list = React.useRef(null)
-      const restored = React.useRef(false)
-      const latest = logs.at(-1)?.key
       const tracking = !pin
-      React.useLayoutEffect(() => {
-        const box = list.current
-        if (!visible || !box || (!tracking && restored.current)) return
-        const entry = box.querySelector('[aria-pressed=true]')
-        if (!entry) return
-        restored.current = true
-        const start = entry.offsetTop
-        const end = start + entry.offsetHeight
-        if (start < box.scrollTop) box.scrollTop = start
-        else if (end > box.scrollTop + box.clientHeight) box.scrollTop = end - box.clientHeight
-      }, [visible, tracking, selected?.key, latest])
       const freeze = () => {
         if (tracking && selected) setPin(selected)
       }
       const action = pin ? '回到当前' : trace.firstError ? '固定回执' : fault ? '保留首错' : trace.running ? '跟随最新' : '最新记录'
       return h('section', { className: 'ed-inspect', 'aria-label': '执行现场' },
         h('header', { className: 'ed-subhead' },
-          h('h3', null, kind === 'live' ? (trace.firstError && !pin ? trace.scene?.windowed ? '近期异常回执' : '首条异常回执' : '操作详情') : '打桩记录'),
+          h('h3', null, trace.firstError && !pin ? trace.scene?.windowed ? '近期异常回执' : '首条异常回执' : '操作详情'),
           model.step && h('span', { className: 'ed-step' }, '用例第 ' + model.step.join(' / ') + ' 步'),
           h('div', { className: 'ed-actions' },
             pin && fault && selected?.key !== fault.key && h('span', { className: 'ed-attention' }, '有异常'),
@@ -10680,24 +11188,13 @@ window.__ModuleLoader__.load({
             onManage && trace.task.status !== 'unreadable' && h('button', { className: 'ed-manage', type: 'button',
               onClick: () => onManage(trace.task) }, kind === 'live' ? '管理核验' : '管理打桩', deskIcon(h, 'next', 14)))),
         h('div', { className: 'ed-grid' },
-          kind === 'live' ? phaseList(h, trace, selected, pin, setPin) : h('div', { className: 'ed-logs', ref: list, role: 'group', 'aria-label': '操作时间线',
-            onWheel: e => { if (e.deltaY < 0 && list.current?.scrollTop > 0) freeze() },
-            onKeyDown: e => { if (['ArrowUp', 'PageUp', 'Home'].includes(e.key)) freeze() } },
-            !logs.length && h('span', { className: 'ed-muted' }, trace.loading ? '读取中…' : '暂无操作记录'),
-            logs.map(row => {
-              const name = join(row.target && row.context, row.message || row.label, row.file && abbreviate(row.subject))
-              return h('button', { type: 'button', key: row.key, 'data-state': row.state, className: 'ed-log',
-                'aria-pressed': selected?.key === row.key, title: join(row.label, row.context, row.message, row.subject),
-                'aria-label': join(row.label, name, status[row.state], clock(row.at)),
-                onClick: () => setPin(pin?.key === row.key ? null : row) },
-              graphic(h, row.state, 15), h('span', null, name), row.at && h('time', { dateTime: row.at }, clock(row.at)))
-            })),
+          phaseList(h, trace, selected, pin, setPin),
           evidence(React, trace, selected, Boolean(pin && !previous) || !visible)))
     }
 
     function createExecutionDesk(React) {
       const h = React.createElement
-      function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage, onEnvironment }) {
+      function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage, onEnvironment, onOpenBuild, onOpenLiveVerification }) {
         const [pick, choose] = React.useState(initialTask)
         const [pin, remember] = React.useState(null)
         const [tab, setTab] = React.useState('scene')
@@ -10716,6 +11213,7 @@ window.__ModuleLoader__.load({
           loading: read?.loading, error: read?.error }
         const chooseTask = task => {
           choose(identity(task))
+          if (kind === 'injection') setTab('scene')
           remember(null)
         }
         const setPin = row => {
@@ -10727,7 +11225,7 @@ window.__ModuleLoader__.load({
         const count = rows.filter(active).length
         const scene = onReplay => trace && h(Inspection, { React, key: item.key, trace, visible, onReplay,
           pin: pin?.scope === item.key ? pin.row : null, setPin, onManage: kind === 'injection' ? onManage : null })
-        return h('div', { className: 'ed-main', 'data-testid': 'execution-desk' },
+        return h('div', { className: 'ed-main' + (kind === 'injection' ? ' iw-main' : ''), 'data-testid': 'execution-desk' },
           h('style', null, deskStyle),
           h('div', { className: 'ed-inner' },
             h('header', { className: 'ed-heading' },
@@ -10742,7 +11240,10 @@ window.__ModuleLoader__.load({
               taskRow(React, trace, resume, rows, chooseTask)),
             kind === 'live' ? h(VerificationTabs, { key: item?.key || 'empty', React, cwd, dataRoot, visible,
               reload, trace, tab, setTab, onManage, onEnvironment, resume, evidence, graphic, clock,
-              pin: pin?.scope === item?.key ? pin?.row : null, setPin, scene }) : scene(),
+              pin: pin?.scope === item?.key ? pin?.row : null, setPin, scene }) :
+              trace && h(InjectionTabs, { key: item.key, React, trace, tab, setTab, cwd, dataRoot, visible, reload, onManage,
+                onOpenBuild, onOpenLiveVerification, pin: pin?.scope === item.key ? pin.row : null, setPin,
+                refresh: data.refresh, phaseList, evidence, graphic, clock }),
             !trace && !warning && h('div', { className: 'ed-empty', role: 'status' },
               graphic(h, kind, 28),
               h('strong', null, data.loading ? '正在读取任务…' : kind === 'live' ? '暂无真机核验记录' : '暂无打桩任务'),
@@ -10827,7 +11328,6 @@ window.__ModuleLoader__.load({
       .ed-shell .ed-actions button.ed-follow[aria-pressed=false] { color:#085b50; background:#dcefe7; font-weight:600 }
       .ed-shell .ed-actions .ed-attention { font-size:12px; color:var(--ed-bad) }
       .ed-shell .ed-main .ed-grid { display:grid; grid-template-columns:minmax(235px,34fr) minmax(0,66fr); gap:22px; align-items:start }
-      .ed-shell .ed-main .ed-logs { position:relative; max-height:237px; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain; padding-right:3px }
       .ed-shell .ed-main button.ed-log { width:100%; display:flex; justify-content:flex-start; padding:10px 11px; gap:10px; margin-bottom:3px; font-size:13px; line-height:17px; font-weight:480; color:#4d605d }
       .ed-shell .ed-main button.ed-log svg { color:var(--ed-quiet) }
       .ed-shell .ed-main button.ed-log[data-state=done] svg { color:#29836e }
@@ -10892,11 +11392,7 @@ window.__ModuleLoader__.load({
         .ed-main .ed-log { transition:background .16s,color .16s }
         @keyframes ed-event { from { opacity:.45; transform:translateY(-4px) } }
       }
-      @media(min-height:910px) {
-        .ed-shell .ed-main .ed-logs { max-height:317px }
-      }
       @media(max-height:740px) {
-        .ed-shell .ed-main .ed-logs { max-height:197px }
         .ed-shell .ed-main .ed-inner { padding-block:20px }
         .ed-shell .ed-main .ed-tasks { --ed-h:80px }
         .ed-shell .ed-main .ed-subhead { margin-block:18px 10px }
@@ -10918,7 +11414,7 @@ window.__ModuleLoader__.load({
         .ed-shell .ed-main .ed-now { grid-column:1/-1; gap:0 }
         .ed-shell .ed-main .ed-ident span { gap:0 }
         .ed-shell .ed-main .ed-grid { display:flex; flex-direction:column }
-        .ed-shell .ed-main :is(.ed-logs,.ed-output,.ed-stages,.ed-grid>div) { width:100% }
+        .ed-shell .ed-main :is(.ed-output,.ed-stages,.ed-grid>div) { width:100% }
         .ed-shell .ed-main .ed-output { order:-1 }
         .ed-shell .ed-main .ed-subhead { gap:4px 12px }
       }
