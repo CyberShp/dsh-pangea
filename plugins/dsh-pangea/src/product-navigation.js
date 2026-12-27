@@ -3,7 +3,7 @@
 const managementPages = new Set(['sessions', 'workspaces', 'mcp', 'skills'])
 const pageLabels = {
   workbench:'工作台', analysis:'PANGEA 分析', injection:'代码打桩', execution:'真机核验',
-  environments:'环境管理', assets:'测试资产', workspaces:'工作区', sessions:'会话',
+  environments:'环境管理', knowledge:'团队知识库', assets:'测试资产', workspaces:'工作区', sessions:'会话',
   mcp:'MCP', skills:'Skills', settings:'设置',
 }
 const navPaths = {

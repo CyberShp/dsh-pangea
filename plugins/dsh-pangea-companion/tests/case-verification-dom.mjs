@@ -55,6 +55,20 @@ const result = {
 const done = { ...attempt, status: 'completed', cleanup: { status: 'ok' }, case_results: [result] }
 let environments = [env], locks = {}, current = null, history = [], caseHash = first.hash, opened = 0, refreshed = 0
 let lateReply = false
+let directoryReads = 0
+const guide = {
+  articleId:'11111111-1111-4111-a111-111111111111', digest:'a'.repeat(64), scope:'s1', topic:'NAS', title:'核对业务回执',
+  deployment:'集中式', model:'C1', version:'6.2', revision:2,
+}
+const directory = { local:false, warning:'', revoked:[{digest:'c'.repeat(64)}], releases:[
+  { ...guide, digest:'b'.repeat(64), revision:1, title:'过期稿' },
+  guide,
+  { ...guide, scope:'s2', digest:'c'.repeat(64), title:'停用稿' },
+  { ...guide, scope:'legacy', digest:'f'.repeat(64), title:'旧操作', operation_digest:'a'.repeat(64) },
+  { ...guide, scope:'preview', digest:'0'.repeat(64), title:'阅读稿', quality_digest:'a'.repeat(64) },
+  { ...guide, scope:'s3', digest:'d'.repeat(64), topic:'Xnet', title:'其他领域' },
+  { ...guide, scope:'s4', digest:'e'.repeat(64), articleId:'22222222-2222-4222-a222-222222222222', title:'核对端口' },
+] }
 const posts = [], reads = []
 const response = payload => ({ ok: true, json: async () => ({ status: 'ok', ...payload }) })
 const transcript = [
@@ -67,6 +81,12 @@ globalThis.fetch = async (path, options = {}) => {
   const { pathname, searchParams } = new URL(path, 'http://localhost/')
   if (pathname.endsWith('/manual-topology')) return response({ revision: 0, devices: [], networks: [] })
   if (pathname.endsWith('/environments')) return response({ environments, locks })
+  if (pathname.endsWith('/knowledge')) {
+    assert.equal(options.method || 'GET', 'GET')
+    assert.equal(searchParams.toString(), 'directory=1')
+    directoryReads++
+    return response(directory)
+  }
   if (pathname.endsWith('/fault-injection')) return response({ tasks: [], builds: [] })
   if (pathname.endsWith('/acp-settings')) {
     const body = JSON.parse(options.body)
@@ -80,6 +100,7 @@ globalThis.fetch = async (path, options = {}) => {
     if (body.action === 'start_case') {
       current = { ...attempt, targets: body.target_keys ? [target, { target_key: second.target_key, case_hash: second.hash }]
         : [{ ...target, variant_index: body.variant_index }] }
+      if (body.task_hints?.team_digest === guide.digest) current.team_knowledge = guide
       if (lateReply) throw new Error('启动应答中断')
     } else if (body.action === 'cancel') current = {
       ...current, status: 'cancelled', reference_warnings: ['资料只覆盖部分步骤'],
@@ -140,6 +161,35 @@ try {
   assert.match(diagnostics.textContent, /恢复原始状态/)
   assert.match(diagnostics.textContent, /state recovered/)
   assert.equal(diagnostics.querySelector('details').open, false)
+
+  current = null
+  environments = [{ ...env2, array_model:'C1', firmware_version:'6.2' }]
+  const nas = { ...first, domain:'NAS' }
+  await render({ cases:[nas] })
+  assert.equal(directoryReads, 0, 'opening the case does not load the knowledge library')
+  assert.equal(hint('团队指南').value, '')
+  await act(async () => {
+    hints().open = true
+    hints().dispatchEvent(new Event('toggle'))
+  })
+  assert.equal(directoryReads, 1)
+  assert.equal(hint('团队指南').options.length, 3)
+  assert.match(hint('团队指南').textContent, /自动匹配.*核对业务回执.*集中式.*C1.*6.2.*R2.*核对端口/)
+  assert.doesNotMatch(hint('团队指南').textContent, /过期稿|停用稿|其他领域|旧操作|阅读稿/)
+  assert.equal(hint('团队指南').options[1].disabled, true)
+  await select('部署形态', '集中式')
+  assert.equal(hint('团队指南').options[1].disabled, false)
+  await select('团队指南', guide.digest)
+  await fillHint('阵列固件版本', '6.3')
+  assert.equal(button('开始核验').disabled, true, 'invalidated selection must not silently become automatic')
+  await fillHint('阵列固件版本', '')
+  await click('开始核验')
+  assert.deepEqual(posts.at(-1).task_hints, { deployment:'集中式', team_article_id:guide.articleId, team_digest:guide.digest })
+  assert.match(container.textContent, /本次绑定的团队指南.*核对业务回执.*R2/)
+  current = null
+  await render({ cases:[nas, { ...second, domain:'Xnet' }] })
+  assert.equal(hint('团队指南'), null)
+  assert.equal(directoryReads, 1)
 
   environments = [env, env2]
   current = null
