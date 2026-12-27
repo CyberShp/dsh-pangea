@@ -162,6 +162,41 @@ test('coverage query forwards exact deep scope, recursion and source with legacy
 })
 
 
+test('new depth review survives task storage and reaches the Python contract only on supported engines', async t => {
+  const { createTaskStore } = await import('../src/task-store.js')
+  const { normalizeRunInput } = await import('../src/workbench-api.js')
+  const { createRun } = await import('../src/pangea-api.js')
+  const { root } = await fixture(t, 'module-analysis')
+  const storePath = path.join(root, 'store.json')
+  const caps = { source_first: { version: 'source-first-v1', review_policies: ['disabled', 'enabled'],
+    contract_fields: ['analysis_profile', 'analysis_settings', 'asset_revisions'],
+    analysis_options_by_profile: { [SCENE_PROFILE]: { scenarios: ['module-analysis'], modes: ['depth', 'speed'] } } } }
+  const input = { source_scope: ['src'], repository: 'repo', target: 'checkout',
+    analysis_profile: SCENE_PROFILE, scenario: 'module-analysis', mode: 'depth', analysis_settings: { review_policy: 'enabled' } }
+  const task = await createTaskStore({ storePath }).create({ workspace: root, input })
+  const saved = await createTaskStore({ storePath }).get(task.task_id)
+  assert.equal(saved.analysis_settings.review_policy, 'enabled')
+  const normalized = normalizeRunInput(saved, caps)
+  const request = await createRun(root, normalized, async ({ args }) => args[0] === 'system' ? caps
+    : JSON.parse(await readFile(args[args.indexOf('--contract') + 1], 'utf8')))
+  assert.deepEqual(request.analysis_settings, { mode: 'depth', scenario: 'module-analysis', review_policy: 'enabled' })
+  assert.throws(() => normalizeRunInput({ ...input, mode: 'speed' }, caps), /标准型/)
+  delete caps.source_first.review_policies
+  assert.throws(() => normalizeRunInput(input, caps), /不支持模型复审/)
+  assert.equal(normalizeRunInput({ ...input, analysis_settings: undefined }, caps).analysis_settings, undefined)
+})
+
+test('an enabled run without accepted review records never reports a review PASS', async t => {
+  const f = await fixture(t, 'branch-analysis')
+  const name = path.join(f.run, 'progress.json')
+  const progress = JSON.parse(await readFile(name, 'utf8'))
+  await json(name, { ...progress, review_policy: 'enabled', quality_status: 'PASS', lifecycle_status: 'running', stage: 'analyzing' })
+  const run = await summarizeRun(f.root, f.task.run_id, { includeDetails: true })
+  assert.deepEqual(run.semantic_review, { method: 'graph_review', verdict: null })
+  assert.equal(run.workflow.judge.status, 'pending')
+  assert.equal(run.workflow.steps.find(s => s.stage === 'reviewing').status, 'pending')
+})
+
 test('review-free runs expose only analysis stages and do not invent a review verdict', async t => {
   const f = await fixture(t, 'branch-analysis')
   const progressPath = path.join(f.run, 'progress.json')

@@ -1,5 +1,5 @@
 import { validateScope } from './repositories/scope.js'
-import { analysisOptions, SCENE_PROFILE } from './analysis-scenes.js'
+import { analysisOptions, reviewSettings, SCENE_PROFILE } from './analysis-scenes.js'
 import { runProvenance } from './runtime-provenance.js'
 import { normalizeIncrementalRequest } from './incremental-request.js'
 import { normalizeFlowBaseline, normalizeModelSettings } from './flow-baseline.js'
@@ -145,6 +145,7 @@ export async function createRun(cwd, input, runner = runPangea) {
   }
   const detected = await runner({ cwd: root, args: ['system', 'capabilities', '--data-root', typeof input.data_root === 'string' ? path.resolve(root, input.data_root) : path.join(root, 'pangea-data')] })
   if (supportsSourceFirst(detected)) return createSourceFirstRun(cwd, input, runner)
+  reviewSettings(input, detected)
   relatedRepositoryFields(input, detected)
   if (input.source_investigation_policy != null) throw new Error('当前分析引擎不支持仓内追查，请更新配套组件')
   if (input.incremental_request != null) throw new Error('当前分析引擎不支持定向补充或变更分析，请更新配套组件')
@@ -279,6 +280,7 @@ async function createSourceFirstRun(cwd, input, runner = runPangea) {
     args: ['system', 'capabilities', '--data-root', dataRoot],
   })
   assertSourceFirstCapabilities(capabilities)
+  Object.assign(request.analysis_settings, reviewSettings(input, capabilities))
   Object.assign(request, relatedRepositoryFields(input, capabilities))
   if (request.source_investigation_policy != null && (request.source_investigation_policy !== 'repository-local-v1' || !capabilities.source_first?.contract_fields?.includes('source_investigation_policy'))) throw new Error('当前分析引擎不支持仓内追查，请更新配套组件')
   if (request.incremental_request && !capabilities.source_first?.contract_fields?.includes('incremental_request')) throw new Error('当前分析引擎不支持定向补充或变更分析，请更新配套组件')

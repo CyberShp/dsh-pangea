@@ -1,9 +1,7 @@
+# Individual feature bundle. The native web profile already owns jobs and
+# subagents. The Desktop product bundle composes the external ACP plugin once.
 - insert:
     - id: pangea-companion
       name: dsh-pangea-companion
-    - id: dsh-jobs-local
-      name: '@deepseek-ai/dsh-jobs-local'
-    - id: dsh-subagent
-      name: '@deepseek-ai/dsh-subagent'
-    - id: dsh-subagent-acp
-      name: '@deepseek-ai/dsh-subagent-acp'
+    - id: pangea-report-policy
+      name: dsh-pangea-companion/report-policy

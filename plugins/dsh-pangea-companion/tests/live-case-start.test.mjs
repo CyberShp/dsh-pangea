@@ -224,7 +224,7 @@ test('the worker repairs a missing file using the case schema without replaying 
   let repair, starts = 0
   const runner = createLiveVerificationRunner({
     apiProxy: {}, agents: { get: () => ({ id: 'parent' }) },
-    subagents: { start: async () => {
+    pangeaAcp: { start: async () => {
       starts++
       return { id: 'worker', result: Promise.resolve('no result'),
         continuePrompt: async ([msg]) => {
@@ -536,7 +536,7 @@ test('cold learning uses only domain and version, an independent review and the 
   let disposed = false
   f.service.learnSkills = createLiveSkillLearner({
     agents: { get: id => ({ id }) },
-    subagents: { start: async (_, opts) => {
+    pangeaAcp: { start: async (_, opts) => {
       assert.equal(opts.parent.id, 'learning-owner')
       assert.equal(opts.pangeaVerificationMcp, undefined)
       assert.equal(opts.agentOptions.model, 'test-model')
@@ -869,7 +869,7 @@ test('an incomplete ACP turn discards its output even if two valid-looking files
     return { items: [{ target_key: key, business_outcome: 'not_run', notes: '未执行' }] }
   })
   f.service.learnSkills = createLiveSkillLearner({
-    agents: { get: () => ({}) }, subagents: { start: async (_, opts) => {
+    agents: { get: () => ({}) }, pangeaAcp: { start: async (_, opts) => {
       await writeDraft(opts)
       return { id: 'cut-short', result: Promise.resolve({ stopReason: 'max-tokens' }) }
     } },

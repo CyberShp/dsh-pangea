@@ -1,6 +1,6 @@
 // Explicit integration gate, excluded from fast *.test.mjs checks.
-// PANGEA_TEST_APP_ROOT must contain the Desktop-pinned DSH dependencies with its
-// checked-in ACP/subprocess patches. PANGEA_PYTHON must have pangea-agent installed.
+// Use the local dsh-pangea-acp plugin and Desktop-pinned Cordis Jobs.
+// PANGEA_PYTHON must have pangea-agent installed.
 // No NGA or model credentials are used. All terminated processes are our fixtures.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -8,7 +8,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
+import { createAcpService } from 'dsh-pangea-acp'
 import { createRun, runPangea } from '../src/pangea-api.js'
 import { inspectSourceFirstAcpRecovery } from '../src/source-first-acp.js'
 
@@ -63,21 +64,16 @@ async function setup(t, failure) {
 
 test('real ACP protocol preserves read/edit/execute kinds across interleaved updates and resets each turn', { timeout: 30_000 }, async t => {
   const { config } = await setup(t, 'transport-probe')
-  const fromApp = relative => import(pathToFileURL(path.join(process.env.PANGEA_TEST_APP_ROOT, 'node_modules', relative)).href)
-  const [{ Context }, { LocalSubprocessRuntime }, acp] = await Promise.all([
-    fromApp('@deepseek-ai/cordis/lib/index.js'), fromApp('@deepseek-ai/dsh-subprocess-local/lib/index.js'), fromApp('@deepseek-ai/dsh-subagent-acp/lib/index.js'),
-  ])
-  const context = new Context()
-  let provider, run
+  let run
   const observed = []
-  acp.apply({ subprocess: new LocalSubprocessRuntime(context), logger: { warn() {}, error() {} }, subagents: { registerProvider(value) { provider = value } } }, acp.Config({
+  const pangeaAcp = createAcpService({ providers: [{
     providerName: 'recovery-kind-probe', command: process.execPath,
     args: [fileURLToPath(new URL('./fixtures/recovery-acp-peer.mjs', import.meta.url))], cwd: config.cwd,
     env: { PANGEA_TEST_APP_ROOT: process.env.PANGEA_TEST_APP_ROOT, PANGEA_RECOVERY_FIXTURE_CONFIG: config.configPath },
     disposeEofGraceMs: 100, disposeGraceMs: 100,
-  }))
+  }] })
   try {
-    run = await provider.start({ prompt: [{ type: 'text', text: 'PROBE_TOOL_KINDS' }], scratchDirectory: path.join(config.cwd, 'scratch'),
+    run = await pangeaAcp.start('recovery-kind-probe', { prompt: [{ type: 'text', text: 'PROBE_TOOL_KINDS' }], scratchDirectory: path.join(config.cwd, 'scratch'),
       parent: { session: { header: { cwd: config.cwd } } }, signal: new AbortController().signal,
       onDiagnostic: event => { if (event.stage === 'tool_event') observed.push([event.lastToolId, event.lastToolKind, event.lastToolStatus]) },
     })
@@ -88,7 +84,7 @@ test('real ACP protocol preserves read/edit/execute kinds across interleaved upd
     ])
     assert.equal((await run.continuePrompt([{ type: 'text', text: 'NO_TOOLS' }])).stopReason, 'completed')
     assert.equal(run.readDiagnostics().lastToolKind, null)
-  } finally { await run?.dispose(); await context.fiber.dispose() }
+  } finally { await run?.dispose(); await pangeaAcp.dispose() }
 })
 async function assertCompletedWithoutDuplicateWork(config, actionId) {
   const history = await events(config)

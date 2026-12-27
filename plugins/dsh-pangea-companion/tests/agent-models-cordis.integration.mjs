@@ -16,23 +16,23 @@ test('model receipts survive real Cordis traceable Service proxies and remain wo
   await mkdir(path.join(cwd, '.agents/pangea'), { recursive: true })
   await writeFile(path.join(cwd, '.agents/pangea/dsh.md'), '# fixture')
   let probes = 0
-  class Subagents extends Service {
+  class PangeaAcp extends Service {
     constructor(ctx) {
-      super(ctx, 'subagents')
+      super(ctx, 'pangeaAcp')
       this.provider = { async discoverModels() { probes++; return { current_model: 'native', models: [{ id: 'native' }] } } }
     }
     getProvider() { return this.provider }
   }
   const context = new Context()
-  const service = new Subagents(context)
-  assert.notEqual(context.subagents, context.subagents, 'the framework recreates the service Proxy on every access')
-  assert.equal(context.subagents[Symbol.for('cordis.original')], service)
+  const service = new PangeaAcp(context)
+  assert.notEqual(context.pangeaAcp, context.pangeaAcp, 'the framework recreates the service Proxy on every access')
+  assert.equal(context.pangeaAcp[Symbol.for('cordis.original')], service)
   const request = { providerId: 'pangea-nga', cwd }
   const catalog = await discoverAgentModels(context, request)
   assert.equal(await requireAgentModel(context, { ...request, catalogId: catalog.catalog_id, requireReceipt: true }), 'native')
   assert.equal(await requireAgentModel(context, { ...request, model: 'native' }), 'native')
   assert.equal(probes, 1, 'launch should reuse the discovered catalogue instead of probing through another proxy')
   const otherContext = new Context()
-  new Subagents(otherContext)
+  new PangeaAcp(otherContext)
   await assert.rejects(requireAgentModel(otherContext, { ...request, catalogId: catalog.catalog_id, requireReceipt: true }), /模型列表尚未就绪/)
 })

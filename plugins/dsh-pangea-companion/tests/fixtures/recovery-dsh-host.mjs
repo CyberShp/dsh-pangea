@@ -1,4 +1,4 @@
-// Runs the actual Cordis Jobs registry and Desktop's patched ACP provider in a
+// Runs the actual Cordis Jobs registry and the standalone ACP plugin in a
 // disposable process so integration tests can crash the host without mocks.
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
@@ -8,6 +8,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createSourceFirstAcpRun, inspectSourceFirstAcpRecovery } from '../../src/source-first-acp.js'
+import { createAcpService } from 'dsh-pangea-acp'
 import { runPangea } from '../../src/pangea-api.js'
 
 const configPath = process.argv[2]
@@ -23,9 +24,8 @@ if (process.platform === 'win32' && config.failure === 'host-after-save') {
   syncBuiltinESMExports()
 }
 const fromApp = relative => import(pathToFileURL(path.join(process.env.PANGEA_TEST_APP_ROOT, 'node_modules', relative)).href)
-const [{ Context }, { LocalSubprocessRuntime }, { LocalJobRegistry }, acp] = await Promise.all([
-  fromApp('@deepseek-ai/cordis/lib/index.js'), fromApp('@deepseek-ai/dsh-subprocess-local/lib/index.js'),
-  fromApp('@deepseek-ai/dsh-jobs-local/lib/index.js'), fromApp('@deepseek-ai/dsh-subagent-acp/lib/index.js'),
+const [{ Context }, { LocalJobRegistry }] = await Promise.all([
+  fromApp('@deepseek-ai/cordis/lib/index.js'), fromApp('@deepseek-ai/dsh-jobs-local/lib/index.js'),
 ])
 const audit = event => appendFile(config.auditPath, `${JSON.stringify({ ...event, pid: process.pid, at: Date.now() })}\n`)
 const binding = { dataRoot: config.dataRoot, runId: config.runId }
@@ -39,34 +39,38 @@ if (process.argv.includes('--resume')) {
 const context = new Context()
 const owner = { id: randomUUID(), ctx: context, session: { header: { cwd: config.cwd } } }
 context.provide('agents', { get: id => id === owner.id ? owner : undefined })
-const subprocess = new LocalSubprocessRuntime(context)
-const providers = new Map()
-acp.apply({ subprocess, logger: { warn() {}, error() {} }, subagents: { registerProvider(provider) { providers.set(provider.name, provider) } } }, acp.Config({
+const pangeaAcp = createAcpService({ providers: [{
   providerName: 'pangea-recovery-fixture', command: process.execPath,
   args: [peerFixture], cwd: config.cwd,
   env: { PANGEA_TEST_APP_ROOT: process.env.PANGEA_TEST_APP_ROOT, PANGEA_RECOVERY_FIXTURE_CONFIG: configPath,
     PANGEA_PYTHON: process.env.PANGEA_PYTHON, PYTHONPATH: process.env.PYTHONPATH ?? '' },
   disposeEofGraceMs: 100, disposeGraceMs: 100,
-}))
-const subagents = { start: (name, request) => providers.get(name).start(request) }
-const jobs = new LocalJobRegistry(context, { maxConcurrentJobsPerOwner: 10 })
+}] })
+const jobs = new LocalJobRegistry(context, LocalJobRegistry.Config({ maxConcurrentJobsPerOwner: 10 }))
 const detach = jobs.attachController('recovery-integration')
 const controller = new AbortController()
 let run
 const options = { ...binding, cwd: config.cwd, providerId: 'pangea-recovery-fixture', parent: owner,
-  subagents, signal: controller.signal, runner: runPangea, attemptId: owner.id,
+  pangeaAcp, signal: controller.signal, runner: runPangea, attemptId: owner.id,
   onEvent: event => audit({ event: 'host_event', ...event }) }
 try {
-  const jobId = jobs.start({ owner, kind: 'subagent', label: 'Owned recovery fixture', run: () => {
-    run = createSourceFirstAcpRun(options)
-    assert.throws(() => createSourceFirstAcpRun(options), /当前 Run 已由宿主执行/)
-    return { cancel: reason => controller.abort(reason), readOutput: () => run.readOutput(), done: run.result.then(result => ({
-      status: result.attentionRequired ? 'failed' : 'completed', output: result.output,
-      ...(result.attentionRequired ? { detail: JSON.stringify(result) } : {}),
-    }), error => ({ status: 'failed', detail: error.stack ?? String(error) })) }
-  } })
+  const jobId = jobs.start({
+    owner: owner.id, kind: 'subagent', label: 'Owned recovery fixture',
+    output: [{ read(fromByte) {
+      const text = run?.readOutput() ?? ''
+      return { text, nextOffset: fromByte + Buffer.byteLength(text), lossy: false }
+    } }],
+    run: () => {
+      run = createSourceFirstAcpRun(options)
+      assert.throws(() => createSourceFirstAcpRun(options), /当前 Run 已由宿主执行/)
+      return { cancel: reason => controller.abort(reason), done: run.result.then(result => ({
+        status: result.attentionRequired ? 'failed' : 'completed', output: result.output,
+        ...(result.attentionRequired ? { detail: JSON.stringify(result) } : {}),
+      }), error => ({ status: 'failed', detail: error.stack ?? String(error) })) }
+    },
+  })
   await audit({ event: 'host_started', jobId, ownerSessionId: owner.id })
-  const snapshot = await jobs.wait(jobId, 180_000, owner)
+  const snapshot = await jobs.wait(jobId, 180_000, owner.id)
   await audit({ event: 'job_settled', snapshot })
   process.stdout.write(`${JSON.stringify(snapshot)}\n`)
   if (snapshot.status !== 'completed') process.exitCode = 1
@@ -75,5 +79,6 @@ try {
   await run?.dispose()
   await jobs.disposeAll()
   detach()
+  await pangeaAcp.dispose()
   await context.fiber.dispose()
 }

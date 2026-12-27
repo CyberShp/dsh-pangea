@@ -1,3 +1,5 @@
+import { dshControllers } from './dsh-controllers.js'
+import { acpService } from './acp-runtime.js'
 import { repositoryOperation, cancelRepositoryOperation, repositoryOperationsBusy, stopRepositoryOperations } from './repositories/operations.js'
 import { discoverRemoteBranches, repositoryBranches, createTrackingBranch, pullRepositoryLfs } from './repositories/git-source.js'
 import { supportsHostReview, MODEL_REVIEW_ENABLED } from './analysis-review.js'
@@ -74,7 +76,7 @@ import { updateAdmission } from './update-admission.js'
 import { buildDiagnosticBundle } from './diagnostic-bundle.js'
 
 export const name = 'dsh-pangea-companion'
-export const inject = ['tools', 'webServer', 'agents', 'apiProxy', 'subagents', 'jobs']
+export const inject = ['tools', 'webServer', 'agents', 'sessionController', 'workspaceController', 'llm', 'settingsController', 'credentials', 'jobs']
 
 const API_PATH = '/api/pangea-companion/state'
 const SOURCE_API_PATH = '/api/pangea-companion/source'
@@ -716,7 +718,7 @@ async function resolveCaseTargets(dataRoot, input, readRun) {
 function verificationProviders(runtime) {
   return acpProviderOptions().map(provider => ({
     id: provider.id, label: provider.label, available: provider.available,
-    registered: Boolean(runtimeService(runtime, 'subagents')?.getProvider?.(provider.id)),
+    registered: Boolean(acpService(runtime)?.getProvider?.(provider.id)),
   }))
 }
 
@@ -1132,7 +1134,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
           environments: envs,
           handoffSummary,
         })
-        const api = runtimeService(runtime, 'apiProxy')
+        const api = dshControllers(runtime)
         if (!api) {
           return json(res, 503, { status: 'error', error: 'DSH 会话服务未就绪，无法拉起驯化对话窗口' })
         }
@@ -1173,7 +1175,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       if (action === 'trainer-history') {
         const sessionId = String(input.session_id || '').trim()
         if (!sessionId) throw Object.assign(new Error('缺少 session_id'), { statusCode: 400 })
-        const api = runtimeService(runtime, 'apiProxy')
+        const api = dshControllers(runtime)
         if (!api?.sessions?.history) {
           return json(res, 503, { status: 'error', error: 'DSH 会话服务未就绪' })
         }
@@ -1186,7 +1188,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
         const text = String(input.text || '').trim()
         if (!sessionId) throw Object.assign(new Error('缺少 session_id'), { statusCode: 400 })
         if (!text) throw Object.assign(new Error('消息内容不能为空'), { statusCode: 400 })
-        const api = runtimeService(runtime, 'apiProxy')
+        const api = dshControllers(runtime)
         if (!api?.sessions?.prompt) {
           return json(res, 503, { status: 'error', error: 'DSH 会话服务未就绪' })
         }
@@ -1202,7 +1204,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       if (action === 'trainer-cancel') {
         const sessionId = String(input.session_id || '').trim()
         if (!sessionId) throw Object.assign(new Error('缺少 session_id'), { statusCode: 400 })
-        const api = runtimeService(runtime, 'apiProxy')
+        const api = dshControllers(runtime)
         if (api?.sessions?.cancel) {
           try { apiValue(await api.sessions.cancel(rpc({ sessionId }))) } catch {}
         }
@@ -1223,6 +1225,7 @@ function extractMessageText(content) {
       .map(part => {
         if (typeof part === 'string') return part
         if (part && typeof part === 'object') {
+          if (part.type && part.type !== 'text') return ''
           if (typeof part.text === 'string') return part.text
           if (typeof part.content === 'string') return part.content
         }
@@ -1252,27 +1255,30 @@ function summarizeTrainerHistory(history) {
       const ev = raw?.event ?? raw
       const type = ev?.type || ev?.name || ''
       const data = ev?.data ?? ev?.payload ?? {}
-      if (type === 'turn/start' || type === 'prompt') {
+      // rc.4 also journals workspace reminders and subagent notices as
+      // user/message. Only actual user prompts belong in trainer history.
+      if (type === 'user/message' && data?.source?.kind !== 'user') continue
+      if (type === 'turn/start' || type === 'prompt' || type === 'user/message') {
         if (currentAssistant.trim()) {
-          messages.push({ role: 'assistant', text: currentAssistant.trim(), at: ev?.at || null })
+          messages.push({ role: 'assistant', text: currentAssistant.trim(), at: ev?.time ?? ev?.at ?? null })
           currentAssistant = ''
         }
         inTurn = true
         const userText = extractMessageText(data?.content ?? data?.text ?? data?.prompt)
-        if (userText.trim()) messages.push({ role: 'user', text: userText.trim(), at: ev?.at || null })
+        if (userText.trim()) messages.push({ role: 'user', text: userText.trim(), at: ev?.time ?? ev?.at ?? null })
       } else if (type === 'message/delta' || type === 'text/delta' || type === 'assistant/delta') {
         const delta = extractMessageText(data?.delta ?? data?.text ?? data?.content)
         if (delta) currentAssistant += delta
       } else if (type === 'message/complete' || type === 'assistant/message') {
-        const full = extractMessageText(data?.content ?? data?.text)
+        const full = extractMessageText(data?.message?.content ?? data?.content ?? data?.text)
         if (full.trim()) {
-          messages.push({ role: 'assistant', text: full.trim(), at: ev?.at || null })
+          messages.push({ role: 'assistant', text: full.trim(), at: ev?.time ?? ev?.at ?? null })
           currentAssistant = ''
         }
       } else if (type === 'turn/end') {
         inTurn = false
         if (currentAssistant.trim()) {
-          messages.push({ role: 'assistant', text: currentAssistant.trim(), at: ev?.at || null })
+          messages.push({ role: 'assistant', text: currentAssistant.trim(), at: ev?.time ?? ev?.at ?? null })
           currentAssistant = ''
         }
       }
@@ -1340,8 +1346,9 @@ function sessionFailure(history) {
 function assertRegisteredAcpProvider(runtime, providerId) {
   const option = acpProviderOption(providerId)
   if (!option) throw new Error(`未知的 ACP 执行 Agent：${providerId}`)
-  const subagents = runtimeService(runtime, 'subagents')
-  if (!subagents?.getProvider?.(option.id)) throw new Error(`ACP Provider 未注册：${option.id}`)
+  const acp = acpService(runtime)
+  if (!acp) throw new Error('外部 Agent 服务不可用，请检查 dsh-pangea-acp 插件')
+  if (!acp.getProvider?.(option.id)) throw new Error(`ACP Provider 未注册：${option.id}`)
   return option
 }
 
@@ -1393,8 +1400,18 @@ async function reconcileTaskLaunches(api, tasks, taskItems, launchLogs, runtime,
   }
 }
 
-function jobOwner(runtime, task) {
-  return runtimeService(runtime, 'agents')?.get?.(task.owner_session_id)
+function jobOwner(task) {
+  if (!task.owner_session_id) throw new Error('原 ACP Job 所有者不可用，停止尚未确认')
+  return task.owner_session_id
+}
+
+function readJobOutput(jobs, id, owner) {
+  const update = jobs?.read?.(id, owner)
+  if (!update) return
+  return {
+    snapshot: update.job ?? update.snapshot,
+    text: update.chunks?.map(chunk => chunk.text).join('') ?? update.text ?? '',
+  }
 }
 
 export async function faultInjectionRouteHandler(req, res, service, runtime, { readRun = summarizeRun, resolveRoot = verificationDataRoot } = {}) {
@@ -1678,7 +1695,7 @@ function readJobSnapshot(runtime, task) {
   if (!task?.job_id) return null
   const jobs = runtimeService(runtime, 'jobs')
   if (!jobs?.get) return null
-  const owner = jobOwner(runtime, task)
+  const owner = jobOwner(task)
   let snapshot
   try { snapshot = jobs.get(task.job_id, owner) }
   catch (error) {
@@ -1946,7 +1963,7 @@ async function stopTaskExecution({ api, tasks, task, launchLocks, launchLogs, ru
   if (task.job_id) {
     try {
       const jobs = runtimeService(runtime, 'jobs')
-      const owner = jobOwner(runtime, task)
+      const owner = jobOwner(task)
       const job = await readStopJob(runtime, task)
       if (job) {
         const issue = jobIdentityIssue(task, job)
@@ -2077,7 +2094,7 @@ async function waitForTaskStop(operation, tasks, taskId) {
 
 async function settleAcpTask(runtime, tasks, launchLogs, snapshot, owner, runner = runPangea, readSnapshot = companionSnapshot) {
   if (snapshot?.kind !== 'subagent') return null
-  const ownerSessionId = typeof owner?.id === 'string' ? owner.id : typeof owner?.session_id === 'string' ? owner.session_id : null
+  const ownerSessionId = typeof owner === 'string' ? owner : typeof owner?.id === 'string' ? owner.id : typeof owner?.session_id === 'string' ? owner.session_id : null
   const lookup = {
     ...(ownerSessionId ? { ownerSessionId } : {}),
     ...(Number.isFinite(snapshot?.startedAt) ? { jobStartedAt: snapshot.startedAt } : {}),
@@ -2094,7 +2111,7 @@ async function settleAcpTask(runtime, tasks, launchLogs, snapshot, owner, runner
   }, snapshot.id)
   let output = ''
   try {
-    output = runtimeService(runtime, 'jobs')?.read?.(snapshot.id, owner)?.text ?? ''
+    output = readJobOutput(runtimeService(runtime, 'jobs'), snapshot.id, ownerSessionId)?.text ?? ''
   } catch { /* terminal state remains authoritative even if final output cannot be read */ }
   if (output) await tasks.recordJobActivity(reference, output)
   let outcome = snapshot
@@ -2150,17 +2167,31 @@ async function settleAcpTask(runtime, tasks, launchLogs, snapshot, owner, runner
   return tasks.settleJob(reference, outcome)
 }
 
+// Boot only resumes an exact running attempt. Unlike a workbench GET this
+// must not reconcile unrelated tasks, nor reinterpret a user stop as a crash.
+function checkCrashAttempt(task, expected, interrupted = false) {
+  const fields = ['attempt_id', 'job_id', 'owner_session_id', 'runtime_instance_id',
+    'host_process_id', 'job_started_at', 'provider', 'run_id', 'agent_model']
+  if (!expected || fields.some(key => !task[key] || task[key] !== expected[key])
+    || task.workflow_version !== 'source-first-v1' || task.runtime_instance_id === hostInstanceId
+    || task.stop_operation || task.stop_confirmed_at != null || task.deleted_at != null
+    || (interrupted ? task.status !== 'failed' || task.execution_status !== 'interrupted' || task.launch_error_code !== 'ACP_JOB_LOST'
+      : task.status !== 'running' || task.execution_status !== 'running')) {
+    throw new Error('原执行身份或状态已变化，已取消自动恢复')
+  }
+}
+
 async function reconcileAcpJobs(runtime, tasks, taskItems, launchLogs) {
   for (const task of taskItems) {
     if (!task.job_id || !['starting', 'running', 'stopping'].includes(task.execution_status)) continue
     let snapshot
     try {
-      const owner = jobOwner(runtime, task)
+      const owner = jobOwner(task)
       const jobs = runtimeService(runtime, 'jobs')
       snapshot = readJobSnapshot(runtime, task)
       const identityIssue = jobIdentityIssue(task, snapshot)
       if (identityIssue) throw new Error(identityIssue)
-      const update = jobs?.read?.(task.job_id, owner)
+      const update = readJobOutput(jobs, task.job_id, owner)
       if (update?.snapshot) {
         const updateIdentityIssue = jobIdentityIssue(task, update.snapshot)
         if (updateIdentityIssue) throw new Error(updateIdentityIssue)
@@ -2191,7 +2222,7 @@ async function reconcileAcpJobs(runtime, tasks, taskItems, launchLogs) {
       continue
     }
     if (snapshot && ['completed', 'killed', 'failed'].includes(snapshot.status)) {
-      await settleAcpTask(runtime, tasks, launchLogs, snapshot, jobOwner(runtime, task))
+      await settleAcpTask(runtime, tasks, launchLogs, snapshot, jobOwner(task))
     }
   }
 }
@@ -2301,7 +2332,7 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
         tasks: { items: taskItems, total: taskItems.length },
         acp_providers: acpProviderOptions().map(provider => ({
           ...provider,
-          registered: Boolean(runtimeService(runtime, 'subagents')?.getProvider?.(provider.id)),
+          registered: Boolean(acpService(runtime)?.getProvider?.(provider.id)),
         })),
         selected_task_id: selectedTask?.task_id ?? null,
         acp_job: acpJob,
@@ -2436,7 +2467,7 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
     }
     if (body.action === 'task-start') {
       if (repositoryOperationsBusy()) throw new Error('仓库正在导入或修改，请完成后再启动分析')
-      const task = requireWorkspaceTask(await tasks.get(body.task_id), cwd, body.task_id)
+      let task = requireWorkspaceTask(await tasks.get(body.task_id), cwd, body.task_id)
       if ((task.incremental_request || task.flow_baseline || task.related_repositories?.length) && actionDataRoot != null
         && !sameDirectoryEntity(dataRootFor(workspaceRoot(cwd), actionDataRoot), task.data_root)) {
         if (task.related_repositories?.length) throw new Error('必须使用选择关联源码仓时的数据目录')
@@ -2446,11 +2477,39 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
       requireExternalAnalysisProvider(task.provider)
       if (Object.hasOwn(body, 'provider_id') && body.provider_id !== task.provider) throw new Error('任务执行 Agent 已冻结，请重新选择模型并新建分析')
       if (resume && task.run_id && !task.agent_model?.trim()) throw new Error('历史任务未固定模型，无法确认原执行模型；已保留结果，请选择外部 Agent 和具体模型新建分析')
+      const crash = Object.hasOwn(body, 'resume_after_crash')
+      if (crash) {
+        checkCrashAttempt(task, body.resume_after_crash)
+        assertRegisteredAcpProvider(runtime, task.provider)
+        const saved = await readAcpBindings(task.data_root, task.run_id)
+        const proof = await inspectSourceFirstAcpRecovery({ dataRoot: task.data_root, runId: task.run_id })
+        task = requireWorkspaceTask(await tasks.get(body.task_id), cwd, body.task_id)
+        checkCrashAttempt(task, body.resume_after_crash)
+        const state = taskOperationState(tasks)
+        if (!resume || task.workspace !== cwd || task.data_root !== actionDataRoot
+          || !proof.can_resume || !saved?.owner?.active || saved.owner.pid !== task.host_process_id
+          || saved.owner.attempt_id !== task.attempt_id
+          || processPresence(task.host_process_id) !== 'absent' || !runtimeService(runtime, 'jobs')?.get
+          || readJobSnapshot(runtime, task) || launchLocks.has(task.task_id)
+          || state.stops.has(task.task_id) || state.deletions.has(task.task_id)) {
+          throw new Error('无法确认原执行已退出，已取消自动恢复')
+        }
+        // Publish the loss before awaiting diagnostics. A stop received while
+        // the log is being written must win the final check before launch.
+        const message = '原宿主已退出，ACP Job 已丢失，旧执行已确认静止'
+        task = await tasks.markInterrupted(task.task_id, message)
+        await appendLaunchSafe(launchLogs, task.task_id, {
+          stage: 'acp_job_reconcile', status: 'error', job_id: task.job_id, attempt_id: task.attempt_id,
+          error_code: 'ACP_JOB_LOST', error: message,
+        })
+        checkCrashAttempt(task, body.resume_after_crash, true)
+      }
       const resumeEligibility = await assessTaskResumeEligibility(runtime, task)
       if (task.run_id && !resume) throw new Error('task already has a Run; use resume to continue it')
       if (resume && !task.run_id) throw new Error('没有可继续的 Run')
       if (resume && !resumeEligibility.can_resume) throw new Error(resumeEligibility.resume_blocked_reason)
       const latest = requireWorkspaceTask(await tasks.get(body.task_id), cwd, body.task_id)
+      if (crash) checkCrashAttempt(latest, body.resume_after_crash, true)
       if (latest.attempt_id !== task.attempt_id || latest.execution_status !== task.execution_status) throw new Error('任务执行状态已变化，请刷新后重试')
       const operationState = taskOperationState(tasks)
       if (operationState.stops.has(task.task_id) || operationState.deletions.has(task.task_id)) throw new Error('任务正在停止或删除，请等待操作完成')
@@ -2617,9 +2676,9 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
       // admission first. Cancel exact workers before rendering the saved revision.
       await stopAnalysisRun({ cwd, dataRoot: task.data_root, runId: task.run_id, runner })
       await stopSourceFirstAcpRun({ dataRoot: task.data_root, runId: task.run_id })
-      interruptSourceFirstChildren({ dataRoot: task.data_root, runId: task.run_id })
+      await interruptSourceFirstChildren({ dataRoot: task.data_root, runId: task.run_id })
       if (task.job_id) {
-        const owner = jobOwner(runtime, task)
+        const owner = jobOwner(task)
         const jobs = runtimeService(runtime, 'jobs')
         const issue = jobIdentityIssue(task, jobs?.get?.(task.job_id, owner))
         if (issue) throw new Error(issue)
@@ -2743,13 +2802,17 @@ export async function acpSettingsRouteHandler(req, res, settings, runtime) {
   if (!sameOriginBrowserRequest(req)) return json(res, 403, { status: 'error', error: 'same-origin-browser-request-required' })
   try {
     if (req.method === 'GET') {
-      const config = await settings.read()
+      const providers = acpProviderOptions()
+      // An isolated host with unreadable runtime settings stays available for
+      // repair. Do not re-parse the damaged file or echo its contents here.
+      const repair = providers.every(p => !p.available && p.resolution_status === 'invalid_settings')
+      const config = repair ? {version:1, providers:{}} : await settings.read()
       return json(res, 200, {
         status: 'ok',
         config,
-        providers: acpProviderOptions().map(provider => ({
+        providers: providers.map(provider => ({
           ...provider,
-          registered: Boolean(runtimeService(runtime, 'subagents')?.getProvider?.(provider.id)),
+          registered: Boolean(acpService(runtime)?.getProvider?.(provider.id)),
         })),
       })
     }
@@ -2766,7 +2829,7 @@ export async function acpSettingsRouteHandler(req, res, settings, runtime) {
       }
       if (body.action === 'test') {
         const checks = acpProviderOptions().map(provider => {
-          const registered = Boolean(runtimeService(runtime, 'subagents')?.getProvider?.(provider.id))
+          const registered = Boolean(acpService(runtime)?.getProvider?.(provider.id))
           const reasons = []
           if (!provider.available) reasons.push(provider.resolution_error ?? '启动命令不可用')
           if (!registered) reasons.push('Provider 未注册')
@@ -3066,6 +3129,7 @@ export async function isDiscussionSession(tasks, sessionId) {
 }
 
 export function apply(ctx, config = {}) {
+  const api = dshControllers(ctx)
   const budget = config?.injectionBudget
   const faultInjection = new FaultInjectionService({
     budget,
@@ -3107,7 +3171,7 @@ export function apply(ctx, config = {}) {
       ['starting', 'running', 'stopping'].includes(task.execution_status)
       || ['preparing', 'running', 'needs_attention'].includes(task.status))
     const results = await Promise.allSettled(pending.map(task => requestTaskStop({
-      api: ctx.apiProxy, tasks, task, launchLocks, launchLogs, runtime: ctx, runner: runPangea,
+      api, tasks, task, launchLocks, launchLogs, runtime: ctx, runner: runPangea,
     })))
     await sshMcp.dispose()
     await liveVerification.dispose()
@@ -3173,9 +3237,15 @@ export function apply(ctx, config = {}) {
   const disposeAcpSettingsRoute = ctx.webServer.register({ kind: 'exact', path: ACP_SETTINGS_API_PATH, handler: (req, res) => acpSettingsRouteHandler(req, res, acpSettings, ctx) })
   const jobs = ctx.jobs ?? ctx.get?.('jobs')
   const disposeJobController = jobs?.attachController?.('pangea-companion')
-  const disposeJobDone = jobs?.onJobDone?.((snapshot, owner) => settleAcpTask(ctx, tasks, launchLogs, snapshot, owner).catch(() => undefined))
+  const disposeJobDone = jobs?.events?.subscribe({ owners: 'scope' }, event => {
+    if (event.type === 'settled' && event.job.owner) {
+      void settleAcpTask(ctx, tasks, launchLogs, event.job, event.job.owner).catch(error => {
+        ctx.logger?.warn?.('PANGEA Job 收尾失败 ' + event.job.id + ': ' + error.message)
+      })
+    }
+  })
   const disposeArchitectureRoute = ctx.webServer.register({ kind: 'exact', path: '/api/pangea-companion/architecture-artifact', handler: (req, res) => architectureArtifactRoute(req, res, tasks) })
-  const disposeWorkbenchRoute = ctx.webServer.register({ kind: 'exact', path: WORKBENCH_API_PATH, handler: (req, res) => workbenchRouteHandler(req, res, ctx.apiProxy, tasks, launchLocks, launchLogs, ctx, monitor) })
+  const disposeWorkbenchRoute = ctx.webServer.register({ kind: 'exact', path: WORKBENCH_API_PATH, handler: (req, res) => workbenchRouteHandler(req, res, api, tasks, launchLocks, launchLogs, ctx, monitor) })
   const disposeRepositoryRoute = ctx.webServer.register({ kind: 'exact', path: REPOSITORY_API_PATH, handler: (req, res) => {
     if (req.method === 'POST') {
       try { updateAdmission(ctx)?.assertOpen() } catch (error) { return json(res, 409, { status: 'error', error: error.message }) }

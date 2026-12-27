@@ -1,6 +1,7 @@
 import { writeFileSync } from 'node:fs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { sessionControllers } from './fixtures/native-session-controllers.mjs'
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -1197,13 +1198,12 @@ test('ACP delivery failure persists redacted executor evidence in task.json with
   const home = process.env.DSH_HOME
   process.env.DSH_HOME = path.join(f.root, 'dsh')
   t.after(() => { if (home === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = home })
-  const ok = value => ({ result: { ok: true, value } })
   const provider = { discoverModels: async () => ({ models: [{ id: f.input.agent_model }] }) }
   let launches = 0
   const runtime = {
     agents: { get: () => ({ session: { header: { cwd: f.root } } }) },
-    apiProxy: { sessions: { create: async () => ok({ sessionId: 'owner' }), rename: async () => ok({}) } },
-    subagents: {
+    ...sessionControllers(f.root, () => 'owner'),
+    pangeaAcp: {
       getProvider: () => provider,
       start: async (_, { onSessionEvent }) => {
         const crash = ++launches === 1

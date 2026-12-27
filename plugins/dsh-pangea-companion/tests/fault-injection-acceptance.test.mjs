@@ -477,7 +477,7 @@ test('createInjectionGenerator interrupts runaway exploration on softToolCalls, 
   const runtime = {
     apiProxy: {},
     agents: { get: () => ({ id: 'parent-session' }) },
-    subagents: {
+    pangeaAcp: {
       start: async (_providerId, req) => {
         req.onSessionEvent({ type: 'turn_start' })
         let step = 0

@@ -248,55 +248,33 @@ test('assistant groups multiple related cases into the reachable case list', asy
   assert.deepEqual(calls, [['cases', '']])
 })
 
-function fakeSidebar() {
-  const tabs = new Map([
-    ['editor', { id: 'editor', order: 10 }],
-    ['git', { id: 'git', order: 20 }],
-    ['subagent', { id: 'subagent', order: 30 }],
-    ['terminal', { id: 'terminal', order: 40 }],
-    ['browser', { id: 'browser', order: 50 }],
-  ])
-  const opened = []
-  const closed = []
-  const activated = []
-  const updated = []
-  const registryListeners = new Set()
-  const stateListeners = new Set()
-  let state = { splits: { tabs: [] }, bottomSplits: { tabs: [] } }
-  let sessionId = 'session-1'
-  const notifyState = () => { for (const listener of stateListeners) listener() }
-  const activate = (tree, id) => Array.isArray(tree?.tabs) && tree.tabs.some(tab => tab.id === id)
-    ? { ...tree, active: id }
-    : tree
+
+function nativeHost() {
+  const opened = [], resources = [], panels = [], registrations = new Map()
+  const listeners = new Set()
+  let currentKey = 'session-1'
+  const current = {
+    getSnapshot: () => ({ key: currentKey }),
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+  }
   return {
-    tabs, opened, closed, activated, updated,
-    setState(value) { state = value; notifyState() },
-    setSession(value) { sessionId = value; notifyState() },
-    getTab(id) { return tabs.get(id) },
-    registerTab(tab) {
-      if (tabs.has(tab.id)) throw new Error(`duplicate ${tab.id}`)
-      tabs.set(tab.id, tab)
-      for (const listener of registryListeners) listener()
-      return () => { tabs.delete(tab.id); for (const listener of registryListeners) listener() }
+    opened, resources, panels, registrations,
+    uiSession: { adapter: { current } },
+    sessions: { list: { getSnapshot: () => ({ byId:{ 'session-1':{cwd:'/a'}, 'session-2':{cwd:'/b'} } }), subscribe: () => () => {} } },
+    workspaces: { list: { getSnapshot: () => ({items:[]}), subscribe: () => () => {} } },
+    uiWorkspace: { openSession(id) { currentKey = id; opened.push(id); for (const fn of listeners) fn() } },
+    layout: { panelInfo: { getSnapshot: () => ({ activePanelId: panels.at(-1) ?? null }) }, selectPanel(id) { panels.push(id) } },
+    sidebarRightTabs: { get: kind => ['files','terminal','browser'].includes(kind) && { kind }, subscribe: () => () => {} },
+    sidebarRight: {
+      mounted: { getSnapshot: () => currentKey },
+      openTab: kind => resources.push(kind), openResource: uri => resources.push(uri),
     },
-    openTab(seed, scope) { opened.push({ seed, scope }) },
-    updateTab(id, patch) { updated.push({ id, patch }) },
-    activateTab(id, scope) {
-      activated.push({ id, scope })
-      state = { ...state, splits: activate(state.splits, id), bottomSplits: activate(state.bottomSplits, id) }
-      notifyState()
+    slots: {
+      register(options, component) { registrations.set(options.name, { options, component }); return () => registrations.delete(options.name) },
+      inject(name, mount) { const result = mount(); if (result?.next) Array.from(result) },
     },
-    openFile(scope, filePath, title) { opened.push({ scope, filePath, title }) },
-    closeTab(id, scope) {
-      closed.push({ id, scope })
-      const remove = tree => Array.isArray(tree?.tabs)
-        ? { ...tree, tabs: tree.tabs.filter(tab => tab.id !== id) }
-        : tree
-      state = { ...state, splits: remove(state.splits), bottomSplits: remove(state.bottomSplits) }
-    },
-    getSnapshot() { return { sessionId, state } },
-    subscribe(listener) { registryListeners.add(listener); return () => registryListeners.delete(listener) },
-    subscribeState(listener) { stateListeners.add(listener); return () => stateListeners.delete(listener) },
+    provide(name, value) { this[name] = value },
+    effect(fn) { return fn() },
   }
 }
 
@@ -333,25 +311,22 @@ async function updateSettingsPageHarness(updateStatus, options = {}) {
   if (options.updateBridgeMissing) delete bridge.getUpdateStatus
   const { exported } = await loadClient(react, {
     dshDesktop: options.bridgeMissing ? undefined : bridge,
-    window: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
+    window: { addEventListener() {}, removeEventListener() {}, dispatchEvent(event) { calls.push(event.type) } },
+    Event, queueMicrotask,
     CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options?.detail } },
   })
-  const sidebar = fakeSidebar()
-  let service
-  exported.apply({
-    betterSidebar: sidebar,
-    provide(_name, value) { service = value },
-    effect(factory, label) { return label === 'dsh-pangea: product settings page' ? factory() : () => {} },
-  })
+  const ctx = nativeHost()
+  exported.apply(ctx)
+  const service = ctx.pangea
   const page = service.getPages().find(item => item.id === 'settings')
+  for (const id of ['mcp','skills']) service.registerPage({id,title:id,component:()=>null})
   const text = value => typeof value === 'object' && value !== null
     ? (value.children ?? []).map(text).join('')
     : String(value ?? '')
   const render = () => {
     hookIndex = 0
     effects.length = 0
-    const wrapper = page.component({ scope: { sessionId: 'test-session' }, service })
-    const tree = wrapper.type(wrapper.props)
+    const tree = page.component({ scope: { sessionId: 'test-session' }, service, renderFactorySlot: (name, {id}) => react.createElement('native', {name,id}) })
     const nodes = []
     const visit = value => {
       if (!value || typeof value !== 'object') return
@@ -366,26 +341,26 @@ async function updateSettingsPageHarness(updateStatus, options = {}) {
     await new Promise(resolve => setImmediate(resolve))
     return () => cleanup.forEach(dispose => dispose())
   }
-  return { ...render(), calls, statusReads, state, render, mountEffects }
+  return { ...render(), calls, statusReads, state, render, mountEffects, service }
 }
 
-test('settings overview groups related controls and keeps MCP and Skills independently reachable', async () => {
+test('routes models to the native settings factory and links both integrated management pages', async () => {
   const view = await updateSettingsPageHarness({ phase: 'idle' }, { section: 'general' })
   const groups = view.nodes.filter(node => node.type === 'section' && node.props['aria-label'])
   assert.deepEqual(groups.map(group => [group.props['aria-label'], group.children.map(row => row.props['data-icon'])]), [
     ['执行器和模型', ['Activity', 'Cpu']],
-    ['工具与技能', ['Plug', 'BookOpen']],
+    ['工具与技能', ['Plug']],
     ['版本', ['PackageCheck']],
   ])
-  const select = (nodes, label) => nodes.find(node => node.type === 'button' && node.children.includes(label)).props.onClick()
-  for (const [action, label, section] of [['管理 MCP 服务', 'MCP 服务', 'mcp'], ['管理 Skills', 'Skills 管理', 'skills']]) {
-    select(view.render().nodes, action)
-    const next = view.render()
-    assert.equal(next.nodes.find(node => node.type?.name === 'ExtensionSettings').props.section, section)
-    assert.ok(next.nodes.find(node => node.props['aria-current'] === 'page').children.includes(label))
-    select(next.nodes, '概览')
+  for (const id of ['mcp','skills']) {
+    view.nodes.find(node => node.props['data-pangea-native-extensions'] === id).props.onClick()
+    assert.equal(view.service.activePage({sessionId:'test-session'}).id, id)
   }
   assert.deepEqual(view.calls, [])
+  view.nodes.find(node => node.children.includes('打开模型设置')).props.onClick()
+  const model = view.render().nodes.find(node => node.type === 'native')
+  assert.equal(model.props.name, 'settings.section.view')
+  assert.equal(model.props.id, 'models')
 })
 
 test('intranet update page has no network configuration entry even on older bridges', async () => {
@@ -467,327 +442,258 @@ test('renders the update page from real update bridge states without invented pr
   assert.ok(statusError.nodes.some(node => node.props?.['data-pangea-update-action'] === 'refresh' && node.props.disabled === false))
 })
 
-test('publishes ctx.pangea without registering a wrapper tab', async () => {
-  const { exported, source } = await loadClient()
-  assert.deepEqual(Array.from(exported.inject), ['betterSidebar', 'workspaces', 'sessions'])
-  assert.doesNotMatch(source, /PangeaWorkbench/)
-  const sidebar = fakeSidebar()
-  let provided
-  exported.apply({
-    betterSidebar: sidebar,
-    provide(name, service) { provided = { name, service } },
-    effect(factory) { return factory() },
-  })
-  assert.equal(provided.name, 'pangea')
-  assert.equal(sidebar.tabs.has('dsh-pangea:workbench'), false)
-  assert.equal(sidebar.tabs.has('dsh-pangea:settings'), true)
-  assert.match(source, /'agent-runtime': \{ label: 'Agent Runtime'/)
+
+test('registers matching native slots and waits for the first restored session commit', async () => {
+  const ctx = nativeHost()
+  const { exported, source } = await loadClient({}, { queueMicrotask })
+  assert.doesNotMatch(source, /betterSidebar|ReactDOM.createPortal|__DSH_MODULES__|createExtensionSettings/)
+  ctx.uiWorkspace.openSession(undefined)
+  exported.apply(ctx)
+  assert.equal(ctx.registrations.get('main').options.key, 'pangea')
+  assert.equal(ctx.registrations.has('sidebar.panellist'),false)
+  for (const slot of ['sidebar','shell.leading','conversation.hero.brand.mark','settings.onboarding']) {
+    assert.ok(ctx.registrations.get(slot).options.priority < 0)
+  }
+  assert.equal(ctx.registrations.get('settings.onboarding').options.id, 'welcome-notice')
+  assert.ok(ctx.pangea.getPages().some(p=>p.id === 'settings'))
+  ctx.uiWorkspace.openSession('session-1')
+  assert.deepEqual(ctx.panels, [])
+  await Promise.resolve()
+  assert.deepEqual(ctx.panels, ['pangea'])
+  ctx.layout.selectPanel(null)
+  ctx.uiWorkspace.openSession('session-2')
+  await Promise.resolve()
+  assert.deepEqual(ctx.panels, ['pangea',null])
 })
 
-test('owns a visible product settings page with Desktop update controls', async () => {
-  const { exported, source } = await loadClient()
-  assert.match(source, /data-pangea-settings-page/)
-  assert.match(source, /版本与升级/)
-  assert.match(source, /导入升级包/)
-  assert.match(source, /安装并重启/)
-  assert.match(source, /bridge\.getUpdateStatus\(\)/)
-  assert.match(source, /bridge\.importUpdatePackage\(\)/)
-  assert.match(source, /bridge\.installUpdate\(\)/)
-  assert.match(source, /onClick: \(\) => service\.openPage\(scope, 'settings'\)/)
-
-  const sidebar = fakeSidebar()
-  let service
-  exported.apply({
-    betterSidebar: sidebar,
-    provide(_name, value) { service = value },
-    effect(factory) { return factory() },
-  })
-  assert.equal(service.openPage({ sessionId: 'session-1' }, 'settings'), true)
-  assert.equal(sidebar.opened.at(-1).seed.type, 'dsh-pangea:settings')
+test('respects a selected native panel and ignores transient retained sessions', async () => {
+  const ctx = nativeHost()
+  const { exported } = await loadClient({}, { queueMicrotask })
+  exported.apply(ctx)
+  ctx.uiWorkspace.openSession(undefined)
+  await Promise.resolve()
+  assert.deepEqual(ctx.panels, [])
+  ctx.layout.selectPanel('plugins')
+  ctx.uiWorkspace.openSession('restored')
+  await Promise.resolve()
+  assert.deepEqual(ctx.panels, ['plugins'])
 })
 
-test('bridges the DSH module loader for Better Sidebar lazy terminal chunks', async () => {
-  const { exported, sandbox, requireModule } = await loadClient()
-  const bridge = exported.installModuleSystemBridge(requireModule)
-  assert.equal(await bridge.import('react'), requireModule('react'))
-  assert.equal(sandbox.__DSH_MODULES__, bridge)
-})
-
-test('registers and opens the Desktop-owned PANGEA workspace on first launch', async () => {
-  const { exported } = await loadClient()
-  const calls = []
-  const opened = []
-  let ready = false
-  const productSessions = []
-  const result = await exported.bootstrapProductWorkspace({
-    workspaces: {
-      async create(input) {
-        calls.push(['create', input])
-        return { workspaceId: 'workspace-pangea', sessionIds: ['session-restored'] }
-      },
-      async connectWorkspace(workspaceId) {
-        calls.push(['connect', workspaceId])
-        return 'session-pangea'
-      },
+async function recoveryHost({ startEmpty = false, scheduler } = {}) {
+  const ctx = nativeHost()
+  const reply = Promise.withResolvers()
+  let deadline, requests = 0
+  const events = new EventTarget()
+  const { exported } = await loadClient({}, {
+    __PANGEA_INITIAL_CHAT__: { take() { requests++; return reply.promise } },
+    queueMicrotask,
+    setTimeout(fn, ms) {
+      if (scheduler) return scheduler.set(fn,ms)
+      assert.ok(ms > 0 && ms <= (requests === 0 ? 3000 : 12000))
+      deadline = fn
     },
-    sessions: { open(sessionId) { opened.push(sessionId) } },
-  }, {
-    async productWorkspace() { return 'C:\\Users\\tester\\AppData\\Roaming\\pangea-desktop\\launch-root' },
-    async productWorkspaceReady() { ready = true },
-  }, undefined, sessionId => { productSessions.push(sessionId) })
-
-  assert.equal(result, true)
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ['create', { path: 'C:\\Users\\tester\\AppData\\Roaming\\pangea-desktop\\launch-root' }],
-    ['connect', 'workspace-pangea'],
-  ])
-  assert.deepEqual(opened, ['session-pangea'])
-  assert.deepEqual(productSessions, ['session-restored', 'session-pangea'])
-  assert.equal(ready, true)
-})
-
-test('registers each feature page as one native sidebar tab', async () => {
-  const { exported } = await loadClient()
-  const sidebar = fakeSidebar()
-  const service = exported.createPangeaService(sidebar)
-  const component = () => null
-  const disposeExecution = service.registerPage({ id: 'execution', title: '执行', order: 20, component })
-  service.registerPage({ id: 'analysis', title: '分析', order: 10, component })
-  service.registerPage({ id: 'assets', title: '资产', order: 30, component })
-  assert.deepEqual(Array.from(service.getPages(), page => page.id), ['analysis', 'execution', 'assets'])
-  assert.equal(sidebar.tabs.get('dsh-pangea:analysis').single, true)
-  assert.equal(sidebar.tabs.get('dsh-pangea:execution').title, '执行')
-  assert.throws(() => service.registerPage({ id: 'analysis', title: 'Again', component }), /already registered/)
-  disposeExecution()
-  assert.equal(sidebar.tabs.has('dsh-pangea:execution'), false)
-})
-
-test('omits unavailable pages from the product navigation', async () => {
-  const { exported } = await loadClient()
-  const scope = { sessionId: 'session-1', cwd: '/tmp/project' }
-  assert.equal(exported.pageIsAvailable({ id: 'analysis', available: (_ctx, value) => Boolean(value?.cwd) }, scope), true)
-  assert.equal(exported.pageIsAvailable({ id: 'execution', available: () => false }, scope), false)
-  assert.equal(exported.pageIsAvailable({ id: 'assets' }, scope), true)
-})
-
-test('keeps core product navigation available without a session and names the recent workspace', async () => {
-  const react = {
-    createElement(type, props, ...children) { return { type, props: { ...props, children: children.flat() } } },
-    cloneElement(node, props) { return { ...node, props: { ...node.props, ...props } } },
-    useState(initial) { return [initial, () => {}] },
-    useRef(initial) { return { current: initial } },
-    useCallback(fn) { return fn }, useMemo(fn) { return fn() },
-    useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot() },
-    useEffect() {}, useLayoutEffect() {},
+    clearTimeout(id) { if (scheduler) scheduler.clear(id); else deadline = undefined },
+    addEventListener: (name, fn) => events.addEventListener(name, fn),
+    removeEventListener: (name, fn) => events.removeEventListener(name, fn),
+  })
+  function source(value) {
+    const listeners = new Set()
+    return {
+      value, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+      getSnapshot: () => value,
+      notify() { for (const fn of [...listeners]) fn() },
+    }
   }
-  const { exported } = await loadClient(react)
-  const sidebar = fakeSidebar()
-  const workspaces = { list: {
-    subscribe: () => () => {},
-    getSnapshot: () => ({ items: [{ workspaceId: 'workspace-1', path: 'D:/work/dperf', title: 'dperf-workspace' }], recentWorkspaceId: 'workspace-1' }),
-  } }
-  const service = exported.createPangeaService(sidebar, undefined, workspaces)
-  for (const id of ['workbench', 'analysis', 'assets']) {
-    service.registerPage({ id, title: id, available: () => false, component: () => null })
+  const sessions = ctx.sessions.list = source({
+    phase: 'ready', ids: ['session-1', 'original'],
+    byId: { 'session-1': { id: 'session-1', cwd: '/a' }, original: { id: 'original', cwd: '/a' } },
+  })
+  const spaces = ctx.workspaces.list = source({
+    phase: 'ready', archivedSessionIds: [],
+    items: [{ workspaceId: 'a', path: '/a', sessionIds: ['session-1', 'original'] }],
+  })
+  const panel = source({ activePanelId: null })
+  ctx.layout.panelInfo = panel
+  ctx.layout.selectPanel = id => { ctx.panels.push(id); panel.value.activePanelId = id; panel.notify() }
+  if (startEmpty) ctx.uiWorkspace.openSession(undefined)
+  exported.apply(ctx)
+  if (startEmpty) {
+    await Promise.resolve()
+    assert.equal(requests, 0)
+    ctx.uiWorkspace.openSession('session-1')
+    assert.equal(requests, 0)
+    ctx.opened.length = 0
   }
-  service.registerPage({ id: 'execution', title: '执行', available: () => false, component: () => null })
-  const scope = { sessionId: null, cwd: null }
-  const tab = { id: 'analysis-tab', type: 'dsh-pangea:analysis', meta: {} }
-  sidebar.setState({ splits: { tabs: [tab], active: tab.id }, bottomSplits: { tabs: [] } })
-  const shell = sidebar.getTab(tab.type).component({ scope, tab, visible: true })
-  const rendered = shell.type(shell.props)
-  const nodes = tree => tree && typeof tree === 'object'
-    ? [tree, ...(tree.props?.children ?? []).flatMap(nodes)] : []
-  const navButtons = nodes(rendered).filter(node => node.props?.['data-pangea-nav-button'])
-  assert.deepEqual(navButtons.map(node => node.props.key), ['workbench', 'analysis', 'assets'])
-  const header = rendered.props.children.find(node => node.type?.name === 'ProductHeader')
-  const workspace = nodes(header.type(header.props)).find(node => node.props?.['data-pangea-project'])
-  assert.equal(workspace.props['aria-label'], '当前项目：dperf-workspace')
-  assert.equal(workspace.props.children[1].props.children.join(''), 'dperf-workspace')
-})
-
-test('opens the product workbench once when a session becomes active', async () => {
-  const { exported } = await loadClient()
-  const sidebar = fakeSidebar()
-  const service = exported.createPangeaService(sidebar)
-  service.registerPage({ id: 'workbench', title: '工作台', order: 0, default: true, component: () => null })
-  assert.equal(sidebar.opened.length, 1)
-  assert.equal(sidebar.opened[0].seed.type, 'dsh-pangea:workbench')
-  assert.equal(sidebar.opened[0].scope.sessionId, 'session-1')
-  service.registerPage({ id: 'analysis', title: '分析', order: 10, component: () => null })
-  assert.equal(sidebar.opened.length, 1)
-})
-
-test('product navigation can be explicitly collapsed and expanded without changing the active page', async () => {
-  const states = []
-  let cursor = 0
-  const react = {
-    createElement(type, props, ...children) { return { type, props: { ...props, children: children.flat() } } },
-    cloneElement(node, props) { return { ...node, props: { ...node.props, ...props } } },
-    useState(initial) {
-      const index = cursor++
-      if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial
-      return [states[index], value => { states[index] = typeof value === 'function' ? value(states[index]) : value }]
+  await Promise.resolve()
+  assert.equal(requests, 1)
+  return {
+    ctx, sessions, spaces, events, requests: () => requests, expired: () => !deadline, timeout: () => deadline(),
+    async reply(data = { workspaceId:'a', sessionId:'original', taskId:'task-1' }) {
+      if (data instanceof Error) reply.reject(data)
+      else reply.resolve(data)
+      await new Promise(resolve => setImmediate(resolve))
     },
-    useRef(initial) { return { current: initial } },
-    useCallback(fn) { return fn }, useMemo(fn) { return fn() },
-    useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot() },
-    useEffect() {}, useLayoutEffect() {},
   }
-  const { exported } = await loadClient(react)
-  const sidebar = fakeSidebar()
-  const service = exported.createPangeaService(sidebar)
-  service.registerPage({ id: 'analysis', title: '分析', component: () => null })
-  const scope = { sessionId: 'session-1', cwd: '/tmp/project' }
-  const tab = { id: 'analysis-tab', type: 'dsh-pangea:analysis', meta: {} }
-  sidebar.setState({ splits: { tabs: [tab], active: tab.id }, bottomSplits: { tabs: [] } })
-  const shell = sidebar.getTab(tab.type).component({ scope, tab, visible: true })
-  const nodes = tree => tree && typeof tree === 'object'
-    ? [tree, ...(tree.props?.children ?? []).flatMap(nodes)] : []
-  const render = () => { cursor = 0; return shell.type(shell.props) }
-  let rendered = render()
-  const toggle = () => nodes(rendered).find(node => node.props?.['data-pangea-nav-toggle'])
-  assert.equal(rendered.props['data-pangea-nav-collapsed'], 'false')
-  assert.equal(toggle().props['aria-expanded'], true)
-  toggle().props.onClick()
-  rendered = render()
-  assert.equal(rendered.props['data-pangea-nav-collapsed'], 'true')
-  assert.equal(toggle().props['aria-label'], '展开导航')
-  assert.equal(nodes(rendered).find(node => node.props?.['data-pangea-nav-button'])?.props['aria-current'], 'page')
-  service.registerPage({ id: 'environments', title: 'Devices', component: () => null })
-  const devices = nodes(render()).find(node => node.props?.['aria-label'] === '环境管理')
-  assert.equal(devices.props.title, '环境管理')
-  assert.equal(nodes(devices).filter(node => node.type === 'rect').length, 2, 'rack icon stays visible in collapsed navigation')
-  devices.props.onClick()
-  assert.equal(sidebar.opened.at(-1).seed.type, 'dsh-pangea:environments')
-  assert.equal(service.getLiveVerificationDraft().requestId, 0)
-  service.registerPage({ id: 'assets', title: '资产', component: () => null })
-  const assetTab = { id: 'asset-tab', type: 'dsh-pangea:assets', meta: {} }
-  const assetShell = sidebar.getTab(assetTab.type).component({ scope, tab: assetTab, visible: true })
-  cursor = 0
-  assert.equal(assetShell.type(assetShell.props).props['data-pangea-nav-collapsed'], 'true', 'new native pages inherit the navigation width')
-  toggle().props.onClick()
-  rendered = render()
-  assert.equal(rendered.props['data-pangea-nav-collapsed'], 'false')
-  assert.equal(toggle().props['aria-label'], '收起导航')
+}
+
+test('transient native retain followed by an empty selection leaves the real startup pending', async () => {
+  const ctx = nativeHost()
+  const { exported } = await loadClient({}, { queueMicrotask })
+  exported.apply(ctx)
+  ctx.uiWorkspace.openSession(undefined)
+  await Promise.resolve()
+  assert.deepEqual(ctx.panels, [])
+  ctx.uiWorkspace.openSession('session-1')
+  await Promise.resolve()
+  assert.deepEqual(ctx.panels, ['pangea'])
 })
 
-test('shows PANGEA pages first, removes source control, and keeps terminal visible', async () => {
-  const { exported } = await loadClient()
-  const sidebar = fakeSidebar()
-  const service = exported.createPangeaService(sidebar)
-  const component = () => null
-  service.registerPage({ id: 'analysis', title: '分析', order: 10, component })
-  service.registerPage({ id: 'execution', title: '执行', order: 20, component })
-  service.registerPage({ id: 'assets', title: '资产', order: 30, component })
-  assert.equal(sidebar.tabs.get('git').hidden, true)
-  assert.equal(sidebar.tabs.get('terminal').hidden, false)
-  assert.equal(sidebar.tabs.get('terminal').order, 40)
-  assert.equal(sidebar.tabs.get('terminal').available, undefined)
-  assert.equal(sidebar.tabs.get('editor').order, 40)
-  assert.equal(sidebar.tabs.get('subagent').order, 50)
-  assert.equal(sidebar.tabs.get('browser').order, 60)
+test('manual input before the first native commit cancels the initial discussion request', async () => {
+  for (const mode of ['keydown', 'pointerdown', 'session']) {
+    const ctx = nativeHost()
+    let requests = 0
+    const events = new EventTarget()
+    const { exported } = await loadClient({}, {
+      queueMicrotask, setTimeout, clearTimeout,
+      __PANGEA_INITIAL_CHAT__: { async take() { requests++; return null } },
+      addEventListener: (name, fn) => events.addEventListener(name, fn),
+      removeEventListener: (name, fn) => events.removeEventListener(name, fn),
+    })
+    exported.apply(ctx)
+    if (mode === 'session') ctx.uiWorkspace.openSession('manual')
+    else events.dispatchEvent(new Event(mode))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(requests, 0)
+    assert.deepEqual(ctx.panels, [])
+  }
 })
 
-test('cleans Git, diff, and removed feature tabs while retaining the workbench', async () => {
-  const { exported } = await loadClient()
-  const sidebar = fakeSidebar()
-  sidebar.setState({
-    splits: { tabs: [
-      { id: 'git', type: 'git' },
-      { id: 'diff:1', type: 'diff' },
-      { id: 'old-shell', type: 'dsh-pangea:workbench' },
-      { id: 'removed', type: 'dsh-pangea:removed' },
-    ] },
-    bottomSplits: { tabs: [{ id: 'terminal:1', type: 'terminal' }] },
-  })
-  const service = exported.createPangeaService(sidebar)
-  service.registerPage({ id: 'analysis', title: '分析', component: () => null })
-  assert.deepEqual(sidebar.closed.map(item => item.id), ['git', 'diff:1', 'removed'])
+test('a slow native catalog outlives the IPC timer without stealing manual focus', async () => {
+  for (const userInput of [false, true]) {
+    let now=0, next=0
+    const tasks = new Map()
+    const scheduler = {
+      set(fn,delay) { tasks.set(++next,{fn,at:now+delay}); return next },
+      clear(id) { tasks.delete(id) },
+      advance(ms) { now+=ms; for (const [id,t] of tasks) if (t.at<=now) { tasks.delete(id); t.fn() } },
+    }
+    const h = await recoveryHost({scheduler})
+    h.sessions.value.phase = 'pending'
+    scheduler.advance(1400)
+    await h.reply()
+    scheduler.advance(3400)
+    if (userInput) h.events.dispatchEvent(new Event('pointerdown'))
+    h.sessions.value.phase = 'ready'
+    h.sessions.notify()
+    assert.deepEqual(h.ctx.opened,userInput ? [] : ['original'])
+    assert.deepEqual(h.ctx.panels,[])
+    assert.equal(tasks.size,0)
+  }
 })
 
-test('forwards page and file opens through Better Sidebar', async () => {
-  const { exported } = await loadClient()
-  const sidebar = fakeSidebar()
-  const service = exported.createPangeaService(sidebar)
-  service.registerPage({ id: 'assets', title: '资产', component: () => null })
-  const scope = { sessionId: 'session-1', cwd: '/tmp/project' }
-  assert.equal(service.openPage(scope, 'assets'), true)
-  assert.equal(service.openPage(scope, 'missing'), false)
-  assert.equal(service.openFile(scope, '/tmp/report.md', 'Report'), true)
-  assert.equal(sidebar.opened[0].seed.type, 'dsh-pangea:assets')
-  assert.equal(sidebar.opened[0].scope, scope)
-  assert.equal(sidebar.opened[1].filePath, '/tmp/report.md')
+test('opens only the recovered native discussion after both catalogs arrive', async () => {
+  const h = await recoveryHost({ startEmpty: true })
+  const { ctx, sessions, spaces } = h
+  spaces.value.phase = 'pending'
+  sessions.value.ids.pop()
+  await h.reply()
+  spaces.value.phase = 'ready'
+  spaces.notify()
+  assert.deepEqual(ctx.opened, []) // A retained byId row is not a Host list entry.
+  sessions.value.ids.push('original')
+  sessions.notify()
+  assert.deepEqual(ctx.opened, ['original'])
+  assert.deepEqual(ctx.panels, [])
+  assert.equal(ctx.pangea.getSelectedTaskId(), 'task-1')
+  assert.equal(h.expired(), true)
+  ctx.uiWorkspace.openSession('session-1')
+  sessions.notify()
+  assert.deepEqual(ctx.opened, ['original', 'session-1'])
+  assert.equal(h.requests(), 1)
 })
 
-test('activates an existing PANGEA page instead of reopening it', async () => {
-  const { exported } = await loadClient()
-  const sidebar = fakeSidebar()
-  const service = exported.createPangeaService(sidebar)
-  service.registerPage({ id: 'assets', title: '资产', component: () => null })
-  sidebar.setState({
-    splits: { active: 'editor:1', tabs: [{ id: 'assets:1', type: 'dsh-pangea:assets' }, { id: 'editor:1', type: 'editor' }] },
-    bottomSplits: { tabs: [] },
-  })
-  assert.equal(service.openPage({ sessionId: 'session-1' }, 'assets'), true)
-  assert.deepEqual(sidebar.activated.map(item => item.id), ['assets:1'])
-  assert.equal(sidebar.opened.length, 0)
+test('invalid or unavailable recovery falls back to the workbench without opening another session', async () => {
+  for (const mode of ['wrong-space','archive','subagent','cwd','missing','timeout','absent','error','open-failed']) {
+    const { ctx, sessions, spaces, reply, timeout } = await recoveryHost()
+    if (mode === 'wrong-space') spaces.value.items[0].workspaceId = 'b'
+    if (mode === 'archive') spaces.value.archivedSessionIds.push('original')
+    if (mode === 'subagent') sessions.value.byId.original.origin = 'subagent'
+    if (mode === 'cwd') sessions.value.byId.original.cwd = '/elsewhere'
+    if (mode === 'missing') sessions.value.ids.pop()
+    if (mode === 'timeout') timeout()
+    if (mode === 'open-failed') ctx.uiWorkspace.openSession = () => { throw Error('missing') }
+    await reply(mode === 'absent' ? null : mode === 'error' ? Error('unavailable') : undefined)
+    if (mode === 'missing') timeout()
+    assert.deepEqual(ctx.panels, ['pangea'], mode)
+    assert.deepEqual(ctx.opened, [], mode)
+    assert.equal(ctx.pangea.getSelectedTaskId(), undefined, mode)
+  }
 })
 
-test('restores the last PANGEA page only for registered Desktop product sessions', async () => {
-  const { exported } = await loadClient()
-  const sidebar = fakeSidebar()
-  const service = exported.createPangeaService(sidebar)
-  service.registerPage({ id: 'workbench', title: '工作台', default: true, component: () => null })
-  service.registerPage({ id: 'analysis', title: '分析', component: () => null })
-  sidebar.setState({
-    splits: { active: 'analysis:1', tabs: [{ id: 'analysis:1', type: 'dsh-pangea:analysis' }, { id: 'editor:1', type: 'editor' }] },
-    bottomSplits: { tabs: [] },
-  })
-  service.registerProductSession('session-1')
-  sidebar.setState({
-    splits: { active: 'editor:1', tabs: [{ id: 'analysis:1', type: 'dsh-pangea:analysis' }, { id: 'editor:1', type: 'editor' }] },
-    bottomSplits: { tabs: [] },
-  })
-  assert.equal(sidebar.activated.at(-1).id, 'analysis:1')
-
-  sidebar.setSession('ordinary-session')
-  const activationCount = sidebar.activated.length
-  sidebar.setState({
-    splits: { active: 'editor:1', tabs: [{ id: 'analysis:1', type: 'dsh-pangea:analysis' }, { id: 'editor:1', type: 'editor' }] },
-    bottomSplits: { tabs: [] },
-  })
-  assert.equal(sidebar.activated.length, activationCount)
+test('late recovery never takes focus from a user action, even after returning to the same panel', async () => {
+  for (const mode of ['session','panel','keydown','pointerdown']) {
+    const { ctx, events, reply, expired } = await recoveryHost()
+    if (mode === 'session') ctx.uiWorkspace.openSession('manual')
+    else if (mode === 'panel') { ctx.layout.selectPanel('plugins'); ctx.layout.selectPanel(null) }
+    else events.dispatchEvent(new Event(mode))
+    await reply()
+    assert.equal(expired(), true)
+    assert.deepEqual(ctx.opened, mode === 'session' ? ['manual'] : [])
+    assert.deepEqual(ctx.panels, mode === 'panel' ? ['plugins', null] : [])
+    assert.equal(ctx.pangea.getSelectedTaskId(), undefined)
+  }
 })
 
-test('new analysis sessions restore their requested page on the first sidebar snapshot', async () => {
+test('uses the workspace matching a child or parent session without guessing an unrelated project', async () => {
   const { exported } = await loadClient()
-  const sidebar = fakeSidebar()
-  const service = exported.createPangeaService(sidebar)
-  service.registerPage({ id: 'home', title: '工作台', default: true, component: () => null })
-  service.registerPage({ id: 'analysis', title: '分析', component: () => null })
-  service.registerProductSession('new-analysis', 'analysis')
-  sidebar.opened.length = 0
-  sidebar.setSession('new-analysis')
-  assert.equal(sidebar.opened.length, 1)
-  assert.equal(sidebar.opened[0].seed.type, 'dsh-pangea:analysis')
-  assert.equal(sidebar.opened[0].scope.sessionId, 'new-analysis')
+  const sessions = { byId: { child: { parentId: 'root' }, loop: { parentId: 'loop' }, root: {} } }
+  const workspaces = { items: [{ sessionIds: ['root'], workspaceId:'w', path:'/work' }] }
+  const scope = exported.productScope('child',sessions,workspaces)
+  assert.equal(scope.cwd,'/work')
+  assert.equal(scope.sessionId,'child')
+  assert.equal(scope.workspaceId,'w')
+  assert.equal(exported.productScope('loop',sessions,workspaces),null)
+  assert.equal(exported.productScope('other',sessions,workspaces),null)
 })
 
-test('opening a page in another session never activates a tab belonging to the current session', async () => {
-  const { exported } = await loadClient()
-  const sidebar = fakeSidebar()
-  const service = exported.createPangeaService(sidebar)
-  service.registerPage({ id: 'analysis', title: '分析', component: () => null })
-  sidebar.setState({ splits: { active: 'analysis:old', tabs: [{ id: 'analysis:old', type: 'dsh-pangea:analysis' }] }, bottomSplits: { tabs: [] } })
-  service.openPage({ sessionId: 'new-analysis' }, 'analysis')
-  assert.equal(sidebar.activated.length, 0)
-  assert.equal(sidebar.opened[0].scope.sessionId, 'new-analysis')
+test('maintains one page registry with per-session navigation and removes stale selections', async () => {
+  const ctx = nativeHost(), { exported } = await loadClient()
+  const service = exported.createPangeaService(ctx)
+  const page = { id:'workbench', title:'工作台', component:()=>null, default:true }
+  service.registerPage(page)
+  const dispose = service.registerPage({...page,default:false,id:'assets'})
+  service.registerPage({...page,default:false,id:'disabled',available:()=>false})
+  assert.throws(() => service.registerPage(page), /already registered/)
+  assert.throws(() => service.registerPage({...page,id:'duplicate'}), /default page/)
+  const scope = {sessionId:'other'}
+  assert.equal(service.openPage(scope,'disabled'),false)
+  assert.equal(service.openPage(scope,'assets'),true)
+  assert.deepEqual(ctx.opened,['other'])
+  assert.equal(service.activePage(scope).id,'assets')
+  assert.equal(service.activePage({sessionId:'session-1'}).id,'workbench')
+  dispose()
+  assert.equal(service.activePage(scope).id,'workbench')
+})
+
+test('opens only the mounted session’s native tabs and percent-encodes file resources', async () => {
+  const ctx = nativeHost(), frames = []
+  const { exported } = await loadClient({}, { requestAnimationFrame: fn => frames.push(fn) })
+  const service = exported.createPangeaService(ctx)
+  const scope = {sessionId:'session-1'}
+  for (const tool of ['editor','terminal','browser']) assert.equal(service.openTool(scope,tool),true)
+  assert.equal(service.openTool(scope,'unknown'),false)
+  assert.equal(service.openFile(scope,'./a b/#test?.md'),true)
+  frames.splice(0).forEach(fn => fn())
+  assert.deepEqual(ctx.resources,['files','terminal','browser','dsh-resource://file/session/session-1/a%20b/%23test%3F.md'])
+  service.openFile(scope,'/old/workspace.md')
+  ctx.uiWorkspace.openSession('new')
+  frames.splice(0).forEach(fn => fn())
+  assert.equal(ctx.resources.length,4)
 })
 
 test('shares a deduplicated asset selection with the analysis page', async () => {
   const { exported } = await loadClient()
-  const sidebar = fakeSidebar()
+  const sidebar = nativeHost()
   const service = exported.createPangeaService(sidebar)
   service.registerPage({ id: 'analysis', title: '分析', component: () => null })
   const changes = []
@@ -798,14 +704,14 @@ test('shares a deduplicated asset selection with the analysis page', async () =>
   assert.deepEqual(Array.from(service.getRunDraft().assetIds), ['asset-2', 'asset-1'])
   assert.equal(service.getRunDraft().requestId, 1)
   assert.equal(changes.length, 1)
-  assert.equal(sidebar.opened[0].seed.type, 'dsh-pangea:analysis')
+  assert.equal(service.activePage(scope).nativeId, 'dsh-pangea:analysis')
 
   dispose()
 })
 
 test('shares a selected Task between the workbench and analysis page', async () => {
   const { exported } = await loadClient()
-  const service = exported.createPangeaService(fakeSidebar())
+  const service = exported.createPangeaService(nativeHost())
   const changes = []
   const dispose = service.subscribeTaskSelection(() => changes.push(service.getSelectedTaskId()))
 
@@ -820,7 +726,7 @@ test('shares a selected Task between the workbench and analysis page', async () 
 
 test('deep-links a report to the selected Run without a task index entry', async () => {
   const { exported } = await loadClient()
-  const sidebar = fakeSidebar()
+  const sidebar = nativeHost()
   const service = exported.createPangeaService(sidebar)
   service.registerPage({ id: 'analysis', title: '分析', component: () => null })
   const scope = { sessionId: 'session-1', cwd: '/tmp/project' }
@@ -832,121 +738,7 @@ test('deep-links a report to the selected Run without a task index entry', async
   assert.equal(draft.intent, 'select-run')
   assert.equal(draft.runId, 'analysis-260905-01')
   assert.deepEqual(Array.from(draft.assetIds), [])
-  assert.equal(sidebar.opened[0].seed.type, 'dsh-pangea:analysis')
-})
-
-test('names compact navigation, follows the visible page, and toggles tools without losing the page', async () => {
-  const react = {
-    createElement(type, props, ...children) { return { type, props: { ...props, children: children.flat() } } },
-    cloneElement(node, props) { return { ...node, props: { ...node.props, ...props } } },
-    useState(initial) { return [initial, () => {}] },
-    useRef(initial) { return { current: initial } },
-    useCallback(fn) { return fn }, useMemo(fn) { return fn() },
-    useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot() },
-    useEffect() {}, useLayoutEffect() {},
-  }
-  const { exported } = await loadClient(react)
-  const sidebar = fakeSidebar()
-  const service = exported.createPangeaService(sidebar)
-  for (const id of ['analysis', 'assets', 'settings']) {
-    service.registerPage({ id, title: id, component: () => null })
-  }
-  const scope = { sessionId: 'session-1', cwd: '/tmp/project' }
-  const nodes = tree => tree && typeof tree === 'object'
-    ? [tree, ...(tree.props?.children ?? []).flatMap(nodes)] : []
-
-  for (const utility of [undefined, 'editor', 'browser', 'terminal']) {
-    const tab = { id: 'analysis-tab', type: 'dsh-pangea:analysis', meta: { pangeaUtility: utility } }
-    sidebar.setState({ splits: { tabs: [tab], active: tab.id }, bottomSplits: { tabs: [] } })
-    const shell = sidebar.getTab(tab.type).component({ scope, tab, visible: true })
-    const rendered = shell.type(shell.props)
-    const elements = nodes(rendered)
-    const navButtons = elements.filter(node => node.props?.['data-pangea-nav-button'] || node.props?.['data-pangea-tool-button'])
-    assert.equal(navButtons.length, 6)
-    for (const button of navButtons) {
-      assert.ok(button.props['aria-label'], 'icon-only navigation keeps its accessible name')
-      assert.equal(button.props.title, button.props['aria-label'])
-    }
-    const analysis = navButtons.find(node => node.props['aria-label'] === 'PANGEA 分析')
-    const covered = utility === 'editor' || utility === 'browser'
-    assert.equal(analysis.props['aria-current'], covered ? undefined : 'page')
-    const content = elements.find(node => node.props?.['data-pangea-product-content'])
-    assert.ok(content.props.children[0], 'the page stays mounted while using a tool')
-    assert.equal(content.props.style.display, covered ? 'none' : undefined, 'terminal retains the visible page above its dock')
-    const main = elements.find(node => node.type === 'main')
-    assert.equal(main.props['data-pangea-terminal-open'], utility === 'terminal' ? true : undefined)
-    assert.equal(main.props.children.filter(node => node?.props?.['data-pangea-product-content']).length, 1)
-    if (utility === 'terminal') assert.ok(main.props.children.some(node => node?.props?.['data-pangea-terminal-dock']), 'terminal shares the main grid with the page')
-    const fileButton = navButtons.find(node => node.props['aria-label'] === '文件')
-    assert.equal(fileButton.props['aria-pressed'], utility === 'editor')
-    fileButton.props.onClick()
-    assert.equal(sidebar.updated.at(-1).patch.meta.pangeaUtility, utility === 'editor' ? null : 'editor')
-    if (utility) {
-      const close = elements.find(node => node.props?.['data-pangea-utility-close'])
-      assert.match(close.props['aria-label'], /^关闭/)
-      close.props.onClick()
-      assert.equal(sidebar.updated.at(-1).patch.meta.pangeaUtility, null)
-    }
-    const header = rendered.props.children.find(node => node.type?.name === 'ProductHeader')
-    const workspace = nodes(header.type(header.props)).find(node => node.props?.['data-pangea-project'])
-    assert.equal(workspace.type, 'div', 'current workspace does not promise an unavailable switcher')
-    assert.equal(workspace.props['aria-label'], '当前项目：project')
-    assert.equal(workspace.props.title, scope.cwd)
-    const namedWorkspace = nodes(header.type({ ...header.props, workspaceList: { items: [
-      { path: '/another/project', title: 'Other workspace' }, { path: scope.cwd, title: 'Named workspace' },
-    ] } })).find(node => node.props?.['data-pangea-project'])
-    assert.equal(namedWorkspace.props['aria-label'], '当前项目：Named workspace')
-    assert.equal(namedWorkspace.props.title, scope.cwd)
-  }
-})
-
-test('routes ACP process output to the right assistant panel', async () => {
-  const { exported, source } = await loadClient()
-  assert.match(source, /data-pangea-assistant-process/)
-  assert.match(source, /AssistantProcess/)
-  assert.match(source, /typeof process\.output === 'string'/)
-  assert.doesNotMatch(source, /process\.output\.slice\(-12000\)/)
-  assert.match(source, /AssistantPortals/)
-  assert.match(source, /data-pane="conversation"/)
-  assert.match(source, /data-conversation-scroll/)
-  assert.match(source, /ReactDOM\.createPortal/)
-  assert.doesNotMatch(source, /\[data-pangea-assistant-process\][\s\S]*position: fixed/)
-  assert.match(source, /activeConversationKind === 'analysis'/)
-  assert.match(source, /context\?\.processMode === 'acp'/)
-  assert.match(source, /data-pangea-assistant-narrow-toggle/)
-  assert.match(source, /@media \(max-width: 1179px\)[\s\S]*data-pangea-task-assistant-open/s)
-  assert.match(source, /data-pangea-task-assistant\]:not\(\[data-pangea-task-assistant-open\]\)[\s\S]*\[data-pane="conversation"\][\s\S]*display: none !important/s)
-  assert.match(source, /data-pangea-task-assistant\]:not\(\[data-pangea-task-assistant-open\]\)[\s\S]*\[data-pane="details"\][\s\S]*display: block !important/s)
-  assert.match(source, /@media \(max-width: 1179px\)[\s\S]*\[data-dsh-panel-host\] \.nArs4W_panel \{[\s\S]*visibility: visible !important;[\s\S]*transform: none !important;/s)
-  assert.match(source, /data-pangea-task-assistant-open\] \[data-pangea-shell\] \{ background: transparent; pointer-events: none; \}/)
-  assert.match(source, /data-pangea-task-assistant-open\] \[data-pangea-topbar\] \{ pointer-events: auto; \}/)
-  assert.match(source, /data-pangea-task-assistant-open\] \[data-pangea-product-nav\],[\s\S]*data-pangea-task-assistant-open\] \[data-pangea-page\] \{ display: none !important; \}/s)
-  assert.match(source, /\[data-conversation-scroll\]\[data-pangea-analysis-process="true"\] > \[data-slot="conversation\.session"\][\s\S]*display: none !important/s)
-  assert.match(source, /\[data-conversation-scroll\]\[data-pangea-analysis-process="true"\] > \[data-pangea-assistant-portal="process"\][\s\S]*flex: 1 1 0/s)
-  assert.match(source, /\[data-conversation-scroll\]\[data-pangea-analysis-process="true"\] > \[data-composer-seat\][\s\S]*position: sticky[\s\S]*bottom: 0/s)
-  assert.match(source, /\[data-pangea-assistant-process\][\s\S]*height: 100%[\s\S]*max-height: none/s)
-  assert.equal(exported.shouldShowAssistantProcess({ taskId: 'task-1', activeConversationKind: 'analysis' }), true)
-  assert.equal(exported.shouldShowAssistantProcess({ taskId: 'task-1', ownerSessionId: 'owner-1', activeConversationSessionId: 'owner-1' }), true)
-  assert.equal(exported.shouldShowAssistantProcess({ taskId: 'task-1', activeConversationKind: 'discussion' }), false)
-
-  const card = {
-    inert: false,
-    attributes: new Map(),
-    setAttribute(name, value) { this.attributes.set(name, value) },
-    removeAttribute(name) { this.attributes.delete(name) },
-  }
-  const composer = {
-    dataset: {},
-    querySelectorAll(selector) { return selector === '[data-composer-card]' ? [card] : [] },
-  }
-  exported.setComposerReadonly(composer, true)
-  assert.equal(composer.dataset.pangeaAnalysisReadonly, 'true')
-  assert.equal(card.inert, true)
-  assert.equal(card.attributes.get('aria-disabled'), 'true')
-  exported.setComposerReadonly(composer, false)
-  assert.equal('pangeaAnalysisReadonly' in composer.dataset, false)
-  assert.equal(card.inert, false)
-  assert.equal(card.attributes.has('aria-disabled'), false)
+  assert.equal(service.activePage(scope).nativeId, 'dsh-pangea:analysis')
 })
 
 test('assistant process retains full output and timestamped Run events', async () => {
@@ -976,37 +768,6 @@ test('assistant process retains full output and timestamped Run events', async (
   assert.deepEqual(navigation, [['flow', 'flow-1']])
 })
 
-test('hides the readonly composer and restores it for a matching discussion session', async () => {
-  const { exported, source } = await loadClient()
-  assert.match(source, /\[data-composer-seat\]\[data-pangea-analysis-readonly="true"\]\s*\{\s*display: none !important;/)
-  const scroll = { dataset: {} }
-  const card = {
-    inert: false,
-    attributes: new Map(),
-    setAttribute(name, value) { this.attributes.set(name, value) },
-    removeAttribute(name) { this.attributes.delete(name) },
-  }
-  const composer = {
-    dataset: {},
-    querySelectorAll(selector) { return selector === '[data-composer-card]' ? [card] : [] },
-  }
-
-  exported.setAnalysisProcessLayout(scroll, composer, true)
-  assert.equal(scroll.dataset.pangeaAnalysisProcess, 'true')
-  assert.equal(composer.dataset.pangeaAnalysisReadonly, 'true')
-  assert.equal(card.inert, true)
-
-  exported.setAnalysisProcessLayout(scroll, composer, false)
-  assert.equal('pangeaAnalysisProcess' in scroll.dataset, false)
-  assert.equal('pangeaAnalysisReadonly' in composer.dataset, false)
-  assert.equal(card.inert, false)
-
-  exported.setAnalysisProcessLayout(scroll, composer, false, true, true)
-  assert.equal('pangeaAnalysisProcess' in scroll.dataset, false)
-  assert.equal(composer.dataset.pangeaAnalysisReadonly, 'true')
-  assert.equal(card.inert, true)
-})
-
 test('uses only the selected conversation and current attempt as the assistant session', async () => {
   const { exported } = await loadClient()
   const context = {
@@ -1025,183 +786,6 @@ test('uses only the selected conversation and current attempt as the assistant s
   assert.equal(exported.shouldShowAssistantProcess({ taskId: 'failed-before-session', process: { error: 'snapshot denied' } }), true)
 })
 
-test('discussion to diagram switch keeps the active assistant visible after old shell cleanup', async () => {
-  let rendering
-  const bodyAttributes = new Map()
-  const react = {
-    Fragment: Symbol('Fragment'),
-    createElement(type, props, ...children) { return { type, props: { ...props, children: children.length === 1 ? children[0] : children }, children } },
-    cloneElement(node, props) { return { ...node, props: { ...node.props, ...props } } },
-    useState(initial) {
-      const index = rendering.stateIndex++
-      // This regression exercises an explicitly opened assistant across session switches.
-      return [index === 1 ? rendering.context : index === 2 ? true : initial, () => {}]
-    },
-    useRef(initial) { return { current: initial } },
-    useCallback(fn) { return fn }, useMemo(fn) { return fn() },
-    useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot() },
-    useEffect(fn) { rendering.effects.push(fn) }, useLayoutEffect() {},
-  }
-  const { exported } = await loadClient(react, {
-    document: { body: {
-      setAttribute(name, value) { bodyAttributes.set(name, value) },
-      getAttribute(name) { return bodyAttributes.get(name) },
-      removeAttribute(name) { bodyAttributes.delete(name) },
-    } },
-    window: { addEventListener() {}, removeEventListener() {} },
-  })
-  const sidebar = fakeSidebar()
-  const sessions = { list: { subscribe() {}, getSnapshot() { return { current: 'discussion' } } } }
-  const service = exported.createPangeaService(sidebar, sessions)
-  service.selectTask('cpu')
-  service.registerPage({ id: 'analysis', title: '分析', component: () => null })
-  const baseContext = { taskId: 'cpu', workspaceKey: '/workspace', processMode: 'acp',
-    conversations: [
-      { conversation_id: 'discussion', session_id: 'discussion', kind: 'assistant' },
-      { conversation_id: 'functions', session_id: 'functions', kind: 'architecture' },
-    ] }
-  const mount = (conversationId, visible) => {
-    rendering = { stateIndex: 0, effects: [], context: { ...baseContext,
-      activeConversationId: conversationId, activeConversationSessionId: conversationId,
-      activeConversationKind: conversationId === 'functions' ? 'architecture' : 'assistant' } }
-    const shell = sidebar.getTab('dsh-pangea:analysis').component({ scope: { cwd: '/workspace' }, visible })
-    const rendered = shell.type(shell.props)
-    const portal = rendered.children.find(node => node?.type?.name === 'AssistantPortals')
-    const cleanups = rendering.effects.map(effect => effect()).filter(value => typeof value === 'function')
-    return { portal, cleanup: () => cleanups.forEach(cleanup => cleanup()) }
-  }
-  const discussion = mount('discussion', true)
-  assert.equal(bodyAttributes.get('data-pangea-task-assistant'), 'cpu')
-  const diagram = mount('functions', true)
-  assert.equal(diagram.portal.props.enabled, true)
-  assert.equal(diagram.portal.props.context.activeConversationKind, 'architecture')
-  // Session switches temporarily retain both ProductShell instances for this task.
-  discussion.cleanup()
-  const hiddenDiscussion = mount('discussion', false)
-  assert.equal(hiddenDiscussion.portal.props.enabled, false)
-  assert.equal(bodyAttributes.get('data-pangea-product-shell'), 'analysis')
-  assert.equal(bodyAttributes.get('data-pangea-task-assistant'), 'cpu')
-  hiddenDiscussion.cleanup()
-  assert.equal(bodyAttributes.get('data-pangea-task-assistant'), 'cpu')
-  diagram.cleanup()
-  assert.equal(bodyAttributes.has('data-pangea-task-assistant'), false)
-  assert.equal(bodyAttributes.has('data-pangea-product-shell'), false)
-})
-
-test('task assistant fences old todos until the selected task session is available', async () => {
-  const oldTodos = [{ id: 'old-todo', content: 'Run 05 analysis', status: 'in_progress' }]
-  const oldSession = { id: 'session-05', projectionValues: { todos: oldTodos } }
-  const newSession = { id: 'session-06', projectionValues: { todos: [{ id: 'new-todo', content: 'Run 06 analysis' }] } }
-  const discussionSession = { id: 'session-06-discussion', projectionValues: { todos: [] } }
-  const context = {
-    taskId: 'task-06', runId: 'run-06', workspaceKey: '/workspace', attemptId: 'attempt-06',
-    activeConversationId: null, activeConversationSessionId: null, ownerSessionId: null, conversations: [],
-    process: { status: 'failed', error: 'snapshot denied' },
-  }
-  for (const scenario of ['unbound', 'switching', 'analysis-ready', 'discussion-ready', 'discussion-remount', 'old-task-cache', 'other-workspace-cache']) {
-    let currentSessionId = scenario === 'discussion-remount' ? discussionSession.id
-      : ['analysis-ready', 'discussion-ready'].includes(scenario) ? newSession.id : oldSession.id
-    const bound = ['switching', 'analysis-ready', 'discussion-ready', 'discussion-remount'].includes(scenario)
-    const cached = bound ? {
-      ...context, ownerSessionId: newSession.id, activeConversationId: 'conversation-06',
-      activeConversationSessionId: newSession.id,
-      activeConversationKind: scenario === 'discussion-ready' ? 'assistant' : 'analysis',
-      conversations: [
-        { conversation_id: 'conversation-06', session_id: newSession.id, kind: scenario === 'discussion-ready' ? 'assistant' : 'analysis' },
-        { conversation_id: 'discussion-06', session_id: discussionSession.id, kind: 'assistant' },
-      ],
-    } : { ...context,
-      taskId: scenario === 'old-task-cache' ? 'task-05' : context.taskId,
-      workspaceKey: scenario === 'other-workspace-cache' ? '/other-workspace' : context.workspaceKey,
-    }
-    const effects = []
-    const layouts = []
-    let stateIndex = 0
-    let renderingShell = true
-    const react = {
-      Fragment: Symbol('Fragment'),
-      createElement(type, props, ...children) { return { type, props: { ...props, children: children.length === 1 ? children[0] : children }, children } },
-      cloneElement(node, props) { return { ...node, props: { ...node.props, ...props } } },
-      useState(initial) { return [renderingShell && stateIndex++ === 1 ? cached : initial, () => {}] },
-      useRef(initial) { return { current: initial } },
-      useCallback(fn) { return fn }, useMemo(fn) { return fn() },
-      useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot() },
-      useEffect(fn) { effects.push(fn) }, useLayoutEffect(fn) { layouts.push(fn) },
-    }
-    const card = { inert: false, setAttribute() {}, removeAttribute() {} }
-    const composer = { dataset: {}, querySelectorAll: () => [card] }
-    const scroll = { dataset: {}, querySelector: () => composer, insertBefore() {} }
-    const pane = { querySelector: () => scroll, insertBefore() {} }
-    const root = { querySelector: () => pane }
-    const { exported, source } = await loadClient(react, {
-      document: {
-        body: { setAttribute() {}, getAttribute() {}, removeAttribute() {} },
-        querySelector: () => root, createElement: () => ({ dataset: {}, remove() {}, isConnected: true }),
-      },
-      window: { addEventListener() {}, removeEventListener() {} },
-      MutationObserver: class { observe() {} disconnect() {} },
-    })
-    const opened = []
-    const sessions = {
-      list: { subscribe() { return () => {} }, getSnapshot() { return { current: currentSessionId, byId: { [oldSession.id]: oldSession, [newSession.id]: newSession, [discussionSession.id]: discussionSession } } } },
-      open(id) { opened.push(id); currentSessionId = id },
-    }
-    const sidebar = fakeSidebar()
-    const service = exported.createPangeaService(sidebar, sessions)
-    service.selectTask('task-06')
-    service.registerPage({ id: 'analysis', title: '分析', component: () => null })
-    const shell = sidebar.getTab('dsh-pangea:analysis').component({ scope: { cwd: '/workspace' }, visible: true })
-    const rendered = shell.type(shell.props)
-    const portal = rendered.children.find(node => node?.type?.name === 'AssistantPortals')
-    if (scenario.endsWith('cache')) {
-      assert.equal(portal.props.context, null, scenario)
-      effects.forEach(effect => effect())
-      assert.deepEqual(opened, [])
-      continue
-    }
-    assert.equal(portal.props.context.taskId, 'task-06')
-    // Render the real portal/layout against a composer holding the old todos.
-    renderingShell = false
-    layouts.length = 0
-    portal.type(portal.props)
-    const cleanup = layouts[0]()
-    assert.equal(scroll.dataset.pangeaSessionMismatch, ['unbound', 'switching', 'discussion-remount'].includes(scenario) ? 'true' : undefined, scenario)
-    assert.equal(card.inert, scenario !== 'discussion-ready', scenario)
-    assert.match(source, /\[data-pangea-session-mismatch="true"\] > \[data-composer-seat\] \{\s*display: none !important/)
-    // A shell can remount after the user's explicit discussion switch while
-    // its workspace cache still points to analysis. It must not switch back.
-    effects.forEach(effect => effect())
-    assert.deepEqual(opened, [], scenario)
-    if (scenario === 'discussion-remount') assert.equal(currentSessionId, discussionSession.id)
-    assert.equal(oldSession.projectionValues.todos, oldTodos)
-    cleanup()
-    assert.equal(scroll.dataset.pangeaSessionMismatch, undefined)
-    assert.equal(card.inert, false)
-  }
-})
-
- test('online update settings exposes check, download, verify, latest and retry states', async () => {
-  const idle = await updateSettingsPageHarness({ phase: 'idle', currentVersion: '2.0.21', manual: false }, { online: true })
-  const check = idle.nodes.find(node => node.props?.['data-pangea-update-action'] === 'check')
-  assert.equal(check.props.disabled, false)
-  await check.props.onClick()
-  assert.deepEqual(idle.calls, ['check'])
-  const onlineStatus = { currentVersion: '2.0.21', source: 'intranet', manual: true }
-  const downloading = await updateSettingsPageHarness({ ...onlineStatus, phase: 'downloading', activity: 'download', percent: 47 }, { online: true })
-  assert.match(downloading.text, /下载中47%/)
-  assert.doesNotMatch(downloading.text, /本地导入/)
-  assert.ok(downloading.nodes.filter(node => node.props?.['data-pangea-update-action']).every(node => node.props.disabled))
-  const verifying = await updateSettingsPageHarness({ ...onlineStatus, phase: 'downloading', activity: 'verify', percent: 81 }, { online: true })
-  assert.match(verifying.text, /校验中81%/)
-  const latest = await updateSettingsPageHarness({ ...onlineStatus, phase: 'up-to-date' }, { online: true })
-  assert.match(latest.text, /已是最新版本/)
-  assert.equal(latest.nodes.some(node => node.props?.role === 'progressbar'), false)
-  const failed = await updateSettingsPageHarness({ ...onlineStatus, phase: 'error', message: 'HTTP 403' }, { online: true })
-  assert.match(failed.text, /在线更新失败/)
-  assert.match(failed.text, /HTTP 403/)
-  assert.ok(failed.nodes.some(node => node.props?.['data-pangea-update-action'] === 'check' && !node.props.disabled))
-})
-
 test('available intranet update keeps a notes entry without automatically downloading', async () => {
   const view = await updateSettingsPageHarness({ phase: 'available', source: 'intranet', currentVersion: '2.1.19', availableVersion: '2.1.20' }, { online: true, notes: true })
   assert.match(view.text, /发现 v2.1.20/)
@@ -1215,8 +799,8 @@ test('available intranet update keeps a notes entry without automatically downlo
 
 test('shares deduplicated fault-injection handoff context and opens the injection page', async () => {
   const { exported } = await loadClient()
-  const sidebar = fakeSidebar()
-  const service = exported.createPangeaService(sidebar, {}, {})
+  const sidebar = nativeHost()
+  const service = exported.createPangeaService(sidebar)
   service.registerPage({ id: 'injection', title: '代码打桩', order: 15, component: () => null })
   let notifications = 0
   const unsubscribe = service.subscribeInjectionDraft(() => { notifications++ })
@@ -1225,7 +809,7 @@ test('shares deduplicated fault-injection handoff context and opens the injectio
   assert.deepEqual([...service.getInjectionDraft().caseKeys], ['TC-01', 'TC-02'])
   assert.equal(service.getInjectionDraft().runId, 'run-7')
   assert.equal(service.getInjectionDraft().taskId, 'task-7')
-  assert.equal(sidebar.opened.at(-1)?.seed.type, 'dsh-pangea:injection')
+  assert.equal(service.activePage({sessionId:'session-1'}).nativeId, 'dsh-pangea:injection')
   unsubscribe()
 })
 
@@ -1241,7 +825,7 @@ test('assistant page header retains back action and respects riskApplicable', as
 
 test('environment handoffs route by mode and consumption clears both mounted pages', async () => {
   const { exported } = await loadClient()
-  const sidebar = fakeSidebar()
+  const sidebar = nativeHost()
   const service = exported.createPangeaService(sidebar)
   const scope = { sessionId: 'session-1', cwd: '/lab' }
   for (const id of ['execution', 'environments']) service.registerPage({ id, title: id, component: () => null })
@@ -1250,7 +834,7 @@ test('environment handoffs route by mode and consumption clears both mounted pag
     service.subscribeLiveVerificationDraft(() => snapshots.set(id, service.getLiveVerificationDraft())))
   const request = (patch, target) => {
     assert.equal(service.requestLiveVerification(scope, patch), true)
-    assert.equal(sidebar.opened.at(-1).seed.type, 'dsh-pangea:' + target)
+    assert.equal(service.activePage(scope).nativeId, 'dsh-pangea:' + target)
     const draft = service.getLiveVerificationDraft()
     assert.equal(snapshots.get('execution'), draft)
     assert.equal(snapshots.get('environments'), draft)
@@ -1280,7 +864,7 @@ test('environment handoffs route by mode and consumption clears both mounted pag
 
 test('legacy configuration still works and unsupported environment links never create verification tasks', async () => {
   const { exported } = await loadClient()
-  const sidebar = fakeSidebar()
+  const sidebar = nativeHost()
   const service = exported.createPangeaService(sidebar)
   const scope = { sessionId: 'session-1', cwd: '/lab' }
   const configure = { mode: 'configure_environment' }
@@ -1289,7 +873,7 @@ test('legacy configuration still works and unsupported environment links never c
   assert.equal(service.getLiveVerificationDraft().requestId, 0)
   const removeExecution = service.registerPage({ id: 'execution', title: '核验', component: () => null })
   assert.equal(service.requestLiveVerification(scope, configure), true)
-  assert.equal(sidebar.opened.at(-1).seed.type, 'dsh-pangea:execution')
+  assert.equal(service.activePage(scope).nativeId, 'dsh-pangea:execution')
   const draft = service.getLiveVerificationDraft()
   assert.equal(service.requestLiveVerification(scope, view), false)
   service.registerPage({ id: 'environments', title: '环境', component: () => null })
@@ -1297,16 +881,16 @@ test('legacy configuration still works and unsupported environment links never c
     assert.equal(service.requestLiveVerification(scope, { ...view, environmentId }), false)
   }
   assert.equal(service.getLiveVerificationDraft(), draft)
-  assert.equal(sidebar.opened.length, 1)
+  assert.equal(sidebar.panels.length, 1)
   removeExecution()
   assert.equal(service.requestLiveVerification(scope, view), true)
-  assert.equal(sidebar.opened.at(-1).seed.type, 'dsh-pangea:environments')
+  assert.equal(service.activePage(scope).nativeId, 'dsh-pangea:environments')
   assert.equal(service.requestLiveVerification(scope, { mode: 'direct_risk' }), false)
 })
 
 test('verification and injection links are consumed once without leaking a prior task or build', async () => {
   const { exported } = await loadClient()
-  const service = exported.createPangeaService(fakeSidebar(), {}, {})
+  const service = exported.createPangeaService(nativeHost())
   for (const id of ['injection', 'execution']) service.registerPage({ id, title: id, component: () => null })
   const scope = { sessionId: 's', cwd: '/one' }
   service.requestLiveVerification(scope, { mode: 'view_verification', verifyId: 'v1', runId: 'r1', faultInjectionBuildId: 'b1', caseKeys: ['C'] })
@@ -1334,4 +918,190 @@ test('verification and injection links are consumed once without leaking a prior
   assert.equal(service.getInjectionDraft().requestId, 0)
   service.requestFaultInjection(scope, { runId: 'r3' })
   assert.ok(service.getInjectionDraft().requestId > second.requestId)
+})
+
+test('registers a single product sidebar with native workspace and session destinations', async () => {
+  const ctx = nativeHost(), { exported } = await loadClient({}, { queueMicrotask })
+  exported.apply(ctx)
+  assert.equal(typeof ctx.registrations.get('sidebar').component,'function')
+  assert.deepEqual([...ctx.pangea.getPages()].map(page => page.id), ['sessions','workspaces','settings'])
+  assert.equal(typeof ctx.pangea.openSession, 'function')
+})
+
+test('a new navigation never brings task selection or pending cross-page transfers from another workspace', async () => {
+  const ctx = nativeHost(), { exported } = await loadClient({}, { queueMicrotask })
+  exported.apply(ctx)
+  const service = ctx.pangea
+  service.selectTask('first')
+  service.updateRunDraft({assetIds:['doc-A']})
+  service.updateInjectionDraft({taskId:'i1'})
+  service.updateLiveVerificationDraft({runId:'r1'})
+  ctx.uiWorkspace.openSession('session-2')
+  assert.equal(service.getSelectedTaskId(), undefined)
+  assert.deepEqual([...service.getRunDraft().assetIds], [])
+  assert.equal(service.getInjectionDraft().taskId, null)
+  assert.equal(service.getLiveVerificationDraft().runId, null)
+  service.selectTask('second')
+  ctx.uiWorkspace.openSession('session-1')
+  assert.equal(service.getSelectedTaskId(), 'first')
+  assert.deepEqual([...service.getRunDraft().assetIds], ['doc-A'])
+  assert.equal(service.getInjectionDraft().taskId, 'i1')
+  assert.equal(service.getLiveVerificationDraft().runId, 'r1')
+})
+
+test('registration rejects incomplete descriptors before publishing a new snapshot', async () => {
+  const { exported } = await loadClient(), service = exported.createPangeaService(nativeHost())
+  const previous = service.getSnapshot()
+  for (const page of [{}, {id:' '}, {id:'x',title:42,component(){}}, {id:'x',title:'x'}]) {
+    assert.throws(() => service.registerPage(page),/PANGEA page/)
+  }
+  assert.equal(previous,service.getSnapshot())
+})
+
+test('preserves page order, groups equal priorities by registration and keeps disposal idempotent', async () => {
+  const { exported } = await loadClient(), service = exported.createPangeaService(nativeHost())
+  let changes = 0
+  const stop = service.subscribe(() => { changes++ })
+  const pages = ['third','first','second'].map((id,index) => service.registerPage({
+    id, title:id, order:index===0 ? 3 : 1, component(){},
+  }))
+  assert.deepEqual([...service.getPages()].map(page => page.id), ['first','second','third'])
+  assert.ok(Object.isFrozen(service.getSnapshot().pages))
+  pages[0](); pages[0]()
+  stop()
+  pages[1]()
+  assert.equal(changes,4)
+})
+
+test('late business registration provides the default page without moving an open DSH panel', async () => {
+  const ctx = nativeHost(), { exported } = await loadClient()
+  const service = exported.createPangeaService(ctx)
+  const scope = { sessionId:'session-1' }
+  assert.equal(service.activePage(scope),undefined)
+  service.registerPage({id:'home',title:'home',default:true,component(){}})
+  assert.equal(service.activePage(scope).id,'home')
+  assert.deepEqual(ctx.panels,[])
+})
+
+test('opening an already active page preserves DSH session and current selection', async () => {
+  const ctx = nativeHost(), { exported } = await loadClient()
+  const service = exported.createPangeaService(ctx)
+  service.registerPage({id:'analysis',title:'analysis',component(){}})
+  for (let i=0;i<2;i++) assert.equal(service.openPage({sessionId:'session-1'},'analysis'),true)
+  assert.deepEqual(ctx.opened,[])
+  assert.deepEqual(ctx.panels,['pangea'])
+})
+
+test('unavailable business pages cannot override a valid page in a different workspace', async () => {
+  const ctx = nativeHost(), { exported } = await loadClient()
+  const service = exported.createPangeaService(ctx)
+  service.registerPage({id:'assets',title:'assets',available:(_,scope)=>scope.cwd==='/a',component(){}})
+  const scope = {sessionId:'session-1',cwd:'/a'}
+  assert.equal(service.openPage(scope,'assets'),true)
+  assert.equal(service.openPage({sessionId:'session-2',cwd:'/b'},'assets'),false)
+  assert.equal(service.activePage(scope).id,'assets')
+  assert.deepEqual(ctx.opened,[])
+})
+
+test('restoring a requested destination does not switch sessions until the UI selects it', async () => {
+  const ctx = nativeHost(), { exported } = await loadClient()
+  const service = exported.createPangeaService(ctx)
+  service.registerPage({id:'analysis',title:'analysis',component(){}})
+  assert.equal(service.registerProductSession('  ','analysis'),false)
+  assert.equal(service.registerProductSession('session-2','analysis'),true)
+  assert.equal(service.activePage({sessionId:'session-2'}).id,'analysis')
+  assert.deepEqual(ctx.panels,[])
+  assert.deepEqual(ctx.opened,[])
+})
+
+test('missing native tools fail before touching the users active DSH view', async () => {
+  const ctx = nativeHost(), { exported } = await loadClient()
+  ctx.sidebarRightTabs.get = () => undefined
+  const service = exported.createPangeaService(ctx)
+  assert.equal(service.openTool({sessionId:'session-1'},'browser'),false)
+  assert.equal(service.openFile({sessionId:'session-1'},'/tmp/example'),false)
+  assert.deepEqual(ctx.panels,[])
+})
+
+test('empty file and session arguments never cause an implicit active workspace fallback', async () => {
+  const ctx = nativeHost(), { exported } = await loadClient()
+  const service = exported.createPangeaService(ctx)
+  assert.equal(service.openFile({},'/tmp/file'),false)
+  assert.equal(service.openFile({sessionId:'session-1'},'   '),false)
+  assert.equal(service.openTool({},'terminal'),false)
+  assert.deepEqual(ctx.resources,[])
+  assert.deepEqual(ctx.panels,[])
+})
+
+test('DSH file addresses preserve drive letters, absolute paths, segments and Chinese names', async () => {
+  const { exported } = await loadClient()
+  assert.equal(exported.sessionFileAddress('s','C:\\dir\\file.js'),'dsh-resource://file/session/s/C:/dir/file.js')
+  assert.equal(exported.sessionFileAddress('a/b','/报告/1.txt'),'dsh-resource://file/session/a%2Fb//%E6%8A%A5%E5%91%8A/1.txt')
+})
+
+test('native tools reveal a conversation and preserve the PANGEA destination on return', async () => {
+  const ctx = nativeHost(), { exported } = await loadClient({}, { requestAnimationFrame:fn=>fn() })
+  const service = exported.createPangeaService(ctx), scope = { sessionId:'session-1' }
+  service.registerPage({id:'assets',title:'assets',component(){}})
+  service.openPage(scope,'assets')
+  assert.equal(service.openTool(scope,'editor'),true)
+  assert.deepEqual(ctx.resources,['files'])
+  assert.deepEqual(ctx.panels,['pangea', null])
+  assert.equal(service.activePage(scope).id,'assets')
+})
+
+test('when no DSH session is selected, the product opens workspace management without creating a session', async () => {
+  const react = {
+    createElement(type, props, ...children) { return {type,props,children} },
+    useCallback: fn=>fn, useSyncExternalStore: (_subscribe, read)=>read(), useMemo:fn=>fn(),
+  }
+  const ctx=nativeHost(), {exported}=await loadClient(react,{queueMicrotask})
+  ctx.uiWorkspace.openSession(undefined)
+  exported.apply(ctx)
+  const panel=ctx.registrations.get('main').component({})
+  const view=panel.type(panel.props)
+  assert.equal(view.props.page.id,'workspaces')
+  assert.equal(ctx.pangea.openPage(null,'sessions'),true)
+  assert.equal(ctx.pangea.activePage(null).id,'sessions')
+  assert.equal(ctx.pangea.openPage(null,'settings'),false)
+  assert.deepEqual(ctx.opened,[undefined])
+})
+
+test('registered main panel forwards the native cwd and session to a feature page', async () => {
+  const react = {
+    createElement(type, props, ...children) { return {type,props,children} },
+    useCallback:fn=>fn, useSyncExternalStore:(_subscribe,read)=>read(), useMemo:fn=>fn(),
+    useState:value=>[value,()=>{}], useLayoutEffect() {}, Activity:Symbol('activity'),
+  }
+  const ctx=nativeHost(), {exported}=await loadClient(react,{queueMicrotask})
+  exported.apply(ctx)
+  ctx.pangea.registerPage({id:'workbench',title:'工作台',default:true,component(){}})
+  const panel=ctx.registrations.get('main').component({})
+  const stack=panel.type(panel.props).children[0]
+  const entry=stack.type(stack.props)[0]
+  assert.equal(entry.props.mode,'visible')
+  assert.equal(entry.children[0].props.scope.cwd,'/a')
+  assert.equal(entry.children[0].props.scope.sessionId,'session-1')
+})
+
+test('business records are read-only and a mismatched discussion cannot target the native composer', async () => {
+  const react={ createElement(type, props, ...children) { return {type,props,children} } }
+  const {exported}=await loadClient(react)
+  const opened = []
+  const panel=(kind,active='id')=>exported.TaskAssistant({
+    context:{ taskId:'t',activeConversationKind:kind,activeConversationId:'c',activeConversationSessionId:active,
+      conversations:[{conversation_id:'c',session_id:'id',kind}] },
+    service:{openSession:id=>opened.push(id)},
+  })
+  assert.equal(panel('analysis').children.at(-1).type,exported.AssistantProcess)
+  assert.equal(panel('architecture').children.at(-1).type,exported.AssistantProcess)
+  assert.equal(panel('assistant','other').children.at(-1),null)
+  panel('assistant').children.at(-1).props.onClick()
+  assert.deepEqual(opened,['id'])
+})
+
+test('without an updater bridge the settings overview indicates unsupported, never perpetual loading', async () => {
+  const view=await updateSettingsPageHarness(null,{bridgeMissing:true,section:'general'})
+  assert.match(view.text,/当前环境不支持/)
+  assert.doesNotMatch(view.text,/正在读取/)
 })

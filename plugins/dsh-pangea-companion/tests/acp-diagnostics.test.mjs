@@ -18,7 +18,7 @@ test('logs remote identity and completed turns and supplies Python for initializ
     const owner = { id: 'owner' }
     const runtime = {
       agents: { get: () => owner },
-      subagents: {
+      pangeaAcp: {
         getProvider: () => ({ async discoverModels() {
           return { current_model: 'provider/model', models: [{ id: 'provider/model', label: 'Diagnostic model' }] }
         } }),

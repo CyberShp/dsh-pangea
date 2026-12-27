@@ -274,7 +274,7 @@ test('CodeAgent asset extraction binds the external worker, waits for completion
     if (args[1] === 'bind') { assert.equal(args.at(-1), 'external-worker'); bound = true; return {} }
     assert.equal(finished, true); return { asset: { status: 'awaiting_review' } }
   }
-  const runtime = new AssetActionRuntime(api, runner, { agents: { get: id => ({ id }) }, subagents: {
+  const runtime = new AssetActionRuntime(api, runner, { agents: { get: id => ({ id }) }, pangeaAcp: {
     getProvider: () => ({}), start: async (id, request) => {
       assert.equal(id, 'pangea-codeagent'); assert.equal(request.agentOptions.model, 'selected')
       assert.equal(request.signal.aborted, false)

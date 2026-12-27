@@ -44,7 +44,7 @@ async function fixture(t, parentInput = {}) {
     assert.equal(request.signal.aborted, false)
     return { current_model: 'native/model', models: [{ id: 'native/model', label: 'Native model' }] }
   } }
-  const runtime = { subagents: { getProvider: id => id === 'pangea-nga' ? provider : undefined } }
+  const runtime = { pangeaAcp: { getProvider: id => id === 'pangea-nga' ? provider : undefined } }
   const runner = async ({ args }) => { calls.push(args); assert.equal(args[1], 'derivation-options'); return options }
   async function request(body, cwd = root) {
     const req = Readable.from([Buffer.from(JSON.stringify(body))])

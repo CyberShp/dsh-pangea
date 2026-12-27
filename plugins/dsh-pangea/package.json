@@ -1,7 +1,7 @@
 {
   "name": "dsh-pangea",
   "version": "0.1.0",
-  "description": "Single-install PANGEA sidebar adapter and feature registry for DeepSeek Harness",
+  "description": "PANGEA workbench for the DeepSeek Harness native panel and session services",
   "type": "module",
   "main": "./src/index.js",
   "exports": {
@@ -32,23 +32,32 @@
     },
     "client": {
       "inject": [
-        "@deepseek-ai/dsh-client-runtime"
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-api-remote-access",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-settings-general",
+        "@deepseek-ai/dsh-client-ui-settings-models"
       ],
       "platform": "web"
     }
   },
   "dependencies": {
-    "dsh-better-sidebar": "0.15.2",
     "dsh-pangea-asset-catalog": "file:../dsh-pangea-asset-catalog",
     "dsh-pangea-companion": "file:../dsh-pangea-companion"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-client-runtime": ">=0.1.0-rc.8",
-    "react": "^18.2.0"
+    "react": "^19.0.0"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-client-runtime": { "optional": true },
-    "react": { "optional": true }
+    "react": {
+      "optional": true
+    }
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

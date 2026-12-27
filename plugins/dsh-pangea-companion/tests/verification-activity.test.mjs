@@ -58,7 +58,7 @@ test('生成器只报告已知仓内的结构化文件位置，工具完成更�
   const events = []
   const generate = createInjectionGenerator({
     agents: { get: () => ({}) },
-    subagents: { start: async (_, req) => {
+    pangeaAcp: { start: async (_, req) => {
       const tool = (toolCallId, update) => req.onSessionEvent({ type: 'session_update',
         update: { sessionUpdate: 'tool_call', toolCallId, title: 'secret-title', rawInput: 'secret-input', ...update } })
       tool('r', { kind: 'read', status: 'in_progress', locations: [{ path: path.join(checkout, 'src', 'a.c') }] })

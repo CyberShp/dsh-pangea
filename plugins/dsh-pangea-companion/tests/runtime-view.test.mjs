@@ -198,6 +198,18 @@ test('reader projects checked files and planned but undispatched units without c
 })
 
 
+test('only explicitly enabled reviews and closures resume on their bound workers', () => {
+  const progress = { lifecycle_status: 'running', stage: 'reviewing', actions: {
+    review: { role: 'review', stage: 'comparison_review', status: 'paused', task_id: 'reviewer' },
+    closure: { role: 'closure', stage: 'targeted_closure', status: 'pending', task_id: 'original' },
+  } }
+  for (const policy of ['enabled', 'disabled', undefined]) {
+    const view = sourceFirstExecutionView({ progress: { ...progress, review_policy: policy }, plan: { units: [] }, artifacts: [] })
+    const operation = policy === 'enabled' ? 'continue_agent' : 'advance_workflow'
+    assert.deepEqual(view.actions.map(a => a.resume_action), [operation, operation])
+  }
+})
+
 test('skipped historical reviews preserve records without blocking units or recovery', () => {
   const progress = { lifecycle_status: 'running', stage: 'reporting', review_policy: 'disabled', actions: {
     analysis: { role: 'analysis', stage: 'unit_analysis', status: 'accepted', task_id: 'worker' },

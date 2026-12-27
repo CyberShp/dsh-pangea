@@ -1,4 +1,3 @@
-import { MODEL_REVIEW_ENABLED } from './analysis-review.js'
 import path from 'node:path'
 import { writeFile, mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -26,6 +25,12 @@ export async function inspectSourceFirstAcpRecovery({ dataRoot, runId }) {
   const state = liveRuns.get(JSON.stringify([path.resolve(dataRoot), runId]))
   if (state?.busy) return { can_resume: false, blocked_reason: '当前 Run 仍由宿主执行，不能重复派发', summary: '当前执行仍在进行' }
   return inspectAcpBindings(await readAcpBindings(dataRoot, runId), { currentInstanceId: instanceId })
+}
+
+// Capture the current generation before invoking runs stop. A delayed CLI
+// response must never be forwarded to a replacement coordinator.
+export function sourceFirstStopReceiptHandler({ dataRoot, runId }) {
+  return liveRuns.get(JSON.stringify([path.resolve(dataRoot), runId]))?.acceptStopReceipts
 }
 
 export async function stopSourceFirstAcpRun({ dataRoot, runId, onStopped, onProgress, pendingStartTimeoutMs = 5000 }) {
@@ -90,9 +95,10 @@ export async function stopSourceFirstAcpRun({ dataRoot, runId, onStopped, onProg
   return true
 }
 
-// Historical review artifacts stay readable, but no model may execute their actions.
-export function assertExecutableAction(action) {
-  if (MODEL_REVIEW_ENABLED) return
+// Only the matching Graph response can authorize these stages. A stored
+// action or a task draft cannot grant review rights to an older run.
+export function assertExecutableAction(action, reviewEnabled = false) {
+  if (reviewEnabled === true) return
   const stage = String(action?.stage ?? '').toLowerCase()
   const role = String(action?.role ?? '').toLowerCase()
   if (['independent_review', 'comparison_review', 'blind_review', 'targeted_closure'].includes(stage)
@@ -205,23 +211,36 @@ export function sourceInvestigationInstructions(opened) {
   ]
 }
 
-export function workerContinuationPrompt({ action, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory, sameAction, contextHint = '' }) {
+function workerCliCommand(cwd, args) {
+  const windows = /^[a-z]:[\\/]|^\\\\/i.test(cwd) || (!path.posix.isAbsolute(cwd || '') && process.platform === 'win32')
+  const quoted = args.map(value => "'" + String(value).replaceAll("'", windows ? "''" : "'\\''") + "'").join(' ')
+  return windows ? {shell:'PowerShell', text:'& ' + quoted} : {shell:'POSIX shell', text:quoted}
+}
+
+function reviewInstruction(action, reviewEnabled) {
+  if (!reviewEnabled) return '本次审核暂不执行，不调用 Reviewer、独立盲审、对照审核或审核触发的 closure；旧冻结规则只沿用生成内容与格式，不改变冻结文件，也不伪造审核通过。'
+  if (action.stage === 'independent_review') return '本轮为独立盲审。仅读取本任务授权的冻结输入、源码和中性计划，独立记录依据与疑点。不得读取首轮分析结果或提前提交对照裁决。'
+  if (action.stage === 'comparison_review') return '本轮为同一审查会话的对照复核。读取当前锁定版本集，对照独立审查记录逐项核验。依据实际证据裁决。'
+  if (action.stage === 'targeted_closure') return '本轮为原分析会话的定向修正。逐项处理绑定的修正记录，保留无关成果。'
+  return '模型复审由 Graph 在分析完成后独立派发。只完成当前任务，不代替复审，不等候复审结果。'
+}
+
+export function workerContinuationPrompt({ action, reviewEnabled, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory, sameAction, contextHint = '' }) {
   const binding = ['--data-root', dataRoot, '--run-id', runId, '--action-id', action.action_id, '--task-id', taskId]
   const operation = sameAction ? 'result-read' : 'task-open'
-  const quote = value => `'${String(value).replaceAll("'", "''")}'`
-  const command = `& ${[python || 'python', '-m', 'pangea_agent.cli.main', '--output', 'readable', operation, ...binding, ...(sameAction ? ['--view', 'compact'] : [])].map(quote).join(' ')}`
+  const command = workerCliCommand(cwd, [python || 'python', '-m', 'pangea_agent.cli.main', '--output', 'readable', operation, ...binding, ...(sameAction ? ['--view', 'compact'] : [])])
   const repair = repairSummary(action)
   return [
     sameAction ? `继续原会话的同一 action_id=${action.action_id}，从未完成部分接续。` : `在原会话执行当前阶段 action_id=${action.action_id}，使用下列当前绑定。`,
     `当前角色：${action.role}；阶段：${action.stage}。只执行当前 action，不派发子 Agent、不推进 Graph。`,
-    '本次审核暂不执行，不调用 Reviewer、独立盲审、对照审核或审核触发的 closure；旧冻结规则只沿用生成内容与格式，不改变冻结文件，也不伪造审核通过。',
+    reviewInstruction(action, reviewEnabled),
     `每次 CLI 调用的绑定参数（JSON 数组，逐项原样传入）：${JSON.stringify(binding)}`,
     `Python 可执行文件：${python || 'python'}；工作目录：${cwd}`,
     scratchDirectory ? `当前 worker 临时目录：${scratchDirectory}。继续复用已有文件；正式结果通过 CLI 写入。` : '',
     sameAction
       ? '先 result-read 获取当前 revision 和诊断，保留已保存正文和有效完成声明；只补缺失内容，不重做已完成工具操作。'
       : '先 task-open 获取当前任务的精简视图、阶段合同及冻结输入版本；按当前任务工作，不能沿用上一 action 的写入身份或 completion。',
-    `PowerShell 直接执行 ${operation}：${command}`,
+    `${command.shell} 直接执行 ${operation}：${command.text}`,
     repair ? `本次修复诊断：${repair}` : '',
     contextHint ? String(contextHint) : '',
     '复用会话中已完整读取的同一冻结版本 rubric、源码和规则；只补缺失或未读分页，不从头重读。若上下文已压缩导致合同缺失，再按需补读 CLI 合同：' + cliContract(cwd),
@@ -253,10 +272,9 @@ function initialTaskSnapshot(action, opened) {
   return null
 }
 
-export function workerPrompt({ action, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory }) {
+export function workerPrompt({ action, reviewEnabled, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory }) {
   const binding = ['--data-root', dataRoot, '--run-id', runId, '--action-id', action.action_id, '--task-id', taskId]
-  const quote = value => `'${String(value).replaceAll("'", "''")}'`
-  const taskOpen = `& ${[python || 'python', '-m', 'pangea_agent.cli.main', '--output', 'readable', 'task-open', ...binding].map(quote).join(' ')}`
+  const taskOpen = workerCliCommand(cwd, [python || 'python', '-m', 'pangea_agent.cli.main', '--output', 'readable', 'task-open', ...binding])
   const repairText = repairSummary(action)
   const initialSnapshot = initialTaskSnapshot(action, opened)
   return [
@@ -269,7 +287,7 @@ export function workerPrompt({ action, opened, cwd, dataRoot, runId, taskId, pyt
     scratchDirectory ? `当前 worker 临时目录：${scratchDirectory}。任务专用临时数据及必要脚本只放此目录，文件路径按字面值使用，原会话续接时继续复用。正式结果仍通过 CLI 写入。` : '',
     `每次 CLI 调用的绑定参数（JSON 数组，逐项原样传入）：${JSON.stringify(binding)}`,
     `当前角色：${action.role}；阶段：${action.stage}；task_path：${action.task_path}`,
-    '本次审核暂不执行，不调用 Reviewer、独立盲审、对照审核或审核触发的 closure；旧冻结规则只沿用生成内容与格式，不改变冻结文件，也不伪造审核通过。',
+    reviewInstruction(action, reviewEnabled),
     action.stage === 'unit_planning' && opened?.task?.record_contracts?.blueprint === 'risk-blueprint-v1'
       ? '使用现有 Python CLI 操作 PANGEA 冻结输入与当前结果（不使用 pangea_* 插件工具）；当 dts_context 指定了单号或 MR 链接时，允许调用当前环境已配置的 DTS-mcp / codehub-mcp 按单号读单与读取 MR Diff。工具/命令失败时报告准确错误，不搜索安装目录或凭据。'
       : '使用现有 Python CLI 操作冻结输入与当前结果；不寻找插件或 MCP 配置。工具/命令失败时报告准确错误，不搜索安装目录或凭据。',
@@ -278,7 +296,7 @@ export function workerPrompt({ action, opened, cwd, dataRoot, runId, taskId, pyt
     initialSnapshot
       ? '宿主已对当前绑定调用 task-open，以下是当前回包；无需重复 task-open 或为取得同一 revision 再 result-read。写入同时遵循本提示与 CLI 合同，不直接读取 task_path，也不用 --prepare-source。'
       : '先调用 task-open 获取当前绑定任务的精简视图和冻结合同；写入同时遵循本提示与 CLI 合同。不要直接读取 task_path 全文，也不要使用 --prepare-source。',
-    initialSnapshot ? `当前 task-open 回包：${initialSnapshot}` : `PowerShell 直接执行 task-open：${taskOpen}`,
+    initialSnapshot ? `当前 task-open 回包：${initialSnapshot}` : `${taskOpen.shell} 直接执行 task-open：${taskOpen.text}`,
     '常规 CLI 调用直接使用预置入口；不要为绑定参数、解码输出、JSON 转义另写包装脚本。--output readable 是放在子命令之前的全局参数，供直接阅读；程序解析使用 --output json。CLI 已展开正文并保留完整分页元数据。执行完 CLI 保留其退出码；失败时报告原错误并结束当前工具调用。',
     '结构化写入可先用文件工具在临时目录保存 UTF-8 JSON，再用 plan-write --unit-file 路径或 result-write/result-repair --records-file 路径传入。其他 JSON 参数使用对应的 *-file 选项；不能与同名内联 JSON 参数混用。语义内容由你完成，CLI 只负责读写。',
     action.stage === 'unit_planning'
@@ -302,8 +320,9 @@ export function workerPrompt({ action, opened, cwd, dataRoot, runId, taskId, pyt
   ].filter(Boolean).join('\n')
 }
 
-export function createSourceFirstAcpRun({ subagents, parent, providerId, agentModel, cwd, dataRoot, runId, runner, signal, onEvent = async () => {}, python, mode, closureBudgetMs, planningSoftBudgetMs = 600000, progressPolicy, attemptId, executionIds = true, admission, runtime }) {
+export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentModel, cwd, dataRoot, runId, runner, signal, onEvent = async () => {}, python, mode, closureBudgetMs, planningSoftBudgetMs = 600000, progressPolicy, attemptId, executionIds = true, admission, runtime }) {
   admission?.assertOpen()
+  if (typeof pangeaAcp?.start !== 'function') throw new Error('外部 Agent 服务不可用，请检查 dsh-pangea-acp 插件')
   const key = JSON.stringify([path.resolve(dataRoot), runId])
   let state = liveRuns.get(key)
   if (state?.busy) throw new Error(`当前 Run 已由宿主执行：${runId}`)
@@ -330,7 +349,7 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
     stage: context.action_stage ?? context.stage })
   const bindingsPath = acpBindingsPath(dataRoot, runId)
   let bindings = {}
-  let extensions
+  let extensions, extensionSelection, extensionNotice
   let owner = { pid: process.pid, instance_id: instanceId, attempt_id: attemptId ?? null, active: true, pending_starts: [] }
   state.pendingStarts = () => owner.pending_starts.length
   let stateWrites = Promise.resolve()
@@ -340,7 +359,7 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
     return result
   }
   const persist = () => writeTaskStoreFile(bindingsPath, JSON.stringify({
-    runId, owner, workers: bindings, extensionSelection: extensions?.selection,
+    runId, owner, workers: bindings, extensionSelection,
   }, null, 2))
   const remember = (worker, scratchDirectory = bindings[String(worker.id)]?.scratchDirectory, facts = {}) => serial(async () => {
     const diagnostics = worker.readDiagnostics?.() ?? {}
@@ -350,6 +369,37 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
     await persist()
   })
   const disposals = new Map()
+  // The Graph fences result writes before the host stops the process tree.
+  // Either acknowledgement may arrive first. Never synthesize boundaries
+  // from a progress snapshot, a turn response, or a dispose without proof.
+  const stopFacts = new WeakMap()
+  const observeStop = async (worker, fact) => {
+    const taskId = String(worker.id)
+    const context = state.actionContexts.get(taskId)
+    const registered = liveRuns.get(key)
+    if ((registered && registered !== state) || state.generation !== generation || state.workers.get(taskId) !== worker
+        || !context?.execution_id || context.execution_id !== bindings[taskId]?.execution_id
+        || context.remote_session_id !== worker.remoteSessionId) return
+    const receipt = fact.receipt
+    if (receipt && (receipt.action_id !== context.action_id || receipt.execution_id !== context.execution_id
+        || !Number.isSafeInteger(receipt.execution_finished_at_ms) || receipt.execution_finished_at_ms <= 0)) return
+    const facts = { ...stopFacts.get(worker), ...fact }
+    stopFacts.set(worker, facts)
+    if (facts.recorded || !facts.receipt || facts.confirmedExecution !== context.execution_id
+        || facts.receipt.execution_id !== context.execution_id || !state.closed.has(taskId)) return
+    facts.recorded = true
+    await sessionRecorder.record(sessionMeta(context), { ...context, type: 'host_event',
+      stage: 'source_first_execution', execution_event: 'paused', process_tree_stopped: true,
+      at_ms: facts.receipt.execution_finished_at_ms })
+  }
+  state.acceptStopReceipts = async run => {
+    if (run?.run_id !== runId || run.lifecycle_status !== 'stopped'
+        || run.workflow_version !== 'source-first-v1' || !Array.isArray(run.paused_executions)) return
+    for (const receipt of run.paused_executions) {
+      const worker = state.workers.get(receipt?.task_id)
+      if (worker) await observeStop(worker, { receipt })
+    }
+  }
   const disposeOwnedWorker = async worker => {
     const taskId = String(worker.id)
     // A late restored handle can share an id with an already closed worker.
@@ -371,6 +421,7 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
         await persist()
         state.closed.add(taskId)
         state.blockedReconciliations.delete(taskId)
+        await observeStop(worker, { confirmedExecution: stoppedExecution })
         return true
       })
       const stopping = Promise.resolve().then(() => stopWorker.call(worker))
@@ -450,8 +501,8 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
     const ms = progressPolicy?.readyIdleMs ?? ACP_PROGRESS_DEFAULTS.readyIdleMs
     let timer
     const warning = setTimeout(() => { void event({ stage: 'source_first_waiting', status: 'info', message: '等待 ACP 初始化或恢复会话', duration_ms: progressPolicy?.readyWarnMs ?? ACP_PROGRESS_DEFAULTS.readyWarnMs }) }, progressPolicy?.readyWarnMs ?? ACP_PROGRESS_DEFAULTS.readyWarnMs)
-    const attempt = Promise.resolve().then(() => subagents.start(providerId, {
-      ...request, pangeaCliWorker: true, signal: startSignal,
+    const attempt = Promise.resolve().then(() => pangeaAcp.start(providerId, {
+      ...request, signal: startSignal,
       ...(extensions?.selection.length ? { pangeaAnalysis: extensions } : {}),
     })).catch(async error => {
       // Provider start rejects only after cleaning its own failed launch. A
@@ -512,8 +563,8 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
       return worker
     } finally { clearTimeout(timer); clearTimeout(warning) }
   }
-  async function runAction(action) {
-    assertExecutableAction(action)
+  async function runAction(action, reviewEnabled) {
+    assertExecutableAction(action, reviewEnabled)
     if (!action.action_id || !['dispatch_agent', 'continue_agent'].includes(action.action)) throw new Error('Graph action 不可派发')
     if (action.task_id && bindings[action.task_id]?.blocked) {
       return { stopReason: 'completed', attentionRequired: true, diagnostic: '原请求或工具状态尚未确认，不能重复派发；保留原会话和结果' }
@@ -633,7 +684,7 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
     // One ACP prompt can contain many model requests and tool calls. Its first
     // session/update is not a first token, and the reported model may be absent.
     // Use one ACP text block for clients that accept only a single task prompt.
-    const withExtensions = prompt => extensions?.prompt ? prompt + '\n\n' + extensions.prompt : prompt
+    const withExtensions = prompt => [prompt, extensions?.prompt, extensionNotice].filter(Boolean).join('\n\n')
     const submitPrompt = async (content, phase) => {
       if (phase === 'tool_recovery' || phase === 'recovery') content = text(withExtensions(content[0].text))
       const started = performance.now(), before = worker.readDiagnostics?.() ?? {}
@@ -799,7 +850,16 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
         const ready = await waitForAcpTurn({ worker, turn: worker.result, signal, ready: true, policy: progressPolicy,
           emit: value => event({ ...value, action_id: action.action_id, agent_session_id: taskId }) })
         check()
-        if (ready.stopReason !== 'completed') throw new Error(`Worker 初始化未完成：${ready.stopReason}`)
+        if (ready.stopReason !== 'completed') {
+          // Only classify the current protocol failure. Never echo credentials,
+          // masked key fragments, response bodies or model output to the user.
+          const diag = ready.stopReason === 'error' ? worker.readDiagnostics?.() : null
+          if (providerId === 'pangea-opencode' && (String(diag?.errorCode) === '401' ||
+              /authentication fails\b|invalid[ _-]api[ _-]key\b|\b401 unauthorized\b/i.test(diag?.errorSummary || ''))) {
+            throw new Error('OpenCode 模型认证失败，请检查所选提供商的 API Key 和接口地址。尚未派发正式分析。')
+          }
+          throw new Error(`Worker 初始化未完成：${ready.stopReason}`)
+        }
         if (hasUnconfirmedAcpTools(worker.readDiagnostics?.())) {
           return stallPause(new AcpStalled('就绪回合的工具尚无结束确认，已暂停；未发送正式任务', false, ready), Promise.resolve(ready))
         }
@@ -851,7 +911,7 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
         ? `上下文窗口占用已达 ${Math.round((diagUsage.used / diagUsage.size) * 100)}%，请优先将已核实的流程、用例或依据通过 result-write 增量落盘，再继续剩余源码核查，避免触发上下文截断。`
         : ''
       const prompt = withExtensions((readyPending ? workerPrompt : workerContinuationPrompt)({
-        action, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory, sameAction, contextHint,
+        action, reviewEnabled, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory, sameAction, contextHint,
       }))
       await event({ stage: 'source_first_prompt_ready', action_id: action.action_id,
         prompt_kind: promptKind, prompt_chars: prompt.length, prompt_bytes: Buffer.byteLength(prompt, 'utf8') })
@@ -890,6 +950,7 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
               await persist()
               state.closed.add(taskId)
               state.blockedReconciliations.delete(taskId)
+              await observeStop(recoveringWorker, { confirmedExecution: recoveryExecutionId })
               return true
             })
             if (confirmed && late) await event({ ...actionContext, stage: 'source_first_late_response', process_tree_stopped: true,
@@ -955,7 +1016,7 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
           toolExecutionQuiesced = false
           turnSignal.throwIfAborted()
           await startContinuation()
-          turn = submitPrompt(text('旧执行进程树已确认停止，旧工具记录没有结束状态，不能把它们视为成功或直接重放。先 result-read 核对当前 revision，再核对已有临时文件。\n' + workerContinuationPrompt({ action, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory, sameAction: true })), 'tool_recovery')
+          turn = submitPrompt(text('旧执行进程树已确认停止，旧工具记录没有结束状态，不能把它们视为成功或直接重放。先 result-read 核对当前 revision，再核对已有临时文件。\n' + workerContinuationPrompt({ action, reviewEnabled, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory, sameAction: true })), 'tool_recovery')
           try {
             const recovered = await monitor(turn)
             await event({ ...actionContext, stage: 'source_first_recovered', message: '原会话恢复回合已结束' })
@@ -1016,7 +1077,7 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
           }
           turnSignal.throwIfAborted()
           await startContinuation()
-          turn = submitPrompt(text(workerContinuationPrompt({ action, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory, sameAction: true })), 'recovery')
+          turn = submitPrompt(text(workerContinuationPrompt({ action, reviewEnabled, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory, sameAction: true })), 'recovery')
           try {
             const result = await monitor(turn)
             await event({ stage: 'source_first_recovered', action_id: action.action_id, message: '原会话恢复回合已结束' })
@@ -1105,11 +1166,28 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
         const recovery = inspectAcpBindings(saved, { currentInstanceId: instanceId })
         if (!recovery.can_resume) return { stopReason: 'completed', attentionRequired: true, diagnostic: recovery.blocked_reason }
         bindings = saved.workers
+        // The frozen selection limits future restores. A temporarily offline
+        // connector must not erase it, and old runs never inherit new grants.
+        extensionSelection = Array.isArray(saved.extensionSelection)
+          ? saved.extensionSelection.filter(id => typeof id === 'string') : []
         for (const binding of Object.values(bindings)) Object.assign(binding, { inflight: false, quiescent: true, blocked: false })
       }
-      if (process.env.PANGEA_EXTENSIONS_ROOT) {
-        const { prepareAnalysisExtensions } = await import('dsh-pangea-product/analysis-extensions')
-        extensions = await prepareAnalysisExtensions(saved ? saved.extensionSelection ?? [] : undefined, runtime)
+      const policy = typeof runtime?.get === 'function' ? runtime.get('pangeaAcpPolicy') : runtime?.pangeaAcpPolicy
+      if (policy) {
+        // Only the host's current opaque handle can authorize a worker.
+        extensions = await policy.prepareAnalysisExtensions(extensionSelection)
+        extensionSelection ??= extensions?.selection
+        if (saved && extensionSelection.length) {
+          const active = new Set(extensions?.selection)
+          const missing = extensionSelection.filter(id => !active.has(id)).length
+          if (missing) {
+            extensionNotice = `本次恢复有 ${missing} 项原选扩展未加载。仅使用当前可用且已授权的扩展，注明缺失的实测证据。`
+            await event({ stage: 'source_first_recovering', status: 'info',
+              message: extensionNotice + '原选择已保留，请检查 MCP 和 Skills 的连接、配置与分析授权。' })
+          }
+        }
+      } else if (extensionSelection?.length) {
+        throw new Error('无法恢复本次分析的 MCP 和 Skills 选择，DSH 扩展策略未挂载')
       }
       state.generation = generation
       state.disposeWorker = disposed
@@ -1121,12 +1199,13 @@ export function createSourceFirstAcpRun({ subagents, parent, providerId, agentMo
         check()
         const next = await adapter('next')
         if (next.run_id !== runId) throw new Error('Graph 返回了其他 Run 的 action')
+        const reviewEnabled = next.workflow_version === 'source-first-v1' && next.review_policy === 'enabled'
         const candidates = (next.actions ?? []).filter(action => !action.review_skipped && !active.has(action.action_id) && !paused.has(action.action_id))
         for (const action of candidates) {
           if (failure || active.size >= 4) break
           const independent = ['unit_analysis', 'targeted_closure'].includes(action.stage)
           if (active.size && (!independent || [...active.values()].some(item => !item.independent))) continue
-          const promise = runAction(action).then(value => ({ id: action.action_id, value }), error => ({ id: action.action_id, error }))
+          const promise = runAction(action, reviewEnabled).then(value => ({ id: action.action_id, value }), error => ({ id: action.action_id, error }))
           active.set(action.action_id, { promise, independent })
           if (!independent) break
         }

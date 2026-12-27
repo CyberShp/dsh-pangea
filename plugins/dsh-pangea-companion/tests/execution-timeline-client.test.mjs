@@ -106,3 +106,35 @@ test('event details retain hours, minutes and seconds when showing milliseconds'
   const list = nodes.find(node => node.props['aria-label'] === '执行事件明细')
   assert.equal(text(walk(list).find(node => node.type === 'time')), '14:07:09.089')
 })
+
+test('loading timeline avoids premature missing-history claims and differentiates stopped processes without an end boundary', () => {
+  const View = createExecutionTimelineView(react), selected = []
+  const segment = { ...timeline.lanes[0].segments[2], process_stopped: true }
+  const lane = { ...timeline.lanes[0], segments: [segment] }
+  const pending = View({ timeline: { ...timeline, projection_read: { pending: true },
+    lanes: [{ ...lane, history_status: 'partial', history_pending: true }] } })
+  assert.match(text(pending), /正在读取历史记录/)
+  assert.doesNotMatch(text(pending), /历史不完整|结束未知|未记录工作流结束时间/)
+  const result = View({ timeline: { ...timeline, lanes: [lane] }, onSession: value => selected.push(value) })
+  assert.doesNotMatch(text(result), /结束未知|正在读取历史记录/)
+  const button = walk(result).find(n => n.type === 'button' && text(n).includes('进程已停止，未记录工作流结束时间'))
+  button.props.onClick()
+  assert.deepEqual(selected, [{ initialSessionId: 'session', initialActionId: 'b', initialExecutionId: 'old' }])
+  assert.equal(walk(result).some(n => n.props.className?.startsWith('pangea-timeline-segment')), false)
+})
+
+test('a subsequent recorded execution explains an interrupted segment without inventing its end', () => {
+  const View = createExecutionTimelineView(react)
+  const segment = { action_id: 'a', execution_id: 'first', start_at_ms: 1300, end_at_ms: null, status: 'unknown' }
+  const marker = { kind: 'execution_started', at_ms: 3000, execution_id: 'second', action_id: 'a' }
+  const render = (event, history_status = 'recorded') => View({ timeline: { ...timeline, lanes: [
+    { ...timeline.lanes[0], history_status, segments: [segment], events: [event] },
+  ] } })
+  const result = render(marker)
+  assert.match(text(result), /同一任务已继续，本段结束时间未记录/)
+  assert.equal(walk(result).some(n => n.props.className?.startsWith('pangea-timeline-segment')), false)
+  for (const diff of [{ action_id: 'b' }, { execution_id: 'first' }, { kind: 'prompt' }, { at_ms: 1100 }]) {
+    assert.match(text(render({ ...marker, ...diff })), /结束未知/)
+  }
+  assert.match(text(render(marker, 'partial')), /结束未知/)
+})

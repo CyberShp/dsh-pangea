@@ -392,8 +392,10 @@ export class AssetActionRuntime {
           return { completed: true, asset: settled.asset }
         } catch (error) { checkActive(job); job.repairReason = error.message }
       }
+      const acp = providerId ? this.runtime.pangeaAcp : undefined
       if (providerId) {
-        if (!acpProviderOption(providerId) || !this.runtime.subagents?.getProvider?.(providerId)) throw new Error('所选执行器不可用，请在资产解析设置中选择可用执行器')
+        if (typeof acp?.start !== 'function') throw new Error('外部 Agent 服务不可用，请检查 dsh-pangea-acp 插件')
+        if (!acpProviderOption(providerId) || !acp.getProvider?.(providerId)) throw new Error('所选执行器不可用，请在资产解析设置中选择可用执行器')
         if (job.sessionId && (!job.worker || String(job.worker.id) !== job.sessionId)) throw new Error(`原资产会话不能由所选执行器续接：${job.sessionId}。请保持原执行器，不能替换已绑定会话。`)
         if (job.worker && (active.providerId !== providerId || active.model !== agentModel)) throw new Error('资产续接必须保持原执行器与模型')
       } else {
@@ -432,7 +434,7 @@ export class AssetActionRuntime {
       if (providerId) {
         job.status = 'queued'
         this.phase(job, 'starting', '已选择外部 Agent，正在启动')
-        job.done = this.runExternal(job, prompt, agentModel).catch(error => this.backgroundFailure(job, error))
+        job.done = this.runExternal(job, prompt, agentModel, acp).catch(error => this.backgroundFailure(job, error))
         return { completed: false, session_id: job.ownerSessionId, action: job.action }
       }
       apiValue(await this.api.sessions.selectModel(rpc({ sessionId: job.sessionId, provider: job.model.provider,
@@ -463,14 +465,14 @@ export class AssetActionRuntime {
       throw failure
     } finally { if (job.status === 'failed') clearInterval(job.timer); job.resolveSetup() }
   }
-  async runExternal(job, prompt, agentModel) {
+  async runExternal(job, prompt, agentModel, acp) {
     try {
       checkActive(job)
       job.status = 'running'
       if (!job.worker) {
         const parent = this.runtime.agents?.get?.(job.ownerSessionId)
         if (!parent) throw new Error('资产提取的宿主会话不可用')
-        job.workerStartPending = Promise.resolve(this.runtime.subagents.start(job.providerId, { parent, signal: job.controller.signal, label: `资产提取 · ${job.assetId}`,
+        job.workerStartPending = Promise.resolve(acp.start(job.providerId, { parent, signal: job.controller.signal, label: `资产提取 · ${job.assetId}`,
           onDiagnostic: value => { if (!cancelled(job)) this.observeSafely(job, () => this.observe(job, value)) },
           prompt: [{ type: 'text', text: '等待宿主绑定资产任务，不读取文件或调用工具，只回复就绪并结束本轮。' }],
           ...(agentModel ? { agentOptions: { model: agentModel } } : {}) })).then(worker => { job.worker = worker; return worker })
@@ -638,8 +640,11 @@ export class AssetActionRuntime {
     if (job.cleanupPending) return job.cleanupPending
     if (job.cleanupConfirmed) { this.persist(job); return }
     job.cleanupPending = Promise.resolve().then(async () => {
-      if (typeof job.worker.quiesceForRecovery === 'function') {
-        const proof = await job.worker.quiesceForRecovery()
+      // A user stop can arrive before end_turn. The recovery-only proof
+      // intentionally refuses that case, so request exact process teardown.
+      const stop = job.stopRequested ? job.worker.stopExecution ?? job.worker.quiesceForRecovery : job.worker.quiesceForRecovery
+      if (typeof stop === 'function') {
+        const proof = await stop.call(job.worker)
         if (proof?.confirmed !== true || proof.processTreeStopped !== true) throw new Error('执行器进程树停止尚未确认')
       } else await job.worker.dispose()
     })

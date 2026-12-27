@@ -57,7 +57,7 @@ for (const mode of ['saved', 'resume', 'stale-revision', 'second-pending', 'reje
           await new Promise(resolve => setTimeout(resolve, 80))
         }
       },
-      subagents: { start: async (_, request) => {
+      pangeaAcp: { start: async (_, request) => {
         starts.push(request)
         if (starts.length === 1) return oldWorker
         assert.deepEqual(request.resume, { taskId: 'worker', remoteSessionId: 'original-remote' })
@@ -138,7 +138,7 @@ test('a delayed tree proof unlocks explicit recovery without reusing the fenced 
   const options = { dataRoot, cwd: dataRoot, runId: 'run', providerId: 'pangea-codeagent', progressPolicy,
     signal: new AbortController().signal,
     onEvent: event => { if (event.stage === 'source_first_late_response' && event.process_tree_stopped) unlocked.resolve() },
-    subagents: { start: async (_, request) => {
+    pangeaAcp: { start: async (_, request) => {
       starts++
       if (starts === 1) { diagnostic = request.onDiagnostic; return oldWorker }
       assert.deepEqual(request.resume, { taskId: 'worker', remoteSessionId: 'remote' })
@@ -192,7 +192,7 @@ test('an ended ready turn with unclosed tools pauses Graph without inventing a f
     continuePrompt: async () => { prompts++; return completed },
   }
   const options = { dataRoot, cwd: dataRoot, runId: 'run', providerId: 'pangea-codeagent', signal: new AbortController().signal,
-    subagents: { start: async () => worker }, runner: async ({ args }) => {
+    pangeaAcp: { start: async () => worker }, runner: async ({ args }) => {
       if (args[0] === 'task-open') return { task: {} }
       if (args[0] === 'result-read') return { revision: 1, completion_complete: false }
       if (args[0] === 'runs' && args[1] === 'execution') {
@@ -245,7 +245,7 @@ test('completed planning turn retains two unclosed pending tools with compact ev
     },
   }
   const options = { dataRoot, cwd: dataRoot, runId: 'run', providerId: 'fixture', signal: new AbortController().signal,
-    onEvent: event => events.push(event), subagents: { start: async () => worker },
+    onEvent: event => events.push(event), pangeaAcp: { start: async () => worker },
     runner: async ({ args }) => {
       if (args[0] === 'task-open') return { task: {} }
       if (args[0] === 'result-read') return { revision: 3, completion_complete: true, completion_declared_revision: 3 }
@@ -303,7 +303,7 @@ test('unclosed lifecycle alone rejects continuation before another prompt is dis
   }
   const options = {
     dataRoot, cwd: dataRoot, runId: 'run', providerId: 'pangea-nga', signal: new AbortController().signal,
-    onEvent: event => events.push(event), progressPolicy: reconciliationPolicy, subagents: { start: async () => worker },
+    onEvent: event => events.push(event), progressPolicy: reconciliationPolicy, pangeaAcp: { start: async () => worker },
     runner: async ({ args }) => {
       if (args[0] === 'task-open') return { task: {} }
       if (args[0] === 'result-read') return { revision: 1, completion_complete: false }
@@ -348,7 +348,7 @@ test('Desktop ACP continuation admission rejection pauses without a follow-up pr
   }
   const options = {
     dataRoot, cwd: dataRoot, runId: 'run', providerId: 'pangea-nga', signal: new AbortController().signal,
-    onEvent: event => events.push(event), progressPolicy, subagents: { start: async () => worker },
+    onEvent: event => events.push(event), progressPolicy, pangeaAcp: { start: async () => worker },
     runner: async ({ args }) => {
       if (args[0] === 'task-open') return { task: {} }
       if (args[0] === 'result-read') return { revision: 1, completion_complete: false }
@@ -401,7 +401,7 @@ for (const mode of ['late-tool', 'repeat-late-tool', 'unconfirmed-prompt', 'save
         await new Promise(resolve => setTimeout(resolve, 80))
       }
     },
-    subagents: { start: async (_, request) => { diagnostic = request.onDiagnostic; return worker } },
+    pangeaAcp: { start: async (_, request) => { diagnostic = request.onDiagnostic; return worker } },
     runner: async ({ args }) => {
       if (args[0] === 'task-open') return { task: {} }
       if (args[0] === 'result-read') {
@@ -480,8 +480,8 @@ for (const mode of ['recover', 'saved', 'twice', 'unconfirmed', 'ready', 'discon
   }
   const options = { dataRoot, runId: 'run', cwd: dataRoot, providerId: 'pangea-nga', agentModel: 'fixture/model',
     attemptId: 'recovery-attempt', signal: controller.signal, progressPolicy,
-    onEvent: async e => { events.push(e); if (e.stage === 'source_first_late_response') lateResponse.resolve() }, subagents: { start: async (_, request) => {
-      assert.equal(request.pangeaCliWorker, true)
+    onEvent: async e => { events.push(e); if (e.stage === 'source_first_late_response') lateResponse.resolve() }, pangeaAcp: { start: async (_, request) => {
+      assert.equal('pangeaCliWorker' in request, false)
       scratchDirectories.push(request.scratchDirectory)
       request.onDiagnostic({ stage: 'file_permission', lastPermissionKind: 'edit',
         lastPermissionPaths: [path.join(request.scratchDirectory, 'unit.json')], lastPermissionDecision: 'allow_once' })
@@ -551,7 +551,7 @@ test('a completed unit can repair before its slow sibling finishes, with at most
       if (args[1] === 'settle') { states[Number(args[args.indexOf('--action-id') + 1].split(':')[1])]++; return {} }
       if (args[1] === 'next') return { run_id: 'run', lifecycle_status: states.every((s, i) => s >= (i === 0 ? 2 : 1)) ? 'complete' : 'running', actions: states.flatMap((s, i) => s >= (i === 0 ? 2 : 1) ? [] : [{ action_id: `run:${i}`, task_id: s ? `w${i}` : undefined, action: s ? 'continue_agent' : 'dispatch_agent', role: 'analysis', stage: 'unit_analysis' }]) }
       return {}
-    }, subagents: { start: async (_, request) => {
+    }, pangeaAcp: { start: async (_, request) => {
       const i = Number(request.label.split(':').at(-1))
       return { id: `w${i}`, result: Promise.resolve(completed), dispose: async () => {}, continuePrompt: async () => {
         running++; peak = Math.max(peak, running)
@@ -573,7 +573,7 @@ test('attention stores full diagnostic beyond launch log limit and keeps user me
   const events = [], detail = 'x'.repeat(20000)
   const run = createSourceFirstAcpRun({ dataRoot, runId: 'run', cwd: dataRoot, providerId: 'test', signal: new AbortController().signal,
     onEvent: e => events.push(e),
-    subagents: { start: async () => ({ id: 'worker', result: Promise.resolve(completed), continuePrompt: async () => completed, dispose: async () => {} }) },
+    pangeaAcp: { start: async () => ({ id: 'worker', result: Promise.resolve(completed), continuePrompt: async () => completed, dispose: async () => {} }) },
     runner: async ({ args }) => {
       if (args[0] === 'task-open') return { task: {} }
       if (args[0] === 'result-read') return { revision: 7, active_count: 0, total_count: 38 }
@@ -605,7 +605,7 @@ for (const delayed of [false, true]) test(`explicit stop bypasses recovery eligi
   const options = { dataRoot, cwd: dataRoot, runId: 'run', providerId: 'pangea-nga',
     signal: new AbortController().signal, progressPolicy: { ...reconciliationPolicy, cancelMs: 30 },
     onEvent: e => { if (e.stage === 'source_first_late_response' && e.process_tree_stopped) reconciled.resolve() },
-    subagents: { start: async () => worker }, runner: async ({ args }) => {
+    pangeaAcp: { start: async () => worker }, runner: async ({ args }) => {
       if (args[0] === 'task-open') return { task: {} }
       if (args[1] === 'bind') taskId = args.at(-1)
       if (args[1] === 'next') return { run_id: 'run', actions: [{ action_id: 'planning',

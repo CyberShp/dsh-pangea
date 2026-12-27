@@ -336,7 +336,7 @@ test('source-first records the actual worker protocol and keeps late tools on th
       if (args[1] === 'settle') phase++
       if (args[0] === 'task-open') return { task: {} }
       return {}
-    }, subagents: { start: async (_provider, request) => {
+    }, pangeaAcp: { start: async (_provider, request) => {
       callback = event => request.onSessionEvent({ ...event, agent_session_id: meta.agent_session_id, remote_session_id: meta.remote_session_id })
       callback({ type: 'session_bound' })
       return { id: meta.agent_session_id, remoteSessionId: meta.remote_session_id, result: Promise.resolve({ stopReason: 'completed' }),
@@ -375,7 +375,7 @@ test('automatic transport recovery keeps capturing the exact remote session and 
       if (args[0] === 'task-open') return { task: {} }
       if (args[0] === 'result-read') return { revision: 0, completion_complete: false }
       return {}
-    }, subagents: { start: async (_provider, request) => {
+    }, pangeaAcp: { start: async (_provider, request) => {
       starts++
       assert.equal(typeof request.onSessionEvent, 'function')
       if (starts === 2) assert.deepEqual(request.resume, { taskId: meta.agent_session_id, remoteSessionId: meta.remote_session_id })

@@ -50,14 +50,18 @@ function harness(execution = async () => ({})) {
   const ctx = {
     subagents: {
       interrupt(id) { interrupts.push(id) },
-      async drainContinuableChildren(parent, childIds) { drains.push({ parent, childIds }) },
-      async startContinuable(spec) {
-        // The real host rejects child-local tools in the global allow list.
-        assert.equal(spec.request.toolFilter.allow.includes('report'), false)
+      resolveMaxDepth() { return 2 },
+      async startActivation(spec) {
+        assert.equal(spec.delivery, 'parent')
+        assert.equal(spec.provider, 'spawn')
+        assert.equal(spec.maxDepth, 2)
+        assert.equal(binds.at(-1).input.task_id, spec.childId)
         starts.push(spec)
-        return { childId: `child-${starts.length}` }
+        const activation = { childId: spec.childId, async dispose() {} }
+        drains.push(activation)
+        return activation
       },
-      async followup(parent, childId, content, options) {
+      async sendMessage(parent, childId, content, options) {
         followups.push({ parent, childId, content, options })
         return `followup-${followups.length}`
       },
@@ -89,6 +93,7 @@ function harness(execution = async () => ({})) {
     continuableSetups,
     emit(name, payload) { return listeners.get(name)?.(payload) },
     guard(value) { return guard(value) },
+    pre(exec) { return listeners.get('tools/pre-execute')(exec, async () => ({ kind:'allow' })) },
     async post(exec, value) {
       return listeners.get('tools/post-execute')(
         exec,
@@ -153,25 +158,31 @@ test('dispatch creates one real child and binds the exact Graph action', async (
   assert.equal(h.guard(execFor(owner, 'ask_user_question', {})), undefined)
   const dispatch = execFor(owner, 'pangea_action_dispatch', { action_id: current.action_id })
   const value = await h.tools.get('pangea_action_dispatch').execute(dispatch.arguments, dispatch)
-  assert.deepEqual(value, { kind: 'continuable', subagent_id: 'child-1', action_id: current.action_id, bound: true })
+  const childId = h.starts[0].childId
+  assert.match(childId, /^[0-9a-f-]{36}$/)
+  assert.deepEqual(value, { kind: 'continuable', subagent_id: childId, action_id: current.action_id, bound: true })
   assert.equal(h.starts.length, 1)
-  assert.match(h.starts[0].request.prompt[0].text, /等待宿主完成 Graph bind/)
-  assert.match(h.starts[0].request.persona, /analysis source-first worker/)
-  assert.equal(h.starts[0].request.toolFilter.allow.includes('pangea_task_open'), true)
-  assert.equal(h.starts[0].request.toolFilter.allow.includes('pangea_result_repair'), true)
-  assert.equal(h.starts[0].request.toolFilter.allow.includes('pangea_result_supersede'), true)
-  assert.equal(h.starts[0].request.toolFilter.allow.includes('bash'), false)
-  assert.equal(h.starts[0].request.toolFilter.allow.includes('read'), false)
+  assert.match(h.starts[0].prompt[0].text, /analysis source-first worker/)
+  let mask, registry
+  h.emit('agent/created', { agent: { id: childId, ctx: { tools: {
+    restrict: filter => { mask = filter },
+    setRoot: root => { registry = root },
+  } } } })
+  const local = [{name:'pangea_task_open'}, {name:'cua_run_code'}]
+  registry.include({ get: name => local.find(item => item.name === name), getAll: () => local })
+  assert.deepEqual(registry.getAll().map(tool => tool.name), ['pangea_task_open'])
+  assert.equal(registry.get('cua_run_code'), undefined)
+  for (const name of ['pangea_task_open','pangea_result_repair','pangea_result_supersede']) assert.ok(mask.allow.includes(name))
+  for (const name of ['bash','read','report']) assert.ok(!mask.allow.includes(name))
   assert.deepEqual(h.binds[0].input, {
     data_root: path.join(root, 'pangea-data'),
     run_id: 'run-01',
     action_id: current.action_id,
-    task_id: 'child-1',
+    task_id: h.starts[0].childId,
   })
-  assert.equal(h.followups.length, 1)
-  assert.equal(h.followups[0].childId, 'child-1')
-  assert.match(h.followups[0].content[0].text, /task_id="child-1"/)
-  assert.match(h.followups[0].content[0].text, new RegExp(current.task_path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  assert.equal(h.followups.length, 0)
+  assert.ok(h.starts[0].prompt[1].text.includes('task_id="' + childId + '"'))
+  assert.ok(h.starts[0].prompt[1].text.includes(current.task_path))
   await h.post(dispatch, value)
   assert.equal(dispatch.concluded, true)
 })
@@ -189,8 +200,8 @@ test('settle merges the returned continuation and reuses the original task', asy
   const dispatch = execFor(owner, 'pangea_action_dispatch', { action_id: current.action_id })
   const first = await h.tools.get('pangea_action_dispatch').execute(dispatch.arguments, dispatch)
   await h.post(dispatch, first)
-  await h.settle(owner, 'child-1')
-  const continuation = action(root, 'comparison', 'continue_agent', 'child-1')
+  await h.settle(owner, h.starts[0].childId)
+  const continuation = action(root, 'comparison', 'continue_agent', h.starts[0].childId)
   continuation.stage = 'unit_analysis'
   await prepareAction(root, continuation)
   const settle = execFor(owner, 'pangea_action_settle', {
@@ -202,14 +213,14 @@ test('settle merges the returned continuation and reuses the original task', asy
   })
   const resume = execFor(owner, 'pangea_action_dispatch', { action_id: continuation.action_id })
   const resumed = await h.tools.get('pangea_action_dispatch').execute(resume.arguments, resume)
-  assert.equal(resumed.subagent_id, 'child-1')
+  assert.equal(resumed.subagent_id, h.starts[0].childId)
   assert.equal(h.starts.length, 1)
-  assert.equal(h.followups.length, 2)
-  assert.equal(h.followups[1].childId, 'child-1')
-  assert.match(h.followups[1].content[0].text, /pangea_task_open/)
-  assert.match(h.followups[1].content[0].text, /本轮阶段要求/)
-  assert.match(h.followups[1].content[0].text, new RegExp(continuation.task_path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
-  assert.equal(h.binds.at(-1).input.task_id, 'child-1')
+  assert.equal(h.followups.length, 1)
+  assert.equal(h.followups[0].childId, h.starts[0].childId)
+  assert.match(h.followups[0].content[0].text, /pangea_task_open/)
+  assert.match(h.followups[0].content[0].text, /本轮阶段要求/)
+  assert.match(h.followups[0].content[0].text, new RegExp(continuation.task_path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  assert.equal(h.binds.at(-1).input.task_id, h.starts[0].childId)
   await h.post(resume, resumed)
 })
 
@@ -226,12 +237,12 @@ test('child can use only its bound result/source scope and cannot advance lifecy
   const dispatch = execFor(owner, 'pangea_action_dispatch', { action_id: current.action_id })
   const value = await h.tools.get('pangea_action_dispatch').execute(dispatch.arguments, dispatch)
   await h.post(dispatch, value)
-  const child = agent(root, 'child-1')
+  const child = agent(root, h.starts[0].childId)
   const boundArgs = {
     data_root: path.join(root, 'pangea-data'),
     run_id: 'run-01',
     action_id: current.action_id,
-    task_id: 'child-1',
+    task_id: h.starts[0].childId,
   }
   assert.equal(h.guard(execFor(child, 'pangea_result_read', boundArgs)), undefined)
   assert.match(h.guard(execFor(child, 'pangea_result_read', { ...boundArgs, run_id: 'run-02' })), /只能使用当前 task/)
@@ -288,7 +299,7 @@ test('replaying dispatch after a lost tool result does not bind, start, or follo
   assert.deepEqual(repeated, first)
   assert.equal(h.starts.length, 1)
   assert.equal(h.binds.length, 1)
-  assert.equal(h.followups.length, 1)
+  assert.equal(h.followups.length, 0)
   assert.equal(events.length, 1)
   assert.match(events[0].binding.executionId, /^[0-9a-f-]{36}$/)
   await interruptSourceFirstChildren(selected)
@@ -302,13 +313,13 @@ test('retries a followup rejected before admission using the same execution iden
   const selected = { dataRoot: path.join(root, 'pangea-data'), runId: 'run-01' }
   await h.post(execFor(owner, 'pangea_run_create', {}), { workflow_version: 'source-first-v1', run_id: selected.runId, data_root: selected.dataRoot, actions: [current] })
   const dispatch = execFor(owner, 'pangea_action_dispatch', { action_id: current.action_id })
-  const followup = h.ctx.subagents.followup
-  h.ctx.subagents.followup = async () => { throw new Error('inbox admission rejected') }
+  const followup = h.ctx.subagents.startActivation
+  h.ctx.subagents.startActivation = async () => { throw new Error('inbox admission rejected') }
   await assert.rejects(h.tools.get(dispatch.name).execute(dispatch.arguments, dispatch), /admission rejected/)
-  h.ctx.subagents.followup = followup
+  h.ctx.subagents.startActivation = followup
   await h.tools.get(dispatch.name).execute(dispatch.arguments, dispatch)
   assert.equal(h.starts.length, 1)
-  assert.equal(h.followups.length, 1)
+  assert.equal(h.followups.length, 0)
   assert.equal(events[0].binding.executionId, events[1].binding.executionId)
   assert.equal(events[0].automatic, events[1].automatic)
   await interruptSourceFirstChildren(selected)
@@ -324,13 +335,11 @@ test('native cancellation is confirmed only after exact tracked children finish 
   const dispatch = execFor(owner, 'pangea_action_dispatch', { action_id: current.action_id })
   await h.tools.get(dispatch.name).execute(dispatch.arguments, dispatch)
   let release
-  h.ctx.subagents.drainContinuableChildren = async (parent, ids) => {
-    assert.equal(parent, owner); assert.deepEqual(ids, ['child-1'])
-    await new Promise(resolve => { release = resolve })
-  }
+  h.drains[0].dispose = () => new Promise(resolve => { release = resolve })
   const stopping = interruptSourceFirstChildren(selected)
   assert.equal(inspectSourceFirstChildren(selected).quiescent, false)
-  assert.deepEqual(h.interrupts, ['child-1'])
+  assert.deepEqual(h.interrupts, [h.starts[0].childId])
+  await Promise.resolve()
   release()
   assert.equal(await stopping, true)
   assert.deepEqual(inspectSourceFirstChildren(selected), { known: true, quiescent: true, blocked_reason: null })
@@ -344,11 +353,11 @@ test('a runtime without a drain API cannot turn an interrupt request into stop c
   await h.post(execFor(owner, 'pangea_run_create', {}), { workflow_version: 'source-first-v1', run_id: selected.runId, data_root: selected.dataRoot, actions: [current] })
   const dispatch = execFor(owner, 'pangea_action_dispatch', { action_id: current.action_id })
   await h.tools.get(dispatch.name).execute(dispatch.arguments, dispatch)
-  const drain = h.ctx.subagents.drainContinuableChildren
-  delete h.ctx.subagents.drainContinuableChildren
+  const drain = h.drains[0].dispose
+  h.drains[0].dispose = async () => { throw new Error('清理失败') }
   await assert.rejects(interruptSourceFirstChildren(selected), /停止尚未确认/)
   assert.equal(inspectSourceFirstChildren(selected).quiescent, false)
-  h.ctx.subagents.drainContinuableChildren = drain
+  h.drains[0].dispose = drain
   await interruptSourceFirstChildren(selected)
 })
 
@@ -431,29 +440,32 @@ test.skip('a late pause from a prior execution cannot interrupt the resumed work
 
 for (const ordering of ['end-first', 'notice-first']) test(`native lifecycle confirmation ignores old activation and duplicate notices (${ordering})`, async () => {
   const root = await fixture(), owner = agent(root, 'epoch-root')
-  const current = action(root, 'analysis-epoch'), next = action(root, 'analysis-next', 'continue_agent', 'child-1')
+  const current = action(root, 'analysis-epoch'), next = action(root, 'analysis-next', 'continue_agent')
   await prepareAction(root, current); await prepareAction(root, next)
   const events = [], h = harness(async (_cwd, binding, event) => events.push({ binding, event }))
   const selected = { dataRoot: path.join(root, 'pangea-data'), runId: 'run-01' }
   const response = actions => ({ workflow_version: 'source-first-v1', run_id: selected.runId, data_root: selected.dataRoot, actions })
   await h.post(execFor(owner, 'pangea_run_create', {}), response([current]))
-  await h.emit('subagent/start', { id: 'child-1', runId: 'epoch-one' })
   const dispatch = execFor(owner, 'pangea_action_dispatch', { action_id: current.action_id })
   await h.post(dispatch, await h.tools.get(dispatch.name).execute(dispatch.arguments, dispatch))
-  if (ordering === 'notice-first') await h.settle(owner, 'child-1', 'notice-one')
-  await h.emit('subagent/end', { id: 'child-1', runId: 'epoch-one', stopReason: 'completed' })
-  if (ordering === 'end-first') await h.settle(owner, 'child-1', 'notice-one')
+  next.task_id = h.starts[0].childId
+  await h.emit('subagent/start', { id: next.task_id, runId: 'epoch-one' })
+  if (ordering === 'notice-first') await h.settle(owner, h.starts[0].childId, 'notice-one')
+  await h.emit('subagent/end', { id: h.starts[0].childId, runId: 'epoch-one', stopReason: 'completed' })
+  if (ordering === 'end-first') await h.settle(owner, h.starts[0].childId, 'notice-one')
   assert.equal(events.filter(event => event.event === 'finished').length, 1)
   assert.equal(inspectSourceFirstChildren(selected).quiescent, true)
   await h.post(execFor(owner, 'pangea_action_settle', { data_root: selected.dataRoot, run_id: selected.runId, action_id: current.action_id }), response([next]))
-  await h.emit('subagent/start', { id: 'child-1', runId: 'epoch-two' })
+  await h.emit('subagent/start', { id: h.starts[0].childId, runId: 'epoch-two' })
   const resumed = execFor(owner, 'pangea_action_dispatch', { action_id: next.action_id })
   await h.post(resumed, await h.tools.get(resumed.name).execute(resumed.arguments, resumed))
-  await h.emit('subagent/end', { id: 'child-1', runId: 'epoch-one', stopReason: 'completed' })
-  await h.emit('agent/inbox/claimed', { agent: owner, message: { id: 'notice-one', source: { kind: 'subagent-settled', senderSessionId: 'child-1' } } })
+  await h.emit('subagent/end', { id: h.starts[0].childId, runId: 'epoch-one', stopReason: 'completed' })
+  await h.emit('agent/inbox/claimed', { agent: owner, message: { id: 'notice-one', source: { kind: 'subagent-settled', senderSessionId: h.starts[0].childId } } })
   assert.equal(inspectSourceFirstChildren(selected).quiescent, false)
   assert.equal(events.filter(event => event.event === 'finished').length, 1)
-  await interruptSourceFirstChildren(selected)
+  const stopping = interruptSourceFirstChildren(selected)
+  await h.emit('subagent/end', { id: next.task_id, runId: 'epoch-two', stopReason: 'aborted' })
+  await stopping
 })
 
 
@@ -468,3 +480,35 @@ for (const stage of ['independent_review', 'comparison_review', 'targeted_closur
     assert.equal(h.starts.length, 0); assert.equal(h.followups.length, 0); assert.equal(h.binds.length, 0)
   })
 }
+
+test('settle waits for the matching child finish acknowledgement, not a file timestamp', async () => {
+  const root = await fixture(), owner = agent(root, 'ack-root')
+  const current = action(root, 'ack')
+  await prepareAction(root, current)
+  let acknowledge
+  const delayed = new Promise(resolve => { acknowledge = resolve })
+  const h = harness(async (_cwd, _binding, event) => event === 'finished' ? delayed : {})
+  const data_root = path.join(root, 'pangea-data'), run_id = 'run-01', action_id = current.action_id
+  await h.post(execFor(owner,'pangea_run_create',{}), {
+    workflow_version:'source-first-v1', run_id, data_root, actions:[current],
+  })
+  const dispatch = execFor(owner, 'pangea_action_dispatch', { action_id })
+  const launched = await h.tools.get(dispatch.name).execute(dispatch.arguments, dispatch)
+  await h.post(dispatch, launched)
+  const event = { id:launched.subagent_id, runId:'ack-epoch', stopReason:'completed' }
+  await h.emit('subagent/start', event)
+  const settle = execFor(owner, 'pangea_action_settle', {run_id,data_root,action_id})
+  await h.pre(settle)
+  assert.match(h.guard(settle), /仍在运行/)
+  const ending = h.emit('subagent/end', event)
+  let passed = false
+  const waiting = h.pre(settle).then(() => { passed = true })
+  const other = execFor(owner, 'pangea_action_settle', {run_id,data_root,action_id:'wrong'})
+  await h.pre(other)
+  assert.match(h.guard(other), /仍在运行/)
+  assert.equal(passed, false)
+  acknowledge({})
+  await Promise.all([waiting, ending])
+  assert.equal(h.guard(settle), undefined)
+  assert.match(h.guard(other), /exact action_id/)
+})

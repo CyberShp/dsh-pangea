@@ -475,3 +475,33 @@ test('task entry opens its exact failed attempt and ambiguous unit entries do no
     reader.dispose()
   }
 })
+
+test('a cold restart labels only a superseded unfinished tool, preserving its real status history', async () => {
+  const { AgentSessionTranscript, agentSessionTranscript } = await client()
+  const base = {session_id:'s', remote_session_id:'remote', action_id:'action'}
+  const call = (seq, execution_id, status, extra={}) => ({...base, seq, execution_id, type:'session_update',
+    update:{sessionUpdate:'tool_call', toolCallId:'same-id', status}, ...extra})
+  const bound = {...base, seq:3, type:'session_bound', resumed:true}
+  const start = {...base, seq:4, type:'host_event', execution_event:'started', execution_id:'new'}
+  const badges = (events,history) => nodes(AgentSessionTranscript({events,history})).filter(n=>n.props['data-tool-status']).map(n=>n.props['data-tool-status'])
+  const old=call(1,'old','in_progress')
+  const events=[old,bound,start,call(5,'new','pending')]
+  assert.deepEqual(badges(events),['pending','interrupted'])
+  assert.deepEqual(badges([old],events),['interrupted'])
+  assert.deepEqual(badges([old],[old,call(2,'old','completed'),bound,start]),['in_progress'])
+  assert.equal(text(AgentSessionTranscript({events:[old],history:events})).includes('原会话已绑定'),false)
+  assert.match(text(AgentSessionTranscript({events})),/原会话已续跑/)
+  const history=agentSessionTranscript(events).find(r=>r.type==='tool'&&r.seq===1)
+  assert.equal(old.update.status,'in_progress')
+  assert.equal(history.updates[0].status,'in_progress')
+  assert.deepEqual(badges([...events,call(6,'old','completed')]),['completed','pending'])
+  for (const status of ['completed','failed','cancelled']) assert.deepEqual(badges([call(1,'old',status),bound,start]),[status])
+  for (const variant of [
+    [bound], [start], [{...bound,resumed:false},start], [bound,{...start,replay:true}],
+    [bound,{...start,execution_id:'old'}], [{...bound,action_id:'other'},start],
+    [bound,{...start,session_id:'other'}], [bound,{...start,remote_session_id:'other'}],
+    [bound,{...start,execution_event:'finished'}],
+  ]) assert.deepEqual(badges([old,...variant]),['in_progress'])
+  assert.deepEqual(badges([call(1,'old','pending',{replay:true}),bound,start]),['pending'])
+  assert.deepEqual(badges([call(1,'old','pending'),bound,start]),['interrupted'])
+})

@@ -12,7 +12,7 @@ test('code generation uses the selected external model, isolated scratch and sav
   await writeFile(outputPath, JSON.stringify(payload))
   let request, started, disposed = false
   const parent = { id: 'parent' }
-  const runtime = { agents: { get: () => parent }, subagents: { start: async (provider, input) => {
+  const runtime = { agents: { get: () => parent }, pangeaAcp: { start: async (provider, input) => {
     assert.equal(provider, 'configured'); request = input
     return { id: 'worker', remoteSessionId: 'remote', result: Promise.resolve({ stopReason: 'completed' }), dispose: async () => { disposed = true } }
   } } }
@@ -27,7 +27,7 @@ test('external model errors are reported and the worker is disposed without inve
   const directory = await mkdtemp(path.join(os.tmpdir(), 'fi-agent-')); t.after(() => rm(directory, { recursive: true, force: true }))
   await mkdir(path.join(directory, '.agents', 'pangea'), { recursive: true }); await writeFile(path.join(directory, '.agents', 'pangea', 'dsh.md'), 'fixture')
   let disposed = false
-  const generate = createInjectionGenerator({ agents: { get: () => ({}) }, subagents: { start: async () => ({
+  const generate = createInjectionGenerator({ agents: { get: () => ({}) }, pangeaAcp: { start: async () => ({
     id: 'failed', result: Promise.resolve({ stopReason: 'error', diagnostic: 'provider test error' }), dispose: async () => { disposed = true },
   }) } }, { resolveModel: async () => 'model', createSession: async () => 'parent' })
   await assert.rejects(generate({ record: { id: 'task', provider_id: 'configured' }, cwd: directory, scratchDirectory: '/unused', outputPath: '/unused/result.json',
@@ -43,7 +43,7 @@ for (const [name, content, expected] of [['missing', null, /未交付.*task-miss
     const outputPath = path.join(directory, 'result.json')
     if (content !== null) await writeFile(outputPath, content)
     let disposed = false
-    const generate = createInjectionGenerator({ agents: { get: () => ({}) }, subagents: { start: async () => ({
+    const generate = createInjectionGenerator({ agents: { get: () => ({}) }, pangeaAcp: { start: async () => ({
       id: 'worker', remoteSessionId: 'remote-missing', result: Promise.resolve({ stopReason: 'completed' }),
       dispose: async () => { disposed = true },
     }) } }, { resolveModel: async () => 'model', createSession: async () => 'parent' })
@@ -68,7 +68,7 @@ for (const scenario of [
     await writeFile(path.join(directory, '.agents', 'pangea', 'dsh.md'), 'fixture')
     let disposed = false, diagnosticReads = 0
     const controller = new AbortController()
-    const generate = createInjectionGenerator({ agents: { get: () => ({}) }, subagents: { start: async () => ({
+    const generate = createInjectionGenerator({ agents: { get: () => ({}) }, pangeaAcp: { start: async () => ({
       id: 'worker', remoteSessionId: 'remote',
       result: Promise.resolve({ stopReason: scenario.stopReason, diagnostic: scenario.diagnostic }),
       readDiagnostics: async () => { diagnosticReads++; if (scenario.readerFails) throw new Error('reader failed'); return scenario.diagnostics },
@@ -94,7 +94,7 @@ test('Round 4 guard A: authoring tools and active result writes are exempt from 
   let cancelCalls = 0
   const generate = createInjectionGenerator({
     agents: { get: () => ({ id: 'parent' }) },
-    subagents: {
+    pangeaAcp: {
       start: async (_provider, req) => {
         const turn = (async () => {
           req.onSessionEvent({ type: 'turn_start' })
@@ -158,7 +158,7 @@ test('Round 4 guard B: sliding progress lease keeps slow streaming wrap-up alive
   let cancelCalls = 0
   const generate = createInjectionGenerator({
     agents: { get: () => ({ id: 'parent' }) },
-    subagents: {
+    pangeaAcp: {
       start: async (_provider, req) => {
         let resolveFirst
         const firstTurn = new Promise(resolve => { resolveFirst = resolve })
@@ -220,7 +220,7 @@ test('stalled wrap-up with zero events and zero scratch activity terminates clea
   let cancelCalls = 0
   const generate = createInjectionGenerator({
     agents: { get: () => ({ id: 'parent' }) },
-    subagents: {
+    pangeaAcp: {
       start: async (_provider, req) => {
         let resolveFirst, rejectWrapUp
         const firstTurn = new Promise(resolve => { resolveFirst = resolve })
@@ -271,7 +271,7 @@ test('multi-case batch dynamically expands default softToolCalls and non-user-ab
   let cancelCalls = 0
   const generate = createInjectionGenerator({
     agents: { get: () => ({ id: 'parent' }) },
-    subagents: {
+    pangeaAcp: {
       start: async (_provider, req) => {
         const turn = (async () => {
           req.onSessionEvent({ type: 'turn_start' })
@@ -326,7 +326,7 @@ test('F6 stall watchdog: authoring-phase stream stall triggers stopExecution and
   let startCalls = 0, stopped = 0, resumeReq = null
   const generate = createInjectionGenerator({
     agents: { get: () => ({ id: 'parent' }) },
-    subagents: {
+    pangeaAcp: {
       start: async (_provider, req) => {
         startCalls += 1
         if (startCalls === 1) {
@@ -393,7 +393,7 @@ test('F6 stall watchdog: unrecoverable stream stall fails fast well before hardD
   const started = Date.now()
   const generate = createInjectionGenerator({
     agents: { get: () => ({ id: 'parent' }) },
-    subagents: {
+    pangeaAcp: {
       start: async (_provider, req) => {
         req.onSessionEvent({ type: 'turn_start' })
         req.onSessionEvent({ type: 'session_update', update: { sessionUpdate: 'tool_call', toolCallId: 'a1', kind: 'edit', status: 'in_progress' } })
@@ -437,7 +437,7 @@ test('F2 same-session repair: deterministic validation failure triggers at most 
   let repairPrompts = []
   const generate = createInjectionGenerator({
     agents: { get: () => ({ id: 'parent' }) },
-    subagents: {
+    pangeaAcp: {
       start: async () => {
         await writeFile(outputPath, JSON.stringify({ summary: 'broken', edits: [{ repo_id: 'r', path: 'CMakeLists.txt', before: ')', after: ') stray_token' }] }))
         return {
@@ -496,7 +496,7 @@ test('v3 wrap-up prompt includes delivery contract and runWatchedContinue aborts
   const started = Date.now()
   const generate = createInjectionGenerator({
     agents: { get: () => ({ id: 'parent' }) },
-    subagents: {
+    pangeaAcp: {
       start: async (_provider, req) => {
         await writeFile(outputPath, JSON.stringify({ summary: 'broken', edits: [] }))
         return {
@@ -557,7 +557,7 @@ async function execution(t, budget, launch, options = {}) {
   const state = { controller, prompts: [], cancels: 0, disposed: 0, starts: 0,
     deliver: (data = delivered) => writeFile(outputPath, JSON.stringify(data)),
     draft: () => writeFile(path.join(cwd, 'result.draft.json'), JSON.stringify(delivered)) }
-  const runtime = { agents: { get: () => ({}) }, subagents: { start: async (_, req) => {
+  const runtime = { agents: { get: () => ({}) }, pangeaAcp: { start: async (_, req) => {
     state.starts++
     state.update = update => req.onSessionEvent({ type: 'session_update', update })
     state.tool = (status, id = 'r', kind = 'read') => state.update({ sessionUpdate: 'tool_call', toolCallId: id, status, kind })

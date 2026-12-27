@@ -72,7 +72,7 @@ async function harness({ onboarding = false, tasks = [], selectedId, onImport, c
   const sandbox = { URLSearchParams, AbortController, console, fetch: fetcher, setInterval, clearInterval,
     CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options?.detail } } }
   sandbox.window = { dispatchEvent() {}, setInterval, clearInterval, setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout,
-    dshDesktopDirectoryPicker: { async pick() { return '/source/imported' } },
+    __DSH_DIRECTORY_PICKER__: { async pick() { return '/source/imported' } },
     __ModuleLoader__: { load(spec) { exported = spec.factory(name => name === 'react' ? react : {}) } } }
   vm.runInNewContext(await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'), sandbox)
   const pangea = {

@@ -674,6 +674,7 @@ export function sourceFirstStepRows(progress, runDirectory, artifacts, mode) {
   const life = sourceFirstLifecycle(progress)
   const historicalStages = new Set(artifacts.map(item => item.stage))
   const stages = SOURCE_FIRST_STAGES.filter(([stage]) => stage !== 'reviewing' && stage !== 'closing'
+    || (stage === 'reviewing' && progress.review_policy === 'enabled' && life.lifecycle_status === 'running')
     || stage === life.stage || (stage === 'reviewing' ? ['independent_review', 'comparison_review'].some(value => historicalStages.has(value)) : historicalStages.has('targeted_closure')))
   const currentIndex = Math.max(0, stages.findIndex(([stage]) => stage === life.stage))
   const actionArtifacts = new Map()
@@ -1019,13 +1020,17 @@ async function summarizeSourceFirstRun(dataRoot, runId, { includeDetails = false
     current_warnings: item.current_warnings,
   }))
   const steps = sourceFirstStepRows(progress, runDirectory, actionView.artifacts, contract?.analysis_settings?.mode)
-  const hasHistoricalReview = records.some(item => ['independent_review', 'comparison_review'].includes(item.stage) && item.records?.length)
+  const hasReviewRecords = records.some(item => ['independent_review', 'comparison_review'].includes(item.stage) && item.records?.length)
+  const reviewEnabled = progress.review_policy === 'enabled'
+  const decisionAccepted = reviewEnabled && actionView.artifacts.some(item => item.stage === 'comparison_review'
+    && item.status === 'accepted' && !item.review_skipped && item.records?.some(record => record.kind === 'review_decision'))
   const workflow = {
     steps,
     completed_steps: steps.filter(item => ['completed', 'skipped'].includes(item.status)).map(item => item.step),
     current_step: life.stage,
     core_rules_ack: {},
-    judge: { required: false, status: hasHistoricalReview ? 'historical' : 'disabled' },
+    judge: reviewEnabled ? { required: true, status: decisionAccepted ? 'complete' : 'pending' }
+      : { required: false, status: hasReviewRecords ? 'historical' : 'disabled' },
     actions: actionView.artifacts.map(item => ({
       action_id: item.action_id,
       action: item.action,
@@ -1067,7 +1072,8 @@ async function summarizeSourceFirstRun(dataRoot, runId, { includeDetails = false
     publication: { state: reportAvailable ? 'final' : actionView.artifacts.some(a => a.records.length) ? 'draft' : 'pending', revision: null },
     partial_delivery: progress.partial_delivery === true,
     delivery_integrity: { status: progress.partial_delivery ? 'partial' : reportAvailable ? 'complete' : 'incomplete' },
-    semantic_review: hasHistoricalReview && progress.review_policy !== 'disabled' ? { verdict: progress.quality_status ?? null, method: 'graph_review' } : { verdict: null, method: 'disabled' },
+    semantic_review: reviewEnabled ? { verdict: decisionAccepted ? progress.quality_status ?? null : null, method: 'graph_review' }
+      : hasReviewRecords && progress.review_policy !== 'disabled' ? { verdict: progress.quality_status ?? null, method: 'graph_review' } : { verdict: null, method: 'disabled' },
     ...life,
     phase_title: steps.find(item => item.stage === life.stage)?.title ?? life.stage,
     target: contract?.target ?? runId,
@@ -1104,7 +1110,7 @@ async function summarizeSourceFirstRun(dataRoot, runId, { includeDetails = false
     },
     case_quality_summary: caseQualitySummary(projection.test_cases, analysisScene),
     execution_progress: actionView.artifacts.map(item => ({
-      action_id: item.action_id, unit_id: item.task?.unit_id, stage: item.stage, status: item.status, review_skipped: item.review_skipped === true,
+      action_id: item.action_id, unit_id: item.task?.unit_id ?? null, stage: item.stage, status: item.status, review_skipped: item.review_skipped === true,
       worker_turns: item.worker_turns ?? 0, auto_continuations: item.auto_continuations ?? 0,
       started_at_ms: item.execution_started_at_ms, finished_at_ms: item.execution_finished_at_ms,
       elapsed_ms: item.execution_elapsed_ms ?? 0, budget_ms: item.execution_budget_ms,
@@ -1113,9 +1119,9 @@ async function summarizeSourceFirstRun(dataRoot, runId, { includeDetails = false
     })),
     errors: Array.isArray(progress.errors) ? progress.errors : [],
     error_history: actionView.issues,
-    review: hasHistoricalReview ? {
-      status: progress.stage === 'complete' || (progress.stage === 'reporting' && progress.quality_status) ? 'COMPLETE' : 'PENDING',
-      summary: progress.quality_status ?? 'pending',
+    review: reviewEnabled || hasReviewRecords ? {
+      status: (reviewEnabled ? decisionAccepted : progress.stage === 'complete' || (progress.stage === 'reporting' && progress.quality_status)) ? 'COMPLETE' : 'PENDING',
+      summary: reviewEnabled && !decisionAccepted ? 'pending' : progress.quality_status ?? 'pending',
       issues: [],
       counts: { effective: null },
       independent: records.find(item => item.stage === 'independent_review') ?? null,

@@ -25,7 +25,7 @@ const homeResponse = (tasks = [activeTask]) => ({ status: 'ok', view: 'home', co
 // responses and polling clocks. Callback memoization follows React semantics.
 async function harness({ page = 'workbench', visible = true, onWorkbench, onRepositories, onState, runDraft } = {}) {
   const states = [], refs = [], effects = [], callbacks = [], requests = [], navigation = [], events = [], timers = new Map(), pages = []
-  const draftListeners = new Set()
+  const draftListeners = new Set(), visibilityListeners = new Set()
   const publishDraft = value => { runDraft = value; for (const listener of draftListeners) listener() }
   let stateIndex, refIndex, effectIndex, callbackIndex, pending, tree, exported, dirty = true, now = 0, timerId = 0
   let scope = { cwd: '/workspace', sessionId: 'session-1' }, shown = visible
@@ -47,7 +47,9 @@ async function harness({ page = 'workbench', visible = true, onWorkbench, onRepo
   }
   const sandbox = { URLSearchParams, AbortController, console,
     CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options?.detail } },
-    document: { visibilityState: 'visible', body: { setAttribute(key, value) { bodyAttributes.set(key, value) }, getAttribute(key) { return bodyAttributes.get(key) }, removeAttribute(key) { bodyAttributes.delete(key) } }, addEventListener() {}, removeEventListener() {} },
+    document: { visibilityState: 'visible', body: { setAttribute(key, value) { bodyAttributes.set(key, value) }, getAttribute(key) { return bodyAttributes.get(key) }, removeAttribute(key) { bodyAttributes.delete(key) } },
+      addEventListener(name, listener) { if (name === 'visibilitychange') visibilityListeners.add(listener) },
+      removeEventListener(name, listener) { if (name === 'visibilitychange') visibilityListeners.delete(listener) } },
     fetch: async (input, init = {}) => {
       const url = new URL(input, 'https://fixture'), call = { path: url.pathname, query: Object.fromEntries(url.searchParams), signal: init.signal }
       requests.push(call)
@@ -104,6 +106,11 @@ async function harness({ page = 'workbench', visible = true, onWorkbench, onRepo
     async advance(milliseconds) { now += milliseconds; await settle() },
     async change(next = {}) { scope = { ...scope, ...next }; dirty = true; await settle() },
     async show(value) { shown = value; dirty = true; await settle() },
+    async documentVisibility(value) {
+      sandbox.document.visibilityState = value
+      for (const listener of visibilityListeners) listener()
+      await settle()
+    },
     cleanup() { for (const effect of effects) effect?.cleanup?.(); timers.clear() },
   }
 }
@@ -211,7 +218,9 @@ test('unprobed home compatibility permits page navigation without claiming runti
   try {
     assert.match(h.text(), /TLS 握手分析/)
     assert.doesNotMatch(h.text(), /当前工作区需要更新/)
-    assert.equal(h.events.filter(event => event.type === 'pangea:system-state').at(-1).detail.state, 'checking')
+    const system = h.events.filter(event => event.type === 'pangea:system-state')
+    assert.equal(system[0].detail.state, 'checking')
+    assert.deepEqual({ ...system.at(-1).detail }, { state: 'ok', label: '数据空间已就绪' })
     await h.click('新建分析')
     assert.equal(h.navigation.at(-1).type, 'create')
     await h.click('查看进度')
@@ -314,7 +323,8 @@ test('home persistence warning keeps real tasks visible and recovers through the
     assert.match(h.text(), /TLS 握手分析/)
     assert.equal(h.requests.filter(call => call.path.endsWith('/workbench')).length, 2)
     assert.equal(h.requests.filter(call => call.path.endsWith('/state')).length, 0)
-    assert.equal(h.events.filter(event => event.type === 'pangea:system-state').at(-1).detail.state, 'checking')
+    const recovered = h.events.filter(event => event.type === 'pangea:system-state').at(-1)
+    assert.deepEqual({ ...recovered.detail }, { state: 'ok', label: '数据空间已就绪' })
   } finally { h.cleanup() }
 })
 
@@ -372,5 +382,81 @@ test('workflow early return also exposes monitor persistence failures without ch
     const workspace = h.nodes().find(node => node.type?.name === 'RunWorkspace')
     assert.ok(workspace, 'the workflow route renders its Run workspace')
     assert.equal(workspace.props.current.execution_status, 'running')
+  } finally { h.cleanup() }
+})
+
+const timelineSnapshot = (remaining, terminal = true) => ({
+  status: 'ok', runs: [], current: { run_id: activeTask.run_id, terminal, workflow_version: 'source-first-v1',
+    lifecycle_status: terminal ? 'complete' : 'running', details: {}, workflow: { units: [], steps: [], actions: [] },
+    execution_timeline: { projection_read: { pending: remaining > 0, remaining_bytes: remaining } } },
+})
+const timelineHarness = (onState, task = { ...activeTask, status: 'completed', execution_status: 'completed' }) =>
+  harness({ page: 'analysis', runDraft: { requestId: 1, intent: 'select-task', taskId: task.task_id, runId: task.run_id },
+    onWorkbench: () => ({ ...homeResponse([task]), selected_task_id: task.task_id }), onState })
+
+test('only a visible timeline rapidly drains pending history, serially, then reverts to idle polling', async () => {
+  const slow = deferred()
+  let reads = 0, next = () => timelineSnapshot(100)
+  const h = await timelineHarness(() => { reads++; return next() })
+  try {
+    const initial = reads
+    await h.advance(500)
+    assert.equal(reads, initial, 'overview must not rapidly refresh the entire snapshot')
+    await h.click('运行过程')
+    assert.equal(reads, initial + 1)
+    next = () => slow.promise
+    await h.advance(100)
+    assert.equal(reads, initial + 2)
+    await h.advance(300)
+    assert.equal(reads, initial + 2, 'second read is still in flight')
+    slow.resolve(timelineSnapshot(40))
+    await h.settle()
+    next = () => timelineSnapshot(0)
+    await h.advance(100)
+    assert.equal(reads, initial + 3)
+    await h.advance(44_999)
+    assert.equal(reads, initial + 3)
+    await h.advance(1)
+    assert.equal(reads, initial + 4)
+  } finally { h.cleanup() }
+})
+
+test('stalled, failed or hidden timeline loads never spin on the last pending snapshot', async () => {
+  for (const response of [timelineSnapshot(100), { status: 'error', error: 'failed timeline read' }]) {
+    let reads = 0, next = timelineSnapshot(100)
+    const h = await timelineHarness(() => { reads++; return next })
+    try {
+      await h.click('运行过程')
+      next = response
+      await h.advance(100)
+      const after = reads
+      await h.advance(1_000)
+      assert.equal(reads, after)
+      await h.show(false)
+      await h.advance(60_000)
+      assert.equal(reads, after)
+    } finally { h.cleanup() }
+  }
+})
+
+test('background tab defers pending timeline reads, then resumes and restores active polling after completion', async () => {
+  let reads = 0, remaining = 100
+  const h = await timelineHarness(() => { reads++; return timelineSnapshot(remaining, false) }, activeTask)
+  try {
+    await h.click('运行过程')
+    const initial = reads
+    await h.documentVisibility('hidden')
+    await h.advance(5_000)
+    assert.equal(reads, initial)
+    remaining = 50
+    await h.documentVisibility('visible')
+    assert.equal(reads, initial + 1)
+    remaining = 0
+    await h.advance(100)
+    assert.equal(reads, initial + 2)
+    await h.advance(1_999)
+    assert.equal(reads, initial + 2)
+    await h.advance(1)
+    assert.equal(reads, initial + 3)
   } finally { h.cleanup() }
 })

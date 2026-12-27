@@ -2,17 +2,25 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import vm from 'node:vm'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 
-// Render the built product page and use an in-memory Desktop bridge. Nothing
+// Historical fixture only. The shipped rc.4 client has no extension store. Nothing
 // here reads user settings, imports a real folder, or starts an MCP process.
 async function renderSettings(t, fetch) {
   let Window, React, createRoot
   try {
-    ;({ Window } = await import('happy-dom'))
+    // Reuse pre-existing isolated React 18 DOM test dependencies, never add
+    // them to DSH's React 19 browser distribution.
+    const require = createRequire(import.meta.url)
+    const resolve = name => pathToFileURL(require.resolve(name, {
+      paths: [import.meta.dirname, new URL('../../../../dsh-pangea/', import.meta.url).pathname],
+    })).href
+    ;({ Window } = await import(resolve('happy-dom')))
     const win = new Window({ url: 'http://localhost/' })
     Object.assign(globalThis, { window: win, document: win.document, IS_REACT_ACT_ENVIRONMENT: true })
-    React = await import('react')
-    ;({ createRoot } = await import('react-dom/client'))
+    React = await import(resolve('react'))
+    ;({ createRoot } = await import(resolve('react-dom/client')))
   } catch (error) {
     if (error.code !== 'ERR_MODULE_NOT_FOUND' || process.env.PANGEA_REQUIRE_DOM_TESTS === '1') throw error
     return t.skip('Desktop React DOM test dependencies not installed')
@@ -67,15 +75,19 @@ async function renderSettings(t, fetch) {
     },
   }
 
-  let plugin, service
-  const source = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8')
-  window.__ModuleLoader__ = { load(spec) { plugin = spec.factory(id => id === 'react' ? React : {}) } }
-  vm.runInNewContext(source, { window, console, CustomEvent: window.CustomEvent, dshDesktop: bridge, fetch, AbortSignal })
-  plugin.apply({
-    betterSidebar: { subscribe() { return () => {} }, getTab() {}, registerTab() { return () => {} } },
-    provide(_key, api) { service = api },
-    effect(factory, label) { if (label === 'dsh-pangea: product settings page') factory() },
-  })
+  const source = await readFile(new URL('../src/extension-settings.js', import.meta.url), 'utf8')
+  const ExtensionSettings = vm.runInNewContext(source.replace(/^export /gm, '') + '\ncreateExtensionSettings', {
+    window, console, CustomEvent: window.CustomEvent, fetch, AbortSignal, URLSearchParams,
+  })(React, () => null)
+  const h = React.createElement
+  function LegacySettings() {
+    const [section,setSection] = React.useState(null)
+    return h(React.Fragment, null,
+      h('button', { onClick: () => setSection('mcp') }, '管理 MCP 服务'),
+      h('button', { onClick: () => setSection('mcp') }, 'MCP 服务'),
+      h('button', { onClick: () => setSection('skills') }, 'Skills 管理'),
+      section && h(ExtensionSettings, { key:section, section, bridge }))
+  }
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -83,8 +95,7 @@ async function renderSettings(t, fetch) {
     await act(async () => root.unmount())
     await window.happyDOM.abort()
   })
-  const page = service.getPages().find(item => item.id === 'settings')
-  await act(async () => root.render(page.component({ scope: { sessionId: 'test' }, service })))
+  await act(async () => root.render(h(LegacySettings)))
   const click = async (label, parent = container) => {
     const button = [...parent.querySelectorAll('button')].find(btn => btn.textContent === label)
     assert.ok(button && !button.disabled, label + ' unavailable in ' + parent.textContent)
@@ -116,7 +127,7 @@ async function renderSettings(t, fetch) {
   return { click, change, states, checkScopes, container, snapshot, actions, failTest: () => { failTest = true } }
 }
 
-test('Desktop settings routes, editing, independent scopes, and safe previews', async t => {
+test('legacy fixture: Desktop settings routes, editing, independent scopes, and safe previews', async t => {
   const app = await renderSettings(t)
   if (!app) return
   const { click, change, states, checkScopes, container, snapshot, actions } = app
@@ -175,7 +186,7 @@ test('Desktop settings routes, editing, independent scopes, and safe previews', 
   assert.equal(snapshot.servers.length, 0)
 })
 
-test('built-in SSH uses saved direct endpoints only and keeps verification independent', async t => {
+test('legacy fixture: built-in SSH uses saved direct endpoints only and keeps verification independent', async t => {
   const requests = []
   let environments = []
   const app = await renderSettings(t, async (path, { body, redirect }) => {

@@ -1,4 +1,6 @@
 import { OutputArchive } from './execution/output-archive.js'
+import { dshControllers } from './dsh-controllers.js'
+import { bindAcpSession, requireAcpService } from './acp-runtime.js'
 import { createServer } from 'node:http'
 import { BlockList, isIP } from 'node:net'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
@@ -1423,28 +1425,29 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, maxGate
 async function verificationSession(runtime, { record, cwd, signal, resolveModel, createSession }, role) {
   const rawRoot = workspaceRoot(cwd)
   const root = await realpath(rawRoot).catch(() => rawRoot)
+  const pangeaAcp = requireAcpService(runtime)
   const model = await resolveModel(runtime, { providerId: record.provider_id, model: record.agent_model, cwd: root })
   signal.throwIfAborted()
-  const sessionId = await createSession(runtimeService(runtime, 'apiProxy'), root, `PANGEA ${role} · ${record.id.slice(0, 8)}`)
+  const sessionId = await createSession(dshControllers(runtime), root, `PANGEA ${role} · ${record.id.slice(0, 8)}`)
   const parent = runtimeService(runtime, 'agents')?.get?.(sessionId)
   if (!parent) throw new Error(role + '会话尚未就绪')
-  const subagents = runtimeService(runtime, 'subagents')
   signal.throwIfAborted()
-  return { model, sessionId, parent, subagents }
+  return { model, sessionId, parent, pangeaAcp }
 }
 
 export function createLiveSkillLearner(runtime, {
   resolveModel = requireAgentModel, createSession = createDshSession,
 } = {}) {
   return async ({ record, cwd, scratchDirectory, prompt, signal, onStarted, label = 'Skill 学习' }) => {
-    const { parent, model, subagents, sessionId } = await verificationSession(runtime,
+    const { parent, model, pangeaAcp, sessionId } = await verificationSession(runtime,
       { record, cwd, signal, resolveModel, createSession }, label)
-    const worker = await subagents.start(record.provider_id, {
+    const beforeFirstPrompt = bindAcpSession(sessionId, onStarted, signal)
+    const worker = await pangeaAcp.start(record.provider_id, {
       parent, signal, label: `${label} · ${record.id}`, scratchDirectory,
-      pangeaCliWorker: true, agentOptions: { model }, prompt: [{ type: 'text', text: prompt }],
+      beforeFirstPrompt, agentOptions: { model }, prompt: [{ type: 'text', text: prompt }],
     })
     try {
-      await onStarted({ owner_session_id: sessionId, agent_session_id: String(worker.id), remote_session_id: worker.remoteSessionId ?? null })
+      await beforeFirstPrompt(worker)
       const result = await worker.result
       signal.throwIfAborted()
       if (result?.stopReason && result.stopReason !== 'completed') throw new Error('学习会话未完成 ' + result.stopReason)
@@ -1460,7 +1463,7 @@ export function createLiveVerificationRunner(runtime, {
   hardDurationMs = null,
 } = {}) {
   return async ({ record, cwd, scratchDirectory, outputPath, prompt, signal, validateOutput, onStarted, onDiagnostics, cliPath = '', gatewayConfigPath = '' }) => {
-    const { parent, model, subagents, sessionId } = await verificationSession(runtime,
+    const { parent, model, pangeaAcp, sessionId } = await verificationSession(runtime,
       { record, cwd, signal, resolveModel, createSession }, '真机核验')
     let worker
     let hardTimer
@@ -1476,12 +1479,13 @@ export function createLiveVerificationRunner(runtime, {
       return workerDiag
     }
     try {
-      worker = await subagents.start(record.provider_id, {
+      const beforeFirstPrompt = bindAcpSession(sessionId, onStarted, signal)
+      worker = await pangeaAcp.start(record.provider_id, {
         parent,
         signal,
         label: `真机核验 · ${record.id.slice(0, 8)}`,
         scratchDirectory,
-        pangeaCliWorker: true,
+        beforeFirstPrompt,
         ...(gatewayConfigPath ? { pangeaVerificationMcp: {
           name: 'liveverify',
           command: process.execPath,
@@ -1494,11 +1498,7 @@ export function createLiveVerificationRunner(runtime, {
         agentOptions: { model },
         prompt: [{ type: 'text', text: prompt }],
       })
-      await onStarted?.({
-        owner_session_id: sessionId,
-        agent_session_id: String(worker.id),
-        remote_session_id: worker.remoteSessionId ?? null,
-      })
+      await beforeFirstPrompt(worker)
       const hasHardLimit = Number.isFinite(hardDurationMs) && hardDurationMs > 0
       const deadline = hasHardLimit
         ? new Promise((_, reject) => {

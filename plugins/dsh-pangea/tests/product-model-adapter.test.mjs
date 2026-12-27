@@ -9,7 +9,7 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const adapterPath = path.resolve(here, '..', 'src', 'product-model-adapter.js')
 const buildPath = path.resolve(here, '..', 'scripts', 'build-client.mjs')
 
-test('owns internal model settings entry inside the PANGEA product shell', async () => {
+test('legacy fixture: owns internal model settings entry inside the PANGEA product shell', async () => {
   const source = await readFile(adapterPath, 'utf8')
   assert.match(source, /data-pangea-tool-list/)
   assert.match(source, /data-pangea-native-model-settings/)
@@ -21,15 +21,18 @@ test('owns internal model settings entry inside the PANGEA product shell', async
   assert.match(source, /mode: 'internal'/)
 })
 
-test('hides the placeholder system-check status from product chrome', async () => {
+test('legacy fixture: hides the placeholder system-check status from product chrome', async () => {
   const source = await readFile(adapterPath, 'utf8')
   assert.match(source, /data-pangea-system-state/)
   assert.match(source, /display:none!important/)
 })
 
-test('build appends the product model adapter to the shipped client', async () => {
+test('rc.4 renders native models without the legacy model client or extensions store', async () => {
   const source = await readFile(buildPath, 'utf8')
-  assert.match(source, /product-model-adapter\.js/)
+  assert.doesNotMatch(source, /product-model-adapter\.js|extension-settings\.js/)
+  const client = await readFile(path.resolve(here, '..', 'lib', 'client.js'), 'utf8')
+  assert.match(client, /renderFactorySlot\('settings.section.view', \{ id: 'models'/)
+  assert.doesNotMatch(client, /__dshPangeaProductModelAdapter|pangea:open-model-settings|listExtensions|changeExtensions/)
   assert.match(source, /writeFile\(path\.join\(root, 'lib', 'client\.js'\)/)
 })
 
@@ -82,7 +85,7 @@ async function mountAdapter({ dialogOpen = false } = {}) {
   return { document, element, externalDialog, reconcile: () => mutation(), publish: detail => windowListeners.get('pangea:model-onboarding-state')({ detail }), onboarding: () => document.querySelector('[data-pangea-model-onboarding]'), findNode }
 }
 
-test('keeps onboarding dismissal through loading until a model becomes usable', async () => {
+test('legacy fixture: keeps onboarding dismissal through loading until a model becomes usable', async () => {
   const { publish, onboarding, findNode } = await mountAdapter()
   publish({ required: true, modelAvailable: false, status: 'ready' })
   assert.ok(onboarding())
@@ -96,7 +99,7 @@ test('keeps onboarding dismissal through loading until a model becomes usable', 
   assert.ok(onboarding())
 })
 
-test('defers first model setup while another modal is open and resumes after it closes', async () => {
+test('legacy fixture: defers first model setup while another modal is open and resumes after it closes', async () => {
   const { publish, onboarding, externalDialog, reconcile, document } = await mountAdapter({ dialogOpen: true })
   publish({ required: true, modelAvailable: false, status: 'ready' })
   assert.equal(onboarding(), null)
@@ -109,7 +112,7 @@ test('defers first model setup while another modal is open and resumes after it 
   assert.ok(onboarding())
 })
 
-test('model setup supports keyboard dismissal and restores the previous focus', async () => {
+test('legacy fixture: model setup supports keyboard dismissal and restores the previous focus', async () => {
   const { publish, onboarding, document, element, findNode } = await mountAdapter()
   const trigger = element('button'); document.body.appendChild(trigger); trigger.focus()
   publish({ required: true, modelAvailable: false, status: 'ready' })

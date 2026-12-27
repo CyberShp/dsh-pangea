@@ -1105,7 +1105,7 @@ test('Live verification GET exposes real pangea-* ACP providers and start valida
   const envStore = new EnvironmentStore(path.join(root, 'environments.json'))
   const ssh = new PangeaSshRuntime(envStore)
   const runtime = {
-    subagents: {
+    pangeaAcp: {
       getProvider: id => id === 'pangea-nga' ? {
         discoverModels: async () => ({
           current_model: 'nga-default',
@@ -1189,7 +1189,7 @@ test('createLiveVerificationRunner has no default duration cap while supporting 
   const makeRuntime = delayMs => ({
     apiProxy: {},
     agents: { get: () => ({ id: 'parent-1' }) },
-    subagents: {
+    pangeaAcp: {
       start: async (_provider, { scratchDirectory }) => {
         const outFile = path.join(scratchDirectory, 'result.json')
         let mockTimer = null
@@ -1889,7 +1889,7 @@ test('createLiveVerificationRunner handles text salvage, failure-specific repair
     const runtime = {
       apiProxy: {},
       agents: { get: () => ({ id: 'parent-1' }) },
-      subagents: {
+      pangeaAcp: {
         start: async () => makeWorker({ outputPath, scratch }),
       },
     }
@@ -2357,7 +2357,7 @@ test('createLiveVerificationRunner normalizes symlinked cwd via realpath and Liv
   const runner = createLiveVerificationRunner({
     apiProxy: {},
     agents: { get: () => ({ id: 'parent-1' }) },
-    subagents: {
+    pangeaAcp: {
       start: async () => ({
         id: 'w-real',
         result: writeFile(outputPath, JSON.stringify(validPayload), 'utf8').then(() => ({ stopReason: 'completed', output: [] })),
@@ -2583,7 +2583,7 @@ test('createLiveVerificationRunner collects worker.readDiagnostics() on permissi
   const makeRuntime = makeWorker => ({
     apiProxy: {},
     agents: { get: () => ({ id: 'parent-1' }) },
-    subagents: { start: async () => makeWorker() },
+    pangeaAcp: { start: async () => makeWorker() },
   })
 
   // 1. Permission rejection surfaced in terminal error and onDiagnostics
@@ -2725,7 +2725,7 @@ test('createLiveVerificationRunner preserves turn-text candidate JSON validation
   const runner = createLiveVerificationRunner({
     apiProxy: {},
     agents: { get: () => ({ id: 'parent-1' }) },
-    subagents: {
+    pangeaAcp: {
       start: async () => ({
         id: 'w-txt',
         result: Promise.resolve({

@@ -879,7 +879,7 @@ test('PANGEA client registers the workbench and task-oriented product pages', as
   assert.doesNotMatch(source, /field\('任务编号'/)
   assert.doesNotMatch(source, /\}, task\.task_id\),/)
   assert.match(source, /刷新中…/)
-  assert.match(source, /和 DSH 讨论/)
+  assert.match(source, /与助手讨论/)
   assert.match(source, /在讨论会话中继续/)
   assert.match(source, /打开完整文件/)
   assert.match(source, /源码片段/)
@@ -908,7 +908,7 @@ test('PANGEA client registers the workbench and task-oriented product pages', as
   }
   vm.runInNewContext(source, sandbox, { filename: clientPath })
 
-  assert.deepEqual(Array.from(exported.inject), ['pangea', 'sessions'])
+  assert.deepEqual(Array.from(exported.inject), ['pangea', 'sessions', 'uiWorkspace'])
   const pages = []
   exported.apply({
     pangea: { registerPage(page) { pages.push(page); return () => {} } },
@@ -945,7 +945,7 @@ test('keeps concrete Run errors in the AI assistant instead of the overview', as
 test('keeps the analysis page active when selecting a Task opens its conversation', async () => {
   const source = await readFile(clientPath, 'utf8')
   const chooseTask = source.slice(source.indexOf('function chooseTask'), source.indexOf('function openTaskFromWorkbench'))
-  assert.match(chooseTask, /ctx\?\.sessions\?\.open\?\.\(activeConversation\.session_id\)[\s\S]*openProductPage\('analysis', '分析任务', activeConversation\?\.session_id\)/)
+  assert.match(chooseTask, /ctx\.uiWorkspace\.openSession\(activeConversation\.session_id\)[\s\S]*openProductPage\('analysis', '分析任务', activeConversation\?\.session_id\)/)
   const workbenchTask = source.slice(source.indexOf('function openTaskFromWorkbench'), source.indexOf('async function startTask'))
   assert.match(workbenchTask, /openProductPage\('analysis', '分析任务', activeConversation\?\.session_id\)/)
   assert.match(source, /function openProductPage\(pageId, label, sessionId = scope\?\.sessionId\)/)
@@ -1479,6 +1479,46 @@ test('client builds focused discussion drafts, appends them to the active DSH co
   assert.equal(exported.runLabel({ run_id: 'analysis-20260905-01' }), '分析任务', 'a run identifier is metadata, not an authored task name')
 })
 
+test('discussion drafts append through the current DSH binding without flattening file references or quotes', async () => {
+  const { appendConversationDraft } = await loadClientExports()
+  const scope = { sessionId: 'discussion-1' }
+  const binding = { sessionId: scope.sessionId }
+  const draft = { text: 'src/auth.c\n> 原始证据', references: ['src/auth.c'], quotes: ['原始证据'] }
+  let legacyWrites = 0, calls = 0, result = 'applied'
+  const input = {
+    requestDraftInitialization(target, options) {
+      calls++
+      assert.equal(target, binding)
+      assert.equal(options.prompt, '核对风险 R-017')
+      assert.equal(options.whenDraftExists, 'append')
+      if (result === 'applied') draft.text += '\n' + options.prompt
+      return result
+    },
+    for: () => ({
+      state: { getSnapshot: () => ({ draft: draft.text }) },
+      setDraft(text) {
+        legacyWrites++
+        Object.assign(draft, { text, references: [], quotes: [] })
+      },
+    }),
+  }
+  const ctx = {
+    sessions: { binding: id => id === binding.sessionId ? binding : undefined, scope: () => ({}) },
+    get: name => name === 'conversation' ? { input } : undefined,
+  }
+  assert.equal(appendConversationDraft(ctx, scope, '核对风险 R-017'), true)
+  for (result of ['blocked', 'preserved']) {
+    assert.equal(appendConversationDraft(ctx, scope, '核对风险 R-017'), false)
+  }
+  assert.equal(appendConversationDraft(ctx, { sessionId: 'released' }, '核对风险 R-017'), false)
+  assert.equal(appendConversationDraft(ctx, scope, '   '), false)
+  assert.equal(calls, 3)
+  assert.equal(legacyWrites, 0)
+  assert.deepEqual(draft, {
+    text: 'src/auth.c\n> 原始证据\n核对风险 R-017', references: ['src/auth.c'], quotes: ['原始证据'],
+  })
+})
+
 test('risk and test case pages use result-focused copy and only show recorded metadata', async () => {
   const source = await readFile(clientPath, 'utf8')
   assert.doesNotMatch(source, /行动清单|风险需要判断|这里不自动改写结论|选择只影响本次执行|不修改分析产物/)
@@ -1796,7 +1836,7 @@ test('dense flow reader pages branches, focuses a step and keeps search, destina
     requests.push(JSON.parse(options.body))
     return { ok: true, async json() { return { status: 'ok', views: [] } } }
   })
-  const pages = [], ctx = { sessions: { open(id) { openedSessions.push(id) } }, pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
+  const pages = [], ctx = { uiWorkspace: { openSession(id) { openedSessions.push(id) } }, pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const panel = pages.find(page => page.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
   const render = () => { index = 0; return descendants(panel.type(panel.props)) }
@@ -2067,9 +2107,10 @@ test('home keeps outstanding verification separate from analysis and avoids fals
   Object.assign(queue, { status: 'partial', total: null, items: [] })
   const partial = home.render()
   assert.match(metricsText(partial.tree), /总数未知/)
-  assert.doesNotMatch(metricsText(partial.tree), /当前已推送的构建中没有待验证用例/)
+  assert.doesNotMatch(metricsText(partial.tree), /暂无待验证用例/)
   Object.assign(queue, { status: 'ok', total: 0 })
-  assert.match(metricsText(home.render().tree), /当前已推送的构建中没有待验证用例/)
+  assert.match(metricsText(home.render().tree), /暂无待验证用例/)
+  assert.doesNotMatch(metricsText(home.render().tree), /已推送构建/)
 })
 
 function assertTaskInfoRequest(info, expectedName, expectedRequest) {
@@ -2283,7 +2324,7 @@ test('new analysis binds no Run while preparing and registers the analysis desti
     refreshed()
     return { ok: true, async json() { return { status: 'ok', ...workbench, tasks: { items: [task] } } } }
   })
-  const pages = [], ctx = { sessions: { open(id) { actions.push(['open', id]) } }, pangea: {
+  const pages = [], ctx = { uiWorkspace: { openSession(id) { actions.push(['open', id]) } }, pangea: {
     registerPage(page) { pages.push(page) }, registerProductSession(id, page) { actions.push(['register', id, page]) }, selectTask() {},
   }, effect(fn) { return fn() } }
   client.apply(ctx)
@@ -3245,7 +3286,7 @@ async function diagramWorkspace(overrides = []) {
     assert.equal(request.action, 'architecture-list')
     return { ok: true, json: async () => ({ status: 'ok', views }) }
   }, event => events.push(event))
-  const pages = [], ctx = { sessions: { open(session) { opened.push(session) } }, pangea: {
+  const pages = [], ctx = { uiWorkspace: { openSession(session) { opened.push(session) } }, pangea: {
     registerPage(page) { pages.push(page) }, registerProductSession(session, page) { registered.push([session, page]) },
   }, effect(fn) { return fn() } }
   client.apply(ctx)
@@ -4030,15 +4071,21 @@ test('review-disabled completed runs never claim review PASS or need review repa
   assert.doesNotMatch(JSON.stringify(rendered), /继续修正|选择接下来的处理方式|审查 PASS/)
 })
 
-test('creation UI keeps review controls dormant without execution promises', async () => {
-  const source = await readFile(clientPath, 'utf8')
-  assert.match(source, /const MODEL_REVIEW_ENABLED = false/)
-  assert.match(source, /MODEL_REVIEW_ENABLED && step === 1 &&/)
-  assert.match(source, /MODEL_REVIEW_ENABLED && button\('继续修正'/)
-  assert.match(source, /标准型 · 独立盲审/)
-  assert.doesNotMatch(source, /已完成源码分析、独立复核/)
-  assert.match(source, /分析规划.*划分源码范围和分析单元/)
-  assert.match(source, /生成报告.*汇总已保存的分析结果/)
+test('model review requires an explicit depth choice and a compatible engine', async () => {
+  const { states, render, client } = await taskPresentationView(null, {}, { type: 'create', createStep: 3 })
+  const source = states[1].capabilities = { repositories: ['main'], source_first: { version: 'source-first-v1',
+    analysis_options_by_profile: { 'behavior-test-v2': { scenarios: ['branch-analysis'], modes: ['depth'] } } } }
+  const form = () => ({ ...states[panelSlot.createForm], analysis_profile: 'behavior-test-v2' })
+  const control = () => render().nodes.find(n => n.props['aria-label'] === '模型复审')
+  assert.equal(control(), undefined)
+  source.source_first.review_policies = ['disabled', 'enabled']
+  assert.equal(control().props.value, 'disabled')
+  assert.equal(client.buildAnalysisRequest(form()).analysis_settings, undefined)
+  control().props.onChange({ target: { value: 'enabled' } })
+  assert.equal(client.buildAnalysisRequest(form()).analysis_settings.review_policy, 'enabled')
+  assert.equal(client.buildAnalysisRequest({ ...form(), mode: 'speed' }).analysis_settings, undefined)
+  control().props.onChange({ target: { value: 'disabled' } })
+  assert.equal(client.buildAnalysisRequest(form()).analysis_settings, undefined)
 })
 
 test('multi-repository risk and case evidence distinguish the same path and line through source selection', async () => {

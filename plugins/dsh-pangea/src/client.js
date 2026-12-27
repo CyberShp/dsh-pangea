@@ -1,5 +1,5 @@
-// Browser half of the PANGEA sidebar adapter. Feature plugins register native
-// Better Sidebar tabs through ctx.pangea; there is no wrapper PANGEA tab.
+// Native DSH panel. Cordis owns UI placement and session selection.
+// Feature plugins register business pages and route handoffs through ctx.pangea.
 window.__ModuleLoader__.load({
   id: 'dsh-pangea',
   factory: (require) => {
@@ -8,88 +8,20 @@ window.__ModuleLoader__.load({
     Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' })
 
     const React = require('react')
-    const ReactDOM = require('react-dom')
     const h = React.createElement
     /* PRODUCT_UI_COMPONENTS */
-    /* EXTENSION_SETTINGS */
     const productUi = createProductUi(React)
-    const inject = ['betterSidebar', 'workspaces', 'sessions']
+
+    const inject = ['slots', 'layout', 'remoteAccess', 'uiWorkspace', 'uiSession', 'workspaces', 'sessions', 'sidebarRight', 'sidebarRightTabs']
+    const PANEL_ID = 'pangea'
     const PAGE_PREFIX = 'dsh-pangea:'
     const PRODUCT_STYLE_ID = 'dsh-pangea-product-shell'
     const DEFAULT_PRODUCT_STATE = Object.freeze({
       systemState: Object.freeze({ state: 'checking', label: '系统检查中' }),
-      assistantContext: null,
     })
     const productStateByWorkspace = new Map()
-    const productBodyAttributeOwners = new Map()
-    let productNavCollapsed = false
-    const productNavListeners = new Set()
-    const getProductNavCollapsed = () => productNavCollapsed
-    const subscribeProductNav = listener => { productNavListeners.add(listener); return () => productNavListeners.delete(listener) }
-    const toggleProductNav = () => {
-      productNavCollapsed = !productNavCollapsed
-      productNavListeners.forEach(listener => listener())
-    }
-    const LEGACY_TAB_TYPES = new Set([
-      'dsh-pangea-companion:pangea',
-      'dsh-pangea-asset-catalog:assets',
-    ])
-    const BUILTIN_POLICY = {
-      git: { hidden: true },
-      terminal: { hidden: false, order: 40 },
-      editor: { order: 40 },
-      subagent: { order: 50 },
-      browser: { order: 60 },
-    }
-
-    function installModuleSystemBridge(requireModule) {
-      const current = globalThis.__DSH_MODULES__
-      if (!current || current.__dshPangeaBridge === true) {
-        globalThis.__DSH_MODULES__ = {
-          __dshPangeaBridge: true,
-          import: async specifier => requireModule(specifier),
-        }
-      }
-      return globalThis.__DSH_MODULES__
-    }
-
-    async function bootstrapProductWorkspace(
-      ctx,
-      desktopBridge = globalThis.dshDesktop,
-      isActive = () => true,
-      onProductSession = () => {},
-    ) {
-      if (
-        typeof desktopBridge?.productWorkspace !== 'function'
-        || typeof ctx.workspaces?.create !== 'function'
-        || typeof ctx.workspaces?.connectWorkspace !== 'function'
-        || typeof ctx.sessions?.open !== 'function'
-      ) return false
-
-      const path = await desktopBridge.productWorkspace()
-      if (typeof path !== 'string' || path.trim() === '') return false
-      const workspace = await ctx.workspaces.create({ path })
-      if (!workspace?.workspaceId) throw new Error('PANGEA product workspace registration returned no id')
-      for (const existingSessionId of workspace.sessionIds ?? []) onProductSession(existingSessionId)
-      const sessionId = await ctx.workspaces.connectWorkspace(workspace.workspaceId)
-      if (!sessionId) throw new Error('PANGEA product workspace returned no session')
-      onProductSession(sessionId)
-      if (isActive()) {
-        ctx.sessions.open(sessionId)
-        await desktopBridge.productWorkspaceReady?.()
-      }
-      return true
-    }
-
-    function installProductWorkspaceBootstrap(ctx, service) {
-      let active = true
-      void bootstrapProductWorkspace(ctx, globalThis.dshDesktop, () => active, sessionId => service.registerProductSession(sessionId))
-        .catch(error => console.error('[dsh-pangea] product workspace bootstrap failed', error))
-      return () => { active = false }
-    }
-
-    installModuleSystemBridge(require)
-
+    /* PRODUCT_NAVIGATION */
+    /* NATIVE_SPACES */
     function installProductStyles() {
       if (typeof document === 'undefined') return () => {}
       if (document.getElementById(PRODUCT_STYLE_ID)) return () => {}
@@ -123,7 +55,7 @@ window.__ModuleLoader__.load({
           --pangea-bg: var(--pangea-canvas);
         }
 
-        body[data-pangea-product-shell] {
+        [data-pangea-shell] {
           color-scheme: light !important;
           background: var(--pangea-canvas) !important;
           font: 14px/1.6 var(--pangea-font);
@@ -145,7 +77,7 @@ window.__ModuleLoader__.load({
 
         [data-pangea-shell] {
           width: 100%; height: 100%; min-width: 0; min-height: 0;
-          display: grid; grid-template-columns: var(--pangea-nav-width) minmax(0, 1fr);
+          display: grid; grid-template: var(--pangea-topbar-height) minmax(0, 1fr) / minmax(0, 1fr);
           color: var(--pangea-ink); background: var(--pangea-canvas);
           font-family: var(--pangea-font);
           font-synthesis: none;
@@ -153,10 +85,10 @@ window.__ModuleLoader__.load({
           text-rendering: optimizeLegibility;
         }
         [data-pangea-topbar] {
-          position: fixed; z-index: 40; inset: 0 0 auto 0; box-sizing: border-box;
-          width: 100vw;
+          grid-column: 1 / -1; min-width: 0; overflow: hidden; box-sizing: border-box;
+          width: 100%;
           height: var(--pangea-topbar-height); display: flex; align-items: center;
-          -webkit-app-region: drag;
+
         }
         [data-pangea-topbar] button, [data-pangea-topbar] [role="button"] { -webkit-app-region: no-drag; }
         [data-pangea-system-state] {
@@ -170,7 +102,6 @@ window.__ModuleLoader__.load({
         [data-pangea-system-state][data-state="warning"] [data-pangea-system-dot] { background: #e58a00; }
         [data-pangea-system-state][data-state="error"] [data-pangea-system-dot] { background: var(--pangea-red); }
         [data-pangea-system-state][data-state="checking"] [data-pangea-system-dot] { color: transparent; background: #a8afb9; }
-        [data-pangea-assistant-head] { display: none; }
         [data-pangea-product-nav] {
           box-sizing: border-box; min-width: 0; min-height: 0; display: flex; flex-direction: column;
           overflow-y: auto; scrollbar-width: thin;
@@ -182,348 +113,13 @@ window.__ModuleLoader__.load({
         }
         [data-pangea-page] { position: relative; min-width: 0; min-height: 0; display: flex; overflow: hidden; background: var(--pangea-canvas); }
         [data-pangea-page] > * { flex: 1; min-width: 0; min-height: 0; }
-        [data-pangea-page][data-pangea-terminal-open] {
-          display: grid; grid-template-rows: minmax(0, 1fr) 517px;
-        }
-        [data-pangea-page][data-pangea-terminal-collapsed] { grid-template-rows: minmax(0, 1fr) 100px; }
-        [data-pangea-settings-page] {
-          box-sizing: border-box; width: 100%; height: 100%; overflow: auto;
-          padding: 42px clamp(28px, 5vw, 72px) 64px; color: var(--pangea-ink); background: var(--pangea-canvas);
-        }
-        [data-pangea-settings-head] { max-width: 980px; margin: 0 auto 28px; }
-        [data-pangea-settings-title] { margin: 0; font-size: 30px; line-height: 40px; letter-spacing: -.025em; }
-        [data-pangea-settings-intro] { margin: 8px 0 0; color: var(--pangea-muted); font-size: 14px; line-height: 22px; }
-        [data-pangea-settings-grid] { max-width: 980px; margin: 0 auto; display: grid; gap: 18px; }
-        [data-pangea-settings-card] {
-          box-sizing: border-box; display: grid; grid-template-columns: minmax(0,1fr) auto;
-          align-items: center; gap: 24px; padding: 24px 26px; border: 1px solid var(--pangea-line);
-          border-radius: 10px; background: #fff; box-shadow: 0 2px 8px rgba(25,31,40,.035);
-        }
-        [data-pangea-settings-card-title] { margin: 0; font-size: 17px; line-height: 25px; font-weight: 700; }
-        [data-pangea-settings-card-description] { max-width: 680px; margin: 7px 0 0; color: var(--pangea-muted); font-size:14px; line-height: 21px; }
-        [data-pangea-update-meta] { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 12px; color: #4d5560; font-size: 12px; line-height: 18px; }
-        [data-pangea-update-error] { margin: 10px 0 0; color: var(--pangea-red); font-size: 12px; line-height: 19px; overflow-wrap: anywhere; }
-        [data-pangea-settings-actions] { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
-        [data-pangea-settings-action] {
-          box-sizing: border-box; min-width: 126px; height: 38px; padding: 0 16px; border: 1px solid #cfd4da;
-          border-radius: 6px; color: #34383f; background: #fff; font: inherit; font-size:14px;
-          font-weight: 620; white-space: nowrap; cursor: pointer;
-        }
-        [data-pangea-settings-action]:hover:not(:disabled) { border-color: #aeb5bd; background: #f6f7f8; }
-        [data-pangea-settings-action="primary"] { border-color: var(--pangea-blue); color: #fff; background: var(--pangea-blue); }
-        [data-pangea-settings-action="primary"]:hover:not(:disabled) { border-color: var(--pangea-blue-hover); background: var(--pangea-blue-hover); }
-        [data-pangea-settings-action]:disabled { cursor: default; opacity: .52; }
-        [data-pangea-settings-note] { max-width: 980px; margin: 16px auto 0; color: #7a828d; font-size: 12px; line-height: 19px; }
-        [data-pangea-utility-host] {
-          width: 100%; height: 100%; min-width: 0; min-height: 0; display: grid;
-          grid-template-rows: 49px minmax(0, 1fr); overflow: hidden; background: #fff;
-        }
-        [data-pangea-utility-head] {
-          min-width: 0; display: flex; align-items: center; gap: 10px; padding: 0 14px;
-          border-bottom: 1px solid #dfe3e8; background: #fff;
-        }
-        [data-pangea-utility-title] {
-          align-self: end; min-width: 150px; height: 35px; display: flex; align-items: center; gap: 8px;
-          padding: 0 13px; border: 1px solid #d9dde3; border-bottom-color: #fff;
-          border-radius: 6px 6px 0 0; box-shadow: inset 0 2px var(--pangea-blue);
-          color: #24282e; background: #fff; font-size:14px; font-weight: 650;
-        }
-        [data-pangea-utility-host][data-utility="editor"] { grid-template-rows: 71px minmax(0, 1fr); }
-        [data-pangea-utility-host][data-utility="editor"] [data-pangea-utility-head] { padding: 0 20px; }
-        [data-pangea-utility-host][data-utility="editor"] [data-pangea-utility-title] {
-          align-self: auto; min-width: 0; height: auto; gap: 12px; padding: 0; border: 0; border-radius: 0;
-          box-shadow: none; color: #25292e; background: transparent; font-size: 14px; font-weight: 650;
-        }
-        [data-pangea-utility-host][data-utility="editor"] [data-pangea-utility-workspace] { color: #70767d; font-size: 12px; font-weight: 400; }
-        [data-pangea-utility-spacer] { flex: 1; }
-        [data-pangea-utility-close] {
-          width: 31px; height: 31px; display: grid; place-items: center; border: 1px solid #d9dde3;
-          border-radius: 5px; color: #555d68; background: #fff; cursor: pointer;
-        }
-        [data-pangea-utility-host][data-utility="editor"] [data-pangea-utility-close] { width: 42px; height: 36px; border-radius: 6px; }
-        [data-pangea-utility-host][data-utility="browser"] { grid-template-rows: 71px minmax(0, 1fr); }
-        [data-pangea-utility-host][data-utility="browser"] [data-pangea-utility-head] { padding: 0 20px; }
-        [data-pangea-utility-host][data-utility="browser"] [data-pangea-utility-title] { align-self: auto; min-width: 0; height: auto; padding: 0; border: 0; box-shadow: none; background: transparent; font-size: 14px; }
-        [data-pangea-utility-host][data-utility="browser"] [data-pangea-utility-workspace] { color: #70767d; font-size: 12px; font-weight: 400; }
-        [data-pangea-utility-host][data-utility="browser"] [data-pangea-utility-close] { width: 42px; height: 36px; border-radius: 6px; }
-        [data-pangea-utility-body][data-pangea-tool-unavailable] { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 0; color: #25292e; text-align: center; }
-        [data-pangea-utility-body][data-pangea-tool-unavailable] > * { width: auto; height: auto; }
-        [data-pangea-tool-unavailable-icon] { color: #a4b29a; line-height: 1; font-size: 30px; }
-        [data-pangea-tool-unavailable] h2 { margin: 18px 0 10px; font-size: 20px; line-height: 1.5; }
-        [data-pangea-tool-unavailable] p { margin: 0; color: #8b9a7e; font-size: 12px; }
-        [data-pangea-tool-unavailable] button { display: inline-flex; align-items: center; gap: 8px; margin-top: 22px; padding: 9px 13px; border: 1px solid #dfe3e0; border-radius: 6px; background: #fff; color: #25292e; font-size: 12px; cursor: pointer; }
-        [data-pangea-utility-body] { min-width: 0; min-height: 0; overflow: hidden; background: #fff; }
-        [data-pangea-utility-body] > * { width: 100%; height: 100%; min-width: 0; min-height: 0; }
-        [data-pangea-file-layout] { display: flex; flex-direction: column; min-height: 0; }
-        [data-pangea-file-tabs] { flex: none; display: flex; align-items: stretch; height: 35px; border-bottom: 1px solid #e7eae3; background: #f9fafd; }
-        [data-pangea-file-tabs] button { min-width: 120px; max-width: 200px; padding: 0 14px; border: 0; border-right: 1px solid #e7eae3; background: transparent; color: var(--pangea-muted); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size:12px; cursor: pointer; }
-        [data-pangea-file-tabs] button[data-active="true"] { background: #fff; color: var(--pangea-link); box-shadow: inset 0 -2px var(--pangea-blue); }
-        [data-pangea-file-panels] { flex: 1; min-height: 0; display: flex; }
-        [data-pangea-file-pane] { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
-        [data-pangea-file-pane][data-hidden="true"] { display: none; }
-        [data-pangea-file-pane] + [data-pangea-file-pane] { border-left: 1px solid #dfe3dc; }
-        [data-pangea-file-pane] > * { width: 100%; height: 100%; }
-        [data-pangea-file-pane] > [data-pangea-file-side-head] { height: 32px; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; border-bottom: 1px solid #e7eae3; color: #70767d; background: #f9fafd; font-size:12px; }
-        [data-pangea-file-side-head] button { width: 22px; height: 22px; border: 0; background: transparent; color: #70767d; cursor: pointer; }
-        [data-pangea-file-pane]:has([data-pangea-file-side-head]) > :last-child { height: calc(100% - 32px); }
-        [data-pangea-file-panels]:has([data-side]) [data-pangea-file-pane] [class*="editorHeader"] { height: 88px; min-height: 88px; flex-wrap: wrap; align-content: center; gap: 6px; padding: 7px 10px; }
-        [data-pangea-file-panels]:has([data-side]) [data-pangea-file-pane] [class*="editorPathInput"] { flex: 0 0 100%; width: 100%; }
-        [data-pangea-terminal-dock] {
-          box-sizing: border-box; min-width: 0; min-height: 0; margin: 0 28px 28px 32px; overflow: hidden;
-          display: grid; grid-template-rows: 70px minmax(0, 1fr);
-          border: 1px solid #dfe3e0; border-radius: 10px; color: #25292e; background: #fff;
-        }
-        [data-pangea-terminal-dock] [data-pangea-utility-head] {
-          padding: 0 20px; border-color: #dfe3e0; color: #25292e; background: #fff;
-        }
-        [data-pangea-terminal-dock] [data-pangea-utility-title] {
-          align-self: center; min-width: 0; height: auto; padding: 0; border: 0; border-radius: 0;
-          box-shadow: none; color: #25292e; background: transparent;
-        }
-        [data-pangea-terminal-dock] [data-pangea-utility-workspace] { color: #70767d; font-size: 12px; font-weight: 400; }
-        [data-pangea-terminal-dock] [data-pangea-terminal-fold] { height: 36px; padding: 0 13px; border: 1px solid #dfe3e0; border-radius: 6px; color: #25292e; background: #fff; cursor: pointer; }
-        [data-pangea-terminal-dock] [data-pangea-utility-close] {
-          width: 42px; height: 36px; border-color: #dfe3e0; color: #25292e; background: #fff;
-        }
-        [data-pangea-terminal-dock] [data-pangea-utility-body] { background: #fff; }
-        [data-pangea-terminal-dock][data-collapsed] [data-pangea-utility-body] { display: none; }
-        [data-pangea-terminal-dock]:has([data-pangea-tool-unavailable]) { grid-template-rows: 70px minmax(0, 1fr); border: 1px solid #dfe3e0; border-radius: 10px; background: #fff; }
-        [data-pangea-terminal-dock]:has([data-pangea-tool-unavailable]) [data-pangea-utility-head] { padding: 0 20px; border-color: #dfe3e0; background: #fff; }
-        [data-pangea-terminal-dock]:has([data-pangea-tool-unavailable]) [data-pangea-utility-title] { color: #25292e; background: transparent; }
-        [data-pangea-terminal-dock]:has([data-pangea-tool-unavailable]) [data-pangea-utility-close] { color: #25292e; border-color: #dfe3e0; background: #fff; }
-        [data-pangea-terminal-dock]:has([data-pangea-tool-unavailable]) [data-pangea-utility-body] { background: #fff; }
 
-        @media (min-width: 1180px) {
-          body[data-pangea-product-shell] #root {
-            width: 100% !important; margin-right: 0 !important;
-          }
-          body[data-pangea-product-shell] #root .pI_x6G_frame {
-            box-sizing: border-box; padding-top: var(--pangea-topbar-height);
-            grid-template-columns: 0 minmax(0, 1fr) 0 !important;
-          }
-          body[data-pangea-product-shell] #root .pI_x6G_sidebarCol { display: none !important; }
-          body[data-pangea-product-shell] #root [data-pane="details"] {
-            grid-column: 2; grid-row: 1; border: 0 !important;
-          }
-          body[data-pangea-product-shell] #root [data-pane="conversation"] {
-            grid-column: 3; grid-row: 1; min-width: 0; margin: 0 !important;
-            box-sizing: border-box; padding-top: 0;
-            border-left: 1px solid #dfe3e8; background: #fbfcfd;
-            display: none !important;
-          }
-          body[data-pangea-product-shell][data-pangea-task-assistant] #root .pI_x6G_frame {
-            grid-template-columns: 0 minmax(0, 1fr) var(--pangea-ai-width) !important;
-          }
-          body[data-pangea-product-shell][data-pangea-task-assistant] #root [data-pane="conversation"] {
-            display: flex !important;
-          }
-          body[data-pangea-product-shell] #root [data-pane="conversation"] > * { min-height: 0; flex: 1; }
-          body[data-pangea-product-shell] #root [data-pane="conversation"] > [data-pangea-assistant-portal="header"] { flex: 0 0 auto; }
-          body[data-pangea-product-shell] #root [data-pangea-assistant-portal="process"] { display: flex; flex: 0 0 auto; min-height: 0; }
-          body[data-pangea-product-shell] #root [data-pane="conversation"] .pXSMma_stack { display: none !important; }
-          body[data-pangea-product-shell] #root [data-pane="conversation"] .wSkVaW_root[data-phase="hero"] .wSkVaW_scrollBody {
-            justify-content: flex-end !important;
-          }
-          body[data-pangea-product-shell] #root [data-pane="conversation"] .wSkVaW_heroGlow { display: none !important; }
-          body[data-pangea-product-shell][data-pangea-task-assistant] [data-pane="conversation"] [data-conversation-scroll] :is(p,li,pre) {
-            font-size: 16px !important; line-height: 1.75 !important;
-          }
-          body[data-pangea-product-shell] #root .pI_x6G_handle { display: none !important; }
-          body[data-pangea-product-shell] [data-dsh-panel-host] .nArs4W_panel {
-            left: 0 !important; right: 0 !important; width: auto !important;
-            border-left: 0 !important; border-right: 1px solid var(--dsw-alias-border-l2);
-            padding-top: var(--pangea-topbar-height) !important; transform: none !important;
-            visibility: visible !important; pointer-events: auto !important;
-          }
-          body[data-pangea-product-shell][data-pangea-task-assistant] [data-dsh-panel-host] .nArs4W_panel {
-            right: var(--pangea-ai-width) !important;
-          }
-          body[data-pangea-product-shell] [data-dsh-panel-host] .nArs4W_panelResize,
-          body[data-pangea-product-shell] [data-dsh-panel-host] .nArs4W_tabBar,
-          body[data-pangea-product-shell] [data-dsh-panel-host] .nArs4W_toggleCluster {
-            display: none !important;
-          }
-          body[data-pangea-product-shell] [data-dsh-panel-host] .nArs4W_panelBody { height: 100%; }
-          body[data-pangea-product-shell][data-pangea-task-assistant] [data-pangea-assistant-head] {
-            display: block; position: static; z-index: auto;
-            box-sizing: border-box; width: 100%; height: auto;
-            padding: 0 20px 14px; border-left: 1px solid #dfe3e8; border-bottom: 1px solid #e5e8ec;
-            color: var(--pangea-ink); background: rgba(251,252,253,.98);
-          }
+        [data-pangea-product-content] { height: 100%; }
+        [data-pangea-native-models] { padding: 20px; background: var(--dsw-alias-bg-layer-1, white); }
+        [data-pangea-topbar] [data-pangea-assistant-narrow-toggle] {
+          display: block; padding: 6px 10px; border: 0; border-radius: 8px;
+          background: var(--pangea-blue-soft); color: var(--pangea-link); cursor: pointer;
         }
-          [data-pangea-assistant-title] {
-            height: 48px; display: flex; align-items: center; justify-content: space-between;
-            font-size: 17px; font-weight: 720; letter-spacing: -.01em;
-          }
-          [data-pangea-assistant-card] {
-            display: grid; grid-template-columns: 36px minmax(0,1fr);
-            align-items: start; gap: 10px; padding: 12px; border: 1px solid #d9dde3;
-            border-radius: 9px; background: #fff; box-shadow: 0 2px 8px rgba(25,31,40,.035);
-          }
-          [data-pangea-assistant-context] {
-            display: grid; gap: 8px; margin-top: 10px; padding: 12px;
-            border: 1px solid #e1e4e8; border-radius: 8px; background: #f4f5f3;
-          }
-          [data-pangea-assistant-context-heading] { color: #34383f; font-size:14px; font-weight: 650; }
-          [data-pangea-assistant-context-row] { display: grid; grid-template-columns: 82px minmax(0,1fr); gap: 8px; font-size: 12px; line-height: 1.55; }
-          [data-pangea-assistant-context-row] > span { color: #757c87; }
-          [data-pangea-assistant-context-row] > strong { min-width: 0; color: #34383f; font-weight: 550; overflow-wrap: anywhere; }
-          [data-pangea-assistant-context-links] { display: grid; gap: 4px; }
-          [data-pangea-assistant-context-links] button,
-          [data-pangea-assistant-analysis-record] {
-            min-width: 0; padding: 4px 0; border: 0; color: #496988; background: transparent;
-            text-align: left; font: inherit; font-size: 12px; line-height: 1.55; cursor: pointer; overflow-wrap: anywhere;
-          }
-          [data-pangea-assistant-context-links] button:hover,
-          [data-pangea-assistant-analysis-record]:hover { color: var(--pangea-link); text-decoration: underline; }
-          [data-pangea-assistant-analysis-record] { width: 100%; border-top: 1px solid #e1e4e8; padding-top: 8px; font-weight: 600; }
-          [data-pangea-assistant-icon] {
-            width: 36px; height: 36px; display: grid; place-items: center; border-radius: 9px;
-            color: var(--pangea-link); background: var(--pangea-blue-soft); border: 1px solid #cce2ff;
-          }
-          [data-pangea-assistant-name] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: 700; }
-          [data-pangea-assistant-meta] { margin-top: 5px; color: #757c87; font-size: 14px; line-height: 1.45; }
-          [data-pangea-assistant-progress] { margin-top: 4px; color: #68707c; font-size:14px; }
-          [data-pangea-assistant-select] {
-            min-width: 0; flex: 1; height: 36px; border: 1px solid #d9dde3; border-radius: 6px;
-            padding: 0 8px; color: #34383f; background: #fff; font: inherit; font-size: 14px;
-          }
-          [data-pangea-assistant-new] {
-            height: 36px; flex: none; border: 1px solid var(--pangea-blue); border-radius: 6px; padding: 0 10px;
-            color: var(--pangea-blue); background: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
-          }
-        [data-pangea-assistant-section-label] { display: block; margin-bottom: 5px; color: #68707c; font-size: 12px; font-weight: 600; }
-        [data-pangea-assistant-conversations] { margin-top: 12px; }
-        [data-pangea-assistant-actions] { display: flex; align-items: center; gap: 8px; }
-        [data-pangea-assistant-feedback] { margin: 7px 0 0; color: #68707c; font-size:14px; line-height: 1.5; overflow-wrap: anywhere; }
-        [data-pangea-assistant-feedback="error"] { color: #b51d29; }
-        [data-pangea-assistant-actions] :disabled { cursor: wait; opacity: .6; }
-        [data-pangea-assistant-actions] :focus-visible { outline: 2px solid var(--pangea-blue); outline-offset: 2px; }
-
-        @media (min-width: 1180px) and (max-width: 1479px) {
-          :root { --pangea-ai-width: 360px; }
-          [data-pangea-assistant-head] { padding-inline: 20px; }
-        }
-
-        [data-pangea-assistant-process] { display: none; }
-        [data-pangea-assistant-narrow-toggle] { display: none; }
-        [data-composer-seat][data-pangea-analysis-readonly="true"] {
-          display: none !important;
-        }
-        @media (min-width: 1180px) {
-          body[data-pangea-product-shell][data-pangea-task-assistant] [data-pangea-assistant-process] {
-            position: static; z-index: auto; display: flex; flex-direction: column; box-sizing: border-box; width: 100%;
-            height: 100%; min-height: 0; max-height: none; overflow: hidden; padding: 14px 18px 12px; border-top: 1px solid #dfe3e8;
-            color: var(--pangea-ink); background: rgba(251,252,253,.98);
-          }
-          [data-pangea-assistant-process-head] { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex: none; font-size: 16px; }
-          [data-pangea-assistant-process-run] { display: block; margin-top: 3px; color: #757c87; font-size:12px; font-weight: 500; }
-          [data-pangea-assistant-process-status] { color: #68707c; font-size: 16px; }
-          [data-pangea-assistant-process-status="failed"], [data-pangea-assistant-process-status="interrupted"] { color: var(--pangea-red); }
-          [data-pangea-assistant-process-error] { flex: none; margin-top: 8px; color: var(--pangea-red); font-size: 16px; line-height: 26px; overflow-wrap: anywhere; }
-          [data-pangea-assistant-process-output] { flex: 1; min-height: 48px; overflow: auto; margin: 8px 0 0; padding: 12px; border: 1px solid #e1e4e8; border-radius: 7px; color: #34383f; background: #fff; font: 15px/1.7 "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", sans-serif; overflow-wrap: anywhere; }
-          [data-pangea-assistant-process-output] > div > :first-child { margin-top: 0; }
-          [data-pangea-assistant-process-output] pre { padding: 8px; border-radius: 5px; background: var(--pangea-canvas); white-space: pre-wrap; }
-          [data-pangea-assistant-process-events] { flex: none; max-height: 150px; overflow: auto; margin-top: 8px; color: #68707c; font-size: 16px; line-height: 26px; }
-          [data-pangea-assistant-process-events] summary { cursor: pointer; color: #4d5560; }
-          [data-pangea-assistant-process-event] { display: grid; grid-template-columns: 56px minmax(0,1fr); gap: 8px; }
-          [data-pangea-assistant-process-event] time { color: #858c95; font-size: 12px; font-variant-numeric: tabular-nums; }
-        }
-
-        @media (max-width: 1179px) {
-          body[data-pangea-product-shell] #root {
-            width: 100% !important; margin-right: 0 !important;
-          }
-          body[data-pangea-product-shell] #root .pI_x6G_frame {
-            box-sizing: border-box;
-          }
-          body[data-pangea-product-shell] #root .pI_x6G_sidebarCol { display: none !important; }
-          body[data-pangea-product-shell] [data-dsh-panel-host] .nArs4W_panel {
-            left: 0 !important; right: 0 !important; width: auto !important;
-            border-left: 0 !important; border-right: 1px solid var(--dsw-alias-border-l2);
-            padding-top: var(--pangea-topbar-height) !important;
-            visibility: visible !important; transform: none !important; pointer-events: auto !important;
-          }
-          body[data-pangea-product-shell] [data-dsh-panel-host] .nArs4W_panelResize,
-          body[data-pangea-product-shell] [data-dsh-panel-host] .nArs4W_tabBar,
-          body[data-pangea-product-shell] [data-dsh-panel-host] .nArs4W_toggleCluster {
-            display: none !important;
-          }
-          body[data-pangea-product-shell] [data-dsh-panel-host] .nArs4W_panelBody { height: 100%; }
-          [data-pangea-assistant-narrow-toggle] {
-            display: inline-flex; align-items: center; height: 34px; margin-right: 10px; padding: 0 12px;
-            border: 1px solid var(--pangea-blue); border-radius: 6px; color: var(--pangea-blue); background: #fff; font: inherit; cursor: pointer;
-          }
-          [data-pangea-settings-page] { padding: 28px 24px 40px; }
-          [data-pangea-settings-card] { grid-template-columns: minmax(0,1fr); gap: 18px; padding: 22px; }
-          [data-pangea-settings-actions] { justify-content: flex-start; }
-          body[data-pangea-product-shell][data-pangea-task-assistant] #root .pI_x6G_frame {
-            grid-template-columns: 0 minmax(0, 1fr) 0 !important;
-          }
-          body[data-pangea-product-shell][data-pangea-task-assistant]:not([data-pangea-task-assistant-open]) #root [data-pane="conversation"] {
-            display: none !important;
-          }
-          body[data-pangea-product-shell][data-pangea-task-assistant]:not([data-pangea-task-assistant-open]) #root [data-pane="details"] {
-            grid-column: 2; grid-row: 1; display: block !important;
-          }
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] #root .pI_x6G_frame {
-            grid-template-columns: 0 0 minmax(0, 1fr) !important;
-          }
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] #root [data-pane="details"] { display: none !important; }
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] #root [data-pane="conversation"] {
-            grid-column: 3; grid-row: 1; display: flex !important; min-width: 0; padding-top: var(--pangea-topbar-height);
-          }
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] [data-dsh-panel-host] .nArs4W_panel {
-            border: 0 !important; background: transparent !important; pointer-events: none !important;
-          }
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] [data-dsh-panel-host] .nArs4W_panelBody,
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] [data-dsh-panel-host] .nArs4W_workbench,
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] [data-dsh-panel-host] .nArs4W_pane,
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] [data-dsh-panel-host] .nArs4W_paneContent,
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] [data-dsh-panel-host] .nArs4W_paneTab {
-            background: transparent !important;
-          }
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] [data-pangea-shell] { background: transparent; pointer-events: none; }
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] [data-pangea-topbar] { pointer-events: auto; }
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] [data-pangea-product-nav],
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] [data-pangea-page] { display: none !important; }
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] [data-pangea-assistant-head] {
-            display: block; height: auto; padding: 12px 16px; border-bottom: 1px solid #e5e8ec;
-          }
-          body[data-pangea-product-shell][data-pangea-task-assistant-open] [data-pangea-assistant-process] {
-            display: flex; flex-direction: column; height: 100%; min-height: 0; max-height: none; padding: 12px 16px;
-          }
-        }
-
-        @media (max-width: 760px) {
-          [data-pangea-topbar-subtitle] { display: none; }
-          [data-pangea-topbar-spacer] { min-width: 12px; }
-          [data-pangea-system-state] { min-width: 0; gap: 6px; padding: 0; font-size: 12px; }
-          [data-pangea-system-state] > span:last-child { overflow: hidden; text-overflow: ellipsis; }
-          [data-pangea-system-dot] { flex-shrink: 0; }
-          [data-pangea-assistant-narrow-toggle] { flex-shrink: 0; padding-inline: 8px; font-size: 12px; }
-        }
-        @media (prefers-reduced-motion: reduce) {
-          [data-pangea-nav-button], [data-pangea-tool-button] { transition: none; }
-        }
-
-        body[data-pangea-product-shell] #root [data-conversation-scroll][data-pangea-analysis-process="true"] {
-          overflow: hidden;
-        }
-        body[data-pangea-product-shell] #root [data-conversation-scroll][data-pangea-analysis-process="true"] > [data-slot="conversation.session"] {
-          display: none !important;
-        }
-        body[data-pangea-product-shell] #root [data-conversation-scroll][data-pangea-session-mismatch="true"] > [data-slot="conversation.session"],
-        body[data-pangea-product-shell] #root [data-conversation-scroll][data-pangea-session-mismatch="true"] > [data-composer-seat] {
-          display: none !important;
-        }
-        body[data-pangea-product-shell] #root [data-conversation-scroll][data-pangea-analysis-process="true"] > [data-pangea-assistant-portal="process"] {
-          display: flex; flex: 1 1 0; min-height: 0; overflow: hidden;
-        }
-        body[data-pangea-product-shell] #root [data-conversation-scroll][data-pangea-analysis-process="true"] > [data-composer-seat] {
-          z-index: 7; flex: 0 0 auto; position: sticky; bottom: 0;
-        }
-
       `
       style.textContent += '\n' + /* PRODUCT_UI_CSS */ ''
       document.head.appendChild(style)
@@ -586,23 +182,10 @@ window.__ModuleLoader__.load({
       return name || '未选择工作区'
     }
 
-    function utilityWorkspaceLabel(scope, workspaceList) {
-      return workspaceLabel(scope, workspaceList)
-    }
-
-    function assistantGlyph() {
-      return lineIcon([
-        h('path', { key: 'a', d: 'M4 16.5 8.5 12l3.2 2.8L19.5 6' }),
-        h('path', { key: 'b', d: 'M5 4h14v16H5Z' }),
-        h('circle', { key: 'c', cx: 8.5, cy: 12, r: 1 }),
-      ], 28, 1.8)
-    }
-
-    function ProductHeader({ scope, workspaceList, systemState, assistantVisible, assistantOpen, onToggleAssistant }) {
+    function ProductHeader({ service, scope, workspaceList, systemState, assistantVisible, assistantOpen, onToggleAssistant }) {
       return h('header', { 'data-pangea-topbar': true },
-        h('div', { 'data-pangea-topbar-brand': true }, h(ProductMark), h('span', null, 'PANGEA')),
         h('div', { 'data-pangea-topbar-title': true }, h('span', { 'data-pangea-topbar-subtitle': true }, '测试工作台')),
-        h('div', { 'data-pangea-project': true, title: scope?.cwd ?? '', 'aria-label': `当前项目：${workspaceLabel(scope, workspaceList)}` },
+        h('button', { type:'button', onClick:()=>service.openPage(scope,'workspaces'), 'data-pangea-project': true, title: scope?.cwd ?? '', 'aria-label': `当前项目：${workspaceLabel(scope, workspaceList)}` },
           productIcon('workspace', 14), h('span', null, workspaceLabel(scope, workspaceList))),
         globalThis.dshDesktop ? h('span', { 'data-pangea-platform': true }, 'DESKTOP') : null,
         h('span', { 'data-pangea-topbar-spacer': true }),
@@ -610,7 +193,7 @@ window.__ModuleLoader__.load({
           type: 'button', 'data-pangea-assistant-narrow-toggle': true,
           'aria-expanded': assistantOpen ? 'true' : 'false', onClick: onToggleAssistant,
         }, assistantOpen ? '返回分析' : 'AI 助手') : null,
-        h('div', { 'data-pangea-system-state': true, 'data-state': systemState.state, role: 'status' },
+        systemState && h('div', { 'data-pangea-system-state': true, 'data-state': systemState.state, role: 'status' },
           h('span', { 'data-pangea-system-dot': true, 'aria-hidden': true }, systemState.state === 'ok' ? '✓' : '!'),
           h('span', null, systemState.label)))
     }
@@ -641,9 +224,7 @@ window.__ModuleLoader__.load({
       return React.cloneElement(lineIcon(settingsIcons[name].map(([tag, props], key) => h(tag, { ...props, key })), 17, 1.65), { className: 'lucide' })
     }
 
-    const ExtensionSettings = createExtensionSettings(React, settingsIcon)
-
-    function SettingsPage({ scope, service }) {
+    function SettingsPage({ scope, service, renderFactorySlot }) {
       const bridge = globalThis.dshDesktop
       const updateAvailable = typeof bridge?.getUpdateStatus === 'function'
         && typeof bridge?.importUpdatePackage === 'function'
@@ -655,22 +236,6 @@ window.__ModuleLoader__.load({
       const [actionError, setActionError] = React.useState('')
       const [blockedDismissed, setBlockedDismissed] = React.useState(false)
       const [section, setSection] = React.useState('general')
-      const [modelCatalog, setModelCatalog] = React.useState({ status: 'loading', connections: [] })
-      const [modelCreating, setModelCreating] = React.useState(false)
-
-      React.useEffect(() => {
-        const receive = event => setModelCreating(event.detail.open && event.detail.create)
-        window.addEventListener('pangea:model-settings-visibility', receive)
-        return () => window.removeEventListener('pangea:model-settings-visibility', receive)
-      }, [])
-
-      React.useEffect(() => {
-        const receive = event => setModelCatalog(event.detail)
-        window.addEventListener('pangea:model-onboarding-state', receive)
-        window.dispatchEvent(new CustomEvent('pangea:query-model-onboarding'))
-        return () => window.removeEventListener('pangea:model-onboarding-state', receive)
-      }, [])
-
       React.useEffect(() => {
         if (!updateAvailable) return undefined
         let active = true
@@ -686,7 +251,8 @@ window.__ModuleLoader__.load({
         }
       }, [bridge, updateAvailable])
 
-      const openModels = (providerId, create = false) => window.dispatchEvent(new CustomEvent('pangea:open-model-settings', { detail: { mode: 'internal', providerId: typeof providerId === 'string' ? providerId : undefined, create } }))
+      const openModels = () => setSection('models')
+      const openExtensions = id => service.openPage(scope,id)
       const checkOnline = async () => {
         if (!onlineAvailable || busyAction) return
         setBusyAction('check')
@@ -892,60 +458,42 @@ window.__ModuleLoader__.load({
                 h('h3', null, '增量补丁'), h('p', null, '只接受与当前版本严格匹配的补丁基线。'),
                 node('div', 'divider'), h('p', null, '有分析会话运行时，安装与重启会被阻止。可以先完成当前分析。')) : null)))
       }
-      const connections = modelCatalog.connections ?? []
-      const modelCount = connections.every(item => item.modelCount != null) ? connections.reduce((sum, item) => sum + item.modelCount, 0) : null
-      const modelStatus = modelCatalog.status === 'ready' ? modelCatalog.modelAvailable ? '已配置' : '待配置' : modelCatalog.status === 'error' ? '读取失败' : '正在读取'
-      const modelMetrics = node('div', 'settings-overview-metrics',
-        node('div', '', node('span', '', '连接'), node('strong', '', connections.length ? connections.map(item => item.name).join('、') : modelCatalog.status === 'ready' ? '尚未配置' : '—')),
-        node('div', '', node('span', '', '模型列表'), node('strong', '', modelCatalog.status !== 'ready' ? '待读取目录' : modelCount == null ? '未提供模型数量' : `${modelCount} 个模型`)))
       const card = (title, description, icon, state, metrics, note, action) => h('section', { className: 'settings-overview-card', 'data-icon': icon },
         node('div', 'settings-overview-head', node('div', 'settings-brand-icon', settingsIcon(icon)), node('div', 'settings-overview-copy', node('div', 'settings-overview-title', h('h3', null, title), state), h('p', null, description)), action),
         metrics, note && node('div', 'settings-overview-foot', node('span', 'settings-form-note', note)))
-      const modelCard = card('讨论助手模型', '管理讨论助手的模型接口与 API 凭据。', 'Cpu', badge(modelStatus, modelCatalog.status === 'ready' && modelCatalog.modelAvailable ? 'good' : ''), modelMetrics, null, button('打开模型设置', openModels, true))
+
+      const modelCard = card('讨论助手模型', '管理讨论助手的模型和接口。', 'Cpu', null, null, null, button('打开模型设置', openModels, true))
       const executorCard = card('分析执行器', '新建分析时选择外部 Agent 和模型。', 'Activity', badge('创建时检查'), null, null, button('选择分析执行器', () => service.requestRunCreation(scope)))
-      const mcpCard = card('MCP 服务', '管理本地程序和 HTTP 服务，测试连接并查看工具。', 'Plug', null, null, null, button('管理 MCP 服务', () => setSection('mcp')))
-      const skillsCard = card('Skills 管理', '导入本地技能包，查看技能说明、来源和内容。', 'BookOpen', null, null, null, button('管理 Skills', () => setSection('skills')))
+
+      const extensionCard = card('MCP 与 Skills', '管理工具服务器、技能与分析授权。', 'Plug', null, null, null,
+        h('div',{style:{display:'flex',gap:8,flexWrap:'wrap'}},
+        h('button', { type: 'button', className: 'btn', 'data-pangea-native-extensions': 'mcp', onClick: () => openExtensions('mcp') }, '管理 MCP'),
+        h('button', { type:'button', className:'btn', 'data-pangea-native-extensions':'skills', onClick:()=>openExtensions('skills') }, '管理 Skills')))
       const versionCard = card('版本与升级', '导入并校验 PANGEA Desktop 签名升级包。', 'PackageCheck', badge('Windows'),
-        node('div', 'settings-overview-metrics', node('div', '', node('span', '', '当前版本'), node('strong', '', updateStatus?.currentVersion ?? '待读取')), node('div', '', node('span', '', '升级状态'), node('strong', '', actionError ? '读取失败' : !updateStatus ? '正在读取' : updateStatus.phase === 'idle' ? '暂无待安装包' : updateStatusCopy(updateStatus)))),
+        node('div', 'settings-overview-metrics', node('div', '', node('span', '', '当前版本'), node('strong', '', updateStatus?.currentVersion ?? (updateAvailable ? '待读取' : '未打包'))), node('div', '', node('span', '', '升级状态'), node('strong', '', !updateAvailable ? '当前环境不支持' : actionError ? '读取失败' : !updateStatus ? '正在读取' : updateStatus.phase === 'idle' ? '暂无待安装包' : updateStatusCopy(updateStatus)))),
         '支持完整包与严格匹配基线的增量补丁', button('管理版本', () => setSection('update')))
       const help = node('aside', 'panel settings-help', h('h2', { className: 'panel-title' }, '设置作用范围'), h('p', null, '分析使用外部 Agent，在新建分析中选择并检查就绪状态；讨论助手使用这里配置的内部模型。两类配置分别生效。'), node('div', 'divider'), h('h3', null, '升级你的 Desktop'), h('p', null, '选择原始签名 ZIP，无需提前解压。完成校验后，再决定何时安装并重启。'))
-      const modelsEmpty = modelCatalog.status === 'ready' && connections.length === 0 && !modelCatalog.modelAvailable
-      const modelsHelp = node('aside', 'panel settings-help', h('h2', { className: 'panel-title' }, '接入说明'), h('p', null, 'API 密钥通过独立凭据接口保存，设置页不显示已保存密钥。'), h('p', null, '接口地址、协议与模型目录共同决定模型如何被调用。'), node('div', 'divider'), h('p', null, '讨论助手的模型设置在此生效；分析执行器的模型与推理级别在新建分析时选择。'))
-      const renderConnection = connection => {
-        const credential = connection.credentialConfigured ? '已配置 · 单独安全保存' : connection.credentialRequired ? '尚未配置' : '使用提供方原生认证'
-        return h('section', { key: connection.id, className: 'panel' },
-          node('div', 'settings-model-status', node('div', 'row', node('div', 'settings-brand-icon', connection.id.slice(0, 1).toUpperCase()), node('div', '', h('h3', null, connection.name), node('p', 'mono', `${connection.id} · ${connection.custom ? '自定义接口' : '原生提供方'}`))), badge(connection.credentialConfigured ? 'API 密钥已配置' : connection.credentialRequired ? 'API 密钥未配置' : '提供方原生认证', connection.usable ? 'good' : '')),
-          node('dl', 'key-value', h('dt', null, '接口地址'), node('dd', 'mono small', connection.baseURL ?? '由提供方管理'), h('dt', null, 'API 协议'), node('dd', 'mono small', connection.protocol ?? '由提供方管理'), h('dt', null, '凭据'), h('dd', null, credential)), node('div', 'divider'),
-          node('div', 'section-head', h('h2', null, '可用模型'), badge(connection.modelCount ?? '未知')),
-          connection.models ? node('div', 'table-wrap settings-model-list', h('table', null, h('thead', null, h('tr', null, ['模型', '模型 ID', '输入'].map(label => h('th', { key: label }, label)))), h('tbody', null, connection.models.map(model => h('tr', { key: model.id }, h('td', null, model.name), h('td', null, node('span', 'mono small', model.id)), h('td', null, model.input?.includes('image') ? model.input.includes('text') ? '文本与图像' : '图像' : '文本')))))) : h('p', { className: 'settings-form-note' }, '提供方未声明模型目录，可打开模型设置查看原生配置。'),
-          node('div', 'settings-savebar', node('span', 'settings-form-note', '配置状态不代表网络连通性'), button('编辑模型目录', () => openModels(connection.id), false, 'Pencil')))
-      }
-      const modelsBody = modelCreating ? node('section', 'panel', node('div', 'empty', node('div', 'empty-icon', settingsIcon('Inbox')), h('h2', null, '准备连接模型'), h('p', null, '设置接口与可用模型后即可开始。'), node('div', 'row'))) : modelsEmpty ? node('section', 'panel', node('div', 'settings-empty', h('div', { className: 'settings-brand-icon', style: { margin: 'auto', width: 54, height: 54 } }, settingsIcon('Cpu')), h('h3', null, '添加第一个模型连接'), h('p', null, '填写接口地址、协议与模型列表。如果提供方使用 API 密钥，也可以在这里一并保存。'), modelCatalog.customAvailable ? button('连接模型接口', () => openModels(undefined, true), true, 'Plus') : button('查看提供方', () => openModels(), true, 'ArrowRight'))) : node('div', 'settings-main-cols', node('div', 'stack', connections.map(renderConnection)), modelsHelp)
-      const updateCrumb = helperHandoff ? '正在重启升级' : updateStatus?.phase === 'checking' ? '读取升级包'
-        : updateStatus?.phase === 'downloading' ? '校验升级包'
-        : updateStatus?.phase === 'downloaded' && busyAction === 'install' ? '安装前检查'
-        : updateStatus?.phase === 'downloaded' && !blockedDismissed && /分析.*(?:运行|进行)/.test(updateStatus?.message ?? '') ? '运行中阻止重启'
-        : updateStatus?.phase === 'downloaded' ? updateStatus?.packageType === 'patch' ? '增量补丁已就绪' : '完整升级包已就绪'
-        : updateStatus?.phase === 'error' && updateStatus?.packageType === 'patch' && updateStatus?.baseVersion && updateStatus.baseVersion !== updateStatus.currentVersion ? '增量补丁版本不匹配'
-        : updateStatus?.phase === 'error' ? '升级包校验失败'
-        : updateStatus?.phase === 'install-error' ? '升级未完成'
-        : updateStatus?.phase === 'unsupported' ? '当前环境无法导入'
-        : actionError ? '版本状态读取失败' : '版本与升级'
-      const sectionTitle = { general: updateStatus?.phase === 'downloaded' ? '升级就绪通知' : '概览', models: modelCreating ? '连接模型接口' : modelsEmpty ? '首次连接模型' : '讨论助手模型', update: updateCrumb }[section]
       return node('section', 'pangea-ui pangea-settings-workspace',
         h(productUi.PageHeader, { title: '设置', onBack: () => service.openPage(scope, 'workbench'), backLabel: '返回工作台' }),
         node('div', 'settings-layout', h('nav', { className: 'settings-nav', 'aria-label': '设置分类' },
-          [['general', '概览', 'SlidersHorizontal'], ['models', '讨论助手模型', 'Cpu'], ['mcp', 'MCP 服务', 'Plug'], ['skills', 'Skills 管理', 'BookOpen'], ['update', '版本与升级', 'PackageCheck']].map(([id, title, icon]) => h('button', { key: id, type: 'button', className: section === id ? 'active' : '', 'aria-current': section === id ? 'page' : undefined, onClick: () => setSection(id) }, settingsIcon(icon), title))),
+          [['general', '概览', 'SlidersHorizontal'], ['models', '讨论助手模型', 'Cpu'], ['update', '版本与升级', 'PackageCheck']].map(([id, title, icon]) => h('button', { key: id, type: 'button', className: section === id ? 'active' : '', 'aria-current': section === id ? 'page' : undefined, onClick: () => setSection(id) }, settingsIcon(icon), title))),
           h('div', { key: section, className: 'settings-content' }, section === 'update' ? updatePanel()
-            : section === 'mcp' || section === 'skills' ? h(ExtensionSettings, { key: section, section, bridge })
-            : h(React.Fragment, null,
-            node('div', 'settings-section-head', node('div', '', h('h2', null, section === 'general' ? '设置概览' : '讨论助手模型'), h('p', null, section === 'general' ? '分析执行器和讨论助手可分别启用 MCP 服务与自定义技能。' : modelCreating ? '连接一个内部模型接口。' : modelsEmpty ? '连接讨论助手模型；源码分析请在新建分析中选择外部分析执行器。' : '配置内部自定义模型接口与凭据。')), section === 'models' && !modelsEmpty && button('打开模型设置', () => openModels(), true, 'Settings2')),
-            modelCatalog.status === 'error' && h('p', { role: 'alert' }, modelCatalog.error ?? '模型目录读取失败'),
-            section === 'models' ? modelsBody : node('div', 'settings-groups',
+
+            : section === 'models' ? h('div', { 'data-pangea-native-models': true },
+              renderFactorySlot('settings.section.view', { id: 'models', close: () => setSection('general') }))
+            : node('div', 'settings-groups',
               h('section', { className: 'panel settings-group', 'aria-label': '执行器和模型' }, executorCard, modelCard),
-              h('section', { className: 'panel settings-group', 'aria-label': '工具与技能' }, mcpCard, skillsCard),
+              h('section', { className: 'panel settings-group', 'aria-label': '工具与技能' }, extensionCard),
               h('section', { className: 'panel settings-group', 'aria-label': '版本' }, versionCard),
-              help)))))
+              help))))
+    }
+
+    function assistantGlyph() {
+      return lineIcon([
+        h('path', { key: 'a', d: 'M4 16.5 8.5 12l3.2 2.8L19.5 6' }),
+        h('path', { key: 'b', d: 'M5 4h14v16H5Z' }),
+        h('circle', { key: 'c', cx: 8.5, cy: 12, r: 1 }),
+      ], 28, 1.8)
     }
 
     function chinesePhase(value) {
@@ -1119,69 +667,6 @@ window.__ModuleLoader__.load({
         || (!context.activeConversationKind && context.activeConversationSessionId === context.ownerSessionId))
     }
 
-    function assistantSessionId(context) {
-      if (!context?.taskId || !context.activeConversationSessionId) return null
-      const conversation = context.conversations?.find(item => item.conversation_id === context.activeConversationId)
-      if (!conversation || conversation.session_id !== context.activeConversationSessionId) return null
-      // A retry can still list the previous analysis conversation before its
-      // new owner session has been bound. Do not reopen that old attempt.
-      if (conversation.kind === 'analysis' && context.attemptId && conversation.session_id !== context.ownerSessionId) return null
-      return conversation.session_id
-    }
-
-    function setComposerReadonly(composer, readonly) {
-      if (!composer) return
-      if (readonly) composer.dataset.pangeaAnalysisReadonly = 'true'
-      else delete composer.dataset.pangeaAnalysisReadonly
-      for (const card of composer.querySelectorAll('[data-composer-card]')) {
-        card.inert = readonly
-        if (readonly) card.setAttribute('aria-disabled', 'true')
-        else card.removeAttribute('aria-disabled')
-      }
-    }
-
-    function setAssistantComposerPlaceholder(composer, active) {
-      if (typeof composer?.querySelector !== 'function') return
-      const input = composer?.querySelector('textarea.uV2eYG_input')
-      if (!input) return
-      if (active && !composer.dataset.pangeaModelGuard) {
-        composer.dataset.pangeaModelGuard = 'true'
-        composer.addEventListener('click', event => {
-          if (!document.body.hasAttribute('data-pangea-task-assistant') || !composer.querySelector('.uV2eYG_primary')?.contains(event.target)) return
-          if (!composer.querySelector('button[aria-label="Select model"]')) return
-          event.preventDefault()
-          event.stopImmediatePropagation()
-          let status = composer.querySelector('.pangea-assistant-model-hint')
-          if (!status) {
-            status = document.createElement('p')
-            status.className = 'pangea-assistant-model-hint'
-            status.setAttribute('role', 'status')
-            composer.appendChild(status)
-          }
-          status.textContent = '请先在设置中配置默认模型，再发送讨论消息。'
-        }, true)
-      }
-      if (active) {
-        if (!input.dataset.pangeaOriginalPlaceholder) input.dataset.pangeaOriginalPlaceholder = input.placeholder
-        input.placeholder = '结合当前任务继续提问...'
-        if (!composer.querySelector('button[aria-label="Select model"]')) composer.querySelector('.pangea-assistant-model-hint')?.remove()
-      } else if (input.dataset.pangeaOriginalPlaceholder) {
-        input.placeholder = input.dataset.pangeaOriginalPlaceholder
-        delete input.dataset.pangeaOriginalPlaceholder
-        composer.querySelector('.pangea-assistant-model-hint')?.remove()
-      }
-    }
-
-    function setAnalysisProcessLayout(scroll, composer, active, sessionMatches = true, readonly = active) {
-      if (scroll) {
-        if (active) scroll.dataset.pangeaAnalysisProcess = 'true'
-        else delete scroll.dataset.pangeaAnalysisProcess
-        if (!sessionMatches) scroll.dataset.pangeaSessionMismatch = 'true'
-        else delete scroll.dataset.pangeaSessionMismatch
-      }
-      setComposerReadonly(composer, readonly || !sessionMatches)
-    }
-
     function AssistantProcess({ context }) {
       if (!shouldShowAssistantProcess(context)) return null
       const process = context.process ?? {}
@@ -1226,217 +711,62 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', onClick: () => context.onOpenTab?.('workflow') }, '← 返回运行过程')))
     }
 
-    function AssistantDiscussionLinks({ context }) {
-      const focus = context?.discussionContext?.focus
-      const relatedCase = context?.discussionContext?.relatedItems?.find(item => item.kind === 'case')
-      const source = context?.discussionContext?.sources?.[0]
-      return h('div', { 'data-pangea-assistant-reply-links': true },
-        focus?.kind === 'risk' && context.onNavigateTo ? h('button', { type: 'button', onClick: () => context.onNavigateTo('risk', focus.id) }, '查看风险依据 ↗') : null,
-        relatedCase && context.onNavigateTo ? h('button', { type: 'button', onClick: () => context.onNavigateTo('case', relatedCase.id) }, '打开关联用例 ↗') : null,
-        source && context.onOpenSource && !relatedCase ? h('button', { type: 'button', onClick: () => context.onOpenSource(source.location) }, '查看源码依据 ↗') : null)
+    function assistantSessionId(context) {
+      if (!context?.taskId || !context.activeConversationSessionId) return null
+      const conversation = context.conversations?.find(item => item.conversation_id === context.activeConversationId)
+      if (!conversation || conversation.session_id !== context.activeConversationSessionId) return null
+      // A retry can still list the previous analysis conversation before its
+      // new owner session has been bound. Do not reopen that old attempt.
+      if (conversation.kind === 'analysis' && context.attemptId && conversation.session_id !== context.ownerSessionId) return null
+      return conversation.session_id
     }
 
-    function AssistantPortals({ context, enabled, currentSessionId }) {
-      const [hosts, setHosts] = React.useState(null)
-      const hostsRef = React.useRef(null)
-      const expectedSessionId = assistantSessionId(context)
-      const sessionMatches = Boolean(expectedSessionId && expectedSessionId === currentSessionId)
-      const analysisActive = shouldShowAssistantProcess(context)
-      const processActive = analysisActive && context?.processMode === 'acp'
-      const markDiscussionReplies = scroll => {
-        if (!sessionMatches || context?.activeConversationKind !== 'assistant' || typeof scroll?.querySelectorAll !== 'function') return
-        for (const step of scroll.querySelectorAll('.Md3f7G_flowItem[data-chat-flow-kind="assistant-step"]')) {
-          if (step.querySelector('[data-pangea-assistant-reply-header]')) continue
-          const header = document.createElement('div')
-          header.dataset.pangeaAssistantReplyHeader = 'true'
-          const icon = document.createElement('span')
-          icon.dataset.pangeaAssistantReplyIcon = 'true'
-          icon.setAttribute('aria-hidden', 'true')
-          icon.textContent = '✧'
-          const title = document.createElement('strong')
-          title.textContent = 'PANGEA 助手'
-          const badge = document.createElement('span')
-          badge.dataset.pangeaAssistantReplyBadge = 'true'
-          badge.textContent = '助手回复'
-          header.append(icon, title, badge)
-          step.insertBefore(header, step.firstChild)
-        }
+    // Analysis records remain read-only. Only discussion sessions route to
+    // the native composer. The business process view never edits DSH DOM.
+    function TaskAssistant({ context, service, onClose }) {
+      const sessionId = assistantSessionId(context)
+      const routed = {
+        ...context,
+        onOpenTab: type => { onClose(); context.onOpenTab?.(type) },
+        onNavigateTo: (type, id) => { onClose(); context.onNavigateTo?.(type, id) },
       }
-      React.useLayoutEffect(() => {
-        let disposed = false
-        let observer
-        const removeHosts = () => {
-          const current = hostsRef.current
-          if (current) {
-            current.headerHost.remove()
-            current.processHost.remove()
-            current.linksHost?.remove()
-            setAnalysisProcessLayout(current.scroll, current.composer, false)
-            setAssistantComposerPlaceholder(current.composer, false)
-            hostsRef.current = null
-          }
-          if (!disposed) setHosts(null)
-        }
-        if (!enabled || !context?.taskId) {
-          removeHosts()
-          return undefined
-        }
-        const root = document.querySelector('#root') || document.body
-        const mount = () => {
-          if (disposed) return
-          const pane = root.querySelector('[data-pane="conversation"]')
-          const scroll = pane?.querySelector('[data-conversation-scroll]')
-          if (!pane || !scroll) return
-          const composer = scroll.querySelector('[data-composer-seat]')
-          const current = hostsRef.current
-          if (current) {
-            if (current.composer !== composer) {
-              setComposerReadonly(current.composer, false)
-              current.composer = composer
-            }
-            current.scroll = scroll
-            markDiscussionReplies(scroll)
-            const discussionStep = sessionMatches && context.activeConversationKind === 'assistant'
-              ? [...scroll.querySelectorAll('.Md3f7G_flowItem[data-chat-flow-kind="assistant-step"]')].at(-1) : null
-            if (current.linksStep !== discussionStep) {
-              current.linksHost?.remove()
-              current.linksHost = discussionStep ? document.createElement('div') : null
-              current.linksStep = discussionStep
-              if (current.linksHost) discussionStep.appendChild(current.linksHost)
-              setHosts({ ...current })
-            }
-            setAnalysisProcessLayout(scroll, composer, processActive, sessionMatches, analysisActive && (context?.activeConversationKind !== 'architecture' || processActive))
-            setAssistantComposerPlaceholder(composer, sessionMatches && context.activeConversationKind === 'assistant')
-            return
-          }
-          const headerHost = document.createElement('div')
-          headerHost.dataset.pangeaAssistantPortal = 'header'
-          const processHost = document.createElement('div')
-          processHost.dataset.pangeaAssistantPortal = 'process'
-          pane.insertBefore(headerHost, pane.firstChild)
-          scroll.insertBefore(processHost, composer || null)
-          markDiscussionReplies(scroll)
-          setAnalysisProcessLayout(scroll, composer, processActive, sessionMatches, analysisActive && (context?.activeConversationKind !== 'architecture' || processActive))
-          setAssistantComposerPlaceholder(composer, sessionMatches && context.activeConversationKind === 'assistant')
-          hostsRef.current = { headerHost, processHost, scroll, composer, linksHost: null, linksStep: null }
-          setHosts(hostsRef.current)
-        }
-        observer = new MutationObserver(() => {
-          const current = hostsRef.current
-          if (current && (!current.headerHost.isConnected || !current.processHost.isConnected)) removeHosts()
-          mount()
-        })
-        observer.observe(root, { childList: true, subtree: true })
-        mount()
-        return () => {
-          disposed = true
-          observer?.disconnect()
-          removeHosts()
-        }
-      }, [analysisActive, context?.activeConversationKind, context?.activeConversationSessionId, context?.ownerSessionId, context?.processMode, context?.taskId, enabled, processActive, sessionMatches])
-      if (!hosts || !ReactDOM?.createPortal) return null
-      return h(React.Fragment, null,
-        ReactDOM.createPortal(h(AssistantHeader, { context }), hosts.headerHost),
-        hosts.linksHost ? ReactDOM.createPortal(h(AssistantDiscussionLinks, { context }), hosts.linksHost) : null,
-        ReactDOM.createPortal(processActive && sessionMatches
-          ? h(AssistantProcess, { context })
-          : !sessionMatches ? h('p', { role: 'status' }, '正在切换任务会话…') : null, hosts.processHost))
+      return h('section', { 'data-pangea-task-panel': true, 'aria-label': '任务助手' },
+        h(AssistantPageHeader, { context: routed, onClose }),
+        h(AssistantHeader, { context: routed }),
+        shouldShowAssistantProcess(routed)
+          ? h(AssistantProcess, { context: routed })
+          : sessionId && context.activeConversationKind === 'assistant' ? h('button', {
+            type: 'button', 'data-pangea-discussion-open': true, onClick: () => service.openSession(sessionId),
+          }, '在会话中继续讨论') : null)
     }
 
-    function setProductBodyAttribute(name, value, owner) {
-      if (value !== null) {
-        productBodyAttributeOwners.set(name, owner)
-        document.body.setAttribute(name, value)
-      } else if (productBodyAttributeOwners.get(name) === owner) {
-        productBodyAttributeOwners.delete(name)
-        document.body.removeAttribute(name)
-      }
-    }
-
-    function ProductShell({ service, betterSidebar, sessions, workspaces, page, scope, tab, visible, tabProps, children }) {
-      const bodyAttributeOwner = React.useRef({}).current
-      const snapshot = React.useSyncExternalStore(service.subscribe, service.getSnapshot, service.getSnapshot)
+    function ProductShell({ service, workspaces, page, scope, children }) {
       const selectedTaskId = React.useSyncExternalStore(service.subscribeTaskSelection, service.getSelectedTaskId, service.getSelectedTaskId)
       const workspaceList = React.useSyncExternalStore(
         React.useCallback(listener => workspaces?.list?.subscribe(listener) ?? (() => {}), [workspaces]),
         React.useCallback(() => workspaces?.list?.getSnapshot() ?? null, [workspaces]),
       )
-      const sessionList = React.useSyncExternalStore(
-        React.useCallback(listener => sessions?.list?.subscribe(listener) ?? (() => {}), [sessions]),
-        React.useCallback(() => sessions?.list?.getSnapshot() ?? null, [sessions]),
-      )
-      const sidebarSnapshot = React.useSyncExternalStore(
-        betterSidebar.subscribeState,
-        betterSidebar.getSnapshot,
-        betterSidebar.getSnapshot,
-      )
-      const productStateKey = scope?.cwd ?? scope?.sessionId ?? '__default__'
+      const productStateKey = scope.cwd
       const initialProductState = productStateByWorkspace.get(productStateKey) ?? DEFAULT_PRODUCT_STATE
       const [systemState, setSystemState] = React.useState(initialProductState.systemState)
-      const [cachedAssistantContext, setAssistantContext] = React.useState(initialProductState.assistantContext)
+      const [cachedAssistantContext, setAssistantContext] = React.useState(null)
       const assistantContext = cachedAssistantContext
         && (!selectedTaskId || cachedAssistantContext.taskId === selectedTaskId)
         && (!scope?.cwd || cachedAssistantContext.workspaceKey === scope.cwd)
         ? cachedAssistantContext : null
+
       const [assistantOpen, setAssistantOpen] = React.useState(false)
-      const [terminalCollapsed, setTerminalCollapsed] = React.useState(false)
-      const [fileUtilitySelection, setFileUtilitySelection] = React.useState(null)
-      const navCollapsed = React.useSyncExternalStore(subscribeProductNav, getProductNavCollapsed, getProductNavCollapsed)
-      const sidebarState = sidebarSnapshot?.state
-      const fileUtilityTabs = sidebarState && tab?.id
-        ? [...allTabs(sidebarState.splits), ...allTabs(sidebarState.bottomSplits)].filter(item =>
-          item.type === 'editor' && item.meta?.pangeaUtilityParent === tab.id)
-        : []
-      const fileUtilityTabIds = fileUtilityTabs.map(item => item.id).join('|')
-      const previousFileUtilityTabIds = React.useRef('')
-      React.useEffect(() => {
-        const previous = previousFileUtilityTabIds.current.split('|')
-        const added = fileUtilityTabs.find(item => !previous.includes(item.id))
-        if (added) setFileUtilitySelection(added.id)
-        previousFileUtilityTabIds.current = fileUtilityTabIds
-      }, [fileUtilityTabIds])
-      const productVisible = visible
-        || tabIsActive(sidebarState?.splits, tab?.id)
-        || tabIsActive(sidebarState?.bottomSplits, tab?.id)
-      React.useEffect(() => {
-        if (!productVisible) return undefined
-        setProductBodyAttribute('data-pangea-product-shell', page.id, bodyAttributeOwner)
-        return () => setProductBodyAttribute('data-pangea-product-shell', null, bodyAttributeOwner)
-      }, [page.id, productVisible])
-      React.useEffect(() => {
-        const showAssistant = assistantOpen && productVisible && page.id === 'analysis' && Boolean(assistantContext?.taskId)
-        setProductBodyAttribute('data-pangea-task-assistant', showAssistant ? assistantContext.taskId : null, bodyAttributeOwner)
-        return () => setProductBodyAttribute('data-pangea-task-assistant', null, bodyAttributeOwner)
-      }, [assistantContext?.taskId, assistantOpen, page.id, productVisible])
-      React.useEffect(() => {
-        const showNarrowAssistant = assistantOpen && productVisible && page.id === 'analysis' && Boolean(assistantContext?.taskId)
-        setProductBodyAttribute('data-pangea-task-assistant-open', showNarrowAssistant ? assistantContext.taskId : null, bodyAttributeOwner)
-        return () => setProductBodyAttribute('data-pangea-task-assistant-open', null, bodyAttributeOwner)
-      }, [assistantContext?.taskId, assistantOpen, page.id, productVisible])
-      React.useEffect(() => { setAssistantOpen(false) }, [assistantContext?.taskId])
+      const assistantVisible = page.id === 'analysis' && Boolean(assistantContext?.taskId)
+      React.useEffect(() => { setAssistantOpen(false) }, [page.id, assistantContext?.taskId])
       React.useEffect(() => {
         const open = () => setAssistantOpen(true)
         window.addEventListener('pangea:open-assistant', open)
         return () => window.removeEventListener('pangea:open-assistant', open)
       }, [])
       React.useLayoutEffect(() => {
-        if (!productVisible) return undefined
-        const body = document.body
-        const forceLightTheme = () => {
-          if (body.hasAttribute('data-ds-dark-theme')) body.removeAttribute('data-ds-dark-theme')
-          document.documentElement.style.colorScheme = 'light'
-        }
-        forceLightTheme()
-        const observer = new MutationObserver(forceLightTheme)
-        observer.observe(body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
-        return () => observer.disconnect()
-      }, [productVisible])
-      React.useEffect(() => {
-        if (!productVisible) return undefined
         const cached = productStateByWorkspace.get(productStateKey)
         if (cached) {
           setSystemState(cached.systemState)
-          setAssistantContext(cached.assistantContext)
         }
         const remember = patch => {
           const next = { ...(productStateByWorkspace.get(productStateKey) ?? DEFAULT_PRODUCT_STATE), ...patch }
@@ -1450,7 +780,6 @@ window.__ModuleLoader__.load({
         }
         const onRunContext = event => {
           const next = event.detail ?? null
-          remember({ assistantContext: next })
           setAssistantContext(next)
         }
         window.addEventListener('pangea:system-state', onSystemState)
@@ -1459,163 +788,16 @@ window.__ModuleLoader__.load({
           window.removeEventListener('pangea:system-state', onSystemState)
           window.removeEventListener('pangea:run-context', onRunContext)
         }
-      }, [productStateKey, productVisible])
-      const utility = ['editor', 'terminal', 'browser'].includes(tab?.meta?.pangeaUtility)
-        ? tab.meta.pangeaUtility : undefined
-      const pageCovered = utility === 'editor' || utility === 'browser'
-      const mergedEditorStore = React.useMemo(() => {
-        const store = tabProps?.store
-        if (!store) return store
-        let sourceSnapshot
-        let mergedSnapshot
-        return new Proxy(store, {
-          get(target, property) {
-            if (property === 'getSnapshot') return () => {
-              const next = target.getSnapshot()
-              if (next !== sourceSnapshot) {
-                sourceSnapshot = next
-                mergedSnapshot = { ...next, prefs: { ...next.prefs, editorExplorer: true } }
-              }
-              return mergedSnapshot
-            }
-            const value = Reflect.get(target, property, target)
-            return typeof value === 'function' ? value.bind(target) : value
-          },
-        })
-      }, [tabProps?.store])
-      const openUtility = (type, title) => service.openTool(scope, type, { tabId: tab?.id, title })
-      const closeUtility = () => service.closeTool(scope, tab?.id, page.id)
-      const pageMeta = {
-        workbench: { label: '工作台', icon: 'workbench' },
-        analysis: { label: 'PANGEA 分析', icon: 'analysis' },
-        injection: { label: '代码打桩', icon: 'injection' },
-        execution: { label: '真机核验', icon: 'execution' },
-        environments: { label: '环境管理', icon: 'environments' },
-        assets: { label: '测试资产', icon: 'assets' },
-        'agent-runtime': { label: 'Agent Runtime', icon: 'agent-runtime' },
-        settings: { label: '设置', icon: 'settings' },
-      }
-      const utilityLabels = { editor: '文件', terminal: '终端', browser: '浏览器' }
-      const renderUtility = type => {
-        const descriptor = betterSidebar.getTab(type)
-        if (!descriptor || !tabProps?.store) {
-          if (type === 'terminal') return h('div', { 'data-pangea-utility-host': true, 'data-utility': type, 'data-tool-unavailable': true },
-            h('div', { 'data-pangea-utility-head': true }, h('div', { 'data-pangea-utility-title': true }, utilityLabels[type], h('span', { 'data-pangea-utility-workspace': true }, utilityWorkspaceLabel(scope, workspaceList))), h('span', { 'data-pangea-utility-spacer': true }), h('button', { type: 'button', 'data-pangea-utility-close': true, 'aria-label': '关闭终端', onClick: closeUtility }, '×')),
-            h('div', { 'data-pangea-utility-body': true, 'data-pangea-tool-unavailable': true },
-              h('span', { 'data-pangea-tool-unavailable-icon': true, 'aria-hidden': true }, lineIcon([h('path', { key: 'a', d: 'm4 16 3-3m7-7 3-3m-5 8 3 3m-1-8 3 3m-3 5-3 3m-4-4-3-3' }), h('path', { key: 'b', d: 'M9 6 6 9a4 4 0 0 0 0 6l3 3a4 4 0 0 0 6 0l3-3' })], 30, 1.6)),
-              h('h2', null, '当前工具不可用'),
-              h('p', null, '组件暂未加载。关闭面板后可以继续使用工作台。'),
-              h('button', { type: 'button', onClick: closeUtility }, '←', '返回工作台')))
-          if (type === 'browser') return h('div', { 'data-pangea-utility-host': true, 'data-utility': type, 'data-tool-unavailable': true },
-            h('div', { 'data-pangea-utility-head': true }, h('div', { 'data-pangea-utility-title': true }, utilityLabels[type], h('span', { 'data-pangea-utility-workspace': true }, utilityWorkspaceLabel(scope, workspaceList))), h('span', { 'data-pangea-utility-spacer': true }), h('button', { type: 'button', 'data-pangea-utility-close': true, 'aria-label': '关闭浏览器', onClick: closeUtility }, '×')),
-            h('div', { 'data-pangea-utility-body': true, 'data-pangea-tool-unavailable': true },
-              h('span', { 'data-pangea-tool-unavailable-icon': true, 'aria-hidden': true }, lineIcon([h('path', { key: 'a', d: 'm4 16 3-3m7-7 3-3m-5 8 3 3m-1-8 3 3m-3 5-3 3m-4-4-3-3' }), h('path', { key: 'b', d: 'M9 6 6 9a4 4 0 0 0 0 6l3 3a4 4 0 0 0 6 0l3-3' })], 30, 1.6)),
-              h('h2', null, '当前工具不可用'),
-              h('p', null, '组件暂未加载。关闭面板后可以继续使用工作台。'),
-              h('button', { type: 'button', onClick: closeUtility }, '←', '返回工作台')))
-          return h('div', { 'data-pangea-utility-host': true, 'data-utility': type, 'data-tool-unavailable': true },
-            h('div', { 'data-pangea-utility-head': true }, h('div', { 'data-pangea-utility-title': true }, utilityLabels[type], type === 'editor' ? h('span', { 'data-pangea-utility-workspace': true }, utilityWorkspaceLabel(scope, workspaceList)) : null), h('span', { 'data-pangea-utility-spacer': true }), h('button', { type: 'button', 'data-pangea-utility-close': true, 'aria-label': `关闭${utilityLabels[type]}`, onClick: closeUtility }, '×')),
-            h('div', { 'data-pangea-utility-body': true, 'data-pangea-tool-unavailable': true },
-              h('span', { 'data-pangea-tool-unavailable-icon': true, 'aria-hidden': true }, lineIcon([h('path', { key: 'a', d: 'm4 16 3-3m7-7 3-3m-5 8 3 3m-1-8 3 3m-3 5-3 3m-4-4-3-3' }), h('path', { key: 'b', d: 'M9 6 6 9a4 4 0 0 0 0 6l3 3a4 4 0 0 0 6 0l3-3' })], 30, 1.6)),
-              h('h2', null, '当前工具不可用'),
-              h('p', null, '组件暂未加载。关闭面板后可以继续使用工作台。'),
-              h('button', { type: 'button', onClick: closeUtility }, '←', '返回工作台')))
-        }
-        const toolTab = { ...tab, type, title: utilityLabels[type] }
-        const editorContent = () => {
-          const normalTabs = [toolTab, ...fileUtilityTabs.filter(item => item.meta?.pangeaUtilitySide !== true)]
-          const sideTabs = fileUtilityTabs.filter(item => item.meta?.pangeaUtilitySide === true)
-          const selected = normalTabs.find(item => item.id === fileUtilitySelection) ?? normalTabs.at(-1)
-          const editor = item => h(descriptor.component, {
-            ...tabProps, expanded: sidebarState?.expanded ?? tabProps.expanded,
-            onToggleDir: path => tabProps.store.reduce(state => ({
-              ...state, expanded: state.expanded.includes(path)
-                ? state.expanded.filter(item => item !== path) : [...state.expanded, path],
-            })),
-            key: item.id, store: mergedEditorStore, tab: item, visible: productVisible,
-          })
-          return h('div', { 'data-pangea-file-layout': true },
-            normalTabs.length > 1 ? h('div', { 'data-pangea-file-tabs': true }, normalTabs.map(item => h('button', {
-              key: item.id, type: 'button', 'data-active': selected.id === item.id,
-              onClick: () => setFileUtilitySelection(item.id),
-            }, item.path?.split(/[\\/]/).pop() ?? '文件'))) : null,
-            h('div', { 'data-pangea-file-panels': true },
-              ...normalTabs.map(item => h('div', { key: item.id, 'data-pangea-file-pane': item.id, 'data-hidden': selected.id !== item.id }, editor(item))),
-              ...sideTabs.map(item => h('div', { key: item.id, 'data-pangea-file-pane': item.id, 'data-side': true },
-                h('div', { 'data-pangea-file-side-head': true }, item.path?.split(/[\\/]/).pop() ?? '文件',
-                  h('button', { type: 'button', 'aria-label': '关闭侧边文件', onClick: () => betterSidebar.closeTab(item.id, { sessionId: scope?.sessionId }) }, '×')),
-                editor(item)))))
-        }
-        return h('div', { 'data-pangea-utility-host': true, 'data-utility': type },
-          h('div', { 'data-pangea-utility-head': true },
-            h('div', { 'data-pangea-utility-title': true }, utilityLabels[type], h('span', { 'data-pangea-utility-workspace': true }, utilityWorkspaceLabel(scope, workspaceList))),
-            h('span', { 'data-pangea-utility-spacer': true }),
-            type === 'terminal' ? h('button', { type: 'button', 'data-pangea-terminal-fold': true, 'aria-expanded': !terminalCollapsed, onClick: () => setTerminalCollapsed(value => !value) }, terminalCollapsed ? '⌃ 展开' : '⌄ 折叠') : null,
-            h('button', { type: 'button', 'data-pangea-utility-close': true, 'aria-label': `关闭${utilityLabels[type]}`, onClick: closeUtility }, '×')),
-          h('div', { 'data-pangea-utility-body': true }, type === 'editor'
-            ? editorContent()
-            : h(descriptor.component, { ...tabProps, store: tabProps.store, tab: toolTab, visible: productVisible })))
-      }
-      return h('div', { 'data-pangea-shell': true, 'data-pangea-nav-collapsed': navCollapsed ? 'true' : 'false' },
-        h(ProductHeader, {
-          scope, workspaceList, systemState,
-          assistantVisible: assistantOpen && page.id === 'analysis' && Boolean(assistantContext?.taskId),
-          assistantOpen,
-          onToggleAssistant: () => setAssistantOpen(value => !value),
+      }, [productStateKey])
+      return h('div', { 'data-pangea-shell': true },
+        h(ProductHeader, { service, scope, workspaceList, systemState: managementPages.has(page.id) ? null : systemState, assistantVisible, assistantOpen,
+          onToggleAssistant: () => setAssistantOpen(open => !open),
         }),
-        h(AssistantPortals, { context: assistantContext && {
-          ...assistantContext, onOpenTab: type => { setAssistantOpen(false); assistantContext.onOpenTab?.(type) },
-          onNavigateTo: (type, id) => { setAssistantOpen(false); assistantContext.onNavigateTo?.(type, id) },
-        }, enabled: productVisible && page.id === 'analysis', currentSessionId: sessionList?.current }),
-        assistantOpen && page.id === 'analysis' && assistantContext?.taskId
-          ? h(AssistantPageHeader, { context: assistantContext, onClose: () => setAssistantOpen(false) }) : null,
-        h('aside', { 'data-pangea-product-nav': true, 'aria-label': 'PANGEA 产品导航' },
-          h('button', { type: 'button', 'data-pangea-nav-toggle': true, 'aria-label': navCollapsed ? '展开导航' : '收起导航', 'aria-expanded': !navCollapsed, title: navCollapsed ? '展开导航' : '收起导航', onClick: toggleProductNav }, lineIcon([
-            h('rect', { key: 'frame', x: 2.5, y: 4, width: 19, height: 16, rx: 3 }),
-            h('path', { key: 'divider', d: 'M9 4v16' }),
-          ], 20, 1.55)),
-          h('div', { 'data-pangea-nav-heading': true, 'aria-hidden': true }, '工作空间'),
-          h('nav', { 'data-pangea-nav-list': true, 'aria-label': '工作空间' }, snapshot.pages.filter(item => item.id !== 'settings' && showProductPageInNavigation(item, scope)).map(item => {
-            const label = pageMeta[item.id]?.label ?? (typeof item.title === 'function' ? item.title() : item.title)
-            const active = item.id === page.id && !pageCovered
-            return h('button', {
-              key: item.id, type: 'button', 'data-pangea-nav-button': true, 'data-active': active ? 'true' : 'false',
-              'aria-label': label, title: label, 'aria-current': active ? 'page' : undefined,
-              onClick: () => service.openPage(scope, item.id),
-            }, h('span', { 'data-pangea-nav-icon': true }, productIcon(pageMeta[item.id]?.icon ?? item.id, 23)),
-            h('span', { 'data-pangea-nav-label': true }, label))
-          })),
-          h('div', { 'data-pangea-nav-divider': true }),
-          h('nav', { 'data-pangea-tool-list': true, 'aria-label': '工具与设置' },
-            h('div', { 'data-pangea-nav-heading': true, 'aria-hidden': true }, '工具'),
-            ...[
-              { type: 'editor', label: '文件', icon: 'file' },
-              { type: 'terminal', label: '终端', icon: 'terminal' },
-              { type: 'browser', label: '浏览器', icon: 'browser' },
-            ].map(item => h('button', {
-              key: item.type, type: 'button', 'data-pangea-tool-button': true,
-              'data-active': utility === item.type ? 'true' : 'false', 'aria-pressed': utility === item.type,
-              'aria-label': item.label, title: item.label,
-              onClick: () => utility === item.type ? closeUtility() : openUtility(item.type, item.label),
-            }, utilityIcon(item.icon), h('span', { 'data-pangea-nav-label': true }, item.label))),
-            h('button', { type: 'button', 'data-pangea-tool-button': true, 'data-pangea-native-model-settings': true, 'data-active': page.id === 'settings' && !pageCovered ? 'true' : 'false', 'aria-current': page.id === 'settings' && !pageCovered ? 'page' : undefined, 'aria-label': '设置', title: '设置', onClick: () => service.openPage(scope, 'settings') }, utilityIcon('settings'), h('span', { 'data-pangea-nav-label': true }, '设置'))),
-          globalThis.dshDesktop ? h('div', { 'data-pangea-local-label': true }, h('span', { 'aria-hidden': true }), '本地工作空间') : null),
-        h('main', { 'data-pangea-page': page.id, 'data-pangea-terminal-open': utility === 'terminal' ? true : undefined, 'data-pangea-terminal-collapsed': utility === 'terminal' && terminalCollapsed ? true : undefined },
-          h('div', { 'data-pangea-product-content': true, style: { display: pageCovered ? 'none' : undefined } }, React.cloneElement(children, { visible: productVisible })),
-          utility === 'editor' || utility === 'browser' ? h('div', { style: { position: 'absolute', inset: 0, zIndex: 10, display: 'flex' } }, renderUtility(utility)) : null,
-          utility === 'terminal' ? h('div', { 'data-pangea-terminal-dock': true, 'data-collapsed': terminalCollapsed ? true : undefined }, ...renderUtility('terminal').props.children) : null))
-    }
-
-    function allTabs(tree) {
-      if (!tree) return []
-      if (Array.isArray(tree.tabs)) return tree.tabs
-      return Array.isArray(tree.children) ? tree.children.flatMap(allTabs) : []
-    }
-
-    function tabIsActive(tree, tabId) {
-      if (!tree || !tabId) return false
-      if (Array.isArray(tree.tabs)) return tree.active === tabId
-      return Array.isArray(tree.children) && tree.children.some(child => tabIsActive(child, tabId))
+        h('main', { 'data-pangea-page': page.id },
+          h('div', { 'data-pangea-product-content': true, hidden: assistantVisible && assistantOpen }, children),
+          assistantVisible && assistantOpen ? h(TaskAssistant, {
+            context: assistantContext, service, onClose: () => setAssistantOpen(false),
+          }) : null))
     }
 
     function nativePageId(pageId) {
@@ -1630,55 +812,36 @@ window.__ModuleLoader__.load({
       return ['workbench', 'analysis', 'assets'].includes(page?.id) || pageIsAvailable(page, scope)
     }
 
-    function applyBuiltinPolicy(betterSidebar) {
-      for (const [id, patch] of Object.entries(BUILTIN_POLICY)) {
-        const descriptor = betterSidebar.getTab(id)
-        if (descriptor) Object.assign(descriptor, patch)
-      }
+    // Equivalent to the DSH session file grammar. The native file service resolves
+    // relative paths against the target session on the host.
+    function sessionFileAddress(sessionId, path) {
+      const encode = value => encodeURIComponent(value).replace(/%3A/gi, ':')
+      const segments = path.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').split('/').map(encode)
+      return 'dsh-resource://file/session/' + encode(sessionId) + '/' + segments.join('/')
     }
 
-    function closeDisallowedTabs(betterSidebar, registeredNativeIds = new Set()) {
-      const snapshot = betterSidebar.getSnapshot?.()
-      const state = snapshot?.state
-      const sessionId = snapshot?.sessionId
-      if (!state || !sessionId) return
-      const tabs = [...allTabs(state.splits), ...allTabs(state.bottomSplits)]
-      for (const tab of tabs) {
-        if (typeof tab?.type !== 'string') continue
-        const isSourceControl = tab.type === 'git' || tab.type === 'diff'
-        const isLegacy = LEGACY_TAB_TYPES.has(tab.type)
-        const isRemovedPangeaPage = tab.type.startsWith(PAGE_PREFIX)
-          && tab.type !== 'dsh-pangea:workbench'
-          && !registeredNativeIds.has(tab.type)
-        if (isSourceControl || isLegacy || isRemovedPangeaPage) {
-          betterSidebar.closeTab(tab.id, { sessionId })
-        }
+    function productScope(sessionId, sessions, workspaces) {
+      if (!sessionId) return null
+      const visited = new Set()
+      let cursor = sessionId
+      while (cursor && !visited.has(cursor)) {
+        visited.add(cursor)
+        const row = sessions.byId[cursor]
+        const workspace = workspaces.items.find(item => item.sessionIds.includes(cursor))
+        const cwd = row?.cwd || workspace?.path
+        if (cwd) return { sessionId, cwd, workspaceId: workspace?.workspaceId }
+        cursor = row?.parentId
       }
+      return null
     }
 
-    function installSidebarPolicy(betterSidebar, registeredNativeIds) {
-      const reconcile = () => {
-        applyBuiltinPolicy(betterSidebar)
-        closeDisallowedTabs(betterSidebar, registeredNativeIds)
-      }
-      reconcile()
-      const disposeRegistry = betterSidebar.subscribe(reconcile)
-      const disposeState = betterSidebar.subscribeState?.(reconcile) ?? (() => {})
-      return () => {
-        disposeState()
-        disposeRegistry()
-      }
-    }
-
-    function createPangeaService(betterSidebar, sessions, workspaces) {
+    function createPangeaService(ctx) {
       const pages = new Map()
-      const nativeDisposers = new Map()
       const listeners = new Set()
       const runDraftListeners = new Set()
       const injectionDraftListeners = new Set()
       const liveVerificationDraftListeners = new Set()
       const taskSelectionListeners = new Set()
-      const registeredNativeIds = new Set()
       let sequence = 0
       let revision = 0
       let defaultPageId
@@ -1688,51 +851,47 @@ window.__ModuleLoader__.load({
       let liveVerificationDraft = Object.freeze({ revision: 0, requestId: 0, mode: 'fault_injection', runId: null, faultInjectionTaskId: null, faultInjectionBuildId: null, targets: Object.freeze([]) })
       let nextHandoff = 0
       let selectedTaskId
-      const initializedDefaultSessions = new Set()
-      const productSessions = new Set()
       const lastPageBySession = new Map()
-      let publicService
+      let noSessionPage = 'workspaces'
 
-      function activePageId(state) {
-        for (const page of pages.values()) {
-          const tab = [...allTabs(state?.splits), ...allTabs(state?.bottomSplits)].find(item => item.type === page.nativeId)
-          if (tab && (tabIsActive(state?.splits, tab.id) || tabIsActive(state?.bottomSplits, tab.id))) return page.id
+      // Drafts and task IDs belong to one working directory. Moving to a
+      // different DSH workspace must not open the previous project's task.
+      const empty = { runDraft, injectionDraft, liveVerificationDraft }
+      const workspaceState = new Map()
+      let currentWorkspace
+      function syncWorkspace() {
+        const scope = productScope(current.getSnapshot().key, ctx.sessions.list.getSnapshot(), ctx.workspaces.list.getSnapshot())
+        if (!scope || scope.cwd === currentWorkspace) return
+        if (currentWorkspace) workspaceState.set(currentWorkspace, {
+          runDraft, injectionDraft, liveVerificationDraft, selectedTaskId,
+        })
+        currentWorkspace = scope.cwd
+        const saved = workspaceState.get(scope.cwd) ?? empty
+        runDraft = saved.runDraft
+        injectionDraft = saved.injectionDraft
+        liveVerificationDraft = saved.liveVerificationDraft
+        selectedTaskId = saved.selectedTaskId
+        for (const group of [runDraftListeners, injectionDraftListeners, liveVerificationDraftListeners, taskSelectionListeners]) {
+          for (const listener of [...group]) listener()
         }
-        return undefined
+        rebuild()
       }
 
-      function ensureProductPage() {
-        const current = betterSidebar.getSnapshot?.()
-        const sessionId = current?.sessionId
-        const state = current?.state
-        if (!sessionId || !defaultPageId) return
-        const activePage = activePageId(state)
-        if (activePage) {
-          initializedDefaultSessions.add(sessionId)
-          lastPageBySession.set(sessionId, activePage)
-          return
-        }
-        if (!initializedDefaultSessions.has(sessionId)) {
-          initializedDefaultSessions.add(sessionId)
-          openPage({ sessionId }, lastPageBySession.get(sessionId) ?? defaultPageId)
-          return
-        }
-        if (!productSessions.has(sessionId)) return
-        const pageId = lastPageBySession.get(sessionId) ?? defaultPageId
-        const page = pages.get(pageId) ?? pages.get(defaultPageId)
-        if (!page) return
-        const existing = [...allTabs(state?.splits), ...allTabs(state?.bottomSplits)].find(item => item.type === page.nativeId)
-        console.info('[dsh-pangea] restoring product page', { sessionId, pageId: page.id, previousActiveTab: state?.splits?.active ?? state?.bottomSplits?.active ?? null })
-        if (existing) betterSidebar.activateTab?.(existing.id, { sessionId })
-        else openPage({ sessionId }, page.id)
-      }
+      const tools = { editor: 'files', terminal: 'terminal', browser: 'browser' }
+      const current = ctx.uiSession.adapter.current
+      const openSession = id => ctx.uiWorkspace.openSession(id)
+      const toolAvailable = type => Boolean(tools[type] && ctx.sidebarRightTabs.get(tools[type]))
 
       function registerProductSession(sessionId, pageId) {
-        if (typeof sessionId !== 'string' || sessionId.trim() === '') return false
-        productSessions.add(sessionId)
+        if (typeof sessionId !== 'string' || !sessionId.trim()) return false
         if (pages.has(pageId)) lastPageBySession.set(sessionId, pageId)
-        ensureProductPage()
         return true
+      }
+
+      function activePage(scope) {
+        if (!scope?.sessionId) return pages.get(noSessionPage)
+        const page = pages.get(lastPageBySession.get(scope.sessionId))
+        return page && pageIsAvailable(page, scope) ? page : pages.get(defaultPageId)
       }
 
       function rebuild() {
@@ -1743,16 +902,6 @@ window.__ModuleLoader__.load({
           || left.id.localeCompare(right.id))
         snapshot = Object.freeze({ revision, pages: Object.freeze(ordered) })
         for (const listener of [...listeners]) listener()
-      }
-
-      function closePageInCurrentSession(nativeId) {
-        const current = betterSidebar.getSnapshot?.()
-        const state = current?.state
-        const sessionId = current?.sessionId
-        if (!state || !sessionId) return
-        for (const tab of [...allTabs(state.splits), ...allTabs(state.bottomSplits)]) {
-          if (tab.type === nativeId) betterSidebar.closeTab(tab.id, { sessionId })
-        }
       }
 
       function registerPage(descriptor) {
@@ -1770,36 +919,18 @@ window.__ModuleLoader__.load({
         const nativeId = nativePageId(id)
         const page = Object.freeze({ ...descriptor, id, nativeId, sequence: sequence++ })
         pages.set(id, page)
-        registeredNativeIds.add(nativeId)
-        const disposeNative = betterSidebar.registerTab({
-          id: nativeId,
-          title: descriptor.title,
-          icon: descriptor.icon,
-          order: descriptor.order,
-          single: true,
-          available: descriptor.available,
-          badge: descriptor.badge,
-          component: props => h(ProductShell, {
-            service: publicService, betterSidebar, sessions, workspaces, page, scope: props.scope, tab: props.tab, visible: props.visible,
-            tabProps: props,
-          }, h(descriptor.component, props)),
-        })
-        nativeDisposers.set(id, disposeNative)
-        if (descriptor.default === true) {
-          defaultPageId = id
-          ensureProductPage()
-        }
-        applyBuiltinPolicy(betterSidebar)
+
+        if (descriptor.default === true) defaultPageId = id
         rebuild()
         let disposed = false
         return () => {
           if (disposed) return
           disposed = true
           if (pages.get(id) !== page) return
-          closePageInCurrentSession(nativeId)
-          nativeDisposers.get(id)?.()
-          nativeDisposers.delete(id)
-          registeredNativeIds.delete(nativeId)
+
+          for (const [sessionId, activeId] of lastPageBySession) {
+            if (activeId === id) lastPageBySession.delete(sessionId)
+          }
           pages.delete(id)
           if (defaultPageId === id) defaultPageId = undefined
           rebuild()
@@ -1852,53 +983,37 @@ window.__ModuleLoader__.load({
 
       function openPage(scope, pageId) {
         const page = pages.get(pageId)
-        if (!page) return false
-        if (scope?.sessionId) lastPageBySession.set(scope.sessionId, page.id)
-        const current = betterSidebar.getSnapshot?.()
-        const state = !scope?.sessionId || current?.sessionId === scope.sessionId ? current?.state : undefined
-        const existing = state ? [...allTabs(state.splits), ...allTabs(state.bottomSplits)].find(item => item.type === page.nativeId) : undefined
-        if (existing) betterSidebar.updateTab?.(existing.id, { title: typeof page.title === 'function' ? page.title() : page.title, path: '', meta: { ...(existing.meta && typeof existing.meta === 'object' ? existing.meta : {}), pangeaUtility: null } })
-        if (existing) betterSidebar.activateTab?.(existing.id, scope)
-        else betterSidebar.openTab({ type: page.nativeId }, scope)
+        if (!page || !pageIsAvailable(page, scope)) return false
+        const sessionId = scope?.sessionId ?? current.getSnapshot().key
+        if (!sessionId) {
+          if (!managementPages.has(page.id)) return false
+          noSessionPage = page.id
+        } else {
+          if (!registerProductSession(sessionId, page.id)) return false
+          if (current.getSnapshot().key !== sessionId) openSession(sessionId)
+        }
+        if (ctx.layout.panelInfo.getSnapshot().activePanelId !== PANEL_ID) ctx.layout.selectPanel(PANEL_ID)
+        rebuild()
         return true
       }
 
-      function openTool(scope, type, seed = {}) {
-        if (!['editor', 'terminal', 'browser'].includes(type) || !scope?.sessionId) return false
-        const state = betterSidebar.getSnapshot?.()?.state
-        const tabs = state ? [...allTabs(state.splits), ...allTabs(state.bottomSplits)] : []
-        const target = tabs.find(item => item.id === seed.tabId)
-          ?? tabs.find(item => item.type?.startsWith(PAGE_PREFIX) && tabIsActive(state?.splits, item.id))
-          ?? tabs.find(item => item.type?.startsWith(PAGE_PREFIX))
-        if (!target) return false
-        betterSidebar.updateTab?.(target.id, {
-          ...(typeof seed.path === 'string' ? { path: seed.path } : {}),
-          title: seed.title ?? target.title,
-          meta: { ...(target.meta && typeof target.meta === 'object' ? target.meta : {}), pangeaUtility: type },
+      function openTool(scope, type, { path } = {}) {
+        if (!scope?.sessionId || !toolAvailable(type)) return false
+        const id = scope.sessionId
+        // The right column belongs to the selected conversation. Switch the
+        // central view first, then let its native tab store mount before opening.
+        if (current.getSnapshot().key !== id) openSession(id)
+        else ctx.layout.selectPanel(null)
+        requestAnimationFrame(() => {
+          if (ctx.sidebarRight.mounted.getSnapshot() !== id) return
+          if (type === 'editor' && path) ctx.sidebarRight.openResource(sessionFileAddress(id, path))
+          else ctx.sidebarRight.openTab(tools[type])
         })
-        betterSidebar.activateTab?.(target.id, scope)
         return true
       }
 
-      function closeTool(scope, tabId, pageId) {
-        const page = pages.get(pageId)
-        const state = betterSidebar.getSnapshot?.()?.state
-        const target = state ? [...allTabs(state.splits), ...allTabs(state.bottomSplits)].find(item => item.id === tabId) : undefined
-        if (!target) return false
-        betterSidebar.updateTab?.(target.id, {
-          title: page ? (typeof page.title === 'function' ? page.title() : page.title) : target.title,
-          path: '',
-          meta: { ...(target.meta && typeof target.meta === 'object' ? target.meta : {}), pangeaUtility: null },
-        })
-        betterSidebar.activateTab?.(target.id, scope)
-        return true
-      }
-
-      function openFile(scope, path, title) {
-        if (!scope?.sessionId || typeof path !== 'string' || path.trim() === '') return false
-        if (openTool(scope, 'editor', { path, title: title ?? path.split(/[\\/]/).pop() })) return true
-        betterSidebar.openFile(scope, path, title)
-        return true
+      function openFile(scope, path) {
+        return typeof path === 'string' && Boolean(path.trim()) && openTool(scope, 'editor', { path })
       }
 
       function requestRunCreation(scope, patch = {}) {
@@ -1972,15 +1087,12 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const disposePolicy = installSidebarPolicy(betterSidebar, registeredNativeIds)
-      const disposeDefaultState = betterSidebar.subscribeState?.(ensureProductPage) ?? (() => {})
-
-      publicService = Object.freeze({
+      return Object.freeze({
+        activePage, openSession, toolAvailable, refreshTools: rebuild, syncWorkspace,
         ui: productUi,
         registerPage,
         openPage,
         openTool,
-        closeTool,
         openFile,
         getPages,
         subscribe,
@@ -2004,40 +1116,171 @@ window.__ModuleLoader__.load({
         getSelectedTaskId,
         subscribeTaskSelection,
         getSnapshot,
-        disposePolicy: () => {
-          disposeDefaultState()
-          disposePolicy()
-        },
+
       })
-      return publicService
+    }
+
+    function useSource(source) {
+      return React.useSyncExternalStore(
+        React.useCallback(subscribe => source.subscribe(subscribe), [source]),
+        React.useCallback(() => source.getSnapshot(), [source]),
+      )
+    }
+
+    function PageStack({ page, service, scope, renderFactorySlot, useRemoteAccess }) {
+      // Keep the user's unsaved form fields when switching business pages.
+      // React disconnects effects for hidden pages, including polling requests.
+      const [visited, setVisited] = React.useState([page.id])
+      const ids = visited.includes(page.id) ? visited : [...visited, page.id]
+      React.useLayoutEffect(() => {
+        if (!visited.includes(page.id)) setVisited(previous => [...new Set([...previous, page.id])])
+      }, [page.id, visited])
+      return service.getPages().filter(item => ids.includes(item.id)).map(item => {
+        const visible = item.id === page.id
+        return h(React.Activity, { key: item.id, mode: visible ? 'visible' : 'hidden' },
+          h(item.component, { visible, scope, service, renderFactorySlot, useRemoteAccess }))
+      })
+    }
+
+    function NativePanel({ ctx, service, renderFactorySlot, useRemoteAccess }) {
+      const { key: sessionId } = useSource(ctx.uiSession.adapter.current)
+      const sessions = useSource(ctx.sessions.list)
+      const workspaces = useSource(ctx.workspaces.list)
+      useSource(service)
+      const scope = React.useMemo(() => productScope(sessionId, sessions, workspaces), [sessionId, sessions, workspaces])
+      const page = service.activePage(scope)
+      if (!page) {
+        return h('section', { role: 'status', style: { padding: 28 } },
+          h('h2', null, 'PANGEA'),
+          h('p', null, '正在加载工作台…'))
+      }
+      const binding = scope ?? {sessionId:null, cwd:'', workspaceId:null}
+      return h(ProductShell, { key: binding.cwd, service, workspaces: ctx.workspaces, page, scope:binding },
+        h(PageStack, { page, scope:binding, service, renderFactorySlot, useRemoteAccess }))
+    }
+
+    // Wait for DSH's initial navigation to commit. A crash handoff only
+    // selects an existing conversation; it never creates or resumes a job.
+    function initialNavigation(ctx, service) {
+      const current = ctx.uiSession.adapter.current
+      const panel = ctx.layout.panelInfo
+      let initial, committing, stopped = false
+      const cleanup = []
+      const stop = () => {
+        stopped = true
+        for (const dispose of cleanup.splice(0)) dispose()
+      }
+      const unchanged = () => !stopped && current.getSnapshot().key === initial && panel.getSnapshot().activePanelId === null
+      const workbench = () => {
+        const show = unchanged()
+        stop()
+        if (show) ctx.layout.selectPanel(PANEL_ID)
+      }
+      const bridge = globalThis.__PANGEA_INITIAL_CHAT__
+      if (bridge?.take) {
+        // Input while the native workspace is still being restored also wins.
+        for (const event of ['pointerdown', 'keydown']) {
+          globalThis.addEventListener?.(event, stop, true)
+          cleanup.push(() => globalThis.removeEventListener?.(event, stop, true))
+        }
+      }
+      async function restore() {
+        if (!unchanged()) return stop()
+        if (!bridge?.take) return workbench()
+        // Neither a missing IPC reply nor a stale catalog can block startup.
+        let timeout = setTimeout(workbench, 2000)
+        cleanup.push(() => clearTimeout(timeout), panel.subscribe(() => { if (!unchanged()) stop() }))
+        let target
+        try { target = await bridge.take() } catch { return workbench() }
+        if (!unchanged()) return stop()
+        const { workspaceId, sessionId, taskId } = target ?? {}
+        if (![workspaceId, sessionId, taskId].every(id => typeof id === 'string' && id.trim())) return workbench()
+        // IPC and the native catalogs become ready independently. Do not spend
+        // the catalog budget waiting for the one-shot desktop reply.
+        clearTimeout(timeout)
+        timeout = setTimeout(workbench, 12000)
+        const tryOpen = () => {
+          if (!unchanged()) return stop()
+          const spaces = ctx.workspaces.list.getSnapshot()
+          const sessions = ctx.sessions.list.getSnapshot()
+          if (spaces.phase !== 'ready' || sessions.phase !== 'ready') return
+          const space = spaces.items.find(item => item.workspaceId === workspaceId)
+          if (!space || spaces.archivedSessionIds.includes(sessionId)) return workbench()
+          // byId also contains retained subagents. Only ids is the Host list.
+          if (!space.sessionIds.includes(initial) || !space.sessionIds.includes(sessionId) || !sessions.ids.includes(sessionId)) return
+          const row = sessions.byId[sessionId]
+          if (row?.id !== sessionId || row.origin === 'side' || row.origin === 'subagent' ||
+              (row.cwd && row.cwd !== space.path)) return workbench()
+          stop()
+          try {
+            ctx.uiWorkspace.openSession(sessionId)
+          } catch {
+            if (current.getSnapshot().key === initial && panel.getSnapshot().activePanelId === null) ctx.layout.selectPanel(PANEL_ID)
+            return
+          }
+          if (current.getSnapshot().key === sessionId) service.selectTask(taskId)
+        }
+        cleanup.push(ctx.sessions.list.subscribe(tryOpen), ctx.workspaces.list.subscribe(tryOpen))
+        tryOpen()
+      }
+      const onCurrent = () => {
+        const key = current.getSnapshot().key
+        if (stopped || committing === key) return
+        if (initial || (committing && key)) return stop()
+        // A transient retain may disappear before replaceMain commits. Only
+        // the first stable native selection is eligible for a startup handoff.
+        committing = key
+        if (!key) return
+        queueMicrotask(() => {
+          if (stopped || initial || committing !== key || current.getSnapshot().key !== key) return
+          initial = key
+          void restore()
+        })
+      }
+      cleanup.push(current.subscribe(onCurrent))
+      onCurrent()
+      return stop
     }
 
     function apply(ctx) {
-      const betterSidebar = ctx.betterSidebar
-      if (!betterSidebar) return
       ctx.effect(installProductStyles, 'dsh-pangea: product shell styles')
-      const service = createPangeaService(betterSidebar, ctx.sessions, ctx.workspaces)
-      ctx.effect(() => service.registerPage({ id: 'settings', title: '设置', order: 1000, component: props => h(SettingsPage, { ...props, service }) }), 'dsh-pangea: product settings page')
+      const service = createPangeaService(ctx)
+      ctx.effect(() => {
+        const sources = [ctx.uiSession.adapter.current, ctx.sessions.list, ctx.workspaces.list]
+        const dispose = sources.map(source => source.subscribe(service.syncWorkspace))
+        service.syncWorkspace()
+        return () => dispose.forEach(stop => stop())
+      }, 'dsh-pangea: workspace scope')
+      ctx.effect(() => ctx.sidebarRightTabs.subscribe(service.refreshTools), 'dsh-pangea: native tool availability')
+      ctx.effect(() => service.registerPage({ id: 'settings', title: '设置', order: 1000, component: SettingsPage }),
+        'dsh-pangea: settings')
       ctx.provide('pangea', service)
-      ctx.effect(() => installProductWorkspaceBootstrap(ctx, service), 'dsh-pangea: product workspace bootstrap')
-      ctx.effect(() => service.disposePolicy, 'dsh-pangea: sidebar policy')
+      for(const view of ['sessions','workspaces']) {
+        ctx.effect(()=>service.registerPage({
+          id:view, order:view==='sessions'?710:720, title:pageLabels[view],
+          component:props=>h(NativeSpaces, {...props,ctx,view}),
+        }), 'pangea: '+view)
+      }
+      registerNavigation(ctx, service)
+      ctx.slots.inject('main', function* () {
+        yield ctx.slots.register({ name: 'main', key: PANEL_ID },
+          props => h(NativePanel, { ...props, ctx, service }))
+        yield initialNavigation(ctx, service)
+      })
     }
 
     exports.inject = inject
     exports.nativePageId = nativePageId
     exports.pageIsAvailable = pageIsAvailable
-    exports.installModuleSystemBridge = installModuleSystemBridge
-    exports.bootstrapProductWorkspace = bootstrapProductWorkspace
-    exports.applyBuiltinPolicy = applyBuiltinPolicy
-    exports.closeDisallowedTabs = closeDisallowedTabs
+    exports.sessionFileAddress = sessionFileAddress
+    exports.productScope = productScope
     exports.createPangeaService = createPangeaService
-    exports.setComposerReadonly = setComposerReadonly
-    exports.setAnalysisProcessLayout = setAnalysisProcessLayout
-    exports.shouldShowAssistantProcess = shouldShowAssistantProcess
-    exports.assistantSessionId = assistantSessionId
+    exports.TaskAssistant = TaskAssistant
     exports.AssistantPageHeader = AssistantPageHeader
     exports.AssistantHeader = AssistantHeader
     exports.AssistantProcess = AssistantProcess
+    exports.shouldShowAssistantProcess = shouldShowAssistantProcess
+    exports.assistantSessionId = assistantSessionId
     exports.apply = apply
     return module.exports
   },

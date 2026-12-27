@@ -29,7 +29,7 @@ test('host registers asset APIs and methodology lifecycle listeners', async () =
   await apply({
     on(name) { events.push(name); return () => {} },
     tools: { register(tool) { tools.push(tool); return () => {} } },
-    apiProxy: {},
+    sessionController: {}, workspaceController: {},
     webServer: { register(route) { routes.push(route); return () => {} } },
     effect(factory, description) { effectDescription = description; return factory() },
   })
@@ -37,7 +37,7 @@ test('host registers asset APIs and methodology lifecycle listeners', async () =
   assert.match(tools[0].description, /已导入资产/)
   assert.equal(routes.length, 1)
   assert.equal(routes[0].path, '/api/pangea-asset-catalog/state')
-  assert.deepEqual(events, ['session/event', 'agent/status', 'agent/error'])
+  assert.deepEqual(events, ['session/event', 'agent/assistant-stream', 'agent/status', 'agent/error'])
   assert.match(effectDescription, /PANGEA Asset Management 2\.0 API/)
 })
 
@@ -117,7 +117,7 @@ test('retired Claude Code HTTP import and extraction reject before entering the 
   const enqueue = t.mock.method(AssetExtractionQueue.prototype, 'enqueue', () => assert.fail('must not alter the saved queue'))
   let route, dispose
   await apply({
-    on: () => () => {}, tools: { register: () => () => {} }, apiProxy: {},
+    on: () => () => {}, tools: { register: () => () => {} }, sessionController: {}, workspaceController: {},
     webServer: { register(value) { route = value; return () => {} } },
     effect(factory) { dispose = factory() },
   })
@@ -173,7 +173,7 @@ test('HTTP service restart replays exactly three unstarted requests from a five 
   oldQueue.dispose()
 
   await apply({
-    on: () => () => {}, tools: { register: () => () => {} }, apiProxy: {},
+    on: () => () => {}, tools: { register: () => () => {} }, sessionController: {}, workspaceController: {},
     webServer: { register(value) { route = value; return () => {} } },
     effect(factory) { dispose = factory() },
   })

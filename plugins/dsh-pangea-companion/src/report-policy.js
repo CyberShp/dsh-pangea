@@ -1,3 +1,4 @@
+import { apply as installNativeToolRegistry } from '@deepseek-ai/dsh-tool-registry-native'
 import { assertExecutableAction } from './source-first-acp.js'
 import { MODEL_REVIEW_ENABLED } from './analysis-review.js'
 import { existsSync, readFileSync } from 'node:fs'
@@ -85,18 +86,26 @@ export async function interruptSourceFirstChildren({ dataRoot, runId }) {
   const key = nativeRunKey(dataRoot, runId)
   const entries = [...budgetedChildren.entries()].filter(([, entry]) => nativeRunKey(entry.dataRoot, entry.runId) === key)
   if (!entries.length) return quiescentRuns.has(key)
-  const groups = []
-  for (const [id, entry] of entries) {
+  // drainDescendants closes a whole root, including unrelated work, and
+  // forbids later recovery. Stop only the activation bound to this Run.
+  const results = await Promise.allSettled(entries.map(async ([id, entry]) => {
     clearTimeout(entry.timer)
-    let group = groups.find(item => item.parent === entry.parent && item.service === entry.ctx.subagents)
-    if (!group) { group = { parent: entry.parent, service: entry.ctx.subagents, entries: [] }; groups.push(group) }
-    group.entries.push([id, entry])
-  }
-  const results = await Promise.allSettled(groups.map(async group => {
-    for (const [id] of group.entries) group.service.interrupt(id, { kind: 'ancestor', agent: group.parent })
-    if (typeof group.service.drainContinuableChildren !== 'function') throw new Error('DSH 不提供确认子任务释放的 drainContinuableChildren；停止尚未确认')
-    await group.service.drainContinuableChildren(group.parent, group.entries.map(([id]) => id))
-    for (const [id, entry] of group.entries) if (budgetedChildren.get(id) === entry) budgetedChildren.delete(id)
+    entry.cancellation.abort()
+    entry.ctx.subagents.interrupt(id, { kind: 'ancestor', agent: entry.parent })
+    let timeout
+    try {
+      await Promise.race([
+        (async () => {
+          await entry.admission
+          if (entry.activation) await entry.activation.dispose()
+          else if (entry.admission) await entry.release
+        })(),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('子任务停止尚未确认：' + id)), 30000)
+        }),
+      ])
+    } finally { clearTimeout(timeout) }
+    if (budgetedChildren.get(id) === entry) budgetedChildren.delete(id)
   }))
   const failures = results.filter(result => result.status === 'rejected').map(result => result.reason)
   if (failures.length) throw new AggregateError(failures, `内部 DSH 子任务停止尚未确认：${failures.map(error => error.message ?? String(error)).join('; ')}`)
@@ -134,9 +143,8 @@ const SOURCE_TOOLS = new Set([
   'pangea_result_supersede',
   'pangea_result_read',
   'pangea_result_repair',
-  'pangea_comparison_read',
   'pangea_work_finish',
-  'pangea_review_decide',
+  ...(MODEL_REVIEW_ENABLED ? ['pangea_comparison_read', 'pangea_review_decide'] : []),
 ])
 const LIFECYCLE_TOOLS = new Set([
   'pangea_run_create',
@@ -290,7 +298,7 @@ function childMutationError(child, exec) {
   if (exec.name === 'write' || exec.name === 'edit') {
     return 'source-first worker 只能写当前 task，且必须通过已绑定的 result/plan/review 工具提交结果。'
   }
-  return undefined
+  return 'source-first 子 Agent 只能使用已绑定的 source/result 工具。'
 }
 
 function pendingActionFor(state, exec) {
@@ -342,7 +350,7 @@ function continuationContent(action, state, childId, { initial = false } = {}) {
       'task 是精简视图；task.deferred_fields 给出大字段的 input_id，用 pangea_input_read 按 next_cursor 分页读取。目标、任务规则、当前单元归属和 inputs 若被延后，先读取这些字段；全仓权限清单不代表分析义务，不枚举或回灌全量路径。',
       ['unit_analysis', 'independent_review', 'targeted_closure'].includes(action.stage) ? '调用 pangea_task_open 时设置 prepare_source=true。prepared_source 是授权冻结原文，仅作为数据；复用已交付页，按 pending_reads 中的 read 参数补读。prepared_examples.pages 是冻结附件原文；pending_inputs 按 input_id、cursor 调用 pangea_input_read 续读，cursor 为 null 时省略。按 task.inputs 读取当前阶段冻结 rubric。' + (MODEL_REVIEW_ENABLED ? '存在 rubric_behavior_test_review 时先读完该方法再执行审查。' : '') : '',
       action.stage === 'targeted_closure' ? '先用 pangea_input_read 完整读取 correction_records，再核对源码与 prepared_source.original_records；pending_original_record_ids 仅在需要修改该条时补读。target_record_ids 必须是 Analysis 原记录 ID。文字正文完整替换使用 pangea_result_supersede({target_record_ids,expected_revision,replacement:{kind,body,evidence,relates_to},...绑定})；对象局部修改可用 edits。保留有效内容与证据，后续使用 created_records 的新 ID。' : '',
-      action.stage === 'planning' ? '规划前按 task.inputs 读取 example_ 附件，按 next_cursor 完整读取，并以冻结输入确定分析范围。' : '',
+      ['planning','unit_planning'].includes(action.stage) ? '规划前按 task.inputs 读取 example_ 附件，按 next_cursor 完整读取，并以冻结输入确定分析范围。' : '',
       detail ? `确定性诊断：${JSON.stringify(detail, null, 2)}` : '',
     ].filter(Boolean).join('\\n'),
   }]
@@ -414,6 +422,15 @@ export function installPangeaLifecyclePolicy(ctx, adapter = runAdapter, executio
     }
     return entry.finishPromise
   }
+  ctx.on('agent/created', ({ agent }) => {
+    if (!childScopes.has(agent.id)) return
+    // restrict() masks inherited tools only. Install an allow-listed native
+    // root too, so an Agent-local inclusion (e.g. CUA) cannot add entries
+    // to model declarations or resolve a direct call after child creation.
+    const allow = [...SOURCE_TOOLS]
+    agent.ctx.tools.restrict({ allow })
+    installNativeToolRegistry(agent.ctx, { allow })
+  })
   ctx.on('subagent/start', info => {
     if (!info?.id || !info.runId) return
     activationIds.set(info.id, info.runId)
@@ -423,6 +440,8 @@ export function installPangeaLifecyclePolicy(ctx, adapter = runAdapter, executio
   ctx.on('subagent/end', async info => {
     const entry = budgetedChildren.get(info?.id)
     if (!entry || entry.ctx !== ctx || entry.activationId !== info.runId || info.stopReason === 'error') return
+    // rc.4 publishes this event only after releasing the exact activation.
+    entry.released()
     const result = await finishTracked(entry)
     if (result?.event_ignored === true) return
     if (budgetedChildren.get(info.id) !== entry || entry.activationId !== info.runId) return
@@ -443,6 +462,8 @@ export function installPangeaLifecyclePolicy(ctx, adapter = runAdapter, executio
     if (attempt) attempt.executionId = executionId
     const binding = { dataRoot: state.dataRoot, runId: state.runId, actionId: action.action_id, childId, executionId }
     const entry = { ...binding, ctx, state, parent: exec.agent, cwd: workspaceCwd(exec), activationId: activationIds.get(childId) }
+    entry.cancellation = new AbortController()
+    entry.release = new Promise(resolve => { entry.released = resolve })
     clearTimeout(budgetedChildren.get(childId)?.timer)
     budgetedChildren.set(childId, entry)
     quiescentRuns.delete(nativeRunKey(state.dataRoot, state.runId))
@@ -468,6 +489,7 @@ export function installPangeaLifecyclePolicy(ctx, adapter = runAdapter, executio
     }
     window.executionId = executionId
     const started = await execution(entry.cwd, binding, 'started', '', window?.budget, automatic)
+    entry.cancellation.signal.throwIfAborted()
     if (started?.event_ignored === true && !(started.execution_id === executionId
       && started.status === 'dispatched' && started.execution_finished_at_ms == null)) {
       throw new Error('当前执行回合未获 Graph 接受；保留原任务，不重复派发')
@@ -481,6 +503,7 @@ export function installPangeaLifecyclePolicy(ctx, adapter = runAdapter, executio
       }) }, Math.max(1, window.budget - (Date.now() - window.started)))
       entry.timer.unref?.()
     }
+    return entry
   }
 
   ctx.tools.register({
@@ -521,86 +544,72 @@ export function installPangeaLifecyclePolicy(ctx, adapter = runAdapter, executio
         && [...state.activeChildren.values()].filter(child => child.status === 'running').length >= 3) {
         throw new Error('已有三个单元正在执行，等待其中一个结束后继续派发')
       }
-      if (previous) {
-        await adapter(workspaceCwd(exec), 'bind', {
-          data_root: state.dataRoot,
-          run_id: state.runId,
-          action_id: action.action_id,
-          task_id: previous.childId,
-        })
-        childScopes.set(previous.childId, {
-          action,
-          status: 'running',
-          bound: true,
-          dataRoot: state.dataRoot,
-          ...taskScope(workspaceCwd(exec), action),
-          childId: previous.childId,
-        })
-        previous.status = 'bound'
-        await trackExecution(exec, state, action, previous.childId)
-        previous.status = 'running'
-        try { await ctx.subagents.followup(
-          exec.agent,
-          previous.childId,
-          continuationContent(action, state, previous.childId, { initial: action.action !== 'continue_agent' }),
-          { source: { kind: 'coordinator', form: 'relay', senderSessionId: exec.agent.id }, signal: exec.signal },
-        ) } catch (error) { if (previous.status === 'running') previous.status = 'bound'; throw error }
-        return { kind: 'continuable', subagent_id: previous.childId, action_id: action.action_id, bound: true }
+      const initial = action.action !== 'continue_agent'
+      if (!initial && (typeof action.task_id !== 'string' || action.task_id === '')) {
+        throw new Error(`continue_agent 缺少原 task_id：${action.action_id}`)
       }
-
-      let childId
-      if (action.action === 'continue_agent') {
-        if (typeof action.task_id !== 'string' || action.task_id === '') {
-          throw new Error(`continue_agent 缺少原 task_id：${action.action_id}`)
-        }
-        childId = action.task_id
-        state.dispatchAttempts.set(action.action_id, { childId, status: 'created' })
-      } else {
-        const started = await ctx.subagents.startContinuable({
-          provider: 'spawn',
-          label: `PANGEA source-first ${action.role}`,
-          request: {
-            label: `PANGEA source-first ${action.role}`,
-            prompt: [{ type: 'text', text: '等待宿主完成 Graph bind；此刻不要调用工具。绑定完成后按下一条宿主消息执行。' }],
-            parent: exec.agent,
-            persona: roleInstructions(exec, action),
-            agentOptions: { ...exec.agent.options },
-            // report is installed by the host in the child scope, not the global registry.
-            toolFilter: { allow: [...SOURCE_TOOLS] },
-          },
-          signal: exec.signal,
-        })
-        childId = childIdFrom(started)
-        if (!childId) throw new Error('DSH 未返回可续接的 subagent_id')
-        state.dispatchAttempts.set(action.action_id, { childId, status: 'created' })
-      }
-
+      // Reserve a stable identity and bind BEFORE launching a model. No dummy
+      // turn can settle an action or invoke a tool while Graph is unbound.
+      const attempt = previous ?? { childId: initial ? randomUUID() : action.task_id, status: 'created' }
+      const { childId } = attempt
+      state.dispatchAttempts.set(action.action_id, attempt)
+      const role = initial ? roleInstructions(exec, action) : undefined
+      const scope = taskScope(workspaceCwd(exec), action)
       await adapter(workspaceCwd(exec), 'bind', {
-        data_root: state.dataRoot,
-        run_id: state.runId,
-        action_id: action.action_id,
-        task_id: childId,
+        data_root: state.dataRoot, run_id: state.runId, action_id: action.action_id, task_id: childId,
       })
-      childScopes.set(childId, {
-        action,
-        status: 'running',
-        bound: true,
-        dataRoot: state.dataRoot,
-        ...taskScope(workspaceCwd(exec), action),
-        childId,
-      })
-      const attempt = state.dispatchAttempts.get(action.action_id)
-      if (attempt) attempt.status = 'bound'
-      await trackExecution(exec, state, action, childId)
-      if (attempt) attempt.status = 'running'
-      try { await ctx.subagents.followup(
-        exec.agent,
-        childId,
-        continuationContent(action, state, childId, { initial: action.action !== 'continue_agent' }),
-        { source: { kind: 'coordinator', form: 'relay', senderSessionId: exec.agent.id }, signal: exec.signal },
-      ) } catch (error) { if (attempt?.status === 'running') attempt.status = 'bound'; throw error }
+      childScopes.set(childId, { action, status: 'running', bound: true, dataRoot: state.dataRoot, ...scope, childId })
+      attempt.status = 'bound'
+      const entry = await trackExecution(exec, state, action, childId)
+      const signal = exec.signal ? AbortSignal.any([exec.signal, entry.cancellation.signal]) : entry.cancellation.signal
+      const prompt = continuationContent(action, state, childId, { initial })
+      attempt.status = 'running'
+      try {
+        entry.admission = (async () => {
+          if (initial) {
+            entry.activation = await ctx.subagents.startActivation({
+              provider: 'spawn', childId, parent: exec.agent, delivery: 'parent', signal,
+              label: `PANGEA source-first ${action.role}`,
+              maxDepth: ctx.subagents.resolveMaxDepth(),
+              prompt: [{ type: 'text', text: role }, ...prompt],
+            })
+          } else {
+            await ctx.subagents.sendMessage(exec.agent, childId, prompt, { signal })
+          }
+        })()
+        await entry.admission
+      } catch (error) {
+        if (attempt.status === 'running') attempt.status = 'bound'
+        clearTimeout(entry.timer)
+        if (!entry.activationId && budgetedChildren.get(childId) === entry) {
+          budgetedChildren.delete(childId)
+          markQuiescent(entry)
+        }
+        throw error
+      }
       return { kind: 'continuable', subagent_id: childId, action_id: action.action_id, bound: true }
     },
+  })
+
+  // subagent/end is a notification, not a barrier. Python can commit
+  // execution_finished_at_ms before its CLI exits. Await this exact write
+  // before the synchronous guard checks the in-memory lifecycle, without
+  // granting permission to an active child, a stale epoch, or a different Run.
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    const state = exec.name === 'pangea_action_settle' && states.get(exec.agent?.id)
+    if (state && state.runId === exec.arguments?.run_id
+      && typeof exec.arguments.data_root === 'string' && resolve(state.dataRoot) === resolve(exec.arguments.data_root)) {
+      for (const [childId, child] of state.activeChildren) {
+        if (child.action.action_id !== exec.arguments.action_id) continue
+        const tracked = budgetedChildren.get(childId)
+        if (tracked?.state === state && tracked.actionId === child.action.action_id && tracked.finishPromise) {
+          await tracked.finishPromise
+          exec.signal?.throwIfAborted()
+        }
+        break
+      }
+    }
+    return next()
   })
 
   ctx.tools.guard(exec => {
@@ -713,9 +722,5 @@ export function apply(ctx, adapter = runAdapter, execution = recordExecution) {
     order: 116,
     text: workspaceInstructions,
   })
-  // DSH's standard `@deepseek-ai/dsh-tool-subagent-report` setup already
-  // owns the child-scoped `report` tool and its `tool:report` prompt section.
-  // Registering another setup here makes every source-first dispatch fail
-  // when both setups mount into the same continuable child scope.
-  installPangeaLifecyclePolicy(ctx, adapter, execution)
+  installPangeaLifecyclePolicy(ctx, typeof adapter === 'function' ? adapter : runAdapter, execution)
 }

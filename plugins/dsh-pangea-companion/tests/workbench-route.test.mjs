@@ -191,7 +191,7 @@ async function fixture(rootPath) {
   const catalogProvider = { async discoverModels() { return { current_model: 'native/selected', models: [{ id: 'native/selected' }] } } }
   const runtime = {
     agents: { get(id) { return id === owner.id ? owner : undefined } },
-    subagents: {
+    pangeaAcp: {
       getProvider(id) { return id === 'pangea-nga' ? catalogProvider : undefined },
       async start(_provider, request) {
         assert.deepEqual(request.agentOptions, { model: 'native/selected' })
@@ -414,7 +414,7 @@ test('new-analysis HTTP admission rejects internal APIs and pending catalogues b
   let creates = 0, createdInput
   const tasks = { async create(value) { creates++; createdInput = value.input; return { task_id: 'created', ...value.input } } }
   const provider = { async discoverModels() { return { current_model: 'model-one', models: [{ id: 'model-one' }] } } }
-  const runtime = { subagents: { getProvider: () => provider } }
+  const runtime = { pangeaAcp: { getProvider: () => provider } }
   for (const scenario of ['risk-analysis', 'branch-analysis', 'coverage-analysis', 'module-analysis']) {
     const result = await analysisRequest(root, { action: 'task-create', input: { repository: 'repo', target: 'test', source_scope: ['src'], scenario, model_route: { provider: 'api', model: 'configured' } } }, { tasks, runtime })
     assert.equal(result.code, 400)
@@ -470,7 +470,7 @@ test('analysis GET returns external providers without querying internal model AP
   const api = new Proxy({}, { get(_target, key) { internalReads++; throw new Error(`analysis must not read internal API ${String(key)}`) } })
   const tasks = { async reconcileRuns() {}, async list() { return [] } }
   const provider = {}
-  const runtime = { subagents: { getProvider: id => id === 'pangea-nga' ? provider : undefined } }
+  const runtime = { pangeaAcp: { getProvider: id => id === 'pangea-nga' ? provider : undefined } }
   const request = Readable.from([])
   request.method = 'GET'
   request.url = `/api/pangea-companion/workbench?${new URLSearchParams({ cwd: root })}`

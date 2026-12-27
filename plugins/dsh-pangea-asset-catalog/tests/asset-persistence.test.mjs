@@ -155,7 +155,7 @@ test('external identity EPERM keeps a failed cleanup active and contains job.don
     const worker = { id: 'external-worker', result: Promise.resolve({ stopReason: 'completed' }),
       continuePrompt: async () => assert.fail('identity publication failed before extraction'),
       dispose: async () => { disposals++; if (failCleanup) throw new Error('worker cleanup is blocked') } }
-    const runtime = new AssetActionRuntime(api, runner, { agents: { get: id => ({ id }) }, subagents: {
+    const runtime = new AssetActionRuntime(api, runner, { agents: { get: id => ({ id }) }, pangeaAcp: {
       getProvider: () => ({}), start: async (_id, options) => { diagnostic = options.onDiagnostic; locked = true; return worker },
     } })
     await runtime.start({ ...request, providerId: 'pangea-codeagent' })
@@ -200,7 +200,7 @@ test('a completed external result retains its queue slot until worker cleanup is
   await childFixture(t, `
     let releaseCleanup
     const cleanup = new Promise(resolve => { releaseCleanup = resolve })
-    const runtime = new AssetActionRuntime(api, runner, { agents: { get: id => ({ id }) }, subagents: {
+    const runtime = new AssetActionRuntime(api, runner, { agents: { get: id => ({ id }) }, pangeaAcp: {
       getProvider: () => ({}), start: async () => ({ id: 'external-worker', result: Promise.resolve({ stopReason: 'completed' }),
         continuePrompt: async () => ({ stopReason: 'completed' }), dispose: () => cleanup }),
     } })

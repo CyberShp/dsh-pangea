@@ -27,7 +27,8 @@
 - 只读同源接口 `GET /api/pangea-companion/state`，供 Web UI 使用。
 - 通过 `ctx.pangea` 向统一工作台注册“分析”和“执行”两页，不再直接注册 Better Sidebar Tab。
 - `dsh-pangea` 是客户端页面的必需 peer dependency；通用侧栏只由基座接入。
-- 当前 Agent 工作目录或其上级目录存在 `.agents/pangea/dsh.md` 时，`subagent-report` 静默投递，由原生 `subagent-settled` 在子 Agent 真正结束后唤醒根 Agent；其他工作区保持 DSH 默认行为。
+- DSH 0.3.0-rc.5 的工作区、会话和模型查询通过宿主控制器接入。外部分析、打桩和核验由独立插件 `dsh-pangea-acp` 提供，服务名为 `pangeaAcp`。未注册服务时仍可查看历史数据。
+- 原生子 Agent 在 Graph 完成绑定后才会启动，工具访问受允许列表约束。PANGEA 按子会话和当前执行标识处理结束通知，等待对应的写入回执，再核实能否结算。
 - ACP Agent 的启动失败会写入持久化 launch log，并在任务总览中显示失败阶段、错误码和原始错误；不会静默回退到内部 API。
 - 在“执行”页维护主机 alias、阵列 alias、自动化仓库 ID 和设备绑定；SSH 用户名/密码继续使用 `dsh-ssh` 的 `~/.dsh/dsh-ssh.json`。
 - 在用例列表中多选测试用例和执行环境，一键创建真实 DSH 执行会话；执行会话按独立 Executor Graph 生成计划并运行。

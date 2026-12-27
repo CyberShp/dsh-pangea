@@ -35,7 +35,7 @@ await writeFile(path.join(dataRoot, 'runs', run.run_id, 'progress.json'), JSON.s
 await mkdir(path.join(root, '.agents', 'pangea'), { recursive: true })
 await writeFile(path.join(root, '.agents', 'pangea', 'dsh.md'), '# fixture')
 const provider = { discoverModels: async () => ({ current_model: 'fixture-model', models: [{ id: 'fixture-model' }] }) }
-const runtime = { subagents: { getProvider: () => provider } }
+const runtime = { pangeaAcp: { getProvider: () => provider } }
 let holdPush = true
 const service = new FaultInjectionService({ validateModel: options => requireAgentModel(runtime, options), git: async (cwd, args, signal) => {
   if (args[0] === 'push' && holdPush) await new Promise((resolve, reject) => {

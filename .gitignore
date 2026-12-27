@@ -6,3 +6,6 @@ node_modules/
 
 # Private on-site skills, never part of the source distribution
 /local-skills/
+
+# Generated from the Desktop component lock by the isolated rc.4 setup.
+/plugins/dsh-pangea-companion/vendor/pangea-verify/

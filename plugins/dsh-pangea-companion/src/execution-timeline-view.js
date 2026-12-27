@@ -26,6 +26,20 @@ export function createExecutionTimelineView(React) {
       return () => clearInterval(timer)
     }, [timeline?.is_live, timeline?.projected_at_ms, stale])
     const lanes = timeline?.lanes ?? []
+    const pending = timeline?.projection_read?.pending === true && !stale
+    const boundaryLabel = (lane, segment) => {
+      if (lane.history_pending) return stale ? '读取中断' : '正在读取执行记录'
+      if (segment.process_stopped && !Number.isFinite(segment.end_at_ms)) return '进程已停止，未记录工作流结束时间'
+      // A later turn can be proven even when a hard crash left no exit event.
+      // Keep the original duration open instead of using the next start as its end.
+      if (lane.history_status === 'recorded' && segment.action_id && segment.execution_id
+        && Number.isFinite(segment.start_at_ms) && !Number.isFinite(segment.end_at_ms)
+        && lane.events?.some(item => item.kind === 'execution_started' && item.action_id === segment.action_id
+          && item.execution_id && item.execution_id !== segment.execution_id && item.at_ms > segment.start_at_ms)) {
+        return '同一任务已继续，本段结束时间未记录'
+      }
+      return Number.isFinite(segment.start_at_ms) ? '结束未知' : Number.isFinite(segment.end_at_ms) ? '开始未知' : '起止未知'
+    }
     const live = timeline?.is_live === true && !stale
     const observed = timeline?.observed_at_ms ?? timeline?.projected_at_ms
     const end = live ? Math.max(now, timeline?.end_at_ms || now) : timeline?.end_at_ms
@@ -37,8 +51,9 @@ export function createExecutionTimelineView(React) {
     const selectedLane = eventSelection && lanes.find((lane, index) => (lane.session_id || `unbound-${index}`) === eventSelection.lane)
     const selectedEvents = selectedLane ? (selectedLane.events ?? []).filter(event => Number.isFinite(event.at_ms) && (!eventSelection.events || eventSelection.events.some(key => key === `${event.seq}:${event.at_ms}:${event.kind}`))) : []
     const eventKey = event => `${event.seq}:${event.at_ms}:${event.kind}`
-    return h('section', { className: 'pangea-execution-timeline', 'aria-label': '执行与 Agent 会话时间轴' },
+    return h('section', { className: 'pangea-execution-timeline', 'aria-label': '执行与 Agent 会话时间轴', 'data-timeline-pending': pending },
       h('div', { className: 'pangea-timeline-heading' }, h('h3', null, '执行与 Agent 会话时间轴'), h('span', null, live ? '实时 · 当前时间线' : stale ? '读取中断 · 保留最后观测' : '历史记录'), children),
+      pending ? h('p', { role: 'status', className: 'small muted' }, '正在读取历史记录，执行区间将陆续显示。') : null,
       h('p', { className: 'small muted' }, '横条表示已记录的执行区间，空白表示没有已知执行区间。相邻事件合并显示，可展开查看。'),
       !lanes.length ? h('p', { role: 'status', className: 'small muted' }, '尚无可读取的时间轴记录；仍可使用 Agent 会话管理查看已有内容。') : h('div', { className: 'pangea-timeline-scroll', tabIndex: 0, role: 'region', 'aria-label': '执行泳道横向浏览' },
         h('div', { className: 'pangea-timeline-grid' },
@@ -46,7 +61,8 @@ export function createExecutionTimelineView(React) {
           lanes.map((lane, index) => h('div', { key: lane.session_id || index, className: 'pangea-timeline-row' },
             h('div', { className: 'pangea-timeline-label' }, h('button', { type: 'button', disabled: !lane.session_id, onClick: () => open(lane) }, lane.title || 'Agent'),
               h('small', { title: lane.agent_session_id || lane.session_id || '会话身份未知', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, lane.agent_session_id || lane.session_id || '会话身份未知'),
-              lane.history_status !== 'recorded' ? h('small', null, '历史不完整') : null,
+              lane.history_pending ? h('small', null, stale ? '读取中断' : '正在读取')
+                : lane.history_status !== 'recorded' ? h('small', null, '历史不完整') : null,
               (lane.events ?? []).length ? h('button', { type: 'button', className: 'pangea-timeline-event-list-toggle', style: { display: 'block', marginTop: 7, fontSize: 11 }, 'aria-expanded': selectedLane === lane,
                 onClick: () => setEventSelection(value => value?.lane === (lane.session_id || `unbound-${index}`) && !value.events ? null : { lane: lane.session_id || `unbound-${index}` }) }, `${lane.events.length} 条事件`) : null),
             h('div', { className: 'pangea-timeline-track' },
@@ -66,7 +82,7 @@ export function createExecutionTimelineView(React) {
                     onClick: () => grouped ? setEventSelection({ lane: lane.session_id || `unbound-${index}`, events: group.events.map(eventKey) }) : open(lane, event) }, grouped ? group.events.length : '◆')
                 }),
                 live ? h('span', { className: 'pangea-timeline-now', style: { left: left(end) }, 'aria-label': '现在' }) : null) : null,
-              h('div', { className: 'pangea-timeline-unknown' }, (lane.segments ?? []).filter(segment => !Number.isFinite(segment.start_at_ms) || (!Number.isFinite(segment.end_at_ms) && segment.status !== 'running')).map(segment => h('button', { key: segment.execution_id, type: 'button', disabled: !lane.session_id, onClick: () => open(lane, segment) }, `${segment.action_id || segment.execution_id} · ${Number.isFinite(segment.start_at_ms) ? '结束未知' : Number.isFinite(segment.end_at_ms) ? '开始未知' : '起止未知'}`)))))))),
+              h('div', { className: 'pangea-timeline-unknown' }, (lane.segments ?? []).filter(segment => !Number.isFinite(segment.start_at_ms) || (!Number.isFinite(segment.end_at_ms) && segment.status !== 'running')).map(segment => h('button', { key: segment.execution_id, type: 'button', disabled: !lane.session_id, onClick: () => open(lane, segment) }, `${segment.action_id || segment.execution_id} · ${boundaryLabel(lane, segment)}`)))))))),
       selectedLane ? h('section', { className: 'pangea-timeline-event-list', 'aria-label': '执行事件明细', style: { border: '1px solid var(--pangea-border, #dce3dc)', borderRadius: 8, padding: 12, margin: '10px 0' } },
         h('div', { className: 'pangea-timeline-heading' }, h('strong', null, `${selectedLane.title || 'Agent'} · ${selectedEvents.length} 条事件`), h('button', { type: 'button', onClick: () => setEventSelection(null), 'aria-label': '收起执行事件明细' }, '收起')),
         h('p', { className: 'small muted' }, '回合返回与进程退出是独立记录。选择事件查看对应执行的原始会话。'),

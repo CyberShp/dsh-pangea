@@ -84,7 +84,7 @@ export function buildExecutionTimeline({ progress = {}, sessions = [], histories
       if (start !== null) { segment.start_at_ms = start; segment.start_source = 'progress_current_execution' }
       // Resume reconciliation and stop requests can both synthesize the
       // snapshot finish metric. Preserve it as a report, never a confirmed end.
-      if (segment.reported_finish_at_ms !== null && segment.end_at_ms === null) notices.push('结束时间仅状态快照，未核实；未绘制完整执行区间。')
+      if (!history?.pending && segment.reported_finish_at_ms !== null && segment.end_at_ms === null) notices.push('结束时间仅状态快照，未核实；未绘制完整执行区间。')
       if (segment.end_at_ms === null && segment.reported_finish_at_ms === null && start !== null && action.status === 'dispatched'
         && progress.lifecycle_status === 'running' && history?.complete === true && !segment.process_stopped
         && !['exited', 'error', 'paused'].includes(session.status)) segment.status = 'running'
@@ -101,8 +101,8 @@ export function buildExecutionTimeline({ progress = {}, sessions = [], histories
     lanes.push({ session_id: session.session_id, agent_session_id: session.agent_session_id ?? null,
       title: session.role || session.agent_session_id || 'Agent', provider: session.provider ?? null,
       status: session.status ?? 'unknown', history_status: history?.complete ? 'recorded' : 'partial',
-      segments: [...executions.values()], events: events.sort((a, b) => a.at_ms - b.at_ms), omitted_events: omitted })
-    if (!history?.complete || omitted) notices.push('部分会话记录不可读取或显示已限量；不代表完整执行历史。')
+      history_pending: history?.pending === true, segments: [...executions.values()], events: events.sort((a, b) => a.at_ms - b.at_ms), omitted_events: omitted })
+    if ((!history?.complete && !history?.pending) || omitted) notices.push('部分会话记录不可读取或显示已限量；不代表完整执行历史。')
   }
   // Old runs may retain only the latest execution snapshot. Show its known
   // boundaries without assigning an invented session or recreating old turns.

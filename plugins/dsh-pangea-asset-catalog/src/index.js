@@ -1,3 +1,5 @@
+import { dshControllers } from '../../dsh-pangea-companion/src/dsh-controllers.js'
+import { acpService } from '../../dsh-pangea-companion/src/acp-runtime.js'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -24,7 +26,7 @@ import {
 import { acpProviderOption } from '../../dsh-pangea-companion/src/workbench-api.js'
 
 export const name = 'dsh-pangea-asset-catalog'
-export const inject = ['tools', 'webServer', 'apiProxy', 'agents', 'subagents']
+export const inject = ['tools', 'webServer', 'sessionController', 'workspaceController', 'llm', 'settingsController', 'credentials', 'agents']
 
 const API_PATH = '/api/pangea-asset-catalog/state'
 const PAGE_SIZES = new Set([20, 50, 100])
@@ -624,11 +626,15 @@ export async function importAndExtract({ cwd, dataRoot, body, sourcePath, source
 }
 
 export async function apply(ctx) {
-  const runtime = new AssetActionRuntime(ctx.apiProxy, runPangea, { agents: ctx.agents, subagents: ctx.subagents })
+  const api = dshControllers(ctx)
+  const runtime = new AssetActionRuntime(api, runPangea, { agents: ctx.agents, get pangeaAcp() { return acpService(ctx) } })
   runtime.queue = new AssetExtractionQueue(runtime, { concurrency: 2 })
-  runtime.methodologies = new MethodologyCandidateRuntime(ctx.apiProxy)
+  runtime.methodologies = new MethodologyCandidateRuntime(api)
   installAssetUpdateAdmission(ctx, runtime)
   ctx.on('session/event', (session, event) => runtime.handleSessionEvent(session, event))
+  ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+    if (frame.type === 'chunk') runtime.handleSessionEvent(agent.session, { type: 'assistant/chunk', data: frame })
+  })
   ctx.on('agent/status', ({ agent, status }) => { runtime.handleAgentStatus(agent, status); runtime.methodologies.handleAgentStatus(agent, status) })
   ctx.on('agent/error', ({ agent, error }) => { runtime.handleAgentError(agent, error); runtime.methodologies.handleAgentError(agent, error) })
   const toolDisposers = [ctx.tools.register({
@@ -642,10 +648,13 @@ export async function apply(ctx) {
       },
     },
     async execute(args, exec) {
-      return listState({
+      const state = await listState({
         cwd: workspaceCwd(exec), dataRoot: args.data_root, runtime,
         options: { page: 1, pageSize: 50, type: args.type ?? '', status: args.status ?? '', kind: args.kind ?? '', query: args.query ?? '' },
       })
+      // A live job has optional fields (e.g. completed_at). Match the HTTP
+      // snapshot and persisted history before rc.4 validates the tool output.
+      return JSON.parse(JSON.stringify(state))
     },
     output: {
       schema: { type: 'object', additionalProperties: true },

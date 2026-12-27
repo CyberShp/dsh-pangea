@@ -8,9 +8,9 @@ import { Readable, Writable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { runPangea } from '../../src/pangea-api.js'
 
-const config = JSON.parse(await readFile(process.env.PANGEA_RECOVERY_FIXTURE_CONFIG, 'utf8'))
-const acp = await import(pathToFileURL(path.join(process.env.PANGEA_TEST_APP_ROOT, 'node_modules/@agentclientprotocol/sdk/dist/acp.js')).href)
-const sessionPath = path.join(process.env.PANGEA_WORKER_SCRATCH, 'fixture-session.json')
+const config = JSON.parse(await readFile(process.env.PANGEA_RECOVERY_FIXTURE_CONFIG ?? process.argv[2], 'utf8'))
+const acp = await import(pathToFileURL(path.join(process.env.PANGEA_TEST_APP_ROOT ?? config.appRoot, 'node_modules/@agentclientprotocol/sdk/dist/acp.js')).href)
+const sessionPath = path.join(process.env.PANGEA_WORKER_SCRATCH ?? config.directory, 'fixture-session.json')
 const audit = event => appendFile(config.auditPath, `${JSON.stringify({ ...event, pid: process.pid, at: Date.now() })}\n`)
 await audit({ event: 'peer_started' })
 process.once('exit', code => appendFileSync(config.auditPath, `${JSON.stringify({ event: 'peer_exited', pid: process.pid, code })}\n`))
@@ -20,6 +20,11 @@ const cleanupTimer = setInterval(() => {
 }, 100)
 process.stdin.once('end', () => { if (!retainedOrphan) clearInterval(cleanupTimer) })
 
+const configOptions = config.model ? [{
+  id: 'model', category: 'model', type: 'select', name: 'Model', currentValue: config.model,
+  options: [{ value: config.model, name: config.model }],
+}] : undefined
+
 class RecoveryPeer {
   constructor(connection) { this.connection = connection; this.session = null }
   async initialize() { await audit({ event: 'initialize' }); return { protocolVersion: acp.PROTOCOL_VERSION, agentCapabilities: { loadSession: true } } }
@@ -28,18 +33,30 @@ class RecoveryPeer {
     this.session = { sessionId: randomUUID(), cwd }
     await writeFile(sessionPath, JSON.stringify(this.session))
     await audit({ event: 'new_session', sessionId: this.session.sessionId })
-    return { sessionId: this.session.sessionId }
+    return { sessionId: this.session.sessionId, configOptions }
   }
   async loadSession({ sessionId, cwd }) {
     this.session = JSON.parse(await readFile(sessionPath, 'utf8'))
     if (this.session.sessionId !== sessionId || this.session.cwd !== cwd) throw new Error('Recovery changed the persisted ACP identity or cwd')
     await audit({ event: 'load_session', sessionId })
-    return { sessionId }
+    return { sessionId, configOptions }
+  }
+  async setSessionConfigOption({ configId, value }) {
+    if (configId !== 'model' || value !== config.model) throw new Error('unknown model')
+    return { configOptions }
   }
   async cancel() {} // Cancellation without a response must not be mistaken for quiescence.
   async prompt({ sessionId, prompt }) {
     if (sessionId !== this.session?.sessionId) throw new Error('Unknown session')
     const text = prompt.map(item => item.type === 'text' ? item.text : '').join('')
+    if (config.holdAsset && text.includes('你是资产提取 worker')) {
+      await audit({ event: 'asset_started', sessionId })
+      await new Promise(() => {})
+    }
+    if (text === 'PROBE_FIRST_BUSINESS_PROMPT') {
+      await audit({ event: 'business_prompt', sessionId })
+      return { stopReason: 'end_turn' }
+    }
     if (text === 'PROBE_TOOL_KINDS') {
       for (const [toolCallId, kind] of [['read-1', 'read'], ['edit-1', 'edit'], ['execute-1', 'execute']]) {
         await this.connection.sessionUpdate({ sessionId, update: { sessionUpdate: 'tool_call', toolCallId, title: toolCallId, kind, status: 'in_progress' } })
@@ -84,11 +101,11 @@ class RecoveryPeer {
       revision = saved.revision
       await audit({ event: 'result_saved', actionId, taskType: task.task_type, sessionId, revision })
     }
-    if (task.task_type === 'source_first_analysis' && config.failure === 'host-after-save') {
+    if (task.task_type === 'source_first_analysis' && ['host-after-save','pause-after-save'].includes(config.failure)) {
       let first = false
       try { const marker = await open(config.injectedPath, 'wx'); await marker.close(); first = true } catch (error) { if (error.code !== 'EEXIST') throw error }
       if (first) {
-        retainedOrphan = true
+        retainedOrphan = config.failure === 'host-after-save'
         await audit({ event: 'checkpoint', actionId, sessionId, revision, failure: config.failure })
         // Remain alive even after the test crashes our host. The test terminates
         // this exact owned fixture PID, proving that a live orphan blocks resume.

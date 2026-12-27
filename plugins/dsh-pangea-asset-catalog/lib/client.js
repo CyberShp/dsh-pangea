@@ -163,7 +163,7 @@ const assetContentStyles = `
 `
 
     const { body: renderBody, value: renderValue } = createAssetContentRenderer(h)
-    const inject = ['pangea', 'sessions']
+    const inject = ['pangea', 'sessions', 'uiWorkspace']
     const API_PATH = '/api/pangea-asset-catalog/state'
     const ACP_SETTINGS_API_PATH = '/api/pangea-companion/acp-settings'
     const TYPES = [
@@ -291,7 +291,7 @@ const assetContentStyles = `
       return body
     }
 
-    async function openAnalysisSession(sessions, sessionId, timeoutMs = 5000) {
+    async function openAnalysisSession({ sessions, uiWorkspace }, sessionId, timeoutMs = 5000) {
       if (!sessionId) throw new Error('没有可打开的提取会话。')
       const available = () => Boolean(sessions.list.getSnapshot().byId?.[sessionId])
       if (!available()) {
@@ -306,7 +306,7 @@ const assetContentStyles = `
           check()
         })
       }
-      sessions.open(sessionId)
+      uiWorkspace.openSession(sessionId)
     }
 
     function resolveWorkspaceCwd(scope, sessions) {
@@ -707,7 +707,7 @@ const assetContentStyles = `
           if (action === 'generate_methodology' && value.methodologies?.generation_job?.session_id) {
             setSection('methodologies')
             setNotice('方法论候选会话已启动。候选提交后会进入待启用状态。')
-            await openAnalysisSession(ctx.sessions, value.methodologies.generation_job.session_id)
+            await openAnalysisSession(ctx, value.methodologies.generation_job.session_id)
           } else {
             setNotice(action === 'import' ? '文件已导入，可在详情中查看处理记录和提取内容。'
               : action === 'extract' ? '提取请求已处理，请查看资产状态；结构化提取完成后即可审核或选用。'
@@ -1939,7 +1939,7 @@ const assetContentStyles = `
         })
         const chooseDefect = () => { navigate('library'); setType('historical_defect'); setStatus('available') }
         if (generation && ['queued', 'running', 'finalizing'].includes(generation.status)) return h('div', { className: 'pangea-asset-detail-grid' },
-          h('section', { className: 'pangea-asset-process-hero' }, h('div', { className: 'pangea-b08-process-top' }, h('span', { className: 'pangea-asset-process-symbol' }, '✧'), badge(jobLabel[generation.status] ?? generation.status, 'blue')), h('h2', null, '把已确认的历史问题整理为检查项'), h('p', null, '正在核对适用条件、检查内容与来源条目。完成后会形成方法论候选，供你确认并启用。'), h('div', { className: 'pangea-asset-process-steps' }, h('div', { className: 'done' }, '01 · 已审核输入', h('small', null, `${(generation.source_item_ids ?? []).length || (generation.source_asset_ids ?? []).length} 个来源条目`)), h('div', { className: 'active' }, '02 · 整理检查内容', h('small', null, '当前进行中')), h('div', null, '03 · 确认启用', h('small', null, '等待内容完成'))), h('div', { style: styles.wrap }, generation.session_id ? h('button', { type: 'button', style: styles.button, onClick: () => { void openAnalysisSession(ctx.sessions, generation.session_id) } }, '打开处理会话') : null, h('button', { type: 'button', disabled: loading, style: styles.button, onClick: () => { void load() } }, '刷新状态'))),
+          h('section', { className: 'pangea-asset-process-hero' }, h('div', { className: 'pangea-b08-process-top' }, h('span', { className: 'pangea-asset-process-symbol' }, '✧'), badge(jobLabel[generation.status] ?? generation.status, 'blue')), h('h2', null, '把已确认的历史问题整理为检查项'), h('p', null, '正在核对适用条件、检查内容与来源条目。完成后会形成方法论候选，供你确认并启用。'), h('div', { className: 'pangea-asset-process-steps' }, h('div', { className: 'done' }, '01 · 已审核输入', h('small', null, `${(generation.source_item_ids ?? []).length || (generation.source_asset_ids ?? []).length} 个来源条目`)), h('div', { className: 'active' }, '02 · 整理检查内容', h('small', null, '当前进行中')), h('div', null, '03 · 确认启用', h('small', null, '等待内容完成'))), h('div', { style: styles.wrap }, generation.session_id ? h('button', { type: 'button', style: styles.button, onClick: () => { void openAnalysisSession(ctx, generation.session_id) } }, '打开处理会话') : null, h('button', { type: 'button', disabled: loading, style: styles.button, onClick: () => { void load() } }, '刷新状态'))),
           h('aside', { className: 'pangea-asset-detail-side' }, h('section', { className: 'pangea-asset-detail-panel' }, h('h3', null, '本次来源'), h('p', null, sourceSummary(generation.source_asset_ids)), detailPairs([...sourceItems(generation.source_item_ids), ['审核状态', '已通过'], ['处理状态', jobLabel[generation.status] ?? generation.status]])), h('section', { className: 'pangea-asset-detail-panel' }, h('h3', null, '已有方法论'), h('p', null, '生成过程独立记录，已启用的内容继续用于后续分析。'))))
         if (method) return h(React.Fragment, null,
           h('div', { className: 'pangea-b08-detail-top' }, h('div', null, h('div', { className: 'pangea-b08-badges' }, badge('用户方法论'), badge(METHODOLOGY_STATUS[method.status] ?? method.status, method.status === 'enabled' ? 'good' : method.status === 'candidate' ? 'warn' : '')), h('h2', null, method.title), h('p', null, `${(methodDetail.checks ?? []).length} 项检查 · ${(methodDetail.source_item_ids ?? []).length} 个来源条目`)), h('button', { type: 'button', disabled: busy, className: method.status === 'enabled' ? '' : 'pangea-b08-primary', style: method.status === 'enabled' ? styles.button : undefined, onClick: () => { void act(method.status === 'enabled' ? 'disable_methodology' : 'enable_methodology', { methodology_id: method.methodology_id }) } }, method.status === 'enabled' ? '停用方法论' : '启用方法论')),
@@ -2399,7 +2399,7 @@ const assetContentStyles = `
               h('span', { style: styles.chip }, `${methodologies.length} 个`)),
             state?.methodologies?.generation_job ? h('div', { style: { ...styles.meta, marginTop: 8 } },
               `语义会话：${state.methodologies.generation_job.status}`,
-              state.methodologies.generation_job.session_id ? h('button', { type: 'button', style: { ...styles.button, marginLeft: 8 }, onClick: () => { void openAnalysisSession(ctx.sessions, state.methodologies.generation_job.session_id) } }, '打开会话') : null) : null,
+              state.methodologies.generation_job.session_id ? h('button', { type: 'button', style: { ...styles.button, marginLeft: 8 }, onClick: () => { void openAnalysisSession(ctx, state.methodologies.generation_job.session_id) } }, '打开会话') : null) : null,
             methodologies.length ? h('div', { style: styles.methodologyGrid }, methodologies.map(methodology => {
               const detail = methodologyDetails[methodology.methodology_id] ?? methodology
               const expanded = expandedMethodology === methodology.methodology_id

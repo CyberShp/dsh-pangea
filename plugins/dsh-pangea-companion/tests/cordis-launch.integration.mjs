@@ -39,12 +39,12 @@ async function sourceFirstAdmissionFixture(t, { provideAdmission, providerId }) 
     },
   }
   context.provide('agents', { get: id => id === owner.id ? owner : undefined })
-  context.provide('subagents', {
+  context.provide('pangeaAcp', {
     getProvider: id => id === providerId ? provider : undefined,
     async start(actualProviderId, request) {
       assert.equal(actualProviderId, providerId)
       assert.equal(request.agentOptions.model, 'fixture/default')
-      assert.equal(request.pangeaCliWorker, true)
+      assert.equal('pangeaCliWorker' in request, false)
       workerStarts++
       let toolCalls = 0
       return {
@@ -59,8 +59,8 @@ async function sourceFirstAdmissionFixture(t, { provideAdmission, providerId }) 
       }
     },
   })
-  for (const name of ['tools', 'webServer', 'apiProxy']) context.provide(name, {})
-  const jobs = new LocalJobRegistry(context, { maxConcurrentJobsPerOwner: 10 })
+  for (const name of ['tools', 'webServer', 'sessionController', 'workspaceController', 'llm', 'settingsController', 'credentials']) context.provide(name, {})
+  const jobs = new LocalJobRegistry(context, LocalJobRegistry.Config({ maxConcurrentJobsPerOwner: 10 }))
   const detachController = jobs.attachController('admission-integration')
   t.after(async () => {
     await jobs.disposeAll()
@@ -133,7 +133,7 @@ async function sourceFirstAdmissionFixture(t, { provideAdmission, providerId }) 
       const result = await launchAnalysisSession(api, {
         cwd: root, input: { repository: 'repo', target: 'Cordis admission', source_scope: sourceScope, provider_id: providerId },
       }, runner, async () => {}, async event => events.push(event), runtime, process.env)
-      const snapshot = await jobs.wait(result.job_id, 5000, owner)
+      const snapshot = await jobs.wait(result.job_id, 5000, owner.id)
       return { snapshot, events, commands }
     },
   }
@@ -193,7 +193,7 @@ test('uses real Cordis and Jobs to persist one exact ACP attempt through settlem
   let disposed = false
   const owner = { id: 'owner-session', ctx: context }
   const agents = { get(id) { return id === owner.id ? owner : undefined } }
-  const subagents = {
+  const pangeaAcp = {
     getProvider(id) { return id === 'pangea-opencode' ? {
       async discoverModels() { return { current_model: 'fixture/default', models: [{ id: 'fixture/default', label: 'Default' }] } },
     } : undefined },
@@ -208,8 +208,8 @@ test('uses real Cordis and Jobs to persist one exact ACP attempt through settlem
     },
   }
   context.provide('agents', agents)
-  context.provide('subagents', subagents)
-  const jobs = new LocalJobRegistry(context, { maxConcurrentJobsPerOwner: 10 })
+  context.provide('pangeaAcp', pangeaAcp)
+  const jobs = new LocalJobRegistry(context, LocalJobRegistry.Config({ maxConcurrentJobsPerOwner: 10 }))
   const detachController = jobs.attachController('integration-test')
   const tasks = createTaskStore({
     storePath: path.join(root, 'tasks-v1.json'),
@@ -222,7 +222,7 @@ test('uses real Cordis and Jobs to persist one exact ACP attempt through settlem
   })
   let runtime
   try {
-    await context.inject(['agents', 'subagents', 'jobs'], ctx => { runtime = ctx })
+    await context.inject(['agents', 'pangeaAcp', 'jobs'], ctx => { runtime = ctx })
     await mkdir(path.join(root, '.agents', 'pangea'), { recursive: true })
     await writeFile(path.join(root, '.agents', 'pangea', 'dsh.md'), '# DSH\n', 'utf8')
     await writeSourceRepository(root, 'repo-one')
@@ -252,12 +252,14 @@ test('uses real Cordis and Jobs to persist one exact ACP attempt through settlem
     })
     const prepared = await tasks.prepareProviderLaunch(created.task_id, 'pangea-opencode')
     const settledTask = new Promise((resolve, reject) => {
-      jobs.onJobDone(async (snapshot, settledOwner) => {
+      jobs.events.subscribe({ owners: 'scope' }, async event => {
+        if (event.type !== 'settled') return
+        const snapshot = event.job
         try {
           const task = await tasks.settleJob({
             jobId: snapshot.id,
             attemptId: prepared.attempt_id,
-            ownerSessionId: settledOwner?.id,
+            ownerSessionId: snapshot.owner,
             jobStartedAt: snapshot.startedAt,
           }, snapshot)
           resolve(task)
@@ -293,12 +295,12 @@ test('uses real Cordis and Jobs to persist one exact ACP attempt through settlem
         attemptId: prepared.attempt_id,
       }),
     })
-    assert.equal(result.job_id, 'subagent-1')
+    assert.match(result.job_id, /^subagent-[0-9a-f]{16}$/)
     assert.equal(result.input.agent_model, 'fixture/default')
     assert.deepEqual(order.slice(0, 2), ['job-bound', 'agent-started'])
     assert.equal(job.ownerSessionId, owner.id)
     assert.equal(Number.isFinite(job.jobStartedAt), true)
-    const settled = await jobs.wait(result.job_id, 1000, owner)
+    const settled = await jobs.wait(result.job_id, 1000, owner.id)
     assert.equal(settled.status, 'completed')
     const persisted = await settledTask
     assert.equal(persisted.run_id, 'run-integration')
@@ -318,15 +320,16 @@ test('uses real Cordis and Jobs to persist one exact ACP attempt through settlem
   }
 })
 
-test('source-first dispatch uses global restrictions while report remains child-scoped', async () => {
+test('source-first dispatch restricts both inherited and local tools to the child allow-list', async () => {
   const { Context } = await importFromAppRoot('@deepseek-ai/cordis/lib/index.js')
   const { ToolRuntime } = await importFromAppRoot('@deepseek-ai/dsh-tools/lib/index.js')
   const { createScope } = await importFromAppRoot('@deepseek-ai/dsh-scope/lib/index.js')
-  const { installReportTool } = await importFromAppRoot('@deepseek-ai/dsh-tool-subagent-report/lib/index.js')
+  const { apply: installRoot } = await importFromAppRoot('@deepseek-ai/dsh-tool-registry-native/lib/index.js')
   const { apply } = await import('../src/report-policy.js')
   const context = new Context()
   context.provide('systemPrompt', { tools() {}, section() { return () => {} } })
   const registry = new ToolRuntime(context)
+  installRoot(context)
   const childKey = {}
   const child = createScope(context, childKey)
   const root = await mkdtemp(path.join(os.tmpdir(), 'pangea-report-registry-'))
@@ -337,24 +340,41 @@ test('source-first dispatch uses global restrictions while report remains child-
   const taskPath = path.join(root, 'planning.json')
   await writeFile(taskPath, JSON.stringify({ run_id: 'run', action_id: 'run:planning', result_path: path.join(root, 'result.json') }))
   const executionEvents = []
-  let dispatch, post, started = 0, bound = 0
+  let dispatch, post, agentCreated, started = 0, bound = 0, boundId
   const owner = { id: 'owner', options: {}, session: { header: { cwd: root } } }
   try {
     apply({ tools: { register(tool) { dispatch = tool }, guard() {} }, systemPrompt: context.systemPrompt,
-      on(name, fn) { if (name === 'tools/post-execute') post = fn },
-      subagents: { async startContinuable(spec) {
+      on(name, fn) {
+        if (name === 'tools/post-execute') post = fn
+        if (name === 'agent/created') agentCreated = fn
+      },
+      subagents: { resolveMaxDepth() { return 2 }, async startActivation(spec) {
         started++
-        for (const name of spec.request.toolFilter.allow) if (name !== 'report') {
-          registry.register({ name, description: name, parameters: {}, output: { schema: { type: 'object', properties: {} }, render() { return [] } }, execute() { return {} } })
-        }
-        assert.throws(() => child.ctx.tools.restrict({ allow: [...spec.request.toolFilter.allow, 'report'] }), /unknown global tool/)
-        child.ctx.tools.restrict(spec.request.toolFilter)
-        installReportTool(child.ctx, { subagents: { reportFrom() {} } }, 'quiet')
-        assert.ok(child.ctx.tools.wireSchemas(childKey).schemas.some(tool => tool.name === 'report'))
-        assert.ok(!registry.wireSchemas().schemas.some(tool => tool.name === 'report'))
-        return { childId: 'original-child' }
-      }, async followup() {} },
-    }, async () => { bound++; return {} }, async (cwd, binding, event) => {
+        assert.equal(spec.childId, boundId, 'the controller binds a stable ID before the activation')
+        const tool = name => ({
+          name, description: name, parameters: { type: 'object', properties: {} },
+          output: { schema: { type: 'object', properties: {} }, render() { return [] } },
+          execute() { return {} },
+        })
+        const allowed = ['pangea_task_open', 'pangea_input_read', 'pangea_source_index', 'pangea_source_read',
+          'pangea_source_search', 'pangea_plan_write', 'pangea_result_write', 'pangea_result_supersede',
+          'pangea_result_read', 'pangea_result_repair', 'pangea_work_finish']
+        for (const name of [...allowed, 'unrelated']) registry.register(tool(name))
+        assert.throws(() => child.ctx.tools.restrict({ allow: [...allowed, 'report'] }), /unknown inherited tool/)
+        agentCreated({ agent: { ctx: child.ctx, id: spec.childId } })
+        child.ctx.tools.register(tool('computer_use'))
+        assert.deepEqual(registry.getAll(childKey).map(item => item.name).sort(), allowed.sort())
+        assert.equal(registry.get('computer_use', childKey), undefined)
+        assert.equal(registry.get('unrelated', childKey), undefined)
+        assert.equal(registry.get('unrelated').name, 'unrelated')
+        return { childId: spec.childId }
+      } },
+    }, async (_cwd, operation, input) => {
+      assert.equal(operation, 'bind')
+      bound++
+      boundId = input.task_id
+      return {}
+    }, async (cwd, binding, event) => {
       // This registry test uses a synthetic Run; execution facts must use the
       // same injected boundary as bind, not launch an unrelated system Python.
       executionEvents.push({ cwd, binding, event })
@@ -364,12 +384,13 @@ test('source-first dispatch uses global restrictions while report remains child-
       actions: [{ action_id: 'run:planning', role: 'planning', action: 'dispatch_agent', task_path: taskPath }] }
     await post({ name: 'pangea_action_next', agent: owner }, { value }, async () => ({ kind: 'accept', value }))
     const result = await dispatch.execute({ action_id: 'run:planning' }, { agent: owner })
-    assert.equal(result.subagent_id, 'original-child')
+    assert.match(result.subagent_id, /^[0-9a-f-]{36}$/)
+    assert.equal(result.subagent_id, boundId)
     assert.equal(result.bound, true)
     assert.equal(started, 1)
     assert.equal(bound, 1)
     assert.match(executionEvents[0].binding.executionId, /^[0-9a-f-]{36}$/)
     assert.deepEqual(executionEvents.map(({ binding: { executionId, ...binding }, ...event }) => ({ ...event, binding })),
-      [{ cwd: root, binding: { dataRoot: root, runId: 'run', actionId: 'run:planning', childId: 'original-child' }, event: 'started' }])
+      [{ cwd: root, binding: { dataRoot: root, runId: 'run', actionId: 'run:planning', childId: boundId }, event: 'started' }])
   } finally { await child.dispose(); await context.fiber.dispose(); await rm(root, { recursive: true, force: true }) }
 })

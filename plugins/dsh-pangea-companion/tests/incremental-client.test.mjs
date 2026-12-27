@@ -111,7 +111,7 @@ async function harness({ selected = parent, tasks = [selected], current = snapsh
   sandbox.window = { dispatchEvent() {}, setInterval, clearInterval, setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout,
     __ModuleLoader__: { load(spec) { exported = spec.factory(name => name === 'react' ? hooks.react : {}) } } }
   vm.runInNewContext(await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'), sandbox)
-  const ctx = { effect(fn) { return fn() }, sessions: { open: async id => openedSessions.push(id) },
+  const ctx = { effect(fn) { return fn() }, uiWorkspace: { openSession: async id => openedSessions.push(id) },
     pangea: { registerPage(page) { pages.push(page) }, selectTask(id) { selectedIds.push(id) }, registerProductSession() {}, openPage() { return true } } }
   exported.apply(ctx)
   function render() {

@@ -18,7 +18,7 @@ after(async () => { await rm(cwd, { recursive: true, force: true }) })
 
 test('discovers through the registered provider in the analysis workspace', async () => {
   const calls = []
-  const runtime = { subagents: { getProvider(id) {
+  const runtime = { pangeaAcp: { getProvider(id) {
     calls.push(id)
     return { async discoverModels(request) {
       calls.push(request.cwd)
@@ -33,7 +33,7 @@ test('discovers through the registered provider in the analysis workspace', asyn
 
 test('timeout cancels the provider probe and reports the cause after cleanup', async () => {
   let disposed = false
-  const runtime = { subagents: { getProvider: () => ({ discoverModels: ({ signal }) => new Promise((resolve, reject) => {
+  const runtime = { pangeaAcp: { getProvider: () => ({ discoverModels: ({ signal }) => new Promise((resolve, reject) => {
     signal.addEventListener('abort', () => { disposed = true; reject(signal.reason) }, { once: true })
   }) }) } }
   await assert.rejects(discoverAgentModels(runtime, { providerId: 'pangea-codeagent', cwd, timeoutMs: 5 }), /读取模型列表超时/)
@@ -41,11 +41,11 @@ test('timeout cancels the provider probe and reports the cause after cleanup', a
 })
 
 test('unsupported runtimes return an actionable error rather than a manual model catalog', async () => {
-  await assert.rejects(discoverAgentModels({ subagents: { getProvider: () => ({}) } }, { providerId: 'pangea-opencode' }), /更新 Desktop/)
+  await assert.rejects(discoverAgentModels({ pangeaAcp: { getProvider: () => ({}) } }, { providerId: 'pangea-opencode' }), /更新 Desktop/)
 })
 
 test('retired Claude Code model discovery fails before querying the runtime', async () => {
-  await assert.rejects(discoverAgentModels({ subagents: { getProvider() { assert.fail('must not load retired provider') } } },
+  await assert.rejects(discoverAgentModels({ pangeaAcp: { getProvider() { assert.fail('must not load retired provider') } } },
     { providerId: 'pangea-claude-code', cwd }), /Claude Code 支持已移除/)
 })
 
@@ -58,7 +58,7 @@ test('the models HTTP action discovers models without reading or saving runtime 
   res.writeHead = value => { status = value }
   res.end = value => { body = JSON.parse(value); res.writableEnded = true }
   await acpSettingsRouteHandler(req, res, { read() { assert.fail('should not read a manual catalog') }, save() { assert.fail('should not save') } }, {
-    subagents: { getProvider: () => ({ async discoverModels(request) {
+    pangeaAcp: { getProvider: () => ({ async discoverModels(request) {
       assert.equal(request.cwd, cwd)
       return { current_model: 'native', models: [{ id: 'native', label: 'Native' }] }
     } }) },
@@ -81,7 +81,7 @@ test('default model must be explicitly advertised; a nonempty list alone cannot 
 
 test('creation requires the current catalogue receipt bound to the runtime, workspace and provider', async () => {
   const provider = { async discoverModels() { return { current_model: 'native', models: [{ id: 'native' }] } } }
-  const runtime = { subagents: { getProvider: () => provider } }
+  const runtime = { pangeaAcp: { getProvider: () => provider } }
   const request = { providerId: 'pangea-nga', cwd, model: '', requireReceipt: true }
   await assert.rejects(requireAgentModel(runtime, request), /模型列表尚未就绪/)
   const catalog = await discoverAgentModels(runtime, request)
@@ -91,13 +91,13 @@ test('creation requires the current catalogue receipt bound to the runtime, work
   for (const altered of [{ catalogId: 'fake' }, { providerId: 'pangea-codeagent' }, { cwd: path.join(cwd, 'other') }]) {
     await assert.rejects(requireAgentModel(runtime, { ...request, catalogId: catalog.catalog_id, ...altered }), /模型列表尚未就绪/)
   }
-  await assert.rejects(requireAgentModel({ subagents: { getProvider: () => provider } }, { ...request, catalogId: catalog.catalog_id }), /模型列表尚未就绪/)
+  await assert.rejects(requireAgentModel({ pangeaAcp: { getProvider: () => provider } }, { ...request, catalogId: catalog.catalog_id }), /模型列表尚未就绪/)
 })
 
 test('new probes invalidate earlier receipts immediately and late completions cannot replace the latest catalogue', async () => {
   const pending = []
   const provider = { discoverModels: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) }
-  const runtime = { subagents: { getProvider: () => provider } }
+  const runtime = { pangeaAcp: { getProvider: () => provider } }
   const request = { providerId: 'pangea-nga', cwd }
   const first = discoverAgentModels(runtime, request)
   pending.shift().resolve({ current_model: 'first', models: [{ id: 'first' }] })
@@ -120,7 +120,7 @@ test('new probes invalidate earlier receipts immediately and late completions ca
 
 test('replacing a registered runtime provider invalidates its previous model receipt', async () => {
   let provider = { async discoverModels() { return { current_model: 'native', models: [{ id: 'native' }] } } }
-  const runtime = { subagents: { getProvider: () => provider } }
+  const runtime = { pangeaAcp: { getProvider: () => provider } }
   const request = { providerId: 'pangea-nga', cwd }
   const catalog = await discoverAgentModels(runtime, request)
   provider = { ...provider }

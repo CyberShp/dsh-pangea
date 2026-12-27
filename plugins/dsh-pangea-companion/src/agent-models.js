@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { LaunchLogStore, diagnosticText } from './launch-log.js'
-import { acpProviderOption, runtimeService } from './workbench-api.js'
+import { acpProviderOption } from './workbench-api.js'
+import { acpService } from './acp-runtime.js'
 import { workspaceRoot } from './pangea-api.js'
 
 // Receipts belong to the actual runtime service and workspace. A refreshed or
@@ -10,9 +11,7 @@ const catalogs = new WeakMap()
 // Cordis wraps a Service in a new traceable Proxy on each ctx access. Its
 // documented original symbol exposes the stable service identity.
 const original = value => value?.[Symbol.for('cordis.original')] ?? value
-function catalogEntry(runtime, providerId, cwd) {
-  const service = runtimeService(runtime, 'subagents')
-  if (!service) throw new Error('外部 Agent 运行时不可用，请重新启动 Desktop')
+function catalogEntry(service, providerId, cwd) {
   const owner = original(service)
   let entries = catalogs.get(owner)
   if (!entries) { entries = new Map(); catalogs.set(owner, entries) }
@@ -44,9 +43,11 @@ export function resolveAgentModel(catalog, requestedModel) {
 
 export async function requireAgentModel(runtime, { providerId, cwd, model, catalogId, requireReceipt = false }) {
   requireExternalAnalysisProvider(providerId)
-  const provider = runtimeService(runtime, 'subagents')?.getProvider?.(providerId)
+  const service = acpService(runtime)
+  if (!service) throw new Error('外部 Agent 服务不可用，请检查 dsh-pangea-acp 插件')
+  const provider = service.getProvider?.(providerId)
   if (!provider) throw new Error(`ACP Provider 未注册：${providerId}`)
-  const { entries, key } = catalogEntry(runtime, providerId, cwd)
+  const { entries, key } = catalogEntry(service, providerId, cwd)
   let entry = entries.get(key)
   if (requireReceipt) {
     if (!catalogId || entry?.status !== 'ready' || entry.provider !== original(provider) || entry.catalog.catalog_id !== catalogId) {
@@ -69,9 +70,11 @@ export async function requireAgentModel(runtime, { providerId, cwd, model, catal
 // task, Run, manual catalog or internal API credentials are involved.
 export async function discoverAgentModels(runtime, { providerId, cwd, signal, timeoutMs = 40000 }) {
   if (!acpProviderOption(providerId)) throw new Error(`未知的执行 Agent：${providerId}`)
-  const provider = runtimeService(runtime, 'subagents')?.getProvider?.(providerId)
+  const service = acpService(runtime)
+  if (!service) throw new Error('外部 Agent 服务不可用，请检查 dsh-pangea-acp 插件')
+  const provider = service.getProvider?.(providerId)
   if (!provider?.discoverModels) throw new Error('当前 Agent 运行时不支持读取模型列表，请更新 Desktop')
-  const { entries, key } = catalogEntry(runtime, providerId, cwd)
+  const { entries, key } = catalogEntry(service, providerId, cwd)
   let complete
   const completion = new Promise(resolve => { complete = resolve })
   const entry = { status: 'loading', catalog: null, provider: original(provider), completion }

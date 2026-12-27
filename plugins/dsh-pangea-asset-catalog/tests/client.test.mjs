@@ -50,7 +50,7 @@ test('registers a PANGEA-owned asset management page', async () => {
     pangea: { registerPage(page) { pages.push(page); return () => {} } },
     effect(factory) { return factory() },
   })
-  assert.deepEqual(Array.from(exported.inject), ['pangea', 'sessions'])
+  assert.deepEqual(Array.from(exported.inject), ['pangea', 'sessions', 'uiWorkspace'])
   assert.equal(pages.length, 1)
   assert.equal(pages[0].id, 'assets')
   assert.equal(pages[0].title(), '资产管理')
@@ -110,9 +110,9 @@ test('opens a real extraction session once DSH lists it', async () => {
       getSnapshot() { return { byId: { 'session-1': {} } } },
       subscribe() { throw new Error('session is already visible') },
     },
-    open(id) { opened.push(id) },
   }
-  await exported.openAnalysisSession(sessions, 'session-1')
+  const uiWorkspace = { openSession(id) { opened.push(id) } }
+  await exported.openAnalysisSession({ sessions, uiWorkspace }, 'session-1')
   assert.deepEqual(opened, ['session-1'])
 })
 

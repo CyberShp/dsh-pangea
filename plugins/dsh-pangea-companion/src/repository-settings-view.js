@@ -84,12 +84,12 @@ export function createRepositorySettings(React) {
     }
     const pickDirectory = async key => {
       try {
-        const picked = await globalThis.window?.dshDesktopDirectoryPicker?.pick?.({ purpose: 'repository' })
+        const picked = await globalThis.window?.__DSH_DIRECTORY_PICKER__?.pick?.({ purpose: 'repository' })
         if (picked) setForm(previous => ({ ...previous, [key]: picked }))
       } catch (error) { setIsError(true); setMessage(error?.message || '目录选择失败') }
     }
     const field = (label, key, withPicker = false) => h('label', { className: 'pangea-repo-field' }, h('span', null, label),
-      withPicker && globalThis.window?.dshDesktopDirectoryPicker?.pick
+      withPicker && globalThis.window?.__DSH_DIRECTORY_PICKER__?.pick
         ? h('div', { className: 'pangea-repo-input-row' },
           h('input', { 'aria-label': label, value: form[key] || '', disabled: busy, onChange: event => setForm({ ...form, [key]: event.target.value }) }),
           h('button', { type: 'button', className: 'btn', disabled: busy, onClick: () => { void pickDirectory(key) } }, '选择目录'))

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createSourceFirstAcpRun, workerContinuationPrompt, workerPrompt } from '../src/source-first-acp.js'
+import { createSourceFirstAcpRun, stopSourceFirstAcpRun, workerContinuationPrompt, workerPrompt } from '../src/source-first-acp.js'
+import { stopAnalysisRun } from '../src/workbench-api.js'
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
@@ -186,7 +187,7 @@ for (const stage of ['independent_review', 'comparison_review', 'targeted_closur
     const runId = `${stage}-${action}`, controller = new AbortController(), calls = []
     const run = createSourceFirstAcpRun({ providerId: 'pangea-nga', cwd: '/work', dataRoot: testDataRoot, runId, signal: controller.signal,
       runner: async ({ args }) => { calls.push(args); return { run_id: runId, actions: [{ action_id: 'blocked', action, stage, task_id: action === 'continue_agent' ? 'original' : null }] } },
-      subagents: { start: async () => assert.fail('removed review must not consume tokens') } })
+      pangeaAcp: { start: async () => assert.fail('removed review must not consume tokens') } })
     try { await assert.rejects(run.result, { code: 'MODEL_REVIEW_DISABLED' }); assert.ok(calls.every(args => args[1] === 'next')) }
     finally { controller.abort(); await run.dispose() }
   })
@@ -209,7 +210,7 @@ for (const failureMode of ['throw', 'diagnostic', 'completed-with-error', 'event
         if (args[1] === 'settle') assert.fail('transport failure must not settle an empty result')
         return {}
       },
-      subagents: { start: async (_provider, request) => {
+      pangeaAcp: { start: async (_provider, request) => {
         created++
         return { id: `${runId}-original`, remoteSessionId: `${runId}-remote`, result: Promise.resolve({ stopReason: 'completed' }), dispose: async () => {},
           // The real driver reports zero calls and clears errorSummary at the next prompt.
@@ -273,7 +274,7 @@ for (const scenario of ['throw', 'diagnostic', 'event-only', 'unclosed-tools', '
         }
         return {}
       },
-      subagents: { start: async (_provider, request) => ({ id: `${runId}-original`, remoteSessionId: `${runId}-remote`,
+      pangeaAcp: { start: async (_provider, request) => ({ id: `${runId}-original`, remoteSessionId: `${runId}-remote`,
         result: Promise.resolve({ stopReason: 'completed' }), dispose: async () => {},
         ...(scenario === 'no-proof' ? {} : { stopExecution: async () => { fenced = true; return { confirmed: scenario !== 'rejected-proof', processTreeStopped: scenario !== 'rejected-proof' } } }),
         readDiagnostics: () => ({ toolCalls: prompts ? 1 : 0, activeToolCount: scenario === 'unclosed-tools' && prompts ? 1 : 0, processExited: fenced }),
@@ -323,7 +324,7 @@ test('ACP output polling emits only new worker text, with no idle session labels
         if (args[1] === 'settle') finished = true
         return {}
       },
-      subagents: { start: async () => ({ id: '236a6dd4-37db-4aff-8a0f-273b45a7e00e', result: Promise.resolve({ stopReason: 'completed' }),
+      pangeaAcp: { start: async () => ({ id: '236a6dd4-37db-4aff-8a0f-273b45a7e00e', result: Promise.resolve({ stopReason: 'completed' }),
         continuePrompt: async () => { enteredTurn(); await turn; return { stopReason: 'completed' } },
         readOutput: () => { const output = pendingOutput; pendingOutput = ''; return output }, dispose: async () => {},
       }) },
@@ -370,7 +371,7 @@ test('planning soft budget warns without cancelling, replacing, or repeating the
         actions: finished ? [] : [{ action_id: 'planning', role: 'planning', stage: 'unit_planning', action: 'dispatch_agent' }] }
       if (args[1] === 'settle') finished = true
       return {}
-    }, subagents: { start: async (_provider, request) => {
+    }, pangeaAcp: { start: async (_provider, request) => {
       creations++
       return { id: 'planner', remoteSessionId: 'remote-planner', result: Promise.resolve({ stopReason: 'completed' }),
         readDiagnostics: () => ({ model: null, firstEventMs: 3, toolCalls: savedPlans, messageChunks: 0,
@@ -413,7 +414,7 @@ test('cancellation while recording request start does not dispatch a prompt', as
     onEvent: async event => { events.push(event); if (event.stage === 'source_first_acp_request' && event.status === 'start') controller.abort(new Error('stop while logging')) },
     runner: async ({ args }) => args[1] === 'next' ? { run_id: 'timing-cancel', actions: [
       { action_id: 'planning', action: 'dispatch_agent', role: 'planning', stage: 'unit_planning' }] } : { task: {} },
-    subagents: { start: async () => ({ id: 'cancel-planner', result: Promise.resolve({ stopReason: 'completed' }),
+    pangeaAcp: { start: async () => ({ id: 'cancel-planner', result: Promise.resolve({ stopReason: 'completed' }),
       readDiagnostics: () => ({ firstEventMs: 999 }),
       continuePrompt: async () => { prompts++; return { stopReason: 'completed' } }, dispose: async () => {} }) } })
   try {
@@ -442,9 +443,9 @@ for (const providerId of ['pangea-codeagent', 'pangea-nga', 'pangea-opencode']) 
     }
     const run = createSourceFirstAcpRun({ providerId, agentModel: 'selected/model', parent: {}, cwd: '/work', dataRoot: testDataRoot, runId: providerId,
       signal: new AbortController().signal, runner, onEvent: async event => events.push(event),
-      subagents: { start: async (provider, request) => {
+      pangeaAcp: { start: async (provider, request) => {
         assert.equal(provider, providerId); assert.equal(request.agentOptions.model, 'selected/model')
-        assert.equal(request.pangeaCliWorker, true)
+        assert.equal('pangeaCliWorker' in request, false)
         assert.ok(path.isAbsolute(request.scratchDirectory))
         scratches.push(request.scratchDirectory)
         const id = `worker-${++created}`
@@ -537,7 +538,7 @@ test('malformed output returns to the same worker and attention does not fabrica
       if (args[1] === 'settle') return { attention_required: ++attempts === 2, validation: { status: 'invalid', recoverable: true } }
       return {}
     },
-    subagents: { start: async () => { creations++; return { id: 'original', result: Promise.resolve({ stopReason: 'completed' }),
+    pangeaAcp: { start: async () => { creations++; return { id: 'original', result: Promise.resolve({ stopReason: 'completed' }),
       continuePrompt: async value => { prompts.push(value[0].text); return { stopReason: 'completed' } }, dispose: async () => {} } } } })
   const result = await run.result
   assert.equal(creations, 1); assert.equal(prompts.length, 2)
@@ -567,7 +568,7 @@ for (const toolsOnFormalTurn of [0, 1]) {
         if (args[1] === 'settle') settled++
         return {}
       },
-      subagents: { start: async (provider, request) => {
+      pangeaAcp: { start: async (provider, request) => {
         handshake = request.prompt[0].text
         return { id: 'reviewer', result: Promise.resolve({ stopReason: 'completed' }), readDiagnostics: () => ({ toolCalls }),
           continuePrompt: async value => { prompts.push(value[0].text); if (prompts.length === 1) toolCalls += toolsOnFormalTurn; return { stopReason: 'completed' } },
@@ -583,11 +584,9 @@ for (const toolsOnFormalTurn of [0, 1]) {
   })
 }
 
-// Preserve the closure-budget interruption specification while model-review routing is paused.
 for (const interruption of ['cancel', 'budget']) {
-  const interruptionTest = interruption === 'budget' ? test.skip : test
   for (const phase of ['before-directive', 'during-directive']) {
-    interruptionTest(`zero-tool recovery ${interruption} ${phase} keeps the original session and never settles`, { timeout: 15000 }, async t => {
+    test(`zero-tool recovery ${interruption} ${phase} keeps the original session and never settles`, { timeout: 15000 }, async t => {
       const root = await mkdtemp(path.join(tmpdir(), 'pangea-zero-tool-'))
       const runId = 'zero-tool-interruption', controller = new AbortController()
       const bindingPath = path.join(root, 'runs', runId, 'acp-workers.json')
@@ -637,14 +636,14 @@ for (const interruption of ['cancel', 'budget']) {
           },
           runner: async ({ args }) => {
             if (args[0] === 'task-open') return { task: {} }
-            if (args[1] === 'next') return { run_id: runId, lifecycle_status: 'running', actions: paused ? [] : [{
+            if (args[1] === 'next') return { run_id: runId, workflow_version: 'source-first-v1', review_policy: 'enabled', lifecycle_status: 'running', actions: paused ? [] : [{
               action_id: 'original-action', role: interruption === 'budget' ? 'closure' : 'analysis',
               stage: interruption === 'budget' ? 'targeted_closure' : 'unit_analysis', action: 'continue_agent', task_id: 'original' }] }
             if (args[1] === 'execution' && args.includes('paused')) paused = true
             if (args[1] === 'settle') settlements++
             return {}
           },
-          subagents: { start: async (_provider, request) => {
+          pangeaAcp: { start: async (_provider, request) => {
             starts++
             assert.deepEqual(request.resume, { taskId: 'original', remoteSessionId: 'remote-original' })
             return { id: 'original', remoteSessionId: 'remote-original', readDiagnostics: () => ({ toolCalls: 0 }),
@@ -709,7 +708,7 @@ test('missing original reviewer never spawns a replacement', async () => {
   const controller = new AbortController()
   const run = createSourceFirstAcpRun({ providerId: 'pangea-codeagent', cwd: '/work', dataRoot: testDataRoot, runId: 'missing-reviewer', signal: controller.signal,
     runner: async () => ({ run_id: 'missing-reviewer', actions: [{ action: 'continue_agent', action_id: 'comparison', task_id: 'original-reviewer' }] }),
-    subagents: { start: async () => assert.fail('must not replace reviewer') } })
+    pangeaAcp: { start: async () => assert.fail('must not replace reviewer') } })
   await assert.rejects(run.result, /原 worker 会话不可续接/)
   controller.abort(); await run.dispose()
 })
@@ -735,7 +734,7 @@ for (const [mode, closure, fileCount = 1] of [['depth', false], ['speed', false]
     let unitId
     run = createSourceFirstAcpRun({ providerId: 'pangea-codeagent', parent: {}, cwd, dataRoot: created.data_root, runId: created.run_id,
       signal: controller.signal, runner: runPangea, onEvent: e => hostEvents.push(e),
-      subagents: { start: async (_provider, request) => {
+      pangeaAcp: { start: async (_provider, request) => {
         await mkdir(request.scratchDirectory, { recursive: true })
         const id = `real-cli-worker-${++count}`
         return { id, result: Promise.resolve({ stopReason: 'completed' }), dispose: async () => {},
@@ -832,9 +831,9 @@ for (const contextError of [false, true]) test(`a ${contextError ? 'context-limi
       if (args[1] === 'bind') { taskId = args.at(-1); return {} }
       if (args[1] === 'settle') complete = true
       return {}
-    }, subagents: { start: async (_provider, request) => {
+    }, pangeaAcp: { start: async (_provider, request) => {
       starts++
-      assert.equal(request.pangeaCliWorker, true)
+      assert.equal('pangeaCliWorker' in request, false)
       scratchDirectories.push(request.scratchDirectory)
       if (starts === 2) assert.deepEqual(request.resume, { taskId: 'original', remoteSessionId: 'remote-original' })
       else assert.equal(request.resume, undefined)
@@ -883,9 +882,9 @@ for (const hasPromptMarker of [false, true]) test(`a persisted worker ${hasPromp
         { action_id: 'old:a', role: 'analysis', stage: 'unit_analysis', action: 'continue_agent', task_id: 'original' }] }
       if (args[1] === 'settle') complete = true
       return {}
-    }, subagents: { start: async (_provider, request) => {
+    }, pangeaAcp: { start: async (_provider, request) => {
       const saved = JSON.parse(await readFile(bindingPath, 'utf8'))
-      assert.equal(request.pangeaCliWorker, true)
+      assert.equal('pangeaCliWorker' in request, false)
       assert.deepEqual(request.resume, { taskId: 'original', remoteSessionId: 'remote' })
       assert.equal(request.scratchDirectory, saved.workers.original.scratchDirectory)
       directories.push(request.scratchDirectory)
@@ -936,7 +935,7 @@ test('four analysis workers overlap, refill a free slot, and settle out of order
       if (args[1] === 'next') return { run_id: 'parallel', lifecycle_status: done.size === 6 ? 'complete' : 'running', actions: actions.filter(a => !done.has(a.action_id)) }
       if (args[1] === 'settle') done.add(args[args.indexOf('--action-id') + 1])
       return {}
-    }, subagents: { start: async () => {
+    }, pangeaAcp: { start: async () => {
       const id = `parallel-worker-${++created}`
       return { id, result: Promise.resolve({ stopReason: 'completed' }), dispose: async () => {}, continuePrompt: async prompt => {
         const binding = JSON.parse(prompt[0].text.split('\n').find(line => line.startsWith('每次 CLI')).split('：').slice(1).join('：'))
@@ -977,7 +976,7 @@ test('a failed unit stops new dispatch while other running units keep their comp
         if (args[1] === 'next') return { run_id: 'failure', actions }
         if (args[1] === 'settle') settled.push(args[args.indexOf('--action-id') + 1])
         return {}
-      }, subagents: { start: async () => {
+      }, pangeaAcp: { start: async () => {
         const number = created++, id = `worker-${number}`
         return { id, remoteSessionId: `remote-${number}`, result: Promise.resolve({ stopReason: 'completed' }), dispose: async () => disposed.push(id),
           continuePrompt: async () => {
@@ -1008,7 +1007,7 @@ test('paused run disposal closes its owned process tree, retains remote identity
     runId: 'cleanup', signal: controller.signal,
     runner: async ({ args }) => args[1] === 'next' ? { run_id: 'cleanup', lifecycle_status: 'running', actions: [
       { action_id: 'cleanup:planning', action: 'dispatch_agent', role: 'planning', stage: 'unit_planning' }] } : {},
-    subagents: { start: async () => ({ id: 'owned', remoteSessionId: 'remote-owned', result: Promise.resolve({ stopReason: 'completed' }),
+    pangeaAcp: { start: async () => ({ id: 'owned', remoteSessionId: 'remote-owned', result: Promise.resolve({ stopReason: 'completed' }),
       continuePrompt: async () => { throw new Error('input too long') }, dispose: async () => { disposed++ },
       quiesceForRecovery: async () => { quiesced++; return { confirmed: true, processTreeStopped: true } } }) } })
   try {
@@ -1041,8 +1040,7 @@ test('workers can discover direct and budget-deferred tool reference indexes on 
   assert.doesNotMatch(workerPrompt({ action: {}, opened: { task: {} }, cwd: '/fixture' }), /本 Run 具有测试工具参考/)
 })
 
-// Retained review execution specifications; disabled while model-review routing is paused.
-test.skip('zero-tool recovery in blind and comparison review preserves one original reviewer', async () => {
+test('zero-tool recovery in blind and comparison review preserves one original reviewer', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'pangea-zero-tool-reviewer-'))
   const controller = new AbortController(), runId = 'zero-tool-reviewer'
   let stage = 0, starts = 0, toolCalls = 0
@@ -1051,14 +1049,14 @@ test.skip('zero-tool recovery in blind and comparison review preserves one origi
     parent: {}, signal: controller.signal,
     runner: async ({ args }) => {
       if (args[0] === 'task-open') return { task: { version_set_id: 'version' } }
-      if (args[1] === 'next') return { run_id: runId, lifecycle_status: stage === 2 ? 'complete' : 'running', actions: stage === 2 ? [] : [{
+      if (args[1] === 'next') return { run_id: runId, workflow_version: 'source-first-v1', review_policy: 'enabled', lifecycle_status: stage === 2 ? 'complete' : 'running', actions: stage === 2 ? [] : [{
         action_id: `review:${stage}`, role: 'review', stage: stage ? 'comparison_review' : 'independent_review',
         action: stage ? 'continue_agent' : 'dispatch_agent', ...(stage ? { task_id: 'original' } : {}) }] }
       if (args[1] === 'bind') bound.push(args.at(-1))
       if (args[1] === 'settle') stage++
       return {}
     },
-    subagents: { start: async () => {
+    pangeaAcp: { start: async () => {
       starts++
       return { id: 'original', remoteSessionId: 'remote-original', result: Promise.resolve({ stopReason: 'completed' }),
         readDiagnostics: () => ({ toolCalls }), dispose: async () => {},
@@ -1070,7 +1068,11 @@ test.skip('zero-tool recovery in blind and comparison review preserves one origi
     assert.equal(stage, 2)
     assert.equal(prompts.length, 4)
     assert.ok(bound.every(id => id === 'original'))
+    assert.match(prompts[0], /独立盲审/)
     assert.match(prompts[0], /independent_review/)
+    assert.doesNotMatch(prompts[0], /审核暂不执行|review-decide/)
+    assert.doesNotMatch(prompts[2], /审核暂不执行/)
+    assert.match(prompts[2], /review-decide/)
     assert.match(prompts[2], /comparison_review/)
     assert.equal(prompts[1], prompts[3])
     const saved = JSON.parse(await readFile(path.join(root, 'runs', runId, 'acp-workers.json'), 'utf8'))
@@ -1078,16 +1080,16 @@ test.skip('zero-tool recovery in blind and comparison review preserves one origi
   } finally { controller.abort(); await run.dispose(); await rm(root, { recursive: true, force: true }) }
 })
 
-test.skip('closure budget pauses only its original worker, other units complete, explicit continuation restores it', { timeout: 15000 }, async () => {
+test('closure budget pauses only its original worker, other units complete, explicit continuation restores it', { timeout: 15000 }, async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'closure-budget-'))
   const runId = 'closure-budget', controller = new AbortController()
-  const actions = Array.from({ length: 4 }, (_, i) => ({ action_id: `${runId}:${i}`, role: 'closure', stage: 'targeted_closure', action: 'continue_agent', task_id: `original-${i}` }))
+  const actions = Array.from({ length: 5 }, (_, i) => ({ action_id: `${runId}:${i}`, role: 'closure', stage: 'targeted_closure', action: 'continue_agent', task_id: `original-${i}` }))
   const bindings = Object.fromEntries(actions.map((a, i) => [a.task_id, { providerId: 'pangea-nga', remoteSessionId: `remote-${i}`, quiescent: true }]))
   await mkdir(path.join(root, 'runs', runId), { recursive: true })
   await writeFile(path.join(root, 'runs', runId, 'acp-workers.json'), JSON.stringify({ runId, workers: bindings }))
   const done = new Set(), paused = new Set(), resumed = [], events = []
   let active = 0, peak = 0, allowSlow = false
-  const firstWaveIds = new Set(actions.slice(0, 3).map(action => action.task_id))
+  const firstWaveIds = new Set(actions.slice(0, 4).map(action => action.task_id))
   const firstWaveEntered = new Set()
   let releaseFirstWave
   const firstWaveReady = new Promise(resolve => { releaseFirstWave = resolve })
@@ -1096,14 +1098,14 @@ test.skip('closure budget pauses only its original worker, other units complete,
     runner: async ({ args }) => {
       const id = args[args.indexOf('--action-id') + 1]
       if (args[0] === 'task-open') return { task: {} }
-      if (args[1] === 'next') return { run_id: runId, lifecycle_status: done.size === 4 ? 'complete' : 'running', attention_required: paused.size > 0, actions: actions.filter(a => !done.has(a.action_id) && !paused.has(a.action_id)) }
+      if (args[1] === 'next') return { run_id: runId, workflow_version: 'source-first-v1', review_policy: 'enabled', lifecycle_status: done.size === 5 ? 'complete' : 'running', attention_required: paused.size > 0, actions: actions.filter(a => !done.has(a.action_id) && !paused.has(a.action_id)) }
       if (args[1] === 'execution') { events.push([id, args[args.indexOf('--event') + 1]]); if (args.includes('paused')) paused.add(id) }
       if (args[1] === 'settle') done.add(id)
       return {}
-    }, subagents: { start: async (_provider, request) => {
+    }, pangeaAcp: { start: async (_provider, request) => {
       resumed.push(request.resume)
       const id = request.resume.taskId
-      if (id === 'original-3') assert.ok(done.size + paused.size > 0, 'fourth worker waits for a free slot')
+      if (id === 'original-4') assert.ok(done.size + paused.size > 0, 'fifth worker waits for a free slot')
       let running = false
       return { id, remoteSessionId: request.resume.remoteSessionId,
         dispose: async () => { if (running) { active--; running = false } },
@@ -1111,7 +1113,7 @@ test.skip('closure budget pauses only its original worker, other units complete,
           running = true; active++; peak = Math.max(peak, active)
           // Binding and event persistence precede each prompt and can take
           // longer than a fast fake turn, especially on Windows. Hold the
-          // initial wave until all three prompts enter instead of assuming
+          // initial wave until all four prompts enter instead of assuming
           // their startup I/O fits inside a five-millisecond overlap window.
           if (!allowSlow && firstWaveIds.has(id)) {
             firstWaveEntered.add(id)
@@ -1128,14 +1130,14 @@ test.skip('closure budget pauses only its original worker, other units complete,
     run = createSourceFirstAcpRun(options)
     assert.equal((await run.result).attentionRequired, true)
     assert.deepEqual([...firstWaveEntered].sort(), [...firstWaveIds].sort())
-    assert.equal(peak, 3)
-    assert.equal(done.size, 3)
+    assert.equal(peak, 4)
+    assert.equal(done.size, 4)
     assert.deepEqual([...paused], [`${runId}:0`])
     assert.equal(events.filter(([, event]) => event === 'paused').length, 1)
     allowSlow = true; paused.clear() // Simulates the explicit runs resume command, tested against Python separately.
     run = createSourceFirstAcpRun(options)
     assert.equal((await run.result).attentionRequired, false)
-    assert.equal(done.size, 4)
+    assert.equal(done.size, 5)
     assert.deepEqual(resumed.at(-1), { taskId: 'original-0', remoteSessionId: 'remote-0' })
   } finally {
     releaseFirstWave() // Also release waiting fake turns when an assertion fails.
@@ -1146,7 +1148,55 @@ test.skip('closure budget pauses only its original worker, other units complete,
   }
 })
 
-test.skip('closure allows one mechanical repair then pauses instead of looping', async () => {
+test('ACP recovery preserves the frozen extension selection while only sending current grants', async () => {
+  const runId = 'extension-resume', providerId = 'pangea-opencode'
+  const file = path.join(testDataRoot, 'runs', runId, 'acp-workers.json')
+  const original = ['a'.repeat(64), 'b'.repeat(64)]
+  const addedLater = 'c'.repeat(64)
+  await mkdir(path.dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify({ runId, extensionSelection: original, workers: {
+    original: { providerId, remoteSessionId: 'remote', quiescent: true },
+  } }))
+  for (const available of [[], [original[1]], original]) {
+    const events = [], prompts = [], requests = []
+    let settled = false, handle
+    const run = createSourceFirstAcpRun({
+      providerId, runId, dataRoot: testDataRoot, cwd: testDataRoot, parent: {}, signal: new AbortController().signal,
+      onEvent: event => events.push(event),
+      runtime: { pangeaAcpPolicy: { prepareAnalysisExtensions(saved) {
+        assert.deepEqual(saved, original)
+        const selection = [...available, addedLater].filter(id => saved.includes(id))
+        handle = Object.freeze({ selection, prompt: selection.length ? 'fixture-authorized-extensions' : '' })
+        return handle
+      } } },
+      runner: async ({ args }) => {
+        if (args[0] === 'task-open') return { task: {} }
+        if (args[1] === 'next') return { run_id: runId, lifecycle_status: 'running', actions: settled ? [] : [
+          { action_id: 'analysis', task_id: 'original', role: 'analysis', stage: 'unit_analysis', action: 'continue_agent' },
+        ] }
+        if (args[1] === 'settle') settled = true
+        return {}
+      },
+      pangeaAcp: { start: async (_, request) => {
+        requests.push(request)
+        return { id: 'original', remoteSessionId: 'remote', dispose: async () => {},
+          continuePrompt: async value => { prompts.push(value[0].text); return { stopReason: 'completed' } } }
+      } },
+    })
+    try { await run.result } finally { await run.dispose() }
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].pangeaAnalysis, available.length ? handle : undefined)
+    assert.deepEqual(handle.selection, available)
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).extensionSelection, original)
+    const missing = original.length - available.length
+    assert.equal(events.filter(e => e.message?.includes('扩展未加载')).length, missing ? 1 : 0)
+    assert.equal(prompts[0].includes('扩展未加载'), Boolean(missing))
+    assert.equal(prompts[0].includes('fixture-authorized-extensions'), Boolean(available.length))
+    for (const id of [...original, addedLater]) assert.ok(!JSON.stringify([events, prompts]).includes(id))
+  }
+})
+
+test('closure allows one mechanical repair then pauses instead of looping', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'closure-repairs-'))
   const runId = 'repair-limit', controller = new AbortController()
   let turns = 0, repairs = 0, paused = false
@@ -1155,17 +1205,129 @@ test.skip('closure allows one mechanical repair then pauses instead of looping',
   const run = createSourceFirstAcpRun({ providerId: 'pangea-nga', cwd: root, dataRoot: root, runId, parent: {}, signal: controller.signal,
     runner: async ({ args }) => {
       if (args[0] === 'task-open') return { task: {} }
-      if (args[1] === 'next') return { run_id: runId, lifecycle_status: 'running', attention_required: paused, actions: paused ? [] : [{ action_id: 'closure', task_id: 'original', role: 'closure', stage: 'targeted_closure', action: 'continue_agent', ...(repairs ? { pending_repair: { reason: 'completion missing' } } : {}) }] }
+      if (args[1] === 'next') return { run_id: runId, workflow_version: 'source-first-v1', review_policy: 'enabled', lifecycle_status: 'running', attention_required: paused, actions: paused ? [] : [{ action_id: 'closure', task_id: 'original', role: 'closure', stage: 'targeted_closure', action: 'continue_agent', ...(repairs ? { pending_repair: { reason: 'completion missing' } } : {}) }] }
       if (args[1] === 'settle') { repairs++; return { validation: { status: 'incomplete' } } }
       if (args[1] === 'execution' && args.includes('paused')) paused = true
       return {}
-    }, subagents: { start: async () => ({ id: 'original', remoteSessionId: 'remote', dispose: async () => {}, continuePrompt: async () => { turns++; return { stopReason: 'completed' } } }) } })
+    }, pangeaAcp: { start: async () => ({ id: 'original', remoteSessionId: 'remote', dispose: async () => {}, continuePrompt: async () => { turns++; return { stopReason: 'completed' } } }) } })
   try {
     assert.equal((await run.result).attentionRequired, true)
     assert.equal(turns, 2)
     assert.equal(repairs, 2)
   } finally { controller.abort(); await run.dispose(); await rm(root, { recursive: true, force: true }) }
 })
+for (const order of ['graph-first', 'tree-first', 'superseded', 'mismatch', 'legacy', 'no-proof']) {
+  test(`parallel stop records only paired Graph and process-tree acknowledgements (${order})`, { timeout: 10000 }, async () => {
+    const cwd = await mkdtemp(path.join(testDataRoot, 'stop-'))
+    await mkdir(path.join(cwd, '.agents/pangea'), { recursive: true })
+    await writeFile(path.join(cwd, '.agents/pangea/dsh.md'), 'fixture')
+    const dataRoot = path.join(cwd, 'pangea-data'), runId = 'stop-run'
+    const controller = new AbortController()
+    const store = new AgentSessionStore({ dataRoot, runId })
+    const ready = Promise.withResolvers(), turn = Promise.withResolvers(), reply = Promise.withResolvers()
+    const expected = [], started = new Set()
+    const options = { dataRoot, runId, cwd, providerId: 'pangea-opencode', signal: controller.signal,
+      runner: async ({ args }) => {
+        if (args[1] === 'next') return { run_id: runId, actions: ['a', 'b'].map(action_id =>
+          ({ action_id, action: 'dispatch_agent', role: 'analysis', stage: 'unit_analysis' })) }
+        if (args[0] === 'task-open') return { task: {} }
+        if (args[1] === 'execution') {
+          const field = name => args[args.indexOf(name) + 1]
+          assert.equal(field('--event'), 'started')
+          expected.push({ action_id: field('--action-id'), task_id: field('--task-id'),
+            execution_id: field('--execution-id'), execution_finished_at_ms: Date.now() + 10 })
+        }
+        return {}
+      },
+      pangeaAcp: { start: async (_, request) => {
+        const id = 'worker-' + request.label.at(-1)
+        return { id, remoteSessionId: 'remote-' + id, result: Promise.resolve({ stopReason: 'completed' }),
+          continuePrompt() { started.add(id); if (started.size === 2) ready.resolve(); return turn.promise },
+          ...(order === 'no-proof' ? { dispose: async () => {} } :
+            { stopExecution: async () => ({ confirmed: true, processTreeStopped: true }) }) }
+      } } }
+    const run = createSourceFirstAcpRun(options)
+    const ended = run.result.catch(() => {})
+    const pauses = async () => (await store.timeline()).lanes.flatMap(l => l.segments.filter(s => s.status === 'paused'))
+    try {
+      await Promise.race([ready.promise, run.result])
+      assert.equal(expected.length, 2)
+      const stop = stopAnalysisRun({ cwd, runId, runner: () => reply.promise })
+      const send = () => reply.resolve({ run_id: runId, lifecycle_status: 'stopped', workflow_version: 'source-first-v1',
+        ...(order === 'legacy' ? {} : { paused_executions: order === 'mismatch'
+          ? [{ ...expected[0], action_id: expected[1].action_id }, { ...expected[1], execution_id: 'stale' }]
+          : [...expected, ...expected] }) })
+      const delayed = order === 'tree-first' || order === 'superseded'
+      if (!delayed) { send(); await stop }
+      assert.deepEqual(await pauses(), [])
+      assert.equal(await stopSourceFirstAcpRun(options), true)
+      if (delayed) {
+        assert.deepEqual(await pauses(), [])
+        const replacement = order === 'superseded' && createSourceFirstAcpRun({ ...options,
+          runner: async () => ({ run_id: runId, lifecycle_status: 'complete', actions: [] }) })
+        try {
+          if (replacement) await replacement.result
+          send(); await stop
+        } finally { if (replacement) await replacement.dispose() }
+      }
+      const ok = ['graph-first', 'tree-first'].includes(order)
+      assert.equal((await pauses()).length, ok ? 2 : 0)
+      for (const item of (await store.list()).items) {
+        const page = await store.read(item.session_id)
+        const found = page.events.filter(e => e.execution_event === 'paused')
+        assert.equal(found.length, ok ? 1 : 0)
+        if (ok) {
+          const boundary = expected.find(x => x.task_id === item.agent_session_id)
+          assert.equal(found[0].execution_id, boundary.execution_id)
+          assert.equal(found[0].at_ms, boundary.execution_finished_at_ms)
+          assert.equal(found[0].process_tree_stopped, true)
+        }
+      }
+    } finally {
+      controller.abort(); turn.resolve({ stopReason: 'aborted' }); reply.resolve({})
+      await ended; await run.dispose()
+    }
+  })
+}
+
+test('real Graph stop reaches the original timeline with a confirmed worker tree', {
+  skip: !process.env.PANGEA_INTEGRATION_RUNTIME && 'Requires the staged Python runtime', timeout: 30000,
+}, async () => {
+  const cwd = await mkdtemp(path.join(testDataRoot, 'graph-stop-'))
+  const runtime = process.env.PANGEA_INTEGRATION_RUNTIME
+  const controller = new AbortController(), entered = Promise.withResolvers(), turn = Promise.withResolvers()
+  const previous = process.env.PYTHONPATH
+  process.env.PYTHONPATH = [path.join(runtime, 'src'), previous].filter(Boolean).join(path.delimiter)
+  let run
+  try {
+    await cp(path.join(runtime, '.agents'), path.join(cwd, '.agents'), { recursive: true })
+    const repository = path.join(cwd, 'pangea-data/repositories/demo/src')
+    await mkdir(repository, { recursive: true })
+    await writeFile(path.join(repository, 'demo.c'), 'int demo(void) { return 1; }\n')
+    const created = await createRun(cwd, { repository: 'demo', target: 'stop', source_scope: ['src'], mode: 'speed', effective_context_budget: 204800 })
+    const identity = { cwd, dataRoot: created.data_root, runId: created.run_id }
+    run = createSourceFirstAcpRun({ ...identity, signal: controller.signal, runner: runPangea, providerId: 'pangea-opencode',
+      pangeaAcp: { start: async () => ({ id: 'planner', remoteSessionId: 'original', result: Promise.resolve({ stopReason: 'completed' }),
+        continuePrompt() { entered.resolve(); return turn.promise },
+        stopExecution: async () => ({ confirmed: true, processTreeStopped: true }) }) } })
+    await Promise.race([entered.promise, run.result])
+    const { run: stopped } = await stopAnalysisRun(identity)
+    assert.equal(stopped.paused_executions.length, 1)
+    await stopSourceFirstAcpRun(identity)
+    const lane = (await new AgentSessionStore(identity).timeline()).lanes[0]
+    assert.equal(lane.segments.length, 1)
+    const [segment] = lane.segments
+    assert.equal(segment.status, 'paused')
+    assert.equal(segment.execution_id, stopped.paused_executions[0].execution_id)
+    assert.equal(segment.end_at_ms, stopped.paused_executions[0].execution_finished_at_ms)
+  } finally {
+    controller.abort(); turn.resolve({ stopReason: 'aborted' })
+    await run?.result.catch(() => {}); await run?.dispose()
+    if (previous === undefined) delete process.env.PYTHONPATH
+    else process.env.PYTHONPATH = previous
+  }
+})
+
 for (const ignored of ['duplicate_execution', 'already_started', 'stale_execution', 'already_settled', 'already_finished']) {
   test(`ignored execution boundary ${ignored} never creates a new timeline boundary`, async () => {
     const runId = `timeline-ignored-${ignored}`
@@ -1182,7 +1344,7 @@ for (const ignored of ['duplicate_execution', 'already_started', 'stale_executio
         if (args[1] === 'settle') settled = true
         return {}
       },
-      subagents: { start: async () => ({ id: `${runId}-worker`, remoteSessionId: `${runId}-remote`,
+      pangeaAcp: { start: async () => ({ id: `${runId}-worker`, remoteSessionId: `${runId}-remote`,
         result: Promise.resolve({ stopReason: 'completed' }), continuePrompt: async () => ({ stopReason: 'completed' }),
         dispose: async () => {}, readOutput: () => '' }) },
     })
@@ -1200,5 +1362,44 @@ for (const ignored of ['duplicate_execution', 'already_started', 'stale_executio
         assert.equal(page.events.filter(event => event.stage === 'source_first_execution').length, 0)
       }
     } finally { controller.abort(); await run.dispose() }
+  })
+}
+
+test('POSIX task and continuation calls keep apostrophes and do not start with a PowerShell operator', () => {
+  const input = {action:{action_id:'r:a', role:'analysis', stage:'unit_analysis'}, opened:{task:{}},
+    cwd:'/tmp/work', dataRoot:"/tmp/data's root",runId:'r',taskId:'t',python:'/tmp/env/bin/python'}
+  for (const [operation, prompt] of [['task-open',workerPrompt(input)],['result-read',workerContinuationPrompt({...input,sameAction:true})]]) {
+    assert.ok(prompt.includes("POSIX shell 直接执行 " + operation + "：'/tmp/env/bin/python' '-m'"))
+    assert.ok(prompt.includes("'--data-root' '/tmp/data'\\''s root'"))
+    assert.doesNotMatch(prompt, /PowerShell 直接执行/)
+  }
+})
+
+for (const auth of [true, false]) {
+  test('OpenCode ready error uses only protocol diagnostics, no provider body: ' + auth, async () => {
+    const controller = new AbortController()
+    const runId = 'handshake-protocol-' + auth
+    let prompts = 0
+    const run = createSourceFirstAcpRun({ providerId: 'pangea-opencode', cwd: '/work',
+      dataRoot: testDataRoot, runId, signal: controller.signal,
+      runner: async ({args}) => {
+        if (args[0] === 'task-open') return {task:{}}
+        if (args[1] === 'next') return {run_id:runId,lifecycle_status:'running',actions:[
+          {action_id:runId+':planning',role:'planning',stage:'unit_planning',action:'dispatch_agent'}]}
+        return {}
+      },
+      pangeaAcp:{start:async()=>({id:runId,remoteSessionId:'remote-'+runId, result:Promise.resolve({stopReason:'error'}),
+        readDiagnostics:()=>({errorCode:'-32603',errorSummary:auth?'Authentication Fails, Your api key: HIDDEN is invalid':'timeout HIDDEN',
+          toolOutput:'invalid api key',activeToolCount:0, toolCalls:0}),
+        continuePrompt:async()=>{prompts++;return {stopReason:'completed'}}, dispose:async()=>{}})}
+    })
+    try {
+      await assert.rejects(run.result, err => {
+        assert.match(err.message,auth ? /模型认证失败/ : /初始化未完成：error/)
+        assert.doesNotMatch(err.message,/HIDDEN/)
+        return true
+      })
+      assert.equal(prompts,0)
+    } finally { controller.abort(); await run.dispose().catch(()=>{}) }
   })
 }

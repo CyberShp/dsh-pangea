@@ -17,7 +17,7 @@ test('model HTTP receipt authorizes creation and historical retry', async t => {
   await mkdir(path.join(root, '.agents/pangea'), { recursive: true })
   await writeFile(path.join(root, '.agents/pangea/dsh.md'), '# fixture')
   const provider = { discoverModels: async () => ({ current_model: 'native', models: [{ id: 'native' }, { id: 'chosen' }] }) }
-  const runtime = { subagents: { getProvider: () => provider } }
+  const runtime = { pangeaAcp: { getProvider: () => provider } }
   const service = new FaultInjectionService({ validateModel: options => requireAgentModel(runtime, options) })
   service.defaults = async () => ({ provider_id: 'pangea-nga', agent_model: 'obsolete', repositories: [{ repo_id: 'repo', personal_branch: 'main' }] })
   let prepared = 0

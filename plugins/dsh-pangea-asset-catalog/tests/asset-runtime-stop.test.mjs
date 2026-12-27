@@ -96,7 +96,15 @@ for (const stage of ['startup', 'ready', 'extracting']) {
     let signal, disposed = 0, prompts = 0
     const worker = { id: 'worker', result: ready.promise, readOutput: () => '',
       continuePrompt: async () => { prompts++; return extraction.promise }, dispose: async () => { disposed++ } }
-    const runtime = new AssetActionRuntime(f.api, f.runner, { agents: { get: id => ({ id }) }, subagents: {
+    if (stage === 'extracting') {
+      worker.quiesceForRecovery = async () => ({confirmed:false, processTreeStopped:false})
+      worker.stopExecution = async () => {
+        assert.equal(signal.aborted, true)
+        await worker.dispose()
+        return {confirmed:true, processTreeStopped:true}
+      }
+    }
+    const runtime = new AssetActionRuntime(f.api, f.runner, { agents: { get: id => ({ id }) }, pangeaAcp: {
       getProvider: () => ({}), start: async (_id, request) => { signal = request.signal; return launch.promise },
     } })
     try {
@@ -209,7 +217,7 @@ test('elapsed time changes do not masquerade as worker activity', async () => {
 
 test('a stopped external asset can be extracted again with a fresh cancellation signal', async () => {
   const f = await fixture(), signals = []
-  const runtime = new AssetActionRuntime(f.api, f.runner, { agents: { get: id => ({ id }) }, subagents: {
+  const runtime = new AssetActionRuntime(f.api, f.runner, { agents: { get: id => ({ id }) }, pangeaAcp: {
     getProvider: () => ({}), start: async (_id, request) => {
       signals.push(request.signal)
       return { id: `worker-${signals.length}`, result: new Promise(() => {}), continuePrompt: async () => assert.fail('still initializing'), dispose: async () => {} }

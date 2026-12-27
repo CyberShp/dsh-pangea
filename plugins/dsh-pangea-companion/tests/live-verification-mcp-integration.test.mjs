@@ -152,7 +152,7 @@ test('one SSH login supplies PATH for preflight, MCP commands and four reverse c
   const ssh = new PangeaSshRuntime(environments)
   const runWorker = createLiveVerificationRunner({
     agents: { get: () => ({ id: 'parent' }) },
-    subagents: { start: async (_, request) => ({ id: 'worker', result: await runTools(request) }) },
+    pangeaAcp: { start: async (_, request) => ({ id: 'worker', result: await runTools(request) }) },
   }, { resolveModel: async () => 'fixture', createSession: async () => 'parent' })
   const service = new LiveVerificationService({ environments, ssh, runWorker })
   t.after(async () => {

@@ -35,7 +35,7 @@ await writeFile(path.join(dataRoot, 'runs', run.run_id, 'progress.json'), JSON.s
 await mkdir(path.join(root, '.agents', 'pangea'), { recursive: true })
 await writeFile(path.join(root, '.agents', 'pangea', 'dsh.md'), '# fixture')
 const provider = { discoverModels: async () => ({ current_model: 'fixture-model', models: [{ id: 'fixture-model' }] }) }
-const runtime = { subagents: { getProvider: () => provider } }
+const runtime = { pangeaAcp: { getProvider: () => provider } }
 const service = new FaultInjectionService({ validateModel: options => requireAgentModel(runtime, options), generate: async ({ record }) => ({
   summary: '为所选队列增加一次性资源申请失败注入。',
   delivery: {

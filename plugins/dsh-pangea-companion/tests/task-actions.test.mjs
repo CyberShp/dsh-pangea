@@ -61,7 +61,7 @@ async function fixture(t, input = {}) {
       f.job = { id: 'job-one', kind: 'subagent', startedAt: 1234, status: jobStatus }
       f.runtime.jobs = {
         get: () => f.job,
-        async kill(id, jobOwner) { calls.push(['kill', id, jobOwner.id]); f.job.status = 'killed'; return 'killed' },
+        kill(id, caller) { calls.push(['kill', id, caller]); f.job.status = 'killed'; return 'requested' },
       }
       await tasks.bindJob(task.task_id, { jobId: f.job.id, ownerSessionId: owner.id, provider, jobStartedAt: f.job.startedAt, attemptId: current.attempt_id })
       await tasks.bindAgentRuntime(task.task_id, { attemptId: current.attempt_id, agentSessionId: 'fixture-agent', processId: 2147483647 })
@@ -263,7 +263,7 @@ for (const previouslyConfirmed of [false, true]) {
     f.tasks = createTaskStore({ storePath: f.storePath })
     assert.equal((await f.tasks.get(task.task_id)).execution_status, 'stopped')
     assert.equal(f.job.status, 'running')
-    f.runtime.jobs.kill = async (id, owner) => { f.calls.push(['kill', id, owner.id]); return 'requested' }
+    f.runtime.jobs.kill = (id, caller) => { f.calls.push(['kill', id, caller]); return 'requested' }
 
     const first = await f.request({ action: 'task-delete', task_id: task.task_id })
 
@@ -335,7 +335,7 @@ test('stop during Run creation fences the late Run and prevents session creation
   const provider = { async discoverModels() {
     return { current_model: 'native/selected', models: [{ id: 'native/selected', label: 'Selected' }] }
   } }
-  f.runtime.subagents = { getProvider: () => provider, async start() { providerStarts += 1; throw new Error('must not start') } }
+  f.runtime.pangeaAcp = { getProvider: () => provider, async start() { providerStarts += 1; throw new Error('must not start') } }
   f.runner = async ({ args }) => {
     f.calls.push(args)
     if (args[0] === 'system') return { repositories: ['repo-one'], analysis_skill: { skill_id: 'codetalks-skill', version: '1.4.9' } }

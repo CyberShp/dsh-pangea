@@ -1,5 +1,6 @@
 // Real React DOM, environment & live-verification routes, and local ssh2.Server.
 import assert from 'node:assert/strict'
+import { sessionControllers } from './fixtures/native-session-controllers.mjs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { generateKeyPairSync } from 'node:crypto'
@@ -59,15 +60,8 @@ const sshPort = sshServer.address().port
 
 let failModelProbe = false
 const runtime = {
-  apiProxy: {
-    sessions: {
-      create: async () => ({ result: { ok: true, value: { sessionId: 'trainer-dom-session-1' } } }),
-      rename: async () => ({ result: { ok: true, value: {} } }),
-      prompt: async () => ({ result: { ok: true, value: {} } }),
-      history: async () => ({ result: { ok: true, value: { messages: [] } } }),
-    },
-  },
-  subagents: {
+  ...sessionControllers(root, () => 'trainer-dom-session-1'),
+  pangeaAcp: {
     getProvider: id => {
       if (id === 'pangea-nga') {
         return {

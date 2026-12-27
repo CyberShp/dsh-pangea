@@ -38,7 +38,7 @@ test('#36 stopSourceFirstAcpRun does not succeed or clear upgrade busy gate whil
 
   let resolveStart
   let disposedCount = 0
-  const subagents = {
+  const pangeaAcp = {
     start: () => new Promise(resolve => {
       resolveStart = () => resolve({
         id: 'worker-late-1',
@@ -94,7 +94,7 @@ test('#36 stopSourceFirstAcpRun does not succeed or clear upgrade busy gate whil
   }
 
   const coordinator = createSourceFirstAcpRun({
-    subagents,
+    pangeaAcp,
     parent: { id: 'owner-1' },
     providerId: 'pangea-opencode',
     agentModel: 'fixture',
@@ -108,9 +108,9 @@ test('#36 stopSourceFirstAcpRun does not succeed or clear upgrade busy gate whil
   let coordError = null
   coordinator.result.catch(err => { coordError = err })
 
-  // Wait for startWorker to time out (40ms) while subagents.start is still unresolved
+  // Wait for startWorker to time out (40ms) while pangeaAcp.start is still unresolved
   await new Promise(r => setTimeout(r, 120))
-  assert.ok(resolveStart, `subagents.start must have been invoked (coordError=${coordError?.message || 'none'})`)
+  assert.ok(resolveStart, `pangeaAcp.start must have been invoked (coordError=${coordError?.message || 'none'})`)
   assert.equal(sourceFirstAcpUpdateBusy(), true, 'upgrade busy gate must stay busy while pending start is unresolved')
 
   // Calling stop with short pendingStartTimeoutMs must reject instead of falsely reporting stopped
@@ -138,7 +138,7 @@ test('#36 late-arriving worker whose first dispose fails stays retryable on subs
 
   let resolveStart = null
   let disposeCalls = 0
-  const subagents = {
+  const pangeaAcp = {
     start: () => new Promise(resolve => {
       resolveStart = () => resolve({
         id: 'late-worker-retry-1',
@@ -197,7 +197,7 @@ test('#36 late-arriving worker whose first dispose fails stays retryable on subs
   }
 
   const coordinator = createSourceFirstAcpRun({
-    subagents,
+    pangeaAcp,
     parent: { id: 'owner-retry-1' },
     providerId: 'pangea-opencode',
     agentModel: 'fixture',

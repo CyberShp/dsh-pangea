@@ -1,12 +1,13 @@
+import { requireAcpService } from './acp-runtime.js'
 import { requireAgentModel, requireExternalAnalysisProvider } from './agent-models.js'
-import { analysisOptions, SCENE_PROFILE } from './analysis-scenes.js'
+import { analysisOptions, reviewSettings, SCENE_PROFILE } from './analysis-scenes.js'
 import path from 'node:path'
 import { homeVerificationQueue } from './fault-injection-summary.js'
 import { taskBelongsToWorkspace } from './task-ownership.js'
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { attentionRequiredOutcome } from './acp-outcome.js'
 import { createAnalysisReview, supportsHostReview, MODEL_REVIEW_ENABLED } from './analysis-review.js'
-import { createSourceFirstAcpRun } from './source-first-acp.js'
+import { createSourceFirstAcpRun, sourceFirstStopReceiptHandler } from './source-first-acp.js'
 import { normalizeIncrementalRequest } from './incremental-request.js'
 import { normalizeFlowBaseline, readFlowMetadata } from './flow-baseline.js'
 
@@ -227,6 +228,7 @@ function normalizeAnalysisInput(value, capabilities, allowEmptySourceScope, resu
   const target = typeof value?.target === 'string' ? value.target.trim() : ''
   const scenario = typeof value?.scenario === 'string' && value.scenario.trim() ? value.scenario.trim() : 'module-analysis'
   const mode = typeof value?.mode === 'string' && value.mode.trim() ? value.mode.trim() : 'depth'
+  const review = reviewSettings(value, capabilities)
   const objective = value?.objective
   if (semantic) {
     const options = analysisOptions(capabilities, value?.analysis_profile)
@@ -261,6 +263,7 @@ function normalizeAnalysisInput(value, capabilities, allowEmptySourceScope, resu
     ...(value?.flow_baseline != null ? { flow_baseline: normalizeFlowBaseline(value.flow_baseline) } : {}),
     scenario,
     mode,
+    ...(review.review_policy ? { analysis_settings: review } : {}),
     ...(objective != null ? { objective } : {}),
     ...(dtsContext ? { dts_context: dtsContext } : {}),
     source_scope: sourceScope,
@@ -425,7 +428,7 @@ async function homeRun(dataRoot, runId) {
       }
       const settings = contract?.analysis_settings && typeof contract.analysis_settings === 'object' && !Array.isArray(contract.analysis_settings)
         ? {
-          ...Object.fromEntries(['scenario', 'mode', 'objective'].filter(key => typeof contract.analysis_settings[key] === 'string' && contract.analysis_settings[key].trim()).map(key => [key, contract.analysis_settings[key]])),
+          ...Object.fromEntries(['scenario', 'mode', 'objective', 'review_policy'].filter(key => typeof contract.analysis_settings[key] === 'string' && contract.analysis_settings[key].trim()).map(key => [key, contract.analysis_settings[key]])),
           ...(contract.analysis_settings.dts_context && typeof contract.analysis_settings.dts_context === 'object' ? { dts_context: contract.analysis_settings.dts_context } : {}),
         }
         : null
@@ -848,13 +851,11 @@ async function settleAcpRun(start, signal, wasCancelled, lifecycle = {}) {
   }
 }
 
-async function startAcpJob(runtime, parent, providerId, prompt, label, onEvent, lifecycle = {}, agentModel = null) {
-  const subagents = runtimeService(runtime, 'subagents')
+async function startAcpJob(runtime, pangeaAcp, parent, providerId, prompt, label, onEvent, lifecycle = {}, agentModel = null) {
   const jobs = runtimeService(runtime, 'jobs')
-  if (!subagents?.start) throw new Error('DSH subagent runtime unavailable: load dsh-subagent')
   if (!jobs?.start) throw new Error('DSH background jobs unavailable: load dsh-jobs and dsh-jobs-local')
   if (!parent) throw new Error('DSH owner Agent is not live for this analysis session')
-  if (!subagents.getProvider?.(providerId)) throw new Error(`ACP Provider 未注册：${providerId}`)
+  if (!pangeaAcp.getProvider?.(providerId)) throw new Error(`ACP Provider 未注册：${providerId}`)
   let hooks
   let releaseStart
   let rejectStart
@@ -865,18 +866,32 @@ async function startAcpJob(runtime, parent, providerId, prompt, label, onEvent, 
   const jobId = jobs.start({
     kind: 'subagent',
     label,
+    owner: parent.id,
+    // ACP drains incremental text. rc.4 pumps this source and performs the
+    // last read before settlement, even when the workbench is closed.
+    output: [{
+      read(fromByte) {
+        const text = hooks?.readOutput() ?? ''
+        return { text, nextOffset: fromByte + Buffer.byteLength(text), lossy: false }
+      },
+    }],
     run: () => {
       const controller = new AbortController()
-      let activeRun
+      let activeRun, binding
+      const recordStart = run => binding ??= Promise.resolve().then(() => lifecycle.onAgentStarted?.({
+        provider: providerId,
+        agent_session_id: String(run.id),
+        pid: Number.isInteger(run.processId) ? run.processId : undefined,
+      }))
       let cancelled = false
       const observed = startGate.then(async () => {
         await emitLaunch(onEvent, {
           stage: 'acp_process_spawn', status: 'start', provider: providerId,
           ...lifecycle.launchContext,
         })
-        if (lifecycle.startRun) return lifecycle.startRun({ subagents, parent, signal: controller.signal })
-        return subagents.start(providerId, {
-          label,
+        if (lifecycle.startRun) return lifecycle.startRun({ pangeaAcp, parent, signal: controller.signal })
+        return pangeaAcp.start(providerId, {
+          label, beforeFirstPrompt: recordStart,
           prompt: [{ type: 'text', text: prompt }],
           parent,
           signal: controller.signal,
@@ -885,11 +900,7 @@ async function startAcpJob(runtime, parent, providerId, prompt, label, onEvent, 
       }).then(async run => {
         activeRun = run
         const details = launchDetails(run.launch, lifecycle.launchContext)
-        await lifecycle.onAgentStarted?.({
-          provider: providerId,
-          agent_session_id: String(run.id),
-          pid: Number.isInteger(run.processId) ? run.processId : undefined,
-        })
+        await recordStart(run)
         void emitLaunch(onEvent, {
           stage: 'acp_session_created', status: 'ok', provider: providerId,
           agent_session_id: String(run.id), pid: Number.isInteger(run.processId) ? run.processId : undefined,
@@ -919,7 +930,7 @@ async function startAcpJob(runtime, parent, providerId, prompt, label, onEvent, 
     },
   })
   try {
-    const job = jobs.get?.(jobId, parent)
+    const job = jobs.get?.(jobId, parent.id)
     if (!Number.isFinite(job?.startedAt)) throw new Error(`ACP Job snapshot 缺少 startedAt：${jobId}`)
     await lifecycle.onJobCreated?.({
       jobId: String(jobId),
@@ -964,6 +975,7 @@ export async function launchAnalysisSession(
   requireExternalAnalysisProvider(selectedProvider)
   if (!runtime) throw new Error(`外部执行 Agent 需要 DSH ACP runtime：${selectedProvider}`)
   if (resumeRunId && !request.agent_model) throw new Error('历史任务未固定模型，无法确认原执行模型；已保留结果，请选择外部 Agent 和具体模型新建分析')
+  const pangeaAcp = requireAcpService(runtime)
   request.agent_model = await launchStep(onEvent, 'model_validate',
     () => requireAgentModel(runtime, { providerId: selectedProvider, cwd: root, model: request.agent_model }),
     value => ({ provider: selectedProvider, model: value }))
@@ -1092,8 +1104,8 @@ export async function launchAnalysisSession(
       ...(semantic ? { continuationPrompt: () => `${prompt}\n继续当前 Run，从 pangea_action_next 返回的 action 恢复执行。` } : {}),
       onTurnEvent: event => emitLaunch(onEvent, { status: 'ok', provider: selectedProvider, run_id: run.run_id, ...event }),
       ...(semantic ? {
-        startRun: ({ subagents, parent, signal }) => createSourceFirstAcpRun({
-          runtime, subagents, parent, signal, providerId: selectedProvider, agentModel: request.agent_model,
+        startRun: ({ pangeaAcp, parent, signal }) => createSourceFirstAcpRun({
+          runtime, pangeaAcp, parent, signal, providerId: selectedProvider, agentModel: request.agent_model,
           admission: updateAdmission(runtime),
           cwd: root, dataRoot: resolvedDataRoot, runId: run.run_id, runner, python: env.PANGEA_PYTHON, mode: request.mode,
           attemptId: lifecycle.attemptId,
@@ -1112,7 +1124,7 @@ export async function launchAnalysisSession(
         }),
         startReviewer: async (reviewPrompt, signal) => {
           await emitLaunch(onEvent, { stage: 'reviewer_spawn', status: 'start', run_id: run.run_id })
-          const reviewer = await runtimeService(runtime, 'subagents').start(selectedProvider, {
+          const reviewer = await pangeaAcp.start(selectedProvider, {
             label: `PANGEA 独立复核 · ${request.target}`, prompt: [{ type: 'text', text: reviewPrompt }], parent, signal,
             ...(request.agent_model ? { agentOptions: { model: request.agent_model } } : {}),
           })
@@ -1129,7 +1141,7 @@ export async function launchAnalysisSession(
     const jobId = await launchStep(onEvent, 'acp_job_create', () => {
       lifecycle.assertLaunchAllowed?.()
       lifecycle.onSubmitted?.()
-      return startAcpJob(runtime, parent, selectedProvider, prompt, `PANGEA · ${request.target} · ${selectedProvider}`, onEvent, acpLifecycle, request.agent_model)
+      return startAcpJob(runtime, pangeaAcp, parent, selectedProvider, prompt, `PANGEA · ${request.target} · ${selectedProvider}`, onEvent, acpLifecycle, request.agent_model)
     }, value => ({ job_id: value, provider: selectedProvider, requested_model: request.agent_model }))
     await emitLaunch(onEvent, { stage: 'skill_started', status: 'ok', session_id: sessionId, job_id: jobId, provider: selectedProvider, run_id: run.run_id, message: 'Codetalks Skill ACP 分析已启动。' })
     return { status: 'ok', session_id: sessionId, job_id: jobId, provider: selectedProvider, input: request, data_root: resolvedDataRoot, model: selectedModel, run }
@@ -1158,10 +1170,12 @@ export async function stopAnalysisRun({ cwd, dataRoot, runId, runner = runPangea
   const root = workspaceRoot(cwd)
   const resolvedDataRoot = dataRootFor(root, dataRoot)
   if (typeof runId !== 'string' || runId.trim() === '') throw new Error('run_id is required')
+  const acknowledge = sourceFirstStopReceiptHandler({ dataRoot: resolvedDataRoot, runId: runId.trim() })
   const run = await runner({
     cwd: root,
     args: ['runs', 'stop', '--data-root', resolvedDataRoot, '--run-id', runId.trim()],
   })
+  await acknowledge?.(run)
   return { status: 'ok', data_root: resolvedDataRoot, run }
 }
 

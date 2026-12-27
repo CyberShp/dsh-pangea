@@ -41,7 +41,7 @@ for (const transport of ['dsh-bound-tools', 'acp-cli']) test(`repository-local i
   let count = 0, investigations = 0
   run = createSourceFirstAcpRun({ providerId: 'pangea-codeagent', parent: {}, cwd, dataRoot: created.data_root, runId: created.run_id,
     signal: controller.signal, runner: measuredRunner,
-    subagents: { start: async (_provider, request) => {
+    pangeaAcp: { start: async (_provider, request) => {
       const id = `local-policy-worker-${++count}`
       await mkdir(request.scratchDirectory, { recursive: true })
       return { id, result: Promise.resolve({ stopReason: 'completed' }), dispose: async () => {}, continuePrompt: async prompt => {

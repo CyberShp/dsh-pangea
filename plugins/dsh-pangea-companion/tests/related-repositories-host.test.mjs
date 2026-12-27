@@ -69,7 +69,7 @@ test('HTTP task admission, restart and derivation preserve only the selected rep
   const storePath = path.join(cwd, 'tasks.json')
   const tasks = createTaskStore({ storePath })
   const provider = { async discoverModels() { return { current_model: 'one', models: [{ id: 'one' }] } } }
-  const runtime = { subagents: { getProvider: () => provider } }
+  const runtime = { pangeaAcp: { getProvider: () => provider } }
   const catalog = await discoverAgentModels(runtime, { providerId: 'pangea-nga', cwd })
   const post = (related, engine) => request({ action: 'task-create', input: { ...input, related_repositories: related,
     provider_id: 'pangea-nga', agent_catalog_id: catalog.catalog_id } }, engine)

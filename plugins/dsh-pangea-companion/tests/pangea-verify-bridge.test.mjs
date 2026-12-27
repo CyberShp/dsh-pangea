@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { sessionControllers } from './fixtures/native-session-controllers.mjs'
 import { generateKeyPairSync } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -327,21 +328,19 @@ test('WP1/WP3/WP4: report-policy guards Knowledge Pack writes, unified gateway e
 
     let createdTitle = ''
     let queuedPrompt = ''
-    const mockRuntime = {
-      apiProxy: {
-        sessions: {
-          create: async () => ({ result: { ok: true, value: { sessionId: 'sess-trainer-01' } } }),
-          rename: async ({ payload }) => {
-            createdTitle = payload?.title || ''
-            return { result: { ok: true, value: {} } }
-          },
-          prompt: async ({ payload }) => {
-            queuedPrompt = payload?.content?.[0]?.text || ''
-            return { result: { ok: true, value: {} } }
-          },
-        },
+    const mockRuntime = sessionControllers(tempDir, () => 'sess-trainer-01', {
+      async rename({ sessionId, title }) {
+        assert.equal(sessionId, 'sess-trainer-01')
+        createdTitle = title
       },
-    }
+      async prompt({ sessionId, requestId, content }, signal) {
+        signal.throwIfAborted()
+        assert.equal(sessionId, 'sess-trainer-01')
+        assert.ok(requestId)
+        queuedPrompt = content[0].text
+        return { accepted: true }
+      },
+    })
     const trainerRes = await invokeRoute('POST', { action: 'open-trainer', cwd: tempDir }, mockRuntime)
     assert.equal(trainerRes.statusCode, 200, JSON.stringify(trainerRes.payload))
     assert.equal(trainerRes.payload.session_id, 'sess-trainer-01')
@@ -403,17 +402,18 @@ test('Dual-layer official Git sync, conflict resolution, local contribution expo
       role: i % 2 === 0 ? 'user' : 'assistant',
       content: `第 ${i + 1} 轮测试消息内容`.repeat(40),
     }))
-    const mockRuntime = {
-      apiProxy: {
-        sessions: {
-          create: async () => ({ result: { ok: true, value: { sessionId: `sess-iso-${++sessionSeq}` } } }),
-          rename: async () => ({ result: { ok: true, value: {} } }),
-          prompt: async () => ({ result: { ok: true, value: {} } }),
-          history: async () => ({ result: { ok: true, value: { messages: mockHistoryMessages } } }),
-          cancel: async () => ({ result: { ok: true, value: {} } }),
-        },
+    const mockRuntime = sessionControllers(tempDir, () => `sess-iso-${++sessionSeq}`, {
+      async page({ address }) {
+        assert.deepEqual(address, { kind: 'session', sessionId: 'sess-iso-1' })
+        const records = mockHistoryMessages.flatMap(({ role, content }) => {
+          const text = [{ type: 'text', text: content }]
+          return role === 'user'
+            ? [{ type: 'user/message', data: { source: { kind: 'user' }, content: text } }]
+            : [{ type: 'assistant/message', data: { message: { content: text } } }, { type: 'turn/end' }]
+        })
+        return { records, hasMore: false }
       },
-    }
+    })
 
     const invoke = async (method, body) => {
       let statusCode = 0
@@ -480,6 +480,7 @@ test('Dual-layer official Git sync, conflict resolution, local contribution expo
     const hist = await invoke('POST', { action: 'trainer-history', session_id: 'sess-iso-1' })
     assert.equal(hist.statusCode, 200)
     assert.equal(hist.payload.messages.length, 26)
+    assert.deepEqual(hist.payload.messages.map(({ role, text }) => ({ role, content: text })), mockHistoryMessages)
     assert.equal(hist.payload.context_metrics.turn_count, 13)
 
     const handoff = await invoke('POST', {

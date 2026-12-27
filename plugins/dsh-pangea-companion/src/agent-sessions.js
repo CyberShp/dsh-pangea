@@ -236,7 +236,9 @@ export class AgentSessionStore {
       if (listing.recording_error) diagnostics.push(listing.recording_error)
       if (listing.truncated) diagnostics.push('会话列表已限量，时间线不是完整历史。')
       const ordered = [...listing.items.slice(cache.next), ...listing.items.slice(0, cache.next)]
-      let lastRead = null
+      // A partial record at EOF needs a writer, not another immediate read.
+      // Only a bounded scan that made progress may request fast continuation.
+      let lastRead = null, remainingBytes = 0, advancedBytes = 0
       for (const session of ordered) {
         let state = cache.sessions.get(session.session_id), handle
         if (!session.event_count) { histories.push({ session_id: session.session_id, events: [], complete: false }); continue }
@@ -250,12 +252,13 @@ export class AgentSessionStore {
             return createHash('sha256').update(buffer.subarray(0, bytesRead)).digest('hex')
           }
           let rewritten = false
-          if (state && info.size > state.size && state.prefix && state.anchor) {
+          if (state && state.identity === identity && info.size > state.size && state.prefix && state.anchor) {
             // A file may be truncated and regrown between polls without an
             // inode change. Validate both ends of the committed prefix before
             // trusting its offset. Cache only fingerprints, never transcript.
             if (remaining < state.prefix.length + state.anchor.length + 256) {
-              histories.push({ session_id: session.session_id, events: state.events, complete: false })
+              remainingBytes += info.size - state.offset
+              histories.push({ session_id: session.session_id, events: state.events, complete: false, pending: true })
               continue
             }
             rewritten = await fingerprint(0, state.prefix.length) !== state.prefix.hash
@@ -269,7 +272,8 @@ export class AgentSessionStore {
           }
           state.size = info.size; state.signature = signature
           if (state.scannedSignature !== signature && remaining > 256) {
-            let offset = state.offset, pending = Buffer.alloc(0)
+            const previousOffset = state.offset
+            let offset = previousOffset, pending = Buffer.alloc(0)
             const end = Math.min(info.size, offset + remaining - 256)
             while (offset < end) {
               const chunk = Buffer.alloc(Math.min(64 * 1024, end - offset))
@@ -301,13 +305,16 @@ export class AgentSessionStore {
               state.prefix = { length, hash: await fingerprint(0, length) }
               state.anchor = { offset: state.offset - length, length, hash: await fingerprint(state.offset - length, length) }
             }
+            advancedBytes += state.offset - previousOffset
             state.scannedSignature = offset === info.size ? signature : null
             state.complete = offset === info.size && state.offset === info.size && !state.skipping && !state.damaged
           }
           // Any appended bytes not yet scanned invalidate the previous complete flag.
           const complete = state.complete && state.scannedSignature === signature
-          histories.push({ session_id: session.session_id, events: state.events, complete })
-          if (!complete) diagnostics.push('会话事件仍在增量读取或存在缺失、损坏、未完成写入；未知边界未推算。')
+          const pending = state.scannedSignature !== signature && state.offset < info.size
+          if (pending) remainingBytes += info.size - state.offset
+          histories.push({ session_id: session.session_id, events: state.events, complete, pending })
+          if (!complete && (!pending || state.damaged)) diagnostics.push('会话记录存在损坏、缺失或未完成写入，无法确认部分执行边界。')
         } catch (error) {
           histories.push({ session_id: session.session_id, events: [], complete: false })
           diagnostics.push(`会话时间线不可读取：${error.message}`)
@@ -317,8 +324,14 @@ export class AgentSessionStore {
       if (lastRead !== null && listing.items.length) cache.next = (listing.items.findIndex(item => item.session_id === lastRead) + 1) % listing.items.length
       const visible = new Set(listing.items.map(item => item.session_id))
       for (const [id, state] of cache.sessions) if (!visible.has(id)) { cache.eventCount -= state.events.length; cache.sessions.delete(id) }
+      const pending = remainingBytes > 0 && advancedBytes > 0
+      if (!pending && remainingBytes) {
+        for (const history of histories) history.pending = false
+        diagnostics.push('本次未能读完新的会话事件，稍后再试。')
+      }
       return { ...buildExecutionTimeline({ progress, sessions: listing.items, histories, now, diagnostics }),
-        projection_read: { bytes_read: bytesReadTotal, validation_bytes: validationBytes, byte_budget: TIMELINE_READ_BUDGET } }
+        projection_read: { bytes_read: bytesReadTotal, validation_bytes: validationBytes, byte_budget: TIMELINE_READ_BUDGET,
+          pending, remaining_bytes: remainingBytes } }
     })
   }
 

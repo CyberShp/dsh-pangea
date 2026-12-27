@@ -86,6 +86,7 @@ test('wrong identity and damaged records are surfaced without publishing their e
   assert.equal(result.lanes[0].segments.length, 0)
   assert.equal(result.lanes[0].history_status, 'partial')
   assert.ok(result.notices.some(n => n.includes('损坏')))
+  assert.equal(result.projection_read.pending, false)
 })
 
 test('a resumed task with multiple remote sessions does not paint latest execution on every session', () => {
@@ -145,7 +146,10 @@ test('partial line waits unchanged and resumes once complete without retaining t
   await store.timeline()
   const line = JSON.stringify({ ...e(2000, 'finished'), run_id: 'r', session_id: recorded.session_id }) + '\n'
   await appendFile(file, line.slice(0, 30))
-  assert.equal((await store.timeline()).lanes[0].history_status, 'partial')
+  const tail = await store.timeline()
+  assert.equal(tail.lanes[0].history_status, 'partial')
+  assert.equal(tail.projection_read.pending, false)
+  assert.equal(tail.projection_read.remaining_bytes, 0)
   assert.equal((await store.timeline()).projection_read.bytes_read, 0)
   await appendFile(file, line.slice(30))
   const complete = await store.timeline()
@@ -209,10 +213,12 @@ test('oversized line crossing the shared byte budget cannot stall scans or hide 
   await store.append(meta, e(2000, 'finished'))
   const first = await store.timeline()
   assert.equal(first.projection_read.bytes_read, 2 * 1024 * 1024)
+  assert.equal(first.projection_read.pending, true)
   assert.equal(first.lanes[0].segments[0].end_at_ms, null)
   const second = await store.timeline()
   assert.ok(second.projection_read.bytes_read <= 2 * 1024 * 1024)
   assert.equal(second.lanes[0].segments[0].end_at_ms, 2000)
+  assert.equal(second.projection_read.pending, false)
   assert.equal(second.lanes[0].history_status, 'partial') // oversized record was omitted explicitly
   assert.equal((await store.timeline()).projection_read.bytes_read, 0)
 })
@@ -249,4 +255,35 @@ test('legacy worker notifications remain markers, never acceptance-confirmed bou
   assert.equal(result.lanes[0].events.length, 2)
   assert.equal(result.lanes[0].segments[0].start_at_ms, null)
   assert.equal(result.lanes[0].segments[0].end_at_ms, null)
+})
+
+test('large resumed history progresses in bounded batches, distinguishes a prior process exit and settles at EOF', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'timeline-resumed-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(path.join(root, 'runs', 'r'), { recursive: true })
+  const store = new AgentSessionStore({ dataRoot: root, runId: 'r' })
+  const meta = { provider: 'test', agent_session_id: 'analysis', execution_id: 'one' }
+  const recorded = await store.append(meta, e(1000, 'started'))
+  await store.append(meta, { type: 'process_exit', execution_id: 'one', at_ms: 1500 })
+  const resumed = { ...meta, execution_id: 'two' }
+  await store.append(resumed, e(2000, 'started', 'two'))
+  const file = path.join(root, 'runs', 'r', 'agent-sessions', recorded.session_id + '.jsonl')
+  const line = JSON.stringify({ type: 'session_update', run_id: 'r', session_id: recorded.session_id, content: 'x'.repeat(50000) }) + '\n'
+  await appendFile(file, line.repeat(100))
+  await store.append(resumed, e(4000, 'finished', 'two'))
+  const started = await store.timeline()
+  assert.equal(started.projection_read.pending, true)
+  assert.equal(started.lanes[0].history_pending, true)
+  assert.equal(started.notices.some(n => /损坏|不可读取/.test(n)), false)
+  const middle = await store.timeline()
+  assert.equal(middle.projection_read.pending, true)
+  assert.ok(middle.projection_read.remaining_bytes < started.projection_read.remaining_bytes)
+  const end = await store.timeline()
+  for (const read of [started, middle, end]) assert.ok(read.projection_read.bytes_read <= 2 * 1024 * 1024)
+  assert.equal(end.projection_read.remaining_bytes, 0)
+  assert.equal(end.projection_read.pending, false)
+  assert.equal(end.lanes[0].history_pending, false)
+  assert.equal(end.lanes[0].history_status, 'recorded')
+  assert.deepEqual(end.lanes[0].segments.map(s => [s.execution_id, s.process_stopped, s.end_at_ms]), [['one', true, null], ['two', false, 4000]])
+  assert.equal((await store.timeline()).projection_read.bytes_read, 0)
 })

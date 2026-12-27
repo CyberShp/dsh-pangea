@@ -35,22 +35,22 @@
     },
     "client": {
       "inject": [
-        "@deepseek-ai/dsh-client-runtime"
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "dsh-pangea"
       ],
       "platform": "web"
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-client-runtime": ">=0.1.0-rc.6",
-    "@deepseek-ai/dsh-jobs": ">=0.1.1-rc.2",
-    "@deepseek-ai/dsh-subagent": ">=0.1.1-rc.2",
+    "@deepseek-ai/dsh-jobs": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-subagent": "0.3.0-rc.5",
     "dsh-pangea": ">=0.1.0",
-    "react": "^18.2.0"
+    "react": "^19.0.0",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.5"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-client-runtime": {
-      "optional": true
-    },
     "react": {
       "optional": true
     }

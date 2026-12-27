@@ -16,7 +16,7 @@ test('legacy depth producer no longer launches an independent reviewer', async (
   try {
     let hooks, starts = 0, disposed = 0
     const runtime = { agents: { get: () => ({ id: 'owner' }) }, jobs: { start(spec) { hooks = spec.run(); return 'job' }, get: () => ({ startedAt: 10 }) },
-      subagents: { getProvider: () => catalogProvider, async start(provider, request) {
+      pangeaAcp: { getProvider: () => catalogProvider, async start(provider, request) {
         starts++; assert.match(request.prompt[0].text, /模型审核暂不执行/)
         return { id: 'producer', result: Promise.resolve({ stopReason: 'completed' }), async dispose() { disposed++ } }
       } } }
@@ -366,7 +366,7 @@ test('rejects a retired Claude Code run before creating or resuming analysis and
         commands.push(args)
         if (args[0] === 'system' && args[1] === 'capabilities') return capabilities
         assert.fail('retired provider must not create or resume a Run')
-      }, undefined, undefined, { subagents: { getProvider() { assert.fail('must not load retired provider') } } }, {}), /Claude Code 支持已移除/)
+      }, undefined, undefined, { pangeaAcp: { getProvider() { assert.fail('must not load retired provider') } } }, {}), /Claude Code 支持已移除/)
       assert.equal(commands.length, 1)
     }
   } finally { await rm(root, { recursive: true, force: true }) }
@@ -548,7 +548,7 @@ for (const agentModel of [null, 'native/selected']) test(`starts an ACP provider
     const owner = { id: 'owner-session' }
     const runtime = {
       agents: { get(id) { return id === owner.id ? owner : undefined } },
-      subagents: {
+      pangeaAcp: {
         getProvider(id) { return id === 'pangea-nga' ? catalogProvider : undefined },
         async start(providerId, request) {
           providerStarted = true
@@ -597,7 +597,7 @@ test('records the local Job identity before releasing the ACP provider start', a
     const owner = { id: 'owner-session' }
     const runtime = {
       agents: { get(id) { return id === owner.id ? owner : undefined } },
-      subagents: {
+      pangeaAcp: {
         getProvider(id) { return id === 'pangea-nga' ? catalogProvider : undefined },
         async start() {
           order.push('provider-start')
@@ -645,7 +645,7 @@ test('continues an incomplete Codetalks Run in the same ACP session before dispo
     const owner = { id: 'owner-session' }
     const runtime = {
       agents: { get(id) { return id === owner.id ? owner : undefined } },
-      subagents: {
+      pangeaAcp: {
         getProvider() { return catalogProvider },
         async start() {
           return {
@@ -698,7 +698,7 @@ test('continues within one long module phase while flow progress advances', asyn
     const owner = { id: 'owner-session' }
     const runtime = {
       agents: { get() { return owner } },
-      subagents: {
+      pangeaAcp: {
         getProvider() { return catalogProvider },
         async start() {
           return {
@@ -748,7 +748,7 @@ test('stops automatic ACP continuation after two turns without Run progress', as
     const owner = { id: 'owner-session' }
     const runtime = {
       agents: { get() { return owner } },
-      subagents: {
+      pangeaAcp: {
         getProvider() { return catalogProvider },
         async start() {
           return {
@@ -796,7 +796,7 @@ test('does not submit another ACP turn after cancellation during continuation', 
     const owner = { id: 'owner-session' }
     const runtime = {
       agents: { get() { return owner } },
-      subagents: {
+      pangeaAcp: {
         getProvider() { return catalogProvider },
         async start() {
           return {
@@ -844,7 +844,7 @@ test('blocks ACP start when the durable lifecycle says the attempt is stopping',
     const owner = { id: 'owner-session' }
     const runtime = {
       agents: { get(id) { return id === owner.id ? owner : undefined } },
-      subagents: {
+      pangeaAcp: {
         getProvider(id) { return id === 'pangea-nga' ? catalogProvider : undefined },
         async start() {
           providerStarted = true
@@ -892,7 +892,7 @@ test('disposes a started ACP session when durable runtime binding fails', async 
     const owner = { id: 'owner-session' }
     const runtime = {
       agents: { get(id) { return id === owner.id ? owner : undefined } },
-      subagents: {
+      pangeaAcp: {
         getProvider(id) { return id === 'pangea-nga' ? catalogProvider : undefined },
         async start() {
           return { id: 'agent-session', result: Promise.resolve({ stopReason: 'completed', output: [] }), dispose: async () => { disposed = true } }
@@ -927,7 +927,7 @@ test('reports an ACP provider start failure as failed instead of user cancellati
     const owner = { id: 'owner-session' }
     const runtime = {
       agents: { get(id) { return id === owner.id ? owner : undefined } },
-      subagents: {
+      pangeaAcp: {
         getProvider() { return catalogProvider },
         async start() {
           const error = new Error('spawn EINVAL')
@@ -981,7 +981,7 @@ test('does not release ACP when the real Job snapshot identity is unavailable', 
     const owner = { id: 'owner-session' }
     const runtime = {
       agents: { get(id) { return id === owner.id ? owner : undefined } },
-      subagents: {
+      pangeaAcp: {
         getProvider() { return catalogProvider },
         async start() { providerStarted = true; throw new Error('must not start') },
       },
@@ -1094,7 +1094,7 @@ for (const cleanupFails of [false, true]) test.skip(`managed depth job preserves
     }
     const runtime = { agents: { get: () => owner },
       jobs: { start(spec) { hooks = spec.run(); return 'job' }, get: () => ({ startedAt: 10 }) },
-      subagents: { getProvider: () => catalogProvider, async start(provider, request) {
+      pangeaAcp: { getProvider: () => catalogProvider, async start(provider, request) {
         starts++
         if (starts === 1) {
           assert.match(request.prompt[0].text, /完成阶段 03 后/)

@@ -1,3 +1,5 @@
+import { dshControllers } from './dsh-controllers.js'
+import { bindAcpSession, requireAcpService } from './acp-runtime.js'
 import { readFile, readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { continuationNotIdleError, hasUnconfirmedAcpTools } from './acp-progress.js'
@@ -165,9 +167,10 @@ export function createInjectionGenerator(runtime, {
     const limits = resolveInjectionBudget(record, defaultBudget, callBudget)
     const rawRoot = workspaceRoot(cwd)
     const root = await realpath(rawRoot).catch(() => rawRoot)
+    const pangeaAcp = requireAcpService(runtime)
     const model = await resolveModel(runtime, { providerId: record.provider_id, model: record.agent_model, cwd: root })
     signal.throwIfAborted()
-    const sessionId = await createSession(runtimeService(runtime, 'apiProxy'), root, `PANGEA 打桩 · ${record.id.slice(0, 8)}`)
+    const sessionId = await createSession(dshControllers(runtime), root, `PANGEA 打桩 · ${record.id.slice(0, 8)}`)
     const parent = runtimeService(runtime, 'agents')?.get?.(sessionId)
     if (!parent) throw new Error('打桩会话尚未就绪')
     const startedMs = Date.now()
@@ -312,7 +315,6 @@ export function createInjectionGenerator(runtime, {
     }
 
     let outcome, lastScratchState, lastOutputState, workerGeneration = 0
-    const subagents = runtimeService(runtime, 'subagents')
     const controller = new AbortController()
     const abort = () => controller.abort(signal.reason)
     signal.addEventListener('abort', abort, { once: true })
@@ -337,16 +339,17 @@ export function createInjectionGenerator(runtime, {
     const startWorker = async resume => {
       checkRunning()
       const generation = ++workerGeneration
-      worker = await subagents.start(record.provider_id, {
+      const beforeFirstPrompt = bindAcpSession(sessionId, onStarted, controller.signal)
+      worker = await pangeaAcp.start(record.provider_id, {
         parent, signal: controller.signal, label: `用例打桩${resume ? '恢复' : ''} · ${record.id.slice(0, 8)}`,
-        scratchDirectory, pangeaCliWorker: true, agentOptions: { model },
+        scratchDirectory, beforeFirstPrompt, agentOptions: { model },
         ...(resume ? { resume } : { prompt: [{ type: 'text', text: prompt }] }),
         onSessionEvent: event => { if (generation === workerGeneration) onSessionEvent(event) },
         onDiagnostic: d => { if (generation === workerGeneration) syncDiagnostics(d) },
       })
       worker.result?.catch?.(() => {})
       checkRunning()
-      await onStarted({ owner_session_id: sessionId, agent_session_id: String(worker.id), remote_session_id: worker.remoteSessionId })
+      await beforeFirstPrompt(worker)
     }
     let workerDiagnostics = {}
     const inspect = async () => {

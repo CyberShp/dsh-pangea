@@ -41,7 +41,7 @@ const developerHead = await injectionGit(source, ['rev-parse', 'HEAD'])
 await mkdir(path.join(root, '.agents', 'pangea'), { recursive: true })
 await writeFile(path.join(root, '.agents', 'pangea', 'dsh.md'), '# fixture')
 const provider = { discoverModels: async () => ({ current_model: 'fixture-model', models: [{ id: 'fixture-model' }] }) }
-const runtime = { subagents: { getProvider: () => provider } }
+const runtime = { pangeaAcp: { getProvider: () => provider } }
 let failCheckout = false, emitBrokenBefore = false, modelCalls = 0
 const service = new FaultInjectionService({ validateModel: options => requireAgentModel(runtime, options), git: async (cwd, args, signal) => {
   if (args[0] === 'checkout' && failCheckout) throw new Error('error: unable to create file nested/header.h: Filename too long')
