@@ -1,19 +1,14 @@
 import { OutputArchive } from './execution/output-archive.js'
-import { dshControllers } from './dsh-controllers.js'
-import { bindAcpSession, requireAcpService } from './acp-runtime.js'
 import { createServer } from 'node:http'
 import { BlockList, isIP } from 'node:net'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { appendFile, chmod, mkdir, open, readFile, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, open, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { writeTaskStoreFile } from './task-store.js'
 import { mapRecords, newestFirst, WorkspaceSummaries } from './workspace-summaries.js'
 import { casePointIds, hasPositiveHitCount } from './verification-evidence.js'
 import { validateExclusion } from './live-verification-evidence.js'
-import { createDshSession, runtimeService } from './workbench-api.js'
-import { requireAgentModel } from './agent-models.js'
-import { workspaceRoot } from './pangea-api.js'
+import { buildVerificationPrompt, gatewayCliHelp, CLI_PATH } from './live-execution-prompt.js'
 import { isVerificationSelection, resolveVerificationNetwork } from './execution/verification-networks.js'
 import { endpointAlias } from './execution/environment.js'
 import { parsePorts } from './execution/dorado-output.js'
@@ -21,6 +16,14 @@ import { normalizeNicName, normalizeSnapIp, isIgnoredIp, normalizeControllerId, 
 import { networkScope, compareNetwork } from './live-network-check.js'
 import { ARRAY_MCP_BIN, checkDangerousCommand } from './execution/ssh.js'
 import { arrayBlockReason, followArrayReceipts } from './live-array-state.js'
+import { buildExecutionInput, buildRiskExecutionInput } from './live-execution-input.js'
+import { createBusinessEngine, hostReadGrants } from './live-business-engine.js'
+import { bindTeamGuide, teamGuideProvider } from './live-team-guide.js'
+import { getSkillLibrary } from './live-skill-library.js'
+import { callGateway, showCaseProgress } from './live-verification-cli.mjs'
+import { parseCaseBatch, prepareCaseInput } from './live-case-parser.js'
+import { planCase } from './live-case-plan.js'
+import { executionClock, executionWait } from './live-execution-metrics.js'
 import { LiveActivity } from './live-activity.js'
 import { probeSummary } from './verification-operations.js'
 import {
@@ -34,8 +37,6 @@ import { liveSkillMaterials } from './live-skill-materials.js'
 import { prepareLiveSkills, publishLiveSkills } from './live-skill-learning.js'
 import { buildLiveSkillContext, saveLiveSkillLearning } from './live-skill-context.js'
 import {
-  CASE_RESULT_INSTRUCTIONS,
-  CASE_RESULT_SCHEMA_EXAMPLE,
   LIVE_VERDICT_VALUES,
   collectJsonCandidates,
   readResultJson,
@@ -43,7 +44,9 @@ import {
   validateVerificationResult,
 } from './live-verification-result.js'
 
+export { createLiveVerificationRunner, createLiveSkillLearner } from './live-execution-acp.js'
 export {
+  buildVerificationPrompt,
   LIVE_VERDICT_VALUES,
   collectJsonCandidates,
   hasPositiveHitCount,
@@ -52,13 +55,10 @@ export {
   validateVerificationResult,
 }
 
-const CLI_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'live-verification-cli.mjs')
-const MCP_PATH = fileURLToPath(new URL('./live-verification-mcp.mjs', import.meta.url))
 const VERIFY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const ACTIVE_STATUSES = new Set(['preflight', 'running'])
 const EXECUTION_STAGES = new Set(['preflight', 'preparing', 'running', 'cleanup'])
 const MAX_TRANSCRIPT_FIELD = 16000
-const INLINE_VERIFY_INPUT_MAX_CHARS = 32000
 
 export const LIVE_VERDICT_LABELS = Object.freeze({
   confirmed: '风险实锤',
@@ -81,7 +81,6 @@ export const LIVE_STATUS_LABELS = Object.freeze({
 
 const serviceError = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode })
 const shellSingleQuote = text => `'${String(text ?? '').replace(/'/g, "'\\''")}'`
-const posixPath = value => String(value ?? '').replaceAll('\\', '/')
 
 // Business addresses are per-task input. Never merge them into SSH endpoints,
 // resource allowlists, or verified observations.
@@ -999,6 +998,8 @@ function verificationSummary(task) {
   const cleanup = cleanupSummary(task.cleanup)
   return {
     id: task.id, name: text(task.name), mode: task.mode, status: task.status,
+    ...(task.case_source ? { case_source: task.case_source } : {}),
+    ...(task.case_parse ? { case_parse: task.case_parse } : {}),
     run_id: task.run_id, fault_injection_task_id: task.fault_injection_task_id,
     fault_injection_build_id: task.fault_injection_build_id,
     created_at: task.created_at, updated_at: task.updated_at,
@@ -1083,508 +1084,6 @@ export function readBodyJson(req, limit = 1024 * 1024) {
   })
 }
 
-const RESULT_SCHEMA_EXAMPLE = '{"summary":"总体核验摘要","items":[{"target_key":"<输入中的target_key>","verdict":"confirmed|excluded|not_triggered|blocked","hits":"如 INJ-001=1","evidence_command_ids":["cmd-0001"],"observed_behavior":"实际观察到的现象与关键日志","cleanup_verified":true,"notes":"补充说明或排查建议"}]}'
-
-async function readWorkerDiagnosticsSummary(worker) {
-  let diag
-  try {
-    diag = await worker?.readDiagnostics?.()
-  } catch {
-    return null
-  }
-  if (!diag || typeof diag !== 'object' || Array.isArray(diag)) return null
-  const errorSummary = typeof diag.errorSummary === 'string' ? diag.errorSummary.trim().slice(0, 500) : ''
-  const stderrSummary = typeof diag.stderrSummary === 'string' ? diag.stderrSummary.trim().slice(0, 500) : ''
-  const permissionPaths = Array.isArray(diag.lastPermissionPaths)
-    ? diag.lastPermissionPaths.map(p => String(p ?? '').trim()).filter(Boolean).slice(0, 4)
-    : []
-  return {
-    model: diag.model ?? null,
-    ...(diag.verificationMcpFallback === true ? { verification_mcp_fallback: true } : {}),
-    tool_calls: Number.isFinite(diag.toolCalls) ? diag.toolCalls : null,
-    tool_failures: Number.isFinite(diag.toolFailures) ? diag.toolFailures : null,
-    message_chunks: Number.isFinite(diag.messageChunks) ? diag.messageChunks : null,
-    process_exited: Boolean(diag.processExited),
-    exit_code: diag.exitCode ?? null,
-    exit_signal: diag.exitSignal ?? null,
-    last_tool_kind: diag.lastToolKind ?? null,
-    last_tool_name: diag.lastToolName ?? null,
-    last_tool_status: diag.lastToolStatus ?? null,
-    last_permission_kind: diag.lastPermissionKind ?? null,
-    last_permission_decision: diag.lastPermissionDecision ?? null,
-    last_permission_paths: permissionPaths,
-    error_code: diag.errorCode ?? null,
-    error_summary: errorSummary,
-    stderr_summary: stderrSummary,
-  }
-}
-
-function formatWorkerDiagnostics(diag) {
-  if (!diag || typeof diag !== 'object') return ''
-  const parts = []
-  if (diag.last_permission_decision === 'reject') {
-    parts.push(`文件写权限被拒(${diag.last_permission_kind || 'edit'}: ${(diag.last_permission_paths || []).join(', ') || '未知路径'})`)
-  }
-  if (diag.error_summary) {
-    parts.push(`执行器错误=${diag.error_summary}`)
-  }
-  if (!diag.error_summary && diag.stderr_summary && (diag.tool_calls === 0 || diag.process_exited)) {
-    parts.push(`stderr=${diag.stderr_summary.split(/\r?\n/)[0].slice(0, 240)}`)
-  }
-  if (diag.tool_calls === 0) {
-    parts.push('worker 未发起任何工具调用')
-  }
-  return parts.join('，')
-}
-
-function formatTurnStopDiagnostic(turn) {
-  const stopReason = typeof turn?.stopReason === 'string' ? turn.stopReason.trim() : ''
-  const protocolStopReason = typeof turn?.protocolStopReason === 'string' ? turn.protocolStopReason.trim() : ''
-  const diagnostic = typeof turn?.diagnostic === 'string' ? turn.diagnostic.trim() : ''
-  const parts = []
-  if (stopReason && stopReason !== 'completed') {
-    parts.push(`worker 结束状态=${stopReason}`)
-  }
-  if (protocolStopReason && protocolStopReason !== 'end_turn' && protocolStopReason !== stopReason) {
-    parts.push(`protocolStopReason=${protocolStopReason}`)
-  }
-  if (diagnostic) {
-    parts.push(diagnostic)
-  }
-  return parts.join('，')
-}
-
-function buildRepairPrompt({ outputPath, failureKind, failureError, record, cliPath = '', configPath = '', textValidationError = '' }) {
-  const displayPath = posixPath(outputPath)
-  const targetKeys = Array.isArray(record?.targets)
-    ? record.targets.map(t => t?.target_key).filter(Boolean)
-    : []
-  const targetLine = targetKeys.length ? `本次必须覆盖的全部 target_key：${targetKeys.join('、')}` : ''
-  const submitHint = cliPath && configPath
-    ? `优先用 liveverify 的 submit_result 工具重新提交修正后的 result 对象。仅当工具未列出时，执行 \`node "${posixPath(cliPath)}" submit-result --config "${posixPath(configPath)}" --stdin\`（或 \`--file <scratch内JSON文件>\`）完成校验并写入 ${displayPath}，避免文件写工具权限拦截。`
-    : ''
-  const textErrorNote = textValidationError
-    ? `注意：你在上一回合对话文本中输出了候选 JSON，但既未写入结果文件，且存在字段校验错误：${textValidationError}。请一并修正后再落盘。`
-    : ''
-
-  if (record?.mode === 'case') {
-    return [
-      `用例结果校验失败：${failureError}。请仅依据已有真实回执修正 ${displayPath}，不要重放业务操作。`,
-      textErrorNote, targetLine, CASE_RESULT_INSTRUCTIONS, CASE_RESULT_SCHEMA_EXAMPLE, submitHint,
-    ].filter(Boolean).join('\n')
-  }
-
-  if (failureKind === 'missing') {
-    return [
-      `宿主校验失败：${failureError}`,
-      `你上一回合结束时未把结果 JSON 写入 ${displayPath}（仅在对话中回复文本不会生效）。`,
-      ...(textErrorNote ? [textErrorNote] : []),
-      ...(targetLine ? [targetLine] : []),
-      ...(submitHint ? [submitHint] : []),
-      `请立即将纯 JSON 结果写入文件 ${displayPath}（严禁只回复文字不落盘），格式如下：`,
-      RESULT_SCHEMA_EXAMPLE,
-      '要求：保留已完成的真实核验事实与宿主网关实际返回的 command_id；若仍有目标未完成核验或受环境限制，请将该目标的 verdict 设为 "blocked" 并在 observed_behavior/notes 说明原因；写完文件后立即结束回合。',
-    ].join('\n')
-  }
-
-  if (failureKind === 'invalid_json') {
-    return [
-      `宿主校验失败：${failureError}`,
-      `${displayPath} 中的内容无法解析为合法 JSON。`,
-      ...(textErrorNote ? [textErrorNote] : []),
-      ...(targetLine ? [targetLine] : []),
-      ...(submitHint ? [submitHint] : []),
-      `请保留已完成的真实核验事实，直接覆写 ${displayPath} 为严格合法的纯 JSON 对象（不要包含 Markdown 代码围栏、注释、尾逗号或前后说明文字），格式如下：`,
-      RESULT_SCHEMA_EXAMPLE,
-      '覆写并确认文件为合法 JSON 后立即结束回合。',
-    ].join('\n')
-  }
-
-  return [
-    `宿主对 ${displayPath} 的确定性证据校验未通过：${failureError}`,
-    ...(textErrorNote ? [textErrorNote] : []),
-    ...(targetLine ? [targetLine] : []),
-    ...(submitHint ? [submitHint] : []),
-    '请保留已完成的真实核验事实，仅修正上述字段错误（确保覆盖全部 target_key、verdict 属于 confirmed/excluded/not_triggered/blocked，且 evidence_command_ids 均来自宿主网关实际返回的 command_id）并覆写结果文件后立即结束。',
-  ].join('\n')
-}
-
-function formatPreflightQuickBrief(record, knowledgeContext = null) {
-  const preflight = record?.preflight
-  const baseline = preflight?.baseline && typeof preflight.baseline === 'object' ? preflight.baseline : null
-  const snapshots = preflight?.snapshots && typeof preflight.snapshots === 'object' ? preflight.snapshots : null
-  const baselineParts = baseline ? [
-    baseline.process ? `process=${baseline.process}` : '',
-    baseline.pid ? `pid=${baseline.pid}` : '',
-    baseline.binary_path ? `binary_path=${baseline.binary_path}` : '',
-  ].filter(Boolean) : []
-
-  const snapshotKeys = snapshots ? Object.keys(snapshots) : []
-  const orderedKeys = [
-    ...['host', 'array'].filter(k => snapshotKeys.includes(k)),
-    ...snapshotKeys.filter(k => k !== 'host' && k !== 'array'),
-  ]
-  const nodeLines = []
-  for (const key of orderedKeys) {
-    const snap = snapshots[key]
-    if (!snap || typeof snap !== 'object') continue
-    const ips = Array.isArray(snap.available_data_ips) && snap.available_data_ips.length
-      ? snap.available_data_ips.join(', ')
-      : '无'
-    const nics = Array.isArray(snap.available_data_nics) && snap.available_data_nics.length
-      ? snap.available_data_nics.join(', ')
-      : '无'
-    const resolved = Array.isArray(snap.resolved_ports) && snap.resolved_ports.length
-      ? snap.resolved_ports.slice(0, 6).map(p => {
-          const pIps = Array.isArray(p.ips) && p.ips.length ? `/${p.ips.join(',')}` : ''
-          return `${p.id || p.logical_port || p.nic || '?'}(${p.nic || '-'}${pIps})`
-        }).join(', ')
-      : ''
-    const mergedTools = {
-      ...(snap.extra_cli_tools && typeof snap.extra_cli_tools === 'object' ? snap.extra_cli_tools : {}),
-      ...(snap.tool_paths && typeof snap.tool_paths === 'object' ? snap.tool_paths : {}),
-    }
-    const toolEntries = Object.entries(mergedTools).slice(0, 10).map(([name, toolPath]) => `${name}=${toolPath}`).join(', ')
-    const daemons = Array.isArray(snap.discovered_daemons) && snap.discovered_daemons.length
-      ? snap.discovered_daemons.slice(0, 6).map(d => `${d.name}(${(d.pids || []).join(',') || '-'})`).join(', ')
-      : ''
-    const parts = [
-      `data_ips=[${ips}]`,
-      `data_nics=[${nics}]`,
-      ...(resolved ? [`resolved_ports=[${resolved}]`] : []),
-      ...(toolEntries ? [`tools={${toolEntries}}`] : []),
-      ...(daemons ? [`daemons=[${daemons}]`] : []),
-    ]
-    nodeLines.push(`- ${key}: ${parts.join(' | ')}`)
-  }
-
-  const topCardIds = Array.isArray(knowledgeContext?.cards)
-    ? knowledgeContext.cards.slice(0, 6).map(c => c?.id).filter(Boolean)
-    : []
-  const presetIds = Array.isArray(knowledgeContext?.domain_presets)
-    ? knowledgeContext.domain_presets.slice(0, 6).map(p => p?.id).filter(Boolean)
-    : []
-  const matchedEntriesCount = Array.isArray(knowledgeContext?.command_references?.matched_entries)
-    ? knowledgeContext.command_references.matched_entries.length
-    : 0
-  const hasKnowledgeSummary = topCardIds.length > 0 || presetIds.length > 0 || matchedEntriesCount > 0
-
-  if (baselineParts.length === 0 && nodeLines.length === 0 && !hasKnowledgeSummary) return ''
-
-  const lines = ['【Stage-0 本次实测摘要，已列出的信息无需重复探测】']
-  if (baselineParts.length > 0) {
-    lines.push(`- baseline: ${baselineParts.join(' | ')}`)
-  }
-  lines.push(...nodeLines)
-  if (hasKnowledgeSummary) {
-    lines.push(`- knowledge_catalog: cards=[${topCardIds.join(', ') || '无'}] | domain_presets=[${presetIds.join(', ') || '无'}] | command_references命中=${matchedEntriesCount}条`)
-  }
-  return lines.join('\n')
-}
-
-// Keep shell quoting and flag examples out of the normal MCP worker prompt.
-function gatewayCliHelp({ configPath, unifiedGateway, ordinary, script, hasArray }) {
-  const cli = `node "${posixPath(CLI_PATH)}"`
-  const cfgFlag = `--config "${posixPath(configPath)}"`
-  return [
-    '执行器没有提供 liveverify 时，只通过以下宿主网关命令执行，仍然复用原会话。不得自行登录。',
-    ...(unifiedGateway ? [
-      '网关初始为 PROBE_READONLY。只读观察可直接进行。变更前用 register-cleanup 登记逆序恢复动作后进入 ARMED。仅对确实自恢复的动作使用 noop，并说明原因。',
-      `${ordinary ? '复用预检，仅在阶段不明或出错时' : ''}查询阶段与清理数：${cli} status ${cfgFlag}`,
-    ] : ['当前为兼容网关。变更前先登记恢复，只使用下面列出的能力。']),
-    `可用宿主受控 SSH 网关命令（每次执行都会返回唯一 command_id 供证据引用）：`,
-    `- 非交互命令（含引号、$变量、管道或复杂脚本时优先写入 scratch 文件并用 --cmd-file 避免本地 shell 二次解析）：`,
-    `  ${cli} exec ${cfgFlag} --target host|array --cmd "<命令>"${ordinary ? ' [--cmd "<下一条命令>" ...]' : ''} [--timeout-ms 60000]`,
-    `  ${cli} exec ${cfgFlag} --target host|array --cmd-file "<scratch内命令文件>" [--timeout-ms 60000]`,
-    ...(hasArray ? ['阵列 exec 和单条 register-cleanup 可在 --target array 后加 --route pgd|nas|ntt|xnet|nof|fru|process，再用 --cmd 传子命令。仅 process 需要 --process-id <进程代号>。'] : []),
-    `- 后台长驻命令（如 Host 持续打流 / Array 尾随日志，亦支持 --cmd-file）：`,
-    `  ${cli} bg-start ${cfgFlag} --target host|array --cmd "<命令>"`,
-    `  ${cli} bg-read ${cfgFlag} --job-id "<job_id>" [--wait-ms 2000]`,
-    `  ${cli} bg-stop ${cfgFlag} --job-id "<job_id>"`,
-    `- 交互式 PTY（exchanges-file 为 JSON 数组 [{send, expect, timeout_seconds}]）：`,
-    `  ${cli} interactive ${cfgFlag} --target host|array --exchanges-file "<scratch内json文件>"`,
-    `- 登记对偶恢复/撤桩命令并解锁 ARMED 阶段（${ordinary ? '确认基线及对象归属后，短清单直接用 --items 一次登记，不写文件。长清单或引号复杂时用 --items-file。登记成功后再变更' : '多条清理优先用 --items-file 一次批量登记'}）：`,
-    ...(ordinary ? [`  ${cli} register-cleanup ${cfgFlag} --items '[{"target":"array","command":"<恢复命令一>","description":"<说明一>"},{"target":"array","command":"<恢复命令二>","description":"<说明二>"}]'`] : []),
-    `  ${cli} register-cleanup ${cfgFlag} --target host|array --cmd "<撤桩/恢复命令>" --desc "<说明>"`,
-    `  ${cli} register-cleanup ${cfgFlag} --target host|array --kind noop --desc "<无需回滚原因>"`,
-    `  ${cli} register-cleanup ${cfgFlag} --items-file "<scratch内JSON数组文件:[{target,command,description}]>"`,
-    `- 提交并校验核验结果（推荐优先使用，在本地完成格式与 command_id 确定性校验并原子写入结果文件）：`,
-    ...(!ordinary ? [`  ${cli} submit-result ${cfgFlag} --file "<scratch内JSON文件>"`] : []),
-    `  ${cli} submit-result ${cfgFlag} --stdin`,
-    ...(ordinary ? ['涉及原步骤时，在 exec、interactive、bg-start 后追加 --case-key "<原 target_key>" --step <从1开始的原步骤序号>。'] : []),
-    ...(ordinary && script ? [`${cli} exec ${cfgFlag} --target host|array --script ${script.name} --params '<JSON对象>'`] : []),
-  ].join('\n')
-}
-
-export function buildVerificationPrompt({ record, inputPath, outputPath, maxGatewayCalls = null, hasKnowledgePack = false, knowledgeContext = null, inlineInput = '', skillPrompt = '', script, unifiedGateway = true }) {
-  const callCapClause = Number.isInteger(maxGatewayCalls) && maxGatewayCalls > 0
-    ? `单次任务总调用上限 ${maxGatewayCalls} 次；`
-    : ''
-  const quickBrief = formatPreflightQuickBrief(record, knowledgeContext)
-  const hasInlineInput = typeof inlineInput === 'string' && inlineInput.length > 0 && inlineInput.length <= INLINE_VERIFY_INPUT_MAX_CHARS
-  const ordinary = record.mode === 'case'
-  const guided = ordinary || Boolean(skillPrompt)
-  return [
-    `你正在执行 PANGEA「${ordinary ? '普通用例真机核验' : '真机风险动态核验'}」任务。宿主预检已完成登录，直接使用 liveverify 操作已连接的节点。不要自行 SSH、试公钥、查找 Paramiko、编写登录脚本或读取凭据。辅助文件只写入本次工作目录 ${posixPath(path.dirname(outputPath || '.'))}。`,
-    `任务输入 JSON：${posixPath(inputPath)}，含原始目标、预期、环境和预检快照。${hasInlineInput ? '任务输入 JSON 已直接内联在本文末 <task_input_json> 中，首轮无需再读取该文件。' : '开始前读取该文件。'}`,
-    ...(ordinary && skillPrompt ? [
-      '读完输入，若所附 Skill 与版本匹配且足够执行，第一步就用网关做用例要求的基线观察。不要先列目录、搜索源码或查网关状态。只有具体参数缺失或回显与资料冲突时，才定向查证。',
-    ] : []),
-    ...(quickBrief ? ['', quickBrief] : []),
-    ...(hasKnowledgePack && !guided ? [
-      '已挂载只读 Knowledge Pack 与领域先验规范（见 input.json.knowledge_catalog，已自动合并官方只读层 + 本地个人层）：',
-      '- 优先读取 knowledge_catalog.domain_presets 中的交互规范。先确认命令运行方式，避免非交互会话等待输入。',
-      '- Top 命中的正式能力卡（knowledge_catalog.cards）已直接内联完整 precheck / execute / verify_effect / cleanup 四段步骤模板，直接按本次任务卡槽/参数套用即可；另可复用 command_references.sheets 与白盒 code_cli_hints。',
-      '- 严禁修改官方或本地知识包文件；若某张卡片或参考表的 topology_tags / environment_scope / precheck 与当前环境组网不适用，请直接跳过（not_applicable），不要强行执行、也不要误记进 card_feedback；仅当适用组网前提满足但正式卡片命令在当前固件版本失效时，才在最终结果 JSON 的可选字段 card_feedback:[{card_id,command_id,error_summary}] 中记账。',
-      '- command_references.matched_entries 已内联匹配的操作命令参考：只要所需工具已在 Stage-0 快照（tool_paths / extra_cli_tools）就位，严禁先单独跑只读命令核对工具路径或试探参数语法——直接按命令集组装执行，遇实际报错再根据回显排障修正！',
-    ] : []),
-    `最终结果 JSON 写入路径：${posixPath(outputPath)}。`,
-    '',
-    `使用本次 liveverify MCP 工具（名称可能带 liveverify_ 前缀）。${callCapClause}设备执行回执中的 command_id 用于举证。`,
-    'exec 传 target（host 或 array）与 commands 字符串数组。交互终端用 interactive，长任务用 bg_start、bg_read、bg_stop。',
-    ...(record.has_array || record.environment?.array_ip ? [
-      '阵列已登录，直接用 array_command 传 route 和同一路由的 commands 子命令数组。原用例进度仍传 case_key、step。不要找路径、切用户、加载环境变量或试探交互提示符。',
-      'pgd 里的查询和操作选 route=pgd，自动由 anytest 发送。diagnose_usr 包含业务、查询和操作，自动由 diagsh 发送。nas、ntt、xnet、nof 路由默认进程代号 12，卡件或控制器等 FRU 操作用 fru（21）。资料指定其他进程时用 process 并传 process_id，代号与操作系统 PID 分开。',
-      '仅封装已知子命令。以原用例、匹配当前版本的本地 Skill、知识库和冻结资料为依据。已带完整入口的脚本按原样用 exec。变更前 register_cleanup 的阵列项也可传 route 和单条子命令 command，必要时加 process_id。',
-      '阵列明确报告环境未开工或目标进程未运行时，停止后续核验，按环境阻断记录。不要拉起、重启或反复探测进程。单条语法、对象、业务错误不能推断整机未开工。',
-    ] : []),
-    ...(record.environment?.network?.paths ? [
-      'environment.manual_network.paths.target 是本次目标路径，control 是对照路径。link_indices 从 0 开始指向 links 中的接线。task_hints 手填值优先。array.login_controller 是登录控，目标口所属控由 controller 指定，两者可不同。',
-      'host_physical_nic 是物理接线口，host_nic、host_ip 是业务接口和地址，host_candidates 仅供参考。不要默认用 bond 成员承载业务，也不要把同一 bond 的成员当作独立对照路径。交换机接线不能证明实际转发关系。',
-      '仅对用例要求的目标施加刺激，同时观察对照路径。接线和采集灯态只作定位参考，不代表实时连通性或操作授权。',
-    ] : []),
-    ...(record.task_hints ? [
-      'task_hints 是用户为本次任务提供的业务条件。优先使用已填值，只补缺失且用例需要的内容。array_ip、host_ip 在此对象内是业务地址。不扩展资源授权，不替代业务基线、生效回读或清理证据。与实测冲突时暂停相关步骤并说明，禁止删除已有业务资源。',
-      ...(!hasInlineInput ? ['本次条件 ' + JSON.stringify(record.task_hints)] : []),
-    ] : []),
-    '变更前先确认基线与对象归属，用 register_cleanup 一次提交 items 数组（每项含 target、command、description）。登记成功后再变更。仅对确实自恢复的操作使用 kind=noop 并说明原因。',
-    ...(unifiedGateway ? ['初始阶段 PROBE_READONLY，登记后进入 ARMED。仅在阶段不明时调用 status。'] : []),
-    `仅当执行器未列出 liveverify 工具时，读取 ${posixPath(path.join(path.dirname(outputPath), 'gateway-cli.txt'))} 使用同一网关的 CLI。已调用工具后若超时或回执不明，先核对现场，不要换通道重放。`,
-    '',
-    '管理口与在用 IP 物理禁区及卡槽位/业务端口规则（最高红线）：',
-    '- environment.host_ip / environment.array_ip（及 host_mgmt_ssh_ip / array_mgmt_ssh_ip、mgmt_ips / mgmt_nics）与系统启动盘（boot_disks）为物理禁区，严禁用作业务端口、挂载、打流、写盘或注入故障。',
-    '- 业务端口寻址：优先读取 input.json.instructions 中指定的本次操作卡槽/端口，结合 input.json.preflight.snapshots[target] 中的 resolved_ports（已将「0控1槽0口 / CTE0.IOM0.P0 / Slot 1 Port 0」等自动映射为真实逻辑口/内核网卡与 IP）、port_map、available_data_nics 与 available_data_ips；若阵列侧卡槽位尚未映射，依据资料只读核实逻辑端口实时映射。',
-    '- 当 snapshots[target].enforce_in_use_lock=false（默认非管理口开放模式）时，除管理网口/管理 IP 外的业务网口与业务 IP 均允许用于测试，严禁因 test_resources.data_nics / data_ips 留空而误判 blocked！仅当 enforce_in_use_lock=true（开启了共享环境严格隔离或显式白名单）时，严禁操作 unlisted_in_use_nics / unlisted_in_use_ips，若此时 available_data_nics / available_data_ips 为空才报告缺少可用业务端口。',
-    '',
-    ...(guided ? [
-      '按 targets 逐条核验，遵守 preconditions、原始 steps、variants、expected_results、observability、constraints 和 cleanup。不得把被测过程替换成另一个成功示例。保留原始对象标识，按约定窗口观察，不得通过人工恢复冒充自动恢复。',
-      '禁止将 SSH 管理口用于业务操作或改动它。网口身份不清时先只读核对路径，只暂停仍无法区分的网口变更。只读业务观察及其他明确的业务接口可继续。',
-      '复用预检快照。首条设备命令应完成用例所需的实际观察，不发 which、--help 或空命令探路。资料只用本次任务所附内容。缺必要字段、版本不符或实际回显冲突时，才按需从本次 manual_files、tool_reference_files 和 source_snapshot_root 定向核对相关片段。不查其他 Run、历史会话或宿主实现。仍缺依据时写明缺口，不猜测私有命令。',
-      '逐步核对原用例要求的每个对象和时点。变更前先查齐要求的基线及明细，逐项引用当时的回执。汇总值或事后回读不能补证事前明细。',
-      ...(ordinary ? [
-        '同一步、同一目标内，默认一次 exec 用 commands 数组执行完整步，直接调用，不单独输出计划。假设前面执行成功，若现在就能写出下一条且无需看回显决定是否继续，必须追加到本批。',
-        '逐段、逐对象单查和“读完再切换”只约束顺序，不在采样处拆批。收尾同批回收→列清单→回读已知旧对象。需要用前一条返回的新编号、等异步状态达标才能继续、或根据回显选择后续动作时必须拆开。',
-        '不省略中间观察，不并发或拼接远端命令。每条保留独立 command_id，单条返回一份回执，多条按序返回数组，首错即停，核对已执行部分，勿重放整批。',
-      ] : ['只在同一业务步骤内合并无依赖的查询。依赖前一步回执时先读取回执，记录本步观察和 command_id 后再继续。']),
-      '临时对象以本次核验唯一标识区分，变更前登记只针对本次资源的幂等恢复。结束前主动恢复并回读，宿主会逆序兜底清理。',
-      ...(ordinary ? ['调用 exec、interactive 或 bg_start 时填 case_key（原 target_key）和 step（从 1 开始的原步骤序号），更新实时进度。准备工作不要标成已完成的步骤。'] : ['涉及打桩时严格依照本次 points 与 profiles 控桩、观测和撤桩。']),
-      skillPrompt,
-      ...(ordinary && script ? [
-        '本次 Skill 附带已核对的单节点脚本。按使用说明选目标，跨节点操作分开执行。符合说明时优先直接调用，使用原步骤参数和本次回执。一次传齐本步能确定的操作。它自动展开命令并按序执行，每条保留独立回执。不要查看或另行执行脚本，不再重复发送已执行的命令。范围外按原方式执行。',
-        `调用 exec 时用 script="${script.name}" 和 params 对象代替 commands，保留 target、case_key 和 step。`,
-        script.usage,
-      ] : []),
-    ] : [
-      '极速核验与领域 CLI / 进程复用纪律：',
-      '- 直接复用 input.json.preflight 里的已知网口、目标进程、打桩文件和工具信息，不重复探测。',
-      '- 同一节点的独立操作用 exec 的 commands 数组依次执行。多条清理用 register_cleanup 一次登记。',
-      '',
-      '乐观直达快车道（读到命令先行动，遇错再解决）与四级命令寻址纪律（严禁凭空猜测私有命令）：',
-      '- 本次任务已指定的条件直接使用。仅补齐本步所缺的业务信息，必须保留用例要求的现场观察。',
-      '1. 控桩与查命中：严格按 input.json 的 points[].enable / disable / observe 与 profiles[].safety 操作。',
-      '2. 业务激励与自动建业务命令来源（按优先级依次读取）：① input.json.instructions（含本次任务指定的卡件/槽位与业务目标）→ ② knowledge_catalog（已内联正文的 cards、command_references.matched_entries、domain_presets）→ ③ environment.service_topology 与 environment.stimulus_playbook → ④ profiles[].steps、targets[].tool_notes 与本地冻结的 tool_reference_files。',
-      '3. 已由本次资料确认命令时直接执行。可用的阵列入口无需再到 Stage-0 工具列表中查找。',
-      '   - 第一步直接调用 register_cleanup（用 items 一次批量登记撤桩与 `pangea_lv_*` 临时业务对象逆序拆除命令，拆除命令可带 `|| true` 幂等容错）解锁 ARMED；',
-      '   - 第二步用 exec 按依赖顺序执行「（若现场未建好业务对象则依据 setup.* 或命令参考使用 `pangea_lv_` 前缀自动创建临时业务对象，严禁删除环境原有对象）→ 开桩 → 业务激励 → 读取 Array 实际命中日志（observe）与业务现象」。',
-      '4. 遇错按需最小化诊断与平台异构拓扑防误判铁律：',
-      '   - 仅当合并脚本执行返回非预期错误、桩命中为 0（hits=0）或确实无匹配命令参考时，再针对具体报错做最小化诊断（如查双端业务口连通性、读取 command_references.sheets[].path 全表），修复后重跑，最后主动撤桩/拆除本次 `pangea_lv_*` 对象并写入结果 JSON。',
-      '   - 预检仅检查本次所需项目。未列出工具或进程不代表不可用。仅在资料或回显冲突时核对当前版本，禁止用模拟结果代替要求的真实业务。',
-      '   - 仅当核实材料、预检和现场反馈后仍缺可用手段或目标不可用时，输出 verdict="blocked" 并写明原因。',
-      '',
-    ]),
-    ...(ordinary ? [
-      CASE_RESULT_INSTRUCTIONS, CASE_RESULT_SCHEMA_EXAMPLE,
-      '在一次工具调用里用 submit_result 提交完整 JSON 对象到 result 字段，由宿主校验并写入结果。不要先写文件再提交。未执行和未证实的目标也要逐条写明原因。',
-    ] : [
-      '刚性刹车纪律与四态枚举：',
-      '- 宿主网关内置防误操作安全带（拦截整机 reboot/poweroff/mkfs/分区破坏/sysrq/断管理口/向管理口打流/杀 sshd 等高危命令，并非安全沙箱）；每个目标必须引用真实 command_id，禁止伪造。',
-      '- 打桩时请按本用例记录桩点 ID 和实际次数。计数尚未落盘时保留原值，引用含该桩点执行轨迹的真实回执。仅命令成功、重试次数或其他用例命中均不能证明本目标已触发。',
-      '- "confirmed"：有本目标的触发依据，且复现了风险现象或异常后果。',
-      '- "excluded"：本目标已触发，引用有效的业务结果和恢复对照，并符合排除条件。主机有在途请求但零完成、未下发业务和缺采样须分别记录。缺少业务依据时保留未决原因，不能排除。',
-      '- "not_triggered"：执行完成但目标桩点未命中，无法定性；',
-      '- "blocked"：环境、权限、前置对象或激励工具缺失导致无法完成核验。',
-      '',
-      `输出 JSON 格式写入 ${posixPath(outputPath)}：`,
-      RESULT_SCHEMA_EXAMPLE,
-      `收尾硬性纪律：结束回合前必须将上述纯 JSON 实际写入 ${posixPath(outputPath)} 文件（优先调用 submit_result，将完整 JSON 对象传给 result 字段校验落盘，也兼容直接写入 ${posixPath(outputPath)}；不要只在对话回复中口头总结或输出 Markdown），未写出结果文件将被宿主直接判为核验失败；若因环境、工具或预算限制无法完成核验，也必须先写出 verdict="blocked" 的结果文件再结束回合。`,
-    ]),
-    ...(hasInlineInput ? ['', '<task_input_json>', inlineInput, '</task_input_json>'] : []),
-  ].join('\n')
-}
-
-async function verificationSession(runtime, { record, cwd, signal, resolveModel, createSession }, role) {
-  const rawRoot = workspaceRoot(cwd)
-  const root = await realpath(rawRoot).catch(() => rawRoot)
-  const pangeaAcp = requireAcpService(runtime)
-  const model = await resolveModel(runtime, { providerId: record.provider_id, model: record.agent_model, cwd: root })
-  signal.throwIfAborted()
-  const sessionId = await createSession(dshControllers(runtime), root, `PANGEA ${role} · ${record.id.slice(0, 8)}`)
-  const parent = runtimeService(runtime, 'agents')?.get?.(sessionId)
-  if (!parent) throw new Error(role + '会话尚未就绪')
-  signal.throwIfAborted()
-  return { model, sessionId, parent, pangeaAcp }
-}
-
-export function createLiveSkillLearner(runtime, {
-  resolveModel = requireAgentModel, createSession = createDshSession,
-} = {}) {
-  return async ({ record, cwd, scratchDirectory, prompt, signal, onStarted, label = 'Skill 学习' }) => {
-    const { parent, model, pangeaAcp, sessionId } = await verificationSession(runtime,
-      { record, cwd, signal, resolveModel, createSession }, label)
-    const beforeFirstPrompt = bindAcpSession(sessionId, onStarted, signal)
-    const worker = await pangeaAcp.start(record.provider_id, {
-      parent, signal, label: `${label} · ${record.id}`, scratchDirectory,
-      beforeFirstPrompt, agentOptions: { model }, prompt: [{ type: 'text', text: prompt }],
-    })
-    try {
-      await beforeFirstPrompt(worker)
-      const result = await worker.result
-      signal.throwIfAborted()
-      if (result?.stopReason && result.stopReason !== 'completed') throw new Error('学习会话未完成 ' + result.stopReason)
-    } finally {
-      try { await worker.dispose?.() } catch {}
-    }
-  }
-}
-
-export function createLiveVerificationRunner(runtime, {
-  resolveModel = requireAgentModel,
-  createSession = createDshSession,
-  hardDurationMs = null,
-} = {}) {
-  return async ({ record, cwd, scratchDirectory, outputPath, prompt, signal, validateOutput, onStarted, onDiagnostics, cliPath = '', gatewayConfigPath = '' }) => {
-    const { parent, model, pangeaAcp, sessionId } = await verificationSession(runtime,
-      { record, cwd, signal, resolveModel, createSession }, '真机核验')
-    let worker
-    let hardTimer
-    let diagnosticsCollected = false
-    let workerDiag = null
-    const collectDiagnostics = async () => {
-      if (diagnosticsCollected) return workerDiag
-      diagnosticsCollected = true
-      workerDiag = await readWorkerDiagnosticsSummary(worker)
-      if (workerDiag) {
-        try { await onDiagnostics?.(workerDiag) } catch {}
-      }
-      return workerDiag
-    }
-    try {
-      const beforeFirstPrompt = bindAcpSession(sessionId, onStarted, signal)
-      worker = await pangeaAcp.start(record.provider_id, {
-        parent,
-        signal,
-        label: `真机核验 · ${record.id.slice(0, 8)}`,
-        scratchDirectory,
-        beforeFirstPrompt,
-        ...(gatewayConfigPath ? { pangeaVerificationMcp: {
-          name: 'liveverify',
-          command: process.execPath,
-          args: [MCP_PATH, '--config', path.resolve(gatewayConfigPath)],
-          env: [
-            ...(process.versions.electron ? [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }] : []),
-            ...(path.isAbsolute(process.env.PANGEA_PYTHON || '') ? [{ name: 'PANGEA_PYTHON', value: process.env.PANGEA_PYTHON }] : []),
-          ],
-        } } : {}),
-        agentOptions: { model },
-        prompt: [{ type: 'text', text: prompt }],
-      })
-      await beforeFirstPrompt(worker)
-      const hasHardLimit = Number.isFinite(hardDurationMs) && hardDurationMs > 0
-      const deadline = hasHardLimit
-        ? new Promise((_, reject) => {
-            hardTimer = setTimeout(() => {
-              const err = new Error(`真机核验超过总时长上限（${Math.round(hardDurationMs / 1000)}s），已终止`)
-              err.code = 'LIVE_VERIFY_DEADLINE'
-              reject(err)
-            }, hardDurationMs)
-          })
-        : null
-      deadline?.catch(() => {})
-      const awaitWithDeadline = promise => deadline
-        ? Promise.race([Promise.resolve(promise), deadline])
-        : Promise.resolve(promise)
-
-      const evaluateAttempt = async turnOutcome => {
-        const readRes = await readResultJson(outputPath)
-        if (readRes.ok) {
-          const checked = validateOutput(readRes.value)
-          if (checked.ok) return { ok: true, value: checked.value }
-          const salvaged = salvageResultFromTurnText(turnOutcome, validateOutput)
-          if (salvaged.ok) return { ok: true, value: salvaged.value }
-          return { ok: false, kind: 'validation', error: checked.error }
-        }
-        const salvaged = salvageResultFromTurnText(turnOutcome, validateOutput)
-        if (salvaged.ok) return { ok: true, value: salvaged.value }
-        return {
-          ok: false,
-          kind: readRes.kind,
-          error: readRes.error,
-          ...(salvaged.validationError ? { textValidationError: salvaged.validationError } : {}),
-        }
-      }
-
-      const firstTurn = await awaitWithDeadline(worker.result)
-      signal.throwIfAborted()
-      let attempt = await evaluateAttempt(firstTurn)
-      const firstTextValidationError = attempt.textValidationError || ''
-      let repairTurn = null
-      let repairError = ''
-
-      if (!attempt.ok && typeof worker.continuePrompt === 'function') {
-        const repairPrompt = buildRepairPrompt({
-          outputPath,
-          failureKind: attempt.kind,
-          failureError: attempt.error,
-          record,
-          cliPath,
-          configPath: gatewayConfigPath,
-          textValidationError: firstTextValidationError,
-        })
-        try {
-          repairTurn = await awaitWithDeadline(worker.continuePrompt([{ type: 'text', text: repairPrompt }]))
-        } catch (err) {
-          if (signal.aborted || err?.code === 'LIVE_VERIFY_DEADLINE') throw err
-          repairError = err instanceof Error ? err.message : String(err)
-        }
-        signal.throwIfAborted()
-        attempt = await evaluateAttempt(repairTurn)
-      }
-
-      if (!attempt.ok) {
-        const diag = await collectDiagnostics()
-        const stopDiag = formatTurnStopDiagnostic(repairTurn) || formatTurnStopDiagnostic(firstTurn)
-        const workerDiagText = formatWorkerDiagnostics(diag)
-        const finalTextValidationError = attempt.textValidationError || firstTextValidationError
-        const extras = []
-        if (stopDiag) extras.push(stopDiag)
-        if (workerDiagText) extras.push(workerDiagText)
-        if (attempt.kind === 'missing' && finalTextValidationError) {
-          extras.push(`对话候选JSON校验未过=${finalTextValidationError}`)
-        }
-        if (repairError) extras.push(`修复轮异常：${repairError}`)
-        const suffix = extras.length ? `（${extras.join('；')}）` : ''
-        throw new Error(`核验结果校验失败：${attempt.error}${suffix}`)
-      }
-      await collectDiagnostics()
-      return attempt.value
-    } finally {
-      clearTimeout(hardTimer)
-      if (worker) await collectDiagnostics()
-      try { await worker?.dispose?.() } catch {}
-    }
-  }
-}
-
 // Keep the Run identity stable in history. Give each requested variant its own
 // execution key so validation, receipts and learning cannot collapse variants.
 function executionTargets(record) {
@@ -1610,7 +1109,12 @@ function sourceIdentity(row, target) {
 }
 
 export class LiveVerificationService {
-  constructor({ environments, topology = null, ssh, runWorker = null, learnSkills = null, validateModel = null, maxGatewayCalls = null } = {}) {
+  constructor({ environments, readGrants, teamKnowledge, caseSemantics, topology = null, ssh, runWorker = null, learnSkills = null, validateModel = null, maxGatewayCalls = null } = {}) {
+    this.readGrants = hostReadGrants(readGrants)
+    this.caseSemantics = caseSemantics
+    this.preparing = new Set()
+    this.shutdown = new AbortController()
+    this.teamProvider = teamGuideProvider(teamKnowledge)
     this.environments = environments
     this.topology = topology
     this.ssh = ssh
@@ -1626,7 +1130,7 @@ export class LiveVerificationService {
   }
 
   busy() {
-    return this.active.size > 0
+    return this.active.size > 0 || this.preparing.size > 0 || this.startingCases.size > 0
   }
 
   getLocks() {
@@ -1801,8 +1305,15 @@ export class LiveVerificationService {
     await this.readCaseProgress(dataRoot, verifyId, task)
     if (cancelling(task)) task.cancelling = true
     const active = this.active.get(`${path.resolve(dataRoot)}\0${verifyId}`)
+    if (active?.metrics && task.id === verifyId && ACTIVE_STATUSES.has(task.status)) {
+      task.execution_metrics = structuredClone(active.metrics)
+    }
     task.activity = task.id === verifyId && ACTIVE_STATUSES.has(task.status) && active?.activity
       ? await active.activity.read(task.execution_stage, verifyId, transcript) : []
+    if (task.status === 'running' && task.execution_stage === 'running' && !task.activity.length) {
+      const waiting = executionWait(active?.metrics)
+      if (waiting) task.activity.push(waiting)
+    }
     return { task, transcript }
   }
 
@@ -1831,19 +1342,39 @@ export class LiveVerificationService {
     return record
   }
 
-  async start(input = {}) {
+  async prepareCases(batch, settings = {}) {
+    const signal = settings.signal ? AbortSignal.any([settings.signal, this.shutdown.signal]) : this.shutdown.signal
+    signal.throwIfAborted()
+    const work = parseCaseBatch(batch, { ...settings, signal, caseSemantics: this.caseSemantics })
+    this.preparing.add(work)
+    try { return await work } finally { this.preparing.delete(work) }
+  }
+
+  async startCases(batch, settings, receivedAt = Date.now()) {
+    // The analysis route has already loaded the authoritative Run. Count
+    // that work from receipt of the POST, using the host's clock only.
+    const sourceMs = Math.max(0, Date.now() - receivedAt)
+    const { request, adapter_ms, sheet } = await prepareCaseInput(batch, settings)
+    return this.start(request, { receivedAt, sourceMs, adapter_ms, sheet })
+  }
+
+  async start(input = {}, ingress = { receivedAt: Date.now() }) {
+    this.shutdown.signal.throwIfAborted()
     if (input.mode !== 'case') return this.startTask(input)
-    const key = JSON.stringify([input.dataRoot, input.environment_id, input.network_selection, input.run_id, input.targets, taskHints(input.task_hints), input.instructions || ''])
+    const key = JSON.stringify([input.dataRoot, input.environment_id, input.network_selection, input.run_id,
+      input.case_source, input.skill_library_id, input.provider_id, input.agent_model, input.learning_model, input.execution_effort,
+      input.targets, taskHints(input.task_hints), input.instructions || ''])
     if (this.startingCases.has(key)) return this.startingCases.get(key)
-    const start = this.startTask(input)
+    const start = this.startTask(input, ingress)
     this.startingCases.set(key, start)
     try { return await start } finally { this.startingCases.delete(key) }
   }
 
-  async startTask(input) {
+  async startTask(input, ingress = {}) {
     const {
       dataRoot, cwd, name = '', mode = 'fault_injection', environment_id: envId,
       provider_id: providerId = '', agent_model: agentModel = '',
+      execution_effort: effort = '', learning_model: learningModel = '', skill_library_id: libraryId = '',
       run_id: runId = '', fault_injection_task_id: fiTaskId = '', fault_injection_build_id: fiBuildId = '',
       targets = [], marker_strings: markerStrings = [], points = [], profiles = [], replace_files: replaceFiles = [],
       analysis_context: analysisContext = null, tool_reference_files: toolReferenceFiles = [], reference_items: referenceItems = [],
@@ -1854,11 +1385,13 @@ export class LiveVerificationService {
     } = input
     if (!dataRoot) throw serviceError('data_root 不能为空')
     if (!envId) throw serviceError('请选择目标真机环境')
+    if (!['', 'low', 'medium', 'high'].includes(effort)) throw serviceError('无效的执行推理强度')
+    if (typeof learningModel !== 'string') throw serviceError('无效的学习模型')
     const fromInventory = isVerificationSelection(envId)
     const resolveEnvironment = () => fromInventory
       ? this.topology && resolveVerificationNetwork(this.topology, this.environments, envId, input.network_selection)
       : this.environments?.get(envId)
-    const saved = await resolveEnvironment()
+    const saved = structuredClone(await resolveEnvironment())
     if (!saved) throw serviceError(`未找到目标环境：${envId}`, 404)
     if (!fromInventory && input.network_selection != null) {
       const { profile_version, paths, host_interfaces, host, array } = input.network_selection
@@ -1874,6 +1407,7 @@ export class LiveVerificationService {
       ...(hints.firmware_version ? { firmware_version: hints.firmware_version } : {}),
     }
     if (!Array.isArray(targets) || targets.length === 0) throw serviceError('请至少选择一个待核验的风险或用例')
+    const normalizeStart = performance.now()
     const normalizedTargets = targets.map(item => {
       const normalized = {
         target_key: String(item.target_key || item.case_key || item.risk_id || item.key || '').trim(),
@@ -1893,6 +1427,8 @@ export class LiveVerificationService {
         ...(item.expected_results ? { expected_results: item.expected_results } : {}),
         ...(item.execution_readiness ? { execution_readiness: item.execution_readiness } : {}),
         ...(item.observability ? { observability: item.observability } : {}),
+        ...(item.observation && ['paste', 'import', 'api'].includes(input.case_source?.kind)
+          ? { observation: item.observation } : {}),
         ...(item.cleanup ? { cleanup: item.cleanup } : {}),
         ...(Array.isArray(item.source_evidence) && item.source_evidence.length ? { source_evidence: item.source_evidence } : {}),
         ...(Array.isArray(item.tool_notes) && item.tool_notes.length ? { tool_notes: item.tool_notes } : {}),
@@ -1920,11 +1456,31 @@ export class LiveVerificationService {
       t.content_hash = createHash('sha256').update(JSON.stringify(t)).digest('hex').slice(0, 16)
     }
     if (!normalizedTargets.length) throw serviceError('核验目标缺少有效的 target_key')
+    const plans = mode === 'case' ? normalizedTargets.map(planCase) : null
+    const adapterMs = (ingress.adapter_ms || 0) + (ingress.sourceMs || 0)
+    const caseParse = plans && {
+      schema_version: 1, count: plans.length, adapter_ms: adapterMs,
+      elapsed_ms: adapterMs + performance.now() - normalizeStart,
+      ...(ingress.sheet ? { sheet: ingress.sheet } : {}),
+      candidates: plans.filter(p => p.first_read.status === 'candidate').length,
+    }
     if (!this.runWorker) throw serviceError('当前运行时未配置核验执行器', 503)
     let resolvedModel = agentModel
+    if (libraryId) {
+      if (mode !== 'case' || (hints.firmware_version && hints.firmware_version !== saved.firmware_version)) {
+        throw serviceError('项目资料仅适用于版本已确认的普通核验', 400)
+      }
+      try { await getSkillLibrary({ dataRoot, libraryId, environment: saved, targets: normalizedTargets }) }
+      catch (error) { throw serviceError(error.message, 400) }
+    }
+    let resolvedLearning = mode === 'case' && (runId || libraryId) ? learningModel.trim() : ''
     if (this.validateModel) {
       const validated = await this.validateModel({ providerId, model: agentModel, cwd })
       if (typeof validated === 'string' && validated.trim()) resolvedModel = validated.trim()
+      if (resolvedLearning && resolvedLearning !== resolvedModel) {
+        const model = await this.validateModel({ providerId, model: resolvedLearning, cwd })
+        if (typeof model === 'string' && model.trim()) resolvedLearning = model.trim()
+      }
     }
 
     const holder = mode === 'case' && (environment.device_selection
@@ -1935,7 +1491,11 @@ export class LiveVerificationService {
           && JSON.stringify(current.environment?.network) === JSON.stringify(environment.network)
           && JSON.stringify(current.environment?.device_selection) === JSON.stringify(environment.device_selection)
           && current.environment?.profile_version === environment.updated_at
-          && current.mode === 'case' && current.run_id === runId && ACTIVE_STATUSES.has(current.status)
+          && current.mode === 'case' && current.run_id === (runId || null) && ACTIVE_STATUSES.has(current.status)
+          && JSON.stringify(current.case_source) === JSON.stringify(input.case_source)
+          && current.provider_id === providerId && current.agent_model === resolvedModel
+          && (current.skill_library_id || '') === libraryId
+          && (current.learning_model || '') === resolvedLearning && (current.execution_effort || '') === effort
           && JSON.stringify(current.task_hints || {}) === JSON.stringify(hints)
           && current.instructions === String(instructions || '').trim()
           && current.targets.length === normalizedTargets.length
@@ -1943,6 +1503,20 @@ export class LiveVerificationService {
         return current
       }
     }
+    // Only the first target can be pre-read. On an unprepared invocation
+    // infer it before taking a device lock, then recheck the actual route.
+    if (plans && this.caseSemantics && this.readGrants.some(g => g?.domain === normalizedTargets[0].domain) &&
+        !instructions && !Object.keys(hints || {}).length && !knowledgePackDir) {
+      const began = performance.now()
+      const parsed = await this.caseSemantics.parse(normalizedTargets[0], {
+        dataRoot, signal: this.shutdown.signal, plan: plans[0],
+      })
+      plans[0] = parsed.plan
+      caseParse.semantic = parsed.metrics
+      caseParse.elapsed_ms += performance.now() - began
+      caseParse.candidates = plans.filter(p => p.first_read.status === 'candidate').length
+    }
+    this.shutdown.signal.throwIfAborted()
     const verifyId = `lv-${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)}-${randomUUID().slice(0, 6)}`
     const lockedIps = this.acquireLocks(environment, verifyId)
     let scratchDirectory
@@ -1971,6 +1545,24 @@ export class LiveVerificationService {
           }
         }
       }
+      // Model validation may yield while the user edits an endpoint. Never
+      // send a probe to an address different from the one we locked.
+      if (mode === 'case' && (this.readGrants.length || libraryId || this.teamProvider)) {
+        const current = fromInventory ? saved : await this.environments.get(envId)
+        for (const role of ['host', 'array']) {
+          const endpoint = saved[role]
+          const actual = resolvedHosts[role]
+          if (!current || current.id !== saved.id || current.firmware_version !== saved.firmware_version ||
+              current.array_model !== saved.array_model || current.deployment !== saved.deployment ||
+              current[role]?.ip !== endpoint?.ip || current[role]?.username !== endpoint?.username ||
+              (current[role]?.port ?? 22) !== (endpoint?.port ?? 22) ||
+              (endpoint && !endpoint.legacy_alias && this.ssh?.resolve &&
+               (actual?.host !== endpoint.ip || actual?.user !== endpoint.username ||
+                (actual?.port ?? 22) !== (endpoint.port ?? 22)))) {
+            throw serviceError('目标连接或环境版本已变更，请重新选择核验环境', 409)
+          }
+        }
+      }
       const dir = taskDir(dataRoot, verifyId)
       scratchDirectory = path.join(dir, 'scratch')
       await mkdir(scratchDirectory, { recursive: true })
@@ -1991,11 +1583,11 @@ export class LiveVerificationService {
         id: verifyId,
         name: String(name || '').trim() || `真机核验 · ${environment.name}`,
         mode: ['case', 'direct_risk'].includes(mode) ? mode : 'fault_injection',
-        ...(mode === 'case' ? { case_results: [] } : {}),
+        ...(mode === 'case' ? { case_results: [], case_parse: caseParse } : {}),
         execution_stage: 'preflight',
         progress: { stage: 'preflight', message: '正在核对目标环境与 SSH 管理口' },
         status: 'preflight',
-        created_at: new Date().toISOString(),
+        created_at: new Date(ingress.receivedAt ?? Date.now()).toISOString(),
         updated_at: new Date().toISOString(),
         run_id: runId || null,
         fault_injection_task_id: fiTaskId || null,
@@ -2015,6 +1607,10 @@ export class LiveVerificationService {
         has_array: Boolean(environment.array),
         provider_id: providerId,
         agent_model: resolvedModel,
+        ...(effort ? { execution_effort: effort } : {}),
+        ...(libraryId ? { skill_library_id: libraryId } : {}),
+        ...(resolvedLearning ? { learning_model: resolvedLearning } : {}),
+        ...(mode === 'case' && input.case_source ? { case_source: input.case_source } : {}),
         target_process: effectiveProcess,
         target_pid: String(targetPid || '').trim(),
         target_binary: String(targetBinary || '').trim(),
@@ -2039,6 +1635,9 @@ export class LiveVerificationService {
         synced_fi_verdicts: {},
         error: '',
       }
+      if (plans) await writeTaskStoreFile(path.join(dir, 'case-plan.json'), JSON.stringify({
+        schema_version: 1, source: record.case_source, cases: plans,
+      }))
       await this.saveRecord(dataRoot, record)
     } catch (error) {
       this.releaseLocks(lockedIps, verifyId)
@@ -2048,21 +1647,24 @@ export class LiveVerificationService {
     const controller = new AbortController()
     const key = `${path.resolve(dataRoot)}\0${verifyId}`
     const activity = new LiveActivity(environment.network)
+    const clock = executionClock(record.created_at)
+    record.execution_metrics = clock.metrics
     const runPromise = this.executeTask({
+      clock, plans,
       dataRoot, cwd, record, environment, resolvedHosts, lockedIps, scratchDirectory, points, profiles, replaceFiles, activity,
       analysisContext, toolReferenceFiles, referenceItems, maxGatewayCalls: record.max_gateway_calls, signal: controller.signal,
     }).finally(() => {
       this.releaseLocks(lockedIps, verifyId)
       this.active.delete(key)
     })
-    this.active.set(key, { controller, done: runPromise, verifyId, activity })
+    this.active.set(key, { controller, done: runPromise, verifyId, activity, metrics: clock.metrics })
     // A failed final save must not terminate the Desktop host. Keep the
     // original promise observable to cancel/shutdown callers.
     runPromise.catch(error => console.error('[live-verification]', verifyId, error.message))
     return record
   }
 
-  async executeTask({ dataRoot, cwd, record, environment, resolvedHosts = {}, scratchDirectory, points, profiles, replaceFiles, analysisContext = null, toolReferenceFiles = [], referenceItems = [], maxGatewayCalls = null, signal, activity }) {
+  async executeTask({ clock, plans, dataRoot, cwd, record, environment, resolvedHosts = {}, scratchDirectory, points, profiles, replaceFiles, analysisContext = null, toolReferenceFiles = [], referenceItems = [], maxGatewayCalls = null, signal, activity }) {
     const effectiveMaxCalls = Number.isInteger(maxGatewayCalls) && maxGatewayCalls > 0 ? maxGatewayCalls : null
     const tFile = transcriptFile(dataRoot, record.id)
     const gatewayConfigPath = path.join(scratchDirectory, '.gateway.json')
@@ -2072,6 +1674,7 @@ export class LiveVerificationService {
     const pvLoaded = canUseUnifiedGateway ? await loadPangeaVerify() : null
     const usePvGateway = Boolean(pvLoaded?.mod?.startGatewaySession)
     const ordinary = record.mode === 'case'
+    const allowFeedback = !record.case_source || record.case_source.kind === 'analysis'
     const inputPath = path.join(scratchDirectory, 'input.json')
     const outputPath = path.join(scratchDirectory, 'result.json')
     let skillContext, workerResults, generated
@@ -2117,10 +1720,12 @@ export class LiveVerificationService {
       }
     }
     const acceptPreflight = async preflight => {
+      clock.mark('preflight_done')
       record.preflight = preflight
       signal.throwIfAborted()
       if (!preflight.ok) {
         record.status = 'blocked'
+        clock.mark('finished')
         record.failure_stage = 'preflight'
         markUnavailable(preflight.error || 'Stage-0 在位预检未通过', preflight.command_ids || [], preflight.guidance || '')
         await this.saveRecord(dataRoot, record)
@@ -2132,15 +1737,54 @@ export class LiveVerificationService {
       await this.saveRecord(dataRoot, record)
       return true
     }
-    const runMonitoredWorker = async options => {
-      if (usePvGateway && environment.array) receipts = await followArrayReceipts(tFile, stopForArray)
-      if (usePvGateway) activity.workerScratch = scratchDirectory
-      try { return await this.runWorker(options) } finally {
+    // The provider may still have an active MCP peer after returning its
+    // result. Seal new worker executions before sending EOF. Accepted work
+    // and host-owned cleanup still complete under the original device lock.
+    let engine, teamGuide
+    // Recheck the pinned release before accepting worker I/O and the final
+    // result. Host-owned recovery stays available if guidance is withdrawn.
+    const checkGuide = async () => {
+      try { await teamGuide.check() } catch (error) {
+        const reason = new Error('团队知识已停用或无法核对，停止本次核验。' + error.message)
+        stopWorker.abort(reason)
+        throw reason
+      }
+      workerSignal.throwIfAborted()
+    }
+    let workerClosing = false
+    const endedMessage = '核验执行会话正在释放，已停止接收新业务请求'
+    const trackReceipt = row => {
+      clock.receipt(row)
+      engine?.receipt(row)
+    }
+    const runMonitoredWorker = async (options, observe) => {
+      if (usePvGateway) receipts = await followArrayReceipts(tFile, stopForArray, trackReceipt)
+      try {
+        if (teamGuide) await checkGuide()
+        if (observe) {
+          const { observation, guide } = await observe()
+          record.first_observation = observation
+          options.record.first_observation = observation
+          if (guide) {
+            const config = JSON.parse(await readFile(gatewayConfigPath, 'utf8'))
+            await writeFile(gatewayConfigPath, JSON.stringify({ ...config, first_observation: observation }), { mode: 0o600 })
+            options.prompt = guide + '\n' + options.prompt
+            clock.metrics.input.prompt_chars = options.prompt.length
+            await this.saveRecord(dataRoot, record)
+          }
+        }
+        workerSignal.throwIfAborted()
+        clock.mark('worker_start')
+        if (usePvGateway) activity.workerScratch = scratchDirectory
+        return await this.runWorker(options)
+      } finally {
+        workerClosing = true
         activity.workerScratch = null
+        if (clock.metrics.offsets_ms.worker_start != null) clock.mark('worker_end')
         await receipts?.close()
       }
     }
-    const runVerification = async (gatewayUrl, gatewayToken, validCommandIds) => {
+    const runVerification = async (gatewayUrl, gatewayToken, validCommandIds, supportsGuard = false) => {
       const detectedTools = [...new Set(
         Object.values(record.preflight.snapshots || {}).flatMap(snap => [
           ...(Array.isArray(snap?.available_tools) ? snap.available_tools : []),
@@ -2165,7 +1809,15 @@ export class LiveVerificationService {
         record.reference_warnings = [...(record.reference_warnings || []), kpBridge.warning]
       }
 
-      if (ordinary && this.learnSkills) {
+      if (ordinary && !record.skill_library_id && !record.task_hints && this.teamProvider) {
+        teamGuide = await bindTeamGuide(this.teamProvider, { dataRoot, targets, environment })
+        if (teamGuide) {
+          if (usePvGateway && !supportsGuard) throw new Error('统一网关版本过旧，无法检查团队知识撤回')
+          record.team_knowledge = teamGuide.binding
+        }
+      }
+      if (ordinary && !teamGuide && (record.skill_library_id || (record.run_id && this.learnSkills))) {
+        clock.mark('learning_start')
         try {
           generated = await activity.during('preparing', { message: '学习用例和工具的对应关系' }, () => prepareLiveSkills({
             record, dataRoot, cwd, targets, environment, toolReferenceFiles, signal,
@@ -2173,13 +1825,16 @@ export class LiveVerificationService {
           }))
         } catch (error) {
           signal.throwIfAborted()
+          if (record.skill_library_id) throw error
           record.skill_generation = { status: 'skipped' }
           record.reference_warnings.push(`未生成可用的项目 Skill，将按原资料核验。${error.message}`)
+        } finally {
+          clock.mark('learning_end')
         }
       }
       signal.throwIfAborted()
       skillContext = await activity.during('preparing', { message: '核对用例与工具资料' }, () => buildLiveSkillContext({
-        generated, ordinary,
+        generated, ordinary, teamGuide,
         dataRoot, targets, environment, toolReferenceFiles, referenceItems,
         instructions: record.instructions, verifyId: record.id,
       }))
@@ -2216,8 +1871,9 @@ export class LiveVerificationService {
         instructions: record.instructions,
       }
       await writeFile(inputPath, `${JSON.stringify(inputPayload, null, 2)}\n`, 'utf8')
-      const compactInputText = JSON.stringify(inputPayload)
-      const inlineInput = compactInputText.length <= INLINE_VERIFY_INPUT_MAX_CHARS ? compactInputText : ''
+      const { inlineInput, skillPrompt, inputGuide, stats } = ordinary
+        ? await buildExecutionInput({ inputPayload, inputPath, scratchDirectory, skillContext })
+        : buildRiskExecutionInput(inputPayload, skillContext?.prompt)
 
       if (environment.array || generated?.script) {
         const config = JSON.parse(await readFile(gatewayConfigPath, 'utf8'))
@@ -2238,8 +1894,9 @@ export class LiveVerificationService {
         maxGatewayCalls: effectiveMaxCalls,
         hasKnowledgePack: Boolean(kpBridge.context),
         knowledgeContext: kpBridge.context,
-        inlineInput, skillPrompt: skillContext?.prompt, script: generated?.script, unifiedGateway: usePvGateway,
+        inlineInput, skillPrompt, inputGuide, script: generated?.script, unifiedGateway: usePvGateway,
       })
+      clock.metrics.input = { ...stats, prompt_chars: prompt.length }
       const targetKeys = [...byKey.keys()]
       const requireNonZeroHits = record.mode === 'fault_injection' && Array.isArray(points) && points.length > 0
       const validation = { mode: record.mode, targets, targetKeys, verifyId: record.id, validCommandIds, requireNonZeroHits }
@@ -2247,6 +1904,17 @@ export class LiveVerificationService {
       record.execution_stage = 'running'
       record.progress = { stage: 'running', message: ordinary ? '正在按原用例核验' : '正在执行真机核验' }
       await this.saveRecord(dataRoot, record)
+      engine = createBusinessEngine({
+        record, environment, targets, skillContext, grants: this.readGrants, plans,
+        requiredInput: !stats.inline_targets || !stats.inline_skill_chars ||
+          Boolean(kpBridge.context || (generated && !record.skill_library_id) || (usePvGateway && !supportsGuard)),
+      })
+      const validate = candidate => validateVerificationResult(candidate, { ...validation, firstObservation: record.first_observation })
+      const observe = () => engine.observe(async ({ target, command, target_key, step }) => {
+        await showCaseProgress({ config: gatewayConfigPath, 'case-key': target_key, step })
+        record.first_observation = { status: 'attempted', target_key, step }
+        return callGateway('/exec', { target, command }, { url: gatewayUrl, token: gatewayToken }, { cancelled: workerSignal })
+      })
       const verified = await runMonitoredWorker({
         record: ordinary ? { ...record, targets } : record,
         cwd,
@@ -2259,7 +1927,13 @@ export class LiveVerificationService {
         gatewayConfigPath,
         cliPath: CLI_PATH,
         signal: workerSignal,
-        validateOutput: candidate => validateVerificationResult(candidate, validation),
+        validateOutput: validate,
+        onSessionEvent: clock.event,
+        onDisposal: (phase, failed) => {
+          workerClosing = true
+          clock.mark(phase === 'start' ? 'dispose_start' : 'dispose_end')
+          if (failed) clock.metrics.dispose_failed = true
+        },
         onStarted: async sessionInfo => {
           record.worker_session = sessionInfo
           await this.saveRecord(dataRoot, record)
@@ -2267,13 +1941,14 @@ export class LiveVerificationService {
         onDiagnostics: async diag => {
           record.worker_diagnostics = diag
         },
-      })
+      }, ordinary ? observe : null)
       workerSignal.throwIfAborted()
+      if (teamGuide) await checkGuide()
       if (ordinary) validation.transcript = await this.readTranscript(dataRoot, record.id)
-      const checked = validateVerificationResult(verified, validation)
+      const checked = validate(verified)
       if (!checked.ok) throw new Error(`核验结果校验失败：${checked.error}`)
 
-      if (kpBridge.packDir && Array.isArray(checked.value.card_feedback) && checked.value.card_feedback.length) {
+      if (allowFeedback && kpBridge.packDir && Array.isArray(checked.value.card_feedback) && checked.value.card_feedback.length) {
         record.recorded_card_feedback = await recordLiveVerificationCardFeedback({
           dataRoot,
           packDir: kpBridge.packDir,
@@ -2290,6 +1965,7 @@ export class LiveVerificationService {
     }
     const beginCleanup = async () => {
       if (record.preflight?.ok) {
+        clock.mark('cleanup_start')
         // Keep the last reported position across failure or cancellation.
         // It does not prove that this particular step failed.
         if (ordinary && record.failure_stage === 'running') await this.readCaseProgress(dataRoot, record.id, record)
@@ -2337,6 +2013,7 @@ export class LiveVerificationService {
     }
     const finish = async () => {
       if (!record._pending_terminal_status) return
+      if (clock.metrics.offsets_ms.cleanup_start != null) clock.mark('cleanup_end')
       record.status = record._pending_terminal_status
       delete record._pending_terminal_status
       // An entry point can report an offline process on stdout and still exit 0
@@ -2363,7 +2040,7 @@ export class LiveVerificationService {
       if (cleanupFailed || record.cleanup?.network_check?.status === 'changed') {
         if (cleanupFailed) record.failure_stage ??= 'cleanup'
         for (const item of record.case_results || record.draft_verdicts) item.cleanup_verified = false
-      } else if (record.status === 'completed' && skillContext && record.cleanup?.status === 'ok') {
+      } else if (allowFeedback && record.status === 'completed' && skillContext && record.cleanup?.status === 'ok') {
         try {
           record.skill_learning = sourceRows(await saveLiveSkillLearning({
             dataRoot, verifyId: record.id, context: skillContext,
@@ -2385,6 +2062,7 @@ export class LiveVerificationService {
           } catch (error) { record.reference_warnings.push(`本次学习未保存，已有资料保持不变。${error.message}`) }
         }
       }
+      clock.mark('finished')
       record.progress = { ...record.progress, stage: record.status, message: record.error || (ordinary ? '用例核验结束' : '真机核验结束') }
       await this.saveRecord(dataRoot, record)
     }
@@ -2395,6 +2073,7 @@ export class LiveVerificationService {
       if (resolvedTopology.nodes.array) resolvedTopology.nodes.array.ssh.exec_path_append = ARRAY_MCP_BIN
       let pvSession = null
       let lastCleanupCount = 0
+      let seenCalls = 0
       try {
         pvSession = await pvLoaded.mod.startGatewaySession({
           sessionId: record.id,
@@ -2405,8 +2084,24 @@ export class LiveVerificationService {
           initialPhase: 'probe_readonly',
           actorPhaseLabel: 'worker',
           signal,
-          onStateChange: async ({ phase, callsUsed, registeredCleanups }) => {
+          isRequestIntakeClosed: () => workerClosing,
+          isDuplicateObservation: async body => {
+            if (!engine?.duplicate(body)) return false
             await receipts?.drain()
+            return engine.duplicate(body)
+          },
+          beforeWorkerRequest: () => teamGuide ? checkGuide() : undefined,
+          onStateChange: async ({ phase, callsUsed, registeredCleanups }) => {
+            // Older releases lack the intake check. Retain the pre-dispatch
+            // guard for counted operations, including a close during drain.
+            // The unified gateway calls us before dispatching exec, http,
+            // interactive and bg-start, and *after* cleanup bookkeeping.
+            const execution = callsUsed > seenCalls
+            seenCalls = callsUsed
+            if (execution && workerClosing) throw serviceError(endedMessage, 409)
+            if (execution && record.execution_stage === 'running') clock.mark('first_request')
+            await receipts?.drain()
+            if (execution && workerClosing) throw serviceError(endedMessage, 409)
             workerSignal.throwIfAborted()
             record.gate_phase = phase
             record.gateway_calls_used = callsUsed
@@ -2453,7 +2148,7 @@ export class LiveVerificationService {
 
         record.gate_phase = pvSession.getPhase()
 
-        await runVerification(pvSession.gatewayUrl, pvSession.token, pvSession.validCommandIds)
+        await runVerification(pvSession.gatewayUrl, pvSession.token, pvSession.validCommandIds, pvSession.supportsObservationGuard)
       } catch (error) {
         onFailure(error)
       } finally {
@@ -2526,6 +2221,7 @@ export class LiveVerificationService {
       })
       transcriptChain = writeOp.catch(() => {})
       await writeOp
+      trackReceipt(signed)
       return signed
     }
 
@@ -2607,12 +2303,19 @@ export class LiveVerificationService {
             return respond(401, { error: 'unauthorized' })
           }
           const body = await readBodyJson(req)
+          if (workerClosing) return respond(409, { error: endedMessage })
           if (workerSignal.aborted) return respond(409, { error: record.environment_block?.reason || '核验已停止' })
           const route = new URL(req.url || '/', 'http://127.0.0.1').pathname
+          if (teamGuide && route !== '/status') {
+            await checkGuide()
+            if (workerClosing) return respond(409, { error: endedMessage })
+          }
+          if (route === '/exec' && engine?.duplicate(body)) return respond(409, { error: '已有首读回执，请复用。新时点须指定对应的用例和步骤' })
           if (['/exec', '/bg-start', '/interactive'].includes(route)) {
             if (effectiveMaxCalls !== null && gatewayCalls >= effectiveMaxCalls) {
               return respond(429, { error: `已达到单次真机核验 SSH 网关调用上限（${effectiveMaxCalls} 次），请停止探测并立即根据已有真实证据写入结果文件收口` })
             }
+            clock.mark('first_request')
             gatewayCalls += 1
             record.gateway_calls_used = gatewayCalls
           }
@@ -3242,8 +2945,11 @@ export class LiveVerificationService {
   }
 
   async dispose() {
+    this.shutdown.abort(new Error('宿主正在关闭'))
     const entries = [...this.active.values()]
     for (const item of entries) item.controller.abort(new Error('宿主正在关闭'))
-    await Promise.allSettled(entries.map(item => item.done))
+    await Promise.allSettled([...this.preparing, ...this.startingCases.values(), ...entries.map(item => item.done)])
+    for (const item of this.active.values()) item.controller.abort(this.shutdown.signal.reason)
+    await Promise.allSettled([...this.active.values()].map(item => item.done))
   }
 }

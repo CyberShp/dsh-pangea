@@ -54,7 +54,7 @@ const result = {
 }
 const done = { ...attempt, status: 'completed', cleanup: { status: 'ok' }, case_results: [result] }
 let environments = [env], locks = {}, current = null, history = [], caseHash = first.hash, opened = 0, refreshed = 0
-let lateReply = false
+let lateReply = false, enablePreparation = false, offerLearningModel = true
 const posts = [], reads = []
 const response = payload => ({ ok: true, json: async () => ({ status: 'ok', ...payload }) })
 const transcript = [
@@ -71,12 +71,16 @@ globalThis.fetch = async (path, options = {}) => {
   if (pathname.endsWith('/acp-settings')) {
     const body = JSON.parse(options.body)
     posts.push(body)
-    return response({ provider_id: body.provider_id, catalog_id: 'cat', current_model: 'default', models: [{ id: 'default' }, { id: 'model-a' }] })
+    return response({ provider_id: body.provider_id, catalog_id: 'cat', current_model: 'default',
+      models: [{ id: 'default' }, { id: 'model-a' }, ...(offerLearningModel ? [{ id: 'learn' }] : [])] })
   }
   assert.equal(pathname, '/api/pangea-companion/live-verification')
   if (options.method === 'POST') {
     const body = JSON.parse(options.body)
     posts.push(body)
+    if (body.action === 'prepare_case' && enablePreparation) {
+      return response({case_hash:caseHash,semantic:{status:'hit',route:'model'},elapsed_ms:7})
+    }
     if (body.action === 'start_case') {
       current = { ...attempt, targets: body.target_keys ? [target, { target_key: second.target_key, case_hash: second.hash }]
         : [{ ...target, variant_index: body.variant_index }] }
@@ -94,7 +98,7 @@ globalThis.fetch = async (path, options = {}) => {
   }
   if (searchParams.get('action') === 'case_status') {
     reads.push(Object.fromEntries(searchParams))
-    return response({ case_hash: caseHash, locks, providers, task: current, history, transcript })
+    return response({ semantic_preparation:enablePreparation, case_hash: caseHash, locks, providers, task: current, history, transcript })
   }
   if (searchParams.get('verify_id')) {
     const task = [current, ...history].find(t => t.id === searchParams.get('verify_id'))
@@ -209,7 +213,21 @@ try {
   await render()
   assert.match(container.textContent, /上次使用的管理地址已变更.*192.0.2.91.*192.0.2.17/)
   assert.ok(button('再次核验').disabled)
+  const settings = container.querySelector('[aria-label="Skill 学习模型"]').closest('details')
+  const toggleSettings = open => act(async () => {
+    settings.open = open
+    settings.dispatchEvent(new Event('toggle'))
+  })
+  await toggleSettings(true)
+  await select('Skill 学习模型', 'learn')
+  await toggleSettings(false)
+  assert.ok(button('再次核验').disabled, 'model selection does not confirm the changed target')
+  offerLearningModel = false
+  await toggleSettings(true)
+  assert.match(container.textContent, /原模型不可用/)
   await click('确认本次目标')
+  assert.ok(button('再次核验').disabled, 'confirming the target cannot bypass an unavailable learning model')
+  await select('Skill 学习模型', '')
   assert.equal(button('再次核验').disabled, false)
 
   current = { ...attempt, status: 'blocked', preflight: { ok: true }, error: '业务进程不可用' }
@@ -318,6 +336,17 @@ try {
     draft: { requestId: 1, mode: 'configure_environment' } })))
   assert.ok(container.querySelector('[aria-label="设备名称"]'))
   assert.ok(button('SSH 自动采集'))
+
+  // Preparation is host opt-in. No environment, instructions or client
+  // supplied actions should go to this route.
+  current = null
+  enablePreparation = true
+  caseHash = first.hash
+  const previous = posts.length
+  await render()
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 500)) })
+  assert.deepEqual(posts.slice(previous), [{action:'prepare_case', ...scope, target_key:first.target_key, expected_content_hash:first.hash}])
+  assert.match(container.querySelector('[data-testid="case-preparation"]').textContent, /语义模型.*缓存命中.*7 毫秒/)
 } finally {
   await act(async () => root.unmount())
   await window.happyDOM.close()

@@ -147,7 +147,8 @@ export function caseEvidenceRows(run) {
   // A recovered reading must travel with its parse diagnostics and untouched
   // source envelope. Keep both in the appendix, outside the eight-column cases.
   const parseFields = items.some(item => item.record_parse != null) ? ['record_parse', 'source_record'] : []
-  const keys = [...fields, ...extras, ...instrumentationFields, ...operationNoteFields, ...parseFields]
+  const scope = ['domain', 'constraints'].filter(key => items.some(item => item[key] != null))
+  const keys = [...fields, ...scope, ...extras, ...instrumentationFields, ...operationNoteFields, ...parseFields]
   const valueFor = (item, key) => key === 'instrumentation_points'
     ? formatInstrumentationPoints(item)
     : key === 'linked_operation_notes'

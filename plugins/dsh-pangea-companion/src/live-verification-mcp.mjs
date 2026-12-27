@@ -121,7 +121,7 @@ async function call({ name, arguments: args = {} }, cancelled) {
   if (case_key && step) await showCaseProgress({ config: configPath, 'case-key': case_key, step })
   if (name === 'exec' || name === 'array_command') {
     return execute({
-      config: configPath, target: body.target, 'timeout-ms': body.timeout_ms, cmd: body.commands,
+      config: configPath, 'case-key': case_key, step, target: body.target, 'timeout-ms': body.timeout_ms, cmd: body.commands,
       script: body.script, params: JSON.stringify(body.params),
     }, config, signals)
   }

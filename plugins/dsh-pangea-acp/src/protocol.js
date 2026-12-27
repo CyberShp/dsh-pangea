@@ -66,9 +66,10 @@ function sessionModels(session) {
       : (session.models?.availableModels ?? []).map((entry) => ({ id: entry.modelId, label: entry.name ?? entry.modelId }))
   };
 }
-async function applyRequestedSessionConfig(conn, sessionId, session, agentOptions, resumed = false) {
+async function applyRequestedSessionConfig(conn, sessionId, session, agentOptions, resumed = false, verificationDiagnostics) {
   let options = Array.isArray(session.configOptions) ? session.configOptions : [];
   let model = sessionModels(session).current_model;
+  let legacyModelChange = false;
   for (const [category, requested, label] of [
     ["model", agentOptions?.model, "model"],
     ["thought_level", agentOptions?.reasoningEffort, "reasoning effort"]
@@ -76,6 +77,7 @@ async function applyRequestedSessionConfig(conn, sessionId, session, agentOption
     if (typeof requested !== "string" || requested.length === 0) continue;
     const option = options.find((entry) => entry?.category === category);
     if (option === void 0) {
+      if (category === "model") legacyModelChange = true;
       if (category === "model" && session.models?.availableModels?.some((entry) => entry.modelId === requested)) {
         await conn.extMethod("session/set_model", { sessionId, modelId: requested });
         model = requested;
@@ -98,6 +100,26 @@ async function applyRequestedSessionConfig(conn, sessionId, session, agentOption
       model = options.find((entry) => entry.id === option.id)?.currentValue;
       if (model !== requested) throw new Error(`subagent-acp: child did not apply requested model "${requested}"`);
     }
+  }
+  // A verification preference can fall back to the provider's current level.
+  // Explicit reasoningEffort above remains strict. Legacy set_model returns no
+  // new capabilities, so never use the previous model's choices after a switch.
+  const effort = agentOptions?.verificationEffort;
+  const levels = ["low", "medium", "high"];
+  if (verificationDiagnostics && !agentOptions?.reasoningEffort && levels.includes(effort)) {
+    const option = legacyModelChange ? undefined : options.find(entry => entry.category === "thought_level");
+    let actual = option?.currentValue;
+    const supported = selectValues(option).includes(effort);
+    if (supported && actual !== effort) {
+      const response = await conn.setSessionConfigOption({ sessionId, configId: option.id, value: effort });
+      const updated = response?.configOptions ?? [];
+      const selected = updated.find(entry => entry.category === "model")?.currentValue;
+      if (model && selected && selected !== model) throw new Error("subagent-acp: model changed while setting verification effort");
+      actual = updated.find(entry => entry.id === option.id && entry.category === "thought_level")?.currentValue;
+    }
+    verificationDiagnostics.verificationEffortRequested = effort;
+    verificationDiagnostics.verificationEffortStatus = !supported ? "unsupported" : actual === effort ? "applied" : "unconfirmed";
+    verificationDiagnostics.verificationEffortActual = levels.includes(actual) ? actual : null;
   }
   return model;
 }
