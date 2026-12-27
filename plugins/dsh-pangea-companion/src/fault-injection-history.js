@@ -72,7 +72,8 @@ async function proveRepo(directory, repo, original, edits, { git, apply, applyEd
   const files = [...new Set(original.map(e => e.path))].sort()
   check(/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) && /^(?:[\da-f]{40}|[\da-f]{64})$/.test(base) &&
     files.every(safeName) && same(files, [...repo.files].sort()), '历史基线或修改文件清单不完整')
-  const temp = await mkdtemp(path.join(os.tmpdir(), 'pangea-fi-check-'))
+  // Windows TEMP may use an 8.3 alias. readSafe compares against real file paths.
+  const temp = await mkdtemp(path.join(await realpath(os.tmpdir()), 'pangea-fi-check-'))
   const run = (...args) => git(temp, args)
   try {
     const format = base.length === 64 ? 'sha256' : 'sha1'

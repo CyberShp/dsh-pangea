@@ -4,7 +4,7 @@ import { activitySnapshot } from '../src/verification-activity.js'
 import { injectionChanges } from '../src/fault-injection-workbench.js'
 import { verificationSource } from '../src/single-verification.js'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, writeFile, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, symlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { FaultInjectionService, injectionGit } from '../src/fault-injection.js'
@@ -439,6 +439,18 @@ async function historyFixture(t) {
   const snapshot = () => Promise.all([taskFile, resultFile, receipt].map(f => readFile(f).then(sha)))
   return { ...fx, delivery, cache, originalRecord, after, generated, resultFile, taskFile, snapshot }
 }
+
+test('历史补丁重放支持通过别名访问的临时目录', async t => {
+  const { service, data, root } = await historyFixture(t)
+  const target = path.join(root, 'runner temp')
+  const alias = path.join(root, 'RUNNER~1')
+  await mkdir(target)
+  await symlink(target, alias, 'junction')
+  t.mock.method(os, 'tmpdir', () => alias)
+  const { point_state } = await service.read(data, a.run_id, a.task_id)
+  assert.equal(point_state.recognition.status, 'verified', point_state.recognition.reason)
+  assert.ok(!(await readdir(target)).some(name => name.startsWith('pangea-fi-check-')))
+})
 
 test('历史任务首次打开核对原文，重启后只复用匹配的记录，单点撤回和恢复保留共用代码与旧核验', async t => {
   const { service, root, data, cache, snapshot, repos: [{ source, remote }], after } = await historyFixture(t)
