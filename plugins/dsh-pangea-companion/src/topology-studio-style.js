@@ -11,6 +11,8 @@ export const studioCss = `
 .mt-work .ts-tools { padding-block:10px }
 .mt-work .ts-seg { background:white; border:1px solid var(--edge); border-radius:9px; padding:3px; gap:3px }
 .mt-work .ts-seg button,.mt-work .ts-ghost { color:#596f80; display:inline-flex; align-items:center; gap:5px; border:none; min-height:28px; font-size:12px; padding:4px 10px; border-radius:6px }
+.mt-work .ts-ghost.ts-danger { color:#a44030 }
+.mt-work .ts-ghost.ts-danger:hover:enabled { color:#962e24; background:#fdf0ef }
 .mt-work .ts-seg button>span { display:flex }
 .mt-work .ts-seg [aria-pressed=true] { color:#04695f; background:#e6f5f1; font-weight:650 }
 .mt-work [data-tone=ok] { --tone:#167365 }

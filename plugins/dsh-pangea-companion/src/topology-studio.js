@@ -13,7 +13,7 @@ export function createTopologyStudio(React) {
     return h('div', { className: 'ts-endpoint' }, led(x), h('b', null, x.label))
   }
 
-  return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire, renderLocate, changes }) {
+  return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire, onEditDevice, onDeleteDevice, renderLocate, changes }) {
     const [view, setView] = React.useState('map')
     const [focus, setFocus] = React.useState(-1)
     const [filter, setFilter] = React.useState('')
@@ -152,6 +152,8 @@ export function createTopologyStudio(React) {
           banks.length > 1 && h('div', { className: 'ts-seg' }, banks.map((b, i) => btn(b.name ? b.name + ' 控' : '其他',
             () => inspect(device, b.name, !!editing), { key: i, 'aria-pressed': bank === b }))),
           h('small', { className: 'ts-fill' }, active && '#' + active.number + ' · ' + active.left.label + ' → ' + active.right.label),
+          onEditDevice && !editing && btn('编辑设备', () => onEditDevice(device), { className: 'ts-ghost' }),
+          onDeleteDevice && !editing && btn('删除设备', () => onDeleteDevice(device), { className: 'ts-ghost ts-danger', 'aria-label': '删除设备 ' + device.name }),
           active && btn('返回接线', () => select(focus), { className: 'ts-ghost' }), close),
         h('div', { className: 'ts-slots' }, groups.map((group, i) => h('div', {
           key: i, 'data-empty': !group.ports.length, 'data-bank': !!bank },

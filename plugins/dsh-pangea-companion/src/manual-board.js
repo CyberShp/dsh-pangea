@@ -87,7 +87,7 @@ export function createWireLayer(React) {
 export function createManualBoard(React) {
   const h = React.createElement
   const WireLayer = createWireLayer(React)
-  return function ManualBoard({ devices, links, changes = [], suggestions = [], onChange, onUndo, canUndo, busy, visible, note, renderLocate }) {
+  return function ManualBoard({ devices, links, changes = [], suggestions = [], onChange, onUndo, canUndo, busy, visible, note, renderLocate, onRemoveDevice }) {
     const gap = React.useRef(null)
     const [source, setSource] = React.useState(null)
     const scroller = React.useRef(null)
@@ -311,7 +311,12 @@ export function createManualBoard(React) {
           className: 'mt-source', title: device.switchDiscovery ? '最近采集 · ' + new Date(device.switchDiscovery.collectedAt).toLocaleString('zh-CN') :
             device.simulated ? '状态由演示接线和模拟故障决定' : '交换机未接入采集，端口 Link 在设备管理中手动设置',
         }, device.switchDiscovery?.failedAt ? '采集失败' : device.switchDiscovery ? (device.simulated ? '模拟采集' : 'SSH 采集') : device.simulated ? '模拟端口' : '手动端口'),
-        h('small', { title: '当前组网已接端口 / 设备端口总数' }, h('b', null, used), ' / ' + device.ports.length + ' 已接'))
+        h('small', { title: '当前组网已接端口 / 设备端口总数' }, h('b', null, used), ' / ' + device.ports.length + ' 已接'),
+        onRemoveDevice && h('button', {
+          type: 'button', className: 'mt-caption-remove', disabled: busy,
+          'aria-label': '从当前组网移出 ' + device.name, title: '从当前组网移出（设备仍保留在设备库）',
+          onClick: () => onRemoveDevice(device),
+        }, '移出'))
     }
 
     function enclosure(device, banks) {

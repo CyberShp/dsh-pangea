@@ -9,6 +9,7 @@ import { createHostDiscovery, createProfileImport } from './host-discovery-view.
 import { verificationDeviceArt } from './verification-device-art.js'
 import { deskIcon } from './verification-workspace-ui.js'
 import { deviceSlots } from './manual-slots.js'
+import { deviceRemovalMessage, planDeviceRemoval } from './manual-wiring.js'
 import { doradoModels, doradoProfile } from './dorado-catalog.js'
 import { createDoradoEditor, displayPortLink, doradoEditorCss, fitDorado } from './dorado-editor.js'
 import { createDoradoDiscovery, discoveryCss, scanSummary } from './dorado-discovery-view.js'
@@ -235,10 +236,12 @@ const css = doradoEditorCss + discoveryCss + hostPanelStyle + hostHardwareStyle 
   .mt-devices .md-led[data-link=down] { background:#768da4; border-color:#768da4; height:2px; border-radius:1px; }
   .md-library .md-item .md-led[data-link=up] { box-shadow:0 0 0 3px var(--md-tint); }
   .mt-devices .md-footer { gap:7px; justify-content:flex-end; }
+  .md-library .md-item .md-footer.md-confirm { grid-column:1/-1; border-top:1px solid var(--md-edge); padding-top:10px; }
   .mt-devices .md-footer .md-btn { font-size:13px; padding:5px 11px; min-height:31px; }
   .mt-devices .md-footer .md-light { padding-inline:3px; }
   .mt-devices .md-footer [data-testid=mt-device-delete]:enabled:hover { color:#a33d3c; border-color:transparent; background:#fff2ef; }
   .mt-devices .md-footer strong { font-size:13px; color:var(--md-error); }
+  .mt-devices .md-footer.md-confirm strong { flex:1 1 220px; }
   .mt-devices .md-empty { text-align:center; margin:clamp(22px,11cqw,130px) auto; max-width:650px; }
   .mt-devices .md-empty h3 { font-size:22px; margin-bottom:6px; }
   .mt-devices .md-gallery { display:flex; align-items:center; gap:4%; margin-bottom:32px; }
@@ -270,6 +273,8 @@ const css = doradoEditorCss + discoveryCss + hostPanelStyle + hostHardwareStyle 
   .mt-devices .md-tools .md-btn { padding-inline:8px; }
   .mt-devices .md-form-bottom { position:sticky; bottom:0; display:flex; flex-wrap:wrap; align-items:center; gap:12px; justify-content:flex-end; padding-block:14px; margin-top:12px; border-top:1px solid #dce5ed; background:#f4f7fa; z-index:2; }
   .mt-devices .md-form-bottom .md-alert { margin:0 auto 0 0; flex:1 1 220px; }
+  .mt-devices .md-form-bottom .md-delete-left:not(:has(~ .md-alert)) { margin-right:auto; }
+  .mt-devices .md-form-bottom .md-delete-prompt { margin:0 auto 0 0; flex:1 1 220px; font-size:13px; color:#a33126; }
   @container(max-width:900px) {
     .md-library .md-item { grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(100px,.7fr) 140px; padding:12px; gap:8px; }
     .md-library .md-hardware { grid-template-columns:56px minmax(0,1fr); gap:9px; }
@@ -318,8 +323,8 @@ export function createManualDevices(React, request) {
   const status = link => h('span', { className: 'md-led', 'data-link': link, 'aria-hidden': true })
   const title = device => device.kind === 'host' ? hostTitle(device) : device.model
 
-  return function ManualDevices({ devices = [], networks = [], onSave, busy, initialKind, onBuild, onDirtyChange, addRequest,
-    active = true, onDirect, onRefresh, wiringDraft, compared, renderLocate,
+  return function ManualDevices({ devices = [], networks = [], onSave, onDelete, busy, initialKind, onBuild, onDirtyChange, addRequest,
+    editRequest, active = true, onDirect, onRefresh, wiringDraft, compared, renderLocate,
     addToNetwork, onSaveAndInclude, onOpenNetwork, operationProgress, wireStatuses }) {
     const [draft, setDraft] = React.useState(() => initialKind ? newDevice(initialKind) : null)
     const [importing, setImporting] = React.useState(false)
@@ -342,6 +347,7 @@ export function createManualDevices(React, request) {
     const ports = React.useRef(null)
     const revealEnd = React.useRef(false)
     const sent = React.useRef(null)
+    const handledEdit = React.useRef(null)
     const locked = pending || busy || collecting
     const existing = draft && devices.find(d => d.id === draft.id)
     const profile = doradoProfile(draft)
@@ -407,6 +413,13 @@ export function createManualDevices(React, request) {
         if (!editing && !locked) open(newDevice(initialKind || 'host'), '', true)
       }
     }, [addRequest, editing, locked, initialKind])
+    React.useEffect(() => {
+      if (editRequest?.token && handledEdit.current !== editRequest.token && !locked) {
+        handledEdit.current = editRequest.token
+        const target = devices.find(d => d.id === editRequest.id)
+        if (target) open(target)
+      }
+    }, [editRequest, devices, locked])
     React.useEffect(() => { onDirtyChange?.(editing) }, [editing, onDirtyChange])
     React.useLayoutEffect(() => {
       if (revealEnd.current && ports.current) ports.current.scrollTop = ports.current.scrollHeight
@@ -431,6 +444,24 @@ export function createManualDevices(React, request) {
         open(null)
       } catch (e) {
         setError(e.message || '设备保存失败，请重试')
+      } finally {
+        saving.current = false
+        setPending(false)
+      }
+    }
+
+    async function removeDevice(device) {
+      if (locked || saving.current) return
+      if (!onDelete) return persist(devices.filter(d => d.id !== device.id))
+      saving.current = true
+      setPending(true)
+      setError('')
+      try {
+        await onDelete(device.id)
+        if (draft?.id === device.id) clearFilters()
+        open(null)
+      } catch (e) {
+        setError(e.message || '设备删除失败，请重试')
       } finally {
         saving.current = false
         setPending(false)
@@ -474,7 +505,9 @@ export function createManualDevices(React, request) {
 
     function card({ device, refs, scan, up, marked, cards, slots, issues, flags }) {
       const changes = compared?.get(device.id)
-      const inUse = refs.length > 0 || wiringDraft?.deviceIds.includes(device.id)
+      const inDraft = Boolean(wiringDraft?.deviceIds.includes(device.id))
+      const inUse = refs.length > 0 || inDraft
+      const deleteLocked = locked || (inUse && !onDelete)
       const model = title(device)
       const refreshLabel = device.hostDiscovery ? '主机信息' : device.switchDiscovery ? '交换机端口' : '卡件和端口'
       const time = scan && new Date(scan.collectedAt)
@@ -504,17 +537,17 @@ export function createManualDevices(React, request) {
               h('strong', null, row.name + ' · ' + row.field), row.before + ' → ' + row.after))))),
         h('div', { className: 'md-belongs' }, membership(device, refs)),
         confirm === device.id
-          ? h('div', { className: 'md-row md-footer' },
-            h('strong', null, '确认删除设备？'),
+          ? h('div', { className: 'md-row md-footer md-confirm' },
+            h('strong', null, deviceRemovalMessage(device, planDeviceRemoval(device.id, devices, networks), inDraft)),
             button('取消', () => setConfirm(null), 'md-light', { disabled: locked }),
-            button('确认删除', () => persist(devices.filter(d => d.id !== device.id)), 'md-danger',
-              { disabled: locked || inUse, 'data-testid': 'mt-device-confirm' }))
+            button('确认删除', () => removeDevice(device), 'md-danger',
+              { disabled: deleteLocked, 'data-testid': 'mt-device-confirm' }))
           : h('div', { className: 'md-row md-footer' },
             scan && onRefresh && button(h(React.Fragment, null, deskIcon(h, 'refresh', 15), h('span', { className: 'md-visually-hidden' }, '刷新' + refreshLabel)),
               () => onRefresh([device]), 'md-light', { disabled: locked, title: '刷新' + refreshLabel, 'aria-label': '刷新 ' + device.name + ' ' + refreshLabel }),
             button('编辑', () => open(device), '', { disabled: locked, 'data-testid': 'mt-device-edit' }),
             button('删除', () => { setConfirm(device.id); setError('') }, 'md-light', {
-              disabled: locked || inUse, title: inUse ? '请先从组网中移除设备' : '删除设备', 'data-testid': 'mt-device-delete' })))
+              disabled: deleteLocked, title: inUse && !onDelete ? '请先从组网中移除设备' : '删除设备', 'data-testid': 'mt-device-delete' })))
     }
 
     function change(patch) { setDraft({ ...draft, ...patch }); setError('') }
@@ -731,6 +764,9 @@ export function createManualDevices(React, request) {
     function form() {
       const joining = fromNetwork && addToNetwork && onSaveAndInclude
       const cannotSave = locked || needsScan || !!slotForm || !!customCard || choosing
+      const existingInDraft = Boolean(existing && wiringDraft?.deviceIds.includes(existing.id))
+      const existingInUse = Boolean(existing && (uses(existing).length > 0 || existingInDraft))
+      const existingDeleteLocked = locked || (existingInUse && !onDelete)
       const input = (label, key, maxLength, placeholder) =>
         h('input', { value: draft[key], 'aria-label': label, disabled: locked, maxLength, placeholder, autoFocus: key === 'name',
           onChange: e => change({ [key]: e.target.value }) })
@@ -769,14 +805,23 @@ export function createManualDevices(React, request) {
               custom: customCard, setCustom: setCustomCard, setError }) : portPanel()),
         draft.kind !== 'switch' && draft.ports.length > 0 && h(PeerEditor, { device: draft, locked, change }),
         h('div', { className: 'md-form-bottom' },
-          error && h('div', { role: 'alert', className: 'md-alert' }, error),
-          button('取消', () => open(null), '', { disabled: locked, 'data-testid': 'mt-device-cancel' }),
-          h('button', { type: 'submit', className: 'md-btn' + (joining ? '' : ' md-primary'), disabled: cannotSave,
-            'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备'),
-          joining && button('保存并加入「' + addToNetwork + '」', e => submit(e, true), 'md-primary md-join', {
-            disabled: cannotSave || !draft.ports.length, 'data-testid': 'mt-device-join',
-            title: draft.ports.length ? '返回组网草稿，接线后保存组网' : '请先在设备中插入卡件',
-          })))
+          existing && confirm === existing.id ? h(React.Fragment, null,
+            error && h('div', { role: 'alert', className: 'md-alert' }, error),
+            h('strong', { className: 'md-delete-prompt' }, deviceRemovalMessage(existing, planDeviceRemoval(existing.id, devices, networks), existingInDraft)),
+            button('取消删除', () => setConfirm(null), '', { disabled: locked }),
+            button('确认删除', () => removeDevice(existing), 'md-danger', { disabled: existingDeleteLocked, 'data-testid': 'mt-device-confirm' }))
+            : h(React.Fragment, null,
+              existing && button('删除设备', () => { setConfirm(existing.id); setError('') }, 'md-danger md-delete-left', {
+                disabled: existingDeleteLocked, title: existingInUse && !onDelete ? '请先从组网中移除设备' : '删除设备', 'data-testid': 'mt-device-delete',
+              }),
+              error && h('div', { role: 'alert', className: 'md-alert' }, error),
+              button('取消', () => open(null), '', { disabled: locked, 'data-testid': 'mt-device-cancel' }),
+              h('button', { type: 'submit', className: 'md-btn' + (joining ? '' : ' md-primary'), disabled: cannotSave,
+                'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备'),
+              joining && button('保存并加入「' + addToNetwork + '」', e => submit(e, true), 'md-primary md-join', {
+                disabled: cannotSave || !draft.ports.length, 'data-testid': 'mt-device-join',
+                title: draft.ports.length ? '返回组网草稿，接线后保存组网' : '请先在设备中插入卡件',
+              }))))
     }
 
     const add = h('div', { className: 'md-row', style: { justifyContent: 'center' } },

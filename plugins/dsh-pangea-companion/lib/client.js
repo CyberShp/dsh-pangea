@@ -4099,6 +4099,7 @@ window.__ModuleLoader__.load({
       time: 'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 7v5l3 2',
       search: 'M3 10.5a7.5 7.5 0 1 0 15 0 7.5 7.5 0 1 0-15 0M16 16l5 5',
       filter: 'M3 7h3m5 0h10 M3 17h10m5 0h3 M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0',
+      trash: 'M4 7h16M9 7V4h6v3M6 7l1 13q0 1 1 1h8q1 0 1-1l1-13M10 11v6m4-6v6',
     }
     function deskIcon(h, name, size = 17) {
       return h('svg', { className: 'vd-icon', width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
@@ -9167,6 +9168,299 @@ window.__ModuleLoader__.load({
     return { createHostHardware, hostHardwareStyle }
     })()
 
+    const __manualWiring = (() => {
+    // Ports are stable identities, independent of both their labels and Link readings.
+    const socketKey = endpoint => endpoint.deviceId + '/' + endpoint.portId
+    const wireHistoryKey = (networkId, { a, b }) => networkId + ':' + [socketKey(a), socketKey(b)].sort().join('|')
+    const evidenceSources = { lldp: 'LLDP', lacp: 'LACP', mac: 'MAC', arp: 'ARP / ND',
+      dual_marker: '双标记', tcpdump: '标记帧', counter: '收发计数' }
+
+    // Each record describes one historical segment, independent of current Link.
+    function wireRecord(evidence) {
+      const source = evidenceSources[evidence?.source]
+      if (!source || !evidence.checked_at) return { label: '手动登记', detail: '暂无采集依据', review: true }
+      const candidate = evidence.strength !== 'observed'
+      const label = source + (/[A-Z]$/.test(source) ? ' ' : '') + (candidate ? '候选' : '记录') + (evidence.stale ? ' · 旧版' : '')
+      const detail = new Date(evidence.checked_at).toLocaleString('zh-CN', { hour12: false }) + ' · 组网 v' + evidence.revision
+      return { label, detail, review: candidate || evidence.stale }
+    }
+    const sameSocket = (a, b) => Boolean(a && b && socketKey(a) === socketKey(b))
+    const otherSocket = (line, end) => sameSocket(line.a, end) ? line.b : line.a
+    const touches = (line, id) => line.a.deviceId === id || line.b.deviceId === id
+
+    // Link refers to the physical segment only. A saved wire is not evidence
+    // of either port's state, and a switch does not imply a forwarding path.
+    const cableStates = {
+      up: { state: 'up', color: '#128153', ink: '#ffffff', label: '双端 Up' },
+      unknown: { state: 'unknown', color: '#e1a600', ink: '#322600', label: '待确认', dash: '5 5' },
+      down: { state: 'down', color: '#cf3832', ink: '#ffffff', label: '存在 Down', dash: '14 5' },
+    }
+
+    function cableStatus(left, right) {
+      if (left === 'down' || right === 'down') return cableStates.down
+      return left === 'up' && right === 'up' ? cableStates.up : cableStates.unknown
+    }
+
+    const wireNumber = i => String(i + 1).padStart(2, '0')
+
+    function wireIndex(links) {
+      const index = new Map()
+      links.forEach((line, i) => {
+        index.set(socketKey(line.a), i)
+        index.set(socketKey(line.b), i)
+      })
+      return index
+    }
+
+    function connectionError(from, to, index) {
+      if (sameSocket(from, to)) return '请选择另一个端口。'
+      if (index.has(socketKey(to))) return '该端口已接线，请另选端口。'
+      if (from.deviceId === to.deviceId) return '请在另一台设备上选择端口。'
+      return ''
+    }
+
+    function missingConnections(devices, links) {
+      if (devices.length < 2) return '至少选两台设备才能组网。'
+      const reachable = new Set([devices[0].id])
+      for (let n = 0; n < devices.length; n++) {
+        const size = reachable.size
+        for (const { a, b } of links) {
+          if (reachable.has(a.deviceId)) reachable.add(b.deviceId)
+          if (reachable.has(b.deviceId)) reachable.add(a.deviceId)
+        }
+        if (size === reachable.size) break
+      }
+      const missing = devices.filter(d => !reachable.has(d.id))
+      if (!missing.length) return ''
+      const isolated = devices.find(d => !links.some(l => touches(l, d.id)))
+      return isolated ? '「' + isolated.name + '」还没有接线。' : '请将「' + missing[0].name + '」所在的组接入同一网络。'
+    }
+
+    function planDeviceRemoval(deviceId, devices, networks) {
+      const nextDevices = devices.filter(d => d.id !== deviceId)
+      const byId = new Map(nextDevices.map(d => [d.id, d]))
+      const nextNetworks = [], updated = [], dissolved = []
+      let removedWires = 0
+      for (const network of networks) {
+        if (!network.deviceIds.includes(deviceId)) {
+          nextNetworks.push(network)
+          continue
+        }
+        const deviceIds = network.deviceIds.filter(id => id !== deviceId)
+        const links = network.links.filter(line => !touches(line, deviceId))
+        removedWires += network.links.length - links.length
+        const members = deviceIds.map(id => byId.get(id)).filter(Boolean)
+        if (missingConnections(members, links)) {
+          dissolved.push(network)
+        } else {
+          const next = { ...network, deviceIds, links }
+          nextNetworks.push(next)
+          updated.push(next)
+        }
+      }
+      return { nextDevices, nextNetworks, updated, dissolved, removedWires }
+    }
+
+    function deviceRemovalMessage(device, { updated, dissolved, removedWires }, inDraft = false) {
+      const quotes = list => list.map(n => '「' + n.name + '」').join('、')
+      const effects = []
+      if (updated.length) effects.push('从' + quotes(updated) + '移出')
+      if (dissolved.length) effects.push('一并解散组网' + quotes(dissolved))
+      if (removedWires) effects.push('清理 ' + removedWires + ' 条接线')
+      if (inDraft && !updated.length && !dissolved.length) effects.push('同时从当前未保存组网草稿中移出')
+      return effects.length
+        ? '确认删除「' + device.name + '」？将' + effects.join('，') + '。'
+        : '确认删除设备？'
+    }
+
+    // Keep all cabled ports visible. A long bank can expose an additional port by
+    // name, without pushing two ends of a new cable several screens apart.
+    function visibleBank(device, index, source) {
+      const used = [], free = []
+      for (const port of device.ports) {
+        const end = { deviceId: device.id, portId: port.id }
+        if (index.has(socketKey(end)) || sameSocket(source, end)) used.push(port)
+        else free.push(port)
+      }
+      const size = device.kind === 'switch' ? (device.ports.length <= 12 ? 12 : 8) : 4
+      const overflow = free.slice(Math.max(1, size - used.length))
+      const hidden = new Set(overflow)
+      return { slots: device.ports.filter(p => !hidden.has(p)), overflow }
+    }
+
+    function deviceRows(devices) {
+      const switches = devices.filter(d => d.kind === 'switch')
+      const terminals = devices.filter(d => d.kind !== 'switch')
+      if (!switches.length || !terminals.length) {
+        const split = devices.length > 2 ? Math.floor(devices.length / 2) : 0
+        return [devices.slice(0, split), devices.slice(split)]
+      }
+      return [switches, terminals.sort((a, b) => Number(a.kind === 'array') - Number(b.kind === 'array'))]
+    }
+
+    // Let a full-size host and an array face one another. Switches can still
+    // connect to either bank, including a U-turn towards a host on the same row.
+    function boardRows(devices, chassis) {
+      if (!chassis.length) return deviceRows(devices)
+      const arrays = devices.filter(d => d.kind === 'array')
+      if (arrays.length && arrays.length < devices.length) {
+        return [devices.filter(d => d.kind !== 'array'), arrays]
+      }
+      if (chassis.length === 1) return [devices.filter(d => !chassis.includes(d)), chassis]
+      if (devices.length === 2) return [[devices[0]], [devices[1]]]
+      return deviceRows(devices)
+    }
+
+    // Each occupied jack has a short lead in the free space above (or below)
+    // its row of LEDs. Use the nearer card edge, and fan out leads sharing a
+    // gutter, so reaching a deeper card never runs through the card in front.
+    function cardLeads(links, positions) {
+      const guides = new Map()
+      const lanes = new Map()
+      // During a rewire, the saved line and its preview share one source.
+      const placed = new Set(), rows = new Map()
+      for (const { a, b } of links) {
+        for (const end of [a, b]) {
+          const point = positions.get(socketKey(end))
+          if (!point?.card || placed.has(point)) continue
+          placed.add(point)
+          const { left, right } = point.card
+          const row = [point.top, left, right, point.y].join('/')
+          if (!rows.has(row)) rows.set(row, [])
+          rows.get(row).push(point)
+        }
+      }
+      // Keep two cables on adjacent ports distinguishable all the way across
+      // the gap, even when both ports are on the same half of the card.
+      for (const row of rows.values()) {
+        const { left, right } = row[0].card
+        const divider = row.length === 2 ? (row[0].x + row[1].x) / 2 : (left + right) / 2
+        for (const point of row) {
+          const side = point.x < divider ? -1 : 1
+          const edge = side < 0 ? left : right
+          const key = [point.top, edge, side].join('/')
+          if (!lanes.has(key)) lanes.set(key, [])
+          lanes.get(key).push({ point, edge, side, distance: Math.abs(point.x - edge) })
+        }
+      }
+      for (const lane of lanes.values()) {
+        const dir = lane[0].point.top ? 1 : -1
+        lane.sort((a, b) => dir * (a.point.y - b.point.y) || a.distance - b.distance)
+        lane.forEach(({ point, edge, side }, i) => {
+          const rank = lane.length === 1 ? .5 : i / (lane.length - 1)
+          guides.set(point, {
+            x: edge + side * (5 - 4 * rank),
+            y: point.y + dir * (12 + 5 * rank),
+          })
+        })
+      }
+      return guides
+    }
+
+    function elbow(a, b, y, first = a, last = b) {
+      const sign = Math.sign(b.x - a.x) || 1
+      const r = Math.min(19, Math.abs(b.x - a.x) / 2, Math.abs(y - a.y) * .69, Math.abs(b.y - y) * .69)
+      const start = y - Math.sign(y - a.y) * r
+      const end = y + Math.sign(b.y - y) * r
+      const path = ['M', first.x, first.y]
+      if (a !== first) path.push('V', a.y, 'H', a.x)
+      path.push('V', start, 'Q', a.x, y, a.x + sign * r, y,
+        'H', b.x - sign * r, 'Q', b.x, y, b.x, end, 'V', b.y)
+      if (b !== last) path.push('H', last.x, 'V', last.y)
+      return path.join(' ')
+    }
+
+    // Use the measured gap. Parallel cables may share a track only when their
+    // horizontal extents are disjoint. Same-row links turn back on their own side.
+    function cableRoutes(links, positions, gap) {
+      const upper = [], middle = [], lower = []
+      const result = []
+      const guides = cardLeads(links, positions)
+      links.forEach(({ a, b }, index) => {
+        const start = positions.get(socketKey(a))
+        const end = positions.get(socketKey(b))
+        if (!start || !end) return
+        const row = start.top === end.top ? (start.top ? upper : lower) : middle
+        const from = guides.get(start) || start
+        const to = guides.get(end) || end
+        const left = Math.min(from.x, to.x)
+        const right = Math.max(from.x, to.x)
+        row.push({ index, start, end, from, to, left, right })
+      })
+      const width = seg => seg.right - seg.left
+      const stack = []
+      for (const group of [upper, middle, lower]) {
+        // Surround a short U-shaped connection by the longer one.
+        // For a bank shifted to the right, the rightmost wire must turn first.
+        // Sorting by length alone flips two adjacent cables on a narrow window.
+        const turn = seg => {
+          const tip = seg.start.top ? seg.to : seg.from
+          return tip.x === seg.left ? tip.x : -tip.x
+        }
+        group.sort((a, b) => group === middle ? turn(a) - turn(b)
+          : (width(b) - width(a)) * (group === upper ? -1 : 1))
+        const tracks = []
+        for (const segment of group) {
+          let rank = 0
+          tracks.forEach((row, i) => {
+            if (row.some(other => segment.left < other.right + 16 && other.left < segment.right + 16)) rank = i + 1
+          })
+          if (!tracks[rank]) tracks[rank] = []
+          tracks[rank].push(segment)
+        }
+        stack.push(...tracks)
+      }
+      const shorten = point => ({ x: (guides.get(point) || point).x, y: point.top ? gap.top : gap.bottom })
+      const step = (gap.bottom - gap.top) / Math.max(1, stack.length)
+      const obstructions = [...positions.values()].filter(p => !p.card).map(p => p.x)
+      for (const p of guides.values()) obstructions.push(p.x)
+      const trackY = i => gap.top + (i + .5) * step
+      stack.forEach((row, i) => {
+        const y = trackY(i)
+        for (const { index, start, end, from, to } of row) {
+          result[index] = { start, end, path: elbow(from, to, y, start, end), hit: elbow(shorten(start), shorten(end), y) }
+          // Keep the cable number clear of bends and vertical leads.
+          const span = to.x - from.x
+          if (step >= 21 && Math.abs(span) >= 84) {
+            for (const offset of [0, 34, -34, 68, -68, 102, -102]) {
+              const x = from.x + span / 2 + offset
+              if (Math.abs(offset) + 40 < Math.abs(span) / 2 && !obstructions.some(px => Math.abs(px - x) < 20)) {
+                result[index].badge = { x, y }
+                break
+              }
+            }
+          }
+        }
+      })
+      // A dense switch bank often sits directly above the array. Short bends
+      // have no room for a number, but can have a long, unobstructed drop.
+      if (step >= 21) stack.forEach((row, i) => {
+        const y = trackY(i)
+        for (const wire of row) {
+          const route = result[wire.index]
+          if (route.badge || (wire.start.top === wire.end.top && width(wire) < 36)) continue
+          for (const tip of [wire.start, wire.end]) {
+            const x = shorten(tip).x
+            const edge = tip.top ? gap.top : gap.bottom
+            if (Math.abs(y - edge) < 70) continue
+            const cy = edge + (tip.top ? 25 : -25)
+            const blocked = stack.some((others, k) => others.some(other => {
+              if (other === wire) return false
+              const bend = trackY(k)
+              if (Math.abs(bend - cy) < 30 && x > other.left - 18 && x < other.right + 18) return true
+              return [other.start, other.end].some(p => Math.abs(shorten(p).x - x) < 31 &&
+                (p.top ? cy <= bend + 12 : cy >= bend - 12))
+            }))
+            if (!blocked) { route.badge = { x, y: cy }; break }
+          }
+        }
+      })
+      return result
+    }
+
+    return { socketKey, wireHistoryKey, wireRecord, sameSocket, otherSocket, touches, cableStates, cableStatus, wireNumber, wireIndex, connectionError, missingConnections, planDeviceRemoval, deviceRemovalMessage, visibleBank, deviceRows, boardRows, cableRoutes }
+    })()
+
     const __manualDevices = (() => {
     const { createPeerEditor, createSwitchDiscovery, switchEditorCss } = __switchDiscoveryView
     const { manualSwitchPorts, physicalMac } = __switchDiscovery
@@ -9179,6 +9473,7 @@ window.__ModuleLoader__.load({
     const { verificationDeviceArt } = __verificationDeviceArt
     const { deskIcon } = __verificationWorkspaceUi
     const { deviceSlots } = __manualSlots
+    const { deviceRemovalMessage, planDeviceRemoval } = __manualWiring
     const { doradoModels, doradoProfile } = __doradoCatalog
     const { createDoradoEditor, displayPortLink, doradoEditorCss, fitDorado } = __doradoEditor
     const { createDoradoDiscovery, discoveryCss, scanSummary } = __doradoDiscoveryView
@@ -9404,10 +9699,12 @@ window.__ModuleLoader__.load({
       .mt-devices .md-led[data-link=down] { background:#768da4; border-color:#768da4; height:2px; border-radius:1px; }
       .md-library .md-item .md-led[data-link=up] { box-shadow:0 0 0 3px var(--md-tint); }
       .mt-devices .md-footer { gap:7px; justify-content:flex-end; }
+      .md-library .md-item .md-footer.md-confirm { grid-column:1/-1; border-top:1px solid var(--md-edge); padding-top:10px; }
       .mt-devices .md-footer .md-btn { font-size:13px; padding:5px 11px; min-height:31px; }
       .mt-devices .md-footer .md-light { padding-inline:3px; }
       .mt-devices .md-footer [data-testid=mt-device-delete]:enabled:hover { color:#a33d3c; border-color:transparent; background:#fff2ef; }
       .mt-devices .md-footer strong { font-size:13px; color:var(--md-error); }
+      .mt-devices .md-footer.md-confirm strong { flex:1 1 220px; }
       .mt-devices .md-empty { text-align:center; margin:clamp(22px,11cqw,130px) auto; max-width:650px; }
       .mt-devices .md-empty h3 { font-size:22px; margin-bottom:6px; }
       .mt-devices .md-gallery { display:flex; align-items:center; gap:4%; margin-bottom:32px; }
@@ -9439,6 +9736,8 @@ window.__ModuleLoader__.load({
       .mt-devices .md-tools .md-btn { padding-inline:8px; }
       .mt-devices .md-form-bottom { position:sticky; bottom:0; display:flex; flex-wrap:wrap; align-items:center; gap:12px; justify-content:flex-end; padding-block:14px; margin-top:12px; border-top:1px solid #dce5ed; background:#f4f7fa; z-index:2; }
       .mt-devices .md-form-bottom .md-alert { margin:0 auto 0 0; flex:1 1 220px; }
+      .mt-devices .md-form-bottom .md-delete-left:not(:has(~ .md-alert)) { margin-right:auto; }
+      .mt-devices .md-form-bottom .md-delete-prompt { margin:0 auto 0 0; flex:1 1 220px; font-size:13px; color:#a33126; }
       @container(max-width:900px) {
         .md-library .md-item { grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(100px,.7fr) 140px; padding:12px; gap:8px; }
         .md-library .md-hardware { grid-template-columns:56px minmax(0,1fr); gap:9px; }
@@ -9487,8 +9786,8 @@ window.__ModuleLoader__.load({
       const status = link => h('span', { className: 'md-led', 'data-link': link, 'aria-hidden': true })
       const title = device => device.kind === 'host' ? hostTitle(device) : device.model
 
-      return function ManualDevices({ devices = [], networks = [], onSave, busy, initialKind, onBuild, onDirtyChange, addRequest,
-        active = true, onDirect, onRefresh, wiringDraft, compared, renderLocate,
+      return function ManualDevices({ devices = [], networks = [], onSave, onDelete, busy, initialKind, onBuild, onDirtyChange, addRequest,
+        editRequest, active = true, onDirect, onRefresh, wiringDraft, compared, renderLocate,
         addToNetwork, onSaveAndInclude, onOpenNetwork, operationProgress, wireStatuses }) {
         const [draft, setDraft] = React.useState(() => initialKind ? newDevice(initialKind) : null)
         const [importing, setImporting] = React.useState(false)
@@ -9511,6 +9810,7 @@ window.__ModuleLoader__.load({
         const ports = React.useRef(null)
         const revealEnd = React.useRef(false)
         const sent = React.useRef(null)
+        const handledEdit = React.useRef(null)
         const locked = pending || busy || collecting
         const existing = draft && devices.find(d => d.id === draft.id)
         const profile = doradoProfile(draft)
@@ -9576,6 +9876,13 @@ window.__ModuleLoader__.load({
             if (!editing && !locked) open(newDevice(initialKind || 'host'), '', true)
           }
         }, [addRequest, editing, locked, initialKind])
+        React.useEffect(() => {
+          if (editRequest?.token && handledEdit.current !== editRequest.token && !locked) {
+            handledEdit.current = editRequest.token
+            const target = devices.find(d => d.id === editRequest.id)
+            if (target) open(target)
+          }
+        }, [editRequest, devices, locked])
         React.useEffect(() => { onDirtyChange?.(editing) }, [editing, onDirtyChange])
         React.useLayoutEffect(() => {
           if (revealEnd.current && ports.current) ports.current.scrollTop = ports.current.scrollHeight
@@ -9600,6 +9907,24 @@ window.__ModuleLoader__.load({
             open(null)
           } catch (e) {
             setError(e.message || '设备保存失败，请重试')
+          } finally {
+            saving.current = false
+            setPending(false)
+          }
+        }
+
+        async function removeDevice(device) {
+          if (locked || saving.current) return
+          if (!onDelete) return persist(devices.filter(d => d.id !== device.id))
+          saving.current = true
+          setPending(true)
+          setError('')
+          try {
+            await onDelete(device.id)
+            if (draft?.id === device.id) clearFilters()
+            open(null)
+          } catch (e) {
+            setError(e.message || '设备删除失败，请重试')
           } finally {
             saving.current = false
             setPending(false)
@@ -9643,7 +9968,9 @@ window.__ModuleLoader__.load({
 
         function card({ device, refs, scan, up, marked, cards, slots, issues, flags }) {
           const changes = compared?.get(device.id)
-          const inUse = refs.length > 0 || wiringDraft?.deviceIds.includes(device.id)
+          const inDraft = Boolean(wiringDraft?.deviceIds.includes(device.id))
+          const inUse = refs.length > 0 || inDraft
+          const deleteLocked = locked || (inUse && !onDelete)
           const model = title(device)
           const refreshLabel = device.hostDiscovery ? '主机信息' : device.switchDiscovery ? '交换机端口' : '卡件和端口'
           const time = scan && new Date(scan.collectedAt)
@@ -9673,17 +10000,17 @@ window.__ModuleLoader__.load({
                   h('strong', null, row.name + ' · ' + row.field), row.before + ' → ' + row.after))))),
             h('div', { className: 'md-belongs' }, membership(device, refs)),
             confirm === device.id
-              ? h('div', { className: 'md-row md-footer' },
-                h('strong', null, '确认删除设备？'),
+              ? h('div', { className: 'md-row md-footer md-confirm' },
+                h('strong', null, deviceRemovalMessage(device, planDeviceRemoval(device.id, devices, networks), inDraft)),
                 button('取消', () => setConfirm(null), 'md-light', { disabled: locked }),
-                button('确认删除', () => persist(devices.filter(d => d.id !== device.id)), 'md-danger',
-                  { disabled: locked || inUse, 'data-testid': 'mt-device-confirm' }))
+                button('确认删除', () => removeDevice(device), 'md-danger',
+                  { disabled: deleteLocked, 'data-testid': 'mt-device-confirm' }))
               : h('div', { className: 'md-row md-footer' },
                 scan && onRefresh && button(h(React.Fragment, null, deskIcon(h, 'refresh', 15), h('span', { className: 'md-visually-hidden' }, '刷新' + refreshLabel)),
                   () => onRefresh([device]), 'md-light', { disabled: locked, title: '刷新' + refreshLabel, 'aria-label': '刷新 ' + device.name + ' ' + refreshLabel }),
                 button('编辑', () => open(device), '', { disabled: locked, 'data-testid': 'mt-device-edit' }),
                 button('删除', () => { setConfirm(device.id); setError('') }, 'md-light', {
-                  disabled: locked || inUse, title: inUse ? '请先从组网中移除设备' : '删除设备', 'data-testid': 'mt-device-delete' })))
+                  disabled: deleteLocked, title: inUse && !onDelete ? '请先从组网中移除设备' : '删除设备', 'data-testid': 'mt-device-delete' })))
         }
 
         function change(patch) { setDraft({ ...draft, ...patch }); setError('') }
@@ -9900,6 +10227,9 @@ window.__ModuleLoader__.load({
         function form() {
           const joining = fromNetwork && addToNetwork && onSaveAndInclude
           const cannotSave = locked || needsScan || !!slotForm || !!customCard || choosing
+          const existingInDraft = Boolean(existing && wiringDraft?.deviceIds.includes(existing.id))
+          const existingInUse = Boolean(existing && (uses(existing).length > 0 || existingInDraft))
+          const existingDeleteLocked = locked || (existingInUse && !onDelete)
           const input = (label, key, maxLength, placeholder) =>
             h('input', { value: draft[key], 'aria-label': label, disabled: locked, maxLength, placeholder, autoFocus: key === 'name',
               onChange: e => change({ [key]: e.target.value }) })
@@ -9938,14 +10268,23 @@ window.__ModuleLoader__.load({
                   custom: customCard, setCustom: setCustomCard, setError }) : portPanel()),
             draft.kind !== 'switch' && draft.ports.length > 0 && h(PeerEditor, { device: draft, locked, change }),
             h('div', { className: 'md-form-bottom' },
-              error && h('div', { role: 'alert', className: 'md-alert' }, error),
-              button('取消', () => open(null), '', { disabled: locked, 'data-testid': 'mt-device-cancel' }),
-              h('button', { type: 'submit', className: 'md-btn' + (joining ? '' : ' md-primary'), disabled: cannotSave,
-                'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备'),
-              joining && button('保存并加入「' + addToNetwork + '」', e => submit(e, true), 'md-primary md-join', {
-                disabled: cannotSave || !draft.ports.length, 'data-testid': 'mt-device-join',
-                title: draft.ports.length ? '返回组网草稿，接线后保存组网' : '请先在设备中插入卡件',
-              })))
+              existing && confirm === existing.id ? h(React.Fragment, null,
+                error && h('div', { role: 'alert', className: 'md-alert' }, error),
+                h('strong', { className: 'md-delete-prompt' }, deviceRemovalMessage(existing, planDeviceRemoval(existing.id, devices, networks), existingInDraft)),
+                button('取消删除', () => setConfirm(null), '', { disabled: locked }),
+                button('确认删除', () => removeDevice(existing), 'md-danger', { disabled: existingDeleteLocked, 'data-testid': 'mt-device-confirm' }))
+                : h(React.Fragment, null,
+                  existing && button('删除设备', () => { setConfirm(existing.id); setError('') }, 'md-danger md-delete-left', {
+                    disabled: existingDeleteLocked, title: existingInUse && !onDelete ? '请先从组网中移除设备' : '删除设备', 'data-testid': 'mt-device-delete',
+                  }),
+                  error && h('div', { role: 'alert', className: 'md-alert' }, error),
+                  button('取消', () => open(null), '', { disabled: locked, 'data-testid': 'mt-device-cancel' }),
+                  h('button', { type: 'submit', className: 'md-btn' + (joining ? '' : ' md-primary'), disabled: cannotSave,
+                    'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备'),
+                  joining && button('保存并加入「' + addToNetwork + '」', e => submit(e, true), 'md-primary md-join', {
+                    disabled: cannotSave || !draft.ports.length, 'data-testid': 'mt-device-join',
+                    title: draft.ports.length ? '返回组网草稿，接线后保存组网' : '请先在设备中插入卡件',
+                  }))))
         }
 
         const add = h('div', { className: 'md-row', style: { justifyContent: 'center' } },
@@ -11798,262 +12137,6 @@ window.__ModuleLoader__.load({
     return { deskTrace, createExecutionDesk }
     })()
 
-    const __manualWiring = (() => {
-    // Ports are stable identities, independent of both their labels and Link readings.
-    const socketKey = endpoint => endpoint.deviceId + '/' + endpoint.portId
-    const wireHistoryKey = (networkId, { a, b }) => networkId + ':' + [socketKey(a), socketKey(b)].sort().join('|')
-    const evidenceSources = { lldp: 'LLDP', lacp: 'LACP', mac: 'MAC', arp: 'ARP / ND',
-      dual_marker: '双标记', tcpdump: '标记帧', counter: '收发计数' }
-
-    // Each record describes one historical segment, independent of current Link.
-    function wireRecord(evidence) {
-      const source = evidenceSources[evidence?.source]
-      if (!source || !evidence.checked_at) return { label: '手动登记', detail: '暂无采集依据', review: true }
-      const candidate = evidence.strength !== 'observed'
-      const label = source + (/[A-Z]$/.test(source) ? ' ' : '') + (candidate ? '候选' : '记录') + (evidence.stale ? ' · 旧版' : '')
-      const detail = new Date(evidence.checked_at).toLocaleString('zh-CN', { hour12: false }) + ' · 组网 v' + evidence.revision
-      return { label, detail, review: candidate || evidence.stale }
-    }
-    const sameSocket = (a, b) => Boolean(a && b && socketKey(a) === socketKey(b))
-    const otherSocket = (line, end) => sameSocket(line.a, end) ? line.b : line.a
-    const touches = (line, id) => line.a.deviceId === id || line.b.deviceId === id
-
-    // Link refers to the physical segment only. A saved wire is not evidence
-    // of either port's state, and a switch does not imply a forwarding path.
-    const cableStates = {
-      up: { state: 'up', color: '#128153', ink: '#ffffff', label: '双端 Up' },
-      unknown: { state: 'unknown', color: '#e1a600', ink: '#322600', label: '待确认', dash: '5 5' },
-      down: { state: 'down', color: '#cf3832', ink: '#ffffff', label: '存在 Down', dash: '14 5' },
-    }
-
-    function cableStatus(left, right) {
-      if (left === 'down' || right === 'down') return cableStates.down
-      return left === 'up' && right === 'up' ? cableStates.up : cableStates.unknown
-    }
-
-    const wireNumber = i => String(i + 1).padStart(2, '0')
-
-    function wireIndex(links) {
-      const index = new Map()
-      links.forEach((line, i) => {
-        index.set(socketKey(line.a), i)
-        index.set(socketKey(line.b), i)
-      })
-      return index
-    }
-
-    function connectionError(from, to, index) {
-      if (sameSocket(from, to)) return '请选择另一个端口。'
-      if (index.has(socketKey(to))) return '该端口已接线，请另选端口。'
-      if (from.deviceId === to.deviceId) return '请在另一台设备上选择端口。'
-      return ''
-    }
-
-    function missingConnections(devices, links) {
-      if (devices.length < 2) return '至少选两台设备才能组网。'
-      const reachable = new Set([devices[0].id])
-      for (let n = 0; n < devices.length; n++) {
-        const size = reachable.size
-        for (const { a, b } of links) {
-          if (reachable.has(a.deviceId)) reachable.add(b.deviceId)
-          if (reachable.has(b.deviceId)) reachable.add(a.deviceId)
-        }
-        if (size === reachable.size) break
-      }
-      const missing = devices.filter(d => !reachable.has(d.id))
-      if (!missing.length) return ''
-      const isolated = devices.find(d => !links.some(l => touches(l, d.id)))
-      return isolated ? '「' + isolated.name + '」还没有接线。' : '请将「' + missing[0].name + '」所在的组接入同一网络。'
-    }
-
-    // Keep all cabled ports visible. A long bank can expose an additional port by
-    // name, without pushing two ends of a new cable several screens apart.
-    function visibleBank(device, index, source) {
-      const used = [], free = []
-      for (const port of device.ports) {
-        const end = { deviceId: device.id, portId: port.id }
-        if (index.has(socketKey(end)) || sameSocket(source, end)) used.push(port)
-        else free.push(port)
-      }
-      const size = device.kind === 'switch' ? (device.ports.length <= 12 ? 12 : 8) : 4
-      const overflow = free.slice(Math.max(1, size - used.length))
-      const hidden = new Set(overflow)
-      return { slots: device.ports.filter(p => !hidden.has(p)), overflow }
-    }
-
-    function deviceRows(devices) {
-      const switches = devices.filter(d => d.kind === 'switch')
-      const terminals = devices.filter(d => d.kind !== 'switch')
-      if (!switches.length || !terminals.length) {
-        const split = devices.length > 2 ? Math.floor(devices.length / 2) : 0
-        return [devices.slice(0, split), devices.slice(split)]
-      }
-      return [switches, terminals.sort((a, b) => Number(a.kind === 'array') - Number(b.kind === 'array'))]
-    }
-
-    // Let a full-size host and an array face one another. Switches can still
-    // connect to either bank, including a U-turn towards a host on the same row.
-    function boardRows(devices, chassis) {
-      if (!chassis.length) return deviceRows(devices)
-      const arrays = devices.filter(d => d.kind === 'array')
-      if (arrays.length && arrays.length < devices.length) {
-        return [devices.filter(d => d.kind !== 'array'), arrays]
-      }
-      if (chassis.length === 1) return [devices.filter(d => !chassis.includes(d)), chassis]
-      if (devices.length === 2) return [[devices[0]], [devices[1]]]
-      return deviceRows(devices)
-    }
-
-    // Each occupied jack has a short lead in the free space above (or below)
-    // its row of LEDs. Use the nearer card edge, and fan out leads sharing a
-    // gutter, so reaching a deeper card never runs through the card in front.
-    function cardLeads(links, positions) {
-      const guides = new Map()
-      const lanes = new Map()
-      // During a rewire, the saved line and its preview share one source.
-      const placed = new Set(), rows = new Map()
-      for (const { a, b } of links) {
-        for (const end of [a, b]) {
-          const point = positions.get(socketKey(end))
-          if (!point?.card || placed.has(point)) continue
-          placed.add(point)
-          const { left, right } = point.card
-          const row = [point.top, left, right, point.y].join('/')
-          if (!rows.has(row)) rows.set(row, [])
-          rows.get(row).push(point)
-        }
-      }
-      // Keep two cables on adjacent ports distinguishable all the way across
-      // the gap, even when both ports are on the same half of the card.
-      for (const row of rows.values()) {
-        const { left, right } = row[0].card
-        const divider = row.length === 2 ? (row[0].x + row[1].x) / 2 : (left + right) / 2
-        for (const point of row) {
-          const side = point.x < divider ? -1 : 1
-          const edge = side < 0 ? left : right
-          const key = [point.top, edge, side].join('/')
-          if (!lanes.has(key)) lanes.set(key, [])
-          lanes.get(key).push({ point, edge, side, distance: Math.abs(point.x - edge) })
-        }
-      }
-      for (const lane of lanes.values()) {
-        const dir = lane[0].point.top ? 1 : -1
-        lane.sort((a, b) => dir * (a.point.y - b.point.y) || a.distance - b.distance)
-        lane.forEach(({ point, edge, side }, i) => {
-          const rank = lane.length === 1 ? .5 : i / (lane.length - 1)
-          guides.set(point, {
-            x: edge + side * (5 - 4 * rank),
-            y: point.y + dir * (12 + 5 * rank),
-          })
-        })
-      }
-      return guides
-    }
-
-    function elbow(a, b, y, first = a, last = b) {
-      const sign = Math.sign(b.x - a.x) || 1
-      const r = Math.min(19, Math.abs(b.x - a.x) / 2, Math.abs(y - a.y) * .69, Math.abs(b.y - y) * .69)
-      const start = y - Math.sign(y - a.y) * r
-      const end = y + Math.sign(b.y - y) * r
-      const path = ['M', first.x, first.y]
-      if (a !== first) path.push('V', a.y, 'H', a.x)
-      path.push('V', start, 'Q', a.x, y, a.x + sign * r, y,
-        'H', b.x - sign * r, 'Q', b.x, y, b.x, end, 'V', b.y)
-      if (b !== last) path.push('H', last.x, 'V', last.y)
-      return path.join(' ')
-    }
-
-    // Use the measured gap. Parallel cables may share a track only when their
-    // horizontal extents are disjoint. Same-row links turn back on their own side.
-    function cableRoutes(links, positions, gap) {
-      const upper = [], middle = [], lower = []
-      const result = []
-      const guides = cardLeads(links, positions)
-      links.forEach(({ a, b }, index) => {
-        const start = positions.get(socketKey(a))
-        const end = positions.get(socketKey(b))
-        if (!start || !end) return
-        const row = start.top === end.top ? (start.top ? upper : lower) : middle
-        const from = guides.get(start) || start
-        const to = guides.get(end) || end
-        const left = Math.min(from.x, to.x)
-        const right = Math.max(from.x, to.x)
-        row.push({ index, start, end, from, to, left, right })
-      })
-      const width = seg => seg.right - seg.left
-      const stack = []
-      for (const group of [upper, middle, lower]) {
-        // Surround a short U-shaped connection by the longer one.
-        // For a bank shifted to the right, the rightmost wire must turn first.
-        // Sorting by length alone flips two adjacent cables on a narrow window.
-        const turn = seg => {
-          const tip = seg.start.top ? seg.to : seg.from
-          return tip.x === seg.left ? tip.x : -tip.x
-        }
-        group.sort((a, b) => group === middle ? turn(a) - turn(b)
-          : (width(b) - width(a)) * (group === upper ? -1 : 1))
-        const tracks = []
-        for (const segment of group) {
-          let rank = 0
-          tracks.forEach((row, i) => {
-            if (row.some(other => segment.left < other.right + 16 && other.left < segment.right + 16)) rank = i + 1
-          })
-          if (!tracks[rank]) tracks[rank] = []
-          tracks[rank].push(segment)
-        }
-        stack.push(...tracks)
-      }
-      const shorten = point => ({ x: (guides.get(point) || point).x, y: point.top ? gap.top : gap.bottom })
-      const step = (gap.bottom - gap.top) / Math.max(1, stack.length)
-      const obstructions = [...positions.values()].filter(p => !p.card).map(p => p.x)
-      for (const p of guides.values()) obstructions.push(p.x)
-      const trackY = i => gap.top + (i + .5) * step
-      stack.forEach((row, i) => {
-        const y = trackY(i)
-        for (const { index, start, end, from, to } of row) {
-          result[index] = { start, end, path: elbow(from, to, y, start, end), hit: elbow(shorten(start), shorten(end), y) }
-          // Keep the cable number clear of bends and vertical leads.
-          const span = to.x - from.x
-          if (step >= 21 && Math.abs(span) >= 84) {
-            for (const offset of [0, 34, -34, 68, -68, 102, -102]) {
-              const x = from.x + span / 2 + offset
-              if (Math.abs(offset) + 40 < Math.abs(span) / 2 && !obstructions.some(px => Math.abs(px - x) < 20)) {
-                result[index].badge = { x, y }
-                break
-              }
-            }
-          }
-        }
-      })
-      // A dense switch bank often sits directly above the array. Short bends
-      // have no room for a number, but can have a long, unobstructed drop.
-      if (step >= 21) stack.forEach((row, i) => {
-        const y = trackY(i)
-        for (const wire of row) {
-          const route = result[wire.index]
-          if (route.badge || (wire.start.top === wire.end.top && width(wire) < 36)) continue
-          for (const tip of [wire.start, wire.end]) {
-            const x = shorten(tip).x
-            const edge = tip.top ? gap.top : gap.bottom
-            if (Math.abs(y - edge) < 70) continue
-            const cy = edge + (tip.top ? 25 : -25)
-            const blocked = stack.some((others, k) => others.some(other => {
-              if (other === wire) return false
-              const bend = trackY(k)
-              if (Math.abs(bend - cy) < 30 && x > other.left - 18 && x < other.right + 18) return true
-              return [other.start, other.end].some(p => Math.abs(shorten(p).x - x) < 31 &&
-                (p.top ? cy <= bend + 12 : cy >= bend - 12))
-            }))
-            if (!blocked) { route.badge = { x, y: cy }; break }
-          }
-        }
-      })
-      return result
-    }
-
-    return { socketKey, wireHistoryKey, wireRecord, sameSocket, otherSocket, touches, cableStates, cableStatus, wireNumber, wireIndex, connectionError, missingConnections, visibleBank, deviceRows, boardRows, cableRoutes }
-    })()
-
     const __switchPeers = (() => {
     const { socketKey } = __manualWiring
     const { physicalMac, switchPortKey } = __switchDiscovery
@@ -13254,7 +13337,7 @@ window.__ModuleLoader__.load({
     function createManualBoard(React) {
       const h = React.createElement
       const WireLayer = createWireLayer(React)
-      return function ManualBoard({ devices, links, changes = [], suggestions = [], onChange, onUndo, canUndo, busy, visible, note, renderLocate }) {
+      return function ManualBoard({ devices, links, changes = [], suggestions = [], onChange, onUndo, canUndo, busy, visible, note, renderLocate, onRemoveDevice }) {
         const gap = React.useRef(null)
         const [source, setSource] = React.useState(null)
         const scroller = React.useRef(null)
@@ -13478,7 +13561,12 @@ window.__ModuleLoader__.load({
               className: 'mt-source', title: device.switchDiscovery ? '最近采集 · ' + new Date(device.switchDiscovery.collectedAt).toLocaleString('zh-CN') :
                 device.simulated ? '状态由演示接线和模拟故障决定' : '交换机未接入采集，端口 Link 在设备管理中手动设置',
             }, device.switchDiscovery?.failedAt ? '采集失败' : device.switchDiscovery ? (device.simulated ? '模拟采集' : 'SSH 采集') : device.simulated ? '模拟端口' : '手动端口'),
-            h('small', { title: '当前组网已接端口 / 设备端口总数' }, h('b', null, used), ' / ' + device.ports.length + ' 已接'))
+            h('small', { title: '当前组网已接端口 / 设备端口总数' }, h('b', null, used), ' / ' + device.ports.length + ' 已接'),
+            onRemoveDevice && h('button', {
+              type: 'button', className: 'mt-caption-remove', disabled: busy,
+              'aria-label': '从当前组网移出 ' + device.name, title: '从当前组网移出（设备仍保留在设备库）',
+              onClick: () => onRemoveDevice(device),
+            }, '移出'))
         }
 
         function enclosure(device, banks) {
@@ -13725,11 +13813,14 @@ window.__ModuleLoader__.load({
       .mt-work .mt-pool header { display:flex; justify-content:space-between; align-items:baseline; gap:8px; padding-inline:4px; font-size:14px }
       .mt-work .mt-pool header span { font-size:12px; color:var(--sub) }
       .mt-work .mt-members { overflow:auto; min-height:0; flex:1; scrollbar-width:thin }
-      .mt-work .mt-members label { display:flex; align-items:center; cursor:pointer; gap:10px; border-radius:10px; padding:15px 11px; margin-bottom:9px; border:1px solid #e6ebf1 }
-      .mt-work .mt-members label:hover { background:#f6f9fb }
-      .mt-work .mt-members label[data-chosen=true] { background:#f3faf9; border-color:#cde7e4 }
-      .mt-work .mt-members label[data-chosen=true]:hover { border-color:#7cc6bc }
+      .mt-work .mt-members .mt-member { display:flex; align-items:center; gap:6px; border-radius:10px; padding:11px 8px 11px 11px; margin-bottom:9px; border:1px solid #e6ebf1 }
+      .mt-work .mt-members .mt-member:hover { background:#f6f9fb }
+      .mt-work .mt-members .mt-member[data-chosen=true] { background:#f3faf9; border-color:#cde7e4 }
+      .mt-work .mt-members .mt-member[data-chosen=true]:hover { border-color:#7cc6bc }
+      .mt-work .mt-members label { display:flex; align-items:center; cursor:pointer; gap:10px; flex:1; min-width:0 }
       .mt-work .mt-members input[type=checkbox] { appearance:auto; order:2; margin:0 0 0 auto; width:15px; height:15px; flex:none; accent-color:var(--teal); cursor:pointer }
+      .mt-work .mt-members .mt-member-del { flex:none; min-height:28px; padding:5px; border-color:transparent; background:transparent; color:#74889b; --glyph:15px }
+      .mt-work .mt-members .mt-member-del:hover:enabled { color:#a44030; background:#fdf0ef; border-color:#f0c9c3 }
       .mt-work .mt-symbol { --glyph:18px; display:inline-grid; place-items:center; height:31px; width:31px; flex:none; border-radius:8px; background:#dbefed; color:#087f78 }
       .mt-work [data-kind=array] .mt-symbol { color:#4768bf; background:#e4eafb }
       .mt-work [data-kind=switch] .mt-symbol { color:#8351b5; background:#ede7fa }
@@ -13797,6 +13888,8 @@ window.__ModuleLoader__.load({
       .mt-work .mt-caption small { margin-left:auto; white-space:nowrap; color:#63758a }
       .mt-work .mt-caption small b { color:#21384d; font-size:13px }
       .mt-work .mt-caption .mt-source { flex:none; background:#f0f3f5; color:#48545e; padding:3px 6px; border-radius:4px; font-size:11px }
+      .mt-work .mt-caption .mt-caption-remove { flex:none; min-height:26px; padding:3px 9px; font-size:12px; color:#5c7186 }
+      .mt-work .mt-caption .mt-caption-remove:hover:enabled { color:#a44030; background:#fdf0ef; border-color:#ecc6c0 }
       .mt-work .mt-jacks { display:flex; gap:4px; padding:7px 6px; border:1px solid #777a7c; box-shadow:inset 0 0 0 1px #fff,inset 0 0 0 3px #b8b9ba; background:linear-gradient(115deg,#d5d6d7,#f3f3f3 34%,#dbdcdd); border-radius:5px }
       .mt-work .mt-vents { padding:13px 18px; display:flex; align-items:center; gap:16px; background:linear-gradient(105deg,#d4d5d6,#eee 50%,#c8c9ca); min-height:68px; border-radius:5px 5px 0 0; border:1px solid #777a7c; box-shadow:inset 0 0 0 1px #fff,inset 0 0 0 3px #b8b9ba; color:#4e555a; --glyph:26px }
       .mt-work .mt-vents i { flex:1; height:32px; background:radial-gradient(circle,#212326 1.8px,#5c5e61 2px,transparent 2.4px) center / 6px 6px; border-radius:3px }
@@ -13920,7 +14013,7 @@ window.__ModuleLoader__.load({
         .mt-work .mt-pool { display:flex; flex-direction:row; align-items:center; padding:6px 12px; gap:8px }
         .mt-work .mt-pool header { display:none }
         .mt-work .mt-members { display:flex; gap:4px }
-        .mt-work .mt-members label { margin:0; flex:none; padding:6px 9px }
+        .mt-work .mt-members .mt-member { margin:0; flex:none; padding:6px 9px }
         .mt-work .mt-pool > button { font-size:12px; padding-inline:7px; min-height:32px }
         .mt-work .mt-editor { min-height:430px }
       }
@@ -13933,7 +14026,7 @@ window.__ModuleLoader__.load({
         .mt-work .mt-pool .mt-symbol { display:none }
         .mt-work .mt-pool > button { font-size:0; gap:0 }
         .mt-work .mt-members { mask-image:linear-gradient(to right, black calc(100% - 16px), transparent) }
-        .mt-work .mt-members label { gap:7px; padding:5px 8px }
+        .mt-work .mt-members .mt-member { gap:7px; padding:5px 8px }
       }
       @container mt-editor (min-width:906px) {
         .mt-work .mt-map[data-rest=true] { display:grid; grid-template: minmax(140px,1fr) auto / minmax(0,1fr) auto }
@@ -14431,6 +14524,8 @@ window.__ModuleLoader__.load({
     .mt-work .ts-tools { padding-block:10px }
     .mt-work .ts-seg { background:white; border:1px solid var(--edge); border-radius:9px; padding:3px; gap:3px }
     .mt-work .ts-seg button,.mt-work .ts-ghost { color:#596f80; display:inline-flex; align-items:center; gap:5px; border:none; min-height:28px; font-size:12px; padding:4px 10px; border-radius:6px }
+    .mt-work .ts-ghost.ts-danger { color:#a44030 }
+    .mt-work .ts-ghost.ts-danger:hover:enabled { color:#962e24; background:#fdf0ef }
     .mt-work .ts-seg button>span { display:flex }
     .mt-work .ts-seg [aria-pressed=true] { color:#04695f; background:#e6f5f1; font-weight:650 }
     .mt-work [data-tone=ok] { --tone:#167365 }
@@ -14524,7 +14619,7 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'ts-endpoint' }, led(x), h('b', null, x.label))
       }
 
-      return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire, renderLocate, changes }) {
+      return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire, onEditDevice, onDeleteDevice, renderLocate, changes }) {
         const [view, setView] = React.useState('map')
         const [focus, setFocus] = React.useState(-1)
         const [filter, setFilter] = React.useState('')
@@ -14663,6 +14758,8 @@ window.__ModuleLoader__.load({
               banks.length > 1 && h('div', { className: 'ts-seg' }, banks.map((b, i) => btn(b.name ? b.name + ' 控' : '其他',
                 () => inspect(device, b.name, !!editing), { key: i, 'aria-pressed': bank === b }))),
               h('small', { className: 'ts-fill' }, active && '#' + active.number + ' · ' + active.left.label + ' → ' + active.right.label),
+              onEditDevice && !editing && btn('编辑设备', () => onEditDevice(device), { className: 'ts-ghost' }),
+              onDeleteDevice && !editing && btn('删除设备', () => onDeleteDevice(device), { className: 'ts-ghost ts-danger', 'aria-label': '删除设备 ' + device.name }),
               active && btn('返回接线', () => select(focus), { className: 'ts-ghost' }), close),
             h('div', { className: 'ts-slots' }, groups.map((group, i) => h('div', {
               key: i, 'data-empty': !group.ports.length, 'data-bank': !!bank },
@@ -14899,7 +14996,7 @@ window.__ModuleLoader__.load({
     const { deskIcon } = __verificationWorkspaceUi
     const { createManualDevices } = __manualDevices
     const { createManualBoard } = __manualBoard
-    const { connectionError, missingConnections, socketKey, touches, wireIndex, sameSocket, wireHistoryKey, wireRecord } = __manualWiring
+    const { connectionError, deviceRemovalMessage, missingConnections, planDeviceRemoval, socketKey, touches, wireIndex, sameSocket, wireHistoryKey, wireRecord } = __manualWiring
     const { createPortLocator, locatorStyle } = __hostLocate
     const { hasHostPanel, hostProfile } = __hostPanel
     const { hostPanelStyle } = __hostPanelStyle
@@ -14960,6 +15057,7 @@ window.__ModuleLoader__.load({
         const [review, setReview] = React.useState(false)
         const [probeResult, setProbeResult] = React.useState(null)
         const [addRequest, setAddRequest] = React.useState(0)
+        const [editRequest, setEditRequest] = React.useState(null)
         const [deviceDirty, setDeviceDirty] = React.useState(false)
         const [generation, setGeneration] = React.useState(0)
         const inflight = React.useRef(null)
@@ -15003,6 +15101,7 @@ window.__ModuleLoader__.load({
             setCompared(new Map())
             setDeviceDirty(false)
             setAddRequest(0)
+            setEditRequest(null)
             // The handoff may arrive while an initial inventory read is in flight.
             const route = destination.current
             const requested = route && route.request !== located.current
@@ -15241,6 +15340,68 @@ window.__ModuleLoader__.load({
             show(data.networks[0], '组网已删除，设备仍在设备库中')
           } catch (e) { setError(e.message) }
         }
+        async function deleteDevice(deviceId) {
+          const target = devices.find(d => d.id === deviceId)
+          if (!target) return
+          const plan = planDeviceRemoval(deviceId, devices, networks)
+          const data = await persist(plan.nextDevices, plan.nextNetworks)
+          setCompared(prev => {
+            if (!prev.has(deviceId)) return prev
+            const copy = new Map(prev)
+            copy.delete(deviceId)
+            return copy
+          })
+          setAdding(false)
+          setPending(null)
+          setProbeResult(null)
+          const keptInStore = draft.id && data.networks.find(n => n.id === draft.id)
+          const nextDraftIds = draft.deviceIds.filter(id => id !== deviceId)
+          const nextDraftLinks = draft.links.filter(l => !touches(l, deviceId))
+          if (draft.id && !keptInStore) {
+            if (changed && nextDraftIds.length >= 2) {
+              setReview(false)
+              setInitialDevice(cur => cur === deviceId ? '' : cur)
+              setDraft({ ...draft, id: '', deviceIds: nextDraftIds, links: nextDraftLinks })
+              setHistory([])
+              setNote('已删除设备「' + target.name + '」，原组网已解散，剩余草稿可另存为新组网')
+            } else {
+              show(data.networks[0] || empty, '已删除设备「' + target.name + '」')
+            }
+          } else if (draft.deviceIds.includes(deviceId)) {
+            if (keptInStore && !changed) {
+              show(keptInStore, '已删除设备「' + target.name + '」')
+            } else {
+              setReview(false)
+              setInitialDevice(cur => cur === deviceId ? '' : cur)
+              setDraft({ ...draft, deviceIds: nextDraftIds, links: nextDraftLinks })
+              setHistory([])
+              setNote('已删除设备「' + target.name + '」')
+            }
+          } else {
+            if (history.some(item => item.deviceIds.includes(deviceId))) setHistory([])
+            if (initialDevice === deviceId) setInitialDevice('')
+          }
+          return data
+        }
+        function requestDeleteDevice(device) {
+          if (deviceDirty) {
+            setError('请先在「设备管理」保存或取消正在编辑的设备。')
+            return
+          }
+          const plan = planDeviceRemoval(device.id, devices, networks)
+          confirm(deviceRemovalMessage(device, plan, draft.deviceIds.includes(device.id)), '确认删除', async () => {
+            try { await deleteDevice(device.id) } catch (e) { setError(e.message) }
+          })
+        }
+        function editDeviceInLibrary(device) {
+          const go = () => {
+            setAdding(false)
+            setEditRequest(prev => ({ id: device.id, token: (prev?.token || 0) + 1 }))
+            setPane('devices')
+          }
+          if (deviceDirty) confirm('放弃「设备管理」中未保存的设备修改？', '放弃并打开', go)
+          else go()
+        }
         function addDevice() {
           setAdding(true)
           setAddRequest(n => n + 1)
@@ -15389,11 +15550,16 @@ window.__ModuleLoader__.load({
           devices.length > 5 && h('input', { type: 'search', 'aria-label': '筛选组网设备', placeholder: '名称、型号或地址',
             value: filter, onChange: e => setFilter(e.target.value) }),
           h('div', { className: 'mt-members' },
-            filtered.map(d => h('label', { key: d.id, 'data-kind': d.kind, 'data-chosen': draft.deviceIds.includes(d.id) },
-              h('i', { className: 'mt-symbol' }, icon(d.kind === 'host' ? 'server' : d.kind, 19)),
-              h('input', { type: 'checkbox', disabled: busy || !d.ports.length, 'aria-label': d.name, checked: draft.deviceIds.includes(d.id), onChange: () => toggleDevice(d) }),
-              h('span', { className: 'mt-meta' }, h('b', { title: d.name }, d.name),
-                h('small', null, d.address || kinds[d.kind], ' · ', d.ports.length ? d.ports.length + ' 口' : '待插卡')))),
+            filtered.map(d => h('div', { key: d.id, className: 'mt-member', 'data-kind': d.kind, 'data-chosen': draft.deviceIds.includes(d.id) },
+              h('label', null,
+                h('i', { className: 'mt-symbol' }, icon(d.kind === 'host' ? 'server' : d.kind, 19)),
+                h('input', { type: 'checkbox', disabled: busy || !d.ports.length, 'aria-label': d.name, checked: draft.deviceIds.includes(d.id), onChange: () => toggleDevice(d) }),
+                h('span', { className: 'mt-meta' }, h('b', { title: d.name }, d.name),
+                  h('small', null, d.address || kinds[d.kind], ' · ', d.ports.length ? d.ports.length + ' 口' : '待插卡'))),
+              btn(null, () => requestDeleteDevice(d), {
+                className: 'mt-member-del', glyph: 'trash', 'aria-label': '删除设备 ' + d.name,
+                title: '从设备库删除 ' + d.name, 'data-testid': 'mt-pool-device-delete',
+              }))),
             !filtered.length && h('p', null, devices.length ? '无匹配设备' : '设备库为空')),
           btn('添加设备', addDevice, { glyph: 'add' }))
         const choose = () => h('div', { className: 'mt-intro' },
@@ -15438,7 +15604,7 @@ window.__ModuleLoader__.load({
             btn('取消', () => setPending(null)), btn(pending.action, () => { setPending(null); void pending.submit() }, { className: 'mt-danger' })),
           !snapshot && !error && h('div', { className: 'mt-wait', role: 'status' }, '正在读取设备库…'),
           snapshot && h('div', { hidden: pane !== 'devices', className: 'mt-library' },
-            h(Devices, { key: generation, devices, networks, renderLocate: lights.renderLocate, wiringDraft: draft, compared, onSave: saveDevices, busy, onBuild: include, addRequest,
+            h(Devices, { key: generation, devices, networks, renderLocate: lights.renderLocate, wiringDraft: draft, compared, onSave: saveDevices, onDelete: deleteDevice, busy, onBuild: include, addRequest, editRequest,
               onDirtyChange: setDeviceDirty, active: visible && pane === 'devices', onDirect: () => setPane('direct'),
               onRefresh: refreshDevices, wireStatuses: changed ? null : statuses, operationProgress: progress,
               onOpenNetwork: (id, deviceId) => {
@@ -15494,13 +15660,14 @@ window.__ModuleLoader__.load({
               overview ? h(Studio, { key: JSON.stringify([draft.id, initialDevice, history.length]),
                 devices: selected, links: draft.links, statuses, endpoints, busy, initialDevice, changes,
                 onReview: canReview ? openReview : null, onRewire: rewire,
+                onEditDevice: editDeviceInLibrary, onDeleteDevice: requestDeleteDevice,
                 onVerify: !changed && onVerify ? index => {
                   if (onVerify(networkHandoff(draft, snapshot.revision, index)) === false) setError('无法打开真机核验页面。')
                 } : null, renderLocate: (device, port) => lights.renderLocate(device, port, busy) }) :
               selected.length < 2 ? choose() : h(Board, { key: draft.id, devices: selected, links: draft.links, changes, suggestions: peers,
                 note: note || (suggested ? { suggestion: true, message: '发现 ' + suggested + ' 条待核对接线', status: '虚线框标出未录入的端口，点击「' + (mixed ? '自动发现拓扑' : withSwitch ? '复核接线' : '直连探测') + '」查看' } : ''),
                 renderLocate: (device, port) => lights.renderLocate(device, port, busy),
-                onChange: (links, message) => edit({ links }, message), onUndo: undo, canUndo: !!history.length,
+                onChange: (links, message) => edit({ links }, message), onRemoveDevice: toggleDevice, onUndo: undo, canUndo: !!history.length,
                 busy, visible: visible && building })),
             selected.length < 2 && history.length > 0 && h('div', { className: 'mt-restore' }, btn('撤销', undo))))
       }

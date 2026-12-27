@@ -28,6 +28,7 @@ const paths = {
   time: 'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 7v5l3 2',
   search: 'M3 10.5a7.5 7.5 0 1 0 15 0 7.5 7.5 0 1 0-15 0M16 16l5 5',
   filter: 'M3 7h3m5 0h10 M3 17h10m5 0h3 M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0',
+  trash: 'M4 7h16M9 7V4h6v3M6 7l1 13q0 1 1 1h8q1 0 1-1l1-13M10 11v6m4-6v6',
 }
 export function deskIcon(h, name, size = 17) {
   return h('svg', { className: 'vd-icon', width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',

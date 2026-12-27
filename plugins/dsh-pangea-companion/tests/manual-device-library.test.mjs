@@ -133,3 +133,40 @@ test('从组网添加时可直接保存加入，保存失败保留输入，独�
   await click('[data-testid=mt-device-add]')
   assert.equal(find(join), null)
 })
+
+test('删除枢纽交换机或草稿中设备时明确提示解散组网或移出草稿，删除失败保留列表并报错', async t => {
+  const sw = { id: 's', name: '枢纽交换', kind: 'switch', address: '', model: '',
+    ports: [{ id: 'p0', name: '01', link: 'up' }, { id: 'p1', name: '02', link: 'up' }] }
+  const devices = [host('h', 'up'), sw, host('a', 'up'), host('draftOnly', 'unknown')]
+  const networks = [{
+    id: 'n1', name: '中心拓扑', deviceIds: ['h', 's', 'a'],
+    links: [{ a: end('h'), b: { deviceId: 's', portId: 'p0' } }, { a: end('a'), b: { deviceId: 's', portId: 'p1' } }],
+  }]
+  const deleted = []
+  let failNext = true
+  const ui = await mount(t, {
+    devices, networks, wiringDraft: { id: '', name: '', deviceIds: ['draftOnly'], links: [] },
+    onDelete: async id => {
+      if (failNext) {
+        failNext = false
+        throw new Error('接线数据已变更')
+      }
+      deleted.push(id)
+    },
+  })
+  if (!ui) return
+  const { click, find } = ui
+  await click('[data-device-id=s] [data-testid=mt-device-delete]')
+  assert.match(find('[data-device-id=s]').textContent, /确认删除「枢纽交换」.*一并解散组网「中心拓扑」.*清理 2 条接线/)
+  await click('[data-device-id=s] [data-testid=mt-device-confirm]')
+  assert.match(find('[role=alert]').textContent, /接线数据已变更/)
+  assert.deepEqual(deleted, [])
+  await click('[data-device-id=s] [data-testid=mt-device-confirm]')
+  assert.deepEqual(deleted, ['s'])
+
+  await click('[data-device-id=draftOnly] [data-testid=mt-device-delete]')
+  assert.match(find('[data-device-id=draftOnly]').textContent, /同时从当前未保存组网草稿中移出/)
+  await click('[data-device-id=draftOnly] [data-testid=mt-device-confirm]')
+  assert.deepEqual(deleted, ['s', 'draftOnly'])
+})
+

@@ -40,11 +40,14 @@ export const topologyCss = `
   .mt-work .mt-pool header { display:flex; justify-content:space-between; align-items:baseline; gap:8px; padding-inline:4px; font-size:14px }
   .mt-work .mt-pool header span { font-size:12px; color:var(--sub) }
   .mt-work .mt-members { overflow:auto; min-height:0; flex:1; scrollbar-width:thin }
-  .mt-work .mt-members label { display:flex; align-items:center; cursor:pointer; gap:10px; border-radius:10px; padding:15px 11px; margin-bottom:9px; border:1px solid #e6ebf1 }
-  .mt-work .mt-members label:hover { background:#f6f9fb }
-  .mt-work .mt-members label[data-chosen=true] { background:#f3faf9; border-color:#cde7e4 }
-  .mt-work .mt-members label[data-chosen=true]:hover { border-color:#7cc6bc }
+  .mt-work .mt-members .mt-member { display:flex; align-items:center; gap:6px; border-radius:10px; padding:11px 8px 11px 11px; margin-bottom:9px; border:1px solid #e6ebf1 }
+  .mt-work .mt-members .mt-member:hover { background:#f6f9fb }
+  .mt-work .mt-members .mt-member[data-chosen=true] { background:#f3faf9; border-color:#cde7e4 }
+  .mt-work .mt-members .mt-member[data-chosen=true]:hover { border-color:#7cc6bc }
+  .mt-work .mt-members label { display:flex; align-items:center; cursor:pointer; gap:10px; flex:1; min-width:0 }
   .mt-work .mt-members input[type=checkbox] { appearance:auto; order:2; margin:0 0 0 auto; width:15px; height:15px; flex:none; accent-color:var(--teal); cursor:pointer }
+  .mt-work .mt-members .mt-member-del { flex:none; min-height:28px; padding:5px; border-color:transparent; background:transparent; color:#74889b; --glyph:15px }
+  .mt-work .mt-members .mt-member-del:hover:enabled { color:#a44030; background:#fdf0ef; border-color:#f0c9c3 }
   .mt-work .mt-symbol { --glyph:18px; display:inline-grid; place-items:center; height:31px; width:31px; flex:none; border-radius:8px; background:#dbefed; color:#087f78 }
   .mt-work [data-kind=array] .mt-symbol { color:#4768bf; background:#e4eafb }
   .mt-work [data-kind=switch] .mt-symbol { color:#8351b5; background:#ede7fa }
@@ -112,6 +115,8 @@ export const topologyCss = `
   .mt-work .mt-caption small { margin-left:auto; white-space:nowrap; color:#63758a }
   .mt-work .mt-caption small b { color:#21384d; font-size:13px }
   .mt-work .mt-caption .mt-source { flex:none; background:#f0f3f5; color:#48545e; padding:3px 6px; border-radius:4px; font-size:11px }
+  .mt-work .mt-caption .mt-caption-remove { flex:none; min-height:26px; padding:3px 9px; font-size:12px; color:#5c7186 }
+  .mt-work .mt-caption .mt-caption-remove:hover:enabled { color:#a44030; background:#fdf0ef; border-color:#ecc6c0 }
   .mt-work .mt-jacks { display:flex; gap:4px; padding:7px 6px; border:1px solid #777a7c; box-shadow:inset 0 0 0 1px #fff,inset 0 0 0 3px #b8b9ba; background:linear-gradient(115deg,#d5d6d7,#f3f3f3 34%,#dbdcdd); border-radius:5px }
   .mt-work .mt-vents { padding:13px 18px; display:flex; align-items:center; gap:16px; background:linear-gradient(105deg,#d4d5d6,#eee 50%,#c8c9ca); min-height:68px; border-radius:5px 5px 0 0; border:1px solid #777a7c; box-shadow:inset 0 0 0 1px #fff,inset 0 0 0 3px #b8b9ba; color:#4e555a; --glyph:26px }
   .mt-work .mt-vents i { flex:1; height:32px; background:radial-gradient(circle,#212326 1.8px,#5c5e61 2px,transparent 2.4px) center / 6px 6px; border-radius:3px }
@@ -235,7 +240,7 @@ export const topologyCss = `
     .mt-work .mt-pool { display:flex; flex-direction:row; align-items:center; padding:6px 12px; gap:8px }
     .mt-work .mt-pool header { display:none }
     .mt-work .mt-members { display:flex; gap:4px }
-    .mt-work .mt-members label { margin:0; flex:none; padding:6px 9px }
+    .mt-work .mt-members .mt-member { margin:0; flex:none; padding:6px 9px }
     .mt-work .mt-pool > button { font-size:12px; padding-inline:7px; min-height:32px }
     .mt-work .mt-editor { min-height:430px }
   }
@@ -248,7 +253,7 @@ export const topologyCss = `
     .mt-work .mt-pool .mt-symbol { display:none }
     .mt-work .mt-pool > button { font-size:0; gap:0 }
     .mt-work .mt-members { mask-image:linear-gradient(to right, black calc(100% - 16px), transparent) }
-    .mt-work .mt-members label { gap:7px; padding:5px 8px }
+    .mt-work .mt-members .mt-member { gap:7px; padding:5px 8px }
   }
   @container mt-editor (min-width:906px) {
     .mt-work .mt-map[data-rest=true] { display:grid; grid-template: minmax(140px,1fr) auto / minmax(0,1fr) auto }

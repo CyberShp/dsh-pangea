@@ -8,7 +8,7 @@ import { scanSwitch } from './switch-discovery.js'
 import { deskIcon } from './verification-workspace-ui.js'
 import { createManualDevices } from './manual-devices.js'
 import { createManualBoard } from './manual-board.js'
-import { connectionError, missingConnections, socketKey, touches, wireIndex, sameSocket, wireHistoryKey, wireRecord } from './manual-wiring.js'
+import { connectionError, deviceRemovalMessage, missingConnections, planDeviceRemoval, socketKey, touches, wireIndex, sameSocket, wireHistoryKey, wireRecord } from './manual-wiring.js'
 import { createPortLocator, locatorStyle } from './host-locate.js'
 import { hasHostPanel, hostProfile } from './host-panel.js'
 import { hostPanelStyle } from './host-panel-style.js'
@@ -70,6 +70,7 @@ export function createManualTopology(React, request) {
     const [review, setReview] = React.useState(false)
     const [probeResult, setProbeResult] = React.useState(null)
     const [addRequest, setAddRequest] = React.useState(0)
+    const [editRequest, setEditRequest] = React.useState(null)
     const [deviceDirty, setDeviceDirty] = React.useState(false)
     const [generation, setGeneration] = React.useState(0)
     const inflight = React.useRef(null)
@@ -113,6 +114,7 @@ export function createManualTopology(React, request) {
         setCompared(new Map())
         setDeviceDirty(false)
         setAddRequest(0)
+        setEditRequest(null)
         // The handoff may arrive while an initial inventory read is in flight.
         const route = destination.current
         const requested = route && route.request !== located.current
@@ -351,6 +353,68 @@ export function createManualTopology(React, request) {
         show(data.networks[0], '组网已删除，设备仍在设备库中')
       } catch (e) { setError(e.message) }
     }
+    async function deleteDevice(deviceId) {
+      const target = devices.find(d => d.id === deviceId)
+      if (!target) return
+      const plan = planDeviceRemoval(deviceId, devices, networks)
+      const data = await persist(plan.nextDevices, plan.nextNetworks)
+      setCompared(prev => {
+        if (!prev.has(deviceId)) return prev
+        const copy = new Map(prev)
+        copy.delete(deviceId)
+        return copy
+      })
+      setAdding(false)
+      setPending(null)
+      setProbeResult(null)
+      const keptInStore = draft.id && data.networks.find(n => n.id === draft.id)
+      const nextDraftIds = draft.deviceIds.filter(id => id !== deviceId)
+      const nextDraftLinks = draft.links.filter(l => !touches(l, deviceId))
+      if (draft.id && !keptInStore) {
+        if (changed && nextDraftIds.length >= 2) {
+          setReview(false)
+          setInitialDevice(cur => cur === deviceId ? '' : cur)
+          setDraft({ ...draft, id: '', deviceIds: nextDraftIds, links: nextDraftLinks })
+          setHistory([])
+          setNote('已删除设备「' + target.name + '」，原组网已解散，剩余草稿可另存为新组网')
+        } else {
+          show(data.networks[0] || empty, '已删除设备「' + target.name + '」')
+        }
+      } else if (draft.deviceIds.includes(deviceId)) {
+        if (keptInStore && !changed) {
+          show(keptInStore, '已删除设备「' + target.name + '」')
+        } else {
+          setReview(false)
+          setInitialDevice(cur => cur === deviceId ? '' : cur)
+          setDraft({ ...draft, deviceIds: nextDraftIds, links: nextDraftLinks })
+          setHistory([])
+          setNote('已删除设备「' + target.name + '」')
+        }
+      } else {
+        if (history.some(item => item.deviceIds.includes(deviceId))) setHistory([])
+        if (initialDevice === deviceId) setInitialDevice('')
+      }
+      return data
+    }
+    function requestDeleteDevice(device) {
+      if (deviceDirty) {
+        setError('请先在「设备管理」保存或取消正在编辑的设备。')
+        return
+      }
+      const plan = planDeviceRemoval(device.id, devices, networks)
+      confirm(deviceRemovalMessage(device, plan, draft.deviceIds.includes(device.id)), '确认删除', async () => {
+        try { await deleteDevice(device.id) } catch (e) { setError(e.message) }
+      })
+    }
+    function editDeviceInLibrary(device) {
+      const go = () => {
+        setAdding(false)
+        setEditRequest(prev => ({ id: device.id, token: (prev?.token || 0) + 1 }))
+        setPane('devices')
+      }
+      if (deviceDirty) confirm('放弃「设备管理」中未保存的设备修改？', '放弃并打开', go)
+      else go()
+    }
     function addDevice() {
       setAdding(true)
       setAddRequest(n => n + 1)
@@ -499,11 +563,16 @@ export function createManualTopology(React, request) {
       devices.length > 5 && h('input', { type: 'search', 'aria-label': '筛选组网设备', placeholder: '名称、型号或地址',
         value: filter, onChange: e => setFilter(e.target.value) }),
       h('div', { className: 'mt-members' },
-        filtered.map(d => h('label', { key: d.id, 'data-kind': d.kind, 'data-chosen': draft.deviceIds.includes(d.id) },
-          h('i', { className: 'mt-symbol' }, icon(d.kind === 'host' ? 'server' : d.kind, 19)),
-          h('input', { type: 'checkbox', disabled: busy || !d.ports.length, 'aria-label': d.name, checked: draft.deviceIds.includes(d.id), onChange: () => toggleDevice(d) }),
-          h('span', { className: 'mt-meta' }, h('b', { title: d.name }, d.name),
-            h('small', null, d.address || kinds[d.kind], ' · ', d.ports.length ? d.ports.length + ' 口' : '待插卡')))),
+        filtered.map(d => h('div', { key: d.id, className: 'mt-member', 'data-kind': d.kind, 'data-chosen': draft.deviceIds.includes(d.id) },
+          h('label', null,
+            h('i', { className: 'mt-symbol' }, icon(d.kind === 'host' ? 'server' : d.kind, 19)),
+            h('input', { type: 'checkbox', disabled: busy || !d.ports.length, 'aria-label': d.name, checked: draft.deviceIds.includes(d.id), onChange: () => toggleDevice(d) }),
+            h('span', { className: 'mt-meta' }, h('b', { title: d.name }, d.name),
+              h('small', null, d.address || kinds[d.kind], ' · ', d.ports.length ? d.ports.length + ' 口' : '待插卡'))),
+          btn(null, () => requestDeleteDevice(d), {
+            className: 'mt-member-del', glyph: 'trash', 'aria-label': '删除设备 ' + d.name,
+            title: '从设备库删除 ' + d.name, 'data-testid': 'mt-pool-device-delete',
+          }))),
         !filtered.length && h('p', null, devices.length ? '无匹配设备' : '设备库为空')),
       btn('添加设备', addDevice, { glyph: 'add' }))
     const choose = () => h('div', { className: 'mt-intro' },
@@ -548,7 +617,7 @@ export function createManualTopology(React, request) {
         btn('取消', () => setPending(null)), btn(pending.action, () => { setPending(null); void pending.submit() }, { className: 'mt-danger' })),
       !snapshot && !error && h('div', { className: 'mt-wait', role: 'status' }, '正在读取设备库…'),
       snapshot && h('div', { hidden: pane !== 'devices', className: 'mt-library' },
-        h(Devices, { key: generation, devices, networks, renderLocate: lights.renderLocate, wiringDraft: draft, compared, onSave: saveDevices, busy, onBuild: include, addRequest,
+        h(Devices, { key: generation, devices, networks, renderLocate: lights.renderLocate, wiringDraft: draft, compared, onSave: saveDevices, onDelete: deleteDevice, busy, onBuild: include, addRequest, editRequest,
           onDirtyChange: setDeviceDirty, active: visible && pane === 'devices', onDirect: () => setPane('direct'),
           onRefresh: refreshDevices, wireStatuses: changed ? null : statuses, operationProgress: progress,
           onOpenNetwork: (id, deviceId) => {
@@ -604,13 +673,14 @@ export function createManualTopology(React, request) {
           overview ? h(Studio, { key: JSON.stringify([draft.id, initialDevice, history.length]),
             devices: selected, links: draft.links, statuses, endpoints, busy, initialDevice, changes,
             onReview: canReview ? openReview : null, onRewire: rewire,
+            onEditDevice: editDeviceInLibrary, onDeleteDevice: requestDeleteDevice,
             onVerify: !changed && onVerify ? index => {
               if (onVerify(networkHandoff(draft, snapshot.revision, index)) === false) setError('无法打开真机核验页面。')
             } : null, renderLocate: (device, port) => lights.renderLocate(device, port, busy) }) :
           selected.length < 2 ? choose() : h(Board, { key: draft.id, devices: selected, links: draft.links, changes, suggestions: peers,
             note: note || (suggested ? { suggestion: true, message: '发现 ' + suggested + ' 条待核对接线', status: '虚线框标出未录入的端口，点击「' + (mixed ? '自动发现拓扑' : withSwitch ? '复核接线' : '直连探测') + '」查看' } : ''),
             renderLocate: (device, port) => lights.renderLocate(device, port, busy),
-            onChange: (links, message) => edit({ links }, message), onUndo: undo, canUndo: !!history.length,
+            onChange: (links, message) => edit({ links }, message), onRemoveDevice: toggleDevice, onUndo: undo, canUndo: !!history.length,
             busy, visible: visible && building })),
         selected.length < 2 && history.length > 0 && h('div', { className: 'mt-restore' }, btn('撤销', undo))))
   }

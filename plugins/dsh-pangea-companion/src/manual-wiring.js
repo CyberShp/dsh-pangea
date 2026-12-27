@@ -65,6 +65,43 @@ export function missingConnections(devices, links) {
   return isolated ? '「' + isolated.name + '」还没有接线。' : '请将「' + missing[0].name + '」所在的组接入同一网络。'
 }
 
+export function planDeviceRemoval(deviceId, devices, networks) {
+  const nextDevices = devices.filter(d => d.id !== deviceId)
+  const byId = new Map(nextDevices.map(d => [d.id, d]))
+  const nextNetworks = [], updated = [], dissolved = []
+  let removedWires = 0
+  for (const network of networks) {
+    if (!network.deviceIds.includes(deviceId)) {
+      nextNetworks.push(network)
+      continue
+    }
+    const deviceIds = network.deviceIds.filter(id => id !== deviceId)
+    const links = network.links.filter(line => !touches(line, deviceId))
+    removedWires += network.links.length - links.length
+    const members = deviceIds.map(id => byId.get(id)).filter(Boolean)
+    if (missingConnections(members, links)) {
+      dissolved.push(network)
+    } else {
+      const next = { ...network, deviceIds, links }
+      nextNetworks.push(next)
+      updated.push(next)
+    }
+  }
+  return { nextDevices, nextNetworks, updated, dissolved, removedWires }
+}
+
+export function deviceRemovalMessage(device, { updated, dissolved, removedWires }, inDraft = false) {
+  const quotes = list => list.map(n => '「' + n.name + '」').join('、')
+  const effects = []
+  if (updated.length) effects.push('从' + quotes(updated) + '移出')
+  if (dissolved.length) effects.push('一并解散组网' + quotes(dissolved))
+  if (removedWires) effects.push('清理 ' + removedWires + ' 条接线')
+  if (inDraft && !updated.length && !dissolved.length) effects.push('同时从当前未保存组网草稿中移出')
+  return effects.length
+    ? '确认删除「' + device.name + '」？将' + effects.join('，') + '。'
+    : '确认删除设备？'
+}
+
 // Keep all cabled ports visible. A long bank can expose an additional port by
 // name, without pushing two ends of a new cable several screens apart.
 export function visibleBank(device, index, source) {

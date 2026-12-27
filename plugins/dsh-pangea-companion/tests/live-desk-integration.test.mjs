@@ -504,3 +504,101 @@ test('从已有设备采集双控卡件，保存后在组网重采保持接线�
   await act(async () => { await render({ standaloneEnvironments: true, cwd: '/reopen' }) })
   assert.equal(find('.ts-state').textContent, '待核对')
 })
+
+test('环境组网总览、编辑池与设备管理均可直接删除已组网设备，自动剥离或解散两机死锁组网并通过真实存储校验', async t => {
+  const ui = await setup(t)
+  if (!ui) return
+  const { act, click, find, render } = ui
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const { ManualTopologyStore } = await import('../src/execution/manual-topology.js')
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'pangea-topo-del-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const store = new ManualTopologyStore(path.join(dir, 'manual-topology.json'))
+  const mkDev = (id, name, kind, portCount = 2) => ({
+    id, name, kind, model: kind === 'array' ? 'OceanStor' : kind === 'host' ? 'auto' : '', address: '',
+    ports: Array.from({ length: portCount }, (_, i) => ({ id: 'p' + i, name: 'port' + i, link: 'up' })),
+  })
+  await store.save({
+    revision: 0,
+    devices: [mkDev('h1', '主机甲', 'host'), mkDev('h2', '主机乙', 'host'), mkDev('sw', '核心交换', 'switch'), mkDev('arr', '存储阵列', 'array')],
+    networks: [
+      {
+        id: 'net3', name: '多机拓扑', deviceIds: ['h1', 'h2', 'sw'],
+        links: [
+          { a: { deviceId: 'h1', portId: 'p0' }, b: { deviceId: 'sw', portId: 'p0' } },
+          { a: { deviceId: 'h2', portId: 'p0' }, b: { deviceId: 'sw', portId: 'p1' } },
+        ],
+      },
+      {
+        id: 'net2', name: '双机直连', deviceIds: ['h1', 'arr'],
+        links: [{ a: { deviceId: 'h1', portId: 'p1' }, b: { deviceId: 'arr', portId: 'p0' } }],
+      },
+    ],
+  })
+  let state = await store.read()
+  let pendingSave = Promise.resolve()
+  t.mock.method(globalThis, 'fetch', async (url, { body } = {}) => {
+    assert.ok(url.endsWith('/manual-topology'))
+    if (body) {
+      pendingSave = store.save(JSON.parse(body))
+      state = await pendingSave
+    }
+    return Response.json(state)
+  })
+  const flush = () => act(async () => { await pendingSave })
+  const tap = selector => act(async () => {
+    const el = find(selector)
+    assert.ok(el && !el.disabled, 'missing or disabled: ' + selector)
+    el.click()
+  })
+
+  await render({ standaloneEnvironments: true })
+
+  // 1. 环境组网总览态：点击边缘设备「主机乙」-> 删除设备 -> 剥离设备但保留剩余连通的「多机拓扑」
+  await tap('[aria-label="查看主机乙端口"]')
+  await tap('[aria-label="删除设备 主机乙"]')
+  assert.match(find('.mt-message').textContent, /确认删除「主机乙」.*从「多机拓扑」移出.*清理 1 条接线/)
+  await click('确认删除', '.mt-message button')
+  await flush()
+  let saved = await store.read()
+  assert.deepEqual(saved.devices.map(d => d.id), ['h1', 'sw', 'arr'])
+  assert.deepEqual(saved.networks.find(n => n.id === 'net3').deviceIds, ['h1', 'sw'])
+  assert.equal(saved.networks.find(n => n.id === 'net3').links.length, 1)
+
+  // 2. 环境组网总览态：点击「核心交换」-> 编辑设备 -> 跳转设备管理编辑页底部删除（自动解散仅剩 2 台的「多机拓扑」）
+  await tap('[aria-label="查看核心交换端口"]')
+  await click('编辑设备')
+  assert.equal(find('[aria-label=设备名称]').value, '核心交换')
+  await tap('.md-form-bottom [data-testid=mt-device-delete]')
+  assert.match(find('.md-form-bottom').textContent, /确认删除「核心交换」.*一并解散组网「多机拓扑」.*清理 1 条接线/)
+  await tap('.md-form-bottom [data-testid=mt-device-confirm]')
+  await flush()
+  saved = await store.read()
+  assert.deepEqual(saved.devices.map(d => d.id), ['h1', 'arr'])
+  assert.deepEqual(saved.networks.map(n => n.id), ['net2'])
+
+  // 3. 环境组网编辑态：画布铭牌「移出」确认与左侧设备库直接删除两机直连中的「存储阵列」
+  await click('环境组网')
+  await click('编辑接线')
+  await tap('[aria-label="从当前组网移出 主机甲"]')
+  assert.match(find('.mt-message').textContent, /移出「主机甲」会同时移除 1 条接线/)
+  await click('取消', '.mt-message button')
+  await tap('[aria-label="删除设备 存储阵列"]')
+  assert.match(find('.mt-message').textContent, /确认删除「存储阵列」.*一并解散组网「双机直连」.*清理 1 条接线/)
+  await click('确认删除', '.mt-message button')
+  await flush()
+  saved = await store.read()
+  assert.deepEqual(saved.devices.map(d => d.id), ['h1'])
+  assert.deepEqual(saved.networks, [])
+
+  // 4. 设备管理卡片直接删除剩余未组网设备
+  await click('设备管理')
+  await tap('[data-device-id=h1] [data-testid=mt-device-delete]')
+  await tap('[data-device-id=h1] [data-testid=mt-device-confirm]')
+  await flush()
+  saved = await store.read()
+  assert.deepEqual(saved.devices, [])
+})
+
