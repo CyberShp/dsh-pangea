@@ -43,8 +43,9 @@ export const studioCss = `
 .mt-work .ts-ports button>span { background:#213b48; border-radius:3px; height:13px; width:21px; display:grid; place-items:center; border:1px solid #57707d }
 .mt-work .ts-ports .ts-led { width:5px; height:5px }
 .mt-work .ts-ports .ts-led[data-link=up] { background:#58edab }
+.mt-work .ts-ports .ts-led[data-link=down] { background:#acbac4; border:0; width:7px; height:2px; border-radius:1px }
 .mt-work .ts-ports [data-mark=recorded] { border-color:#c66518; background:#fff6ec; opacity:1 }
-.mt-work .ts-ports [data-mark=seen],.mt-work .ts-ports [aria-pressed=true] { border-color:#087d75; background:var(--pale); opacity:1 }
+.mt-work .ts-ports :is([data-mark=seen],[data-mark=located]),.mt-work .ts-ports [aria-pressed=true] { border-color:#087d75; background:var(--pale); opacity:1 }
 .mt-work .ts-ports [aria-pressed=true] { box-shadow:inset 0 0 0 1px #087d75 }
 .mt-work .ts-search { padding-block:5px 12px }
 .mt-work .ts-search input { min-width:0; flex:1; max-width:430px; border:1px solid var(--edge); background:white; color:#193246; border-radius:8px; padding:8px 12px }

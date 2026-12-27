@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { boardRows, cableRoutes, cableStatus, deviceRows, missingConnections, socketKey, visibleBank, wireIndex } from '../src/manual-wiring.js'
+import { boardRows, cableRoutes, cableStatus, deviceRows, jackRows, missingConnections, pendingPortLabels } from '../src/manual-wiring.js'
 
 const end = (deviceId, portId) => ({ deviceId, portId })
 const wire = (a, b) => ({ a, b })
@@ -33,24 +33,25 @@ test('密集接线将短横线的线号放到空闲竖段，相邻线太近时�
   assert.deepEqual(route().map(r => r.badge), [undefined, undefined])
 })
 
-test('12 口交换机完整展示，超过 12 口时折叠空闲端口并保留已接和刚选中的末端口', () => {
-  const ports = Array.from({ length: 13 }, (_, i) => ({ id: String(i + 1) }))
-  const sw = { id: 's', kind: 'switch', ports: ports.slice(0, 12) }
-  const index = wireIndex([wire(end('h', 'eth0'), end('s', '12'))])
-  assert.deepEqual(visibleBank(sw, index, end('s', '11')), { slots: sw.ports, overflow: [] })
-  const bank = visibleBank({ ...sw, ports }, index, end('s', '13'))
-  assert.deepEqual(bank.slots, [...ports.slice(0, 6), ports[11], ports[12]])
-  assert.deepEqual(bank.overflow, ports.slice(6, 11))
+test('交换机按槽位分行，48 个 DOWN 与未知的物理口都可见且不补造空口', () => {
+  const ports = Array.from({ length: 48 }, (_, i) => ({ id: String(i), link: i % 2 ? 'down' : 'unknown',
+    name: '10GE1/' + (i < 17 ? '0/' : '1/') + i }))
+  const rows = jackRows({ id: 's', kind: 'switch', ports })
+  assert.deepEqual(rows.map(r => r.ports.length), [12, 5, 12, 12, 7])
+  assert.deepEqual(rows.map(r => r.slot), ['10GE1/0/', '10GE1/0/', '10GE1/1/', '10GE1/1/', '10GE1/1/'])
+  assert.deepEqual(rows.flatMap(r => r.ports), ports)
+  assert.deepEqual(jackRows({ kind: 'host', ports: ports.slice(0, 13) }).map(r => r.ports.length), [12, 1])
+  assert.deepEqual(jackRows({ kind: 'switch', ports: [] }), [])
 })
 
-test('large banks always expose wired and selected ports without inventing hardware', () => {
-  const device = { id: 'a', kind: 'switch', ports: Array.from({ length: 48 }, (_, i) => ({ id: String(i) })) }
-  const index = wireIndex([wire(end('h', '46'), end('a', '47'))])
-  const { slots, overflow } = visibleBank(device, index, end('a', '45'))
-  assert.deepEqual(slots.map(p => p.id), ['0', '1', '2', '3', '4', '5', '45', '47'])
-  assert.equal(overflow.length, 40)
-  assert.equal(new Set([...slots, ...overflow]).size, 48)
-  assert.equal(index.has(socketKey(end('a', '46'))), false)
+test('待定位口按原始口号去重，不重复已映射位置，采集失败后不复用旧状态', () => {
+  const port = { slotPort: 'B0-0', linkStatus: 'LINK_DOWN' }
+  const device = { kind: 'array', ports: [{ observed: { slotPort: 'A0-1' } }], discovery: { unplaced: [
+    { ports: [{ slotPort: 'A0-1' }] }, { ports: [port, { slotPort: 'B0-1', linkStatus: 'LINK_UP' }] }, { ports: [port] },
+  ] } }
+  assert.deepEqual(pendingPortLabels(device), ['B0-0 DOWN', 'B0-1 UP'])
+  device.discovery.failedAt = 'failed'
+  assert.deepEqual(pendingPortLabels(device), ['B0-0 未知', 'B0-1 未知'])
 })
 
 test('multiple connected islands still require a bridge, independent of link order', () => {

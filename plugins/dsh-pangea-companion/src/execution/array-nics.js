@@ -105,7 +105,11 @@ export function parseArrayPortLine(rawBody, physical = false) {
 
 // One read on the owner controller. A member's current MAC can be inherited
 // from its bond, so keep master membership even when the LACP table is empty.
-export const arrayNicsCommand = `if _rows=$(anytest show port 2>/dev/null); then printf '%s\\n' "$_rows"; fi
+export const arrayNicsCommand = `if _rows=$(anytest show port 2>/dev/null); then
+  printf '%s\\n' "$_rows"
+else
+  printf 'ARRAY_PORT_ERROR\\t%s\\n' "$?"
+fi
 if [ -d /sys/class/net ]; then
   printf 'ARRAY_NETDEV_LIST\\n'
   for _path in /sys/class/net/*; do
@@ -129,9 +133,13 @@ export function arrayNicInventory(controller, ports, stdout) {
   const byId = new Map(local.map(p => [p.portId.toLowerCase(), p.slotPort]))
   const locations = new Set(local.map(p => p.slotPort))
   const explicit = new Map(), physical = new Map(), masters = new Map(), macs = new Map()
-  let sysfs = false
+  let sysfs = false, replied = false, recognized = false, failure = ''
   for (const line of String(stdout || '').split(/\r?\n/)) {
-    if (line === 'ARRAY_NETDEV_LIST') sysfs = true
+    if (line === 'ARRAY_NETDEV_LIST') { sysfs = true; continue }
+    if (/^ARRAY_PORT_ERROR\t\d+$/.test(line)) {
+      failure = line === 'ARRAY_PORT_ERROR\t127' ? 'unsupported' : 'failed'
+      continue
+    }
     if (line.startsWith('ARRAY_NETDEV\t')) {
       const [, nic, raw, master] = line.split('\t')
       if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,14}$/.test(nic)) continue
@@ -149,29 +157,45 @@ export function arrayNicInventory(controller, ports, stdout) {
       }
       continue
     }
+    if (line.trim()) replied = true
     const parsed = parseArrayPortLine(line, true)
+    if (parsed) recognized = true
     if (parsed?.controller !== ctrl) continue
     const { slot, port, nic, portId } = parsed
     const key = portId && byId.get(portId.toLowerCase())
     const location = slot === '' && port === '' ? key : controller + slot + '-' + port
     if (locations.has(location)) unique(explicit, location, portId && key !== location ? null : nic)
   }
-  const owners = new Map(), nics = new Map()
+  const owners = new Map(), nics = new Map(), mapping = new Map()
+  const bonded = new Set([...masters.keys()].map(nic => physical.get(nic)).filter(Boolean))
+  const fallback = failure || (replied && !recognized ? 'format' : 'unknown')
   for (const p of local) {
-    let nic = explicit.get(p.slotPort)
+    const slot = p.slotPort
+    const direct = explicit.get(slot)
+    const mac = physicalMac(p.mac)
+    const byMac = macs.get(mac)
     // A unique current MAC is only a fallback for standalone interfaces.
     // A known-but-conflicting explicit mapping cannot be repaired this way.
-    const byMac = macs.get(physicalMac(p.mac))
-    if (nic === undefined) {
-      nic = byMac
-      if (masters.has(nic)) continue
+    const nic = direct === undefined ? byMac : direct
+    if (direct === null || (byMac && byMac !== nic && !masters.has(nic) && !masters.has(byMac))) {
+      mapping.set(slot, 'conflict')
+    } else if (!direct && (masters.has(nic) || (byMac === null && bonded.has(mac)))) {
+      mapping.set(slot, 'bond')
+    } else if (!nic) {
+      mapping.set(slot, byMac === null ? 'duplicate' : fallback)
+    } else if (sysfs && !physical.has(nic)) {
+      mapping.set(slot, 'missing')
+    } else {
+      unique(owners, nic, slot)
+      mapping.set(slot, direct ? 'ambiguous' : 'duplicate')
     }
-    if (byMac && byMac !== nic && !masters.has(nic) && !masters.has(byMac)) continue
-    if (!nic || (sysfs && !physical.has(nic))) continue
-    unique(owners, nic, p.slotPort)
   }
-  for (const [nic, slot] of owners) if (slot) nics.set(slot, nic)
-  return { nics, masters, physical }
+  for (const [nic, slot] of owners) {
+    if (!slot) continue
+    nics.set(slot, nic)
+    mapping.set(slot, explicit.has(slot) ? 'explicit' : 'mac')
+  }
+  return { nics, masters, physical, mapping }
 }
 
 export function mapArrayNics(controller, ports, stdout) {

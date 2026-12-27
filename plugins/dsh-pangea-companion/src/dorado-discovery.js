@@ -5,6 +5,50 @@ export function observedLink(status) {
   return value === 'LINK_UP' ? 'up' : value === 'LINK_DOWN' ? 'down' : 'unknown'
 }
 
+// These codes are advisory, never inputs for identifying a NIC or authorizing a probe.
+const mappingLabels = {
+  explicit: '本控 anytest show port 物理位置或 PortId',
+  mac: '本控独立物理网卡唯一 MAC',
+  unsupported: '本控网卡查询命令不可用或不支持',
+  failed: '本控网卡查询执行失败',
+  format: '网卡查询回显未匹配已知物理口格式',
+  conflict: '本控物理位置、PortId 或网卡信息冲突',
+  missing: '系统物理网卡清单中没有对应接口',
+  duplicate: '本控 MAC 不唯一',
+  bond: 'Bond 成员可能共享 MAC，不能仅按 MAC 映射',
+  ambiguous: '多个物理口指向同一系统网卡',
+  unknown: '原因未确认',
+}
+
+export function validNicMapping(code, nic) {
+  return typeof code === 'string' && Object.hasOwn(mappingLabels, code) &&
+    Boolean(nic) === (code === 'explicit' || code === 'mac')
+}
+
+export function arrayMappingText(device, observed) {
+  const scan = device?.discovery
+  const controller = observed?.slotPort?.[0]
+  if (scan?.failedAt) return '本次采集失败，请重新采集'
+  if (observed?.collectedAt && scan?.collectedAt && observed.collectedAt !== scan.collectedAt) return '本次未采到该端口'
+  if (controller && scan?.controllers?.length && !scan.controllers.includes(controller)) {
+    return '未登录 ' + controller + ' 控，请检查该控连接并重新采集'
+  }
+  if (validNicMapping(observed?.nicMapping, observed?.nic)) return mappingLabels[observed.nicMapping]
+  return observed?.nic ? '来源未记录' : mappingLabels.unknown
+}
+
+// Unplaced observations do not have wire IDs yet. Count them only until placed.
+export function pendingArrayPorts(device) {
+  const pending = device.discovery?.unplaced
+  if (!pending?.length) return []
+  const seen = new Set(device.ports.map(p => p.observed?.slotPort))
+  return pending.flatMap(group => group.ports || []).filter(p => {
+    if (!p.slotPort || seen.has(p.slotPort)) return false
+    seen.add(p.slotPort)
+    return true
+  })
+}
+
 // BoardID is local. A port list may also include remote controllers, so
 // the port's own Slot-Port takes precedence over the source of the list.
 function groupReports(reports, warnings) {
@@ -36,6 +80,7 @@ function groupReports(reports, warnings) {
     const macs = new Set(list.map(row => row.port.mac).filter(Boolean))
     if (macs.size > 1) warnings.push(key + ' 在不同控制器的 MAC 不一致，跳过此端口的 MAC 匹配。')
     group(p.controller, p.boardId).ports.push({ portId: p.portId, slotPort: key, linkStatus: p.linkStatus,
+      ...(local && validNicMapping(p.nicMapping, p.nic) && { nicMapping: p.nicMapping }),
       ...(local && p.nic && { nic: p.nic, ...(p.bond && { bond: p.bond }), ...(p.lacp && { lacp: p.lacp }) }),
       ...(macs.size === 1 && { mac: [...macs][0] }) })
   }

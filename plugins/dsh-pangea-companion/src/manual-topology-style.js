@@ -123,10 +123,13 @@ export const topologyCss = `
   .mt-work .mt-node[data-kind=switch] .mt-jacks { border-radius:0 0 5px 5px }
   .mt-work .mt-row:not(.mt-top) .mt-vents { transform:rotate(180deg) }
   .mt-work .mt-row:not(.mt-top) .mt-node[data-kind=switch] .mt-jacks { border-radius:5px 5px 0 0 }
-  .mt-work .mt-jacks .mt-port,.mt-work .mt-overflow { flex:1; min-width:0; height:60px; border:0; padding:2px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:7px; font-size:12px; font-weight:550; color:#1d252b; border-radius:4px; background:transparent }
-  .mt-work .mt-overflow { flex:0 0 34px; position:relative; background:#c4c6ca }
-  .mt-work .mt-overflow:focus-within { outline:2px solid var(--teal) }
-  .mt-work .mt-overflow select { position:absolute; inset:0; opacity:0; cursor:pointer; height:100%; padding:0 }
+  .mt-work .mt-jacks .mt-port { flex:1; min-width:0; height:60px; border:0; padding:2px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:7px; font-size:12px; font-weight:550; color:#1d252b; border-radius:4px; background:transparent }
+  .mt-work .mt-node:has(.mt-bank-label) { width:max(330px,calc(var(--count) * 35px + 100px)) }
+  .mt-work .mt-jack-stack { display:grid; gap:5px; padding-inline:5px }
+  .mt-work .mt-jack-stack .mt-jacks { padding-block:5px; gap:2px }
+  .mt-work .mt-jack-stack .mt-port { height:49px; gap:4px }
+  .mt-work .mt-bank-label { align-self:center; max-width:72px; font-size:11px; overflow-wrap:anywhere; color:#334550 }
+  .mt-work .mt-pending { padding:6px 10px; font-size:12px; color:#905318; background:#fff7e7; overflow-wrap:anywhere }
   .mt-work .mt-top .mt-jacks .mt-port { flex-direction:column-reverse }
   .mt-work .mt-port span { display:flex; align-items:center; max-width:100%; justify-content:center; gap:4px; line-height:16px }
   .mt-work .mt-port b { font-weight:inherit; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }

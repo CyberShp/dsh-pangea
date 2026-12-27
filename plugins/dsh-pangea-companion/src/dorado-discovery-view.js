@@ -1,5 +1,5 @@
-import { observedLink, placeDoradoGroup, scanDorado } from './dorado-discovery.js'
-import { displayPortLink } from './dorado-editor.js'
+import { observedLink, pendingArrayPorts, placeDoradoGroup, scanDorado } from './dorado-discovery.js'
+import { arrayPortChip, displayPortLink } from './dorado-editor.js'
 
 export const discoveryCss = `
   .mt-devices .md-scan { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; overflow-wrap:anywhere; }
@@ -13,17 +13,50 @@ export const discoveryCss = `
   .mt-devices .md-unplaced { display:grid; gap:6px; padding:9px 0; }
 `
 
-export function scanSummary(d) {
+export function arrayInventory(d) {
+  const stamp = d.discovery
+  const pending = pendingArrayPorts(d)
+  const logged = stamp?.controllers || []
+  const byController = new Map(logged.map(id => [id, { online: 0, named: 0 }]))
+  let named = 0
+  if (stamp && !stamp.failedAt) {
+    const current = d.ports.filter(p => p.observed && p.observed.collectedAt === stamp.collectedAt).map(p => p.observed)
+    for (const p of current.concat(pending)) {
+      const id = p.slotPort[0]
+      if (!byController.has(id)) byController.set(id, { online: 0, named: 0 })
+      if (observedLink(p.linkStatus) !== 'up') continue
+      const counts = byController.get(id)
+      counts.online++
+      if (logged.includes(id) && p.nic) { counts.named++; named++ }
+    }
+  }
+  const login = (stamp?.failedAt ? '上次登录控 ' : '登录控 ') + (logged.join('/') || '未确认')
+  const placement = (stamp?.unplaced?.length || 0) + ' 处待定位'
+  return { pending, byController, logged, login, summary: login + ' · ' + placement + ' · 在线且有网卡名 ' + named + ' 口' }
+}
+
+export function scanSummary(d, inventory = arrayInventory(d)) {
   const stamp = d.discovery
   if (!stamp) return ''
-  const cards = d.slots.filter(s => s.observed?.collectedAt === stamp.collectedAt).length
+  if (stamp.failedAt) return '采集失败 · 端口状态未知 · ' + inventory.summary
+  const cards = (d.slots || []).filter(s => s.observed?.collectedAt === stamp.collectedAt).length
   const ports = d.ports.filter(p => p.observed?.collectedAt === stamp.collectedAt)
   const up = ports.filter(p => displayPortLink(d, p) === 'up').length
   const down = ports.filter(p => displayPortLink(d, p) === 'down').length
-  const pending = stamp.unplaced?.length
-  return stamp.controllers.join('/') + ' 控 · 已映射 ' + cards + ' 张卡、' + ports.length + ' 口 · ' +
+  return inventory.login + ' · 已定位 ' + cards + ' 张卡、' + ports.length + ' 口 · ' +
     up + ' 亮 / ' + down + ' 灭 / ' + (ports.length - up - down) + ' 未知' +
-    (pending ? ' · ' + pending + ' 处待定位' : '')
+    (stamp.unplaced?.length ? ' · ' + stamp.unplaced.length + ' 处待定位' : '')
+}
+
+function scanResult(h, device, updated) {
+  const inventory = arrayInventory(device)
+  const failed = device.discovery.failedAt
+  return h('div', { className: failed ? 'md-scan-warn' : 'md-scan-result', role: 'status' },
+    scanSummary(device, inventory), updated && '。保存设备后同步到组网。',
+    !failed && [...inventory.byController].map(([ctrl, { online, named }]) =>
+      h('div', { key: ctrl }, ctrl + ' 控 · 在线 ' + online + ' 口 · ' + (inventory.logged.includes(ctrl)
+        ? '已匹配网卡名 ' + named + ' 口' + (online > named ? '，其余在线口请展开查看原因' : '')
+        : '未登录，仅有其他控制器的回显，请检查该控连接并重新采集'))))
 }
 
 function unplacedRows(h, device, model, disabled, change, setError) {
@@ -46,9 +79,10 @@ function unplacedRows(h, device, model, disabled, change, setError) {
           },
         }, h('option', { value: '', disabled: true }, '选择 H/L 槽位'),
         choices.map(s => h('option', { key: s.name, value: s.name }, s.name + (s.type ? ' · ' + s.type : '')))))),
-      h('div', { className: 'md-port-tags' }, g.ports.map(p => h('span', { className: 'md-port-chip', key: p.slotPort },
-        h('i', { className: 'md-led', 'data-link': observedLink(p.linkStatus) }),
-        p.slotPort + ' · PortId ' + p.portId + ' · ' + (p.linkStatus || 'Link 未知')))))))
+      !g.ports.length && h('span', { className: 'md-muted' }, '未采到端口'),
+      h('div', { className: 'md-port-tags' }, g.ports.map(p => arrayPortChip(h, device, {
+        id: p.slotPort, name: p.slotPort, link: observedLink(p.linkStatus), observed: { ...p, collectedAt: device.discovery.collectedAt },
+      }))))))
 }
 
 export function createDoradoDiscovery(React, request) {
@@ -106,7 +140,14 @@ export function createDoradoDiscovery(React, request) {
         setUpdated(true)
         choose(null)
       } catch (e) {
-        if (!abort.signal.aborted) setError(e.message + (device.discovery ? ' 正显示上次采集结果。' : ''))
+        if (!abort.signal.aborted) {
+          if (device.discovery && saved.length === chosen.length && preferred.every(p => chosen.includes(p.id)) &&
+              preferred.length === saved.length) {
+            change({ discovery: { ...device.discovery, failedAt: new Date().toISOString() } })
+          }
+          setUpdated(false)
+          setError(e.message + (device.discovery ? ' 已保留上次采集记录。' : ''))
+        }
       } finally {
         pending.current = null
         setCollecting(false)
@@ -137,7 +178,7 @@ export function createDoradoDiscovery(React, request) {
       options && !all.length && h('div', { className: 'md-muted' }, '在「直连配置」保存阵列 SSH 连接后返回此处，当前编辑内容会保留。'),
       pending.current && h('div', { role: 'status' }, '正在识别控制器、读取卡件和端口状态…'),
       missing && h('div', { className: 'md-scan-warn' }, '部分已保存连接已变更，请核对所选控制器。'),
-      device.discovery && h('div', { className: 'md-scan-result', role: 'status' }, scanSummary(device), updated && '。保存设备后同步到组网。'),
+      device.discovery && scanResult(h, device, updated),
       error && h('div', { className: 'md-alert', role: 'alert' }, error),
       warnings.length > 0 && h('div', { className: 'md-scan-warn' }, warnings.join(' ')),
       unplacedRows(h, device, model, locked, change, setError))

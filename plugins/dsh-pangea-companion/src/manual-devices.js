@@ -12,7 +12,8 @@ import { deviceSlots } from './manual-slots.js'
 import { deviceRemovalMessage, planDeviceRemoval } from './manual-wiring.js'
 import { doradoModels, doradoProfile } from './dorado-catalog.js'
 import { createDoradoEditor, displayPortLink, doradoEditorCss, fitDorado } from './dorado-editor.js'
-import { createDoradoDiscovery, discoveryCss, scanSummary } from './dorado-discovery-view.js'
+import { observedLink } from './dorado-discovery.js'
+import { arrayInventory, createDoradoDiscovery, discoveryCss, scanSummary } from './dorado-discovery-view.js'
 
 const kinds = { host: '主机', array: '阵列', switch: '交换机' }
 const legacyHostModels = { '2288H': 'FusionServer Pro', TaiShan: 'TaiShan', DP: 'DP' }
@@ -46,24 +47,35 @@ function libraryEntry(device, refs, conflicts) {
       if (b.deviceId === device.id) wired.add(b.portId)
     }
   }
-  let up = 0, marked = false, down = 0, stale = 0
+  const array = device.kind === 'array' && arrayInventory(device)
+  const pending = array?.pending || []
+  const total = device.ports.length + pending.length
+  let up = 0, down = 0, wiredDown = 0, stale = 0
   for (const p of device.ports) {
     const observation = p.hostObserved || p.switchObserved || p.observed
     if (!failed && scan && (observation || device.switchDiscovery) && observation?.collectedAt !== scan.collectedAt) stale++
     const link = failed ? 'unknown' : displayPortLink(device, p)
     if (link === 'up') up++
-    if (link === 'down' && wired.has(p.id)) down++
-    if (link !== 'unknown') marked = true
+    if (link === 'down') {
+      down++
+      if (wired.has(p.id)) wiredDown++
+    }
+  }
+  for (const p of pending) {
+    const link = failed ? 'unknown' : observedLink(p.linkStatus)
+    if (link === 'up') up++
+    if (link === 'down') down++
   }
   const staleCards = !failed && device.discovery && inventory.filter(s => s.observed && s.observed.collectedAt !== scan.collectedAt).length
   const unplaced = device.discovery?.unplaced?.length || 0
   const diff = conflicts.get(device.id) || 0
-  const issues = failed ? ['采集失败 · 端口状态未知'] : [
-    diff && '当前组网 · ' + diff + ' 条接线不符', down && down + ' 个已接线口 Down', unplaced && unplaced + ' 处待定位',
+  const issues = [
+    failed && '采集失败 · 端口状态未知',
+    diff && '当前组网 · ' + diff + ' 条接线不符', wiredDown && wiredDown + ' 个已接线口 Down',
     stale && stale + ' 个历史端口未确认', staleCards && staleCards + ' 张历史卡件未确认',
   ].filter(Boolean)
-  return { device, refs, scan, up, marked, cards, slots: inventory.length, issues,
-    flags: { attention: !!issues.length, diff: !!diff, failed, stale: !!(stale || staleCards), unplaced: !!unplaced, down: !!down, unused: !refs.length } }
+  return { device, refs, scan, up, down, total, array, cards, slots: inventory.length, issues,
+    flags: { attention: !!(issues.length || unplaced), diff: !!diff, failed, stale: !!(stale || staleCards), unplaced: !!unplaced, down: !!wiredDown, unused: !refs.length } }
 }
 
 export function manualDeviceImage(h, device) {
@@ -503,7 +515,7 @@ export function createManualDevices(React, request) {
         build && h('option', { value: '+', disabled: !device.ports.length }, '加入「' + (wiringDraft?.name || '新组网') + '」草稿'))
     }
 
-    function card({ device, refs, scan, up, marked, cards, slots, issues, flags }) {
+    function card({ device, refs, scan, up, down, total, array, cards, slots, issues, flags }) {
       const changes = compared?.get(device.id)
       const inDraft = Boolean(wiringDraft?.deviceIds.includes(device.id))
       const inUse = refs.length > 0 || inDraft
@@ -512,7 +524,7 @@ export function createManualDevices(React, request) {
       const refreshLabel = device.hostDiscovery ? '主机信息' : device.switchDiscovery ? '交换机端口' : '卡件和端口'
       const time = scan && new Date(scan.collectedAt)
       const detail = flags.failed ? '上次尝试 · ' + new Date(scan.failedAt).toLocaleString('zh-CN') :
-        device.hostDiscovery ? hostScanSummary(device) : device.discovery ? scanSummary(device) :
+        device.hostDiscovery ? hostScanSummary(device) : device.discovery ? scanSummary(device, array) :
           device.switchDiscovery ? device.ports.filter(p => p.switchObserved?.collectedAt === scan.collectedAt &&
             p.switchObserved.neighbors.length).length + ' 个口有邻居' : ''
       return h('article', { key: device.id, className: 'md-item', 'data-kind': device.kind,
@@ -523,14 +535,13 @@ export function createManualDevices(React, request) {
             h('span', { className: 'md-muted' }, [kinds[device.kind], model !== device.name && model].filter(Boolean).join(' · ')),
             device.address && h('span', { className: 'md-address', title: '管理地址' }, device.address))),
         h('div', { className: 'md-readout', title: detail || undefined },
-          h('div', { className: 'md-status', 'data-tone': flags.failed || flags.down ? 'error' : flags.attention ? 'warning' : undefined },
-            !issues.length && status(up ? 'up' : marked ? 'down' : 'unknown'),
-            (device.simulated ? '模拟 · ' : '') + (issues.length ? issues.join(' · ') : scan ?
-              (marked ? up + ' / ' + device.ports.length + ' 口 Up' : 'Link 未知') :
-              device.ports.length + ' 个端口 · 手动标记 ' + (marked ? up + ' 个 Link Up' : 'Link 未知'))),
+          h('div', { className: 'md-status' }, status(up ? 'up' : down ? 'down' : 'unknown'),
+            (device.simulated ? '模拟 · ' : '') + total + ' 个端口 · UP ' + up + ' · DOWN ' + down + ' · 未知 ' + (total - up - down)),
+          array && h('div', { className: 'md-status', 'data-tone': flags.unplaced ? 'warning' : undefined }, array.summary),
+          !!issues.length && h('div', { className: 'md-status', 'data-tone': flags.failed || flags.down ? 'error' : 'warning' }, issues.join(' · ')),
           scan && Number.isFinite(time.getTime()) ? h('time', { className: 'md-muted', dateTime: scan.collectedAt,
             title: '上次成功采集 · ' + time.toLocaleString('zh-CN') }, (flags.failed ? '上次成功' : '采集') + ' · ' + scanDate.format(time)) :
-            !scan && slots > 0 && h('div', { className: 'md-muted' }, cards + ' 张卡 · ' + (slots - cards) + ' 个空槽'),
+            !scan && h('div', { className: 'md-muted' }, '手动标记 · 未采集', slots > 0 && ' · ' + cards + ' 张卡 · ' + (slots - cards) + ' 个空槽'),
           changes?.length > 0 && h('details', { className: 'md-changes' },
             h('summary', null, '最近采集变化（' + changes.length + '）'),
             h('ul', null, changes.map((row, i) => h('li', { key: i },
@@ -715,12 +726,13 @@ export function createManualDevices(React, request) {
       const rename = patch => change({ ports: draft.ports.map(p => p.id === port.id ? { ...p, ...patch } : p) })
       const used = reserved.has(port.id)
       const observed = port.hostObserved
-      const fresh = observed && observed.collectedAt === draft.hostDiscovery?.collectedAt
+      const fresh = observed && !draft.hostDiscovery?.failedAt && observed.collectedAt === draft.hostDiscovery?.collectedAt
+      const link = displayPortLink(draft, port)
       return h('div', { key: port.id, className: 'md-port' },
         h('input', { value: port.name, 'aria-label': label + ' 名称', maxLength: 96, disabled: locked || used || !!observed,
           title: used ? '已接线，改名或移除前请先解除接线' : undefined, onChange: e => rename({ name: e.target.value }) }),
-        status(port.link),
-        h('select', { value: port.link, 'aria-label': label + ' Link', disabled: locked || !!observed,
+        status(link),
+        h('select', { value: link, 'aria-label': label + ' Link', disabled: locked || !!observed,
           onChange: e => rename({ link: e.target.value }) }, options(linkLabels)),
         button('−', () => removePorts([port.id]), 'md-light', {
           'aria-label': '移除' + label, title: used ? '已接线，无法移除' : '移除端口', disabled: locked || used || draft.ports.length === 1 }),
@@ -733,7 +745,7 @@ export function createManualDevices(React, request) {
       return h('details', { className: 'md-logical' },
         h('summary', null, '逻辑接口（' + rows.length + '）'),
         rows.map(row => h('div', { className: 'md-row', key: row.name },
-          status(row.link), h('strong', null, row.name),
+          status(draft.hostDiscovery?.failedAt ? 'unknown' : row.link), h('strong', null, row.name),
           h('span', { className: 'md-muted' }, [row.kind, hostInterfaceText(row)].filter(Boolean).join(' · ')))))
     }
 

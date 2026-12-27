@@ -664,6 +664,7 @@ export function createManualTopology(React, request) {
                     { className: 'mt-danger', 'aria-label': '删除组网' }))))),
           review && visible && building && canReview && h(PeerReview, {
             key: mixed ? generation : generation + '/' + snapshot.revision, revision: snapshot.revision,
+            desktopVersion: snapshot.desktopVersion, onLocate: d => { setReview(false); editDeviceInLibrary(d) },
             devices: selected, rows: peers, links: draft.links, busy, dirty: deviceDirty,
             onProbe: probePorts, probe, progressView: progress, log: process.log, targetPort, mixed,
             onDiscover: mixed && bound.length ? () => refreshDevices(bound, true) : null,

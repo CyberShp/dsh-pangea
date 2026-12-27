@@ -16,7 +16,7 @@ function sample() {
   const array = { id: 'd', kind: 'array', name: 'D', ports: [0, 1, 2].map(i => ({ id: 'p' + i, name: 'A.IOM0.P' + i, link: 'up',
     observed: { nic: 'eth' + i, slotPort: 'A0-' + i, collectedAt, linkStatus: 'LINK_UP' } })),
     slots: [{ name: 'A.IOM0', type: '25GE', portIds: ['p0', 'p1', 'p2'] }],
-    discovery: { collectedAt, controllers: ['A'], profiles: [{ id: 'd', ip: '192.0.2.2' }] } }
+    discovery: { collectedAt, controllers: ['A'], profiles: [{ id: 'd', ip: '192.0.2.2', controller: 'A' }] } }
   const network = { id: 'n', name: '已保存组网', deviceIds: ['h', 'd'], links: [{ a, b, note: '保留', label: '存储' }] }
   return { host, array, network, a, b, actual, devices: [host, array] }
 }
@@ -359,7 +359,8 @@ test('交换机采集失败后保留原线、标记失败、禁止自动发包',
   assert.ok(ui.state.devices.find(d => d.kind === 'switch').switchDiscovery.failedAt)
   assert.deepEqual(ui.state.networks[0].links, ui.original)
   assert.match(ui.find('.ep-log').textContent, /交换机采集不完整.*未发包/)
-  assert.equal(ui.button('逐口探测'), undefined)
+  assert.equal(ui.button('逐口探测').disabled, true)
+  assert.match(ui.find('.sp-probe').textContent, /没有可发包/)
 })
 
 test('混合探测收到不完整的旧回执时整批不采用，保留独立邻居证据', async t => {
@@ -373,4 +374,25 @@ test('混合探测收到不完整的旧回执时整批不采用，保留独立�
   assert.doesNotMatch(ui.find('.sp-items').textContent, /直连候选|交换机候选/)
   assert.equal(document.querySelectorAll('.sp-row input:checked').length, 2)
   assert.deepEqual(ui.state.networks[0].links, ui.original)
+})
+
+for (const mapped of [false, true]) test('直连邻居未命中仍列出全部端口，' + (mapped ? '可进入逐口复核' : '明确解释缺失的网卡名'), async t => {
+  const fixture = sample()
+  fixture.host.ports[0].hostObserved.neighborMac = '02:aa:bb:cc:dd:ee'
+  const ports = fixture.array.ports
+  if (!mapped) delete ports[0].observed.nic
+  ports[1].observed.linkStatus = 'LINK_DOWN'
+  ports[1].link = 'down'
+  ports[2].link = 'unknown'
+  ports[2].observed.linkStatus = ''
+  const ui = await mount(t, async () => assert.fail('查看条件不能发起探测'), fixture)
+  if (!ui) return
+  await ui.click('直连探测')
+  assert.equal(document.querySelectorAll('.sp-inventory .sp-port').length, 4)
+  assert.match(ui.find('.sp-inventory').textContent, /DOWN.*未知/)
+  assert.match(ui.find('.sp-probe').textContent, new RegExp(Number(mapped) + ' 个可监听口'))
+  assert.equal(ui.button('逐口探测').disabled, !mapped)
+  assert.equal(ui.button('复制脱敏诊断').disabled, false)
+  if (mapped) await ui.click('逐口探测')
+  else assert.match(ui.find('.sp-inventory').textContent, /未匹配网卡名/)
 })

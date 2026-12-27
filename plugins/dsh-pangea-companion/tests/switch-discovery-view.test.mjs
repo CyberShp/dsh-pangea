@@ -185,4 +185,12 @@ switchTest('隐藏页不读连接，采集失败保留原端口和草稿，可�
   assert.equal(state.scans, 1)
   assert.equal(state.pending, false)
   assert.equal(find('[role=alert]'), null)
+  assert.match(find('.sw-slot').textContent, /25GE1\/0/)
+  state.fail = true
+  await click('重新采集')
+  assert.ok(state.device.switchDiscovery.failedAt)
+  assert.equal(find('[data-state=up]'), null)
+  assert.equal(find('[data-state=down]'), null)
+  assert.equal(find('.sw-list').querySelectorAll('[data-state=unknown]').length, 3)
+  assert.equal(find('.sw-list').textContent.includes('Linux-01'), false)
 })

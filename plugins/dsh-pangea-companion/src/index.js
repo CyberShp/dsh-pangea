@@ -425,7 +425,7 @@ export async function manualTopologyRouteHandler(req, res, store, liveVerificati
     if (req.method === 'POST') await guardNetworkEdit(store, input, liveVerification?.getLocks?.() || {})
     const snapshot = req.method === 'GET' ? await store.read() : await store.save(input)
     const { lights } = await hostLights(liveVerification?.ssh)
-    return json(res, 200, { status: 'ok', ...snapshot, ...(lights.length && { lights }) })
+    return json(res, 200, { status: 'ok', ...snapshot, desktopVersion: process.env.PANGEA_DESKTOP_VERSION, ...(lights.length && { lights }) })
   } catch (error) {
     const known = error.statusCode === 400 || error.statusCode === 409
     return json(res, known ? error.statusCode : 500, { status: 'error', error: known ? error.message : '读写设备与接线数据失败，请检查本地文件及权限' })

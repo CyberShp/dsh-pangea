@@ -4,7 +4,7 @@ import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/pro
 import path from 'node:path'
 import { processPresence } from '../acp-recovery.js'
 import { doradoProfile } from '../dorado-catalog.js'
-import { observedLink, slotIndex } from '../dorado-discovery.js'
+import { observedLink, slotIndex, validNicMapping } from '../dorado-discovery.js'
 import { portIdentity } from '../manual-slots.js'
 import { normalizeLacp } from './lacp.js'
 import { normalizeHostFields } from './host-topology.js'
@@ -65,10 +65,13 @@ function scannedPort(row) {
   if (!match || !Number.isSafeInteger(Number(match[1])) || !Number.isSafeInteger(Number(match[2]))) fail('Slot-Port 无效')
   if (!/^[a-z\d][a-z\d_.-]*$/i.test(portId) || /^(?:null|none|unknown|undefined)$/i.test(portId)) fail('PortId 无效')
   const nic = text(row.nic, '物理网卡名', 15, false)
+  const nicMapping = row.nicMapping
+  if (nicMapping !== undefined && !validNicMapping(nicMapping, nic)) fail('网卡映射来源或原因无效')
   const bond = text(row.bond, '聚合接口', 15, false)
   if ([nic, bond].some(s => s && !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(s))) fail('阵列接口名无效')
   const lacp = nic && bond && row.lacp?.bond === bond && normalizeLacp(row.lacp)
-  return { slotPort, portId, ...(nic && { nic }), ...(bond && { bond }), ...(lacp && { lacp }), ...(physicalMac(row.mac) && { mac: physicalMac(row.mac) }), linkStatus: text(row.linkStatus, '端口链路状态', 64, false) }
+  return { slotPort, portId, ...(nic && { nic }), ...(nicMapping && { nicMapping }), ...(bond && { bond }), ...(lacp && { lacp }),
+    ...(physicalMac(row.mac) && { mac: physicalMac(row.mac) }), linkStatus: text(row.linkStatus, '端口链路状态', 64, false) }
 }
 
 function controllerId(id) {

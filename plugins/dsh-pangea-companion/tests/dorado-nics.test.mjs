@@ -8,12 +8,33 @@ import { arrayNicsCommand, arrayNicInventory, mapArrayNics } from '../src/execut
 import { parsePorts } from '../src/execution/dorado-output.js'
 import { parseStage0Snapshot } from '../src/live-verification.js'
 import { doradoDevice } from '../src/dorado-catalog.js'
-import { mergeDorado } from '../src/dorado-discovery.js'
+import { arrayMappingText, mergeDorado } from '../src/dorado-discovery.js'
 
 const addr = '02:00:00:00:00:01'
 const output = ['PortID Slot-Port Link_Status', '0x01 A0-0 LINK_UP', '0x02 A0-1 LINK_UP', '0x01 B0-0 LINK_UP'].join('\n')
 const ports = parsePorts(output)
 const map = (...lines) => [...mapArrayNics('A', ports, lines.join('\n'))]
+
+test('网卡来源与缺失原因仅基于本控证据，查询失败和回显未识别分开显示', () => {
+  const info = (...lines) => arrayNicInventory('A', [{ ...ports[0], mac: addr }, ...ports.slice(1)], lines.join('\n'))
+  const row = 'ARRAY_NETDEV\teth1\t' + addr + '\t-'
+  const reason = (...lines) => info(...lines).mapping.get('A0-0')
+  assert.equal(reason('A0-0 nic=eth1', row), 'explicit')
+  assert.equal(reason(row), 'mac')
+  assert.equal(reason(row, row.replace('eth1', 'eth2')), 'duplicate')
+  assert.equal(reason(row, 'LACP\tbond0\tSlave Interface: eth1'), 'bond')
+  assert.equal(reason('A0-0 nic=eth1', 'A0-1 nic=eth1'), 'ambiguous')
+  assert.equal(reason('A0-0 nic=eth1', 'A0-0 nic=eth2'), 'conflict')
+  assert.equal(reason('A0-0 nic=eth1', 'ARRAY_NETDEV_LIST'), 'missing')
+  assert.equal(reason('ARRAY_PORT_ERROR\t127'), 'unsupported')
+  assert.equal(reason('ARRAY_PORT_ERROR\t1'), 'failed')
+  assert.equal(reason('unknown column layout'), 'format')
+  assert.equal(reason(''), 'unknown')
+  assert.equal(info(row).mapping.has('B0-0'), false)
+  assert.match(arrayMappingText(), /原因未确认/)
+  assert.match(arrayMappingText({}, { nicMapping: '__proto__' }), /原因未确认/)
+  assert.match(arrayMappingText({ discovery: { controllers: ['A'] } }, { slotPort: 'B0-0' }), /未登录 B 控/)
+})
 
 test('真机核验与阵列网卡使用同一物理位置解析，复用同名网卡时按控隔离', () => {
   for (const row of ['CTE0.IOM0.P0 nic=eth0', 'A.IOM0.P0 dev=eth0', '0x01 A0-0 LINK_UP eth0',
@@ -86,12 +107,14 @@ test('Dorado 重采只保留本控当前网口证据，跨控带回的名称不�
     collectedAt: stamp, reports: [{ controller: 'A', profileId: 'a', ports: data }],
   }, [profile]).device
   const lacp = { bond: 'bond2', actorSystem: addr, actorPort: 2, partnerSystem: '02:00:00:00:00:02', partnerPort: 8 }
-  const first = merge(d, ports.map(p => ({ ...p, nic: 'eth' + p.index, bond: 'bond2', lacp })), '2026-12-26T06:00:00Z')
+  const first = merge(d, ports.map(p => ({ ...p, nic: 'eth' + p.index, nicMapping: 'explicit', bond: 'bond2', lacp })), '2026-12-26T06:00:00Z')
   const local = first.ports.find(p => p.name === 'A.IOM0.P0')
   assert.deepEqual(local.observed.lacp, lacp)
   assert.equal(local.observed.nic, 'eth0')
+  assert.equal(local.observed.nicMapping, 'explicit')
+  assert.equal(first.ports.find(p => p.name === 'B.IOM0.P0').observed.nicMapping, undefined)
   assert.equal(first.ports.find(p => p.name === 'B.IOM0.P0').observed.nic, undefined)
   const again = merge(first, ports, '2026-12-26T06:01:00Z')
   const fresh = again.ports.find(p => p.id === local.id).observed
-  for (const field of ['nic', 'lacp', 'bond']) assert.equal(fresh[field], undefined)
+  for (const field of ['nic', 'nicMapping', 'lacp', 'bond']) assert.equal(fresh[field], undefined)
 })

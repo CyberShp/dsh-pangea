@@ -341,6 +341,7 @@ test('Dorado 重采缺失端口时保留接线与历史 Link 原文，实际灯�
 test('Dorado H/L 手工绑定保留已映射及待映射记录，拒绝错控、错槽、错序号及多重绑定', async t => {
   const { file, store } = await setup(t)
   const device = collected('8000-v6')
+  Object.assign(device.discovery.unplaced.find(g => g.source === 'B0').ports[0], { nic: 'eth0', nicMapping: 'explicit' })
   const snapshot = { revision: 0, devices: [device], networks: [] }
   const expected = structuredClone(snapshot)
   device.discovery.unplaced.find(g => g.card).card.private_key = 'private'
@@ -362,6 +363,8 @@ test('Dorado H/L 手工绑定保留已映射及待映射记录，拒绝错控、
     d => { d.ports[0].observed.slotPort = 'C0-0' },
     d => { d.ports[0].observed.slotPort = 'B0-1' },
     d => { d.ports[0].observed.collectedAt = 'bad-date' },
+    d => { d.ports[0].observed.nicMapping = 'private' },
+    d => { d.ports[0].observed.nicMapping = 'conflict' },
     d => { active(d).portIds = [] },
   ]) {
     const bad = structuredClone(prior)

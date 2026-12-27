@@ -1,3 +1,5 @@
+import { observedLink, pendingArrayPorts } from './dorado-discovery.js'
+
 // Ports are stable identities, independent of both their labels and Link readings.
 export const socketKey = endpoint => endpoint.deviceId + '/' + endpoint.portId
 export const wireHistoryKey = (networkId, { a, b }) => networkId + ':' + [socketKey(a), socketKey(b)].sort().join('|')
@@ -102,19 +104,25 @@ export function deviceRemovalMessage(device, { updated, dissolved, removedWires 
     : '确认删除设备？'
 }
 
-// Keep all cabled ports visible. A long bank can expose an additional port by
-// name, without pushing two ends of a new cable several screens apart.
-export function visibleBank(device, index, source) {
-  const used = [], free = []
+// Keep physical order independent of occupancy. Split long panels into rows
+// with a cable gutter on either side. A new switch slot starts a new row.
+export function jackRows(device) {
+  const rows = []
   for (const port of device.ports) {
-    const end = { deviceId: device.id, portId: port.id }
-    if (index.has(socketKey(end)) || sameSocket(source, end)) used.push(port)
-    else free.push(port)
+    const slot = device.kind === 'switch' && port.name?.match(/^(.+\/)\d+(?::\d+)?$/)?.[1] || ''
+    const last = rows.at(-1)
+    if (!last || last.ports.length >= 12 || slot !== last.slot) rows.push({ slot, ports: [port] })
+    else last.ports.push(port)
   }
-  const size = device.kind === 'switch' ? (device.ports.length <= 12 ? 12 : 8) : 4
-  const overflow = free.slice(Math.max(1, size - used.length))
-  const hidden = new Set(overflow)
-  return { slots: device.ports.filter(p => !hidden.has(p)), overflow }
+  return rows
+}
+
+// Pending H/L positions have observations but no stable socket to wire yet.
+export function pendingPortLabels(device) {
+  return pendingArrayPorts(device).map(port => {
+    const link = device.discovery.failedAt ? 'unknown' : observedLink(port.linkStatus)
+    return port.slotPort + ' ' + (link === 'unknown' ? '未知' : link.toUpperCase())
+  })
 }
 
 export function deviceRows(devices) {

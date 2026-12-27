@@ -76,7 +76,7 @@ deviceTest('独立录入主机、阵列和交换机，切换类型不覆盖自�
     assert.match(find('.md-grid').textContent, /通用主机/)
     assert.doesNotMatch(find('.md-grid').textContent, /FusionServer Pro/)
     assert.match(find('.md-grid').textContent, /OceanStor Dorado 6000/)
-    assert.match(find('.md-grid').textContent, /手动标记 1 个 Link Up/)
+    assert.match(find('.md-grid').textContent, /UP 1 · DOWN 0 · 未知 \d+手动标记 · 未采集/)
     await click('加入组网')
     assert.deepEqual(actions.built, [actions.devices[0].id])
     await click('删除')

@@ -78,7 +78,12 @@ export function createHostDiscovery(React, request) {
         change({ ...result.device, name: result.device.name.trim() || profile.name?.slice(0, 96) || profile.ip })
         setMessage(result.warnings.join(' '))
       } catch (e) {
-        if (!abort.signal.aborted) setMessage(e.message)
+        if (!abort.signal.aborted) {
+          if (saved?.id === profile.id && saved.ip === profile.ip) {
+            change({ hostDiscovery: { ...device.hostDiscovery, failedAt: new Date().toISOString() } })
+          }
+          setMessage(e.message)
+        }
       } finally {
         pending.current = null
         setCollecting(false)
@@ -95,7 +100,7 @@ export function createHostDiscovery(React, request) {
           button(device.hostDiscovery ? '重新采集主机信息' : '采集主机信息', collect, { disabled: locked || !profile, className: 'md-btn md-use' }),
         goDirect && button('直连配置', goDirect)),
       device.hostDiscovery && h('div', { className: 'md-muted md-scan-log' },
-        h('span', null, hostScanSummary(device)),
+        h('span', null, device.hostDiscovery.failedAt ? '采集失败 · 端口状态未知' : hostScanSummary(device)),
         h('time', { dateTime: device.hostDiscovery.collectedAt }, '上次采集 · ' +
           new Date(device.hostDiscovery.collectedAt).toLocaleString('zh-CN', { hour12: false })),
         button('转为手动端口', () => {

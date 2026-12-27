@@ -1,7 +1,7 @@
 import { endpointIndex, wireLabels } from './topology-evidence.js'
 import { manualDeviceImage } from './manual-devices.js'
 import { slotBanks } from './manual-slots.js'
-import { socketKey, wireNumber } from './manual-wiring.js'
+import { pendingPortLabels, socketKey, wireNumber } from './manual-wiring.js'
 import { deskIcon } from './verification-workspace-ui.js'
 
 const lights = { up: 'Link Up', down: 'Link Down', unknown: 'Link 未知' }
@@ -52,7 +52,7 @@ function shelf(device, sockets) {
   const banks = groups.map(({ name, cards }) => {
     const slots = cards.filter(card => card.name)
     const bank = { controller: name, slots: slots.length, cards: slots.filter(s => s.observed || s.ports.length).length,
-      ports: 0, top: [], bottom: [] }
+      ports: 0, top: [], bottom: [], loose: [] }
     for (const card of cards) for (const port of card.ports) {
       bank.ports++
       const key = socketKey({ deviceId: device.id, portId: port.id })
@@ -79,7 +79,13 @@ export function topologyRows(devices, links) {
   const missing = []
   links.forEach(({ a, b }, index) => {
     let left = sockets.get(socketKey(a)), right = sockets.get(socketKey(b))
-    if (!left || !right) { missing.push(index); return }
+    if (!left || !right) {
+      missing.push(index)
+      const found = left || right
+      if (found) found.missingPeer = true
+      return
+    }
+    left.wired = right.wired = true
     if (left.bank.order > right.bank.order) [left, right] = [right, left]
     const from = left.bank, to = right.bank
     const key = from.order + ':' + to.order
@@ -93,10 +99,13 @@ export function topologyRows(devices, links) {
     }
     bundles.get(key).lines.push({ left, right, index })
   })
+  for (const { bank, key, port, link, label, wired, missingPeer } of sockets.values()) {
+    if (!wired) bank.loose.push({ key, port, link, label, missingPeer })
+  }
   const width = groups => groups.reduce((sum, group) => sum + 10 + group.lines.length * 19, 0)
   for (const row of rows) for (const { banks } of row) for (const bank of banks) {
     for (const side of [bank.top, bank.bottom]) side.sort((a, b) => a.from + a.to - b.from - b.to)
-    bank.min = Math.max(118, width(bank.top) + 10, width(bank.bottom) + 10)
+    bank.min = Math.max(bank.loose.length ? 150 : 118, width(bank.top) + 10, width(bank.bottom) + 10)
   }
   return { rows, bundles: [...bundles.values()], missing }
 }
@@ -141,7 +150,7 @@ function measureScene(node, model) {
   if (!bounds.width) return []
   const scale = node.offsetWidth / bounds.width || 1
   const points = new Map()
-  for (const anchor of node.querySelectorAll('[data-tm-port]')) {
+  for (const anchor of node.querySelectorAll('.tm-plug[data-tm-port]')) {
     const box = anchor.getBoundingClientRect()
     const top = anchor.closest('.tm-top') !== null
     points.set(anchor.dataset.tmPort, {
@@ -184,7 +193,7 @@ function badges(lines, active) {
 
 export function createTopologyMap(React) {
   const h = React.createElement
-  return function TopologyMap({ devices, links, statuses = [], focus = -1, filter = '', onSelect, onDevice, busy }) {
+  return function TopologyMap({ devices, links, statuses = [], focus = -1, filter = '', onSelect, onDevice, onEditDevice, busy }) {
     const scene = React.useRef(null)
     const [geometry, setGeometry] = React.useState([])
     const [hover, setHover] = React.useState(-1)
@@ -237,6 +246,20 @@ export function createTopologyMap(React) {
     }
     function unit({ device, banks }) {
       const array = device.kind === 'array'
+      const pending = pendingPortLabels(device)
+      function loosePorts(bank) {
+        if (!bank.loose.length) return null
+        return h('div', { className: 'tm-loose' }, bank.loose.map(({ key, port, link, label, missingPeer }) => {
+          const status = link === 'up' ? 'UP' : link === 'down' ? 'DOWN' : '未知'
+          const detail = missingPeer ? '对端缺失' : '未登记'
+          const title = [label, status, detail].join(' · ')
+          return h('button', {
+            key, type: 'button', 'data-tm-port': key, 'aria-label': title, title, disabled: busy,
+            onClick: () => onDevice(device, bank.controller, port.id),
+          }, h('i', { className: 'tm-jack', 'data-link': link }),
+          h('span', null, port.observed?.slotPort || port.name), h('small', null, status + ' · ' + detail))
+        }))
+      }
       const failed = device.hostDiscovery?.failedAt || device.discovery?.failedAt || device.switchDiscovery?.failedAt
       const deviceButton = (controller, content, className = 'tm-face') => h('button', {
         type: 'button', className, disabled: busy, onClick: () => onDevice(device, controller),
@@ -259,8 +282,11 @@ export function createTopologyMap(React) {
             array ? bank.controller && h('b', { className: 'tm-letter' }, bank.controller) : manualDeviceImage(h, device),
             h('span', { className: 'tm-name' }, h('strong', null, title),
               h('small', null, failed ? '采集失败 · 状态未知' : sub)))),
-          connectors(bank, 'bottom'))
+          loosePorts(bank), connectors(bank, 'bottom'))
         })),
+        !!pending.length && h('div', { className: 'tm-pending' }, '待定位 · ' + pending.join('、'),
+          onEditDevice ? h('button', { type: 'button', disabled: busy, onClick: () => onEditDevice(device) }, '确认槽位')
+            : ' · 请在设备管理中确认槽位'),
         array && deviceButton(undefined, h(React.Fragment, null, manualDeviceImage(h, device),
           h('strong', null, device.name), h('small', null, device.model),
           h('span', null, deskIcon(h, 'server', 14), '查看槽位')), 'tm-array'))
@@ -322,6 +348,14 @@ const mapStyle = `
   .tm-map button.tm-array span { display:flex; gap:5px; align-items:center; flex-shrink:0; margin-left:auto; font-size:12px; color:var(--tm-accent) }
   .tm-map button.tm-array .mt-device-image { height:22px }
   .tm-map .tm-bank { display:flex; justify-content:space-evenly; gap:4px; padding-inline:4px }
+  .tm-map .tm-loose { display:grid; grid-template-columns:repeat(auto-fit,minmax(104px,1fr)); padding:4px 7px 7px;
+    gap:4px; max-height:176px; overflow:auto; scrollbar-width:thin; border-top:1px solid var(--tm-edge) }
+  .tm-map .tm-loose button { display:grid; grid-template-columns:auto minmax(0,1fr); padding:4px 6px; gap:0 5px;
+    justify-items:start; background:var(--tm-canvas); font-size:12px; overflow-wrap:anywhere }
+  .tm-map .tm-loose small { grid-column:1/-1; font-size:11px }
+  .tm-map .tm-pending { padding:5px 10px; color:#905318; background:#fff7e7; font-size:12px; overflow-wrap:anywhere }
+  .tm-map .tm-pending button { display:inline-flex; margin-left:6px; color:var(--tm-accent); font-size:12px; text-decoration:underline }
+  .tm-map .tm-reverse .tm-pending { order:-1 }
   .tm-map .tm-set { display:flex; background:var(--tm-canvas); padding-inline:2px; border:1px solid var(--tm-edge); border-bottom:0; border-radius:6px 6px 0 0 }
   .tm-map .tm-top .tm-set { border-top:0; border-bottom:1px solid var(--tm-edge); border-radius:0 0 6px 6px }
   .tm-map .tm-scene button.tm-plug { width:19px; height:18px }
@@ -330,6 +364,8 @@ const mapStyle = `
   .tm-map .tm-jack:before { content:''; position:absolute; left:2px; right:2px; bottom:1px; height:2px;
     background:repeating-linear-gradient(90deg,#cfb376 0 1px,transparent 1px 2px) }
   .tm-map .tm-jack:after { content:''; position:absolute; right:1px; top:1px; width:3px; height:3px; border-radius:50%; background:#a1a9b0 }
+  .tm-map .tm-jack[data-link=down]:after { height:2px; width:5px; border-radius:0 }
+  .tm-map .tm-jack[data-link=unknown]:after { background:none; border:1px solid #ccd4da }
   .tm-map .tm-jack[data-link=up]:after { background:#58e5aa; box-shadow:0 0 3px #62e7a8 }
   .tm-map .tm-plug[aria-pressed=true] .tm-jack { outline:2px solid var(--tm-wire); outline-offset:1px }
   .tm-map .tm-cables { display:block; position:absolute; inset:0; width:100%; height:100%; pointer-events:none }

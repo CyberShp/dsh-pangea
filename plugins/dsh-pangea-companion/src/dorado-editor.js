@@ -1,6 +1,7 @@
 import { switchPortText } from './switch-discovery.js'
 import { doradoCards, doradoDevice, doradoProfile, doradoSetCard } from './dorado-catalog.js'
 import { doradoPanel, doradoPanelCss } from './dorado-panel.js'
+import { arrayMappingText, pendingArrayPorts } from './dorado-discovery.js'
 
 // Upgrading old inventories is explicit. Keep names, IDs, and connections for
 // matching bays, including custom cards. Never move a card to a different bay.
@@ -28,6 +29,7 @@ function fresh(device, item) {
 }
 
 export function displayPortLink(device, port) {
+  if (device.hostDiscovery?.failedAt) return 'unknown'
   if (device.switchDiscovery) return !device.switchDiscovery.failedAt && port.switchObserved?.collectedAt === device.switchDiscovery.collectedAt
     ? port.switchObserved.link : 'unknown'
   if (port.hostObserved) return !device.hostDiscovery?.failedAt && device.hostDiscovery?.collectedAt === port.hostObserved.collectedAt ? port.hostObserved.link : 'unknown'
@@ -53,7 +55,27 @@ export function portObservationText(device, port) {
   }
   return [current ? '采集' : '本次未知 · 旧记录', observation.slotPort,
     'PortId ' + observation.portId, observation.nic, observation.bond, observation.lacp && 'LACP 端口 ' + observation.lacp.actorPort,
-    observation.linkStatus || 'Link 未知'].filter(Boolean).join(' · ')
+    observation.linkStatus || 'Link 未知', current && !observation.nic && '网卡名未匹配',
+    (observation.nic && current ? '映射来源 · ' : '') + arrayMappingText(device, observation)].filter(Boolean).join(' · ')
+}
+
+// The same compact detail is used for both placed ports and raw H/L observations.
+export function arrayPortChip(h, device, port, wired = false) {
+  const observation = port.observed
+  const link = displayPortLink(device, port)
+  const props = { key: port.id, className: 'md-port-chip', 'data-wired': wired }
+  const lamp = h('i', { className: 'md-led', 'data-link': link, 'aria-hidden': true })
+  const label = port.name + (wired ? ' · 已接线' : '')
+  if (!observation) return h('span', props, lamp, label, h('span', { className: 'md-muted' }, portObservationText(device, port)))
+  const { slotPort, nic, mac, bond, collectedAt } = observation
+  const current = fresh(device, port)
+  const state = link === 'up' ? 'UP' : link === 'down' ? 'DOWN' : '未知'
+  const nicLabel = current ? nic || '网卡名未匹配' : '本次未确认'
+  return h('details', props,
+    h('summary', null, lamp, [label, slotPort !== port.name && slotPort, state, nicLabel].filter(Boolean).join(' · ')),
+    h('div', { className: 'md-muted' }, slotPort[0] + ' 控 · ' + portObservationText(device, port)),
+    h('div', { className: 'md-muted' }, 'MAC ' + (mac || '未取得') + ' · Bond ' + (bond || '未记录')),
+    h('time', { className: 'md-muted', dateTime: collectedAt }, '采集时间 · ' + new Date(collectedAt).toLocaleString('zh-CN')))
 }
 
 export function cardObservation(device, slot) {
@@ -109,10 +131,13 @@ export const doradoEditorCss = doradoPanelCss + `
   .mt-devices .md-station .md-field { flex:1 1 165px; max-width:370px; }
   .mt-devices .md-station .md-field.md-number { flex:0 0 76px; }
   .mt-devices .md-station .md-row { align-items:end; }
-  .mt-devices .md-port-tags { display:flex; gap:6px; flex-wrap:wrap; max-height:145px; overflow-y:auto; }
+  .mt-devices .md-port-tags { display:flex; gap:6px; flex-wrap:wrap; align-items:flex-start; max-height:260px; overflow-y:auto; }
   .mt-devices .md-port-chip { background:#f3f6f5; border:1px solid #dce6e1; display:inline-flex; gap:7px; align-items:center; max-width:100%; flex-wrap:wrap;
     padding:7px 10px; border-radius:6px; font-size:12px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
   .mt-devices .md-port-chip[data-wired=true] { color:#165e50; background:#e2f4ec; }
+  .mt-devices details.md-port-chip { display:block; line-height:1.7; }
+  .mt-devices .md-port-chip summary { cursor:pointer; }
+  .mt-devices .md-port-chip summary .md-led { display:inline-block; margin:0 6px 1px 0; }
   .mt-devices .md-port-chip .md-muted { min-width:0; white-space:normal; overflow-wrap:anywhere; }
   .mt-devices .md-drive-face { display:flex; border-radius:4px; gap:2px; background:#18283d; padding:7px 18px; }
   .mt-devices .md-drive { flex:1; min-width:0; min-height:132px; text-align:center; font:12px/2 monospace; background:#405269; color:#f5fbfc; }
@@ -185,7 +210,7 @@ export function createDoradoEditor(React) {
       install(picked, value ? doradoCards.find(c => c.id === value) : null)
     }
     const sockets = ports => h('span', { className: 'md-sockets', 'aria-hidden': true },
-      ports.slice(0, 8).map(p => h('i', { key: p.id, 'data-link': displayPortLink(draft, p) })), ports.length > 8 && '+' + (ports.length - 8))
+      ports.map(p => h('i', { key: p.id, 'data-link': displayPortLink(draft, p), title: p.name })))
     function renderSlot(name) {
       const slot = byName.get(name)
       const count = slot.portIds.length
@@ -235,7 +260,8 @@ export function createDoradoEditor(React) {
     return h('section', { className: 'md-card md-array-panel', 'aria-label': 'Dorado 机框' },
       h('div', { className: 'md-row md-between' },
         h('div', null, h('h4', null, model.label),
-          h('span', { className: 'md-muted' }, draft.slots.length + ' 个卡槽 · ' + occupied + ' 张卡 · ' + draft.ports.length + ' 个端口')),
+          h('span', { className: 'md-muted' }, draft.slots.length + ' 个卡槽 · ' + occupied + ' 张卡 · ' +
+            (draft.ports.length + pendingArrayPorts(draft).length) + ' 个端口')),
         !!model.frontSlots && h('div', { className: 'md-faces' },
           button('接口面 · 后', () => setFront(false), { 'aria-pressed': !front }),
           button('硬盘面 · 前', () => setFront(true), { 'aria-pressed': front, disabled: locked || !!custom }))),
@@ -253,9 +279,6 @@ export function createDoradoEditor(React) {
               chosen.summary, selected.observed && !available.length && ' · 未采到端口'),
             station,
             !custom && !!available.length && h('div', { className: 'md-port-tags', 'aria-label': '物理端口' },
-              available.map(p => h('span', { key: p.id, className: 'md-port-chip', 'data-wired': reserved.has(p.id),
-                title: p.observed?.collectedAt },
-                h('i', { className: 'md-led', 'data-link': displayPortLink(draft, p) }), p.name, reserved.has(p.id) && ' · 已接线',
-                h('span', { className: 'md-muted' }, portObservationText(draft, p))))))))
+              available.map(p => arrayPortChip(h, draft, p, reserved.has(p.id)))))))
   }
 }

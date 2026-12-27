@@ -1,5 +1,5 @@
 import { deskIcon } from './verification-workspace-ui.js'
-import { socketKey, sameSocket, otherSocket, wireIndex, connectionError, boardRows, visibleBank, cableRoutes, cableStatus, cableStates, wireNumber } from './manual-wiring.js'
+import { socketKey, sameSocket, otherSocket, wireIndex, connectionError, boardRows, jackRows, pendingPortLabels, cableRoutes, cableStatus, cableStates, wireNumber } from './manual-wiring.js'
 import { endpointLabel, fullPortName, slotBanks, slotNames } from './manual-slots.js'
 import { doradoProfile } from './dorado-catalog.js'
 import { doradoPanel } from './dorado-panel.js'
@@ -29,7 +29,7 @@ export function createWireLayer(React) {
         const positions = new Map()
         for (const socket of node.querySelectorAll('[data-socket]')) {
           const rect = socket.getBoundingClientRect()
-          const slot = socket.closest('[data-bay],.dp-cell,.dp-fixed,.mt-extra')?.getBoundingClientRect()
+          const slot = socket.closest('[data-bay],.dp-cell,.dp-fixed,.mt-extra,.mt-jack-stack .mt-jacks')?.getBoundingClientRect()
           positions.set(socket.dataset.socket, {
             x: (rect.left + rect.width / 2 - box.left) / scale, y: (rect.top + rect.height / 2 - box.top) / scale,
             top: rect.top < middle.top,
@@ -184,8 +184,8 @@ export function createManualBoard(React) {
       const groups = boardRows(devices, chassis)
       return groups.map(row => row.map(device => chassis.includes(device)
         ? { device, banks: banks.get(device) }
-        : { device, ...visibleBank(device, socketIndex, source || (located?.portId ? located : null)) }))
-    }, [devices, socketIndex, source, located])
+        : { device, jacks: jackRows(device) }))
+    }, [devices])
     const hasChassis = rows.some(row => row.some(n => n.banks))
     const selected = links.indexOf(editing)
     const line = links[selected]
@@ -319,6 +319,10 @@ export function createManualBoard(React) {
         }, '移出'))
     }
 
+    function pendingNotice(device) {
+      const pending = pendingPortLabels(device)
+      return !!pending.length && h('div', { className: 'mt-pending' }, '待定位 · ' + pending.join('、') + ' · 请在设备管理中确认槽位')
+    }
     function enclosure(device, banks) {
       const cards = banks.flatMap(bank => bank.cards).filter(card => card.name)
       const bay = card => {
@@ -334,7 +338,7 @@ export function createManualBoard(React) {
           })) : info.present ? h('small', { className: 'mt-bay-state' }, '未采到端口')
             : h('div', { className: 'mt-blank', 'aria-hidden': true }))
       }
-      const caption = nameplate(device, modelLabel(device))
+      const caption = h(React.Fragment, null, nameplate(device, modelLabel(device)), pendingNotice(device))
       const model = doradoProfile(device)
       if (model) {
         const slots = new Map(cards.map(card => [card.name, card]))
@@ -372,7 +376,7 @@ export function createManualBoard(React) {
             bank.name && h('strong', null, '控制器 ' + bank.name),
             h('div', { className: 'mt-cage' }, bank.cards.map(bay))))))
     }
-    function node({ device, slots, overflow, banks }) {
+    function node({ device, jacks, banks }) {
       if (hasHostPanel(device)) {
         const model = hostProfile(device).label
         return h('section', { className: 'mt-node mt-enclosure mt-host', key: device.id, 'data-unit': device.id,
@@ -387,18 +391,15 @@ export function createManualBoard(React) {
       const sub = [modelLabel(device), common.replace(/[./:]$/, '')].filter(Boolean).join(' · ')
       return h('section', {
         className: 'mt-node', 'data-kind': device.kind, 'data-unit': device.id, 'data-device': device.name,
-        key: device.id, 'aria-label': device.name, style: { '--count': slots.length },
+        key: device.id, 'aria-label': device.name, style: { '--count': Math.max(0, ...jacks.map(row => row.ports.length)) },
       },
-      nameplate(device, sub),
+      nameplate(device, sub), pendingNotice(device),
       device.kind === 'switch' && h('div', { className: 'mt-vents', 'aria-hidden': true },
         h('i'), h('div', null, deskIcon(h, 'switch', 24)), h('i')),
-      h('div', { className: 'mt-jacks', role: 'group', 'aria-label': device.name + ' 端口' },
-        slots.map(port => portButton(device, port, port.name.slice(common.length))),
-        overflow.length > 0 && h('label', { className: 'mt-overflow' }, '+' + overflow.length,
-          h('select', { 'aria-label': device.name + ' 更多端口', disabled: busy, value: '',
-            onChange: e => e.target.value && choose({ deviceId: device.id, portId: e.target.value }) },
-          h('option', { disabled: true, value: '' }, '更多端口'),
-          overflow.map(p => h('option', { key: p.id, value: p.id }, p.name + ' · ' + portObservationText(device, p)))))))
+      h('div', { className: jacks.length > 1 ? 'mt-jack-stack' : '', role: 'group', 'aria-label': device.name + ' 端口' },
+        jacks.map(({ slot, ports }) => h('div', { key: ports[0].id, className: 'mt-jacks' },
+          slot && slot !== common && h('strong', { className: 'mt-bank-label' }, slot),
+          ports.map(p => portButton(device, p, p.name.slice((slot || common).length)))))))
     }
     const row = (banks, top) => banks.length ? h('div', { className: 'mt-row' + (top ? ' mt-top' : '') },
       banks.map(node)) : null

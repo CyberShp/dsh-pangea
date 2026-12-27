@@ -268,3 +268,20 @@ test('设备面板展示实测卡状态和原始端口，采到卡但缺端口�
   const filtered = { ...array, slots: array.slots.filter(s => !s.portIds.length), ports: [] }
   assert.throws(() => fitDorado(filtered, '8000-v6'), /B.IOM1/)
 })
+
+test('48 口交换机分行展示所有空闲口，可登记末尾 DOWN 口，接线后仍显示其余口', async t => {
+  const sw = { kind: 'switch', name: '交换机', id: 's', ports: Array.from({ length: 48 },
+    (_, i) => ({ id: 's' + i, name: '10GE1/0/' + i, link: 'down' })) }
+  const ui = await mount(t, sw)
+  if (!ui) return
+  const { find, state, port } = ui
+  const rack = find('[data-unit=s]')
+  assert.equal(rack.querySelectorAll('.mt-jacks').length, 4)
+  assert.equal(rack.querySelectorAll('[data-used=false] [data-link=down]').length, 48)
+  await port('10GE1/0/47')
+  await port('eth0')
+  assert.equal(state.links.length, 1)
+  assert.deepEqual(state.links[0].a, { deviceId: 's', portId: 's47' })
+  assert.equal(rack.querySelectorAll('[data-used=false] [data-link=down]').length, 47)
+  assert.equal(rack.querySelectorAll('[data-used=true] [data-link=down]').length, 1)
+})

@@ -13,6 +13,7 @@ const css = `
   .sw-pane .sw-fields { display:flex; flex-wrap:wrap; gap:8px; align-items:end }
   .sw-pane .sw-fields .md-field { flex:1 1 180px }
   .sw-pane .sw-list { overflow:auto; max-height:46vh; min-height:90px }
+  .sw-pane .sw-slot { padding:5px 8px; background:#f4f7f9; color:#526779; font-size:12px; font-weight:600 }
   .sw-pane .sw-record { display:grid; grid-template-columns:minmax(90px,1fr) 66px minmax(100px,2fr); gap:8px; align-items:center; border-bottom:1px solid #e6ecf0; padding:10px 3px; font-size:13px; overflow-wrap:anywhere }
   .sw-pane .sw-record small { display:block; font-size:12px; color:#546d82 }
   .sw-pane .sw-record span[data-state=up] { color:#12754f }
@@ -137,7 +138,13 @@ export function createSwitchDiscovery(React, request) {
     })
     const scan = () => run('正在读取物理口、LLDP 与动态 MAC…', async signal => {
       const source = discardDefaults ? { ...device, ports: [] } : device
-      const result = await scanSwitch(request, source, { id: chosen.id, ip: chosen.switch.ip }, signal)
+      let result
+      try {
+        result = await scanSwitch(request, source, { id: chosen.id, ip: chosen.switch.ip }, signal)
+      } catch (error) {
+        if (current && !signal.aborted) change({ switchDiscovery: { ...bound, failedAt: new Date().toISOString() } })
+        throw error
+      }
       if (!signal.aborted) {
         onScan()
         change({ ...result.device, name: device.name.trim() || chosen.name, model: device.model.trim() || '华为以太网交换机' })
@@ -161,9 +168,10 @@ export function createSwitchDiscovery(React, request) {
     const fresh = p => bound && !bound.failedAt && p.switchObserved?.collectedAt === bound.collectedAt ? p.switchObserved : null
     const entries = device.ports.filter(p => {
       const row = fresh(p)
-      return [p.name, p.link, ...(row?.neighbors.flatMap(n => [n.systemName, n.portId, n.chassisId]) || []),
+      return [p.name, row?.link || 'unknown 未知', ...(row?.neighbors.flatMap(n => [n.systemName, n.portId, n.chassisId]) || []),
         ...(row?.macs || [])].join(' ').toLowerCase().includes(search.trim().toLowerCase())
     })
+    const slot = p => p?.name.match(/^(.+)\/\d+(?::\d+)?$/)?.[1]
     const result = bound && h(React.Fragment, null,
       h('div', { className: 'md-row md-between' },
         h('h4', null, '物理端口 · ' + device.ports.length),
@@ -174,14 +182,18 @@ export function createSwitchDiscovery(React, request) {
       h('input', { type: 'search', placeholder: '筛选端口、状态、邻居或 MAC', 'aria-label': '筛选交换机端口', value: search, onChange: e => setSearch(e.target.value) }),
       h('div', { className: 'sw-list' },
         h('div', { className: 'sw-record sw-head' }, h('span', null, '交换机端口'), h('span', null, 'PHY'), h('div', null, 'LLDP 邻居 / 动态 MAC')),
-        entries.map(p => {
+        entries.map((p, i) => {
         const obs = fresh(p)
-        return h('div', { key: p.id, className: 'sw-record' }, h('em', null, p.name, obs?.localPortId && obs.localPortId !== p.name && h('small', null, 'Port ID ' + obs.localPortId)),
-          h('span', { 'data-state': p.link }, p.link === 'unknown' ? '未知' : p.link === 'up' ? '● Up' : '– Down'),
+        const link = obs?.link || 'unknown'
+        const group = slot(p)
+        return h(React.Fragment, { key: p.id },
+          group && group !== slot(entries[i - 1]) && h('div', { className: 'sw-slot' }, '槽位 ' + group),
+          h('div', { className: 'sw-record' }, h('em', null, p.name, obs?.localPortId && obs.localPortId !== p.name && h('small', null, 'Port ID ' + obs.localPortId)),
+          h('span', { 'data-state': link }, link === 'unknown' ? '未知' : link === 'up' ? '● Up' : '– Down'),
           h('div', null, !obs ? '本次未采到' : h(React.Fragment, null,
             obs.neighbors.map((n, i) => h('span', { key: i }, n.systemName || n.chassisId || 'LLDP 邻居', h('small', null, n.portId || n.portDescription || '对端口未知'))),
             !obs.neighbors.length && !obs.macs.length && h('small', null, '未发现邻居'),
-            obs.macs.length > 0 && h('details', null, h('summary', null, '动态 MAC · ' + obs.macs.length), obs.macs.map(m => h('small', { key: m }, m))))))
+            obs.macs.length > 0 && h('details', null, h('summary', null, '动态 MAC · ' + obs.macs.length), obs.macs.map(m => h('small', { key: m }, m)))))))
       }), !entries.length && h('span', { className: 'md-muted' }, '没有匹配的端口')))
     return h('div', { className: 'md-column' },
       h('div', { className: 'md-card md-column sw-pane' },

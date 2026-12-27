@@ -87,9 +87,11 @@ async function collectOne(env, ssh, signal, progress, ordinal) {
       const inventory = await read(arrayNicsCommand + '\n' + lacpCommand, stdout => ({
         ...arrayNicInventory(controller, ports, stdout), partners: parseLacp(stdout),
       }), 10000, '物理网口与 Bond4 信息')
+      const local = ports.filter(p => p.controller === controller)
+      for (const p of local) p.nicMapping = inventory ? inventory.mapping.get(p.slotPort) : 'failed'
       if (inventory) {
         const { nics, masters, physical, partners } = inventory
-        for (const p of ports) {
+        for (const p of local) {
           const nic = nics.get(p.slotPort)
           if (!nic) continue
           p.nic = nic
@@ -99,6 +101,7 @@ async function collectOne(env, ssh, signal, progress, ordinal) {
           if (lacp && lacp.bond === bond && p.link === 'up') p.lacp = lacp
           if (!bond && !p.mac && physical.get(nic)) p.mac = physical.get(nic)
         }
+        progress?.('collect', source + ' · 匹配本控物理网卡名 ' + nics.size + ' / ' + local.length + ' 口')
         if (!nics.size) warnings.push(label + '未匹配本控物理网卡名，已保留卡件和端口。')
       }
     }

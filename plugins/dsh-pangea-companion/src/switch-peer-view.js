@@ -1,3 +1,5 @@
+import { probeInventory, createProbeInventory } from './probe-inventory.js'
+import { probeDiagnostics } from './probe-diagnostics.js'
 import { createDiscoveryGraph } from './discovery-graph.js'
 import { graphCss } from './discovery-graph-style.js'
 import { endpointLabel, slotNames } from './manual-slots.js'
@@ -26,6 +28,16 @@ const css = `
   .sp-pane .sp-probe span { flex:1 1 180px }
   .sp-pane .sp-probe button { color:#046a62; border-color:#a5ccc8; font-weight:550 }
   .sp-pane .sp-msg { padding:8px 18px; background:#fff7e6; color:#804906; overflow-wrap:anywhere; max-height:20vh; flex-shrink:0; overflow:auto }
+  .sp-pane .sp-inventory { overflow:auto; min-height:84px; max-height:clamp(108px,22vh,245px); background:#f6f9fa; padding:8px 16px; border-top:1px solid #dae4ed; flex-shrink:0 }
+  .sp-pane .sp-inventory-head,.sp-device>div:first-child { display:flex; align-items:center; flex-wrap:wrap; gap:6px; justify-content:space-between }
+  .sp-pane .sp-inventory input { min-width:155px; max-width:100%; font:inherit; padding:5px 8px; border:1px solid #ccdae3; border-radius:6px }
+  .sp-pane .sp-device { padding:5px 0; overflow-wrap:anywhere }
+  .sp-pane .sp-device button { background:transparent; color:#076c68; border:none; font-size:12px }
+  .sp-pane .sp-port-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); gap:5px }
+  .sp-pane .sp-port { padding:5px 8px; border:1px solid #dce5ec; border-left:3px solid #b3c0cb; border-radius:5px; background:white; font-size:12px }
+  .sp-pane .sp-port[data-link=up] { border-left-color:#159470 }
+  .sp-pane .sp-port[data-link=down] { border-left-color:#535f68 }
+  .sp-pane .sp-diagnostic { max-height:95px; margin:0 16px; overflow:auto }
   .sp-pane .sp-method { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; color:#254359 }
   .sp-pane .sp-method label { display:inline-flex; align-items:center; gap:5px; cursor:pointer }
   .sp-pane .sp-method input[type=radio] { appearance:auto; width:15px; height:15px; min-height:0; margin:0; padding:0; accent-color:#087e79 }
@@ -72,7 +84,8 @@ export function selectedWires(rows, selected, links) {
 export function createPeerReview(React) {
   const h = React.createElement
   const Graph = createDiscoveryGraph(React)
-  return function PeerReview({ log, devices, rows, links, onClose, onApply, onProbe, probe, onRefresh, busy, dirty, progressView, targetPort, mixed, onDiscover, revision }) {
+  const Inventory = createProbeInventory(React)
+  return function PeerReview({ log, devices, rows, links, onClose, onApply, onProbe, probe, onRefresh, busy, dirty, progressView, targetPort, mixed, onDiscover, revision, desktopVersion, onLocate }) {
     const [targets, setTargets] = React.useState(null)
     const [progress, setProgress] = React.useState('')
     const [method, setMethod] = React.useState('tcpdump')
@@ -84,9 +97,21 @@ export function createPeerReview(React) {
     const [chosen, setChosen] = React.useState(() => new Set(rows.filter(r => r.status === 'matched').map(r => socketKey(r.a))))
     const added = selectedWires(rows, chosen, links)
     const direct = !devices.some(d => d.kind === 'switch')
-    const eligible = (direct || mixed) && onProbe ? rows.filter(row => row.canProbe) : []
-    const mapped = devices.some(d => d.kind === 'array' && d.discovery?.collectedAt && !d.discovery.failedAt &&
-      d.ports.some(p => p.observed?.nic && p.observed.collectedAt === d.discovery.collectedAt && p.link === 'up'))
+    const decisions = React.useMemo(() => probeInventory(devices, rows, links, mixed), [devices, rows, links, mixed])
+    const eligible = (direct || mixed) && onProbe ? decisions.filter(d => d.canSend).map(d => d.row) : []
+    const receivers = decisions.filter(d => d.canListen)
+    const mapped = receivers.length > 0
+    const disabledReason = dirty ? '请先保存设备修改' : !eligible.length ? '没有可发包的主机口，请查看逐口原因'
+      : !mapped ? '未找到在线阵列口对应的网卡名，请核对网卡映射和所属控制器。' : ''
+    const [copied, setCopied] = React.useState('')
+    async function copyDiagnosis() {
+      const text = probeDiagnostics({ devices, rows, links, revision, mixed: !!mixed, log, desktopVersion,
+        mapped, eligible, decisions: decisions.filter(d => d.a) })
+      try {
+        await globalThis.navigator.clipboard.writeText(text)
+        setCopied('已复制脱敏诊断')
+      } catch { setCopied(text) }
+    }
     const when = devices.flatMap(d => {
       const scan = d.switchDiscovery || d.hostDiscovery || d.discovery
       if (!scan) return []
@@ -232,17 +257,20 @@ export function createPeerReview(React) {
           }), !targets && !visible.length && h('div', { className: 'sp-empty' },
           mixed ? empty : direct ? '未采到可核对的主机物理口。请采集主机和阵列，或闪灯定位后手动接线。'
             : '没有能定位到物理口的邻居记录或动态 MAC。可在设备管理补录物理口标识，也可直接手动接线。')),
-        !targets && !mixed && eligible.length > 0 && h('div', { className: 'sp-probe' },
-          h('span', null, mapped ? eligible.length + ' 个物理口可用标记帧或收发计数核对。' : '未找到在线阵列口对应的网卡名，请重新采集并核对映射。'),
-          mapped && btn('逐口探测', choosePorts, { disabled: busy || dirty })),
+        !targets && h(Inventory, { devices, decisions, onLocate, disabled: busy }),
+        !targets && (direct || mixed) && h('div', { className: 'sp-probe' },
+          h('span', null, eligible.length + ' 个待探测主机口 · ' + receivers.length + ' 个可监听口',
+            disabledReason && h('small', null, disabledReason)),
+          btn('复制脱敏诊断', copyDiagnosis, { disabled: false }),
+          btn('逐口探测', choosePorts, { disabled: busy || !!disabledReason, title: disabledReason || '选择需要复核的物理口' })),
+        copied && h('div', { className: 'sp-diagnostic', role: 'status' }, copied === '已复制脱敏诊断' ? copied :
+          h('textarea', { 'aria-label': '脱敏诊断文本', readOnly: true, value: copied, onFocus: e => e.target.select() })),
         targets ? h('div', { className: 'sp-footer' },
           h('span', { role: 'status' }, progress || '已选 ' + targets.size + ' 个口'),
           progress ? btn('停止探测', () => operation.current?.abort(), { disabled: false })
             : [btn('返回', close, { key: 'back' }), btn(mixed ? '确认探测' : '确认直连并探测', start, { key: 'start', className: 'mt-primary', disabled: busy || !targets.size })])
           : h('div', { className: 'sp-footer' }, h('span', null, busy ? '正在刷新…' :
             (mixed ? '全部分组共选 ' : '已选 ') + added.length + ' 条'),
-          mixed && eligible.length > 0 && btn('逐口探测', choosePorts, { disabled: busy || dirty || !mapped,
-            title: mapped ? '选择单独复测的物理口' : '请先采集并映射在线阵列口' }),
           btn('关闭', close), btn('加入组网草稿', () => onApply(added), { className: 'mt-primary', disabled: busy || !added.length }))))
   }
 }

@@ -1,6 +1,7 @@
 import { createTopologyMap, inspectionBanks } from './topology-map.js'
 import { wireLabels } from './topology-evidence.js'
-import { sameSocket, socketKey, wireIndex } from './manual-wiring.js'
+import { portObservationText } from './dorado-editor.js'
+import { jackRows, sameSocket, socketKey, wireIndex } from './manual-wiring.js'
 import { deskIcon } from './verification-workspace-ui.js'
 
 export function createTopologyStudio(React) {
@@ -41,9 +42,9 @@ export function createTopologyStudio(React) {
       setView('map')
       setQuery('')
     }
-    function inspect(device, controller, editing = false, suggested = null) {
+    function inspect(device, controller, editing = false, suggested = null, portId) {
       if (busy) return
-      setInspector({ id: device.id, controller, editing })
+      setInspector({ id: device.id, controller, editing, portId })
       setReplacement(suggested)
     }
     function locate(x, editing = false) {
@@ -58,6 +59,7 @@ export function createTopologyStudio(React) {
     }
     React.useEffect(() => {
       if (dock.current) dock.current.scrollTop = 0
+      dock.current?.querySelector('[data-mark=located]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
       const area = canvas.current
       if (!area) return
       const lower = detail?.kind === 'array' || active && [active.left, active.right].some(x => x.device.kind === 'array')
@@ -66,7 +68,7 @@ export function createTopologyStudio(React) {
       if (selected && area.querySelector('.tm-scroll')?.scrollWidth > area.clientWidth) {
         selected.scrollIntoView?.({ block: 'nearest', inline: 'center' })
       }
-    }, [detail, focus, inspector?.editing, view])
+    }, [detail, focus, inspector?.portId, inspector?.controller, inspector?.editing, view])
 
     const tools = h('div', { className: 'ts-tools' },
       h('div', { className: 'ts-seg' },
@@ -129,7 +131,18 @@ export function createTopologyStudio(React) {
       const banks = inspectionBanks(device)
       const editing = inspector.editing && active
       const bank = banks.find(b => b.name === inspector.controller) || banks[0]
-      const groups = bank?.cards || [{ name: '物理口', label: '物理口', ports: device.ports }]
+      const groups = bank?.cards || (device.kind === 'switch'
+        ? jackRows(device).map(({ slot, ports }) => ({ label: slot || '物理口', ports }))
+        : [{ label: '物理口', ports: device.ports }])
+      const located = inspector.portId && lookup({ deviceId: device.id, portId: inspector.portId })
+      const search = inspector.search?.trim().toLowerCase()
+      const filtered = !search ? groups : groups.map(group => ({
+        ...group, ports: group.ports.filter(port => {
+          const x = lookup({ deviceId: device.id, portId: port.id })
+          return [x.label, port.observed?.slotPort, port.observed?.nic, x.link, x.link === 'unknown' && '未知']
+            .filter(Boolean).join(' ').toLowerCase().includes(search)
+        }),
+      })).filter(group => group.ports.length)
       const to = replacement && lookup(replacement)
       const free = to && !index.has(socketKey(to.end)) && to.device !== active?.left.device
       const peerTaken = active?.actual && active.actual !== active.right && index.has(socketKey(active.actual.end))
@@ -139,13 +152,18 @@ export function createTopologyStudio(React) {
         const recorded = x === active?.right
         const seen = x === active?.actual
         const chosen = sameSocket(x.end, replacement)
-        const disabled = editing ? i !== undefined || x.device === active.left.device : i === undefined
-        const hint = i !== undefined ? '接线 #' + statuses[i].number : '未登记'
+        const disabled = editing && (i !== undefined || x.device === active.left.device)
+        const status = x.link === 'up' ? 'UP' : x.link === 'down' ? 'DOWN' : '未知'
+        const hint = (i !== undefined ? '接线 #' + statuses[i].number : '未登记') + ' · ' + status
         const short = port.name.replace(/^.*[./:]([Pp][0-9]+)$/, '$1')
         return btn([h('span', { key: 0 }, led(x)), h('b', { key: 1 }, bank ? short : port.name),
-          h('small', { key: 2 }, seen ? '识别' : recorded ? '登记' : i !== undefined ? '#' + statuses[i].number : '未登记')],
-        () => editing ? setReplacement(x.end) : select(i), { key: port.id, title: x.label + ' · ' + hint, 'aria-label': x.label + ' · ' + hint,
-          disabled: busy || disabled, 'aria-pressed': chosen, 'data-mark': seen ? 'seen' : recorded ? 'recorded' : undefined })
+          h('small', { key: 2 }, status), h('small', { key: 3 }, seen ? '识别' : recorded ? '登记' : i !== undefined ? '#' + statuses[i].number : '未登记')],
+        () => {
+          if (editing) setReplacement(x.end)
+          else if (i !== undefined) select(i)
+          else setInspector({ ...inspector, portId: port.id })
+        }, { key: port.id, title: x.label + ' · ' + hint, 'aria-label': x.label + ' · ' + hint,
+          disabled: busy || disabled, 'aria-pressed': chosen, 'data-mark': port.id === inspector.portId ? 'located' : seen ? 'seen' : recorded ? 'recorded' : undefined })
       }
       return h(React.Fragment, null,
         h('div', { className: 'ts-row' }, h('b', null, device.name),
@@ -155,10 +173,20 @@ export function createTopologyStudio(React) {
           onEditDevice && !editing && btn('编辑设备', () => onEditDevice(device), { className: 'ts-ghost' }),
           onDeleteDevice && !editing && btn('删除设备', () => onDeleteDevice(device), { className: 'ts-ghost ts-danger', 'aria-label': '删除设备 ' + device.name }),
           active && btn('返回接线', () => select(focus), { className: 'ts-ghost' }), close),
-        h('div', { className: 'ts-slots' }, groups.map((group, i) => h('div', {
-          key: i, 'data-empty': !group.ports.length, 'data-bank': !!bank },
-          h('div', { className: 'ts-row' }, h('b', null, group.label), h('small', null, group.type || (!group.ports.length ? '未配置卡件' : ''))),
-          h('div', { className: 'ts-ports' }, group.ports.map(portButton))))),
+        device.ports.length > 12 && h('div', { className: 'ts-search' },
+          h('input', { type: 'search', value: inspector.search || '', 'aria-label': '搜索当前面板端口', placeholder: '搜索当前面板端口、网卡名或 Link 状态',
+            onChange: e => setInspector({ ...inspector, search: e.target.value, portId: undefined }) })),
+        located && h('div', { className: 'ts-row' }, h('b', null, located.label),
+          h('small', null, portObservationText(device, located.port)),
+          located.collectedAt && h('small', null, '最近成功采集 · ' + new Date(located.collectedAt).toLocaleString('zh-CN', { hour12: false }))),
+        search && !filtered.length && h('small', null, '当前面板没有匹配的端口'),
+        h('div', { className: 'ts-slots' }, filtered.map(({ ports, ...group }, i) => {
+          const empty = group.observed ? '未采到端口' : '未配置卡件'
+          return h('div', { key: i, 'data-empty': !ports.length, 'data-bank': !!bank },
+            h('div', { className: 'ts-row' }, h('b', null, group.label),
+              h('small', null, [group.type, !ports.length && empty].filter(Boolean).join(' · '))),
+            h('div', { className: 'ts-ports' }, ports.map(portButton)))
+        })),
         editing && h('div', { className: 'ts-row' },
           h('span', { className: 'ts-fill' }, to ? '拟改接到 ' + to.label : peerTaken ? '识别到的端口已占用，请先在编辑接线中核对。' : '请选择未占用的物理口'),
           btn('取消', () => select(focus)), btn('应用到草稿', () => onRewire(focus, active.left.end, to.end), {
@@ -176,7 +204,7 @@ export function createTopologyStudio(React) {
           h('div', { className: 'ts-search' }, h('input', { type: 'search', placeholder: '搜索线号、设备、槽位或端口', 'aria-label': '搜索接线', value: query, onChange: e => setQuery(e.target.value) }),
             h('small', null, shown.length + ' 条接线')), table(shown))
           : h('div', { className: 'ts-canvas' },
-            h(MapView, { devices, links, statuses, focus, filter, onSelect: select, onDevice: (device, owner) => { reset(); inspect(device, owner) }, busy }))),
+            h(MapView, { devices, links, statuses, focus, filter, onSelect: select, onEditDevice, onDevice: (device, owner, portId) => { reset(); inspect(device, owner, false, null, portId) }, busy }))),
       view !== 'list' && !showChanges && h('div', { ref: dock, className: 'ts-dock', 'aria-label': '当前选择' },
         detail ? slots(detail) : active ? line(active) : summary))
   }

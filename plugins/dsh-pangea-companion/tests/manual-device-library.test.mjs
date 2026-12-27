@@ -42,6 +42,23 @@ const failedAt = '2026-12-26T07:05:00Z'
 const host = (id, link) => ({ id, name: id, kind: 'host', address: '', model: 'auto', ports: [{ id: 'p', name: 'eth0', link }] })
 const end = deviceId => ({ deviceId, portId: 'p' })
 
+test('阵列列表统计已定位及待定位端口，跨控和历史网卡名不计入在线网卡，异常不遮蔽统计', async t => {
+  const ports = Array.from({ length: 4 }, (_, i) => ({ id: 'p' + i, name: 'A.IOM0.P' + i, link: 'down',
+    observed: { collectedAt, slotPort: 'A0-' + i, linkStatus: 'LINK_DOWN', nic: 'eth' + i } }))
+  ports.push({ id: 'b', name: 'B.IOM0.P0', link: 'up', observed: { collectedAt, slotPort: 'B0-0', linkStatus: 'LINK_UP' } })
+  ports.push({ id: 's', name: 'A.IOM3.P0', link: 'up', observed: { collectedAt: '2026-12-21T12:00:00Z', slotPort: 'A3-0', linkStatus: 'LINK_UP', nic: 'eth4' } })
+  const device = { id: 'array', kind: 'array', name: 'Dorado', slots: [], ports, discovery: { collectedAt,
+    controllers: ['A'], unplaced: [{ source: 'A9', ports: [{ slotPort: 'A9-0', linkStatus: 'LINK_UP', nic: 'eth5' }] }] } }
+  const ui = await mount(t, { devices: [device] })
+  if (!ui) return
+  const readout = () => ui.find('.md-readout').textContent
+  assert.match(readout(), /7 个端口 · UP 2 · DOWN 4 · 未知 1/)
+  assert.match(readout(), /登录控 A.*1 处待定位.*在线且有网卡名 1 口.*1 个历史端口未确认/)
+  assert.equal(ui.find('time').getAttribute('datetime'), collectedAt)
+  await ui.render({ devices: [{ ...device, discovery: { ...device.discovery, failedAt } }] })
+  assert.match(readout(), /UP 0 · DOWN 0 · 未知 7.*在线且有网卡名 0 口.*采集失败/)
+})
+
 test('设备库明确显示采集失败，重试仅触及当前筛选下的失败设备', async t => {
   const calls = []
   const devices = [

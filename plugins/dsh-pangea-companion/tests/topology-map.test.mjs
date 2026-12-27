@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createTopologyMap, inspectionBanks, topologyPath, topologyRows } from '../src/topology-map.js'
+import { createTopologyStudio } from '../src/topology-studio.js'
+import { endpointIndex } from '../src/topology-evidence.js'
 import { doradoDevice } from '../src/dorado-catalog.js'
 
 const port = (name, link = 'up') => ({ id: name, name, link })
@@ -145,4 +147,43 @@ test('拓扑端口与线号可选中原接线，四控入口传递正确控制�
   assert.equal(node.querySelectorAll('[data-tm-wire]').length, 0)
   await click('.tm-number')
   assert.equal(hits.length, 3)
+
+  const h = host('x', 'p0', 'p1', 'p2', 'p3')
+  const a = { ...host('arr', 'p0', 'p1'), kind: 'array' }
+  a.ports[1].link = 'unknown'
+  for (const p of h.ports) p.link = 'down'
+  await mount({ devices: [h, a], links: [wire('x', 'p0', 'arr', 'p0')], statuses: [{ state: 'down' }] })
+  assert.equal(node.querySelectorAll('[data-tm-port]').length, 6)
+  assert.equal(node.querySelectorAll('[data-tm-port] [data-link=down]').length, 4)
+  assert.equal(node.querySelectorAll('[data-tm-wire]').length, 1)
+  assert.equal(find('[data-tm-port="x/p0"]').dataset.state, 'down')
+  assert.match(find('[data-tm-port="x/p3"]').textContent, /p3.*DOWN.*未登记/)
+  assert.match(find('[data-tm-port="arr/p1"]').textContent, /未知.*未登记/)
+  await click('[data-tm-port="x/p0"]')
+  await click('[data-tm-port="x/p3"]')
+  assert.deepEqual(hits.slice(-2), [0, ['x', '']])
+  await mount({ devices: [{ ...a, discovery: { unplaced: [{ ports: [{ slotPort: 'A4-1', linkStatus: 'LINK_DOWN' }] }] } }],
+    links: [], statuses: [] })
+  assert.equal(node.querySelectorAll('[data-tm-port]').length, 2)
+  assert.equal(node.querySelectorAll('[data-tm-wire]').length, 0)
+  assert.match(find('.tm-pending').textContent, /待定位.*A4-1 DOWN/)
+
+  const sw = { ...host('s', ...Array.from({ length: 16 }, (_, i) => 'GE1/0/' + i)), kind: 'switch' }
+  sw.ports[15].link = 'down'
+  const studio = createTopologyStudio(React)
+  await React.act(async () => root.render(React.createElement(studio, {
+    devices: [sw], endpoints: endpointIndex([sw]), links: [], statuses: [], changes: [],
+  })))
+  await click('[data-tm-port="s/GE1/0/15"]')
+  assert.equal(node.querySelectorAll('.ts-ports button').length, 16)
+  assert.match(find('.ts-ports [data-mark=located]').textContent, /GE1.*15.*DOWN.*未登记/)
+  const search = find('[aria-label="搜索当前面板端口"]')
+  await React.act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(search, 'down')
+    search.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  assert.equal(node.querySelectorAll('.ts-ports button').length, 1)
+  assert.equal(node.querySelectorAll('[data-tm-port]').length, 16)
+  await click('[aria-label="线表"]')
+  assert.equal(node.querySelectorAll('[data-wire]').length, 0)
 })
