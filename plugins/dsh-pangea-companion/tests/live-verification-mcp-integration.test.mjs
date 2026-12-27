@@ -34,10 +34,16 @@ async function runTools({ pangeaVerificationMcp: server, prompt, scratchDirector
       await call('register_cleanup', { items: [cleanup, { ...cleanup, ...invalid }] }, true)
     }
     const baseline = await call('array_command', { case_key: 'C-1', step: 1, route: 'pgd', commands: ['inspect fixture'] })
-    await call('register_cleanup', { items: [cleanup] })
+    await call('register_cleanup', { items: [
+      cleanup,
+      { target: 'array', route: 'process', process_id: 58, command: 'restore second', description: 'second' },
+      { target: 'array', command: "diagsh '--attach=*12' --cmd='restore third'", description: 'third' },
+      { target: 'array', route: 'fru', command: 'restore fourth', description: 'fourth' },
+    ] })
+    const processRow = await call('array_command', { route: 'process', process_id: 58, commands: ['inspect process'] })
     const batch = await call('exec', { target: 'array', commands: ['echo first', 'echo second'] })
-    const rows = [baseline, ...batch]
-    assert.deepEqual(rows.map(row => row.stdout.trim()), ['baseline', 'first', 'second'])
+    const rows = [baseline, processRow, ...batch]
+    assert.deepEqual(rows.map(row => row.stdout.trim()), ['baseline', 'process', 'first', 'second'])
     const progress = JSON.parse(await readFile(path.join(scratchDirectory, 'case-progress.json'), 'utf8'))
     assert.deepEqual(progress, { target_key: 'C-1', step_index: 1 })
     const result = { items: [{
@@ -98,11 +104,21 @@ async function loopbackSsh(t) {
       if (ctx.method === 'password' && ctx.password === 'fixture-pass') ctx.accept()
       else ctx.reject()
     })
-    client.on('ready', () => client.on('session', accept => accept().on('exec', (open, _, { command }) => {
+    client.on('ready', () => client.on('session', accept => accept().on('exec', (open, _, { command: wire }) => {
       const stream = open()
+      // Model an array where the non-login shell cannot resolve its tools.
+      const prefix = 'export PATH="${PATH:+$PATH:}/OSM/bin"\n'
+      if (!wire.startsWith(prefix)) {
+        stream.stderr.write('command not found\n')
+        stream.exit(127)
+        stream.end()
+        return
+      }
+      const command = wire.slice(prefix.length)
       const probe = command.includes('PANGEA_PREFLIGHT_OK')
       commands.push(probe ? 'preflight' : command)
-      const reply = command === 'anytest inspect fixture' ? 'baseline' : command.slice(5)
+      const reply = command === 'anytest inspect fixture' ? 'baseline'
+        : command === "diagsh '--attach=*58' --cmd='inspect process'" ? 'process' : command.slice(5)
       stream.write((probe ? 'PANGEA_PREFLIGHT_OK' : reply) + '\n')
       stream.exit(0)
       stream.end()
@@ -117,7 +133,7 @@ async function loopbackSsh(t) {
   return { env, commands, auth, get connections() { return connections } }
 }
 
-test('one SSH login covers preflight, MCP batch with distinct receipts and host cleanup', async t => {
+test('one SSH login supplies PATH for preflight, MCP commands and four reverse cleanups with original receipts', async t => {
   const dataRoot = await mkdtemp(path.join(tmpdir(), 'live MCP 空格 '))
   const previous = process.env.PANGEA_LOCAL_SKILLS_ROOT
   process.env.PANGEA_LOCAL_SKILLS_ROOT = path.join(dataRoot, 'skills')
@@ -152,13 +168,19 @@ test('one SSH login covers preflight, MCP batch with distinct receipts and host 
   assert.equal(done.status, 'completed', done.error)
   assert.equal(fixture.connections, 1)
   assert.deepEqual(auth, ['password'])
-  assert.deepEqual(commands, ['preflight', 'anytest inspect fixture', 'echo first', 'echo second', "diagsh '--attach=*12' --cmd='finish fixture'"])
-  assert.equal(done.gateway_calls_used, 3)
-  assert.deepEqual(transcript.map(row => row.phase), ['preflight', 'worker', 'worker', 'worker', 'cleanup'])
-  assert.equal(new Set(transcript.map(row => row.command_id)).size, 5)
-  assert.deepEqual(done.case_results[0].evidence_command_ids, transcript.slice(1, -1).map(row => row.command_id))
+  assert.deepEqual(commands, [
+    'preflight', 'anytest inspect fixture', "diagsh '--attach=*58' --cmd='inspect process'", 'echo first', 'echo second',
+    "diagsh '--attach=*21' --cmd='restore fourth'", "diagsh '--attach=*12' --cmd='restore third'",
+    "diagsh '--attach=*58' --cmd='restore second'", "diagsh '--attach=*12' --cmd='finish fixture'",
+  ])
+  assert.equal(done.gateway_calls_used, 4)
+  assert.deepEqual(transcript.slice(1).map(row => row.command), commands.slice(1))
+  assert.deepEqual(transcript.map(row => row.phase), ['preflight', ...Array(4).fill('worker'), ...Array(4).fill('cleanup')])
+  assert.equal(new Set(transcript.map(row => row.command_id)).size, 9)
+  assert.deepEqual(done.case_results[0].evidence_command_ids, transcript.slice(1, -4).map(row => row.command_id))
   assert.equal(done.cleanup.status, 'ok')
-  assert.equal(done.cleanup.steps[0].command_id, transcript.at(-1).command_id)
+  assert.deepEqual(done.cleanup.steps.map(step => step.exit_code), [0, 0, 0, 0])
+  assert.deepEqual(done.cleanup.steps.map(step => step.command_id), transcript.slice(-4).map(row => row.command_id))
 })
 
 test('stdio validates batches, preserves failure receipts and drains accepted work on cancellation', { timeout: 15000 }, async t => {
@@ -301,6 +323,7 @@ test('SSH gateway masks failures and releases the environment when a pending cal
     async exec(alias, command, timeout, options) {
       assert.equal(alias, 'pangea-environment/test/host')
       assert.equal(options.guard, true)
+      assert.equal(options.arrayMcp, false)
       assert.equal(timeout, 30000)
       if (command !== 'wait') throw new Error('private-key-path')
       started.resolve()

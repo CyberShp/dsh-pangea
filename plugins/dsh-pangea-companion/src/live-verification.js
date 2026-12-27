@@ -17,7 +17,7 @@ import { endpointAlias } from './execution/environment.js'
 import { parsePorts } from './execution/dorado-output.js'
 import { normalizeNicName, normalizeSnapIp, isIgnoredIp, normalizeControllerId, parseArrayPortLine } from './execution/array-nics.js'
 import { networkScope, compareNetwork } from './live-network-check.js'
-import { checkDangerousCommand } from './execution/ssh.js'
+import { ARRAY_MCP_BIN, checkDangerousCommand } from './execution/ssh.js'
 import { arrayBlockReason, followArrayReceipts } from './live-array-state.js'
 import { LiveActivity } from './live-activity.js'
 import { probeSummary } from './verification-operations.js'
@@ -124,8 +124,8 @@ export function buildStage0ProbeCommand({
   extraTools = [], probeArrayPorts = false, probeDoradoLinks = false,
   probeProcesses = false, probeHardware = false, networkOnly = false,
 } = {}) {
-  // Known array entry points work in the login shell. Only look up tools
-  // explicitly requested by the environment. Never enumerate tool directories.
+  // The gateway supplies the array tools' search path on every exec.
+  // Only look up extra tools explicitly requested by the environment.
   const tools = [...new Set((Array.isArray(extraTools) ? extraTools : [])
     .map(t => String(t || '').trim())
     .filter(t => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(t) && !ARRAY_BUILTINS.has(t)))]
@@ -2391,6 +2391,8 @@ export class LiveVerificationService {
 
     if (usePvGateway) {
       const resolvedTopology = environmentToVerifyTopology(environment, resolvedHosts)
+      // Runtime only. Probe directories are not an executable search path.
+      if (resolvedTopology.nodes.array) resolvedTopology.nodes.array.ssh.exec_path_append = ARRAY_MCP_BIN
       let pvSession = null
       let lastCleanupCount = 0
       try {
@@ -2561,6 +2563,7 @@ export class LiveVerificationService {
       }
       const capture = output.capture()
       const run = () => this.ssh.exec(alias, command, timeoutMs, {
+        arrayMcp: target === 'array',
         capture,
         guard: false,
         host: resolvedHosts[target] || null,

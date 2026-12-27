@@ -6,6 +6,7 @@ import ssh2 from 'ssh2'
 
 const { Client } = ssh2
 const OUTPUT_LIMIT = 2 * 1024 * 1024
+export const ARRAY_MCP_BIN = '/OSM/bin'
 
 function splitShellClauses(text) {
   const s = String(text ?? '')
@@ -296,7 +297,7 @@ export class PangeaSshRuntime {
     }
   }
 
-  async exec(alias, command, timeoutMs = 60_000, { capture = null, guard = false, host = null, signal = null, session = null } = {}) {
+  async exec(alias, command, timeoutMs = 60_000, { capture = null, guard = false, host = null, signal = null, session = null, arrayMcp = false } = {}) {
     if (guard) {
       const check = checkDangerousCommand(command)
       if (check.blocked) {
@@ -338,7 +339,10 @@ export class PangeaSshRuntime {
         try { activeStream?.close() } catch {}
         finish({ success: false, exit_code: null, timed_out: true, error: 'timeout' })
       }, timeoutMs)
-      client.exec(command, (error, stream) => {
+      // SSH reuses the connection, not the shell. Keep the original command
+      // for checks and receipts, and set PATH on each array MCP exec channel.
+      const remoteCommand = arrayMcp ? `export PATH="\${PATH:+$PATH:}${ARRAY_MCP_BIN}"\n${command}` : command
+      client.exec(remoteCommand, (error, stream) => {
         if (settled) { try { stream?.close() } catch {}; return }
         if (error) return finish({ success: false, exit_code: null, timed_out: false, error: error.message })
         activeStream = stream

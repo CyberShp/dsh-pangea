@@ -48,6 +48,7 @@ export function createSshMcpGateway(ctx, environments, ssh, verification) {
       const check = checkRuntimeNetworkIsolation(command, nodes[target], allMgmtIps)
       if (check.blocked) return { blocked: true, error: check.reason }
       const result = await ssh.exec(endpointAlias(grant.environment.id, target), command, Math.min(timeout ?? 30000, 30000), {
+        arrayMcp: target === 'array',
         guard: true, host: endpointHost(current[target]), signal,
       })
       const { success, exit_code, timed_out, blocked, duration_ms, stdout, stderr } = result

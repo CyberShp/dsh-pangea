@@ -30,6 +30,7 @@ import { environmentRouteHandler, liveVerificationRouteHandler } from '../src/in
 
 const { Server } = ssh2
 const execFileAsync = promisify(execFile)
+const arrayExecPrefix = 'export PATH="${PATH:+$PATH:}/OSM/bin"\n'
 
 async function startMockSshServer({ username = 'tester', password = 'secret', onExec, onShell }) {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
@@ -449,7 +450,7 @@ test('SSH gateway enforces maxGatewayCalls (HTTP 429) while host finally cleanup
   const done = await waitTerminal(service, dataRoot, started.id)
   assert.equal(done.status, 'completed', done.error)
   assert.equal(done.cleanup.status, 'ok')
-  assert.ok(execLog.includes('echo CLEANUP_OK'), 'host cleanup must still execute after worker hits gateway cap')
+  assert.ok(execLog.includes(arrayExecPrefix + 'echo CLEANUP_OK'), 'host cleanup must still execute after worker hits gateway cap')
 })
 
 test('Full route hydration from FaultInjectionService + frozen run context + tool_reference_files + sync-back + run-candidates', async t => {
@@ -853,7 +854,7 @@ test('Batch A regressions: pgrep self-match (L1), grep exit 2 (L5), env lock & h
   const liveDone = await waitTerminal(service, dataRoot, liveTask.id)
   assert.equal(liveDone.status, 'completed', liveDone.error)
   assert.equal(liveDone.cleanup.status, 'ok')
-  assert.ok(execLog.includes('echo SNAPSHOT_CLEANUP_OK'), 'finally cleanup must succeed using snapshotted SSH host')
+  assert.ok(execLog.includes(arrayExecPrefix + 'echo SNAPSHOT_CLEANUP_OK'), 'finally cleanup must succeed using snapshotted SSH host')
 
   // L12: lock must be released if start() throws after acquireLocks()
   const env2 = await envStore.save({
@@ -963,7 +964,7 @@ test('Batch C regressions: L10 safety-belt rules, L9 --cmd-file verbatim deliver
   assert.equal(done.status, 'completed', done.error)
   assert.equal(done.gateway_calls_used, 2)
   // L9: verbatim command delivered without shell expansion
-  assert.ok(receivedCommands.includes(verbatimCmd), 'exec --cmd-file must deliver exact command text')
+  assert.ok(receivedCommands.includes(arrayExecPrefix + verbatimCmd), 'exec --cmd-file must preserve the exact command after PATH setup')
   // L7: preflight + 2 worker execs + post_check all reused ONE SSH connection
   assert.equal(sshConnections, 1, `expected 1 reused SSH connection, got ${sshConnections}`)
 })
@@ -1664,7 +1665,7 @@ test('Batch register-cleanup --items-file registers multiple cleanups in one cal
   const executedCleanups = []
   const arraySsh = await startMockSshServer({
     onExec: (cmd, stream) => {
-      if (cmd.startsWith('echo BATCH_CLEAN_')) executedCleanups.push(cmd)
+      if (cmd.includes('echo BATCH_CLEAN_')) executedCleanups.push(cmd)
       stream.write(cmd.includes('PANGEA_PREFLIGHT_OK') ? 'PANGEA_PREFLIGHT_OK\n' : 'ok\n')
       stream.exit(0)
       stream.end()
@@ -1740,7 +1741,7 @@ test('Batch register-cleanup --items-file registers multiple cleanups in one cal
       'echo BATCH_CLEAN_3',
       'echo BATCH_CLEAN_2',
       'echo BATCH_CLEAN_1',
-    ], `${label}: cleanups must execute in LIFO reverse order`)
+    ].map(cmd => arrayExecPrefix + cmd), `${label}: each reverse cleanup needs its own PATH`)
     await service.dispose()
   }
 })
