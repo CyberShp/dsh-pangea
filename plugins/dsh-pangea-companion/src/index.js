@@ -63,6 +63,7 @@ import { FaultInjectionService } from './fault-injection.js'
 import { rebaseInjection } from './fault-injection-rebase.js'
 import { injectionChanges, injectionPipeline, rollbackProgress } from './fault-injection-workbench.js'
 import { activitySnapshot, verificationReceipts, verificationArchiveScene } from './verification-activity.js'
+import { readVerificationOutput } from './verification-output-reader.js'
 import { singleVerificationScope, verificationSource } from './single-verification.js'
 import { summarizeRunVerifications } from './fault-injection-summary.js'
 import { createInjectionGenerator } from './fault-injection-agent.js'
@@ -701,6 +702,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       const dataRoot = await resolveRoot({ cwd, dataRoot: dataRootParam })
       const view = url.searchParams.get('view')
       const verifyId = url.searchParams.get('verify_id')
+      if (view === 'output') return json(res, 200, await readVerificationOutput(dataRoot, url.searchParams))
       if (view === 'receipts') {
         if (!verifyId) return json(res, 400, { status: 'error', error: '缺少 verify_id' })
         const { task, transcript } = await service.get(dataRoot, verifyId)

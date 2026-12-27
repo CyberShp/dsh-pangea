@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder'
 import { readFile, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
@@ -114,7 +115,7 @@ function expandHome(value) {
 }
 
 function append(current, chunk) {
-  const next = current + chunk.toString('utf8')
+  const next = current + chunk
   return next.length > OUTPUT_LIMIT ? next.slice(next.length - OUTPUT_LIMIT) : next
 }
 
@@ -200,6 +201,33 @@ async function connect(alias, environments) {
   return connectHost(await resolvedHost(alias, environments))
 }
 
+// Archive bytes verbatim and decode across SSH packet boundaries for the
+// bounded text returned to callers. Ignore late data after timeout / close.
+function collect(stream, target, capture, afterOutput) {
+  const finish = []
+  let closed = false
+  for (const [field, source] of [['stdout', stream], ['stderr', stream.stderr]]) {
+    if (!source) continue
+    const decoder = new StringDecoder('utf8')
+    source.on('data', chunk => {
+      if (closed) return
+      capture?.(field, chunk, source)
+      const text = typeof chunk === 'string' ? chunk : decoder.write(chunk)
+      const before = target[field].length
+      target[field] = append(target[field], text)
+      if (field === 'stdout') afterOutput?.(before + text.length - target[field].length)
+    })
+    finish.push(() => { target[field] = append(target[field], decoder.end()) })
+  }
+  return () => {
+    if (closed) return
+    // ssh2 can close stdout while its separate stderr stream is backpressured.
+    if (stream.stderr?.isPaused?.()) while (stream.stderr.read() !== null) {}
+    closed = true
+    for (const end of finish) end()
+  }
+}
+
 function stripAnsi(value) {
   return value.replace(/[\u001b\u009b][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\d\/#&.:=?%@~_]+)*)?\u0007)|(?:(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g, '')
 }
@@ -268,7 +296,7 @@ export class PangeaSshRuntime {
     }
   }
 
-  async exec(alias, command, timeoutMs = 60_000, { guard = false, host = null, signal = null, session = null } = {}) {
+  async exec(alias, command, timeoutMs = 60_000, { capture = null, guard = false, host = null, signal = null, session = null } = {}) {
     if (guard) {
       const check = checkDangerousCommand(command)
       if (check.blocked) {
@@ -282,8 +310,8 @@ export class PangeaSshRuntime {
     const ownedClient = !session
     const client = session ? await session.getClient() : await (host ? connectHost(host, signal) : connect(alias, this.environments))
     return await new Promise((resolve) => {
-      let stdout = ''
-      let stderr = ''
+      const output = { stdout: '', stderr: '' }
+      let finishOutput
       let settled = false
       let activeStream = null
       let timer
@@ -293,7 +321,8 @@ export class PangeaSshRuntime {
         clearTimeout(timer)
         if (onAbort) signal?.removeEventListener('abort', onAbort)
         if (ownedClient) { try { client.end() } catch {} }
-        resolve({ ...value, stdout, stderr, duration_ms: Date.now() - started })
+        finishOutput?.()
+        resolve({ ...value, ...output, duration_ms: Date.now() - started })
       }
       const onAbort = signal ? () => {
         try { activeStream?.signal('TERM') } catch {}
@@ -313,15 +342,14 @@ export class PangeaSshRuntime {
         if (settled) { try { stream?.close() } catch {}; return }
         if (error) return finish({ success: false, exit_code: null, timed_out: false, error: error.message })
         activeStream = stream
-        stream.on('data', chunk => { stdout = append(stdout, chunk) })
-        stream.stderr.on('data', chunk => { stderr = append(stderr, chunk) })
+        finishOutput = collect(stream, output, capture)
         stream.once('close', code => finish({ success: code === 0, exit_code: code, timed_out: false }))
         stream.once('error', streamError => finish({ success: false, exit_code: null, timed_out: false, error: streamError.message }))
       })
     })
   }
 
-  async start(alias, command, { ownerId = null, guard = false, host = null, terminalInterrupt = false } = {}) {
+  async start(alias, command, { capture = null, ownerId = null, guard = false, host = null, terminalInterrupt = false } = {}) {
     if (guard) {
       const check = checkDangerousCommand(command)
       if (check.blocked) throw new Error(check.reason)
@@ -338,9 +366,9 @@ export class PangeaSshRuntime {
         let complete
         const done = new Promise(doneResolve => { complete = doneResolve })
         const job = { job_id: jobId, owner_id: ownerId, alias, client, stream, terminalInterrupt, stdout: '', stderr: '', running: true, exit_code: null, error: undefined, started_at: new Date().toISOString(), done }
-        stream.on('data', chunk => { job.stdout = append(job.stdout, chunk) })
-        stream.stderr.on('data', chunk => { job.stderr = append(job.stderr, chunk) })
+        const finishOutput = collect(stream, job, capture)
         stream.once('close', code => {
+          finishOutput()
           job.running = false
           job.exit_code = code
           job.ended_at = new Date().toISOString()
@@ -348,6 +376,7 @@ export class PangeaSshRuntime {
           complete()
         })
         stream.once('error', streamError => {
+          finishOutput()
           job.error = streamError.message
           job.running = false
           job.ended_at = new Date().toISOString()
@@ -408,7 +437,7 @@ export class PangeaSshRuntime {
     return this.snapshot(job)
   }
 
-  async interactive(alias, exchanges, { guard = false, host = null, signal = null, session = null } = {}) {
+  async interactive(alias, exchanges, { capture = null, guard = false, host = null, signal = null, session = null } = {}) {
     if (guard) {
       for (const exchange of exchanges || []) {
         const check = checkDangerousCommand(exchange?.send)
@@ -424,7 +453,8 @@ export class PangeaSshRuntime {
     const ownedClient = !session
     const client = session ? await session.getClient() : await (host ? connectHost(host) : connect(alias, this.environments))
     return await new Promise((resolve) => {
-      let transcript = ''
+      const output = { stdout: '', stderr: '' }
+      let finishOutput
       let settled = false
       let pending
       let activeStream = null
@@ -435,7 +465,8 @@ export class PangeaSshRuntime {
         if (onAbort) signal?.removeEventListener('abort', onAbort)
         try { pending?.reject(new Error('interactive session closed')) } catch {}
         if (ownedClient) { try { client.end() } catch {} }
-        resolve({ ...value, stdout: transcript, stderr: '', duration_ms: Date.now() - started })
+        finishOutput?.()
+        resolve({ ...value, ...output, duration_ms: Date.now() - started })
       }
       const onAbort = signal ? () => {
         try { activeStream?.close() } catch {}
@@ -449,9 +480,9 @@ export class PangeaSshRuntime {
         if (settled) { try { stream?.close() } catch {}; return }
         if (error) return finish({ success: false, exit_code: null, error: error.message })
         activeStream = stream
-        stream.on('data', chunk => {
-          transcript = append(transcript, chunk)
-          if (pending && pending.pattern.test(stripAnsi(transcript.slice(pending.offset)))) {
+        finishOutput = collect(stream, output, capture, discarded => {
+          if (pending) pending.offset = Math.max(0, pending.offset - discarded)
+          if (pending && pending.pattern.test(stripAnsi(output.stdout.slice(pending.offset)))) {
             clearTimeout(pending.timer)
             const resolvePending = pending.resolve
             pending = undefined
@@ -463,7 +494,7 @@ export class PangeaSshRuntime {
         try {
           for (const exchange of exchanges) {
             const pattern = new RegExp(exchange.expect, 'm')
-            const offset = transcript.length
+            const offset = output.stdout.length
             if (exchange.send != null) stream.write(`${exchange.send}\n`)
             await new Promise((resolveExchange, rejectExchange) => {
               const timer = setTimeout(() => {

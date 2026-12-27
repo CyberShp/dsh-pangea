@@ -1,5 +1,5 @@
 import { receiptLocation, verificationScene } from './verification-scene-data.js'
-import { checks, knownCommand, receiptOperation } from './verification-operations.js'
+import { checks, knownCommand, receiptOperation, probeSummary } from './verification-operations.js'
 import { isVerifiedExecution, latestBuildVerifications } from './fault-injection-candidates.js'
 
 // Shared by the narrow on-demand route and the already loaded detail views.
@@ -48,6 +48,7 @@ function receipt(entry) {
   const id = entry.command_id
   const command_id = typeof id === 'string' && /^[\w.-]{1,40}$/.test(id) && !sensitive.test(id) ? id : ''
   return { at: entry.at, target: entry.target, command, command_id,
+    checks: entry.phase === 'preflight' ? probeSummary(entry.command) : '',
     ...(Number.isFinite(entry.duration_ms) && entry.duration_ms >= 0 ? { duration_ms: entry.duration_ms } : {}),
     state: failed ? 'failed' : entry.success === true || status ? 'done' : 'info',
     message: receiptOperation(entry) || (entry.kind === 'exec' && checks.get(knownCommand(command))) || kinds[entry.kind] || '操作回执', status,
@@ -247,6 +248,7 @@ function activityRow(kind, index, item) {
       item.conflict_line > 0 ? { conflict_line: item.conflict_line } : {}),
     ...(['composing', 'pushing'].includes(item.phase) && kind !== 'live' ? { phase: item.phase } : {}),
     ...(source ? { file: true } : {}), ...(preview ? { preview } : {}),
+    ...(kind === 'live' && index === 0 && item.checks ? { checks: brief(item.checks) } : {}),
     ...(kind === 'live' && ['host', 'array'].includes(item.target) ? { target: item.target } : {}),
     ...(kind === 'live' && item.command_id && /^[\w.-]{1,40}$/.test(item.command_id) && !sensitive.test(item.command_id) ? { command_id: item.command_id } : {}),
     ...(kind === 'live' && Number.isFinite(item.duration_ms) && item.duration_ms >= 0 ? { duration_ms: item.duration_ms } : {}),

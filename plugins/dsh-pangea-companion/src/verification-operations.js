@@ -3,9 +3,10 @@ const programs = new Set([
   'diagsh', 'diagnose_usr', 'anytest', 'iscsiadm', 'multipath', 'blockdev', 'nvme', 'lsblk', 'lsscsi',
   'mount', 'umount', 'findmnt', 'df', 'du', 'ip', 'ping', 'ss', 'ethtool', 'hostname',
   'uname', 'ls', 'cat', 'tail', 'head', 'stat', 'grep', 'find', 'dmesg', 'journalctl',
-  'systemctl', 'pidof', 'ps', 'pgrep', 'sha256sum', 'fio', 'dd',
+  'iostat', 'systemctl', 'pidof', 'ps', 'pgrep', 'sha256sum', 'fio', 'dd',
 ])
 export const checks = new Map([
+  ['iostat', '查看设备 I/O 统计'], ['nvme list-subsys', '检查 NVMe 路径'], ['anytest sysshowport', '读取阵列物理端口'],
   ['multipath -ll', '检查多路径状态'], ['blockdev --getsize64', '读取卷容量'],
   ['lsblk', '读取块设备列表'], ['lsscsi', '列出 SCSI 设备'], ['nvme list', '列出 NVMe 设备'],
   ['iscsiadm -m session', '查看 iSCSI 会话'], ['findmnt', '查看挂载点'], ['df', '检查磁盘空间'],
@@ -40,9 +41,24 @@ export function receiptOperation({ phase, kind, command }) {
     if (command.startsWith('sha256sum -- ')) return '核对程序摘要'
   }
   if (phase === 'cleanup') {
+    if (kind === 'bg-read') return '读取后台任务最终回显'
     if (kind === 'http') return '执行 HTTP 恢复操作'
     if (knownCommand(command) === 'umount') return '卸载文件系统'
     return '执行已登记的恢复操作'
   }
   return ''
+}
+
+// Describe only checks present in the generated script. These are not separate
+// receipts and do not imply that a conditional command returned successfully.
+export function probeSummary(command) {
+  if (typeof command !== 'string' || !command.startsWith('echo PANGEA_PREFLIGHT_OK;')) return ''
+  const parts = [
+    'SSH 连通性', command.includes('ip -o route') && '路由',
+    command.includes('ip -o addr') && 'IP 地址', command.includes('ip -br link') && '网卡状态',
+    command.includes('NIC_HW:') && '槽位映射', command.includes('anytest show port') && '阵列端口',
+    command.includes('anytest sysshowport') && '物理链路', command.includes('PROC:') && '进程',
+    command.includes('TOOL_PATH:') && '工具路径',
+  ]
+  return parts.filter(Boolean).join('、')
 }

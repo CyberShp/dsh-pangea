@@ -539,6 +539,9 @@ const SHOW_VERIFY_EXPERT_UI = true
 
 function receiptBody(h, entry) {
   return h('div', null,
+    entry.full_output && h('small', null, Object.values(entry.full_output).some(item => item.state === 'stored')
+      ? '这里显示回显摘要。可在执行工作台的「命令记录」中按回执编号查看已保存的全文。'
+      : '完整回显未能保存，仅保留以下摘要。'),
     entry.error ? h('div', { className: 'pangea-lv-banner danger' }, entry.error) : null,
     [entry.command, entry.stdout, entry.stderr, entry.body].map((value, i) => value
       ? h('pre', { key: i, className: 'pangea-lv-pre', style: i === 2 ? { color: '#9c2330' } : null },

@@ -49,6 +49,12 @@ function deskTest(name, run) {
       const kind = pathname.endsWith('/live-verification') ? 'live' : 'injection'
       if (view === (kind === 'live' ? 'summary' : 'overview')) return Response.json({ tasks: data[kind].map(summary) })
       const task = data[kind].find(row => kind === 'live' ? row.id === verify_id : row.id === task_id && row.run_id === run_id)
+      if (view === 'output' && task && kind === 'live') {
+        const row = task.transcript.find(item => item.command_id === searchParams.get('command_id'))
+        assert.ok(row)
+        return Response.json({ status: 'ok', id: task.id, run_id: task.run_id, command_id: row.command_id,
+          command: row.command || '', stdout: row.stdout || '', stderr: row.stderr || '', body: '', more: {} })
+      }
       if (view === 'receipts' && task && kind === 'live') return Response.json({
         status: 'ok', id: task.id, run_id: task.run_id, receipts: verificationReceipts(task, task.transcript),
       })
@@ -294,7 +300,7 @@ deskTest('核验单独订阅，长列表按需读，跳转异常并只读回放�
   async ({ data, requests, click, find, output, mount, advance }) => {
     const task = {
       id: 'lv-one', run_id: 'run-one', mode: 'case', name: '预检', status: 'completed',
-      transcript: Array.from({ length: 41 }, (_, i) => receipt(i + 1, 'df', i !== 1 ? {} : {
+      transcript: Array.from({ length: 61 }, (_, i) => receipt(i + 1, 'df', i !== 1 ? {} : {
         success: false, exit_code: 2, stderr: 'failure from the first batch', target: 'array',
       })),
     }
@@ -305,11 +311,11 @@ deskTest('核验单独订阅，长列表按需读，跳转异常并只读回放�
     assert.equal(find('[role=tab][aria-selected=true]').textContent, '执行现场')
     assert.ok(requests.every(r => !r.url.includes('fault-injection') && !r.url.includes('receipts')))
     await click('[role=tab]', '命令记录')
-    assert.match(find('.vr-tools').textContent, /41 条回执/)
-    assert.ok(find('.vr-list').querySelectorAll('button').length <= 6)
-    assert.match(output(), /cmd-41/)
+    assert.match(find('.vr-tools').textContent, /61 条回执/)
+    assert.equal(find('.vr-list').querySelectorAll('button').length, 50)
+    assert.match(output(), /cmd-61/)
     await click('.vr-pages button', '下一页')
-    assert.doesNotMatch(output(), /cmd-41/)
+    assert.doesNotMatch(output(), /cmd-61/)
     await click('[role=tab]', '异常定位')
     assert.match(output(), /first batch/)
     await click('.vr-link')
@@ -397,8 +403,92 @@ deskTest('同一毫秒读取两个端口，回执先后到达不会把已固定�
   assert.match(output(), /eth0/)
   task.activity = [active('control')]
   await tick()
-  assert.match(output(), /历史快照.*eth0/)
+  assert.match(output(), /eth0.*历史快照/)
   await click('.ed-follow')
-  assert.match(output(), /等待回执.*eth1/)
+  assert.match(output(), /eth1.*等待回执/)
   assert.equal(find('.vs-line[data-focus=true]').dataset.role, 'control')
 })
+
+deskTest('预检展示实际检查项，进入执行后保留原始回显并区分等待与本步回执',
+  async ({ data, mount, tick, find, output }) => {
+    const command = 'echo PANGEA_PREFLIGHT_OK; ip -o route show default; ip -br link show'
+    const task = {
+      id: 'lv-one', run_id: 'run-one', mode: 'case', status: 'preflight', execution_stage: 'preflight',
+      transcript: [receipt(1, command, { phase: 'preflight', stdout: 'eth0 UP\neth1 DOWN' })],
+    }
+    data.live.push(task)
+    await mount()
+    assert.match(output(), /检查项.*SSH 连通性、路由、网卡状态/)
+    assert.doesNotMatch(output(), /槽位映射/)
+    assert.equal(find('pre[aria-label=命令]').textContent, command)
+    assert.equal(find('pre[aria-label=回显]').textContent, 'eth0 UP\neth1 DOWN')
+    Object.assign(task, { status: 'running', execution_stage: 'running', progress: { stage: 'running' } })
+    await tick()
+    assert.match(find('.vc-wait').textContent, /尚未收到业务命令回执/)
+    assert.equal(find('[data-receipt=cmd-1] pre[aria-label=回显]').textContent, 'eth0 UP\neth1 DOWN')
+    task.transcript.push(receipt(2, 'nvme list-subsys', { stdout: 'nvme0 live' }))
+    await tick()
+    assert.equal(find('[data-receipt=cmd-2] pre[aria-label=回显]').textContent, 'nvme0 live')
+    assert.match(find('.vc-wait').textContent, /下一项操作/)
+  })
+
+deskTest('现场初始展示最近 50 项，滚动暂停跟随，分批补历史并回到最新',
+  async ({ data, mount, tick, find, click, act, requests }) => {
+    const task = {
+      id: 'lv-one', run_id: 'run-one', mode: 'case', status: 'running', execution_stage: 'running',
+      transcript: Array.from({ length: 238 }, (_, i) => receipt(i + 1, 'df', { stdout: 'output ' + (i + 1) })),
+    }
+    data.live.push(task)
+    await mount()
+    const count = () => find('.vc-content').querySelectorAll('[data-receipt]').length
+    const reads = () => requests.filter(r => r.url.includes('view=receipts')).length
+    assert.equal(count(), 50)
+    assert.equal(find('[data-receipt]').dataset.receipt, 'cmd-189')
+    assert.equal(reads(), 0)
+    await act(async () => find('.vc-scroll').dispatchEvent(new window.WheelEvent('wheel', { deltaY: -120, bubbles: true })))
+    task.transcript.push(receipt(239, 'lsblk', { stdout: 'new result' }))
+    await tick()
+    assert.equal(find('[data-receipt=cmd-239]'), null)
+    assert.match(find('.ed-follow').textContent, /1 条新记录/)
+    for (const n of [100, 150, 200, 238]) {
+      await click('.vc-scroll .vc-more')
+      assert.equal(count(), n)
+      assert.equal(reads(), n > 200 ? 1 : 0)
+    }
+    assert.equal(find('.vc-scroll .vc-more'), null)
+    assert.equal(find('[data-receipt]').dataset.receipt, 'cmd-1')
+    await click('.vc-list button', '检查磁盘空间')
+    assert.match(find('.ed-output').textContent, /output 1\D/)
+    await click('.ed-follow')
+    assert.equal(count(), 50)
+    assert.equal(find('[data-receipt=cmd-239] pre[aria-label=回显]').textContent, 'new result')
+    await click('.vc-expand')
+    assert.equal(find('.vc-console').dataset.wide, 'true')
+    await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' })))
+    assert.equal(find('.vc-console').dataset.wide, 'false')
+  })
+
+deskTest('回放只追加已播放的回执，向上滚动暂停，回退不预取后面的回显',
+  async ({ data, mount, find, click, act, requests, advance }) => {
+    data.live.push({
+      id: 'lv-one', run_id: 'run-one', mode: 'case', status: 'completed',
+      transcript: [receipt(1, 'df'), receipt(2, 'stat', { stdout: 'second result' }), receipt(3, 'lsblk')],
+    })
+    await mount()
+    const before = requests.length
+    await click('[role=tab]', '命令回放')
+    assert.equal(find('[data-receipt=cmd-2]'), null)
+    assert.ok(!requests.slice(before).some(r => r.url.includes('command_id=cmd-2')))
+    await click('.vr-transport button', '下一条')
+    assert.ok(find('[data-receipt=cmd-1]'))
+    assert.match(find('[data-receipt=cmd-2]').textContent, /second result/)
+    await click('.vr-play')
+    await act(async () => find('.vc-scroll').dispatchEvent(new window.WheelEvent('wheel', { deltaY: -100, bubbles: true })))
+    await advance(5000)
+    assert.equal(find('.vr-play').textContent, '播放')
+    assert.equal(find('[data-receipt=cmd-3]'), null)
+    await click('.vr-transport button', '上一条')
+    assert.equal(find('[data-receipt=cmd-2]'), null)
+    assert.equal(find('.vc-scroll').querySelectorAll('article').length, 1)
+    assert.ok(requests.every(r => r.method === 'GET'))
+  })

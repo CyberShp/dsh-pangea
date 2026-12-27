@@ -202,34 +202,6 @@ function phaseList(h, trace, selected, pin, setPin) {
     }))
 }
 
-function Inspection({ React, trace, pin, setPin, onManage, onReplay, visible }) {
-  const h = React.createElement
-  const { logs, current, stale, fault, model, kind } = trace
-  const previous = pin && logs.find(row => row.key === pin.key)
-  const selected = previous || pin || trace.firstError || current
-  const tracking = !pin
-  const freeze = () => {
-    if (tracking && selected) setPin(selected)
-  }
-  const action = pin ? '回到当前' : trace.firstError ? '固定回执' : fault ? '保留首错' : trace.running ? '跟随最新' : '最新记录'
-  return h('section', { className: 'ed-inspect', 'aria-label': '执行现场' },
-    h('header', { className: 'ed-subhead' },
-      h('h3', null, trace.firstError && !pin ? trace.scene?.windowed ? '近期异常回执' : '首条异常回执' : '操作详情'),
-      model.step && h('span', { className: 'ed-step' }, '用例第 ' + model.step.join(' / ') + ' 步'),
-      h('div', { className: 'ed-actions' },
-        pin && fault && selected?.key !== fault.key && h('span', { className: 'ed-attention' }, '有异常'),
-        onReplay && selected?.command_id && selected.state !== 'running' && h('button', {
-          className: 'vs-replay-at', type: 'button', onClick: () => onReplay(selected.command_id) }, '从这条回放'),
-        (pin || current) && h('button', { className: 'ed-follow', type: 'button', 'aria-pressed': tracking,
-          title: pin ? '继续跟随任务' : '固定当前记录', onClick: () => pin ? setPin(null) : freeze() },
-        graphic(h, pin ? 'follow' : 'pin', 14), action),
-        onManage && trace.task.status !== 'unreadable' && h('button', { className: 'ed-manage', type: 'button',
-          onClick: () => onManage(trace.task) }, kind === 'live' ? '管理核验' : '管理打桩', deskIcon(h, 'next', 14)))),
-    h('div', { className: 'ed-grid' },
-      phaseList(h, trace, selected, pin, setPin),
-      evidence(React, trace, selected, Boolean(pin && !previous) || !visible)))
-}
-
 export function createExecutionDesk(React) {
   const h = React.createElement
   function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage, onEnvironment, onOpenBuild, onOpenLiveVerification }) {
@@ -262,8 +234,6 @@ export function createExecutionDesk(React) {
     const resume = () => { setPin(null); setTab('scene') }
     const warning = data.errors[kind] || (read?.error && types[kind] + '操作记录同步中断')
     const count = rows.filter(active).length
-    const scene = onReplay => trace && h(Inspection, { React, key: item.key, trace, visible, onReplay,
-      pin: pin?.scope === item.key ? pin.row : null, setPin, onManage: kind === 'injection' ? onManage : null })
     return h('div', { className: 'ed-main' + (kind === 'injection' ? ' iw-main' : ''), 'data-testid': 'execution-desk' },
       h('style', null, deskStyle),
       h('div', { className: 'ed-inner' },
@@ -279,7 +249,7 @@ export function createExecutionDesk(React) {
           taskRow(React, trace, resume, rows, chooseTask)),
         kind === 'live' ? h(VerificationTabs, { key: item?.key || 'empty', React, cwd, dataRoot, visible,
           reload, trace, tab, setTab, onManage, onEnvironment, resume, evidence, graphic, clock,
-          pin: pin?.scope === item?.key ? pin?.row : null, setPin, scene }) :
+          pin: pin?.scope === item?.key ? pin?.row : null, setPin, phaseList }) :
           trace && h(InjectionTabs, { key: item.key, React, trace, tab, setTab, cwd, dataRoot, visible, reload, onManage,
             onOpenBuild, onOpenLiveVerification, pin: pin?.scope === item.key ? pin.row : null, setPin,
             refresh: data.refresh, phaseList, evidence, graphic, clock }),

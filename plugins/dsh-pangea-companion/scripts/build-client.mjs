@@ -48,6 +48,8 @@ const SHARED = [
   ['__manualWiring', 'src/manual-wiring.js'],
   ['__manualDevices', 'src/manual-devices.js'],
   ['__verificationScene', 'src/verification-scene.js'],
+  ['__verificationOutput', 'src/verification-output.js'],
+  ['__verificationConsole', 'src/verification-console.js'],
   ['__verificationTabs', 'src/verification-tabs.js'],
   ['__injectionStyle', 'src/injection-style.js'],
   ['__injectionVersions', 'src/injection-versions.js'],

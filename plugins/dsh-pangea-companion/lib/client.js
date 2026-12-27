@@ -2854,9 +2854,10 @@ window.__ModuleLoader__.load({
       'diagsh', 'diagnose_usr', 'anytest', 'iscsiadm', 'multipath', 'blockdev', 'nvme', 'lsblk', 'lsscsi',
       'mount', 'umount', 'findmnt', 'df', 'du', 'ip', 'ping', 'ss', 'ethtool', 'hostname',
       'uname', 'ls', 'cat', 'tail', 'head', 'stat', 'grep', 'find', 'dmesg', 'journalctl',
-      'systemctl', 'pidof', 'ps', 'pgrep', 'sha256sum', 'fio', 'dd',
+      'iostat', 'systemctl', 'pidof', 'ps', 'pgrep', 'sha256sum', 'fio', 'dd',
     ])
     const checks = new Map([
+      ['iostat', '查看设备 I/O 统计'], ['nvme list-subsys', '检查 NVMe 路径'], ['anytest sysshowport', '读取阵列物理端口'],
       ['multipath -ll', '检查多路径状态'], ['blockdev --getsize64', '读取卷容量'],
       ['lsblk', '读取块设备列表'], ['lsscsi', '列出 SCSI 设备'], ['nvme list', '列出 NVMe 设备'],
       ['iscsiadm -m session', '查看 iSCSI 会话'], ['findmnt', '查看挂载点'], ['df', '检查磁盘空间'],
@@ -2891,6 +2892,7 @@ window.__ModuleLoader__.load({
         if (command.startsWith('sha256sum -- ')) return '核对程序摘要'
       }
       if (phase === 'cleanup') {
+        if (kind === 'bg-read') return '读取后台任务最终回显'
         if (kind === 'http') return '执行 HTTP 恢复操作'
         if (knownCommand(command) === 'umount') return '卸载文件系统'
         return '执行已登记的恢复操作'
@@ -2898,7 +2900,21 @@ window.__ModuleLoader__.load({
       return ''
     }
 
-    return { checks, knownCommand, receiptOperation }
+    // Describe only checks present in the generated script. These are not separate
+    // receipts and do not imply that a conditional command returned successfully.
+    function probeSummary(command) {
+      if (typeof command !== 'string' || !command.startsWith('echo PANGEA_PREFLIGHT_OK;')) return ''
+      const parts = [
+        'SSH 连通性', command.includes('ip -o route') && '路由',
+        command.includes('ip -o addr') && 'IP 地址', command.includes('ip -br link') && '网卡状态',
+        command.includes('NIC_HW:') && '槽位映射', command.includes('anytest show port') && '阵列端口',
+        command.includes('anytest sysshowport') && '物理链路', command.includes('PROC:') && '进程',
+        command.includes('TOOL_PATH:') && '工具路径',
+      ]
+      return parts.filter(Boolean).join('、')
+    }
+
+    return { checks, knownCommand, receiptOperation, probeSummary }
     })()
 
     const __verificationSceneData = (() => {
@@ -3055,7 +3071,7 @@ window.__ModuleLoader__.load({
 
     const __verificationActivity = (() => {
     const { receiptLocation, verificationScene } = __verificationSceneData
-    const { checks, knownCommand, receiptOperation } = __verificationOperations
+    const { checks, knownCommand, receiptOperation, probeSummary } = __verificationOperations
     const { isVerifiedExecution, latestBuildVerifications } = __faultInjectionCandidates
     // Shared by the narrow on-demand route and the already loaded detail views.
     // Never send the raw transcript, stdout, whole files or generation prompts
@@ -3103,6 +3119,7 @@ window.__ModuleLoader__.load({
       const id = entry.command_id
       const command_id = typeof id === 'string' && /^[\w.-]{1,40}$/.test(id) && !sensitive.test(id) ? id : ''
       return { at: entry.at, target: entry.target, command, command_id,
+        checks: entry.phase === 'preflight' ? probeSummary(entry.command) : '',
         ...(Number.isFinite(entry.duration_ms) && entry.duration_ms >= 0 ? { duration_ms: entry.duration_ms } : {}),
         state: failed ? 'failed' : entry.success === true || status ? 'done' : 'info',
         message: receiptOperation(entry) || (entry.kind === 'exec' && checks.get(knownCommand(command))) || kinds[entry.kind] || '操作回执', status,
@@ -3302,6 +3319,7 @@ window.__ModuleLoader__.load({
           item.conflict_line > 0 ? { conflict_line: item.conflict_line } : {}),
         ...(['composing', 'pushing'].includes(item.phase) && kind !== 'live' ? { phase: item.phase } : {}),
         ...(source ? { file: true } : {}), ...(preview ? { preview } : {}),
+        ...(kind === 'live' && index === 0 && item.checks ? { checks: brief(item.checks) } : {}),
         ...(kind === 'live' && ['host', 'array'].includes(item.target) ? { target: item.target } : {}),
         ...(kind === 'live' && item.command_id && /^[\w.-]{1,40}$/.test(item.command_id) && !sensitive.test(item.command_id) ? { command_id: item.command_id } : {}),
         ...(kind === 'live' && Number.isFinite(item.duration_ms) && item.duration_ms >= 0 ? { duration_ms: item.duration_ms } : {}),
@@ -4679,7 +4697,7 @@ window.__ModuleLoader__.load({
       }, [id, runId])
       const feed = useFeed(React, { url, enabled, revision, select, identity: JSON.stringify([url, runId, running]),
         interval: running ? receiptDelay : once, error: '命令回执同步中断' })
-      return { rows: feed?.data?.rows || empty, scene: feed?.data?.scene, loading: enabled && !feed, error: feed?.error, refresh }
+      return { scope, foreground, rows: feed?.data?.rows || empty, scene: feed?.data?.scene, loading: enabled && !feed, error: feed?.error, refresh }
     }
 
     return { useDeskData, useDeskReceipts }
@@ -10544,29 +10562,6 @@ window.__ModuleLoader__.load({
       .ed-shell .ed-main .vr-archive .vr-tools { margin:10px 0 }
       .ed-shell .ed-main .vs-observed { padding-top:4px }
       .ed-shell .ed-main .vs-observed > b { font-size:12px; color:#6e817e }
-      @container ed (min-width:920px) {
-        .ed-shell .ed-main .vr-content :is(.vs-live,.vr-replay):has(.vs-scene) {
-          display:grid; grid-template-columns:minmax(0,1.72fr) minmax(318px,1fr);
-          align-items:start; gap:11px 18px; padding-top:15px
-        }
-        .ed-shell .ed-main .vs-live:has(.vs-scene) :is(.ed-inspect,.ed-grid) { display:contents }
-        .ed-shell .ed-main :is(.vs-live,.vr-replay):has(.vs-scene) .vs-scene { grid-area:1 / 1; margin:0 }
-        .ed-shell .ed-main :is(.vs-live,.vr-replay):has(.vs-scene) .vt-flow { grid-area:2 / 1; margin:0; align-self:stretch }
-        .ed-shell .ed-main :is(.vs-live,.vr-replay):has(.vs-scene) :is(.ed-subhead,.vr-tools) {
-          grid-area:1 / 2; margin:0; min-height:28px; flex-wrap:nowrap; gap:7px; align-self:start
-        }
-        .ed-shell .ed-main :is(.vs-live,.vr-replay):has(.vs-scene) .ed-output {
-          grid-area:1 / 2 / 3 / 3; align-self:stretch; margin:39px 0 0; min-height:210px
-        }
-        .ed-shell .ed-main :is(.vs-live,.vr-replay):has(.vs-scene) :is(.ed-stages,.vr-transport) { grid-area:3 / 1 / 4 / 3; margin:2px 0 }
-        .ed-shell .ed-main .vs-live:has(.vs-scene) .ed-stages { grid-template-columns:repeat(5,minmax(0,1fr)); gap:6px; padding:8px 0 0; border-top:1px solid var(--vd-line) }
-        .ed-shell .ed-main .vs-live:has(.vs-scene) button.ed-stage { padding-inline:8px; gap:7px; font-size:13px; height:38px }
-        .ed-shell .ed-main .vs-live:has(.vs-scene) button.ed-stage:after { display:none }
-        .ed-shell .ed-main :is(.vs-live,.vr-replay) .ed-body { padding-block:12px }
-        .ed-shell .ed-main :is(.vs-live,.vr-replay) .ed-action { gap:5px }
-        .ed-shell .ed-main :is(.vs-live,.vr-replay) .ed-foot { padding-bottom:12px }
-        .ed-shell .ed-main .vs-live:has(.vs-scene):not(:has(.vt-flow)) .vs-scene { grid-row:1 / 3; align-self:stretch; display:grid; align-content:center }
-      }
       .ed-shell .ed-main .ed-actions button.vs-replay-at { color:var(--ed-green); font-size:12px; white-space:nowrap }
       @media (max-height:795px) {
         @container ed (min-width:920px) {
@@ -10582,7 +10577,6 @@ window.__ModuleLoader__.load({
           .ed-shell .ed-main .ed-inner:has(.vr-workspace) .ed-tasks { --ed-h:66px }
           .ed-shell .ed-main .ed-inner:has(.ed-tasks):not(:has(>.ed-warn)) .vr-bar { padding-right:154px; margin-top:4px }
           .ed-shell .ed-main .vr-bar .vr-tabs button { height:44px }
-          .ed-shell .ed-main .vr-content :is(.vs-live,.vr-replay):has(.vs-scene) { padding-top:12px }
         }
       }
       @media (prefers-reduced-motion:no-preference) {
@@ -10614,19 +10608,493 @@ window.__ModuleLoader__.load({
     return { VerificationScene, VerificationFacts, sceneStyle }
     })()
 
+    const __verificationOutput = (() => {
+    // Queue/scene data contains only safe summaries. Fetch the selected receipt's
+    // display text separately and never send a command to the execution gateway.
+    const labels = { command: '命令', stderr: '错误输出', stdout: '回显', body: '响应正文' }
+    const pageBudget = 256 * 1024
+
+    async function readReceipt({ url, id, run, command }, signal, field, offset) {
+      const query = field ? url + '&' + new URLSearchParams({ field, offset }) : url
+      const response = await fetch(query, { signal, cache: 'no-store' })
+      if (!response.ok) throw Object.assign(new Error('output unavailable'), { status: response.status })
+      const data = await response.json()
+      signal.throwIfAborted()
+      if (data.status !== 'ok' || data.id !== id || (data.run_id ?? '') !== run ||
+          data.command_id !== command || data.field !== field) throw new Error('receipt mismatch')
+      if (field) {
+        if (typeof data.text !== 'string' || (data.next !== null && (!Number.isSafeInteger(data.next) || data.next <= offset))) {
+          throw new Error('invalid output page')
+        }
+      } else if (!Object.keys(labels).every(key => typeof data[key] === 'string')) {
+        throw new Error('invalid output preview')
+      }
+      return data
+    }
+
+    function Field({ React, source, preview, field, active, failed, onInspect }) {
+      const h = React.createElement
+      const command = field === 'command'
+      const label = labels[field]
+      const more = preview.more?.[field] === true
+      const ref = React.useRef(null)
+      const request = React.useRef(null)
+      const [clipped, setClipped] = React.useState(false)
+      const [open, setOpen] = React.useState(false)
+      const [page, setPage] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+      const [message, setMessage] = React.useState('')
+      const value = preview[field]
+
+      // Three rendered lines, including wrapped single-line commands. CSS handles
+      // the clipping; the raw text used for clipboard writes is never reflowed.
+      React.useLayoutEffect(() => {
+        if (!command || more || open) return
+        const node = ref.current
+        const lines = value.split(/\r\n?|\n/).length
+        const measure = () => setClipped(node.scrollHeight > node.clientHeight + 1 || lines > 3)
+        measure()
+        if (typeof ResizeObserver === 'undefined') return
+        const observer = new ResizeObserver(measure)
+        observer.observe(node)
+        return () => observer.disconnect()
+      }, [command, more, open, value])
+
+      function cancel() {
+        request.current?.abort()
+        request.current = null
+        setBusy(false)
+      }
+
+      async function load(action) {
+        if (!active || request.current) return
+        const controller = new AbortController()
+        const { signal } = controller
+        request.current = controller
+        setBusy(true)
+        setMessage('')
+        const copy = action === 'copy'
+        let writing = false
+        try {
+          // Previews can contain an ellipsis and a tail. Never concatenate a
+          // preview with full pages. Offsets are server cursors, not JS lengths.
+          let next = page ? page.next : more ? 0 : null
+          const first = next
+          let redacted = page?.redacted || preview.redacted
+          const parts = [page?.text ?? (more ? '' : value)]
+          while (next !== null) {
+            const part = await readReceipt(source, signal, field, next)
+            if (part.partial && !preview.partial) throw new Error('incomplete output')
+            redacted ||= part.redacted
+            parts.push(part.text)
+            next = part.next
+            if (!copy && (action === 'error' || (next != null && next - first >= pageBudget))) break
+          }
+          signal.throwIfAborted()
+          const text = parts.join('')
+          if (copy) {
+            writing = true
+            await navigator.clipboard.writeText(text)
+            if (!signal.aborted) setMessage(redacted ? '已复制脱敏内容' : '已复制')
+          } else {
+            setPage({ text, next, redacted })
+            setOpen(true)
+          }
+        } catch {
+          if (!signal.aborted) setMessage(writing ? '复制失败，可手动选中复制' : '读取失败，请重试')
+        } finally {
+          if (request.current === controller) {
+            request.current = null
+            setBusy(false)
+          }
+        }
+      }
+
+      const showError = failed && field === 'stderr' && more
+      React.useEffect(() => {
+        if (!active) { setBusy(false); return }
+        if (showError && !page && !message) void load('error')
+        return () => {
+          request.current?.abort()
+          request.current = null
+        }
+      }, [active, showError])
+
+      const button = (title, action, attrs) => h('button', {
+        type: 'button', disabled: !active, onClick: () => { onInspect?.(); action() }, ...attrs,
+      }, title)
+      const partial = preview.partial && !command
+      const canExpand = more || clipped
+      return h('div', { className: 'vo-field', 'data-field': field },
+        h('div', { className: 'vo-tools' },
+          h('span', null, label),
+          open && page.redacted && !preview.redacted && h('span', null, '敏感内容已隐藏'),
+          message && h('span', { role: 'status' }, message),
+          busy ? button('取消读取', cancel) : h(React.Fragment, null,
+            canExpand && button(open ? '收起' + label : '展开' + (partial ? '已存' : '完整') + label,
+              () => open ? setOpen(false) : page ? setOpen(true) : void load('open'), { 'aria-expanded': open }),
+            button('复制' + (partial ? '已存' : '') + label, () => void load('copy')))),
+        h('pre', { ref, 'data-folded': command && !open, 'aria-label': label }, open ? page.text : value),
+        open && page.next !== null && !busy && button('继续加载' + label, () => void load('next')))
+    }
+
+    function Receipt({ React, source, row, active, onInspect }) {
+      const h = React.createElement
+      const box = React.useRef(null)
+      const [preview, setPreview] = React.useState(null)
+      const [error, setError] = React.useState('')
+      React.useEffect(() => {
+        if (!active || preview || error) return
+        const controller = new AbortController()
+        const { signal } = controller
+        const read = () => readReceipt(source, signal).then(data => {
+          if (!signal.aborted) setPreview(data)
+        }).catch(reason => {
+          if (!signal.aborted) setError(reason.status === 403 ? '本条回执的访问受限' :
+            reason.status === 404 ? '未找到本条回执' : '本条命令与回显读取失败')
+        })
+        let observer
+        if (typeof IntersectionObserver === 'undefined') void read()
+        else {
+          observer = new IntersectionObserver(entries => {
+            if (!entries.some(entry => entry.isIntersecting) || signal.aborted) return
+            observer.disconnect()
+            void read()
+          })
+          observer.observe(box.current)
+        }
+        return () => { observer?.disconnect(); controller.abort() }
+      }, [active, preview, error])
+
+      const fields = preview && Object.keys(labels).filter(key => preview[key] || preview.more?.[key])
+      return h('div', { ref: box, className: 'vo-result' },
+        !preview && row.subject && h('code', null, row.subject),
+        error ? h('div', { className: 'vo-tools' }, error,
+          h('button', { type: 'button', disabled: !active, onClick: () => { onInspect?.(); setError('') } }, '重试')) :
+        !preview ? h('span', null, active ? '正在读取回显…' : '回显加载已暂停') : h(React.Fragment, null,
+          preview.notice || preview.partial ? h('div', { className: 'vo-warning' }, preview.notice || '仅保存了部分回显') : null,
+          preview.redacted && h('div', null, '敏感内容已隐藏'),
+          fields.map(field => h(Field, { key: field, React, source, field, preview, active, failed: row.state === 'failed', onInspect })),
+          !fields.some(field => field !== 'command') && !preview.partial && !row.error && h('div', null, '无回显')))
+    }
+
+    function VerificationOutput({ React, row, task, scope = '', active = true, onInspect }) {
+      const command = row.command_id
+      const id = task?.id
+      if (!command || !id || row.state === 'running') return null
+      const run = task.run_id ?? ''
+      const url = '/api/pangea-companion/live-verification?' + scope + new URLSearchParams({
+        view: 'output', verify_id: id, command_id: command, run_id: run,
+      })
+      // Reusing a list slot for another task must clear previously expanded text
+      // synchronously, including between runs with the same receipt numbers.
+      return React.createElement(Receipt, {
+        key: url, React, source: { url, id, run, command }, row, active, onInspect,
+      })
+    }
+
+    const outputStyle = `
+      .ed-shell .ed-main .vo-result { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:5px; font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; color:#b1c9c2; overflow-wrap:anywhere }
+      .ed-shell .ed-main .vo-result .vo-field { min-width:0 }
+      .ed-shell .ed-main .vo-result .vo-tools { display:flex; gap:3px 9px; align-items:center; flex-wrap:wrap; min-height:24px }
+      .ed-shell .ed-main .vo-result .vo-tools>span:first-child { margin-right:auto }
+      .ed-shell .ed-main .vo-result button { font:inherit; min-height:24px; padding:2px 6px; color:#ade2d2; background:transparent }
+      .ed-shell .ed-main .vo-result button:hover { color:#f0fff9; background:#31514b }
+      .ed-shell .ed-main .vo-result :is(pre,code) { margin:0; padding:2px 0; width:100%; min-width:0; max-height:none; text-align:left; color:#e1eeeb; background:none; border:none; box-shadow:none; font:13px/1.55 var(--ed-mono,monospace); tab-size:4; user-select:text }
+      .ed-shell .ed-main .vo-result pre { overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; scrollbar-color:#668c83 transparent; white-space:pre; overflow-wrap:normal }
+      .ed-shell .ed-main .vo-result :is(code,[data-field=command] pre) { white-space:pre-wrap; overflow-wrap:anywhere; color:#b4eedb }
+      .ed-shell .ed-main .vo-result pre[data-folded=true] { max-height:calc(4.65em + 4px); box-sizing:border-box; overflow:hidden }
+      .ed-shell .ed-main .vo-result :is(.vo-warning,[data-field=stderr] pre) { color:#ffc0af }
+    `
+
+    return { VerificationOutput, outputStyle }
+    })()
+
+    const __verificationConsole = (() => {
+    const { VerificationOutput, outputStyle } = __verificationOutput
+    const { deskIcon } = __verificationWorkspaceUi
+    const { Elapsed } = __verificationMotion
+    const size = 50
+    const names = { running: '执行中', failed: '失败', stopped: '已停止', done: '已完成', info: '记录', issue: '未达预期' }
+    const join = (...items) => items.filter(Boolean).join(' · ')
+    const button = (h, label, onClick, attrs) => h('button', { type: 'button', onClick, ...attrs }, label)
+
+    function Entry({ React, trace, row, clock, selected, archived, active, scope, onInspect }) {
+      const h = React.createElement
+      const waiting = row.state === 'running' && !archived && !trace.stale
+      const status = archived ? '历史快照' : trace.stale ? '上次同步' : waiting && row.target ? '等待回执' : names[row.state]
+      const port = row.query_path && trace.scene?.paths.find(path => path.role === row.query_path)?.wires
+        .flatMap(wire => [wire.a, wire.b]).find(end => end.kind === row.target)?.port
+      const step = row.case_step
+      const showOutput = row.command_id && row.state !== 'running'
+      return h('article', { className: 'vc-entry' + (selected ? ' ed-output' : ''), 'data-state': row.state,
+        'aria-current': selected, 'data-receipt': showOutput ? row.command_id : undefined },
+        h('header', null,
+          row.at && h('time', { dateTime: row.at, title: row.at }, clock(row.at)),
+          row.context && h('b', { 'data-device': row.target }, join(row.context, row.controller, port)),
+          h('strong', null, row.message),
+          h('span', { className: 'vc-status' }, status, waiting && row.at && h(Elapsed, { key: row.at, React, at: row.at }))),
+        waiting && selected && trace.stepAction && h('div', { className: 'ed-purpose' }, trace.stepAction),
+        row.checks && h('div', { className: 'ed-purpose' }, '检查项　', row.checks),
+        row.error && h('div', { className: 'vc-error' }, row.error),
+        showOutput ? h(VerificationOutput, { React, row, scope, task: trace.task, active, onInspect })
+          : row.subject && h('code', null, row.subject),
+        step && h('div', { className: 'vs-step' },
+          h('b', null, '第 ' + step.index + ' 步 · ' + step.action),
+          step.expected && h('div', null, '预期　', step.expected),
+          step.observed && h('div', null, '实测　', step.observed)),
+        h('footer', null, join(row.label, row.note)))
+    }
+
+    // Never attach a previous response to the next case step. A pending marker
+    // only establishes that a request is in progress, not what it will return.
+    function waitingText(trace) {
+      if (!trace.running || trace.stale || trace.fault || trace.task.cancelling ||
+          trace.logs.some(row => row.state === 'running')) return ''
+      if (trace.model.cursor === 2) {
+        return trace.logs.some(row => row.command_id && row.stage === 2)
+          ? '等待执行器上报下一项操作或用例结果' : '已进入执行阶段，尚未收到业务命令回执'
+      }
+      return trace.model.message || '等待执行器上报具体操作…'
+    }
+
+    function reveal(list, selected, alignTop) {
+      if (!list || !selected) return
+      const box = list.getBoundingClientRect()
+      const row = selected.getBoundingClientRect()
+      if (alignTop || row.top < box.top) list.scrollTop += row.top - box.top
+      else if (row.bottom > box.bottom) list.scrollTop += row.bottom - box.bottom
+      if (row.left < box.left) list.scrollLeft += row.left - box.left
+      else if (row.right > box.right) list.scrollLeft += row.right - box.right
+    }
+
+    // Live and replay share the same bounded tail. Only transcript metadata is
+    // paged here. Each visible entry owns its own scoped, cancellable text read.
+    function VerificationConsole({ React, trace, clock, graphic, rows, selected, scope, active, pin, setPin,
+      mode, onReplay, onPause, older, side, transport, tools }) {
+      const h = React.createElement
+      const live = mode === 'live'
+      const replay = mode === 'replay'
+      const [wide, expand] = React.useState(false)
+      const [held, hold] = React.useState(null)
+      const [limit, show] = React.useState(size)
+      const log = React.useRef(null)
+      const content = React.useRef(null)
+      const list = React.useRef(null)
+      const anchor = React.useRef(null)
+      const userScroll = React.useRef(false)
+      const paused = React.useRef(false)
+      const current = selected?.key
+      const follow = !held && !pin
+      const waiting = live && !held && !pin && waitingText(trace)
+      const recent = held || rows
+      const first = recent.find(row => row.command_id && row.state !== 'running')
+      const cut = older?.rows?.length && first ? older.rows.findIndex(row => row.command_id === first.command_id) : 0
+      const source = cut > 0 ? older.rows.slice(0, cut).concat(recent) : recent
+      const cursor = source.findIndex(r => r.key === current)
+      // A jump to an earlier phase keeps the path back to the live tail.
+      const start = Math.max(0, Math.min(source.length - limit, cursor < 0 ? source.length : cursor))
+      const chunk = source.slice(start)
+      const lastSeen = held?.findLast(row => row.command_id && row.state !== 'running')
+      const previous = lastSeen ? rows.findIndex(r => r.key === lastSeen.key) : -1
+      const hasMore = start > 0 || !!older?.available
+      const newest = !pin && !held && !trace.fault && (!trace.firstError || selected !== trace.firstError)
+      const pause = () => {
+        paused.current = true
+        if (live && !held) hold(rows)
+        if (!live) onPause()
+      }
+      function resume() {
+        paused.current = userScroll.current = false
+        hold(null)
+        show(size)
+        if (pin) setPin(null)
+        else if (follow) setPin(selected || rows.at(-1))
+      }
+      function earlier() {
+        if (!hasMore || older?.loading || anchor.current) return
+        pause()
+        const first = content.current?.querySelector('article')
+        anchor.current = first && { node: first, y: first.getBoundingClientRect().top, key: chunk[0]?.key }
+        show(chunk.length + size)
+        if (start < size && older?.available) older.request()
+      }
+      React.useLayoutEffect(() => {
+        if (anchor.current && !older?.loading && (anchor.current.key !== chunk[0]?.key || !hasMore || older?.error)) {
+          const { node, y } = anchor.current
+          if (node.isConnected) log.current.scrollTop += node.getBoundingClientRect().top - y
+          anchor.current = null
+        }
+      })
+      React.useLayoutEffect(() => {
+        if (!live || !held || !pin) return
+        if (!source.some(r => r.key === pin.key)) hold(null)
+        else reveal(log.current, content.current?.querySelector('[aria-current=true]'), true)
+      }, [pin])
+      React.useLayoutEffect(() => {
+        if (held) return
+        userScroll.current = false
+        paused.current = !!pin
+        const pane = log.current
+        const target = content.current?.querySelector('[aria-current=true]')
+        const scroll = () => {
+          if (paused.current && !pin) return
+          if ((live && newest) || replay) pane.scrollTop = pane.scrollHeight
+          else reveal(pane, target, true)
+        }
+        scroll()
+        reveal(list.current, list.current?.querySelector('[aria-pressed=true]'))
+        if (typeof ResizeObserver === 'undefined' || pin || !active || !newest && !replay) return
+        const observer = new ResizeObserver(scroll)
+        observer.observe(content.current)
+        observer.observe(pane)
+        return () => observer.disconnect()
+      }, [current, held, pin, active, wide, replay, newest, waiting])
+      React.useEffect(() => {
+        if (!wide) return
+        const key = e => { if (e.key === 'Escape') { e.stopPropagation(); expand(false) } }
+        document.addEventListener('keydown', key, true)
+        return () => document.removeEventListener('keydown', key, true)
+      }, [wide])
+      function interact(event) {
+        userScroll.current = true
+        if (!live || event.deltaY < 0) pause()
+      }
+      function onScroll(e) {
+        if (!userScroll.current) return
+        const box = e.currentTarget
+        if (box.scrollTop + box.clientHeight < box.scrollHeight - 3) pause()
+        if (box.scrollTop < 24 && (live || replay)) earlier()
+      }
+      const chosen = chunk.find(row => row.key === current) || chunk.at(-1)
+      const amount = previous < 0 ? 0 : rows.slice(previous + 1).filter(r => r.command_id && r.state !== 'running').length
+      const back = pin || held
+      const intro = trace.stale ? '等待恢复同步' : trace.loading ? '正在读取操作记录…' :
+        trace.model.message || trace.task.outcome_summary || trace.model.title || '此任务没有操作记录'
+      const moreButton = hasMore && button(h, older?.loading ? '正在加载…' : older?.error ? '重试加载历史' : '加载更早记录', earlier,
+        { disabled: !!older?.loading, className: 'vc-more' })
+      const entry = row => {
+        const past = live && row.state === 'running' && !trace.logs.some(item => item.key === row.key)
+        return h(Entry, { React, key: row.key, row, trace, scope, clock, active,
+          selected: chosen?.key === row.key, archived: past, onInspect: pause })
+      }
+      return h('section', { className: 'vc-console ed-inspect', 'data-wide': wide, 'aria-label': replay ? '回放详情' : '操作详情' },
+        h('header', { className: 'ed-subhead' },
+          h('h3', null, '操作详情'),
+          live && trace.model.step && h('span', { className: 'ed-step' }, '用例第 ' + trace.model.step.join(' / ') + ' 步'),
+          h('div', { className: 'ed-actions' },
+            tools,
+            live && trace.fault && chosen?.key !== trace.fault.key && h('span', { className: 'ed-attention' }, '有异常'),
+            live && chosen?.command_id && chosen.state !== 'running' && button(h, '从这条回放', () => onReplay(chosen.command_id), { className: 'vs-replay-at' }),
+            live && (back || selected || rows.length > 0) && button(h, back ? join(amount > 0 && amount + ' 条新记录', pin ? '回到当前' : '回到最新') :
+              selected && selected === trace.firstError ? '固定异常回执' : trace.running ? '跟随最新' : '固定记录', resume,
+              { className: 'ed-follow', 'aria-pressed': follow, title: back ? '继续跟随任务' : '固定当前记录' }),
+            button(h, h(React.Fragment, null, deskIcon(h, 'fit', 16), wide ? '还原' : '放大'), () => expand(!wide),
+              { 'aria-pressed': wide, className: 'vc-expand', 'aria-label': wide ? '还原操作详情' : '放大操作详情' }))),
+        h('div', { className: 'vc-split' },
+          side || h('aside', { className: 'vc-list', ref: list, 'aria-label': '操作记录', onWheel: interact, onTouchStart: interact,
+            onPointerDown: e => { if (e.target === list.current) interact(e) }, onScroll },
+            moreButton,
+            chunk.map(row => h('button', { type: 'button', key: row.key, 'data-state': row.state,
+              'aria-pressed': row.key === chosen?.key, onClick: () => setPin(row), title: join(row.message, row.subject, row.note) },
+              graphic(h, row.state, 15), h('span', null, h('b', null, row.message || row.subject || row.label),
+                h('small', null, join(row.context || row.label, row.at && clock(row.at)))))),
+            !chunk.length && h('span', { className: 'ed-muted' }, '暂无操作记录')),
+          h('div', { className: 'vc-scroll', ref: log, tabIndex: 0, role: 'region', 'aria-label': '命令与回显',
+            onScroll, onWheel: interact, onTouchStart: interact, onPointerDown: e => {
+              if (e.target === log.current) interact(e)
+            }, onKeyDown: e => { if (['Home', 'End', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(e.key)) interact(e) } },
+            h('div', { ref: content, className: 'vc-content' },
+              moreButton,
+              chunk.map(entry),
+              !chunk.length && !waiting && h('div', { className: 'ed-output ed-placeholder', role: 'status' }, intro),
+              waiting && h('div', { className: 'vc-wait' + (!chunk.length ? ' ed-output' : ''), role: 'status' }, waiting)))),
+        transport)
+    }
+
+    const consoleStyle = outputStyle + `
+      .ed-shell .ed-main:has(.vr-workspace) .ed-inner { max-width:none; padding-inline:clamp(14px,2.5cqw,40px); min-height:100%; display:flex; flex-direction:column }
+      .ed-shell .ed-main :is(.vr-workspace,.vr-content,.vs-live,.vr-replay,.vr-archive,.vc-console) { min-width:0; display:flex; flex:1; flex-direction:column }
+      .ed-shell .ed-main .vr-content .vc-console .ed-subhead { margin:9px 0 10px; min-height:30px }
+      .ed-shell .ed-main .vc-console .ed-actions { gap:4px }
+      .ed-shell .ed-main .vc-console .vc-expand { color:var(--ed-green); font-weight:550 }
+      .ed-shell .ed-main .vc-console[data-wide=true] { position:fixed; z-index:100; inset:0; background:var(--vd-wash,#f7f9f8); padding:8px 16px 16px; overflow:auto }
+      .ed-shell .ed-main .vc-split { display:grid; grid-template-columns:minmax(196px,28fr) minmax(0,72fr); gap:14px; flex:1; min-height:320px; position:relative }
+      .ed-shell .ed-main .vc-console[data-wide=true] .vc-split { display:flex }
+      .ed-shell .ed-main .vc-console[data-wide=true] aside { display:none }
+      .ed-shell .ed-main .vc-split>aside,.ed-shell .ed-main .vc-scroll { min-width:0; height:0; min-height:100%; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; border-radius:11px; flex:1 }
+      .ed-shell .ed-main .vc-split>aside { border:1px solid var(--vd-line); padding:5px; background:#fff; scrollbar-color:#b5ccc5 transparent }
+      .ed-shell .ed-main .vc-scroll { background:#192927; color:#e7f1ef; scrollbar-color:#668c83 transparent; font-variant-numeric:tabular-nums; user-select:text }
+      .ed-shell .ed-main .vc-scroll:focus-visible { outline:2px solid #228971; outline-offset:2px }
+      .ed-shell .ed-main .vc-list>button:not(.vc-more) { display:flex; width:100%; text-align:left; justify-content:flex-start; padding:9px 10px; gap:9px; font-size:13px; color:#374e49 }
+      .ed-shell .ed-main .vc-list>button>span { display:grid; gap:3px; min-width:0 }
+      .ed-shell .ed-main .vc-list b { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; font-weight:530 }
+      .ed-shell .ed-main .vc-list small { color:#576b68; font-size:12px }
+      .ed-shell .ed-main .vc-list>button[aria-pressed=true] { background:#e1f0ea; color:#0d5143 }
+      .ed-shell .ed-main .vc-list>button[data-state=running] { color:var(--ed-green); font-weight:550 }
+      .ed-shell .ed-main .vc-list>button:is([data-state=issue],[data-state=failed]) { color:var(--ed-bad) }
+      .ed-shell .ed-main .vc-content :is(.vc-entry,.ed-output) { display:block; background:none; box-shadow:none; border-radius:0; border:0; margin:0; min-height:0; padding:13px 18px; overflow-wrap:anywhere }
+      .ed-shell .ed-main .vc-entry+.vc-entry { border-top:1px solid #354a46 }
+      .ed-shell .ed-main .vc-entry[aria-current=true] { box-shadow:inset 3px 0 #65cba8; background:#203632 }
+      .ed-shell .ed-main .vc-entry:is([data-state=failed],[data-state=issue]) { box-shadow:inset 3px 0 #f49a83 }
+      .ed-shell .ed-main .vc-entry header { display:flex; gap:4px 11px; flex-wrap:wrap; align-items:baseline; color:#acccc3; font-size:12px; margin:0 0 5px; padding:0; border:none; background:none }
+      .ed-shell .ed-main .vc-entry header strong { color:#eef7f4; font-weight:550; font-size:14px }
+      .ed-shell .ed-main .vc-entry header b { color:#83e0bd; font-weight:550 }
+      .ed-shell .ed-main .vc-entry header b[data-device=array] { color:#b3d2ff }
+      .ed-shell .ed-main .vc-entry .vc-status { display:flex; align-items:center; gap:7px; margin-left:auto }
+      .ed-shell .ed-main .vc-entry[data-state=running] .vc-status { color:#f5d596 }
+      .ed-shell .ed-main .vc-entry:is([data-state=failed],[data-state=issue]) .vc-status,.ed-shell .ed-main .vc-entry .vc-error { color:#ffb3a0 }
+      .ed-shell .ed-main .vc-entry footer { color:#a3bdb5; font-size:12px; padding:0; margin:5px 0 0; background:none; border:0 }
+      .ed-shell .ed-main .vc-entry>code { display:block; white-space:pre-wrap; font:13px/1.55 var(--ed-mono); color:#b4eedb }
+      .ed-shell .ed-main .vc-entry .vs-step { margin:7px 0 }
+      .ed-shell .ed-main .vc-wait { padding:14px 18px; font-size:13px; background:#233e38; color:#c4e1d9 }
+      .ed-shell .ed-main button.vc-more { width:100%; color:var(--ed-green); padding:8px; font-size:12px }
+      .ed-shell .ed-main .vc-scroll button.vc-more { background:#253e39; color:#c0e4da }
+      .ed-shell .ed-main .vc-scroll button.vc-more:hover { background:#35534d }
+      .ed-shell .ed-main .vs-live .ed-stages { grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px; margin-top:10px }
+      .ed-shell .ed-main .vs-live button.ed-stage { padding:5px 9px; gap:8px; font-size:13px; height:36px }
+      .ed-shell .ed-main .vs-live button.ed-stage:after { display:none }
+      .ed-shell .ed-main .vc-monitor { margin-top:9px; border-block:1px solid var(--vd-line); color:#47605b; font-size:13px }
+      .ed-shell .ed-main .vc-monitor>summary { padding:8px; cursor:pointer; user-select:none }
+      .ed-shell .ed-main .vc-monitor>summary:hover { color:var(--ed-green) }
+      .ed-shell .ed-main .vc-monitor>summary small { font-size:12px; margin-left:10px; color:var(--ed-quiet) }
+      .ed-shell .ed-main .vc-monitor>div { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(410px,100%),1fr)); gap:10px; align-items:start }
+      .ed-shell .ed-main .vc-monitor :is(.vt-flow,.vs-scene) { margin:0 0 8px }
+      .ed-shell .ed-main .vr-archive .vc-split .ed-log { overflow-wrap:anywhere; padding:10px 9px }
+      .ed-shell .ed-main .vr-archive .vr-pages { position:sticky; bottom:0; background:white; z-index:1 }
+      @container ed (max-width:920px) {
+        .ed-shell .ed-main .vs-live .ed-stage small { display:none }
+        .ed-shell .ed-main .vc-console .ed-actions { margin-left:auto }
+      }
+      @container ed (max-width:680px) {
+        .ed-shell .ed-main .vc-split { display:flex; flex-direction:column; gap:8px; min-height:360px }
+        .ed-shell .ed-main .vc-split>aside { min-height:0; height:auto; max-height:135px; flex:none }
+        .ed-shell .ed-main .vc-split>.vc-list { display:flex; flex-wrap:nowrap }
+        .ed-shell .ed-main .vc-list>button:not(.vc-more),.ed-shell .ed-main .vc-list>button.vc-more { flex:none; width:auto; max-width:200px }
+        .ed-shell .ed-main .vc-split .vc-scroll { min-height:230px; height:auto; flex:1 0 0 }
+        .ed-shell .ed-main .vs-live .ed-stages { display:flex; overflow:auto }
+        .ed-shell .ed-main .vs-live button.ed-stage { flex:none; font-size:12px; gap:5px }
+        .ed-shell .ed-main .vc-content :is(.vc-entry,.ed-output) { padding:12px }
+      }
+    `
+
+    return { VerificationConsole, consoleStyle }
+    })()
+
     const __verificationTabs = (() => {
     const { VerificationScene, VerificationFacts, sceneStyle } = __verificationScene
+    const { VerificationConsole, consoleStyle } = __verificationConsole
     const { VerificationTimeline, replayDelay } = __verificationTimeline
     const { useDeskReceipts } = __executionDeskData
     const { deskIcon } = __verificationWorkspaceUi
     const pages = { scene: '执行现场', commands: '命令记录', issues: '异常定位', replay: '命令回放' }
     const tabs = Object.keys(pages)
-    const pageSize = 6
+    const pageSize = 50
     const isFailure = row => row.state === 'failed' || row.state === 'issue'
     const empty = (h, message) => h('div', { className: 'vr-empty', role: 'status' }, message)
     const button = (h, label, onClick, attrs) => h('button', { type: 'button', onClick, ...attrs }, label)
 
-    function CommandList({ React, trace, records, issues, selectFrame, evidence, graphic, clock, selection, setSelection, jumpReceipt, archiveRows }) {
+    function CommandList({ React, trace, records, issues, selectFrame, scope, active, graphic, clock, selection, setSelection, jumpReceipt, archiveRows }) {
       const h = React.createElement
       const { query, target, key } = selection
       const change = patch => setSelection({ ...selection, ref: null, key: null, anchor: null, ...patch })
@@ -10663,8 +11131,9 @@ window.__ModuleLoader__.load({
         issues && h(VerificationFacts, { key: row?.key, React, trace, records: archiveRows, jump: jumpReceipt, row }),
         missing ? h('div', { className: 'ed-warn', role: 'status' }, '该回执缺失或编号重复，无法准确定位。', button(h, '查看全部', () => change({}))) :
         !count ? empty(h, issues ? '当前任务暂无已记录的异常' : '未找到匹配的命令') :
-          h('div', { className: 'ed-grid' },
-            h('div', null,
+          h(VerificationConsole, { React, trace, scope, active, clock, graphic, mode: 'archive', rows: [row], selected: row,
+            onPause: () => { if (!focus && !issues) jump(row) },
+            side: h('aside', { key: page, 'aria-label': issues ? '异常列表' : '命令列表' },
               h('div', { className: 'vr-list', role: 'group', 'aria-label': issues ? '异常记录' : '命令回执' },
                 rows.map(item => button(h, h(React.Fragment, null,
                   graphic(h, item.state, 15),
@@ -10675,10 +11144,10 @@ window.__ModuleLoader__.load({
                 button(h, '上一页', () => jump(ordered[(page - 1) * pageSize]), { disabled: !page }),
                 h('span', null, (page + 1) + ' / ' + end),
                 button(h, '下一页', () => jump(ordered[(page + 1) * pageSize]), { disabled: page === end - 1 }))),
-            evidence(React, trace, row, false)))
+          }))
     }
 
-    function Replay({ React, trace, records, frame, setFrame, visible, resume, evidence, onEnvironment, jumpReceipt }) {
+    function Replay({ React, trace, records, frame, setFrame, visible, resume, scope, active, graphic, clock, onEnvironment, jumpReceipt }) {
       const h = React.createElement
       const [playing, play] = React.useState(false)
       const [speed, setSpeed] = React.useState(1)
@@ -10720,10 +11189,11 @@ window.__ModuleLoader__.load({
           h('h3', null, '只读回放'),
           h('span', { role: 'status' }, isFailure(row) && !playing ? '已停在异常回执' : '按回执顺序播放'),
           button(h, '回到现场', resume, { className: 'vr-link' })),
-        h(VerificationScene, { React, trace, records: records.slice(0, position + 1), selected: row, replay: true,
-          onSelect: item => seek(item.index), jump: jumpReceipt, onEnvironment }),
-        h(VerificationTimeline, { React, records, compact: true, selected: row, onSelect: item => seek(item.index) }),
-        h('div', { className: 'vr-transport' },
+        h(Monitor, { React, trace, records, selected: row, visible, replay: true, onSelect: item => seek(item.index),
+          jump: jumpReceipt, onEnvironment }),
+        h(VerificationConsole, { React, trace, scope, active, graphic, clock, mode: 'replay',
+          rows: records.slice(0, position + 1), selected: row, setPin: item => seek(item.index), onPause: () => play(false),
+          transport: h('div', { className: 'vr-transport' },
           button(h, '上一条', () => seek(position - 1), { disabled: position === 0 }),
           button(h, playing ? '暂停' : position === last ? '重播' : '播放', toggle, { disabled: !last, className: 'vr-play' }),
           button(h, '下一条', () => seek(position + 1), { disabled: position === last }),
@@ -10737,11 +11207,51 @@ window.__ModuleLoader__.load({
           h('select', { value: speed, 'aria-label': '播放倍速', onChange: e => setSpeed(Number(e.target.value)) },
             [0.5, 1, 2, 5].map(rate => h('option', { key: rate, value: rate }, rate + '×'))),
           nextError > 0 && button(h, '下一处异常', () => seek(nextError), { className: 'vr-alert' })),
-        evidence(React, trace, row, false))
+        }))
+    }
+
+    function Monitor({ React, trace, records, selected, visible, replay, onSelect, jump, onEnvironment, pinned }) {
+      const h = React.createElement
+      const devices = Object.keys(trace.scene?.devices || {})
+      if (!records.length && !devices.length) return null
+      const seen = replay ? records.slice(0, selected.index + 1) : records
+      return h('details', { className: 'vc-monitor' },
+        h('summary', null, devices.length ? '组网与执行时序' : '执行时序',
+          h('small', null, !replay && trace.scene?.windowed ? '近期 ' : '', records.length + ' 条',
+            records.some(isFailure) && ' · ' + records.filter(isFailure).length + ' 条异常')),
+        h('div', null,
+          h(VerificationScene, { React, trace, records: seen, selected, pinned, onSelect, jump, onEnvironment, replay }),
+          h(VerificationTimeline, { React, records, selected, onSelect, compact: replay,
+            running: !replay && visible && trace.running, stale: trace.stale })))
+    }
+
+    function Live({ React, trace, pin, setPin, clock, graphic, visible, onEnvironment, phaseList, selectFrame, jumpReceipt, scope, active, cwd, dataRoot }) {
+      const h = React.createElement
+      const [history, request] = React.useState(false)
+      const archived = useDeskReceipts(React, { cwd, dataRoot, task: trace.task, visible, enabled: history, running: false })
+      const older = React.useMemo(() => ({
+        available: trace.scene?.windowed && (!history || archived.loading || !!archived.error),
+        loading: archived.loading, error: archived.error,
+        request: history ? archived.refresh : () => request(true),
+        rows: archived.rows.map((row, index) => ({ ...row, index, key: 'history-' + index, label: trace.model.labels[row.stage] })),
+      }), [history, trace.scene?.windowed, archived.rows, archived.loading, archived.error, archived.refresh])
+      const nearbyError = trace.firstError && trace.logs.slice(-pageSize).includes(trace.firstError)
+      const selected = pin ? trace.logs.find(r => r.key === pin.key) || pin : nearbyError ? trace.firstError : trace.current
+      const events = trace.logs.filter(row => row.command_id || row.state === 'running')
+      const linked = selected?.command_id || selected?.target ? selected : null
+      const rows = trace.logs.filter(row => !row.current || row === selected || row.key === pin?.key)
+      if (pin && !rows.some(row => row.key === pin.key)) rows.push(pin)
+      return h('div', { className: 'vs-live' },
+        phaseList(h, trace, selected, pin, setPin),
+        h(Monitor, { React, trace, records: events, selected: linked, pinned: !!pin, onSelect: setPin,
+          visible, onEnvironment, jump: jumpReceipt }),
+        h(VerificationConsole, { React, trace, scope, active, graphic, clock, rows, selected, mode: 'live',
+          pin, setPin, older, onReplay: selectFrame,
+          tools: !pin && trace.firstError && !nearbyError && button(h, '查看首次异常', () => setPin(trace.firstError)) }))
     }
 
     function VerificationTabs(props) {
-      const { React, trace, tab, setTab, cwd, dataRoot, visible, reload, onManage, scene } = props
+      const { React, trace, tab, setTab, cwd, dataRoot, visible, reload, onManage } = props
       const h = React.createElement
       const uid = React.useId()
       const [frame, setFrame] = React.useState(0)
@@ -10773,19 +11283,8 @@ window.__ModuleLoader__.load({
       }
       function panel() {
         if (!trace) return null
-        if (tab === 'scene') {
-          const { pin, setPin, onEnvironment } = props
-          const selected = pin ? trace.logs.find(r => r.key === pin.key) || pin : trace.firstError || trace.current
-          const events = trace.logs.filter(row => row.command_id || row.state === 'running')
-          const linked = selected?.command_id || selected?.target ? selected : null
-          return h('div', { className: 'vs-live' },
-            h(VerificationScene, { React, trace, records: events, selected: linked, pinned: !!pin, onSelect: setPin,
-              onEnvironment, jump: jumpReceipt }),
-            h(VerificationTimeline, { React, records: events, selected: linked, onSelect: setPin,
-              running: visible && trace.running, stale: trace.stale }),
-            trace.scene?.windowed && button(h, '仅显示近期记录 · 查看完整回放', () => selectFrame(0), { className: 'vs-more' }),
-            scene(selectFrame))
-        }
+        const consoleProps = { ...props, scope: archive.scope, active: archive.foreground, jumpReceipt, selectFrame }
+        if (tab === 'scene') return h(Live, consoleProps)
         if (archive.loading) return empty(h, '正在读取命令回执…')
         if (archive.error) return h('div', { className: 'ed-warn', role: 'alert' }, archive.error,
           button(h, '重新读取', archive.refresh))
@@ -10798,7 +11297,7 @@ window.__ModuleLoader__.load({
           const byId = typeof frame === 'string' && records.filter(row => row.command_id === frame)
           if (byId && byId.length !== 1) return h('div', { className: 'ed-warn', role: 'status' },
             '回执缺失或编号重复，无法准确定位。', button(h, '回到现场', props.resume))
-          return h(Replay, { ...props, trace: archivedTrace, records, frame: byId ? byId[0].index : frame, setFrame, jumpReceipt })
+          return h(Replay, { ...consoleProps, trace: archivedTrace, records, frame: byId ? byId[0].index : frame, setFrame, jumpReceipt })
         }
         // Keep stage failures that have no SSH receipt, such as a failed recovery
         // check, alongside command errors. Do not list the same receipt twice.
@@ -10813,12 +11312,12 @@ window.__ModuleLoader__.load({
           return { key: 'assessment-' + i + '-' + f.key, assessment: f, at: matched?.at, state: f.state, context: f.label, message: f.value,
             label: f.label, subject: f.key, error: f.detail, note: matched?.command_id || '', index: matched?.index }
         })
-        return h(CommandList, { ...props, trace: archivedTrace, issues, archiveRows: records, jumpReceipt,
+        return h(CommandList, { ...consoleProps, trace: archivedTrace, issues, archiveRows: records, jumpReceipt,
           records: issues ? problems.concat(additional, assessments) : records,
           selectFrame, selection: issues ? errors : commands, setSelection: issues ? setErrors : setCommands })
       }
       return h('div', { className: 'vr-workspace' },
-        h('style', null, tabStyle + sceneStyle),
+        h('style', null, tabStyle + sceneStyle + consoleStyle),
         h('div', { className: 'vr-bar' },
           h('div', { role: 'tablist', className: 'vr-tabs', 'aria-label': '真机核验工作台', onKeyDown: keyDown },
             tabs.map(name => h('button', { type: 'button', key: name, role: 'tab', 'aria-selected': tab === name,
@@ -11877,34 +12376,6 @@ window.__ModuleLoader__.load({
         }))
     }
 
-    function Inspection({ React, trace, pin, setPin, onManage, onReplay, visible }) {
-      const h = React.createElement
-      const { logs, current, stale, fault, model, kind } = trace
-      const previous = pin && logs.find(row => row.key === pin.key)
-      const selected = previous || pin || trace.firstError || current
-      const tracking = !pin
-      const freeze = () => {
-        if (tracking && selected) setPin(selected)
-      }
-      const action = pin ? '回到当前' : trace.firstError ? '固定回执' : fault ? '保留首错' : trace.running ? '跟随最新' : '最新记录'
-      return h('section', { className: 'ed-inspect', 'aria-label': '执行现场' },
-        h('header', { className: 'ed-subhead' },
-          h('h3', null, trace.firstError && !pin ? trace.scene?.windowed ? '近期异常回执' : '首条异常回执' : '操作详情'),
-          model.step && h('span', { className: 'ed-step' }, '用例第 ' + model.step.join(' / ') + ' 步'),
-          h('div', { className: 'ed-actions' },
-            pin && fault && selected?.key !== fault.key && h('span', { className: 'ed-attention' }, '有异常'),
-            onReplay && selected?.command_id && selected.state !== 'running' && h('button', {
-              className: 'vs-replay-at', type: 'button', onClick: () => onReplay(selected.command_id) }, '从这条回放'),
-            (pin || current) && h('button', { className: 'ed-follow', type: 'button', 'aria-pressed': tracking,
-              title: pin ? '继续跟随任务' : '固定当前记录', onClick: () => pin ? setPin(null) : freeze() },
-            graphic(h, pin ? 'follow' : 'pin', 14), action),
-            onManage && trace.task.status !== 'unreadable' && h('button', { className: 'ed-manage', type: 'button',
-              onClick: () => onManage(trace.task) }, kind === 'live' ? '管理核验' : '管理打桩', deskIcon(h, 'next', 14)))),
-        h('div', { className: 'ed-grid' },
-          phaseList(h, trace, selected, pin, setPin),
-          evidence(React, trace, selected, Boolean(pin && !previous) || !visible)))
-    }
-
     function createExecutionDesk(React) {
       const h = React.createElement
       function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage, onEnvironment, onOpenBuild, onOpenLiveVerification }) {
@@ -11937,8 +12408,6 @@ window.__ModuleLoader__.load({
         const resume = () => { setPin(null); setTab('scene') }
         const warning = data.errors[kind] || (read?.error && types[kind] + '操作记录同步中断')
         const count = rows.filter(active).length
-        const scene = onReplay => trace && h(Inspection, { React, key: item.key, trace, visible, onReplay,
-          pin: pin?.scope === item.key ? pin.row : null, setPin, onManage: kind === 'injection' ? onManage : null })
         return h('div', { className: 'ed-main' + (kind === 'injection' ? ' iw-main' : ''), 'data-testid': 'execution-desk' },
           h('style', null, deskStyle),
           h('div', { className: 'ed-inner' },
@@ -11954,7 +12423,7 @@ window.__ModuleLoader__.load({
               taskRow(React, trace, resume, rows, chooseTask)),
             kind === 'live' ? h(VerificationTabs, { key: item?.key || 'empty', React, cwd, dataRoot, visible,
               reload, trace, tab, setTab, onManage, onEnvironment, resume, evidence, graphic, clock,
-              pin: pin?.scope === item?.key ? pin?.row : null, setPin, scene }) :
+              pin: pin?.scope === item?.key ? pin?.row : null, setPin, phaseList }) :
               trace && h(InjectionTabs, { key: item.key, React, trace, tab, setTab, cwd, dataRoot, visible, reload, onManage,
                 onOpenBuild, onOpenLiveVerification, pin: pin?.scope === item.key ? pin.row : null, setPin,
                 refresh: data.refresh, phaseList, evidence, graphic, clock }),
@@ -16896,6 +17365,9 @@ window.__ModuleLoader__.load({
 
     function receiptBody(h, entry) {
       return h('div', null,
+        entry.full_output && h('small', null, Object.values(entry.full_output).some(item => item.state === 'stored')
+          ? '这里显示回显摘要。可在执行工作台的「命令记录」中按回执编号查看已保存的全文。'
+          : '完整回显未能保存，仅保留以下摘要。'),
         entry.error ? h('div', { className: 'pangea-lv-banner danger' }, entry.error) : null,
         [entry.command, entry.stdout, entry.stderr, entry.body].map((value, i) => value
           ? h('pre', { key: i, className: 'pangea-lv-pre', style: i === 2 ? { color: '#9c2330' } : null },

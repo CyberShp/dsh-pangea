@@ -1,16 +1,17 @@
 import { VerificationScene, VerificationFacts, sceneStyle } from './verification-scene.js'
+import { VerificationConsole, consoleStyle } from './verification-console.js'
 import { VerificationTimeline, replayDelay } from './verification-timeline.js'
 import { useDeskReceipts } from './execution-desk-data.js'
 import { deskIcon } from './verification-workspace-ui.js'
 
 const pages = { scene: '执行现场', commands: '命令记录', issues: '异常定位', replay: '命令回放' }
 const tabs = Object.keys(pages)
-const pageSize = 6
+const pageSize = 50
 const isFailure = row => row.state === 'failed' || row.state === 'issue'
 const empty = (h, message) => h('div', { className: 'vr-empty', role: 'status' }, message)
 const button = (h, label, onClick, attrs) => h('button', { type: 'button', onClick, ...attrs }, label)
 
-function CommandList({ React, trace, records, issues, selectFrame, evidence, graphic, clock, selection, setSelection, jumpReceipt, archiveRows }) {
+function CommandList({ React, trace, records, issues, selectFrame, scope, active, graphic, clock, selection, setSelection, jumpReceipt, archiveRows }) {
   const h = React.createElement
   const { query, target, key } = selection
   const change = patch => setSelection({ ...selection, ref: null, key: null, anchor: null, ...patch })
@@ -47,8 +48,9 @@ function CommandList({ React, trace, records, issues, selectFrame, evidence, gra
     issues && h(VerificationFacts, { key: row?.key, React, trace, records: archiveRows, jump: jumpReceipt, row }),
     missing ? h('div', { className: 'ed-warn', role: 'status' }, '该回执缺失或编号重复，无法准确定位。', button(h, '查看全部', () => change({}))) :
     !count ? empty(h, issues ? '当前任务暂无已记录的异常' : '未找到匹配的命令') :
-      h('div', { className: 'ed-grid' },
-        h('div', null,
+      h(VerificationConsole, { React, trace, scope, active, clock, graphic, mode: 'archive', rows: [row], selected: row,
+        onPause: () => { if (!focus && !issues) jump(row) },
+        side: h('aside', { key: page, 'aria-label': issues ? '异常列表' : '命令列表' },
           h('div', { className: 'vr-list', role: 'group', 'aria-label': issues ? '异常记录' : '命令回执' },
             rows.map(item => button(h, h(React.Fragment, null,
               graphic(h, item.state, 15),
@@ -59,10 +61,10 @@ function CommandList({ React, trace, records, issues, selectFrame, evidence, gra
             button(h, '上一页', () => jump(ordered[(page - 1) * pageSize]), { disabled: !page }),
             h('span', null, (page + 1) + ' / ' + end),
             button(h, '下一页', () => jump(ordered[(page + 1) * pageSize]), { disabled: page === end - 1 }))),
-        evidence(React, trace, row, false)))
+      }))
 }
 
-function Replay({ React, trace, records, frame, setFrame, visible, resume, evidence, onEnvironment, jumpReceipt }) {
+function Replay({ React, trace, records, frame, setFrame, visible, resume, scope, active, graphic, clock, onEnvironment, jumpReceipt }) {
   const h = React.createElement
   const [playing, play] = React.useState(false)
   const [speed, setSpeed] = React.useState(1)
@@ -104,10 +106,11 @@ function Replay({ React, trace, records, frame, setFrame, visible, resume, evide
       h('h3', null, '只读回放'),
       h('span', { role: 'status' }, isFailure(row) && !playing ? '已停在异常回执' : '按回执顺序播放'),
       button(h, '回到现场', resume, { className: 'vr-link' })),
-    h(VerificationScene, { React, trace, records: records.slice(0, position + 1), selected: row, replay: true,
-      onSelect: item => seek(item.index), jump: jumpReceipt, onEnvironment }),
-    h(VerificationTimeline, { React, records, compact: true, selected: row, onSelect: item => seek(item.index) }),
-    h('div', { className: 'vr-transport' },
+    h(Monitor, { React, trace, records, selected: row, visible, replay: true, onSelect: item => seek(item.index),
+      jump: jumpReceipt, onEnvironment }),
+    h(VerificationConsole, { React, trace, scope, active, graphic, clock, mode: 'replay',
+      rows: records.slice(0, position + 1), selected: row, setPin: item => seek(item.index), onPause: () => play(false),
+      transport: h('div', { className: 'vr-transport' },
       button(h, '上一条', () => seek(position - 1), { disabled: position === 0 }),
       button(h, playing ? '暂停' : position === last ? '重播' : '播放', toggle, { disabled: !last, className: 'vr-play' }),
       button(h, '下一条', () => seek(position + 1), { disabled: position === last }),
@@ -121,11 +124,51 @@ function Replay({ React, trace, records, frame, setFrame, visible, resume, evide
       h('select', { value: speed, 'aria-label': '播放倍速', onChange: e => setSpeed(Number(e.target.value)) },
         [0.5, 1, 2, 5].map(rate => h('option', { key: rate, value: rate }, rate + '×'))),
       nextError > 0 && button(h, '下一处异常', () => seek(nextError), { className: 'vr-alert' })),
-    evidence(React, trace, row, false))
+    }))
+}
+
+function Monitor({ React, trace, records, selected, visible, replay, onSelect, jump, onEnvironment, pinned }) {
+  const h = React.createElement
+  const devices = Object.keys(trace.scene?.devices || {})
+  if (!records.length && !devices.length) return null
+  const seen = replay ? records.slice(0, selected.index + 1) : records
+  return h('details', { className: 'vc-monitor' },
+    h('summary', null, devices.length ? '组网与执行时序' : '执行时序',
+      h('small', null, !replay && trace.scene?.windowed ? '近期 ' : '', records.length + ' 条',
+        records.some(isFailure) && ' · ' + records.filter(isFailure).length + ' 条异常')),
+    h('div', null,
+      h(VerificationScene, { React, trace, records: seen, selected, pinned, onSelect, jump, onEnvironment, replay }),
+      h(VerificationTimeline, { React, records, selected, onSelect, compact: replay,
+        running: !replay && visible && trace.running, stale: trace.stale })))
+}
+
+function Live({ React, trace, pin, setPin, clock, graphic, visible, onEnvironment, phaseList, selectFrame, jumpReceipt, scope, active, cwd, dataRoot }) {
+  const h = React.createElement
+  const [history, request] = React.useState(false)
+  const archived = useDeskReceipts(React, { cwd, dataRoot, task: trace.task, visible, enabled: history, running: false })
+  const older = React.useMemo(() => ({
+    available: trace.scene?.windowed && (!history || archived.loading || !!archived.error),
+    loading: archived.loading, error: archived.error,
+    request: history ? archived.refresh : () => request(true),
+    rows: archived.rows.map((row, index) => ({ ...row, index, key: 'history-' + index, label: trace.model.labels[row.stage] })),
+  }), [history, trace.scene?.windowed, archived.rows, archived.loading, archived.error, archived.refresh])
+  const nearbyError = trace.firstError && trace.logs.slice(-pageSize).includes(trace.firstError)
+  const selected = pin ? trace.logs.find(r => r.key === pin.key) || pin : nearbyError ? trace.firstError : trace.current
+  const events = trace.logs.filter(row => row.command_id || row.state === 'running')
+  const linked = selected?.command_id || selected?.target ? selected : null
+  const rows = trace.logs.filter(row => !row.current || row === selected || row.key === pin?.key)
+  if (pin && !rows.some(row => row.key === pin.key)) rows.push(pin)
+  return h('div', { className: 'vs-live' },
+    phaseList(h, trace, selected, pin, setPin),
+    h(Monitor, { React, trace, records: events, selected: linked, pinned: !!pin, onSelect: setPin,
+      visible, onEnvironment, jump: jumpReceipt }),
+    h(VerificationConsole, { React, trace, scope, active, graphic, clock, rows, selected, mode: 'live',
+      pin, setPin, older, onReplay: selectFrame,
+      tools: !pin && trace.firstError && !nearbyError && button(h, '查看首次异常', () => setPin(trace.firstError)) }))
 }
 
 export function VerificationTabs(props) {
-  const { React, trace, tab, setTab, cwd, dataRoot, visible, reload, onManage, scene } = props
+  const { React, trace, tab, setTab, cwd, dataRoot, visible, reload, onManage } = props
   const h = React.createElement
   const uid = React.useId()
   const [frame, setFrame] = React.useState(0)
@@ -157,19 +200,8 @@ export function VerificationTabs(props) {
   }
   function panel() {
     if (!trace) return null
-    if (tab === 'scene') {
-      const { pin, setPin, onEnvironment } = props
-      const selected = pin ? trace.logs.find(r => r.key === pin.key) || pin : trace.firstError || trace.current
-      const events = trace.logs.filter(row => row.command_id || row.state === 'running')
-      const linked = selected?.command_id || selected?.target ? selected : null
-      return h('div', { className: 'vs-live' },
-        h(VerificationScene, { React, trace, records: events, selected: linked, pinned: !!pin, onSelect: setPin,
-          onEnvironment, jump: jumpReceipt }),
-        h(VerificationTimeline, { React, records: events, selected: linked, onSelect: setPin,
-          running: visible && trace.running, stale: trace.stale }),
-        trace.scene?.windowed && button(h, '仅显示近期记录 · 查看完整回放', () => selectFrame(0), { className: 'vs-more' }),
-        scene(selectFrame))
-    }
+    const consoleProps = { ...props, scope: archive.scope, active: archive.foreground, jumpReceipt, selectFrame }
+    if (tab === 'scene') return h(Live, consoleProps)
     if (archive.loading) return empty(h, '正在读取命令回执…')
     if (archive.error) return h('div', { className: 'ed-warn', role: 'alert' }, archive.error,
       button(h, '重新读取', archive.refresh))
@@ -182,7 +214,7 @@ export function VerificationTabs(props) {
       const byId = typeof frame === 'string' && records.filter(row => row.command_id === frame)
       if (byId && byId.length !== 1) return h('div', { className: 'ed-warn', role: 'status' },
         '回执缺失或编号重复，无法准确定位。', button(h, '回到现场', props.resume))
-      return h(Replay, { ...props, trace: archivedTrace, records, frame: byId ? byId[0].index : frame, setFrame, jumpReceipt })
+      return h(Replay, { ...consoleProps, trace: archivedTrace, records, frame: byId ? byId[0].index : frame, setFrame, jumpReceipt })
     }
     // Keep stage failures that have no SSH receipt, such as a failed recovery
     // check, alongside command errors. Do not list the same receipt twice.
@@ -197,12 +229,12 @@ export function VerificationTabs(props) {
       return { key: 'assessment-' + i + '-' + f.key, assessment: f, at: matched?.at, state: f.state, context: f.label, message: f.value,
         label: f.label, subject: f.key, error: f.detail, note: matched?.command_id || '', index: matched?.index }
     })
-    return h(CommandList, { ...props, trace: archivedTrace, issues, archiveRows: records, jumpReceipt,
+    return h(CommandList, { ...consoleProps, trace: archivedTrace, issues, archiveRows: records, jumpReceipt,
       records: issues ? problems.concat(additional, assessments) : records,
       selectFrame, selection: issues ? errors : commands, setSelection: issues ? setErrors : setCommands })
   }
   return h('div', { className: 'vr-workspace' },
-    h('style', null, tabStyle + sceneStyle),
+    h('style', null, tabStyle + sceneStyle + consoleStyle),
     h('div', { className: 'vr-bar' },
       h('div', { role: 'tablist', className: 'vr-tabs', 'aria-label': '真机核验工作台', onKeyDown: keyDown },
         tabs.map(name => h('button', { type: 'button', key: name, role: 'tab', 'aria-selected': tab === name,

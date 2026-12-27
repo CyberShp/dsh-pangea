@@ -103,6 +103,7 @@ for (const gateway of ['legacy', 'unified CLI', 'unified MCP', 'unified without 
       assert.equal(item.target, 'host')
       assert.equal(item.state, 'running')
       assert.ok(item.message)
+      if (phase === 'preflight') assert.match(item.checks, /SSH 连通性.*IP 地址.*网卡状态/)
       assert.equal(new Date(item.at).toISOString(), item.at)
       assert.doesNotMatch(JSON.stringify(item), /PRIVATE|192\.0\.2|fixture/)
       assert.ok((await service.listSummaries(dataRoot)).every(row => !('activity' in row)))

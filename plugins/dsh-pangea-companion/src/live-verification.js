@@ -1,3 +1,4 @@
+import { OutputArchive } from './execution/output-archive.js'
 import { createServer } from 'node:http'
 import { BlockList, isIP } from 'node:net'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
@@ -19,6 +20,7 @@ import { networkScope, compareNetwork } from './live-network-check.js'
 import { checkDangerousCommand } from './execution/ssh.js'
 import { arrayBlockReason, followArrayReceipts } from './live-array-state.js'
 import { LiveActivity } from './live-activity.js'
+import { probeSummary } from './verification-operations.js'
 import {
   buildKnowledgeContextForLiveVerification,
   environmentToVerifyTopology,
@@ -1693,6 +1695,9 @@ export class LiveVerificationService {
   async readTranscript(dataRoot, verifyId, { recent = false } = {}) {
     try {
       const file = transcriptFile(dataRoot, verifyId)
+      const parse = line => {
+        try { return JSON.parse(line) } catch { return null }
+      }
       let text
       if (recent) {
         // Polling the compact inspector must not repeatedly load a long run's
@@ -1700,16 +1705,38 @@ export class LiveVerificationService {
         const handle = await open(file, 'r')
         try {
           const { size } = await handle.stat()
-          const buffer = Buffer.alloc(Math.min(size, 512 * 1024))
-          const start = size - buffer.length
-          const { bytesRead } = await handle.read(buffer, 0, buffer.length, start)
-          const first = start ? buffer.indexOf(10) : -1
-          text = start && first < 0 ? '' : buffer.toString('utf8', first + 1, bytesRead)
+          // One script can exceed the normal polling window. Read backwards
+          // until we have 50 complete JSONL rows. Join on a line boundary
+          // before decoding so a UTF-8 character can straddle two blocks.
+          const chunks = []
+          let start = size, lines = 0
+          while (start && lines <= 50) {
+            const block = Buffer.alloc(Math.min(start, 512 * 1024))
+            start -= block.length
+            let pos = 0
+            while (pos < block.length) {
+              const { bytesRead } = await handle.read(block, pos, block.length - pos, start + pos)
+              if (!bytesRead) throw new Error('读取期间核验记录已变化')
+              pos += bytesRead
+            }
+            chunks.push(block)
+            for (let n = block.indexOf(10); n >= 0 && lines <= 50; n = block.indexOf(10, n + 1)) lines++
+            if (start && lines > 1 && lines <= 50) {
+              // An older unnumbered legacy dump may precede the first
+              // receipt. Keep it out of polling, even for short runs.
+              const begin = block.indexOf(10) + 1
+              const end = block.indexOf(10, begin)
+              if (end >= 0) {
+                const first = parse(block.toString('utf8', begin, end))
+                if (first?.seq === 1 || /^cmd-0*1$/.test(first?.command_id)) break
+              }
+            }
+          }
+          const buffer = Buffer.concat(chunks.reverse())
+          text = buffer.toString('utf8', start ? buffer.indexOf(10) + 1 : 0)
         } finally { await handle.close() }
       } else text = await readFile(file, 'utf8')
-      return text.split(/\r?\n/).filter(Boolean).map(line => {
-        try { return JSON.parse(line) } catch { return null }
-      }).filter(Boolean)
+      return text.split(/\r?\n/).filter(Boolean).map(parse).filter(Boolean)
     } catch (error) {
       if (error?.code === 'ENOENT') return []
       throw error
@@ -2453,12 +2480,20 @@ export class LiveVerificationService {
       if (resolvedHosts.host) sshSessions.host = this.ssh.createSession(resolvedHosts.host)
       if (resolvedHosts.array) sshSessions.array = this.ssh.createSession(resolvedHosts.array)
     }
-    const appendTranscript = async entry => {
+    const output = new OutputArchive(tFile)
+    let transcriptChain = Promise.resolve()
+    const appendTranscript = async (entry, result, capture) => {
       seq += 1
       const commandId = `cmd-${String(seq).padStart(4, '0')}`
       validCommandIds.add(commandId)
       const signed = { command_id: commandId, seq, at: new Date().toISOString(), ...entry }
-      await appendFile(tFile, `${JSON.stringify(signed)}\n`, 'utf8')
+      const stored = output.save(signed, result, capture)
+      const writeOp = transcriptChain.then(async () => {
+        await stored
+        await appendFile(tFile, `${JSON.stringify(signed)}\n`, 'utf8')
+      })
+      transcriptChain = writeOp.catch(() => {})
+      await writeOp
       return signed
     }
 
@@ -2494,7 +2529,9 @@ export class LiveVerificationService {
           return { ...signed, success: false }
         }
       }
+      const capture = output.capture()
       const run = () => this.ssh.exec(alias, command, timeoutMs, {
+        capture,
         guard: false,
         host: resolvedHosts[target] || null,
         session: sshSessions[target] || null,
@@ -2508,7 +2545,7 @@ export class LiveVerificationService {
         stdout: truncateOutput(res.stdout),
         stderr: truncateOutput(res.stderr),
         ...(res.error ? { error: res.error } : {}),
-      })
+      }, res, capture)
       return { ...signed, success: res.success }
     }
 
@@ -2565,10 +2602,11 @@ export class LiveVerificationService {
               const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, blocked: true, code: isoCheck.code, exit_code: null, duration_ms: 0, stdout: '', stderr: '', error: isoCheck.reason })
               return respond(403, signed)
             }
+            const capture = output.capture()
             const job = await activity.gateway(route, body,
-              () => this.ssh.start(alias, cmd, { ownerId: record.id, guard: false, host: resolvedHosts[body.target] || null }))
+              () => this.ssh.start(alias, cmd, { capture, ownerId: record.id, guard: false, host: resolvedHosts[body.target] || null }))
             if (job.job_id) backgroundTargets.set(job.job_id, body.target)
-            const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, job_id: job.job_id, blocked: false, exit_code: job.exit_code, duration_ms: 0, stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) })
+            const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, job_id: job.job_id, blocked: false, exit_code: job.exit_code, duration_ms: 0, stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) }, job, capture)
             return respond(200, { ...job, command_id: signed.command_id })
           }
           if (route === '/bg-read' || route === '/bg-stop') {
@@ -2577,7 +2615,7 @@ export class LiveVerificationService {
             const target = backgroundTargets.get(id) || 'bg'
             const job = await activity.gateway(route, { target }, () =>
               route === '/bg-read' ? this.ssh.read(id, Number(body.wait_ms) || 0) : this.ssh.stop(id))
-            const signed = await appendTranscript({ phase: 'worker', target, kind: route.slice(1), job_id: job.job_id, blocked: false, exit_code: job.exit_code, duration_ms: 0, stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) })
+            const signed = await appendTranscript({ phase: 'worker', target, kind: route.slice(1), job_id: job.job_id, blocked: false, exit_code: job.exit_code, duration_ms: 0, stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) }, job)
             return respond(200, { ...job, command_id: signed.command_id })
           }
           if (route === '/interactive') {
@@ -2595,8 +2633,9 @@ export class LiveVerificationService {
                 return respond(403, signed)
               }
             }
+            const capture = output.capture()
             const resInteractive = await activity.gateway(route, { target: body.target },
-              () => this.ssh.interactive(alias, exchanges, { guard: false, host: resolvedHosts[body.target] || null, session: sshSessions[body.target] || null, signal }))
+              () => this.ssh.interactive(alias, exchanges, { capture, guard: false, host: resolvedHosts[body.target] || null, session: sshSessions[body.target] || null, signal }))
             const signed = await appendTranscript({
               phase: 'worker', target: body.target, kind: 'interactive',
               command: exchanges.map(e => e.send ?? '<wait>').join(' -> '),
@@ -2605,7 +2644,7 @@ export class LiveVerificationService {
               stdout: truncateOutput(resInteractive.stdout),
               stderr: truncateOutput(resInteractive.stderr),
               ...(resInteractive.error ? { error: resInteractive.error } : {}),
-            })
+            }, resInteractive, capture)
             return respond(200, { ...resInteractive, command_id: signed.command_id })
           }
           if (route === '/register-cleanup') {
@@ -2673,6 +2712,16 @@ export class LiveVerificationService {
       }
       // Host finally cleanup: dispose background SSH jobs + run registered cleanup + post-check baseline
       try { await this.ssh?.disposeOwner?.(record.id) } catch {}
+      for (const id of output.unreadJobs()) {
+        try {
+          const job = await this.ssh.read(id)
+          await appendTranscript({
+            phase: 'cleanup', target: backgroundTargets.get(id) || 'bg', kind: 'bg-read', job_id: id,
+            blocked: false, success: !job.error, exit_code: job.exit_code, duration_ms: 0,
+            stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr),
+          }, job)
+        } catch { record.reference_warnings.push('后台任务清理时未能保存最后的回显。') }
+      }
       if (record.preflight?.ok) {
         const cleanupReport = { status: 'ok', steps: [], post_check: null }
         for (const item of [...registeredCleanups].reverse()) {
@@ -2712,6 +2761,8 @@ export class LiveVerificationService {
           timeoutMs: 10_000, guard: false, phase: 'post_check',
         }))
       }
+      await transcriptChain
+      await output.close()
       await finish()
       for (const session of Object.values(sshSessions)) {
         try { session?.close?.() } catch {}
@@ -2721,7 +2772,7 @@ export class LiveVerificationService {
 
   async runPreflight({ record, environment, resolvedHosts = {}, replaceFiles = [], execLogged: execute, activity = new LiveActivity() }) {
     const execLogged = (target, command, options, message) =>
-      activity.during('preflight', { target, message }, () => execute(target, command, options))
+      activity.during('preflight', { target, message, checks: probeSummary(command) }, () => execute(target, command, options))
     const commandIds = []
     const checks = []
     const snapshots = {}

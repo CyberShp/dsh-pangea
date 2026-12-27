@@ -204,5 +204,5 @@ export function useDeskReceipts(React, options) {
   }, [id, runId])
   const feed = useFeed(React, { url, enabled, revision, select, identity: JSON.stringify([url, runId, running]),
     interval: running ? receiptDelay : once, error: '命令回执同步中断' })
-  return { rows: feed?.data?.rows || empty, scene: feed?.data?.scene, loading: enabled && !feed, error: feed?.error, refresh }
+  return { scope, foreground, rows: feed?.data?.rows || empty, scene: feed?.data?.scene, loading: enabled && !feed, error: feed?.error, refresh }
 }

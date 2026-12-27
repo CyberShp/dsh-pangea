@@ -202,29 +202,6 @@ export const sceneStyle = `
   .ed-shell .ed-main .vr-archive .vr-tools { margin:10px 0 }
   .ed-shell .ed-main .vs-observed { padding-top:4px }
   .ed-shell .ed-main .vs-observed > b { font-size:12px; color:#6e817e }
-  @container ed (min-width:920px) {
-    .ed-shell .ed-main .vr-content :is(.vs-live,.vr-replay):has(.vs-scene) {
-      display:grid; grid-template-columns:minmax(0,1.72fr) minmax(318px,1fr);
-      align-items:start; gap:11px 18px; padding-top:15px
-    }
-    .ed-shell .ed-main .vs-live:has(.vs-scene) :is(.ed-inspect,.ed-grid) { display:contents }
-    .ed-shell .ed-main :is(.vs-live,.vr-replay):has(.vs-scene) .vs-scene { grid-area:1 / 1; margin:0 }
-    .ed-shell .ed-main :is(.vs-live,.vr-replay):has(.vs-scene) .vt-flow { grid-area:2 / 1; margin:0; align-self:stretch }
-    .ed-shell .ed-main :is(.vs-live,.vr-replay):has(.vs-scene) :is(.ed-subhead,.vr-tools) {
-      grid-area:1 / 2; margin:0; min-height:28px; flex-wrap:nowrap; gap:7px; align-self:start
-    }
-    .ed-shell .ed-main :is(.vs-live,.vr-replay):has(.vs-scene) .ed-output {
-      grid-area:1 / 2 / 3 / 3; align-self:stretch; margin:39px 0 0; min-height:210px
-    }
-    .ed-shell .ed-main :is(.vs-live,.vr-replay):has(.vs-scene) :is(.ed-stages,.vr-transport) { grid-area:3 / 1 / 4 / 3; margin:2px 0 }
-    .ed-shell .ed-main .vs-live:has(.vs-scene) .ed-stages { grid-template-columns:repeat(5,minmax(0,1fr)); gap:6px; padding:8px 0 0; border-top:1px solid var(--vd-line) }
-    .ed-shell .ed-main .vs-live:has(.vs-scene) button.ed-stage { padding-inline:8px; gap:7px; font-size:13px; height:38px }
-    .ed-shell .ed-main .vs-live:has(.vs-scene) button.ed-stage:after { display:none }
-    .ed-shell .ed-main :is(.vs-live,.vr-replay) .ed-body { padding-block:12px }
-    .ed-shell .ed-main :is(.vs-live,.vr-replay) .ed-action { gap:5px }
-    .ed-shell .ed-main :is(.vs-live,.vr-replay) .ed-foot { padding-bottom:12px }
-    .ed-shell .ed-main .vs-live:has(.vs-scene):not(:has(.vt-flow)) .vs-scene { grid-row:1 / 3; align-self:stretch; display:grid; align-content:center }
-  }
   .ed-shell .ed-main .ed-actions button.vs-replay-at { color:var(--ed-green); font-size:12px; white-space:nowrap }
   @media (max-height:795px) {
     @container ed (min-width:920px) {
@@ -240,7 +217,6 @@ export const sceneStyle = `
       .ed-shell .ed-main .ed-inner:has(.vr-workspace) .ed-tasks { --ed-h:66px }
       .ed-shell .ed-main .ed-inner:has(.ed-tasks):not(:has(>.ed-warn)) .vr-bar { padding-right:154px; margin-top:4px }
       .ed-shell .ed-main .vr-bar .vr-tabs button { height:44px }
-      .ed-shell .ed-main .vr-content :is(.vs-live,.vr-replay):has(.vs-scene) { padding-top:12px }
     }
   }
   @media (prefers-reduced-motion:no-preference) {
