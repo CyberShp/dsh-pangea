@@ -6,6 +6,9 @@ import { writeTaskStoreFile } from './task-store.js'
 
 const MAX_EVENT_BYTES = 256 * 1024
 const MAX_PAGE_BYTES = 1024 * 1024
+const MAX_BATCH_EVENTS = 64
+const MAX_BATCH_BYTES = 1024 * 1024
+const pendingBatches = new Map()
 const queues = new Map()
 const recordingErrors = new Map()
 // Process-local, timing-only cache. A restart rebuilds from the durable log in
@@ -81,8 +84,10 @@ function compactEvent(value) {
     return null
   }
   const event = visit(value)
-  if (Buffer.byteLength(JSON.stringify(event)) > MAX_EVENT_BYTES) return { type: value.type || 'unknown', truncated: true, content: '[event exceeded recording limit]' }
-  return { ...event, ...(truncated ? { truncated: true } : {}) }
+  const bytes = Buffer.byteLength(JSON.stringify(event))
+  if (bytes > MAX_EVENT_BYTES) return { bytes: MAX_EVENT_BYTES,
+    event: { type: value.type || 'unknown', truncated: true, content: '[event exceeded recording limit]' } }
+  return { bytes, event: { ...event, ...(truncated ? { truncated: true } : {}) } }
 }
 
 async function boundedJson(file, limit = 4 * 1024 * 1024) {
@@ -90,6 +95,136 @@ async function boundedJson(file, limit = 4 * 1024 * 1024) {
     if ((await stat(file)).size > limit) throw new Error('Agent 会话索引超过读取上限')
     return JSON.parse(await readFile(file, 'utf8'))
   } catch (error) { if (error.code === 'ENOENT') return null; throw error }
+}
+
+// The Run queue owns one writer. A rejected append can still have written
+// any byte prefix, including the whole batch. Inspect only that bounded tail.
+async function logBoundary(file) {
+  const handle = await open(file, 'r').catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    return null
+  })
+  if (!handle) return { size: 0 }
+  try {
+    const before = await handle.stat()
+    if (before.size) {
+      const last = Buffer.alloc(1)
+      const read = await handle.read(last, 0, 1, before.size - 1)
+      if (read.bytesRead !== 1 || last[0] !== 10) throw new Error('会话日志尾行不完整，已保留原文件并停止追加')
+    }
+    return before
+  } finally { await handle.close() }
+}
+
+async function appendBatch(file, before, bytes, checkPath) {
+  let position = 0
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { await appendFile(file, bytes.subarray(position)); return }
+    catch (error) {
+      await checkPath()
+      const handle = await open(file, 'r').catch(cause => {
+        if (cause.code !== 'ENOENT' || before.ino !== undefined || position) throw error
+        return null
+      })
+      if (handle) {
+        try {
+          const after = await handle.stat()
+          const length = after.size - before.size
+          if ((before.ino !== undefined && (before.ino !== after.ino || before.dev !== after.dev)) ||
+              length < position || length > bytes.length) throw error
+          if (length) {
+            const tail = Buffer.alloc(length)
+            const read = await handle.read(tail, 0, length, before.size)
+            if (read.bytesRead !== length || !tail.equals(bytes.subarray(0, length))) throw error
+          }
+          if (length === bytes.length) return
+          position = length
+        } finally { await handle.close() }
+      }
+      if (attempt) throw error
+    }
+  }
+}
+
+function sessionIndex(old, value, meta, root) {
+  const { session_id: id, run_id: runId, at } = value
+  const supported = old.transcript_available === true || value.type !== 'host_event'
+  const hasContent = old.has_transcript_content === true || value.type === 'prompt' || value.type === 'permission'
+    || value.type === 'session_update' && /(?:message|thought)_chunk|tool_call/.test(value.update?.sessionUpdate || value.update?.type || '')
+  const current = { ...old, schema_version: 1, run_id: runId, session_id: id, created_at: old.created_at || at, updated_at: at || old.updated_at,
+    event_count: (old.event_count || 0) + 1, transcript_available: supported, history_status: supported ? 'recorded' : 'metadata_only',
+    has_transcript_content: hasContent,
+    recording_error: recordingErrors.get(root) || old.recording_error || null,
+    history_message: old.history_replay_skipped ? old.history_message : supported ? null : '执行器未提供会话事件，仅记录宿主摘要；没有可还原的 Agent 正文。',
+    truncated: Boolean(old.truncated || value.truncated), status: old.status || 'ready' }
+  for (const key of ['agent_session_id', 'remote_session_id', 'provider', 'role', 'stage', 'unit_id', 'attempt_id', 'owner_session_id']) {
+    if (meta[key] != null) current[key] = meta[key]
+  }
+  if (meta.model != null) current.requested_model = meta.model
+  if (present(value.model)) { current.model = value.model; current.model_source = 'agent' }
+  else if (current.model_source !== 'agent' && meta.model != null) { current.model = meta.model; current.model_source = 'requested' }
+  current.action_ids = [...new Set([...(old.action_ids || []), meta.action_id].filter(Boolean))]
+  if (value.type === 'prompt') current.status = 'running'
+  if (value.type === 'turn_end') current.status = value.response_received === false ? 'unconfirmed'
+    : value.protocol_stop_reason === 'cancelled' ? 'paused' : 'idle'
+  if (value.type === 'error') current.status = 'error'
+  if (value.type === 'process_exit') current.status = 'exited'
+  if (value.type === 'host_event' && /paused|attention/.test(value.stage || '')) current.status = 'paused'
+  if (value.type === 'host_event' && value.stage === 'source_first_action_settled') current.status = value.validation === 'valid' ? 'completed' : 'idle'
+  const update = value.update || {}
+  if (update.toolCallId && !value.replay) current.last_tool_id = update.toolCallId
+  if (update.status && !value.replay) current.last_tool_status = update.status
+  if (value.last_tool_id) current.last_tool_id = value.last_tool_id
+  if (value.last_tool_status) current.last_tool_status = value.last_tool_status
+  return current
+}
+
+// A crash between appending complete lines and renaming the index leaves a
+// bounded, unindexed tail. Rebuild only that suffix before deciding to skip
+// OpenCode history replay. No content is copied back into the log.
+async function reconcileIndex(file, size, index, id, runId, meta, root) {
+  const mark = index.log_position
+  // Older indexes did not pair a byte offset with their event count.
+  // On the first write after an upgrade, skip exactly the lines accounted
+  // for in the published count, then adopt any remaining complete lines.
+  const anchored = !!mark && mark.events === index.event_count
+  let skip = anchored ? 0 : index.event_count || 0
+  const start = anchored ? mark.bytes : 0
+  if (start === size) return index
+  if (!Number.isSafeInteger(start) || start < 0 || start > size) {
+    throw new Error('会话日志和索引的偏移不符，已保留原文件')
+  }
+  const handle = await open(file, 'r')
+  try {
+    // Older writers did not assign byte-based sequence numbers. Validate
+    // identity on each complete line, tracking the cursor from bytes alone.
+    let pending = Buffer.alloc(0), oversized = false
+    for (let offset = start; offset < size;) {
+      const part = Buffer.alloc(Math.min(MAX_EVENT_BYTES, size - offset))
+      const { bytesRead } = await handle.read(part, 0, part.length, offset)
+      if (!bytesRead) throw new Error('会话记录未读完')
+      offset += bytesRead
+      const data = Buffer.concat([pending, part.subarray(0, bytesRead)])
+      let pos = 0, next
+      while ((next = data.indexOf(10, pos)) !== -1) {
+        if (skip > 0) skip--
+        else if (oversized || next - pos > MAX_BATCH_BYTES) {
+          index = { ...index, truncated: true, recording_error: '会话索引恢复时跳过超长记录' }
+        } else {
+          const event = JSON.parse(data.subarray(pos, next).toString('utf8'))
+          if (event.run_id !== runId || event.session_id !== id) throw new Error('会话记录身份不符，已保留原文件')
+          index = sessionIndex(index, event, { provider: meta.provider, remote_session_id: meta.remote_session_id,
+            agent_session_id: meta.agent_session_id, action_id: event.action_id }, root)
+        }
+        pos = next + 1
+        oversized = false
+      }
+      oversized ||= data.length - pos > MAX_BATCH_BYTES
+      pending = oversized ? Buffer.alloc(0) : data.subarray(pos)
+    }
+    if (pending.length || oversized || skip > 0) throw new Error('会话记录尾部不完整')
+    return index
+  } finally { await handle.close() }
 }
 
 export class AgentSessionStore {
@@ -117,60 +252,83 @@ export class AgentSessionStore {
 
   async append(meta, value) {
     meta = { ...meta }
-    value = compactEvent(value)
+    const { event, bytes } = compactEvent(value)
+    if (!present(event.at)) event.at = new Date().toISOString()
     const id = sessionKey(meta)
-    return serial(this.root, async () => {
-      const metaPath = await this.safePath(path.join(this.root, `${id}.json`), { create: true })
-      const eventPath = await this.safePath(path.join(this.root, `${id}.jsonl`))
-      const old = await boundedJson(metaPath) || {}
-      if (old.run_id && (old.run_id !== this.runId || old.session_id !== id)) throw new Error('Agent 会话身份不一致')
+    // Drain only already queued notifications. No timer or extra flush is
+    // needed for a lone event. The existing Run queue remains the read barrier.
+    let batch = pendingBatches.get(this.root)
+    if (!batch || batch.count >= MAX_BATCH_EVENTS || batch.bytes + bytes > MAX_BATCH_BYTES) {
+      batch = { count: 0, bytes: 0, sessions: new Map() }
+      pendingBatches.set(this.root, batch)
+      batch.done = serial(this.root, async () => {
+        if (pendingBatches.get(this.root) === batch) pendingBatches.delete(this.root)
+        for (const [sessionId, group] of batch.sessions) {
+          try { await this.#appendSession(sessionId, group.items) }
+          catch (error) { recordingErrors.set(this.root, error.message); group.error = error }
+        }
+      })
+    }
+    let group = batch.sessions.get(id)
+    if (!group) batch.sessions.set(id, group = { items: [] })
+    const item = { meta, value: event, replayHistoryExists: this.replayHistoryExists }
+    group.items.push(item)
+    batch.count++
+    batch.bytes += bytes
+    await batch.done
+    if (group.error) throw group.error
+    return item.result
+  }
+
+  async #appendSession(id, items) {
+    const metaPath = await this.safePath(path.join(this.root, `${id}.json`), { create: true })
+    const eventPath = await this.safePath(path.join(this.root, `${id}.jsonl`))
+    const initial = await boundedJson(metaPath) || {}
+    if (initial.run_id && (initial.run_id !== this.runId || initial.session_id !== id)) throw new Error('Agent 会话身份不一致')
+    const before = await logBoundary(eventPath)
+    let old = await reconcileIndex(eventPath, before.size, initial, id, this.runId, items[0].meta, this.root)
+    let offset = before.size
+    const lines = []
+    for (const item of items) {
+      const { meta, value, replayHistoryExists } = item
       if (value.replay === true) {
-        if (!this.replayHistoryExists.has(id)) this.replayHistoryExists.set(id, old.has_transcript_content === true)
-        if (this.replayHistoryExists.get(id)) {
-          if (!old.history_replay_skipped) await writeTaskStoreFile(metaPath, JSON.stringify({ ...old, history_replay_skipped: true,
-            history_message: '保留已有采集记录；恢复回放未重复写入，不保证覆盖此前全部历史。' }))
-          return old
+        if (!replayHistoryExists.has(id)) replayHistoryExists.set(id, old.has_transcript_content === true)
+        if (replayHistoryExists.get(id)) {
+          item.result = old
+          if (!old.history_replay_skipped) old = { ...old, history_replay_skipped: true,
+            history_message: '保留已有采集记录；恢复回放未重复写入，不保证覆盖此前全部历史。' }
+          continue
         }
       }
       // session/load emits replay before session_bound. Reset the per-load
       // decision only when that load has finished, never per repeated chunk.
-      if (value.type === 'session_bound') this.replayHistoryExists.delete(id)
-      const at = present(value.at) ? value.at : new Date().toISOString()
-      const offset = await stat(eventPath).then(value => value.size).catch(error => { if (error.code === 'ENOENT') return 0; throw error })
+      if (value.type === 'session_bound') replayHistoryExists.delete(id)
+      const at = value.at
       const event = { ...value, action_id: meta.action_id ?? value.action_id, execution_id: meta.execution_id ?? value.execution_id,
         run_id: this.runId, session_id: id, seq: offset + 1, at }
-      const supported = old.transcript_available === true || value.type !== 'host_event'
-      const hasContent = old.has_transcript_content === true || value.type === 'prompt' || value.type === 'permission'
-        || value.type === 'session_update' && /(?:message|thought)_chunk|tool_call/.test(value.update?.sessionUpdate || value.update?.type || '')
-      const current = { ...old, schema_version: 1, run_id: this.runId, session_id: id, created_at: old.created_at || at, updated_at: at,
-        event_count: (old.event_count || 0) + 1, transcript_available: supported, history_status: supported ? 'recorded' : 'metadata_only',
-        has_transcript_content: hasContent,
-        recording_error: recordingErrors.get(this.root) || old.recording_error || null,
-        history_message: old.history_replay_skipped ? old.history_message : supported ? null : '执行器未提供会话事件，仅记录宿主摘要；没有可还原的 Agent 正文。',
-        truncated: Boolean(old.truncated || event.truncated), status: old.status || 'ready' }
-      for (const key of ['agent_session_id', 'remote_session_id', 'provider', 'role', 'stage', 'unit_id', 'attempt_id', 'owner_session_id']) {
-        if (meta[key] != null) current[key] = meta[key]
-      }
-      if (meta.model != null) current.requested_model = meta.model
-      if (present(value.model)) { current.model = value.model; current.model_source = 'agent' }
-      else if (current.model_source !== 'agent' && meta.model != null) { current.model = meta.model; current.model_source = 'requested' }
-      current.action_ids = [...new Set([...(old.action_ids || []), meta.action_id].filter(Boolean))]
-      if (value.type === 'prompt') current.status = 'running'
-      if (value.type === 'turn_end') current.status = value.response_received === false ? 'unconfirmed'
-        : value.protocol_stop_reason === 'cancelled' ? 'paused' : 'idle'
-      if (value.type === 'error') current.status = 'error'
-      if (value.type === 'process_exit') current.status = 'exited'
-      if (value.type === 'host_event' && /paused|attention/.test(value.stage || '')) current.status = 'paused'
-      if (value.type === 'host_event' && value.stage === 'source_first_action_settled') current.status = value.validation === 'valid' ? 'completed' : 'idle'
-      const update = value.update || {}
-      if (update.toolCallId && !value.replay) current.last_tool_id = update.toolCallId
-      if (update.status && !value.replay) current.last_tool_status = update.status
-      if (value.last_tool_id) current.last_tool_id = value.last_tool_id
-      if (value.last_tool_status) current.last_tool_status = value.last_tool_status
-      await appendFile(eventPath, `${JSON.stringify(event)}\n`, 'utf8')
-      await writeTaskStoreFile(metaPath, JSON.stringify(current))
-      return current
-    }).catch(error => { recordingErrors.set(this.root, error.message); throw error })
+      const current = sessionIndex(old, event, meta, this.root)
+      const line = `${JSON.stringify(event)}\n`
+      lines.push(line)
+      offset += Buffer.byteLength(line)
+      current.log_position = { bytes: offset, events: current.event_count }
+      item.result = current
+      old = current
+    }
+    if (lines.length) await appendBatch(eventPath, before, Buffer.from(lines.join('')), async () => {
+      if (await this.safePath(path.join(this.root, `${id}.jsonl`)) !== eventPath) throw new Error('会话日志路径已变更')
+    })
+    if (old === initial) return
+    // Publishing is a separate operation. Never replay JSONL on an index fault.
+    old.log_position = { bytes: offset, events: old.event_count }
+    const snapshot = JSON.stringify(old)
+    try { await writeTaskStoreFile(metaPath, snapshot) }
+    catch (error) {
+      if (await this.safePath(path.join(this.root, `${id}.json`)) !== metaPath) throw error
+      const observed = JSON.stringify(await boundedJson(metaPath) || {})
+      if (observed === snapshot) return
+      if (observed !== JSON.stringify(initial)) throw error
+      await writeTaskStoreFile(metaPath, snapshot)
+    }
   }
 
   async legacySessions() {
@@ -207,6 +365,21 @@ export class AgentSessionStore {
         const value = await boundedJson(await this.safePath(path.join(this.root, name)))
         if (value?.run_id !== this.runId || `${value.session_id}.json` !== name) throw new Error('会话身份不一致')
         items.push(value)
+      } catch (error) { errors.push(error.message) }
+    }
+    // If the first index rename never happened, project the committed
+    // lines in memory. Browsing is read-only and never publishes an index.
+    const names = new Set(files)
+    for (const name of files.filter(name => /^[a-f0-9]{64}\.jsonl$/.test(name) && !names.has(name.slice(0, -1)))
+      .slice(0, 2000 - items.length)) {
+      try {
+        const file = await this.safePath(path.join(this.root, name))
+        const { size } = await logBoundary(file)
+        if (!size) continue
+        if (size > 2 * MAX_BATCH_BYTES) throw new Error('缺少索引的会话超过只读补建上限')
+        const id = name.slice(0, 64)
+        const projected = await reconcileIndex(file, size, {}, id, this.runId, {}, this.root)
+        if (projected.session_id === id) items.push(projected)
       } catch (error) { errors.push(error.message) }
     }
     const seen = new Set(items.map(item => item.session_id))

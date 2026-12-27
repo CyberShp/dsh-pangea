@@ -127,3 +127,24 @@ test('a halt during startup prevents dispatch, with no policy or provider fallba
   await assert.rejects(s.start(id,{...request,prompt:prompt('x'),beforeFirstPrompt(){frozen=true}}),/frozen/)
   assert.equal(prompts().length,0)
 })
+
+test('duplicate usage and configuration are recorded but only changed usage and thought chunks renew progress',async t=>{
+  const {service,request}=setup(t)
+  let now=Date.now()
+  const history=[]
+  const worker=await service.open(id,{...request,onSessionEvent(event){
+    if(event.type!=='session_update') return
+    now+=5
+    queueMicrotask(()=>history.push(worker.readDiagnostics().lastActivityAt))
+  }})
+  t.mock.method(Date,'now',()=>now)
+  for (let i=0;i<2;i++){
+    const start=now
+    history.length=0
+    const result=await worker.prompt(prompt('metadata'))
+    assert.equal(result.protocolStopReason,'end_turn')
+    assert.deepEqual(history.map(at=>at-start),[5,10,10,10,25,30,35])
+    assert.equal(worker.readDiagnostics().contextUsage.used,100)
+  }
+  await worker.dispose()
+})

@@ -50,6 +50,15 @@ for await (const line of createInterface({input:process.stdin})) {
     save()
     const text=params.prompt[0]?.text
     if(text==='hold') {pending=rpc; continue}
+    if(text==='metadata') {
+      const usage=used=>event({sessionUpdate:'usage_update',used,size:65536})
+      const config=()=>event({sessionUpdate:'config_option_update',configOptions:options()})
+      usage(300); config(); usage(300); config()
+      usage(100)
+      for(let i=0;i<2;i++) event({sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'same'}})
+      reply({stopReason:'end_turn'})
+      continue
+    }
     if(text==='dangling') event({sessionUpdate:'tool_call',toolCallId:'open',title:'read',kind:'read',status:'in_progress'})
     if(text==='done') {
       event({sessionUpdate:'tool_call',toolCallId:'a',title:'read',kind:'read',status:'pending'})

@@ -135,6 +135,28 @@ const planningRecordInstructions = (action, opened) => action.stage === 'unit_pl
   ] : []),
 ] : []
 
+// The closure validator uses the current action as its version set. A
+// comparison review's frozen version set is not interchangeable with it.
+function closureSequenceInstructions(action, opened) {
+  const task = opened?.task
+  const deferred = task?.deferred_fields?.record_contracts?.input_id
+  if (task?.record_contracts?.sequence_review !== 'sequence-path-review-v1' && !deferred) return []
+  const sample = {
+    kind: 'note',
+    body: { format_version: 'sequence-path-review-v1', version_set_id: action.action_id,
+      unit_id: task?.unit_id ?? action.unit_id ?? '<task-open 返回的 unit_id>',
+      record_id: '<修订后仍有效的 flow 记录 ID>',
+      checks: [{ field: 'paths[0]', basis: '<冻结源码位置、触发条件、实际消息顺序与后继>' }] },
+  }
+  return [
+    deferred ? '先用 input-read --input-id ' + deferred + ' 读取冻结合同。以下时序复核只在 sequence_review=sequence-path-review-v1 时执行。' : '',
+    '在本次定向补正中，逐条核对本轮新增或替换且仍有效的 flow（created_revision 大于 base_revision，sequence.status 为 ready）。每次再替换流程后，用最新 record_id 重做受影响的复核并绑定最终版本。保留原分析和无关记录。',
+    '复核依据用普通 note，经 result-write --records-file 追加。version_set_id 必须逐字使用当前补正 action_id，record_id 取新 flow 的写入回执，不能沿用对照审核版本、旧记录 ID 或 flow_id。用真实证据替换占位内容，结构示意 ' + JSON.stringify([sample]),
+    '在当前回合检查 work-finish 返回的 status 和 validation。complete=true 只说明已保存声明。若 status=incomplete，查看 validation.reason 及 validation.sequence_review.missing，按实际 record_id 和 field 对照源码补齐缺项，再用新 revision 声明完成。若清单截短，按 result-read 返回的 sequence_review 核查剩余项。没有可核实的新依据就说明缺口并暂停，不循环提交同一内容。',
+    '按最终数组从 0 编号，checks 逐一覆盖每个 paths[i] 和每个 sequence.fragments[i].operands[j]，例如 sequence.fragments[0].operands[0]。两类都没有时用 field=sequence。每项 basis 需给出独立核实的实际依据。缺证时如实报告，不填占位、不改状态绕过复核。提交前核对最新版本的全部字段，不重复已正确保存的复核项。',
+  ]
+}
+
 // Submission guidance, not a second schema or a semantic acceptance gate. Keep
 // this on initial, compacted, repaired and cross-action closure prompts alike.
 const analysisRecordInstructions = (action, opened) => ['unit_analysis', 'targeted_closure'].includes(action.stage) ? [
@@ -156,6 +178,7 @@ const analysisRecordInstructions = (action, opened) => ['unit_analysis', 'target
   ] : []),
   '读全当前冻结 rubric 后复用已读规则；仅为具体未决问题或缺失分页补读。写入失败按该命令 --help 和返回的精确字段诊断修复当前载荷；先 result-read 核对 revision，失败不当成功，也不改 kind、删合同或重做正确记录来绕过校验。图表诊断按当前冻结要求逐项核实，不凭 result-write 成功跳过自检。',
   ...(action.stage === 'targeted_closure' ? [
+    ...closureSequenceInstructions(action, opened),
     'Closure 按 correction_records 中的真实 finding 与目标 record_id 逐项闭环；先核实该反例、保存对应替换记录与实际证据，再处理下一项。新增具体反证必须处理，但不能仅因仍可检查就从头重跑整个已验收单元。局部修正保存后仍需完成引用、汇总及冻结规则要求的全局自检；不以缩小阅读范围豁免任何审查义务。compact 后先查当前结果与已保存修正，复用 scratch 中已有实测证据；每完成一项即保存真实进度，避免再次把全部修正留到最后。',
     '文本局部更正可用 result-supersede --edits-file：JSON 数组元素为 {"path":[],"old":"唯一原文","new":"更正文字"}。path 从 body 内部起算，字符串正文用 []，对象键用字符串、数组索引用数字；只替换恰好一次的原文，不与 replacement 同传。不确定时回读目标记录后提交完整 replacement，保留无关字段；不要为 edits 语义读取框架实现。',
   ] : []),
@@ -230,6 +253,7 @@ export function workerContinuationPrompt({ action, reviewEnabled, opened, cwd, d
   const operation = sameAction ? 'result-read' : 'task-open'
   const command = workerCliCommand(cwd, [python || 'python', '-m', 'pangea_agent.cli.main', '--output', 'readable', operation, ...binding, ...(sameAction ? ['--view', 'compact'] : [])])
   const repair = repairSummary(action)
+  const needsCorrection = sameAction && (action.pending_repair || action.validation_error)
   return [
     sameAction ? `继续原会话的同一 action_id=${action.action_id}，从未完成部分接续。` : `在原会话执行当前阶段 action_id=${action.action_id}，使用下列当前绑定。`,
     `当前角色：${action.role}；阶段：${action.stage}。只执行当前 action，不派发子 Agent、不推进 Graph。`,
@@ -237,9 +261,11 @@ export function workerContinuationPrompt({ action, reviewEnabled, opened, cwd, d
     `每次 CLI 调用的绑定参数（JSON 数组，逐项原样传入）：${JSON.stringify(binding)}`,
     `Python 可执行文件：${python || 'python'}；工作目录：${cwd}`,
     scratchDirectory ? `当前 worker 临时目录：${scratchDirectory}。继续复用已有文件；正式结果通过 CLI 写入。` : '',
-    sameAction
-      ? '先 result-read 获取当前 revision 和诊断，保留已保存正文和有效完成声明；只补缺失内容，不重做已完成工具操作。'
-      : '先 task-open 获取当前任务的精简视图、阶段合同及冻结输入版本；按当前任务工作，不能沿用上一 action 的写入身份或 completion。',
+    needsCorrection
+      ? '先 result-read 核对当前 revision、记录与诊断。Graph 已要求补正，先前的完成声明不能代替本轮修复。保留有效内容，按诊断补齐依据。'
+      : sameAction
+        ? '先 result-read 获取当前 revision 和诊断，保留已保存正文和有效完成声明；只补缺失内容，不重做已完成工具操作。'
+        : '先 task-open 获取当前任务的精简视图、阶段合同及冻结输入版本；按当前任务工作，不能沿用上一 action 的写入身份或 completion。',
     `${command.shell} 直接执行 ${operation}：${command.text}`,
     repair ? `本次修复诊断：${repair}` : '',
     contextHint ? String(contextHint) : '',
@@ -250,7 +276,9 @@ export function workerContinuationPrompt({ action, reviewEnabled, opened, cwd, d
     ...analysisRecordInstructions(action, opened),
     ...reviewRecordInstructions(action),
     ...comparisonInstructions(action, opened),
-    '全部 PANGEA 读写仍走 Python CLI。完成后 work-finish，revision 使用当前写入返回值；若当前 revision 已有有效 completion 则直接结束。最后只回显当前 action_id，不询问是否继续。',
+    needsCorrection
+      ? '全部 PANGEA 读写仍走 Python CLI。提交实际修复后用新 revision 调用 work-finish。若中断前已完成补正，核实当前记录已解决诊断后保留该版本。禁止空写或仅重复旧完成声明。最后只回显当前 action_id。'
+      : '全部 PANGEA 读写仍走 Python CLI。完成后 work-finish，revision 使用当前写入返回值；若当前 revision 已有有效 completion 则直接结束。最后只回显当前 action_id，不询问是否继续。',
   ].filter(Boolean).join('\n')
 }
 
@@ -629,7 +657,8 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
     current = worker
     const taskId = String(worker.id)
     state.blockedReconciliations.delete(taskId)
-    const resumeQuiescent = action.action === 'continue_agent' && bindings[taskId]?.quiescent === true && worker.readDiagnostics?.()?.activeToolCount === 0
+    const idleTools = (d = worker.readDiagnostics?.() ?? {}) => d.activeToolCount === 0 && !hasUnconfirmedAcpTools(d)
+    const resumeQuiescent = action.action === 'continue_agent' && bindings[taskId]?.quiescent === true && idleTools()
     const actionContext = { ...initialContext, agent_session_id: taskId, remote_session_id: worker.remoteSessionId }
     state.actionContexts.set(taskId, actionContext)
     if (bindings[taskId]?.scratchDirectory !== scratchDirectory) await remember(worker, scratchDirectory)
@@ -679,13 +708,26 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
     }
     const turnController = new AbortController()
     const turnSignal = AbortSignal.any([signal, turnController.signal])
-    const monitor = turn => waitForAcpTurn({ worker, turn, signal: turnSignal, policy: progressPolicy,
-      emit: value => event({ ...actionContext, ...value }) })
+    // Long, quiet gaps after an OpenCode tool are not proof of a dead turn.
+    // Warn first. Use the shorter idle limit only after all tools have ended.
+    const planning = action.role === 'planning' && providerId === 'pangea-opencode'
+    const policy = planning ? { warnMs: 60000, postToolIdleMs: 360000, ...progressPolicy } : progressPolicy
+    const progressEvent = value => {
+      if (!planning || value.stage !== 'source_first_waiting') return event({ ...actionContext, ...value })
+      const d = worker.readDiagnostics?.() ?? {}
+      const afterTool = d.promptPending === true && d.lastToolFinishedAt > 0 && d.activeToolCount === 0 && !hasUnconfirmedAcpTools(d)
+      const phase = afterTool ? 'after_tool' : hasUnconfirmedAcpTools(d) ? 'waiting_tool' : 'waiting_prompt'
+      const where = afterTool ? '上一个工具已结束，等待 OpenCode 返回规划回合'
+        : phase === 'waiting_tool' ? '等待规划工具结束确认' : '等待 OpenCode 返回规划进展'
+      return event({ ...actionContext, ...value, phase, tool_calls: d.toolCalls,
+        tool_finished_at_ms: d.lastToolFinishedAt, tool_kind: d.lastToolKind,
+        message: where + '，已 ' + Math.floor(value.idle_duration_ms / 1000) + ' 秒无新进展，尚未重发' })
+    }
     // One ACP prompt can contain many model requests and tool calls. Its first
     // session/update is not a first token, and the reported model may be absent.
     // Use one ACP text block for clients that accept only a single task prompt.
     const withExtensions = prompt => [prompt, extensions?.prompt, extensionNotice].filter(Boolean).join('\n\n')
-    const submitPrompt = async (content, phase) => {
+    const submitPrompt = async (content, phase, sent) => {
       if (phase === 'tool_recovery' || phase === 'recovery') content = text(withExtensions(content[0].text))
       const started = performance.now(), before = worker.readDiagnostics?.() ?? {}
       const promptText = content.filter(item => item.type === 'text').map(item => item.text).join('\n')
@@ -719,7 +761,9 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
         turnSignal.throwIfAborted()
         dispatched = true
         requestWindow = state.requestErrors.begin(taskId, worker.remoteSessionId, actionContext.request_id)
-        outcome = await worker.continuePrompt(content)
+        const pending = worker.continuePrompt(content)
+        sent()
+        outcome = await pending
         const failure = state.requestErrors.contextError(taskId)
         if (failure) throw Object.assign(new Error(failure.message), { name: failure.name })
         return outcome
@@ -811,10 +855,10 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
             return Promise.resolve()
           }
           const diagnostics = worker.readDiagnostics?.() ?? {}
-          if (state.generation !== generation || bindings[taskId]?.execution_id !== pausedExecutionId || bindings[taskId]?.requires_process_tree_confirmation === true || !bindings[taskId]?.blocked || !response?.protocolStopReason || diagnostics.activeToolCount !== 0) return Promise.resolve()
+          if (state.generation !== generation || bindings[taskId]?.execution_id !== pausedExecutionId || bindings[taskId]?.requires_process_tree_confirmation === true || !bindings[taskId]?.blocked || !response?.protocolStopReason || !idleTools(diagnostics)) return Promise.resolve()
           releasing = (async () => {
             const released = await serial(async () => {
-              if (state.generation !== generation || bindings[taskId]?.execution_id !== pausedExecutionId || bindings[taskId]?.requires_process_tree_confirmation === true || !bindings[taskId]?.blocked || worker.readDiagnostics?.()?.activeToolCount !== 0) return false
+              if (state.generation !== generation || bindings[taskId]?.execution_id !== pausedExecutionId || bindings[taskId]?.requires_process_tree_confirmation === true || !bindings[taskId]?.blocked || !idleTools()) return false
               Object.assign(bindings[taskId], { blocked: false, inflight: false, quiescent: true })
               await persist()
               return true
@@ -918,10 +962,32 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
       const runMonitored = async () => {
         // A late tool completion can unlock an explicitly resumed action after
         // its result was already saved. Reconcile it before another model turn.
-        if (resumeQuiescent && await readSavedCompletion() === true) return { stopReason: 'completed' }
+        // Graph can reject a declared revision and request a new repair. The
+        // pre-bind action distinguishes this from a repair already dispatched
+        // before a crash, whose saved completion still needs reconciliation.
+        const needsRepair = action.pending_repair && action.repair_status !== 'dispatched'
+        if (resumeQuiescent && !needsRepair && await readSavedCompletion() === true) return { stopReason: 'completed' }
         const toolCalls = () => worker.readDiagnostics?.()?.toolCalls
         const toolsBefore = toolCalls()
-        let turn = submitPrompt(text(prompt), promptKind === 'initial' ? 'task' : promptKind)
+        // Until continuePrompt has actually been called, cancelTurn still
+        // targets the preceding request (often the readiness handshake).
+        let turn
+        const monitor = async (content, phase) => {
+          const sent = Promise.withResolvers()
+          turn = submitPrompt(content, phase, sent.resolve)
+          const abortDispatch = () => sent.reject(turnSignal.reason)
+          turnSignal.addEventListener('abort', abortDispatch, { once: true })
+          if (turnSignal.aborted) abortDispatch()
+          const dispatchTimer = setTimeout(() => {
+            turnController.abort(new Error('等待宿主保存派发记录超时，本回合尚未发送'))
+          }, progressPolicy?.readyIdleMs ?? ACP_PROGRESS_DEFAULTS.readyIdleMs)
+          try { await Promise.race([sent.promise, turn]) }
+          finally {
+            clearTimeout(dispatchTimer)
+            turnSignal.removeEventListener('abort', abortDispatch)
+          }
+          return waitForAcpTurn({ worker, turn, signal: turnSignal, policy, emit: progressEvent })
+        }
         let disconnected = false
         const inputError = outcome => [state.requestErrors.contextError(taskId), outcome?.diagnostic, worker.readDiagnostics?.()?.errorSummary].find(contextLimitError)
         const reconcileEndedTools = async outcome => {
@@ -1016,9 +1082,8 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
           toolExecutionQuiesced = false
           turnSignal.throwIfAborted()
           await startContinuation()
-          turn = submitPrompt(text('旧执行进程树已确认停止，旧工具记录没有结束状态，不能把它们视为成功或直接重放。先 result-read 核对当前 revision，再核对已有临时文件。\n' + workerContinuationPrompt({ action, reviewEnabled, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory, sameAction: true })), 'tool_recovery')
           try {
-            const recovered = await monitor(turn)
+            const recovered = await monitor(text('旧执行进程树已确认停止，旧工具记录没有结束状态，不能把它们视为成功或直接重放。先 result-read 核对当前 revision，再核对已有临时文件。\n' + workerContinuationPrompt({ action, reviewEnabled, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory, sameAction: true })), 'tool_recovery')
             await event({ ...actionContext, stage: 'source_first_recovered', message: '原会话恢复回合已结束' })
             return recovered
           } catch (error) {
@@ -1027,7 +1092,7 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
           }
         }
         try {
-          const outcome = await monitor(turn)
+          const outcome = await monitor(text(prompt), promptKind === 'initial' ? 'task' : promptKind)
           if (inputError(outcome)) return outcome
           if (outcome.stopReason === 'error') {
             // JSON-RPC can close before child.done publishes processExited.
@@ -1036,7 +1101,7 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
             await disposed(worker)
             disconnected = true
             const d = worker.readDiagnostics?.() ?? {}
-            throw new AcpStalled('ACP 连接已断开', d.canLoadSession === true && d.activeToolCount === 0)
+            throw new AcpStalled('ACP 连接已断开', d.canLoadSession === true && idleTools(d))
           }
           // No action can finish without CLI calls. A turn that ended with no
           // tool call gets one short concrete tool step in the same session;
@@ -1045,8 +1110,7 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
             await event({ stage: 'source_first_zero_tool_turn', action_id: action.action_id, message: '回合未调用工具，原会话补发一次读取合同指令' })
             turnSignal.throwIfAborted()
             await startContinuation()
-            turn = submitPrompt(text(`用 read 工具读取 ${cliContract(cwd)}。`), 'zero_tool_followup')
-            return await reconcileEndedTools(await monitor(turn))
+            return await reconcileEndedTools(await monitor(text(`用 read 工具读取 ${cliContract(cwd)}。`), 'zero_tool_followup'))
           }
           return await reconcileEndedTools(outcome)
         }
@@ -1059,7 +1123,7 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
           const savedComplete = await readSavedCompletion()
           error.savedCompletionChecked = true
           if (savedComplete === null) return { stall: error, pendingTurn: turn }
-          if (!error.confirmed && error.outcome?.protocolStopReason && worker.readDiagnostics?.()?.activeToolCount === 0) error.confirmed = true
+          if (!error.confirmed && error.outcome?.protocolStopReason && idleTools()) error.confirmed = true
           if (!error.confirmed) return { stall: error, pendingTurn: turn }
           if (savedComplete) return { stopReason: 'completed' }
           if (!await reserveRecovery()) return { stall: new AcpStalled('已自动恢复一次，再次停滞；保留结果，等待继续', true), pendingTurn: turn }
@@ -1077,9 +1141,8 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
           }
           turnSignal.throwIfAborted()
           await startContinuation()
-          turn = submitPrompt(text(workerContinuationPrompt({ action, reviewEnabled, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory, sameAction: true })), 'recovery')
           try {
-            const result = await monitor(turn)
+            const result = await monitor(text(workerContinuationPrompt({ action, reviewEnabled, opened, cwd, dataRoot, runId, taskId, python, scratchDirectory, sameAction: true })), 'recovery')
             await event({ stage: 'source_first_recovered', action_id: action.action_id, message: '原会话恢复回合已结束' })
             return await reconcileEndedTools(result)
           } catch (error) {
@@ -1136,6 +1199,14 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
     const validationStatus = settled.validation?.status ?? (Number.isInteger(acceptedRevision) ? 'valid' : undefined)
     await event({ stage: 'source_first_action_settled', action_id: action.action_id,
       validation: validationStatus, accepted_revision: acceptedRevision })
+    // Stop at the rejection, before another bind would count a repair
+    // that will never be dispatched. Keep the exact diagnostic for resume.
+    if (isClosure && window.repairs >= 1 && validationStatus === 'incomplete'
+        && !settled.attention_required && settled.validation?.recoverable === true) {
+      const detail = repairSummary({ validation_error: settled.validation.error })
+      await pause('原会话自动修复一次后仍未完成；保留结果，等待继续或交付' + (detail ? '。' + detail : ''))
+      return
+    }
     if (settled.attention_required || settled.validation?.recoverable === false) {
       const validation = settled.validation ?? {}
       const reason = validation.error?.message ?? validation.repair_action?.error ?? '交付未完成'

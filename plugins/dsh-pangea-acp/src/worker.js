@@ -84,6 +84,23 @@ async function startAcpRun(request, spec) {
   let boundedOutput = "";
   const retain = (text) => spec.diagnosticOutputLimit ? text.slice(-spec.diagnosticOutputLimit) : text;
   const diagnostics = { activeToolCount: 0, model: null, messageChunks: 0, toolCalls: 0, toolFailures: 0, toolOutput: "", errorCode: null, errorSummary: null };
+  // Some peers periodically repeat the same metadata while a prompt is stuck.
+  // Keep every update in the transcript. Only changes count as new activity.
+  const metadata = new Map();
+  const isProgress = update => {
+    let value;
+    switch (update.sessionUpdate) {
+      case "usage_update": value = [update.used, update.size]; break;
+      case "config_option_update": value = update.configOptions.map(option => [option.id, option.currentValue]); break;
+      case "current_mode_update": value = update.currentModeId; break;
+      case "current_model_update": value = update.currentModelId; break;
+      default: return true;
+    }
+    const signature = JSON.stringify(value);
+    if (metadata.get(update.sessionUpdate) === signature) return false;
+    metadata.set(update.sessionUpdate, signature);
+    return true;
+  };
   let turnStartedAt = null;
   const startedAt = Date.now();
   const toolStarts = new Map();
@@ -132,7 +149,7 @@ async function startAcpRun(request, spec) {
         if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") toolLifecycle.accept(params, update.status ?? "unknown");
         return Promise.resolve();
       }
-      diagnostics.lastActivityAt = Date.now();
+      if (isProgress(update)) diagnostics.lastActivityAt = Date.now();
       if (turnStartedAt !== null && diagnostics.firstEventMs === null) diagnostics.firstEventMs = Date.now() - turnStartedAt;
       if (update.sessionUpdate === "config_option_update") observeModel(update.configOptions);
       if (update.sessionUpdate === "current_model_update" && typeof update.currentModelId === "string") diagnostics.model = update.currentModelId;
@@ -350,6 +367,7 @@ async function startAcpRun(request, spec) {
     turnStartedAt = Date.now();
     diagnostics.firstEventMs = null;
     diagnostics.turnDurationMs = null;
+    metadata.clear();
     toolStarts.clear();
     toolKinds.clear();
     toolStatuses.clear();

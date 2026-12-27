@@ -63,3 +63,111 @@ test('user stop interrupts cancellation wait', async () => {
 test('unaccepted or invalid tool evidence blocks continuation even with zero active tools', () => {
  for(const key of ['unaccepted_tool_events','validation_error_count','observer_error_count']) assert.equal(hasUnconfirmedAcpTools({activeToolCount:0,toolLifecycle:{unclosed_count:0,[key]:1}}),true)
 })
+
+const endTurn = { stopReason: 'completed', protocolStopReason: 'end_turn' }
+
+test('a response while recording idle cancellation prevents the cancel notification', async () => {
+  const turn = deferred()
+  let cancels = 0
+  const worker = { cancelTurn: async () => { cancels++; return { confirmed: false } } }
+  const result = await waitForAcpTurn({ worker, turn: turn.promise, signal: signal(), policy, emit: async event => {
+    if (event.stage === 'source_first_cancel_requested') turn.resolve(endTurn)
+  } })
+  assert.equal(result, endTurn)
+  assert.equal(cancels, 0)
+})
+
+test('new progress during timeout logging re-arms the idle watch', async () => {
+  let activity = 0, attempts = 0, cancels = 0
+  const turn = deferred()
+  const worker = {
+    readDiagnostics: () => ({ lastActivityAt: activity }),
+    cancelTurn: async () => { cancels++; return { confirmed: true, outcome: endTurn } },
+  }
+  const result = await waitForAcpTurn({ worker, turn: turn.promise, signal: signal(), policy,
+    emit: async event => {
+      if (event.stage !== 'source_first_cancel_requested') return
+      if (++attempts === 1) activity++
+      else turn.resolve(endTurn)
+    } })
+  assert.equal(result, endTurn)
+  assert.equal(attempts, 2)
+  assert.equal(cancels, 0)
+})
+
+for (const unconfirmed of [false, true]) test('late end_turn wins over a stuck cancellation, with tool fence ' + unconfirmed, async () => {
+  const turn = deferred()
+  const worker = {
+    readDiagnostics: () => ({ activeToolCount: 0, toolLifecycle: { unaccepted_tool_events: +unconfirmed } }),
+    cancelTurn: () => { turn.resolve(endTurn); return new Promise(() => {}) },
+  }
+  const result = waitForAcpTurn({ worker, turn: turn.promise, signal: signal(), policy })
+  if (unconfirmed) await assert.rejects(result, error => error instanceof AcpStalled && !error.confirmed && error.outcome === endTurn)
+  else assert.equal(await result, endTurn)
+})
+
+test('a completed cancellation acknowledgement cannot release live tools', async () => {
+  const worker = {
+    readDiagnostics: () => ({ activeToolCount: 1 }),
+    cancelTurn: async () => ({ confirmed: true, outcome: endTurn }),
+  }
+  await assert.rejects(waitForAcpTurn({ worker, turn: deferred().promise, signal: signal(), policy }),
+    error => error instanceof AcpStalled && !error.confirmed && error.outcome === endTurn)
+})
+
+test('manual abort while logging wins over a simultaneous reply and prevents cancellation', async () => {
+  const controller = new AbortController(), turn = deferred()
+  let cancels = 0
+  const worker = { cancelTurn: () => { cancels++ } }
+  await assert.rejects(waitForAcpTurn({ worker, turn: turn.promise, signal: controller.signal, policy,
+    emit: async event => {
+      if (event.stage === 'source_first_cancel_requested') {
+        turn.resolve(endTurn)
+        controller.abort(new Error('user stop'))
+      }
+    } }), /user stop/)
+  assert.equal(cancels, 0)
+})
+
+test('only an idle live prompt after a confirmed tool ending uses the shorter post-tool limit', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  for (const [name, diagnostics, ready, shorter] of [
+    ['idle', {}, false, true],
+    ['readiness', {}, true, false],
+    ['no tool in turn', { lastToolFinishedAt: null }, false, false],
+    ['unknown activity', { activeToolCount: undefined }, false, false],
+    ['tool running', { activeToolCount: 1 }, false, false],
+    ['tool unconfirmed', { toolLifecycle: { unclosed_count: 1 } }, false, false],
+    ['tool invalid', { toolLifecycle: { validation_error_count: 1 } }, false, false],
+    ['not pending', { promptPending: false }, false, false],
+  ]) {
+    const turn = deferred()
+    let cancels = 0
+    const worker = {
+      readDiagnostics: () => ({ lastToolFinishedAt: 123, activeToolCount: 0, promptPending: true, ...diagnostics }),
+      cancelTurn: () => { cancels++; turn.resolve(endTurn); return { confirmed: true, outcome: endTurn } },
+    }
+    const result = waitForAcpTurn({ worker, turn: turn.promise, signal: signal(), ready, policy: { ...policy, postToolIdleMs: 15 } })
+    now += 16
+    t.mock.timers.tick(2)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(cancels, +shorter, name)
+    turn.resolve(endTurn)
+    assert.equal(await result, endTurn)
+  }
+})
+
+test('an unconfirmed cancel notification does not trump a real end_turn within the grace period', async () => {
+  const turn = deferred()
+  const worker = { cancelTurn: () => { setImmediate(() => turn.resolve(endTurn)); return { confirmed: false } } }
+  assert.equal(await waitForAcpTurn({ worker, turn: turn.promise, signal: signal(), policy }), endTurn)
+})
+
+test('a bare success without protocol confirmation cannot substitute for cancellation', async () => {
+  const turn = deferred()
+  const worker = { cancelTurn: () => { turn.resolve({ stopReason: 'completed' }); return { confirmed: false } } }
+  await assert.rejects(waitForAcpTurn({ worker, turn: turn.promise, signal: signal(), policy }),
+    error => error instanceof AcpStalled && !error.confirmed)
+})
