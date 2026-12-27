@@ -310,7 +310,7 @@ export async function withHostSession({ profile, environments, ssh, liveVerifica
   }
   const env = (await environments.list()).find(e => e.id === profile.id)
   const endpoint = env?.host
-  const changed = () => failure('主机连接已变更，请重新选择直连配置。', 409)
+  const changed = () => failure('主机连接已变更，请重新选择管理连接。', 409)
   if (!endpoint?.ip || endpoint.ip !== profile.ip || endpoint.legacy_alias) throw changed()
   const alias = endpointAlias(env.id, 'host')
   const owner = Symbol(activity)
@@ -318,7 +318,7 @@ export async function withHostSession({ profile, environments, ssh, liveVerifica
   try {
     signal?.throwIfAborted()
     const host = await ssh.resolve(alias).catch(() => null)
-    if (!host) throw failure('无法读取主机 SSH 连接，请检查直连配置。')
+    if (!host) throw failure('无法读取主机 SSH 连接，请检查管理连接。')
     if (host.host !== endpoint.ip || host.port !== endpoint.port || host.user !== endpoint.username) throw changed()
     signal?.throwIfAborted()
     return await run(alias, host, owner)

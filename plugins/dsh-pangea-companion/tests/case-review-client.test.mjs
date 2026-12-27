@@ -1,3 +1,4 @@
+import { panelSlot } from './panel-slots.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
@@ -9,7 +10,7 @@ const nodes = tree => Array.isArray(tree) ? tree.flatMap(nodes) : tree && typeof
 async function fixture(items, { reviews, filters, exportScope, fetch, onEffect, requestLiveVerification, requestFaultInjection } = {}) {
   const current = { run_id: 'run-a', data_root: '/data', workflow_version: 'source-first-v1', terminal: true, lifecycle_status: 'complete', details: { test_cases: items } }
   const task = { task_id: 'task-a', run_id: 'run-a', title: 'TLS', data_root: '/data', status: 'completed' }
-  const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run-a', 5: 'task-a', 16: { type: 'cases' }, ...(filters ? { 84: filters } : {}), ...(reviews ? { 86: { ...reviews, scope: '/workspace\u0000/data\u0000run-a' } } : {}), ...(exportScope ? { 89: exportScope } : {}) }
+  const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run-a', 5: 'task-a', 16: { type: 'cases' }, ...(filters ? { [panelSlot.caseFilters]: filters } : {}), ...(reviews ? { [panelSlot.caseReview]: { ...reviews, scope: '/workspace\u0000/data\u0000run-a' } } : {}), ...(exportScope ? { [panelSlot.caseExportScope]: exportScope } : {}) }
   const refs = []
   let cursor = 0, refIndex = 0, client, copied = ''
   const react = { Fragment: 'fragment', createElement: (type, props, ...children) => ({ type, props: props || {}, children }), useEffect(fn, deps) { onEffect?.(fn, deps) }, useMemo: fn => fn(), useCallback: fn => fn, useRef: value => refs[refIndex++] ??= { current: value }, useState(initial) { const key = cursor++; if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] } }
@@ -64,7 +65,7 @@ test('returning to a variant remembers only the same workspace, Run, key and con
   const app = await fixture(items, { reviews })
   const show = (id, cwd = '/workspace', run = 'run-a') => {
     app.states[0].current.run_id = app.states[4] = app.states[1].tasks.items[0].run_id = run
-    app.states[86].scope = [cwd, '/data', run].join('\0')
+    app.states[panelSlot.caseReview].scope = [cwd, '/data', run].join('\0')
     app.states[16] = { type: 'case', id }
     return app.render(true, cwd).find(node => node.type?.name === 'CaseVerificationPanel').props
   }
@@ -275,11 +276,11 @@ test('empty reports never promise coverage and unreadable collections are not in
   delete run.reader_health
   run.details.test_cases = [{ test_case_id: 'u/a', title: 'Case A' }]
   assert.match(text('report'), /设计用例：1.*有当前构建执行证据：0.*仍需核实：1.*无结果 1/)
-  app.states[86].injection_by_case['u/a'] = { build_id: 'b', verified: true, result: 'not_triggered' }
+  app.states[panelSlot.caseReview].injection_by_case['u/a'] = { build_id: 'b', verified: true, result: 'not_triggered' }
   assert.match(text('report'), /有当前构建执行证据：1.*仍需核实：1.*未触发 1/)
-  app.states[86].injection_by_case['u/a'].result = 'passed'
+  app.states[panelSlot.caseReview].injection_by_case['u/a'].result = 'passed'
   assert.match(text('report'), /有当前构建执行证据：1.*仍需核实：0.*通过 1/)
-  app.states[86].injection_warning = '部分打桩记录不可读'
+  app.states[panelSlot.caseReview].injection_warning = '部分打桩记录不可读'
   assert.match(text('report'), /设计用例：1.*有当前构建执行证据：未知.*仍需核实：未知/)
   run.publication.state = 'pending'
   run.report_available = false

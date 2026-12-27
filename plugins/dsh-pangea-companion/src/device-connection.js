@@ -61,7 +61,7 @@ function settings(ep, kind) {
     [flag]: object[flag] === true,
   })
   return {
-    ...(ep.device_series && { device_series: ep.device_series }),
+    ...(ep.device_series !== undefined && { device_series: ep.device_series }),
     ...(kind === 'host' ? { default_workdir: ep.default_workdir?.trim() || '' }
       : { default_process: ep.default_process?.trim() || '', default_log_paths: listOf(ep.default_log_paths) }),
     probe_tools: listOf(ep.probe_tools),
@@ -206,6 +206,10 @@ export function createDeviceConnection(React, request) {
         return h('details', null, h('summary', null, '核验设置'),
           h('div', { className: 'dc-grid' },
             h('small', { className: 'md-muted dc-wide' }, '多个条目用逗号分隔。请先核对管理口、系统盘和允许使用的测试资源。'),
+            field('设备系列', h('select', { 'aria-label': '设备系列' + suffix, disabled: locked,
+              value: ep.device_series || '', onChange: e => update('device_series', e.target.value) },
+              h('option', { value: '' }, '未指定'), ['2288H', 'TaiShan', 'DP', 'OceanStor'].map(id =>
+                h('option', { key: id, value: id }, id)))),
             array ? h(React.Fragment, null,
               input('阵列固件版本', 'firmware_version', { value: form.firmware_version || '', onChange: e => set({ firmware_version: e.target.value }) }),
               input('默认进程', 'default_process'), input('日志路径', 'default_log_paths'))

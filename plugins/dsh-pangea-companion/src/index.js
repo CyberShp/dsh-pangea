@@ -33,8 +33,10 @@ import { collectHost } from './execution/host-collect.js'
 import { hostLights, identifyHostPort, stopHostLight } from './execution/host-identify.js'
 import { probeDirect } from './execution/direct-probe.js'
 import { collectDorado } from './execution/dorado-collect.js'
-import { devicePreview, saveDeviceTopology } from './execution/device-bindings.js'
-import { verificationNetworks } from './execution/verification-networks.js'
+import { devicePreview } from './execution/device-bindings.js'
+import { deviceTopologyResponse } from './execution/device-migration.js'
+import { listSshTargets, testSshTarget } from './ssh-targets.js'
+import { verificationNetworks, verificationDevices } from './execution/verification-networks.js'
 import { ManualTopologyStore } from './execution/manual-topology.js'
 import { PangeaSshRuntime } from './execution/ssh.js'
 import { createSshMcpGateway } from './ssh-mcp.js'
@@ -423,9 +425,11 @@ export async function manualTopologyRouteHandler(req, res, store, liveVerificati
     }
   }
   try {
-    const snapshot = req.method === 'GET' ? await store.read() : await saveDeviceTopology(store, input, liveVerification, profiles)
+    const snapshot = await deviceTopologyResponse(store, input, liveVerification, profiles)
     const { lights } = await hostLights(liveVerification?.ssh)
-    return json(res, 200, { status: 'ok', ...snapshot, desktopVersion: process.env.PANGEA_DESKTOP_VERSION, ...(lights.length && { lights }) })
+    const locks = liveVerification?.getLocks?.() || {}
+    return json(res, 200, { status: 'ok', ...snapshot, desktopVersion: process.env.PANGEA_DESKTOP_VERSION,
+      ...(lights.length && { lights }), ...(Object.keys(locks).length && { locks }) })
   } catch (error) {
     const known = error.statusCode === 400 || error.statusCode === 409
     return json(res, known ? error.statusCode : 500, { status: 'error', error: known ? error.message : '读写设备与接线数据失败，请检查本地文件及权限' })
@@ -437,6 +441,10 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
   try {
     if (req.method === 'GET') {
       const query = new URL(req.url || ENVIRONMENT_API_PATH, 'http://localhost').searchParams
+      if (query.get('locks') === '1') return json(res, 200, { status: 'ok', locks: liveVerification?.getLocks?.() || {} })
+      if (query.get('ssh_targets') === '1') return json(res, 200, {
+        status: 'ok', ssh_targets: await listSshTargets(store, liveVerification?.topology),
+      })
       if (query.get('switch_profiles') === '1') return json(res, 200, { status: 'ok', profiles: await profiles.list() })
       if (query.get('host_lights') === '1') {
         return json(res, 200, { status: 'ok', ...await hostLights(ssh) })
@@ -445,9 +453,10 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
       const response = { status: 'ok', environments, locks: liveVerification?.getLocks?.() ?? {} }
       if (liveVerification?.topology && query.get('include_networks') === '1') {
         try {
-          response.networks = verificationNetworks(await liveVerification.topology.read(), environments)
+          const snapshot = await liveVerification.topology.read()
+          response.networks = [...verificationNetworks(snapshot, environments), ...verificationDevices(snapshot, environments)]
         } catch {
-          response.network_error = '无法读取环境组网，请在环境管理中检查接线数据。直连配置仍可使用。'
+          response.network_error = '无法读取环境组网，请在环境管理中检查接线数据。已保存的连接仍可使用。'
         }
       }
       return json(res, 200, response)
@@ -461,13 +470,17 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
         }
         return json(res, 200, { status: 'ok', ...readEnvironmentProgress(store, input.progressId) })
       }
-      if (input?.action === 'test_device_connection') {
+      if (input?.action === 'test_device_connection' || input?.action === 'test_ssh_target') {
         const abort = new AbortController()
         const cancel = () => { if (!res.writableEnded) abort.abort() }
         res.on?.('close', cancel)
         try {
-          const preview = await devicePreview(input, store, profiles, ssh, liveVerification)
-          await preview.test(input.kind, input.id, abort.signal)
+          if (input.action === 'test_ssh_target') {
+            await testSshTarget(store, ssh, liveVerification, input, abort.signal)
+          } else {
+            const preview = await devicePreview(input, store, profiles, ssh, liveVerification)
+            await preview.test(input.kind, input.id, abort.signal)
+          }
           return json(res, 200, { status: 'ok', result: { connected: true } })
         } catch (error) {
           const code = [400, 409, 504].includes(error.statusCode) ? error.statusCode : 502

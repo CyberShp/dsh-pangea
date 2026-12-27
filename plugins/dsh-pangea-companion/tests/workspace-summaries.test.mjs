@@ -39,7 +39,7 @@ test('live summaries omit detail, isolate damage and notice external replacement
   const task = {
     id: 'lv-1', name: 'test', created_at: '2026-10-01', mode: 'case', status: 'completed', run_id: 'run',
     case_results: [{ business_outcome: 'met' }, { business_outcome: 'met' }, { business_outcome: 'not_met' }],
-    environment: { id: 'env', name: 'lab', array_ip: 'detail-only' },
+    environment: { id: 'env', name: 'lab', array_ip: '192.0.2.31', notes: 'detail-only' },
     targets: [{ steps: ['detail-only'] }], summary: 'a'.repeat(2048),
   }
   const file = await write('live-verification/lv-1/record.json', task)
@@ -52,7 +52,7 @@ test('live summaries omit detail, isolate damage and notice external replacement
   assert.equal(one.execution_stage, undefined, 'old records do not imply a particular execution stage')
   assert.equal(one.cleanup, undefined)
   assert.equal(one.summary.length, 240)
-  assert.deepEqual(one.environment, { id: 'env', name: 'lab' })
+  assert.deepEqual(one.environment, { id: 'env', name: 'lab', array_ip: '192.0.2.31' })
   assert.doesNotMatch(JSON.stringify(one), /detail-only/)
   one.environment.name = 'mutated'
   assert.equal((await lv.listSummaries(root))[0].environment.name, 'lab')

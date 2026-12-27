@@ -194,7 +194,10 @@ const css = doradoEditorCss + discoveryCss + hostPanelStyle + hostHardwareStyle 
   .mt-devices .md-basic-title { display:flex; align-items:center; gap:8px; font-size:15px; font-weight:600; }
   .mt-devices .md-basic-title svg { color:#087e79; }
   .mt-devices .md-filters select { width:auto; flex:0 1 128px; }
-  .mt-devices .md-import { margin:0 auto 18px; max-width:680px; }
+  .mt-devices .md-import { margin:0 auto 18px; max-width:840px; }
+  .mt-devices .md-migration-row { padding:10px 12px; border-radius:7px; background:#f5f8fa; font-size:13px; overflow-wrap:anywhere; }
+  .mt-devices .md-migration-row select { max-width:100%; flex:1 1 175px; }
+  .mt-devices .md-migration-warn { color:#875212; }
   .mt-devices .md-import-rows { display:grid; grid-template-columns:minmax(0,1fr); gap:7px; max-height:32vh; overflow:auto; }
   .mt-devices .md-import-rows button { justify-content:flex-start; white-space:normal; text-align:left; overflow-wrap:anywhere; }
   .mt-devices .md-import-rows .md-tag { flex:none; }
@@ -357,10 +360,12 @@ export function createManualDevices(React, request) {
   const title = device => device.kind === 'host' ? hostTitle(device) : device.model
 
   return function ManualDevices({ devices = [], networks = [], onSave, onDelete, busy, initialKind, onBuild, onDirtyChange, addRequest,
-    editRequest, active = true, onDirect, onRefresh, wiringDraft, compared, renderLocate,
+    editRequest, active = true, deviceLocate, locks = {}, migration, onMigrate, onReload, onRefresh, wiringDraft, compared, renderLocate,
     addToNetwork, onSaveAndInclude, onOpenNetwork, operationProgress, wireStatuses }) {
     const [draft, setDraft] = React.useState(() => initialKind ? newDevice(initialKind) : null)
-    const [importing, setImporting] = React.useState(false)
+    const [importing, setImporting] = React.useState(null)
+    const [targetProfile, setTargetProfile] = React.useState('')
+    const [targetDevices, setTargetDevices] = React.useState([])
     const [initialProfileId, setInitialProfileId] = React.useState('')
     const [query, setQuery] = React.useState('')
     const [kindFilter, setKindFilter] = React.useState('')
@@ -383,6 +388,7 @@ export function createManualDevices(React, request) {
     const revealEnd = React.useRef(false)
     const sent = React.useRef(null)
     const handledEdit = React.useRef(null)
+    const handledLocate = React.useRef(null)
     const locked = pending || busy || collecting || !!connection?.testing
     const existing = draft && devices.find(d => d.id === draft.id)
     const automatic = connection?.mode === 'collect'
@@ -425,6 +431,8 @@ export function createManualDevices(React, request) {
     function open(value, profileId = '', include = false) {
       setFromNetwork(include)
       setImporting(false)
+      setTargetProfile('')
+      setTargetDevices([])
       setInitialProfileId(profileId)
       setConnection(null)
       setPreview(null)
@@ -442,9 +450,10 @@ export function createManualDevices(React, request) {
       // Reopening a secondary controller should retain its entire saved
       // collection set, including the primary management connection.
       const matches = p => p?.id === profile.id && p.ip === profile.ip
-      const bound = devices.find(d => d.kind === profile.kind &&
+      const bound = devices.filter(d => d.kind === profile.kind &&
         (d.connectionIds?.includes(profile.id) || matches(d.hostDiscovery?.profile) || d.discovery?.profiles.some(matches)))
-      if (bound) return open(bound)
+      if (bound.length > 1) return setError('该连接已关联多台设备，请在设备库中逐台核对。')
+      if (bound.length) return open(bound[0])
       const next = newDevice(profile.kind)
       const base = profile.name?.trim().slice(0, 84) || profile.ip.slice(0, 84)
       const names = new Set(devices.map(d => keyOf(d.name)))
@@ -467,6 +476,34 @@ export function createManualDevices(React, request) {
         if (target) open(target)
       }
     }, [editRequest, devices, locked])
+    React.useEffect(() => {
+      if (!active || locked || !deviceLocate || handledLocate.current === deviceLocate.request) return
+      handledLocate.current = deviceLocate.request
+      if (editing) return setError('请先保存或取消正在编辑的设备，再打开任务关联设备。')
+      const { id, device_selection: selection } = deviceLocate
+      const roles = ['host', 'array'].filter(role => selection?.[role]?.device_id)
+      setTargetProfile('')
+      setTargetDevices([])
+      setImporting(false)
+      setError('')
+      clearFilters()
+      if (roles.length > 1) {
+        setTargetDevices(roles.map(kind => ({ kind, ...selection[kind] })))
+        return
+      }
+      const selected = selection?.[roles[0]]
+      if (selected || id?.startsWith('device:')) {
+        const target = devices.find(d => d.id === (selected?.device_id || id.slice(7)) && (!selected || d.kind === roles[0]))
+        if (target) open(target)
+        else setError('未找到任务引用的设备，请核对原始记录。')
+        return
+      }
+      if (!id) return open(newDevice('host'))
+      const rows = migration?.entries?.filter(p => p.id === id) || []
+      if (rows.length === 1 && rows[0].status === 'bound') return importDevice(rows[0])
+      setTargetProfile(id)
+      setImporting(true)
+    }, [deviceLocate, active, locked, editing, devices, migration])
     React.useEffect(() => { onDirtyChange?.(editing) }, [editing, onDirtyChange])
     React.useEffect(() => () => scanTask.current?.abort(), [])
     React.useLayoutEffect(() => {
@@ -627,7 +664,11 @@ export function createManualDevices(React, request) {
       const changes = compared?.get(device.id)
       const inDraft = Boolean(wiringDraft?.deviceIds.includes(device.id))
       const inUse = refs.length > 0 || inDraft
-      const deleteLocked = locked || (inUse && !onDelete)
+      const ids = device.connectionIds || scan?.profiles?.map(p => p.id) || [scan?.profile?.id].filter(Boolean)
+      const holder = locks['device:' + device.id] || (device.address && locks[device.address]) ||
+        Object.values(locks).find(row => ids.includes(row.environment_id) || row.profile_ids?.some(id => ids.includes(id)))
+      const readOnly = locked || !!holder
+      const deleteLocked = readOnly || (inUse && !onDelete)
       const model = title(device)
       const refreshLabel = device.hostDiscovery ? '主机信息' : device.switchDiscovery ? '交换机端口' : '卡件和端口'
       const time = scan && new Date(scan.collectedAt)
@@ -645,6 +686,7 @@ export function createManualDevices(React, request) {
         h('div', { className: 'md-readout', title: detail || undefined },
           h('div', { className: 'md-status' }, status(up ? 'up' : down ? 'down' : 'unknown'),
             (device.simulated ? '模拟 · ' : '') + total + ' 个端口 · UP ' + up + ' · DOWN ' + down + ' · 未知 ' + (total - up - down)),
+          holder && h('div', { className: 'md-status', 'data-tone': 'warning' }, '占用中 · ', holder.activity || holder.verify_id || '真机核验'),
           array && h('div', { className: 'md-status', 'data-tone': flags.unplaced ? 'warning' : undefined }, array.summary),
           !!issues.length && h('div', { className: 'md-status', 'data-tone': flags.failed || flags.down ? 'error' : 'warning' }, issues.join(' · ')),
           scan && Number.isFinite(time.getTime()) ? h('time', { className: 'md-muted', dateTime: scan.collectedAt,
@@ -664,8 +706,8 @@ export function createManualDevices(React, request) {
               { disabled: deleteLocked, 'data-testid': 'mt-device-confirm' }))
           : h('div', { className: 'md-row md-footer' },
             scan && onRefresh && button(h(React.Fragment, null, deskIcon(h, 'refresh', 15), h('span', { className: 'md-visually-hidden' }, '刷新' + refreshLabel)),
-              () => onRefresh([device]), 'md-light', { disabled: locked, title: '刷新' + refreshLabel, 'aria-label': '刷新 ' + device.name + ' ' + refreshLabel }),
-            button('编辑', () => open(device), '', { disabled: locked, 'data-testid': 'mt-device-edit' }),
+              () => onRefresh([device]), 'md-light', { disabled: readOnly, title: '刷新' + refreshLabel, 'aria-label': '刷新 ' + device.name + ' ' + refreshLabel }),
+            button('编辑', () => open(device), '', { disabled: readOnly, 'data-testid': 'mt-device-edit' }),
             button('删除', () => { setConfirm(device.id); setError('') }, 'md-light', {
               disabled: deleteLocked, title: inUse && !onDelete ? '请先从组网中移除设备' : '删除设备', 'data-testid': 'mt-device-delete' })))
     }
@@ -942,10 +984,18 @@ export function createManualDevices(React, request) {
               }))))
     }
 
+    const waiting = migration?.entries.filter(p => p.status !== 'bound').length || 0
+    const previewOpen = importing ?? (!devices.length && !!waiting)
     const add = h('div', { className: 'md-row', style: { justifyContent: 'center' } },
-      ProfileImport && button(iconLabel('link', '从直连导入'), () => setImporting(!importing), '', { disabled: locked, 'aria-expanded': importing }),
+      ProfileImport && button(iconLabel('link', waiting ? '待确认连接 · ' + waiting : '复用连接'), () => {
+        setTargetProfile('')
+        setImporting(!previewOpen)
+      }, '', { disabled: locked, 'aria-expanded': previewOpen }),
       button(iconLabel('add', '添加设备'), () => open(newDevice('host')), 'md-primary', { disabled: locked, 'data-testid': 'mt-device-add' }))
-    const picker = importing && h(ProfileImport, { active, locked, goDirect: onDirect, onCancel: () => setImporting(false), onPick: importDevice })
+    const picker = previewOpen && ProfileImport && h(ProfileImport, {
+      key: targetProfile + ':' + (migration?.token || ''), target: targetProfile, active, locked, migration, onMigrate, onReload,
+      onCancel: () => { setImporting(false); setTargetProfile('') }, onPick: importDevice,
+    })
     const words = keyOf(query).split(/\s+/).filter(Boolean)
     const rows = React.useMemo(() => {
       const conflicts = new Map()
@@ -968,10 +1018,18 @@ export function createManualDevices(React, request) {
       h('style', null, css + switchEditorCss),
       h('div', { className: 'md-page' }, draft && operationProgress, draft ? form() : h(React.Fragment, null,
         error && h('div', { className: 'md-alert', role: 'alert' }, error),
+        migration?.error && !picker && h('div', { className: 'md-alert' }, migration.error, button('重新读取', onReload)),
+        targetDevices.length > 0 && h('div', { className: 'md-card md-row md-import', 'aria-label': '任务引用的设备' },
+          h('strong', null, '任务引用的设备'),
+          targetDevices.map(item => {
+            const d = devices.find(d => d.kind === item.kind && d.id === item.device_id)
+            return button(kinds[item.kind] + ' · ' + (item.name || d?.name || item.device_id) + (d ? '' : '（已移除）'),
+              () => open(d), '', { key: item.kind, disabled: locked || !d })
+          }), button('关闭', () => setTargetDevices([]))),
         devices.length === 0
-          ? picker || h('div', { className: 'md-empty' },
+          ? h(React.Fragment, null, picker, h('div', { className: 'md-empty' },
             h('div', { className: 'md-gallery' }, ...['host', 'switch', 'array'].map(kind => manualDeviceImage(h, { kind, model: templates[kind].model }))),
-            h('h3', null, '添加第一台设备'), h('div', { className: 'md-muted' }, '添加主机、阵列或交换机，再选择两台以上设备组网。'), add)
+            h('h3', null, '添加第一台设备'), h('div', { className: 'md-muted' }, '添加主机、阵列或交换机，再选择两台以上设备组网。'), add))
           : h(React.Fragment, null,
             h('div', { className: 'md-heading md-row md-between' },
               h('div', { className: 'md-row' }, h('h3', null, '设备库'), h('span', { className: 'md-muted md-count' }, (filtered.length !== devices.length ? filtered.length + ' / ' : '') + devices.length + ' 台')), add),

@@ -1,3 +1,4 @@
+import { panelSlot } from './panel-slots.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -5,7 +6,7 @@ import test from 'node:test'
 import vm from 'node:vm'
 
 function scopePreviewFixture(states, cwd = '/workspace') {
-  const form = states[33]
+  const form = states[panelSlot.createForm]
   if (!form?.source_scope_text?.trim()) return null
   return { key: JSON.stringify([cwd, states[1]?.data_root, form.repository, form.source_scope_text]), preview_state: 'complete', matched_file_count: 1, preview_id: 'verified-scope-fixture', scope_revision: 'scope-fixture-v1', files: [{ relative_path: 'request.c' }] }
 }
@@ -66,11 +67,11 @@ function fakeReact() {
 
 test('create form shows and can remove selected assets absent from its repository catalog', async () => {
   const form = { repository: 'repo', target: 'clamp', source_scope_text: 'src/clamp.c', asset_ids: ['tagged', 'untagged'], scenario: 'module-analysis', mode: 'speed', provider_id: 'pangea-opencode', model_route_key: '' }
-  const states = { 1: { compatibility: { compatible: true }, capabilities: { repositories: ['repo'] }, acp_providers: [{ id: 'pangea-opencode', registered: true }] }, 16: { type: 'create', createStep: 2 }, 33: form, 34: { assets: [{ asset_id: 'tagged', title: '仓库需求', asset_type: 'requirement' }] } }
+  const states = { 1: { compatibility: { compatible: true }, capabilities: { repositories: ['repo'] }, acp_providers: [{ id: 'pangea-opencode', registered: true }] }, 16: { type: 'create', createStep: 2 }, [panelSlot.createForm]: form, [panelSlot.assetCatalog]: { assets: [{ asset_id: 'tagged', title: '仓库需求', asset_type: 'requirement' }] } }
   let index = 0, changed
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
-    return [Object.hasOwn(states, key) ? states[key] : initial, value => { if (key === 33) changed = typeof value === 'function' ? value(form) : value }]
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
+    return [Object.hasOwn(states, key) ? states[key] : initial, value => { if (key === panelSlot.createForm) changed = typeof value === 'function' ? value(form) : value }]
   } })
   const pages = []
   const ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
@@ -91,11 +92,11 @@ test('new analysis objective requires an explicit user choice and request preser
   const form = { repository: 'repo', target: 'driver library', objective: '', source_scope_text: '.', asset_ids: [], scenario: 'module-analysis', mode: 'depth', provider_id: '', model_route_key: '' }
   const states = { 1: { compatibility: { compatible: true }, capabilities: { repositories: ['repo'], source_first: { version: 'source-first-v1',
     analysis_options_by_profile: { 'behavior-test-v2': { scenarios: ['module-analysis'], modes: ['depth'], objectives: ['product-behavior', 'interface-contract'] } } } } },
-    16: { type: 'create', createStep: 1 }, 33: form, 34: { assets: [] } }
+    16: { type: 'create', createStep: 1 }, [panelSlot.createForm]: form, [panelSlot.assetCatalog]: { assets: [] } }
   let index = 0, changed
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
-    return [Object.hasOwn(states, key) ? states[key] : initial, value => { if (key === 33) changed = typeof value === 'function' ? value(form) : value }]
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
+    return [Object.hasOwn(states, key) ? states[key] : initial, value => { if (key === panelSlot.createForm) changed = typeof value === 'function' ? value(form) : value }]
   } })
   const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
   client.apply(ctx)
@@ -116,12 +117,12 @@ test('new analysis target and confirmation steps show only the selected source s
     const states = {
       1: { compatibility: { compatible: true }, capabilities: { repositories: ['repo'] }, acp_providers: [], flow_baseline_options: [{ repository: 'repo', run_id: 'old-run', version_id: 'old-version' }] },
       16: { type: 'create', createStep },
-      33: form,
-      34: { assets: [] },
+      [panelSlot.createForm]: form,
+      [panelSlot.assetCatalog]: { assets: [] },
     }
     let index = 0
     const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-      const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+      const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
       return [Object.hasOwn(states, key) ? states[key] : initial, () => {}]
     } })
     const pages = []
@@ -147,7 +148,7 @@ test('new analysis target and confirmation steps show only the selected source s
 
 test('source scope drawer opens file and directory rows with the real product icon renderer', async () => {
   const panelStates = { 1: { compatibility: { compatible: true }, capabilities: { repositories: ['repo'] } }, 16: { type: 'create', createStep: 1 },
-    33: { repository: 'repo', target: 'TLS', source_scope_text: 'src', asset_ids: [], scenario: 'branch-analysis', mode: 'depth' }, 34: { assets: [] } }
+    [panelSlot.createForm]: { repository: 'repo', target: 'TLS', source_scope_text: 'src', asset_ids: [], scenario: 'branch-analysis', mode: 'depth' }, [panelSlot.assetCatalog]: { assets: [] } }
   const pickerStates = {}
   let mode = 'panel', index = 0, requests = 0
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
@@ -186,14 +187,14 @@ test('source scope drawer opens file and directory rows with the real product ic
 test('saved internal API settings do not restore an analysis route or show internal model controls', async () => {
   let index = 0
   const states = { 1: { compatibility: { compatible: true }, capabilities: { repositories: ['repo'] }, acp_providers: [], model_routing: { status: 'ok', models: [{ provider: 'openai', model: 'internal', credential_configured: true }] } },
-    16: { type: 'create', createStep: 3 }, 33: { repository: 'repo', target: 'TLS', source_scope_text: '.', asset_ids: [], provider_id: '', agent_model: '', model_route_key: '' } }
-  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] }, useEffect(effect) { if (String(effect).includes('const saved = JSON.parse(window.localStorage')) effect() } }, undefined, undefined,
+    16: { type: 'create', createStep: 3 }, [panelSlot.createForm]: { repository: 'repo', target: 'TLS', source_scope_text: '.', asset_ids: [], provider_id: '', agent_model: '', model_route_key: '' } }
+  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] }, useEffect(effect) { if (String(effect).includes('const saved = JSON.parse(window.localStorage')) effect() } }, undefined, undefined,
     { localStorage: { getItem: () => JSON.stringify({ provider_id: '', model_route: { provider: 'openai', model: 'internal' } }), setItem() {} } })
   const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }; client.apply(ctx)
   const panel = pages.find(page => page.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
   const tree = descendants(panel.type(panel.props))
   assert.equal(tree.some(node => ['模型', '推理级别'].includes(node.props['aria-label']) || node.props.id === 'create-builtin'), false)
-  assert.equal(states[33].model_route_key, '')
+  assert.equal(states[panelSlot.createForm].model_route_key, '')
   assert.equal(tree.find(node => node.type === 'button' && node.children.includes('下一步 · 确认创建')).props.disabled, true)
 })
 
@@ -292,7 +293,7 @@ test('overview loses live status and disables continuation when its current Run 
   const task = { provider: 'pangea-nga', task_id: 'observed-task', run_id: current.run_id, data_root: current.data_root, title: 'TLS', target: 'TLS', repository: 'sample', can_resume: true, status: 'stopped', execution_status: 'stopped' }
   const states = { 0: { current, data_root: current.data_root }, 1: { tasks: { items: [task] }, compatibility: { compatible: true } }, 2: 'connection lost', 4: current.run_id, 5: task.task_id, 16: { type: 'overview' } }
   let index = 0
-  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
+  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
   const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const panel = pages.find(page => page.id === 'analysis').component({ ctx, scope: { cwd: '/isolated' }, visible: true })
@@ -349,7 +350,7 @@ test('overview derivation loads only its bound Run and is disabled during execut
     const states = { 0: { status: 'ok', current }, 1: { compatibility: { compatible: true }, tasks: { items: [task] } }, 4: task.run_id, 5: task.task_id, 16: { type: 'overview' } }
     let index = 0
     const requests = []
-    const react = { ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] } }
+    const react = { ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] } }
     const client = await loadClientExports(react, async (url, options) => { requests.push(JSON.parse(options.body)); return { ok: true, json: async () => ({ status: 'ok', options: { can_derive: true, records: [], units: [] } }) } })
     const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
     client.apply(ctx)
@@ -585,7 +586,7 @@ test('stage insights expose omitted pending rows and stale state in Chinese with
   let index = 0
   const states = []
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     if (!(key in states)) states[key] = initial
     return [states[key], value => { states[key] = value }]
   } })
@@ -611,10 +612,10 @@ test('branch analysis queries coverage, selects partial results and removes stal
     provider_id: 'pangea-opencode', coverage_product: 'PANGEA', coverage_version: ' V600R013C00 ', coverage_module: 'nvme tcp', coverage_b_version: '' }
   const states = { 1: { data_root: '/workspace/custom-data', compatibility: { compatible: true }, capabilities: {
     repositories: ['repo'], workflow_versions: ['source-first-v1'], source_first: { analysis_options: { scenarios: ['branch-analysis'], modes: ['depth'] } }, coverage_query_skill: { available: true } },
-    acp_providers: [{ id: 'pangea-opencode', registered: true }] }, 16: { type: 'create', createStep: 2, createView: 'coverage' }, 33: form }
+    acp_providers: [{ id: 'pangea-opencode', registered: true }] }, 16: { type: 'create', createStep: 2, createView: 'coverage' }, [panelSlot.createForm]: form }
   const calls = []
   const react = { ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     if (!(key in states)) states[key] = initial
     return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
   } }
@@ -638,16 +639,16 @@ test('branch analysis queries coverage, selects partial results and removes stal
   resolveQuery({ status: 'partial', record_count: 4, asset: { asset_id: 'query-1', title: '内网覆盖率', asset_type: 'coverage', status: 'available' },
     missing: ['summary/branch'], warnings: ['部分数据'], query_input: calls[0].query })
   await first
-  assert.deepEqual(Array.from(states[33].asset_ids), ['design', 'query-1'])
+  assert.deepEqual(Array.from(states[panelSlot.createForm].asset_ids), ['design', 'query-1'])
   let nodes = render()
   assert.ok(nodes.some(node => node.props['aria-label'] === '移除资产 内网覆盖率'))
-  const request = client.buildAnalysisRequest(states[33])
+  const request = client.buildAnalysisRequest(states[panelSlot.createForm])
   assert.deepEqual(Array.from(request.asset_ids), ['design', 'query-1'])
   assert.equal(request.coverage_input, undefined)
   const retry = button(nodes).props.onClick()
   resolveQuery({ status: 'error', asset: null, message: '版本匹配失败' })
   await retry
-  assert.deepEqual(Array.from(states[33].asset_ids), ['design'])
+  assert.deepEqual(Array.from(states[panelSlot.createForm].asset_ids), ['design'])
   nodes = render()
   assert.ok(nodes.some(node => node.children.includes('版本匹配失败')))
   states[1].capabilities.coverage_query_skill.available = false
@@ -661,11 +662,11 @@ test('a saved retired executor stays explicit until the user replaces it, regard
       1: { compatibility: { compatible: true }, capabilities: { repositories: ['repo'] },
         acp_providers: [{ id: 'pangea-nga', label: 'NGA', registered: true }] },
       16: { type: 'create', createStep: 3 },
-      33: { repository: 'repo', target: 'saved analysis', source_scope_text: '.', asset_ids: [],
+      [panelSlot.createForm]: { repository: 'repo', target: 'saved analysis', source_scope_text: '.', asset_ids: [],
         scenario: 'module-analysis', mode: 'depth', provider_id: 'pangea-claude-code', agent_model: 'old-model' },
     }
     const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-      const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+      const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
       if (!(key in states)) states[key] = initial
       return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
     }, useEffect(effect) {
@@ -681,8 +682,8 @@ test('a saved retired executor stays explicit until the user replaces it, regard
       return descendants(panel.type(panel.props))
     }
     let nodes = render()
-    assert.equal(states[33].provider_id, 'pangea-claude-code')
-    assert.equal(states[33].agent_model, 'old-model')
+    assert.equal(states[panelSlot.createForm].provider_id, 'pangea-claude-code')
+    assert.equal(states[panelSlot.createForm].agent_model, 'old-model')
     assert.equal(nodes.some(node => node.type?.name === 'AgentModelSelect'), false)
     assert.match(JSON.stringify(nodes), /Claude Code 支持已移除/)
     const select = nodes.find(node => node.props['aria-label'] === '外部 Agent')
@@ -695,8 +696,8 @@ test('a saved retired executor stays explicit until the user replaces it, regard
     assert.ok(nodes.some(node => node.type === 'button' && node.props.disabled && node.children.includes('创建并开始分析')))
     states[16] = { type: 'create', createStep: 3 }
     render().find(node => node.props['aria-label'] === '外部 Agent').props.onChange({ target: { value: 'pangea-nga' } })
-    assert.equal(states[33].provider_id, 'pangea-nga')
-    assert.equal(states[33].agent_model, '')
+    assert.equal(states[panelSlot.createForm].provider_id, 'pangea-nga')
+    assert.equal(states[panelSlot.createForm].agent_model, '')
     assert.ok(render().some(node => node.type?.name === 'AgentModelSelect'))
   }
 })
@@ -706,11 +707,11 @@ for (const providerId of ['pangea-nga', 'pangea-opencode', 'pangea-codeagent']) 
     let index = 0, phase = 'form', changed
     const form = { repository: 'repo', target: 'analysis', source_scope_text: '.', asset_ids: [], provider_id: providerId, agent_model: '' }
     const states = { 1: { compatibility: { compatible: true }, acp_providers: [{ id: providerId, registered: true }] },
-      16: { type: 'create', createStep: 3 }, 33: form }
+      16: { type: 'create', createStep: 3 }, [panelSlot.createForm]: form }
     const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-      const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
-      if (key === 82) return [{ status: 'ready', cwd: '/workspace', provider_id: providerId, catalog: { catalog_id: 'receipt', provider_id: providerId, models: [{ id: 'wire/selected', label: 'Selected' }] } }, () => {}]
-      return [Object.hasOwn(states, key) ? states[key] : initial, value => { if (key === 33) changed = typeof value === 'function' ? value(form) : value }]
+      const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
+      if (key === panelSlot.analysisAgentModels) return [{ status: 'ready', cwd: '/workspace', provider_id: providerId, catalog: { catalog_id: 'receipt', provider_id: providerId, models: [{ id: 'wire/selected', label: 'Selected' }] } }, () => {}]
+      return [Object.hasOwn(states, key) ? states[key] : initial, value => { if (key === panelSlot.createForm) changed = typeof value === 'function' ? value(form) : value }]
     } })
     const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
     client.apply(ctx)
@@ -1194,7 +1195,7 @@ test('launch diagnostics explain planning, ACP and host timing without treating 
     4: task.run_id, 5: task.task_id, 16: { type: 'overview' } }
   let index = 0
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     return [Object.hasOwn(states, key) ? states[key] : initial, () => {}]
   } })
   const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
@@ -1748,7 +1749,7 @@ for (const screenType of ['flows', 'coverage']) {
     const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run', 5: 'task', 16: { type: screenType } }
     let index = 0, nextScreen
     const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-      const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+      const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
       return [Object.hasOwn(states, key) ? states[key] : initial, value => { if (key === 16) nextScreen = value }]
     } })
     const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
@@ -1788,7 +1789,7 @@ test('dense flow reader pages branches, focuses a step and keeps search, destina
   const requests = []
   const openedSessions = []
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     if (!Object.hasOwn(states, key)) states[key] = initial
     return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
   } }, async (_url, options) => {
@@ -1846,7 +1847,7 @@ test('flow page draws natively and orders main, attached and unparseable flows',
   let index = 0
   const requests = []
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     if (!Object.hasOwn(states, key)) states[key] = initial
     return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
   } }, async (_url, options) => {
@@ -1909,7 +1910,7 @@ test('flow tabs sort sub-flows by parent and mainline attachment while preservin
     1: { tasks: { items: [task] } }, 4: 'run', 5: 'task', 16: { type: 'flows' } }
   let index = 0
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     return [Object.hasOwn(states, key) ? states[key] : initial, () => {}]
   } })
   const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
@@ -1933,7 +1934,7 @@ test('four flow tabs isolate content and restore each flow reader, scroll and vi
   const refs = []
   let index = 0, refIndex = 0
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     if (!Object.hasOwn(states, key)) states[key] = initial
     return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
   }, useRef(initial) { return refs[refIndex++] ??= { current: initial } } })
@@ -2021,7 +2022,7 @@ test('selected task overview shows loading until its workbench request settles a
   for (const [workbench, pending, failure, loadingExpected] of [[undefined, false, undefined, true], [{ tasks: { items: [] } }, true, undefined, true], [undefined, false, 'fixture backend unavailable', false]]) {
     const states = { 1: workbench, 3: failure, 5: 'selected-task', 9: pending, 16: { type: 'overview' } }
     let index = 0
-    const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
+    const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
     const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
     client.apply(ctx)
     const panel = pages.find(page => page.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
@@ -2264,15 +2265,15 @@ test('task information chooses complete request text from task target, run targe
 test('new analysis binds no Run while preparing and registers the analysis destination before opening its session', { timeout: 2000 }, async () => {
   const task = { provider: 'external', task_id: 'new-task', title: 'New analysis', run_id: null, data_root: '/data', status: 'preparing' }
   const workbench = { compatibility: { compatible: true }, tasks: { items: [] }, acp_providers: [{ id: 'external', registered: true }] }
-  const states = { 1: workbench, 4: 'previous-run', 16: { type: 'create', createStep: 4 }, 33: { repository: 'repo', target: 'synthetic', source_scope_text: 'request.c', asset_ids: [], scenario: 'module-analysis', mode: 'speed', provider_id: 'external', model_route_key: '', agent_model: 'selected' } }
-  states[82] = { cwd: '/workspace', provider_id: 'external', status: 'ready', catalog: { catalog_id: 'receipt', provider_id: 'external', models: [{ id: 'selected', label: 'Selected' }] } }
+  const states = { 1: workbench, 4: 'previous-run', 16: { type: 'create', createStep: 4 }, [panelSlot.createForm]: { repository: 'repo', target: 'synthetic', source_scope_text: 'request.c', asset_ids: [], scenario: 'module-analysis', mode: 'speed', provider_id: 'external', model_route_key: '', agent_model: 'selected' } }
+  states[panelSlot.analysisAgentModels] = { cwd: '/workspace', provider_id: 'external', status: 'ready', catalog: { catalog_id: 'receipt', provider_id: 'external', models: [{ id: 'selected', label: 'Selected' }] } }
   let index = 0, releaseStart, enteredStart, refreshed
   const preparing = new Promise(resolve => { enteredStart = resolve })
   const started = new Promise(resolve => { releaseStart = resolve })
   const complete = new Promise(resolve => { refreshed = resolve })
   const actions = []
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     if (!Object.hasOwn(states, key)) states[key] = initial
     return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
   } }, async (_url, options) => {
@@ -2302,7 +2303,7 @@ test('coverage browser pages raw gaps, resets filters and ignores stale Run resp
   const states = [], effects = [], calls = []
   let index = 0, effectKey, cleanup
   const react = { ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     if (!(key in states)) states[key] = initial
     return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
   }, useEffect(fn, deps) {
@@ -2363,7 +2364,7 @@ for (const body of [{ description: '真实风险说明', trigger: '边界输入'
     const current = { run_id: 'run', data_root: '/data', workflow_version: 'source-first-v1', lifecycle_status: 'complete', terminal: true, details }
     const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run', 5: 'task', 16: { type: 'risk', id: 'a/r' } }
     let index = 0, nextScreen
-    const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, value => { if (key === 16) nextScreen = value }] } })
+    const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, value => { if (key === 16) nextScreen = value }] } })
     const pages = [], ctx = { pangea: { registerPage(p) { pages.push(p) } }, effect(fn) { return fn() } }
     client.apply(ctx)
     const panel = pages.find(p => p.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
@@ -2416,7 +2417,7 @@ test('risk detail card renders behavior-risk-v3 empirical fields without legacy 
   const current = { run_id: 'run', data_root: '/data', workflow_version: 'source-first-v1', lifecycle_status: 'complete', terminal: true, details }
   const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run', 5: 'task', 16: { type: 'risk', id: 'U-CONC/rec-001' } }
   let index = 0
-  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
+  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
   const pages = [], ctx = { pangea: { registerPage(p) { pages.push(p) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const panel = pages.find(p => p.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
@@ -2442,9 +2443,9 @@ test('risk detail card renders behavior-risk-v3 empirical fields without legacy 
 
 test('source-first create form disables unsupported analysis options', async () => {
   const form = { repository: 'repo', target: 'sample', source_scope_text: 'sample.c', asset_ids: [], scenario: 'module-analysis', mode: 'depth', provider_id: 'pangea-opencode' }
-  const states = { 1: { compatibility: { compatible: true }, capabilities: { workflow_versions: ['source-first-v1'], repositories: ['repo'] }, acp_providers: [{ id: 'pangea-opencode', registered: true }] }, 16: { type: 'create' }, 33: form }
+  const states = { 1: { compatibility: { compatible: true }, capabilities: { workflow_versions: ['source-first-v1'], repositories: ['repo'] }, acp_providers: [{ id: 'pangea-opencode', registered: true }] }, 16: { type: 'create' }, [panelSlot.createForm]: form }
   let index = 0
-  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
+  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
   const pages = [], ctx = { pangea: { registerPage(p) { pages.push(p) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const panel = pages.find(p => p.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
@@ -2466,7 +2467,7 @@ test('short case detail renders variants without unit notes or context navigatio
   const current = { run_id: 'run', data_root: '/data', workflow_version: 'source-first-v1', lifecycle_status: 'complete', terminal: true, details }
   const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run', 5: 'task', 16: { type: 'case', id: 'a/c' } }
   let index = 0, nextScreen
-  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, value => { if (key === 16) nextScreen = value }] } })
+  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, value => { if (key === 16) nextScreen = value }] } })
   const pages = [], ctx = { pangea: { registerPage(p) { pages.push(p) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const panel = pages.find(p => p.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
@@ -2596,7 +2597,7 @@ test('task filters can reset a no-results state without changing the selected ta
     5: 'T-1', 6: '', 7: '全部',
   }
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     return [Object.hasOwn(states, key) ? states[key] : initial, value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
   } })
   const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
@@ -2630,7 +2631,7 @@ test('successful empty task catalog presents the first-use creation action and e
   let index = 0
   const states = { 1: { compatibility: { compatible: true }, tasks: { items: [], total: 0 }, runs: { items: [] } }, 16: { type: 'tasks' } }
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     if (!Object.hasOwn(states, key)) states[key] = initial
     return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
   } })
@@ -2675,7 +2676,7 @@ test('task rows open their own Run and keep unlinked Runs in a read-only route',
     16: { type: 'tasks' },
   }
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     if (!Object.hasOwn(states, key)) states[key] = initial
     return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
   } })
@@ -2732,7 +2733,7 @@ test('unlinked Run opens a read-only record from the selected frozen snapshot', 
     4: 'run-18', 5: undefined, 16: { type: 'run-record' },
   }
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     if (!Object.hasOwn(states, key)) states[key] = initial
     return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
   } })
@@ -2816,7 +2817,7 @@ test('overview status variants separate analysis quality from test execution and
   let index = 0
   const states = {}
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     if (!Object.hasOwn(states, key)) states[key] = initial
     return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
   } })
@@ -2881,7 +2882,7 @@ test('task list distinguishes loading and request failure from a successful firs
     let index = 0
     const states = { 1: scenario.workbench, 3: scenario.workbenchError }
     const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-      const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+      const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
       if (!Object.hasOwn(states, key)) states[key] = initial
       return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
     } })
@@ -2902,7 +2903,7 @@ test('create form explains the next missing requirement and enables only a ready
   let index = 0
   const states = { 1: { compatibility: { compatible: true }, capabilities: { repositories: ['demo'] }, acp_providers: [{ id: 'agent', label: 'Agent', registered: true }] }, 16: { type: 'create', createStep: 4 } }
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     if (!Object.hasOwn(states, key)) states[key] = initial
     return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
   } })
@@ -2910,11 +2911,11 @@ test('create form explains the next missing requirement and enables only a ready
   client.apply(ctx)
   const render = () => { index = 0; const panel = pages.find(page => page.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true }); return descendants(panel.type(panel.props)) }
   assert.ok(render().some(n => n.props.id === 'pangea-create-hint' && n.children.includes('请先选择源码仓库。')))
-  states[33] = { ...states[33], repository: 'demo' }
+  states[panelSlot.createForm] = { ...states[panelSlot.createForm], repository: 'demo' }
   assert.ok(render().some(n => n.props.id === 'pangea-create-hint' && n.children.includes('请填写本次分析目标。')))
-  states[33] = { ...states[33], target: 'TLS', provider_id: 'agent', source_scope_text: 'tls' }
-  states[91] = scopePreviewFixture(states)
-  states[82] = { cwd: '/workspace', provider_id: 'agent', status: 'ready', catalog: { catalog_id: 'receipt', provider_id: 'agent', current_model: 'native', models: [{ id: 'native', label: 'Native' }] } }
+  states[panelSlot.createForm] = { ...states[panelSlot.createForm], target: 'TLS', provider_id: 'agent', source_scope_text: 'tls' }
+  states[panelSlot.scopePreview] = scopePreviewFixture(states)
+  states[panelSlot.analysisAgentModels] = { cwd: '/workspace', provider_id: 'agent', status: 'ready', catalog: { catalog_id: 'receipt', provider_id: 'agent', current_model: 'native', models: [{ id: 'native', label: 'Native' }] } }
   const nodes = render()
   assert.equal(nodes.find(n => n.type === 'button' && n.children.includes('创建并开始分析')).props.disabled, false)
   assert.ok(!nodes.some(n => n.props.id === 'pangea-create-hint'))
@@ -2931,7 +2932,7 @@ for (const body of [
   const current = { run_id: 'run', data_root: '/data', workflow_version: 'source-first-v1', lifecycle_status: 'complete', terminal: true, details }
   const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run', 5: 'task', 16: { type: 'case', id: 'u/c' } }
   let index = 0
-  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
+  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
   const pages = [], ctx = { pangea: { registerPage(p) { pages.push(p) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const panel = pages.find(p => p.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
@@ -2951,7 +2952,7 @@ test('path-only flow renders complete entry and path content without inventing g
   const current = { run_id: 'run', data_root: '/data', workflow_version: 'source-first-v1', lifecycle_status: 'complete', terminal: true, details }
   const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run', 5: 'task', 16: { type: 'flows' } }
   let index = 0
-  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
+  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
   const pages = [], ctx = { pangea: { registerPage(p) { pages.push(p) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const panel = pages.find(p => p.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
@@ -2973,7 +2974,7 @@ async function caseMetricsView(records, gaps, screen, windowProperties = {}) {
   const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run', 5: 'task', 16: screen }
   const before = JSON.stringify({ current, task })
   let index = 0
-  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); if (!(key in states)) states[key] = typeof initial === 'function' ? initial() : initial; return [states[key], update => { states[key] = typeof update === 'function' ? update(states[key]) : update }] } }, undefined, undefined, windowProperties)
+  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); if (!(key in states)) states[key] = typeof initial === 'function' ? initial() : initial; return [states[key], update => { states[key] = typeof update === 'function' ? update(states[key]) : update }] } }, undefined, undefined, windowProperties)
   const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const panel = pages.find(page => page.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
@@ -3057,7 +3058,7 @@ test('closure diagnostics remain available and delivery has one primary control'
   const current = { run_id: 'run', data_root: '/data', workflow_version: 'source-first-v1', stage: 'closing', lifecycle_status: 'running', needs_user: true, analysis: { total: 1, completed: 1 }, details: {}, execution_progress: [{ action_id: 'closure-u', unit_id: 'u', stage: 'targeted_closure', status: 'paused', elapsed_ms: 900000, worker_turns: 2, auto_continuations: 1, finding_count: 4, modified_records: 3 }] }
   const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run', 5: 'task', 16: { type: 'workflow' } }
   let index = 0
-  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
+  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
   const pages = [], ctx = { pangea: { registerPage(p) { pages.push(p) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const panel = pages.find(p => p.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
@@ -3079,7 +3080,7 @@ async function executionMetricsView(metrics, { detailRunId = 'run', screen = 'wo
   const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] }, run: { run_id: detailRunId, execution_metrics: metrics } }, 4: 'run', 5: 'task', 16: { type: screen } }
   const before = JSON.stringify(states)
   let index = 0
-  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
+  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
   const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const panel = pages.find(page => page.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
@@ -3107,7 +3108,7 @@ test('risk method UI shows external observations, literal quotes, ledger and emp
     const task = { task_id: 'task', run_id: 'run', data_root: '/data', status: 'completed' }
     const states = { 0: { current, data_root: '/data' }, 1: { tasks: { items: [task] } }, 4: 'run', 5: 'task', 16: screen }
     let index = 0
-    const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
+    const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
     const pages = [], ctx = { pangea: { registerPage(p) { pages.push(p) } }, effect(fn) { return fn() } }
     client.apply(ctx)
     const panel = pages.find(p => p.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
@@ -3214,7 +3215,7 @@ async function diagramWorkspace(overrides = []) {
   const requests = [], opened = [], registered = [], refs = [], events = []
   let index = 0, refIndex = 0, publishContext
   const client = await loadClientExports({ ...fakeReact(), useState(initial) {
-    const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+    const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
     if (!Object.hasOwn(states, key)) states[key] = typeof initial === 'function' ? initial() : initial
     return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
   }, useRef(initial) {
@@ -3546,8 +3547,8 @@ test('asset picker commits only on confirmation and preserves selected revisions
 test('creation wizard preserves draft across scenarios and blocks forward navigation until ready', async () => {
   let index = 0
   const form = { repository: 'repo', target: '', source_scope_text: 'src/a.c', asset_ids: ['asset'], scenario: 'module-analysis', mode: 'depth', provider_id: 'agent' }
-  const states = { 1: { compatibility: { compatible: true }, capabilities: { repositories: ['repo'], source_first: { version: 'source-first-v1', analysis_options_by_profile: { 'behavior-test-v2': { scenarios: ['module-analysis', 'risk-analysis', 'branch-analysis', 'coverage-analysis'], modes: ['depth', 'speed'] } } } } }, 16: { type: 'create' }, 33: form }
-  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] } })
+  const states = { 1: { compatibility: { compatible: true }, capabilities: { repositories: ['repo'], source_first: { version: 'source-first-v1', analysis_options_by_profile: { 'behavior-test-v2': { scenarios: ['module-analysis', 'risk-analysis', 'branch-analysis', 'coverage-analysis'], modes: ['depth', 'speed'] } } } } }, 16: { type: 'create' }, [panelSlot.createForm]: form }
+  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] } })
   const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const render = () => { index = 0; const panel = pages.find(page => page.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true }); return descendants(panel.type(panel.props)) }
@@ -3557,15 +3558,15 @@ test('creation wizard preserves draft across scenarios and blocks forward naviga
   next.props.onClick()
   assert.equal(states[16].createStep, undefined)
   nodes.find(node => node.props['data-scenario'] === 'branch-analysis').props.onClick()
-  assert.equal(states[33].scenario, 'branch-analysis')
-  assert.equal(states[33].source_scope_text, 'src/a.c')
-  assert.deepEqual(Array.from(states[33].asset_ids), ['asset'])
+  assert.equal(states[panelSlot.createForm].scenario, 'branch-analysis')
+  assert.equal(states[panelSlot.createForm].source_scope_text, 'src/a.c')
+  assert.deepEqual(Array.from(states[panelSlot.createForm].asset_ids), ['asset'])
   render().find(node => node.props['aria-label'] === '分析目标').props.onChange({ target: { value: 'A module' } })
   render().find(node => node.children.includes('下一步 · 输入资料')).props.onClick()
   assert.equal(states[16].createStep, 2)
   render().find(node => node.children.includes('上一步')).props.onClick()
   assert.equal(states[16].createStep, 1)
-  assert.equal(states[33].target, 'A module')
+  assert.equal(states[panelSlot.createForm].target, 'A module')
 })
 
 test('creation wizard resolves selected asset IDs without opening the asset picker', async () => {
@@ -3577,14 +3578,14 @@ test('creation wizard resolves selected asset IDs without opening the asset pick
       source_first: { version: 'source-first-v1', analysis_options_by_profile: { 'behavior-test-v2': { scenarios: ['module-analysis'], modes: ['depth'] } } } },
       acp_providers: [{ id: 'agent', registered: true }] },
     16: { type: 'create', createStep: 2 },
-    33: form,
-    34: { assets: [] },
+    [panelSlot.createForm]: form,
+    [panelSlot.assetCatalog]: { assets: [] },
   }
   const requests = []
   const react = {
     ...fakeReact(),
     useState(initial) {
-      const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states)
+      const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
       if (!(key in states)) states[key] = initial
       return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }]
     },
@@ -3639,7 +3640,7 @@ test('graph text follows explicit edges despite node ordering, flattened mainlin
   const current = { run_id: 'run', data_root: '/data', details: { business_flows: [flow] } }
   const states = { 0: { current }, 1: { tasks: { items: [task] } }, 4: 'run', 5: 'task', 16: { type: 'flows' } }
   let index = 0
-  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
+  const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); return [Object.hasOwn(states, key) ? states[key] : initial, () => {}] } })
   const pages = [], ctx = { pangea: { registerPage(p) { pages.push(p) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const panel = pages.find(p => p.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
@@ -3907,11 +3908,11 @@ test('related repositories are optional, searchable and separate from primary sc
     analysis_options_by_profile: { 'behavior-test-v2': { scenarios: ['branch-analysis'] } },
   } }
   states[1].acp_providers = [{ id: 'agent', label: 'Agent', registered: true }]
-  states[82] = { cwd: '/workspace', provider_id: 'agent', status: 'ready', catalog: { catalog_id: 'receipt', provider_id: 'agent', current_model: 'native', models: [{ id: 'native' }] } }
-  Object.assign(states[33], { repository: 'main', source_scope_text: 'src', target: 'read IO', provider_id: 'agent',
+  states[panelSlot.analysisAgentModels] = { cwd: '/workspace', provider_id: 'agent', status: 'ready', catalog: { catalog_id: 'receipt', provider_id: 'agent', current_model: 'native', models: [{ id: 'native' }] } }
+  Object.assign(states[panelSlot.createForm], { repository: 'main', source_scope_text: 'src', target: 'read IO', provider_id: 'agent',
     test_tool_sources: [{ repo_id: 'driver', paths: ['tools'] }], test_tool_preview: { preview_id: 'tool-preview', scope_revision: 'tool-revision', matched_file_count: 1 } })
-  const receipt = states[91] = scopePreviewFixture(states)
-  assert.ok(!Object.hasOwn(client.buildAnalysisRequest(states[33]), 'related_repositories'))
+  const receipt = states[panelSlot.scopePreview] = scopePreviewFixture(states)
+  assert.ok(!Object.hasOwn(client.buildAnalysisRequest(states[panelSlot.createForm]), 'related_repositories'))
   const checkboxes = nodes => nodes.filter(node => node.props.type === 'checkbox')
   const select = id => descendants(render().nodes.find(node => node.type === 'label' && node.children.includes(id))).find(node => node.props.type === 'checkbox')
   const before = render()
@@ -3924,8 +3925,8 @@ test('related repositories are optional, searchable and separate from primary sc
   select('io').props.onChange({ target: { checked: true } })
   select('driver').props.onChange({ target: { checked: false } })
   select('driver').props.onChange({ target: { checked: true } })
-  assert.deepEqual(Array.from(states[33].related_repositories), ['io', 'driver'])
-  assert.equal(states[91], receipt)
+  assert.deepEqual(Array.from(states[panelSlot.createForm].related_repositories), ['io', 'driver'])
+  assert.equal(states[panelSlot.scopePreview], receipt)
   render().nodes.find(node => node.children.includes('下一步 · 输入资料')).props.onClick()
   assert.equal(states[16].createStep, 2)
   states[16].createStep = 4
@@ -3943,7 +3944,7 @@ test('related repositories are optional, searchable and separate from primary sc
   assert.equal(input.scope_preview_id, receipt.preview_id)
   assert.throws(() => client.buildAnalysisRequest({ ...input, related_repositories: ['main'] }), /主仓不能/)
   assert.throws(() => client.buildAnalysisRequest({ ...input, related_repositories: 'io' }), /仓库名列表/)
-  assert.deepEqual(input.test_tool_sources, states[33].test_tool_sources)
+  assert.deepEqual(input.test_tool_sources, states[panelSlot.createForm].test_tool_sources)
   assert.equal(input.test_tool_preview_id, 'tool-preview')
 })
 
@@ -3952,25 +3953,25 @@ test('related repositories survive capability loss or removal until the user res
   const source_first = { version: 'source-first-v1', contract_fields: ['source_investigation_policy'],
     analysis_options_by_profile: { 'behavior-test-v2': { scenarios: ['branch-analysis'] } } }
   states[1].capabilities = { repositories: ['main', 'io'], source_first }
-  Object.assign(states[33], { repository: 'main', target: 'read IO', source_scope_text: 'src' })
-  states[91] = scopePreviewFixture(states)
+  Object.assign(states[panelSlot.createForm], { repository: 'main', target: 'read IO', source_scope_text: 'src' })
+  states[panelSlot.scopePreview] = scopePreviewFixture(states)
   assert.doesNotMatch(metricsText(render().tree), /关联源码仓/)
-  states[33].related_repositories = ['io', 'missing']
+  states[panelSlot.createForm].related_repositories = ['io', 'missing']
   const nextDisabled = () => render().nodes.find(node => node.children.includes('下一步 · 输入资料')).props.disabled
   assert.equal(nextDisabled(), true)
   assert.match(metricsText(render().tree), /当前环境不支持关联源码仓.*io、missing/)
-  assert.throws(() => client.buildAnalysisRequest(states[33]), /不支持关联源码仓/)
+  assert.throws(() => client.buildAnalysisRequest(states[panelSlot.createForm]), /不支持关联源码仓/)
   source_first.contract_fields.push('related_repositories')
   assert.equal(nextDisabled(), true)
   assert.match(metricsText(render().tree), /移除不可用的关联源码仓.*missing/)
   render().nodes.find(node => node.children.includes('移除不可用项')).props.onClick()
-  assert.deepEqual(Array.from(states[33].related_repositories), ['io'])
+  assert.deepEqual(Array.from(states[panelSlot.createForm].related_repositories), ['io'])
   assert.equal(nextDisabled(), false)
-  states[33].source_investigation_policy = null
+  states[panelSlot.createForm].source_investigation_policy = null
   assert.equal(nextDisabled(), true)
-  assert.throws(() => client.buildAnalysisRequest({ ...states[33], analysis_profile: 'behavior-test-v2' }), /不支持关联源码仓/)
+  assert.throws(() => client.buildAnalysisRequest({ ...states[panelSlot.createForm], analysis_profile: 'behavior-test-v2' }), /不支持关联源码仓/)
   render().nodes.find(node => node.children.includes('移除不可用项')).props.onClick()
-  assert.ok(!Object.hasOwn(client.buildAnalysisRequest(states[33]), 'related_repositories'))
+  assert.ok(!Object.hasOwn(client.buildAnalysisRequest(states[panelSlot.createForm]), 'related_repositories'))
 })
 
 test('task overview and details distinguish related repositories from read-only test tools', async () => {
@@ -3987,20 +3988,20 @@ test('task overview and details distinguish related repositories from read-only 
 test('changing analysis repository clears source selection and receipt but same repository preserves them', async () => {
   let index = 0
   const states = { 1: { compatibility: { compatible: true }, capabilities: { repositories: ['old', 'new'] } },
-    16: { type: 'create', createStep: 1 }, 33: { repository: 'old', related_repositories: ['new'], target: 'keep target', source_scope_text: 'old-src', asset_ids: [], scenario: 'branch-analysis', mode: 'depth', scope_preview_id: 'old-receipt', expected_scope_revision: 'old-revision' } }
-  states[91] = scopePreviewFixture(states)
+    16: { type: 'create', createStep: 1 }, [panelSlot.createForm]: { repository: 'old', related_repositories: ['new'], target: 'keep target', source_scope_text: 'old-src', asset_ids: [], scenario: 'branch-analysis', mode: 'depth', scope_preview_id: 'old-receipt', expected_scope_revision: 'old-revision' } }
+  states[panelSlot.scopePreview] = scopePreviewFixture(states)
   const client = await loadClientExports({ ...fakeReact(), useState(initial) { const key = index++; if (!(key in states)) states[key] = initial; return [states[key], update => { states[key] = typeof update === 'function' ? update(states[key]) : update }] } })
   const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const render = () => { index = 0; const panel = pages.find(page => page.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true }); return descendants(panel.type(panel.props)) }
   render().find(node => node.props['aria-label'] === '源码仓库').props.onChange({ target: { value: 'old' } })
-  assert.equal(states[33].source_scope_text, 'old-src'); assert.ok(states[91])
-  assert.deepEqual(states[33].related_repositories, ['new'])
+  assert.equal(states[panelSlot.createForm].source_scope_text, 'old-src'); assert.ok(states[panelSlot.scopePreview])
+  assert.deepEqual(states[panelSlot.createForm].related_repositories, ['new'])
   render().find(node => node.props['aria-label'] === '源码仓库').props.onChange({ target: { value: 'new' } })
-  assert.equal(states[33].source_scope_text, ''); assert.equal(states[91], null)
-  assert.equal(states[33].scope_preview_id, undefined); assert.equal(states[33].expected_scope_revision, undefined)
-  assert.equal(states[33].target, 'keep target')
-  assert.deepEqual(Array.from(states[33].related_repositories), [])
+  assert.equal(states[panelSlot.createForm].source_scope_text, ''); assert.equal(states[panelSlot.scopePreview], null)
+  assert.equal(states[panelSlot.createForm].scope_preview_id, undefined); assert.equal(states[panelSlot.createForm].expected_scope_revision, undefined)
+  assert.equal(states[panelSlot.createForm].target, 'keep target')
+  assert.deepEqual(Array.from(states[panelSlot.createForm].related_repositories), [])
   let nodes = render()
   assert.equal(nodes.find(node => node.children.includes('下一步 · 输入资料')).props.disabled, true)
   let picker = nodes.find(node => node.type?.name === 'SourceScopePicker')
@@ -4010,7 +4011,7 @@ test('changing analysis repository clears source selection and receipt but same 
   picker.props.onPreview({ preview_state: 'complete', matched_file_count: 1, preview_id: 'new-receipt', scope_revision: 'new-revision', files: [] })
   assert.equal(render().find(node => node.children.includes('下一步 · 输入资料')).props.disabled, false)
   render().find(node => node.type?.name === 'SourceScopePicker').props.onChange('')
-  assert.equal(states[91], null)
+  assert.equal(states[panelSlot.scopePreview], null)
   assert.equal(render().find(node => node.children.includes('下一步 · 输入资料')).props.disabled, true)
 })
 

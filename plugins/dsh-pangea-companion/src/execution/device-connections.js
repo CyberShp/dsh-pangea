@@ -107,6 +107,18 @@ async function overlay(store, drafts, isSwitch) {
     changed.add(id + '/' + kind)
   }
   const redact = isSwitch ? redactSwitchProfile : redactEnvironment
+  // Replacing either address breaks the old pair. In particular, host
+  // disks were approved for the original array, even if the host stayed.
+  if (!isSwitch) for (const id of new Set(drafts.map(d => d.id))) {
+    const prior = before.get(id)
+    const next = records.get(id)
+    if (!prior?.host || !prior.array || !['host', 'array'].some(role =>
+      prior[role].ip !== next[role].ip || prior[role].port !== next[role].port)) continue
+    for (const role of ['host', 'array']) {
+      const { test_resources, ...endpoint } = next[role]
+      next[role] = { ...endpoint, protected: { ...endpoint.protected, strict_isolation: true } }
+    }
+  }
   const view = {
     async list() { return [...records.values()].map(redact) },
     async get(id) {

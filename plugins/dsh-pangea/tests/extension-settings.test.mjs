@@ -249,3 +249,43 @@ test('built-in SSH uses saved direct endpoints only and keeps verification indep
   assert.equal(actions.at(-1).environmentId, '')
   assert.equal(actions.at(-1).environmentUpdatedAt, '')
 })
+
+test('SSH 设备选择仅试连所选角色，改选双端必须分别重新启用，改绑后禁止沿用旧授权', async t => {
+  const requests = []
+  const updatedAt = '2026-12-27T02:00:00.000Z'
+  const choices = [
+    { id: 'ssh-v2.host.123', name: '主机一', updatedAt, targets: ['host'] },
+    { id: 'ssh-v2.array.456', name: '阵列一 · A 控', updatedAt, targets: ['array'] },
+    { id: 'ssh-v2.host-array.789', name: '原组合', updatedAt, targets: ['host', 'array'] },
+    { id: 'invalid', name: '交换机', updatedAt, targets: ['switch'] },
+  ]
+  const app = await renderSettings(t, async (url, { body }) => {
+    if (!body) assert.equal(url, '/api/pangea-companion/environments?ssh_targets=1')
+    else requests.push(JSON.parse(body))
+    return { ok: true, json: async () => body ? { result: { connected: true } } : { ssh_targets: choices } }
+  })
+  if (!app) return
+  const { snapshot, click, change, states, container, actions } = app
+  snapshot.ssh = { environmentId: '', environmentUpdatedAt: '', analysis: false, assistant: false }
+  await click('MCP 服务')
+  assert.match(container.textContent, /阵列一 · A 控/)
+  assert.doesNotMatch(container.textContent, /交换机/)
+  await change('SSH 环境', choices[1].id)
+  assert.deepEqual(actions.at(-1), { type: 'setSshEnvironment', environmentId: choices[1].id, environmentUpdatedAt: updatedAt, revision: '0' })
+  await click('分析执行器')
+  assert.deepEqual(states(), [true, false])
+  await click('测试 SSH 连接')
+  assert.deepEqual(requests, [{ action: 'test_ssh_target', environmentId: choices[1].id, environmentUpdatedAt: updatedAt, kind: 'array' }])
+  await change('SSH 环境', choices[2].id)
+  assert.deepEqual(states(), [false, false])
+  await click('讨论助手')
+  await click('测试 SSH 连接')
+  assert.deepEqual(requests.slice(1).map(item => item.kind), ['host', 'array'])
+  assert.deepEqual(states(), [false, true])
+  choices[2].id = 'ssh-v2.host-array.987'
+  await click('刷新')
+  assert.match(container.textContent, /设备绑定已变更/)
+  assert.deepEqual([...container.querySelectorAll('[role=switch]')].map(el => el.disabled), [true, false])
+  await click('讨论助手')
+  assert.deepEqual(states(), [false, false])
+})

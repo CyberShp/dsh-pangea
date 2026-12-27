@@ -67,6 +67,10 @@ export function missingConnections(devices, links) {
   return isolated ? '「' + isolated.name + '」还没有接线。' : '请将「' + missing[0].name + '」所在的组接入同一网络。'
 }
 
+export function withoutNetworkSettings({ service_topology, stimulus_playbook, ...network }) {
+  return network
+}
+
 export function planDeviceRemoval(deviceId, devices, networks) {
   const nextDevices = devices.filter(d => d.id !== deviceId)
   const byId = new Map(nextDevices.map(d => [d.id, d]))
@@ -84,7 +88,7 @@ export function planDeviceRemoval(deviceId, devices, networks) {
     if (missingConnections(members, links)) {
       dissolved.push(network)
     } else {
-      const next = { ...network, deviceIds, links }
+      const next = { ...withoutNetworkSettings(network), deviceIds, links }
       nextNetworks.push(next)
       updated.push(next)
     }

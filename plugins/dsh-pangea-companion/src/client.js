@@ -2595,14 +2595,6 @@ window.__ModuleLoader__.load({
       return writable.find(item => item.conversation_id === task?.active_conversation_id) ?? writable[0] ?? null
     }
 
-    function emptyEnvironmentForm() {
-      return {
-        id: '', name: '', advanced: false,
-        host_ip: '', host_username: '', host_password: '', host_port: '22',
-        array_ip: '', array_username: '', array_password: '', array_port: '22',
-      }
-    }
-
     function acpSettingsDraft(providers) {
       return Object.fromEntries((providers ?? []).map(provider => [provider.id, {
         command: provider.command ?? '',
@@ -3448,8 +3440,6 @@ window.__ModuleLoader__.load({
       const [selectedEnvironment, setSelectedEnvironment] = React.useState('')
       const [selectedCaseIds, setSelectedCaseIds] = React.useState([])
       const [launching, setLaunching] = React.useState(false)
-      const [environmentForm, setEnvironmentForm] = React.useState(emptyEnvironmentForm)
-      const [environmentTests, setEnvironmentTests] = React.useState({ host: { state: 'idle' }, array: { state: 'idle' } })
       const [createForm, setCreateForm] = React.useState({ repository: '', related_repositories: [], target: '', objective: '', source_scope_text: '', asset_ids: [], scenario: 'branch-analysis', dts_ids_text: '', dts_mr_urls_text: '', coverage_kind: 'query', coverage_path: '', coverage_product: '', coverage_version: '', coverage_b_version: '', coverage_module: '', mode: 'depth', provider_id: '', model_route_key: '', agent_model: '' })
       React.useEffect(() => {
         if (!cwd || screen.type !== 'create') return
@@ -5091,73 +5081,6 @@ window.__ModuleLoader__.load({
           ? values.filter(value => value !== testCaseId)
           : [...values, testCaseId])
       }
-      function editEnvironment(environment) {
-        setEnvironmentForm({
-          id: environment.id,
-          name: environment.name,
-          advanced: (environment.host?.port ?? 22) !== 22 || (environment.array?.port ?? 22) !== 22,
-          host_ip: environment.host?.ip ?? '',
-          host_username: environment.host?.username ?? '',
-          host_password: environment.host?.password ?? '',
-          host_port: String(environment.host?.port ?? 22),
-          array_ip: environment.array?.ip ?? '',
-          array_username: environment.array?.username ?? '',
-          array_password: environment.array?.password ?? '',
-          array_port: String(environment.array?.port ?? 22),
-        })
-        setEnvironmentTests({ host: { state: 'idle' }, array: { state: 'idle' } })
-        jump('environment')
-      }
-      function environmentEndpoint(kind) {
-        const prefix = kind === 'host' ? 'host' : 'array'
-        const ip = environmentForm[`${prefix}_ip`].trim()
-        if (!ip) return null
-        return {
-          ip,
-          username: environmentForm[`${prefix}_username`].trim(),
-          password: environmentForm[`${prefix}_password`],
-          port: Number(environmentForm[`${prefix}_port`] || 22),
-        }
-      }
-      async function submitEnvironment() {
-        try {
-          const host = environmentEndpoint('host')
-          const array = environmentEndpoint('array')
-          if (!environmentForm.name.trim()) throw new Error('请填写环境名称')
-          if (!host && !array) throw new Error('请至少配置测试主机或存储阵列')
-          const saved = await saveEnvironment({ id: environmentForm.id || undefined, name: environmentForm.name.trim(), host, array })
-          await loadEnvironments()
-          setSelectedEnvironment(saved.id)
-          setEnvironmentForm(emptyEnvironmentForm())
-          setEnvironmentTests({ host: { state: 'idle' }, array: { state: 'idle' } })
-          showActionNotice(`测试环境 ${saved.name} 已保存。`)
-        } catch (reason) {
-          showActionNotice(`保存失败：${reason instanceof Error ? reason.message : String(reason)}`, true)
-        }
-      }
-      async function testEnvironment(kind) {
-        const endpoint = environmentEndpoint(kind)
-        if (!endpoint) {
-          setEnvironmentTests(value => ({ ...value, [kind]: { state: 'error', message: '请先填写 IP、用户名和密码' } }))
-          return
-        }
-        setEnvironmentTests(value => ({ ...value, [kind]: { state: 'testing' } }))
-        try {
-          await testEnvironmentConnection(endpoint)
-          setEnvironmentTests(value => ({ ...value, [kind]: { state: 'ok', message: '连接成功' } }))
-        } catch (reason) {
-          setEnvironmentTests(value => ({ ...value, [kind]: { state: 'error', message: reason instanceof Error ? reason.message : String(reason) } }))
-        }
-      }
-      async function deleteEnvironment(id) {
-        try {
-          await removeEnvironment(id)
-          await loadEnvironments()
-          showActionNotice('执行环境已删除。')
-        } catch (reason) {
-          showActionNotice(`删除失败：${reason instanceof Error ? reason.message : String(reason)}`, true)
-        }
-      }
       async function startSelectedCases() {
         if (!current || !snapshot?.data_root || selectedCaseIds.length === 0 || !selectedEnvironment) return
         setLaunching(true)
@@ -5436,7 +5359,7 @@ window.__ModuleLoader__.load({
                 : screen.type === 'evidence' ? '证据'
                   : screen.type === 'evidence-detail' ? '证据详情'
                     : screen.type === 'execution' ? '执行结果'
-                      : screen.type === 'environment' ? (environmentForm.id ? '编辑测试环境' : '新增测试环境')
+                      : screen.type === 'environment' ? (standaloneEnvironments ? '环境管理' : '真机核验')
                         : screen.type === 'repository-import' ? '添加源码仓库' : 'PANGEA 总览'
 
       const isTaskOverview = pageMode === 'analysis' && ['overview', 'run-record', 'flows', 'risks', 'risk', 'cases', 'case', 'coverage-cases', 'evidence', 'evidence-detail'].includes(screen.type)
@@ -7759,7 +7682,7 @@ window.__ModuleLoader__.load({
           h('div', { style: styles.card },
             h('div', { style: styles.itemTitle }, `测试执行记录（${executorRuns.length}）`),
             executorRuns.length ? h('div', { style: { marginTop: 8 } }, executorRuns.map(run => {
-              const environmentName = run.environment_name ?? environments.find(item => item.id === run.environment_id)?.name ?? '执行环境已删除'
+              const environmentName = run.environment_name ?? '执行环境未记录'
               return h('div', { key: run.executor_run_id, style: { ...styles.card, marginBottom: 7 } },
                 h('div', { style: styles.row }, h('div', { style: styles.itemTitle }, run.executor_run_id), h('span', { style: styles.badge }, run.result_status ?? run.phase)),
                 h('div', { style: styles.itemMeta }, `${run.selected_test_case_ids.length} 条用例 · ${environmentName}`),
@@ -7769,63 +7692,6 @@ window.__ModuleLoader__.load({
                     : run.unresolved[0]) : null,
                 h('div', { style: styles.chips }, run.artifacts?.plan ? chip('查看执行计划', () => openSidebarFile(run.artifacts.plan, 'PANGEA executable plan')) : null, run.artifacts?.result ? chip('查看执行结果', () => openSidebarFile(run.artifacts.result, 'PANGEA execution result')) : null))
             })) : h('div', { style: { ...styles.empty, marginTop: 8 } }, '当前分析还没有执行记录。')))
-      }
-
-      function renderEnvironmentPage() {
-        const updateField = fieldName => event => setEnvironmentForm(value => ({ ...value, [fieldName]: event.target.value }))
-        const environmentField = (label, fieldName, options = {}) => h('label', { style: { ...styles.environmentField, ...(options.wide ? styles.environmentFieldWide : {}) } },
-          h('span', { style: styles.environmentLabel }, label),
-          h('input', {
-            type: options.type ?? 'text', value: environmentForm[fieldName], placeholder: options.placeholder,
-            style: styles.environmentInput, onChange: updateField(fieldName), autoComplete: 'off',
-          }))
-        const connectionIcon = kind => h('span', { style: styles.environmentConnectionIcon }, kind === 'host'
-          ? h('svg', { width: 20, height: 20, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8 }, h('rect', { x: 4, y: 3, width: 16, height: 18, rx: 2 }), h('path', { d: 'M8 8h8M8 12h8M8 16h4' }))
-          : h('svg', { width: 20, height: 20, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8 }, h('path', { d: 'M4 6h16v5H4zM4 13h16v5H4z' }), h('circle', { cx: 17, cy: 8.5, r: .7 }), h('circle', { cx: 17, cy: 15.5, r: .7 })))
-        const testLabel = kind => {
-          const value = environmentTests[kind]
-          if (value.state === 'testing') return '正在检查连接…'
-          if (value.state === 'ok') return '连接成功'
-          if (value.state === 'error') return value.message || '连接失败'
-          return '尚未检查连接'
-        }
-        const connectionCard = (kind, title, ipLabel) => {
-          const prefix = kind === 'host' ? 'host' : 'array'
-          const test = environmentTests[kind]
-          return h('div', { style: styles.environmentConnectionCard },
-            h('div', { style: styles.environmentConnectionTitle }, connectionIcon(kind), title),
-            h('div', { style: styles.environmentFieldGrid },
-              environmentField(ipLabel, `${prefix}_ip`, { wide: true, placeholder: kind === 'host' ? '例如 192.168.10.21' : '例如 192.168.10.80' }),
-              environmentField('用户名', `${prefix}_username`, { placeholder: kind === 'host' ? 'root' : 'admin' }),
-              environmentField('密码', `${prefix}_password`, { type: 'password', placeholder: '输入登录密码' }),
-              environmentForm.advanced ? environmentField('SSH 端口', `${prefix}_port`, { wide: true, placeholder: '22' }) : null),
-            h('div', { style: styles.environmentConnectionFoot },
-              h('span', { style: { ...styles.environmentTestState, color: test.state === 'ok' ? '#25884b' : test.state === 'error' ? '#c7000b' : '#7a818c' } }, testLabel(kind)),
-              h('button', { type: 'button', disabled: test.state === 'testing', style: styles.environmentSecondaryButton, onClick: () => { void testEnvironment(kind) } }, test.state === 'testing' ? '检查中…' : '测试连接')))
-        }
-        return h('div', { style: styles.environmentContent },
-          h('section', { style: styles.environmentSection },
-            h('div', { style: styles.environmentSectionHead }, h('div', { style: styles.environmentSectionTitle }, '基本信息'), h('div', { style: styles.environmentSectionHint }, '用于在测试任务中识别环境')),
-            h('div', { style: styles.environmentSectionBody }, environmentField('环境名称', 'name', { placeholder: '例如：昆仑实验室 · NVMe-oF 联调环境' }))),
-          h('section', { style: styles.environmentSection },
-            h('div', { style: styles.environmentSectionHead }, h('div', { style: styles.environmentSectionTitle }, '连接信息'), h('div', { style: styles.environmentSectionHint }, '主机或阵列至少配置一个')),
-            h('div', { style: styles.environmentSectionBody },
-              h('div', { style: styles.environmentConnections }, connectionCard('host', '测试主机', '主机 IP'), connectionCard('array', '存储阵列', '阵列管理 IP')),
-              h('label', { style: { ...styles.environmentAdvanced, display: 'flex', alignItems: 'center', gap: 8, marginTop: 14 } },
-                h('input', { type: 'checkbox', checked: environmentForm.advanced, onChange: event => setEnvironmentForm(value => ({ ...value, advanced: event.target.checked })) }),
-                '高级设置：自定义 SSH 端口（默认 22）'))),
-          h('div', { style: styles.environmentActions },
-            h('button', { type: 'button', style: styles.environmentSecondaryButton, onClick: () => { setEnvironmentForm(emptyEnvironmentForm()); setEnvironmentTests({ host: { state: 'idle' }, array: { state: 'idle' } }) } }, '取消'),
-            h('button', { type: 'button', style: styles.environmentPrimaryButton, onClick: () => { void submitEnvironment() } }, environmentForm.id ? '保存修改' : '保存环境')),
-          environments.length ? h('section', { style: { ...styles.environmentSection, marginTop: 24 } },
-            h('div', { style: styles.environmentSectionHead }, h('div', { style: styles.environmentSectionTitle }, '已配置环境'), h('div', { style: styles.environmentSectionHint }, `${environments.length} 个`)),
-            h('div', { style: { ...styles.environmentSectionBody, ...styles.environmentList } }, environments.map(environment => h('div', { key: environment.id, style: styles.environmentListItem },
-              h('div', null,
-                h('div', { style: styles.itemTitle }, environment.name),
-                h('div', { style: styles.itemMeta }, [environment.host?.ip ? `主机 ${environment.host.ip}` : '', environment.array?.ip ? `阵列 ${environment.array.ip}` : ''].filter(Boolean).join(' · ') || '旧环境配置，编辑后补充连接信息')),
-              h('div', { style: { display: 'flex', gap: 8 } },
-                h('button', { type: 'button', style: styles.environmentSecondaryButton, onClick: () => editEnvironment(environment) }, '编辑'),
-                h('button', { type: 'button', style: { ...styles.environmentSecondaryButton, color: '#c7000b' }, onClick: () => { void deleteEnvironment(environment.id) } }, '删除')))))) : null)
       }
 
       function renderCaseCodeLinks() {

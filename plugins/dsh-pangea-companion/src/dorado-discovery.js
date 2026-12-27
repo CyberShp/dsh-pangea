@@ -204,7 +204,7 @@ export function placeDoradoGroup(device, source, name, makeId = createId) {
 }
 
 export function scanDorado(request, device, profiles, signal) {
-  if (!profiles?.length) throw new Error('请选择阵列直连配置。')
+  if (!profiles?.length) throw new Error('请选择阵列管理连接。')
   if (device.address?.trim() && !profiles.some(p => p.ip === device.address.trim())) {
     throw new Error('所选连接中需包含设备的管理地址。')
   }

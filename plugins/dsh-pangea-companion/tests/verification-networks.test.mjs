@@ -8,7 +8,7 @@ import { EnvironmentStore } from '../src/execution/environment.js'
 import { ManualTopologyStore } from '../src/execution/manual-topology.js'
 import { doradoDevice, doradoSetCard } from '../src/dorado-catalog.js'
 import { PangeaSshRuntime } from '../src/execution/ssh.js'
-import { resolveVerificationNetwork, verificationNetworks } from '../src/execution/verification-networks.js'
+import { resolveVerificationNetwork, verificationDevices, verificationNetworks } from '../src/execution/verification-networks.js'
 import { environmentRouteHandler, liveVerificationRouteHandler, manualTopologyRouteHandler } from '../src/index.js'
 import { LiveVerificationService } from '../src/live-verification.js'
 import { environmentToVerifyTopology } from '../src/pangea-verify-bridge.js'
@@ -195,18 +195,25 @@ test('用例与新建核验都能选择组网。缺管理地址和 SSH 时可补
     const key = body?.action || searchParams.get('action') || searchParams.get('view') || pathname.split('/').pop()
     switch (key) {
       case 'environments':
-        if (body) {
-          assert.equal(body.array.ip, array.ip)
-          assert.equal(body.array.password, array.password)
-          profiles.push(profile('array', { ip: array.ip, username: body.array.username, port: 22 }))
-          return Response.json({ environment: profiles.at(-1) })
-        }
+        assert.ok(!body, '缺少连接时须连同设备绑定一起保存')
         assert.equal(searchParams.get('include_networks'), '1')
-        return Response.json({ environments: profiles, networks: verificationNetworks(snapshot, profiles) })
+        return Response.json({ environments: profiles,
+          networks: [...verificationNetworks(snapshot, profiles), ...verificationDevices(snapshot, profiles)] })
       case 'manual-topology':
         if (body) {
           assert.equal(body.devices[1].address, array.ip)
-          assert.doesNotMatch(JSON.stringify(body), /password|username|test-secret/)
+          assert.doesNotMatch(JSON.stringify(body.devices), /password|username|test-secret/)
+          if (body.connectionDrafts.length) {
+            const [{ kind, endpoint, create, id }] = body.connectionDrafts
+            assert.equal(kind, 'array')
+            assert.equal(create, true)
+            assert.match(id, /^env-[\da-f-]{36}$/)
+            assert.equal(endpoint.ip, array.ip)
+            assert.equal(endpoint.password, array.password)
+            assert.deepEqual(body.devices[1].connectionIds, [id])
+            profiles.push({ id, name: 'array', updated_at: 'saved',
+              array: { ip: array.ip, username: endpoint.username, port: 22 } })
+          }
           snapshot.devices = body.devices
           snapshot.revision++
         }
@@ -249,11 +256,12 @@ test('用例与新建核验都能选择组网。缺管理地址和 SSH 时可补
   await click('补充 SSH 连接')
   field('存储 SSH 用户名').value = array.username
   field('存储 SSH 密码').value = array.password
-  await click('加密保存到直连配置')
+  await click('加密保存到设备管理')
+  const refreshed = { ...selection, array: 'a:' + profiles.at(-1).id, revision: 3, profile_versions: { array: 'saved' } }
   await click('开始核验')
   assert.equal(starts[0].environment_id, networkId)
   assert.equal(starts[0].action, 'start_case')
-  assert.deepEqual(starts[0].network_selection, { ...selection, revision: 2 })
+  assert.deepEqual(starts[0].network_selection, refreshed)
 
   snapshot.devices.push(device('h2', 'host', '备机', '192.0.2.12'))
   snapshot.devices[1].ports.push({ id: 'p2', name: 'P1', link: 'unknown' })
@@ -271,6 +279,38 @@ test('用例与新建核验都能选择组网。缺管理地址和 SSH 时可补
   await click('启动真机核验')
   assert.equal(starts[1].environment_id, networkId)
   assert.equal(starts[1].action, 'start')
-  assert.deepEqual(starts[1].network_selection, { ...selection, revision: 3 })
-  assert.doesNotMatch(JSON.stringify(starts), /test-secret|username/)
+  assert.deepEqual(starts[1].network_selection, { ...refreshed, revision: 4 })
+  snapshot.devices[0].connectionIds = ['host-ssh']
+  snapshot.devices[2].connectionIds = ['backup']
+  profiles.push({ id: 'backup', name: '另一个账号', updated_at: 'v3', host: { ip: '192.0.2.12', username: 'alternate' } })
+  snapshot.bindingRevisions = { 'host:backup': 4 }
+  const panel = async count => act(async () => root.render(h(createCaseVerificationPanel(React), {
+    cwd: '/demo', dataRoot: 'data', runId: 'run', cases: ['unit/a', 'unit/b'].slice(0, count).map(target_key => ({ target_key, hash: 'hash' })),
+    defaultProviderId: 'demo', defaultAgentModel: 'fixture',
+  })))
+  await panel(1)
+  await select('本次核验环境', 'device:h')
+  assert.equal(field('阵列业务端口'), null)
+  assert.equal(button('图上选线'), undefined)
+  await click('开始核验')
+  assert.equal(starts[2].environment_id, 'device:h')
+  assert.deepEqual(starts[2].network_selection, { revision: 4, host: selection.host })
+  await panel(2)
+  await select('本次核验环境', 'combination:temporary')
+  assert.equal(button('核验所选 2 条').disabled, true)
+  await select('临时组合测试主机', selection.host)
+  await act(async () => {
+    const el = field('主机业务网口')
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, 'eth7')
+    el.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  assert.equal(field('主机业务网口').value, 'eth7')
+  await select('临时组合测试主机', 'h2:backup')
+  assert.equal(field('主机业务网口').value, '')
+  await click('核验所选 2 条')
+  assert.equal(starts[3].environment_id, 'combination:temporary')
+  assert.deepEqual(starts[3].target_keys, ['unit/a', 'unit/b'])
+  assert.deepEqual(starts[3].network_selection, { revision: 4, host: 'h2:backup', array: refreshed.array,
+    profile_versions: { host: 'v3', array: 'saved' }, binding_revisions: { host: 4 } })
+  assert.doesNotMatch(JSON.stringify(starts), /test-secret|username|eth7/)
 })

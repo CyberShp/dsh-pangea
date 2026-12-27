@@ -9,15 +9,27 @@ export const verificationEnvironmentsUrl = endpoint + '?include_networks=1'
 const labels = { host: '测试主机', array: '存储阵列' }
 
 export function verificationOptions(h, environments, networks, label) {
-  const direct = environments.map(env => h('option', { key: env.id, value: env.id }, label(env)))
-  if (!networks.length) return direct
+  const wired = networks.filter(n => n.id.startsWith('network:'))
+  const devices = networks.filter(n => n.id.startsWith('device:'))
+  const combined = networks.filter(n => n.id === 'combination:temporary')
+  const bound = new Set(devices.flatMap(n => [...n.targets.host, ...n.targets.array].map(item => item.profile_id)))
+  const pairs = environments.filter(env => env.host && env.array)
+  const pending = environments.filter(env => !(env.host && env.array) && !bound.has(env.id))
+  const group = (name, items, describe) => items.length ? h('optgroup', { key: name, label: name },
+    items.map(item => h('option', { key: item.id, value: item.id }, describe(item)))) : null
   return [
-    h('optgroup', { key: 'networks', label: '环境组网' }, networks.map(n => {
-      const pending = n.links.filter(line => line.evidence?.strength === 'candidate' || line.evidence?.stale).length
-      return h('option', { key: n.id, value: n.id }, n.name + ' · ' + n.links.length + ' 条接线' +
-        (pending ? ' · ' + pending + ' 条待复核' : ''))
-    })),
-    direct.length ? h('optgroup', { key: 'direct', label: '直连配置' }, direct) : null,
+    group('单设备', devices, n => {
+      const options = n.targets.host.length ? n.targets.host : n.targets.array
+      return [n.name, n.targets.host.length ? labels.host : labels.array,
+        options.length > 1 ? options.length + ' 条连接' : options[0].address].join(' · ')
+    }),
+    group('临时组合', combined, n => n.name + ' · 无接线'),
+    group('已保存组网', wired, n => {
+      const count = n.links.filter(line => line.evidence?.strength === 'candidate' || line.evidence?.stale).length
+      return n.name + ' · ' + n.links.length + ' 条接线' + (count ? ' · ' + count + ' 条待复核' : '')
+    }),
+    group('历史组合', pairs, label),
+    group('未关联设备的旧连接', pending, label),
   ]
 }
 
@@ -232,8 +244,8 @@ export function networkRecovery(h, check) {
     receipts(check.before_command_ids, '预检回执'), receipts(check.command_ids, '复查回执'))
 }
 
-// Only add a connection for the missing role. The normal EnvironmentStore API
-// encrypts it. No SSH data is sent to the device or topology store.
+// Save the new SSH record and its binding as one transaction. Only the
+// connection id goes into the device itself.
 function Connection({ React, request, role, device, revision, refresh, disabled }) {
   const h = React.createElement
   const [state, setState] = React.useState('')
@@ -252,21 +264,24 @@ function Connection({ React, request, role, device, revision, refresh, disabled 
     setState('saving')
     try {
       const values = Object.fromEntries(Object.entries(draft.current).filter(([, el]) => el).map(([key, el]) => [key, el.value]))
-      if (!address) {
-        const api = '/api/pangea-companion/manual-topology'
-        const ip = values.ip.trim()
-        if (!ip) throw new Error('请填写设备管理地址。')
-        const snapshot = await request(api)
-        if (revision !== snapshot.revision) throw new Error('组网已变更，请重新读取。')
-        const devices = snapshot.devices.map(d => d.id === device.device_id ? { ...d, address: ip } : d)
-        await request(api, { method: 'POST', body: JSON.stringify({ devices, networks: snapshot.networks, revision }) })
-      } else {
-        const connection = { ...values, ip: address, auth_kind: useKey ? 'key' : 'password' }
-        if (!connection.username?.trim() || !(useKey ? connection.key_path?.trim() : connection.password)) {
+      const api = '/api/pangea-companion/manual-topology'
+      const ip = address || values.ip.trim()
+      if (!ip) throw new Error('请填写设备管理地址。')
+      const connectionDrafts = []
+      const update = { address: ip, connectionIds: [] }
+      if (address) {
+        const endpoint = { ...values, ip, auth_kind: useKey ? 'key' : 'password' }
+        if (!endpoint.username?.trim() || !(useKey ? endpoint.key_path?.trim() : endpoint.password)) {
           throw new Error('请填写 SSH 用户名及密码或私钥路径。')
         }
-        await request(endpoint, { method: 'POST', body: JSON.stringify({ name: device.name, [role]: connection }) })
+        const id = 'env-' + globalThis.crypto.randomUUID()
+        update.connectionIds.push(id)
+        connectionDrafts.push({ kind: role, id, name: device.name, create: true, endpoint })
       }
+      const snapshot = await request(api)
+      if (revision !== snapshot.revision) throw new Error('组网已变更，请重新读取。')
+      const devices = snapshot.devices.map(d => d.id === device.device_id ? { ...d, ...update } : d)
+      await request(api, { method: 'POST', body: JSON.stringify({ devices, networks: snapshot.networks, revision, connectionDrafts }) })
       setState('')
       refresh()
     } catch (e) {
@@ -288,13 +303,29 @@ function Connection({ React, request, role, device, revision, refresh, disabled 
     error && h('div', { role: 'alert' }, error),
     h('button', { type: 'button', className: 'lv-btn', disabled: busy, onClick: () => { setState(''); setError('') } }, '取消'),
     h('button', { type: 'button', className: 'lv-btn primary', disabled: busy, onClick: save },
-      address ? '加密保存到直连配置' : '保存到设备管理'))
+      address ? '加密保存到设备管理' : '保存到设备管理'))
 }
 
 // Handoffs contain only a saved revision and stable endpoint IDs. Never
 // substitute another link at the same ordinal or choose among SSH profiles.
 export function wireHandoff(network, handoff) {
   if (!handoff || network?.id !== handoff.id) return null
+  if (handoff.device_selection) {
+    const saved = handoff.device_selection
+    const choice = {}
+    for (const role of Object.keys(labels)) {
+      const source = saved[role]
+      const items = network.targets[role]
+      if (!source && !items.length) continue
+      const match = items.find(item => item.device_id === source?.device_id && item.profile_id === source.profile_id)
+      if (!match || match.profile_version !== source.profile_version ||
+          match.binding_revision !== source.binding_revision || match.login_controller !== source.login_controller) {
+        return { stale: true }
+      }
+      choice[role] = match.key
+    }
+    return { choice }
+  }
   const at = network.link_keys?.indexOf(handoff.key) ?? -1
   if (handoff.revision !== network.revision || at < 0) return { stale: true }
   const ids = handoff.key.split('|').map(ref => ref.split('/')[0])
@@ -307,7 +338,7 @@ export function wireHandoff(network, handoff) {
   return { choice, devices, refs: { target: [handoff.key] }, revision: network.revision, at }
 }
 
-export function useVerificationNetwork(React, { network, environments, busy, refresh, request, error, handoff }) {
+export function useVerificationNetwork(React, { network, environmentId, environments, busy, refresh, request, error, handoff }) {
   const h = React.createElement
   const [choice, setChoice] = React.useState({})
   const [draft, setDraft] = React.useState(null)
@@ -317,10 +348,16 @@ export function useVerificationNetwork(React, { network, environments, busy, ref
     const start = wireHandoff(network, handoff)
     setChoice(start?.choice || {})
     setDraft(start)
-    setShowMap(!!start && !start.stale)
+    setShowMap(Boolean(start?.refs))
   }, [network?.id, handoff?.requestId])
-  if (!network) return { fields: error && h('div', { role: 'alert' }, error) }
-  const env = { id: network.id, name: network.name }
+  if (!network) {
+    const direct = environments.find(env => env.id === environmentId) || (!environmentId && environments.length === 1 && environments[0])
+    return { fields: error && h('div', { role: 'alert' }, error),
+      ...(direct?.updated_at && { payload: { network_selection: { profile_version: direct.updated_at } } }) }
+  }
+  const wired = network.id.startsWith('network:')
+  const mode = wired ? '组网' : network.id.startsWith('device:') ? '单设备' : '临时组合'
+  const env = { id: network.id, name: network.name, device_ids: [] }
   const selected = {}
   const selection = { revision: network.revision }
   const fields = []
@@ -340,7 +377,7 @@ export function useVerificationNetwork(React, { network, environments, busy, ref
       items.length === 1 ? h('div', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
         h('span', null, labels[role]), h('span', { style: { minHeight: 32, alignContent: 'center', fontWeight: 400 } }, describe(item)))
         : h('label', { className: 'pangea-lv-field', style: { gridTemplateColumns: 'minmax(0,1fr)', marginBottom: 0 } }, h('span', null, labels[role]),
-          h('select', { 'aria-label': '组网' + labels[role], disabled: Boolean(busy), value: item?.key || '',
+          h('select', { 'aria-label': mode + labels[role], disabled: Boolean(busy), value: item?.key || '',
             onChange: e => {
               const next = items.find(o => o.key === e.target.value)?.device_id
               const bound = draft?.devices?.[role] || item?.device_id
@@ -349,30 +386,46 @@ export function useVerificationNetwork(React, { network, environments, busy, ref
             } },
             h('option', { value: '' }, '请选择设备和 SSH 连接'),
             items.map(o => h('option', { key: o.key, value: o.key }, describe(o))))),
-      item && !item.profile_id && h(Connection, { key: network.id + item.key + item.address, React, request, role,
-        device: item, revision: network.revision, refresh, disabled: Boolean(busy) })))
+      item && !item.profile_id && (item.needs_repair ? h('small', null, '请到设备管理核对已绑定的 SSH 连接和采集来源。')
+        : h(Connection, { key: network.id + item.key + item.address, React, request, role,
+          device: item, revision: network.revision, refresh, disabled: Boolean(busy) }))))
     if (!item) issue ||= '请选择目标' + labels[role] + '。'
     else if (!profile(item)?.[role]) issue ||= '补齐管理地址和 SSH 连接后即可核验。'
-    else {
+    else if (profile(item)[role].ip !== item.address || (profile(item).updated_at || '') !== (item.profile_version || '')) {
+      issue ||= '设备连接已变更，请重新读取。'
+    } else {
       selected[role] = item
       selection[role] = item.key
-      env[role] = profile(item)[role]
+      if (item.profile_version) {
+        selection.profile_versions ??= {}
+        selection.profile_versions[role] = item.profile_version
+      }
+      if (!wired && item.binding_revision) {
+        selection.binding_revisions ??= {}
+        selection.binding_revisions[role] = item.binding_revision
+      }
+      env[role] = { ...profile(item)[role] }
+      env.device_ids.push(item.device_id)
     }
   }
   if (!fields.length) issue = '该组网没有可核验的主机或阵列。'
-  if (selected.host && selected.array && (selected.host.paired || selected.array.paired)
-      && selected.host.profile_id !== selected.array.profile_id) {
-    issue = '主机与阵列请选择同一套双端直连配置，或分别选择独立的单端配置。'
+  const originalPair = selected.host && selected.host.profile_id === selected.array?.profile_id
+  const detached = Object.keys(selected).filter(role => selected[role].paired && !originalPair)
+  for (const role of detached) {
+    if (!selected[role].bound) issue ||= '旧记录请选同一套主机和阵列，或先在设备管理中确认各自的 SSH 连接。'
+    delete env[role].test_resources
+    env[role].protected = { ...env[role].protected, strict_isolation: true }
   }
+  if (!wired) env.name = Object.values(selected).map(item => item.name).join(' + ') || network.name
   const savedKey = 'pangea.wiring.v1:' + JSON.stringify([network.id, selected.host?.device_id, selected.array?.device_id])
   const refs = network.link_keys || network.links.map((_, i) => network.revision + ':' + i)
   const index = new Map(refs.map((id, i) => [id, i]))
   const incoming = draft?.refs && !draft.scope
   const stale = draft?.stale || (incoming && (draft.revision !== network.revision || !index.has(draft.refs.target[0])))
-  if (stale) issue = '组网已变更，带入的接线已失效。请重新选择。'
+  if (stale) issue = wired ? '组网已变更，带入的接线已失效。请重新选择。' : '设备或连接已变更，请核对后重新选择。'
   const activeDraft = !stale && (incoming || savedKey === draft?.scope) ? draft : null
   const picked = activeDraft ? pathRefs(activeDraft.refs, id => index.get(id)) : {}
-  const previous = !issue && rememberedPaths(savedKey, network, selected, index)
+  const previous = wired && !issue && rememberedPaths(savedKey, network, selected, index)
   const hasPath = Boolean(picked.target || picked.control)
   const resolve = (request, interfaces) => resolveWiringPaths(network.links, request, selected, interfaces)
   const initial = resolve(hasPath ? picked : null)
@@ -424,18 +477,24 @@ export function useVerificationNetwork(React, { network, environments, busy, ref
     try { window.localStorage.setItem(savedKey, JSON.stringify(saved)) } catch { /* optional */ }
   }
   return {
-    env, issue, remember, deviceScope: savedKey, defaults: target, payload: { network_selection: selection },
+    env, issue, remember, defaults: target, payload: { network_selection: selection },
+    // Switching the SSH login controller on a wired route does not switch
+    // its physical endpoint. A temporary selection has no such path anchor.
+    deviceScope: wired ? savedKey : JSON.stringify([network.id, ...Object.values(selected)
+      .map(item => [item.key, item.profile_version, item.binding_revision])]),
     pathKey: target && JSON.stringify(target.link_indices.map(i => refs[i])),
     hostKey: target && JSON.stringify([target.host_nic, target.host_ip, interfaces.target?.nic]),
     fields: h('section', { key: network.id, className: 'pangea-lv-banner info', 'data-testid': 'verification-network',
       style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 4, margin: '10px 0', overflowWrap: 'anywhere' } },
       h('header', { style: { ...flexRow, justifyContent: 'space-between' } },
-        h('strong', null, '组网 · ' + network.name),
-        h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy), onClick: refresh }, '重新读取组网')),
-      stale && h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy), onClick: () => setDraft(null) }, '取消带入，手动选路'),
+        h('strong', null, mode + ' · ' + network.name),
+        h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy), onClick: refresh }, wired ? '重新读取组网' : '重新读取设备')),
+      stale && h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy), onClick: () => setDraft(null) }, wired ? '取消带入，手动选路' : '确认当前选择'),
       incoming && !stale && h('small', null, '已带入接线 #' + String(draft.at + 1).padStart(2, '0') + '。' +
         (paths?.target ? '请确认目标路径。' : '请补齐设备和目标路径。')),
       h('div', { className: 'pangea-lv-grid' }, fields), verificationWiring(h, network, picker),
+      !wired && h('small', { style: muted }, '需要指定目标路径或对照路径时，请选择有接线的已保存组网。'),
+      detached.length > 0 && !issue && h('small', { style: muted }, '已保留设备保护项并开启严格隔离。原组合的测试资源、服务拓扑和激励手册不随设备带入。'),
       issue && h('div', { role: 'status', style: { color: '#905110' } }, issue)),
   }
 }

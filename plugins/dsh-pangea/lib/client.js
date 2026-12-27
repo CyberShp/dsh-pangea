@@ -52,12 +52,17 @@ function createExtensionSettings(React, icon) {
 
   async function listSshEnvironments() {
     try {
-      const response = await fetch(environmentApi, { redirect: 'error', signal: AbortSignal.timeout(8000) })
+      const response = await fetch(environmentApi + '?ssh_targets=1', { redirect: 'error', signal: AbortSignal.timeout(8000) })
       if (!response.ok) return null
-      const { environments } = await response.json()
-      // Keep only the selector and endpoint kinds. Credentials stay in Companion.
+      const { ssh_targets, environments } = await response.json()
+      if (Array.isArray(ssh_targets)) {
+        return ssh_targets.filter(item => item.targets?.length && item.targets.every(kind => Object.hasOwn(targetNames, kind)))
+          .map(({ id, name, updatedAt, targets }) => ({ id, name, updatedAt, targets }))
+      }
+      // An older Companion can authorize only an entire saved record. Never
+      // invent narrower choices that its gateway could silently widen.
       return environments.map(env => ({
-        id: env.id, name: env.name, updatedAt: env.updated_at || '',
+        id: env.id, name: env.name, updatedAt: env.updated_at || '', legacy: true,
         targets: Object.keys(targetNames).filter(kind => env[kind]?.ip),
       })).filter(item => item.targets.length)
     } catch {
@@ -65,16 +70,17 @@ function createExtensionSettings(React, icon) {
     }
   }
 
-  async function checkSshTarget(environmentId, kind) {
+  async function checkSshTarget(selected, kind) {
     try {
       const response = await fetch(environmentApi, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'test', endpoint: { environment_id: environmentId, kind } }),
+        body: JSON.stringify(selected.legacy ? { action: 'test', endpoint: { environment_id: selected.id, kind } }
+          : { action: 'test_ssh_target', environmentId: selected.id, environmentUpdatedAt: selected.updatedAt, kind }),
       })
       if (response.ok && (await response.json()).result?.connected === true) return targetNames[kind] + '已连接'
     } catch { /* Never render raw SSH errors, which may include connection details. */ }
-    return targetNames[kind] + '连接失败，请在环境管理中检查连接'
+    return targetNames[kind] + '连接失败，请在设备管理中检查连接'
   }
 
   function parsePairs(text, label) {
@@ -251,7 +257,9 @@ function createExtensionSettings(React, icon) {
     }
     const testSsh = () => run('testSsh', async () => {
       setSshResult('')
-      const results = await Promise.all(selected.targets.map(kind => checkSshTarget(selected.id, kind)))
+      const results = []
+      // Both roles of a paired record share one verification lock.
+      for (const kind of selected.targets) results.push(await checkSshTarget(selected, kind))
       setSshResult(results.join(' · '))
     }, ssh)
     const sshCard = () => h('div', { className: 'ext-list panel' },
@@ -259,13 +267,13 @@ function createExtensionSettings(React, icon) {
         h('div', { className: 'ext-main' },
           h('div', { className: 'ext-copy' },
             h('div', { className: 'ext-heading' }, h('h3', null, 'SSH MCP'), h('span', { className: 'badge' }, '内置')),
-            note('真机核验自动使用 liveverify，独立于这两个开关。')),
+            note('真机核验自动使用 liveverify。分析执行器和讨论助手需分别启用。')),
           h('div', { className: 'ext-scopes' }, scopes.map(scope => toggle(ssh, scope)))),
         h('div', { className: 'ext-main', style: { alignItems: 'flex-end' } },
-          h('label', { className: 'ext-field ext-copy', style: { flexBasis: '260px' } }, 'SSH 环境',
+          h('label', { className: 'ext-field ext-copy', style: { flexBasis: '260px' } }, 'SSH 设备连接',
             h('select', {
               'aria-label': 'SSH 环境', value: stale ? '!stale' : ssh.environmentId,
-              title: selected ? selected.name + ' · ' + selected.id : undefined,
+              title: selected ? selected.name + ' · ' + selected.targets.map(kind => targetNames[kind]).join('、') : undefined,
               disabled: Boolean(pending) || (!environments?.length && !ssh.environmentId),
               onChange: event => {
                 const environmentId = event.target.value
@@ -273,17 +281,17 @@ function createExtensionSettings(React, icon) {
                 change({ type: 'setSshEnvironment', environmentId, environmentUpdatedAt }, ssh)
               },
             },
-            h('option', { value: '' }, '未选择环境'),
+            h('option', { value: '' }, '未选择连接'),
             stale && h('option', { value: '!stale', disabled: true }, saved ? saved.name + ' · 配置已更新' : '原环境不可用'),
             environments?.map(env => h('option', { key: env.id, value: env.id },
-              env.name + ' · ' + env.targets.map(kind => targetNames[kind]).join('、') + ' · ' + env.id)))),
+              env.name + ' · ' + env.targets.map(kind => targetNames[kind]).join('、') + (env.targets.length === 2 ? '（双端）' : '') + ' · ' + env.id.slice(-8))))),
           action(pending === 'testSsh' ? '测试中…' : '测试 SSH 连接', testSsh, '', null, { disabled: Boolean(pending) || !selected })),
-        pending === 'load' ? note('正在读取环境…')
-          : !environments ? alert('无法读取 SSH 环境，请刷新重试。')
-          : stale && saved ? alert('SSH 配置已更新，请重新选择环境后启用。')
-          : stale ? alert('原环境已删除或缺少 SSH 直连配置，请重新选择或关闭开关。')
-          : !environments.length ? note('请先在「环境管理」中添加测试主机或存储阵列，再刷新此页。')
-          : note('启用后可在所选环境执行 SSH 命令。切换环境会关闭两个开关。'),
+        pending === 'load' ? note('正在读取设备连接…')
+          : !environments ? alert('无法读取 SSH 设备连接，请刷新重试。')
+          : stale && saved ? alert('SSH 配置已更新，请重新选择连接后启用。')
+          : stale ? alert('原环境已删除或设备绑定已变更，请重新选择连接后启用。')
+          : !environments.length ? note('请先在「环境管理」中添加主机或阵列的 SSH 连接，再刷新此页。')
+          : note('仅授权所选主机或阵列。选择双端会同时授权两端，切换连接将关闭两个开关。'),
         sshResult && h('p', { role: 'status', className: 'settings-form-note' }, sshResult),
         error?.item === ssh && alert(error.text)))
 

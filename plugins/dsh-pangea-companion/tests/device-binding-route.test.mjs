@@ -37,7 +37,7 @@ async function fixture(t) {
       assert.doesNotMatch(raw, /mock-device-pass|password_encrypted|passphrase_encrypted/)
       this.body = JSON.parse(raw)
     } }
-    if (body.action) await environmentRouteHandler(req, res, environments, ssh, live, profiles)
+    if (body.action && body.action !== 'migrate_device_connections') await environmentRouteHandler(req, res, environments, ssh, live, profiles)
     else await manualTopologyRouteHandler(req, res, topology, live, profiles)
     return { code: res.code, ...res.body }
   }
@@ -219,4 +219,51 @@ test('取消设备 SSH 测试会结束尚未完成的认证并释放设备占用
   assert.equal(res.code, 502)
   assert.deepEqual(live.getLocks(), {})
   assert.deepEqual(await environments.list(), [])
+})
+
+test('H1 + A 迁移后按实际接口重组 H1 + B，旧组合范围、旧授权和物理接线均不迁移到 B', async t => {
+  const { resolveVerificationNetwork } = await import('../src/execution/verification-networks.js')
+  const { findSshTarget } = await import('../src/ssh-targets.js')
+  const { environments, live, topology, call, profiles } = await fixture(t)
+  const from = ip => ({ ip, username: 'operator', password: secret })
+  const first = await environments.save({ id: 'original', name: 'H1 + A',
+    host: { ...from('192.0.2.1'), test_resources: { block_devices: ['disk-a'] }, protected: { boot_disks: ['sda'] } },
+    array: from('192.0.2.2'), stimulus_playbook: 'array-a-only', service_topology: 'A-only', firmware_version: 'A1' })
+  await environments.save({ id: 'other', name: 'B', array: from('192.0.2.3'), firmware_version: 'B2' })
+  async function read(url) {
+    const req = { headers: { 'sec-fetch-site': 'same-origin' }, method: 'GET', url }
+    const res = { writeHead(code) { this.code = code }, end(raw) { this.body = JSON.parse(raw) } }
+    if (url === '/') await manualTopologyRouteHandler(req, res, topology, live, profiles)
+    else await environmentRouteHandler(req, res, environments, live.ssh, live, profiles)
+    assert.equal(res.code, 200)
+    return res.body
+  }
+  const oldGrant = { environmentId: first.id, environmentUpdatedAt: first.updated_at }
+  assert.ok(await findSshTarget(environments, topology, oldGrant))
+  const { revision, migration } = await read('/')
+  const migrated = await call({ action: 'migrate_device_connections', revision, token: migration.token,
+    selections: migration.entries.map(({ kind, id, deviceId }) => ({ kind, id, deviceId })) })
+  assert.equal(migrated.code, 200)
+  assert.equal(migrated.devices.length, 3)
+  assert.deepEqual(migrated.networks, [])
+  const { networks } = await read('/?include_networks=1')
+  const combination = networks.find(n => n.id === 'combination:temporary')
+  const host = combination.targets.host[0]
+  const array = combination.targets.array.find(p => p.profile_id === 'other')
+  const choice = { revision: combination.revision, host: host.key, array: array.key,
+    binding_revisions: { host: host.binding_revision, array: array.binding_revision },
+    profile_versions: { host: host.profile_version, array: array.profile_version } }
+  const result = await resolveVerificationNetwork(topology, environments, combination.id, choice)
+  assert.equal(result.host.ip, '192.0.2.1')
+  assert.equal(result.array.ip, '192.0.2.3')
+  assert.equal(result.firmware_version, 'B2')
+  assert.equal(result.host.protected.strict_isolation, true)
+  assert.deepEqual(result.host.protected.boot_disks, ['sda'])
+  assert.doesNotMatch(JSON.stringify(result), /disk-a|array-a-only|A-only|192\.0\.2\.2|mock-device-pass/)
+  assert.equal(result.network, undefined)
+  assert.equal((await environments.get('original')).stimulus_playbook, 'array-a-only')
+  assert.ok(!(await findSshTarget(environments, topology, oldGrant)))
+  const { ssh_targets } = await read('/?ssh_targets=1')
+  assert.equal(ssh_targets.filter(p => p.targets.length === 2).length, 1)
+  assert.ok(!ssh_targets.some(p => p.id === first.id))
 })

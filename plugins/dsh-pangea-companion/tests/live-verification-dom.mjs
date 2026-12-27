@@ -8,12 +8,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import ssh2 from 'ssh2'
+import { ManualTopologyStore } from '../src/execution/manual-topology.js'
 import { EnvironmentStore } from '../src/execution/environment.js'
 import { PangeaSshRuntime } from '../src/execution/ssh.js'
 import { requireAgentModel } from '../src/agent-models.js'
 import { LiveVerificationService } from '../src/live-verification.js'
 import { FaultInjectionService } from '../src/fault-injection.js'
-import { acpSettingsRouteHandler, environmentRouteHandler, liveVerificationRouteHandler } from '../src/index.js'
+import { acpSettingsRouteHandler, environmentRouteHandler, manualTopologyRouteHandler, liveVerificationRouteHandler } from '../src/index.js'
 import { createLiveVerificationWorkspace } from '../src/live-verification-view.js'
 
 const { Server } = ssh2
@@ -94,11 +95,12 @@ const runtime = {
 
 const envFile = path.join(root, 'environments.json')
 const envStore = new EnvironmentStore(envFile)
+const topology = new ManualTopologyStore(path.join(root, 'devices.json'))
 const ssh = new PangeaSshRuntime(envStore)
 let startedRecord = null
 const realFetch = globalThis.fetch.bind(globalThis)
 const service = new LiveVerificationService({
-  environments: envStore,
+  environments: envStore, topology,
   ssh,
   validateModel: options => requireAgentModel(runtime, options),
   runWorker: async ({ record, gatewayUrl, gatewayToken, cliPath, gatewayConfigPath }) => {
@@ -158,7 +160,7 @@ globalThis.fetch = async (url, options = {}) => {
   } else if (urlStr.startsWith('/api/pangea-companion/environments')) {
     await environmentRouteHandler(req, res, envStore, ssh, service)
   } else if (urlStr.startsWith('/api/pangea-companion/manual-topology')) {
-    return Response.json({ status: 'ok', devices: [], networks: [], revision: 0 })
+    await manualTopologyRouteHandler(req, res, topology, service)
   } else if (urlStr.startsWith('/api/pangea-companion/live-verification')) {
     const parsed = req.method === 'POST' && options.body ? JSON.parse(options.body) : null
     if (parsed?.action === 'start') startPostPayload = parsed
@@ -260,28 +262,31 @@ try {
   })))
   assert.ok(container.querySelector('[data-testid="environment-management-workspace"]'))
   assert.equal(container.querySelector('[role=tablist]'), null)
-  await clickButton('直连配置')
-  await clickButton('新增直连环境')
-  await until(() => field('阵列系列'))
-  assert.equal(field('主机系列').value, '')
-  await setControl(field('阵列系列'), 'OceanStor')
-  await setInputByLabel('环境名称', '实验室真机 01')
-  await setInputByLabel('阵列固件版本', '3.7.2')
-  // Array card is first in the drawer (index 0)
-  await setInputByLabel('直连 IP', '127.0.0.1', 0)
-  await setInputByLabel('SSH 端口', String(sshPort), 0)
-  await setInputByLabel('用户名', 'admin', 0)
-  await setInputByLabel('SSH 密码', 'dom-secret', 0)
-  await setInputByLabel('默认目标守护进程名', 'storage_daemon')
-  await setInputByLabel('专用测试业务 IP', '192.168.100.21', 0)
-  await setInputByLabel('专用测试业务网口', 'ens2f0', 0)
-  await setInputByLabel('受保护管理网口', 'mgmt0', 0)
-  await clickButton('加密保存环境')
-  await until(() => container.textContent.includes('实验室真机 01') && container.textContent.includes('业务口: 192.168.100.21, ens2f0') && container.textContent.includes('空闲'))
-  assert.equal(container.querySelector('.lv-device[data-kind=array]').dataset.series, 'OceanStor')
-  assert.match(container.querySelector('.lv-device[data-kind=array] img').alt, /OceanStor Dorado/)
-  await clickButton('测阵列')
-  await until(() => container.textContent.includes('阵列直连测试成功 (127.0.0.1:' + sshPort + ')'))
+  assert.doesNotMatch(container.textContent, /直连配置|新增直连环境/)
+  await clickButton('设备管理')
+  const tap = async id => {
+    const el = container.querySelector('[data-testid="mt-device-' + id + '"]')
+    assert.equal(el?.disabled, false, id)
+    await act(async () => el.click())
+  }
+  await until(() => container.querySelector('[data-testid=mt-device-add]'))
+  await tap('add')
+  await setControl(field('设备类型'), 'array')
+  await setControl(field('设备名称'), '实验室真机 01')
+  await clickButton('SSH 自动采集')
+  for (const [name, value] of Object.entries({
+    '管理地址': '127.0.0.1', 'SSH 端口': String(sshPort), '用户名': 'admin', 'SSH 密码': 'dom-secret',
+    '设备系列': 'OceanStor', '阵列固件版本': '3.7.2', '默认进程': 'storage_daemon',
+    '测试业务 IP': '192.168.100.21', '测试网口': 'ens2f0', '受保护管理网口': 'mgmt0',
+  })) await setControl(field(name + ' 1'), value)
+  await tap('save')
+  await until(() => container.querySelector('[data-testid=mt-device-edit]'))
+  await tap('edit')
+  await until(() => field('SSH 密码 1'))
+  assert.equal(field('SSH 密码 1').value, '')
+  await clickButton('测试连接')
+  await until(() => container.textContent.includes('SSH 连接成功'))
+  await tap('cancel')
   const rawEnvDisk = await readFile(envFile, 'utf8')
   assert.doesNotMatch(rawEnvDisk, /dom-secret/, 'disk must not store plaintext password')
   const parsedEnvDisk = JSON.parse(rawEnvDisk)
@@ -346,8 +351,10 @@ try {
   await setInputByLabel('执行模型', 'nga/fast')
   await until(() => container.textContent.includes('已确认模型：nga/fast'))
   assert.equal(container.querySelector('[data-testid="task-hints"]'), null)
-  const savedEnvs = await envStore.list()
-  await setInputByLabel('目标真机环境', savedEnvs[0].id)
+  const [device] = (await topology.read()).devices
+  const targetId = 'device:' + device.id
+  await until(() => [...field('目标真机环境').options].some(option => option.value === targetId))
+  await setInputByLabel('目标真机环境', targetId)
   await setInputByLabel('已有业务资源', 'previous task')
   await setInputByLabel('核验来源模式', 'direct_risk')
   await until(() => container.textContent.includes('待核验风险编号'))
@@ -357,7 +364,7 @@ try {
   await setInputByLabel('阵列型号', 'previous array')
   await setInputByLabel('目标真机环境', '')
   assert.equal(container.querySelector('[data-testid="task-hints"]'), null)
-  await setInputByLabel('目标真机环境', savedEnvs[0].id)
+  await setInputByLabel('目标真机环境', targetId)
   assert.equal(field('阵列型号').value, '')
   await setInputByLabel('阵列固件版本', ' 3.7.3 ')
   await setInputByLabel('已有业务资源', 'vol1')
@@ -378,6 +385,7 @@ try {
 
   // 3. Wait for detail view to complete Stage-0 + worker + cleanup, verify pagination + newest-first + cross-page cmd jump, then confirm archive
   await until(() => container.textContent.includes('待确认归档') && container.textContent.includes('风险实锤'))
+  assert.equal(startedRecord?.environment.device_selection.array.device_id, device.id)
   assert.equal(startedRecord?.provider_id, 'pangea-nga')
   assert.equal(startedRecord?.agent_model, 'nga/fast')
   assert.equal(startedRecord?.max_gateway_calls, null)

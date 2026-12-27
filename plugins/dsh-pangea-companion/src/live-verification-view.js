@@ -61,9 +61,31 @@ const awaitingArchive = task => task.status === 'completed' && task.mode !== 'ca
 function environmentHolder(locks, env) {
   if (!env || !locks) return null
   const alias = name => name && locks['alias:' + name]
-  return locks['env:' + env.id] || (env.host?.ip && locks[env.host.ip]) || (env.array?.ip && locks[env.array.ip]) ||
+  return env.device_ids?.map(id => locks['device:' + id]).find(Boolean) ||
+    (env.id !== 'combination:temporary' && locks['env:' + env.id]) || (env.host?.ip && locks[env.host.ip]) || (env.array?.ip && locks[env.array.ip]) ||
     alias(env.host?.legacy_alias || env.host_alias) || alias(env.array?.legacy_alias || env.array_alias) ||
-    Object.values(locks).find(holder => holder?.environment_id && holder.environment_id === env.id) || null
+    (env.id !== 'combination:temporary' && Object.values(locks).find(holder => holder?.environment_id === env.id)) || null
+}
+
+// Compare the last execution snapshot with the proposed run. Do not use
+// today's profile to silently fill a gap in an older task.
+function reviewTarget(previous, selected, choice) {
+  if (!previous || !selected) return ''
+  const target = previous.device_selection || previous.network
+  if (previous.id !== selected.id) return '本次选择的核验目标与上次不同。'
+  if (previous.profile_version && previous.profile_version !== selected.updated_at) return '上次使用的连接已更新。'
+  if (previous.network && target.revision !== choice?.revision) return '上次使用的组网版本已变更，请核对接线及目标路径。'
+  for (const role of ['host', 'array']) {
+    const source = target?.[role]
+    const address = previous[role + '_ip'] || previous[role]?.ip
+    if (source && (choice?.[role] !== source.device_id + ':' + source.profile_id ||
+      (previous.device_selection && source.binding_revision != null && source.binding_revision !== (choice?.binding_revisions?.[role] || 0)) ||
+      (source.profile_version && source.profile_version !== choice?.profile_versions?.[role]))) {
+      return '本次选择的设备或登录连接与上次不同。'
+    }
+    if ((address || '') !== (selected[role]?.ip || '')) return address ? '上次使用的管理地址已变更。' : '上次未记录此端的管理地址。'
+  }
+  return ''
 }
 
 function networkSummary(task) {
@@ -358,10 +380,6 @@ async function apiRequest(url, options = {}) {
   return payload
 }
 
-function parseCsvList(value) {
-  return [...new Set(String(value ?? '').split(/[,\n，]+/).map(item => item.trim()).filter(Boolean))]
-}
-
 function formatEndpointDataSummary(ep) {
   const slots = Array.isArray(ep?.test_resources?.port_slots) ? ep.test_resources.port_slots : []
   const ips = Array.isArray(ep?.test_resources?.data_ips) ? ep.test_resources.data_ips : []
@@ -468,64 +486,6 @@ function useTaskHints(React, env, task, busy, { defaults, pathKey, hostKey, devi
         onClick: () => setDraft({ scope, pathKey, hostKey, values: commonHints(retained) }) }, '恢复目标路径参数'),
       h('small', null, defaults ? '已带入目标路径，可以修改。' : '仅用于本次任务。', '业务 IP 每栏填一个地址，不带掩码，请避开管理地址。'),
       group('host', '测试主机'), group('array', '存储阵列'), group(null, '业务资源与说明')),
-  }
-}
-
-function emptyEndpoint(kind) {
-  return {
-    device_series: '', ip: '', port: '22', username: '', auth_kind: 'password', password: '', key_path: '', passphrase: '',
-    port_slots: '', data_ips: '', data_nics: '', mgmt_nics: '', strict_isolation: false, probe_tools: '',
-    preserved_protected: null,
-    preserved_test_resources: null,
-    ...(kind === 'host' ? { default_workdir: '' } : { default_process: '' }),
-  }
-}
-
-function emptyEnvForm() {
-  return { id: '', name: '', notes: '', firmware_version: '', service_topology: '', stimulus_playbook: '', host: emptyEndpoint('host'), array: emptyEndpoint('array') }
-}
-
-function envToForm(env) {
-  const mapEp = (ep, kind) => {
-    if (!ep || ep.legacy_alias) return emptyEndpoint(kind)
-    const rawProt = ep.protected && typeof ep.protected === 'object' ? ep.protected : null
-    const rawTest = ep.test_resources && typeof ep.test_resources === 'object' ? ep.test_resources : null
-    return {
-      device_series: ep.device_series || '',
-      ip: ep.ip || '', port: String(ep.port ?? 22), username: ep.username || '',
-      auth_kind: ep.auth_kind === 'key' ? 'key' : 'password',
-      password: '', key_path: ep.key_path || '', passphrase: '',
-      has_password: Boolean(ep.has_password),
-      port_slots: Array.isArray(rawTest?.port_slots) ? rawTest.port_slots.join(', ') : '',
-      data_ips: Array.isArray(rawTest?.data_ips) ? rawTest.data_ips.join(', ') : '',
-      data_nics: Array.isArray(rawTest?.data_nics) ? rawTest.data_nics.join(', ') : '',
-      mgmt_nics: Array.isArray(rawProt?.mgmt_nics) ? rawProt.mgmt_nics.join(', ') : '',
-      strict_isolation: rawProt?.strict_isolation === true,
-      probe_tools: Array.isArray(ep.probe_tools) ? ep.probe_tools.join(', ') : '',
-      preserved_protected: rawProt ? {
-        mgmt_ips: Array.isArray(rawProt.mgmt_ips) ? [...rawProt.mgmt_ips] : [],
-        boot_disks: Array.isArray(rawProt.boot_disks) ? [...rawProt.boot_disks] : [],
-      } : null,
-      preserved_test_resources: rawTest ? {
-        block_devices: Array.isArray(rawTest.block_devices) ? [...rawTest.block_devices] : [],
-        processes: Array.isArray(rawTest.processes) ? [...rawTest.processes] : [],
-        paths: Array.isArray(rawTest.paths) ? [...rawTest.paths] : [],
-        allow_reboot: rawTest.allow_reboot === true,
-      } : null,
-      ...(kind === 'host'
-        ? { default_workdir: ep.default_workdir || '' }
-        : {
-            default_process: ep.default_process || '',
-            ...(Array.isArray(ep.default_log_paths) && ep.default_log_paths.length ? { default_log_paths: [...ep.default_log_paths] } : {}),
-          }),
-    }
-  }
-  return {
-    id: env.id || '', name: env.name || '', notes: env.notes || '',
-    firmware_version: env.firmware_version || '',
-    service_topology: env.service_topology || '',
-    stimulus_playbook: env.stimulus_playbook || '',
-    host: mapEp(env.host, 'host'), array: mapEp(env.array, 'array'),
   }
 }
 
@@ -731,12 +691,18 @@ export function createCaseVerificationPanel(React) {
     const environments = snapshot?.environments || []
     const networks = snapshot?.networks || []
     const available = networks.length + environments.length
-    const network = useVerificationNetwork(React, { network: networks.find(n => n.id === envId),
+    const network = useVerificationNetwork(React, { environmentId: envId, network: networks.find(n => n.id === envId),
       environments, busy, refresh: reload, request: apiRequest, error: snapshot?.network_error })
     const selected = network.env || environments.find(env => env.id === envId) || (!envId && available === 1 ? environments[0] : null)
     const hints = useTaskHints(React, selected, [cwd, dataRoot, runId, keys, current?.id], busy, network)
     const chooseEnvironment = networks.length || environments.length > 1 || (environments.length && !selected)
     const holder = environmentHolder(snapshot?.locks, selected)
+    const [acceptedTarget, acceptTarget] = React.useState('')
+    const warning = !active && !network.issue && current && selected &&
+      reviewTarget(current.environment || { id: current.environment_id }, selected, network.payload?.network_selection)
+    const proposed = warning && JSON.stringify([current.id, selected.id, selected.host?.ip, selected.array?.ip,
+      selected.updated_at, network.payload?.network_selection])
+    const checkTarget = proposed && proposed !== acceptedTarget
     const providers = (snapshot?.providers || []).filter(p => p.registered && p.available !== false)
     const providerId = (providers.find(p => p.id === provider) || providers[0])?.id || ''
     const selectedModel = providerId === provider ? model : ''
@@ -850,7 +816,7 @@ export function createCaseVerificationPanel(React) {
       }
     }
     const history = !batch && snapshot?.history?.filter(t => t.id && t.id !== current?.id && matchesCase(t, snapshot.case_hash))
-    const actionBlocked = !loaded || !selected || network.issue || holder || !providerId || changed || missingHash ||
+    const actionBlocked = !loaded || !selected || network.issue || checkTarget || holder || !providerId || changed || missingHash ||
       (editing && !modelState.ready)
     const envLabel = env => [env.name, env.host?.ip, env.array?.ip, env.id].filter(Boolean).join(' · ')
     const extras = selected && [formatEndpointDataSummary(selected.host), formatEndpointDataSummary(selected.array)].filter(Boolean)
@@ -878,6 +844,10 @@ export function createCaseVerificationPanel(React) {
             disabled: Boolean(busy || (!active && actionBlocked)), onClick: submit }, action)),
       selected && !active && extras.length ? h('small', null, extras.join(' · ')) : null,
       loaded && !active ? network.fields : null,
+      loaded && checkTarget ? h('div', { role: 'alert', className: 'pangea-lv-banner' },
+        warning, ' 上次 · ', [current.environment?.name, current.environment?.host_ip, current.environment?.array_ip].filter(Boolean).join(' / ') || '未记录',
+        '　本次 · ', [selected.name, selected.host?.ip, selected.array?.ip].filter(Boolean).join(' / '),
+        h('button', { type: 'button', className: 'lv-btn', disabled: !!busy, onClick: () => acceptTarget(proposed) }, '确认本次目标')) : null,
       loaded && !active ? hints.fields : null,
       loaded && !active && !available ? h('p', null, '尚未配置测试环境，配置后返回本用例即可。') : null,
       holder && !active ? h('div', { role: 'status' }, holder.activity ? `${holder.activity} 正在使用当前环境，请稍后重试或选择其他环境。` : '当前环境正在使用，请等待该任务结束或选择其他环境。') : null,
@@ -1101,34 +1071,6 @@ export function createLiveVerificationWorkspace(React) {
       h('img', { alt: compact ? '' : caption, decoding: 'async', src: art.src }))
   }
 
-  async function probeEndpoint(endpoint) {
-    const res = await apiRequest('/api/pangea-companion/environments', {
-      method: 'POST', body: JSON.stringify({ action: 'test', endpoint }),
-    })
-    return [res.result?.ip, res.result?.port].filter(Boolean).join(':')
-  }
-
-  // Keep a saved connection result with the tested endpoint, even if the
-  // user selects another environment or opens the editor during a probe.
-  function EndpointProbe({ id, kind, busy }) {
-    const [result, setResult] = React.useState(null)
-    const label = kind === 'array' ? '阵列' : '主机'
-    const pending = result?.state === 'testing'
-    const test = async () => {
-      setResult({ state: 'testing' })
-      try {
-        const address = await probeEndpoint({ environment_id: id, kind })
-        setResult({ state: 'ok', message: label + '直连测试成功' + (address ? ' (' + address + ')' : '') })
-      } catch (reason) {
-        setResult({ state: 'error', message: label + '连接失败：' + (reason instanceof Error ? reason.message : String(reason)) })
-      }
-    }
-    return h(React.Fragment, null,
-      h('button', { type: 'button', className: 'lv-btn', disabled: busy || pending, 'aria-busy': pending, onClick: test },
-        pending ? '测试中…' : '测' + label),
-      result?.message && h('small', { role: result.state === 'error' ? 'alert' : 'status' }, result.message))
-  }
-
   // Keep requests, drafts and historical detail bound to one data root.
   return function LiveVerificationWorkspace(props) {
     return h(Workspace, { ...props, key: JSON.stringify([props.cwd, props.dataRoot, Boolean(props.standaloneEnvironments)]) })
@@ -1153,9 +1095,10 @@ export function createLiveVerificationWorkspace(React) {
     const markTab = useDeskMarker(React, 'left')
     const [tab, setTab] = React.useState(standaloneEnvironments ? 'environments' : ExecutionDesk && !draft?.requestId ? 'desk' : 'tasks')
     const [networkLocate, setNetworkLocate] = React.useState(null)
+    const [deviceLocate, setDeviceLocate] = React.useState(null)
     const [environmentPane, setEnvironmentPane] = React.useState(
-      ['view_environment', 'configure_environment'].includes(draft?.mode) && !draft?.environmentId?.startsWith?.('network:') ? 'direct' : 'networks')
-    const manual = standaloneEnvironments && environmentPane !== 'direct'
+      ['view_environment', 'configure_environment'].includes(draft?.mode) && !draft?.environmentId?.startsWith?.('network:') ? 'devices' : 'networks')
+    const manual = tab === 'environments'
     const [deskTask, setDeskTask] = React.useState(null)
     const [backToDesk, setBackToDesk] = React.useState(false)
     const showingDesk = tab === 'desk'
@@ -1163,7 +1106,6 @@ export function createLiveVerificationWorkspace(React) {
     const [detailTab, setDetailTab] = React.useState('verdicts') // 'verdicts' | 'transcript' | 'checks'
     const [selectedVerdictIdx, setSelectedVerdictIdx] = React.useState(0)
     const [focusedCmdId, setFocusedCmdId] = React.useState('')
-    const [envDrawerOpen, setEnvDrawerOpen] = React.useState(false)
     const [tasks, setTasks] = React.useState([])
     const [locks, setLocks] = React.useState({})
     const [verifyEngine, setVerifyEngine] = React.useState(null)
@@ -1199,8 +1141,6 @@ export function createLiveVerificationWorkspace(React) {
     const [cardPreview, setCardPreview] = React.useState(null)
     React.useEffect(() => { setCardPreview(null) }, [activeTask?.id, activeTask?.updated_at, selectedVerdictIdx])
     const [syncToFi, setSyncToFi] = React.useState(true)
-    const [envForm, setEnvForm] = React.useState(emptyEnvForm)
-    const [envTests, setEnvTests] = React.useState({ host: { state: 'idle' }, array: { state: 'idle' } })
     const [casePreview, setCasePreview] = React.useState(null)
     const [createForm, setCreateForm] = React.useState({
       case_keys: null,
@@ -1243,7 +1183,8 @@ export function createLiveVerificationWorkspace(React) {
       const check = task.cleanup?.network_check
       const row = { id, name, status, mode, created_at, updated_at, run_id, fault_injection_task_id, fault_injection_build_id,
         environment: { id: task.environment?.id || task.environment_id, name: task.environment?.name || task.environment_name,
-          host_ip: task.environment?.host_ip, array_ip: task.environment?.array_ip },
+          host_ip: task.environment?.host_ip, array_ip: task.environment?.array_ip, device_selection: task.environment?.device_selection,
+          host_series: task.environment?.host_series, array_series: task.environment?.array_series },
         execution_stage: task.execution_stage, cancelling: task.cancelling, failure_stage: task.failure_stage, error: task.error, not_met_count: unmetCases(task),
         cleanup: task.cleanup ? { status: task.cleanup.status, post_check: task.cleanup.post_check,
           ...(check && { network_check: { status: check.status, checked: check.checked, unknown: check.unknown } }) } : undefined,
@@ -1279,18 +1220,14 @@ export function createLiveVerificationWorkspace(React) {
       if (data.providers?.length) setProviders(data.providers)
       else setProviders(prev => prev.length ? prev : DEFAULT_ACP_PROVIDERS)
     }, !viewingDetail && counts.active ? 1500 : 0)
-    const environmentUrl = standaloneEnvironments ? '/api/pangea-companion/environments' : verificationEnvironmentsUrl
-    const environmentRead = useRead(visible && !showingDesk && !manual ? environmentUrl : null, (data, ticket) => {
+    const environmentRead = useRead(visible && !showingDesk && !manual ? verificationEnvironmentsUrl : null, (data, ticket) => {
       if (!Array.isArray(data.environments)) throw new Error('环境列表格式异常。')
       setEnvironments(data.environments)
       setNetworks(data.networks || [])
       setNetworkError(data.network_error || '')
       acceptLocks(data.locks, ticket)
-    }, tab === 'environments' || creating ? 1500 : 0)
-    const showEnvironments = () => {
-      setTab('environments')
-      refreshIfStale(environmentRead)
-    }
+    }, creating ? 1500 : 0)
+    const showEnvironments = () => setTab('environments')
     const showTasks = () => {
       setTab('tasks')
       if (subView === 'list') refreshIfStale(summaryRead)
@@ -1423,16 +1360,8 @@ export function createLiveVerificationWorkspace(React) {
       lastDraftReq.current = draft.requestId
       setBackToDesk(false)
       if (environmentRequest) {
-        if (standaloneEnvironments && draft.mode === 'view_environment' && draft.environmentId?.startsWith?.('network:')) {
-          setEnvironmentPane('networks')
-          setNetworkLocate({ id: draft.environmentId.slice(8), request: draft.requestId })
-          onConsumeDraft?.(draft.requestId)
-          return
-        }
-        if (standaloneEnvironments) setEnvironmentPane('direct')
-        if (draft.mode === 'configure_environment') openEnvironment()
-        else if (draft.environmentId) openEnvironment(draft.environmentId)
-        else setError('缺少要查看的环境编号。')
+        if (draft.mode === 'view_environment' && !draft.environmentId) setError('缺少要查看的环境编号。')
+        else openEnvironment(draft.environmentId, draft.device_selection, draft.requestId)
         onConsumeDraft?.(draft.requestId)
         return
       }
@@ -1514,123 +1443,7 @@ export function createLiveVerificationWorkspace(React) {
       cwd,
     )
 
-    const buildEndpointPayload = (ep, kind) => {
-      if (!ep.ip.trim()) return null
-      const portSlots = parseCsvList(ep.port_slots)
-      const dataIps = parseCsvList(ep.data_ips)
-      const dataNics = parseCsvList(ep.data_nics)
-      const mgmtNics = parseCsvList(ep.mgmt_nics)
-      const probeTools = parseCsvList(ep.probe_tools)
-      const strictIsolation = ep.strict_isolation === true
-      const hasProtected = mgmtNics.length > 0 || strictIsolation || Boolean(ep.preserved_protected)
-      const hasTestResources = portSlots.length > 0 || dataIps.length > 0 || dataNics.length > 0 || Boolean(ep.preserved_test_resources)
-      return {
-        device_series: ep.device_series,
-        ip: ep.ip.trim(),
-        port: Number(ep.port || 22),
-        username: ep.username.trim(),
-        auth_kind: ep.auth_kind,
-        ...(ep.auth_kind === 'key'
-          ? { key_path: ep.key_path.trim(), ...(ep.passphrase ? { passphrase: ep.passphrase } : {}) }
-          : { ...(ep.password ? { password: ep.password } : {}) }),
-        ...(kind === 'host' && ep.default_workdir?.trim() ? { default_workdir: ep.default_workdir.trim() } : {}),
-        ...(kind === 'array' && ep.default_process?.trim() ? { default_process: ep.default_process.trim() } : {}),
-        ...(kind === 'array' && Array.isArray(ep.default_log_paths) && ep.default_log_paths.length ? { default_log_paths: ep.default_log_paths } : {}),
-        ...(probeTools.length ? { probe_tools: probeTools } : {}),
-        ...(hasProtected ? {
-          protected: {
-            mgmt_ips: ep.preserved_protected?.mgmt_ips || [],
-            mgmt_nics: mgmtNics,
-            boot_disks: ep.preserved_protected?.boot_disks || [],
-            ...(strictIsolation ? { strict_isolation: true } : {}),
-          },
-        } : {}),
-        ...(hasTestResources ? {
-          test_resources: {
-            data_nics: dataNics,
-            data_ips: dataIps,
-            ...(portSlots.length ? { port_slots: portSlots } : {}),
-            block_devices: ep.preserved_test_resources?.block_devices || [],
-            processes: ep.preserved_test_resources?.processes || [],
-            paths: ep.preserved_test_resources?.paths || [],
-            allow_reboot: ep.preserved_test_resources?.allow_reboot === true,
-          },
-        } : {}),
-      }
-    }
-
-    const openNewEnvDrawer = series => {
-      const form = emptyEnvForm()
-      if (seriesOptions.includes(series)) form[series === 'OceanStor' ? 'array' : 'host'].device_series = series
-      setEnvForm(form)
-      setEnvTests({ host: { state: 'idle' }, array: { state: 'idle' } })
-      setError('')
-      setEnvDrawerOpen(true)
-    }
-
-    const openEditEnvDrawer = env => {
-      setEnvForm(envToForm(env))
-      setEnvTests({ host: { state: 'idle' }, array: { state: 'idle' } })
-      setError('')
-      setEnvDrawerOpen(true)
-    }
-
-    const handleSaveEnvironment = async () => {
-      setBusy(true); setError(''); setNotice('')
-      try {
-        const host = buildEndpointPayload(envForm.host, 'host')
-        const array = buildEndpointPayload(envForm.array, 'array')
-        if (!envForm.name.trim()) throw new Error('请填写环境名称')
-        if (!host && !array) throw new Error('请至少配置测试主机或存储阵列连接')
-        const saved = await apiRequest('/api/pangea-companion/environments', {
-          method: 'POST',
-          body: JSON.stringify({
-            id: envForm.id || undefined,
-            name: envForm.name.trim(),
-            notes: envForm.notes.trim(),
-            firmware_version: envForm.firmware_version.trim(),
-            service_topology: envForm.service_topology.trim(),
-            stimulus_playbook: envForm.stimulus_playbook.trim(),
-            host,
-            array,
-          }),
-        })
-        setEnvForm(emptyEnvForm())
-        setEnvTests({ host: { state: 'idle' }, array: { state: 'idle' } })
-        setEnvDrawerOpen(false)
-        setNotice('直连环境已加密保存（磁盘不存储明文密码）')
-        if (standaloneEnvironments && saved.environment?.id) openEnvironment(saved.environment.id)
-        void environmentRead.refresh()
-      } catch (reason) {
-        setError(reason instanceof Error ? reason.message : String(reason))
-      } finally { setBusy(false) }
-    }
-
-    const handleTestEndpoint = async kind => {
-      setEnvTests(prev => ({ ...prev, [kind]: { state: 'testing', message: '正在测试直连…' } }))
-      try {
-        const endpoint = buildEndpointPayload(envForm[kind], kind)
-        if (!endpoint) throw new Error('请先填写 IP、用户名与认证信息')
-        const address = await probeEndpoint(endpoint)
-        setEnvTests(prev => ({ ...prev, [kind]: { state: 'ok', message: '连接成功' + (address ? ' (' + address + ')' : '') } }))
-      } catch (reason) {
-        const msg = reason instanceof Error ? reason.message : String(reason)
-        setEnvTests(prev => ({ ...prev, [kind]: { state: 'error', message: msg } }))
-      }
-    }
-
-    const handleDeleteEnvironment = async id => {
-      setBusy(true); setError(''); setNotice('')
-      try {
-        await apiRequest(`/api/pangea-companion/environments?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
-        setNotice('环境已删除')
-        void environmentRead.refresh()
-      } catch (reason) {
-        setError(reason instanceof Error ? reason.message : String(reason))
-      } finally { setBusy(false) }
-    }
-
-    const network = useVerificationNetwork(React, { network: networks.find(n => n.id === createForm.environment_id), handoff: createForm.wiring,
+    const network = useVerificationNetwork(React, { environmentId: createForm.environment_id, network: networks.find(n => n.id === createForm.environment_id), handoff: createForm.wiring,
       environments, busy, refresh: environmentRead.refresh, request: apiRequest, error: networkError })
     const selectedEnv = network.env || environments.find(e => e.id === createForm.environment_id)
     const fiSource = createForm.mode === 'fault_injection' && fiTasks.find(t => 'task:' + t.run_id + '\0' + t.id === createForm.fault_injection_key)
@@ -1770,138 +1583,22 @@ export function createLiveVerificationWorkspace(React) {
       } finally { setBusy(false) }
     }
 
-    const renderEndpointFields = (kind, title) => {
-      const ep = envForm[kind]
-      const setEp = patch => setEnvForm(prev => ({ ...prev, [kind]: { ...prev[kind], ...patch } }))
-      const testState = envTests[kind]
-      const seriesLabel = kind === 'host' ? '主机系列' : '阵列系列'
-      const options = kind === 'host' ? seriesOptions : ['OceanStor', ...seriesOptions.filter(name => name !== 'OceanStor')]
-      return h('div', { className: 'pangea-lv-card', style: { marginBottom: 10, padding: '12px 14px' } },
-        h('header', { className: 'lv-product-editor' },
-          productPhoto(kind, ep.device_series, true),
-          h('strong', null, title),
-          h('select', { 'aria-label': seriesLabel, value: ep.device_series, title: '设备系列用于展示，不影响连接',
-            onChange: e => setEp({ device_series: e.target.value }) },
-            h('option', { value: '' }, seriesLabel + '（可选）'),
-            options.map(series => h('option', { value: series, key: series }, seriesName(series)))),
-          h('button', { type: 'button', className: 'lv-btn', disabled: busy || testState.state === 'testing', onClick: () => void handleTestEndpoint(kind) }, testState.state === 'testing' ? '测试中…' : '测试连接')),
-        testState.message ? h('div', { className: `pangea-lv-banner ${testState.state === 'ok' ? 'good' : testState.state === 'error' ? 'danger' : 'info'}`, style: { margin: '0 0 8px' } }, testState.message) : null,
-        h('div', { className: 'pangea-lv-row3' },
-          h('label', { className: 'pangea-lv-field' }, h('span', null, '直连 IP（仅 SSH 管控）'), h('input', { value: ep.ip, placeholder: kind === 'host' ? '10.10.20.11' : '10.10.20.21', onChange: e => setEp({ ip: e.target.value }) })),
-          h('label', { className: 'pangea-lv-field' }, h('span', null, 'SSH 端口'), h('input', { value: ep.port, placeholder: '22', onChange: e => setEp({ port: e.target.value }) })),
-          h('label', { className: 'pangea-lv-field' }, h('span', null, '用户名'), h('input', { value: ep.username, placeholder: 'root', onChange: e => setEp({ username: e.target.value }) }))),
-        h('div', { className: 'pangea-lv-grid' },
-          h('label', { className: 'pangea-lv-field' }, h('span', null, '认证方式'),
-            h('select', { value: ep.auth_kind, onChange: e => setEp({ auth_kind: e.target.value }) },
-              h('option', { value: 'password' }, 'SSH 密码（本地加密保存）'),
-              h('option', { value: 'key' }, 'SSH 私钥文件'))),
-          ep.auth_kind === 'password'
-            ? h('label', { className: 'pangea-lv-field' },
-                h('span', null, ep.has_password ? 'SSH 密码（留空保持原密文）' : 'SSH 密码'),
-                h('input', { type: 'password', value: ep.password, placeholder: ep.has_password ? '••••••••' : '请输入密码', onChange: e => setEp({ password: e.target.value }) }))
-            : h('label', { className: 'pangea-lv-field' }, h('span', null, '私钥路径'), h('input', { value: ep.key_path, placeholder: '~/.ssh/id_rsa', onChange: e => setEp({ key_path: e.target.value }) }))),
-        ep.auth_kind === 'key'
-          ? h('label', { className: 'pangea-lv-field' }, h('span', null, '私钥口令（可选）'), h('input', { type: 'password', value: ep.passphrase, onChange: e => setEp({ passphrase: e.target.value }) }))
-          : null,
-        kind === 'array'
-          ? h('div', { className: 'pangea-lv-grid' },
-              h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认目标守护进程名（可选）'), h('input', { value: ep.default_process || '', placeholder: '如 storage_daemon', onChange: e => setEp({ default_process: e.target.value }) })),
-              h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '附加探测 CLI 工具（可选）'), h('input', { value: ep.probe_tools || '', placeholder: '其他领域可补充，如 other_cli, dev_adm', onChange: e => setEp({ probe_tools: e.target.value }) })))
-          : h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } }, h('span', null, '默认测试工作目录（可选）'), h('input', { value: ep.default_workdir || '', placeholder: '如 /root/test-work', onChange: e => setEp({ default_workdir: e.target.value }) })),
-        h('details', { open: Boolean(ep.port_slots || ep.data_ips || ep.data_nics || ep.mgmt_nics || ep.strict_isolation) || undefined, style: { marginTop: 8, borderTop: '1px solid #eef0f3', paddingTop: 6 } },
-          h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } }, '卡槽位 / 业务端口配置与管理口保护（可选 · 默认仅锁死管理网口/IP 与系统盘，非管理口直接可用）'),
-          h('div', { className: 'pangea-lv-grid', style: { marginTop: 8 } },
-            h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
-              h('span', null, '可用卡槽位 / 逻辑端口（推荐 · 自动映射动态网口/IP）'),
-              h('input', { value: ep.port_slots || '', placeholder: kind === 'array' ? '如 0控1槽0口, CTE0.IOM1.P0' : '如 1槽0口和1口, Slot 1 Port 0', onChange: e => setEp({ port_slots: e.target.value }) })),
-            h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
-              h('span', null, '专用测试业务 IP（逗号分隔，如 192.168.100.11）'),
-              h('input', { value: ep.data_ips || '', placeholder: '留空默认放行非管理口 IP', onChange: e => setEp({ data_ips: e.target.value }) })),
-            h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
-              h('span', null, '专用测试业务网口（逗号分隔，如 ens2f0, ens2f1）'),
-              h('input', { value: ep.data_nics || '', placeholder: '留空默认放行非管理网口', onChange: e => setEp({ data_nics: e.target.value }) })),
-            h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
-              h('span', null, '受保护管理网口（逗号分隔，留空时 Stage-0 自动识别）'),
-              h('input', { value: ep.mgmt_nics || '', placeholder: '留空自动锁定默认路由与 SSH 网口', onChange: e => setEp({ mgmt_nics: e.target.value }) }))),
-          h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 12, color: '#374151', cursor: 'pointer' } },
-            h('input', { type: 'checkbox', checked: Boolean(ep.strict_isolation), onChange: e => setEp({ strict_isolation: e.target.checked }) }),
-            '共享环境严格白名单隔离（勾选后禁止触碰未列入上方卡槽位/白名单的已有在用网口与 IP）')))
-    }
-
-    const renderEnvDrawer = () => !envDrawerOpen ? null : h('div', {
-      className: 'pangea-lv-modal-backdrop',
-      role: 'dialog',
-      'aria-modal': 'true',
-      'aria-label': envForm.id ? '编辑直连环境' : '新增直连环境',
-      onClick: e => { if (e.target === e.currentTarget) setEnvDrawerOpen(false) },
-    },
-      h('div', { className: 'pangea-lv-drawer' },
-        h('div', { className: 'pangea-lv-drawer-head' },
-          h('strong', { style: { fontSize: 15 } }, envForm.id ? '编辑直连环境' : '新增直连环境'),
-          h('button', { type: 'button', className: 'lv-btn', onClick: () => setEnvDrawerOpen(false) }, '关闭')),
-        h('div', { className: 'pangea-lv-drawer-body' },
-          error ? h('div', { role: 'alert', className: 'pangea-lv-banner danger', style: { marginTop: 0 } }, error) : null,
-          h('div', { className: 'pangea-lv-grid' },
-            h('label', { className: 'pangea-lv-field' }, h('span', null, '环境名称'), h('input', { value: envForm.name, placeholder: '如 昆仑实验室 03 · NVMe-oF 联调', onChange: e => setEnvForm(prev => ({ ...prev, name: e.target.value })) })),
-            h('label', { className: 'pangea-lv-field' }, h('span', null, '备注（可选）'), h('input', { value: envForm.notes, placeholder: '机型、版本或独占说明', onChange: e => setEnvForm(prev => ({ ...prev, notes: e.target.value })) }))),
-          renderEndpointFields('array', '存储阵列'),
-          renderEndpointFields('host', '测试主机 / 对端阵列'),
-          h('details', { style: { marginTop: 6, borderTop: '1px solid #eef0f3', paddingTop: 8 } },
-            h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#5e6773' } }, '固件版本、服务拓扑与常用刺激手册（可选）'),
-            h('div', { style: { marginTop: 8 } },
-              h('label', { className: 'pangea-lv-field' },
-                h('span', null, '阵列固件版本'),
-                h('input', { value: envForm.firmware_version, placeholder: '用于区分不同版本的业务和命令用法', onChange: e => setEnvForm(prev => ({ ...prev, firmware_version: e.target.value })) })),
-              h('label', { className: 'pangea-lv-field' },
-                h('span', null, '服务拓扑 / 常用路径与进程（service_topology）'),
-                h('textarea', { value: envForm.service_topology, placeholder: '例如：主进程 storage_daemon、日志 /var/log/storage/、节点角色、业务端口和模拟环境说明', onChange: e => setEnvForm(prev => ({ ...prev, service_topology: e.target.value })) })),
-              h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
-                h('span', null, '常用外部刺激与调测命令手册（stimulus_playbook）'),
-                h('textarea', { value: envForm.stimulus_playbook, placeholder: '例如：业务启动条件、操作入口、预期回执和恢复步骤', onChange: e => setEnvForm(prev => ({ ...prev, stimulus_playbook: e.target.value })) }))))),
-        h('div', { className: 'pangea-lv-drawer-foot' },
-          h('button', { type: 'button', className: 'lv-btn', onClick: () => setEnvDrawerOpen(false) }, '取消'),
-          h('button', { type: 'button', className: 'lv-btn primary', disabled: busy, onClick: () => void handleSaveEnvironment() }, envForm.id ? '保存修改' : '加密保存环境'))))
-
-    const latestByEnvironment = React.useMemo(() => {
-      const latest = new Map()
-      for (const task of tasks) {
-        const id = task.environment?.id || task.environment_id
-        if (id && (!latest.has(id) || (task.created_at || '') > (latest.get(id).created_at || ''))) latest.set(id, task)
-      }
-      return latest
-    }, [tasks])
-    const envRows = React.useMemo(() => environments.map(environment => ({
-      environment, holder: environmentHolder(locks, environment), latest: latestByEnvironment.get(environment.id),
-    })), [environments, locks, latestByEnvironment])
-    const envTable = useTable(envRows, ({ environment: env, holder }, filter, query) =>
-      (!filter || Boolean(holder) === (filter === 'occupied')) &&
-      (!query || [env.name, env.id, env.host?.ip, env.array?.ip, env.host_alias, env.array_alias, env.notes,
-        env.host?.device_series, env.array?.device_series, seriesName(env.host?.device_series), seriesName(env.array?.device_series),
-        verificationDeviceArt[env.host?.device_series]?.model, verificationDeviceArt[env.array?.device_series]?.model,
-        env.host?.legacy_alias, env.array?.legacy_alias, holder?.activity, holder?.verify_id].join(' ').toLowerCase().includes(query)),
-      row => row.environment.id)
-    const occupied = envRows.filter(row => row.holder).length
-    // Only select a visible row. A refresh must not replace a user's preview
-    // with an item from a different environment or an earlier filter.
     const [previewTaskId, setPreviewTaskId] = React.useState('')
     const [knowledgeOpen, setKnowledgeOpen] = React.useState(false)
-    const previewEnv = envTable.selectedId ? envTable.selected : envTable.rows[0]
-
-    const envScroll = useQueueScroll(envTable, tab === 'environments')
-    const openEnvironment = environmentId => {
+    const openEnvironment = (environmentId, selection, requestId) => {
       if (onOpenEnvironment && !standaloneEnvironments) {
-        return onOpenEnvironment(environmentId ? { mode: 'view_environment', environmentId } : { mode: 'configure_environment' })
+        return onOpenEnvironment(environmentId ? { mode: 'view_environment', environmentId,
+          ...(selection && { device_selection: selection }) } : { mode: 'configure_environment' })
       }
       if (!standaloneEnvironments) showEnvironments()
-      if (!environmentId) return openNewEnvDrawer()
-      setEnvDrawerOpen(false)
-      setError('')
-      envScroll.revealSelection()
-      envTable.locate(environmentId)
-    }
-    const openEnvironmentTask = verifyId => {
-      if (onOpenVerification) return onOpenVerification({ mode: 'view_verification', verifyId })
-      if (!standaloneEnvironments) openDetail(verifyId)
+      const request = requestId || Date.now()
+      if (environmentId?.startsWith('network:')) {
+        setEnvironmentPane('networks')
+        setNetworkLocate({ id: environmentId.slice(8), request })
+      } else {
+        setEnvironmentPane('devices')
+        setDeviceLocate({ id: environmentId || '', request, device_selection: selection })
+      }
     }
     const movePreview = event => {
       if (event.altKey || event.ctrlKey || event.metaKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
@@ -1918,110 +1615,29 @@ export function createLiveVerificationWorkspace(React) {
     const fact = (key, value) => value ? h('div', { className: 'lv-fact' }, h('dt', null, key), h('dd', null, value)) : null
     const stamp = value => value ? new Date(value).toLocaleString() : null
     const link = (label, onClick, title) => h('button', { type: 'button', className: 'pangea-lv-link', title, onClick }, label)
-    const deviceAddress = (env, type) => env?.[type]?.ip || env?.[type]?.legacy_alias || env?.[type + '_alias']
-    const devices = (env, taskEnv, holder) => {
-      const address = type => deviceAddress(env, type)
+    // A current connection may have been reassigned since the run. Render
+    // only the recorded addresses, even while the device library is available.
+    const devices = taskEnv => {
+      const { id, name, device_selection: selection } = taskEnv
       const device = (kind, title) => {
-        const ep = env?.[kind]
-        const series = seriesOptions.includes(ep?.device_series) ? ep.device_series : ''
-        const role = kind === 'host' && series === 'OceanStor' ? '对端阵列' : title
-        const fallback = env ? '未配置' : environmentRead.ready ? '无当前配置' : environmentRead.error ? '读取失败' : '正在读取…'
-        const location = !taskEnv && ep?.ip
-          ? (ep.username ? ep.username + '@' : '') + ep.ip + (ep.port ? ':' + ep.port : '')
-          : address(kind) || fallback
-        return h('div', { className: 'lv-device', 'data-kind': kind, 'data-series': series, 'data-configured': Boolean(address(kind)) },
+        const address = taskEnv[kind + '_ip']
+        const series = taskEnv[kind + '_series']
+        const saved = selection?.[kind]
+        return h('div', { className: 'lv-device', 'data-kind': kind, 'data-series': series || '', 'data-configured': !!address },
           productPhoto(kind, series),
-          h('strong', null, role, series && h('span', { className: 'lv-series' }, seriesName(series))),
-          h('span', null, location),
-          !series && address(kind) && h('small', { className: 'lv-example' }, '系列未指定 · 示例图'),
-          !taskEnv && ep?.ip && h(EndpointProbe, {
-            key: JSON.stringify([env.id, kind, ep.ip, ep.port, ep.username, env.updated_at]), id: env.id, kind, busy,
-          }))
+          h('strong', null, saved?.name || title, series && h('span', { className: 'lv-series' }, seriesName(series))),
+          h('span', null, address || '未记录'),
+          saved?.login_controller && h('small', null, '登录 ' + saved.login_controller + ' 控'),
+          !series && address && h('small', { className: 'lv-example' }, '系列未记录 · 示例图'))
       }
-      const paired = address('host') && address('array')
-      const diagram = h('div', { className: 'lv-devices' },
-        device('host', '测试主机'),
-        h('div', { className: 'lv-connection', 'data-paired': !!paired, title: '显示当前设备配置，不代表实时连接状态' },
-          h('span', { 'aria-hidden': true }, '⇄'),
-          h('small', null, paired ? '已配置' : env ? '未配对' : '配置示意')),
-        device('array', '存储阵列'))
-      if (taskEnv) {
-        const fallback = taskEnv.name || taskEnv.id || (environmentRead.error ? '读取失败' : environmentRead.ready ? '未记录' : '正在读取…')
-        const environmentId = !taskEnv.id?.startsWith('network:') && (env?.id || (onOpenEnvironment && taskEnv.id))
-        const name = env?.name || env?.id || fallback
-        return h('section', { className: 'lv-setup vd-section' },
-          h('details', null, h('summary', { className: 'vd-fold' }, deskIcon(h, 'host', 18), '核验环境',
-            h('span', { className: 'vd-chevron' }, deskIcon(h, 'next', 16))), diagram),
-          environmentId ? link(name, () => openEnvironment(environmentId), '查看当前环境配置 · ' + name)
-            : h('span', { className: 'pangea-lv-meta', title: fallback }, fallback))
-      }
-      const details = type => {
-        const ep = env[type]
-        const info = [formatEndpointDataSummary(ep), ep?.default_process].filter(Boolean)
-        return info.length ? fact(type === 'host' ? '主机配置' : '阵列配置', info.join(' · ')) : null
-      }
-      const facts = [details('host'), details('array'), fact('固件版本', env.firmware_version), fact('备注', env.notes),
-        fact('占用任务', holder?.activity || (holder?.verify_id && link(holder.verify_id, () => openEnvironmentTask(holder.verify_id))))]
-      return h('section', { className: 'lv-group lv-setup' },
-        h('header', null, h('h3', null, '设备配置'),
-          h('div', { className: 'lv-actions' },
-            h('button', { type: 'button', className: 'lv-btn', disabled: Boolean(holder) || busy, onClick: () => openEditEnvDrawer(env) }, '编辑'),
-            h('button', { type: 'button', className: 'lv-btn danger', disabled: Boolean(holder) || busy, onClick: () => void handleDeleteEnvironment(env.id) }, '删除'))),
-        diagram, facts.some(Boolean) && h('dl', null, ...facts))
+      return h('section', { className: 'lv-setup vd-section' },
+        h('details', null, h('summary', { className: 'vd-fold' }, deskIcon(h, 'host', 18), '核验环境 · 执行时记录',
+          h('span', { className: 'vd-chevron' }, deskIcon(h, 'next', 16))),
+          h('div', { className: 'lv-devices' }, device('host', '测试主机'),
+            h('div', { className: 'lv-connection' }, h('small', null, '执行目标')), device('array', '存储阵列'))),
+        id ? link(name || id, () => openEnvironment(id, selection), '查看当前设备或组网 · ' + (name || id))
+          : h('span', { className: 'pangea-lv-meta' }, name || '未记录'))
     }
-
-    const renderEnvironmentPreview = ({ environment: env, holder, latest }) => {
-      return h('article', { className: 'lv-inspector vd-sheet', key: env.id, 'aria-label': '环境概览' },
-        h('header', { className: 'lv-heading vd-heading' }, h('div', null, h('h2', { title: env.name || env.id }, env.name || env.id),
-          env.name && env.name !== env.id && h('p', { className: 'vd-meta' }, h('span', { title: env.id }, env.id))),
-          h('span', { className: 'lv-state', 'data-tone': holder ? 'warn' : 'neutral' }, holder ? '占用中' : '空闲')),
-        devices(env, null, holder),
-        h('details', { className: 'lv-group', open: true },
-          h('summary', null, '最近核验'),
-          latest ? h('dl', null, fact('任务', link(latest.name || latest.id, () => openEnvironmentTask(latest.id))),
-            fact('状态', h('span', { 'data-tone': statusTone(latest.status) }, taskStatusLabel(latest))),
-            fact('创建时间', stamp(latest.created_at))) :
-            readMessage(summaryRead, '最近核验') || h('p', { className: 'pangea-lv-meta' }, '没有此环境的核验记录。')))
-    }
-    const firstEnvironment = standaloneEnvironments && environmentRead.ready && !environmentRead.error && !environments.length && !envTable.selectedId
-    const renderEnvironmentsTab = () => h('div', { 'data-testid': 'lv-environments-tab' },
-      firstEnvironment ? h('section', { className: 'lv-catalog', 'aria-label': '选择设备系列' },
-        h('h2', null, '添加第一套环境'),
-        h('p', null, '选择华为设备，自动填入对应的主机或阵列系列。'),
-        h('div', { className: 'lv-products' }, seriesOptions.map(series => {
-          const kind = series === 'OceanStor' ? 'array' : 'host'
-          return h('button', { type: 'button', key: series, onClick: () => openNewEnvDrawer(series) },
-            productPhoto(kind, series, true), h('strong', null, seriesName(series)), h('span', null, kind === 'array' ? '存储阵列' : '测试主机'))
-        }))) :
-      h('div', { className: 'lv-desk vd-grid' },
-        h('div', { className: 'lv-queue vd-queue' },
-          h('header', { className: 'vd-queue-head' },
-            h('h3', null, '已配置环境', h('small', null, environmentRead.ready ? environments.length : '…')),
-            h('button', { type: 'button', className: 'vd-subtle', disabled: environmentRead.loading, 'aria-busy': environmentRead.loading, onClick: environmentRead.refresh,
-              'aria-label': '刷新环境', title: '刷新环境' }, deskIcon(h, 'refresh'))),
-          environmentRead.ready ? h('div', { className: 'pangea-lv-meta' },
-            '空闲 ' + (envRows.length - occupied) + ' · 占用中 ' + occupied + ' · 最近同步 ' + environmentRead.updated.toLocaleTimeString()) : null,
-          readMessage(environmentRead, '测试环境'),
-          envRows.length ? envTable.controls('环境', '名称、系列或 IP', [['available', '空闲'], ['occupied', '占用中']]) : null,
-          !envTable.rows.length
-            ? environmentRead.ready ? h('p', { className: 'pangea-lv-meta' }, environments.length ? '没有匹配的环境。' : '尚未配置真机环境。点击“新增直连环境”添加测试主机或存储阵列。') : null
-            : h('div', { ...envScroll.bind, className: 'lv-entries' },
-                h('table', { 'aria-label': '已配置环境列表', onKeyDown: movePreview },
-                  h('tbody', null, envTable.rows.map(({ environment: env, holder, latest }) => {
-                    const current = previewEnv?.environment.id === env.id
-                    const pick = () => envTable.pick(env.id)
-                    return h('tr', { className: 'vd-row', key: env.id, ref: current ? markRow : null, 'aria-selected': current, onClick: pick, 'data-tone': holder ? 'warn' : 'neutral' },
-                      h('td', { className: 'lv-entry-title' },
-                        h('button', { type: 'button', className: 'lv-preview', 'data-preview': true, 'aria-pressed': current, onClick: pick }, env.name || env.id),
-                        latest ? h('div', { className: 'lv-entry-note' }, '最近核验 · ',
-                          link(latest.name || latest.id, () => openEnvironmentTask(latest.id), latest.id)) : null),
-                      h('td', { className: 'lv-subline' }, deviceAddress(env, 'host') || '主机未配置'),
-                      h('td', { className: 'lv-subline' }, deviceAddress(env, 'array') || '阵列未配置'),
-                      h('td', { className: 'lv-lock' }, holder?.verify_id ? link('占用中', () => openEnvironmentTask(holder.verify_id), holder.verify_id) : holder ? '占用中' : '空闲'))
-                  })))), envTable.pager),
-        previewEnv ? renderEnvironmentPreview(previewEnv) : envTable.selectedId && environmentRead.ready && !environmentRead.error
-          ? h('p', { role: 'status', className: 'pangea-lv-meta' }, '未找到指定环境，请重新选择。') : null),
-      renderEnvDrawer())
 
     const toggleDirectKey = key => {
       setSelectedDirectKeys(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key])
@@ -2480,9 +2096,7 @@ export function createLiveVerificationWorkspace(React) {
       awaitingArchive(task) || pendingCount(task) ? 'warn' : task.status === 'cancelled' ? 'neutral' : statusTone(task.status)
     const renderTaskPreview = task => {
       const tone = taskTone(task)
-      const env = task.environment?.id?.startsWith('network:')
-        ? { name: task.environment.name, host: { ip: task.environment.host_ip }, array: { ip: task.environment.array_ip } }
-        : environments.find(item => item.id === (task.environment?.id || task.environment_id))
+      const env = { name: task.environment?.name, host: { ip: task.environment?.host_ip }, array: { ip: task.environment?.array_ip } }
       const process = liveProcess(task)
       const summary = process.message || taskOverview(task)
       const status = process.title || taskStatusLabel(task)
@@ -2503,7 +2117,7 @@ export function createLiveVerificationWorkspace(React) {
               summary !== '—' && summary !== status ? h('p', { key: process.step?.join('-'), className: summary.length > 16 ? 'vd-copy' : undefined }, summary) : null),
             h('button', { type: 'button', className: 'vd-action', onClick: () => openDetail(task.id) }, action, deskIcon(h, 'arrow', 16)),
             processTrack(React, process, { kind: 'live', task, visible, env, stale: Boolean(summaryRead.error), monitor: Boolean(task.execution_stage), url: urlFor('activity', { verify_id: task.id }) })),
-          devices(env, { id: task.environment?.id || task.environment_id, name: task.environment?.name }),
+          devices({ ...task.environment, id: task.environment?.id || task.environment_id }),
           h('details', { className: 'vd-section' },
             h('summary', { className: 'vd-fold' }, deskIcon(h, 'link', 18), '关联记录',
               h('span', { className: 'vd-chevron' }, deskIcon(h, 'next', 16))),
@@ -2860,24 +2474,19 @@ export function createLiveVerificationWorkspace(React) {
                 h('button', { type: 'button', className: 'lv-btn primary', disabled: trainerBusy || !trainerInput.trim() || !activeTrainerSessionId, onClick: () => void handleSendTrainerMessage() }, '发送'))))))
     }
 
-    const addEnvironment = tab === 'environments'
-      ? h('button', { type: 'button', className: 'vd-create', onClick: () => openNewEnvDrawer() }, deskIcon(h, 'add'), '新增直连环境') : null
     const banners = h(React.Fragment, null,
-      !envDrawerOpen && error ? h('div', { role: 'alert', className: 'pangea-lv-banner danger' }, error) : null,
+      error ? h('div', { role: 'alert', className: 'pangea-lv-banner danger' }, error) : null,
       notice ? h('div', { role: 'status', className: 'pangea-lv-banner good' }, notice) : null)
+    const managementTabs = h('div', { className: 'vd-tabs', role: 'group', 'aria-label': '环境管理视图' },
+      [['devices', '设备管理'], ['networks', '环境组网']].map(([key, label]) =>
+        h('button', { type: 'button', key, 'aria-pressed': environmentPane === key,
+          onClick: () => setEnvironmentPane(key) }, deskIcon(h, key === 'devices' ? 'server' : 'cable', 16), label)))
+    const management = manual && h(ManualTopology, { locate: networkLocate, deviceLocate, onVerify: onOpenVerification,
+      pane: environmentPane, setPane: setEnvironmentPane, visible })
     if (standaloneEnvironments) return h('section', { className: 'pangea-lv vd-workspace lv-environments', 'data-testid': 'environment-management-workspace' },
       h('style', null, LV_CSS + deskCss),
-      h('header', { className: 'vd-bar' }, h('h2', null, deskIcon(h, 'topology', 20), '环境管理'),
-        h('div', { className: 'vd-tabs', role: 'group', 'aria-label': '环境管理视图' },
-          [['devices', '设备管理'], ['networks', '环境组网']].map(([key, label]) =>
-            h('button', { type: 'button', key, 'aria-pressed': environmentPane === key,
-              onClick: () => setEnvironmentPane(key) }, deskIcon(h, key === 'devices' ? 'server' : 'cable', 16), label))),
-        h('div', { className: 'vd-tools' },
-          h('button', { type: 'button', className: 'vd-subtle', 'aria-pressed': !manual,
-            onClick: () => setEnvironmentPane('direct') }, deskIcon(h, 'host'), '直连配置'),
-          !manual && addEnvironment)),
-      h(ManualTopology, { locate: networkLocate, onVerify: onOpenVerification, pane: environmentPane, setPane: setEnvironmentPane, visible: visible && manual }),
-      !manual && banners, !manual && renderEnvironmentsTab())
+      h('header', { className: 'vd-bar' }, h('h2', null, deskIcon(h, 'topology', 20), '环境管理'), managementTabs),
+      banners, management)
 
     return h('section', { className: 'pangea-lv vd-workspace' + (showingDesk ? ' ed-shell' : ''), 'data-testid': 'live-verification-workspace' },
       h('style', null, LV_CSS + deskCss),
@@ -2904,7 +2513,7 @@ export function createLiveVerificationWorkspace(React) {
               setTab('tasks')
               setSubView('create')
             } }, deskIcon(h, 'add'), '新建真机核验') : null,
-          addEnvironment)),
+          manual && managementTabs)),
       readMessage(expertRead, '真机知识库', false),
       SHOW_VERIFY_EXPERT_UI && verifyEngine?.available
         ? h('div', { className: 'pangea-lv-strip', 'data-testid': 'lv-knowledge-strip', hidden: !knowledgeOpen, style: { justifyContent: 'space-between' } },
@@ -2965,7 +2574,7 @@ export function createLiveVerificationWorkspace(React) {
           openDetail(task.id)
         },
       }) : tab === 'environments'
-        ? renderEnvironmentsTab()
+        ? management
         : subView === 'create'
           ? renderCreateView()
           : subView === 'detail'

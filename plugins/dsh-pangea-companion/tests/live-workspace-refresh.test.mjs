@@ -43,31 +43,50 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
   const expert = pending()
   const delayed = pending()
   const terminal = pending()
+  const delayedLocks = pending()
   const environment = { id: 'lab1', name: '实验室甲', host_alias: 'hostA' }
-  let envs = [environment, { id: 'lab2', name: '实验室乙' }, { id: 'lab3', name: '实验室丙', array: { ip: '192.0.2.2' } }]
+  const envs = [environment, { id: 'lab2', name: '实验室乙' }, { id: 'lab3', name: '实验室丙', array: { ip: '192.0.2.2' } }]
+  const inventory = envs.map(({ id, name }, i) => ({
+    id, name, kind: i === 2 ? 'array' : 'host', model: '', address: ['192.0.2.1', '', '192.0.2.2'][i],
+    ports: [{ id: 'p', name: 'P0', link: 'unknown' }],
+  }))
+  const network = { id: 'net', name: '实验室组网', deviceIds: ['lab1', 'lab3'],
+    links: [{ a: { deviceId: 'lab1', portId: 'p' }, b: { deviceId: 'lab3', portId: 'p' } }] }
+  let topology = { revision: 1, devices: inventory, networks: [network] }
+  const library = () => [...container.querySelectorAll('.md-item')].map(el => el.dataset.deviceId)
   const live = { id: 'verify-1', run_id: 'run-live', name: '核验甲', mode: 'direct_risk', status: 'running', progress: { stage: 'running', message: '正在核对结果' },
     environment: { id: 'lab1', name: '实验室甲' }, created_at: '2026-02-02T00:00:00Z' }
   const history = { id: 'verify-2', name: '核验乙', mode: 'fault_injection', status: 'confirmed',
-    environment_id: 'lab2', environment: { name: '实验室甲' },
+    environment_id: 'device:lab2', environment: { name: '实验室甲' },
     fault_injection_build_id: 'build', pending_sync_count: 2,
     targets: ['A', 'B'].map(id => ({ source_fi_task_id: 'task-' + id, source_run_id: 'run-' + id, case_key: 'same', target_key: id + '-same' })),
     confirmed_verdicts: ['A', 'B'].map(id => ({ target_key: id + '-same', verdict: 'blocked' })) }
   const tasks = [live, history, ...Array.from({ length: 21 }, (_, i) => ({ id: 'old-' + i, status: 'failed', error: '读取中断' }))]
   Object.assign(tasks[2], { run_id: 'run-old', environment: { id: 'lab1' }, created_at: '2026-01-01T00:00:00Z' })
-  let locks = { 'alias:hostA': { activity: 'SSH MCP · 分析执行器' }, 'env:lab2': { verify_id: history.id }, '192.0.2.2': { verify_id: live.id } }
+  let locks = {
+    '192.0.2.1': { activity: 'SSH MCP · 分析执行器', environment_id: 'lab1' },
+    '192.0.2.2': { verify_id: live.id, environment_id: 'lab3' },
+  }
+  let readLocks = () => respond({ locks })
   let summary = () => first.promise
   let detail = () => delayed.promise
   const respond = value => new Response(JSON.stringify(value))
   t.mock.method(globalThis, 'fetch', async (path, opts = {}) => {
     const { searchParams, pathname } = new URL(path, 'http://localhost/')
     const id = searchParams.get('verify_id')
-    const key = id || searchParams.get('view') || pathname.split('/').pop()
+    const key = id || searchParams.get('view') || (searchParams.has('locks') ? 'locks' : pathname.split('/').pop())
     requests.push({ key, signal: opts.signal })
     if (key === 'summary') return summary()
+    if (key === 'locks') return readLocks()
     if (key === 'expert') return expert.promise
-    if (key === 'environments') {
-      if (opts.method === 'DELETE') envs = envs.filter(e => e.id !== searchParams.get('id'))
-      return respond({ environments: envs, locks })
+    if (key === 'environments') return respond({ environments: envs, locks })
+    if (key === 'manual-topology') {
+      if (opts.method === 'POST') {
+        const next = JSON.parse(opts.body)
+        assert.equal(next.revision, topology.revision)
+        topology = { ...next, revision: next.revision + 1 }
+      }
+      return respond({ ...topology, locks })
     }
     if (id === live.id) return detail()
     if (id === history.id) return respond({ task: history, transcript: [] })
@@ -79,15 +98,16 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
     throw new Error('Unexpected request: ' + path)
   })
   const count = key => requests.filter(r => r.key === key).length
-  const polls = new Map()
+  const polls = new Map(), lockPolls = new Map()
   const { setTimeout: schedule, clearTimeout: cancel } = globalThis
   t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
-    if (ms !== 1500) return schedule(fn, ms, ...args)
+    if (ms !== 1500 && ms !== 3000) return schedule(fn, ms, ...args)
+    const timers = ms === 1500 ? polls : lockPolls
     const id = Symbol('poll')
-    polls.set(id, fn)
+    timers.set(id, () => { timers.delete(id); return fn() })
     return id
   })
-  t.mock.method(globalThis, 'clearTimeout', id => polls.delete(id) || cancel(id))
+  t.mock.method(globalThis, 'clearTimeout', id => polls.delete(id) || lockPolls.delete(id) || cancel(id))
   t.after(async () => {
     await act(async () => root.unmount())
     await window.happyDOM.close()
@@ -97,20 +117,42 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
   assert.match(text(), /正在读取核验任务/)
   assert.doesNotMatch(text(), /暂无真机核验记录/)
   await click('环境管理')
-  assert.equal(rows(), 3)
-  assert.equal(count('environments'), 1, 'immediate navigation should reuse the environment prefetch')
-  assert.match(text(), /最近同步/)
-  assert.match(text(), /占用中 3/)
-  assert.match(text(), /SSH MCP · 分析执行器/)
-  assert.equal(container.querySelector('tbody tr .lv-lock').querySelectorAll('button').length, 0)
-  assert.equal(button('编辑').disabled, true)
+  assert.ok(requests.find(r => r.key === 'summary').signal.aborted, 'a slow queue must not block the inventory')
+  assert.equal(count('manual-topology'), 1)
+  assert.equal(count('environments'), 1, 'opening the inventory does not refetch SSH connections')
+  assert.ok(container.querySelector('[data-testid=topology-map]'))
+  assert.equal(container.querySelectorAll('.tm-plug').length, 2)
+  await click('设备管理')
+  assert.deepEqual(library(), ['lab1', 'lab2', 'lab3'])
+  const edit = id => container.querySelector('[data-device-id="' + id + '"] [data-testid=mt-device-edit]')
+  assert.match(edit('lab1').closest('.md-item').textContent, /SSH MCP · 分析执行器/)
+  assert.equal(edit('lab1').disabled, true)
+  assert.equal(edit('lab2').disabled, false)
+  assert.equal(edit('lab3').disabled, true)
+  assert.equal(lockPolls.size, 1)
+  delete locks['192.0.2.1']
+  await act(async () => { await [...lockPolls.values()][0]() })
+  assert.equal(edit('lab1').disabled, false)
+  assert.equal(edit('lab3').disabled, true)
+  assert.equal(lockPolls.size, 1, 'a remaining lock still needs refreshing')
+  readLocks = () => delayedLocks.promise
+  await act(async () => { void [...lockPolls.values()][0]() })
+  assert.equal(lockPolls.size, 0, 'do not overlap slow lock reads')
+  assert.equal(count('locks'), 2)
+  assert.equal(count('manual-topology'), 1, 'devices and wiring share one snapshot')
   assert.equal(count('all') + count('run-candidates'), 0)
+  summary = () => new Response(JSON.stringify({ error: '摘要不可读' }), { status: 503 })
   await click('核验任务')
-  await act(async () => first.resolve(new Response(JSON.stringify({ error: '摘要不可读' }), { status: 503 })))
   assert.match(text(), /摘要不可读/)
+  assert.ok(requests.filter(r => r.key === 'locks').at(-1).signal.aborted)
+  await act(async () => delayedLocks.resolve(respond({ locks: {} })))
+  assert.equal(lockPolls.size, 0, 'a late lock response must not restart polling on another pane')
+  readLocks = () => respond({ locks })
   summary = () => respond({ tasks, locks })
   await click('重试')
-  assert.equal(rows(), 20)
+  await act(async () => first.resolve(respond({ tasks: [], locks: {} })))
+  assert.equal(rows(), 20, 'a superseded summary cannot clear the retried queue')
+  assert.match(container.querySelector('[aria-label=刷新任务]').title, /最近同步/)
   assert.match(text(), /正在核对结果/)
   assert.match(text(), /待回填 2 条/)
   const preview = () => container.querySelector('.lv-inspector')
@@ -131,8 +173,9 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
   assert.equal(track().querySelectorAll('li').length, 5)
   assert.equal(track().querySelector('[aria-current=step]').textContent, '执行核验')
   assert.deepEqual(folds(), [false, false], 'equipment and linked records start collapsed')
-  assert.equal(preview().querySelector('[data-kind=host] span').textContent, 'hostA')
-  assert.equal(preview().querySelector('[data-kind=array] span').textContent, '未配置')
+  assert.equal(preview().querySelector('[data-kind=host] span').textContent, '未记录')
+  assert.equal(preview().querySelector('[data-kind=array] span').textContent, '未记录')
+  assert.doesNotMatch(devices().textContent, /hostA/, 'old runs never borrow current connection details')
   await act(async () => queue()[2].click())
   assert.match(outcome().textContent, /读取中断/)
   assert.equal(outcome().dataset.tone, 'danger')
@@ -147,7 +190,7 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
   assert.equal(preview().querySelector('h2').textContent, history.name)
   assert.deepEqual(folds(), [true, false], 'keep the equipment open across task changes')
   assert.match(records().textContent, /build/)
-  assert.equal(preview().querySelector('.lv-setup button').textContent, envs[1].name, 'use the environment ID even when the name is stale')
+  assert.equal(preview().querySelector('.lv-setup button').textContent, history.environment.name, 'display the name recorded at launch')
   await toggle(devices())
   await toggle(records())
   await act(async () => selected().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })))
@@ -162,8 +205,10 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
   assert.deepEqual(folds(), [false, false])
   assert.equal(preview().querySelector('.lv-setup button').closest('details'), null, 'jump to the environment without expanding equipment')
   await act(async () => preview().querySelector('.lv-setup button').click())
-  assert.equal(selected().textContent, envs[1].name)
-  assert.equal(preview().querySelector('h2').textContent, envs[1].name)
+  assert.equal(container.querySelector('[aria-label=设备名称]').value, envs[1].name, 'locate the current device by ID even when the recorded name is stale')
+  assert.equal(count('manual-topology'), 2)
+  await click('取消')
+  await click('环境组网')
   await click('核验任务')
   await click('下一页')
   assert.equal(rows(), 3)
@@ -179,11 +224,10 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
   assert.equal(preview(), null, 'no stale preview for an empty filter')
   await click('清空筛选')
   await click('环境管理')
-  const environmentRows = container.querySelectorAll('tbody tr')
-  assert.match(environmentRows[0].cells[0].textContent, /最近核验 · 核验甲/)
-  assert.match(environmentRows[1].cells[0].textContent, /最近核验 · 核验乙/)
-  assert.doesNotMatch(environmentRows[2].cells[0].textContent, /最近核验/)
-  await act(async () => environmentRows[2].cells[3].querySelector('button').click())
+  assert.equal(count('manual-topology'), 3)
+  assert.equal(container.querySelectorAll('.tm-plug').length, 2)
+  await click('核验任务')
+  await click('核验甲')
   assert.match(text(), /正在读取核验详情/)
   await click('返回列表')
   await click('核验乙')
@@ -205,10 +249,17 @@ test('live workspace isolates slow panes, ignores superseded responses, and foll
   await click('返回列表')
   assert.match(text(), /核对完成/)
   await click('环境管理')
+  await click('设备管理')
+  if (container.querySelector('[aria-label=设备名称]')) await click('取消')
+  assert.equal(edit('lab1').disabled, false, 'a fresh inventory releases the completed lock')
+  assert.equal(edit('lab3').disabled, false)
+  assert.equal(lockPolls.size, 0, 'an unlocked inventory does not poll')
   const start = requests.length
-  await click('删除')
-  assert.equal(rows(), 2)
-  assert.deepEqual(requests.slice(start).map(r => r.key), ['environments', 'environments'])
+  await act(async () => container.querySelector('[data-device-id=lab2] [data-testid=mt-device-delete]').click())
+  await click('确认删除')
+  assert.deepEqual(library(), ['lab1', 'lab3'])
+  assert.deepEqual(topology.networks, [network])
+  assert.deepEqual(requests.slice(start).map(r => r.key), ['manual-topology'])
 
   const link = { mode: 'view_verification', requestId: 8, verifyId: history.id, runId: 'run-B',
     faultInjectionTaskId: 'task-B', faultInjectionBuildId: 'build', caseKeys: ['same'] }

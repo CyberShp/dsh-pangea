@@ -1,3 +1,4 @@
+import { panelSlot } from './panel-slots.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
@@ -184,18 +185,18 @@ test('analysis import success returns to tasks or the exact originating draft an
   assert.equal(h.bank('analysis').states[16].type, 'tasks')
   h.click('analysis', '新建分析')
   h.bank('analysis').states[16] = { type: 'create', createStep: 1, createView: 'inputs' }
-  h.bank('analysis').states[33].target = '保留分析目标'
-  Object.assign(h.bank('analysis').states[33], { repository: 'repo', source_scope_text: 'old-src', scope_preview_id: 'old', expected_scope_revision: 'old' })
-  h.bank('analysis').states[91] = { preview_id: 'old' }
+  h.bank('analysis').states[panelSlot.createForm].target = '保留分析目标'
+  Object.assign(h.bank('analysis').states[panelSlot.createForm], { repository: 'repo', source_scope_text: 'old-src', scope_preview_id: 'old', expected_scope_revision: 'old' })
+  h.bank('analysis').states[panelSlot.scopePreview] = { preview_id: 'old' }
   h.click('analysis', '添加')
   await h.importRepository('analysis')
   assert.deepEqual(clone(h.bank('analysis').states[16]), { type: 'create', createStep: 1, createView: 'inputs' })
-  assert.equal(h.bank('analysis').states[33].repository, 'imported')
-  assert.equal(h.bank('analysis').states[33].target, '保留分析目标')
-  assert.equal(h.bank('analysis').states[33].source_scope_text, '')
-  assert.equal(h.bank('analysis').states[33].scope_preview_id, undefined)
-  assert.equal(h.bank('analysis').states[33].expected_scope_revision, undefined)
-  assert.equal(h.bank('analysis').states[91], null)
+  assert.equal(h.bank('analysis').states[panelSlot.createForm].repository, 'imported')
+  assert.equal(h.bank('analysis').states[panelSlot.createForm].target, '保留分析目标')
+  assert.equal(h.bank('analysis').states[panelSlot.createForm].source_scope_text, '')
+  assert.equal(h.bank('analysis').states[panelSlot.createForm].scope_preview_id, undefined)
+  assert.equal(h.bank('analysis').states[panelSlot.createForm].expected_scope_revision, undefined)
+  assert.equal(h.bank('analysis').states[panelSlot.scopePreview], null)
 })
 
 test('late task bootstrap and changing task Run do not take over create or repository import', async () => {
@@ -231,7 +232,7 @@ test('delayed repository import cannot redirect a different workspace or a new a
     pending.resolve({ status: 'ok', repository: { name: 'late-repo' } })
     await submission; await tick()
     assert.equal(h.bank('analysis').states[16].type, 'create')
-    assert.notEqual(h.bank('analysis').states[33].repository, 'late-repo')
+    assert.notEqual(h.bank('analysis').states[panelSlot.createForm].repository, 'late-repo')
     if (change === 'screen') assert.equal(h.bank('analysis').states[13], false)
     assert.equal(h.requests.filter(request => request.path.endsWith('/repositories') && !request.body).length, 0)
   }

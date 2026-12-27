@@ -121,171 +121,80 @@ test('核验工作台独占列表读取，设备和新增环境跳至独立页�
   assert.equal(find('[role=dialog]'), null)
 })
 
-test('环境管理独立加载，跨页定位等待首个响应，刷新或删除后不误选其他设备，核验链接返回原任务', async t => {
+test('环境管理仅有两个入口，跨页定位等待设备库，已删除设备不会误选同名目标', async t => {
   const ui = await setup(t)
   if (!ui) return
-  const { act, fixture, render, find, desk, click, consumed, environments, verifications } = ui
-  const target = { ...fixture.environment, host: { ip: '192.0.2.35', port: 22 } }
-  const others = Array.from({ length: 24 }, (_, i) => ({ id: 'other-' + i, name: '实验室 ' + (i + 1) }))
+  const { render, find, act, click, consumed } = ui
   const first = Promise.withResolvers()
-  let rows = [...others, target]
-  const locks = { 'env:other-0': { verify_id: 'lv-active' } }
-  const requests = []
-  const probes = []
+  const devices = ['first', 'second'].map(id => ({ id, kind: 'host', name: id, model: 'DP', address: '',
+    ports: [{ id: 'p', name: 'eth0', link: 'unknown' }] }))
+  const reads = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    const { pathname, searchParams } = new URL(url, window.location.href)
-    const body = options.body && JSON.parse(options.body)
-    const key = body?.action || searchParams.get('view') || pathname.split('/').pop()
-    requests.push(key)
-    if (key === 'summary') return Response.json({ tasks: [fixture], locks })
-    if (key === 'environments') {
-      await first.promise
-      return Response.json({ environments: rows, locks })
-    }
-    if (key === 'test') {
-      probes.push(body.endpoint)
-      return Response.json({ result: target.host })
-    }
-    throw new Error('Unexpected request ' + key)
+    reads.push(url)
+    assert.equal(options.body, undefined)
+    assert.ok(url.endsWith('/manual-topology'))
+    await first.promise
+    return Response.json({ revision: 3, devices, networks: [] })
   })
-  const show = draft => render({ standaloneEnvironments: true, draft })
-  const destination = { mode: 'view_environment', environmentId: target.id, requestId: 1 }
-  const inspector = () => find('[aria-label=环境概览]')
-  const refresh = () => click('', '[aria-label=刷新环境]')
-  await render({ standaloneEnvironments: true, draft: destination, visible: false })
-  assert.deepEqual(consumed, [])
-  await show(destination)
-  assert.ok(find('[data-testid=environment-management-workspace]'))
+  const locate = (environmentId, requestId) => render({ standaloneEnvironments: true,
+    draft: { mode: 'view_environment', environmentId, requestId } })
+  await locate('device:second', 1)
   assert.equal(find('.vd-bar h2').textContent, '环境管理')
-  assert.equal(find('[role=tablist], [data-testid=lv-knowledge-strip], [data-testid=lv-open-trainer-btn]'), null)
-  assert.equal(desk(), null)
-  assert.deepEqual(requests.sort(), ['environments', 'summary'])
-  await show()
+  const tabs = find('[aria-label=环境管理视图]')
+  assert.deepEqual([...tabs.querySelectorAll('button')].map(el => el.textContent), ['设备管理', '环境组网'])
+  assert.doesNotMatch(find('.vd-bar').textContent, /直连配置|直连环境/)
+  assert.equal(find('[aria-label=设备名称]'), null)
   await act(async () => first.resolve())
-  assert.match(inspector().textContent, /测试环境/)
-  assert.match(find('.pangea-lv-page').textContent, /第 2 \/ 2 页/)
-  await click('测主机')
-  assert.deepEqual(probes, [{ kind: 'host', environment_id: target.id }])
-  assert.match(find('[role=status]').textContent, /直连测试成功/)
-  await click('编辑')
-  assert.equal(find('[aria-label=编辑直连环境] input').value, target.name)
-  await click('关闭')
-  rows = [target, ...others]
-  await refresh()
-  assert.match(find('.pangea-lv-page').textContent, /第 1 \/ 2 页/)
-  assert.equal(find('tr[aria-selected=true] .lv-preview').textContent, target.name)
-  await click(fixture.name, '.lv-inspector button')
-  await click('占用中', '.lv-lock button')
-  await click('lv-active', '.lv-inspector button')
-  assert.deepEqual(verifications, [fixture.id, 'lv-active', 'lv-active'].map(verifyId => ({ mode: 'view_verification', verifyId })))
-  assert.equal(find('[data-testid=lv-detail-view]'), null)
-  await show({ ...destination, requestId: 2 })
-  rows = others
-  await refresh()
-  assert.equal(inspector(), null)
-  assert.equal(find('tr[aria-selected=true]'), null)
-  assert.match(find('[data-testid=lv-environments-tab]').textContent, /未找到指定环境/)
-  await click('实验室 2')
-  rows = [target, ...others]
-  await refresh()
-  assert.match(inspector().textContent, /实验室 2/)
-  const configure = { mode: 'configure_environment', requestId: 3 }
-  await show(configure)
-  assert.ok(find('[aria-label=新增直连环境]'))
-  await click('关闭')
-  await show(configure)
-  assert.equal(find('[aria-label=新增直连环境]'), null)
-  await click('新增直连环境')
-  assert.ok(find('[aria-label=新增直连环境]'))
-  assert.deepEqual(consumed, [1, 2, 3])
-  assert.deepEqual(environments, [])
-  assert.ok(requests.every(key => ['environments', 'summary', 'test'].includes(key)))
+  assert.equal(find('[aria-label=设备名称]')?.value, 'second')
+  await click('取消', '.md-form-bottom button')
+  await locate('device:deleted', 2)
+  assert.equal(find('[aria-label=设备名称]'), null)
+  assert.deepEqual(consumed, [1, 2])
+  assert.equal(reads.length, 1)
 })
 
-test('环境按系列加载四张离线设备图，切换环境后迟到的连接结果不会覆盖当前设备', async t => {
+test('新增入口直接进入设备页，SSH 与手动切换后取消不写入', async t => {
   const ui = await setup(t)
   if (!ui) return
-  const { act, click, select, find, render } = ui
-  const rows = ['2288H', 'TaiShan', 'DP', ''].map((series, i) => ({
-    id: 'lab-' + i, name: '实验室 ' + i,
-    host: { ip: '192.0.2.' + (i + 1), device_series: series },
-    array: { ip: '192.0.2.20', device_series: 'OceanStor' },
-  }))
-  const probe = Promise.withResolvers()
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    if (options.body) {
-      assert.deepEqual(JSON.parse(options.body), { action: 'test', endpoint: { kind: 'host', environment_id: 'lab-0' } })
-      await probe.promise
-      return Response.json({ result: rows[0].host })
-    }
-    return Response.json(url.includes('environments') ? { environments: rows } : { tasks: [] })
-  })
-  await render({ standaloneEnvironments: true })
-  await click('直连配置')
-  const host = () => find('.lv-device[data-kind=host] img')
-  const array = find('.lv-device[data-kind=array] img')
-  const images = new Set([host().src, array.src])
-  assert.match(host().alt, /华为 FusionServer Pro 2288H V6（32 DIMM）/)
-  assert.equal(find('.lv-device[data-kind=host] .lv-series').textContent, 'FusionServer Pro')
-  const search = find('input[aria-label=搜索环境]')
-  for (const query of ['fusionserver pro', '2288H', '华为 FusionServer Pro 2288H', '2288H V6', '']) {
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(search), 'value').set.call(search, query)
-      search.dispatchEvent(new window.Event('input', { bubbles: true }))
-    })
-    assert.equal(find('.lv-entries tbody').children.length, query ? 1 : rows.length)
-    assert.equal(find('.lv-device[data-kind=host]').dataset.series, '2288H')
-  }
-  assert.match(array.alt, /OceanStor/)
-  await click('测主机')
-  assert.equal(find('.lv-device button').disabled, true)
-  await click('实验室 1')
-  await act(async () => probe.resolve())
-  assert.equal(find('.lv-device [role=status]'), null)
-  assert.equal(find('.lv-device button').disabled, false)
-  assert.match(host().alt, /TaiShan/)
-  images.add(host().src)
-  await click('实验室 2')
-  assert.match(host().alt, /DP2220/)
-  images.add(host().src)
-  assert.equal(images.size, 4)
-  for (const src of images) assert.equal(src.startsWith('data:image/webp;base64,'), true)
-  await click('编辑')
-  assert.equal(find('select[aria-label=主机系列]').value, 'DP')
-  await select('主机系列', 'TaiShan')
-  assert.ok(find('.lv-product-editor [title*="TaiShan"]'))
-  await click('取消')
-  assert.match(host().alt, /DP2220/)
-  await click('实验室 3')
-  assert.match(host().alt, /未指定系列/)
-  assert.ok(find('.lv-device[data-kind=host] .lv-example'))
-})
-
-
-test('空环境页点设备只预填对应系列，取消不写入配置', async t => {
-  const ui = await setup(t)
-  if (!ui) return
-  const { click, find, render } = ui
+  const { render, find, click, select, consumed } = ui
   const writes = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (options.body) writes.push(url)
-    return Response.json(url.includes('environments') ? { environments: [] } : { tasks: [] })
+    return Response.json({ revision: 0, devices: [], networks: [], environments: [], profiles: [] })
   })
-  await render({ standaloneEnvironments: true })
-  await click('直连配置')
-  const value = label => find('select[aria-label="' + label + '"]').value
-  for (const series of ['2288H', 'TaiShan', 'DP', 'OceanStor']) {
-    const array = series === 'OceanStor'
-    const label = series === '2288H' ? 'FusionServer Pro' : series
-    await click(label + (array ? '存储阵列' : '测试主机'), '.lv-products button')
-    assert.equal(find('select[aria-label=主机系列] option[value="2288H"]').textContent, 'FusionServer Pro')
-    assert.equal(value('主机系列'), array ? '' : series)
-    assert.equal(value('阵列系列'), array ? series : '')
-    await click('取消')
+  await render({ standaloneEnvironments: true, draft: { mode: 'configure_environment', requestId: 3 } })
+  assert.ok(find('[aria-label=设备名称]'))
+  assert.deepEqual(consumed, [3])
+  for (const kind of ['host', 'switch', 'array']) {
+    await select('设备类型', kind)
+    await click('SSH 自动采集')
+    assert.ok(find('.dc-editor input[type=password]'))
+    await click('手动建档')
+    assert.equal(find('.dc-editor input[type=password]'), null)
   }
-  await click('新增直连环境')
-  assert.equal(value('主机系列') + value('阵列系列'), '')
+  await click('取消', '.md-form-bottom button')
+  assert.equal(find('[aria-label=设备名称]'), null)
   assert.deepEqual(writes, [])
+})
+
+test('历史预览仅使用执行时快照，未记录的地址不能从当前配置补齐', async t => {
+  const ui = await setup(t)
+  if (!ui) return
+  const { render, find, click, fixture, environments } = ui
+  const selection = { revision: 2, host: { name: '原主机', device_id: 'h' }, array: { name: '原阵列', device_id: 'a' } }
+  const env = { id: 'combination:temporary', name: '原组合', host_ip: '192.0.2.10', host_series: 'TaiShan', device_selection: selection }
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('environments')) return Response.json({ environments: [{ id: env.id, name: '已改变',
+      host: { ip: '192.0.2.88' }, array: { ip: '192.0.2.89' } }] })
+    return Response.json({ tasks: [{ ...fixture, environment: env }] })
+  })
+  await render({ ExecutionDesk: null })
+  const preview = find('.lv-inspector .lv-setup')
+  assert.match(preview.textContent, /原主机.*192.0.2.10.*原阵列.*未记录/)
+  assert.doesNotMatch(preview.textContent, /已改变|192.0.2.8[89]/)
+  assert.equal(preview.querySelector('[data-kind=host]').dataset.series, 'TaiShan')
+  await click('原组合')
+  assert.deepEqual(environments[0].device_selection, selection)
 })
 
 test('手动接线、改接、撤销、保存和跨页设备草稿保护不依赖核验或 SSH 接口', async t => {

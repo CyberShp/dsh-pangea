@@ -70,8 +70,8 @@ export function mergeHost(device, result, profile, makeId = () => globalThis.cry
 }
 
 export async function scanHost(request, device, profile, signal) {
-  if (!profile?.id || !profile.ip) throw new Error('请选择主机直连配置。')
-  if (device.address?.trim() && device.address.trim() !== profile.ip) throw new Error('所选主机直连配置与管理地址不一致。')
+  if (!profile?.id || !profile.ip) throw new Error('请选择主机管理连接。')
+  if (device.address?.trim() && device.address.trim() !== profile.ip) throw new Error('所选主机管理连接与管理地址不一致。')
   const result = await request('/api/pangea-companion/environments', {
     method: 'POST', body: JSON.stringify({ action: 'collect_host', profile: { id: profile.id, ip: profile.ip } }), signal,
   })

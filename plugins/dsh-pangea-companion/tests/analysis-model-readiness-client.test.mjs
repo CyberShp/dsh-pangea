@@ -1,10 +1,11 @@
+import { panelSlot } from './panel-slots.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import vm from 'node:vm'
 
 function scopePreviewFixture(states, cwd = '/workspace') {
-  const form = states[33]
+  const form = states[panelSlot.createForm]
   if (!form?.source_scope_text?.trim()) return null
   return { key: JSON.stringify([cwd, states[1]?.data_root, form.repository, form.source_scope_text]), preview_state: 'complete', matched_file_count: 1, preview_id: 'verified-scope-fixture', scope_revision: 'scope-fixture-v1', files: [{ relative_path: 'request.c' }] }
 }
@@ -30,10 +31,10 @@ function nodes(node) {
 }
 function harness({ providerId = 'pangea-nga', state, storage, selectionEffects = false } = {}) {
   const states = { 1: { compatibility: { compatible: true }, capabilities: { repositories: ['repo'] }, acp_providers: providers }, 16: { type: 'create', createStep: 3 },
-    33: { repository: 'repo', target: 'TLS', source_scope_text: 'src', asset_ids: [], scenario: 'branch-analysis', mode: 'depth', provider_id: providerId, agent_model: '' }, ...(state ? { 82: state } : {}) }
+    [panelSlot.createForm]: { repository: 'repo', target: 'TLS', source_scope_text: 'src', asset_ids: [], scenario: 'branch-analysis', mode: 'depth', provider_id: providerId, agent_model: '' }, ...(state ? { [panelSlot.analysisAgentModels]: state } : {}) }
   let index = 0, effectDeps, cleanup, pendingEffect
   const calls = []
-  const react = { ...baseReact, useState(initial) { const key = index++; if (key === 91 && initial === null) initial = scopePreviewFixture(states); if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] },
+  const react = { ...baseReact, useState(initial) { const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states); if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = typeof value === 'function' ? value(states[key]) : value }] },
     useEffect(fn, deps) {
       if (selectionEffects && (String(fn).includes('const saved = JSON.parse(window.localStorage') || String(fn).includes('const options = workbench?.acp_providers'))) { fn(); return }
       if (!String(fn).includes('return loadAnalysisAgentModels')) return
@@ -77,9 +78,9 @@ test('pending discovery blocks next, wizard navigation and direct submit, then f
   assert.match(JSON.stringify(tree), /native（Agent 默认，已确认）/)
   assert.equal(button(tree, '创建并开始分析').props.disabled, false)
   const submit = button(tree, '创建并开始分析').props.onClick
-  h.states[82].status = 'loading'; submit(); await tick()
+  h.states[panelSlot.analysisAgentModels].status = 'loading'; submit(); await tick()
   assert.equal(h.calls.length, 1, 'submit handler independently checks current readiness')
-  h.states[82].status = 'ready'; submit()
+  h.states[panelSlot.analysisAgentModels].status = 'ready'; submit()
   assert.equal(h.calls[1].body.action, 'task-create')
   assert.equal(h.calls[1].body.input.agent_model, 'native')
   assert.equal(h.calls[1].body.input.agent_catalog_id, 'receipt-pangea-nga')
@@ -111,11 +112,11 @@ test('rapid Agent switches and workspace changes ignore late responses even when
   tree = h.render(); assert.equal(h.calls[0].signal.aborted, true)
   await h.reply(h.calls[1], catalog('pangea-codeagent'))
   await h.reply(h.calls[0], catalog('pangea-nga'))
-  tree = h.render(); assert.equal(h.states[82].provider_id, 'pangea-codeagent'); assert.equal(button(tree, '下一步 · 确认创建').props.disabled, false)
+  tree = h.render(); assert.equal(h.states[panelSlot.analysisAgentModels].provider_id, 'pangea-codeagent'); assert.equal(button(tree, '下一步 · 确认创建').props.disabled, false)
   button(tree, '刷新模型').props.onClick(); h.render()
   h.setCwd('/other'); tree = h.render(); assert.equal(button(tree, '下一步 · 确认创建').props.disabled, true)
   await h.reply(h.calls[2], catalog('pangea-codeagent'))
-  assert.equal(h.states[82].cwd, '/other'); assert.equal(h.states[82].status, 'loading')
+  assert.equal(h.states[panelSlot.analysisAgentModels].cwd, '/other'); assert.equal(h.states[panelSlot.analysisAgentModels].status, 'loading')
   await h.reply(h.calls[3], catalog('pangea-codeagent'))
   assert.equal(button(h.render(), '下一步 · 确认创建').props.disabled, false)
   h.cleanup()
@@ -136,10 +137,10 @@ test('new analysis removes internal API controls even with configured internal c
 
 test('saved internal analysis settings fall back to a registered external Agent, while a copied internal task requires an explicit choice', async () => {
   const h = harness({ providerId: '', selectionEffects: true, storage: { getItem(key) { return key.startsWith('pangea-execution:') ? JSON.stringify({ provider_id: '', model_route: { provider: 'api', model: 'internal' } }) : 'unregistered-history' }, setItem() {} } })
-  h.render(); assert.equal(h.states[33].provider_id, 'pangea-nga'); assert.equal(h.states[33].agent_model, '')
+  h.render(); assert.equal(h.states[panelSlot.createForm].provider_id, 'pangea-nga'); assert.equal(h.states[panelSlot.createForm].agent_model, '')
   h.render(); assert.equal(h.calls.length, 1); assert.equal(h.calls[0].body.provider_id, 'pangea-nga')
-  h.states[33] = { ...h.states[33], source_task_id: 'internal-task', provider_id: '', external_selection_required: true }
-  const tree = h.render(); assert.equal(h.states[33].provider_id, ''); assert.equal(button(tree, '下一步 · 确认创建').props.disabled, true)
+  h.states[panelSlot.createForm] = { ...h.states[panelSlot.createForm], source_task_id: 'internal-task', provider_id: '', external_selection_required: true }
+  const tree = h.render(); assert.equal(h.states[panelSlot.createForm].provider_id, ''); assert.equal(button(tree, '下一步 · 确认创建').props.disabled, true)
   assert.match(JSON.stringify(tree), /历史分析使用内部 API/)
   h.cleanup()
 })

@@ -76,7 +76,7 @@ export function verificationScene(task, transcript, brief, complete = false) {
     paths.push({ role, wires })
   }
   for (const target of ['host', 'array']) {
-    const saved = network?.[target]
+    const saved = network?.[target] || env?.device_selection?.[target]
     const wired = paths.flatMap(p => p.wires.flatMap(w => [w.a, w.b])).find(e => e.kind === target)
     if (!saved && !env?.[target + '_ip'] && !(target === 'array' && task.has_array) &&
       ![...receipts.values(), ...list(task.activity)].some(r => r?.target === target)) continue

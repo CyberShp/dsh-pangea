@@ -497,9 +497,10 @@ export function environmentToVerifyTopology(environment, resolvedHosts = {}) {
   }
   return {
     schema_version: 1,
-    // The UI uses a colon to separate network IDs from direct profiles.
+    // Preserve the selected target namespace when handing it to the engine.
     // The verification engine accepts only letters, digits, dots, dashes and underscores.
-    id: environment.network?.id ? 'network-' + environment.network.id : environment.id || 'env-bridged',
+    id: environment.network?.id ? 'network-' + environment.network.id
+      : environment.device_selection && environment.id ? environment.id.replace(':', '-') : environment.id || 'env-bridged',
     name: environment.name || 'Bridged Environment',
     nodes,
     vars: { _pangea_env_managed: '1' },
@@ -678,7 +679,7 @@ export function buildTrainerBootstrapPrompt({
 }) {
   const envSummary = environments.length
     ? environments.map(e => `- ${e.id}（${e.name}）：${[e.host?.ip ? `host=${e.host.ip}` : '', e.array?.ip ? `array=${e.array.ip}` : ''].filter(Boolean).join(', ')}`).join('\n')
-    : '（当前尚未配置直连环境，你可以直接让用户提供自动化 Topo 文件与遗留 Python 代码路径，编写 topo-adapter 导入）'
+    : '（当前尚未配置设备连接，你可以直接让用户提供自动化 Topo 文件与遗留 Python 代码路径，编写 topo-adapter 导入）'
 
   return [
     '你现在进入「PANGEA 真机知识专家驯化会话」（本会话与源码分析会话物理隔离）。请先阅读双态专家作业流文档并严格遵守其中全部防呆铁律：',

@@ -12,7 +12,7 @@ import { validateExclusion } from './live-verification-evidence.js'
 import { createDshSession, runtimeService } from './workbench-api.js'
 import { requireAgentModel } from './agent-models.js'
 import { workspaceRoot } from './pangea-api.js'
-import { isNetworkId, resolveVerificationNetwork } from './execution/verification-networks.js'
+import { isVerificationSelection, resolveVerificationNetwork } from './execution/verification-networks.js'
 import { endpointAlias } from './execution/environment.js'
 import { parsePorts } from './execution/dorado-output.js'
 import { normalizeNicName, normalizeSnapIp, isIgnoredIp, normalizeControllerId, parseArrayPortLine } from './execution/array-nics.js'
@@ -892,11 +892,12 @@ export function buildRuntimeProtectionState(environment, resolvedHosts = {}, sna
 function buildInputEnvironmentPayload(environment) {
   return {
     name: environment.name,
-    ...(environment.network && environment.array_model ? { array_model: environment.array_model } : {}),
+    ...((environment.network || environment.device_selection) && environment.array_model ? { array_model: environment.array_model } : {}),
     ...(environment.firmware_version ? { firmware_version: environment.firmware_version } : {}),
     ...(environment.service_topology ? { service_topology: environment.service_topology } : {}),
     // Wiring is descriptive. Do not infer live Link or add ports to a resource whitelist.
     ...(environment.network ? { manual_network: environment.network } : {}),
+    ...(environment.device_selection ? { device_selection: environment.device_selection } : {}),
     ...(environment.stimulus_playbook ? { stimulus_playbook: environment.stimulus_playbook } : {}),
     network_isolation_policy: NETWORK_ISOLATION_POLICY,
     has_host: Boolean(environment.host),
@@ -1000,7 +1001,8 @@ function verificationSummary(task) {
     fault_injection_build_id: task.fault_injection_build_id,
     created_at: task.created_at, updated_at: task.updated_at,
     environment: environmentId || environmentName ? { id: environmentId, name: environmentName,
-      ...(isNetworkId(environmentId) ? { host_ip: task.environment?.host_ip, array_ip: task.environment?.array_ip } : {}) } : null,
+      ...Object.fromEntries(['host_ip', 'array_ip', 'host_series', 'array_series', 'profile_version', 'device_selection']
+        .filter(key => task.environment?.[key] != null).map(key => [key, task.environment[key]])) } : null,
     ...(EXECUTION_STAGES.has(task.execution_stage) ? { execution_stage: task.execution_stage } : {}),
     ...(EXECUTION_STAGES.has(task.failure_stage) ? { failure_stage: task.failure_stage } : {}),
     ...(cancelling(task) ? { cancelling: true } : {}),
@@ -1644,6 +1646,8 @@ export class LiveVerificationService {
       environment?.host?.ip,
       environment?.array?.ip,
       environment?.network ? `env:${environment.id}` : '',
+      ...(environment?.device_ids || []).map(id => 'device:' + id),
+      ...(environment?.lock_ips || []),
       environment?.host?.legacy_alias ? `alias:${environment.host.legacy_alias}` : '',
       environment?.array?.legacy_alias ? `alias:${environment.array.legacy_alias}` : '',
       !environment?.host?.ip && !environment?.array?.ip && !environment?.host?.legacy_alias && !environment?.array?.legacy_alias && environment?.id ? `env:${environment.id}` : '',
@@ -1656,7 +1660,8 @@ export class LiveVerificationService {
       }
     }
     const info = { ...(activity ? { activity } : { verify_id: owner }), environment_id: environment.id, environment_name: environment.name, started_at: new Date().toISOString() }
-    if (environment.profile_ids) info.profile_ids = environment.profile_ids
+    if (environment.profile_ids) info.profile_ids = [...environment.profile_ids, ...(environment.lock_profiles || [])]
+    if (environment.device_ids) info.device_ids = environment.device_ids
     for (const key of keys) this.lockedIps.set(key, { owner, info })
     return keys
   }
@@ -1849,10 +1854,19 @@ export class LiveVerificationService {
     } = input
     if (!dataRoot) throw serviceError('data_root 不能为空')
     if (!envId) throw serviceError('请选择目标真机环境')
-    const saved = isNetworkId(envId) && this.topology
-      ? await resolveVerificationNetwork(this.topology, this.environments, envId, input.network_selection)
-      : await this.environments?.get(envId)
+    const fromInventory = isVerificationSelection(envId)
+    const resolveEnvironment = () => fromInventory
+      ? this.topology && resolveVerificationNetwork(this.topology, this.environments, envId, input.network_selection)
+      : this.environments?.get(envId)
+    const saved = await resolveEnvironment()
     if (!saved) throw serviceError(`未找到目标环境：${envId}`, 404)
+    if (!fromInventory && input.network_selection != null) {
+      const { profile_version, paths, host_interfaces, host, array } = input.network_selection
+      if (paths != null || host_interfaces != null || host != null || array != null) {
+        throw serviceError('请选择已保存组网后再指定目标和对照路径。', 409)
+      }
+      if (profile_version !== (saved.updated_at || '')) throw serviceError('连接已变更，请重新选择核验环境。', 409)
+    }
     const hints = taskHints(input.task_hints)
     const environment = {
       ...saved,
@@ -1913,11 +1927,14 @@ export class LiveVerificationService {
       if (typeof validated === 'string' && validated.trim()) resolvedModel = validated.trim()
     }
 
-    const holder = mode === 'case' && this.getEnvironmentLock(envId)
+    const holder = mode === 'case' && (environment.device_selection
+      ? this.lockedIps.get(environment.host?.ip || environment.array?.ip)?.info : this.getEnvironmentLock(envId))
     if (holder?.verify_id && this.active.has(`${path.resolve(dataRoot)}\0${holder.verify_id}`)) {
       const current = await this.readRecord(dataRoot, holder.verify_id)
       if (current.environment?.id === envId
           && JSON.stringify(current.environment?.network) === JSON.stringify(environment.network)
+          && JSON.stringify(current.environment?.device_selection) === JSON.stringify(environment.device_selection)
+          && current.environment?.profile_version === environment.updated_at
           && current.mode === 'case' && current.run_id === runId && ACTIVE_STATUSES.has(current.status)
           && JSON.stringify(current.task_hints || {}) === JSON.stringify(hints)
           && current.instructions === String(instructions || '').trim()
@@ -1932,10 +1949,10 @@ export class LiveVerificationService {
     let record
     const resolvedHosts = {}
     try {
-      if (environment.network) {
-        // Model validation may have taken time. Recheck the selected references under lock.
-        const fresh = await resolveVerificationNetwork(this.topology, this.environments, envId, input.network_selection)
-        if (JSON.stringify(fresh) !== JSON.stringify(saved)) throw serviceError('组网连接已变更，请重新选择核验环境。', 409)
+      // Model validation may have taken time. Recheck the selected references under lock.
+      if (fromInventory || saved.updated_at) {
+        const fresh = await resolveEnvironment()
+        if (JSON.stringify(fresh) !== JSON.stringify(saved)) throw serviceError('设备连接已变更，请重新选择核验环境。', 409)
       }
       if (typeof this.ssh?.resolve === 'function') {
         if (environment.host) {
@@ -1943,6 +1960,15 @@ export class LiveVerificationService {
         }
         if (environment.array) {
           resolvedHosts.array = await this.ssh.resolve(environment.array_alias || endpointAlias(environment.id, 'array'))
+        }
+        if (fromInventory) {
+          for (const [role, host] of Object.entries(resolvedHosts)) {
+            const endpoint = environment[role]
+            if (host?.host !== endpoint.ip || (host.port ?? 22) !== (endpoint.port ?? 22) ||
+                (endpoint.username && host.user !== endpoint.username)) {
+              throw serviceError('设备 SSH 登录目标已变更，请重新读取并确认。', 409)
+            }
+          }
         }
       }
       const dir = taskDir(dataRoot, verifyId)
@@ -1978,6 +2004,10 @@ export class LiveVerificationService {
           id: environment.id,
           name: environment.name,
           ...(environment.network ? { network: environment.network } : {}),
+          ...(environment.device_selection ? { device_selection: environment.device_selection } : {}),
+          ...(environment.updated_at ? { profile_version: environment.updated_at } : {}),
+          ...(environment.host?.device_series ? { host_series: environment.host.device_series } : {}),
+          ...(environment.array?.device_series ? { array_series: environment.array.device_series } : {}),
           ...(environment.firmware_version ? { firmware_version: environment.firmware_version } : {}),
           host_ip: environment.host?.ip || '',
           array_ip: environment.array?.ip || '',

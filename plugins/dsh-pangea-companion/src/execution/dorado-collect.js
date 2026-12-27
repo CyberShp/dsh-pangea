@@ -17,13 +17,13 @@ export async function selectedArrays(profiles, environments) {
   try {
     saved = await environments.list()
   } catch {
-    throw failure('读取阵列连接失败，请检查直连配置。', 500)
+    throw failure('读取阵列连接失败，请检查管理连接。', 500)
   }
   const seen = new Set()
   return profiles.map(({ id, ip }) => {
     const env = saved.find(item => item.id === id)
     if (!env?.array?.ip || env.array.ip !== ip || env.array.legacy_alias) {
-      throw failure('选中的阵列连接已变更，请重新读取直连配置。', 409)
+      throw failure('选中的阵列连接已变更，请重新读取管理连接。', 409)
     }
     const destination = JSON.stringify([ip, env.array.port || 22])
     if (seen.has(destination)) throw failure('请勿重复选择同一阵列 SSH 地址和端口。', 400)
@@ -108,7 +108,7 @@ async function collectOne(env, ssh, signal, progress, ordinal) {
     return { controller, profileId: env.id, boards, ports, warnings }
   } catch {
     if (!signal?.aborted) progress?.('collect', source + ' · SSH 会话失败')
-    return { warnings: [label + '无法建立 SSH 连接，请在直连配置中测试阵列连接。'] }
+    return { warnings: [label + '无法建立 SSH 连接，请在设备管理中测试阵列连接。'] }
   } finally {
     session?.close()
   }

@@ -8,7 +8,7 @@ import { scanSwitch } from './switch-discovery.js'
 import { deskIcon } from './verification-workspace-ui.js'
 import { createManualDevices } from './manual-devices.js'
 import { createManualBoard } from './manual-board.js'
-import { connectionError, deviceRemovalMessage, missingConnections, planDeviceRemoval, socketKey, touches, wireIndex, sameSocket, wireHistoryKey, wireRecord } from './manual-wiring.js'
+import { withoutNetworkSettings, connectionError, deviceRemovalMessage, missingConnections, planDeviceRemoval, socketKey, touches, wireIndex, sameSocket, wireHistoryKey, wireRecord } from './manual-wiring.js'
 import { createPortLocator, locatorStyle } from './host-locate.js'
 import { hasHostPanel, hostProfile } from './host-panel.js'
 import { hostPanelStyle } from './host-panel-style.js'
@@ -49,7 +49,7 @@ export function createManualTopology(React, request) {
   const PeerReview = createPeerReview(React)
   const Board = createManualBoard(React)
   const useLights = createPortLocator(React, request)
-  return function ManualTopology({ pane, setPane, visible, onVerify, locate }) {
+  return function ManualTopology({ pane, setPane, visible, onVerify, locate, deviceLocate }) {
     const process = useProcess()
     const Devices = React.useMemo(() => createManualDevices(React, process.formRequest), [process.formRequest])
     const [editing, setEditing] = React.useState(false)
@@ -76,6 +76,21 @@ export function createManualTopology(React, request) {
     const inflight = React.useRef(null)
     const discovery = React.useRef(null)
     const { devices = [], networks = [] } = snapshot || {}
+    const hasLocks = Object.keys(snapshot?.locks || {}).length > 0
+    React.useEffect(() => {
+      if (!visible || pane !== 'devices' || !hasLocks) return
+      const controller = new AbortController()
+      let timer
+      const check = async () => {
+        try {
+          const response = await request('/api/pangea-companion/environments?locks=1', { signal: controller.signal })
+          if (!controller.signal.aborted && response.locks) setSnapshot(prev => prev && { ...prev, locks: response.locks })
+        } catch { /* Save and scan routes always check ownership again. */ }
+        if (!controller.signal.aborted) timer = setTimeout(check, 3000)
+      }
+      timer = setTimeout(check, 3000)
+      return () => { clearTimeout(timer); controller.abort() }
+    }, [visible, pane, hasLocks])
     const base = networks.find(n => n.id === draft.id) || empty
     const changed = JSON.stringify(base) !== JSON.stringify(draft)
     const selected = React.useMemo(() => {
@@ -158,14 +173,35 @@ export function createManualTopology(React, request) {
         setBusy(false)
       }
     }
+    // The server reconstructs the approved links from its own preview. Do not
+    // post edited devices, secrets or the unsaved wiring draft in this action.
+    async function confirmMigration(selections) {
+      if (inflight.current || deviceDirty || !snapshot?.migration) return
+      inflight.current = 'migration'
+      setBusy(true)
+      setError('')
+      try {
+        const data = checkSnapshot(await request(api, { method: 'POST', body: JSON.stringify({
+          action: 'migrate_device_connections', revision: snapshot.revision, token: snapshot.migration.token, selections,
+        }) }))
+        setSnapshot(data)
+        setProbeResult(null)
+      } catch (e) {
+        setError(e.message || '确认连接失败，请重新读取后重试。')
+      } finally {
+        inflight.current = null
+        setBusy(false)
+      }
+    }
     function edit(patch, message = '') {
       if (busy) return
       setReview(false)
       setPending(null)
       setError('')
-      setNote(message)
+      const changedMembers = patch.deviceIds && (draft.service_topology || draft.stimulus_playbook)
+      setNote(changedMembers ? '成员已变更，草稿已清除原组合的核验设置。可撤销或重新填写。' : message)
       setHistory(previous => [...previous.slice(-39), draft])
-      setDraft({ ...draft, ...patch })
+      setDraft({ ...(changedMembers ? withoutNetworkSettings(draft) : draft), ...patch })
     }
     function undo() {
       if (!history.length) return
@@ -375,7 +411,7 @@ export function createManualTopology(React, request) {
         if (changed && nextDraftIds.length >= 2) {
           setReview(false)
           setInitialDevice(cur => cur === deviceId ? '' : cur)
-          setDraft({ ...draft, id: '', deviceIds: nextDraftIds, links: nextDraftLinks })
+          setDraft({ ...withoutNetworkSettings(draft), id: '', deviceIds: nextDraftIds, links: nextDraftLinks })
           setHistory([])
           setNote('已删除设备「' + target.name + '」，原组网已解散，剩余草稿可另存为新组网')
         } else {
@@ -387,7 +423,7 @@ export function createManualTopology(React, request) {
         } else {
           setReview(false)
           setInitialDevice(cur => cur === deviceId ? '' : cur)
-          setDraft({ ...draft, deviceIds: nextDraftIds, links: nextDraftLinks })
+          setDraft({ ...withoutNetworkSettings(draft), deviceIds: nextDraftIds, links: nextDraftLinks })
           setHistory([])
           setNote('已删除设备「' + target.name + '」')
         }
@@ -609,8 +645,7 @@ export function createManualTopology(React, request) {
         canReview && btn(mixed ? '自动发现拓扑' : withSwitch ? '复核接线' : '直连探测', () => openReview(),
           { glyph: 'link', className: changed ? '' : 'mt-primary', title: '核对邻居记录、候选对端和接线冲突' }),
         changed && btn('保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary' })))
-    if (!snapshot && pane === 'direct') return null
-    return h('div', { className: 'mt-shell', hidden: pane === 'direct', 'data-testid': 'manual-topology' },
+    return h('div', { className: 'mt-shell', 'data-testid': 'manual-topology' },
       h('style', null, topologyCss + hostPanelStyle + locatorStyle + studioCss + processCss), lights.banner,
       !deviceDirty && !(review && building) && progress,
       error && h('div', { className: 'mt-message', role: 'alert' }, h('span', null, error), btn('重新读取', reload)),
@@ -619,7 +654,8 @@ export function createManualTopology(React, request) {
       !snapshot && !error && h('div', { className: 'mt-wait', role: 'status' }, '正在读取设备库…'),
       snapshot && h('div', { hidden: pane !== 'devices', className: 'mt-library' },
         h(Devices, { key: generation, devices, networks, renderLocate: lights.renderLocate, wiringDraft: draft, compared, onSave: saveDevices, onDelete: deleteDevice, busy, onBuild: include, addRequest, editRequest,
-          onDirtyChange: setDeviceDirty, active: visible && pane === 'devices', onDirect: () => setPane('direct'),
+          onDirtyChange: setDeviceDirty, active: visible && pane === 'devices', deviceLocate,
+          locks: snapshot.locks, migration: snapshot.migration, onMigrate: confirmMigration, onReload: reload,
           onRefresh: refreshDevices, wireStatuses: changed ? null : statuses, operationProgress: progress,
           onOpenNetwork: (id, deviceId) => {
             const network = networks.find(n => n.id === id)
@@ -663,6 +699,12 @@ export function createManualTopology(React, request) {
                   btn('重新读取组网', reload),
                   draft.id && btn('删除', () => confirm('删除「' + base.name + '」和它的接线记录？设备会保留。', '确认删除', removeNetwork),
                     { className: 'mt-danger', 'aria-label': '删除组网' }))))),
+          !overview && selected.length > 1 && h('details', { className: 'mt-verify-options', key: 'verify-options:' + draft.id },
+            h('summary', null, '组网核验设置', (draft.service_topology || draft.stimulus_playbook) && ' · 已填写'),
+            h('small', null, '仅用于当前组网，随组网一起保存。成员变更后需重新填写。请勿填写登录凭据。'),
+            h('div', null, [['service_topology', '服务拓扑'], ['stimulus_playbook', '激励手册']].map(([key, label]) =>
+              h('label', { key }, label, h('textarea', { 'aria-label': label, disabled: busy, rows: 3, maxLength: 16384, value: draft[key] || '',
+                onChange: e => { setPending(null); setDraft({ ...draft, [key]: e.target.value }) } }))))),
           review && visible && building && canReview && h(PeerReview, {
             key: mixed ? generation : generation + '/' + snapshot.revision, revision: snapshot.revision,
             desktopVersion: snapshot.desktopVersion, onLocate: d => { setReview(false); editDeviceInLibrary(d) },

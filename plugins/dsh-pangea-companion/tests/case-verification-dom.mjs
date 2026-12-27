@@ -65,6 +65,7 @@ const transcript = [
 ]
 globalThis.fetch = async (path, options = {}) => {
   const { pathname, searchParams } = new URL(path, 'http://localhost/')
+  if (pathname.endsWith('/manual-topology')) return response({ revision: 0, devices: [], networks: [] })
   if (pathname.endsWith('/environments')) return response({ environments, locks })
   if (pathname.endsWith('/fault-injection')) return response({ tasks: [], builds: [] })
   if (pathname.endsWith('/acp-settings')) {
@@ -204,6 +205,13 @@ try {
   assert.ok(button('开始核验').disabled)
   assert.doesNotMatch(container.textContent, /列表已显示/)
 
+  current = { ...done, environment: { id: env.id, name: '上次实验室', host_ip: '192.0.2.91' } }
+  await render()
+  assert.match(container.textContent, /上次使用的管理地址已变更.*192.0.2.91.*192.0.2.17/)
+  assert.ok(button('再次核验').disabled)
+  await click('确认本次目标')
+  assert.equal(button('再次核验').disabled, false)
+
   current = { ...attempt, status: 'blocked', preflight: { ok: true }, error: '业务进程不可用' }
   await render()
   assert.match(container.textContent, /环境阻断.*业务进程不可用/)
@@ -308,7 +316,8 @@ try {
   assert.match(container.textContent, /业务 · 满足预期/)
   await act(async () => root.render(h(Workspace, { cwd: scope.cwd, dataRoot: scope.data_root,
     draft: { requestId: 1, mode: 'configure_environment' } })))
-  assert.ok(container.querySelector('[aria-label="新增直连环境"]'))
+  assert.ok(container.querySelector('[aria-label="设备名称"]'))
+  assert.ok(button('SSH 自动采集'))
 } finally {
   await act(async () => root.unmount())
   await window.happyDOM.close()

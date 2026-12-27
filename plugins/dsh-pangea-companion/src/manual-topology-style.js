@@ -57,6 +57,10 @@ export const topologyCss = `
   .mt-work .mt-members p { margin:8px }
   .mt-work .mt-pool > button { min-height:38px; color:var(--teal); border:1px dashed #a4c6c6 }
   .mt-work .mt-editor { flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; background:var(--paper); container:mt-editor / inline-size }
+  .mt-work .mt-verify-options { padding:6px 18px; background:white; border-bottom:1px solid var(--edge); color:#43596a; overflow:auto; max-height:36%; flex-shrink:0 }
+  .mt-work .mt-verify-options summary { cursor:pointer; font-weight:550 }
+  .mt-work .mt-verify-options>div { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); margin-top:6px }
+  .mt-work .mt-verify-options textarea { display:block; resize:vertical; width:100%; box-sizing:border-box; border:1px solid var(--edge); border-radius:6px; padding:6px; font:inherit }
   .mt-work .mt-heading { padding-inline:18px 22px; flex-wrap:wrap }
   .mt-work .mt-heading .mt-fold { padding:6px; border:0; --glyph:18px; color:#526a7d }
   .mt-work .mt-title { flex:1; display:flex; align-items:center; gap:12px; min-width:0 }

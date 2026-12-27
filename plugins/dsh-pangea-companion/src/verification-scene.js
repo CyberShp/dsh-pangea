@@ -79,7 +79,7 @@ export function VerificationScene({ React, trace, records, selected, onSelect, j
     h('header', null, deskIcon(h, 'topology', 16), h('strong', null, env?.name || '执行设备'),
       scene.revision != null && h('small', null, '快照 v' + scene.revision),
       h('span', { className: 'vs-mode' }, mode),
-      onEnvironment && env?.id && btn(h, { className: 'vs-open', onClick: () => onEnvironment(env.id),
+      onEnvironment && env?.id && btn(h, { className: 'vs-open', onClick: () => env.device_selection ? onEnvironment(env.id, env.device_selection) : onEnvironment(env.id),
         title: '在环境管理中查看当前配置' }, '环境管理', deskIcon(h, 'next', 13))),
     h('div', { className: 'vs-diagram', 'data-single': !(devices.array && devices.host) }, device(devices.host ? 'host' : 'array'),
       h('div', { className: 'vs-paths' }, hasWiring ? paths.map(pathRow) :

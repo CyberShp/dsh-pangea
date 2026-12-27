@@ -300,6 +300,7 @@ test('Dorado 采集结果只持久化受支持的字段，已采到卡件但无�
   const snapshot = { revision: 0, devices: [device], networks: [] }
   const expected = structuredClone(snapshot)
   expected.revision++
+  expected.bindingRevisions = { 'array:controller-b': 1 }
   const slot = device.slots.find(s => s.name === 'B.IOM0')
   const port = device.ports.find(p => p.name === 'B.IOM0.P0')
   const pending = device.discovery.unplaced[0]
@@ -372,4 +373,25 @@ test('Dorado H/L 手工绑定保留已映射及待映射记录，拒绝错控、
     await assert.rejects(store.save(bad), { statusCode: 400 })
   }
   assert.equal(await readFile(file, 'utf8'), before)
+})
+
+test('组网的服务拓扑和激励手册只保存到指定组网，换成员清除原组合设置', async t => {
+  const { store } = await setup(t)
+  const initial = sample()
+  const { planDeviceRemoval } = await import('../src/manual-wiring.js')
+  const { environmentToVerifyTopology } = await import('../src/pangea-verify-bridge.js')
+  initial.networks[1].service_topology = '站点1\n站点2'
+  initial.networks[1].stimulus_playbook = '读业务'
+  await store.save(initial)
+  const { networks, devices } = await store.read()
+  assert.equal(networks[1].service_topology, '站点1\n站点2')
+  assert.equal(networks[1].stimulus_playbook, '读业务')
+  assert.equal(networks[0].stimulus_playbook, undefined)
+  const next = planDeviceRemoval('host', devices, networks).nextNetworks
+  assert.equal(next.length, 1)
+  assert.equal(next[0].service_topology, undefined)
+  assert.equal(next[0].stimulus_playbook, undefined)
+  const topology = environmentToVerifyTopology({ id: 'device:primary', device_selection: { revision: 1 },
+    host: { ip: '192.0.2.1', username: 'tester' } })
+  assert.equal(topology.id, 'device-primary')
 })

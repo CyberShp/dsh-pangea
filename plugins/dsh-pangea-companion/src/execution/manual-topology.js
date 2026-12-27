@@ -86,7 +86,7 @@ function discoveryFields(data) {
   const controllers = data.controllers.map(controllerId)
   if (!Array.isArray(data.profiles) || data.profiles.length < controllers.length || data.profiles.length > 4) fail('采集连接列表无效')
   const profiles = data.profiles.map(p => {
-    const id = text(p?.id, '直连配置标识', 255)
+    const id = text(p?.id, '管理连接标识', 255)
     const ip = text(p?.ip, '采集地址', 255)
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) || /[\s/@?#\\]/.test(ip)) fail('采集连接无效')
     if (p.controller == null) return { id, ip }
@@ -252,7 +252,7 @@ function deviceFields({ kind, model, address, ports, slots, discovery, hostDisco
   return device
 }
 
-function networkFields({ deviceIds, links }, inventory) {
+function networkFields({ deviceIds, links, service_topology, stimulus_playbook }, inventory) {
   if (!Array.isArray(deviceIds) || deviceIds.length < 2) fail('组网至少需要两台设备')
   const neighbors = new Map()
   for (const id of deviceIds) {
@@ -286,7 +286,13 @@ function networkFields({ deviceIds, links }, inventory) {
     for (const other of neighbors.get(id)) reached.add(other)
   }
   if (reached.size !== neighbors.size) fail('请将所有设备连成一套组网')
-  return { deviceIds: [...deviceIds], links: connections }
+  const settings = {}
+  for (const [key, value] of Object.entries({ service_topology, stimulus_playbook })) {
+    if (value === undefined) continue
+    if (typeof value !== 'string' || value.length > 16384 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value)) fail('组网核验设置格式有误或过长')
+    if (value.trim()) settings[key] = value.trim()
+  }
+  return { deviceIds: [...deviceIds], links: connections, ...settings }
 }
 
 export function topologySnapshot(input) {
@@ -296,6 +302,34 @@ export function topologySnapshot(input) {
   const inventory = new Map(devices.map(d => [d.id, new Set(d.ports.map(p => p.id))]))
   const networks = namedList(input.networks, '组网', n => networkFields(n, inventory))
   return { revision, devices, networks }
+}
+
+// Bindings are independent of names, inventory timestamps and wire revisions.
+// A detach followed by an identical attach must not revive an old grant.
+function bindingIdentities(devices) {
+  const result = new Map()
+  for (const d of devices) {
+    const sources = d.discovery?.profiles || [d.hostDiscovery?.profile || d.switchDiscovery?.profile].filter(Boolean)
+    for (const id of d.connectionIds ?? sources.map(p => p.id)) {
+      const key = d.kind + ':' + id
+      const ctrl = sources.find(p => p.id === id)?.controller || ''
+      const entries = result.get(key) || []
+      entries.push(d.id + ':' + ctrl)
+      result.set(key, entries)
+    }
+  }
+  for (const [key, entries] of result) result.set(key, entries.sort().join(','))
+  return result
+}
+
+function advanceBindingRevisions(previous, next) {
+  const before = bindingIdentities(previous.devices)
+  const after = bindingIdentities(next.devices)
+  const revisions = { ...previous.bindingRevisions }
+  for (const key of new Set([...before.keys(), ...after.keys()])) {
+    if (before.get(key) !== after.get(key)) revisions[key] = next.revision + 1
+  }
+  if (Object.keys(revisions).length) next.bindingRevisions = revisions
 }
 
 // The same port can occur in several wiring plans. Its physical location stays
@@ -345,7 +379,15 @@ export class ManualTopologyStore {
     try {
       const data = JSON.parse(raw)
       if (data?.version !== 1) throw new Error('unsupported topology version')
-      return this.#history.project(topologySnapshot(data), data)
+      const snapshot = topologySnapshot(data)
+      if (data.bindingRevisions !== undefined) {
+        const revisions = data.bindingRevisions
+        if (!revisions || typeof revisions !== 'object' || Array.isArray(revisions) ||
+            Object.entries(revisions).some(([key, n]) => !/^(host|array|switch):[a-z0-9][a-z0-9._-]{0,254}$/i.test(key) ||
+              !Number.isSafeInteger(n) || n < 1 || n > snapshot.revision)) throw new Error('设备连接修订号无效')
+        snapshot.bindingRevisions = revisions
+      }
+      return this.#history.project(snapshot, data)
     } catch (cause) {
       // An unreadable snapshot must never be treated as an empty library.
       throw new Error('接线文件格式有误', { cause })
@@ -357,11 +399,10 @@ export class ManualTopologyStore {
     if (!Number.isSafeInteger(next.revision + 1)) fail('接线数据版本超出范围')
     // Build provenance from server records only. The revision is rechecked
     // under the cross-process writer claim before publishing this snapshot.
-    if (next.networks.length) {
-      const baseline = await this.read()
-      if (baseline.revision !== next.revision) fail(conflict, 409)
-      this.#history.project(next, baseline, deviceFields)
-    }
+    const baseline = await this.read()
+    if (baseline.revision !== next.revision) fail(conflict, 409)
+    advanceBindingRevisions(baseline, next)
+    if (next.networks.length) this.#history.project(next, baseline, deviceFields)
     const body = JSON.stringify({ version: 1, ...next, revision: next.revision + 1 })
     // Keep the canonical form small enough to send back in one edit request.
     if (Buffer.byteLength(body) > 1024 * 1024) fail('接线数据过大')

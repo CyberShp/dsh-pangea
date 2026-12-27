@@ -3,12 +3,12 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { endpointAlias } from './execution/environment.js'
+import { currentSshTarget, findSshTarget, lockSshTarget } from './ssh-targets.js'
 import { endpointHost } from './execution/ssh.js'
 import { buildRuntimeProtectionState, checkRuntimeNetworkIsolation, readBodyJson, safeTokenEqual, truncateOutput } from './live-verification.js'
 import { updateAdmission } from './update-admission.js'
 
 const entry = fileURLToPath(new URL('./live-verification-mcp.mjs', import.meta.url))
-const targets = ['host', 'array']
 
 // The child gets a loopback capability, never a password, key path or selectable
 // environment. Desktop supplies a scope-specific settings check through Cordis.
@@ -24,30 +24,30 @@ export function createSshMcpGateway(ctx, environments, ssh, verification) {
         (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1))) {
       return { error: '请使用已选环境的节点和有效的 SSH 命令。' }
     }
-    const { scope, environmentId, environmentUpdatedAt, isEnabled } = grant
+    const { scope, isEnabled } = grant
     const expired = { error: 'SSH 授权或环境已变化，请在 MCP 设置中重新选择并启用。' }
     if (!(await isEnabled()) || grants.get(scope) !== grant) return expired
     signal.throwIfAborted()
     const owner = Symbol('ssh')
     const activity = scope === 'analysis' ? 'SSH MCP · 分析执行器' : 'SSH MCP · 讨论助手'
+    const occupied = { error: '该环境正在核验或执行 SSH 命令，请稍后再试。' }
     let locks
     try {
-      locks = verification.acquireLocks(grant.environment, owner, activity)
+      locks = lockSshTarget(verification, grant, owner, activity)
     } catch (error) {
-      if (error.statusCode === 409) return { error: '该环境正在核验或执行 SSH 命令，请稍后再试。' }
+      if (error.statusCode === 409) return occupied
       throw error
     }
     try {
       // Read after acquiring the lock. Connect with that exact record, so a
       // concurrent settings change cannot direct the command to a new host.
-      const current = await environments.getResolved(environmentId)
-      if (!current?.[target]?.ip || current.updated_at !== environmentUpdatedAt ||
-          !(await isEnabled()) || grants.get(scope) !== grant) return expired
+      const current = await currentSshTarget(environments, verification.topology, grant, target)
+      if (!current || !(await isEnabled()) || grants.get(scope) !== grant) return expired
       signal.throwIfAborted()
       const { nodes, allMgmtIps } = buildRuntimeProtectionState(current)
       const check = checkRuntimeNetworkIsolation(command, nodes[target], allMgmtIps)
       if (check.blocked) return { blocked: true, error: check.reason }
-      const result = await ssh.exec(endpointAlias(environmentId, target), command, Math.min(timeout ?? 30000, 30000), {
+      const result = await ssh.exec(endpointAlias(grant.environment.id, target), command, Math.min(timeout ?? 30000, 30000), {
         guard: true, host: endpointHost(current[target]), signal,
       })
       const { success, exit_code, timed_out, blocked, duration_ms, stdout, stderr } = result
@@ -87,9 +87,8 @@ export function createSshMcpGateway(ctx, environments, ssh, verification) {
     const startGeneration = generation
     if (!['analysis', 'assistant'].includes(scope) || !environmentId || !environmentUpdatedAt ||
         typeof isEnabled !== 'function' || !(await isEnabled())) return
-    const environment = await environments.get(environmentId)
-    const available = targets.filter(target => environment?.[target]?.ip)
-    if (startGeneration !== generation || !available.length || environment.updated_at !== environmentUpdatedAt) return
+    const selected = await findSshTarget(environments, verification.topology, { environmentId, environmentUpdatedAt })
+    if (startGeneration !== generation || !selected) return
     if (!server) {
       server = createServer((req, res) => {
         const task = handle(req, res)
@@ -104,17 +103,17 @@ export function createSshMcpGateway(ctx, environments, ssh, verification) {
       if (startGeneration === generation) server = undefined
       throw error
     }
-    if (startGeneration !== generation) return
+    if (!(await isEnabled()) || startGeneration !== generation) return
     let grant = grants.get(scope)
-    if (!grant || grant.environmentId !== environmentId || grant.environmentUpdatedAt !== environmentUpdatedAt) {
-      grant = { scope, environment, environmentId, environmentUpdatedAt, isEnabled, targets: available, token: randomBytes(32).toString('hex') }
+    if (!grant || grant.id !== environmentId || grant.updatedAt !== environmentUpdatedAt) {
+      grant = { scope, ...selected, isEnabled, token: randomBytes(32).toString('hex') }
       grants.set(scope, grant)
     }
     return {
       name: 'liveverify', transport: 'stdio', command: process.execPath, args: [entry, '--ssh'],
       env: {
         PANGEA_SSH_URL: 'http://127.0.0.1:' + server.address().port, PANGEA_SSH_TOKEN: grant.token,
-        PANGEA_SSH_TARGETS: available.join(','),
+        PANGEA_SSH_TARGETS: grant.targets.join(','),
         ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
       },
     }
