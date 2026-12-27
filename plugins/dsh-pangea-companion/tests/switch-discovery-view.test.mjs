@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createSwitchDiscovery } from '../src/switch-discovery-view.js'
+import { createManualDevices } from '../src/manual-devices.js'
 
-const url = '/api/pangea-companion/environments'
 const ip = '192.0.2.80'
 const saved = {
   id: 'A', name: '交换机 A',
@@ -17,7 +16,7 @@ const report = {
   ],
 }
 
-function switchTest(name, run) {
+function deviceTest(name, run) {
   test(name, async t => {
     let Window
     try { ({ Window } = await import(process.env.HAPPY_DOM_MODULE || 'happy-dom')) } catch (error) {
@@ -33,38 +32,33 @@ function switchTest(name, run) {
     const root = createRoot(container)
     t.after(async () => { await act(async () => root.unmount()); await window.happyDOM.close() })
     const calls = []
-    const state = { scans: 0, profiles: [], device: { id: 'ce1', kind: 'switch', name: '业务交换机', model: '', address: ip,
-      ports: [{ id: 'wired', name: '25GE1/0/1', link: 'down' }, { id: 'old', name: '25GE1/0/3', link: 'up' }] } }
+    const state = { profiles: [], environments: [], saved: [], devices: [] }
     const request = async (path, options) => {
       const input = options.body ? JSON.parse(options.body) : null
       calls.push({ path, input })
-      if (!input) return { profiles: state.profiles }
-      if (input.action === 'save_switch_profile') {
-        const { ip, username, port, auth_kind, key_path } = input.switch
-        return { profile: { id: input.id || 'new', name: input.name, switch: { ip, username, port, auth_kind, key_path } } }
-      }
-      if (input.action === 'delete_switch_profile') return { removed: true }
-      if (input.action === 'collect_switch') {
-        if (state.fail) throw new Error('交换机连接未成功')
-        return report
-      }
+      if (!input) return { profiles: state.profiles, environments: state.environments }
+      if (input.action === 'test_device_connection') return { status: 'ok', result: { connected: true } }
+      if (state.fail) throw new Error('连接未成功')
+      if (input.action === 'collect_switch') return report
+      if (input.action === 'collect_dorado' || input.action === 'collect_host') return state.collect(input)
       throw new Error('unexpected request')
     }
-    const Panel = createSwitchDiscovery(React, request)
+    const Panel = createManualDevices(React, request)
     const props = {
-      active: true, locked: false,
-      onScan() { state.scans++ },
-      onMode(pending) { state.pending = pending },
-      manual: () => h('div', { className: 'manual' }, state.device.ports.map(p => p.name).join(' ')),
-      change(patch) { state.device = { ...state.device, ...patch }; render() },
-      setCollecting(value) { props.locked = value; render() },
+      active: true,
+      onSave(devices, drafts) {
+        if (state.saveFail) throw new Error('保存冲突')
+        state.saved.push({ devices, drafts })
+        state.devices = devices
+        render()
+      },
     }
-    const render = () => root.render(h(Panel, { ...props, device: state.device }))
+    const render = () => root.render(h(Panel, { ...props, devices: state.devices }))
     const mount = patch => act(async () => { Object.assign(props, patch); render() })
     const find = selector => container.querySelector(selector)
     const field = label => find('[aria-label="' + label + '"]')
     const input = (label, value) => act(async () => {
-      const el = label === '认证方式' ? find('.sw-form select') : field(label)
+      const el = field(label)
       assert.equal(el?.disabled, false, label)
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
       el.dispatchEvent(new window.Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
@@ -78,33 +72,24 @@ function switchTest(name, run) {
   })
 }
 
-switchTest('手动不请求，选择已有交换机采集并筛选 LLDP / MAC，转回手动保留布线端口且清空采集状态',
-  async ({ mount, find, calls, state, field, input, click }) => {
+deviceTest('已保存的手动交换机可切换到已有 SSH 连接，筛选所有物理口，转回手动保留接线身份',
+  async ({ mount, find, calls, state, input, click }) => {
     const second = { id: 'B', name: '交换机 B', switch: { ...saved.switch, ip: '192.0.2.81' } }
     state.profiles = [second, saved]
+    state.devices = [{ id: 'ce1', kind: 'switch', name: '业务交换机', model: '', address: ip,
+      ports: [{ id: 'wired', name: '25GE1/0/1', link: 'down' }, { id: 'old', name: '25GE1/0/3', link: 'up' }] }]
     await mount()
-    await click('手动维护')
-    assert.match(find('.manual').textContent, /25GE1\/0\/1/)
-    assert.deepEqual(calls, [])
+    await click('编辑')
+    assert.equal(calls.length, 0)
     await click('SSH 自动采集')
-    assert.equal(find('.manual'), null)
-    assert.deepEqual(calls, [{ path: url + '?switch_profiles=1', input: null }])
-    assert.equal(state.pending, true)
-    assert.equal(field('交换机 SSH 连接').value, saved.id)
-    await input('交换机 SSH 连接', 'B')
+    assert.ok(calls[0].path.endsWith('?switch_profiles=1'))
+    await input('选择连接', 'B')
     await click('采集端口')
-    const profile = { id: 'B', ip: second.switch.ip }
-    assert.deepEqual(calls[1], { path: url, input: { action: 'collect_switch', profile } })
-    assert.equal(state.scans, 1)
-    assert.equal(state.pending, false)
-    assert.deepEqual(state.device.switchDiscovery.profile, profile)
-    assert.equal(state.device.address, profile.ip)
-    assert.equal(state.device.ports[0].id, 'wired')
-    assert.equal(state.device.ports[2].id, 'old')
-    assert.equal(state.device.ports[2].link, 'unknown')
+    assert.deepEqual(calls[1].input, { action: 'collect_switch', profile: { id: 'B', ip: second.switch.ip } })
     assert.match(find('.sw-list').textContent, /Linux-01.*ens2f0.*动态 MAC.*02:00:00:00:00:81/)
-    assert.match(find('[data-state=down]').textContent, /Down/)
     assert.match(find('.sw-list').textContent, /本次未采到/)
+    assert.match(find('[data-state=down]').textContent, /Down/)
+    assert.match(find('.sw-slot').textContent, /25GE1\/0/)
     for (const search of ['LINUX-01', 'ens2f0', '00:81', 'chassis-a', 'Up']) {
       await input('筛选交换机端口', search)
       assert.match(find('.sw-list').textContent, /25GE1\/0\/1/)
@@ -112,85 +97,136 @@ switchTest('手动不请求，选择已有交换机采集并筛选 LLDP / MAC，
     }
     await input('筛选交换机端口', 'nonexistent')
     assert.match(find('.sw-list').textContent, /没有匹配/)
-    const previous = state.device.ports.map(({ name, id }) => [name, id])
-    await click('重新采集')
-    assert.equal(state.scans, 2)
-    await click('手动维护')
+    await input('筛选交换机端口', '')
+    await click('保存设备')
+    const first = state.devices[0]
+    assert.deepEqual(first.connectionIds, ['B'])
+    assert.equal(first.ports[0].id, 'wired')
+    assert.equal(first.ports[2].id, 'old')
+    assert.equal(first.ports[2].link, 'unknown')
+    assert.equal(first.address, second.switch.ip)
+    await click('编辑')
+    state.fail = true
+    await click('重新采集端口')
+    assert.match(find('[role=alert]').textContent, /连接未成功/)
+    assert.equal(find('[data-state=up]'), null)
+    assert.equal(find('.sw-list').querySelectorAll('[data-state=unknown]').length, 3)
+    assert.doesNotMatch(find('.sw-list').textContent, /Linux-01/)
+    state.fail = false
+    await click('重新采集端口')
+    assert.ok(find('[data-state=up]'))
+    await click('手动建档')
     assert.equal(find('.sw-list'), null)
-    assert.ok(find('.manual'))
-    assert.equal(state.device.switchDiscovery, undefined)
-    assert.deepEqual(state.device.ports.map(({ name, id }) => [name, id]), previous)
-    assert.ok(state.device.ports.every(p => p.link === 'unknown' && !p.switchObserved))
-    assert.equal(calls.length, 3)
+    await click('保存设备')
+    const manual = state.devices[0]
+    assert.deepEqual(manual.connectionIds, [])
+    assert.equal(manual.switchDiscovery, undefined)
+    assert.deepEqual(manual.ports.map(p => p.id), first.ports.map(p => p.id))
+    assert.ok(manual.ports.every(p => p.link === 'unknown' && !p.switchObserved))
   })
 
-switchTest('创建、编辑及删除 SSH 连接，密码和私钥口令只提交给保存接口', async ({ mount, state, field, click, input, calls, find }) => {
-  await mount({ discardDefaults: true })
-  await click('SSH 自动采集')
-  await click('新增连接')
-  await click('保存连接')
-  assert.match(find('[role=alert]').textContent, /用户名/)
-  assert.equal(calls.length, 1)
-  await input('连接名称', ' CE-A ')
-  await input('SSH 用户名', 'operator')
-  await input('SSH 端口', '2022')
-  assert.equal(field('SSH 密码').type, 'password')
-  await input('SSH 密码', 'sample-secret')
-  await click('保存连接')
-  assert.deepEqual(calls[1], { path: url, input: { action: 'save_switch_profile', name: 'CE-A',
-    switch: { ip, port: 2022, username: 'operator', auth_kind: 'password', password: 'sample-secret' } } })
-  assert.equal(field('交换机 SSH 连接').value, 'new')
-  assert.equal(state.pending, true)
-  await click('编辑连接')
-  assert.equal(field('SSH 密码').value, '')
-  await input('认证方式', 'key')
-  await input('私钥文件路径', '/mock/key')
-  await input('私钥口令', 'sample-phrase')
-  await click('保存连接')
-  assert.deepEqual(calls[2], { path: url, input: { action: 'save_switch_profile', id: 'new', name: 'CE-A',
-    switch: { ip, port: 2022, username: 'operator', auth_kind: 'key', key_path: '/mock/key', passphrase: 'sample-phrase' } } })
-  assert.equal(field('交换机 SSH 连接').options.length, 2)
-  await click('采集端口')
-  assert.deepEqual(calls[3], { path: url, input: { action: 'collect_switch', profile: { id: 'new', ip } } })
-  assert.deepEqual(state.device.ports.map(p => p.name), ['25GE1/0/1', '25GE1/0/2'])
-  assert.ok(state.device.ports.every(p => p.switchObserved))
-  assert.doesNotMatch(JSON.stringify(state.device), /sample-secret|sample-phrase|username|operator|key_path/)
-  await click('手动维护')
-  await click('SSH 自动采集')
-  await click('删除连接')
-  await click('取消删除')
-  assert.equal(calls.length, 4)
-  await click('删除连接')
-  await click('确认删除连接')
-  assert.deepEqual(calls[4], { path: url, input: { action: 'delete_switch_profile', id: 'new' } })
-  assert.equal(field('交换机 SSH 连接').options.length, 1)
-  assert.equal(state.pending, true)
-})
+deviceTest('交换机在设备页测试、采集、取消均不提前创建连接，密码和私钥口令只进入临时请求',
+  async ({ mount, state, field, click, input, calls, find }) => {
+    await mount({ initialKind: 'switch', active: false })
+    await click('SSH 自动采集')
+    assert.equal(calls.length, 0)
+    await mount({ active: true })
+    assert.ok(find('[data-testid=mt-device-save]').disabled)
+    await input('设备名称', '业务交换机')
+    await input('连接名称', ' CE-A ')
+    await input('管理地址', ip)
+    await input('用户名', 'operator')
+    await input('SSH 端口', '2022')
+    assert.equal(field('SSH 密码').type, 'password')
+    await input('SSH 密码', 'sample-secret')
+    await click('测试连接')
+    const { id, connectionDrafts } = calls[1].input
+    assert.match(id, /^sw-[a-f0-9-]+$/)
+    assert.deepEqual(connectionDrafts, [{ kind: 'switch', create: true, id, name: 'CE-A',
+      endpoint: { ip, port: 2022, username: 'operator', auth_kind: 'password', password: 'sample-secret' } }])
+    assert.match(find('.dc-editor').textContent, /SSH 连接成功/)
+    await click('采集端口')
+    assert.deepEqual(calls[2].input, { action: 'collect_switch', profile: { id, ip }, connectionDrafts })
+    await input('认证方式', 'key')
+    await input('私钥路径', '/mock/key')
+    await input('私钥口令', 'sample-phrase')
+    assert.ok(find('[data-testid=mt-device-save]').disabled)
+    await click('重新采集端口')
+    const draft = calls[3].input.connectionDrafts[0]
+    assert.deepEqual(draft.endpoint, { ip, port: 2022, username: 'operator', auth_kind: 'key',
+      key_path: '/mock/key', passphrase: 'sample-phrase' })
+    await click('取消')
+    assert.equal(state.saved.length, 0)
+    assert.equal(calls.length, 4)
+    assert.equal(field('私钥口令'), null)
+    assert.equal(find('.md-grid'), null)
+  })
 
-switchTest('隐藏页不读连接，采集失败保留原端口和草稿，可直接重试', async ({ mount, find, state, calls, click }) => {
-  state.profiles = [saved]
-  state.fail = true
-  const initial = structuredClone(state.device)
-  await mount({ active: false })
-  await click('SSH 自动采集')
-  assert.equal(calls.length, 0)
-  await mount({ active: true })
-  await click('采集端口')
-  assert.match(find('[role=alert]').textContent, /连接未成功/)
-  assert.deepEqual(state.device, initial)
-  assert.equal(state.pending, true)
-  assert.equal(state.scans, 0)
-  state.fail = false
-  await click('采集端口')
-  assert.equal(state.scans, 1)
-  assert.equal(state.pending, false)
-  assert.equal(find('[role=alert]'), null)
-  assert.match(find('.sw-slot').textContent, /25GE1\/0/)
-  state.fail = true
-  await click('重新采集')
-  assert.ok(state.device.switchDiscovery.failedAt)
-  assert.equal(find('[data-state=up]'), null)
-  assert.equal(find('[data-state=down]'), null)
-  assert.equal(find('.sw-list').querySelectorAll('[data-state=unknown]').length, 3)
-  assert.equal(find('.sw-list').textContent.includes('Linux-01'), false)
-})
+deviceTest('主机可先建档再采集，保存冲突不丢草稿或生成另一条连接，改绑需更新观测',
+  async ({ mount, state, field, click, input, calls, find }) => {
+    await mount({ initialKind: 'host' })
+    await input('设备名称', '主机甲')
+    await click('SSH 自动采集')
+    await input('管理地址', ip)
+    await input('用户名', 'reader')
+    await input('SSH 密码', 'sample-secret')
+    state.saveFail = true
+    await click('保存设备')
+    assert.match(find('[role=alert]').textContent, /保存冲突/)
+    assert.equal(field('SSH 密码').value, 'sample-secret')
+    state.saveFail = false
+    await click('保存设备')
+    const { devices: [host], drafts: [draft] } = state.saved[0]
+    assert.equal(calls.length, 1)
+    assert.match(draft.id, /^env-[a-f0-9-]+$/)
+    assert.equal(draft.endpoint.password, 'sample-secret')
+    assert.deepEqual(host.connectionIds, [draft.id])
+    assert.deepEqual(host.ports, [])
+    assert.match(find('.md-readout').textContent, /尚未采集/)
+    assert.doesNotMatch(JSON.stringify(host), /username|sample-secret|password|reader/)
+    state.environments = [{ id: draft.id, name: '主机甲', host: { ip, username: 'reader', has_password: true, port: 22 } }]
+    state.collect = () => ({ collectedAt: report.collectedAt,
+      interfaces: [{ kind: 'physical', name: 'eth7', link: 'down', ips: [] }] })
+    await click('编辑')
+    assert.equal(field('SSH 密码').value, '')
+    await click('采集主机信息')
+    assert.deepEqual(calls.at(-1).input, { action: 'collect_host', profile: { id: draft.id, ip } })
+    await input('SSH 密码', 'changed-secret')
+    assert.ok(find('[data-testid=mt-device-save]').disabled)
+    await click('重新采集主机信息')
+    await click('保存设备')
+    assert.equal(state.saved[1].drafts[0].create, false)
+    assert.equal(state.saved[1].drafts[0].endpoint.password, 'changed-secret')
+    assert.doesNotMatch(JSON.stringify(state.devices), /changed-secret|sample-secret|password|reader/)
+    assert.equal(state.devices[0].ports[0].name, 'eth7')
+  })
+
+deviceTest('四控预览只绑定实际登录控，部分失败保留未确认的连接和其他控制器的采集结果',
+  async ({ mount, state, click, input, calls, find }) => {
+    await mount({ initialKind: 'array' })
+    await input('设备名称', '阵列甲')
+    await input('阵列机型', '5000-v6-nvme')
+    await click('SSH 自动采集')
+    for (let i = 1; i <= 4; i++) {
+      if (i > 1) await click('添加控制器连接')
+      await input('管理地址 ' + i, '192.0.2.' + i)
+      await input('用户名 ' + i, 'reader')
+      await input('SSH 密码 ' + i, 'sample-secret-' + i)
+    }
+    state.collect = ({ profiles }) => ({ collectedAt: report.collectedAt,
+      warnings: ['连接 2 失败'], reports: ['B', null, 'A', 'D'].flatMap((controller, i) => controller ? [{
+        profileId: profiles[i].id, controller, ports: [{ controller, boardId: 0, slotPort: controller + '0-0',
+          linkStatus: 'LINK_UP', portId: '0x' + i, nic: 'eth0', nicMapping: 'explicit' }],
+      }] : []) })
+    await click('采集卡件和端口')
+    const { profiles, connectionDrafts } = calls.at(-1).input
+    assert.deepEqual(profiles, connectionDrafts.map(d => ({ id: d.id, ip: d.endpoint.ip })))
+    assert.match(find('.md-scan').textContent, /登录控 A\/B\/D.*连接 1 → B 控.*连接 2 → 登录控未确认.*连接 3 → A 控.*连接 2 失败/)
+    assert.equal(state.saved.length, 0)
+    await click('保存设备')
+    const { devices: [array], drafts } = state.saved[0]
+    assert.deepEqual(drafts, connectionDrafts)
+    assert.deepEqual(array.connectionIds, profiles.map(p => p.id))
+    assert.deepEqual(array.discovery.profiles.map(p => p.controller), ['B', undefined, 'A', 'D'])
+    assert.doesNotMatch(JSON.stringify(array), /sample-secret|password|username|reader/)
+  })

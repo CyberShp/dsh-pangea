@@ -209,7 +209,7 @@ function peerFields(kind, mac, port) {
 
 // Rebuild each record from allowed fields. Execution profiles and credentials
 // are never copied into the device library or the topology API.
-function deviceFields({ kind, model, address, ports, slots, discovery, hostDiscovery, switchDiscovery }) {
+function deviceFields({ kind, model, address, ports, slots, discovery, hostDiscovery, switchDiscovery, connectionIds }) {
   if (!['host', 'array', 'switch'].includes(kind)) fail('设备类型无效')
   model = text(model, '设备型号', 128, false)
   address = text(address, '管理地址', 255, false)
@@ -240,7 +240,15 @@ function deviceFields({ kind, model, address, ports, slots, discovery, hostDisco
     device.discovery = discovery
     checkDiscovery(device, profile)
   }
-  if (!ports.length && !doradoProfile(device) && !host.hostDiscovery?.cards?.length) fail('每台设备至少需要一个端口')
+  if (connectionIds !== undefined) {
+    if (!Array.isArray(connectionIds) || connectionIds.length > (kind === 'array' ? 4 : 1) ||
+        new Set(connectionIds).size !== connectionIds.length ||
+        connectionIds.some(id => typeof id !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,254}$/i.test(id))) fail('设备连接标识无效或重复')
+    const used = discovery?.profiles || [sw?.profile || host.hostDiscovery?.profile].filter(Boolean)
+    if (used.some(p => !connectionIds.includes(p.id))) fail('设备连接与采集来源不一致，请重新采集或转为手动维护')
+    device.connectionIds = [...connectionIds]
+  }
+  if (!ports.length && !device.connectionIds?.length && !doradoProfile(device) && !host.hostDiscovery?.cards?.length) fail('每台设备至少需要一个端口')
   return device
 }
 
@@ -281,7 +289,7 @@ function networkFields({ deviceIds, links }, inventory) {
   return { deviceIds: [...deviceIds], links: connections }
 }
 
-function snapshot(input) {
+export function topologySnapshot(input) {
   const revision = input?.revision
   if (!Number.isSafeInteger(revision) || revision < 0) fail('接线数据版本无效')
   const devices = namedList(input.devices, '设备', deviceFields)
@@ -337,7 +345,7 @@ export class ManualTopologyStore {
     try {
       const data = JSON.parse(raw)
       if (data?.version !== 1) throw new Error('unsupported topology version')
-      return this.#history.project(snapshot(data), data)
+      return this.#history.project(topologySnapshot(data), data)
     } catch (cause) {
       // An unreadable snapshot must never be treated as an empty library.
       throw new Error('接线文件格式有误', { cause })
@@ -345,7 +353,7 @@ export class ManualTopologyStore {
   }
 
   async save(input) {
-    const next = snapshot(input)
+    const next = topologySnapshot(input)
     if (!Number.isSafeInteger(next.revision + 1)) fail('接线数据版本超出范围')
     // Build provenance from server records only. The revision is rechecked
     // under the cross-process writer claim before publishing this snapshot.

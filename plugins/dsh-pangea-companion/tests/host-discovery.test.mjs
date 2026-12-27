@@ -139,13 +139,13 @@ test('设备库点击导入后区分两端角色、采集主机、筛选组网�
   t.after(async () => { await act(async () => root.unmount()); await window.happyDOM.close() })
   let devices = []
   let queries = 0
-  const array = { ip: '192.0.2.9', port: 22 }
+  const array = { ip: '192.0.2.9', port: 22, username: 'reader' }
   const request = async (url, opts) => {
     queries++
     assert.ok(url.endsWith('/environments'))
     if (!opts.body) return { environments: [
       { id: 'other', name: '旧配置', array },
-      { id: profile.id, name: '新配置', host: { ip: profile.ip, port: 22, device_series: 'TaiShan' }, array },
+      { id: profile.id, name: '新配置', host: { ip: profile.ip, port: 22, username: 'reader', device_series: 'TaiShan' }, array },
     ] }
     assert.deepEqual(JSON.parse(opts.body), { action: 'collect_host', profile })
     return fixture
@@ -173,11 +173,12 @@ test('设备库点击导入后区分两端角色、采集主机、筛选组网�
   await click('从直连导入')
   await click('主机新配置')
   assert.equal(field('设备型号').value, 'auto')
-  assert.equal(field('主机直连配置').value, profile.id)
+  assert.equal(field('选择连接').value, profile.id)
   await click('采集主机信息')
   assert.match(find('.md-ports').textContent, /25 Gbps.*bond0/)
   assert.match(find('.md-logical').textContent, /VLAN 100.*192.0.2.33/)
   await click('保存设备')
+  assert.deepEqual(devices[0].connectionIds, [profile.id])
   assert.deepEqual(devices[0].ports.map(p => p.name), ['ens2f0', 'ens2f1', 'lab-aux'])
   assert.match(find('.md-changes').textContent, /最近采集变化（1）.*ens2f0.*DOWN → UP/)
   await input('搜索设备', '新配置 组网甲')
@@ -187,9 +188,9 @@ test('设备库点击导入后区分两端角色、采集主机、筛选组网�
   await click('清除筛选')
   await click('从直连导入')
   await click('阵列新配置')
-  assert.equal(field('管理地址').value, array.ip)
+  assert.equal(field('管理地址 1').value, array.ip)
   await input('阵列机型', '5000-v6-nvme')
-  assert.equal(field('阵列直连配置').value, profile.id)
+  assert.equal(field('选择连接 1').value, profile.id)
   await click('取消')
   await click('从直连导入')
   await click('主机新配置')

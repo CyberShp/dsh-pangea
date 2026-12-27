@@ -46,6 +46,7 @@ const SHARED = [
   ['__hostLocate', 'src/host-locate.js'],
   ['__hostHardware', 'src/host-hardware.js'],
   ['__manualWiring', 'src/manual-wiring.js'],
+  ['__deviceConnection', 'src/device-connection.js'],
   ['__manualDevices', 'src/manual-devices.js'],
   ['__verificationScene', 'src/verification-scene.js'],
   ['__verificationOutput', 'src/verification-output.js'],

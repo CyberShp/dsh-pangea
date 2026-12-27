@@ -238,10 +238,10 @@ export class PangeaSshRuntime {
     this.jobs = new Map()
   }
 
-  async test(endpoint) {
+  async test(endpoint, signal) {
     if (endpoint?.environment_id && (endpoint.kind === 'host' || endpoint.kind === 'array')) {
       const host = await resolvedHost(`pangea-environment/${endpoint.environment_id}/${endpoint.kind}`, this.environments)
-      const client = await connectHost(host)
+      const client = await connectHost(host, signal)
       client.end()
       return { connected: true, ip: host.host, port: host.port }
     }
@@ -259,7 +259,7 @@ export class PangeaSshRuntime {
     if (authKind === 'key' && !normalized.key_path) throw new Error('私钥路径不能为空')
     if (authKind === 'password' && !normalized.password) throw new Error('密码不能为空')
     if (!Number.isInteger(normalized.port) || normalized.port < 1 || normalized.port > 65535) throw new Error('SSH 端口必须在 1 到 65535 之间')
-    const client = await connectHost(endpointHost(normalized))
+    const client = await connectHost(endpointHost(normalized), signal)
     client.end()
     return { connected: true, ip: normalized.ip, port: normalized.port }
   }

@@ -461,8 +461,15 @@ test('从已有设备采集双控卡件，保存后在组网重采保持接线�
   await render({ standaloneEnvironments: true })
   await click('设备管理')
   await tap('[data-device-id=d] [data-testid=mt-device-edit]')
-  assert.equal(find('[aria-label=阵列直连配置]').value, 'left')
-  await tap('.md-peer input')
+  await tap('[aria-label="SSH 自动采集"]')
+  const choose = (index, value) => act(async () => {
+    const el = find('[aria-label="选择连接 ' + index + '"]')
+    el.value = value
+    el.dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+  await choose(1, 'left')
+  await tap('[aria-label="添加控制器连接"]')
+  await choose(2, 'right')
   await click('采集卡件和端口', '.md-scan button')
   const { progressId } = requests[0]
   assert.match(progressId, /^[a-f0-9-]{32,36}$/)
@@ -471,6 +478,7 @@ test('从已有设备采集双控卡件，保存后在组网重采保持接线�
   assert.equal(state.revision, 0)
   await tap('[data-testid=mt-device-save]')
   assert.equal(state.revision, 1, find('.md-alert')?.textContent)
+  assert.deepEqual(state.devices[0].connectionIds, ['left', 'right'])
   assert.equal(state.devices[0].slots.find(s => s.name === 'B.IOM0').type, '25G RoCE')
   await click('环境组网')
   await click('编辑接线')

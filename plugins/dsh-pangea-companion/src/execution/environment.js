@@ -1,11 +1,48 @@
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { decryptSecret, encryptSecret, isEncryptedSecret } from './credentials.js'
+import { processPresence } from '../acp-recovery.js'
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const DEVICE_SERIES = new Set(['2288H', 'TaiShan', 'DP', 'OceanStor'])
+
+// The original editors and the device editor share both the credential
+// directory and the local encryption key. Hold the claim through rollback.
+export async function withConnectionWrite(directory, action) {
+  const claim = 'connections.' + process.pid + '.' + randomUUID() + '.writing'
+  const file = path.join(directory, claim)
+  await mkdir(directory, { recursive: true })
+  await writeFile(file, '', { flag: 'wx', mode: 0o600 })
+  try {
+    for (const name of await readdir(directory)) {
+      if (name === claim) continue
+      const owner = /^connections\.(\d+)\.[a-f0-9-]{36}\.writing$/.exec(name)
+      if (owner && processPresence(Number(owner[1])) !== 'absent') {
+        throw Object.assign(new Error('设备连接正在保存，请稍后重试'), { statusCode: 409 })
+      }
+    }
+    return await action()
+  } finally {
+    await unlink(file).catch(() => {})
+  }
+}
+
+export async function writeConnectionFile(file, body) {
+  const temporary = file + '.' + randomUUID() + '.tmp'
+  try {
+    await writeFile(temporary, body, { flag: 'wx', mode: 0o600, flush: true })
+    await rename(temporary, file)
+  } catch (error) {
+    if (error.code !== 'EEXIST') await unlink(temporary).catch(() => {})
+    throw error
+  }
+}
+
+export function nextConnectionVersion(previous) {
+  return new Date(Math.max(Date.now(), (Date.parse(previous) || 0) + 1)).toISOString()
+}
 
 function dshHome() {
   return path.resolve(process.env.DSH_HOME || path.join(homedir(), '.dsh'))
@@ -91,7 +128,7 @@ export function redactEnvironment(record) {
   }
 }
 
-async function normalizeEndpointForStorage(value, field, { existing = null, keyDir, platform } = {}) {
+async function normalizeEndpointForStorage(value, field, { existing = null, keyDir, platform, preview = false } = {}) {
   if (value === undefined || value === null || value === '') return null
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${field} 必须是对象`)
   const legacyAlias = cleanText(value.legacy_alias)
@@ -157,6 +194,7 @@ async function normalizeEndpointForStorage(value, field, { existing = null, keyD
     if (isEncryptedSecret(value.passphrase_encrypted)) {
       passphraseEncrypted = value.passphrase_encrypted
     } else if (typeof value.passphrase === 'string' && value.passphrase.length > 0) {
+      if (preview) return { ip, port, username, auth_kind: 'key', key_path: keyPath, passphrase: value.passphrase, ...extra }
       passphraseEncrypted = await encryptSecret(value.passphrase, { keyDir, platform })
     } else if (value.keep_passphrase !== false && existing?.auth_kind === 'key' && existing?.key_path === keyPath && isEncryptedSecret(existing?.passphrase_encrypted)) {
       passphraseEncrypted = existing.passphrase_encrypted
@@ -172,6 +210,7 @@ async function normalizeEndpointForStorage(value, field, { existing = null, keyD
   if (isEncryptedSecret(value.password_encrypted)) {
     passwordEncrypted = value.password_encrypted
   } else if (typeof value.password === 'string' && value.password.length > 0) {
+    if (preview) return { ip, port, username, auth_kind: 'password', password: value.password, ...extra }
     passwordEncrypted = await encryptSecret(value.password, { keyDir, platform })
   } else if (value.keep_password !== false && existing && existing.ip === ip && existing.username === username && isEncryptedSecret(existing.password_encrypted)) {
     passwordEncrypted = existing.password_encrypted
@@ -180,7 +219,7 @@ async function normalizeEndpointForStorage(value, field, { existing = null, keyD
   return { ip, port, username, auth_kind: 'password', password_encrypted: passwordEncrypted, ...extra }
 }
 
-async function normalizeRecordForStorage(profile, { existing = null, keyDir, platform } = {}) {
+async function normalizeRecordForStorage(profile, { existing = null, keyDir, platform, preview = false } = {}) {
   if (!profile || typeof profile !== 'object' || Array.isArray(profile)) throw new Error('environment 必须是对象')
   const id = cleanText(profile.id)
   const name = cleanText(profile.name)
@@ -211,8 +250,8 @@ async function normalizeRecordForStorage(profile, { existing = null, keyDir, pla
 
   const legacyHost = cleanText(profile.host_alias) ? { legacy_alias: cleanText(profile.host_alias) } : null
   const legacyArray = cleanText(profile.array_alias) ? { legacy_alias: cleanText(profile.array_alias) } : null
-  const host = await normalizeEndpointForStorage(profile.host ?? legacyHost, 'host', { existing: existing?.host, keyDir, platform })
-  const array = await normalizeEndpointForStorage(profile.array ?? legacyArray, 'array', { existing: existing?.array, keyDir, platform })
+  const host = await normalizeEndpointForStorage(profile.host ?? legacyHost, 'host', { existing: existing?.host, keyDir, platform, preview })
+  const array = await normalizeEndpointForStorage(profile.array ?? legacyArray, 'array', { existing: existing?.array, keyDir, platform, preview })
   if (!host && !array) throw new Error('请至少配置测试主机或存储阵列连接')
 
   return {
@@ -226,7 +265,7 @@ async function normalizeRecordForStorage(profile, { existing = null, keyDir, pla
     array,
     host_alias: host?.legacy_alias ?? (host ? endpointAlias(id, 'host') : ''),
     array_alias: array?.legacy_alias ?? (array ? endpointAlias(id, 'array') : ''),
-    updated_at: profile.updated_at || new Date().toISOString(),
+    ...(profile.updated_at && { updated_at: profile.updated_at }),
   }
 }
 
@@ -254,7 +293,7 @@ export class EnvironmentStore {
     this.platform = platform
   }
 
-  async readRaw() {
+  async readRaw({ preview = false, writing = false } = {}) {
     try {
       const payload = JSON.parse(await readFile(this.file, 'utf8'))
       if (![1, 2, 3].includes(payload?.version) || !Array.isArray(payload.environments)) {
@@ -263,11 +302,14 @@ export class EnvironmentStore {
       const needsMigration = payload.version < 3 || payload.environments.some(env =>
         (env?.host && typeof env.host.password === 'string' && env.host.password.length > 0)
         || (env?.array && typeof env.array.password === 'string' && env.array.password.length > 0))
+      if (needsMigration && !preview && !writing) {
+        return withConnectionWrite(this.keyDir, () => this.readRaw({ writing: true }))
+      }
       const normalized = []
       for (const item of payload.environments) {
-        normalized.push(await normalizeRecordForStorage(item, { keyDir: this.keyDir, platform: this.platform }))
+        normalized.push(await normalizeRecordForStorage(item, { keyDir: this.keyDir, platform: this.platform, preview }))
       }
-      if (needsMigration) await this.write(normalized)
+      if (needsMigration && !preview) await this.write(normalized)
       return normalized
     } catch (error) {
       if (error?.code === 'ENOENT') return []
@@ -296,34 +338,33 @@ export class EnvironmentStore {
   }
 
   async save(profile) {
-    const environments = await this.readRaw()
-    const id = cleanText(profile?.id) || `env-${randomUUID()}`
-    const existing = environments.find(item => item.id === id) ?? null
-    const value = await normalizeRecordForStorage(
-      { ...profile, id, updated_at: new Date().toISOString() },
-      { existing, keyDir: this.keyDir, platform: this.platform },
-    )
-    const index = environments.findIndex(item => item.id === value.id)
-    if (index === -1) environments.push(value)
-    else environments[index] = value
-    await this.write(environments)
-    return redactEnvironment(value)
+    return withConnectionWrite(this.keyDir, async () => {
+      const environments = await this.readRaw({ writing: true })
+      const id = cleanText(profile?.id) || `env-${randomUUID()}`
+      const existing = environments.find(item => item.id === id) ?? null
+      const value = await normalizeRecordForStorage(
+        { ...profile, id, updated_at: nextConnectionVersion(existing?.updated_at) },
+        { existing, keyDir: this.keyDir, platform: this.platform },
+      )
+      if (existing) environments[environments.indexOf(existing)] = value
+      else environments.push(value)
+      await this.write(environments)
+      return redactEnvironment(value)
+    })
   }
 
   async remove(id) {
-    const environments = await this.readRaw()
-    const next = environments.filter(item => item.id !== id)
-    if (next.length === environments.length) return false
-    await this.write(next)
-    return true
+    return withConnectionWrite(this.keyDir, async () => {
+      const environments = await this.readRaw({ writing: true })
+      const next = environments.filter(item => item.id !== id)
+      if (next.length === environments.length) return false
+      await this.write(next)
+      return true
+    })
   }
 
   async write(environments) {
-    await mkdir(path.dirname(this.file), { recursive: true })
-    const temporary = `${this.file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
-    await writeFile(temporary, `${JSON.stringify({ version: 3, environments }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-    try { await chmod(temporary, 0o600) } catch {}
-    await rename(temporary, this.file)
+    await writeConnectionFile(this.file, JSON.stringify({ version: 3, environments }, null, 2) + '\n')
   }
 }
 

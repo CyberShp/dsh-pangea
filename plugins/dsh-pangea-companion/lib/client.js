@@ -7607,19 +7607,10 @@ window.__ModuleLoader__.load({
     })()
 
     const __switchDiscoveryView = (() => {
-    const { manualSwitchPorts, scanSwitch } = __switchDiscovery
     const { endpointLabel, slotNames } = __manualSlots
-    const url = '/api/pangea-companion/environments'
     const css = `
       .mt-devices .sw-pane { gap:14px; container:sw / inline-size }
       .sw-pane .sw-head { background:#f2f6fa; color:#526779; border-radius:6px; font-weight:600 }
-      .sw-pane .sw-mode { background:#edf2f6; padding:3px; border-radius:8px; display:flex; gap:3px }
-      .sw-pane .sw-mode .md-btn { flex:1; border:0; background:transparent; white-space:normal }
-      .sw-pane .sw-mode [aria-pressed=true].md-btn { background:#fff; color:#046c67; box-shadow:0 1px 4px #142e481e; font-weight:650 }
-      .mt-devices .sw-form { padding:14px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; background:#f6f9fb; border:1px solid #dfe8ef; border-radius:9px }
-      .sw-form .md-row,.sw-form .sw-wide { grid-column:1/-1 }
-      .sw-pane .sw-fields { display:flex; flex-wrap:wrap; gap:8px; align-items:end }
-      .sw-pane .sw-fields .md-field { flex:1 1 180px }
       .sw-pane .sw-list { overflow:auto; max-height:46vh; min-height:90px }
       .sw-pane .sw-slot { padding:5px 8px; background:#f4f7f9; color:#526779; font-size:12px; font-weight:600 }
       .sw-pane .sw-record { display:grid; grid-template-columns:minmax(90px,1fr) 66px minmax(100px,2fr); gap:8px; align-items:center; border-bottom:1px solid #e6ecf0; padding:10px 3px; font-size:13px; overflow-wrap:anywhere }
@@ -7628,7 +7619,6 @@ window.__ModuleLoader__.load({
       .sw-pane .sw-record span[data-state=down] { color:#ae322d }
       .sw-pane .sw-record summary { cursor:pointer; color:#466378 }
       .sw-pane .sw-record em { font-style:normal; font-weight:600 }
-      .mt-devices .sw-help { padding:10px 12px; background:#f0f7f7; border-radius:8px; color:#21615e; font-size:13px; line-height:1.7 }
       .mt-devices .sw-peers { margin-top:14px; padding:12px 16px }
       .mt-devices .sw-peers summary { cursor:pointer; font-weight:550; font-size:13px }
       .mt-devices .sw-peers>div { margin-top:11px }
@@ -7637,7 +7627,6 @@ window.__ModuleLoader__.load({
         .sw-pane .sw-record { grid-template-columns:1fr auto }
         .sw-pane .sw-record.sw-head { display:none }
         .sw-pane .sw-record>div { grid-column:1/-1 }
-        .mt-devices .sw-form { grid-template-columns:minmax(0,1fr) }
       }
     `
 
@@ -7667,112 +7656,12 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function createSwitchDiscovery(React, request) {
+
+    function createSwitchPreview(React) {
       const h = React.createElement
-      return function SwitchDiscovery({ device, locked, active, change, setCollecting, manual, discardDefaults, onMode, onScan }) {
+      return function SwitchPreview({ device }) {
         const bound = device.switchDiscovery
-        const [auto, setAuto] = React.useState(Boolean(bound))
-        const [profiles, setProfiles] = React.useState(null)
-        const [selected, select] = React.useState(bound?.profile.id || '')
-        const [form, setForm] = React.useState(null)
-        const [error, setError] = React.useState('')
-        const [working, setWorking] = React.useState('')
-        const [remove, setRemove] = React.useState(false)
         const [search, setSearch] = React.useState('')
-        const control = React.useRef(null)
-        const chosen = profiles?.find(p => p.id === selected)
-        const current = chosen && chosen.id === bound?.profile.id && chosen.switch.ip === bound.profile.ip
-        React.useEffect(() => {
-          onMode(auto && (!current || !!form))
-          return () => onMode(false)
-        }, [auto, current, !!form])
-        React.useEffect(() => {
-          if (!auto || !active || profiles) return
-          const abort = new AbortController()
-          request(url + '?switch_profiles=1', { signal: abort.signal }).then(data => {
-            if (abort.signal.aborted) return
-            if (!Array.isArray(data.profiles)) throw new Error('未能读取交换机连接。')
-            setProfiles(data.profiles)
-            const same = data.profiles.find(p => p.switch.ip === device.address)
-            if (!selected) select(same?.id || data.profiles[0]?.id || '')
-          }).catch(e => { if (!abort.signal.aborted) setError(e.message) })
-          return () => abort.abort()
-        }, [auto, active, profiles])
-        React.useEffect(() => () => {
-          if (control.current) { control.current.abort(); control.current = null; setCollecting(false) }
-        }, [])
-        const button = (text, click, style = '', props = {}) => h('button', {
-          type: 'button', className: 'md-btn ' + style, disabled: locked, onClick: click, ...props,
-        }, text)
-        const field = (label, child) => h('label', { className: 'md-field' }, label, child)
-        function mode(next) {
-          if (auto === next) return
-          if (!next && bound) change({ ports: manualSwitchPorts(device.ports), switchDiscovery: undefined })
-          setAuto(next); setForm(null); setRemove(false); setError('')
-        }
-        async function run(label, job) {
-          if (control.current || locked) return
-          const abort = new AbortController()
-          control.current = abort
-          setWorking(label); setCollecting(true); setError('')
-          try { await job(abort.signal) }
-          catch (e) { if (!abort.signal.aborted) setError(e.message) }
-          finally {
-            if (control.current === abort) { control.current = null; setWorking(''); setCollecting(false) }
-          }
-        }
-        const post = (payload, signal) => request(url, { method: 'POST', body: JSON.stringify(payload), signal })
-        function edit(p) {
-          setError(''); setRemove(false)
-          setForm({ id: p?.id, name: p?.name || device.name, ip: p?.switch.ip || device.address,
-            port: p?.switch.port || 22, username: p?.switch.username || '', auth_kind: p?.switch.auth_kind || 'password',
-            key_path: p?.switch.key_path || '', password: '', passphrase: '' })
-        }
-        const save = () => run('正在保存连接…', async signal => {
-          const { id, name, ip, port, username, auth_kind, password, key_path, passphrase } = form
-          if (!ip.trim() || !username.trim() || !name.trim()) throw new Error('请填写连接名称、管理地址和用户名。')
-          const { profile } = await post({ action: 'save_switch_profile', id, name: name.trim(),
-            switch: { ip: ip.trim(), port: Number(port), username: username.trim(), auth_kind,
-              ...(auth_kind === 'key' ? { key_path, passphrase } : { password }) } }, signal)
-          if (signal.aborted) return
-          setProfiles([...profiles.filter(p => p.id !== profile.id), profile])
-          select(profile.id); setForm(null)
-        })
-        const drop = () => run('正在删除连接…', async signal => {
-          await post({ action: 'delete_switch_profile', id: chosen.id }, signal)
-          if (signal.aborted) return
-          setProfiles(profiles.filter(p => p.id !== chosen.id))
-          select(''); setRemove(false)
-        })
-        const scan = () => run('正在读取物理口、LLDP 与动态 MAC…', async signal => {
-          const source = discardDefaults ? { ...device, ports: [] } : device
-          let result
-          try {
-            result = await scanSwitch(request, source, { id: chosen.id, ip: chosen.switch.ip }, signal)
-          } catch (error) {
-            if (current && !signal.aborted) change({ switchDiscovery: { ...bound, failedAt: new Date().toISOString() } })
-            throw error
-          }
-          if (!signal.aborted) {
-            onScan()
-            change({ ...result.device, name: device.name.trim() || chosen.name, model: device.model.trim() || '华为以太网交换机' })
-          }
-        })
-        function editor() {
-          const input = (key, title, type = 'text', placeholder = '') => field(title, h('input', {
-            value: form[key], type, placeholder, 'aria-label': title, disabled: locked, autoComplete: type === 'password' ? 'new-password' : 'off',
-            onChange: e => setForm({ ...form, [key]: e.target.value }),
-          }))
-          return h('div', { className: 'sw-form', onKeyDown: e => { if (e.key === 'Enter') e.preventDefault() } },
-            input('name', '连接名称'), input('ip', '交换机管理地址'), input('port', 'SSH 端口', 'number'), input('username', 'SSH 用户名'),
-            field('认证方式', h('select', { value: form.auth_kind, disabled: locked, onChange: e => setForm({ ...form, auth_kind: e.target.value }) },
-              h('option', { value: 'password' }, '密码'), h('option', { value: 'key' }, '私钥'))),
-            form.auth_kind === 'key' ? h(React.Fragment, null, input('key_path', '私钥文件路径'),
-              input('passphrase', '私钥口令', 'password', form.id ? '留空沿用原口令' : '可选')) :
-              input('password', 'SSH 密码', 'password', form.id ? '留空沿用原密码' : ''),
-            h('div', { className: 'md-row' }, button('保存连接', save, 'md-use'),
-              button('取消编辑', () => { setForm(null); setError('') }, 'md-light')))
-        }
         const fresh = p => bound && !bound.failedAt && p.switchObserved?.collectedAt === bound.collectedAt ? p.switchObserved : null
         const entries = device.ports.filter(p => {
           const row = fresh(p)
@@ -7780,7 +7669,7 @@ window.__ModuleLoader__.load({
             ...(row?.macs || [])].join(' ').toLowerCase().includes(search.trim().toLowerCase())
         })
         const slot = p => p?.name.match(/^(.+)\/\d+(?::\d+)?$/)?.[1]
-        const result = bound && h(React.Fragment, null,
+        return h('section', { className: 'md-card md-column sw-pane', 'aria-label': '交换机采集结果' },
           h('div', { className: 'md-row md-between' },
             h('h4', null, '物理端口 · ' + device.ports.length),
             h('small', { className: 'md-muted' }, bound.profile.ip + ' · ' + new Date(bound.collectedAt).toLocaleString('zh-CN', { hour12: false }))),
@@ -7803,35 +7692,12 @@ window.__ModuleLoader__.load({
                 !obs.neighbors.length && !obs.macs.length && h('small', null, '未发现邻居'),
                 obs.macs.length > 0 && h('details', null, h('summary', null, '动态 MAC · ' + obs.macs.length), obs.macs.map(m => h('small', { key: m }, m)))))))
           }), !entries.length && h('span', { className: 'md-muted' }, '没有匹配的端口')))
-        return h('div', { className: 'md-column' },
-          h('div', { className: 'md-card md-column sw-pane' },
-            h('div', { className: 'md-row md-between' }, h('h4', null, '交换机端口'), auto && h('span', { className: 'md-tag' }, '华为 · VRP')),
-            h('div', { className: 'sw-mode' }, button('手动维护', () => mode(false), '', { 'aria-pressed': !auto }),
-              button('SSH 自动采集', () => mode(true), '', { 'aria-pressed': auto })),
-            auto ? h(React.Fragment, null,
-              h('div', { className: 'sw-fields' },
-                field('交换机 SSH 连接', h('select', { value: selected, disabled: locked || !!form, 'aria-label': '交换机 SSH 连接',
-                  onChange: e => { select(e.target.value); setError(''); setRemove(false) } },
-                h('option', { value: '' }, profiles ? '选择连接' : '正在读取…'), profiles?.map(p =>
-                  h('option', { key: p.id, value: p.id }, p.name + ' · ' + p.switch.ip)))),
-                !form && button('新增连接', () => edit(), '', { disabled: locked || !profiles }),
-                chosen && !form && button(current ? '重新采集' : '采集端口', scan, 'md-primary')),
-              form ? editor() : chosen && h('div', { className: 'md-row' },
-                h('span', { className: 'md-muted' }, chosen.switch.username + ' · SSH ' + chosen.switch.port),
-                button('编辑连接', () => edit(chosen), 'md-light'),
-                button(remove ? '确认删除连接' : '删除连接', () => remove ? drop() : setRemove(true), 'md-light md-danger'),
-                remove && button('取消删除', () => setRemove(false), 'md-light')),
-              (!current || form) && h('div', { className: 'sw-help' }, '选择连接并采集后保存设备。采集只读，不更改交换机配置。'),
-              working && h('div', { role: 'status', className: 'md-muted' }, working),
-              error && h('div', { role: 'alert', className: 'md-alert' }, error),
-              result) : h('span', { className: 'md-muted' }, '手动添加端口与 Link 状态。切换为手动后会保留端口和已有接线，采集状态重置为未知。')),
-          !auto && manual())
       }
     }
 
     const switchEditorCss = css
 
-    return { createPeerEditor, createSwitchDiscovery, switchEditorCss }
+    return { createPeerEditor, createSwitchPreview, switchEditorCss }
     })()
 
     const __doradoDiscovery = (() => {
@@ -8341,7 +8207,7 @@ window.__ModuleLoader__.load({
     })()
 
     const __doradoDiscoveryView = (() => {
-    const { observedLink, pendingArrayPorts, placeDoradoGroup, scanDorado } = __doradoDiscovery
+    const { observedLink, pendingArrayPorts, placeDoradoGroup } = __doradoDiscovery
     const { arrayPortChip, displayPortLink } = __doradoEditor
     const discoveryCss = `
       .mt-devices .md-scan { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; overflow-wrap:anywhere; }
@@ -8390,11 +8256,13 @@ window.__ModuleLoader__.load({
         (stamp.unplaced?.length ? ' · ' + stamp.unplaced.length + ' 处待定位' : '')
     }
 
-    function scanResult(h, device, updated) {
+    function scanResult(h, device) {
       const inventory = arrayInventory(device)
       const failed = device.discovery.failedAt
       return h('div', { className: failed ? 'md-scan-warn' : 'md-scan-result', role: 'status' },
-        scanSummary(device, inventory), updated && '。保存设备后同步到组网。',
+        scanSummary(device, inventory),
+        !failed && device.discovery.profiles?.length > 0 && h('div', null,
+          device.discovery.profiles.map((p, i) => '连接 ' + (i + 1) + ' → ' + (p.controller ? p.controller + ' 控' : '登录控未确认')).join(' · ')),
         !failed && [...inventory.byController].map(([ctrl, { online, named }]) =>
           h('div', { key: ctrl }, ctrl + ' 控 · 在线 ' + online + ' 口 · ' + (inventory.logged.includes(ctrl)
             ? '已匹配网卡名 ' + named + ' 口' + (online > named ? '，其余在线口请展开查看原因' : '')
@@ -8427,107 +8295,13 @@ window.__ModuleLoader__.load({
           }))))))
     }
 
-    function createDoradoDiscovery(React, request) {
-      const h = React.createElement
-      return function DoradoDiscovery({ device, model, change, locked, setCollecting, active, goDirect, initialProfileId }) {
-        const [options, setOptions] = React.useState(null)
-        const [choice, choose] = React.useState(initialProfileId ? [initialProfileId] : null)
-        const [error, setError] = React.useState('')
-        const [warnings, setWarnings] = React.useState([])
-        const [updated, setUpdated] = React.useState(false)
-        const [reload, setReload] = React.useState(0)
-        const pending = React.useRef(null)
-        const address = device.address.trim()
-        const saved = device.discovery?.profiles || []
-        React.useEffect(() => {
-          if (!active) return
-          const abort = new AbortController()
-          setOptions(null)
-          setError('')
-          request('/api/pangea-companion/environments', { signal: abort.signal }).then(data => {
-            if (abort.signal.aborted) return
-            setOptions(data.environments.filter(e => e.array?.ip && !e.array.legacy_alias).map(e => ({
-              id: e.id, ip: e.array.ip, label: e.name + ' · ' + e.array.ip + ' · SSH ' + e.array.port,
-            })))
-          }).catch(e => { if (!abort.signal.aborted) { setOptions([]); setError(e.message) } })
-          return () => abort.abort()
-        }, [active, reload])
-        React.useEffect(() => () => { pending.current?.abort() }, [])
-        const all = (options || []).map(p => {
-          const ctrl = saved.find(s => s.id === p.id && s.ip === p.ip)?.controller
-          return ctrl ? { ...p, label: ctrl + ' 控 · ' + p.label } : p
-        })
-        const byId = new Map(all.map(p => [p.id, p]))
-        const preferred = saved.filter(p => byId.get(p.id)?.ip === p.ip)
-        const match = all.filter(p => p.ip === address)
-        const defaults = preferred.length ? preferred.map(p => p.id)
-          : match.length === 1 ? [match[0].id] : !address && all.length === 1 ? [all[0].id] : []
-        const chosen = (choice || defaults).filter(id => byId.has(id))
-        const primary = chosen[0]
-        const others = all.filter(p => p.id !== primary)
-        const missing = choice === null && saved.length > preferred.length && options !== null
-        async function collect() {
-          if (pending.current || locked || !chosen.length) return
-          const abort = new AbortController()
-          pending.current = abort
-          setCollecting(true)
-          setError('')
-          setWarnings([])
-          try {
-            const profiles = chosen.map(id => ({ id, ip: byId.get(id).ip }))
-            const result = await scanDorado(request, device, profiles, abort.signal)
-            if (abort.signal.aborted) return
-            change(result.device)
-            setWarnings(result.warnings)
-            setUpdated(true)
-            choose(null)
-          } catch (e) {
-            if (!abort.signal.aborted) {
-              if (device.discovery && saved.length === chosen.length && preferred.every(p => chosen.includes(p.id)) &&
-                  preferred.length === saved.length) {
-                change({ discovery: { ...device.discovery, failedAt: new Date().toISOString() } })
-              }
-              setUpdated(false)
-              setError(e.message + (device.discovery ? ' 已保留上次采集记录。' : ''))
-            }
-          } finally {
-            pending.current = null
-            setCollecting(false)
-          }
-        }
-        const button = (label, onClick, extra = {}) => h('button', { type: 'button', className: 'md-btn', disabled: locked, onClick, ...extra }, label)
-        return h('section', { className: 'md-card md-scan', 'aria-label': '自动采集卡件和端口' },
-          h('div', { className: 'md-row md-between' }, h('h4', null, '自动采集卡件和端口'),
-            h('span', { className: 'md-muted' }, device.discovery ? '上次采集 · ' + new Date(device.discovery.collectedAt).toLocaleString() : '通过阵列 SSH 读取')),
-          h('div', { className: 'md-row' },
-            h('label', { className: 'md-field' }, '阵列直连配置', h('select', {
-              'aria-label': '阵列直连配置', value: primary || '', disabled: locked || !all.length,
-              onChange: e => { choose(e.target.value ? [e.target.value] : []); setError('') },
-            }, h('option', { value: '' }, !options ? '正在读取连接…' : all.length ? '选择本阵列的管理连接' : '暂无阵列连接'),
-            all.map(p => h('option', { key: p.id, value: p.id }, p.label)))),
-            goDirect && button('直连配置', goDirect, { className: 'md-btn md-light' }),
-            button('重读连接', () => { choose(null); setReload(reload + 1) }, { className: 'md-btn md-light' }),
-            pending.current ? button('取消采集', () => pending.current?.abort(), { disabled: false })
-              : button(device.discovery ? '重新采集' : '采集卡件和端口', collect,
-                { className: 'md-btn md-primary', disabled: locked || !chosen.length || !options })),
-          primary && others.length > 0 && h('details', null,
-            h('summary', null, '同一阵列的其他控制器 · 已选 ' + chosen.length + ' 个连接'),
-            h('div', { className: 'md-muted' }, '每个控制器选择一个 SSH 连接，最多四个。请勿勾选其他阵列。'),
-            others.map(p => h('label', { key: p.id, className: 'md-peer' },
-              h('input', { type: 'checkbox', 'aria-label': '同时采集 ' + p.label, checked: chosen.includes(p.id),
-                disabled: locked || (!chosen.includes(p.id) && chosen.length >= 4),
-                onChange: e => choose(e.target.checked ? [...chosen, p.id] : chosen.filter(id => id !== p.id)) }), p.label))),
-          options && !all.length && h('div', { className: 'md-muted' }, '在「直连配置」保存阵列 SSH 连接后返回此处，当前编辑内容会保留。'),
-          pending.current && h('div', { role: 'status' }, '正在识别控制器、读取卡件和端口状态…'),
-          missing && h('div', { className: 'md-scan-warn' }, '部分已保存连接已变更，请核对所选控制器。'),
-          device.discovery && scanResult(h, device, updated),
-          error && h('div', { className: 'md-alert', role: 'alert' }, error),
-          warnings.length > 0 && h('div', { className: 'md-scan-warn' }, warnings.join(' ')),
-          unplacedRows(h, device, model, locked, change, setError))
-      }
+    function doradoPreview(h, device, model, disabled, change, setError) {
+      return h('div', { className: 'md-column' },
+        scanResult(h, device),
+        unplacedRows(h, device, model, disabled, change, setError))
     }
 
-    return { discoveryCss, arrayInventory, scanSummary, createDoradoDiscovery }
+    return { discoveryCss, arrayInventory, scanSummary, doradoPreview }
     })()
 
     const __hostDiscovery = (() => {
@@ -8636,7 +8410,6 @@ window.__ModuleLoader__.load({
     })()
 
     const __hostDiscoveryView = (() => {
-    const { hostScanSummary, manualHostPorts, scanHost } = __hostDiscovery
     const url = '/api/pangea-companion/environments'
 
     // Fetch only after an explicit action. Opening the offline device editor or
@@ -8685,72 +8458,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function createHostDiscovery(React, request) {
-      const h = React.createElement
-      return function HostDiscovery({ device, active, initialProfileId, locked, change, setCollecting, goDirect, discardDefaults }) {
-        const [show, setShow] = React.useState(Boolean(initialProfileId || device.hostDiscovery))
-        const [selected, setSelected] = React.useState(initialProfileId || '')
-        const [message, setMessage] = React.useState('')
-        const pending = React.useRef(null)
-        const { profiles, error } = useProfiles(React, request, active && show)
-        React.useEffect(() => () => pending.current?.abort(), [])
-        const button = (text, onClick, attrs) => h('button', { type: 'button', className: 'md-btn md-light', disabled: locked, onClick, ...attrs }, text)
-        if (!show) return button('通过 SSH 采集主机信息', () => setShow(true), { className: 'md-btn md-use' })
-        const hosts = profiles?.filter(p => p.kind === 'host') || []
-        const address = device.address.trim()
-        const matches = hosts.filter(p => !address || p.ip === address)
-        const saved = device.hostDiscovery?.profile
-        const current = selected || saved?.id
-        const profile = current ? hosts.find(p => p.id === current) : matches.length === 1 ? matches[0] : null
-        async function collect() {
-          if (!profile || locked || pending.current) return
-          const abort = new AbortController()
-          pending.current = abort
-          setMessage('')
-          setCollecting(true)
-          try {
-            const base = discardDefaults ? { ...device, ports: [] } : device
-            const result = await scanHost(request, base, profile, abort.signal)
-            if (abort.signal.aborted) return
-            change({ ...result.device, name: result.device.name.trim() || profile.name?.slice(0, 96) || profile.ip })
-            setMessage(result.warnings.join(' '))
-          } catch (e) {
-            if (!abort.signal.aborted) {
-              if (saved?.id === profile.id && saved.ip === profile.ip) {
-                change({ hostDiscovery: { ...device.hostDiscovery, failedAt: new Date().toISOString() } })
-              }
-              setMessage(e.message)
-            }
-          } finally {
-            pending.current = null
-            setCollecting(false)
-          }
-        }
-        return h('section', { className: 'md-column md-host-scan', 'aria-label': '主机信息采集' },
-          h('label', { className: 'md-field' }, '主机直连配置',
-            h('select', { disabled: locked || !hosts.length, value: profile?.id || '', 'aria-label': '主机直连配置',
-              onChange: e => { setSelected(e.target.value); setMessage('') } },
-              h('option', { value: '', disabled: true }, !profiles && !error ? '正在读取连接…' : hosts.length ? '请选择连接' : '暂无主机连接'),
-              hosts.map(p => h('option', { value: p.id, key: p.id }, p.label)))),
-          h('div', { className: 'md-row' },
-            pending.current ? button('取消采集', () => pending.current?.abort(), { disabled: false }) :
-              button(device.hostDiscovery ? '重新采集主机信息' : '采集主机信息', collect, { disabled: locked || !profile, className: 'md-btn md-use' }),
-            goDirect && button('直连配置', goDirect)),
-          device.hostDiscovery && h('div', { className: 'md-muted md-scan-log' },
-            h('span', null, device.hostDiscovery.failedAt ? '采集失败 · 端口状态未知' : hostScanSummary(device)),
-            h('time', { dateTime: device.hostDiscovery.collectedAt }, '上次采集 · ' +
-              new Date(device.hostDiscovery.collectedAt).toLocaleString('zh-CN', { hour12: false })),
-            button('转为手动端口', () => {
-              change({ ports: manualHostPorts(device.ports), hostDiscovery: undefined })
-              setMessage('')
-              setShow(false)
-            }, { title: '保留端口、名称和接线，清除主机采集状态与绑定' })),
-          pending.current && h('div', { className: 'md-muted', role: 'status' }, '正在读取机型、卡件和网口…'),
-          (error || message) && h('div', { className: 'md-scan-warn', role: 'alert' }, error || message))
-      }
-    }
-
-    return { createProfileImport, createHostDiscovery }
+    return { createProfileImport }
     })()
 
     const __hostPanelStyle = (() => {
@@ -9612,23 +9320,298 @@ window.__ModuleLoader__.load({
     return { socketKey, wireHistoryKey, wireRecord, sameSocket, otherSocket, touches, cableStates, cableStatus, wireNumber, wireIndex, connectionError, missingConnections, planDeviceRemoval, deviceRemovalMessage, jackRows, pendingPortLabels, deviceRows, boardRows, cableRoutes }
     })()
 
+    const __deviceConnection = (() => {
+    const url = '/api/pangea-companion/environments'
+    const css = `
+      .mt-devices .dc-editor { display:grid; gap:10px; min-width:0; container:connection / inline-size }
+      .dc-editor .dc-row { display:grid; min-width:0; gap:10px; border-top:1px solid #dce5ed; padding-top:12px }
+      .dc-editor .dc-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+      .dc-editor .dc-wide,.dc-editor .dc-check { grid-column:1/-1 }
+      .dc-editor .dc-check { display:flex; gap:7px; align-items:center; font-size:13px }
+      .dc-editor .dc-mode { display:flex; gap:3px; padding:3px; border-radius:8px; background:#edf2f6 }
+      .dc-editor .dc-mode .md-btn { flex:1; border:0; background:transparent; white-space:normal }
+      .dc-editor .dc-mode .md-btn[aria-pressed=true] { background:white; color:#066f6b; box-shadow:0 1px 4px #142e481c }
+      .dc-editor details { padding:9px 12px; background:#f4f7fa; border-radius:8px; color:#334e64; font-size:13px }
+      .dc-editor summary { cursor:pointer; font-weight:600 }
+      .dc-editor details .dc-grid { margin-top:8px }
+      .dc-editor .dc-note { color:#875210; font-size:12px; line-height:1.6 }
+      .dc-editor .dc-ok { color:#09654d; font-size:13px }
+      @container connection (max-width:340px) { .dc-editor .dc-grid { grid-template-columns:minmax(0,1fr) } }
+    `
+
+    function startingIds(device, initialProfileId) {
+      if (initialProfileId) return [initialProfileId]
+      if (device.connectionIds) return device.connectionIds
+      const scan = device.hostDiscovery || device.discovery || device.switchDiscovery
+      return (scan?.profiles || [scan?.profile]).filter(p => p?.id).map(p => p.id)
+    }
+
+    function newRow(device, first = true) {
+      const id = (device.kind === 'switch' ? 'sw-' : 'env-') + globalThis.crypto.randomUUID()
+      return { id, create: true, name: '', endpoint: {
+        ip: first ? device.address || '' : '', port: 22, username: '', auth_kind: 'password',
+      } }
+    }
+
+    // Only copy displayable fields. Existing credentials remain in their original
+    // store and never enter the editor, even when reusing an old two-role record.
+    function connectionList(data, kind) {
+      const list = kind === 'switch' ? data.profiles : data.environments
+      if (!Array.isArray(list)) throw new Error('连接列表格式有误')
+      return list.filter(item => item[kind]?.ip && !item[kind].legacy_alias).map(item => {
+        const endpoint = item[kind]
+        const { ip, port = 22, username = '', auth_kind = 'password', key_path = '', has_password,
+          has_passphrase, device_series, default_workdir, default_process, default_log_paths,
+          protected: protection, test_resources, probe_tools } = endpoint
+        return { id: item.id, name: item.name, updated_at: item.updated_at, paired: !!(item.host && item.array),
+          firmware_version: item.firmware_version, endpoint: {
+            ip, port, username, auth_kind, key_path, has_password, has_passphrase, device_series, default_workdir,
+            default_process, default_log_paths, protected: protection, test_resources, probe_tools,
+          } }
+      })
+    }
+
+    const listOf = value => (Array.isArray(value) ? value : (value || '').split(/[,，\n]/)).map(s => s.trim()).filter(Boolean)
+    const inputText = value => Array.isArray(value) ? value.join(', ') : value ?? ''
+    const protectionFields = { mgmt_ips: '受保护管理 IP', mgmt_nics: '受保护管理网口', boot_disks: '系统盘' }
+    const resourceFields = { port_slots: '可用槽位或逻辑端口', data_ips: '测试业务 IP', data_nics: '测试网口',
+      block_devices: '测试块设备', processes: '测试进程', paths: '测试路径' }
+
+    function settings(ep, kind) {
+      if (kind === 'switch') return {}
+      const normalize = (object, fields, flag) => ({
+        ...Object.fromEntries(Object.keys(fields).map(key => [key, listOf(object[key])])),
+        [flag]: object[flag] === true,
+      })
+      return {
+        ...(ep.device_series && { device_series: ep.device_series }),
+        ...(kind === 'host' ? { default_workdir: ep.default_workdir?.trim() || '' }
+          : { default_process: ep.default_process?.trim() || '', default_log_paths: listOf(ep.default_log_paths) }),
+        probe_tools: listOf(ep.probe_tools),
+        ...(ep.protected && { protected: normalize(ep.protected, protectionFields, 'strict_isolation') }),
+        ...(ep.test_resources && { test_resources: normalize(ep.test_resources, resourceFields, 'allow_reboot') }),
+      }
+    }
+
+    function resolveRow(row, saved, kind) {
+      const form = row.endpoint ? row : saved
+      if (!form) return { id: row.id, error: '原连接不可用，请重新选择或新建连接。' }
+      const ep = form.endpoint
+      const ip = ep.ip.trim(), username = ep.username.trim(), port = Number(ep.port)
+      const name = form.name.trim() || (row.create ? ip : '')
+      const original = saved?.endpoint
+      const moved = !!original && (original.ip !== ip || Number(original.port) !== port)
+      const same = !moved && original && original.username === username
+      const keepPassword = same && original.auth_kind === 'password' && original.has_password
+      const key = ep.auth_kind === 'key'
+      const keepPassphrase = same && original.auth_kind === 'key' && ep.key_path?.trim() === original.key_path && original.has_passphrase
+      let error = ''
+      if (!ip || /[\s/@?#\\]/.test(ip)) error = '请填写管理 IP 或主机名。'
+      else if (!Number.isInteger(port) || port < 1 || port > 65535) error = 'SSH 端口应在 1 到 65535 之间。'
+      else if (!name) error = '请填写连接名称。'
+      else if (!username) error = '请填写用户名。'
+      else if (key && !ep.key_path?.trim()) error = '请填写私钥路径。'
+      else if (!key && row.endpoint && !ep.password && !keepPassword) error = '请填写 SSH 密码。'
+      const profile = { id: row.id, name, ip }
+      if (!row.endpoint) return { id: row.id, profile, form, error, keepPassword, keepPassphrase }
+      const endpoint = { ip, port, username, auth_kind: ep.auth_kind,
+        ...(key ? { key_path: ep.key_path?.trim() || '', ...(ep.passphrase && { passphrase: ep.passphrase }),
+          ...(original?.has_passphrase && !keepPassphrase && { keep_passphrase: false }) }
+          : ep.password ? { password: ep.password } : {}),
+        ...(!moved && settings(ep, kind)) }
+      const draft = { kind, id: row.id, name, endpoint, create: !!row.create,
+        ...(form.updated_at && { updated_at: form.updated_at }),
+        ...(!moved && kind === 'array' && form.firmware_version !== undefined && { firmware_version: form.firmware_version.trim() }) }
+      return { id: row.id, profile, form, draft, error, keepPassword, keepPassphrase, moved }
+    }
+
+    // The parent owns the save action. The device receives only connectionIds.
+    // Drafts are transient siblings of the device at test, scan and save time.
+    function createDeviceConnection(React, request) {
+      const h = React.createElement
+      return function DeviceConnection({ device, value, onChange, disabled, initialProfileId, active = true }) {
+        const kind = device.kind
+        const array = kind === 'array'
+        const [editor, setEditor] = React.useState(() => {
+          const ids = value?.connectionIds || startingIds(device, initialProfileId)
+          const rows = ids.map(id => value?.connectionDrafts?.find(d => d.id === id) || { id })
+          return { rows, revision: value?.revision || 0 }
+        })
+        const [catalog, setCatalog] = React.useState(null)
+        const [testing, setTesting] = React.useState('')
+        const [results, setResults] = React.useState({})
+        const pending = React.useRef(null)
+        const { rows, revision } = editor
+        const collect = rows.length > 0
+        const locked = disabled || !!testing
+        React.useEffect(() => {
+          if (!active || !collect || catalog) return
+          const controller = new AbortController()
+          const path = url + (kind === 'switch' ? '?switch_profiles=1' : '')
+          request(path, { signal: controller.signal }).then(data => {
+            if (!controller.signal.aborted) setCatalog({ list: connectionList(data, kind) })
+          }).catch(() => {
+            if (!controller.signal.aborted) setCatalog({ error: '无法读取已有连接，可重试或新建连接。' })
+          })
+          return () => controller.abort()
+        }, [kind, active, collect, catalog])
+        React.useEffect(() => {
+          if (!active) setTesting('')
+          return () => { pending.current?.abort(); pending.current = null }
+        }, [active, kind])
+        const entries = React.useMemo(() => rows.map(row =>
+          resolveRow(row, catalog?.list?.find(p => p.id === row.id), kind)), [rows, catalog, kind])
+        const issue = item => !item.form && !catalog ? '正在读取已有连接…' : item.error
+        React.useEffect(() => {
+          const invalid = entries.find(entry => issue(entry))
+          const error = invalid ? issue(invalid) : ''
+          onChange({ mode: collect ? 'collect' : 'manual', connectionIds: rows.map(row => row.id),
+            connectionDrafts: entries.flatMap(entry => entry.draft || []),
+            profiles: entries.flatMap(entry => entry.profile || []), dirty: revision > 0, revision, error, testing: !!testing })
+        }, [entries, testing])
+
+        function change(next, changedId) {
+          setResults(previous => Object.fromEntries(Object.entries(previous)
+            .filter(([id]) => id !== changedId && next.some(r => r.id === id))))
+          setEditor({ rows: next, revision: revision + 1 })
+        }
+        function mode(auto) {
+          if (auto === collect) return
+          const ids = startingIds(device, initialProfileId)
+          change(!auto ? [] : ids.length ? ids.map(id => ({ id })) : [newRow(device)])
+        }
+        async function test(item) {
+          if (locked || item.error || pending.current) return
+          const controller = new AbortController()
+          pending.current = controller
+          setTesting(item.id)
+          let ok = false
+          try {
+            const reply = await request(url, { method: 'POST', signal: controller.signal,
+              body: JSON.stringify({ action: 'test_device_connection', kind, id: item.id,
+                connectionDrafts: item.draft ? [item.draft] : [] }) })
+            ok = reply?.status === 'ok' && reply.result?.connected === true
+          } catch {
+            // A remote SSH error can echo user input. Never render raw output here.
+          } finally {
+            if (pending.current === controller) {
+              pending.current = null
+              setTesting('')
+              setResults(previous => ({ ...previous, [item.id]: ok }))
+            }
+          }
+        }
+        const button = (label, onClick, attrs = {}) => h('button', {
+          type: 'button', className: 'md-btn', 'aria-label': label, disabled: locked, onClick, ...attrs,
+        }, label)
+        function rowView(item, index) {
+          const { id, form } = item
+          const suffix = array ? ' ' + (index + 1) : ''
+          const ep = form?.endpoint
+          const edit = next => change(rows.map((row, i) => i === index ? next : row), id)
+          const set = patch => edit({ ...form, ...patch })
+          const update = (key, next) => {
+            const clear = ['ip', 'username', 'port', 'auth_kind', 'key_path'].includes(key)
+            set({ endpoint: { ...ep, ...(clear && { password: '', passphrase: '' }), [key]: next } })
+          }
+          const field = (label, content, wide = false) => h('label', { key: label, className: 'md-field' + (wide ? ' dc-wide' : '') }, label, content)
+          const input = (label, key, options = {}, object = '') => {
+            const record = object ? ep[object] || {} : ep
+            return field(label, h('input', { 'aria-label': label + suffix, disabled: locked, autoComplete: 'off',
+              value: inputText(record[key]), onChange: e => object ? update(object, { ...record, [key]: e.target.value })
+                : update(key, e.target.value), ...options }))
+          }
+          const flag = (label, object, key) => h('label', { className: 'dc-check' }, h('input', {
+            type: 'checkbox', checked: !!ep[object]?.[key], disabled: locked, 'aria-label': label + suffix,
+            onChange: e => update(object, { ...ep[object], [key]: e.target.checked }),
+          }), label)
+          function verification() {
+            return h('details', null, h('summary', null, '核验设置'),
+              h('div', { className: 'dc-grid' },
+                h('small', { className: 'md-muted dc-wide' }, '多个条目用逗号分隔。请先核对管理口、系统盘和允许使用的测试资源。'),
+                array ? h(React.Fragment, null,
+                  input('阵列固件版本', 'firmware_version', { value: form.firmware_version || '', onChange: e => set({ firmware_version: e.target.value }) }),
+                  input('默认进程', 'default_process'), input('日志路径', 'default_log_paths'))
+                  : input('默认工作目录', 'default_workdir'),
+                input('附加探测工具', 'probe_tools'),
+                h('strong', { className: 'dc-wide' }, '管理口与系统盘保护'),
+                Object.entries(protectionFields).map(([key, label]) => input(label, key, {}, 'protected')),
+                flag('严格隔离，仅允许使用指定的测试资源', 'protected', 'strict_isolation'),
+                h('strong', { className: 'dc-wide' }, '可测试资源'),
+                Object.entries(resourceFields).map(([key, label]) => input(label, key, {}, 'test_resources')),
+                flag('允许核验重启设备（会中断业务）', 'test_resources', 'allow_reboot')))
+          }
+          const current = catalog?.list?.find(p => p.id === id)
+          const secret = { type: 'password', autoComplete: 'new-password' }
+          return h('div', { className: 'dc-row', key: id, 'data-connection-row': index + 1 },
+            h('div', { className: 'md-row md-between' }, h('strong', null, array ? '控制器连接' + suffix : '管理连接'),
+              array && rows.length > 1 && button('移除', () => change(rows.filter(row => row.id !== id)), { 'aria-label': '移除连接' + suffix })),
+            field('选择连接', h('select', { 'aria-label': '选择连接' + suffix, value: form?.create ? '' : id, disabled: locked,
+              onChange: e => edit(e.target.value ? { id: e.target.value } : newRow(device, index === 0)) },
+            h('option', { value: '' }, '新建连接'),
+            !form?.create && !current && h('option', { value: id, disabled: true }, catalog ? '原连接不可用' : '正在读取…'),
+            catalog?.list?.map(p => h('option', { value: p.id, key: p.id, disabled: p.id !== id && rows.some(row => row.id === p.id) },
+              [p.name, p.endpoint.username + '@' + p.endpoint.ip, 'SSH ' + p.endpoint.port].join(' · '))))),
+            form && h(React.Fragment, null,
+              form.paired && h('small', { className: 'dc-note' }, '原组合共用连接名称。此处仅修改当前设备角色，复用此连接的任务也会受影响。'),
+              h('div', { className: 'dc-grid' },
+                input('连接名称', 'name', { value: form.name, placeholder: form.create ? '默认使用管理地址' : '请填写连接名称', disabled: locked || form.paired,
+                  onChange: e => set({ name: e.target.value }) }),
+                input('管理地址', 'ip', { placeholder: 'IP 或主机名' }),
+                input('SSH 端口', 'port', { type: 'number', min: 1, max: 65535 }),
+                input('用户名', 'username'),
+                field('认证方式', h('select', { 'aria-label': '认证方式' + suffix, value: ep.auth_kind, disabled: locked,
+                  onChange: e => update('auth_kind', e.target.value) }, h('option', { value: 'password' }, '密码'), h('option', { value: 'key' }, '私钥文件'))),
+                ep.auth_kind === 'key' ? h(React.Fragment, null, input('私钥路径', 'key_path'),
+                  input('私钥口令', 'passphrase', { ...secret, placeholder: item.keepPassphrase ? '留空保留原口令' : '可选' }))
+                  : input('SSH 密码', 'password', { ...secret, placeholder: item.keepPassword ? '留空保留已保存的密码' : '请输入密码' })),
+              kind !== 'switch' && (item.moved
+                ? h('small', { className: 'dc-note' }, '更换管理地址或 SSH 端口会清除原目标的核验设置与组合参数。建议新建连接保留原记录，或保存后重新配置。')
+                : verification())),
+            h('div', { className: 'md-row' },
+              testing === id ? button('停止测试', () => {
+                pending.current?.abort(); pending.current = null; setTesting('')
+              }, { disabled: false }) : button('测试连接', () => test(item), { 'aria-label': '测试连接' + suffix, disabled: locked || !!item.error }),
+              !!issue(item) && h('small', { className: 'md-muted' }, issue(item)),
+              !testing && Object.hasOwn(results, id) && h('span', { role: 'status', className: results[id] ? 'dc-ok' : 'dc-note' },
+                results[id] ? 'SSH 连接成功' : '连接失败，请核对地址、端口与登录凭据后重试。'),
+              current && item.draft && button('撤销修改', () => edit({ id }), { className: 'md-btn md-light', 'aria-label': '撤销修改' + suffix })))
+        }
+        return h('section', { className: 'md-card dc-editor', 'data-testid': 'device-connection', 'aria-label': '设备连接' },
+          h('style', null, css),
+          h('div', { className: 'dc-mode' }, button('手动建档', () => mode(false), { 'aria-pressed': !collect }),
+            button('SSH 自动采集', () => mode(true), { 'aria-pressed': collect })),
+          !collect ? h('small', { className: 'md-muted' }, '无需登录。选择 SSH 自动采集可填写用户名和密码，或复用已有连接。') :
+            h(React.Fragment, null,
+              h('small', { className: 'md-muted' }, '连接随设备一起保存。测试仅验证 SSH 登录。' + (array ? '每控一条，实际登录控以采集结果为准。' : '')),
+              catalog?.error && h('div', { className: 'md-row' }, h('small', { className: 'dc-note' }, catalog.error), button('重试', () => setCatalog(null))),
+              entries.map(rowView),
+              rows.some(r => r.endpoint) && h('small', { className: 'md-muted' }, '切换到手动建档将放弃未保存的连接修改。'),
+              array && button('添加控制器连接', () => change([...rows, newRow(device, false)]), { disabled: locked || rows.length >= 4 })))
+      }
+    }
+
+    return { createDeviceConnection }
+    })()
+
     const __manualDevices = (() => {
-    const { createPeerEditor, createSwitchDiscovery, switchEditorCss } = __switchDiscoveryView
-    const { manualSwitchPorts, physicalMac } = __switchDiscovery
+    const { createDeviceConnection } = __deviceConnection
+    const { createPeerEditor, createSwitchPreview, switchEditorCss } = __switchDiscoveryView
+    const { manualSwitchPorts, physicalMac, scanSwitch } = __switchDiscovery
     const { createHostHardware, hostHardwareStyle } = __hostHardware
     const { hasHostPanel, hostModelOptions, hostProfile } = __hostPanel
     const { hostPanelStyle } = __hostPanelStyle
     const { locatorStyle } = __hostLocate
-    const { hostInterfaceText, hostScanSummary, manualHostPorts } = __hostDiscovery
-    const { createHostDiscovery, createProfileImport } = __hostDiscoveryView
+    const { hostInterfaceText, hostScanSummary, manualHostPorts, scanHost } = __hostDiscovery
+    const { createProfileImport } = __hostDiscoveryView
     const { verificationDeviceArt } = __verificationDeviceArt
     const { deskIcon } = __verificationWorkspaceUi
     const { deviceSlots } = __manualSlots
     const { deviceRemovalMessage, planDeviceRemoval } = __manualWiring
     const { doradoModels, doradoProfile } = __doradoCatalog
     const { createDoradoEditor, displayPortLink, doradoEditorCss, fitDorado } = __doradoEditor
-    const { observedLink } = __doradoDiscovery
-    const { arrayInventory, createDoradoDiscovery, discoveryCss, scanSummary } = __doradoDiscoveryView
+    const { observedLink, scanDorado } = __doradoDiscovery
+    const { arrayInventory, doradoPreview, discoveryCss, scanSummary } = __doradoDiscoveryView
     const kinds = { host: '主机', array: '阵列', switch: '交换机' }
     const legacyHostModels = { '2288H': 'FusionServer Pro', TaiShan: 'TaiShan', DP: 'DP' }
     function hostTitle(device) {
@@ -9645,6 +9628,27 @@ window.__ModuleLoader__.load({
       host: { model: 'auto', prefix: 'eth', start: '0' },
       array: { model: 'OceanStor', prefix: 'A.IOM0.P', start: '0' },
       switch: { model: '', prefix: '', start: '01' },
+    }
+    const discoveryField = { host: 'hostDiscovery', array: 'discovery', switch: 'switchDiscovery' }
+    const scanLabels = { host: '采集主机信息', array: '采集卡件和端口', switch: '采集端口' }
+
+    function manualInventory(draft) {
+      const device = { ...draft, connectionIds: [] }
+      delete device[discoveryField[device.kind]]
+      if (device.kind === 'host') device.ports = manualHostPorts(device.ports)
+      if (device.kind === 'switch') device.ports = manualSwitchPorts(device.ports)
+      if (device.kind === 'array') {
+        device.slots = device.slots.map(({ observed, ...slot }) => ({
+          ...slot, type: slot.portIds.length ? (slot.type || '').slice(0, 64) : '',
+        }))
+        device.ports = device.ports.map(({ observed, ...p }) => observed ? { ...p, link: 'unknown' } : p)
+      }
+      return device
+    }
+
+    function sameSources(scan, profiles) {
+      const sources = scan?.profiles || (scan?.profile ? [scan.profile] : [])
+      return sources.length === profiles.length && sources.every(p => profiles.some(v => v.id === p.id && v.ip === p.ip))
     }
 
     // Keep inventory and wiring separate. A spare Down socket is normal, and a
@@ -9740,7 +9744,7 @@ window.__ModuleLoader__.load({
       if (!device.name) return '请填写设备名称'
       if (devices.some(item => item.id !== device.id && keyOf(item.name) === keyOf(device.name))) return '设备名称已存在，请换一个名称'
       if (/[\s/\\@?#]/.test(device.address)) return '管理地址只填写 IP 或主机名，请去掉账号、路径和空格'
-      if (!device.ports.length && !doradoProfile(device) && !device.hostDiscovery?.cards?.length) return device.kind === 'array' ? '请选择阵列机型或添加端口' : '请至少保留一个端口'
+      if (!device.ports.length && !device.connectionIds?.length && !doradoProfile(device) && !device.hostDiscovery?.cards?.length) return device.kind === 'array' ? '请选择阵列机型或添加端口' : '请至少保留一个端口'
       const names = new Set()
       for (const [index, port] of device.ports.entries()) {
         if (port.peerMac && !physicalMac(port.peerMac)) return '请检查 ' + port.name + ' 的物理 MAC 地址'
@@ -9936,11 +9940,10 @@ window.__ModuleLoader__.load({
       const h = React.createElement
       const DoradoEditor = createDoradoEditor(React)
       const HostHardware = createHostHardware(React)
-      const SwitchDiscovery = request && createSwitchDiscovery(React, request)
+      const DeviceConnection = request && createDeviceConnection(React, request)
+      const SwitchPreview = createSwitchPreview(React)
       const PeerEditor = createPeerEditor(React)
       const ProfileImport = request && createProfileImport(React, request)
-      const HostDiscovery = request && createHostDiscovery(React, request)
-      const Discovery = request && createDoradoDiscovery(React, request)
       const button = (label, onClick, cls = '', attrs = {}) =>
         h('button', { type: 'button', className: 'md-btn ' + cls, onClick, ...attrs }, label)
       const iconLabel = (icon, text) => h(React.Fragment, null, deskIcon(h, icon, 15), text)
@@ -9966,16 +9969,30 @@ window.__ModuleLoader__.load({
         const [slotForm, setSlotForm] = React.useState(null)
         const [error, setError] = React.useState('')
         const [pending, setPending] = React.useState(false)
-        const [needsScan, setNeedsScan] = React.useState(false)
+        const [connection, setConnection] = React.useState(null)
+        const [preview, setPreview] = React.useState(null)
         const [collecting, setCollecting] = React.useState(false)
+        const scanTask = React.useRef(null)
         const saving = React.useRef(false)
         const page = React.useRef(null)
         const ports = React.useRef(null)
         const revealEnd = React.useRef(false)
         const sent = React.useRef(null)
         const handledEdit = React.useRef(null)
-        const locked = pending || busy || collecting
+        const locked = pending || busy || collecting || !!connection?.testing
         const existing = draft && devices.find(d => d.id === draft.id)
+        const automatic = connection?.mode === 'collect'
+        const scan = draft?.[discoveryField[draft?.kind]]
+        const sources = connection?.profiles || []
+        const selectedAddress = sources.find(p => p.ip === draft?.address)?.ip || sources[0]?.ip
+        const invalid = automatic && (connection.error || !sources.length)
+        const needsScan = automatic && scan && (!sameSources(scan, sources) ||
+          ((connection.connectionDrafts.length || preview?.usedDrafts) && preview?.revision !== connection.revision))
+        // Drop only the untouched template on the first SSH inventory. Previously
+        // saved IDs, hand-edited ports and manual corrections must survive.
+        const discardDefaults = automatic && !existing && !scan && draft.kind !== 'array' && !draft.slots.length &&
+          draft.ports.length === 4 && draft.ports.every((p, i) => p.name === (draft.kind === 'host' ? 'eth' + i : '0' + (i + 1)) &&
+            p.link === 'unknown' && !p.hostPlacement && !p.peerMac && !p.peerPortId)
         const profile = doradoProfile(draft)
         const choosing = draft?.kind === 'array' && !draft.ports.length && !draft.slots.length && !draft.model
         const slots = draft?.slots || []
@@ -10005,6 +10022,8 @@ window.__ModuleLoader__.load({
           setFromNetwork(include)
           setImporting(false)
           setInitialProfileId(profileId)
+          setConnection(null)
+          setPreview(null)
           setCustomCard(null)
           setDraft(value ? { ...value, slots: deviceSlots(value) } : null)
           selectSlot(null)
@@ -10020,10 +10039,8 @@ window.__ModuleLoader__.load({
           // collection set, including the primary management connection.
           const matches = p => p?.id === profile.id && p.ip === profile.ip
           const bound = devices.find(d => d.kind === profile.kind &&
-            (matches(d.hostDiscovery?.profile) || d.discovery?.profiles.some(matches)))
+            (d.connectionIds?.includes(profile.id) || matches(d.hostDiscovery?.profile) || d.discovery?.profiles.some(matches)))
           if (bound) return open(bound)
-          const unbound = devices.filter(d => d.kind === profile.kind && d.address === profile.ip && !d.hostDiscovery && !d.discovery)
-          if (unbound.length === 1) return open(unbound[0], profile.id)
           const next = newDevice(profile.kind)
           const base = profile.name?.trim().slice(0, 84) || profile.ip.slice(0, 84)
           const names = new Set(devices.map(d => keyOf(d.name)))
@@ -10047,6 +10064,7 @@ window.__ModuleLoader__.load({
           }
         }, [editRequest, devices, locked])
         React.useEffect(() => { onDirtyChange?.(editing) }, [editing, onDirtyChange])
+        React.useEffect(() => () => scanTask.current?.abort(), [])
         React.useLayoutEffect(() => {
           if (revealEnd.current && ports.current) ports.current.scrollTop = ports.current.scrollHeight
           revealEnd.current = false
@@ -10058,14 +10076,82 @@ window.__ModuleLoader__.load({
           setStateFilter('')
         }
 
-        async function persist(next, includeId) {
+        const connectionChanged = React.useCallback(value => {
+          setConnection(value)
+          setError('')
+          if (value.mode === 'manual') {
+            setPreview(null)
+            setDraft(d => d?.[discoveryField[d.kind]] || d?.connectionIds?.length ? manualInventory(d) : d)
+          }
+        }, [])
+
+        async function collect() {
+          if (scanTask.current || locked || !automatic || invalid || (draft.kind === 'array' && !profile)) return
+          const task = new AbortController()
+          scanTask.current = task
+          setCollecting(true)
+          setError('')
+          // Pending secrets travel only to the collection endpoint and the final
+          // save. Keep them out of inventories, snapshots and progress payloads.
+          const { connectionDrafts, revision } = connection
+          const previewRequest = (url, options) => request(url, !connectionDrafts.length ? options : {
+            ...options, body: JSON.stringify({ ...JSON.parse(options.body), connectionDrafts }),
+          })
+          const profiles = sources.map(({ id, ip }) => ({ id, ip }))
+          const device = { ...draft, address: selectedAddress, ports: discardDefaults ? [] : draft.ports }
+          try {
+            const result = draft.kind === 'array' ? await scanDorado(previewRequest, device, profiles, task.signal)
+              : draft.kind === 'host' ? await scanHost(previewRequest, device, profiles[0], task.signal)
+                : await scanSwitch(previewRequest, device, profiles[0], task.signal)
+            if (task.signal.aborted) return
+            setDraft({ ...result.device, name: draft.name.trim() || sources[0].name?.slice(0, 96) || profiles[0].ip })
+            setPreview({ revision, usedDrafts: !!connectionDrafts.length, warnings: result.warnings })
+            setRange(null)
+            selectSlot(null)
+          } catch (e) {
+            if (task.signal.aborted) return
+            if (scan && sameSources(scan, profiles)) {
+              setDraft({ ...draft, [discoveryField[draft.kind]]: { ...scan, failedAt: new Date().toISOString() } })
+            }
+            setError(e.message + (scan ? ' 已保留上次采集记录。' : ''))
+          } finally {
+            scanTask.current = null
+            setCollecting(false)
+          }
+        }
+
+        function collectionPanel() {
+          const needsModel = draft.kind === 'array' && !profile
+          const updated = preview?.revision === connection.revision && !scan?.failedAt
+          const warnings = updated && preview?.warnings
+          return h('section', { className: 'md-card md-scan', 'aria-label': '采集预览' },
+            h('div', { className: 'md-row md-between' }, h('h4', null, '采集预览'),
+              scan && h('time', { className: 'md-muted', dateTime: scan.collectedAt },
+                '上次成功 · ' + new Date(scan.collectedAt).toLocaleString('zh-CN'))),
+            h('div', { className: 'md-row' },
+              collecting ? button('取消采集', () => scanTask.current?.abort(), 'md-light') :
+                button((scan ? '重新' : '') + scanLabels[draft.kind], collect, 'md-primary', {
+                  disabled: locked || !!invalid || needsModel || !!customCard || !!slotForm, 'data-testid': 'device-collect',
+                }),
+              h('span', { className: 'md-muted', role: 'status' }, collecting ? '正在读取设备信息…' :
+                needsModel ? '请先选择支持采集的阵列机型，也可以先保存管理连接。' :
+                !scan ? '尚未采集，可以先保存管理连接。' :
+                updated ? '采集成功，保存设备后同步到组网。' : '采集只读取设备信息。')),
+            needsScan && h('div', { className: 'md-scan-warn' }, '连接已变更，下方为原采集记录。请重新采集后保存，或切换到手动建档。'),
+            scan && draft.kind === 'array' && profile && doradoPreview(h, draft, profile, locked, change, setError),
+            scan && draft.kind === 'host' && h('div', { className: scan.failedAt ? 'md-scan-warn' : 'md-scan-result' },
+              scan.failedAt ? '采集失败 · 端口状态未知' : hostScanSummary(draft)),
+            !!warnings?.length && draft.kind !== 'switch' && h('div', { className: 'md-scan-warn' }, warnings.join(' ')))
+        }
+
+        async function persist(next, includeId, drafts = []) {
           if (locked || saving.current) return
           saving.current = true
           setPending(true)
           setError('')
           try {
-            if (includeId) await onSaveAndInclude(next, includeId)
-            else await onSave(next)
+            if (includeId) await onSaveAndInclude(next, includeId, drafts)
+            else await onSave(next, drafts)
             if (draft) clearFilters()
             open(null)
           } catch (e) {
@@ -10096,15 +10182,19 @@ window.__ModuleLoader__.load({
 
         function submit(e, include = false) {
           e.preventDefault()
-          if (needsScan) return setError('请先采集交换机端口或切换到手动维护')
+          if (locked) return
+          if (invalid) return setError(connection.error || '请填写或选择管理连接')
+          if (needsScan) return setError('管理连接已变更，请重新采集或切换到手动建档')
           if (customCard) return setError('请先应用或取消自定义卡件')
           if (slotForm) return applySlot()
-          const device = { ...draft, name: draft.name.trim(), model: draft.model.trim(), address: draft.address.trim(),
-            ports: draft.ports.map(port => ({ ...port, name: port.name.trim() })) }
+          const device = { ...draft, name: draft.name.trim(), model: draft.model.trim(),
+            ...(connection && { connectionIds: automatic ? connection.connectionIds : [] }),
+            address: automatic ? selectedAddress : draft.address.trim(),
+            ports: discardDefaults ? [] : draft.ports.map(port => ({ ...port, name: port.name.trim() })) }
           const problem = validate(device, devices)
           if (problem) return setError(problem)
           const next = existing ? devices.map(d => d.id === device.id ? device : d) : [...devices, device]
-          return persist(next, include ? device.id : null)
+          return persist(next, include ? device.id : null, automatic ? connection.connectionDrafts : [])
         }
 
         function membership(device, refs) {
@@ -10155,7 +10245,8 @@ window.__ModuleLoader__.load({
               !!issues.length && h('div', { className: 'md-status', 'data-tone': flags.failed || flags.down ? 'error' : 'warning' }, issues.join(' · ')),
               scan && Number.isFinite(time.getTime()) ? h('time', { className: 'md-muted', dateTime: scan.collectedAt,
                 title: '上次成功采集 · ' + time.toLocaleString('zh-CN') }, (flags.failed ? '上次成功' : '采集') + ' · ' + scanDate.format(time)) :
-                !scan && h('div', { className: 'md-muted' }, '手动标记 · 未采集', slots > 0 && ' · ' + cards + ' 张卡 · ' + (slots - cards) + ' 个空槽'),
+                !scan && h('div', { className: 'md-muted' }, device.connectionIds?.length ? '已绑定管理连接 · 尚未采集' : '手动标记 · 未采集',
+                  slots > 0 && ' · ' + cards + ' 张卡 · ' + (slots - cards) + ' 个空槽'),
               changes?.length > 0 && h('details', { className: 'md-changes' },
                 h('summary', null, '最近采集变化（' + changes.length + '）'),
                 h('ul', null, changes.map((row, i) => h('li', { key: i },
@@ -10188,7 +10279,9 @@ window.__ModuleLoader__.load({
           if (profile && occupied) return setError('切换设备类型前，请先拔出卡件。')
           setCustomCard(null)
           setInitialProfileId('')
-          change({ kind, model: reset.model, discovery: undefined, hostDiscovery: undefined, switchDiscovery: undefined,
+          setConnection(null)
+          setPreview(null)
+          change({ kind, model: reset.model, connectionIds: undefined, discovery: undefined, hostDiscovery: undefined, switchDiscovery: undefined,
             ...(pristine ? { ports: reset.ports, slots: reset.slots } : draft.hostDiscovery ? { ports: manualHostPorts(draft.ports).map(({ hostPlacement, ...p }) => p) } : { ports: manualSwitchPorts(draft.ports).map(({ hostPlacement, ...p }) => p) }) })
           if (pristine) selectSlot(null)
           setSlotForm(null)
@@ -10389,7 +10482,8 @@ window.__ModuleLoader__.load({
 
         function form() {
           const joining = fromNetwork && addToNetwork && onSaveAndInclude
-          const cannotSave = locked || needsScan || !!slotForm || !!customCard || choosing
+          const hasPorts = !discardDefaults && draft.ports.length > 0
+          const cannotSave = locked || !!invalid || !!needsScan || !!slotForm || !!customCard || (choosing && !automatic)
           const existingInDraft = Boolean(existing && wiringDraft?.deviceIds.includes(existing.id))
           const existingInUse = Boolean(existing && (uses(existing).length > 0 || existingInDraft))
           const existingDeleteLocked = locked || (existingInUse && !onDelete)
@@ -10399,37 +10493,31 @@ window.__ModuleLoader__.load({
           return h('form', { onSubmit: submit },
             h('div', { className: 'md-heading md-row md-between' },
               h('h3', null, existing ? '编辑设备' : '添加设备')),
-            h('div', { className: profile || choosing ? 'md-array-form' : hardware ? 'md-columns md-host-form' : 'md-columns' },
-              h('div', { className: 'md-card md-column' + (profile || choosing ? ' md-array-fields' : ' md-basic') },
-                hardware && h('div', { className: 'md-basic-title' }, deskIcon(h, 'host'), '设备信息'),
-                !profile && !choosing && !hardware && h('div', { className: 'md-stage' }, manualDeviceImage(h, draft)),
+            h('div', { className: profile || choosing || DeviceConnection ? 'md-array-form' : hardware ? 'md-columns md-host-form' : 'md-columns' },
+              h('div', { className: 'md-card md-column' + (profile || choosing || DeviceConnection ? ' md-array-fields' : ' md-basic') },
+                !DeviceConnection && hardware && h('div', { className: 'md-basic-title' }, deskIcon(h, 'host'), '设备信息'),
+                !DeviceConnection && !profile && !choosing && !hardware && h('div', { className: 'md-stage' }, manualDeviceImage(h, draft)),
                 field('设备类型', h('select', { value: draft.kind, disabled: !!existing || locked || !!customCard, 'aria-label': '设备类型',
                   onChange: e => changeKind(e.target.value) }, options(kinds))),
                 field('设备名称', input('设备名称', 'name', 96, kinds[draft.kind] + '名称')),
                 modelPicker(input),
-                field('管理地址（可选）', input('管理地址', 'address', 255, 'IP 或主机名')),
-                draft.kind === 'host' && HostDiscovery && h(HostDiscovery, { key: draft.id, device: draft, active, initialProfileId,
-                  locked: locked || !!slotForm, change, setCollecting, goDirect: onDirect,
-                  discardDefaults: !existing && !draft.hostDiscovery && !slots.length && draft.ports.length === 4 &&
-                    draft.ports.every((p, i) => p.name === 'eth' + i && p.link === 'unknown') })),
-              profile && Discovery && h(Discovery, { key: draft.id + profile.id, device: draft, model: profile, initialProfileId,
-                locked: locked || !!customCard, change, setCollecting, active, goDirect: onDirect }),
-              draft.kind === 'switch' && SwitchDiscovery ? h(SwitchDiscovery, {
-                key: draft.id, device: draft, active, change, manual: () => portPanel(), locked: locked || !!slotForm,
-                setCollecting, onMode: setNeedsScan, onScan: () => { setRange(null); selectSlot(null) },
-                discardDefaults: !existing && !draft.switchDiscovery && !slots.length && draft.ports.length === 4 &&
-                  draft.ports.every((p, i) => p.name === '0' + (i + 1) && p.link === 'unknown'),
-              }) : hardware ? h('div', { className: 'md-column' },
-                h(HostHardware, { key: draft.id, device: draft, change, locked, renderLocate, frontImage: manualDeviceImage(h, draft) }),
+                !automatic && field('管理地址（可选）', input('管理地址', 'address', 255, 'IP 或主机名'))),
+              DeviceConnection && h(DeviceConnection, { key: draft.kind + ':' + draft.id, device: draft,
+                value: connection, initialProfileId, isNew: !existing, active, disabled: locked || !!slotForm || !!customCard,
+                onChange: connectionChanged }),
+              automatic && collectionPanel(),
+              draft.switchDiscovery ? h(SwitchPreview, { key: draft.id, device: draft }) :
+              discardDefaults ? null : hardware ? h('div', { className: 'md-column' },
+                h(HostHardware, { key: draft.id, device: draft, change, locked, renderLocate: connection?.dirty || needsScan ? undefined : renderLocate, frontImage: manualDeviceImage(h, draft) }),
                 logicalInterfaces(draft.hostDiscovery?.logical),
                 h('details', { className: 'hh-more' },
                   h('summary', null, '端口清单与手动添加'), portPanel(true))) :
               choosing ? h('div', { className: 'md-card md-empty' },
                 manualDeviceImage(h, draft), h('h4', null, '选择机型后显示实际槽位'),
-                h('span', { className: 'md-muted' }, '选择阵列直连配置自动采集，也可以手动装卡。')) :
+                h('span', { className: 'md-muted' }, '可通过 SSH 自动采集，也可以手动装卡。')) :
                 profile ? h(DoradoEditor, { key: profile.id, model: profile, draft, reserved, locked, change, makeId: id, networks: references, devices,
                   custom: customCard, setCustom: setCustomCard, setError }) : portPanel()),
-            draft.kind !== 'switch' && draft.ports.length > 0 && h(PeerEditor, { device: draft, locked, change }),
+            draft.kind !== 'switch' && !discardDefaults && draft.ports.length > 0 && h(PeerEditor, { device: draft, locked, change }),
             h('div', { className: 'md-form-bottom' },
               existing && confirm === existing.id ? h(React.Fragment, null,
                 error && h('div', { role: 'alert', className: 'md-alert' }, error),
@@ -10445,8 +10533,8 @@ window.__ModuleLoader__.load({
                   h('button', { type: 'submit', className: 'md-btn' + (joining ? '' : ' md-primary'), disabled: cannotSave,
                     'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备'),
                   joining && button('保存并加入「' + addToNetwork + '」', e => submit(e, true), 'md-primary md-join', {
-                    disabled: cannotSave || !draft.ports.length, 'data-testid': 'mt-device-join',
-                    title: draft.ports.length ? '返回组网草稿，接线后保存组网' : '请先在设备中插入卡件',
+                    disabled: cannotSave || !hasPorts, 'data-testid': 'mt-device-join',
+                    title: hasPorts ? '返回组网草稿，接线后保存组网' : '请先采集或添加端口',
                   }))))
         }
 
@@ -16072,7 +16160,7 @@ window.__ModuleLoader__.load({
           }
         }, [visible, Boolean(snapshot)])
 
-        async function persist(nextDevices, nextNetworks) {
+        async function persist(nextDevices, nextNetworks, connectionDrafts) {
           if (inflight.current || !snapshot) throw new Error('上次操作还没结束，请稍后再试。')
           inflight.current = 'write'
           setBusy(true)
@@ -16080,6 +16168,7 @@ window.__ModuleLoader__.load({
           try {
             const data = checkSnapshot(await request(api, { method: 'POST', body: JSON.stringify({
               revision: snapshot.revision, devices: nextDevices, networks: nextNetworks,
+              ...(connectionDrafts?.length && { connectionDrafts }),
             }) }))
             setSnapshot(data)
             return data
@@ -16131,7 +16220,7 @@ window.__ModuleLoader__.load({
             confirm('重新读取会放弃设备和组网的未保存修改。', '放弃并刷新', load)
           } else void load()
         }
-        async function saveDevices(next) {
+        async function saveDevices(next, connectionDrafts) {
           const byId = new Map(next.map(d => [d.id, portIdentity(d)]))
           const was = new Map(devices.map(d => [d.id, portIdentity(d)]))
           const same = end => byId.get(end.deviceId)?.get(end.portId) === was.get(end.deviceId)?.get(end.portId)
@@ -16139,7 +16228,7 @@ window.__ModuleLoader__.load({
             n.links.every(({ a, b }) => same(a) && same(b))
           if (![...networks, draft].every(intact)) throw new Error('已有组网或草稿使用此设备或端口，请取消编辑或先移除接线。')
           try {
-            const data = await persist(next, networks)
+            const data = await persist(next, networks, connectionDrafts)
             const previous = new Map(devices.map(d => [d.id, d]))
             const review = new Map()
             for (const d of data.devices) {
@@ -16559,7 +16648,7 @@ window.__ModuleLoader__.load({
                 setPane('networks')
               },
               addToNetwork: adding && (draft.name || '新组网'),
-              onSaveAndInclude: async (next, id) => { await saveDevices(next); include(id) } })),
+              onSaveAndInclude: async (next, id, drafts) => { await saveDevices(next, drafts); include(id) } })),
           snapshot && h('div', { hidden: !building, className: 'mt-work', 'data-fold': fold },
             !overview && h('div', { className: 'mt-rail' },
               h('div', { className: 'mt-picker' },

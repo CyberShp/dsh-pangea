@@ -141,7 +141,7 @@ export function createManualTopology(React, request) {
       }
     }, [visible, Boolean(snapshot)])
 
-    async function persist(nextDevices, nextNetworks) {
+    async function persist(nextDevices, nextNetworks, connectionDrafts) {
       if (inflight.current || !snapshot) throw new Error('上次操作还没结束，请稍后再试。')
       inflight.current = 'write'
       setBusy(true)
@@ -149,6 +149,7 @@ export function createManualTopology(React, request) {
       try {
         const data = checkSnapshot(await request(api, { method: 'POST', body: JSON.stringify({
           revision: snapshot.revision, devices: nextDevices, networks: nextNetworks,
+          ...(connectionDrafts?.length && { connectionDrafts }),
         }) }))
         setSnapshot(data)
         return data
@@ -200,7 +201,7 @@ export function createManualTopology(React, request) {
         confirm('重新读取会放弃设备和组网的未保存修改。', '放弃并刷新', load)
       } else void load()
     }
-    async function saveDevices(next) {
+    async function saveDevices(next, connectionDrafts) {
       const byId = new Map(next.map(d => [d.id, portIdentity(d)]))
       const was = new Map(devices.map(d => [d.id, portIdentity(d)]))
       const same = end => byId.get(end.deviceId)?.get(end.portId) === was.get(end.deviceId)?.get(end.portId)
@@ -208,7 +209,7 @@ export function createManualTopology(React, request) {
         n.links.every(({ a, b }) => same(a) && same(b))
       if (![...networks, draft].every(intact)) throw new Error('已有组网或草稿使用此设备或端口，请取消编辑或先移除接线。')
       try {
-        const data = await persist(next, networks)
+        const data = await persist(next, networks, connectionDrafts)
         const previous = new Map(devices.map(d => [d.id, d]))
         const review = new Map()
         for (const d of data.devices) {
@@ -628,7 +629,7 @@ export function createManualTopology(React, request) {
             setPane('networks')
           },
           addToNetwork: adding && (draft.name || '新组网'),
-          onSaveAndInclude: async (next, id) => { await saveDevices(next); include(id) } })),
+          onSaveAndInclude: async (next, id, drafts) => { await saveDevices(next, drafts); include(id) } })),
       snapshot && h('div', { hidden: !building, className: 'mt-work', 'data-fold': fold },
         !overview && h('div', { className: 'mt-rail' },
           h('div', { className: 'mt-picker' },

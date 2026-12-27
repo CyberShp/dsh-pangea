@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { environmentStorePath, normalizeEndpointForStorage, redactEndpoint, resolveEndpointSecret } from './environment.js'
+import { environmentStorePath, nextConnectionVersion, normalizeEndpointForStorage, redactEndpoint,
+  resolveEndpointSecret, withConnectionWrite, writeConnectionFile } from './environment.js'
 
-const writes = new Set()
 const clean = value => typeof value === 'string' ? value.trim() : ''
-const redact = ({ id, name, switch: endpoint }) => ({ id, name, switch: redactEndpoint(endpoint) })
+export const redactSwitchProfile = ({ id, name, switch: endpoint, updated_at }) =>
+  ({ id, name, switch: redactEndpoint(endpoint), ...(updated_at && { updated_at }) })
 
 function fail(message, statusCode = 400) {
   throw Object.assign(new Error(message), { statusCode })
@@ -20,7 +21,8 @@ function editId(value) {
 async function checkBinding(id, topology) {
   if (!topology) return
   const { devices } = await topology.read()
-  const bound = devices.find(d => d.kind === 'switch' && d.switchDiscovery?.profile?.id === id)
+  const bound = devices.find(d => d.kind === 'switch' &&
+    (d.connectionIds?.includes(id) || d.switchDiscovery?.profile?.id === id))
   if (bound) fail('交换机「' + bound.name + '」正在使用该连接，请先改绑或转为手动端口并保存设备', 409)
 }
 
@@ -52,7 +54,7 @@ export class SwitchProfileStore {
   }
 
   async list() {
-    return (await this.readRaw()).map(redact)
+    return (await this.readRaw()).map(redactSwitchProfile)
   }
 
   async get(id) {
@@ -77,10 +79,10 @@ export class SwitchProfileStore {
       const endpoint = await normalizeEndpointForStorage({
         ip, port, username, auth_kind, key_path, passphrase, password, keep_password, keep_passphrase,
       }, '交换机', { existing: existing?.switch, keyDir: this.keyDir, platform: this.platform })
-      const item = { id: id || 'sw-' + randomUUID(), name, switch: endpoint }
+      const item = { id: id || 'sw-' + randomUUID(), name, switch: endpoint, updated_at: nextConnectionVersion(existing?.updated_at) }
       if (existing) records[records.indexOf(existing)] = item
       else records.push(item)
-      return redact(item)
+      return redactSwitchProfile(item)
     })
   }
 
@@ -96,21 +98,15 @@ export class SwitchProfileStore {
   }
 
   async update(change) {
-    if (writes.has(this.file)) fail('交换机连接正在保存，请稍后重试', 409)
-    const temp = this.file + '.' + randomUUID() + '.tmp'
-    writes.add(this.file)
-    try {
+    return withConnectionWrite(this.keyDir, async () => {
       const profiles = await this.readRaw()
       const result = await change(profiles)
-      await mkdir(this.keyDir, { recursive: true })
-      await writeFile(temp, JSON.stringify({ version: 1, profiles }, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
-      await rename(temp, this.file)
+      await this.write(profiles)
       return result
-    } catch (error) {
-      await unlink(temp).catch(() => {})
-      throw error
-    } finally {
-      writes.delete(this.file)
-    }
+    })
+  }
+
+  async write(profiles) {
+    await writeConnectionFile(this.file, JSON.stringify({ version: 1, profiles }, null, 2) + '\n')
   }
 }

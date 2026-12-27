@@ -33,7 +33,8 @@ import { collectHost } from './execution/host-collect.js'
 import { hostLights, identifyHostPort, stopHostLight } from './execution/host-identify.js'
 import { probeDirect } from './execution/direct-probe.js'
 import { collectDorado } from './execution/dorado-collect.js'
-import { verificationNetworks, guardNetworkEdit } from './execution/verification-networks.js'
+import { devicePreview, saveDeviceTopology } from './execution/device-bindings.js'
+import { verificationNetworks } from './execution/verification-networks.js'
 import { ManualTopologyStore } from './execution/manual-topology.js'
 import { PangeaSshRuntime } from './execution/ssh.js'
 import { createSshMcpGateway } from './ssh-mcp.js'
@@ -407,7 +408,7 @@ async function launchLogRouteHandler(req, res, launchLogs) {
   }
 }
 
-export async function manualTopologyRouteHandler(req, res, store, liveVerification = null) {
+export async function manualTopologyRouteHandler(req, res, store, liveVerification = null, profiles = null) {
   if (!sameOriginBrowserRequest(req)) return json(res, 403, { status: 'error', error: 'same-origin-browser-request-required' })
   if (req.method !== 'GET' && req.method !== 'POST') return json(res, 405, { status: 'error', error: 'method-not-allowed' })
   let input
@@ -422,8 +423,7 @@ export async function manualTopologyRouteHandler(req, res, store, liveVerificati
     }
   }
   try {
-    if (req.method === 'POST') await guardNetworkEdit(store, input, liveVerification?.getLocks?.() || {})
-    const snapshot = req.method === 'GET' ? await store.read() : await store.save(input)
+    const snapshot = req.method === 'GET' ? await store.read() : await saveDeviceTopology(store, input, liveVerification, profiles)
     const { lights } = await hostLights(liveVerification?.ssh)
     return json(res, 200, { status: 'ok', ...snapshot, desktopVersion: process.env.PANGEA_DESKTOP_VERSION, ...(lights.length && { lights }) })
   } catch (error) {
@@ -453,12 +453,32 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
       return json(res, 200, response)
     }
     if (req.method === 'POST') {
+      req.setEncoding?.('utf8')
       const input = await requestJson(req)
       if (input?.action === 'progress') {
         if (Object.keys(input).some(k => k !== 'action' && k !== 'progressId')) {
           return json(res, 400, { status: 'error', error: '请仅提供进度标识。' })
         }
         return json(res, 200, { status: 'ok', ...readEnvironmentProgress(store, input.progressId) })
+      }
+      if (input?.action === 'test_device_connection') {
+        const abort = new AbortController()
+        const cancel = () => { if (!res.writableEnded) abort.abort() }
+        res.on?.('close', cancel)
+        try {
+          const preview = await devicePreview(input, store, profiles, ssh, liveVerification)
+          await preview.test(input.kind, input.id, abort.signal)
+          return json(res, 200, { status: 'ok', result: { connected: true } })
+        } catch (error) {
+          const code = [400, 409, 504].includes(error.statusCode) ? error.statusCode : 502
+          return json(res, code, { status: 'error', error: code === 409 ? '设备正在使用或连接已变更，请刷新后重试'
+            : code === 400 ? '请检查管理地址、SSH 端口、用户名和认证信息' : 'SSH 连接失败，请检查管理网络与登录凭据' })
+        } finally {
+          res.removeListener?.('close', cancel)
+        }
+      }
+      if (input?.connectionDrafts !== undefined && !['collect_host', 'collect_switch', 'collect_dorado'].includes(input.action)) {
+        return json(res, 400, { status: 'error', error: '此操作不接受设备连接草稿' })
       }
       if (input.action === 'save_switch_profile') {
         return json(res, 200, { status: 'ok', profile: await profiles.save(input, liveVerification?.topology) })
@@ -475,6 +495,7 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
         const role = host ? '主机' : isSwitch ? '交换机' : '阵列'
         const keys = probe ? ['action', 'revision', 'deviceIds', 'hostId', 'portIds', 'method', 'mixed'] : identify ? ['action', 'profile', 'nic', 'bdf', 'seconds'] : ['action', host || isSwitch ? 'profile' : 'profiles']
         if (!identify) keys.push('progressId')
+        if (!identify && !probe) keys.push('connectionDrafts')
         if (Object.keys(input).some(k => !keys.includes(k))) {
           return json(res, 400, { status: 'error', error: identify || probe ? '请选择已采集的主机物理网口。' : '采集只接受已保存的' + role + '连接。' })
         }
@@ -486,13 +507,18 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
         const cancel = () => { if (!res.writableEnded) abort.abort() }
         res.on?.('close', cancel)
         try {
-          const common = { environments: store, ssh, liveVerification, signal: abort.signal, progress: progress?.send }
-          const result = isSwitch ? await collectSwitch({ ...common, profiles, profile: input.profile })
+          const source = input.connectionDrafts === undefined ? { environments: store, profiles, ssh }
+            : await devicePreview(input, store, profiles, ssh, liveVerification)
+          const common = { environments: source.environments, ssh: source.ssh, liveVerification, signal: abort.signal, progress: progress?.send }
+          const result = isSwitch ? await collectSwitch({ ...common, profiles: source.profiles, profile: input.profile })
             : probe ? await probeDirect({ ...common, input, profiles })
             : identify ? await identifyHostPort({ ...common, profile: input.profile, nic: input.nic, bdf: input.bdf, seconds: input.seconds })
             : host ? await collectHost({ ...common, profile: input.profile })
             : await collectDorado({ ...common, profiles: input.profiles })
-          if (!identify && !abort.signal.aborted) liveVerification?.topology?.recordObservation?.(input, result)
+          if (!identify && !abort.signal.aborted) {
+            const { connectionDrafts: _drafts, ...observation } = input
+            liveVerification?.topology?.recordObservation?.(observation, result)
+          }
           const detail = probe ? '，' + result.measurements.filter(row => row.b).length + ' / ' + result.measurements.length + ' 个端口有单一命中'
             : result.warnings?.length ? '，' + result.warnings.length + ' 项提示' : ''
           progress?.finish('done', operation + '完成' + detail)
@@ -3129,7 +3155,7 @@ export function apply(ctx, config = {}) {
   const disposeDiagnosticBundleRoute = ctx.webServer.register({ kind: 'exact', path: DIAGNOSTIC_BUNDLE_API_PATH, handler: diagnosticBundleRouteHandler })
   const disposeLaunchLogRoute = ctx.webServer.register({ kind: 'exact', path: LAUNCH_LOG_API_PATH, handler: (req, res) => launchLogRouteHandler(req, res, launchLogs) })
   const disposeEnvironmentRoute = ctx.webServer.register({ kind: 'exact', path: ENVIRONMENT_API_PATH, handler: (req, res) => environmentRouteHandler(req, res, environments, ssh, liveVerification, switchProfiles) })
-  const disposeTopologyRoute = ctx.webServer.register({ kind: 'exact', path: MANUAL_TOPOLOGY_API_PATH, handler: (req, res) => manualTopologyRouteHandler(req, res, topology, liveVerification) })
+  const disposeTopologyRoute = ctx.webServer.register({ kind: 'exact', path: MANUAL_TOPOLOGY_API_PATH, handler: (req, res) => manualTopologyRouteHandler(req, res, topology, liveVerification, switchProfiles) })
   const disposeLiveVerificationRoute = ctx.webServer.register({ kind: 'exact', path: LIVE_VERIFICATION_API_PATH, handler: (req, res) => liveVerificationRouteHandler(req, res, liveVerification, faultInjection, ctx) })
   const disposeAcpSettingsRoute = ctx.webServer.register({ kind: 'exact', path: ACP_SETTINGS_API_PATH, handler: (req, res) => acpSettingsRouteHandler(req, res, acpSettings, ctx) })
   const jobs = ctx.jobs ?? ctx.get?.('jobs')

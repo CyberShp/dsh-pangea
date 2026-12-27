@@ -1,19 +1,20 @@
-import { createPeerEditor, createSwitchDiscovery, switchEditorCss } from './switch-discovery-view.js'
-import { manualSwitchPorts, physicalMac } from './switch-discovery.js'
+import { createDeviceConnection } from './device-connection.js'
+import { createPeerEditor, createSwitchPreview, switchEditorCss } from './switch-discovery-view.js'
+import { manualSwitchPorts, physicalMac, scanSwitch } from './switch-discovery.js'
 import { createHostHardware, hostHardwareStyle } from './host-hardware.js'
 import { hasHostPanel, hostModelOptions, hostProfile } from './host-panel.js'
 import { hostPanelStyle } from './host-panel-style.js'
 import { locatorStyle } from './host-locate.js'
-import { hostInterfaceText, hostScanSummary, manualHostPorts } from './host-discovery.js'
-import { createHostDiscovery, createProfileImport } from './host-discovery-view.js'
+import { hostInterfaceText, hostScanSummary, manualHostPorts, scanHost } from './host-discovery.js'
+import { createProfileImport } from './host-discovery-view.js'
 import { verificationDeviceArt } from './verification-device-art.js'
 import { deskIcon } from './verification-workspace-ui.js'
 import { deviceSlots } from './manual-slots.js'
 import { deviceRemovalMessage, planDeviceRemoval } from './manual-wiring.js'
 import { doradoModels, doradoProfile } from './dorado-catalog.js'
 import { createDoradoEditor, displayPortLink, doradoEditorCss, fitDorado } from './dorado-editor.js'
-import { observedLink } from './dorado-discovery.js'
-import { arrayInventory, createDoradoDiscovery, discoveryCss, scanSummary } from './dorado-discovery-view.js'
+import { observedLink, scanDorado } from './dorado-discovery.js'
+import { arrayInventory, doradoPreview, discoveryCss, scanSummary } from './dorado-discovery-view.js'
 
 const kinds = { host: '主机', array: '阵列', switch: '交换机' }
 const legacyHostModels = { '2288H': 'FusionServer Pro', TaiShan: 'TaiShan', DP: 'DP' }
@@ -31,6 +32,27 @@ const templates = {
   host: { model: 'auto', prefix: 'eth', start: '0' },
   array: { model: 'OceanStor', prefix: 'A.IOM0.P', start: '0' },
   switch: { model: '', prefix: '', start: '01' },
+}
+const discoveryField = { host: 'hostDiscovery', array: 'discovery', switch: 'switchDiscovery' }
+const scanLabels = { host: '采集主机信息', array: '采集卡件和端口', switch: '采集端口' }
+
+function manualInventory(draft) {
+  const device = { ...draft, connectionIds: [] }
+  delete device[discoveryField[device.kind]]
+  if (device.kind === 'host') device.ports = manualHostPorts(device.ports)
+  if (device.kind === 'switch') device.ports = manualSwitchPorts(device.ports)
+  if (device.kind === 'array') {
+    device.slots = device.slots.map(({ observed, ...slot }) => ({
+      ...slot, type: slot.portIds.length ? (slot.type || '').slice(0, 64) : '',
+    }))
+    device.ports = device.ports.map(({ observed, ...p }) => observed ? { ...p, link: 'unknown' } : p)
+  }
+  return device
+}
+
+function sameSources(scan, profiles) {
+  const sources = scan?.profiles || (scan?.profile ? [scan.profile] : [])
+  return sources.length === profiles.length && sources.every(p => profiles.some(v => v.id === p.id && v.ip === p.ip))
 }
 
 // Keep inventory and wiring separate. A spare Down socket is normal, and a
@@ -126,7 +148,7 @@ function validate(device, devices) {
   if (!device.name) return '请填写设备名称'
   if (devices.some(item => item.id !== device.id && keyOf(item.name) === keyOf(device.name))) return '设备名称已存在，请换一个名称'
   if (/[\s/\\@?#]/.test(device.address)) return '管理地址只填写 IP 或主机名，请去掉账号、路径和空格'
-  if (!device.ports.length && !doradoProfile(device) && !device.hostDiscovery?.cards?.length) return device.kind === 'array' ? '请选择阵列机型或添加端口' : '请至少保留一个端口'
+  if (!device.ports.length && !device.connectionIds?.length && !doradoProfile(device) && !device.hostDiscovery?.cards?.length) return device.kind === 'array' ? '请选择阵列机型或添加端口' : '请至少保留一个端口'
   const names = new Set()
   for (const [index, port] of device.ports.entries()) {
     if (port.peerMac && !physicalMac(port.peerMac)) return '请检查 ' + port.name + ' 的物理 MAC 地址'
@@ -322,11 +344,10 @@ export function createManualDevices(React, request) {
   const h = React.createElement
   const DoradoEditor = createDoradoEditor(React)
   const HostHardware = createHostHardware(React)
-  const SwitchDiscovery = request && createSwitchDiscovery(React, request)
+  const DeviceConnection = request && createDeviceConnection(React, request)
+  const SwitchPreview = createSwitchPreview(React)
   const PeerEditor = createPeerEditor(React)
   const ProfileImport = request && createProfileImport(React, request)
-  const HostDiscovery = request && createHostDiscovery(React, request)
-  const Discovery = request && createDoradoDiscovery(React, request)
   const button = (label, onClick, cls = '', attrs = {}) =>
     h('button', { type: 'button', className: 'md-btn ' + cls, onClick, ...attrs }, label)
   const iconLabel = (icon, text) => h(React.Fragment, null, deskIcon(h, icon, 15), text)
@@ -352,16 +373,30 @@ export function createManualDevices(React, request) {
     const [slotForm, setSlotForm] = React.useState(null)
     const [error, setError] = React.useState('')
     const [pending, setPending] = React.useState(false)
-    const [needsScan, setNeedsScan] = React.useState(false)
+    const [connection, setConnection] = React.useState(null)
+    const [preview, setPreview] = React.useState(null)
     const [collecting, setCollecting] = React.useState(false)
+    const scanTask = React.useRef(null)
     const saving = React.useRef(false)
     const page = React.useRef(null)
     const ports = React.useRef(null)
     const revealEnd = React.useRef(false)
     const sent = React.useRef(null)
     const handledEdit = React.useRef(null)
-    const locked = pending || busy || collecting
+    const locked = pending || busy || collecting || !!connection?.testing
     const existing = draft && devices.find(d => d.id === draft.id)
+    const automatic = connection?.mode === 'collect'
+    const scan = draft?.[discoveryField[draft?.kind]]
+    const sources = connection?.profiles || []
+    const selectedAddress = sources.find(p => p.ip === draft?.address)?.ip || sources[0]?.ip
+    const invalid = automatic && (connection.error || !sources.length)
+    const needsScan = automatic && scan && (!sameSources(scan, sources) ||
+      ((connection.connectionDrafts.length || preview?.usedDrafts) && preview?.revision !== connection.revision))
+    // Drop only the untouched template on the first SSH inventory. Previously
+    // saved IDs, hand-edited ports and manual corrections must survive.
+    const discardDefaults = automatic && !existing && !scan && draft.kind !== 'array' && !draft.slots.length &&
+      draft.ports.length === 4 && draft.ports.every((p, i) => p.name === (draft.kind === 'host' ? 'eth' + i : '0' + (i + 1)) &&
+        p.link === 'unknown' && !p.hostPlacement && !p.peerMac && !p.peerPortId)
     const profile = doradoProfile(draft)
     const choosing = draft?.kind === 'array' && !draft.ports.length && !draft.slots.length && !draft.model
     const slots = draft?.slots || []
@@ -391,6 +426,8 @@ export function createManualDevices(React, request) {
       setFromNetwork(include)
       setImporting(false)
       setInitialProfileId(profileId)
+      setConnection(null)
+      setPreview(null)
       setCustomCard(null)
       setDraft(value ? { ...value, slots: deviceSlots(value) } : null)
       selectSlot(null)
@@ -406,10 +443,8 @@ export function createManualDevices(React, request) {
       // collection set, including the primary management connection.
       const matches = p => p?.id === profile.id && p.ip === profile.ip
       const bound = devices.find(d => d.kind === profile.kind &&
-        (matches(d.hostDiscovery?.profile) || d.discovery?.profiles.some(matches)))
+        (d.connectionIds?.includes(profile.id) || matches(d.hostDiscovery?.profile) || d.discovery?.profiles.some(matches)))
       if (bound) return open(bound)
-      const unbound = devices.filter(d => d.kind === profile.kind && d.address === profile.ip && !d.hostDiscovery && !d.discovery)
-      if (unbound.length === 1) return open(unbound[0], profile.id)
       const next = newDevice(profile.kind)
       const base = profile.name?.trim().slice(0, 84) || profile.ip.slice(0, 84)
       const names = new Set(devices.map(d => keyOf(d.name)))
@@ -433,6 +468,7 @@ export function createManualDevices(React, request) {
       }
     }, [editRequest, devices, locked])
     React.useEffect(() => { onDirtyChange?.(editing) }, [editing, onDirtyChange])
+    React.useEffect(() => () => scanTask.current?.abort(), [])
     React.useLayoutEffect(() => {
       if (revealEnd.current && ports.current) ports.current.scrollTop = ports.current.scrollHeight
       revealEnd.current = false
@@ -444,14 +480,82 @@ export function createManualDevices(React, request) {
       setStateFilter('')
     }
 
-    async function persist(next, includeId) {
+    const connectionChanged = React.useCallback(value => {
+      setConnection(value)
+      setError('')
+      if (value.mode === 'manual') {
+        setPreview(null)
+        setDraft(d => d?.[discoveryField[d.kind]] || d?.connectionIds?.length ? manualInventory(d) : d)
+      }
+    }, [])
+
+    async function collect() {
+      if (scanTask.current || locked || !automatic || invalid || (draft.kind === 'array' && !profile)) return
+      const task = new AbortController()
+      scanTask.current = task
+      setCollecting(true)
+      setError('')
+      // Pending secrets travel only to the collection endpoint and the final
+      // save. Keep them out of inventories, snapshots and progress payloads.
+      const { connectionDrafts, revision } = connection
+      const previewRequest = (url, options) => request(url, !connectionDrafts.length ? options : {
+        ...options, body: JSON.stringify({ ...JSON.parse(options.body), connectionDrafts }),
+      })
+      const profiles = sources.map(({ id, ip }) => ({ id, ip }))
+      const device = { ...draft, address: selectedAddress, ports: discardDefaults ? [] : draft.ports }
+      try {
+        const result = draft.kind === 'array' ? await scanDorado(previewRequest, device, profiles, task.signal)
+          : draft.kind === 'host' ? await scanHost(previewRequest, device, profiles[0], task.signal)
+            : await scanSwitch(previewRequest, device, profiles[0], task.signal)
+        if (task.signal.aborted) return
+        setDraft({ ...result.device, name: draft.name.trim() || sources[0].name?.slice(0, 96) || profiles[0].ip })
+        setPreview({ revision, usedDrafts: !!connectionDrafts.length, warnings: result.warnings })
+        setRange(null)
+        selectSlot(null)
+      } catch (e) {
+        if (task.signal.aborted) return
+        if (scan && sameSources(scan, profiles)) {
+          setDraft({ ...draft, [discoveryField[draft.kind]]: { ...scan, failedAt: new Date().toISOString() } })
+        }
+        setError(e.message + (scan ? ' 已保留上次采集记录。' : ''))
+      } finally {
+        scanTask.current = null
+        setCollecting(false)
+      }
+    }
+
+    function collectionPanel() {
+      const needsModel = draft.kind === 'array' && !profile
+      const updated = preview?.revision === connection.revision && !scan?.failedAt
+      const warnings = updated && preview?.warnings
+      return h('section', { className: 'md-card md-scan', 'aria-label': '采集预览' },
+        h('div', { className: 'md-row md-between' }, h('h4', null, '采集预览'),
+          scan && h('time', { className: 'md-muted', dateTime: scan.collectedAt },
+            '上次成功 · ' + new Date(scan.collectedAt).toLocaleString('zh-CN'))),
+        h('div', { className: 'md-row' },
+          collecting ? button('取消采集', () => scanTask.current?.abort(), 'md-light') :
+            button((scan ? '重新' : '') + scanLabels[draft.kind], collect, 'md-primary', {
+              disabled: locked || !!invalid || needsModel || !!customCard || !!slotForm, 'data-testid': 'device-collect',
+            }),
+          h('span', { className: 'md-muted', role: 'status' }, collecting ? '正在读取设备信息…' :
+            needsModel ? '请先选择支持采集的阵列机型，也可以先保存管理连接。' :
+            !scan ? '尚未采集，可以先保存管理连接。' :
+            updated ? '采集成功，保存设备后同步到组网。' : '采集只读取设备信息。')),
+        needsScan && h('div', { className: 'md-scan-warn' }, '连接已变更，下方为原采集记录。请重新采集后保存，或切换到手动建档。'),
+        scan && draft.kind === 'array' && profile && doradoPreview(h, draft, profile, locked, change, setError),
+        scan && draft.kind === 'host' && h('div', { className: scan.failedAt ? 'md-scan-warn' : 'md-scan-result' },
+          scan.failedAt ? '采集失败 · 端口状态未知' : hostScanSummary(draft)),
+        !!warnings?.length && draft.kind !== 'switch' && h('div', { className: 'md-scan-warn' }, warnings.join(' ')))
+    }
+
+    async function persist(next, includeId, drafts = []) {
       if (locked || saving.current) return
       saving.current = true
       setPending(true)
       setError('')
       try {
-        if (includeId) await onSaveAndInclude(next, includeId)
-        else await onSave(next)
+        if (includeId) await onSaveAndInclude(next, includeId, drafts)
+        else await onSave(next, drafts)
         if (draft) clearFilters()
         open(null)
       } catch (e) {
@@ -482,15 +586,19 @@ export function createManualDevices(React, request) {
 
     function submit(e, include = false) {
       e.preventDefault()
-      if (needsScan) return setError('请先采集交换机端口或切换到手动维护')
+      if (locked) return
+      if (invalid) return setError(connection.error || '请填写或选择管理连接')
+      if (needsScan) return setError('管理连接已变更，请重新采集或切换到手动建档')
       if (customCard) return setError('请先应用或取消自定义卡件')
       if (slotForm) return applySlot()
-      const device = { ...draft, name: draft.name.trim(), model: draft.model.trim(), address: draft.address.trim(),
-        ports: draft.ports.map(port => ({ ...port, name: port.name.trim() })) }
+      const device = { ...draft, name: draft.name.trim(), model: draft.model.trim(),
+        ...(connection && { connectionIds: automatic ? connection.connectionIds : [] }),
+        address: automatic ? selectedAddress : draft.address.trim(),
+        ports: discardDefaults ? [] : draft.ports.map(port => ({ ...port, name: port.name.trim() })) }
       const problem = validate(device, devices)
       if (problem) return setError(problem)
       const next = existing ? devices.map(d => d.id === device.id ? device : d) : [...devices, device]
-      return persist(next, include ? device.id : null)
+      return persist(next, include ? device.id : null, automatic ? connection.connectionDrafts : [])
     }
 
     function membership(device, refs) {
@@ -541,7 +649,8 @@ export function createManualDevices(React, request) {
           !!issues.length && h('div', { className: 'md-status', 'data-tone': flags.failed || flags.down ? 'error' : 'warning' }, issues.join(' · ')),
           scan && Number.isFinite(time.getTime()) ? h('time', { className: 'md-muted', dateTime: scan.collectedAt,
             title: '上次成功采集 · ' + time.toLocaleString('zh-CN') }, (flags.failed ? '上次成功' : '采集') + ' · ' + scanDate.format(time)) :
-            !scan && h('div', { className: 'md-muted' }, '手动标记 · 未采集', slots > 0 && ' · ' + cards + ' 张卡 · ' + (slots - cards) + ' 个空槽'),
+            !scan && h('div', { className: 'md-muted' }, device.connectionIds?.length ? '已绑定管理连接 · 尚未采集' : '手动标记 · 未采集',
+              slots > 0 && ' · ' + cards + ' 张卡 · ' + (slots - cards) + ' 个空槽'),
           changes?.length > 0 && h('details', { className: 'md-changes' },
             h('summary', null, '最近采集变化（' + changes.length + '）'),
             h('ul', null, changes.map((row, i) => h('li', { key: i },
@@ -574,7 +683,9 @@ export function createManualDevices(React, request) {
       if (profile && occupied) return setError('切换设备类型前，请先拔出卡件。')
       setCustomCard(null)
       setInitialProfileId('')
-      change({ kind, model: reset.model, discovery: undefined, hostDiscovery: undefined, switchDiscovery: undefined,
+      setConnection(null)
+      setPreview(null)
+      change({ kind, model: reset.model, connectionIds: undefined, discovery: undefined, hostDiscovery: undefined, switchDiscovery: undefined,
         ...(pristine ? { ports: reset.ports, slots: reset.slots } : draft.hostDiscovery ? { ports: manualHostPorts(draft.ports).map(({ hostPlacement, ...p }) => p) } : { ports: manualSwitchPorts(draft.ports).map(({ hostPlacement, ...p }) => p) }) })
       if (pristine) selectSlot(null)
       setSlotForm(null)
@@ -775,7 +886,8 @@ export function createManualDevices(React, request) {
 
     function form() {
       const joining = fromNetwork && addToNetwork && onSaveAndInclude
-      const cannotSave = locked || needsScan || !!slotForm || !!customCard || choosing
+      const hasPorts = !discardDefaults && draft.ports.length > 0
+      const cannotSave = locked || !!invalid || !!needsScan || !!slotForm || !!customCard || (choosing && !automatic)
       const existingInDraft = Boolean(existing && wiringDraft?.deviceIds.includes(existing.id))
       const existingInUse = Boolean(existing && (uses(existing).length > 0 || existingInDraft))
       const existingDeleteLocked = locked || (existingInUse && !onDelete)
@@ -785,37 +897,31 @@ export function createManualDevices(React, request) {
       return h('form', { onSubmit: submit },
         h('div', { className: 'md-heading md-row md-between' },
           h('h3', null, existing ? '编辑设备' : '添加设备')),
-        h('div', { className: profile || choosing ? 'md-array-form' : hardware ? 'md-columns md-host-form' : 'md-columns' },
-          h('div', { className: 'md-card md-column' + (profile || choosing ? ' md-array-fields' : ' md-basic') },
-            hardware && h('div', { className: 'md-basic-title' }, deskIcon(h, 'host'), '设备信息'),
-            !profile && !choosing && !hardware && h('div', { className: 'md-stage' }, manualDeviceImage(h, draft)),
+        h('div', { className: profile || choosing || DeviceConnection ? 'md-array-form' : hardware ? 'md-columns md-host-form' : 'md-columns' },
+          h('div', { className: 'md-card md-column' + (profile || choosing || DeviceConnection ? ' md-array-fields' : ' md-basic') },
+            !DeviceConnection && hardware && h('div', { className: 'md-basic-title' }, deskIcon(h, 'host'), '设备信息'),
+            !DeviceConnection && !profile && !choosing && !hardware && h('div', { className: 'md-stage' }, manualDeviceImage(h, draft)),
             field('设备类型', h('select', { value: draft.kind, disabled: !!existing || locked || !!customCard, 'aria-label': '设备类型',
               onChange: e => changeKind(e.target.value) }, options(kinds))),
             field('设备名称', input('设备名称', 'name', 96, kinds[draft.kind] + '名称')),
             modelPicker(input),
-            field('管理地址（可选）', input('管理地址', 'address', 255, 'IP 或主机名')),
-            draft.kind === 'host' && HostDiscovery && h(HostDiscovery, { key: draft.id, device: draft, active, initialProfileId,
-              locked: locked || !!slotForm, change, setCollecting, goDirect: onDirect,
-              discardDefaults: !existing && !draft.hostDiscovery && !slots.length && draft.ports.length === 4 &&
-                draft.ports.every((p, i) => p.name === 'eth' + i && p.link === 'unknown') })),
-          profile && Discovery && h(Discovery, { key: draft.id + profile.id, device: draft, model: profile, initialProfileId,
-            locked: locked || !!customCard, change, setCollecting, active, goDirect: onDirect }),
-          draft.kind === 'switch' && SwitchDiscovery ? h(SwitchDiscovery, {
-            key: draft.id, device: draft, active, change, manual: () => portPanel(), locked: locked || !!slotForm,
-            setCollecting, onMode: setNeedsScan, onScan: () => { setRange(null); selectSlot(null) },
-            discardDefaults: !existing && !draft.switchDiscovery && !slots.length && draft.ports.length === 4 &&
-              draft.ports.every((p, i) => p.name === '0' + (i + 1) && p.link === 'unknown'),
-          }) : hardware ? h('div', { className: 'md-column' },
-            h(HostHardware, { key: draft.id, device: draft, change, locked, renderLocate, frontImage: manualDeviceImage(h, draft) }),
+            !automatic && field('管理地址（可选）', input('管理地址', 'address', 255, 'IP 或主机名'))),
+          DeviceConnection && h(DeviceConnection, { key: draft.kind + ':' + draft.id, device: draft,
+            value: connection, initialProfileId, isNew: !existing, active, disabled: locked || !!slotForm || !!customCard,
+            onChange: connectionChanged }),
+          automatic && collectionPanel(),
+          draft.switchDiscovery ? h(SwitchPreview, { key: draft.id, device: draft }) :
+          discardDefaults ? null : hardware ? h('div', { className: 'md-column' },
+            h(HostHardware, { key: draft.id, device: draft, change, locked, renderLocate: connection?.dirty || needsScan ? undefined : renderLocate, frontImage: manualDeviceImage(h, draft) }),
             logicalInterfaces(draft.hostDiscovery?.logical),
             h('details', { className: 'hh-more' },
               h('summary', null, '端口清单与手动添加'), portPanel(true))) :
           choosing ? h('div', { className: 'md-card md-empty' },
             manualDeviceImage(h, draft), h('h4', null, '选择机型后显示实际槽位'),
-            h('span', { className: 'md-muted' }, '选择阵列直连配置自动采集，也可以手动装卡。')) :
+            h('span', { className: 'md-muted' }, '可通过 SSH 自动采集，也可以手动装卡。')) :
             profile ? h(DoradoEditor, { key: profile.id, model: profile, draft, reserved, locked, change, makeId: id, networks: references, devices,
               custom: customCard, setCustom: setCustomCard, setError }) : portPanel()),
-        draft.kind !== 'switch' && draft.ports.length > 0 && h(PeerEditor, { device: draft, locked, change }),
+        draft.kind !== 'switch' && !discardDefaults && draft.ports.length > 0 && h(PeerEditor, { device: draft, locked, change }),
         h('div', { className: 'md-form-bottom' },
           existing && confirm === existing.id ? h(React.Fragment, null,
             error && h('div', { role: 'alert', className: 'md-alert' }, error),
@@ -831,8 +937,8 @@ export function createManualDevices(React, request) {
               h('button', { type: 'submit', className: 'md-btn' + (joining ? '' : ' md-primary'), disabled: cannotSave,
                 'data-testid': 'mt-device-save' }, pending ? '保存中…' : '保存设备'),
               joining && button('保存并加入「' + addToNetwork + '」', e => submit(e, true), 'md-primary md-join', {
-                disabled: cannotSave || !draft.ports.length, 'data-testid': 'mt-device-join',
-                title: draft.ports.length ? '返回组网草稿，接线后保存组网' : '请先在设备中插入卡件',
+                disabled: cannotSave || !hasPorts, 'data-testid': 'mt-device-join',
+                title: hasPorts ? '返回组网草稿，接线后保存组网' : '请先采集或添加端口',
               }))))
     }
 
