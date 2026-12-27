@@ -443,7 +443,8 @@ async function historyFixture(t) {
 test('历史补丁重放支持通过别名访问的临时目录', async t => {
   const { service, data, root } = await historyFixture(t)
   const target = path.join(root, 'runner temp')
-  const alias = path.join(root, 'RUNNER~1')
+  // Windows may already expose "runner temp" as RUNNER~1 via its 8.3 name.
+  const alias = path.join(root, 'fi-temp-junction')
   await mkdir(target)
   await symlink(target, alias, 'junction')
   t.mock.method(os, 'tmpdir', () => alias)
