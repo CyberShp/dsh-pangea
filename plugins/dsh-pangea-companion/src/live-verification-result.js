@@ -212,6 +212,16 @@ export function validateVerificationResult(result, options = {}) {
   for (const key of expectedSet) {
     if (!seen.has(key)) return { ok: false, error: `缺少目标「${key}」的核验结论` }
   }
+  if (isCase && options.firstObservation?.status === 'applied') {
+    const { target_key, command_id } = options.firstObservation
+    const step = normalizedItems.find(r => r.target_key === target_key)?.steps.find(s => s.step_index === 1)
+    if (!step?.evidence_command_ids.includes(command_id) || normalizedItems.some(r =>
+      (r.target_key !== target_key && r.evidence_command_ids.includes(command_id)) ||
+      r.steps.some(s => s !== step && s.evidence_command_ids.includes(command_id)) ||
+      r.coverage.evidence_command_ids.includes(command_id))) {
+      return { ok: false, error: '首读回执 ' + command_id + ' 必须且只能用于首个目标的第 1 步' }
+    }
+  }
   return {
     ok: true,
     value: {

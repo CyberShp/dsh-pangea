@@ -37,6 +37,7 @@ import { verificationNetworks, guardNetworkEdit } from './execution/verification
 import { ManualTopologyStore } from './execution/manual-topology.js'
 import { PangeaSshRuntime } from './execution/ssh.js'
 import { createSshMcpGateway } from './ssh-mcp.js'
+import { configuredCaseSemantics } from './live-semantic-provider.js'
 import { LiveVerificationService, createLiveVerificationRunner, createLiveSkillLearner, directRiskSummary } from './live-verification.js'
 import { casePointIds, hasPointRevision } from './verification-evidence.js'
 import {
@@ -719,6 +720,8 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
           targets: targets.map(({ target_key, case_hash, variant_index }) => ({ target_key, case_hash, variant_index })),
         }))
         return json(res, 200, { status: 'ok', ...detail, case_hash: target.case_hash, history: attempts,
+          ...(service.caseSemantics && service.readGrants?.some(g => g?.domain === target.domain)
+            ? { semantic_preparation: true } : {}),
           locks: service.getLocks(), providers: verificationProviders(runtime) })
       }
       if (view === 'case-scope') {
@@ -800,25 +803,37 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
     }
     if (req.method === 'POST') {
       try { updateAdmission(runtime)?.assertOpen() } catch (error) { return json(res, 409, { status: 'error', error: error.message }) }
+      const receivedAt = Date.now()
       const input = await requestJson(req)
       const dataRoot = await resolveRoot({ cwd: input.cwd, dataRoot: input.data_root })
       const action = input.action
+      if (action === 'prepare_case') {
+        if (!service.caseSemantics || typeof input.expected_content_hash !== 'string' ||
+            !input.expected_content_hash.trim() || input.expected_content_hashes != null || input.target_keys != null) {
+          throw caseRequestError('需要已启用的语义解析器和单条原始用例版本')
+        }
+        const {runId, targets} = await resolveCaseTargets(dataRoot, input, readRun)
+        if (!service.readGrants?.some(g => g?.domain === targets[0].domain)) {
+          throw caseRequestError('该业务域未配置预读', 409)
+        }
+        const prepared = await service.prepareCases({source: {kind:'analysis', id:runId}, cases:targets},
+          { dataRoot, run_id: runId })
+        // A preview grants no authority. Only timing and status return to the
+        // client. Execution will hydrate the original case and validate again.
+        return json(res, 200, {status:'ok', case_hash:targets[0].case_hash,
+          semantic:prepared.semantic[0], elapsed_ms: Date.now() - receivedAt})
+      }
       if (action === 'start_case') {
         const { runId, targets, risks, references } = await resolveCaseTargets(dataRoot, input, readRun)
-        for (const target of targets) {
-          if (target.execution_readiness === 'needs_instrumentation') {
-            throw caseRequestError(`「${target.title}」需要打桩，请使用对应构建复测`, 409)
-          }
-          if (!target.steps?.length) throw caseRequestError(`「${target.title}」缺少原始用例步骤`, 409)
-        }
-        const task = await service.start({
-          mode: 'case', dataRoot, cwd: input.cwd, run_id: runId, targets,
+        const task = await service.startCases({ source: { kind: 'analysis', id: runId }, cases: targets }, {
+          dataRoot, cwd: input.cwd, run_id: runId,
           environment_id: input.environment_id, provider_id: input.provider_id, agent_model: input.agent_model,
-          ...(input.network_selection ? { network_selection: input.network_selection } : {}),
-          name: targets.length === 1 ? `核验 · ${targets[0].title}` : `批量核验 · ${targets.length} 条用例`,
-          instructions: input.instructions, task_hints: input.task_hints, analysis_context: risks.length ? { risks } : null,
+          execution_effort: input.execution_effort, learning_model: input.learning_model,
+          ...(input.skill_library_id ? { skill_library_id: input.skill_library_id } : {}),
+          network_selection: input.network_selection, instructions: input.instructions, task_hints: input.task_hints,
+          analysis_context: risks.length ? { risks } : null,
           tool_reference_files: await readFrozenToolReferenceFiles(dataRoot, runId), reference_items: references,
-        })
+        }, receivedAt)
         return json(res, 202, { status: 'ok', task, locks: service.getLocks() })
       }
       if (action === 'start') {
@@ -3046,6 +3061,7 @@ export function apply(ctx, config = {}) {
   const liveVerification = new LiveVerificationService({
     environments, topology,
     ssh,
+    caseSemantics: configuredCaseSemantics(),
     runWorker: createLiveVerificationRunner(ctx),
     learnSkills: createLiveSkillLearner(ctx),
     validateModel: options => requireAgentModel(ctx, options),

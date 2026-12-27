@@ -605,7 +605,7 @@ test('cold learning uses only domain and version, an independent review and the 
   assert.equal(second.skill_review_session, undefined)
   assert.equal(starts[1].input.tool_reference_files, undefined)
   assert.equal(starts[1].input.source_snapshot_root, undefined)
-  assert.match(starts[1].prompt, /第一步就用网关.*不要先列目录/)
+  assert.match(starts[1].prompt, /直接用网关完成尚缺的基线观察.*不要先列目录/)
   assert.deepEqual(starts[1].input.manual_files, [path.join(assets, 'manual.md')])
   assert.doesNotMatch(starts[1].prompt, /新手册标记/)
   assert.match(starts[1].prompt, /观察另一个新任务/)
@@ -878,4 +878,42 @@ test('an incomplete ACP turn discards its output even if two valid-looking files
   assert.equal(result.status, 'completed', result.error)
   assert.equal(result.skill_generation.status, 'skipped')
   assert.match(result.reference_warnings.join(' '), /max-tokens/)
+})
+
+test('semantic prewarming checks the original Run version and creates no verification or device activity', async t => {
+  const { api, service, executed, cases, dataRoot } = await fixture(t, async () => assert.fail('unexpected worker'))
+  const { createCaseSemantics } = await import('../src/live-case-semantics.js')
+  const cacheRoot = await mkdtemp(path.join(os.tmpdir(), 'semantic-preview-'))
+  t.after(() => rm(cacheRoot, { recursive: true, force: true }))
+  const draft = { action:'prepare_case', run_id:'run-1', target_key:key }
+  assert.equal((await api(draft)).code,400)
+  const target = cases[0]
+  delete target.verification_goal
+  delete target.linked_notes
+  target.step_pairs = [{ action:'麻烦把 K4 的容量查一遍。', expected:'有余量' }]
+  service.readGrants = [{domain:'NAS'}]
+  let count=0
+  service.caseSemantics = createCaseSemantics({cacheRoot, identity:'preview-route',
+    infer:async ({prompt})=>{
+      count++
+      assert.match(prompt,/K4/)
+      assert.doesNotMatch(prompt,/CLIENT_CONTENT/)
+      return JSON.stringify({object:'K4',fields:['容量']})
+    }})
+  const detail=(await api(status)).body
+  assert.equal(detail.semantic_preparation,true)
+  assert.equal(count,0)
+  assert.equal((await api({...draft,expected_content_hash:'wrong'})).code,409)
+  const body={...draft,expected_content_hash:detail.case_hash,steps:['CLIENT_CONTENT']}
+  const first=await api(body)
+  assert.equal(first.code,200,JSON.stringify(first.body))
+  assert.equal(first.body.semantic.status,'miss')
+  assert.equal(first.body.semantic.route,'model')
+  assert.equal((await api(body)).body.semantic.status,'hit')
+  assert.equal(count,1)
+  target.title='已变更'
+  assert.equal((await api(body)).code,409)
+  assert.deepEqual(await service.list(dataRoot),[])
+  assert.deepEqual(service.getLocks(),{})
+  assert.deepEqual(executed,[])
 })

@@ -134,9 +134,18 @@ test('one SSH login covers preflight, MCP batch with distinct receipts and host 
     get: async () => env, getResolved: async () => ({ ...env, array: { ...env.array, password: 'fixture-pass' } }),
   }
   const ssh = new PangeaSshRuntime(environments)
+  let afterResult
   const runWorker = createLiveVerificationRunner({
     agents: { get: () => ({ id: 'parent' }) },
-    subagents: { start: async (_, request) => ({ id: 'worker', result: await runTools(request) }) },
+    subagents: { start: async (_, request) => ({
+      id: 'worker', result: await runTools(request),
+      async dispose() {
+        const { url, token } = JSON.parse(await readFile(request.pangeaVerificationMcp.args[2]))
+        const res = await fetch(url + '/exec', { method: 'POST', headers: { authorization: 'Bearer ' + token },
+          body: JSON.stringify({ target: 'array', command: 'echo late' }) })
+        afterResult = { status: res.status, message: (await res.json()).error }
+      },
+    }) },
   }, { resolveModel: async () => 'fixture', createSession: async () => 'parent' })
   const service = new LiveVerificationService({ environments, ssh, runWorker })
   t.after(async () => {
@@ -153,7 +162,14 @@ test('one SSH login covers preflight, MCP batch with distinct receipts and host 
   assert.equal(fixture.connections, 1)
   assert.deepEqual(auth, ['password'])
   assert.deepEqual(commands, ['preflight', 'anytest inspect fixture', 'echo first', 'echo second', "diagsh '--attach=*12' --cmd='finish fixture'"])
+  assert.equal(afterResult.status, 409)
+  assert.match(afterResult.message, /会话正在释放/)
   assert.equal(done.gateway_calls_used, 3)
+  const offsets = done.execution_metrics.offsets_ms
+  assert.ok(offsets.first_request >= offsets.worker_start)
+  assert.equal(offsets.first_receipt, Date.parse(transcript[1].at) - Date.parse(done.created_at))
+  assert.ok(offsets.first_receipt >= offsets.first_request)
+  assert.ok(offsets.finished >= offsets.worker_end)
   assert.deepEqual(transcript.map(row => row.phase), ['preflight', 'worker', 'worker', 'worker', 'cleanup'])
   assert.equal(new Set(transcript.map(row => row.command_id)).size, 5)
   assert.deepEqual(done.case_results[0].evidence_command_ids, transcript.slice(1, -1).map(row => row.command_id))

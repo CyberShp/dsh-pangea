@@ -54,7 +54,7 @@ const result = {
 }
 const done = { ...attempt, status: 'completed', cleanup: { status: 'ok' }, case_results: [result] }
 let environments = [env], locks = {}, current = null, history = [], caseHash = first.hash, opened = 0, refreshed = 0
-let lateReply = false
+let lateReply = false, enablePreparation = false
 const posts = [], reads = []
 const response = payload => ({ ok: true, json: async () => ({ status: 'ok', ...payload }) })
 const transcript = [
@@ -76,6 +76,9 @@ globalThis.fetch = async (path, options = {}) => {
   if (options.method === 'POST') {
     const body = JSON.parse(options.body)
     posts.push(body)
+    if (body.action === 'prepare_case' && enablePreparation) {
+      return response({case_hash:caseHash,semantic:{status:'hit',route:'model'},elapsed_ms:7})
+    }
     if (body.action === 'start_case') {
       current = { ...attempt, targets: body.target_keys ? [target, { target_key: second.target_key, case_hash: second.hash }]
         : [{ ...target, variant_index: body.variant_index }] }
@@ -93,7 +96,7 @@ globalThis.fetch = async (path, options = {}) => {
   }
   if (searchParams.get('action') === 'case_status') {
     reads.push(Object.fromEntries(searchParams))
-    return response({ case_hash: caseHash, locks, providers, task: current, history, transcript })
+    return response({ semantic_preparation:enablePreparation, case_hash: caseHash, locks, providers, task: current, history, transcript })
   }
   if (searchParams.get('verify_id')) {
     const task = [current, ...history].find(t => t.id === searchParams.get('verify_id'))
@@ -309,6 +312,16 @@ try {
   await act(async () => root.render(h(Workspace, { cwd: scope.cwd, dataRoot: scope.data_root,
     draft: { requestId: 1, mode: 'configure_environment' } })))
   assert.ok(container.querySelector('[aria-label="新增直连环境"]'))
+  // Preparation is host opt-in. No environment, instructions or client
+  // supplied actions should go to this route.
+  current = null
+  enablePreparation = true
+  caseHash = first.hash
+  const previous = posts.length
+  await render()
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 500)) })
+  assert.deepEqual(posts.slice(previous), [{action:'prepare_case', ...scope, target_key:first.target_key, expected_content_hash:first.hash}])
+  assert.match(container.querySelector('[data-testid="case-preparation"]').textContent, /语义模型.*缓存命中.*7 毫秒/)
 } finally {
   await act(async () => root.unmount())
   await window.happyDOM.close()

@@ -127,7 +127,7 @@ export async function submitResult(flags, config) {
 
   const checked = validateVerificationResult(candidateObj, {
     mode: input?.mode, verifyId: input?.verify_id || cfg.session_id,
-    targets, validCommandIds, transcript, requireNonZeroHits,
+    targets, validCommandIds, transcript, requireNonZeroHits, firstObservation: cfg.first_observation,
   })
   if (!checked.ok) {
     throw new Error(`结果校验未通过：${checked.error}`)
@@ -214,7 +214,12 @@ export function failedExecution(row) {
 export async function execute(flags, config, signals) {
   const commands = flags.script !== undefined || flags.params !== undefined ? await scriptCommands(flags, config) : flags.cmd || []
   if (flags['cmd-file'] && commands.length) throw new Error('use --cmd or --cmd-file, not both')
+  // Step hints serve only to suppress an accidental repeat of the initial read.
+  // They never confer permissions or prove that a step was executed.
+  const annotate = flags['case-key'] && flags.step && (config ?? (flags.config &&
+    JSON.parse(await readFile(flags.config, 'utf8'))))?.first_observation
   const send = command => callGateway('/exec', {
+    ...(annotate ? { case_key: flags['case-key'], step: Number(flags.step) } : {}),
     target: flags.target, command,
     ...(flags['timeout-ms'] ? { timeout_ms: Number(flags['timeout-ms']) } : {}),
   }, config ?? flags.config, signals)
