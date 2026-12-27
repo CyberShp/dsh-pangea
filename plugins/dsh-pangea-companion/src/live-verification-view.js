@@ -377,11 +377,45 @@ const TASK_HINT_FIELDS = [
   ['controller', '目标控制器', 'array', '如 A 控'],
   ['array_port', '阵列业务端口', 'array', '如 A.IOM0.P0'],
   ['array_ip', '阵列业务 IP', 'array'],
+  ['deployment', '部署形态', null],
   ['array_model', '阵列型号', 'array'],
   ['firmware_version', '阵列固件版本', 'array'],
   ['resources', '已有业务资源', null, '如存储池、LUN、文件系统的名称或 ID'],
   ['notes', '其他环境信息', null, '如组网方式、已有挂载关系'],
 ]
+
+// Only an expanded ordinary-case form needs the published directory. Never
+// fetch article bodies or retain personal drafts, proposals or learning data.
+function useCaseGuides(React, domain, scope) {
+  const [open, setOpen] = React.useState('')
+  const [list, setList] = React.useState(null)
+  React.useEffect(() => {
+    if (!domain || open !== scope) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const show = (rows, message = '') => { if (!signal.aborted) setList({ scope, rows, message }) }
+    show([], '正在读取团队目录…')
+    apiRequest('/api/pangea-companion/knowledge?directory=1', { signal }).then(data => {
+      if (data.local) return show([], '当前为个人知识库，不能指定团队指南。')
+      if (data.warning) return show([], '团队目录未同步，请重新展开核验条件。')
+      const latest = new Map(data.releases.map(r => [r.scope, r]))
+      const retired = new Set(data.revoked.map(r => r.digest))
+      const applicable = [...latest.values()].filter(r => r.articleId && !retired.has(r.digest) &&
+        Boolean(r.operation_digest) === Boolean(r.quality_digest) &&
+        r.topic.toLowerCase() === domain.toLowerCase())
+      const rows = applicable.filter(r => !r.operation_access)
+      show(rows, rows.length ? '' : applicable.length
+        ? '此领域的操作仅限隔离复演或专用宿主。请在团队知识库中查看。'
+        : '当前领域没有可手选的团队指南。')
+    }).catch(() => show([], '团队目录不可用，请检查知识源。'))
+    return () => controller.abort()
+  }, [scope, domain, open])
+  return {
+    onToggle: domain ? e => setOpen(e.currentTarget.open ? scope : '') : undefined,
+    rows: list?.scope === scope ? list.rows : [],
+    message: list?.scope === scope ? list.message : '',
+  }
+}
 
 const routeFields = ['controller', 'array_port', 'array_ip', 'host_nic', 'host_ip']
 const commonHints = edits => Object.fromEntries(Object.entries(edits).filter(([key]) => !routeFields.includes(key)))
@@ -406,10 +440,11 @@ function retainedHints(draft, scope, pathKey, hostKey) {
   return other
 }
 
-function useTaskHints(React, env, task, busy, { defaults, pathKey, hostKey, deviceScope }) {
+function useTaskHints(React, env, task, busy, { defaults, pathKey, hostKey, deviceScope }, domain = '') {
   const h = React.createElement
-  const scope = JSON.stringify([deviceScope || [env?.id, env?.array?.ip, env?.host?.ip], ...task])
+  const scope = JSON.stringify([deviceScope || [env?.id, env?.array?.ip, env?.host?.ip], domain, ...task])
   const [draft, setDraft] = React.useState(null)
+  const guides = useCaseGuides(React, domain, scope)
   // Forget old overrides when the target changes, including A → B → A.
   React.useEffect(() => setDraft(prev => {
     if (prev?.scope !== scope) return null
@@ -441,7 +476,17 @@ function useTaskHints(React, env, task, busy, { defaults, pathKey, hostKey, devi
     .map(key => values[key] || '已清空' + TASK_HINT_FIELDS.find(([field]) => field === key)[1]).join(' · ')
   const fields = TASK_HINT_FIELDS.filter(([, , node]) => !node || env[node])
   const hints = Object.fromEntries(fields.filter(([key]) => values[key]?.trim()).map(([key]) => [key, values[key].trim()]))
-  const count = Object.keys(hints).length
+  const chosen = values.guide
+  const count = Object.keys(hints).length + Number(Boolean(chosen))
+  const applicable = r => (!r.deployment || r.deployment === (hints.deployment || env.deployment)) &&
+    (!r.model || r.model.toLowerCase() === String(hints.array_model || env.array_model || '').trim().toLowerCase()) &&
+    (!r.version || r.version === String(hints.firmware_version || env.firmware_version || env.product_version || env.version || '').trim())
+  const selected = chosen && guides.rows.find(r => r.digest === chosen.digest)
+  const blocked = Boolean(chosen && (!selected || !applicable(selected)))
+  if (chosen) {
+    hints.team_article_id = chosen.articleId
+    hints.team_digest = chosen.digest
+  }
   const group = (role, title) => {
     const rows = fields.filter(([, , node]) => node === role)
     if (!rows.length) return null
@@ -452,7 +497,11 @@ function useTaskHints(React, env, task, busy, { defaults, pathKey, hostKey, devi
       rows.map(([key, label, node, placeholder]) => h('label', { key, className: 'pangea-lv-field', style: { minWidth: 0, marginBottom: 0 } },
         h('span', null, label, defaults?.[key] && !Object.hasOwn(retained, key) &&
           h('small', { style: { marginInlineStart: 6, color: '#166455' } }, '已带入')),
-        h(node ? 'input' : 'textarea', {
+        key === 'deployment' ? h('select', {
+          'aria-label': label, disabled: Boolean(busy), value: values[key] || '',
+          onChange: e => update(key, e.target.value),
+        }, h('option', { value: '' }, '未知，不选用形态专属知识'),
+        h('option', null, '集中式'), h('option', null, '分布式')) : h(node ? 'input' : 'textarea', {
           'aria-label': label, autoComplete: 'off', disabled: Boolean(busy), placeholder,
           maxLength: node ? 128 : 1000, value: values[key] || '',
           onChange: e => update(key, e.target.value),
@@ -460,13 +509,27 @@ function useTaskHints(React, env, task, busy, { defaults, pathKey, hostKey, devi
   }
   return {
     payload: count ? hints : undefined,
-    fields: h('details', { key: scope, style: { margin: '6px 0' }, 'data-testid': 'task-hints' },
+    blocked,
+    fields: h('details', { key: scope, style: { margin: '6px 0' }, 'data-testid': 'task-hints', onToggle: guides.onToggle },
       h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, '本次核验条件（选填）',
         h('small', { style: { fontWeight: 400, color: '#5e6773' } }, count ? `已填 ${count} 项` : '留空按需探测'),
         overrides && h('small', { style: { marginInlineStart: 8, color: '#91581c', overflowWrap: 'anywhere' } }, '手动调整 · ' + overrides)),
       overrides && h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy),
         onClick: () => setDraft({ scope, pathKey, hostKey, values: commonHints(retained) }) }, '恢复目标路径参数'),
       h('small', null, defaults ? '已带入目标路径，可以修改。' : '仅用于本次任务。', '业务 IP 每栏填一个地址，不带掩码，请避开管理地址。'),
+      domain ? h('label', { className: 'pangea-lv-field', style: { marginTop: 8, gridTemplateColumns: 'minmax(0, 1fr)' } },
+        h('span', null, '团队指南 · ' + domain),
+        h('select', { 'aria-label': '团队指南', value: chosen?.digest || '', disabled: Boolean(busy || (!chosen && !guides.rows.length)),
+          onChange: e => {
+            const guide = guides.rows.find(r => r.digest === e.target.value)
+            update('guide', guide)
+          } },
+        h('option', { value: '' }, '自动匹配'),
+        chosen && !selected ? h('option', { value: chosen.digest, disabled: true }, '所选版本已不可用') : null,
+        guides.rows.map(r => h('option', { key: r.digest, value: r.digest, disabled: !applicable(r) },
+          [r.title, r.deployment || '通用形态', r.model, r.version, 'R' + r.revision].filter(Boolean).join(' · ')))),
+        h('small', { role: blocked ? 'alert' : undefined }, blocked ? '本次条件或指南已变化，请重新选择。' :
+          guides.message || '按部署形态、型号和固件筛选。启动时复核版本，已有项目资料优先。')) : null,
       group('host', '测试主机'), group('array', '存储阵列'), group(null, '业务资源与说明')),
   }
 }
@@ -595,7 +658,7 @@ function renderCaseDiagnostics(h, task, receipts, selectedKeys) {
     skipped: '本次沿用可用的原始资料',
     interrupted: '学习已中止，未保存新 Skill',
   }[task.skill_generation?.status]
-  if (!learning && !references.length && !warnings.length && !cleanup.length && !post) return null
+  if (!task.team_knowledge && !learning && !references.length && !warnings.length && !cleanup.length && !post) return null
   const receipt = id => {
     const entry = receipts.get(id)
     if (!id) return null
@@ -604,6 +667,7 @@ function renderCaseDiagnostics(h, task, receipts, selectedKeys) {
   }
   return h('details', { 'data-testid': 'case-diagnostics' },
     h('summary', null, '本次依据与清理记录' + (warnings.length ? ' · ' + warnings.length + ' 条提醒' : '')),
+    task.team_knowledge && h('p', null, '团队知识 · ' + task.team_knowledge.topic + (task.team_knowledge.deployment ? ' · ' + task.team_knowledge.deployment : '') + ' R' + task.team_knowledge.revision + ' · ' + task.team_knowledge.title),
     learning ? h('p', { 'data-testid': 'case-skill-learning' }, learning) : null,
     warnings.map((warning, i) => h('p', { key: i, className: 'pangea-lv-banner warn' }, warning)),
     references.map((row, index) => h('div', { key: JSON.stringify([row.target_key, index]) },
@@ -654,6 +718,7 @@ function renderCaseAttempt(h, task, transcript, selectedKeys = null) {
             task.task_hints?.array_port || task.environment.network.paths.target.array_port].filter(Boolean).join(' → ')), wiring)
       : wiring,
     networkRecovery(h, task.cleanup?.network_check),
+    task.team_knowledge ? h('small', null, '本次绑定的团队指南 · ' + task.team_knowledge.title + ' · R' + task.team_knowledge.revision) : null,
     task.error ? h('div', { role: 'alert', className: 'pangea-lv-banner danger' }, task.error) : null,
     changed ? h('div', { role: 'alert', className: 'pangea-lv-banner warn' },
       post.process_alive === false ? '恢复检查未找到原进程，请核对环境。' : '恢复检查发现进程已变化，请核对环境。') : null,
@@ -731,7 +796,9 @@ export function createCaseVerificationPanel(React) {
     const network = useVerificationNetwork(React, { network: networks.find(n => n.id === envId),
       environments, busy, refresh: reload, request: apiRequest, error: snapshot?.network_error })
     const selected = network.env || environments.find(env => env.id === envId) || (!envId && available === 1 ? environments[0] : null)
-    const hints = useTaskHints(React, selected, [cwd, dataRoot, runId, keys, current?.id], busy, network)
+    const domain = cases[0]?.domain?.trim?.()
+    const hints = useTaskHints(React, selected, [cwd, dataRoot, runId, keys, current?.id], busy, network,
+      domain && cases.every(c => c.domain === domain) ? domain : '')
     const chooseEnvironment = networks.length || environments.length > 1 || (environments.length && !selected)
     const holder = environmentHolder(snapshot?.locks, selected)
     const providers = (snapshot?.providers || []).filter(p => p.registered && p.available !== false)
@@ -847,7 +914,7 @@ export function createCaseVerificationPanel(React) {
       }
     }
     const history = !batch && snapshot?.history?.filter(t => t.id && t.id !== current?.id && matchesCase(t, snapshot.case_hash))
-    const actionBlocked = !loaded || !selected || network.issue || holder || !providerId || changed || missingHash ||
+    const actionBlocked = !loaded || !selected || network.issue || holder || !providerId || changed || missingHash || hints.blocked ||
       (editing && !modelState.ready)
     const envLabel = env => [env.name, env.host?.ip, env.array?.ip, env.id].filter(Boolean).join(' · ')
     const extras = selected && [formatEndpointDataSummary(selected.host), formatEndpointDataSummary(selected.array)].filter(Boolean)

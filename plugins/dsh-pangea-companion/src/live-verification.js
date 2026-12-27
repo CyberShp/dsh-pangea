@@ -28,7 +28,8 @@ import {
 } from './pangea-verify-bridge.js'
 import { liveSkillMaterials } from './live-skill-materials.js'
 import { prepareLiveSkills, publishLiveSkills } from './live-skill-learning.js'
-import { buildLiveSkillContext, saveLiveSkillLearning } from './live-skill-context.js'
+import { buildLiveSkillContext, saveLiveSkillLearning, pinTeamKnowledge } from './live-skill-context.js'
+import { knowledgeHubFromEnv } from './team-knowledge.js'
 import {
   CASE_RESULT_INSTRUCTIONS,
   CASE_RESULT_SCHEMA_EXAMPLE,
@@ -85,7 +86,7 @@ function taskHints(value) {
   if (value == null) return {}
   if (typeof value !== 'object' || Array.isArray(value)) throw serviceError('本次核验条件必须是对象')
   const hints = {}
-  for (const key of ['array_model', 'firmware_version', 'controller', 'array_port', 'array_ip', 'host_ip', 'host_nic', 'resources', 'notes']) {
+  for (const key of ['array_model', 'firmware_version', 'deployment', 'controller', 'array_port', 'array_ip', 'host_ip', 'host_nic', 'resources', 'notes']) {
     if (!Object.hasOwn(value, key)) continue
     if (typeof value[key] !== 'string') throw serviceError('核验条件必须填写文本')
     const field = value[key].trim()
@@ -95,9 +96,19 @@ function taskHints(value) {
       throw serviceError('请检查核验条件的长度和换行')
     }
     if (key.endsWith('_ip') && (!isIP(field) || field.includes('%'))) throw serviceError('业务 IP 请填写单个 IPv4 或 IPv6 地址')
+    if (key === 'deployment' && !['集中式', '分布式'].includes(field)) throw serviceError('请检查部署形态')
     hints[key] = field
   }
   return hints
+}
+
+// Selection is a launch constraint, never a model hint or a saved environment field.
+function caseGuide(value) {
+  if (!value || (!Object.hasOwn(value, 'team_article_id') && !Object.hasOwn(value, 'team_digest'))) return null
+  const { team_article_id: articleId, team_digest: digest } = value
+  if (typeof articleId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(articleId) ||
+      typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) throw serviceError('请选择有效的团队指南和版本')
+  return { articleId, digest }
 }
 
 const ARRAY_BUILTINS = new Set(['anytest', 'pgd', 'diagsh', 'diagnose_usr'])
@@ -1606,7 +1617,8 @@ function sourceIdentity(row, target) {
 }
 
 export class LiveVerificationService {
-  constructor({ environments, topology = null, ssh, runWorker = null, learnSkills = null, validateModel = null, maxGatewayCalls = null } = {}) {
+  constructor({ environments, topology = null, ssh, runWorker = null, learnSkills = null, validateModel = null, maxGatewayCalls = null, teamKnowledge = knowledgeHubFromEnv() } = {}) {
+    this.teamKnowledge = teamKnowledge
     this.environments = environments
     this.topology = topology
     this.ssh = ssh
@@ -1801,7 +1813,8 @@ export class LiveVerificationService {
 
   async start(input = {}) {
     if (input.mode !== 'case') return this.startTask(input)
-    const key = JSON.stringify([input.dataRoot, input.environment_id, input.network_selection, input.run_id, input.targets, taskHints(input.task_hints), input.instructions || ''])
+    const key = JSON.stringify([input.dataRoot, input.environment_id, input.network_selection, input.run_id, input.targets,
+      taskHints(input.task_hints), caseGuide(input.task_hints), input.instructions || ''])
     if (this.startingCases.has(key)) return this.startingCases.get(key)
     const start = this.startTask(input)
     this.startingCases.set(key, start)
@@ -1827,8 +1840,10 @@ export class LiveVerificationService {
       : await this.environments?.get(envId)
     if (!saved) throw serviceError(`未找到目标环境：${envId}`, 404)
     const hints = taskHints(input.task_hints)
+    const guide = mode === 'case' ? caseGuide(input.task_hints) : null
     const environment = {
       ...saved,
+      ...(hints.deployment ? { deployment: hints.deployment } : {}),
       ...(hints.array_model ? { array_model: hints.array_model } : {}),
       ...(hints.firmware_version ? { firmware_version: hints.firmware_version } : {}),
     }
@@ -1893,6 +1908,8 @@ export class LiveVerificationService {
           && JSON.stringify(current.environment?.network) === JSON.stringify(environment.network)
           && current.mode === 'case' && current.run_id === runId && ACTIVE_STATUSES.has(current.status)
           && JSON.stringify(current.task_hints || {}) === JSON.stringify(hints)
+          && Boolean(current.team_knowledge_selected) === Boolean(guide)
+          && (!guide || (current.team_knowledge?.articleId === guide.articleId && current.team_knowledge.digest === guide.digest))
           && current.instructions === String(instructions || '').trim()
           && current.targets.length === normalizedTargets.length
           && normalizedTargets.every(t => current.targets.some(other => other.content_hash === t.content_hash))) {
@@ -1910,6 +1927,12 @@ export class LiveVerificationService {
         const fresh = await resolveVerificationNetwork(this.topology, this.environments, envId, input.network_selection)
         if (JSON.stringify(fresh) !== JSON.stringify(saved)) throw serviceError('组网连接已变更，请重新选择核验环境。', 409)
       }
+      const knowledge = mode === 'case' && await pinTeamKnowledge(this.teamKnowledge, dataRoot, normalizedTargets,
+        { ...environment, articleId: guide?.articleId })
+      if (guide && knowledge?.articleId !== guide.articleId) {
+        throw serviceError('无法绑定所选团队指南，请核对团队知识源、用例领域和项目已有的优先资料。', 409)
+      }
+      if (guide && knowledge.digest !== guide.digest) throw serviceError('团队指南版本已变化，请重新展开核验条件并选择。', 409)
       if (typeof this.ssh?.resolve === 'function') {
         if (environment.host) {
           resolvedHosts.host = await this.ssh.resolve(environment.host_alias || endpointAlias(environment.id, 'host'))
@@ -1936,6 +1959,8 @@ export class LiveVerificationService {
       record = {
         schema_version: 1,
         id: verifyId,
+        ...(knowledge ? { team_knowledge: knowledge } : {}),
+        ...(guide ? { team_knowledge_selected: true } : {}),
         name: String(name || '').trim() || `真机核验 · ${environment.name}`,
         mode: ['case', 'direct_risk'].includes(mode) ? mode : 'fault_injection',
         ...(mode === 'case' ? { case_results: [] } : {}),
@@ -2078,7 +2103,26 @@ export class LiveVerificationService {
     const runMonitoredWorker = async options => {
       if (usePvGateway && environment.array) receipts = await followArrayReceipts(tFile, stopForArray)
       if (usePvGateway) activity.workerScratch = scratchDirectory
-      try { return await this.runWorker(options) } finally {
+      let monitor
+      let checking = false
+      const binding = record.team_knowledge
+      const check = () => this.teamKnowledge.checkBinding(binding.digest)
+      try {
+        if (binding) {
+          await check()
+          monitor = setInterval(async () => {
+            if (checking || workerSignal.aborted) return
+            checking = true
+            try { await check() } catch (error) {
+              stopWorker.abort(new Error('团队知识停用或不可核对，停止本次核验。' + error.message))
+            } finally { checking = false }
+          }, 5000)
+        }
+        const result = await this.runWorker(options)
+        if (binding) await check()
+        return result
+      } finally {
+        clearInterval(monitor)
         activity.workerScratch = null
         await receipts?.close()
       }
@@ -2108,7 +2152,8 @@ export class LiveVerificationService {
         record.reference_warnings = [...(record.reference_warnings || []), kpBridge.warning]
       }
 
-      if (ordinary && this.learnSkills) {
+      const teamDocument = record.team_knowledge ? await this.teamKnowledge.content(record.team_knowledge.digest, true) : null
+      if (ordinary && !teamDocument && this.learnSkills) {
         try {
           generated = await activity.during('preparing', { message: '学习用例和工具的对应关系' }, () => prepareLiveSkills({
             record, dataRoot, cwd, targets, environment, toolReferenceFiles, signal,
@@ -2122,7 +2167,7 @@ export class LiveVerificationService {
       }
       signal.throwIfAborted()
       skillContext = await activity.during('preparing', { message: '核对用例与工具资料' }, () => buildLiveSkillContext({
-        generated, ordinary,
+        generated, ordinary, teamDocument,
         dataRoot, targets, environment, toolReferenceFiles, referenceItems,
         instructions: record.instructions, verifyId: record.id,
       }))
@@ -2338,6 +2383,8 @@ export class LiveVerificationService {
       let lastCleanupCount = 0
       try {
         pvSession = await pvLoaded.mod.startGatewaySession({
+          // A failed or lost reply alone cannot exclude a delayed write.
+          requireObservedEffect: true,
           sessionId: record.id,
           resolvedTopology,
           transcriptPath: tFile,

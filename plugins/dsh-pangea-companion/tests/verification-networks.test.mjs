@@ -186,6 +186,8 @@ test('用例与新建核验都能选择组网。缺管理地址和 SSH 时可补
   snapshot.devices[1].address = ''
   const profiles = [profile('host', { ip: host.ip, username: host.username, port: 22 })]
   const starts = []
+  const guide = { scope: 'guide', articleId: '11111111-1111-4111-a111-111111111111', digest: 'd'.repeat(64),
+    title: '检查对照路径', revision: 2, topic: 'STORAGE', deployment: '分布式' }
   const providers = [{ id: 'demo', registered: true }]
   const current = { id: 'lv-one', run_id: 'run', name: '核验', mode: 'case', status: 'running',
     environment: { id: networkId, name: '互联实验组' }, targets: [{ target_key: 'unit/a', case_hash: 'hash' }] }
@@ -211,6 +213,9 @@ test('用例与新建核验都能选择组网。缺管理地址和 SSH 时可补
           snapshot.revision++
         }
         return Response.json(snapshot)
+      case 'knowledge':
+        assert.equal(searchParams.get('directory'), '1')
+        return Response.json({ local: false, releases: [guide], revoked: [] })
       case 'case_status': return Response.json({ providers, case_hash: 'hash', task: null })
       case 'summary': return Response.json({ tasks: [], providers })
       case 'expert': return Response.json({})
@@ -237,7 +242,7 @@ test('用例与新建核验都能选择组网。缺管理地址和 SSH 时可补
     el.dispatchEvent(new window.Event('change', { bubbles: true }))
   })
   await act(async () => root.render(h(createCaseVerificationPanel(React), {
-    cwd: '/demo', dataRoot: 'data', runId: 'run', cases: [{ target_key: 'unit/a', hash: 'hash' }],
+    cwd: '/demo', dataRoot: 'data', runId: 'run', cases: [{ target_key: 'unit/a', hash: 'hash', domain: 'STORAGE' }],
     defaultProviderId: 'demo', defaultAgentModel: 'fixture',
   })))
   await select('本次核验环境', networkId)
@@ -250,7 +255,28 @@ test('用例与新建核验都能选择组网。缺管理地址和 SSH 时可补
   field('存储 SSH 用户名').value = array.username
   field('存储 SSH 密码').value = array.password
   await click('加密保存到直连配置')
+  const form = container.querySelector('[data-testid="task-hints"]')
+  await act(async () => {
+    form.open = true
+    form.dispatchEvent(new window.Event('toggle'))
+  })
+  await select('部署形态', '分布式')
+  const nic = field('主机业务网口')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(nic), 'value').set.call(nic, 'enp6s0f1')
+    nic.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  assert.equal(field('团队指南').options[1].disabled, false)
+  await select('团队指南', guide.digest)
+  assert.equal(field('主机业务网口').value, 'enp6s0f1')
+  await select('部署形态', '集中式')
+  assert.equal(button('开始核验').disabled, true)
+  await select('部署形态', '分布式')
   await click('开始核验')
+  assert.equal(starts[0].task_hints.team_article_id, guide.articleId)
+  assert.equal(starts[0].task_hints.team_digest, guide.digest)
+  assert.equal(starts[0].task_hints.deployment, '分布式')
+  assert.equal(starts[0].task_hints.host_nic, 'enp6s0f1')
   assert.equal(starts[0].environment_id, networkId)
   assert.equal(starts[0].action, 'start_case')
   assert.deepEqual(starts[0].network_selection, { ...selection, revision: 2 })
@@ -271,6 +297,7 @@ test('用例与新建核验都能选择组网。缺管理地址和 SSH 时可补
   await click('启动真机核验')
   assert.equal(starts[1].environment_id, networkId)
   assert.equal(starts[1].action, 'start')
+  assert.equal(starts[1].task_hints?.team_digest, undefined)
   assert.deepEqual(starts[1].network_selection, { ...selection, revision: 3 })
   assert.doesNotMatch(JSON.stringify(starts), /test-secret|username/)
 })

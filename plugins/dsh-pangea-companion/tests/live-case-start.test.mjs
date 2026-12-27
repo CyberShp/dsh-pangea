@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -7,6 +8,7 @@ import { Readable } from 'node:stream'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { liveVerificationRouteHandler } from '../src/index.js'
+import { TeamKnowledge } from '../src/team-knowledge.js'
 import { LiveVerificationService, createLiveSkillLearner, createLiveVerificationRunner, parseStage0Snapshot } from '../src/live-verification.js'
 
 const key = 'unit/nas-07'
@@ -146,6 +148,128 @@ test('ordinary case goes from frozen run through CLI and back, without promoting
   cases[0].step_pairs[0].action = '修订了步骤'
   assert.equal((await api(status + '&variant_index=1')).body.task, null)
   assert.equal((await api(start)).code, 409)
+})
+
+test('team knowledge is pinned at case start, consumed by the actual prompt and checked before accepting the result', async t => {
+  let during
+  const prompts = []
+  const { api, wait, service, cases, env, dataRoot } = await fixture(t, async w => {
+    prompts.push(w.prompt)
+    const result = await cli(w, 'exec', '--target', 'array', '--cmd', 'fixture-observe', '--case-key', key, '--step', '1')
+    await during()
+    return { summary: '离线对照', items: [outcome(result.command_id)] }
+  })
+  cases[0].domain = 'Xnet'
+  env.array_model = 'C1'
+  env.firmware_version = '6.2'
+  const source = path.join(dataRoot, 'team')
+  await mkdir(source)
+  const author = new TeamKnowledge({ source, home: path.join(dataRoot, 'expert'), role: 'maintainer' })
+  service.teamKnowledge = new TeamKnowledge({ source, home: path.join(dataRoot, 'reader') })
+  async function issue(body, base = '') {
+    const draft = await author.save({ topic:'Xnet', title:'本次目标', deployment:'集中式', model:'C1', version:'6.2', body, base })
+    await author.submit({ draftId:draft.id, etag:draft.etag })
+    const [proposal] = (await author.overview()).proposals
+    return author.review({ proposalId:proposal.id, etag:proposal.etag, decision:'publish' })
+  }
+  const first = await issue('注意共享端口和本次业务号')
+  let second
+  during = async () => { second = await issue('独立核对业务实例', first.digest) }
+  const start = async () => {
+    const before = (await api(status)).body
+    const res = await api({ ...request, task_hints:{deployment:'集中式'}, expected_content_hash:before.case_hash })
+    assert.equal(res.code,202,JSON.stringify(res.body))
+    return (await wait(res.body.task.id)).task
+  }
+  const completed = await start()
+  assert.equal(completed.status, 'completed', completed.error)
+  assert.equal(completed.team_knowledge.digest,first.digest)
+  assert.match(prompts[0], /注意共享端口和本次业务号/)
+  assert.doesNotMatch(prompts[0], /独立核对业务实例/)
+  during = () => author.revoke({ digest:second.digest, reason:'反馈待复核' })
+  const blocked = await start()
+  assert.equal(blocked.team_knowledge.digest,second.digest)
+  assert.match(prompts[1], /独立核对业务实例/)
+  assert.notEqual(blocked.status,'completed')
+  assert.match(blocked.error,/停用/)
+})
+
+test('ordinary launch resolves one published guide, rejects stale or inapplicable choices before SSH, and keeps IDs out of model input', async t => {
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const { service, api, dataRoot, env, cases, executed, wait } = await fixture(t, async w => {
+    started.resolve(w)
+    await finish.promise
+    const result = await cli(w, 'exec', '--target', 'array', '--cmd', 'fixture-observe', '--case-key', key, '--step', '1')
+    return { summary: '独立指南', items: [outcome(result.command_id)] }
+  })
+  const source = path.join(dataRoot, 'team')
+  await mkdir(source)
+  const author = new TeamKnowledge({ source, home:path.join(dataRoot, 'author'), role:'maintainer' })
+  const receiver = new TeamKnowledge({ source, home:path.join(dataRoot, 'reader') })
+  service.teamKnowledge = receiver
+  env.array_model = 'C1'
+  env.firmware_version = '6.2'
+  const publish = async (body, previous) => {
+    const draft = await author.save({ topic:'NAS', deployment:'集中式', model:'C1', version:'6.2', title:'检查任务',
+      articleId:previous?.articleId || randomUUID(), base:previous?.digest, body })
+    const proposalId = await author.submit({ draftId:draft.id, etag:draft.etag })
+    const [proposal] = (await author.overview()).proposals
+    return author.review({ proposalId, etag:proposal.etag, decision:'publish' })
+  }
+  const other = await publish('另一篇无关指南')
+  const retired = await publish('停用稿')
+  const previous = await publish('旧版内容')
+  const selected = await publish('只核对本次任务的原始回执', previous)
+  await author.revoke({ digest:retired.digest, reason:'过期' })
+  const start = (row, extra = {}) => api({ ...request, task_hints:{ deployment:'集中式',
+    ...(row && { team_article_id:row.articleId, team_digest:row.digest }), ...extra } })
+  assert.match((await start()).body.error, /多个同等适用/)
+  assert.match((await start(previous)).body.error, /版本已变化/)
+  assert.match((await start(retired)).body.error, /已停用/)
+  assert.match((await start(selected, {team_digest:other.digest})).body.error, /版本已变化/)
+  for (const change of [{deployment:'分布式'}, {array_model:'C2'}, {firmware_version:'6.3'}, {team_article_id:randomUUID()}]) {
+    assert.match((await start(selected, change)).body.error, /不匹配/)
+  }
+  for (const change of [{team_digest:undefined}, {team_article_id:undefined}, {team_article_id:'../x'}, {team_digest:[]}]) {
+    assert.match((await start(selected, change)).body.error, /有效的团队指南/)
+  }
+  service.teamKnowledge = null
+  assert.match((await start(selected)).body.error, /无法绑定/)
+  service.teamKnowledge = receiver
+  cases[0].domain = 'Xnet'
+  assert.match((await start(selected)).body.error, /不匹配/)
+  cases[0].domain = ''
+  assert.match((await start(selected)).body.error, /无法绑定/)
+  cases[0].domain = 'NAS'
+  assert.deepEqual(executed, [])
+  assert.deepEqual(service.getLocks(), {})
+  const response = await start(selected)
+  assert.equal(response.code, 202, JSON.stringify(response.body))
+  const id = response.body.task.id
+  try {
+    const worker = await started.promise
+    const input = await readFile(worker.inputPath, 'utf8')
+    assert.match(worker.prompt, /只核对本次任务的原始回执/)
+    assert.doesNotMatch(worker.prompt, /另一篇无关指南|停用稿|旧版内容/)
+    assert.deepEqual(JSON.parse(input).task_hints, { deployment:'集中式' })
+    assert.equal((worker.prompt + input).includes(selected.articleId), false)
+    assert.equal(env.articleId, undefined)
+    assert.equal((await start(selected)).body.task.id, id)
+    assert.equal((await start(other)).code, 409)
+    assert.equal((await start()).code, 409)
+  } finally { finish.resolve() }
+  const {task} = await wait(id)
+  assert.equal(task.status, 'completed', task.error)
+  assert.equal(task.team_knowledge.digest, selected.digest)
+  assert.equal(task.team_knowledge_selected, true)
+  assert.equal(task.team_knowledge.body, undefined)
+  assert.match((await start()).body.error, /多个同等适用/)
+  const local = path.join(dataRoot,'skills/NAS')
+  await mkdir(local, {recursive:true})
+  await writeFile(path.join(local,'SKILL.md'), '项目资料优先')
+  assert.match((await start(other)).body.error, /无法绑定/)
+  assert.equal((await api(status)).body.history.length, 1)
 })
 
 test('case hints are scoped to a launch, never change SSH or turn a requested port into a granted resource', async t => {
