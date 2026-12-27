@@ -389,3 +389,11 @@ DSH 绑定源码工具和 ACP 初始/续跑指令沿用同一合同。搜索续�
 操作说明复用 note 与 case 外壳 `relates_to`：同单元真实 `record_id` 字符串，或显式 `{unit_id, record_id}`。case 详情按精确记录身份展开关联说明；未解析的记录引用保留待核实提示，其他单元说明不会冒充专属操作依据。旧任务未带工具输入时按原样展示。
 
 回归：`npm test`；真实后端隔离集成可设置 `PANGEA_TEST_PYTHON`、`PANGEA_AGENT_ROOT` 后运行 `node --test tests/test-tool-reference.test.mjs`（只读源码并创建临时冻结 Run，不调用 Agent 模型、不执行参考工具）。
+
+## 团队知识库接入
+
+`src/team-knowledge.js` 提供本机工作区、共享目录和受管服务三种模式。工作区按来源、团队、角色隔离。服务模式还区分成员编号。`PANGEA_TEAM_CONNECTION` 指向独立的 HTTPS 个人连接文件。请勿将私钥、证书内容或凭据放进前端配置、运行日志或知识正文。维护者在服务端核对身份和稿件。客户端请求只能指定摘要、业务字段和模拟输入，不能指定服务文件路径或脚本。
+
+管理员在本包目录运行 `node scripts/team-library.mjs`。`init` 建立带团队编号的空库，`check` 检查完整性或报告当前锁，`backup` 与 `restore` 使用新的副本目录，`migrate` 为未标识的旧库生成带编号的副本。`provision` 用现有成员的公钥证书生成名册和个人配置模板。`serve` 在受控主机启动单实例 HTTPS 团队服务。`connect` 用已配置的个人凭据核对团队和可读目录序号。完整路径、配置样例和升级说明见配套 Desktop 仓库 docs/team-knowledge.md。
+
+共享目录部署依赖操作系统权限。受管服务部署严格检查发布附件和调用证据，限制仅隔离复演的操作。需配套更新 pangea-verify 和使用服务的所有 Desktop。服务的隔离复演默认关闭，仅在已配置受支持运行环境的专用内网主机上开启。客户端另行启用且成员当次选择后才会提交模拟数据。团队服务不能授权真机任务，也不能执行原工程。

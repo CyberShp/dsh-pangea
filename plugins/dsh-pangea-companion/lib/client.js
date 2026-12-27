@@ -4701,6 +4701,2177 @@ window.__ModuleLoader__.load({
     return { useDeskData, useDeskReceipts }
     })()
 
+    const __knowledgeNavigation = (() => {
+    // Routes stay inside the current Desktop project tab. No server redirects or changes
+    // to the enclosing application's path, query, or hash.
+    const spaces = ['特性知识','硬件与组网','测试工具','公共操作']
+    const categoryOf = row => row?.category || spaces[0]
+    const route = (...parts) => '/' + parts.filter(x=>x!==undefined && x!=='').map(encodeURIComponent).join('/')
+    const parseRoute = path => {
+      try { return path.split('/').slice(1).map(decodeURIComponent) }
+      catch { return ['home'] }
+    }
+    // Directory order follows first publication. Updating an article must not rearrange the reading sequence.
+    const inDirectoryOrder = rows => [...new Map(rows.map(r=>[r.scope,r])).values()]
+    const newest = rows => inDirectoryOrder(rows).sort((a,b)=>b.published.localeCompare(a.published))
+    // Compile the query once per list. Directory snapshots are immutable between syncs.
+    const searchLabels=new WeakMap()
+    function byWords(query=''){
+      const terms=query.toLowerCase().trim().split(/\s+/).filter(Boolean)
+      if(!terms.length)return ()=>true
+      return row=>{
+        let label=searchLabels.get(row)
+        if(!label){
+          label=[categoryOf(row),row.topic,row.deployment||'通用',row.title,row.model,row.version,row.submittedBy].join(' ').toLowerCase()
+          searchLabels.set(row,label)
+        }
+        return terms.every(t=>label.includes(t))
+      }
+    }
+    const matches=(row,query)=>byWords(query)(row)
+    const subjectKey = row=>route('topics',categoryOf(row),row.topic.toLowerCase())
+    function groupTopics(rows) {
+      const items=new Map()
+      for(const row of rows) {
+        const key=subjectKey(row)
+        if(!items.has(key))items.set(key,{key,topic:row.topic,category:categoryOf(row),rows:[]})
+        items.get(key).rows.push(row)
+      }
+      return Array.from(items.values())
+    }
+
+    function directoryIndex(releases,revoked){
+      const byScope=new Map(),byDigest=new Map()
+      const stopped=new Map(revoked.map(r=>[r.digest,r]))
+      for(const r of releases){
+        byScope.set(r.scope,r)
+        byDigest.set(r.digest,r)
+      }
+      const latest=[...byScope.values()]
+      const active=latest.filter(r=>!stopped.has(r.digest))
+      const topics=groupTopics(active).sort((a,b)=>b.rows.length-a.rows.length)
+      const byTopic=new Map(topics.map(t=>[t.key,t]))
+      const updated=active.slice().sort((a,b)=>b.published.localeCompare(a.published))
+      return {byScope,byDigest,stopped,active,latest,topics,byTopic,updated}
+    }
+
+    // A newer revision keeps the reviewed base intact. Never point a pending review
+    // at a different body or silently transplant an executable to another version.
+    function newerVersion(index,row){
+      if(!row?.base||row.status&&row.status!=='pending')return null
+      const base=index.byDigest.get(row.base)
+      const latest=base&&index.byScope.get(base.scope)
+      return latest&&latest.digest!==row.base?latest:null
+    }
+
+    function pageSlice(rows,requested,size=15){
+      const count=rows.length
+      const pages=Math.max(1,Math.ceil(count/size))
+      const page=Number.isSafeInteger(requested)?Math.min(pages,Math.max(1,requested)):1
+      const offset=(page-1)*size
+      return {rows:rows.slice(offset,offset+size),page,pages,count,start:count?offset+1:0,end:Math.min(count,offset+size)}
+    }
+
+    function loadLocal(key,fallback,session=false){
+      try { return JSON.parse((session?window.sessionStorage:window.localStorage).getItem(key)) ?? fallback }
+      catch {return fallback}
+    }
+    function saveLocal(key,value,session=false){
+      try {(session?window.sessionStorage:window.localStorage).setItem(key,JSON.stringify(value))}catch{}
+    }
+
+    function useKnowledgeRoutes(React,cwd,visible,blocked,readiness){
+      const key='pangea.knowledge.route.v2:'+cwd
+      const home=()=>({path:'/home',filters:{},scroll:0})
+      const [nav,setNav]=React.useState(()=>{
+        const saved=loadLocal(key,null,true)
+        if(!Array.isArray(saved?.pages)||!Number.isInteger(saved.index)||!saved.pages[saved.index]||!saved.pages.every(p=>typeof p?.path==='string'&&p.filters&&typeof p.filters==='object')) return {pages:[home()],index:0}
+        return saved
+      })
+      const current=nav.pages[nav.index]
+      const scroller=React.useRef(null)
+      const remember=()=>({...current,scroll:scroller.current?.scrollTop||0})
+      const store=next=>{
+        saveLocal(key,next,true)
+        setNav(next)
+      }
+      const navigate=(path,{replace=false,filters={}}={})=>{
+        if(path===current.path && !replace)return
+        const pages=nav.pages.slice(0,nav.index+1)
+        pages[nav.index]=remember()
+        if(replace){pages.pop();if(scroller.current)scroller.current.scrollTop=0}
+        pages.push({path,filters,scroll:0})
+        if(pages.length>60)pages.shift()
+        store({pages,index:pages.length-1})
+      }
+      const move=amount=>{
+        const index=nav.index+amount
+        if(!nav.pages[index])return
+        const pages=[...nav.pages]
+        pages[nav.index]=remember()
+        store({pages,index})
+      }
+      const filter=patch=>{
+        const pages=[...nav.pages]
+        const filters={...current.filters,...patch}
+        if(!Object.hasOwn(patch,'page'))delete filters.page
+        pages[nav.index]={...current,filters,scroll:0}
+        if(scroller.current)scroller.current.scrollTop=0
+        store({...nav,pages})
+      }
+      React.useLayoutEffect(()=>{
+        // While a guide is loading the short placeholder may clamp scrollTop to zero.
+        // Retry when its contents mount, without resetting position on ordinary renders.
+        if(visible&&scroller.current)scroller.current.scrollTop=current.scroll||0
+      },[visible,current.path,nav.index,readiness])
+      React.useEffect(()=>{
+        if(!visible)return
+        const onKey=e=>{
+          if(!e.altKey||!['ArrowLeft','ArrowRight'].includes(e.key)||e.defaultPrevented)return
+          e.preventDefault()
+          if(!blocked)move(e.key==='ArrowLeft'?-1:1)
+        }
+        const persist=()=>{
+          const saved=loadLocal(key,null,true)
+          if(saved?.pages?.[saved.index]?.path===current.path&&scroller.current){
+            saved.pages[saved.index].scroll=scroller.current.scrollTop
+            saveLocal(key,saved,true)
+          }
+        }
+        window.addEventListener('keydown',onKey)
+        window.addEventListener('pagehide',persist)
+        return ()=>{window.removeEventListener('keydown',onKey);window.removeEventListener('pagehide',persist)}
+      },[visible,blocked,nav])
+      return {current,scroller,filter,navigate,move,back:nav.index>0,forward:nav.index<nav.pages.length-1,
+        previous:nav.pages[nav.index-1]?.path}
+    }
+
+    return { spaces, categoryOf, route, parseRoute, inDirectoryOrder, newest, byWords, matches, subjectKey, groupTopics, directoryIndex, newerVersion, pageSlice, loadLocal, saveLocal, useKnowledgeRoutes }
+    })()
+
+    const __knowledgeReading = (() => {
+    // Parse a deliberately small set of blocks. All document content stays in text nodes.
+    const heading = /^ {0,3}(#{1,6})[ \t]+(.+)$/
+    const fence = /^ {0,3}(`{3,}|~{3,})/
+    const bullet = /^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+)(.+)$/
+    const quote = /^ {0,3}>[ \t]?/
+    const divider = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/
+    const detail = /^  (恢复回显 |Python 流程 )/
+    const recovery = /^  写入前预登记恢复 topo\.\S+ → /
+    const step = /^(#\d+)[ \t](.*)$/
+    const output = /^输出\s+\w+\s*=/
+    const linesOf = text => String(text ?? '').split(/\r\n?|\n/)
+
+    function inline(text, h) {
+      const parts = []
+      let start = 0
+      for (const match of text.matchAll(/`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__/g)) {
+        if (match.index > start) parts.push(text.slice(start, match.index))
+        const value = match[1] ?? match[2] ?? match[3]
+        parts.push(h ? h(match[1] ? 'code' : 'strong', { key: match.index }, value) : value)
+        start = match.index + match[0].length
+      }
+      if (start < text.length) parts.push(text.slice(start))
+      return parts
+    }
+
+    function cells(line) {
+      if (!line?.includes('|')) return null
+      const fields = ['']
+      for (const [part] of line.trim().matchAll(/`[^`]+`|\\\||\||[^`\\|]+|./g)) {
+        if (part === '|') fields.push('')
+        else fields[fields.length - 1] += part === '\\|' ? '|' : part
+      }
+      if (fields.length === 1) return null
+      if (!fields[0]) fields.shift()
+      if (!fields.at(-1)) fields.pop()
+      return fields.map(s => s.trim())
+    }
+
+    function readBlocks(lines, titles, depth = 0) {
+      // Collapse pathological nesting to ordinary text before it can exhaust the stack.
+      if (depth >= 16) return [{ type: 'p', text: lines.join('\n') }]
+      const blocks = []
+      let i = 0
+      while (i < lines.length) {
+        const line = lines[i]
+        if (!line.trim()) { i++; continue }
+        const mark = fence.exec(line)?.[1]
+        if (mark) {
+          const end = new RegExp('^ {0,3}' + mark[0] + '{' + mark.length + ',}[ \\t]*$')
+          const start = ++i
+          while (i < lines.length && !end.test(lines[i])) i++
+          blocks.push({ type: 'pre', text: lines.slice(start, i).join('\n') })
+          i++
+        } else if (/^(?:    |\t)/.test(line)) {
+          const body = []
+          while (i < lines.length && /^(?:    |\t|$)/.test(lines[i])) body.push(lines[i++].replace(/^(?:    |\t)/, ''))
+          blocks.push({ type: 'pre', text: body.join('\n') })
+        } else if (heading.test(line)) {
+          const [, hashes, title] = heading.exec(line)
+          const text = title.trim().replace(/[ \t]#+$/, '').trimEnd()
+          const level = hashes.length
+          blocks.push({ type: 'h' + Math.min(4, level + 1), text, index: titles.length })
+          titles.push({ level, text, depth, line: i++ })
+        } else if (divider.test(line)) {
+          blocks.push({ type: 'hr' })
+          i++
+        } else if (quote.test(line)) {
+          const body = []
+          while (i < lines.length && quote.test(lines[i])) body.push(lines[i++].replace(quote, ''))
+          blocks.push({ type: 'blockquote', children: readBlocks(body, titles, depth + 1) })
+        } else if (bullet.test(line)) {
+          const [, indent, marker] = bullet.exec(line)
+          const ordered = /^\d/.test(marker)
+          const items = []
+          while (i < lines.length) {
+            const m = bullet.exec(lines[i])
+            if (!m || m[1] !== indent || /^\d/.test(m[2]) !== ordered || divider.test(lines[i])) break
+            const width = m[0].length - m[4].length
+            const body = [m[4]]
+            i++
+            while (i < lines.length) {
+              if (!lines[i].trim()) { body.push(''); i++; continue }
+              const spaces = lines[i].search(/\S/)
+              if (spaces <= indent.length) break
+              body.push(lines[i++].slice(Math.min(width, spaces)))
+            }
+            items.push(readBlocks(body, titles, depth + 1))
+          }
+          blocks.push({ type: ordered ? 'ol' : 'ul', start: ordered ? parseInt(marker, 10) : undefined, items })
+        } else {
+          const rule = cells(lines[i + 1])
+          const header = rule?.length && rule.every(s => /^:?-{3,}:?$/.test(s)) && cells(line)
+          if (header && header.length === rule.length) {
+            const rows = []
+            i += 2
+            while (i < lines.length) {
+              const row = cells(lines[i])
+              if (!row || row.length !== header.length) break
+              rows.push(row)
+              i++
+            }
+            blocks.push({ type: 'table', header, rows })
+          } else {
+            const last = blocks.at(-1)
+            if (last?.type === 'p' && lines[i - 1].trim()) last.text += '\n' + line
+            else blocks.push({ type: 'p', text: line })
+            i++
+          }
+        }
+      }
+      return blocks
+    }
+
+    function knowledgeSections(text) {
+      const overview = String(text ?? '')
+      const lines = linesOf(overview)
+      const titles = []
+      readBlocks(lines, titles)
+      const roots = titles.filter(title => !title.depth)
+      const names = entries => entries.map(title => inline(title.text).join(''))
+      // Only detach the generated, adjacent pair. An ordinary “输入” heading or an
+      // example inside a code block must never make a chapter disappear.
+      for (let i = roots.length - 1; i > 0; i--) {
+        const a = roots[i - 1], b = roots[i]
+        if (a.level !== 2 || a.text !== '输入' || b.level !== 2 || b.text !== '命令与回显') continue
+        const end = roots[i + 1]?.line ?? lines.length
+        const fields = lines.slice(a.line + 1, b.line).filter(s => s.trim())
+        if (fields.length !== 1 || /^(?:    |\t)/.test(fields[0])) continue
+        const inputs = fields[0].trim()
+        if (!inputs.split('、').every(s => /^(?:request|topo)\.[\w-][\w.()[\]=-]*$/.test(s.trim()))) continue
+        const body = lines.slice(b.line + 1, end)
+        const first = body.findIndex(s => s.trim())
+        if (!/^#1[ \t]+\S/.test(body[first] ?? '')) continue
+        if (!body.every(s => !s.trim() || step.test(s) || detail.test(s) || recovery.test(s) || output.test(s) || /^  - topo\.\S+ → /.test(s))) continue
+        const remaining = [...lines.slice(0, a.line), ...lines.slice(end)]
+        if (end === lines.length) while (remaining.length && !remaining.at(-1).trim()) remaining.pop()
+        return {
+          overview: remaining.join('\n'),
+          inputs, commands: body.slice(first, body.findLastIndex(s => s.trim()) + 1).join('\n'),
+          headings: names(titles.filter(t => t !== a && t !== b)),
+        }
+      }
+      return { overview, inputs: '', commands: '', headings: names(titles) }
+    }
+
+    function renderKnowledge(h, text, prefix = 'doc', compare) {
+      function render({ type, text, index, items, start, children, header, rows }, key) {
+        if (type === 'pre') return h('pre', { key }, h('code', null, text))
+        if (type === 'hr') return h('hr', { key })
+        if (type === 'blockquote') return h(type, { key }, children.map(render))
+        if (items) return h(type, { key, start }, items.map((item, k) => h('li', { key: k }, item.map(render))))
+        if (type === 'table') {
+          const row = (tag, values, k) => h('tr', { key: k }, values.map((s, j) => h(tag, { key: j }, inline(s, h))))
+          return h('div', { key, className: 'kl-table' }, h('table', null,
+            h('thead', null, row('th', header, 0)),
+            h('tbody', null, rows.map((values, k) => row('td', values, k)))))
+        }
+        const props = index == null ? { key } : { key, id: prefix + '-' + index }
+        return h(type, props, inline(text, h))
+      }
+      const blocks = readBlocks(linesOf(text), [])
+      if (compare === undefined) return h('div', { className: 'kl-markdown' }, blocks.map(render))
+      // Mark differing top-level blocks only. Keep all original steps in order on both sides.
+      const fingerprint = block => JSON.stringify(block, (k, value) => k === 'index' ? undefined : value)
+      const counts = new Map()
+      for (const block of readBlocks(linesOf(compare), [])) {
+        const value = fingerprint(block)
+        counts.set(value, (counts.get(value) || 0) + 1)
+      }
+      return h('div', { className: 'kl-markdown' }, blocks.map((block, key) => {
+        const value = fingerprint(block)
+        if (counts.get(value)) {
+          counts.set(value, counts.get(value) - 1)
+          return render(block, key)
+        }
+        return h('div', { key, className: 'kl-change ' + prefix }, render(block, 0))
+      }))
+    }
+
+    const labels = { send: '设备', check: '核对', cleanup: '恢复', parse: '解析', output: '输出', other: '原文' }
+    function commandKind(body) {
+      if (/^核对\s/.test(body)) return 'check'
+      if (/^预登记恢复/.test(body)) return 'cleanup'
+      if (/^(?:解析|Python 计算)\s/.test(body)) return 'parse'
+      return body.includes(' → ') ? 'send' : 'other'
+    }
+
+    function commandRows(text) {
+      const rows = []
+      for (const line of linesOf(text)) {
+        const match = step.exec(line)
+        if (match) rows.push({ number: match[1], kind: commandKind(match[2]), body: match[2] })
+        else if (recovery.test(line) && rows.at(-1)?.kind === 'send')
+          rows.push({ number: rows.at(-1).number, kind: 'cleanup', body: line.trim() })
+        else if (output.test(line)) rows.push({ number: '', kind: 'output', body: line })
+        else if (rows.length) rows.at(-1).body += '\n' + line
+        else if (line) rows.push({ number: '', kind: 'other', body: line })
+      }
+      return rows
+    }
+    function renderCommands(h, text, kindFilter = '') {
+      const rows = commandRows(text).filter(row => !kindFilter || row.kind === kindFilter)
+      return h('ol', { className: 'kl-commands' }, rows.map(({ number, kind, body }, key) =>
+        h('li', { key, className: 'kl-command', 'data-kind': kind },
+          h('span', { className: 'kl-step' }, number),
+          h('span', { className: 'kl-kind' }, labels[kind]),
+          h('code', null, body))))
+    }
+
+    return { knowledgeSections, renderKnowledge, commandRows, renderCommands }
+    })()
+
+    const __knowledgeStyle = (() => {
+    // Decorative vector, packaged with the view so an offline Desktop never needs a CDN.
+    const bookArt='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 510 192" fill="none">
+    <defs>
+     <linearGradient id="top" x2="0.85" y2="1"><stop stop-color="#8ce9ff"/><stop offset=".6" stop-color="#2e91ef"/><stop offset="1" stop-color="#1e63ec"/></linearGradient>
+     <linearGradient id="edge"><stop stop-color="#649bff"/><stop offset=".53" stop-color="#a6eaff"/><stop offset=".54" stop-color="#4773dc"/><stop offset="1" stop-color="#70d7ff"/></linearGradient>
+     <linearGradient id="page" x2=".96" y2=".25"><stop stop-color="white"/><stop offset=".7" stop-color="#e3f3ff"/><stop offset="1" stop-color="#9ac4fa"/></linearGradient>
+     <radialGradient id="glow"><stop stop-color="#5fdfff" stop-opacity=".9"/><stop offset="1" stop-color="#447cf6" stop-opacity="0"/></radialGradient>
+     <pattern id="grid" width="100" height="44" patternUnits="userSpaceOnUse"><path d="M0 22 50 0l50 22-50 22Z" stroke="#c0f2ff" stroke-width=".6" opacity=".35"/></pattern>
+     <g id="point"><circle r="10" fill="#b8fdff" opacity=".16"/><circle r="4" stroke="#9bfaff" stroke-width="2" fill="#f0ffff"/></g>
+    </defs>
+    <rect width="510" height="192" fill="url(#grid)"/>
+    <ellipse cx="293" cy="113" rx="215" ry="105" fill="url(#glow)"/>
+    <g stroke="#9decff" opacity=".68" stroke-linejoin="round">
+     <path d="m290 47-147 65 147 64 147-64zM290 55l-147 65 147 64 147-64Z"/>
+     <path d="m73 62 68 30 51-22M92 173l93-41m200-70 57-25 68 30M355 155l43 19 110-48M205 35l-43-19-47 21"/>
+    </g>
+    <use href="#point" x="73" y="62"/><use href="#point" x="141" y="92"/><use href="#point" x="443" y="37"/><use href="#point" x="398" y="174"/><use href="#point" x="143" y="150"/><use href="#point" x="467" y="144"/>
+    <path d="m175 96 115-50 115 50v11l-115 51-115-51z" fill="url(#edge)" stroke="#a9ecff"/>
+    <path d="m175 96 115-50 115 50-115 51z" fill="url(#top)" stroke="#c5f6ff"/>
+    <g transform="translate(0,-7)">
+     <path d="m188 91 89-46 113 37v9l-98 54q-9 5-17 0l-87-45Z" fill="#1242b8" stroke="#7feaff"/>
+     <path d="m192 84 89 32 105-43v15l-101 54-93-45Z" fill="url(#edge)"/>
+     <path d="m192 84 90 47 9-11-22-78Z" fill="#c7e6ff"/>
+     <path d="m192 84 81-44q21-3 43 18l-32 74q-14-13-35-20Z" fill="url(#page)" stroke="white"/>
+     <path d="M284 132q-1-20 19-36l64-54q8 23 19 32l-79 43q-14 8-23 15Z" fill="#d3e9ff"/>
+     <path d="M284 132q-5-17 5-25l4-52q17-19 78-14l11 28-75 42q-16 8-23 21Z" fill="#effaff"/>
+     <path d="M284 132q-4-15-13-22l-72-34 76-41q13-4 25 14l-7 14Z" fill="url(#page)" stroke="white"/>
+     <path d="M284 132q-5-18 5-26l77-45q-6-13 3-28l-74 32q-17 7-11 67Z" fill="white" stroke="#ddf9ff"/>
+     <g stroke="#6eb4f2" stroke-width="2.4" stroke-linecap="round">
+      <path d="m230 74 41-23m-32 28 34-19m-24 24 22-12m49 14 31-18m-52 21 51-29m-51 20 51-28"/>
+     </g>
+     <path d="m330 84 11-6 10 31-7-3-5 10Z" fill="#2ad0c1"/>
+    </g>
+    <path d="M164 45v-16m-8 8h16m239 23V42m-9 9h18M244 142v10m-5-5h10" stroke="#adf7ff" stroke-width="2"/>
+    </svg>`)
+
+    const libraryStyle=`
+    .kl{--ink:#152840;--muted:#5a6f88;--blue:#145ed4;--line:#dee6f0;--wash:#e9f2ff;--soft:#f3f7fb;--gap:22px;--pad:28px;--edge:clamp(24px,3cqi,56px);--shadow:0 2px 4px #19365b04,0 6px 18px #19365b04;
+     container:kl / inline-size;display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;flex:1 1 0%;color:var(--ink);background:#eff3f8;font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;text-align:left}
+    .kl *{box-sizing:border-box;min-width:0}
+    .kl :is(h1,h2,h3,h4,p,dl,dd,ol,ul,pre,blockquote,form){margin:0}
+    .kl :is(h1,h2,h3,h4,strong){font-weight:620;color:inherit;overflow-wrap:anywhere}
+    .kl h1{font-size:27px;line-height:1.4;letter-spacing:-.02em}
+    .kl h2{font-size:17px;line-height:1.45}.kl h3{font-size:14px}
+    .kl small,.kl time,.kl-muted,.kl-label p,.kl-methods p{font-size:12.5px;color:var(--muted);font-weight:400}
+    .kl :is(input,button,textarea,select){font:inherit;color:inherit;box-shadow:none;letter-spacing:normal}
+    .kl button{border:0;padding:0;background:transparent;cursor:pointer;transition:background .13s,color .13s,border-color .13s;text-align:left}
+    .kl button:disabled{opacity:.48;cursor:default}.kl :is(button,summary):focus-visible{outline:2px solid #3481f1;outline-offset:2px}
+    .kl svg{flex:none}.kl :is(code,pre){font:12.8px/1.75 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+    .kl-btn,.kl-actions,.kl-head,.kl-tabs,.kl-title,.kl-nav,.kl-nav nav,.kl-inline,.kl-crumbs,.kl-filter,.kl-rowTitle,.kl-mini-head,.kl-row,.kl-mainLink,.kl-end,.kl-toast,.kl-note,.kl-inputs{display:flex;align-items:center;gap:9px}
+    .kl-head,.kl-title,.kl-nav,.kl-filter,.kl-rowTitle,.kl-mini-head,.kl-toast{justify-content:space-between}
+    .kl :is(.kl-actions,.kl-end,.kl-filter,.kl-title,.kl-inputs,.kl-rowTitle,.kl-head){flex-wrap:wrap}
+    .kl .kl-btn{font-weight:510;font-size:13px;line-height:1.5;justify-content:center;gap:7px;padding:7px 13px;border-radius:8px;background:white;border:1px solid #d6dfed;white-space:nowrap}
+    .kl .kl-btn:not(:disabled):hover{background:var(--wash);color:var(--blue);border-color:#adcbfb}
+    .kl .kl-btn.primary,.kl-search.large button{background:var(--blue);border-color:var(--blue);color:white}
+    .kl .kl-btn.primary:not(:disabled):hover,.kl-search.large button:hover{background:#084ebc;color:white;border-color:#084ebc}
+    .kl .kl-btn.danger{color:#ba3440}.kl .kl-btn.danger:not(:disabled):hover{color:#aa1f35;border-color:#f6c8cd;background:#fff2f3}
+    .kl .kl-btn:is(.nav,.tab,.tiny,.link,.flat,.menuLine,.plain),.kl-crumbs .kl-btn{border:0;padding:0;background:transparent}
+    .kl .kl-btn.tiny{width:32px;height:32px;flex:none;color:var(--muted)}
+    .kl .tiny[aria-pressed=true]{color:var(--blue);background:var(--wash)}.kl .tiny[aria-pressed=true] svg{fill:currentColor}
+    .kl .kl-btn.link,.kl .kl-btn.plain{color:var(--blue);font-weight:500;gap:4px;padding:4px}
+    .kl .kl-btn.link:hover{background:transparent;text-decoration:underline}
+    .kl-tag{display:inline-flex;align-items:center;justify-content:center;font-size:12px;line-height:21px;background:#eff2f7;padding:1px 8px;border-radius:6px;white-space:nowrap;color:#576781;font-weight:500}
+    .kl-tag.blue{color:var(--blue);background:var(--wash)}.kl-tag.green{color:#067a5f;background:#e4f7f1}.kl-tag.red{color:#b8353d;background:#fff0f1}
+    .kl-nav{background:white;box-shadow:0 1px 4px #14376308;z-index:1;border-bottom:1px solid var(--line);padding-inline:var(--edge);flex:none}
+    .kl-nav nav{gap:32px;overflow:auto;scrollbar-width:none}
+    .kl .kl-btn.nav,.kl .kl-btn.tab{position:relative;flex:none;color:#53647e;font-size:14px;border-radius:0;padding:0 2px;height:60px}
+    .kl .kl-btn.tab{height:52px;font-size:15px}
+    .kl .kl-btn:is(.nav,.tab):not(:disabled):hover{background:transparent;color:var(--blue)}
+    .kl .kl-btn:is(.nav[aria-current],.tab[aria-pressed=true]){color:var(--blue);font-weight:625}
+    .kl :is(.nav[aria-current],.tab[aria-pressed=true]):after{content:"";background:var(--blue);position:absolute;left:2px;right:2px;bottom:0;height:3px;border-radius:3px 3px 0 0}
+    .kl-tabs{gap:28px;overflow:auto;scrollbar-width:thin;border-bottom:1px solid var(--line)}
+    .kl-sync{flex:none;gap:14px}
+    .kl .kl-role{display:flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap;font-size:13px;color:var(--muted);background:#f5f8fc;padding:7px 9px;border:1px solid var(--line);border-radius:8px}
+    .kl .kl-role:hover{color:var(--blue);background:var(--wash);border-color:#bcd4fd}
+    .kl-role:focus-visible{outline:2px solid #81b4ff}
+    .kl-role svg{display:block}
+    .kl-trail,.kl-history,.kl-crumbs span,.kl-doc-title,.kl-doc-meta,.kl-topics{display:flex;align-items:center}
+    .kl-trail{gap:12px;margin-bottom:16px;min-height:32px}
+    .kl-history{gap:3px;flex:none}
+    .kl-crumbs{flex:1;gap:9px;font-size:13px;color:#98a5b7;padding-left:17px;border-left:1px solid var(--line);overflow:auto;scrollbar-width:thin}
+    .kl-crumbs span{gap:9px;max-width:205px;flex:none}
+    .kl .kl-crumbs .kl-btn{color:var(--muted);padding:0;display:block;overflow:hidden;text-overflow:ellipsis}
+    .kl .kl-btn.tree-toggle{display:none;margin-left:auto}
+    .kl-search{border:1px solid #dce3ee;border-radius:8px;background:white;padding:0 10px;display:flex;align-items:center;gap:9px;width:240px;max-width:100%;height:35px;color:#7b8da6}
+    .kl-search:focus-within,.kl .kl-field :focus,.kl-editor textarea:focus{outline:2px solid #81b4ff;outline-offset:1px}
+    .kl-search input{flex:1;padding:0;background:none;margin:0;border:0;outline:0;font-size:13px;color:var(--ink);height:100%}
+    .kl input::placeholder,.kl textarea::placeholder{color:#8594aa}
+    .kl-wrapper{flex:1;min-height:0}.kl-scroll{height:100%;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain}
+    .kl-page{max-width:1320px;margin:auto;padding:15px var(--edge) 56px}
+    .kl-page:not(:has(>.kl-trail)){padding-top:26px}
+    .kl[data-view=home] .kl-page{max-width:1220px}
+    .kl[data-view=topics] .kl-page{max-width:1110px}
+    .kl-page:has(>.kl-editor){max-width:990px}
+    .kl[data-view=review] .kl-page{max-width:1480px}
+    .kl-home,.kl-topic,.kl-column{display:flex;flex-direction:column;gap:var(--gap)}
+    .kl-spaces,.kl-feed,.kl-menu,.kl-card,.reading>.kl-content,.kl-topic-head,.kl-section,.kl-topic>.kl-empty{
+     background:white;border:1px solid #d9e2ee;border-radius:14px;box-shadow:var(--shadow)}
+    .kl-card,.reading>.kl-content{padding:var(--pad);overflow-wrap:anywhere}
+    .kl-card.kl-paper{max-width:none;margin:0}
+    .kl-hero{position:relative;overflow:hidden;background:radial-gradient(ellipse at 77% 114%,#1980cf86,transparent 45%),linear-gradient(112deg,#122c57,#164988 58%,#1263ba);border-radius:15px;box-shadow:0 5px 14px #152f5d12}
+    .kl-hero img{height:100%;width:43%;position:absolute;right:0;object-fit:cover;object-position:center;mask-image:linear-gradient(90deg,transparent,#000 32%,#000 91%,#0008);pointer-events:none}
+    .kl-heroText{position:relative;padding:29px 36px 26px;width:64%}
+    .kl-library-title{display:flex;gap:8px 19px;align-items:baseline;flex-wrap:wrap;margin-bottom:18px}
+    .kl-hero h1{color:white;font-size:28px;letter-spacing:.025em}
+    .kl-library-title span{color:#c9e3ff;font-size:13px;letter-spacing:.02em}
+    .kl-search.large{width:100%;height:54px;border-radius:10px;border:none;padding:6px 6px 6px 18px;box-shadow:0 5px 15px #0c245b30}
+    .kl-search.large input{font-size:15px}.kl-search.large button{padding:0 24px;height:100%;border-radius:7px;font-weight:560}
+    .kl-topics{gap:22px;color:#bfdbff;margin-top:17px;font-size:13px}
+    .kl-topics span{flex:none}
+    .kl .kl-topics .kl-btn.flat{width:auto;display:block;overflow:hidden;text-overflow:ellipsis;color:white;background:none;padding:2px 0;font-size:13px}
+    .kl .kl-topics .kl-btn.flat:hover{text-decoration:underline;text-underline-offset:4px}
+    .kl-panels,.kl-categories,.kl-methods,.kl-grid,.kl-compare{display:grid;gap:var(--gap);align-items:start}
+    .kl-head{gap:12px;margin-bottom:19px}
+    .kl-grid,.kl-compare.pair{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .kl-compare{gap:24px}
+    .kl-spaces{padding:17px var(--pad) 22px}
+    .kl-spaces .kl-head{margin-bottom:15px}
+    .kl-categories{gap:0;grid-template-columns:repeat(4,minmax(0,1fr))}
+    .kl .kl-btn:is(.category,.method){white-space:normal;gap:16px;border-radius:10px;align-self:stretch;font-size:15px;text-align:left;justify-content:flex-start}
+    .kl .kl-btn.method{border:1px solid var(--line)}
+    .kl .kl-btn.category{position:relative;padding:9px 10px 9px 12%;border:none}
+    .kl .kl-btn.category:first-child{padding-left:4px}
+    .kl .kl-btn.category+.category:before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:1px;background:var(--line)}
+    .kl .kl-btn:is(.category,.method):hover{border-color:#a9c8fa;background:#f4f8ff}
+    .kl-badge{display:grid;place-items:center;width:41px;height:41px;border-radius:11px;flex:none}
+    .kl-categories .kl-badge{width:46px;height:46px;border-radius:13px}
+    .kl-categories .kl-badge svg{width:25px;height:25px}
+    .kl-badge.tone0{background:#eaf2ff;color:#246add}.kl-badge.tone1{background:#dff7f3;color:#098b81}.kl-badge.tone2{background:#f1edff;color:#7652d1}.kl-badge.tone3{background:#fff3df;color:#b66b11}
+    .kl-stack{display:flex;flex-direction:column;gap:5px;flex:1;align-items:start;overflow-wrap:anywhere;white-space:normal}
+    .kl .kl-stack strong{font-weight:580}
+    .kl-btn:is(.flat,.category,.method)>svg:last-child,.kl-topicLine>svg{color:#93a3bb;margin-left:auto}
+    .kl .kl-btn.flat,.kl .kl-mainLink{width:100%;justify-content:flex-start;gap:18px;font-size:15px;line-height:1.5;border-radius:7px;padding:17px 6px}
+    .kl-list>:not(:last-child){border-bottom:1px solid #edf0f5}
+    .kl-list .kl-stack small{font-size:13px}.kl-mainLink>svg,.kl .flat>svg:first-child{color:#6681aa}
+    .kl .kl-mainLink:hover{color:var(--blue);background:#f7faff}
+    .kl-mainLink time{white-space:nowrap;font-size:12px}
+    .kl-feed,.kl-section{padding:0 var(--pad) 6px}
+    .kl-feed .kl-rowTitle{border-bottom:1px solid var(--line);padding-top:4px}
+    .kl-feed .kl-tabs,.kl-topic .kl-tabs{border:none}
+    .kl-feed .kl-list{padding-top:2px}
+    .kl-home .kl-row>.tiny,.kl-topic .kl-row>.tiny{margin-left:10px}
+    .kl .kl-mainLink{padding-block:15px;gap:15px}
+    .kl-mainLink>svg{color:#3675cb;background:#eff5fc;border-radius:8px;box-sizing:content-box;padding:8px}
+    .kl-mainLink:hover>svg{background:#e2edff}
+    .kl-panels.has-menu{grid-template-columns:218px minmax(0,1fr)}
+    .kl-panels.reading{grid-template-columns:246px minmax(0,1fr)}
+    .kl-menu{position:sticky;top:16px;max-height:calc(100vh - 165px);overflow:auto;scrollbar-width:thin;padding:13px}
+    .kl-menu:has(.kl-leaves){padding:9px}
+    .kl-mini-head{margin:0 0 14px}.kl-menu .kl-mini-head{padding:8px 10px;margin-bottom:7px}
+    .kl .kl-btn.menuLine{width:100%;justify-content:flex-start;padding:11px 12px;font-size:14px;color:#40516b;gap:11px;margin:3px 0;font-weight:460}
+    .kl .kl-btn.menuLine[aria-current]{color:var(--blue);background:var(--wash);font-weight:620}
+    .kl .kl-btn.menuLine>small{margin-left:auto;font-size:12px;font-variant-numeric:tabular-nums}
+    .kl-menuText{display:flex;flex-direction:column;gap:2px}
+    .kl-truncate{overflow:hidden;text-overflow:ellipsis}
+    .kl-menuText small{font-size:12px;color:var(--muted);white-space:normal;overflow-wrap:anywhere}
+    .kl-leaves{padding-left:8px;margin:0 0 6px 13px;border-left:1px solid var(--line)}
+    .kl .kl-btn.leaf{padding:8px 10px;font-size:13px}
+    .kl .kl-btn.menuLine.root{font-size:16px;color:var(--ink);font-weight:630;border-radius:0;padding-bottom:15px;border-bottom:1px solid var(--line)}
+    .kl .leaf span{white-space:normal;overflow-wrap:anywhere}
+    .kl-rule{height:1px;background:var(--line);margin:16px 0}
+    .kl-title{margin-bottom:28px;gap:15px}
+    .kl-label{flex:1 1 190px}.kl-label p{margin-top:5px;font-size:13px}
+    .kl-filter{background:var(--soft);border-radius:9px;padding:9px 13px;margin-bottom:12px}
+    .kl-filter .kl-tabs{border:0}.kl-filter .kl-btn.tab{height:36px}
+    .kl-filter .kl-field{display:flex;flex-flow:row nowrap;align-items:center;white-space:nowrap;color:var(--muted);font-weight:400}
+    .kl-methods{gap:14px;grid-template-columns:repeat(3,minmax(0,1fr))}
+    .kl .kl-topicLine{display:grid;grid-template-columns:minmax(0,1fr) 16% 28% 11% 16px;align-items:center;gap:12px;text-align:left;padding:14px 10px;width:100%;font-size:14px;white-space:normal;border:none;border-radius:0}
+    .kl .kl-tableHead{color:var(--muted);font-size:13px;padding-block:9px}
+    .kl .kl-topicLine>:nth-child(4){text-align:right;font-variant-numeric:tabular-nums}
+    .kl .kl-btn.topicBlock{border-top:1px solid var(--line)}
+    .kl .kl-btn.topicBlock:hover{border-color:var(--line);background:var(--soft)}
+    .kl-topicLine small{font-size:13px}
+    .kl-folder{display:flex;align-items:center;gap:13px;font-size:15px}
+    .kl-folder .kl-badge{width:33px;height:33px;border-radius:8px}
+    .kl-folder svg{width:19px;height:19px;fill:color-mix(in srgb,currentColor 10%,transparent)}
+    .kl-leafList{position:relative;max-height:clamp(148px,calc(100vh - 485px),590px);overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+    .kl-dialog .kl-leafList{max-height:max(146px,calc(100vh - 436px))}
+    .kl-leafList .kl-truncate{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
+    .kl-leafList .kl-btn:focus-visible{outline-offset:-2px}
+    .kl-topic-head{padding:23px var(--pad) 0}
+    .kl-topic .kl-title{margin-bottom:12px}
+    .kl-topic .kl-label{display:flex;align-items:baseline;gap:15px;flex-wrap:wrap}
+    .kl-topic .tab small{background:#edf2f8;border-radius:6px;padding:1px 6px;font-size:12px}
+    .kl-topic .tab[aria-pressed=true] small{color:var(--blue);background:var(--wash)}
+    .kl-section .kl-mini-head{margin:0;padding:17px 0 15px;border-bottom:1px solid var(--line)}
+    .kl-section .kl-mini-head h2{display:flex;align-items:center;gap:10px;font-size:17px;min-height:28px}
+    .kl-section .kl-mini-head h2 svg{color:var(--blue)}
+    .kl-section .kl-mainLink{padding-block:17px}
+    .kl-byShape{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gap);align-items:start}
+    .kl-byShape time{display:none}
+    .kl-byShape .kl-section{padding-inline:24px}
+    .kl-section.distributed .kl-mini-head h2 svg,.kl-section.distributed .kl-mainLink>svg{color:#007e76}
+    .kl-section.distributed .kl-mainLink>svg{background:#e6f7f3}
+    .kl-section.single{display:flex;align-items:center;padding-block:3px;gap:20px}
+    .kl-section.single .kl-mini-head{padding:0 19px 0 0;border:0;border-right:1px solid var(--line);flex-shrink:0}
+    .kl-section.single .kl-list{flex:1}
+    .kl-section.single .kl-mainLink>svg{display:none}
+    .kl-pager,.kl-pager-actions{display:flex;align-items:center;gap:9px;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+    .kl-pager{justify-content:space-between;flex-wrap:wrap;margin:12px 0 14px}
+    .kl-pager.bottom{margin:4px 0;padding-top:13px;border-top:1px solid var(--line)}
+    .kl-section .kl-pager{margin-block:14px}
+    .kl-pager-actions{gap:7px;white-space:nowrap}
+    .kl-pager .kl-btn.tiny{border:1px solid var(--line);height:30px;width:30px}
+    .kl-pager input{background:white;border:1px solid #ccd9e9;color:var(--ink);border-radius:7px;text-align:center;height:30px;width:46px;padding:0 3px;appearance:textfield}
+    .kl-pager input::-webkit-inner-spin-button,.kl-pager input::-webkit-outer-spin-button{appearance:none}
+    .kl-pager input:focus{outline:2px solid #81b4ff;outline-offset:1px}
+    .kl-pager.tree{justify-content:center;margin:8px 0}
+    .kl-pager.tree input{width:36px}
+    .kl-leaves .kl-search{width:100%}
+    .kl-paper{max-width:790px;margin-inline:auto;overflow-wrap:anywhere}
+    .kl-doc-title{justify-content:space-between;gap:20px;align-items:flex-start}
+    .kl-doc-title .kl-actions{flex:none;gap:10px}
+    .kl-doc-title .kl-btn.plain{color:var(--muted);flex-direction:row-reverse}
+    .kl-doc-meta{gap:14px;color:var(--muted);font-size:13px;flex-wrap:wrap;margin-top:10px}
+    .kl-doc-meta>span+span,.kl-doc-meta time{border-left:1px solid var(--line);padding-left:14px}
+    .kl-doc-meta .kl-warnText{margin-top:0;font-size:13px}
+    .kl-trial{padding:18px 0 10px;max-width:860px;min-width:0}
+    .kl-trial.kl-column,.kl-trial .kl-column{gap:14px}
+    .kl-trial .kl-note{margin:0}
+    .kl-trial .kl-head strong{overflow-wrap:anywhere}
+    .kl-trial .kl-head .kl-tag{max-width:50%;overflow:hidden;text-overflow:ellipsis}
+    .kl-trial .kl-head .kl-btn{min-height:30px;height:auto}
+    .kl-trial .kl-field{gap:5px}
+    .kl-trial-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:16px}
+    .kl-trial-fields.reply{grid-template-columns:min(100px,26%) minmax(0,1fr)}
+    .kl-trial .kl-field{min-width:0;overflow-wrap:anywhere}
+    .kl-trial .kl-field textarea{min-height:68px;resize:vertical}
+    .kl-trial .reply textarea{min-height:40px;height:40px}
+    .kl-trial .kl-field .kl-trial-json{min-height:212px;font-family:ui-monospace,monospace}
+    .kl-trial pre{font:13px/1.65 ui-monospace,monospace;overflow-wrap:anywhere;white-space:pre-wrap;max-height:320px;overflow:auto;margin:0}
+    .kl-trial .kl-trial-wire{padding:14px 18px;border-radius:9px;background:#182d46;color:#eef6ff}
+    .kl-process-record{min-width:0;max-width:100%;color:var(--muted);font-size:13px}
+    .kl-process-record summary{cursor:pointer;font-weight:550;color:#315f8e;line-height:1.7}
+    .kl-process-record dl{display:grid;grid-template-columns:5em minmax(0,1fr);gap:6px 12px;margin:14px 0}
+    .kl-process-record dd{margin:0;overflow-wrap:anywhere;color:#243e5d}
+    .kl-process-record pre{border:1px solid var(--line);padding:12px 15px;border-radius:8px;background:var(--soft)}
+    .kl-trial-history{border-top:1px solid var(--line);padding-top:15px;color:var(--muted)}
+    .kl-trial-history summary{cursor:pointer;font-weight:550}
+    .kl-trial-history>div{display:grid;gap:10px;margin-top:12px;background:var(--soft);padding:14px;border-radius:10px;min-width:0}
+    .kl-trial-history .kl-btn{justify-self:start}
+    .kl-paper>.kl-tabs{margin-top:22px}.kl-paper>.kl-list{margin-top:12px}
+    .kl-details{overflow-wrap:anywhere}
+    .kl-details>.kl-actions:not(:empty){margin-top:22px}
+    .kl-details .danger{margin-top:24px}
+    .kl-details .kl-meta{margin:18px 0}
+    .kl-meta>div{display:flex;gap:14px;justify-content:space-between;font-size:13px;margin-top:10px}
+    .kl-meta dt{color:var(--muted);flex:none}.kl-meta dd{text-align:right}
+    .kl-meta+.kl-note{margin-top:22px}.kl-details summary{cursor:pointer;font-size:13px;margin-top:10px}
+    .kl .kl-anchor .kl-btn{display:block;white-space:normal;text-align:left;font-size:14px;padding:9px 0;color:#476385}
+    .kl-markdown{margin-top:27px;line-height:1.95;font-size:15px;color:#34465e;overflow-wrap:anywhere}
+    .kl-markdown :is(h2,h3,h4){margin:1.4em 0 .65em;color:var(--ink);scroll-margin:18px}
+    .kl-markdown h2{font-size:20px}.kl-markdown h3{font-size:18px}.kl-markdown h4{font-size:15px}
+    .kl-markdown p{white-space:pre-wrap;margin:.85em 0}
+    .kl-markdown> :first-child{margin-top:0}.kl-markdown strong{font-weight:650;color:var(--ink)}
+    .kl-markdown :is(ul,ol){padding-left:23px;margin:.85em 0}
+    .kl-markdown li+li{margin-top:6px}.kl-markdown li p{margin:0}
+    .kl-markdown :is(ol,ul) li::marker{color:#3373cc;font-weight:600}
+    .kl-markdown .kl-change{padding:10px 12px;margin:10px 0;border-radius:6px;background:#eaf9f1;border-left:3px solid #27a578}
+    .kl-markdown .kl-change.before{background:#fff0ed;border-color:#e38773}
+    .kl-change> :first-child{margin-top:0}.kl-change> :last-child{margin-bottom:0}
+    .kl-markdown blockquote{border-left:3px solid #93b8ee;background:#f5f9ff;padding:4px 14px;color:#476484;margin:1.1em 0;font-size:13.5px}
+    .kl-markdown code,.kl-inputs code{padding:2px 6px;background:var(--wash);color:#174e96;border-radius:4px}
+    .kl-markdown pre,.kl-capacity .kl-head{margin-bottom:12px}
+    .kl-capacity .kl-head span,.kl-capacity p{font-size:13px;color:var(--muted)}
+    .kl-capacity progress{display:block;accent-color:var(--blue);width:100%;height:12px;margin-bottom:12px}
+    .kl-capacity:has(.warn) progress{accent-color:#c27b16}
+    .kl-quality{padding:14px 16px;border:1px solid var(--line);border-radius:9px}
+    .kl-quality strong{margin-left:10px;font-size:14px}
+    .kl-quality p,.kl-checks{margin:8px 0 0;font-size:13px;line-height:1.6}
+    .kl-checks{display:flex;flex-wrap:wrap;gap:6px 18px;font-variant-numeric:tabular-nums}
+    .kl-trace{background:#182940;color:#d8edff;border-radius:9px;padding:15px 18px}
+    .kl-markdown pre code{background:none;padding:0;color:inherit}
+    .kl-table{overflow:auto;margin:15px 0;border-radius:8px;border:1px solid var(--line)}
+    .kl-table table{width:100%;border-collapse:collapse;font-size:14px;line-height:1.6}
+    .kl-table :is(td,th){text-align:left;vertical-align:top;padding:13px 17px}
+    .kl-table td{border-top:1px solid var(--line)}
+    .kl-table th{background:var(--soft);font-weight:620}
+    .kl-inputs,.kl-timeline{margin-top:16px}
+    .kl-kinds{display:flex;gap:9px;flex-wrap:wrap;padding:20px 0;border-bottom:1px solid var(--line)}
+    .kl .kl-btn.kind{padding:5px 9px;color:#556784;background:var(--soft);border:0;font-size:12px}
+    .kl .kl-btn.kind[aria-pressed=true]{color:#134fb7;background:#e1edff;font-weight:600}
+    .kl-commands{padding:0;list-style:none}.kl-step{min-width:26px}.kl-kind{align-self:flex-start}
+    .kl .kl-btn.flat.static{cursor:default;background:none}.kl .kl-btn.flat.static:hover{color:inherit;background:none}
+    .kl .kl-dialog textarea{min-height:90px}
+    .kl-editor summary,.kl-content summary{cursor:pointer;font-size:13px;color:var(--blue);margin-top:8px}
+    .kl-command,.kl-event{display:flex;align-items:baseline;gap:14px;padding:18px 0;border-bottom:1px solid var(--line);font-size:13px}
+    .kl-step{color:var(--muted);font-variant-numeric:tabular-nums}
+    .kl-kind{border-radius:5px;color:#275fab;background:var(--wash);padding:2px 6px;font-size:12px;flex:none}
+    .kl-command[data-kind=send] .kl-kind{background:#e5f6fc;color:#09638c}
+    .kl-command[data-kind=cleanup] .kl-kind{color:#9c5114;background:#fff4de}
+    .kl-command[data-kind=check] .kl-kind{color:#077057;background:#dff7ed}
+    .kl-event>strong{width:74px;color:var(--blue)}
+    .kl .kl-btn.method{position:relative;flex-direction:column;align-items:flex-start;padding:18px}
+    .kl-methods p{margin-top:4px;line-height:1.75}.kl-methods .method>svg{position:absolute;top:17px;right:16px}
+    .kl-grid{gap:21px 26px;margin:22px 0 30px}
+    .kl-field{display:flex;flex-direction:column;gap:7px;font-weight:530;font-size:13px}
+    .kl .kl-field :is(input,select,textarea),.kl-editor textarea{border:1px solid #d4dfec;border-radius:8px;background:white;font-size:14px;padding:8px 11px;line-height:1.55;font-weight:400;color:var(--ink);width:100%}
+    .kl .kl-field :disabled{background:var(--soft);color:var(--muted)}
+    .kl textarea{resize:vertical;min-height:115px}.kl-editor textarea{min-height:245px}
+    .kl .kl-filter .kl-field select{width:auto;font-size:13px;padding:6px 10px}
+    .kl-file{margin:11px 0;display:flex;align-items:center;gap:12px;font-size:13px;flex-wrap:wrap}
+    .kl-file input{color:var(--muted)}
+    .kl-editor .kl-title{padding-bottom:16px;border-bottom:1px solid var(--line)}
+    .kl-end{justify-content:flex-end;margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
+    .kl-trace{max-height:265px;overflow:auto;display:grid;gap:5px}
+    .kl-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;color:var(--muted);font-size:13px;padding:36px 20px;gap:9px}
+    .kl-empty strong{color:var(--ink);font-size:15px}.kl-empty>.kl-btn{margin-top:7px}.kl-empty svg{color:#7998c4}
+    .kl-toast,.kl-note{padding:11px 16px;background:#e9f3ff;color:#235791;font-size:13px;overflow-wrap:anywhere}
+    .kl-note{border-radius:8px;margin:13px 0;align-items:flex-start}.kl-note svg{margin-top:2px}
+    .kl-toast{padding:7px 24px;max-height:112px;overflow:auto;flex:none}
+    .kl-toast.error{background:#feeef0;color:#962a35}
+    .kl-note.warn{background:#fff5de;color:#844b12}.kl-warnText{font-size:12.5px;color:#925018;margin-top:10px}
+    .kl-dialog{border:0;width:420px;border-radius:15px;box-shadow:0 24px 90px #14223c30;max-width:min(450px,90%);padding:25px;color:var(--ink)}
+    .kl-dialog::backdrop{background:rgba(17,30,50,.35)}
+    .kl-dialog p{line-height:1.75;margin:14px 0;color:#455774;overflow-wrap:anywhere}
+    @container kl (max-width:1080px){
+     .kl-page,.kl-nav{--edge:32px;--gap:20px;--pad:24px}
+     .kl .kl-btn.category{gap:11px;padding-left:8%}
+     .kl-panels.has-menu{grid-template-columns:200px minmax(0,1fr)}
+     .kl .kl-topicLine{gap:8px;padding-inline:6px}
+     .kl-heroText{padding:32px;width:68%}
+     .kl-nav nav{gap:24px}
+     .kl-methods{grid-template-columns:1fr}
+     .kl .kl-btn.method{flex-direction:row;align-items:center;padding-right:40px}
+    }
+    @container kl (max-width:960px){
+     .kl-panels.has-menu{grid-template-columns:minmax(0,1fr);gap:16px}
+     .kl-menu{display:flex;flex-wrap:wrap;position:static;overflow:auto;max-height:none;padding:8px;gap:6px}
+     .kl-menu .kl-mini-head,.kl-menu .kl-rule,.kl-menu .kl-btn small,.reading .kl-menu{display:none}
+     .kl-menu .kl-tree{display:contents}
+     .kl-menu .kl-btn.menuLine{margin:0;flex:none;width:auto;padding:9px 11px}
+     .kl .kl-btn.tree-toggle{display:flex}
+     .kl-compare.pair{grid-template-columns:1fr}
+     .kl-categories{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:12px}
+     .kl .kl-btn.category:nth-child(odd){padding-left:4px}
+     .kl .kl-btn.category:nth-child(3):before{display:none}
+     .kl-hero img{object-fit:contain}
+     .kl-heroText{width:70%}
+     .kl-topic-head .kl-search{width:205px}
+     .kl-sync{gap:9px}
+
+     .kl-search.large input{font-size:14px}
+     .kl-nav nav{gap:20px}
+     .kl-trail{margin-bottom:20px}
+     .kl-doc-title{gap:12px}
+    }
+    @container kl (max-width:880px){
+     .kl-byShape{grid-template-columns:1fr}
+     .kl-byShape time{display:block}
+    }
+    @container kl (max-width:760px){
+     .kl-page,.kl-nav{--edge:16px;--gap:16px;--pad:18px}
+     .kl-nav nav svg,.kl-menu .menuLine svg{display:none}
+     .kl-paper>.kl-tabs{gap:23px}
+     .kl-nav nav{gap:19px}.kl .kl-btn.nav{height:52px}
+     .kl-sync{gap:6px}.kl-role span{display:none}.kl .kl-role{padding:6px}
+     .kl-trail{gap:8px;margin-bottom:17px}
+     .kl-crumbs{gap:4px;padding-left:10px}.kl-crumbs span{gap:4px}
+     .kl-page{padding-top:14px}.kl-page:not(:has(>.kl-trail)){padding-top:25px}
+     .kl-hero img{display:none}.kl-heroText{width:100%;padding:28px}
+     .kl-hero h1,.kl h1{font-size:24px}
+     .kl-categories{row-gap:4px}
+     .kl-spaces{padding-block:14px}
+     .kl-spaces .kl-head{margin-bottom:7px}
+     .kl-topic-head{padding-top:16px}
+     .kl-panels.reading>.kl-content{padding-inline:12px}
+     .kl .kl-filter .kl-field select{padding-inline:6px}
+     .kl-catalog .kl-filter .kl-actions{gap:13px}
+     .kl-filter .kl-tabs{gap:14px}
+     .kl-filter .kl-btn.tab{height:34px}
+     .kl-mainLink time,.kl-list .flat time{display:none}
+     .kl-tabs{gap:20px}.kl .kl-btn.tab{font-size:14px;height:46px}
+     .kl-grid{grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}
+     .kl-paper>.kl-tabs{margin-top:13px}.kl-markdown{margin-top:20px}
+     .kl-topic .kl-rowTitle{flex-direction:column-reverse;align-items:stretch}
+     .kl-topic .kl-search{width:100%}
+    }
+    @container kl (max-width:540px){
+     .kl-page,.kl-nav{--edge:18px;--pad:16px}
+     .kl-nav nav{gap:12px}.kl .kl-btn.nav{font-size:13px}
+     .kl-sync{gap:2px}
+     .kl-crumbs span:not(:last-child),.kl-crumbs span:last-child svg,.kl-nav .kl-history .tiny:disabled{display:none}
+     .kl-topics{gap:12px}.kl-heroText{padding:20px}
+     .kl-search.large button{padding-inline:15px}
+     .kl .kl-btn.category{padding:10px;gap:6px;font-size:14px}
+     .kl-badge,.kl-categories .kl-badge{width:34px;height:34px}
+     .kl .kl-topicLine{grid-template-columns:minmax(0,1fr) 30% 15% 12px}
+     .kl-topicLine>:nth-child(2){display:none}
+     .kl-section.single{gap:8px}
+     .kl-section.single .kl-mini-head{padding-right:10px}
+     .kl-section.single h2 svg{display:none}
+     .kl-byShape .kl-section{padding-inline:var(--pad)}
+     .kl .kl-mainLink>svg{display:none}
+     .kl .kl-tabs .tab small{display:none}
+     .kl-tabs{gap:14px}.kl .kl-btn.tab{font-size:13px}
+     .kl-doc-title{flex-wrap:wrap}.kl-doc-meta{gap:9px}
+     .kl .kl-mainLink,.kl .kl-btn.flat{gap:10px}
+     .kl-home .kl-row>.tiny,.kl-topic .kl-row>.tiny{margin:0}
+    }
+    `
+
+    return { bookArt, libraryStyle }
+    })()
+
+    const __knowledgeDiagnosis = (() => {
+    // The journal is expert-local and may contain source text and credentials.
+    // Only controlled labels, counts and validated relative names reach the renderer.
+    const causes=[
+      ['dependency','缺少运行依赖','核对工程的依赖清单和原运行环境，补齐依赖后再学习。',/ModuleNotFound|No module named|导入.+失败|缺少.*依赖|missing dependency/i],
+      ['citation','独立引文未核实','复核者需要在同一会话中读到原文。检查源文件是否变化，重新学习时保留完整的引用范围。',/citation|review evidence not found|Missing exact independent/i],
+      ['process','进程记录不一致','核对原工程的参数边界、工作目录和标准输入输出。记录仅供数据复演。',/process\/argv\/cwd\/streams|working directory|process metadata|stream mapping/i],
+      ['entry','入口没有定位成功','检查所选用例目录和模块入口，确认初始化对象可在隔离环境构造。',/entry|invocation|binding|constructor|入口|实例化|初始化|构造/i],
+      ['boundary','未取得完整的外部调用','检查程序名、参数顺序和标准输入，确认公共封装之后的实际交接位置。',/wire|callback|external evidence|transport boundary|subprocess|terminal|交接|底层|边界/i],
+      ['ownership','无法确认资源归属','核对写前查询、资源标识、原有引用和恢复方法。在归属明确前保留原状。',/foreign|ownership|identity|independent recovery|observer|baseline|归属|恢复|资源|观测/i],
+      ['comparison','原脚本对照未通过','按原入口复核成功、异常和清理分支，检查回显解析结果与返回类型。',/comparison|parse|mismatch|不一致|对照|解析/i],
+      ['review','独立复核未通过','检查操作性质、隐藏输入和错误分支，补齐原工程中的证据后重新学习。',/independent|examiner|challenge|mutation|复核|反例|变异/i],
+      ['stopped','学习已停止','重新发起时需再次选择本机资料。',/取消|abort|interrupt|中止/i],
+      ['model','模型调用未完成','检查模型连接和本机 OpenCode 配置，确认可用后重试。',/OpenCode|timeout|model|provider|模型/i],
+    ]
+    function diagnosis(step){
+      const text=String(step.error||step.refused||step.objection||'')
+      if(!text&&step.approved!==false&&step.action!=='blocked')return
+      const [code,title,help]=causes.find(row=>row[3].test(text))||
+        ['insufficient','证据不足','检查用例、Topo 和独立读入口。未通过的候选不会作为独立操作发布。']
+      return {code,title,help}
+    }
+    function progressStep(message){
+      if(/反例|变体的检出|资源变更生效/.test(message))return 4
+      if(/已锁定|独立会话/.test(message))return 3
+      if(/观测|恢复|差分|拓扑选择|注入/.test(message))return 2
+      if(/回放|核对候选|出站/.test(message))return 1
+      return 0
+    }
+    function localFiles(steps){
+      const paths=new Set()
+      for(const s of steps)for(const t of s.tools||[]){
+        if(t?.tool!=='read'||t.status!=='completed'||typeof t.file!=='string')continue
+        const f=t.file
+        if(f.length>220||/^(?:[\\/]|[a-z]:)|[\0-\x1f]|(?:^|[\\/])\.\.(?:[\\/]|$)/i.test(f))continue
+        if(f)paths.add(f)
+      }
+      return Array.from(paths).slice(0,60)
+    }
+    function groupChecks(checks) {
+      const groups=new Map()
+      for(const c of checks){
+        const key=/观测|归属|恢复|生效|变更故障|状态投影/.test(c.name)?'资源保护':
+          /独立复核|反例|变异|隐藏|操作性质/.test(c.name)?'独立复核':'原工程对照'
+        if(!groups.has(key))groups.set(key,[])
+        groups.get(key).push(c)
+      }
+      return [...groups]
+    }
+
+    return { diagnosis, progressStep, localFiles, groupChecks }
+    })()
+
+    const __knowledgeStudioStyle = (() => {
+    const studioStyle=`
+    .kl-synced{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:#506680;font-variant-numeric:tabular-nums}
+    .kl-synced:before{content:"";border-radius:50%;background:#199475;width:7px;height:7px}
+    .kl-synced.warning:before{background:#be6a13}
+    .kl-precision{display:grid;grid-template-columns:minmax(0,1fr) clamp(232px,23cqi,294px);gap:24px;align-items:start}
+    .kl-precision.kl-column{display:flex;align-items:stretch;flex-direction:column}
+    .kl-precision .kl-context{display:flex;flex-direction:column;gap:8px;padding:26px}
+    .kl .kl-context .kl-rule{margin:12px 0}
+    .kl .kl-context h3{font-size:14px}
+    .kl .kl-context p,.kl-resolution p{color:#526782;line-height:1.85;overflow-wrap:anywhere}
+    .kl .kl-context .kl-head{margin-bottom:13px}
+    .kl .kl-context summary,.kl-checkGroups summary{color:#23568d;cursor:pointer;font-size:13px}
+    .kl .kl-precision .kl-title{border:0;padding-bottom:0}
+    .kl-steps,.kl-progress{display:flex;align-items:center;list-style:none;padding:0;gap:12px;margin:24px 0 26px;flex-wrap:wrap}
+    .kl .kl-steps{margin:18px 0 26px;background:#f1f6fc;border-radius:10px;display:grid;grid-template-columns:repeat(3,1fr);gap:0;padding:5px}
+    .kl .kl-steps li{display:flex;align-items:center}
+    .kl .kl-steps .kl-btn{gap:9px;flex:1;justify-content:center;padding:10px 6px;font-weight:530;color:var(--muted);border-radius:7px}
+    .kl .kl-steps b{display:inline-grid;place-items:center;font-size:12px;width:21px;height:21px;color:#415d80;background:#dce7f6;border-radius:50%;font-weight:600}
+    .kl .kl-steps .kl-btn[aria-current=step]{color:#104fc7;background:white;box-shadow:0 1px 5px #1b407421}
+    .kl .kl-steps .kl-btn[aria-current=step] b{color:white;background:#145ed4}
+    .kl .kl-stepBody{min-height:280px}
+    .kl .kl-btn.method:first-child{grid-row:span 2;background:linear-gradient(122deg,#e9f2ff,#f6faff);border:1px solid #c9ddf8;padding:24px;gap:15px;align-items:flex-start;justify-content:flex-start}
+    .kl .kl-btn.method:first-child:hover{background:#e7f2ff;border-color:#81adec}
+    .kl .kl-btn.method:first-child .kl-badge{background:#155fd1;color:white}
+    .kl .kl-btn.method:first-child strong{font-size:18px;line-height:1.7}
+    .kl .kl-btn.method:first-child p{color:#3e5876;max-width:40em;font-size:13px}
+    .kl .kl-btn.method:first-child .kl-begin{margin-top:auto;display:flex;align-items:center;gap:10px;color:var(--blue);font-size:13px}
+    .kl .kl-create .kl-methods{grid-template-columns:1.16fr 1fr;gap:14px}
+    .kl .kl-create .method:not(:first-child){flex-direction:row;align-items:center;justify-content:flex-start;gap:16px;padding:17px 35px 17px 17px}
+    .kl .kl-create .method:not(:first-child)>svg{top:calc(50% - 8px);right:14px}
+    .kl .kl-diff{border-top:1px solid var(--line);padding-top:20px;margin-top:20px}
+    .kl .kl-diff .kl-head{margin:0 0 13px}
+    .kl .kl-diff summary{padding:10px 13px;cursor:pointer;color:#243d60;background:var(--soft);line-height:1.7;border-radius:7px}
+    .kl .kl-diff details{margin:9px 0 0}
+    .kl .kl-diff summary small{margin-left:14px}
+    .kl .kl-diff pre{font-size:13px;line-height:1.8;white-space:pre-wrap;text-wrap:pretty;overflow-wrap:anywhere;margin:7px 0 0;padding:12px 15px;border-radius:5px;max-height:195px;overflow:auto}
+    .kl .kl-diff pre b{font-size:12px;margin-right:16px}
+    .kl .kl-diff pre.old{background:#fff1ef;color:#873939}
+    .kl .kl-diff pre.new{background:#eaf8f1;color:#0f634a}
+    .kl .kl-steps .kl-btn:disabled{opacity:1;color:#6c7b91}
+    .kl .kl-steps .kl-btn:disabled b{background:#e5edf5;color:#617999}
+    .kl .kl-doc-title h1{font-size:clamp(21px,1.95cqi,26px);line-height:1.5;text-wrap:pretty}
+    @container kl (max-width:830px){
+     .kl .kl-create .kl-methods{grid-template-columns:1fr}
+     .kl .kl-btn.method:first-child{grid-row:auto;padding:18px;gap:9px}
+     .kl .kl-steps{margin:14px 0 22px}
+    }
+    @media (max-height:800px){
+     .kl .kl-stepBody .kl-local{padding:20px 16px;margin:12px 0}
+     .kl .kl-precision .kl-title{margin-bottom:14px}
+     .kl .kl-precision .kl-end{margin-top:14px;padding-top:16px}
+    }
+    .kl .kl-stepBody .kl-grid{grid-template-columns:1fr 1fr;margin:18px 0;gap:17px 20px}
+    .kl .kl-stepBody .kl-grid>:last-child:nth-child(odd){grid-column:1/-1}
+    .kl .kl-stepBody .kl-head h2{font-size:16px}
+    .kl .kl-stepBody details{padding:10px 0 2px}
+    .kl .kl-precision .kl-end{justify-content:space-between;padding-top:20px}
+    .kl .kl-stepBody .kl-local{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+     padding:30px 24px;margin:20px 0 14px;background:#f9fbff;border:1px dashed #b7cbe7;border-radius:12px;text-align:center}
+    .kl .kl-local p{color:var(--muted);font-size:13px}
+    .kl .kl-local button{margin-top:8px}
+    .kl-progress li{display:flex;gap:9px;align-items:center;font-size:13px;color:var(--muted)}
+    .kl-progress li:not(:last-child):after{content:"";height:1px;width:20px;background:#c4d4e9}
+    .kl-progress li[aria-current]{font-weight:640;color:var(--blue)}
+    .kl-activeStep{padding:17px;background:var(--wash);color:#224577;border-radius:9px;word-break:break-word}
+    .kl-files{max-height:280px;overflow:auto;display:grid;gap:6px;margin:16px 0;padding:16px;background:#f4f7fb;border-radius:8px}
+    .kl-files code,.kl .kl-trace code{font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap}
+    .kl .kl-resolution{border-left:4px solid #c27212;padding:23px 26px}
+    .kl .kl-resolution .kl-head{margin-bottom:8px}
+    .kl-boundary{display:flex;align-items:center;gap:8px;line-height:1.7;font-size:13px;color:#435f7e}
+    .kl .kl-checkGroups{width:100%;display:grid;gap:4px}
+    .kl .kl-checkGroups details{border-top:1px solid #d9e4f1;padding:4px 0 9px}
+    .kl .kl-checkGroups summary{margin:0;padding:8px 0 5px;line-height:1.58}
+    .kl .kl-checkGroups .kl-checks{margin-top:9px}
+    .kl .kl-filter .kl-btn.kind{background:white;border:1px solid #d3dfef;color:var(--muted);padding:7px 12px}
+    .kl .kl-filter .kl-btn.kind[aria-pressed=true]{color:#134db4;background:#e4eeff;border-color:#a2bff4}
+    .kl .kl-catalog>.kl-filter{gap:12px;padding:12px 15px}
+    .kl .kl-catalog .kl-actions{gap:14px}
+    .kl .kl-mainLink:focus-visible,.kl .kl-btn:focus-visible,.kl summary:focus-visible{outline-offset:2px;outline:2px solid #2469d1}
+    .kl .kl-taskError{color:#9b3b27}
+    @container kl (max-width:1010px){
+     .kl-synced time{display:none}
+     .kl-precision{grid-template-columns:1fr}
+     .kl .kl-precision .kl-context{display:grid;grid-template-columns:1fr 2fr;gap:10px 24px}
+     .kl .kl-context :is(.kl-rule,.kl-head){display:none}
+     .kl .kl-precision .kl-stepBody{min-height:auto}
+     .kl .kl-catalog .kl-actions{gap:9px}
+    }
+    @container kl (max-width:640px){
+     .kl-synced{font-size:0;gap:0}
+     .kl .kl-steps .kl-btn{flex-direction:column;gap:5px;font-size:12px;padding:6px 3px}
+     .kl .kl-steps .kl-btn b{display:none}
+     .kl .kl-stepBody .kl-grid{grid-template-columns:1fr}
+     .kl .kl-precision .kl-context{display:flex}
+     .kl .kl-catalog .kl-actions{gap:10px;justify-content:start}
+    }
+    `
+
+    return { studioStyle }
+    })()
+
+    const __knowledgeDirectory = (() => {
+    // An incremental response belongs to the exact catalogue used to request it.
+    // A late full refresh must never be followed by a suffix for an older prefix.
+    function mergeDirectory(previous, reply, requested) {
+      if(!reply.delta) return reply
+      if(!requested || previous?.cursor!==requested || !reply.cursor ||
+          !Array.isArray(reply.releases) || !Array.isArray(reply.revoked) ||
+          previous.sequence+reply.releases.length+reply.revoked.length!==reply.sequence) {
+        throw Error('目录版本已变，需重新同步完整目录')
+      }
+      const append=(before,rows)=>rows.length?before.concat(rows):before
+      return {...reply,releases:append(previous.releases,reply.releases),revoked:append(previous.revoked,reply.revoked)}
+    }
+    function directorySync(fetchPage,display){
+      let version=0, cached
+      const reset=()=>{version++}
+      const refresh=async(poll=false)=>{
+        const current=++version
+        if(!cached){
+          // Display the local index while the shared folder is being reached.
+          // A damaged cache must not prevent an independent attempt to sync.
+          const local=await fetchPage('?cached=1').catch(()=>null)
+          if(current!==version)return
+          if(local?.synced&&local.cursor){
+            cached=local
+            display({...local,checking:true})
+          }
+        }
+        const cursor=cached?.cursor
+        try{
+          const reply=await fetchPage(cursor?'?cursor='+encodeURIComponent(cursor)+(poll===true?'&poll=1':''):'')
+          if(current!==version)return
+          let next
+          try{next=mergeDirectory(cached,reply,cursor)}catch{
+            next=mergeDirectory(null,await fetchPage(''))
+          }
+          if(current!==version)return
+          cached=next
+          display(next)
+          return next
+        }catch(e){
+          if(current!==version)return
+          if(!cached)throw e
+          const offline={...cached,proposals:[],partialWarning:false,warning:'连接中断，显示本机缓存。'+e.message}
+          display(offline)
+          return offline
+        }
+      }
+      return {refresh,reset}
+    }
+
+    // Ranking is limited to metadata. Never retrieve private bodies to improve a match.
+    const hasOperation=row=>Boolean(row.operation_digest&&row.quality_digest)
+    function searchRank(rows,text){
+      const query=text.trim().toLowerCase()
+      if(!query)return rows
+      const buckets=Array.from({length:5},()=>[])
+      for(const row of rows){
+        const t=row.title.toLowerCase(),s=row.topic.toLowerCase()
+        buckets[t===query?0:s===query?1:t.startsWith(query)?2:s.startsWith(query)?3:4].push(row)
+      }
+      return buckets.flat()
+    }
+
+    // Compute one exact changed range, not an approximate edit distance. Linear
+    // work even for an article made of thousands of identical short lines.
+    function changedRange(before='',after=''){
+      if(before===after)return null
+      const old=before?before.split('\n'):[],next=after?after.split('\n'):[]
+      let start=0,a=old.length,b=next.length
+      while(start<a&&start<b&&old[start]===next[start])start++
+      while(a>start&&b>start&&old[a-1]===next[b-1]){a--;b--}
+      return {line:start+1,old:old.slice(start,a),next:next.slice(start,b)}
+    }
+    function compareArticle(a,b,sections){
+      const left=sections(a.body||''),right=sections(b.body||'')
+      const blocks=[
+        ['标题',a.title,b.title],['专题',a.topic,b.topic],['知识空间',a.category,b.category],
+        ['部署形态',a.deployment,b.deployment],['硬件型号',a.model,b.model],['固件版本',a.version,b.version],
+        ['操作说明',left.overview,right.overview],['输入参数',left.inputs,right.inputs],['命令与回显',left.commands,right.commands],
+        ['独立操作摘要',a.operation_digest,b.operation_digest],['质量报告摘要',a.quality_digest,b.quality_digest]]
+      const rows=blocks.flatMap(([title,old,next])=>{
+        const span=changedRange(old||'',next||'')
+        return span?[{title,...span}]:[]
+      })
+      if(a.body!==b.body&&!rows.some(r=>['操作说明','输入参数','命令与回显'].includes(r.title)))
+        rows.push({title:'正文格式',...changedRange(a.body,b.body)})
+      return rows
+    }
+
+    return { mergeDirectory, directorySync, hasOperation, searchRank, changedRange, compareArticle }
+    })()
+
+    const __knowledgeRehearsal = (() => {
+    // Build a starting shape from published field paths. No expert inputs,
+    // example acknowledgements or device inventory leave the author workstation.
+    function startingInputs(desc) {
+      const model = {topo:{deployment:desc.deployment}, request:{}}
+      let advanced = false
+      const assign = (path,value) => {
+        let node=model
+        for (let i=0;i<path.length;i++) {
+          let part=path[i]
+          const next=path[i+1]
+          if (Array.isArray(part)) {
+            advanced=true
+            if (part[0]==='find') {
+              if(['__proto__','constructor','prototype'].includes(part[1]))throw Error('字段名不可用')
+              assign(part[2],'sample')
+              node[0]??={}
+              node[0][part[1]]='sample'
+              part=0
+            } else {assign(part,'sample');part='sample'}
+          }
+          if (typeof part==='number' && part>64 || typeof part==='string' && /^\d+$/.test(part) && Number(part)>64) {advanced=true;return}
+          if (['__proto__','prototype','constructor'].includes(part)) throw Error('字段名不可用')
+          if (typeof node!=='object'||node===null) {advanced=true;return}
+          if (i===path.length-1) {
+            if (value!==undefined) node[part]=value
+            return
+          }
+          if (!Object.hasOwn(node,part)) node[part]=Number.isInteger(next)||next?.[0]==='find'?[]:{}
+          node=node[part]
+        }
+      }
+      for (const field of desc.fields) {
+        if (field.name==='topo.deployment') continue
+        if (field.path.length!==2||typeof field.path[1]!=='string') advanced=true
+        if(field.type==='spread')advanced=true
+        assign(field.path,field.type==='spread'?[]:field.target?'demo-node':field.type==='list'?[field.values[0]]:
+          field.type==='enum'?field.values[0]:field.type==='uint'?field.min??0:'')
+      }
+      return {model,advanced}
+    }
+
+    const labels={send:'调用',change:'变更',observe:'失败观察',cleanup:'恢复'}
+    const pretty=value=>JSON.stringify(value,null,2)
+    const reasons={recovery:'模拟恢复失败',condition:'业务条件未满足',unresolved:'资源归属不明',worker:'隔离模块未完成',
+      transport:'模拟调用失败',parse:'回显解析失败',policy:'调用受到限制',invalid:'请核对输入和运行环境'}
+
+    function createRehearsal(React,{box,button,tag,note,request}) {
+      const h=React.createElement
+      return function Rehearsal({digest,offline}) {
+        const [description,describe]=React.useState(null)
+        const [inputs,edit]=React.useState('')
+        const [advanced,toggle]=React.useState(false)
+        const [reply,change]=React.useState({stdout:'',stderr:'',exit_code:0})
+        const [answers,remember]=React.useState([])
+        const [result,show]=React.useState(null)
+        const [error,warn]=React.useState('')
+        const [busy,wait]=React.useState(false)
+        const [service,useService]=React.useState(false)
+        const [generation,retry]=React.useState(0)
+        const pending=result?.pending
+        const current=React.useRef()
+        const prompt=React.useRef()
+        React.useEffect(()=>{
+          const controller=new AbortController()
+          current.current=controller
+          if(!offline&&!description)request('rehearsal-fields',{digest},controller.signal).then(data=>{
+            if(controller.signal.aborted)return
+            if(data.runtime?.available===false&&!data.serviceEnabled){describe(data);return}
+            const initial=startingInputs(data)
+            describe({...data,complex:initial.advanced})
+            edit(pretty(initial.model))
+            toggle(initial.advanced)
+            warn('')
+          }).catch(e=>{if(!controller.signal.aborted)warn(e.message)})
+          return ()=>controller.abort()
+        },[digest,offline,generation])
+        React.useEffect(()=>{if(result)prompt.current?.focus({preventScroll:true})},[result])
+        if(offline)return note('需要在线核对版本。重新同步后可以继续，未连接任何设备。',true)
+        if(!description)return error?box('kl-column',note(error,true),button('重试',()=>retry(n=>n+1))):note('核对发布版本和输入字段…')
+        const localUnavailable=description.runtime?.available===false
+        const switcher=description.serviceEnabled&&!result&&box('kl-column',
+          note('选择内网复演后，开始时会向团队服务发送模拟 Topo、参数和回显。请勿填写真实数据。'),
+          box('kl-actions',!service?button('使用内网隔离复演',()=>useService(true),'plain',null,{disabled:busy}):
+            !localUnavailable&&button('切换为本机复演',()=>useService(false),'plain',null,{disabled:busy})))
+        if(localUnavailable&&!service)return box('kl-column',note(description.runtime.reason,true),h('code',null,description.runtime.abi),switcher)
+        const advance=async next=>{
+          const controller=current.current
+          if(busy||!controller||controller.signal.aborted)return
+          wait(true);warn('')
+          try {
+            const data=JSON.parse(inputs)
+            if(!data?.topo||!data.request)throw Error('请保留 topo 和 request 两组字段')
+            const out=await request('rehearse',{digest,topo:data.topo,request:data.request,answers:next,...(service?{location:'service'}:{})},controller.signal)
+            if(controller.signal.aborted)return
+            const previous=answers.length>next.length?answers[next.length]:null
+            remember(next);show(out)
+            change(previous?.token===out.pending?.token&&previous?previous.reply:{stdout:'',stderr:'',exit_code:0})
+          }catch(e){if(!controller.signal.aborted)warn(e instanceof SyntaxError?'请输入有效的 JSON 数据':e.message)}
+          finally{wait(false)}
+        }
+        const params=()=>{
+          const fields=description.fields.filter(f=>f.name!=='topo.deployment')
+          let model
+          try{model=JSON.parse(inputs)}catch{}
+          const changeField=(f,v)=>{
+            model[f.path[0]][f.path[1]]=f.type==='uint'&&v!==''?Number(v):f.type==='list'?v.split(',').map(t=>t.trim()):v
+            edit(pretty(model))
+          }
+          return box('kl-column',
+            box('kl-head',h('strong',null,'输入模拟数据'),
+              !description.complex&&button(advanced?'返回表单':'编辑 JSON',()=>toggle(!advanced),'plain',null,
+                {disabled:busy||['topo','request'].some(k=>!model?.[k]||typeof model[k]!=='object'||Array.isArray(model[k]))})),
+            advanced?box('kl-column',
+              box('kl-inputs',...fields.map(f=>h('code',{key:f.name},f.name))),
+              h('label',{className:'kl-field'},'Topo 与业务参数',h('textarea',{className:'kl-trial-json',value:inputs,spellCheck:false,
+                disabled:busy,maxLength:65536,onChange:e=>edit(e.target.value)}))):
+              box('kl-trial-fields',...fields.map(f=>{
+                const value=model?.[f.path[0]]?.[f.path[1]]??''
+                const props={disabled:busy,value:Array.isArray(value)?value.join(','):String(value),
+                  onChange:e=>changeField(f,e.target.value),'aria-label':f.name}
+                return h('label',{className:'kl-field',key:f.name},(f.target?'模拟目标':f.path[0]==='topo'?'拓扑字段':'业务参数')+' · '+f.name,
+                  f.type==='enum'?h('select',props,...f.values.map(v=>h('option',{key:v},v))):
+                    h('input',{...props,type:f.type==='uint'?'number':'text',min:f.min,max:f.max,maxLength:512,autoComplete:'off',
+                      placeholder:f.type==='list'?'多项用英文逗号分隔':'请填写模拟值'}))
+              })),
+            box('kl-actions',button(busy?'正在生成…':'生成第一条命令',()=>advance([]),'primary','workflow',{disabled:busy})))
+        }
+        const processData=frame=>{
+          if(!frame)return null
+          const {argv,input,record}=frame
+          const streams={inherit:'继承',pipe:'管道',null:'丢弃',stdout:'合并到标准输出'}
+          return h('details',{className:'kl-process-record'},
+            h('summary',null,'查看原始参数与输入输出 · '+argv.length+' 个字段'),
+            h('dl',null,...[['工作目录',record.cwd==='.'?'工程根目录':record.cwd],
+              ['标准输入',streams[record.stdin]],['标准输出',streams[record.stdout]],['标准错误',streams[record.stderr]],
+              ...(input===null?[]:[['输入内容',JSON.stringify(input)]])].flatMap(([name,value])=>
+                [h('dt',{key:name},name),h('dd',{key:'v'+name},value)])),
+            h('pre',{'aria-label':'原始参数数组'},pretty(argv)))
+        }
+        const status=()=>pending?box('kl-column',
+          box('kl-head',h('strong',null,'第 '+(pending.index+1)+' 步 · 模拟'+labels[pending.phase]),tag(pending.target,'blue')),
+          h('pre',{className:'kl-trial-wire'},pending.command),processData(pending.process),
+          h('label',{className:'kl-field'},'模拟标准输出',h('textarea',{ref:prompt,disabled:busy,value:reply.stdout,maxLength:8192,spellCheck:false,
+            placeholder:'填写该命令的模拟回显，可以留空',onChange:e=>change({...reply,stdout:e.target.value})})),
+          box('kl-trial-fields reply',
+            h('label',{className:'kl-field'},'退出码',h('input',{type:'number',min:0,max:255,disabled:busy,value:reply.exit_code,
+              onChange:e=>change({...reply,exit_code:e.target.value===''?'':Number(e.target.value)})})),
+            h('label',{className:'kl-field'},'模拟标准错误',h('textarea',{value:reply.stderr,disabled:busy,maxLength:8192,
+              placeholder:'可选',onChange:e=>change({...reply,stderr:e.target.value})}))),
+          box('kl-actions',button(busy?'核对中…':'提交模拟回显',()=>advance([...answers,{token:pending.token,reply}]),'primary','arrow',
+            {disabled:busy||!Number.isInteger(reply.exit_code)||reply.exit_code<0||reply.exit_code>255}),
+            answers.length>0&&button('上一步',()=>advance(answers.slice(0,-1)),'plain',null,{disabled:busy}))):
+          result.status==='completed'?box('kl-column',box('kl-head',h('strong',null,'解析结果'),tag('隔离复演完成','green')),
+            h('pre',{className:'kl-trial-wire'},pretty(result.result))):
+            box('kl-column',h('strong',null,reasons[result.outcome]||'复演中止'),note(result.message,true),
+              answers.length>0&&button('修改最后一条回显',()=>advance(answers.slice(0,-1)),'plain',null,{disabled:busy}))
+        return box('kl-trial kl-column',
+          box('kl-head',box('kl-actions',tag(description.recordOnly?'仅数据复演':'仅模拟','blue'),h('strong',null,description.deployment)),
+            result&&button('重新填写参数',()=>{show(null);remember([]);warn('');change({stdout:'',stderr:'',exit_code:0})},'plain','refresh',{disabled:busy})),
+          description.recordOnly?note((service?'内网服务':'本机')+'只处理模拟参数和回显。所示进程不会启动，也不会发送给网关。请勿输入真实资料。'):
+          service?note('内网隔离复演 · 团队服务仅用模拟数据处理本次请求，不连接设备。结果不能证明现场效果。'):
+            note('只在本机生成命令和解析模拟回显。不会连接设备，结果不能证明现场生效或恢复。请勿输入真实账号、IP 或密码。'),
+          description.recordOnly&&description.workspace?.length>0&&h('details',{className:'kl-process-record'},
+            h('summary',null,'原工程初始化记录 · '+description.workspace.length+' 项'),
+            note('只展示学习时观察到的创建动作。复演不会创建这些文件或目录。'),
+            h('dl',null,...description.workspace.flatMap(({kind,path,after},i)=>[
+              h('dt',{key:'k'+i},(after?'第 '+after+' 条命令后':'首条命令前')+' · '+(kind==='file'?'空文件':'目录')),
+              h('dd',{key:'p'+i},path)]))),
+          switcher,
+          error&&note(error,true),result?status():params(),
+          result?.trace.length>0&&h('details',{className:'kl-trial-history'},h('summary',null,'已复演 '+result.trace.length+' 步'),
+            ...result.trace.map((row,i)=>h('div',{key:i},
+              box('kl-head',h('strong',null,(i+1)+' · '+labels[row.phase]+' · '+row.target),tag('退出码 '+row.exit_code,row.exit_code||row.accepted===false?'red':'green')),
+              h('pre',null,row.command),processData(row.process),h('pre',null,pretty(answers[i].reply)),
+              row.skipped&&note('该退出码按原操作规则跳过模拟恢复。'),
+              row.accepted===false&&note('模拟恢复回显不符合预期。',true),
+              button('从这步重试',()=>advance(answers.slice(0,i)),'plain',null,{disabled:busy}))))
+        )
+      }
+    }
+
+    return { startingInputs, createRehearsal }
+    })()
+
+    const __teamKnowledgeView = (() => {
+    const {groupChecks,progressStep} = __knowledgeDiagnosis
+    const {studioStyle} = __knowledgeStudioStyle
+    const { createRehearsal } = __knowledgeRehearsal
+    const { compareArticle, directorySync, hasOperation, searchRank } = __knowledgeDirectory
+    const { deskIcon } = __verificationWorkspaceUi
+    const { requestAgentModels } = __agentModelSelection
+    const { spaces, categoryOf, route, parseRoute, directoryIndex, newerVersion, byWords, pageSlice, subjectKey, groupTopics, useKnowledgeRoutes } = __knowledgeNavigation
+    const { knowledgeSections, renderKnowledge, renderCommands, commandRows } = __knowledgeReading
+    const { libraryStyle, bookArt } = __knowledgeStyle
+    const endpoint = '/api/pangea-companion/knowledge'
+    const initial = {releases:[],revoked:[],proposals:[],drafts:[],providers:[],contributions:[]}
+    const labels = {reader:'阅读者',contributor:'贡献者',maintainer:'维护者'}
+    const groupIcons=['layers','network','tool','workflow']
+    const stamp = value => value ? new Date(value).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}) : '尚未同步'
+    const scopeLabel = row => [row?.deployment||'通用',row?.model,row?.version].filter(Boolean).join(' · ')
+    const categoryPath = category=>route('space',category)
+    const formModes=['write','precision','learn']
+    const studioModes=['studio','drafts','draft','tasks','task','contributions',...formModes]
+    const manageModes=['manage','review','releases','sources']
+    const zoneFor = mode => mode==='home'?'home':studioModes.includes(mode)?'studio':manageModes.includes(mode)?'manage':'space'
+    const blank = {extraGoals:'',intent:'',topic:'',deployment:'',title:'',body:'',model:'',version:'',base:'',category:spaces[0],entry:'',boundary:''}
+    const icons={
+      home:'M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z',
+      layers:'M2 7l10-5 10 5-10 5Z M2 12l10 5 10-5 M2 17l10 5 10-5',
+      network:'M9 3h6v5H9zM12 8v4M5 16v-4h14v4M2 16h6v5H2zM16 16h6v5h-6z',
+      tool:'M21 6a6 6 0 0 1-7.7 7.6l-6.8 6.8a2.3 2.3 0 1 1-3.2-3.2l6.8-6.8A6 6 0 0 1 18 3l-4 4 3 3z',
+      workflow:'M3 4h7v6H3zM14 14h7v6h-7zM6.5 10v5q0 2 2 2H14M14 7h6M17 4l3 3-3 3',
+      folders:'M2.5 6Q2.5 4 4 4H10L12 6H20Q22 6 22 8V18Q22 20 20 20H4Q2 20 2 18Z M3 10h18',
+      paper:'M5 2.5h9l5 5v14H5zM14 3v5h5M8 12h8M8 16h6',
+      edit:'M15 5l4 4M4 20l4-1L21 6l-4-4L4 15zM11 20h10',
+      bookmark:'M5 3h14v18l-7-4-7 4z',
+      check:'M4 12l5 5L20 6',
+      review:'M9 5H5v16h14V5h-4M9 3h6v5H9zM8 14l3 3 5-6',
+      source:'M3 6c0-5 18-5 18 0s-18 5-18 0v12c0 5 18 5 18 0V6M3 12c0 5 18 5 18 0',
+      flag:'M5 21V4q4-2 8 0t7 0v10q-3 2-7 0t-8 0',
+      list:'M4 5h.5M4 12h.5M4 19h.5M9 5h12M9 12h12M9 19h12',
+      close:'M6 6l12 12M18 6 6 18',down:'m6 9 6 6 6-6',left:'m15 6-6 6 6 6',
+      split:'M3 4h18v16H3zM10 4v16', person:'M8 8a4 4 0 1 0 8 0 4 4 0 0 0-8 0M4 21a8 7 0 0 1 16 0',
+      alert:'M12 3 1 21h22ZM12 10v4m0 3v.3', info:'M12 11v6M12 7v.2M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0',
+      download:'M12 3v12m-5-5 5 5 5-5M3 15v6h18v-6',
+    }
+    async function sendKnowledge(transport,action,args,signal,suffix='') {
+      const response = await transport(endpoint+suffix,action
+        ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...args,action}),signal}
+        : {signal,cache:'no-store'})
+      const data=await response.json()
+      if(!response.ok||data.status!=='ok') throw new Error(data.error||'知识库未就绪')
+      return action?data.data:data
+    }
+
+    function createTeamKnowledgeView(React,{station=false,transport=(...args)=>fetch(...args)}={}){
+      const request=(...args)=>sendKnowledge(transport,...args)
+      const studioName=station?'我的工作台':'学习工作台'
+      const h=React.createElement
+      const icon=(name,n=17)=>icons[name]?h('svg',{'aria-hidden':true,width:n,height:n,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.7,strokeLinecap:'round',strokeLinejoin:'round'},h('path',{d:icons[name]})):deskIcon(h,name,n)
+      const box=(className,...kids)=>h('div',{className},...kids)
+      const tag=(label,color='')=>h('span',{className:'kl-tag '+color},label)
+      const note=(content,warn=false)=>box('kl-note'+(warn?' warn':''),icon(warn?'alert':'info'),h('span',null,content))
+      const button=(label,onClick,kind='',sym,props={})=>h('button',{type:'button',onClick,className:'kl-btn '+kind,...props},sym&&icon(sym,16),...(Array.isArray(label)?label:[label]))
+      const tiny=(label,sym,onClick,extra={})=>button(null,onClick,'tiny',sym,{'aria-label':label,title:label,...extra})
+      const empty=(head,body,action)=>box('kl-empty',icon('folders',30),h('strong',null,head),body&&h('p',null,body),action)
+      const badge=(sym,color)=>box('kl-badge tone'+color,icon(sym,22))
+      const listHead=(title,extra)=>box('kl-head',h('h2',null,title),extra)
+      const inputSelect=(label,value,options,change,disabled=false)=>h('label',{className:'kl-field'},label,
+        h('select',{value,disabled,onChange:e=>change(e.target.value)},...options.map(([id,text])=>h('option',{value:id,key:id},text))))
+      const searchBox=(term,change,submit,placeholder='搜索专题、指南、型号或固件',large=false)=>
+        h('form',{role:'search',className:'kl-search'+(large?' large':''),onSubmit:e=>{e.preventDefault();submit()}},
+          icon('search',large?21:17),h('input',{type:'search','aria-label':placeholder,value:term,placeholder,onChange:e=>change(e.target.value)}),
+          large?h('button',{type:'submit'},'搜索'):null)
+      const formatCount=n=>n.toLocaleString('zh-CN')
+      const Rehearsal=createRehearsal(React,{box,button,tag,note,request})
+      function pageBar(part,change,kind='top'){
+        if(part.pages<2)return null
+        const {page,pages,count,start,end}=part
+        const compact=kind==='tree'
+        const commit=e=>{
+          const value=e.target.valueAsNumber
+          const next=Number.isInteger(value)?Math.max(1,Math.min(value,pages)):page
+          e.target.value=String(next)
+          if(next!==page)change(next)
+        }
+        return h('nav',{className:'kl-pager '+kind,'aria-label':compact?'目录翻页':kind==='top'?'列表翻页':'列表底部翻页'},
+          !compact&&h('span',{className:'kl-range'},formatCount(start)+' – '+formatCount(end)+' / '+formatCount(count)+' 条'),
+          box('kl-pager-actions',
+            tiny('上一页','left',()=>change(page-1),{disabled:page===1}),
+            h('input',{key:page,type:'number',min:1,max:pages,defaultValue:page,'aria-label':'跳到页码',title:'输入页码后按回车',
+              onFocus:e=>e.target.select(),onKeyDown:e=>{if(e.key==='Enter'){e.preventDefault();commit(e)}else if(e.key==='Escape')e.target.value=String(page)},
+              onBlur:commit}),
+            h('span',null,'/ '+formatCount(pages)),
+            tiny('下一页','next',()=>change(page+1),{disabled:page===pages})))
+      }
+      function DirectoryLinks({rows,selected,render}){
+        const [q,setQuery]=React.useState('')
+        const [target,setTarget]=React.useState(null)
+        const long=rows.length>10
+        const list=long&&q?rows.filter(byWords(q)):rows
+        const here=list.findIndex(r=>r.scope===selected)
+        const part=pageSlice(list,target??(Math.floor(Math.max(0,here)/10)+1),10)
+        const listRef=React.useRef(null)
+        React.useLayoutEffect(()=>{
+          const el=listRef.current
+          if(!el)return
+          // Keep the document in place. Only scroll the list inside the sidebar or dialog.
+          const reveal=()=>{
+            const item=el.querySelector('[aria-current]')
+            el.scrollTop=item?Math.max(0,item.offsetTop-(el.clientHeight-item.offsetHeight)/2):0
+          }
+          reveal()
+          if(typeof ResizeObserver==='undefined')return
+          const observer=new ResizeObserver(reveal)
+          observer.observe(el)
+          return ()=>observer.disconnect()
+        },[part.page,q,selected])
+        return box('kl-leaves',
+          long&&searchBox(q,value=>{setQuery(value);setTarget(1)},()=>{},'筛选当前目录'),
+          pageBar(part,setTarget,'tree'),
+          h('div',{className:'kl-leafList',ref:listRef},...part.rows.map(render)),
+          !part.count&&box('kl-muted','没有匹配的指南'))
+      }
+      function Commands({text}){
+        const [kind,filter]=React.useState('')
+        const rows=commandRows(text)
+        const kinds=[['','全部'],['send','设备下发'],['parse','解析'],['check','核对'],['cleanup','恢复'],['output','输出'],['other','原文']]
+        return h(React.Fragment,null,
+          box('kl-kinds',...kinds.map(([key,label])=>{
+            const count=key?rows.filter(r=>r.kind===key).length:rows.length
+            return count>0&&button(label+' '+count,()=>filter(key),'kind',null,{'aria-pressed':kind===key})
+          })),
+          renderCommands(h,text,kind))
+      }
+      return function Knowledge({cwd,visible=true}){
+        const [data,setData]=React.useState(initial)
+        const [busy,setBusy]=React.useState('')
+        const [notice,setNotice]=React.useState('')
+        const [failure,setFailure]=React.useState('')
+        const [dialog,setDialog]=React.useState(null)
+        const [term,setTerm]=React.useState('')
+        const [dirty,setDirty]=React.useState(false)
+        const [form,edit]=React.useState(blank)
+        const [picked,setPicked]=React.useState(null)
+        const [phase,setPhase]=React.useState(0)
+        const [files,setFiles]=React.useState(null)
+        const [source,setSource]=React.useState('')
+        const [results,setResults]=React.useState([])
+        const extraGoals=(form.extraGoals||'').split(/\r?\n/).map(title=>title.trim()).filter(Boolean)
+        const [trace,setTrace]=React.useState([])
+        const [provider,chooseProvider]=React.useState('')
+        const [models,setModels]=React.useState(null)
+        const [model,chooseModel]=React.useState('')
+        const [tasks,setTasks]=React.useState(null)
+        const [reason,setReason]=React.useState('')
+        const [page,setPage]=React.useState(null)
+        const [readError,setReadError]=React.useState('')
+        const [retryRead,setRetryRead]=React.useState(0)
+        const [preview,setPreview]=React.useState(false)
+        const learning=React.useRef()
+        const syncer=React.useMemo(()=>directorySync(suffix=>request(null,null,null,suffix+(suffix?'&':'?')+'compact=1'),result=>setData({...initial,...result})),[])
+        const nav=useKnowledgeRoutes(React,cwd,visible,dirty||!!busy||!!dialog,[!!data.role,page?.digest,!!tasks].join('/'))
+        const {path,filters}=nav.current
+        const [mode,arg,sub,shape]=parseRoute(path)
+        const zone=zoneFor(mode)
+        const [saved,persist]=React.useState({recent:[],favorites:[]})
+        const readingQueue=React.useRef(Promise.resolve())
+        // Serialize views and clicks so a delayed response cannot undo a newer bookmark.
+        const readingList=React.useCallback(patch=>{
+          readingQueue.current=readingQueue.current.then(()=>request('reading-list',patch))
+            .then(persist).catch(error=>setFailure('本机阅读记录未更新。'+error.message))
+        },[])
+        React.useEffect(()=>{if(visible&&data.role)readingList({})},[visible,data.role,readingList])
+        const isAdmin=data.role==='maintainer'
+        const reader=data.role==='reader'
+        const offline=!!data.warning&&!data.partialWarning
+        const editable=formModes.includes(mode)
+        const index=React.useMemo(()=>directoryIndex(data.releases,data.revoked),[data.releases,data.revoked])
+        const {active,topics}=index
+        const retired=r=>r&&index.stopped.get(r.digest)
+        const release=id=>index.byDigest.get(id)
+        const published=mode==='guide'?release(arg):null
+        const summary=mode==='review'&&isAdmin?data.proposals.find(r=>r.id===arg):
+          mode==='draft'?data.drafts.find(r=>r.id===arg):null
+        const [manuscript,receive]=React.useState(null)
+        const [loadingError,setLoadingError]=React.useState('')
+        React.useEffect(()=>{
+          if(!visible||!summary?.summaryOnly)return
+          const controller=new AbortController()
+          setLoadingError('')
+          request('manuscript',{folder:mode==='draft'?'drafts':'inbox',id:summary.id,etag:summary.etag},controller.signal)
+            .then(item=>{if(!controller.signal.aborted)receive(item)})
+            .catch(e=>{if(!controller.signal.aborted)setLoadingError(e.message)})
+          return ()=>controller.abort()
+        },[mode,summary?.id,summary?.etag,visible,retryRead])
+        const selected=summary?.summaryOnly?
+          (summary.id===manuscript?.id&&summary.etag===manuscript.etag?manuscript:null):summary
+        const proposal=mode==='review'&&isAdmin?selected:null
+        const draft=mode==='draft'?selected:null
+        const digest=published?.digest||(mode==='review'?summary?.base:null)
+        const revoked=retired(release(digest))
+        const doc=page?.digest===digest&&!revoked?page:null
+        const terminalDenied=r=>data.terminalRequired&&r?.operation_digest&&
+          !(r.quality?.proof==='external/2'&&r.quality?.assurance==='os-process-attempt')
+        const reload=syncer.refresh
+        React.useEffect(()=>{
+          if(!visible)return
+          const refresh=()=>reload().catch(e=>setFailure(e.message))
+          refresh()
+          const interval=setInterval(()=>{
+            if(!document.hidden)reload(true).catch(e=>setFailure(e.message))
+          },55000+Math.floor(Math.random()*10000))
+          const resume=()=>{if(!document.hidden)refresh()}
+          document.addEventListener('visibilitychange',resume)
+          window.addEventListener('online',refresh)
+          return ()=>{syncer.reset();clearInterval(interval);document.removeEventListener('visibilitychange',resume);window.removeEventListener('online',refresh)}
+        },[visible,reload])
+        React.useEffect(()=>{
+          if(station||!visible||!['tasks','task','studio'].includes(mode))return
+          let active=true
+          request('learning-history',{}).then(rows=>{if(active)setTasks(rows)})
+            .catch(e=>{if(active){setFailure(e.message);setTasks([])}})
+          return ()=>{active=false}
+        },[visible,mode,data.synced])
+        React.useEffect(()=>{
+          if(!digest||!visible||revoked)return
+          setReadError('')
+          const controller=new AbortController()
+          request('read',{digest},controller.signal).then(result=>{
+            if(controller.signal.aborted)return
+            setPage(result)
+            if(mode==='guide')readingList({digest})
+          }).catch(e=>{if(!controller.signal.aborted)setReadError(e.message)})
+          return ()=>controller.abort()
+        },[digest,!!revoked,visible,retryRead])
+        React.useEffect(()=>{
+          setPreview(false);setFailure('');setDialog(null);setFiles(null)
+          setTerm(mode==='search'?filters.query||'':'')
+          if(mode==='search')nav.scroller.current?.querySelector('.kl-title input[type=search]')?.focus({preventScroll:true})
+        },[path])
+        React.useEffect(()=>()=>{
+          learning.current?.abort()
+        },[])
+        React.useEffect(()=>{
+          if(busy!=='学习中'||mode!=='precision')return
+          let active=true
+          const timer=setInterval(()=>request('precision-progress',{}).then(rows=>{if(active)setTrace(rows)}).catch(()=>{}),1200)
+          return ()=>{active=false;clearInterval(timer)}
+        },[busy,mode])
+        function run(label,work){
+          if(busy)return
+          setBusy(label);setFailure('');setNotice('');setDialog(null)
+          return Promise.resolve().then(work).catch(e=>setFailure(e.name==='AbortError'?'学习已中止':e.message)).finally(()=>setBusy(''))
+        }
+        function clearEditor(){
+          edit(blank);setResults([]);setPicked(null);setSource('');setTrace([]);setDirty(false)
+          chooseModel('');chooseProvider('');setModels(null);setPreview(false)
+        }
+        function leave(action){
+          if(busy)return
+          const proceed=()=>{if(editable)clearEditor();setNotice('');setFailure('');setDialog(null);action()}
+          if(dirty)setDialog({title:'放弃未保存的更改？',body:'离开后将丢失本次填写的内容。',confirm:'放弃并离开',action:proceed,danger:true})
+          else proceed()
+        }
+        const go=(to,options)=>leave(()=>nav.navigate(to,options))
+        const link=(text,to,kind='link',sym,extra={})=>button(text,()=>go(to),kind,sym,extra)
+        const onward=(text,to)=>button([text,icon('next',14)],()=>go(to),'link')
+        const jump=row=>route('guide',row.digest)
+        const focusSearch=()=>go('/search',{replace:mode==='search',filters:{...(mode==='search'?filters:{}),page:1,query:term.trim()}})
+        const back=()=>leave(()=>nav.back?nav.move(-1):nav.navigate('/home'))
+        const goAfter=(to,message)=>{
+          clearEditor();nav.navigate(to,{replace:true});setNotice(message)
+        }
+        const sync=()=>run('同步中',async()=>{const result=await reload();if(result&&!result.warning)setNotice('目录已同步')})
+        const blocked=!!busy
+        const personal=(title,text)=>box('kl-mini-head',h('h3',null,title),text)
+        const panels=(left,content,cls='')=>box('kl-panels '+(left?'has-menu ':'')+cls,
+          left&&h('aside',{className:'kl-menu'},left),h('section',{className:'kl-content'},content))
+        const pageTitle=(title,kicker,action)=>box('kl-title',box('kl-label',h('h1',null,title),kicker&&h('p',null,kicker)),action)
+        const missing=()=>empty('找不到此内容','内容可能已更新，或当前身份没有访问权限。',link('返回知识首页','/home'))
+        const pendingBody=()=>!summary?missing():loadingError?
+          empty('未能读取稿件',loadingError,button('重试',()=>setRetryRead(n=>n+1))):note('正在核对所选稿件…')
+        const latestOf=row=>index.byScope.get(row.scope)
+        const savedScopes=React.useMemo(()=>new Set(saved.favorites),[saved.favorites])
+        const favorite=r=>savedScopes.has(r.scope)
+        const star=r=>tiny(favorite(r)?'取消收藏':'收藏指南','bookmark',()=>readingList({digest:r.digest,favorite:!favorite(r)}),
+          {'aria-pressed':favorite(r)})
+        const favoriteRows=React.useMemo(()=>saved.favorites.map(k=>index.byScope.get(k)).filter(Boolean),[index,saved.favorites])
+        const recentRows=saved.recent.map(release).filter(Boolean)
+        const currentMeta=row=>retired(row)?tag('已停用','red'):latestOf(row)?.digest!==row.digest?tag('历史版本'):row.operation_digest&&row.quality_digest?tag(row.operation_access==='replay-only'?'仅隔离复演':row.operation_access==='host-required'?'需宿主授权':'含操作','blue'):row.operation_digest||row.quality_digest?tag('仅供阅读'):null
+        function paged(rows,render,size){
+          const part=pageSlice(rows,filters.page,size)
+          const change=page=>nav.filter({page})
+          return h(React.Fragment,null,pageBar(part,change),render(part.rows),pageBar(part,change,'bottom'))
+        }
+        function guideList(rows,{topic=true,limit=rows.length,all=false}={}){
+          return box('kl-list',...rows.slice(0,limit).map(row=>box('kl-row',
+            h('button',{type:'button',className:'kl-mainLink',onClick:()=>go(jump(row))},
+              icon(row.operation_digest?'workflow':'paper',18),
+              box('kl-stack',h('strong',null,row.title),topic?h('small',null,row.topic+' · '+scopeLabel(row)):
+                (row.model||row.version)&&h('small',null,[row.model,row.version].filter(Boolean).join(' · '))),
+              currentMeta(row),all&&tag('R'+row.revision),h('time',null,stamp(row.published))),star(row))))
+        }
+        function homeView(){
+          const mine=filters.mine||''
+          const current=mine==='favorites'?favoriteRows:mine==='recent'?recentRows:index.updated
+          const modes=[['','最近更新'],['recent','最近浏览'],['favorites','我的收藏']]
+          const shortcuts=topics.slice(0,3)
+          return box('kl-home',
+            box('kl-hero',h('img',{src:bookArt,alt:'',draggable:false}),
+              box('kl-heroText',box('kl-library-title',h('h1',null,'团队知识库'),
+                h('span',null,formatCount(topics.length)+' 个专题 · '+formatCount(active.length)+' 篇指南')),
+                searchBox(term,setTerm,focusSearch,'搜索专题、操作指南、型号或固件版本',true),
+                shortcuts.length>0&&box('kl-topics',h('span',null,'直达专题'),
+                  ...shortcuts.map(t=>button(t.topic,()=>go(t.key),'flat',null,{title:t.category+' / '+t.topic}))))),
+            box('kl-spaces',listHead('知识空间',onward('全部专题','/space')),
+              box('kl-categories',...spaces.map((name,i)=>{
+                const group=topics.filter(t=>t.category===name)
+                const count=group.reduce((n,t)=>n+t.rows.length,0)
+                return button([badge(groupIcons[i],i),box('kl-stack',h('strong',null,name),
+                  h('small',null,formatCount(group.length)+' 专题 · '+formatCount(count)+' 篇'))],
+                  ()=>go(categoryPath(name)),'category')
+              }))),
+            box('kl-feed',
+              box('kl-rowTitle',box('kl-tabs',...modes.map(([id,title])=>button(title,()=>nav.filter({mine:id}),'tab',null,{'aria-pressed':mine===id}))),
+                mine?onward('查看全部',route(mine)):button(['全部指南',icon('next',14)],()=>go('/space',{filters:{list:'guides'}}),'link')),
+              current.length?guideList(current,{limit:5}):mine?empty(mine==='recent'?'没有浏览记录':'还没有收藏',
+                mine==='favorites'?'在指南旁点击书签即可收藏。':'',link('浏览知识空间','/space')):
+                empty('当前没有专题',reader?'同步团队目录后查看。':'发布首篇指南后，将自动按专题归档。',
+                  reader?button('同步目录',sync):link('去'+studioName,'/studio'))))
+        }
+        const topicPath=(t,group)=>route('topics',t.category,t.topic.toLowerCase(),group)
+        const groupOf=r=>r.deployment||'通用'
+        const groups=t=>['通用','集中式','分布式'].filter(g=>t.rows.some(r=>groupOf(r)===g))
+        const menuLink=(label,to,sym,selected,count,level='',detail='')=>button(
+          [box('kl-menuText',h('span',{className:'kl-truncate'},label),detail&&h('small',null,detail)),count!==undefined&&h('small',null,count)],
+          ()=>go(to),'menuLine '+level,sym,{'aria-current':selected?'page':undefined,title:[label,detail].filter(Boolean).join(' · ')})
+        function libraryMenu(category,topic,row){
+          if(!topic)return h(React.Fragment,null,personal('知识空间'),
+            box('kl-tree',menuLink('全部专题','/space','folders',mode==='space'&&!category,topics.length),
+              ...spaces.map((c,i)=>menuLink(c,categoryPath(c),groupIcons[i],category===c,topics.filter(t=>t.category===c).length)),
+              box('kl-rule'),menuLink('我的收藏','/favorites','bookmark',mode==='favorites',favoriteRows.length),
+              menuLink('最近浏览','/recent','time',mode==='recent',recentRows.length)))
+          const group=groupOf(row)
+          return box('kl-tree',
+            menuLink(topic.topic,topic.key,'layers',false,topic.rows.length,'root'),
+            ...groups(topic).map(g=>{
+              const rows=topic.rows.filter(r=>groupOf(r)===g)
+              return box('kl-group',
+                menuLink(g,topicPath(topic,g),group===g?'down':'next',false,rows.length),
+                group===g&&h(DirectoryLinks,{rows,selected:row.scope,key:row.scope,render:r=>
+                  menuLink(r.title,jump(r),'',row.scope===r.scope,retired(r)?'停用':undefined,'leaf',[r.model,r.version].filter(Boolean).join(' · '))}))
+            }))
+        }
+        const localSearch=(placeholder='在当前范围查找')=>searchBox(filters.query||'',v=>nav.filter({query:v}),()=>{},placeholder)
+        function topicList(rows){
+          return box('kl-topicList',
+            box('kl-topicLine kl-tableHead',...['专题名称','知识空间','适用形态','指南数'].map(label=>h('span',null,label))),
+            ...rows.map(t=>button([
+              box('kl-folder',badge('folders',spaces.indexOf(t.category)),h('strong',null,t.topic)),
+              h('small',null,t.category),h('small',null,groups(t).join(' / ')),
+              h('span',null,formatCount(t.rows.length)),icon('next',15)],
+              ()=>go(topicPath(t,filters.deployment)),'kl-topicLine topicBlock')))
+        }
+        function browse(){
+          const match=byWords(filters.query)
+          if(['favorites','recent'].includes(mode)){
+            const rows=(mode==='favorites'?favoriteRows:recentRows).filter(match)
+            return panels(libraryMenu(),box('kl-card',pageTitle(mode==='favorites'?'我的收藏':'最近浏览',formatCount(rows.length)+' 篇指南',localSearch()),
+              rows.length?paged(rows,part=>guideList(part,{all:true})):empty('暂无匹配的指南','',link('浏览专题','/space'))))
+          }
+          const category=mode==='space'?arg:filters.category
+          const narrowed=category||filters.query||filters.deployment||filters.actionable
+          const list=narrowed?active.filter(r=>(!category||categoryOf(r)===category)&&
+            (!filters.deployment||groupOf(r)===filters.deployment)&&(!filters.actionable||hasOperation(r))&&match(r)):active
+          const catalog=narrowed?groupTopics(list).sort((a,b)=>b.rows.length-a.rows.length):topics
+          const all=mode==='search'||filters.list==='guides'
+          const result=mode==='search'?'搜索结果':category||(all?'全部指南':'全部专题')
+          const changeSort=v=>nav.filter({order:v})
+          const sorted=all
+            ?filters.order==='updated'?list.slice().sort((a,b)=>b.published.localeCompare(a.published)):searchRank(list,filters.query||'')
+            :filters.order==='name'?catalog.slice().sort((a,b)=>a.topic.localeCompare(b.topic,'zh-CN')):catalog
+          return panels(libraryMenu(mode==='space'?category:null),box('kl-card kl-catalog',
+            pageTitle(result,formatCount(catalog.length)+' 个专题 · '+formatCount(list.length)+' 篇指南',mode==='space'?localSearch('查找专题、指南或型号'):searchBox(term,setTerm,focusSearch)),
+            box('kl-filter',
+              mode==='search'?inputSelect('空间',category||'',[['','全部空间'],...spaces.map(n=>[n,n])],v=>nav.filter({category:v})):
+                box('kl-tabs',button('按专题',()=>nav.filter({list:'',order:''}),'tab',null,{'aria-pressed':!all}),
+                  button('按指南',()=>nav.filter({list:'guides',order:''}),'tab',null,{'aria-pressed':all})),
+              box('kl-actions',
+                button('含操作',()=>nav.filter({actionable:!filters.actionable}),'kind','workflow',{'aria-pressed':!!filters.actionable,title:'只显示带独立操作的指南'}),
+                inputSelect('形态',filters.deployment||'',[['','全部形态'],['通用','通用'],['集中式','集中式'],['分布式','分布式']],v=>nav.filter({deployment:v})),
+                inputSelect('排序',filters.order||'',all?[['',filters.query?'相关度':'目录顺序'],['updated','最近更新']]:[['','指南数量'],['name','专题名称']],changeSort))),
+            !list.length?empty('没有匹配的内容','试试其他关键词或切换部署形态。',button('清空条件',()=>{nav.filter({category:'',query:'',deployment:'',actionable:false});setTerm('')})):
+              all?paged(sorted,rows=>guideList(rows,{all:true})):paged(sorted,topicList,12)))
+        }
+        const currentTopic=published
+          ?(retired(latestOf(published))
+            ?groupTopics([...active,latestOf(published)]).find(t=>t.key===subjectKey(latestOf(published)))
+            :index.byTopic.get(subjectKey(latestOf(published))))
+          :index.byTopic.get(route('topics',arg,sub))
+        function topicView(t){
+          if(!t)return missing()
+          const selected=t.rows.filter(r=>!shape||groupOf(r)===shape)
+          const rows=selected.filter(byWords(filters.query))
+          const overview=!shape&&!filters.query
+          function overviewSections(){
+            const section=g=>{
+              const items=rows.filter(r=>groupOf(r)===g)
+              const limit=items.length>8?4:items.length
+              const kind=g==='集中式'?'central':g==='分布式'?'distributed':'common'
+              const symbol={central:'layers',distributed:'network',common:'book'}[kind]
+              return box('kl-section '+kind+(kind==='common'&&items.length===1?' single':''),
+                box('kl-mini-head',h('h2',null,icon(symbol,19),g+'指南'),
+                  items.length>limit&&onward('全部 '+formatCount(items.length)+' 篇',topicPath(t,g))),
+                guideList(items,{topic:false,limit}))
+            }
+            const available=groups(t)
+            const shapes=available.filter(g=>g!=='通用')
+            return h(React.Fragment,null,available.includes('通用')&&section('通用'),
+              shapes.length===2?box('kl-byShape',...shapes.map(section)):shapes.map(section))
+          }
+          return box('kl-topic',
+            box('kl-topic-head',pageTitle(t.topic,formatCount(t.rows.length)+' 篇指南',
+              !reader&&button('新增指南',()=>start('write',{category:t.category,topic:t.topic,deployment:shape==='通用'?'':shape||''}),'','add')),
+              box('kl-rowTitle',
+                box('kl-tabs',...['',...groups(t)].map(g=>button([g||'专题概览',g&&h('small',null,formatCount(t.rows.filter(r=>groupOf(r)===g).length))],
+                  ()=>go(topicPath(t,g),{filters:{query:filters.query||''}}),'tab',null,{'aria-label':g||'专题概览','aria-pressed':g===(shape||'')}))),
+                localSearch('查找操作、型号或固件'))),
+            !rows.length?empty('暂无匹配的指南','请检查查询条件。',button('清空条件',()=>nav.filter({query:''}))):
+              overview?overviewSections():box('kl-section',paged(rows,part=>guideList(part,{topic:!shape}))))
+        }
+        function readBody(record,tab='overview',selectTab,prefix='doc',compare){
+          const value=knowledgeSections(record.body||'')
+          const sections=[['overview','操作说明'],...(value.inputs?[['inputs','输入参数']]:[]),
+            ...(value.commands?[['commands','命令与回显']]:[]),...(record.digest&&hasOperation(record)&&!retired(record)&&!data.local&&!terminalDenied(record)&&record.digest===latestOf(record)?.digest?
+              [['rehearsal','隔离试用']]:[]),...(record.digest?[['versions','版本记录']]:[])]
+          const active=sections.some(([key])=>key===tab)?tab:'overview'
+          const history=active==='versions'?data.releases.filter(r=>r.scope===record.scope).reverse():[]
+          return h(React.Fragment,null,
+            sections.length>1&&box('kl-tabs',...sections.map(([key,label])=>button(label,()=>selectTab(key),'tab',null,{'aria-pressed':active===key}))),
+            active==='inputs'?box('kl-inputs',...value.inputs.split(/[、\n]/).filter(Boolean).map(x=>h('code',null,x))):
+            active==='commands'?h(Commands,{text:value.commands,key:record.digest||record.id}):
+            active==='rehearsal'?h(Rehearsal,{digest:record.digest,key:record.digest,offline:offline||!!data.checking}):
+            active==='versions'?paged(history,part=>box('kl-list',...part.map(r=>button([
+              tag('R'+r.revision,'blue'),box('kl-stack',h('strong',null,r.title),h('small',null,stamp(r.published))),
+              retired(r)?tag('已停用','red'):r.digest===latestOf(r)?.digest?tag('当前版','green'):tag('历史版本'),icon('next',16)],
+              ()=>go(jump(r)),'flat')))):renderKnowledge(h,value.overview,prefix,compare&&knowledgeSections(compare).overview))
+        }
+        function meta(rows){
+          return h('dl',{className:'kl-meta'},...rows.map(([key,value])=>h('div',{key},h('dt',null,key),h('dd',null,value))))
+        }
+        const download=r=>run('导出中',async()=>{
+          const plan=await request('export-operation',{digest:r.digest})
+          const url=URL.createObjectURL(new Blob([JSON.stringify(plan,null,2)],{type:'application/json'}))
+          const a=window.document.createElement('a')
+          a.href=url
+          a.download='operation-'+r.operation_digest.slice(0,12)+'.json'
+          a.click()
+          setTimeout(()=>URL.revokeObjectURL(url),30000)
+          setNotice('已请求导出独立副本。离线副本不会接收停用通知，使用前请重新核对版本。')
+        })
+        const showPanel=(panel,title)=>setDialog({panel,title})
+        const headings=published&&doc&&(!sub||sub==='overview')?knowledgeSections(doc.body).headings:[]
+        function connectionPanel(){
+          return box('kl-details',
+            meta([['当前知识源',data.local?'本机个人库':data.team?.name||'团队共享目录'],
+              ['团队编号',data.team?.id|| (data.local?'未接入团队':'旧库未绑定编号')],
+              ['接入方式',data.service?'内网服务 · 双向证书':data.local?'本机':'共享目录'],
+              ...(data.service?[[ '当前成员',data.member ],['发布审核',data.team?.separateReview?'须由其他维护者发布':'维护者审核']]:[]),
+              ['当前身份',labels[data.role]],['连接状态',offline?'仅有缓存':data.checking?'正在核对':data.local?'本地可用':'已连接'],
+              ['上次完整核对',stamp(data.synced)],['目录序号',data.sequence],
+              ['版本数',data.releases.length],['已停用',data.revoked.length]]),
+            data.warning&&note(data.warning,true),
+            note(data.local?'本机演练内容不向团队同步。接入团队时，管理员可下发个人连接配置或指定共享目录、团队编号和身份。':
+              '用户资料、草稿与原工程对照记录保留在本机。点同步可完整核对团队目录。'),
+            box('kl-actions',button('同步目录',()=>{setDialog(null);sync()},'primary','refresh',{disabled:blocked})))
+        }
+        function guidePanel(r){
+          if(!r)return missing()
+          if(dialog.panel==='tree')return libraryMenu(categoryOf(r),currentTopic,r)
+          if(dialog.panel==='outline')return box('kl-anchor',...headings.map((heading,i)=>
+            button(heading,()=>{
+              setDialog(null)
+              requestAnimationFrame(()=>nav.scroller.current?.querySelector('#doc-'+i)?.scrollIntoView({block:'start'}))
+            },'link')))
+          const current=r.digest===latestOf(r)?.digest
+          const recordOnly=doc?.quality?.checks?.some(c=>c.name==='进程记录差分')
+          return box('kl-details',h('strong',null,r.title),
+            meta([['部署形态',groupOf(r)],['硬件型号',r.model||'不限'],['固件版本',r.version||'不限'],
+              ['版本','R'+r.revision],['发布时间',stamp(r.published)],['内容',recordOnly?'模拟进程记录':r.operation_digest&&r.quality_digest?'含独立操作':'阅读指南']]),
+            r.operation_digest&&h('details',null,h('summary',null,'操作摘要'),h('code',null,r.operation_digest)),
+            doc&&qualityView(doc),
+            box('kl-actions',
+              current&&!reader&&button(revoked?'起草替代版':'提出修订',()=>start('write',{...r,base:r.digest,body:revoked?'':doc.body}),'','edit',{disabled:!revoked&&!doc}),
+              current&&r.operation_digest&&r.quality_digest&&!revoked&&!data.local&&
+                button(recordOnly?'导出复演记录':'导出独立操作',()=>setDialog({title:'导出离线副本？',body:recordOnly?
+                  '此副本只能用配套版本复演模拟数据，不能发送到网关。离线副本无法接收停用通知。':'离线副本无法接收停用通知。请核对拓扑选择、目标与恢复范围。离线对照不能证明适用于真实设备。',confirm:'确认导出',action:()=>download(r)}),
+                  'primary','download',{disabled:!doc||offline||data.checking||!!terminalDenied(doc)||blocked})),
+            isAdmin&&!revoked&&button('停用版本',()=>{setReason('');setDialog({title:'停用 R'+r.revision+'？',body:'停用将在成员下次同步时生效，已有的离线副本不受影响。',needReason:true,danger:true,confirm:'确认停用',action:reason=>run('停用中',async()=>{
+              await request('revoke',{digest:r.digest,reason});await reload();setNotice('已停用 R'+r.revision)
+            })})},'danger'))
+        }
+        function guideView(r){
+          if(!r)return missing()
+          const current=latestOf(r)
+          const older=r.digest!==current.digest
+          const history=()=>go(route('guide',r.digest,'versions'))
+          return panels(libraryMenu(categoryOf(current),currentTopic,r),
+            box('kl-paper',
+              box('kl-doc-title',h('h1',null,r.title),
+                box('kl-actions',star(r),headings.length>0&&tiny('本页目录','list',()=>showPanel('outline','本页目录')),
+                  button('详情与操作',()=>showPanel('info','指南详情与操作'),'plain','down'))),
+              box('kl-doc-meta',h('span',null,scopeLabel(r)),h('span',null,'R'+r.revision),
+                revoked?tag('已停用','red'):older?tag('历史版本'):h('time',null,stamp(r.published)),
+                (r.operation_digest||r.quality_digest)&&h('span',{className:'kl-warnText'},r.operation_digest&&r.quality_digest?'仅离线对照，未验证真机':'仅供阅读')),
+              older&&box('kl-inline',note('当前为旧版本。'),link('查看当前版',jump(current))),
+              revoked&&note('此版本已停用。'+revoked.reason,true),
+              revoked&&sub!=='versions'?button('查看版本记录',history,'','time'):
+              doc||revoked?readBody(doc||r,sub,tab=>go(route('guide',r.digest,tab))):
+                readError?box('kl-column',note(readError,true),button('重新读取正文',()=>setRetryRead(n=>n+1),'','refresh')):h('p',null,'正在读取正文…')),
+            'reading')
+        }
+        const studioMenu=()=>h(React.Fragment,null,personal(studioName),
+          menuLink('工作台概览','/studio','home',mode==='studio'),
+          !station&&menuLink('学习任务','/tasks','list',['tasks','task'].includes(mode),tasks?.length),
+          menuLink('我的草稿','/drafts','edit',['draft','drafts'].includes(mode),data.drafts.length),
+          !reader&&menuLink('我的贡献','/contributions','branch',mode==='contributions',data.contributions.length))
+        const manageMenu=()=>h(React.Fragment,null,personal('知识管理'),
+          menuLink('待我审核','/manage','review',['manage','review'].includes(mode),data.proposals.length),
+          menuLink('发布记录','/releases','time',mode==='releases',data.releases.length),
+          menuLink('知识源','/sources','source',mode==='sources'))
+        const start=(to,base={})=>leave(()=>{
+          const next={...blank,...Object.fromEntries(Object.entries(base).filter(([k])=>Object.hasOwn(blank,k)||['id','articleId','etag'].includes(k)))}
+          if(!base.base&&!base.id)next.articleId=window.crypto.randomUUID()
+          if(!next.category)next.category=spaces[0]
+          edit(next);setResults([]);setPhase(0)
+          setSource('');chooseProvider('');chooseModel('');setModels(null);setPicked(null);setTrace([]);setPreview(false)
+          nav.navigate(route(to,base.id||base.base||next.articleId),{replace:editable})
+        })
+        const selectDraft=row=>route('draft',row.id)
+        const taskState=row=>row.status==='completed'?(row.quality?.approved?tag('离线对照通过','green'):tag('仅供阅读')):row.status==='failed'?tag('已拦截','red'):tag('未完成')
+        const taskName=t=>t.entry||t.attemptedEntry||'学习任务 '+t.id.slice(0,8)
+        const taskRows=rows=>box('kl-list',...rows.map(row=>button([icon('expert'),
+            box('kl-stack',h('strong',null,taskName(row)),
+              h('small',null,[!row.entry&&row.attemptedEntry&&'尝试入口',row.diagnosis?.title,row.deployment,row.model,stamp(row.started)].filter(Boolean).join(' · '))),
+            tag(row.rounds+' 轮'),taskState(row),icon('next',15)],()=>go(route('task',row.id)),'flat')))
+        const taskList=limit=>!tasks?box('kl-muted','正在读取本机任务…'):tasks.length?
+          limit?taskRows(tasks.slice(0,limit)):paged(tasks,taskRows):
+          empty('暂无精准学习记录','完成一次精准学习后，可在这里回看本机的探索与对照记录。',button('精准学习',()=>start('precision'),'','expert'))
+        const reviewAuthor=row=>data.service&&(mode==='manage'||mode==='review')&&row.submittedBy?' · 提交人 '+row.submittedBy:''
+        const newer=row=>newerVersion(index,row)
+        const conflictMessage=(r,latest)=>'已有 R'+latest.revision+(retired(latest)?'，该版已停用，请从该版起草替代版。':
+          r.operation_digest||latest.operation_digest?'，请从最新版重新修订。如需更换操作，请重新精准学习。':'，请打开最新版，合并修改后重新提交。')
+        const conflictNote=(r,latest,mine=false)=>latest&&box('kl-rowTitle',
+          note(conflictMessage(r,latest)+(mine?' 原草稿保留在本机。':' 下面展示的是提案原稿与当时的版本。'),true),
+          link('查看 R'+latest.revision,jump(latest)))
+        const submissions=rows=>box('kl-list',...rows.map(row=>{
+          const jumpTo=mode==='manage'?route('review',row.id):mode==='contributions'?(row.digest?route('guide',row.digest):
+            row.draftId&&data.drafts.some(d=>d.id===row.draftId)?route('draft',row.draftId):''):selectDraft(row)
+          const conflict=newer(row)
+          const info=row.unconfirmed?'待核对':conflict?'待合并':mode==='contributions'?({pending:'审核中',rejected:'已退回',published:'已发布'})[row.status]:mode==='manage'?(row.base?'修订':'新增'):row.base?'修订草稿':'本地草稿'
+          const contents=[icon(mode==='manage'?'review':'paper'),box('kl-stack',h('strong',null,row.title),h('small',null,row.topic+' · '+scopeLabel(row)+reviewAuthor(row)),row.reason&&h('small',{title:row.reason},'退回原因 · '+row.reason)),
+            tag(info||'待同步',conflict||row.unconfirmed?'red':row.status==='published'?'green':row.status==='rejected'?'red':'blue'),
+            h('time',null,stamp(row.updated)),jumpTo&&icon('next',15)]
+          return jumpTo?button(contents,()=>go(jumpTo),'flat'):box('kl-btn flat static',...contents)
+        }))
+        function studioView(){
+          if(station)return panels(studioMenu(),box('kl-column',
+            box('kl-card',pageTitle('本机草稿',reader?'个人笔记保留在这台电脑，当前身份只能阅读团队内容。':'手动编写或导入 Markdown 文档。自动学习工程请使用完整 Desktop。',
+              button('新建草稿',()=>start('write'),'primary','add'))),
+            box('kl-card',listHead('最近草稿',onward('全部草稿','/drafts')),
+              data.drafts.length?submissions(data.drafts.slice(0,5)):empty('还没有草稿','在这里保存个人笔记或操作说明。'))))
+          const methods=[['precision','精准学习','选择自动化工程、用例和 Topo。让 OpenCode 找到实际调用和回显解析，完成原脚本对照后生成本机草稿。','expert'],
+            ['learn','从资料学习','从脚本、工具手册等文本资料提炼知识。','book'],['write','新建草稿','手工编写或导入 Markdown 文档。','edit']]
+          return panels(studioMenu(),box('kl-column',
+            box('kl-card kl-create',pageTitle('新建学习','学习材料与原脚本对照记录保留在本机。'),
+              box('kl-methods',...methods.map(([to,title,desc,sym],i)=>button([
+                badge(sym,i),box('kl-stack',h('strong',null,title),h('p',null,desc)),i===0&&h('span',{className:'kl-begin'},'开始学习',icon('arrow',15)),i!==0&&icon('arrow',16)],()=>start(to),'method')))),
+            box('kl-card',listHead('最近学习任务',onward('全部任务','/tasks')),taskList(3))))
+        }
+        function tasksView(){
+          if(mode==='tasks'){
+            const subset=(tasks||[]).filter(t=>(filters.state==='approved'?t.quality?.approved:filters.state==='blocked'?t.status==='failed':true)&&
+              [taskName(t),t.model,t.deployment,t.diagnosis?.title,...t.events.map(e=>e.entry)].join(' ').toLowerCase().includes((filters.query||'').trim().toLowerCase()))
+            return panels(studioMenu(),box('kl-card',pageTitle('学习任务','最近 50 次本机 OpenCode 精准学习',button('新建学习',()=>start('precision'),'primary','add')),
+              box('kl-filter',localSearch('搜索入口、模型或失败原因'),
+                inputSelect('状态',filters.state||'',[['','全部任务'],['blocked','已拦截'],['approved','离线对照通过']],state=>nav.filter({state}))),
+              tasks?.length?subset.length?paged(subset,taskRows):empty('没有符合条件的任务','',button('清空条件',()=>nav.filter({state:'',query:''}))):taskList()))
+          }
+          const t=tasks?.find(r=>r.id===arg)
+          if(!tasks)return box('kl-muted','正在读取任务…')
+          if(!t)return missing()
+          return panels(studioMenu(),box('kl-column',box('kl-card',
+            pageTitle('精准学习记录',(t.status==='completed'?'':'尝试入口 · ')+taskName(t),taskState(t)),
+            meta([['开始时间',stamp(t.started)],['使用模型',t.model||'默认模型'],['部署形态',t.deployment||'未确定'],['累计读取',t.read+' 个文件'],['原脚本对照',t.compared?t.compared+' 组一致':t.events.some(e=>e.compared)?'已对照，未通过全部检查':'暂无通过记录']])),
+            t.diagnosis&&box('kl-card kl-resolution',
+              listHead(t.diagnosis.title,button('重新学习',()=>start('precision'),'','expert')),
+              h('p',null,t.diagnosis.help)),
+            t.quality&&qualityView(t,true),
+            box('kl-card',listHead('本机读取记录',button(files?'收起文件':'查看文件',()=>files?setFiles(null):run('读取文件清单',async()=>{
+              const paths=await request('learning-files',{id:t.id})
+              setFiles(paths)
+            }),'','folders')),
+            files&&box('kl-files',...files.map(name=>h('code',{key:name},name))),
+            h('p',null,files&&!files.length?'没有可显示的相对文件名。':'仅本机显示最近任务读取的前 60 个文件名，团队成员看不到这份清单。')),
+            box('kl-card',listHead('探索与对照',tag(t.rounds+' 轮')),
+              box('kl-timeline',...t.events.map(e=>box('kl-event',
+                h('strong',null,'第 '+e.round+' 轮'),box('kl-stack',
+                  h('strong',null,({probe:'探测原脚本',observe:'复演状态查询',resource:'读取工程资料',submit:'提交候选',blocked:'报告阻塞'})[e.action]||'分析源码'),
+                  e.entry&&h('small',null,e.entry),h('small',null,'读取 '+e.read+' 个文件'+(e.compared?' · 对照 '+e.compared+' 组':'')),e.error&&h('p',{className:'kl-warnText'},e.error))))),
+              note('仅展示本机摘要。原工程、样本与会话内容不会随指南发布。'))))
+        }
+        function itemsView(){
+          const reviewing=mode==='manage', mine=mode==='contributions'
+          const pool=reviewing?data.proposals:mine?data.contributions:data.drafts
+          const filtered=pool.filter(byWords(filters.query))
+          const conflicts=reviewing||mine?filtered.filter(newer):[]
+          const rows=(reviewing||mine)&&filters.conflict?conflicts:filtered
+          if(reviewing&&filters.order==='oldest')rows.sort((a,b)=>String(a.updated).localeCompare(String(b.updated)))
+          return panels(reviewing?manageMenu():studioMenu(),box('kl-card',
+            pageTitle(reviewing?'待我审核':mine?'我的贡献':'我的草稿',reviewing?'先核对适用范围、正文差异与操作风险，再决定是否发布。':
+              mine?'仅显示本机留有提交回执的提案。':'草稿保存在本机，提交后由维护者决定是否发布。',
+              mode==='drafts'&&button('新建草稿',()=>start('write'),'primary','add')),
+            box('kl-filter',localSearch(reviewing&&data.service?'查找专题、标题或提交人':undefined),
+              reviewing&&inputSelect('队列顺序',filters.order||'',[['','最新优先'],['oldest','最早优先']],order=>nav.filter({order})),
+              (reviewing||mine)&&(filters.conflict||conflicts.length>0)?button(filters.conflict?'查看全部 '+filtered.length+' 条':'待合并 '+conflicts.length+' 条',
+                ()=>nav.filter({conflict:filters.conflict?'':'1'}),'link'):tag(rows.length+' 条')),
+            rows.length?paged(rows,submissions):empty(filters.query||filters.conflict?'没有匹配结果':reviewing?'暂无待审提案':mine?'暂无提交记录':'还没有草稿',
+              reviewing||reader?'':'可在工作台新建或导入资料。')))
+        }
+        function capacity({bytes,limit,maxLimit}){
+          limit=maxLimit??limit
+          const percent=Math.floor(1000*bytes/limit)/10
+          const size=bytes<1024?bytes+' B':bytes<1048576?(bytes/1024).toFixed(1)+' KiB':(bytes/1048576).toFixed(2)+' MiB'
+          const near=bytes>=limit*.85
+          return box('kl-card kl-capacity',
+            listHead('本机目录索引',h('span',{title:formatCount(bytes)+' 字节'},size+' / '+limit/1048576+' MiB · '+percent+'%')),
+            h('progress',{'aria-label':'本机目录索引占用',value:bytes,max:limit}),
+            h('p',null,formatCount(topics.length)+' 个专题，'+formatCount(active.length)+' 篇可用指南。历史版本和停用记录也占用索引，正文和操作文件另存。'),
+            near&&note('目录接近单文件上限，后续发布与同步可能失败。请联系维护人员安排扩容，保留历史版本。',true))
+        }
+        function reviewChanges(before,after){
+          const changes=compareArticle(before,after,knowledgeSections)
+          return box('kl-diff',
+            listHead('本次改动',tag(changes.length+' 项')),
+            changes.length?changes.map(({title,line,old,next})=>
+              h('details',{key:title,open:changes.length===1&&old.length+next.length<=5},
+                h('summary',null,h('strong',null,title),h('small',null,'从第 '+line+' 行起 · 原 '+old.length+' 行，现 '+next.length+' 行')),
+                old.length>0&&h('pre',{className:'old'},h('b',null,'原文'),old.join('\n')),
+                next.length>0&&h('pre',{className:'new'},h('b',null,'提议'),next.join('\n')))):
+              h('p',null,'内容与当前版本相同。'))
+        }
+        function manageView(){
+          if(!isAdmin)return missing()
+          if(mode==='manage')return itemsView()
+          if(mode==='sources')return panels(manageMenu(),box('kl-column',
+            box('kl-card',
+              pageTitle('知识源','共享目录由 Desktop 宿主配置。',button('同步目录',sync,'','refresh',{disabled:blocked})),
+              meta([['知识源类型',data.local?'本机个人库':'团队共享目录'],['当前身份',labels[data.role]],['同步状态',offline?'正在使用缓存':data.local?'本地可用':'已连接'],
+                ['上次同步',stamp(data.synced)],['目录序号',data.sequence],['已发布版本',data.releases.length],['已停用版本',data.revoked.length]]),
+              note('正文和操作按需下载。原始资料、对照记录、草稿和学习会话留在专家本机。')),
+            data.usage&&capacity(data.usage)))
+          if(mode==='releases'){
+            const match=byWords(filters.query)
+            const rows=[...data.releases].reverse().filter(r=>match(r)&&(!filters.status||(filters.status==='revoked'?retired(r):!retired(r)&&r.digest===latestOf(r)?.digest)))
+            return panels(manageMenu(),box('kl-card',pageTitle('发布记录','按发布时间查看每条指南的独立版本。'),
+              box('kl-filter',localSearch(),inputSelect('发布状态',filters.status||'',[['','全部版本'],['current','当前版'],['revoked','已停用']],value=>nav.filter({status:value}))),
+              rows.length?paged(rows,part=>guideList(part,{all:true})):empty('没有匹配的版本')))
+          }
+          if(!proposal)return pendingBody()
+          const r=proposal,latest=newer(r)
+          const needsReviewer=data.service&&data.team?.separateReview&&(!r.submittedBy||r.submittedBy===data.member)
+          function decide(decision){
+            const accept=decision==='publish'
+            setReason(!accept&&latest?conflictMessage(r,latest):'')
+            setDialog({title:accept?'确认发布此版本？':'退回这条提案？',body:r.topic+' / '+r.title+' · '+scopeLabel(r),
+              confirm:accept?'确认发布':'确认退回',danger:!accept,feedback:!accept,action:message=>run('处理提案中',async()=>{
+                const result=await request('review',{proposalId:r.id,etag:r.etag,decision,...(!accept?{reason:message}:{})})
+                await reload()
+                goAfter(result?jump(result):'/manage',result?'已发布 '+result.title+' R'+result.revision:'提案已退回，原版保持不变。')
+              })})
+          }
+          return box('kl-column',box('kl-card',pageTitle(r.title,r.topic+' · '+scopeLabel(r)+reviewAuthor(r)+' · '+stamp(r.updated),
+            box('kl-actions',button('退回提案',()=>decide('reject'),'danger'),button('采纳并发布',()=>decide('publish'),'primary','check',{disabled:offline||!!latest||!!needsReviewer||!!data.checking||!!terminalDenied(r)||!!(r.base&&!doc&&!revoked)||!!(r.operation_digest&&!r.quality_digest)}))),
+            conflictNote(r,latest),
+            needsReviewer?note(r.submittedBy?'这是你提交的提案。按团队设置，需由另一位维护者发布。':'旧稿件缺少提交人，请退回后通过团队服务重新提交。',true):
+              note('核对适用范围、操作目标、失败后的清理顺序和敏感信息。发布后团队成员能读取本版本。',!!r.operation_digest),
+            r.base&&doc&&reviewChanges(doc,r),
+            qualityView(r),
+            r.operation_digest&&h('details',null,h('summary',null,'独立操作摘要'),h('code',null,r.operation_digest))),
+            box('kl-compare'+(r.base?' pair':''),
+              r.base&&box('kl-card',listHead(latest?'提案基于的版本':'当前版本',doc&&tag('R'+doc.revision)),
+                revoked?note('原版已停用',true):doc?readBody({...doc,digest:null},filters.old,t=>nav.filter({old:t,next:t}),'before',r.body):note(readError||'正在读取原版…')),
+              box('kl-card',listHead(r.base?'建议修改为':'新增内容',tag('待审核','blue')),readBody(r,filters.next,t=>nav.filter({old:t,next:t}),'after',doc?.body))))
+        }
+        function qualityView(r,history=false){
+          const q=r.quality
+          if(!q)return r.operation_digest?note('缺少独立验证报告，仅供阅读。请重新精准学习。',true):null
+          const approved=q.approved===true&&(history||r.operation_digest&&r.quality_digest)
+          return box('kl-quality',
+            tag(approved?'离线对照通过':'仅供阅读',approved?'green':'red'),
+            h('strong',null,String(q.summary||'迁移质量报告')),
+            q.migration&&box('kl-boundary',icon('workflow'),
+              q.checks?.some(c=>c.name==='进程记录差分')?'仅限数据复演，不能连接网关。':q.migration.access==='replay-only'?'仅限隔离复演，禁止真机执行。':'尚未授予真机权限。每次执行都需要宿主核对目标和授权。',
+              q.migration.effects==='unknown'?'外部工具的完整影响尚未确认。':''),
+            q.proof&&box('kl-boundary',icon('workflow'),q.assurance==='os-process-attempt'?'已核对进程启动参数及输入。未运行真实设备命令。':q.assurance==='callback-handoff'?'已核对外部回调的完整入参。回调以后的执行过程无法确认。':'历史取证记录，未区分进程与回调。'),
+            terminalDenied(r)&&note('本机要求进程交接凭据。当前操作只能阅读，不能发布或导出。',true),
+            Array.isArray(q.checks)&&q.checks.length>0&&box('kl-checkGroups',...groupChecks(q.checks).map(([title,rows])=>
+              h('details',{key:title,open:rows.some(c=>c.passed!==c.total)||q.checks.length<7},
+                h('summary',null,title+' · '+rows.filter(c=>c.total===c.passed).length+'/'+rows.length+' 项通过'),
+                box('kl-checks',...rows.map((c,i)=>h('span',{key:i,className:c.passed===c.total?'':'kl-warnText'},String(c.name)+' '+c.passed+'/'+c.total)))))),
+            Array.isArray(q.gaps)&&q.gaps.length>0&&h('p',{className:'kl-warnText'},'覆盖缺口 · '+q.gaps.join('、')),
+            h('p',null,approved?'请核对变量、下发目标和恢复顺序。':'阅读稿不能用于任务。请补齐缺口后重新学习。'))
+        }
+        function draftView(){
+          if(!draft)return pendingBody()
+          const r=draft,latest=newer(r)
+          const submit=()=>setDialog({title:'提交团队审阅？',body:'提交前会在副本中隐去能识别的账号、密码和 IP，保留本机原稿。适用范围、操作或质量报告含敏感值时会阻止提交。请核对其他可能泄露的信息。',confirm:'确认提交',
+            action:()=>run('提交中',async()=>{
+              const key=await request('submit',{draftId:r.id,etag:r.etag})
+              await reload();goAfter(isAdmin?route('review',key):'/contributions','已提交审核，尚未发布。')
+            })})
+          return panels(studioMenu(),box('kl-card kl-paper',
+            pageTitle(r.title,r.topic+' · '+scopeLabel(r)+' · 仅自己可见',box('kl-actions',
+              button('编辑草稿',()=>start('write',r),'','edit'),!reader&&button('提交审阅',submit,'primary',null,{disabled:offline||!!latest}))),
+            conflictNote(r,latest,true),
+            qualityView(r),
+            readBody(r,filters.tab,t=>nav.filter({tab:t}))))
+        }
+        const patchForm=patch=>{edit({...form,...patch});setDirty(true)}
+        const field=(name,label,placeholder,maxLength=100)=>h('label',{className:'kl-field'},label,h('input',{
+          value:form[name],placeholder,maxLength,disabled:blocked||!!form.base&&name!=='title',onChange:e=>patchForm({[name]:e.target.value})}))
+        const chooseInputs=()=>run('选择资料',async()=>{
+          if(!window.dshDesktopDirectoryPicker?.precision)throw new Error('请在配套的 Desktop 中选择工程')
+          const next=await window.dshDesktopDirectoryPicker.precision()
+          if(next){setPicked(next);setDirty(true);setTrace([])}
+        })
+        const fetchModels=p=>run('读取模型',async()=>{
+          chooseProvider(p);setModels(null);chooseModel('')
+          if(!p)return
+          const list=await requestAgentModels({providerId:p,cwd})
+          setModels(list);chooseModel(list.current_model||list.models?.[0]?.id||'')
+        })
+        function loadFiles(event){
+          const files=Array.from(event.target.files)
+          event.target.value=''
+          if(!files.length)return
+          run('读取资料',async()=>{
+            const manual=mode==='write'
+            if(files.reduce((n,f)=>n+f.size,0)>(manual?80000:640000))throw new Error('请分批选择较小的文本资料')
+            const text=(await Promise.all(files.map(async f=>{
+              if(manual)return f.text()
+              try{return '## '+f.name+'\n'+new TextDecoder('utf-8',{fatal:true}).decode(await f.arrayBuffer())}
+              catch{throw new Error('普通学习需使用 UTF-8 文本。工程资料可从精准学习入口选择。')}
+            }))).join('\n\n')
+            if(text.includes('\0')||text.length>(manual?20000:160000))throw new Error('资料过长或包含非文本数据')
+            if(manual)patchForm({body:text})
+            else {setSource(text);setDirty(true)}
+          })
+        }
+        function submitEditor(){
+          run(mode==='write'?'保存中':'学习中',async()=>{
+            let result,message
+            if(mode==='write'){
+              result=await request('save',form)
+              message='已保存到我的草稿，其他成员不可见。'
+            }else{
+              learning.current=new AbortController()
+              const {signal}=learning.current
+              if(mode==='learn'){
+                result=await request('learn',{...form,source,cwd,provider_id:provider,agent_model:model,catalog_id:models.catalog_id},signal)
+                message='已生成本地草稿。请核对来源、适用条件和敏感信息。'
+              }else{
+                setTrace([])
+                try{result=await request('precision',{...form,ticket:picked.ticket,
+                  capabilities:extraGoals.map(title=>({title}))},signal)}
+                finally{setPicked(null);setPhase(1)}
+                if(result.items){
+                  setResults(result.items)
+                  setDirty(false)
+                  await reload()
+                  return
+                }
+                message='OpenCode '+result.rounds+' 轮 · 阅读 '+result.read+' 个文件 · '+result.calls+' 条请求 · '+
+                  (result.executable?result.compared+' 组原脚本对照一致，未验证真实设备。':'未通过独立对照，仅生成阅读稿。')
+              }
+            }
+            await reload()
+            goAfter(selectDraft(result),message)
+          })
+        }
+        function precisionView(action){
+          const ready=form.title.trim()&&form.topic.trim()
+          const working=busy==='学习中'
+          const steps=['目标与范围','本机资料','确认学习']
+          const jumpPhase=n=>{setPhase(n);if(nav.scroller.current)nav.scroller.current.scrollTop=0}
+          const compare=picked?.trustedComparison&&!picked?.validation
+          const stage=trace.reduce((level,message)=>/^OpenCode 第/.test(message)?0:Math.max(level,progressStep(message)),0)
+          const phases=['读取工程与封装','捕获实际调用','核对回显与恢复','独立复核','检查错误变体']
+          const selected=picked&&meta([['工程',picked.project],['用例目录',picked.scripts],['Topo',picked.topo],
+            ['对照方式',picked.validation?'历史对照 · '+picked.validation:compare?'执行可信原脚本':'仅生成阅读稿']])
+          const safety='工程原文、Topo 和诊断会交给所选模型。请确认使用有权读取资料的内网模型。'
+          if(results.length&&!working)return box('kl-card kl-editor',
+            pageTitle('分项学习结果',results.filter(row=>row.executable).length+' / '+results.length+' 项通过原工程对照，未验证真实设备。'),
+            ...results.map(row=>listHead(row.title,row.id?
+              link(row.executable?'查看操作草稿':'查看阅读稿',selectDraft(row)):
+              tag(row.status==='blocked'?'已拦截':'学习失败'))),
+            note('每项单独审核。没有生成草稿的项目可到学习任务中查看本机诊断。'),
+            box('kl-end',button('返回',back),button('新建学习',()=>start('precision'),'primary')))
+          if(working)return box('kl-column kl-precision',
+            box('kl-card',pageTitle(form.title,form.topic+' · '+data.precisionModel,tag('学习中','blue')),
+              h('ol',{className:'kl-progress'},...phases.map((name,i)=>h('li',{key:name,'aria-current':stage===i?'step':undefined},name))),
+              h('div',{role:'status',className:'kl-activeStep'},phases[stage]+' · '+(trace.at(-1)||'准备本机副本'))),
+            box('kl-card',listHead('本机活动',tag('最近 8 条')),trace.length?box('kl-trace',...trace.slice(-8).map(line=>h('code',null,line))):h('p',null,'等待 OpenCode 返回第一条记录。')))
+          return box('kl-precision',
+            box('kl-card kl-editor',
+              pageTitle('精准学习',form.topic||'从自动化工程学习一项操作'),
+              h('ol',{className:'kl-steps','aria-label':'精准学习步骤'},...steps.map((s,n)=>
+                h('li',{key:s},button([h('b',null,n+1),s],()=>jumpPhase(n),'plain',null,{
+                  'aria-current':n===phase?'step':undefined,disabled:blocked||(n>0&&!ready)||(n===2&&!picked)})))),
+              h('section',{className:'kl-stepBody',key:phase},
+                phase===0&&h(React.Fragment,null,
+                  listHead('要学哪项操作？'),
+                  box('kl-grid',inputSelect('所属空间',form.category,spaces.map(k=>[k,k]),category=>patchForm({category}),blocked),
+                    field('topic','专题','填写特性或工具名称',64),field('title','操作名称','写清希望复用的操作')),
+                  field('intent','业务意图（选填）','例如，临时创建一个资源，读取状态并在结束后释放',320),
+                  h('details',null,h('summary',null,'同时学习其他独立操作'),
+                    h('label',{className:'kl-field'},'每行一个操作，最多再加 7 项。每项独立运行和审核，入口提示仅用于主操作。',
+                      h('textarea',{rows:3,maxLength:707,placeholder:'例如，查询资源状态',value:form.extraGoals||'',
+                        disabled:blocked,onChange:e=>patchForm({extraGoals:e.target.value})}))),
+                  h('details',null,h('summary',null,'限定型号与固件版本'),box('kl-grid',field('model','适用型号','不限型号',80),field('version','固件版本','不限版本',48)))),
+                phase===1&&h(React.Fragment,null,
+                  listHead('本机资料',picked&&button('重新选择',chooseInputs,'','folders',{disabled:blocked})),
+                  picked?selected:box('kl-local',badge('folders',0),h('strong',null,'选择自动化工程和对应的拓扑'),
+                    h('p',null,'依次选择工程根目录、用例目录和 Topo。部署形态从 Topo 读取。'),
+                    button('选择工程与 Topo',chooseInputs,'primary','folders',{disabled:blocked})),
+                  h('details',null,h('summary',null,'高级选项 · 存在多个入口时指定'),
+                    box('kl-grid',field('entry','用例入口','模块.类.方法',200),field('boundary','发送边界','默认由宿主取证',200)))),
+                phase===2&&h(React.Fragment,null,
+                  listHead('核对学习范围',tag(compare?'独立对照':'仅生成阅读稿',compare?'blue':'')),
+                  meta([['所属空间',form.category],['专题',form.topic],['操作名称',form.title],
+                    ['适用范围',[form.model||'不限型号',form.version||'不限版本'].join(' · ')],
+                    ...extraGoals.map((name,i)=>['独立操作 '+(i+1),name]),
+                    ...(form.intent?[['业务意图',form.intent]]:[])]),
+                  box('kl-rule'),selected,
+                  note(compare?'将在隔离环境中运行授权的原脚本。证据不足时拦截发布。':'没有可信的原脚本对照时，无法导出独立操作。'))),
+              box('kl-end',button(phase?'上一步':'返回',phase?()=>jumpPhase(phase-1):back,'',null,{disabled:blocked}),
+                phase===2?action:button('下一步',()=>jumpPhase(phase+1),'primary',null,{disabled:blocked||!ready||(phase===1&&!picked)}))),
+            h('aside',{className:'kl-card kl-context'},
+              listHead('本次学习'),h('strong',null,'OpenCode'),h('p',null,data.precisionModel||'本机默认模型'),
+              box('kl-rule'),h('h3',null,'资料范围'),h('p',null,safety),
+              box('kl-rule'),h('h3',null,'对照方式'),h('p',null,'不限制工程文件类型。要生成独立操作，请跳过历史记录并授权运行可信原脚本。'),
+              trace.length>0&&h('details',null,h('summary',null,'上次活动'),box('kl-files',...trace.map(line=>h('code',null,line))))))
+        }
+        function editorView(){
+          const precise=mode==='precision',manual=mode==='write'
+          const label=precise?'精准学习':!manual?'从资料学习':form.id?'编辑草稿':form.base?'提出修订':'新建草稿'
+          if(!arg||![form.articleId,form.id,form.base].includes(arg)){
+            const existing=data.drafts.find(d=>d.id===arg)
+            return panels(null,empty('上次编辑已结束','未保存的正文不会写入导航记录。',existing?
+              button('重新编辑',()=>existing.summaryOnly?go(selectDraft(existing)):start('write',existing)):release(arg)?link('回到原文',route('guide',arg)):button('重新开始',()=>start(mode))))
+          }
+          const disabled=blocked||!form.topic.trim()||!form.title.trim()||(precise?!picked:manual?!form.body.trim():!source.trim()||!model)
+          const action=button(manual?'保存草稿':precise?'开始精准学习':'开始学习',submitEditor,'primary',manual?'check':'expert',{disabled})
+          if(precise)return precisionView(action)
+          return box('kl-card kl-editor',
+              pageTitle(label,form.base?'此修订将沿用原条目的适用范围。':'草稿保存在本机。提交审阅时才会将检查后的副本写入团队目录。'),
+              h('h2',null,'归档位置'),
+              box('kl-grid',
+                inputSelect('所属空间',form.category,spaces.map(k=>[k,k]),v=>patchForm({category:v}),blocked),
+                field('topic','专题','例如 Xnet',64),
+                field('title','指南标题','例如 交换机配置'),
+                inputSelect('部署形态',form.deployment,[['','通用'],['集中式','集中式'],['分布式','分布式']],v=>patchForm({deployment:v}),blocked||!!form.base),
+                field('model','适用型号（选填）','不限型号',80),field('version','固件版本（选填）','不限版本',48)),
+                h(React.Fragment,null,box('kl-rule'),
+                  listHead(manual?'知识正文':'学习材料',manual&&button(preview?'继续编辑':'预览正文',()=>setPreview(!preview),'','book')),
+                  manual&&preview?renderKnowledge(h,form.body):
+                    h('textarea',{'aria-label':manual?'知识正文':'本次学习材料',value:manual?form.body:source,disabled:blocked,
+                      maxLength:manual?20000:160000,placeholder:manual?'支持 Markdown 标题、表格、列表与代码块。':'粘贴脚本、工具手册或操作说明原文。',
+                      onChange:e=>{if(manual)patchForm({body:e.target.value});else{setSource(e.target.value);setDirty(true)}}}),
+                  h('label',{className:'kl-file'},manual?'导入 Markdown':'选择文本资料',
+                    h('input',{type:'file',multiple:!manual,disabled:blocked,onChange:loadFiles,accept:manual?'.md,.txt':undefined})),
+                  !manual&&box('kl-grid',inputSelect('学习 Agent',provider,[['',data.providers.length?'选择 Agent':'暂无可用 Agent'],...data.providers.map(p=>[p.id,p.label||p.id])],fetchModels,blocked),
+                    inputSelect('模型',model,(models?.models||[]).map(m=>[m.id,m.label||m.id]),chooseModel,!models||blocked)),
+                  !manual&&note('UTF-8 文本不限文件后缀。所选模型会看到资料原文，请确认它是有权读取资料的内网模型。',true)),
+              box('kl-end',button(dirty?'放弃本次编辑':'返回',back,'',null,{disabled:blocked}),action))
+        }
+        const crumbs=[]
+        const crumb=(name,to)=>crumbs.push([name,to])
+        const displayTopic=currentTopic
+        if(zone==='space'){
+          crumb('知识空间','/space')
+          if(mode==='search')crumb('搜索结果')
+          if(mode==='recent'||mode==='favorites')crumb(mode==='recent'?'最近浏览':'我的收藏')
+          if(mode==='space'&&arg)crumb(arg)
+          if(displayTopic){
+            crumb(displayTopic.category,categoryPath(displayTopic.category))
+            crumb(displayTopic.topic,displayTopic.key)
+            const group=published?groupOf(published):shape
+            if(group)crumb(group,topicPath(displayTopic,group))
+            if(published)crumb(published.title)
+          }
+        }
+        if(zone==='studio'){
+          crumb(studioName,'/studio')
+          if(mode==='draft'||mode==='drafts')crumb('我的草稿','/drafts')
+          if(mode==='tasks'||mode==='task')crumb('学习任务','/tasks')
+          if(mode==='draft'&&draft)crumb(draft.title)
+          if(mode==='task')crumb('任务详情')
+          if(mode==='contributions')crumb('我的贡献')
+          if(editable)crumb(mode==='precision'?'精准学习':mode==='learn'?'从资料学习':form.id?'编辑草稿':form.base?'提出修订':'新建草稿')
+        }
+        if(zone==='manage'){
+          crumb('知识管理','/manage')
+          crumb(({manage:'待我审核',review:'提案对比',releases:'发布记录',sources:'知识源'})[mode])
+        }
+        function renderPage(){
+          if(!data.role)return empty(failure?'无法加载知识库':'正在从本机读取目录…','',failure&&button('重试',sync))
+          if(station&&['tasks','task','precision','learn'].includes(mode))return studioView()
+          if(zone==='manage')return manageView()
+          if(editable)return editorView()
+          if(mode==='home')return homeView()
+          if(mode==='studio')return studioView()
+          if(mode==='tasks'||mode==='task')return tasksView()
+          if(mode==='guide')return guideView(published)
+          if(mode==='draft')return draftView()
+          if(mode==='drafts'||mode==='contributions')return itemsView()
+          if(mode==='topics')return topicView(displayTopic)
+          return browse()
+        }
+        const topLinks=[['home','知识首页','home'],['space','知识空间','layers'],['studio',studioName,'expert']]
+        if(isAdmin)topLinks.push(['manage','知识管理','review'])
+        const modalRef=React.useRef()
+        React.useEffect(()=>{
+          if(!dialog)return
+          const node=modalRef.current
+          if(node&&!node.open)node.showModal?.()
+          return ()=>node?.close?.()
+        },[dialog])
+        const historyControls=box('kl-history',
+          tiny('返回上页','left',back,{disabled:blocked||(!nav.back&&mode==='home')}),
+          tiny('前进','next',()=>leave(()=>nav.move(1)),{disabled:!nav.forward||blocked}))
+        const parents=crumbs.slice(0,-1)
+        const trail=parents.length>0&&box('kl-trail',historyControls,
+          h('nav',{'aria-label':'上级页面',className:'kl-crumbs'},...parents.map(([name,to],i)=>
+            h('span',{key:i},i>0&&icon('next',13),link(name,to)))),
+          published&&button('专题目录',()=>showPanel('tree','专题目录'),'plain tree-toggle','list'))
+        return h('section',{className:'kl','data-testid':'knowledge-workspace','data-route':path,'data-view':mode,'aria-label':'团队知识库'},
+          h('style',null,libraryStyle+studioStyle),
+          box('kl-nav',
+            h('nav',{'aria-label':'知识库分区'},...topLinks.map(([id,name,sym])=>link(name,'/'+id,'nav',sym,{'aria-current':zone===id?'page':undefined}))),
+            box('kl-actions kl-sync',
+              !trail&&(nav.back||nav.forward)&&historyControls,
+              mode!=='home'&&mode!=='search'&&tiny('搜索知识库','search',()=>go('/search')),
+              data.role&&h('span',{className:'kl-synced'+(data.warning?' warning':''),title:data.warning||'上次同步 '+stamp(data.synced)},offline?'离线缓存':data.checking?'核对更新中':data.synced?h(React.Fragment,null,'已同步',h('time',null,stamp(data.synced))):'首次同步'),
+              h('button',{className:'kl-role',type:'button','aria-label':(data.local?'本机个人库':labels[data.role]||'连接中')+' · 知识库连接信息',title:'查看知识库连接信息',onClick:()=>showPanel('connection','知识库连接信息')},
+                icon('person',16),h('span',null,data.local?'本机个人库':labels[data.role]||'连接中')),
+              tiny('同步','refresh',sync,{title:'同步 · 上次同步 '+stamp(data.synced),disabled:blocked}))),
+          (failure||data.warning||busy||notice)&&box('kl-toast'+(failure||data.warning?' error':''),
+            h('span',{role:failure||data.warning?'alert':'status'},failure||data.warning||busy||notice),
+            busy==='学习中'?button('停止学习',()=>learning.current?.abort()):!busy&&data.warning&&!failure?button('重新同步',sync):!busy&&tiny('关闭消息','close',()=>{setNotice('');setFailure('')})),
+          box('kl-wrapper',h('div',{className:'kl-scroll',ref:nav.scroller},box('kl-page',trail,renderPage()))),
+          dialog&&h('dialog',{className:'kl-dialog',ref:modalRef,'aria-labelledby':'kl-confirm',onCancel:()=>setDialog(null)},
+            box('kl-head',h('h2',{id:'kl-confirm'},dialog.title),dialog.panel&&tiny('关闭','close',()=>setDialog(null))),
+            dialog.panel==='connection'?connectionPanel():dialog.panel?guidePanel(published):h('p',null,dialog.body),
+            dialog.feedback&&h('label',{className:'kl-field'},'退回原因（选填）',h('textarea',{value:reason,maxLength:240,placeholder:'告诉贡献者需要补充什么。请勿填写账号、设备地址等敏感信息。',onChange:e=>setReason(e.target.value)})),
+            dialog.needReason&&h('label',{className:'kl-field'},'停用原因',h('textarea',{value:reason,maxLength:160,onChange:e=>setReason(e.target.value)})),
+            !dialog.panel&&box('kl-end',button('取消',()=>setDialog(null)),button(dialog.confirm,()=>dialog.action(reason),dialog.danger?'danger':'primary',null,{disabled:dialog.needReason&&!reason.trim()}))))
+      }
+    }
+
+    return { createTeamKnowledgeView }
+    })()
+
     const __verificationDeviceArt = (() => {
     // Huawei product images, copyright Huawei. Offline WebP copies for the equipment preview.
     // Each image illustrates a series. It does not identify the connected model.
@@ -18222,11 +20393,45 @@ window.__ModuleLoader__.load({
       ['controller', '目标控制器', 'array', '如 A 控'],
       ['array_port', '阵列业务端口', 'array', '如 A.IOM0.P0'],
       ['array_ip', '阵列业务 IP', 'array'],
+      ['deployment', '部署形态', null],
       ['array_model', '阵列型号', 'array'],
       ['firmware_version', '阵列固件版本', 'array'],
       ['resources', '已有业务资源', null, '如存储池、LUN、文件系统的名称或 ID'],
       ['notes', '其他环境信息', null, '如组网方式、已有挂载关系'],
     ]
+
+    // Only an expanded ordinary-case form needs the published directory. Never
+    // fetch article bodies or retain personal drafts, proposals or learning data.
+    function useCaseGuides(React, domain, scope) {
+      const [open, setOpen] = React.useState('')
+      const [list, setList] = React.useState(null)
+      React.useEffect(() => {
+        if (!domain || open !== scope) return
+        const controller = new AbortController()
+        const { signal } = controller
+        const show = (rows, message = '') => { if (!signal.aborted) setList({ scope, rows, message }) }
+        show([], '正在读取团队目录…')
+        apiRequest('/api/pangea-companion/knowledge?directory=1', { signal }).then(data => {
+          if (data.local) return show([], '当前为个人知识库，不能指定团队指南。')
+          if (data.warning) return show([], '团队目录未同步，请重新展开核验条件。')
+          const latest = new Map(data.releases.map(r => [r.scope, r]))
+          const retired = new Set(data.revoked.map(r => r.digest))
+          const applicable = [...latest.values()].filter(r => r.articleId && !retired.has(r.digest) &&
+            Boolean(r.operation_digest) === Boolean(r.quality_digest) &&
+            r.topic.toLowerCase() === domain.toLowerCase())
+          const rows = applicable.filter(r => !r.operation_access)
+          show(rows, rows.length ? '' : applicable.length
+            ? '此领域的操作仅限隔离复演或专用宿主。请在团队知识库中查看。'
+            : '当前领域没有可手选的团队指南。')
+        }).catch(() => show([], '团队目录不可用，请检查知识源。'))
+        return () => controller.abort()
+      }, [scope, domain, open])
+      return {
+        onToggle: domain ? e => setOpen(e.currentTarget.open ? scope : '') : undefined,
+        rows: list?.scope === scope ? list.rows : [],
+        message: list?.scope === scope ? list.message : '',
+      }
+    }
 
     const routeFields = ['controller', 'array_port', 'array_ip', 'host_nic', 'host_ip']
     const commonHints = edits => Object.fromEntries(Object.entries(edits).filter(([key]) => !routeFields.includes(key)))
@@ -18251,10 +20456,11 @@ window.__ModuleLoader__.load({
       return other
     }
 
-    function useTaskHints(React, env, task, busy, { defaults, pathKey, hostKey, deviceScope }) {
+    function useTaskHints(React, env, task, busy, { defaults, pathKey, hostKey, deviceScope }, domain = '') {
       const h = React.createElement
-      const scope = JSON.stringify([deviceScope || [env?.id, env?.array?.ip, env?.host?.ip], ...task])
+      const scope = JSON.stringify([deviceScope || [env?.id, env?.array?.ip, env?.host?.ip], domain, ...task])
       const [draft, setDraft] = React.useState(null)
+      const guides = useCaseGuides(React, domain, scope)
       // Forget old overrides when the target changes, including A → B → A.
       React.useEffect(() => setDraft(prev => {
         if (prev?.scope !== scope) return null
@@ -18286,7 +20492,17 @@ window.__ModuleLoader__.load({
         .map(key => values[key] || '已清空' + TASK_HINT_FIELDS.find(([field]) => field === key)[1]).join(' · ')
       const fields = TASK_HINT_FIELDS.filter(([, , node]) => !node || env[node])
       const hints = Object.fromEntries(fields.filter(([key]) => values[key]?.trim()).map(([key]) => [key, values[key].trim()]))
-      const count = Object.keys(hints).length
+      const chosen = values.guide
+      const count = Object.keys(hints).length + Number(Boolean(chosen))
+      const applicable = r => (!r.deployment || r.deployment === (hints.deployment || env.deployment)) &&
+        (!r.model || r.model.toLowerCase() === String(hints.array_model || env.array_model || '').trim().toLowerCase()) &&
+        (!r.version || r.version === String(hints.firmware_version || env.firmware_version || env.product_version || env.version || '').trim())
+      const selected = chosen && guides.rows.find(r => r.digest === chosen.digest)
+      const blocked = Boolean(chosen && (!selected || !applicable(selected)))
+      if (chosen) {
+        hints.team_article_id = chosen.articleId
+        hints.team_digest = chosen.digest
+      }
       const group = (role, title) => {
         const rows = fields.filter(([, , node]) => node === role)
         if (!rows.length) return null
@@ -18297,7 +20513,11 @@ window.__ModuleLoader__.load({
           rows.map(([key, label, node, placeholder]) => h('label', { key, className: 'pangea-lv-field', style: { minWidth: 0, marginBottom: 0 } },
             h('span', null, label, defaults?.[key] && !Object.hasOwn(retained, key) &&
               h('small', { style: { marginInlineStart: 6, color: '#166455' } }, '已带入')),
-            h(node ? 'input' : 'textarea', {
+            key === 'deployment' ? h('select', {
+              'aria-label': label, disabled: Boolean(busy), value: values[key] || '',
+              onChange: e => update(key, e.target.value),
+            }, h('option', { value: '' }, '未知，不选用形态专属知识'),
+            h('option', null, '集中式'), h('option', null, '分布式')) : h(node ? 'input' : 'textarea', {
               'aria-label': label, autoComplete: 'off', disabled: Boolean(busy), placeholder,
               maxLength: node ? 128 : 1000, value: values[key] || '',
               onChange: e => update(key, e.target.value),
@@ -18305,13 +20525,27 @@ window.__ModuleLoader__.load({
       }
       return {
         payload: count ? hints : undefined,
-        fields: h('details', { key: scope, style: { margin: '6px 0' }, 'data-testid': 'task-hints' },
+        blocked,
+        fields: h('details', { key: scope, style: { margin: '6px 0' }, 'data-testid': 'task-hints', onToggle: guides.onToggle },
           h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, '本次核验条件（选填）',
             h('small', { style: { fontWeight: 400, color: '#5e6773' } }, count ? `已填 ${count} 项` : '留空按需探测'),
             overrides && h('small', { style: { marginInlineStart: 8, color: '#91581c', overflowWrap: 'anywhere' } }, '手动调整 · ' + overrides)),
           overrides && h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy),
             onClick: () => setDraft({ scope, pathKey, hostKey, values: commonHints(retained) }) }, '恢复目标路径参数'),
           h('small', null, defaults ? '已带入目标路径，可以修改。' : '仅用于本次任务。', '业务 IP 每栏填一个地址，不带掩码，请避开管理地址。'),
+          domain ? h('label', { className: 'pangea-lv-field', style: { marginTop: 8, gridTemplateColumns: 'minmax(0, 1fr)' } },
+            h('span', null, '团队指南 · ' + domain),
+            h('select', { 'aria-label': '团队指南', value: chosen?.digest || '', disabled: Boolean(busy || (!chosen && !guides.rows.length)),
+              onChange: e => {
+                const guide = guides.rows.find(r => r.digest === e.target.value)
+                update('guide', guide)
+              } },
+            h('option', { value: '' }, '自动匹配'),
+            chosen && !selected ? h('option', { value: chosen.digest, disabled: true }, '所选版本已不可用') : null,
+            guides.rows.map(r => h('option', { key: r.digest, value: r.digest, disabled: !applicable(r) },
+              [r.title, r.deployment || '通用形态', r.model, r.version, 'R' + r.revision].filter(Boolean).join(' · ')))),
+            h('small', { role: blocked ? 'alert' : undefined }, blocked ? '本次条件或指南已变化，请重新选择。' :
+              guides.message || '按部署形态、型号和固件筛选。启动时复核版本，已有项目资料优先。')) : null,
           group('host', '测试主机'), group('array', '存储阵列'), group(null, '业务资源与说明')),
       }
     }
@@ -18385,7 +20619,7 @@ window.__ModuleLoader__.load({
         skipped: '本次沿用可用的原始资料',
         interrupted: '学习已中止，未保存新 Skill',
       }[task.skill_generation?.status]
-      if (!learning && !references.length && !warnings.length && !cleanup.length && !post) return null
+      if (!task.team_knowledge && !learning && !references.length && !warnings.length && !cleanup.length && !post) return null
       const receipt = id => {
         const entry = receipts.get(id)
         if (!id) return null
@@ -18394,6 +20628,7 @@ window.__ModuleLoader__.load({
       }
       return h('details', { 'data-testid': 'case-diagnostics' },
         h('summary', null, '本次依据与清理记录' + (warnings.length ? ' · ' + warnings.length + ' 条提醒' : '')),
+        task.team_knowledge && h('p', null, '团队知识 · ' + task.team_knowledge.topic + (task.team_knowledge.deployment ? ' · ' + task.team_knowledge.deployment : '') + ' R' + task.team_knowledge.revision + ' · ' + task.team_knowledge.title),
         learning ? h('p', { 'data-testid': 'case-skill-learning' }, learning) : null,
         warnings.map((warning, i) => h('p', { key: i, className: 'pangea-lv-banner warn' }, warning)),
         references.map((row, index) => h('div', { key: JSON.stringify([row.target_key, index]) },
@@ -18524,6 +20759,7 @@ window.__ModuleLoader__.load({
                 task.task_hints?.array_port || task.environment.network.paths.target.array_port].filter(Boolean).join(' → ')), wiring)
           : wiring,
         networkRecovery(h, task.cleanup?.network_check),
+        task.team_knowledge ? h('small', null, '本次绑定的团队指南 · ' + task.team_knowledge.title + ' · R' + task.team_knowledge.revision) : null,
         task.error ? h('div', { role: 'alert', className: 'pangea-lv-banner danger' }, task.error) : null,
         changed ? h('div', { role: 'alert', className: 'pangea-lv-banner warn' },
           post.process_alive === false ? '恢复检查未找到原进程，请核对环境。' : '恢复检查发现进程已变化，请核对环境。') : null,
@@ -18603,7 +20839,9 @@ window.__ModuleLoader__.load({
         const network = useVerificationNetwork(React, { environmentId: envId, network: networks.find(n => n.id === envId),
           environments, busy, refresh: reload, request: apiRequest, error: snapshot?.network_error })
         const selected = network.env || environments.find(env => env.id === envId) || (!envId && available === 1 ? environments[0] : null)
-        const hints = useTaskHints(React, selected, [cwd, dataRoot, runId, keys, current?.id], busy, network)
+        const domain = cases[0]?.domain?.trim?.()
+        const hints = useTaskHints(React, selected, [cwd, dataRoot, runId, keys, current?.id], busy, network,
+          domain && cases.every(c => c.domain === domain) ? domain : '')
         const chooseEnvironment = networks.length || environments.length > 1 || (environments.length && !selected)
         const holder = environmentHolder(snapshot?.locks, selected)
         const [acceptedTarget, acceptTarget] = React.useState('')
@@ -18757,7 +20995,7 @@ window.__ModuleLoader__.load({
         }
         const history = !batch && snapshot?.history?.filter(t => t.id && t.id !== current?.id && matchesCase(t, snapshot.case_hash))
         const actionBlocked = !loaded || !selected || network.issue || checkTarget || holder || !providerId || changed || missingHash ||
-          learningMissing || (editing && !modelState.ready)
+          hints.blocked || learningMissing || (editing && !modelState.ready)
         const envLabel = env => [env.name, env.host?.ip, env.array?.ip, env.id].filter(Boolean).join(' · ')
         const extras = selected && [formatEndpointDataSummary(selected.host), formatEndpointDataSummary(selected.array)].filter(Boolean)
         const action = busy === 'cancel' ? '正在停止并清理…' : busy ? '正在启动…' :
@@ -23393,6 +25631,7 @@ window.__ModuleLoader__.load({
     const ExecutionDesk = __executionDesk.createExecutionDesk(React)
     const FaultInjectionHome = __faultInjectionView.createFaultInjectionHome(React)
     const FaultInjectionBuild = __faultInjectionView.createFaultInjectionBuild(React)
+    const TeamKnowledgeView = __teamKnowledgeView.createTeamKnowledgeView(React)
     const LiveVerificationWorkspace = __liveVerificationView.createLiveVerificationWorkspace(React)
     const CaseVerificationPanel = __liveVerificationView.createCaseVerificationPanel(React)
     const { classifyRiskGrounding, summarizeIncrementalInputs } = __riskIncrementalInsights
@@ -30750,7 +32989,7 @@ window.__ModuleLoader__.load({
             continue
           }
           const variants = item.variants ?? item.source_record?.body?.variants
-          cases.push({ target_key: key, hash: reviewByKey[key]?.content_hash, variants: Array.isArray(variants) ? variants : [] })
+          cases.push({ target_key: key, hash: reviewByKey[key]?.content_hash, domain: item.domain ?? body?.domain, variants: Array.isArray(variants) ? variants : [] })
         }
         const skipped = h(React.Fragment, null,
           needsBuild.length ? notice('需使用对应打桩构建复测，未纳入普通核验 · ' + needsBuild.join('、')) : null,
@@ -31544,6 +33783,11 @@ window.__ModuleLoader__.load({
         component: props => h(PangeaPanel, { ...props, ctx, initialScreen: 'environment', pageMode: 'execution',
           standaloneEnvironments: true, panelCache }),
       }), 'dsh-pangea-companion: environments page')
+      ctx.effect(() => pangea.registerPage({
+        id: 'knowledge', title: () => '团队知识库', icon, order: 26,
+        available: (_ctx, scope) => Boolean(scope?.cwd),
+        component: props => h(TeamKnowledgeView, { key: props.scope?.cwd, cwd: props.scope?.cwd, visible: props.visible }),
+      }), 'dsh-pangea-companion: knowledge page')
       ctx.effect(() => pangea.registerPage({
         id: 'agent-runtime', title: () => 'Agent Runtime', icon, order: 30,
         available: () => false,

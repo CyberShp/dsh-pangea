@@ -24,7 +24,7 @@ function checkScope(doc, domain, scope) {
   }
 }
 
-export async function bindTeamGuide(provider, { dataRoot, targets, environment }) {
+export async function bindTeamGuide(provider, { dataRoot, targets, environment, articleId: requestedArticleId }) {
   const domain = targets[0]?.domain
   if (!provider || typeof domain !== 'string' || !/^[\p{L}][\p{L}\p{N}_-]{0,63}$/u.test(domain) ||
       !targets.every(t => t.domain === domain) || !await needsSkillLearning(dataRoot, targets)) return
@@ -32,6 +32,7 @@ export async function bindTeamGuide(provider, { dataRoot, targets, environment }
   if (!hub || hub.local) return
   // Do not forward device addresses, case text, user hints or credentials.
   const scope = {
+    ...(requestedArticleId ? { articleId: requestedArticleId } : {}),
     deployment: String(environment.deployment || '').trim(),
     array_model: String(environment.array_model || '').trim(),
     firmware_version: String(environment.firmware_version || environment.product_version || environment.version || '').trim(),
@@ -52,7 +53,11 @@ export async function bindTeamGuide(provider, { dataRoot, targets, environment }
     throw new Error('团队知识正文为空或超出完整核对范围')
   }
   return {
-    binding: { digest, topic, articleId, revision },
+    binding: {
+      digest, topic, articleId, revision,
+      ...(typeof current.title === 'string' && { title: current.title }),
+      ...(current.deployment && { deployment: current.deployment }),
+    },
     body: current.body,
     check: async () => requireSame(await hub.checkBinding(digest)),
   }

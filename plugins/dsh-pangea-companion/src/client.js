@@ -39,6 +39,7 @@ window.__ModuleLoader__.load({
     const ExecutionDesk = __executionDesk.createExecutionDesk(React)
     const FaultInjectionHome = __faultInjectionView.createFaultInjectionHome(React)
     const FaultInjectionBuild = __faultInjectionView.createFaultInjectionBuild(React)
+    const TeamKnowledgeView = __teamKnowledgeView.createTeamKnowledgeView(React)
     const LiveVerificationWorkspace = __liveVerificationView.createLiveVerificationWorkspace(React)
     const CaseVerificationPanel = __liveVerificationView.createCaseVerificationPanel(React)
     const { classifyRiskGrounding, summarizeIncrementalInputs } = __riskIncrementalInsights
@@ -7396,7 +7397,7 @@ window.__ModuleLoader__.load({
             continue
           }
           const variants = item.variants ?? item.source_record?.body?.variants
-          cases.push({ target_key: key, hash: reviewByKey[key]?.content_hash, variants: Array.isArray(variants) ? variants : [] })
+          cases.push({ target_key: key, hash: reviewByKey[key]?.content_hash, domain: item.domain ?? body?.domain, variants: Array.isArray(variants) ? variants : [] })
         }
         const skipped = h(React.Fragment, null,
           needsBuild.length ? notice('需使用对应打桩构建复测，未纳入普通核验 · ' + needsBuild.join('、')) : null,
@@ -8190,6 +8191,11 @@ window.__ModuleLoader__.load({
         component: props => h(PangeaPanel, { ...props, ctx, initialScreen: 'environment', pageMode: 'execution',
           standaloneEnvironments: true, panelCache }),
       }), 'dsh-pangea-companion: environments page')
+      ctx.effect(() => pangea.registerPage({
+        id: 'knowledge', title: () => '团队知识库', icon, order: 26,
+        available: (_ctx, scope) => Boolean(scope?.cwd),
+        component: props => h(TeamKnowledgeView, { key: props.scope?.cwd, cwd: props.scope?.cwd, visible: props.visible }),
+      }), 'dsh-pangea-companion: knowledge page')
       ctx.effect(() => pangea.registerPage({
         id: 'agent-runtime', title: () => 'Agent Runtime', icon, order: 30,
         available: () => false,

@@ -5,6 +5,7 @@ import { discoverRemoteBranches, repositoryBranches, createTrackingBranch, pullR
 import { supportsHostReview, MODEL_REVIEW_ENABLED } from './analysis-review.js'
 import { inspectSourceFirstAcpRecovery, sourceFirstAcpUpdateBusy, stopSourceFirstAcpRun } from './source-first-acp.js'
 import { companionUpdateBusy, registerUpdateParticipant } from './update-admission.js'
+import { knowledgeHubFromEnv } from './team-knowledge.js'
 import { AgentSessionStore } from './agent-sessions.js'
 import { runtimeObservation } from './runtime-observation.js'
 import { inspectSourceFirstChildren, interruptSourceFirstChildren } from './report-policy.js'
@@ -236,9 +237,9 @@ function renderStatus(value) {
   return [{ type: 'text', text: lines.join('\n') }]
 }
 
-function json(res, status, body) {
+function json(res, status, body, replacer) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-  res.end(JSON.stringify(body))
+  res.end(JSON.stringify(body, replacer))
 }
 
 function sameOriginBrowserRequest(req) {
@@ -250,11 +251,15 @@ function sameOriginBrowserRequest(req) {
 }
 
 async function requestJson(req) {
-  let body = ''
+  const chunks = []
+  let bytes = 0
   for await (const chunk of req) {
-    body += chunk.toString('utf8')
-    if (body.length > 1024 * 1024) throw new Error('request body is too large')
+    const block = Buffer.from(chunk)
+    bytes += block.length
+    if (bytes > 1024 * 1024) throw new Error('request body is too large')
+    chunks.push(block)
   }
+  const body = Buffer.concat(chunks).toString('utf8')
   const value = JSON.parse(body || '{}')
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('request body must be an object')
   return value
@@ -721,6 +726,68 @@ function verificationProviders(runtime) {
     id: provider.id, label: provider.label, available: provider.available,
     registered: Boolean(acpService(runtime)?.getProvider?.(provider.id)),
   }))
+}
+
+// Strip attachments at serialization, including nested drafts and proposals.
+// Keep body, digests and quality summaries intact without mutating cached records.
+function knowledgePreviewField(key, value) {
+  return key === 'operation' || key === 'privateInputs' ? undefined : value
+}
+
+export function teamKnowledgeHandler(runtime, hub = knowledgeHubFromEnv()) {
+  const workers = new Set()
+  const handle = async (req, res) => {
+    const preview = body => json(res, 200, body, knowledgePreviewField)
+    if (!sameOriginBrowserRequest(req)) return json(res, 403, { status: 'error', error: '需要同源请求' })
+    if (!hub) return json(res, 503, { status: 'error', error: '当前宿主未启用团队知识库' })
+    try {
+      if (req.method === 'GET') {
+        if (new URL(req.url ?? '/', 'http://localhost').searchParams.get('directory') === '1') {
+          return preview({ status: 'ok', ...await hub.directory() })
+        }
+        const query = new URL(req.url ?? '/', 'http://localhost').searchParams
+        const data = await hub.overview(query.get('cached') !== '1', {cursor:query.get('cursor')||'',poll:query.get('poll')==='1',compact:query.get('compact')==='1'})
+        return preview({ status: 'ok', ...data, providers: verificationProviders(runtime).filter(p => p.registered) })
+      }
+      if (req.method !== 'POST' || !/^application\/json\b/i.test(req.headers['content-type'] || '')) {
+        return json(res, 400, { status: 'error', error: '需要 JSON 请求' })
+      }
+      const input = await requestJson(req)
+      updateAdmission(runtime)?.assertOpen()
+      if (!['learn','precision','rehearse'].includes(input.action)) {
+        const data = await hub.act(input)
+        // Only the explicit export has passed the host's current publication checks.
+        if (input.action === 'export-operation') return json(res, 200, { status: 'ok', data })
+        return preview({ status: 'ok', data })
+      }
+      if (workers.size) throw new Error('上一项学习或隔离复演尚未完成')
+      const controller = new AbortController()
+      workers.add(controller)
+      const abort = () => controller.abort(new Error(input.action === 'rehearse' ? '隔离复演已取消' : '学习已取消'))
+      res.once('close', abort)
+      try {
+        if (input.action === 'rehearse') {
+          return preview({ status: 'ok', data: await hub.act(input, controller.signal) })
+        }
+        if (input.action === 'precision') {
+          return preview({ status: 'ok', data: await hub.precision(input, controller.signal) })
+        }
+        await requireAgentModel(runtime, { providerId: input.provider_id, model: input.agent_model,
+          catalogId: input.catalog_id, requireReceipt: true, cwd: workspaceRoot(input.cwd) })
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(300000)])
+        const data = await hub.learn(input, createLiveSkillLearner(runtime), signal)
+        return preview({ status: 'ok', data })
+      } finally {
+        res.removeListener('close', abort)
+        workers.delete(controller)
+      }
+    } catch (error) {
+      // JSON parser diagnostics can quote a fragment of the uploaded material.
+      const failure = error instanceof SyntaxError ? '知识库请求或资料格式无效' : error.message
+      return json(res, 400, { status: 'error', error: error.code ? '知识库操作失败 ' + error.code : failure })
+    }
+  }
+  return { handle, busy: () => workers.size > 0, stop: () => { for (const controller of workers) controller.abort() } }
 }
 
 // A newly created nested workspace may not have runs yet. Never borrow the
@@ -3163,7 +3230,11 @@ export function apply(ctx, config = {}) {
   const switchProfiles = new SwitchProfileStore(environments)
   const topology = new ManualTopologyStore()
   const ssh = new PangeaSshRuntime(environments)
+  const teamKnowledge = knowledgeHubFromEnv()
+  const knowledge = teamKnowledgeHandler(ctx, teamKnowledge)
+  registerUpdateParticipant(ctx, 'team-knowledge', knowledge.busy, knowledge.stop)
   const liveVerification = new LiveVerificationService({
+    teamKnowledge,
     environments, topology,
     ssh,
     caseSemantics: configuredCaseSemantics(),
@@ -3249,6 +3320,7 @@ export function apply(ctx, config = {}) {
   const disposeLaunchLogRoute = ctx.webServer.register({ kind: 'exact', path: LAUNCH_LOG_API_PATH, handler: (req, res) => launchLogRouteHandler(req, res, launchLogs) })
   const disposeEnvironmentRoute = ctx.webServer.register({ kind: 'exact', path: ENVIRONMENT_API_PATH, handler: (req, res) => environmentRouteHandler(req, res, environments, ssh, liveVerification, switchProfiles) })
   const disposeTopologyRoute = ctx.webServer.register({ kind: 'exact', path: MANUAL_TOPOLOGY_API_PATH, handler: (req, res) => manualTopologyRouteHandler(req, res, topology, liveVerification, switchProfiles) })
+  const disposeKnowledgeRoute = ctx.webServer.register({ kind: 'exact', path: '/api/pangea-companion/knowledge', handler: knowledge.handle })
   const disposeLiveVerificationRoute = ctx.webServer.register({ kind: 'exact', path: LIVE_VERIFICATION_API_PATH, handler: (req, res) => liveVerificationRouteHandler(req, res, liveVerification, faultInjection, ctx) })
   const disposeAcpSettingsRoute = ctx.webServer.register({ kind: 'exact', path: ACP_SETTINGS_API_PATH, handler: (req, res) => acpSettingsRouteHandler(req, res, acpSettings, ctx) })
   const jobs = ctx.jobs ?? ctx.get?.('jobs')
@@ -3272,6 +3344,8 @@ export function apply(ctx, config = {}) {
     disposeRepositoryRoute()
     disposeArchitectureRoute()
     disposeWorkbenchRoute()
+    knowledge.stop()
+    disposeKnowledgeRoute()
     disposeLiveVerificationRoute()
     disposeAcpSettingsRoute()
     disposeEnvironmentRoute()

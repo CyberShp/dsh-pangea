@@ -207,6 +207,7 @@ function scopeOf(target, skills, environment, pages, instructions) {
   const fingerprint = digest(JSON.stringify([
     label, skillDomain(target), target.title, target.verification_goal, target.scenario, target.constraints, instructions,
     environment.id || environment.name, ...(environment.array_model ? [environment.array_model] : []), version, version ? null : target.source_run_id,
+    ...(environment.deployment ? [environment.deployment] : []),
     environment.service_topology, environment.stimulus_playbook,
     distinct(pages.map(s => s.sha256)).sort(),
   ]))
@@ -253,6 +254,30 @@ export async function needsSkillLearning(dataRoot, targets) {
   return targets.every(t => !selectSkills(installed, t).length)
 }
 
+// These operation packages require a dedicated host or an isolated transport.
+// Even the accompanying guide can contain commands. Reject at selection and
+// prompt assembly, including legacy releases without a catalogue access tag.
+export function requireLiveGuide(doc) {
+  const access = doc?.quality?.migration?.access || doc?.operation_access
+  if (access === 'replay-only') throw new Error('此版本仅限隔离复演，不能用于真机任务。请在团队知识库中试用')
+  if (access || doc?.operation?.format === 'pangea.precise/4') {
+    throw new Error('此版本需经专用宿主核对目标和授权，不能作为普通真机任务的操作指导')
+  }
+  return doc
+}
+
+// Pin a team document only for an explicit single domain without a
+// project/personal override. A retrieval result never supplies executable code.
+export async function pinTeamKnowledge(hub, dataRoot, targets, environment) {
+  const domain = targets[0]?.domain?.trim?.()
+  if (!hub || hub.local || !domain || !targets.every(t => t.domain === domain)) return null
+  if (!await needsSkillLearning(dataRoot, targets)) return null
+  const doc = await hub.bind(domain, environment)
+  if (!doc) return null
+  const { body, operation, quality, ...metadata } = requireLiveGuide(doc)
+  return metadata
+}
+
 export function renderLiveSkillPrompt(contexts, ordinary = true) {
   const printed = new Set()
   const prompt = [
@@ -282,8 +307,13 @@ export function renderLiveSkillPrompt(contexts, ordinary = true) {
 
 export async function buildLiveSkillContext({
   dataRoot, targets = [], environment = {}, toolReferenceFiles = [], referenceItems = [], instructions = '', verifyId, generated,
-  ordinary = true, teamGuide,
+  ordinary = true, teamGuide, teamDocument,
 }) {
+  if (teamDocument) {
+    if (teamGuide) throw new Error('团队知识绑定冲突')
+    teamGuide = { binding: requireLiveGuide(teamDocument), body: teamDocument.body }
+  }
+  if (teamGuide) requireLiveGuide(teamGuide.binding)
   const installed = generated || teamGuide ? [] : await installedSkills(dataRoot)
   const cache = new Map()
   const contexts = []
@@ -294,7 +324,7 @@ export async function buildLiveSkillContext({
     const skills = []
     if (teamGuide) {
       const { topic, revision, digest } = teamGuide.binding
-      if (!ordinary || generated || target.domain?.toLowerCase() !== topic.toLowerCase()) throw new Error('团队知识绑定不匹配')
+      if (!ordinary || generated || target.domain !== targets[0].domain || target.domain?.toLowerCase() !== topic.toLowerCase()) throw new Error('团队知识绑定不匹配')
       skills.push(topic)
       sources.push(excerpt('团队知识', '团队/' + topic + '/R' + revision + '/' + digest.slice(0, 12), teamGuide.body, 0, 20000))
     } else if (generated) {

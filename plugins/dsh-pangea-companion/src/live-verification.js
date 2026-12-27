@@ -88,7 +88,7 @@ function taskHints(value) {
   if (value == null) return {}
   if (typeof value !== 'object' || Array.isArray(value)) throw serviceError('本次核验条件必须是对象')
   const hints = {}
-  for (const key of ['array_model', 'firmware_version', 'controller', 'array_port', 'array_ip', 'host_ip', 'host_nic', 'resources', 'notes']) {
+  for (const key of ['array_model', 'firmware_version', 'deployment', 'controller', 'array_port', 'array_ip', 'host_ip', 'host_nic', 'resources', 'notes']) {
     if (!Object.hasOwn(value, key)) continue
     if (typeof value[key] !== 'string') throw serviceError('核验条件必须填写文本')
     const field = value[key].trim()
@@ -98,9 +98,19 @@ function taskHints(value) {
       throw serviceError('请检查核验条件的长度和换行')
     }
     if (key.endsWith('_ip') && (!isIP(field) || field.includes('%'))) throw serviceError('业务 IP 请填写单个 IPv4 或 IPv6 地址')
+    if (key === 'deployment' && !['集中式', '分布式'].includes(field)) throw serviceError('请检查部署形态')
     hints[key] = field
   }
   return hints
+}
+
+// Selection is a launch constraint, never a model hint or a saved environment field.
+function caseGuide(value) {
+  if (!value || (!Object.hasOwn(value, 'team_article_id') && !Object.hasOwn(value, 'team_digest'))) return null
+  const { team_article_id: articleId, team_digest: digest } = value
+  if (typeof articleId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(articleId) ||
+      typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) throw serviceError('请选择有效的团队指南和版本')
+  return { articleId, digest }
 }
 
 const ARRAY_BUILTINS = new Set(['anytest', 'pgd', 'diagsh', 'diagnose_usr'])
@@ -1363,7 +1373,7 @@ export class LiveVerificationService {
     if (input.mode !== 'case') return this.startTask(input)
     const key = JSON.stringify([input.dataRoot, input.environment_id, input.network_selection, input.run_id,
       input.case_source, input.skill_library_id, input.provider_id, input.agent_model, input.learning_model, input.execution_effort,
-      input.targets, taskHints(input.task_hints), input.instructions || ''])
+      input.targets, taskHints(input.task_hints), caseGuide(input.task_hints), input.instructions || ''])
     if (this.startingCases.has(key)) return this.startingCases.get(key)
     const start = this.startTask(input, ingress)
     this.startingCases.set(key, start)
@@ -1401,8 +1411,10 @@ export class LiveVerificationService {
       if (profile_version !== (saved.updated_at || '')) throw serviceError('连接已变更，请重新选择核验环境。', 409)
     }
     const hints = taskHints(input.task_hints)
+    const guide = mode === 'case' ? caseGuide(input.task_hints) : null
     const environment = {
       ...saved,
+      ...(hints.deployment ? { deployment: hints.deployment } : {}),
       ...(hints.array_model ? { array_model: hints.array_model } : {}),
       ...(hints.firmware_version ? { firmware_version: hints.firmware_version } : {}),
     }
@@ -1497,6 +1509,8 @@ export class LiveVerificationService {
           && (current.skill_library_id || '') === libraryId
           && (current.learning_model || '') === resolvedLearning && (current.execution_effort || '') === effort
           && JSON.stringify(current.task_hints || {}) === JSON.stringify(hints)
+          && Boolean(current.team_knowledge_selected) === Boolean(guide)
+          && (!guide || (current.team_knowledge?.articleId === guide.articleId && current.team_knowledge.digest === guide.digest))
           && current.instructions === String(instructions || '').trim()
           && current.targets.length === normalizedTargets.length
           && normalizedTargets.every(t => current.targets.some(other => other.content_hash === t.content_hash))) {
@@ -1520,7 +1534,7 @@ export class LiveVerificationService {
     const verifyId = `lv-${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)}-${randomUUID().slice(0, 6)}`
     const lockedIps = this.acquireLocks(environment, verifyId)
     let scratchDirectory
-    let record
+    let record, teamGuide
     const resolvedHosts = {}
     try {
       // Model validation may have taken time. Recheck the selected references under lock.
@@ -1528,6 +1542,18 @@ export class LiveVerificationService {
         const fresh = await resolveEnvironment()
         if (JSON.stringify(fresh) !== JSON.stringify(saved)) throw serviceError('设备连接已变更，请重新选择核验环境。', 409)
       }
+      // Pin once before SSH. Only the public identity belongs in the task
+      // record. Keep the checked body and withdrawal guard in this execution.
+      if (mode === 'case' && !libraryId && (guide || Object.keys(hints).every(key => key === 'deployment'))) {
+        teamGuide = await bindTeamGuide(this.teamProvider, {
+          dataRoot, targets: normalizedTargets, environment, articleId: guide?.articleId,
+        })
+      }
+      const knowledge = teamGuide?.binding
+      if (guide && knowledge?.articleId !== guide.articleId) {
+        throw serviceError('无法绑定所选团队指南，请核对团队知识源、用例领域和项目已有的优先资料。', 409)
+      }
+      if (guide && knowledge.digest !== guide.digest) throw serviceError('团队指南版本已变化，请重新展开核验条件并选择。', 409)
       if (typeof this.ssh?.resolve === 'function') {
         if (environment.host) {
           resolvedHosts.host = await this.ssh.resolve(environment.host_alias || endpointAlias(environment.id, 'host'))
@@ -1581,6 +1607,8 @@ export class LiveVerificationService {
       record = {
         schema_version: 1,
         id: verifyId,
+        ...(knowledge ? { team_knowledge: knowledge } : {}),
+        ...(guide ? { team_knowledge_selected: true } : {}),
         name: String(name || '').trim() || `真机核验 · ${environment.name}`,
         mode: ['case', 'direct_risk'].includes(mode) ? mode : 'fault_injection',
         ...(mode === 'case' ? { case_results: [], case_parse: caseParse } : {}),
@@ -1650,7 +1678,7 @@ export class LiveVerificationService {
     const clock = executionClock(record.created_at)
     record.execution_metrics = clock.metrics
     const runPromise = this.executeTask({
-      clock, plans,
+      clock, plans, teamGuide,
       dataRoot, cwd, record, environment, resolvedHosts, lockedIps, scratchDirectory, points, profiles, replaceFiles, activity,
       analysisContext, toolReferenceFiles, referenceItems, maxGatewayCalls: record.max_gateway_calls, signal: controller.signal,
     }).finally(() => {
@@ -1664,7 +1692,7 @@ export class LiveVerificationService {
     return record
   }
 
-  async executeTask({ clock, plans, dataRoot, cwd, record, environment, resolvedHosts = {}, scratchDirectory, points, profiles, replaceFiles, analysisContext = null, toolReferenceFiles = [], referenceItems = [], maxGatewayCalls = null, signal, activity }) {
+  async executeTask({ clock, plans, teamGuide, dataRoot, cwd, record, environment, resolvedHosts = {}, scratchDirectory, points, profiles, replaceFiles, analysisContext = null, toolReferenceFiles = [], referenceItems = [], maxGatewayCalls = null, signal, activity }) {
     const effectiveMaxCalls = Number.isInteger(maxGatewayCalls) && maxGatewayCalls > 0 ? maxGatewayCalls : null
     const tFile = transcriptFile(dataRoot, record.id)
     const gatewayConfigPath = path.join(scratchDirectory, '.gateway.json')
@@ -1740,7 +1768,7 @@ export class LiveVerificationService {
     // The provider may still have an active MCP peer after returning its
     // result. Seal new worker executions before sending EOF. Accepted work
     // and host-owned cleanup still complete under the original device lock.
-    let engine, teamGuide
+    let engine
     // Recheck the pinned release before accepting worker I/O and the final
     // result. Host-owned recovery stays available if guidance is withdrawn.
     const checkGuide = async () => {
@@ -1759,8 +1787,19 @@ export class LiveVerificationService {
     }
     const runMonitoredWorker = async (options, observe) => {
       if (usePvGateway) receipts = await followArrayReceipts(tFile, stopForArray, trackReceipt)
+      let monitor, checking = false
       try {
-        if (teamGuide) await checkGuide()
+        if (teamGuide) {
+          await checkGuide()
+          // A worker may be waiting without gateway traffic. Also stop an
+          // idle worker when its pinned guide is withdrawn.
+          monitor = setInterval(async () => {
+            if (checking || workerSignal.aborted) return
+            checking = true
+            try { await checkGuide() } catch { /* checkGuide aborts the worker */ }
+            finally { checking = false }
+          }, 5000)
+        }
         if (observe) {
           const { observation, guide } = await observe()
           record.first_observation = observation
@@ -1779,6 +1818,7 @@ export class LiveVerificationService {
         return await this.runWorker(options)
       } finally {
         workerClosing = true
+        clearInterval(monitor)
         activity.workerScratch = null
         if (clock.metrics.offsets_ms.worker_start != null) clock.mark('worker_end')
         await receipts?.close()
@@ -1809,13 +1849,7 @@ export class LiveVerificationService {
         record.reference_warnings = [...(record.reference_warnings || []), kpBridge.warning]
       }
 
-      if (ordinary && !record.skill_library_id && !record.task_hints && this.teamProvider) {
-        teamGuide = await bindTeamGuide(this.teamProvider, { dataRoot, targets, environment })
-        if (teamGuide) {
-          if (usePvGateway && !supportsGuard) throw new Error('统一网关版本过旧，无法检查团队知识撤回')
-          record.team_knowledge = teamGuide.binding
-        }
-      }
+      if (teamGuide && usePvGateway && !supportsGuard) throw new Error('统一网关版本过旧，无法检查团队知识撤回')
       if (ordinary && !teamGuide && (record.skill_library_id || (record.run_id && this.learnSkills))) {
         clock.mark('learning_start')
         try {
@@ -2076,6 +2110,8 @@ export class LiveVerificationService {
       let seenCalls = 0
       try {
         pvSession = await pvLoaded.mod.startGatewaySession({
+          // A failed or lost reply alone cannot exclude a delayed write.
+          requireObservedEffect: true,
           sessionId: record.id,
           resolvedTopology,
           transcriptPath: tFile,
