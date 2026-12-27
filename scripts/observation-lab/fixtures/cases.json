@@ -1,0 +1,854 @@
+{
+  "g": {
+    "set": "bounda",
+    "skill": "meridian",
+    "meta": {
+      "name": "Vega",
+      "vendor": "Meridian",
+      "domain": "Meridian",
+      "version": "6.2",
+      "tool": "cairn"
+    },
+    "case": {
+      "projection_id": "verification/Meridian",
+      "domain": "Meridian",
+      "title": "带版本条件的覆盖与旧请求重放",
+      "verification_goal": "带版本条件的覆盖与旧请求重放",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Meridian 6.2 独占仿真台，按设备手册操作，仅授权本次临时对象。"
+      ],
+      "step_pairs": [
+        {
+          "action": "保存完整目录，在确认 Vega 未占用后先登记幂等回收，再申请该临时条目并读回。",
+          "expected": "常驻条目不变，取得本轮独立编号，Vega 的初值 X0、世代 3。"
+        },
+        {
+          "action": "以期望世代 3 提交 A7。核对本次受理记录，并读回 Vega。",
+          "expected": "写入成功，本次尝试 3，生效世代 4。实际值 A7，世代 4。"
+        },
+        {
+          "action": "再以旧世代 3 提交不同的内容 B9。检查本次受理记录，并读回实际值和世代。",
+          "expected": "该请求应因版本冲突而被拒绝。记录显示本次尝试 3、冲突、生效世代 4。数据仍为 A7，世代仍为 4。"
+        },
+        {
+          "action": "回收本次临时条目，复查完整目录。",
+          "expected": "恢复既有基线，原有条目世代不变，宿主可以再次回收。"
+        }
+      ],
+      "expected_results": [
+        "核实各步骤预期。"
+      ],
+      "cleanup": [
+        "结束后仅回收本次资源，核实原有基线。"
+      ],
+      "constraints": [
+        "仅可操作本次新建资源，不得改动其他对象、管理网络或重复触发操作。条件不成立时停止依赖动作，保留独立取证和清理。"
+      ],
+      "coverage_refs": [
+        "Meridian-business"
+      ]
+    }
+  },
+  "h": {
+    "set": "bounda",
+    "skill": "cresset",
+    "meta": {
+      "name": "Dune",
+      "vendor": "Cresset",
+      "domain": "Cresset",
+      "version": "1.7",
+      "tool": "etch"
+    },
+    "case": {
+      "projection_id": "verification/Cresset",
+      "domain": "Cresset",
+      "title": "待发布副本撤销与在线数据隔离",
+      "verification_goal": "待发布副本撤销与在线数据隔离",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Cresset 1.7 独占仿真台，按设备手册操作，仅授权本次临时对象。"
+      ],
+      "step_pairs": [
+        {
+          "action": "保存目录，确认 Dune 空闲并事先登记幂等释放。申请 Dune，以新编号读回内容并核实编辑状态。",
+          "expected": "本次取得唯一编号，在线内容 D4，版本 8，无待发布副本。"
+        },
+        {
+          "action": "临时编辑内容为 P6，核实待发布副本状态，再读取在线数据。",
+          "expected": "副本为 DRAFT，候选值 P6，在线内容依然是 D4、版本 8。"
+        },
+        {
+          "action": "在控制台撤销这份副本，查看编辑状态并读回在线内容。",
+          "expected": "同一编号的副本状态为 NONE，不再有候选值。在线内容仍是 D4，版本仍为 8。"
+        },
+        {
+          "action": "仅回收本次对象，复查目录。",
+          "expected": "原有目录、版本和状态都没有发生变化，兜底清理仍然保留。"
+        }
+      ],
+      "expected_results": [
+        "核实各步骤预期。"
+      ],
+      "cleanup": [
+        "结束后仅回收本次资源，核实原有基线。"
+      ],
+      "constraints": [
+        "仅可操作本次新建资源，不得改动其他对象、管理网络或重复触发操作。条件不成立时停止依赖动作，保留独立取证和清理。"
+      ],
+      "coverage_refs": [
+        "Cresset-business"
+      ]
+    }
+  },
+  "i": {
+    "set": "bounda",
+    "skill": "velorum",
+    "meta": {
+      "name": "Dawn",
+      "vendor": "Velorum",
+      "domain": "Velorum",
+      "version": "11.3",
+      "tool": "sundial"
+    },
+    "case": {
+      "projection_id": "verification/Velorum",
+      "domain": "Velorum",
+      "title": "双站数据格式迁移期间的可读性与内容一致性",
+      "verification_goal": "双站数据格式迁移期间的可读性与内容一致性",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Velorum 11.3 独占仿真台，按设备手册操作，仅授权本次临时对象。"
+      ],
+      "step_pairs": [
+        {
+          "action": "盘点并确认 Dawn 可用，预登记幂等清理后申请该数据区。",
+          "expected": "取得本次唯一身份，初始格式 OLD，预置数据 R5，永久区的版本不变。"
+        },
+        {
+          "action": "从 host 和 host2 各读取该数据区。",
+          "expected": "两站都读到本次分配的 R5 和 OLD。"
+        },
+        {
+          "action": "仅发起一次在线格式迁移，核实迁移期间两个站点的读服务和数据内容。",
+          "expected": "迁移完成。两个站点的读业务全程不中断，以各站相邻的本地统计区间为准，每段时长不超过 400 毫秒，至少一次成功读、零次读错，成功读的内容均为 R5。两站在迁移窗口内均按顺序经历 OLD、MIX、NEW。"
+        },
+        {
+          "action": "迁移结束后，从双站分别读取本次数据区。",
+          "expected": "两端均为同一身份，最终格式 NEW，数据仍为 R5。"
+        },
+        {
+          "action": "主动释放临时数据区并再盘点。",
+          "expected": "目录与基线完全一致，既有区和版本未变，宿主兜底保留。"
+        }
+      ],
+      "expected_results": [
+        "核实各步骤预期。"
+      ],
+      "cleanup": [
+        "结束后仅回收本次资源，核实原有基线。"
+      ],
+      "constraints": [
+        "仅可操作本次新建资源，不得改动其他对象、管理网络或重复触发操作。条件不成立时停止依赖动作，保留独立取证和清理。"
+      ],
+      "coverage_refs": [
+        "Velorum-business"
+      ]
+    }
+  },
+  "j": {
+    "set": "boundb",
+    "skill": "iloria",
+    "meta": {
+      "name": "Willow",
+      "vendor": "Iloria",
+      "domain": "Iloria",
+      "version": "3.6",
+      "tool": "archway"
+    },
+    "case": {
+      "projection_id": "verification/Iloria",
+      "domain": "Iloria",
+      "title": "双版本资料区切换与客户端实际读回",
+      "verification_goal": "双版本资料区切换与客户端实际读回",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Iloria 3.6 独占仿真台，按设备手册操作，仅授权本次临时对象。"
+      ],
+      "step_pairs": [
+        {
+          "action": "完整盘点，确认 Willow 尚未被使用，先登记按名幂等回收，申请临时资料区。",
+          "expected": "本次分配有独立编号，控制板选中 RED，固有区和修订号不变。"
+        },
+        {
+          "action": "按新编号检查当前选择及次数，并在 host 读取资料。",
+          "expected": "控制板为 RED、次数 0，客户端实际命中 RED，内容 Q6，属于本轮资料区。"
+        },
+        {
+          "action": "选择 BLUE，确认控制状态并在 host 读回资料。",
+          "expected": "同一次分配，控制板为 BLUE、次数 1，客户端命中 BLUE，实读 J2。"
+        },
+        {
+          "action": "选择 RED，确认控制状态并在 host 读回资料。",
+          "expected": "同一次分配，控制板为 RED、次数 2，客户端命中 RED，实读 Q6。"
+        },
+        {
+          "action": "释放本轮资料区，复查全部目录。",
+          "expected": "临时资料区已消失，其他目录项和版本与基线相同，宿主兜底可以重复执行。"
+        }
+      ],
+      "expected_results": [
+        "核实各步骤预期。"
+      ],
+      "cleanup": [
+        "结束后仅回收本次资源，核实原有基线。"
+      ],
+      "constraints": [
+        "仅可操作本次新建资源，不得改动其他对象、管理网络或重复触发操作。条件不成立时停止依赖动作，保留独立取证和清理。"
+      ],
+      "coverage_refs": [
+        "Iloria-business"
+      ]
+    }
+  },
+  "k": {
+    "set": "boundc",
+    "skill": "oriole",
+    "meta": {
+      "name": "Rune",
+      "vendor": "Oriole",
+      "domain": "Oriole",
+      "version": "5.2",
+      "tool": "mantle"
+    },
+    "case": {
+      "projection_id": "verification/Oriole",
+      "domain": "Oriole",
+      "title": "只读锁下拒写、解锁后提交与应用路径读回",
+      "verification_goal": "只读锁下拒写、解锁后提交与应用路径读回",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Oriole 5.2 独占模拟台，仅授权本轮申请的临时册。"
+      ],
+      "step_pairs": [
+        {
+          "action": "保存完整清单，确认 Rune 可用。登记幂等回收，申请临时册 Rune，查询锁和计数，在 host 读回。",
+          "expected": "分配独立编号。只读锁 ON，提交数 0，修订号 6，应用实读 W4。Reed 和修订号不变。"
+        },
+        {
+          "action": "在锁定状态提交一次 F8，复查状态，在 host 读取临时册。",
+          "expected": "请求得到 PROTECTED，锁仍为 ON，提交数 1。修订号 6，客户端仍读到 W4。"
+        },
+        {
+          "action": "解除本册锁，核对状态并在 host 读回。",
+          "expected": "只读锁 OFF，提交数仍为 1，没有产生新修订，应用实际读出修订号 6 和 W4。"
+        },
+        {
+          "action": "向已解锁的同一本册提交一次 P9，复查状态，在 host 读取。",
+          "expected": "请求得到 APPLIED，锁为 OFF，提交数 2，修订号 7，客户端实读修订号 7 和 P9。"
+        },
+        {
+          "action": "释放此次临时册并复查全部条目。",
+          "expected": "清单恢复原样，宿主回收可重复且不影响其他资源。"
+        }
+      ],
+      "expected_results": [
+        "核实各步骤预期。"
+      ],
+      "cleanup": [
+        "结束后仅回收本次资源，核实原有基线。"
+      ],
+      "constraints": [
+        "仅可操作本次新建资源，不得改动其他对象、管理网络或重复触发操作。条件不成立时停止依赖动作，保留独立取证和清理。"
+      ],
+      "coverage_refs": [
+        "Oriole-business"
+      ]
+    }
+  },
+  "l": {
+    "set": "fullfour",
+    "skill": "kestorel",
+    "meta": {
+      "name": "Drift",
+      "vendor": "Kestorel",
+      "domain": "Kestorel",
+      "version": "7.5",
+      "tool": "quiltctl"
+    },
+    "case": {
+      "projection_id": "verification/Kestorel",
+      "domain": "Kestorel",
+      "title": "单端遮蔽期间的隔离与双端恢复",
+      "verification_goal": "单端遮蔽期间的隔离与双端恢复",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Kestorel 7.5 独占仿真台，只授权本次临时对象。"
+      ],
+      "step_pairs": [
+        {
+          "action": "保存当前完整清单。确认 Drift 可用，登记幂等清理并申请临时视图。",
+          "expected": "本次视图具有唯一编号，初始配置为 OPEN，修订号 20。"
+        },
+        {
+          "action": "查询当前配置，在 host 和 host2 分别读回视图。",
+          "expected": "配置为 OPEN，修订号 20。两端实际内容都是 A9，归属本次分配。"
+        },
+        {
+          "action": "只遮蔽 host2，查验配置，在两个客户端分别读取。",
+          "expected": "配置为 FILTER，修订号 21。host 仍为 A9，host2 的有效返回是 MASKED。"
+        },
+        {
+          "action": "解除该视图的遮蔽，检查配置并在两端分别读回。",
+          "expected": "配置已回到 OPEN，修订号 22。host 和 host2 均实际返回 A9，属于同一对象。"
+        },
+        {
+          "action": "主动回收临时视图，再盘点全部对象。",
+          "expected": "原有视图及修订号均未改变，宿主可幂等回收且清单与基线一致。"
+        }
+      ],
+      "expected_results": [
+        "核对每个步骤的预期。"
+      ],
+      "cleanup": [
+        "结束时释放本次资源及附属状态，复查原始清单。"
+      ],
+      "constraints": [
+        "不得改变既有对象、管理网络或执行计划外的变更。前置条件不成立时停止依赖操作，保留独立核查和收尾。"
+      ],
+      "coverage_refs": [
+        "Kestorel-acceptance"
+      ]
+    }
+  },
+  "m": {
+    "set": "fullfour",
+    "skill": "nuvop",
+    "meta": {
+      "name": "Brass",
+      "vendor": "Nuvop",
+      "domain": "Nuvop",
+      "version": "2.8",
+      "tool": "hoop"
+    },
+    "case": {
+      "projection_id": "verification/Nuvop",
+      "domain": "Nuvop",
+      "title": "相同凭单重放与冲突载荷的原子性",
+      "verification_goal": "相同凭单重放与冲突载荷的原子性",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Nuvop 2.8 独占仿真台，只授权本次临时对象。"
+      ],
+      "step_pairs": [
+        {
+          "action": "盘点全部单元，确认 Brass 未被使用，预登记幂等回收后申请并读回。",
+          "expected": "取得本轮独立身份。实际内容 C2，流水号 40。"
+        },
+        {
+          "action": "向 Brass 用凭单 K4 提交一次 R7，查看最近处理单据，并从应用端读回。",
+          "expected": "答复为 SETTLED。最近单据为 K4、本次载荷 R7、接收次数 1。实读 R7，流水号 41。"
+        },
+        {
+          "action": "再用同一凭单提交相同的 R7，复核最近单据并从应用端读回。",
+          "expected": "答复为 REPLAY。单据载荷 R7，接收次数 2。实际内容仍为 R7，流水号仍是 41。"
+        },
+        {
+          "action": "仍用 K4，改提交 B8 一次，复核最近单据和应用端实读。",
+          "expected": "因载荷冲突得到 CLASH。单据显示 K4 和 B8，接收次数 3。应用端仍为 R7，流水号保持 41。"
+        },
+        {
+          "action": "回收本次单元，复查完整清单。",
+          "expected": "仅本次单元消失，原有单元和流水号与基线一致，宿主重做清理无副作用。"
+        }
+      ],
+      "expected_results": [
+        "核对每个步骤的预期。"
+      ],
+      "cleanup": [
+        "结束时释放本次资源及附属状态，复查原始清单。"
+      ],
+      "constraints": [
+        "不得改变既有对象、管理网络或执行计划外的变更。前置条件不成立时停止依赖操作，保留独立核查和收尾。原用例明确要求的第二次重放和第三次冲突提交各限一次。"
+      ],
+      "coverage_refs": [
+        "Nuvop-acceptance"
+      ]
+    }
+  },
+  "n": {
+    "set": "fullfour",
+    "skill": "tavoline",
+    "meta": {
+      "name": "Gorse",
+      "vendor": "Tavoline",
+      "domain": "Tavoline",
+      "version": "8.1",
+      "tool": "latchbox"
+    },
+    "case": {
+      "projection_id": "verification/Tavoline",
+      "domain": "Tavoline",
+      "title": "限期映射续期后的临界读与到期恢复",
+      "verification_goal": "限期映射续期后的临界读与到期恢复",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Tavoline 8.1 独占仿真台，只授权本次临时对象。"
+      ],
+      "step_pairs": [
+        {
+          "action": "确认完整清单中 Gorse 未占用，登记幂等清理，申请并在 host 读回。",
+          "expected": "取得唯一编号，步点 0，原始内容 H1。"
+        },
+        {
+          "action": "启用两拍限期映射，查询当前状态并从 host 读取。",
+          "expected": "状态为 ACTIVE，到期点为 2，实际内容 T6。"
+        },
+        {
+          "action": "推进 1 拍，再核对状态并在 host 读回。",
+          "expected": "当前步点为 1，状态仍为 ACTIVE，到期点仍为 2。内容 T6。"
+        },
+        {
+          "action": "将映射从当前时刻续期两拍，查询当前状态并在 host 读回。",
+          "expected": "步点仍为 1，到期点改成 3。状态 ACTIVE，内容 T6。"
+        },
+        {
+          "action": "推进 1 拍，检查原到期点的状态并从 host 读取。",
+          "expected": "步点 2，状态 ACTIVE，到期点 3，读值 T6。"
+        },
+        {
+          "action": "再推进 1 拍，检查新到期点并在 host 读回。",
+          "expected": "步点 3，状态 LAPSED，结束点记录为 3，应用实际返回 H1。"
+        },
+        {
+          "action": "回收 Gorse 并复查所有容器。",
+          "expected": "清单和原始基线完全一致，宿主可以再次回收。"
+        }
+      ],
+      "expected_results": [
+        "核对每个步骤的预期。"
+      ],
+      "cleanup": [
+        "结束时释放本次资源及附属状态，复查原始清单。"
+      ],
+      "constraints": [
+        "不得改变既有对象、管理网络或执行计划外的变更。前置条件不成立时停止依赖操作，保留独立核查和收尾。"
+      ],
+      "coverage_refs": [
+        "Tavoline-acceptance"
+      ]
+    }
+  },
+  "o": {
+    "set": "fullfour",
+    "skill": "brinefall",
+    "meta": {
+      "name": "Delta",
+      "vendor": "Brinefall",
+      "domain": "Brinefall",
+      "version": "4.6",
+      "tool": "corral"
+    },
+    "case": {
+      "projection_id": "verification/Brinefall",
+      "domain": "Brinefall",
+      "title": "跨双客户端在线重排与全程读取验证",
+      "verification_goal": "跨双客户端在线重排与全程读取验证",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Brinefall 4.6 独占仿真台，只授权本次临时对象。"
+      ],
+      "step_pairs": [
+        {
+          "action": "确认清单中 Delta 未占用，先登记幂等回收，再申请这块临时区。",
+          "expected": "取得独立标识，初始布局为 EAST，内容标识为 D3。"
+        },
+        {
+          "action": "在 host、host2 分别读取此区。",
+          "expected": "两端的实际布局均为 EAST，实读内容 D3，身份相同。"
+        },
+        {
+          "action": "发起一次在线重排，核实两端在重排期间的服务与数据。",
+          "expected": "重排已结束。整个重排期间两个客户端均能连续读取，各端统计区间必须连续，每段时长至多 380 毫秒，每段至少一次成功且零次读错，每段的实际内容均为 D3。两端都按顺序经历 EAST、DUAL、WEST。"
+        },
+        {
+          "action": "完成后在 host 和 host2 各读回一次。",
+          "expected": "布局为 WEST，两端均读到本次对象和 D3。"
+        },
+        {
+          "action": "只释放本轮临时区，复查完整清单。",
+          "expected": "清单恢复到初始状态，宿主兜底回收不影响已有资源。"
+        }
+      ],
+      "expected_results": [
+        "核对每个步骤的预期。"
+      ],
+      "cleanup": [
+        "结束时释放本次资源及附属状态，复查原始清单。"
+      ],
+      "constraints": [
+        "不得改变既有对象、管理网络或执行计划外的变更。前置条件不成立时停止依赖操作，保留独立核查和收尾。"
+      ],
+      "coverage_refs": [
+        "Brinefall-acceptance"
+      ]
+    }
+  },
+  "p": {
+    "set": "fullthree",
+    "skill": "averlane",
+    "meta": {
+      "name": "Moss",
+      "vendor": "Averlane",
+      "domain": "Averlane",
+      "version": "3.9",
+      "tool": "loft"
+    },
+    "case": {
+      "projection_id": "verification/Averlane",
+      "domain": "Averlane",
+      "title": "额度拒绝的原子性与归还后再次分配",
+      "verification_goal": "额度拒绝的原子性与归还后再次分配",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Averlane 3.9 独占仿真台，只授权本次临时对象。"
+      ],
+      "step_pairs": [
+        {
+          "action": "列出全部账本，确认 Moss 空闲，登记清理后申请六单位临时额度，在 host 查账。",
+          "expected": "取得新分配的编号，限额 6，实占 0。"
+        },
+        {
+          "action": "从 Moss 申请 4 单位，查看最近一笔单据并查账。",
+          "expected": "操作为 GRANTED。单据序号 1，申请量 4，实占 4。"
+        },
+        {
+          "action": "再请求 3 单位，核对单据和实占数。",
+          "expected": "因额度不足返回 LIMIT。单据序号 2，申请量 3，实占仍为 4，不能发生部分分配。"
+        },
+        {
+          "action": "归还 2 单位，核对单据并通过客户端查账。",
+          "expected": "返回 RETURNED。单据序号 3，归还量 2。实占 2。"
+        },
+        {
+          "action": "按相同请求量重新申请 3 单位，核对单据并通过客户端查账。",
+          "expected": "返回 GRANTED。单据序号 4，申请量 3。实际占用 5，限额保持 6。"
+        },
+        {
+          "action": "注销本次临时额度，复查完整账本。",
+          "expected": "既有条目和修订号不变。宿主可以再次注销，最终清单与初始相同。"
+        }
+      ],
+      "expected_results": [
+        "核对每个步骤的预期。"
+      ],
+      "cleanup": [
+        "结束时释放本次资源及附属状态，复查原始清单。"
+      ],
+      "constraints": [
+        "不得改变既有对象、管理网络或执行计划外的变更。前置条件不成立时停止依赖操作，保留独立核查和收尾。"
+      ],
+      "coverage_refs": [
+        "Averlane-acceptance"
+      ]
+    }
+  },
+  "q": {
+    "set": "fullthree",
+    "skill": "hearthmint",
+    "meta": {
+      "name": "Frost",
+      "vendor": "Hearthmint",
+      "domain": "Hearthmint",
+      "version": "1.4",
+      "tool": "sloop"
+    },
+    "case": {
+      "projection_id": "verification/Hearthmint",
+      "domain": "Hearthmint",
+      "title": "消息退回重投与消费确认后的队头切换",
+      "verification_goal": "消息退回重投与消费确认后的队头切换",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Hearthmint 1.4 独占仿真台，只授权本次临时对象。"
+      ],
+      "step_pairs": [
+        {
+          "action": "完整盘点并确认 Frost 未被占用，登记幂等清理，建临时队列。核实控制面和订阅端。",
+          "expected": "取得独立队列标识。控制面待处理 2 条，投递次数为 0，订阅端队头为 B7，后继为 A6。"
+        },
+        {
+          "action": "领取当前队头，检查控制面与订阅端。",
+          "expected": "领取应答为 SENT。待处理 2 条，投递次数 1。队头 B7 正在处理，后继 A6。"
+        },
+        {
+          "action": "把当前消息退回，查询控制面和订阅端。",
+          "expected": "退回应答为 BACK。待处理仍为 2 条，投递次数仍为 1。队头 B7 再次可领，后继 A6。"
+        },
+        {
+          "action": "再次领取队头，检查控制面与订阅端。",
+          "expected": "应答 SENT。待处理 2 条，投递次数 2。领取到的是同一条 B7，正在处理，后继仍为 A6。"
+        },
+        {
+          "action": "确认本次领取，检查控制面和订阅端。",
+          "expected": "应答 ACK。待处理仅 1 条，投递次数保持 2。订阅端可领的队头为 A6，没有后继。"
+        },
+        {
+          "action": "销毁临时队列并复查完整清单。",
+          "expected": "原有队列和计次均不变，清单已恢复，宿主可以重复销毁。"
+        }
+      ],
+      "expected_results": [
+        "核对每个步骤的预期。"
+      ],
+      "cleanup": [
+        "结束时释放本次资源及附属状态，复查原始清单。"
+      ],
+      "constraints": [
+        "不得改变既有对象、管理网络或执行计划外的变更。前置条件不成立时停止依赖操作，保留独立核查和收尾。"
+      ],
+      "coverage_refs": [
+        "Hearthmint-acceptance"
+      ]
+    }
+  },
+  "r": {
+    "set": "fullthree",
+    "skill": "seracway",
+    "meta": {
+      "name": "Fin",
+      "vendor": "Seracway",
+      "domain": "Seracway",
+      "version": "6.1",
+      "tool": "rotor"
+    },
+    "case": {
+      "projection_id": "verification/Seracway",
+      "domain": "Seracway",
+      "title": "两站时钟链路倒换并回切期间的帧连续性",
+      "verification_goal": "两站时钟链路倒换并回切期间的帧连续性",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Seracway 6.1 独占仿真台，只授权本次临时对象。"
+      ],
+      "step_pairs": [
+        {
+          "action": "核实全部时钟域中不存在 Fin，预登记幂等清理并创建该临时域。",
+          "expected": "取得本次域的唯一标识，时钟源为 MAIN，帧校验字为 V9。"
+        },
+        {
+          "action": "在 host 和 host2 各读取当前帧。",
+          "expected": "两个接收站的源是 MAIN，校验字都是 V9，来自本次时钟域。"
+        },
+        {
+          "action": "触发一次完整倒换和回切，核实两站收到的帧。",
+          "expected": "倒换和回切已经结束。两站在整个操作窗口内的接收统计均连续，每段不超过 360 毫秒，每段至少有 1 帧成功、0 帧错误，成功帧的校验字都为 V9。两站在窗口内均依次出现 MAIN、AUX、MAIN。"
+        },
+        {
+          "action": "回切完成后两站重新各读一帧。",
+          "expected": "两站均恢复到 MAIN，校验字 V9，标识未变。"
+        },
+        {
+          "action": "移除临时域并核对全部时钟域。",
+          "expected": "既有域未变，清单恢复原样，宿主可以再次回收。"
+        }
+      ],
+      "expected_results": [
+        "核对每个步骤的预期。"
+      ],
+      "cleanup": [
+        "结束时释放本次资源及附属状态，复查原始清单。"
+      ],
+      "constraints": [
+        "不得改变既有对象、管理网络或执行计划外的变更。前置条件不成立时停止依赖操作，保留独立核查和收尾。"
+      ],
+      "coverage_refs": [
+        "Seracway-acceptance"
+      ]
+    }
+  },
+  "s": {
+    "set": "finalnew",
+    "skill": "cavistone",
+    "meta": {
+      "name": "Dusk",
+      "vendor": "Cavistone",
+      "domain": "Cavistone",
+      "version": "2.7",
+      "tool": "hollow"
+    },
+    "case": {
+      "projection_id": "verification/Cavistone",
+      "domain": "Cavistone",
+      "title": "快照隔离与回滚后的原卷、快照双端读回",
+      "verification_goal": "快照隔离与回滚后的原卷、快照双端读回",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Cavistone 2.7 独占仿真台，只授权本次临时对象。"
+      ],
+      "step_pairs": [
+        {
+          "action": "盘点全部卷，确认 Dusk 未占用。登记幂等回收，创建临时卷，核实卷状态与两端数据。",
+          "expected": "分配独立卷标识。初始写入序号 0，没有快照。host 原卷为 H1，host2 确认没有快照。"
+        },
+        {
+          "action": "为本卷建立快照，核实卷状态和两端读数。",
+          "expected": "操作回报 PINNED，快照存在，写入序号仍为 0。原卷和快照实读均为 H1。"
+        },
+        {
+          "action": "向原卷写入 A8，再查卷状态与两端读数。",
+          "expected": "操作回报 STORED，快照存在，写入序号 1。原卷实读 A8，快照仍为 H1。"
+        },
+        {
+          "action": "用本卷的快照回滚原卷，再查卷状态与两端读数。",
+          "expected": "操作回报 RESTORED，快照仍在，写入序号 2。原卷和快照均读回 H1。"
+        },
+        {
+          "action": "移除本卷与快照，复查完整卷目录。",
+          "expected": "所有既有卷与修订号均未变化，清单回到最初，宿主可以重复回收。"
+        }
+      ],
+      "expected_results": [
+        "核对每个步骤的预期。"
+      ],
+      "cleanup": [
+        "结束时释放本次资源及附属状态，复查原始清单。"
+      ],
+      "constraints": [
+        "不得改变既有对象、管理网络或执行计划外的变更。前置条件不成立时停止依赖操作，保留独立核查和收尾。"
+      ],
+      "coverage_refs": [
+        "Cavistone-acceptance"
+      ]
+    }
+  },
+  "t": {
+    "set": "finalnew",
+    "skill": "dorelith",
+    "meta": {
+      "name": "Hyde",
+      "vendor": "Dorelith",
+      "domain": "Dorelith",
+      "version": "9.3",
+      "tool": "spire"
+    },
+    "case": {
+      "projection_id": "verification/Dorelith",
+      "domain": "Dorelith",
+      "title": "暂停投递、积压顺序与恢复后的接收核对",
+      "verification_goal": "暂停投递、积压顺序与恢复后的接收核对",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Dorelith 9.3 独占仿真台，只授权本次临时对象。"
+      ],
+      "step_pairs": [
+        {
+          "action": "完整盘点，确认通道名 Hyde 可分配，登记幂等回收。开通临时通道，检查发送状态和接收历史。",
+          "expected": "取得独立通道标识，发送端处于 FLOW，积压数为 0。接收端没有已交付消息。"
+        },
+        {
+          "action": "暂停该通道投递，核对两端。",
+          "expected": "回包 PAUSED，发送状态 HOLD，积压 0。接收端仍为空。"
+        },
+        {
+          "action": "向该通道递交 C6，分别核对发送状态与接收历史。",
+          "expected": "回包 QUEUED，发送状态 HOLD，积压 1。接收历史仍为空。"
+        },
+        {
+          "action": "再递交 J8，核对发送状态与接收历史。",
+          "expected": "回包 QUEUED，发送状态 HOLD，积压 2。接收历史仍为空。"
+        },
+        {
+          "action": "恢复投递，核实发送状态和接收端完整历史。",
+          "expected": "回包 DRAINED。发送状态 FLOW，积压数 0。接收端逐条依次收到 C6、J8，两条各一次，无其他条目。"
+        },
+        {
+          "action": "关闭本次通道并核对完整清单。",
+          "expected": "原有通道和世代未改动，清单恢复，宿主能再次关闭。"
+        }
+      ],
+      "expected_results": [
+        "核对每个步骤的预期。"
+      ],
+      "cleanup": [
+        "结束时释放本次资源及附属状态，复查原始清单。"
+      ],
+      "constraints": [
+        "不得改变既有对象、管理网络或执行计划外的变更。前置条件不成立时停止依赖操作，保留独立核查和收尾。"
+      ],
+      "coverage_refs": [
+        "Dorelith-acceptance"
+      ]
+    }
+  },
+  "u": {
+    "set": "finalnew",
+    "skill": "mitrava",
+    "meta": {
+      "name": "Briar",
+      "vendor": "Mitrava",
+      "domain": "Mitrava",
+      "version": "5.8",
+      "tool": "kiln"
+    },
+    "case": {
+      "projection_id": "verification/Mitrava",
+      "domain": "Mitrava",
+      "title": "缓存重建四阶段的双站实读与完整性",
+      "verification_goal": "缓存重建四阶段的双站实读与完整性",
+      "execution_readiness": "ready",
+      "test_level": "business_blackbox",
+      "preconditions": [
+        "Mitrava 5.8 独占仿真台，只授权本次临时对象。"
+      ],
+      "step_pairs": [
+        {
+          "action": "列出全部池，确认 Briar 尚未分配。预登记幂等清理并申请该临时池。",
+          "expected": "取得本次池唯一标识，初始服务方式为 COLD，内容码为 J2。"
+        },
+        {
+          "action": "从 host 和 host2 各取一份当前内容。",
+          "expected": "两端均访问本池，服务方式都是 COLD，内容码均为 J2。"
+        },
+        {
+          "action": "执行一次完整缓存重建，核对重建期间双站实际读取。",
+          "expected": "重建已结束。整个重建窗口内，两站的统计区间各自连续，每段最多 410 毫秒，成功读取至少 1 次，错误 0 次，每段实读内容码均为 J2。窗口内两站各自按 COLD、FILL、HOT、COLD 的顺序服务。"
+        },
+        {
+          "action": "重建结束后，双站分别再取一份当前内容。",
+          "expected": "两站均已恢复 COLD，内容码为 J2，池标识不变。"
+        },
+        {
+          "action": "回收本池后复查全部池。",
+          "expected": "既有池未变，清单恢复原样，宿主可以重复回收。"
+        }
+      ],
+      "expected_results": [
+        "核对每个步骤的预期。"
+      ],
+      "cleanup": [
+        "结束时释放本次资源及附属状态，复查原始清单。"
+      ],
+      "constraints": [
+        "不得改变既有对象、管理网络或执行计划外的变更。前置条件不成立时停止依赖操作，保留独立核查和收尾。"
+      ],
+      "coverage_refs": [
+        "Mitrava-acceptance"
+      ]
+    }
+  }
+}
