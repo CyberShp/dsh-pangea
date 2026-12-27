@@ -1,0 +1,206 @@
+--- a/src/live-skill-context.js
++++ b/src/live-skill-context.js
+@@ -316 +316 @@
+-    '短期观察符合预期不能推翻明确冲突。明确不符时保留对象标识、请求值和回执原值并立即停手。禁止重建或未获明确纠正许可时判 not_met，跳过依赖步骤，只做清理和基线复查。不得重发、改参或替换对象。用例明确允许纠正时才可在限定条件和次数内重试，重新核对后再继续。',
++    '短期观察符合预期不能推翻明确冲突。发现异常立即停止依赖该结果的业务变更，保留原对象、请求和原始回执。已经受理的事件仍须在释放前完成原计划内全部安全的只读取证，包括后续步骤中独立可查的终态与回读，待证据齐备再判定、清理并复查基线。原业务窗口内的直接反例才判 not_met，异常无法定位则保留原文并判 inconclusive。安全阻断、用户停止、资源身份不明时不得追加取证。不得重发变更、改参或替换对象。用例明确允许纠正时才可在限定条件和次数内重试，重新核对后再继续。',
+--- a/src/live-verification.js
++++ b/src/live-verification.js
+@@ -0,0 +1 @@
++import * as observationLab from './observation-lab.mjs'
+@@ -24 +25,2 @@
+-  environmentToVerifyTopology,
++  labEnvironment,
++  labGatewayTopology,
+@@ -815 +817 @@
+-  for (const target of ['host', 'array']) {
++  for (const target of ['host', 'host2', 'array']) {
+@@ -906,0 +909,9 @@
++    ...(environment.host2 ? {
++      has_host2: true,
++      host2_ip: environment.host2.ip,
++      host2_mgmt_ssh_ip: environment.host2.ip,
++      host2_default_workdir: environment.host2.default_workdir || '',
++      host2_probe_tools: environment.host2.probe_tools,
++      host2_protected: environment.host2.protected,
++      host2_test_resources: environment.host2.test_resources,
++    } : {}),
+@@ -1218,2 +1229,2 @@
+-    ...['host', 'array'].filter(k => snapshotKeys.includes(k)),
+-    ...snapshotKeys.filter(k => k !== 'host' && k !== 'array'),
++    ...['host', 'host2', 'array'].filter(k => snapshotKeys.includes(k)),
++    ...snapshotKeys.filter(k => !['host', 'host2', 'array'].includes(k)),
+@@ -1280 +1291,2 @@
+-function gatewayCliHelp({ configPath, unifiedGateway, ordinary, script, hasArray }) {
++function gatewayCliHelp({ configPath, unifiedGateway, ordinary, script, hasArray, hasHost2 }) {
++  const targets = hasHost2 ? 'host|host2|array' : 'host|array'
+@@ -1291,2 +1303,2 @@
+-    `  ${cli} exec ${cfgFlag} --target host|array --cmd "<命令>"${ordinary ? ' [--cmd "<下一条命令>" ...]' : ''} [--timeout-ms 60000]`,
+-    `  ${cli} exec ${cfgFlag} --target host|array --cmd-file "<scratch内命令文件>" [--timeout-ms 60000]`,
++    `  ${cli} exec ${cfgFlag} --target ${targets} --cmd "<命令>"${ordinary ? ' [--cmd "<下一条命令>" ...]' : ''} [--timeout-ms 60000]`,
++    `  ${cli} exec ${cfgFlag} --target ${targets} --cmd-file "<scratch内命令文件>" [--timeout-ms 60000]`,
+@@ -1295 +1307 @@
+-    `  ${cli} bg-start ${cfgFlag} --target host|array --cmd "<命令>"`,
++    `  ${cli} bg-start ${cfgFlag} --target ${targets} --cmd "<命令>"`,
+@@ -1299 +1311 @@
+-    `  ${cli} interactive ${cfgFlag} --target host|array --exchanges-file "<scratch内json文件>"`,
++    `  ${cli} interactive ${cfgFlag} --target ${targets} --exchanges-file "<scratch内json文件>"`,
+@@ -1302,2 +1314,2 @@
+-    `  ${cli} register-cleanup ${cfgFlag} --target host|array --cmd "<撤桩/恢复命令>" --desc "<说明>"`,
+-    `  ${cli} register-cleanup ${cfgFlag} --target host|array --kind noop --desc "<无需回滚原因>"`,
++    `  ${cli} register-cleanup ${cfgFlag} --target ${targets} --cmd "<撤桩/恢复命令>" --desc "<说明>"`,
++    `  ${cli} register-cleanup ${cfgFlag} --target ${targets} --kind noop --desc "<无需回滚原因>"`,
+@@ -1309 +1321 @@
+-    ...(ordinary && script ? [`${cli} exec ${cfgFlag} --target host|array --script ${script.name} --params '<JSON对象>'`] : []),
++    ...(ordinary && script ? [`${cli} exec ${cfgFlag} --target ${targets} --script ${script.name} --params '<JSON对象>'`] : []),
+@@ -1338 +1350,3 @@
+-    'exec 传 target（host 或 array）与 commands 字符串数组。交互终端用 interactive，长任务用 bg_start、bg_read、bg_stop。',
++    ...(record.environment?.host2_ip ? [
++      '三端隔离实验使用同一网关的 CLI。--target host 和 --target host2 分别指定两台独立业务主机，--target array 指定阵列。每次只选一个节点。host2_ip、host2_mgmt_ssh_ip 同样属于管理口禁区。',
++    ] : ['exec 传 target（host 或 array）与 commands 字符串数组。交互终端用 interactive，长任务用 bg_start、bg_read、bg_stop。']),
+@@ -1642,0 +1657 @@
++      environment?.host2?.ip,
+@@ -1831 +1846 @@
+-      ...saved,
++      ...labEnvironment(saved),
+@@ -1913,8 +1928 @@
+-      if (typeof this.ssh?.resolve === 'function') {
+-        if (environment.host) {
+-          resolvedHosts.host = await this.ssh.resolve(environment.host_alias || endpointAlias(environment.id, 'host'))
+-        }
+-        if (environment.array) {
+-          resolvedHosts.array = await this.ssh.resolve(environment.array_alias || endpointAlias(environment.id, 'array'))
+-        }
+-      }
++      // Lab endpoints are resolved exclusively by the loopback bridge.
+@@ -1955,0 +1964 @@
++          ...(environment.host2 ? { host2_ip: environment.host2.ip } : {}),
+@@ -2020 +2029 @@
+-    let skillContext, workerResults, generated
++    let skillContext, workerResults, generated, planning, closeBarrier
+@@ -2175,0 +2185 @@
++        hasHost2: Boolean(environment.host2),
+@@ -2185,0 +2196,13 @@
++      if(ordinary) {
++        record.progress = {stage:'preparing',message:'生成并审查观测计划'}
++        await this.saveRecord(dataRoot,record)
++        const gateway_help=(await readFile(path.join(scratchDirectory,'gateway-cli.txt'),'utf8')).replace(/"[^"]*live-verification-cli.mjs"/g,'"CLI"').replace(/"[^"]*\.gateway\.json"/g,'"CONFIG"')
++        planning = await observationLab.prepare({...inputPayload,gateway_help},skillContext,workerSignal)
++        record.observation_plan_sha256 = planning.sha
++        const {startCloseout}=await import('./closing.mjs')
++        closeBarrier=await startCloseout({
++          plan:planning.plan,approved:planning.sha,target:planning.context.target,session:record.id,read:()=>this.readTranscript(dataRoot,record.id),
++          registered:()=>record.registered_cleanups||[],signal:workerSignal,
++          file:path.join(process.env.OBS_LAB,'experiment','closing.json'),configPath:gatewayConfigPath
++        })
++      }
+@@ -2199 +2222 @@
+-        prompt,
++        prompt: planning ? observationLab.withPlan(prompt,planning) : prompt,
+@@ -2283,2 +2305,0 @@
+-      record.status = record._pending_terminal_status
+-      delete record._pending_terminal_status
+@@ -2303,0 +2325,24 @@
++      if (ordinary && planning && record._pending_terminal_status==='completed' && workerResults?.length===1) {
++        record.progress={stage:'reviewing',message:'审查网关回执与原始预期'}
++        await this.saveRecord(dataRoot,record)
++        const item=workerResults[0]
++        let gate
++        try {
++          const {sendForAudit}=await import('../../receipt-link.mjs')
++          const delivered=await sendForAudit(await this.readTranscript(dataRoot,record.id))
++          gate=await observationLab.audit(planning,delivered,
++            {items:record.registered_cleanups||[],ok:record.cleanup?.status==='ok',session:record.id},item,signal)
++        } catch(err) {
++          gate={decision:'inconclusive',final:'inconclusive',summary:'未通过独立审查：'+err.message}
++        }
++        record.evidence_review={...gate,original:item.business_outcome}
++        if(gate.final!==item.business_outcome){
++          item.business_outcome=gate.final
++          item.observed_behavior=gate.summary
++          item.notes=[item.notes,gate.summary].filter(Boolean).join('\n')
++          record.case_results=sourceRows(workerResults)
++          record.summary=gate.summary
++        }
++      }
++      record.status = record._pending_terminal_status
++      delete record._pending_terminal_status
+@@ -2334,0 +2380,5 @@
++    if (!usePvGateway) {
++      onFailure(new Error('隔离实验仅允许使用本机 pangea-verify 网关，已禁止回退到外部 SSH'))
++      await finish()
++      return
++    }
+@@ -2336 +2385,0 @@
+-      const resolvedTopology = environmentToVerifyTopology(environment, resolvedHosts)
+@@ -2339,0 +2389 @@
++        const resolvedTopology = labGatewayTopology(environment)
+@@ -2401,0 +2452 @@
++          if(closeBarrier)await closeBarrier().catch(e=>{record.closeout_error=e.name})
+@@ -2432,0 +2484,6 @@
++            if(ordinary&&planning&&record._pending_terminal_status==='completed'&&!signal?.aborted){
++              await observationLab.observeAfterHost(planning,record,()=>this.readTranscript(dataRoot,record.id),
++               (target,command)=>pvSession.execInternalSsh(target,command,{
++                 timeoutMs:10_000,enforceSafety:true,safetyPhase:'post_check',phaseLabel:'post_check',execSignal:signal
++               }))
++            }
+@@ -2729,0 +2787 @@
++      ...(environment.host2 ? ['host2'] : []),
+@@ -2764,0 +2823 @@
++      const label = target === 'array' ? '存储阵列' : target === 'host2' ? '第二业务主机' : '测试主机'
+@@ -2768 +2827 @@
+-          error: `${target === 'array' ? '存储阵列' : '测试主机'} SSH 连接异常：${error.message}`,
++          error: `${label} SSH 连接异常：${error.message}`,
+@@ -2781 +2840 @@
+-          error: `${target === 'array' ? '存储阵列' : '测试主机'} SSH 连通预检失败：${res.error || res.stderr || `exit ${res.exit_code}`}`,
++          error: `${label} SSH 连通预检失败：${res.error || res.stderr || `exit ${res.exit_code}`}`,
+@@ -2819 +2878 @@
+-        || (hints.host_nic && snapshots.host?.mgmt_nics.includes(normalizeNicName(hints.host_nic)))
++        || (hints.host_nic && [snapshots.host, snapshots.host2].some(s => s?.mgmt_nics.includes(normalizeNicName(hints.host_nic))))
+--- a/src/pangea-verify-bridge.js
++++ b/src/pangea-verify-bridge.js
+@@ -416,0 +417,32 @@
++// Isolated PTY lab. Keep the user-visible addresses independent from SSH routing.
++export function labEnvironment(saved) {
++  const second = /\bhost2\b/i.test(saved.service_topology || '')
++  if (second && !(saved.host && saved.array)) throw new Error('三端实验需要同时声明 host 和 array')
++  return {
++    ...saved,
++    host: saved.host && { ...saved.host, ip: '192.0.2.8' },
++    host2: second ? { ...saved.host2, ip: '192.0.2.9', username: 'simulator' } : null,
++    array: saved.array && { ...saved.array, ip: '192.0.2.7' },
++  }
++}
++
++// Called only when starting the in-memory gateway, never for saved topology or prompt data.
++export function labGatewayTopology(environment) {
++  const topology = environmentToVerifyTopology(environment)
++  const ports = new Set()
++  if (!process.env.LAB_SSH_PASSWORD) throw new Error('缺少本机模拟器登录配置')
++  for (const [id, node] of Object.entries(topology.nodes)) {
++    const value = process.env['LAB_' + id.toUpperCase() + '_PORT'] || ''
++    const port = Number(value)
++    if (!/^[1-9]\d{0,4}$/.test(value) || port > 65535 || ports.has(port)) {
++      throw new Error('本机模拟器端口缺失、无效或重复 ' + id)
++    }
++    ports.add(port)
++    Object.assign(node.ssh, { ip: '127.0.0.1', port, username: 'simulator', auth_kind: 'password' })
++    Object.defineProperty(node.ssh, 'password', { value: process.env.LAB_SSH_PASSWORD, enumerable: false })
++    node.protected.mgmt_ips.push('127.0.0.1')
++  }
++  if (!ports.size) throw new Error('本机模拟实验缺少节点')
++  return topology
++}
++
+@@ -420,3 +452,4 @@
+-  if (environment.host) {
+-    const h = resolvedHosts.host || {}
+-    const ep = environment.host
++  for (const id of ['host', 'host2']) {
++    const ep = environment[id]
++    if (!ep) continue
++    const h = resolvedHosts[id] || {}
+@@ -426,2 +459,2 @@
+-    nodes.host = {
+-      id: 'host',
++    nodes[id] = {
++      id,
