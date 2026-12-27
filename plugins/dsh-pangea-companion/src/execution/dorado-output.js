@@ -1,4 +1,5 @@
 import { physicalMac } from '../switch-discovery.js'
+import { isPhysicalNicName } from './array-nics.js'
 
 // Decode only the explicit controller, board and port fields. A No001 prefix
 // delimits a record, and is never an address. Diagnostics omit raw SSH output.
@@ -20,9 +21,13 @@ export function parseController(text) {
 }
 
 const boardKeys = ['boardid', 'model', 'runningstate', 'healthstate']
-const portKeys = ['portid', 'slotport', 'linkstatus', 'card', 'mac', 'macaddr', 'macaddress']
+const portKeys = ['portid', 'slotport', 'linkstatus', 'card', 'name', 'mac', 'macaddr', 'macaddress']
 const keyOf = word => word.toLowerCase().replace(/[-_\s]/g, '')
-const field = /(?:^|[\s,;|])((?:board|port)[-_ ]?id|slot[-_ ]?port|link[-_ ]?status|mac(?:[-_ ]?addr(?:ess)?)?|model|(?:running|health)[-_ ]?state|[a-z]\w*(?=\s*[:=：]))\b\s*(?:[:=：]\s*)?/gi
+// Bare Name and CARD are port labels, but may be part of a board's model.
+const commonLabels = /(?:board|port)[-_ ]?id|slot[-_ ]?port|link[-_ ]?status|mac(?:[-_ ]?addr(?:ess)?)?|model|(?:running|health)[-_ ]?state/
+const fields = labels => new RegExp(String.raw`(?:^|[\s,;|])(${labels}|[a-z]\w*(?=\s*[:=：]))\b\s*(?:[:=：]\s*)?`, 'gi')
+const boardField = fields(commonLabels.source)
+const portField = fields(commonLabels.source + '|card|name')
 
 function cells(line, delimiter) {
   return line.replace(/^\||\|$/g, '').trim().split(delimiter).map(s => s.trim())
@@ -40,6 +45,7 @@ function tableHeader(line, keys) {
 // Accept labelled blocks, single-line key/value records and column tables.
 // Never infer columns by position when the header is missing.
 function* records(text, keys) {
+  const field = keys === portKeys ? portField : boardField
   let table = null
   let row = {}
   let prefix = ''
@@ -62,12 +68,16 @@ function* records(text, keys) {
     }
     // Other columns can contain a MAC, WWN or IPv6 address. Only a
     // labelled field, not any colon in a data row, ends table mode.
-    if (table && !/^(?:No\d+\s+)?(?:(?:board|port)[-_ ]?id|slot[-_ ]?port|link[-_ ]?status|card|model|(?:running|health)[-_ ]?state)\s*[:=：]/i.test(line)) {
+    if (table && !/^(?:No\d+\s+)?(?:(?:board|port)[-_ ]?id|slot[-_ ]?port|link[-_ ]?status|card|name|model|(?:running|health)[-_ ]?state)\s*[:=：]/i.test(line)) {
       const { names, delimiter } = table
       let values = cells(line, delimiter)
       if (values.length !== names.length && !line.includes('|')) values = cells(line, /\s+/)
-      // A blank last status vanishes when a whitespace table is trimmed.
-      if (values.length === names.length - 1 && names.at(-1) === 'linkstatus') values.push('')
+      if (values.length === names.length - 1) {
+        // Whitespace collapses an empty Name before a recognizable link state.
+        const i = names.indexOf('name')
+        if (i >= 0 && names[i + 1] === 'linkstatus' && /^LINK_(?:UP|DOWN)$/i.test(values[i])) values.splice(i, 0, '')
+        else if (['linkstatus', 'name'].includes(names.at(-1))) values.push('')
+      }
       if (values.length === names.length) {
         yield Object.fromEntries(names.flatMap((name, i) => keys.includes(name) ? [[name, values[i]]] : []))
       } else if (/^(?:\|\s*)?(?:No\d+|0x[\da-f]+|\d+|[a-d]\d+-\d+)\b/i.test(line)) {
@@ -158,7 +168,10 @@ export function parsePorts(text) {
     const state = linkStatus.toUpperCase()
     const link = state === 'LINK_UP' ? 'up' : state === 'LINK_DOWN' ? 'down' : 'unknown'
     const mac = physicalMac(row.mac || row.macaddr || row.macaddress)
-    return { portId: row.portid, slotPort, controller, boardId, index, link, linkStatus, ...(mac && { mac }) }
+    // Name can also be a display label. Only arrayNicInventory can promote
+    // it to a NIC, after checking the owning controller's physical devices.
+    return { portId: row.portid, slotPort, controller, boardId, index, link, linkStatus, ...(mac && { mac }),
+      ...(isPhysicalNicName(row.name) && { nicCandidate: row.name }) }
   }, row => Object.hasOwn(row, 'card') && row.card.toUpperCase() !== 'NIC')
   const unknown = ports.filter(p => p.link === 'unknown').length
   if (unknown) ports.warnings.push(unknown + ' 个端口的 link_status 缺失或未识别，保留为未知')

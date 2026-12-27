@@ -33,7 +33,7 @@ const snapshot = { revision: 8, devices: [host, array, { id: 's', kind: 'switch'
 const reply = stdout => ({ success: true, stdout })
 const stats = (nic, dir, n) => reply('PORT_COUNTERS\t' + nic + '\n' + dir + '_broadcast_phy: ' + n + '\nPORT_COUNTERS_END\n')
 
-async function lab(t, configure) {
+async function lab(t, configure, receiverNic = 'eth5') {
   const endpoints = profiles.map(({ id, ip }) => ({ id, name: id,
     [id === 'H' ? 'host' : 'array']: { ip, port: 22, username: 'lab' } }))
   const environments = { list: async () => endpoints }
@@ -51,20 +51,21 @@ async function lab(t, configure) {
       state.opened.push(id)
       const client = Object.assign(new EventEmitter(), { id })
       client.exec = (command, open) => {
+        assert.ok(command.endsWith("'" + receiverNic + "'"))
         const channel = new EventEmitter()
         state.channels.set(id, channel)
         channel.write = bytes => {
           state.uploaded.push([id, bytes.readUInt16LE(18)])
           if (state.fault === 'disconnect' && id === 'B') return client.emit('close')
           channel.emit('data', 'UPLOADED\n')
-          if (state.fault === 'denied' && id === 'B') return channel.emit('data', 'ERROR eth5\n')
-          channel.emit('data', 'READY eth')
-          channel.emit('data', '5\n')
+          if (state.fault === 'denied' && id === 'B') return channel.emit('data', 'ERROR ' + receiverNic + '\n')
+          channel.emit('data', 'READY ' + receiverNic.slice(0, -1))
+          channel.emit('data', receiverNic.slice(-1) + '\n')
         }
         channel.end = input => {
           const clean = !(id === 'A' && state.fault === 'residue')
           if (clean) state.cleaned.push(id)
-          channel.emit('data', clean ? 'END eth5\nCLEAN\n' : 'END eth5\n')
+          channel.emit('data', 'END ' + receiverNic + '\n' + (clean ? 'CLEAN\n' : ''))
           channel.emit('close', clean && input === 'FINISH\n' ? 0 : 54)
         }
         open(null, channel)
@@ -81,7 +82,7 @@ async function lab(t, configure) {
       assert.equal(opts.guard, true)
       if (command === managementCommand) {
         const route = state.management?.[id] || 'mgmt0'
-        const ports = id === 'H' ? ['ens2f0', 'ens2f1', 'ens2f2'] : ['eth5']
+        const ports = id === 'H' ? ['ens2f0', 'ens2f1', 'ens2f2'] : [receiverNic]
         return reply(['PROBE_ROUTE 192.0.2.200 dev ' + route, 'PROBE_SSH ' + profiles.find(p => p.id === id).ip,
           ...ports.map((name, i) => 'PROBE_PHY ' + name + ' 02:00:00:00:00:0' + i), 'PROBE_END'].join('\n'))
       }
@@ -95,7 +96,7 @@ async function lab(t, configure) {
             await state.onSend?.(opts.signal)
             if (state.fault === 'send') return { success: false, exit_code: 46 }
             if (state.fault === 'timeout') return { timed_out: true }
-            const payload = ('HIT eth5 ' + tag + '\n').repeat(3)
+            const payload = ('HIT ' + receiverNic + ' ' + tag + '\n').repeat(3)
             if (state.fault !== 'nohit') state.channels.get(state.hit || (i ? 'A' : 'B'))?.emit('data', payload)
             if (state.fault === 'ambiguous') state.channels.get(i ? 'B' : 'A').emit('data', payload)
             return reply('PANGEA_SENT 3')
@@ -126,12 +127,12 @@ async function lab(t, configure) {
         }
         if (command === arrayNicsCommand) {
           state.checks.push(id + '-nic')
-          const nic = id === 'B' && state.fault === 'mapping' ? 'eth6' : 'eth5'
+          const nic = id === 'B' && state.fault === 'mapping' ? 'eth6' : receiverNic
           return reply(id + '.IOM0.P1 nic=' + nic + '\nARRAY_NETDEV_LIST\nARRAY_NETDEV\t' + nic + '\t-\t-')
         }
-        if (command === counterCommand(['eth5'])) {
+        if (command === counterCommand([receiverNic])) {
           if (state.fault === 'timeout' && id === 'B') return { timed_out: true, success: false }
-          return stats('eth5', 'rx', count[id])
+          return stats(receiverNic, 'rx', count[id])
         }
       }
       assert.fail('Unexpected fixture request ' + name + ' ' + command.slice(0, 64))
@@ -166,6 +167,72 @@ test('直连路由按控制器复核网卡，以两轮计数核对跨控制器�
   assert.deepEqual(measurements, ['B', 'A'].map((ctrl, i) => ({
     a: { deviceId: 'h', portId: 'p' + i }, b: { deviceId: 'd', portId: 'port' + ctrl }, rounds: [7, 13],
   })))
+})
+
+// Both controllers use the same kernel name. Only sysshowport identifies its
+// slot, and only the controller-local sysfs inventory supplies the MAC.
+function nameOnlyLab(t) {
+  const nic = 'eth-s4'
+  const mac = { A: '02:00:00:00:0a:04', B: '02:00:00:00:0b:04' }
+  return lab(t, ({ topology, ssh, state }) => {
+    const data = structuredClone(snapshot)
+    for (const port of data.devices[1].ports) {
+      const id = port.observed.slotPort[0]
+      port.name = id + '.IOM1.P0'
+      Object.assign(port.observed, { slotPort: id + '1-0', nic, mac: mac[id], nicMapping: 'sysshowport' })
+    }
+    data.devices[0].ports[0].hostObserved.neighborMac = mac.B
+    data.devices[0].ports[1].hostObserved.neighborMac = mac.A
+    topology.read = async () => structuredClone(data)
+    const { exec } = ssh
+    ssh.exec = async (name, command, timeout, opts) => {
+      const { id } = await opts.session.getClient()
+      if (id !== 'H') {
+        const live = id === 'A' ? state.liveA || {} : {}
+        const address = live.mac || mac[id]
+        if (command === 'anytest sysshowport') {
+          return reply('PortId CARD Slot-Port Name link_status\n0x88 NIC ' + id + '1-0 ' + (live.name || nic) + ' LINK_UP')
+        }
+        if (command === arrayNicsCommand) {
+          return reply([live.show || 'ARRAY_PORT_ERROR\t127', 'ARRAY_NETDEV_LIST', 'ARRAY_NETDEV\t' + nic + '\t' + address + '\t-',
+            'ARRAY_NETDEV\teth6\t02:00:00:00:00:06\t-'].join('\n'))
+        }
+        if (command === managementCommand) {
+          return reply(['PROBE_ROUTE 192.0.2.200 dev mgmt0', 'PROBE_SSH ' + profiles.find(p => p.id === id).ip,
+            'PROBE_PHY ' + nic + ' ' + address, 'PROBE_END'].join('\n'))
+        }
+      }
+      return exec(name, command, timeout, opts)
+    }
+  }, nic)
+}
+
+test('show port 不支持时按本控 sysshowport Name 复核，逐口探测唯一命中双控同名网卡', async t => {
+  const { state, post } = await nameOnlyLab(t)
+  for (const method of ['tcpdump', 'counter']) {
+    const { measurements, coverage, cleanup } = await post({ method })
+    assert.deepEqual(coverage, { expected: 2, listening: 2, complete: true })
+    assert.deepEqual(measurements, ['B', 'A'].map((ctrl, i) => ({
+      a: { deviceId: 'h', portId: 'p' + i }, b: { deviceId: 'd', portId: 'port' + ctrl },
+      ...(method === 'tcpdump' ? { method, hits: 3 } : { rounds: [7, 13] }),
+    })))
+    if (method === 'tcpdump') assert.equal(cleanup, 'verified')
+  }
+  assert.deepEqual(state.sends.slice(2), [['ens2f0', 7], ['ens2f0', 13], ['ens2f1', 7], ['ens2f1', 13]])
+  assert.deepEqual(state.cleaned, ['A', 'B'])
+})
+
+test('探测复核时 Name 变化、缺失、与 show port 冲突或 MAC 变化均不上传、不发包', async t => {
+  const { state, post } = await nameOnlyLab(t)
+  for (const live of [
+    { name: 'eth6' }, { name: '-' }, { name: 'eth6', show: 'A1-0 nic=eth-s4' }, { mac: '02:00:00:00:0a:05' },
+  ]) {
+    state.liveA = live
+    const { error } = await post({ method: 'tcpdump', portIds: ['p1'] }, 409)
+    assert.match(error, /A 控.*端口映射已变化/)
+  }
+  assert.deepEqual(state.uploaded, [])
+  assert.deepEqual(state.sends, [])
 })
 
 test('拒绝透传命令、自选网卡和发包数、旧版本、含交换机或未采集的口，拒绝前不连接设备', async t => {

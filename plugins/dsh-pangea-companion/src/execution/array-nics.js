@@ -26,6 +26,12 @@ export function normalizeControllerId(raw) {
   return s.toLowerCase()
 }
 
+// Physical names must match exactly. Never strip a VLAN or master suffix.
+export function isPhysicalNicName(nic) {
+  return typeof nic === 'string' && /^[a-zA-Z][a-zA-Z0-9_-]{0,14}$/.test(nic) &&
+    !/^(?:lo$|null$|none$|unknown$|undefined$|bond|vlan|veth|virbr|br\d|team|tun\d|tap\d|dummy|vxlan)/i.test(nic)
+}
+
 // Shared with Stage-0 verification. The latter also accepts logical IDs and
 // unqualified ports for display. Those cannot identify a physical interface.
 export function parseArrayPortLine(rawBody, physical = false) {
@@ -68,8 +74,7 @@ export function parseArrayPortLine(rawBody, physical = false) {
     const candidates = new Set([kv.nic, kv.dev, ...bare].filter(Boolean))
     if (candidates.size !== 1) return null
     const [nic] = candidates
-    if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,14}$/.test(nic) ||
-        /^(?:lo$|bond|vlan|veth|virbr|br\d|team|tun\d|tap\d|dummy|vxlan)/i.test(nic)) return null
+    if (!isPhysicalNicName(nic)) return null
     const portId = kv.portid || kv.port_id
     return { controller: ctrl, slot, port, nic, portId: portId === address?.[0] ? undefined : portId }
   }
@@ -131,7 +136,7 @@ export function arrayNicInventory(controller, ports, stdout) {
   const ctrl = normalizeControllerId(controller)
   const local = ports.filter(p => p.controller === controller)
   const byId = new Map(local.map(p => [p.portId.toLowerCase(), p.slotPort]))
-  const locations = new Set(local.map(p => p.slotPort))
+  const locations = new Map(local.map(p => [p.slotPort, p]))
   const explicit = new Map(), physical = new Map(), masters = new Map(), macs = new Map()
   let sysfs = false, replied = false, recognized = false, failure = ''
   for (const line of String(stdout || '').split(/\r?\n/)) {
@@ -174,28 +179,37 @@ export function arrayNicInventory(controller, ports, stdout) {
     const direct = explicit.get(slot)
     const mac = physicalMac(p.mac)
     const byMac = macs.get(mac)
-    // A unique current MAC is only a fallback for standalone interfaces.
-    // A known-but-conflicting explicit mapping cannot be repaired this way.
-    const nic = direct === undefined ? byMac : direct
-    if (direct === null || (byMac && byMac !== nic && !masters.has(nic) && !masters.has(byMac))) {
+    // Other firmware uses Name for a display label. Only an exact match
+    // in this controller's sysfs inventory supplies physical evidence.
+    const named = physical.has(p.nicCandidate) ? p.nicCandidate : undefined
+    const nic = direct ?? named ?? byMac
+    const current = physical.get(nic)
+    if (direct === null || (direct && named && direct !== named) ||
+        (named && mac && current && mac !== current && !masters.has(nic)) ||
+        (byMac && byMac !== nic && !masters.has(nic) && !masters.has(byMac))) {
+      // A conflicting claim cannot make another slot look like the sole owner.
+      if (direct) owners.set(direct, null)
+      if (named) owners.set(named, null)
       mapping.set(slot, 'conflict')
-    } else if (!direct && (masters.has(nic) || (byMac === null && bonded.has(mac)))) {
+    } else if (!direct && !named && (masters.has(nic) || (byMac === null && bonded.has(mac)))) {
       mapping.set(slot, 'bond')
     } else if (!nic) {
-      mapping.set(slot, byMac === null ? 'duplicate' : fallback)
+      mapping.set(slot, byMac === null ? 'duplicate' : sysfs && p.nicCandidate ? 'missing' : fallback)
     } else if (sysfs && !physical.has(nic)) {
       mapping.set(slot, 'missing')
     } else {
       unique(owners, nic, slot)
-      mapping.set(slot, direct ? 'ambiguous' : 'duplicate')
+      mapping.set(slot, direct || named ? 'ambiguous' : 'duplicate')
     }
   }
   for (const [nic, slot] of owners) {
     if (!slot) continue
     nics.set(slot, nic)
-    mapping.set(slot, explicit.has(slot) ? 'explicit' : 'mac')
+    const named = locations.get(slot).nicCandidate === nic
+    mapping.set(slot, explicit.has(slot) ? 'explicit' : named ? 'sysshowport' : 'mac')
   }
-  return { nics, masters, physical, mapping }
+  const sharedMacs = [...macs].filter(([, owner]) => owner === null).map(([mac]) => mac)
+  return { nics, masters, physical, mapping, sharedMacs }
 }
 
 export function mapArrayNics(controller, ports, stdout) {

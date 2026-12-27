@@ -11,7 +11,15 @@ import { collectDorado } from '../src/execution/dorado-collect.js'
 import { arrayNicsCommand } from '../src/execution/array-nics.js'
 import { lacpCommand } from '../src/execution/lacp.js'
 import { EnvironmentStore } from '../src/execution/environment.js'
+import { parseHostInventory } from '../src/execution/host-collect.js'
+import { ManualTopologyStore } from '../src/execution/manual-topology.js'
+import { probePolicy } from '../src/execution/direct-probe-policy.js'
 import { PangeaSshRuntime } from '../src/execution/ssh.js'
+import { doradoDevice } from '../src/dorado-catalog.js'
+import { mergeDorado } from '../src/dorado-discovery.js'
+import { mergeHost } from '../src/host-discovery.js'
+import { findDirectPeers } from '../src/switch-peers.js'
+import { probeInventory } from '../src/probe-inventory.js'
 import { LiveVerificationService } from '../src/live-verification.js'
 import { environmentRouteHandler } from '../src/index.js'
 
@@ -191,6 +199,87 @@ test('同名网卡按控制器区分，独立口补充 MAC，聚合成员缺少 
   assert.equal(reports[1].ports[1].bond, 'bond0')
   assert.equal(reports[1].ports[1].mac, undefined)
   assert.equal(reports[1].ports[1].lacp, undefined)
+})
+
+test('show port 不支持时按本控 sysshowport Name 取 MAC，重读后 ARP 和 ND 分别定位同名网卡并允许逐口复核', async t => {
+  const macs = ['02:00:00:00:11:04', '02:00:00:00:22:04']
+  const table = ['PortId CARD Slot-Port Name Link_Status', '0x100 NIC A1-0 eth-s4 LINK_UP',
+    '0x100 NIC B1-0 eth-s4 LINK_UP', '0x101 NIC A1-1 eth-s5 LINK_UP'].join('\n')
+  const f = fixture(2, (i, step) => [bsp(i), 'BoardID: 1\nModel: 25G', table,
+    ['ARRAY_PORT_ERROR\t127', 'ARRAY_NETDEV_LIST', 'ARRAY_NETDEV\teth-s4\t' + macs[i] + '\t-',
+      'ARRAY_NETDEV\teth-s5\t02:00:00:00:99:00\tbond0'].join('\n')][step])
+  const result = await collectDorado(f)
+  for (const c of f.clients) assert.deepEqual(c.requests.map(r => r.command), commands)
+  for (const report of result.reports) {
+    assert.ok(report.ports.every(p => !Object.hasOwn(p, 'nicCandidate')))
+    for (const p of report.ports.filter(p => p.controller !== report.controller)) {
+      assert.equal(p.nic, undefined)
+      assert.equal(p.mac, undefined)
+    }
+  }
+  const array = mergeDorado({ ...doradoDevice('5000-v6-nvme'), kind: 'array', id: 'd', name: 'Dorado' },
+    result, f.profiles).device
+  const inventory = parseHostInventory([
+    '2: eno1: <BROADCAST,UP,LOWER_UP> mtu 1500 state UP', 'NIC eno1 physical 25000 1',
+    '192.0.2.81 dev eno1 lladdr ' + macs[1] + ' REACHABLE',
+    '3: eno2: <BROADCAST,UP,LOWER_UP> mtu 1500 state UP', 'NIC eno2 physical 25000 1',
+    '2001:db8::82 dev eno2 lladdr ' + macs[0] + ' REACHABLE',
+  ].join('\n'))
+  const host = mergeHost({ kind: 'host', id: 'h', name: 'Linux', ports: [] },
+    { ...inventory, collectedAt: result.collectedAt }, { id: f.saved[0].id, ip: f.saved[0].host.ip }).device
+  const dir = await mkdtemp(path.join(tmpdir(), 'pangea-dorado-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const store = new ManualTopologyStore(path.join(dir, 'devices.json'))
+  await store.save({ revision: 0, devices: [host, array], networks: [] })
+  const saved = await store.read()
+  const port = slot => saved.devices[1].ports.find(p => p.observed.slotPort === slot)
+  for (const [i, slot] of ['A1-0', 'B1-0'].entries()) {
+    const { nic, nicMapping, mac } = port(slot).observed
+    assert.deepEqual([nic, nicMapping, mac], ['eth-s4', 'sysshowport', macs[i]])
+  }
+  assert.equal(port('A1-1').observed.bond, 'bond0')
+  assert.equal(port('A1-1').observed.mac, undefined)
+  const rows = findDirectPeers(saved.devices)
+  assert.deepEqual(rows.map(row => row.b?.portId), [port('B1-0').id, port('A1-0').id])
+  assert.ok(rows.every(row => row.source === 'arp' && row.status === 'candidate' && row.canProbe))
+  const decisions = probeInventory(saved.devices, rows, [], false, probePolicy(saved, f.saved))
+  assert.equal(decisions.filter(p => p.canSend).length, 2)
+  assert.deepEqual(decisions.filter(p => p.canListen).map(p => p.slotPort), ['A1-0', 'B1-0'])
+
+  // A rescan must neither reuse B's old address nor match A's now-shared address.
+  macs[1] = macs[0]
+  const refreshed = mergeDorado(saved.devices[1], await collectDorado(f), f.profiles).device
+  const repeated = findDirectPeers([saved.devices[0], refreshed])
+  assert.deepEqual(repeated.map(row => row.status), ['unresolved', 'unresolved'])
+  assert.ok(repeated.every(row => !row.b))
+})
+
+test('同控共享 MAC 不作为唯一邻居依据，表内自带 MAC 或远控带回相同地址也不能绕过', async () => {
+  const mac = '02:00:00:00:11:04'
+  for (const rows of ['1 A0-0 eth-s4 LINK_UP -', '1 A0-0 eth-s4 LINK_UP ' + mac,
+    '1 A0-0 eth-s4 LINK_UP ' + mac + '\n2 A0-1 - LINK_UP ' + mac]) {
+    const f = fixture(2, (i, step) => [bsp(i), board('25G'),
+      'PortId Slot-Port Name Link_Status MAC\n' + (i ? '1 A0-0 eth-s4 LINK_UP ' + mac : rows),
+      ['ARRAY_PORT_ERROR\t127', 'ARRAY_NETDEV_LIST', 'ARRAY_NETDEV\teth-s4\t' + mac + '\t-',
+        'ARRAY_NETDEV\teth-s5\t' + mac + '\t-'].join('\n')][step])
+    const result = await collectDorado(f)
+    const { device } = mergeDorado({ ...doradoDevice('5000-v6-nvme'), kind: 'array', id: 'd', name: 'Dorado' },
+      result, f.profiles)
+    assert.equal(device.ports[0].observed.nic, 'eth-s4')
+    assert.ok(device.ports.every(p => !p.observed.mac))
+  }
+})
+
+test('Name 与独立口实际 MAC 冲突时，原始 MAC 也不能流入邻居索引', async () => {
+  const f = fixture(1, (_, step) => [bsp(0), board('25G'),
+    'PortId Slot-Port Name Link_Status MAC\n1 A0-0 eth-s4 LINK_UP 02:00:00:00:11:04',
+    'ARRAY_PORT_ERROR\t127\nARRAY_NETDEV_LIST\nARRAY_NETDEV\teth-s4\t02:00:00:00:11:05\t-'][step])
+  const { device } = mergeDorado({ ...doradoDevice('5000-v6-nvme'), kind: 'array', id: 'd', name: 'Dorado' },
+    await collectDorado(f), f.profiles)
+  const [p] = device.ports
+  assert.equal(p.observed.nicMapping, 'conflict')
+  assert.equal(p.observed.nic, undefined)
+  assert.equal(p.observed.mac, undefined)
 })
 
 test('可选网口采集失败时原有卡件和链路仍可用，不回传命令或诊断原文', async () => {

@@ -91,6 +91,37 @@ test('sysshowport 单行多字段、键值块、列顺序变化及缺少 link_st
   assert.deepEqual(reordered.map(p => [p.slotPort, p.link]), [['A0-0', 'up'], ['A2-0', 'down']])
 })
 
+test('sysshowport 的 Name 仅提供候选网卡名，保留大小写、连字符和原始物理位置', () => {
+  for (const sample of [
+    'PortId CARD Slot-Port Name Link_Status\n1 PCIE A1-0 eth9 LINK_UP\n1 NIC A1-0 eth-s4 LINK_UP',
+    '| NAME | Slot-Port | PortId | link_status |\n| eth-s4 | A1-0 | 1 | LINK_UP |',
+    'PortId=1 Name=eth-s4 Slot-Port=A1-0 link_status=LINK_UP',
+    'No001 PortId: 1\nNo001 Slot-Port: A1-0\nNo001 Name: eth-s4\nNo001 link_status: LINK_UP',
+    'PortId 1  Slot-Port A1-0  Name eth-s4  link_status LINK_UP',
+    'PortId 1 Slot-Port A1-0 BoardID 1 Name eth-s4 Link_Status LINK_UP RunningState RUNNING',
+  ]) {
+    const ports = parsePorts(sample)
+    assert.equal(ports.length, 1)
+    const [p] = ports
+    assert.deepEqual([p.slotPort, p.nicCandidate, p.link], ['A1-0', 'eth-s4', 'up'], sample)
+    assert.equal(p.nic, undefined)
+  }
+  const one = name => parsePorts('PortId Slot-Port Name Link_Status\n1 A1-0 ' + name + ' LINK_DOWN')[0]
+  assert.equal(one('ETH-s4').nicCandidate, 'ETH-s4')
+  for (const sample of [
+    'PortId Slot-Port Name Link_Status\n1 A1-0     LINK_UP',
+    'PortId Slot-Port Link_Status Name\n1 A1-0 LINK_UP    ',
+    'PortId\tSlot-Port\tName\tLink_Status\tHealth\n1\tA1-0\t\tLINK_UP\tNORMAL',
+  ]) {
+    const [port] = parsePorts(sample)
+    assert.deepEqual([port.nicCandidate, port.link], [undefined, 'up'])
+  }
+  for (const name of ['-', 'NULL', 'unknown', 'eth-s4.10', 'eth-s4@bond1', 'bond0', 'lo', 'veth2', 'eth/1', 'a'.repeat(16)]) {
+    const p = one(name)
+    assert.deepEqual([p.nicCandidate, p.link], [undefined, 'down'], name)
+  }
+})
+
 test('同一控制器的同一 PortID 指向多个位置时不采信，其他控制器保留', () => {
   const ports = parsePorts('PortId Slot-Port Link_Status\n0x3A A0-0 LINK_UP\n0x3a A1-0 LINK_UP\n0x3A B1-0 LINK_DOWN')
   assert.deepEqual(ports.map(p => p.slotPort), ['B1-0'])

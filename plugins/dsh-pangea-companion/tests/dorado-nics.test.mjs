@@ -79,6 +79,45 @@ test('仅用本控独立口唯一 MAC 补足网口，聚合成员、重复 MAC�
   assert.deepEqual(sys(one), [])
 })
 
+test('Name 必须精确匹配本控物理网卡；保留旧来源，冲突和同控重复归属均不猜测', () => {
+  const table = 'PortId Slot-Port Name Link_Status\n1 A1-0 eth-s4 LINK_UP\n1 B1-0 eth-s4 LINK_UP'
+  const [local, remote] = parsePorts(table)
+  const other = '02:00:00:00:00:02'
+  const sys = ['ARRAY_NETDEV_LIST', 'ARRAY_NETDEV\teth-s4\t' + addr + '\t-', 'ARRAY_NETDEV\teth5\t' + other + '\t-']
+  const info = (rows, ...lines) => arrayNicInventory('A', rows, lines.join('\n'))
+  const source = (p, ...lines) => info([p, remote], ...lines).mapping.get('A1-0')
+  assert.equal(source(local, 'ARRAY_PORT_ERROR\t127'), 'unsupported')
+  assert.equal(source(local, 'ARRAY_NETDEV_LIST', 'ARRAY_NETDEV\teth-s40\t' + addr + '\t-'), 'missing')
+  assert.equal(source(local, ...sys), 'sysshowport')
+  assert.equal(source(local, 'A1-0 nic=eth-s4', ...sys), 'explicit')
+  assert.equal(source({ ...local, nicCandidate: 'P0', mac: addr }, ...sys), 'mac')
+  assert.equal(source(local, 'A1-0 nic=eth5', ...sys), 'conflict')
+  assert.equal(source({ ...local, mac: other }, ...sys), 'conflict')
+  assert.equal(source({ ...local, mac: other }, ...sys.slice(0, 2)), 'conflict')
+  const dup = info(parsePorts(table + '\n2 A1-1 eth-s4 LINK_DOWN'), ...sys)
+  assert.deepEqual([...dup.nics], [])
+  assert.deepEqual([...dup.mapping.values()], ['ambiguous', 'ambiguous'])
+  assert.match(arrayMappingText({}, { nic: 'eth-s4', nicMapping: 'sysshowport' }), /sysshowport.*Name/)
+})
+
+test('show port 返回 127 时继续读 sysfs，只有本控完全同名的物理口可用', { skip: process.platform === 'win32' }, t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'array-name-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(path.join(root, 'eth-s4/device'), { recursive: true })
+  writeFileSync(path.join(root, 'eth-s4/address'), addr + '\n')
+  mkdirSync(path.join(root, 'eth-s5/device/physfn'), { recursive: true })
+  const script = 'anytest() { echo "unsupported command" >&2; return 127; }\n' +
+    arrayNicsCommand.replaceAll('/sys/class/net', '"$FIXTURE"')
+  const run = spawnSync('sh', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH, FIXTURE: root } })
+  assert.equal(run.status, 0, run.stderr)
+  assert.match(run.stdout, /ARRAY_PORT_ERROR\t127/)
+  const rows = parsePorts('PortId Slot-Port Name Link_Status\n1 A1-0 eth-s4 LINK_UP\n2 A1-1 eth-s5 LINK_UP\n1 B1-0 eth-s4 LINK_UP')
+  const inv = arrayNicInventory('A', rows, run.stdout)
+  assert.deepEqual([...inv.nics], [['A1-0', 'eth-s4']])
+  assert.equal(inv.physical.get('eth-s4'), addr)
+  assert.equal(inv.mapping.get('A1-1'), 'missing')
+})
+
 test('物理口与 master 采集只读本地模拟 sysfs，忽略 VLAN 和 VF，不依赖已配置 IP', { skip: process.platform === 'win32' }, t => {
   const root = mkdtempSync(path.join(tmpdir(), 'array-nics-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createPeerReview } from '../src/switch-peer-view.js'
+import { findDirectPeers } from '../src/switch-peers.js'
 
 const a = { deviceId: 'h', portId: 'j' }
 const b = { deviceId: 'a', portId: 'k' }
@@ -81,6 +82,24 @@ test('没有可监听口仍能打开逐口面板查看原因，跳转设备，�
   await click('[aria-label^="探测 H"]')
   await click('开始探测')
   assert.deepEqual(events, ['a', [a]])
+})
+
+test('邻居 MAC 命中 sysshowport 映射口后显示候选，逐口探测可选该主机口', async t => {
+  const ui = await mount(t)
+  if (!ui) return
+  const { render, find, button, click, events } = ui
+  const devices = structuredClone([source, receiver])
+  const mac = '02:00:00:00:11:04'
+  devices[0].ports[0].hostObserved.neighborMac = mac
+  Object.assign(devices[1].ports[0].observed, { nic: 'eth-s4', nicMapping: 'sysshowport', mac })
+  await render({ devices, rows: findDirectPeers(devices) })
+  assert.match(find('.sp-inventory').textContent, /eth-s4 · 可监听/)
+  assert.ok(find('.sp-row[data-state=candidate]'))
+  await click('逐口探测')
+  await click('[aria-label^="探测 H"]')
+  assert.equal(button('开始探测').disabled, false)
+  await click('开始探测')
+  assert.deepEqual(events, [[a]])
 })
 
 test('纯直连自动发现仅预选确认接线，覆盖不全的候选不继承旧勾选', async t => {

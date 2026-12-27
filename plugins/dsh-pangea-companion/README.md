@@ -50,6 +50,8 @@
 
 阵列每条 SSH 连接依次读取 `head -n 16 /proc/osp/bsp`、`anytest intfboardallinfo` 和 `anytest sysshowport`。Slot ID 的 0 至 3 对应 A 至 D 控，BoardID 是本控槽号。以 5000 V6 NVMe 为例，Slot ID 1 的 BoardID 0 对应 `B.IOM0`，slot-port 为 `B0-0` 的端口对应 `B.IOM0.P0`。卡件显示设备返回的 Model 和 RunningState，端口保留原始 PortId。H/L 面板首次需按实物确认对应位置，后续采集复用。
 
+部分机型不支持 `anytest show port`。采集和逐口探测会核对 `sysshowport` 的 `Name` 与本控系统物理网卡清单。例如 A 控的 `A1-0` 对应 `eth-s4` 时，展开该口可查看网卡名、映射来源和 MAC。独立口可从系统补齐唯一 MAC，聚合成员不会借用 Bond 的 MAC。网卡归属冲突时保留端口和链路状态，跳过该口的映射。旧设备需重新采集并保存才能更新记录。
+
 当前模板覆盖 2000、2100、5600K、18800K 及 3000、5300、5000、5500、5600、6000、6800、8000、18000、18500、18800 的 V6 机型。未收录的机型可用「其他阵列（自定义）」。有模板的阵列也可选「其他卡件」，填写型号和端口数。模板不校验卡件兼容性。
 
 ### 环境组网

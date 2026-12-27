@@ -7710,6 +7710,7 @@ window.__ModuleLoader__.load({
     // These codes are advisory, never inputs for identifying a NIC or authorizing a probe.
     const mappingLabels = {
       explicit: '本控 anytest show port 物理位置或 PortId',
+      sysshowport: 'sysshowport 的 Name 与本控物理网卡名一致',
       mac: '本控独立物理网卡唯一 MAC',
       unsupported: '本控网卡查询命令不可用或不支持',
       failed: '本控网卡查询执行失败',
@@ -7724,7 +7725,7 @@ window.__ModuleLoader__.load({
 
     function validNicMapping(code, nic) {
       return typeof code === 'string' && Object.hasOwn(mappingLabels, code) &&
-        Boolean(nic) === (code === 'explicit' || code === 'mac')
+        Boolean(nic) === (code === 'explicit' || code === 'sysshowport' || code === 'mac')
     }
 
     function arrayMappingText(device, observed) {

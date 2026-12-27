@@ -83,6 +83,7 @@ async function collectOne(env, ssh, signal, progress, ordinal) {
     if (boards) progress?.('collect', source + ' · 识别 ' + boards.length + ' 张卡件')
     const ports = await read('anytest sysshowport', parsePorts, 15000)
     if (ports) progress?.('collect', source + ' · 读取 ' + ports.length + ' 条端口记录')
+    let sharedMacs = []
     if (ports?.some(p => p.controller === controller)) {
       const inventory = await read(arrayNicsCommand + '\n' + lacpCommand, stdout => ({
         ...arrayNicInventory(controller, ports, stdout), partners: parseLacp(stdout),
@@ -90,6 +91,7 @@ async function collectOne(env, ssh, signal, progress, ordinal) {
       const local = ports.filter(p => p.controller === controller)
       for (const p of local) p.nicMapping = inventory ? inventory.mapping.get(p.slotPort) : 'failed'
       if (inventory) {
+        sharedMacs = inventory.sharedMacs
         const { nics, masters, physical, partners } = inventory
         for (const p of local) {
           const nic = nics.get(p.slotPort)
@@ -105,7 +107,9 @@ async function collectOne(env, ssh, signal, progress, ordinal) {
         if (!nics.size) warnings.push(label + '未匹配本控物理网卡名，已保留卡件和端口。')
       }
     }
-    return { controller, profileId: env.id, boards, ports, warnings }
+    // Keep unverified and remote Name values out of the collection response.
+    for (const p of ports || []) delete p.nicCandidate
+    return { controller, profileId: env.id, boards, ports, warnings, sharedMacs }
   } catch {
     if (!signal?.aborted) progress?.('collect', source + ' · SSH 会话失败')
     return { warnings: [label + '无法建立 SSH 连接，请在设备管理中测试阵列连接。'] }
@@ -135,6 +139,7 @@ export async function collectDorado({ profiles, environments, ssh, liveVerificat
   }
   const warnings = results.flatMap(row => row.warnings)
   const reports = []
+  const excludedMacs = new Set()
   const controllers = new Set(results.map(row => row.controller).filter(Boolean))
   for (const controller of controllers) {
     const matches = results.filter(row => row.controller === controller)
@@ -142,10 +147,18 @@ export async function collectDorado({ profiles, environments, ssh, liveVerificat
       warnings.push('多个连接均指向 ' + controller + ' 控，已跳过该控，请检查管理地址。')
       continue
     }
-    const { profileId, boards, ports } = matches[0]
+    const { profileId, boards, ports, sharedMacs } = matches[0]
+    for (const mac of sharedMacs) excludedMacs.add(mac)
     if (boards?.length || ports?.length) reports.push({ controller, profileId, boards, ports })
   }
   if (!reports.length) throw failure(warnings.join(' ') || '未采集到卡件或端口。', 502)
+  // A remote controller may repeat a disputed address. Remove it from every
+  // report so dropping one claim cannot make another look uniquely matched.
+  const ports = reports.flatMap(report => report.ports || [])
+  const disputed = new Set(ports.filter(p => ['conflict', 'ambiguous', 'duplicate', 'bond'].includes(p.nicMapping))
+    .map(p => p.slotPort))
+  for (const p of ports) if (p.mac && disputed.has(p.slotPort)) excludedMacs.add(p.mac)
+  for (const p of ports) if (excludedMacs.has(p.mac)) delete p.mac
   progress?.('collect', '有效控制器 ' + reports.map(r => r.controller).join('、'), reports.length, arrays.length)
   return { reports, warnings, collectedAt: new Date().toISOString() }
 }
