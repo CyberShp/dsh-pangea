@@ -122,4 +122,31 @@ test('回显异常不泄露原文，不把未知格式、光模块或其他命�
   assert.throws(() => parsePorts('0x1 B0-0 LINK_UP'), invalid)
   const some = parsePorts('portid slot-port link_status\n1 A0-0 LINK_UP\n2 ' + privateValue + ' LINK_UP')
   assert.doesNotMatch(some.warnings.join(''), /demo-private-value/)
+  assert.throws(() => parsePorts('portid card slot-port link_status\n1 PCIE A0-0 LINK_UP\n2 ' + privateValue + ' A0-1 LINK_DOWN'), invalid)
+})
+
+test('sysshowport 含 CARD 列时只取 NIC，忽略同位置 PCIE 记录且保留 LINK_DOWN 端口', () => {
+  const ports = parsePorts([
+    'No.  PortId   CARD   Speed   Slot-Port   link_status   health',
+    '-------------------------------------------------------------',
+    '0    0x0100   PCIE   64G     A0-0        LINK_UP       NORMAL',
+    '1    0x0100   NIC    25G     A0-0        LINK_DOWN     NORMAL',
+    '2    0x0101   NIC    25G     A0-1        LINK_DOWN     NORMAL',
+    '3    0x0102   nic    25G     A0-2        LINK_UP       NORMAL',
+    '4    0x0103   NIC    25G     A0-3        LINK_DOWN     NORMAL',
+  ].join('\n'))
+  assert.deepEqual(ports.map(p => [p.portId, p.slotPort, p.link, p.linkStatus]), [
+    ['0x0100', 'A0-0', 'down', 'LINK_DOWN'],
+    ['0x0101', 'A0-1', 'down', 'LINK_DOWN'],
+    ['0x0102', 'A0-2', 'up', 'LINK_UP'],
+    ['0x0103', 'A0-3', 'down', 'LINK_DOWN'],
+  ])
+  assert.deepEqual(ports.warnings, [])
+
+  const blocks = parsePorts([
+    'No000 PortId: 0x10, CARD: PCIE, Slot-Port: A0-0, link_status: LINK_UP',
+    'No001 PortId: 0x20, CARD: NIC, Slot-Port: A0-0, link_status: LINK_DOWN',
+  ].join('\n'))
+  assert.deepEqual(blocks.map(p => [p.portId, p.slotPort, p.link]), [['0x20', 'A0-0', 'down']])
+  assert.deepEqual(blocks.warnings, [])
 })

@@ -20,9 +20,9 @@ export function parseController(text) {
 }
 
 const boardKeys = ['boardid', 'model', 'runningstate', 'healthstate']
-const portKeys = ['portid', 'slotport', 'linkstatus', 'mac', 'macaddr', 'macaddress']
+const portKeys = ['portid', 'slotport', 'linkstatus', 'card', 'mac', 'macaddr', 'macaddress']
 const keyOf = word => word.toLowerCase().replace(/[-_\s]/g, '')
-const field = /(?:^|[\s,;|])((?:board|port)[-_ ]?id|slot[-_ ]?port|link[-_ ]?status|mac(?:[-_ ]?addr(?:ess)?)?|model|(?:running|health)[-_ ]?state|[a-z]\w*(?=\s*[:=]))\b\s*(?:[:=：]\s*)?/gi
+const field = /(?:^|[\s,;|])((?:board|port)[-_ ]?id|slot[-_ ]?port|link[-_ ]?status|mac(?:[-_ ]?addr(?:ess)?)?|model|(?:running|health)[-_ ]?state|[a-z]\w*(?=\s*[:=：]))\b\s*(?:[:=：]\s*)?/gi
 
 function cells(line, delimiter) {
   return line.replace(/^\||\|$/g, '').trim().split(delimiter).map(s => s.trim())
@@ -62,7 +62,7 @@ function* records(text, keys) {
     }
     // Other columns can contain a MAC, WWN or IPv6 address. Only a
     // labelled field, not any colon in a data row, ends table mode.
-    if (table && !/^(?:No\d+\s+)?(?:(?:board|port)[-_ ]?id|slot[-_ ]?port|link[-_ ]?status|model|(?:running|health)[-_ ]?state)\s*[:=：]/i.test(line)) {
+    if (table && !/^(?:No\d+\s+)?(?:(?:board|port)[-_ ]?id|slot[-_ ]?port|link[-_ ]?status|card|model|(?:running|health)[-_ ]?state)\s*[:=：]/i.test(line)) {
       const { names, delimiter } = table
       let values = cells(line, delimiter)
       if (values.length !== names.length && !line.includes('|')) values = cells(line, /\s+/)
@@ -101,11 +101,12 @@ function* records(text, keys) {
   if (Object.keys(row).length) yield row
 }
 
-function collect(text, keys, name, identity, decode) {
+function collect(text, keys, name, identity, decode, skip) {
   const byLocation = new Map()
   const portLocations = new Map()
   let invalid = 0
   for (const row of records(text, keys)) {
+    if (!row.invalid && skip?.(row)) continue
     const item = !row.invalid && decode(row)
     if (!item) {
       invalid++
@@ -158,7 +159,7 @@ export function parsePorts(text) {
     const link = state === 'LINK_UP' ? 'up' : state === 'LINK_DOWN' ? 'down' : 'unknown'
     const mac = physicalMac(row.mac || row.macaddr || row.macaddress)
     return { portId: row.portid, slotPort, controller, boardId, index, link, linkStatus, ...(mac && { mac }) }
-  })
+  }, row => Object.hasOwn(row, 'card') && row.card.toUpperCase() !== 'NIC')
   const unknown = ports.filter(p => p.link === 'unknown').length
   if (unknown) ports.warnings.push(unknown + ' 个端口的 link_status 缺失或未识别，保留为未知')
   return ports
