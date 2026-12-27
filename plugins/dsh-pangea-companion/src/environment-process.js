@@ -24,7 +24,7 @@ export async function observeOperation(request, url, options, emit) {
   const progressId = key()
   if (!progressId) return request(url, options)
   options.signal?.throwIfAborted()
-  let cursor = 0, timer, polling, recoveryTimer, interrupted = false
+  let cursor = 0, timer, polling, recoveryTimer, interrupted = false, cleanupSeen = false
   const stopPoll = () => {
     clearTimeout(timer)
     polling?.abort()
@@ -41,6 +41,7 @@ export async function observeOperation(request, url, options, emit) {
     for (const event of progress.events) {
       if (event.seq > cursor) {
         cursor = event.seq
+        if (event.cleanup) cleanupSeen = true
         emit(event)
       }
     }
@@ -61,11 +62,17 @@ export async function observeOperation(request, url, options, emit) {
       if (polling === control) timer = setTimeout(poll, 450)
     }
   }
-  emit({ at: time(), stage: 'request', message: input.mixed ? '按物理口核对直连与交换机路径' : actions[input.action] })
+  emit({ at: time(), stage: 'request', ...(input.action === 'probe_direct' && { method: input.method, mixed: !!input.mixed }),
+    message: input.mixed ? '按物理口核对直连与交换机路径' : actions[input.action] })
   timer = setTimeout(poll, 350)
   try {
     const result = await request(url, { ...options, body: JSON.stringify({ ...input, progressId }) })
     deliver(result.progress)
+    if (input.action === 'probe_direct' && !cleanupSeen && Object.hasOwn(receipts, result.cleanup)) {
+      const cleanup = result.cleanup
+      emit({ at: time(), stage: 'cleanup', cleanup, message: cleanup === 'verified' ? '清理已确认'
+        : cleanup === 'not-started' ? '本轮未上传工具' : receipts.unconfirmed })
+    }
     return result
   } catch (error) {
     deliver(error?.progress)
@@ -85,6 +92,71 @@ export async function observeOperation(request, url, options, emit) {
       recoveryTimer = setTimeout(() => receipt('unconfirmed'), 9000)
     }
   }
+}
+
+function advice(event) {
+  if (event.code === 'unconfirmed' || event.cleanup === 'unconfirmed') return '请核对该控临时进程和工具是否清除，本轮结果不采用。'
+  if (event.code === 'skipped' && event.arrayIndex) return '请核对该控物理口映射和监听条件后复测。'
+  if (event.code === 'skipped') return '请核对该口的管理路径和测试范围后复测。'
+  if (event.code === 'coverage' && (event.listening < event.expected || event.expected === 0)) return '请检查未覆盖的控制器、端口和网卡名。'
+  if (event.code === 'zero') return '请检查接线和监听范围后复测。'
+  if (event.code === 'multiple') return '请检查聚合或转发路径，缩小范围后逐口复测。'
+  return ''
+}
+
+function progressLocation(event) {
+  if (event.receiver) return event.socket ? [event.device, event.receiver].filter(Boolean).join(' → ') : event.receiver
+  if (!event.arrayIndex && !event.controller) return event.device
+  return [event.arrayIndex && '阵列 ' + event.arrayIndex, event.controller && event.controller + ' 控',
+    event.portIndex && '端口 ' + event.portIndex].filter(Boolean).join(' · ')
+}
+
+function probePhases(log) {
+  if (log.label === '收发计数') return [['send', '发包回执'], ['match', '计数核对']]
+  const mixed = log.phase === '双标记探测' || log.label === '混合探测'
+  if (!mixed && log.phase !== '直连探测' && log.label !== '直连探测') return []
+  return [...(mixed ? [['baseline', '交换表初查']] : []),
+    ['upload', '上传工具'], ['listen', '监听就绪'], ['send', '发包回执'], ['match', '命中核对'],
+    ['cleanup', '清理回执'], ...(mixed ? [['verify', '交叉核对']] : [])]
+}
+
+// Match counters on live tcpdump events count sources seen so far, not
+// packets sent or completed decisions. A zero-hit result is a reply too.
+function phaseStatus(stage, slice, active) {
+  const events = slice.filter(e => e.stage === stage)
+  const counter = events.findLast(e => e.total > 0)
+  let complete = counter && counter.done === counter.total
+  let text = counter ? ' ' + counter.done + '/' + counter.total : ''
+  const cleanup = slice.findLast(e => e.cleanup)?.cleanup
+  if (stage === 'send') {
+    const sent = slice.filter(e => e.code === 'sent')
+    const skipped = slice.filter(e => e.code === 'skipped' && e.sourceIndex)
+    if (sent.length || skipped.length) {
+      const frames = sent.reduce((n, e) => n + (e.frames || 0), 0)
+      const total = sent.at(-1)?.total
+      const confirmed = new Set(sent.map(e => e.sourceIndex)).size
+      complete = sent.length && (!total || confirmed === total)
+      text = frames ? ' 已发 ' + frames + ' 帧' : sent.length ? ' 已发包' : ''
+      if (skipped.length) text += ' · 未发包 ' + skipped.length + ' 口'
+      return { state: complete ? 'done' : 'seen', text }
+    }
+  }
+  if (stage === 'match' && events.some(e => e.code && e.code !== 'sent')) {
+    const final = events.filter(e => ['unique', 'zero', 'multiple'].includes(e.code))
+    const total = counter?.total
+    complete = final.length > 0 && (!total || final.length === total)
+    text = total ? ' ' + final.length + '/' + total : ''
+  }
+  if (stage === 'listen') {
+    const coverage = events.findLast(e => e.code === 'coverage')
+    if (coverage && coverage.listening < coverage.expected) {
+      return { state: 'seen', text: ' ' + coverage.listening + '/' + coverage.expected + ' · 范围不完整' }
+    }
+  }
+  if (stage === 'cleanup') complete = cleanup === 'verified'
+  const skipped = stage === 'upload' && cleanup === 'not-started'
+  const state = complete ? 'done' : events.length ? 'seen' : 'pending'
+  return { state, text: text + (skipped ? ' · 未上传' : !active && !complete ? ' · 未确认' : '') }
 }
 
 export function createEnvironmentProcess(React, request) {
@@ -140,11 +212,8 @@ export function createEnvironmentProcess(React, request) {
       if (list.current && follow.current) list.current.scrollTop = list.current.scrollHeight
     }, [log, open])
     if (!log) return null
-    const phases = log.phase
-      ? [['baseline', '交换表初查'], ['listen', '监听就绪'], ['match', '收到标记'], ['cleanup', '清理回执'], ['verify', '交叉核对']]
-      : log.label === '直连探测'
-        ? [['upload', '上传工具'], ['listen', '监听就绪'], ['match', '标记命中'], ['cleanup', '清理回执']] : []
-    const slice = log.events.slice(log.events.findLastIndex(e => e.stage === 'request'))
+    const phases = probePhases(log)
+    const slice = log.events.slice(Math.max(0, log.events.findLastIndex(e => e.stage === 'request')))
     const latest = log.events.at(-1)
     const badge = log.active ? (log.phase || log.label) + (log.total > 1 ? ' ' + log.index + '/' + log.total : '') : log.message
     return h('div', { className: 'ep-log', 'data-error': !!(log.failures || log.stopped), 'data-busy': log.active },
@@ -156,17 +225,19 @@ export function createEnvironmentProcess(React, request) {
         log.active ? onStop && h('button', { type: 'button', onClick: onStop }, log.label === '自动发现' ? '停止发现' : '停止采集')
           : h('button', { type: 'button', onClick: onDismiss, 'aria-label': '关闭执行记录' }, '×')),
       phases.length > 0 && h('div', { className: 'ep-stages' }, phases.map(([stage, label]) => {
-        const event = slice.findLast(e => e.stage === stage && e.total > 0)
-        const started = slice.some(e => e.stage === stage)
-        const complete = stage === 'cleanup' ? slice.some(e => e.cleanup === 'verified') : event && event.done === event.total
-        return h('span', { key: stage, 'data-status': complete ? 'done' : started ? 'seen' : 'pending' },
-          label, event ? ' ' + event.done + '/' + event.total : '')
+        const { state, text } = phaseStatus(stage, slice, log.active)
+        return h('span', { key: stage, 'data-status': state, 'data-phase': stage }, label, text)
       })),
       open && h('div', { className: 'ep-list', 'aria-label': '执行明细', ref: list,
         onScroll: e => { const el = e.currentTarget; follow.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8 } },
-        log.events.map((e, i) => h('div', { key: i, 'data-stage': e.stage },
-          h('time', { dateTime: e.at }, new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false })),
-          h('span', null, e.device), h('span', null, e.message)))))
+        log.events.map((e, i) => {
+          const next = advice(e)
+          return h('div', { key: i, 'data-stage': e.stage, 'data-code': e.code },
+            h('time', { dateTime: e.at }, new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false }),
+              Number.isSafeInteger(e.elapsedMs) && h('small', null, '+' + (e.elapsedMs / 1000).toFixed(2) + ' 秒')),
+            h('span', null, progressLocation(e)),
+            h('span', null, e.message, next && h('small', null, next)))
+        })))
   }
   return { useProcess, Process }
 }
@@ -184,6 +255,8 @@ export const processCss = `
 .mt-shell .ep-list { max-height:min(28vh,215px); overflow:auto; overscroll-behavior:contain; background:white; color:#31495f }
 .mt-shell .ep-list>div { display:grid; grid-template-columns:62px minmax(64px,17%) 1fr; padding:6px 16px; gap:8px; overflow-wrap:anywhere; border-top:1px solid #e5ebee }
 .mt-shell .ep-list time { color:#596f80; font-variant-numeric:tabular-nums }
+.mt-shell .ep-list small { display:block; color:#705022; font-size:11px; margin-top:2px }
+.mt-shell .ep-list time small { color:#637688 }
 .mt-shell .ep-list [data-stage=error] { color:#ad3828 }
 .mt-shell .ep-log[data-busy=true] .ep-bar b::before { content:''; display:inline-block; width:7px; height:7px; background:#108577; border-radius:50%; margin-right:7px }
 `

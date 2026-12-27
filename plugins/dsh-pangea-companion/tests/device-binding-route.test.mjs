@@ -267,3 +267,36 @@ test('H1 + A 迁移后按实际接口重组 H1 + B，旧组合范围、旧授权
   assert.equal(ssh_targets.filter(p => p.targets.length === 2).length, 1)
   assert.ok(!ssh_targets.some(p => p.id === first.id))
 })
+
+test('设备保存后的探测预检沿用真实连接保护和许可，重采同口保持许可，策略变更使勾选失效', async t => {
+  const { call, topology, environments } = await fixture(t)
+  const draft = makeDraft('host', '192.0.2.9')
+  draft.endpoint.protected = { mgmt_nics: ['eno1'] }
+  draft.endpoint.test_resources = { data_nics: ['eno1', 'eno2'] }
+  const profile = { id: draft.id, ip: draft.endpoint.ip }
+  const scan = (d, collectedAt) => mergeHost(d, { collectedAt, interfaces: ['eno1', 'eno2', 'eno3'].map(name =>
+    ({ kind: 'physical', name, link: 'up', ips: [], speedMbps: null })) }, profile, (() => {
+      let i = 0
+      return () => 'p' + ++i
+    })()).device
+  const data = create(draft)
+  data.devices[0] = scan(data.devices[0], '2026-12-26T10:00:00.000Z')
+  const first = await call(data)
+  assert.equal(first.code, 200, first.error)
+  const policy = first.probePolicy
+  assert.deepEqual(Object.values(policy).map(p => [p.allowed, p.preselected]), [[false, false], [true, true], [false, false]])
+  assert.doesNotMatch(JSON.stringify(policy), /192\.0\.2|tester|password|eno[1-3]/)
+  assert.doesNotMatch(await readFile(topology.file, 'utf8'), /probePolicy|test_resources|mgmt_nics/)
+  const updated = await call({ revision: first.revision, networks: [], devices: [
+    scan(first.devices[0], '2026-12-26T11:00:00.000Z'),
+  ] })
+  assert.equal(updated.code, 200, updated.error)
+  assert.deepEqual(updated.probePolicy, policy)
+  const edited = { ...draft, create: false, updated_at: (await environments.get(draft.id)).updated_at,
+    endpoint: { ...draft.endpoint, test_resources: { data_nics: ['eno3'] } } }
+  const changed = await call({ revision: updated.revision, networks: [], devices: updated.devices, connectionDrafts: [edited] })
+  assert.equal(changed.code, 200, changed.error)
+  assert.notEqual(changed.probePolicy['dev/p2'].revision, policy['dev/p2'].revision)
+  assert.equal(changed.probePolicy['dev/p2'].allowed, false)
+  assert.equal(changed.probePolicy['dev/p3'].preselected, true)
+})

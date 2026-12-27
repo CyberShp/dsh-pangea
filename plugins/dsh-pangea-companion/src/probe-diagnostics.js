@@ -14,6 +14,8 @@ const stages = new Set([
   'request', 'inventory', 'collect', 'classify', 'baseline', 'prepare', 'upload', 'listen',
   'send', 'match', 'verify', 'cleanup', 'receipt', 'warning', 'error', 'interrupted', 'cancelled', 'done',
 ])
+const receiptCodes = new Set(['coverage', 'uploading', 'uploaded', 'listening', 'sending', 'sent', 'hit',
+  'skipped', 'cleaned', 'unconfirmed', 'zero', 'multiple', 'unique'])
 const cleanupStates = ['verified', 'unconfirmed', 'not-started']
 const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null
 const flag = value => typeof value === 'boolean' ? value : null
@@ -27,12 +29,29 @@ function progressSummary(log, sockets) {
   for (const event of log.events || []) {
     if (!stages.has(event.stage)) continue
     if (!request || event.stage === 'request') {
-      request = { stages: {}, cleanup: null }
+      request = { stages: {}, cleanup: null, receipts: [] }
+      if (['counter', 'tcpdump'].includes(event.method)) request.method = event.method
       requests.push(request)
     }
     const stage = request.stages[event.stage] ??= { events: 0 }
     stage.events++
     const port = sockets.get(event.socket)
+    if (receiptCodes.has(event.code)) {
+      const receipt = { stage: event.stage, code: event.code, source: port || null, elapsedMs: count(event.elapsedMs) }
+      if (['A', 'B', 'C', 'D'].includes(event.controller)) receipt.controller = event.controller
+      const receiver = sockets.get(event.receiverSocket)
+      if (receiver) {
+        receipt.array = receiver.split('/')[0]
+        receipt.port = receiver
+      } else if (count(event.arrayIndex) > 0) {
+        receipt.arrayIndex = event.arrayIndex
+        if (count(event.portIndex) > 0) receipt.portIndex = event.portIndex
+      }
+      for (const key of ['frames', 'hitPorts', 'expected', 'listening']) {
+        if (count(event[key]) !== null) receipt[key] = event[key]
+      }
+      request.receipts.push(receipt)
+    }
     if (port) {
       stage.referencedPorts ??= []
       if (!stage.referencedPorts.includes(port)) stage.referencedPorts.push(port)
@@ -109,7 +128,7 @@ export function probeDiagnostics({
         ...(learned.length && { learned: [...new Set(learned)] }),
         ...(lldp.length && { lldp: lldp.map(n => ({ chassis: mac(n.chassisId), port: mac(n.portId) })) }),
         ...(obs?.lacp && { lacp: { actor: mac(obs.lacp.actorSystem), partner: mac(obs.lacp.partnerSystem) } }),
-        eligible: candidates.has(key), canSend: flag(decision?.canSend), canListen: flag(decision?.canListen),
+        eligible: candidates.has(key), preselected: flag(decision?.preselected), canSend: flag(decision?.canSend), canListen: flag(decision?.canListen),
         reasonCode: reasonCodes.has(decision?.reasonCode) ? decision.reasonCode : null,
       }
     })
@@ -129,7 +148,8 @@ export function probeDiagnostics({
     rows: rows.map(r => ({
       a: ref(r.a), b: ref(r.b),
       status: ['matched', 'existing', 'candidate', 'conflict', 'unresolved'].includes(r.status) ? r.status : 'unknown',
-      attempted: flag(r.attempted), confirmed: flag(r.confirmed),
+      attempted: flag(r.attempted), confirmed: flag(r.confirmed), incomplete: flag(r.incomplete),
+      source: ['lldp', 'lacp', 'arp', 'mac', 'counter', 'tcpdump', 'dual_marker'].includes(r.source) ? r.source : null,
     })),
     progress: progressSummary(log, sockets),
   }, null, 2)

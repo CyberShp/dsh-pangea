@@ -17,22 +17,30 @@ const css = `
   .sp-pane .sp-tabs button { border:0; min-height:30px; padding:4px 10px; color:#536779; background:transparent }
   .sp-pane .sp-tabs button[aria-pressed=true] { background:#e4f3ef; color:#05695e; font-weight:600 }
   .sp-pane .sp-tabs small { margin:0 0 0 auto }
-  .sp-pane .sp-tip .sp-discover { display:flex; align-items:center; gap:14px; flex-wrap:wrap }
-  .sp-pane .sp-discover>div { flex:1 1 300px }
+  .sp-pane .sp-scope { flex:none; padding:10px 18px; border-block:1px solid #dce8ec; background:#f3f9fa }
+  .sp-pane .sp-discover,.sp-pane .sp-scope-list { display:flex; align-items:center; gap:8px 16px; flex-wrap:wrap }
+  .sp-pane .sp-discover button { margin-left:auto }
+  .sp-pane .sp-scope label { display:inline-flex; align-items:center; gap:6px; cursor:pointer; overflow-wrap:anywhere }
+  .sp-pane .sp-scope-list { padding-block:6px; max-height:98px; overflow:auto }
+  .sp-pane .sp-scope-list label { padding:4px 8px; border:1px solid #dce8ec; border-radius:6px; background:white }
+  .sp-pane .sp-scope-list label:has(:checked) { background:#e5f6f1; border-color:#95cbc0 }
+  .sp-pane .sp-scope label:has(:disabled) { color:#728292; cursor:default }
+  .sp-pane .sp-scope input[type=checkbox],.sp-pane .sp-row input[type=checkbox] { appearance:auto; width:15px; height:15px; flex:none; min-height:0; padding:0; margin:0; accent-color:#087e79 }
   .sp-pane .sp-items .sp-row[data-state=unresolved] em { color:#905318; background:#fff0da }
   .sp-pane .sp-title b { font-size:17px }
   .sp-pane small { display:block; font-size:12px; color:#5c7186; margin-top:3px; overflow-wrap:anywhere }
   .sp-pane .sp-tip { padding:10px 20px; background:#eef5f9; color:#405d73; border-block:1px solid #deeaef }
   .sp-pane .sp-items { overflow:auto; overscroll-behavior:contain; min-height:64px }
-  .sp-pane .sp-probe { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 18px; background:#f4f9fa; border-top:1px solid #dce9ec; color:#385a69 }
+  .sp-pane .sp-probe { flex:none; display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 18px; background:#f4f9fa; border-top:1px solid #dce9ec; color:#385a69 }
   .sp-pane .sp-probe span { flex:1 1 180px }
   .sp-pane .sp-probe button { color:#046a62; border-color:#a5ccc8; font-weight:550 }
   .sp-pane .sp-msg { padding:8px 18px; background:#fff7e6; color:#804906; overflow-wrap:anywhere; max-height:20vh; flex-shrink:0; overflow:auto }
   .sp-pane .sp-inventory { overflow:auto; min-height:84px; max-height:clamp(108px,22vh,245px); background:#f6f9fa; padding:8px 16px; border-top:1px solid #dae4ed; flex-shrink:0 }
-  .sp-pane .sp-inventory-head,.sp-device>div:first-child { display:flex; align-items:center; flex-wrap:wrap; gap:6px; justify-content:space-between }
+  .sp-pane .sp-inventory-head { display:flex; align-items:center; flex-wrap:wrap; gap:6px; justify-content:space-between }
   .sp-pane .sp-inventory input { min-width:155px; max-width:100%; font:inherit; padding:5px 8px; border:1px solid #ccdae3; border-radius:6px }
-  .sp-pane .sp-device { padding:5px 0; overflow-wrap:anywhere }
-  .sp-pane .sp-device button { background:transparent; color:#076c68; border:none; font-size:12px }
+  .sp-pane .sp-device { padding:5px 0; position:relative; overflow-wrap:anywhere }
+  .sp-pane .sp-device summary { padding:5px 88px 5px 0; cursor:pointer }
+  .sp-pane .sp-device button { position:absolute; top:5px; right:0; background:transparent; color:#076c68; border:none; font-size:12px }
   .sp-pane .sp-port-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); gap:5px }
   .sp-pane .sp-port { padding:5px 8px; border:1px solid #dce5ec; border-left:3px solid #b3c0cb; border-radius:5px; background:white; font-size:12px }
   .sp-pane .sp-port[data-link=up] { border-left-color:#159470 }
@@ -81,28 +89,61 @@ export function selectedWires(rows, selected, links) {
   return added
 }
 
+// A UI selection authorizes a specific observed interface, never an ID
+// reused on a different adapter, controller, or protection policy.
+function permissionScope(devices, revision, policy) {
+  return JSON.stringify([revision, devices.map(d => {
+    const scan = d.hostDiscovery || d.discovery || d.switchDiscovery
+    const profiles = (scan?.profiles || [scan?.profile]).map(p => [p?.id, p?.ip, p?.controller])
+    return [d.id, d.kind, d.address, d.connectionIds, profiles, scan?.controllers, scan?.failedAt, d.ports.map(p => {
+      const obs = p.hostObserved || p.observed || p.switchObserved
+      const access = policy?.[socketKey({ deviceId: d.id, portId: p.id })]
+      return [p.id, p.link, obs?.name, obs?.bdf, obs?.currentMac, obs?.permanentMac, obs?.slotPort, obs?.portId,
+        obs?.mac, obs?.nic, obs?.kind, obs?.bond, obs?.lacp, obs?.link, obs?.linkStatus,
+        obs?.collectedAt === scan?.collectedAt, access?.revision, access?.allowed, access?.preselected]
+    })]
+  })])
+}
+
 export function createPeerReview(React) {
   const h = React.createElement
   const Graph = createDiscoveryGraph(React)
   const Inventory = createProbeInventory(React)
-  return function PeerReview({ log, devices, rows, links, onClose, onApply, onProbe, probe, onRefresh, busy, dirty, progressView, targetPort, mixed, onDiscover, revision, desktopVersion, onLocate }) {
+  return function PeerReview({ log, devices, rows, links, onClose, onApply, onProbe, probe, onRefresh, busy, dirty, progressView, targetPort, mixed, onDiscover, revision, desktopVersion, onLocate, probePolicy }) {
     const [targets, setTargets] = React.useState(null)
     const [progress, setProgress] = React.useState('')
     const [method, setMethod] = React.useState('tcpdump')
-    const [graph, setGraph] = React.useState(true)
+    const [graph, setGraph] = React.useState(!!mixed)
+    const [passiveOnly, setPassiveOnly] = React.useState(false)
+    const [permitted, setPermitted] = React.useState(null)
     const [filter, setFilter] = React.useState('all')
     const capture = method === 'tcpdump'
     const operation = React.useRef(null)
     React.useEffect(() => () => operation.current?.abort(), [])
-    const [chosen, setChosen] = React.useState(() => new Set(rows.filter(r => r.status === 'matched').map(r => socketKey(r.a))))
+    const confirmed = () => new Set(rows.filter(r => r.status === 'matched' && !r.incomplete && r.confirmed !== false).map(r => socketKey(r.a)))
+    const [chosen, setChosen] = React.useState(confirmed)
     const added = selectedWires(rows, chosen, links)
     const direct = !devices.some(d => d.kind === 'switch')
-    const decisions = React.useMemo(() => probeInventory(devices, rows, links, mixed), [devices, rows, links, mixed])
-    const eligible = (direct || mixed) && onProbe ? decisions.filter(d => d.canSend).map(d => d.row) : []
+    const decisions = React.useMemo(() => probeInventory(devices, rows, links, mixed, probePolicy), [devices, rows, links, mixed, probePolicy])
+    const activeProbe = direct || mixed
+    const senders = activeProbe ? decisions.filter(d => d.canSend) : []
+    const eligible = senders.map(d => d.row)
+    const sendable = new Set(senders.map(d => d.key))
+    const scope = permissionScope(devices, revision, probePolicy)
+    const allowed = permitted || new Set(senders.filter(d => d.preselected).map(d => d.key))
+    const approved = senders.filter(d => allowed.has(d.key))
+    const onlyNeighbors = passiveOnly || !approved.length
     const receivers = decisions.filter(d => d.canListen)
     const mapped = receivers.length > 0
     const disabledReason = dirty ? '请先保存设备修改' : !eligible.length ? '没有可发包的主机口，请查看逐口原因'
-      : !mapped ? '未找到在线阵列口对应的网卡名，请核对网卡映射和所属控制器。' : ''
+      : !mapped ? '没有可监听的阵列口，请核对网卡映射和所属控制器。' : ''
+    const selectedPorts = senders.filter(d => targets?.has(d.key)).map(d => d.a)
+    const blocked = !!disabledReason || !onProbe || !selectedPorts.length
+    React.useLayoutEffect(() => {
+      setPermitted(null)
+      setTargets(null)
+      setMethod('tcpdump')
+    }, [scope])
     const [copied, setCopied] = React.useState('')
     async function copyDiagnosis() {
       const text = probeDiagnostics({ devices, rows, links, revision, mixed: !!mixed, log, desktopVersion,
@@ -135,10 +176,9 @@ export function createPeerReview(React) {
     // A refreshed inventory invalidates old choices. Keep the dialog mounted
     // so an open event log follows discovery across the save and probe phases.
     React.useLayoutEffect(() => {
-      if (!mixed) return
-      setChosen(new Set(rows.filter(r => r.status === 'matched').map(r => socketKey(r.a))))
+      setChosen(confirmed())
       setFilter('all')
-    }, [mixed, revision, probe?.automatic])
+    }, [mixed, scope, probe?.automatic])
     function name(end) {
       if (!end) return '未确定对端'
       const d = byId.get(end.deviceId)
@@ -154,18 +194,17 @@ export function createPeerReview(React) {
       else setChosen(next)
     }
     async function start() {
-      if (operation.current || !targets?.size) return
+      if (operation.current || busy || blocked) return
       const ctl = new AbortController()
       operation.current = ctl
       try {
         if (mixed) { setGraph(true); setFilter('all') }
-        const picked = eligible.filter(row => targets.has(socketKey(row.a))).map(row => row.a)
-        const result = await onProbe(picked, ctl, setProgress, method)
+        const result = await onProbe(selectedPorts, ctl, setProgress, method)
         if (!result || ctl.signal.aborted) return
         const keys = new Set(chosen)
         for (const r of result) {
           const key = socketKey(r.a)
-          if (r.status === 'conflict' || (targets.has(key) && r.status !== 'matched')) keys.delete(key)
+          if (r.status === 'conflict' || r.incomplete || r.confirmed === false || (targets.has(key) && r.status !== 'matched')) keys.delete(key)
           else if (targets.has(key) && r.status === 'matched') keys.add(key)
         }
         setChosen(keys)
@@ -180,8 +219,9 @@ export function createPeerReview(React) {
     const warning = probe?.receipt
       ? progressView ? '' : probe.receipt.message
       : probe?.warning
-    const display = row => mixed && row.confirmed === false ? 'candidate'
-      : mapped && row.canProbe && !row.attempted ? 'ready' : row.status
+    const display = row => row.status === 'conflict' ? 'conflict'
+      : row.b && (row.confirmed === false || row.incomplete) ? 'candidate'
+      : mapped && row.status === 'unresolved' && sendable.has(socketKey(row.a)) && !row.attempted ? 'ready' : row.status
     const rowLabel = row => {
       if (mixed && display(row) === 'candidate') return route(row) === 'direct' ? '直连候选' : '交换机候选'
       if (mixed && row.status === 'existing') return '已核对'
@@ -194,47 +234,74 @@ export function createPeerReview(React) {
     }).filter(Boolean).join('　')
     const empty = filter === 'selected' ? '暂未选择接线，候选项需核对后手动勾选。'
       : rows.length ? '此分组暂无接线' : '暂无可识别的物理口，请绑定设备连接并采集。'
-    const plot = mixed && (targets ? !!progress : graph)
+    const plot = activeProbe && (targets ? !!progress && mixed : graph)
     const close = () => {
       if (busy) return
       if (targets) setTargets(null)
       else onClose()
     }
     const btn = (title, onClick, props = {}) => h('button', { type: 'button', onClick, disabled: busy, ...props }, title)
-    const choosePorts = () => setTargets(new Set(eligible.filter(r =>
-      (mixed && !targetPort) || socketKey(r.a) === targetPort).map(r => socketKey(r.a))))
+    function choosePorts() {
+      setTargets(new Set(senders.filter(d => targetPort ? d.key === targetPort : !passiveOnly && allowed.has(d.key)).map(d => d.key)))
+    }
+    function automaticDiscovery() {
+      if (busy || dirty || !onDiscover) return
+      setFilter('all')
+      onDiscover({ ports: onlyNeighbors ? [] : approved.map(d => d.a), passiveOnly: onlyNeighbors })
+    }
+    function togglePermission(key) {
+      const next = new Set(allowed)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      setPermitted(next)
+    }
+    const markerNotice = mixed ? '每个允许的主机口发送广播和最近桥组播标记各 3 帧。' : '每个允许的直连主机口发送 3 帧标记。'
+    const captureNotice = '向参与的阵列控制器临时上传 tcpdump，只监听本轮标记，不保存报文，结束后删除工具。'
+    function discoveryOptions() {
+      return h('section', { className: 'sp-scope', 'aria-label': '本轮探测范围' },
+        h('div', { className: 'sp-discover' },
+          h('b', null, '本轮测试口 · ', passiveOnly ? 0 : approved.length, ' / ', senders.length),
+          h('label', null, h('input', { type: 'checkbox', 'data-testid': 'discover-all', disabled: busy || passiveOnly || !senders.length,
+            checked: !passiveOnly && !!senders.length && approved.length === senders.length,
+            onChange: e => setPermitted(e.target.checked ? new Set(sendable) : new Set()) }), '全选可测试口'),
+          h('label', null, h('input', { type: 'checkbox', 'data-testid': 'discover-passive', checked: passiveOnly,
+            disabled: busy, onChange: e => setPassiveOnly(e.target.checked) }), '仅查邻居'),
+          btn('开始自动发现', automaticDiscovery, { className: 'mt-primary', 'data-testid': 'discover-start', disabled: busy || dirty || !onDiscover })),
+        !!senders.length && !passiveOnly && h('div', { className: 'sp-scope-list' }, senders.map(({ a, key, preselected }) =>
+          h('label', { key }, h('input', { type: 'checkbox', checked: allowed.has(key), disabled: busy, 'data-testid': 'discover-port',
+            'data-device-id': a.deviceId, 'data-port-id': a.portId, 'aria-label': '允许探测 ' + name(a), onChange: () => togglePermission(key) }),
+          name(a), preselected && '（已授权）'))),
+        h('small', null, !onDiscover ? '请先绑定并采集设备。' :
+          onlyNeighbors ? '本轮只刷新设备并核对邻居，不上传工具、不发包。' : '刷新并核对邻居后，仅探测仍未定位的勾选口。'),
+        !passiveOnly && h('small', null, '启用主动探测时，', markerNotice, captureNotice))
+    }
     return h('div', { className: 'sp-shade', onClick: e => { if (e.target === e.currentTarget) close() },
       onKeyDown: e => { if (e.key === 'Escape') close() } },
-      h('style', null, css + (mixed ? graphCss : '')),
+      h('style', null, css + (activeProbe ? graphCss : '')),
       h('section', { className: 'sp-pane', 'data-mixed': !!mixed, role: 'dialog', 'aria-label': '识别接线' },
         h('div', { className: 'sp-title' }, h('div', { style: { flex: '1 1 180px' } },
-          h('b', null, mixed ? '混合组网 · 自动发现' : direct ? '主机与阵列直连' : '识别接线'),
-          h('small', mixed ? { title: when } : null, mixed
-            ? targets ? '仅探测勾选的独立主机口，双标记吻合仅列候选'
-              : '临时上传 tcpdump 到阵列，混杂监听本轮标记，结束后清理'
-            : when || (direct ? '请先采集主机网卡' : '手动交换机 · 按设备名和端口名核对'))),
-          mixed && !targets && onDiscover && !busy && btn('开始自动发现', () => { setFilter('all'); setGraph(true); onDiscover() },
-            { className: 'mt-primary', disabled: dirty, title: '刷新已绑定的设备，自动识别交换机接线并探测剩余端口' }),
-          !mixed && !targets && onRefresh && btn('重新采集', onRefresh, { disabled: busy || dirty, title: '刷新当前组网已绑定的设备并重新识别', autoFocus: true })),
-        mixed ? null
-          : targets ? h('div', { className: 'sp-tip' },
-          h('div', { className: 'sp-method', role: 'radiogroup', 'aria-label': '探测方式' },
+          h('b', null, targets ? '逐口探测' : mixed ? '混合组网 · 自动发现' : direct ? '主机与阵列直连' : '识别接线'),
+          h('small', { title: when }, mixed ? '双标记吻合仅列候选，需手工确认。' :
+            when || (direct ? '请先采集主机网卡' : '手动交换机 · 按设备名和端口名核对'))),
+          !targets && onRefresh && btn('刷新设备', onRefresh, { disabled: busy || dirty, title: '只刷新已绑定的设备，不上传工具、不发送标记帧' })),
+        !targets && activeProbe && discoveryOptions(),
+        targets ? h('div', { className: 'sp-tip' },
+          direct && h('div', { className: 'sp-method', role: 'radiogroup', 'aria-label': '探测方式' },
             h('b', null, '仅勾选与阵列直连的主机口'),
             [['tcpdump', '标记帧 · tcpdump'], ['counter', '收发计数']].map(([value, label]) =>
               h('label', { key: value }, h('input', { type: 'radio', name: 'direct-probe-method', value,
                 disabled: busy, checked: method === value, onChange: () => setMethod(value) }), label))),
-          h('small', null, capture
-            ? '每次探测都向参与的阵列控制器临时上传对应架构的 tcpdump。只监听本轮标记帧，不保存报文，结束后删除工具。'
-            : '逐口发送 7 帧、13 帧二层广播，核对两端计数。不上传工具，不抓包。'))
-          : h('div', { className: 'sp-tip' }, stats || '未匹配到对端',
+          h('small', null, capture ? markerNotice + captureNotice : '逐口发送 7 帧、13 帧二层广播，核对两端计数。不上传工具，不抓包。'),
+          disabledReason && h('strong', null, disabledReason))
+          : !mixed && h('div', { className: 'sp-tip' }, stats || '未匹配到对端',
             probe?.cleaned && h('span', { className: 'sp-clean', role: 'status' }, ' · 本轮临时工具已清理'),
             h('small', null, direct
-              ? '优先核对 LLDP、Bond4 成员和唯一邻居 MAC。已识别的接线会自动勾选。'
+              ? '优先核对 LLDP 和 Bond4 成员。仅预选已识别的接线，邻居 MAC 只作线索。'
               : '对照交换机邻居与主机已有的 LLDP 缓存。仅预选唯一匹配项，动态 MAC 需核对。原有接线保持不变。')),
         progressView,
         warning && h('div', { className: 'sp-msg', role: probe?.receipt?.cleanup === 'verified' ? 'status' : 'alert' }, warning),
-        mixed && !targets && h('div', { className: 'sp-tabs', 'aria-label': '接线分组' },
-          [['all', '全部'], ['direct', '直连方向'], ['switch', '交换机口'], ['pending', '待核对'], ['selected', '已选']].map(([key, title]) =>
+        activeProbe && !targets && h('div', { className: 'sp-tabs', 'aria-label': '接线分组' },
+          mixed && [['all', '全部'], ['direct', '直连方向'], ['switch', '交换机口'], ['pending', '待核对'], ['selected', '已选']].map(([key, title]) =>
             btn(title + ' ' + group(key).length, () => setFilter(key),
               { key, 'aria-pressed': filter === key })),
           h('div', { className: 'sp-view' },
@@ -257,18 +324,18 @@ export function createPeerReview(React) {
           }), !targets && !visible.length && h('div', { className: 'sp-empty' },
           mixed ? empty : direct ? '未采到可核对的主机物理口。请采集主机和阵列，或闪灯定位后手动接线。'
             : '没有能定位到物理口的邻居记录或动态 MAC。可在设备管理补录物理口标识，也可直接手动接线。')),
-        !targets && h(Inventory, { devices, decisions, onLocate, disabled: busy }),
-        !targets && (direct || mixed) && h('div', { className: 'sp-probe' },
+        h(Inventory, { devices, decisions, onLocate, disabled: busy }),
+        activeProbe && h('div', { className: 'sp-probe' },
           h('span', null, eligible.length + ' 个待探测主机口 · ' + receivers.length + ' 个可监听口',
-            disabledReason && h('small', null, disabledReason)),
+            !targets && disabledReason && h('small', null, disabledReason)),
           btn('复制脱敏诊断', copyDiagnosis, { disabled: false }),
-          btn('逐口探测', choosePorts, { disabled: busy || !!disabledReason, title: disabledReason || '选择需要复核的物理口' })),
+          !targets && btn('逐口探测', choosePorts, { disabled: !!busy, title: disabledReason || '选择需要复核的物理口' })),
         copied && h('div', { className: 'sp-diagnostic', role: 'status' }, copied === '已复制脱敏诊断' ? copied :
           h('textarea', { 'aria-label': '脱敏诊断文本', readOnly: true, value: copied, onFocus: e => e.target.select() })),
         targets ? h('div', { className: 'sp-footer' },
-          h('span', { role: 'status' }, progress || '已选 ' + targets.size + ' 个口'),
+          h('span', { role: 'status' }, progress || '已选 ' + selectedPorts.length + ' 个口'),
           progress ? btn('停止探测', () => operation.current?.abort(), { disabled: false })
-            : [btn('返回', close, { key: 'back' }), btn(mixed ? '确认探测' : '确认直连并探测', start, { key: 'start', className: 'mt-primary', disabled: busy || !targets.size })])
+            : [btn('返回', close, { key: 'back' }), btn('开始探测', start, { key: 'start', className: 'mt-primary', disabled: busy || blocked })])
           : h('div', { className: 'sp-footer' }, h('span', null, busy ? '正在刷新…' :
             (mixed ? '全部分组共选 ' : '已选 ') + added.length + ' 条'),
           btn('关闭', close), btn('加入组网草稿', () => onApply(added), { className: 'mt-primary', disabled: busy || !added.length }))))

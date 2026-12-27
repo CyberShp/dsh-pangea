@@ -398,7 +398,7 @@ test('从已有设备采集双控卡件，保存后在组网重采保持接线�
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, '草稿')
     input.dispatchEvent(new window.Event('input', { bubbles: true }))
   })
-  await click('采集卡件和端口', '.mt-heading button')
+  await click('刷新设备', '.mt-heading button')
   assert.notEqual(requests[1].progressId, progressId)
   assert.deepEqual({ ...requests[1], progressId }, requests[0])
   assert.equal(led(), 'down')

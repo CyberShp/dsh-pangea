@@ -5,7 +5,7 @@ import { endpointLabel, slotNames } from './manual-slots.js'
 
 // Inventory is the source of sockets. A missing peer is never a missing port.
 // Only the server can confirm management routes and live identity at execution.
-export function probeInventory(devices, rows, links = [], mixed = false) {
+export function probeInventory(devices, rows, links = [], mixed = false, probePolicy) {
   const byPort = new Map()
   const registered = wireIndex(links)
   for (const row of rows) {
@@ -20,11 +20,13 @@ export function probeInventory(devices, rows, links = [], mixed = false) {
     for (const p of d.ports) {
       const a = { deviceId: d.id, portId: p.id }
       const key = socketKey(a)
+      const policy = probePolicy?.[key]
       const row = byPort.get(key)
       const obs = p.hostObserved || p.observed || p.switchObserved
       const link = scan?.failedAt ? 'unknown' : displayPortLink(d, p)
       const number = registered.get(key)
-      const item = { a, key, device: d, label: endpointLabel(p, slots.get(p.id)), link, number, row }
+      const item = { a, key, device: d, label: endpointLabel(p, slots.get(p.id)), link, number, row,
+        slotPort: p.observed?.slotPort, preselected: policy?.preselected === true && policy.allowed === true }
       const add = (reasonCode, reason) => decisions.push({ ...item, reasonCode, reason,
         canSend: reasonCode === 'send', canListen: reasonCode === 'listen' })
       if (scan?.failedAt) add('failed', '采集失败，需重新采集')
@@ -33,22 +35,28 @@ export function probeInventory(devices, rows, links = [], mixed = false) {
       else if (link === 'down') add('down', number === undefined ? '未登记接线' : '已登记接线，链路未建立')
       else if (link !== 'up') add('unknown', '链路状态未确认')
       else if (d.kind === 'switch') add('switch', '用于核对邻居和动态 MAC')
+      else if (obs.bond || obs.lacp) add('bond', '聚合成员不能独立探测，请核对 LACP 成员')
+      else if (probePolicy != null && policy?.allowed !== true) add(policy?.reasonCode || 'protected',
+        policy?.reason || '未取得该口的预检结果，请刷新设备')
       else if (d.kind === 'array') {
         const ctrl = obs.slotPort?.[0]
-        if (!scan.profiles?.some(p => p.controller && p.controller === ctrl)) add('controller', (ctrl || '所属') + ' 控未绑定本控连接，请重新采集')
+        const owner = scan.profiles?.find(p => p.controller && p.controller === ctrl)
+        if (!owner?.id || !owner.ip || !scan.controllers?.includes(ctrl) || (d.connectionIds && !d.connectionIds.includes(owner.id))) {
+          add('controller', (ctrl || '所属') + ' 控未绑定本控连接，请重新采集')
+        }
         else if (!obs.nic) add('mapping', '未匹配网卡名 · ' + arrayMappingText(d, obs))
         else if (obs.linkStatus !== 'LINK_UP') add('unknown', '本次链路未确认')
-        else add('listen', obs.nic + ' · 可监听' + (obs.bond ? ' · ' + obs.bond : ''))
+        else add('listen', obs.nic + ' · 可监听')
       } else if (scan.system?.virtual || obs.kind === 'virtual') add('virtual', '虚拟接口无法探测物理接线')
-      else if (obs.parent || obs.vlan || obs.wwpn) add('logical', '非独立以太网物理口')
-      else if (!scan.profile) add('bound', '缺少主机管理连接')
-      else if (row?.canProbe && socketKey(row.a) === key) add('send', '可探测，执行前复核管理路径')
+      else if (obs.kind !== 'physical' || obs.parent || obs.vlan || obs.wwpn) add('logical', '非独立以太网物理口')
+      else if (!scan.profile?.id || !scan.profile.ip || (d.connectionIds && !d.connectionIds.includes(scan.profile.id))) add('bound', '缺少主机管理连接')
+      else if (failedSwitch) add('switch', '交换机采集不完整')
       else if (row?.status === 'conflict') add('conflict', row.reason || '接线证据冲突')
+      else if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(obs.name || '')) add('name', '网卡名不符合探测要求')
+      else if (row?.canProbe && socketKey(row.a) === key && !obs.lldpNeighbor) add('send',
+        (obs.neighborMac ? '仅有邻居 MAC 线索' : '未发现 LLDP') + ' · 可探测，执行前复核管理路径')
       else if (row?.b) add('identified', row.reason || '已有对端记录')
       else if (obs.lldpNeighbor) add('lldp', '已有 LLDP 邻居，请核对对端标识')
-      else if (failedSwitch) add('switch', '交换机采集不完整')
-      else if (mixed && obs.bond) add('bond', '聚合成员不能独立探测')
-      else if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(obs.name || '')) add('name', '网卡名不符合探测要求')
       else add('mac', row?.reason || '没有可用的主动探测记录')
     }
     for (const p of pendingArrayPorts(d)) {
@@ -68,10 +76,10 @@ export function createProbeInventory(React) {
     const byDevice = new Map(devices.map(d => [d, []]))
     for (const item of decisions) {
       const title = item.link === 'unknown' ? '未知' : item.link.toUpperCase()
-      if (search && ![item.device.name, item.label, title, item.reason].join(' ').toLowerCase().includes(search)) continue
+      if (search && ![item.device.name, item.label, item.slotPort, title, item.reason].join(' ').toLowerCase().includes(search)) continue
       byDevice.get(item.device).push(h('span', { key: item.key, className: 'sp-port', 'data-link': item.link },
         h('b', null, item.label, ' · ', title), item.number !== undefined && h('small', null, '接线 #', wireNumber(item.number)),
-        h('small', null, item.reason)))
+        h('small', null, item.slotPort && item.slotPort + ' · ', item.reason)))
     }
     return h('section', { className: 'sp-inventory', 'aria-label': '全部物理口及探测条件' },
       h('div', { className: 'sp-inventory-head' }, h('b', null, '全部物理口 · ', decisions.length),
@@ -80,9 +88,11 @@ export function createProbeInventory(React) {
         const ports = byDevice.get(d)
         if (!ports.length && search) return null
         return h('div', { className: 'sp-device', key: d.id },
-          h('div', null, h('strong', null, d.name), onLocate && h('button', { type: 'button', disabled, onClick: () => onLocate(d),
-            'aria-label': '查看设备 ' + d.name }, '查看设备')),
-          ports.length ? h('div', { className: 'sp-port-grid' }, ports) : h('small', null, '未采到端口'))
+          h('details', { open: true, key: search ? 'search' : 'all' },
+            h('summary', null, h('strong', null, d.name), ' · ', ports.length, ' 个口'),
+            ports.length ? h('div', { className: 'sp-port-grid' }, ports) : h('small', null, '未采到端口')),
+          onLocate && h('button', { type: 'button', disabled, onClick: () => onLocate(d),
+            'aria-label': '查看设备 ' + d.name }, '查看设备'))
       }),
       search && ![...byDevice.values()].some(p => p.length) && h('small', null, '没有匹配的物理口'))
   }

@@ -53,12 +53,16 @@ test('实际接收脚本每次退出都回收进程和临时文件', { skip, tim
   const script = source.replaceAll('\r\n', '\n').replace('dir=/tmp/', 'dir=./')
   assert.ok(script.includes('dir=./pangea-link-'))
   const hash = createHash('sha256').update(stub).digest('hex')
-  for (const mode of ['complete', 'bad-digest', 'interrupted-upload', 'early-eof', 'disconnect', 'timeout']) {
+  for (const mode of ['complete', 'bad-digest', 'interrupted-upload', 'early-eof', 'disconnect', 'timeout', 'repeat-term']) {
     await t.test(mode, async t => {
       const cwd = await mkdtemp(join(tmpdir(), 'pangea-receiver-'))
       t.after(() => rm(cwd, { recursive: true, force: true }))
       const limit = mode === 'timeout' ? '2' : '6'
-      const child = spawn('timeout', ['-k', '2', limit, 'sh', '-c', script, 'receiver',
+      // Reproduce the second TERM at the exact point where the receiver
+      // used to abandon its cleanup. No timing race or external processes.
+      const receiver = mode === 'repeat-term' ? script.replace('    rc=$?', '    rc=$?\n    kill -TERM "$$"') : script
+      if (mode === 'repeat-term') assert.notEqual(receiver, script)
+      const child = spawn('timeout', ['-k', '2', limit, 'sh', '-c', receiver, 'receiver',
         String(stub.length), hash, tag, 'test-only', 'eth0'], { cwd })
       const closed = once(child, 'close')
       let out = '', err = ''
@@ -66,7 +70,7 @@ test('实际接收脚本每次退出都回收进程和临时文件', { skip, tim
       child.stdin.on('error', e => assert.equal(e.code, 'EPIPE'))
       child.stdout.on('data', chunk => {
         out += chunk
-        if (chunk.toString().includes('UPLOAD')) {
+        if (chunk.toString().includes('UPLOAD\n')) {
           if (mode === 'interrupted-upload') child.stdin.end(stub.slice(0, 32))
           else if (mode === 'early-eof') child.stdin.end(stub)
           else child.stdin.write(mode === 'bad-digest' ? stub.replace('echo', 'ecHo') : stub)
@@ -74,12 +78,13 @@ test('实际接收脚本每次退出都回收进程和临时文件', { skip, tim
         if (chunk.toString().includes('READY')) {
           if (mode === 'complete') child.stdin.end('FINISH\n')
           if (mode === 'disconnect') child.stdin.end()
+          if (mode === 'repeat-term') child.kill('SIGTERM')
         }
       })
       const [code] = await closed
       assert.equal(code === 0, mode === 'complete', mode + ' ' + out + err)
-      if (mode === 'timeout' || mode === 'disconnect' || mode === 'complete') assert.match(out, /READY eth0/)
-      if (mode === 'complete') assert.match(out, /END eth0/)
+      if (['timeout', 'disconnect', 'complete', 'repeat-term'].includes(mode)) assert.match(out, /READY eth0/)
+      if (mode === 'complete') assert.match(out, /UPLOADED\nREADY eth0\nEND eth0/)
       assert.match(out, /CLEAN/, err)
       assert.deepEqual(await readdir(cwd), [])
     })

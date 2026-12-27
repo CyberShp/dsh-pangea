@@ -10,8 +10,10 @@ import { physicalMac } from '../switch-discovery.js'
 import { socketKey } from '../manual-wiring.js'
 import { findTopologyPeers } from '../switch-peers.js'
 import { sendCommand } from './link-frame.js'
+import { livePortAccess, managementCommand, probePolicy } from './direct-probe-policy.js'
+import { pendingArrayPorts } from '../dorado-discovery.js'
 import { readSwitchEvidence, evaluateSwitchEvidence } from './mixed-switch.js'
-export { sendCommand }
+export { sendCommand, probePolicy }
 
 function failure(message, statusCode = 502) {
   return Object.assign(new Error(message), { statusCode })
@@ -21,7 +23,7 @@ const rounds = [7, 13]
 
 const faults = {
   42: '物理网口不可用或聚合关系已变更，请重新采集',
-  43: '仅支持独立物理口和 Bond4 成员口',
+  43: '聚合成员请通过双向 LACP 核对物理口',
   44: '该口承载 SSH 管理连接或无法区分管理路径，已跳过',
   46: '主机账号缺少二层发包权限（CAP_NET_RAW）',
   127: '主机缺少 Python 3，无法发送测试帧',
@@ -42,6 +44,7 @@ async function openSession(ctx, alias, host, label) {
     active.throwIfAborted()
     if (res?.timed_out) throw failure(label + ' 读取或发包超时，已停止。', 504)
     if (!res?.success) {
+      if (cmd === managementCommand) throw failure(label + ' 无法复核 SSH 管理路径，已停止。', 409)
       if (sending) {
         const error = failure(faults[res?.exit_code] || '发送失败，请检查物理网口和主机账号权限。')
         error.skipPort = [42, 43, 44].includes(res?.exit_code)
@@ -55,19 +58,41 @@ async function openSession(ctx, alias, host, label) {
   return { client, exec }
 }
 
+// Count all online physical receivers, even those we cannot listen on. An
+// unknown or stale port is not counted as up, but prevents a conclusive match.
+function receiverScope(arrays) {
+  let expected = 0, unknown = false
+  for (const d of arrays) {
+    const scan = d.discovery
+    if (!scan?.collectedAt || scan.failedAt || !d.ports.length ||
+        scan.profiles?.some(p => !p.controller) || d.connectionIds?.some(id => !scan.profiles?.some(p => p.id === id && p.controller))) {
+      unknown = true
+    }
+    for (const port of d.ports) {
+      if (scan?.failedAt || !scan?.collectedAt || port.observed?.collectedAt !== scan.collectedAt) unknown = true
+      else if (port.observed.linkStatus === 'LINK_UP') expected++
+      else if (port.observed.linkStatus !== 'LINK_DOWN') unknown = true
+    }
+    for (const p of pendingArrayPorts(d)) {
+      if (p.linkStatus === 'LINK_UP') expected++
+      else if (p.linkStatus !== 'LINK_DOWN') unknown = true
+    }
+  }
+  return { expected, unknown }
+}
+
 async function receivers(ctx, arrays, owner) {
   const groups = []
   for (const [i, d] of arrays.entries()) {
     const scan = d.discovery
     if (!scan?.collectedAt || scan.failedAt) continue
-    const ready = d.ports.filter(p => p.observed?.collectedAt === scan.collectedAt &&
-      p.link === 'up' && p.observed.nic && p.observed.linkStatus === 'LINK_UP')
-    const profiles = scan.profiles.filter(p => p.controller && ready.some(t => t.observed.slotPort[0] === p.controller))
+    const ready = d.ports.filter(p => ctx.policy[d.id + '/' + p.id]?.allowed)
+    const profiles = (scan.profiles || []).filter(p => p.controller && ready.some(t => t.observed.slotPort[0] === p.controller))
     if (!profiles.length) continue
     const saved = await selectedArrays(profiles.map(({ id, ip }) => ({ id, ip })), ctx.environments)
     for (const env of saved) {
       const ctrl = profiles.find(p => p.id === env.id).controller
-      const label = d.name + ' ' + ctrl + ' 控'
+      const label = '阵列 ' + (i + 1) + ' · ' + ctrl + ' 控'
       const ports = ready.filter(p => p.observed.slotPort[0] === ctrl)
       ctx.locks.push(...ctx.liveVerification.acquireLocks(env, owner, '直连接线探测'))
       const alias = endpointAlias(env.id, 'array')
@@ -86,30 +111,43 @@ async function receivers(ctx, arrays, owner) {
         inventory = parsePorts(current)
       } catch { throw changed() }
       const { nics, masters, physical } = arrayNicInventory(ctrl, inventory, await exec(arrayNicsCommand))
-      const targets = ports.map(({ id, observed }) => {
-        const p = inventory.find(item => item.slotPort === observed.slotPort)
-        if (!p || p.link !== 'up' || p.portId !== observed.portId || nics.get(p.slotPort) !== observed.nic) throw changed()
-        if (ctx.mixed) {
-          const master = masters.get(observed.nic)
-          const current = physicalMac(physical.get(observed.nic))
-          const listed = physicalMac(p.mac)
-          if ((master || '') !== (observed.bond || '') || (!master && current && listed && current !== listed)) throw changed()
-          const mac = listed || current
-          if (mac && !master) {
-            if (observed.mac && physicalMac(observed.mac) !== mac) throw changed()
-            // This is a private copy. Index live NIC addresses for both
-            // table reads even on firmware without a MAC in sysshowport.
-            observed.mac = mac
-          }
-        }
-        return { b: { deviceId: d.id, portId: id }, nic: observed.nic }
-      })
+      const mgmt_ips = [...(env.array.protected?.mgmt_ips || []), ...scan.profiles.map(p => p.ip)]
+      const access = livePortAccess(await exec(managementCommand),
+        { ...env.array, protected: { ...env.array.protected, mgmt_ips } })
+      const targets = []
       const controller = (arrays.length > 1 ? '阵列 ' + (i + 1) + ' · ' : '') + ctrl + ' 控'
+      const details = { arrayIndex: i + 1, controller: ctrl }
+      for (const port of ports) {
+        const { id, observed } = port
+        const p = inventory.find(item => item.slotPort === observed.slotPort)
+        if (!p || p.link !== 'up' || p.portId !== observed.portId || nics.get(p.slotPort) !== observed.nic ||
+            !physical.has(observed.nic) || masters.has(observed.nic)) throw changed()
+        const current = physicalMac(physical.get(observed.nic))
+        const listed = physicalMac(p.mac)
+        if (current && listed && current !== listed) throw changed()
+        const mac = listed || current
+        if (observed.mac && physicalMac(observed.mac) !== mac) throw changed()
+        if (mac) observed.mac = mac
+        const portIndex = d.ports.indexOf(port) + 1
+        const check = access(observed)
+        if (!check.allowed) {
+          ctx.progress?.('prepare', controller + ' · 端口 ' + portIndex + ' · ' + check.reason,
+            undefined, undefined, undefined, undefined, { ...details, portIndex, code: 'skipped' })
+          continue
+        }
+        targets.push({ b: { deviceId: d.id, portId: id }, nic: observed.nic, portIndex })
+      }
+      // A currently online socket missing from the preceding scan also
+      // limits what can be inferred from the remaining receivers.
+      for (const p of inventory) {
+        if (p.controller === ctrl && p.link === 'up' &&
+            !d.ports.some(item => item.observed?.slotPort === p.slotPort && item.observed?.collectedAt === scan.collectedAt &&
+              item.observed.linkStatus === 'LINK_UP')) ctx.scope.unknown = true
+      }
       ctx.progress?.('prepare', controller + ' · 已核对 ' + targets.length + ' 个在线物理口')
-      groups.push({ client, exec, label, controller, targets, cmd: counterCommand(targets.map(p => p.nic)) })
+      if (targets.length) groups.push({ client, exec, label, controller, details, targets, cmd: counterCommand(targets.map(p => p.nic)) })
     }
   }
-  if (!groups.length) throw failure('没有已映射且在线的阵列物理口，请重新采集阵列并核对网卡名。', 409)
   return groups
 }
 
@@ -189,13 +227,16 @@ export function reconcileMixed(devices, before, after, measurements, progress, s
 }
 
 export async function probeDirect({ input, liveVerification, environments, profiles, ssh, signal = new AbortController().signal, progress }) {
-  const { revision, deviceIds, hostId, portIds, method = 'counter' } = input
+  const { revision, deviceIds, hostId, portIds, method = 'counter', automatic, policyRevisions } = input
+  if (automatic !== undefined && (automatic !== true || method !== 'tcpdump')) {
+    throw failure('自动探测仅允许标记帧，计数须手动选择。', 400)
+  }
   if (method !== 'tcpdump' && method !== 'counter') throw failure('请选择有效的直连探测方式。', 400)
   const ids = list => Array.isArray(list) && list.length && list.length === new Set(list).size && list.every(v => typeof v === 'string')
   if (!ids(deviceIds) || !ids(portIds)) throw failure('请选择直连物理口。', 400)
   const snapshot = await liveVerification.topology.read()
   if (snapshot.revision !== revision) throw failure('设备库已变化，请重新读取组网。', 409)
-  const devices = structuredClone(snapshot.devices.filter(d => deviceIds.includes(d.id)))
+  const devices = structuredClone(deviceIds.map(id => snapshot.devices.find(d => d.id === id)).filter(Boolean))
   const server = devices.find(d => d.kind === 'host' && d.id === hostId)
   const arrays = devices.filter(d => d.kind === 'array')
   const mixed = devices.some(d => d.kind === 'switch')
@@ -203,12 +244,56 @@ export async function probeDirect({ input, liveVerification, environments, profi
       (mixed ? input.mixed !== true || method !== 'tcpdump' : input.mixed !== undefined)) {
     throw failure('请选择主机与阵列，含交换机时必须使用混合组网双标记探测。', 400)
   }
-  const eligible = findTopologyPeers(devices).filter(r => r.a.deviceId === hostId && r.canProbe)
-  if (portIds.some(id => !eligible.some(r => r.a.portId === id))) throw failure('请选择未识别且在线的主机物理口。', 409)
-  const ctx = { liveVerification, environments, profiles, devices, mixed, ssh, signal, progress, sessions: [], locks: [] }
-  return withHostSession({ ...ctx, profile: server.hostDiscovery.profile }, '直连接线探测', async (alias, host, owner) => {
+  if (devices.some(d => d.kind === 'switch' && d.connectionIds && !d.connectionIds.includes(d.switchDiscovery?.profile?.id))) {
+    throw failure('交换机采集来源与绑定不一致，请重新采集。', 409)
+  }
+  const requested = portIds.map(id => hostId + '/' + id)
+  if ((automatic || policyRevisions !== undefined) && (!policyRevisions || typeof policyRevisions !== 'object' ||
+      Array.isArray(policyRevisions) || Object.keys(policyRevisions).length !== requested.length ||
+      !requested.every(key => typeof policyRevisions[key] === 'string'))) {
+    throw failure('请明确选择本次允许探测的主机端口，并重新核对探测范围。', 400)
+  }
+  const records = await environments.list()
+  const policy = probePolicy({ ...snapshot, devices }, records)
+  const eligible = findTopologyPeers(devices).filter(r => r.a.deviceId === hostId && r.canProbe && r.status !== 'conflict')
+  for (const key of requested) {
+    if (!policy[key]?.allowed) throw failure(policy[key]?.reason || '请选择未识别且在线的主机物理口。', 409)
+    if (policyRevisions && policyRevisions[key] !== policy[key].revision) {
+      throw failure('网口身份、设备连接或允许测试范围已变化，请重新确认。', 409)
+    }
+    if (!eligible.some(r => socketKey(r.a) === key)) throw failure('请选择未识别且在线的主机物理口。', 409)
+  }
+  const scope = receiverScope(arrays)
+  function noReceivers() {
+    progress?.('prepare', '0 个可监听口，已停止探测', undefined, undefined, undefined, undefined,
+      { code: 'coverage', expected: scope.expected, listening: 0 })
+    throw failure('没有已映射且可用的阵列物理口，请核对登录控制器、管理路径和网卡映射。', 409)
+  }
+  if (!arrays.some(d => d.ports.some(p => policy[d.id + '/' + p.id]?.allowed))) noReceivers()
+  // Revalidation must use the server's current inventory and settings, not
+  // the private receiver copy enriched with live MAC observations.
+  async function current() {
+    signal.throwIfAborted()
+    const [now, list] = await Promise.all([liveVerification.topology.read(), environments.list()])
+    signal.throwIfAborted()
+    if (now.revision !== revision) throw failure('组网在探测期间已变化，请重新读取。', 409)
+    const refreshed = probePolicy({ ...now, devices: now.devices.filter(d => deviceIds.includes(d.id)) }, list)
+    if (Object.keys(policy).some(k => policy[k].revision !== refreshed[k]?.revision || policy[k].allowed !== refreshed[k].allowed)) {
+      throw failure('设备身份或探测范围已变化，请重新确认。', 409)
+    }
+  }
+  const ctx = { liveVerification, environments, profiles, devices, mixed, ssh, signal, progress, policy, scope, sessions: [], locks: [] }
+  const profile = server.hostDiscovery.profile
+  return withHostSession({ ...ctx, profile }, '直连接线探测', async (alias, host, owner) => {
     try {
+      await current()
       const groups = await receivers(ctx, arrays, owner)
+      if (!groups.length) noReceivers()
+      const available = groups.reduce((sum, group) => sum + group.targets.length, 0)
+      const complete = !scope.unknown && available === scope.expected
+      const coverage = { expected: scope.expected, listening: 0, complete }
+      const { exec } = await openSession(ctx, alias, host, '主机')
+      const access = livePortAccess(await exec(managementCommand), records.find(e => e.id === profile.id).host)
       if (mixed) progress?.('baseline', '发包前核对交换机邻居和动态 MAC 表', 0, 1)
       const before = mixed && await readSwitchEvidence(ctx, 'before')
       if (mixed) progress?.('baseline', '发包前交换机记录已核对', 1, 1)
@@ -218,52 +303,64 @@ export async function probeDirect({ input, liveVerification, environments, profi
         const sourceIndex = i + 1
         const port = server.ports.find(p => p.id === portId)
         const a = { deviceId: hostId, portId }
-        const decision = mixed && evaluateSwitchEvidence(before, before, server, port)
-        if (mixed && !decision.clear) {
-          skipped.set(portId, { a, method: 'tcpdump', reason: decision.reason || '发包前交换机证据不足',
+        const check = access(port.hostObserved)
+        const decision = check.allowed && mixed ? evaluateSwitchEvidence(before, before, server, port) : check
+        if (!check.allowed || (mixed && !decision.clear)) {
+          skipped.set(portId, { a, method, reason: decision.reason || '发包前交换机证据不足',
             ...(decision.observedSwitch && { observedSwitch: decision.observedSwitch }) })
           progress?.('prepare', '主机口 ' + sourceIndex + ' · 跳过发包 · ' + decision.reason,
-            undefined, undefined, undefined, sourceIndex)
+            undefined, undefined, undefined, sourceIndex, { code: 'skipped' })
         } else sources.push({ a, nic: port.hostObserved, sourceIndex })
       }
       if (!sources.length) {
-        progress?.('cleanup', '全部端口已跳过，未上传工具', undefined, undefined, 'not-started')
-        return { cleanup: 'not-started', measurements: [...skipped.values()] }
+        if (method === 'tcpdump') progress?.('cleanup', '全部端口已跳过，未上传工具', undefined, undefined, 'not-started')
+        return { cleanup: 'not-started', measurements: [...skipped.values()], coverage: { ...coverage, complete: false } }
       }
-      const { exec } = await openSession(ctx, alias, host, server.name)
       async function transmit(nic, count, tag, active, nearTag) {
+        await current()
         const reply = await exec(sendCommand(nic, count, tag, nearTag), true, active)
         if (reply.trim() !== 'PANGEA_SENT ' + count) throw failure('主机未确认本轮发包，已停止。')
       }
+      function finish(rows, cleanup) {
+        const measured = new Map(rows.map(r => [r.a.portId, r]))
+        const measurements = portIds.map(id => skipped.get(id) || measured.get(id))
+          .map(row => coverage.complete ? row : { ...row, incomplete: true })
+        return { measurements, coverage, ...(cleanup && { cleanup }) }
+      }
       if (method === 'tcpdump') {
-        const result = await captureLinks({ groups, sources, signal, progress, mixed,
+        const result = await captureLinks({ groups, sources, signal, progress, mixed, coverage, beforeUpload: current,
           send: (nic, tag, active, nearTag) => transmit(nic, 3, tag, active, nearTag) })
-        if (!mixed) return result
         try {
-          const after = await readSwitchEvidence(ctx, 'after')
-          signal.throwIfAborted()
-          if ((await liveVerification.topology.read()).revision !== revision) {
-            throw failure('组网在探测期间已变化，请重新读取。', 409)
-          }
-          const rows = reconcileMixed(devices, before, after, result.measurements, progress, sources)
-          const measured = new Map(rows.map(r => [r.a.portId, r]))
-          return { cleanup: result.cleanup, measurements: portIds.map(id => skipped.get(id) || measured.get(id)) }
+          const after = mixed && await readSwitchEvidence(ctx, 'after')
+          await current()
+          const rows = mixed ? reconcileMixed(devices, before, after, result.measurements, progress, sources) : result.measurements
+          return finish(rows, result.cleanup)
         } catch (e) {
-          const why = e.statusCode ? e.message : '交换机复查未完成。'
+          const why = e.statusCode ? e.message : '设备复查未完成。'
           throw Object.assign(failure(why + ' 临时工具已清理，未采用本轮结果。', e.statusCode || 502),
             { probeCleanup: '临时工具已清理' })
         }
       }
       const measurements = []
+      coverage.listening = available
       for (const { a, nic, sourceIndex } of sources) {
         signal.throwIfAborted()
-        const report = message => progress?.('match', '主机口 ' + sourceIndex + ' · ' + message,
-          measurements.length, sources.length, undefined, sourceIndex)
+        const report = (message, detail) => progress?.('match', '主机口 ' + sourceIndex + ' · ' + message,
+          measurements.length, sources.length, undefined, sourceIndex, detail)
         report('读取双端物理计数')
-        const read = () => counters(exec, nic.name, groups)
+        const read = async () => {
+          const result = await counters(exec, nic.name, groups)
+          const readable = result.rx.filter(t => t.reading?.rx).length
+          coverage.listening = Math.min(coverage.listening, readable)
+          if (readable < available) coverage.complete = false
+          return result
+        }
+        let sent = false
         const send = async count => {
+          report('准备发送 ' + count + ' 帧', { code: 'sending' })
           await transmit(nic, count)
-          report('已发送 ' + count + ' 帧，核对计数增量')
+          sent = true
+          report('已发送 ' + count + ' 帧，核对计数增量', { code: 'sent', frames: count })
         }
         try {
           const result = await measurePort({ read, send, signal })
@@ -272,11 +369,16 @@ export async function probeDirect({ input, liveVerification, environments, profi
           if (!e.skipPort) throw e
           measurements.push({ a, reason: e.message })
         }
-        report(measurements.at(-1).b ? '两轮计数一致' : '未确认唯一对端')
+        const last = measurements.at(-1)
+        if (last.b) report('两轮计数一致', { code: 'unique', hitPorts: 1 })
+        else report(last.reason || '未确认唯一对端', !sent ? { code: 'skipped' } : undefined)
       }
-      return { measurements }
+      await current()
+      return finish(measurements)
     } finally {
-      for (const s of ctx.sessions) s.close()
+      for (const session of ctx.sessions) {
+        try { session.close() } catch { /* continue closing the other pinned sessions */ }
+      }
       liveVerification.releaseLocks(ctx.locks, owner)
     }
   })

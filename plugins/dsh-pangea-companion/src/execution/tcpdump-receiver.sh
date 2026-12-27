@@ -26,10 +26,10 @@ pipes=
 
 cleanup() {
     rc=$?
+    trap '' HUP INT TERM PIPE
     # Some shells deliver TERM while read still has an empty IFS.
     IFS=' '
     trap - EXIT
-    trap '' HUP INT TERM PIPE
     # Only our own children. Early EOF can arrive before the reader and writer
     # finish opening their FIFO or installing signal handlers. No data is
     # committed on this path, so neither child needs a graceful drain.
@@ -74,11 +74,14 @@ for cmd in sha256sum head mkfifo chmod rm rmdir tr; do command -v "$cmd" >/dev/n
 trap '' PIPE HUP INT TERM
 mkdir "$dir" || exit 50
 trap cleanup EXIT
-trap 'exit 54' HUP INT TERM
+# timeout can signal both the shell and its process group. Ignore the
+# second TERM before entering the EXIT trap so cleanup cannot be cut short.
+trap 'trap "" HUP INT TERM; exit 54' HUP INT TERM
 printf 'UPLOAD\n' || exit 54
 timeout 25 head -c "$size" >"$tool" || exit 51
 actual=$(sha256sum "$tool") || exit 51
 [ "${actual%% *}" = "$hash" ] && chmod 700 "$tool" || exit 51
+printf 'UPLOADED\n' || exit 54
 
 for nic do
     pipe=$dir/rx-$nic
@@ -91,7 +94,7 @@ for nic do
     readers="$readers $!"
     "$tool" $no_promisc -Q in -t -nn -l --immediate-mode -s 30 -x -i "$nic" "$filter" >"$pipe" 2>&1 </dev/null &
     listeners="$listeners $!"
-    trap 'exit 54' HUP INT TERM
+    trap 'trap "" HUP INT TERM; exit 54' HUP INT TERM
     [ "$interrupted" = no ] || exit 54
 done
 read -r request && [ "$request" = FINISH ] || exit 54

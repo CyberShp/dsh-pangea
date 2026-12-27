@@ -506,7 +506,7 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
       const isSwitch = input?.action === 'collect_switch'
       if (probe || host || isSwitch || input?.action === 'collect_dorado') {
         const role = host ? '主机' : isSwitch ? '交换机' : '阵列'
-        const keys = probe ? ['action', 'revision', 'deviceIds', 'hostId', 'portIds', 'method', 'mixed'] : identify ? ['action', 'profile', 'nic', 'bdf', 'seconds'] : ['action', host || isSwitch ? 'profile' : 'profiles']
+        const keys = probe ? ['action', 'revision', 'deviceIds', 'hostId', 'portIds', 'method', 'mixed', 'automatic', 'policyRevisions'] : identify ? ['action', 'profile', 'nic', 'bdf', 'seconds'] : ['action', host || isSwitch ? 'profile' : 'profiles']
         if (!identify) keys.push('progressId')
         if (!identify && !probe) keys.push('connectionDrafts')
         if (Object.keys(input).some(k => !keys.includes(k))) {

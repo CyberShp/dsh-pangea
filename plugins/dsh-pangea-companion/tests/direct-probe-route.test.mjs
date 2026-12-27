@@ -10,12 +10,13 @@ import { endpointAlias } from '../src/execution/environment.js'
 import { arrayNicsCommand } from '../src/execution/array-nics.js'
 import { counterCommand } from '../src/execution/port-counters.js'
 import { sendCommand } from '../src/execution/direct-probe.js'
+import { managementCommand, probePolicy } from '../src/execution/direct-probe-policy.js'
 
 const collectedAt = '2026-12-26T06:00:00.000Z'
 const input = { action: 'probe_direct', revision: 8, deviceIds: ['h', 'd'], hostId: 'h', portIds: ['p0', 'p1'] }
 const profiles = ['H', 'A', 'B'].map((id, i) => ({ id, ip: '192.0.2.' + (i + 1) }))
 const nics = [0, 1].map(i => ({
-  name: 'ens2f' + i, bdf: '0000:03:00.' + i, kind: 'physical', link: 'up', collectedAt, bond: 'bond4',
+  name: 'ens2f' + i, bdf: '0000:03:00.' + i, kind: 'physical', link: 'up', collectedAt,
 }))
 const host = {
   id: 'h', name: 'Linux', kind: 'host', hostDiscovery: { collectedAt, profile: profiles[0] },
@@ -55,6 +56,7 @@ async function lab(t, configure) {
         channel.write = bytes => {
           state.uploaded.push([id, bytes.readUInt16LE(18)])
           if (state.fault === 'disconnect' && id === 'B') return client.emit('close')
+          channel.emit('data', 'UPLOADED\n')
           if (state.fault === 'denied' && id === 'B') return channel.emit('data', 'ERROR eth5\n')
           channel.emit('data', 'READY eth')
           channel.emit('data', '5\n')
@@ -77,25 +79,31 @@ async function lab(t, configure) {
       assert.equal(await opts.session.getClient(), client)
       assert.equal(name, alias(id))
       assert.equal(opts.guard, true)
+      if (command === managementCommand) {
+        const route = state.management?.[id] || 'mgmt0'
+        const ports = id === 'H' ? ['ens2f0', 'ens2f1', 'ens2f2'] : ['eth5']
+        return reply(['PROBE_ROUTE 192.0.2.200 dev ' + route, 'PROBE_SSH ' + profiles.find(p => p.id === id).ip,
+          ...ports.map((name, i) => 'PROBE_PHY ' + name + ' 02:00:00:00:00:0' + i), 'PROBE_END'].join('\n'))
+      }
       if (id === 'H') {
         for (const [i, nic] of nics.entries()) {
           const tag = /bytes[.]fromhex\('([0-9a-f]{32})'\)/.exec(command)?.[1]
           if (tag && command === sendCommand(nic, 3, tag)) {
-            assert.equal(state.channels.size, 2)
+            assert.equal(state.channels.size, state.receivers || 2)
             assert.equal(tag.slice(-8), i === 0 ? '00000001' : '00000002')
             state.sends.push([nic.name, tag])
             await state.onSend?.(opts.signal)
             if (state.fault === 'send') return { success: false, exit_code: 46 }
             if (state.fault === 'timeout') return { timed_out: true }
             const payload = ('HIT eth5 ' + tag + '\n').repeat(3)
-            if (state.fault !== 'nohit') state.channels.get(i ? 'A' : 'B').emit('data', payload)
+            if (state.fault !== 'nohit') state.channels.get(state.hit || (i ? 'A' : 'B'))?.emit('data', payload)
             if (state.fault === 'ambiguous') state.channels.get(i ? 'B' : 'A').emit('data', payload)
             return reply('PANGEA_SENT 3')
           }
           if (command === counterCommand([nic.name])) return stats(nic.name, 'tx', count[nic.name])
           for (const n of [7, 13]) if (command === sendCommand(nic, n)) {
             assert.equal(Object.keys(live.getLocks()).length, 3)
-            assert.match(command, new RegExp("python3 - '" + nic.name + "' 'bond4' '" + nic.bdf + "' " + n + " <<"))
+            assert.match(command, new RegExp("python3 - '" + nic.name + "' '' '" + nic.bdf + "' " + n + " <<"))
             if (state.fault === 'management' && i === 0) return { success: false, exit_code: 44 }
             state.sends.push([nic.name, n])
             if (state.fault === 'send') return { success: false, exit_code: 46 }
@@ -129,7 +137,7 @@ async function lab(t, configure) {
       assert.fail('Unexpected fixture request ' + name + ' ' + command.slice(0, 64))
     },
   }
-  const switchProfiles = configure?.({ topology, ssh, state })
+  const switchProfiles = configure?.({ topology, ssh, state, endpoints })
   const live = new LiveVerificationService({ environments, topology, ssh })
   const api = createServer((req, res) => environmentRouteHandler(req, res, environments, ssh, live, switchProfiles))
   api.listen(0, '127.0.0.1')
@@ -146,7 +154,7 @@ async function lab(t, configure) {
     assert.deepEqual([...state.opened].sort(), [...state.closed].sort())
     return data
   }
-  return { state, post, origin, live }
+  return { state, post, origin, live, endpoints }
 }
 
 test('直连路由按控制器复核网卡，以两轮计数核对跨控制器交叉接线，释放三个会话及锁', async t => {
@@ -218,7 +226,7 @@ test('混合探测保留原始请求序号，预检跳过、收到双标记、�
         'display lldp neighbor': 'No LLDP neighbor',
         'display mac-address dynamic': '0200-0000-0002 100/- 25GE1/0/1 dynamic\nTotal items displayed = 1',
       }[command])
-      if (id !== 'H') return exec(name, command, timeout, opts)
+      if (id !== 'H' || command === managementCommand) return exec(name, command, timeout, opts)
       const tags = [...command.matchAll(/bytes[.]fromhex\('([0-9a-f]{32})'\)/g)].map(match => match[1])
       assert.equal(tags.length, 2)
       if (command === sendCommand(server.ports[0].hostObserved, 3, ...tags)) return { success: false, exit_code: 44 }
@@ -238,8 +246,8 @@ test('混合探测保留原始请求序号，预检跳过、收到双标记、�
   assert.match(measurements[2].reason, /管理/)
   const indexed = progress.events.filter(e => e.sourceIndex !== undefined)
   assert.deepEqual(indexed.map(e => [e.stage, e.sourceIndex]), [
-    ['prepare', 1], ['match', 2], ['match', 2], ['match', 2], ['match', 3], ['match', 3],
-    ['verify', 2], ['verify', 3],
+    ['prepare', 1], ['match', 2], ['match', 2], ['match', 2], ['match', 2],
+    ['match', 3], ['match', 3], ['match', 2], ['verify', 2], ['verify', 3],
   ])
   for (const event of indexed) assert.ok(event.message.includes('主机口 ' + event.sourceIndex))
   assert.equal(indexed.at(-1).total, 2)
@@ -379,5 +387,107 @@ test('无标记、同一标记命中多控都不产生接线建议', async t => 
       assert.equal(m.b, undefined)
       assert.match(m.reason, fault === 'nohit' ? /未收到/ : /多个阵列口/)
     }
+  }
+})
+
+function automatic(data, endpoints, portIds = ['p0']) {
+  const policy = probePolicy(data, endpoints)
+  return { method: 'tcpdump', automatic: true, portIds, progressId: randomUUID(),
+    policyRevisions: Object.fromEntries(portIds.map(id => ['h/' + id, policy['h/' + id].revision])) }
+}
+
+test('自动模式仅按指定主机口和本轮许可发三帧，不需要业务 IP，回执独立确认每控和实际口', async t => {
+  const { state, post, endpoints } = await lab(t)
+  endpoints[0].host.test_resources = { data_nics: ['ens2f0'] }
+  const selected = automatic(snapshot, endpoints)
+  for (const override of [
+    { automatic: 'true' }, { automatic: false }, { method: 'counter' },
+    { policyRevisions: undefined }, { policyRevisions: { ...selected.policyRevisions, 'h/p1': 'extra' } },
+    { portIds: [] }, { portIds: ['p0', 'p1'] },
+  ]) await post({ ...selected, ...override, progressId: randomUUID() }, 400)
+  await post({ ...selected, progressId: randomUUID(), policyRevisions: { 'h/p0': 'old' } }, 409)
+  await post(automatic(snapshot, endpoints, ['p1']), 409)
+  assert.equal(state.opened.length, 0)
+  const { measurements, coverage, progress } = await post(selected)
+  assert.deepEqual(coverage, { expected: 2, listening: 2, complete: true })
+  assert.deepEqual(state.sends.map(([name]) => name), ['ens2f0'])
+  assert.equal(measurements.length, 1)
+  assert.equal(measurements[0].hits, 3)
+  const receipts = code => progress.events.filter(e => e.code === code)
+  for (const code of ['uploading', 'uploaded', 'listening', 'cleaned']) {
+    assert.deepEqual(receipts(code).map(e => e.controller).sort(), ['A', 'B'])
+  }
+  assert.deepEqual(receipts('listening').map(e => e.portIndex), [1, 2])
+  assert.deepEqual(receipts('sent').map(e => [e.sourceIndex, e.frames]), [[1, 3]])
+  assert.deepEqual(receipts('hit').map(e => [e.arrayIndex, e.controller, e.portIndex, e.sourceIndex]), [[1, 'B', 2, 1]])
+  assert.equal(receipts('unique')[0].hitPorts, 1)
+  assert.ok(progress.events.every(e => Number.isInteger(e.elapsedMs) && e.elapsedMs >= 0))
+  assert.doesNotMatch(JSON.stringify(progress), /ens2f|eth5|192\.0|02:00:|UPLOADED|[a-f0-9]{24}/)
+})
+
+test('缺少所属控制器网卡名按部分覆盖处理，唯一可见命中不能自动确认，计数模式同样保留覆盖信息', async t => {
+  const data = structuredClone(snapshot)
+  delete data.devices[1].ports[0].observed.nic
+  const { state, post, endpoints } = await lab(t, ({ topology }) => {
+    topology.read = async () => structuredClone(data)
+  })
+  state.receivers = 1
+  const response = await post(automatic(data, endpoints))
+  assert.deepEqual(state.uploaded, [['B', 183]])
+  assert.deepEqual(response.coverage, { expected: 2, listening: 1, complete: false })
+  assert.equal(response.measurements[0].b.portId, 'portB')
+  assert.equal(response.measurements[0].incomplete, true)
+  assert.deepEqual(state.cleaned, ['B'])
+  data.devices[1].ports[0].observed.nic = 'eth5'
+  data.devices[1].discovery.unplaced = [{ ports: [{ slotPort: 'B2-1', linkStatus: 'LINK_UP' }] }]
+  const counters = await post({ method: 'counter', portIds: ['p0'] })
+  assert.deepEqual(counters.coverage, { expected: 3, listening: 2, complete: false })
+  assert.equal(counters.measurements[0].incomplete, true)
+  assert.deepEqual(counters.measurements[0].rounds, [7, 13])
+})
+
+test('阵列无法监听、管理路径不可区分或设备绑定失效时不上传工具，不自动改用计数', async t => {
+  const data = structuredClone(snapshot)
+  const { state, post, endpoints } = await lab(t, ({ topology }) => {
+    topology.read = async () => structuredClone(data)
+  })
+  for (const env of endpoints.slice(1)) env.array.protected = { mgmt_nics: ['eth5'] }
+  const none = await post(automatic(data, endpoints), 409)
+  assert.equal(none.progress.cleanup, 'not-started')
+  assert.ok(none.progress.events.some(e => e.code === 'coverage' && e.listening === 0))
+  assert.deepEqual(state.opened, [])
+  for (const env of endpoints.slice(1)) delete env.array.protected
+  data.devices[1].connectionIds = []
+  await post(automatic(data, endpoints), 409)
+  delete data.devices[1].connectionIds
+  state.management = { A: 'eth5', B: 'eth5' }
+  await post(automatic(data, endpoints), 409)
+  state.management = { H: 'ens2f0' }
+  const skipped = await post(automatic(data, endpoints))
+  assert.equal(skipped.cleanup, 'not-started')
+  assert.match(skipped.measurements[0].reason, /管理/)
+  assert.ok(skipped.progress.events.some(e => e.sourceIndex === 1 && e.code === 'skipped'))
+  assert.deepEqual(state.uploaded, [])
+  assert.deepEqual(state.sends, [])
+})
+
+test('探测建立后若策略或设备版本变化，禁止继续发包，仍回收所有已启动的监听', async t => {
+  for (const what of ['protected', 'revision']) {
+    const data = structuredClone(snapshot)
+    const { post, state, endpoints } = await lab(t, ({ topology, ssh, state, endpoints }) => {
+      topology.read = async () => structuredClone(data)
+      const exec = ssh.exec
+      ssh.exec = async (...args) => {
+        const result = await exec(...args)
+        if (args[1] === 'uname -sm' && what === 'protected') endpoints[0].host.protected = { mgmt_nics: ['ens2f0'] }
+        return result
+      }
+      state.onSend = () => data.revision++
+    })
+    const result = await post(automatic(data, endpoints, ['p0', 'p1']), 409)
+    assert.equal(result.measurements, undefined)
+    assert.equal(state.sends.length, what === 'protected' ? 0 : 1)
+    assert.deepEqual(state.cleaned, what === 'protected' ? [] : ['A', 'B'])
+    assert.equal(result.progress.cleanup, what === 'protected' ? 'not-started' : 'verified')
   }
 })

@@ -2,7 +2,8 @@ import { createEnvironmentProcess, observeOperation, processCss } from './enviro
 import { createTopologyStudio } from './topology-studio.js'
 import { studioCss } from './topology-studio-style.js'
 import { assessWires, endpointIndex, networkHandoff } from './topology-evidence.js'
-import { findTopologyPeers, isMixedCandidate } from './switch-peers.js'
+import { findTopologyPeers, incompleteProbe, isMixedCandidate } from './switch-peers.js'
+import { probeInventory } from './probe-inventory.js'
 import { createPeerReview } from './switch-peer-view.js'
 import { scanSwitch } from './switch-discovery.js'
 import { deskIcon } from './verification-workspace-ui.js'
@@ -27,6 +28,14 @@ function checkSnapshot(data) {
     throw new Error('未能读取手动接线数据，请检查工作台版本。')
   }
   return data
+}
+
+// A refresh may discover more NICs or change a binding. The original
+// physical identity and its permission must both survive the refresh.
+function unchangedProbeTarget(before, after, old, current) {
+  return before?.allowed && after?.allowed && before.revision && before.revision === after.revision &&
+    old?.name && old.name === current?.name &&
+    ['permanentMac', 'bdf', 'devPort', 'portName'].every(k => old[k] == null || old[k] === current[k])
 }
 
 function probeMatches(rows, hostId, portIds, method, mixed) {
@@ -322,17 +331,41 @@ export function createManualTopology(React, request) {
           const fresh = await saveDevices(next)
           saved = true
           if (automatic && !controller.signal.aborted) {
-            const members = fresh.devices.filter(d => draft.deviceIds.includes(d.id))
+            const refreshedById = new Map(fresh.devices.map(d => [d.id, d]))
+            const members = draft.deviceIds.map(id => refreshedById.get(id)).filter(Boolean)
             const observed = findTopologyPeers(members)
-            const unresolved = observed.filter(row => row.canProbe).map(row => row.a)
-            const hasArray = members.some(d => d.kind === 'array' && !d.discovery?.failedAt &&
-              d.ports.some(p => p.observed?.nic && p.observed.collectedAt === d.discovery?.collectedAt && p.link === 'up'))
+            const decisions = probeInventory(members, observed, [], mixed, fresh.probePolicy)
+            const eligible = decisions.filter(item => item.canSend)
+            const receivers = decisions.filter(item => item.canListen)
             const unavailable = members.some(d => d.kind === 'switch' && (!d.switchDiscovery?.profile || d.switchDiscovery.failedAt))
             const identified = observed.filter(row => row.status === 'matched').length
-            run.append({ stage: 'classify', message: '邻居记录定位 ' + identified + ' 条接线，剩余 ' + unresolved.length + ' 个主机口可核对' })
-            if (unavailable || !unresolved.length || !hasArray) {
-              run.finish('已识别 ' + identified + ' 条 · ' + (unavailable ? '交换机采集不完整，未发包'
-                : !hasArray ? '缺少在线阵列网卡映射，未发包' : '没有需要主动探测的独立物理口'))
+            run.append({ stage: 'classify', device: '', message: '邻居记录定位 ' + identified + ' 条接线，' +
+              eligible.length + ' 个可发包口，' + receivers.length + ' 个可监听口' })
+            const requested = new Set(automatic.ports.map(socketKey))
+            const previous = new Map(selected.filter(d => d.kind === 'host').flatMap(d =>
+              d.ports.map(p => [socketKey({ deviceId: d.id, portId: p.id }), p.hostObserved])))
+            const unresolved = []
+            if (!automatic.passiveOnly) for (const item of decisions) {
+              if (!requested.has(item.key)) continue
+              const before = snapshot.probePolicy?.[item.key]
+              const after = fresh.probePolicy?.[item.key]
+              const nic = item.device.ports.find(p => p.id === item.a.portId)?.hostObserved
+              const old = previous.get(item.key)
+              if (item.canSend && unchangedProbeTarget(before, after, old, nic)) {
+                unresolved.push(item.a)
+              } else {
+                run.append({ stage: 'classify', device: item.device.name, socket: item.key,
+                  message: item.label + ' · 未发包 · ' + (item.canSend ? '端口或许可已变化，请重新选择' : item.reason) })
+              }
+            }
+            const skip = automatic.passiveOnly || !requested.size ? '仅查邻居，未发包'
+              : unavailable ? '交换机采集不完整，未发包'
+              : !receivers.length ? '没有可监听口，请检查控制器和网卡映射，未发包'
+              : !unresolved.length ? '所选范围内没有待探测的合格物理口，未发包' : ''
+            if (skip) {
+              const message = skip + '，未上传工具'
+              run.append({ stage: 'classify', device: '', message })
+              run.finish('已识别 ' + identified + ' 条 · ' + message)
               return
             }
             probing = true
@@ -470,7 +503,6 @@ export function createManualTopology(React, request) {
       show(copyNetwork(draft, networks), '已复制设备和接线，保存后生成独立组网。')
     }
     const withSwitch = selected.some(d => d.kind === 'switch') && selected.some(d => d.kind !== 'switch')
-    const hasSwitch = bound.some(d => d.kind === 'switch')
     const hasPair = selected.some(d => d.kind === 'host') && selected.some(d => d.kind === 'array')
     const mixed = withSwitch && hasPair
     const canReview = withSwitch || hasPair
@@ -526,7 +558,7 @@ export function createManualTopology(React, request) {
       const capture = method === 'tcpdump'
       const hosts = members.filter(d => d.kind === 'host' && ports.some(p => p.deviceId === d.id))
       const run = automatic?.run || process.begin(mixed ? '混合探测' : capture ? '直连探测' : '收发计数', hosts.length)
-      if (mixed) run.phase('双标记探测', hosts.length)
+      if (mixed || automatic) run.phase(mixed ? '双标记探测' : '直连探测', hosts.length)
       let uploaded = false
       // A failed recheck must not resurrect an earlier match. Keep results
       // for other ports and publish this batch only after every host replies.
@@ -536,8 +568,14 @@ export function createManualTopology(React, request) {
       setProbeResult({ scope: batch, samples: kept })
       // A cleanup receipt can arrive after the log was closed. Attach it
       // only to this batch, even when another batch has the same scope.
+      // Both sides use the deviceIds order, independent of library order.
+      const arrays = members.filter(d => d.kind === 'array')
       const receive = event => {
-        run.append(event)
+        const array = arrays[event.arrayIndex - 1]
+        const port = array?.ports[event.portIndex - 1]
+        run.append(array ? { ...event, receiver: [array.name, event.controller && event.controller + ' 控',
+          port?.observed?.slotPort || port?.name].filter(Boolean).join(' · '),
+          ...(port && { receiverSocket: socketKey({ deviceId: array.id, portId: port.id }) }) } : event)
         if (event.stage === 'receipt') setProbeResult(prev =>
           prev?.scope === batch && prev.samples === kept ? { ...prev, receipt: event } : prev)
       }
@@ -552,7 +590,12 @@ export function createManualTopology(React, request) {
             ' · ' + portIds.length + ' 个口' + (capture ? ' · tcpdump 探测与清理中' : ' · 正在核对收发计数'))
           const result = await observeOperation(request, '/api/pangea-companion/environments', {
             method: 'POST', signal: controller.signal, body: JSON.stringify({ action: 'probe_direct', method,
-              revision, deviceIds: draft.deviceIds, hostId: d.id, portIds, ...(mixed && { mixed: true }) }),
+              revision, deviceIds: draft.deviceIds, hostId: d.id, portIds, ...(mixed && { mixed: true }),
+              ...(automatic && { automatic: true }),
+              ...(snapshot.probePolicy && { policyRevisions: Object.fromEntries(portIds.map(portId => {
+                const key = socketKey({ deviceId: d.id, portId })
+                return [key, snapshot.probePolicy[key]?.revision]
+              })) }) }),
           }, event => {
             const portId = portIds[event.sourceIndex - 1]
             if (!portId) return receive(event)
@@ -561,14 +604,16 @@ export function createManualTopology(React, request) {
               message: (port.hostObserved?.name || port.name) + ' · ' + event.message })
           })
           if (controller.signal.aborted) return
-          const skipped = mixed && result?.cleanup === 'not-started' && result.measurements?.every(row => row.reason && !row.b)
+          const skipped = result?.cleanup === 'not-started' && result.measurements?.every(row => row.reason && !row.b)
           if (capture && !skipped && result?.cleanup !== 'verified') throw new Error('远端清理待确认，未采用本轮结果。')
           if (!probeMatches(result?.measurements, d.id, portIds, method, mixed)) {
             throw new Error((mixed ? '端口或双标记回执不完整，未采用本轮结果。' : '返回的主机端口或探测方式不符，未采用本轮结果。') +
               (skipped ? '未上传工具。' : capture ? '临时工具已清理。' : ''))
           }
           if (capture && !skipped) uploaded = true
-          next.push(...result.measurements)
+          const missingCoverage = automatic && !mixed && !result.coverage
+          next.push(...result.measurements.map(row => missingCoverage || incompleteProbe(row, result.coverage)
+            ? { ...row, incomplete: true } : row))
         }
         const results = findTopologyPeers(members, draft.links, next)
         const summary = mixed ? '已复核 ' + ports.length + ' 个主机口' : '已复核 ' + ports.length + ' 个物理口'
@@ -592,9 +637,6 @@ export function createManualTopology(React, request) {
       }
     }
     const suggested = peers.filter(p => p.status === 'matched' || p.status === 'candidate').length
-    const scanLabel = hasSwitch ? (bound.length > 1 ? '采集设备' : '采集交换机') : bound.some(d => d.kind === 'host')
-      ? bound.some(d => d.kind === 'array') ? '采集主机和阵列' : '采集主机信息'
-      : '采集卡件和端口'
     const pool = () => h('aside', { className: 'mt-pool', 'aria-label': '选择组网设备' },
       h('header', null, h('strong', null, '设备库'), h('span', null, '已选 ' + selected.length + ' / ' + devices.length)),
       devices.length > 5 && h('input', { type: 'search', 'aria-label': '筛选组网设备', placeholder: '名称、型号或地址',
@@ -631,8 +673,8 @@ export function createManualTopology(React, request) {
       onChange: e => changeNetwork(networks.find(n => n.id === e.target.value)) },
       !draft.id && h('option', { value: '' }, '新组网'),
       networks.map(n => h('option', { key: n.id, value: n.id }, n.name)))
-    const collect = bound.length > 0 && btn(scanLabel, () => refreshDevices(bound), {
-      glyph: 'refresh', disabled: busy || deviceDirty, title: deviceDirty ? '请先保存或取消正在编辑的设备' : '刷新已绑定的 ' + bound.length + ' 台设备',
+    const collect = bound.length > 0 && btn('刷新设备', () => refreshDevices(bound), {
+      glyph: 'refresh', disabled: busy || deviceDirty, title: deviceDirty ? '请先保存或取消正在编辑的设备' : '仅读取已绑定的 ' + bound.length + ' 台设备，不上传工具、不发测试帧',
     })
     const heading = () => h('div', { className: 'ts-head' },
       h('div', null, switcher, h('small', null, selected.length + ' 台设备　·　' + draft.links.length + ' 条接线' +
@@ -642,7 +684,7 @@ export function createManualTopology(React, request) {
         btn('编辑接线', () => { setEditing(true); setFold(false) }, { glyph: 'pen' }),
         changed && history.length > 0 && btn('撤销', undo, { glyph: 'undo' }),
         collect,
-        canReview && btn(mixed ? '自动发现拓扑' : withSwitch ? '复核接线' : '直连探测', () => openReview(),
+        canReview && btn('自动发现拓扑', () => openReview(),
           { glyph: 'link', className: changed ? '' : 'mt-primary', title: '核对邻居记录、候选对端和接线冲突' }),
         changed && btn('保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary' })))
     return h('div', { className: 'mt-shell', 'data-testid': 'manual-topology' },
@@ -686,8 +728,8 @@ export function createManualTopology(React, request) {
             h('div', { className: 'mt-actions' },
               draft.id && draft.links.length > 0 && btn('查看拓扑', restoreView, { glyph: 'topology' }),
               collect,
-              canReview && btn('识别接线' + (suggested ? ' · ' + suggested : ''), () => openReview(),
-                { 'aria-label': '识别接线', glyph: 'link', className: suggested ? 'mt-detect' : '', title: '查看 LLDP 邻居、MAC 候选和接线冲突' }),
+              canReview && btn('自动发现拓扑' + (suggested ? ' · ' + suggested : ''), () => openReview(),
+                { 'aria-label': '自动发现拓扑', glyph: 'link', className: suggested ? 'mt-detect' : '', title: '查看 LLDP 邻居、MAC 候选和接线冲突' }),
               btn('保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary', disabled: busy || !changed }),
               h('details', { className: 'mt-more',
                 onKeyDown: e => { if (e.key === 'Escape') e.currentTarget.open = false },
@@ -706,11 +748,11 @@ export function createManualTopology(React, request) {
               h('label', { key }, label, h('textarea', { 'aria-label': label, disabled: busy, rows: 3, maxLength: 16384, value: draft[key] || '',
                 onChange: e => { setPending(null); setDraft({ ...draft, [key]: e.target.value }) } }))))),
           review && visible && building && canReview && h(PeerReview, {
-            key: mixed ? generation : generation + '/' + snapshot.revision, revision: snapshot.revision,
+            key: generation + '/' + draft.id, revision: snapshot.revision, probePolicy: snapshot.probePolicy,
             desktopVersion: snapshot.desktopVersion, onLocate: d => { setReview(false); editDeviceInLibrary(d) },
             devices: selected, rows: peers, links: draft.links, busy, dirty: deviceDirty,
             onProbe: probePorts, probe, progressView: progress, log: process.log, targetPort, mixed,
-            onDiscover: mixed && bound.length ? () => refreshDevices(bound, true) : null,
+            onDiscover: bound.length ? options => refreshDevices(bound, options) : null,
             onRefresh: bound.length ? () => refreshDevices(bound) : null, onClose: () => setReview(false),
             onApply: added => edit({ links: [...draft.links, ...added] }, '已添加 ' + added.length + ' 条接线 · 保存组网后生效'),
           }),
@@ -722,7 +764,7 @@ export function createManualTopology(React, request) {
               if (onVerify(networkHandoff(draft, snapshot.revision, index)) === false) setError('无法打开真机核验页面。')
             } : null, renderLocate: (device, port) => lights.renderLocate(device, port, busy) }) :
           selected.length < 2 ? choose() : h(Board, { key: draft.id, devices: selected, links: draft.links, changes, suggestions: peers,
-            note: note || (suggested ? { suggestion: true, message: '发现 ' + suggested + ' 条待核对接线', status: '虚线框标出未录入的端口，点击「' + (mixed ? '自动发现拓扑' : withSwitch ? '复核接线' : '直连探测') + '」查看' } : ''),
+            note: note || (suggested ? { suggestion: true, message: '发现 ' + suggested + ' 条待核对接线', status: '虚线框标出未录入的端口，点击「自动发现拓扑」查看' } : ''),
             renderLocate: (device, port) => lights.renderLocate(device, port, busy),
             onChange: (links, message) => edit({ links }, message), onRemoveDevice: toggleDevice, onUndo: undo, canUndo: !!history.length,
             busy, visible: visible && building })),

@@ -43,11 +43,12 @@ async function topology(t) {
   return new ManualTopologyStore(path.join(dir, 'devices.json'))
 }
 
-test('无交换机和 LLDP，按各物理口的已有邻居识别交叉接线，保存后保持一一对应', async t => {
+test('无交换机和 LLDP，按各物理口的已有邻居列出交叉接线候选，保存后保持一一对应', async t => {
   const db = await topology(t)
   const data = await db.save({ devices: crossed(), networks: [], revision: 0 })
   const links = findDirectPeers(data.devices)
-  assert.deepEqual(links.map(r => r.status), ['matched', 'matched'])
+  assert.deepEqual(links.map(r => r.status), ['candidate', 'candidate'])
+  assert.ok(links.every(row => row.canProbe))
   assert.deepEqual(selectedWires(links, new Set(), []), [])
   assert.deepEqual(links.map(r => r.b.portId), data.devices[1].ports.map(p => p.id).reverse())
   const plan = { id: 'direct', name: '交叉', deviceIds: ['h', 'd'], links: all(links) }
@@ -159,9 +160,9 @@ test('主机 LACP 成员标识重复，即便阵列两个不同端口分别反�
   assert.deepEqual(all(rows), [])
 })
 
-test('直连唯一 MAC 可确认，有交换机仅作候选，阵列聚合成员即使 MAC 独有也不单凭 MAC 确认', () => {
+test('直连唯一 MAC 和交换机动态学习仅作候选，阵列聚合成员即使 MAC 独有也不单凭 MAC 确认', () => {
   const [host, array] = crossed()
-  assert.deepEqual(findDirectPeers([host, array]).map(r => r.status), ['matched', 'matched'])
+  assert.deepEqual(findDirectPeers([host, array]).map(r => r.status), ['candidate', 'candidate'])
   const sw = {
     id: 's', kind: 'switch', name: 'CE', switchDiscovery: { collectedAt },
     ports: [{ id: 'sw1', name: '25GE1/0/1', link: 'up', switchObserved: { collectedAt, link: 'up', macs: [mac(1)] } }],
@@ -171,7 +172,7 @@ test('直连唯一 MAC 可确认，有交换机仅作候选，阵列聚合成员
   assert.equal(row.status, 'candidate')
   assert.equal(row.b.portId, array.ports[1].id)
   array.ports[1].observed.bond = 'bond3'
-  assert.deepEqual(findDirectPeers([host, array]).map(r => r.status), ['unresolved', 'matched'])
+  assert.deepEqual(findDirectPeers([host, array]).map(r => r.status), ['unresolved', 'candidate'])
 })
 
 test('二层探测只补充无被动证据的端口，必须两轮命中同一有效阵列网口，不覆盖原有接线', () => {
@@ -182,6 +183,11 @@ test('二层探测只补充无被动证据的端口，必须两轮命中同一�
   const rows = (rounds, links = []) => findDirectPeers(devices, links, [{ a, b, rounds }])
   assert.match(rows([7, 13])[0].evidence, /LACP/)
   delete host.ports[0].hostObserved.lacp
+  assert.ok(!rows([7, 13])[0].canProbe, '聚合成员不单独发包')
+  delete host.ports[0].hostObserved.bond
+  delete host.ports[0].hostObserved.neighborMac
+  delete array.ports[1].observed.bond
+  delete array.ports[1].observed.lacp
   const missing = rows([7])[0]
   assert.equal(missing.canProbe, true)
   assert.equal(missing.status, 'unresolved')
@@ -202,12 +208,25 @@ test('二层探测只补充无被动证据的端口，必须两轮命中同一�
 test('标记帧只接受有效命中，不用计数结果代替，不覆盖已接线或矛盾记录', () => {
   const devices = bonded()
   const [host, array] = devices
-  for (const port of host.ports) delete port.hostObserved.lacp
+  for (const port of host.ports) {
+    delete port.hostObserved.lacp
+    delete port.hostObserved.bond
+    delete port.hostObserved.neighborMac
+  }
+  delete array.ports[1].observed.bond
+  delete array.ports[1].observed.lacp
   const a = { deviceId: host.id, portId: host.ports[0].id }
   const b = { deviceId: array.id, portId: array.ports[1].id }
   const sample = { a, b, method: 'tcpdump', hits: 1 }
   const rows = (patch, links = []) => findDirectPeers(devices, links, [{ ...sample, ...patch }])
   assert.equal(rows()[0].status, 'matched')
+  for (const patch of [{ incomplete: true }, { coverage: { expected: 2, listening: 1, complete: true } }]) {
+    const partial = rows(patch)[0]
+    assert.equal(partial.status, 'candidate')
+    assert.equal(partial.incomplete, true)
+    assert.match(partial.reason, /监听范围不完整/)
+  }
+  assert.equal(rows({ cleanup: 'unconfirmed' })[0].status, 'unresolved')
   assert.match(rows({ hits: 3 })[0].evidence, /tcpdump.*3 个标记帧/)
   for (const hits of [undefined, 0, -1, 1.5, 4, '3']) {
     assert.equal(rows({ hits, rounds: [7, 13] })[0].status, 'unresolved')
@@ -220,6 +239,31 @@ test('标记帧只接受有效命中，不用计数结果代替，不覆盖已�
   assert.deepEqual(all(findDirectPeers(devices, [], [sample, { ...sample, a: other }])), [])
   array.ports[1].link = 'down'
   assert.equal(rows()[0].status, 'conflict')
+})
+
+test('ARP 唯一命中后仍允许复测，标记帧优先，零命中时不复用旧邻居建议', () => {
+  const devices = crossed()
+  const [host, array] = devices
+  const [hint] = findDirectPeers(devices)
+  assert.equal(hint.status, 'candidate')
+  assert.equal(hint.canProbe, true)
+  const [saved] = findDirectPeers(devices, [{ a: hint.a, b: hint.b }])
+  assert.equal(saved.status, 'existing')
+  assert.equal(saved.confirmed, false)
+  for (const p of array.ports) p.observed.nic = p.name
+  const sample = { a: hint.a, b: hint.b, method: 'tcpdump', hits: 3 }
+  const [verified] = findDirectPeers(devices, [], [sample])
+  assert.equal(verified.status, 'matched')
+  assert.equal(verified.source, 'tcpdump')
+  const [empty] = findDirectPeers(devices, [], [{ ...sample, hits: 0, reason: '本轮零命中' }])
+  assert.equal(empty.status, 'unresolved')
+  assert.equal(empty.b, undefined)
+  assert.equal(empty.reason, '本轮零命中')
+  host.ports[0].hostObserved.lldpNeighbor = { systemName: 'Dorado', portId: 'other' }
+  const [unknown] = findDirectPeers(devices, [], [sample])
+  assert.equal(unknown.status, 'unresolved')
+  assert.match(unknown.reason, /已收到 LLDP，未定位/)
+  assert.ok(!unknown.canProbe)
 })
 
 async function review(t, run) {
@@ -268,7 +312,7 @@ async function review(t, run) {
   })
   const select = index => click(find('.sp-row input[aria-label^="探测 主机' + index + '"]'))
   await act(async () => root.render(React.createElement(View, { pane: 'networks', visible: true })))
-  await click('识别接线')
+  await click('自动发现拓扑')
   await click('逐口探测')
   await run({ click, button, find, state, calls, select })
 }
@@ -277,10 +321,10 @@ test('逐口探测默认标记帧并等清理确认，复测失败撤销旧匹�
   review(t, async ({ click, button, find, state, calls, select }) => {
     assert.equal(find('input[value="tcpdump"]').checked, true)
     assert.match(find('.sp-tip').textContent, /临时上传.*不保存报文.*删除工具/)
-    assert.equal(button('确认直连并探测').disabled, true)
+    assert.equal(button('开始探测').disabled, true)
     await select(0)
     assert.equal(calls.length, 0)
-    await click('确认直连并探测')
+    await click('开始探测')
     assert.equal(calls.length, 1)
     assert.equal(calls[0].action, 'probe_direct')
     assert.equal(calls[0].method, 'tcpdump')
@@ -291,7 +335,7 @@ test('逐口探测默认标记帧并等清理确认，复测失败撤销旧匹�
     await click('逐口探测')
     await select(0)
     state.reply = () => { throw new Error('等待超时，临时工具已清理。') }
-    await click('确认直连并探测')
+    await click('开始探测')
     assert.equal(find('.sp-msg').textContent, '等待超时，临时工具已清理。')
     await click('返回')
     assert.equal(find('.sp-row[data-state=matched]'), null)
@@ -302,7 +346,7 @@ test('逐口探测默认标记帧并等清理确认，复测失败撤销旧匹�
     await click(find('input[value="counter"]'))
     assert.match(find('.sp-tip').textContent, /不上传工具/)
     state.reply = null
-    await click('确认直连并探测')
+    await click('开始探测')
     assert.equal(calls.at(-1).method, 'counter')
     assert.match(find('.sp-row[data-state=matched]').textContent, /7 \+ 13/)
     assert.equal(find('.sp-clean'), null)
@@ -313,7 +357,7 @@ test('多主机不采纳缺少清理回执的部分结果，断线和取消不�
     await select(0)
     await select(1)
     state.reply = (reply, input) => input.hostId === 'h1' ? { measurements: reply.measurements } : reply
-    await click('确认直连并探测')
+    await click('开始探测')
     assert.deepEqual(calls.map(r => r.hostId), ['h0', 'h1'])
     assert.match(find('.sp-msg').textContent, /远端清理待确认/)
     await click('返回')
@@ -322,11 +366,11 @@ test('多主机不采纳缺少清理回执的部分结果，断线和取消不�
     await click('逐口探测')
     await select(0)
     state.reply = () => { throw new Error('连接已断开') }
-    await click('确认直连并探测')
+    await click('开始探测')
     assert.match(find('.sp-msg').textContent, /连接已断开.*远端清理待确认/)
     state.reply = (reply, input, signal) => new Promise(resolve =>
       signal.addEventListener('abort', () => resolve(reply), { once: true }))
-    await click('确认直连并探测')
+    await click('开始探测')
     assert.equal(find('input[value="counter"]').disabled, true)
     await click('停止探测')
     assert.match(find('.sp-msg').textContent, /已请求停止.*待确认/)
@@ -338,16 +382,16 @@ test('工具未上传、返回错误主机或模式与未命中标记帧分别�
   review(t, async ({ click, button, find, state, select }) => {
     await select(0)
     state.reply = () => { throw new Error('架构不支持。未上传工具') }
-    await click('确认直连并探测')
+    await click('开始探测')
     assert.equal(find('.sp-msg').textContent, '架构不支持。未上传工具')
     for (const change of [{ method: 'counter', rounds: [7, 13] }, { a: { deviceId: 'h1', portId: 'p1' } }]) {
       state.reply = result => ({ ...result, measurements: [{ ...result.measurements[0], ...change }] })
-      await click('确认直连并探测')
+      await click('开始探测')
       assert.match(find('.sp-msg').textContent, /探测方式不符.*临时工具已清理/)
     }
     state.reply = ({ measurements: [{ a, method }] }) => ({ cleanup: 'verified',
       measurements: [{ a, method, reason: '阵列未收到本轮标记帧。' }] })
-    await click('确认直连并探测')
+    await click('开始探测')
     assert.match(find('.sp-clean').textContent, /临时工具已清理/)
     assert.match(find('.sp-row[data-state=unresolved]').textContent, /阵列未收到本轮标记帧/)
     assert.equal(button('加入组网草稿').disabled, true)

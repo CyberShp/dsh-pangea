@@ -99,7 +99,7 @@ test('前端拒绝计数、旧版单标记、不完整或互相矛盾的混合�
   }
 })
 
-test('混合组网下 ARP 只说明二层可达，纯直连组网保留原有识别行为', () => {
+test('混合组网下 ARP 只说明二层可达，纯直连也只列可复测的候选', () => {
   const { host, array, discover, assess } = lab()
   host.ports[0].hostObserved.neighborMac = array.ports[0].observed.mac
   const row = from(discover(), a)
@@ -107,7 +107,9 @@ test('混合组网下 ARP 只说明二层可达，纯直连组网保留原有识
   assert.equal(row.canProbe, true)
   assert.match(row.evidence, /ARP/)
   assert.equal(assess([{ a, b }])[0].state, 'wait')
-  assert.equal(from(findTopologyPeers([host, array]), a).status, 'matched')
+  const hint = from(findTopologyPeers([host, array]), a)
+  assert.equal(hint.status, 'candidate')
+  assert.equal(hint.canProbe, true)
   delete host.ports[0].hostObserved.neighborMac
   assert.equal(from(findTopologyPeers([host, array], [], [{ a, b, method: 'tcpdump', hits: 3 }]), a).status, 'matched')
 })
@@ -235,14 +237,16 @@ test('工作台拒绝旧回执，重试后的双标记候选需手动选择才�
   assert.equal(ready.querySelector('input:enabled'), null)
   await click('逐口探测')
   assert.equal(document.querySelector('.sp-graph'), null)
-  assert.equal(document.querySelector('.sp-items .sp-row[data-state=checking] input').checked, true)
-  await click('确认探测')
+  const probe = document.querySelector('.sp-items .sp-row[data-state=checking] input')
+  assert.equal(probe.checked, false)
+  await act(async () => probe.click())
+  await click('开始探测')
   assert.equal(requests[0].action, 'probe_direct')
   assert.equal(requests[0].mixed, true)
   assert.deepEqual(requests[0].portIds, ['h0'])
   assert.match(document.querySelector('.sp-msg').textContent, /未采用本轮结果/)
   assert.equal(document.querySelector('.sp-row[data-state=candidate]'), null)
-  await click('确认探测')
+  await click('开始探测')
   assert.equal(requests.length, 2)
   assert.equal(document.querySelector('.sp-graph button[data-socket="h/h0"]').dataset.state, 'candidate')
   const existing = await inspect(sw1)

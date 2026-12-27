@@ -201,6 +201,7 @@ test('纯直连计数和抓包保留不同来源，清理未确认和矛盾回�
     [{ ...wires[0], rounds: [7] }, undefined, 'manual'],
     [{ ...wires[0], method: 'tcpdump', hits: 3 }, 'verified', 'tcpdump'],
     [{ ...wires[0], method: 'tcpdump', hits: 3 }, 'unconfirmed', 'manual'],
+    [{ ...wires[0], method: 'tcpdump', hits: 3, cleanup: 'unconfirmed' }, 'verified', 'manual'],
     [{ ...wires[0], method: 'tcpdump', hits: 3, reason: '不唯一' }, 'verified', 'manual'],
   ]) {
     const { store, devices } = await lab(t)
@@ -209,6 +210,21 @@ test('纯直连计数和抓包保留不同来源，清理未确认和矛盾回�
     store.recordObservation({ action: 'probe_direct', revision: saved.revision, deviceIds: direct.deviceIds },
       { cleanup, measurements: [row] })
     assert.equal(inventory(await store.save({ ...saved, networks: [direct] }))[0].source, expected)
+  }
+})
+
+test('未覆盖所有接收口的唯一标记命中只记录为候选，不能随保存升级', async t => {
+  for (const incomplete of [false, true]) {
+    const { store, devices } = await lab(t)
+    const direct = { ...network, deviceIds: ['h', 'd'], links: [wires[0]] }
+    const saved = await store.save({ revision: 0, devices: devices(), networks: [] })
+    store.recordObservation({ action: 'probe_direct', revision: saved.revision, deviceIds: direct.deviceIds }, {
+      cleanup: 'verified', measurements: [{ ...wires[0], method: 'tcpdump', hits: 3, incomplete }],
+      ...(!incomplete && { coverage: { complete: false, expected: 2, listening: 1 } }),
+    })
+    const [record] = inventory(await store.save({ ...saved, networks: [direct] }))
+    assert.equal(record.source, 'tcpdump')
+    assert.equal(record.strength, 'candidate')
   }
 })
 

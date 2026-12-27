@@ -73,12 +73,16 @@ async function mount(t, reply, fixture = sample()) {
   const root = createRoot(document.body.appendChild(document.createElement('div')))
   t.after(async () => { await act(async () => root.unmount()); await window.happyDOM.close() })
   const { devices, network } = fixture
-  const state = { revision: 5, devices, networks: [network] }
+  const state = { revision: 5, devices, networks: [network], probePolicy: Object.fromEntries(
+    devices.flatMap(d => d.ports.map(p => [d.id + '/' + p.id, { allowed: true, preselected: false, revision: 'v1' }]))) }
   const handoffs = []
   const Component = createManualTopology(React, async (url, options) => {
     const data = options.body && JSON.parse(options.body)
     if (url.endsWith('/manual-topology')) {
-      if (data) Object.assign(state, data, { revision: state.revision + 1 })
+      if (data) {
+        Object.assign(state, data, { revision: state.revision + 1 })
+        fixture.afterRefresh?.(state)
+      }
       return structuredClone(state)
     }
     return reply(data, options.signal)
@@ -120,9 +124,11 @@ test('已接线的直连口允许复核，清理后显示识别差异，改接�
   await click('逐口探测')
   assert.equal(find('.sp-row input').checked, true)
   assert.equal(calls.length, 0)
-  await click('确认直连并探测')
+  await click('开始探测')
   assert.equal(calls[0].method, 'tcpdump')
   assert.deepEqual(calls[0].portIds, ['eth0'])
+  assert.deepEqual(calls[0].policyRevisions, { 'h/eth0': 'v1' })
+  assert.equal(calls[0].automatic, undefined)
   assert.match(find('.ep-stages').textContent, /上传工具 1\/1.*清理回执 1\/1/)
   await click('关闭')
   assert.match(find('.ts-dock').textContent, /接线不符.*IOM0.P1/)
@@ -152,11 +158,11 @@ test('中断设备采集释放忙状态，可立即重试，失败仍记录在�
     return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted'))))
   })
   if (!ui) return
-  await ui.click('采集主机和阵列')
+  await ui.click('刷新设备')
   await ui.click('停止采集')
-  assert.equal(ui.button('采集主机和阵列').disabled, false)
+  assert.equal(ui.button('刷新设备').disabled, false)
   assert.equal(ui.state.revision, 5)
-  await ui.click('采集主机和阵列')
+  await ui.click('刷新设备')
   assert.equal(ui.state.revision, 6)
   assert.ok(ui.state.devices.every(d => d.ports.every(p => p.link === 'unknown')))
   assert.match(ui.find('.ep-log').textContent, /SSH unavailable/)
@@ -175,7 +181,7 @@ test('先关执行记录再收到清理回执，只更新原探测，不复用�
   await ui.click('重新复核')
   await ui.click('逐口探测')
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  await ui.click('确认直连并探测')
+  await ui.click('开始探测')
   await ui.click('停止探测')
   assert.match(ui.find('.sp-msg').textContent, /待确认/)
   await ui.click('关闭执行记录')
@@ -226,6 +232,8 @@ async function mixedStudio(t, fault, stream) {
   }, fixture)
   if (!ui) return
   await ui.click('自动发现拓扑')
+  const { act } = await import('react')
+  await act(async () => ui.find('[data-testid=discover-all]').click())
   if (stream) t.mock.timers.enable({ apis: ['setTimeout'] })
   await ui.click('开始自动发现')
   return { ...ui, calls, original: network.links }
@@ -238,6 +246,8 @@ test('混合组网自动发现只探测剩余物理口，双标记、交换机�
   assert.deepEqual(calls.map(c => c.action), ['collect_host', 'collect_dorado', 'collect_switch', 'probe_direct'])
   assert.deepEqual(calls.at(-1).portIds, ['eth0', 'eth1', 'eth3'])
   assert.equal(calls.at(-1).mixed, true)
+  assert.equal(calls.at(-1).automatic, true)
+  assert.deepEqual(calls.at(-1).policyRevisions, { 'h/eth0': 'v1', 'h/eth1': 'v1', 'h/eth3': 'v1' })
   assert.equal(calls.at(-1).method, 'tcpdump')
   assert.equal(calls.at(-1).revision, 6)
   assert.deepEqual(calls.at(-1).deviceIds, ['h', 'd', 's'])
@@ -359,8 +369,9 @@ test('交换机采集失败后保留原线、标记失败、禁止自动发包',
   assert.ok(ui.state.devices.find(d => d.kind === 'switch').switchDiscovery.failedAt)
   assert.deepEqual(ui.state.networks[0].links, ui.original)
   assert.match(ui.find('.ep-log').textContent, /交换机采集不完整.*未发包/)
-  assert.equal(ui.button('逐口探测').disabled, true)
-  assert.match(ui.find('.sp-probe').textContent, /没有可发包/)
+  await ui.click('逐口探测')
+  assert.equal(ui.button('开始探测').disabled, true)
+  assert.match(ui.find('.sp-tip').textContent, /没有可发包/)
 })
 
 test('混合探测收到不完整的旧回执时整批不采用，保留独立邻居证据', async t => {
@@ -387,12 +398,88 @@ for (const mapped of [false, true]) test('直连邻居未命中仍列出全部�
   ports[2].observed.linkStatus = ''
   const ui = await mount(t, async () => assert.fail('查看条件不能发起探测'), fixture)
   if (!ui) return
-  await ui.click('直连探测')
+  await ui.click('自动发现拓扑')
   assert.equal(document.querySelectorAll('.sp-inventory .sp-port').length, 4)
   assert.match(ui.find('.sp-inventory').textContent, /DOWN.*未知/)
   assert.match(ui.find('.sp-probe').textContent, new RegExp(Number(mapped) + ' 个可监听口'))
-  assert.equal(ui.button('逐口探测').disabled, !mapped)
+  assert.equal(ui.button('逐口探测').disabled, false)
   assert.equal(ui.button('复制脱敏诊断').disabled, false)
-  if (mapped) await ui.click('逐口探测')
-  else assert.match(ui.find('.sp-inventory').textContent, /未匹配网卡名/)
+  await ui.click('逐口探测')
+  assert.equal(ui.button('开始探测').disabled, true)
+  if (!mapped) assert.match(ui.find('.sp-inventory').textContent, /未匹配网卡名/)
+})
+
+async function directStudio(t, mode) {
+  const fixture = sample()
+  const { host, array, network, a, b } = fixture
+  network.links = []
+  const first = host.ports[0].hostObserved
+  Object.assign(first, { neighborMac: '02:aa:bb:cc:dd:ee', permanentMac: '02:00:00:00:00:01' })
+  const frame = doradoDevice('5000-v6-nvme')
+  array.model = frame.model
+  array.slots = frame.slots.map(s => s.name === 'A.IOM0' ? array.slots[0] : s)
+  if (mode === 'policy') fixture.afterRefresh = state => { state.probePolicy['h/eth0'].revision = 'v2' }
+  const calls = []
+  const collectedAt = '2026-12-26T08:00:00.000Z'
+  const ui = await mount(t, async data => {
+    calls.push(data)
+    if (data.action === 'collect_host') return { collectedAt, interfaces: [
+      { ...first, name: mode === 'rename' ? 'renamed' : 'eth0' },
+      { name: 'eth9', link: 'up', kind: 'physical', ips: [], permanentMac: '02:00:00:00:00:09' },
+    ] }
+    if (data.action === 'collect_dorado') return { collectedAt, reports: [{ controller: 'A', profileId: 'd',
+      ports: array.ports.map((p, i) => ({ ...p.observed, controller: 'A', boardId: 0, index: i, portId: '0x0' + i,
+        ...(mode === 'unmapped' && { nic: undefined }) })) }] }
+    if (data.action !== 'probe_direct') throw new Error('unexpected action')
+    return { cleanup: 'verified', measurements: [{ a, b, method: 'tcpdump', hits: 3 }],
+      progress: { events: [{ seq: 1, stage: 'listen', code: 'listening', arrayIndex: 1, controller: 'A',
+        portIndex: 1, done: 1, total: 3, at: collectedAt, message: '物理口监听就绪' }] },
+      ...(mode !== 'missing' && { coverage: { expected: 3, listening: mode === 'partial' ? 2 : 3, complete: mode !== 'partial' } }) }
+  }, fixture)
+  if (!ui) return
+  if (mode === 'refresh') await ui.click('刷新设备')
+  else {
+    await ui.click('自动发现拓扑')
+    const { act } = await import('react')
+    const permit = ui.find('[data-testid=discover-port][data-device-id=h][data-port-id=eth0]')
+    assert.equal(permit?.checked, false)
+    if (mode !== 'none') await act(async () => permit.click())
+    if (mode === 'passive') await act(async () => ui.find('[data-testid=discover-passive]').click())
+    await ui.click('开始自动发现')
+  }
+  assert.deepEqual(ui.state.networks[0].links, [])
+  assert.equal(ui.state.revision, 6)
+  return { ...ui, calls }
+}
+
+for (const [mode, label] of [['refresh', '仅刷新设备'], ['passive', '指定仅查邻居'], ['none', '未授权测试口'],
+  ['rename', '同一物理口更名'], ['policy', '保护设置已改变'], ['unmapped', '无可监听网卡']]) {
+  test('纯直连 · ' + label + '，只采集，不上传工具、不发包', async t => {
+    const ui = await directStudio(t, mode)
+    if (!ui) return
+    assert.deepEqual(ui.calls.map(c => c.action), ['collect_host', 'collect_dorado'])
+    if (mode !== 'refresh') assert.match(ui.find('.ep-log').textContent, /未上传工具/)
+    if (mode === 'rename' || mode === 'policy') {
+      await ui.click('执行明细')
+      assert.match(ui.find('.ep-log').textContent, /许可已变化/)
+    }
+    if (mode === 'unmapped') assert.match(ui.find('.ep-log').textContent, /没有可监听口/)
+  })
+}
+
+for (const mode of ['complete', 'partial', 'missing']) test('纯直连无业务 IP、邻居 MAC 未匹配，只测已勾选口 · ' + mode, async t => {
+  const ui = await directStudio(t, mode)
+  if (!ui) return
+  assert.deepEqual(ui.calls.map(c => c.action), ['collect_host', 'collect_dorado', 'probe_direct'])
+  const probe = ui.calls.at(-1)
+  assert.deepEqual(probe.portIds, ['eth0'])
+  assert.deepEqual(probe.policyRevisions, { 'h/eth0': 'v1' })
+  assert.equal(probe.revision, 6)
+  assert.equal(probe.method, 'tcpdump')
+  assert.equal(probe.automatic, true)
+  assert.equal(probe.mixed, undefined)
+  assert.equal(ui.find('.sp-row input')?.checked, mode === 'complete')
+  if (mode !== 'complete') assert.match(ui.find('.sp-items').textContent, /监听范围不完整/)
+  await ui.click('执行明细')
+  assert.match(ui.find('.ep-list').textContent, /D · A 控 · A0-0.*监听就绪/)
 })

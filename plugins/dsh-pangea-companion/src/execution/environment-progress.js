@@ -5,6 +5,7 @@ const stores = new WeakMap()
 const maxTickets = 64
 const maxEvents = 160
 const retention = 90_000
+const probeCodes = new Set(['coverage', 'uploading', 'uploaded', 'listening', 'sending', 'sent', 'hit', 'skipped', 'cleaned', 'unconfirmed', 'zero', 'multiple', 'unique'])
 
 function validate(id) {
   if (typeof id !== 'string' || !/^(?:[a-f\d]{32}|[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12})$/i.test(id)) {
@@ -34,9 +35,17 @@ export function beginEnvironmentProgress(store, id) {
   }
   const item = { state: 'running', events: [], seq: 0 }
   entries.set(id, item)
-  function send(stage, message, done, total, cleanup, sourceIndex) {
+  const started = performance.now()
+  function send(stage, message, done, total, cleanup, sourceIndex, details) {
     if (item.state !== 'running') return
-    const event = { seq: ++item.seq, at: new Date().toISOString(), stage, message }
+    const event = { seq: ++item.seq, at: new Date().toISOString(), elapsedMs: Math.floor(performance.now() - started), stage, message }
+    if (probeCodes.has(details?.code)) {
+      event.code = details.code
+      if (['A', 'B', 'C', 'D'].includes(details.controller)) event.controller = details.controller
+      for (const key of ['arrayIndex', 'portIndex', 'frames', 'expected', 'listening', 'hitPorts']) {
+        if (Number.isSafeInteger(details[key]) && details[key] >= 0) event[key] = details[key]
+      }
+    }
     if (total > 0) Object.assign(event, { done, total })
     if (cleanup) item.cleanup = event.cleanup = cleanup
     if (Number.isSafeInteger(sourceIndex) && sourceIndex > 0) event.sourceIndex = sourceIndex

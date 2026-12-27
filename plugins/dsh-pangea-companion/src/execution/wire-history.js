@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { mergeDorado } from '../dorado-discovery.js'
 import { mergeHost } from '../host-discovery.js'
 import { mergeSwitch } from '../switch-discovery.js'
-import { findTopologyPeers, isMixedCandidate } from '../switch-peers.js'
+import { findTopologyPeers, incompleteProbe, isMixedCandidate } from '../switch-peers.js'
 import { socketKey, wireHistoryKey } from '../manual-wiring.js'
 
 const methods = {
@@ -67,7 +67,7 @@ function passiveRows(devices, trusted) {
     if (!firstAt || !secondAt) continue
     const first = ports.get(socketKey(row.a)), second = ports.get(socketKey(row.b))
     const lldp = first.switchObserved?.neighbors.length || second.hostObserved?.lldpNeighbor || first.hostObserved?.lldpNeighbor
-    const source = lldp ? 'lldp' : first.switchObserved ? 'mac' : first.hostObserved?.lacp ? 'lacp' : 'arp'
+    const source = row.source || (lldp ? 'lldp' : first.switchObserved ? 'mac' : first.hostObserved?.lacp ? 'lacp' : 'arp')
     const strength = row.status === 'matched' && source !== 'arp' ? 'observed' : 'candidate'
     const reverse = second.hostObserved?.lldpNeighbor && !first.switchObserved?.neighbors.length
     const checked_at = source === 'lacp' ? [firstAt, secondAt].sort()[0] : reverse ? secondAt : firstAt
@@ -94,6 +94,7 @@ export class WireHistory {
       const key = group + ':' + socketKey(row.a)
       this.#probes.delete(key)
       const capture = row.method === 'tcpdump'
+      if (capture && row.cleanup !== undefined && row.cleanup !== result.cleanup) continue
       const learned = input.mixed && capture && row.observedSwitch && row.reason && !row.b &&
         ['verified', 'not-started'].includes(result.cleanup)
       const valid = input.mixed ? isMixedCandidate(row) : capture
@@ -101,7 +102,7 @@ export class WireHistory {
         : (row.method ?? 'counter') === 'counter' && isDeepStrictEqual(row.rounds, [7, 13])
       if (!learned && (!row.b || row.reason || !valid || (capture && result.cleanup !== 'verified'))) continue
       const source = learned ? 'mac' : input.mixed ? 'dual_marker' : capture ? 'tcpdump' : 'counter'
-      const strength = input.mixed ? 'candidate' : 'observed'
+      const strength = input.mixed || incompleteProbe(row, result.coverage) ? 'candidate' : 'observed'
       remember(this.#probes, key, { group, revision: input.revision, pair: pair({ a: row.a, b: row.b || row.observedSwitch }),
         evidence: { source, strength, checked_at } }, 4096)
     }

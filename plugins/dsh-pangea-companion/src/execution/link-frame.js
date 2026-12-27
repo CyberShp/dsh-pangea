@@ -27,7 +27,7 @@ export function sendCommand(nic, count, tag, nearTag) {
   }
   // A mixed network may reuse an interface name. Compare the selected
   // port's current (not permanent or parent) MAC with the actual sender.
-  const expected = mixed ? physicalMac(nic.currentMac).replaceAll(':', '') : ''
+  const expected = physicalMac(nic.currentMac).replaceAll(':', '')
   return `command -v python3 >/dev/null 2>&1 || exit 127
 python3 - '${name}' '${bond}' '${bdf}' ${count} <<'PANGEA_FRAME'
 import os, socket, subprocess, sys
@@ -52,13 +52,13 @@ if actual and (root / actual / 'bonding' / 'mode').read_text().split()[-1] != '4
     sys.exit(43)
 # Never send through the current SSH path, including a VLAN over a bond.
 client = os.environ.get('SSH_CONNECTION', '').split()
-if not client:
+if len(client) != 4:
     sys.exit(44)
 try:
     route = subprocess.check_output(['ip', '-o', 'route', 'get', client[0]]).decode().split()
 except (OSError, subprocess.CalledProcessError):
     sys.exit(44)
-if 'dev' not in route:
+if 'dev' not in route or route[-1] == 'dev':
     sys.exit(44)
 pending, seen = [route[route.index('dev') + 1]], set()
 while pending:
@@ -74,9 +74,9 @@ except (OSError, ValueError):
     sys.exit(42)` : "src = bytes.fromhex((port / 'address').read_text().strip().replace(':', ''))"}
 if len(src) != 6 or not any(src) or src[0] & 1:
     sys.exit(42)
-${mixed ? `if src.hex() != '${expected}':
-    sys.exit(42)
-frames = [(bytes([255])*6, bytes.fromhex('${tag}')),
+${mixed || expected ? `if src.hex() != '${expected}':
+    sys.exit(42)` : ''}
+${mixed ? `frames = [(bytes([255])*6, bytes.fromhex('${tag}')),
           (bytes.fromhex('0180c200000e'), bytes.fromhex('${nearTag}'))]`
     : `frame = (bytes([255])*6 + src + bytes([136,181]) + ${tagged ? "bytes.fromhex('" + tag + "')" : "b'PANGEA-LINK'"}).ljust(60, bytes(1))`}
 try:

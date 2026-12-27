@@ -62,7 +62,7 @@ const conflict = (reason, evidence) => ({ status: 'conflict', reason, evidence }
 
 // A chassis ID identifies the box, never the socket. Its MAC can be that of
 // a completely different adapter on the same machine.
-function lldp(neighbor, index) {
+function lldp(neighbor, index, direct = false) {
   const { systemName, chassisId, portId, portDescription } = neighbor
   const system = index.systems.get(text(systemName))
   const chassisMac = physicalMac(chassisId)
@@ -78,6 +78,7 @@ function lldp(neighbor, index) {
     return unresolved('邻居 MAC 关联到采集失败的设备，请重新采集', evidence)
   }
   if (owners.size > 1) return conflict('邻居设备标识不唯一，请核对系统名和机箱 ID', evidence)
+  if (direct && identity && identity.kind !== 'array') return conflict('LLDP 邻居并非所选阵列，请核对设备范围与接线', evidence)
   if (identity?.kind === 'switch') return unresolved('邻居为交换机，不能据此推断下游接线', evidence)
   if (identity?.hostDiscovery?.logical?.some(row => text(row.name) === text(portId))) {
     return unresolved('邻居通告的是逻辑接口，无法定位物理成员口', evidence)
@@ -251,33 +252,40 @@ function memberPeer(nic, index) {
   if (reverse.partnerSystem !== local.actorSystem || reverse.partnerPort !== local.actorPort) {
     return conflict('两端 LACP 记录指向不同成员口', evidence)
   }
-  return { peer, status: 'matched', evidence, reason: 'Bond4 两端系统和成员端口号互相吻合' }
+  return { peer, source: 'lacp', status: 'matched', evidence, reason: 'Bond4 两端系统和成员端口号互相吻合' }
 }
 
 function directReading(nic, index) {
   const member = memberPeer(nic, index)
   if (nic.lldpNeighbor) {
-    const result = lldp(nic.lldpNeighbor, index)
+    const result = { ...lldp(nic.lldpNeighbor, index, true), source: 'lldp' }
     if (result.peer && result.peer.device.kind !== 'array') {
-      return unresolved('收到的邻居并非所选阵列', result.evidence)
+      return { ...conflict('LLDP 邻居并非所选阵列，请核对设备范围与接线', result.evidence), source: 'lldp' }
     }
     if (member && (member.status === 'conflict' || (result.peer && result.peer !== member.peer))) {
       return conflict('LLDP 与 LACP 信息不一致，请核对端口', result.evidence)
     }
     if (member && result.status !== 'matched' && result.status !== 'conflict') return member
+    if (result.status === 'unresolved') result.reason = '已收到 LLDP，未定位对端 · ' + result.reason
     return result
   }
   if (member) return member
   if (nic.bond) return unresolved('缺少可交叉核对的 LACP 成员记录', nic.bond)
   const mac = physicalMac(nic.neighborMac)
-  if (!mac) return unresolved('可选择物理口进行直连探测', '无可用的邻居记录')
+  if (!mac) return unresolved('未收到 LLDP，可选择物理口进行直连探测', '无可用的邻居记录')
   const evidence = 'ARP / ND · MAC 尾号 ' + mac.slice(-5)
   const peers = index.addresses.get(mac)
-  if (peers?.size > 1) return unresolved('该 MAC 由多个物理口共用', evidence)
+  const missing = reason => ({ ...unresolved(reason, evidence), source: 'arp' })
+  if (peers?.size > 1) return missing('该 MAC 由多个物理口共用')
   const peer = peers && [...peers][0]
-  if (peer?.device.kind !== 'array') return unresolved('所选阵列未找到对应的物理口 MAC', evidence)
-  if (peer.bond) return unresolved('聚合地址无法区分阵列成员口', evidence)
-  return { peer, status: 'matched', evidence, reason: '直连物理口的邻居 MAC 唯一吻合' }
+  if (peer?.device.kind !== 'array') return missing('所选阵列未找到对应的物理口 MAC，可继续核对探测条件')
+  if (peer.bond) return missing('聚合地址无法区分阵列成员口')
+  return { peer, status: 'candidate', source: 'arp', evidence, reason: '邻居 MAC 唯一吻合，仅说明二层可达，请逐口探测核对直连' }
+}
+
+export function incompleteProbe(sample, coverage = sample?.coverage) {
+  return sample?.incomplete === true || (coverage != null && (coverage.complete !== true ||
+    !Number.isSafeInteger(coverage.expected) || coverage.expected < 1 || coverage.listening !== coverage.expected))
 }
 
 export function isMixedCandidate(sample) {
@@ -310,8 +318,8 @@ function directPeers(devices, links, measurements, mixed) {
         : '广播或邻居 MAC 不能确认直连，需核对双标记和交换机记录'
       result.evidence = nic.neighborMac ? 'ARP / ND · 仅说明二层可达' : '缺少直连证据'
     }
-    const available = (!mixed || mixed.ready && unique && !nic.bond && port.link === 'up') &&
-      result.status === 'unresolved' && !nic.lldpNeighbor && !!device.hostDiscovery?.profile &&
+    const available = !nic.bond && !nic.lacp && port.link === 'up' && (!mixed || mixed.ready && unique) &&
+      (result.status === 'unresolved' || result.source === 'arp') && !nic.lldpNeighbor && !!device.hostDiscovery?.profile &&
       /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(nic.name)
     const saved = used.get(socketKey(a))
     const canProbe = available && (!saved || !!mixed)
@@ -322,16 +330,23 @@ function directPeers(devices, links, measurements, mixed) {
       : capture ? Number.isInteger(sample.hits) && sample.hits >= 1 && sample.hits <= 3
       : (sample?.method ?? 'counter') === 'counter' && Array.isArray(sample?.rounds) &&
         sample.rounds.length === 2 && sample.rounds[0] === 7 && sample.rounds[1] === 13
-    if (sample?.reason) {
-      result.evidence = capture ? 'tcpdump · 标记帧' : '二层探测'
-      result.reason = sample.reason
-    } else if (valid && target?.device.kind === 'array' && target.port.observed?.nic &&
-        (!mixed || target.port.observed.linkStatus === 'LINK_UP' && !target.bond)) {
-      Object.assign(result, { peer: target, status: mixed ? 'candidate' : 'matched',
-        evidence: mixed ? 'tcpdump · 广播 3 帧 · 最近桥 3 帧' : capture ? 'tcpdump · 收到 ' + sample.hits + ' 个标记帧' : '二层探测 · 7 + 13 帧',
-        reason: mixed ? '仅此口收到双标记，交换机无记录。仍需排除透明转发' : target.port.observed.nic + (capture ? ' 唯一收到本轮标记' : ' 两轮收发增量唯一吻合') })
+    if (sample) {
+      // An inconclusive recheck cannot turn the earlier ARP hint into a wire.
+      delete result.peer
+      result.source = capture ? mixed ? 'dual_marker' : 'tcpdump' : 'counter'
+      Object.assign(result, unresolved(sample.reason || '未收到有效的端口回执，请核对监听范围后复测', capture ? 'tcpdump · 标记帧' : '二层探测'))
+      if (incompleteProbe(sample)) result.incomplete = true
     }
-    if (!mixed && saved && !result.peer && result.status === 'unresolved' && !nic.lldpNeighbor) {
+    if (sample?.cleanup && sample.cleanup !== 'verified' && capture) {
+      result.reason = '清理未确认，未采用本轮结果'
+    } else if (!sample?.reason && valid && target?.device.kind === 'array' && target.port.observed?.nic && !target.bond &&
+        !target.port.observed.lacp && target.port.observed.linkStatus === 'LINK_UP') {
+      Object.assign(result, { peer: target, status: mixed || result.incomplete ? 'candidate' : 'matched',
+        evidence: mixed ? 'tcpdump · 广播 3 帧 · 最近桥 3 帧' : capture ? 'tcpdump · 收到 ' + sample.hits + ' 个标记帧' : '二层探测 · 7 + 13 帧',
+        reason: result.incomplete ? '监听范围不完整，仅有一个可见命中，请补齐接收端后复测'
+          : mixed ? '仅此口收到双标记，交换机无记录。仍需排除透明转发' : target.port.observed.nic + (capture ? ' 唯一收到本轮标记' : ' 两轮收发增量唯一吻合') })
+    }
+    if (!mixed && saved && !sample && !result.peer && result.status === 'unresolved' && !nic.lldpNeighbor) {
       rows.push({ a, b: saved, status: 'existing', evidence: '已记录接线', reason: '缺少新的邻居记录，保留原接线' })
       continue
     }
@@ -355,6 +370,7 @@ function directPeers(devices, links, measurements, mixed) {
     add(claims, socketKey(row.b), row)
   }
   checkClaims(claims, links, null)
+  for (const row of rows) if (row.status === 'conflict') delete row.canProbe
   return rows
 }
 
@@ -412,9 +428,11 @@ function checkClaims(claims, links, direct) {
       const source = socketKey(row.a)
       if (sources && !sources.has(source)) {
         Object.assign(row, conflict('LLDP 指向其他交换机端口', row.evidence))
-      } else if (sources?.size > 1 || (group.size > 1 && !(direct && confirmed.length === 1 && confirmed[0] === row))) {
+      } else if (sources?.size > 1 || (group.size > 1 && !(confirmed.length === 1 && confirmed[0] === row &&
+          (direct || [...group].every(other => other === row || other.source === 'arp'))))) {
         Object.assign(row, conflict(direct ? '多个交换机端口指向同一物理口' : '多个主机口指向同一阵列口', row.evidence))
       } else if (saved.get(source) === key) {
+        if (row.status === 'candidate') row.confirmed = false
         row.reason = row.status === 'matched' ? '与已有接线一致' : '与已有接线相符，仍需核对直连关系'
         row.status = 'existing'
       } else if (saved.has(source) || saved.has(key)) {
@@ -438,7 +456,7 @@ export function findTopologyPeers(devices, links = [], measurements = []) {
   const used = new Set(via.map(r => socketKey(r.a)))
   for (const sample of measurements || []) {
     const ref = sample.observedSwitch
-    if (!ref || !sample.reason || !ready) continue
+    if (!ref || !sample.reason || !ready || (sample.cleanup && !['verified', 'not-started'].includes(sample.cleanup))) continue
     const sw = switches.find(d => d.id === ref.deviceId)
     const p = sw?.ports.find(p => p.id === ref.portId)
     if (!p || p.link !== 'up' || used.has(socketKey(ref))) continue

@@ -13005,7 +13005,7 @@ window.__ModuleLoader__.load({
 
     // A chassis ID identifies the box, never the socket. Its MAC can be that of
     // a completely different adapter on the same machine.
-    function lldp(neighbor, index) {
+    function lldp(neighbor, index, direct = false) {
       const { systemName, chassisId, portId, portDescription } = neighbor
       const system = index.systems.get(text(systemName))
       const chassisMac = physicalMac(chassisId)
@@ -13021,6 +13021,7 @@ window.__ModuleLoader__.load({
         return unresolved('邻居 MAC 关联到采集失败的设备，请重新采集', evidence)
       }
       if (owners.size > 1) return conflict('邻居设备标识不唯一，请核对系统名和机箱 ID', evidence)
+      if (direct && identity && identity.kind !== 'array') return conflict('LLDP 邻居并非所选阵列，请核对设备范围与接线', evidence)
       if (identity?.kind === 'switch') return unresolved('邻居为交换机，不能据此推断下游接线', evidence)
       if (identity?.hostDiscovery?.logical?.some(row => text(row.name) === text(portId))) {
         return unresolved('邻居通告的是逻辑接口，无法定位物理成员口', evidence)
@@ -13194,33 +13195,40 @@ window.__ModuleLoader__.load({
       if (reverse.partnerSystem !== local.actorSystem || reverse.partnerPort !== local.actorPort) {
         return conflict('两端 LACP 记录指向不同成员口', evidence)
       }
-      return { peer, status: 'matched', evidence, reason: 'Bond4 两端系统和成员端口号互相吻合' }
+      return { peer, source: 'lacp', status: 'matched', evidence, reason: 'Bond4 两端系统和成员端口号互相吻合' }
     }
 
     function directReading(nic, index) {
       const member = memberPeer(nic, index)
       if (nic.lldpNeighbor) {
-        const result = lldp(nic.lldpNeighbor, index)
+        const result = { ...lldp(nic.lldpNeighbor, index, true), source: 'lldp' }
         if (result.peer && result.peer.device.kind !== 'array') {
-          return unresolved('收到的邻居并非所选阵列', result.evidence)
+          return { ...conflict('LLDP 邻居并非所选阵列，请核对设备范围与接线', result.evidence), source: 'lldp' }
         }
         if (member && (member.status === 'conflict' || (result.peer && result.peer !== member.peer))) {
           return conflict('LLDP 与 LACP 信息不一致，请核对端口', result.evidence)
         }
         if (member && result.status !== 'matched' && result.status !== 'conflict') return member
+        if (result.status === 'unresolved') result.reason = '已收到 LLDP，未定位对端 · ' + result.reason
         return result
       }
       if (member) return member
       if (nic.bond) return unresolved('缺少可交叉核对的 LACP 成员记录', nic.bond)
       const mac = physicalMac(nic.neighborMac)
-      if (!mac) return unresolved('可选择物理口进行直连探测', '无可用的邻居记录')
+      if (!mac) return unresolved('未收到 LLDP，可选择物理口进行直连探测', '无可用的邻居记录')
       const evidence = 'ARP / ND · MAC 尾号 ' + mac.slice(-5)
       const peers = index.addresses.get(mac)
-      if (peers?.size > 1) return unresolved('该 MAC 由多个物理口共用', evidence)
+      const missing = reason => ({ ...unresolved(reason, evidence), source: 'arp' })
+      if (peers?.size > 1) return missing('该 MAC 由多个物理口共用')
       const peer = peers && [...peers][0]
-      if (peer?.device.kind !== 'array') return unresolved('所选阵列未找到对应的物理口 MAC', evidence)
-      if (peer.bond) return unresolved('聚合地址无法区分阵列成员口', evidence)
-      return { peer, status: 'matched', evidence, reason: '直连物理口的邻居 MAC 唯一吻合' }
+      if (peer?.device.kind !== 'array') return missing('所选阵列未找到对应的物理口 MAC，可继续核对探测条件')
+      if (peer.bond) return missing('聚合地址无法区分阵列成员口')
+      return { peer, status: 'candidate', source: 'arp', evidence, reason: '邻居 MAC 唯一吻合，仅说明二层可达，请逐口探测核对直连' }
+    }
+
+    function incompleteProbe(sample, coverage = sample?.coverage) {
+      return sample?.incomplete === true || (coverage != null && (coverage.complete !== true ||
+        !Number.isSafeInteger(coverage.expected) || coverage.expected < 1 || coverage.listening !== coverage.expected))
     }
 
     function isMixedCandidate(sample) {
@@ -13253,8 +13261,8 @@ window.__ModuleLoader__.load({
             : '广播或邻居 MAC 不能确认直连，需核对双标记和交换机记录'
           result.evidence = nic.neighborMac ? 'ARP / ND · 仅说明二层可达' : '缺少直连证据'
         }
-        const available = (!mixed || mixed.ready && unique && !nic.bond && port.link === 'up') &&
-          result.status === 'unresolved' && !nic.lldpNeighbor && !!device.hostDiscovery?.profile &&
+        const available = !nic.bond && !nic.lacp && port.link === 'up' && (!mixed || mixed.ready && unique) &&
+          (result.status === 'unresolved' || result.source === 'arp') && !nic.lldpNeighbor && !!device.hostDiscovery?.profile &&
           /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(nic.name)
         const saved = used.get(socketKey(a))
         const canProbe = available && (!saved || !!mixed)
@@ -13265,16 +13273,23 @@ window.__ModuleLoader__.load({
           : capture ? Number.isInteger(sample.hits) && sample.hits >= 1 && sample.hits <= 3
           : (sample?.method ?? 'counter') === 'counter' && Array.isArray(sample?.rounds) &&
             sample.rounds.length === 2 && sample.rounds[0] === 7 && sample.rounds[1] === 13
-        if (sample?.reason) {
-          result.evidence = capture ? 'tcpdump · 标记帧' : '二层探测'
-          result.reason = sample.reason
-        } else if (valid && target?.device.kind === 'array' && target.port.observed?.nic &&
-            (!mixed || target.port.observed.linkStatus === 'LINK_UP' && !target.bond)) {
-          Object.assign(result, { peer: target, status: mixed ? 'candidate' : 'matched',
-            evidence: mixed ? 'tcpdump · 广播 3 帧 · 最近桥 3 帧' : capture ? 'tcpdump · 收到 ' + sample.hits + ' 个标记帧' : '二层探测 · 7 + 13 帧',
-            reason: mixed ? '仅此口收到双标记，交换机无记录。仍需排除透明转发' : target.port.observed.nic + (capture ? ' 唯一收到本轮标记' : ' 两轮收发增量唯一吻合') })
+        if (sample) {
+          // An inconclusive recheck cannot turn the earlier ARP hint into a wire.
+          delete result.peer
+          result.source = capture ? mixed ? 'dual_marker' : 'tcpdump' : 'counter'
+          Object.assign(result, unresolved(sample.reason || '未收到有效的端口回执，请核对监听范围后复测', capture ? 'tcpdump · 标记帧' : '二层探测'))
+          if (incompleteProbe(sample)) result.incomplete = true
         }
-        if (!mixed && saved && !result.peer && result.status === 'unresolved' && !nic.lldpNeighbor) {
+        if (sample?.cleanup && sample.cleanup !== 'verified' && capture) {
+          result.reason = '清理未确认，未采用本轮结果'
+        } else if (!sample?.reason && valid && target?.device.kind === 'array' && target.port.observed?.nic && !target.bond &&
+            !target.port.observed.lacp && target.port.observed.linkStatus === 'LINK_UP') {
+          Object.assign(result, { peer: target, status: mixed || result.incomplete ? 'candidate' : 'matched',
+            evidence: mixed ? 'tcpdump · 广播 3 帧 · 最近桥 3 帧' : capture ? 'tcpdump · 收到 ' + sample.hits + ' 个标记帧' : '二层探测 · 7 + 13 帧',
+            reason: result.incomplete ? '监听范围不完整，仅有一个可见命中，请补齐接收端后复测'
+              : mixed ? '仅此口收到双标记，交换机无记录。仍需排除透明转发' : target.port.observed.nic + (capture ? ' 唯一收到本轮标记' : ' 两轮收发增量唯一吻合') })
+        }
+        if (!mixed && saved && !sample && !result.peer && result.status === 'unresolved' && !nic.lldpNeighbor) {
           rows.push({ a, b: saved, status: 'existing', evidence: '已记录接线', reason: '缺少新的邻居记录，保留原接线' })
           continue
         }
@@ -13298,6 +13313,7 @@ window.__ModuleLoader__.load({
         add(claims, socketKey(row.b), row)
       }
       checkClaims(claims, links, null)
+      for (const row of rows) if (row.status === 'conflict') delete row.canProbe
       return rows
     }
 
@@ -13355,9 +13371,11 @@ window.__ModuleLoader__.load({
           const source = socketKey(row.a)
           if (sources && !sources.has(source)) {
             Object.assign(row, conflict('LLDP 指向其他交换机端口', row.evidence))
-          } else if (sources?.size > 1 || (group.size > 1 && !(direct && confirmed.length === 1 && confirmed[0] === row))) {
+          } else if (sources?.size > 1 || (group.size > 1 && !(confirmed.length === 1 && confirmed[0] === row &&
+              (direct || [...group].every(other => other === row || other.source === 'arp'))))) {
             Object.assign(row, conflict(direct ? '多个交换机端口指向同一物理口' : '多个主机口指向同一阵列口', row.evidence))
           } else if (saved.get(source) === key) {
+            if (row.status === 'candidate') row.confirmed = false
             row.reason = row.status === 'matched' ? '与已有接线一致' : '与已有接线相符，仍需核对直连关系'
             row.status = 'existing'
           } else if (saved.has(source) || saved.has(key)) {
@@ -13381,7 +13399,7 @@ window.__ModuleLoader__.load({
       const used = new Set(via.map(r => socketKey(r.a)))
       for (const sample of measurements || []) {
         const ref = sample.observedSwitch
-        if (!ref || !sample.reason || !ready) continue
+        if (!ref || !sample.reason || !ready || (sample.cleanup && !['verified', 'not-started'].includes(sample.cleanup))) continue
         const sw = switches.find(d => d.id === ref.deviceId)
         const p = sw?.ports.find(p => p.id === ref.portId)
         if (!p || p.link !== 'up' || used.has(socketKey(ref))) continue
@@ -13407,7 +13425,7 @@ window.__ModuleLoader__.load({
       })
     }
 
-    return { isMixedCandidate, findDirectPeers, findSwitchPeers, findTopologyPeers }
+    return { incompleteProbe, isMixedCandidate, findDirectPeers, findSwitchPeers, findTopologyPeers }
     })()
 
     const __discoveryGraph = (() => {
@@ -13652,7 +13670,7 @@ window.__ModuleLoader__.load({
     const { endpointLabel, slotNames } = __manualSlots
     // Inventory is the source of sockets. A missing peer is never a missing port.
     // Only the server can confirm management routes and live identity at execution.
-    function probeInventory(devices, rows, links = [], mixed = false) {
+    function probeInventory(devices, rows, links = [], mixed = false, probePolicy) {
       const byPort = new Map()
       const registered = wireIndex(links)
       for (const row of rows) {
@@ -13667,11 +13685,13 @@ window.__ModuleLoader__.load({
         for (const p of d.ports) {
           const a = { deviceId: d.id, portId: p.id }
           const key = socketKey(a)
+          const policy = probePolicy?.[key]
           const row = byPort.get(key)
           const obs = p.hostObserved || p.observed || p.switchObserved
           const link = scan?.failedAt ? 'unknown' : displayPortLink(d, p)
           const number = registered.get(key)
-          const item = { a, key, device: d, label: endpointLabel(p, slots.get(p.id)), link, number, row }
+          const item = { a, key, device: d, label: endpointLabel(p, slots.get(p.id)), link, number, row,
+            slotPort: p.observed?.slotPort, preselected: policy?.preselected === true && policy.allowed === true }
           const add = (reasonCode, reason) => decisions.push({ ...item, reasonCode, reason,
             canSend: reasonCode === 'send', canListen: reasonCode === 'listen' })
           if (scan?.failedAt) add('failed', '采集失败，需重新采集')
@@ -13680,22 +13700,28 @@ window.__ModuleLoader__.load({
           else if (link === 'down') add('down', number === undefined ? '未登记接线' : '已登记接线，链路未建立')
           else if (link !== 'up') add('unknown', '链路状态未确认')
           else if (d.kind === 'switch') add('switch', '用于核对邻居和动态 MAC')
+          else if (obs.bond || obs.lacp) add('bond', '聚合成员不能独立探测，请核对 LACP 成员')
+          else if (probePolicy != null && policy?.allowed !== true) add(policy?.reasonCode || 'protected',
+            policy?.reason || '未取得该口的预检结果，请刷新设备')
           else if (d.kind === 'array') {
             const ctrl = obs.slotPort?.[0]
-            if (!scan.profiles?.some(p => p.controller && p.controller === ctrl)) add('controller', (ctrl || '所属') + ' 控未绑定本控连接，请重新采集')
+            const owner = scan.profiles?.find(p => p.controller && p.controller === ctrl)
+            if (!owner?.id || !owner.ip || !scan.controllers?.includes(ctrl) || (d.connectionIds && !d.connectionIds.includes(owner.id))) {
+              add('controller', (ctrl || '所属') + ' 控未绑定本控连接，请重新采集')
+            }
             else if (!obs.nic) add('mapping', '未匹配网卡名 · ' + arrayMappingText(d, obs))
             else if (obs.linkStatus !== 'LINK_UP') add('unknown', '本次链路未确认')
-            else add('listen', obs.nic + ' · 可监听' + (obs.bond ? ' · ' + obs.bond : ''))
+            else add('listen', obs.nic + ' · 可监听')
           } else if (scan.system?.virtual || obs.kind === 'virtual') add('virtual', '虚拟接口无法探测物理接线')
-          else if (obs.parent || obs.vlan || obs.wwpn) add('logical', '非独立以太网物理口')
-          else if (!scan.profile) add('bound', '缺少主机管理连接')
-          else if (row?.canProbe && socketKey(row.a) === key) add('send', '可探测，执行前复核管理路径')
+          else if (obs.kind !== 'physical' || obs.parent || obs.vlan || obs.wwpn) add('logical', '非独立以太网物理口')
+          else if (!scan.profile?.id || !scan.profile.ip || (d.connectionIds && !d.connectionIds.includes(scan.profile.id))) add('bound', '缺少主机管理连接')
+          else if (failedSwitch) add('switch', '交换机采集不完整')
           else if (row?.status === 'conflict') add('conflict', row.reason || '接线证据冲突')
+          else if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(obs.name || '')) add('name', '网卡名不符合探测要求')
+          else if (row?.canProbe && socketKey(row.a) === key && !obs.lldpNeighbor) add('send',
+            (obs.neighborMac ? '仅有邻居 MAC 线索' : '未发现 LLDP') + ' · 可探测，执行前复核管理路径')
           else if (row?.b) add('identified', row.reason || '已有对端记录')
           else if (obs.lldpNeighbor) add('lldp', '已有 LLDP 邻居，请核对对端标识')
-          else if (failedSwitch) add('switch', '交换机采集不完整')
-          else if (mixed && obs.bond) add('bond', '聚合成员不能独立探测')
-          else if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(obs.name || '')) add('name', '网卡名不符合探测要求')
           else add('mac', row?.reason || '没有可用的主动探测记录')
         }
         for (const p of pendingArrayPorts(d)) {
@@ -13715,10 +13741,10 @@ window.__ModuleLoader__.load({
         const byDevice = new Map(devices.map(d => [d, []]))
         for (const item of decisions) {
           const title = item.link === 'unknown' ? '未知' : item.link.toUpperCase()
-          if (search && ![item.device.name, item.label, title, item.reason].join(' ').toLowerCase().includes(search)) continue
+          if (search && ![item.device.name, item.label, item.slotPort, title, item.reason].join(' ').toLowerCase().includes(search)) continue
           byDevice.get(item.device).push(h('span', { key: item.key, className: 'sp-port', 'data-link': item.link },
             h('b', null, item.label, ' · ', title), item.number !== undefined && h('small', null, '接线 #', wireNumber(item.number)),
-            h('small', null, item.reason)))
+            h('small', null, item.slotPort && item.slotPort + ' · ', item.reason)))
         }
         return h('section', { className: 'sp-inventory', 'aria-label': '全部物理口及探测条件' },
           h('div', { className: 'sp-inventory-head' }, h('b', null, '全部物理口 · ', decisions.length),
@@ -13727,9 +13753,11 @@ window.__ModuleLoader__.load({
             const ports = byDevice.get(d)
             if (!ports.length && search) return null
             return h('div', { className: 'sp-device', key: d.id },
-              h('div', null, h('strong', null, d.name), onLocate && h('button', { type: 'button', disabled, onClick: () => onLocate(d),
-                'aria-label': '查看设备 ' + d.name }, '查看设备')),
-              ports.length ? h('div', { className: 'sp-port-grid' }, ports) : h('small', null, '未采到端口'))
+              h('details', { open: true, key: search ? 'search' : 'all' },
+                h('summary', null, h('strong', null, d.name), ' · ', ports.length, ' 个口'),
+                ports.length ? h('div', { className: 'sp-port-grid' }, ports) : h('small', null, '未采到端口')),
+              onLocate && h('button', { type: 'button', disabled, onClick: () => onLocate(d),
+                'aria-label': '查看设备 ' + d.name }, '查看设备'))
           }),
           search && ![...byDevice.values()].some(p => p.length) && h('small', null, '没有匹配的物理口'))
       }
@@ -13754,6 +13782,8 @@ window.__ModuleLoader__.load({
       'request', 'inventory', 'collect', 'classify', 'baseline', 'prepare', 'upload', 'listen',
       'send', 'match', 'verify', 'cleanup', 'receipt', 'warning', 'error', 'interrupted', 'cancelled', 'done',
     ])
+    const receiptCodes = new Set(['coverage', 'uploading', 'uploaded', 'listening', 'sending', 'sent', 'hit',
+      'skipped', 'cleaned', 'unconfirmed', 'zero', 'multiple', 'unique'])
     const cleanupStates = ['verified', 'unconfirmed', 'not-started']
     const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null
     const flag = value => typeof value === 'boolean' ? value : null
@@ -13767,12 +13797,29 @@ window.__ModuleLoader__.load({
       for (const event of log.events || []) {
         if (!stages.has(event.stage)) continue
         if (!request || event.stage === 'request') {
-          request = { stages: {}, cleanup: null }
+          request = { stages: {}, cleanup: null, receipts: [] }
+          if (['counter', 'tcpdump'].includes(event.method)) request.method = event.method
           requests.push(request)
         }
         const stage = request.stages[event.stage] ??= { events: 0 }
         stage.events++
         const port = sockets.get(event.socket)
+        if (receiptCodes.has(event.code)) {
+          const receipt = { stage: event.stage, code: event.code, source: port || null, elapsedMs: count(event.elapsedMs) }
+          if (['A', 'B', 'C', 'D'].includes(event.controller)) receipt.controller = event.controller
+          const receiver = sockets.get(event.receiverSocket)
+          if (receiver) {
+            receipt.array = receiver.split('/')[0]
+            receipt.port = receiver
+          } else if (count(event.arrayIndex) > 0) {
+            receipt.arrayIndex = event.arrayIndex
+            if (count(event.portIndex) > 0) receipt.portIndex = event.portIndex
+          }
+          for (const key of ['frames', 'hitPorts', 'expected', 'listening']) {
+            if (count(event[key]) !== null) receipt[key] = event[key]
+          }
+          request.receipts.push(receipt)
+        }
         if (port) {
           stage.referencedPorts ??= []
           if (!stage.referencedPorts.includes(port)) stage.referencedPorts.push(port)
@@ -13849,7 +13896,7 @@ window.__ModuleLoader__.load({
             ...(learned.length && { learned: [...new Set(learned)] }),
             ...(lldp.length && { lldp: lldp.map(n => ({ chassis: mac(n.chassisId), port: mac(n.portId) })) }),
             ...(obs?.lacp && { lacp: { actor: mac(obs.lacp.actorSystem), partner: mac(obs.lacp.partnerSystem) } }),
-            eligible: candidates.has(key), canSend: flag(decision?.canSend), canListen: flag(decision?.canListen),
+            eligible: candidates.has(key), preselected: flag(decision?.preselected), canSend: flag(decision?.canSend), canListen: flag(decision?.canListen),
             reasonCode: reasonCodes.has(decision?.reasonCode) ? decision.reasonCode : null,
           }
         })
@@ -13869,7 +13916,8 @@ window.__ModuleLoader__.load({
         rows: rows.map(r => ({
           a: ref(r.a), b: ref(r.b),
           status: ['matched', 'existing', 'candidate', 'conflict', 'unresolved'].includes(r.status) ? r.status : 'unknown',
-          attempted: flag(r.attempted), confirmed: flag(r.confirmed),
+          attempted: flag(r.attempted), confirmed: flag(r.confirmed), incomplete: flag(r.incomplete),
+          source: ['lldp', 'lacp', 'arp', 'mac', 'counter', 'tcpdump', 'dual_marker'].includes(r.source) ? r.source : null,
         })),
         progress: progressSummary(log, sockets),
       }, null, 2)
@@ -13897,22 +13945,30 @@ window.__ModuleLoader__.load({
       .sp-pane .sp-tabs button { border:0; min-height:30px; padding:4px 10px; color:#536779; background:transparent }
       .sp-pane .sp-tabs button[aria-pressed=true] { background:#e4f3ef; color:#05695e; font-weight:600 }
       .sp-pane .sp-tabs small { margin:0 0 0 auto }
-      .sp-pane .sp-tip .sp-discover { display:flex; align-items:center; gap:14px; flex-wrap:wrap }
-      .sp-pane .sp-discover>div { flex:1 1 300px }
+      .sp-pane .sp-scope { flex:none; padding:10px 18px; border-block:1px solid #dce8ec; background:#f3f9fa }
+      .sp-pane .sp-discover,.sp-pane .sp-scope-list { display:flex; align-items:center; gap:8px 16px; flex-wrap:wrap }
+      .sp-pane .sp-discover button { margin-left:auto }
+      .sp-pane .sp-scope label { display:inline-flex; align-items:center; gap:6px; cursor:pointer; overflow-wrap:anywhere }
+      .sp-pane .sp-scope-list { padding-block:6px; max-height:98px; overflow:auto }
+      .sp-pane .sp-scope-list label { padding:4px 8px; border:1px solid #dce8ec; border-radius:6px; background:white }
+      .sp-pane .sp-scope-list label:has(:checked) { background:#e5f6f1; border-color:#95cbc0 }
+      .sp-pane .sp-scope label:has(:disabled) { color:#728292; cursor:default }
+      .sp-pane .sp-scope input[type=checkbox],.sp-pane .sp-row input[type=checkbox] { appearance:auto; width:15px; height:15px; flex:none; min-height:0; padding:0; margin:0; accent-color:#087e79 }
       .sp-pane .sp-items .sp-row[data-state=unresolved] em { color:#905318; background:#fff0da }
       .sp-pane .sp-title b { font-size:17px }
       .sp-pane small { display:block; font-size:12px; color:#5c7186; margin-top:3px; overflow-wrap:anywhere }
       .sp-pane .sp-tip { padding:10px 20px; background:#eef5f9; color:#405d73; border-block:1px solid #deeaef }
       .sp-pane .sp-items { overflow:auto; overscroll-behavior:contain; min-height:64px }
-      .sp-pane .sp-probe { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 18px; background:#f4f9fa; border-top:1px solid #dce9ec; color:#385a69 }
+      .sp-pane .sp-probe { flex:none; display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 18px; background:#f4f9fa; border-top:1px solid #dce9ec; color:#385a69 }
       .sp-pane .sp-probe span { flex:1 1 180px }
       .sp-pane .sp-probe button { color:#046a62; border-color:#a5ccc8; font-weight:550 }
       .sp-pane .sp-msg { padding:8px 18px; background:#fff7e6; color:#804906; overflow-wrap:anywhere; max-height:20vh; flex-shrink:0; overflow:auto }
       .sp-pane .sp-inventory { overflow:auto; min-height:84px; max-height:clamp(108px,22vh,245px); background:#f6f9fa; padding:8px 16px; border-top:1px solid #dae4ed; flex-shrink:0 }
-      .sp-pane .sp-inventory-head,.sp-device>div:first-child { display:flex; align-items:center; flex-wrap:wrap; gap:6px; justify-content:space-between }
+      .sp-pane .sp-inventory-head { display:flex; align-items:center; flex-wrap:wrap; gap:6px; justify-content:space-between }
       .sp-pane .sp-inventory input { min-width:155px; max-width:100%; font:inherit; padding:5px 8px; border:1px solid #ccdae3; border-radius:6px }
-      .sp-pane .sp-device { padding:5px 0; overflow-wrap:anywhere }
-      .sp-pane .sp-device button { background:transparent; color:#076c68; border:none; font-size:12px }
+      .sp-pane .sp-device { padding:5px 0; position:relative; overflow-wrap:anywhere }
+      .sp-pane .sp-device summary { padding:5px 88px 5px 0; cursor:pointer }
+      .sp-pane .sp-device button { position:absolute; top:5px; right:0; background:transparent; color:#076c68; border:none; font-size:12px }
       .sp-pane .sp-port-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); gap:5px }
       .sp-pane .sp-port { padding:5px 8px; border:1px solid #dce5ec; border-left:3px solid #b3c0cb; border-radius:5px; background:white; font-size:12px }
       .sp-pane .sp-port[data-link=up] { border-left-color:#159470 }
@@ -13961,28 +14017,61 @@ window.__ModuleLoader__.load({
       return added
     }
 
+    // A UI selection authorizes a specific observed interface, never an ID
+    // reused on a different adapter, controller, or protection policy.
+    function permissionScope(devices, revision, policy) {
+      return JSON.stringify([revision, devices.map(d => {
+        const scan = d.hostDiscovery || d.discovery || d.switchDiscovery
+        const profiles = (scan?.profiles || [scan?.profile]).map(p => [p?.id, p?.ip, p?.controller])
+        return [d.id, d.kind, d.address, d.connectionIds, profiles, scan?.controllers, scan?.failedAt, d.ports.map(p => {
+          const obs = p.hostObserved || p.observed || p.switchObserved
+          const access = policy?.[socketKey({ deviceId: d.id, portId: p.id })]
+          return [p.id, p.link, obs?.name, obs?.bdf, obs?.currentMac, obs?.permanentMac, obs?.slotPort, obs?.portId,
+            obs?.mac, obs?.nic, obs?.kind, obs?.bond, obs?.lacp, obs?.link, obs?.linkStatus,
+            obs?.collectedAt === scan?.collectedAt, access?.revision, access?.allowed, access?.preselected]
+        })]
+      })])
+    }
+
     function createPeerReview(React) {
       const h = React.createElement
       const Graph = createDiscoveryGraph(React)
       const Inventory = createProbeInventory(React)
-      return function PeerReview({ log, devices, rows, links, onClose, onApply, onProbe, probe, onRefresh, busy, dirty, progressView, targetPort, mixed, onDiscover, revision, desktopVersion, onLocate }) {
+      return function PeerReview({ log, devices, rows, links, onClose, onApply, onProbe, probe, onRefresh, busy, dirty, progressView, targetPort, mixed, onDiscover, revision, desktopVersion, onLocate, probePolicy }) {
         const [targets, setTargets] = React.useState(null)
         const [progress, setProgress] = React.useState('')
         const [method, setMethod] = React.useState('tcpdump')
-        const [graph, setGraph] = React.useState(true)
+        const [graph, setGraph] = React.useState(!!mixed)
+        const [passiveOnly, setPassiveOnly] = React.useState(false)
+        const [permitted, setPermitted] = React.useState(null)
         const [filter, setFilter] = React.useState('all')
         const capture = method === 'tcpdump'
         const operation = React.useRef(null)
         React.useEffect(() => () => operation.current?.abort(), [])
-        const [chosen, setChosen] = React.useState(() => new Set(rows.filter(r => r.status === 'matched').map(r => socketKey(r.a))))
+        const confirmed = () => new Set(rows.filter(r => r.status === 'matched' && !r.incomplete && r.confirmed !== false).map(r => socketKey(r.a)))
+        const [chosen, setChosen] = React.useState(confirmed)
         const added = selectedWires(rows, chosen, links)
         const direct = !devices.some(d => d.kind === 'switch')
-        const decisions = React.useMemo(() => probeInventory(devices, rows, links, mixed), [devices, rows, links, mixed])
-        const eligible = (direct || mixed) && onProbe ? decisions.filter(d => d.canSend).map(d => d.row) : []
+        const decisions = React.useMemo(() => probeInventory(devices, rows, links, mixed, probePolicy), [devices, rows, links, mixed, probePolicy])
+        const activeProbe = direct || mixed
+        const senders = activeProbe ? decisions.filter(d => d.canSend) : []
+        const eligible = senders.map(d => d.row)
+        const sendable = new Set(senders.map(d => d.key))
+        const scope = permissionScope(devices, revision, probePolicy)
+        const allowed = permitted || new Set(senders.filter(d => d.preselected).map(d => d.key))
+        const approved = senders.filter(d => allowed.has(d.key))
+        const onlyNeighbors = passiveOnly || !approved.length
         const receivers = decisions.filter(d => d.canListen)
         const mapped = receivers.length > 0
         const disabledReason = dirty ? '请先保存设备修改' : !eligible.length ? '没有可发包的主机口，请查看逐口原因'
-          : !mapped ? '未找到在线阵列口对应的网卡名，请核对网卡映射和所属控制器。' : ''
+          : !mapped ? '没有可监听的阵列口，请核对网卡映射和所属控制器。' : ''
+        const selectedPorts = senders.filter(d => targets?.has(d.key)).map(d => d.a)
+        const blocked = !!disabledReason || !onProbe || !selectedPorts.length
+        React.useLayoutEffect(() => {
+          setPermitted(null)
+          setTargets(null)
+          setMethod('tcpdump')
+        }, [scope])
         const [copied, setCopied] = React.useState('')
         async function copyDiagnosis() {
           const text = probeDiagnostics({ devices, rows, links, revision, mixed: !!mixed, log, desktopVersion,
@@ -14015,10 +14104,9 @@ window.__ModuleLoader__.load({
         // A refreshed inventory invalidates old choices. Keep the dialog mounted
         // so an open event log follows discovery across the save and probe phases.
         React.useLayoutEffect(() => {
-          if (!mixed) return
-          setChosen(new Set(rows.filter(r => r.status === 'matched').map(r => socketKey(r.a))))
+          setChosen(confirmed())
           setFilter('all')
-        }, [mixed, revision, probe?.automatic])
+        }, [mixed, scope, probe?.automatic])
         function name(end) {
           if (!end) return '未确定对端'
           const d = byId.get(end.deviceId)
@@ -14034,18 +14122,17 @@ window.__ModuleLoader__.load({
           else setChosen(next)
         }
         async function start() {
-          if (operation.current || !targets?.size) return
+          if (operation.current || busy || blocked) return
           const ctl = new AbortController()
           operation.current = ctl
           try {
             if (mixed) { setGraph(true); setFilter('all') }
-            const picked = eligible.filter(row => targets.has(socketKey(row.a))).map(row => row.a)
-            const result = await onProbe(picked, ctl, setProgress, method)
+            const result = await onProbe(selectedPorts, ctl, setProgress, method)
             if (!result || ctl.signal.aborted) return
             const keys = new Set(chosen)
             for (const r of result) {
               const key = socketKey(r.a)
-              if (r.status === 'conflict' || (targets.has(key) && r.status !== 'matched')) keys.delete(key)
+              if (r.status === 'conflict' || r.incomplete || r.confirmed === false || (targets.has(key) && r.status !== 'matched')) keys.delete(key)
               else if (targets.has(key) && r.status === 'matched') keys.add(key)
             }
             setChosen(keys)
@@ -14060,8 +14147,9 @@ window.__ModuleLoader__.load({
         const warning = probe?.receipt
           ? progressView ? '' : probe.receipt.message
           : probe?.warning
-        const display = row => mixed && row.confirmed === false ? 'candidate'
-          : mapped && row.canProbe && !row.attempted ? 'ready' : row.status
+        const display = row => row.status === 'conflict' ? 'conflict'
+          : row.b && (row.confirmed === false || row.incomplete) ? 'candidate'
+          : mapped && row.status === 'unresolved' && sendable.has(socketKey(row.a)) && !row.attempted ? 'ready' : row.status
         const rowLabel = row => {
           if (mixed && display(row) === 'candidate') return route(row) === 'direct' ? '直连候选' : '交换机候选'
           if (mixed && row.status === 'existing') return '已核对'
@@ -14074,47 +14162,74 @@ window.__ModuleLoader__.load({
         }).filter(Boolean).join('　')
         const empty = filter === 'selected' ? '暂未选择接线，候选项需核对后手动勾选。'
           : rows.length ? '此分组暂无接线' : '暂无可识别的物理口，请绑定设备连接并采集。'
-        const plot = mixed && (targets ? !!progress : graph)
+        const plot = activeProbe && (targets ? !!progress && mixed : graph)
         const close = () => {
           if (busy) return
           if (targets) setTargets(null)
           else onClose()
         }
         const btn = (title, onClick, props = {}) => h('button', { type: 'button', onClick, disabled: busy, ...props }, title)
-        const choosePorts = () => setTargets(new Set(eligible.filter(r =>
-          (mixed && !targetPort) || socketKey(r.a) === targetPort).map(r => socketKey(r.a))))
+        function choosePorts() {
+          setTargets(new Set(senders.filter(d => targetPort ? d.key === targetPort : !passiveOnly && allowed.has(d.key)).map(d => d.key)))
+        }
+        function automaticDiscovery() {
+          if (busy || dirty || !onDiscover) return
+          setFilter('all')
+          onDiscover({ ports: onlyNeighbors ? [] : approved.map(d => d.a), passiveOnly: onlyNeighbors })
+        }
+        function togglePermission(key) {
+          const next = new Set(allowed)
+          if (next.has(key)) next.delete(key)
+          else next.add(key)
+          setPermitted(next)
+        }
+        const markerNotice = mixed ? '每个允许的主机口发送广播和最近桥组播标记各 3 帧。' : '每个允许的直连主机口发送 3 帧标记。'
+        const captureNotice = '向参与的阵列控制器临时上传 tcpdump，只监听本轮标记，不保存报文，结束后删除工具。'
+        function discoveryOptions() {
+          return h('section', { className: 'sp-scope', 'aria-label': '本轮探测范围' },
+            h('div', { className: 'sp-discover' },
+              h('b', null, '本轮测试口 · ', passiveOnly ? 0 : approved.length, ' / ', senders.length),
+              h('label', null, h('input', { type: 'checkbox', 'data-testid': 'discover-all', disabled: busy || passiveOnly || !senders.length,
+                checked: !passiveOnly && !!senders.length && approved.length === senders.length,
+                onChange: e => setPermitted(e.target.checked ? new Set(sendable) : new Set()) }), '全选可测试口'),
+              h('label', null, h('input', { type: 'checkbox', 'data-testid': 'discover-passive', checked: passiveOnly,
+                disabled: busy, onChange: e => setPassiveOnly(e.target.checked) }), '仅查邻居'),
+              btn('开始自动发现', automaticDiscovery, { className: 'mt-primary', 'data-testid': 'discover-start', disabled: busy || dirty || !onDiscover })),
+            !!senders.length && !passiveOnly && h('div', { className: 'sp-scope-list' }, senders.map(({ a, key, preselected }) =>
+              h('label', { key }, h('input', { type: 'checkbox', checked: allowed.has(key), disabled: busy, 'data-testid': 'discover-port',
+                'data-device-id': a.deviceId, 'data-port-id': a.portId, 'aria-label': '允许探测 ' + name(a), onChange: () => togglePermission(key) }),
+              name(a), preselected && '（已授权）'))),
+            h('small', null, !onDiscover ? '请先绑定并采集设备。' :
+              onlyNeighbors ? '本轮只刷新设备并核对邻居，不上传工具、不发包。' : '刷新并核对邻居后，仅探测仍未定位的勾选口。'),
+            !passiveOnly && h('small', null, '启用主动探测时，', markerNotice, captureNotice))
+        }
         return h('div', { className: 'sp-shade', onClick: e => { if (e.target === e.currentTarget) close() },
           onKeyDown: e => { if (e.key === 'Escape') close() } },
-          h('style', null, css + (mixed ? graphCss : '')),
+          h('style', null, css + (activeProbe ? graphCss : '')),
           h('section', { className: 'sp-pane', 'data-mixed': !!mixed, role: 'dialog', 'aria-label': '识别接线' },
             h('div', { className: 'sp-title' }, h('div', { style: { flex: '1 1 180px' } },
-              h('b', null, mixed ? '混合组网 · 自动发现' : direct ? '主机与阵列直连' : '识别接线'),
-              h('small', mixed ? { title: when } : null, mixed
-                ? targets ? '仅探测勾选的独立主机口，双标记吻合仅列候选'
-                  : '临时上传 tcpdump 到阵列，混杂监听本轮标记，结束后清理'
-                : when || (direct ? '请先采集主机网卡' : '手动交换机 · 按设备名和端口名核对'))),
-              mixed && !targets && onDiscover && !busy && btn('开始自动发现', () => { setFilter('all'); setGraph(true); onDiscover() },
-                { className: 'mt-primary', disabled: dirty, title: '刷新已绑定的设备，自动识别交换机接线并探测剩余端口' }),
-              !mixed && !targets && onRefresh && btn('重新采集', onRefresh, { disabled: busy || dirty, title: '刷新当前组网已绑定的设备并重新识别', autoFocus: true })),
-            mixed ? null
-              : targets ? h('div', { className: 'sp-tip' },
-              h('div', { className: 'sp-method', role: 'radiogroup', 'aria-label': '探测方式' },
+              h('b', null, targets ? '逐口探测' : mixed ? '混合组网 · 自动发现' : direct ? '主机与阵列直连' : '识别接线'),
+              h('small', { title: when }, mixed ? '双标记吻合仅列候选，需手工确认。' :
+                when || (direct ? '请先采集主机网卡' : '手动交换机 · 按设备名和端口名核对'))),
+              !targets && onRefresh && btn('刷新设备', onRefresh, { disabled: busy || dirty, title: '只刷新已绑定的设备，不上传工具、不发送标记帧' })),
+            !targets && activeProbe && discoveryOptions(),
+            targets ? h('div', { className: 'sp-tip' },
+              direct && h('div', { className: 'sp-method', role: 'radiogroup', 'aria-label': '探测方式' },
                 h('b', null, '仅勾选与阵列直连的主机口'),
                 [['tcpdump', '标记帧 · tcpdump'], ['counter', '收发计数']].map(([value, label]) =>
                   h('label', { key: value }, h('input', { type: 'radio', name: 'direct-probe-method', value,
                     disabled: busy, checked: method === value, onChange: () => setMethod(value) }), label))),
-              h('small', null, capture
-                ? '每次探测都向参与的阵列控制器临时上传对应架构的 tcpdump。只监听本轮标记帧，不保存报文，结束后删除工具。'
-                : '逐口发送 7 帧、13 帧二层广播，核对两端计数。不上传工具，不抓包。'))
-              : h('div', { className: 'sp-tip' }, stats || '未匹配到对端',
+              h('small', null, capture ? markerNotice + captureNotice : '逐口发送 7 帧、13 帧二层广播，核对两端计数。不上传工具，不抓包。'),
+              disabledReason && h('strong', null, disabledReason))
+              : !mixed && h('div', { className: 'sp-tip' }, stats || '未匹配到对端',
                 probe?.cleaned && h('span', { className: 'sp-clean', role: 'status' }, ' · 本轮临时工具已清理'),
                 h('small', null, direct
-                  ? '优先核对 LLDP、Bond4 成员和唯一邻居 MAC。已识别的接线会自动勾选。'
+                  ? '优先核对 LLDP 和 Bond4 成员。仅预选已识别的接线，邻居 MAC 只作线索。'
                   : '对照交换机邻居与主机已有的 LLDP 缓存。仅预选唯一匹配项，动态 MAC 需核对。原有接线保持不变。')),
             progressView,
             warning && h('div', { className: 'sp-msg', role: probe?.receipt?.cleanup === 'verified' ? 'status' : 'alert' }, warning),
-            mixed && !targets && h('div', { className: 'sp-tabs', 'aria-label': '接线分组' },
-              [['all', '全部'], ['direct', '直连方向'], ['switch', '交换机口'], ['pending', '待核对'], ['selected', '已选']].map(([key, title]) =>
+            activeProbe && !targets && h('div', { className: 'sp-tabs', 'aria-label': '接线分组' },
+              mixed && [['all', '全部'], ['direct', '直连方向'], ['switch', '交换机口'], ['pending', '待核对'], ['selected', '已选']].map(([key, title]) =>
                 btn(title + ' ' + group(key).length, () => setFilter(key),
                   { key, 'aria-pressed': filter === key })),
               h('div', { className: 'sp-view' },
@@ -14137,18 +14252,18 @@ window.__ModuleLoader__.load({
               }), !targets && !visible.length && h('div', { className: 'sp-empty' },
               mixed ? empty : direct ? '未采到可核对的主机物理口。请采集主机和阵列，或闪灯定位后手动接线。'
                 : '没有能定位到物理口的邻居记录或动态 MAC。可在设备管理补录物理口标识，也可直接手动接线。')),
-            !targets && h(Inventory, { devices, decisions, onLocate, disabled: busy }),
-            !targets && (direct || mixed) && h('div', { className: 'sp-probe' },
+            h(Inventory, { devices, decisions, onLocate, disabled: busy }),
+            activeProbe && h('div', { className: 'sp-probe' },
               h('span', null, eligible.length + ' 个待探测主机口 · ' + receivers.length + ' 个可监听口',
-                disabledReason && h('small', null, disabledReason)),
+                !targets && disabledReason && h('small', null, disabledReason)),
               btn('复制脱敏诊断', copyDiagnosis, { disabled: false }),
-              btn('逐口探测', choosePorts, { disabled: busy || !!disabledReason, title: disabledReason || '选择需要复核的物理口' })),
+              !targets && btn('逐口探测', choosePorts, { disabled: !!busy, title: disabledReason || '选择需要复核的物理口' })),
             copied && h('div', { className: 'sp-diagnostic', role: 'status' }, copied === '已复制脱敏诊断' ? copied :
               h('textarea', { 'aria-label': '脱敏诊断文本', readOnly: true, value: copied, onFocus: e => e.target.select() })),
             targets ? h('div', { className: 'sp-footer' },
-              h('span', { role: 'status' }, progress || '已选 ' + targets.size + ' 个口'),
+              h('span', { role: 'status' }, progress || '已选 ' + selectedPorts.length + ' 个口'),
               progress ? btn('停止探测', () => operation.current?.abort(), { disabled: false })
-                : [btn('返回', close, { key: 'back' }), btn(mixed ? '确认探测' : '确认直连并探测', start, { key: 'start', className: 'mt-primary', disabled: busy || !targets.size })])
+                : [btn('返回', close, { key: 'back' }), btn('开始探测', start, { key: 'start', className: 'mt-primary', disabled: busy || blocked })])
               : h('div', { className: 'sp-footer' }, h('span', null, busy ? '正在刷新…' :
                 (mixed ? '全部分组共选 ' : '已选 ') + added.length + ' 条'),
               btn('关闭', close), btn('加入组网草稿', () => onApply(added), { className: 'mt-primary', disabled: busy || !added.length }))))
@@ -15956,7 +16071,7 @@ window.__ModuleLoader__.load({
       const progressId = key()
       if (!progressId) return request(url, options)
       options.signal?.throwIfAborted()
-      let cursor = 0, timer, polling, recoveryTimer, interrupted = false
+      let cursor = 0, timer, polling, recoveryTimer, interrupted = false, cleanupSeen = false
       const stopPoll = () => {
         clearTimeout(timer)
         polling?.abort()
@@ -15973,6 +16088,7 @@ window.__ModuleLoader__.load({
         for (const event of progress.events) {
           if (event.seq > cursor) {
             cursor = event.seq
+            if (event.cleanup) cleanupSeen = true
             emit(event)
           }
         }
@@ -15993,11 +16109,17 @@ window.__ModuleLoader__.load({
           if (polling === control) timer = setTimeout(poll, 450)
         }
       }
-      emit({ at: time(), stage: 'request', message: input.mixed ? '按物理口核对直连与交换机路径' : actions[input.action] })
+      emit({ at: time(), stage: 'request', ...(input.action === 'probe_direct' && { method: input.method, mixed: !!input.mixed }),
+        message: input.mixed ? '按物理口核对直连与交换机路径' : actions[input.action] })
       timer = setTimeout(poll, 350)
       try {
         const result = await request(url, { ...options, body: JSON.stringify({ ...input, progressId }) })
         deliver(result.progress)
+        if (input.action === 'probe_direct' && !cleanupSeen && Object.hasOwn(receipts, result.cleanup)) {
+          const cleanup = result.cleanup
+          emit({ at: time(), stage: 'cleanup', cleanup, message: cleanup === 'verified' ? '清理已确认'
+            : cleanup === 'not-started' ? '本轮未上传工具' : receipts.unconfirmed })
+        }
         return result
       } catch (error) {
         deliver(error?.progress)
@@ -16017,6 +16139,71 @@ window.__ModuleLoader__.load({
           recoveryTimer = setTimeout(() => receipt('unconfirmed'), 9000)
         }
       }
+    }
+
+    function advice(event) {
+      if (event.code === 'unconfirmed' || event.cleanup === 'unconfirmed') return '请核对该控临时进程和工具是否清除，本轮结果不采用。'
+      if (event.code === 'skipped' && event.arrayIndex) return '请核对该控物理口映射和监听条件后复测。'
+      if (event.code === 'skipped') return '请核对该口的管理路径和测试范围后复测。'
+      if (event.code === 'coverage' && (event.listening < event.expected || event.expected === 0)) return '请检查未覆盖的控制器、端口和网卡名。'
+      if (event.code === 'zero') return '请检查接线和监听范围后复测。'
+      if (event.code === 'multiple') return '请检查聚合或转发路径，缩小范围后逐口复测。'
+      return ''
+    }
+
+    function progressLocation(event) {
+      if (event.receiver) return event.socket ? [event.device, event.receiver].filter(Boolean).join(' → ') : event.receiver
+      if (!event.arrayIndex && !event.controller) return event.device
+      return [event.arrayIndex && '阵列 ' + event.arrayIndex, event.controller && event.controller + ' 控',
+        event.portIndex && '端口 ' + event.portIndex].filter(Boolean).join(' · ')
+    }
+
+    function probePhases(log) {
+      if (log.label === '收发计数') return [['send', '发包回执'], ['match', '计数核对']]
+      const mixed = log.phase === '双标记探测' || log.label === '混合探测'
+      if (!mixed && log.phase !== '直连探测' && log.label !== '直连探测') return []
+      return [...(mixed ? [['baseline', '交换表初查']] : []),
+        ['upload', '上传工具'], ['listen', '监听就绪'], ['send', '发包回执'], ['match', '命中核对'],
+        ['cleanup', '清理回执'], ...(mixed ? [['verify', '交叉核对']] : [])]
+    }
+
+    // Match counters on live tcpdump events count sources seen so far, not
+    // packets sent or completed decisions. A zero-hit result is a reply too.
+    function phaseStatus(stage, slice, active) {
+      const events = slice.filter(e => e.stage === stage)
+      const counter = events.findLast(e => e.total > 0)
+      let complete = counter && counter.done === counter.total
+      let text = counter ? ' ' + counter.done + '/' + counter.total : ''
+      const cleanup = slice.findLast(e => e.cleanup)?.cleanup
+      if (stage === 'send') {
+        const sent = slice.filter(e => e.code === 'sent')
+        const skipped = slice.filter(e => e.code === 'skipped' && e.sourceIndex)
+        if (sent.length || skipped.length) {
+          const frames = sent.reduce((n, e) => n + (e.frames || 0), 0)
+          const total = sent.at(-1)?.total
+          const confirmed = new Set(sent.map(e => e.sourceIndex)).size
+          complete = sent.length && (!total || confirmed === total)
+          text = frames ? ' 已发 ' + frames + ' 帧' : sent.length ? ' 已发包' : ''
+          if (skipped.length) text += ' · 未发包 ' + skipped.length + ' 口'
+          return { state: complete ? 'done' : 'seen', text }
+        }
+      }
+      if (stage === 'match' && events.some(e => e.code && e.code !== 'sent')) {
+        const final = events.filter(e => ['unique', 'zero', 'multiple'].includes(e.code))
+        const total = counter?.total
+        complete = final.length > 0 && (!total || final.length === total)
+        text = total ? ' ' + final.length + '/' + total : ''
+      }
+      if (stage === 'listen') {
+        const coverage = events.findLast(e => e.code === 'coverage')
+        if (coverage && coverage.listening < coverage.expected) {
+          return { state: 'seen', text: ' ' + coverage.listening + '/' + coverage.expected + ' · 范围不完整' }
+        }
+      }
+      if (stage === 'cleanup') complete = cleanup === 'verified'
+      const skipped = stage === 'upload' && cleanup === 'not-started'
+      const state = complete ? 'done' : events.length ? 'seen' : 'pending'
+      return { state, text: text + (skipped ? ' · 未上传' : !active && !complete ? ' · 未确认' : '') }
     }
 
     function createEnvironmentProcess(React, request) {
@@ -16072,11 +16259,8 @@ window.__ModuleLoader__.load({
           if (list.current && follow.current) list.current.scrollTop = list.current.scrollHeight
         }, [log, open])
         if (!log) return null
-        const phases = log.phase
-          ? [['baseline', '交换表初查'], ['listen', '监听就绪'], ['match', '收到标记'], ['cleanup', '清理回执'], ['verify', '交叉核对']]
-          : log.label === '直连探测'
-            ? [['upload', '上传工具'], ['listen', '监听就绪'], ['match', '标记命中'], ['cleanup', '清理回执']] : []
-        const slice = log.events.slice(log.events.findLastIndex(e => e.stage === 'request'))
+        const phases = probePhases(log)
+        const slice = log.events.slice(Math.max(0, log.events.findLastIndex(e => e.stage === 'request')))
         const latest = log.events.at(-1)
         const badge = log.active ? (log.phase || log.label) + (log.total > 1 ? ' ' + log.index + '/' + log.total : '') : log.message
         return h('div', { className: 'ep-log', 'data-error': !!(log.failures || log.stopped), 'data-busy': log.active },
@@ -16088,17 +16272,19 @@ window.__ModuleLoader__.load({
             log.active ? onStop && h('button', { type: 'button', onClick: onStop }, log.label === '自动发现' ? '停止发现' : '停止采集')
               : h('button', { type: 'button', onClick: onDismiss, 'aria-label': '关闭执行记录' }, '×')),
           phases.length > 0 && h('div', { className: 'ep-stages' }, phases.map(([stage, label]) => {
-            const event = slice.findLast(e => e.stage === stage && e.total > 0)
-            const started = slice.some(e => e.stage === stage)
-            const complete = stage === 'cleanup' ? slice.some(e => e.cleanup === 'verified') : event && event.done === event.total
-            return h('span', { key: stage, 'data-status': complete ? 'done' : started ? 'seen' : 'pending' },
-              label, event ? ' ' + event.done + '/' + event.total : '')
+            const { state, text } = phaseStatus(stage, slice, log.active)
+            return h('span', { key: stage, 'data-status': state, 'data-phase': stage }, label, text)
           })),
           open && h('div', { className: 'ep-list', 'aria-label': '执行明细', ref: list,
             onScroll: e => { const el = e.currentTarget; follow.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8 } },
-            log.events.map((e, i) => h('div', { key: i, 'data-stage': e.stage },
-              h('time', { dateTime: e.at }, new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false })),
-              h('span', null, e.device), h('span', null, e.message)))))
+            log.events.map((e, i) => {
+              const next = advice(e)
+              return h('div', { key: i, 'data-stage': e.stage, 'data-code': e.code },
+                h('time', { dateTime: e.at }, new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false }),
+                  Number.isSafeInteger(e.elapsedMs) && h('small', null, '+' + (e.elapsedMs / 1000).toFixed(2) + ' 秒')),
+                h('span', null, progressLocation(e)),
+                h('span', null, e.message, next && h('small', null, next)))
+            })))
       }
       return { useProcess, Process }
     }
@@ -16116,6 +16302,8 @@ window.__ModuleLoader__.load({
     .mt-shell .ep-list { max-height:min(28vh,215px); overflow:auto; overscroll-behavior:contain; background:white; color:#31495f }
     .mt-shell .ep-list>div { display:grid; grid-template-columns:62px minmax(64px,17%) 1fr; padding:6px 16px; gap:8px; overflow-wrap:anywhere; border-top:1px solid #e5ebee }
     .mt-shell .ep-list time { color:#596f80; font-variant-numeric:tabular-nums }
+    .mt-shell .ep-list small { display:block; color:#705022; font-size:11px; margin-top:2px }
+    .mt-shell .ep-list time small { color:#637688 }
     .mt-shell .ep-list [data-stage=error] { color:#ad3828 }
     .mt-shell .ep-log[data-busy=true] .ep-bar b::before { content:''; display:inline-block; width:7px; height:7px; background:#108577; border-radius:50%; margin-right:7px }
     `
@@ -16128,7 +16316,8 @@ window.__ModuleLoader__.load({
     const { createTopologyStudio } = __topologyStudio
     const { studioCss } = __topologyStudioStyle
     const { assessWires, endpointIndex, networkHandoff } = __topologyEvidence
-    const { findTopologyPeers, isMixedCandidate } = __switchPeers
+    const { findTopologyPeers, incompleteProbe, isMixedCandidate } = __switchPeers
+    const { probeInventory } = __probeInventory
     const { createPeerReview } = __switchPeerView
     const { scanSwitch } = __switchDiscovery
     const { deskIcon } = __verificationWorkspaceUi
@@ -16152,6 +16341,14 @@ window.__ModuleLoader__.load({
         throw new Error('未能读取手动接线数据，请检查工作台版本。')
       }
       return data
+    }
+
+    // A refresh may discover more NICs or change a binding. The original
+    // physical identity and its permission must both survive the refresh.
+    function unchangedProbeTarget(before, after, old, current) {
+      return before?.allowed && after?.allowed && before.revision && before.revision === after.revision &&
+        old?.name && old.name === current?.name &&
+        ['permanentMac', 'bdf', 'devPort', 'portName'].every(k => old[k] == null || old[k] === current[k])
     }
 
     function probeMatches(rows, hostId, portIds, method, mixed) {
@@ -16447,17 +16644,41 @@ window.__ModuleLoader__.load({
               const fresh = await saveDevices(next)
               saved = true
               if (automatic && !controller.signal.aborted) {
-                const members = fresh.devices.filter(d => draft.deviceIds.includes(d.id))
+                const refreshedById = new Map(fresh.devices.map(d => [d.id, d]))
+                const members = draft.deviceIds.map(id => refreshedById.get(id)).filter(Boolean)
                 const observed = findTopologyPeers(members)
-                const unresolved = observed.filter(row => row.canProbe).map(row => row.a)
-                const hasArray = members.some(d => d.kind === 'array' && !d.discovery?.failedAt &&
-                  d.ports.some(p => p.observed?.nic && p.observed.collectedAt === d.discovery?.collectedAt && p.link === 'up'))
+                const decisions = probeInventory(members, observed, [], mixed, fresh.probePolicy)
+                const eligible = decisions.filter(item => item.canSend)
+                const receivers = decisions.filter(item => item.canListen)
                 const unavailable = members.some(d => d.kind === 'switch' && (!d.switchDiscovery?.profile || d.switchDiscovery.failedAt))
                 const identified = observed.filter(row => row.status === 'matched').length
-                run.append({ stage: 'classify', message: '邻居记录定位 ' + identified + ' 条接线，剩余 ' + unresolved.length + ' 个主机口可核对' })
-                if (unavailable || !unresolved.length || !hasArray) {
-                  run.finish('已识别 ' + identified + ' 条 · ' + (unavailable ? '交换机采集不完整，未发包'
-                    : !hasArray ? '缺少在线阵列网卡映射，未发包' : '没有需要主动探测的独立物理口'))
+                run.append({ stage: 'classify', device: '', message: '邻居记录定位 ' + identified + ' 条接线，' +
+                  eligible.length + ' 个可发包口，' + receivers.length + ' 个可监听口' })
+                const requested = new Set(automatic.ports.map(socketKey))
+                const previous = new Map(selected.filter(d => d.kind === 'host').flatMap(d =>
+                  d.ports.map(p => [socketKey({ deviceId: d.id, portId: p.id }), p.hostObserved])))
+                const unresolved = []
+                if (!automatic.passiveOnly) for (const item of decisions) {
+                  if (!requested.has(item.key)) continue
+                  const before = snapshot.probePolicy?.[item.key]
+                  const after = fresh.probePolicy?.[item.key]
+                  const nic = item.device.ports.find(p => p.id === item.a.portId)?.hostObserved
+                  const old = previous.get(item.key)
+                  if (item.canSend && unchangedProbeTarget(before, after, old, nic)) {
+                    unresolved.push(item.a)
+                  } else {
+                    run.append({ stage: 'classify', device: item.device.name, socket: item.key,
+                      message: item.label + ' · 未发包 · ' + (item.canSend ? '端口或许可已变化，请重新选择' : item.reason) })
+                  }
+                }
+                const skip = automatic.passiveOnly || !requested.size ? '仅查邻居，未发包'
+                  : unavailable ? '交换机采集不完整，未发包'
+                  : !receivers.length ? '没有可监听口，请检查控制器和网卡映射，未发包'
+                  : !unresolved.length ? '所选范围内没有待探测的合格物理口，未发包' : ''
+                if (skip) {
+                  const message = skip + '，未上传工具'
+                  run.append({ stage: 'classify', device: '', message })
+                  run.finish('已识别 ' + identified + ' 条 · ' + message)
                   return
                 }
                 probing = true
@@ -16595,7 +16816,6 @@ window.__ModuleLoader__.load({
           show(copyNetwork(draft, networks), '已复制设备和接线，保存后生成独立组网。')
         }
         const withSwitch = selected.some(d => d.kind === 'switch') && selected.some(d => d.kind !== 'switch')
-        const hasSwitch = bound.some(d => d.kind === 'switch')
         const hasPair = selected.some(d => d.kind === 'host') && selected.some(d => d.kind === 'array')
         const mixed = withSwitch && hasPair
         const canReview = withSwitch || hasPair
@@ -16651,7 +16871,7 @@ window.__ModuleLoader__.load({
           const capture = method === 'tcpdump'
           const hosts = members.filter(d => d.kind === 'host' && ports.some(p => p.deviceId === d.id))
           const run = automatic?.run || process.begin(mixed ? '混合探测' : capture ? '直连探测' : '收发计数', hosts.length)
-          if (mixed) run.phase('双标记探测', hosts.length)
+          if (mixed || automatic) run.phase(mixed ? '双标记探测' : '直连探测', hosts.length)
           let uploaded = false
           // A failed recheck must not resurrect an earlier match. Keep results
           // for other ports and publish this batch only after every host replies.
@@ -16661,8 +16881,14 @@ window.__ModuleLoader__.load({
           setProbeResult({ scope: batch, samples: kept })
           // A cleanup receipt can arrive after the log was closed. Attach it
           // only to this batch, even when another batch has the same scope.
+          // Both sides use the deviceIds order, independent of library order.
+          const arrays = members.filter(d => d.kind === 'array')
           const receive = event => {
-            run.append(event)
+            const array = arrays[event.arrayIndex - 1]
+            const port = array?.ports[event.portIndex - 1]
+            run.append(array ? { ...event, receiver: [array.name, event.controller && event.controller + ' 控',
+              port?.observed?.slotPort || port?.name].filter(Boolean).join(' · '),
+              ...(port && { receiverSocket: socketKey({ deviceId: array.id, portId: port.id }) }) } : event)
             if (event.stage === 'receipt') setProbeResult(prev =>
               prev?.scope === batch && prev.samples === kept ? { ...prev, receipt: event } : prev)
           }
@@ -16677,7 +16903,12 @@ window.__ModuleLoader__.load({
                 ' · ' + portIds.length + ' 个口' + (capture ? ' · tcpdump 探测与清理中' : ' · 正在核对收发计数'))
               const result = await observeOperation(request, '/api/pangea-companion/environments', {
                 method: 'POST', signal: controller.signal, body: JSON.stringify({ action: 'probe_direct', method,
-                  revision, deviceIds: draft.deviceIds, hostId: d.id, portIds, ...(mixed && { mixed: true }) }),
+                  revision, deviceIds: draft.deviceIds, hostId: d.id, portIds, ...(mixed && { mixed: true }),
+                  ...(automatic && { automatic: true }),
+                  ...(snapshot.probePolicy && { policyRevisions: Object.fromEntries(portIds.map(portId => {
+                    const key = socketKey({ deviceId: d.id, portId })
+                    return [key, snapshot.probePolicy[key]?.revision]
+                  })) }) }),
               }, event => {
                 const portId = portIds[event.sourceIndex - 1]
                 if (!portId) return receive(event)
@@ -16686,14 +16917,16 @@ window.__ModuleLoader__.load({
                   message: (port.hostObserved?.name || port.name) + ' · ' + event.message })
               })
               if (controller.signal.aborted) return
-              const skipped = mixed && result?.cleanup === 'not-started' && result.measurements?.every(row => row.reason && !row.b)
+              const skipped = result?.cleanup === 'not-started' && result.measurements?.every(row => row.reason && !row.b)
               if (capture && !skipped && result?.cleanup !== 'verified') throw new Error('远端清理待确认，未采用本轮结果。')
               if (!probeMatches(result?.measurements, d.id, portIds, method, mixed)) {
                 throw new Error((mixed ? '端口或双标记回执不完整，未采用本轮结果。' : '返回的主机端口或探测方式不符，未采用本轮结果。') +
                   (skipped ? '未上传工具。' : capture ? '临时工具已清理。' : ''))
               }
               if (capture && !skipped) uploaded = true
-              next.push(...result.measurements)
+              const missingCoverage = automatic && !mixed && !result.coverage
+              next.push(...result.measurements.map(row => missingCoverage || incompleteProbe(row, result.coverage)
+                ? { ...row, incomplete: true } : row))
             }
             const results = findTopologyPeers(members, draft.links, next)
             const summary = mixed ? '已复核 ' + ports.length + ' 个主机口' : '已复核 ' + ports.length + ' 个物理口'
@@ -16717,9 +16950,6 @@ window.__ModuleLoader__.load({
           }
         }
         const suggested = peers.filter(p => p.status === 'matched' || p.status === 'candidate').length
-        const scanLabel = hasSwitch ? (bound.length > 1 ? '采集设备' : '采集交换机') : bound.some(d => d.kind === 'host')
-          ? bound.some(d => d.kind === 'array') ? '采集主机和阵列' : '采集主机信息'
-          : '采集卡件和端口'
         const pool = () => h('aside', { className: 'mt-pool', 'aria-label': '选择组网设备' },
           h('header', null, h('strong', null, '设备库'), h('span', null, '已选 ' + selected.length + ' / ' + devices.length)),
           devices.length > 5 && h('input', { type: 'search', 'aria-label': '筛选组网设备', placeholder: '名称、型号或地址',
@@ -16756,8 +16986,8 @@ window.__ModuleLoader__.load({
           onChange: e => changeNetwork(networks.find(n => n.id === e.target.value)) },
           !draft.id && h('option', { value: '' }, '新组网'),
           networks.map(n => h('option', { key: n.id, value: n.id }, n.name)))
-        const collect = bound.length > 0 && btn(scanLabel, () => refreshDevices(bound), {
-          glyph: 'refresh', disabled: busy || deviceDirty, title: deviceDirty ? '请先保存或取消正在编辑的设备' : '刷新已绑定的 ' + bound.length + ' 台设备',
+        const collect = bound.length > 0 && btn('刷新设备', () => refreshDevices(bound), {
+          glyph: 'refresh', disabled: busy || deviceDirty, title: deviceDirty ? '请先保存或取消正在编辑的设备' : '仅读取已绑定的 ' + bound.length + ' 台设备，不上传工具、不发测试帧',
         })
         const heading = () => h('div', { className: 'ts-head' },
           h('div', null, switcher, h('small', null, selected.length + ' 台设备　·　' + draft.links.length + ' 条接线' +
@@ -16767,7 +16997,7 @@ window.__ModuleLoader__.load({
             btn('编辑接线', () => { setEditing(true); setFold(false) }, { glyph: 'pen' }),
             changed && history.length > 0 && btn('撤销', undo, { glyph: 'undo' }),
             collect,
-            canReview && btn(mixed ? '自动发现拓扑' : withSwitch ? '复核接线' : '直连探测', () => openReview(),
+            canReview && btn('自动发现拓扑', () => openReview(),
               { glyph: 'link', className: changed ? '' : 'mt-primary', title: '核对邻居记录、候选对端和接线冲突' }),
             changed && btn('保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary' })))
         return h('div', { className: 'mt-shell', 'data-testid': 'manual-topology' },
@@ -16811,8 +17041,8 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'mt-actions' },
                   draft.id && draft.links.length > 0 && btn('查看拓扑', restoreView, { glyph: 'topology' }),
                   collect,
-                  canReview && btn('识别接线' + (suggested ? ' · ' + suggested : ''), () => openReview(),
-                    { 'aria-label': '识别接线', glyph: 'link', className: suggested ? 'mt-detect' : '', title: '查看 LLDP 邻居、MAC 候选和接线冲突' }),
+                  canReview && btn('自动发现拓扑' + (suggested ? ' · ' + suggested : ''), () => openReview(),
+                    { 'aria-label': '自动发现拓扑', glyph: 'link', className: suggested ? 'mt-detect' : '', title: '查看 LLDP 邻居、MAC 候选和接线冲突' }),
                   btn('保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary', disabled: busy || !changed }),
                   h('details', { className: 'mt-more',
                     onKeyDown: e => { if (e.key === 'Escape') e.currentTarget.open = false },
@@ -16831,11 +17061,11 @@ window.__ModuleLoader__.load({
                   h('label', { key }, label, h('textarea', { 'aria-label': label, disabled: busy, rows: 3, maxLength: 16384, value: draft[key] || '',
                     onChange: e => { setPending(null); setDraft({ ...draft, [key]: e.target.value }) } }))))),
               review && visible && building && canReview && h(PeerReview, {
-                key: mixed ? generation : generation + '/' + snapshot.revision, revision: snapshot.revision,
+                key: generation + '/' + draft.id, revision: snapshot.revision, probePolicy: snapshot.probePolicy,
                 desktopVersion: snapshot.desktopVersion, onLocate: d => { setReview(false); editDeviceInLibrary(d) },
                 devices: selected, rows: peers, links: draft.links, busy, dirty: deviceDirty,
                 onProbe: probePorts, probe, progressView: progress, log: process.log, targetPort, mixed,
-                onDiscover: mixed && bound.length ? () => refreshDevices(bound, true) : null,
+                onDiscover: bound.length ? options => refreshDevices(bound, options) : null,
                 onRefresh: bound.length ? () => refreshDevices(bound) : null, onClose: () => setReview(false),
                 onApply: added => edit({ links: [...draft.links, ...added] }, '已添加 ' + added.length + ' 条接线 · 保存组网后生效'),
               }),
@@ -16847,7 +17077,7 @@ window.__ModuleLoader__.load({
                   if (onVerify(networkHandoff(draft, snapshot.revision, index)) === false) setError('无法打开真机核验页面。')
                 } : null, renderLocate: (device, port) => lights.renderLocate(device, port, busy) }) :
               selected.length < 2 ? choose() : h(Board, { key: draft.id, devices: selected, links: draft.links, changes, suggestions: peers,
-                note: note || (suggested ? { suggestion: true, message: '发现 ' + suggested + ' 条待核对接线', status: '虚线框标出未录入的端口，点击「' + (mixed ? '自动发现拓扑' : withSwitch ? '复核接线' : '直连探测') + '」查看' } : ''),
+                note: note || (suggested ? { suggestion: true, message: '发现 ' + suggested + ' 条待核对接线', status: '虚线框标出未录入的端口，点击「自动发现拓扑」查看' } : ''),
                 renderLocate: (device, port) => lights.renderLocate(device, port, busy),
                 onChange: (links, message) => edit({ links }, message), onRemoveDevice: toggleDevice, onUndo: undo, canUndo: !!history.length,
                 busy, visible: visible && building })),

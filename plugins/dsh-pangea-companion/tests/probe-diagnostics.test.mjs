@@ -14,7 +14,7 @@ function inventory() {
   const host = { id: 'private-host-id', name: '测试主机甲', kind: 'host',
     hostDiscovery: { profile, collectedAt }, ports: [
       { id: 'private-port-1', name: 'eno17', link: 'up',
-        hostObserved: { name: 'eno17', link: 'up', currentMac, neighborMac, collectedAt } },
+        hostObserved: { kind: 'physical', name: 'eno17', link: 'up', currentMac, neighborMac, collectedAt } },
       { id: 'private-port-2', name: 'eno18', link: 'down',
         hostObserved: { name: 'eno18', link: 'down', collectedAt } },
     ] }
@@ -121,4 +121,37 @@ test('未知枚举、远端报错、命令回显和伪装成版本的 IP 都不�
   assert.equal(report.devices[0].ports[0].reasonCode, null)
   assert.equal(report.rows[0].b, null)
   assert.equal(report.progress.requests[0].cleanup, null)
+})
+
+test('按端口和控制器保留阶段、范围、计时与多命中回执，不复制设备名、网卡名、口令和报文', () => {
+  const data = inventory()
+  const events = [
+    { stage: 'request', method: 'tcpdump' },
+    { stage: 'prepare', code: 'coverage', expected: 4, listening: 2 },
+    { stage: 'upload', controller: 'A', code: 'uploaded', arrayIndex: 2 },
+    { stage: 'listen', controller: 'A', code: 'listening', receiverSocket: 'private-array-id/private-rx-1', receiver: secret },
+    { stage: 'send', code: 'sent', socket: 'private-host-id/private-port-1', frames: 3 },
+    { stage: 'match', code: 'multiple', socket: 'private-host-id/private-port-1', hitPorts: 2 },
+    { stage: 'cleanup', code: 'cleaned', controller: 'A' },
+    { stage: 'cleanup', code: 'unconfirmed', controller: 'B', cleanup: 'unconfirmed' },
+    { stage: 'cleanup', code: secret, controller: secret },
+    { stage: 'match', code: 'hit', controller: secret, receiverSocket: secret, frames: secret, hitPorts: secret },
+  ].map((event, i) => ({ ...event, elapsedMs: i * 100, message: secret, password: 'fake-credential' }))
+  data.rows[0].source = 'arp'
+  const text = probeDiagnostics({ ...data, log: { events } })
+  assert.doesNotMatch(text, /secret|private|192\.0\.|fake-credential|eno17|eth17/)
+  const report = JSON.parse(text)
+  assert.equal(report.rows[0].source, 'arp')
+  const [{ method, receipts, cleanup }] = report.progress.requests
+  assert.equal(method, 'tcpdump')
+  assert.equal(cleanup, 'unconfirmed')
+  assert.deepEqual(receipts.map(r => r.code), ['coverage', 'uploaded', 'listening', 'sent', 'multiple', 'cleaned', 'unconfirmed', 'hit'])
+  assert.deepEqual([receipts[0].expected, receipts[0].listening], [4, 2])
+  assert.equal(receipts[2].port, 'A1/P1')
+  assert.equal(receipts[3].source, 'H1/P1')
+  assert.equal(receipts[3].frames, 3)
+  assert.equal(receipts[4].hitPorts, 2)
+  assert.equal(receipts[6].controller, 'B')
+  assert.equal(receipts[6].elapsedMs, 700)
+  assert.equal(receipts[7].controller, undefined)
 })

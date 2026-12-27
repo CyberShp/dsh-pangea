@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { probePolicy } from './direct-probe-policy.js'
 import { saveDeviceTopology } from './device-bindings.js'
 import { redactEnvironment, withConnectionWrite } from './environment.js'
 
@@ -94,8 +95,12 @@ function plan(snapshot, environments, live) {
 async function decorate(snapshot, live) {
   if (!live?.environments?.list) return snapshot
   try {
-    const migration = plan(snapshot, await readProfiles(live.environments), live)
-    return migration.entries.length ? { ...snapshot, migration } : snapshot
+    // Project both decisions from the same read-only, redacted profile snapshot.
+    const environments = await readProfiles(live.environments)
+    const migration = plan(snapshot, environments, live)
+    const policy = probePolicy(snapshot, environments)
+    return { ...snapshot, ...(migration.entries.length && { migration }),
+      ...(Object.keys(policy).length && { probePolicy: policy }) }
   } catch {
     // Keep offline wiring available even if the original file is unreadable.
     return { ...snapshot, migration: { entries: [], error: '暂时无法读取旧连接，原始记录未改动。' } }
