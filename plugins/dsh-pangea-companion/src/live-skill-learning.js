@@ -3,29 +3,12 @@ import { mkdir, readdir, rename } from 'node:fs/promises'
 import path from 'node:path'
 import { learningPath, needsSkillLearning, readText, saveText, skillDomain } from './live-skill-context.js'
 import { liveSkillMaterials } from './live-skill-materials.js'
+import { prepareProjectSkills, readSkillPages as readPages } from './live-skill-library.js'
 import { expandSkillScript } from './live-skill-script.js'
 
 const page = name => path.join('skills', name, 'SKILL.md')
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const usageOf = text => text.match(/^\s*("""|''')([\s\S]+?)\1/)?.[2].trim()
-
-async function readPages(dataRoot, folder) {
-  const entries = await readdir(path.join(dataRoot, folder, 'skills'), { withFileTypes: true })
-  const names = entries.filter(e => e.isDirectory() && !e.name.startsWith('.')).map(e => e.name).sort()
-  if (!names.length) throw new Error('未生成 Skill 正文')
-  const pages = {}
-  for (const name of names) {
-    if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(name)) throw new Error('Skill 目录名无效')
-    const text = await readText(dataRoot, path.join(folder, page(name)), 24 * 1024)
-    const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/)
-    const declared = match?.[1].match(/^name:[ \t]*["']?([^\s"']+)["']?\s*$/m)?.[1]
-    if (declared !== name || !/^description:[ \t]*\S/m.test(match[1]) || !match[2].trim() || text.length > 4800) {
-      throw new Error(`${name} 的 Skill 名称、说明、篇幅或正文不符合要求`)
-    }
-    pages[name] = text
-  }
-  return pages
-}
 
 function skipScript(record, err) {
   record.skill_generation.script = { status: 'skipped' }
@@ -79,7 +62,11 @@ async function verifyScript(script, checks, repair) {
   }
 }
 
-export async function prepareLiveSkills({ record, cwd, dataRoot, targets, environment, toolReferenceFiles, signal, learn, save }) {
+export async function prepareLiveSkills({ record, cwd, dataRoot, targets, environment, toolReferenceFiles, signal, learn, save,
+  libraryId = record.skill_library_id }) {
+  if (libraryId) return prepareProjectSkills({ record, cwd, dataRoot, targets, environment, signal, learn, save, libraryId })
+  // Only an analysis task may consult its frozen Run or legacy scripted cache.
+  if (!record.run_id || (record.case_source && record.case_source.kind !== 'analysis')) return
   if (!await needsSkillLearning(dataRoot, targets, environment, record.instructions)) return
   const domain = skillDomain(targets[0])
   const version = environment.firmware_version || environment.product_version || environment.version || ''

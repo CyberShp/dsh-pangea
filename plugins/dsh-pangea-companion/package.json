@@ -7,6 +7,11 @@
   "exports": {
     ".": "./src/index.js",
     "./client": "./lib/client.js",
+    "./skill-library": "./src/live-skill-library.js",
+    "./case-semantics": "./src/live-case-semantics.js",
+    "./case-parser": "./src/live-case-parser.js",
+    "./business-engine": "./src/live-business-engine.js",
+    "./verification": "./src/live-verification.js",
     "./report-policy": "./src/report-policy.js",
     "./package.json": "./package.json"
   },

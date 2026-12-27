@@ -5,16 +5,21 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 const [directory, provider, mode='normal'] = process.argv.slice(2)
-let id, turn=0, pending, model='fixture/default'
+let id, turn=0, pending, model='fixture/default', effort='medium'
 const path = () => join(directory, provider + '-' + id + '.json')
 const save = () => writeFileSync(path(), JSON.stringify({id, turn, model}))
 const options = () => [{ id:'llm', category:'model', type:'select', name:'Model', currentValue:model,
-  options:['fixture/default','fixture/test'].map(value => ({ value, name:value })) }]
+  options:['fixture/default','fixture/test'].map(value => ({ value, name:value })) },
+  ...(mode.startsWith('verify-') && model==='fixture/test' ? [{
+    id:'effort', category:'thought_level', type:'select', name:'Effort', currentValue:effort,
+    options:['low','medium'].map(value => ({value,name:value}))
+  }] : [])]
 const send = value => process.stdout.write(JSON.stringify({jsonrpc:'2.0',...value})+'\n')
 const event = update => send({method:'session/update',params:{sessionId:id,update}})
 for await (const line of createInterface({input:process.stdin})) {
   const {id:rpc,method,params}=JSON.parse(line)
   appendFileSync(join(directory,provider+'.jsonl'), JSON.stringify({method,id:params?.sessionId,turn,provider,child:process.pid,
+    configId:params?.configId, value:params?.value,
     marker:process.env.PANGEA_WORKER_TRANSPORT, mcp:params?.mcpServers?.map(s=>s.name)})+'\n')
   const reply = result => send({id:rpc,result})
   const error = message => send({id:rpc,error:{code:-32602,message}})
@@ -27,9 +32,16 @@ for await (const line of createInterface({input:process.stdin})) {
     }
     reply({protocolVersion:1, agentCapabilities:{loadSession:mode!=='no-load', mcpCapabilities:{http:true}}})
   } else if(method==='session/new') {
+    if (mode==='verify-legacy-mcp' && params.mcpServers?.length) {error('Unsupported MCP servers');continue}
     id = mode==='duplicate' ? 'identical-id' : randomUUID()
     save()
-    reply({sessionId:id,configOptions:options()})
+    if (mode==='verify-legacy-model') {
+      reply({sessionId:id,models:{currentModelId:model,availableModels:[{modelId:'fixture/test',name:'Test'}]},
+        configOptions:[{id:'old-effort',category:'thought_level',type:'select',name:'Effort',currentValue:'medium',
+          options:['low','medium'].map(value=>({value,name:value}))}]})
+    } else reply({sessionId:id,configOptions:options()})
+  } else if(method==='session/set_model') {
+    model=params.modelId; save(); reply({})
   } else if(method==='session/load') {
     id=params.sessionId
     if(mode==='hold-load') while(existsSync(join(directory,'hold-'+id))) await wait(10)
@@ -44,7 +56,11 @@ for await (const line of createInterface({input:process.stdin})) {
       reply({sessionId: mode==='wrong' ? 'other' : id,configOptions:options()})
     } catch { error('Unknown session') }
   } else if(method==='session/set_config_option') {
-    model=params.value; save(); reply({configOptions:options()})
+    if (params.configId==='effort') {
+      if (mode!=='verify-ignore') effort=params.value
+      if (mode==='verify-switch') model='fixture/default'
+    } else model=params.value
+    save(); reply({configOptions:options()})
   } else if(method==='session/prompt') {
     turn++
     save()

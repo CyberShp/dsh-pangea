@@ -27,7 +27,7 @@ export function arrayBlockReason(row) {
 // the new bytes so cancellation works even if the worker never submits JSON.
 // Also drain before another gateway call and on completion in case file
 // notifications are coalesced or unavailable.
-export async function followArrayReceipts(file, onBlock) {
+export async function followArrayReceipts(file, onBlock, onReceipt) {
   const handle = await open(file, 'r')
   const decoder = new StringDecoder('utf8')
   let pending = Promise.resolve()
@@ -41,6 +41,7 @@ export async function followArrayReceipts(file, onBlock) {
       for (const line of lines) {
         if (!line) continue
         const row = JSON.parse(line)
+        onReceipt?.(row)
         if (row.phase === 'worker' && row.kind === 'exec' && arrayBlockReason(row)) {
           onBlock(row)
           break

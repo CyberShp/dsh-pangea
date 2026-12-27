@@ -18413,6 +18413,85 @@ window.__ModuleLoader__.load({
             receipt(post.command_id)) : null) : null)
     }
 
+    const effortLabels = new Map([['low', '低'], ['medium', '中'], ['high', '高']])
+
+    function effortField(h, value, disabled, onChange) {
+      return h('label', { className: 'pangea-lv-field' },
+        h('span', null, '执行推理强度'),
+        h('select', { 'aria-label': '执行推理强度', value, disabled, onChange: e => onChange(e.target.value) },
+          h('option', { value: '' }, '沿用执行器默认'),
+          [...effortLabels].map(([id, label]) => h('option', { key: id, value: id }, label))),
+        h('small', { className: 'pangea-lv-meta' }, '只影响核验执行，未提供该档位时沿用默认。'))
+    }
+
+    const semanticLabels = {
+      hit: '缓存命中', miss: '首次解析并缓存', shared: '复用并发解析', uncached: '未写入缓存',
+      fallback: '解析未确认，交给核验 Agent', skipped: '无需语义解析',
+    }
+    function semanticCaption(semantic) {
+      const source = {local: '本地规则', model: '语义模型', restricted: '访问限制'}[semantic?.route]
+      return [source, semanticLabels[semantic?.status]].filter(Boolean).join(' · ')
+    }
+
+    function executionDetails(h, task) {
+      const offsets = task.execution_metrics?.offsets_ms || {}
+      const diagnostics = task.worker_diagnostics || {}
+      const requested = effortLabels.get(diagnostics.verification_effort_requested || task.execution_effort)
+      const actual = effortLabels.get(diagnostics.verification_effort_actual)
+      const status = diagnostics.verification_effort_status
+      const effort = requested && [
+        '执行推理强度 · ' + requested,
+        status === 'applied' ? '已生效' : status === 'unsupported' ? '执行器未提供该档位，沿用默认'
+          : status === 'unconfirmed' ? '未确认生效' : '尚无生效记录',
+        actual && actual !== requested && '实际为' + actual,
+      ].filter(Boolean).join(' · ')
+      const rows = []
+      const span = (label, start, end) => {
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start) return
+        const ms = end - start
+        rows.push([label, ms < 1 && ms > 0 ? '< 1 毫秒' : ms < 1000 ? Math.round(ms) + ' 毫秒' : (ms / 1000).toFixed(2) + ' 秒'])
+      }
+      const parsed = task.case_parse
+      const source = ({ analysis: '分析生成', import: '导入', paste: '粘贴', api: '接口' })[task.case_source?.kind]
+      span('用例解析（含来源读取）', 0, parsed?.elapsed_ms)
+      span('语义处理（含缓存查询）', 0, parsed?.semantic?.elapsed_ms)
+      if (parsed?.semantic?.inference_ms > 0) span('语义模型推断', 0, parsed.semantic.inference_ms)
+      span('任务启动至预检完成', 0, offsets.preflight_done)
+      span('Skill 准备', offsets.learning_start, offsets.learning_end)
+      if (task.first_observation?.status === 'applied') span('任务启动至 Skill 首条只读请求', 0, offsets.first_request)
+      else if (parsed) span('任务启动至首条业务请求', 0, offsets.first_request)
+      span('执行器启动至发出提示', offsets.worker_start, offsets.prompt_sent)
+      span('发出提示至首个事件', offsets.prompt_sent, offsets.first_event)
+      span('发出提示至首次调用工具', offsets.prompt_sent, offsets.first_tool)
+      span('发出提示至首条业务请求', offsets.prompt_sent, offsets.first_request)
+      if (!Number.isFinite(offsets.prompt_sent)) span('执行器启动至首条业务请求', offsets.worker_start, offsets.first_request)
+      span(task.execution_metrics?.input_read_status === 'failed' ? '首次读取输入资料（失败）' : '首次读取输入资料',
+        offsets.input_read_start, offsets.input_read_end)
+      span('读取结束至首条业务请求', offsets.input_read_end, offsets.first_request)
+      span(task.execution_metrics?.first_receipt_blocked ? '首条业务请求至拦截回执' : '首条业务请求至回执',
+        offsets.first_request, offsets.first_receipt)
+      span('末轮结束至进程退出', offsets.last_turn_end, offsets.process_exit)
+      span(task.execution_metrics?.dispose_failed ? '会话释放（异常）' : '会话释放', offsets.dispose_start, offsets.dispose_end)
+      span('环境清理与复查', offsets.cleanup_start, offsets.cleanup_end)
+      span('核验全程', 0, offsets.finished)
+      if (!rows.length && !effort && !task.learning_model) return null
+      return h('details', { 'data-testid': 'lv-execution-details', style: { marginTop: 6, fontSize: 12 } },
+        h('summary', { style: { cursor: 'pointer' } }, rows.length ? '执行设置与耗时' : '执行设置记录',
+          status === 'unsupported' ? ' · 已沿用默认强度' : status === 'unconfirmed' ? ' · 推理强度未确认' : ''),
+        effort ? h('div', null, effort) : null,
+        parsed ? h('div', null, (source || '用例') + ' · ' + parsed.count + ' 条用例，' + parsed.candidates + ' 条首读候选') : null,
+        parsed?.semantic ? h('div', null, semanticCaption(parsed.semantic)) : null,
+        task.team_knowledge ? h('div', null, '团队指南 · ' + task.team_knowledge.topic + ' · R' + task.team_knowledge.revision) : null,
+        task.first_observation?.status === 'applied' ? h('div', null, 'Skill 首读回执 · ' + task.first_observation.command_id) : null,
+        task.agent_model ? h('div', null, '执行模型 · ' + task.agent_model) : null,
+        Number.isSafeInteger(task.execution_metrics?.input?.inline_chars) && Number.isSafeInteger(task.execution_metrics.input.full_chars)
+          ? h('div', null, '首轮内联输入 · ' + task.execution_metrics.input.inline_chars + ' 字符，完整输入 ' + task.execution_metrics.input.full_chars + ' 字符')
+          : null,
+        task.learning_model ? h('div', null, 'Skill 学习模型 · ' + task.learning_model) : null,
+        rows.map(([label, duration]) => h('div', { key: label }, label + ' · ', h('strong', null, duration))),
+        rows.length > 1 ? h('small', { className: 'pangea-lv-meta' }, '各项按事件间隔计时，部分时段重叠。') : null)
+    }
+
     // A case reports business, coverage and restoration independently. There is no
     // implicit risk verdict, even when all business expectations are satisfied.
     function renderCaseAttempt(h, task, transcript, selectedKeys = null) {
@@ -18437,6 +18516,7 @@ window.__ModuleLoader__.load({
           active ? ' · ' + [task.targets?.length > 1 && (runningTarget?.title || progress?.target_key), caseVariantLabel(runningTarget, progress),
             stepLabel && !summary.includes(stepLabel) && stepLabel, summary,
             stepLabel && caseStepAction(runningTarget, progress.step_index)].filter(Boolean).join(' · ') : ''),
+        selectedKeys ? executionDetails(h, task) : null,
         wiring && !active && task.environment.network.paths
           ? h('details', { style: { marginTop: 5 } },
             h('summary', { style: { cursor: 'pointer' } }, '核验时的路径 · ',
@@ -18488,8 +18568,8 @@ window.__ModuleLoader__.load({
         renderCaseDiagnostics(h, task, receipts, selectedKeys))
     }
 
-    // Opening a case only reads project metadata and existing results. Model
-    // discovery is deferred to an explicit override or the server-side start.
+    // Reading a case is independent of device access. Only a host-configured
+    // semantic provider and an approved domain opt in to preparation on selection.
     function createCaseVerificationPanel(React) {
       const h = React.createElement
       function Session({ cwd, dataRoot, runId, cases, variantIndex, onVariant, settings, setSettings, onEnvironment, onReload }) {
@@ -18508,6 +18588,8 @@ window.__ModuleLoader__.load({
         const { envId, instructions, provider, model } = settings
         const [editing, setEditing] = React.useState(false)
         const [models, setModels] = React.useState({ status: 'idle' })
+        const [preparation, setPreparation] = React.useState(null)
+        const preparing = React.useRef('')
         const [past, setPast] = React.useState(null)
         const writing = React.useRef(false)
         const reload = () => setRevision(n => n + 1)
@@ -18533,8 +18615,12 @@ window.__ModuleLoader__.load({
         const providers = (snapshot?.providers || []).filter(p => p.registered && p.available !== false)
         const providerId = (providers.find(p => p.id === provider) || providers[0])?.id || ''
         const selectedModel = providerId === provider ? model : ''
+        const learningModel = providerId === provider ? settings.learningModel : ''
+        const effort = providerId === provider ? settings.effort : ''
         const missingHash = cases.some(item => !item.hash)
         const modelState = analysisExecutionState({ provider_id: providerId, agent_model: selectedModel }, providers, models, cwd)
+        const learningMissing = learningModel && models.status === 'ready' && models.provider_id === providerId &&
+          !models.catalog?.models?.some(m => m.id === learningModel)
         const matchesCase = (task, hash) => task?.run_id === runId && task.mode === 'case' &&
           task.targets?.some(t => t.target_key === firstKey && t.case_hash === hash && (t.variant_index ?? null) === variantIndex)
 
@@ -18603,10 +18689,37 @@ window.__ModuleLoader__.load({
           return () => { controller.abort(); clearTimeout(timer) }
         }, [statusUrl, busy, revision])
 
+        // Only the first selected case can initiate a pre-read. Debounce
+        // navigation. Starting while preparation is active joins the same work.
+        const prepareKey = JSON.stringify([statusUrl, snapshot?.case_hash])
+        const canPrepare = Boolean(loaded && snapshot?.semantic_preparation && !changed &&
+          !missingHash && !busy && !active && !instructions.trim())
+        React.useEffect(() => {
+          if (!canPrepare || preparing.current === prepareKey) return
+          const timer = setTimeout(async () => {
+            preparing.current = prepareKey
+            setPreparation({key:prepareKey, text:'正在提前解析首条用例，不连接设备…'})
+            try {
+              const data = await apiRequest(LIVE_API, {method:'POST', body:JSON.stringify({
+                action:'prepare_case', ...scope, target_key:firstKey, expected_content_hash:snapshot.case_hash,
+                ...(variantIndex != null ? {variant_index:variantIndex} : {}),
+              })})
+              if (preparing.current !== prepareKey || data.case_hash !== snapshot.case_hash) return
+              setPreparation({key:prepareKey, text:'用例预解析 · ' + semanticCaption(data.semantic) +
+                ' · ' + (data.elapsed_ms >= 1000 ? (data.elapsed_ms / 1000).toFixed(2) + ' 秒' : data.elapsed_ms + ' 毫秒')})
+            } catch {
+              if (preparing.current === prepareKey) setPreparation({key:prepareKey, text:'预解析未完成，启动核验时重新检查。'})
+            }
+          }, 400)
+          return () => clearTimeout(timer)
+        }, [canPrepare, prepareKey])
+
         const submit = async () => {
           if (writing.current || (!active && actionBlocked)) return
           const body = active ? { action: 'cancel', cwd, data_root: dataRoot, verify_id: current.id } : {
             action: 'start_case', ...scope, environment_id: selected.id, provider_id: providerId, agent_model: selectedModel,
+            ...(effort ? { execution_effort: effort } : {}),
+            ...(learningModel ? { learning_model: learningModel } : {}),
             ...network.payload, task_hints: hints.payload,
             ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
             ...(batch ? { target_keys: keys, expected_content_hashes: Object.fromEntries(cases.map(c => [c.target_key, c.hash])) }
@@ -18644,7 +18757,7 @@ window.__ModuleLoader__.load({
         }
         const history = !batch && snapshot?.history?.filter(t => t.id && t.id !== current?.id && matchesCase(t, snapshot.case_hash))
         const actionBlocked = !loaded || !selected || network.issue || checkTarget || holder || !providerId || changed || missingHash ||
-          (editing && !modelState.ready)
+          learningMissing || (editing && !modelState.ready)
         const envLabel = env => [env.name, env.host?.ip, env.array?.ip, env.id].filter(Boolean).join(' · ')
         const extras = selected && [formatEndpointDataSummary(selected.host), formatEndpointDataSummary(selected.array)].filter(Boolean)
         const action = busy === 'cancel' ? '正在停止并清理…' : busy ? '正在启动…' :
@@ -18678,18 +18791,31 @@ window.__ModuleLoader__.load({
           loaded && !active ? hints.fields : null,
           loaded && !active && !available ? h('p', null, '尚未配置测试环境，配置后返回本用例即可。') : null,
           holder && !active ? h('div', { role: 'status' }, holder.activity ? `${holder.activity} 正在使用当前环境，请稍后重试或选择其他环境。` : '当前环境正在使用，请等待该任务结束或选择其他环境。') : null,
+          canPrepare && preparation?.key === prepareKey
+            ? h('div', {role:'status', className:'pangea-lv-meta', 'data-testid':'case-preparation'}, preparation.text) : null,
           (readError || failure) ? h('div', { role: 'alert' }, readError || failure) : null,
           changed || missingHash || readError || failure ? h('div', { role: 'status' }, changed ? '用例已变更，请刷新原用例后再核验。' : missingHash ? '正在核对所选用例版本。' : '',
             h('button', { type: 'button', className: 'pangea-lv-link', onClick: onReload }, '刷新原用例')) : null,
           !active && loaded && !providerId ? h('div', { role: 'alert' }, '暂无可用执行器，请检查 Agent 设置。') : null,
           !active && loaded && providerId && selected ? h('details', { open: editing, onToggle: e => setEditing(e.currentTarget.open) },
             h('summary', { style: { cursor: 'pointer' } }, '执行设置 · ' + (providers.find(p => p.id === providerId)?.label || providerId)
-              + ' · ' + (selectedModel || '默认模型')),
+              + ' · ' + (selectedModel || '默认模型') + (effort ? ' · 推理强度' + effortLabels.get(effort) : '')),
             h('div', { className: 'pangea-lv-grid' },
-              h('select', { 'aria-label': '用例执行器', value: providerId, onChange: e => setSettings({ ...settings, provider: e.target.value, model: '' }) },
-                providers.map(p => h('option', { key: p.id, value: p.id }, p.label || p.id))),
-              h('select', { 'aria-label': '用例执行模型', value: selectedModel, onChange: e => setSettings({ ...settings, model: e.target.value }) },
-                h('option', { value: '' }, '默认模型'), models.catalog?.models?.map(m => h('option', { key: m.id, value: m.id }, m.label || m.id)))),
+              h('label', { className: 'pangea-lv-field' }, '用例执行器',
+                h('select', { 'aria-label': '用例执行器', value: providerId, disabled: Boolean(busy),
+                  onChange: e => setSettings({ ...settings, provider: e.target.value, model: '', learningModel: '', effort: '' }) },
+                  providers.map(p => h('option', { key: p.id, value: p.id }, p.label || p.id)))),
+              h('label', { className: 'pangea-lv-field' }, '用例执行模型',
+                h('select', { 'aria-label': '用例执行模型', value: selectedModel, disabled: Boolean(busy),
+                  onChange: e => setSettings({ ...settings, provider: providerId, model: e.target.value, learningModel, effort }) },
+                  h('option', { value: '' }, '默认模型'), models.catalog?.models?.map(m => h('option', { key: m.id, value: m.id }, m.label || m.id)))),
+              effortField(h, effort, Boolean(busy), value => setSettings({ ...settings, provider: providerId, model: selectedModel, learningModel, effort: value })),
+              h('label', { className: 'pangea-lv-field' }, 'Skill 学习模型',
+                h('select', { 'aria-label': 'Skill 学习模型', value: learningModel, disabled: Boolean(busy) || !models.catalog,
+                  onChange: e => setSettings({ ...settings, provider: providerId, model: selectedModel, effort, learningModel: e.target.value }) },
+                  h('option', { value: '' }, '跟随用例执行模型'),
+                  learningMissing ? h('option', { value: learningModel, disabled: true }, '原模型不可用，请重新选择') : null,
+                  models.catalog?.models?.map(m => h('option', { key: m.id, value: m.id }, m.label || m.id))))),
             h('small', null, modelState.message),
             h('label', { className: 'pangea-lv-field' }, '本次附加约束（可选）',
               h('textarea', { value: instructions, onChange: e => setSettings({ ...settings, instructions: e.target.value }) }))) : null,
@@ -18706,7 +18832,8 @@ window.__ModuleLoader__.load({
       }
       return function CaseVerificationPanel(props) {
         const [variant, setVariant] = React.useState(props.initialVariant ?? null)
-        const [settings, setSettings] = React.useState({ envId: '', instructions: '', provider: props.defaultProviderId, model: props.defaultAgentModel })
+        const [settings, setSettings] = React.useState({ envId: '', instructions: '', provider: props.defaultProviderId,
+          model: props.defaultAgentModel || '', learningModel: '', effort: '' })
         return h(Session, { ...props, key: variant ?? 'all', settings, setSettings, variantIndex: variant,
           onVariant: index => { props.onVariant?.(index); setVariant(index) } })
       }
@@ -18975,7 +19102,7 @@ window.__ModuleLoader__.load({
           run_id: '', fault_injection_task_id: '', fault_injection_build_id: '',
           target_process: '', target_pid: '', target_binary: '', knowledge_pack_dir: '',
           direct_target_key: '', direct_target_title: '', instructions: '',
-          provider_id: defaultProviderId || '', agent_model: defaultAgentModel || '',
+          provider_id: defaultProviderId || '', agent_model: defaultAgentModel || '', execution_effort: '',
         })
         const [modelState, setModelState] = React.useState({ status: 'idle' })
         const [modelRefresh, setModelRefresh] = React.useState(0)
@@ -19240,7 +19367,7 @@ window.__ModuleLoader__.load({
             try { remembered = window.localStorage?.getItem('pangea.acp-provider.v1') ?? '' } catch { /* storage unavailable */ }
             const preferred = [defaultProviderId, remembered, usable[0]?.id].find(id => id && usable.some(p => p.id === id)) || ''
             if (preferred === prev.provider_id) return prev
-            return { ...prev, provider_id: preferred, agent_model: preferred === defaultProviderId ? (defaultAgentModel || '') : '' }
+            return { ...prev, provider_id: preferred, agent_model: preferred === defaultProviderId ? (defaultAgentModel || '') : '', execution_effort: '' }
           })
         }, [normalizedProviders, defaultProviderId, defaultAgentModel])
 
@@ -19295,6 +19422,7 @@ window.__ModuleLoader__.load({
               ...network.payload, task_hints: hints.payload,
               provider_id: createForm.provider_id,
               agent_model: modelSelection.model,
+              ...(createForm.execution_effort ? { execution_effort: createForm.execution_effort } : {}),
               target_process: createForm.target_process.trim(),
               target_pid: createForm.target_pid.trim(),
               target_binary: createForm.target_binary.trim(),
@@ -19542,7 +19670,7 @@ window.__ModuleLoader__.load({
                   'aria-label': '核验执行 Agent',
                   value: createForm.provider_id,
                   disabled: busy || !normalizedProviders.length,
-                  onChange: e => setCreateForm(prev => ({ ...prev, provider_id: e.target.value, agent_model: '' })),
+                  onChange: e => setCreateForm(prev => ({ ...prev, provider_id: e.target.value, agent_model: '', execution_effort: '' })),
                 },
                   !createForm.provider_id ? h('option', { value: '', disabled: true }, normalizedProviders.length ? '请选择已加载的外部 Agent' : '正在读取外部 Agent…') : null,
                   normalizedProviders.map(p => h('option', { key: p.id, value: p.id, disabled: !p.registered }, p.registered ? (p.label || p.id) : `${p.label || p.id}（未就绪）`)))),
@@ -19574,7 +19702,8 @@ window.__ModuleLoader__.load({
                     style: { minHeight: 26, padding: '2px 9px', fontSize: 12, flexShrink: 0 },
                     disabled: busy || !createForm.provider_id || !providerRegistered || modelState.status === 'loading',
                     onClick: () => setModelRefresh(value => value + 1),
-                  }, '刷新模型')))),
+                  }, '刷新模型'))),
+              effortField(h, createForm.execution_effort, busy, value => setCreateForm(prev => ({ ...prev, execution_effort: value })))),
             network.fields,
             lockedHolder ? h('div', { className: 'pangea-lv-banner warn' }, `当前环境正由 ${lockedHolder.activity || `任务 ${lockedHolder.verify_id}`} 使用，请稍后再启动核验。`) : null,
             hints.fields,
@@ -19692,6 +19821,7 @@ window.__ModuleLoader__.load({
               !isCase && verificationWiring(h, activeTask.environment?.network, null, activeTask.task_hints),
               !isCase && networkRecovery(h, activeTask.cleanup?.network_check),
               processDetail(React, progressModel, taskStatusLabel(activeTask), { kind: 'live', monitor: true, visible, stale: Boolean(detailRead.error), task: activeTask, transcript }),
+              executionDetails(h, activeTask),
               activeTask.error ? h('div', { className: 'pangea-lv-banner danger' },
                 h('div', { style: { minWidth: 0 } },
                   h('div', null, activeTask.error),

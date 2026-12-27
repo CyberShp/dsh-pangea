@@ -150,9 +150,18 @@ test('one SSH login supplies PATH for preflight, MCP commands and four reverse c
     get: async () => env, getResolved: async () => ({ ...env, array: { ...env.array, password: 'fixture-pass' } }),
   }
   const ssh = new PangeaSshRuntime(environments)
+  let afterResult
   const runWorker = createLiveVerificationRunner({
     agents: { get: () => ({ id: 'parent' }) },
-    pangeaAcp: { start: async (_, request) => ({ id: 'worker', result: await runTools(request) }) },
+    pangeaAcp: { start: async (_, request) => ({
+      id: 'worker', result: await runTools(request),
+      async dispose() {
+        const { url, token } = JSON.parse(await readFile(request.pangeaVerificationMcp.args[2]))
+        const res = await fetch(url + '/exec', { method: 'POST', headers: { authorization: 'Bearer ' + token },
+          body: JSON.stringify({ target: 'array', command: 'echo late' }) })
+        afterResult = { status: res.status, message: (await res.json()).error }
+      },
+    }) },
   }, { resolveModel: async () => 'fixture', createSession: async () => 'parent' })
   const service = new LiveVerificationService({ environments, ssh, runWorker })
   t.after(async () => {
@@ -178,6 +187,13 @@ test('one SSH login supplies PATH for preflight, MCP commands and four reverse c
   assert.deepEqual(transcript.map(row => row.phase), ['preflight', ...Array(4).fill('worker'), ...Array(4).fill('cleanup')])
   assert.equal(new Set(transcript.map(row => row.command_id)).size, 9)
   assert.deepEqual(done.case_results[0].evidence_command_ids, transcript.slice(1, -4).map(row => row.command_id))
+  assert.equal(afterResult.status, 409)
+  assert.match(afterResult.message, /会话正在释放/)
+  const offsets = done.execution_metrics.offsets_ms
+  assert.ok(offsets.first_request >= offsets.worker_start)
+  assert.equal(offsets.first_receipt, Date.parse(transcript[1].at) - Date.parse(done.created_at))
+  assert.ok(offsets.first_receipt >= offsets.first_request)
+  assert.ok(offsets.finished >= offsets.worker_end)
   assert.equal(done.cleanup.status, 'ok')
   assert.deepEqual(done.cleanup.steps.map(step => step.exit_code), [0, 0, 0, 0])
   assert.deepEqual(done.cleanup.steps.map(step => step.command_id), transcript.slice(-4).map(row => row.command_id))

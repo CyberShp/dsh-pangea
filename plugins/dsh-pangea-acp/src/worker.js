@@ -319,7 +319,8 @@ async function startAcpRun(request, spec) {
         diagnostics.model = typeof session.models?.currentModelId === "string" ? session.models.currentModelId : null;
         observeModel(session.configOptions);
         modelCatalog = sessionModels(session);
-        diagnostics.model = await applyRequestedSessionConfig(conn, sessionId, session, request.agentOptions, Boolean(request.resume));
+        diagnostics.model = await applyRequestedSessionConfig(conn, sessionId, session,
+          request.agentOptions, Boolean(request.resume), verification.length ? diagnostics : undefined);
         emitSessionEvent("session_bound", { resumed: Boolean(request.resume),
           can_load_session: diagnostics.canLoadSession, agent_version: diagnostics.agentVersion, model: diagnostics.model });
         if (!request.resume && !request.discoverOnly && !request.deferPrompt) {

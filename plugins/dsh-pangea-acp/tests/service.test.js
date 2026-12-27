@@ -148,3 +148,98 @@ test('duplicate usage and configuration are recorded but only changed usage and 
   }
   await worker.dispose()
 })
+
+function verification(request, verificationEffort='low') {
+  const scratchDirectory=join(request.cwd,'核验 scratch')
+  return {...request, scratchDirectory, prompt:prompt('done'),
+    agentOptions:{...request.agentOptions,verificationEffort},
+    pangeaVerificationMcp:{name:'liveverify',command:process.execPath,env:[],
+      args:[join(request.cwd,'live-verification-mcp.mjs'),'--config',join(scratchDirectory,'.gateway.json')]}}
+}
+
+test('live verification chooses the model before setting effort, with one prompt and a confirmed exit',async t=>{
+  const {service,request,rows}=setup(t,'verify-normal')
+  const events=[]
+  const worker=await service.start(id,{...verification(request),onSessionEvent:e=>events.push(e.type)})
+  await worker.result
+  await worker.dispose()
+  assert.deepEqual(rows().map(r=>r.method),['initialize','session/new','session/set_config_option','session/set_config_option','session/prompt'])
+  assert.deepEqual(rows()[1].mcp,['liveverify'])
+  assert.deepEqual(rows().filter(r=>r.configId).map(r=>[r.configId,r.value]),[['llm','fixture/test'],['effort','low']])
+  const diag=worker.readDiagnostics()
+  assert.equal(diag.model,'fixture/test')
+  assert.equal(diag.verificationEffortRequested,'low')
+  assert.equal(diag.verificationEffortActual,'low')
+  assert.equal(diag.verificationEffortStatus,'applied')
+  assert.deepEqual(events.filter(e=>['session_bound','prompt','turn_end','process_exit'].includes(e)),
+    ['session_bound','prompt','turn_end','process_exit'])
+  assert.equal(service.status().active,0)
+})
+
+test('unsupported or already selected live efforts send no extra configuration request',async t=>{
+  const {service,request,rows}=setup(t,'verify-normal')
+  for (const [model,level,status,actual] of [
+    ['fixture/default','low','unsupported',null],
+    ['fixture/test','high','unsupported','medium'],
+    ['fixture/test','medium','applied','medium']
+  ]) {
+    const worker=await service.start(id,verification({...request,agentOptions:{model}},level))
+    await worker.result
+    const diag=worker.readDiagnostics()
+    assert.equal(diag.verificationEffortRequested,level)
+    assert.equal(diag.verificationEffortStatus,status)
+    assert.equal(diag.verificationEffortActual,actual)
+    await worker.dispose()
+  }
+  assert.equal(rows().some(r=>r.configId==='effort'),false)
+})
+
+test('skill learning ignores verification preferences and does not relax explicit reasoning settings',async t=>{
+  const {service,request,rows}=setup(t,'verify-normal')
+  const live=verification(request)
+  const worker=await service.start(id,{...live,pangeaVerificationMcp:undefined})
+  await worker.result
+  assert.equal(worker.readDiagnostics().verificationEffortStatus,undefined)
+  await worker.dispose()
+  await assert.rejects(service.start(id,{...live,agentOptions:{...live.agentOptions,reasoningEffort:'high'}}),
+    /does not support requested reasoning effort/)
+  assert.equal(rows().some(r=>r.configId==='effort'),false)
+})
+
+test('an ignored verification effort reports the active level as unconfirmed',async t=>{
+  const {service,request}=setup(t,'verify-ignore')
+  const worker=await service.start(id,verification(request))
+  await worker.result
+  assert.equal(worker.readDiagnostics().verificationEffortStatus,'unconfirmed')
+  assert.equal(worker.readDiagnostics().verificationEffortActual,'medium')
+  await worker.dispose()
+})
+
+test('changing the model during verification effort setup prevents the first prompt',async t=>{
+  const {service,request,prompts}=setup(t,'verify-switch')
+  await assert.rejects(service.start(id,verification(request)),/model changed/)
+  assert.equal(prompts().length,0)
+  assert.equal(service.status().active,0)
+})
+
+test('an explicit legacy MCP rejection falls back only at startup and does not replay the prompt',async t=>{
+  const {service,request,rows,prompts}=setup(t,'verify-legacy-mcp')
+  const worker=await service.start(id,verification(request))
+  await worker.result
+  assert.equal(worker.readDiagnostics().verificationMcpFallback,true)
+  assert.equal(worker.readDiagnostics().verificationEffortStatus,'applied')
+  assert.deepEqual(rows().filter(r=>r.method==='session/new').map(r=>r.mcp),[['liveverify'],[]])
+  assert.equal(prompts().length,1)
+  await worker.dispose()
+})
+
+test('legacy model selection discards the previous model’s thought levels',async t=>{
+  const {service,request,rows}=setup(t,'verify-legacy-model')
+  const worker=await service.start(id,verification(request))
+  await worker.result
+  assert.deepEqual(rows().map(r=>r.method),['initialize','session/new','session/set_model','session/prompt'])
+  assert.equal(worker.readDiagnostics().model,'fixture/test')
+  assert.equal(worker.readDiagnostics().verificationEffortStatus,'unsupported')
+  assert.equal(worker.readDiagnostics().verificationEffortActual,null)
+  await worker.dispose()
+})
