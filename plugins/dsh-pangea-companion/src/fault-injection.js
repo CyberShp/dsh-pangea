@@ -6,8 +6,7 @@ import { rollbackInjection } from './fault-injection-rollback.js'
 import { patchPreview, replacementPreview } from './fault-injection-preview.js'
 import { repositoryOperation } from './repositories/operations.js'
 import { inspectSource, readRepositorySettings, compareSnapshot, readRemoteDefaultBranch } from './repositories/git-source.js'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { runProjectGit, redactGitMessage } from './repositories/project-git.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, realpath, lstat, writeFile, open, unlink, rm } from 'node:fs/promises'
 import path from 'node:path'
@@ -15,7 +14,7 @@ import { writeTaskStoreFile } from './task-store.js'
 import { mapRecords, newestFirst, WorkspaceSummaries } from './workspace-summaries.js'
 import { caseIdentity } from './case-review-projection.js'
 import { caseContentHash } from './case-review-store.js'
-import { withGitLongPaths, disabledHooksPath } from './repositories/git-environment.js'
+import { disabledHooksPath } from './repositories/git-environment.js'
 import { protectedBranchReason } from './repositories/branch-policy.js'
 import { injectionBudgetOverrides, resolveInjectionBudget } from './fault-injection-budget.js'
 import {
@@ -41,7 +40,6 @@ setBacktrackingMatcherRunner((v8Regex, text, timeoutMs = DEFAULT_REGEX_TIMEOUT_M
 const REMOTE_PUSH_REJECTED_PATTERN = /(?:!\s*\[(?:(?:remote\s+)?rejected|远程拒绝|被拒绝)\]|(?:pre-receive|update)\s+hook\s+declined)/i
 const isRemotePushRejected = error => REMOTE_PUSH_REJECTED_PATTERN.test(String(error?.stderr || error?.message || error || ''))
 
-const execute = promisify(execFile)
 const activeStates = new Set(['preparing', 'generating'])
 const activeBuildStates = new Set(['composing', 'pushing'])
 const hash = value => createHash('sha256').update(value).digest('hex')
@@ -49,7 +47,7 @@ const id = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.
 const serviceError = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode })
 const inside = (root, file) => { const r = path.relative(root, file); return r && r !== '..' && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r) }
 const cleanError = error => {
-  const message = String(error?.stderr || error?.message || error).replace(/(https?:\/\/)[^/@\s]+:[^/@\s]+@/g, '$1***@')
+  const message = redactGitMessage(error?.stderr || error?.message || error)
   return message.length <= 6000 ? message : `${message.slice(0, 2900)}\n…错误输出过长，中间已省略…\n${message.slice(-2900)}`
 }
 
@@ -181,11 +179,7 @@ export async function injectionGit(cwd, args, signal) {
   // Resolve outside the Git error mapping: a temp-file failure is not "Git missing".
   const hooksPath = await disabledHooksPath()
   try {
-    // Keep the process cwd short on Windows; Git handles the long repository path via -C.
-    const result = await withGitLongPaths(env => execute('git', ['-c', `core.hooksPath=${hooksPath}`, '-c', 'core.longpaths=true', '-C', path.resolve(cwd), ...args], {
-      signal, windowsHide: true, maxBuffer: 16 * 1024 * 1024,
-      env: { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_LFS_SKIP_SMUDGE: '1' },
-    }), { signal, cwd })
+    const result = await runProjectGit(cwd, args, hooksPath, { signal, maxBuffer: 16 * 1024 * 1024 })
     // A blob is file content. Its trailing whitespace and final newline are part of the patch anchor.
     if (args[0] === 'cat-file' && args[1] === 'blob') return result.stdout
     return result.stdout.trimEnd()

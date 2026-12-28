@@ -1,27 +1,26 @@
 import { repositoryOperationSignal } from './operations.js'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { runProjectGit, redactGitMessage } from './project-git.js'
 import { readFile, readdir, realpath, lstat, mkdir, rm } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { writeTaskStoreFile } from '../task-store.js'
-import { withGitLongPaths, disabledHooksPath } from './git-environment.js'
+import { disabledHooksPath } from './git-environment.js'
 import { protectedBranchReason } from './branch-policy.js'
 
-const exec = promisify(execFile)
 export async function sourceGit(cwd, args) {
   const startedAt = Date.now()
   const hooksPath = await disabledHooksPath()
   try {
-    // Do not pass a potentially >260-character path to Windows process creation.
-    const signal = repositoryOperationSignal()
-    return (await withGitLongPaths(env => exec('git', ['-c', `core.hooksPath=${hooksPath}`, '-c', 'core.longpaths=true', '-C', path.resolve(cwd), ...args], { signal, windowsHide: true, timeout: ['clone', 'lfs'].includes(args[0]) ? 1800000 : 30000, maxBuffer: 32 * 1024 * 1024,
-      env: { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_LFS_SKIP_SMUDGE: '1' } }), { cwd, signal })).stdout.trimEnd()
+    const result = await runProjectGit(cwd, args, hooksPath, {
+      signal: repositoryOperationSignal(), maxBuffer: 32 * 1024 * 1024,
+      timeout: ['clone', 'lfs'].includes(args[0]) ? 1800000 : 30000,
+    })
+    return result.stdout.trimEnd()
   } catch (error) {
     repositoryOperationSignal()?.throwIfAborted()
     const failure = error.code === 'ENOENT'
       ? Object.assign(new Error('未安装 Git；本地目录分析仍可使用，克隆和打桩需要 Git'), { code: 'GIT_MISSING' })
-      : new Error(String(error.stderr || error.message).replace(/(https?:\/\/)[^/@\s]+:[^/@\s]+@/g, '$1***@'))
+      : new Error(redactGitMessage(error.stderr || error.message))
     failure.gitDiagnostic = {
       subcommand: /^[a-z][a-z-]*$/.test(args[0] || '') ? args[0] : 'git',
       exit_code: Number.isInteger(error.code) ? error.code : null,
@@ -67,7 +66,7 @@ export async function inspectSource(sourcePath) {
     const entries = status.split('\n').filter(Boolean)
     const tracked_changes = entries.some(line => !line.startsWith('?? '))
     const untracked_files = entries.some(line => line.startsWith('?? '))
-    return { kind: 'git', path: root, commit, branch, dirty, tracked_changes, untracked_files, remote: remote.replace(/(https?:\/\/)[^/@\s]+:[^/@\s]+@/g, '$1***@') }
+    return { kind: 'git', path: root, commit, branch, dirty, tracked_changes, untracked_files, remote: redactGitMessage(remote) }
   } catch (error) { return { kind: 'git-unavailable', path: root, error: error.message } }
 }
 function configPath(dataRoot, repoId) {
@@ -261,7 +260,7 @@ export async function repositoryBranches(dataRoot, repoId, { git_path, remote: s
   const remotes = []
   for (const name of (await sourceGit(root, ['remote'])).split('\n').filter(Boolean)) {
     const urls = (await sourceGit(root, ['remote', 'get-url', '--push', '--all', name])).split('\n').filter(Boolean)
-    remotes.push({ name, url: urls[0]?.replace(/(https?:\/\/)[^/@\s]+:[^/@\s]+@/g, '$1***@'), multiple: urls.length !== 1 })
+    remotes.push({ name, url: urls[0] && redactGitMessage(urls[0]), multiple: urls.length !== 1 })
   }
   const refs = (await sourceGit(root, ['for-each-ref', '--format=%(refname) %(objectname) %(upstream)', 'refs/heads', 'refs/remotes'])).split('\n').filter(Boolean)
   const local = refs.filter(line => line.startsWith('refs/heads/')).map(line => { const [ref, commit, upstream] = line.split(' '); return { name: ref.slice(11), commit, upstream } })

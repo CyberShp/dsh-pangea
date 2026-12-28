@@ -5,6 +5,8 @@ import { promisify } from 'node:util'
 import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, realpath } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { installProjectGitProfile, resolveProjectGit, redactGitMessage } from '../src/repositories/project-git.js'
+import { sourceGit } from '../src/repositories/git-source.js'
 import { withGitLongPaths } from '../src/repositories/git-environment.js'
 
 const exec = promisify(execFile)
@@ -90,4 +92,69 @@ test('explicit fixture configuration survives disposable Windows overlays', asyn
     assert.equal(await git(['config', '--get', 'filter.import-fixture.required'], env), 'true')
   }, options)
   assert.deepEqual(await readdir(root), ['fixture config'])
+})
+
+
+test('Windows project Git selects the absolute user executable and inherits only Git-related user settings', async () => {
+  const user = {
+    HOME: 'D:/用户 目录', USERPROFILE: 'C:/Users/dev', APPDATA: 'C:/Users/dev/Roaming',
+    PATH: '.;relative;\\root-relative;"D:\\Git Tools\\cmd";C:\\Windows\\System32',
+    SSH_AUTH_SOCK: 'user-agent', GIT_SSH_COMMAND: 'ssh -F custom', GIT_CONFIG_GLOBAL: 'D:/config',
+    SSH_ASKPASS: 'D:/toolbox/ask.exe', PANGEA_GIT_ASKPASS: 'D:/PANGEA.exe',
+    HTTPS_PROXY: 'https://proxy.test', GIT_SSL_CAINFO: 'D:/ca.pem', GIT_ASKPASS: 'D:/git-ask.exe',
+    GIT_DIR: 'unexpected', GIT_CONFIG_PARAMETERS: 'unexpected', GIT_CONFIG_COUNT: '1', NODE_OPTIONS: 'unexpected',
+    GITHUB_TOKEN: 'unexpected', PANGEA_BOOT_TOKEN: 'unexpected',
+  }
+  const host = {
+    PATH: 'D:\\runtime\\git\\cmd', HOME: 'D:/isolation', USERPROFILE: 'D:/isolation',
+    GIT_SSH_COMMAND: 'ssh -oBatchMode=yes -oIdentityAgent=none', GIT_CONFIG_GLOBAL: '', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_PARAMETERS: "'credential.helper='", GCM_INTERACTIVE: 'never', SSH_ASKPASS_REQUIRE: 'never',
+    TMP: 'D:/isolation/tmp', SystemRoot: 'C:/Windows',
+  }
+  const before = structuredClone({ user, host })
+  const probes = []
+  const { executable, env } = await resolveProjectGit(user, host, 'win32', file => { probes.push(file); return true })
+  assert.deepEqual(probes, ['D:\\Git Tools\\cmd\\git.exe'])
+  assert.equal(executable, probes[0])
+  assert.equal(env.PATH, 'D:\\Git Tools\\cmd;C:\\Windows\\System32;D:\\runtime\\git\\cmd')
+  for (const name of ['HOME','USERPROFILE','APPDATA','GIT_CONFIG_GLOBAL','SSH_AUTH_SOCK','GIT_SSH_COMMAND','SSH_ASKPASS','GIT_ASKPASS','HTTPS_PROXY','GIT_SSL_CAINFO']) {
+    assert.equal(env[name], user[name], name)
+  }
+  for (const name of ['GIT_DIR','GIT_CONFIG_COUNT','GIT_CONFIG_PARAMETERS','GIT_CONFIG_NOSYSTEM','GCM_INTERACTIVE','NODE_OPTIONS','GITHUB_TOKEN','PANGEA_BOOT_TOKEN','PANGEA_PROJECT_ASKPASS']) {
+    assert.equal(Object.hasOwn(env, name), false, name)
+  }
+  assert.equal(env.TMP, host.TMP)
+  assert.deepEqual({ user, host }, before)
+})
+
+test('MinGit fallback retains real user HOME and native host verification without an agent override', async () => {
+  const base = { PATH: 'D:/MinGit/cmd', SSH_ASKPASS_REQUIRE: 'never', GIT_CONFIG_GLOBAL: '', GIT_ASKPASS: 'false' }
+  const profile = { HOME: 'relative', USERPROFILE: 'D:/用户', PATH: 'C:/Other', PANGEA_GIT_ASKPASS: 'D:/app/PANGEA.exe' }
+  const { executable, env } = await resolveProjectGit(profile, base, 'win32', file => file.includes('MinGit'))
+  assert.equal(executable, 'D:\\MinGit\\cmd\\git.exe')
+  assert.equal(env.HOME, profile.USERPROFILE)
+  for (const key of ['GIT_CONFIG_GLOBAL','GIT_ASKPASS','GIT_SSH_COMMAND']) assert.equal(env[key], undefined)
+  assert.equal(env.SSH_ASKPASS, profile.PANGEA_GIT_ASKPASS)
+  assert.equal(env.SSH_ASKPASS_REQUIRE, 'force')
+  assert.equal(env.PANGEA_PROJECT_ASKPASS, '1')
+  const custom = await resolveProjectGit({ ...profile, SSH_ASKPASS_REQUIRE:'never', GIT_CONFIG_GLOBAL:'' }, base, 'win32', () => true)
+  assert.equal(custom.env.SSH_ASKPASS_REQUIRE, 'never')
+  assert.equal(custom.env.GIT_CONFIG_GLOBAL, '')
+})
+
+test('credential-bearing user rewrites never reach a saved remote or a diagnostic', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'git-rewrite-'))
+  t.after(() => rm(root, { recursive:true, force:true }))
+  const url = 'https://git.example.test/group/project'
+  const config = path.join(root, 'gitconfig')
+  const secret = 'https://private-token@git.example.test/'
+  await writeFile(config, `[url "${secret}"]\n  insteadOf = https://git.example.test/\n`)
+  t.after(installProjectGitProfile({ HOME: root, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:config }))
+  await sourceGit(root, ['init'])
+  await sourceGit(root, ['remote', 'add', 'origin', url])
+  for (const opts of [[], ['--push', '--all']]) {
+    assert.equal(await sourceGit(root, ['remote', 'get-url', ...opts, 'origin']), url)
+  }
+  assert.doesNotMatch(redactGitMessage('fatal: ' + secret + 'group/project'), /private-token/)
+  assert.doesNotMatch(await readFile(path.join(root,'.git','config'),'utf8'), /private-token/)
 })
