@@ -42,11 +42,15 @@ export async function validateScope({ dataRoot, repository, source_scope }) {
   const normalized_scope = [...new Set(entries.map(item => item.path))].sort()
   return { status: 'ok', normalized_scope, selected_entry_count: normalized_scope.length, entries }
 }
-export async function scopeTree({ dataRoot, repository, path: relative = '.', cursor = 0, limit = 100 }) {
+export async function scopeTree({ dataRoot, repository, path: relative = '.', filter = '', cursor = 0, limit = 100 }) {
   const root = await repositoryRoot(dataRoot, repository), entry = await resolveEntry(root, relative)
   if (entry.kind !== 'directory') throw fail(400, '请选择目录')
   const directory = path.resolve(root, entry.path)
-  const names = (await readdir(directory, { withFileTypes: true })).sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name, 'zh-CN'))
+  // Filter this directory before paging, without traversing child directories.
+  const needle = String(filter).trim().normalize().toLowerCase()
+  const names = (await readdir(directory, { withFileTypes: true }))
+    .filter(item => !needle || item.name.normalize().toLowerCase().includes(needle))
+    .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name, 'zh-CN'))
   const offset = Number(cursor), size = Math.min(200, Math.max(1, Number(limit) || 100))
   if (!Number.isSafeInteger(offset) || offset < 0) throw fail(400, '分页位置无效')
   const entries = await Promise.all(names.slice(offset, offset + size).map(async item => {

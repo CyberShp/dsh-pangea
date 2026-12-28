@@ -24,6 +24,7 @@ window.__ModuleLoader__.load({
     const { caseEvidenceProjection, caseCoverageBasisProjection, caseFeasibilityProjection, caseFeasibilitySummary } = __caseEvidence
     const ResultDrawer = __resultDrawers.createResultDrawer(React)
     const useDialogLifecycle = __resultDrawers.createDialogLifecycle(React)
+    const ReportReader = __reportReader.createReportReader(React)
     const ExecutionTimelineView = __executionTimelineView.createExecutionTimelineView(React)
     const { buildRunInsights } = __runInsights
     const { buildOverviewFindings, summaryText } = __overviewFindings
@@ -51,6 +52,16 @@ window.__ModuleLoader__.load({
     }
     // Lucide 1.8.0, ISC; shared visual vocabulary with the approved shell.
     const runIcons = {"Sparkles":[["path",{"d":"M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"}],["path",{"d":"M20 2v4"}],["path",{"d":"M22 4h-4"}],["circle",{"cx":"4","cy":"20","r":"2"}]],"ArrowLeft":[["path",{"d":"m12 19-7-7 7-7"}],["path",{"d":"M19 12H5"}]],"Square":[["rect",{"width":"18","height":"18","x":"3","y":"3","rx":"2"}]],"FileText":[["path",{"d":"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"}],["path",{"d":"M14 2v5a1 1 0 0 0 1 1h5"}],["path",{"d":"M10 9H8"}],["path",{"d":"M16 13H8"}],["path",{"d":"M16 17H8"}]],"ListFilter":[["path",{"d":"M2 5h20"}],["path",{"d":"M6 12h12"}],["path",{"d":"M9 19h6"}]],"LockKeyhole":[["circle",{"cx":"12","cy":"16","r":"1"}],["rect",{"x":"3","y":"10","width":"18","height":"12","rx":"2"}],["path",{"d":"M7 10V7a5 5 0 0 1 10 0v3"}]],"ChevronRight":[["path",{"d":"m9 18 6-6-6-6"}]],"X":[["path",{"d":"M18 6 6 18"}],["path",{"d":"m6 6 12 12"}]],"ArrowUpRight":[["path",{"d":"M7 7h10v10"}],["path",{"d":"M7 17 17 7"}]],"RefreshCw":[["path",{"d":"M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"}],["path",{"d":"M21 3v5h-5"}],["path",{"d":"M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"}],["path",{"d":"M8 16H3v5"}]],"CircleAlert":[["circle",{"cx":"12","cy":"12","r":"10"}],["line",{"x1":"12","x2":"12","y1":"8","y2":"12"}],["line",{"x1":"12","x2":"12.01","y1":"16","y2":"16"}]],"Info":[["circle",{"cx":"12","cy":"12","r":"10"}],["path",{"d":"M12 16v-4"}],["path",{"d":"M12 8h.01"}]],"Play":[["path",{"d":"M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"}]],"ScanSearch":[["path",{"d":"M3 7V5a2 2 0 0 1 2-2h2"}],["path",{"d":"M17 3h2a2 2 0 0 1 2 2v2"}],["path",{"d":"M21 17v2a2 2 0 0 1-2 2h-2"}],["path",{"d":"M7 21H5a2 2 0 0 1-2-2v-2"}],["circle",{"cx":"12","cy":"12","r":"3"}],["path",{"d":"m16 16-1.9-1.9"}]],"ShieldAlert":[["path",{"d":"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"}],["path",{"d":"M12 8v4"}],["path",{"d":"M12 16h.01"}]],"GitBranch":[["path",{"d":"M15 6a9 9 0 0 0-9 9V3"}],["circle",{"cx":"18","cy":"6","r":"3"}],["circle",{"cx":"6","cy":"18","r":"3"}]],"ChartNoAxesCombined":[["path",{"d":"M12 16v5"}],["path",{"d":"M16 14v7"}],["path",{"d":"M20 10v11"}],["path",{"d":"m22 3-8.646 8.646a.5.5 0 0 1-.708 0L9.354 8.354a.5.5 0 0 0-.707 0L2 15"}],["path",{"d":"M4 18v3"}],["path",{"d":"M8 14v7"}]],"ArrowRight":[["path",{"d":"M5 12h14"}],["path",{"d":"m12 5 7 7-7 7"}]],"ShieldCheck":[["path",{"d":"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"}],["path",{"d":"m9 12 2 2 4-4"}]],"Plus":[["path",{"d":"M5 12h14"}],["path",{"d":"M12 5v14"}]],"CircleCheck":[["circle",{"cx":"12","cy":"12","r":"10"}],["path",{"d":"m9 12 2 2 4-4"}]],"Library":[["path",{"d":"m16 6 4 14"}],["path",{"d":"M12 6v14"}],["path",{"d":"M8 8v12"}],["path",{"d":"M4 4v16"}]],"Search":[["path",{"d":"m21 21-4.34-4.34"}],["circle",{"cx":"11","cy":"11","r":"8"}]],"FolderOpen":[["path",{"d":"m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"}]],"Cpu":[["path",{"d":"M12 20v2"}],["path",{"d":"M12 2v2"}],["path",{"d":"M17 20v2"}],["path",{"d":"M17 2v2"}],["path",{"d":"M2 12h2"}],["path",{"d":"M2 17h2"}],["path",{"d":"M2 7h2"}],["path",{"d":"M20 12h2"}],["path",{"d":"M20 17h2"}],["path",{"d":"M20 7h2"}],["path",{"d":"M7 20v2"}],["path",{"d":"M7 2v2"}],["rect",{"x":"4","y":"4","width":"16","height":"16","rx":"2"}],["rect",{"x":"8","y":"8","width":"8","height":"8","rx":"1"}]],"SquareTerminal":[["path",{"d":"m7 11 2-2-2-2"}],["path",{"d":"M11 13h4"}],["rect",{"width":"18","height":"18","x":"3","y":"3","rx":"2","ry":"2"}]],"Copy":[["rect",{"width":"14","height":"14","x":"8","y":"8","rx":"2","ry":"2"}],["path",{"d":"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"}]],"FolderGit2":[["path",{"d":"M18 19a5 5 0 0 1-5-5v8"}],["path",{"d":"M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"}],["circle",{"cx":"13","cy":"12","r":"2"}],["circle",{"cx":"20","cy":"19","r":"2"}]],"FolderPlus":[["path",{"d":"M12 10v6"}],["path",{"d":"M9 13h6"}],["path",{"d":"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"}]],"Terminal":[["path",{"d":"M12 19h8"}],["path",{"d":"m4 17 6-6-6-6"}]],"FileUp":[["path",{"d":"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"}],["path",{"d":"M14 2v5a1 1 0 0 0 1 1h5"}],["path",{"d":"M12 12v6"}],["path",{"d":"m15 15-3-3-3 3"}]],"Check":[["path",{"d":"M20 6 9 17l-5-5"}]],"Files":[["path",{"d":"M15 2h-4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8"}],["path",{"d":"M16.706 2.706A2.4 2.4 0 0 0 15 2v5a1 1 0 0 0 1 1h5a2.4 2.4 0 0 0-.706-1.706z"}],["path",{"d":"M5 7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732-1"}]],"Settings":[["path",{"d":"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"}],["circle",{"cx":"12","cy":"12","r":"3"}]],"LoaderCircle":[["path",{"d":"M21 12a9 9 0 1 1-6.219-8.56"}]]}
+    runIcons.Workflow = [
+      ['rect', { x:3, y:3, width:7, height:7, rx:2 }],
+      ['rect', { x:14, y:14, width:7, height:7, rx:2 }],
+      ['path', { d:'M6.5 10v4a3.5 3.5 0 0 0 3.5 3.5h4' }],
+    ]
+    runIcons.Bug = [
+      ['path', { d: 'M8 6 5 3m11 3 3-3M4 11h16M2 7l3 3m17-3-3 3M2 15h3m14 0h3M3 21l3-3m15 3-3-3M12 12v9' }],
+      ['rect', { x:5, y:5, width:14, height:16, rx:7 }],
+    ]
+    runIcons.Code = [['path', { d:'M8 5 1 12l7 7m8-14 7 7-7 7' }]]
     runIcons.ScanLine = [
       ['path', { d: 'M3 7V5a2 2 0 0 1 2-2h2' }],
       ['path', { d: 'M17 3h2a2 2 0 0 1 2 2v2' }],
@@ -86,39 +97,86 @@ window.__ModuleLoader__.load({
       }
       return result.map(event => ({ ...event, title: summaryText(event.title), detail: summaryText(event.detail), summary: summaryText(event.summary) }))
     }
+    // Only shorten a revision in the UI. Creation still carries the full input_revision.
+    function assetVersionLabel(item) {
+      const value = item.revision ?? item.input_revision
+      if (value == null || value === '') return '待读取'
+      return '版本 ' + (/^[a-f0-9]{32,}$/i.test(String(value)) ? String(value).slice(0, 8) : value)
+    }
+    function assetStateLabel(status) {
+      return ({ imported:'待提取', extracting:'提取中', awaiting_review:'待审核', no_items:'无条目',
+        rejected:'未通过', failed:'处理失败', archived:'已归档', missing:'已失效', unavailable:'暂不可用',
+        loading:'正在读取', error:'读取失败' })[status] ?? '暂不可用'
+    }
     function CreateAssetPicker({ items, selectedAssets, loading, error, pagination, query, type, repositoryOnly, repository, typeLabels, onQuery, onSearch, onType, onRepository, onPage, onRefresh, onClose, onConfirm }) {
       const [pending, setPending] = React.useState(() => Object.fromEntries(selectedAssets.map(item => [item.asset_id, item])))
-      const dialog = React.useRef(null)
+      const dialog = React.useRef(null), trigger = React.useRef(null)
       React.useEffect(() => {
-        const trigger = document.activeElement
-        dialog.current?.querySelector('button')?.focus()
-        return () => { trigger?.focus?.({ preventScroll: true }) }
+        trigger.current = document.activeElement
+        if (!dialog.current?.open) dialog.current?.showModal?.()
       }, [])
-      const keyDown = event => {
-        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose() }
-        if (event.key !== 'Tab') return
-        const controls = Array.from(dialog.current.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled)')).filter(node => node.getClientRects().length)
-        const first = controls[0], last = controls.at(-1)
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
-        if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
-      }
-      const button = (label, onClick, variant = '', disabled = false) => h('button', { type: 'button', className: `btn ${variant}`, onClick, disabled }, label)
+      useDialogLifecycle({ root: dialog, onClose, returnFocus: trigger })
       const toggle = item => setPending(value => {
         const next = { ...value }
-        if (next[item.asset_id]) delete next[item.asset_id]
+        if (Object.hasOwn(next, item.asset_id)) delete next[item.asset_id]
         else next[item.asset_id] = item
         return next
       })
-      return h('div', { className: 'overlay', onKeyDown: keyDown }, h('section', { className: 'modal wide create-asset-picker', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'create-assets-title', ref: dialog },
-        h('div', { className: 'modal-head' }, h('div', null, h('h2', { id: 'create-assets-title', className: 'overlay-title', style: { margin: '0 0 7px' } }, '选择分析资产'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, '选择需求、设计、历史缺陷或覆盖率资料，创建时保存对应版本。')), h('button', { type: 'button', className: 'create-close', 'aria-label': '关闭', onClick: onClose }, runIcon('X'))),
-        h('form', { className: 'toolbar', style: { margin: '24px 0 20px' }, onSubmit: event => { event.preventDefault(); onSearch() } }, h('div', { className: 'search' }, h('input', { 'aria-label': '搜索资产', placeholder: '搜索标题或文件名', value: query, onChange: event => onQuery(event.target.value) })), h('select', { 'aria-label': '资产类型', style: { width: 150 }, value: type, onChange: event => onType(event.target.value) }, h('option', { value: '' }, '全部类型'), Object.entries(typeLabels).map(([value, label]) => h('option', { key: value, value }, label))), h('select', { 'aria-label': '资产仓库范围', style: { width: 'auto', marginLeft: 'auto', borderColor: 'transparent', fontSize: 12 }, value: repositoryOnly ? 'repository' : 'all', onChange: event => onRepository(event.target.value === 'repository') }, h('option', { value: 'all' }, `全部仓库 · ${pagination?.total ?? items.length} 份资料`), h('option', { value: 'repository', disabled: !repository }, `仓库：${repository}`))),
-        loading && h('p', { role: 'status', className: 'small muted' }, '正在读取可用资产…'), error && h('div', { role: 'alert', className: 'notice danger' }, h('span', null, error), button('重试', onRefresh)),
-        h('table', null, h('thead', null, h('tr', null, ['', '资产名称', '类型', '版本', '状态'].map((label, index) => h('th', { key: index }, label)))), h('tbody', null, items.map(item => h('tr', { key: item.asset_id },
-          h('td', { style: { width: 35 } }, h('input', { type: 'checkbox', 'aria-label': `选择${item.title}`, checked: !!pending[item.asset_id], disabled: item.status !== 'available', onChange: () => toggle(item) })),
-          h('td', null, h('strong', { style: { fontSize: 14 } }, item.title), h('div', { className: 'tiny muted', style: { marginTop: 6 } }, item.source_name ?? item.source_path)), h('td', null, h('span', { className: 'badge' }, typeLabels[item.asset_type] ?? item.asset_type)), h('td', { className: 'mono small' }, item.revision == null ? '待读取' : `r${item.revision}`), h('td', null, h('span', { className: `badge ${item.status === 'available' ? 'good' : 'warn'}` }, item.status === 'available' ? '可用' : item.status)))))),
-        !loading && !error && !items.length && h('p', { className: 'muted' }, '没有匹配的资料，试试其他关键词或筛选条件。'),
-        pagination?.total_pages > 1 && h('div', { className: 'row', style: { marginTop: 12 } }, button('上一页', () => onPage(pagination.page - 1), '', loading || pagination.page <= 1), h('span', null, `第 ${pagination.page} / ${pagination.total_pages} 页`), button('下一页', () => onPage(pagination.page + 1), '', loading || pagination.page >= pagination.total_pages)),
-        h('div', { className: 'modal-footer' }, h('span', { className: 'small muted', style: { marginRight: 'auto' } }, `已选 ${Object.keys(pending).length} 份资产`), button('取消', onClose, 'ghost'), button('使用所选资产并返回', () => onConfirm(Object.values(pending)), 'primary'))))
+      const selected = Object.values(pending)
+      const documentIcon = item => h('span', { className: 'studio-doc', 'data-type': item.asset_type },
+        runIcon(item.asset_type === 'coverage' ? 'ChartNoAxesCombined' : 'FileText'))
+      const button = (label, onClick, variant = '', disabled = false) =>
+        h('button', { type: 'button', className: `btn ${variant}`, onClick, disabled }, label)
+      const sourceLabel = item => {
+        const source = item.source_path || item.source_name
+        const name = (item.source_name || source || '').split(/[\\/]/).pop()
+        const subtitle = name && name !== item.title ? name : item.repository_ids?.join('、')
+        return h('div', { title: source }, h('strong', null, item.title),
+          subtitle && h('small', null, subtitle))
+      }
+      const filtered = query?.trim() || type || repositoryOnly
+      return h('dialog', { className: 'pangea-ui scope-dialog library-dialog', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'create-assets-title', ref: dialog,
+        onCancel: event => { event.preventDefault(); onClose() } },
+        h('header', null, runIcon('Library'), h('div', null,
+          h('h2', { id: 'create-assets-title' }, '选择分析资产'),
+          h('p', null, '勾选需要的资料，创建时保存对应版本。')),
+          h('button', { type: 'button', className: 'scope-icon', 'aria-label': '关闭', onClick: onClose }, runIcon('X'))),
+        h('div', { className: 'scope-panes' },
+          h('section', { className: 'scope-browser', 'aria-label': '资产库' },
+            h('form', { className: 'scope-browser-bar', onSubmit: event => { event.preventDefault(); onSearch() } },
+              h('label', { className: 'scope-search' }, runIcon('Search'),
+                h('input', { type: 'search', 'aria-label': '搜索资产', placeholder: '搜索标题或文件名', value: query, onChange: event => onQuery(event.target.value) })),
+              h('select', { 'aria-label': '资产类型', value: type, onChange: event => onType(event.target.value) },
+                h('option', { value: '' }, '全部类型'), Object.entries(typeLabels).map(([value, label]) => h('option', { key: value, value }, label))),
+              h('select', { 'aria-label': '资产仓库范围', value: repositoryOnly ? 'repository' : 'all', onChange: event => onRepository(event.target.value === 'repository') },
+                h('option', { value: 'all' }, '全部仓库'), h('option', { value: 'repository', disabled: !repository }, repository))),
+            loading ? h('p', { role: 'status', className: 'scope-placeholder' }, '正在读取可用资产…')
+              : error ? h('div', { role: 'alert', className: 'scope-placeholder' }, error, button('重试', onRefresh))
+              : !items.length && h('div', { className: 'scope-placeholder' }, runIcon('Files'),
+                h('strong', null, filtered ? '未找到匹配资料' : '还没有可用资料'),
+                h('p', null, filtered ? '试试其他关键词或筛选条件。' : '可先在「测试资产」导入文件，再回到这里选择。')),
+            h('ul', { className: 'scope-entries', key: pagination?.page, 'aria-busy': loading }, items.map(item =>
+              h('li', { key: item.asset_id }, h('label', { className: 'library-item' },
+                h('input', { type: 'checkbox', 'aria-label': `选择${item.title}`, checked: Object.hasOwn(pending, item.asset_id),
+                  disabled: item.status !== 'available' && !Object.hasOwn(pending, item.asset_id), onChange: () => toggle(item) }),
+                documentIcon(item),
+                sourceLabel(item),
+                h('span', null, typeLabels[item.asset_type] ?? item.asset_type),
+                h('span', { title: item.input_revision }, item.status !== 'available' ? assetStateLabel(item.status) : assetVersionLabel(item)))))),
+            pagination?.total_pages > 1 && h('div', { className: 'scope-pager' },
+              button('上一页', () => onPage(pagination.page - 1), '', loading || pagination.page <= 1),
+              h('span', null, `第 ${pagination.page} / ${pagination.total_pages} 页 · ${pagination.total} 份资料`),
+              button('下一页', () => onPage(pagination.page + 1), '', loading || pagination.page >= pagination.total_pages))),
+          h('aside', { className: 'scope-selected', 'aria-label': '已选资料' },
+            h('div', { className: 'scope-browser-bar' }, h('strong', null, '已选资料'), h('span', { className: 'studio-count', 'aria-live': 'polite' }, selected.length),
+              selected.length > 0 && h('button', { type: 'button', className: 'link', onClick: () => setPending({}) }, '清空')),
+            selected.length ? h('ul', null, selected.map(item => h('li', { key: item.asset_id },
+              documentIcon(item), h('div', null, h('strong', null, item.title), h('small', null,
+                [typeLabels[item.asset_type] ?? item.asset_type, assetVersionLabel(item)].filter(Boolean).join(' · '))),
+              h('button', { type: 'button', className: 'scope-icon', 'aria-label': `移除已选资料 ${item.title}`, onClick: () => toggle(item) }, runIcon('X')))))
+              : h('p', { className: 'scope-empty' }, '勾选的资料会显示在这里'))),
+        h('footer', null, h('span', null, runIcon('Info'), '切换筛选条件会保留已选资料'),
+          button('取消', onClose), button('使用所选资产并返回', () => onConfirm(selected), 'primary')))
     }
 
     function derivationInput(draft) {
@@ -159,10 +217,8 @@ window.__ModuleLoader__.load({
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
         if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
       }
-      return h('div', { className: 'pangea-derivation-overlay', onKeyDown,
-        style: { position: 'fixed', inset: 0, zIndex: 1200, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, background: 'rgba(25,31,28,.35)' } },
-        h('section', { ref: dialog, className: 'pangea-derivation-dialog', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'pangea-derivation-title',
-          style: { width: 772, maxWidth: '100%', boxSizing: 'border-box', maxHeight: 'calc(100vh - 40px)', overflowY: 'auto', padding: 26, borderRadius: 20, background: 'var(--workflow-surface,var(--pangea-surface,#fff))', color: 'var(--pangea-ink, #1e2128)', boxShadow: '0 16px 60px #0002', fontFamily: 'var(--pangea-font, "Segoe UI", "Microsoft YaHei UI", sans-serif)' } },
+      return h('div', { className: 'pangea-derivation-overlay', onKeyDown },
+        h('section', { ref: dialog, className: 'pangea-derivation-dialog', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'pangea-derivation-title' },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 18, alignItems: 'start' } },
             h('div', null, h('h2', { id: 'pangea-derivation-title', style: { margin: 0, fontSize: 21 } }, '基于此结果继续分析'),
               h('p', { style: { fontSize: 12, color: '#70767d', lineHeight: 1.8 } }, `来源：${state.title} · ${state.run_id}`)),
@@ -1996,8 +2052,8 @@ window.__ModuleLoader__.load({
       .b06-attention { border-left:3px solid #b72638; border-radius:0 8px 8px 0; background:#fffaf8; padding:19px 21px; }.b06-attention h3 { margin:8px 0; font-size:17px; }.b06-attention p { margin:0; color:#7d8892; font-size:12px; line-height:1.7; }.b06-attention-foot { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:17px; }.b06-meta { color:#7d8892; font-size:12px; }.b06-badge { display:inline-flex; align-items:center; border-radius:3px; padding:4px 7px; color:#a66a16; background:#fff0d7; font-size:12px; }.b06-badge.blue { color:#416b95; background:#edf3f8; }.b06-badge.green { color:#27784e; background:#e8f5ec; }
       .b06-running { display:grid; grid-template-columns:37px minmax(0,1fr) auto; align-items:center; gap:13px; min-height:73px; }.b06-running strong,.b06-report strong { display:block; font-size:14px; }.b06-running p { color:#7d8892; font-size:12px; margin:5px 0 0; }.b06-shortcuts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px; }.b06-shortcut { display:flex; align-items:flex-start; gap:15px; text-align:left; cursor:pointer; }.b06-shortcut strong { display:block; font-size:14px; margin:3px 0 7px; }.b06-shortcut p { color:#7d8892; font-size:12px; margin:0; line-height:1.6; }
       .b06-report { width:100%; display:grid; grid-template-columns:37px minmax(0,1fr) 14px; align-items:center; gap:12px; background:transparent; border:0; border-bottom:1px solid #e3e6e3; text-align:left; padding:20px 0; cursor:pointer; }.b06-report:last-child { border-bottom:0; }.b06-report .b06-meta { display:block; margin-top:5px; }.b06-repo { display:flex; align-items:center; justify-content:space-between; gap:15px; background:#f2f4f2; padding:14px 17px; border-radius:7px; font-size:12px; }.b06-repo-note { color:#7d8892; font-size:12px; line-height:1.8; margin:14px 0; }.b06-divider { border-top:1px solid #e2e5e2; margin:17px 0; }.b06-muted { color:#7d8892; font-size:14px; line-height:1.9; padding:18px 8px; }.b06-skeleton { display:block; height:14px; border-radius:5px; background:#eef0ee; animation:b06-pulse 1.4s ease-in-out infinite alternate; }@keyframes b06-pulse { to { opacity:.5; } }
-      .b06-onboard-head { margin-bottom:25px; }.b06-onboard-grid { width:min(1080px,100%); display:grid; grid-template-columns:minmax(0,1.55fr) minmax(280px,1fr); gap:25px; margin:0 auto; }.b06-onboard-grid .b06-panel { padding:30px; }.b06-onboard-grid h2 { font-size:23px; margin:12px 0; }.b06-onboard-lead { color:#7d8892; font-size:14px; line-height:1.9; margin:0 0 24px; }.b06-eyebrow { font-size:12px; letter-spacing:1.3px; color:var(--workflow-link); }.b06-field { display:block; margin-top:20px; font-size:12px; font-weight:600; }.b06-field input { box-sizing:border-box; width:100%; height:42px; border:1px solid #dbe0dd; border-radius:5px; padding:10px 13px; font:inherit; font-weight:400; margin-top:8px; background:#fff; }.b06-field-row { display:flex; gap:12px; }.b06-field-row input { flex:1; min-width:0; }.b06-hint { color:#7d8892; font-size:12px; line-height:1.7; margin:10px 0 0; }.b06-onboard-step { display:flex; gap:13px; padding:18px 0; border-bottom:1px solid #e3e6e3; }.b06-onboard-step b { display:grid; place-items:center; width:25px; height:25px; flex:none; border-radius:50%; background:#f2f4f2; color:#78848c; font:12px Consolas; }.b06-onboard-step.done b { background:#e8f5ec; color:#278452; }.b06-onboard-step.current b { background:var(--workflow-accent); color:white; }.b06-onboard-step strong { font-size:12px; }.b06-onboard-step p { color:#7d8892; font-size:12px; margin:5px 0 0; }.b06-onboard-foot { display:flex; justify-content:space-between; align-items:center; gap:15px; border-top:1px solid #e3e6e3; margin-top:24px; padding-top:20px; }.b06-copy-progress { height:5px; border-radius:5px; background:#eef0ee; overflow:hidden; margin:20px 0; }.b06-copy-progress::before { display:block; content:""; width:34%; height:100%; background:var(--workflow-accent); animation:b06-progress 1.7s ease-in-out infinite alternate; }@keyframes b06-progress { from { transform:translateX(-100%); } to { transform:translateX(300%); } }
-      @container pangea-panel (max-width:900px) { .b06-home-grid,.b06-onboard-grid { grid-template-columns:1fr; }.b06-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }.b06-home-screen .pangea-page-heading { font-size:27px !important; }
+      .b06-copy-progress { height:5px; border-radius:5px; background:#eef0ee; overflow:hidden; margin:20px 0; }.b06-copy-progress::before { display:block; content:""; width:34%; height:100%; background:var(--workflow-accent); animation:b06-progress 1.7s ease-in-out infinite alternate; }@keyframes b06-progress { from { transform:translateX(-100%); } to { transform:translateX(300%); } }
+      @container pangea-panel (max-width:900px) { .b06-home-grid { grid-template-columns:1fr; }.b06-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }.b06-home-screen .pangea-page-heading { font-size:27px !important; }
       ${__workflowLayout.workflowLayoutCss}
     `
 
@@ -2491,7 +2547,7 @@ window.__ModuleLoader__.load({
           h('div', null, issue, h('p', null, missing.join('、'))),
           h('button', { type: 'button', className: 'link', disabled, onClick: () => onChange(selected.filter(id => !missing.includes(id))) }, '移除不可用项')),
         choices.length > 0 && h('details', null,
-          h('summary', null, '关联源码仓', h('span', { className: 'pangea-opt-tag' }, '可选'), selected.length ? ` · 已选 ${selected.length} 个` : ' · 按需跨仓追查'),
+          h('summary', null, '关联源码仓库', h('span', { className: 'studio-note' }, selected.length ? `已选 ${selected.length} 个` : '可选')),
           h('p', { className: 'create-copy' }, RELATED_REPOSITORY_SCOPE),
           searchable && h('input', { type: 'search', 'aria-label': '搜索关联源码仓', placeholder: '搜索仓库名', value: query, onChange: event => setQuery(event.target.value) }),
           h('div', { className: 'pangea-related-choices', role: 'group', 'aria-label': '关联源码仓' },
@@ -3450,6 +3506,8 @@ window.__ModuleLoader__.load({
     }
 
     function PangeaPanel({ ctx, scope, visible, initialScreen = 'overview', pageMode = 'analysis', panelCache, standaloneEnvironments = false }) {
+      const studioArt = (chart = false) => ctx?.pangea?.ui?.MaterialIllustration
+        ? h(ctx.pangea.ui.MaterialIllustration, { chart }) : runIcon(chart ? 'ChartNoAxesCombined' : 'FolderOpen')
       const cwd = scope?.cwd
       const workbenchCacheKey = cwd ? `${cwd}\0${pageMode}` : ''
       const [snapshot, setSnapshot] = React.useState(undefined)
@@ -3554,6 +3612,7 @@ window.__ModuleLoader__.load({
       const [flowSource, setFlowSource] = React.useState(null)
       const [flowBranchSource, setFlowBranchSource] = React.useState(null)
       const [sourceDrawerOpen, setSourceDrawerOpen] = React.useState(false)
+      const [reportPreview, setReportPreview] = React.useState(null)
       const [sourceRetry, setSourceRetry] = React.useState(0)
       const [caseExportOpen, setCaseExportOpen] = React.useState(false)
       const [caseExportFormat, setCaseExportFormat] = React.useState('xlsx')
@@ -5285,6 +5344,10 @@ window.__ModuleLoader__.load({
           showActionNotice('当前会话无法打开这个文件。', true)
           return
         }
+        if (value === current?.artifacts?.report_html && ctx.pangea.readReport) {
+          setReportPreview({ path, runId: current.run_id, sessionId: scope.sessionId })
+          return
+        }
         ctx.pangea.openFile(scope, path, title)
         showActionNotice(`已在侧栏打开 ${title ?? text(value, '文件')}`)
       }
@@ -5686,9 +5749,9 @@ window.__ModuleLoader__.load({
         const step = screen.createStep ?? 1
         const view = screen.createView ?? 'inputs'
         const scenes = {
-          'branch-analysis': ['分支分析', 'GitBranch', '分析业务条件、配置组合、状态与操作顺序。', '业务行为清单、独立用例与参数组合及未决缺口'],
-          'risk-analysis': ['风险分析', 'ShieldAlert', '聚焦异常回滚、时序并发、资源生命周期、踩内存与悬空访问四大深水区，支持 DTS 真实案例反哺。', '四轨深潜风险、两级实证梯度、DTS 变种排查与打桩配方'],
-          'coverage-analysis': ['覆盖率分析', 'ChartNoAxesCombined', '依据真实覆盖数据定位缺口并设计补测。', '覆盖缺口、源码匹配依据与补充测试用例'],
+          'branch-analysis': ['分支分析', 'GitBranch', '梳理条件与操作顺序', '业务行为清单、独立用例与参数组合及未决缺口'],
+          'risk-analysis': ['风险分析', 'ShieldAlert', '排查异常、并发与资源风险', '回滚、时序、资源生命周期和内存风险，可结合 DTS 案例分析'],
+          'coverage-analysis': ['覆盖率分析', 'ChartNoAxesCombined', '定位未覆盖的行为', '覆盖缺口、源码匹配依据与补充测试用例'],
         }
         const scene = scenes[createForm.scenario] ?? [createForm.scenario, 'ScanSearch', '', '']
         const targetReady = Boolean(!related.issue && validScopePreview?.matched_file_count > 0 && createForm.repository && createForm.target.trim() && objectiveReady && sourceScope.length && sourceScope.every(__sourceScopePicker.isSubdirectoryPath) && supported('scenarios', createForm.scenario))
@@ -5707,12 +5770,6 @@ window.__ModuleLoader__.load({
           coverageQueryBusy ? '等待覆盖率查询完成' : null,
           sceneOptions && !selectedAssets.every(item => item.input_revision) ? '等待已选资产版本读取' : null,
         ].filter(Boolean)
-        const step3Pending = executionReady ? [] : [!createForm.provider_id ? '选择外部 Agent' : '确认可用模型']
-        const stepGuide = (pending, readyCopy) => h('div', { className: `pangea-step-guide${pending.length ? '' : ' is-ready'}`, role: 'status' },
-          h('div', { className: 'pangea-step-guide-main' },
-            runIcon(pending.length ? 'CircleAlert' : 'CircleCheck'),
-            h('strong', null, pending.length ? `还需完成 ${pending.length} 项必填设置：` : readyCopy),
-            pending.length ? h('div', { className: 'pangea-step-guide-chips' }, pending.map(item => h('span', { key: item, className: 'pangea-step-chip' }, item))) : null))
         const reqLabel = label => h(React.Fragment, null, label, h('span', { className: 'pangea-req', 'aria-hidden': true }, '*'))
         const go = (next, nextView = 'inputs') => {
           if (creatingRun) return
@@ -5735,55 +5792,131 @@ window.__ModuleLoader__.load({
         )
         const notice = (title, detail, kind = 'blue', actions) => h('div', { className: `notice ${kind}`, role: 'status' }, h('div', { className: 'notice-main' }, runIcon(kind === 'good' ? 'CircleCheck' : kind === 'warn' ? 'CircleAlert' : 'Info'), h('div', null, h('strong', null, title), h('p', null, detail))), actions)
         const panel = (content, extra = '') => h('section', { className: `panel ${extra}` }, content)
-        const footer = (prev, next, text, disabled = false) => h('div', { className: 'wizard-footer' }, button(step === 1 ? '上一步' : view !== 'inputs' && step === 2 ? '返回输入资料' : '上一步', prev, 'ghost', 'ArrowLeft'), h('div', { className: 'row' }, step === 1 && h('span', { className: 'create-footer-note' }, step1Pending.length ? `第 1 步，共 4 步 · 还差 ${step1Pending.length} 项` : '第 1 步，共 4 步 · 已就绪'), step === 3 && disabled ? h(React.Fragment, null, h('span', { className: 'small', style: { color: '#aa6e33' } }, '模型就绪后可继续'), h('button', { type: 'button', className: 'create-disabled', disabled: true }, text)) : button(text, next, 'primary', step === 4 ? 'Play' : 'ArrowRight', disabled)))
-        const assetCard = item => h('div', { key: item.asset_id, className: 'create-asset' }, h('div', { className: 'create-asset-icon' }, runIcon(item.asset_type === 'coverage' ? 'ChartNoAxesCombined' : 'FileText')), h('div', { className: 'create-asset-main' }, h('strong', null, item.title), h('small', null, `${assetTypeLabels[item.asset_type] ?? '资产'} · 修订 ${item.revision ?? '待读取'} · 输入版本 ${item.input_revision ?? '待读取'}${(item.repository_ids ?? []).length ? ` · ${(item.repository_ids ?? []).join('、')}` : ''}`)), badge(item.status === 'available' ? '可用' : item.status ?? '待读取', item.status === 'available' ? 'good' : 'warn'), h('button', { type: 'button', className: 'create-close', 'aria-label': `移除资产 ${item.title}`, disabled: creatingRun, onClick: () => toggleCreateAsset(item.asset_id) }, runIcon('X')))
-        const openAssets = (coverageOnly = false) => { setAssetType(coverageOnly ? 'coverage' : ''); setAssetPage(1); setAssetSelectorOpen(true) }
+        const footer = (prev, next, text, disabled = false) => {
+          const hint = step === 1 && step1Pending.length ? `还需${step1Pending[0]}`
+            : step === 3 && disabled ? '模型就绪后可继续' : ''
+          return h('div', { className: 'wizard-footer' },
+            button(step === 1 ? '返回任务列表' : view !== 'inputs' && step === 2 ? '返回输入资料' : '上一步', prev, 'ghost', 'ArrowLeft'),
+            hint && h('span', { role: 'status', className: 'create-footer-note' }, hint),
+            h('button', { type: 'button', className: 'btn primary', disabled: creatingRun || disabled, onClick: next },
+              step === 4 && runIcon(creatingRun ? 'LoaderCircle' : 'Play'), text, step !== 4 && runIcon('ArrowRight')))
+        }
+        const assetCard = item => {
+          const failed = failedAssetDetails.includes(item.asset_id)
+          const kind = assetTypeLabels[item.asset_type] ?? '资产'
+          const version = item.input_revision ?? item.revision
+          return h('div', { key: item.asset_id, className: 'studio-file' },
+            h('details', null,
+              h('summary', { title: '查看资料详情' },
+                h('span', { className: 'studio-doc', 'data-type': item.asset_type }, runIcon(item.asset_type === 'coverage' ? 'ChartNoAxesCombined' : 'FileText')),
+                h('strong', { title: item.title }, item.title),
+                h('span', null, kind),
+                h('span', { title: version ? `输入版本 ${version}` : undefined },
+                  failed ? '读取失败' : item.status !== 'available' ? assetStateLabel(item.status) : version != null ? assetVersionLabel(item) : '读取中…')),
+              h('p', { className: 'create-copy' }, [kind, item.revision != null && `修订 ${item.revision}`, `输入版本 ${item.input_revision ?? '待读取'}`,
+                item.status === 'available' ? '可用' : assetStateLabel(item.status), ...(item.repository_ids ?? [])].filter(Boolean).join(' · '))),
+            failed && button('重试读取', retryAssetDetails, 'link', 'RefreshCw'),
+            h('button', { type: 'button', className: 'create-close', 'aria-label': `移除资产 ${item.title}`, disabled: creatingRun, onClick: () => toggleCreateAsset(item.asset_id) }, runIcon('X')))
+        }
+        const openAssets = (coverageOnly = false) => {
+          setAssetQueryDraft('')
+          setAssetQuery('')
+          setAssetType(coverageOnly ? 'coverage' : '')
+          setAssetPage(1)
+          setAssetSelectorOpen(true)
+        }
         const draftName = taskDisplayName({ ...createForm, source_scope: sourceScope })
-        let context = panel(h(React.Fragment, null,
-          h('div', { className: 'create-side-title' }, '本次分析'), badge(createForm.repository || '待选择仓库', 'neutral'),
-          h('h3', { className: 'create-context-title' }, draftName), h('p', { className: 'create-copy' }, scene[2]),
-          h('dl', { className: 'key-value' }, ['分析场景', scene[0], ...(reviewAvailable ? ['模型复审', reviewEnabled ? '独立盲审及对照复核' : '关闭'] : []), '源码范围', validScopePreview ? `已选目录 · ${validScopePreview.matched_file_count} 个源码文件` : '尚未预览命中文件', ...(related.selected.length ? ['关联源码仓', related.selected.join('、')] : []), '输入资料', step > 1 ? `${selectedAssets.length} 份已选资产` : '下一步选择', '执行 Agent', step > 2 ? selectedProviderLabel : '待选择'].map((text, i) => h(i % 2 ? 'dd' : 'dt', { key: i }, text))),
-          h('div', { className: 'create-scene-focus' }, h('strong', null, '本次分析重点'), h('p', null, scene[3]), badge(createForm.scenario === 'coverage-analysis' ? '覆盖率输入必需' : '覆盖率输入可选', createForm.scenario === 'coverage-analysis' ? 'warn' : 'neutral')),
-          step === 3 && !executionReady && h('div', { style: { marginTop: 18 } }, badge('执行设置待完成', 'warn')), h('div', { className: 'divider' }), h('div', { className: 'create-check-item' }, runIcon('ShieldCheck'), h('span', null, '每次运行将保存独立的源码快照与资产版本。'))), 'create-side')
-        if (step === 2 && view === 'coverage') context = panel(h(React.Fragment, null,
-          h('div', { className: 'create-side-title' }, '覆盖率如何参与分析'), h('h3', { className: 'create-context-title' }, '先获取数据', h('br'), '再匹配源码'),
-          h('ol', { className: 'create-plan-list' }, ['读取产品、版本与模块的覆盖记录', '形成带版本的覆盖率资产', '在运行中匹配本次冻结的源码', '识别未覆盖行为与补充用例'].map(text => h('li', { key: text }, text))), h('div', { className: 'divider' }),
-          notice('路径匹配在分析时完成', '查询成功仅表示已获取数据，是否适用于本次源码将在运行中核验。'), h('p', { className: 'create-side-note' }, '覆盖率查询进行中时，创建分析暂不可用。')))
-        if (step === 2 && view === 'coverage-result') context = panel(h(React.Fragment, null,
-          h('div', { className: 'create-side-title' }, '本次查询'), h('dl', { className: 'key-value' }, ['产品', createForm.coverage_product, 'C 版本', createForm.coverage_version, '目录范围', createForm.coverage_module, 'B 版本', createForm.coverage_b_version || '未指定', '资产状态', coverageQueryResult?.asset?.status === 'available' ? badge('可用', 'good') : '不可用'].map((text, i) => h(i % 2 ? 'dd' : 'dt', { key: i }, text))),
-          h('div', { className: 'divider' }), h('strong', { className: 'small' }, '可以继续，也可以补全输入'), h('p', { className: 'create-side-note', style: { marginTop: 10 } }, coverageQueryResult?.asset?.status === 'available' ? '已生成可用资产，允许继续创建。缺失来源会保留为分析限制，不能视为完整覆盖结果。' : '当前没有可用覆盖率资产，请重新查询或补充文件。'), h('div', { style: { marginTop: 20 } }, button('补充覆盖率文件', () => go(2, 'coverage'), '', 'FileUp'))))
-        if (step === 4) context = panel(h(React.Fragment, null,
-          h('div', { className: 'create-side-title' }, '你将获得'), h('h3', { className: 'create-context-title' }, '可追溯的', h('br'), '分析与测试结论'),
-          ['按源码划分的分析单元', '模块流程与关键分支', scene[3], reviewEnabled ? '复核结论与最终报告' : '未审核直出报告与源码证据链'].map(text => h('div', { key: text, className: 'create-check-item' }, runIcon('Check'), h('span', null, text))), h('div', { className: 'divider' }),
-          h('p', { className: 'create-side-note', style: { marginTop: 0 } }, '分析开始后可以随时查看阶段产物。最终结果数量由源码与分析过程决定。')))
+        const context = step > 1 && h('div', { className: 'studio-context' },
+          h('div', { title: createForm.repository }, runIcon('GitBranch'), h('span', null, createForm.repository),
+            h('span', { 'aria-hidden': true }, '/'), h('strong', { title: createForm.target }, createForm.target)),
+          h('span', null, [scene[0], validScopePreview && `${validScopePreview.matched_file_count} 个源码文件`].filter(Boolean).join('　·　')))
         let content
         if (step === 1) content = panel(h(React.Fragment, null,
-          h('h2', { className: 'create-heading' }, '想分析什么？'), h('p', { className: 'create-copy' }, '带 * 为必填项。按顺序选仓库、填目标、选场景并预览目录后即可进入下一步。'),
-          stepGuide(step1Pending, '第 1 步必填项已全部完成，可继续下一步'),
-          h('div', { className: 'form-grid' },
-            field(reqLabel('源码仓库（主仓）'), h('div', { className: 'row', style: { flexWrap: 'nowrap' } }, h('select', { 'aria-label': '源码仓库', value: createForm.repository, onChange: event => update('repository', event.target.value) }, h('option', { value: '' }, workbenchLoading && !repositories.length ? '正在读取仓库…' : '选择仓库'), repositories.map(repository => h('option', { key: repository, value: repository }, repository))), button('添加', openRepositoryImport, 'ghost', 'Plus')), related.selected.length ? '切换主仓会清空起始范围和关联源码仓。' : null, !createForm.repository),
-            input('分析目标', 'target', null, false, { required: true, placeholder: '例如：梳理 TLS 握手与重连路径的业务分支与异常处理', needed: !createForm.target.trim() })),
-          sceneOptions?.objectives ? h('div', { style: { marginTop: 16 } }, field(reqLabel('测试对象层级'), h('select', { 'aria-label': '测试对象层级', value: createForm.objective, onChange: event => update('objective', event.target.value) }, h('option', { value: '' }, '请选择测试对象层级'), h('option', { value: 'product-behavior' }, '产品行为 · 验证实际操作与外部结果（通常选此项）'), h('option', { value: 'interface-contract' }, '接口契约 · 验证公开 API 的调用规则与结果')), null, !objectiveReady)) : null,
-          h('div', { className: 'create-subhead' }, reqLabel('分析场景')),
-          h('div', { className: 'choice-grid create-scenes', role: 'group', 'aria-label': '分析场景' }, Object.entries(scenes).map(([id, item]) => h('button', { key: id, type: 'button', className: `choice create-option ${createForm.scenario === id ? 'selected' : ''}`, 'aria-pressed': createForm.scenario === id, disabled: !supported('scenarios', id), 'data-scenario': id, onClick: () => update('scenario', id) }, runIcon(item[1]), h('div', null, h('strong', null, item[0]), h('p', null, item[2])), h('span', { className: 'create-scene-check' }, runIcon('CircleCheck'))))),
-          h('div', { className: 'create-scope', style: { marginTop: 22 } }, field(reqLabel('起始代码范围'), h('textarea', { 'aria-label': '起始代码范围', className: 'pangea-scope-readonly', value: createForm.source_scope_text, readOnly: true, placeholder: '只读显示：请点击下方「选择下级目录」勾选目标目录，再点击「预览起始文件」确认命中' }), null, !validScopePreview?.matched_file_count)),
-          h('p', { className: 'b05-subtle' }, '从主仓的所选目录开始分析，可按需追查主仓内的相关实现。补充调查不扩大本次分析目标。'),
-          h(SourceScopePicker, { renderIcon: runIcon, cwd, dataRoot: workbench?.data_root, repository: createForm.repository, value: createForm.source_scope_text, preview: validScopePreview, onChange: value => update('source_scope_text', value), onPreview: value => setScopePreview({ ...value, key: createScopeKey }) }),
+          h('h2', { className: 'create-heading' }, '分析目标'),
+          h('div', { className: 'form-grid studio-target' },
+            field('主仓库', h('div', { className: 'studio-repo' },
+              runIcon('GitBranch'),
+              h('select', { 'aria-label': '源码仓库', required: true, value: createForm.repository, onChange: event => update('repository', event.target.value) },
+                h('option', { value: '' }, workbenchLoading && !repositories.length ? '正在读取仓库…' : '选择仓库'),
+                repositories.map(id => h('option', { key: id, value: id }, id))),
+              h('button', { type: 'button', className: 'btn', title: '添加源码仓库', 'aria-label': '添加源码仓库', disabled: creatingRun, onClick: openRepositoryImport }, runIcon('Plus'))),
+              related.selected.length ? '切换主仓会清空起始范围和关联源码仓。' : null),
+            field('分析目标', h('input', { 'aria-label': '分析目标', required: true, value: createForm.target, disabled: creatingRun,
+              onChange: e => update('target', e.target.value), placeholder: '例如，梳理 TLS 握手与重连异常处理' }))),
+          sceneOptions?.objectives && h('div', { className: 'studio-objective' },
+            h('span', null, '测试对象'),
+            h('div', { className: 'studio-segment', role: 'radiogroup', 'aria-label': '测试对象层级', 'aria-required': true },
+              [['product-behavior', '产品行为'], ['interface-contract', '接口契约']].map(([id, label]) =>
+                h('label', { key: id }, h('input', { type: 'radio', name: 'analysis-objective', checked: createForm.objective === id,
+                  value: id, onChange: () => update('objective', id), disabled: !sceneOptions.objectives.includes(id) }), label))),
+            h('span', { className: 'studio-note' }, createForm.objective === 'interface-contract' ? '验证公开 API 的调用规则与结果'
+              : createForm.objective === 'product-behavior' ? '通过实际操作和外部结果验证' : '选择要验证的对象')),
+          h('h2', { className: 'create-heading' }, '分析场景'),
+          h('div', { className: 'choice-grid create-scenes', role: 'group', 'aria-label': '分析场景' },
+            Object.entries(scenes).map(([id, item]) => h('button', {
+              key: id, type: 'button', className: `choice create-option ${createForm.scenario === id ? 'selected' : ''}`,
+              'aria-pressed': createForm.scenario === id, disabled: !supported('scenarios', id), 'data-scenario': id,
+              title: item[3], onClick: () => update('scenario', id),
+            }, runIcon(item[1]), h('div', null, h('strong', null, item[0]), h('p', null, item[2])), h('span', { className: 'create-scene-check' }, runIcon('Check'))))),
+          h('h2', { className: 'create-heading' }, '起始代码范围'),
+          h(SourceScopePicker, { renderIcon: runIcon, cwd, dataRoot: workbench?.data_root, repository: createForm.repository,
+            value: createForm.source_scope_text, preview: validScopePreview, onChange: value => update('source_scope_text', value),
+            onPreview: result => setScopePreview(result ? { ...result, key: createScopeKey } : null) }),
           (related.selected.length || createForm.repository && related.choices.length) ? h(RelatedRepositoryPicker, {
             key: createForm.repository, ...related, disabled: creatingRun, onChange: ids => update('related_repositories', ids),
           }) : null,
           footer(() => navigate({ type: 'tasks' }), () => go(2), '下一步 · 输入资料', !targetReady)), 'create-target-panel')
-        else if (step === 2 && view === 'inputs') content = panel(h(React.Fragment, null,
-          h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, '让分析理解更多上下文'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, '选择与目标相关的需求、设计或已有测试资料。')), button('选择资产', () => openAssets(), '', 'Plus')),
-          step2Pending.length ? h('div', { style: { marginTop: 14 } }, stepGuide(step2Pending, '输入资料已就绪，可继续下一步')) : null,
-          h(TestToolPicker, { cwd, dataRoot: workbench?.data_root, repositories, sources: createForm.test_tool_sources || [], preview: createForm.test_tool_preview, onChange: sources => setCreateForm(form => ({ ...form, test_tool_sources: sources, test_tool_preview: null })), onPreview: preview => update('test_tool_preview', preview), renderIcon: runIcon }),
-          createForm.scenario === 'risk-analysis' ? h(DtsFeedbackSection, { cwd, dataRoot: workbench?.data_root, dtsIdsText: createForm.dts_ids_text, mrUrlsText: createForm.dts_mr_urls_text, onChangeDtsIds: value => update('dts_ids_text', value), onChangeMrUrls: value => update('dts_mr_urls_text', value), disabled: creatingRun, renderIcon: runIcon, onNotice: showActionNotice }) : null,
-          h('div', { className: 'row between', style: { margin: '24px 0 12px' } }, h('strong', { className: 'small' }, `已选资料 ${selectedAssets.length}`), h('span', { className: 'small muted' }, '版本将在创建时绑定')),
-          pendingAssetDetails.length ? notice('正在读取资产资料', `正在按资产 ID 读取 ${pendingAssetDetails.length} 份资料的名称与输入版本。`, 'blue') : null,
-          failedAssetDetails.length ? notice('资产详情读取失败', '无法确认所选资料的名称与输入版本，请重试后再继续。', 'warn', button('重试读取', retryAssetDetails, '', 'RefreshCw')) : null,
-          h('div', { className: 'stack', style: { gap: 10 } }, selectedAssets.length ? selectedAssets.map(assetCard) : h('p', { className: 'create-copy' }, '未选择资产，可直接分析源码。')),
-          h('div', { className: 'divider' }), h('div', { className: 'row between' }, h('div', null, h('strong', { className: 'small' }, '覆盖率输入', createForm.scenario === 'coverage-analysis' ? h('span', { className: 'pangea-req-tag' }, '必填') : h('span', { className: 'pangea-opt-tag' }, '可选')), h('p', { className: 'create-copy', style: { margin: '7px 0 0' } }, '分支与风险分析可按需添加覆盖率；覆盖率分析需要一份可用输入。')), button('添加覆盖率', () => go(2, 'coverage'), createForm.scenario === 'coverage-analysis' && !coverageReady ? 'primary' : '', 'ChartNoAxesCombined')),
-          h('div', { className: 'callout', style: { marginTop: 20 } }, h('div', { className: 'row' }, runIcon('Info'), h('span', { className: 'small' }, `补充资料将用于约束条件与用例设计。${scene[3]}。`))), footer(() => go(1), () => go(3), '下一步 · 执行设置', !inputsReady)))
+        else if (step === 2 && view === 'inputs') {
+          const references = selectedAssets.filter(item => item.asset_type !== 'coverage')
+          const coverage = selectedAssets.filter(item => item.asset_type === 'coverage')
+          const required = createForm.scenario === 'coverage-analysis'
+          const tools = createForm.test_tool_sources || []
+          const toolCount = createForm.test_tool_preview?.matched_file_count
+          const tickets = parseMultilineTokens(createForm.dts_ids_text).length
+          const patches = String(createForm.dts_mr_urls_text ?? '').split(/\r?\n/).filter(line => line.trim()).length
+          const dts = [tickets && `${tickets} 个单号`, patches && `${patches} 条修复记录`].filter(Boolean)
+          const hasReferences = references.length || tools.length || (createForm.scenario === 'risk-analysis' && dts.length)
+          const addCoverage = () => go(2, 'coverage')
+          const lead = (chart, label, detail, action) => h('div', { className: 'studio-lead' },
+            studioArt(chart),
+            h('div', null, h('strong', null, label, chart && h('span', { className: 'pangea-req-tag' }, '必填')),
+              h('p', null, detail)), action)
+          const list = (name, items, action) => h('section', { className: 'studio-file-group', 'aria-label': name },
+            h('header', null, h('h3', null, name), h('span', { className: 'studio-count' }, items.length), action),
+            items.map(assetCard))
+          const option = (icon, title, detail) => h(React.Fragment, null, runIcon(icon), h('strong', null, title),
+            h('span', { className: 'studio-note' }, detail), runIcon('ChevronRight'))
+          const toolDescription = !tools.length ? '仅供参考，不执行工具'
+            : toolCount ? `${tools.length} 个仓库 · ${toolCount} 个参考文件` : '已选择目录，需完成预览'
+          const caption = coverageQueryBusy ? '正在查询覆盖率，请稍候。'
+            : required && !coverageReady ? '还需添加一份可用的覆盖率数据。'
+            : failedAssetDetails.length ? '资料读取失败，请重试或移除相关资料。'
+            : pendingAssetDetails.length ? '正在读取资料名称与版本。'
+            : step2Pending.length ? `还需${step2Pending[0]}。`
+            : required || hasReferences || coverage.length ? '创建时将保存所选资料的版本。' : '这一步可跳过，直接用源码分析。'
+          content = panel(h(React.Fragment, null,
+            h('h2', { className: 'create-heading' }, required ? '输入资料' : '补充资料'),
+            h('p', { className: 'studio-caption', role: 'status' }, caption),
+            required && !coverageReady && lead(true, '覆盖率数据', '可从平台查询、导入文件或选择已有资产',
+              button('添加覆盖率', addCoverage, 'primary', 'Plus', coverageQueryBusy)),
+            coverage.length > 0 && list('覆盖率数据', coverage, button('管理覆盖率', addCoverage, 'link', 'ChartNoAxesCombined')),
+            !references.length && !required && !coverage.length
+              ? lead(false, '参考资料', '需求、设计文档、已有用例', button('从资产库选择', () => openAssets(), '', 'Plus'))
+              : list('参考资料', references, button('从资产库选择', () => openAssets(), 'link', 'Plus')),
+            createForm.scenario === 'risk-analysis' && h('details', { className: 'studio-option' },
+              h('summary', null, option('Bug', '历史缺陷', dts.join(' · ') || 'DTS 单号、修复记录或离线文件')),
+              h(DtsFeedbackSection, { cwd, dataRoot: workbench?.data_root, dtsIdsText: createForm.dts_ids_text, mrUrlsText: createForm.dts_mr_urls_text,
+                onChangeDtsIds: value => update('dts_ids_text', value), onChangeMrUrls: value => update('dts_mr_urls_text', value),
+                disabled: creatingRun, renderIcon: runIcon, onNotice: showActionNotice })),
+            h('details', { className: 'studio-option', open: tools.length > 0 ? true : undefined },
+              h('summary', null, option('Code', '测试工具代码', toolDescription)),
+              h(TestToolPicker, { cwd, dataRoot: workbench?.data_root, repositories, sources: tools, preview: createForm.test_tool_preview,
+                onChange: sources => setCreateForm(form => ({ ...form, test_tool_sources: sources, test_tool_preview: null })),
+                onPreview: preview => update('test_tool_preview', preview), renderIcon: runIcon })),
+            !required && !coverage.length && h('button', { className: 'studio-option', type: 'button', onClick: addCoverage },
+              option('ChartNoAxesCombined', '覆盖率数据', '从平台、文件或资产库添加')),
+            footer(() => go(1), () => go(3), '下一步 · 执行设置', !inputsReady)), 'studio-materials')
+        }
         else if (step === 2) {
           const acquisition = coverageQueryResult
           const query = async () => { const result = await queryCoverageForAnalysis(); if (result?.asset?.status === 'available') go(2, 'coverage-result') }
@@ -5791,7 +5924,7 @@ window.__ModuleLoader__.load({
           const skill = workbench?.capabilities?.coverage_query_skill
           const queryReady = compatible && skill?.available && !coverageQueryBusy && ['coverage_product', 'coverage_version', 'coverage_module'].every(key => createForm[key]?.trim())
           content = panel(h(React.Fragment, null,
-            h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, view === 'coverage-result' && acquisition?.asset ? '已获取覆盖率数据' : '添加覆盖率输入'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, view === 'coverage-result' ? [createForm.coverage_product, createForm.coverage_version, createForm.coverage_module].filter(Boolean).join(' / ') : '查询平台数据，或直接使用文件与已有资产。')), h('div', { className: 'row' }, view === 'coverage-result' && acquisition?.status === 'partial' && badge('结果不完整', 'warn'), view !== 'coverage-result' && badge(createForm.scenario === 'coverage-analysis' ? '覆盖率输入必需' : '覆盖率输入可选', createForm.scenario === 'coverage-analysis' ? 'warn' : 'neutral'), button('管理分析资料', () => openAssets(), '', 'Library'))),
+            h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, view === 'coverage-result' && acquisition?.asset ? '已获取覆盖率数据' : '添加覆盖率输入'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, view === 'coverage-result' ? [createForm.coverage_product, createForm.coverage_version, createForm.coverage_module].filter(Boolean).join(' / ') : '查询平台数据，或直接使用文件与已有资产。')), h('div', { className: 'row' }, view === 'coverage-result' && acquisition?.status === 'partial' && badge('结果不完整', 'warn'), view === 'coverage-result' && button('管理分析资料', () => openAssets(), '', 'Library'))),
             view === 'coverage-result' && acquisition?.asset ? h(React.Fragment, null,
               h('div', { className: 'create-coverage-result-metrics' }, [['覆盖记录', acquisition.record_count ?? '未知', '条'], ['覆盖率资产', createForm.asset_ids.includes(acquisition.asset.asset_id) ? '1' : '0', '份已加入'], ['源码匹配', '待运行核验', '']].map(([label, value, unit]) => h('div', { key: label, className: 'create-result-metric' }, h('span', null, label), h('strong', { style: label === '源码匹配' ? { fontSize: 16, padding: '4px 0' } : undefined }, value, unit && h('span', null, ' '+unit))))),
               notice(acquisition.status === 'partial' ? '部分来源未返回' : '覆盖率数据已获取', acquisition.message || '记录仍需在运行中匹配本次源码，不能视为已确认覆盖缺口。', acquisition.status === 'partial' ? 'warn' : 'good', button('重新查询', query, '', 'RefreshCw', !queryReady)),
@@ -5802,7 +5935,11 @@ window.__ModuleLoader__.load({
               createForm.asset_ids.includes(acquisition.asset.asset_id) ? assetCard(acquisition.asset) : h('div', { className: 'callout row between' }, h('span', { className: 'small' }, acquisition.asset.title), button('加入本次分析', () => { setAssetLabels(labels => ({ ...labels, [acquisition.asset.asset_id]: acquisition.asset })); update('asset_ids', [...createForm.asset_ids, acquisition.asset.asset_id]) }, '', 'Plus', creatingRun || acquisition.asset.status !== 'available')),
               h('div', { className: 'create-subhead' }, '数据完整性'), h('table', null, h('thead', null, h('tr', null, ['数据来源', '获取结果', '后续处理'].map(text => h('th', { key: text }, text)))), h('tbody', null, h('tr', null, h('td', null, '覆盖记录'), h('td', null, badge(acquisition.asset.status === 'available' ? '已获取' : '不可用', acquisition.asset.status === 'available' ? 'good' : 'warn')), h('td', null, '随本次源码范围匹配')), (acquisition.missing ?? []).map((item, index) => h('tr', { key: index }, h('td', null, typeof item === 'string' ? item : JSON.stringify(item)), h('td', null, badge('未返回', 'warn')), h('td', null, '可重新查询或补充本地文件'))), h('tr', null, h('td', null, '代码路径映射'), h('td', null, badge('待核验', 'neutral')), h('td', null, '在运行中核对冻结源码')))),
               h('p', { className: 'create-copy', style: { margin: '14px 0 0' } }, `${acquisition.record_count ?? '已取得的'} 条记录不等于 ${acquisition.record_count ?? '相同数量的'} 个已确认缺口；最终结论以分析与证据核验结果为准。`)) : h(React.Fragment, null,
-              h('div', { className: 'divider' }), h('div', { className: 'create-subhead', style: { marginTop: 0 } }, '从覆盖率平台查询'),
+              h('div', { className: 'studio-segment studio-methods', role: 'group', 'aria-label': '覆盖率来源' },
+                [['coverage', '平台查询'], ['coverage-file', '本地文件'], ['coverage-asset', '已有资产']].map(([id, label]) =>
+                  h('button', { type: 'button', key: id, 'aria-pressed': view === id || view === 'coverage-result' && id === 'coverage',
+                    disabled: coverageQueryBusy, onClick: () => go(2, id) }, label))),
+              view !== 'coverage-file' && view !== 'coverage-asset' && h('div', { className: 'studio-query' },
               h('div', { className: 'form-grid' }, input('产品', 'coverage_product', null, false, { required: true, needed: !createForm.coverage_product?.trim() }), input('C 版本', 'coverage_version', '精确填写版本原文，保留空格。', false, { required: true, needed: !createForm.coverage_version?.trim() }), input('目录范围', 'coverage_module', '完整路径，例如 nvmf_tcp/transxxx/tls/handshake；首段为模块名。', false, { required: true, needed: !createForm.coverage_module?.trim() }), input('B 版本', 'coverage_b_version'),
                 field('包含子目录', h('input', { type: 'checkbox', 'aria-label': '包含子目录', checked: createForm.coverage_recursive !== false, onChange: event => update('coverage_recursive', event.target.checked) })),
                 field('报告来源', h('select', { 'aria-label': '报告来源', value: createForm.coverage_source || 'summary', onChange: event => update('coverage_source', event.target.value) }, ...['summary', 'auto', 'llt'].map(value => h('option', { key: value, value }, value))))),
@@ -5814,9 +5951,9 @@ window.__ModuleLoader__.load({
                   button(coverageQueryBusy ? '正在查询…' : '查询并添加', query, 'primary', 'Search', !queryReady))),
               (skill?.root_path || skill?.placement) && h('p', { className: 'create-copy', style: { overflowWrap: 'anywhere' } },
                 '技能包位置　', skill.root_path || skill.placement,
-                !skill.available && skill.missing_files?.length > 0 && '　缺少或无法读取 ' + skill.missing_files.join('、')),
+                !skill.available && skill.missing_files?.length > 0 && '　缺少或无法读取 ' + skill.missing_files.join('、'))),
               acquisition && notice(({ error: '查询失败', no_data: '未查询到数据', scope_not_found: '目录范围无覆盖率文件', partial: '查询结果不完整', success: '查询完成' })[acquisition.status] ?? acquisition.status, acquisition.message ?? '请检查输入后重试。', 'warn'),
-              h('div', { className: 'create-coverage-methods' }, h('div', { className: 'callout' }, h('div', { className: 'row' }, h('strong', { className: 'small' }, runIcon('FileUp'), ' 本地覆盖率文件')), h('p', { className: 'create-copy', style: { margin: '8px 0 12px' } }, '支持 XLSX 或 combined JSON。'), h('input', { 'aria-label': '覆盖率文件完整路径', placeholder: '输入覆盖率文件完整路径', style: { fontSize: 12, height: 36 }, value: createForm.coverage_path ?? '', onChange: event => update('coverage_path', event.target.value) }), h('div', { className: 'row', style: { marginTop: 10 } }, button('选择文件', async () => { try { const selected = await window.__PANGEA_FILE_PICKER__.pick({ purpose: 'coverage' }); if (selected) update('coverage_path', selected) } catch (error) { showActionNotice(error.message, true) } }, 'ghost', 'FolderOpen', !window.__PANGEA_FILE_PICKER__?.pick || coverageQueryBusy), button('解析并添加', importFile, '', null, !createForm.coverage_path?.trim() || coverageQueryBusy))), h('div', { className: 'callout' }, h('strong', { className: 'small' }, runIcon('Library'), ' 已有覆盖率资产'), h('p', { className: 'create-copy', style: { margin: '8px 0 18px' } }, '选择已解析且状态可用的覆盖率资产。其他类型的资产不能替代覆盖率输入。'), button('选择覆盖率资产', () => openAssets(true), '', 'Plus')))),
+              h('div', { className: 'studio-coverage-methods' }, view === 'coverage-file' && h('div', { className: 'callout' }, h('div', { className: 'row' }, h('strong', { className: 'small' }, runIcon('FileUp'), ' 本地覆盖率文件')), h('p', { className: 'create-copy', style: { margin: '8px 0 12px' } }, '支持 XLSX 或 combined JSON。'), h('input', { 'aria-label': '覆盖率文件完整路径', placeholder: '输入覆盖率文件完整路径', style: { fontSize: 12, height: 36 }, value: createForm.coverage_path ?? '', onChange: event => update('coverage_path', event.target.value) }), h('div', { className: 'row', style: { marginTop: 10 } }, button('选择文件', async () => { try { const selected = await window.__PANGEA_FILE_PICKER__.pick({ purpose: 'coverage' }); if (selected) update('coverage_path', selected) } catch (error) { showActionNotice(error.message, true) } }, 'ghost', 'FolderOpen', !window.__PANGEA_FILE_PICKER__?.pick || coverageQueryBusy), button('解析并添加', importFile, '', null, !createForm.coverage_path?.trim() || coverageQueryBusy))), view === 'coverage-asset' && h('div', { className: 'callout' }, h('strong', { className: 'small' }, runIcon('Library'), ' 已有覆盖率资产'), h('p', { className: 'create-copy', style: { margin: '8px 0 18px' } }, '选择已解析且状态可用的覆盖率资产。其他类型的资产不能替代覆盖率输入。'), button('选择覆盖率资产', () => openAssets(true), '', 'Plus')))),
             footer(() => go(2), () => go(3), view === 'coverage-result' ? '使用当前输入并继续' : '下一步 · 执行设置', !inputsReady)), view === 'coverage-result' ? 'create-result' : 'create-coverage-panel')
         } else if (step === 3) {
           const selectProvider = providerId => {
@@ -5825,8 +5962,7 @@ window.__ModuleLoader__.load({
             try { if (providerId) window.localStorage?.setItem(ACP_PROVIDER_STORAGE_KEY, providerId) } catch { /* storage unavailable */ }
           }
           content = panel(h(React.Fragment, null,
-            h('h2', { className: 'create-heading' }, '选择执行分析的 Agent'), h('p', { className: 'create-copy' }, reviewEnabled ? '分析与复审使用同一模型，分别在独立会话中执行。' : '选择外部 Agent 和可用模型后可继续创建。'),
-            stepGuide(step3Pending, '执行 Agent 与模型已就绪，可继续确认创建'),
+            h('h2', { className: 'create-heading' }, '执行设置'), h('p', { className: 'create-copy' }, reviewEnabled ? '分析与复审使用同一模型，分别在独立会话中执行。' : '选择外部 Agent 和可用模型后可继续创建。'),
             h('div', { className: 'form-grid', style: { marginTop: 18 } },
               field(reqLabel('外部 Agent'), h('select', { 'aria-label': '外部 Agent', value: createForm.provider_id,
                 disabled: creatingRun || !agentDiscovery.available, onChange: event => selectProvider(event.target.value) },
@@ -5844,23 +5980,33 @@ window.__ModuleLoader__.load({
               onChange: event => update('review_policy', event.target.value) },
               h('option', { value: 'disabled' }, '关闭 · 分析后直接生成报告'),
               h('option', { value: 'enabled' }, '标准型 · 独立盲审 + 对照复核')), '开启后会增加模型用量和时间。复审发现问题时，由原分析会话定向修正。'),
-            h('div', { className: 'create-subhead' }, '本次执行包含'), h('div', { className: 'grid3' }, (reviewEnabled ? [['单元分析', scene[2]], ['独立盲审', '先读源码和中性计划'], ['对照复核', '同一会话核对锁定的分析结果']] : [['分析规划', '划分源码范围和分析单元'], ['单元分析', scene[2]], ['生成报告', '汇总已保存的分析结果']]).map(([title, copy]) => h('div', { key: title, className: 'callout' }, h('strong', { className: 'small' }, title), h('p', { className: 'create-copy', style: { margin: '8px 0 0' } }, copy)))), footer(() => go(2), () => go(4), '下一步 · 确认创建', !executionReady)))
+            h('details', { className: 'studio-plan' }, h('summary', null, '查看执行计划'), h('div', { className: 'grid3' }, (reviewEnabled ? [['单元分析', scene[2]], ['独立盲审', '先读源码和中性计划'], ['对照复核', '同一会话核对锁定的分析结果']] : [['分析规划', '划分源码范围和分析单元'], ['单元分析', scene[2]], ['生成报告', '汇总已保存的分析结果']]).map(([title, copy]) => h('div', { key: title, className: 'callout' }, h('strong', { className: 'small' }, title), h('p', { className: 'create-copy', style: { margin: '8px 0 0' } }, copy))))), footer(() => go(2), executionReady ? () => go(4) : undefined, '下一步 · 确认创建', !executionReady)), 'studio-execution')
         } else {
-          const row = (label, title, detail, destination) => h('div', { className: 'create-review-row' }, h('div', { className: 'create-review-label' }, label), h('div', null, h(label === '源码范围' ? 'div' : 'strong', { className: label === '源码范围' ? 'mono small' : undefined, style: { whiteSpace: 'pre-line' } }, title), h('p', { style: { whiteSpace: 'pre-line' } }, detail)), h('button', { type: 'button', className: 'link', disabled: creatingRun, onClick: () => go(destination) }, '修改', runIcon('ArrowUpRight')))
+          const row = (label, title, detail, destination) => h('div', { className: 'create-review-row' }, h('div', { className: 'create-review-label' }, label), h('div', null, h(label === '源码范围' ? 'div' : 'strong', { className: label === '源码范围' ? 'mono small' : undefined, style: { whiteSpace: 'pre-line' } }, title), h('p', { style: { whiteSpace: 'pre-line' } }, detail)), h('button', { type: 'button', className: 'link', 'aria-label': `修改${label}`, disabled: creatingRun, onClick: () => go(destination) }, '修改', runIcon('ArrowUpRight')))
           content = panel(h(React.Fragment, null, h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, '准备开始分析'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, '确认范围与输入，创建后可在运行过程中持续查看结果。')), badge(canSubmit ? '创建条件已满足' : '创建条件待完成', canSubmit ? 'good' : 'warn')), h('div', { className: 'divider' }),
             row('任务名称', draftName, `主仓 ${createForm.repository} · ${scene[0]}${createForm.objective ? ` · ${createForm.objective === 'product-behavior' ? '产品行为' : '接口契约'}` : ''}`, 1), h('details', { className: 'pangea-create-request' }, h('summary', null, '完整需求'), renderReadableBody(createForm.target)), row('源码范围', sourceScope.join('\n'), validScopePreview ? `命中 ${validScopePreview.matched_file_count} 个源码文件` : '请先预览命中文件', 1),
             related.selected.length ? row('关联源码仓', related.selected.join('、'), RELATED_REPOSITORY_SCOPE, 1) : null,
-            row('测试工具代码（仅参考）', (createForm.test_tool_sources || []).map(source => `${source.repo_id}: ${source.paths.join('、')}`).join('\n') || '未选择', createForm.test_tool_preview ? `已确认 ${createForm.test_tool_preview.matched_file_count} 个参考文件；不作为被测对象` : '可选，不影响原有分析', 2),
-            createForm.scenario === 'risk-analysis' ? row('DTS 案例反哺', parseMultilineTokens(createForm.dts_ids_text).join('、') || '未指定单号（自动复用已启用拓扑库与已选历史缺陷资产）', String(createForm.dts_mr_urls_text ?? '').trim() ? `已附加 MR 链接 / Commit：\n${createForm.dts_mr_urls_text.trim()}` : '已配 DTS-mcp + codehub-mcp 时自动按单号读单取 MR Diff；亦可复用本地拓扑库', 2) : null,
-            row('分析资料', `${selectedAssets.length} 份资产`, selectedAssets.map(item => `${item.title} r${item.revision ?? '待读取'}`).join('\n'), 2), row('执行设置', reviewEnabled ? selectedProviderLabel + ' · 独立盲审 + 对照复核' : selectedProviderLabel, executionReady ? `${execution.model}${createForm.agent_model ? '' : '（Agent 默认，已确认）'}` : execution.message, 3),
+            createForm.test_tool_sources?.length > 0 && row('测试工具代码（仅参考）', (createForm.test_tool_sources || []).map(source => `${source.repo_id}: ${source.paths.join('、')}`).join('\n') || '未选择', createForm.test_tool_preview ? `已确认 ${createForm.test_tool_preview.matched_file_count} 个参考文件；不作为被测对象` : '可选，不影响原有分析', 2),
+            createForm.scenario === 'risk-analysis' ? row('历史缺陷', parseMultilineTokens(createForm.dts_ids_text).join('、') || '未指定单号（自动复用已启用拓扑库与已选历史缺陷资产）', String(createForm.dts_mr_urls_text ?? '').trim() ? `已附加 MR 链接 / Commit：\n${createForm.dts_mr_urls_text.trim()}` : '已配 DTS-mcp + codehub-mcp 时自动按单号读单取 MR Diff；亦可复用本地拓扑库', 2) : null,
+            selectedAssets.length > 0 && row('分析资料', `${selectedAssets.length} 份资产`, selectedAssets.map(item => `${item.title} · ${assetVersionLabel(item)}`).join('\n'), 2), row('执行设置', reviewEnabled ? selectedProviderLabel + ' · 独立盲审 + 对照复核' : selectedProviderLabel, executionReady ? `${execution.model}${createForm.agent_model ? '' : '（Agent 默认，已确认）'}` : execution.message, 3),
             h('div', { className: 'callout', style: { marginTop: 18 } }, h('div', { className: 'row' }, runIcon('Files'), h('span', { className: 'small' }, '创建时冻结源码与所选资产版本，并启动本次分析。'))), submitBlockReason && h('p', { role: 'status', id: 'pangea-create-hint', className: 'notice warn' }, submitBlockReason), footer(() => go(3), () => { void submitNewRun() }, creatingRun ? '正在创建任务…' : '创建并开始分析', !canSubmit)))
         }
-        return h('section', { className: 'pangea-ui pangea-create-workspace', 'aria-label': '新建分析' },
-          pageHeader({ title: '新建分析', ui: ctx.pangea?.ui, onBack: () => navigate({ type: 'tasks' }), backLabel: '返回分析任务' }),
-          renderCompatibility(), h('div', { className: 'create-frame' }, h('nav', { className: 'wizard', 'aria-label': '创建分析步骤' }, ['分析目标', '输入资料', '执行设置', '确认创建'].map((label, index) => h('button', { key: label, type: 'button', className: `wizard-step ${step === index + 1 ? 'active' : step > index + 1 ? 'done' : ''}`, 'aria-current': step === index + 1 ? 'step' : undefined, onClick: () => go(index + 1), disabled: creatingRun || index > 0 && !targetReady || index > 1 && !inputsReady || index > 2 && !executionReady }, h('b', null, step > index + 1 ? '✓' : `0${index + 1}`), label))), h('div', { className: 'cols', style: { marginTop: 24 } }, h('div', null, content), h('aside', null, context))),
+        const progress = h('nav', { className: 'studio-progress', 'aria-label': '创建分析步骤' },
+          ['分析目标', '输入资料', '执行设置', '确认创建'].map((label, index) => h('button', {
+            key: label, type: 'button', 'aria-current': step === index + 1 ? 'step' : undefined, 'data-done': step > index + 1,
+            onClick: () => go(index + 1), disabled: creatingRun || index > 0 && !targetReady || index > 1 && !inputsReady || index > 2 && !executionReady,
+          }, h('b', null, step > index + 1 ? runIcon('Check') : index + 1), label)))
+        return h('section', { className: 'pangea-ui pangea-create-workspace', 'data-step': step, 'aria-label': '新建分析' },
+          pageHeader({ title: '新建分析', ui: ctx.pangea?.ui, onBack: () => navigate({ type: 'tasks' }), backLabel: '返回分析任务', actions: progress }),
+          renderCompatibility(), h('div', { className: 'create-frame', key: `${step}-${view}` }, context, content),
           assetSelectorOpen && h(CreateAssetPicker, { items: assetItems, selectedAssets, loading: assetCatalogLoading, error: assetCatalogError, pagination: assetPagination, query: assetQueryDraft, type: assetType, repositoryOnly: assetRepositoryOnly, repository: createForm.repository, typeLabels: assetTypeLabels,
             onQuery: value => { setAssetQueryDraft(value); setAssetPage(1); setAssetQuery(value.trim()) }, onSearch: () => { setAssetPage(1); setAssetQuery(assetQueryDraft.trim()) }, onType: value => { setAssetPage(1); setAssetType(value) }, onRepository: value => { setAssetPage(1); setAssetRepositoryOnly(value) }, onPage: setAssetPage, onRefresh: () => setAssetRefresh(value => value + 1), onClose: () => setAssetSelectorOpen(false),
-            onConfirm: items => { setAssetLabels(labels => ({ ...labels, ...Object.fromEntries(items.map(item => [item.asset_id, item])) })); update('asset_ids', items.map(item => item.asset_id)); setAssetSelectorOpen(false) },
+            onConfirm: items => {
+              setAssetLabels(labels => ({ ...labels, ...Object.fromEntries(items.map(item => [item.asset_id, item])) }))
+              update('asset_ids', items.map(item => item.asset_id))
+              setAssetSelectorOpen(false)
+              if (view === 'coverage-asset' && items.some(item => item.asset_type === 'coverage')) go(2)
+            },
           }))
       }
 
@@ -6373,16 +6519,13 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', style: styles.button, onClick: () => changeFlowView(reader, 'diagram', flow) }, '查看业务流程图')))) : null
         const pending = !flow && !query && (current?.publication?.status === 'pending' || current?.status === 'running' || current?.analysis?.status === 'running')
         const empty = h('div', { className: 'b04-flow-empty' },
-          h('aside', { className: 'b04-flow-nav' }, h('div', { className: 'b04-flow-nav-label' }, '业务流程'), h('i'), h('i', { style: { width: '55%' } }), h('i', { style: { width: '66%' } }),
-            h('div', { className: 'b04-flow-nav-foot' }, '流程发布后，将在这里出现。支持阅读文字、分支和图表。')),
-          h('section', { className: 'b04-flow-card b04-empty-content' }, h('div', { className: 'b04-progress-icon' }, '◇'),
+          h('section', { className: 'b04-flow-card b04-empty-content' }, h('div', { className: 'b04-progress-icon' }, runIcon('Workflow')),
             h('h2', null, pending ? '业务流程正在形成' : query ? '没有匹配的业务流程' : '当前没有可阅读的业务流程'),
             h('p', null, pending ? '当前分析尚未发布可阅读的业务流程。你可以先查看运行进展，或检查本次冻结的输入资料。' : query ? '请调整搜索条件。' : collectionEmpty('business_flows', '此 Run 暂无业务流程。')),
             pending ? h('div', { className: 'b04-flow-badges' }, h('span', null, '分析进行中'), h('span', null, `${current?.analysis?.completed ?? 0} / ${current?.analysis?.total ?? 0} 个分析单元已完成`)) : null,
-            h('div', { className: 'b04-canvas-actions b04-empty-actions', style: { marginTop: 20 } },
+            h('div', { className: 'b04-canvas-actions b04-empty-actions' },
               h('button', { type: 'button', onClick: () => navigate({ type: 'workflow' }) }, '查看运行过程'),
-              current?.artifacts?.source_snapshot_manifest ? h('button', { type: 'button', style: styles.button,
-                onClick: () => openSidebarFile(current.artifacts.source_snapshot_manifest) }, '检查冻结输入') : null)))
+              current?.artifacts?.source_snapshot_manifest ? h('button', { type: 'button', onClick: () => openSidebarFile(current.artifacts.source_snapshot_manifest) }, '检查冻结输入') : null)))
         const overviewPanel = h('details', { className: 'b04-module-overview' }, h('summary', null, `模块总览 · ${ordered.length} 个流程`),
           h('div', { className: 'b04-module-overview-content' },
           h('p', { style: styles.itemMeta }, moduleOverview.note),
@@ -6435,7 +6578,7 @@ window.__ModuleLoader__.load({
       function renderRepositoryImport(firstUse = false) {
         const gitMode = repositoryForm.mode === 'git'
         const folderReady = Boolean(gitMode ? repositoryForm.gitUrl : repositoryForm.sourcePath)
-        const sourceFields = h('div', { className: 'pangea-repository-source' },
+        const sourceFields = h('div', { className: 'pangea-repository-source', 'data-mode': gitMode ? 'git' : 'local' },
           !gitMode && repositoryForm.sourceInfo ? h('p', { role: 'status' }, __repositorySettingsView.sourceLabel(repositoryForm.sourceInfo)) : null,
           repositoryForm.sourceError ? h('p', { role: 'alert' }, repositoryForm.sourceError) : null,
           h('label', { className: 'field' }, '源码来源', h('select', { 'aria-label': '源码来源', disabled: repositoryImporting, value: gitMode ? 'git' : 'local', onChange: event => setRepositoryForm(value => ({ ...value, mode: event.target.value })) }, h('option', { value: 'local' }, '本地文件夹'), h('option', { value: 'git' }, 'Git 仓库地址'))),
@@ -6450,58 +6593,52 @@ window.__ModuleLoader__.load({
                 !repositoryForm.branches.some(item => item.name === 'master') ? h('option', { value: 'master' }, 'master（远端缺失，打桩前需重新选择）') : null,
                 repositoryForm.branches.map(item => h('option', { key: item.name, value: item.name }, item.name)))),
               h('label', null, h('input', { type: 'checkbox', 'aria-label': '打桩前自动同步', disabled: repositoryImporting, checked: repositoryForm.autoSync !== false, onChange: event => setRepositoryForm(value => ({ ...value, autoSync: event.target.checked })) }), '打桩前自动同步')) : null,
-            h('p', null, '使用本机 Git 凭据；LFS 默认保留指针，子模块不自动下载。')) : null,
-          h('label', { className: 'field' }, '项目构建流水线 URL', h('input', { 'aria-label': '项目构建流水线 URL', disabled: repositoryImporting, value: repositoryForm.pipelineUrl || '', placeholder: '可稍后在代码仓库与构建中设置', onChange: event => setRepositoryForm(value => ({ ...value, pipelineUrl: event.target.value })) })))
+            h('p', null, '使用本机 Git 凭据。LFS 默认保留指针，子模块不自动下载。')) : null,
+          h('label', { className: 'field' }, h('span', null, '项目构建流水线 URL', h('small', { className: 'studio-note' }, '可选')), h('input', { 'aria-label': '项目构建流水线 URL', disabled: repositoryImporting, value: repositoryForm.pipelineUrl || '', placeholder: '可稍后在代码仓库与构建中设置', onChange: event => setRepositoryForm(value => ({ ...value, pipelineUrl: event.target.value })) })))
         const copyReady = folderReady && Boolean(repositoryForm.repositoryName.trim()) && (!gitMode || (repositoryForm.branchesUrl === repositoryForm.gitUrl && repositoryForm.branches?.some(item => item.name === repositoryForm.baseRef)))
-        if (!firstUse) {
-          const name = repositoryForm.repositoryName.trim()
-          const dataRoot = repositoryState?.data_root ?? workbench?.data_root ?? 'pangea-data'
-          const target = `${repositoryNameFromPath(dataRoot)} / repositories / ${name || '待命名'}`
-          const button = (label, action, variant = '', iconName, disabled = false) => h('button', { type: 'button', className: `btn ${variant}`, disabled: repositoryImporting || disabled, onClick: action }, iconName && runIcon(iconName), label)
-          const path = value => h('div', { className: 'create-import-path mono', title: value === target ? `${dataRoot}/repositories/${name}` : value, style: { overflowWrap: 'anywhere' } }, value)
-          const phase = (number, title, copy, kind) => h('div', { className: `create-import-phase ${kind}` }, h('span', null, number), h('div', null, h('strong', null, title), h('p', null, copy)))
-          return h('section', { className: 'pangea-ui pangea-create-workspace', 'aria-label': '添加源码仓库' },
-            pageHeader({ title: '添加源码仓库', ui: ctx.pangea?.ui, onBack: goBack, backLabel: pageMode === 'home' ? '返回工作台' : history.at(-1)?.type === 'create' ? '返回新建分析' : '返回分析任务' }),
-            h('div', { className: 'create-import-shell' }, h('div', { className: 'cols' },
-              h('section', { className: 'panel' },
-                h('div', { className: 'create-import-hero' }, h('div', { className: 'create-import-symbol', style: repositoryImporting ? { color: '#497ba4', background: '#f2f6fb', borderColor: '#dce7f0' } : undefined }, runIcon(repositoryImporting ? 'Copy' : 'FolderGit2')), h('div', null, h('div', { className: 'create-focus-label', style: repositoryImporting ? { color: '#497ba4' } : undefined }, repositoryImporting ? 'IMPORT IN PROGRESS' : 'SOURCE REPOSITORY'), h('h2', { className: 'create-heading', style: { margin: '7px 0 0' } }, repositoryImporting ? `正在准备 ${name}` : '把源码加入 PANGEA'))),
-                h('p', { className: 'create-copy' }, repositoryImporting ? '正在准备独立的分析副本。请保持窗口打开，完成后仓库会自动出现在列表中。' : '选择本地目录或 Git 仓库地址，准备独立的分析源码。个人分支在打桩时创建。'),
-                repositoryImporting && h(React.Fragment, null, h('div', { className: 'create-progress', role: 'progressbar', 'aria-label': '正在复制，进度未确定' }, h('span')), h('div', { className: 'row between small muted' }, h('span', null, gitMode ? '正在克隆所选 Git 版本' : '正在复制源码与 Git 历史'), h('span', null, '处理中')), h('div', { className: 'divider' })),
-                sourceFields,
-                !gitMode && h('div', { className: repositoryImporting ? 'create-subhead' : 'create-form-label' }, h('span', null, repositoryImporting ? '来源' : '源码仓库目录'), !repositoryImporting && button('选择文件夹', chooseRepositoryFolder, 'ghost', 'FolderOpen')),
-                path((gitMode ? repositoryForm.gitUrl : repositoryForm.sourcePath) || '尚未选择文件夹'),
-                !repositoryImporting && h('label', { className: 'field', style: { marginTop: 23 } }, h('span', null, '仓库名称'), h('input', { 'aria-label': '仓库名称', value: repositoryForm.repositoryName, onChange: event => setRepositoryForm(value => ({ ...value, repositoryName: event.target.value })) }), h('span', { className: 'hint' }, '自动根据目录命名，可在导入前修改。')),
-                h('div', { className: 'create-subhead' }, repositoryImporting ? '目标仓库' : '目标位置'), path(target),
-                repositoryImporting ? h('div', { className: 'callout', style: { marginTop: 24 } }, h('div', { className: 'row' }, runIcon('Info'), h('span', { className: 'small' }, '复制结束前，仓库尚不可用于新建分析。'))) : h('div', { className: 'notice blue', style: { marginTop: 22 } }, h('div', { className: 'notice-main' }, runIcon('Info'), h('div', null, h('strong', null, '保留原目录，独立准备分析源码'), h('p', null, '复制到临时目录，成功后一次性加入仓库列表。原目录保持不变，同名仓库不会被覆盖。')))),
-                repositoryError && h('p', { role: 'alert', style: { color: 'var(--red)', marginTop: 15 } }, repositoryError),
-                h('div', { className: 'wizard-footer' }, repositoryImporting ? h('button', { type: 'button', onClick: cancelRepositoryImport }, '停止导入') : button('取消', goBack, 'ghost'), repositoryImporting ? h('button', { className: 'create-disabled', disabled: true }, '正在添加仓库…') : button(repositoryError ? '重试导入' : '添加仓库', submitRepositoryImport, 'primary', 'FolderPlus', !copyReady))),
-              h('aside', null, h('section', { className: 'panel' }, h('div', { className: 'create-side-title' }, repositoryImporting ? '导入状态' : '导入方式'),
-                phase(repositoryImporting ? runIcon('Check') : '1', repositoryImporting ? '数据目录已就绪' : '准备数据目录', repositoryImporting ? 'PANGEA 本地工作区可用' : 'PANGEA 工作区已就绪', ''), phase(repositoryImporting ? runIcon('Check') : '2', repositoryImporting ? '源码目录已选择' : '选择源码仓库', repositoryImporting ? name : '选择本机目录，设置仓库名称', repositoryImporting ? '' : 'active'), phase(repositoryImporting ? runIcon('LoaderCircle') : '3', repositoryImporting ? '正在完整复制' : '完整复制', repositoryImporting ? '暂存完成后一次性加入仓库列表' : '复制成功后，仓库可用于分析', repositoryImporting ? 'active' : 'pending'), repositoryImporting && h(React.Fragment, null, h('div', { className: 'divider' }), h('p', { className: 'create-side-note', style: { marginTop: 0 } }, '完成后，你可以选择这个仓库并创建第一项分析。')))))))
-        }
-        const step = (number, title, copy, kind) => h('div', { className: `b06-onboard-step ${kind}` }, h('b', null, kind === 'done' ? '✓' : number), h('div', null, h('strong', null, title), h('p', null, copy)))
-        return h('div', { className: 'b06-onboard' },
-          h('nav', { className: 'b06-breadcrumb', 'aria-label': '当前位置' }, h('span', null, '工作空间'), h('span', null, '›'), h('span', null, '工作台'), h('span', null, '›'), h('span', null, repositoryImporting ? '正在复制仓库' : repositoryError ? '仓库导入失败' : folderReady ? '仓库已选择' : '选择源码仓库')),
-          h('header', { className: 'b06-home-head b06-onboard-head' }, h('div', null, h('h1', null, '欢迎使用 PANGEA'), h('p', null, '准备本地测试工作区，开始第一次分析。'))),
-          h('div', { className: 'b06-onboard-grid' },
-            h('section', { className: 'b06-panel', 'aria-labelledby': 'pangea-repository-title' },
-              h('div', { className: 'b06-eyebrow' }, 'WELCOME / PANGEA'), h('h2', { id: 'pangea-repository-title' }, '从一个源码仓库开始'),
-              h('p', { className: 'b06-onboard-lead' }, '本地数据空间已经准备就绪。加入源码后，分析任务、测试资产和报告会在同一工作区中集中管理。'),
-              h('div', { className: 'b06-repo' }, h('div', { className: 'b06-row' }, runIcon('FolderGit2'), h('strong', null, '本地数据空间')), h('span', { className: 'b06-badge green' }, '已就绪')),
-              h('div', { className: 'b06-divider' }),
-              sourceFields,
-              !gitMode && h('label', { className: 'b06-field' }, '源码仓库目录', h('span', { className: 'b06-field-row' }, h('input', { readOnly: true, 'aria-label': '源码仓库目录', value: repositoryForm.sourcePath, placeholder: '选择已有源码目录' }), h('button', { type: 'button', className: 'b06-button', disabled: repositoryImporting, onClick: () => { void chooseRepositoryFolder() } }, runIcon('FolderOpen'), '选择文件夹'))),
-              h('label', { className: 'b06-field' }, '仓库名称', h('input', { 'aria-label': '仓库名称', value: repositoryForm.repositoryName, disabled: repositoryImporting, placeholder: '选择目录后自动填写', onChange: event => setRepositoryForm(value => ({ ...value, repositoryName: event.target.value })) })),
-              h('p', { className: 'b06-hint' }, '可修改显示名称，已有同名仓库不会被覆盖。'),
-              repositoryImporting ? h(React.Fragment, null, h('div', { className: 'b06-copy-progress', role: 'progressbar', 'aria-label': '正在复制，进度未确定' }), h('div', { className: 'b06-banner', role: 'status', style: { background: '#edf3f8', color: '#416b95' } }, h('div', null, h('strong', null, '正在加入源码仓库'), '正在复制或克隆源码，请保持窗口打开。')))
-                : repositoryError ? h('div', { className: 'b06-banner', role: 'alert', style: { marginTop: 20 } }, h('div', null, h('strong', null, '源码仓库导入未完成'), repositoryError))
-                  : h('p', { className: 'b06-hint', style: { marginTop: 17 } }, '导入会复制完整源码与 .git 历史，原目录保持不变。'),
-              h('div', { className: 'b06-onboard-foot' }, repositoryImporting ? h('button', { type: 'button', onClick: cancelRepositoryImport }, '停止导入') : null, h('span', { className: 'b06-meta' }, repositoryImporting ? '复制完成后进入工作台' : '首次使用 · 工作区初始化'), h('button', { type: 'button', className: 'b06-button primary', disabled: !copyReady || repositoryImporting, 'aria-busy': repositoryImporting, onClick: () => { void submitRepositoryImport() } }, repositoryImporting ? '正在复制…' : repositoryError ? '重试加入' : '完成初始化'))),
-            h('aside', { className: 'b06-panel' }, h('h2', null, '准备你的测试工作区'),
-              step('01', '数据空间已就绪', '保存任务、冻结输入与交付结果。', 'done'),
-              step('02', '选择源码仓库', '选择本地文件夹或 Git 仓库。', folderReady ? 'done' : 'current'),
-              step('03', '完整复制源码', '成功后进入工作台，开始分析。', repositoryImporting ? 'current' : ''),
-              h('div', { className: 'b06-divider' }), h('p', { className: 'b06-hint' }, '分析始终基于创建时冻结的源码与资产版本，结论可以追溯到对应输入。'))))
+        const name = repositoryForm.repositoryName.trim()
+        const dataRoot = repositoryState?.data_root ?? workbench?.data_root ?? 'pangea-data'
+        const target = `${repositoryNameFromPath(dataRoot)} / repositories / ${name || '待命名'}`
+        const title = firstUse ? '欢迎使用 PANGEA' : '添加源码仓库'
+        const action = firstUse ? '完成初始化' : '添加仓库'
+        const importing = gitMode ? '正在克隆所选 Git 版本' : '正在复制源码与 Git 历史'
+        const source = gitMode ? repositoryForm.gitUrl : repositoryForm.sourcePath
+        return h('section', { className: `pangea-ui pangea-create-workspace studio-repository${firstUse ? ' b06-onboard' : ''}`, 'aria-label': title },
+          pageHeader({ title, ui: ctx.pangea?.ui, onBack: firstUse ? undefined : goBack,
+            backLabel: pageMode === 'home' ? '返回工作台' : history.at(-1)?.type === 'create' ? '返回新建分析' : '返回分析任务' }),
+          h('div', { className: 'create-import-shell panel' },
+            h('div', { className: 'studio-lead' }, studioArt(),
+              h('div', null,
+                h('strong', null, repositoryImporting ? `正在准备 ${name}` : firstUse ? '从一个源码仓库开始' : '准备分析副本'),
+                h('p', null, repositoryImporting ? '请保持窗口打开，完成后即可使用这份源码。'
+                  : gitMode ? '选择远端分支，PANGEA 会在当前工作区创建独立副本。'
+                  : '选择已有源码目录。导入会复制源码和 Git 历史，原目录保持不变。'))),
+            repositoryImporting
+              ? h('div', { role: 'status', className: 'studio-import-status' },
+                  h('strong', null, importing),
+                  h('div', { className: 'b06-copy-progress', role: 'progressbar', 'aria-label': '正在复制，进度未确定' }),
+                  h('p', null, '来源', h('code', null, source)))
+              : h(React.Fragment, null, sourceFields,
+                  !gitMode && h('div', { className: 'field' }, h('span', null, '源码仓库目录'),
+                    h('div', { className: 'studio-folder-input' },
+                      h('input', { readOnly: true, 'aria-label': '源码仓库目录', value: repositoryForm.sourcePath, title: repositoryForm.sourcePath,
+                        placeholder: '选择已有源码目录' }),
+                      h('button', { type: 'button', className: 'btn', onClick: chooseRepositoryFolder }, runIcon('FolderOpen'), '选择文件夹'))),
+                  h('label', { className: 'field' }, h('span', null, '仓库名称'),
+                    h('input', { 'aria-label': '仓库名称', value: repositoryForm.repositoryName, placeholder: gitMode ? '根据 Git 地址自动填写' : '选择目录后自动填写',
+                      onChange: event => setRepositoryForm(value => ({ ...value, repositoryName: event.target.value })) }))),
+            h('div', { className: 'studio-location' }, runIcon('FolderGit2'), h('span', null, '目标位置'),
+              h('code', { title: `${dataRoot}/repositories/${name}` }, target), h('span', null, '同名仓库不会被覆盖')),
+            repositoryError && h('div', { className: 'notice danger', role: 'alert' }, runIcon('CircleAlert'),
+              h('div', null, h('strong', null, '源码仓库导入未完成'), h('p', null, repositoryError))),
+            h('div', { className: 'wizard-footer' },
+              repositoryImporting ? h('button', { type: 'button', className: 'btn danger', onClick: cancelRepositoryImport }, '停止导入')
+                : firstUse ? h('span', { className: 'studio-note' }, '导入后进入测试工作台') : h('button', { type: 'button', className: 'btn ghost', onClick: goBack }, '取消'),
+              h('button', { type: 'button', className: 'btn primary', disabled: !copyReady || repositoryImporting, 'aria-busy': repositoryImporting, onClick: submitRepositoryImport },
+                runIcon(repositoryImporting ? 'LoaderCircle' : 'FolderPlus'),
+                repositoryImporting ? '正在复制…' : repositoryError ? firstUse ? '重试加入' : '重试导入' : action))))
       }
+
 
       function renderHome() {
         if (repositoryState?.onboarding_required) return renderRepositoryImport(true)
@@ -6572,14 +6709,20 @@ window.__ModuleLoader__.load({
               h('span', { className: 'b06-meta' }, (page + 1) + ' / ' + pages),
               button('下一页', () => setVerificationPage(page + 1), false, page + 1 >= pages)))
         }
-        return h('div', { className: 'b06-home' },
-          pageHeader({ title: '测试工作台', ui: ctx.pangea?.ui, actions: h('div', { className: 'b06-head-actions' }, button(workbenchLoading ? '刷新中…' : '刷新', refresh, false, workbenchLoading, 'RefreshCw', workbenchLoading), button('添加仓库', openRepositoryImport, false, false, 'FolderPlus'), button('新建分析', openAnalysisCreate, true, !available || staleHome, 'Plus')) }),
+        const gettingStarted = emptyTasks && !reports.length && !pending.length && queueKnown && !queue.total && !staleHome && !!repository
+        return h('div', { className: 'b06-home', 'data-start': gettingStarted },
+          pageHeader({ title: '测试工作台', ui: ctx.pangea?.ui, actions: h('div', { className: 'b06-head-actions' }, button(workbenchLoading ? '刷新中…' : '刷新', refresh, false, workbenchLoading, 'RefreshCw', workbenchLoading), button('添加仓库', openRepositoryImport, false, false, 'FolderPlus'), !gettingStarted && button('新建分析', openAnalysisCreate, true, !available || staleHome, 'Plus')) }),
           notice && h('div', { className: 'b06-banner', role: 'alert' }, h('div', null, h('strong', null, notice[0]), h('span', null, notice[1])), button(notice[2], refresh)),
           !notice && homeRefreshed && h('div', { className: 'b06-banner success', role: 'status' }, h('div', null, h('strong', null, '工作台已同步'), h('span', null, '任务状态与报告列表已更新。'))),
-          h('div', { className: 'b06-metrics', 'aria-label': '任务指标' }, metric('Cpu', '进行中', running.length), metric('CircleAlert', '需要处理', attention.length), metric('ScanLine', '待验证', queueKnown ? queue.total : '—'), metric('CircleCheck', '已完成', completed.length), metric('FileText', '已有报告', reportRuns.length)),
+          gettingStarted
+            ? h('div', { className: 'studio-lead b06-start' }, studioArt(),
+                h('div', null, h('strong', null, '开始第一次分析'),
+                  h('p', null, h('b', { title: repository }, repository), ' 已就绪。选定代码范围，就可以梳理业务流程、风险和测试用例。')),
+                button('新建分析', openAnalysisCreate, true, false, 'Plus'))
+            : h('div', { className: 'b06-metrics', 'aria-label': '任务指标' }, metric('Cpu', '进行中', running.length), metric('CircleAlert', '需要处理', attention.length), metric('ScanLine', '待验证', queueKnown ? queue.total : '—'), metric('CircleCheck', '已完成', completed.length), metric('FileText', '已有报告', reportRuns.length)),
           h('div', { className: 'b06-home-grid' },
             h('div', { className: 'b06-stack' },
-              section('需要处理', h('button', { className: 'b06-link', type: 'button', onClick: openAnalysisTasks }, '全部任务 ↗'),
+              !gettingStarted && section('需要处理', h('button', { className: 'b06-link', type: 'button', onClick: openAnalysisTasks }, '全部任务 ↗'),
                 loadingHome ? h(React.Fragment, null, skeleton(13), h('div', { className: 'b06-skeleton', style: { height: 135, marginTop: 15 } }))
                   : !available ? muted('待办暂不可用，连接恢复后会显示任务状态。')
                     : !attention.length ? muted(h(React.Fragment, null, h('strong', null, pending.length ? '当前没有需要处理的分析任务' : '当前没有待处理事项'), h('p', null, emptyTasks ? '从一个明确的源码范围开始，创建第一个分析任务。' : pending.length ? '可从下方待验证清单查看用例和构建。' : '继续查看分析任务，或阅读已经生成的报告。')))
@@ -6590,14 +6733,14 @@ window.__ModuleLoader__.load({
               section('待验证', h('small', { className: 'b06-meta' },
                 [pending.some(item => item.build_id) ? '已推送构建' : null, queueKnown ? queue.total + ' 条用例' : '总数未知',
                   queue?.checked_at && taskUpdatedLabel(queue.checked_at) + ' 更新'].filter(Boolean).join(' · ')), verificationList()),
-              section('进行中的分析', available && running.length ? h('span', { className: 'b06-badge blue' }, `${running.length} 个运行中`) : null,
+              !gettingStarted && section('进行中的分析', available && running.length ? h('span', { className: 'b06-badge blue' }, `${running.length} 个运行中`) : null,
                 loadingHome ? skeleton(85) : !available ? muted('正在同步任务运行状态，请稍候刷新查看。') : !running.length ? muted(emptyTasks ? '创建分析后，可在这里接续运行。' : '当前没有进行中的分析。')
                   : running.slice(0, 4).map(task => h('div', { key: task.task_id, className: 'b06-running' }, h('span', { className: 'b06-icon' }, runIcon('ScanLine')),
                     h('div', null, h('strong', null, taskDisplayName(task, runs.find(run => run.run_id === task.run_id))), h('p', null, `${task.scenario === 'module-analysis' ? '源码区域分析' : '分析中'} · ${task.repository || '当前仓库'}`)), button('查看进度', () => openTaskFromWorkbench(task))))),
               h('div', { className: 'b06-shortcuts' }, [['ScanLine', '分析任务', '查看所有任务，接续分析与测试设计。', 'analysis'], ['Library', '测试资产', '管理资料、审核条目和可复用的方法论。', 'assets']].map(([glyph, title, copy, page]) =>
                 h('button', { key: page, type: 'button', className: 'b06-panel b06-shortcut', onClick: () => page === 'analysis' ? openAnalysisTasks() : openProductPage(page, title) }, h('span', { className: 'b06-icon' }, runIcon(glyph)), h('span', null, h('strong', null, title), h('p', null, copy)))))),
             h('aside', { className: 'b06-stack' },
-              section('最近报告', h('small', null, available ? `${reportRuns.length} 份已载入` : '等待同步'),
+              !gettingStarted && section('最近报告', h('small', null, available ? `${reportRuns.length} 份已载入` : '等待同步'),
                 loadingHome ? skeleton(158) : !available ? muted('报告列表暂不可用。') : !reports.length ? muted(emptyTasks ? '分析生成报告后，可从这里继续阅读。' : '分析尚未生成报告，已保存结果可在任务中查看。')
                   : reports.map(run => h('button', { key: run.run_id, type: 'button', className: 'b06-report', onClick: () => openAnalysisRun(run) }, h('span', { className: 'b06-icon', style: { width: 36, height: 36, flexBasis: 36 } }, reportGlyph()), h('span', null, h('strong', null, reportTitle(run)), h('span', { className: 'b06-meta' }, `${taskRunLabel(run.run_id)} · ${taskUpdatedLabel(run.completed_at ?? run.updated_at)}`)), '›'))),
               section('源码仓库', null, h(React.Fragment, null,
@@ -6605,7 +6748,7 @@ window.__ModuleLoader__.load({
                   : repository ? h('div', { className: 'b06-repo' }, h('div', { className: 'b06-row' }, runIcon('FolderGit2'), h('strong', null, repository)), h('span', { className: 'b06-badge green' }, '已就绪'))
                     : repositoryState === undefined ? muted('正在检查源码仓库…') : muted('当前没有可用的源码仓库。'),
                 h('p', { className: 'b06-repo-note' }, __repositorySettingsView.sourceLabel(repositoryState?.repositories?.find(item => item.repository_id === repository)?.source)),
-                h(RepositorySettings, { cwd, dataRoot: workbench?.data_root, onSaved: loadRepositories }),
+                h(RepositorySettings, { cwd, dataRoot: workbench?.data_root, modal: true, onSaved: loadRepositories }),
                 h('p', { className: 'b06-repo-note' }, '分析时冻结选定源码，资产与报告保存在当前工作区。'), h('div', { className: 'b06-divider' }), h('button', { type: 'button', className: 'b06-link', onClick: openRepositoryImport }, '添加源码仓库 ↗'))))))
       }
 
@@ -6751,7 +6894,7 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', onClick: resetFilters }, runIcon('X'), '清除筛选'))
               : h('div', { className: 'b03-task-first-use' },
                 h('div', { className: 'b03-task-first-use-content', role: 'status' },
-                  h('span', { className: 'b03-task-empty-icon', 'aria-hidden': true }, runIcon('FolderOpen')),
+                  studioArt(),
                   h('h2', null, '创建你的第一个分析任务'),
                   h('p', null, '选择源码范围，带入参考资料，让 PANGEA 梳理业务流程、源码依据与测试建议。'),
                   h('button', { type: 'button', disabled: workbench?.compatibility?.compatible !== true, className: 'b03-task-action b03-task-action-primary', onClick: () => jump('create') }, runIcon('Plus'), '新建分析')),
@@ -7672,7 +7815,7 @@ window.__ModuleLoader__.load({
           : h('section', { className: 'b03-task-panel', style: { padding: 20 } },
             h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 14 } },
               h('div', null,
-                h('h2', { style: { margin: 0, fontSize: 16, fontWeight: 600, color: '#25292e' } }, '第一步 · 选择分析任务'),
+                h('h2', { className: 'studio-injection-title' }, '第一步 · 选择分析任务'),
                 h('p', { style: { margin: '4px 0 0', fontSize: 13, color: '#6b7280' } }, '选择一个已完成或已生成用例的分析任务作为打桩起点。')),
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } }, h('span', { style: { fontSize: 12, color: '#6b7280' } }, `共 ${matchedTasks.length} 个任务`), h('button', { type: 'button', className: 'b03-task-action', onClick: home }, backLabel))),
             h('input', { type: 'search', className: 'b03-task-search', 'aria-label': '搜索打桩分析任务', placeholder: '搜索分析任务、仓库或范围…', value: taskQuery, onChange: event => setTaskQuery(event.target.value), style: { maxWidth: '100%', width: '100%', boxSizing: 'border-box', marginBottom: 16 } }),
@@ -8163,6 +8306,15 @@ window.__ModuleLoader__.load({
       const flowScreen = screen.type === 'flows' && pageMode === 'analysis' && (selectedTask || current)
       const resultScreen = ['risks', 'risk', 'cases', 'case', 'coverage-cases'].includes(screen.type) && pageMode === 'analysis' && (selectedTask || current)
       const rootClassName = `pangea-companion${screen.type === 'home' ? ' b06-home-screen' : ''}${screen.type === 'tasks' || screen.type === 'injection' ? ' b03-task-screen' : ''}${screen.type === 'overview' || flowScreen || resultScreen ? ' b03-overview-screen' : ''}${flowScreen ? ' b04-flow-screen' : ''}${resultScreen ? ' b05-result-screen' : ''}`
+      const reportDialog = visible !== false && reportPreview && reportPreview.runId === current?.run_id &&
+        reportPreview.sessionId === scope?.sessionId && h(ReportReader, {
+          key: reportPreview.path, path: reportPreview.path, sessionId: reportPreview.sessionId,
+          read: ctx.pangea.readReport, onClose: () => setReportPreview(null),
+          onMarkdown: current.artifacts?.report_md ? () => {
+            setReportPreview(null)
+            openSidebarFile(current.artifacts.report_md, 'PANGEA report.md')
+          } : null,
+        })
       const groupedScreen = pageMode === 'analysis' || pageMode === 'home' ? screen.type : undefined
       const fullHeightWorkspace = screen.type === 'environment' || screen.type === 'injection'
       const rootStyle = fullHeightWorkspace
@@ -8176,9 +8328,9 @@ window.__ModuleLoader__.load({
         pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: '业务流程', ui: ctx.pangea?.ui, onBack: flowBranchDetail ? () => { setFlowBranchDetail(''); setBranchSelection('') } : () => jump('tasks'), actions: h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析原文') }), navigation) : null
       const resultHeader = resultScreen ? h(React.Fragment, null,
         pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: ['cases', 'coverage-cases'].includes(screen.type) ? '测试用例' : screen.type === 'case' ? '用例详情' : screenTitle, ui: ctx.pangea?.ui, onBack: ['risk', 'case', 'coverage-cases'].includes(screen.type) ? goBack : () => jump('tasks'), backLabel: screen.type === 'case' ? '返回用例' : screen.type === 'risk' ? '返回风险' : '返回任务列表', actions: derivationButton(screen.type === 'case' ? caseById.get(screen.id) : screen.type === 'risk' ? riskById.get(screen.id) : undefined) }), navigation) : null
-      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, h('style', null, panelCss), monitorPersistenceNotice, renderSourceFirstWorkflow())
+      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, h('style', null, panelCss), reportDialog, monitorPersistenceNotice, renderSourceFirstWorkflow())
       return h('div', { ref: panelRootRef, className: rootClassName, 'data-workflow': groupedScreen, style: rootStyle, role: 'region', 'aria-label': pageMode === 'home' ? 'PANGEA 测试工作台' : pageMode === 'analysis' ? 'PANGEA 分析' : pageMode === 'injection' ? 'PANGEA 代码打桩' : standaloneEnvironments ? 'PANGEA 环境管理' : 'PANGEA 真机核验' },
-        h('style', null, panelCss),
+        h('style', null, panelCss), reportDialog,
         taskActionDialog ? h(TaskLifecycleDialog, { state: { ...taskActionDialog, task: taskItems.find(task => task.task_id === taskActionDialog.task.task_id && task.attempt_id === taskActionDialog.task.attempt_id) ?? taskActionDialog.task }, onRefresh: () => { void loadWorkbench({ background: true }) },
           onClose: () => { if (!taskActionDialog.busy) setTaskActionDialog(null) }, onConfirm: () => { void confirmTaskAction() } }) : null,
         derivation ? h(RunDerivationDialog, { state: derivation, onChange: draft => setDerivation(value => value && ({ ...value, draft })),

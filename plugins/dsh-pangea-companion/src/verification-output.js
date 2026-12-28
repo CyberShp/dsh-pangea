@@ -183,14 +183,14 @@ export function VerificationOutput({ React, row, task, scope = '', active = true
 }
 
 export const outputStyle = `
-  .ed-shell .ed-main .vo-result { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:5px; font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; color:#b1c9c2; overflow-wrap:anywhere }
+  .ed-shell .ed-main .vo-result { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:5px; font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; color:#b6cae7; overflow-wrap:anywhere }
   .ed-shell .ed-main .vo-result .vo-field { min-width:0 }
   .ed-shell .ed-main .vo-result .vo-tools { display:flex; gap:3px 9px; align-items:center; flex-wrap:wrap; min-height:24px }
   .ed-shell .ed-main .vo-result .vo-tools>span:first-child { margin-right:auto }
   .ed-shell .ed-main .vo-result button { font:inherit; min-height:24px; padding:2px 6px; color:#ade2d2; background:transparent }
-  .ed-shell .ed-main .vo-result button:hover { color:#f0fff9; background:#31514b }
-  .ed-shell .ed-main .vo-result :is(pre,code) { margin:0; padding:2px 0; width:100%; min-width:0; max-height:none; text-align:left; color:#e1eeeb; background:none; border:none; box-shadow:none; font:13px/1.55 var(--ed-mono,monospace); tab-size:4; user-select:text }
-  .ed-shell .ed-main .vo-result pre { overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; scrollbar-color:#668c83 transparent; white-space:pre; overflow-wrap:normal }
+  .ed-shell .ed-main .vo-result button:hover { color:#f0fff9; background:#1e304e }
+  .ed-shell .ed-main .vo-result :is(pre,code) { margin:0; padding:2px 0; width:100%; min-width:0; max-height:none; text-align:left; color:#f1f6ff; background:none; border:none; box-shadow:none; font:13px/1.55 var(--ed-mono,monospace); tab-size:4; user-select:text }
+  .ed-shell .ed-main .vo-result pre { overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; scrollbar-color:#96b6e2 transparent; white-space:pre; overflow-wrap:normal }
   .ed-shell .ed-main .vo-result :is(code,[data-field=command] pre) { white-space:pre-wrap; overflow-wrap:anywhere; color:#b4eedb }
   .ed-shell .ed-main .vo-result pre[data-folded=true] { max-height:calc(4.65em + 4px); box-sizing:border-box; overflow:hidden }
   .ed-shell .ed-main .vo-result :is(.vo-warning,[data-field=stderr] pre) { color:#ffc0af }

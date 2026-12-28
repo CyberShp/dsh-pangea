@@ -72,7 +72,7 @@ export const hostPanelStyle = `
     --hp-short:min(var(--hp-min-port,38px),calc(25% - 2.5px));
     grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--hp-port-width,var(--hp-short))),1fr));
   }
-  .hp-panel .hp-bay:has([aria-pressed=true]) { border-color:#096c69; box-shadow:0 0 0 1px #097772,inset 0 1px white; }
+  .hp-panel .hp-bay:has([aria-pressed=true]) { border-color:var(--pangea-link,#075fd4); box-shadow:0 0 0 1px var(--pangea-link,#075fd4),inset 0 1px white; }
   .hp-panel .hp-more { margin-top:3px; }
   .hp-panel .hp-groups { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,183px),1fr)); gap:3px 12px; }
   .hp-panel .hp-missing,.hp-panel .hp-guide { color:#576e85; font-size:11px; line-height:1.4; }

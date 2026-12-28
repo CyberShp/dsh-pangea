@@ -243,18 +243,18 @@ export function VerificationTimeline({ React, records, selected, onSelect, runni
 
 const styles = `
   .vt-flow {
-    --vt-label:60px; --vt-ink:#183f39; --vt-green:#13705f; --vt-red:#a73726; --vt-line:#dce8e3;
+    --vt-label:60px; --vt-ink:var(--vd-ink); --vt-green:var(--ed-accent); --vt-red:#a73726; --vt-line:var(--vd-line);
     --vt-mono:var(--ed-mono,"SFMono-Regular",Consolas,monospace);
     min-width:0; padding:10px 14px 9px; color:var(--vt-ink); background:#fff;
     border:1px solid var(--vt-line); border-radius:12px; margin:10px 0; font-size:12px; line-height:1.4;
     font-variant-numeric:tabular-nums; container:vt / inline-size
   }
   .vt-flow * { box-sizing:border-box }
-  .vt-flow .vt-top,.vt-flow .vt-picks { display:flex; align-items:center; gap:12px; min-width:0; font-size:12px; line-height:18px; color:#5c706b }
+  .vt-flow .vt-top,.vt-flow .vt-picks { display:flex; align-items:center; gap:12px; min-width:0; font-size:12px; line-height:18px; color:var(--vd-muted) }
   .vt-flow .vt-top { min-height:20px; margin-bottom:5px; flex-wrap:wrap; row-gap:3px }
   .vt-flow .vt-top strong { color:var(--vt-ink); font-size:13px; font-weight:620 }
   .vt-flow .vt-top b { font-weight:650; color:var(--vt-green) }
-  .vt-flow .vt-total { margin-left:auto; font:12px/18px var(--vt-mono); color:#3d6056 }
+  .vt-flow .vt-total { margin-left:auto; font:12px/18px var(--vt-mono); color:var(--vd-muted) }
   .vt-flow[data-stale=true] .vt-total { color:#9a6127 }
   .vt-flow .vt-top button,.vt-flow .vt-picks button {
     display:inline-flex; align-items:center; justify-content:center; color:var(--vt-green); background:transparent;
@@ -263,23 +263,23 @@ const styles = `
   .vt-flow .vt-top button:hover { text-decoration:underline; text-underline-offset:3px }
   .vt-flow .vt-top button.vt-alert { color:var(--vt-red); font-weight:600; gap:5px }
   .vt-flow .vt-alert:before { content:""; width:6px; height:6px; background:currentColor; transform:rotate(45deg) }
-  .vt-flow .vt-plot { max-height:134px; min-width:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#bbcec8 transparent }
+  .vt-flow .vt-plot { max-height:134px; min-width:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#91b7f0 transparent }
   .vt-flow .vt-axis {
     display:flex; justify-content:space-between; align-items:center; margin:0 5px 1px var(--vt-label);
-    color:#6b807a; font:10px/14px var(--vt-mono)
+    color:var(--vd-muted); font:10px/14px var(--vt-mono)
   }
   .vt-axis div:only-child { margin:auto }
   .vt-flow .vt-lane { display:grid; grid-template-columns:var(--vt-label) minmax(0,1fr); align-items:center; padding-right:5px }
-  .vt-flow .vt-lane + .vt-lane { border-top:1px solid #f1f5f3 }
-  .vt-flow .vt-label { font-size:12px; font-weight:550; line-height:18px; white-space:nowrap; color:#36574e; align-self:start; padding-top:4px }
+  .vt-flow .vt-lane + .vt-lane { border-top:1px solid var(--vd-wash) }
+  .vt-flow .vt-label { font-size:12px; font-weight:550; line-height:18px; white-space:nowrap; color:var(--vd-muted); align-self:start; padding-top:4px }
   .vt-flow .vt-scale {
-    position:relative; padding:1px 0; background:linear-gradient(90deg,#dfe9e5 1px,transparent 1px) 0 0/25% 100%;
-    box-shadow:inset -1px 0 #dfe9e5
+    position:relative; padding:1px 0; background:linear-gradient(90deg,var(--vd-line) 1px,transparent 1px) 0 0/25% 100%;
+    box-shadow:inset -1px 0 var(--vd-line)
   }
-  .vt-flow .vt-track { position:relative; height:24px; background:linear-gradient(#edf3f0,#edf3f0) center/100% 1px no-repeat }
+  .vt-flow .vt-track { position:relative; height:24px; background:linear-gradient(var(--ed-pick),var(--ed-pick)) center/100% 1px no-repeat }
   .vt-flow .vt-cursor { position:absolute; inset:0 auto 0 0; width:1px; background:#225d5280; pointer-events:none }
   .vt-flow .vt-track button.vt-hit {
-    --vt-fill:#b9e1d4; --vt-accent:var(--vt-green); --vt-text:#104c40;
+    --vt-fill:#91b7f0; --vt-accent:var(--vt-green); --vt-text:#134ea5;
     position:absolute; top:0; bottom:0; display:block; margin:0; padding:0; border:0; box-shadow:none;
     background:transparent; border-radius:4px; cursor:pointer; isolation:isolate; color:var(--vt-text);
     font:11px/17px var(--vt-mono); text-align:center; white-space:nowrap
@@ -300,7 +300,7 @@ const styles = `
     width:8px!important; min-width:8px; height:8px; border-radius:50%; transform:translate(-50%,-50%); box-shadow:none; background:var(--vt-accent)
   }
   .vt-flow .vt-hit[data-live=true] .vt-bar {
-    background:repeating-linear-gradient(120deg,#ffffff40 0 4px,transparent 4px 8px),#8ed3c0;
+    background:repeating-linear-gradient(120deg,#ffffff40 0 4px,transparent 4px 8px),#8fc3ff;
     border-right:2px solid var(--vt-accent)
   }
   .vt-flow .vt-hit[data-failed=true] .vt-bar { box-shadow:inset 3px 0 var(--vt-red) }
@@ -309,10 +309,10 @@ const styles = `
   }
   .vt-flow .vt-picks { gap:4px; padding-top:6px; border-top:1px solid var(--vt-line); font:11px/20px var(--vt-mono) }
   .vt-flow .vt-picks strong { min-width:calc(var(--vt-label) - 4px); font-weight:500; white-space:nowrap }
-  .vt-flow .vt-picks button { flex:0 0 22px; height:22px; font-size:17px; color:#537069 }
+  .vt-flow .vt-picks button { flex:0 0 22px; height:22px; font-size:17px; color:var(--vd-muted) }
   .vt-flow .vt-picks button[aria-pressed] {
     flex:0 1 100px; display:block; overflow:hidden; font:11px/22px var(--vt-mono); text-align:center;
-    white-space:nowrap; text-overflow:ellipsis; border-radius:5px; background:#edf5f2; color:var(--vt-green)
+    white-space:nowrap; text-overflow:ellipsis; border-radius:5px; background:#f6f9fe; color:var(--vt-green)
   }
   .vt-flow .vt-picks button[aria-pressed=true] { background:var(--vt-green); color:white }
   .vt-flow .vt-picks button[data-failed=true] { color:var(--vt-red); background:#ffece6 }

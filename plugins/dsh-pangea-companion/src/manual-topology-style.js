@@ -2,26 +2,26 @@ import { doradoPanelCss } from './dorado-panel.js'
 
 export const topologyCss = `
   ${doradoPanelCss}
-  .lv-environments.vd-workspace { --vd-ink:#192e42; --vd-line:#dfe6ee; --vd-blue:#087e79; --vd-wash:#f4f7fa }
-  .lv-environments.vd-workspace>.vd-bar { background:white; min-height:58px; gap:32px; padding:0 22px; border-bottom:1px solid #dfe6ee }
-  .lv-environments.vd-workspace>.vd-bar h2 { display:flex; align-items:center; gap:10px; color:#172c3d; font-size:17px }
-  .lv-environments.vd-workspace>.vd-bar h2 svg { width:31px; height:31px; color:white; background:#0b817d; border-radius:9px; padding:6px }
+  .lv-environments.vd-workspace { --vd-ink:var(--pangea-ink,#101725); --vd-line:var(--pangea-line,#dce2ed); --vd-blue:var(--pangea-blue,#0868ee); --vd-wash:var(--pangea-canvas,#f2f4f9) }
+  .lv-environments.vd-workspace>.vd-bar { background:white; min-height:58px; gap:32px; padding:0 22px; border-bottom:1px solid var(--pangea-line,#dce2ed) }
+  .lv-environments.vd-workspace>.vd-bar h2 { display:flex; align-items:center; gap:10px; color:var(--pangea-ink,#101725); font-size:17px }
+  .lv-environments.vd-workspace>.vd-bar h2 svg { width:31px; height:31px; color:white; background:var(--pangea-blue,#0868ee); border-radius:9px; padding:6px }
   .lv-environments.vd-workspace .vd-bar .vd-tabs button { display:flex; align-items:center; gap:7px; font-size:14px }
-  .lv-environments .mt-shell { --edge:#dce5ed; --sub:#5c7186; --teal:#087e79; --pale:#e7f6f4; --paper:#f3f6fa;
-    flex:1; min-height:0; display:flex; flex-direction:column; color:#172c3d; font-variant-numeric:tabular-nums }
+  .lv-environments .mt-shell { --edge:var(--pangea-line,#dce2ed); --sub:#5c7186; --teal:var(--pangea-blue,#0868ee); --pale:var(--pangea-blue-soft,#e9f2ff); --paper:var(--pangea-canvas,#f2f4f9);
+    flex:1; min-height:0; display:flex; flex-direction:column; color:var(--pangea-ink,#101725); font-variant-numeric:tabular-nums }
   .mt-shell[hidden],.mt-shell > [hidden] { display:none!important }
   .mt-shell .mt-library,.mt-shell .mt-work { flex:1; min-height:0; display:flex }
   .mt-shell .mt-work { overflow:auto }
   .mt-work button,.mt-message button { font:inherit; font-size:13px; font-weight:520; min-height:34px; padding:7px 13px; border-radius:8px; border:1px solid var(--edge); background:#fff; color:#2a4056; cursor:pointer; line-height:1.4 }
   .mt-work button:disabled,.mt-message button:disabled { opacity:.52; cursor:default }
-  .mt-work button:hover:enabled,.mt-message button:hover:enabled { border-color:#99bebd; background:#f1f9f9; color:#086962 }
-  .mt-work button.mt-detect { background:#e6f7f4; border-color:#a6dfd6; color:#036d65; font-weight:600 }
+  .mt-work button:hover:enabled,.mt-message button:hover:enabled { border-color:#9cbceb; background:#f4f8ff; color:var(--pangea-link,#075fd4) }
+  .mt-work button.mt-detect { background:var(--pangea-blue-soft,#e9f2ff); border-color:#9cbceb; color:var(--pangea-link,#075fd4); font-weight:600 }
   .mt-work button.mt-primary { background:var(--teal); border-color:var(--teal); color:white; box-shadow:0 2px 3px #103f4414; padding-inline:16px }
-  .mt-work button.mt-primary:disabled { background:#4d9494; border-color:#4d9494; opacity:.81 }
-  .mt-work button.mt-primary:hover:enabled { background:#086a66; color:white }
+  .mt-work button.mt-primary:disabled { background:var(--pangea-blue,#0868ee); border-color:var(--pangea-blue,#0868ee); opacity:.81 }
+  .mt-work button.mt-primary:hover:enabled { background:var(--pangea-link,#075fd4); color:white }
   .mt-work button:has(>svg),.mt-work .mt-saved { display:inline-flex; align-items:center; gap:7px; justify-content:center }
   .mt-work svg.vd-icon { display:block; flex:none; width:var(--glyph,16px); height:var(--glyph,16px) }
-  .mt-work :is(button,select,input,summary):focus-visible { outline:2px solid #1baba3; outline-offset:2px }
+  .mt-work :is(button,select,input,summary):focus-visible { outline:2px solid var(--pangea-blue,#0868ee); outline-offset:2px }
   .mt-work button.mt-danger,.mt-message button.mt-danger { color:#a44030 }
   .mt-work :is(h3,h4,p) { margin:0; color:inherit }
   .mt-work :is(small,p) { font-size:12px; color:var(--sub); line-height:1.5 }
@@ -42,20 +42,20 @@ export const topologyCss = `
   .mt-work .mt-members { overflow:auto; min-height:0; flex:1; scrollbar-width:thin }
   .mt-work .mt-members .mt-member { display:flex; align-items:center; gap:6px; border-radius:10px; padding:11px 8px 11px 11px; margin-bottom:9px; border:1px solid #e6ebf1 }
   .mt-work .mt-members .mt-member:hover { background:#f6f9fb }
-  .mt-work .mt-members .mt-member[data-chosen=true] { background:#f3faf9; border-color:#cde7e4 }
-  .mt-work .mt-members .mt-member[data-chosen=true]:hover { border-color:#7cc6bc }
+  .mt-work .mt-members .mt-member[data-chosen=true] { background:#f4f8ff; border-color:#b8d2fb }
+  .mt-work .mt-members .mt-member[data-chosen=true]:hover { border-color:#9cbceb }
   .mt-work .mt-members label { display:flex; align-items:center; cursor:pointer; gap:10px; flex:1; min-width:0 }
   .mt-work .mt-members input[type=checkbox] { appearance:auto; order:2; margin:0 0 0 auto; width:15px; height:15px; flex:none; accent-color:var(--teal); cursor:pointer }
   .mt-work .mt-members .mt-member-del { flex:none; min-height:28px; padding:5px; border-color:transparent; background:transparent; color:#74889b; --glyph:15px }
   .mt-work .mt-members .mt-member-del:hover:enabled { color:#a44030; background:#fdf0ef; border-color:#f0c9c3 }
-  .mt-work .mt-symbol { --glyph:18px; display:inline-grid; place-items:center; height:31px; width:31px; flex:none; border-radius:8px; background:#dbefed; color:#087f78 }
+  .mt-work .mt-symbol { --glyph:18px; display:inline-grid; place-items:center; height:31px; width:31px; flex:none; border-radius:8px; background:var(--pangea-blue-soft,#e9f2ff); color:var(--pangea-blue,#0868ee) }
   .mt-work [data-kind=array] .mt-symbol { color:#4768bf; background:#e4eafb }
   .mt-work [data-kind=switch] .mt-symbol { color:#8351b5; background:#ede7fa }
   .mt-work .mt-meta { min-width:0 }
   .mt-work .mt-members b { display:block; font-size:13.5px; font-weight:600; line-height:1.45; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
   .mt-work .mt-members small { font-size:11.5px; margin-top:4px; display:block; overflow-wrap:anywhere }
   .mt-work .mt-members p { margin:8px }
-  .mt-work .mt-pool > button { min-height:38px; color:var(--teal); border:1px dashed #a4c6c6 }
+  .mt-work .mt-pool > button { min-height:38px; color:var(--teal); border:1px dashed #9cbceb }
   .mt-work .mt-editor { flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; background:var(--paper); container:mt-editor / inline-size }
   .mt-work .mt-verify-options { padding:6px 18px; background:white; border-bottom:1px solid var(--edge); color:#43596a; overflow:auto; max-height:36%; flex-shrink:0 }
   .mt-work .mt-verify-options summary { cursor:pointer; font-weight:550 }
@@ -68,11 +68,11 @@ export const topologyCss = `
   .mt-work .mt-title label:focus-within { flex:1 }
   .mt-work .mt-actions { display:flex; flex-wrap:wrap; gap:8px; margin-left:auto; align-items:center }
   .mt-work .mt-actions button { max-width:100%; overflow-wrap:anywhere }
-  .mt-work .mt-heading input:not([type=checkbox]) { min-width:0; max-width:100%; height:36px; padding:5px 6px; font-weight:650; font-size:17px; color:#172c3d; letter-spacing:-.25px; background:transparent; border-color:transparent; text-overflow:ellipsis }
+  .mt-work .mt-heading input:not([type=checkbox]) { min-width:0; max-width:100%; height:36px; padding:5px 6px; font-weight:650; font-size:17px; color:var(--pangea-ink,#101725); letter-spacing:-.25px; background:transparent; border-color:transparent; text-overflow:ellipsis }
   .mt-work .mt-heading input:not([type=checkbox]):is(:placeholder-shown,:hover,:focus) { background:#f6f9fc; border-color:var(--edge) }
   .mt-work .mt-heading input:focus { flex:1 }
   .mt-work .mt-heading small { color:#965a11; white-space:nowrap }
-  .mt-work .mt-heading .mt-saved { font-size:12px; gap:3px; --glyph:14px; color:#54817d }
+  .mt-work .mt-heading .mt-saved { font-size:12px; gap:3px; --glyph:14px; color:#5b7396 }
   .mt-work .mt-more { position:relative; font-size:13px }
   .mt-work .mt-more summary { display:flex; gap:8px; align-items:center; min-height:34px; padding:6px 10px; cursor:pointer; border:1px solid var(--edge); border-radius:8px }
   .mt-work .mt-more summary:after { content:""; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg); width:5px; height:5px; margin-top:-3px }
@@ -96,7 +96,7 @@ export const topologyCss = `
   .mt-work .mt-intro { display:flex; flex-direction:column; gap:12px; align-items:center; justify-content:center; text-align:center; padding:26px 18px 10vh; overflow-wrap:anywhere }
   .mt-work .mt-intro h3 { font-size:19px; font-weight:610 }
   .mt-work .mt-intro p { font-size:13px; max-width:440px }
-  .mt-work .mt-intro svg { color:#498b81; margin-bottom:8px }
+  .mt-work .mt-intro svg { color:var(--pangea-blue,#0868ee); margin-bottom:8px }
   .mt-work .mt-intro button { margin-top:6px }
   .mt-work .mt-map { flex:1; display:flex; flex-direction:column; min-height:0; min-width:0 }
   .mt-work .mt-scroll { overflow:auto; min-height:140px; scrollbar-width:thin; overscroll-behavior:contain; position:relative; display:flex }
@@ -110,7 +110,7 @@ export const topologyCss = `
   .mt-work .mt-top .mt-node { flex-direction:column }
   .mt-work .mt-node:not(.mt-enclosure) { padding-block:10px 0 }
   .mt-work .mt-top .mt-node:not(.mt-enclosure) { padding-block:0 10px }
-  .mt-work .mt-node:has(.mt-port[aria-pressed=true]) { border-color:#67bbb6; box-shadow:0 0 0 3px #d5efec,0 4px 14px #152e4714 }
+  .mt-work .mt-node:has(.mt-port[aria-pressed=true]) { border-color:#9cbceb; box-shadow:0 0 0 3px var(--pangea-blue-soft,#e9f2ff),0 4px 14px #152e4714 }
   .mt-work .mt-caption { display:flex; align-items:center; gap:10px; min-height:49px; padding:7px 4px }
   .mt-work .mt-caption h4 { font-weight:650; font-size:15px; min-width:0; max-width:60% }
   .mt-work .mt-caption .mt-symbol { --glyph:17px; width:27px; height:27px; border-radius:7px }
@@ -121,6 +121,19 @@ export const topologyCss = `
   .mt-work .mt-caption .mt-source { flex:none; background:#f0f3f5; color:#48545e; padding:3px 6px; border-radius:4px; font-size:11px }
   .mt-work .mt-caption .mt-caption-remove { flex:none; min-height:26px; padding:3px 9px; font-size:12px; color:#5c7186 }
   .mt-work .mt-caption .mt-caption-remove:hover:enabled { color:#a44030; background:#fdf0ef; border-color:#ecc6c0 }
+  /* Keep the name legible on a four-port device, even with a collection badge. */
+  .mt-work .mt-node:not(.mt-enclosure) .mt-caption {
+    display:grid; grid-template-columns:27px minmax(0,1fr) auto auto;
+    grid-template-areas:"icon name count remove" "icon model source remove"; gap:2px 8px; padding:8px 2px
+  }
+  .mt-work .mt-node:not(.mt-enclosure) .mt-caption .mt-symbol { grid-area:icon }
+  .mt-work .mt-node:not(.mt-enclosure) .mt-caption h4 { grid-area:name; max-width:none; line-height:1.35 }
+  .mt-work .mt-node:not(.mt-enclosure) .mt-caption span:not(.mt-source) { grid-area:model; line-height:1.4 }
+  .mt-work .mt-node:not(.mt-enclosure) .mt-caption small { grid-area:count }
+  .mt-work .mt-node:not(.mt-enclosure) .mt-caption .mt-source { grid-area:source; justify-self:end; padding-block:1px }
+  .mt-work .mt-node:not(.mt-enclosure) .mt-caption .mt-caption-remove { grid-area:remove }
+  .mt-work .mt-node:not(.mt-enclosure) .mt-caption:not(:has(.mt-source)) small,
+  .mt-work .mt-node:not(.mt-enclosure) .mt-caption:not(:has(span:not(.mt-source))) h4 { grid-row:1 / 3 }
   .mt-work .mt-jacks { display:flex; gap:4px; padding:7px 6px; border:1px solid #777a7c; box-shadow:inset 0 0 0 1px #fff,inset 0 0 0 3px #b8b9ba; background:linear-gradient(115deg,#d5d6d7,#f3f3f3 34%,#dbdcdd); border-radius:5px }
   .mt-work .mt-vents { padding:13px 18px; display:flex; align-items:center; gap:16px; background:linear-gradient(105deg,#d4d5d6,#eee 50%,#c8c9ca); min-height:68px; border-radius:5px 5px 0 0; border:1px solid #777a7c; box-shadow:inset 0 0 0 1px #fff,inset 0 0 0 3px #b8b9ba; color:#4e555a; --glyph:26px }
   .mt-work .mt-vents i { flex:1; height:32px; background:radial-gradient(circle,#212326 1.8px,#5c5e61 2px,transparent 2.4px) center / 6px 6px; border-radius:3px }
@@ -169,19 +182,19 @@ export const topologyCss = `
   .mt-work .mt-key b { color:#263649; font-weight:650 }
   .mt-work .mt-key svg { flex:none; display:block }
   .mt-work .mt-legend .mt-key { gap:11px }
-  .mt-work .mt-sections button { padding:5px 10px; min-height:30px; font-weight:600; color:var(--teal); border-color:#c7e2df; background:#edf8f7 }
+  .mt-work .mt-sections button { padding:5px 10px; min-height:30px; font-weight:600; color:var(--teal); border-color:#b8d2fb; background:#f4f8ff }
   .mt-work .mt-sections button[aria-expanded=true] { color:white; background:var(--teal); border-color:var(--teal) }
   .mt-work .mt-legend .mt-zoom { gap:0; flex-wrap:nowrap; border-radius:8px; border:1px solid var(--edge); padding:2px; background:white }
   .mt-work .mt-zoom button { background:transparent; border:0; padding:3px 6px; min-height:26px; border-radius:5px; font-size:12px; color:#395168; --glyph:15px }
   .mt-work .mt-zoom button:nth-child(2) { min-width:48px }
   .mt-work .mt-zoom button:last-child { margin-left:5px; position:relative }
   .mt-work .mt-zoom button:last-child:before { content:""; position:absolute; height:14px; width:1px; background:var(--edge); left:-3px }
-  .mt-work .mt-zoom button[aria-pressed=true] { background:#e5f6f3; color:var(--teal) }
+  .mt-work .mt-zoom button[aria-pressed=true] { background:var(--pangea-blue-soft,#e9f2ff); color:var(--teal) }
   .mt-work .mt-dock { border-top:1px solid var(--edge); background:white; padding:12px 20px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; max-height:36vh; overflow:auto }
   .mt-work .mt-dock [role=status] { flex:1 1 206px; display:grid; grid-template-columns:auto minmax(0,1fr); gap:3px 11px; overflow-wrap:anywhere; min-width:0 }
   .mt-work .mt-dock [role=status]>svg { grid-row:1 / 3; align-self:center; width:34px; height:34px; background:var(--pale); color:var(--teal); padding:8px; border-radius:10px }
   .mt-work .mt-dock strong { font-size:14px; font-weight:550 }
-  .mt-work .mt-dock .mt-jump { min-height:22px; max-width:100%; padding:1px 2px; border:0; color:var(--teal); text-decoration:underline; text-decoration-color:#86b5af; text-underline-offset:3px; text-align:left; overflow-wrap:anywhere; font-weight:600 }
+  .mt-work .mt-dock .mt-jump { min-height:22px; max-width:100%; padding:1px 2px; border:0; color:var(--teal); text-decoration:underline; text-decoration-color:#9cbceb; text-underline-offset:3px; text-align:left; overflow-wrap:anywhere; font-weight:600 }
   .mt-work .mt-dock small[data-down=true] { color:#945416; font-weight:500 }
   .mt-work .mt-warn { width:100%; color:#a5442f; overflow-wrap:anywhere }
   .mt-work .mt-lines { background:white; border-top:1px solid var(--edge); max-height:164px; overflow:auto; padding:5px 12px }
@@ -212,16 +225,16 @@ export const topologyCss = `
   .mt-work .mt-bay[data-empty=true] { background:linear-gradient(95deg,#bcbec0,#e1e2e3 22%,#cccdce 90%,#b0b1b3); color:#3f4448 }
   .mt-work .mt-bay[data-empty=true] header b { color:#fff; background:#696d71; padding:0 5px; border-radius:2px }
   .mt-work .mt-blank { min-height:11px; margin:2px 4% 0; border-top:1px solid #8d9093; border-bottom:1px solid #f3f4f5; border-radius:2px; background:linear-gradient(#b9babc,#d3d4d5 5px,#c8c9cb) }
-  .mt-work .mt-bay:has([data-state=selected]) { border-color:#096e69; box-shadow:0 0 0 1px #129681 }
+  .mt-work .mt-bay:has([data-state=selected]) { border-color:var(--pangea-link,#075fd4); box-shadow:0 0 0 1px var(--pangea-link,#075fd4) }
   .mt-work .mt-face { display:grid; grid-template-columns:repeat(auto-fit,minmax(22px,1fr)); gap:2px; margin-top:2px }
   .mt-work .mt-face .mt-port { container-type:inline-size; min-width:0; min-height:45px; padding:13px 0 0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; background:transparent; color:#21262b; border:none; border-radius:4px; font-size:12px }
   .mt-work .mt-top .mt-face .mt-port { padding:0 0 13px; flex-direction:column-reverse }
   .mt-work .mt-face .mt-socket { width:19px; height:14px }
   .mt-work .mt-node .mt-port[data-used=true] { color:#141b20; font-weight:650; background:color-mix(in srgb,var(--cord) 12%,transparent) }
   .mt-work .mt-node .mt-port[data-state=dim] { color:#676a6e }
-  .mt-work .mt-node .mt-port[data-state=valid] { box-shadow:inset 0 0 0 1px #5d9b90; background:#edf9f3 }
+  .mt-work .mt-node .mt-port[data-state=valid] { box-shadow:inset 0 0 0 1px #5b7396; background:#f4f8ff }
   .mt-work .mt-port[data-state=valid] .mt-socket:after { width:8px; height:8px; bottom:auto; background:linear-gradient(white,white) center/2px 8px no-repeat,linear-gradient(white,white) center/8px 2px no-repeat }
-  .mt-work .mt-node button.mt-port:is(:hover:enabled,[data-state=selected],:focus-visible) { background:white; color:#172326; box-shadow:inset 0 0 0 1.5px #166a66 }
+  .mt-work .mt-node button.mt-port:is(:hover:enabled,[data-state=selected],:focus-visible) { background:white; color:#172326; box-shadow:inset 0 0 0 1.5px var(--pangea-link,#075fd4) }
   .mt-work .mt-node .mt-port[data-state=replace] { box-shadow:inset 0 0 0 1.5px #ffb571 }
   .mt-work .mt-scene:has(.mt-top .mt-host + .mt-node,.mt-top .mt-node + .mt-host) .mt-dorado:only-child { width:100% }
   .mt-work .mt-row .mt-node.mt-dorado[data-layout=matrix] { min-width:856px }
@@ -271,7 +284,7 @@ export const topologyCss = `
   @container mt-editor (max-width:745px) {
     .mt-work .mt-shortcuts { display:flex; padding:7px 12px; overflow:auto; gap:6px; border-bottom:1px solid var(--edge); background:#fbfcfe; scrollbar-width:thin }
     .mt-work .mt-shortcuts button { font-size:12px; padding:5px 9px; min-height:31px; flex:1 0 auto; gap:6px; --glyph:14px }
-    .mt-work .mt-shortcuts button[aria-pressed=true] { border-color:#addcd8; background:var(--pale); color:#086964 }
+    .mt-work .mt-shortcuts button[aria-pressed=true] { border-color:#9cbceb; background:var(--pale); color:var(--pangea-link,#075fd4) }
   }
   @container mt-editor (max-width:660px) {
     .mt-work .mt-heading,.mt-work .mt-dock { padding:9px 12px; gap:6px }

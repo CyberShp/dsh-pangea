@@ -159,7 +159,19 @@ const LV_CSS = processCss + `
   .pangea-lv-link { border: 0; background: transparent; padding: 0; color: var(--pangea-blue, #0079f8); font-weight: 600; cursor: pointer; text-align: left; font-size: 13px; }
   .pangea-lv-cmd-chip { display: inline-flex; align-items: center; padding: 2px 7px; margin: 0 5px 4px 0; border-radius: 4px; border: 1px solid #d5dbe3; background: #f8f9fb; font: 600 11px Consolas, monospace; color: #365a7d; cursor: pointer; }
   .pangea-lv-cmd-chip:hover { border-color: var(--pangea-blue, #0079f8); color: var(--pangea-blue, #0079f8); }
-  .pangea-lv-modal-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(17,24,39,.38); display: flex; justify-content: flex-end; }
+  dialog.pangea-lv-modal-backdrop {
+    position:fixed; inset:0; width:fit-content; max-width:calc(100vw - 28px); height:min(770px,calc(100dvh - 60px)); max-height:none;
+    border:0; border-radius:20px; padding:0; margin:auto; background:white; color:var(--pangea-ink,#101725);
+    overflow:hidden; box-shadow:var(--pangea-dialog-shadow,0 20px 65px #17203b38)
+  }
+  dialog.pangea-lv-modal-backdrop::backdrop { background:var(--pangea-veil,#17234180); backdrop-filter:blur(3px) }
+  .pangea-lv .pangea-lv-trainer-panel { max-width:100%; box-sizing:border-box }
+  .pangea-lv-trainer-panel .pangea-lv-drawer-head { flex-wrap:wrap; gap:10px }
+  .pangea-lv-trainer-panel .pangea-lv-drawer-body { min-height:90px; overscroll-behavior:contain }
+  @media (max-height:600px) {
+    dialog.pangea-lv-modal-backdrop { height:calc(100dvh - 16px); overflow:auto }
+    .pangea-lv .pangea-lv-trainer-panel { min-height:540px }
+  }
   .pangea-lv-drawer { width: min(760px, 94vw); height: 100%; background: #fff; box-shadow: -8px 0 28px rgba(15,23,42,.16); display: flex; flex-direction: column; }
   .pangea-lv-drawer-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid #e2e6ec; }
   .pangea-lv-drawer-body { flex: 1; overflow-y: auto; padding: 14px 18px; }
@@ -216,10 +228,9 @@ const LV_CSS = processCss + `
   .pangea-lv .pangea-lv-target-btn[aria-pressed=true] { background:#eaf4ff; color:#075fb9 }
   .pangea-lv .pangea-lv-pre { border-radius:10px; background:#f5f6f9; border-color:#1118270e }
   .pangea-lv .pangea-lv-banner { border-radius:12px }
-  .pangea-lv .pangea-lv-modal-backdrop { background:#111d343b; padding:10px }
   .pangea-lv .pangea-lv-drawer { border-radius:20px; overflow:hidden; box-shadow:0 15px 60px #17213d3d }
   .pangea-lv .pangea-lv-drawer-body { background:var(--lv-base,#f4f5f8); padding:20px }
-  .pangea-lv .pangea-lv-drawer-head,.pangea-lv .pangea-lv-drawer-foot { background:#fff; padding:16px 20px }
+  .pangea-lv .pangea-lv-drawer-head,.pangea-lv .pangea-lv-drawer-foot { background:#fff; padding:18px 24px }
   .pangea-lv .pangea-lv-drawer-body > .pangea-lv-grid { background:white; box-shadow:0 1px 3px #1926430b,0 0 0 1px #1926430a }
   .pangea-lv .pangea-lv-drawer-body > .pangea-lv-card { margin-bottom:14px }
   .pangea-lv .pangea-lv-subtabs { flex-wrap:wrap; gap:8px }
@@ -308,7 +319,7 @@ const LV_CSS = processCss + `
   }
   .lv-environments .vd-sheet > .lv-group { background:#fff; padding:18px 22px; border-radius:14px }
   .lv-environments.vd-workspace .vd-queue .vd-row[aria-selected=true] {
-    color:var(--vd-blue); --lv-dim:#42635f; background:#e8f2ef; box-shadow:inset 0 0 0 1px #d3e5df
+    color:var(--vd-blue); --lv-dim:#5b7396; background:var(--pangea-blue-soft,#e9f2ff); box-shadow:inset 0 0 0 1px var(--pangea-line,#dce2ed)
   }
   .lv-environments.vd-workspace .vd-queue .vd-row[aria-selected=true]:after { background:inherit; box-shadow:inherit }
   .lv-environments .vd-queue .pangea-lv-tools :is(.vd-search input[type=search],select) { background:var(--vd-wash); border-color:var(--vd-line) }
@@ -317,7 +328,7 @@ const LV_CSS = processCss + `
   .lv-environments .lv-device > span { font-size:13px; font-variant-numeric:tabular-nums }
   .lv-environments .lv-connection[data-paired=true],.lv-environments .lv-inspector .pangea-lv-link { color:var(--vd-blue) }
   .lv-environments .lv-connection[data-paired=true]:before { border-color:#7ab8ac }
-  .lv-environments .lv-device button.lv-btn { margin-top:6px; min-height:32px; background:#eef5f2; border-color:#dae8e3; color:var(--vd-blue); font-size:13px }
+  .lv-environments .lv-device button.lv-btn { margin-top:6px; min-height:32px; background:#f4f8ff; border-color:#dae8e3; color:var(--vd-blue); font-size:13px }
   .lv-environments .lv-device button.lv-btn:hover:not(:disabled) { background:#e0efea }
   .lv-device [role=status],.lv-device [role=alert] { font-size:12px; line-height:1.6; color:#116963 }
   .lv-device [role=alert] { color:#ad392f }
@@ -340,7 +351,6 @@ const LV_CSS = processCss + `
   .lv-product-editor .lv-device-art { width:86px; --art:42px; flex-shrink:0 }
   .lv-product-editor strong { margin-right:auto; font-size:15px }
   .pangea-lv .lv-product-editor select { width:auto; min-width:148px; background:var(--vd-wash); border:1px solid var(--vd-line); font-size:13px; min-height:33px; padding:4px 8px }
-  .lv-environments .pangea-lv-drawer { --pangea-blue:#1d3836 }
   .lv-device[data-configured=false] .lv-device-art { opacity:.34 }
   .lv-device strong { font-size:14px; font-weight:560 }
   .lv-device .lv-series { display:block; margin-top:3px; text-wrap:balance }
@@ -2599,16 +2609,28 @@ export function createLiveVerificationWorkspace(React) {
       } catch {}
     }
 
+    const trainerDialog = React.useRef(null)
+    React.useEffect(() => {
+      const pane = trainerDialog.current
+      if (!trainerDrawerOpen || !pane) return undefined
+      const source = pane.ownerDocument.activeElement
+      if (!pane.open) pane.showModal?.()
+      return () => {
+        pane.close?.()
+        if (source?.isConnected) source.focus?.({ preventScroll: true })
+      }
+    }, [trainerDrawerOpen])
     const renderTrainerDrawer = () => {
       if (!trainerDrawerOpen) return null
       const warnLevel = trainerContext?.warning_level || 'ok'
       const pct = trainerContext ? Math.round((trainerContext.context_ratio || 0) * 100) : 0
-      return h('div', { className: 'pangea-lv-modal-backdrop', 'data-testid': 'lv-trainer-drawer' },
+      return h('dialog', { className: 'pangea-lv-modal-backdrop', ref: trainerDialog, 'data-testid': 'lv-trainer-drawer',
+        'aria-label': '真机知识专家', onCancel: event => { event.preventDefault(); setTrainerDrawerOpen(false) } },
         h('div', { className: 'pangea-lv-drawer pangea-lv-trainer-panel' },
           h('div', { className: 'pangea-lv-drawer-head' },
             h('div', null,
-              h('strong', { style: { fontSize: 15 } }, '真机知识专家对话（独立隔离会话）'),
-              h('div', { style: { fontSize: 11, color: '#5e6773', marginTop: 2 } }, '仅管理真机知识包与试跑盖戳，与源码分析会话 100% 隔离')),
+              h('strong', { style: { fontSize: 21 } }, '真机知识专家'),
+              h('div', { style: { fontSize: 14, color: 'var(--pangea-muted)', marginTop: 5 } }, '独立会话，用于管理知识包和记录试跑结果。')),
             h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
               h('button', { type: 'button', className: 'lv-btn', disabled: trainerBusy, onClick: () => void handleNewTrainerSession({ handoff: false }) }, '新建会话'),
               h('button', { type: 'button', className: 'lv-btn', onClick: () => setTrainerDrawerOpen(false) }, '关闭'))),

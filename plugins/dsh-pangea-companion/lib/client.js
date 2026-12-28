@@ -9,6 +9,91 @@ window.__ModuleLoader__.load({
 
     const React = require('react')
     const h = React.createElement
+    const __reportReader = (() => {
+    // Read-only projection of a PANGEA report. Keep source markup in an inert
+    // template. Only text and newly created structural elements reach the UI.
+    const reportTags = new Set('article aside b blockquote br caption code dd details div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i kbd li main mark nav ol p pre s section small span strong sub summary sup table tbody td tfoot th thead time tr ul'.split(' '))
+
+    function renderReportDocument(host, source) {
+      const doc = host.ownerDocument
+      const template = doc.createElement('template')
+      template.innerHTML = source
+      const targets = new Map()
+      const article = doc.createDocumentFragment()
+      const append = (parent, node) => {
+        if (node.nodeType === 3) { parent.append(doc.createTextNode(node.data)); return }
+        if (node.nodeType !== 1 || node.namespaceURI !== 'http://www.w3.org/1999/xhtml') return
+        const tag = node.localName
+        if (tag === 'a') {
+          const href = node.getAttribute('href')
+          if (!href?.startsWith('#')) { parent.append(doc.createTextNode(node.textContent)); return }
+          const link = doc.createElement('button')
+          link.type = 'button'
+          link.textContent = node.textContent
+          link.onclick = () => {
+            const target = targets.get(href.slice(1))
+            if (!target) return
+            for (let n = target; n && n !== host; n = n.parentElement) {
+              if (n.localName === 'details') n.open = true
+            }
+            target.scrollIntoView({ block: 'start' })
+          }
+          parent.append(link)
+          return
+        }
+        if (!reportTags.has(tag)) return
+        const element = doc.createElement(tag)
+        if (node.id) targets.set(node.id, element)
+        if (tag === 'details' && node.hasAttribute('open')) element.open = true
+        if (tag === 'td' || tag === 'th') {
+          element.colSpan = Math.min(100, node.colSpan)
+          element.rowSpan = Math.min(100, node.rowSpan)
+        }
+        for (const child of node.childNodes) append(element, child)
+        parent.append(element)
+      }
+      for (const node of template.content.childNodes) append(article, node)
+      if (!article.textContent.trim()) throw Error('没有可显示的报告正文，请打开文字版。')
+      host.replaceChildren(article)
+    }
+
+    function createReportReader(React) {
+      const h = React.createElement
+      return function ReportReader({ read, sessionId, path, onClose, onMarkdown }) {
+        const dialog = React.useRef(null), content = React.useRef(null)
+        const [status, setStatus] = React.useState('loading')
+        const [attempt, retry] = React.useState(0)
+        React.useEffect(() => {
+          const root = dialog.current
+          root.showModal()
+          return () => root.close()
+        }, [])
+        React.useEffect(() => {
+          const controller = new AbortController()
+          setStatus('loading')
+          read({ sessionId }, path, controller.signal).then(source => {
+            if (controller.signal.aborted) return
+            renderReportDocument(content.current, source)
+            setStatus('ready')
+          }).catch(error => {
+            if (!controller.signal.aborted) setStatus({ error: error.message || '报告读取失败。' })
+          })
+          return () => controller.abort()
+        }, [sessionId, path, read, attempt])
+        return h('dialog', { className: 'pangea-ui pangea-report-reader', ref: dialog, 'aria-labelledby': 'report-reader-title',
+          onCancel: event => { event.preventDefault(); onClose() } },
+          h('header', null, h('h2', { id: 'report-reader-title' }, '分析报告'), h('span', null, 'report.html'),
+            onMarkdown && h('button', { type: 'button', className: 'link', onClick: onMarkdown }, '查看文字版'),
+            h('button', { type: 'button', className: 'btn', onClick: onClose }, '关闭')),
+          status === 'loading' && h('p', { role: 'status' }, '正在读取已保存的报告…'),
+          status.error && h('div', { role: 'alert' }, status.error, h('button', { type: 'button', className: 'btn', onClick: () => retry(v => v + 1) }, '重试')),
+          h('article', { ref: content, tabIndex: 0, 'aria-label': '报告正文', hidden: status !== 'ready' }))
+      }
+    }
+
+    return { renderReportDocument, createReportReader }
+    })()
+
     const __resultDrawers = (() => {
     // One focus/scroll owner per document. Child dialogs restore their triggering
     // control without unmounting the reader or resetting the parent drawer's scroll.
@@ -131,14 +216,14 @@ window.__ModuleLoader__.load({
     const workflowLayoutCss = `
     .pangea-companion {
      --workflow-accent:var(--pangea-blue,#0079f8);
-     --workflow-link:#006bda;
+     --workflow-link:var(--pangea-link,#075fd4);
      --workflow-hover:#eef5ff;
      --workflow-line:var(--pangea-hairline,#e3e5ea);
-     --workflow-muted:#686c75;
+     --workflow-muted:var(--pangea-muted,#53617b);
      --workflow-canvas:var(--pangea-canvas,#f3f4f7);
      --workflow-surface:var(--pangea-surface,#fff);
      --workflow-field:#f1f2f6;
-     --workflow-shadow:0 1px 3px #19243b09;
+     --workflow-shadow:var(--pangea-card-shadow,0 1px 3px #19243b09);
      --workflow-gap:clamp(13px,1.85vh,20px);
      --workflow-inset:clamp(16px,2.1vh,22px) clamp(17px,2.2cqw,26px);
      --workflow-outer:clamp(17px,2.65vh,30px) clamp(16px,3cqw,42px) 32px;
@@ -153,12 +238,6 @@ window.__ModuleLoader__.load({
     .pangea-companion .pangea-task-request p { margin:0; font-size:14px; line-height:1.8; white-space:pre-wrap; overflow-wrap:anywhere; }
     .pangea-companion .pangea-task-request { padding-bottom:22px; border-bottom:1px solid var(--workflow-line); }
     .pangea-companion .pangea-create-request { margin:16px 0; padding:12px 0; border-bottom:1px solid var(--workflow-line); }
-    .pangea-companion .pangea-related-repositories { margin-top:18px; border-top:1px solid var(--workflow-line); padding-top:14px; font-size:13px; overflow-wrap:anywhere; }
-    .pangea-companion .pangea-related-repositories summary { cursor:pointer; font-weight:600; }
-    .pangea-companion .pangea-related-repositories .create-copy { margin:8px 0; }
-    .pangea-companion .pangea-related-choices { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); gap:4px 12px; max-height:184px; overflow:auto; padding:5px; margin-top:6px; }
-    .pangea-companion .pangea-related-choices label { display:flex; align-items:center; gap:8px; min-width:0; min-height:30px; cursor:pointer; }
-    .pangea-companion .pangea-related-choices input[type=checkbox] { width:16px; height:16px; flex:none; margin:0; }
     .pangea-companion :is(button,input,select,textarea):focus-visible { outline:2px solid var(--workflow-accent); outline-offset:2px; }
     .pangea-companion :is(.b03-task-metrics,.b06-metrics,.b05-metrics) { margin:0 0 16px; border:1px solid var(--workflow-line); border-radius:16px; background:var(--workflow-surface); padding:14px 16px; gap:16px; }
     .pangea-companion :is(.b03-task-stat,.b05-metric) { display:grid; grid-template-columns:auto 1fr; align-items:baseline; gap:3px 12px; padding:0 16px 0 0; min-width:0; }
@@ -229,18 +308,8 @@ window.__ModuleLoader__.load({
     .pangea-companion .pangea-finding-actions { display:flex; flex-wrap:wrap; gap:16px; padding-top:16px; }
     .pangea-companion .pangea-basis-original pre { white-space:pre-wrap; overflow-wrap:anywhere; }
     .pangea-companion .b06-shortcuts { gap:12px; }
-    .pangea-companion .pangea-create-workspace .create-frame { max-width:none; }
-    .pangea-companion .pangea-create-workspace .wizard { gap:12px; margin:0 0 16px; }
-    .pangea-companion .pangea-create-workspace .wizard-step { padding:8px 0 12px; }
-    .pangea-companion .pangea-create-workspace .create-frame .cols { grid-template-columns:minmax(0,1fr) 280px; gap:20px; margin-top:16px!important; align-items:start; }
-    .pangea-companion .pangea-create-workspace .create-frame .panel { padding:20px; }
-    .pangea-companion .pangea-create-workspace .create-scenes { grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
-    .pangea-companion .pangea-create-workspace .create-option { padding:12px; gap:10px; min-height:0; }
     .pangea-companion .pangea-create-workspace .create-subhead { margin:16px 0 10px; }
-    .pangea-companion .pangea-create-workspace .create-heading { font-size:19px; }
-    .pangea-companion .pangea-create-workspace .create-context-title { font-size:17px; margin:8px 0; }
     .pangea-companion .pangea-create-workspace .create-copy { line-height:1.65; margin:8px 0 16px; color:var(--workflow-muted); }
-    .pangea-companion .pangea-create-workspace .wizard-footer { padding-top:16px; margin-top:20px; }
     .pangea-companion .pangea-create-workspace .create-review-row { padding:14px 0; }
     .pangea-companion .pangea-run-workspace .run-context-actions { margin:0; flex-wrap:wrap; }
     .pangea-companion .pangea-run-workspace .hero-band { padding:var(--workflow-inset); margin-bottom:var(--workflow-gap); gap:20px; }
@@ -385,16 +454,12 @@ window.__ModuleLoader__.load({
      .pangea-case-workspace .b05-case-table td:nth-child(6) { width:170px; }
 
      .pangea-companion .b06-home-grid { grid-template-columns:minmax(0,1fr); }
-     .pangea-companion .pangea-create-workspace .create-frame .cols { grid-template-columns:minmax(0,1fr); }
-     .pangea-companion .pangea-create-workspace .create-frame .cols>aside { border-top:1px solid var(--workflow-line); padding-top:16px; }
      .pangea-companion .b05-case-layout { grid-template-columns:minmax(0,1fr); }
     }
     @container pangea-panel (max-width:600px) {
-     .pangea-companion .pangea-create-workspace .create-scenes { grid-template-columns:minmax(0,1fr); }
      .pangea-companion :is(.b03-task-metrics,.b05-metrics,.b06-metrics) { grid-template-columns:repeat(2,minmax(0,1fr)); display:grid; gap:12px; }
      .pangea-companion .b03-task-controls { align-items:stretch; }.pangea-companion .b03-task-search { max-width:none; width:100%; }
      .pangea-companion .b03-task-control-row { flex-wrap:wrap; }
-     .pangea-companion .pangea-create-workspace .wizard { gap:8px; }.pangea-companion .pangea-create-workspace .wizard-step { flex-direction:column; align-items:flex-start; gap:6px; }
      .pangea-companion .pangea-case-code-links { grid-template-columns:minmax(0,1fr); }
     }
     @media(max-width:760px) {
@@ -417,28 +482,28 @@ window.__ModuleLoader__.load({
       max-width:1800px; margin-inline:auto; padding:var(--workflow-outer);
      }
      & > .pangea-content:has(> .pangea-create-workspace) { padding:0; }
-     & :is(.pangea-run-workspace,.pangea-create-workspace) { background:var(--workflow-canvas); padding:var(--workflow-outer); }
+     & :is(.pangea-run-workspace,.pangea-create-workspace:where(:not([data-step]))) { background:var(--workflow-canvas); padding:var(--workflow-outer); }
      @container pangea-panel (min-width:1200px) {
-      & > .pangea-content, & :is(.pangea-run-workspace,.pangea-create-workspace) { padding-inline:24px; }
+      & > .pangea-content, & :is(.pangea-run-workspace,.pangea-create-workspace:where(:not([data-step]))) { padding-inline:24px; }
      }
-     & .pangea-page-header { margin-block:0 var(--workflow-gap); align-items:center; }
+     & :where(:not(.pangea-create-workspace)) > .pangea-page-header { margin-block:0 var(--workflow-gap); align-items:center; }
      & .pangea-page-heading-row h1 { font-size:clamp(23px,2.45cqw,28px)!important; font-weight:650!important; letter-spacing:-.5px; }
      & .pangea-task-context { font-size:13px; }
      & :is(.task-tabs,.b03-overview-nav,.b03-report-tabs) { margin:0 0 var(--workflow-gap); padding:3px; gap:2px!important; }
      & :is(button,input,select,textarea) { font-family:inherit; }
      & :is(input[type=checkbox],input[type=radio]) { accent-color:var(--workflow-accent); }
-     & :is(.btn,.b03-task-action,.b06-button,.b03-report-page-action,.pangea-case-review-actions button,
+     & :is(.b03-task-action,.b06-button,.b03-report-page-action,.pangea-case-review-actions button,
       .b05-head-actions button,.b05-export-modal footer button,.b05-selected-bar button,.agent-button,.b03-overview-hero-action,.b04-canvas-actions button,.b04-canvas-controls button) {
-      min-height:33px; padding:5px 12px; border:1px solid var(--workflow-line); border-radius:10px;
-      font-size:13px; line-height:1.5; font-weight:500; cursor:pointer;
+      min-height:36px; padding:6px 13px; border:1px solid var(--pangea-control-border,#ccd5df); border-radius:10px;
+      font-size:14px; line-height:1.5; font-weight:500; cursor:pointer;
      }
-     & :is(.btn,.b03-task-action,.b06-button,.b03-report-page-action,.b05-head-actions button,.pangea-case-review-actions button,.agent-button,.b05-export-modal footer button,.b05-selected-bar button):not(:disabled):hover { background:var(--workflow-field); }
-     & :is(.btn.primary,.b03-task-action-primary,.b03-task-action.primary,.b06-button.primary,
+     & :is(.b03-task-action,.b06-button,.b03-report-page-action,.b05-head-actions button,.pangea-case-review-actions button,.agent-button,.b05-export-modal footer button,.b05-selected-bar button):not(:disabled):hover { background:var(--workflow-field); }
+     & :is(.b03-task-action-primary,.b03-task-action.primary,.b06-button.primary,
        .b03-overview-hero-action,.b03-task-new,.pangea-review-adopt,.b05-head-actions .primary,.b05-export-modal footer button.primary) {
       background:var(--workflow-accent)!important; color:#fff!important; border-color:transparent!important;
       box-shadow:inset 0 1px #fff2,0 1px 2px #0064de1c;
      }
-     & :is(.btn.primary,.b03-task-action-primary,.b03-task-action.primary,.b06-button.primary,
+     & :is(.b03-task-action-primary,.b03-task-action.primary,.b06-button.primary,
        .b03-overview-hero-action,.b03-task-new,.pangea-review-adopt,.b05-head-actions .primary,.b05-export-modal footer button.primary):not(:disabled):hover { background:#006ae1!important; }
      & :is(.b06-link,.b03-task-run,.b04-link,.b05-text-link,.link,.pangea-preview-open,.b03-task-sort,.b05-variant-preview summary) { color:var(--workflow-link); }
      & :is(.b06-link,.b03-task-run,.b04-link,.b05-text-link,.link):not(:disabled):hover { text-decoration:underline; text-underline-offset:3px; }
@@ -509,39 +574,12 @@ window.__ModuleLoader__.load({
     .pangea-injection-page .pangea-injection-choices { display:grid; gap:0; }
     .pangea-injection-choices .pangea-injection-task-card + .pangea-injection-task-card { border-top:1px solid var(--workflow-line); }
 
-    /* Keep the selected step visible even before the shell finishes applying its theme. */
-    .pangea-companion .pangea-create-workspace {
-     & .wizard { padding:4px; border:1px solid var(--workflow-line); border-radius:14px; background:var(--workflow-surface); gap:4px; }
-     & .wizard-step { color:var(--workflow-muted); border:0; border-radius:10px; padding:7px 12px; }
-     & .wizard-step b { background:var(--workflow-field); border:0; font-family:inherit; font-weight:550; font-size:12px; line-height:1.3; }
-     & .wizard-step:hover { background:var(--workflow-field); }
-     & .wizard-step.active { background:var(--workflow-hover); color:var(--workflow-link); }
-     & .wizard-step.active b { background:var(--workflow-accent); color:#fff; }
-     & .wizard-step.done b { background:#e5f8ea; color:#158048; }
-     & .create-frame .cols { gap:var(--workflow-gap); }
-     & .create-frame .panel { padding:var(--workflow-inset); }
-     & .create-scenes .create-option { border-radius:12px; background:var(--workflow-field); border:1px solid transparent; }
-     & .create-scenes .create-option:hover { border-color:#c4dfff; }
-     & .create-scenes .create-option.selected { background:var(--workflow-hover); border-color:var(--workflow-accent); outline:none; box-shadow:none; }
-     & .create-option.selected svg { color:var(--workflow-accent); }
-     & .field :is(input:not([type=radio],[type=checkbox]),select,textarea), & .pangea-scope-readonly { border-radius:9px; }
-     & .create-scene-focus { border-radius:10px; background:var(--workflow-field); }
-     & .pangea-scope-toolbar .btn.is-next-action { color:var(--workflow-link); background:var(--workflow-hover); border-color:#cee3ff; }
-     & .pangea-scope-toolbar .btn.is-next-action:hover:not(:disabled) { background:#e1efff; }
-     & .wizard-footer { border-top:1px solid var(--workflow-line); }
-     & .create-import-symbol { color:var(--workflow-accent); background:var(--workflow-hover); border-color:transparent; }
-     & .create-import-shell .field+.field { margin-top:15px; }
-    }
-
     /* Status, context and primary actions belong to a single section. */
     .pangea-companion[data-workflow] {
      & .b03-overview-nav { margin:0 0 var(--workflow-gap)!important; }
      & .pangea-result-group { margin-bottom:var(--workflow-gap); }
      & .b03-run-record-notice { background:var(--workflow-hover); color:var(--workflow-link); border-radius:12px; }
      & .b03-run-record-card > h2 { padding-bottom:12px; border-bottom:1px solid var(--workflow-line); }
-     & .b06-onboard-grid { gap:var(--workflow-gap); }
-     & .b06-onboard-foot { flex-wrap:wrap; }
-     & .b06-field input { border-radius:10px; border-color:var(--workflow-line); }
      & .pangea-result-group .pangea-result-execution {
       border:0; border-top:1px solid var(--workflow-line); margin:14px 0 0; padding:12px 0 0;
      }
@@ -636,7 +674,6 @@ window.__ModuleLoader__.load({
      & :is(.pangea-task-action-dialog,.b05-export-modal,.agent-sessions-dialog,.modal,.pangea-derivation-dialog) {
       border-radius:20px; border:1px solid var(--workflow-line); box-shadow:0 18px 54px #15233d29; background:var(--workflow-surface);
      }
-     & .pangea-bottom-drawer { border-radius:18px 18px 0 0; background:var(--workflow-surface); }
      & .b05-export-modal header button { padding:0; display:grid; place-items:center; color:var(--workflow-muted); border:0; border-radius:50%; background:var(--workflow-field); }
      & .b05-export-modal header button:hover { color:var(--pangea-ink,#1e2128); background:#e5e6eb; }
      & .b05-export-modal fieldset { border:0; background:var(--workflow-field); padding:12px; border-radius:12px; margin:16px 0; }
@@ -652,7 +689,6 @@ window.__ModuleLoader__.load({
      & .agent-session-main .agent-event { border-color:var(--workflow-line); border-radius:14px; }
      & .agent-session-main .agent-tool summary { color:var(--workflow-link); }
      & .pangea-session-filters select { min-height:34px; border-radius:9px; background:var(--workflow-field); padding:6px 9px; }
-     & .pangea-info-drawer { border-color:var(--workflow-line); box-shadow:-10px 0 40px #19243b14; }
      & .pangea-info-drawer .pangea-page-actions button { border-radius:9px; border-color:var(--workflow-line); }
      & .agent-sessions-list { background:var(--workflow-canvas); border-color:var(--workflow-line); }
      & .agent-session-option:not([aria-pressed=true]):hover { background:var(--workflow-field); }
@@ -665,7 +701,6 @@ window.__ModuleLoader__.load({
      .pangea-companion .b03-overview-layout { grid-template-columns:minmax(0,1fr); }
     }
     @container pangea-panel (max-width:760px) {
-     .pangea-companion .pangea-create-workspace .wizard-step { padding:6px; font-size:12px; }
      .pangea-companion[data-workflow] .pangea-timeline-heading { gap:8px; }
      .pangea-companion[data-workflow] .pangea-case-beat-pill:nth-child(odd) { border:0; }
     }
@@ -693,7 +728,6 @@ window.__ModuleLoader__.load({
     }
 
     @container pangea-panel (max-width:950px) {
-     .pangea-companion .pangea-create-workspace .create-import-shell .cols { grid-template-columns:minmax(0,1fr); gap:var(--workflow-gap); }
      .pangea-companion .b03-task-table {
       display:block; min-width:0;
       & colgroup { display:none; }
@@ -719,9 +753,7 @@ window.__ModuleLoader__.load({
       & .b03-task-repository small { margin:0; }
       & .pangea-task-row-actions { gap:14px; }
      }
-     .pangea-companion .pangea-create-workspace .create-import-hero { flex-wrap:wrap; margin-bottom:16px; }
      .pangea-companion .pangea-create-workspace .wizard-footer { flex-wrap:wrap; gap:12px; }
-     .pangea-companion .pangea-create-workspace .create-import-shell .row { flex-wrap:wrap; }
      .pangea-companion .pangea-create-workspace :is(.create-import-shell input,.create-import-shell select) { min-width:0; max-width:100%; }
     }
     .pangea-case-beat-card.is-steps { container:case-steps / inline-size; }
@@ -738,6 +770,162 @@ window.__ModuleLoader__.load({
       & td:nth-child(3)::before { content:"预期结果"; display:block; font-weight:550; font-size:12px; }
      }
     }
+
+    /* Workbench */
+    .pangea-companion .b06-home {
+     & .b06-start { margin-bottom:var(--workflow-gap); padding:clamp(23px,4.2vh,46px) clamp(20px,3.4cqw,48px); border-radius:var(--pangea-radius); background:linear-gradient(115deg,#e3efff,#edf5ff); border:1px solid #d9e8fd; }
+     & .b06-start p { margin:6px 0 0; color:var(--workflow-muted); font-size:15px; line-height:1.7; overflow-wrap:anywhere; }
+     & .b06-start b { color:var(--workflow-link); font-weight:560; }
+     & .b06-start .b06-button { font-size:16px; min-height:46px; padding-inline:22px; }
+     & .b06-metrics, & .b06-panel { border-radius:var(--pangea-radius); border:1px solid var(--workflow-line); }
+     & .b06-panel h2 { font-weight:610; font-size:17px; }
+     & .b06-icon { flex-shrink:0; }
+     & .b06-repo, & .b06-shortcut { gap:12px; }
+     & .b06-repo strong, & .b06-running strong, & .b06-report strong { overflow-wrap:anywhere; }
+     & .b06-repo-note, & .b06-shortcut p { line-height:1.65; font-size:13px; color:var(--workflow-muted); }
+     & .b06-shortcut { padding:21px 18px; }
+     & .b06-shortcut:hover { border-color:#b8d6ff; background:#f8fbff; }
+     & .b06-shortcut strong { font-size:16px; }
+     & .b06-badge { border-radius:7px; padding:3px 8px; }
+     & .b06-meta { color:var(--workflow-muted); }
+    }
+    .pangea-companion .b03-task-first-use-content .studio-art { margin-bottom:22px; }
+    .pangea-companion .b03-task-first-use-content p { text-wrap:balance; }
+    @container pangea-panel (max-width:700px) {
+     .pangea-companion .b06-home .b06-start { flex-wrap:wrap; gap:12px; }
+     .pangea-companion .b06-start .studio-art { font-size:52px; }
+     .pangea-companion .b06-start .b06-button { margin-left:auto; }
+     .pangea-companion .b06-shortcuts { grid-template-columns:1fr; }
+    }
+
+    /* Review dialogs retain their independent scroll positions when opening evidence. */
+    .pangea-companion {
+     & .pangea-derivation-overlay { position:fixed; inset:0; z-index:1200; }
+     & .pangea-derivation-dialog { width:min(772px,100%); padding:26px; overflow-y:auto; }
+     & :is(.pangea-info-overlay,.pangea-bottom-layer,.b04-source-overlay,.b05-source-layer,.b05-modal-backdrop,
+            .pangea-task-action-overlay,.pangea-derivation-overlay,.agent-sessions-overlay,.run-overlay) {
+      box-sizing:border-box; display:flex; align-items:center; justify-content:center; padding:clamp(12px,2.8vh,30px);
+      background:var(--pangea-veil,#18284480); backdrop-filter:blur(3px); overscroll-behavior:contain;
+     }
+     & .pangea-diagram-dialog::backdrop { background:var(--pangea-veil,#18284480); backdrop-filter:blur(3px); }
+     & :is(.pangea-info-drawer,.pangea-bottom-drawer,.b04-source-drawer,.b05-source-drawer,.b05-export-modal,
+            .pangea-task-action-dialog,.pangea-derivation-dialog,.agent-sessions-dialog,.run-overlay>.modal) {
+      box-sizing:border-box; max-width:100%; max-height:100%; min-width:0; border:1px solid #dde5f1;
+      color:var(--pangea-ink); background:var(--workflow-surface); border-radius:19px; box-shadow:var(--pangea-dialog-shadow);
+     }
+     & .pangea-info-drawer { width:min(670px,100%); height:auto; padding:clamp(18px,3.3vh,32px); }
+     & .pangea-info-drawer .pangea-page-actions { display:flex; align-items:center; width:100%; }
+     & .pangea-info-drawer h2 { margin:0; font-size:21px; letter-spacing:-.25px; }
+     & .pangea-info-drawer dl { border-radius:13px; background:#f5f8fd; margin:18px 0 0; padding:20px; gap:13px 16px; }
+     & .pangea-info-drawer dd { margin:0; font-weight:500; overflow-wrap:anywhere; }
+     & .pangea-task-request { padding-bottom:0; border:0; }
+     & .pangea-bottom-drawer { width:min(970px,100%); min-height:0; height:auto; max-height: min(88vh,980px); overflow:hidden; }
+     & .pangea-bottom-drawer > header { padding:22px clamp(18px,2.4vw,30px) 18px; align-items:center; border-color:var(--workflow-line); }
+     & .pangea-bottom-drawer > header h2 { line-height:1.5; overflow-wrap:anywhere; font-size:20px; }
+     & .pangea-bottom-content { padding:18px clamp(18px,2.4vw,30px) 28px; font-size:14px; line-height:1.78; }
+     & :is(.b04-source-drawer,.b05-source-drawer) { position:relative; inset:auto; height:min(88vh,1050px); width:min(1100px,100%); min-height:0; overflow:hidden; }
+     & :is(.b04-source-drawer,.b05-source-drawer) > header { padding:20px 24px; background:white; border-color:var(--workflow-line); }
+     & :is(.b04-source-drawer,.b05-source-drawer,.pangea-bottom-drawer)>header button,
+     & .pangea-info-drawer .pangea-page-actions button { font:510 14px/1.4 var(--pangea-font); padding:7px 14px; border:1px solid var(--pangea-control-border); border-radius:9px; background:white; color:var(--pangea-ink); }
+     & .pangea-task-action-dialog { width:min(535px,100%); padding:28px; }
+     & .b05-export-modal { width:min(540px,100%); padding:26px; }
+     & .pangea-diagram-dialog { border-radius:18px; box-shadow:var(--pangea-dialog-shadow); }
+    }
+    .pangea-companion[data-workflow] {
+     & .b03-overview-page-hero, & .b03-overview-hero, & .pangea-result-group { border-radius:var(--pangea-radius); }
+     & .b03-overview-nav { background:#e4e9f2; }
+     & .b03-task-table :is(td,th) { font-size:13px; }
+     & .b03-task-title { font-size:15px; }
+     & .b03-task-panel .b03-task-search { min-height:38px; font-size:14px; }
+     & .b04-flow-empty { display:block; }
+     & .b04-flow-card.b04-empty-content { padding:clamp(40px,10vh,120px) 24px; border:1px solid var(--workflow-line); border-radius:var(--pangea-radius); min-height:0; box-shadow:var(--workflow-shadow); }
+     & .b04-empty-content p { font-size:14px; max-width:54ch; color:var(--workflow-muted); }
+     & .b04-progress-icon { width:68px; height:68px; border-radius:19px; background:linear-gradient(145deg,#e4f1ff,#f3f8ff); color:var(--workflow-accent); }
+     & .b04-progress-icon svg { width:31px; height:31px; }
+     & .b04-empty-actions { margin-top:22px; gap:12px; flex-wrap:wrap; }
+     & .b04-empty-actions button { font-size:14px; line-height:1.5; min-height:39px; border-radius:10px; padding:8px 16px; }
+     & .b04-empty-actions button:first-child { background:var(--workflow-accent); border-color:transparent; color:white; }
+     & .b04-flow-directory, & .b04-flow-panel { border-color:var(--workflow-line); }
+     & .b04-flow-tab[aria-selected=true] { background:#e6f0ff; color:var(--workflow-link); }
+     & .b04-flow-tab[aria-selected=true] small { color:#3a669b; }
+     & .b04-flow-tab[aria-selected=true] strong { color:var(--workflow-link); }
+     & :is(.pangea-behavior-column,.pangea-feasibility-metrics > div,.b05-case-code,.pangea-evidence-options) { border-color:var(--workflow-line); background:#f5f8fd; border-radius:12px; }
+     & .pangea-behavior-card { border-radius:11px; border-color:var(--workflow-line); }
+    }
+
+    /* One horizontal scale for live and archived sessions. */
+    .pangea-companion .pangea-execution-timeline {
+     & .pangea-timeline-scroll { border-color:var(--workflow-line); border-radius:13px; background:#f7faff; }
+     & .pangea-timeline-grid { padding:0; min-width:760px; }
+     & :is(.pangea-timeline-axis,.pangea-timeline-row) { grid-template-columns:184px minmax(548px,1fr); padding-right:16px; border-color:var(--workflow-line); }
+     & .pangea-timeline-axis { color:var(--workflow-muted); padding-block:11px; font-size:12px; font-variant-numeric:tabular-nums; background:#f3f6fc; }
+     & .pangea-timeline-axis > span { position:sticky; left:0; z-index:2; background:inherit; padding:0 16px; }
+     & .pangea-timeline-axis time:first-child { transform:none; }
+     & .pangea-timeline-axis time:last-child { transform:translateX(-100%); }
+     & .pangea-timeline-label { background:#f7faff; padding:14px 16px; font-size:13px; }
+     & .pangea-timeline-label button { color:var(--workflow-link); padding:0; }
+     & .pangea-timeline-label small { color:var(--workflow-muted); font-size:11px; }
+     & .pangea-timeline-track { background:repeating-linear-gradient(90deg,#eaf0fa 0,#eaf0fa 1px,transparent 1px,transparent 25%); }
+     & .pangea-timeline-segment { background:#dcecff; color:#18549b; border-color:#a6cbfd; font:550 12px/1.4 var(--pangea-font); top:16px; border-radius:7px; }
+     & .pangea-timeline-segment.running { background:var(--workflow-accent); color:#fff; }
+     & .pangea-timeline-segment.paused { background:#fff4dc; color:#925207; border-color:#eace8a; }
+     & .pangea-timeline-event { top:53px; color:#336bac; min-width:18px; min-height:23px; border-radius:7px; }
+     & .pangea-timeline-event.cluster { background:#edf4ff; min-width:24px; font-weight:610; font-size:12px; }
+     & .pangea-timeline-event:is(.error,.process_exit) { color:var(--pangea-red); }
+     & :is(.pangea-timeline-event,.pangea-timeline-segment):enabled:hover { outline:2px solid var(--workflow-accent); outline-offset:1px; }
+    }
+
+
+    /* Read-only, script-free presentation of saved report.html files. */
+    dialog.pangea-ui.pangea-report-reader {
+      position:fixed; inset:0; margin:auto; padding:0; width:min(1150px,92vw); height:min(920px,89vh);
+      background:white; color:var(--pangea-ink); border:1px solid var(--pangea-hairline);
+      border-radius:21px; box-shadow:var(--pangea-dialog-shadow); overflow:hidden
+    }
+    dialog.pangea-ui.pangea-report-reader[open] {display:flex; flex-direction:column}
+    .pangea-report-reader::backdrop {background:var(--pangea-veil); backdrop-filter:blur(4px)}
+    .pangea-report-reader > header, .pangea-report-reader > [role] {
+      display:flex; align-items:center; padding:18px 26px; gap:14px; border-bottom:1px solid var(--pangea-line)
+    }
+    .pangea-report-reader > header > span {color:var(--pangea-muted); margin-right:auto}
+    .pangea-report-reader > header h2 {font-size:21px; margin:0}
+    .pangea-report-reader > article {overflow:auto; min-height:0; padding:28px; line-height:1.8; font-size:15px; color:#30425f; overflow-wrap:anywhere}
+    .pangea-report-reader > article div:has(> nav + main) {display:grid; grid-template-columns:clamp(175px,19vw,240px) minmax(0,1fr); gap:34px}
+    .pangea-report-reader > article nav {
+      display:grid; align-self:start; position:sticky; top:0; max-height:65vh; overflow:auto; gap:6px;
+      background:#f3f7fd; padding:16px; border-radius:13px
+    }
+    .pangea-report-reader > article button {
+      border:none; background:none; color:var(--pangea-link); text-align:left; font:inherit; cursor:pointer; border-radius:7px; padding:3px 5px
+    }
+    .pangea-report-reader > article button:hover {background:#deebff}
+    .pangea-report-reader > article :is(h1,h2,h3,h4) { line-height:1.45; margin:1.2em 0 .7em; color:var(--pangea-ink); scroll-margin-top:20px }
+    .pangea-report-reader > article h1 {margin:0; font-size:25px}
+    .pangea-report-reader > article h2 {border-top:1px solid var(--pangea-line); padding-top:22px; font-size:19px}
+    .pangea-report-reader > article :is(ul,ol) {padding-left:24px}
+    .pangea-report-reader > article :is(pre,blockquote,details) {white-space:pre-wrap; background:#f5f8fc; margin:14px 0; padding:12px 16px; border-radius:10px}
+    .pangea-report-reader > article details {white-space:normal}
+    .pangea-report-reader > article :is(code,pre) {font:13px/1.7 ui-monospace,monospace}
+    .pangea-report-reader > article table {display:block; overflow:auto; max-width:100%; border-collapse:collapse; font-size:14px}
+    .pangea-report-reader > article :is(td,th) {padding:10px; border:1px solid var(--pangea-line); text-align:left}
+    @media(max-width:850px) {
+      .pangea-report-reader > article div:has(> nav + main) {display:block}
+      .pangea-report-reader > article nav {position:static; max-height:190px; margin-bottom:18px}
+      .pangea-report-reader > article {padding:18px}
+    }
+
+
+    .pangea-companion .studio-injection-title { margin:0; font-size:21px; font-weight:620; color:var(--pangea-ink) }
+    .pangea-companion .pangea-injection-panel .fi-sync.pangea-fi-surface { border-radius:17px; padding:clamp(18px,2.6cqw,30px) }
+    .pangea-companion .pangea-injection-panel .fi-sync.pangea-fi-surface > header strong { font-size:22px; color:var(--pangea-ink); font-weight:640 }
+    .pangea-companion .pangea-injection-panel .fi-sync.pangea-fi-surface > header { padding-bottom:10px; gap:15px; flex-wrap:wrap }
+    .pangea-companion .pangea-injection-panel .fi-sync.pangea-fi-surface > small { padding:14px 16px; margin:8px 0 0; border-radius:12px; background:var(--pangea-blue-soft); color:#365883; font-size:14px }
+    .pangea-companion .pangea-injection-panel .fi-sync.pangea-fi-surface button { font-size:14px; min-height:36px; border-radius:9px }
+    .pangea-companion .pangea-injection-panel .fi-sync.pangea-fi-surface .fi-sync-row { padding:13px 0; font-size:14px }
+    .pangea-companion .pangea-injection-panel .fi-sync.pangea-fi-surface .fi-sync-row strong { font-size:16px }
+    .pangea-companion .pangea-injection-panel .fi-sync .pangea-repo-settings { border:none; padding:0 }
+    .pangea-companion .pangea-injection-panel .fi-sync .pangea-repo-body { gap:16px }
+
     `
 
     return { workflowLayoutCss }
@@ -864,13 +1052,23 @@ window.__ModuleLoader__.load({
         const [repository, setRepository] = React.useState('')
         const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('')
         const sequence = React.useRef(0)
+        const pendingPreview = React.useRef(null)
         const key = JSON.stringify([cwd, dataRoot, sources])
         React.useEffect(() => { sequence.current++; setBusy(false); setError(''); return () => { sequence.current++ } }, [key])
+        React.useEffect(() => {
+          const confirmed = pendingPreview.current
+          pendingPreview.current = null
+          if (confirmed === key && sources.length) void request()
+        }, [key])
+        const change = next => {
+          pendingPreview.current = JSON.stringify([cwd, dataRoot, next])
+          onChange(next)
+        }
         const update = (repo_id, value) => {
           const paths = [...new Set(value.split(/\r?\n/).map(item => item.trim()).filter(Boolean))]
           const next = sources.flatMap(source => source.repo_id === repo_id ? paths.length ? [{ repo_id, paths }] : [] : [source])
           if (paths.length && !sources.some(source => source.repo_id === repo_id)) next.push({ repo_id, paths })
-          if (JSON.stringify(next) !== JSON.stringify(sources)) onChange(next)
+          if (JSON.stringify(next) !== JSON.stringify(sources)) change(next)
         }
         async function request(page = {}) {
           const token = ++sequence.current
@@ -884,12 +1082,12 @@ window.__ModuleLoader__.load({
           } catch (reason) { if (sequence.current === token) setError(reason.message) }
           finally { if (sequence.current === token) setBusy(false) }
         }
-        return h('section', { className: 'create-scope', 'aria-label': '测试工具代码参考', style: { marginTop: 24 } },
-          h('h3', null, '测试工具代码（可选，仅参考）'),
-          h('p', { className: 'create-copy' }, '选择同仓库的工具目录，或其他已登记仓库中的下级目录。Agent 将阅读工具代码编写具体操作说明，不会把工具本身作为被测对象，也不会执行工具。无需手写工具说明。'),
+        return h('section', { className: 'studio-tools', 'aria-label': '测试工具代码参考' },
+
+          h('p', { className: 'create-copy' }, '选择本仓或其他仓库的工具目录。仅用于编写操作说明，不会把工具本身作为被测对象，也不会执行工具。'),
           h('label', { className: 'field' }, '工具参考仓库', h('select', { 'aria-label': '工具参考仓库', value: repository, onChange: event => setRepository(event.target.value) }, h('option', { value: '' }, '选择已登记仓库'), repositories.map(id => h('option', { key: id, value: id }, id)))),
           repository && h(SourceScopePicker, { key: repository, cwd, dataRoot, repository, value: sources.find(source => source.repo_id === repository)?.paths.join('\n') || '', selectionOnly: true, onChange: value => update(repository, value), renderIcon }),
-          h('ul', null, sources.map(source => h('li', { key: source.repo_id }, h('strong', null, source.repo_id), ' · 参考代码：', source.paths.join('、'), h('button', { type: 'button', className: 'btn ghost', onClick: () => onChange(sources.filter(item => item.repo_id !== source.repo_id)) }, `移除 ${source.repo_id}`)))),
+          h('ul', { className: 'studio-tool-list' }, sources.map(source => h('li', { key: source.repo_id }, h('strong', null, source.repo_id), ' · 参考代码：', source.paths.join('、'), h('button', { type: 'button', className: 'btn ghost', disabled: busy, onClick: () => change(sources.filter(item => item.repo_id !== source.repo_id)) }, `移除 ${source.repo_id}`)))),
           sources.length ? h('button', { type: 'button', className: 'btn', disabled: busy, onClick: () => { void request() } }, busy ? '正在预览工具参考…' : '预览最终工具参考文件') : h('p', null, '未选择工具代码；按原有方式分析。'),
           error && h('p', { role: 'alert', className: 'notice danger' }, `工具参考预览失败：${error}`),
           preview && h('div', { role: 'status' }, h('p', null, `参考代码 · ${preview.matched_file_count} 个文件；排除 ${preview.excluded_file_count || 0} 个文件`),
@@ -916,71 +1114,232 @@ window.__ModuleLoader__.load({
     function createSourceScopePicker(React) {
       const h = React.createElement
       const useDialogLifecycle = createDialogLifecycle(React)
-      return function SourceScopePicker({ cwd, dataRoot, repository, value, preview, onChange, onPreview, renderIcon = () => null, selectionOnly = false }) {
-        const [open, setOpen] = React.useState(false), [tree, setTree] = React.useState(null)
-        const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('')
-        const [draft, setDraft] = React.useState(null)
+
+      return function SourceScopePicker({ cwd, dataRoot, repository, value, preview, onChange, onPreview, renderIcon: icon = () => null, selectionOnly = false }) {
+        const [open, setOpen] = React.useState(false)
+        const [tree, setTree] = React.useState(null)
+        const [busy, setBusy] = React.useState(false)
+        const [error, setError] = React.useState('')
+        const [treeError, setTreeError] = React.useState('')
+        const [draft, setDraft] = React.useState('')
+        const [filter, setFilter] = React.useState('')
+        const [showSelection, setShowSelection] = React.useState(false)
+        const [filesOpen, setFilesOpen] = React.useState(false)
         const root = React.useRef(null), trigger = React.useRef(null), sequence = React.useRef(0)
         const previewTrigger = React.useRef(null), directoryLocation = React.useRef(null)
         const activeRequest = React.useRef(null), focusAfterRequest = React.useRef(null)
-        const cancelRequest = () => { sequence.current += 1; activeRequest.current = null; focusAfterRequest.current = null; setBusy(false) }
-        const close = () => { cancelRequest(); setOpen(false) }
+        const debounce = React.useRef(null), pendingPreview = React.useRef(null)
+        const split = text => String(text || '').split(/\r?\n/).map(item => item.trim()).filter(Boolean)
+        const saved = split(value)
+        const scope = open ? split(draft) : saved
+        const valid = saved.length > 0 && saved.every(isSubdirectoryPath)
+        const here = tree?.path || '.'
+        const segments = here === '.' ? [] : here.split('/')
+        const parent = segments.slice(0, -1).join('/') || '.'
+        const title = selectionOnly ? '选择测试工具目录' : '选择源码范围'
+
+        const cancelRequest = () => {
+          if (debounce.current) { clearTimeout(debounce.current); debounce.current = null }
+          sequence.current++
+          activeRequest.current = null
+          focusAfterRequest.current = null
+          setBusy(false)
+        }
+        const close = () => {
+          cancelRequest()
+          setOpen(false)
+          setTreeError('')
+        }
+        React.useEffect(() => {
+          const dialog = root.current
+          if (open && dialog && !dialog.open) dialog.showModal?.()
+        }, [open])
         useDialogLifecycle({ root, open, onClose: close, returnFocus: trigger })
-        const scope = String(open && draft !== null ? draft : value || '').split(/\r?\n/).map(item => item.trim()).filter(Boolean)
-        React.useEffect(() => { cancelRequest(); setTree(null); setDraft(null); setOpen(false); setError(''); return () => { sequence.current += 1; activeRequest.current = null; focusAfterRequest.current = null } }, [cwd, dataRoot, repository])
-        React.useEffect(() => { cancelRequest(); setError('') }, [value])
+        React.useEffect(() => {
+          const crumbs = directoryLocation.current
+          if (open && crumbs) crumbs.scrollLeft = crumbs.scrollWidth
+        }, [open, here])
+        React.useEffect(() => {
+          cancelRequest()
+          pendingPreview.current = null
+          setTree(null); setOpen(false); setError(''); setFilesOpen(false)
+          return () => {
+            sequence.current++
+            activeRequest.current = null
+            if (debounce.current) clearTimeout(debounce.current)
+          }
+        }, [cwd, dataRoot, repository])
+        // Wait for the new range to reach the form before previewing it. The
+        // parent's receipt is keyed by repository AND the committed range.
+        React.useEffect(() => {
+          cancelRequest()
+          setError(''); setFilesOpen(false)
+          const confirmed = pendingPreview.current
+          pendingPreview.current = null
+          if (confirmed && confirmed === value && valid) void request({})
+        }, [value])
         React.useEffect(() => {
           if (busy || !focusAfterRequest.current) return
-          const saved = focusAfterRequest.current
+          const origin = focusAfterRequest.current
           focusAfterRequest.current = null
-          const doc = saved.element?.ownerDocument
-          if (saved.token !== sequence.current || !doc || (doc.activeElement !== doc.body && doc.activeElement !== saved.element)) return
-          const valid = element => element?.isConnected && !element.disabled && element.getClientRects?.().length
-          const target = valid(saved.element) ? saved.element : saved.treeQuery ? directoryLocation.current : previewTrigger.current
-          if (valid(target)) target.focus?.({ preventScroll: true })
+          const doc = origin.element?.ownerDocument
+          if (origin.token !== sequence.current || !doc || (doc.activeElement !== doc.body && doc.activeElement !== origin.element)) return
+          const usable = element => element?.isConnected && !element.disabled && element.getClientRects?.().length
+          const target = usable(origin.element) ? origin.element : origin.treeQuery ? directoryLocation.current : previewTrigger.current
+          if (usable(target)) target.focus?.({ preventScroll: true })
         }, [busy, tree, preview, error])
+
         async function request(input, treeQuery = false) {
           if (activeRequest.current !== null) return
-          if (!treeQuery && (!scope.length || !scope.every(isSubdirectoryPath))) { onPreview?.(null); setError('请选择真实存在的非根下级目录'); return }
+          if (!treeQuery && !valid) { onPreview?.(null); setError('请选择真实存在的非根下级目录'); return }
           const token = ++sequence.current
           activeRequest.current = token
           focusAfterRequest.current = { token, treeQuery, element: typeof document === 'undefined' ? null : document.activeElement }
           if (!treeQuery && !input.preview_id) onPreview(null)
-          setBusy(true); setError('')
+          const report = treeQuery ? setTreeError : setError
+          setBusy(true); report('')
           try {
             const query = new URLSearchParams({ cwd, ...(dataRoot ? { data_root: dataRoot } : {}), ...(treeQuery ? { view: 'tree', repository, ...input } : {}) })
-            const response = await fetch(`/api/pangea-companion/repositories?${query}`, { cache: 'no-store', ...(treeQuery ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'preview-scope', cwd, data_root: dataRoot, repository, source_scope: scope, ...input }) }) })
+            const options = treeQuery ? {} : {
+              method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ action: 'preview-scope', cwd, data_root: dataRoot, repository, source_scope: saved, ...input }),
+            }
+            const response = await fetch(`/api/pangea-companion/repositories?${query}`, { cache: 'no-store', ...options })
             const result = await response.json()
             if (!response.ok || result.status !== 'ok') throw new Error(result.error || `HTTP ${response.status}`)
             if (sequence.current !== token) return
             if (treeQuery) setTree(result)
             else onPreview(result)
-          } catch (reason) { if (sequence.current === token) setError(reason.message) }
-          finally { if (activeRequest.current === token) activeRequest.current = null; if (sequence.current === token) setBusy(false) }
+          } catch (reason) {
+            if (sequence.current === token) report(reason.message)
+          } finally {
+            if (activeRequest.current === token) activeRequest.current = null
+            if (sequence.current === token) setBusy(false)
+          }
         }
-        const toggle = path => isSubdirectoryPath(path) && setDraft(scope.includes(path) ? scope.filter(item => item !== path).join('\n') : [...scope.filter(item => item !== '.'), path].join('\n'))
-        const needsDirectory = Boolean(repository) && (!scope.length || !scope.every(isSubdirectoryPath))
-        const needsPreview = !selectionOnly && Boolean(repository) && !needsDirectory && !preview
-        return h('section', { className: 'pangea-scope-picker', 'aria-label': '源码范围选择与预览' },
-          h('div', { className: 'pangea-page-actions pangea-scope-toolbar' },
-            h('button', { type: 'button', className: `btn${needsDirectory ? ' is-next-action' : ''}`, ref: trigger, disabled: !repository, 'aria-disabled': busy, onClick: () => { if (activeRequest.current !== null) return; setDraft(value || ''); setOpen(true); void request({ path: '.' }, true) } }, renderIcon('FolderOpen'), '选择下级目录'),
-            !selectionOnly && h('button', { type: 'button', className: `btn${needsPreview ? ' is-next-action' : ''}`, ref: previewTrigger, 'aria-busy': busy, 'aria-disabled': busy, disabled: !repository || !scope.length || !scope.every(isSubdirectoryPath), onClick: () => { void request({}) } }, renderIcon(busy ? 'LoaderCircle' : 'Search'), busy ? '正在读取范围…' : '预览起始文件')),
-          error ? h('p', { role: 'alert', className: 'notice danger pangea-scope-feedback' }, `范围预览失败：${error}`) : null,
-          selectionOnly ? null : preview ? h('div', { className: 'pangea-scope-preview', role: 'status' },
-            h('div', { className: 'pangea-scope-preview-summary' }, renderIcon('Files'), h('strong', null, `起始范围 · 命中 ${preview.matched_file_count} 个源码文件`)),
-            preview.matched_file_count === 0 ? h('p', { className: 'notice warn pangea-scope-feedback' }, '没有匹配源码，请调整范围后重试。') : null,
-            h('details', null, h('summary', null, '查看命中文件清单'), h('ul', { className: 'pangea-scope-path-list' }, preview.files.map(item => h('li', { key: item.relative_path }, h('code', null, item.relative_path)))),
-              h('div', { className: 'pangea-page-actions pangea-scope-pagination' }, h('button', { type: 'button', className: 'btn', 'aria-disabled': busy, disabled: Number(preview.next_cursor) <= 50, onClick: () => { void request({ preview_id: preview.preview_id, cursor: Math.max(0, Number(preview.next_cursor) - 100) }) } }, '上一页'),
-                h('span', null, `共 ${preview.matched_file_count} 个文件`), h('button', { type: 'button', className: 'btn', 'aria-disabled': busy, disabled: !preview.has_more, onClick: () => { void request({ preview_id: preview.preview_id, cursor: preview.next_cursor }) } }, '下一页'))))
-            : h('p', { className: 'b05-subtle' }, '预览仅显示起始范围文件，不代表全部可调查源码；范围变化后需要重新预览。'),
-          open ? h('div', { className: 'pangea-info-overlay' }, h('section', { className: 'pangea-ui pangea-info-drawer pangea-scope-drawer', ref: root, role: 'dialog', 'aria-modal': true, 'aria-label': '选择源码范围', tabIndex: -1 }, h('div', { className: 'pangea-page-actions pangea-scope-drawer-head' }, h('h2', null, '选择源码范围'), h('button', { type: 'button', className: 'btn ghost', onClick: close }, '取消'), h('button', { type: 'button', className: 'btn primary', disabled: busy || !scope.every(isSubdirectoryPath), onClick: () => { if (busy || !scope.every(isSubdirectoryPath)) return; cancelRequest(); if (draft !== value) { onPreview?.(null); onChange(draft ?? '') }; setOpen(false) } }, scope.length ? '完成选择' : '清空选择')),
-          h('div', { 'aria-label': '当前已选范围' }, h('strong', null, '当前已选范围'), scope.length ? h('ul', { className: 'pangea-scope-path-list' }, scope.map(path => h('li', { key: path }, h('code', null, path), h('button', { type: 'button', className: 'btn ghost', 'aria-label': `移除已选范围 ${path}`, onClick: () => setDraft(scope.filter(item => item !== path).join('\n')) }, '移除')))) : h('p', { className: 'b05-subtle' }, '尚未选择目录；空范围不能开始分析。')),
-          h('div', { className: 'pangea-scope-path-bar' }, h('code', { ref: directoryLocation, tabIndex: -1, 'aria-label': '当前目录' }, tree?.path || '.'), h('button', { type: 'button', className: 'btn ghost', 'aria-disabled': busy, disabled: !tree || tree.path === '.', onClick: () => { void request({ path: tree.path.split('/').slice(0, -1).join('/') || '.' }, true) } }, renderIcon('ArrowLeft'), '上一级')),
-          h('ul', { className: 'pangea-scope-tree' }, (tree?.entries || []).map(item => h('li', { key: item.path, className: 'pangea-scope-tree-row' }, h('label', { className: 'pangea-scope-tree-name' }, h('input', { type: 'checkbox', checked: scope.includes(item.path), disabled: !item.selectable || item.kind !== 'directory' || item.path === '.', onChange: () => toggle(item.path) }), renderIcon(item.kind === 'directory' ? 'FolderOpen' : 'FileText'), h('span', null, item.name)), item.kind === 'directory' ? h('button', { type: 'button', className: 'btn ghost', 'aria-disabled': busy, disabled: !item.selectable, onClick: () => { void request({ path: item.path }, true) } }, '打开') : null))),
-          busy ? h('p', { className: 'pangea-scope-feedback small muted', role: 'status' }, '正在读取目录…') : tree && !tree.entries?.length ? h('p', { className: 'pangea-scope-feedback small muted', role: 'status' }, '当前目录没有可显示的目录项。') : null,
-          tree ? h('div', { className: 'pangea-page-actions pangea-scope-pagination' }, h('button', { type: 'button', className: 'btn', 'aria-disabled': busy, disabled: !tree.cursor, onClick: () => { void request({ path: tree.path, cursor: Math.max(0, tree.cursor - 100) }, true) } }, '上一页目录项'),
-            tree.has_more ? h('button', { type: 'button', className: 'btn', 'aria-disabled': busy, onClick: () => { void request({ path: tree.path, cursor: tree.next_cursor }, true) } }, '下一页目录项') : null) : null,
-          error ? h('p', { role: 'alert', className: 'notice danger pangea-scope-feedback' }, error) : null)) : null)
+
+        function browse(path, search = '', cursor = 0, delay = 0) {
+          cancelRequest()
+          setFilter(search)
+          setTreeError('')
+          setTree({ path, cursor, entries: [] })
+          const read = () => {
+            debounce.current = null
+            void request({ path, cursor, ...(search.trim() ? { filter: search.trim() } : {}) }, true)
+          }
+          if (delay) { setBusy(true); debounce.current = setTimeout(read, delay) }
+          else read()
+        }
+        function start() {
+          if (busy || !repository) return
+          setDraft(value || '')
+          setShowSelection(false)
+          setOpen(true)
+          browse('.')
+        }
+        const remove = path => setDraft(scope.filter(item => item !== path).join('\n'))
+        const toggle = path => {
+          if (!isSubdirectoryPath(path)) return
+          if (scope.includes(path)) remove(path)
+          else setDraft([...scope.filter(item => item !== '.'), path].join('\n'))
+        }
+        const blocked = busy || !scope.every(isSubdirectoryPath) || (!scope.length && !saved.length)
+        function commit() {
+          if (blocked) return
+          close()
+          const next = scope.join('\n')
+          if (next !== (value || '')) {
+            onPreview?.(null)
+            if (!selectionOnly) pendingPreview.current = next
+            onChange(next)
+          } else if (!selectionOnly && valid && !preview?.matched_file_count) {
+            void request({})
+          }
+        }
+
+        const button = (label, onClick, className, props = {}) =>
+          h('button', { type: 'button', className, onClick, ...props }, label)
+        const folder = () => h('span', { className: 'scope-folder', 'aria-hidden': true })
+        const navigation = () => h('div', { className: 'scope-browser-bar' },
+          button(icon('ArrowLeft'), () => browse(parent), 'scope-icon', { 'aria-label': '上一级', disabled: here === '.', title: '上一级' }),
+          h('nav', { className: 'scope-crumbs', ref: directoryLocation, tabIndex: -1, 'aria-label': '当前目录' },
+            button([h('span', { key: 'icon' }, icon('FolderGit2')), repository], () => browse('.'), '', { title: repository, 'aria-current': here === '.' ? 'location' : undefined }),
+            segments.map((name, i) => {
+              const path = segments.slice(0, i + 1).join('/')
+              return h('span', { key: path }, icon('ChevronRight'), button(name, () => browse(path), '', { title: path, 'aria-current': path === here ? 'location' : undefined }))
+            })),
+          h('label', { className: 'scope-search' }, icon('Search'), h('input', {
+            type: 'search', 'aria-label': '筛选当前目录', placeholder: '筛选当前目录', value: filter,
+            onChange: e => browse(here, e.target.value, 0, 160),
+            onKeyDown: e => { if (e.key === 'Enter') { e.preventDefault(); browse(here, filter) } },
+          })))
+        const directoryRow = item => {
+          const dir = item.kind === 'directory'
+          const enabled = dir && item.selectable && isSubdirectoryPath(item.path)
+          const selected = scope.includes(item.path)
+          return h('li', { key: item.path, className: 'pangea-scope-tree-row', 'data-picked': selected, 'data-kind': item.kind },
+            dir ? h('input', { type: 'checkbox', 'aria-label': `选择 ${item.name}`, checked: selected, disabled: !enabled,
+              onChange: () => { if (enabled) toggle(item.path) } }) : null,
+            dir ? button(h(React.Fragment, null, folder(), h('span', { className: 'scope-name' }, item.name), icon('ChevronRight')),
+              () => browse(item.path), 'scope-enter', { disabled: !enabled, title: enabled ? item.path : '此目录不可用', 'aria-label': `打开 ${item.name}` })
+              : h('span', { className: 'scope-file', title: item.path }, icon('FileText'), h('span', { className: 'scope-name' }, item.name)))
+        }
+        const browser = () => h('section', { className: 'scope-browser', 'aria-label': '浏览仓库目录' },
+          navigation(),
+          h('ul', { className: 'scope-entries', key: JSON.stringify([here, filter, tree?.cursor]), 'aria-busy': busy },
+            (tree?.entries || []).map(directoryRow)),
+          busy ? h('p', { className: 'scope-placeholder', role: 'status' }, '正在读取目录…')
+            : treeError ? h('div', { role: 'alert', className: 'scope-placeholder' }, treeError, button('重试', () => browse(here, filter, tree?.cursor), 'btn'))
+            : !tree?.entries?.length && h('p', { className: 'scope-placeholder', role: 'status' }, filter ? '当前目录没有匹配项' : '当前目录为空'),
+          tree && (tree.cursor > 0 || tree.has_more) ? h('div', { className: 'scope-pager' },
+            button('上一页', () => browse(here, filter, Math.max(0, tree.cursor - 100)), 'btn', { disabled: !tree.cursor || busy }),
+            h('span', null, `${tree.cursor + 1}–${tree.next_cursor} / ${tree.total_entries}`),
+            button('下一页', () => browse(here, filter, tree.next_cursor), 'btn', { disabled: !tree.has_more || busy })) : null)
+        const chosen = () => h('aside', { className: 'scope-selected', 'aria-label': '当前已选范围' },
+          h('div', { className: 'scope-browser-bar' }, h('strong', null, '已选目录'), h('span', { className: 'studio-count', 'aria-live': 'polite' }, scope.length),
+            scope.length > 0 && button('清空', () => setDraft(''), 'link')),
+          scope.length ? h('ul', null, scope.map(path => h('li', { key: path }, folder(),
+            h('div', null, h('strong', null, path.split('/').at(-1)), h('code', null, path)),
+            button(icon('X'), () => remove(path), 'scope-icon', { 'aria-label': `移除已选范围 ${path}`, title: '移除' }))))
+            : h('p', { className: 'scope-empty' }, '勾选的目录会显示在这里'))
+        const picker = () => h('dialog', { className: 'pangea-ui scope-dialog', ref: root, role: 'dialog', 'aria-modal': true, 'aria-label': title,
+          onCancel: e => { e.preventDefault(); close() } },
+          h('header', null, icon('FolderOpen'), h('div', null, h('h2', null, title),
+            h('p', null, selectionOnly ? '仅用于编写操作说明，不会运行工具。' : '勾选下级目录，确认后预览命中的源码文件。')),
+            button(icon('X'), close, 'scope-icon', { 'aria-label': '关闭' })),
+          h('div', { className: 'scope-switch', role: 'group', 'aria-label': '目录视图' },
+            button('浏览', () => setShowSelection(false), '', { 'aria-pressed': !showSelection }),
+            button(`已选（${scope.length}）`, () => setShowSelection(true), '', { 'aria-pressed': showSelection })),
+          h('div', { className: 'scope-panes', 'data-show-selected': showSelection }, browser(), chosen()),
+          h('footer', null, h('span', null, icon('Info'), '文件仅供查看'),
+            button('取消', close, 'btn'),
+            button(!scope.length && saved.length ? '清空选择' : selectionOnly ? '完成选择' : '确认并预览', commit, 'btn primary', { disabled: blocked })))
+
+        const ready = preview?.matched_file_count > 0
+        const pathText = saved.slice(0, 2).join('   ·   ') + (saved.length > 2 ? `   等 ${saved.length} 项` : '')
+        const summary = h('div', { className: 'scope-summary' }, folder(),
+          h('div', { className: 'scope-summary-text' },
+            h('div', { role: 'status' }, h('strong', null, saved.length ? `${saved.length} 个目录` : '选择起始目录'),
+              ready && h('span', null, icon('CircleCheck'), `命中 ${preview.matched_file_count} 个源码文件`)),
+            saved.length ? h('code', { title: saved.join('\n') }, pathText)
+              : h('p', null, '从主仓的下级目录开始，可按需追查相关实现。')),
+          h('div', { className: 'scope-actions' },
+            valid && !selectionOnly && button(ready ? '查看文件' : busy && !open ? '正在读取范围…' : '预览起始文件',
+              () => { if (ready) setFilesOpen(!filesOpen); else void request({}) },
+              ready ? 'link' : 'btn', { ref: previewTrigger, disabled: !valid, 'aria-busy': busy && !open, 'aria-disabled': busy, 'aria-expanded': ready ? filesOpen : undefined }),
+            button(saved.length ? '更改目录' : '选择下级目录', start, 'btn', { ref: trigger, disabled: !repository, 'aria-disabled': busy })))
+        return h('section', { className: 'pangea-scope-picker', 'aria-label': selectionOnly ? '工具参考目录' : '源码范围选择与预览' },
+          selectionOnly ? button('选择下级目录', start, 'btn', { ref: trigger, disabled: !repository }) : summary,
+          !open && error ? h('p', { role: 'alert', className: 'notice danger' }, `范围预览失败：${error}`) : null,
+          !selectionOnly && preview?.matched_file_count === 0 && h('p', { className: 'notice warn', role: 'status' }, '没有匹配源码，请调整范围后重试。'),
+          ready && filesOpen && h('div', { className: 'scope-files' },
+            h('ul', { className: 'pangea-scope-path-list', key: preview.next_cursor }, preview.files.map(item => h('li', { key: item.relative_path }, h('code', null, item.relative_path)))),
+            h('div', { className: 'scope-pager' },
+              button('上一页', () => void request({ preview_id: preview.preview_id, cursor: Math.max(0, Number(preview.next_cursor) - 100) }), 'btn',
+                { 'aria-disabled': busy, disabled: Number(preview.next_cursor) <= 50 }),
+              button(busy ? '正在读取范围…' : '重新预览', () => void request({}), 'link', { 'aria-disabled': busy }),
+              button('下一页', () => void request({ preview_id: preview.preview_id, cursor: preview.next_cursor }), 'btn', { 'aria-disabled': busy, disabled: !preview.has_more }))),
+          open ? picker() : null)
       }
     }
 
@@ -1209,7 +1568,7 @@ window.__ModuleLoader__.load({
 
     function createRepositorySettings(React) {
       const h = React.createElement
-      return function RepositorySettings({ cwd, dataRoot, repositories = [], defaultOpen = false, onSaved }) {
+      return function RepositorySettings({ cwd, dataRoot, repositories = [], defaultOpen = false, modal = false, onSaved }) {
         const [open, setOpen] = React.useState(defaultOpen), [items, setItems] = React.useState([])
         const [selected, setSelected] = React.useState(''), [mode, setMode] = React.useState('local')
         const [form, setForm] = React.useState({}), [busy, setBusy] = React.useState(false), [message, setMessage] = React.useState('')
@@ -1217,12 +1576,23 @@ window.__ModuleLoader__.load({
         const [branches, setBranches] = React.useState(null)
         const [branchError, setBranchError] = React.useState('')
         const [refresh, setRefresh] = React.useState(0)
+        const dialog = React.useRef(null)
+        React.useEffect(() => {
+          if (!modal || !open) return
+          const root = dialog.current
+          root?.showModal?.()
+          return () => root?.close?.()
+        }, [modal, open])
+        const close = () => {
+          dialog.current?.close?.()
+          setOpen(false)
+        }
         React.useEffect(() => { if (defaultOpen) setOpen(true) }, [defaultOpen])
         const request = body => repositoryRequest(cwd, dataRoot, body)
         const lastRefresh = React.useRef(0)
         const choose = (id, list = items) => {
           const settings = list.find(item => item.repository_id === id)?.settings || {}
-          setSelected(id)
+          setSelected(id); setMessage(''); setIsError(false)
           setForm({
             pipeline_url: settings.pipeline_url || '',
             git_path: settings.git_path || '',
@@ -1248,8 +1618,11 @@ window.__ModuleLoader__.load({
           }).catch(error => { if (live) { setIsError(true); setMessage(error.message) } })
           return () => { live = false }
         }, [open, cwd, dataRoot])
+        const currentRepo = items.find(item => item.repository_id === selected)
+        const needsGitLink = Boolean(currentRepo && currentRepo.source?.kind !== 'git' && !currentRepo.settings?.git_path)
+        const canReadBranches = Boolean(currentRepo && mode === 'local' && (!needsGitLink || form.git_path?.trim()))
         React.useEffect(() => {
-          if (!open || !selected || mode === 'remote') { setBranches(null); setBranchError(''); return }
+          if (!open || !selected || !canReadBranches) { setBranches(null); setBranchError(''); return }
           let live = true
           setBranches(null); setBranchError('')
           const liveRefresh = refresh !== lastRefresh.current
@@ -1261,7 +1634,7 @@ window.__ModuleLoader__.load({
               setBranchError(value.source_error || value.remote_error || '')
             }).catch(error => { if (live) setBranchError(error.message) })
           return () => { live = false }
-        }, [open, selected, form.git_path, form.remote, mode, refresh])
+        }, [open, selected, form.git_path, form.remote, canReadBranches, refresh])
         const select = (label, key, options) => h('label', { className: 'pangea-repo-field' }, h('span', null, label),
           h('select', { 'aria-label': label, value: form[key] || '', disabled: busy || !branches, onChange: event => setForm({ ...form, [key]: event.target.value,
             ...(key === 'remote' ? { remote_branch: '' } : key === 'personal_branch' ? { remote_branch: event.target.value } : {}) }) },
@@ -1314,8 +1687,6 @@ window.__ModuleLoader__.load({
             await request(payload); const refreshed = await request(); setItems(refreshed.repositories); choose(selected, refreshed.repositories); await onSaved?.(); setMessage('已保存；后续打桩任务使用此配置，原分析源码保持不变。')
           } catch (error) { setIsError(true); setMessage(error.message) } finally { setBusy(false) }
         }
-        const currentRepo = items.find(item => item.repository_id === selected)
-        const needsGitLink = Boolean(currentRepo && currentRepo.source?.kind !== 'git' && !currentRepo.settings?.git_path)
         return h('section', { className: 'pangea-repo-settings' },
           h('style', null, `
             .pangea-repo-settings { border: 1px solid var(--pangea-line, #e2e6ec); border-radius: 8px; background: #fff; padding: 12px 14px; margin: 10px 0; }
@@ -1323,20 +1694,46 @@ window.__ModuleLoader__.load({
             .pangea-repo-toggle::after { content: "▾"; color: var(--pangea-muted, #5e6773); font-size: 12px; transition: transform .15s ease; }
             .pangea-repo-toggle[aria-expanded="true"]::after { transform: rotate(180deg); }
             .pangea-repo-body { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--pangea-line, #e2e6ec); display: grid; gap: 12px; }
-            .pangea-repo-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; }
-            .pangea-repo-field { display: grid; gap: 5px; font-size: 12px; font-weight: 600; color: var(--pangea-ink, #1d232a); margin: 0; }
+            .pangea-repo-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 193px), 1fr)); gap: 16px; }
+            .pangea-repo-field { display: grid; gap: 5px; min-width:0; font-size: 14px; font-weight: 550; color: var(--pangea-ink, #1d232a); margin: 0; }
             .pangea-repo-field input, .pangea-repo-field select { width: 100%; min-height: 36px; box-sizing: border-box; padding: 6px 10px; border: 1px solid #d5dbe3; border-radius: 6px; background: #fff; color: var(--pangea-ink, #1d232a); font: 400 13px/1.5 inherit; }
             .pangea-repo-input-row { display: flex; gap: 8px; align-items: center; }
             .pangea-repo-input-row input { flex: 1; min-width: 0; }
             .pangea-repo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-            .pangea-repo-status { margin: 0; padding: 8px 12px; border-radius: 6px; background: var(--pangea-subtle, #f1f3f6); color: var(--pangea-muted, #5e6773); font-size: 12px; line-height: 1.6; }
+            .pangea-repo-status { margin: 0; padding: 11px 15px; border-radius: 10px; background: var(--pangea-blue-soft, #ebf3ff); color: #3f587c; font-size: 14px; overflow-wrap:anywhere; line-height: 1.6; }
             .pangea-repo-status.is-error { background: #fbefef; color: #b62836; }
             .pangea-repo-status.is-ok { background: #eaf5ee; color: #20765a; }
             .pangea-repo-subdetails { border-top: 1px solid var(--pangea-line, #e2e6ec); padding-top: 10px; }
-            .pangea-repo-subdetails > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--pangea-ink, #1d232a); padding: 4px 0; }
+            .pangea-repo-subdetails > summary { cursor: pointer; font-size: 15px; font-weight: 590; color: var(--pangea-ink, #1d232a); padding: 4px 0; }
+            .pangea-repo-toggle[aria-haspopup=dialog]::after { content:"↗"; transform:none }
+            .pangea-repo-branches { display:grid; gap:14px; margin-top:12px }
+            .pangea-repo-body .pangea-repo-field :is(input,select) { height:40px; min-width:0; border-radius:9px; font-size:14px; color:var(--pangea-ink); background:white }
+            .pangea-repo-body footer.pangea-repo-actions { justify-content:space-between; padding-block:15px 0; border-top:1px solid var(--pangea-line) }
+            .pangea-repo-body footer.pangea-repo-actions p { flex:1 1 260px }
+            dialog.pangea-repo-body.pangea-repo-window {
+              margin:auto; padding:0 clamp(16px,2.2vw,28px); gap:16px; inset:0; position:fixed;
+              width:min(924px,92vw); max-height:87vh; overflow:auto; overscroll-behavior:contain; text-align:left;
+              background:white; color:var(--pangea-ink); border:1px solid var(--pangea-hairline); border-radius:20px;
+              box-shadow:var(--pangea-dialog-shadow); grid-template-columns:minmax(0,1fr)
+            }
+            dialog.pangea-repo-window:not([open]) { display:none }
+            .pangea-repo-window::backdrop { background:var(--pangea-veil); backdrop-filter:blur(4px) }
+            .pangea-repo-window > header,.pangea-repo-window > footer.pangea-repo-actions {
+              display:flex; align-items:center; justify-content:space-between; gap:12px;
+              padding:17px 0; position:sticky; background:white; z-index:1
+            }
+            .pangea-repo-window > header { top:0; border-bottom:1px solid var(--pangea-line) }
+            .pangea-repo-window > header h2 { font-size:21px; margin:0 }
+            .pangea-repo-window > footer { bottom:0 }
+            .pangea-repo-window :is(input,select,summary,button) { scroll-margin-block:90px }
           `),
-          h('button', { type: 'button', className: 'pangea-repo-toggle', 'aria-expanded': open, onClick: () => setOpen(!open) }, '代码仓库与构建'),
-          open ? h('div', { className: 'pangea-repo-body' },
+          h('button', { type: 'button', className: 'pangea-repo-toggle', 'aria-expanded': open, 'aria-haspopup': modal ? 'dialog' : undefined, onClick: () => setOpen(!open) }, '代码仓库与构建'),
+          open ? h(modal ? 'dialog' : 'div', modal ? {
+            ref: dialog, className: 'pangea-ui pangea-repo-body pangea-repo-window',
+            'aria-labelledby': 'repo-settings-title', onCancel: event => { event.preventDefault(); close() },
+          } : { className: 'pangea-repo-body' },
+            modal && h('header', null, h('h2', { id: 'repo-settings-title' }, '代码仓库与构建'),
+              h('button', { type: 'button', className: 'btn ghost', onClick: close, 'aria-label': '关闭仓库配置' }, '关闭')),
             h('div', { className: 'pangea-repo-grid' },
               h('label', { className: 'pangea-repo-field' }, h('span', null, '配置仓库'),
                 h('select', { 'aria-label': '配置仓库', value: selected, disabled: busy, onChange: event => choose(event.target.value) },
@@ -1344,24 +1741,6 @@ window.__ModuleLoader__.load({
               field('项目构建流水线 URL', 'pipeline_url')),
             h('p', { className: 'pangea-repo-status' }, sourceLabel(currentRepo?.source),
               currentRepo?.settings?.git_path ? ` · 已关联打桩仓库：${currentRepo.settings.git_path}` : ''),
-            h('div', { className: 'pangea-repo-grid' },
-              select('个人开发分支', 'personal_branch', branches?.local || []),
-              select('推送远端', 'remote', branches?.remotes || []),
-              select('远端目标分支', 'remote_branch', branches?.remote_branches || []),
-              select('同步来源分支', 'sync_branch', (branches?.source_branches || branches?.remote_branches || [])
-                .filter(item => item.name !== form.remote_branch && item.name !== form.personal_branch))),
-            h('label', { className: 'pangea-repo-actions', style: { fontSize: 13 } },
-              h('input', { type: 'checkbox', 'aria-label': '打桩前自动同步', checked: form.auto_sync !== false, disabled: busy,
-                onChange: event => setForm({ ...form, auto_sync: event.target.checked }) }),
-              '打桩前自动同步',
-              h('span', { style: { color: '#5e6773', fontSize: 12 } }, form.auto_sync === false
-                ? '请在代码打桩中手动同步。分支更新后需再次同步。'
-                : '生成、出包和恢复时均检查来源分支及个人分支的最新提交。')),
-            h('div', { className: 'pangea-repo-actions' },
-              h('button', { type: 'button', className: 'btn', disabled: busy || !selected || mode === 'remote', onClick: () => setRefresh(value => value + 1) }, '刷新远端分支'),
-              h('button', { type: 'button', className: 'btn', disabled: busy || mode === 'remote' || !form.remote_branch || !branches || branches.local.some(item => item.name === form.remote_branch), onClick: createBranch }, '创建本地跟踪分支'),
-              h('span', { role: 'status', style: { fontSize: 12, color: branchError ? '#b62836' : '#5e6773' } }, branchError || (branches?.live ? '已读取同步来源与推送端分支' : '远端分支为本地缓存，可刷新查询服务器'))),
-            h('p', { style: { margin: 0, fontSize: 12, color: '#5e6773' } }, '在独立副本中将来源分支合入个人分支。仅出包或恢复时推送到远端目标分支，分析目录保持不变。'),
             h('details', { className: 'pangea-repo-subdetails', open: needsGitLink || undefined },
               h('summary', null, '关联或更换打桩 Git 仓库'),
               h('p', { style: { margin: '6px 0 10px', fontSize: 12, color: '#5e6773' } }, '选择与分析源码对应的 Git 仓库。关联后保留原分析目录；打桩前展示源码差异。'),
@@ -1370,6 +1749,27 @@ window.__ModuleLoader__.load({
                   h('select', { 'aria-label': '关联方式', value: mode, disabled: busy, onChange: event => setMode(event.target.value) }, h('option', { value: 'local' }, '已有本地 Git 仓库'), h('option', { value: 'remote' }, '克隆 Git 仓库地址'))),
                 mode === 'local' ? field('关联 Git 仓库目录', 'git_path', true) : field('关联 Git 仓库地址', 'git_url'),
                 field('关联分支、标签或提交', 'base_ref'))),
+            h('details', { className: 'pangea-repo-subdetails', open: !needsGitLink || Boolean(form.git_path) || undefined },
+              h('summary', null, '分支与同步'),
+              h('div', { className: 'pangea-repo-branches' },
+                h('div', { className: 'pangea-repo-grid' },
+                  select('个人开发分支', 'personal_branch', branches?.local || []),
+                  select('推送远端', 'remote', branches?.remotes || []),
+                  select('远端目标分支', 'remote_branch', branches?.remote_branches || []),
+                  select('同步来源分支', 'sync_branch', (branches?.source_branches || branches?.remote_branches || [])
+                    .filter(item => item.name !== form.remote_branch && item.name !== form.personal_branch))),
+                h('label', { className: 'pangea-repo-actions', style: { fontSize: 13 } },
+                  h('input', { type: 'checkbox', 'aria-label': '打桩前自动同步', checked: form.auto_sync !== false, disabled: busy,
+                    onChange: event => setForm({ ...form, auto_sync: event.target.checked }) }),
+                  '打桩前自动同步',
+                  h('span', { style: { color: '#5e6773', fontSize: 12 } }, form.auto_sync === false
+                    ? '请在代码打桩中手动同步。分支更新后需再次同步。'
+                    : '生成、出包和恢复时均检查来源分支及个人分支的最新提交。')),
+                h('div', { className: 'pangea-repo-actions' },
+                  h('button', { type: 'button', className: 'btn', disabled: busy || !canReadBranches, onClick: () => setRefresh(value => value + 1) }, '刷新远端分支'),
+                  h('button', { type: 'button', className: 'btn', disabled: busy || mode === 'remote' || !form.remote_branch || !branches || branches.local.some(item => item.name === form.remote_branch), onClick: createBranch }, '创建本地跟踪分支'),
+                  h('span', { role: 'status', style: { fontSize: 12, color: branchError ? '#b62836' : '#5e6773' } }, branchError || (!canReadBranches ? '关联 Git 仓库后可选择分支' : branches?.live ? '已读取同步来源与推送端分支' : '远端分支为本地缓存，可刷新查询服务器'))),
+                h('p', { style: { margin: 0, fontSize: 12, color: '#5e6773' } }, '在独立副本中将来源分支合入个人分支。仅出包或恢复时推送到远端目标分支，分析目录保持不变。'))),
             h('details', { className: 'pangea-repo-subdetails' },
               h('summary', null, '修复性重新导入'),
               h('p', { style: { margin: '6px 0 10px', fontSize: 12, color: '#5e6773' } }, '从来源仓库重新克隆并验证，成功后替换分析源码；保留旧目录和仓库配置。存在未提交或本地独有提交时停止。'),
@@ -1379,7 +1779,7 @@ window.__ModuleLoader__.load({
               h('div', { style: { marginTop: 8, display: 'grid', gap: 8 } },
                 field('LFS 文件范围', 'lfs_include'),
                 h('div', null, h('button', { type: 'button', className: 'btn', disabled: busy || !selected || !form.lfs_include, onClick: pullLfs }, '下载所选 LFS 文件')))),
-            h('div', { className: 'pangea-repo-actions', style: { paddingTop: 8, borderTop: '1px solid var(--pangea-line, #e2e6ec)', justifyContent: 'space-between' } },
+            h('footer', { className: 'pangea-repo-actions' },
               message ? h('p', { role: 'status', className: `pangea-repo-status ${isError ? 'is-error' : 'is-ok'}` }, message) : h('span', null),
               h('button', { type: 'button', className: 'btn primary', disabled: busy || !selected, onClick: save }, busy ? '正在保存仓库配置…' : '保存仓库与构建配置'))) : null)
       }
@@ -4323,8 +4723,9 @@ window.__ModuleLoader__.load({
     // only to these two workspaces, including when mounted beside the analysis UI.
     const deskCss = `
       .vd-workspace {
-        --vd-ink:#162338; --vd-muted:#596a81; --vd-line:#e4eaf2; --vd-blue:#1358cc;
-        --vd-wash:#f4f7fb; --vd-width:clamp(296px,28cqw,362px); --vd-page-width:1680px;
+        --vd-ink:var(--pangea-ink,#101725); --vd-muted:var(--pangea-muted,#53617b);
+        --vd-line:var(--pangea-line,#dce2ed); --vd-blue:var(--pangea-link,#075fd4);
+        --vd-wash:var(--pangea-canvas,#f2f4f9); --vd-width:clamp(296px,28cqw,362px); --vd-page-width:1680px;
         --vd-pad:clamp(22px,3.4cqw,46px); --vd-gutter:clamp(20px,2.4cqw,32px);
         --vd-shadow:0 1px 2px #26467409,0 8px 26px #2b4f8010;
         font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
@@ -4548,18 +4949,55 @@ window.__ModuleLoader__.load({
         .vd-workspace .vd-tools { margin-left:0 }
       }
       .vd-workspace:is(.ed-shell,.lv-environments) {
-        --vd-blue:#12645e; --vd-wash:#f6f7f5; --vd-ink:#192d2e; --vd-muted:#586869; --vd-line:#dde3e0;
-        --ed-green:#116963; --ed-quiet:#637270; --ed-pick:#eaf3f0; --ed-bad:#b24032;
+        --ed-accent:var(--vd-blue); --ed-quiet:var(--vd-muted); --ed-pick:var(--pangea-blue-soft,#e9f2ff);
+        --ed-bad:var(--pangea-red,#b24032);
         --ed-mono:"SFMono-Regular",Menlo,Consolas,"Liberation Mono",monospace;
         background:var(--vd-wash); color:var(--vd-ink)
       }
-      :is(.ed-shell,.lv-environments).vd-workspace .vd-bar { background:#fefefd; border-color:var(--vd-line) }
-      :is(.ed-shell,.lv-environments).vd-workspace .vd-tabs button:is([aria-selected=true],[aria-pressed=true]):after { background:var(--ed-green) }
+      :is(.ed-shell,.lv-environments).vd-workspace .vd-bar { background:var(--vd-wash); border-color:transparent }
+      :is(.ed-shell,.lv-environments).vd-workspace .vd-tabs button:is([aria-selected=true],[aria-pressed=true]):after { background:var(--ed-accent) }
       :is(.ed-shell,.lv-environments).vd-workspace .vd-bar h2 { color:var(--vd-ink) }
       :is(.ed-shell,.lv-environments).vd-workspace .vd-tabs button:not([aria-selected=true],[aria-pressed=true]),:is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-subtle { color:#526361 }
-      :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-create { color:#fff; background:#1d3836; box-shadow:0 1px 3px #0a252324; border-color:transparent; border-radius:9px }
-      :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-create:hover:not(:disabled) { background:#265953; box-shadow:0 3px 9px #133c361f }
-      :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-subtle:hover:not(:disabled) { background:#e9f2ee; color:var(--ed-green) }
+      :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-create { color:#fff; background:var(--pangea-blue,#0868ee); box-shadow:0 1px 3px #0a252324; border-color:transparent; border-radius:9px }
+      :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-create:hover:not(:disabled) { background:var(--pangea-blue-hover,#0759d1); box-shadow:0 3px 9px #133c361f }
+      :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-subtle:hover:not(:disabled) { background:var(--ed-pick); color:var(--ed-accent) }
+
+      /* Execution, verification and network editing keep the same title and view switcher. */
+      :is(.ed-shell,.pangea-lv,.lv-environments,.pangea-injection-page,.pangea-injection-panel).vd-workspace > .vd-bar {
+        min-height:74px; padding:14px clamp(18px,3cqw,42px); gap:10px clamp(16px,2.1cqw,30px);
+        border-bottom:1px solid var(--vd-line); background:var(--vd-wash); box-sizing:border-box
+      }
+      :is(.ed-shell,.pangea-lv,.lv-environments,.pangea-injection-page,.pangea-injection-panel).vd-workspace > .vd-bar h2 { font:650 clamp(21px,2.3cqw,27px)/1.4 var(--pangea-font,system-ui); letter-spacing:-.02em }
+      .vd-workspace .vd-bar .vd-tabs { align-self:center; padding:3px; gap:2px; background:#e3e9f2; border-radius:11px }
+      .vd-workspace .vd-bar .vd-tabs button { min-height:32px; padding:5px 14px; border-radius:8px; white-space:nowrap; line-height:1.4 }
+      .vd-workspace .vd-bar .vd-tabs button:hover:enabled { background:#ffffff69; color:var(--vd-blue) }
+      .vd-workspace .vd-bar .vd-tabs button:is([aria-selected=true],[aria-pressed=true]) {
+        background:#fff; color:var(--vd-ink); box-shadow:0 1px 4px #18295517,0 0 0 1px #1229560b
+      }
+      .vd-workspace .vd-bar .vd-tabs button:after { display:none }
+      .vd-workspace .vd-bar .vd-tools button { border-radius:10px; padding-inline:12px; min-height:37px; font-size:14px }
+      .vd-workspace .vd-bar .vd-tools .vd-subtle { color:var(--vd-muted); border:1px solid var(--vd-line); background:white }
+      .vd-workspace .vd-tools button.vd-create { background:var(--pangea-blue,#0868ee); box-shadow:0 1px 3px #113c7815 }
+      .vd-workspace .vd-tools button.vd-create:not(:disabled):hover { background:var(--pangea-blue-hover,#0759d1) }
+      .vd-workspace .ed-main .ed-tasks { box-shadow:var(--pangea-card-shadow); border-radius:15px }
+      .vd-workspace .ed-main .ed-heading h2 { font-size:19px; letter-spacing:0 }
+      .vd-workspace .ed-main .ed-heading { margin-bottom:13px }
+      .vd-workspace .ed-main .ed-row[data-state=done]:before { background:var(--pangea-success,#218855) }
+      .vd-workspace .ed-main .ed-row[data-state=done] .ed-progress { color:var(--pangea-success,#218855) }
+      .vd-workspace .ed-main .ed-stage[data-state=done] .ed-phase-icon { color:var(--pangea-success,#218855); background:#e6f5ed }
+      .vd-workspace .ed-main .ed-stage[data-state=running] .ed-phase-icon { color:var(--vd-blue); background:var(--ed-pick) }
+      .vd-workspace .ed-main .ed-picker .ed-menu { border-radius:14px; box-shadow:0 10px 42px #0b214321,0 1px 4px #0e254514 }
+      .vd-workspace .ed-main .vc-split > aside,.vd-workspace .ed-main .vc-scroll { border-radius:13px }
+      .vd-workspace .vd-sheet .vd-panel { border-radius:var(--pangea-radius,16px); box-shadow:var(--pangea-card-shadow) }
+      @container (max-width:950px) {
+        :is(.ed-shell,.pangea-lv,.lv-environments,.pangea-injection-page,.pangea-injection-panel).vd-workspace > .vd-bar { padding:12px 17px; min-height:62px; gap:8px 12px }
+        .vd-workspace .vd-bar .vd-tools { gap:6px; flex-wrap:wrap }
+        .vd-workspace .vd-bar .vd-tools button,.vd-workspace .vd-bar .vd-tabs button { font-size:13px; min-height:32px; padding:4px 8px; gap:4px }
+      }
+      @container (max-width:670px) {
+        :is(.ed-shell,.pangea-lv,.lv-environments,.pangea-injection-page,.pangea-injection-panel).vd-workspace > .vd-bar { padding:9px 14px }
+        .vd-workspace .vd-tools { margin-left:0 }
+      }
     `
 
     return { deskIcon, deskArt, useDeskMarker, deskEmpty, deskCss }
@@ -5146,13 +5584,13 @@ window.__ModuleLoader__.load({
      <linearGradient id="top" x2="0.85" y2="1"><stop stop-color="#8ce9ff"/><stop offset=".6" stop-color="#2e91ef"/><stop offset="1" stop-color="#1e63ec"/></linearGradient>
      <linearGradient id="edge"><stop stop-color="#649bff"/><stop offset=".53" stop-color="#a6eaff"/><stop offset=".54" stop-color="#4773dc"/><stop offset="1" stop-color="#70d7ff"/></linearGradient>
      <linearGradient id="page" x2=".96" y2=".25"><stop stop-color="white"/><stop offset=".7" stop-color="#e3f3ff"/><stop offset="1" stop-color="#9ac4fa"/></linearGradient>
-     <radialGradient id="glow"><stop stop-color="#5fdfff" stop-opacity=".9"/><stop offset="1" stop-color="#447cf6" stop-opacity="0"/></radialGradient>
-     <pattern id="grid" width="100" height="44" patternUnits="userSpaceOnUse"><path d="M0 22 50 0l50 22-50 22Z" stroke="#c0f2ff" stroke-width=".6" opacity=".35"/></pattern>
-     <g id="point"><circle r="10" fill="#b8fdff" opacity=".16"/><circle r="4" stroke="#9bfaff" stroke-width="2" fill="#f0ffff"/></g>
+     <radialGradient id="glow"><stop stop-color="#85baff" stop-opacity=".28"/><stop offset="1" stop-color="#447cf6" stop-opacity="0"/></radialGradient>
+     <pattern id="grid" width="100" height="44" patternUnits="userSpaceOnUse"><path d="M0 22 50 0l50 22-50 22Z" stroke="#93bbf4" stroke-width=".6" opacity=".35"/></pattern>
+     <g id="point"><circle r="10" fill="#aed3ff" opacity=".16"/><circle r="4" stroke="#76b4ff" stroke-width="2" fill="#f0ffff"/></g>
     </defs>
     <rect width="510" height="192" fill="url(#grid)"/>
     <ellipse cx="293" cy="113" rx="215" ry="105" fill="url(#glow)"/>
-    <g stroke="#9decff" opacity=".68" stroke-linejoin="round">
+    <g stroke="#a3caf8" opacity=".68" stroke-linejoin="round">
      <path d="m290 47-147 65 147 64 147-64zM290 55l-147 65 147 64 147-64Z"/>
      <path d="m73 62 68 30 51-22M92 173l93-41m200-70 57-25 68 30M355 155l43 19 110-48M205 35l-43-19-47 21"/>
     </g>
@@ -5177,8 +5615,12 @@ window.__ModuleLoader__.load({
     </svg>`)
 
     const libraryStyle=`
-    .kl{--ink:#152840;--muted:#5a6f88;--blue:#145ed4;--line:#dee6f0;--wash:#e9f2ff;--soft:#f3f7fb;--gap:22px;--pad:28px;--edge:clamp(24px,3cqi,56px);--shadow:0 2px 4px #19365b04,0 6px 18px #19365b04;
-     container:kl / inline-size;display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;flex:1 1 0%;color:var(--ink);background:#eff3f8;font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;text-align:left}
+    .kl{
+     --ink:var(--pangea-ink,#152840);--muted:var(--pangea-muted,#556880);--blue:var(--pangea-blue,#0868ee);
+     --line:var(--pangea-hairline,#dee6f0);--wash:var(--pangea-blue-soft,#e9f2ff);--soft:#f4f7fc;
+     --gap:clamp(16px,2.3vh,24px);--pad:28px;--edge:var(--pangea-gutter,32px);
+     --shadow:var(--pangea-card-shadow,0 2px 8px #19365b08);
+     container:kl / inline-size;display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;flex:1 1 0%;color:var(--ink);background:var(--pangea-canvas,#f2f4f9);font:14px/1.55 var(--pangea-font,system-ui);text-align:left}
     .kl *{box-sizing:border-box;min-width:0}
     .kl :is(h1,h2,h3,h4,p,dl,dd,ol,ul,pre,blockquote,form){margin:0}
     .kl :is(h1,h2,h3,h4,strong){font-weight:620;color:inherit;overflow-wrap:anywhere}
@@ -5192,7 +5634,7 @@ window.__ModuleLoader__.load({
     .kl-btn,.kl-actions,.kl-head,.kl-tabs,.kl-title,.kl-nav,.kl-nav nav,.kl-inline,.kl-crumbs,.kl-filter,.kl-rowTitle,.kl-mini-head,.kl-row,.kl-mainLink,.kl-end,.kl-toast,.kl-note,.kl-inputs{display:flex;align-items:center;gap:9px}
     .kl-head,.kl-title,.kl-nav,.kl-filter,.kl-rowTitle,.kl-mini-head,.kl-toast{justify-content:space-between}
     .kl :is(.kl-actions,.kl-end,.kl-filter,.kl-title,.kl-inputs,.kl-rowTitle,.kl-head){flex-wrap:wrap}
-    .kl .kl-btn{font-weight:510;font-size:13px;line-height:1.5;justify-content:center;gap:7px;padding:7px 13px;border-radius:8px;background:white;border:1px solid #d6dfed;white-space:nowrap}
+    .kl .kl-btn{font-weight:520;font-size:14px;line-height:1.5;justify-content:center;gap:7px;padding:7px 14px;border-radius:9px;background:white;border:1px solid var(--pangea-control-border,#d6dfed);white-space:nowrap}
     .kl .kl-btn:not(:disabled):hover{background:var(--wash);color:var(--blue);border-color:#adcbfb}
     .kl .kl-btn.primary,.kl-search.large button{background:var(--blue);border-color:var(--blue);color:white}
     .kl .kl-btn.primary:not(:disabled):hover,.kl-search.large button:hover{background:#084ebc;color:white;border-color:#084ebc}
@@ -5204,13 +5646,17 @@ window.__ModuleLoader__.load({
     .kl .kl-btn.link:hover{background:transparent;text-decoration:underline}
     .kl-tag{display:inline-flex;align-items:center;justify-content:center;font-size:12px;line-height:21px;background:#eff2f7;padding:1px 8px;border-radius:6px;white-space:nowrap;color:#576781;font-weight:500}
     .kl-tag.blue{color:var(--blue);background:var(--wash)}.kl-tag.green{color:#067a5f;background:#e4f7f1}.kl-tag.red{color:#b8353d;background:#fff0f1}
-    .kl-nav{background:white;box-shadow:0 1px 4px #14376308;z-index:1;border-bottom:1px solid var(--line);padding-inline:var(--edge);flex:none}
-    .kl-nav nav{gap:32px;overflow:auto;scrollbar-width:none}
+    .kl-nav{background:#f8faff;min-height:66px;gap:14px;border-bottom:1px solid var(--line);padding:10px var(--edge);flex:none}
+    .kl-nav nav{gap:2px;padding:4px;border-radius:12px;background:#e5ebf4;overflow-x:auto;scrollbar-width:thin}
     .kl .kl-btn.nav,.kl .kl-btn.tab{position:relative;flex:none;color:#53647e;font-size:14px;border-radius:0;padding:0 2px;height:60px}
     .kl .kl-btn.tab{height:52px;font-size:15px}
     .kl .kl-btn:is(.nav,.tab):not(:disabled):hover{background:transparent;color:var(--blue)}
-    .kl .kl-btn:is(.nav[aria-current],.tab[aria-pressed=true]){color:var(--blue);font-weight:625}
-    .kl :is(.nav[aria-current],.tab[aria-pressed=true]):after{content:"";background:var(--blue);position:absolute;left:2px;right:2px;bottom:0;height:3px;border-radius:3px 3px 0 0}
+    .kl .kl-btn.tab[aria-pressed=true]{color:var(--blue);font-weight:600}
+    .kl .kl-nav nav .kl-btn.nav{padding:7px 14px;height:35px;color:#374966;border-radius:9px}
+    .kl .kl-nav nav .kl-btn.nav[aria-current]{background:white;color:var(--ink);font-weight:590;box-shadow:0 1px 4px #162f581a}
+    .kl .kl-nav nav .kl-btn.nav[aria-current] svg{color:var(--blue)}
+    .kl .kl-nav nav .kl-btn.nav:not([aria-current]):hover{background:#ffffff99;color:var(--blue)}
+    .kl .tab[aria-pressed=true]:after{content:"";background:var(--blue);position:absolute;left:2px;right:2px;bottom:0;height:3px;border-radius:3px 3px 0 0}
     .kl-tabs{gap:28px;overflow:auto;scrollbar-width:thin;border-bottom:1px solid var(--line)}
     .kl-sync{flex:none;gap:14px}
     .kl .kl-role{display:flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap;font-size:13px;color:var(--muted);background:#f5f8fc;padding:7px 9px;border:1px solid var(--line);border-radius:8px}
@@ -5237,20 +5683,20 @@ window.__ModuleLoader__.load({
     }
     .kl-home,.kl-topic,.kl-column{display:flex;flex-direction:column;gap:var(--gap)}
     .kl-spaces,.kl-feed,.kl-menu,.kl-card,.reading>.kl-content,.kl-topic-head,.kl-section,.kl-topic>.kl-empty{
-     background:white;border:1px solid #d9e2ee;border-radius:14px;box-shadow:var(--shadow)}
+     background:white;border:1px solid var(--line);border-radius:var(--pangea-radius,16px);box-shadow:var(--shadow)}
     .kl-card,.reading>.kl-content{padding:var(--pad);overflow-wrap:anywhere}
     .kl-card.kl-paper{max-width:none;margin:0}
-    .kl-hero{position:relative;overflow:hidden;background:radial-gradient(ellipse at 77% 114%,#1980cf86,transparent 45%),linear-gradient(112deg,#122c57,#164988 58%,#1263ba);border-radius:15px;box-shadow:0 5px 14px #152f5d12}
-    .kl-hero img{height:100%;width:43%;position:absolute;right:0;object-fit:cover;object-position:center;mask-image:linear-gradient(90deg,transparent,#000 32%,#000 91%,#0008);pointer-events:none}
+    .kl-hero{position:relative;overflow:hidden;background:linear-gradient(116deg,#e2eeff 2%,#eaf4ff 55%,#d9eaff);border:1px solid #d6e7fe;border-radius:17px}
+    .kl-hero img{height:100%;width:43%;position:absolute;right:0;object-fit:contain;object-position:center;mask-image:linear-gradient(90deg,transparent,#000 32%,#000 91%,#0008);pointer-events:none}
     .kl-heroText{position:relative;padding:29px 36px 26px;width:64%}
     .kl-library-title{display:flex;gap:8px 19px;align-items:baseline;flex-wrap:wrap;margin-bottom:18px}
-    .kl-hero h1{color:white;font-size:28px;letter-spacing:.025em}
-    .kl-library-title span{color:#c9e3ff;font-size:13px;letter-spacing:.02em}
-    .kl-search.large{width:100%;height:54px;border-radius:10px;border:none;padding:6px 6px 6px 18px;box-shadow:0 5px 15px #0c245b30}
+    .kl-hero h1{color:var(--ink);font-size:27px;letter-spacing:.01em}
+    .kl-library-title span{color:var(--muted);font-size:14px}
+    .kl-search.large{width:100%;height:52px;border-radius:12px;border:1px solid #c4d8f3;padding:5px 5px 5px 15px;box-shadow:0 3px 10px #16478109}
     .kl-search.large input{font-size:15px}.kl-search.large button{padding:0 24px;height:100%;border-radius:7px;font-weight:560}
-    .kl-topics{gap:22px;color:#bfdbff;margin-top:17px;font-size:13px}
+    .kl-topics{gap:22px;color:var(--muted);margin-top:17px;font-size:13px}
     .kl-topics span{flex:none}
-    .kl .kl-topics .kl-btn.flat{width:auto;display:block;overflow:hidden;text-overflow:ellipsis;color:white;background:none;padding:2px 0;font-size:13px}
+    .kl .kl-topics .kl-btn.flat{width:auto;display:block;overflow:hidden;text-overflow:ellipsis;color:var(--pangea-link,#125bc3);background:none;padding:2px 0;font-size:13px}
     .kl .kl-topics .kl-btn.flat:hover{text-decoration:underline;text-underline-offset:4px}
     .kl-panels,.kl-categories,.kl-methods,.kl-grid,.kl-compare{display:grid;gap:var(--gap);align-items:start}
     .kl-head{gap:12px;margin-bottom:19px}
@@ -5436,13 +5882,26 @@ window.__ModuleLoader__.load({
     .kl .kl-btn.method{position:relative;flex-direction:column;align-items:flex-start;padding:18px}
     .kl-methods p{margin-top:4px;line-height:1.75}.kl-methods .method>svg{position:absolute;top:17px;right:16px}
     .kl-grid{gap:21px 26px;margin:22px 0 30px}
-    .kl-field{display:flex;flex-direction:column;gap:7px;font-weight:530;font-size:13px}
-    .kl .kl-field :is(input,select,textarea),.kl-editor textarea{border:1px solid #d4dfec;border-radius:8px;background:white;font-size:14px;padding:8px 11px;line-height:1.55;font-weight:400;color:var(--ink);width:100%}
+    .kl-field{display:flex;flex-direction:column;gap:7px;font-weight:550;font-size:14px}
+    .kl .kl-field :is(input,select,textarea),.kl-editor textarea{border:1px solid var(--pangea-control-border,#d4dfec);border-radius:9px;background:white;font-size:14px;padding:9px 12px;line-height:1.55;font-weight:400;color:var(--ink);width:100%}
     .kl .kl-field :disabled{background:var(--soft);color:var(--muted)}
     .kl textarea{resize:vertical;min-height:115px}.kl-editor textarea{min-height:245px}
     .kl .kl-filter .kl-field select{width:auto;font-size:13px;padding:6px 10px}
     .kl-file{margin:11px 0;display:flex;align-items:center;gap:12px;font-size:13px;flex-wrap:wrap}
     .kl-file input{color:var(--muted)}
+    .kl-file input::file-selector-button{border-radius:8px;background:white;color:var(--blue);padding:7px 12px;margin-right:12px;border:1px solid var(--line);cursor:pointer}
+    .kl-editor .kl-limits{background:#f5f8fe;border-radius:11px;padding:14px 17px;overflow-wrap:anywhere}
+    .kl-editor .kl-limits summary{font-weight:540;font-size:14px;margin:0}
+    .kl-limits summary span{font-weight:400;color:var(--muted);margin-left:16px}
+    .kl-limits .kl-grid{margin:15px 0 0}
+    .kl-editor:has(.kl-limits)>.kl-grid{margin-bottom:17px}
+    .kl .kl-menu .kl-btn.menuLine{border-radius:10px}
+    .kl .kl-btn.method{border-radius:13px}
+    .kl .kl-editor .kl-end{gap:12px}
+    .kl .kl-markdown{line-height:1.85;color:#203651}
+    .kl .kl-markdown pre{border-radius:12px}
+    .kl .kl-table{border-radius:11px}
+    .kl-table tbody tr:hover{background:#f7faff}
     .kl-editor .kl-title{padding-bottom:16px;border-bottom:1px solid var(--line)}
     .kl-end{justify-content:flex-end;margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
     .kl-trace{max-height:265px;overflow:auto;display:grid;gap:5px}
@@ -5453,8 +5912,8 @@ window.__ModuleLoader__.load({
     .kl-toast{padding:7px 24px;max-height:112px;overflow:auto;flex:none}
     .kl-toast.error{background:#feeef0;color:#962a35}
     .kl-note.warn{background:#fff5de;color:#844b12}.kl-warnText{font-size:12.5px;color:#925018;margin-top:10px}
-    .kl-dialog{border:0;width:420px;border-radius:15px;box-shadow:0 24px 90px #14223c30;max-width:min(450px,90%);padding:25px;color:var(--ink)}
-    .kl-dialog::backdrop{background:rgba(17,30,50,.35)}
+    .kl-dialog{border:1px solid var(--line);width:510px;max-width:calc(100vw - 44px);max-height:calc(100vh - 56px);overflow:auto;overscroll-behavior:contain;border-radius:19px;box-shadow:var(--pangea-dialog-shadow,0 24px 90px #14223c30);padding:clamp(19px,3vh,28px);color:var(--ink)}
+    .kl-dialog::backdrop{background:var(--pangea-veil,#18284480);backdrop-filter:blur(3px)}
     .kl-dialog p{line-height:1.75;margin:14px 0;color:#455774;overflow-wrap:anywhere}
     @container kl (max-width:1080px){
      .kl-page,.kl-nav{--edge:32px;--gap:20px;--pad:24px}
@@ -5462,7 +5921,7 @@ window.__ModuleLoader__.load({
      .kl-panels.has-menu{grid-template-columns:200px minmax(0,1fr)}
      .kl .kl-topicLine{gap:8px;padding-inline:6px}
      .kl-heroText{padding:32px;width:68%}
-     .kl-nav nav{gap:24px}
+     .kl-nav nav{gap:2px}
      .kl-methods{grid-template-columns:1fr}
      .kl .kl-btn.method{flex-direction:row;align-items:center;padding-right:40px}
     }
@@ -5483,7 +5942,7 @@ window.__ModuleLoader__.load({
      .kl-sync{gap:9px}
 
      .kl-search.large input{font-size:14px}
-     .kl-nav nav{gap:20px}
+     .kl-nav nav{gap:2px}
      .kl-trail{margin-bottom:20px}
      .kl-doc-title{gap:12px}
     }
@@ -5495,7 +5954,7 @@ window.__ModuleLoader__.load({
      .kl-page,.kl-nav{--edge:16px;--gap:16px;--pad:18px}
      .kl-nav nav svg,.kl-menu .menuLine svg{display:none}
      .kl-paper>.kl-tabs{gap:23px}
-     .kl-nav nav{gap:19px}.kl .kl-btn.nav{height:52px}
+     .kl .kl-nav nav .kl-btn.nav{padding-inline:9px}
      .kl-sync{gap:6px}.kl-role span{display:none}.kl .kl-role{padding:6px}
      .kl-trail{gap:8px;margin-bottom:17px}
      .kl-crumbs{gap:4px;padding-left:10px}.kl-crumbs span{gap:4px}
@@ -5520,7 +5979,7 @@ window.__ModuleLoader__.load({
     }
     @container kl (max-width:540px){
      .kl-page,.kl-nav{--edge:18px;--pad:16px}
-     .kl-nav nav{gap:12px}.kl .kl-btn.nav{font-size:13px}
+     .kl .kl-nav nav .kl-btn.nav{font-size:13px;padding-inline:8px}
      .kl-sync{gap:2px}
      .kl-crumbs span:not(:last-child),.kl-crumbs span:last-child svg,.kl-nav .kl-history .tiny:disabled{display:none}
      .kl-topics{gap:12px}.kl-heroText{padding:20px}
@@ -5613,16 +6072,16 @@ window.__ModuleLoader__.load({
     .kl .kl-context summary,.kl-checkGroups summary{color:#23568d;cursor:pointer;font-size:13px}
     .kl .kl-precision .kl-title{border:0;padding-bottom:0}
     .kl-steps,.kl-progress{display:flex;align-items:center;list-style:none;padding:0;gap:12px;margin:24px 0 26px;flex-wrap:wrap}
-    .kl .kl-steps{margin:18px 0 26px;background:#f1f6fc;border-radius:10px;display:grid;grid-template-columns:repeat(3,1fr);gap:0;padding:5px}
+    .kl .kl-steps{margin:18px 0 26px;background:#eef3fb;border-radius:12px;display:grid;grid-template-columns:repeat(3,1fr);gap:0;padding:5px}
     .kl .kl-steps li{display:flex;align-items:center}
     .kl .kl-steps .kl-btn{gap:9px;flex:1;justify-content:center;padding:10px 6px;font-weight:530;color:var(--muted);border-radius:7px}
     .kl .kl-steps b{display:inline-grid;place-items:center;font-size:12px;width:21px;height:21px;color:#415d80;background:#dce7f6;border-radius:50%;font-weight:600}
     .kl .kl-steps .kl-btn[aria-current=step]{color:#104fc7;background:white;box-shadow:0 1px 5px #1b407421}
-    .kl .kl-steps .kl-btn[aria-current=step] b{color:white;background:#145ed4}
+    .kl .kl-steps .kl-btn[aria-current=step] b{color:white;background:var(--blue)}
     .kl .kl-stepBody{min-height:280px}
-    .kl .kl-btn.method:first-child{grid-row:span 2;background:linear-gradient(122deg,#e9f2ff,#f6faff);border:1px solid #c9ddf8;padding:24px;gap:15px;align-items:flex-start;justify-content:flex-start}
+    .kl .kl-btn.method:first-child{grid-row:span 2;background:linear-gradient(125deg,#e4efff,#f0f6ff);border:1px solid #c9ddf8;padding:24px;gap:15px;align-items:flex-start;justify-content:flex-start}
     .kl .kl-btn.method:first-child:hover{background:#e7f2ff;border-color:#81adec}
-    .kl .kl-btn.method:first-child .kl-badge{background:#155fd1;color:white}
+    .kl .kl-btn.method:first-child .kl-badge{background:var(--blue);color:white}
     .kl .kl-btn.method:first-child strong{font-size:18px;line-height:1.7}
     .kl .kl-btn.method:first-child p{color:#3e5876;max-width:40em;font-size:13px}
     .kl .kl-btn.method:first-child .kl-begin{margin-top:auto;display:flex;align-items:center;gap:10px;color:var(--blue);font-size:13px}
@@ -5634,7 +6093,7 @@ window.__ModuleLoader__.load({
     .kl .kl-diff summary{padding:10px 13px;cursor:pointer;color:#243d60;background:var(--soft);line-height:1.7;border-radius:7px}
     .kl .kl-diff details{margin:9px 0 0}
     .kl .kl-diff summary small{margin-left:14px}
-    .kl .kl-diff pre{font-size:13px;line-height:1.8;white-space:pre-wrap;text-wrap:pretty;overflow-wrap:anywhere;margin:7px 0 0;padding:12px 15px;border-radius:5px;max-height:195px;overflow:auto}
+    .kl .kl-diff pre{font-size:14px;line-height:1.8;white-space:pre-wrap;text-wrap:pretty;overflow-wrap:anywhere;margin:7px 0 0;padding:12px 15px;border-radius:5px;max-height:195px;overflow:auto}
     .kl .kl-diff pre b{font-size:12px;margin-right:16px}
     .kl .kl-diff pre.old{background:#fff1ef;color:#873939}
     .kl .kl-diff pre.new{background:#eaf8f1;color:#0f634a}
@@ -6851,8 +7310,10 @@ window.__ModuleLoader__.load({
                 inputSelect('所属空间',form.category,spaces.map(k=>[k,k]),v=>patchForm({category:v}),blocked),
                 field('topic','专题','例如 Xnet',64),
                 field('title','指南标题','例如 交换机配置'),
-                inputSelect('部署形态',form.deployment,[['','通用'],['集中式','集中式'],['分布式','分布式']],v=>patchForm({deployment:v}),blocked||!!form.base),
-                field('model','适用型号（选填）','不限型号',80),field('version','固件版本（选填）','不限版本',48)),
+                inputSelect('部署形态',form.deployment,[['','通用'],['集中式','集中式'],['分布式','分布式']],v=>patchForm({deployment:v}),blocked||!!form.base)),
+              h('details',{className:'kl-limits'},
+                h('summary',null,'适用型号与固件版本',h('span',null,[form.model||'不限型号',form.version||'不限版本'].join(' · '))),
+                box('kl-grid',field('model','适用型号（选填）','不限型号',80),field('version','固件版本（选填）','不限版本',48))),
                 h(React.Fragment,null,box('kl-rule'),
                   listHead(manual?'知识正文':'学习材料',manual&&button(preview?'继续编辑':'预览正文',()=>setPreview(!preview),'','book')),
                   manual&&preview?renderKnowledge(h,form.body):
@@ -7233,18 +7694,18 @@ window.__ModuleLoader__.load({
 
     const styles = `
       .vt-flow {
-        --vt-label:60px; --vt-ink:#183f39; --vt-green:#13705f; --vt-red:#a73726; --vt-line:#dce8e3;
+        --vt-label:60px; --vt-ink:var(--vd-ink); --vt-green:var(--ed-accent); --vt-red:#a73726; --vt-line:var(--vd-line);
         --vt-mono:var(--ed-mono,"SFMono-Regular",Consolas,monospace);
         min-width:0; padding:10px 14px 9px; color:var(--vt-ink); background:#fff;
         border:1px solid var(--vt-line); border-radius:12px; margin:10px 0; font-size:12px; line-height:1.4;
         font-variant-numeric:tabular-nums; container:vt / inline-size
       }
       .vt-flow * { box-sizing:border-box }
-      .vt-flow .vt-top,.vt-flow .vt-picks { display:flex; align-items:center; gap:12px; min-width:0; font-size:12px; line-height:18px; color:#5c706b }
+      .vt-flow .vt-top,.vt-flow .vt-picks { display:flex; align-items:center; gap:12px; min-width:0; font-size:12px; line-height:18px; color:var(--vd-muted) }
       .vt-flow .vt-top { min-height:20px; margin-bottom:5px; flex-wrap:wrap; row-gap:3px }
       .vt-flow .vt-top strong { color:var(--vt-ink); font-size:13px; font-weight:620 }
       .vt-flow .vt-top b { font-weight:650; color:var(--vt-green) }
-      .vt-flow .vt-total { margin-left:auto; font:12px/18px var(--vt-mono); color:#3d6056 }
+      .vt-flow .vt-total { margin-left:auto; font:12px/18px var(--vt-mono); color:var(--vd-muted) }
       .vt-flow[data-stale=true] .vt-total { color:#9a6127 }
       .vt-flow .vt-top button,.vt-flow .vt-picks button {
         display:inline-flex; align-items:center; justify-content:center; color:var(--vt-green); background:transparent;
@@ -7253,23 +7714,23 @@ window.__ModuleLoader__.load({
       .vt-flow .vt-top button:hover { text-decoration:underline; text-underline-offset:3px }
       .vt-flow .vt-top button.vt-alert { color:var(--vt-red); font-weight:600; gap:5px }
       .vt-flow .vt-alert:before { content:""; width:6px; height:6px; background:currentColor; transform:rotate(45deg) }
-      .vt-flow .vt-plot { max-height:134px; min-width:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#bbcec8 transparent }
+      .vt-flow .vt-plot { max-height:134px; min-width:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#91b7f0 transparent }
       .vt-flow .vt-axis {
         display:flex; justify-content:space-between; align-items:center; margin:0 5px 1px var(--vt-label);
-        color:#6b807a; font:10px/14px var(--vt-mono)
+        color:var(--vd-muted); font:10px/14px var(--vt-mono)
       }
       .vt-axis div:only-child { margin:auto }
       .vt-flow .vt-lane { display:grid; grid-template-columns:var(--vt-label) minmax(0,1fr); align-items:center; padding-right:5px }
-      .vt-flow .vt-lane + .vt-lane { border-top:1px solid #f1f5f3 }
-      .vt-flow .vt-label { font-size:12px; font-weight:550; line-height:18px; white-space:nowrap; color:#36574e; align-self:start; padding-top:4px }
+      .vt-flow .vt-lane + .vt-lane { border-top:1px solid var(--vd-wash) }
+      .vt-flow .vt-label { font-size:12px; font-weight:550; line-height:18px; white-space:nowrap; color:var(--vd-muted); align-self:start; padding-top:4px }
       .vt-flow .vt-scale {
-        position:relative; padding:1px 0; background:linear-gradient(90deg,#dfe9e5 1px,transparent 1px) 0 0/25% 100%;
-        box-shadow:inset -1px 0 #dfe9e5
+        position:relative; padding:1px 0; background:linear-gradient(90deg,var(--vd-line) 1px,transparent 1px) 0 0/25% 100%;
+        box-shadow:inset -1px 0 var(--vd-line)
       }
-      .vt-flow .vt-track { position:relative; height:24px; background:linear-gradient(#edf3f0,#edf3f0) center/100% 1px no-repeat }
+      .vt-flow .vt-track { position:relative; height:24px; background:linear-gradient(var(--ed-pick),var(--ed-pick)) center/100% 1px no-repeat }
       .vt-flow .vt-cursor { position:absolute; inset:0 auto 0 0; width:1px; background:#225d5280; pointer-events:none }
       .vt-flow .vt-track button.vt-hit {
-        --vt-fill:#b9e1d4; --vt-accent:var(--vt-green); --vt-text:#104c40;
+        --vt-fill:#91b7f0; --vt-accent:var(--vt-green); --vt-text:#134ea5;
         position:absolute; top:0; bottom:0; display:block; margin:0; padding:0; border:0; box-shadow:none;
         background:transparent; border-radius:4px; cursor:pointer; isolation:isolate; color:var(--vt-text);
         font:11px/17px var(--vt-mono); text-align:center; white-space:nowrap
@@ -7290,7 +7751,7 @@ window.__ModuleLoader__.load({
         width:8px!important; min-width:8px; height:8px; border-radius:50%; transform:translate(-50%,-50%); box-shadow:none; background:var(--vt-accent)
       }
       .vt-flow .vt-hit[data-live=true] .vt-bar {
-        background:repeating-linear-gradient(120deg,#ffffff40 0 4px,transparent 4px 8px),#8ed3c0;
+        background:repeating-linear-gradient(120deg,#ffffff40 0 4px,transparent 4px 8px),#8fc3ff;
         border-right:2px solid var(--vt-accent)
       }
       .vt-flow .vt-hit[data-failed=true] .vt-bar { box-shadow:inset 3px 0 var(--vt-red) }
@@ -7299,10 +7760,10 @@ window.__ModuleLoader__.load({
       }
       .vt-flow .vt-picks { gap:4px; padding-top:6px; border-top:1px solid var(--vt-line); font:11px/20px var(--vt-mono) }
       .vt-flow .vt-picks strong { min-width:calc(var(--vt-label) - 4px); font-weight:500; white-space:nowrap }
-      .vt-flow .vt-picks button { flex:0 0 22px; height:22px; font-size:17px; color:#537069 }
+      .vt-flow .vt-picks button { flex:0 0 22px; height:22px; font-size:17px; color:var(--vd-muted) }
       .vt-flow .vt-picks button[aria-pressed] {
         flex:0 1 100px; display:block; overflow:hidden; font:11px/22px var(--vt-mono); text-align:center;
-        white-space:nowrap; text-overflow:ellipsis; border-radius:5px; background:#edf5f2; color:var(--vt-green)
+        white-space:nowrap; text-overflow:ellipsis; border-radius:5px; background:#f6f9fe; color:var(--vt-green)
       }
       .vt-flow .vt-picks button[aria-pressed=true] { background:var(--vt-green); color:white }
       .vt-flow .vt-picks button[data-failed=true] { color:var(--vt-red); background:#ffece6 }
@@ -10420,7 +10881,7 @@ window.__ModuleLoader__.load({
       .mt-devices .md-array-panel .md-row { min-width:0; }
       .mt-devices .md-faces { display:flex; gap:3px; padding:3px; background:#edf2f7; border-radius:8px; }
       .mt-devices .md-faces .md-btn { background:transparent; border:1px solid transparent; min-height:29px; padding:4px 9px; font-size:12px; }
-      .mt-devices .md-faces .md-btn[aria-pressed=true] { background:white; color:#06746f; font-weight:600; border-color:#dce5ef; border-radius:6px; box-shadow:0 1px 3px #1e374815; }
+      .mt-devices .md-faces .md-btn[aria-pressed=true] { background:white; color:var(--pangea-link,#075fd4); font-weight:600; border-color:#dce5ef; border-radius:6px; box-shadow:0 1px 3px #1e374815; }
       .mt-devices .dp-grid .dp-cell { min-height:61px; }
       .mt-devices .md-bay { display:flex; flex-direction:column; justify-content:center; gap:5px; min-width:0; align-items:center;
         border:1px solid #777a7c; border-radius:3px; background:linear-gradient(95deg,#bcbec0,#e1e2e3 22%,#cccdce 90%,#b0b1b3);
@@ -10428,8 +10889,8 @@ window.__ModuleLoader__.load({
         padding:6px 4px; overflow:hidden; font-family:inherit; font-size:12px; }
       .mt-devices .md-bay:not([data-filled=true]) .md-bay-name { border-radius:2px; padding:1px 6px; color:white; background:#727577; }
       .mt-devices .md-bay[data-filled=true] { color:#22262a; background:linear-gradient(#fdfdfd,#e6e7e8 85%,#ccc); }
-      .mt-devices .md-bay:enabled:hover,.mt-devices .md-bay:focus-visible { border-color:#137469; }
-      .mt-devices .md-bay[aria-pressed=true] { border-color:#087e79; box-shadow:inset 0 0 0 1px #087e79; background:#ebfaf7; color:#163c39; }
+      .mt-devices .md-bay:enabled:hover,.mt-devices .md-bay:focus-visible { border-color:var(--pangea-link,#075fd4); }
+      .mt-devices .md-bay[aria-pressed=true] { border-color:var(--pangea-blue,#0868ee); box-shadow:inset 0 0 0 1px var(--pangea-blue,#0868ee); background:var(--pangea-blue-soft,#e9f2ff); color:#163c39; }
       .mt-devices .md-bay-name { display:flex; justify-content:center; gap:6px; max-width:100%; overflow:hidden; white-space:nowrap; }
       .mt-devices .md-bay-name span { text-overflow:ellipsis; overflow:hidden; }
       .mt-devices .md-bay-state { max-width:100%; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; font-size:11px; }
@@ -10978,7 +11439,7 @@ window.__ModuleLoader__.load({
         --hp-short:min(var(--hp-min-port,38px),calc(25% - 2.5px));
         grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--hp-port-width,var(--hp-short))),1fr));
       }
-      .hp-panel .hp-bay:has([aria-pressed=true]) { border-color:#096c69; box-shadow:0 0 0 1px #097772,inset 0 1px white; }
+      .hp-panel .hp-bay:has([aria-pressed=true]) { border-color:var(--pangea-link,#075fd4); box-shadow:0 0 0 1px var(--pangea-link,#075fd4),inset 0 1px white; }
       .hp-panel .hp-more { margin-top:3px; }
       .hp-panel .hp-groups { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,183px),1fr)); gap:3px 12px; }
       .hp-panel .hp-missing,.hp-panel .hp-guide { color:#576e85; font-size:11px; line-height:1.4; }
@@ -11375,11 +11836,11 @@ window.__ModuleLoader__.load({
     const hostHardwareStyle = `
     .mt-devices .md-columns.md-host-form { grid-template-columns:minmax(246px,.37fr) minmax(0,1fr); }
     .mt-devices .hh-editor,.mt-devices .hh-options { min-width:0; overflow-wrap:anywhere; }
-    .mt-devices .hh-editor .hh-head h4 { color:#172c3d; font-size:16px; }
+    .mt-devices .hh-editor .hh-head h4 { color:var(--pangea-ink,#101725); font-size:16px; }
     .mt-devices .hh-tabs { display:flex; padding:3px; background:#edf2f7; border-radius:8px; flex-shrink:0; }
     .mt-devices .hh-tabs button { font:inherit; font-size:12px; color:#495f75; background:none; border:0; border-radius:6px; padding:5px 12px; cursor:pointer; }
-    .mt-devices .hh-tabs button:hover { color:#066c68; }
-    .mt-devices .hh-tabs button[aria-pressed=true] { background:white; color:#06746f; font-weight:600; box-shadow:0 1px 4px #1e37481a; }
+    .mt-devices .hh-tabs button:hover { color:var(--pangea-link,#075fd4); }
+    .mt-devices .hh-tabs button[aria-pressed=true] { background:white; color:var(--pangea-link,#075fd4); font-weight:600; box-shadow:0 1px 4px #1e37481a; }
     .mt-devices .hh-caption { font-size:12px; color:#5c7186; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:5px; margin-bottom:-5px; }
     .mt-devices .hh-caption span:first-child { color:#354f68; font-weight:540; }
     .mt-devices .hh-scroll { min-width:0; max-width:100%; overflow:auto; scrollbar-width:thin; scrollbar-color:#b3c3d1 transparent; }
@@ -11406,12 +11867,12 @@ window.__ModuleLoader__.load({
     }
     .mt-devices .hh-socket .md-led[data-link=up] { background:#13be63; border-color:#076a3a; box-shadow:0 0 0 1px white,0 0 5px #13be6366; }
     .mt-devices .hh-socket .md-led[data-link=down] { background:#646970; border-color:#646970; height:3px; border-radius:2px; }
-    .mt-devices .hh-editor .hh-jack:hover { border-color:#158581; background:#e2f3f1; }
-    .mt-devices .hh-editor .hh-jack[aria-pressed=true] { color:#054c49; border-color:#066e6a; background:#cdece9; box-shadow:inset 0 0 0 1px #087a75; }
+    .mt-devices .hh-editor .hh-jack:hover { border-color:var(--pangea-blue,#0868ee); background:var(--pangea-blue-soft,#e9f2ff); }
+    .mt-devices .hh-editor .hh-jack[aria-pressed=true] { color:var(--pangea-link,#075fd4); border-color:var(--pangea-link,#075fd4); background:var(--pangea-blue-soft,#e9f2ff); box-shadow:inset 0 0 0 1px var(--pangea-link,#075fd4); }
     .mt-devices .hh-editor .hh-jack:focus-visible { outline:2px solid #153d5f; outline-offset:0; }
     .mt-devices .hh-selection { padding:13px 15px 8px; border-radius:8px; background:#f7fafd; border:1px solid #dbe5ee; display:grid; grid-template-columns:minmax(0,1fr); gap:4px; }
     .mt-devices .hh-name { display:flex; gap:10px; flex-wrap:wrap; align-items:center; font-size:13px; min-width:0; }
-    .mt-devices .hh-name strong { font:650 16px ui-monospace,"Cascadia Mono",monospace; color:#172c3d; }
+    .mt-devices .hh-name strong { font:650 16px ui-monospace,"Cascadia Mono",monospace; color:var(--pangea-ink,#101725); }
     .mt-devices .hh-link { display:inline-flex; align-items:center; gap:6px; color:#5c7186; font-size:11px; font-weight:600; }
     .mt-devices .hh-link[data-link=up] { color:#087454; }
     .mt-devices .hh-link[data-link=down] { color:#a65223; }
@@ -11422,7 +11883,7 @@ window.__ModuleLoader__.load({
     .mt-devices .hh-editor .hp-locator { display:flex; align-items:center; gap:6px; }
     .mt-devices .hh-editor .hh-strip .hp-locator select { width:auto; min-height:32px; font-size:12px; border-color:#c6d5e2; }
     .mt-devices .hh-editor .hp-locator button.md-btn { min-height:32px; font-size:12px; font-weight:600; padding-inline:10px; }
-    .mt-devices .hh-editor .hp-locator button.md-use::before { margin-right:2px; background:#087e79; }
+    .mt-devices .hh-editor .hp-locator button.md-use::before { margin-right:2px; background:var(--pangea-blue,#0868ee); }
     .mt-devices .hh-editor .hp-locator button:not(.md-use) { color:#974e19; border-color:#e9c194; background:#fff8ec; }
     .mt-devices .hh-options { display:flex; align-items:start; flex-wrap:wrap; gap:5px 20px; margin-top:5px; border-top:1px solid #dfe8f1; padding-top:4px; font-size:12px; }
     .mt-devices .hh-options:empty { display:none; }
@@ -11770,14 +12231,14 @@ window.__ModuleLoader__.load({
     const url = '/api/pangea-companion/environments'
     const css = `
       .mt-devices .dc-editor { display:grid; gap:10px; min-width:0; container:connection / inline-size }
-      .dc-editor .dc-row { display:grid; min-width:0; gap:10px; border-top:1px solid #dce5ed; padding-top:12px }
+      .dc-editor .dc-row { display:grid; min-width:0; gap:10px; border-top:1px solid var(--pangea-line,#dce2ed); padding-top:12px }
       .dc-editor .dc-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
       .dc-editor .dc-wide,.dc-editor .dc-check { grid-column:1/-1 }
       .dc-editor .dc-check { display:flex; gap:7px; align-items:center; font-size:13px }
       .dc-editor .dc-mode { display:flex; gap:3px; padding:3px; border-radius:8px; background:#edf2f6 }
       .dc-editor .dc-mode .md-btn { flex:1; border:0; background:transparent; white-space:normal }
-      .dc-editor .dc-mode .md-btn[aria-pressed=true] { background:white; color:#066f6b; box-shadow:0 1px 4px #142e481c }
-      .dc-editor details { padding:9px 12px; background:#f4f7fa; border-radius:8px; color:#334e64; font-size:13px }
+      .dc-editor .dc-mode .md-btn[aria-pressed=true] { background:white; color:var(--pangea-link,#075fd4); box-shadow:0 1px 4px #142e481c }
+      .dc-editor details { padding:9px 12px; background:var(--pangea-canvas,#f2f4f9); border-radius:8px; color:#334e64; font-size:13px }
       .dc-editor summary { cursor:pointer; font-weight:600 }
       .dc-editor details .dc-grid { margin-top:8px }
       .dc-editor .dc-note { color:#875210; font-size:12px; line-height:1.6 }
@@ -12217,7 +12678,7 @@ window.__ModuleLoader__.load({
     }
 
     const css = doradoEditorCss + discoveryCss + hostPanelStyle + hostHardwareStyle + locatorStyle + `
-      .mt-devices { flex:1; min-height:0; min-width:0; overflow:auto; color:#172c3d; font-variant-numeric:tabular-nums; scrollbar-width:thin; background:#f4f7fa; container-type:inline-size; }
+      .mt-devices { flex:1; min-height:0; min-width:0; overflow:auto; color:var(--pangea-ink,#101725); font-variant-numeric:tabular-nums; scrollbar-width:thin; background:var(--pangea-canvas,#f2f4f9); container-type:inline-size; }
       .mt-devices * { box-sizing:border-box; }
       .mt-devices .md-page { max-width:var(--vd-page-width,1680px); margin:auto; padding:clamp(14px,2.2cqw,28px); }
       @container (min-width:1200px) {
@@ -12232,15 +12693,15 @@ window.__ModuleLoader__.load({
       .mt-devices .md-filters input { width:100%; padding-inline-start:34px; }
       .mt-devices .md-filters input::placeholder,.mt-devices .md-card input::placeholder { color:#778a9c; }
       .mt-devices .md-filters :is(input,select):focus-visible,.mt-devices :is(button,summary):focus-visible {
-        outline:2px solid #11918b; outline-offset:2px;
+        outline:2px solid var(--pangea-blue,#0868ee); outline-offset:2px;
       }
       .mt-devices .md-heading .md-count { min-width:28px; text-align:center; color:#4d657c; background:#e5edf4; padding:2px 8px; border-radius:6px; }
       .mt-devices .md-basic { gap:15px; }
       .mt-devices .md-basic-title { display:flex; align-items:center; gap:8px; font-size:15px; font-weight:600; }
-      .mt-devices .md-basic-title svg { color:#087e79; }
+      .mt-devices .md-basic-title svg { color:var(--pangea-blue,#0868ee); }
       .mt-devices .md-filters select { width:auto; flex:0 1 128px; }
       .mt-devices .md-import { margin:0 auto 18px; max-width:840px; }
-      .mt-devices .md-migration-row { padding:10px 12px; border-radius:7px; background:#f5f8fa; font-size:13px; overflow-wrap:anywhere; }
+      .mt-devices .md-migration-row { padding:10px 12px; border-radius:7px; background:var(--pangea-canvas,#f2f4f9); font-size:13px; overflow-wrap:anywhere; }
       .mt-devices .md-migration-row select { max-width:100%; flex:1 1 175px; }
       .mt-devices .md-migration-warn { color:#875212; }
       .mt-devices .md-import-rows { display:grid; grid-template-columns:minmax(0,1fr); gap:7px; max-height:32vh; overflow:auto; }
@@ -12251,36 +12712,36 @@ window.__ModuleLoader__.load({
       .mt-devices .md-host-scan .md-use { padding-inline:9px; }
       .mt-devices .md-host-scan .md-muted { line-height:1.85; }
       .mt-devices .md-scan-log { display:flex; flex-direction:column; align-items:flex-start; }
-      .mt-devices .md-host-scan .md-muted .md-light { padding:2px 0; min-height:24px; margin-top:4px; font-size:12px; color:#067973; }
+      .mt-devices .md-host-scan .md-muted .md-light { padding:2px 0; min-height:24px; margin-top:4px; font-size:12px; color:var(--pangea-link,#075fd4); }
       .mt-devices .md-host-info { grid-column:1/-1; overflow-wrap:anywhere; margin-top:-5px; }
-      .mt-devices .md-logical { padding:9px; border-radius:7px; background:#f4f7fa; font-size:13px; }
+      .mt-devices .md-logical { padding:9px; border-radius:7px; background:var(--pangea-canvas,#f2f4f9); font-size:13px; }
       .mt-devices .md-logical summary, .mt-devices .md-changes summary { cursor:pointer; }
-      .mt-devices .md-changes { padding:7px 10px; background:#eaf7f5; color:#066f6b; border-radius:7px; font-size:12px; overflow-wrap:anywhere; }
+      .mt-devices .md-changes { padding:7px 10px; background:var(--pangea-blue-soft,#e9f2ff); color:var(--pangea-link,#075fd4); border-radius:7px; font-size:12px; overflow-wrap:anywhere; }
       .mt-devices .md-changes ul { margin:6px 0 0; padding:0; max-height:150px; overflow:auto; list-style:none; }
       .mt-devices .md-changes li { padding:6px 0; border-top:1px solid #d8e8eb; line-height:1.55; }
       .mt-devices .md-changes strong { display:block; }
       .mt-devices .md-logical .md-row { padding-top:6px; overflow-wrap:anywhere; }
       .mt-devices .md-heading { margin-bottom:18px; }
-      .mt-devices .md-heading h3 { letter-spacing:-.3px; font-size:21px; color:#172c3d; }
+      .mt-devices .md-heading h3 { letter-spacing:-.3px; font-size:21px; color:var(--pangea-ink,#101725); }
       .mt-devices :is(h3,h4) { margin:0; font-size:15px; font-weight:600; line-height:1.5; }
       .mt-devices .md-muted { color:#5c7186; font-size:12px; line-height:1.6; font-weight:400; }
       .mt-devices .md-card { min-width:0; border-radius:11px; border:1px solid #dbe4ec; background:#fff; box-shadow:0 2px 5px #17344b06; padding:20px; }
       .mt-devices .md-btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; font:inherit; font-size:13px; font-weight:540; min-height:34px; padding:6px 12px; border:1px solid #cfdce5; background:#fff; border-radius:7px; color:#30485d; white-space:nowrap; cursor:pointer; }
       .mt-devices .md-btn.md-light { background:transparent; border-color:transparent; color:#5c7186; padding-inline:6px; }
-      .mt-devices .md-btn.md-use { background:#eaf7f5; color:#066f6b; border-color:#c3e4e1; }
+      .mt-devices .md-btn.md-use { background:var(--pangea-blue-soft,#e9f2ff); color:var(--pangea-link,#075fd4); border-color:#b8d2fb; }
       .mt-devices .md-btn.md-danger { color:#ab3e34; }
-      .mt-devices .md-btn.md-primary { background:#087e79; border-color:#087e79; color:#fff; padding-inline:16px; }
-      .mt-devices .md-btn:enabled:hover { border-color:#81c4bf; background:#edf9f8; color:#006963; }
-      .mt-devices .md-btn.md-primary:enabled:hover { color:#fff; background:#046c67; }
+      .mt-devices .md-btn.md-primary { background:var(--pangea-blue,#0868ee); border-color:var(--pangea-blue,#0868ee); color:#fff; padding-inline:16px; }
+      .mt-devices .md-btn:enabled:hover { border-color:#87b2f5; background:var(--pangea-blue-soft,#e9f2ff); color:var(--pangea-link,#075fd4); }
+      .mt-devices .md-btn.md-primary:enabled:hover { color:#fff; background:var(--pangea-blue-hover,#0759d1); }
       .mt-devices .md-btn.md-danger:enabled:hover { border-color:#e6b8b3; background:#fdf0ef; color:#962e24; }
       .mt-devices :is(button,input,select):disabled { opacity:.5; cursor:default; }
       .mt-devices .md-alert { color:#a33126; padding:8px 12px; border-radius:7px; background:#fff0ee; font-size:13px; overflow-wrap:anywhere; margin-bottom:10px; }
-      .mt-devices .md-tag { display:inline-flex; align-items:center; gap:5px; color:#076f68; background:#e6f6f3; border-radius:5px; padding:3px 8px; font-size:12px; font-weight:550; }
+      .mt-devices .md-tag { display:inline-flex; align-items:center; gap:5px; color:var(--pangea-link,#075fd4); background:var(--pangea-blue-soft,#e9f2ff); border-radius:5px; padding:3px 8px; font-size:12px; font-weight:550; }
       .mt-devices .mt-device-image { width:100%; object-fit:contain; max-width:225px; height:74px; display:block; margin:0 auto; }
       .mt-devices.md-library {
-        --md-surface:light-dark(#fff,#19212b); --md-ink:light-dark(#172931,#e8eef6); --md-dim:light-dark(#566875,#b1c2d1);
-        --md-edge:light-dark(#dbe3e8,#374652); --md-bg:light-dark(#f4f7fa,#121921); --md-teal:light-dark(#086e68,#6bd6c2);
-        --md-tint:light-dark(#e7f5f1,#173834); --md-error:light-dark(#b02f3a,#ff979f); --md-amber:light-dark(#9c480c,#ffb562);
+        --md-surface:light-dark(#fff,#19212b); --md-ink:light-dark(var(--pangea-ink,#101725),#e8eef6); --md-dim:light-dark(#566875,#b1c2d1);
+        --md-edge:light-dark(var(--pangea-line,#dce2ed),#374652); --md-bg:light-dark(var(--pangea-canvas,#f2f4f9),#121921); --md-teal:light-dark(var(--pangea-link,#075fd4),#6bd6c2);
+        --md-tint:light-dark(var(--pangea-blue-soft,#e9f2ff),#173834); --md-error:light-dark(#b02f3a,#ff979f); --md-amber:light-dark(#9c480c,#ffb562);
         color:var(--md-ink); background:var(--md-bg);
       }
       .md-library .md-heading h3 { font-size:18px; color:inherit; }
@@ -12333,8 +12794,8 @@ window.__ModuleLoader__.load({
       .mt-devices .md-column { display:grid; gap:14px; min-width:0; }
       .mt-devices .md-column:not(.md-array-fields) { grid-template-columns:minmax(0,1fr); }
       .mt-devices .md-field { display:grid; min-width:0; gap:6px; font-weight:550; font-size:13px; color:#344e65; }
-      .mt-devices .md-card input:not([type=checkbox]),.mt-devices .md-card select { display:block; min-width:0; min-height:36px; width:100%; font-size:13px; font-weight:400; font-family:inherit; padding:7px 10px; text-overflow:ellipsis; background:#fff; border:1px solid #d4dfe8; border-radius:7px; color:#172c3d; }
-      .mt-devices .md-card :is(input:not([type=checkbox]),select):focus-visible { border-color:#087e79; outline:2px solid #d9f2f0; }
+      .mt-devices .md-card input:not([type=checkbox]),.mt-devices .md-card select { display:block; min-width:0; min-height:36px; width:100%; font-size:13px; font-weight:400; font-family:inherit; padding:7px 10px; text-overflow:ellipsis; background:#fff; border:1px solid #d4dfe8; border-radius:7px; color:var(--pangea-ink,#101725); }
+      .mt-devices .md-card :is(input:not([type=checkbox]),select):focus-visible { border-color:var(--pangea-blue,#0868ee); outline:2px solid var(--pangea-blue-soft,#e9f2ff); }
       .mt-devices .md-ports { max-height:314px; overflow:auto; padding:3px; margin:-3px; display:grid; gap:9px; }
       .mt-devices .md-port { display:grid; gap:10px; align-items:center; grid-template-columns:minmax(0,1fr) 8px 115px 32px; }
       .mt-devices .md-range { display:grid; align-items:end; grid-template-columns:minmax(70px,1fr) 75px 65px auto; gap:8px; padding:12px; border-radius:9px; background:#f0f5f9; }
@@ -12342,9 +12803,9 @@ window.__ModuleLoader__.load({
       .mt-devices .md-stage .mt-device-image { height:63px; }
       .mt-devices .md-slots { display:flex; flex-wrap:wrap; gap:6px; max-height:132px; overflow:auto; padding:3px; margin:-3px; }
       .mt-devices .md-slots .md-row { gap:0; border:1px solid #dbe4ec; border-radius:7px; max-width:100%; }
-      .mt-devices .md-slots .md-row:has([aria-pressed=true]) { background:#eaf7f5; border-color:#087e79; }
+      .mt-devices .md-slots .md-row:has([aria-pressed=true]) { background:var(--pangea-blue-soft,#e9f2ff); border-color:var(--pangea-blue,#0868ee); }
       .mt-devices .md-slots .md-btn { min-height:30px; padding:4px 8px; background:transparent; border:0; gap:6px; font-size:12px; white-space:normal; overflow-wrap:anywhere; }
-      .mt-devices .md-slots .md-btn[aria-pressed=true] { color:#026963; font-weight:600; }
+      .mt-devices .md-slots .md-btn[aria-pressed=true] { color:var(--pangea-link,#075fd4); font-weight:600; }
       .mt-devices .md-slots .md-btn+.md-btn { color:#08716b; border-left:1px solid #dbe4ec; border-radius:0 7px 7px 0; }
       .mt-devices .md-slot-config { display:flex; align-items:center; gap:8px; }
       .mt-devices .md-slot-config input { flex:1; }
@@ -12353,7 +12814,7 @@ window.__ModuleLoader__.load({
       .mt-devices .md-slot-form .md-field:last-of-type:not(:only-of-type) { flex:0 1 74px; }
       .mt-devices .md-tools { display:flex; align-items:center; flex-wrap:wrap; gap:5px; }
       .mt-devices .md-tools .md-btn { padding-inline:8px; }
-      .mt-devices .md-form-bottom { position:sticky; bottom:0; display:flex; flex-wrap:wrap; align-items:center; gap:12px; justify-content:flex-end; padding-block:14px; margin-top:12px; border-top:1px solid #dce5ed; background:#f4f7fa; z-index:2; }
+      .mt-devices .md-form-bottom { position:sticky; bottom:0; display:flex; flex-wrap:wrap; align-items:center; gap:12px; justify-content:flex-end; padding-block:14px; margin-top:12px; border-top:1px solid var(--pangea-line,#dce2ed); background:var(--pangea-canvas,#f2f4f9); z-index:2; }
       .mt-devices .md-form-bottom .md-alert { margin:0 auto 0 0; flex:1 1 220px; }
       .mt-devices .md-form-bottom .md-delete-left:not(:has(~ .md-alert)) { margin-right:auto; }
       .mt-devices .md-form-bottom .md-delete-prompt { margin:0 auto 0 0; flex:1 1 220px; font-size:13px; color:#a33126; }
@@ -13223,15 +13684,15 @@ window.__ModuleLoader__.load({
     const sceneStyle = `
 
       .ed-shell .ed-main .vs-scene {
-        --vs-key:#0b7064; --vs-dim:#5b706e; --vs-rule:#b6c9c5; color:#193431;
-        margin:15px 0 9px; border:1px solid #dce6e2; border-radius:13px; overflow:hidden;
-        background:radial-gradient(#d6e4df80 .8px,transparent .9px) center / 14px 14px, linear-gradient(165deg,#fff,#f6faf8);
+        --vs-key:var(--ed-accent); --vs-dim:var(--vd-muted); --vs-rule:#91b7f0; color:var(--vd-ink);
+        margin:15px 0 9px; border:1px solid var(--vd-line); border-radius:13px; overflow:hidden;
+        background:radial-gradient(#d6e4df80 .8px,transparent .9px) center / 14px 14px, linear-gradient(165deg,#fff,#f6f9fe);
         container:vs / inline-size
       }
-      .ed-shell .ed-main .vs-scene header { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 16px 0; background:none; border:none; font-size:13px; color:#355651 }
+      .ed-shell .ed-main .vs-scene header { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 16px 0; background:none; border:none; font-size:13px; color:var(--vd-muted) }
       .ed-shell .ed-main .vs-scene strong { font-weight:620; max-width:46%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
       .ed-shell .ed-main .vs-scene :is(small,.vs-mode) { font-size:12px; color:var(--vs-dim) }
-      .ed-shell .ed-main .vs-scene .vs-mode { padding-left:9px; border-left:1px solid #d1dfda }
+      .ed-shell .ed-main .vs-scene .vs-mode { padding-left:9px; border-left:1px solid var(--vd-line) }
       .ed-shell .ed-main .vs-scene .vs-open { color:var(--vs-key); margin-left:auto; font-size:12px; gap:2px; padding:3px }
       .ed-main .vs-diagram { display:grid; grid-template-columns:minmax(0,19fr) minmax(0,62fr) minmax(0,19fr); align-items:center; padding:5px 18px 13px; gap:8px }
       .ed-main .vs-diagram[data-single=true] { grid-template-columns:minmax(115px,22%) 1fr }
@@ -13243,7 +13704,7 @@ window.__ModuleLoader__.load({
       .ed-shell .ed-main .vs-node:disabled { cursor:default; opacity:1 }
       .ed-shell .ed-main .vs-node .mt-device-image { width:min(122px,95%); height:37px; display:block; max-width:100%; object-fit:contain; filter:drop-shadow(0 4px 3px #112d2a21) }
       .ed-shell .ed-main .vs-node b { display:block; font-weight:610; max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
-      .ed-shell .ed-main .vs-node[data-state=running],.ed-shell .ed-main .vs-node[data-state=done] { border-color:#99c9ba; background:#e5f5ee }
+      .ed-shell .ed-main .vs-node[data-state=running],.ed-shell .ed-main .vs-node[data-state=done] { border-color:#91b7f0; background:var(--ed-pick) }
       .ed-shell .ed-main .vs-node[data-state=failed] { border-color:#e6afa6; background:#fff2ed }
       .ed-shell .ed-main .vs-node[data-state=failed] small { color:var(--ed-bad) }
       .ed-shell .ed-main .vs-node[data-state=running] small { color:var(--vs-key); font-weight:600 }
@@ -13251,7 +13712,7 @@ window.__ModuleLoader__.load({
       .ed-main .vs-paths { display:grid; gap:4px; text-align:center; min-width:0 }
       .ed-shell .ed-main .vs-line {
         display:grid; grid-template-columns:minmax(0,1fr) minmax(12px, .65fr) auto minmax(12px, .65fr) minmax(0,1fr);
-        padding:6px 4px; gap:6px; align-items:center; color:#526d67; font-size:12px; min-height:38px
+        padding:6px 4px; gap:6px; align-items:center; color:var(--vd-muted); font-size:12px; min-height:38px
       }
       .ed-shell .ed-main .vs-line i { display:block; position:relative; border-top:1.5px solid var(--vs-rule) }
       .ed-shell .ed-main .vs-line i:after { content:""; position:absolute; background:var(--vs-rule); left:0; top:-3.5px; width:6px; height:6px; border-radius:50% }
@@ -13261,8 +13722,8 @@ window.__ModuleLoader__.load({
       .ed-shell .ed-main .vs-line span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
       .ed-shell .ed-main .vs-line .vs-end { font:12px/1.6 var(--ed-mono); text-align:left }
       .ed-shell .ed-main .vs-line .vs-end:last-child { text-align:right }
-      .ed-shell .ed-main .vs-line[aria-expanded=true] { outline:1px solid #b8d8cf; background:#f2f8f4 }
-      .ed-shell .ed-main .vs-line[data-focus=true] { color:#006658; --vs-rule:#55a391; background:#e6f5ee }
+      .ed-shell .ed-main .vs-line[aria-expanded=true] { outline:1px solid #91b7f0; background:#f6f9fe }
+      .ed-shell .ed-main .vs-line[data-focus=true] { color:var(--ed-accent); --vs-rule:#91b7f0; background:var(--ed-pick) }
       .ed-shell .ed-main .vs-line .vs-end[data-lit=true] { font-weight:680; text-decoration:underline; text-underline-offset:3px }
       .ed-shell .ed-main .vs-line[data-pending=true] small { color:#956022 }
       .ed-shell .ed-main .vs-line[data-alert=true] { color:var(--ed-bad); --vs-rule:#bd4a3b; background:#fff1ed }
@@ -13274,17 +13735,17 @@ window.__ModuleLoader__.load({
       .ed-shell .ed-main .vs-details [data-changed=true] { color:var(--ed-bad) }
       .ed-shell .ed-main .vs-facts { border:1px solid var(--vd-line); border-radius:12px; padding:11px 16px; margin:0 0 14px; font-size:13px; background:white; overflow-wrap:anywhere }
       .ed-main .vs-verdicts,.ed-main .vs-refs { display:flex; gap:6px; align-items:center; overflow:auto; padding:2px 0 }
-      .ed-shell .ed-main .vs-verdicts button { color:#546966; padding:6px 10px; flex:none; white-space:nowrap }
-      .ed-shell .ed-main .vs-verdicts button[aria-pressed=true] { background:#eef5f1 }
-      .ed-shell .ed-main .vs-verdicts b { color:var(--ed-green); font-weight:630 }
+      .ed-shell .ed-main .vs-verdicts button { color:var(--vd-muted); padding:6px 10px; flex:none; white-space:nowrap }
+      .ed-shell .ed-main .vs-verdicts button[aria-pressed=true] { background:#f6f9fe }
+      .ed-shell .ed-main .vs-verdicts b { color:var(--ed-accent); font-weight:630 }
       .ed-shell .ed-main .vs-verdicts [data-state=info] b { color:#956022 }
       .ed-shell .ed-main .vs-verdicts :is([data-state=failed],[data-state=issue]) b { color:var(--ed-bad) }
-      .ed-main .vs-observed { padding:9px 5px 0; display:grid; gap:5px; color:#415d56 }
+      .ed-main .vs-observed { padding:9px 5px 0; display:grid; gap:5px; color:var(--vd-muted) }
       .ed-main .vs-observed b { font-weight:590 }
       .ed-main .vs-refs { font-size:12px; flex-wrap:wrap; gap:4px }
-      .ed-shell .ed-main .vs-refs button { padding:2px 6px; font-family:var(--ed-mono); background:#eff4f1; color:var(--ed-green) }
-      .ed-shell .ed-main .vs-refs button:hover { background:#d8ece3 }
-      .ed-shell .ed-main .vs-step { display:grid; gap:3px; margin:0 20px 8px; padding-top:10px; color:#c5d5d0; border-top:1px solid #ffffff21; font-size:12px }
+      .ed-shell .ed-main .vs-refs button { padding:2px 6px; font-family:var(--ed-mono); background:var(--vd-wash); color:var(--ed-accent) }
+      .ed-shell .ed-main .vs-refs button:hover { background:var(--ed-pick) }
+      .ed-shell .ed-main .vs-step { display:grid; gap:3px; margin:0 20px 8px; padding-top:10px; color:var(--vd-line); border-top:1px solid #ffffff21; font-size:12px }
       .ed-shell .ed-main .vs-step b { font-weight:600 }
       .ed-shell .ed-main .vs-live .ed-subhead { margin:11px 0 6px }
       .ed-shell .ed-main .vr-replay .ed-output { min-height:166px; margin-top:10px }
@@ -13303,11 +13764,11 @@ window.__ModuleLoader__.load({
       .ed-shell .ed-main .vr-content .vs-live .vt-flow .vt-track { height:21px }
       .ed-shell .ed-main .vr-content .vs-live .vt-flow .vt-bar { max-height:16px; line-height:16px }
       .ed-shell .ed-main .vs-verdicts { padding-block:0 }
-      .ed-shell .ed-main button.vs-more { color:var(--ed-green); font-size:12px; grid-column:1 / -1; padding-block:3px }
+      .ed-shell .ed-main button.vs-more { color:var(--ed-accent); font-size:12px; grid-column:1 / -1; padding-block:3px }
       .ed-shell .ed-main .vr-archive .vr-tools { margin:10px 0 }
       .ed-shell .ed-main .vs-observed { padding-top:4px }
-      .ed-shell .ed-main .vs-observed > b { font-size:12px; color:#6e817e }
-      .ed-shell .ed-main .ed-actions button.vs-replay-at { color:var(--ed-green); font-size:12px; white-space:nowrap }
+      .ed-shell .ed-main .vs-observed > b { font-size:12px; color:var(--vd-muted) }
+      .ed-shell .ed-main .ed-actions button.vs-replay-at { color:var(--ed-accent); font-size:12px; white-space:nowrap }
       @media (max-height:795px) {
         @container ed (min-width:920px) {
           .ed-shell .ed-main .ed-inner:has(.vr-workspace):has(.ed-tasks):not(:has(>.ed-warn)) {
@@ -13539,14 +14000,14 @@ window.__ModuleLoader__.load({
     }
 
     const outputStyle = `
-      .ed-shell .ed-main .vo-result { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:5px; font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; color:#b1c9c2; overflow-wrap:anywhere }
+      .ed-shell .ed-main .vo-result { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:5px; font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; color:#b6cae7; overflow-wrap:anywhere }
       .ed-shell .ed-main .vo-result .vo-field { min-width:0 }
       .ed-shell .ed-main .vo-result .vo-tools { display:flex; gap:3px 9px; align-items:center; flex-wrap:wrap; min-height:24px }
       .ed-shell .ed-main .vo-result .vo-tools>span:first-child { margin-right:auto }
       .ed-shell .ed-main .vo-result button { font:inherit; min-height:24px; padding:2px 6px; color:#ade2d2; background:transparent }
-      .ed-shell .ed-main .vo-result button:hover { color:#f0fff9; background:#31514b }
-      .ed-shell .ed-main .vo-result :is(pre,code) { margin:0; padding:2px 0; width:100%; min-width:0; max-height:none; text-align:left; color:#e1eeeb; background:none; border:none; box-shadow:none; font:13px/1.55 var(--ed-mono,monospace); tab-size:4; user-select:text }
-      .ed-shell .ed-main .vo-result pre { overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; scrollbar-color:#668c83 transparent; white-space:pre; overflow-wrap:normal }
+      .ed-shell .ed-main .vo-result button:hover { color:#f0fff9; background:#1e304e }
+      .ed-shell .ed-main .vo-result :is(pre,code) { margin:0; padding:2px 0; width:100%; min-width:0; max-height:none; text-align:left; color:#f1f6ff; background:none; border:none; box-shadow:none; font:13px/1.55 var(--ed-mono,monospace); tab-size:4; user-select:text }
+      .ed-shell .ed-main .vo-result pre { overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; scrollbar-color:#96b6e2 transparent; white-space:pre; overflow-wrap:normal }
       .ed-shell .ed-main .vo-result :is(code,[data-field=command] pre) { white-space:pre-wrap; overflow-wrap:anywhere; color:#b4eedb }
       .ed-shell .ed-main .vo-result pre[data-folded=true] { max-height:calc(4.65em + 4px); box-sizing:border-box; overflow:hidden }
       .ed-shell .ed-main .vo-result :is(.vo-warning,[data-field=stderr] pre) { color:#ffc0af }
@@ -13762,46 +14223,46 @@ window.__ModuleLoader__.load({
       .ed-shell .ed-main :is(.vr-workspace,.vr-content,.vs-live,.vr-replay,.vr-archive,.vc-console) { min-width:0; display:flex; flex:1; flex-direction:column }
       .ed-shell .ed-main .vr-content .vc-console .ed-subhead { margin:9px 0 10px; min-height:30px }
       .ed-shell .ed-main .vc-console .ed-actions { gap:4px }
-      .ed-shell .ed-main .vc-console .vc-expand { color:var(--ed-green); font-weight:550 }
-      .ed-shell .ed-main .vc-console[data-wide=true] { position:fixed; z-index:100; inset:0; background:var(--vd-wash,#f7f9f8); padding:8px 16px 16px; overflow:auto }
+      .ed-shell .ed-main .vc-console .vc-expand { color:var(--ed-accent); font-weight:550 }
+      .ed-shell .ed-main .vc-console[data-wide=true] { position:fixed; z-index:100; inset:0; background:var(--vd-wash,var(--vd-wash)); padding:8px 16px 16px; overflow:auto }
       .ed-shell .ed-main .vc-split { display:grid; grid-template-columns:minmax(196px,28fr) minmax(0,72fr); gap:14px; flex:1; min-height:320px; position:relative }
       .ed-shell .ed-main .vc-console[data-wide=true] .vc-split { display:flex }
       .ed-shell .ed-main .vc-console[data-wide=true] aside { display:none }
       .ed-shell .ed-main .vc-split>aside,.ed-shell .ed-main .vc-scroll { min-width:0; height:0; min-height:100%; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; border-radius:11px; flex:1 }
-      .ed-shell .ed-main .vc-split>aside { border:1px solid var(--vd-line); padding:5px; background:#fff; scrollbar-color:#b5ccc5 transparent }
-      .ed-shell .ed-main .vc-scroll { background:#192927; color:#e7f1ef; scrollbar-color:#668c83 transparent; font-variant-numeric:tabular-nums; user-select:text }
+      .ed-shell .ed-main .vc-split>aside { border:1px solid var(--vd-line); padding:5px; background:#fff; scrollbar-color:#91b7f0 transparent }
+      .ed-shell .ed-main .vc-scroll { background:#152238; color:#f1f6ff; scrollbar-color:#96b6e2 transparent; font-variant-numeric:tabular-nums; user-select:text }
       .ed-shell .ed-main .vc-scroll:focus-visible { outline:2px solid #228971; outline-offset:2px }
-      .ed-shell .ed-main .vc-list>button:not(.vc-more) { display:flex; width:100%; text-align:left; justify-content:flex-start; padding:9px 10px; gap:9px; font-size:13px; color:#374e49 }
+      .ed-shell .ed-main .vc-list>button:not(.vc-more) { display:flex; width:100%; text-align:left; justify-content:flex-start; padding:9px 10px; gap:9px; font-size:13px; color:var(--vd-muted) }
       .ed-shell .ed-main .vc-list>button>span { display:grid; gap:3px; min-width:0 }
       .ed-shell .ed-main .vc-list b { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; font-weight:530 }
-      .ed-shell .ed-main .vc-list small { color:#576b68; font-size:12px }
-      .ed-shell .ed-main .vc-list>button[aria-pressed=true] { background:#e1f0ea; color:#0d5143 }
-      .ed-shell .ed-main .vc-list>button[data-state=running] { color:var(--ed-green); font-weight:550 }
+      .ed-shell .ed-main .vc-list small { color:var(--vd-muted); font-size:12px }
+      .ed-shell .ed-main .vc-list>button[aria-pressed=true] { background:var(--ed-pick); color:#134ea5 }
+      .ed-shell .ed-main .vc-list>button[data-state=running] { color:var(--ed-accent); font-weight:550 }
       .ed-shell .ed-main .vc-list>button:is([data-state=issue],[data-state=failed]) { color:var(--ed-bad) }
       .ed-shell .ed-main .vc-content :is(.vc-entry,.ed-output) { display:block; background:none; box-shadow:none; border-radius:0; border:0; margin:0; min-height:0; padding:13px 18px; overflow-wrap:anywhere }
-      .ed-shell .ed-main .vc-entry+.vc-entry { border-top:1px solid #354a46 }
-      .ed-shell .ed-main .vc-entry[aria-current=true] { box-shadow:inset 3px 0 #65cba8; background:#203632 }
+      .ed-shell .ed-main .vc-entry+.vc-entry { border-top:1px solid var(--vd-muted) }
+      .ed-shell .ed-main .vc-entry[aria-current=true] { box-shadow:inset 3px 0 #65cba8; background:#1e304e }
       .ed-shell .ed-main .vc-entry:is([data-state=failed],[data-state=issue]) { box-shadow:inset 3px 0 #f49a83 }
-      .ed-shell .ed-main .vc-entry header { display:flex; gap:4px 11px; flex-wrap:wrap; align-items:baseline; color:#acccc3; font-size:12px; margin:0 0 5px; padding:0; border:none; background:none }
+      .ed-shell .ed-main .vc-entry header { display:flex; gap:4px 11px; flex-wrap:wrap; align-items:baseline; color:#b6cae7; font-size:12px; margin:0 0 5px; padding:0; border:none; background:none }
       .ed-shell .ed-main .vc-entry header strong { color:#eef7f4; font-weight:550; font-size:14px }
       .ed-shell .ed-main .vc-entry header b { color:#83e0bd; font-weight:550 }
       .ed-shell .ed-main .vc-entry header b[data-device=array] { color:#b3d2ff }
       .ed-shell .ed-main .vc-entry .vc-status { display:flex; align-items:center; gap:7px; margin-left:auto }
       .ed-shell .ed-main .vc-entry[data-state=running] .vc-status { color:#f5d596 }
       .ed-shell .ed-main .vc-entry:is([data-state=failed],[data-state=issue]) .vc-status,.ed-shell .ed-main .vc-entry .vc-error { color:#ffb3a0 }
-      .ed-shell .ed-main .vc-entry footer { color:#a3bdb5; font-size:12px; padding:0; margin:5px 0 0; background:none; border:0 }
+      .ed-shell .ed-main .vc-entry footer { color:#b6cae7; font-size:12px; padding:0; margin:5px 0 0; background:none; border:0 }
       .ed-shell .ed-main .vc-entry>code { display:block; white-space:pre-wrap; font:13px/1.55 var(--ed-mono); color:#b4eedb }
       .ed-shell .ed-main .vc-entry .vs-step { margin:7px 0 }
-      .ed-shell .ed-main .vc-wait { padding:14px 18px; font-size:13px; background:#233e38; color:#c4e1d9 }
-      .ed-shell .ed-main button.vc-more { width:100%; color:var(--ed-green); padding:8px; font-size:12px }
-      .ed-shell .ed-main .vc-scroll button.vc-more { background:#253e39; color:#c0e4da }
-      .ed-shell .ed-main .vc-scroll button.vc-more:hover { background:#35534d }
+      .ed-shell .ed-main .vc-wait { padding:14px 18px; font-size:13px; background:#1e304e; color:#d4e4ff }
+      .ed-shell .ed-main button.vc-more { width:100%; color:var(--ed-accent); padding:8px; font-size:12px }
+      .ed-shell .ed-main .vc-scroll button.vc-more { background:#1e304e; color:#d4e4ff }
+      .ed-shell .ed-main .vc-scroll button.vc-more:hover { background:#375173 }
       .ed-shell .ed-main .vs-live .ed-stages { grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px; margin-top:10px }
       .ed-shell .ed-main .vs-live button.ed-stage { padding:5px 9px; gap:8px; font-size:13px; height:36px }
       .ed-shell .ed-main .vs-live button.ed-stage:after { display:none }
-      .ed-shell .ed-main .vc-monitor { margin-top:9px; border-block:1px solid var(--vd-line); color:#47605b; font-size:13px }
+      .ed-shell .ed-main .vc-monitor { margin-top:9px; border-block:1px solid var(--vd-line); color:#375173; font-size:13px }
       .ed-shell .ed-main .vc-monitor>summary { padding:8px; cursor:pointer; user-select:none }
-      .ed-shell .ed-main .vc-monitor>summary:hover { color:var(--ed-green) }
+      .ed-shell .ed-main .vc-monitor>summary:hover { color:var(--ed-accent) }
       .ed-shell .ed-main .vc-monitor>summary small { font-size:12px; margin-left:10px; color:var(--ed-quiet) }
       .ed-shell .ed-main .vc-monitor>div { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(410px,100%),1fr)); gap:10px; align-items:start }
       .ed-shell .ed-main .vc-monitor :is(.vt-flow,.vs-scene) { margin:0 0 8px }
@@ -14076,31 +14537,35 @@ window.__ModuleLoader__.load({
     const tabStyle = `
       .ed-shell .ed-main .vr-bar { display:flex; align-items:center; justify-content:space-between; gap:6px 16px; margin-top:27px; border-bottom:1px solid var(--vd-line); flex-wrap:wrap }
       .ed-shell .ed-main .vr-tabs { display:flex; align-items:center; gap:clamp(18px,3.6cqw,42px) }
-      .ed-shell .ed-main .vr-tabs button { color:#5b6a67; font-size:15px; position:relative; height:48px; padding-inline:2px; border-radius:0; font-weight:520 }
-      .ed-shell .ed-main .vr-tabs button[aria-selected=true] { color:var(--ed-green); font-weight:650 }
-      .ed-shell .ed-main .vr-tabs button:hover { background:transparent; color:var(--ed-green) }
-      .ed-shell .ed-main .vr-tabs button:after { content:""; position:absolute; bottom:-1px; inset-inline:0; height:3px; background:var(--ed-green); border-radius:4px 4px 0 0; transform:scaleX(0) }
+      .ed-shell .ed-main .vr-tabs button { color:var(--vd-muted); font-size:15px; position:relative; height:48px; padding-inline:2px; border-radius:0; font-weight:520 }
+      .ed-shell .ed-main .vr-tabs button[aria-selected=true] { color:var(--ed-accent); font-weight:650 }
+      .ed-shell .ed-main .vr-tabs button:hover { background:transparent; color:var(--ed-accent) }
+      .ed-shell .ed-main .vr-tabs button:after { content:""; position:absolute; bottom:-1px; inset-inline:0; height:3px; background:var(--ed-accent); border-radius:4px 4px 0 0; transform:scaleX(0) }
       .ed-shell .ed-main .vr-tabs button[aria-selected=true]:after { transform:scaleX(1) }
-      .ed-shell .ed-main .vr-tabs button[data-issue=true]:before { content:""; position:absolute; top:11px; right:-5px; width:6px; height:6px; background:var(--ed-bad); border-radius:50% }
-      .ed-shell .ed-main .vr-bar .ed-manage { font-size:13px; color:#4a615d; padding:6px 10px }
+      .ed-shell .ed-main .vr-tabs button[data-issue=true] { padding-right:10px }
+      .ed-shell .ed-main .vr-tabs button[data-issue=true]:before { content:""; position:absolute; top:10px; right:0; width:6px; height:6px; background:var(--ed-bad); border-radius:50% }
+      .ed-shell .ed-main .vr-bar .ed-manage { font-size:13px; color:var(--vd-muted); padding:6px 10px }
       .ed-shell .ed-main .vr-content .ed-subhead { margin-block:20px 12px }
       .ed-shell .ed-main .vr-content :is(.ed-subhead h3,.vr-tools h3) { font-size:15px; font-weight:600 }
       .ed-shell .ed-main .vr-content :is(.ed-warn,.vr-fallback) { margin-top:23px }
-      .ed-shell .ed-main .vr-empty { display:grid; place-items:center; min-height:195px; color:var(--ed-quiet); font-size:14px }
-      .ed-shell .ed-main :is(.vr-tools,.vr-pages,.vr-transport) { display:flex; align-items:center; gap:8px 13px; font-size:13px; flex-wrap:wrap; color:#536865 }
+      .ed-shell .ed-main .vr-empty {
+        display:grid; place-items:center; min-height:195px; padding:24px; margin-top:18px; color:var(--ed-quiet);
+        font-size:14px; background:white; border:1px solid var(--vd-line); border-radius:16px
+      }
+      .ed-shell .ed-main :is(.vr-tools,.vr-pages,.vr-transport) { display:flex; align-items:center; gap:8px 13px; font-size:13px; flex-wrap:wrap; color:var(--vd-muted) }
       .ed-shell .ed-main .vr-tools { margin-block:19px 14px; min-height:34px }
       .ed-shell .ed-main .vr-tools h3 { color:var(--vd-ink) }
       .ed-shell .ed-main :is(.vr-tools,.vr-pages,.vr-transport) button { padding:6px 10px; font-size:13px; min-height:33px }
-      .ed-shell .ed-main .vr-tools .vr-link { margin-left:auto; color:var(--ed-green); background:var(--ed-pick); font-weight:550 }
+      .ed-shell .ed-main .vr-tools .vr-link { margin-left:auto; color:var(--ed-accent); background:var(--ed-pick); font-weight:550 }
       .ed-shell .ed-main .vr-pages { margin-top:9px; justify-content:space-between; border-top:1px solid var(--vd-line); padding-top:6px }
       .ed-shell .ed-main .vr-workspace button:disabled { cursor:default; opacity:.55 }
-      .ed-shell .ed-main .vr-search,.ed-shell .ed-main .vr-workspace select { border:1px solid var(--vd-line); border-radius:8px; background:white; font-size:13px; color:#37504b; padding:0 10px; height:35px; width:auto; min-width:0; max-width:100%; outline-offset:2px }
+      .ed-shell .ed-main .vr-search,.ed-shell .ed-main .vr-workspace select { border:1px solid var(--vd-line); border-radius:8px; background:white; font-size:13px; color:var(--vd-muted); padding:0 10px; height:35px; width:auto; min-width:0; max-width:100%; outline-offset:2px }
       .ed-shell .ed-main .vr-search { display:flex; align-items:center; gap:7px; min-width:0; width:min(249px,30cqw) }
-      .ed-shell .ed-main .vr-search:focus-within { border-color:var(--ed-green) }
+      .ed-shell .ed-main .vr-search:focus-within { border-color:var(--ed-accent) }
       .ed-shell .ed-main .vr-search input { border:0; background:transparent; outline:none; font:inherit; min-width:0; width:100%; color:var(--vd-ink); padding:0; box-shadow:none; height:auto }
       .ed-shell .ed-main .vr-transport { margin-top:14px; border-radius:11px; background:white; border:1px solid var(--vd-line); padding:10px; gap:6px 9px; font-variant-numeric:tabular-nums }
-      .ed-shell .ed-main .vr-transport .vr-play { background:#1d4641; color:white; padding-inline:18px }
-      .ed-shell .ed-main .vr-transport input { flex:1; accent-color:var(--ed-green); padding:0; border:none; height:24px; min-width:90px; width:auto; cursor:pointer; margin:0 7px }
+      .ed-shell .ed-main .vr-transport .vr-play { background:var(--vd-ink); color:white; padding-inline:18px }
+      .ed-shell .ed-main .vr-transport input { flex:1; accent-color:var(--ed-accent); padding:0; border:none; height:24px; min-width:90px; width:auto; cursor:pointer; margin:0 7px }
       .ed-shell .ed-main .vr-transport .vr-alert { color:var(--ed-bad) }
       .ed-shell .ed-main .vr-archive .ed-output { min-height:244px }
       .ed-shell .ed-main .vr-replay .ed-output { min-height:246px }
@@ -14127,30 +14592,30 @@ window.__ModuleLoader__.load({
 
     const __injectionStyle = (() => {
     const injectionStyle = `
-    .ed-shell .iw-main .ed-inner { padding:clamp(15px,3.1vh,32px) var(--ed-wide-inset,clamp(18px,4.4cqw,56px)) 24px }
+    .ed-shell .iw-main .ed-inner { padding:clamp(12px,2vh,22px) var(--ed-wide-inset,clamp(18px,3cqw,42px)) 24px }
     .ed-shell .iw-main .ed-heading { margin:0 0 10px }
-    .ed-shell .iw-main .ed-heading h2 { font-size:15px; letter-spacing:.2px }
+    .ed-shell .iw-main .ed-heading h2 { font-size:19px; letter-spacing:0 }
     .ed-shell .iw-main .ed-tasks { --ed-h:84px; border-radius:12px; box-shadow:0 4px 12px -8px #213f3624 }
     .ed-shell .iw-main .ed-ident b { font-size:17px }
     .ed-shell .iw-main .ed-now b { font-weight:600 }
     .ed-shell .iw-main .iw-desk { margin-top:12px; min-width:0 }
     .ed-shell .iw-main .iw-nav,.ed-shell .iw-main [role=tablist] { display:flex; gap:clamp(14px,3cqw,32px); align-items:center; min-width:0 }
     .ed-shell .iw-main .iw-nav { justify-content:space-between; flex-wrap:wrap; gap:6px; border-bottom:1px solid var(--vd-line); margin-bottom:20px }
-    .ed-shell .iw-main .iw-nav button { padding:9px 0; color:#536663; border-radius:0; min-height:42px; position:relative; white-space:nowrap }
-    .ed-shell .iw-main .iw-nav button:hover { background:none; color:var(--ed-green) }
-    .ed-shell .iw-main .iw-nav button[aria-selected=true] { font-weight:620; color:var(--ed-green) }
-    .ed-shell .iw-main .iw-nav button[aria-selected=true]:after { content:""; position:absolute; inset:auto 0 -1px; height:2.5px; background:var(--ed-green); border-radius:4px }
+    .ed-shell .iw-main .iw-nav button { padding:9px 0; color:var(--vd-muted); border-radius:0; min-height:42px; position:relative; white-space:nowrap }
+    .ed-shell .iw-main .iw-nav button:hover { background:none; color:var(--ed-accent) }
+    .ed-shell .iw-main .iw-nav button[aria-selected=true] { font-weight:620; color:var(--ed-accent) }
+    .ed-shell .iw-main .iw-nav button[aria-selected=true]:after { content:""; position:absolute; inset:auto 0 -1px; height:2.5px; background:var(--ed-accent); border-radius:4px }
     .ed-shell .iw-main .iw-nav button.ed-manage { font-size:13px }
     .ed-shell .iw-main .iw-nav button.iw-origin { margin-left:auto; font-size:13px; color:#815019; gap:5px }
-    .ed-shell .iw-main .iw-nav .iw-origin[data-verified=true] { color:var(--ed-green) }
+    .ed-shell .iw-main .iw-nav .iw-origin[data-verified=true] { color:var(--ed-accent) }
     .ed-shell .iw-main .iw-nav button.ed-manage:after { content:"›"; font:20px/1 sans-serif; margin-top:-2px }
     .ed-shell .iw-main .ed-grid { grid-template-columns:minmax(218px,28fr) minmax(0,72fr); gap:clamp(18px,2.5cqw,30px) }
     .ed-shell .iw-main .ed-grid>div,.ed-shell .iw-main .ed-grid>section { min-width:0 }
     .ed-shell .iw-main button:disabled { cursor:default }
     .ed-shell .iw-main .iw-desk button:not(.ed-stage):disabled { opacity:.52 }
     .ed-shell .iw-main .ed-stage { height:46px }
-    .ed-shell .iw-main .ed-stage[data-state=running] { color:var(--ed-green) }
-    .ed-shell .iw-main .ed-output { background:#182725; box-shadow:none; min-height:226px }
+    .ed-shell .iw-main .ed-stage[data-state=running] { color:var(--ed-accent) }
+    .ed-shell .iw-main .ed-output { background:#152238; box-shadow:none; min-height:226px }
     .ed-shell .iw-main .ed-output[data-state=failed] .ed-result { color:#ffafa0 }
     .ed-shell .iw-main .iw-panel,.ed-shell .iw-main .iw-focus { background:white; border-radius:14px; border:1px solid var(--vd-line); padding:18px 20px; overflow-wrap:anywhere; box-shadow:0 4px 14px -10px #092c2522 }
     .ed-shell .iw-main .iw-focus { padding:10px }
@@ -14158,41 +14623,41 @@ window.__ModuleLoader__.load({
     .ed-shell .iw-main .iw-focus .iw-bottom { padding:0 2px; margin-top:10px }
     .ed-shell .iw-main :is(.iw-bottom,.iw-path,.iw-track-head,.iw-keep,.iw-chain,.iw-fact) { display:flex; flex-wrap:wrap; align-items:center; gap:10px; min-width:0 }
     .ed-shell .iw-main .iw-bottom { margin-top:18px; justify-content:flex-end; gap:6px }
-    .ed-shell .iw-main .iw-bottom button,.ed-shell .iw-main .iw-track-head button,.ed-shell .iw-main .iw-panel button { padding:7px 11px; font-size:13px; color:#425f5b }
+    .ed-shell .iw-main .iw-bottom button,.ed-shell .iw-main .iw-track-head button,.ed-shell .iw-main .iw-panel button { padding:7px 11px; font-size:13px; color:var(--vd-muted) }
     .ed-shell .iw-main .iw-bottom button.ed-follow { margin-right:auto }
-    .ed-shell .iw-main .iw-bottom button.iw-primary,.ed-shell .iw-main .iw-panel button.iw-primary { color:#fff; background:#193d37; font-weight:550; padding:8px 14px; border-radius:8px }
-    .ed-shell .iw-main .iw-bottom button.iw-primary:hover:not(:disabled) { background:#11675b }
+    .ed-shell .iw-main .iw-bottom button.iw-primary,.ed-shell .iw-main .iw-panel button.iw-primary { color:#fff; background:var(--pangea-blue,#0868ee); font-weight:550; padding:8px 14px; border-radius:8px }
+    .ed-shell .iw-main .iw-bottom button.iw-primary:hover:not(:disabled) { background:var(--ed-accent) }
     .ed-shell .iw-main .iw-track { margin-top:20px }
     .ed-shell .iw-main .iw-track-head { gap:6px }
     .ed-shell .iw-main .iw-track-head b { font-weight:600 }
     .ed-shell .iw-main .iw-track-head small { margin-right:auto; font:12px var(--ed-mono); color:var(--ed-quiet) }
     .ed-shell .iw-main .iw-rail { display:flex; gap:6px; position:relative; overflow-x:auto; padding:6px 0 2px; scrollbar-width:thin; overscroll-behavior-inline:contain }
     .ed-shell .iw-main .iw-rail button.ed-log { display:grid; grid-template-columns:16px minmax(0,1fr); flex:0 0 auto; width:auto; min-width:122px; max-width:225px; padding:8px 11px; gap:3px 7px; border-radius:8px; border:1px solid var(--vd-line); background:#ffffff9e }
-    .ed-shell .iw-main .iw-rail button.ed-log[aria-pressed=true] { color:#0b5f51; border-color:#6ba99d; background:#e3f2ec }
+    .ed-shell .iw-main .iw-rail button.ed-log[aria-pressed=true] { color:var(--ed-accent); border-color:#91b7f0; background:var(--ed-pick) }
     .ed-shell .iw-main .iw-rail button.ed-log:is([data-state=failed],[data-state=issue]) { color:var(--ed-bad); border-color:#ddb1aa; background:#fff2ee }
-    .ed-shell .iw-main .iw-rail button.ed-log:hover { border-color:#65968e }
+    .ed-shell .iw-main .iw-rail button.ed-log:hover { border-color:#91b7f0 }
     .ed-shell .iw-main .iw-rail time { margin:0; grid-column:2 }
     .ed-shell .iw-main .iw-menu { display:grid; gap:4px; overflow:auto; max-height:clamp(230px,48vh,550px); scrollbar-width:thin }
-    .ed-shell .iw-main .iw-menu button { width:100%; padding:12px; gap:10px; justify-content:flex-start; min-width:0; color:#435e59; line-height:1.45 }
-    .ed-shell .iw-main .iw-menu button[aria-pressed=true] { background:#e0ede8; color:#11473e; font-weight:590 }
+    .ed-shell .iw-main .iw-menu button { width:100%; padding:12px; gap:10px; justify-content:flex-start; min-width:0; color:var(--vd-muted); line-height:1.45 }
+    .ed-shell .iw-main .iw-menu button[aria-pressed=true] { background:var(--ed-pick); color:#134ea5; font-weight:590 }
     .ed-shell .iw-main .iw-menu button span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
     .ed-shell .iw-main .iw-menu button small { max-width:46%; font-size:12px; margin-left:auto; color:var(--ed-quiet); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
     .ed-shell .iw-main .iw-panel h3 { font-size:16px; font-weight:610; margin-bottom:7px }
-    .ed-shell .iw-main :is(.iw-panel,.iw-focus) p { font-size:14px; line-height:1.7; margin:12px 0; color:#455956 }
+    .ed-shell .iw-main :is(.iw-panel,.iw-focus) p { font-size:14px; line-height:1.7; margin:12px 0; color:var(--vd-muted) }
     .ed-shell .iw-main .iw-panel small,.ed-shell .iw-main .iw-repo { color:var(--ed-quiet); font:12px/1.7 var(--ed-mono); display:block; margin-bottom:10px }
     .ed-shell .iw-main .iw-panel :is(pre,code),.ed-shell .iw-main .iw-path code { font:13px/1.6 var(--ed-mono); white-space:pre-wrap; overflow-wrap:anywhere; min-width:0 }
-    .ed-shell .iw-main .iw-panel pre { background:#f1f6f4; color:#34534d; padding:12px; border-radius:8px; max-height:300px; overflow:auto }
-    .ed-shell .iw-main .iw-path,.ed-shell .iw-main .iw-points { padding:4px 8px 11px; color:var(--ed-green); font-size:13px }
-    .ed-shell .iw-main .iw-points { color:#526762; font:12px var(--ed-mono) }
-    .ed-shell .iw-main .iw-panel a { display:block; color:var(--ed-green); margin-block:8px }
-    .ed-shell .iw-main .iw-panel .iw-fact { justify-content:space-between; padding-block:11px; border-bottom:1px solid #e6edea }
+    .ed-shell .iw-main .iw-panel pre { background:var(--vd-wash); color:var(--vd-muted); padding:12px; border-radius:8px; max-height:300px; overflow:auto }
+    .ed-shell .iw-main .iw-path,.ed-shell .iw-main .iw-points { padding:4px 8px 11px; color:var(--ed-accent); font-size:13px }
+    .ed-shell .iw-main .iw-points { color:var(--vd-muted); font:12px var(--ed-mono) }
+    .ed-shell .iw-main .iw-panel a { display:block; color:var(--ed-accent); margin-block:8px }
+    .ed-shell .iw-main .iw-panel .iw-fact { justify-content:space-between; padding-block:11px; border-bottom:1px solid var(--vd-line) }
     .ed-shell .iw-main .iw-receipt { border-top:1px solid var(--vd-line); padding-top:15px }
-    .ed-shell .iw-main .iw-receipt h3 { color:var(--ed-green); font-size:14px }
-    .ed-shell .iw-main .iw-keep { margin-block:14px; color:#435751; font-size:13px }
-    .ed-shell .iw-main .iw-keep span { color:#12644f; background:#e3f4eb; border-radius:6px; padding:3px 7px }
-    .ed-shell .iw-main .iw-chain { margin:12px 0; background:#172e2a; color:#daeee7; padding:14px 17px; border-radius:9px; font-size:13px }
+    .ed-shell .iw-main .iw-receipt h3 { color:var(--ed-accent); font-size:14px }
+    .ed-shell .iw-main .iw-keep { margin-block:14px; color:var(--vd-muted); font-size:13px }
+    .ed-shell .iw-main .iw-keep span { color:var(--ed-accent); background:#e3f4eb; border-radius:6px; padding:3px 7px }
+    .ed-shell .iw-main .iw-chain { margin:12px 0; background:#1e304e; color:#daeee7; padding:14px 17px; border-radius:9px; font-size:13px }
     .ed-shell .iw-main .iw-chain del { color:#ffaf98; text-decoration-thickness:1px }
-    .ed-shell .iw-main .iw-chain svg { color:#80b7a9; flex:1; min-width:24px; max-width:65px }
+    .ed-shell .iw-main .iw-chain svg { color:#91b7f0; flex:1; min-width:24px; max-width:65px }
     .ed-shell .iw-main .iw-desk .iw-caution { color:#9c3c2d; overflow-wrap:anywhere }
     .ed-shell .iw-main .iw-desk .iw-notice { padding:6px 10px; color:#7d4813; background:#fff1dc; margin-bottom:12px; font-size:13px }
     .ed-shell .iw-main .iw-desk select { border-radius:7px; padding:7px; color:inherit; background:white; border:1px solid var(--vd-line); margin:0 0 10px; max-width:100% }
@@ -14203,39 +14668,39 @@ window.__ModuleLoader__.load({
     .ed-shell .iw-main .iw-point-head>span { font-size:13px; color:var(--ed-quiet); margin-right:auto }
     .ed-shell .iw-main .iw-point-head button.iw-rebuild { color:#815019; background:#fff3e4 }
     .ed-shell .iw-main .iw-ownership { display:grid; gap:4px; padding:9px 20px; color:#815019; background:#fff6e9; font-size:13px; line-height:1.6 }
-    .ed-shell .iw-main .iw-ownership[data-verified=true] { color:#176950; background:#eef7f3 }
+    .ed-shell .iw-main .iw-ownership[data-verified=true] { color:#176950; background:#f6f9fe }
     .ed-shell .iw-main .iw-ownership :is(summary,summary>span,[role=status]) { display:flex; align-items:center; flex-wrap:wrap; gap:4px 7px }
     .ed-shell .iw-main .iw-ownership b { font-weight:590 }
     .ed-shell .iw-main .iw-ownership summary { cursor:pointer; justify-content:space-between }
     .ed-shell .iw-main .iw-ownership summary::-webkit-details-marker { display:none }
     .ed-shell .iw-main .iw-ownership details[open] summary>span:last-child svg { transform:rotate(90deg) }
-    .ed-shell .iw-main .iw-basis { margin-block:8px 4px; max-height:24vh; overflow:auto; color:#405652; scrollbar-width:thin }
+    .ed-shell .iw-main .iw-basis { margin-block:8px 4px; max-height:24vh; overflow:auto; color:var(--vd-muted); scrollbar-width:thin }
     .ed-shell .iw-main .iw-basis>div { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:10px; margin-top:5px }
     .ed-shell .iw-main .iw-point-list { max-height:clamp(210px,43vh,520px); overflow-y:auto; scrollbar-width:thin }
-    .ed-shell .iw-main .iw-point { display:grid; grid-template-columns:18px minmax(0,1.45fr) minmax(0,1fr) 70px 54px; align-items:center; gap:4px clamp(8px,1.6cqw,20px); padding:12px 16px 12px 20px; border-top:1px solid #e6edea }
-    .ed-shell .iw-main .iw-point:hover { background:#f8fbfa }
-    .ed-shell .iw-main .iw-point[data-picked=true] { background:#edf7f3; box-shadow:inset 3px 0 #187568 }
-    .ed-shell .iw-main .iw-point input[type=checkbox] { margin:0; width:16px; height:16px; accent-color:var(--ed-green); cursor:pointer; padding:0 }
+    .ed-shell .iw-main .iw-point { display:grid; grid-template-columns:18px minmax(0,1.45fr) minmax(0,1fr) 70px 54px; align-items:center; gap:4px clamp(8px,1.6cqw,20px); padding:12px 16px 12px 20px; border-top:1px solid var(--vd-line) }
+    .ed-shell .iw-main .iw-point:hover { background:var(--vd-wash) }
+    .ed-shell .iw-main .iw-point[data-picked=true] { background:#f6f9fe; box-shadow:inset 3px 0 #187568 }
+    .ed-shell .iw-main .iw-point input[type=checkbox] { margin:0; width:16px; height:16px; accent-color:var(--ed-accent); cursor:pointer; padding:0 }
     .ed-shell .iw-main .iw-point input:disabled { cursor:default }
     .ed-shell .iw-main .iw-point-ident { display:flex; align-items:center; flex-wrap:wrap; gap:3px 7px; min-width:0 }
-    .ed-shell .iw-main .iw-point-ident b { color:#193d37; font-weight:580; line-height:1.4; overflow-wrap:anywhere }
+    .ed-shell .iw-main .iw-point-ident b { color:var(--pangea-blue,#0868ee); font-weight:580; line-height:1.4; overflow-wrap:anywhere }
     .ed-shell .iw-main .iw-point-ident small { width:100%; margin:0; font-size:12px; line-height:1.5 }
     .ed-shell .iw-main .iw-point-ident .iw-shared { padding:1px 6px; display:inline-flex; align-items:center; gap:4px; border-radius:5px; background:#edf1f6; color:#465c71; font-size:12px }
-    .ed-shell .iw-main button.iw-point-file { justify-content:flex-start; padding:6px; color:#4d635f; font:12px var(--ed-mono) }
+    .ed-shell .iw-main button.iw-point-file { justify-content:flex-start; padding:6px; color:var(--vd-muted); font:12px var(--ed-mono) }
     .ed-shell .iw-main .iw-point-file span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left }
-    .ed-shell .iw-main .iw-point-state { display:flex; gap:6px; align-items:center; color:#687874; font-size:13px }
+    .ed-shell .iw-main .iw-point-state { display:flex; gap:6px; align-items:center; color:var(--vd-muted); font-size:13px }
     .ed-shell .iw-main .iw-point-state:before { content:""; width:6px; height:6px; border-radius:100%; background:currentColor; opacity:.6 }
-    .ed-shell .iw-main .iw-point-state[data-present=true] { color:#0d7057 }
+    .ed-shell .iw-main .iw-point-state[data-present=true] { color:var(--ed-accent) }
     .ed-shell .iw-main .iw-point-state[data-present=true]:before { opacity:.9 }
-    .ed-shell .iw-main .iw-point button.iw-point-action { color:#174c41; font-weight:570; border:1px solid var(--vd-line); background:white; padding:6px }
-    .ed-shell .iw-main .iw-point button.iw-point-action:hover:not(:disabled) { background:#f1f9f5; border-color:#80ae9f }
+    .ed-shell .iw-main .iw-point button.iw-point-action { color:#134ea5; font-weight:570; border:1px solid var(--vd-line); background:white; padding:6px }
+    .ed-shell .iw-main .iw-point button.iw-point-action:hover:not(:disabled) { background:#f6f9fe; border-color:#91b7f0 }
     .ed-shell .iw-main .iw-back { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding-bottom:10px; font-size:12px; color:var(--ed-quiet) }
-    .ed-shell .iw-main .iw-back button { padding:5px 8px; font-size:13px; color:var(--ed-green); background:#e0ede8 }
-    .ed-shell .iw-main .iw-build-points { display:grid; gap:5px; padding:12px 14px; border-radius:8px; background:#eef6f3; margin:12px 0; font-size:13px; line-height:1.6; color:#34534d }
+    .ed-shell .iw-main .iw-back button { padding:5px 8px; font-size:13px; color:var(--ed-accent); background:var(--ed-pick) }
+    .ed-shell .iw-main .iw-build-points { display:grid; gap:5px; padding:12px 14px; border-radius:8px; background:#f6f9fe; margin:12px 0; font-size:13px; line-height:1.6; color:var(--vd-muted) }
     .ed-shell .iw-main .iw-build-points b { font-weight:610 }
     .ed-shell .iw-main .iw-build-points summary { cursor:pointer }
     .ed-shell .iw-main .iw-build-points p { margin:0; font-size:13px; color:#815019 }
-    .ed-shell .iw-main .iw-register { display:grid; gap:10px; font-size:13px; color:#34534d }
+    .ed-shell .iw-main .iw-register { display:grid; gap:10px; font-size:13px; color:var(--vd-muted) }
     .ed-shell .iw-main .iw-register label { display:grid; gap:5px; min-width:0 }
     .ed-shell .iw-main .iw-register input { width:100%; min-width:0; border:1px solid var(--vd-line); border-radius:7px; padding:8px 10px; font:inherit; color:var(--vd-ink); background:white; box-shadow:none; height:auto }
     .ed-shell .iw-main .iw-register .iw-bottom { margin-top:2px }
@@ -15186,7 +15651,7 @@ window.__ModuleLoader__.load({
     const deskStyle = `
       .ed-shell .ed-main {
         flex:1; min-height:0; min-width:0; width:100%; overflow:auto; overscroll-behavior:contain; container:ed / inline-size;
-        color:var(--vd-ink); background:var(--vd-wash); font:14px/1.5 "PingFang SC","Microsoft YaHei","Segoe UI",sans-serif
+        color:var(--vd-ink); background:var(--vd-wash); font:14px/1.5 var(--pangea-font,"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif)
       }
       .ed-main * { box-sizing:border-box }
       .ed-shell .ed-main :is(h2,h3,code,span,small,time,b) { margin:0; padding:0; font:inherit; color:inherit; background:none; border:0; box-shadow:none }
@@ -15194,12 +15659,12 @@ window.__ModuleLoader__.load({
         display:inline-flex; justify-content:center; align-items:center; gap:7px; padding:0; margin:0; border:0; box-shadow:none; border-radius:7px;
         cursor:pointer; color:inherit; min-height:0; min-width:0; height:auto; font:inherit; text-align:left; background:none; transform:none; white-space:normal
       }
-      .ed-shell .ed-main :is(button,input):focus-visible { outline:2px solid #12796f; outline-offset:-2px }
-      .ed-shell .ed-main button:hover { background:#ebefed }
+      .ed-shell .ed-main :is(button,input):focus-visible { outline:2px solid var(--ed-accent); outline-offset:-2px }
+      .ed-shell .ed-main button:hover { background:var(--vd-wash) }
       .ed-main svg { display:block; flex:none }
-      .ed-shell .ed-inner { width:100%; max-width:var(--vd-page-width); margin:0 auto; padding:clamp(22px,4.8vh,52px) var(--ed-wide-inset,clamp(22px,4.5cqw,60px)) 30px }
+      .ed-shell .ed-inner { width:100%; max-width:var(--vd-page-width); margin:0 auto; padding:clamp(12px,2vh,22px) var(--ed-wide-inset,clamp(18px,3cqw,42px)) 30px }
       @container ed (min-width:1200px) {
-        .ed-shell .ed-inner { --ed-wide-inset:24px }
+        .ed-shell .ed-inner { --ed-wide-inset:var(--pangea-gutter,32px) }
       }
       .ed-main :is(.ed-heading,.ed-subhead,.ed-actions,.ed-ident,.ed-outhead,.ed-route,.ed-place,.ed-foot,.ed-result) { display:flex; align-items:center; gap:12px; min-width:0 }
       .ed-shell .ed-main .ed-heading { padding:0; margin:0 0 20px; border:0; background:none; min-height:32px }
@@ -15209,7 +15674,17 @@ window.__ModuleLoader__.load({
       .ed-shell .ed-main .ed-heading button { padding:8px; color:var(--ed-quiet); margin-left:auto }
       .ed-shell .ed-main .ed-warn { display:flex; gap:12px; align-items:center; margin:0 0 14px; font-size:13px; color:#904d17; flex-wrap:wrap }
       .ed-shell .ed-main .ed-warn button { font-weight:600; text-decoration:underline }
-      .ed-shell .ed-main .ed-empty { min-height:280px; display:grid; justify-items:center; align-content:center; gap:10px; color:var(--ed-quiet) }
+      .ed-shell .ed-main .vr-workspace:has(.vr-content:empty) { flex:none }
+      .ed-shell .ed-main .ed-empty {
+        min-height:clamp(228px,41dvh,416px); display:grid; justify-items:center; align-content:center; gap:10px;
+        color:var(--ed-quiet); padding:24px; text-align:center; background:white; border:1px solid var(--vd-line);
+        border-radius:16px; box-shadow:0 3px 12px #213e6605
+      }
+      .ed-shell .ed-main .vr-workspace + .ed-empty { margin-top:18px }
+      .ed-shell .ed-main .ed-empty > svg {
+        width:60px; height:60px; padding:15px; margin-bottom:5px; color:var(--ed-accent);
+        background:linear-gradient(145deg,#f1f7ff,#e1eeff); border:1px solid #d6e7fd; border-radius:17px
+      }
       .ed-shell .ed-main .ed-empty strong { font-weight:580; font-size:17px; color:var(--vd-ink) }
       .ed-main .ed-tasks {
         --ed-h:92px; position:relative; isolation:isolate; border-radius:15px; background:#fff; border:1px solid var(--vd-line);
@@ -15217,7 +15692,7 @@ window.__ModuleLoader__.load({
       }
       .ed-main .ed-row { display:flex; align-items:center; height:var(--ed-h); padding-right:14px }
       .ed-main .ed-row { position:relative; border-radius:inherit }
-      .ed-main .ed-row:before { content:""; position:absolute; inset:22px auto 22px -1px; width:3px; background:var(--ed-green); border-radius:2px }
+      .ed-main .ed-row:before { content:""; position:absolute; inset:22px auto 22px -1px; width:3px; background:var(--ed-accent); border-radius:2px }
       .ed-main .ed-row:is([data-state=failed],[data-state=issue]):before { background:var(--ed-bad) }
       .ed-shell .ed-main button.ed-task {
         flex:1; display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1.35fr) minmax(112px,14%) 18px;
@@ -15226,86 +15701,86 @@ window.__ModuleLoader__.load({
       .ed-shell .ed-main .ed-task:hover { background:#274b4006 }
       .ed-shell .ed-main .ed-ident { gap:16px; min-width:0 }
       .ed-shell .ed-main .ed-ident>svg,.ed-shell .ed-main .ed-tip { color:var(--ed-quiet) }
-      .ed-shell .ed-main .ed-task .ed-ident>svg { color:var(--ed-green) }
+      .ed-shell .ed-main .ed-task .ed-ident>svg { color:var(--ed-accent) }
       .ed-shell .ed-main .ed-ident span,.ed-shell .ed-main .ed-now,.ed-shell .ed-main .ed-progress { min-width:0; display:grid; gap:5px }
       .ed-shell .ed-main .ed-task :is(b,small,code),.ed-shell .ed-main .ed-log span { min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
       .ed-shell .ed-main .ed-ident b { font-size:16px; font-weight:610; line-height:1.5 }
-      .ed-shell .ed-main .ed-ident small,.ed-shell .ed-main .ed-now code { color:#536865; font-size:12.5px }
+      .ed-shell .ed-main .ed-ident small,.ed-shell .ed-main .ed-now code { color:var(--vd-muted); font-size:12.5px }
       .ed-shell .ed-main .ed-now b { font-weight:540; font-size:14px }
       .ed-shell .ed-main .ed-now code,.ed-shell .ed-main time { font-family:var(--ed-mono); font-variant-numeric:tabular-nums }
-      .ed-shell .ed-main .ed-progress { gap:9px; font-size:12px; font-weight:550; font-variant-numeric:tabular-nums; text-align:right; color:var(--ed-green) }
+      .ed-shell .ed-main .ed-progress { gap:9px; font-size:12px; font-weight:550; font-variant-numeric:tabular-nums; text-align:right; color:var(--ed-accent) }
       .ed-shell .ed-main .ed-row:is([data-state=failed],[data-state=issue]) .ed-now b,
       .ed-shell .ed-main .ed-progress:is([data-phase=failed],[data-phase=issue]) { color:var(--ed-bad) }
       .ed-shell .ed-main .ed-bars { display:flex; gap:4px }
-      .ed-shell .ed-main .ed-bars i { flex:1; height:4px; background:#d8e1de; border-radius:3px; overflow:hidden }
+      .ed-shell .ed-main .ed-bars i { flex:1; height:4px; background:var(--vd-line); border-radius:3px; overflow:hidden }
       .ed-main .ed-bars i:after { content:""; display:block; height:100%; transform-origin:left; transform:scaleX(0); background:#68ac98 }
       .ed-main .ed-bars i:is([data-state=done],[data-state=running],[data-state=failed],[data-state=issue],[data-state=stopped]):after { transform:scaleX(1) }
-      .ed-main .ed-bars i[data-state=running]:after { background:#11695f }
+      .ed-main .ed-bars i[data-state=running]:after { background:var(--ed-accent) }
       .ed-main .ed-bars i[data-state=stopped]:after { background:#667575 }
       .ed-main .ed-bars i:is([data-state=failed],[data-state=issue]):after { background:var(--ed-bad) }
       .ed-shell .ed-main .ed-picker { position:relative; flex:none }
-      .ed-shell .ed-main button.ed-pick { height:34px; padding:0 8px; font-size:12px; color:#536865; gap:5px }
+      .ed-shell .ed-main button.ed-pick { height:34px; padding:0 8px; font-size:12px; color:var(--vd-muted); gap:5px }
       .ed-shell .ed-picker .ed-menu { position:absolute; top:100%; right:0; width:min(370px,78cqw); padding:10px; border-radius:12px; border:1px solid var(--vd-line); background:white; box-shadow:0 6px 28px #17373320; z-index:4 }
       .ed-shell .ed-picker .ed-menu>div { max-height:min(290px,36vh); overflow:auto; padding-top:5px; overscroll-behavior:contain }
       .ed-shell .ed-picker .ed-menu input { border-radius:7px; padding:8px 11px; border:1px solid var(--vd-line); color:var(--vd-ink); min-width:0; font-size:14px; width:100%; height:auto; background:white }
       .ed-shell .ed-picker .ed-menu button { display:grid; justify-content:stretch; gap:2px; padding:7px 10px; width:100%; font-size:13px; overflow-wrap:anywhere }
-      .ed-shell .ed-picker .ed-menu button[aria-pressed=true] { background:var(--ed-pick); color:var(--ed-green) }
+      .ed-shell .ed-picker .ed-menu button[aria-pressed=true] { background:var(--ed-pick); color:var(--ed-accent) }
       .ed-shell .ed-picker .ed-menu small { font-size:11px; color:var(--ed-quiet) }
       .ed-shell .ed-main .ed-subhead { border:0; padding:0; margin:28px 0 14px; background:none; min-height:32px; flex-wrap:wrap }
       .ed-shell .ed-main .ed-subhead h3 { font-size:17px; font-weight:610 }
       .ed-shell .ed-main .ed-step { font-size:12px; color:var(--ed-quiet); font-variant-numeric:tabular-nums }
       .ed-shell .ed-main .ed-actions { margin-left:auto; gap:6px; flex-wrap:wrap }
-      .ed-shell .ed-main .ed-actions button { font-size:13px; color:#526561; padding:6px 9px }
-      .ed-shell .ed-actions button.ed-follow[aria-pressed=false] { color:#085b50; background:#dcefe7; font-weight:600 }
+      .ed-shell .ed-main .ed-actions button { font-size:13px; color:var(--vd-muted); padding:6px 9px }
+      .ed-shell .ed-actions button.ed-follow[aria-pressed=false] { color:var(--ed-accent); background:var(--ed-pick); font-weight:600 }
       .ed-shell .ed-actions .ed-attention { font-size:12px; color:var(--ed-bad) }
       .ed-shell .ed-main .ed-grid { display:grid; grid-template-columns:minmax(235px,34fr) minmax(0,66fr); gap:22px; align-items:start }
-      .ed-shell .ed-main button.ed-log { width:100%; display:flex; justify-content:flex-start; padding:10px 11px; gap:10px; margin-bottom:3px; font-size:13px; line-height:17px; font-weight:480; color:#4d605d }
+      .ed-shell .ed-main button.ed-log { width:100%; display:flex; justify-content:flex-start; padding:10px 11px; gap:10px; margin-bottom:3px; font-size:13px; line-height:17px; font-weight:480; color:var(--vd-muted) }
       .ed-shell .ed-main button.ed-log svg { color:var(--ed-quiet) }
       .ed-shell .ed-main button.ed-log[data-state=done] svg { color:#29836e }
-      .ed-shell .ed-main button.ed-log[data-state=running] svg { color:#106d61 }
+      .ed-shell .ed-main button.ed-log[data-state=running] svg { color:var(--ed-accent) }
       .ed-shell .ed-main .ed-log time { margin-left:auto; font-size:11px; color:var(--ed-quiet) }
-      .ed-shell .ed-main button.ed-log[aria-pressed=true] { background:#e1ece8; color:#123d35; font-weight:585 }
+      .ed-shell .ed-main button.ed-log[aria-pressed=true] { background:var(--ed-pick); color:#134ea5; font-weight:585 }
       .ed-shell .ed-main button.ed-log:is([data-state=failed],[data-state=issue]) { color:var(--ed-bad) }
       .ed-shell .ed-main button.ed-log:is([data-state=failed],[data-state=issue]) svg { color:inherit }
       .ed-shell .ed-main button.ed-log:is([data-state=failed],[data-state=issue])[aria-pressed=true] { background:#f9e9e5 }
       .ed-shell .ed-main .ed-stages { display:grid; gap:3px }
       .ed-shell .ed-main button.ed-stage { position:relative; gap:13px; height:44px; margin:0; font-size:14px; padding-inline:12px; overflow:visible }
       .ed-shell .ed-main .ed-stage small { font-size:12px; color:var(--ed-quiet); font-weight:450; margin-left:auto }
-      .ed-shell .ed-main .ed-stages button.ed-stage:disabled { opacity:1; color:#687975 }
+      .ed-shell .ed-main .ed-stages button.ed-stage:disabled { opacity:1; color:var(--vd-muted) }
       .ed-shell .ed-main .ed-stages button.ed-stage:disabled:not([aria-pressed=true]) { background:none }
-      .ed-shell .ed-main .ed-stage .ed-phase-icon { background:#e2eee9; color:var(--ed-green); display:grid; place-items:center; width:22px; height:22px; border-radius:50%; font-size:12px }
+      .ed-shell .ed-main .ed-stage .ed-phase-icon { background:#e2eee9; color:var(--ed-accent); display:grid; place-items:center; width:22px; height:22px; border-radius:50%; font-size:12px }
       .ed-shell .ed-main .ed-stage:not(:last-child):after { content:""; position:absolute; top:35px; left:22.5px; height:21px; width:1px; background:var(--vd-line) }
-      .ed-shell .ed-main .ed-stage:is([data-state=next],[data-state=idle],[data-state=unknown]) .ed-phase-icon { background:#e9edeb; color:var(--ed-quiet) }
-      .ed-shell .ed-main .ed-stage[data-state=running] .ed-phase-icon { background:var(--ed-green) }
+      .ed-shell .ed-main .ed-stage:is([data-state=next],[data-state=idle],[data-state=unknown]) .ed-phase-icon { background:var(--vd-wash); color:var(--ed-quiet) }
+      .ed-shell .ed-main .ed-stage[data-state=running] .ed-phase-icon { background:var(--ed-accent) }
       .ed-shell .ed-main .ed-stage[data-state=running] .ed-phase-icon svg { color:white }
-      .ed-shell .ed-main .ed-stage[data-state=running] small { color:var(--ed-green) }
+      .ed-shell .ed-main .ed-stage[data-state=running] small { color:var(--ed-accent) }
       .ed-shell .ed-main .ed-stage:is([data-state=failed],[data-state=issue]) small { color:var(--ed-bad) }
       .ed-shell .ed-main .ed-stage:is([data-state=failed],[data-state=issue]) .ed-phase-icon { background:#f6ddd9; color:var(--ed-bad) }
       .ed-shell .ed-main .ed-muted { display:block; color:var(--ed-quiet); padding:10px 4px; font-size:13px }
       .ed-shell .ed-main .ed-output {
-        min-height:235px; border-radius:13px; min-width:0; display:flex; flex-direction:column; background:#1d2929;
-        color:#f2f6f3; box-shadow:0 9px 24px -14px #172d2d59; overflow:hidden; overflow-wrap:anywhere
+        min-height:235px; border-radius:13px; min-width:0; display:flex; flex-direction:column; background:#152238;
+        color:#f1f6ff; box-shadow:0 9px 24px -14px #172d2d59; overflow:hidden; overflow-wrap:anywhere
       }
       .ed-shell .ed-main .ed-placeholder { padding:24px; justify-content:center; gap:9px; font-size:16px }
-      .ed-shell .ed-main .ed-placeholder span { font-size:13px; color:#b1c2bf }
-      .ed-shell .ed-main :is(.ed-outhead,.ed-foot) { justify-content:space-between; gap:10px; font-size:12px; padding:15px 20px; color:#becdca; flex-wrap:wrap }
+      .ed-shell .ed-main .ed-placeholder span { font-size:13px; color:#b6cae7 }
+      .ed-shell .ed-main :is(.ed-outhead,.ed-foot) { justify-content:space-between; gap:10px; font-size:12px; padding:15px 20px; color:#b6cae7; flex-wrap:wrap }
       .ed-shell .ed-main .ed-outhead { border-bottom:1px solid #ffffff14; padding-block:14px }
       .ed-shell .ed-main .ed-foot { align-items:baseline; margin-top:auto; padding-top:8px; font-variant-numeric:tabular-nums }
-      .ed-shell .ed-main .ed-route,.ed-shell .ed-main .ed-place { font-weight:520; gap:10px; font-size:13px; color:#e2eae7 }
+      .ed-shell .ed-main .ed-route,.ed-shell .ed-main .ed-place { font-weight:520; gap:10px; font-size:13px; color:#f1f6ff }
       .ed-shell .ed-main .ed-place { font-family:var(--ed-mono) }
-      .ed-shell .ed-main .ed-route i { width:48px; display:flex; align-items:center; justify-content:end; position:relative; color:#8edcc4 }
+      .ed-shell .ed-main .ed-route i { width:48px; display:flex; align-items:center; justify-content:end; position:relative; color:#8fc3ff }
       .ed-shell .ed-main .ed-route i:before { content:""; position:absolute; inset:50% 5px auto 0; height:1px; background:currentColor; opacity:.72; transform-origin:left }
       .ed-shell .ed-main .ed-result { gap:8px; font-weight:540; color:#b4dfd3 }
       .ed-shell .ed-main .ed-output:is([data-state=failed],[data-state=issue]) .ed-result { color:#ffb7a8 }
-      .ed-shell .ed-main .ed-result .vm-elapsed { font-variant-numeric:tabular-nums; color:#b8cac6; font-size:12px }
+      .ed-shell .ed-main .ed-result .vm-elapsed { font-variant-numeric:tabular-nums; color:#b6cae7; font-size:12px }
       .ed-shell .ed-main .ed-body { flex:1; display:grid; align-content:center; gap:8px; padding-block:17px; min-width:0 }
       .ed-shell .ed-main .ed-action { display:grid; gap:9px; padding:0 20px; overflow-wrap:anywhere }
-      .ed-shell .ed-main .ed-purpose { color:#b4ccc5; font-size:13px }
-      .ed-shell .ed-main .ed-action strong { font-weight:520; font-size:16px; color:#f1f5f2 }
-      .ed-shell .ed-main .ed-action code { font:14px/1.65 var(--ed-mono); white-space:pre-wrap; color:#c8e7df; overflow-wrap:anywhere }
-      .ed-shell .ed-main .ed-action code span { color:#75c6ad }
+      .ed-shell .ed-main .ed-purpose { color:#b6cae7; font-size:13px }
+      .ed-shell .ed-main .ed-action strong { font-weight:520; font-size:16px; color:#f1f6ff }
+      .ed-shell .ed-main .ed-action code { font:14px/1.65 var(--ed-mono); white-space:pre-wrap; color:#d4e4ff; overflow-wrap:anywhere }
+      .ed-shell .ed-main .ed-action code span { color:#8fc3ff }
       .ed-shell .ed-main .ed-reason { padding:7px 20px; font:13px/1.6 var(--ed-mono); color:#ffc0b4; background:#603e393d; overflow-wrap:anywhere }
-      .ed-shell .ed-main .vm-file-title { font-size:12px; margin:0 20px 10px; color:#b5c8c3 }
+      .ed-shell .ed-main .vm-file-title { font-size:12px; margin:0 20px 10px; color:#b6cae7 }
       .ed-shell .ed-main .vm-diff code { display:grid; grid-template-columns:minmax(2ch,auto) 1ch minmax(0,1fr); gap:10px; padding:4px 19px; font:13px/1.6 var(--ed-mono); white-space:pre-wrap; overflow-wrap:anywhere; tab-size:2 }
       .ed-shell .ed-main .vm-number { text-align:right; opacity:.87 }
       .ed-shell .ed-main .vm-diff [data-sign="−"] { background:#4b3331; color:#ffbdb2; --ed-mark:#753d38 }
@@ -15319,7 +15794,7 @@ window.__ModuleLoader__.load({
         .ed-main .vm-diff [data-sign="+"] { animation:ed-change .36s ease-out }
         @keyframes ed-route { from { transform:scaleX(.18) } }
         @keyframes ed-sent { from { transform:translateX(-32px) } }
-        @keyframes ed-change { from { background-color:#376651; transform:translateX(-4px) } }
+        @keyframes ed-change { from { background-color:#375173; transform:translateX(-4px) } }
         .ed-main .ed-log { transition:background .16s,color .16s }
         @keyframes ed-event { from { opacity:.45; transform:translateY(-4px) } }
       }
@@ -16068,7 +16543,7 @@ window.__ModuleLoader__.load({
       .sp-inspect em { font-style:normal; font-size:12px; color:#217364; padding:3px 8px; border-radius:5px; background:#def3ea; margin-left:9px; white-space:nowrap }
       .sp-inspect:is([data-state=ready],[data-state=unresolved]) em { color:#566975; background:#e8eff5 }
       .sp-inspect label { display:flex; flex:none; align-items:center; gap:5px; cursor:pointer; font-size:13px }
-      .sp-inspect input { width:16px; height:16px; accent-color:#087e79; margin:0 }
+      .sp-inspect input { width:16px; height:16px; accent-color:var(--pangea-blue,#0868ee); margin:0 }
       @container mt-editor (max-width:820px) {
         .dg-canvas { padding-inline:12px; --rail:34px }
         .dg-canvas:before,.dg-canvas:after { width:calc((100% - 24px)*.21) }
@@ -16377,9 +16852,9 @@ window.__ModuleLoader__.load({
       .sp-pane .sp-title,.sp-pane .sp-footer { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:15px 20px; justify-content:space-between }
       .mt-work .sp-pane .ep-list { max-height:clamp(82px,calc(100vh - 580px),215px) }
       .sp-pane .sp-footer { position:sticky; bottom:0 }
-      .sp-pane .sp-tabs { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px 16px; border-bottom:1px solid #e2e9ee }
+      .sp-pane .sp-tabs { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px 16px; border-bottom:1px solid var(--pangea-line,#dce2ed) }
       .sp-pane .sp-tabs button { border:0; min-height:30px; padding:4px 10px; color:#536779; background:transparent }
-      .sp-pane .sp-tabs button[aria-pressed=true] { background:#e4f3ef; color:#05695e; font-weight:600 }
+      .sp-pane .sp-tabs button[aria-pressed=true] { background:var(--pangea-blue-soft,#e9f2ff); color:var(--pangea-link,#075fd4); font-weight:600 }
       .sp-pane .sp-tabs small { margin:0 0 0 auto }
       .sp-pane .sp-scope { flex:none; padding:10px 18px; border-block:1px solid #dce8ec; background:#f3f9fa }
       .sp-pane .sp-discover,.sp-pane .sp-scope-list { display:flex; align-items:center; gap:8px 16px; flex-wrap:wrap }
@@ -16387,9 +16862,9 @@ window.__ModuleLoader__.load({
       .sp-pane .sp-scope label { display:inline-flex; align-items:center; gap:6px; cursor:pointer; overflow-wrap:anywhere }
       .sp-pane .sp-scope-list { padding-block:6px; max-height:98px; overflow:auto }
       .sp-pane .sp-scope-list label { padding:4px 8px; border:1px solid #dce8ec; border-radius:6px; background:white }
-      .sp-pane .sp-scope-list label:has(:checked) { background:#e5f6f1; border-color:#95cbc0 }
+      .sp-pane .sp-scope-list label:has(:checked) { background:var(--pangea-blue-soft,#e9f2ff); border-color:#9cbceb }
       .sp-pane .sp-scope label:has(:disabled) { color:#728292; cursor:default }
-      .sp-pane .sp-scope input[type=checkbox],.sp-pane .sp-row input[type=checkbox] { appearance:auto; width:15px; height:15px; flex:none; min-height:0; padding:0; margin:0; accent-color:#087e79 }
+      .sp-pane .sp-scope input[type=checkbox],.sp-pane .sp-row input[type=checkbox] { appearance:auto; width:15px; height:15px; flex:none; min-height:0; padding:0; margin:0; accent-color:var(--pangea-blue,#0868ee) }
       .sp-pane .sp-items .sp-row[data-state=unresolved] em { color:#905318; background:#fff0da }
       .sp-pane .sp-title b { font-size:17px }
       .sp-pane small { display:block; font-size:12px; color:#5c7186; margin-top:3px; overflow-wrap:anywhere }
@@ -16397,14 +16872,14 @@ window.__ModuleLoader__.load({
       .sp-pane .sp-items { overflow:auto; overscroll-behavior:contain; min-height:64px }
       .sp-pane .sp-probe { flex:none; display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 18px; background:#f4f9fa; border-top:1px solid #dce9ec; color:#385a69 }
       .sp-pane .sp-probe span { flex:1 1 180px }
-      .sp-pane .sp-probe button { color:#046a62; border-color:#a5ccc8; font-weight:550 }
+      .sp-pane .sp-probe button { color:var(--pangea-link,#075fd4); border-color:#9cbceb; font-weight:550 }
       .sp-pane .sp-msg { padding:8px 18px; background:#fff7e6; color:#804906; overflow-wrap:anywhere; max-height:20vh; flex-shrink:0; overflow:auto }
-      .sp-pane .sp-inventory { overflow:auto; min-height:84px; max-height:clamp(108px,22vh,245px); background:#f6f9fa; padding:8px 16px; border-top:1px solid #dae4ed; flex-shrink:0 }
+      .sp-pane .sp-inventory { overflow:auto; min-height:84px; max-height:clamp(108px,22vh,245px); background:#f6f9fa; padding:8px 16px; border-top:1px solid var(--pangea-line,#dce2ed); flex-shrink:0 }
       .sp-pane .sp-inventory-head { display:flex; align-items:center; flex-wrap:wrap; gap:6px; justify-content:space-between }
       .sp-pane .sp-inventory input { min-width:155px; max-width:100%; font:inherit; padding:5px 8px; border:1px solid #ccdae3; border-radius:6px }
       .sp-pane .sp-device { padding:5px 0; position:relative; overflow-wrap:anywhere }
       .sp-pane .sp-device summary { padding:5px 88px 5px 0; cursor:pointer }
-      .sp-pane .sp-device button { position:absolute; top:5px; right:0; background:transparent; color:#076c68; border:none; font-size:12px }
+      .sp-pane .sp-device button { position:absolute; top:5px; right:0; background:transparent; color:var(--pangea-link,#075fd4); border:none; font-size:12px }
       .sp-pane .sp-port-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); gap:5px }
       .sp-pane .sp-port { padding:5px 8px; border:1px solid #dce5ec; border-left:3px solid #b3c0cb; border-radius:5px; background:white; font-size:12px }
       .sp-pane .sp-port[data-link=up] { border-left-color:#159470 }
@@ -16412,20 +16887,20 @@ window.__ModuleLoader__.load({
       .sp-pane .sp-diagnostic { max-height:95px; margin:0 16px; overflow:auto }
       .sp-pane .sp-method { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; color:#254359 }
       .sp-pane .sp-method label { display:inline-flex; align-items:center; gap:5px; cursor:pointer }
-      .sp-pane .sp-method input[type=radio] { appearance:auto; width:15px; height:15px; min-height:0; margin:0; padding:0; accent-color:#087e79 }
+      .sp-pane .sp-method input[type=radio] { appearance:auto; width:15px; height:15px; min-height:0; margin:0; padding:0; accent-color:var(--pangea-blue,#0868ee) }
       .sp-pane .sp-method label:has(:checked),.sp-pane .sp-clean { color:#106b59; font-weight:600 }
-      .sp-pane .sp-row[data-state=checking] em { color:#126963; background:#def2ef }
+      .sp-pane .sp-row[data-state=checking] em { color:var(--pangea-link,#075fd4); background:var(--pangea-blue-soft,#e9f2ff) }
       .sp-pane .sp-row { display:grid; align-items:center; grid-template-columns:20px minmax(135px,.88fr) 22px minmax(130px,1.25fr) 68px; gap:10px; padding:12px 20px; border-bottom:1px solid #e9eef2; overflow-wrap:anywhere }
-      .sp-pane .sp-row:has(:checked) { background:#f2fbf9 }
+      .sp-pane .sp-row:has(:checked) { background:#f4f8ff }
       .sp-pane .sp-row:has(:enabled) { cursor:pointer }
-      .sp-pane .sp-row:has(:enabled):hover { background:#e9f6f5 }
-      .sp-pane .sp-row input { accent-color:#087e79; width:16px; height:16px; margin:0 }
+      .sp-pane .sp-row:has(:enabled):hover { background:var(--pangea-blue-soft,#e9f2ff) }
+      .sp-pane .sp-row input { accent-color:var(--pangea-blue,#0868ee); width:16px; height:16px; margin:0 }
       .sp-pane .sp-row em { font-style:normal; color:#52657a; background:#edf2f6; padding:3px 0; text-align:center; border-radius:6px; font-weight:550; font-size:12px }
       .sp-pane [data-state=ready] em { color:#406682; background:#edf4fa }
       .sp-pane [data-state=matched] em { color:#056a56; background:#d8f3eb }
       .sp-pane [data-state=candidate] em { color:#895000; background:#fff2cf }
       .sp-pane [data-state=conflict] em { color:#ad3029; background:#ffebe7 }
-      .sp-pane .sp-footer { border-top:1px solid #dae4ed; background:#fff; gap:8px }
+      .sp-pane .sp-footer { border-top:1px solid var(--pangea-line,#dce2ed); background:#fff; gap:8px }
       .sp-pane .sp-empty { padding:22px 20px; color:#566f85 }
       .sp-pane .sp-footer span { margin-right:auto; color:#455a71 }
       @container mt-editor (max-width:590px) {
@@ -17408,26 +17883,26 @@ window.__ModuleLoader__.load({
     const { doradoPanelCss } = __doradoPanel
     const topologyCss = `
       ${doradoPanelCss}
-      .lv-environments.vd-workspace { --vd-ink:#192e42; --vd-line:#dfe6ee; --vd-blue:#087e79; --vd-wash:#f4f7fa }
-      .lv-environments.vd-workspace>.vd-bar { background:white; min-height:58px; gap:32px; padding:0 22px; border-bottom:1px solid #dfe6ee }
-      .lv-environments.vd-workspace>.vd-bar h2 { display:flex; align-items:center; gap:10px; color:#172c3d; font-size:17px }
-      .lv-environments.vd-workspace>.vd-bar h2 svg { width:31px; height:31px; color:white; background:#0b817d; border-radius:9px; padding:6px }
+      .lv-environments.vd-workspace { --vd-ink:var(--pangea-ink,#101725); --vd-line:var(--pangea-line,#dce2ed); --vd-blue:var(--pangea-blue,#0868ee); --vd-wash:var(--pangea-canvas,#f2f4f9) }
+      .lv-environments.vd-workspace>.vd-bar { background:white; min-height:58px; gap:32px; padding:0 22px; border-bottom:1px solid var(--pangea-line,#dce2ed) }
+      .lv-environments.vd-workspace>.vd-bar h2 { display:flex; align-items:center; gap:10px; color:var(--pangea-ink,#101725); font-size:17px }
+      .lv-environments.vd-workspace>.vd-bar h2 svg { width:31px; height:31px; color:white; background:var(--pangea-blue,#0868ee); border-radius:9px; padding:6px }
       .lv-environments.vd-workspace .vd-bar .vd-tabs button { display:flex; align-items:center; gap:7px; font-size:14px }
-      .lv-environments .mt-shell { --edge:#dce5ed; --sub:#5c7186; --teal:#087e79; --pale:#e7f6f4; --paper:#f3f6fa;
-        flex:1; min-height:0; display:flex; flex-direction:column; color:#172c3d; font-variant-numeric:tabular-nums }
+      .lv-environments .mt-shell { --edge:var(--pangea-line,#dce2ed); --sub:#5c7186; --teal:var(--pangea-blue,#0868ee); --pale:var(--pangea-blue-soft,#e9f2ff); --paper:var(--pangea-canvas,#f2f4f9);
+        flex:1; min-height:0; display:flex; flex-direction:column; color:var(--pangea-ink,#101725); font-variant-numeric:tabular-nums }
       .mt-shell[hidden],.mt-shell > [hidden] { display:none!important }
       .mt-shell .mt-library,.mt-shell .mt-work { flex:1; min-height:0; display:flex }
       .mt-shell .mt-work { overflow:auto }
       .mt-work button,.mt-message button { font:inherit; font-size:13px; font-weight:520; min-height:34px; padding:7px 13px; border-radius:8px; border:1px solid var(--edge); background:#fff; color:#2a4056; cursor:pointer; line-height:1.4 }
       .mt-work button:disabled,.mt-message button:disabled { opacity:.52; cursor:default }
-      .mt-work button:hover:enabled,.mt-message button:hover:enabled { border-color:#99bebd; background:#f1f9f9; color:#086962 }
-      .mt-work button.mt-detect { background:#e6f7f4; border-color:#a6dfd6; color:#036d65; font-weight:600 }
+      .mt-work button:hover:enabled,.mt-message button:hover:enabled { border-color:#9cbceb; background:#f4f8ff; color:var(--pangea-link,#075fd4) }
+      .mt-work button.mt-detect { background:var(--pangea-blue-soft,#e9f2ff); border-color:#9cbceb; color:var(--pangea-link,#075fd4); font-weight:600 }
       .mt-work button.mt-primary { background:var(--teal); border-color:var(--teal); color:white; box-shadow:0 2px 3px #103f4414; padding-inline:16px }
-      .mt-work button.mt-primary:disabled { background:#4d9494; border-color:#4d9494; opacity:.81 }
-      .mt-work button.mt-primary:hover:enabled { background:#086a66; color:white }
+      .mt-work button.mt-primary:disabled { background:var(--pangea-blue,#0868ee); border-color:var(--pangea-blue,#0868ee); opacity:.81 }
+      .mt-work button.mt-primary:hover:enabled { background:var(--pangea-link,#075fd4); color:white }
       .mt-work button:has(>svg),.mt-work .mt-saved { display:inline-flex; align-items:center; gap:7px; justify-content:center }
       .mt-work svg.vd-icon { display:block; flex:none; width:var(--glyph,16px); height:var(--glyph,16px) }
-      .mt-work :is(button,select,input,summary):focus-visible { outline:2px solid #1baba3; outline-offset:2px }
+      .mt-work :is(button,select,input,summary):focus-visible { outline:2px solid var(--pangea-blue,#0868ee); outline-offset:2px }
       .mt-work button.mt-danger,.mt-message button.mt-danger { color:#a44030 }
       .mt-work :is(h3,h4,p) { margin:0; color:inherit }
       .mt-work :is(small,p) { font-size:12px; color:var(--sub); line-height:1.5 }
@@ -17448,20 +17923,20 @@ window.__ModuleLoader__.load({
       .mt-work .mt-members { overflow:auto; min-height:0; flex:1; scrollbar-width:thin }
       .mt-work .mt-members .mt-member { display:flex; align-items:center; gap:6px; border-radius:10px; padding:11px 8px 11px 11px; margin-bottom:9px; border:1px solid #e6ebf1 }
       .mt-work .mt-members .mt-member:hover { background:#f6f9fb }
-      .mt-work .mt-members .mt-member[data-chosen=true] { background:#f3faf9; border-color:#cde7e4 }
-      .mt-work .mt-members .mt-member[data-chosen=true]:hover { border-color:#7cc6bc }
+      .mt-work .mt-members .mt-member[data-chosen=true] { background:#f4f8ff; border-color:#b8d2fb }
+      .mt-work .mt-members .mt-member[data-chosen=true]:hover { border-color:#9cbceb }
       .mt-work .mt-members label { display:flex; align-items:center; cursor:pointer; gap:10px; flex:1; min-width:0 }
       .mt-work .mt-members input[type=checkbox] { appearance:auto; order:2; margin:0 0 0 auto; width:15px; height:15px; flex:none; accent-color:var(--teal); cursor:pointer }
       .mt-work .mt-members .mt-member-del { flex:none; min-height:28px; padding:5px; border-color:transparent; background:transparent; color:#74889b; --glyph:15px }
       .mt-work .mt-members .mt-member-del:hover:enabled { color:#a44030; background:#fdf0ef; border-color:#f0c9c3 }
-      .mt-work .mt-symbol { --glyph:18px; display:inline-grid; place-items:center; height:31px; width:31px; flex:none; border-radius:8px; background:#dbefed; color:#087f78 }
+      .mt-work .mt-symbol { --glyph:18px; display:inline-grid; place-items:center; height:31px; width:31px; flex:none; border-radius:8px; background:var(--pangea-blue-soft,#e9f2ff); color:var(--pangea-blue,#0868ee) }
       .mt-work [data-kind=array] .mt-symbol { color:#4768bf; background:#e4eafb }
       .mt-work [data-kind=switch] .mt-symbol { color:#8351b5; background:#ede7fa }
       .mt-work .mt-meta { min-width:0 }
       .mt-work .mt-members b { display:block; font-size:13.5px; font-weight:600; line-height:1.45; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
       .mt-work .mt-members small { font-size:11.5px; margin-top:4px; display:block; overflow-wrap:anywhere }
       .mt-work .mt-members p { margin:8px }
-      .mt-work .mt-pool > button { min-height:38px; color:var(--teal); border:1px dashed #a4c6c6 }
+      .mt-work .mt-pool > button { min-height:38px; color:var(--teal); border:1px dashed #9cbceb }
       .mt-work .mt-editor { flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; background:var(--paper); container:mt-editor / inline-size }
       .mt-work .mt-verify-options { padding:6px 18px; background:white; border-bottom:1px solid var(--edge); color:#43596a; overflow:auto; max-height:36%; flex-shrink:0 }
       .mt-work .mt-verify-options summary { cursor:pointer; font-weight:550 }
@@ -17474,11 +17949,11 @@ window.__ModuleLoader__.load({
       .mt-work .mt-title label:focus-within { flex:1 }
       .mt-work .mt-actions { display:flex; flex-wrap:wrap; gap:8px; margin-left:auto; align-items:center }
       .mt-work .mt-actions button { max-width:100%; overflow-wrap:anywhere }
-      .mt-work .mt-heading input:not([type=checkbox]) { min-width:0; max-width:100%; height:36px; padding:5px 6px; font-weight:650; font-size:17px; color:#172c3d; letter-spacing:-.25px; background:transparent; border-color:transparent; text-overflow:ellipsis }
+      .mt-work .mt-heading input:not([type=checkbox]) { min-width:0; max-width:100%; height:36px; padding:5px 6px; font-weight:650; font-size:17px; color:var(--pangea-ink,#101725); letter-spacing:-.25px; background:transparent; border-color:transparent; text-overflow:ellipsis }
       .mt-work .mt-heading input:not([type=checkbox]):is(:placeholder-shown,:hover,:focus) { background:#f6f9fc; border-color:var(--edge) }
       .mt-work .mt-heading input:focus { flex:1 }
       .mt-work .mt-heading small { color:#965a11; white-space:nowrap }
-      .mt-work .mt-heading .mt-saved { font-size:12px; gap:3px; --glyph:14px; color:#54817d }
+      .mt-work .mt-heading .mt-saved { font-size:12px; gap:3px; --glyph:14px; color:#5b7396 }
       .mt-work .mt-more { position:relative; font-size:13px }
       .mt-work .mt-more summary { display:flex; gap:8px; align-items:center; min-height:34px; padding:6px 10px; cursor:pointer; border:1px solid var(--edge); border-radius:8px }
       .mt-work .mt-more summary:after { content:""; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg); width:5px; height:5px; margin-top:-3px }
@@ -17502,7 +17977,7 @@ window.__ModuleLoader__.load({
       .mt-work .mt-intro { display:flex; flex-direction:column; gap:12px; align-items:center; justify-content:center; text-align:center; padding:26px 18px 10vh; overflow-wrap:anywhere }
       .mt-work .mt-intro h3 { font-size:19px; font-weight:610 }
       .mt-work .mt-intro p { font-size:13px; max-width:440px }
-      .mt-work .mt-intro svg { color:#498b81; margin-bottom:8px }
+      .mt-work .mt-intro svg { color:var(--pangea-blue,#0868ee); margin-bottom:8px }
       .mt-work .mt-intro button { margin-top:6px }
       .mt-work .mt-map { flex:1; display:flex; flex-direction:column; min-height:0; min-width:0 }
       .mt-work .mt-scroll { overflow:auto; min-height:140px; scrollbar-width:thin; overscroll-behavior:contain; position:relative; display:flex }
@@ -17516,7 +17991,7 @@ window.__ModuleLoader__.load({
       .mt-work .mt-top .mt-node { flex-direction:column }
       .mt-work .mt-node:not(.mt-enclosure) { padding-block:10px 0 }
       .mt-work .mt-top .mt-node:not(.mt-enclosure) { padding-block:0 10px }
-      .mt-work .mt-node:has(.mt-port[aria-pressed=true]) { border-color:#67bbb6; box-shadow:0 0 0 3px #d5efec,0 4px 14px #152e4714 }
+      .mt-work .mt-node:has(.mt-port[aria-pressed=true]) { border-color:#9cbceb; box-shadow:0 0 0 3px var(--pangea-blue-soft,#e9f2ff),0 4px 14px #152e4714 }
       .mt-work .mt-caption { display:flex; align-items:center; gap:10px; min-height:49px; padding:7px 4px }
       .mt-work .mt-caption h4 { font-weight:650; font-size:15px; min-width:0; max-width:60% }
       .mt-work .mt-caption .mt-symbol { --glyph:17px; width:27px; height:27px; border-radius:7px }
@@ -17527,6 +18002,19 @@ window.__ModuleLoader__.load({
       .mt-work .mt-caption .mt-source { flex:none; background:#f0f3f5; color:#48545e; padding:3px 6px; border-radius:4px; font-size:11px }
       .mt-work .mt-caption .mt-caption-remove { flex:none; min-height:26px; padding:3px 9px; font-size:12px; color:#5c7186 }
       .mt-work .mt-caption .mt-caption-remove:hover:enabled { color:#a44030; background:#fdf0ef; border-color:#ecc6c0 }
+      /* Keep the name legible on a four-port device, even with a collection badge. */
+      .mt-work .mt-node:not(.mt-enclosure) .mt-caption {
+        display:grid; grid-template-columns:27px minmax(0,1fr) auto auto;
+        grid-template-areas:"icon name count remove" "icon model source remove"; gap:2px 8px; padding:8px 2px
+      }
+      .mt-work .mt-node:not(.mt-enclosure) .mt-caption .mt-symbol { grid-area:icon }
+      .mt-work .mt-node:not(.mt-enclosure) .mt-caption h4 { grid-area:name; max-width:none; line-height:1.35 }
+      .mt-work .mt-node:not(.mt-enclosure) .mt-caption span:not(.mt-source) { grid-area:model; line-height:1.4 }
+      .mt-work .mt-node:not(.mt-enclosure) .mt-caption small { grid-area:count }
+      .mt-work .mt-node:not(.mt-enclosure) .mt-caption .mt-source { grid-area:source; justify-self:end; padding-block:1px }
+      .mt-work .mt-node:not(.mt-enclosure) .mt-caption .mt-caption-remove { grid-area:remove }
+      .mt-work .mt-node:not(.mt-enclosure) .mt-caption:not(:has(.mt-source)) small,
+      .mt-work .mt-node:not(.mt-enclosure) .mt-caption:not(:has(span:not(.mt-source))) h4 { grid-row:1 / 3 }
       .mt-work .mt-jacks { display:flex; gap:4px; padding:7px 6px; border:1px solid #777a7c; box-shadow:inset 0 0 0 1px #fff,inset 0 0 0 3px #b8b9ba; background:linear-gradient(115deg,#d5d6d7,#f3f3f3 34%,#dbdcdd); border-radius:5px }
       .mt-work .mt-vents { padding:13px 18px; display:flex; align-items:center; gap:16px; background:linear-gradient(105deg,#d4d5d6,#eee 50%,#c8c9ca); min-height:68px; border-radius:5px 5px 0 0; border:1px solid #777a7c; box-shadow:inset 0 0 0 1px #fff,inset 0 0 0 3px #b8b9ba; color:#4e555a; --glyph:26px }
       .mt-work .mt-vents i { flex:1; height:32px; background:radial-gradient(circle,#212326 1.8px,#5c5e61 2px,transparent 2.4px) center / 6px 6px; border-radius:3px }
@@ -17575,19 +18063,19 @@ window.__ModuleLoader__.load({
       .mt-work .mt-key b { color:#263649; font-weight:650 }
       .mt-work .mt-key svg { flex:none; display:block }
       .mt-work .mt-legend .mt-key { gap:11px }
-      .mt-work .mt-sections button { padding:5px 10px; min-height:30px; font-weight:600; color:var(--teal); border-color:#c7e2df; background:#edf8f7 }
+      .mt-work .mt-sections button { padding:5px 10px; min-height:30px; font-weight:600; color:var(--teal); border-color:#b8d2fb; background:#f4f8ff }
       .mt-work .mt-sections button[aria-expanded=true] { color:white; background:var(--teal); border-color:var(--teal) }
       .mt-work .mt-legend .mt-zoom { gap:0; flex-wrap:nowrap; border-radius:8px; border:1px solid var(--edge); padding:2px; background:white }
       .mt-work .mt-zoom button { background:transparent; border:0; padding:3px 6px; min-height:26px; border-radius:5px; font-size:12px; color:#395168; --glyph:15px }
       .mt-work .mt-zoom button:nth-child(2) { min-width:48px }
       .mt-work .mt-zoom button:last-child { margin-left:5px; position:relative }
       .mt-work .mt-zoom button:last-child:before { content:""; position:absolute; height:14px; width:1px; background:var(--edge); left:-3px }
-      .mt-work .mt-zoom button[aria-pressed=true] { background:#e5f6f3; color:var(--teal) }
+      .mt-work .mt-zoom button[aria-pressed=true] { background:var(--pangea-blue-soft,#e9f2ff); color:var(--teal) }
       .mt-work .mt-dock { border-top:1px solid var(--edge); background:white; padding:12px 20px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; max-height:36vh; overflow:auto }
       .mt-work .mt-dock [role=status] { flex:1 1 206px; display:grid; grid-template-columns:auto minmax(0,1fr); gap:3px 11px; overflow-wrap:anywhere; min-width:0 }
       .mt-work .mt-dock [role=status]>svg { grid-row:1 / 3; align-self:center; width:34px; height:34px; background:var(--pale); color:var(--teal); padding:8px; border-radius:10px }
       .mt-work .mt-dock strong { font-size:14px; font-weight:550 }
-      .mt-work .mt-dock .mt-jump { min-height:22px; max-width:100%; padding:1px 2px; border:0; color:var(--teal); text-decoration:underline; text-decoration-color:#86b5af; text-underline-offset:3px; text-align:left; overflow-wrap:anywhere; font-weight:600 }
+      .mt-work .mt-dock .mt-jump { min-height:22px; max-width:100%; padding:1px 2px; border:0; color:var(--teal); text-decoration:underline; text-decoration-color:#9cbceb; text-underline-offset:3px; text-align:left; overflow-wrap:anywhere; font-weight:600 }
       .mt-work .mt-dock small[data-down=true] { color:#945416; font-weight:500 }
       .mt-work .mt-warn { width:100%; color:#a5442f; overflow-wrap:anywhere }
       .mt-work .mt-lines { background:white; border-top:1px solid var(--edge); max-height:164px; overflow:auto; padding:5px 12px }
@@ -17618,16 +18106,16 @@ window.__ModuleLoader__.load({
       .mt-work .mt-bay[data-empty=true] { background:linear-gradient(95deg,#bcbec0,#e1e2e3 22%,#cccdce 90%,#b0b1b3); color:#3f4448 }
       .mt-work .mt-bay[data-empty=true] header b { color:#fff; background:#696d71; padding:0 5px; border-radius:2px }
       .mt-work .mt-blank { min-height:11px; margin:2px 4% 0; border-top:1px solid #8d9093; border-bottom:1px solid #f3f4f5; border-radius:2px; background:linear-gradient(#b9babc,#d3d4d5 5px,#c8c9cb) }
-      .mt-work .mt-bay:has([data-state=selected]) { border-color:#096e69; box-shadow:0 0 0 1px #129681 }
+      .mt-work .mt-bay:has([data-state=selected]) { border-color:var(--pangea-link,#075fd4); box-shadow:0 0 0 1px var(--pangea-link,#075fd4) }
       .mt-work .mt-face { display:grid; grid-template-columns:repeat(auto-fit,minmax(22px,1fr)); gap:2px; margin-top:2px }
       .mt-work .mt-face .mt-port { container-type:inline-size; min-width:0; min-height:45px; padding:13px 0 0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; background:transparent; color:#21262b; border:none; border-radius:4px; font-size:12px }
       .mt-work .mt-top .mt-face .mt-port { padding:0 0 13px; flex-direction:column-reverse }
       .mt-work .mt-face .mt-socket { width:19px; height:14px }
       .mt-work .mt-node .mt-port[data-used=true] { color:#141b20; font-weight:650; background:color-mix(in srgb,var(--cord) 12%,transparent) }
       .mt-work .mt-node .mt-port[data-state=dim] { color:#676a6e }
-      .mt-work .mt-node .mt-port[data-state=valid] { box-shadow:inset 0 0 0 1px #5d9b90; background:#edf9f3 }
+      .mt-work .mt-node .mt-port[data-state=valid] { box-shadow:inset 0 0 0 1px #5b7396; background:#f4f8ff }
       .mt-work .mt-port[data-state=valid] .mt-socket:after { width:8px; height:8px; bottom:auto; background:linear-gradient(white,white) center/2px 8px no-repeat,linear-gradient(white,white) center/8px 2px no-repeat }
-      .mt-work .mt-node button.mt-port:is(:hover:enabled,[data-state=selected],:focus-visible) { background:white; color:#172326; box-shadow:inset 0 0 0 1.5px #166a66 }
+      .mt-work .mt-node button.mt-port:is(:hover:enabled,[data-state=selected],:focus-visible) { background:white; color:#172326; box-shadow:inset 0 0 0 1.5px var(--pangea-link,#075fd4) }
       .mt-work .mt-node .mt-port[data-state=replace] { box-shadow:inset 0 0 0 1.5px #ffb571 }
       .mt-work .mt-scene:has(.mt-top .mt-host + .mt-node,.mt-top .mt-node + .mt-host) .mt-dorado:only-child { width:100% }
       .mt-work .mt-row .mt-node.mt-dorado[data-layout=matrix] { min-width:856px }
@@ -17677,7 +18165,7 @@ window.__ModuleLoader__.load({
       @container mt-editor (max-width:745px) {
         .mt-work .mt-shortcuts { display:flex; padding:7px 12px; overflow:auto; gap:6px; border-bottom:1px solid var(--edge); background:#fbfcfe; scrollbar-width:thin }
         .mt-work .mt-shortcuts button { font-size:12px; padding:5px 9px; min-height:31px; flex:1 0 auto; gap:6px; --glyph:14px }
-        .mt-work .mt-shortcuts button[aria-pressed=true] { border-color:#addcd8; background:var(--pale); color:#086964 }
+        .mt-work .mt-shortcuts button[aria-pressed=true] { border-color:#9cbceb; background:var(--pale); color:var(--pangea-link,#075fd4) }
       }
       @container mt-editor (max-width:660px) {
         .mt-work .mt-heading,.mt-work .mt-dock { padding:9px 12px; gap:6px }
@@ -18118,7 +18606,7 @@ window.__ModuleLoader__.load({
 
     const mapStyle = `
       .tm-map { --tm-card:#fff; --tm-canvas:var(--paper,#f3f6fa); --tm-edge:#cedae3; --tm-ink:#1b3141;
-        --tm-sub:#576c7b; --tm-wire:#879bab; --tm-accent:var(--teal,#087e79); --tm-active:#eaf6f4;
+        --tm-sub:#576c7b; --tm-wire:#879bab; --tm-accent:var(--teal,var(--pangea-blue,#0868ee)); --tm-active:var(--pangea-blue-soft,#e9f2ff);
         color:var(--tm-ink); background:var(--tm-canvas); min-width:0; container:topo-map / inline-size }
       .tm-map [data-state=down] { --tm-wire:#c33842 }
       .tm-map [data-state=diff] { --tm-wire:#b4580b }
@@ -18215,14 +18703,14 @@ window.__ModuleLoader__.load({
 
     const __topologyStudioStyle = (() => {
     const studioCss = `
-    .mt-work .ts-page { display:flex; flex:1; min-height:0; flex-direction:column; font-size:13px; background:#f5f8fa; color:#1b3040 }
+    .mt-work .ts-page { display:flex; flex:1; min-height:0; flex-direction:column; font-size:13px; background:var(--pangea-canvas,#f2f4f9); color:var(--pangea-ink,#101725) }
     .mt-work .ts-scroll { container:ts-space / size; min-height:130px; overflow:auto; scrollbar-width:thin; flex:1; overscroll-behavior:contain }
     .mt-work .ts-canvas { min-height:100%; display:flex; flex-direction:column }
     .mt-work .ts-canvas>* { flex:1 0 auto }
     .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-row,.mt-work .ts-counts,.mt-work .ts-search,.mt-work .ts-seg { display:flex; align-items:center; gap:9px; flex-wrap:wrap }
     .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-search { justify-content:space-between; padding:14px 20px }
     .mt-work .ts-head { background:white; border-bottom:1px solid var(--edge); flex:none }
-    .mt-work .ts-head select { text-overflow:ellipsis; max-width:min(65cqw,400px); background:transparent; color:#172c3d; border:0; padding:0 12px 0 0; font-size:17px; height:auto; font-weight:650; cursor:pointer }
+    .mt-work .ts-head select { text-overflow:ellipsis; max-width:min(65cqw,400px); background:transparent; color:var(--pangea-ink,#101725); border:0; padding:0 12px 0 0; font-size:17px; height:auto; font-weight:650; cursor:pointer }
     .mt-work .ts-head small { display:block; margin-top:4px }
     .mt-work .ts-tools { padding-block:10px }
     .mt-work .ts-seg { background:white; border:1px solid var(--edge); border-radius:9px; padding:3px; gap:3px }
@@ -18230,7 +18718,7 @@ window.__ModuleLoader__.load({
     .mt-work .ts-ghost.ts-danger { color:#a44030 }
     .mt-work .ts-ghost.ts-danger:hover:enabled { color:#962e24; background:#fdf0ef }
     .mt-work .ts-seg button>span { display:flex }
-    .mt-work .ts-seg [aria-pressed=true] { color:#04695f; background:#e6f5f1; font-weight:650 }
+    .mt-work .ts-seg [aria-pressed=true] { color:var(--pangea-link,#075fd4); background:var(--pangea-blue-soft,#e9f2ff); font-weight:650 }
     .mt-work [data-tone=ok] { --tone:#167365 }
     .mt-work [data-tone=wait] { --tone:#5365a0 }
     .mt-work [data-tone=down] { --tone:#c43446 }
@@ -18244,14 +18732,14 @@ window.__ModuleLoader__.load({
     .mt-work .ts-row>span.ts-fill { color:#4a6274; font-size:12px }
     .mt-work .ts-route,.mt-work .ts-slots { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); margin:10px 0; gap:9px }
     .mt-work .ts-slots { grid-template-columns:repeat(auto-fill,minmax(min(100%,244px),1fr)) }
-    .mt-work .ts-end,.mt-work .ts-slots>div { background:#f5f8fa; border:1px solid #e8edf1; border-radius:9px; padding:9px 12px; overflow-wrap:anywhere }
+    .mt-work .ts-end,.mt-work .ts-slots>div { background:var(--pangea-canvas,#f2f4f9); border:1px solid #e8edf1; border-radius:9px; padding:9px 12px; overflow-wrap:anywhere }
     .mt-work .ts-end:nth-child(3) { color:#9d4e0c; border-color:#eed7bc; background:#fff9f1 }
     .mt-work .ts-endpoint { display:flex; align-items:center; gap:6px; margin-block:3px }
     .mt-work .ts-led { display:inline-block; flex:none; width:7px; height:7px; border-radius:50%; border:1px solid #7d8e9b }
     .mt-work .ts-led[data-link=up] { background:#0e9d70; border-color:#0e9d70; box-shadow:0 0 0 2px #24b5881c }
     .mt-work .ts-led[data-link=down] { background:#c53b45; border-color:#c53b45 }
     .mt-work .ts-slots [data-bank=false] { grid-column:1/-1 }
-    .mt-work .ts-slots [data-empty=true] { background:repeating-linear-gradient(-45deg,transparent,transparent 4px,#f5f8fa 4px,#f5f8fa 6px); border:1px dashed var(--edge); display:grid; place-items:center; color:var(--sub) }
+    .mt-work .ts-slots [data-empty=true] { background:repeating-linear-gradient(-45deg,transparent,transparent 4px,var(--pangea-canvas,#f2f4f9) 4px,var(--pangea-canvas,#f2f4f9) 6px); border:1px dashed var(--edge); display:grid; place-items:center; color:var(--sub) }
     .mt-work .ts-ports { display:grid; grid-template-columns:repeat(auto-fit,minmax(46px,1fr)); gap:5px; margin-top:7px }
     .mt-work [data-bank=false] .ts-ports { grid-template-columns:repeat(auto-fill,minmax(94px,1fr)) }
     .mt-work .ts-ports button { padding:5px 1px; display:grid; gap:3px; min-width:0; justify-items:center; align-content:start; font-size:12px; overflow-wrap:anywhere }
@@ -18261,8 +18749,8 @@ window.__ModuleLoader__.load({
     .mt-work .ts-ports .ts-led[data-link=up] { background:#58edab }
     .mt-work .ts-ports .ts-led[data-link=down] { background:#acbac4; border:0; width:7px; height:2px; border-radius:1px }
     .mt-work .ts-ports [data-mark=recorded] { border-color:#c66518; background:#fff6ec; opacity:1 }
-    .mt-work .ts-ports :is([data-mark=seen],[data-mark=located]),.mt-work .ts-ports [aria-pressed=true] { border-color:#087d75; background:var(--pale); opacity:1 }
-    .mt-work .ts-ports [aria-pressed=true] { box-shadow:inset 0 0 0 1px #087d75 }
+    .mt-work .ts-ports :is([data-mark=seen],[data-mark=located]),.mt-work .ts-ports [aria-pressed=true] { border-color:var(--pangea-blue,#0868ee); background:var(--pale); opacity:1 }
+    .mt-work .ts-ports [aria-pressed=true] { box-shadow:inset 0 0 0 1px var(--pangea-blue,#0868ee) }
     .mt-work .ts-search { padding-block:5px 12px }
     .mt-work .ts-search input { min-width:0; flex:1; max-width:430px; border:1px solid var(--edge); background:white; color:#193246; border-radius:8px; padding:8px 12px }
     .mt-work .ts-list,.mt-work .ts-change { margin:0 20px 14px; background:white; border:1px solid var(--edge); border-radius:10px; overflow:hidden }
@@ -20474,7 +20962,19 @@ window.__ModuleLoader__.load({
       .pangea-lv-link { border: 0; background: transparent; padding: 0; color: var(--pangea-blue, #0079f8); font-weight: 600; cursor: pointer; text-align: left; font-size: 13px; }
       .pangea-lv-cmd-chip { display: inline-flex; align-items: center; padding: 2px 7px; margin: 0 5px 4px 0; border-radius: 4px; border: 1px solid #d5dbe3; background: #f8f9fb; font: 600 11px Consolas, monospace; color: #365a7d; cursor: pointer; }
       .pangea-lv-cmd-chip:hover { border-color: var(--pangea-blue, #0079f8); color: var(--pangea-blue, #0079f8); }
-      .pangea-lv-modal-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(17,24,39,.38); display: flex; justify-content: flex-end; }
+      dialog.pangea-lv-modal-backdrop {
+        position:fixed; inset:0; width:fit-content; max-width:calc(100vw - 28px); height:min(770px,calc(100dvh - 60px)); max-height:none;
+        border:0; border-radius:20px; padding:0; margin:auto; background:white; color:var(--pangea-ink,#101725);
+        overflow:hidden; box-shadow:var(--pangea-dialog-shadow,0 20px 65px #17203b38)
+      }
+      dialog.pangea-lv-modal-backdrop::backdrop { background:var(--pangea-veil,#17234180); backdrop-filter:blur(3px) }
+      .pangea-lv .pangea-lv-trainer-panel { max-width:100%; box-sizing:border-box }
+      .pangea-lv-trainer-panel .pangea-lv-drawer-head { flex-wrap:wrap; gap:10px }
+      .pangea-lv-trainer-panel .pangea-lv-drawer-body { min-height:90px; overscroll-behavior:contain }
+      @media (max-height:600px) {
+        dialog.pangea-lv-modal-backdrop { height:calc(100dvh - 16px); overflow:auto }
+        .pangea-lv .pangea-lv-trainer-panel { min-height:540px }
+      }
       .pangea-lv-drawer { width: min(760px, 94vw); height: 100%; background: #fff; box-shadow: -8px 0 28px rgba(15,23,42,.16); display: flex; flex-direction: column; }
       .pangea-lv-drawer-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid #e2e6ec; }
       .pangea-lv-drawer-body { flex: 1; overflow-y: auto; padding: 14px 18px; }
@@ -20531,10 +21031,9 @@ window.__ModuleLoader__.load({
       .pangea-lv .pangea-lv-target-btn[aria-pressed=true] { background:#eaf4ff; color:#075fb9 }
       .pangea-lv .pangea-lv-pre { border-radius:10px; background:#f5f6f9; border-color:#1118270e }
       .pangea-lv .pangea-lv-banner { border-radius:12px }
-      .pangea-lv .pangea-lv-modal-backdrop { background:#111d343b; padding:10px }
       .pangea-lv .pangea-lv-drawer { border-radius:20px; overflow:hidden; box-shadow:0 15px 60px #17213d3d }
       .pangea-lv .pangea-lv-drawer-body { background:var(--lv-base,#f4f5f8); padding:20px }
-      .pangea-lv .pangea-lv-drawer-head,.pangea-lv .pangea-lv-drawer-foot { background:#fff; padding:16px 20px }
+      .pangea-lv .pangea-lv-drawer-head,.pangea-lv .pangea-lv-drawer-foot { background:#fff; padding:18px 24px }
       .pangea-lv .pangea-lv-drawer-body > .pangea-lv-grid { background:white; box-shadow:0 1px 3px #1926430b,0 0 0 1px #1926430a }
       .pangea-lv .pangea-lv-drawer-body > .pangea-lv-card { margin-bottom:14px }
       .pangea-lv .pangea-lv-subtabs { flex-wrap:wrap; gap:8px }
@@ -20623,7 +21122,7 @@ window.__ModuleLoader__.load({
       }
       .lv-environments .vd-sheet > .lv-group { background:#fff; padding:18px 22px; border-radius:14px }
       .lv-environments.vd-workspace .vd-queue .vd-row[aria-selected=true] {
-        color:var(--vd-blue); --lv-dim:#42635f; background:#e8f2ef; box-shadow:inset 0 0 0 1px #d3e5df
+        color:var(--vd-blue); --lv-dim:#5b7396; background:var(--pangea-blue-soft,#e9f2ff); box-shadow:inset 0 0 0 1px var(--pangea-line,#dce2ed)
       }
       .lv-environments.vd-workspace .vd-queue .vd-row[aria-selected=true]:after { background:inherit; box-shadow:inherit }
       .lv-environments .vd-queue .pangea-lv-tools :is(.vd-search input[type=search],select) { background:var(--vd-wash); border-color:var(--vd-line) }
@@ -20632,7 +21131,7 @@ window.__ModuleLoader__.load({
       .lv-environments .lv-device > span { font-size:13px; font-variant-numeric:tabular-nums }
       .lv-environments .lv-connection[data-paired=true],.lv-environments .lv-inspector .pangea-lv-link { color:var(--vd-blue) }
       .lv-environments .lv-connection[data-paired=true]:before { border-color:#7ab8ac }
-      .lv-environments .lv-device button.lv-btn { margin-top:6px; min-height:32px; background:#eef5f2; border-color:#dae8e3; color:var(--vd-blue); font-size:13px }
+      .lv-environments .lv-device button.lv-btn { margin-top:6px; min-height:32px; background:#f4f8ff; border-color:#dae8e3; color:var(--vd-blue); font-size:13px }
       .lv-environments .lv-device button.lv-btn:hover:not(:disabled) { background:#e0efea }
       .lv-device [role=status],.lv-device [role=alert] { font-size:12px; line-height:1.6; color:#116963 }
       .lv-device [role=alert] { color:#ad392f }
@@ -20655,7 +21154,6 @@ window.__ModuleLoader__.load({
       .lv-product-editor .lv-device-art { width:86px; --art:42px; flex-shrink:0 }
       .lv-product-editor strong { margin-right:auto; font-size:15px }
       .pangea-lv .lv-product-editor select { width:auto; min-width:148px; background:var(--vd-wash); border:1px solid var(--vd-line); font-size:13px; min-height:33px; padding:4px 8px }
-      .lv-environments .pangea-lv-drawer { --pangea-blue:#1d3836 }
       .lv-device[data-configured=false] .lv-device-art { opacity:.34 }
       .lv-device strong { font-size:14px; font-weight:560 }
       .lv-device .lv-series { display:block; margin-top:3px; text-wrap:balance }
@@ -22914,16 +23412,28 @@ window.__ModuleLoader__.load({
           } catch {}
         }
 
+        const trainerDialog = React.useRef(null)
+        React.useEffect(() => {
+          const pane = trainerDialog.current
+          if (!trainerDrawerOpen || !pane) return undefined
+          const source = pane.ownerDocument.activeElement
+          if (!pane.open) pane.showModal?.()
+          return () => {
+            pane.close?.()
+            if (source?.isConnected) source.focus?.({ preventScroll: true })
+          }
+        }, [trainerDrawerOpen])
         const renderTrainerDrawer = () => {
           if (!trainerDrawerOpen) return null
           const warnLevel = trainerContext?.warning_level || 'ok'
           const pct = trainerContext ? Math.round((trainerContext.context_ratio || 0) * 100) : 0
-          return h('div', { className: 'pangea-lv-modal-backdrop', 'data-testid': 'lv-trainer-drawer' },
+          return h('dialog', { className: 'pangea-lv-modal-backdrop', ref: trainerDialog, 'data-testid': 'lv-trainer-drawer',
+            'aria-label': '真机知识专家', onCancel: event => { event.preventDefault(); setTrainerDrawerOpen(false) } },
             h('div', { className: 'pangea-lv-drawer pangea-lv-trainer-panel' },
               h('div', { className: 'pangea-lv-drawer-head' },
                 h('div', null,
-                  h('strong', { style: { fontSize: 15 } }, '真机知识专家对话（独立隔离会话）'),
-                  h('div', { style: { fontSize: 11, color: '#5e6773', marginTop: 2 } }, '仅管理真机知识包与试跑盖戳，与源码分析会话 100% 隔离')),
+                  h('strong', { style: { fontSize: 21 } }, '真机知识专家'),
+                  h('div', { style: { fontSize: 14, color: 'var(--pangea-muted)', marginTop: 5 } }, '独立会话，用于管理知识包和记录试跑结果。')),
                 h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
                   h('button', { type: 'button', className: 'lv-btn', disabled: trainerBusy, onClick: () => void handleNewTrainerSession({ handoff: false }) }, '新建会话'),
                   h('button', { type: 'button', className: 'lv-btn', onClick: () => setTrainerDrawerOpen(false) }, '关闭'))),
@@ -24029,12 +24539,12 @@ window.__ModuleLoader__.load({
                     groupTimelineEvents(lane.events ?? [], start, end).map((group, eventIndex) => {
                       const event = group.events[0], grouped = group.events.length > 1
                       return h('button', { key: `${event.seq}:${eventIndex}`, type: 'button', className: `pangea-timeline-event ${grouped ? 'cluster' : event.kind}`, disabled: !grouped && !lane.session_id,
-                        style: { left: left(group.at_ms), minWidth: grouped ? 24 : undefined, fontSize: grouped ? 11 : undefined, fontWeight: grouped ? 650 : undefined },
+                        style: { left: left(group.at_ms), transform: `translateX(-${left(group.at_ms)})` },
                         title: grouped ? `${group.events.length} 条相邻事件，展开查看` : `${event.label} · ${time(event.at_ms)}`,
                         'aria-label': grouped ? `${time(group.at_ms)} 起的 ${group.events.length} 条相邻事件，展开查看` : `${event.label} ${time(event.at_ms)}，查看原会话`,
                         onClick: () => grouped ? setEventSelection({ lane: lane.session_id || `unbound-${index}`, events: group.events.map(eventKey) }) : open(lane, event) }, grouped ? group.events.length : '◆')
                     }),
-                    live ? h('span', { className: 'pangea-timeline-now', style: { left: left(end) }, 'aria-label': '现在' }) : null) : null,
+                    live ? h('span', { className: 'pangea-timeline-now', style: { left: left(end), transform: 'translateX(-100%)' }, 'aria-label': '现在' }) : null) : null,
                   h('div', { className: 'pangea-timeline-unknown' }, (lane.segments ?? []).filter(segment => !Number.isFinite(segment.start_at_ms) || (!Number.isFinite(segment.end_at_ms) && segment.status !== 'running')).map(segment => h('button', { key: segment.execution_id, type: 'button', disabled: !lane.session_id, onClick: () => open(lane, segment) }, `${segment.action_id || segment.execution_id} · ${boundaryLabel(lane, segment)}`)))))))),
           selectedLane ? h('section', { className: 'pangea-timeline-event-list', 'aria-label': '执行事件明细', style: { border: '1px solid var(--pangea-border, #dce3dc)', borderRadius: 8, padding: 12, margin: '10px 0' } },
             h('div', { className: 'pangea-timeline-heading' }, h('strong', null, `${selectedLane.title || 'Agent'} · ${selectedEvents.length} 条事件`), h('button', { type: 'button', onClick: () => setEventSelection(null), 'aria-label': '收起执行事件明细' }, '收起')),
@@ -25939,6 +26449,7 @@ window.__ModuleLoader__.load({
     const { caseEvidenceProjection, caseCoverageBasisProjection, caseFeasibilityProjection, caseFeasibilitySummary } = __caseEvidence
     const ResultDrawer = __resultDrawers.createResultDrawer(React)
     const useDialogLifecycle = __resultDrawers.createDialogLifecycle(React)
+    const ReportReader = __reportReader.createReportReader(React)
     const ExecutionTimelineView = __executionTimelineView.createExecutionTimelineView(React)
     const { buildRunInsights } = __runInsights
     const { buildOverviewFindings, summaryText } = __overviewFindings
@@ -25966,6 +26477,16 @@ window.__ModuleLoader__.load({
     }
     // Lucide 1.8.0, ISC; shared visual vocabulary with the approved shell.
     const runIcons = {"Sparkles":[["path",{"d":"M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"}],["path",{"d":"M20 2v4"}],["path",{"d":"M22 4h-4"}],["circle",{"cx":"4","cy":"20","r":"2"}]],"ArrowLeft":[["path",{"d":"m12 19-7-7 7-7"}],["path",{"d":"M19 12H5"}]],"Square":[["rect",{"width":"18","height":"18","x":"3","y":"3","rx":"2"}]],"FileText":[["path",{"d":"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"}],["path",{"d":"M14 2v5a1 1 0 0 0 1 1h5"}],["path",{"d":"M10 9H8"}],["path",{"d":"M16 13H8"}],["path",{"d":"M16 17H8"}]],"ListFilter":[["path",{"d":"M2 5h20"}],["path",{"d":"M6 12h12"}],["path",{"d":"M9 19h6"}]],"LockKeyhole":[["circle",{"cx":"12","cy":"16","r":"1"}],["rect",{"x":"3","y":"10","width":"18","height":"12","rx":"2"}],["path",{"d":"M7 10V7a5 5 0 0 1 10 0v3"}]],"ChevronRight":[["path",{"d":"m9 18 6-6-6-6"}]],"X":[["path",{"d":"M18 6 6 18"}],["path",{"d":"m6 6 12 12"}]],"ArrowUpRight":[["path",{"d":"M7 7h10v10"}],["path",{"d":"M7 17 17 7"}]],"RefreshCw":[["path",{"d":"M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"}],["path",{"d":"M21 3v5h-5"}],["path",{"d":"M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"}],["path",{"d":"M8 16H3v5"}]],"CircleAlert":[["circle",{"cx":"12","cy":"12","r":"10"}],["line",{"x1":"12","x2":"12","y1":"8","y2":"12"}],["line",{"x1":"12","x2":"12.01","y1":"16","y2":"16"}]],"Info":[["circle",{"cx":"12","cy":"12","r":"10"}],["path",{"d":"M12 16v-4"}],["path",{"d":"M12 8h.01"}]],"Play":[["path",{"d":"M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"}]],"ScanSearch":[["path",{"d":"M3 7V5a2 2 0 0 1 2-2h2"}],["path",{"d":"M17 3h2a2 2 0 0 1 2 2v2"}],["path",{"d":"M21 17v2a2 2 0 0 1-2 2h-2"}],["path",{"d":"M7 21H5a2 2 0 0 1-2-2v-2"}],["circle",{"cx":"12","cy":"12","r":"3"}],["path",{"d":"m16 16-1.9-1.9"}]],"ShieldAlert":[["path",{"d":"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"}],["path",{"d":"M12 8v4"}],["path",{"d":"M12 16h.01"}]],"GitBranch":[["path",{"d":"M15 6a9 9 0 0 0-9 9V3"}],["circle",{"cx":"18","cy":"6","r":"3"}],["circle",{"cx":"6","cy":"18","r":"3"}]],"ChartNoAxesCombined":[["path",{"d":"M12 16v5"}],["path",{"d":"M16 14v7"}],["path",{"d":"M20 10v11"}],["path",{"d":"m22 3-8.646 8.646a.5.5 0 0 1-.708 0L9.354 8.354a.5.5 0 0 0-.707 0L2 15"}],["path",{"d":"M4 18v3"}],["path",{"d":"M8 14v7"}]],"ArrowRight":[["path",{"d":"M5 12h14"}],["path",{"d":"m12 5 7 7-7 7"}]],"ShieldCheck":[["path",{"d":"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"}],["path",{"d":"m9 12 2 2 4-4"}]],"Plus":[["path",{"d":"M5 12h14"}],["path",{"d":"M12 5v14"}]],"CircleCheck":[["circle",{"cx":"12","cy":"12","r":"10"}],["path",{"d":"m9 12 2 2 4-4"}]],"Library":[["path",{"d":"m16 6 4 14"}],["path",{"d":"M12 6v14"}],["path",{"d":"M8 8v12"}],["path",{"d":"M4 4v16"}]],"Search":[["path",{"d":"m21 21-4.34-4.34"}],["circle",{"cx":"11","cy":"11","r":"8"}]],"FolderOpen":[["path",{"d":"m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"}]],"Cpu":[["path",{"d":"M12 20v2"}],["path",{"d":"M12 2v2"}],["path",{"d":"M17 20v2"}],["path",{"d":"M17 2v2"}],["path",{"d":"M2 12h2"}],["path",{"d":"M2 17h2"}],["path",{"d":"M2 7h2"}],["path",{"d":"M20 12h2"}],["path",{"d":"M20 17h2"}],["path",{"d":"M20 7h2"}],["path",{"d":"M7 20v2"}],["path",{"d":"M7 2v2"}],["rect",{"x":"4","y":"4","width":"16","height":"16","rx":"2"}],["rect",{"x":"8","y":"8","width":"8","height":"8","rx":"1"}]],"SquareTerminal":[["path",{"d":"m7 11 2-2-2-2"}],["path",{"d":"M11 13h4"}],["rect",{"width":"18","height":"18","x":"3","y":"3","rx":"2","ry":"2"}]],"Copy":[["rect",{"width":"14","height":"14","x":"8","y":"8","rx":"2","ry":"2"}],["path",{"d":"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"}]],"FolderGit2":[["path",{"d":"M18 19a5 5 0 0 1-5-5v8"}],["path",{"d":"M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"}],["circle",{"cx":"13","cy":"12","r":"2"}],["circle",{"cx":"20","cy":"19","r":"2"}]],"FolderPlus":[["path",{"d":"M12 10v6"}],["path",{"d":"M9 13h6"}],["path",{"d":"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"}]],"Terminal":[["path",{"d":"M12 19h8"}],["path",{"d":"m4 17 6-6-6-6"}]],"FileUp":[["path",{"d":"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"}],["path",{"d":"M14 2v5a1 1 0 0 0 1 1h5"}],["path",{"d":"M12 12v6"}],["path",{"d":"m15 15-3-3-3 3"}]],"Check":[["path",{"d":"M20 6 9 17l-5-5"}]],"Files":[["path",{"d":"M15 2h-4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8"}],["path",{"d":"M16.706 2.706A2.4 2.4 0 0 0 15 2v5a1 1 0 0 0 1 1h5a2.4 2.4 0 0 0-.706-1.706z"}],["path",{"d":"M5 7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732-1"}]],"Settings":[["path",{"d":"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"}],["circle",{"cx":"12","cy":"12","r":"3"}]],"LoaderCircle":[["path",{"d":"M21 12a9 9 0 1 1-6.219-8.56"}]]}
+    runIcons.Workflow = [
+      ['rect', { x:3, y:3, width:7, height:7, rx:2 }],
+      ['rect', { x:14, y:14, width:7, height:7, rx:2 }],
+      ['path', { d:'M6.5 10v4a3.5 3.5 0 0 0 3.5 3.5h4' }],
+    ]
+    runIcons.Bug = [
+      ['path', { d: 'M8 6 5 3m11 3 3-3M4 11h16M2 7l3 3m17-3-3 3M2 15h3m14 0h3M3 21l3-3m15 3-3-3M12 12v9' }],
+      ['rect', { x:5, y:5, width:14, height:16, rx:7 }],
+    ]
+    runIcons.Code = [['path', { d:'M8 5 1 12l7 7m8-14 7 7-7 7' }]]
     runIcons.ScanLine = [
       ['path', { d: 'M3 7V5a2 2 0 0 1 2-2h2' }],
       ['path', { d: 'M17 3h2a2 2 0 0 1 2 2v2' }],
@@ -26001,39 +26522,86 @@ window.__ModuleLoader__.load({
       }
       return result.map(event => ({ ...event, title: summaryText(event.title), detail: summaryText(event.detail), summary: summaryText(event.summary) }))
     }
+    // Only shorten a revision in the UI. Creation still carries the full input_revision.
+    function assetVersionLabel(item) {
+      const value = item.revision ?? item.input_revision
+      if (value == null || value === '') return '待读取'
+      return '版本 ' + (/^[a-f0-9]{32,}$/i.test(String(value)) ? String(value).slice(0, 8) : value)
+    }
+    function assetStateLabel(status) {
+      return ({ imported:'待提取', extracting:'提取中', awaiting_review:'待审核', no_items:'无条目',
+        rejected:'未通过', failed:'处理失败', archived:'已归档', missing:'已失效', unavailable:'暂不可用',
+        loading:'正在读取', error:'读取失败' })[status] ?? '暂不可用'
+    }
     function CreateAssetPicker({ items, selectedAssets, loading, error, pagination, query, type, repositoryOnly, repository, typeLabels, onQuery, onSearch, onType, onRepository, onPage, onRefresh, onClose, onConfirm }) {
       const [pending, setPending] = React.useState(() => Object.fromEntries(selectedAssets.map(item => [item.asset_id, item])))
-      const dialog = React.useRef(null)
+      const dialog = React.useRef(null), trigger = React.useRef(null)
       React.useEffect(() => {
-        const trigger = document.activeElement
-        dialog.current?.querySelector('button')?.focus()
-        return () => { trigger?.focus?.({ preventScroll: true }) }
+        trigger.current = document.activeElement
+        if (!dialog.current?.open) dialog.current?.showModal?.()
       }, [])
-      const keyDown = event => {
-        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose() }
-        if (event.key !== 'Tab') return
-        const controls = Array.from(dialog.current.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled)')).filter(node => node.getClientRects().length)
-        const first = controls[0], last = controls.at(-1)
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
-        if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
-      }
-      const button = (label, onClick, variant = '', disabled = false) => h('button', { type: 'button', className: `btn ${variant}`, onClick, disabled }, label)
+      useDialogLifecycle({ root: dialog, onClose, returnFocus: trigger })
       const toggle = item => setPending(value => {
         const next = { ...value }
-        if (next[item.asset_id]) delete next[item.asset_id]
+        if (Object.hasOwn(next, item.asset_id)) delete next[item.asset_id]
         else next[item.asset_id] = item
         return next
       })
-      return h('div', { className: 'overlay', onKeyDown: keyDown }, h('section', { className: 'modal wide create-asset-picker', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'create-assets-title', ref: dialog },
-        h('div', { className: 'modal-head' }, h('div', null, h('h2', { id: 'create-assets-title', className: 'overlay-title', style: { margin: '0 0 7px' } }, '选择分析资产'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, '选择需求、设计、历史缺陷或覆盖率资料，创建时保存对应版本。')), h('button', { type: 'button', className: 'create-close', 'aria-label': '关闭', onClick: onClose }, runIcon('X'))),
-        h('form', { className: 'toolbar', style: { margin: '24px 0 20px' }, onSubmit: event => { event.preventDefault(); onSearch() } }, h('div', { className: 'search' }, h('input', { 'aria-label': '搜索资产', placeholder: '搜索标题或文件名', value: query, onChange: event => onQuery(event.target.value) })), h('select', { 'aria-label': '资产类型', style: { width: 150 }, value: type, onChange: event => onType(event.target.value) }, h('option', { value: '' }, '全部类型'), Object.entries(typeLabels).map(([value, label]) => h('option', { key: value, value }, label))), h('select', { 'aria-label': '资产仓库范围', style: { width: 'auto', marginLeft: 'auto', borderColor: 'transparent', fontSize: 12 }, value: repositoryOnly ? 'repository' : 'all', onChange: event => onRepository(event.target.value === 'repository') }, h('option', { value: 'all' }, `全部仓库 · ${pagination?.total ?? items.length} 份资料`), h('option', { value: 'repository', disabled: !repository }, `仓库：${repository}`))),
-        loading && h('p', { role: 'status', className: 'small muted' }, '正在读取可用资产…'), error && h('div', { role: 'alert', className: 'notice danger' }, h('span', null, error), button('重试', onRefresh)),
-        h('table', null, h('thead', null, h('tr', null, ['', '资产名称', '类型', '版本', '状态'].map((label, index) => h('th', { key: index }, label)))), h('tbody', null, items.map(item => h('tr', { key: item.asset_id },
-          h('td', { style: { width: 35 } }, h('input', { type: 'checkbox', 'aria-label': `选择${item.title}`, checked: !!pending[item.asset_id], disabled: item.status !== 'available', onChange: () => toggle(item) })),
-          h('td', null, h('strong', { style: { fontSize: 14 } }, item.title), h('div', { className: 'tiny muted', style: { marginTop: 6 } }, item.source_name ?? item.source_path)), h('td', null, h('span', { className: 'badge' }, typeLabels[item.asset_type] ?? item.asset_type)), h('td', { className: 'mono small' }, item.revision == null ? '待读取' : `r${item.revision}`), h('td', null, h('span', { className: `badge ${item.status === 'available' ? 'good' : 'warn'}` }, item.status === 'available' ? '可用' : item.status)))))),
-        !loading && !error && !items.length && h('p', { className: 'muted' }, '没有匹配的资料，试试其他关键词或筛选条件。'),
-        pagination?.total_pages > 1 && h('div', { className: 'row', style: { marginTop: 12 } }, button('上一页', () => onPage(pagination.page - 1), '', loading || pagination.page <= 1), h('span', null, `第 ${pagination.page} / ${pagination.total_pages} 页`), button('下一页', () => onPage(pagination.page + 1), '', loading || pagination.page >= pagination.total_pages)),
-        h('div', { className: 'modal-footer' }, h('span', { className: 'small muted', style: { marginRight: 'auto' } }, `已选 ${Object.keys(pending).length} 份资产`), button('取消', onClose, 'ghost'), button('使用所选资产并返回', () => onConfirm(Object.values(pending)), 'primary'))))
+      const selected = Object.values(pending)
+      const documentIcon = item => h('span', { className: 'studio-doc', 'data-type': item.asset_type },
+        runIcon(item.asset_type === 'coverage' ? 'ChartNoAxesCombined' : 'FileText'))
+      const button = (label, onClick, variant = '', disabled = false) =>
+        h('button', { type: 'button', className: `btn ${variant}`, onClick, disabled }, label)
+      const sourceLabel = item => {
+        const source = item.source_path || item.source_name
+        const name = (item.source_name || source || '').split(/[\\/]/).pop()
+        const subtitle = name && name !== item.title ? name : item.repository_ids?.join('、')
+        return h('div', { title: source }, h('strong', null, item.title),
+          subtitle && h('small', null, subtitle))
+      }
+      const filtered = query?.trim() || type || repositoryOnly
+      return h('dialog', { className: 'pangea-ui scope-dialog library-dialog', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'create-assets-title', ref: dialog,
+        onCancel: event => { event.preventDefault(); onClose() } },
+        h('header', null, runIcon('Library'), h('div', null,
+          h('h2', { id: 'create-assets-title' }, '选择分析资产'),
+          h('p', null, '勾选需要的资料，创建时保存对应版本。')),
+          h('button', { type: 'button', className: 'scope-icon', 'aria-label': '关闭', onClick: onClose }, runIcon('X'))),
+        h('div', { className: 'scope-panes' },
+          h('section', { className: 'scope-browser', 'aria-label': '资产库' },
+            h('form', { className: 'scope-browser-bar', onSubmit: event => { event.preventDefault(); onSearch() } },
+              h('label', { className: 'scope-search' }, runIcon('Search'),
+                h('input', { type: 'search', 'aria-label': '搜索资产', placeholder: '搜索标题或文件名', value: query, onChange: event => onQuery(event.target.value) })),
+              h('select', { 'aria-label': '资产类型', value: type, onChange: event => onType(event.target.value) },
+                h('option', { value: '' }, '全部类型'), Object.entries(typeLabels).map(([value, label]) => h('option', { key: value, value }, label))),
+              h('select', { 'aria-label': '资产仓库范围', value: repositoryOnly ? 'repository' : 'all', onChange: event => onRepository(event.target.value === 'repository') },
+                h('option', { value: 'all' }, '全部仓库'), h('option', { value: 'repository', disabled: !repository }, repository))),
+            loading ? h('p', { role: 'status', className: 'scope-placeholder' }, '正在读取可用资产…')
+              : error ? h('div', { role: 'alert', className: 'scope-placeholder' }, error, button('重试', onRefresh))
+              : !items.length && h('div', { className: 'scope-placeholder' }, runIcon('Files'),
+                h('strong', null, filtered ? '未找到匹配资料' : '还没有可用资料'),
+                h('p', null, filtered ? '试试其他关键词或筛选条件。' : '可先在「测试资产」导入文件，再回到这里选择。')),
+            h('ul', { className: 'scope-entries', key: pagination?.page, 'aria-busy': loading }, items.map(item =>
+              h('li', { key: item.asset_id }, h('label', { className: 'library-item' },
+                h('input', { type: 'checkbox', 'aria-label': `选择${item.title}`, checked: Object.hasOwn(pending, item.asset_id),
+                  disabled: item.status !== 'available' && !Object.hasOwn(pending, item.asset_id), onChange: () => toggle(item) }),
+                documentIcon(item),
+                sourceLabel(item),
+                h('span', null, typeLabels[item.asset_type] ?? item.asset_type),
+                h('span', { title: item.input_revision }, item.status !== 'available' ? assetStateLabel(item.status) : assetVersionLabel(item)))))),
+            pagination?.total_pages > 1 && h('div', { className: 'scope-pager' },
+              button('上一页', () => onPage(pagination.page - 1), '', loading || pagination.page <= 1),
+              h('span', null, `第 ${pagination.page} / ${pagination.total_pages} 页 · ${pagination.total} 份资料`),
+              button('下一页', () => onPage(pagination.page + 1), '', loading || pagination.page >= pagination.total_pages))),
+          h('aside', { className: 'scope-selected', 'aria-label': '已选资料' },
+            h('div', { className: 'scope-browser-bar' }, h('strong', null, '已选资料'), h('span', { className: 'studio-count', 'aria-live': 'polite' }, selected.length),
+              selected.length > 0 && h('button', { type: 'button', className: 'link', onClick: () => setPending({}) }, '清空')),
+            selected.length ? h('ul', null, selected.map(item => h('li', { key: item.asset_id },
+              documentIcon(item), h('div', null, h('strong', null, item.title), h('small', null,
+                [typeLabels[item.asset_type] ?? item.asset_type, assetVersionLabel(item)].filter(Boolean).join(' · '))),
+              h('button', { type: 'button', className: 'scope-icon', 'aria-label': `移除已选资料 ${item.title}`, onClick: () => toggle(item) }, runIcon('X')))))
+              : h('p', { className: 'scope-empty' }, '勾选的资料会显示在这里'))),
+        h('footer', null, h('span', null, runIcon('Info'), '切换筛选条件会保留已选资料'),
+          button('取消', onClose), button('使用所选资产并返回', () => onConfirm(selected), 'primary')))
     }
 
     function derivationInput(draft) {
@@ -26074,10 +26642,8 @@ window.__ModuleLoader__.load({
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
         if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
       }
-      return h('div', { className: 'pangea-derivation-overlay', onKeyDown,
-        style: { position: 'fixed', inset: 0, zIndex: 1200, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, background: 'rgba(25,31,28,.35)' } },
-        h('section', { ref: dialog, className: 'pangea-derivation-dialog', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'pangea-derivation-title',
-          style: { width: 772, maxWidth: '100%', boxSizing: 'border-box', maxHeight: 'calc(100vh - 40px)', overflowY: 'auto', padding: 26, borderRadius: 20, background: 'var(--workflow-surface,var(--pangea-surface,#fff))', color: 'var(--pangea-ink, #1e2128)', boxShadow: '0 16px 60px #0002', fontFamily: 'var(--pangea-font, "Segoe UI", "Microsoft YaHei UI", sans-serif)' } },
+      return h('div', { className: 'pangea-derivation-overlay', onKeyDown },
+        h('section', { ref: dialog, className: 'pangea-derivation-dialog', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'pangea-derivation-title' },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 18, alignItems: 'start' } },
             h('div', null, h('h2', { id: 'pangea-derivation-title', style: { margin: 0, fontSize: 21 } }, '基于此结果继续分析'),
               h('p', { style: { fontSize: 12, color: '#70767d', lineHeight: 1.8 } }, `来源：${state.title} · ${state.run_id}`)),
@@ -27911,8 +28477,8 @@ window.__ModuleLoader__.load({
       .b06-attention { border-left:3px solid #b72638; border-radius:0 8px 8px 0; background:#fffaf8; padding:19px 21px; }.b06-attention h3 { margin:8px 0; font-size:17px; }.b06-attention p { margin:0; color:#7d8892; font-size:12px; line-height:1.7; }.b06-attention-foot { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:17px; }.b06-meta { color:#7d8892; font-size:12px; }.b06-badge { display:inline-flex; align-items:center; border-radius:3px; padding:4px 7px; color:#a66a16; background:#fff0d7; font-size:12px; }.b06-badge.blue { color:#416b95; background:#edf3f8; }.b06-badge.green { color:#27784e; background:#e8f5ec; }
       .b06-running { display:grid; grid-template-columns:37px minmax(0,1fr) auto; align-items:center; gap:13px; min-height:73px; }.b06-running strong,.b06-report strong { display:block; font-size:14px; }.b06-running p { color:#7d8892; font-size:12px; margin:5px 0 0; }.b06-shortcuts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px; }.b06-shortcut { display:flex; align-items:flex-start; gap:15px; text-align:left; cursor:pointer; }.b06-shortcut strong { display:block; font-size:14px; margin:3px 0 7px; }.b06-shortcut p { color:#7d8892; font-size:12px; margin:0; line-height:1.6; }
       .b06-report { width:100%; display:grid; grid-template-columns:37px minmax(0,1fr) 14px; align-items:center; gap:12px; background:transparent; border:0; border-bottom:1px solid #e3e6e3; text-align:left; padding:20px 0; cursor:pointer; }.b06-report:last-child { border-bottom:0; }.b06-report .b06-meta { display:block; margin-top:5px; }.b06-repo { display:flex; align-items:center; justify-content:space-between; gap:15px; background:#f2f4f2; padding:14px 17px; border-radius:7px; font-size:12px; }.b06-repo-note { color:#7d8892; font-size:12px; line-height:1.8; margin:14px 0; }.b06-divider { border-top:1px solid #e2e5e2; margin:17px 0; }.b06-muted { color:#7d8892; font-size:14px; line-height:1.9; padding:18px 8px; }.b06-skeleton { display:block; height:14px; border-radius:5px; background:#eef0ee; animation:b06-pulse 1.4s ease-in-out infinite alternate; }@keyframes b06-pulse { to { opacity:.5; } }
-      .b06-onboard-head { margin-bottom:25px; }.b06-onboard-grid { width:min(1080px,100%); display:grid; grid-template-columns:minmax(0,1.55fr) minmax(280px,1fr); gap:25px; margin:0 auto; }.b06-onboard-grid .b06-panel { padding:30px; }.b06-onboard-grid h2 { font-size:23px; margin:12px 0; }.b06-onboard-lead { color:#7d8892; font-size:14px; line-height:1.9; margin:0 0 24px; }.b06-eyebrow { font-size:12px; letter-spacing:1.3px; color:var(--workflow-link); }.b06-field { display:block; margin-top:20px; font-size:12px; font-weight:600; }.b06-field input { box-sizing:border-box; width:100%; height:42px; border:1px solid #dbe0dd; border-radius:5px; padding:10px 13px; font:inherit; font-weight:400; margin-top:8px; background:#fff; }.b06-field-row { display:flex; gap:12px; }.b06-field-row input { flex:1; min-width:0; }.b06-hint { color:#7d8892; font-size:12px; line-height:1.7; margin:10px 0 0; }.b06-onboard-step { display:flex; gap:13px; padding:18px 0; border-bottom:1px solid #e3e6e3; }.b06-onboard-step b { display:grid; place-items:center; width:25px; height:25px; flex:none; border-radius:50%; background:#f2f4f2; color:#78848c; font:12px Consolas; }.b06-onboard-step.done b { background:#e8f5ec; color:#278452; }.b06-onboard-step.current b { background:var(--workflow-accent); color:white; }.b06-onboard-step strong { font-size:12px; }.b06-onboard-step p { color:#7d8892; font-size:12px; margin:5px 0 0; }.b06-onboard-foot { display:flex; justify-content:space-between; align-items:center; gap:15px; border-top:1px solid #e3e6e3; margin-top:24px; padding-top:20px; }.b06-copy-progress { height:5px; border-radius:5px; background:#eef0ee; overflow:hidden; margin:20px 0; }.b06-copy-progress::before { display:block; content:""; width:34%; height:100%; background:var(--workflow-accent); animation:b06-progress 1.7s ease-in-out infinite alternate; }@keyframes b06-progress { from { transform:translateX(-100%); } to { transform:translateX(300%); } }
-      @container pangea-panel (max-width:900px) { .b06-home-grid,.b06-onboard-grid { grid-template-columns:1fr; }.b06-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }.b06-home-screen .pangea-page-heading { font-size:27px !important; }
+      .b06-copy-progress { height:5px; border-radius:5px; background:#eef0ee; overflow:hidden; margin:20px 0; }.b06-copy-progress::before { display:block; content:""; width:34%; height:100%; background:var(--workflow-accent); animation:b06-progress 1.7s ease-in-out infinite alternate; }@keyframes b06-progress { from { transform:translateX(-100%); } to { transform:translateX(300%); } }
+      @container pangea-panel (max-width:900px) { .b06-home-grid { grid-template-columns:1fr; }.b06-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }.b06-home-screen .pangea-page-heading { font-size:27px !important; }
       ${__workflowLayout.workflowLayoutCss}
     `
 
@@ -28406,7 +28972,7 @@ window.__ModuleLoader__.load({
           h('div', null, issue, h('p', null, missing.join('、'))),
           h('button', { type: 'button', className: 'link', disabled, onClick: () => onChange(selected.filter(id => !missing.includes(id))) }, '移除不可用项')),
         choices.length > 0 && h('details', null,
-          h('summary', null, '关联源码仓', h('span', { className: 'pangea-opt-tag' }, '可选'), selected.length ? ` · 已选 ${selected.length} 个` : ' · 按需跨仓追查'),
+          h('summary', null, '关联源码仓库', h('span', { className: 'studio-note' }, selected.length ? `已选 ${selected.length} 个` : '可选')),
           h('p', { className: 'create-copy' }, RELATED_REPOSITORY_SCOPE),
           searchable && h('input', { type: 'search', 'aria-label': '搜索关联源码仓', placeholder: '搜索仓库名', value: query, onChange: event => setQuery(event.target.value) }),
           h('div', { className: 'pangea-related-choices', role: 'group', 'aria-label': '关联源码仓' },
@@ -29365,6 +29931,8 @@ window.__ModuleLoader__.load({
     }
 
     function PangeaPanel({ ctx, scope, visible, initialScreen = 'overview', pageMode = 'analysis', panelCache, standaloneEnvironments = false }) {
+      const studioArt = (chart = false) => ctx?.pangea?.ui?.MaterialIllustration
+        ? h(ctx.pangea.ui.MaterialIllustration, { chart }) : runIcon(chart ? 'ChartNoAxesCombined' : 'FolderOpen')
       const cwd = scope?.cwd
       const workbenchCacheKey = cwd ? `${cwd}\0${pageMode}` : ''
       const [snapshot, setSnapshot] = React.useState(undefined)
@@ -29469,6 +30037,7 @@ window.__ModuleLoader__.load({
       const [flowSource, setFlowSource] = React.useState(null)
       const [flowBranchSource, setFlowBranchSource] = React.useState(null)
       const [sourceDrawerOpen, setSourceDrawerOpen] = React.useState(false)
+      const [reportPreview, setReportPreview] = React.useState(null)
       const [sourceRetry, setSourceRetry] = React.useState(0)
       const [caseExportOpen, setCaseExportOpen] = React.useState(false)
       const [caseExportFormat, setCaseExportFormat] = React.useState('xlsx')
@@ -31200,6 +31769,10 @@ window.__ModuleLoader__.load({
           showActionNotice('当前会话无法打开这个文件。', true)
           return
         }
+        if (value === current?.artifacts?.report_html && ctx.pangea.readReport) {
+          setReportPreview({ path, runId: current.run_id, sessionId: scope.sessionId })
+          return
+        }
         ctx.pangea.openFile(scope, path, title)
         showActionNotice(`已在侧栏打开 ${title ?? text(value, '文件')}`)
       }
@@ -31601,9 +32174,9 @@ window.__ModuleLoader__.load({
         const step = screen.createStep ?? 1
         const view = screen.createView ?? 'inputs'
         const scenes = {
-          'branch-analysis': ['分支分析', 'GitBranch', '分析业务条件、配置组合、状态与操作顺序。', '业务行为清单、独立用例与参数组合及未决缺口'],
-          'risk-analysis': ['风险分析', 'ShieldAlert', '聚焦异常回滚、时序并发、资源生命周期、踩内存与悬空访问四大深水区，支持 DTS 真实案例反哺。', '四轨深潜风险、两级实证梯度、DTS 变种排查与打桩配方'],
-          'coverage-analysis': ['覆盖率分析', 'ChartNoAxesCombined', '依据真实覆盖数据定位缺口并设计补测。', '覆盖缺口、源码匹配依据与补充测试用例'],
+          'branch-analysis': ['分支分析', 'GitBranch', '梳理条件与操作顺序', '业务行为清单、独立用例与参数组合及未决缺口'],
+          'risk-analysis': ['风险分析', 'ShieldAlert', '排查异常、并发与资源风险', '回滚、时序、资源生命周期和内存风险，可结合 DTS 案例分析'],
+          'coverage-analysis': ['覆盖率分析', 'ChartNoAxesCombined', '定位未覆盖的行为', '覆盖缺口、源码匹配依据与补充测试用例'],
         }
         const scene = scenes[createForm.scenario] ?? [createForm.scenario, 'ScanSearch', '', '']
         const targetReady = Boolean(!related.issue && validScopePreview?.matched_file_count > 0 && createForm.repository && createForm.target.trim() && objectiveReady && sourceScope.length && sourceScope.every(__sourceScopePicker.isSubdirectoryPath) && supported('scenarios', createForm.scenario))
@@ -31622,12 +32195,6 @@ window.__ModuleLoader__.load({
           coverageQueryBusy ? '等待覆盖率查询完成' : null,
           sceneOptions && !selectedAssets.every(item => item.input_revision) ? '等待已选资产版本读取' : null,
         ].filter(Boolean)
-        const step3Pending = executionReady ? [] : [!createForm.provider_id ? '选择外部 Agent' : '确认可用模型']
-        const stepGuide = (pending, readyCopy) => h('div', { className: `pangea-step-guide${pending.length ? '' : ' is-ready'}`, role: 'status' },
-          h('div', { className: 'pangea-step-guide-main' },
-            runIcon(pending.length ? 'CircleAlert' : 'CircleCheck'),
-            h('strong', null, pending.length ? `还需完成 ${pending.length} 项必填设置：` : readyCopy),
-            pending.length ? h('div', { className: 'pangea-step-guide-chips' }, pending.map(item => h('span', { key: item, className: 'pangea-step-chip' }, item))) : null))
         const reqLabel = label => h(React.Fragment, null, label, h('span', { className: 'pangea-req', 'aria-hidden': true }, '*'))
         const go = (next, nextView = 'inputs') => {
           if (creatingRun) return
@@ -31650,55 +32217,131 @@ window.__ModuleLoader__.load({
         )
         const notice = (title, detail, kind = 'blue', actions) => h('div', { className: `notice ${kind}`, role: 'status' }, h('div', { className: 'notice-main' }, runIcon(kind === 'good' ? 'CircleCheck' : kind === 'warn' ? 'CircleAlert' : 'Info'), h('div', null, h('strong', null, title), h('p', null, detail))), actions)
         const panel = (content, extra = '') => h('section', { className: `panel ${extra}` }, content)
-        const footer = (prev, next, text, disabled = false) => h('div', { className: 'wizard-footer' }, button(step === 1 ? '上一步' : view !== 'inputs' && step === 2 ? '返回输入资料' : '上一步', prev, 'ghost', 'ArrowLeft'), h('div', { className: 'row' }, step === 1 && h('span', { className: 'create-footer-note' }, step1Pending.length ? `第 1 步，共 4 步 · 还差 ${step1Pending.length} 项` : '第 1 步，共 4 步 · 已就绪'), step === 3 && disabled ? h(React.Fragment, null, h('span', { className: 'small', style: { color: '#aa6e33' } }, '模型就绪后可继续'), h('button', { type: 'button', className: 'create-disabled', disabled: true }, text)) : button(text, next, 'primary', step === 4 ? 'Play' : 'ArrowRight', disabled)))
-        const assetCard = item => h('div', { key: item.asset_id, className: 'create-asset' }, h('div', { className: 'create-asset-icon' }, runIcon(item.asset_type === 'coverage' ? 'ChartNoAxesCombined' : 'FileText')), h('div', { className: 'create-asset-main' }, h('strong', null, item.title), h('small', null, `${assetTypeLabels[item.asset_type] ?? '资产'} · 修订 ${item.revision ?? '待读取'} · 输入版本 ${item.input_revision ?? '待读取'}${(item.repository_ids ?? []).length ? ` · ${(item.repository_ids ?? []).join('、')}` : ''}`)), badge(item.status === 'available' ? '可用' : item.status ?? '待读取', item.status === 'available' ? 'good' : 'warn'), h('button', { type: 'button', className: 'create-close', 'aria-label': `移除资产 ${item.title}`, disabled: creatingRun, onClick: () => toggleCreateAsset(item.asset_id) }, runIcon('X')))
-        const openAssets = (coverageOnly = false) => { setAssetType(coverageOnly ? 'coverage' : ''); setAssetPage(1); setAssetSelectorOpen(true) }
+        const footer = (prev, next, text, disabled = false) => {
+          const hint = step === 1 && step1Pending.length ? `还需${step1Pending[0]}`
+            : step === 3 && disabled ? '模型就绪后可继续' : ''
+          return h('div', { className: 'wizard-footer' },
+            button(step === 1 ? '返回任务列表' : view !== 'inputs' && step === 2 ? '返回输入资料' : '上一步', prev, 'ghost', 'ArrowLeft'),
+            hint && h('span', { role: 'status', className: 'create-footer-note' }, hint),
+            h('button', { type: 'button', className: 'btn primary', disabled: creatingRun || disabled, onClick: next },
+              step === 4 && runIcon(creatingRun ? 'LoaderCircle' : 'Play'), text, step !== 4 && runIcon('ArrowRight')))
+        }
+        const assetCard = item => {
+          const failed = failedAssetDetails.includes(item.asset_id)
+          const kind = assetTypeLabels[item.asset_type] ?? '资产'
+          const version = item.input_revision ?? item.revision
+          return h('div', { key: item.asset_id, className: 'studio-file' },
+            h('details', null,
+              h('summary', { title: '查看资料详情' },
+                h('span', { className: 'studio-doc', 'data-type': item.asset_type }, runIcon(item.asset_type === 'coverage' ? 'ChartNoAxesCombined' : 'FileText')),
+                h('strong', { title: item.title }, item.title),
+                h('span', null, kind),
+                h('span', { title: version ? `输入版本 ${version}` : undefined },
+                  failed ? '读取失败' : item.status !== 'available' ? assetStateLabel(item.status) : version != null ? assetVersionLabel(item) : '读取中…')),
+              h('p', { className: 'create-copy' }, [kind, item.revision != null && `修订 ${item.revision}`, `输入版本 ${item.input_revision ?? '待读取'}`,
+                item.status === 'available' ? '可用' : assetStateLabel(item.status), ...(item.repository_ids ?? [])].filter(Boolean).join(' · '))),
+            failed && button('重试读取', retryAssetDetails, 'link', 'RefreshCw'),
+            h('button', { type: 'button', className: 'create-close', 'aria-label': `移除资产 ${item.title}`, disabled: creatingRun, onClick: () => toggleCreateAsset(item.asset_id) }, runIcon('X')))
+        }
+        const openAssets = (coverageOnly = false) => {
+          setAssetQueryDraft('')
+          setAssetQuery('')
+          setAssetType(coverageOnly ? 'coverage' : '')
+          setAssetPage(1)
+          setAssetSelectorOpen(true)
+        }
         const draftName = taskDisplayName({ ...createForm, source_scope: sourceScope })
-        let context = panel(h(React.Fragment, null,
-          h('div', { className: 'create-side-title' }, '本次分析'), badge(createForm.repository || '待选择仓库', 'neutral'),
-          h('h3', { className: 'create-context-title' }, draftName), h('p', { className: 'create-copy' }, scene[2]),
-          h('dl', { className: 'key-value' }, ['分析场景', scene[0], ...(reviewAvailable ? ['模型复审', reviewEnabled ? '独立盲审及对照复核' : '关闭'] : []), '源码范围', validScopePreview ? `已选目录 · ${validScopePreview.matched_file_count} 个源码文件` : '尚未预览命中文件', ...(related.selected.length ? ['关联源码仓', related.selected.join('、')] : []), '输入资料', step > 1 ? `${selectedAssets.length} 份已选资产` : '下一步选择', '执行 Agent', step > 2 ? selectedProviderLabel : '待选择'].map((text, i) => h(i % 2 ? 'dd' : 'dt', { key: i }, text))),
-          h('div', { className: 'create-scene-focus' }, h('strong', null, '本次分析重点'), h('p', null, scene[3]), badge(createForm.scenario === 'coverage-analysis' ? '覆盖率输入必需' : '覆盖率输入可选', createForm.scenario === 'coverage-analysis' ? 'warn' : 'neutral')),
-          step === 3 && !executionReady && h('div', { style: { marginTop: 18 } }, badge('执行设置待完成', 'warn')), h('div', { className: 'divider' }), h('div', { className: 'create-check-item' }, runIcon('ShieldCheck'), h('span', null, '每次运行将保存独立的源码快照与资产版本。'))), 'create-side')
-        if (step === 2 && view === 'coverage') context = panel(h(React.Fragment, null,
-          h('div', { className: 'create-side-title' }, '覆盖率如何参与分析'), h('h3', { className: 'create-context-title' }, '先获取数据', h('br'), '再匹配源码'),
-          h('ol', { className: 'create-plan-list' }, ['读取产品、版本与模块的覆盖记录', '形成带版本的覆盖率资产', '在运行中匹配本次冻结的源码', '识别未覆盖行为与补充用例'].map(text => h('li', { key: text }, text))), h('div', { className: 'divider' }),
-          notice('路径匹配在分析时完成', '查询成功仅表示已获取数据，是否适用于本次源码将在运行中核验。'), h('p', { className: 'create-side-note' }, '覆盖率查询进行中时，创建分析暂不可用。')))
-        if (step === 2 && view === 'coverage-result') context = panel(h(React.Fragment, null,
-          h('div', { className: 'create-side-title' }, '本次查询'), h('dl', { className: 'key-value' }, ['产品', createForm.coverage_product, 'C 版本', createForm.coverage_version, '目录范围', createForm.coverage_module, 'B 版本', createForm.coverage_b_version || '未指定', '资产状态', coverageQueryResult?.asset?.status === 'available' ? badge('可用', 'good') : '不可用'].map((text, i) => h(i % 2 ? 'dd' : 'dt', { key: i }, text))),
-          h('div', { className: 'divider' }), h('strong', { className: 'small' }, '可以继续，也可以补全输入'), h('p', { className: 'create-side-note', style: { marginTop: 10 } }, coverageQueryResult?.asset?.status === 'available' ? '已生成可用资产，允许继续创建。缺失来源会保留为分析限制，不能视为完整覆盖结果。' : '当前没有可用覆盖率资产，请重新查询或补充文件。'), h('div', { style: { marginTop: 20 } }, button('补充覆盖率文件', () => go(2, 'coverage'), '', 'FileUp'))))
-        if (step === 4) context = panel(h(React.Fragment, null,
-          h('div', { className: 'create-side-title' }, '你将获得'), h('h3', { className: 'create-context-title' }, '可追溯的', h('br'), '分析与测试结论'),
-          ['按源码划分的分析单元', '模块流程与关键分支', scene[3], reviewEnabled ? '复核结论与最终报告' : '未审核直出报告与源码证据链'].map(text => h('div', { key: text, className: 'create-check-item' }, runIcon('Check'), h('span', null, text))), h('div', { className: 'divider' }),
-          h('p', { className: 'create-side-note', style: { marginTop: 0 } }, '分析开始后可以随时查看阶段产物。最终结果数量由源码与分析过程决定。')))
+        const context = step > 1 && h('div', { className: 'studio-context' },
+          h('div', { title: createForm.repository }, runIcon('GitBranch'), h('span', null, createForm.repository),
+            h('span', { 'aria-hidden': true }, '/'), h('strong', { title: createForm.target }, createForm.target)),
+          h('span', null, [scene[0], validScopePreview && `${validScopePreview.matched_file_count} 个源码文件`].filter(Boolean).join('　·　')))
         let content
         if (step === 1) content = panel(h(React.Fragment, null,
-          h('h2', { className: 'create-heading' }, '想分析什么？'), h('p', { className: 'create-copy' }, '带 * 为必填项。按顺序选仓库、填目标、选场景并预览目录后即可进入下一步。'),
-          stepGuide(step1Pending, '第 1 步必填项已全部完成，可继续下一步'),
-          h('div', { className: 'form-grid' },
-            field(reqLabel('源码仓库（主仓）'), h('div', { className: 'row', style: { flexWrap: 'nowrap' } }, h('select', { 'aria-label': '源码仓库', value: createForm.repository, onChange: event => update('repository', event.target.value) }, h('option', { value: '' }, workbenchLoading && !repositories.length ? '正在读取仓库…' : '选择仓库'), repositories.map(repository => h('option', { key: repository, value: repository }, repository))), button('添加', openRepositoryImport, 'ghost', 'Plus')), related.selected.length ? '切换主仓会清空起始范围和关联源码仓。' : null, !createForm.repository),
-            input('分析目标', 'target', null, false, { required: true, placeholder: '例如：梳理 TLS 握手与重连路径的业务分支与异常处理', needed: !createForm.target.trim() })),
-          sceneOptions?.objectives ? h('div', { style: { marginTop: 16 } }, field(reqLabel('测试对象层级'), h('select', { 'aria-label': '测试对象层级', value: createForm.objective, onChange: event => update('objective', event.target.value) }, h('option', { value: '' }, '请选择测试对象层级'), h('option', { value: 'product-behavior' }, '产品行为 · 验证实际操作与外部结果（通常选此项）'), h('option', { value: 'interface-contract' }, '接口契约 · 验证公开 API 的调用规则与结果')), null, !objectiveReady)) : null,
-          h('div', { className: 'create-subhead' }, reqLabel('分析场景')),
-          h('div', { className: 'choice-grid create-scenes', role: 'group', 'aria-label': '分析场景' }, Object.entries(scenes).map(([id, item]) => h('button', { key: id, type: 'button', className: `choice create-option ${createForm.scenario === id ? 'selected' : ''}`, 'aria-pressed': createForm.scenario === id, disabled: !supported('scenarios', id), 'data-scenario': id, onClick: () => update('scenario', id) }, runIcon(item[1]), h('div', null, h('strong', null, item[0]), h('p', null, item[2])), h('span', { className: 'create-scene-check' }, runIcon('CircleCheck'))))),
-          h('div', { className: 'create-scope', style: { marginTop: 22 } }, field(reqLabel('起始代码范围'), h('textarea', { 'aria-label': '起始代码范围', className: 'pangea-scope-readonly', value: createForm.source_scope_text, readOnly: true, placeholder: '只读显示：请点击下方「选择下级目录」勾选目标目录，再点击「预览起始文件」确认命中' }), null, !validScopePreview?.matched_file_count)),
-          h('p', { className: 'b05-subtle' }, '从主仓的所选目录开始分析，可按需追查主仓内的相关实现。补充调查不扩大本次分析目标。'),
-          h(SourceScopePicker, { renderIcon: runIcon, cwd, dataRoot: workbench?.data_root, repository: createForm.repository, value: createForm.source_scope_text, preview: validScopePreview, onChange: value => update('source_scope_text', value), onPreview: value => setScopePreview({ ...value, key: createScopeKey }) }),
+          h('h2', { className: 'create-heading' }, '分析目标'),
+          h('div', { className: 'form-grid studio-target' },
+            field('主仓库', h('div', { className: 'studio-repo' },
+              runIcon('GitBranch'),
+              h('select', { 'aria-label': '源码仓库', required: true, value: createForm.repository, onChange: event => update('repository', event.target.value) },
+                h('option', { value: '' }, workbenchLoading && !repositories.length ? '正在读取仓库…' : '选择仓库'),
+                repositories.map(id => h('option', { key: id, value: id }, id))),
+              h('button', { type: 'button', className: 'btn', title: '添加源码仓库', 'aria-label': '添加源码仓库', disabled: creatingRun, onClick: openRepositoryImport }, runIcon('Plus'))),
+              related.selected.length ? '切换主仓会清空起始范围和关联源码仓。' : null),
+            field('分析目标', h('input', { 'aria-label': '分析目标', required: true, value: createForm.target, disabled: creatingRun,
+              onChange: e => update('target', e.target.value), placeholder: '例如，梳理 TLS 握手与重连异常处理' }))),
+          sceneOptions?.objectives && h('div', { className: 'studio-objective' },
+            h('span', null, '测试对象'),
+            h('div', { className: 'studio-segment', role: 'radiogroup', 'aria-label': '测试对象层级', 'aria-required': true },
+              [['product-behavior', '产品行为'], ['interface-contract', '接口契约']].map(([id, label]) =>
+                h('label', { key: id }, h('input', { type: 'radio', name: 'analysis-objective', checked: createForm.objective === id,
+                  value: id, onChange: () => update('objective', id), disabled: !sceneOptions.objectives.includes(id) }), label))),
+            h('span', { className: 'studio-note' }, createForm.objective === 'interface-contract' ? '验证公开 API 的调用规则与结果'
+              : createForm.objective === 'product-behavior' ? '通过实际操作和外部结果验证' : '选择要验证的对象')),
+          h('h2', { className: 'create-heading' }, '分析场景'),
+          h('div', { className: 'choice-grid create-scenes', role: 'group', 'aria-label': '分析场景' },
+            Object.entries(scenes).map(([id, item]) => h('button', {
+              key: id, type: 'button', className: `choice create-option ${createForm.scenario === id ? 'selected' : ''}`,
+              'aria-pressed': createForm.scenario === id, disabled: !supported('scenarios', id), 'data-scenario': id,
+              title: item[3], onClick: () => update('scenario', id),
+            }, runIcon(item[1]), h('div', null, h('strong', null, item[0]), h('p', null, item[2])), h('span', { className: 'create-scene-check' }, runIcon('Check'))))),
+          h('h2', { className: 'create-heading' }, '起始代码范围'),
+          h(SourceScopePicker, { renderIcon: runIcon, cwd, dataRoot: workbench?.data_root, repository: createForm.repository,
+            value: createForm.source_scope_text, preview: validScopePreview, onChange: value => update('source_scope_text', value),
+            onPreview: result => setScopePreview(result ? { ...result, key: createScopeKey } : null) }),
           (related.selected.length || createForm.repository && related.choices.length) ? h(RelatedRepositoryPicker, {
             key: createForm.repository, ...related, disabled: creatingRun, onChange: ids => update('related_repositories', ids),
           }) : null,
           footer(() => navigate({ type: 'tasks' }), () => go(2), '下一步 · 输入资料', !targetReady)), 'create-target-panel')
-        else if (step === 2 && view === 'inputs') content = panel(h(React.Fragment, null,
-          h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, '让分析理解更多上下文'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, '选择与目标相关的需求、设计或已有测试资料。')), button('选择资产', () => openAssets(), '', 'Plus')),
-          step2Pending.length ? h('div', { style: { marginTop: 14 } }, stepGuide(step2Pending, '输入资料已就绪，可继续下一步')) : null,
-          h(TestToolPicker, { cwd, dataRoot: workbench?.data_root, repositories, sources: createForm.test_tool_sources || [], preview: createForm.test_tool_preview, onChange: sources => setCreateForm(form => ({ ...form, test_tool_sources: sources, test_tool_preview: null })), onPreview: preview => update('test_tool_preview', preview), renderIcon: runIcon }),
-          createForm.scenario === 'risk-analysis' ? h(DtsFeedbackSection, { cwd, dataRoot: workbench?.data_root, dtsIdsText: createForm.dts_ids_text, mrUrlsText: createForm.dts_mr_urls_text, onChangeDtsIds: value => update('dts_ids_text', value), onChangeMrUrls: value => update('dts_mr_urls_text', value), disabled: creatingRun, renderIcon: runIcon, onNotice: showActionNotice }) : null,
-          h('div', { className: 'row between', style: { margin: '24px 0 12px' } }, h('strong', { className: 'small' }, `已选资料 ${selectedAssets.length}`), h('span', { className: 'small muted' }, '版本将在创建时绑定')),
-          pendingAssetDetails.length ? notice('正在读取资产资料', `正在按资产 ID 读取 ${pendingAssetDetails.length} 份资料的名称与输入版本。`, 'blue') : null,
-          failedAssetDetails.length ? notice('资产详情读取失败', '无法确认所选资料的名称与输入版本，请重试后再继续。', 'warn', button('重试读取', retryAssetDetails, '', 'RefreshCw')) : null,
-          h('div', { className: 'stack', style: { gap: 10 } }, selectedAssets.length ? selectedAssets.map(assetCard) : h('p', { className: 'create-copy' }, '未选择资产，可直接分析源码。')),
-          h('div', { className: 'divider' }), h('div', { className: 'row between' }, h('div', null, h('strong', { className: 'small' }, '覆盖率输入', createForm.scenario === 'coverage-analysis' ? h('span', { className: 'pangea-req-tag' }, '必填') : h('span', { className: 'pangea-opt-tag' }, '可选')), h('p', { className: 'create-copy', style: { margin: '7px 0 0' } }, '分支与风险分析可按需添加覆盖率；覆盖率分析需要一份可用输入。')), button('添加覆盖率', () => go(2, 'coverage'), createForm.scenario === 'coverage-analysis' && !coverageReady ? 'primary' : '', 'ChartNoAxesCombined')),
-          h('div', { className: 'callout', style: { marginTop: 20 } }, h('div', { className: 'row' }, runIcon('Info'), h('span', { className: 'small' }, `补充资料将用于约束条件与用例设计。${scene[3]}。`))), footer(() => go(1), () => go(3), '下一步 · 执行设置', !inputsReady)))
+        else if (step === 2 && view === 'inputs') {
+          const references = selectedAssets.filter(item => item.asset_type !== 'coverage')
+          const coverage = selectedAssets.filter(item => item.asset_type === 'coverage')
+          const required = createForm.scenario === 'coverage-analysis'
+          const tools = createForm.test_tool_sources || []
+          const toolCount = createForm.test_tool_preview?.matched_file_count
+          const tickets = parseMultilineTokens(createForm.dts_ids_text).length
+          const patches = String(createForm.dts_mr_urls_text ?? '').split(/\r?\n/).filter(line => line.trim()).length
+          const dts = [tickets && `${tickets} 个单号`, patches && `${patches} 条修复记录`].filter(Boolean)
+          const hasReferences = references.length || tools.length || (createForm.scenario === 'risk-analysis' && dts.length)
+          const addCoverage = () => go(2, 'coverage')
+          const lead = (chart, label, detail, action) => h('div', { className: 'studio-lead' },
+            studioArt(chart),
+            h('div', null, h('strong', null, label, chart && h('span', { className: 'pangea-req-tag' }, '必填')),
+              h('p', null, detail)), action)
+          const list = (name, items, action) => h('section', { className: 'studio-file-group', 'aria-label': name },
+            h('header', null, h('h3', null, name), h('span', { className: 'studio-count' }, items.length), action),
+            items.map(assetCard))
+          const option = (icon, title, detail) => h(React.Fragment, null, runIcon(icon), h('strong', null, title),
+            h('span', { className: 'studio-note' }, detail), runIcon('ChevronRight'))
+          const toolDescription = !tools.length ? '仅供参考，不执行工具'
+            : toolCount ? `${tools.length} 个仓库 · ${toolCount} 个参考文件` : '已选择目录，需完成预览'
+          const caption = coverageQueryBusy ? '正在查询覆盖率，请稍候。'
+            : required && !coverageReady ? '还需添加一份可用的覆盖率数据。'
+            : failedAssetDetails.length ? '资料读取失败，请重试或移除相关资料。'
+            : pendingAssetDetails.length ? '正在读取资料名称与版本。'
+            : step2Pending.length ? `还需${step2Pending[0]}。`
+            : required || hasReferences || coverage.length ? '创建时将保存所选资料的版本。' : '这一步可跳过，直接用源码分析。'
+          content = panel(h(React.Fragment, null,
+            h('h2', { className: 'create-heading' }, required ? '输入资料' : '补充资料'),
+            h('p', { className: 'studio-caption', role: 'status' }, caption),
+            required && !coverageReady && lead(true, '覆盖率数据', '可从平台查询、导入文件或选择已有资产',
+              button('添加覆盖率', addCoverage, 'primary', 'Plus', coverageQueryBusy)),
+            coverage.length > 0 && list('覆盖率数据', coverage, button('管理覆盖率', addCoverage, 'link', 'ChartNoAxesCombined')),
+            !references.length && !required && !coverage.length
+              ? lead(false, '参考资料', '需求、设计文档、已有用例', button('从资产库选择', () => openAssets(), '', 'Plus'))
+              : list('参考资料', references, button('从资产库选择', () => openAssets(), 'link', 'Plus')),
+            createForm.scenario === 'risk-analysis' && h('details', { className: 'studio-option' },
+              h('summary', null, option('Bug', '历史缺陷', dts.join(' · ') || 'DTS 单号、修复记录或离线文件')),
+              h(DtsFeedbackSection, { cwd, dataRoot: workbench?.data_root, dtsIdsText: createForm.dts_ids_text, mrUrlsText: createForm.dts_mr_urls_text,
+                onChangeDtsIds: value => update('dts_ids_text', value), onChangeMrUrls: value => update('dts_mr_urls_text', value),
+                disabled: creatingRun, renderIcon: runIcon, onNotice: showActionNotice })),
+            h('details', { className: 'studio-option', open: tools.length > 0 ? true : undefined },
+              h('summary', null, option('Code', '测试工具代码', toolDescription)),
+              h(TestToolPicker, { cwd, dataRoot: workbench?.data_root, repositories, sources: tools, preview: createForm.test_tool_preview,
+                onChange: sources => setCreateForm(form => ({ ...form, test_tool_sources: sources, test_tool_preview: null })),
+                onPreview: preview => update('test_tool_preview', preview), renderIcon: runIcon })),
+            !required && !coverage.length && h('button', { className: 'studio-option', type: 'button', onClick: addCoverage },
+              option('ChartNoAxesCombined', '覆盖率数据', '从平台、文件或资产库添加')),
+            footer(() => go(1), () => go(3), '下一步 · 执行设置', !inputsReady)), 'studio-materials')
+        }
         else if (step === 2) {
           const acquisition = coverageQueryResult
           const query = async () => { const result = await queryCoverageForAnalysis(); if (result?.asset?.status === 'available') go(2, 'coverage-result') }
@@ -31706,7 +32349,7 @@ window.__ModuleLoader__.load({
           const skill = workbench?.capabilities?.coverage_query_skill
           const queryReady = compatible && skill?.available && !coverageQueryBusy && ['coverage_product', 'coverage_version', 'coverage_module'].every(key => createForm[key]?.trim())
           content = panel(h(React.Fragment, null,
-            h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, view === 'coverage-result' && acquisition?.asset ? '已获取覆盖率数据' : '添加覆盖率输入'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, view === 'coverage-result' ? [createForm.coverage_product, createForm.coverage_version, createForm.coverage_module].filter(Boolean).join(' / ') : '查询平台数据，或直接使用文件与已有资产。')), h('div', { className: 'row' }, view === 'coverage-result' && acquisition?.status === 'partial' && badge('结果不完整', 'warn'), view !== 'coverage-result' && badge(createForm.scenario === 'coverage-analysis' ? '覆盖率输入必需' : '覆盖率输入可选', createForm.scenario === 'coverage-analysis' ? 'warn' : 'neutral'), button('管理分析资料', () => openAssets(), '', 'Library'))),
+            h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, view === 'coverage-result' && acquisition?.asset ? '已获取覆盖率数据' : '添加覆盖率输入'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, view === 'coverage-result' ? [createForm.coverage_product, createForm.coverage_version, createForm.coverage_module].filter(Boolean).join(' / ') : '查询平台数据，或直接使用文件与已有资产。')), h('div', { className: 'row' }, view === 'coverage-result' && acquisition?.status === 'partial' && badge('结果不完整', 'warn'), view === 'coverage-result' && button('管理分析资料', () => openAssets(), '', 'Library'))),
             view === 'coverage-result' && acquisition?.asset ? h(React.Fragment, null,
               h('div', { className: 'create-coverage-result-metrics' }, [['覆盖记录', acquisition.record_count ?? '未知', '条'], ['覆盖率资产', createForm.asset_ids.includes(acquisition.asset.asset_id) ? '1' : '0', '份已加入'], ['源码匹配', '待运行核验', '']].map(([label, value, unit]) => h('div', { key: label, className: 'create-result-metric' }, h('span', null, label), h('strong', { style: label === '源码匹配' ? { fontSize: 16, padding: '4px 0' } : undefined }, value, unit && h('span', null, ' '+unit))))),
               notice(acquisition.status === 'partial' ? '部分来源未返回' : '覆盖率数据已获取', acquisition.message || '记录仍需在运行中匹配本次源码，不能视为已确认覆盖缺口。', acquisition.status === 'partial' ? 'warn' : 'good', button('重新查询', query, '', 'RefreshCw', !queryReady)),
@@ -31717,7 +32360,11 @@ window.__ModuleLoader__.load({
               createForm.asset_ids.includes(acquisition.asset.asset_id) ? assetCard(acquisition.asset) : h('div', { className: 'callout row between' }, h('span', { className: 'small' }, acquisition.asset.title), button('加入本次分析', () => { setAssetLabels(labels => ({ ...labels, [acquisition.asset.asset_id]: acquisition.asset })); update('asset_ids', [...createForm.asset_ids, acquisition.asset.asset_id]) }, '', 'Plus', creatingRun || acquisition.asset.status !== 'available')),
               h('div', { className: 'create-subhead' }, '数据完整性'), h('table', null, h('thead', null, h('tr', null, ['数据来源', '获取结果', '后续处理'].map(text => h('th', { key: text }, text)))), h('tbody', null, h('tr', null, h('td', null, '覆盖记录'), h('td', null, badge(acquisition.asset.status === 'available' ? '已获取' : '不可用', acquisition.asset.status === 'available' ? 'good' : 'warn')), h('td', null, '随本次源码范围匹配')), (acquisition.missing ?? []).map((item, index) => h('tr', { key: index }, h('td', null, typeof item === 'string' ? item : JSON.stringify(item)), h('td', null, badge('未返回', 'warn')), h('td', null, '可重新查询或补充本地文件'))), h('tr', null, h('td', null, '代码路径映射'), h('td', null, badge('待核验', 'neutral')), h('td', null, '在运行中核对冻结源码')))),
               h('p', { className: 'create-copy', style: { margin: '14px 0 0' } }, `${acquisition.record_count ?? '已取得的'} 条记录不等于 ${acquisition.record_count ?? '相同数量的'} 个已确认缺口；最终结论以分析与证据核验结果为准。`)) : h(React.Fragment, null,
-              h('div', { className: 'divider' }), h('div', { className: 'create-subhead', style: { marginTop: 0 } }, '从覆盖率平台查询'),
+              h('div', { className: 'studio-segment studio-methods', role: 'group', 'aria-label': '覆盖率来源' },
+                [['coverage', '平台查询'], ['coverage-file', '本地文件'], ['coverage-asset', '已有资产']].map(([id, label]) =>
+                  h('button', { type: 'button', key: id, 'aria-pressed': view === id || view === 'coverage-result' && id === 'coverage',
+                    disabled: coverageQueryBusy, onClick: () => go(2, id) }, label))),
+              view !== 'coverage-file' && view !== 'coverage-asset' && h('div', { className: 'studio-query' },
               h('div', { className: 'form-grid' }, input('产品', 'coverage_product', null, false, { required: true, needed: !createForm.coverage_product?.trim() }), input('C 版本', 'coverage_version', '精确填写版本原文，保留空格。', false, { required: true, needed: !createForm.coverage_version?.trim() }), input('目录范围', 'coverage_module', '完整路径，例如 nvmf_tcp/transxxx/tls/handshake；首段为模块名。', false, { required: true, needed: !createForm.coverage_module?.trim() }), input('B 版本', 'coverage_b_version'),
                 field('包含子目录', h('input', { type: 'checkbox', 'aria-label': '包含子目录', checked: createForm.coverage_recursive !== false, onChange: event => update('coverage_recursive', event.target.checked) })),
                 field('报告来源', h('select', { 'aria-label': '报告来源', value: createForm.coverage_source || 'summary', onChange: event => update('coverage_source', event.target.value) }, ...['summary', 'auto', 'llt'].map(value => h('option', { key: value, value }, value))))),
@@ -31729,9 +32376,9 @@ window.__ModuleLoader__.load({
                   button(coverageQueryBusy ? '正在查询…' : '查询并添加', query, 'primary', 'Search', !queryReady))),
               (skill?.root_path || skill?.placement) && h('p', { className: 'create-copy', style: { overflowWrap: 'anywhere' } },
                 '技能包位置　', skill.root_path || skill.placement,
-                !skill.available && skill.missing_files?.length > 0 && '　缺少或无法读取 ' + skill.missing_files.join('、')),
+                !skill.available && skill.missing_files?.length > 0 && '　缺少或无法读取 ' + skill.missing_files.join('、'))),
               acquisition && notice(({ error: '查询失败', no_data: '未查询到数据', scope_not_found: '目录范围无覆盖率文件', partial: '查询结果不完整', success: '查询完成' })[acquisition.status] ?? acquisition.status, acquisition.message ?? '请检查输入后重试。', 'warn'),
-              h('div', { className: 'create-coverage-methods' }, h('div', { className: 'callout' }, h('div', { className: 'row' }, h('strong', { className: 'small' }, runIcon('FileUp'), ' 本地覆盖率文件')), h('p', { className: 'create-copy', style: { margin: '8px 0 12px' } }, '支持 XLSX 或 combined JSON。'), h('input', { 'aria-label': '覆盖率文件完整路径', placeholder: '输入覆盖率文件完整路径', style: { fontSize: 12, height: 36 }, value: createForm.coverage_path ?? '', onChange: event => update('coverage_path', event.target.value) }), h('div', { className: 'row', style: { marginTop: 10 } }, button('选择文件', async () => { try { const selected = await window.__PANGEA_FILE_PICKER__.pick({ purpose: 'coverage' }); if (selected) update('coverage_path', selected) } catch (error) { showActionNotice(error.message, true) } }, 'ghost', 'FolderOpen', !window.__PANGEA_FILE_PICKER__?.pick || coverageQueryBusy), button('解析并添加', importFile, '', null, !createForm.coverage_path?.trim() || coverageQueryBusy))), h('div', { className: 'callout' }, h('strong', { className: 'small' }, runIcon('Library'), ' 已有覆盖率资产'), h('p', { className: 'create-copy', style: { margin: '8px 0 18px' } }, '选择已解析且状态可用的覆盖率资产。其他类型的资产不能替代覆盖率输入。'), button('选择覆盖率资产', () => openAssets(true), '', 'Plus')))),
+              h('div', { className: 'studio-coverage-methods' }, view === 'coverage-file' && h('div', { className: 'callout' }, h('div', { className: 'row' }, h('strong', { className: 'small' }, runIcon('FileUp'), ' 本地覆盖率文件')), h('p', { className: 'create-copy', style: { margin: '8px 0 12px' } }, '支持 XLSX 或 combined JSON。'), h('input', { 'aria-label': '覆盖率文件完整路径', placeholder: '输入覆盖率文件完整路径', style: { fontSize: 12, height: 36 }, value: createForm.coverage_path ?? '', onChange: event => update('coverage_path', event.target.value) }), h('div', { className: 'row', style: { marginTop: 10 } }, button('选择文件', async () => { try { const selected = await window.__PANGEA_FILE_PICKER__.pick({ purpose: 'coverage' }); if (selected) update('coverage_path', selected) } catch (error) { showActionNotice(error.message, true) } }, 'ghost', 'FolderOpen', !window.__PANGEA_FILE_PICKER__?.pick || coverageQueryBusy), button('解析并添加', importFile, '', null, !createForm.coverage_path?.trim() || coverageQueryBusy))), view === 'coverage-asset' && h('div', { className: 'callout' }, h('strong', { className: 'small' }, runIcon('Library'), ' 已有覆盖率资产'), h('p', { className: 'create-copy', style: { margin: '8px 0 18px' } }, '选择已解析且状态可用的覆盖率资产。其他类型的资产不能替代覆盖率输入。'), button('选择覆盖率资产', () => openAssets(true), '', 'Plus')))),
             footer(() => go(2), () => go(3), view === 'coverage-result' ? '使用当前输入并继续' : '下一步 · 执行设置', !inputsReady)), view === 'coverage-result' ? 'create-result' : 'create-coverage-panel')
         } else if (step === 3) {
           const selectProvider = providerId => {
@@ -31740,8 +32387,7 @@ window.__ModuleLoader__.load({
             try { if (providerId) window.localStorage?.setItem(ACP_PROVIDER_STORAGE_KEY, providerId) } catch { /* storage unavailable */ }
           }
           content = panel(h(React.Fragment, null,
-            h('h2', { className: 'create-heading' }, '选择执行分析的 Agent'), h('p', { className: 'create-copy' }, reviewEnabled ? '分析与复审使用同一模型，分别在独立会话中执行。' : '选择外部 Agent 和可用模型后可继续创建。'),
-            stepGuide(step3Pending, '执行 Agent 与模型已就绪，可继续确认创建'),
+            h('h2', { className: 'create-heading' }, '执行设置'), h('p', { className: 'create-copy' }, reviewEnabled ? '分析与复审使用同一模型，分别在独立会话中执行。' : '选择外部 Agent 和可用模型后可继续创建。'),
             h('div', { className: 'form-grid', style: { marginTop: 18 } },
               field(reqLabel('外部 Agent'), h('select', { 'aria-label': '外部 Agent', value: createForm.provider_id,
                 disabled: creatingRun || !agentDiscovery.available, onChange: event => selectProvider(event.target.value) },
@@ -31759,23 +32405,33 @@ window.__ModuleLoader__.load({
               onChange: event => update('review_policy', event.target.value) },
               h('option', { value: 'disabled' }, '关闭 · 分析后直接生成报告'),
               h('option', { value: 'enabled' }, '标准型 · 独立盲审 + 对照复核')), '开启后会增加模型用量和时间。复审发现问题时，由原分析会话定向修正。'),
-            h('div', { className: 'create-subhead' }, '本次执行包含'), h('div', { className: 'grid3' }, (reviewEnabled ? [['单元分析', scene[2]], ['独立盲审', '先读源码和中性计划'], ['对照复核', '同一会话核对锁定的分析结果']] : [['分析规划', '划分源码范围和分析单元'], ['单元分析', scene[2]], ['生成报告', '汇总已保存的分析结果']]).map(([title, copy]) => h('div', { key: title, className: 'callout' }, h('strong', { className: 'small' }, title), h('p', { className: 'create-copy', style: { margin: '8px 0 0' } }, copy)))), footer(() => go(2), () => go(4), '下一步 · 确认创建', !executionReady)))
+            h('details', { className: 'studio-plan' }, h('summary', null, '查看执行计划'), h('div', { className: 'grid3' }, (reviewEnabled ? [['单元分析', scene[2]], ['独立盲审', '先读源码和中性计划'], ['对照复核', '同一会话核对锁定的分析结果']] : [['分析规划', '划分源码范围和分析单元'], ['单元分析', scene[2]], ['生成报告', '汇总已保存的分析结果']]).map(([title, copy]) => h('div', { key: title, className: 'callout' }, h('strong', { className: 'small' }, title), h('p', { className: 'create-copy', style: { margin: '8px 0 0' } }, copy))))), footer(() => go(2), executionReady ? () => go(4) : undefined, '下一步 · 确认创建', !executionReady)), 'studio-execution')
         } else {
-          const row = (label, title, detail, destination) => h('div', { className: 'create-review-row' }, h('div', { className: 'create-review-label' }, label), h('div', null, h(label === '源码范围' ? 'div' : 'strong', { className: label === '源码范围' ? 'mono small' : undefined, style: { whiteSpace: 'pre-line' } }, title), h('p', { style: { whiteSpace: 'pre-line' } }, detail)), h('button', { type: 'button', className: 'link', disabled: creatingRun, onClick: () => go(destination) }, '修改', runIcon('ArrowUpRight')))
+          const row = (label, title, detail, destination) => h('div', { className: 'create-review-row' }, h('div', { className: 'create-review-label' }, label), h('div', null, h(label === '源码范围' ? 'div' : 'strong', { className: label === '源码范围' ? 'mono small' : undefined, style: { whiteSpace: 'pre-line' } }, title), h('p', { style: { whiteSpace: 'pre-line' } }, detail)), h('button', { type: 'button', className: 'link', 'aria-label': `修改${label}`, disabled: creatingRun, onClick: () => go(destination) }, '修改', runIcon('ArrowUpRight')))
           content = panel(h(React.Fragment, null, h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, '准备开始分析'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, '确认范围与输入，创建后可在运行过程中持续查看结果。')), badge(canSubmit ? '创建条件已满足' : '创建条件待完成', canSubmit ? 'good' : 'warn')), h('div', { className: 'divider' }),
             row('任务名称', draftName, `主仓 ${createForm.repository} · ${scene[0]}${createForm.objective ? ` · ${createForm.objective === 'product-behavior' ? '产品行为' : '接口契约'}` : ''}`, 1), h('details', { className: 'pangea-create-request' }, h('summary', null, '完整需求'), renderReadableBody(createForm.target)), row('源码范围', sourceScope.join('\n'), validScopePreview ? `命中 ${validScopePreview.matched_file_count} 个源码文件` : '请先预览命中文件', 1),
             related.selected.length ? row('关联源码仓', related.selected.join('、'), RELATED_REPOSITORY_SCOPE, 1) : null,
-            row('测试工具代码（仅参考）', (createForm.test_tool_sources || []).map(source => `${source.repo_id}: ${source.paths.join('、')}`).join('\n') || '未选择', createForm.test_tool_preview ? `已确认 ${createForm.test_tool_preview.matched_file_count} 个参考文件；不作为被测对象` : '可选，不影响原有分析', 2),
-            createForm.scenario === 'risk-analysis' ? row('DTS 案例反哺', parseMultilineTokens(createForm.dts_ids_text).join('、') || '未指定单号（自动复用已启用拓扑库与已选历史缺陷资产）', String(createForm.dts_mr_urls_text ?? '').trim() ? `已附加 MR 链接 / Commit：\n${createForm.dts_mr_urls_text.trim()}` : '已配 DTS-mcp + codehub-mcp 时自动按单号读单取 MR Diff；亦可复用本地拓扑库', 2) : null,
-            row('分析资料', `${selectedAssets.length} 份资产`, selectedAssets.map(item => `${item.title} r${item.revision ?? '待读取'}`).join('\n'), 2), row('执行设置', reviewEnabled ? selectedProviderLabel + ' · 独立盲审 + 对照复核' : selectedProviderLabel, executionReady ? `${execution.model}${createForm.agent_model ? '' : '（Agent 默认，已确认）'}` : execution.message, 3),
+            createForm.test_tool_sources?.length > 0 && row('测试工具代码（仅参考）', (createForm.test_tool_sources || []).map(source => `${source.repo_id}: ${source.paths.join('、')}`).join('\n') || '未选择', createForm.test_tool_preview ? `已确认 ${createForm.test_tool_preview.matched_file_count} 个参考文件；不作为被测对象` : '可选，不影响原有分析', 2),
+            createForm.scenario === 'risk-analysis' ? row('历史缺陷', parseMultilineTokens(createForm.dts_ids_text).join('、') || '未指定单号（自动复用已启用拓扑库与已选历史缺陷资产）', String(createForm.dts_mr_urls_text ?? '').trim() ? `已附加 MR 链接 / Commit：\n${createForm.dts_mr_urls_text.trim()}` : '已配 DTS-mcp + codehub-mcp 时自动按单号读单取 MR Diff；亦可复用本地拓扑库', 2) : null,
+            selectedAssets.length > 0 && row('分析资料', `${selectedAssets.length} 份资产`, selectedAssets.map(item => `${item.title} · ${assetVersionLabel(item)}`).join('\n'), 2), row('执行设置', reviewEnabled ? selectedProviderLabel + ' · 独立盲审 + 对照复核' : selectedProviderLabel, executionReady ? `${execution.model}${createForm.agent_model ? '' : '（Agent 默认，已确认）'}` : execution.message, 3),
             h('div', { className: 'callout', style: { marginTop: 18 } }, h('div', { className: 'row' }, runIcon('Files'), h('span', { className: 'small' }, '创建时冻结源码与所选资产版本，并启动本次分析。'))), submitBlockReason && h('p', { role: 'status', id: 'pangea-create-hint', className: 'notice warn' }, submitBlockReason), footer(() => go(3), () => { void submitNewRun() }, creatingRun ? '正在创建任务…' : '创建并开始分析', !canSubmit)))
         }
-        return h('section', { className: 'pangea-ui pangea-create-workspace', 'aria-label': '新建分析' },
-          pageHeader({ title: '新建分析', ui: ctx.pangea?.ui, onBack: () => navigate({ type: 'tasks' }), backLabel: '返回分析任务' }),
-          renderCompatibility(), h('div', { className: 'create-frame' }, h('nav', { className: 'wizard', 'aria-label': '创建分析步骤' }, ['分析目标', '输入资料', '执行设置', '确认创建'].map((label, index) => h('button', { key: label, type: 'button', className: `wizard-step ${step === index + 1 ? 'active' : step > index + 1 ? 'done' : ''}`, 'aria-current': step === index + 1 ? 'step' : undefined, onClick: () => go(index + 1), disabled: creatingRun || index > 0 && !targetReady || index > 1 && !inputsReady || index > 2 && !executionReady }, h('b', null, step > index + 1 ? '✓' : `0${index + 1}`), label))), h('div', { className: 'cols', style: { marginTop: 24 } }, h('div', null, content), h('aside', null, context))),
+        const progress = h('nav', { className: 'studio-progress', 'aria-label': '创建分析步骤' },
+          ['分析目标', '输入资料', '执行设置', '确认创建'].map((label, index) => h('button', {
+            key: label, type: 'button', 'aria-current': step === index + 1 ? 'step' : undefined, 'data-done': step > index + 1,
+            onClick: () => go(index + 1), disabled: creatingRun || index > 0 && !targetReady || index > 1 && !inputsReady || index > 2 && !executionReady,
+          }, h('b', null, step > index + 1 ? runIcon('Check') : index + 1), label)))
+        return h('section', { className: 'pangea-ui pangea-create-workspace', 'data-step': step, 'aria-label': '新建分析' },
+          pageHeader({ title: '新建分析', ui: ctx.pangea?.ui, onBack: () => navigate({ type: 'tasks' }), backLabel: '返回分析任务', actions: progress }),
+          renderCompatibility(), h('div', { className: 'create-frame', key: `${step}-${view}` }, context, content),
           assetSelectorOpen && h(CreateAssetPicker, { items: assetItems, selectedAssets, loading: assetCatalogLoading, error: assetCatalogError, pagination: assetPagination, query: assetQueryDraft, type: assetType, repositoryOnly: assetRepositoryOnly, repository: createForm.repository, typeLabels: assetTypeLabels,
             onQuery: value => { setAssetQueryDraft(value); setAssetPage(1); setAssetQuery(value.trim()) }, onSearch: () => { setAssetPage(1); setAssetQuery(assetQueryDraft.trim()) }, onType: value => { setAssetPage(1); setAssetType(value) }, onRepository: value => { setAssetPage(1); setAssetRepositoryOnly(value) }, onPage: setAssetPage, onRefresh: () => setAssetRefresh(value => value + 1), onClose: () => setAssetSelectorOpen(false),
-            onConfirm: items => { setAssetLabels(labels => ({ ...labels, ...Object.fromEntries(items.map(item => [item.asset_id, item])) })); update('asset_ids', items.map(item => item.asset_id)); setAssetSelectorOpen(false) },
+            onConfirm: items => {
+              setAssetLabels(labels => ({ ...labels, ...Object.fromEntries(items.map(item => [item.asset_id, item])) }))
+              update('asset_ids', items.map(item => item.asset_id))
+              setAssetSelectorOpen(false)
+              if (view === 'coverage-asset' && items.some(item => item.asset_type === 'coverage')) go(2)
+            },
           }))
       }
 
@@ -32288,16 +32944,13 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', style: styles.button, onClick: () => changeFlowView(reader, 'diagram', flow) }, '查看业务流程图')))) : null
         const pending = !flow && !query && (current?.publication?.status === 'pending' || current?.status === 'running' || current?.analysis?.status === 'running')
         const empty = h('div', { className: 'b04-flow-empty' },
-          h('aside', { className: 'b04-flow-nav' }, h('div', { className: 'b04-flow-nav-label' }, '业务流程'), h('i'), h('i', { style: { width: '55%' } }), h('i', { style: { width: '66%' } }),
-            h('div', { className: 'b04-flow-nav-foot' }, '流程发布后，将在这里出现。支持阅读文字、分支和图表。')),
-          h('section', { className: 'b04-flow-card b04-empty-content' }, h('div', { className: 'b04-progress-icon' }, '◇'),
+          h('section', { className: 'b04-flow-card b04-empty-content' }, h('div', { className: 'b04-progress-icon' }, runIcon('Workflow')),
             h('h2', null, pending ? '业务流程正在形成' : query ? '没有匹配的业务流程' : '当前没有可阅读的业务流程'),
             h('p', null, pending ? '当前分析尚未发布可阅读的业务流程。你可以先查看运行进展，或检查本次冻结的输入资料。' : query ? '请调整搜索条件。' : collectionEmpty('business_flows', '此 Run 暂无业务流程。')),
             pending ? h('div', { className: 'b04-flow-badges' }, h('span', null, '分析进行中'), h('span', null, `${current?.analysis?.completed ?? 0} / ${current?.analysis?.total ?? 0} 个分析单元已完成`)) : null,
-            h('div', { className: 'b04-canvas-actions b04-empty-actions', style: { marginTop: 20 } },
+            h('div', { className: 'b04-canvas-actions b04-empty-actions' },
               h('button', { type: 'button', onClick: () => navigate({ type: 'workflow' }) }, '查看运行过程'),
-              current?.artifacts?.source_snapshot_manifest ? h('button', { type: 'button', style: styles.button,
-                onClick: () => openSidebarFile(current.artifacts.source_snapshot_manifest) }, '检查冻结输入') : null)))
+              current?.artifacts?.source_snapshot_manifest ? h('button', { type: 'button', onClick: () => openSidebarFile(current.artifacts.source_snapshot_manifest) }, '检查冻结输入') : null)))
         const overviewPanel = h('details', { className: 'b04-module-overview' }, h('summary', null, `模块总览 · ${ordered.length} 个流程`),
           h('div', { className: 'b04-module-overview-content' },
           h('p', { style: styles.itemMeta }, moduleOverview.note),
@@ -32350,7 +33003,7 @@ window.__ModuleLoader__.load({
       function renderRepositoryImport(firstUse = false) {
         const gitMode = repositoryForm.mode === 'git'
         const folderReady = Boolean(gitMode ? repositoryForm.gitUrl : repositoryForm.sourcePath)
-        const sourceFields = h('div', { className: 'pangea-repository-source' },
+        const sourceFields = h('div', { className: 'pangea-repository-source', 'data-mode': gitMode ? 'git' : 'local' },
           !gitMode && repositoryForm.sourceInfo ? h('p', { role: 'status' }, __repositorySettingsView.sourceLabel(repositoryForm.sourceInfo)) : null,
           repositoryForm.sourceError ? h('p', { role: 'alert' }, repositoryForm.sourceError) : null,
           h('label', { className: 'field' }, '源码来源', h('select', { 'aria-label': '源码来源', disabled: repositoryImporting, value: gitMode ? 'git' : 'local', onChange: event => setRepositoryForm(value => ({ ...value, mode: event.target.value })) }, h('option', { value: 'local' }, '本地文件夹'), h('option', { value: 'git' }, 'Git 仓库地址'))),
@@ -32365,58 +33018,52 @@ window.__ModuleLoader__.load({
                 !repositoryForm.branches.some(item => item.name === 'master') ? h('option', { value: 'master' }, 'master（远端缺失，打桩前需重新选择）') : null,
                 repositoryForm.branches.map(item => h('option', { key: item.name, value: item.name }, item.name)))),
               h('label', null, h('input', { type: 'checkbox', 'aria-label': '打桩前自动同步', disabled: repositoryImporting, checked: repositoryForm.autoSync !== false, onChange: event => setRepositoryForm(value => ({ ...value, autoSync: event.target.checked })) }), '打桩前自动同步')) : null,
-            h('p', null, '使用本机 Git 凭据；LFS 默认保留指针，子模块不自动下载。')) : null,
-          h('label', { className: 'field' }, '项目构建流水线 URL', h('input', { 'aria-label': '项目构建流水线 URL', disabled: repositoryImporting, value: repositoryForm.pipelineUrl || '', placeholder: '可稍后在代码仓库与构建中设置', onChange: event => setRepositoryForm(value => ({ ...value, pipelineUrl: event.target.value })) })))
+            h('p', null, '使用本机 Git 凭据。LFS 默认保留指针，子模块不自动下载。')) : null,
+          h('label', { className: 'field' }, h('span', null, '项目构建流水线 URL', h('small', { className: 'studio-note' }, '可选')), h('input', { 'aria-label': '项目构建流水线 URL', disabled: repositoryImporting, value: repositoryForm.pipelineUrl || '', placeholder: '可稍后在代码仓库与构建中设置', onChange: event => setRepositoryForm(value => ({ ...value, pipelineUrl: event.target.value })) })))
         const copyReady = folderReady && Boolean(repositoryForm.repositoryName.trim()) && (!gitMode || (repositoryForm.branchesUrl === repositoryForm.gitUrl && repositoryForm.branches?.some(item => item.name === repositoryForm.baseRef)))
-        if (!firstUse) {
-          const name = repositoryForm.repositoryName.trim()
-          const dataRoot = repositoryState?.data_root ?? workbench?.data_root ?? 'pangea-data'
-          const target = `${repositoryNameFromPath(dataRoot)} / repositories / ${name || '待命名'}`
-          const button = (label, action, variant = '', iconName, disabled = false) => h('button', { type: 'button', className: `btn ${variant}`, disabled: repositoryImporting || disabled, onClick: action }, iconName && runIcon(iconName), label)
-          const path = value => h('div', { className: 'create-import-path mono', title: value === target ? `${dataRoot}/repositories/${name}` : value, style: { overflowWrap: 'anywhere' } }, value)
-          const phase = (number, title, copy, kind) => h('div', { className: `create-import-phase ${kind}` }, h('span', null, number), h('div', null, h('strong', null, title), h('p', null, copy)))
-          return h('section', { className: 'pangea-ui pangea-create-workspace', 'aria-label': '添加源码仓库' },
-            pageHeader({ title: '添加源码仓库', ui: ctx.pangea?.ui, onBack: goBack, backLabel: pageMode === 'home' ? '返回工作台' : history.at(-1)?.type === 'create' ? '返回新建分析' : '返回分析任务' }),
-            h('div', { className: 'create-import-shell' }, h('div', { className: 'cols' },
-              h('section', { className: 'panel' },
-                h('div', { className: 'create-import-hero' }, h('div', { className: 'create-import-symbol', style: repositoryImporting ? { color: '#497ba4', background: '#f2f6fb', borderColor: '#dce7f0' } : undefined }, runIcon(repositoryImporting ? 'Copy' : 'FolderGit2')), h('div', null, h('div', { className: 'create-focus-label', style: repositoryImporting ? { color: '#497ba4' } : undefined }, repositoryImporting ? 'IMPORT IN PROGRESS' : 'SOURCE REPOSITORY'), h('h2', { className: 'create-heading', style: { margin: '7px 0 0' } }, repositoryImporting ? `正在准备 ${name}` : '把源码加入 PANGEA'))),
-                h('p', { className: 'create-copy' }, repositoryImporting ? '正在准备独立的分析副本。请保持窗口打开，完成后仓库会自动出现在列表中。' : '选择本地目录或 Git 仓库地址，准备独立的分析源码。个人分支在打桩时创建。'),
-                repositoryImporting && h(React.Fragment, null, h('div', { className: 'create-progress', role: 'progressbar', 'aria-label': '正在复制，进度未确定' }, h('span')), h('div', { className: 'row between small muted' }, h('span', null, gitMode ? '正在克隆所选 Git 版本' : '正在复制源码与 Git 历史'), h('span', null, '处理中')), h('div', { className: 'divider' })),
-                sourceFields,
-                !gitMode && h('div', { className: repositoryImporting ? 'create-subhead' : 'create-form-label' }, h('span', null, repositoryImporting ? '来源' : '源码仓库目录'), !repositoryImporting && button('选择文件夹', chooseRepositoryFolder, 'ghost', 'FolderOpen')),
-                path((gitMode ? repositoryForm.gitUrl : repositoryForm.sourcePath) || '尚未选择文件夹'),
-                !repositoryImporting && h('label', { className: 'field', style: { marginTop: 23 } }, h('span', null, '仓库名称'), h('input', { 'aria-label': '仓库名称', value: repositoryForm.repositoryName, onChange: event => setRepositoryForm(value => ({ ...value, repositoryName: event.target.value })) }), h('span', { className: 'hint' }, '自动根据目录命名，可在导入前修改。')),
-                h('div', { className: 'create-subhead' }, repositoryImporting ? '目标仓库' : '目标位置'), path(target),
-                repositoryImporting ? h('div', { className: 'callout', style: { marginTop: 24 } }, h('div', { className: 'row' }, runIcon('Info'), h('span', { className: 'small' }, '复制结束前，仓库尚不可用于新建分析。'))) : h('div', { className: 'notice blue', style: { marginTop: 22 } }, h('div', { className: 'notice-main' }, runIcon('Info'), h('div', null, h('strong', null, '保留原目录，独立准备分析源码'), h('p', null, '复制到临时目录，成功后一次性加入仓库列表。原目录保持不变，同名仓库不会被覆盖。')))),
-                repositoryError && h('p', { role: 'alert', style: { color: 'var(--red)', marginTop: 15 } }, repositoryError),
-                h('div', { className: 'wizard-footer' }, repositoryImporting ? h('button', { type: 'button', onClick: cancelRepositoryImport }, '停止导入') : button('取消', goBack, 'ghost'), repositoryImporting ? h('button', { className: 'create-disabled', disabled: true }, '正在添加仓库…') : button(repositoryError ? '重试导入' : '添加仓库', submitRepositoryImport, 'primary', 'FolderPlus', !copyReady))),
-              h('aside', null, h('section', { className: 'panel' }, h('div', { className: 'create-side-title' }, repositoryImporting ? '导入状态' : '导入方式'),
-                phase(repositoryImporting ? runIcon('Check') : '1', repositoryImporting ? '数据目录已就绪' : '准备数据目录', repositoryImporting ? 'PANGEA 本地工作区可用' : 'PANGEA 工作区已就绪', ''), phase(repositoryImporting ? runIcon('Check') : '2', repositoryImporting ? '源码目录已选择' : '选择源码仓库', repositoryImporting ? name : '选择本机目录，设置仓库名称', repositoryImporting ? '' : 'active'), phase(repositoryImporting ? runIcon('LoaderCircle') : '3', repositoryImporting ? '正在完整复制' : '完整复制', repositoryImporting ? '暂存完成后一次性加入仓库列表' : '复制成功后，仓库可用于分析', repositoryImporting ? 'active' : 'pending'), repositoryImporting && h(React.Fragment, null, h('div', { className: 'divider' }), h('p', { className: 'create-side-note', style: { marginTop: 0 } }, '完成后，你可以选择这个仓库并创建第一项分析。')))))))
-        }
-        const step = (number, title, copy, kind) => h('div', { className: `b06-onboard-step ${kind}` }, h('b', null, kind === 'done' ? '✓' : number), h('div', null, h('strong', null, title), h('p', null, copy)))
-        return h('div', { className: 'b06-onboard' },
-          h('nav', { className: 'b06-breadcrumb', 'aria-label': '当前位置' }, h('span', null, '工作空间'), h('span', null, '›'), h('span', null, '工作台'), h('span', null, '›'), h('span', null, repositoryImporting ? '正在复制仓库' : repositoryError ? '仓库导入失败' : folderReady ? '仓库已选择' : '选择源码仓库')),
-          h('header', { className: 'b06-home-head b06-onboard-head' }, h('div', null, h('h1', null, '欢迎使用 PANGEA'), h('p', null, '准备本地测试工作区，开始第一次分析。'))),
-          h('div', { className: 'b06-onboard-grid' },
-            h('section', { className: 'b06-panel', 'aria-labelledby': 'pangea-repository-title' },
-              h('div', { className: 'b06-eyebrow' }, 'WELCOME / PANGEA'), h('h2', { id: 'pangea-repository-title' }, '从一个源码仓库开始'),
-              h('p', { className: 'b06-onboard-lead' }, '本地数据空间已经准备就绪。加入源码后，分析任务、测试资产和报告会在同一工作区中集中管理。'),
-              h('div', { className: 'b06-repo' }, h('div', { className: 'b06-row' }, runIcon('FolderGit2'), h('strong', null, '本地数据空间')), h('span', { className: 'b06-badge green' }, '已就绪')),
-              h('div', { className: 'b06-divider' }),
-              sourceFields,
-              !gitMode && h('label', { className: 'b06-field' }, '源码仓库目录', h('span', { className: 'b06-field-row' }, h('input', { readOnly: true, 'aria-label': '源码仓库目录', value: repositoryForm.sourcePath, placeholder: '选择已有源码目录' }), h('button', { type: 'button', className: 'b06-button', disabled: repositoryImporting, onClick: () => { void chooseRepositoryFolder() } }, runIcon('FolderOpen'), '选择文件夹'))),
-              h('label', { className: 'b06-field' }, '仓库名称', h('input', { 'aria-label': '仓库名称', value: repositoryForm.repositoryName, disabled: repositoryImporting, placeholder: '选择目录后自动填写', onChange: event => setRepositoryForm(value => ({ ...value, repositoryName: event.target.value })) })),
-              h('p', { className: 'b06-hint' }, '可修改显示名称，已有同名仓库不会被覆盖。'),
-              repositoryImporting ? h(React.Fragment, null, h('div', { className: 'b06-copy-progress', role: 'progressbar', 'aria-label': '正在复制，进度未确定' }), h('div', { className: 'b06-banner', role: 'status', style: { background: '#edf3f8', color: '#416b95' } }, h('div', null, h('strong', null, '正在加入源码仓库'), '正在复制或克隆源码，请保持窗口打开。')))
-                : repositoryError ? h('div', { className: 'b06-banner', role: 'alert', style: { marginTop: 20 } }, h('div', null, h('strong', null, '源码仓库导入未完成'), repositoryError))
-                  : h('p', { className: 'b06-hint', style: { marginTop: 17 } }, '导入会复制完整源码与 .git 历史，原目录保持不变。'),
-              h('div', { className: 'b06-onboard-foot' }, repositoryImporting ? h('button', { type: 'button', onClick: cancelRepositoryImport }, '停止导入') : null, h('span', { className: 'b06-meta' }, repositoryImporting ? '复制完成后进入工作台' : '首次使用 · 工作区初始化'), h('button', { type: 'button', className: 'b06-button primary', disabled: !copyReady || repositoryImporting, 'aria-busy': repositoryImporting, onClick: () => { void submitRepositoryImport() } }, repositoryImporting ? '正在复制…' : repositoryError ? '重试加入' : '完成初始化'))),
-            h('aside', { className: 'b06-panel' }, h('h2', null, '准备你的测试工作区'),
-              step('01', '数据空间已就绪', '保存任务、冻结输入与交付结果。', 'done'),
-              step('02', '选择源码仓库', '选择本地文件夹或 Git 仓库。', folderReady ? 'done' : 'current'),
-              step('03', '完整复制源码', '成功后进入工作台，开始分析。', repositoryImporting ? 'current' : ''),
-              h('div', { className: 'b06-divider' }), h('p', { className: 'b06-hint' }, '分析始终基于创建时冻结的源码与资产版本，结论可以追溯到对应输入。'))))
+        const name = repositoryForm.repositoryName.trim()
+        const dataRoot = repositoryState?.data_root ?? workbench?.data_root ?? 'pangea-data'
+        const target = `${repositoryNameFromPath(dataRoot)} / repositories / ${name || '待命名'}`
+        const title = firstUse ? '欢迎使用 PANGEA' : '添加源码仓库'
+        const action = firstUse ? '完成初始化' : '添加仓库'
+        const importing = gitMode ? '正在克隆所选 Git 版本' : '正在复制源码与 Git 历史'
+        const source = gitMode ? repositoryForm.gitUrl : repositoryForm.sourcePath
+        return h('section', { className: `pangea-ui pangea-create-workspace studio-repository${firstUse ? ' b06-onboard' : ''}`, 'aria-label': title },
+          pageHeader({ title, ui: ctx.pangea?.ui, onBack: firstUse ? undefined : goBack,
+            backLabel: pageMode === 'home' ? '返回工作台' : history.at(-1)?.type === 'create' ? '返回新建分析' : '返回分析任务' }),
+          h('div', { className: 'create-import-shell panel' },
+            h('div', { className: 'studio-lead' }, studioArt(),
+              h('div', null,
+                h('strong', null, repositoryImporting ? `正在准备 ${name}` : firstUse ? '从一个源码仓库开始' : '准备分析副本'),
+                h('p', null, repositoryImporting ? '请保持窗口打开，完成后即可使用这份源码。'
+                  : gitMode ? '选择远端分支，PANGEA 会在当前工作区创建独立副本。'
+                  : '选择已有源码目录。导入会复制源码和 Git 历史，原目录保持不变。'))),
+            repositoryImporting
+              ? h('div', { role: 'status', className: 'studio-import-status' },
+                  h('strong', null, importing),
+                  h('div', { className: 'b06-copy-progress', role: 'progressbar', 'aria-label': '正在复制，进度未确定' }),
+                  h('p', null, '来源', h('code', null, source)))
+              : h(React.Fragment, null, sourceFields,
+                  !gitMode && h('div', { className: 'field' }, h('span', null, '源码仓库目录'),
+                    h('div', { className: 'studio-folder-input' },
+                      h('input', { readOnly: true, 'aria-label': '源码仓库目录', value: repositoryForm.sourcePath, title: repositoryForm.sourcePath,
+                        placeholder: '选择已有源码目录' }),
+                      h('button', { type: 'button', className: 'btn', onClick: chooseRepositoryFolder }, runIcon('FolderOpen'), '选择文件夹'))),
+                  h('label', { className: 'field' }, h('span', null, '仓库名称'),
+                    h('input', { 'aria-label': '仓库名称', value: repositoryForm.repositoryName, placeholder: gitMode ? '根据 Git 地址自动填写' : '选择目录后自动填写',
+                      onChange: event => setRepositoryForm(value => ({ ...value, repositoryName: event.target.value })) }))),
+            h('div', { className: 'studio-location' }, runIcon('FolderGit2'), h('span', null, '目标位置'),
+              h('code', { title: `${dataRoot}/repositories/${name}` }, target), h('span', null, '同名仓库不会被覆盖')),
+            repositoryError && h('div', { className: 'notice danger', role: 'alert' }, runIcon('CircleAlert'),
+              h('div', null, h('strong', null, '源码仓库导入未完成'), h('p', null, repositoryError))),
+            h('div', { className: 'wizard-footer' },
+              repositoryImporting ? h('button', { type: 'button', className: 'btn danger', onClick: cancelRepositoryImport }, '停止导入')
+                : firstUse ? h('span', { className: 'studio-note' }, '导入后进入测试工作台') : h('button', { type: 'button', className: 'btn ghost', onClick: goBack }, '取消'),
+              h('button', { type: 'button', className: 'btn primary', disabled: !copyReady || repositoryImporting, 'aria-busy': repositoryImporting, onClick: submitRepositoryImport },
+                runIcon(repositoryImporting ? 'LoaderCircle' : 'FolderPlus'),
+                repositoryImporting ? '正在复制…' : repositoryError ? firstUse ? '重试加入' : '重试导入' : action))))
       }
+
 
       function renderHome() {
         if (repositoryState?.onboarding_required) return renderRepositoryImport(true)
@@ -32487,14 +33134,20 @@ window.__ModuleLoader__.load({
               h('span', { className: 'b06-meta' }, (page + 1) + ' / ' + pages),
               button('下一页', () => setVerificationPage(page + 1), false, page + 1 >= pages)))
         }
-        return h('div', { className: 'b06-home' },
-          pageHeader({ title: '测试工作台', ui: ctx.pangea?.ui, actions: h('div', { className: 'b06-head-actions' }, button(workbenchLoading ? '刷新中…' : '刷新', refresh, false, workbenchLoading, 'RefreshCw', workbenchLoading), button('添加仓库', openRepositoryImport, false, false, 'FolderPlus'), button('新建分析', openAnalysisCreate, true, !available || staleHome, 'Plus')) }),
+        const gettingStarted = emptyTasks && !reports.length && !pending.length && queueKnown && !queue.total && !staleHome && !!repository
+        return h('div', { className: 'b06-home', 'data-start': gettingStarted },
+          pageHeader({ title: '测试工作台', ui: ctx.pangea?.ui, actions: h('div', { className: 'b06-head-actions' }, button(workbenchLoading ? '刷新中…' : '刷新', refresh, false, workbenchLoading, 'RefreshCw', workbenchLoading), button('添加仓库', openRepositoryImport, false, false, 'FolderPlus'), !gettingStarted && button('新建分析', openAnalysisCreate, true, !available || staleHome, 'Plus')) }),
           notice && h('div', { className: 'b06-banner', role: 'alert' }, h('div', null, h('strong', null, notice[0]), h('span', null, notice[1])), button(notice[2], refresh)),
           !notice && homeRefreshed && h('div', { className: 'b06-banner success', role: 'status' }, h('div', null, h('strong', null, '工作台已同步'), h('span', null, '任务状态与报告列表已更新。'))),
-          h('div', { className: 'b06-metrics', 'aria-label': '任务指标' }, metric('Cpu', '进行中', running.length), metric('CircleAlert', '需要处理', attention.length), metric('ScanLine', '待验证', queueKnown ? queue.total : '—'), metric('CircleCheck', '已完成', completed.length), metric('FileText', '已有报告', reportRuns.length)),
+          gettingStarted
+            ? h('div', { className: 'studio-lead b06-start' }, studioArt(),
+                h('div', null, h('strong', null, '开始第一次分析'),
+                  h('p', null, h('b', { title: repository }, repository), ' 已就绪。选定代码范围，就可以梳理业务流程、风险和测试用例。')),
+                button('新建分析', openAnalysisCreate, true, false, 'Plus'))
+            : h('div', { className: 'b06-metrics', 'aria-label': '任务指标' }, metric('Cpu', '进行中', running.length), metric('CircleAlert', '需要处理', attention.length), metric('ScanLine', '待验证', queueKnown ? queue.total : '—'), metric('CircleCheck', '已完成', completed.length), metric('FileText', '已有报告', reportRuns.length)),
           h('div', { className: 'b06-home-grid' },
             h('div', { className: 'b06-stack' },
-              section('需要处理', h('button', { className: 'b06-link', type: 'button', onClick: openAnalysisTasks }, '全部任务 ↗'),
+              !gettingStarted && section('需要处理', h('button', { className: 'b06-link', type: 'button', onClick: openAnalysisTasks }, '全部任务 ↗'),
                 loadingHome ? h(React.Fragment, null, skeleton(13), h('div', { className: 'b06-skeleton', style: { height: 135, marginTop: 15 } }))
                   : !available ? muted('待办暂不可用，连接恢复后会显示任务状态。')
                     : !attention.length ? muted(h(React.Fragment, null, h('strong', null, pending.length ? '当前没有需要处理的分析任务' : '当前没有待处理事项'), h('p', null, emptyTasks ? '从一个明确的源码范围开始，创建第一个分析任务。' : pending.length ? '可从下方待验证清单查看用例和构建。' : '继续查看分析任务，或阅读已经生成的报告。')))
@@ -32505,14 +33158,14 @@ window.__ModuleLoader__.load({
               section('待验证', h('small', { className: 'b06-meta' },
                 [pending.some(item => item.build_id) ? '已推送构建' : null, queueKnown ? queue.total + ' 条用例' : '总数未知',
                   queue?.checked_at && taskUpdatedLabel(queue.checked_at) + ' 更新'].filter(Boolean).join(' · ')), verificationList()),
-              section('进行中的分析', available && running.length ? h('span', { className: 'b06-badge blue' }, `${running.length} 个运行中`) : null,
+              !gettingStarted && section('进行中的分析', available && running.length ? h('span', { className: 'b06-badge blue' }, `${running.length} 个运行中`) : null,
                 loadingHome ? skeleton(85) : !available ? muted('正在同步任务运行状态，请稍候刷新查看。') : !running.length ? muted(emptyTasks ? '创建分析后，可在这里接续运行。' : '当前没有进行中的分析。')
                   : running.slice(0, 4).map(task => h('div', { key: task.task_id, className: 'b06-running' }, h('span', { className: 'b06-icon' }, runIcon('ScanLine')),
                     h('div', null, h('strong', null, taskDisplayName(task, runs.find(run => run.run_id === task.run_id))), h('p', null, `${task.scenario === 'module-analysis' ? '源码区域分析' : '分析中'} · ${task.repository || '当前仓库'}`)), button('查看进度', () => openTaskFromWorkbench(task))))),
               h('div', { className: 'b06-shortcuts' }, [['ScanLine', '分析任务', '查看所有任务，接续分析与测试设计。', 'analysis'], ['Library', '测试资产', '管理资料、审核条目和可复用的方法论。', 'assets']].map(([glyph, title, copy, page]) =>
                 h('button', { key: page, type: 'button', className: 'b06-panel b06-shortcut', onClick: () => page === 'analysis' ? openAnalysisTasks() : openProductPage(page, title) }, h('span', { className: 'b06-icon' }, runIcon(glyph)), h('span', null, h('strong', null, title), h('p', null, copy)))))),
             h('aside', { className: 'b06-stack' },
-              section('最近报告', h('small', null, available ? `${reportRuns.length} 份已载入` : '等待同步'),
+              !gettingStarted && section('最近报告', h('small', null, available ? `${reportRuns.length} 份已载入` : '等待同步'),
                 loadingHome ? skeleton(158) : !available ? muted('报告列表暂不可用。') : !reports.length ? muted(emptyTasks ? '分析生成报告后，可从这里继续阅读。' : '分析尚未生成报告，已保存结果可在任务中查看。')
                   : reports.map(run => h('button', { key: run.run_id, type: 'button', className: 'b06-report', onClick: () => openAnalysisRun(run) }, h('span', { className: 'b06-icon', style: { width: 36, height: 36, flexBasis: 36 } }, reportGlyph()), h('span', null, h('strong', null, reportTitle(run)), h('span', { className: 'b06-meta' }, `${taskRunLabel(run.run_id)} · ${taskUpdatedLabel(run.completed_at ?? run.updated_at)}`)), '›'))),
               section('源码仓库', null, h(React.Fragment, null,
@@ -32520,7 +33173,7 @@ window.__ModuleLoader__.load({
                   : repository ? h('div', { className: 'b06-repo' }, h('div', { className: 'b06-row' }, runIcon('FolderGit2'), h('strong', null, repository)), h('span', { className: 'b06-badge green' }, '已就绪'))
                     : repositoryState === undefined ? muted('正在检查源码仓库…') : muted('当前没有可用的源码仓库。'),
                 h('p', { className: 'b06-repo-note' }, __repositorySettingsView.sourceLabel(repositoryState?.repositories?.find(item => item.repository_id === repository)?.source)),
-                h(RepositorySettings, { cwd, dataRoot: workbench?.data_root, onSaved: loadRepositories }),
+                h(RepositorySettings, { cwd, dataRoot: workbench?.data_root, modal: true, onSaved: loadRepositories }),
                 h('p', { className: 'b06-repo-note' }, '分析时冻结选定源码，资产与报告保存在当前工作区。'), h('div', { className: 'b06-divider' }), h('button', { type: 'button', className: 'b06-link', onClick: openRepositoryImport }, '添加源码仓库 ↗'))))))
       }
 
@@ -32666,7 +33319,7 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', onClick: resetFilters }, runIcon('X'), '清除筛选'))
               : h('div', { className: 'b03-task-first-use' },
                 h('div', { className: 'b03-task-first-use-content', role: 'status' },
-                  h('span', { className: 'b03-task-empty-icon', 'aria-hidden': true }, runIcon('FolderOpen')),
+                  studioArt(),
                   h('h2', null, '创建你的第一个分析任务'),
                   h('p', null, '选择源码范围，带入参考资料，让 PANGEA 梳理业务流程、源码依据与测试建议。'),
                   h('button', { type: 'button', disabled: workbench?.compatibility?.compatible !== true, className: 'b03-task-action b03-task-action-primary', onClick: () => jump('create') }, runIcon('Plus'), '新建分析')),
@@ -33587,7 +34240,7 @@ window.__ModuleLoader__.load({
           : h('section', { className: 'b03-task-panel', style: { padding: 20 } },
             h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 14 } },
               h('div', null,
-                h('h2', { style: { margin: 0, fontSize: 16, fontWeight: 600, color: '#25292e' } }, '第一步 · 选择分析任务'),
+                h('h2', { className: 'studio-injection-title' }, '第一步 · 选择分析任务'),
                 h('p', { style: { margin: '4px 0 0', fontSize: 13, color: '#6b7280' } }, '选择一个已完成或已生成用例的分析任务作为打桩起点。')),
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } }, h('span', { style: { fontSize: 12, color: '#6b7280' } }, `共 ${matchedTasks.length} 个任务`), h('button', { type: 'button', className: 'b03-task-action', onClick: home }, backLabel))),
             h('input', { type: 'search', className: 'b03-task-search', 'aria-label': '搜索打桩分析任务', placeholder: '搜索分析任务、仓库或范围…', value: taskQuery, onChange: event => setTaskQuery(event.target.value), style: { maxWidth: '100%', width: '100%', boxSizing: 'border-box', marginBottom: 16 } }),
@@ -34078,6 +34731,15 @@ window.__ModuleLoader__.load({
       const flowScreen = screen.type === 'flows' && pageMode === 'analysis' && (selectedTask || current)
       const resultScreen = ['risks', 'risk', 'cases', 'case', 'coverage-cases'].includes(screen.type) && pageMode === 'analysis' && (selectedTask || current)
       const rootClassName = `pangea-companion${screen.type === 'home' ? ' b06-home-screen' : ''}${screen.type === 'tasks' || screen.type === 'injection' ? ' b03-task-screen' : ''}${screen.type === 'overview' || flowScreen || resultScreen ? ' b03-overview-screen' : ''}${flowScreen ? ' b04-flow-screen' : ''}${resultScreen ? ' b05-result-screen' : ''}`
+      const reportDialog = visible !== false && reportPreview && reportPreview.runId === current?.run_id &&
+        reportPreview.sessionId === scope?.sessionId && h(ReportReader, {
+          key: reportPreview.path, path: reportPreview.path, sessionId: reportPreview.sessionId,
+          read: ctx.pangea.readReport, onClose: () => setReportPreview(null),
+          onMarkdown: current.artifacts?.report_md ? () => {
+            setReportPreview(null)
+            openSidebarFile(current.artifacts.report_md, 'PANGEA report.md')
+          } : null,
+        })
       const groupedScreen = pageMode === 'analysis' || pageMode === 'home' ? screen.type : undefined
       const fullHeightWorkspace = screen.type === 'environment' || screen.type === 'injection'
       const rootStyle = fullHeightWorkspace
@@ -34091,9 +34753,9 @@ window.__ModuleLoader__.load({
         pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: '业务流程', ui: ctx.pangea?.ui, onBack: flowBranchDetail ? () => { setFlowBranchDetail(''); setBranchSelection('') } : () => jump('tasks'), actions: h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析原文') }), navigation) : null
       const resultHeader = resultScreen ? h(React.Fragment, null,
         pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: ['cases', 'coverage-cases'].includes(screen.type) ? '测试用例' : screen.type === 'case' ? '用例详情' : screenTitle, ui: ctx.pangea?.ui, onBack: ['risk', 'case', 'coverage-cases'].includes(screen.type) ? goBack : () => jump('tasks'), backLabel: screen.type === 'case' ? '返回用例' : screen.type === 'risk' ? '返回风险' : '返回任务列表', actions: derivationButton(screen.type === 'case' ? caseById.get(screen.id) : screen.type === 'risk' ? riskById.get(screen.id) : undefined) }), navigation) : null
-      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, h('style', null, panelCss), monitorPersistenceNotice, renderSourceFirstWorkflow())
+      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, h('style', null, panelCss), reportDialog, monitorPersistenceNotice, renderSourceFirstWorkflow())
       return h('div', { ref: panelRootRef, className: rootClassName, 'data-workflow': groupedScreen, style: rootStyle, role: 'region', 'aria-label': pageMode === 'home' ? 'PANGEA 测试工作台' : pageMode === 'analysis' ? 'PANGEA 分析' : pageMode === 'injection' ? 'PANGEA 代码打桩' : standaloneEnvironments ? 'PANGEA 环境管理' : 'PANGEA 真机核验' },
-        h('style', null, panelCss),
+        h('style', null, panelCss), reportDialog,
         taskActionDialog ? h(TaskLifecycleDialog, { state: { ...taskActionDialog, task: taskItems.find(task => task.task_id === taskActionDialog.task.task_id && task.attempt_id === taskActionDialog.task.attempt_id) ?? taskActionDialog.task }, onRefresh: () => { void loadWorkbench({ background: true }) },
           onClose: () => { if (!taskActionDialog.busy) setTaskActionDialog(null) }, onConfirm: () => { void confirmTaskAction() } }) : null,
         derivation ? h(RunDerivationDialog, { state: derivation, onChange: draft => setDerivation(value => value && ({ ...value, draft })),

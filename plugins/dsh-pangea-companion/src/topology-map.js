@@ -331,7 +331,7 @@ export function createTopologyMap(React) {
 
 const mapStyle = `
   .tm-map { --tm-card:#fff; --tm-canvas:var(--paper,#f3f6fa); --tm-edge:#cedae3; --tm-ink:#1b3141;
-    --tm-sub:#576c7b; --tm-wire:#879bab; --tm-accent:var(--teal,#087e79); --tm-active:#eaf6f4;
+    --tm-sub:#576c7b; --tm-wire:#879bab; --tm-accent:var(--teal,var(--pangea-blue,#0868ee)); --tm-active:var(--pangea-blue-soft,#e9f2ff);
     color:var(--tm-ink); background:var(--tm-canvas); min-width:0; container:topo-map / inline-size }
   .tm-map [data-state=down] { --tm-wire:#c33842 }
   .tm-map [data-state=diff] { --tm-wire:#b4580b }

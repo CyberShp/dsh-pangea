@@ -267,7 +267,7 @@ export function createExecutionDesk(React) {
 const deskStyle = `
   .ed-shell .ed-main {
     flex:1; min-height:0; min-width:0; width:100%; overflow:auto; overscroll-behavior:contain; container:ed / inline-size;
-    color:var(--vd-ink); background:var(--vd-wash); font:14px/1.5 "PingFang SC","Microsoft YaHei","Segoe UI",sans-serif
+    color:var(--vd-ink); background:var(--vd-wash); font:14px/1.5 var(--pangea-font,"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif)
   }
   .ed-main * { box-sizing:border-box }
   .ed-shell .ed-main :is(h2,h3,code,span,small,time,b) { margin:0; padding:0; font:inherit; color:inherit; background:none; border:0; box-shadow:none }
@@ -275,12 +275,12 @@ const deskStyle = `
     display:inline-flex; justify-content:center; align-items:center; gap:7px; padding:0; margin:0; border:0; box-shadow:none; border-radius:7px;
     cursor:pointer; color:inherit; min-height:0; min-width:0; height:auto; font:inherit; text-align:left; background:none; transform:none; white-space:normal
   }
-  .ed-shell .ed-main :is(button,input):focus-visible { outline:2px solid #12796f; outline-offset:-2px }
-  .ed-shell .ed-main button:hover { background:#ebefed }
+  .ed-shell .ed-main :is(button,input):focus-visible { outline:2px solid var(--ed-accent); outline-offset:-2px }
+  .ed-shell .ed-main button:hover { background:var(--vd-wash) }
   .ed-main svg { display:block; flex:none }
-  .ed-shell .ed-inner { width:100%; max-width:var(--vd-page-width); margin:0 auto; padding:clamp(22px,4.8vh,52px) var(--ed-wide-inset,clamp(22px,4.5cqw,60px)) 30px }
+  .ed-shell .ed-inner { width:100%; max-width:var(--vd-page-width); margin:0 auto; padding:clamp(12px,2vh,22px) var(--ed-wide-inset,clamp(18px,3cqw,42px)) 30px }
   @container ed (min-width:1200px) {
-    .ed-shell .ed-inner { --ed-wide-inset:24px }
+    .ed-shell .ed-inner { --ed-wide-inset:var(--pangea-gutter,32px) }
   }
   .ed-main :is(.ed-heading,.ed-subhead,.ed-actions,.ed-ident,.ed-outhead,.ed-route,.ed-place,.ed-foot,.ed-result) { display:flex; align-items:center; gap:12px; min-width:0 }
   .ed-shell .ed-main .ed-heading { padding:0; margin:0 0 20px; border:0; background:none; min-height:32px }
@@ -290,7 +290,17 @@ const deskStyle = `
   .ed-shell .ed-main .ed-heading button { padding:8px; color:var(--ed-quiet); margin-left:auto }
   .ed-shell .ed-main .ed-warn { display:flex; gap:12px; align-items:center; margin:0 0 14px; font-size:13px; color:#904d17; flex-wrap:wrap }
   .ed-shell .ed-main .ed-warn button { font-weight:600; text-decoration:underline }
-  .ed-shell .ed-main .ed-empty { min-height:280px; display:grid; justify-items:center; align-content:center; gap:10px; color:var(--ed-quiet) }
+  .ed-shell .ed-main .vr-workspace:has(.vr-content:empty) { flex:none }
+  .ed-shell .ed-main .ed-empty {
+    min-height:clamp(228px,41dvh,416px); display:grid; justify-items:center; align-content:center; gap:10px;
+    color:var(--ed-quiet); padding:24px; text-align:center; background:white; border:1px solid var(--vd-line);
+    border-radius:16px; box-shadow:0 3px 12px #213e6605
+  }
+  .ed-shell .ed-main .vr-workspace + .ed-empty { margin-top:18px }
+  .ed-shell .ed-main .ed-empty > svg {
+    width:60px; height:60px; padding:15px; margin-bottom:5px; color:var(--ed-accent);
+    background:linear-gradient(145deg,#f1f7ff,#e1eeff); border:1px solid #d6e7fd; border-radius:17px
+  }
   .ed-shell .ed-main .ed-empty strong { font-weight:580; font-size:17px; color:var(--vd-ink) }
   .ed-main .ed-tasks {
     --ed-h:92px; position:relative; isolation:isolate; border-radius:15px; background:#fff; border:1px solid var(--vd-line);
@@ -298,7 +308,7 @@ const deskStyle = `
   }
   .ed-main .ed-row { display:flex; align-items:center; height:var(--ed-h); padding-right:14px }
   .ed-main .ed-row { position:relative; border-radius:inherit }
-  .ed-main .ed-row:before { content:""; position:absolute; inset:22px auto 22px -1px; width:3px; background:var(--ed-green); border-radius:2px }
+  .ed-main .ed-row:before { content:""; position:absolute; inset:22px auto 22px -1px; width:3px; background:var(--ed-accent); border-radius:2px }
   .ed-main .ed-row:is([data-state=failed],[data-state=issue]):before { background:var(--ed-bad) }
   .ed-shell .ed-main button.ed-task {
     flex:1; display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1.35fr) minmax(112px,14%) 18px;
@@ -307,86 +317,86 @@ const deskStyle = `
   .ed-shell .ed-main .ed-task:hover { background:#274b4006 }
   .ed-shell .ed-main .ed-ident { gap:16px; min-width:0 }
   .ed-shell .ed-main .ed-ident>svg,.ed-shell .ed-main .ed-tip { color:var(--ed-quiet) }
-  .ed-shell .ed-main .ed-task .ed-ident>svg { color:var(--ed-green) }
+  .ed-shell .ed-main .ed-task .ed-ident>svg { color:var(--ed-accent) }
   .ed-shell .ed-main .ed-ident span,.ed-shell .ed-main .ed-now,.ed-shell .ed-main .ed-progress { min-width:0; display:grid; gap:5px }
   .ed-shell .ed-main .ed-task :is(b,small,code),.ed-shell .ed-main .ed-log span { min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
   .ed-shell .ed-main .ed-ident b { font-size:16px; font-weight:610; line-height:1.5 }
-  .ed-shell .ed-main .ed-ident small,.ed-shell .ed-main .ed-now code { color:#536865; font-size:12.5px }
+  .ed-shell .ed-main .ed-ident small,.ed-shell .ed-main .ed-now code { color:var(--vd-muted); font-size:12.5px }
   .ed-shell .ed-main .ed-now b { font-weight:540; font-size:14px }
   .ed-shell .ed-main .ed-now code,.ed-shell .ed-main time { font-family:var(--ed-mono); font-variant-numeric:tabular-nums }
-  .ed-shell .ed-main .ed-progress { gap:9px; font-size:12px; font-weight:550; font-variant-numeric:tabular-nums; text-align:right; color:var(--ed-green) }
+  .ed-shell .ed-main .ed-progress { gap:9px; font-size:12px; font-weight:550; font-variant-numeric:tabular-nums; text-align:right; color:var(--ed-accent) }
   .ed-shell .ed-main .ed-row:is([data-state=failed],[data-state=issue]) .ed-now b,
   .ed-shell .ed-main .ed-progress:is([data-phase=failed],[data-phase=issue]) { color:var(--ed-bad) }
   .ed-shell .ed-main .ed-bars { display:flex; gap:4px }
-  .ed-shell .ed-main .ed-bars i { flex:1; height:4px; background:#d8e1de; border-radius:3px; overflow:hidden }
+  .ed-shell .ed-main .ed-bars i { flex:1; height:4px; background:var(--vd-line); border-radius:3px; overflow:hidden }
   .ed-main .ed-bars i:after { content:""; display:block; height:100%; transform-origin:left; transform:scaleX(0); background:#68ac98 }
   .ed-main .ed-bars i:is([data-state=done],[data-state=running],[data-state=failed],[data-state=issue],[data-state=stopped]):after { transform:scaleX(1) }
-  .ed-main .ed-bars i[data-state=running]:after { background:#11695f }
+  .ed-main .ed-bars i[data-state=running]:after { background:var(--ed-accent) }
   .ed-main .ed-bars i[data-state=stopped]:after { background:#667575 }
   .ed-main .ed-bars i:is([data-state=failed],[data-state=issue]):after { background:var(--ed-bad) }
   .ed-shell .ed-main .ed-picker { position:relative; flex:none }
-  .ed-shell .ed-main button.ed-pick { height:34px; padding:0 8px; font-size:12px; color:#536865; gap:5px }
+  .ed-shell .ed-main button.ed-pick { height:34px; padding:0 8px; font-size:12px; color:var(--vd-muted); gap:5px }
   .ed-shell .ed-picker .ed-menu { position:absolute; top:100%; right:0; width:min(370px,78cqw); padding:10px; border-radius:12px; border:1px solid var(--vd-line); background:white; box-shadow:0 6px 28px #17373320; z-index:4 }
   .ed-shell .ed-picker .ed-menu>div { max-height:min(290px,36vh); overflow:auto; padding-top:5px; overscroll-behavior:contain }
   .ed-shell .ed-picker .ed-menu input { border-radius:7px; padding:8px 11px; border:1px solid var(--vd-line); color:var(--vd-ink); min-width:0; font-size:14px; width:100%; height:auto; background:white }
   .ed-shell .ed-picker .ed-menu button { display:grid; justify-content:stretch; gap:2px; padding:7px 10px; width:100%; font-size:13px; overflow-wrap:anywhere }
-  .ed-shell .ed-picker .ed-menu button[aria-pressed=true] { background:var(--ed-pick); color:var(--ed-green) }
+  .ed-shell .ed-picker .ed-menu button[aria-pressed=true] { background:var(--ed-pick); color:var(--ed-accent) }
   .ed-shell .ed-picker .ed-menu small { font-size:11px; color:var(--ed-quiet) }
   .ed-shell .ed-main .ed-subhead { border:0; padding:0; margin:28px 0 14px; background:none; min-height:32px; flex-wrap:wrap }
   .ed-shell .ed-main .ed-subhead h3 { font-size:17px; font-weight:610 }
   .ed-shell .ed-main .ed-step { font-size:12px; color:var(--ed-quiet); font-variant-numeric:tabular-nums }
   .ed-shell .ed-main .ed-actions { margin-left:auto; gap:6px; flex-wrap:wrap }
-  .ed-shell .ed-main .ed-actions button { font-size:13px; color:#526561; padding:6px 9px }
-  .ed-shell .ed-actions button.ed-follow[aria-pressed=false] { color:#085b50; background:#dcefe7; font-weight:600 }
+  .ed-shell .ed-main .ed-actions button { font-size:13px; color:var(--vd-muted); padding:6px 9px }
+  .ed-shell .ed-actions button.ed-follow[aria-pressed=false] { color:var(--ed-accent); background:var(--ed-pick); font-weight:600 }
   .ed-shell .ed-actions .ed-attention { font-size:12px; color:var(--ed-bad) }
   .ed-shell .ed-main .ed-grid { display:grid; grid-template-columns:minmax(235px,34fr) minmax(0,66fr); gap:22px; align-items:start }
-  .ed-shell .ed-main button.ed-log { width:100%; display:flex; justify-content:flex-start; padding:10px 11px; gap:10px; margin-bottom:3px; font-size:13px; line-height:17px; font-weight:480; color:#4d605d }
+  .ed-shell .ed-main button.ed-log { width:100%; display:flex; justify-content:flex-start; padding:10px 11px; gap:10px; margin-bottom:3px; font-size:13px; line-height:17px; font-weight:480; color:var(--vd-muted) }
   .ed-shell .ed-main button.ed-log svg { color:var(--ed-quiet) }
   .ed-shell .ed-main button.ed-log[data-state=done] svg { color:#29836e }
-  .ed-shell .ed-main button.ed-log[data-state=running] svg { color:#106d61 }
+  .ed-shell .ed-main button.ed-log[data-state=running] svg { color:var(--ed-accent) }
   .ed-shell .ed-main .ed-log time { margin-left:auto; font-size:11px; color:var(--ed-quiet) }
-  .ed-shell .ed-main button.ed-log[aria-pressed=true] { background:#e1ece8; color:#123d35; font-weight:585 }
+  .ed-shell .ed-main button.ed-log[aria-pressed=true] { background:var(--ed-pick); color:#134ea5; font-weight:585 }
   .ed-shell .ed-main button.ed-log:is([data-state=failed],[data-state=issue]) { color:var(--ed-bad) }
   .ed-shell .ed-main button.ed-log:is([data-state=failed],[data-state=issue]) svg { color:inherit }
   .ed-shell .ed-main button.ed-log:is([data-state=failed],[data-state=issue])[aria-pressed=true] { background:#f9e9e5 }
   .ed-shell .ed-main .ed-stages { display:grid; gap:3px }
   .ed-shell .ed-main button.ed-stage { position:relative; gap:13px; height:44px; margin:0; font-size:14px; padding-inline:12px; overflow:visible }
   .ed-shell .ed-main .ed-stage small { font-size:12px; color:var(--ed-quiet); font-weight:450; margin-left:auto }
-  .ed-shell .ed-main .ed-stages button.ed-stage:disabled { opacity:1; color:#687975 }
+  .ed-shell .ed-main .ed-stages button.ed-stage:disabled { opacity:1; color:var(--vd-muted) }
   .ed-shell .ed-main .ed-stages button.ed-stage:disabled:not([aria-pressed=true]) { background:none }
-  .ed-shell .ed-main .ed-stage .ed-phase-icon { background:#e2eee9; color:var(--ed-green); display:grid; place-items:center; width:22px; height:22px; border-radius:50%; font-size:12px }
+  .ed-shell .ed-main .ed-stage .ed-phase-icon { background:#e2eee9; color:var(--ed-accent); display:grid; place-items:center; width:22px; height:22px; border-radius:50%; font-size:12px }
   .ed-shell .ed-main .ed-stage:not(:last-child):after { content:""; position:absolute; top:35px; left:22.5px; height:21px; width:1px; background:var(--vd-line) }
-  .ed-shell .ed-main .ed-stage:is([data-state=next],[data-state=idle],[data-state=unknown]) .ed-phase-icon { background:#e9edeb; color:var(--ed-quiet) }
-  .ed-shell .ed-main .ed-stage[data-state=running] .ed-phase-icon { background:var(--ed-green) }
+  .ed-shell .ed-main .ed-stage:is([data-state=next],[data-state=idle],[data-state=unknown]) .ed-phase-icon { background:var(--vd-wash); color:var(--ed-quiet) }
+  .ed-shell .ed-main .ed-stage[data-state=running] .ed-phase-icon { background:var(--ed-accent) }
   .ed-shell .ed-main .ed-stage[data-state=running] .ed-phase-icon svg { color:white }
-  .ed-shell .ed-main .ed-stage[data-state=running] small { color:var(--ed-green) }
+  .ed-shell .ed-main .ed-stage[data-state=running] small { color:var(--ed-accent) }
   .ed-shell .ed-main .ed-stage:is([data-state=failed],[data-state=issue]) small { color:var(--ed-bad) }
   .ed-shell .ed-main .ed-stage:is([data-state=failed],[data-state=issue]) .ed-phase-icon { background:#f6ddd9; color:var(--ed-bad) }
   .ed-shell .ed-main .ed-muted { display:block; color:var(--ed-quiet); padding:10px 4px; font-size:13px }
   .ed-shell .ed-main .ed-output {
-    min-height:235px; border-radius:13px; min-width:0; display:flex; flex-direction:column; background:#1d2929;
-    color:#f2f6f3; box-shadow:0 9px 24px -14px #172d2d59; overflow:hidden; overflow-wrap:anywhere
+    min-height:235px; border-radius:13px; min-width:0; display:flex; flex-direction:column; background:#152238;
+    color:#f1f6ff; box-shadow:0 9px 24px -14px #172d2d59; overflow:hidden; overflow-wrap:anywhere
   }
   .ed-shell .ed-main .ed-placeholder { padding:24px; justify-content:center; gap:9px; font-size:16px }
-  .ed-shell .ed-main .ed-placeholder span { font-size:13px; color:#b1c2bf }
-  .ed-shell .ed-main :is(.ed-outhead,.ed-foot) { justify-content:space-between; gap:10px; font-size:12px; padding:15px 20px; color:#becdca; flex-wrap:wrap }
+  .ed-shell .ed-main .ed-placeholder span { font-size:13px; color:#b6cae7 }
+  .ed-shell .ed-main :is(.ed-outhead,.ed-foot) { justify-content:space-between; gap:10px; font-size:12px; padding:15px 20px; color:#b6cae7; flex-wrap:wrap }
   .ed-shell .ed-main .ed-outhead { border-bottom:1px solid #ffffff14; padding-block:14px }
   .ed-shell .ed-main .ed-foot { align-items:baseline; margin-top:auto; padding-top:8px; font-variant-numeric:tabular-nums }
-  .ed-shell .ed-main .ed-route,.ed-shell .ed-main .ed-place { font-weight:520; gap:10px; font-size:13px; color:#e2eae7 }
+  .ed-shell .ed-main .ed-route,.ed-shell .ed-main .ed-place { font-weight:520; gap:10px; font-size:13px; color:#f1f6ff }
   .ed-shell .ed-main .ed-place { font-family:var(--ed-mono) }
-  .ed-shell .ed-main .ed-route i { width:48px; display:flex; align-items:center; justify-content:end; position:relative; color:#8edcc4 }
+  .ed-shell .ed-main .ed-route i { width:48px; display:flex; align-items:center; justify-content:end; position:relative; color:#8fc3ff }
   .ed-shell .ed-main .ed-route i:before { content:""; position:absolute; inset:50% 5px auto 0; height:1px; background:currentColor; opacity:.72; transform-origin:left }
   .ed-shell .ed-main .ed-result { gap:8px; font-weight:540; color:#b4dfd3 }
   .ed-shell .ed-main .ed-output:is([data-state=failed],[data-state=issue]) .ed-result { color:#ffb7a8 }
-  .ed-shell .ed-main .ed-result .vm-elapsed { font-variant-numeric:tabular-nums; color:#b8cac6; font-size:12px }
+  .ed-shell .ed-main .ed-result .vm-elapsed { font-variant-numeric:tabular-nums; color:#b6cae7; font-size:12px }
   .ed-shell .ed-main .ed-body { flex:1; display:grid; align-content:center; gap:8px; padding-block:17px; min-width:0 }
   .ed-shell .ed-main .ed-action { display:grid; gap:9px; padding:0 20px; overflow-wrap:anywhere }
-  .ed-shell .ed-main .ed-purpose { color:#b4ccc5; font-size:13px }
-  .ed-shell .ed-main .ed-action strong { font-weight:520; font-size:16px; color:#f1f5f2 }
-  .ed-shell .ed-main .ed-action code { font:14px/1.65 var(--ed-mono); white-space:pre-wrap; color:#c8e7df; overflow-wrap:anywhere }
-  .ed-shell .ed-main .ed-action code span { color:#75c6ad }
+  .ed-shell .ed-main .ed-purpose { color:#b6cae7; font-size:13px }
+  .ed-shell .ed-main .ed-action strong { font-weight:520; font-size:16px; color:#f1f6ff }
+  .ed-shell .ed-main .ed-action code { font:14px/1.65 var(--ed-mono); white-space:pre-wrap; color:#d4e4ff; overflow-wrap:anywhere }
+  .ed-shell .ed-main .ed-action code span { color:#8fc3ff }
   .ed-shell .ed-main .ed-reason { padding:7px 20px; font:13px/1.6 var(--ed-mono); color:#ffc0b4; background:#603e393d; overflow-wrap:anywhere }
-  .ed-shell .ed-main .vm-file-title { font-size:12px; margin:0 20px 10px; color:#b5c8c3 }
+  .ed-shell .ed-main .vm-file-title { font-size:12px; margin:0 20px 10px; color:#b6cae7 }
   .ed-shell .ed-main .vm-diff code { display:grid; grid-template-columns:minmax(2ch,auto) 1ch minmax(0,1fr); gap:10px; padding:4px 19px; font:13px/1.6 var(--ed-mono); white-space:pre-wrap; overflow-wrap:anywhere; tab-size:2 }
   .ed-shell .ed-main .vm-number { text-align:right; opacity:.87 }
   .ed-shell .ed-main .vm-diff [data-sign="−"] { background:#4b3331; color:#ffbdb2; --ed-mark:#753d38 }
@@ -400,7 +410,7 @@ const deskStyle = `
     .ed-main .vm-diff [data-sign="+"] { animation:ed-change .36s ease-out }
     @keyframes ed-route { from { transform:scaleX(.18) } }
     @keyframes ed-sent { from { transform:translateX(-32px) } }
-    @keyframes ed-change { from { background-color:#376651; transform:translateX(-4px) } }
+    @keyframes ed-change { from { background-color:#375173; transform:translateX(-4px) } }
     .ed-main .ed-log { transition:background .16s,color .16s }
     @keyframes ed-event { from { opacity:.45; transform:translateY(-4px) } }
   }

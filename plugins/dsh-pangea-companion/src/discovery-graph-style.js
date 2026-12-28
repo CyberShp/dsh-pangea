@@ -83,7 +83,7 @@ export const graphCss = `
   .sp-inspect em { font-style:normal; font-size:12px; color:#217364; padding:3px 8px; border-radius:5px; background:#def3ea; margin-left:9px; white-space:nowrap }
   .sp-inspect:is([data-state=ready],[data-state=unresolved]) em { color:#566975; background:#e8eff5 }
   .sp-inspect label { display:flex; flex:none; align-items:center; gap:5px; cursor:pointer; font-size:13px }
-  .sp-inspect input { width:16px; height:16px; accent-color:#087e79; margin:0 }
+  .sp-inspect input { width:16px; height:16px; accent-color:var(--pangea-blue,#0868ee); margin:0 }
   @container mt-editor (max-width:820px) {
     .dg-canvas { padding-inline:12px; --rail:34px }
     .dg-canvas:before,.dg-canvas:after { width:calc((100% - 24px)*.21) }

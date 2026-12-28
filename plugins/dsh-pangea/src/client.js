@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
     /* PRODUCT_UI_COMPONENTS */
     const productUi = createProductUi(React)
 
-    const inject = ['slots', 'layout', 'remoteAccess', 'uiWorkspace', 'uiSession', 'workspaces', 'sessions', 'sidebarRight', 'sidebarRightTabs']
+    const inject = ['slots', 'layout', 'remoteAccess', 'remote', 'remote.workspaceFiles', 'uiWorkspace', 'uiSession', 'workspaces', 'sessions', 'sidebarRight', 'sidebarRightTabs']
     const PANEL_ID = 'pangea'
     const PAGE_PREFIX = 'dsh-pangea:'
     const PRODUCT_STYLE_ID = 'dsh-pangea-product-shell'
@@ -33,24 +33,29 @@ window.__ModuleLoader__.load({
           --pangea-ai-width: clamp(380px, 27vw, 452px);
           --pangea-topbar-height: 53px;
           --pangea-sidebar: clamp(176px, 14.6vw, 210px);
-          --pangea-blue: #0079f8;
-          --pangea-blue-hover: #006cde;
-          --pangea-link: #0065ce;
-          --pangea-blue-soft: #e9f3ff;
+          --pangea-blue: #0868ee;
+          --pangea-blue-hover: #0759d1;
+          --pangea-link: #075fd4;
+          --pangea-blue-soft: #e9f2ff;
           --pangea-surface: #fff;
-          --pangea-canvas: #f3f4f7;
-          --pangea-hairline: #151f3717;
-          --pangea-ink: #1d1d20;
-          --pangea-muted: #626771;
-          --pangea-line: #e1e4ea;
+          --pangea-canvas: #f2f4f9;
+          --pangea-hairline: #1a325616;
+          --pangea-ink: #101725;
+          --pangea-muted: #53617b;
+          --pangea-line: #dce2ed;
           --pangea-red: #bc2937;
           --pangea-red-hover: #981f2b;
           --pangea-red-soft: #fceff1;
           --pangea-success: #167247;
           --pangea-warning: #8c5a12;
           --pangea-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
-          --pangea-subtle: #f0f2f6;
-          --pangea-card-shadow: 0 1px 3px #19243b0a;
+          --pangea-subtle: #eff2f7;
+          --pangea-card-shadow: 0 2px 7px #152a4907, 0 8px 24px #152a4904;
+          --pangea-control-border: #c8d1df;
+          --pangea-dialog-shadow: 0 32px 84px #111e3d38, 0 7px 22px #1524431f;
+          --pangea-veil: rgb(23 40 78 / 56%);
+          --pangea-radius: 16px;
+          --pangea-gutter: clamp(18px, 2.55vw, 42px);
           --pangea-panel: var(--pangea-surface);
           --pangea-bg: var(--pangea-canvas);
         }
@@ -1017,6 +1022,33 @@ window.__ModuleLoader__.load({
         return typeof path === 'string' && Boolean(path.trim()) && openTool(scope, 'editor', { path })
       }
 
+      // Use the same session-bound file service as the native viewer. Its HTML
+      // frame needs scripts that Desktop blocks, so reports are read as data.
+      async function readReport(scope, path, signal) {
+        const id = scope?.sessionId
+        if (!id || id !== current.getSnapshot().key || !/(?:^|[\\/])report\.html$/i.test(path)) throw Error('当前会话无法读取此报告。')
+        const decoder = new TextDecoder('utf-8', { fatal: true })
+        const chunks = []
+        let offset = 0, version
+        for (;;) {
+          signal.throwIfAborted()
+          const result = await ctx.remote.workspaceFiles.readBytes(id, path, { range: { offset } }, signal)
+          signal.throwIfAborted()
+          if (!result.ok) throw Error(result.error?.message || '无法读取报告，请检查文件是否仍在当前项目中。')
+          const page = result.value
+          if (id !== current.getSnapshot().key || page.offset !== offset || (offset && version !== page.version)) {
+            throw Error('项目或报告已变化，请重新打开。')
+          }
+          const size = page.data.byteLength
+          if ((page.bytes ?? 0) > 16 * 1024 * 1024 || offset + size > 16 * 1024 * 1024) throw Error('报告超过 16 MB，请打开文字版或导出离线报告。')
+          if (!page.eof && !size) throw Error('报告内容不完整，请重新打开。')
+          chunks.push(decoder.decode(page.data, { stream: !page.eof }))
+          if (page.eof) return chunks.join('')
+          offset += size
+          version = page.version
+        }
+      }
+
       function requestRunCreation(scope, patch = {}) {
         updateRunDraft({ ...patch, intent: 'create', runId: null, requestId: runDraft.requestId + 1 })
         return openPage(scope, 'analysis')
@@ -1095,6 +1127,7 @@ window.__ModuleLoader__.load({
         openPage,
         openTool,
         openFile,
+        readReport,
         getPages,
         subscribe,
         getRunDraft,

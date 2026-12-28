@@ -675,6 +675,29 @@ test('maintains one page registry with per-session navigation and removes stale 
   assert.equal(service.activePage(scope).id,'workbench')
 })
 
+test('report reader preserves UTF-8 over byte windows and rejects changed documents and sessions', async () => {
+  const ctx = nativeHost()
+  const { exported } = await loadClient({}, { TextDecoder })
+  const scope = { sessionId: 'session-1' }
+  const content = Buffer.from('测试报告')
+  let changed = false, requests = 0
+  ctx.remote = { workspaceFiles: { async readBytes(id, path, { range: { offset } }) {
+    requests++
+    assert.equal(id, scope.sessionId)
+    assert.equal(path, '/a/report.html')
+    return { ok: true, value: { offset, data: content.subarray(offset, offset ? undefined : 2), eof: offset > 0, version: offset && changed ? 'v2' : 'v1' } }
+  } } }
+  const service = exported.createPangeaService(ctx)
+  const signal = new AbortController().signal
+  assert.equal(await service.readReport(scope, '/a/report.html', signal), '测试报告')
+  changed = true
+  await assert.rejects(service.readReport(scope, '/a/report.html', signal), /报告已变化/)
+  await assert.rejects(service.readReport(scope, '/a/index.html', signal), /当前会话/)
+  await assert.rejects(service.readReport({ sessionId: 'other' }, '/a/report.html', signal), /当前会话/)
+  await assert.rejects(service.readReport(scope, '/a/report.html', AbortSignal.abort()), /aborted/i)
+  assert.equal(requests, 4)
+})
+
 test('opens only the mounted session’s native tabs and percent-encodes file resources', async () => {
   const ctx = nativeHost(), frames = []
   const { exported } = await loadClient({}, { requestAnimationFrame: fn => frames.push(fn) })

@@ -22,7 +22,9 @@ await sourceGit(git, ['branch', 'release/storage'])
 await sourceGit(root, ['clone', '--bare', git, path.join(root, 'remote.git')])
 await sourceGit(git, ['remote', 'add', 'origin', path.join(root, 'remote.git')])
 await importRepository({ dataRoot, sourcePath: plain, repositoryId: 'plain' })
+let branchRequests = 0
 globalThis.fetch = async (url, options = {}) => {
+  if (options.body && JSON.parse(options.body).action === 'repository-branches') branchRequests++
   const req = Readable.from(options.body ? [options.body] : []); req.url = url; req.method = options.method || 'GET'; req.headers = { 'sec-fetch-site': 'same-origin' }
   let status, response
   await repositoryRouteHandler(req, { writeHead(code) { status = code }, end(value) { response = value } })
@@ -34,8 +36,11 @@ const click = async text => { const button = [...container.querySelectorAll('but
 const until = async test => { for (let i = 0; i < 100; i++) { if (test()) return; await act(async () => new Promise(resolve => setTimeout(resolve, 30))) } assert.ok(test(), container.textContent) }
 const change = async (label, value) => { const input = container.querySelector(`[aria-label="${label}"]`); assert.ok(input); await act(async () => { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, value); input.dispatchEvent(new window.Event(input.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })) }) }
 try {
-  await act(async () => renderer.render(React.createElement(Panel, { cwd: root, dataRoot, onSaved: () => { saved++ } })))
+  await act(async () => renderer.render(React.createElement(Panel, { cwd: root, dataRoot, modal: true, onSaved: () => { saved++ } })))
   await click('代码仓库与构建'); await until(() => container.textContent.includes('本地文件夹'))
+  assert.ok(container.querySelector('dialog[aria-labelledby="repo-settings-title"]'))
+  assert.match(container.textContent, /关联 Git 仓库后可选择分支/)
+  assert.equal(branchRequests, 0)
   await change('项目构建流水线 URL', 'https://ci.example.test/project')
   await change('关联 Git 仓库目录', git)
   await change('关联分支、标签或提交', 'main')
@@ -56,7 +61,9 @@ try {
   assert.equal(config.sync_branch, 'release/storage')
   assert.equal(config.auto_sync, false)
   assert.equal(config.base_ref, await sourceGit(git, ['rev-parse', 'HEAD']))
-  await click('代码仓库与构建'); await click('代码仓库与构建')
+  await click('关闭')
+  assert.equal(container.querySelector('dialog'), null)
+  await click('代码仓库与构建')
   await until(() => container.querySelector('[aria-label="项目构建流水线 URL"]').value === 'https://ci.example.test/project')
   assert.equal(container.querySelector('[aria-label="个人开发分支"]').value, 'main')
   assert.equal(container.querySelector('[aria-label="同步来源分支"]').value, 'release/storage')

@@ -1,0 +1,158 @@
+/* Shared desktop surfaces use the same spacing and emphasis in every plugin. */
+[data-pangea-product-nav] {
+  background: linear-gradient(135deg,#eff7ff 0%,#d6e9ff 32%,#e2f1ff 65%,#cedfff);
+  color: #101b32;
+}
+[data-pangea-product-nav] [data-pangea-nav-brand] { padding-inline: 17px 12px; border-bottom: 0 }
+[data-pangea-nav-brand] button:first-child { font-weight: 710; font-size: 17px; color: #0b162d }
+[data-pangea-nav-brand] [data-pangea-mark] { --mark-size: 32px }
+[data-pangea-nav-scroll] { padding-inline: 11px }
+[data-pangea-product-nav] [data-pangea-new-session] {
+  border: 1px solid #6297d63b; background: #ffffff57; color: #1459b8; box-shadow: 0 1px 2px #14335e06; font-weight: 570;
+}
+[data-pangea-product-nav] [data-pangea-new-session]:hover { background: #ffffffbe }
+[data-pangea-product-nav] [data-pangea-nav-heading] { color: #526884; letter-spacing: .02em; padding: 17px 10px 6px }
+[data-pangea-product-nav] [data-pangea-nav-button] { min-height: 37px; font-size: 15px; gap: 11px; border-radius: 10px; color: #15203a }
+[data-pangea-product-nav] [data-pangea-nav-icon], [data-pangea-product-nav] [data-active=true] [data-pangea-nav-icon] { color: #0c63d9 }
+[data-pangea-product-nav] [data-pangea-nav-button][data-active=true] {
+  background: linear-gradient(100deg,#ffffffef,#ffffff9c); color: #0a1729; font-weight: 600;
+  box-shadow: inset 0 1px 0 #fff9, 0 1px 3px #34578508;
+}
+[data-pangea-nav-collapsed=false] [data-pangea-tool-list] { margin-top: auto; display: grid; gap: 2px }
+[data-pangea-nav-collapsed=false] [data-pangea-tool-list]::before {
+  content: "工具"; color: #526884; font-size: 12px; font-weight: 550; padding: 4px 10px;
+}
+[data-pangea-nav-collapsed=false] [data-pangea-tool-list] [data-pangea-nav-button] { flex-direction: row; justify-content: flex-start; background: transparent; padding: 6px 12px }
+[data-pangea-nav-collapsed=false] [data-pangea-tool-list] [data-pangea-nav-button]:hover { background: #ffffff80 }
+[data-pangea-nav-footer] { border-color: #1938631f; margin-inline: 11px; padding-block: 8px 11px }
+[data-pangea-topbar] { background: #f8f9fc; box-shadow: inset 0 -1px 0 #243f6514 }
+[data-pangea-system-state] { color: #455572; font-size: 13px; font-weight: 510; gap: 8px }
+[data-pangea-system-dot] { width: 9px; height: 9px; corner-shape: round; font-size: 0; background: #18a45b; box-shadow: 0 0 0 3px #1ca66812 }
+[data-pangea-system-state]:not([data-state=ok]) [data-pangea-system-dot] { box-shadow: none }
+[data-pangea-system-state]:is([data-state=warning],[data-state=error]) [data-pangea-system-dot] { width: 16px; height: 16px; font-size: 12px }
+[data-pangea-page], .pangea-ui, .pangea-companion, .pangea-asset-root {
+  font-family: var(--pangea-font); color: var(--pangea-ink); -webkit-font-smoothing: antialiased;
+}
+[data-pangea-page] :where(button, summary, [role=button], select):not(:disabled) { cursor: pointer }
+[data-pangea-page] :where(button:disabled, [aria-disabled=true]) { cursor: default }
+[data-pangea-page] :where(button, input, textarea, select) { font-family: inherit }
+[data-pangea-page] :where(input,textarea,select) { accent-color: var(--pangea-blue) }
+[data-pangea-page] :where(input,textarea)::placeholder { color: #747f93 }
+[data-pangea-page] :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file]),select,textarea):focus-visible {
+  outline: 0; border-color: var(--pangea-blue); box-shadow: 0 0 0 3px #076bff21;
+}
+.pangea-ui .panel { border-radius: var(--pangea-radius); box-shadow: var(--pangea-card-shadow) }
+.pangea-ui :is(.notice,.callout) { border-radius: 11px; overflow-wrap: anywhere }
+.pangea-ui .btn { font-size: 14px; border-color: var(--pangea-control-border); font-weight: 520; min-height: 36px; line-height: 1.4 }
+.pangea-ui .btn:where(:not(.primary,.danger,.link,.ghost)) { color: #24334d }
+.pangea-ui .btn:not(.primary,.danger,.link):enabled:hover { color: var(--blue); border-color: #afc6e5; background: #f7faff }
+.pangea-ui .btn.primary:not(.danger) { background: var(--pangea-blue); box-shadow: inset 0 1px 0 #ffffff0f, 0 1px 2px #125dd418; font-weight: 570 }
+.pangea-ui .btn:disabled { opacity: .52; cursor: default; box-shadow: none }
+.pangea-ui .btn.primary:not(.danger):disabled { color: #76859c; background: #e9edf3; border-color: #e9edf3; opacity: 1; box-shadow: none }
+.pangea-ui .btn.link { background: transparent; color: var(--blue); border-color: transparent }
+.pangea-ui.pangea-create-workspace :is(input:not([type=checkbox],[type=radio]),textarea,select) {
+  color: var(--text); border-color: var(--pangea-control-border); border-radius: 9px; font-family: inherit;
+}
+.pangea-ui .btn svg.lucide { flex: none; width: 16px; height: 16px }
+.pangea-page-header .pangea-back-button { font: 520 23px/1 var(--pangea-font); color: var(--pangea-ink); margin-left: -7px }
+.pangea-page-header .pangea-back-button:hover { background: #dfe6f1 }
+.pangea-page-tabs { border-radius: 11px; background: #e5eaf2 }
+.pangea-page-tabs button { padding-inline: 15px; font-size: 14px }
+.pangea-page-tabs button[aria-current=page] { color: #12243e; box-shadow: 0 1px 4px #18295517,0 0 0 1px #1229560b }
+.pangea-ui :is(.task-tabs,.tabs-mini) button.active { color: var(--blue); border-color: var(--pangea-blue) }
+@media (max-height: 804px) {
+  [data-pangea-product-nav] [data-pangea-nav-button] { min-height: 32px; padding-block: 5px }
+  [data-pangea-product-nav] [data-pangea-nav-heading] { padding-block: 10px 3px }
+  [data-pangea-nav-collapsed=false] [data-pangea-tool-list] { padding-top: 8px }
+}
+@media (max-height: 695px) {
+  [data-pangea-nav-collapsed=false] [data-pangea-tool-list] { display: flex; gap: 5px }
+  [data-pangea-nav-collapsed=false] [data-pangea-tool-list]::before { display: none }
+  [data-pangea-nav-collapsed=false] [data-pangea-tool-list] [data-pangea-nav-button] { flex-direction: column; font-size: 12px; gap: 2px; padding-inline: 3px }
+}
+@media (prefers-reduced-motion:no-preference) {
+  [data-pangea-product-nav] button, [data-pangea-page] :is(.btn,.choice,.pangea-page-tabs button) {
+    transition: background-color .13s, border-color .13s, color .13s, box-shadow .13s;
+  }
+  [data-pangea-page] :is(.btn,.choice):active:enabled { filter: brightness(.97) }
+  .pangea-ui .scope-dialog[open] { animation: pangea-dialog-in .16s cubic-bezier(.2,.7,.3,1) }
+  @keyframes pangea-dialog-in { from { opacity: 0; transform: translateY(7px) scale(.993) } }
+}
+
+/* Shared presentation for the installed model editor, session menus and native tools.
+   The host provides data attributes for these mounts. Selectors only decorate their chrome. */
+.pangea-ui.pangea-settings-workspace .panel.settings-group { border-radius:16px; border-color:var(--pangea-hairline) }
+.pangea-settings-workspace .settings-groups { gap:16px }
+.pangea-settings-workspace .settings-groups .settings-help { border:1px solid #dbe8f9; background:#eaf3ff; box-shadow:none; padding:18px 23px }
+.pangea-settings-workspace .settings-version-hero {
+  padding:20px; background:linear-gradient(110deg,#e3efff,#edf6ff); border:0; border-radius:13px;
+}
+.pangea-settings-workspace .settings-update-card .settings-version-hero [data-pangea-mark] { --mark-size:52px }
+.pangea-settings-workspace .settings-help p { color:var(--pangea-muted); font-size:14px; overflow-wrap:anywhere }
+.pangea-settings-workspace .settings-update-description input[type=url] { font-size:14px; min-height:41px; border:1px solid var(--pangea-control-border); border-radius:10px }
+.pangea-settings-workspace [data-pangea-native-models] {
+  padding:clamp(18px,2.4cqw,32px); background:white; color:var(--pangea-ink); border:1px solid var(--pangea-hairline);
+  border-radius:var(--pangea-radius); box-shadow:var(--pangea-card-shadow); min-width:0;
+  --dsw-alias-label-secondary:var(--pangea-muted); --dsw-alias-border-l2:var(--pangea-hairline);
+  --dsw-alias-button-primary-fill:var(--pangea-blue); --dsw-alias-button-primary-hover:var(--pangea-blue-hover);
+  --dsw-alias-interactive-bg-active:var(--pangea-blue-soft);
+}
+[data-pangea-native-models] [class$="_section"] { width:100%; max-width:none; margin:auto; gap:16px }
+[data-pangea-native-models] [class$="_sectionHeader"] h2 { font:620 21px/1.45 var(--pangea-font); margin:0; color:var(--pangea-ink) }
+[data-pangea-native-models] [class$="_sectionHeader"] p { font-size:14px; color:var(--pangea-muted); margin:0 }
+[data-pangea-native-models] [class$="_rows"]:empty { display:none }
+[data-pangea-native-models] [class$="_addBlock"] button[class$="_addButton"] {
+  min-height:94px; border:1px dashed #a9c8f2; background:#eef6ff; color:var(--pangea-link); font:560 16px/1.5 var(--pangea-font); border-radius:13px;
+}
+[data-pangea-native-models] button[class$="_addButton"]:hover { background:#e0eeff; border-color:var(--pangea-blue) }
+[data-pangea-native-models] [class$="_addCard"] { background:#f6f9fe; border-radius:14px; border:1px solid var(--pangea-hairline); padding:20px; gap:19px }
+[data-pangea-native-models] [class$="_addPanel"] { width:100%; min-width:0 }
+[data-pangea-native-models] [role=tablist] { border-radius:10px; background:#e4ebf5; max-width:100% }
+[data-pangea-native-models] [class$="_fieldLabel"] { color:var(--pangea-ink); font-weight:560; font-size:14px; line-height:1.5 }
+[data-pangea-native-models] :is(input:not([type=checkbox],[type=radio]),select,textarea) {
+  font:420 14px/1.4 var(--pangea-font); min-width:0; min-height:39px; border-radius:9px; border-color:var(--pangea-control-border); background:white; color:var(--pangea-ink);
+}
+[data-pangea-native-models] [class*="_editorFooter"] { margin-inline:0; width:100%; padding-inline:0; background:#f6f9fe; box-sizing:border-box }
+[data-pangea-native-models] :is([class$="_primaryButton"],[class$="_secondaryButton"],[class$="_addModelButton"]) { border-radius:9px; min-height:37px; font:540 14px/1.4 var(--pangea-font) }
+[data-pangea-native-models] button[class$="_primaryButton"] { background:var(--pangea-blue); color:#fff }
+[data-pangea-native-models] button[class$="_primaryButton"]:enabled:hover { background:var(--pangea-blue-hover) }
+[data-pangea-native-models] :is([class$="_advancedHint"],[class$="_notice"],[class$="_modelEmpty"]) { line-height:1.65; font-size:13px; overflow-wrap:anywhere }
+[data-pangea-native-models] [class$="_fold"] { border-color:var(--pangea-hairline) }
+
+body:has([data-pangea-product-nav]) {
+  & > [role=presentation]:has(> :is([role=dialog],[role=alertdialog])) > [class$="_mask"] {
+    background:var(--pangea-veil); backdrop-filter:blur(3px);
+  }
+  & > [role=presentation] > :is([role=dialog],[role=alertdialog]) {
+    color:var(--pangea-ink); font-family:var(--pangea-font); border-radius:19px; box-shadow:var(--pangea-dialog-shadow);
+    --dsw-alias-button-primary-fill:var(--pangea-blue); --dsw-alias-button-primary-hover:var(--pangea-blue-hover);
+    --dsw-alias-label-secondary:var(--pangea-muted);
+  }
+  & > [role=presentation] > [role=dialog]:has([class$="_preview"] [role=tabpanel]) { width:min(680px,92vw); max-width:92vw }
+  & > [role=presentation] > [role=dialog] [class$="_preview"] [role=tabpanel] { margin:0; padding:8px 0 0; min-width:0; overflow-wrap:anywhere }
+  & > [role=presentation] > [role=dialog] [class$="_preview"] p { background:#f4f7fc; padding:16px; border-radius:11px; color:var(--pangea-muted); font:400 14px/1.65 var(--pangea-font) }
+  & > [role=presentation] > :is([role=dialog],[role=alertdialog]) [class$="_header"] h2 { font-size:20px; font-weight:620 }
+  & > [role=presentation] > :is([role=dialog],[role=alertdialog]) [class$="_footer"] { border-top:1px solid var(--pangea-hairline); padding-top:16px }
+  & > [role=presentation] > :is([role=dialog],[role=alertdialog]) [class$="_footer"] button { min-height:37px; border-radius:9px; padding-inline:17px }
+  & [data-menu-material] { border-radius:13px; font:14px/1.5 var(--pangea-font); color:var(--pangea-ink); box-shadow:0 14px 40px #10234b1c,0 2px 6px #1428510d }
+  & [data-menu-material] > [class$="_material"] { background:#fcfdfffa; border:1px solid var(--pangea-hairline); border-radius:inherit }
+  & [data-menu-material] button[class*="_item"]:enabled:hover { background:var(--pangea-blue-soft); color:var(--pangea-link) }
+}
+
+[data-conversation-content] { --dsw-alias-button-primary-fill:var(--pangea-blue); color:var(--pangea-ink) }
+[data-conversation-content]:has([data-pangea-hero]) { background:linear-gradient(#fff,#f4f8fe 54%,#f2f5fa) }
+header:has([data-conversation-header-corner]) [data-conversation-header-corner] { margin-right:0 }
+[data-composer-seat] [data-pangea-hero] { color:#15213b; font:670 29px/1.1 var(--pangea-font); letter-spacing:.06em; gap:14px }
+[data-composer-seat] [data-pangea-hero] [data-pangea-mark] { --mark-size:42px }
+[data-composer-seat] [class$="_heroWorkspaceRow"] :is(button[aria-label="选择工作区"],button[class$="_seat"]) { border-radius:8px; color:#2d415e; font-weight:540 }
+[data-composer-seat] [data-composer-card] { border:1px solid #d5deeb; border-radius:19px; box-shadow:0 3px 5px #192f5105,0 12px 30px #192f510b }
+[data-composer-seat] [data-composer-card]:focus-within { border-color:#abcafa; box-shadow:0 0 0 3px #0c73ff0c,0 9px 27px #192f5109 }
+[data-composer-card] [data-composer-placeholder] { color:#76849a }
+[data-composer-card] [data-composer-input] { font-family:var(--pangea-font) }
+[data-sidebar-right-panel] [data-dockkit-strip] { background:#edf2f9; box-shadow:inset 0 -1px 0 var(--pangea-hairline) }
+[data-dockkit-strip] [data-dockkit-tab][aria-selected=true], [data-dockkit-strip] [data-dockkit-tab-active] { background:white; color:var(--pangea-link); border-radius:8px }
+[data-dockkit-pane-body] :is([data-files-page] > :has([data-files-reload]),form:has([class*="_addressBox"])) { background:#f7faff; color:#445570; border-bottom:1px solid var(--pangea-hairline) }
+[data-files-page] [data-files-entry]:hover { background:#eff5ff; border-radius:7px }
+[data-files-page] [data-files-entry][aria-selected=true] { background:#e5f0ff; color:var(--pangea-link) }
+[data-dockkit-pane-body] [class*="_addressBox"] input { border:1px solid var(--pangea-control-border); border-radius:8px; background:#fff }
+[data-sidebar-terminal] { --dsw-alias-label-secondary:var(--pangea-muted); --dsw-alias-interactive-bg-active:var(--pangea-blue-soft) }

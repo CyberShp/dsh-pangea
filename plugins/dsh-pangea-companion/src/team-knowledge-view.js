@@ -871,8 +871,10 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
             inputSelect('所属空间',form.category,spaces.map(k=>[k,k]),v=>patchForm({category:v}),blocked),
             field('topic','专题','例如 Xnet',64),
             field('title','指南标题','例如 交换机配置'),
-            inputSelect('部署形态',form.deployment,[['','通用'],['集中式','集中式'],['分布式','分布式']],v=>patchForm({deployment:v}),blocked||!!form.base),
-            field('model','适用型号（选填）','不限型号',80),field('version','固件版本（选填）','不限版本',48)),
+            inputSelect('部署形态',form.deployment,[['','通用'],['集中式','集中式'],['分布式','分布式']],v=>patchForm({deployment:v}),blocked||!!form.base)),
+          h('details',{className:'kl-limits'},
+            h('summary',null,'适用型号与固件版本',h('span',null,[form.model||'不限型号',form.version||'不限版本'].join(' · '))),
+            box('kl-grid',field('model','适用型号（选填）','不限型号',80),field('version','固件版本（选填）','不限版本',48))),
             h(React.Fragment,null,box('kl-rule'),
               listHead(manual?'知识正文':'学习材料',manual&&button(preview?'继续编辑':'预览正文',()=>setPreview(!preview),'','book')),
               manual&&preview?renderKnowledge(h,form.body):

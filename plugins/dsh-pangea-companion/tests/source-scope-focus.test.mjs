@@ -44,7 +44,7 @@ function focusHarness() {
     unmount() { for (const effect of effects) effect?.cleanup?.() },
   }
 }
-function previewControl(rendered) { return rendered.find(node => node.type === 'button' && ['预览起始文件', '正在读取范围…'].includes(text(node))) }
+function previewControl(rendered) { return rendered.find(node => node.type === 'button' && ['预览起始文件', '正在读取范围…', '查看文件'].includes(text(node))) }
 const result = (overrides = {}) => ({ status: 'ok', preview_id: 'scope-preview', matched_file_count: 1, files: [{ relative_path: 'src/main.c' }], next_cursor: 50, has_more: false, ...overrides })
 
 for (const outcome of ['success', 'failure']) test(`scope preview preserves button focus on ${outcome} and ignores duplicate activation`, async t => {
@@ -94,6 +94,7 @@ test('a pagination control disabled by the last page returns focus to the stable
   globalThis.fetch = () => new Promise(resolve => { complete = resolve })
   t.after(() => { h.unmount(); globalThis.document = oldDocument; globalThis.fetch = oldFetch })
   const props = () => ({ cwd: '/fixture', repository: 'repo', value: 'src', preview, onPreview(value) { preview = value } })
+  previewControl(h.render(props())).props.onClick()
   const rendered = h.render(props()), next = rendered.find(node => node.type === 'button' && text(node) === '下一页')
   const origin = h.element(); origin.focus(); next.props.onClick(); h.render(props())
   complete({ ok: true, json: async () => result({ matched_file_count: 60, next_cursor: 100, has_more: false }) })

@@ -12,16 +12,16 @@ export const studioStyle=`
 .kl .kl-context summary,.kl-checkGroups summary{color:#23568d;cursor:pointer;font-size:13px}
 .kl .kl-precision .kl-title{border:0;padding-bottom:0}
 .kl-steps,.kl-progress{display:flex;align-items:center;list-style:none;padding:0;gap:12px;margin:24px 0 26px;flex-wrap:wrap}
-.kl .kl-steps{margin:18px 0 26px;background:#f1f6fc;border-radius:10px;display:grid;grid-template-columns:repeat(3,1fr);gap:0;padding:5px}
+.kl .kl-steps{margin:18px 0 26px;background:#eef3fb;border-radius:12px;display:grid;grid-template-columns:repeat(3,1fr);gap:0;padding:5px}
 .kl .kl-steps li{display:flex;align-items:center}
 .kl .kl-steps .kl-btn{gap:9px;flex:1;justify-content:center;padding:10px 6px;font-weight:530;color:var(--muted);border-radius:7px}
 .kl .kl-steps b{display:inline-grid;place-items:center;font-size:12px;width:21px;height:21px;color:#415d80;background:#dce7f6;border-radius:50%;font-weight:600}
 .kl .kl-steps .kl-btn[aria-current=step]{color:#104fc7;background:white;box-shadow:0 1px 5px #1b407421}
-.kl .kl-steps .kl-btn[aria-current=step] b{color:white;background:#145ed4}
+.kl .kl-steps .kl-btn[aria-current=step] b{color:white;background:var(--blue)}
 .kl .kl-stepBody{min-height:280px}
-.kl .kl-btn.method:first-child{grid-row:span 2;background:linear-gradient(122deg,#e9f2ff,#f6faff);border:1px solid #c9ddf8;padding:24px;gap:15px;align-items:flex-start;justify-content:flex-start}
+.kl .kl-btn.method:first-child{grid-row:span 2;background:linear-gradient(125deg,#e4efff,#f0f6ff);border:1px solid #c9ddf8;padding:24px;gap:15px;align-items:flex-start;justify-content:flex-start}
 .kl .kl-btn.method:first-child:hover{background:#e7f2ff;border-color:#81adec}
-.kl .kl-btn.method:first-child .kl-badge{background:#155fd1;color:white}
+.kl .kl-btn.method:first-child .kl-badge{background:var(--blue);color:white}
 .kl .kl-btn.method:first-child strong{font-size:18px;line-height:1.7}
 .kl .kl-btn.method:first-child p{color:#3e5876;max-width:40em;font-size:13px}
 .kl .kl-btn.method:first-child .kl-begin{margin-top:auto;display:flex;align-items:center;gap:10px;color:var(--blue);font-size:13px}
@@ -33,7 +33,7 @@ export const studioStyle=`
 .kl .kl-diff summary{padding:10px 13px;cursor:pointer;color:#243d60;background:var(--soft);line-height:1.7;border-radius:7px}
 .kl .kl-diff details{margin:9px 0 0}
 .kl .kl-diff summary small{margin-left:14px}
-.kl .kl-diff pre{font-size:13px;line-height:1.8;white-space:pre-wrap;text-wrap:pretty;overflow-wrap:anywhere;margin:7px 0 0;padding:12px 15px;border-radius:5px;max-height:195px;overflow:auto}
+.kl .kl-diff pre{font-size:14px;line-height:1.8;white-space:pre-wrap;text-wrap:pretty;overflow-wrap:anywhere;margin:7px 0 0;padding:12px 15px;border-radius:5px;max-height:195px;overflow:auto}
 .kl .kl-diff pre b{font-size:12px;margin-right:16px}
 .kl .kl-diff pre.old{background:#fff1ef;color:#873939}
 .kl .kl-diff pre.new{background:#eaf8f1;color:#0f634a}

@@ -248,31 +248,35 @@ export function VerificationTabs(props) {
 const tabStyle = `
   .ed-shell .ed-main .vr-bar { display:flex; align-items:center; justify-content:space-between; gap:6px 16px; margin-top:27px; border-bottom:1px solid var(--vd-line); flex-wrap:wrap }
   .ed-shell .ed-main .vr-tabs { display:flex; align-items:center; gap:clamp(18px,3.6cqw,42px) }
-  .ed-shell .ed-main .vr-tabs button { color:#5b6a67; font-size:15px; position:relative; height:48px; padding-inline:2px; border-radius:0; font-weight:520 }
-  .ed-shell .ed-main .vr-tabs button[aria-selected=true] { color:var(--ed-green); font-weight:650 }
-  .ed-shell .ed-main .vr-tabs button:hover { background:transparent; color:var(--ed-green) }
-  .ed-shell .ed-main .vr-tabs button:after { content:""; position:absolute; bottom:-1px; inset-inline:0; height:3px; background:var(--ed-green); border-radius:4px 4px 0 0; transform:scaleX(0) }
+  .ed-shell .ed-main .vr-tabs button { color:var(--vd-muted); font-size:15px; position:relative; height:48px; padding-inline:2px; border-radius:0; font-weight:520 }
+  .ed-shell .ed-main .vr-tabs button[aria-selected=true] { color:var(--ed-accent); font-weight:650 }
+  .ed-shell .ed-main .vr-tabs button:hover { background:transparent; color:var(--ed-accent) }
+  .ed-shell .ed-main .vr-tabs button:after { content:""; position:absolute; bottom:-1px; inset-inline:0; height:3px; background:var(--ed-accent); border-radius:4px 4px 0 0; transform:scaleX(0) }
   .ed-shell .ed-main .vr-tabs button[aria-selected=true]:after { transform:scaleX(1) }
-  .ed-shell .ed-main .vr-tabs button[data-issue=true]:before { content:""; position:absolute; top:11px; right:-5px; width:6px; height:6px; background:var(--ed-bad); border-radius:50% }
-  .ed-shell .ed-main .vr-bar .ed-manage { font-size:13px; color:#4a615d; padding:6px 10px }
+  .ed-shell .ed-main .vr-tabs button[data-issue=true] { padding-right:10px }
+  .ed-shell .ed-main .vr-tabs button[data-issue=true]:before { content:""; position:absolute; top:10px; right:0; width:6px; height:6px; background:var(--ed-bad); border-radius:50% }
+  .ed-shell .ed-main .vr-bar .ed-manage { font-size:13px; color:var(--vd-muted); padding:6px 10px }
   .ed-shell .ed-main .vr-content .ed-subhead { margin-block:20px 12px }
   .ed-shell .ed-main .vr-content :is(.ed-subhead h3,.vr-tools h3) { font-size:15px; font-weight:600 }
   .ed-shell .ed-main .vr-content :is(.ed-warn,.vr-fallback) { margin-top:23px }
-  .ed-shell .ed-main .vr-empty { display:grid; place-items:center; min-height:195px; color:var(--ed-quiet); font-size:14px }
-  .ed-shell .ed-main :is(.vr-tools,.vr-pages,.vr-transport) { display:flex; align-items:center; gap:8px 13px; font-size:13px; flex-wrap:wrap; color:#536865 }
+  .ed-shell .ed-main .vr-empty {
+    display:grid; place-items:center; min-height:195px; padding:24px; margin-top:18px; color:var(--ed-quiet);
+    font-size:14px; background:white; border:1px solid var(--vd-line); border-radius:16px
+  }
+  .ed-shell .ed-main :is(.vr-tools,.vr-pages,.vr-transport) { display:flex; align-items:center; gap:8px 13px; font-size:13px; flex-wrap:wrap; color:var(--vd-muted) }
   .ed-shell .ed-main .vr-tools { margin-block:19px 14px; min-height:34px }
   .ed-shell .ed-main .vr-tools h3 { color:var(--vd-ink) }
   .ed-shell .ed-main :is(.vr-tools,.vr-pages,.vr-transport) button { padding:6px 10px; font-size:13px; min-height:33px }
-  .ed-shell .ed-main .vr-tools .vr-link { margin-left:auto; color:var(--ed-green); background:var(--ed-pick); font-weight:550 }
+  .ed-shell .ed-main .vr-tools .vr-link { margin-left:auto; color:var(--ed-accent); background:var(--ed-pick); font-weight:550 }
   .ed-shell .ed-main .vr-pages { margin-top:9px; justify-content:space-between; border-top:1px solid var(--vd-line); padding-top:6px }
   .ed-shell .ed-main .vr-workspace button:disabled { cursor:default; opacity:.55 }
-  .ed-shell .ed-main .vr-search,.ed-shell .ed-main .vr-workspace select { border:1px solid var(--vd-line); border-radius:8px; background:white; font-size:13px; color:#37504b; padding:0 10px; height:35px; width:auto; min-width:0; max-width:100%; outline-offset:2px }
+  .ed-shell .ed-main .vr-search,.ed-shell .ed-main .vr-workspace select { border:1px solid var(--vd-line); border-radius:8px; background:white; font-size:13px; color:var(--vd-muted); padding:0 10px; height:35px; width:auto; min-width:0; max-width:100%; outline-offset:2px }
   .ed-shell .ed-main .vr-search { display:flex; align-items:center; gap:7px; min-width:0; width:min(249px,30cqw) }
-  .ed-shell .ed-main .vr-search:focus-within { border-color:var(--ed-green) }
+  .ed-shell .ed-main .vr-search:focus-within { border-color:var(--ed-accent) }
   .ed-shell .ed-main .vr-search input { border:0; background:transparent; outline:none; font:inherit; min-width:0; width:100%; color:var(--vd-ink); padding:0; box-shadow:none; height:auto }
   .ed-shell .ed-main .vr-transport { margin-top:14px; border-radius:11px; background:white; border:1px solid var(--vd-line); padding:10px; gap:6px 9px; font-variant-numeric:tabular-nums }
-  .ed-shell .ed-main .vr-transport .vr-play { background:#1d4641; color:white; padding-inline:18px }
-  .ed-shell .ed-main .vr-transport input { flex:1; accent-color:var(--ed-green); padding:0; border:none; height:24px; min-width:90px; width:auto; cursor:pointer; margin:0 7px }
+  .ed-shell .ed-main .vr-transport .vr-play { background:var(--vd-ink); color:white; padding-inline:18px }
+  .ed-shell .ed-main .vr-transport input { flex:1; accent-color:var(--ed-accent); padding:0; border:none; height:24px; min-width:90px; width:auto; cursor:pointer; margin:0 7px }
   .ed-shell .ed-main .vr-transport .vr-alert { color:var(--ed-bad) }
   .ed-shell .ed-main .vr-archive .ed-output { min-height:244px }
   .ed-shell .ed-main .vr-replay .ed-output { min-height:246px }

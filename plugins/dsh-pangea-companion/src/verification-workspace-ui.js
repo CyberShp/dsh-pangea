@@ -164,8 +164,9 @@ export function deskEmpty(h, kind, title, hint) {
 // only to these two workspaces, including when mounted beside the analysis UI.
 export const deskCss = `
   .vd-workspace {
-    --vd-ink:#162338; --vd-muted:#596a81; --vd-line:#e4eaf2; --vd-blue:#1358cc;
-    --vd-wash:#f4f7fb; --vd-width:clamp(296px,28cqw,362px); --vd-page-width:1680px;
+    --vd-ink:var(--pangea-ink,#101725); --vd-muted:var(--pangea-muted,#53617b);
+    --vd-line:var(--pangea-line,#dce2ed); --vd-blue:var(--pangea-link,#075fd4);
+    --vd-wash:var(--pangea-canvas,#f2f4f9); --vd-width:clamp(296px,28cqw,362px); --vd-page-width:1680px;
     --vd-pad:clamp(22px,3.4cqw,46px); --vd-gutter:clamp(20px,2.4cqw,32px);
     --vd-shadow:0 1px 2px #26467409,0 8px 26px #2b4f8010;
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
@@ -389,16 +390,53 @@ export const deskCss = `
     .vd-workspace .vd-tools { margin-left:0 }
   }
   .vd-workspace:is(.ed-shell,.lv-environments) {
-    --vd-blue:#12645e; --vd-wash:#f6f7f5; --vd-ink:#192d2e; --vd-muted:#586869; --vd-line:#dde3e0;
-    --ed-green:#116963; --ed-quiet:#637270; --ed-pick:#eaf3f0; --ed-bad:#b24032;
+    --ed-accent:var(--vd-blue); --ed-quiet:var(--vd-muted); --ed-pick:var(--pangea-blue-soft,#e9f2ff);
+    --ed-bad:var(--pangea-red,#b24032);
     --ed-mono:"SFMono-Regular",Menlo,Consolas,"Liberation Mono",monospace;
     background:var(--vd-wash); color:var(--vd-ink)
   }
-  :is(.ed-shell,.lv-environments).vd-workspace .vd-bar { background:#fefefd; border-color:var(--vd-line) }
-  :is(.ed-shell,.lv-environments).vd-workspace .vd-tabs button:is([aria-selected=true],[aria-pressed=true]):after { background:var(--ed-green) }
+  :is(.ed-shell,.lv-environments).vd-workspace .vd-bar { background:var(--vd-wash); border-color:transparent }
+  :is(.ed-shell,.lv-environments).vd-workspace .vd-tabs button:is([aria-selected=true],[aria-pressed=true]):after { background:var(--ed-accent) }
   :is(.ed-shell,.lv-environments).vd-workspace .vd-bar h2 { color:var(--vd-ink) }
   :is(.ed-shell,.lv-environments).vd-workspace .vd-tabs button:not([aria-selected=true],[aria-pressed=true]),:is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-subtle { color:#526361 }
-  :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-create { color:#fff; background:#1d3836; box-shadow:0 1px 3px #0a252324; border-color:transparent; border-radius:9px }
-  :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-create:hover:not(:disabled) { background:#265953; box-shadow:0 3px 9px #133c361f }
-  :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-subtle:hover:not(:disabled) { background:#e9f2ee; color:var(--ed-green) }
+  :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-create { color:#fff; background:var(--pangea-blue,#0868ee); box-shadow:0 1px 3px #0a252324; border-color:transparent; border-radius:9px }
+  :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-create:hover:not(:disabled) { background:var(--pangea-blue-hover,#0759d1); box-shadow:0 3px 9px #133c361f }
+  :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-subtle:hover:not(:disabled) { background:var(--ed-pick); color:var(--ed-accent) }
+
+  /* Execution, verification and network editing keep the same title and view switcher. */
+  :is(.ed-shell,.pangea-lv,.lv-environments,.pangea-injection-page,.pangea-injection-panel).vd-workspace > .vd-bar {
+    min-height:74px; padding:14px clamp(18px,3cqw,42px); gap:10px clamp(16px,2.1cqw,30px);
+    border-bottom:1px solid var(--vd-line); background:var(--vd-wash); box-sizing:border-box
+  }
+  :is(.ed-shell,.pangea-lv,.lv-environments,.pangea-injection-page,.pangea-injection-panel).vd-workspace > .vd-bar h2 { font:650 clamp(21px,2.3cqw,27px)/1.4 var(--pangea-font,system-ui); letter-spacing:-.02em }
+  .vd-workspace .vd-bar .vd-tabs { align-self:center; padding:3px; gap:2px; background:#e3e9f2; border-radius:11px }
+  .vd-workspace .vd-bar .vd-tabs button { min-height:32px; padding:5px 14px; border-radius:8px; white-space:nowrap; line-height:1.4 }
+  .vd-workspace .vd-bar .vd-tabs button:hover:enabled { background:#ffffff69; color:var(--vd-blue) }
+  .vd-workspace .vd-bar .vd-tabs button:is([aria-selected=true],[aria-pressed=true]) {
+    background:#fff; color:var(--vd-ink); box-shadow:0 1px 4px #18295517,0 0 0 1px #1229560b
+  }
+  .vd-workspace .vd-bar .vd-tabs button:after { display:none }
+  .vd-workspace .vd-bar .vd-tools button { border-radius:10px; padding-inline:12px; min-height:37px; font-size:14px }
+  .vd-workspace .vd-bar .vd-tools .vd-subtle { color:var(--vd-muted); border:1px solid var(--vd-line); background:white }
+  .vd-workspace .vd-tools button.vd-create { background:var(--pangea-blue,#0868ee); box-shadow:0 1px 3px #113c7815 }
+  .vd-workspace .vd-tools button.vd-create:not(:disabled):hover { background:var(--pangea-blue-hover,#0759d1) }
+  .vd-workspace .ed-main .ed-tasks { box-shadow:var(--pangea-card-shadow); border-radius:15px }
+  .vd-workspace .ed-main .ed-heading h2 { font-size:19px; letter-spacing:0 }
+  .vd-workspace .ed-main .ed-heading { margin-bottom:13px }
+  .vd-workspace .ed-main .ed-row[data-state=done]:before { background:var(--pangea-success,#218855) }
+  .vd-workspace .ed-main .ed-row[data-state=done] .ed-progress { color:var(--pangea-success,#218855) }
+  .vd-workspace .ed-main .ed-stage[data-state=done] .ed-phase-icon { color:var(--pangea-success,#218855); background:#e6f5ed }
+  .vd-workspace .ed-main .ed-stage[data-state=running] .ed-phase-icon { color:var(--vd-blue); background:var(--ed-pick) }
+  .vd-workspace .ed-main .ed-picker .ed-menu { border-radius:14px; box-shadow:0 10px 42px #0b214321,0 1px 4px #0e254514 }
+  .vd-workspace .ed-main .vc-split > aside,.vd-workspace .ed-main .vc-scroll { border-radius:13px }
+  .vd-workspace .vd-sheet .vd-panel { border-radius:var(--pangea-radius,16px); box-shadow:var(--pangea-card-shadow) }
+  @container (max-width:950px) {
+    :is(.ed-shell,.pangea-lv,.lv-environments,.pangea-injection-page,.pangea-injection-panel).vd-workspace > .vd-bar { padding:12px 17px; min-height:62px; gap:8px 12px }
+    .vd-workspace .vd-bar .vd-tools { gap:6px; flex-wrap:wrap }
+    .vd-workspace .vd-bar .vd-tools button,.vd-workspace .vd-bar .vd-tabs button { font-size:13px; min-height:32px; padding:4px 8px; gap:4px }
+  }
+  @container (max-width:670px) {
+    :is(.ed-shell,.pangea-lv,.lv-environments,.pangea-injection-page,.pangea-injection-panel).vd-workspace > .vd-bar { padding:9px 14px }
+    .vd-workspace .vd-tools { margin-left:0 }
+  }
 `

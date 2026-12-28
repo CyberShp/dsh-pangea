@@ -20,5 +20,9 @@ export function createProductUi(React) {
     return h('section', { className: 'pangea-empty-state', role: error ? 'alert' : 'status' },
       h('h2', null, title), description ? h('p', null, description) : null, action)
   }
-  return Object.freeze({ PageHeader, PageTabs, StatusBadge, EmptyState })
+  function MaterialIllustration({ chart = false }) {
+    return h('span', { className: chart ? 'studio-art chart' : 'studio-art folder', 'aria-hidden': true },
+      h('i'), h('i'), h('i'), h('i'))
+  }
+  return Object.freeze({ PageHeader, PageTabs, StatusBadge, EmptyState, MaterialIllustration })
 }

@@ -303,6 +303,8 @@ try {
   await until(() => container.querySelector('[data-testid="lv-trainer-drawer"]') && container.querySelector('[data-testid="lv-trainer-context-pill"]'))
   assert.equal(container.querySelector('[role="alert"]'), null, 'opening trainer drawer must not produce error banner')
   const trainerDrawer = container.querySelector('[data-testid="lv-trainer-drawer"]')
+  assert.equal(trainerDrawer.tagName, 'DIALOG')
+  assert.equal(trainerDrawer.getAttribute('aria-label'), '真机知识专家')
   const trainerPanel = trainerDrawer.querySelector('.pangea-lv-drawer.pangea-lv-trainer-panel')
   assert.ok(trainerPanel, 'trainer drawer panel must include pangea-lv-trainer-panel')
   const styleText = container.querySelector('style')?.textContent || ''

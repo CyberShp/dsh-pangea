@@ -93,11 +93,11 @@ export function createHostHardware(React) {
 export const hostHardwareStyle = `
 .mt-devices .md-columns.md-host-form { grid-template-columns:minmax(246px,.37fr) minmax(0,1fr); }
 .mt-devices .hh-editor,.mt-devices .hh-options { min-width:0; overflow-wrap:anywhere; }
-.mt-devices .hh-editor .hh-head h4 { color:#172c3d; font-size:16px; }
+.mt-devices .hh-editor .hh-head h4 { color:var(--pangea-ink,#101725); font-size:16px; }
 .mt-devices .hh-tabs { display:flex; padding:3px; background:#edf2f7; border-radius:8px; flex-shrink:0; }
 .mt-devices .hh-tabs button { font:inherit; font-size:12px; color:#495f75; background:none; border:0; border-radius:6px; padding:5px 12px; cursor:pointer; }
-.mt-devices .hh-tabs button:hover { color:#066c68; }
-.mt-devices .hh-tabs button[aria-pressed=true] { background:white; color:#06746f; font-weight:600; box-shadow:0 1px 4px #1e37481a; }
+.mt-devices .hh-tabs button:hover { color:var(--pangea-link,#075fd4); }
+.mt-devices .hh-tabs button[aria-pressed=true] { background:white; color:var(--pangea-link,#075fd4); font-weight:600; box-shadow:0 1px 4px #1e37481a; }
 .mt-devices .hh-caption { font-size:12px; color:#5c7186; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:5px; margin-bottom:-5px; }
 .mt-devices .hh-caption span:first-child { color:#354f68; font-weight:540; }
 .mt-devices .hh-scroll { min-width:0; max-width:100%; overflow:auto; scrollbar-width:thin; scrollbar-color:#b3c3d1 transparent; }
@@ -124,12 +124,12 @@ export const hostHardwareStyle = `
 }
 .mt-devices .hh-socket .md-led[data-link=up] { background:#13be63; border-color:#076a3a; box-shadow:0 0 0 1px white,0 0 5px #13be6366; }
 .mt-devices .hh-socket .md-led[data-link=down] { background:#646970; border-color:#646970; height:3px; border-radius:2px; }
-.mt-devices .hh-editor .hh-jack:hover { border-color:#158581; background:#e2f3f1; }
-.mt-devices .hh-editor .hh-jack[aria-pressed=true] { color:#054c49; border-color:#066e6a; background:#cdece9; box-shadow:inset 0 0 0 1px #087a75; }
+.mt-devices .hh-editor .hh-jack:hover { border-color:var(--pangea-blue,#0868ee); background:var(--pangea-blue-soft,#e9f2ff); }
+.mt-devices .hh-editor .hh-jack[aria-pressed=true] { color:var(--pangea-link,#075fd4); border-color:var(--pangea-link,#075fd4); background:var(--pangea-blue-soft,#e9f2ff); box-shadow:inset 0 0 0 1px var(--pangea-link,#075fd4); }
 .mt-devices .hh-editor .hh-jack:focus-visible { outline:2px solid #153d5f; outline-offset:0; }
 .mt-devices .hh-selection { padding:13px 15px 8px; border-radius:8px; background:#f7fafd; border:1px solid #dbe5ee; display:grid; grid-template-columns:minmax(0,1fr); gap:4px; }
 .mt-devices .hh-name { display:flex; gap:10px; flex-wrap:wrap; align-items:center; font-size:13px; min-width:0; }
-.mt-devices .hh-name strong { font:650 16px ui-monospace,"Cascadia Mono",monospace; color:#172c3d; }
+.mt-devices .hh-name strong { font:650 16px ui-monospace,"Cascadia Mono",monospace; color:var(--pangea-ink,#101725); }
 .mt-devices .hh-link { display:inline-flex; align-items:center; gap:6px; color:#5c7186; font-size:11px; font-weight:600; }
 .mt-devices .hh-link[data-link=up] { color:#087454; }
 .mt-devices .hh-link[data-link=down] { color:#a65223; }
@@ -140,7 +140,7 @@ export const hostHardwareStyle = `
 .mt-devices .hh-editor .hp-locator { display:flex; align-items:center; gap:6px; }
 .mt-devices .hh-editor .hh-strip .hp-locator select { width:auto; min-height:32px; font-size:12px; border-color:#c6d5e2; }
 .mt-devices .hh-editor .hp-locator button.md-btn { min-height:32px; font-size:12px; font-weight:600; padding-inline:10px; }
-.mt-devices .hh-editor .hp-locator button.md-use::before { margin-right:2px; background:#087e79; }
+.mt-devices .hh-editor .hp-locator button.md-use::before { margin-right:2px; background:var(--pangea-blue,#0868ee); }
 .mt-devices .hh-editor .hp-locator button:not(.md-use) { color:#974e19; border-color:#e9c194; background:#fff8ec; }
 .mt-devices .hh-options { display:flex; align-items:start; flex-wrap:wrap; gap:5px 20px; margin-top:5px; border-top:1px solid #dfe8f1; padding-top:4px; font-size:12px; }
 .mt-devices .hh-options:empty { display:none; }

@@ -66,7 +66,7 @@ test('pending discovery blocks next, wizard navigation and direct submit, then f
   let tree = h.render()
   assert.equal(button(tree, '下一步 · 确认创建').props.disabled, true)
   assert.equal(button(tree, '下一步 · 确认创建').props.onClick, undefined)
-  const confirm = tree.find(node => node.props.className?.includes('wizard-step') && node.children.includes('确认创建'))
+  const confirm = tree.find(node => node.type === 'button' && node.children.includes('确认创建'))
   assert.equal(confirm.props.disabled, true)
   confirm.props.onClick(); assert.equal(h.states[16].createStep, 3)
   h.states[16] = { type: 'create', createStep: 4 }

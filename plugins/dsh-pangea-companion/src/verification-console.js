@@ -205,46 +205,46 @@ export const consoleStyle = outputStyle + `
   .ed-shell .ed-main :is(.vr-workspace,.vr-content,.vs-live,.vr-replay,.vr-archive,.vc-console) { min-width:0; display:flex; flex:1; flex-direction:column }
   .ed-shell .ed-main .vr-content .vc-console .ed-subhead { margin:9px 0 10px; min-height:30px }
   .ed-shell .ed-main .vc-console .ed-actions { gap:4px }
-  .ed-shell .ed-main .vc-console .vc-expand { color:var(--ed-green); font-weight:550 }
-  .ed-shell .ed-main .vc-console[data-wide=true] { position:fixed; z-index:100; inset:0; background:var(--vd-wash,#f7f9f8); padding:8px 16px 16px; overflow:auto }
+  .ed-shell .ed-main .vc-console .vc-expand { color:var(--ed-accent); font-weight:550 }
+  .ed-shell .ed-main .vc-console[data-wide=true] { position:fixed; z-index:100; inset:0; background:var(--vd-wash,var(--vd-wash)); padding:8px 16px 16px; overflow:auto }
   .ed-shell .ed-main .vc-split { display:grid; grid-template-columns:minmax(196px,28fr) minmax(0,72fr); gap:14px; flex:1; min-height:320px; position:relative }
   .ed-shell .ed-main .vc-console[data-wide=true] .vc-split { display:flex }
   .ed-shell .ed-main .vc-console[data-wide=true] aside { display:none }
   .ed-shell .ed-main .vc-split>aside,.ed-shell .ed-main .vc-scroll { min-width:0; height:0; min-height:100%; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; border-radius:11px; flex:1 }
-  .ed-shell .ed-main .vc-split>aside { border:1px solid var(--vd-line); padding:5px; background:#fff; scrollbar-color:#b5ccc5 transparent }
-  .ed-shell .ed-main .vc-scroll { background:#192927; color:#e7f1ef; scrollbar-color:#668c83 transparent; font-variant-numeric:tabular-nums; user-select:text }
+  .ed-shell .ed-main .vc-split>aside { border:1px solid var(--vd-line); padding:5px; background:#fff; scrollbar-color:#91b7f0 transparent }
+  .ed-shell .ed-main .vc-scroll { background:#152238; color:#f1f6ff; scrollbar-color:#96b6e2 transparent; font-variant-numeric:tabular-nums; user-select:text }
   .ed-shell .ed-main .vc-scroll:focus-visible { outline:2px solid #228971; outline-offset:2px }
-  .ed-shell .ed-main .vc-list>button:not(.vc-more) { display:flex; width:100%; text-align:left; justify-content:flex-start; padding:9px 10px; gap:9px; font-size:13px; color:#374e49 }
+  .ed-shell .ed-main .vc-list>button:not(.vc-more) { display:flex; width:100%; text-align:left; justify-content:flex-start; padding:9px 10px; gap:9px; font-size:13px; color:var(--vd-muted) }
   .ed-shell .ed-main .vc-list>button>span { display:grid; gap:3px; min-width:0 }
   .ed-shell .ed-main .vc-list b { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; font-weight:530 }
-  .ed-shell .ed-main .vc-list small { color:#576b68; font-size:12px }
-  .ed-shell .ed-main .vc-list>button[aria-pressed=true] { background:#e1f0ea; color:#0d5143 }
-  .ed-shell .ed-main .vc-list>button[data-state=running] { color:var(--ed-green); font-weight:550 }
+  .ed-shell .ed-main .vc-list small { color:var(--vd-muted); font-size:12px }
+  .ed-shell .ed-main .vc-list>button[aria-pressed=true] { background:var(--ed-pick); color:#134ea5 }
+  .ed-shell .ed-main .vc-list>button[data-state=running] { color:var(--ed-accent); font-weight:550 }
   .ed-shell .ed-main .vc-list>button:is([data-state=issue],[data-state=failed]) { color:var(--ed-bad) }
   .ed-shell .ed-main .vc-content :is(.vc-entry,.ed-output) { display:block; background:none; box-shadow:none; border-radius:0; border:0; margin:0; min-height:0; padding:13px 18px; overflow-wrap:anywhere }
-  .ed-shell .ed-main .vc-entry+.vc-entry { border-top:1px solid #354a46 }
-  .ed-shell .ed-main .vc-entry[aria-current=true] { box-shadow:inset 3px 0 #65cba8; background:#203632 }
+  .ed-shell .ed-main .vc-entry+.vc-entry { border-top:1px solid var(--vd-muted) }
+  .ed-shell .ed-main .vc-entry[aria-current=true] { box-shadow:inset 3px 0 #65cba8; background:#1e304e }
   .ed-shell .ed-main .vc-entry:is([data-state=failed],[data-state=issue]) { box-shadow:inset 3px 0 #f49a83 }
-  .ed-shell .ed-main .vc-entry header { display:flex; gap:4px 11px; flex-wrap:wrap; align-items:baseline; color:#acccc3; font-size:12px; margin:0 0 5px; padding:0; border:none; background:none }
+  .ed-shell .ed-main .vc-entry header { display:flex; gap:4px 11px; flex-wrap:wrap; align-items:baseline; color:#b6cae7; font-size:12px; margin:0 0 5px; padding:0; border:none; background:none }
   .ed-shell .ed-main .vc-entry header strong { color:#eef7f4; font-weight:550; font-size:14px }
   .ed-shell .ed-main .vc-entry header b { color:#83e0bd; font-weight:550 }
   .ed-shell .ed-main .vc-entry header b[data-device=array] { color:#b3d2ff }
   .ed-shell .ed-main .vc-entry .vc-status { display:flex; align-items:center; gap:7px; margin-left:auto }
   .ed-shell .ed-main .vc-entry[data-state=running] .vc-status { color:#f5d596 }
   .ed-shell .ed-main .vc-entry:is([data-state=failed],[data-state=issue]) .vc-status,.ed-shell .ed-main .vc-entry .vc-error { color:#ffb3a0 }
-  .ed-shell .ed-main .vc-entry footer { color:#a3bdb5; font-size:12px; padding:0; margin:5px 0 0; background:none; border:0 }
+  .ed-shell .ed-main .vc-entry footer { color:#b6cae7; font-size:12px; padding:0; margin:5px 0 0; background:none; border:0 }
   .ed-shell .ed-main .vc-entry>code { display:block; white-space:pre-wrap; font:13px/1.55 var(--ed-mono); color:#b4eedb }
   .ed-shell .ed-main .vc-entry .vs-step { margin:7px 0 }
-  .ed-shell .ed-main .vc-wait { padding:14px 18px; font-size:13px; background:#233e38; color:#c4e1d9 }
-  .ed-shell .ed-main button.vc-more { width:100%; color:var(--ed-green); padding:8px; font-size:12px }
-  .ed-shell .ed-main .vc-scroll button.vc-more { background:#253e39; color:#c0e4da }
-  .ed-shell .ed-main .vc-scroll button.vc-more:hover { background:#35534d }
+  .ed-shell .ed-main .vc-wait { padding:14px 18px; font-size:13px; background:#1e304e; color:#d4e4ff }
+  .ed-shell .ed-main button.vc-more { width:100%; color:var(--ed-accent); padding:8px; font-size:12px }
+  .ed-shell .ed-main .vc-scroll button.vc-more { background:#1e304e; color:#d4e4ff }
+  .ed-shell .ed-main .vc-scroll button.vc-more:hover { background:#375173 }
   .ed-shell .ed-main .vs-live .ed-stages { grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px; margin-top:10px }
   .ed-shell .ed-main .vs-live button.ed-stage { padding:5px 9px; gap:8px; font-size:13px; height:36px }
   .ed-shell .ed-main .vs-live button.ed-stage:after { display:none }
-  .ed-shell .ed-main .vc-monitor { margin-top:9px; border-block:1px solid var(--vd-line); color:#47605b; font-size:13px }
+  .ed-shell .ed-main .vc-monitor { margin-top:9px; border-block:1px solid var(--vd-line); color:#375173; font-size:13px }
   .ed-shell .ed-main .vc-monitor>summary { padding:8px; cursor:pointer; user-select:none }
-  .ed-shell .ed-main .vc-monitor>summary:hover { color:var(--ed-green) }
+  .ed-shell .ed-main .vc-monitor>summary:hover { color:var(--ed-accent) }
   .ed-shell .ed-main .vc-monitor>summary small { font-size:12px; margin-left:10px; color:var(--ed-quiet) }
   .ed-shell .ed-main .vc-monitor>div { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(410px,100%),1fr)); gap:10px; align-items:start }
   .ed-shell .ed-main .vc-monitor :is(.vt-flow,.vs-scene) { margin:0 0 8px }

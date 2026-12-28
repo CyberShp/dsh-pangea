@@ -1,14 +1,14 @@
 const url = '/api/pangea-companion/environments'
 const css = `
   .mt-devices .dc-editor { display:grid; gap:10px; min-width:0; container:connection / inline-size }
-  .dc-editor .dc-row { display:grid; min-width:0; gap:10px; border-top:1px solid #dce5ed; padding-top:12px }
+  .dc-editor .dc-row { display:grid; min-width:0; gap:10px; border-top:1px solid var(--pangea-line,#dce2ed); padding-top:12px }
   .dc-editor .dc-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
   .dc-editor .dc-wide,.dc-editor .dc-check { grid-column:1/-1 }
   .dc-editor .dc-check { display:flex; gap:7px; align-items:center; font-size:13px }
   .dc-editor .dc-mode { display:flex; gap:3px; padding:3px; border-radius:8px; background:#edf2f6 }
   .dc-editor .dc-mode .md-btn { flex:1; border:0; background:transparent; white-space:normal }
-  .dc-editor .dc-mode .md-btn[aria-pressed=true] { background:white; color:#066f6b; box-shadow:0 1px 4px #142e481c }
-  .dc-editor details { padding:9px 12px; background:#f4f7fa; border-radius:8px; color:#334e64; font-size:13px }
+  .dc-editor .dc-mode .md-btn[aria-pressed=true] { background:white; color:var(--pangea-link,#075fd4); box-shadow:0 1px 4px #142e481c }
+  .dc-editor details { padding:9px 12px; background:var(--pangea-canvas,#f2f4f9); border-radius:8px; color:#334e64; font-size:13px }
   .dc-editor summary { cursor:pointer; font-weight:600 }
   .dc-editor details .dc-grid { margin-top:8px }
   .dc-editor .dc-note { color:#875210; font-size:12px; line-height:1.6 }

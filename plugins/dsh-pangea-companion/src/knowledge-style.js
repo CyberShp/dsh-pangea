@@ -4,13 +4,13 @@ export const bookArt='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(`<sv
  <linearGradient id="top" x2="0.85" y2="1"><stop stop-color="#8ce9ff"/><stop offset=".6" stop-color="#2e91ef"/><stop offset="1" stop-color="#1e63ec"/></linearGradient>
  <linearGradient id="edge"><stop stop-color="#649bff"/><stop offset=".53" stop-color="#a6eaff"/><stop offset=".54" stop-color="#4773dc"/><stop offset="1" stop-color="#70d7ff"/></linearGradient>
  <linearGradient id="page" x2=".96" y2=".25"><stop stop-color="white"/><stop offset=".7" stop-color="#e3f3ff"/><stop offset="1" stop-color="#9ac4fa"/></linearGradient>
- <radialGradient id="glow"><stop stop-color="#5fdfff" stop-opacity=".9"/><stop offset="1" stop-color="#447cf6" stop-opacity="0"/></radialGradient>
- <pattern id="grid" width="100" height="44" patternUnits="userSpaceOnUse"><path d="M0 22 50 0l50 22-50 22Z" stroke="#c0f2ff" stroke-width=".6" opacity=".35"/></pattern>
- <g id="point"><circle r="10" fill="#b8fdff" opacity=".16"/><circle r="4" stroke="#9bfaff" stroke-width="2" fill="#f0ffff"/></g>
+ <radialGradient id="glow"><stop stop-color="#85baff" stop-opacity=".28"/><stop offset="1" stop-color="#447cf6" stop-opacity="0"/></radialGradient>
+ <pattern id="grid" width="100" height="44" patternUnits="userSpaceOnUse"><path d="M0 22 50 0l50 22-50 22Z" stroke="#93bbf4" stroke-width=".6" opacity=".35"/></pattern>
+ <g id="point"><circle r="10" fill="#aed3ff" opacity=".16"/><circle r="4" stroke="#76b4ff" stroke-width="2" fill="#f0ffff"/></g>
 </defs>
 <rect width="510" height="192" fill="url(#grid)"/>
 <ellipse cx="293" cy="113" rx="215" ry="105" fill="url(#glow)"/>
-<g stroke="#9decff" opacity=".68" stroke-linejoin="round">
+<g stroke="#a3caf8" opacity=".68" stroke-linejoin="round">
  <path d="m290 47-147 65 147 64 147-64zM290 55l-147 65 147 64 147-64Z"/>
  <path d="m73 62 68 30 51-22M92 173l93-41m200-70 57-25 68 30M355 155l43 19 110-48M205 35l-43-19-47 21"/>
 </g>
@@ -35,8 +35,12 @@ export const bookArt='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(`<sv
 </svg>`)
 
 export const libraryStyle=`
-.kl{--ink:#152840;--muted:#5a6f88;--blue:#145ed4;--line:#dee6f0;--wash:#e9f2ff;--soft:#f3f7fb;--gap:22px;--pad:28px;--edge:clamp(24px,3cqi,56px);--shadow:0 2px 4px #19365b04,0 6px 18px #19365b04;
- container:kl / inline-size;display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;flex:1 1 0%;color:var(--ink);background:#eff3f8;font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;text-align:left}
+.kl{
+ --ink:var(--pangea-ink,#152840);--muted:var(--pangea-muted,#556880);--blue:var(--pangea-blue,#0868ee);
+ --line:var(--pangea-hairline,#dee6f0);--wash:var(--pangea-blue-soft,#e9f2ff);--soft:#f4f7fc;
+ --gap:clamp(16px,2.3vh,24px);--pad:28px;--edge:var(--pangea-gutter,32px);
+ --shadow:var(--pangea-card-shadow,0 2px 8px #19365b08);
+ container:kl / inline-size;display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;flex:1 1 0%;color:var(--ink);background:var(--pangea-canvas,#f2f4f9);font:14px/1.55 var(--pangea-font,system-ui);text-align:left}
 .kl *{box-sizing:border-box;min-width:0}
 .kl :is(h1,h2,h3,h4,p,dl,dd,ol,ul,pre,blockquote,form){margin:0}
 .kl :is(h1,h2,h3,h4,strong){font-weight:620;color:inherit;overflow-wrap:anywhere}
@@ -50,7 +54,7 @@ export const libraryStyle=`
 .kl-btn,.kl-actions,.kl-head,.kl-tabs,.kl-title,.kl-nav,.kl-nav nav,.kl-inline,.kl-crumbs,.kl-filter,.kl-rowTitle,.kl-mini-head,.kl-row,.kl-mainLink,.kl-end,.kl-toast,.kl-note,.kl-inputs{display:flex;align-items:center;gap:9px}
 .kl-head,.kl-title,.kl-nav,.kl-filter,.kl-rowTitle,.kl-mini-head,.kl-toast{justify-content:space-between}
 .kl :is(.kl-actions,.kl-end,.kl-filter,.kl-title,.kl-inputs,.kl-rowTitle,.kl-head){flex-wrap:wrap}
-.kl .kl-btn{font-weight:510;font-size:13px;line-height:1.5;justify-content:center;gap:7px;padding:7px 13px;border-radius:8px;background:white;border:1px solid #d6dfed;white-space:nowrap}
+.kl .kl-btn{font-weight:520;font-size:14px;line-height:1.5;justify-content:center;gap:7px;padding:7px 14px;border-radius:9px;background:white;border:1px solid var(--pangea-control-border,#d6dfed);white-space:nowrap}
 .kl .kl-btn:not(:disabled):hover{background:var(--wash);color:var(--blue);border-color:#adcbfb}
 .kl .kl-btn.primary,.kl-search.large button{background:var(--blue);border-color:var(--blue);color:white}
 .kl .kl-btn.primary:not(:disabled):hover,.kl-search.large button:hover{background:#084ebc;color:white;border-color:#084ebc}
@@ -62,13 +66,17 @@ export const libraryStyle=`
 .kl .kl-btn.link:hover{background:transparent;text-decoration:underline}
 .kl-tag{display:inline-flex;align-items:center;justify-content:center;font-size:12px;line-height:21px;background:#eff2f7;padding:1px 8px;border-radius:6px;white-space:nowrap;color:#576781;font-weight:500}
 .kl-tag.blue{color:var(--blue);background:var(--wash)}.kl-tag.green{color:#067a5f;background:#e4f7f1}.kl-tag.red{color:#b8353d;background:#fff0f1}
-.kl-nav{background:white;box-shadow:0 1px 4px #14376308;z-index:1;border-bottom:1px solid var(--line);padding-inline:var(--edge);flex:none}
-.kl-nav nav{gap:32px;overflow:auto;scrollbar-width:none}
+.kl-nav{background:#f8faff;min-height:66px;gap:14px;border-bottom:1px solid var(--line);padding:10px var(--edge);flex:none}
+.kl-nav nav{gap:2px;padding:4px;border-radius:12px;background:#e5ebf4;overflow-x:auto;scrollbar-width:thin}
 .kl .kl-btn.nav,.kl .kl-btn.tab{position:relative;flex:none;color:#53647e;font-size:14px;border-radius:0;padding:0 2px;height:60px}
 .kl .kl-btn.tab{height:52px;font-size:15px}
 .kl .kl-btn:is(.nav,.tab):not(:disabled):hover{background:transparent;color:var(--blue)}
-.kl .kl-btn:is(.nav[aria-current],.tab[aria-pressed=true]){color:var(--blue);font-weight:625}
-.kl :is(.nav[aria-current],.tab[aria-pressed=true]):after{content:"";background:var(--blue);position:absolute;left:2px;right:2px;bottom:0;height:3px;border-radius:3px 3px 0 0}
+.kl .kl-btn.tab[aria-pressed=true]{color:var(--blue);font-weight:600}
+.kl .kl-nav nav .kl-btn.nav{padding:7px 14px;height:35px;color:#374966;border-radius:9px}
+.kl .kl-nav nav .kl-btn.nav[aria-current]{background:white;color:var(--ink);font-weight:590;box-shadow:0 1px 4px #162f581a}
+.kl .kl-nav nav .kl-btn.nav[aria-current] svg{color:var(--blue)}
+.kl .kl-nav nav .kl-btn.nav:not([aria-current]):hover{background:#ffffff99;color:var(--blue)}
+.kl .tab[aria-pressed=true]:after{content:"";background:var(--blue);position:absolute;left:2px;right:2px;bottom:0;height:3px;border-radius:3px 3px 0 0}
 .kl-tabs{gap:28px;overflow:auto;scrollbar-width:thin;border-bottom:1px solid var(--line)}
 .kl-sync{flex:none;gap:14px}
 .kl .kl-role{display:flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap;font-size:13px;color:var(--muted);background:#f5f8fc;padding:7px 9px;border:1px solid var(--line);border-radius:8px}
@@ -95,20 +103,20 @@ export const libraryStyle=`
 }
 .kl-home,.kl-topic,.kl-column{display:flex;flex-direction:column;gap:var(--gap)}
 .kl-spaces,.kl-feed,.kl-menu,.kl-card,.reading>.kl-content,.kl-topic-head,.kl-section,.kl-topic>.kl-empty{
- background:white;border:1px solid #d9e2ee;border-radius:14px;box-shadow:var(--shadow)}
+ background:white;border:1px solid var(--line);border-radius:var(--pangea-radius,16px);box-shadow:var(--shadow)}
 .kl-card,.reading>.kl-content{padding:var(--pad);overflow-wrap:anywhere}
 .kl-card.kl-paper{max-width:none;margin:0}
-.kl-hero{position:relative;overflow:hidden;background:radial-gradient(ellipse at 77% 114%,#1980cf86,transparent 45%),linear-gradient(112deg,#122c57,#164988 58%,#1263ba);border-radius:15px;box-shadow:0 5px 14px #152f5d12}
-.kl-hero img{height:100%;width:43%;position:absolute;right:0;object-fit:cover;object-position:center;mask-image:linear-gradient(90deg,transparent,#000 32%,#000 91%,#0008);pointer-events:none}
+.kl-hero{position:relative;overflow:hidden;background:linear-gradient(116deg,#e2eeff 2%,#eaf4ff 55%,#d9eaff);border:1px solid #d6e7fe;border-radius:17px}
+.kl-hero img{height:100%;width:43%;position:absolute;right:0;object-fit:contain;object-position:center;mask-image:linear-gradient(90deg,transparent,#000 32%,#000 91%,#0008);pointer-events:none}
 .kl-heroText{position:relative;padding:29px 36px 26px;width:64%}
 .kl-library-title{display:flex;gap:8px 19px;align-items:baseline;flex-wrap:wrap;margin-bottom:18px}
-.kl-hero h1{color:white;font-size:28px;letter-spacing:.025em}
-.kl-library-title span{color:#c9e3ff;font-size:13px;letter-spacing:.02em}
-.kl-search.large{width:100%;height:54px;border-radius:10px;border:none;padding:6px 6px 6px 18px;box-shadow:0 5px 15px #0c245b30}
+.kl-hero h1{color:var(--ink);font-size:27px;letter-spacing:.01em}
+.kl-library-title span{color:var(--muted);font-size:14px}
+.kl-search.large{width:100%;height:52px;border-radius:12px;border:1px solid #c4d8f3;padding:5px 5px 5px 15px;box-shadow:0 3px 10px #16478109}
 .kl-search.large input{font-size:15px}.kl-search.large button{padding:0 24px;height:100%;border-radius:7px;font-weight:560}
-.kl-topics{gap:22px;color:#bfdbff;margin-top:17px;font-size:13px}
+.kl-topics{gap:22px;color:var(--muted);margin-top:17px;font-size:13px}
 .kl-topics span{flex:none}
-.kl .kl-topics .kl-btn.flat{width:auto;display:block;overflow:hidden;text-overflow:ellipsis;color:white;background:none;padding:2px 0;font-size:13px}
+.kl .kl-topics .kl-btn.flat{width:auto;display:block;overflow:hidden;text-overflow:ellipsis;color:var(--pangea-link,#125bc3);background:none;padding:2px 0;font-size:13px}
 .kl .kl-topics .kl-btn.flat:hover{text-decoration:underline;text-underline-offset:4px}
 .kl-panels,.kl-categories,.kl-methods,.kl-grid,.kl-compare{display:grid;gap:var(--gap);align-items:start}
 .kl-head{gap:12px;margin-bottom:19px}
@@ -294,13 +302,26 @@ export const libraryStyle=`
 .kl .kl-btn.method{position:relative;flex-direction:column;align-items:flex-start;padding:18px}
 .kl-methods p{margin-top:4px;line-height:1.75}.kl-methods .method>svg{position:absolute;top:17px;right:16px}
 .kl-grid{gap:21px 26px;margin:22px 0 30px}
-.kl-field{display:flex;flex-direction:column;gap:7px;font-weight:530;font-size:13px}
-.kl .kl-field :is(input,select,textarea),.kl-editor textarea{border:1px solid #d4dfec;border-radius:8px;background:white;font-size:14px;padding:8px 11px;line-height:1.55;font-weight:400;color:var(--ink);width:100%}
+.kl-field{display:flex;flex-direction:column;gap:7px;font-weight:550;font-size:14px}
+.kl .kl-field :is(input,select,textarea),.kl-editor textarea{border:1px solid var(--pangea-control-border,#d4dfec);border-radius:9px;background:white;font-size:14px;padding:9px 12px;line-height:1.55;font-weight:400;color:var(--ink);width:100%}
 .kl .kl-field :disabled{background:var(--soft);color:var(--muted)}
 .kl textarea{resize:vertical;min-height:115px}.kl-editor textarea{min-height:245px}
 .kl .kl-filter .kl-field select{width:auto;font-size:13px;padding:6px 10px}
 .kl-file{margin:11px 0;display:flex;align-items:center;gap:12px;font-size:13px;flex-wrap:wrap}
 .kl-file input{color:var(--muted)}
+.kl-file input::file-selector-button{border-radius:8px;background:white;color:var(--blue);padding:7px 12px;margin-right:12px;border:1px solid var(--line);cursor:pointer}
+.kl-editor .kl-limits{background:#f5f8fe;border-radius:11px;padding:14px 17px;overflow-wrap:anywhere}
+.kl-editor .kl-limits summary{font-weight:540;font-size:14px;margin:0}
+.kl-limits summary span{font-weight:400;color:var(--muted);margin-left:16px}
+.kl-limits .kl-grid{margin:15px 0 0}
+.kl-editor:has(.kl-limits)>.kl-grid{margin-bottom:17px}
+.kl .kl-menu .kl-btn.menuLine{border-radius:10px}
+.kl .kl-btn.method{border-radius:13px}
+.kl .kl-editor .kl-end{gap:12px}
+.kl .kl-markdown{line-height:1.85;color:#203651}
+.kl .kl-markdown pre{border-radius:12px}
+.kl .kl-table{border-radius:11px}
+.kl-table tbody tr:hover{background:#f7faff}
 .kl-editor .kl-title{padding-bottom:16px;border-bottom:1px solid var(--line)}
 .kl-end{justify-content:flex-end;margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
 .kl-trace{max-height:265px;overflow:auto;display:grid;gap:5px}
@@ -311,8 +332,8 @@ export const libraryStyle=`
 .kl-toast{padding:7px 24px;max-height:112px;overflow:auto;flex:none}
 .kl-toast.error{background:#feeef0;color:#962a35}
 .kl-note.warn{background:#fff5de;color:#844b12}.kl-warnText{font-size:12.5px;color:#925018;margin-top:10px}
-.kl-dialog{border:0;width:420px;border-radius:15px;box-shadow:0 24px 90px #14223c30;max-width:min(450px,90%);padding:25px;color:var(--ink)}
-.kl-dialog::backdrop{background:rgba(17,30,50,.35)}
+.kl-dialog{border:1px solid var(--line);width:510px;max-width:calc(100vw - 44px);max-height:calc(100vh - 56px);overflow:auto;overscroll-behavior:contain;border-radius:19px;box-shadow:var(--pangea-dialog-shadow,0 24px 90px #14223c30);padding:clamp(19px,3vh,28px);color:var(--ink)}
+.kl-dialog::backdrop{background:var(--pangea-veil,#18284480);backdrop-filter:blur(3px)}
 .kl-dialog p{line-height:1.75;margin:14px 0;color:#455774;overflow-wrap:anywhere}
 @container kl (max-width:1080px){
  .kl-page,.kl-nav{--edge:32px;--gap:20px;--pad:24px}
@@ -320,7 +341,7 @@ export const libraryStyle=`
  .kl-panels.has-menu{grid-template-columns:200px minmax(0,1fr)}
  .kl .kl-topicLine{gap:8px;padding-inline:6px}
  .kl-heroText{padding:32px;width:68%}
- .kl-nav nav{gap:24px}
+ .kl-nav nav{gap:2px}
  .kl-methods{grid-template-columns:1fr}
  .kl .kl-btn.method{flex-direction:row;align-items:center;padding-right:40px}
 }
@@ -341,7 +362,7 @@ export const libraryStyle=`
  .kl-sync{gap:9px}
 
  .kl-search.large input{font-size:14px}
- .kl-nav nav{gap:20px}
+ .kl-nav nav{gap:2px}
  .kl-trail{margin-bottom:20px}
  .kl-doc-title{gap:12px}
 }
@@ -353,7 +374,7 @@ export const libraryStyle=`
  .kl-page,.kl-nav{--edge:16px;--gap:16px;--pad:18px}
  .kl-nav nav svg,.kl-menu .menuLine svg{display:none}
  .kl-paper>.kl-tabs{gap:23px}
- .kl-nav nav{gap:19px}.kl .kl-btn.nav{height:52px}
+ .kl .kl-nav nav .kl-btn.nav{padding-inline:9px}
  .kl-sync{gap:6px}.kl-role span{display:none}.kl .kl-role{padding:6px}
  .kl-trail{gap:8px;margin-bottom:17px}
  .kl-crumbs{gap:4px;padding-left:10px}.kl-crumbs span{gap:4px}
@@ -378,7 +399,7 @@ export const libraryStyle=`
 }
 @container kl (max-width:540px){
  .kl-page,.kl-nav{--edge:18px;--pad:16px}
- .kl-nav nav{gap:12px}.kl .kl-btn.nav{font-size:13px}
+ .kl .kl-nav nav .kl-btn.nav{font-size:13px;padding-inline:8px}
  .kl-sync{gap:2px}
  .kl-crumbs span:not(:last-child),.kl-crumbs span:last-child svg,.kl-nav .kl-history .tiny:disabled{display:none}
  .kl-topics{gap:12px}.kl-heroText{padding:20px}

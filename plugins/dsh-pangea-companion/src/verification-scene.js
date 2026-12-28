@@ -118,15 +118,15 @@ export function VerificationFacts({ React, trace, records, jump, row }) {
 export const sceneStyle = `
 
   .ed-shell .ed-main .vs-scene {
-    --vs-key:#0b7064; --vs-dim:#5b706e; --vs-rule:#b6c9c5; color:#193431;
-    margin:15px 0 9px; border:1px solid #dce6e2; border-radius:13px; overflow:hidden;
-    background:radial-gradient(#d6e4df80 .8px,transparent .9px) center / 14px 14px, linear-gradient(165deg,#fff,#f6faf8);
+    --vs-key:var(--ed-accent); --vs-dim:var(--vd-muted); --vs-rule:#91b7f0; color:var(--vd-ink);
+    margin:15px 0 9px; border:1px solid var(--vd-line); border-radius:13px; overflow:hidden;
+    background:radial-gradient(#d6e4df80 .8px,transparent .9px) center / 14px 14px, linear-gradient(165deg,#fff,#f6f9fe);
     container:vs / inline-size
   }
-  .ed-shell .ed-main .vs-scene header { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 16px 0; background:none; border:none; font-size:13px; color:#355651 }
+  .ed-shell .ed-main .vs-scene header { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 16px 0; background:none; border:none; font-size:13px; color:var(--vd-muted) }
   .ed-shell .ed-main .vs-scene strong { font-weight:620; max-width:46%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
   .ed-shell .ed-main .vs-scene :is(small,.vs-mode) { font-size:12px; color:var(--vs-dim) }
-  .ed-shell .ed-main .vs-scene .vs-mode { padding-left:9px; border-left:1px solid #d1dfda }
+  .ed-shell .ed-main .vs-scene .vs-mode { padding-left:9px; border-left:1px solid var(--vd-line) }
   .ed-shell .ed-main .vs-scene .vs-open { color:var(--vs-key); margin-left:auto; font-size:12px; gap:2px; padding:3px }
   .ed-main .vs-diagram { display:grid; grid-template-columns:minmax(0,19fr) minmax(0,62fr) minmax(0,19fr); align-items:center; padding:5px 18px 13px; gap:8px }
   .ed-main .vs-diagram[data-single=true] { grid-template-columns:minmax(115px,22%) 1fr }
@@ -138,7 +138,7 @@ export const sceneStyle = `
   .ed-shell .ed-main .vs-node:disabled { cursor:default; opacity:1 }
   .ed-shell .ed-main .vs-node .mt-device-image { width:min(122px,95%); height:37px; display:block; max-width:100%; object-fit:contain; filter:drop-shadow(0 4px 3px #112d2a21) }
   .ed-shell .ed-main .vs-node b { display:block; font-weight:610; max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
-  .ed-shell .ed-main .vs-node[data-state=running],.ed-shell .ed-main .vs-node[data-state=done] { border-color:#99c9ba; background:#e5f5ee }
+  .ed-shell .ed-main .vs-node[data-state=running],.ed-shell .ed-main .vs-node[data-state=done] { border-color:#91b7f0; background:var(--ed-pick) }
   .ed-shell .ed-main .vs-node[data-state=failed] { border-color:#e6afa6; background:#fff2ed }
   .ed-shell .ed-main .vs-node[data-state=failed] small { color:var(--ed-bad) }
   .ed-shell .ed-main .vs-node[data-state=running] small { color:var(--vs-key); font-weight:600 }
@@ -146,7 +146,7 @@ export const sceneStyle = `
   .ed-main .vs-paths { display:grid; gap:4px; text-align:center; min-width:0 }
   .ed-shell .ed-main .vs-line {
     display:grid; grid-template-columns:minmax(0,1fr) minmax(12px, .65fr) auto minmax(12px, .65fr) minmax(0,1fr);
-    padding:6px 4px; gap:6px; align-items:center; color:#526d67; font-size:12px; min-height:38px
+    padding:6px 4px; gap:6px; align-items:center; color:var(--vd-muted); font-size:12px; min-height:38px
   }
   .ed-shell .ed-main .vs-line i { display:block; position:relative; border-top:1.5px solid var(--vs-rule) }
   .ed-shell .ed-main .vs-line i:after { content:""; position:absolute; background:var(--vs-rule); left:0; top:-3.5px; width:6px; height:6px; border-radius:50% }
@@ -156,8 +156,8 @@ export const sceneStyle = `
   .ed-shell .ed-main .vs-line span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
   .ed-shell .ed-main .vs-line .vs-end { font:12px/1.6 var(--ed-mono); text-align:left }
   .ed-shell .ed-main .vs-line .vs-end:last-child { text-align:right }
-  .ed-shell .ed-main .vs-line[aria-expanded=true] { outline:1px solid #b8d8cf; background:#f2f8f4 }
-  .ed-shell .ed-main .vs-line[data-focus=true] { color:#006658; --vs-rule:#55a391; background:#e6f5ee }
+  .ed-shell .ed-main .vs-line[aria-expanded=true] { outline:1px solid #91b7f0; background:#f6f9fe }
+  .ed-shell .ed-main .vs-line[data-focus=true] { color:var(--ed-accent); --vs-rule:#91b7f0; background:var(--ed-pick) }
   .ed-shell .ed-main .vs-line .vs-end[data-lit=true] { font-weight:680; text-decoration:underline; text-underline-offset:3px }
   .ed-shell .ed-main .vs-line[data-pending=true] small { color:#956022 }
   .ed-shell .ed-main .vs-line[data-alert=true] { color:var(--ed-bad); --vs-rule:#bd4a3b; background:#fff1ed }
@@ -169,17 +169,17 @@ export const sceneStyle = `
   .ed-shell .ed-main .vs-details [data-changed=true] { color:var(--ed-bad) }
   .ed-shell .ed-main .vs-facts { border:1px solid var(--vd-line); border-radius:12px; padding:11px 16px; margin:0 0 14px; font-size:13px; background:white; overflow-wrap:anywhere }
   .ed-main .vs-verdicts,.ed-main .vs-refs { display:flex; gap:6px; align-items:center; overflow:auto; padding:2px 0 }
-  .ed-shell .ed-main .vs-verdicts button { color:#546966; padding:6px 10px; flex:none; white-space:nowrap }
-  .ed-shell .ed-main .vs-verdicts button[aria-pressed=true] { background:#eef5f1 }
-  .ed-shell .ed-main .vs-verdicts b { color:var(--ed-green); font-weight:630 }
+  .ed-shell .ed-main .vs-verdicts button { color:var(--vd-muted); padding:6px 10px; flex:none; white-space:nowrap }
+  .ed-shell .ed-main .vs-verdicts button[aria-pressed=true] { background:#f6f9fe }
+  .ed-shell .ed-main .vs-verdicts b { color:var(--ed-accent); font-weight:630 }
   .ed-shell .ed-main .vs-verdicts [data-state=info] b { color:#956022 }
   .ed-shell .ed-main .vs-verdicts :is([data-state=failed],[data-state=issue]) b { color:var(--ed-bad) }
-  .ed-main .vs-observed { padding:9px 5px 0; display:grid; gap:5px; color:#415d56 }
+  .ed-main .vs-observed { padding:9px 5px 0; display:grid; gap:5px; color:var(--vd-muted) }
   .ed-main .vs-observed b { font-weight:590 }
   .ed-main .vs-refs { font-size:12px; flex-wrap:wrap; gap:4px }
-  .ed-shell .ed-main .vs-refs button { padding:2px 6px; font-family:var(--ed-mono); background:#eff4f1; color:var(--ed-green) }
-  .ed-shell .ed-main .vs-refs button:hover { background:#d8ece3 }
-  .ed-shell .ed-main .vs-step { display:grid; gap:3px; margin:0 20px 8px; padding-top:10px; color:#c5d5d0; border-top:1px solid #ffffff21; font-size:12px }
+  .ed-shell .ed-main .vs-refs button { padding:2px 6px; font-family:var(--ed-mono); background:var(--vd-wash); color:var(--ed-accent) }
+  .ed-shell .ed-main .vs-refs button:hover { background:var(--ed-pick) }
+  .ed-shell .ed-main .vs-step { display:grid; gap:3px; margin:0 20px 8px; padding-top:10px; color:var(--vd-line); border-top:1px solid #ffffff21; font-size:12px }
   .ed-shell .ed-main .vs-step b { font-weight:600 }
   .ed-shell .ed-main .vs-live .ed-subhead { margin:11px 0 6px }
   .ed-shell .ed-main .vr-replay .ed-output { min-height:166px; margin-top:10px }
@@ -198,11 +198,11 @@ export const sceneStyle = `
   .ed-shell .ed-main .vr-content .vs-live .vt-flow .vt-track { height:21px }
   .ed-shell .ed-main .vr-content .vs-live .vt-flow .vt-bar { max-height:16px; line-height:16px }
   .ed-shell .ed-main .vs-verdicts { padding-block:0 }
-  .ed-shell .ed-main button.vs-more { color:var(--ed-green); font-size:12px; grid-column:1 / -1; padding-block:3px }
+  .ed-shell .ed-main button.vs-more { color:var(--ed-accent); font-size:12px; grid-column:1 / -1; padding-block:3px }
   .ed-shell .ed-main .vr-archive .vr-tools { margin:10px 0 }
   .ed-shell .ed-main .vs-observed { padding-top:4px }
-  .ed-shell .ed-main .vs-observed > b { font-size:12px; color:#6e817e }
-  .ed-shell .ed-main .ed-actions button.vs-replay-at { color:var(--ed-green); font-size:12px; white-space:nowrap }
+  .ed-shell .ed-main .vs-observed > b { font-size:12px; color:var(--vd-muted) }
+  .ed-shell .ed-main .ed-actions button.vs-replay-at { color:var(--ed-accent); font-size:12px; white-space:nowrap }
   @media (max-height:795px) {
     @container ed (min-width:920px) {
       .ed-shell .ed-main .ed-inner:has(.vr-workspace):has(.ed-tasks):not(:has(>.ed-warn)) {

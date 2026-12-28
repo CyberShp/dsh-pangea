@@ -1,0 +1,166 @@
+/* Repository browser. Native dialog places the chooser above the shell, including the navigation rail. */
+.pangea-ui .scope-dialog {
+  --inset: clamp(18px, 2.25vw, 32px);
+  box-sizing: border-box; position: fixed; inset: 0; margin: auto;
+  width: min(1152px,calc(100vw - 64px)); height: min(724px,calc(100dvh - 74px));
+  max-height: none; max-width: none; padding: 0; border: 1px solid #17233c14;
+  border-radius: 19px; color: var(--text); background: #fff;
+  box-shadow: var(--pangea-dialog-shadow);
+  overflow: hidden; text-align: left; color-scheme: light; outline: none;
+}
+.pangea-ui .scope-dialog[open] { display: flex; flex-direction: column }
+.scope-dialog::backdrop { background: var(--pangea-veil); backdrop-filter: blur(3px) }
+.scope-dialog > header, .scope-dialog > footer, .scope-browser-bar, .scope-actions, .scope-pager, .scope-summary,
+.scope-selected li, .scope-dialog .scope-enter, .scope-file, .scope-search, .scope-crumbs, .scope-crumbs span, .scope-crumbs button {
+  display: flex; align-items: center; gap: 12px; min-width: 0;
+}
+.scope-dialog > header, .scope-dialog > footer { flex: none; padding: 20px var(--inset) }
+.scope-dialog > header { align-items: flex-start; border-bottom: 1px solid var(--line); gap: 16px }
+.scope-dialog > header > svg.lucide { color: var(--blue); width: 34px; height: 34px; fill: #007aff0d; margin-top: 1px }
+.pangea-ui .scope-dialog h2 { margin: 0; font-size: clamp(21px,1.75vw,27px); font-weight: 650; line-height: 1.35 }
+.pangea-ui .scope-dialog header p { font-size: clamp(14px,1.15vw,17px); color: var(--muted); margin: 5px 0 0 }
+.scope-dialog > header > button { margin-left: auto }
+.scope-dialog > footer { border-top: 1px solid var(--line); justify-content: flex-end; padding-block: 16px }
+.scope-dialog > footer span { display: flex; align-items: center; gap: 7px; margin-right: auto; color: var(--muted); font-size: clamp(14px,1.15vw,17px) }
+.pangea-ui .scope-dialog > footer .btn { padding: 8px 22px; min-height: clamp(38px,4.7vh,47px); font-size: clamp(14px,1.2vw,18px); font-weight: 550 }
+.pangea-ui .scope-dialog :where(button:not(.btn, .link)) { color: inherit; border: 0; background: none; padding: 0; font: inherit }
+.scope-dialog button:disabled { opacity: .48; cursor: default }
+.pangea-ui .scope-dialog .scope-icon {
+  flex: 0 0 32px; width: 32px; height: 32px; color: #364461; border-radius: 8px; display: grid; place-items: center;
+}
+.pangea-ui .scope-icon svg.lucide { width: 20px; height: 20px }
+.pangea-ui .scope-dialog .scope-icon:hover:enabled, .scope-crumbs button:hover { color: var(--blue); background-color: var(--soft) }
+.scope-panes { flex: 1; display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(260px, 1fr); min-height: 0 }
+.scope-selected, .scope-browser { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; padding-inline: calc(var(--inset) - 9px) }
+.scope-selected { background: #f5f7fc; border-left: 1px solid var(--line) }
+.scope-browser-bar { flex: none; gap: 9px; min-height: clamp(60px,8vh,80px); border-bottom: 1px solid var(--line); padding: 8px 6px }
+.scope-browser-bar > .link { margin-left: auto; font-size: clamp(14px,1.15vw,17px); font-weight: 520 }
+.scope-crumbs { flex: 1; gap: 1px; overflow: auto; scrollbar-width: thin; font-size: clamp(14px,1.15vw,17px); font-weight: 520; white-space: nowrap }
+.scope-crumbs > * { flex: none }
+.scope-crumbs span { gap: 1px }
+.scope-crumbs span > svg.lucide { width: 13px; color: var(--muted) }
+.scope-crumbs button { gap: 6px; border-radius: 5px; padding: 4px 6px !important }
+.scope-crumbs [aria-current] { font-weight: 630; color: var(--text) }
+.pangea-ui .scope-dialog .scope-search {
+  flex: 0 1 216px; min-width: 134px; margin-left: auto; background: #eaeef5; color: #59677f; gap: 8px; border-radius: 9px; padding: 0 11px;
+}
+.pangea-ui .scope-dialog .scope-search input {
+  flex: 1; color: var(--text); appearance: auto; padding: 0; height: 36px; min-width: 0; width: 0; border: 0;
+  background: transparent; box-shadow: none; font-size: clamp(14px,1.15vw,17px); outline: none;
+}
+.scope-search:focus-within { box-shadow: 0 0 0 2px var(--pangea-blue) }
+.scope-search input::placeholder { color: #53607a }
+.pangea-ui .scope-selected ul, .pangea-ui .scope-entries {
+  flex: 1; min-height: 0; padding: 0; margin: 0; list-style: none; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+}
+.scope-dialog .pangea-scope-tree-row { display: flex; align-items: center; gap: 16px; min-height: clamp(48px,5.55vh,57px); padding: 0 10px; border-bottom: 1px solid #182f5814 }
+.scope-dialog .pangea-scope-tree-row:has(button:enabled):hover { background: #f4f7fb; border-radius: 8px }
+.scope-dialog .pangea-scope-tree-row[data-picked=true] { background: #e5efff; color: #063e9f; border-radius: 8px; border-color: transparent; font-weight: 600 }
+.scope-dialog .pangea-scope-tree-row[data-picked=true]:hover { background: #dceaff }
+.pangea-ui .pangea-scope-tree-row input[type=checkbox] { flex: none; height: 18px; width: 18px; margin: 0; accent-color: var(--pangea-blue); cursor: pointer }
+.pangea-ui .scope-dialog .scope-enter, .scope-dialog .scope-file {
+  flex: 1; gap: 15px; padding: 10px 0; min-height: clamp(47px,5.5vh,56px); text-align: left; font-size: clamp(15px,1.25vw,19px); line-height: 1.45;
+}
+.scope-file { color: #66738b; margin-left: 34px }
+.scope-enter .scope-name, .scope-file .scope-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; flex: 1 }
+.scope-enter svg { margin-left: auto; color: #69758a; flex: none }
+.pangea-ui .scope-file svg.lucide { height: 22px; width: 26px; color: #7c879b }
+.scope-folder { position: relative; display: inline-block; width: 31px; height: 21px; flex: none; border-radius: 3px; background: #3296ff; box-shadow: 0 1px 2px #1a61ac22 }
+.scope-folder::before, .scope-folder::after { content: ""; position: absolute; left: 0 }
+.scope-folder::before { top: -3px; width: 45%; height: 6px; border-radius: 3px 5px 0 0; background: inherit }
+.scope-folder::after { inset: 2px 0 0; border-radius: 3px; background: linear-gradient(#6ec1ff,#2389ff); box-shadow: inset 0 1px 0 #ffffff66 }
+.scope-selected .scope-browser-bar strong { font-size: clamp(16px,1.45vw,22px); font-weight: 640 }
+.scope-selected li { gap: 15px; padding: 15px 6px; border-bottom: 1px solid var(--line); color: #17223b }
+.scope-selected li > div { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.scope-selected li strong { display: block; font-size: clamp(15px,1.25vw,19px); font-weight: 620 }
+.scope-selected li code, .scope-summary code { font: clamp(13px,1vw,16px)/1.5 ui-monospace,SFMono-Regular,Consolas,monospace; color: #515f76; overflow-wrap: anywhere }
+.scope-placeholder, .scope-empty { padding: 26px 10px; color: var(--muted); font-size: clamp(14px,1.15vw,17px); overflow-wrap: anywhere }
+.scope-placeholder { position: absolute; inset: 38% 12px auto; max-height: 58%; overflow: auto; text-align: center }
+.scope-placeholder .btn { margin: 10px auto; display: block }
+.scope-pager { padding: 8px 0; justify-content: space-between; font-size: 13px; color: var(--muted) }
+.scope-switch { display: none }
+.pangea-scope-picker { min-width: 0 }
+.scope-summary { padding-block: 6px 12px; gap: 20px }
+.scope-summary .scope-folder { width: 46px; height: 32px; background: #a9d1ff; margin-left: 4px }
+.scope-summary .scope-folder::after { background: linear-gradient(#c2e2ff,#76b5ff); inset: 5px 0 0; box-shadow: 0 -3px 0 -1px white }
+.scope-summary-text { flex: 1; min-width: 0; color: var(--muted); font-size: clamp(14px,1.15vw,17px) }
+.scope-summary-text > div, .scope-summary-text > div span { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 18px }
+.scope-summary-text > div span { gap: 6px; color: #48566b }
+.scope-summary-text > div span svg { color: var(--pangea-success) }
+.scope-summary-text strong { color: var(--text); font-weight: 610; font-size: clamp(15px,1.25vw,19px) }
+.scope-summary-text code { display: block; margin-top: 5px; overflow: hidden; text-overflow: ellipsis; white-space: pre }
+.scope-summary-text p { margin: 5px 0 0 }
+.scope-actions { gap: 20px }
+.scope-actions .link { font-weight: 550; font-size: clamp(14px,1.2vw,18px) }
+.pangea-scope-path-list { list-style: none; max-height: 238px; overflow: auto; margin: 10px 0; padding: 0; border: 1px solid var(--line); border-radius: 10px }
+.pangea-scope-path-list li { padding: 7px 12px; overflow-wrap: anywhere; font-size: 13px }
+.pangea-scope-path-list li:nth-child(odd) { background: #f6f8fa }
+.pangea-scope-picker .notice { margin-top: 6px }
+@media (max-width: 940px) {
+  .pangea-ui .scope-dialog { width: calc(100vw - 36px); height: calc(100dvh - 40px) }
+  .scope-browser .scope-browser-bar { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 5px }
+  .pangea-ui .scope-dialog .scope-search { width: 100%; grid-column: 1 / -1 }
+}
+@media (max-width: 720px) {
+  .scope-panes { grid-template-columns: minmax(0,1fr) }
+  .scope-panes[data-show-selected=true] .scope-browser, .scope-panes[data-show-selected=false] .scope-selected { display: none }
+  .scope-switch { display: flex; padding: 3px; margin: 9px 12px 0; border-radius: 9px; background: var(--soft) }
+  .scope-switch button { flex: 1; border-radius: 7px; min-height: 32px }
+  .scope-switch button[aria-pressed=true] { background: white; box-shadow: var(--pangea-card-shadow); color: var(--blue) }
+  .pangea-ui .scope-dialog { width: calc(100vw - 16px); height: calc(100dvh - 16px); --inset: 14px }
+  .scope-dialog > footer span { display: none }
+  .scope-dialog > header, .scope-dialog > footer { padding-block: 12px }
+}
+@media (max-height: 530px) {
+  .pangea-ui .scope-dialog { height: calc(100dvh - 16px) }
+  .scope-dialog > header, .scope-dialog > footer { padding-block: 8px }
+  .scope-dialog > header p { display: none }
+  .scope-browser-bar { min-height: 46px; padding-block: 4px }
+}
+
+.pangea-ui .scope-actions .btn { font-size: clamp(14px,1.2vw,18px); padding-inline: 18px; min-height: clamp(38px,4.7vh,46px) }
+.pangea-ui .scope-crumbs > button { max-width: min(32vw,210px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.scope-dialog .scope-crumbs button svg, .scope-dialog .scope-crumbs button span { flex: none }
+.pangea-ui .scope-crumbs svg.lucide, .pangea-ui .scope-dialog .scope-enter svg.lucide { width: 19px; height: 19px; stroke-width: 1.8 }
+.scope-dialog .scope-selected .studio-count { font-size: 16px; background: #e2e9f4; font-weight: 550 }
+.pangea-ui .scope-selected { background: linear-gradient(165deg,#f7f9fe,#edf2fc) }
+@media (max-height: 760px) {
+  .pangea-ui .scope-dialog > :is(header,footer) { padding-block: 12px }
+  .scope-dialog .pangea-scope-tree-row { min-height: 45px }
+  .pangea-ui .scope-dialog :is(.scope-enter,.scope-file) { min-height: 44px; padding-block: 7px }
+}
+
+
+/* Source and asset selection deliberately share one dialog, including its keyboard layout. */
+.library-dialog .scope-browser-bar .scope-search { flex: 1 1 205px; margin: 0 }
+.pangea-ui .library-dialog select {
+  flex: 0 1 138px; min-width: 0; height: 38px; min-height: 38px; padding: 0 8px;
+  border-color: var(--pangea-control-border); color: var(--text); background-color: #fff; font-size: 14px;
+}
+.library-item {
+  display: flex; align-items: center; gap: 14px; padding: 13px 10px;
+  cursor: pointer; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 14px;
+}
+.library-item:hover { background: #f7faff; border-radius: 9px }
+.library-item:has(:checked) { background: #e6efff; border-radius: 9px; border-bottom-color: transparent }
+.library-item:has(:disabled) { opacity: .62; cursor: default }
+.library-item > div { min-width: 0; flex: 1 }
+.library-item strong, .library-dialog .scope-selected li strong { font-size: 16px; font-weight: 570; color: var(--text); overflow-wrap: anywhere }
+.library-dialog small { display: block; margin-top: 4px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere }
+.pangea-ui .library-item input[type=checkbox] { width: 18px; height: 18px; flex: none }
+.pangea-ui .studio-doc svg.lucide { width: 20px; height: 20px }
+.studio-doc[data-type=design] { color: #e45f38; background: #fff0e9 }
+.studio-doc[data-type=historical_defect] { color: #a33b39; background: var(--red-soft) }
+.library-dialog .scope-placeholder strong { display: block; margin: 8px 0; font-size: 18px; color: var(--text) }
+.library-dialog .scope-placeholder svg.lucide { width: 34px; height: 34px; color: var(--blue) }
+@media (max-width: 940px) {
+  .library-dialog .scope-browser .scope-browser-bar { grid-template-columns: 1fr 1fr }
+  .library-item { gap: 8px }
+  .library-item > span:nth-last-child(2) { display: none }
+}
+@media (max-width: 720px) {
+  .library-dialog .scope-panes { grid-template-rows: minmax(0,1fr) minmax(100px,.55fr) }
+  .library-dialog .scope-selected { border: 0; border-top: 1px solid var(--line) }
+  .library-dialog .scope-selected .scope-browser-bar { min-height: 0 }
+  .library-dialog .scope-selected li { padding-block: 8px }
+}

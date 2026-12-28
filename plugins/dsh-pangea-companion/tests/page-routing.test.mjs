@@ -188,7 +188,7 @@ test('analysis import success returns to tasks or the exact originating draft an
   h.bank('analysis').states[panelSlot.createForm].target = '保留分析目标'
   Object.assign(h.bank('analysis').states[panelSlot.createForm], { repository: 'repo', source_scope_text: 'old-src', scope_preview_id: 'old', expected_scope_revision: 'old' })
   h.bank('analysis').states[panelSlot.scopePreview] = { preview_id: 'old' }
-  h.click('analysis', '添加')
+  h.click('analysis', '添加源码仓库')
   await h.importRepository('analysis')
   assert.deepEqual(clone(h.bank('analysis').states[16]), { type: 'create', createStep: 1, createView: 'inputs' })
   assert.equal(h.bank('analysis').states[panelSlot.createForm].repository, 'imported')
@@ -205,7 +205,7 @@ test('late task bootstrap and changing task Run do not take over create or repos
     h.pangea.requestRunCreation({ cwd: '/workspace' }); h.render('analysis')
     h.refresh('analysis', { selected_task_id: task.task_id, tasks: { items: [{ ...task, run_id: 'run-2' }] } })
     assert.equal(h.bank('analysis').states[16].type, 'create')
-    h.click('analysis', '添加')
+    h.click('analysis', '添加源码仓库')
     h.refresh('analysis', { selected_task_id: task.task_id, tasks: { items: [{ ...task, run_id: 'run-3' }] } })
     assert.equal(h.bank('analysis').states[16].type, 'repository-import')
   }

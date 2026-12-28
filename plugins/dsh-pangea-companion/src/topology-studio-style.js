@@ -1,12 +1,12 @@
 export const studioCss = `
-.mt-work .ts-page { display:flex; flex:1; min-height:0; flex-direction:column; font-size:13px; background:#f5f8fa; color:#1b3040 }
+.mt-work .ts-page { display:flex; flex:1; min-height:0; flex-direction:column; font-size:13px; background:var(--pangea-canvas,#f2f4f9); color:var(--pangea-ink,#101725) }
 .mt-work .ts-scroll { container:ts-space / size; min-height:130px; overflow:auto; scrollbar-width:thin; flex:1; overscroll-behavior:contain }
 .mt-work .ts-canvas { min-height:100%; display:flex; flex-direction:column }
 .mt-work .ts-canvas>* { flex:1 0 auto }
 .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-row,.mt-work .ts-counts,.mt-work .ts-search,.mt-work .ts-seg { display:flex; align-items:center; gap:9px; flex-wrap:wrap }
 .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-search { justify-content:space-between; padding:14px 20px }
 .mt-work .ts-head { background:white; border-bottom:1px solid var(--edge); flex:none }
-.mt-work .ts-head select { text-overflow:ellipsis; max-width:min(65cqw,400px); background:transparent; color:#172c3d; border:0; padding:0 12px 0 0; font-size:17px; height:auto; font-weight:650; cursor:pointer }
+.mt-work .ts-head select { text-overflow:ellipsis; max-width:min(65cqw,400px); background:transparent; color:var(--pangea-ink,#101725); border:0; padding:0 12px 0 0; font-size:17px; height:auto; font-weight:650; cursor:pointer }
 .mt-work .ts-head small { display:block; margin-top:4px }
 .mt-work .ts-tools { padding-block:10px }
 .mt-work .ts-seg { background:white; border:1px solid var(--edge); border-radius:9px; padding:3px; gap:3px }
@@ -14,7 +14,7 @@ export const studioCss = `
 .mt-work .ts-ghost.ts-danger { color:#a44030 }
 .mt-work .ts-ghost.ts-danger:hover:enabled { color:#962e24; background:#fdf0ef }
 .mt-work .ts-seg button>span { display:flex }
-.mt-work .ts-seg [aria-pressed=true] { color:#04695f; background:#e6f5f1; font-weight:650 }
+.mt-work .ts-seg [aria-pressed=true] { color:var(--pangea-link,#075fd4); background:var(--pangea-blue-soft,#e9f2ff); font-weight:650 }
 .mt-work [data-tone=ok] { --tone:#167365 }
 .mt-work [data-tone=wait] { --tone:#5365a0 }
 .mt-work [data-tone=down] { --tone:#c43446 }
@@ -28,14 +28,14 @@ export const studioCss = `
 .mt-work .ts-row>span.ts-fill { color:#4a6274; font-size:12px }
 .mt-work .ts-route,.mt-work .ts-slots { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); margin:10px 0; gap:9px }
 .mt-work .ts-slots { grid-template-columns:repeat(auto-fill,minmax(min(100%,244px),1fr)) }
-.mt-work .ts-end,.mt-work .ts-slots>div { background:#f5f8fa; border:1px solid #e8edf1; border-radius:9px; padding:9px 12px; overflow-wrap:anywhere }
+.mt-work .ts-end,.mt-work .ts-slots>div { background:var(--pangea-canvas,#f2f4f9); border:1px solid #e8edf1; border-radius:9px; padding:9px 12px; overflow-wrap:anywhere }
 .mt-work .ts-end:nth-child(3) { color:#9d4e0c; border-color:#eed7bc; background:#fff9f1 }
 .mt-work .ts-endpoint { display:flex; align-items:center; gap:6px; margin-block:3px }
 .mt-work .ts-led { display:inline-block; flex:none; width:7px; height:7px; border-radius:50%; border:1px solid #7d8e9b }
 .mt-work .ts-led[data-link=up] { background:#0e9d70; border-color:#0e9d70; box-shadow:0 0 0 2px #24b5881c }
 .mt-work .ts-led[data-link=down] { background:#c53b45; border-color:#c53b45 }
 .mt-work .ts-slots [data-bank=false] { grid-column:1/-1 }
-.mt-work .ts-slots [data-empty=true] { background:repeating-linear-gradient(-45deg,transparent,transparent 4px,#f5f8fa 4px,#f5f8fa 6px); border:1px dashed var(--edge); display:grid; place-items:center; color:var(--sub) }
+.mt-work .ts-slots [data-empty=true] { background:repeating-linear-gradient(-45deg,transparent,transparent 4px,var(--pangea-canvas,#f2f4f9) 4px,var(--pangea-canvas,#f2f4f9) 6px); border:1px dashed var(--edge); display:grid; place-items:center; color:var(--sub) }
 .mt-work .ts-ports { display:grid; grid-template-columns:repeat(auto-fit,minmax(46px,1fr)); gap:5px; margin-top:7px }
 .mt-work [data-bank=false] .ts-ports { grid-template-columns:repeat(auto-fill,minmax(94px,1fr)) }
 .mt-work .ts-ports button { padding:5px 1px; display:grid; gap:3px; min-width:0; justify-items:center; align-content:start; font-size:12px; overflow-wrap:anywhere }
@@ -45,8 +45,8 @@ export const studioCss = `
 .mt-work .ts-ports .ts-led[data-link=up] { background:#58edab }
 .mt-work .ts-ports .ts-led[data-link=down] { background:#acbac4; border:0; width:7px; height:2px; border-radius:1px }
 .mt-work .ts-ports [data-mark=recorded] { border-color:#c66518; background:#fff6ec; opacity:1 }
-.mt-work .ts-ports :is([data-mark=seen],[data-mark=located]),.mt-work .ts-ports [aria-pressed=true] { border-color:#087d75; background:var(--pale); opacity:1 }
-.mt-work .ts-ports [aria-pressed=true] { box-shadow:inset 0 0 0 1px #087d75 }
+.mt-work .ts-ports :is([data-mark=seen],[data-mark=located]),.mt-work .ts-ports [aria-pressed=true] { border-color:var(--pangea-blue,#0868ee); background:var(--pale); opacity:1 }
+.mt-work .ts-ports [aria-pressed=true] { box-shadow:inset 0 0 0 1px var(--pangea-blue,#0868ee) }
 .mt-work .ts-search { padding-block:5px 12px }
 .mt-work .ts-search input { min-width:0; flex:1; max-width:430px; border:1px solid var(--edge); background:white; color:#193246; border-radius:8px; padding:8px 12px }
 .mt-work .ts-list,.mt-work .ts-change { margin:0 20px 14px; background:white; border:1px solid var(--edge); border-radius:10px; overflow:hidden }

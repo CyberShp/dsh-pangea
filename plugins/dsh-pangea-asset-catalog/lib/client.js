@@ -388,16 +388,16 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
         fontFamily: 'var(--pangea-font, "Segoe UI", "Microsoft YaHei UI", sans-serif)', scrollbarWidth: 'thin',
         fontSize: 14,
       },
-      header: { position: 'sticky', top: 0, zIndex: 3, padding: '20px 24px 0', background: '#fbfbfd', borderBottom: '1px solid var(--asset-line)' },
-      content: { padding: '20px 24px 24px' },
+      header: { position: 'sticky', top: 0, zIndex: 3, padding: 'clamp(20px,3.3vh,34px) var(--asset-gutter) 0', background: 'var(--asset-base)' },
+      content: { padding: '12px var(--asset-gutter) 28px' },
       row: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
       wrap: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
       title: { fontSize: 24, fontWeight: 600, margin: 0, lineHeight: '32px' }, itemTitle: { fontSize: 16, fontWeight: 680, overflowWrap: 'anywhere', lineHeight: 1.5 },
       meta: { color: 'var(--dsw-alias-label-secondary, #69717d)', fontSize: 14, lineHeight: 1.5, marginTop: 5, overflowWrap: 'anywhere' },
-      card: { border: '1px solid var(--dsw-alias-border-l2, #e6e8ec)', borderRadius: 16, padding: 20, marginBottom: 16, background: 'var(--dsw-alias-bg-layer-1, #fff)', boxShadow: '0 1px 2px rgba(23, 33, 46, 0.04)' },
+      card: { border: '1px solid var(--dsw-alias-border-l2, #e6e8ec)', borderRadius: 16, padding: 22, marginBottom: 18, background: 'var(--asset-paper)', boxShadow: 'var(--asset-card)' },
       notice: { borderColor: '#c1dcfa' },
       error: { borderColor: 'var(--dsw-alias-state-error-secondary, #e66767)', color: 'var(--dsw-alias-state-error-primary, #e66767)' },
-      button: { border: '1px solid var(--dsw-alias-border-l2, #d8dde3)', background: 'var(--dsw-alias-bg-layer-1, #fff)', color: 'inherit', borderRadius: 10, padding: '6px 13px', minHeight: 33, cursor: 'pointer', fontSize: 14, fontFamily: 'inherit', lineHeight: 1.4 },
+      button: { border: '1px solid var(--dsw-alias-border-l2, #d8dde3)', background: 'var(--dsw-alias-bg-layer-1, #fff)', color: 'inherit', borderRadius: 10, padding: '6px 13px', minHeight: 36, cursor: 'pointer', fontSize: 14, fontFamily: 'inherit', lineHeight: 1.4 },
       primary: { background: 'var(--pangea-blue, #0079f8)', borderColor: 'var(--pangea-blue, #0079f8)', color: '#fff', fontWeight: 650 },
       active: { background: '#e7f2ff', borderColor: '#c3ddfa', color: 'var(--pangea-blue, #0079f8)', fontWeight: 600 },
       input: { boxSizing: 'border-box', maxWidth: '100%', minHeight: 38, border: '1px solid var(--dsw-alias-border-l2, #d8dde3)', borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1, #fff)', color: 'inherit', padding: '8px 12px', fontSize: 14, fontFamily: 'inherit' },
@@ -521,6 +521,28 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
       const [editingAssetId, setEditingAssetId] = React.useState('')
       const editDialogRef = React.useRef(null)
       const editReturnFocus = React.useRef(null)
+      const [archiveTarget, setArchiveTarget] = React.useState(null)
+      const archiveDialog = React.useRef(null)
+      React.useEffect(() => {
+        if (!archiveTarget) return
+        if (!currentView(archiveTarget.view) || visible === false) { setArchiveTarget(null); return }
+        const dialog = archiveDialog.current
+        if (!dialog?.open) dialog?.showModal?.()
+        return () => dialog?.close?.()
+      }, [archiveTarget, visible, cwd])
+      function requestArchive(asset) {
+        if (state?.features?.restore === false) {
+          setArchiveTarget({ asset, view: navigation.current })
+          return
+        }
+        void act('archive', { asset_id: asset.asset_id })
+      }
+      function closeArchive(confirmed = false) {
+        const target = archiveTarget
+        archiveDialog.current?.close?.()
+        setArchiveTarget(null)
+        if (confirmed && target && currentView(target.view) && !busy) void act('archive', { asset_id: target.asset.asset_id })
+      }
       const [editTitle, setEditTitle] = React.useState('')
       const [editType, setEditType] = React.useState('')
       const [editRepositories, setEditRepositories] = React.useState('')
@@ -1283,6 +1305,9 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
       function closeImport() {
         selectAsset(null); setImportOpen(false); setEditingAssetId(''); setError(''); setNotice('')
       }
+      const materialIcon = (chart = false) => ctx?.pangea?.ui?.MaterialIllustration
+        ? h(ctx.pangea.ui.MaterialIllustration, { chart })
+        : h('span', { className: 'pangea-asset-empty-icon', 'aria-hidden': true }, emptyIcon())
       const designedDetail = activeAsset && ['design', 'requirement', 'reference', 'test_case_example', 'coverage'].includes(activeAsset.asset_type)
       const detailHeaderActions = designedDetail && activeAsset.asset_type === 'design' && activeAsset.status === 'available' && !activeAsset.result_stale && (!activeAsset.extraction_job || activeAsset.extraction_job.status === 'completed')
       const showAssistant = importOpen || Boolean(activeAsset && !designedDetail && !b08Mode)
@@ -1532,8 +1557,10 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
         }
         if (section === 'archived') {
           const archivedAssets = assets.filter(item => item.status === 'archived')
+          const canRestore = state?.features?.restore !== false
+          const readOnlyNotice = '可查看已保存的资料。当前版本不支持恢复，无法用于新分析。'
           if (!asset) return h(React.Fragment, null,
-            intro('保留材料，整理当前资产库', '归档资料仍可查阅，恢复后按原有处理状态重新进入资产库。', badge(`${pagination.total} 个已归档`)),
+            intro('已归档资料', canRestore ? '归档资料仍可查阅，恢复后按原有处理状态重新进入资产库。' : readOnlyNotice, badge(`${pagination.total} 个已归档`)),
             h('div', { className: 'pangea-b08-archive-toolbar' }, h('form', { onSubmit: event => { event.preventDefault(); setPage(1); setQuery(queryDraft.trim()) } }, h('input', { type: 'search', 'aria-label': '搜索已归档资产', placeholder: '搜索归档资料…', value: queryDraft, onChange: event => setQueryDraft(event.target.value) })), h('span', null, '按最近更新时间排列')),
             archivedAssets.length ? h('div', { className: 'pangea-b08-archive-table' }, h('table', { 'aria-label': '已归档资产' },
               h('thead', null, h('tr', null, ['资产与原始材料', '类型', '归档前状态', '当前修订', '操作'].map(label => h('th', { key: label, scope: 'col' }, label)))),
@@ -1549,13 +1576,16 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
                       h('div', { className: 'pangea-asset-filepath' }, `${item.source_name || '未提供文件名'} · ${(item.repository_ids ?? []).join('、') || '未限定仓库'}`),
                       h('div', { className: 'pangea-b08-archive-meta' }, `${typeLabel} · 归档前：${previous} · r${item.revision ?? 1}`)))),
                   h('td', null, typeLabel), h('td', null, previous), h('td', null, `r${item.revision ?? 1}`),
-                  h('td', null, h('button', { type: 'button', style: styles.button, onClick: open }, '查看与恢复')))
+                  h('td', null, h('button', { type: 'button', style: styles.button, onClick: open }, canRestore ? '查看与恢复' : '查看资料')))
               })))) : h('p', { role: 'status' }, query ? '没有符合条件的归档资料。' : '没有已归档资产。'),
             h('p', { className: 'pangea-b08-note' }, '原始材料、已保存内容与引用关系随资产保留。'))
           return h(React.Fragment, null,
             h('div', { className: 'pangea-b08-detail-top' }, h('div', null, h('div', { className: 'pangea-b08-badges' }, badge(TYPES.find(([value]) => value === asset.asset_type)?.[1] ?? asset.asset_type), badge('已归档'), h('span', null, `r${asset.revision ?? 1}`)), h('h2', null, asset.title), h('p', null, `${asset.source_name || '未提供文件名'} · ${(asset.repository_ids ?? []).join('、') || '未限定仓库'}`))),
-            h('div', { className: 'pangea-asset-detail-callout is-blue' }, h('div', null, h('strong', null, '这份资料已归档'), h('p', null, '恢复后会重新出现在资产库，可按原有状态继续使用。')), h('button', { type: 'button', disabled: busy || state?.features?.restore === false, title: state?.features?.restore === false ? '当前分析引擎尚未提供恢复操作' : undefined, className: 'pangea-b08-primary', onClick: () => { void act('restore', { asset_id: asset.asset_id }) } }, '恢复资产')),
-            state?.features?.restore === false ? h('p', { role: 'status' }, '当前分析引擎尚未提供恢复操作。') : null,
+            h('div', { className: 'pangea-asset-detail-callout is-blue' },
+              h('div', null, h('strong', null, '这份资料已归档'),
+                h('p', null, canRestore ? '恢复后会重新出现在资产库，可按原有状态继续使用。' : readOnlyNotice)),
+              canRestore && h('button', { type: 'button', disabled: busy, className: 'pangea-b08-primary',
+                onClick: () => { void act('restore', { asset_id: asset.asset_id }) } }, '恢复资产')),
             h('div', { className: 'pangea-asset-detail-grid' }, h('div', { className: 'pangea-asset-detail-panel' }, h('div', { className: 'pangea-b08-row-top' }, h('h3', null, '归档前保存的内容'), badge(`${structuredItems(detail?.result).length} 条内容`)), detail?.result ? detailItems(detail.result) : h('p', null, '尚无保存的内容。')),
               h('aside', { className: 'pangea-asset-detail-side' }, h('section', { className: 'pangea-asset-detail-panel' }, h('h3', null, '保留的资料关系'), detailPairs([['原始材料', asset.source_name || '未提供'], ['当前修订', `r${asset.revision ?? 1}`], ['归档前状态', STATUS[asset.previous_status] ?? asset.previous_status ?? '未提供'], ['关联仓库', (asset.repository_ids ?? []).join('、') || '未设置'], ['模块', (asset.module_tags ?? []).join('、') || '未设置']])))))
         }
@@ -2021,11 +2051,23 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
           h('div', { className: 'pangea-b08-method-grid' }, methodologies.map(item => h('article', { key: item.methodology_id, className: 'pangea-b08-method-card' }, h('div', { className: 'pangea-b08-row-top' }, h('span', { className: 'pangea-asset-filemark' }, '☷'), badge(METHODOLOGY_STATUS[item.status] ?? item.status, item.status === 'enabled' ? 'good' : item.status === 'candidate' ? 'warn' : '')), h('h3', null, item.title), h('p', null, item.summary ?? item.description ?? '核对适用条件、检查项与来源。'), h('hr'), h('p', null, `${(item.source_item_ids ?? []).length} 个来源条目 · ${(item.checks ?? []).length} 项检查`), h('div', { style: styles.wrap }, h('button', { type: 'button', style: styles.button, onClick: () => { void toggleMethodology(item.methodology_id) } }, '查看详情'), h('button', { type: 'button', disabled: busy, className: item.status === 'candidate' ? 'pangea-b08-primary' : '', style: item.status === 'candidate' ? undefined : styles.button, onClick: () => { void act(item.status === 'enabled' ? 'disable_methodology' : 'enable_methodology', { methodology_id: item.methodology_id }) } }, item.status === 'enabled' ? '停用' : '启用'))))),
           h('div', { className: 'pangea-asset-detail-callout is-blue' }, h('div', null, h('strong', null, '内容与启用状态分别确认'), h('p', null, '方法论内容更新后会回到待启用状态；已有分析保留其冻结版本。'))))
       }
+      const firstAsset = !waitingForAssets && !error && !assets.length && !hasAppliedFilters && section === 'library'
       return h('div', { className: 'pangea-asset-root', style: styles.root, role: 'region', 'aria-label': 'PANGEA 资产管理' },
         h('style', null, `
           ${assetContentStyles}
           .pangea-asset-root{container-type:inline-size;container-name:pangea-assets}
           .pangea-asset-root *{box-sizing:border-box}
+          .pangea-asset-root dialog.pangea-asset-archive {
+            position:fixed;inset:0;margin:auto;width:min(440px,calc(100vw - 40px));max-height:90vh;padding:24px;
+            color:var(--pangea-ink);background:white;border:1px solid var(--pangea-hairline);border-radius:20px;
+            overflow-wrap:anywhere;box-shadow:var(--pangea-dialog-shadow)
+          }
+          .pangea-asset-archive::backdrop{background:var(--pangea-veil,#172c537a);backdrop-filter:blur(4px)}
+          .pangea-asset-archive h2{font-size:20px;margin:0 0 16px}
+          .pangea-asset-archive p{font-size:14px;line-height:1.7;color:var(--pangea-muted);margin:8px 0 22px}
+          .pangea-asset-archive footer{display:flex;gap:10px;justify-content:flex-end}
+          .pangea-asset-root dialog.pangea-asset-archive .is-confirm{background:var(--pangea-red,#bf3139);color:#fff;border:0;border-radius:10px;font-size:14px;padding:6px 14px;min-height:36px}
+          .pangea-asset-root dialog.pangea-asset-archive .is-confirm:hover{background:#a5232b}
           .pangea-asset-layout{
             --asset-main-column:minmax(0,1800px);
             display:grid;grid-template-columns:var(--asset-main-column);justify-content:center;min-height:100%
@@ -2139,7 +2181,6 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
           .pangea-asset-import-card{padding:24px!important}
           .pangea-asset-import-intro{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
           .pangea-asset-import-intro p{margin:5px 0 0}
-          .pangea-asset-import-badge{flex:0 0 auto;border-radius:4px;padding:3px 8px;background:#f3f4f2;color:#70767d;font-size:12px;line-height:1.5}
           .pangea-asset-import-modes{display:flex;gap:8px;margin:16px 0;padding-bottom:0;border-bottom:0}
           .pangea-asset-import-modes button{display:inline-flex;align-items:center;gap:7px;min-height:34px;border:1px solid #dfe3dc;border-radius:6px;background:#fff;padding:6px 12px;color:#555f58;font:inherit;font-size:12px;cursor:pointer}
           .pangea-asset-import-modes button[aria-pressed=true]{border-color:#25292e;color:#fff;background:#25292e}
@@ -2279,18 +2320,18 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
           @container pangea-assets (max-width:600px){.pangea-asset-root .pangea-asset-header,.pangea-asset-root .pangea-asset-content,.pangea-asset-assistant{padding:16px!important}.pangea-asset-root .pangea-asset-fields,.pangea-asset-form-grid,.pangea-asset-import-fields{grid-template-columns:minmax(0,1fr)!important;gap:12px!important}.pangea-asset-fields dd{margin-bottom:12px!important}.pangea-asset-tabs{gap:18px}.pangea-asset-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.pangea-asset-list-head,.pangea-asset-list-row{grid-template-columns:28px minmax(140px,1fr) minmax(72px,.5fr)}.pangea-asset-list-head th:nth-child(3),.pangea-asset-list-row td:nth-child(3){display:none}.pangea-asset-filter-search{flex:1 1 160px;min-width:0}.pangea-asset-empty-steps{grid-template-columns:minmax(0,1fr)}.pangea-asset-import-intro{align-items:flex-start}.pangea-asset-import-modes{flex-wrap:wrap}.pangea-asset-import-footer{align-items:stretch}.pangea-asset-import-footer button{flex:1}}
           .pangea-asset-root{
             --asset-blue:var(--pangea-blue,#0079f8);--asset-line:var(--pangea-hairline,#151f3717);
-            --asset-card:0 0 0 1px #151f370e,0 1px 3px #19243b0a;
+            --asset-card:var(--pangea-card-shadow,0 1px 4px #19243b0f);--asset-gutter:var(--pangea-gutter,24px);
             --asset-paper:var(--pangea-surface,#fff);--asset-base:var(--pangea-canvas,#f3f4f7);
             --dsw-alias-bg-layer-1:var(--asset-paper);--dsw-alias-border-l2:#18263c1f;
-            --dsw-alias-label-secondary:#656c79;--dsw-alias-state-business-primary:var(--asset-blue);
+            --dsw-alias-label-secondary:var(--pangea-muted,#53617b);--dsw-alias-state-business-primary:var(--asset-blue);
           }
-          .pangea-asset-header .pangea-asset-tabs{display:flex;gap:2px;padding:3px;width:fit-content;max-width:100%;background:#eaeaf0;border-radius:11px;margin:14px 0 16px}
-          .pangea-asset-header .pangea-asset-tabs button{border:0;border-radius:8px;padding:4px 17px;min-height:29px;font-size:13px;color:#434955;line-height:1.6}
+          .pangea-asset-header .pangea-asset-tabs{display:flex;gap:2px;padding:3px;width:fit-content;max-width:100%;background:#e3e9f2;border-radius:11px;margin:16px 0 8px}
+          .pangea-asset-header .pangea-asset-tabs button{border:0;border-radius:8px;padding:5px 16px;min-height:32px;font-size:14px;color:#3e5068;line-height:1.6}
           .pangea-asset-header .pangea-asset-tabs button[aria-current=page]{background:#fff;color:#1d1d20;font-weight:560;box-shadow:0 1px 3px #13183329}
           .pangea-asset-root :is(.pangea-asset-list,.pangea-asset-skeletons,.pangea-asset-detail-panel,.pangea-asset-process-hero,.pangea-b08-review-row,.pangea-b08-review-item,.pangea-b08-archive-table,.pangea-b08-method-card,.pangea-asset-empty,.pangea-b08-empty,.pangea-asset-assistant,.pangea-asset-metrics){
             background:var(--asset-paper);border-radius:16px;border-color:transparent;box-shadow:var(--asset-card)
           }
-          .pangea-asset-layout.is-importing .pangea-asset-assistant{border-radius:16px;top:152px;max-height:calc(100vh - 174px);margin-top:20px}
+          .pangea-asset-layout.is-importing .pangea-asset-assistant{border-radius:16px;top:86px;max-height:calc(100vh - 120px);margin:12px var(--asset-gutter) 24px 0}
           .pangea-asset-layout.is-importing .pangea-asset-import-card{min-width:0}
           .pangea-asset-root .pangea-asset-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;padding:6px}
           .pangea-asset-root .pangea-asset-capability-counts{grid-template-columns:repeat(5,minmax(0,1fr));gap:0;padding:14px 0}
@@ -2316,7 +2357,7 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
           .pangea-asset-empty-steps .pangea-asset-empty-step{padding:3px 12px;border:0}
           .pangea-asset-empty-step+.pangea-asset-empty-step{border-left:1px solid var(--asset-line)}
           .pangea-asset-root .pangea-asset-filter-popover,.pangea-asset-root .pangea-asset-edit-dialog{padding:20px;border-radius:17px;border:1px solid var(--asset-line);background:#fff;box-shadow:0 12px 42px #10192f26}
-          .pangea-asset-root .pangea-asset-modal-scrim{background:#111d343b}
+          .pangea-asset-root .pangea-asset-modal-scrim{background:var(--pangea-veil,#18284480);backdrop-filter:blur(3px)}
           .pangea-asset-root .pangea-asset-edit-dialog{padding:24px;border-radius:21px}
           .pangea-asset-root .pangea-asset-edit-fields,.pangea-asset-root .pangea-asset-import-fields{padding:16px;background:#f4f5f8;border-radius:13px}
           .pangea-asset-root .pangea-asset-import-modes button[aria-pressed=true]{background:#e7f2ff;border-color:#b3d7ff;color:#0068d6}
@@ -2352,6 +2393,63 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
             .pangea-asset-designed-edit .pangea-asset-edit-fields{gap:6px;margin-top:10px;padding:10px}
             .pangea-asset-designed-edit .pangea-asset-edit-actions{position:sticky;bottom:-14px;margin:10px -14px -14px;padding:10px 14px;background:var(--asset-paper)}
           }
+          /* Keep imports focused on the file and its processing requirements. */
+          .pangea-asset-root {
+            & .pangea-asset-tabs {max-width:100%;overflow:auto;scrollbar-width:thin}
+            & .pangea-asset-tabs button[aria-current=page] {box-shadow:0 1px 4px #1428521a;color:var(--pangea-ink)}
+            & .pangea-asset-layout.is-importing {--asset-main-column:minmax(0,985px);column-gap:20px}
+            & .is-importing .pangea-asset-header {padding-bottom:10px!important}
+            & .pangea-asset-assistant {border-color:var(--asset-line);border-radius:16px;box-shadow:var(--asset-card)}
+            & .pangea-asset-empty.is-first-use {padding:clamp(42px,8vh,86px) 24px 25px}
+            & .pangea-asset-empty .studio-art {font-size:85px;margin-bottom:24px}
+            & .pangea-asset-empty.is-first-use .pangea-asset-empty-copy {max-width:35em;text-wrap:balance;color:var(--pangea-muted);font-size:15px}
+            & .pangea-asset-empty.is-first-use .pangea-asset-empty-steps {margin-top:clamp(30px,6.4vh,72px);padding:21px 24px;background:#f4f8fe}
+            & .pangea-asset-empty.is-first-use > button {min-height:41px!important;padding-inline:20px!important;font-weight:550!important}
+            & .pangea-asset-edit-dialog {box-shadow:var(--pangea-dialog-shadow)}
+            & .pangea-asset-import-intro h2 {margin:0;font-size:21px;font-weight:620}
+            & .pangea-asset-import-intro {border:0;padding:0}
+            & .pangea-asset-import-modes {padding:4px;background:#e9eef5;width:fit-content;border-radius:11px;gap:2px;margin-block:20px}
+            & .pangea-asset-import-modes button {border-radius:8px;background:none;color:var(--pangea-muted);border:0;padding-inline:15px;font-weight:520}
+            & .pangea-asset-import-modes button[aria-pressed=true] {background:white;box-shadow:0 1px 4px #10285318;color:var(--pangea-link)}
+            & .pangea-asset-import-fields {background:none;padding:0;margin-bottom:22px}
+            & .pangea-asset-import-fields label>span {font-size:14px!important;color:var(--pangea-ink)!important;font-weight:560!important}
+            & :is(.pangea-asset-import-fields,.pangea-asset-edit-fields) :is(input,select) {min-height:42px!important;border-color:var(--pangea-control-border)!important}
+            & .pangea-asset-dropzone {background:linear-gradient(115deg,#e9f3ff,#e2efff);border:1px dashed #b0cdf7;display:flex;flex-direction:row;align-items:center;gap:clamp(14px,2.2cqw,28px);text-align:left;padding:20px 24px}
+            & .pangea-asset-dropzone:hover {background:#e0edff;border-color:var(--asset-blue)}
+            & .pangea-asset-dropzone .studio-art {font-size:clamp(50px,6.5cqw,76px)}
+            & .asset-drop-copy {flex:1;min-width:0}
+            & .asset-drop-copy h3 {font-size:17px;margin:0 0 6px}
+            & .asset-drop-copy p {margin:0;color:var(--pangea-muted);font-size:13px}
+            & .pangea-asset-file-selected {border-color:#bfd9ff;border-radius:14px;background:var(--pangea-blue-soft)}
+            & .pangea-asset-dropzone button, & .pangea-asset-import-footer button {padding-inline:18px!important;min-height:41px!important;font-size:15px!important}
+            & .pangea-asset-import-footer {flex-wrap:wrap;gap:8px}
+            & .pangea-asset-import-hint {color:var(--pangea-muted);font-size:13px}
+            & .pangea-asset-import-footer button:disabled {opacity:1!important;background:#e9edf3!important;border-color:transparent!important;color:#738199!important}
+            & :is(.pangea-asset-coverage-icon,.pangea-asset-file-mark,.pangea-b08-empty .pangea-asset-empty-icon) {border:0;background:#eaf3ff;color:var(--pangea-link);border-radius:12px}
+            & .pangea-b08-intro {flex-wrap:wrap;align-items:flex-start;gap:14px;margin:0 0 18px}
+            & .pangea-b08-intro>div:first-child {flex:1 1 100%;min-width:0}
+            & .pangea-b08-intro p {max-width:79ch;line-height:1.65;color:var(--pangea-muted)}
+            & .pangea-b08-primary {padding:8px 16px;font-size:14px}
+            & .pangea-b08-empty {min-height:clamp(265px,38vh,444px);border-radius:16px;border-color:var(--asset-line)}
+            & .pangea-asset-capability-counts, & .pangea-asset-metrics {border-radius:15px;border-color:var(--asset-line)}
+            & .pangea-asset-detail-grid .pangea-asset-detail-panel {border-radius:15px}
+            & .pangea-asset-table th {color:#465974;background:#f3f7fd}
+            & .pangea-asset-table tbody tr:hover, & .pangea-asset-list-row:hover {background:#f7faff}
+            & .pangea-asset-detail-log {color:var(--pangea-muted);line-height:1.65}
+            & button:not(:disabled):hover {filter:brightness(.975)}
+            & input[type=file]::file-selector-button {background:white;padding:7px 13px;border-radius:8px;border:1px solid var(--pangea-control-border);color:var(--pangea-link);cursor:pointer;margin-right:10px}
+          }
+          @container pangea-assets (max-width:960px){
+            .pangea-asset-root .pangea-asset-layout.is-importing .pangea-asset-assistant{margin:0 var(--asset-gutter) 25px;max-height:none}
+            .pangea-asset-root .pangea-asset-layout.has-assistant .pangea-asset-content{padding-right:var(--asset-gutter)!important}
+          }
+          @container pangea-assets (max-width:680px){
+            .pangea-asset-root .pangea-asset-dropzone{flex-wrap:wrap;padding:15px}
+            .pangea-asset-root .pangea-asset-dropzone button{width:100%}
+            .pangea-asset-root .pangea-asset-import-intro h2{font-size:18px}
+            .pangea-asset-root .pangea-asset-import-modes button{padding-inline:11px}
+            .pangea-asset-root .pangea-asset-import-footer .pangea-asset-import-hint{order:-1;width:100%}
+          }
           @container pangea-assets (max-width:600px){
             .pangea-asset-detail-side{grid-template-columns:minmax(0,1fr)}
           }
@@ -2362,28 +2460,40 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
             .pangea-asset-file-cell{gap:8px}
           }
         `),
+        archiveTarget && currentView(archiveTarget.view) && visible !== false && h('dialog', {
+          ref: archiveDialog, className: 'pangea-asset-archive', 'aria-labelledby': 'asset-archive-heading',
+          'aria-describedby': 'asset-archive-summary', onCancel: event => { event.preventDefault(); closeArchive() },
+        },
+          h('h2', { id: 'asset-archive-heading' }, '归档这份资料？'),
+          h('strong', null, archiveTarget.asset.title),
+          h('p', { id: 'asset-archive-summary' },
+            isExtracting(archiveTarget.asset) && '正在进行的提取会停止。',
+            '原始材料与已有结果会保留。归档后，新分析将无法选择这份资料，当前版本不支持恢复。'),
+          h('footer', null,
+            h('button', { type: 'button', style: styles.button, onClick: () => closeArchive() }, '取消归档'),
+            h('button', { type: 'button', className: 'is-confirm', disabled: busy, onClick: () => closeArchive(true) }, '确认归档'))),
           h('div', { className: `pangea-asset-layout${showAssistant ? ' has-assistant' : ''}${importOpen ? ' is-importing' : ''}` }, h('main', { style: { minWidth: 0 } },
         h('div', { className: 'pangea-asset-header', style: styles.header },
-            (ctx?.pangea?.ui?.PageHeader ? h(ctx.pangea.ui.PageHeader, { title: '测试资产', actions: h('div', { className: 'pangea-asset-header-actions', style: styles.wrap },
-                importOpen ? h('button', { type: 'button', className: 'pangea-asset-return', disabled: busy, style: { ...styles.button, display: 'inline-flex', alignItems: 'center', gap: 7 }, onClick: closeImport }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm14 18-6-6 6-6M8 12h13' })), '返回资产库')
+            (ctx?.pangea?.ui?.PageHeader ? h(ctx.pangea.ui.PageHeader, { title: importOpen ? '导入资产' : '测试资产', actions: h('div', { className: 'pangea-asset-header-actions', style: styles.wrap },
+                importOpen ? h('button', { type: 'button', className: 'pangea-asset-return', disabled: busy, style: { ...styles.button, display: 'inline-flex', alignItems: 'center', gap: 7 }, onClick: section === 'library' ? closeImport : () => navigate('library') }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm14 18-6-6 6-6M8 12h13' })), '返回资产库')
                 : activeAsset ? h('div', { style: styles.wrap },
                     h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { selectAsset(null); setEditingAssetId(''); setError(''); setNotice('') } }, '返回资产库'),
                     designedDetail && (error || detailLoading) ? h('button', { type: 'button', disabled: detailLoading, style: styles.button, onClick: () => { void toggle(activeAsset.asset_id, true) } }, detailLoading ? '刷新中…' : '刷新') : null,
                     detailHeaderActions && detailTab !== 'source' && detailTab !== 'history' && state?.features?.metadata !== false ? h('button', { type: 'button', disabled: busy, style: styles.button, onClick: event => startEdit(activeAsset, event) }, '编辑信息') : null,
                     isExtracting(activeAsset) ? h('button', { type: 'button', disabled: busy || activeAsset.extraction_job?.status === 'stopping' && !activeAsset.extraction_job?.error && !activeAsset.extraction_job?.stop_error, style: styles.button, onClick: () => { void act('stop', { asset_id: activeAsset.asset_id }) } }, activeAsset.extraction_job?.status === 'stopping' ? activeAsset.extraction_job.error || activeAsset.extraction_job.stop_error ? '重试停止' : '正在停止…' : '停止提取') : null,
-                    activeAsset.status !== 'archived' ? h('button', { type: 'button', disabled: busy, title: state?.features?.restore === false ? '停止提取后归档，原始材料与已有结果保留' : isExtracting(activeAsset) ? '停止提取后移入已删除 / 已归档，原始材料与已有结果可恢复' : '移入已删除 / 已归档，可恢复', style: styles.button, onClick: () => { void act('archive', { asset_id: activeAsset.asset_id }) } }, state?.features?.restore === false ? '归档' : '删除（可恢复）') : null)
+                    activeAsset.status !== 'archived' ? h('button', { type: 'button', disabled: busy, title: state?.features?.restore === false ? '停止提取后归档，原始材料与已有结果保留' : isExtracting(activeAsset) ? '停止提取后移入已删除 / 已归档，原始材料与已有结果可恢复' : '移入已删除 / 已归档，可恢复', style: styles.button, onClick: () => requestArchive(activeAsset) }, state?.features?.restore === false ? '归档' : '删除（可恢复）') : null)
                 : waitingForAssets ? h('span', { role: 'status', style: styles.meta }, '刷新中') : loading ? h('span', { role: 'status', className: 'pangea-sync-pill' }, '同步中') : null,
-              !importOpen && !activeAsset && !waitingForAssets ? h('button', { type: 'button', disabled: busy, style: { ...styles.button, ...(showLibrary && assets.length ? styles.primary : {}), display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 400, lineHeight: 'normal' }, onClick: openImport }, plusIcon(), '导入资产') : null) }) : h('header', { className: 'pangea-page-header' }, h('h1', { style: styles.title }, '测试资产'), h('div', { className: 'pangea-asset-header-actions', style: styles.wrap },
-                importOpen ? h('button', { type: 'button', className: 'pangea-asset-return', disabled: busy, style: { ...styles.button, display: 'inline-flex', alignItems: 'center', gap: 7 }, onClick: closeImport }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm14 18-6-6 6-6M8 12h13' })), '返回资产库')
+              !firstAsset && !importOpen && !activeAsset && !waitingForAssets ? h('button', { type: 'button', disabled: busy, style: { ...styles.button, ...(showLibrary && assets.length ? styles.primary : {}), display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 400, lineHeight: 'normal' }, onClick: openImport }, plusIcon(), '导入资产') : null) }) : h('header', { className: 'pangea-page-header' }, h('h1', { style: styles.title }, importOpen ? '导入资产' : '测试资产'), h('div', { className: 'pangea-asset-header-actions', style: styles.wrap },
+                importOpen ? h('button', { type: 'button', className: 'pangea-asset-return', disabled: busy, style: { ...styles.button, display: 'inline-flex', alignItems: 'center', gap: 7 }, onClick: section === 'library' ? closeImport : () => navigate('library') }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm14 18-6-6 6-6M8 12h13' })), '返回资产库')
                 : activeAsset ? h('div', { style: styles.wrap },
                     h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { selectAsset(null); setEditingAssetId(''); setError(''); setNotice('') } }, '返回资产库'),
                     designedDetail && (error || detailLoading) ? h('button', { type: 'button', disabled: detailLoading, style: styles.button, onClick: () => { void toggle(activeAsset.asset_id, true) } }, detailLoading ? '刷新中…' : '刷新') : null,
                     detailHeaderActions && detailTab !== 'source' && detailTab !== 'history' && state?.features?.metadata !== false ? h('button', { type: 'button', disabled: busy, style: styles.button, onClick: event => startEdit(activeAsset, event) }, '编辑信息') : null,
                     isExtracting(activeAsset) ? h('button', { type: 'button', disabled: busy || activeAsset.extraction_job?.status === 'stopping' && !activeAsset.extraction_job?.error && !activeAsset.extraction_job?.stop_error, style: styles.button, onClick: () => { void act('stop', { asset_id: activeAsset.asset_id }) } }, activeAsset.extraction_job?.status === 'stopping' ? activeAsset.extraction_job.error || activeAsset.extraction_job.stop_error ? '重试停止' : '正在停止…' : '停止提取') : null,
-                    activeAsset.status !== 'archived' ? h('button', { type: 'button', disabled: busy, title: state?.features?.restore === false ? '停止提取后归档，原始材料与已有结果保留' : isExtracting(activeAsset) ? '停止提取后移入已删除 / 已归档，原始材料与已有结果可恢复' : '移入已删除 / 已归档，可恢复', style: styles.button, onClick: () => { void act('archive', { asset_id: activeAsset.asset_id }) } }, state?.features?.restore === false ? '归档' : '删除（可恢复）') : null)
+                    activeAsset.status !== 'archived' ? h('button', { type: 'button', disabled: busy, title: state?.features?.restore === false ? '停止提取后归档，原始材料与已有结果保留' : isExtracting(activeAsset) ? '停止提取后移入已删除 / 已归档，原始材料与已有结果可恢复' : '移入已删除 / 已归档，可恢复', style: styles.button, onClick: () => requestArchive(activeAsset) }, state?.features?.restore === false ? '归档' : '删除（可恢复）') : null)
                 : waitingForAssets ? h('span', { role: 'status', style: styles.meta }, '刷新中') : loading ? h('span', { role: 'status', className: 'pangea-sync-pill' }, '同步中') : null,
-              !importOpen && !activeAsset && !waitingForAssets ? h('button', { type: 'button', disabled: busy, style: { ...styles.button, ...(showLibrary && assets.length ? styles.primary : {}), display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 400, lineHeight: 'normal' }, onClick: openImport }, plusIcon(), '导入资产') : null))),
-          h('nav', { className: 'pangea-asset-tabs', 'aria-label': '资产管理导航' },
+              !firstAsset && !importOpen && !activeAsset && !waitingForAssets ? h('button', { type: 'button', disabled: busy, style: { ...styles.button, ...(showLibrary && assets.length ? styles.primary : {}), display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 400, lineHeight: 'normal' }, onClick: openImport }, plusIcon(), '导入资产') : null))),
+          !importOpen && h('nav', { className: 'pangea-asset-tabs', 'aria-label': '资产管理导航' },
             [['library', '资产库'], ['review', '待审核'], ['methodologies', '方法论'], ['capabilities', '测试与故障手段'], ['archived', '已删除 / 已归档']].map(([value, label]) =>
               h('button', { key: value, type: 'button', disabled: busy, 'aria-current': section === value ? 'page' : undefined,
                 style: { fontFamily: 'inherit', cursor: 'pointer' }, onClick: () => navigate(value) }, label)))),
@@ -2396,8 +2506,7 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
               h('button', { key: label, type: 'button', className: 'pangea-asset-metric', 'aria-pressed': status === filter, title: hint, onClick: () => { setPage(1); setStatus(filter) } }, h('span', { className: 'pangea-asset-metric-label' }, label), h('strong', { className: 'pangea-asset-metric-value' }, count)))) : null,
           importOpen ? h('section', { className: `pangea-asset-import-card${importFile ? ' has-file' : ''}`, style: styles.card, 'aria-label': '导入新资产', 'aria-busy': busy },
             h('div', { className: 'pangea-asset-import-intro' },
-              h('div', null, h('h2', { style: { ...styles.itemTitle, margin: 0 } }, '导入新的分析材料'), h('p', { style: styles.meta }, isExampleType ? '支持导入 Python / Shell 测试脚本与文档；多选脚本可合并为单个示例用例资产，便于分析时一次选用。' : '可一次选择多个同类文件，提交后自动排队提取，无需逐个等待。')),
-              h('span', { className: 'pangea-asset-import-badge' }, coverageOnly ? '覆盖率输入' : '原始材料')),
+              h('div', null, h('h2', null, '导入新的分析材料'), h('p', { style: styles.meta }, coverageOnly ? '用本机解析覆盖率记录，导入后可核对函数、代码行和分支。' : isExampleType ? '支持导入 Python / Shell 测试脚本与文档；多选脚本可合并为单个示例用例资产，便于分析时一次选用。' : '可一次选择多个同类文件，提交后自动排队提取，无需逐个等待。'))),
             h('div', { className: 'pangea-asset-import-modes', role: 'group', 'aria-label': '导入资料类别' },
               h('button', { type: 'button', disabled: busy || !generalImportTypes.length, 'aria-pressed': !coverageOnly, onClick: () => { setImportFile(null); setImportPath(''); setError(''); setImportType(defaultGeneralType) } }, assetFileIcon('design'), '一般资料'),
               h('button', { type: 'button', disabled: busy || !importTypes.some(([value]) => value === 'coverage'), 'aria-pressed': coverageOnly, onClick: () => { setImportFile(null); setImportPath(''); setError(''); setImportType('coverage') } }, assetFileIcon('coverage'), '覆盖率文件')),
@@ -2432,10 +2541,10 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
                 h('p', null, `${formatBytes(importFiles.length > 1 ? totalImportBytes : importFile.size)}${mergeActive ? ' · 合并为 1 个示例用例资产，保留全部脚本原文' : importFiles.length > 1 ? ' · 逐个上传，后台提取' : importFileIssue ? ' · 文件不可导入' : ''}`)),
               h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => importFileInput.current?.click() }, '重新选择'))
               : h('div', { className: 'pangea-asset-dropzone', onDragOver: event => event.preventDefault(), onDrop: event => { event.preventDefault(); const files = Array.from(event.dataTransfer?.files ?? []); if (!busy && files.length) { setImportFiles(files); setImportPath(''); setError('') } } },
-                h('svg', { className: 'pangea-asset-dropzone-icon', width: 28, height: 28, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M12 16V4m0 0L7 9m5-5 5 5M4 16v4h16v-4' })),
-                h('h3', null, '选择要加入资产库的文件', h('span', { className: 'pangea-req', 'aria-hidden': true }, '*')),
-                h('p', null, coverageOnly ? 'Excel 工作簿或覆盖率 combined JSON' : isExampleType ? 'Python (.py)、Shell (.sh / .bash)、Markdown、TXT、PDF、Word、Excel' : 'Markdown、TXT、PDF、Word、Excel', h('br'), isExampleType ? '支持多选脚本并合并为单个资产，单次上限 24 MiB' : '支持多选，单文件最大 24 MiB'),
-                h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => importFileInput.current?.click() }, '选择文件')),
+                ctx?.pangea?.ui?.MaterialIllustration ? materialIcon(coverageOnly) : h('svg', { className: 'pangea-asset-dropzone-icon', width: 28, height: 28, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M12 16V4m0 0L7 9m5-5 5 5M4 16v4h16v-4' })),
+                h('div', { className: 'asset-drop-copy' }, h('h3', null, '选择要加入资产库的文件', h('span', { className: 'pangea-req', 'aria-hidden': true }, '*')),
+                h('p', null, coverageOnly ? 'Excel 工作簿或覆盖率 combined JSON' : isExampleType ? 'Python (.py)、Shell (.sh / .bash)、Markdown、TXT、PDF、Word、Excel' : 'Markdown、TXT、PDF、Word、Excel', h('br'), isExampleType ? '支持多选脚本并合并为单个资产，单次上限 24 MiB' : '支持多选，单文件最大 24 MiB')),
+                h('button', { type: 'button', disabled: busy, style: { ...styles.button, ...styles.primary }, onClick: () => importFileInput.current?.click() }, '选择文件')),
             h('input', { ref: importFileInput, className: 'pangea-asset-sr-only', type: 'file', 'aria-label': '选择资产文件', multiple: true, disabled: busy, accept: acceptFormats, onChange: event => { setImportFiles(Array.from(event.target.files ?? [])); setImportBatch([]); setImportPath(''); setError('') } }),
             canMergeImport ? h('label', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', marginBottom: 12, borderRadius: 7, border: '1px solid #dde3d6', background: '#f7faf4', cursor: busy ? 'not-allowed' : 'pointer', fontSize: 13 } },
               h('input', { type: 'checkbox', 'aria-label': '合并为单个示例用例资产', checked: mergeImportFiles, disabled: busy, onChange: event => setMergeImportFiles(event.target.checked) }),
@@ -2536,7 +2645,7 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
                     h('div', { className: 'pangea-asset-filemeta' },
                       h('button', { type: 'button', className: 'pangea-asset-filetitle', title: asset.title, 'aria-label': asset.title, onClick: () => { void toggle(asset.asset_id) } }, asset.title,
                         h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M7 17 17 7' }), h('path', { d: 'M7 7h10v10' }))),
-                      h('div', { className: 'pangea-asset-filepath', title: asset.source_path }, `${fileName} · ${(asset.repository_ids ?? []).join('、') || '未限定仓库'}`)))),
+                      h('div', { className: 'pangea-asset-filepath', title: asset.source_path }, [fileName !== asset.title && fileName, (asset.repository_ids ?? []).join('、') || '未限定仓库'].filter(Boolean).join(' · '))))),
                   h('td', { role: 'cell' }, h('span', { className: 'pangea-asset-row-badge' }, TYPES.find(([value]) => value === asset.asset_type)?.[1] ?? asset.asset_type)),
                   h('td', { role: 'cell' }, h('span', { className: `pangea-asset-row-badge ${statusClass}` }, statusLabel), isExtracting(asset) ? jobProgress(asset.extraction_job) : null),
                   h('td', { role: 'cell', className: 'pangea-asset-row-revision' }, h('span', { className: 'pangea-asset-revision-code' }, `r${asset.revision ?? 1}`), h('div', { className: 'pangea-asset-row-count' }, revisionSummary)),
@@ -2544,7 +2653,7 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
                     h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'm9 18 6-6-6-6' })),
                     '查看', h('span', { className: 'pangea-asset-sr-only' }, actionLabel === '查看并审核' ? '并审核' : '详情')),
                     isExtracting(asset) ? h('button', { type: 'button', disabled: busy || asset.extraction_job?.status === 'stopping' && !asset.extraction_job?.error && !asset.extraction_job?.stop_error, 'aria-label': `停止提取 ${asset.title}`, onClick: () => { void act('stop', { asset_id: asset.asset_id }) } }, asset.extraction_job?.status === 'stopping' && (asset.extraction_job.error || asset.extraction_job.stop_error) ? '重试停止' : '停止') : null,
-                    asset.status !== 'archived' ? h('button', { type: 'button', disabled: busy, 'aria-label': `${state?.features?.restore === false ? '归档' : '删除'}资产 ${asset.title}`, title: state?.features?.restore === false ? '停止提取并归档，原始材料与已有结果保留' : '停止提取并移入已删除 / 已归档，可恢复', onClick: () => { void act('archive', { asset_id: asset.asset_id }) } }, state?.features?.restore === false ? '归档' : '删除') : null)
+                    asset.status !== 'archived' ? h('button', { type: 'button', disabled: busy, 'aria-label': `${state?.features?.restore === false ? '归档' : '删除'}资产 ${asset.title}`, title: state?.features?.restore === false ? '停止提取并归档，原始材料与已有结果保留' : '停止提取并移入已删除 / 已归档，可恢复', onClick: () => requestArchive(asset) }, state?.features?.restore === false ? '归档' : '删除') : null)
                 )}))))) : null,
           showLibrary && (!designedDetail && activeAsset || !displayAssets.length) ? h('section', { 'aria-label': '资产列表', 'aria-busy': loading || waitingForAssets || detailLoading }, displayAssets.length ? displayAssets.map(asset => {
             const detail = details[asset.asset_id]
@@ -2567,7 +2676,7 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
                   h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { void act('review', { asset_id: asset.asset_id, decision: 'reject' }) } }, '拒绝')) : null,
                 asset.asset_type === 'historical_defect' && asset.status === 'available' ? h('button', { type: 'button', disabled: busy, style: { ...styles.button, ...styles.primary }, onClick: () => { void act('generate_methodology', { asset_ids: [asset.asset_id] }) } }, '开启语义生成会话') : null,
                 asset.status !== 'archived' && state?.features?.metadata !== false ? h('button', { type: 'button', disabled: busy, style: styles.button, onClick: event => startEdit(asset, event) }, '编辑信息') : null,
-                asset.status !== 'archived' ? h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { void act('archive', { asset_id: asset.asset_id }) } }, state?.features?.restore === false ? '归档' : '删除（可恢复）')
+                asset.status !== 'archived' ? h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => requestArchive(asset) }, state?.features?.restore === false ? '归档' : '删除（可恢复）')
                   : h('button', { type: 'button', disabled: busy || state?.features?.restore === false, title: state?.features?.restore === false ? '当前分析引擎尚未提供恢复操作' : undefined, style: { ...styles.button, ...styles.primary }, onClick: () => { void act('restore', { asset_id: asset.asset_id }) } }, '恢复')) : null,
               editingAssetId === asset.asset_id ? h('div', { className: 'pangea-asset-modal-scrim' },
                 h('section', { ref: editDialogRef, className: 'pangea-asset-edit-dialog', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'pangea-asset-edit-title' },
@@ -2636,10 +2745,10 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
                 h('p', { className: 'pangea-asset-empty-copy' }, '调整关键词或筛选条件，继续浏览已有资料。'),
                 h('button', { type: 'button', style: { ...styles.button, marginTop: 18 }, onClick: clearFilters }, '查看全部结果'))
               : section === 'library' ? h(React.Fragment, null,
-                h('div', { className: 'pangea-asset-empty-icon', 'aria-hidden': true }, emptyIcon()),
+                materialIcon(),
                 h('div', { className: 'pangea-asset-empty-title', style: styles.itemTitle }, '建立可复用的分析资料库'),
                 h('p', { className: 'pangea-asset-empty-copy' }, '加入需求、设计、历史缺陷或覆盖率文件。核对后的内容可以直接带入新分析。'),
-                h('button', { type: 'button', style: { ...styles.button, ...styles.primary, marginTop: 0, display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 400, lineHeight: 'normal' }, onClick: openImport }, plusIcon(), '导入第一个资产'))
+                h('button', { type: 'button', style: { ...styles.button, ...styles.primary, marginTop: 0, display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 400, lineHeight: 'normal' }, onClick: openImport }, plusIcon(), '导入资产'))
                 : h(React.Fragment, null,
                   h('div', { className: 'pangea-asset-empty-icon', 'aria-hidden': true }, emptyIcon()),
                   h('div', { style: styles.itemTitle }, section === 'review' ? '没有待审核资产' : section === 'archived' ? '没有已归档资产' : '正在加载资产…'),

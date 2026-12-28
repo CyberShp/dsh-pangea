@@ -145,11 +145,11 @@ test('directory picker rejects root-shaped drafts and invalid relative paths bef
   globalThis.fetch = async () => ({ ok: true, json: async () => ({ status: 'ok', path: '.', entries: [] }) })
   try {
     let tree = render(Component, props)
-    assert.equal(nodes(tree).find(n => n.type === 'button' && text(n) === '预览起始文件').props.disabled, true)
-    nodes(tree).find(n => n.type === 'button' && text(n) === '选择下级目录').props.onClick()
+    assert.equal(nodes(tree).some(n => n.type === 'button' && text(n) === '预览起始文件'), false)
+    nodes(tree).find(n => n.type === 'button' && text(n) === '更改目录').props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     tree = render(Component, props)
-    const finish = nodes(tree).find(n => n.type === 'button' && text(n) === '完成选择')
+    const finish = nodes(tree).find(n => n.type === 'button' && text(n) === '确认并预览')
     assert.equal(finish.props.disabled, true)
     finish.props.onClick()
     assert.equal(changes, 0)
@@ -165,7 +165,7 @@ test('selected ghosts and legacy files can be removed, cancelled, cleared, and r
   globalThis.fetch = async () => ({ ok: true, json: async () => ({ status: 'ok', path: '.', entries: [{ name: 'new-src', path: 'new-src', kind: 'directory', selectable: true }] }) })
   const draw = () => render(Component, props)
   const button = label => nodes(draw()).find(n => n.type === 'button' && (text(n) === label || n.props['aria-label'] === label))
-  const open = async () => { button('选择下级目录').props.onClick(); await new Promise(resolve => setImmediate(resolve)) }
+  const open = async () => { button(props.value ? '更改目录' : '选择下级目录').props.onClick(); await new Promise(resolve => setImmediate(resolve)) }
   try {
     await open()
     button('移除已选范围 missing-dir').props.onClick()
@@ -178,13 +178,14 @@ test('selected ghosts and legacy files can be removed, cancelled, cleared, and r
     assert.equal(button('清空选择').props.disabled, false)
     button('清空选择').props.onClick()
     assert.deepEqual(changes, ['']); assert.deepEqual(previews, [null])
-    assert.equal(button('预览起始文件').props.disabled, true)
-    // Direct invocation cannot turn the empty selection into a preview.
-    button('预览起始文件').props.onClick()
-    assert.match(text(draw()), /请选择真实存在/)
+    assert.equal(button('预览起始文件'), undefined)
     await open()
+    // Direct invocation cannot turn an empty draft into a preview.
+    assert.equal(button('确认并预览').props.disabled, true)
+    button('确认并预览').props.onClick()
+    assert.deepEqual(changes, ['']); assert.deepEqual(previews, [null])
     nodes(draw()).find(n => n.type === 'input' && n.props.type === 'checkbox').props.onChange()
-    button('完成选择').props.onClick()
+    button('确认并预览').props.onClick()
     assert.equal(props.value, 'new-src'); assert.equal(button('预览起始文件').props.disabled, false)
     await open()
     button('移除已选范围 new-src').props.onClick()

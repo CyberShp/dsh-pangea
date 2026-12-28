@@ -118,7 +118,7 @@ export const doradoEditorCss = doradoPanelCss + `
   .mt-devices .md-array-panel .md-row { min-width:0; }
   .mt-devices .md-faces { display:flex; gap:3px; padding:3px; background:#edf2f7; border-radius:8px; }
   .mt-devices .md-faces .md-btn { background:transparent; border:1px solid transparent; min-height:29px; padding:4px 9px; font-size:12px; }
-  .mt-devices .md-faces .md-btn[aria-pressed=true] { background:white; color:#06746f; font-weight:600; border-color:#dce5ef; border-radius:6px; box-shadow:0 1px 3px #1e374815; }
+  .mt-devices .md-faces .md-btn[aria-pressed=true] { background:white; color:var(--pangea-link,#075fd4); font-weight:600; border-color:#dce5ef; border-radius:6px; box-shadow:0 1px 3px #1e374815; }
   .mt-devices .dp-grid .dp-cell { min-height:61px; }
   .mt-devices .md-bay { display:flex; flex-direction:column; justify-content:center; gap:5px; min-width:0; align-items:center;
     border:1px solid #777a7c; border-radius:3px; background:linear-gradient(95deg,#bcbec0,#e1e2e3 22%,#cccdce 90%,#b0b1b3);
@@ -126,8 +126,8 @@ export const doradoEditorCss = doradoPanelCss + `
     padding:6px 4px; overflow:hidden; font-family:inherit; font-size:12px; }
   .mt-devices .md-bay:not([data-filled=true]) .md-bay-name { border-radius:2px; padding:1px 6px; color:white; background:#727577; }
   .mt-devices .md-bay[data-filled=true] { color:#22262a; background:linear-gradient(#fdfdfd,#e6e7e8 85%,#ccc); }
-  .mt-devices .md-bay:enabled:hover,.mt-devices .md-bay:focus-visible { border-color:#137469; }
-  .mt-devices .md-bay[aria-pressed=true] { border-color:#087e79; box-shadow:inset 0 0 0 1px #087e79; background:#ebfaf7; color:#163c39; }
+  .mt-devices .md-bay:enabled:hover,.mt-devices .md-bay:focus-visible { border-color:var(--pangea-link,#075fd4); }
+  .mt-devices .md-bay[aria-pressed=true] { border-color:var(--pangea-blue,#0868ee); box-shadow:inset 0 0 0 1px var(--pangea-blue,#0868ee); background:var(--pangea-blue-soft,#e9f2ff); color:#163c39; }
   .mt-devices .md-bay-name { display:flex; justify-content:center; gap:6px; max-width:100%; overflow:hidden; white-space:nowrap; }
   .mt-devices .md-bay-name span { text-overflow:ellipsis; overflow:hidden; }
   .mt-devices .md-bay-state { max-width:100%; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; font-size:11px; }

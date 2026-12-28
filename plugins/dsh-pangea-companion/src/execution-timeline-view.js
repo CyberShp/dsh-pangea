@@ -76,12 +76,12 @@ export function createExecutionTimelineView(React) {
                 groupTimelineEvents(lane.events ?? [], start, end).map((group, eventIndex) => {
                   const event = group.events[0], grouped = group.events.length > 1
                   return h('button', { key: `${event.seq}:${eventIndex}`, type: 'button', className: `pangea-timeline-event ${grouped ? 'cluster' : event.kind}`, disabled: !grouped && !lane.session_id,
-                    style: { left: left(group.at_ms), minWidth: grouped ? 24 : undefined, fontSize: grouped ? 11 : undefined, fontWeight: grouped ? 650 : undefined },
+                    style: { left: left(group.at_ms), transform: `translateX(-${left(group.at_ms)})` },
                     title: grouped ? `${group.events.length} 条相邻事件，展开查看` : `${event.label} · ${time(event.at_ms)}`,
                     'aria-label': grouped ? `${time(group.at_ms)} 起的 ${group.events.length} 条相邻事件，展开查看` : `${event.label} ${time(event.at_ms)}，查看原会话`,
                     onClick: () => grouped ? setEventSelection({ lane: lane.session_id || `unbound-${index}`, events: group.events.map(eventKey) }) : open(lane, event) }, grouped ? group.events.length : '◆')
                 }),
-                live ? h('span', { className: 'pangea-timeline-now', style: { left: left(end) }, 'aria-label': '现在' }) : null) : null,
+                live ? h('span', { className: 'pangea-timeline-now', style: { left: left(end), transform: 'translateX(-100%)' }, 'aria-label': '现在' }) : null) : null,
               h('div', { className: 'pangea-timeline-unknown' }, (lane.segments ?? []).filter(segment => !Number.isFinite(segment.start_at_ms) || (!Number.isFinite(segment.end_at_ms) && segment.status !== 'running')).map(segment => h('button', { key: segment.execution_id, type: 'button', disabled: !lane.session_id, onClick: () => open(lane, segment) }, `${segment.action_id || segment.execution_id} · ${boundaryLabel(lane, segment)}`)))))))),
       selectedLane ? h('section', { className: 'pangea-timeline-event-list', 'aria-label': '执行事件明细', style: { border: '1px solid var(--pangea-border, #dce3dc)', borderRadius: 8, padding: 12, margin: '10px 0' } },
         h('div', { className: 'pangea-timeline-heading' }, h('strong', null, `${selectedLane.title || 'Agent'} · ${selectedEvents.length} 条事件`), h('button', { type: 'button', onClick: () => setEventSelection(null), 'aria-label': '收起执行事件明细' }, '收起')),

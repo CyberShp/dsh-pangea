@@ -102,10 +102,13 @@ test('new analysis objective requires an explicit user choice and request preser
   client.apply(ctx)
   const panel = pages.find(page => page.id === 'analysis').component({ ctx, scope: { cwd: '/workspace' }, visible: true })
   const nodes = descendants(panel.type(panel.props))
-  const select = nodes.find(node => node.props['aria-label'] === '测试对象层级')
-  assert.equal(select.props.value, '')
+  const group = nodes.find(node => node.props['aria-label'] === '测试对象层级')
+  assert.equal(group.props.role, 'radiogroup')
+  const choices = descendants(group).filter(node => node.props.type === 'radio')
+  assert.deepEqual(choices.map(choice => choice.props.value), ['product-behavior', 'interface-contract'])
+  assert.ok(choices.every(choice => !choice.props.checked))
   assert.ok(nodes.find(node => node.type === 'button' && node.children.includes('下一步 · 输入资料')).props.disabled)
-  select.props.onChange({ target: { value: 'interface-contract' } })
+  choices[1].props.onChange()
   assert.equal(changed.objective, 'interface-contract')
   assert.equal(client.buildAnalysisRequest(changed).objective, 'interface-contract')
   assert.equal(client.buildAnalysisRequest({ ...form, objective: 'product-behavior' }).objective, 'product-behavior')
@@ -132,9 +135,7 @@ test('new analysis target and confirmation steps show only the selected source s
     const nodes = descendants(panel.type(panel.props))
     assert.doesNotMatch(JSON.stringify(nodes), /参考源码范围|流程基线|tests\/old-reference\.c|old-run|old-version/, `create step ${createStep}`)
     if (createStep === 1) {
-      const sourceScope = nodes.find(node => node.type === 'textarea' && node.props['aria-label'] === '起始代码范围')
-      assert.equal(sourceScope.props.value, 'src')
-      assert.equal(sourceScope.props.readOnly, true)
+      assert.equal(nodes.some(node => node.type === 'textarea' && node.props['aria-label'] === '起始代码范围'), false)
       const picker = nodes.find(node => node.type?.name === 'SourceScopePicker')
       assert.equal(picker.props.value, 'src')
       assert.equal(picker.props.repository, 'repo')
@@ -146,7 +147,7 @@ test('new analysis target and confirmation steps show only the selected source s
   }
 })
 
-test('source scope drawer opens file and directory rows with the real product icon renderer', async () => {
+test('source scope dialog opens file and directory rows with the real product icon renderer', async () => {
   const panelStates = { 1: { compatibility: { compatible: true }, capabilities: { repositories: ['repo'] } }, 16: { type: 'create', createStep: 1 },
     [panelSlot.createForm]: { repository: 'repo', target: 'TLS', source_scope_text: 'src', asset_ids: [], scenario: 'branch-analysis', mode: 'depth' }, [panelSlot.assetCatalog]: { assets: [] } }
   const pickerStates = {}
@@ -168,7 +169,7 @@ test('source scope drawer opens file and directory rows with the real product ic
   assert.equal(picker.props.renderIcon('FolderOpen').type, 'svg')
   mode = 'picker'
   const render = () => { index = 0; return descendants(picker.type(picker.props)) }
-  render().find(node => node.type === 'button' && node.children.includes('选择下级目录')).props.onClick()
+  render().find(node => node.type === 'button' && node.children.includes('更改目录')).props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   const opened = render()
   assert.equal(requests, 1)
@@ -176,11 +177,11 @@ test('source scope drawer opens file and directory rows with the real product ic
   const rows = opened.filter(node => node.props.className === 'pangea-scope-tree-row')
   assert.equal(rows.length, 2)
   assert.equal(descendants(rows[0]).find(node => node.type === 'input').props.disabled, false)
-  assert.equal(descendants(rows[1]).find(node => node.type === 'input').props.disabled, true)
+  assert.equal(descendants(rows[1]).some(node => node.type === 'input' || node.type === 'button'), false)
   assert.equal(opened.some(node => node.type === 'button' && node.children.includes('选择整个仓库')), false)
   assert.ok(rows.every(row => descendants(row).some(node => node.type === 'svg')))
-  assert.ok(opened.some(node => node.type === 'button' && node.children.includes('上一级')))
-  opened.find(node => node.type === 'button' && node.children.includes('完成选择')).props.onClick()
+  assert.ok(opened.some(node => node.type === 'button' && node.props['aria-label'] === '上一级'))
+  opened.find(node => node.type === 'button' && node.children.includes('确认并预览')).props.onClick()
   assert.equal(render().some(node => node.props.role === 'dialog'), false)
 })
 
@@ -3582,7 +3583,10 @@ test('asset picker commits only on confirmation and preserves selected revisions
   render().find(node => node.children.includes('取消')).props.onClick()
   assert.equal(closed, 1)
   assert.equal(confirmed, undefined)
-  render().find(node => node.props.onKeyDown).props.onKeyDown({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+  const dialog = render().find(node => node.type === 'dialog')
+  let prevented = false
+  dialog.props.onCancel({ preventDefault() { prevented = true } })
+  assert.equal(prevented, true)
   assert.equal(closed, 2)
   assert.equal(confirmed, undefined)
   assert.equal(original.input_revision, 'frozen-one')

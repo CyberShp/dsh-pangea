@@ -62,10 +62,10 @@ test('uses the shared compact desktop typography and spacing', async () => {
   assert.match(source, /title: \{ fontSize: 24, fontWeight: 600/)
   assert.match(source, /button: \{[\s\S]*fontSize: 14/)
   assert.match(source, /meta: \{[\s\S]*fontSize: 14/)
-  assert.match(source, /padding: '20px 24px 0'/)
+  assert.match(source, /padding: 'clamp\(20px,3\.3vh,34px\) var\(--asset-gutter\) 0'/)
   assert.match(source, /\.pangea-asset-header-subtitle\{color:#70767d!important;font-size:12px!important;line-height:1\.8!important;margin-top:9px!important\}/)
   assert.match(source, /\.pangea-asset-header \.pangea-asset-tabs button\[aria-current=page\]\{[^}]*background:#fff;[^}]*box-shadow:/)
-  assert.match(source, /\.pangea-asset-header \.pangea-asset-tabs button\{[^}]*border-radius:8px;padding:4px 17px;min-height:29px;font-size:13px/)
+  assert.match(source, /\.pangea-asset-header \.pangea-asset-tabs button\{[^}]*border-radius:8px;padding:5px 16px;min-height:32px;font-size:14px/)
   assert.match(source, /\.pangea-asset-root button\.pangea-asset-metric\[aria-pressed=true\]\{background:#e7f2ff;color:#0068d6\}/)
   assert.match(source, /fontWeight: 400, lineHeight: 'normal'/)
   assert.match(source, /pangea-asset-empty\.is-first-use \.pangea-asset-empty-title\{font-size:20px/)
@@ -367,7 +367,7 @@ test('batch import reads and submits each file once, keeps per-file failures, an
     return { status: 'ok', imported_asset_id: 'asset-three' }
   } })
   try {
-    app.click('导入第一个资产'); await app.settle()
+    app.click('导入资产'); await app.settle()
     const input = app.find(node => node.props?.['aria-label'] === '选择资产文件')
     assert.equal(input.props.multiple, true)
     input.props.onChange({ target: { files: ['one.md', 'bad.md', 'three.md'].map(name => ({ name, size: 100 })) } }); await app.settle()
@@ -420,6 +420,12 @@ test('archive actions do not promise recovery when the runtime does not support 
     const listAction = app.find(node => node.props?.['aria-label'] === '归档资产 资料 A')
     assert.equal(nodeText(listAction), '归档')
     assert.doesNotMatch(listAction.props.title, /可恢复/)
+    app.click('归档资产 资料 A'); await app.settle()
+    assert.match(app.text(), /正在进行的提取会停止。.*当前版本不支持恢复/)
+    assert.equal(app.find(node => node.type === 'dialog').props['aria-labelledby'], 'asset-archive-heading')
+    app.click('取消归档'); await app.settle()
+    assert.equal(app.find(node => node.type === 'dialog'), undefined)
+    assert.equal(app.requests.some(({ body }) => body?.action === 'archive'), false)
     app.click('资料 A'); await app.settle()
     const detailAction = app.find(node => node.type === 'button' && nodeText(node) === '归档')
     assert.ok(detailAction)
@@ -428,11 +434,28 @@ test('archive actions do not promise recovery when the runtime does not support 
   } finally { app.cleanup() }
 })
 
+test('archive list and detail only offer recovery when supported by this runtime', async () => {
+  for (const restore of [false, true]) {
+    const asset = { asset_id: 'A', title: '设计说明', status: 'archived', asset_type: 'design', revision: 1 }
+    const app = await assetHarness({ assets: [asset], features: { restore } })
+    try {
+      app.click('已删除 / 已归档'); await app.settle()
+      assert.equal(app.text().includes('查看与恢复'), restore)
+      assert.equal(app.text().includes('当前版本不支持恢复'), !restore)
+      app.click(restore ? '查看与恢复' : '查看资料'); await app.settle()
+      assert.equal(app.text().includes('恢复资产'), restore)
+      assert.equal(app.text().includes('恢复后会重新出现在资产库'), restore)
+      assert.equal(app.text().includes('当前版本不支持恢复'), !restore)
+      assert.equal(app.requests.some(({ body }) => body?.action === 'restore'), false)
+    } finally { app.cleanup() }
+  }
+})
+
 test('switching workspace stops submitting remaining batch files and ignores the old receipt', async () => {
   const first = deferred(), posted = []
   const app = await assetHarness({ onAction: body => { posted.push(body.file_name); return first.promise } })
   try {
-    app.click('导入第一个资产'); await app.settle()
+    app.click('导入资产'); await app.settle()
     app.find(node => node.props?.['aria-label'] === '选择资产文件').props.onChange({ target: { files: ['old-one.md', 'old-two.md'].map(name => ({ name, size: 100 })) } }); await app.settle()
     app.click('导入并处理 2 个文件'); await app.settle()
     app.setCwd('/different-workspace'); await app.settle()
@@ -502,7 +525,7 @@ test('test_case_example accepts python and shell scripts and merges multiple scr
     onDetail: id => ({ status: 'ok', asset: mergedAsset, result: { items: [] }, normalized_preview: '=== SOURCE FILE [1/2]: case_a.py ===' }),
   })
   try {
-    app.click('导入第一个资产'); await app.settle()
+    app.click('导入资产'); await app.settle()
     const typeSelect = app.find(node => node.props?.['aria-label'] === '资产类型')
     assert.equal(app.find(node => node.props?.['aria-label'] === '选择资产文件').props.accept, '.md,.txt,.pdf,.docx,.xlsx')
     typeSelect.props.onChange({ target: { value: 'test_case_example' } }); await app.settle()
@@ -555,7 +578,7 @@ test('test_case_example merge blocks binary files, supports unchecking to batch 
     },
   })
   try {
-    app.click('导入第一个资产'); await app.settle()
+    app.click('导入资产'); await app.settle()
     app.find(node => node.props?.['aria-label'] === '资产类型').props.onChange({ target: { value: 'test_case_example' } }); await app.settle()
     app.find(node => node.props?.['aria-label'] === '选择资产文件').props.onChange({
       target: { files: [{ name: 'case_a.py', size: 120 }, { name: 'manual.pdf', size: 300 }] },
@@ -570,7 +593,7 @@ test('test_case_example merge blocks binary files, supports unchecking to batch 
     assert.equal(posted.length, 2, 'unchecking merge falls back to per-file batch import')
     assert.deepEqual(posted.map(item => item.file_name), ['case_a.py', 'manual.pdf'])
 
-    app.click('导入第一个资产'); await app.settle()
+    app.click('导入资产'); await app.settle()
     app.find(node => node.props?.['aria-label'] === '资产类型').props.onChange({ target: { value: 'test_case_example' } }); await app.settle()
     app.find(node => node.props?.['aria-label'] === '选择资产文件').props.onChange({
       target: { files: [{ name: 'only_script.sh', size: 64 }] },

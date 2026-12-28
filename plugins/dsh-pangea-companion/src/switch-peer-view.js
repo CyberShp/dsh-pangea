@@ -13,9 +13,9 @@ const css = `
   .sp-pane .sp-title,.sp-pane .sp-footer { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:15px 20px; justify-content:space-between }
   .mt-work .sp-pane .ep-list { max-height:clamp(82px,calc(100vh - 580px),215px) }
   .sp-pane .sp-footer { position:sticky; bottom:0 }
-  .sp-pane .sp-tabs { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px 16px; border-bottom:1px solid #e2e9ee }
+  .sp-pane .sp-tabs { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px 16px; border-bottom:1px solid var(--pangea-line,#dce2ed) }
   .sp-pane .sp-tabs button { border:0; min-height:30px; padding:4px 10px; color:#536779; background:transparent }
-  .sp-pane .sp-tabs button[aria-pressed=true] { background:#e4f3ef; color:#05695e; font-weight:600 }
+  .sp-pane .sp-tabs button[aria-pressed=true] { background:var(--pangea-blue-soft,#e9f2ff); color:var(--pangea-link,#075fd4); font-weight:600 }
   .sp-pane .sp-tabs small { margin:0 0 0 auto }
   .sp-pane .sp-scope { flex:none; padding:10px 18px; border-block:1px solid #dce8ec; background:#f3f9fa }
   .sp-pane .sp-discover,.sp-pane .sp-scope-list { display:flex; align-items:center; gap:8px 16px; flex-wrap:wrap }
@@ -23,9 +23,9 @@ const css = `
   .sp-pane .sp-scope label { display:inline-flex; align-items:center; gap:6px; cursor:pointer; overflow-wrap:anywhere }
   .sp-pane .sp-scope-list { padding-block:6px; max-height:98px; overflow:auto }
   .sp-pane .sp-scope-list label { padding:4px 8px; border:1px solid #dce8ec; border-radius:6px; background:white }
-  .sp-pane .sp-scope-list label:has(:checked) { background:#e5f6f1; border-color:#95cbc0 }
+  .sp-pane .sp-scope-list label:has(:checked) { background:var(--pangea-blue-soft,#e9f2ff); border-color:#9cbceb }
   .sp-pane .sp-scope label:has(:disabled) { color:#728292; cursor:default }
-  .sp-pane .sp-scope input[type=checkbox],.sp-pane .sp-row input[type=checkbox] { appearance:auto; width:15px; height:15px; flex:none; min-height:0; padding:0; margin:0; accent-color:#087e79 }
+  .sp-pane .sp-scope input[type=checkbox],.sp-pane .sp-row input[type=checkbox] { appearance:auto; width:15px; height:15px; flex:none; min-height:0; padding:0; margin:0; accent-color:var(--pangea-blue,#0868ee) }
   .sp-pane .sp-items .sp-row[data-state=unresolved] em { color:#905318; background:#fff0da }
   .sp-pane .sp-title b { font-size:17px }
   .sp-pane small { display:block; font-size:12px; color:#5c7186; margin-top:3px; overflow-wrap:anywhere }
@@ -33,14 +33,14 @@ const css = `
   .sp-pane .sp-items { overflow:auto; overscroll-behavior:contain; min-height:64px }
   .sp-pane .sp-probe { flex:none; display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 18px; background:#f4f9fa; border-top:1px solid #dce9ec; color:#385a69 }
   .sp-pane .sp-probe span { flex:1 1 180px }
-  .sp-pane .sp-probe button { color:#046a62; border-color:#a5ccc8; font-weight:550 }
+  .sp-pane .sp-probe button { color:var(--pangea-link,#075fd4); border-color:#9cbceb; font-weight:550 }
   .sp-pane .sp-msg { padding:8px 18px; background:#fff7e6; color:#804906; overflow-wrap:anywhere; max-height:20vh; flex-shrink:0; overflow:auto }
-  .sp-pane .sp-inventory { overflow:auto; min-height:84px; max-height:clamp(108px,22vh,245px); background:#f6f9fa; padding:8px 16px; border-top:1px solid #dae4ed; flex-shrink:0 }
+  .sp-pane .sp-inventory { overflow:auto; min-height:84px; max-height:clamp(108px,22vh,245px); background:#f6f9fa; padding:8px 16px; border-top:1px solid var(--pangea-line,#dce2ed); flex-shrink:0 }
   .sp-pane .sp-inventory-head { display:flex; align-items:center; flex-wrap:wrap; gap:6px; justify-content:space-between }
   .sp-pane .sp-inventory input { min-width:155px; max-width:100%; font:inherit; padding:5px 8px; border:1px solid #ccdae3; border-radius:6px }
   .sp-pane .sp-device { padding:5px 0; position:relative; overflow-wrap:anywhere }
   .sp-pane .sp-device summary { padding:5px 88px 5px 0; cursor:pointer }
-  .sp-pane .sp-device button { position:absolute; top:5px; right:0; background:transparent; color:#076c68; border:none; font-size:12px }
+  .sp-pane .sp-device button { position:absolute; top:5px; right:0; background:transparent; color:var(--pangea-link,#075fd4); border:none; font-size:12px }
   .sp-pane .sp-port-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); gap:5px }
   .sp-pane .sp-port { padding:5px 8px; border:1px solid #dce5ec; border-left:3px solid #b3c0cb; border-radius:5px; background:white; font-size:12px }
   .sp-pane .sp-port[data-link=up] { border-left-color:#159470 }
@@ -48,20 +48,20 @@ const css = `
   .sp-pane .sp-diagnostic { max-height:95px; margin:0 16px; overflow:auto }
   .sp-pane .sp-method { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; color:#254359 }
   .sp-pane .sp-method label { display:inline-flex; align-items:center; gap:5px; cursor:pointer }
-  .sp-pane .sp-method input[type=radio] { appearance:auto; width:15px; height:15px; min-height:0; margin:0; padding:0; accent-color:#087e79 }
+  .sp-pane .sp-method input[type=radio] { appearance:auto; width:15px; height:15px; min-height:0; margin:0; padding:0; accent-color:var(--pangea-blue,#0868ee) }
   .sp-pane .sp-method label:has(:checked),.sp-pane .sp-clean { color:#106b59; font-weight:600 }
-  .sp-pane .sp-row[data-state=checking] em { color:#126963; background:#def2ef }
+  .sp-pane .sp-row[data-state=checking] em { color:var(--pangea-link,#075fd4); background:var(--pangea-blue-soft,#e9f2ff) }
   .sp-pane .sp-row { display:grid; align-items:center; grid-template-columns:20px minmax(135px,.88fr) 22px minmax(130px,1.25fr) 68px; gap:10px; padding:12px 20px; border-bottom:1px solid #e9eef2; overflow-wrap:anywhere }
-  .sp-pane .sp-row:has(:checked) { background:#f2fbf9 }
+  .sp-pane .sp-row:has(:checked) { background:#f4f8ff }
   .sp-pane .sp-row:has(:enabled) { cursor:pointer }
-  .sp-pane .sp-row:has(:enabled):hover { background:#e9f6f5 }
-  .sp-pane .sp-row input { accent-color:#087e79; width:16px; height:16px; margin:0 }
+  .sp-pane .sp-row:has(:enabled):hover { background:var(--pangea-blue-soft,#e9f2ff) }
+  .sp-pane .sp-row input { accent-color:var(--pangea-blue,#0868ee); width:16px; height:16px; margin:0 }
   .sp-pane .sp-row em { font-style:normal; color:#52657a; background:#edf2f6; padding:3px 0; text-align:center; border-radius:6px; font-weight:550; font-size:12px }
   .sp-pane [data-state=ready] em { color:#406682; background:#edf4fa }
   .sp-pane [data-state=matched] em { color:#056a56; background:#d8f3eb }
   .sp-pane [data-state=candidate] em { color:#895000; background:#fff2cf }
   .sp-pane [data-state=conflict] em { color:#ad3029; background:#ffebe7 }
-  .sp-pane .sp-footer { border-top:1px solid #dae4ed; background:#fff; gap:8px }
+  .sp-pane .sp-footer { border-top:1px solid var(--pangea-line,#dce2ed); background:#fff; gap:8px }
   .sp-pane .sp-empty { padding:22px 20px; color:#566f85 }
   .sp-pane .sp-footer span { margin-right:auto; color:#455a71 }
   @container mt-editor (max-width:590px) {

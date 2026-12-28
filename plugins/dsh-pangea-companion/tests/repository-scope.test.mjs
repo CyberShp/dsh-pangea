@@ -47,3 +47,23 @@ test('new source and tool scopes accept actual child directories only', async t 
   await writeFile(path.join(dataRoot, '.agents/pangea/dsh.md'), 'fixture')
   await assert.rejects(createRun(dataRoot, { data_root: dataRoot, repository: 'repo', target: 'fake', source_scope: ['.'] }, () => { throw Error('must not call engine') }), /非根下级目录/)
 })
+
+test('directory search filters the current folder before counting and paging', async t => {
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), 'scope-search-'))
+  t.after(() => rm(dataRoot, { recursive: true, force: true }))
+  for (const dir of ['auth', 'http/hidden-tls', 'tlsA', 'TLSb']) {
+    await mkdir(path.join(dataRoot, 'repositories/repo', dir), { recursive: true })
+  }
+  const input = { dataRoot, repository: 'repo', limit: 1 }
+  assert.equal((await scopeTree(input)).entries[0].name, 'auth')
+  const first = await scopeTree({ ...input, filter: ' tls ' })
+  assert.equal(first.total_entries, 2)
+  assert.equal(first.has_more, true)
+  const second = await scopeTree({ ...input, filter: 'TLS', cursor: first.next_cursor })
+  assert.equal(second.has_more, false)
+  assert.deepEqual([first.entries[0].name, second.entries[0].name].sort(), ['TLSb', 'tlsA'])
+  assert.equal((await scopeTree({ ...input, filter: 'hidden-tls' })).total_entries, 0)
+  assert.equal((await scopeTree({ ...input, filter: 'hidden-tls', path: 'http' })).total_entries, 1)
+  assert.equal((await scopeTree(input)).total_entries, 4)
+  await assert.rejects(scopeTree({ ...input, filter: 'tls', path: '..' }), { statusCode: 403 })
+})
