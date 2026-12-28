@@ -2,6 +2,7 @@ import { deskIcon } from './verification-workspace-ui.js'
 import { socketKey, sameSocket, otherSocket, wireIndex, connectionError, boardRows, jackRows, pendingPortLabels, cableRoutes, cableStatus, cableStates, wireNumber } from './manual-wiring.js'
 import { endpointLabel, fullPortName, slotBanks, slotNames } from './manual-slots.js'
 import { doradoProfile } from './dorado-catalog.js'
+import { arrayDisplayDevice } from './dorado-discovery.js'
 import { doradoPanel } from './dorado-panel.js'
 import { cardObservation, displayPortLink, portObservationText } from './dorado-editor.js'
 import { hostProfile, hasHostPanel, hostPanel } from './host-panel.js'
@@ -176,7 +177,7 @@ export function createManualBoard(React) {
       return links.map(({ a, b }) => cableStatus(state(a), state(b)))
     }, [links, ports])
     const rows = React.useMemo(() => {
-      const banks = new Map(devices.map(d => [d, slotBanks(d)]))
+      const banks = new Map(devices.map(d => [d, slotBanks(arrayDisplayDevice(d))]))
       const chassis = devices.filter(d => {
         const list = banks.get(d)
         return hasHostPanel(d) || list.length > 1 || list[0]?.cards.length > 1 || (list.length && (d.kind === 'array' || d.slots || d.ports.length > 4))
@@ -283,6 +284,12 @@ export function createManualBoard(React) {
     function portButton(device, port, shortLabel, bayName) {
       const end = { deviceId: device.id, portId: port.id }
       const key = socketKey(end)
+      if (port.displayOnly) {
+        const title = [device.name, port.name, portObservationText(device, port), '未登记'].join(' · ')
+        return h('button', { key, type: 'button', disabled: true, className: 'mt-port', 'data-name': port.name,
+          'aria-label': title, title }, h('i', { className: 'mt-socket' }),
+        h('span', null, h('i', { className: 'mt-led', 'data-link': 'unknown' }), h('b', null, shortLabel || port.name)))
+      }
       const i = socketIndex.get(key)
       const valid = source && !connectionError(source, end, socketIndex)
       const active = sameSocket(located, end) || sameSocket(source, end) || (i !== undefined && i === focus)
@@ -311,7 +318,7 @@ export function createManualBoard(React) {
           className: 'mt-source', title: device.switchDiscovery ? '最近采集 · ' + new Date(device.switchDiscovery.collectedAt).toLocaleString('zh-CN') :
             device.simulated ? '状态由演示接线和模拟故障决定' : '交换机未接入采集，端口 Link 在设备管理中手动设置',
         }, device.switchDiscovery?.failedAt ? '采集失败' : device.switchDiscovery ? (device.simulated ? '模拟采集' : 'SSH 采集') : device.simulated ? '模拟端口' : '手动端口'),
-        h('small', { title: '当前组网已接端口 / 设备端口总数' }, h('b', null, used), ' / ' + device.ports.length + ' 已接'),
+        h('small', { title: '当前组网已接端口 / 设备端口总数' }, h('b', null, used), ' / ' + arrayDisplayDevice(device).ports.length + ' 已接'),
         onRemoveDevice && h('button', {
           type: 'button', className: 'mt-caption-remove', disabled: busy,
           'aria-label': '从当前组网移出 ' + device.name, title: '从当前组网移出（设备仍保留在设备库）',

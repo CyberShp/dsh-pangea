@@ -16817,6 +16817,7 @@ window.__ModuleLoader__.load({
     const { socketKey, sameSocket, otherSocket, wireIndex, connectionError, boardRows, jackRows, pendingPortLabels, cableRoutes, cableStatus, cableStates, wireNumber } = __manualWiring
     const { endpointLabel, fullPortName, slotBanks, slotNames } = __manualSlots
     const { doradoProfile } = __doradoCatalog
+    const { arrayDisplayDevice } = __doradoDiscovery
     const { doradoPanel } = __doradoPanel
     const { cardObservation, displayPortLink, portObservationText } = __doradoEditor
     const { hostProfile, hasHostPanel, hostPanel } = __hostPanel
@@ -16990,7 +16991,7 @@ window.__ModuleLoader__.load({
           return links.map(({ a, b }) => cableStatus(state(a), state(b)))
         }, [links, ports])
         const rows = React.useMemo(() => {
-          const banks = new Map(devices.map(d => [d, slotBanks(d)]))
+          const banks = new Map(devices.map(d => [d, slotBanks(arrayDisplayDevice(d))]))
           const chassis = devices.filter(d => {
             const list = banks.get(d)
             return hasHostPanel(d) || list.length > 1 || list[0]?.cards.length > 1 || (list.length && (d.kind === 'array' || d.slots || d.ports.length > 4))
@@ -17097,6 +17098,12 @@ window.__ModuleLoader__.load({
         function portButton(device, port, shortLabel, bayName) {
           const end = { deviceId: device.id, portId: port.id }
           const key = socketKey(end)
+          if (port.displayOnly) {
+            const title = [device.name, port.name, portObservationText(device, port), '未登记'].join(' · ')
+            return h('button', { key, type: 'button', disabled: true, className: 'mt-port', 'data-name': port.name,
+              'aria-label': title, title }, h('i', { className: 'mt-socket' }),
+            h('span', null, h('i', { className: 'mt-led', 'data-link': 'unknown' }), h('b', null, shortLabel || port.name)))
+          }
           const i = socketIndex.get(key)
           const valid = source && !connectionError(source, end, socketIndex)
           const active = sameSocket(located, end) || sameSocket(source, end) || (i !== undefined && i === focus)
@@ -17125,7 +17132,7 @@ window.__ModuleLoader__.load({
               className: 'mt-source', title: device.switchDiscovery ? '最近采集 · ' + new Date(device.switchDiscovery.collectedAt).toLocaleString('zh-CN') :
                 device.simulated ? '状态由演示接线和模拟故障决定' : '交换机未接入采集，端口 Link 在设备管理中手动设置',
             }, device.switchDiscovery?.failedAt ? '采集失败' : device.switchDiscovery ? (device.simulated ? '模拟采集' : 'SSH 采集') : device.simulated ? '模拟端口' : '手动端口'),
-            h('small', { title: '当前组网已接端口 / 设备端口总数' }, h('b', null, used), ' / ' + device.ports.length + ' 已接'),
+            h('small', { title: '当前组网已接端口 / 设备端口总数' }, h('b', null, used), ' / ' + arrayDisplayDevice(device).ports.length + ' 已接'),
             onRemoveDevice && h('button', {
               type: 'button', className: 'mt-caption-remove', disabled: busy,
               'aria-label': '从当前组网移出 ' + device.name, title: '从当前组网移出（设备仍保留在设备库）',
@@ -17720,7 +17727,9 @@ window.__ModuleLoader__.load({
     const __topologyMap = (() => {
     const { endpointIndex, wireLabels } = __topologyEvidence
     const { manualDeviceImage } = __manualDevices
-    const { slotBanks } = __manualSlots
+    const { fullPortName, slotBanks } = __manualSlots
+    const { arrayDisplayDevice } = __doradoDiscovery
+    const { portStatusText } = __doradoEditor
     const { pendingPortLabels, socketKey, wireNumber } = __manualWiring
     const { deskIcon } = __verificationWorkspaceUi
     const lights = { up: 'Link Up', down: 'Link Down', unknown: 'Link 未知' }
@@ -17730,7 +17739,7 @@ window.__ModuleLoader__.load({
     // positions have no implicit controller. Use only unambiguous observations,
     // and keep unidentified cards and custom ports in a single separate bank.
     function inspectionBanks(device) {
-      const banks = slotBanks(device)
+      const banks = slotBanks(arrayDisplayDevice(device))
       if (device.kind !== 'array') return banks
       const controllers = new Map()
       function add(name, card) {
@@ -17765,6 +17774,17 @@ window.__ModuleLoader__.load({
         .map(([name, cards]) => ({ name, cards }))
     }
 
+    function socketName({ device, port, slot }) {
+      if (device.kind !== 'array') return port.hostObserved?.name || port.name
+      if (slot && /^P\d+$/i.test(port.name)) return slot + '.' + port.name
+      return fullPortName(port.name, slot)
+    }
+
+    // Keep labels at their cable anchors, including on densely populated switches.
+    function plugWidth(groups) {
+      return groups.reduce((n, group) => n + group.lines.length, 0) > 3 ? 38 : 98
+    }
+
     function shelf(device, sockets) {
       const groups = device.kind === 'array' ? inspectionBanks(device) : []
       if (!groups.length) groups.push({ name: '', cards: [{ name: '', ports: device.ports }] })
@@ -17775,7 +17795,11 @@ window.__ModuleLoader__.load({
         for (const card of cards) for (const port of card.ports) {
           bank.ports++
           const key = socketKey({ deviceId: device.id, portId: port.id })
-          Object.assign(sockets.get(key), { bank, key })
+          // A layout position belongs to the panel only, never the wire index.
+          const item = port.displayOnly
+            ? { device, port, slot: card.name, key, label: device.name + ' · ' + port.name, link: 'unknown' }
+            : Object.assign(sockets.get(key), { bank, key })
+          bank.loose.push(item)
         }
         return bank
       })
@@ -17818,11 +17842,10 @@ window.__ModuleLoader__.load({
         }
         bundles.get(key).lines.push({ left, right, index })
       })
-      for (const { bank, key, port, link, label, wired, missingPeer } of sockets.values()) {
-        if (!wired) bank.loose.push({ key, port, link, label, missingPeer })
-      }
-      const width = groups => groups.reduce((sum, group) => sum + 10 + group.lines.length * 19, 0)
+      const width = groups => groups.reduce((sum, group) => sum + 10 + group.lines.length * plugWidth(groups), 0)
       for (const row of rows) for (const { banks } of row) for (const bank of banks) {
+        bank.loose = bank.loose.filter(x => !x.wired).map(({ key, port, link, label, missingPeer, slot }) =>
+          ({ key, port, link, label, missingPeer, slot }))
         for (const side of [bank.top, bank.bottom]) side.sort((a, b) => a.from + a.to - b.from - b.to)
         bank.min = Math.max(bank.loose.length ? 150 : 118, width(bank.top) + 10, width(bank.bottom) + 10)
       }
@@ -17847,7 +17870,7 @@ window.__ModuleLoader__.load({
           ' L' + p(x, b.y - 52) + ' C' + p(x, b.y - 18) + ' ' + p(b.x, b.y - 33) + ' ' + end,
           tags: [{ x: a.x * .784 + x * .216, y: a.y + 19 }, { x: b.x * .784 + x * .216, y: b.y - 19 }] }
       }
-      // Bring each bank's 19px sockets into a ribbon of 5px-spaced strands.
+      // Bundle the strands without letting adjacent sockets cross.
       // Bias the bend on long diagonals so the lines stay visually separate.
       const x = a.x - offset * 14, u = b.x - offset * 14
       const y = a.y + 10, v = b.y - 10
@@ -17951,16 +17974,19 @@ window.__ModuleLoader__.load({
         }
         function connectors(bank, side) {
           if (!bank[side].length) return null
-          return h('div', { className: 'tm-bank tm-' + side }, bank[side].map(bundle =>
+          const width = plugWidth(bank[side])
+          return h('div', { className: 'tm-bank tm-' + side, 'data-dense': width < 50, style: { '--tm-plug': width + 'px' } }, bank[side].map(bundle =>
             h('span', { key: bundle.from + ':' + bundle.to, className: 'tm-set' },
               bundle.lines.map(({ index, left, right }) => {
-                const { key, link } = left.bank === bank ? left : right
+                const item = left.bank === bank ? left : right
+                const { key, link, port, device } = item
                 const label = caption(index, left.label + ' ↔ ' + right.label) + ' · 本端 ' + (lights[link] || lights.unknown)
                 return h('button', {
                   key, type: 'button', className: 'tm-plug', 'data-tm-port': key, 'data-state': tone(index),
                   'aria-label': label, title: label, disabled: busy, 'aria-pressed': index === active,
                   ...events(index), onFocus: () => setHover(index), onBlur: () => setHover(-1),
-                }, h('i', { className: 'tm-jack', 'data-link': link }))
+                }, h('i', { className: 'tm-jack', 'data-link': link }),
+                h('b', null, socketName(item)), h('small', null, number(index) + ' · ' + portStatusText(device, port, link)))
               }))))
         }
         function unit({ device, banks }) {
@@ -17968,15 +17994,15 @@ window.__ModuleLoader__.load({
           const pending = pendingPortLabels(device)
           function loosePorts(bank) {
             if (!bank.loose.length) return null
-            return h('div', { className: 'tm-loose' }, bank.loose.map(({ key, port, link, label, missingPeer }) => {
-              const status = link === 'up' ? 'UP' : link === 'down' ? 'DOWN' : '未知'
+            return h('div', { className: 'tm-loose' }, bank.loose.map(({ key, port, link, label, missingPeer, slot }) => {
+              const status = portStatusText(device, port, link)
               const detail = missingPeer ? '对端缺失' : '未登记'
               const title = [label, status, detail].join(' · ')
               return h('button', {
                 key, type: 'button', 'data-tm-port': key, 'aria-label': title, title, disabled: busy,
                 onClick: () => onDevice(device, bank.controller, port.id),
               }, h('i', { className: 'tm-jack', 'data-link': link }),
-              h('span', null, port.observed?.slotPort || port.name), h('small', null, status + ' · ' + detail))
+              h('span', null, socketName({ device, port, slot })), h('small', null, status + ' · ' + detail))
             }))
           }
           const failed = device.hostDiscovery?.failedAt || device.discovery?.failedAt || device.switchDiscovery?.failedAt
@@ -18067,7 +18093,7 @@ window.__ModuleLoader__.load({
       .tm-map button.tm-array span { display:flex; gap:5px; align-items:center; flex-shrink:0; margin-left:auto; font-size:12px; color:var(--tm-accent) }
       .tm-map button.tm-array .mt-device-image { height:22px }
       .tm-map .tm-bank { display:flex; justify-content:space-evenly; gap:4px; padding-inline:4px }
-      .tm-map .tm-loose { display:grid; grid-template-columns:repeat(auto-fit,minmax(104px,1fr)); padding:4px 7px 7px;
+      .tm-map .tm-loose { display:grid; grid-template-columns:repeat(auto-fit,minmax(122px,1fr)); padding:4px 7px 7px;
         gap:4px; max-height:176px; overflow:auto; scrollbar-width:thin; border-top:1px solid var(--tm-edge) }
       .tm-map .tm-loose button { display:grid; grid-template-columns:auto minmax(0,1fr); padding:4px 6px; gap:0 5px;
         justify-items:start; background:var(--tm-canvas); font-size:12px; overflow-wrap:anywhere }
@@ -18077,7 +18103,14 @@ window.__ModuleLoader__.load({
       .tm-map .tm-reverse .tm-pending { order:-1 }
       .tm-map .tm-set { display:flex; background:var(--tm-canvas); padding-inline:2px; border:1px solid var(--tm-edge); border-bottom:0; border-radius:6px 6px 0 0 }
       .tm-map .tm-top .tm-set { border-top:0; border-bottom:1px solid var(--tm-edge); border-radius:0 0 6px 6px }
-      .tm-map .tm-scene button.tm-plug { width:19px; height:18px }
+      .tm-map .tm-scene button.tm-plug { box-sizing:border-box; width:var(--tm-plug); flex:none; padding:4px 2px;
+        flex-direction:column; justify-content:flex-start; gap:3px; text-align:center }
+      .tm-map .tm-scene .tm-bottom button.tm-plug { flex-direction:column-reverse }
+      .tm-map .tm-plug b { font:600 12px/1.25 ui-monospace,monospace; overflow-wrap:anywhere; max-width:100% }
+      .tm-map .tm-scene .tm-plug small { margin:0; font-size:11px; color:var(--tm-wire) }
+      .tm-map .tm-scene button.tm-plug[aria-pressed=true] { color:var(--tm-wire); background:var(--tm-active) }
+      .tm-map .tm-bank[data-dense=true] .tm-plug b { writing-mode:vertical-rl; max-height:165px; white-space:normal }
+      .tm-map .tm-bank[data-dense=true] .tm-plug small { white-space:normal; overflow-wrap:anywhere; max-width:100% }
       .tm-map .tm-jack { position:relative; display:inline-block; width:14px; height:10px; box-sizing:border-box; border:1px solid #75818a; border-radius:2px;
         background:linear-gradient(#14252f 65%,#334550 65%); box-shadow:inset 0 0 0 1px #09121c }
       .tm-map .tm-jack:before { content:''; position:absolute; left:2px; right:2px; bottom:1px; height:2px;
@@ -18216,7 +18249,7 @@ window.__ModuleLoader__.load({
     const __topologyStudio = (() => {
     const { createTopologyMap, inspectionBanks } = __topologyMap
     const { wireLabels } = __topologyEvidence
-    const { portObservationText } = __doradoEditor
+    const { portObservationText, portStatusText } = __doradoEditor
     const { jackRows, sameSocket, socketKey, wireIndex } = __manualWiring
     const { deskIcon } = __verificationWorkspaceUi
     function createTopologyStudio(React) {
@@ -18264,7 +18297,7 @@ window.__ModuleLoader__.load({
         }
         function locate(x, editing = false) {
           const bank = inspectionBanks(x.device).find(b => b.cards.some(card => card.ports.includes(x.port)))
-          inspect(x.device, bank?.name, editing, editing && active?.state === 'diff' && x.link === 'up' && !index.has(socketKey(x.end)) ? x.end : null)
+          inspect(x.device, bank?.name, editing, editing && active?.state === 'diff' && x.link === 'up' && !index.has(socketKey(x.end)) ? x.end : null, editing ? undefined : x.port.id)
         }
         function changeFilter(key) {
           reset()
@@ -18335,7 +18368,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'ts-row' },
               h('span', { className: 'ts-fill' }, [item.evidence, item.reason].filter(Boolean).join(' · ')),
               locatable && renderLocate(locatable.device, locatable.port),
-              btn('定位槽位', () => locate(location)),
+              btn('定位槽位', () => locate(left.device.kind === 'array' && (!actual || actual === right) ? left : location)),
               onReview && btn('重新复核', () => onReview(item)),
               item.state === 'ok' && onVerify && btn('带入真机核验', () => onVerify(focus), { className: 'mt-primary' }),
               btn(item.state === 'diff' ? '预览改接' : '编辑对端', () => locate(location, true),
@@ -18349,12 +18382,18 @@ window.__ModuleLoader__.load({
           const groups = bank?.cards || (device.kind === 'switch'
             ? jackRows(device).map(({ slot, ports }) => ({ label: slot || '物理口', ports }))
             : [{ label: '物理口', ports: device.ports }])
-          const located = inspector.portId && lookup({ deviceId: device.id, portId: inspector.portId })
+          const position = port => {
+            const end = { deviceId: device.id, portId: port.id }
+            return port.displayOnly ? { device, port, end, label: device.name + ' · ' + port.name, link: 'unknown' } : lookup(end)
+          }
+          const target = inspector.portId && groups.flatMap(g => g.ports).find(p => p.id === inspector.portId)
+          const located = target && position(target)
           const search = inspector.search?.trim().toLowerCase()
           const filtered = !search ? groups : groups.map(group => ({
             ...group, ports: group.ports.filter(port => {
-              const x = lookup({ deviceId: device.id, portId: port.id })
-              return [x.label, port.observed?.slotPort, port.observed?.nic, x.link, x.link === 'unknown' && '未知']
+              const x = position(port)
+              return [x.label, port.observed?.slotPort, port.observed?.nic, x.link,
+                portStatusText(device, port, x.link), !index.has(socketKey(x.end)) && '未登记']
                 .filter(Boolean).join(' ').toLowerCase().includes(search)
             }),
           })).filter(group => group.ports.length)
@@ -18362,18 +18401,19 @@ window.__ModuleLoader__.load({
           const free = to && !index.has(socketKey(to.end)) && to.device !== active?.left.device
           const peerTaken = active?.actual && active.actual !== active.right && index.has(socketKey(active.actual.end))
           function portButton(port) {
-            const x = lookup({ deviceId: device.id, portId: port.id })
+            const x = position(port)
             const i = index.get(socketKey(x.end))
             const recorded = x === active?.right
             const seen = x === active?.actual
             const chosen = sameSocket(x.end, replacement)
-            const disabled = editing && (i !== undefined || x.device === active.left.device)
-            const status = x.link === 'up' ? 'UP' : x.link === 'down' ? 'DOWN' : '未知'
+            const disabled = editing && (port.displayOnly || i !== undefined || x.device === active.left.device)
+            const status = portStatusText(device, port, x.link)
             const hint = (i !== undefined ? '接线 #' + statuses[i].number : '未登记') + ' · ' + status
             const short = port.name.replace(/^.*[./:]([Pp][0-9]+)$/, '$1')
             return btn([h('span', { key: 0 }, led(x)), h('b', { key: 1 }, bank ? short : port.name),
-              h('small', { key: 2 }, status), h('small', { key: 3 }, seen ? '识别' : recorded ? '登记' : i !== undefined ? '#' + statuses[i].number : '未登记')],
+              h('small', { key: 2 }, status), h('small', { key: 3 }, i !== undefined ? '#' + statuses[i].number : seen ? '识别' : '未登记')],
             () => {
+              if (editing && port.displayOnly) return
               if (editing) setReplacement(x.end)
               else if (i !== undefined) select(i)
               else setInspector({ ...inspector, portId: port.id })
@@ -18388,7 +18428,7 @@ window.__ModuleLoader__.load({
               onEditDevice && !editing && btn('编辑设备', () => onEditDevice(device), { className: 'ts-ghost' }),
               onDeleteDevice && !editing && btn('删除设备', () => onDeleteDevice(device), { className: 'ts-ghost ts-danger', 'aria-label': '删除设备 ' + device.name }),
               active && btn('返回接线', () => select(focus), { className: 'ts-ghost' }), close),
-            device.ports.length > 12 && h('div', { className: 'ts-search' },
+            groups.reduce((n, group) => n + group.ports.length, 0) > 12 && h('div', { className: 'ts-search' },
               h('input', { type: 'search', value: inspector.search || '', 'aria-label': '搜索当前面板端口', placeholder: '搜索当前面板端口、网卡名或 Link 状态',
                 onChange: e => setInspector({ ...inspector, search: e.target.value, portId: undefined }) })),
             located && h('div', { className: 'ts-row' }, h('b', null, located.label),

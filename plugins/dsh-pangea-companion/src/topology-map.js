@@ -1,6 +1,8 @@
 import { endpointIndex, wireLabels } from './topology-evidence.js'
 import { manualDeviceImage } from './manual-devices.js'
-import { slotBanks } from './manual-slots.js'
+import { fullPortName, slotBanks } from './manual-slots.js'
+import { arrayDisplayDevice } from './dorado-discovery.js'
+import { portStatusText } from './dorado-editor.js'
 import { pendingPortLabels, socketKey, wireNumber } from './manual-wiring.js'
 import { deskIcon } from './verification-workspace-ui.js'
 
@@ -11,7 +13,7 @@ const kindLabel = { host: '主机', switch: '交换机', array: '阵列' }
 // positions have no implicit controller. Use only unambiguous observations,
 // and keep unidentified cards and custom ports in a single separate bank.
 export function inspectionBanks(device) {
-  const banks = slotBanks(device)
+  const banks = slotBanks(arrayDisplayDevice(device))
   if (device.kind !== 'array') return banks
   const controllers = new Map()
   function add(name, card) {
@@ -46,6 +48,17 @@ export function inspectionBanks(device) {
     .map(([name, cards]) => ({ name, cards }))
 }
 
+function socketName({ device, port, slot }) {
+  if (device.kind !== 'array') return port.hostObserved?.name || port.name
+  if (slot && /^P\d+$/i.test(port.name)) return slot + '.' + port.name
+  return fullPortName(port.name, slot)
+}
+
+// Keep labels at their cable anchors, including on densely populated switches.
+function plugWidth(groups) {
+  return groups.reduce((n, group) => n + group.lines.length, 0) > 3 ? 38 : 98
+}
+
 function shelf(device, sockets) {
   const groups = device.kind === 'array' ? inspectionBanks(device) : []
   if (!groups.length) groups.push({ name: '', cards: [{ name: '', ports: device.ports }] })
@@ -56,7 +69,11 @@ function shelf(device, sockets) {
     for (const card of cards) for (const port of card.ports) {
       bank.ports++
       const key = socketKey({ deviceId: device.id, portId: port.id })
-      Object.assign(sockets.get(key), { bank, key })
+      // A layout position belongs to the panel only, never the wire index.
+      const item = port.displayOnly
+        ? { device, port, slot: card.name, key, label: device.name + ' · ' + port.name, link: 'unknown' }
+        : Object.assign(sockets.get(key), { bank, key })
+      bank.loose.push(item)
     }
     return bank
   })
@@ -99,11 +116,10 @@ export function topologyRows(devices, links) {
     }
     bundles.get(key).lines.push({ left, right, index })
   })
-  for (const { bank, key, port, link, label, wired, missingPeer } of sockets.values()) {
-    if (!wired) bank.loose.push({ key, port, link, label, missingPeer })
-  }
-  const width = groups => groups.reduce((sum, group) => sum + 10 + group.lines.length * 19, 0)
+  const width = groups => groups.reduce((sum, group) => sum + 10 + group.lines.length * plugWidth(groups), 0)
   for (const row of rows) for (const { banks } of row) for (const bank of banks) {
+    bank.loose = bank.loose.filter(x => !x.wired).map(({ key, port, link, label, missingPeer, slot }) =>
+      ({ key, port, link, label, missingPeer, slot }))
     for (const side of [bank.top, bank.bottom]) side.sort((a, b) => a.from + a.to - b.from - b.to)
     bank.min = Math.max(bank.loose.length ? 150 : 118, width(bank.top) + 10, width(bank.bottom) + 10)
   }
@@ -128,7 +144,7 @@ export function topologyPath(a, b, across, width, lane = 0, offset = 0) {
       ' L' + p(x, b.y - 52) + ' C' + p(x, b.y - 18) + ' ' + p(b.x, b.y - 33) + ' ' + end,
       tags: [{ x: a.x * .784 + x * .216, y: a.y + 19 }, { x: b.x * .784 + x * .216, y: b.y - 19 }] }
   }
-  // Bring each bank's 19px sockets into a ribbon of 5px-spaced strands.
+  // Bundle the strands without letting adjacent sockets cross.
   // Bias the bend on long diagonals so the lines stay visually separate.
   const x = a.x - offset * 14, u = b.x - offset * 14
   const y = a.y + 10, v = b.y - 10
@@ -232,16 +248,19 @@ export function createTopologyMap(React) {
     }
     function connectors(bank, side) {
       if (!bank[side].length) return null
-      return h('div', { className: 'tm-bank tm-' + side }, bank[side].map(bundle =>
+      const width = plugWidth(bank[side])
+      return h('div', { className: 'tm-bank tm-' + side, 'data-dense': width < 50, style: { '--tm-plug': width + 'px' } }, bank[side].map(bundle =>
         h('span', { key: bundle.from + ':' + bundle.to, className: 'tm-set' },
           bundle.lines.map(({ index, left, right }) => {
-            const { key, link } = left.bank === bank ? left : right
+            const item = left.bank === bank ? left : right
+            const { key, link, port, device } = item
             const label = caption(index, left.label + ' ↔ ' + right.label) + ' · 本端 ' + (lights[link] || lights.unknown)
             return h('button', {
               key, type: 'button', className: 'tm-plug', 'data-tm-port': key, 'data-state': tone(index),
               'aria-label': label, title: label, disabled: busy, 'aria-pressed': index === active,
               ...events(index), onFocus: () => setHover(index), onBlur: () => setHover(-1),
-            }, h('i', { className: 'tm-jack', 'data-link': link }))
+            }, h('i', { className: 'tm-jack', 'data-link': link }),
+            h('b', null, socketName(item)), h('small', null, number(index) + ' · ' + portStatusText(device, port, link)))
           }))))
     }
     function unit({ device, banks }) {
@@ -249,15 +268,15 @@ export function createTopologyMap(React) {
       const pending = pendingPortLabels(device)
       function loosePorts(bank) {
         if (!bank.loose.length) return null
-        return h('div', { className: 'tm-loose' }, bank.loose.map(({ key, port, link, label, missingPeer }) => {
-          const status = link === 'up' ? 'UP' : link === 'down' ? 'DOWN' : '未知'
+        return h('div', { className: 'tm-loose' }, bank.loose.map(({ key, port, link, label, missingPeer, slot }) => {
+          const status = portStatusText(device, port, link)
           const detail = missingPeer ? '对端缺失' : '未登记'
           const title = [label, status, detail].join(' · ')
           return h('button', {
             key, type: 'button', 'data-tm-port': key, 'aria-label': title, title, disabled: busy,
             onClick: () => onDevice(device, bank.controller, port.id),
           }, h('i', { className: 'tm-jack', 'data-link': link }),
-          h('span', null, port.observed?.slotPort || port.name), h('small', null, status + ' · ' + detail))
+          h('span', null, socketName({ device, port, slot })), h('small', null, status + ' · ' + detail))
         }))
       }
       const failed = device.hostDiscovery?.failedAt || device.discovery?.failedAt || device.switchDiscovery?.failedAt
@@ -348,7 +367,7 @@ const mapStyle = `
   .tm-map button.tm-array span { display:flex; gap:5px; align-items:center; flex-shrink:0; margin-left:auto; font-size:12px; color:var(--tm-accent) }
   .tm-map button.tm-array .mt-device-image { height:22px }
   .tm-map .tm-bank { display:flex; justify-content:space-evenly; gap:4px; padding-inline:4px }
-  .tm-map .tm-loose { display:grid; grid-template-columns:repeat(auto-fit,minmax(104px,1fr)); padding:4px 7px 7px;
+  .tm-map .tm-loose { display:grid; grid-template-columns:repeat(auto-fit,minmax(122px,1fr)); padding:4px 7px 7px;
     gap:4px; max-height:176px; overflow:auto; scrollbar-width:thin; border-top:1px solid var(--tm-edge) }
   .tm-map .tm-loose button { display:grid; grid-template-columns:auto minmax(0,1fr); padding:4px 6px; gap:0 5px;
     justify-items:start; background:var(--tm-canvas); font-size:12px; overflow-wrap:anywhere }
@@ -358,7 +377,14 @@ const mapStyle = `
   .tm-map .tm-reverse .tm-pending { order:-1 }
   .tm-map .tm-set { display:flex; background:var(--tm-canvas); padding-inline:2px; border:1px solid var(--tm-edge); border-bottom:0; border-radius:6px 6px 0 0 }
   .tm-map .tm-top .tm-set { border-top:0; border-bottom:1px solid var(--tm-edge); border-radius:0 0 6px 6px }
-  .tm-map .tm-scene button.tm-plug { width:19px; height:18px }
+  .tm-map .tm-scene button.tm-plug { box-sizing:border-box; width:var(--tm-plug); flex:none; padding:4px 2px;
+    flex-direction:column; justify-content:flex-start; gap:3px; text-align:center }
+  .tm-map .tm-scene .tm-bottom button.tm-plug { flex-direction:column-reverse }
+  .tm-map .tm-plug b { font:600 12px/1.25 ui-monospace,monospace; overflow-wrap:anywhere; max-width:100% }
+  .tm-map .tm-scene .tm-plug small { margin:0; font-size:11px; color:var(--tm-wire) }
+  .tm-map .tm-scene button.tm-plug[aria-pressed=true] { color:var(--tm-wire); background:var(--tm-active) }
+  .tm-map .tm-bank[data-dense=true] .tm-plug b { writing-mode:vertical-rl; max-height:165px; white-space:normal }
+  .tm-map .tm-bank[data-dense=true] .tm-plug small { white-space:normal; overflow-wrap:anywhere; max-width:100% }
   .tm-map .tm-jack { position:relative; display:inline-block; width:14px; height:10px; box-sizing:border-box; border:1px solid #75818a; border-radius:2px;
     background:linear-gradient(#14252f 65%,#334550 65%); box-shadow:inset 0 0 0 1px #09121c }
   .tm-map .tm-jack:before { content:''; position:absolute; left:2px; right:2px; bottom:1px; height:2px;
