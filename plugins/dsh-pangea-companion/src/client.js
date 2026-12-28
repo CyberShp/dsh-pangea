@@ -14,11 +14,10 @@ window.__ModuleLoader__.load({
     const { normalizeFlow: sharedNormalizeFlow } = __flowNormalize
     const { buildModuleOverview } = __moduleOverview
     const { diagramDiagnostics } = __diagramContract
-    const flowContractDiagnostics = flow => Array.isArray(flow?.diagram_diagnostics) ? flow.diagram_diagnostics : diagramDiagnostics(flow?.source_record?.body ?? flow)
-    const { FLOW_KIND_COLORS, FLOW_KIND_LABELS, layoutFlow, pathMembers, pathsForNode, layoutCallGraph } = __flowLayout
-    const { renderFlowTree, renderCallGraphTree, toSvgString, toInteractiveFlowSvg } = __flowRender
-    const { validateCallGraph, callsForVariable } = __callGraph
-    const { normalizeSequence, layoutSequence, renderSequenceTree } = __sequenceDiagram
+    const flowContractDiagnostics = flow => (Array.isArray(flow?.diagram_diagnostics)
+      ? flow.diagram_diagnostics : diagramDiagnostics(flow?.source_record?.body ?? flow)).filter(item => item?.diagram === 'flow')
+    const { FLOW_KIND_COLORS, FLOW_KIND_LABELS, layoutFlow, pathMembers, pathsForNode } = __flowLayout
+    const { renderFlowTree, toSvgString, toInteractiveFlowSvg } = __flowRender
     const { caseDesignCounts, caseSearchText, caseVariantLines, behaviorCoverageProjection, behaviorCoverageForCase, behaviorCoverageBoard, BEHAVIOR_STATUS_LABELS } = __behaviorCoverage
     const { renderReviewPresentation, reviewStatusLabel, isReviewRecord } = __reviewPresentation
     const { caseEvidenceProjection, caseCoverageBasisProjection, caseFeasibilityProjection, caseFeasibilitySummary } = __caseEvidence
@@ -2863,7 +2862,7 @@ window.__ModuleLoader__.load({
       if (/^(data|aria)-/.test(name) || !name.includes('-')) return name
       return name.replace(/-([a-z])/g, (_, char) => char.toUpperCase())
     }
-    function svgTreeToReact(tree, key, onNode, onEdge, onMessage) {
+    function svgTreeToReact(tree, key, onNode, onEdge) {
       if (tree == null || tree === false) return null
       if (typeof tree !== 'object') return String(tree)
       const props = { key }
@@ -2886,12 +2885,7 @@ window.__ModuleLoader__.load({
         props.onClick = event => { event?.stopPropagation?.(); onEdge.select(edgeId) }
         props.onKeyDown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation?.(); onEdge.select(edgeId) } }
       }
-      const messageId = tree.attrs?.['data-message-id']
-      if (tree.tag === 'g' && messageId && onMessage) {
-        props.onClick = event => { event?.stopPropagation?.(); onMessage(messageId) }
-        props.onKeyDown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation?.(); onMessage(messageId) } }
-      }
-      return h(tree.tag, props, ...(tree.children ?? []).map((child, index) => svgTreeToReact(child, index, onNode, onEdge, onMessage)))
+      return h(tree.tag, props, ...(tree.children ?? []).map((child, index) => svgTreeToReact(child, index, onNode, onEdge)))
     }
     /** Graph input for a flow: behavior-flow nodes, else legacy mainline steps in order plus bound branches. */
     function flowGraphInput(flow) {
@@ -3213,159 +3207,6 @@ window.__ModuleLoader__.load({
         focusedEdge ? h('div', { className: 'pangea-diagram-caption', 'aria-label': '连线详情' },
           h('strong', null, `${layout.nodes.find(item => item.id === focusedEdge.source)?.label || focusedEdge.source} → ${layout.nodes.find(item => item.id === focusedEdge.target)?.label || focusedEdge.target}`),
           h('p', null, focusedEdge.condition || '原记录未提供条件。'), h('small', null, focusedEdge.edge_id)) : null)
-    }
-
-    function diagramHtmlDocument(tree, title, data) {
-      const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
-      return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)}</title><style>body{font:14px/1.6 system-ui,sans-serif;color:#1f2937;margin:24px}main{overflow:auto;border:1px solid #dce2e8}svg{display:block}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f8fafc;padding:16px}summary{cursor:pointer}</style><h1>${escape(title)}</h1><main>${toSvgString(tree)}</main><details open><summary>分析数据与源码依据</summary><pre>${escape(JSON.stringify(data, null, 2))}</pre></details></html>`
-    }
-    function exportDiagramHtml(tree, name, title, data) {
-      downloadBlob(new Blob([diagramHtmlDocument(tree, title, data)], { type: 'text/html;charset=utf-8' }), `${name}.html`)
-    }
-    function diagramRecordDetails(raw) {
-      return raw == null ? null : h('details', { className: 'pangea-diagram-caption' }, h('summary', null, '查看图表分析原文'),
-        h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, sourceFirstRecordBody(raw)))
-    }
-    function diagramNotes(notes) {
-      return warningList(Array.isArray(notes) ? notes.filter(item => typeof item === 'string') : [], '图表说明与未决项')
-    }
-    function diagramSource(location, title, onSource) {
-      return onSource ? h('button', { type: 'button', className: 'b04-link', onClick: () => onSource(location, title) }, location) : h('code', null, location)
-    }
-
-    /** Only authored interactions are rendered; opening this view never starts an Agent. */
-    function SequenceGraphView({ flow, viewport, onSource }) {
-      const normalized = normalizeSequence(flow?.sequence)
-      const graph = normalized.graph
-      const identity = JSON.stringify([flow?.flow_id, flow?.revision, flow?.source_record?.revision, flow?.sequence])
-      const [selection, setSelection] = React.useState({ identity: '', id: '' })
-      const selected = selection.identity === identity ? selection.id : ''
-      const layout = layoutSequence(graph)
-      const { controls, panProps, sized } = useGraphZoom('时序图', layout.width, layout.height, identity, viewport)
-      const tree = renderSequenceTree(layout, { selectedMessage: selected, idPrefix: 'sequence' })
-      const message = graph?.messages?.find(item => item.id === selected)
-      const participant = id => graph?.participants?.find(item => item.id === id)?.label || id
-      const unsequenced = graph?.unsequenced_messages ?? []
-      const drawable = Boolean(graph?.messages?.length) && !['unknown', 'not_applicable', 'invalid'].includes(normalized.status)
-      const statusText = normalized.status === 'not_applicable' ? '本次分析声明此流程不适用时序图。'
-        : normalized.status === 'unknown' ? flow?.sequence ? '本次分析尚未确认时序交互，暂不绘制。' : '本次分析未提供时序交互数据。重新分析时可由 Agent 随流程一并提供。'
-        : normalized.status === 'invalid' ? unsequenced.length ? '分支关系尚未明确；可读交互列在下方，暂不连成时序图。' : '本次时序交互数据无法绘制，可查看分析原文。'
-        : normalized.status === 'partial' ? '时序图部分可用；未确认或无法绘制的内容见下方说明。'
-        : !drawable ? '本次分析未记录可绘制的交互消息。' : ''
-      return h('section', { className: 'pangea-sequence-graph', 'aria-label': '时序图', style: { padding: '8px 12px' } },
-        statusText ? h('p', { role: 'status' }, statusText) : null,
-        warningList(normalized.errors, '时序图结构问题'),
-        diagramNotes(graph?.notes),
-        drawable ? h(React.Fragment, null,
-          h('div', { className: 'b04-canvas-actions', style: { margin: '8px 0', flexWrap: 'wrap' } }, controls,
-            h('button', { type: 'button', onClick: () => exportSvgTree(tree, 'sequence', 'svg') }, '导出 SVG'),
-            h('button', { type: 'button', onClick: () => exportSvgTree(tree, 'sequence', 'png') }, '导出 PNG'),
-            h('button', { type: 'button', onClick: () => exportDiagramHtml(tree, 'sequence', graph.title || flow?.title || '时序图', flow.sequence) }, '导出 HTML')),
-          h('div', { className: 'pangea-graph-body' },
-            h('div', panProps, svgTreeToReact(sized(tree), 'svg', null, null, id => setSelection({ identity, id }))),
-            message ? h('aside', { 'aria-label': '交互详情', className: 'pangea-diagram-caption' },
-            h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8 } },
-              h('strong', null, `${participant(message.from)} → ${participant(message.to)}`),
-              h('button', { type: 'button', onClick: () => setSelection({ identity, id: '' }) }, '关闭')),
-            h('p', null, message.label),
-            h('small', null, `${message.id} · ${{ call: '调用', return: '返回', async: '异步', self: '自身处理' }[message.kind] || message.kind}`),
-            evidenceText(message.source_evidence).map(location => h('p', { key: location }, diagramSource(location, `时序交互 · ${message.label}`, onSource)))) : null)) : null,
-        unsequenced.length ? h('section', { className: 'pangea-diagram-caption', 'aria-label': '分支关系待确认的交互' },
-          h('strong', null, `保留的交互记录（${unsequenced.length} 条）`),
-          h('p', null, '这些交互的分支归属或先后关系尚未明确。以下逐条保留原记录中的双方与内容，不表示它们依次执行。'),
-          h('ul', null, unsequenced.map(item => h('li', { key: item.id },
-            h('strong', null, `${participant(item.from)} → ${participant(item.to)}`), h('p', null, item.label),
-            evidenceText(item.source_evidence).map(location => h('p', { key: location }, diagramSource(location, `待确认交互 · ${item.label}`, onSource))))))) : null,
-        diagramRecordDetails(flow?.sequence))
-    }
-
-    function FunctionVariablesView({ flow, viewport, onSource, repositoryId }) {
-      const raw = flow?.call_graph
-      let authored = raw
-      if (typeof raw === 'string') { try { authored = JSON.parse(raw) } catch { /* Structural warnings below retain the original record. */ } }
-      const checked = validateCallGraph(authored)
-      const declared = authored && typeof authored === 'object' ? authored.status : ''
-      const statusText = !raw ? '本次分析未提供函数与变量关系数据。重新分析时可由 Agent 随流程一并提供。'
-        : declared === 'not_applicable' ? '本次分析声明此流程不适用函数与变量图。'
-        : declared === 'unknown' ? '本次分析尚未确认函数与变量关系，暂不绘制。'
-        : declared === 'partial' ? '函数与变量关系部分可用；未确认的内容见下方说明。' : ''
-      return h('section', { 'aria-label': '函数与变量图' },
-        statusText ? h('p', { role: 'status', className: 'pangea-diagram-caption' }, statusText) : null,
-        diagramNotes(checked.graph?.notes),
-        raw && !['unknown', 'not_applicable'].includes(declared) ? h(CallGraphView, {
-          key: JSON.stringify([flow?.flow_id, flow?.revision, flow?.source_record?.revision, raw]),
-          graph: checked.graph, status: checked.status, errors: checked.errors, authoredStatus: declared,
-          raw, viewport, onSource, repositoryId,
-        }) : null,
-        diagramRecordDetails(raw))
-    }
-
-    /** call-graph-v1 view: function nodes, merged call edges (×N) and per-function variable flow. */
-    function CallGraphView({ graph, status = 'ok', errors = [], svgUrl = '', authoredStatus = '', raw, viewport, onSource, repositoryId }) {
-      const identity = JSON.stringify([graph, authoredStatus])
-      const [selection, setSelection] = React.useState({ identity: '', id: '', variable: '' })
-      const selected = selection.identity === identity ? selection.id : ''
-      const variable = selection.identity === identity ? selection.variable : ''
-      const layout = layoutCallGraph(graph)
-      const captions = [authoredStatus === 'partial' ? '本次分析声明：函数与变量关系部分可用' : '', ...errors, ...(graph?.notes ?? []),
-        ...(graph?.variables ?? []).map(item => `${item.function} · 变量 ${item.name}：读取 ${item.reads.join(', ') || '未记录'}；计算 ${item.compute || '未记录'}；写入 ${item.writes || '未记录'}${item.line ? `；行 ${item.line}` : ''}`)].filter(Boolean)
-      const height = layout.height
-      const { controls, panProps, sized } = useGraphZoom('函数调用图', layout.width, height, identity, viewport)
-      const notice = errors.length ? h('div', { role: 'status', 'aria-label': '调用图结构问题', className: 'pangea-diagram-caption' },
-        h('strong', null, status === 'invalid' ? '调用图无法绘制。' : '调用图部分可用，部分结构需要确认。'), warningList(errors, '调用图结构问题明细')) : null
-      if (!layout.nodes.length) return h('section', { 'aria-label': '函数调用图' }, notice, h('p', { role: 'status' }, '当前记录没有可绘制函数。'))
-      const fn = (graph?.functions ?? []).find(item => item.id === selected)
-      const variables = (graph?.variables ?? []).filter(item => item.function === selected)
-      const active = variables.find(item => item.name === variable)
-      const highlightCalls = active ? callsForVariable(graph, selected, active) : null
-      const baseTree = renderCallGraphTree(layout, { selected, highlightCalls, idPrefix: 'cg' })
-      // Keep variable semantics available in standalone SVG tooltips and metadata.
-      const annotate = node => {
-        if (!node || typeof node !== 'object') return node
-        const id = node.attrs?.['data-node-id']
-        const variables = id ? (graph?.variables ?? []).filter(item => item.function === id) : []
-        return { ...node, children: (node.children ?? []).map(child => variables.length && child?.tag === 'title'
-          ? { ...child, children: [...child.children, ...variables.map(item => `\n变量 ${item.name}：读取 ${item.reads.join(', ') || '未记录'}；计算 ${item.compute || '未记录'}；写入 ${item.writes || '未记录'}${item.line ? `；行 ${item.line}` : ''}`)] }
-          : annotate(child)) }
-      }
-      const annotatedTree = annotate(baseTree)
-      const tree = { ...baseTree, attrs: { ...baseTree.attrs, height, viewBox: `0 0 ${layout.width} ${height}` },
-        children: [{ tag: 'metadata', children: [JSON.stringify(raw ?? { ...graph, status: authoredStatus || status, errors })] }, ...annotatedTree.children] }
-      const choose = id => setSelection({ identity, id, variable: '' })
-      const source = item => {
-        const file = item?.file
-        const line = Number(item?.line)
-        if (!hasText(file) || !Number.isSafeInteger(line) || line < 1) return '未提供完整源码位置'
-        const qualified = /^([^:/\\]+):(.+)$/.exec(file)
-        const location = qualified && !/^[A-Za-z]:[\\/]/.test(file) ? `${file}:${line}`
-          : hasText(repositoryId) && !/^(?:[\\/]|[A-Za-z]:)/.test(file) ? `${repositoryId}:${file}:${line}` : null
-        return location ? diagramSource(location, `函数与变量 · ${fn?.label || item.from || ''}`, onSource) : '未确认当前 Run 源码仓库'
-      }
-      const cell = { padding: 4, borderBottom: '1px solid #eef1ec', verticalAlign: 'top' }
-      return h('section', { className: 'pangea-call-graph', 'aria-label': '函数调用图', style: { padding: '8px 12px' } }, notice,
-        h('div', { className: 'b04-canvas-actions', style: { margin: '8px 0', flexWrap: 'wrap' } }, controls,
-          h('span', { style: { fontSize: 12, color: '#64748b' } }, '方框：函数 · 六边形：宏 · 虚线圆角：外部函数 · ×N：同一调用出现 N 次'),
-          svgUrl ? h('a', { className: 'b04-link', href: svgUrl, download: 'call-graph.svg' }, '导出 SVG')
-            : h('button', { type: 'button', onClick: () => exportSvgTree(tree, 'call-graph', 'svg') }, '导出 SVG'),
-          h('button', { type: 'button', onClick: () => exportSvgTree(tree, 'call-graph', 'png') }, '导出 PNG'),
-          h('button', { type: 'button', onClick: () => exportDiagramHtml(tree, 'call-graph', graph?.title || '函数与变量关系', raw ?? { ...graph, status: authoredStatus || status, errors }) }, '导出 HTML')),
-        h('div', panProps, svgTreeToReact(sized(tree), 'svg', choose)),
-        captions.length ? h('details', { className: 'pangea-diagram-notes' }, h('summary', null, '函数与变量说明'), captions.map((value, index) => h('p', { key: index }, value))) : null,
-        fn ? h('div', { 'aria-label': '函数变量流', style: { marginTop: 12 } },
-          h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8 } }, h('strong', null, fn.label),
-            h('button', { type: 'button', className: 'b04-link', onClick: () => choose('') }, '关闭')),
-          h('p', null, source(fn)),
-          fn.signature ? h('code', { style: { display: 'block', margin: '4px 0 8px' } }, fn.signature) : null,
-          variables.length ? h('table', { 'aria-label': '变量表', style: { width: '100%', borderCollapse: 'collapse', fontSize: 12 } },
-            h('thead', null, h('tr', null, ['变量', '读取', '计算', '写入', '行号'].map(label => h('th', { key: label, style: { ...cell, textAlign: 'left' } }, label)))),
-            h('tbody', null, variables.map((item, index) => h('tr', { key: `${item.name}:${index}`, style: item.name === variable ? { background: '#eef2ff' } : null },
-              h('td', { style: cell }, h('button', { type: 'button', className: 'b04-link', 'aria-pressed': item.name === variable, 'aria-label': `高亮变量 ${item.name}`,
-                onClick: () => setSelection({ identity, id: selected, variable: item.name === variable ? '' : item.name }) }, item.name)),
-              h('td', { style: cell }, item.reads.join(', ') || '—'), h('td', { style: cell }, item.compute || '—'),
-              h('td', { style: cell }, item.writes || '—'), h('td', { style: cell }, item.line ?? '—')))))
-            : h('p', { style: { fontSize: 12, color: '#64748b' } }, '该函数没有记录变量流。'),
-          h('div', { 'aria-label': '相关调用' }, (graph?.calls ?? []).filter(call => call.from === selected || call.to === selected).map((call, index) =>
-            h('p', { key: index }, h('strong', null, `${call.from} → ${call.to}`), ` · 参数：${call.args.join(', ') || '未记录'} · 返回：${call.returns || '未记录'} · `, source(call))))) : null)
     }
 
     function CoverageBrowser({ cwd, task, runId, target, revision, acquisition, gaps, flows, filters, onFilter, renderLinks, onReload, onNewQuery }) {
@@ -4674,7 +4515,7 @@ window.__ModuleLoader__.load({
             setDiagramSelection(view.view_id)
             if (view.flow_id) setFlowSelection(view.flow_id)
             const flowId = view.flow_id || flowSelection || businessFlows[0]?.flow_id
-            setFlowReader({ scope: `${current?.run_id}:${flowId}`, view: view.profile === 'function_variables' ? 'functions' : view.type === 'sequence' ? 'sequence' : 'diagram', step: '', query: '', page: 1 })
+            setFlowReader({ scope: `${current?.run_id}:${flowId}`, view: 'diagram', step: '', query: '', page: 1 })
           }
           await loadWorkbench()
         } catch (reason) {
@@ -6173,6 +6014,7 @@ window.__ModuleLoader__.load({
         const views = matchingDiagrams(flow)
         const selected = views.find(view => view.view_id === diagramSelection) ?? views[0]
         const preview = Boolean(selected?.preview_available ?? selected?.available)
+        const savedGraph = selected?.renderer === 'call-graph'
         const loaded = diagramHistoryScope === `${cwd}:${selectedTask?.task_id}`
         const artifactUrl = (format, download = false) => '/api/pangea-companion/architecture-artifact?' + new URLSearchParams({
           cwd: cwd || '', task_id: selectedTask.task_id, view_id: selected.view_id, format,
@@ -6194,9 +6036,9 @@ window.__ModuleLoader__.load({
             selected.preview_is_previous ? h('p', null, '当前预览为上次可查看版本。') : null,
             preview ? h('div', { className: 'b04-canvas-actions' },
               h('a', { href: artifactUrl('svg', true), download: `${selected.view_id}.svg` }, '下载历史 SVG'),
-              h('a', { href: artifactUrl('html', true), download: `${selected.view_id}.html` }, '下载历史 HTML')) : null,
-            preview && selected.renderer === 'call-graph' ? h(CallGraphView, { key: selected.view_id, graph: selected.call_graph,
-              status: selected.call_graph_status || 'ok', errors: selected.call_graph_errors ?? [], svgUrl: artifactUrl('svg', true) })
+              savedGraph ? h('a', { href: artifactUrl('json', true), download: `${selected.view_id}.json` }, '下载历史 JSON')
+                : h('a', { href: artifactUrl('html', true), download: `${selected.view_id}.html` }, '下载历史 HTML')) : null,
+            preview && savedGraph ? h('img', { src: artifactUrl('svg'), alt: `${diagramName(selected)}历史预览`, style: { maxWidth: '100%' } })
               : preview ? h('iframe', { title: `${diagramName(selected)}历史预览`, src: artifactUrl('html'), sandbox: 'allow-scripts allow-downloads', style: { width: '100%', height: 467, border: '1px solid #e2e7e0' } }) : h('p', null, '此历史记录没有可预览图。'),
             selected.error || selected.validation_error ? h('p', { role: 'status' }, selected.validation_error || selected.error) : null,
             selected.candidate_summary ? renderReadableBody(selected.candidate_summary) : null,
@@ -6204,6 +6046,7 @@ window.__ModuleLoader__.load({
             h('details', null, h('summary', null, '历史诊断与原文'),
               selected.diagnostic_path ? chip('打开历史日志', () => openSidebarFile(selected.diagnostic_path)) : null,
               selected.render_diagnostic_path ? chip('打开渲染历史', () => openSidebarFile(selected.render_diagnostic_path)) : null,
+              savedGraph && selected.call_graph ? renderReadableBody(selected.call_graph) : null,
               renderReadableBody(selected.validation_diagnostics ?? selected.output ?? selected.generation_events ?? []))) : null)
       }
 
@@ -6314,7 +6157,7 @@ window.__ModuleLoader__.load({
         const flow = filtered.find(item => selectionKey(item) === flowSelection) ?? filtered[0]
         const cardScope = item => `${current?.run_id}:${selectionKey(item)}`
         const cardId = item => `pangea-flow-card-${encodeURIComponent(cardScope(item))}`
-        const panelState = item => flowPanelsRef.current[cardScope(item)] ??= { scrollTop: 0, scrollLeft: 0, graph: {}, sequence: {}, functions: {} }
+        const panelState = item => flowPanelsRef.current[cardScope(item)] ??= { scrollTop: 0, scrollLeft: 0, graph: {} }
         const selectFlow = item => {
           if (selectionKey(item) === selectionKey(flow)) return
           const scope = cardScope(item)
@@ -6338,7 +6181,9 @@ window.__ModuleLoader__.load({
         }
         const readingState = flow => {
           const scope = cardScope(flow)
-          const reader = flowReader.scope === scope ? flowReader : { scope, view: 'reader', step: '', query: '', page: 1 }
+          const reader = flowReader.scope === scope
+            ? { ...flowReader, view: flowReader.view === 'reader' ? 'reader' : 'diagram' }
+            : { scope, view: 'reader', step: '', query: '', page: 1 }
           // Graph-backed records must never use a flattened mainline as execution order.
           const steps = flow?.nodes?.length ? flow.nodes.map(node => ({ step_id: node.id, title: node.label,
             processing: node.description, node_kind: node.kind, source_evidence: node.source_evidence }))
@@ -6379,7 +6224,7 @@ window.__ModuleLoader__.load({
               h('span', null, flow.unit_id || '当前单元'), h('span', null, `${steps.length} 个节点 · ${branches.length} 条分支`),
               flow.document_status === 'live_draft' ? h('span', { className: 'pangea-status' }, '分析草稿') : null)),
           h('div', { role: 'group', 'aria-label': '流程展示方式', className: 'pangea-flow-modes' },
-            [['reader', '文字流程', '流程阅读视图'], ['diagram', '流程图', '流程图视图'], ['sequence', '时序图', '时序图视图'], ['functions', '函数与变量', '函数与变量流程图视图']].map(([view, label, aria]) => h('button', {
+            [['reader', '文字流程', '流程阅读视图'], ['diagram', '流程图', '流程图视图']].map(([view, label, aria]) => h('button', {
               key: view, type: 'button', 'aria-label': aria, 'aria-pressed': reader.view === view,
               onClick: () => { setFlowBranchDetail(''); return changeFlowView(reader, view, flow) },
             }, label)))) : null
@@ -6534,8 +6379,7 @@ window.__ModuleLoader__.load({
             unit.flows.length ? h('ul', null, unit.flows.map(row => h('li', { key: row.key },
               h('button', { type: 'button', className: 'b04-link', onClick: () => { setFlowQuery(''); selectFlow(row.flow) } }, row.flow.title || row.flow.flow_id),
               ` · ${row.category} · ${row.relationship}`,
-              h('div', { style: styles.itemMeta }, `入口：${row.entries.map(node => node.label || node.id).join('、') || row.flow.entry || '未声明'}；主干路径：${row.main_paths.map(path => path.path_id).join('、') || '未声明'}；调用入口：${row.call_root || '未声明'}；显式调用关系：${row.calls.length}`),
-              row.calls.length ? h('details', null, h('summary', null, '显式调用关系'), h('pre', { style: { whiteSpace: 'pre-wrap' } }, JSON.stringify(row.calls, null, 2))) : null,
+              h('div', { style: styles.itemMeta }, `入口：${row.entries.map(node => node.label || node.id).join('、') || row.flow.entry || '未声明'}；主干路径：${row.main_paths.map(path => path.path_id).join('、') || '未声明'}`),
               flowContractDiagnostics(row.flow).length ? h('details', null, h('summary', null, '图形合同诊断'), h('pre', { style: { whiteSpace: 'pre-wrap' } }, JSON.stringify(flowContractDiagnostics(row.flow), null, 2))) : null,
               sourceButton(row.flow, '查看流程证据 ↗', row.flow.title || row.flow.flow_id)))) : h('p', { style: styles.itemMeta }, '当前没有已发布流程；入口和关系未知。')))))
         return h(React.Fragment, null, overviewPanel, renderFlowVersions(),
@@ -6544,12 +6388,9 @@ window.__ModuleLoader__.load({
             className: 'b04-flow-panel', 'data-flow-id': flow.flow_id,
             ref: element => { if (element) { element.scrollTop = panelState(flow).scrollTop; element.scrollLeft = panelState(flow).scrollLeft } },
             onScroll: event => { const state = panelState(flow); state.scrollTop = event.currentTarget.scrollTop; state.scrollLeft = event.currentTarget.scrollLeft } },
-            reader.view === 'reader' && !branch ? renderFlowReader(flow)
-            : ['diagram', 'sequence', 'functions'].includes(reader.view) ? h('div', null,
-              reader.view === 'sequence' ? h(SequenceGraphView, { key: cardScope(flow), flow, viewport: panelState(flow).sequence, onSource: openFlowSource })
-              : reader.view === 'functions' ? h(FunctionVariablesView, { key: cardScope(flow), flow, viewport: panelState(flow).functions, onSource: openFlowSource, repositoryId: current?.repository })
-              : h(FlowGraphView, { key: cardScope(flow), flow, viewport: panelState(flow).graph, highlightBranchIds: flowHighlight.scope === scope ? flowHighlight.ids : [] }),
-              renderHistoricalDiagrams(flow)) : branchBody)) : query ? h('section', { className: 'b04-flow-card', role: 'status' }, h('h3', null, '没有匹配的业务流程'), h('p', null, '请调整搜索条件。'), h('button', { type: 'button', style: styles.button, onClick: () => setFlowQuery('') }, '清空搜索')) : empty)),
+            reader.view === 'diagram' ? h('div', null,
+              h(FlowGraphView, { key: cardScope(flow), flow, viewport: panelState(flow).graph, highlightBranchIds: flowHighlight.scope === scope ? flowHighlight.ids : [] }),
+              renderHistoricalDiagrams(flow)) : branch ? branchBody : renderFlowReader(flow))) : query ? h('section', { className: 'b04-flow-card', role: 'status' }, h('h3', null, '没有匹配的业务流程'), h('p', null, '请调整搜索条件。'), h('button', { type: 'button', style: styles.button, onClick: () => setFlowQuery('') }, '清空搜索')) : empty)),
           renderFlowSourceDrawer())
       }
 
@@ -7328,7 +7169,7 @@ window.__ModuleLoader__.load({
                   h('input', { type: 'checkbox', checked: portablePaths, onChange: event => setIncludeLocalPathsFor(event.target.checked ? null : reviewScope) }),
                   '隐藏快照中的本机路径'),
                 h('p', { className: 'b03-task-subtitle' }, portablePaths
-                  ? '同时隐藏三图诊断中的本机路径。分享前请核对正文和源码证据。' : '完整快照包含本机目录，仅供内部核对。'),
+                  ? '同时隐藏图表诊断中的本机路径。分享前请核对正文和源码证据。' : '完整快照包含本机目录，仅供内部核对。'),
                 h('button', { type: 'button', className: 'b03-task-run', onClick: () => { void exportOfflineReport() } }, '导出离线图文报告（ZIP）'),
                 h('button', { type: 'button', className: 'b03-task-run', style: { marginTop: 6 }, onClick: () => { void exportDiagnosticBundle() } }, '导出脱敏诊断包（ZIP）'),
                 current.artifacts?.report_html ? h('div', { className: 'b03-unlinked-row b03-report-file' }, reportGlyph(), h('div', null, h('strong', { className: 'small' }, 'report.html'), h('div', { className: 'b03-task-subtitle' }, partial ? '当前交付版' : '完整阅读版')), h('button', { type: 'button', className: 'b03-task-open', onClick: () => openSidebarFile(current.artifacts.report_html, 'PANGEA report.html') }, '打开')) : null,
@@ -8323,7 +8164,6 @@ window.__ModuleLoader__.load({
       const flowTargetLabel = taskDisplayName(selectedTask, current)
       const resultScopeLabel = [selectedTask?.repository || current?.repository || '当前仓库',
         selectedTask?.source_scope?.join('、')].filter(Boolean).join(' / ')
-      const flowGraphType = flowScreen && ['sequence', 'functions'].includes(flowReader?.view)
       const flowHeader = flowScreen ? h(React.Fragment, null,
         pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: '业务流程', ui: ctx.pangea?.ui, onBack: flowBranchDetail ? () => { setFlowBranchDetail(''); setBranchSelection('') } : () => jump('tasks'), actions: h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析原文') }), navigation) : null
       const resultHeader = resultScreen ? h(React.Fragment, null,
@@ -8451,10 +8291,6 @@ window.__ModuleLoader__.load({
     exports.CoverageBrowser = CoverageBrowser
     exports.FlowGraphView = FlowGraphView
     exports.FlowComparisonView = FlowComparisonView
-    exports.CallGraphView = CallGraphView
-    exports.SequenceGraphView = SequenceGraphView
-    exports.FunctionVariablesView = FunctionVariablesView
-    exports.diagramHtmlDocument = diagramHtmlDocument
     exports.flowGraphInput = flowGraphInput
     exports.svgTreeToReact = svgTreeToReact
     exports.flowContentState = flowContentState

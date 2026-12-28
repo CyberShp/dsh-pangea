@@ -30,8 +30,6 @@ export function buildModuleOverview(run) {
     row.entries = (row.flow.nodes ?? []).filter(node => node.kind === 'entry')
     row.main_paths = (row.flow.paths ?? []).filter(path => Array.isArray(row.flow.main_path_ids) && row.flow.main_path_ids.includes(path.path_id))
     row.main_path_ids = row.flow.main_path_ids ?? null
-    row.calls = Array.isArray(row.flow.call_graph?.calls) ? row.flow.call_graph.calls : []
-    row.call_root = row.flow.call_graph?.root ?? null
     row.category = row.flow.role === 'main' ? '主干' : row.parent_key ? '子流程' : '未挂接项'
     if (!unitMap.has(row.flow.unit_id)) {
       const unit = { unit_id: row.flow.unit_id ?? '', title: row.flow.unit_id || '单元归属未提供', flows: [], unlisted: true }

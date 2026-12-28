@@ -1,15 +1,13 @@
 import { normalizeFlow } from './flow-normalize.js'
-import { layoutFlow, layoutCallGraph } from './flow-graph/layout.js'
-import { renderFlowTree, renderCallGraphTree, toSvgString } from './flow-graph/render.js'
-import { normalizeSequence, layoutSequence, renderSequenceTree } from './sequence-diagram.js'
-import { validateCallGraph } from './call-graph.js'
+import { layoutFlow } from './flow-graph/layout.js'
+import { renderFlowTree, toSvgString } from './flow-graph/render.js'
 import { buildModuleOverview } from './module-overview.js'
 import { zipStore } from './export.js'
 import { diagramDiagnostics } from './diagram-contract.js'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 
-export const OFFLINE_RENDERER_VERSION = 'pangea-native-diagrams-v1/offline-3'
+export const OFFLINE_RENDERER_VERSION = 'pangea-native-diagrams-v1/offline-4'
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
 const json = value => JSON.stringify(value, null, 2)
 export const reportContentHash = value => createHash('sha256').update(value).digest('hex')
@@ -51,7 +49,7 @@ function portableMetadata(value, root, key = '') {
 // the generated path field in that section, leaving examples and code alone.
 function portableReportText(text, root) {
   return text.split(/(?=^##[ \t])/m).map(section => {
-    if (!/^##[ \t]+三图格式诊断[ \t]*$/m.test(section)) return section
+    if (!/^##[ \t]+(?:三图|流程图)格式诊断[ \t]*$/m.test(section)) return section
     return section.replace(/("result_path"[ \t]*:[ \t]*)("(?:[^"\\\r\n]|\\.)*")/g, (field, key, encoded) => {
       let value
       try { value = JSON.parse(encoded) } catch { return key + '"[absolute path omitted]"' }
@@ -98,6 +96,25 @@ function offlineMarkdown(text, flows, entries, diagnostics) {
   return markdown
 }
 
+function flowFigure(flow, index, entries, diagnostics) {
+  const warn = message => diagnostics.push({ unit_id: flow.unit_id, flow_id: flow.flow_id, diagram: 'flow', message })
+  try {
+    const graph = normalizeFlow(flow)
+    const errors = [...(graph.structure_errors ?? []), ...(graph.projection_warnings ?? [])]
+    if (!graph.nodes?.length) errors.push('没有可绘制节点，原始文字与记录完整保留。')
+    errors.forEach(warn)
+    const svg = graph.nodes?.length ? toSvgString(renderFlowTree(layoutFlow(graph))) : ''
+    if (svg) entries.push([`diagrams/flow-${index + 1}-flow.svg`, svg])
+    // An image document isolates marker IDs and avoids executing authored markup.
+    const image = svg ? `<img alt="流程图" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}">` : '<p>图未生成，请查看下方原始记录。</p>'
+    const warnings = errors.length ? `<pre class="diagnostic">${escape(errors.join('\n'))}</pre>` : ''
+    return `<figure><figcaption>流程图</figcaption>${warnings}${image}</figure>`
+  } catch (error) {
+    warn(error.message)
+    return `<figure><figcaption>流程图</figcaption><pre class="diagnostic">绘图失败：${escape(error.message)}。原始记录完整保留。</pre></figure>`
+  }
+}
+
 // The caller passes one detached Run snapshot. All images, diagnostics and raw
 // records below consume that same snapshot; no model or history scan is involved.
 export function buildOfflineReport(run, { portablePaths = false, originalText = '', originalTextDiagnostic = '', consistency = { snapshot_window: 'not_verified' }, publicationManifest = null, supplementalSources = [] } = {}) {
@@ -121,41 +138,17 @@ export function buildOfflineReport(run, { portablePaths = false, originalText = 
   const sections = overview.flows.map((row, index) => {
     const flow = row.flow
     const contractDiagnostics = Array.isArray(flow.diagram_diagnostics) ? flow.diagram_diagnostics : diagramDiagnostics(flow.source_record?.body ?? flow)
-    diagnostics.push(...contractDiagnostics.map(item => ({ ...item, unit_id: flow.unit_id, flow_id: flow.flow_id })))
-    const figures = [['flow', '流程图'], ['sequence', '时序图'], ['call', '函数调用图']].map(([kind, title]) => {
-      let tree, errors = []
-      try {
-        if (kind === 'flow') {
-          const graph = normalizeFlow(flow)
-          errors = [...(graph.structure_errors ?? []), ...(graph.projection_warnings ?? [])]
-          if (!graph.nodes?.length) errors.push('没有可绘制节点；原始文字与记录完整保留。')
-          tree = renderFlowTree(layoutFlow(graph))
-        } else if (kind === 'sequence') {
-          if (flow.sequence == null) errors.push('当前记录未提供 sequence；无法绘制时序图。')
-          else { const result = normalizeSequence(flow.sequence); errors = result.errors ?? []; tree = renderSequenceTree(layoutSequence(result.graph)) }
-        } else {
-          if (flow.call_graph == null) errors.push('当前记录未提供 call_graph；无法绘制函数调用图。')
-          else { const result = validateCallGraph(flow.call_graph); errors = result.errors ?? []; tree = renderCallGraphTree(layoutCallGraph(result.graph)) }
-        }
-        const svg = tree ? toSvgString(tree) : ''
-        errors.forEach(message => diagnostics.push({ unit_id: flow.unit_id, flow_id: flow.flow_id, diagram: kind, message }))
-        const filename = `diagrams/flow-${index + 1}-${kind}.svg`
-        if (svg) entries.push([filename, svg])
-        // Image documents isolate repeated marker/node ids across units and
-        // prevent authored data from becoming active HTML.
-        return `<figure><figcaption>${title}</figcaption>${errors.length ? `<pre class="diagnostic">${escape(errors.join('\n'))}</pre>` : ''}${svg ? `<img alt="${escape(title)}" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}">` : '<p>图未生成；请查看下方原始记录。</p>'}</figure>`
-      } catch (error) {
-        diagnostics.push({ unit_id: flow.unit_id, flow_id: flow.flow_id, diagram: kind, message: error.message })
-        return `<figure><figcaption>${title}</figcaption><pre class="diagnostic">绘图失败：${escape(error.message)}。原始记录完整保留。</pre></figure>`
-      }
-    }).join('')
-    return `<section id="flow-${index + 1}"><h2>${escape(flow.unit_id)} / ${escape(flow.title || flow.flow_id)}</h2><p>${escape(row.category)} · ${escape(row.relationship)}</p>${figures}<details><summary>完整流程事实与证据</summary><pre>${escape(json(flow))}</pre></details></section>`
+    // Keep archived facts in the snapshot. Only the flow is rendered and diagnosed.
+    diagnostics.push(...contractDiagnostics.filter(item => item.diagram === 'flow')
+      .map(item => ({ ...item, unit_id: flow.unit_id, flow_id: flow.flow_id })))
+    const figure = flowFigure(flow, index, entries, diagnostics)
+    return `<section id="flow-${index + 1}"><h2>${escape(flow.unit_id)} / ${escape(flow.title || flow.flow_id)}</h2><p>${escape(row.category)} · ${escape(row.relationship)}</p>${figure}<details><summary>完整流程事实与证据</summary><pre>${escape(json(flow))}</pre></details></section>`
   }).join('')
   const markdown = offlineMarkdown(text, overview.flows, entries, diagnostics)
   // Never attach an unsanitized copy or silently relabel edited text as original.
   const attachOriginal = !textChanged && markdown !== originalText
   if (textChanged) diagnostics.push({ kind: 'portable_text',
-    message: '旧报告的三图诊断已隐藏本机路径。清单保留原文哈希，原文仅在完整导出中提供。' })
+    message: '报告中的图形诊断已隐藏本机路径。清单保留原文哈希，原文仅在完整导出中提供。' })
   if (attachOriginal) diagnostics.push({ kind: 'original_text', message: '原始 Markdown 已另存为 original-report.md。' })
   manifest.portable_report_sha256 = reportContentHash(markdown)
   const moduleSummary = overview.units.map(unit => `<li>${escape(unit.title || unit.unit_id)}${unit.flows.length ? `<ul>${unit.flows.map(row => `<li><a href="#flow-${row.index + 1}">${escape(row.flow.title || row.flow.flow_id)}</a> · ${escape(row.category)} · ${escape(row.relationship)}</li>`).join('')}</ul>` : '<p>当前没有已发布流程，入口及关系未知。</p>'}</li>`).join('')
@@ -171,7 +164,7 @@ export function buildOfflineReport(run, { portablePaths = false, originalText = 
   manifest.supplemental_sources = supplementalSources.map(({ content, ...metadata }) => project(metadata))
   const sourceSection = sourceLinks ? `<h2>补充调查源码</h2><p>以下内容来自本次分析保存的代码，无需访问原仓库。</p><ul>${sourceLinks}</ul>` : ''
   const factsLink = portablePaths
-    ? '<h2>便携快照</h2><p><a href="facts.json" target="_blank" rel="noopener">打开快照（facts.json）</a></p><p>已隐藏快照和三图诊断中的本机路径。正文和源码证据仍需在分享前核对。</p>'
+    ? '<h2>便携快照</h2><p><a href="facts.json" target="_blank" rel="noopener">打开快照（facts.json）</a></p><p>已隐藏快照和图形诊断中的本机路径。正文和源码证据仍需在分享前核对。</p>'
     : '<h2>完整冻结快照</h2><p><a href="facts.json" target="_blank" rel="noopener">打开完整快照（facts.json）</a></p><p>完整文件已保存在报告包内，解压后可直接在本地打开，也可在浏览器中另存为。对应 Run、发布版本与快照指纹见“版本与校验信息”。</p>'
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><title>PANGEA ${escape(snapshot.run_id)} 离线报告</title><style>body{font:15px/1.65 system-ui,sans-serif;color:#17212e;margin:32px auto;padding:0 24px;max-width:1200px}a{color:#175c9f}section,figure{border-top:1px solid #d5dce4;margin:28px 0;padding-top:16px}figure{margin-left:0;margin-right:0;overflow:auto}img{display:block;max-width:none}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f8;padding:16px}.diagnostic{color:#884b12;background:#fff4df}summary{cursor:pointer}figcaption{font-weight:700}</style></head><body><h1>PANGEA 离线图文报告</h1>${runSummary}<details><summary>版本与校验信息</summary><pre>${escape(json(manifest))}</pre></details><h2>模块总览</h2><p>${escape(overview.note)}</p><ul>${moduleSummary}</ul><details><summary>${textChanged ? '文字报告（诊断路径已隐藏）' : '原文字报告'}</summary>${originalTextDiagnostic ? `<p class="diagnostic">${escape(originalTextDiagnostic)}</p>` : ''}<pre>${escape(text || '当前 Run 未提供文字报告。')}</pre></details>${sections}${sourceSection}<h2>绘图与读取诊断</h2><pre>${escape(json(diagnostics))}</pre>${factsLink}</body></html>`
   entries.unshift(['report.html', html], ['report.md', markdown], ...(attachOriginal ? [['original-report.md', originalText]] : []),

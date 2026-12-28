@@ -3225,7 +3225,7 @@ test('flow views default to text and keep historical diagrams scoped to the curr
   const { find, render, requests } = await diagramWorkspace()
   assert.equal(find('流程阅读视图').props['aria-pressed'], true)
   assert.ok(find('业务流程文字阅读'))
-  await find('函数与变量流程图视图').props.onClick()
+  await find('流程图视图').props.onClick()
   assert.equal(requests.length, 0)
   await find('历史图表（只读）').props.onToggle({ currentTarget: { open: true } })
   const historyVersions = () => descendants(find('历史图表版本')).filter(node => node.type === 'button')
@@ -3234,7 +3234,7 @@ test('flow views default to text and keep historical diagrams scoped to the curr
   find('流程阅读视图').props.onClick()
   render().find(node => node.props.role === 'tab' && JSON.stringify(node).includes('Initialization')).props.onClick()
   assert.equal(find('流程阅读视图').props['aria-pressed'], true)
-  await find('函数与变量流程图视图').props.onClick()
+  await find('流程图视图').props.onClick()
   assert.equal(historyVersions().length, 1)
   assert.match(render().find(node => node.type === 'iframe').props.src, /view_id=functions-other-flow&/)
   assert.equal(requests.length, 1, 'already-loaded history is filtered locally when selecting a flow')
@@ -3317,31 +3317,61 @@ test('analysis record creates a separate discussion session through the companio
   assert.equal(workspace.context().activeConversationKind, 'assistant')
 })
 
-test('native flow, sequence and function tabs use the same analysis facts without fetching or activating sessions', async () => {
+test('text and flowchart are the only views even with historical extra diagrams and diagnostics', async () => {
   const { find, render, requests, opened, current } = await diagramWorkspace()
+  const flow = current.details.business_flows[0]
+  flow.diagram_diagnostics = [
+    { diagram: 'flow', message: 'flow marker' },
+    { diagram: 'sequence', message: 'retired sequence marker' },
+    { diagram: 'call_graph', message: 'retired calls marker' },
+  ]
   const source = JSON.stringify(current)
-  for (const [label, component] of [
-    ['流程图视图', 'FlowGraphView'], ['时序图视图', 'SequenceGraphView'], ['函数与变量流程图视图', 'FunctionVariablesView'],
-    ['流程图视图', 'FlowGraphView'],
-  ]) {
+  for (const label of ['流程图视图', '流程阅读视图', '流程图视图']) {
+    const modes = descendants(find('流程展示方式')).filter(node => node.type === 'button')
+    assert.deepEqual(modes.map(node => node.props['aria-label']), ['流程阅读视图', '流程图视图'])
     await find(label).props.onClick()
-    const native = render().find(node => node.type?.name === component)
-    assert.ok(native, `${label} renders a native component`)
-    assert.equal(native.props.flow, current.details.business_flows[0])
+    const native = render().find(node => node.type?.name === 'FlowGraphView')
+    assert.equal(native.props.flow, flow)
+    if (label === '流程图视图') {
+      assert.equal(find('历史图表（只读）').props.open, undefined)
+    } else {
+      assert.ok(find('业务流程文字阅读'))
+      assert.ok(find('流程图示'), 'the default reader keeps the embedded flowchart')
+    }
     assert.equal(find(label).props['aria-pressed'], true)
     assert.ok(!render().some(node => node.type === 'iframe'))
-    assert.equal(find('历史图表（只读）').props.open, undefined)
+    const overview = render().find(node => node.props.className === 'b04-module-overview')
+    assert.match(metricsText(overview), /flow marker/)
+    assert.doesNotMatch(metricsText(overview), /retired|调用入口|显式调用关系/)
   }
   assert.equal(requests.length, 0, 'tab switches must not fetch history or start a diagram job')
   assert.equal(opened.length, 0)
-  assert.equal(JSON.stringify(current), source, 'opening diagrams preserves the authored records')
+  assert.equal(JSON.stringify(current), source, 'opening a flow preserves the authored records')
+})
+
+test('archived graph records use the saved SVG and JSON only', async () => {
+  const { find, requests } = await diagramWorkspace([{ view_id: 'functions-v2', renderer: 'call-graph',
+    call_graph: { title: '已归档的调用记录' } }])
+  await find('流程图视图').props.onClick()
+  await find('历史图表（只读）').props.onToggle({ currentTarget: { open: true } })
+  const history = descendants(find('历史图表记录'))
+  assert.match(history.find(node => node.type === 'img').props.src, /view_id=functions-v2&format=svg&variant=verified$/)
+  assert.equal(history.some(node => node.type === 'iframe' || node.type?.name === 'CallGraphView'), false)
+  const downloads = history.filter(node => node.type === 'a' && node.props.download)
+  assert.deepEqual(downloads.map(node => node.props.download), ['functions-v2.svg', 'functions-v2.json'])
+  for (const link of downloads) {
+    const params = new URL(link.props.href, 'http://localhost').searchParams
+    assert.equal(params.get('format'), link.props.download.split('.').pop())
+    assert.equal(params.get('download'), '1')
+  }
+  assert.deepEqual(requests.map(request => request.action), ['architecture-list'])
 })
 
 test('history loads only on explicit expansion and selecting versions never activates a conversation', async () => {
   const { find, render, requests, opened, registered, context } = await diagramWorkspace()
   const selectedView = () => new URL(render().find(node => node.type === 'iframe').props.src, 'http://localhost').searchParams.get('view_id')
   const versions = () => descendants(find('历史图表版本')).filter(node => node.type === 'button')
-  await find('函数与变量流程图视图').props.onClick()
+  await find('流程图视图').props.onClick()
   await find('历史图表（只读）').props.onToggle({ currentTarget: { open: false } })
   assert.equal(requests.length, 0)
   await find('历史图表（只读）').props.onToggle({ currentTarget: { open: true } })
@@ -3352,7 +3382,8 @@ test('history loads only on explicit expansion and selecting versions never acti
   assert.equal(opened.length, 0)
   assert.equal(registered.length, 0)
   assert.equal(context().activeConversationSessionId, 'analysis-session')
-  await find('时序图视图').props.onClick()
+  await find('流程阅读视图').props.onClick()
+  await find('流程图视图').props.onClick()
   assert.equal(selectedView(), 'functions-v1', 'changing the native tab preserves the chosen historical record')
   await find('历史图表（只读）').props.onToggle({ currentTarget: { open: true } })
   assert.equal(requests.length, 1, 'reopening loaded history does not fetch it again')
@@ -3380,12 +3411,12 @@ test('historical flows show the first flow by default and tabs select one flow a
 
 test('explicit right-panel historical conversation selection locates its flow and saved version', async () => {
   const { find, render, context, opened } = await diagramWorkspace()
-  await find('函数与变量流程图视图').props.onClick()
+  await find('流程图视图').props.onClick()
   await find('历史图表（只读）').props.onToggle({ currentTarget: { open: true } })
   await context().onSelectConversation('archify-session-2')
-  assert.equal(find('时序图视图').props['aria-pressed'], true)
+  assert.equal(find('流程图视图').props['aria-pressed'], true)
   assert.match(render().find(node => node.type === 'iframe').props.src, /view_id=archify-v2&/)
-  assert.ok(render().some(node => node.type?.name === 'SequenceGraphView'))
+  assert.ok(render().some(node => node.type?.name === 'FlowGraphView'))
   await context().onSelectConversation('archify-session-1')
   assert.equal(find('流程图视图').props['aria-pressed'], true)
   assert.match(render().find(node => node.type === 'iframe').props.src, /view_id=archify-v1&/)
@@ -3393,7 +3424,7 @@ test('explicit right-panel historical conversation selection locates its flow an
   await context().onSelectConversation('other-flow-session')
   assert.ok(render().some(node => node.type === 'h2' && metricsText(node) === 'Initialization'))
   assert.ok(render().some(node => node.props.role === 'tab' && node.props['aria-selected'] === true && metricsText(node).includes('Initialization')))
-  assert.equal(find('函数与变量流程图视图').props['aria-pressed'], true)
+  assert.equal(find('流程图视图').props['aria-pressed'], true)
   assert.match(render().find(node => node.type === 'iframe').props.src, /view_id=functions-other-flow&/)
   assert.equal(context().activeConversationSessionId, 'other-flow-session')
   await context().onSelectConversation('function-session-1')
@@ -3405,7 +3436,7 @@ test('old generating and failed diagram records remain read-only and never resta
   for (const status of ['generating', 'failed']) {
     const { find, render, requests, context } = await diagramWorkspace([{ view_id: 'functions-v2', available: false,
       status, execution_status: status === 'generating' ? 'running' : 'failed', validation_error: 'node_overflow: saved historical diagnostic' }])
-    await find('函数与变量流程图视图').props.onClick()
+    await find('流程图视图').props.onClick()
     await find('历史图表（只读）').props.onToggle({ currentTarget: { open: true } })
     const history = find('历史图表记录')
     assert.match(JSON.stringify(history), /node_overflow: saved historical diagnostic/)
@@ -3448,7 +3479,7 @@ test('flow reader hides nested source evidence without changing stored records o
 test('historical draft previews retain warnings and export the saved draft without generation controls', async () => {
   const { find, render, requests } = await diagramWorkspace([{ view_id: 'functions-v2', available: false, status: 'failed',
     preview_available: true, preview_kind: 'draft', validation_error: 'phase overlap', validation_diagnostics: [{ code: 'workflow/phase-overlap' }] }])
-  await find('函数与变量流程图视图').props.onClick()
+  await find('流程图视图').props.onClick()
   await find('历史图表（只读）').props.onToggle({ currentTarget: { open: true } })
   const nodes = descendants(find('历史图表记录'))
   assert.match(JSON.stringify(nodes), /草稿：存在未解决的布局问题/)
@@ -3464,7 +3495,7 @@ test('historical records without previews retain candidate relationships and dia
   const { find, render } = await diagramWorkspace([{ view_id: 'functions-v2', available: false, status: 'failed',
     preview_available: false, candidate_summary: { nodes: [{ id: 'caller', label: 'caller' }], edges: [{ from: 'caller', to: 'missing' }] },
     validation_error: 'missing reference' }])
-  await find('函数与变量流程图视图').props.onClick()
+  await find('流程图视图').props.onClick()
   await find('历史图表（只读）').props.onToggle({ currentTarget: { open: true } })
   assert.ok(!render().some(node => node.type === 'iframe'))
   const text = JSON.stringify(find('历史图表记录'))
@@ -3476,7 +3507,7 @@ test('historical records without previews retain candidate relationships and dia
 test('unverified historical candidates preserve the last saved preview without offering verification or repair', async () => {
   const { find, render, requests } = await diagramWorkspace([{ view_id: 'functions-v2', available: false, status: 'failed',
     preview_available: true, preview_kind: 'verified', candidate_unverified: true }])
-  await find('函数与变量流程图视图').props.onClick()
+  await find('流程图视图').props.onClick()
   await find('历史图表（只读）').props.onToggle({ currentTarget: { open: true } })
   assert.match(JSON.stringify(find('历史图表记录')), /最新候选未验证；预览保留上次已保存版本/)
   assert.ok(!render().some(node => node.type === 'button' && node.children.includes('验证最新候选')))
@@ -3719,26 +3750,20 @@ test('graph text follows explicit edges despite node ordering, flattened mainlin
 })
 
 
-test('flows without sequence or function facts explain missing data and offer no diagram generation actions', async () => {
+test('historical text-only flow remains readable without prompts to generate extra diagrams', async () => {
   const { find, render, requests, opened } = await diagramWorkspace()
   render().find(node => node.props.role === 'tab' && JSON.stringify(node).includes('Initialization')).props.onClick()
+  assert.ok(find('业务流程文字阅读'))
+  assert.equal(find('时序图视图'), undefined)
+  assert.equal(find('函数与变量流程图视图'), undefined)
+  await find('流程图视图').props.onClick()
   const client = await loadClientExports()
-  for (const [label, component, missing] of [
-    ['时序图视图', 'SequenceGraphView', /本次分析未提供时序交互数据/],
-    ['函数与变量流程图视图', 'FunctionVariablesView', /本次分析未提供函数与变量关系数据/],
-  ]) {
-    await find(label).props.onClick()
-    const native = render().find(node => node.type?.name === component)
-    assert.ok(native)
-    const nodes = descendants(client[component](native.props))
-    assert.match(JSON.stringify(nodes), missing)
-    assert.ok(!nodes.some(node => node.type === 'svg'))
-    assert.ok(!render().some(node => node.type === 'button' && node.children.some(child => /^生成|修图|重试生成/.test(String(child)))))
-  }
+  const native = render().find(node => node.type?.name === 'FlowGraphView')
+  assert.match(metricsText(client.FlowGraphView(native.props)), /当前流程没有可绘制节点/)
+  assert.ok(!render().some(node => node.type === 'button' && node.children.some(child => /^生成|修图|重试生成/.test(String(child)))))
   assert.equal(requests.length, 0)
   assert.equal(opened.length, 0)
 })
-
 
 test('native report and risk footer use frozen source count, never asset or requested-scope counts', async () => {
   for (const screenType of ['report', 'risks']) for (const [count, materials] of [[52, []], [128, [{}, {}]], [0, [{}]], [null, [{}]]]) {

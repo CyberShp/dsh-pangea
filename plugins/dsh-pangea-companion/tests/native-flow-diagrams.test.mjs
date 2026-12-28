@@ -6,12 +6,14 @@ import path from 'node:path'
 import { writeArchitectureRun } from './architecture-source-first-fixture.mjs'
 import { summarizeRun } from '../src/reader.js'
 import { normalizeFlow } from '../src/flow-normalize.js'
-import { validateCallGraph } from '../src/call-graph.js'
-import { normalizeSequence, layoutSequence, renderSequenceTree } from '../src/sequence-diagram.js'
-import { layoutFlow, layoutCallGraph } from '../src/flow-graph/layout.js'
-import { renderFlowTree, renderCallGraphTree, toSvgString } from '../src/flow-graph/render.js'
+import { layoutFlow } from '../src/flow-graph/layout.js'
+import { renderFlowTree, toSvgString } from '../src/flow-graph/render.js'
 
-const authored = JSON.parse(await readFile(new URL('./fixtures/native-flow.json', import.meta.url), 'utf8'))
+const historical = JSON.parse(await readFile(new URL('./fixtures/native-flow.json', import.meta.url), 'utf8'))
+
+const authored = structuredClone(historical)
+delete authored.sequence
+delete authored.call_graph
 
 async function fixture(t, body) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'native-flow-diagrams-'))
@@ -25,28 +27,18 @@ async function fixture(t, body) {
   return f
 }
 
-test('one accepted Agent flow delivers three native diagrams without a derived job or evidence loss', async t => {
+test('one accepted Agent flow delivers a flowchart without a derived job or evidence loss', async t => {
   const f = await fixture(t, authored)
   const before = await readFile(f.resultPath, 'utf8')
   const summary = await summarizeRun(f.task.data_root, f.task.run_id, { includeDetails: true })
   const flow = summary.details.business_flows.find(row => row.flow_id === f.flowId)
-  assert.deepEqual(flow.sequence, authored.sequence)
-  assert.deepEqual(flow.call_graph, authored.call_graph)
+  assert.equal(flow.sequence, undefined)
+  assert.equal(flow.call_graph, undefined)
   assert.deepEqual(flow.nodes[0].source_evidence, authored.nodes[0].source_evidence)
-  assert.equal(flow.call_graph.status, 'partial')
   assert.deepEqual(flow.source_record.body, authored)
-  const sequence = normalizeSequence(flow.sequence)
-  const calls = validateCallGraph(flow.call_graph)
-  assert.notEqual(sequence.status, 'invalid')
-  assert.equal(calls.status, 'ok')
-  for (const svg of [
-    toSvgString(renderFlowTree(layoutFlow(flow))),
-    toSvgString(renderSequenceTree(layoutSequence(sequence.graph))),
-    toSvgString(renderCallGraphTree(layoutCallGraph(calls.graph))),
-  ]) {
-    assert.match(svg, /<svg\b/)
-    assert.doesNotMatch(svg, /(?:NaN|Infinity|<script\b)/)
-  }
+  const svg = toSvgString(renderFlowTree(layoutFlow(flow)))
+  assert.match(svg, /<svg\b/)
+  assert.doesNotMatch(svg, /(?:NaN|Infinity|<script\b)/)
   assert.equal(await readFile(f.resultPath, 'utf8'), before)
   await assert.rejects(access(path.join(f.run, '派生视图')), { code: 'ENOENT' })
 })
@@ -61,22 +53,22 @@ test('legacy flow stays readable without inventing sequence messages or function
   await assert.rejects(access(path.join(f.run, '派生视图')), { code: 'ENOENT' })
 })
 
-test('unusable optional diagram data does not erase valid flow or the authored evidence', async t => {
-  const raw = { ...authored, sequence: { ...authored.sequence, messages: [{ id: 'unknown', from: 'missing', to: 'receiver', label: '待核对的原始记录' }] },
-    call_graph: { ...authored.call_graph, calls: [{ from: 'missing', to: 'check', args: [], returns: '' }] } }
+test('malformed historical attachments do not erase the flowchart or the original evidence', async t => {
+  const raw = { ...historical, sequence: { ...historical.sequence, messages: [{ id: 'unknown', from: 'missing', to: 'receiver', label: '待核对的原始记录' }] },
+    call_graph: { ...historical.call_graph, calls: [{ from: 'missing', to: 'check', args: [], returns: '' }] } }
   const f = await fixture(t, raw)
   const summary = await summarizeRun(f.task.data_root, f.task.run_id, { includeDetails: true })
   const flow = summary.details.business_flows.find(row => row.flow_id === f.flowId)
   assert.equal(flow.nodes.length, authored.nodes.length)
-  assert.deepEqual(flow.sequence, raw.sequence)
-  assert.deepEqual(flow.call_graph, raw.call_graph)
-  assert.ok(normalizeSequence(flow.sequence).errors.length)
-  assert.ok(validateCallGraph(flow.call_graph).errors.length)
+  assert.deepEqual(flow.source_record.body, raw)
+  const svg = toSvgString(renderFlowTree(layoutFlow(flow)))
+  assert.match(svg, /接收请求/)
+  assert.doesNotMatch(svg, /待核对的原始记录/)
   assert.deepEqual(normalizeFlow(raw).source_evidence, raw.source_evidence)
   assert.equal(summary.lifecycle_status, 'complete')
 })
 
-test('all seven main/sub flows retain their own sequence and function facts through projection', async t => {
+test('all seven main and sub flows retain their nodes, edges and paths without requiring extra diagrams', async t => {
   const f = await fixture(t, authored)
   const result = JSON.parse(await readFile(f.resultPath, 'utf8'))
   result.records = Array.from({ length: 7 }, (_, index) => ({
@@ -92,12 +84,13 @@ test('all seven main/sub flows retain their own sequence and function facts thro
   for (const record of result.records) {
     const flow = flows.find(row => row.source_record?.record_id === record.record_id)
     assert.ok(flow, record.record_id)
-    assert.deepEqual(flow.sequence, record.body.sequence)
-    assert.deepEqual(flow.call_graph, record.body.call_graph)
-    const sequence = layoutSequence(flow.sequence)
-    assert.equal(sequence.messages.length, record.body.sequence.messages.length)
-    assert.equal(sequence.fragments.length, 1)
-    assert.equal(validateCallGraph(flow.call_graph).graph.calls.length, 2)
+    assert.equal(flow.sequence, undefined)
+    assert.equal(flow.call_graph, undefined)
+    assert.deepEqual(flow.source_record.body, record.body)
+    const layout = layoutFlow(flow)
+    assert.equal(layout.nodes.length, record.body.nodes.length)
+    assert.equal(layout.edges.length, record.body.edges.length)
+    assert.equal(flow.paths[0].path_id, 'normal')
   }
   assert.equal(await readFile(f.resultPath, 'utf8'), before)
   assert.equal(summary.lifecycle_status, 'complete')

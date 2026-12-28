@@ -4,7 +4,7 @@ import { caseField } from './case-review-projection.js'
 import { normalizeFlow, normalizeFlows } from './flow-normalize.js'
 import { behaviorCoverageProjection } from './behavior-coverage.js'
 import { pathMembers } from './flow-graph/layout.js'
-import { activeDiagramDiagnostics, diagramDiagnostics, DIAGRAM_CONTRACT } from './diagram-contract.js'
+import { activeDiagramDiagnostics, diagramDiagnostics, DIAGRAM_CONTRACT, FLOW_ONLY_CONTRACT } from './diagram-contract.js'
 import { parseRecordBody } from './record-body.js'
 const list = value => Array.isArray(value) ? value : value == null ? [] : [value]
 const plain = value => typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value, null, 2)
@@ -112,18 +112,22 @@ export function sourceFirstProjection(artifacts) {
       const { record_parse: authoredParseMetadata, ...fields } = body
       const originalId = record.kind === 'check' ? body.check_id ?? record.record_id : body.risk_id ?? body.case_id ?? body.test_case_id ?? body.flow_id ?? body.coverage_id ?? record.record_id
       const recordContracts = action.task?.record_contracts ?? {}
+      const contract = recordContracts.diagram
+      const strict = contract === FLOW_ONLY_CONTRACT || contract === DIAGRAM_CONTRACT
       const persisted = action.diagram_diagnostics ?? activeDiagramDiagnostics(action.runtime_result)
-      const current = persisted.filter(item => item.record_id === record.record_id && item.record_revision === record.created_revision)
+      const current = persisted.filter(item => item.record_id === record.record_id && item.record_revision === record.created_revision
+        && (contract !== FLOW_ONLY_CONTRACT || item.diagram === 'flow'))
       // Freeze-aware fallback also covers a new-contract Run saved by an older
       // writer. Inspect raw authored facts, never the tolerant normalized view.
-      const computed = record.kind === 'flow' && recordContracts.diagram === DIAGRAM_CONTRACT
-        ? diagramDiagnostics(record.body, { strict: true }).map(item => ({ ...item,
+      const computed = record.kind === 'flow' && strict
+        ? diagramDiagnostics(record.body, { strict, contract }).map(item => ({ ...item,
           record_id: record.record_id, record_revision: record.created_revision, revision: record.created_revision,
           action_id: action.action_id, task_id: action.task_id, result_path: action.result_path })) : []
       const diagnostics = [...current]
       for (const item of computed) if (!diagnostics.some(other => other.field === item.field && other.code === item.code && other.classification === item.classification)) diagnostics.push(item)
       const recordWarnings = Array.isArray(action.current_warnings)
         ? action.current_warnings.filter(warning => {
+          if (contract === FLOW_ONLY_CONTRACT && warning?.kind === 'diagram_format_diagnostic' && warning.diagram !== 'flow') return false
           const matchesId = warning?.record_id
             ? warning.record_id === record.record_id
             : Number.isInteger(warning?.record_index) && action.records?.[warning.record_index]?.record_id === record.record_id
@@ -135,7 +139,7 @@ export function sourceFirstProjection(artifacts) {
         ...(parsed?.record_parse ? { record_parse: parsed.record_parse } : {}),
         ...(recordWarnings.length ? { record_warnings: recordWarnings } : {}),
         ...(record.kind === 'flow' ? { record_contracts: recordContracts,
-          ...(recordContracts.diagram === DIAGRAM_CONTRACT || current.length ? { diagram_diagnostics: diagnostics } : {}) } : {}),
+          ...(strict || current.length ? { diagram_diagnostics: diagnostics } : {}) } : {}),
         projection_id: `${unit}/${record.record_id}${index ? `#${index + 1}` : ''}`,
         title: recordTitle(record, body.raw_text != null && !body.title ? {} : body, parsed?.record_parse),
         source_record: { ...record, action_id: action.action_id, task_id: action.task_id, revision: action.revision, status: action.status, result_path: action.result_path },

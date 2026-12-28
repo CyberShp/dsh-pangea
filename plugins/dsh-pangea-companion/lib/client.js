@@ -25073,8 +25073,6 @@ window.__ModuleLoader__.load({
         row.entries = (row.flow.nodes ?? []).filter(node => node.kind === 'entry')
         row.main_paths = (row.flow.paths ?? []).filter(path => Array.isArray(row.flow.main_path_ids) && row.flow.main_path_ids.includes(path.path_id))
         row.main_path_ids = row.flow.main_path_ids ?? null
-        row.calls = Array.isArray(row.flow.call_graph?.calls) ? row.flow.call_graph.calls : []
-        row.call_root = row.flow.call_graph?.root ?? null
         row.category = row.flow.role === 'main' ? '主干' : row.parent_key ? '子流程' : '未挂接项'
         if (!unitMap.has(row.flow.unit_id)) {
           const unit = { unit_id: row.flow.unit_id ?? '', title: row.flow.unit_id || '单元归属未提供', flows: [], unlisted: true }
@@ -25092,13 +25090,14 @@ window.__ModuleLoader__.load({
     // Pure advisory contract, aligned with pangea_agent.diagram_contract and the
     // cross-language fixtures. No business completeness checks or write gates.
     const DIAGRAM_CONTRACT = 'diagram-contract-v1'
+    const FLOW_ONLY_CONTRACT = 'flow-only-v1'
     const FORMATS = { flow: 'behavior-flow-v1', sequence: 'sequence-v1', call_graph: 'call-graph-v1' }
     const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
-    function diagramDiagnostics(body, { strict = false } = {}) {
+    function diagramDiagnostics(body, { strict = false, contract = FLOW_ONLY_CONTRACT } = {}) {
       const out = []
       const emit = (diagram, field, code, message, classification = 'invalid') => out.push({
-        kind: 'diagram_format_diagnostic', contract_version: DIAGRAM_CONTRACT, diagram, field, code,
+        kind: 'diagram_format_diagnostic', contract_version: contract, diagram, field, code,
         classification, severity: classification === 'invalid' ? 'warning' : 'info', message,
       })
       const check = (diagram, row, key, kind, where, required = false, choices = null) => {
@@ -25141,7 +25140,8 @@ window.__ModuleLoader__.load({
         if (value != null && !known.has(value)) emit(diagram, `${where}.${key}`, 'unknown_reference', '引用未声明的 id；原值保留')
       }
       if (!object(body)) { emit('flow', 'body', 'invalid_type', '流程 body 必须是 object；原值保留'); return out }
-      for (const diagram of Object.keys(FORMATS)) {
+      // Additional diagrams were required only by explicitly frozen legacy tasks.
+      for (const diagram of contract === DIAGRAM_CONTRACT ? Object.keys(FORMATS) : ['flow']) {
         const value = diagram === 'flow' ? body : body[diagram], where = diagram === 'flow' ? '' : diagram
         if (value == null) { if (strict) emit(diagram, where, 'missing_diagram', '附图资料未提供，不代表已完成', 'missing'); continue }
         if (!object(value)) { emit(diagram, where || 'body', 'invalid_type', '图资料必须是 object；原值保留'); continue }
@@ -25242,11 +25242,11 @@ window.__ModuleLoader__.load({
         && ['run_id', 'action_id', 'task_id'].every(key => item[key] === result.binding?.[key]))
     }
 
-    return { DIAGRAM_CONTRACT, diagramDiagnostics, activeDiagramDiagnostics }
+    return { DIAGRAM_CONTRACT, FLOW_ONLY_CONTRACT, diagramDiagnostics, activeDiagramDiagnostics }
     })()
 
     const __flowLayout = (() => {
-    // Deterministic layout for behavior-flow-v1 and call-graph-v1 diagrams.
+    // Deterministic layout for behavior-flow-v1 diagrams.
     // Ported from pangea-agent report/flow_diagram.py (BFS layering). The same
     // input always yields the same geometry; no node or edge is invented.
 
@@ -25790,72 +25790,7 @@ window.__ModuleLoader__.load({
         collapsed: { count: collapsedIds.length, ids: collapsedIds } }
     }
 
-    /**
-     * Lay out a sanitized call-graph-v1 graph: depth layers from the root, left to right.
-     * Duplicate calls between the same pair are merged with a count.
-     */
-    function layoutCallGraph(graph) {
-      const functions = listOf(graph?.functions)
-      if (!functions.length) return { width: 0, height: 0, nodes: [], edges: [], warnings: ['当前调用图没有可绘制函数。'] }
-      const ids = new Set(functions.map(f => f.id))
-      const merged = new Map()
-      for (const [index, call] of listOf(graph.calls).entries()) {
-        if (!ids.has(call.from) || !ids.has(call.to)) continue
-        const key = `${call.from}\u0000${call.to}`
-        if (!merged.has(key)) merged.set(key, { from: call.from, to: call.to, count: 0, calls: [], indexes: [] })
-        const edge = merged.get(key)
-        edge.count += 1
-        edge.calls.push(call)
-        edge.indexes.push(index)
-      }
-      const outgoing = new Map(functions.map(f => [f.id, []]))
-      for (const edge of merged.values()) outgoing.get(edge.from).push(edge.to)
-      const root = ids.has(graph.root) ? graph.root : functions[0].id
-      const depths = new Map([[root, 0]])
-      const queue = [root]
-      while (queue.length) {
-        const source = queue.shift()
-        for (const target of outgoing.get(source)) if (!depths.has(target)) { depths.set(target, depths.get(source) + 1); queue.push(target) }
-      }
-      // Functions not reachable from the root stay independent in a trailing column.
-      const unreachedDepth = Math.max(0, ...depths.values()) + 1
-      for (const fn of functions) if (!depths.has(fn.id)) depths.set(fn.id, unreachedDepth)
-      const columns = new Map()
-      for (const fn of functions) {
-        const depth = depths.get(fn.id)
-        if (!columns.has(depth)) columns.set(depth, [])
-        columns.get(depth).push(fn)
-      }
-      const order = [...columns.keys()].sort((a, b) => a - b)
-      const w = 200, h = 64, colGap = 90, rowGap = 26
-      const tallest = Math.max(...order.map(d => columns.get(d).length))
-      const contentH = tallest * (h + rowGap) - rowGap
-      const placed = new Map()
-      order.forEach((depth, columnIndex) => {
-        const column = columns.get(depth)
-        const offset = (contentH - (column.length * (h + rowGap) - rowGap)) / 2
-        column.forEach((fn, i) => placed.set(fn.id, { ...fn, x: MARGIN_X + columnIndex * (w + colGap), y: MARGIN_Y + offset + i * (h + rowGap), w, h, depth,
-          unreached: depth === unreachedDepth,
-          lines: wrapLabel(fn.label ?? fn.id, 22, 2) }))
-      })
-      let loopCount = 0
-      const edges = [...merged.values()].map(edge => {
-        const a = placed.get(edge.from), b = placed.get(edge.to)
-        const count = edge.count > 1 ? `×${edge.count}` : ''
-        if (b.x > a.x) {
-          const sx = a.x + a.w, sy = a.y + a.h / 2, tx = b.x, ty = b.y + b.h / 2, mx = (sx + tx) / 2
-          return { ...edge, back: false, label: count, path: `M${sx} ${sy} C${mx} ${sy} ${mx} ${ty} ${tx} ${ty}`, label_x: mx, label_y: (sy + ty) / 2 - 4 }
-        }
-        const below = MARGIN_Y + contentH + 18 + loopCount++ * 12
-        const sx = a.x + a.w / 2, sy = a.y + a.h, tx = b.x + b.w / 2 + (a.id === b.id ? 30 : 0), ty = b.y + b.h
-        return { ...edge, back: true, label: count, path: `M${sx} ${sy} L${sx} ${below} L${tx} ${below} L${tx} ${ty}`, label_x: (sx + tx) / 2, label_y: below - 4 }
-      })
-      const width = MARGIN_X * 2 + order.length * (w + colGap) - colGap
-      const height = MARGIN_Y * 2 + contentH + (loopCount ? 24 + loopCount * 12 : 0)
-      return { width: Math.max(360, width), height: Math.round(height), nodes: [...placed.values()], edges, root, warnings: [] }
-    }
-
-    return { FLOW_KIND_COLORS, FLOW_KIND_LABELS, FLOW_COLLAPSE_THRESHOLD, wrapLabel, truncateText, shortLabel, mainPathOf, pathsForNode, pathMembers, layoutFlow, layoutCallGraph }
+    return { FLOW_KIND_COLORS, FLOW_KIND_LABELS, FLOW_COLLAPSE_THRESHOLD, wrapLabel, truncateText, shortLabel, mainPathOf, pathsForNode, pathMembers, layoutFlow }
     })()
 
     const __flowRender = (() => {
@@ -25876,10 +25811,10 @@ window.__ModuleLoader__.load({
       return el('defs', {}, marker('arrow', NEUTRAL), marker('arrow-hi', HIGHLIGHT))
     }
 
-    function textLines(lines, x, y, attrs = {}) {
+    function textLines(lines, x, y) {
       const lineHeight = 17
       const top = y - ((lines.length - 1) * lineHeight) / 2
-      return el('text', { x, 'text-anchor': 'middle', 'font-size': 13, fill: '#1f2937', ...attrs },
+      return el('text', { x, 'text-anchor': 'middle', 'font-size': 13, fill: '#1f2937' },
         lines.map((line, index) => el('tspan', { x, y: top + index * lineHeight + 4 }, line)))
     }
 
@@ -25963,56 +25898,6 @@ window.__ModuleLoader__.load({
         el('style', {}, '[data-edge-label]:hover [data-edge-label-box], [data-edge-id]:focus-visible [data-edge-label-box] { stroke: #3157d5; fill: #eff6ff; } [data-node-id]:focus-visible [data-node-shape] { stroke: #3157d5; stroke-width: 3; }'),
         el('rect', { x: 0, y: 0, width: layout.width, height: layout.height, fill: '#fbfcfe' }),
         el('g', { class: 'edges' }, edges), el('g', { class: 'nodes' }, nodes), extra)
-    }
-
-    function callNodeShape(node, stroke, width) {
-      const { x, y, w, h } = node
-      if (node.kind === 'macro') {
-        const c = 14
-        return el('polygon', { points: `${x + c},${y} ${x + w - c},${y} ${x + w},${y + h / 2} ${x + w - c},${y + h} ${x + c},${y + h} ${x},${y + h / 2}`,
-          fill: '#fff8e8', stroke, 'stroke-width': width })
-      }
-      if (node.kind === 'external') {
-        return el('rect', { x, y, width: w, height: h, rx: h / 2, fill: '#f3f4f6', stroke, 'stroke-width': width, 'stroke-dasharray': '5 3' })
-      }
-      return el('rect', { x, y, width: w, height: h, rx: 8, fill: '#ffffff', stroke, 'stroke-width': width })
-    }
-
-    const CALL_KIND_LABELS = { function: '函数', macro: '宏', external: '外部' }
-
-    /**
-     * @param {ReturnType<import('./layout.js').layoutCallGraph>} layout
-     * @param {{selected?: string|null, highlightCalls?: Set<number>|null, idPrefix?: string}} options
-     */
-    function renderCallGraphTree(layout, options = {}) {
-      const prefix = options.idPrefix ?? 'cg'
-      const highlight = options.highlightCalls ?? null
-      const edges = layout.edges.map(edge => {
-        const on = highlight && edge.indexes.some(i => highlight.has(i))
-        const dim = highlight && !on
-        const details = edge.calls.map(call => [call.file && `${call.file}${call.line ? `:${call.line}` : ''}`,
-          call.args?.length ? `参数：${call.args.join(', ')}` : '', call.returns ? `返回：${call.returns}` : ''].filter(Boolean).join(' ')).filter(Boolean)
-        return el('g', { 'data-edge': `${edge.from}->${edge.to}`, opacity: dim ? 0.15 : 1 },
-          el('title', {}, [`${edge.from} → ${edge.to}${edge.count > 1 ? `（${edge.count} 次调用）` : ''}`, ...details].join('\n')),
-          el('path', { d: edge.path, fill: 'none', stroke: on ? HIGHLIGHT : NEUTRAL, 'stroke-width': on ? 2.4 : 1.4,
-            'stroke-dasharray': edge.back ? '6 4' : null, 'marker-end': `url(#${prefix}-${on ? 'arrow-hi' : 'arrow'})` }),
-          edge.label ? el('text', { x: edge.label_x, y: edge.label_y, 'text-anchor': 'middle', 'font-size': 11, fill: '#475569',
-            stroke: '#ffffff', 'stroke-width': 3, 'paint-order': 'stroke' }, edge.label) : null)
-      })
-      const nodes = layout.nodes.map(node => {
-        const selected = options.selected === node.id
-        const isRoot = node.id === layout.root
-        const stroke = selected ? HIGHLIGHT : isRoot ? '#3157d5' : node.kind === 'macro' ? '#b47700' : node.kind === 'external' ? '#94a3b8' : '#5b6b83'
-        return el('g', { 'data-node-id': node.id, cursor: 'pointer', opacity: node.unreached ? 0.7 : 1 },
-          el('title', {}, [node.signature || node.label || node.id, node.file ? `${node.file}${node.line ? `:${node.line}` : ''}` : ''].filter(Boolean).join('\n')),
-          callNodeShape(node, stroke, selected ? 3 : isRoot ? 2.2 : 1.4),
-          el('text', { x: node.x + node.w - 10, y: node.y + 13, 'text-anchor': 'end', 'font-size': 10, fill: '#64748b' }, CALL_KIND_LABELS[node.kind] ?? ''),
-          textLines(node.lines, node.x + node.w / 2, node.y + node.h / 2 + 3, { 'font-family': `Consolas,'Cascadia Mono',${FONT}` }))
-      })
-      return el('svg', { xmlns: 'http://www.w3.org/2000/svg', viewBox: `0 0 ${layout.width} ${layout.height}`, width: layout.width, height: layout.height,
-        'font-family': FONT, role: 'img' },
-        arrowDefs(prefix), el('rect', { x: 0, y: 0, width: layout.width, height: layout.height, fill: '#fbfcfe' }),
-        el('g', { class: 'edges' }, edges), el('g', { class: 'nodes' }, nodes))
     }
 
     const escapeXml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
@@ -26181,525 +26066,17 @@ window.__ModuleLoader__.load({
       return staticMarkup.replace(/<\/svg>$/, `<script type="application/ecmascript"><![CDATA[${script.replace(/\]\]>/g, ']]]]><![CDATA[>')}]]></script></svg>`)
     }
 
-    return { renderFlowTree, renderCallGraphTree, toSvgString, toInteractiveFlowSvg }
-    })()
-
-    const __callGraph = (() => {
-    // call-graph-v1: function call graph with per-function variable flow.
-    // Validation is structural only: it reports itemized Chinese errors, drops the
-    // broken items from the display graph and never invents relationships. Explicit
-    // field aliases are read-only compatibility: the authored record is not changed.
-
-    const CALL_GRAPH_FORMAT = 'call-graph-v1'
-    const CALL_GRAPH_KINDS = ['function', 'macro', 'external']
-
-    const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-    const str = value => typeof value === 'string' ? value.trim() : ''
-    function textField(value, where, errors) {
-      if (value != null && typeof value !== 'string') errors.push(`${where} 必须是字符串`)
-      return str(value)
-    }
-
-    // References must still be exact function ids. Never resolve an alias by label,
-    // source order or a single remaining candidate. Canonical fields take priority;
-    // conflicting aliases cannot supply a missing canonical reference.
-    function displayText(row, key, aliases, where, errors, reference = false) {
-      const canonical = textField(row[key], `${where}.${key}`, errors)
-      if (!reference && canonical) return canonical
-      if (row[key] != null && typeof row[key] !== 'string') return ''
-      const values = [key, ...aliases].flatMap(field => {
-        if (field === key) return canonical ? [{ field, value: canonical }] : []
-        if (row[field] == null) return []
-        const value = textField(row[field], `${where}.${field}`, errors)
-        return value ? [{ field, value }] : []
-      })
-      if (new Set(values.map(item => item.value)).size > 1) {
-        errors.push(`${where}.${key} 的字段 ${values.map(item => item.field).join('/')} 相互冲突，${canonical ? `保留标准字段 ${key}` : '未采用兼容值'}`)
-        return canonical
-      }
-      if (canonical) return canonical
-      if (!values.length) return ''
-      errors.push(`${where}.${key} 缺失，使用 ${values[0].field} 仅作兼容显示；原记录保留`)
-      return values[0].value
-    }
-    function lineField(value, where, errors) {
-      if (value == null) return null
-      if (Number.isInteger(value) && value > 0) return value
-      errors.push(`${where} 必须是正整数或 null`)
-      return null
-    }
-    function stringList(value, where, errors, allowString = false) {
-      if (value == null) return []
-      if (allowString && typeof value === 'string') return value.trim() ? [value.trim()] : []
-      if (!Array.isArray(value)) {
-        errors.push(`${where} 必须是${allowString ? '字符串或' : ''}字符串数组`)
-        return []
-      }
-      return value.flatMap((item, index) => {
-        if (typeof item !== 'string') { errors.push(`${where}[${index}] 必须是字符串`); return [] }
-        return item.trim() ? [item.trim()] : []
-      })
-    }
-
-    /** Empty result used when an Agent record cannot be parsed. */
-    function callGraphSkeleton(title = '', root = '') {
-      return { format_version: CALL_GRAPH_FORMAT, title, root, functions: [], calls: [], variables: [], notes: [] }
-    }
-
-
-    /**
-     * Normalize and validate a call-graph-v1 analysis record.
-     * @returns {{status:'ok'|'partial'|'invalid', errors:string[], graph:object}}
-     */
-    function validateCallGraph(input) {
-      const errors = []
-      let value = input
-      if (typeof value === 'string') {
-        try { value = JSON.parse(value) } catch (error) {
-          return { status: 'invalid', errors: [`不是有效 JSON：${error.message}`], graph: callGraphSkeleton() }
-        }
-      }
-      if (!isObject(value)) return { status: 'invalid', errors: ['顶层必须是 JSON 对象'], graph: callGraphSkeleton() }
-      if (value.format_version !== CALL_GRAPH_FORMAT) errors.push(`format_version 缺失或不是 ${CALL_GRAPH_FORMAT}`)
-      if (!Array.isArray(value.functions)) errors.push('functions 必须是数组')
-      for (const key of ['calls', 'variables']) if (value[key] != null && !Array.isArray(value[key])) errors.push(`${key} 必须是数组`)
-
-      const functions = []
-      const ids = new Set()
-      for (const [index, row] of (Array.isArray(value.functions) ? value.functions : []).entries()) {
-        const where = `functions[${index}]`
-        if (!isObject(row)) { errors.push(`${where} 不是对象`); continue }
-        const id = str(row.id)
-        if (!id) { errors.push(`${where} 缺少 id`); continue }
-        if (ids.has(id)) { errors.push(`${where}.id='${id}' 重复`); continue }
-        let kind = displayText(row, 'kind', ['type'], where, errors)
-        if (!CALL_GRAPH_KINDS.includes(kind)) {
-          errors.push(`${where}.kind='${kind}' 不是 function|macro|external，按 function 显示`)
-          kind = 'function'
-        }
-        ids.add(id)
-        functions.push({ id, kind, label: displayText(row, 'label', ['name'], where, errors) || id,
-          signature: textField(row.signature, `${where}.signature`, errors), file: textField(row.file, `${where}.file`, errors), line: lineField(row.line, `${where}.line`, errors) })
-      }
-      if (Array.isArray(value.functions) && !functions.length) errors.push('functions 中没有有效函数')
-
-      const calls = []
-      for (const [index, row] of (Array.isArray(value.calls) ? value.calls : []).entries()) {
-        const where = `calls[${index}]`
-        if (!isObject(row)) { errors.push(`${where} 不是对象`); continue }
-        let broken = false
-        const endpoints = {
-          from: displayText(row, 'from', ['caller', 'source'], where, errors, true),
-          to: displayText(row, 'to', ['callee', 'target'], where, errors, true),
-        }
-        for (const key of ['from', 'to']) {
-          const end = endpoints[key]
-          if (!ids.has(end)) { errors.push(`${where}.${key}='${end}' 不在 functions 中`); broken = true }
-        }
-        if (broken) continue
-        calls.push({ ...endpoints, file: textField(row.file, `${where}.file`, errors), line: lineField(row.line, `${where}.line`, errors),
-          args: stringList(row.args, `${where}.args`, errors, true), returns: textField(row.returns, `${where}.returns`, errors) })
-      }
-
-      const variables = []
-      for (const [index, row] of (Array.isArray(value.variables) ? value.variables : []).entries()) {
-        const where = `variables[${index}]`
-        if (!isObject(row)) { errors.push(`${where} 不是对象`); continue }
-        const fn = displayText(row, 'function', ['function_id'], where, errors, true)
-        const name = str(row.name)
-        if (!ids.has(fn)) { errors.push(`${where}.function='${fn}' 不在 functions 中`); continue }
-        if (!name) { errors.push(`${where} 缺少 name`); continue }
-        // Older frozen rubrics did not constrain writes to string. Preserve every
-        // authored array entry in the display; diagnostics for the current frozen
-        // contract are produced separately by diagram-contract, never retroactively.
-        const writes = Array.isArray(row.writes) && row.writes.every(item => typeof item === 'string')
-          ? row.writes.join('\n') : textField(row.writes, `${where}.writes`, errors)
-        variables.push({ function: fn, name, reads: stringList(row.reads, `${where}.reads`, errors), compute: textField(row.compute, `${where}.compute`, errors),
-          writes, line: lineField(row.line, `${where}.line`, errors) })
-      }
-
-      let root = str(value.root)
-      if (!ids.has(root)) {
-        if (functions.length) errors.push(`root='${root}' 不在 functions 中，改用 ${functions[0].id}`)
-        root = functions[0]?.id ?? ''
-      }
-      let notes
-      if (typeof value.notes === 'string') {
-        errors.push('notes 必须是字符串数组；原字符串仅作说明显示，原记录保留')
-        notes = stringList(value.notes, 'notes', errors, true)
-      } else notes = stringList(value.notes, 'notes', errors)
-      const graph = { format_version: CALL_GRAPH_FORMAT, title: textField(value.title, 'title', errors), root, functions, calls, variables, notes }
-      const status = !functions.length ? 'invalid' : errors.length ? 'partial' : 'ok'
-      return { status, errors, graph }
-    }
-
-    /** Variable flow helper: call indexes whose args/returns mention a variable. */
-    function callsForVariable(graph, fnId, variable) {
-      const out = new Set()
-      const name = variable?.name
-      if (!name) return out
-      const patterns = [name, variable.writes].filter(Boolean).map(value => new RegExp(`(^|[^A-Za-z0-9_])${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z0-9_]|$)`))
-      const mentions = text => typeof text === 'string' && patterns.some(pattern => pattern.test(text))
-      for (const [index, call] of (graph?.calls ?? []).entries()) {
-        if (call.from !== fnId && call.to !== fnId) continue
-        if (call.args.some(mentions) || mentions(call.returns)) out.add(index)
-      }
-      return out
-    }
-
-    return { CALL_GRAPH_FORMAT, CALL_GRAPH_KINDS, validateCallGraph, callsForVariable }
-    })()
-
-    const __sequenceDiagram = (() => {
-    // sequence-v1 stores authored interaction facts only. Coordinates belong to this
-    // renderer; malformed optional views never change or reject the analysis record.
-    const SEQUENCE_FORMAT = 'sequence-v1'
-    const MESSAGE_KINDS = new Set(['call', 'return', 'async', 'self'])
-    const FRAGMENT_KINDS = new Set(['alt', 'opt', 'loop', 'par'])
-    const AUTHOR_STATUSES = new Set(['ready', 'partial', 'unknown', 'not_applicable'])
-    const object = value => value && typeof value === 'object' && !Array.isArray(value)
-    const text = value => typeof value === 'string' ? value.trim() : ''
-    const array = value => Array.isArray(value) ? value : []
-    const emptyGraph = () => ({ format_version: SEQUENCE_FORMAT, title: '', participants: [], messages: [], fragments: [], notes: [], unsequenced_messages: [] })
-    const repeatedIds = rows => {
-      const counts = new Map()
-      for (const row of rows) if (object(row) && text(row.id)) counts.set(row.id, (counts.get(row.id) ?? 0) + 1)
-      return new Set([...counts].filter(([, count]) => count > 1).map(([id]) => id))
-    }
-
-    /** Tolerant display parsing. Return raw content alongside a safe drawable view. */
-    function normalizeSequence(input) {
-      const raw = input
-      if (input == null) return { status: 'unknown', errors: [], graph: { ...emptyGraph(), view_status: 'unknown' }, raw }
-      if (typeof input === 'string') {
-        try { input = JSON.parse(input) } catch {
-          const errors = ['时序记录不是可读取的 JSON 对象']
-          return { status: 'invalid', errors, graph: { ...emptyGraph(), view_status: 'invalid', view_errors: errors }, raw }
-        }
-      }
-      if (!object(input)) {
-        const errors = ['时序记录必须是对象']
-        return { status: 'invalid', errors, graph: { ...emptyGraph(), view_status: 'invalid', view_errors: errors }, raw }
-      }
-      const errors = []
-      // Compatibility belongs to the disposable view, never to the authored record.
-      // Conflicting spellings are unresolved; their priority must not invent facts.
-      const field = (row, key, aliases, where, literal = false) => {
-        const read = name => literal ? row[name] : text(row[name])
-        const choices = [key, ...aliases].filter(name => text(row?.[name]))
-        const values = new Set(choices.map(read))
-        if (values.size > 1) { errors.push(`${where}.${key} 与 ${choices.filter(name => name !== key).join('/')} 内容冲突，待确认`); return '' }
-        if (text(row?.[key])) return read(key)
-        if (choices.length) { errors.push(`${where}.${key} 未提供，当前视图读取 ${choices[0]}，原始记录未改写`); return read(choices[0]) }
-        return ''
-      }
-      const listField = (row, key, alias, where) => {
-        const canonical = row?.[key], alternate = row?.[alias]
-        if (canonical != null && alternate != null && JSON.stringify(canonical) !== JSON.stringify(alternate)) {
-          errors.push(`${where}.${key} 与 ${alias} 内容冲突，待确认`)
-          return []
-        }
-        if (canonical != null) return array(canonical)
-        if (Array.isArray(alternate)) { errors.push(`${where}.${key} 未提供，当前视图读取 ${alias}，原始记录未改写`); return alternate }
-        return []
-      }
-      const localId = (rows, prefix) => {
-        const reserved = new Set(rows.filter(object).map(row => row.id).filter(id => typeof id === 'string'))
-        return index => {
-          const base = `__view_${prefix}_${index + 1}`
-          let id = base, suffix = 1
-          while (reserved.has(id)) id = `${base}_${suffix++}`
-          reserved.add(id)
-          return id
-        }
-      }
-      if (input.format_version !== SEQUENCE_FORMAT) errors.push(`时序格式应为 ${SEQUENCE_FORMAT}，原记录保留`)
-      if (input.status != null && !AUTHOR_STATUSES.has(input.status)) errors.push('时序记录的完成状态无法识别')
-      for (const name of ['participants', 'messages', 'fragments', 'notes']) {
-        if (input[name] != null && !Array.isArray(input[name])) errors.push(`${name} 必须是数组${name === 'notes' && typeof input[name] === 'string' ? '，当前视图保留为一条说明，原始记录未改写' : ''}`)
-      }
-      const evidence = (value, where) => {
-        if (value == null) return []
-        if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) errors.push(`${where} 应为源码依据字符串数组`)
-        return array(value).filter(item => typeof item === 'string')
-      }
-      const duplicateParticipants = repeatedIds(array(input.participants))
-      const participants = array(input.participants).flatMap((row, index) => {
-        if (!object(row) || !text(row.id)) { errors.push(`participants[${index}] 缺少参与者 id，未绘制`); return [] }
-        if (duplicateParticipants.has(row.id)) { errors.push(`参与者 id '${row.id}' 重复，无法确定消息归属`); return [] }
-        const label = field(row, 'label', ['name'], `participants[${index}]`)
-        if (!label) errors.push(`参与者 '${row.id}' 缺少名称，暂显示 id`)
-        return [{ ...row, id: row.id, label: label || row.id, description: text(row.description) }]
-      })
-      const participantIds = new Set(participants.map(row => row.id))
-      const rawMessages = array(input.messages)
-      const duplicateMessages = repeatedIds(rawMessages)
-      const messageId = localId(rawMessages, 'message')
-      const positions = new Map()
-      const messages = rawMessages.flatMap((row, index) => {
-        const where = `messages[${index}]`
-        if (!object(row)) { errors.push(`${where} 必须是对象，未绘制`); return [] }
-        const id = text(row.id) ? row.id : messageId(index)
-        if (!text(row.id)) errors.push(`${where} 缺少消息 id，当前视图使用临时标识；不推断片段引用，原始记录未改写`)
-        if (duplicateMessages.has(row.id)) { errors.push(`消息 id '${row.id}' 重复，未绘制`); return [] }
-        const from = field(row, 'from', ['source'], where, true), to = field(row, 'to', ['target'], where, true)
-        const kind = field(row, 'kind', ['type'], where)
-        const label = field(row, 'label', ['text', 'name'], where)
-        if (!participantIds.has(from) || !participantIds.has(to)) { errors.push(`消息 '${id}' 的发送方或接收方未明确，未绘制`); return [] }
-        if (kind === 'self' && from !== to) { errors.push(`消息 '${id}' 声明 self，但两端不同，未绘制`); return [] }
-        if (!MESSAGE_KINDS.has(kind)) errors.push(`消息 '${id}' 的交互类型待确认`)
-        if (!label) errors.push(`消息 '${id}' 缺少说明，暂显示 id`)
-        positions.set(id, index)
-        return [{ ...row, id, from, to, label: label || id, kind: MESSAGE_KINDS.has(kind) ? kind : 'unknown',
-          view_generated_id: !text(row.id), source_evidence: evidence(row.source_evidence, `${where}.source_evidence`) }]
-      })
-      // Only authored ids can resolve fragment references. Display ids are not facts.
-      const messageIndex = new Map(messages.filter(row => !row.view_generated_id).map(row => [row.id, positions.get(row.id)]))
-      const rawFragments = array(input.fragments)
-      const duplicateFragments = repeatedIds(rawFragments)
-      const fragmentId = localId(rawFragments, 'fragment')
-      const candidates = rawFragments.map((row, index) => {
-        const problems = []
-        const name = text(row?.id) || `fragments[${index}]`
-        const id = text(row?.id) ? row.id : fragmentId(index)
-        if (!object(row)) problems.push('片段必须是对象')
-        if (!text(row?.id)) errors.push(`片段 '${name}' 缺少片段 id，当前视图使用临时标识，原始记录未改写`)
-        if (duplicateFragments.has(row?.id)) problems.push('片段 id 重复')
-        const kind = field(row, 'kind', ['type'], `fragments[${index}]`)
-        if (!FRAGMENT_KINDS.has(kind)) problems.push('片段类型不是 alt/opt/loop/par')
-        const rawOperands = listField(row, 'operands', 'branches', `fragments[${index}]`)
-        if (['alt', 'par'].includes(kind) && rawOperands.length < 2 || ['opt', 'loop'].includes(kind) && rawOperands.length !== 1) problems.push('分支数量与片段类型不符')
-        if (!rawOperands.length) problems.push('没有可读取的分支')
-        const seen = new Set()
-        let unresolvedMembership = !rawOperands.length
-        const operands = rawOperands.map((operand, operandIndex) => {
-          const where = `fragments[${index}].operands[${operandIndex}]`
-          const ids = listField(operand, 'message_ids', 'messages', where)
-          if (!ids.length || ids.some(id => typeof id !== 'string')) {
-            problems.push(`分支 ${operandIndex + 1} 缺少消息 id 数组`)
-            unresolvedMembership = true
-          }
-          for (const id of ids) {
-            if (!messageIndex.has(id)) {
-              problems.push(`分支引用了未知或无法绘制的消息 '${String(id)}'`)
-              unresolvedMembership = true
-            }
-            if (seen.has(id)) problems.push(`消息 '${String(id)}' 同时属于多个分支`)
-            seen.add(id)
-          }
-          const condition = field(operand, 'condition', ['guard'], where)
-          if (!condition) errors.push(`片段 '${name}' 的分支 ${operandIndex + 1} 条件未提供`)
-          const operandIndexes = ids.map(id => messageIndex.get(id)).filter(Number.isInteger)
-          if (operandIndexes.some((position, at) => at && position <= operandIndexes[at - 1])) problems.push(`分支 ${operandIndex + 1} 内的消息顺序不连续或与原消息顺序冲突`)
-          return { condition, message_ids: ids.filter(id => typeof id === 'string') }
-        })
-        const ids = operands.flatMap(operand => operand.message_ids)
-        // Only the fragment's occupied span must be contiguous. Alternative
-        // operands have their own authored order; their declaration order need not
-        // match the branch order in messages (and implies no order between paths).
-        const indexes = ids.map(id => messageIndex.get(id)).filter(Number.isInteger).sort((a, b) => a - b)
-        if (indexes.some((position, at) => at && position !== indexes[at - 1] + 1)) problems.push('片段消息顺序不连续（按原消息数组的占用区间）')
-        return { row: object(row) ? row : {}, id, kind, name, operands, ids, indexes, problems, unresolvedMembership }
-      })
-      // Overlapping top-level fragments cannot be flattened or silently re-ordered.
-      const memberships = new Map()
-      for (const candidate of candidates) for (const id of new Set(candidate.ids)) {
-        const owners = memberships.get(id) ?? []
-        owners.push(candidate)
-        memberships.set(id, owners)
-      }
-      for (const [id, owners] of memberships) if (owners.length > 1) for (const owner of owners) owner.problems.push(`消息 '${id}' 被多个片段引用`)
-      const omitted = new Set()
-      for (const candidate of candidates) if (candidate.problems.length) {
-        for (const id of candidate.ids) if (messageIndex.has(id)) omitted.add(id)
-        errors.push(`片段 '${candidate.name}'：${[...new Set(candidate.problems)].join('；')}；相关消息未绘制为时序，交互事实另列，原始记录保留`)
-      }
-      const fragments = candidates.filter(candidate => !candidate.problems.length).map(candidate => ({
-        ...candidate.row, id: candidate.id, kind: candidate.kind, label: text(candidate.row.label), operands: candidate.operands,
-      }))
-      const confirmedMemberships = new Set(fragments.flatMap(fragment => fragment.operands.flatMap(operand => operand.message_ids)))
-      // An unreadable fragment may own any unassigned message. Preserve those facts
-      // separately instead of implying that alternatives execute consecutively.
-      if ((input.fragments != null && !Array.isArray(input.fragments)) || candidates.some(candidate => candidate.problems.length && candidate.unresolvedMembership)) {
-        for (const message of messages) if (!confirmedMemberships.has(message.id)) omitted.add(message.id)
-      }
-      const noteItems = typeof input.notes === 'string' ? [input.notes] : array(input.notes)
-      const notes = noteItems.filter(note => typeof note === 'string')
-      if (noteItems.length !== notes.length) errors.push('notes 中有非文字项目，原始记录保留')
-      const uniqueErrors = [...new Set(errors)]
-      const visibleMessages = messages.filter(row => !omitted.has(row.id))
-      const unsequencedMessages = messages.filter(row => omitted.has(row.id))
-      const status = input.status === 'not_applicable' || input.status === 'unknown' ? input.status
-        : !participants.length || !messages.length ? (uniqueErrors.length ? 'invalid' : 'unknown')
-          : uniqueErrors.length || input.status === 'partial' ? 'partial' : 'ok'
-      // A declaration of ready does not manufacture messages for an empty record.
-      const graph = { ...input, format_version: SEQUENCE_FORMAT, title: text(input.title), participants, messages: visibleMessages, fragments,
-        notes, omitted_message_ids: [...omitted], unsequenced_messages: unsequencedMessages, view_status: status, view_errors: uniqueErrors }
-      return { status, errors: uniqueErrors, graph, raw }
-    }
-
-    const fontWidth = char => /[\u0000-\u00ff]/u.test(char) ? (/[ilI.,'!:;|]/.test(char) ? 4 : 7.5) : 14
-    const measure = value => [...value].reduce((sum, char) => sum + fontWidth(char), 0)
-    function wrap(value, width) {
-      const lines = []
-      for (const paragraph of String(value).replace(/\r\n?/g, '\n').split('\n')) {
-        let line = '', used = 0
-        for (const char of paragraph) {
-          const size = fontWidth(char)
-          if (used + size > width && line) { lines.push(line); line = ''; used = 0 }
-          line += char
-          used += size
-        }
-        lines.push(line)
-      }
-      return lines.length ? lines : ['']
-    }
-
-    /** Stable geometry based only on the semantic sequence, never model coordinates. */
-    function layoutSequence(input) {
-      const normalized = input?.view_status ? { graph: input, errors: input.view_errors ?? [], status: input.view_status } : normalizeSequence(input)
-      const graph = normalized.graph
-      const width = Math.max(560, 320 + Math.max(0, graph.participants.length - 1) * 240)
-      const titleLines = wrap(graph.title || '时序图', width - 80)
-      const titleHeight = titleLines.length * 22
-      const headerY = titleHeight + 30
-      const participantLines = graph.participants.map(row => wrap(row.label, 156))
-      const headerHeight = Math.max(52, ...participantLines.map(lines => lines.length * 18 + 20))
-      const participants = graph.participants.map((row, index) => ({ ...row, x: 110 + index * 240,
-        box: { x: 20 + index * 240, y: headerY, w: 180, h: headerHeight }, lines: participantLines[index] }))
-      const byId = new Map(participants.map(row => [row.id, row]))
-      const sourceMessages = graph.messages
-      const byMessage = new Map(sourceMessages.map((row, index) => [row.id, { ...row, index }]))
-      const fragmentAt = new Map(graph.fragments.map(fragment => {
-        const ids = new Set(fragment.operands.flatMap(operand => operand.message_ids))
-        // Anchor the frame at its actual span start, not its first declared branch.
-        return [sourceMessages.find(message => ids.has(message.id))?.id, fragment]
-      }))
-      const messages = [], fragments = []
-      let cursor = headerY + headerHeight + 32
-      const addMessage = row => {
-        const x1 = byId.get(row.from).x, x2 = byId.get(row.to).x
-        const self = x1 === x2
-        const labelLines = wrap(row.label, self ? 166 : Math.min(340, Math.max(80, Math.abs(x2 - x1) - 32)))
-        const w = Math.max(28, ...labelLines.map(measure)) + 14
-        const h = labelLines.length * 18 + 8
-        const x = self ? x1 + 12 : (x1 + x2 - w) / 2
-        const labelBox = { x, y: cursor, w, h }
-        const y = cursor + h + 8
-        const path = self ? `M${x1} ${y} H${x1 + 105} V${y + 28} H${x1}` : `M${x1} ${y} H${x2}`
-        messages.push({ ...row, x1, x2, y, self, path, labelLines, labelBox })
-        cursor = y + (self ? 28 : 0) + 24
-      }
-      let index = 0
-      while (index < sourceMessages.length) {
-        const row = sourceMessages[index]
-        const fragment = fragmentAt.get(row.id)
-        if (!fragment) { addMessage(byMessage.get(row.id)); index++; continue }
-        const top = cursor
-        const labelLines = wrap(fragment.label || '', width - 180)
-        const labelHeight = Math.max(30, labelLines.length * 18 + 14)
-        cursor += labelHeight
-        const operands = []
-        for (const operand of fragment.operands) {
-          const operandY = cursor
-          const conditionLines = wrap(operand.condition || '条件未提供', width - 110)
-          cursor += conditionLines.length * 17 + 18
-          for (const id of operand.message_ids) addMessage(byMessage.get(id))
-          operands.push({ ...operand, y: operandY, height: cursor - operandY, conditionLines })
-        }
-        fragments.push({ ...fragment, x: 25, y: top, w: width - 50, h: cursor - top + 4, labelLines, labelHeight, operands })
-        cursor += 24
-        index += fragment.operands.reduce((sum, operand) => sum + operand.message_ids.length, 0)
-      }
-      const notes = [...graph.notes]
-      if (!messages.length) notes.unshift(graph.status === 'not_applicable' ? '当前分析标注此流程不适合时序图。'
-        : graph.unsequenced_messages?.length ? '已有交互事实，但片段归属尚未确认；请查看下列待确认交互。' : '当前记录未提供可展示的交互消息。')
-      const errors = [...normalized.errors]
-      const footer = [
-        ...(normalized.status === 'unknown' ? ['交互关系待确认；当前内容不代表已完成的时序结论。'] : []),
-        ...(normalized.status === 'not_applicable' && messages.length ? ['当前分析标注此流程不适合时序图；以下内容仅保留已有记录。'] : []),
-        ...(normalized.status === 'partial' || errors.length ? ['当前时序资料不完整，请结合下列提示与原始记录查看。'] : []),
-        ...errors.map(error => `待确认：${error}`), ...notes,
-        ...(graph.unsequenced_messages?.length ? [
-          '片段归属待确认的交互事实（以下排列不表示执行顺序或同一路径）：',
-          ...graph.unsequenced_messages.flatMap(message => [
-            `${byId.get(message.from)?.label || message.from} → ${byId.get(message.to)?.label || message.to}：${message.label}`,
-            ...message.source_evidence.map(item => `源码依据：${item}`),
-          ]),
-        ] : []),
-      ].flatMap(note => wrap(note, width - 80))
-      const footerY = cursor + 16
-      const height = Math.max(240, footerY + footer.length * 18 + 28)
-      return { width, height, title: graph.title || '时序图', titleLines, participants, messages, fragments, notes, errors,
-        status: normalized.status, unsequenced_messages: graph.unsequenced_messages ?? [], footer, footerY, lifelineTop: headerY + headerHeight, lifelineBottom: cursor - 10 }
-    }
-
-    const el = (tag, attrs = {}, ...children) => ({ tag, attrs, children: children.flat().filter(child => child != null && child !== false) })
-    const FONT = "'Microsoft YaHei UI','PingFang SC','Noto Sans CJK SC',sans-serif"
-    function linesTree(lines, x, y, attrs = {}, lineHeight = 18) {
-      return el('text', { x, fill: '#334155', 'font-size': 13, ...attrs }, lines.map((line, index) => el('tspan', { x, y: y + index * lineHeight }, line)))
-    }
-
-    /** Framework-neutral SVG; client attaches handlers only to data-message-id groups. */
-    function renderSequenceTree(layout, options = {}) {
-      const frames = layout.fragments.map(fragment => el('g', { 'data-fragment-id': fragment.id, 'data-fragment-kind': fragment.kind },
-        el('rect', { x: fragment.x, y: fragment.y, width: fragment.w, height: fragment.h, rx: 4, fill: 'none', stroke: '#94a3b8', 'stroke-width': 1.4 }),
-        el('rect', { x: fragment.x, y: fragment.y, width: fragment.w, height: fragment.labelHeight, fill: '#eef2f7' }),
-        el('text', { x: fragment.x + 12, y: fragment.y + 21, 'font-size': 13, 'font-weight': 700, fill: '#334155' }, fragment.kind),
-        linesTree(fragment.labelLines, fragment.x + 70, fragment.y + 21),
-        fragment.operands.map((operand, index) => el('g', { 'data-operand': `${fragment.id}:${index}` },
-          index ? el('line', { x1: fragment.x, x2: fragment.x + fragment.w, y1: operand.y, y2: operand.y, stroke: '#94a3b8', 'stroke-dasharray': '5 4' }) : null,
-          el('rect', { x: fragment.x + 8, y: operand.y + 3, width: fragment.w - 16, height: operand.conditionLines.length * 17 + 7, fill: '#fbfcfe' }),
-          linesTree(operand.conditionLines, fragment.x + 16, operand.y + 19, { 'font-size': 12, 'font-weight': 600 }, 17)))))
-      const messages = layout.messages.map(message => {
-        const selected = options.selectedMessage === message.id
-        const color = selected ? '#3157d5' : message.kind === 'unknown' ? '#a16207' : '#64748b'
-        const endX = message.self ? message.x1 : message.x2
-        const endY = message.y + (message.self ? 28 : 0)
-        const direction = message.self || message.x2 < message.x1 ? -1 : 1
-        const baseX = endX - direction * 9
-        const arrow = `M${baseX} ${endY - 5} L${endX} ${endY} L${baseX} ${endY + 5}${message.kind === 'async' ? '' : ' Z'}`
-        const detail = [message.label, `${message.from} → ${message.to}`, message.kind === 'unknown' ? '交互类型待确认' : message.kind,
-          ...message.source_evidence].join('\n')
-        return el('g', { 'data-message-id': message.id, 'data-selected': selected ? 'true' : 'false', role: 'button', tabindex: 0,
-          'aria-label': detail, 'aria-pressed': selected ? 'true' : 'false', cursor: 'pointer' },
-          el('title', {}, detail),
-          el('path', { d: message.path, fill: 'none', stroke: '#000000', 'stroke-opacity': 0, 'stroke-width': 12, 'pointer-events': 'stroke' }),
-          el('path', { d: message.path, fill: 'none', stroke: color, 'stroke-width': selected ? 2.8 : 1.6,
-            'stroke-dasharray': message.kind === 'return' ? '6 4' : message.kind === 'unknown' ? '2 3' : null, 'pointer-events': 'none' }),
-          message.kind !== 'unknown' ? el('path', { d: arrow, fill: message.kind === 'async' ? 'none' : color, stroke: color, 'stroke-width': 1.5,
-            'data-arrow-kind': message.kind, 'pointer-events': 'none' }) : null,
-          el('rect', { x: message.labelBox.x, y: message.labelBox.y, width: message.labelBox.w, height: message.labelBox.h, rx: 4,
-            fill: selected ? '#eff6ff' : '#fbfcfe', stroke: selected ? '#93b4f4' : 'none' }),
-          linesTree(message.labelLines, message.labelBox.x + 7, message.labelBox.y + 17, { fill: selected ? '#1e40af' : '#334155' }))
-      })
-      return el('svg', { xmlns: 'http://www.w3.org/2000/svg', viewBox: `0 0 ${layout.width} ${layout.height}`, width: layout.width, height: layout.height,
-        'font-family': FONT, role: 'img', 'aria-label': layout.title },
-        el('rect', { x: 0, y: 0, width: layout.width, height: layout.height, fill: '#fbfcfe' }),
-        linesTree(layout.titleLines, 30, 28, { 'font-size': 17, 'font-weight': 700, fill: '#1e293b' }, 22),
-        layout.participants.map(participant => el('line', { x1: participant.x, x2: participant.x, y1: layout.lifelineTop, y2: layout.lifelineBottom,
-          stroke: '#b7c2d0', 'stroke-dasharray': '6 5', 'pointer-events': 'none' })),
-        frames, messages,
-        layout.participants.map(participant => el('g', { 'data-participant-id': participant.id },
-          el('title', {}, [participant.label, participant.description].filter(Boolean).join('\n')),
-          el('rect', { x: participant.box.x, y: participant.box.y, width: participant.box.w, height: participant.box.h, rx: 8,
-            fill: '#ffffff', stroke: '#6f829b', 'stroke-width': 1.5 }),
-          linesTree(participant.lines, participant.x, participant.box.y + (participant.box.h - participant.lines.length * 18) / 2 + 14, { 'text-anchor': 'middle', 'font-weight': 600 }))),
-        linesTree(layout.footer, 30, layout.footerY, { 'font-size': 12, fill: layout.errors.length ? '#92400e' : '#64748b' }))
-    }
-
-    return { SEQUENCE_FORMAT, normalizeSequence, layoutSequence, renderSequenceTree }
+    return { renderFlowTree, toSvgString, toInteractiveFlowSvg }
     })()
 
     const { requestReturnLines } = __verificationEvidence
     const { normalizeFlow: sharedNormalizeFlow } = __flowNormalize
     const { buildModuleOverview } = __moduleOverview
     const { diagramDiagnostics } = __diagramContract
-    const flowContractDiagnostics = flow => Array.isArray(flow?.diagram_diagnostics) ? flow.diagram_diagnostics : diagramDiagnostics(flow?.source_record?.body ?? flow)
-    const { FLOW_KIND_COLORS, FLOW_KIND_LABELS, layoutFlow, pathMembers, pathsForNode, layoutCallGraph } = __flowLayout
-    const { renderFlowTree, renderCallGraphTree, toSvgString, toInteractiveFlowSvg } = __flowRender
-    const { validateCallGraph, callsForVariable } = __callGraph
-    const { normalizeSequence, layoutSequence, renderSequenceTree } = __sequenceDiagram
+    const flowContractDiagnostics = flow => (Array.isArray(flow?.diagram_diagnostics)
+      ? flow.diagram_diagnostics : diagramDiagnostics(flow?.source_record?.body ?? flow)).filter(item => item?.diagram === 'flow')
+    const { FLOW_KIND_COLORS, FLOW_KIND_LABELS, layoutFlow, pathMembers, pathsForNode } = __flowLayout
+    const { renderFlowTree, toSvgString, toInteractiveFlowSvg } = __flowRender
     const { caseDesignCounts, caseSearchText, caseVariantLines, behaviorCoverageProjection, behaviorCoverageForCase, behaviorCoverageBoard, BEHAVIOR_STATUS_LABELS } = __behaviorCoverage
     const { renderReviewPresentation, reviewStatusLabel, isReviewRecord } = __reviewPresentation
     const { caseEvidenceProjection, caseCoverageBasisProjection, caseFeasibilityProjection, caseFeasibilitySummary } = __caseEvidence
@@ -29544,7 +28921,7 @@ window.__ModuleLoader__.load({
       if (/^(data|aria)-/.test(name) || !name.includes('-')) return name
       return name.replace(/-([a-z])/g, (_, char) => char.toUpperCase())
     }
-    function svgTreeToReact(tree, key, onNode, onEdge, onMessage) {
+    function svgTreeToReact(tree, key, onNode, onEdge) {
       if (tree == null || tree === false) return null
       if (typeof tree !== 'object') return String(tree)
       const props = { key }
@@ -29567,12 +28944,7 @@ window.__ModuleLoader__.load({
         props.onClick = event => { event?.stopPropagation?.(); onEdge.select(edgeId) }
         props.onKeyDown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation?.(); onEdge.select(edgeId) } }
       }
-      const messageId = tree.attrs?.['data-message-id']
-      if (tree.tag === 'g' && messageId && onMessage) {
-        props.onClick = event => { event?.stopPropagation?.(); onMessage(messageId) }
-        props.onKeyDown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation?.(); onMessage(messageId) } }
-      }
-      return h(tree.tag, props, ...(tree.children ?? []).map((child, index) => svgTreeToReact(child, index, onNode, onEdge, onMessage)))
+      return h(tree.tag, props, ...(tree.children ?? []).map((child, index) => svgTreeToReact(child, index, onNode, onEdge)))
     }
     /** Graph input for a flow: behavior-flow nodes, else legacy mainline steps in order plus bound branches. */
     function flowGraphInput(flow) {
@@ -29894,159 +29266,6 @@ window.__ModuleLoader__.load({
         focusedEdge ? h('div', { className: 'pangea-diagram-caption', 'aria-label': '连线详情' },
           h('strong', null, `${layout.nodes.find(item => item.id === focusedEdge.source)?.label || focusedEdge.source} → ${layout.nodes.find(item => item.id === focusedEdge.target)?.label || focusedEdge.target}`),
           h('p', null, focusedEdge.condition || '原记录未提供条件。'), h('small', null, focusedEdge.edge_id)) : null)
-    }
-
-    function diagramHtmlDocument(tree, title, data) {
-      const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
-      return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)}</title><style>body{font:14px/1.6 system-ui,sans-serif;color:#1f2937;margin:24px}main{overflow:auto;border:1px solid #dce2e8}svg{display:block}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f8fafc;padding:16px}summary{cursor:pointer}</style><h1>${escape(title)}</h1><main>${toSvgString(tree)}</main><details open><summary>分析数据与源码依据</summary><pre>${escape(JSON.stringify(data, null, 2))}</pre></details></html>`
-    }
-    function exportDiagramHtml(tree, name, title, data) {
-      downloadBlob(new Blob([diagramHtmlDocument(tree, title, data)], { type: 'text/html;charset=utf-8' }), `${name}.html`)
-    }
-    function diagramRecordDetails(raw) {
-      return raw == null ? null : h('details', { className: 'pangea-diagram-caption' }, h('summary', null, '查看图表分析原文'),
-        h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, sourceFirstRecordBody(raw)))
-    }
-    function diagramNotes(notes) {
-      return warningList(Array.isArray(notes) ? notes.filter(item => typeof item === 'string') : [], '图表说明与未决项')
-    }
-    function diagramSource(location, title, onSource) {
-      return onSource ? h('button', { type: 'button', className: 'b04-link', onClick: () => onSource(location, title) }, location) : h('code', null, location)
-    }
-
-    /** Only authored interactions are rendered; opening this view never starts an Agent. */
-    function SequenceGraphView({ flow, viewport, onSource }) {
-      const normalized = normalizeSequence(flow?.sequence)
-      const graph = normalized.graph
-      const identity = JSON.stringify([flow?.flow_id, flow?.revision, flow?.source_record?.revision, flow?.sequence])
-      const [selection, setSelection] = React.useState({ identity: '', id: '' })
-      const selected = selection.identity === identity ? selection.id : ''
-      const layout = layoutSequence(graph)
-      const { controls, panProps, sized } = useGraphZoom('时序图', layout.width, layout.height, identity, viewport)
-      const tree = renderSequenceTree(layout, { selectedMessage: selected, idPrefix: 'sequence' })
-      const message = graph?.messages?.find(item => item.id === selected)
-      const participant = id => graph?.participants?.find(item => item.id === id)?.label || id
-      const unsequenced = graph?.unsequenced_messages ?? []
-      const drawable = Boolean(graph?.messages?.length) && !['unknown', 'not_applicable', 'invalid'].includes(normalized.status)
-      const statusText = normalized.status === 'not_applicable' ? '本次分析声明此流程不适用时序图。'
-        : normalized.status === 'unknown' ? flow?.sequence ? '本次分析尚未确认时序交互，暂不绘制。' : '本次分析未提供时序交互数据。重新分析时可由 Agent 随流程一并提供。'
-        : normalized.status === 'invalid' ? unsequenced.length ? '分支关系尚未明确；可读交互列在下方，暂不连成时序图。' : '本次时序交互数据无法绘制，可查看分析原文。'
-        : normalized.status === 'partial' ? '时序图部分可用；未确认或无法绘制的内容见下方说明。'
-        : !drawable ? '本次分析未记录可绘制的交互消息。' : ''
-      return h('section', { className: 'pangea-sequence-graph', 'aria-label': '时序图', style: { padding: '8px 12px' } },
-        statusText ? h('p', { role: 'status' }, statusText) : null,
-        warningList(normalized.errors, '时序图结构问题'),
-        diagramNotes(graph?.notes),
-        drawable ? h(React.Fragment, null,
-          h('div', { className: 'b04-canvas-actions', style: { margin: '8px 0', flexWrap: 'wrap' } }, controls,
-            h('button', { type: 'button', onClick: () => exportSvgTree(tree, 'sequence', 'svg') }, '导出 SVG'),
-            h('button', { type: 'button', onClick: () => exportSvgTree(tree, 'sequence', 'png') }, '导出 PNG'),
-            h('button', { type: 'button', onClick: () => exportDiagramHtml(tree, 'sequence', graph.title || flow?.title || '时序图', flow.sequence) }, '导出 HTML')),
-          h('div', { className: 'pangea-graph-body' },
-            h('div', panProps, svgTreeToReact(sized(tree), 'svg', null, null, id => setSelection({ identity, id }))),
-            message ? h('aside', { 'aria-label': '交互详情', className: 'pangea-diagram-caption' },
-            h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8 } },
-              h('strong', null, `${participant(message.from)} → ${participant(message.to)}`),
-              h('button', { type: 'button', onClick: () => setSelection({ identity, id: '' }) }, '关闭')),
-            h('p', null, message.label),
-            h('small', null, `${message.id} · ${{ call: '调用', return: '返回', async: '异步', self: '自身处理' }[message.kind] || message.kind}`),
-            evidenceText(message.source_evidence).map(location => h('p', { key: location }, diagramSource(location, `时序交互 · ${message.label}`, onSource)))) : null)) : null,
-        unsequenced.length ? h('section', { className: 'pangea-diagram-caption', 'aria-label': '分支关系待确认的交互' },
-          h('strong', null, `保留的交互记录（${unsequenced.length} 条）`),
-          h('p', null, '这些交互的分支归属或先后关系尚未明确。以下逐条保留原记录中的双方与内容，不表示它们依次执行。'),
-          h('ul', null, unsequenced.map(item => h('li', { key: item.id },
-            h('strong', null, `${participant(item.from)} → ${participant(item.to)}`), h('p', null, item.label),
-            evidenceText(item.source_evidence).map(location => h('p', { key: location }, diagramSource(location, `待确认交互 · ${item.label}`, onSource))))))) : null,
-        diagramRecordDetails(flow?.sequence))
-    }
-
-    function FunctionVariablesView({ flow, viewport, onSource, repositoryId }) {
-      const raw = flow?.call_graph
-      let authored = raw
-      if (typeof raw === 'string') { try { authored = JSON.parse(raw) } catch { /* Structural warnings below retain the original record. */ } }
-      const checked = validateCallGraph(authored)
-      const declared = authored && typeof authored === 'object' ? authored.status : ''
-      const statusText = !raw ? '本次分析未提供函数与变量关系数据。重新分析时可由 Agent 随流程一并提供。'
-        : declared === 'not_applicable' ? '本次分析声明此流程不适用函数与变量图。'
-        : declared === 'unknown' ? '本次分析尚未确认函数与变量关系，暂不绘制。'
-        : declared === 'partial' ? '函数与变量关系部分可用；未确认的内容见下方说明。' : ''
-      return h('section', { 'aria-label': '函数与变量图' },
-        statusText ? h('p', { role: 'status', className: 'pangea-diagram-caption' }, statusText) : null,
-        diagramNotes(checked.graph?.notes),
-        raw && !['unknown', 'not_applicable'].includes(declared) ? h(CallGraphView, {
-          key: JSON.stringify([flow?.flow_id, flow?.revision, flow?.source_record?.revision, raw]),
-          graph: checked.graph, status: checked.status, errors: checked.errors, authoredStatus: declared,
-          raw, viewport, onSource, repositoryId,
-        }) : null,
-        diagramRecordDetails(raw))
-    }
-
-    /** call-graph-v1 view: function nodes, merged call edges (×N) and per-function variable flow. */
-    function CallGraphView({ graph, status = 'ok', errors = [], svgUrl = '', authoredStatus = '', raw, viewport, onSource, repositoryId }) {
-      const identity = JSON.stringify([graph, authoredStatus])
-      const [selection, setSelection] = React.useState({ identity: '', id: '', variable: '' })
-      const selected = selection.identity === identity ? selection.id : ''
-      const variable = selection.identity === identity ? selection.variable : ''
-      const layout = layoutCallGraph(graph)
-      const captions = [authoredStatus === 'partial' ? '本次分析声明：函数与变量关系部分可用' : '', ...errors, ...(graph?.notes ?? []),
-        ...(graph?.variables ?? []).map(item => `${item.function} · 变量 ${item.name}：读取 ${item.reads.join(', ') || '未记录'}；计算 ${item.compute || '未记录'}；写入 ${item.writes || '未记录'}${item.line ? `；行 ${item.line}` : ''}`)].filter(Boolean)
-      const height = layout.height
-      const { controls, panProps, sized } = useGraphZoom('函数调用图', layout.width, height, identity, viewport)
-      const notice = errors.length ? h('div', { role: 'status', 'aria-label': '调用图结构问题', className: 'pangea-diagram-caption' },
-        h('strong', null, status === 'invalid' ? '调用图无法绘制。' : '调用图部分可用，部分结构需要确认。'), warningList(errors, '调用图结构问题明细')) : null
-      if (!layout.nodes.length) return h('section', { 'aria-label': '函数调用图' }, notice, h('p', { role: 'status' }, '当前记录没有可绘制函数。'))
-      const fn = (graph?.functions ?? []).find(item => item.id === selected)
-      const variables = (graph?.variables ?? []).filter(item => item.function === selected)
-      const active = variables.find(item => item.name === variable)
-      const highlightCalls = active ? callsForVariable(graph, selected, active) : null
-      const baseTree = renderCallGraphTree(layout, { selected, highlightCalls, idPrefix: 'cg' })
-      // Keep variable semantics available in standalone SVG tooltips and metadata.
-      const annotate = node => {
-        if (!node || typeof node !== 'object') return node
-        const id = node.attrs?.['data-node-id']
-        const variables = id ? (graph?.variables ?? []).filter(item => item.function === id) : []
-        return { ...node, children: (node.children ?? []).map(child => variables.length && child?.tag === 'title'
-          ? { ...child, children: [...child.children, ...variables.map(item => `\n变量 ${item.name}：读取 ${item.reads.join(', ') || '未记录'}；计算 ${item.compute || '未记录'}；写入 ${item.writes || '未记录'}${item.line ? `；行 ${item.line}` : ''}`)] }
-          : annotate(child)) }
-      }
-      const annotatedTree = annotate(baseTree)
-      const tree = { ...baseTree, attrs: { ...baseTree.attrs, height, viewBox: `0 0 ${layout.width} ${height}` },
-        children: [{ tag: 'metadata', children: [JSON.stringify(raw ?? { ...graph, status: authoredStatus || status, errors })] }, ...annotatedTree.children] }
-      const choose = id => setSelection({ identity, id, variable: '' })
-      const source = item => {
-        const file = item?.file
-        const line = Number(item?.line)
-        if (!hasText(file) || !Number.isSafeInteger(line) || line < 1) return '未提供完整源码位置'
-        const qualified = /^([^:/\\]+):(.+)$/.exec(file)
-        const location = qualified && !/^[A-Za-z]:[\\/]/.test(file) ? `${file}:${line}`
-          : hasText(repositoryId) && !/^(?:[\\/]|[A-Za-z]:)/.test(file) ? `${repositoryId}:${file}:${line}` : null
-        return location ? diagramSource(location, `函数与变量 · ${fn?.label || item.from || ''}`, onSource) : '未确认当前 Run 源码仓库'
-      }
-      const cell = { padding: 4, borderBottom: '1px solid #eef1ec', verticalAlign: 'top' }
-      return h('section', { className: 'pangea-call-graph', 'aria-label': '函数调用图', style: { padding: '8px 12px' } }, notice,
-        h('div', { className: 'b04-canvas-actions', style: { margin: '8px 0', flexWrap: 'wrap' } }, controls,
-          h('span', { style: { fontSize: 12, color: '#64748b' } }, '方框：函数 · 六边形：宏 · 虚线圆角：外部函数 · ×N：同一调用出现 N 次'),
-          svgUrl ? h('a', { className: 'b04-link', href: svgUrl, download: 'call-graph.svg' }, '导出 SVG')
-            : h('button', { type: 'button', onClick: () => exportSvgTree(tree, 'call-graph', 'svg') }, '导出 SVG'),
-          h('button', { type: 'button', onClick: () => exportSvgTree(tree, 'call-graph', 'png') }, '导出 PNG'),
-          h('button', { type: 'button', onClick: () => exportDiagramHtml(tree, 'call-graph', graph?.title || '函数与变量关系', raw ?? { ...graph, status: authoredStatus || status, errors }) }, '导出 HTML')),
-        h('div', panProps, svgTreeToReact(sized(tree), 'svg', choose)),
-        captions.length ? h('details', { className: 'pangea-diagram-notes' }, h('summary', null, '函数与变量说明'), captions.map((value, index) => h('p', { key: index }, value))) : null,
-        fn ? h('div', { 'aria-label': '函数变量流', style: { marginTop: 12 } },
-          h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8 } }, h('strong', null, fn.label),
-            h('button', { type: 'button', className: 'b04-link', onClick: () => choose('') }, '关闭')),
-          h('p', null, source(fn)),
-          fn.signature ? h('code', { style: { display: 'block', margin: '4px 0 8px' } }, fn.signature) : null,
-          variables.length ? h('table', { 'aria-label': '变量表', style: { width: '100%', borderCollapse: 'collapse', fontSize: 12 } },
-            h('thead', null, h('tr', null, ['变量', '读取', '计算', '写入', '行号'].map(label => h('th', { key: label, style: { ...cell, textAlign: 'left' } }, label)))),
-            h('tbody', null, variables.map((item, index) => h('tr', { key: `${item.name}:${index}`, style: item.name === variable ? { background: '#eef2ff' } : null },
-              h('td', { style: cell }, h('button', { type: 'button', className: 'b04-link', 'aria-pressed': item.name === variable, 'aria-label': `高亮变量 ${item.name}`,
-                onClick: () => setSelection({ identity, id: selected, variable: item.name === variable ? '' : item.name }) }, item.name)),
-              h('td', { style: cell }, item.reads.join(', ') || '—'), h('td', { style: cell }, item.compute || '—'),
-              h('td', { style: cell }, item.writes || '—'), h('td', { style: cell }, item.line ?? '—')))))
-            : h('p', { style: { fontSize: 12, color: '#64748b' } }, '该函数没有记录变量流。'),
-          h('div', { 'aria-label': '相关调用' }, (graph?.calls ?? []).filter(call => call.from === selected || call.to === selected).map((call, index) =>
-            h('p', { key: index }, h('strong', null, `${call.from} → ${call.to}`), ` · 参数：${call.args.join(', ') || '未记录'} · 返回：${call.returns || '未记录'} · `, source(call))))) : null)
     }
 
     function CoverageBrowser({ cwd, task, runId, target, revision, acquisition, gaps, flows, filters, onFilter, renderLinks, onReload, onNewQuery }) {
@@ -31355,7 +30574,7 @@ window.__ModuleLoader__.load({
             setDiagramSelection(view.view_id)
             if (view.flow_id) setFlowSelection(view.flow_id)
             const flowId = view.flow_id || flowSelection || businessFlows[0]?.flow_id
-            setFlowReader({ scope: `${current?.run_id}:${flowId}`, view: view.profile === 'function_variables' ? 'functions' : view.type === 'sequence' ? 'sequence' : 'diagram', step: '', query: '', page: 1 })
+            setFlowReader({ scope: `${current?.run_id}:${flowId}`, view: 'diagram', step: '', query: '', page: 1 })
           }
           await loadWorkbench()
         } catch (reason) {
@@ -32854,6 +32073,7 @@ window.__ModuleLoader__.load({
         const views = matchingDiagrams(flow)
         const selected = views.find(view => view.view_id === diagramSelection) ?? views[0]
         const preview = Boolean(selected?.preview_available ?? selected?.available)
+        const savedGraph = selected?.renderer === 'call-graph'
         const loaded = diagramHistoryScope === `${cwd}:${selectedTask?.task_id}`
         const artifactUrl = (format, download = false) => '/api/pangea-companion/architecture-artifact?' + new URLSearchParams({
           cwd: cwd || '', task_id: selectedTask.task_id, view_id: selected.view_id, format,
@@ -32875,9 +32095,9 @@ window.__ModuleLoader__.load({
             selected.preview_is_previous ? h('p', null, '当前预览为上次可查看版本。') : null,
             preview ? h('div', { className: 'b04-canvas-actions' },
               h('a', { href: artifactUrl('svg', true), download: `${selected.view_id}.svg` }, '下载历史 SVG'),
-              h('a', { href: artifactUrl('html', true), download: `${selected.view_id}.html` }, '下载历史 HTML')) : null,
-            preview && selected.renderer === 'call-graph' ? h(CallGraphView, { key: selected.view_id, graph: selected.call_graph,
-              status: selected.call_graph_status || 'ok', errors: selected.call_graph_errors ?? [], svgUrl: artifactUrl('svg', true) })
+              savedGraph ? h('a', { href: artifactUrl('json', true), download: `${selected.view_id}.json` }, '下载历史 JSON')
+                : h('a', { href: artifactUrl('html', true), download: `${selected.view_id}.html` }, '下载历史 HTML')) : null,
+            preview && savedGraph ? h('img', { src: artifactUrl('svg'), alt: `${diagramName(selected)}历史预览`, style: { maxWidth: '100%' } })
               : preview ? h('iframe', { title: `${diagramName(selected)}历史预览`, src: artifactUrl('html'), sandbox: 'allow-scripts allow-downloads', style: { width: '100%', height: 467, border: '1px solid #e2e7e0' } }) : h('p', null, '此历史记录没有可预览图。'),
             selected.error || selected.validation_error ? h('p', { role: 'status' }, selected.validation_error || selected.error) : null,
             selected.candidate_summary ? renderReadableBody(selected.candidate_summary) : null,
@@ -32885,6 +32105,7 @@ window.__ModuleLoader__.load({
             h('details', null, h('summary', null, '历史诊断与原文'),
               selected.diagnostic_path ? chip('打开历史日志', () => openSidebarFile(selected.diagnostic_path)) : null,
               selected.render_diagnostic_path ? chip('打开渲染历史', () => openSidebarFile(selected.render_diagnostic_path)) : null,
+              savedGraph && selected.call_graph ? renderReadableBody(selected.call_graph) : null,
               renderReadableBody(selected.validation_diagnostics ?? selected.output ?? selected.generation_events ?? []))) : null)
       }
 
@@ -32995,7 +32216,7 @@ window.__ModuleLoader__.load({
         const flow = filtered.find(item => selectionKey(item) === flowSelection) ?? filtered[0]
         const cardScope = item => `${current?.run_id}:${selectionKey(item)}`
         const cardId = item => `pangea-flow-card-${encodeURIComponent(cardScope(item))}`
-        const panelState = item => flowPanelsRef.current[cardScope(item)] ??= { scrollTop: 0, scrollLeft: 0, graph: {}, sequence: {}, functions: {} }
+        const panelState = item => flowPanelsRef.current[cardScope(item)] ??= { scrollTop: 0, scrollLeft: 0, graph: {} }
         const selectFlow = item => {
           if (selectionKey(item) === selectionKey(flow)) return
           const scope = cardScope(item)
@@ -33019,7 +32240,9 @@ window.__ModuleLoader__.load({
         }
         const readingState = flow => {
           const scope = cardScope(flow)
-          const reader = flowReader.scope === scope ? flowReader : { scope, view: 'reader', step: '', query: '', page: 1 }
+          const reader = flowReader.scope === scope
+            ? { ...flowReader, view: flowReader.view === 'reader' ? 'reader' : 'diagram' }
+            : { scope, view: 'reader', step: '', query: '', page: 1 }
           // Graph-backed records must never use a flattened mainline as execution order.
           const steps = flow?.nodes?.length ? flow.nodes.map(node => ({ step_id: node.id, title: node.label,
             processing: node.description, node_kind: node.kind, source_evidence: node.source_evidence }))
@@ -33060,7 +32283,7 @@ window.__ModuleLoader__.load({
               h('span', null, flow.unit_id || '当前单元'), h('span', null, `${steps.length} 个节点 · ${branches.length} 条分支`),
               flow.document_status === 'live_draft' ? h('span', { className: 'pangea-status' }, '分析草稿') : null)),
           h('div', { role: 'group', 'aria-label': '流程展示方式', className: 'pangea-flow-modes' },
-            [['reader', '文字流程', '流程阅读视图'], ['diagram', '流程图', '流程图视图'], ['sequence', '时序图', '时序图视图'], ['functions', '函数与变量', '函数与变量流程图视图']].map(([view, label, aria]) => h('button', {
+            [['reader', '文字流程', '流程阅读视图'], ['diagram', '流程图', '流程图视图']].map(([view, label, aria]) => h('button', {
               key: view, type: 'button', 'aria-label': aria, 'aria-pressed': reader.view === view,
               onClick: () => { setFlowBranchDetail(''); return changeFlowView(reader, view, flow) },
             }, label)))) : null
@@ -33215,8 +32438,7 @@ window.__ModuleLoader__.load({
             unit.flows.length ? h('ul', null, unit.flows.map(row => h('li', { key: row.key },
               h('button', { type: 'button', className: 'b04-link', onClick: () => { setFlowQuery(''); selectFlow(row.flow) } }, row.flow.title || row.flow.flow_id),
               ` · ${row.category} · ${row.relationship}`,
-              h('div', { style: styles.itemMeta }, `入口：${row.entries.map(node => node.label || node.id).join('、') || row.flow.entry || '未声明'}；主干路径：${row.main_paths.map(path => path.path_id).join('、') || '未声明'}；调用入口：${row.call_root || '未声明'}；显式调用关系：${row.calls.length}`),
-              row.calls.length ? h('details', null, h('summary', null, '显式调用关系'), h('pre', { style: { whiteSpace: 'pre-wrap' } }, JSON.stringify(row.calls, null, 2))) : null,
+              h('div', { style: styles.itemMeta }, `入口：${row.entries.map(node => node.label || node.id).join('、') || row.flow.entry || '未声明'}；主干路径：${row.main_paths.map(path => path.path_id).join('、') || '未声明'}`),
               flowContractDiagnostics(row.flow).length ? h('details', null, h('summary', null, '图形合同诊断'), h('pre', { style: { whiteSpace: 'pre-wrap' } }, JSON.stringify(flowContractDiagnostics(row.flow), null, 2))) : null,
               sourceButton(row.flow, '查看流程证据 ↗', row.flow.title || row.flow.flow_id)))) : h('p', { style: styles.itemMeta }, '当前没有已发布流程；入口和关系未知。')))))
         return h(React.Fragment, null, overviewPanel, renderFlowVersions(),
@@ -33225,12 +32447,9 @@ window.__ModuleLoader__.load({
             className: 'b04-flow-panel', 'data-flow-id': flow.flow_id,
             ref: element => { if (element) { element.scrollTop = panelState(flow).scrollTop; element.scrollLeft = panelState(flow).scrollLeft } },
             onScroll: event => { const state = panelState(flow); state.scrollTop = event.currentTarget.scrollTop; state.scrollLeft = event.currentTarget.scrollLeft } },
-            reader.view === 'reader' && !branch ? renderFlowReader(flow)
-            : ['diagram', 'sequence', 'functions'].includes(reader.view) ? h('div', null,
-              reader.view === 'sequence' ? h(SequenceGraphView, { key: cardScope(flow), flow, viewport: panelState(flow).sequence, onSource: openFlowSource })
-              : reader.view === 'functions' ? h(FunctionVariablesView, { key: cardScope(flow), flow, viewport: panelState(flow).functions, onSource: openFlowSource, repositoryId: current?.repository })
-              : h(FlowGraphView, { key: cardScope(flow), flow, viewport: panelState(flow).graph, highlightBranchIds: flowHighlight.scope === scope ? flowHighlight.ids : [] }),
-              renderHistoricalDiagrams(flow)) : branchBody)) : query ? h('section', { className: 'b04-flow-card', role: 'status' }, h('h3', null, '没有匹配的业务流程'), h('p', null, '请调整搜索条件。'), h('button', { type: 'button', style: styles.button, onClick: () => setFlowQuery('') }, '清空搜索')) : empty)),
+            reader.view === 'diagram' ? h('div', null,
+              h(FlowGraphView, { key: cardScope(flow), flow, viewport: panelState(flow).graph, highlightBranchIds: flowHighlight.scope === scope ? flowHighlight.ids : [] }),
+              renderHistoricalDiagrams(flow)) : branch ? branchBody : renderFlowReader(flow))) : query ? h('section', { className: 'b04-flow-card', role: 'status' }, h('h3', null, '没有匹配的业务流程'), h('p', null, '请调整搜索条件。'), h('button', { type: 'button', style: styles.button, onClick: () => setFlowQuery('') }, '清空搜索')) : empty)),
           renderFlowSourceDrawer())
       }
 
@@ -34009,7 +33228,7 @@ window.__ModuleLoader__.load({
                   h('input', { type: 'checkbox', checked: portablePaths, onChange: event => setIncludeLocalPathsFor(event.target.checked ? null : reviewScope) }),
                   '隐藏快照中的本机路径'),
                 h('p', { className: 'b03-task-subtitle' }, portablePaths
-                  ? '同时隐藏三图诊断中的本机路径。分享前请核对正文和源码证据。' : '完整快照包含本机目录，仅供内部核对。'),
+                  ? '同时隐藏图表诊断中的本机路径。分享前请核对正文和源码证据。' : '完整快照包含本机目录，仅供内部核对。'),
                 h('button', { type: 'button', className: 'b03-task-run', onClick: () => { void exportOfflineReport() } }, '导出离线图文报告（ZIP）'),
                 h('button', { type: 'button', className: 'b03-task-run', style: { marginTop: 6 }, onClick: () => { void exportDiagnosticBundle() } }, '导出脱敏诊断包（ZIP）'),
                 current.artifacts?.report_html ? h('div', { className: 'b03-unlinked-row b03-report-file' }, reportGlyph(), h('div', null, h('strong', { className: 'small' }, 'report.html'), h('div', { className: 'b03-task-subtitle' }, partial ? '当前交付版' : '完整阅读版')), h('button', { type: 'button', className: 'b03-task-open', onClick: () => openSidebarFile(current.artifacts.report_html, 'PANGEA report.html') }, '打开')) : null,
@@ -35004,7 +34223,6 @@ window.__ModuleLoader__.load({
       const flowTargetLabel = taskDisplayName(selectedTask, current)
       const resultScopeLabel = [selectedTask?.repository || current?.repository || '当前仓库',
         selectedTask?.source_scope?.join('、')].filter(Boolean).join(' / ')
-      const flowGraphType = flowScreen && ['sequence', 'functions'].includes(flowReader?.view)
       const flowHeader = flowScreen ? h(React.Fragment, null,
         pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: '业务流程', ui: ctx.pangea?.ui, onBack: flowBranchDetail ? () => { setFlowBranchDetail(''); setBranchSelection('') } : () => jump('tasks'), actions: h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析原文') }), navigation) : null
       const resultHeader = resultScreen ? h(React.Fragment, null,
@@ -35132,10 +34350,6 @@ window.__ModuleLoader__.load({
     exports.CoverageBrowser = CoverageBrowser
     exports.FlowGraphView = FlowGraphView
     exports.FlowComparisonView = FlowComparisonView
-    exports.CallGraphView = CallGraphView
-    exports.SequenceGraphView = SequenceGraphView
-    exports.FunctionVariablesView = FunctionVariablesView
-    exports.diagramHtmlDocument = diagramHtmlDocument
     exports.flowGraphInput = flowGraphInput
     exports.svgTreeToReact = svgTreeToReact
     exports.flowContentState = flowContentState

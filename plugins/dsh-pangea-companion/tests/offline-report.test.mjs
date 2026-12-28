@@ -45,7 +45,7 @@ test('overview resolves only explicit unambiguous relationships and keeps frozen
   assert.deepEqual(declared.flows[0].main_paths.map(path => path.path_id), ['normal'])
 })
 
-test('offline report renders all three diagrams from exact facts and retains malformed messages, diagnostics and original text', () => {
+test('offline report renders only flow diagrams and preserves historical facts and original text', () => {
   const bad = flow('b', 'bad'); bad.sequence.messages.push({ id: 'lost', from: 'missing', to: 'receiver', label: '完整保留消息' })
   const run = { run_id: 'run', publication: { state: 'final', revision: 4 }, workflow: { actions: [{ action_id: 'a', accepted_revision: 3, revision: 4 }] }, details: { business_flows: [flow('a', 'same'), bad, { unit_id: 'c', flow_id: 'same', title: '</pre><script>alert(1)</script>' }] } }
   const before = JSON.stringify(run), report = buildOfflineReport(run, { originalText: '# 原文字报告\n<script>bad</script>' })
@@ -55,20 +55,37 @@ test('offline report renders all three diagrams from exact facts and retains mal
   assert.equal(files.get('report.md'), '# 原文字报告\n<script>bad</script>')
   assert.equal(report.manifest.publication.revision, 4)
   assert.equal(report.manifest.published_versions[0].accepted_revision, 3)
-  assert.ok(report.diagnostics.some(item => item.diagram === 'sequence'))
+  assert.ok(report.diagnostics.some(item => item.diagram === 'flow' && item.unit_id === 'c'))
+  assert.ok(report.diagnostics.every(item => !item.diagram || item.diagram === 'flow'))
   assert.match(report.html, /完整保留消息/)
   assert.doesNotMatch(report.html, /<script\b|<iframe\b|<link\b|<svg\b/)
   assert.match(report.html, /&lt;script&gt;alert/)
-  for (const kind of ['flow', 'sequence', 'call']) assert.match(files.get(`diagrams/flow-1-${kind}.svg`), /<svg\b/)
+  assert.deepEqual([...files.keys()].filter(name => name.endsWith('.svg')), ['diagrams/flow-1-flow.svg', 'diagrams/flow-2-flow.svg'])
+  assert.match(files.get('diagrams/flow-1-flow.svg'), /<svg\b/)
+  assert.doesNotMatch(report.html, /<figcaption>(?:时序图|函数调用图)|无法绘制(?:时序图|函数调用图)/)
   assert.match(report.html, /Content-Security-Policy/)
 })
 
 test('offline report uses current persisted contract diagnostics, including strict missing fields and an empty active list', () => {
-  const persisted = { kind: 'diagram_format_diagnostic', classification: 'missing', field: 'sequence.messages', message: '新冻结合同缺少 messages', record_id: 'flow', record_revision: 7 }
-  const report = buildOfflineReport({ run_id: 'run', details: { business_flows: [flow('a', 'active', { diagram_diagnostics: [persisted] }), flow('b', 'clean', { diagram_diagnostics: [] })] } })
+  const persisted = { kind: 'diagram_format_diagnostic', classification: 'missing', diagram: 'flow', field: 'nodes[1].label', message: '流程缺少 label', record_id: 'flow', record_revision: 7 }
+  const report = buildOfflineReport({ run_id: 'run', details: { business_flows: [flow('a', 'active', { diagram_diagnostics: [persisted, { ...persisted, diagram: 'sequence', field: 'sequence.messages' }, { ...persisted, diagram: 'call_graph', field: 'call_graph.functions' }] }), flow('b', 'clean', { diagram_diagnostics: [] })] } })
   const contract = report.diagnostics.filter(item => item.kind === 'diagram_format_diagnostic')
   assert.deepEqual(contract, [{ ...persisted, unit_id: 'a', flow_id: 'a/active' }])
-  assert.match(report.html, /新冻结合同缺少 messages/)
+  assert.match(report.html, /流程缺少 label/)
+})
+
+test('new flow-only reports export one SVG per flow with no missing diagram diagnostics', () => {
+  const { sequence, call_graph, ...body } = flow('a', 'main')
+  for (const scenario of ['branch-analysis', 'coverage-analysis', 'risk-analysis']) {
+    const run = { run_id: 'run', scenario, details: { business_flows: [body] } }
+    const report = buildOfflineReport(run)
+    const files = entries(report.bytes)
+    assert.deepEqual([...files.keys()].filter(name => name.endsWith('.svg')), ['diagrams/flow-1-flow.svg'])
+    assert.deepEqual(report.diagnostics, [])
+    assert.match(report.html, /<figcaption>流程图<\/figcaption>/)
+    assert.doesNotMatch(report.html, /时序图|函数调用图|三图诊断|call_graph|未提供 sequence/)
+    assert.deepEqual(JSON.parse(files.get('facts.json')), run)
+  }
 })
 
 test('large offline facts stay complete in the ZIP while the HTML links locally and opens with a compact summary', () => {
@@ -89,8 +106,8 @@ test('large offline facts stay complete in the ZIP while the HTML links locally 
   assert.equal(report.manifest.publication.revision, 8)
   assert.equal(report.manifest.published_versions.length, 9)
   assert.equal(report.manifest.records.length, 20)
-  assert.equal([...files.keys()].filter(name => name.endsWith('.svg')).length, 60)
-  assert.equal((report.html.match(/<img\b/g) ?? []).length, 60)
+  assert.equal([...files.keys()].filter(name => name.endsWith('.svg')).length, 20)
+  assert.equal((report.html.match(/<img\b/g) ?? []).length, 20)
   assert.match(report.html, /href="facts\.json" target="_blank" rel="noopener"/)
   assert.match(report.html, /打开完整快照（facts\.json）/)
   assert.match(report.html, /浏览器中另存为/)
@@ -335,6 +352,9 @@ test('portable diagnostics without images preserve relative fields and never lea
   const originalText = '## 三图格式诊断\n{"result_path":"/old-machine/run/file.json","record_id":"r"}\n'
   const report = buildOfflineReport(run, { originalText, portablePaths: true })
   for (const contents of entries(report.bytes).values()) assert.doesNotMatch(contents, /old-machine/)
+  const currentText = originalText.replace('三图格式诊断', '流程图格式诊断')
+  const current = buildOfflineReport(run, { originalText: currentText, portablePaths: true })
+  for (const contents of entries(current.bytes).values()) assert.doesNotMatch(contents, /old-machine/)
   const relative = originalText.replace('/old-machine/run/file.json', 'agent-results/file.json')
   const preserved = buildOfflineReport(run, { originalText: relative, portablePaths: true })
   assert.equal(entries(preserved.bytes).get('report.md'), relative)

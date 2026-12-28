@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { layoutFlow, layoutCallGraph } from '../src/flow-graph/layout.js'
+import { layoutFlow } from '../src/flow-graph/layout.js'
 
 const edge = (source, target) => ({ source_step_key: source, target_step_key: target })
 
@@ -46,12 +46,4 @@ test('large flows fold only incidental processing nodes while retaining exceptio
   const selected = layoutFlow(flow, { collapseThreshold: 3, activePathId: 'failure' })
   assert.equal(selected.nodes.length, 8)
   assert.equal(selected.collapsed.count, 0)
-})
-
-test('call graph merges repeated calls and marks unreached functions', () => {
-  const layout = layoutCallGraph({ root: 'a', functions: [{ id: 'a', kind: 'function', label: 'a' }, { id: 'b', kind: 'function', label: 'b' }, { id: 'x', kind: 'function', label: 'x' }],
-    calls: [{ from: 'a', to: 'b', args: [], returns: '' }, { from: 'a', to: 'b', args: [], returns: '' }], variables: [] })
-  assert.deepEqual(layout.edges.map(e => [e.from, e.to, e.count]), [['a', 'b', 2]])
-  assert.deepEqual(layout.nodes.map(n => [n.id, n.unreached]), [['a', false], ['b', false], ['x', true]])
-  assert.deepEqual(layoutCallGraph({ functions: [], calls: [] }).warnings, ['当前调用图没有可绘制函数。'])
 })

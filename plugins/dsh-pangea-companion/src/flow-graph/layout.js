@@ -1,4 +1,4 @@
-// Deterministic layout for behavior-flow-v1 and call-graph-v1 diagrams.
+// Deterministic layout for behavior-flow-v1 diagrams.
 // Ported from pangea-agent report/flow_diagram.py (BFS layering). The same
 // input always yields the same geometry; no node or edge is invented.
 
@@ -540,69 +540,4 @@ export function layoutFlow(flow, options = {}) {
   return { width: Math.ceil(width), height: Math.ceil(height), nodes: [...placed.values()], edges: laidEdges,
     warnings: [...new Set(graph.warnings)], layout_version: version, main_path: mainPath.filter(id => visibleIds.has(id)),
     collapsed: { count: collapsedIds.length, ids: collapsedIds } }
-}
-
-/**
- * Lay out a sanitized call-graph-v1 graph: depth layers from the root, left to right.
- * Duplicate calls between the same pair are merged with a count.
- */
-export function layoutCallGraph(graph) {
-  const functions = listOf(graph?.functions)
-  if (!functions.length) return { width: 0, height: 0, nodes: [], edges: [], warnings: ['当前调用图没有可绘制函数。'] }
-  const ids = new Set(functions.map(f => f.id))
-  const merged = new Map()
-  for (const [index, call] of listOf(graph.calls).entries()) {
-    if (!ids.has(call.from) || !ids.has(call.to)) continue
-    const key = `${call.from}\u0000${call.to}`
-    if (!merged.has(key)) merged.set(key, { from: call.from, to: call.to, count: 0, calls: [], indexes: [] })
-    const edge = merged.get(key)
-    edge.count += 1
-    edge.calls.push(call)
-    edge.indexes.push(index)
-  }
-  const outgoing = new Map(functions.map(f => [f.id, []]))
-  for (const edge of merged.values()) outgoing.get(edge.from).push(edge.to)
-  const root = ids.has(graph.root) ? graph.root : functions[0].id
-  const depths = new Map([[root, 0]])
-  const queue = [root]
-  while (queue.length) {
-    const source = queue.shift()
-    for (const target of outgoing.get(source)) if (!depths.has(target)) { depths.set(target, depths.get(source) + 1); queue.push(target) }
-  }
-  // Functions not reachable from the root stay independent in a trailing column.
-  const unreachedDepth = Math.max(0, ...depths.values()) + 1
-  for (const fn of functions) if (!depths.has(fn.id)) depths.set(fn.id, unreachedDepth)
-  const columns = new Map()
-  for (const fn of functions) {
-    const depth = depths.get(fn.id)
-    if (!columns.has(depth)) columns.set(depth, [])
-    columns.get(depth).push(fn)
-  }
-  const order = [...columns.keys()].sort((a, b) => a - b)
-  const w = 200, h = 64, colGap = 90, rowGap = 26
-  const tallest = Math.max(...order.map(d => columns.get(d).length))
-  const contentH = tallest * (h + rowGap) - rowGap
-  const placed = new Map()
-  order.forEach((depth, columnIndex) => {
-    const column = columns.get(depth)
-    const offset = (contentH - (column.length * (h + rowGap) - rowGap)) / 2
-    column.forEach((fn, i) => placed.set(fn.id, { ...fn, x: MARGIN_X + columnIndex * (w + colGap), y: MARGIN_Y + offset + i * (h + rowGap), w, h, depth,
-      unreached: depth === unreachedDepth,
-      lines: wrapLabel(fn.label ?? fn.id, 22, 2) }))
-  })
-  let loopCount = 0
-  const edges = [...merged.values()].map(edge => {
-    const a = placed.get(edge.from), b = placed.get(edge.to)
-    const count = edge.count > 1 ? `×${edge.count}` : ''
-    if (b.x > a.x) {
-      const sx = a.x + a.w, sy = a.y + a.h / 2, tx = b.x, ty = b.y + b.h / 2, mx = (sx + tx) / 2
-      return { ...edge, back: false, label: count, path: `M${sx} ${sy} C${mx} ${sy} ${mx} ${ty} ${tx} ${ty}`, label_x: mx, label_y: (sy + ty) / 2 - 4 }
-    }
-    const below = MARGIN_Y + contentH + 18 + loopCount++ * 12
-    const sx = a.x + a.w / 2, sy = a.y + a.h, tx = b.x + b.w / 2 + (a.id === b.id ? 30 : 0), ty = b.y + b.h
-    return { ...edge, back: true, label: count, path: `M${sx} ${sy} L${sx} ${below} L${tx} ${below} L${tx} ${ty}`, label_x: (sx + tx) / 2, label_y: below - 4 }
-  })
-  const width = MARGIN_X * 2 + order.length * (w + colGap) - colGap
-  const height = MARGIN_Y * 2 + contentH + (loopCount ? 24 + loopCount * 12 : 0)
-  return { width: Math.max(360, width), height: Math.round(height), nodes: [...placed.values()], edges, root, warnings: [] }
 }

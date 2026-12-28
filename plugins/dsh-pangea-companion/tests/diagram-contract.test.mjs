@@ -2,10 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { activeDiagramDiagnostics, diagramDiagnostics } from '../src/diagram-contract.js'
-import { normalizeSequence, layoutSequence, renderSequenceTree } from '../src/sequence-diagram.js'
-import { validateCallGraph } from '../src/call-graph.js'
 import { layoutFlow } from '../src/flow-graph/layout.js'
-import { toSvgString } from '../src/flow-graph/render.js'
 import { sourceFirstProjection } from '../src/source-first-projection.js'
 import { summarizeRun } from '../src/reader.js'
 import { writeArchitectureRun } from './architecture-source-first-fixture.mjs'
@@ -27,46 +24,48 @@ const candidate = scenario => {
 
 for (const row of fixture.cases) test(`shared contract fixture: ${row.name}`, () => {
   const input = candidate(row), before = structuredClone(input)
-  const diagnostics = diagramDiagnostics(input, { strict: row.strict })
+  const diagnostics = diagramDiagnostics(input, { strict: row.strict, contract: fixture.contract })
   assert.deepEqual(diagnostics.map(item => ['diagram', 'field', 'code', 'classification'].map(key => item[key])), row.expected)
   assert.deepEqual(input, before)
 })
 
-test('legal branch group permutation preserves all messages, declared guards and raw facts', () => {
-  const input = structuredClone(fixture.base.sequence), before = structuredClone(input)
-  const normalized = normalizeSequence(input)
-  assert.equal(normalized.status, 'ok')
-  assert.deepEqual(normalized.graph.messages.map(row => row.id), ['request', 'ok', 'full', 'bad'])
-  assert.deepEqual(normalized.graph.fragments[0].operands.map(row => row.condition), ['非法参数', '队列已满', '成功'])
-  const layout = layoutSequence(normalized.graph)
-  assert.deepEqual(layout.messages.map(row => row.id), ['request', 'bad', 'full', 'ok'])
-  assert.equal(new Set(layout.messages.map(row => row.id)).size, 4)
-  assert.deepEqual(layout.fragments[0].operands.map(row => row.message_ids), [['bad'], ['full'], ['ok']])
-  const svg = toSvgString(renderSequenceTree(layout))
-  for (const row of input.messages) assert.ok(svg.includes(row.label), row.label)
-  assert.deepEqual(input, before)
+test('flow-only diagnostics never request extra diagrams and still check the authored flow', () => {
+  const { sequence, call_graph, ...flow } = structuredClone(fixture.base)
+  assert.deepEqual(diagramDiagnostics(flow, { strict: true }), [])
+  assert.deepEqual(diagramDiagnostics({ ...flow, sequence: false, call_graph: 'obsolete' }), [])
+  delete flow.title
+  flow.paths[0].node_ids[1] = 'missing'
+  const warnings = diagramDiagnostics(flow, { contract: 'flow-only-v1', strict: true })
+  assert.deepEqual(warnings.map(item => [item.contract_version, item.diagram, item.field, item.code]), [
+    ['flow-only-v1', 'flow', 'title', 'missing_field'],
+    ['flow-only-v1', 'flow', 'paths[0].node_ids[1]', 'unknown_reference'],
+  ])
 })
 
-test('multiple reordered fragments anchor to their occupied span and retain later messages', () => {
-  const input = structuredClone(fixture.base.sequence)
-  input.messages.push({ id: 'done', from: 'caller', to: 'caller', label: '完成', kind: 'self' })
-  input.fragments.push({ id: 'after', kind: 'opt', operands: [{ condition: '已返回', message_ids: ['done'] }] })
-  const layout = layoutSequence(input)
-  assert.deepEqual(layout.messages.map(row => row.id), ['request', 'bad', 'full', 'ok', 'done'])
-  assert.equal(layout.fragments.length, 2)
-  assert.ok(layout.fragments[0].y + layout.fragments[0].h < layout.fragments[1].y)
-})
-
-test('old writes arrays preserve every variable and write item without a format blame', () => {
-  const input = structuredClone(fixture.base.call_graph)
-  input.variables[0].writes = ['result', 'queue.count']
-  const before = structuredClone(input), result = validateCallGraph(input)
-  assert.equal(result.status, 'ok')
-  assert.equal(result.graph.variables.length, 1)
-  assert.equal(result.graph.variables[0].writes, 'result\nqueue.count')
-  assert.deepEqual(result.graph.variables[0].writes.split('\n'), input.variables[0].writes)
-  assert.deepEqual(input, before)
-})
+for (const scenario of ['branch-analysis', 'coverage-analysis', 'risk-analysis', 'module-analysis']) {
+  test(scenario + ' projects only flow diagnostics on new runs and keeps raw authored facts', () => {
+    const { sequence, call_graph, ...body } = structuredClone(fixture.base)
+    const malformed = { ...body, sequence: false, call_graph: 'old', edges: [{ source_step_key: 'send', target_step_key: 'missing' }] }
+    const stale = { kind: 'diagram_format_diagnostic', diagram: 'sequence', field: 'sequence', code: 'missing_diagram',
+      record_id: 'current', record_revision: 1 }
+    const hint = { kind: 'flow_path_hint', record_id: 'current', message: 'path' }
+    const view = sourceFirstProjection([{ action_id: 'a', stage: 'unit_analysis', status: 'accepted',
+      task: { scenario, unit_id: 'u', record_contracts: { diagram: 'flow-only-v1' } },
+      diagram_diagnostics: [stale], current_warnings: [stale, hint],
+      records: [
+        { record_id: 'current', kind: 'flow', created_revision: 1, body },
+        { record_id: 'broken', kind: 'flow', created_revision: 1, body: malformed },
+      ] }])
+    const [flow, broken] = view.business_flows
+    assert.deepEqual(flow.diagram_diagnostics, [])
+    assert.deepEqual(flow.record_warnings, [hint])
+    assert.deepEqual(flow.source_record.body, body)
+    assert.deepEqual(broken.diagram_diagnostics.map(d => [d.diagram, d.field, d.code]), [
+      ['flow', 'edges[0].target_step_key', 'unknown_reference'],
+    ])
+    assert.deepEqual(broken.source_record.body, malformed)
+  })
+}
 
 test('supersession clears exactly the repaired current record and retains unrelated diagnostics', () => {
   const binding = { run_id: 'run', action_id: 'run:closure:mq', task_id: 'original-worker' }

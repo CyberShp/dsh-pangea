@@ -299,7 +299,7 @@ CSV 与 Excel 固定按以下顺序导出八列：用例ID、标题、类型、�
 
 ## 离线报告与诊断
 
-在报告页的“交付文件”中导出 ZIP，解压后阅读 report.html 或 report.md。主文档中的流程图由冻结记录重绘，无法唯一匹配的图在正文和 diagnostics.json 中标注。仅调整图片引用时，original-report.md 保存原始 Markdown，仍可能引用原目录的图片。便携版还会处理旧报告三图诊断中的本机路径。路径发生改写时，便携包不附带含本机路径的原件，manifest.json 中的 original_text_included 为 false。清单分别记录源文件、导出的主文档和快照的 SHA-256。
+在报告页的“交付文件”中导出 ZIP，解压后阅读 report.html 或 report.md。分支、风险和覆盖率分析均保留文字流程与流程图。离线包只为每条可绘制流程生成一份流程图 SVG。主文档中的流程图由冻结记录重绘，无法唯一匹配的图在正文和 diagnostics.json 中标注。仅调整图片引用时，original-report.md 保存原始 Markdown，仍可能引用原目录的图片。便携版还会处理旧报告三图诊断中的本机路径。路径发生改写时，便携包不附带含本机路径的原件，manifest.json 中的 original_text_included 为 false。清单分别记录源文件、导出的主文档和快照的 SHA-256。
 
 界面默认隐藏快照中已知字段的本机路径。Run 内的文件会标为 run-relative，外部绝对路径会省略。取消勾选可导出原始快照，离开报告后恢复默认。接口的 report-bundle 格式仍默认保留原始字段，传入 portable_paths=1 启用路径处理。
 

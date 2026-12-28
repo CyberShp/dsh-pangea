@@ -2494,7 +2494,7 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
         return json(res, 200, { status: 'ok', views: await listViews(task), read_only: true })
       }
       if (['architecture-create', 'architecture-validate', 'architecture-stop'].includes(body.action)) {
-        throw new Error('独立生图已移除：流程图、时序图和函数与变量图使用分析 Agent 随流程记录提供的结构化内容，历史图仅供查看。')
+        throw new Error('独立生图已移除。流程图根据分析 Agent 提交的业务流程自动生成，历史图仅供查看。')
       }
       throw new Error('Unknown architecture action')
     }

@@ -35,6 +35,16 @@ test('the new closure memo is gated on both stage and frozen contract',()=>{
     {...args,opened:{task:{record_contracts:{sequence_review:'other'}}}}]){
     assert.doesNotMatch(workerContinuationPrompt(p),/sequence-path-review-v1/)
   }
-  const deferred=workerContinuationPrompt({...args,opened:{task:{deferred_fields:{record_contracts:{input_id:'task:record_contracts'}}}}})
-  assert.match(deferred,/task:record_contracts/)
+})
+test('flow-only and deferred contracts do not inject legacy review work into initial, resumed or compacted prompts', () => {
+  const deferred = { deferred_fields: { record_contracts: { input_id: 'task:record_contracts' } } }
+  for (const current of [deferred, { record_contracts: { diagram: 'flow-only-v1' } },
+    { record_contracts: { diagram: 'flow-only-v1', sequence_review: 'sequence-path-review-v1' } }]) {
+    const context = { ...args, opened: { task: current } }
+    for (const prompt of [workerPrompt(context), workerContinuationPrompt({ ...context, sameAction: false }),
+      workerContinuationPrompt({ ...context, sameAction: true })]) {
+      assert.doesNotMatch(prompt, /sequence-path-review-v1|sequence\.fragments|时序复核|sequence_review/)
+      if (current === deferred) assert.match(prompt, /input-read --input-id task:record_contracts/)
+    }
+  }
 })

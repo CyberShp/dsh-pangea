@@ -16,10 +16,10 @@ function arrowDefs(prefix) {
   return el('defs', {}, marker('arrow', NEUTRAL), marker('arrow-hi', HIGHLIGHT))
 }
 
-function textLines(lines, x, y, attrs = {}) {
+function textLines(lines, x, y) {
   const lineHeight = 17
   const top = y - ((lines.length - 1) * lineHeight) / 2
-  return el('text', { x, 'text-anchor': 'middle', 'font-size': 13, fill: '#1f2937', ...attrs },
+  return el('text', { x, 'text-anchor': 'middle', 'font-size': 13, fill: '#1f2937' },
     lines.map((line, index) => el('tspan', { x, y: top + index * lineHeight + 4 }, line)))
 }
 
@@ -103,56 +103,6 @@ export function renderFlowTree(layout, options = {}) {
     el('style', {}, '[data-edge-label]:hover [data-edge-label-box], [data-edge-id]:focus-visible [data-edge-label-box] { stroke: #3157d5; fill: #eff6ff; } [data-node-id]:focus-visible [data-node-shape] { stroke: #3157d5; stroke-width: 3; }'),
     el('rect', { x: 0, y: 0, width: layout.width, height: layout.height, fill: '#fbfcfe' }),
     el('g', { class: 'edges' }, edges), el('g', { class: 'nodes' }, nodes), extra)
-}
-
-function callNodeShape(node, stroke, width) {
-  const { x, y, w, h } = node
-  if (node.kind === 'macro') {
-    const c = 14
-    return el('polygon', { points: `${x + c},${y} ${x + w - c},${y} ${x + w},${y + h / 2} ${x + w - c},${y + h} ${x + c},${y + h} ${x},${y + h / 2}`,
-      fill: '#fff8e8', stroke, 'stroke-width': width })
-  }
-  if (node.kind === 'external') {
-    return el('rect', { x, y, width: w, height: h, rx: h / 2, fill: '#f3f4f6', stroke, 'stroke-width': width, 'stroke-dasharray': '5 3' })
-  }
-  return el('rect', { x, y, width: w, height: h, rx: 8, fill: '#ffffff', stroke, 'stroke-width': width })
-}
-
-const CALL_KIND_LABELS = { function: '函数', macro: '宏', external: '外部' }
-
-/**
- * @param {ReturnType<import('./layout.js').layoutCallGraph>} layout
- * @param {{selected?: string|null, highlightCalls?: Set<number>|null, idPrefix?: string}} options
- */
-export function renderCallGraphTree(layout, options = {}) {
-  const prefix = options.idPrefix ?? 'cg'
-  const highlight = options.highlightCalls ?? null
-  const edges = layout.edges.map(edge => {
-    const on = highlight && edge.indexes.some(i => highlight.has(i))
-    const dim = highlight && !on
-    const details = edge.calls.map(call => [call.file && `${call.file}${call.line ? `:${call.line}` : ''}`,
-      call.args?.length ? `参数：${call.args.join(', ')}` : '', call.returns ? `返回：${call.returns}` : ''].filter(Boolean).join(' ')).filter(Boolean)
-    return el('g', { 'data-edge': `${edge.from}->${edge.to}`, opacity: dim ? 0.15 : 1 },
-      el('title', {}, [`${edge.from} → ${edge.to}${edge.count > 1 ? `（${edge.count} 次调用）` : ''}`, ...details].join('\n')),
-      el('path', { d: edge.path, fill: 'none', stroke: on ? HIGHLIGHT : NEUTRAL, 'stroke-width': on ? 2.4 : 1.4,
-        'stroke-dasharray': edge.back ? '6 4' : null, 'marker-end': `url(#${prefix}-${on ? 'arrow-hi' : 'arrow'})` }),
-      edge.label ? el('text', { x: edge.label_x, y: edge.label_y, 'text-anchor': 'middle', 'font-size': 11, fill: '#475569',
-        stroke: '#ffffff', 'stroke-width': 3, 'paint-order': 'stroke' }, edge.label) : null)
-  })
-  const nodes = layout.nodes.map(node => {
-    const selected = options.selected === node.id
-    const isRoot = node.id === layout.root
-    const stroke = selected ? HIGHLIGHT : isRoot ? '#3157d5' : node.kind === 'macro' ? '#b47700' : node.kind === 'external' ? '#94a3b8' : '#5b6b83'
-    return el('g', { 'data-node-id': node.id, cursor: 'pointer', opacity: node.unreached ? 0.7 : 1 },
-      el('title', {}, [node.signature || node.label || node.id, node.file ? `${node.file}${node.line ? `:${node.line}` : ''}` : ''].filter(Boolean).join('\n')),
-      callNodeShape(node, stroke, selected ? 3 : isRoot ? 2.2 : 1.4),
-      el('text', { x: node.x + node.w - 10, y: node.y + 13, 'text-anchor': 'end', 'font-size': 10, fill: '#64748b' }, CALL_KIND_LABELS[node.kind] ?? ''),
-      textLines(node.lines, node.x + node.w / 2, node.y + node.h / 2 + 3, { 'font-family': `Consolas,'Cascadia Mono',${FONT}` }))
-  })
-  return el('svg', { xmlns: 'http://www.w3.org/2000/svg', viewBox: `0 0 ${layout.width} ${layout.height}`, width: layout.width, height: layout.height,
-    'font-family': FONT, role: 'img' },
-    arrowDefs(prefix), el('rect', { x: 0, y: 0, width: layout.width, height: layout.height, fill: '#fbfcfe' }),
-    el('g', { class: 'edges' }, edges), el('g', { class: 'nodes' }, nodes))
 }
 
 const escapeXml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])

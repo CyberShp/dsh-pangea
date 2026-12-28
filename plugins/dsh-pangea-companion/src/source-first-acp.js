@@ -8,6 +8,7 @@ import { writeTaskStoreFile } from './task-store.js'
 import { createAgentSessionRecorder } from './agent-sessions.js'
 import { compactToolLifecycle } from './launch-log.js'
 import { contextLimitError, createAcpRequestErrors } from './acp-request-errors.js'
+import { FLOW_ONLY_CONTRACT } from './diagram-contract.js'
 
 // This host routes Graph identities; all content/quality decisions stay with
 // the worker. Persisted remote identities survive cleanup; idle processes do not.
@@ -146,7 +147,8 @@ const planningRecordInstructions = (action, opened) => action.stage === 'unit_pl
 function closureSequenceInstructions(action, opened) {
   const task = opened?.task
   const deferred = task?.deferred_fields?.record_contracts?.input_id
-  if (task?.record_contracts?.sequence_review !== 'sequence-path-review-v1' && !deferred) return []
+  if (deferred) return ['先用 input-read --input-id ' + deferred + ' 读取冻结合同，按当前任务声明的复核要求和冻结规则执行。']
+  if (task?.record_contracts?.diagram === FLOW_ONLY_CONTRACT || task?.record_contracts?.sequence_review !== 'sequence-path-review-v1') return []
   const sample = {
     kind: 'note',
     body: { format_version: 'sequence-path-review-v1', version_set_id: action.action_id,
@@ -155,7 +157,6 @@ function closureSequenceInstructions(action, opened) {
       checks: [{ field: 'paths[0]', basis: '<冻结源码位置、触发条件、实际消息顺序与后继>' }] },
   }
   return [
-    deferred ? '先用 input-read --input-id ' + deferred + ' 读取冻结合同。以下时序复核只在 sequence_review=sequence-path-review-v1 时执行。' : '',
     '在本次定向补正中，逐条核对本轮新增或替换且仍有效的 flow（created_revision 大于 base_revision，sequence.status 为 ready）。每次再替换流程后，用最新 record_id 重做受影响的复核并绑定最终版本。保留原分析和无关记录。',
     '复核依据用普通 note，经 result-write --records-file 追加。version_set_id 必须逐字使用当前补正 action_id，record_id 取新 flow 的写入回执，不能沿用对照审核版本、旧记录 ID 或 flow_id。用真实证据替换占位内容，结构示意 ' + JSON.stringify([sample]),
     '在当前回合检查 work-finish 返回的 status 和 validation。complete=true 只说明已保存声明。若 status=incomplete，查看 validation.reason 及 validation.sequence_review.missing，按实际 record_id 和 field 对照源码补齐缺项，再用新 revision 声明完成。若清单截短，按 result-read 返回的 sequence_review 核查剩余项。没有可核实的新依据就说明缺口并暂停，不循环提交同一内容。',

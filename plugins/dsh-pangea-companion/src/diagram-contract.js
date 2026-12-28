@@ -1,13 +1,14 @@
 // Pure advisory contract, aligned with pangea_agent.diagram_contract and the
 // cross-language fixtures. No business completeness checks or write gates.
 export const DIAGRAM_CONTRACT = 'diagram-contract-v1'
+export const FLOW_ONLY_CONTRACT = 'flow-only-v1'
 const FORMATS = { flow: 'behavior-flow-v1', sequence: 'sequence-v1', call_graph: 'call-graph-v1' }
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
-export function diagramDiagnostics(body, { strict = false } = {}) {
+export function diagramDiagnostics(body, { strict = false, contract = FLOW_ONLY_CONTRACT } = {}) {
   const out = []
   const emit = (diagram, field, code, message, classification = 'invalid') => out.push({
-    kind: 'diagram_format_diagnostic', contract_version: DIAGRAM_CONTRACT, diagram, field, code,
+    kind: 'diagram_format_diagnostic', contract_version: contract, diagram, field, code,
     classification, severity: classification === 'invalid' ? 'warning' : 'info', message,
   })
   const check = (diagram, row, key, kind, where, required = false, choices = null) => {
@@ -50,7 +51,8 @@ export function diagramDiagnostics(body, { strict = false } = {}) {
     if (value != null && !known.has(value)) emit(diagram, `${where}.${key}`, 'unknown_reference', '引用未声明的 id；原值保留')
   }
   if (!object(body)) { emit('flow', 'body', 'invalid_type', '流程 body 必须是 object；原值保留'); return out }
-  for (const diagram of Object.keys(FORMATS)) {
+  // Additional diagrams were required only by explicitly frozen legacy tasks.
+  for (const diagram of contract === DIAGRAM_CONTRACT ? Object.keys(FORMATS) : ['flow']) {
     const value = diagram === 'flow' ? body : body[diagram], where = diagram === 'flow' ? '' : diagram
     if (value == null) { if (strict) emit(diagram, where, 'missing_diagram', '附图资料未提供，不代表已完成', 'missing'); continue }
     if (!object(value)) { emit(diagram, where || 'body', 'invalid_type', '图资料必须是 object；原值保留'); continue }
