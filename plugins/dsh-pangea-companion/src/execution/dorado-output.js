@@ -1,3 +1,4 @@
+import { isEmptyPort } from '../dorado-discovery.js'
 import { physicalMac } from '../switch-discovery.js'
 import { isPhysicalNicName } from './array-nics.js'
 
@@ -20,13 +21,13 @@ export function parseController(text) {
   return 'ABCD'[Number([...slots][0])]
 }
 
-const boardKeys = ['boardid', 'model', 'runningstate', 'healthstate']
+const boardKeys = ['boardid', 'model', 'runningstate', 'healthstate', 'portcount', 'portnum', 'portnumber']
 const portKeys = ['portid', 'slotport', 'linkstatus', 'card', 'name', 'mac', 'macaddr', 'macaddress']
 const keyOf = word => word.toLowerCase().replace(/[-_\s]/g, '')
 // Bare Name and CARD are port labels, but may be part of a board's model.
 const commonLabels = /(?:board|port)[-_ ]?id|slot[-_ ]?port|link[-_ ]?status|mac(?:[-_ ]?addr(?:ess)?)?|model|(?:running|health)[-_ ]?state/
 const fields = labels => new RegExp(String.raw`(?:^|[\s,;|])(${labels}|[a-z]\w*(?=\s*[:=：]))\b\s*(?:[:=：]\s*)?`, 'gi')
-const boardField = fields(commonLabels.source)
+const boardField = fields(commonLabels.source + '|port[-_ ]?(?:count|num(?:ber)?)')
 const portField = fields(commonLabels.source + '|card|name')
 
 function cells(line, delimiter) {
@@ -75,7 +76,7 @@ function* records(text, keys) {
       if (values.length === names.length - 1) {
         // Whitespace collapses an empty Name before a recognizable link state.
         const i = names.indexOf('name')
-        if (i >= 0 && names[i + 1] === 'linkstatus' && /^LINK_(?:UP|DOWN)$/i.test(values[i])) values.splice(i, 0, '')
+        if (i >= 0 && names[i + 1] === 'linkstatus' && /^(?:LINK_(?:UP|DOWN|EMPTY)|EMPTY|PORT_EMPTY)$/i.test(values[i])) values.splice(i, 0, '')
         else if (['linkstatus', 'name'].includes(names.at(-1))) values.push('')
       }
       if (values.length === names.length) {
@@ -151,14 +152,21 @@ export function parseBoards(text) {
     if (!/^(?:\d+|0x[\da-f]+)$/i.test(row.boardid)) return
     const boardId = Number(row.boardid)
     if (!Number.isSafeInteger(boardId)) return
-    return { boardId, model: row.model || '', runningState: row.runningstate || '', healthState: row.healthstate || '' }
+    const counts = [row.portcount, row.portnum, row.portnumber].filter(v => /^\d{1,3}$/.test(v)).map(Number)
+    const portCount = counts[0]
+    const valid = portCount > 0 && portCount <= 256 && counts.every(n => n === portCount)
+    return { boardId, ...(valid && { portCount }), model: row.model || '', runningState: row.runningstate || '', healthState: row.healthstate || '' }
   })
 }
 
 export function parsePorts(text) {
   const ports = collect(text, portKeys, '端口', 'slotPort', row => {
     const match = /^([A-D])(\d+)-(\d+)$/i.exec(row.slotport)
-    if (!match || !row.portid || !/^[a-z\d][a-z\d_.-]*$/i.test(row.portid) || /^(?:null|none|unknown|undefined)$/i.test(row.portid)) return
+    if (!match) return
+    const positionOnly = Object.hasOwn(row, 'portid') && /^(?:-+|null|none|n\/a)?$/i.test(row.portid) &&
+      (/^LINK_DOWN$/i.test(row.linkstatus) || isEmptyPort(row.linkstatus))
+    if (!positionOnly && (!row.portid || !/^[a-z\d][a-z\d_.-]*$/i.test(row.portid) ||
+        /^(?:null|none|unknown|undefined)$/i.test(row.portid))) return
     const controller = match[1].toUpperCase()
     const boardId = Number(match[2])
     const index = Number(match[3])
@@ -167,13 +175,16 @@ export function parsePorts(text) {
     const linkStatus = row.linkstatus || ''
     const state = linkStatus.toUpperCase()
     const link = state === 'LINK_UP' ? 'up' : state === 'LINK_DOWN' ? 'down' : 'unknown'
+    // An explicit inactive slot is useful even if the firmware has not
+    // allocated a PortId. Do not assign a MAC or a Linux device to it.
+    if (positionOnly) return { positionOnly, slotPort, controller, boardId, index, link, linkStatus }
     const mac = physicalMac(row.mac || row.macaddr || row.macaddress)
     // Name can also be a display label. Only arrayNicInventory can promote
     // it to a NIC, after checking the owning controller's physical devices.
     return { portId: row.portid, slotPort, controller, boardId, index, link, linkStatus, ...(mac && { mac }),
       ...(isPhysicalNicName(row.name) && { nicCandidate: row.name }) }
   }, row => Object.hasOwn(row, 'card') && row.card.toUpperCase() !== 'NIC')
-  const unknown = ports.filter(p => p.link === 'unknown').length
+  const unknown = ports.filter(p => p.link === 'unknown' && !isEmptyPort(p.linkStatus)).length
   if (unknown) ports.warnings.push(unknown + ' 个端口的 link_status 缺失或未识别，保留为未知')
   return ports
 }

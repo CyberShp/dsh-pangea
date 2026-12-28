@@ -71,7 +71,7 @@ function libraryEntry(device, refs, conflicts) {
   }
   const array = device.kind === 'array' && arrayInventory(device)
   const pending = array?.pending || []
-  const total = device.ports.length + pending.length
+  const total = device.ports.length + pending.length + (array?.unreported || 0)
   let up = 0, down = 0, wiredDown = 0, stale = 0
   for (const p of device.ports) {
     const observation = p.hostObserved || p.switchObserved || p.observed

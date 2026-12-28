@@ -4,7 +4,7 @@ import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/pro
 import path from 'node:path'
 import { processPresence } from '../acp-recovery.js'
 import { doradoProfile } from '../dorado-catalog.js'
-import { observedLink, slotIndex, validNicMapping } from '../dorado-discovery.js'
+import { isEmptyPort, observedLink, slotIndex, validNicMapping } from '../dorado-discovery.js'
 import { portIdentity } from '../manual-slots.js'
 import { normalizeLacp } from './lacp.js'
 import { normalizeHostFields } from './host-topology.js'
@@ -51,8 +51,10 @@ function scanTime(value) {
 
 function scannedCard(row) {
   if (!Number.isSafeInteger(row?.boardId) || row.boardId < 0) fail('采集卡件 BoardID 无效')
+  const { portCount } = row
+  if (portCount !== undefined && (!Number.isInteger(portCount) || portCount < 1 || portCount > 256)) fail('卡件端口数无效')
   return {
-    boardId: row.boardId, model: text(row.model, '采集卡件型号', 128, false),
+    boardId: row.boardId, ...(portCount && { portCount }), model: text(row.model, '采集卡件型号', 128, false),
     runningState: text(row.runningState, '卡件运行状态', 64, false),
     healthState: text(row.healthState, '卡件健康状态', 64, false),
   }
@@ -60,9 +62,15 @@ function scannedCard(row) {
 
 function scannedPort(row) {
   const slotPort = text(row?.slotPort, 'Slot-Port', 48)
-  const portId = text(row?.portId, 'PortId', 96)
   const match = /^[A-D](0|[1-9]\d*)-(0|[1-9]\d*)$/.exec(slotPort)
   if (!match || !Number.isSafeInteger(Number(match[1])) || !Number.isSafeInteger(Number(match[2]))) fail('Slot-Port 无效')
+  if (row.positionOnly === true) {
+    const linkStatus = text(row.linkStatus, '端口链路状态', 64)
+    if (row.portId || row.nic || row.mac || row.bond || row.vrf || row.lacp ||
+        (observedLink(linkStatus) !== 'down' && !isEmptyPort(linkStatus))) fail('未分配 PortId 的端口状态无效')
+    return { slotPort, positionOnly: true, linkStatus }
+  }
+  const portId = text(row.portId, 'PortId', 96)
   if (!/^[a-z\d][a-z\d_.-]*$/i.test(portId) || /^(?:null|none|unknown|undefined)$/i.test(portId)) fail('PortId 无效')
   const nic = text(row.nic, '物理网卡名', 15, false)
   const nicMapping = row.nicMapping

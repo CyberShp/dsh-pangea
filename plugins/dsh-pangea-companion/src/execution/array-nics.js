@@ -155,7 +155,7 @@ function unique(index, key, value) {
 // controller. Only a current controller-local slot may get a counter source.
 export function arrayNicInventory(controller, ports, stdout) {
   const ctrl = normalizeControllerId(controller)
-  const local = ports.filter(p => p.controller === controller)
+  const local = ports.filter(p => p.controller === controller && !p.positionOnly)
   const byId = new Map(local.map(p => [p.portId.toLowerCase(), p.slotPort]))
   const locations = new Map(local.map(p => [p.slotPort, p]))
   const explicit = new Map(), physical = new Map(), masters = new Map(), macs = new Map()

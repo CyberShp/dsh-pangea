@@ -11,7 +11,7 @@ import { socketKey } from '../manual-wiring.js'
 import { findTopologyPeers } from '../switch-peers.js'
 import { sendCommand } from './link-frame.js'
 import { livePortAccess, managementCommand, probePolicy } from './direct-probe-policy.js'
-import { pendingArrayPorts } from '../dorado-discovery.js'
+import { isEmptyPort, pendingArrayPorts } from '../dorado-discovery.js'
 import { readSwitchEvidence, evaluateSwitchEvidence } from './mixed-switch.js'
 export { sendCommand, probePolicy }
 
@@ -71,11 +71,11 @@ function receiverScope(arrays) {
     for (const port of d.ports) {
       if (scan?.failedAt || !scan?.collectedAt || port.observed?.collectedAt !== scan.collectedAt) unknown = true
       else if (port.observed.linkStatus === 'LINK_UP') expected++
-      else if (port.observed.linkStatus !== 'LINK_DOWN') unknown = true
+      else if (port.observed.linkStatus !== 'LINK_DOWN' && !isEmptyPort(port.observed.linkStatus)) unknown = true
     }
     for (const p of pendingArrayPorts(d)) {
       if (p.linkStatus === 'LINK_UP') expected++
-      else if (p.linkStatus !== 'LINK_DOWN') unknown = true
+      else if (p.linkStatus !== 'LINK_DOWN' && !isEmptyPort(p.linkStatus)) unknown = true
     }
   }
   return { expected, unknown }

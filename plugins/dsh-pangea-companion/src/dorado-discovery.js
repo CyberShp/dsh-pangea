@@ -1,5 +1,7 @@
 import { doradoProfile } from './dorado-catalog.js'
 
+export const isEmptyPort = status => /^(?:PORT_EMPTY|EMPTY_PORT|LINK_EMPTY|EMPTY|空口)$/i.test(String(status || '').trim())
+
 export function observedLink(status) {
   const value = (status || '').trim().toUpperCase()
   return value === 'LINK_UP' ? 'up' : value === 'LINK_DOWN' ? 'down' : 'unknown'
@@ -81,10 +83,11 @@ function groupReports(reports, warnings) {
     }
     const macs = new Set(list.map(row => row.port.mac).filter(Boolean))
     if (macs.size > 1) warnings.push(key + ' 在不同控制器的 MAC 不一致，跳过此端口的 MAC 匹配。')
-    group(p.controller, p.boardId).ports.push({ portId: p.portId, slotPort: key, linkStatus: p.linkStatus,
+    group(p.controller, p.boardId).ports.push({ slotPort: key, linkStatus: p.linkStatus,
+      ...(p.positionOnly ? { positionOnly: true } : { portId: p.portId }),
       ...(local && validNicMapping(p.nicMapping, p.nic) && { nicMapping: p.nicMapping }),
       ...(local && p.nic && { nic: p.nic, ...(p.vrf && { vrf: p.vrf }), ...(p.bond && { bond: p.bond }), ...(p.lacp && { lacp: p.lacp }) }),
-      ...(macs.size === 1 && { mac: [...macs][0] }) })
+      ...(!p.positionOnly && macs.size === 1 && { mac: [...macs][0] }) })
   }
   for (const group of groups.values()) group.ports.sort((a, b) => portIndex(a) - portIndex(b))
   return [...groups.values()].sort((a, b) => a.source.localeCompare(b.source, 'en', { numeric: true }))
@@ -96,6 +99,60 @@ export const slotIndex = (name, slot) => {
   const suffix = label.startsWith(slot.toLowerCase() + '.') ? label.slice(slot.length + 1) : label
   const match = /^p?(\d+)$/.exec(suffix)
   return match ? Number(match[1]) : null
+}
+
+// Offline presets describe possible configurations. A bare rate or the
+// highest reported port index does not establish the size of a live board.
+export function cardPortCount(card) {
+  if (!card) return 0
+  const model = card.model || ''
+  const counts = [...model.matchAll(/(?:^|[^\da-z])([1-9]\d{0,2})\s*[x×*]\s*\d+\s*G(?:E|b(?:it)?(?:ps|\/s)?)?(?!\d)/gi)]
+    .map(match => Number(match[1]))
+  if (counts.length > 1) return 0
+  if (card.portCount !== undefined) counts.push(card.portCount)
+  const n = counts[0]
+  return Number.isInteger(n) && n > 0 && n <= 256 && counts.every(value => value === n) ? n : 0
+}
+
+// Only UI consumers call this projection. Missing positions have no SSH,
+// PortId, NIC or wire identity. Their reserved IDs cannot pass namedList.
+// Re-projecting an older saved inventory does not require a migration.
+export function arrayDisplayDevice(device) {
+  if (device?.kind !== 'array' || !device.discovery || !device.slots?.length) return device
+  const byId = new Map(device.ports.map(p => [p.id, p]))
+  const names = new Set(device.ports.map(p => p.name.toLowerCase()))
+  let added = false
+  const slots = device.slots.map(slot => {
+    const count = cardPortCount(slot.observed)
+    if (!count || slot.portIds.length >= count) return slot
+    const positions = new Map()
+    for (const id of slot.portIds) {
+      const port = byId.get(id)
+      if (!port) return slot
+      const index = port.observed ? portIndex(port.observed) : slotIndex(port.name, slot.name)
+      if (index === null || index >= count || positions.has(index)) return slot
+      positions.set(index, id)
+    }
+    const portIds = []
+    for (let index = 0; index < count; index++) {
+      let id = positions.get(index)
+      if (!id) {
+        const name = slot.name + '.P' + index
+        if (names.has(name.toLowerCase())) continue
+        id = ':position:' + name
+        byId.set(id, { id, name, link: 'unknown', displayOnly: true })
+        names.add(name.toLowerCase())
+        added = true
+      }
+      portIds.push(id)
+    }
+    return { ...slot, portIds }
+  })
+  if (!added) return device
+  const order = new Set(slots.flatMap(slot => slot.portIds))
+  const ports = [...order].map(id => byId.get(id)).filter(Boolean)
+  ports.push(...device.ports.filter(p => !order.has(p.id)))
+  return { ...device, slots, ports }
 }
 
 // A matrix bay can only be reused after it was assigned explicitly. No

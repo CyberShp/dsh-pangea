@@ -1,5 +1,5 @@
-import { displayPortLink } from './dorado-editor.js'
-import { arrayMappingText, observedLink, pendingArrayPorts } from './dorado-discovery.js'
+import { displayPortLink, portStatusText } from './dorado-editor.js'
+import { arrayDisplayDevice, arrayMappingText, isEmptyPort, observedLink, pendingArrayPorts } from './dorado-discovery.js'
 import { socketKey, wireIndex, wireNumber } from './manual-wiring.js'
 import { endpointLabel, slotNames } from './manual-slots.js'
 
@@ -17,7 +17,12 @@ export function probeInventory(devices, rows, links = [], mixed = false, probePo
   for (const d of devices) {
     const scan = d.discovery || d.hostDiscovery || d.switchDiscovery
     const slots = slotNames(d)
-    for (const p of d.ports) {
+    for (const p of arrayDisplayDevice(d).ports) {
+      if (p.displayOnly) {
+        decisions.push({ device: d, label: p.name, key: d.id + '/' + p.id, link: 'unknown', status: '未采集',
+          reasonCode: 'unreported', reason: '未登记 · 按卡件规格显示，无采集记录', canSend: false, canListen: false })
+        continue
+      }
       const a = { deviceId: d.id, portId: p.id }
       const key = socketKey(a)
       const policy = probePolicy?.[key]
@@ -25,13 +30,14 @@ export function probeInventory(devices, rows, links = [], mixed = false, probePo
       const obs = p.hostObserved || p.observed || p.switchObserved
       const link = scan?.failedAt ? 'unknown' : displayPortLink(d, p)
       const number = registered.get(key)
-      const item = { a, key, device: d, label: endpointLabel(p, slots.get(p.id)), link, number, row,
+      const item = { a, key, device: d, status: portStatusText(d, p, link), label: endpointLabel(p, slots.get(p.id)), link, number, row,
         slotPort: p.observed?.slotPort, preselected: policy?.preselected === true && policy.allowed === true }
       const add = (reasonCode, reason) => decisions.push({ ...item, reasonCode, reason,
         canSend: reasonCode === 'send', canListen: reasonCode === 'listen' })
       if (scan?.failedAt) add('failed', '采集失败，需重新采集')
       else if (!obs || !scan?.collectedAt) add('manual', '暂无采集数据，仅可手动接线')
       else if (obs.collectedAt !== scan.collectedAt) add('stale', '本次未采到，保留历史位置')
+      else if (isEmptyPort(p.observed?.linkStatus)) add('empty', number === undefined ? '未登记' : '已登记接线，请检查空口')
       else if (link === 'down') add('down', number === undefined ? '未登记接线' : '已登记接线，链路未建立')
       else if (link !== 'up') add('unknown', '链路状态未确认')
       else if (d.kind === 'switch') add('switch', '用于核对邻居和动态 MAC')
@@ -46,7 +52,7 @@ export function probeInventory(devices, rows, links = [], mixed = false, probePo
         }
         else if (!obs.nic) add('mapping', '未匹配网卡名 · ' + arrayMappingText(d, obs))
         else if (obs.linkStatus !== 'LINK_UP') add('unknown', '本次链路未确认')
-        else add('listen', obs.nic + ' · 可监听')
+        else add('listen', obs.nic + ' · 可监听' + (obs.vrf ? ' · VRF ' + obs.vrf : ''))
       } else if (scan.system?.virtual || obs.kind === 'virtual') add('virtual', '虚拟接口无法探测物理接线')
       else if (obs.kind !== 'physical' || obs.parent || obs.vlan || obs.wwpn) add('logical', '非独立以太网物理口')
       else if (!scan.profile?.id || !scan.profile.ip || (d.connectionIds && !d.connectionIds.includes(scan.profile.id))) add('bound', '缺少主机管理连接')
@@ -75,7 +81,7 @@ export function createProbeInventory(React) {
     const search = query.trim().toLowerCase()
     const byDevice = new Map(devices.map(d => [d, []]))
     for (const item of decisions) {
-      const title = item.link === 'unknown' ? '未知' : item.link.toUpperCase()
+      const title = item.status || (item.link === 'unknown' ? '未知' : item.link.toUpperCase())
       if (search && ![item.device.name, item.label, item.slotPort, title, item.reason].join(' ').toLowerCase().includes(search)) continue
       byDevice.get(item.device).push(h('span', { key: item.key, className: 'sp-port', 'data-link': item.link },
         h('b', null, item.label, ' · ', title), item.number !== undefined && h('small', null, '接线 #', wireNumber(item.number)),

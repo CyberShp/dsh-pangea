@@ -9989,6 +9989,8 @@ window.__ModuleLoader__.load({
 
     const __doradoDiscovery = (() => {
     const { doradoProfile } = __doradoCatalog
+    const isEmptyPort = status => /^(?:PORT_EMPTY|EMPTY_PORT|LINK_EMPTY|EMPTY|空口)$/i.test(String(status || '').trim())
+
     function observedLink(status) {
       const value = (status || '').trim().toUpperCase()
       return value === 'LINK_UP' ? 'up' : value === 'LINK_DOWN' ? 'down' : 'unknown'
@@ -10070,10 +10072,11 @@ window.__ModuleLoader__.load({
         }
         const macs = new Set(list.map(row => row.port.mac).filter(Boolean))
         if (macs.size > 1) warnings.push(key + ' 在不同控制器的 MAC 不一致，跳过此端口的 MAC 匹配。')
-        group(p.controller, p.boardId).ports.push({ portId: p.portId, slotPort: key, linkStatus: p.linkStatus,
+        group(p.controller, p.boardId).ports.push({ slotPort: key, linkStatus: p.linkStatus,
+          ...(p.positionOnly ? { positionOnly: true } : { portId: p.portId }),
           ...(local && validNicMapping(p.nicMapping, p.nic) && { nicMapping: p.nicMapping }),
           ...(local && p.nic && { nic: p.nic, ...(p.vrf && { vrf: p.vrf }), ...(p.bond && { bond: p.bond }), ...(p.lacp && { lacp: p.lacp }) }),
-          ...(macs.size === 1 && { mac: [...macs][0] }) })
+          ...(!p.positionOnly && macs.size === 1 && { mac: [...macs][0] }) })
       }
       for (const group of groups.values()) group.ports.sort((a, b) => portIndex(a) - portIndex(b))
       return [...groups.values()].sort((a, b) => a.source.localeCompare(b.source, 'en', { numeric: true }))
@@ -10085,6 +10088,60 @@ window.__ModuleLoader__.load({
       const suffix = label.startsWith(slot.toLowerCase() + '.') ? label.slice(slot.length + 1) : label
       const match = /^p?(\d+)$/.exec(suffix)
       return match ? Number(match[1]) : null
+    }
+
+    // Offline presets describe possible configurations. A bare rate or the
+    // highest reported port index does not establish the size of a live board.
+    function cardPortCount(card) {
+      if (!card) return 0
+      const model = card.model || ''
+      const counts = [...model.matchAll(/(?:^|[^\da-z])([1-9]\d{0,2})\s*[x×*]\s*\d+\s*G(?:E|b(?:it)?(?:ps|\/s)?)?(?!\d)/gi)]
+        .map(match => Number(match[1]))
+      if (counts.length > 1) return 0
+      if (card.portCount !== undefined) counts.push(card.portCount)
+      const n = counts[0]
+      return Number.isInteger(n) && n > 0 && n <= 256 && counts.every(value => value === n) ? n : 0
+    }
+
+    // Only UI consumers call this projection. Missing positions have no SSH,
+    // PortId, NIC or wire identity. Their reserved IDs cannot pass namedList.
+    // Re-projecting an older saved inventory does not require a migration.
+    function arrayDisplayDevice(device) {
+      if (device?.kind !== 'array' || !device.discovery || !device.slots?.length) return device
+      const byId = new Map(device.ports.map(p => [p.id, p]))
+      const names = new Set(device.ports.map(p => p.name.toLowerCase()))
+      let added = false
+      const slots = device.slots.map(slot => {
+        const count = cardPortCount(slot.observed)
+        if (!count || slot.portIds.length >= count) return slot
+        const positions = new Map()
+        for (const id of slot.portIds) {
+          const port = byId.get(id)
+          if (!port) return slot
+          const index = port.observed ? portIndex(port.observed) : slotIndex(port.name, slot.name)
+          if (index === null || index >= count || positions.has(index)) return slot
+          positions.set(index, id)
+        }
+        const portIds = []
+        for (let index = 0; index < count; index++) {
+          let id = positions.get(index)
+          if (!id) {
+            const name = slot.name + '.P' + index
+            if (names.has(name.toLowerCase())) continue
+            id = ':position:' + name
+            byId.set(id, { id, name, link: 'unknown', displayOnly: true })
+            names.add(name.toLowerCase())
+            added = true
+          }
+          portIds.push(id)
+        }
+        return { ...slot, portIds }
+      })
+      if (!added) return device
+      const order = new Set(slots.flatMap(slot => slot.portIds))
+      const ports = [...order].map(id => byId.get(id)).filter(Boolean)
+      ports.push(...device.ports.filter(p => !order.has(p.id)))
+      return { ...device, slots, ports }
     }
 
     // A matrix bay can only be reused after it was assigned explicitly. No
@@ -10204,14 +10261,14 @@ window.__ModuleLoader__.load({
       }).then(result => mergeDorado(device, result, profiles))
     }
 
-    return { observedLink, validNicMapping, arrayMappingText, pendingArrayPorts, slotIndex, mergeDorado, placeDoradoGroup, scanDorado }
+    return { isEmptyPort, observedLink, validNicMapping, arrayMappingText, pendingArrayPorts, slotIndex, cardPortCount, arrayDisplayDevice, mergeDorado, placeDoradoGroup, scanDorado }
     })()
 
     const __doradoEditor = (() => {
     const { switchPortText } = __switchDiscovery
     const { doradoCards, doradoDevice, doradoProfile, doradoSetCard } = __doradoCatalog
     const { doradoPanel, doradoPanelCss } = __doradoPanel
-    const { arrayMappingText, pendingArrayPorts } = __doradoDiscovery
+    const { arrayDisplayDevice, arrayMappingText, isEmptyPort, pendingArrayPorts } = __doradoDiscovery
     // Upgrading old inventories is explicit. Keep names, IDs, and connections for
     // matching bays, including custom cards. Never move a card to a different bay.
     function fitDorado(device, modelId, makeId) {
@@ -10245,7 +10302,20 @@ window.__ModuleLoader__.load({
       return fresh(device, port) ? port.link : 'unknown'
     }
 
+    // Link, presence and a saved wire are independent facts.
+    function portStatusText(device, port, link = displayPortLink(device, port)) {
+      if (port.displayOnly) return '未采集'
+      if (device.kind === 'array' && device.discovery) {
+        if (device.discovery.failedAt) return '未知'
+        if (!port.observed) return '未采集'
+        if (!fresh(device, port)) return '本次未采到'
+        if (isEmptyPort(port.observed.linkStatus)) return '空口'
+      }
+      return link === 'up' ? 'UP' : link === 'down' ? 'DOWN' : '未知'
+    }
+
     function portObservationText(device, port) {
+      if (port.displayOnly) return '按卡件规格显示 · 未采集'
       if (device.switchDiscovery) return switchPortText(device, port)
       if (port.hostObserved) {
         const host = port.hostObserved
@@ -10263,9 +10333,10 @@ window.__ModuleLoader__.load({
         return current ? manual : '本次未知 · 原' + manual
       }
       return [current ? '采集' : '本次未知 · 旧记录', observation.slotPort,
-        'PortId ' + observation.portId, observation.nic, observation.vrf && 'VRF ' + observation.vrf, observation.bond, observation.lacp && 'LACP 端口 ' + observation.lacp.actorPort,
-        observation.linkStatus || 'Link 未知', current && !observation.nic && '网卡名未匹配',
-        (observation.nic && current ? '映射来源 · ' : '') + arrayMappingText(device, observation)].filter(Boolean).join(' · ')
+        observation.positionOnly ? '未分配 PortId' : 'PortId ' + observation.portId, observation.nic,
+        observation.vrf && 'VRF ' + observation.vrf, observation.bond, observation.lacp && 'LACP 端口 ' + observation.lacp.actorPort,
+        observation.linkStatus || 'Link 未知', current && !observation.positionOnly && !observation.nic && '网卡名未匹配',
+        !observation.positionOnly && (observation.nic && current ? '映射来源 · ' : '') + arrayMappingText(device, observation)].filter(Boolean).join(' · ')
     }
 
     // The same compact detail is used for both placed ports and raw H/L observations.
@@ -10274,12 +10345,12 @@ window.__ModuleLoader__.load({
       const link = displayPortLink(device, port)
       const props = { key: port.id, className: 'md-port-chip', 'data-wired': wired }
       const lamp = h('i', { className: 'md-led', 'data-link': link, 'aria-hidden': true })
-      const label = port.name + (wired ? ' · 已接线' : '')
+      const label = port.name + (wired ? ' · 已接线' : device.discovery ? ' · 未登记' : '')
       if (!observation) return h('span', props, lamp, label, h('span', { className: 'md-muted' }, portObservationText(device, port)))
       const { slotPort, nic, mac, bond, collectedAt } = observation
       const current = fresh(device, port)
-      const state = link === 'up' ? 'UP' : link === 'down' ? 'DOWN' : '未知'
-      const nicLabel = current ? nic || '网卡名未匹配' : '本次未确认'
+      const state = portStatusText(device, port, link)
+      const nicLabel = observation.positionOnly ? '' : current ? nic || '网卡名未匹配' : '本次未确认'
       return h('details', props,
         h('summary', null, lamp, [label, slotPort !== port.name && slotPort, state, nicLabel].filter(Boolean).join(' · ')),
         h('div', { className: 'md-muted' }, slotPort[0] + ' 控 · ' + portObservationText(device, port)),
@@ -10328,6 +10399,8 @@ window.__ModuleLoader__.load({
       .mt-devices .md-bay-state { max-width:100%; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; font-size:11px; }
       .mt-devices .md-sockets { display:flex; flex-wrap:wrap; justify-content:center; gap:7px; max-width:100%; }
       .mt-devices .md-sockets i { position:relative; display:block; width:20px; height:13px; border:1px solid #aab7c5; border-radius:2px; background:linear-gradient(#09131d 55%,#1b2936); box-shadow:inset 0 1px 2px #000b; }
+      .mt-devices .md-sockets .md-jack { display:grid; justify-items:center; gap:2px; font:11px/1.15 monospace; }
+      .mt-devices .md-sockets i[data-unread=true] { border-style:dashed; opacity:.5; }
       .mt-devices .md-sockets i:before { content:""; position:absolute; bottom:1px; left:2px; width:13px; height:3px; background:repeating-linear-gradient(90deg,#e1b666 0 1px,transparent 1px 2px); }
       .mt-devices .md-sockets i:after { content:""; position:absolute; right:-4px; top:-3px; width:6px; height:6px; border:1px solid #97a9b9; border-radius:50%; background:#182838; }
       .mt-devices .md-sockets i[data-link=up]:after { background:#54e7aa; border-color:#182838; box-shadow:0 0 5px #51edac99; }
@@ -10359,8 +10432,9 @@ window.__ModuleLoader__.load({
       const h = React.createElement
       return function DoradoEditor({ model, draft, reserved, locked, change, makeId, custom, setCustom, setError, networks = [], devices = [] }) {
         const [front, setFront] = React.useState(false)
-        const byName = new Map(draft.slots.map(s => [s.name, s]))
-        const byId = new Map(draft.ports.map(p => [p.id, p]))
+        const display = arrayDisplayDevice(draft)
+        const byName = new Map(display.slots.map(s => [s.name, s]))
+        const byId = new Map(display.ports.map(p => [p.id, p]))
         const scanned = draft.discovery?.collectedAt
         const currentBay = s => Boolean(s?.observed && fresh(draft, s))
         const first = () => draft.slots.find(currentBay)?.name ||
@@ -10418,8 +10492,10 @@ window.__ModuleLoader__.load({
           if (value === 'custom') return setCustom({ label: selected.type, count: String(available.length || 4) })
           install(picked, value ? doradoCards.find(c => c.id === value) : null)
         }
-        const sockets = ports => h('span', { className: 'md-sockets', 'aria-hidden': true },
-          ports.map(p => h('i', { key: p.id, 'data-link': displayPortLink(draft, p), title: p.name })))
+        const sockets = (ports, numbered = false) => h('span', { className: 'md-sockets', 'aria-hidden': true },
+          ports.map(p => h('span', { key: p.id, className: 'md-jack', title: p.name + ' · ' + portStatusText(draft, p) },
+            h('i', { 'data-link': displayPortLink(draft, p), 'data-unread': !!p.displayOnly }),
+            numbered && h('span', null, p.name.split('.').pop()))))
         function renderSlot(name) {
           const slot = byName.get(name)
           const count = slot.portIds.length
@@ -10430,7 +10506,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'md-bay-name' }, h('b', null, name.split('.').pop()),
             info.present && h('span', null, matrix && count ? count + ' 口' : info.label)),
           info.state && h('span', { className: 'md-bay-state' }, info.state),
-          count ? sockets(slot.portIds.map(pid => byId.get(pid))) :
+          count ? sockets(slot.portIds.map(pid => byId.get(pid)), true) :
             h('span', { className: 'md-bay-state' }, info.present ? '未采到端口' : info.label))
         }
         function renderOnboard(ctrl, names) {
@@ -10470,7 +10546,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'md-row md-between' },
             h('div', null, h('h4', null, model.label),
               h('span', { className: 'md-muted' }, draft.slots.length + ' 个卡槽 · ' + occupied + ' 张卡 · ' +
-                (draft.ports.length + pendingArrayPorts(draft).length) + ' 个端口')),
+                (display.ports.length + pendingArrayPorts(draft).length) + ' 个端口')),
             !!model.frontSlots && h('div', { className: 'md-faces' },
               button('接口面 · 后', () => setFront(false), { 'aria-pressed': !front }),
               button('硬盘面 · 前', () => setFront(true), { 'aria-pressed': front, disabled: locked || !!custom }))),
@@ -10492,11 +10568,11 @@ window.__ModuleLoader__.load({
       }
     }
 
-    return { fitDorado, displayPortLink, portObservationText, arrayPortChip, cardObservation, doradoEditorCss, createDoradoEditor }
+    return { fitDorado, displayPortLink, portStatusText, portObservationText, arrayPortChip, cardObservation, doradoEditorCss, createDoradoEditor }
     })()
 
     const __doradoDiscoveryView = (() => {
-    const { observedLink, pendingArrayPorts, placeDoradoGroup } = __doradoDiscovery
+    const { arrayDisplayDevice, isEmptyPort, observedLink, pendingArrayPorts, placeDoradoGroup } = __doradoDiscovery
     const { arrayPortChip, displayPortLink } = __doradoEditor
     const discoveryCss = `
       .mt-devices .md-scan { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; overflow-wrap:anywhere; }
@@ -10513,6 +10589,7 @@ window.__ModuleLoader__.load({
     function arrayInventory(d) {
       const stamp = d.discovery
       const pending = pendingArrayPorts(d)
+      const unreported = arrayDisplayDevice(d).ports.length - d.ports.length
       const logged = stamp?.controllers || []
       const byController = new Map(logged.map(id => [id, { online: 0, named: 0 }]))
       let named = 0
@@ -10529,7 +10606,7 @@ window.__ModuleLoader__.load({
       }
       const login = (stamp?.failedAt ? '上次登录控 ' : '登录控 ') + (logged.join('/') || '未确认')
       const placement = (stamp?.unplaced?.length || 0) + ' 处待定位'
-      return { pending, byController, logged, login, summary: login + ' · ' + placement + ' · 在线且有网卡名 ' + named + ' 口' }
+      return { pending, unreported, byController, logged, login, summary: login + ' · ' + placement + ' · 在线且有网卡名 ' + named + ' 口' }
     }
 
     function scanSummary(d, inventory = arrayInventory(d)) {
@@ -10540,8 +10617,11 @@ window.__ModuleLoader__.load({
       const ports = d.ports.filter(p => p.observed?.collectedAt === stamp.collectedAt)
       const up = ports.filter(p => displayPortLink(d, p) === 'up').length
       const down = ports.filter(p => displayPortLink(d, p) === 'down').length
+      const empty = ports.filter(p => isEmptyPort(p.observed.linkStatus)).length
       return inventory.login + ' · 已定位 ' + cards + ' 张卡、' + ports.length + ' 口 · ' +
-        up + ' 亮 / ' + down + ' 灭 / ' + (ports.length - up - down) + ' 未知' +
+        up + ' 亮 / ' + down + ' 灭 / ' + (ports.length - up - down - empty) + ' 未知' +
+        (empty ? ' / ' + empty + ' 空口' : '') +
+        (inventory.unreported ? ' · 按规格另有 ' + inventory.unreported + ' 口未采集' : '') +
         (stamp.unplaced?.length ? ' · ' + stamp.unplaced.length + ' 处待定位' : '')
     }
 
@@ -12003,7 +12083,7 @@ window.__ModuleLoader__.load({
       }
       const array = device.kind === 'array' && arrayInventory(device)
       const pending = array?.pending || []
-      const total = device.ports.length + pending.length
+      const total = device.ports.length + pending.length + (array?.unreported || 0)
       let up = 0, down = 0, wiredDown = 0, stale = 0
       for (const p of device.ports) {
         const observation = p.hostObserved || p.switchObserved || p.observed
@@ -15962,8 +16042,8 @@ window.__ModuleLoader__.load({
     })()
 
     const __probeInventory = (() => {
-    const { displayPortLink } = __doradoEditor
-    const { arrayMappingText, observedLink, pendingArrayPorts } = __doradoDiscovery
+    const { displayPortLink, portStatusText } = __doradoEditor
+    const { arrayDisplayDevice, arrayMappingText, isEmptyPort, observedLink, pendingArrayPorts } = __doradoDiscovery
     const { socketKey, wireIndex, wireNumber } = __manualWiring
     const { endpointLabel, slotNames } = __manualSlots
     // Inventory is the source of sockets. A missing peer is never a missing port.
@@ -15980,7 +16060,12 @@ window.__ModuleLoader__.load({
       for (const d of devices) {
         const scan = d.discovery || d.hostDiscovery || d.switchDiscovery
         const slots = slotNames(d)
-        for (const p of d.ports) {
+        for (const p of arrayDisplayDevice(d).ports) {
+          if (p.displayOnly) {
+            decisions.push({ device: d, label: p.name, key: d.id + '/' + p.id, link: 'unknown', status: '未采集',
+              reasonCode: 'unreported', reason: '未登记 · 按卡件规格显示，无采集记录', canSend: false, canListen: false })
+            continue
+          }
           const a = { deviceId: d.id, portId: p.id }
           const key = socketKey(a)
           const policy = probePolicy?.[key]
@@ -15988,13 +16073,14 @@ window.__ModuleLoader__.load({
           const obs = p.hostObserved || p.observed || p.switchObserved
           const link = scan?.failedAt ? 'unknown' : displayPortLink(d, p)
           const number = registered.get(key)
-          const item = { a, key, device: d, label: endpointLabel(p, slots.get(p.id)), link, number, row,
+          const item = { a, key, device: d, status: portStatusText(d, p, link), label: endpointLabel(p, slots.get(p.id)), link, number, row,
             slotPort: p.observed?.slotPort, preselected: policy?.preselected === true && policy.allowed === true }
           const add = (reasonCode, reason) => decisions.push({ ...item, reasonCode, reason,
             canSend: reasonCode === 'send', canListen: reasonCode === 'listen' })
           if (scan?.failedAt) add('failed', '采集失败，需重新采集')
           else if (!obs || !scan?.collectedAt) add('manual', '暂无采集数据，仅可手动接线')
           else if (obs.collectedAt !== scan.collectedAt) add('stale', '本次未采到，保留历史位置')
+          else if (isEmptyPort(p.observed?.linkStatus)) add('empty', number === undefined ? '未登记' : '已登记接线，请检查空口')
           else if (link === 'down') add('down', number === undefined ? '未登记接线' : '已登记接线，链路未建立')
           else if (link !== 'up') add('unknown', '链路状态未确认')
           else if (d.kind === 'switch') add('switch', '用于核对邻居和动态 MAC')
@@ -16009,7 +16095,7 @@ window.__ModuleLoader__.load({
             }
             else if (!obs.nic) add('mapping', '未匹配网卡名 · ' + arrayMappingText(d, obs))
             else if (obs.linkStatus !== 'LINK_UP') add('unknown', '本次链路未确认')
-            else add('listen', obs.nic + ' · 可监听')
+            else add('listen', obs.nic + ' · 可监听' + (obs.vrf ? ' · VRF ' + obs.vrf : ''))
           } else if (scan.system?.virtual || obs.kind === 'virtual') add('virtual', '虚拟接口无法探测物理接线')
           else if (obs.kind !== 'physical' || obs.parent || obs.vlan || obs.wwpn) add('logical', '非独立以太网物理口')
           else if (!scan.profile?.id || !scan.profile.ip || (d.connectionIds && !d.connectionIds.includes(scan.profile.id))) add('bound', '缺少主机管理连接')
@@ -16038,7 +16124,7 @@ window.__ModuleLoader__.load({
         const search = query.trim().toLowerCase()
         const byDevice = new Map(devices.map(d => [d, []]))
         for (const item of decisions) {
-          const title = item.link === 'unknown' ? '未知' : item.link.toUpperCase()
+          const title = item.status || (item.link === 'unknown' ? '未知' : item.link.toUpperCase())
           if (search && ![item.device.name, item.label, item.slotPort, title, item.reason].join(' ').toLowerCase().includes(search)) continue
           byDevice.get(item.device).push(h('span', { key: item.key, className: 'sp-port', 'data-link': item.link },
             h('b', null, item.label, ' · ', title), item.number !== undefined && h('small', null, '接线 #', wireNumber(item.number)),
@@ -16072,7 +16158,7 @@ window.__ModuleLoader__.load({
     // Clipboard output is a projection, not a scrubbed copy. In particular, names,
     // IDs, evidence, skip reasons and event messages can all contain remote text.
     const reasonCodes = new Set([
-      'failed', 'stale', 'down', 'unknown', 'manual', 'switch', 'controller', 'mapping', 'listen',
+      'failed', 'stale', 'down', 'empty', 'unknown', 'manual', 'switch', 'controller', 'mapping', 'listen',
       'virtual', 'logical', 'lldp', 'bound', 'name', 'conflict', 'identified', 'bond', 'mac',
       'send', 'pending', 'protected', 'no-array',
     ])

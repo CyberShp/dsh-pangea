@@ -6,7 +6,7 @@ import { observedLink, pendingArrayPorts, validNicMapping } from './dorado-disco
 // Clipboard output is a projection, not a scrubbed copy. In particular, names,
 // IDs, evidence, skip reasons and event messages can all contain remote text.
 const reasonCodes = new Set([
-  'failed', 'stale', 'down', 'unknown', 'manual', 'switch', 'controller', 'mapping', 'listen',
+  'failed', 'stale', 'down', 'empty', 'unknown', 'manual', 'switch', 'controller', 'mapping', 'listen',
   'virtual', 'logical', 'lldp', 'bound', 'name', 'conflict', 'identified', 'bond', 'mac',
   'send', 'pending', 'protected', 'no-array',
 ])

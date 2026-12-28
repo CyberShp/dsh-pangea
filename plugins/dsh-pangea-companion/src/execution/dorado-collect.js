@@ -84,11 +84,11 @@ async function collectOne(env, ssh, signal, progress, ordinal) {
     const ports = await read('anytest sysshowport', parsePorts, 15000)
     if (ports) progress?.('collect', source + ' · 读取 ' + ports.length + ' 条端口记录')
     let sharedMacs = []
-    if (ports?.some(p => p.controller === controller)) {
+    if (ports?.some(p => p.controller === controller && !p.positionOnly)) {
       const inventory = await read(arrayNicsCommand + '\n' + lacpCommand, stdout => ({
         ...arrayNicInventory(controller, ports, stdout), partners: parseLacp(stdout),
       }), 10000, '物理网口与 Bond4 信息')
-      const local = ports.filter(p => p.controller === controller)
+      const local = ports.filter(p => p.controller === controller && !p.positionOnly)
       for (const p of local) p.nicMapping = inventory ? inventory.mapping.get(p.slotPort) : 'failed'
       if (inventory) {
         sharedMacs = inventory.sharedMacs

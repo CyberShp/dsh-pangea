@@ -1,4 +1,4 @@
-import { observedLink, pendingArrayPorts, placeDoradoGroup } from './dorado-discovery.js'
+import { arrayDisplayDevice, isEmptyPort, observedLink, pendingArrayPorts, placeDoradoGroup } from './dorado-discovery.js'
 import { arrayPortChip, displayPortLink } from './dorado-editor.js'
 
 export const discoveryCss = `
@@ -16,6 +16,7 @@ export const discoveryCss = `
 export function arrayInventory(d) {
   const stamp = d.discovery
   const pending = pendingArrayPorts(d)
+  const unreported = arrayDisplayDevice(d).ports.length - d.ports.length
   const logged = stamp?.controllers || []
   const byController = new Map(logged.map(id => [id, { online: 0, named: 0 }]))
   let named = 0
@@ -32,7 +33,7 @@ export function arrayInventory(d) {
   }
   const login = (stamp?.failedAt ? '上次登录控 ' : '登录控 ') + (logged.join('/') || '未确认')
   const placement = (stamp?.unplaced?.length || 0) + ' 处待定位'
-  return { pending, byController, logged, login, summary: login + ' · ' + placement + ' · 在线且有网卡名 ' + named + ' 口' }
+  return { pending, unreported, byController, logged, login, summary: login + ' · ' + placement + ' · 在线且有网卡名 ' + named + ' 口' }
 }
 
 export function scanSummary(d, inventory = arrayInventory(d)) {
@@ -43,8 +44,11 @@ export function scanSummary(d, inventory = arrayInventory(d)) {
   const ports = d.ports.filter(p => p.observed?.collectedAt === stamp.collectedAt)
   const up = ports.filter(p => displayPortLink(d, p) === 'up').length
   const down = ports.filter(p => displayPortLink(d, p) === 'down').length
+  const empty = ports.filter(p => isEmptyPort(p.observed.linkStatus)).length
   return inventory.login + ' · 已定位 ' + cards + ' 张卡、' + ports.length + ' 口 · ' +
-    up + ' 亮 / ' + down + ' 灭 / ' + (ports.length - up - down) + ' 未知' +
+    up + ' 亮 / ' + down + ' 灭 / ' + (ports.length - up - down - empty) + ' 未知' +
+    (empty ? ' / ' + empty + ' 空口' : '') +
+    (inventory.unreported ? ' · 按规格另有 ' + inventory.unreported + ' 口未采集' : '') +
     (stamp.unplaced?.length ? ' · ' + stamp.unplaced.length + ' 处待定位' : '')
 }
 

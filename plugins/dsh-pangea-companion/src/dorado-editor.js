@@ -1,7 +1,7 @@
 import { switchPortText } from './switch-discovery.js'
 import { doradoCards, doradoDevice, doradoProfile, doradoSetCard } from './dorado-catalog.js'
 import { doradoPanel, doradoPanelCss } from './dorado-panel.js'
-import { arrayMappingText, pendingArrayPorts } from './dorado-discovery.js'
+import { arrayDisplayDevice, arrayMappingText, isEmptyPort, pendingArrayPorts } from './dorado-discovery.js'
 
 // Upgrading old inventories is explicit. Keep names, IDs, and connections for
 // matching bays, including custom cards. Never move a card to a different bay.
@@ -36,7 +36,20 @@ export function displayPortLink(device, port) {
   return fresh(device, port) ? port.link : 'unknown'
 }
 
+// Link, presence and a saved wire are independent facts.
+export function portStatusText(device, port, link = displayPortLink(device, port)) {
+  if (port.displayOnly) return '未采集'
+  if (device.kind === 'array' && device.discovery) {
+    if (device.discovery.failedAt) return '未知'
+    if (!port.observed) return '未采集'
+    if (!fresh(device, port)) return '本次未采到'
+    if (isEmptyPort(port.observed.linkStatus)) return '空口'
+  }
+  return link === 'up' ? 'UP' : link === 'down' ? 'DOWN' : '未知'
+}
+
 export function portObservationText(device, port) {
+  if (port.displayOnly) return '按卡件规格显示 · 未采集'
   if (device.switchDiscovery) return switchPortText(device, port)
   if (port.hostObserved) {
     const host = port.hostObserved
@@ -54,9 +67,10 @@ export function portObservationText(device, port) {
     return current ? manual : '本次未知 · 原' + manual
   }
   return [current ? '采集' : '本次未知 · 旧记录', observation.slotPort,
-    'PortId ' + observation.portId, observation.nic, observation.vrf && 'VRF ' + observation.vrf, observation.bond, observation.lacp && 'LACP 端口 ' + observation.lacp.actorPort,
-    observation.linkStatus || 'Link 未知', current && !observation.nic && '网卡名未匹配',
-    (observation.nic && current ? '映射来源 · ' : '') + arrayMappingText(device, observation)].filter(Boolean).join(' · ')
+    observation.positionOnly ? '未分配 PortId' : 'PortId ' + observation.portId, observation.nic,
+    observation.vrf && 'VRF ' + observation.vrf, observation.bond, observation.lacp && 'LACP 端口 ' + observation.lacp.actorPort,
+    observation.linkStatus || 'Link 未知', current && !observation.positionOnly && !observation.nic && '网卡名未匹配',
+    !observation.positionOnly && (observation.nic && current ? '映射来源 · ' : '') + arrayMappingText(device, observation)].filter(Boolean).join(' · ')
 }
 
 // The same compact detail is used for both placed ports and raw H/L observations.
@@ -65,12 +79,12 @@ export function arrayPortChip(h, device, port, wired = false) {
   const link = displayPortLink(device, port)
   const props = { key: port.id, className: 'md-port-chip', 'data-wired': wired }
   const lamp = h('i', { className: 'md-led', 'data-link': link, 'aria-hidden': true })
-  const label = port.name + (wired ? ' · 已接线' : '')
+  const label = port.name + (wired ? ' · 已接线' : device.discovery ? ' · 未登记' : '')
   if (!observation) return h('span', props, lamp, label, h('span', { className: 'md-muted' }, portObservationText(device, port)))
   const { slotPort, nic, mac, bond, collectedAt } = observation
   const current = fresh(device, port)
-  const state = link === 'up' ? 'UP' : link === 'down' ? 'DOWN' : '未知'
-  const nicLabel = current ? nic || '网卡名未匹配' : '本次未确认'
+  const state = portStatusText(device, port, link)
+  const nicLabel = observation.positionOnly ? '' : current ? nic || '网卡名未匹配' : '本次未确认'
   return h('details', props,
     h('summary', null, lamp, [label, slotPort !== port.name && slotPort, state, nicLabel].filter(Boolean).join(' · ')),
     h('div', { className: 'md-muted' }, slotPort[0] + ' 控 · ' + portObservationText(device, port)),
@@ -119,6 +133,8 @@ export const doradoEditorCss = doradoPanelCss + `
   .mt-devices .md-bay-state { max-width:100%; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; font-size:11px; }
   .mt-devices .md-sockets { display:flex; flex-wrap:wrap; justify-content:center; gap:7px; max-width:100%; }
   .mt-devices .md-sockets i { position:relative; display:block; width:20px; height:13px; border:1px solid #aab7c5; border-radius:2px; background:linear-gradient(#09131d 55%,#1b2936); box-shadow:inset 0 1px 2px #000b; }
+  .mt-devices .md-sockets .md-jack { display:grid; justify-items:center; gap:2px; font:11px/1.15 monospace; }
+  .mt-devices .md-sockets i[data-unread=true] { border-style:dashed; opacity:.5; }
   .mt-devices .md-sockets i:before { content:""; position:absolute; bottom:1px; left:2px; width:13px; height:3px; background:repeating-linear-gradient(90deg,#e1b666 0 1px,transparent 1px 2px); }
   .mt-devices .md-sockets i:after { content:""; position:absolute; right:-4px; top:-3px; width:6px; height:6px; border:1px solid #97a9b9; border-radius:50%; background:#182838; }
   .mt-devices .md-sockets i[data-link=up]:after { background:#54e7aa; border-color:#182838; box-shadow:0 0 5px #51edac99; }
@@ -150,8 +166,9 @@ export function createDoradoEditor(React) {
   const h = React.createElement
   return function DoradoEditor({ model, draft, reserved, locked, change, makeId, custom, setCustom, setError, networks = [], devices = [] }) {
     const [front, setFront] = React.useState(false)
-    const byName = new Map(draft.slots.map(s => [s.name, s]))
-    const byId = new Map(draft.ports.map(p => [p.id, p]))
+    const display = arrayDisplayDevice(draft)
+    const byName = new Map(display.slots.map(s => [s.name, s]))
+    const byId = new Map(display.ports.map(p => [p.id, p]))
     const scanned = draft.discovery?.collectedAt
     const currentBay = s => Boolean(s?.observed && fresh(draft, s))
     const first = () => draft.slots.find(currentBay)?.name ||
@@ -209,8 +226,10 @@ export function createDoradoEditor(React) {
       if (value === 'custom') return setCustom({ label: selected.type, count: String(available.length || 4) })
       install(picked, value ? doradoCards.find(c => c.id === value) : null)
     }
-    const sockets = ports => h('span', { className: 'md-sockets', 'aria-hidden': true },
-      ports.map(p => h('i', { key: p.id, 'data-link': displayPortLink(draft, p), title: p.name })))
+    const sockets = (ports, numbered = false) => h('span', { className: 'md-sockets', 'aria-hidden': true },
+      ports.map(p => h('span', { key: p.id, className: 'md-jack', title: p.name + ' · ' + portStatusText(draft, p) },
+        h('i', { 'data-link': displayPortLink(draft, p), 'data-unread': !!p.displayOnly }),
+        numbered && h('span', null, p.name.split('.').pop()))))
     function renderSlot(name) {
       const slot = byName.get(name)
       const count = slot.portIds.length
@@ -221,7 +240,7 @@ export function createDoradoEditor(React) {
       h('span', { className: 'md-bay-name' }, h('b', null, name.split('.').pop()),
         info.present && h('span', null, matrix && count ? count + ' 口' : info.label)),
       info.state && h('span', { className: 'md-bay-state' }, info.state),
-      count ? sockets(slot.portIds.map(pid => byId.get(pid))) :
+      count ? sockets(slot.portIds.map(pid => byId.get(pid)), true) :
         h('span', { className: 'md-bay-state' }, info.present ? '未采到端口' : info.label))
     }
     function renderOnboard(ctrl, names) {
@@ -261,7 +280,7 @@ export function createDoradoEditor(React) {
       h('div', { className: 'md-row md-between' },
         h('div', null, h('h4', null, model.label),
           h('span', { className: 'md-muted' }, draft.slots.length + ' 个卡槽 · ' + occupied + ' 张卡 · ' +
-            (draft.ports.length + pendingArrayPorts(draft).length) + ' 个端口')),
+            (display.ports.length + pendingArrayPorts(draft).length) + ' 个端口')),
         !!model.frontSlots && h('div', { className: 'md-faces' },
           button('接口面 · 后', () => setFront(false), { 'aria-pressed': !front }),
           button('硬盘面 · 前', () => setFront(true), { 'aria-pressed': front, disabled: locked || !!custom }))),
