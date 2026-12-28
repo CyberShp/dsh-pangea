@@ -13,6 +13,7 @@ export function apply(ctx, config = {}) {
   }
   const service = createAcpService({
     admission,
+    desktop: config.requireProductHost ? config.desktop : undefined,
     analysisMcpServers: policy && ((handle, caps) => policy.analysisMcpServers(handle, caps)),
     warn: text => ctx.logger?.warn(text)
   })

@@ -126,3 +126,50 @@ test('replacing a registered runtime provider invalidates its previous model rec
   provider = { ...provider }
   await assert.rejects(requireAgentModel(runtime, { ...request, requireReceipt: true, catalogId: catalog.catalog_id }), /模型列表尚未就绪/)
 })
+
+test('provider view and same-origin rediscovery reflect the live registry without exposing the command or editing settings', async t => {
+  const previous = process.env.PANGEA_ACP_RUNTIME_CONFIG
+  t.after(() => {
+    if (previous === undefined) delete process.env.PANGEA_ACP_RUNTIME_CONFIG
+    else process.env.PANGEA_ACP_RUNTIME_CONFIG = previous
+  })
+  const configure = available => {
+    process.env.PANGEA_ACP_RUNTIME_CONFIG = JSON.stringify({ version: 1, providers: {
+      'pangea-nga': { command: '/private/user/nga', available },
+      'pangea-opencode': { available: false },
+    } })
+  }
+  let scans = 0
+  configure(false)
+  const runtime = { pangeaAcp: {
+    getProvider: id => id === 'pangea-opencode' || (scans && id === 'pangea-nga') ? {} : undefined,
+    async refreshProviders() { await Promise.resolve(); scans++; configure(true) },
+  } }
+  const request = async (method, site = 'same-origin') => {
+    const req = Readable.from(method === 'POST' ? [Buffer.from(JSON.stringify({ action: 'rediscover' }))] : [])
+    req.url = '/api/pangea-companion/acp-settings' + (method === 'GET' ? '?view=providers' : '')
+    req.headers = { 'sec-fetch-site': site }
+    req.method = method
+    let status, body
+    const res = { writeHead(code) { status = code }, end(value) { body = JSON.parse(value) } }
+    const settings = { read() { assert.fail('should not read settings') }, save() { assert.fail('should not save settings') } }
+    await acpSettingsRouteHandler(req, res, settings, runtime)
+    return { status, body }
+  }
+  const initial = await request('GET')
+  assert.equal(initial.status, 200)
+  assert.equal(initial.body.providers.find(p => p.id === 'pangea-nga').registered, false)
+  assert.equal((await request('POST', 'cross-site')).status, 403)
+  assert.equal(scans, 0)
+  const updated = await request('POST')
+  assert.equal(updated.status, 200)
+  assert.equal(scans, 1)
+  const provider = updated.body.providers.find(p => p.id === 'pangea-nga')
+  assert.deepEqual(provider, { id: 'pangea-nga', label: provider.label, available: true, registered: true })
+  assert.equal(updated.body.providers.find(p => p.id === 'pangea-opencode').available, false)
+  assert.equal(updated.body.providers.find(p => p.id === 'pangea-codeagent').registered, false)
+  assert.deepEqual((await request('GET')).body, updated.body)
+  delete runtime.pangeaAcp.refreshProviders
+  assert.equal((await request('POST')).status, 503)
+  await assert.rejects(discoverAgentModels(runtime, { providerId: 'pangea-opencode', cwd }), /启动命令不可用/)
+})

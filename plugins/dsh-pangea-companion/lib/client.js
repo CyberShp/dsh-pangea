@@ -1385,7 +1385,67 @@ window.__ModuleLoader__.load({
     return { sourceLabel, repositoryRequest, createRepositorySettings }
     })()
 
+    const __agentDiscovery = (() => {
+    // Provider availability is independent of model discovery, task lists and Run history.
+    const agentReady = provider => provider?.registered === true && provider.available !== false
+    const noAgents = '未检测到可用的外部 Agent。请确认当前用户可在终端运行 nga、codeagent 或 opencode，然后重新检测。'
+    const endpoint = '/api/pangea-companion/acp-settings'
+    const empty = []
+
+    // Read the registered providers on entry when the page has no authoritative
+    // snapshot of its own. Only an explicit retry asks Desktop to rescan local CLIs.
+    function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {}) {
+      const [state, setState] = React.useState({})
+      const request = React.useRef(null)
+      const read = async rediscover => {
+        if (!scope) return
+        request.current?.abort()
+        const controller = new AbortController()
+        request.current = controller
+        setState({ scope, loading: true })
+        const clock = typeof setTimeout === 'function' ? globalThis : window
+        const timer = clock.setTimeout(() => {
+          if (controller.signal.aborted) return
+          controller.abort()
+          setState({ scope, error: '读取外部 Agent 超时，请重新检测。' })
+        }, 20000)
+        controller.signal.addEventListener('abort', () => clock.clearTimeout(timer), { once: true })
+        try {
+          const response = await fetch(rediscover ? endpoint : endpoint + '?view=providers', {
+            cache: 'no-store', signal: controller.signal,
+            ...(rediscover && { method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ action: 'rediscover' }) }),
+          })
+          const result = await response.json()
+          if (controller.signal.aborted) return
+          if (!response.ok || result.status !== 'ok' || !Array.isArray(result.providers)) {
+            throw new Error(result.error || '外部 Agent 列表读取失败，请重新检测。')
+          }
+          setState(onResult ? {} : { scope, providers: result.providers })
+          onResult?.(result.providers)
+        } catch (reason) {
+          if (!controller.signal.aborted) setState({ scope, error: reason.message || '外部 Agent 列表读取失败，请重新检测。' })
+        } finally {
+          clock.clearTimeout(timer)
+        }
+      }
+      React.useEffect(() => {
+        if (scope && auto) void read(false)
+        else setState(previous => previous.scope ? {} : previous)
+        return () => request.current?.abort()
+      }, [scope, auto])
+      const current = state.scope === scope ? state : { loading: Boolean(scope && auto) }
+      const providers = current.loading || current.error ? empty : current.providers ?? initial ?? empty
+      const available = providers.some(agentReady)
+      const message = current.loading ? '正在读取外部 Agent…' : current.error || (available ? '' : noAgents)
+      return { providers, available, message, error: current.error, loading: Boolean(current.loading), refresh: () => read(true) }
+    }
+
+    return { agentReady, noAgents, useAgentDiscovery }
+    })()
+
     const __agentModelSelection = (() => {
+    const { agentReady } = __agentDiscovery
     async function requestAgentModels({ providerId, cwd, signal, fetcher = fetch }) {
       const response = await fetcher('/api/pangea-companion/acp-settings', {
         method: 'POST', headers: { 'content-type': 'application/json' }, signal,
@@ -1401,7 +1461,7 @@ window.__ModuleLoader__.load({
       const provider = (providers ?? []).find(item => item.id === providerId)
       const blocked = message => ({ ready: false, model: '', catalogId: '', message })
       if (!providerId) return blocked(form.external_selection_required ? '历史分析使用内部 API，请重新选择外部 Agent 和模型。' : '请选择已加载的外部 Agent。')
-      if (provider?.registered !== true) return blocked('所选外部 Agent 尚未加载，请检查 Agent 设置。')
+      if (!agentReady(provider)) return blocked('所选外部 Agent 尚未加载，请重新检测或选择其他执行器。')
       if (state?.cwd !== cwd || state?.provider_id !== providerId || ['idle', 'loading'].includes(state?.status) || !state?.status) return blocked('正在读取 Agent 可用模型，请等待完成后再继续。')
       if (state.status === 'error') return blocked(state.error || '模型列表读取失败，请刷新模型后重试。')
       const catalog = state.catalog
@@ -7253,6 +7313,7 @@ window.__ModuleLoader__.load({
     const { currentRollback } = __verificationActivity
     const { buildProcess, injectionProcess, processCss, processDetail, processTrack } = __verificationProcess
     const { deskCss, deskEmpty, deskIcon, useDeskMarker } = __verificationWorkspaceUi
+    const { useAgentDiscovery, agentReady } = __agentDiscovery
     const { analysisExecutionState, loadAnalysisAgentModels } = __agentModelSelection
     const { bindingSummary, requestReturnSummary, reviewVerification } = __verificationEvidence
     const {
@@ -7859,7 +7920,11 @@ window.__ModuleLoader__.load({
         const [focused, setFocused] = React.useState('')
         const [settings, setSettings] = React.useState(null)
         const [budgetInputs, setBudgetInputs] = React.useState({})
-        const [providers, setProviders] = React.useState([])
+        const [initialProviders, setProviders] = React.useState([])
+        const scope = JSON.stringify([runId, dataRoot, cwd])
+        const discovery = useAgentDiscovery(React, open && scope, { initial: initialProviders })
+        const providers = discovery.providers.filter(agentReady)
+        const providerReady = providers.some(item => item.id === settings?.provider_id)
         const repoDetailsRef = React.useRef(null)
         const [error, setError] = React.useState('')
         const [working, setWorking] = React.useState(false)
@@ -7885,14 +7950,14 @@ window.__ModuleLoader__.load({
             : '所选用例缺少唯一编号，请在下方列表中选择可用用例。')
         }, [handoffRevision, runId, cases.length])
         React.useEffect(() => {
-          if (!open || !settings?.provider_id) return
+          if (!open || !providerReady) { setModelState({ status: 'idle' }); return }
           return loadAnalysisAgentModels({ providerId: settings.provider_id, cwd, onState: setModelState })
-        }, [open, settings?.provider_id, cwd, modelRefresh])
-        const modelCatalog = modelState.provider_id === settings?.provider_id && modelState.cwd === cwd && modelState.status === 'ready' ? modelState.catalog : null
+        }, [open, settings?.provider_id, providerReady, discovery.providers, cwd, modelRefresh])
+        const modelCatalog = providerReady && modelState.provider_id === settings?.provider_id && modelState.cwd === cwd && modelState.status === 'ready' ? modelState.catalog : null
         const effectiveSettings = settings && settings.agent_model_inherited && modelCatalog && Array.isArray(modelCatalog.models) && !modelCatalog.models.some(item => item.id === settings.agent_model)
           ? { ...settings, agent_model: '', agent_model_inherited: false }
           : settings
-        const modelSelection = analysisExecutionState(effectiveSettings || {}, providers.map(item => ({ ...item, registered: true })), modelState, cwd)
+        const modelSelection = analysisExecutionState(effectiveSettings || {}, providers, modelState, cwd)
         const selectedKeys = standalone ? chosen.filter(key => selectableKeys.includes(key)) : cases.map(keyOf).filter(Boolean)
         const { budget_defaults: baseBudget, budget_auto_tools: autoTools, ...generationSettings } = effectiveSettings ?? {}
         const extraTools = autoTools === false ? 0 : Math.min(6, Math.max(0, selectedKeys.length - 1)) * 4
@@ -7901,7 +7966,6 @@ window.__ModuleLoader__.load({
         const selectedCases = cases.filter(item => selectedKeys.includes(keyOf(item)))
         const focusedCase = cases.find(item => keyOf(item) === focused) || selectedCases[0] || cases[0]
         const returns = requestReturnSummary(focusedCase?.step_pairs ?? focusedCase?.steps)
-        const scope = JSON.stringify([runId, dataRoot, cwd])
         React.useEffect(() => { setBudgetInputs({}) }, [scope])
         const request = (payload = null) => injectionRequest({ run_id: runId, ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}), ...payload })
         React.useEffect(() => {
@@ -8020,16 +8084,21 @@ window.__ModuleLoader__.load({
                 h('span', null, `${dirtyRepos.map(repo => repo.repo_id).join('、')} 工作区存在未提交改动，这些改动保留在本地，不参与打桩。`)) : null,
               h('div', { style: { marginTop: 14 } },
                 h('div', { style: grid },
-                  h('label', { className: 'pangea-fi-field' }, h('span', null, '执行器'), h('select', { 'aria-label': '打桩执行器', value: settings.provider_id, disabled: working, onChange: event => setSettings({ ...settings, provider_id: event.target.value, agent_model: '', agent_model_inherited: false }) },
-                    h('option', { value: '' }, '选择执行器'), providers.map(provider => h('option', { key: provider.id, value: provider.id }, provider.label)))),
+                  h('div', { className: 'pangea-fi-field' }, h('span', null, '执行器'),
+                    h('select', { 'aria-label': '打桩执行器', value: providerReady ? settings.provider_id : '', disabled: working || !discovery.available,
+                      onChange: event => setSettings({ ...settings, provider_id: event.target.value, agent_model: '', agent_model_inherited: false }) },
+                      h('option', { value: '' }, discovery.available ? '选择执行器' : discovery.loading ? '正在读取外部 Agent…' : '暂无可用执行器'),
+                      providers.map(provider => h('option', { key: provider.id, value: provider.id }, provider.label))),
+                    h('button', { type: 'button', style: { justifySelf: 'start', minHeight: 30, fontSize: 12 }, disabled: working || discovery.loading,
+                      onClick: discovery.refresh }, '重新检测')),
                   h('div', { className: 'pangea-fi-field' },
                     h('label', { style: { display: 'grid', gap: 6 } }, h('span', null, '打桩模型'), h('select', { 'aria-label': '打桩模型', value: effectiveSettings?.agent_model || '', disabled: working || !modelCatalog,
                       onChange: event => setSettings({ ...settings, agent_model: event.target.value, agent_model_inherited: false }) },
                       h('option', { value: '' }, modelCatalog?.current_model ? `使用 Agent 默认（${modelCatalog.current_model}）` : '请选择可用模型'),
                       (modelCatalog?.models || []).map(model => h('option', { key: model.id, value: model.id }, model.label && model.label !== model.id ? `${model.label} · ${model.id}` : model.id)))),
                     h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' } },
-                      h('span', { role: modelState.status === 'error' ? 'alert' : 'status', style: { fontSize: 12, fontWeight: 400, color: modelState.status === 'error' ? '#b62836' : '#5e6773' } }, modelSelection.message),
-                      h('button', { type: 'button', style: { minHeight: 30, padding: '3px 10px', fontSize: 12 }, disabled: working || !settings.provider_id || modelState.status === 'loading', onClick: () => setModelRefresh(value => value + 1) }, '刷新模型'))),
+                      h('span', { role: modelState.status === 'error' ? 'alert' : 'status', style: { fontSize: 12, fontWeight: 400, color: modelState.status === 'error' ? '#b62836' : '#5e6773' } }, discovery.message || modelSelection.message),
+                      h('button', { type: 'button', style: { minHeight: 30, padding: '3px 10px', fontSize: 12 }, disabled: working || !providerReady || modelState.status === 'loading', onClick: () => setModelRefresh(value => value + 1) }, '刷新模型'))),
                   field('任务名称', settings.name, value => setSettings({ ...settings, name: value }), { placeholder: '可选，便于区分多次打桩任务' }),
                   h('label', { className: 'pangea-fi-field' }, h('span', null, '交付形态'),
                     h('select', { 'aria-label': '交付形态', value: normalizeDeliveryMode(settings.delivery_mode), disabled: working, onChange: event => setSettings({ ...settings, delivery_mode: event.target.value }) },
@@ -20003,6 +20072,7 @@ window.__ModuleLoader__.load({
     const { verificationEnvironmentsUrl, verificationOptions, verificationWiring, networkRecovery, useVerificationNetwork } = __verificationNetworksView
     const { createManualTopology } = __manualTopologyView
     const { bindingSummary, requestReturnSummary, pointVerificationIssue } = __verificationEvidence
+    const { useAgentDiscovery, agentReady } = __agentDiscovery
     const { analysisExecutionState, loadAnalysisAgentModels } = __agentModelSelection
     const LIVE_VERDICT_LABELS = {
       confirmed: '风险实锤',
@@ -20550,12 +20620,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    const DEFAULT_ACP_PROVIDERS = [
-      { id: 'pangea-nga', label: 'NGA' },
-      { id: 'pangea-codeagent', label: 'CodeAgent' },
-      { id: 'pangea-opencode', label: 'OpenCode' },
-    ]
-
     const SHOW_VERIFY_EXPERT_UI = true
 
     function receiptBody(h, entry) {
@@ -20850,7 +20914,11 @@ window.__ModuleLoader__.load({
         const proposed = warning && JSON.stringify([current.id, selected.id, selected.host?.ip, selected.array?.ip,
           selected.updated_at, network.payload?.network_selection])
         const checkTarget = proposed && proposed !== acceptedTarget
-        const providers = (snapshot?.providers || []).filter(p => p.registered && p.available !== false)
+        const discovery = useAgentDiscovery(React, loaded && !active && statusUrl, {
+          initial: snapshot?.providers,
+          onResult: providers => setSnapshot(previous => ({ ...previous, providers })),
+        })
+        const providers = discovery.providers.filter(agentReady)
         const providerId = (providers.find(p => p.id === provider) || providers[0])?.id || ''
         const selectedModel = providerId === provider ? model : ''
         const learningModel = providerId === provider ? settings.learningModel : ''
@@ -21034,7 +21102,8 @@ window.__ModuleLoader__.load({
           (readError || failure) ? h('div', { role: 'alert' }, readError || failure) : null,
           changed || missingHash || readError || failure ? h('div', { role: 'status' }, changed ? '用例已变更，请刷新原用例后再核验。' : missingHash ? '正在核对所选用例版本。' : '',
             h('button', { type: 'button', className: 'pangea-lv-link', onClick: onReload }, '刷新原用例')) : null,
-          !active && loaded && !providerId ? h('div', { role: 'alert' }, '暂无可用执行器，请检查 Agent 设置。') : null,
+          !active && loaded && !providerId ? h('div', { role: discovery.loading ? 'status' : 'alert' }, discovery.message,
+            h('button', { type: 'button', className: 'lv-btn', disabled: Boolean(busy || discovery.loading), onClick: discovery.refresh }, '重新检测')) : null,
           !active && loaded && providerId && selected ? h('details', { open: editing, onToggle: e => setEditing(e.currentTarget.open) },
             h('summary', { style: { cursor: 'pointer' } }, '执行设置 · ' + (providers.find(p => p.id === providerId)?.label || providerId)
               + ' · ' + (selectedModel || '默认模型') + (effort ? ' · 推理强度' + effortLabels.get(effort) : '')),
@@ -21279,7 +21348,6 @@ window.__ModuleLoader__.load({
         standaloneEnvironments = false,
         onOpenEnvironment = null,
         onOpenVerification = null,
-        availableProviders = null,
         defaultProviderId = '',
         defaultAgentModel = '',
       }) {
@@ -21314,7 +21382,6 @@ window.__ModuleLoader__.load({
         const [trainerRunning, setTrainerRunning] = React.useState(false)
         const [trainerInput, setTrainerInput] = React.useState('')
         const [trainerBusy, setTrainerBusy] = React.useState(false)
-        const [providers, setProviders] = React.useState(() => (Array.isArray(availableProviders) && availableProviders.length ? availableProviders : []))
         const [environments, setEnvironments] = React.useState([])
         const [networks, setNetworks] = React.useState([])
         const [networkError, setNetworkError] = React.useState('')
@@ -21409,8 +21476,6 @@ window.__ModuleLoader__.load({
             ...prev.filter(row => newer.has(row.id)), ...data.tasks.filter(row => !newer.has(row.id)),
           ] : data.tasks)
           acceptLocks(data.locks, ticket)
-          if (data.providers?.length) setProviders(data.providers)
-          else setProviders(prev => prev.length ? prev : DEFAULT_ACP_PROVIDERS)
         }, !viewingDetail && counts.active ? 1500 : 0)
         const environmentRead = useRead(visible && !showingDesk && !manual ? verificationEnvironmentsUrl : null, (data, ticket) => {
           if (!Array.isArray(data.environments)) throw new Error('环境列表格式异常。')
@@ -21591,14 +21656,12 @@ window.__ModuleLoader__.load({
           onConsumeDraft?.(draft.requestId)
         }, [draft, onConsumeDraft, standaloneEnvironments, visible])
 
-        const normalizedProviders = React.useMemo(
-          () => providers.map(p => ({ ...p, registered: p.registered !== false && p.available !== false })),
-          [providers],
-        )
+        const discovery = useAgentDiscovery(React, visible && creating && cwd, { auto: true })
+        const { providers } = discovery
 
         React.useEffect(() => {
-          if (!normalizedProviders.length) return
-          const usable = normalizedProviders.filter(p => p.registered)
+          if (!discovery.available) return
+          const usable = providers.filter(agentReady)
           setCreateForm(prev => {
             if (prev.provider_id && usable.some(p => p.id === prev.provider_id)) return prev
             let remembered = ''
@@ -21607,9 +21670,9 @@ window.__ModuleLoader__.load({
             if (preferred === prev.provider_id) return prev
             return { ...prev, provider_id: preferred, agent_model: preferred === defaultProviderId ? (defaultAgentModel || '') : '', execution_effort: '' }
           })
-        }, [normalizedProviders, defaultProviderId, defaultAgentModel])
+        }, [providers, defaultProviderId, defaultAgentModel])
 
-        const providerRegistered = normalizedProviders.some(p => p.id === createForm.provider_id && p.registered)
+        const providerRegistered = providers.some(p => p.id === createForm.provider_id && agentReady(p))
 
         React.useEffect(() => {
           if (!visible || tab !== 'tasks' || subView !== 'create' || !createForm.provider_id || !providerRegistered) {
@@ -21621,7 +21684,7 @@ window.__ModuleLoader__.load({
             cwd,
             onState: setModelState,
           })
-        }, [visible, tab, subView, createForm.provider_id, providerRegistered, cwd, modelRefresh])
+        }, [visible, tab, subView, createForm.provider_id, providerRegistered, providers, cwd, modelRefresh])
 
         const modelCatalog = modelState.provider_id === createForm.provider_id && modelState.cwd === cwd && modelState.status === 'ready' ? modelState.catalog : null
         const catalogModels = Array.isArray(modelCatalog?.models) ? modelCatalog.models : []
@@ -21630,7 +21693,7 @@ window.__ModuleLoader__.load({
           : createForm.agent_model
         const modelSelection = analysisExecutionState(
           { provider_id: createForm.provider_id, agent_model: effectiveAgentModel },
-          normalizedProviders,
+          providers,
           modelState,
           cwd,
         )
@@ -21843,7 +21906,7 @@ window.__ModuleLoader__.load({
               h('h3', { style: { margin: 0, fontSize: 15 } }, '新建真机风险核验'),
               h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, backToDesk ? '返回执行工作台' : '返回核验列表')),
             readMessage(environmentRead, '测试环境'),
-            readMessage(summaryRead, '核验任务与执行器', false),
+            readMessage(summaryRead, '核验任务', false),
             readMessage(injectionRead, '打桩任务'),
             readMessage(runRead, '分析任务'),
             readMessage(candidateRead, '风险和用例'),
@@ -21903,15 +21966,18 @@ window.__ModuleLoader__.load({
                 h('select', { 'aria-label': '目标真机环境', value: createForm.environment_id, onChange: e => setCreateForm(prev => ({ ...prev, environment_id: e.target.value, wiring: null })) },
                   h('option', { value: '' }, environments.length || networks.length ? '请选择环境…' : !environmentRead.ready ? '正在读取环境…' : '暂无环境，请先去「环境管理」新增'),
                   verificationOptions(h, environments, networks, env => `${env.name} (${[env.host?.ip ? `Host:${env.host.ip}` : '', env.array?.ip ? `Array:${env.array.ip}` : ''].filter(Boolean).join(' / ')})`))),
-              h('label', { className: 'pangea-lv-field' }, h('span', null, '核验执行 Agent'),
+              h('div', { className: 'pangea-lv-field' }, h('span', null, '核验执行 Agent'),
                 h('select', {
                   'aria-label': '核验执行 Agent',
-                  value: createForm.provider_id,
-                  disabled: busy || !normalizedProviders.length,
+                  value: discovery.available ? createForm.provider_id : '',
+                  disabled: busy || !discovery.available,
                   onChange: e => setCreateForm(prev => ({ ...prev, provider_id: e.target.value, agent_model: '', execution_effort: '' })),
                 },
-                  !createForm.provider_id ? h('option', { value: '', disabled: true }, normalizedProviders.length ? '请选择已加载的外部 Agent' : '正在读取外部 Agent…') : null,
-                  normalizedProviders.map(p => h('option', { key: p.id, value: p.id, disabled: !p.registered }, p.registered ? (p.label || p.id) : `${p.label || p.id}（未就绪）`)))),
+                  !providerRegistered ? h('option', { value: '', disabled: true }, discovery.loading ? '正在读取外部 Agent…' : discovery.error ? '读取失败' : discovery.available ? '请选择已加载的外部 Agent' : '暂无可用的外部 Agent') : null,
+                  providers.map(p => h('option', { key: p.id, value: p.id, disabled: !agentReady(p) }, agentReady(p) ? (p.label || p.id) : `${p.label || p.id}（未就绪）`))),
+                h('div', { className: 'pangea-lv-meta' },
+                  !discovery.loading && discovery.message && h('span', { role: 'alert' }, discovery.message),
+                  h('button', { type: 'button', className: 'lv-btn', disabled: busy || discovery.loading, onClick: discovery.refresh }, '重新检测'))),
               h('div', { className: 'pangea-lv-field' },
                 h('label', { style: { display: 'grid', gap: 4 } },
                   h('span', null, '执行模型'),
@@ -25624,6 +25690,7 @@ window.__ModuleLoader__.load({
     const TestToolPicker = __testToolPicker.createTestToolPicker(React, __sourceScopePicker.createSourceScopePicker(React))
     const SourceScopePicker = __sourceScopePicker.createSourceScopePicker(React)
     const RepositorySettings = __repositorySettingsView.createRepositorySettings(React)
+    const { agentReady, useAgentDiscovery } = __agentDiscovery
     const { requestAgentModels, analysisExecutionState, loadAnalysisAgentModels } = __agentModelSelection
     const { deskIcon, deskCss } = __verificationWorkspaceUi
     const FaultInjectionPanel = __faultInjectionView.createFaultInjectionPanel(React)
@@ -29162,14 +29229,6 @@ window.__ModuleLoader__.load({
       useDialogLifecycle({ root: sourceDrawerRef, open: sourceDrawerOpen, onClose: () => setSourceDrawerOpen(false) })
       const flowSourceDrawerRef = React.useRef(null)
       useDialogLifecycle({ root: flowSourceDrawerRef, open: Boolean(flowSource), onClose: () => setFlowSource(null) })
-      const analysisProviderRegistered = workbench?.acp_providers?.some(item => item.id === createForm.provider_id && item.registered === true) === true
-      React.useEffect(() => {
-        if (!visible || screen.type !== 'create' || !cwd || !createForm.provider_id || !analysisProviderRegistered) {
-          setAnalysisAgentModels({ status: 'idle' })
-          return undefined
-        }
-        return loadAnalysisAgentModels({ providerId: createForm.provider_id, cwd, onState: setAnalysisAgentModels })
-      }, [cwd, visible, screen.type, createForm.provider_id, analysisProviderRegistered, analysisAgentModelRefresh])
       React.useEffect(() => {
         if (!caseExportOpen || typeof document === 'undefined') return
         const previous = document.activeElement
@@ -29464,7 +29523,7 @@ window.__ModuleLoader__.load({
           if (value.provider_id || value.external_selection_required) return value
           let remembered = ''
           try { remembered = window.localStorage?.getItem(ACP_PROVIDER_STORAGE_KEY) ?? '' } catch { /* storage unavailable */ }
-          const available = options.filter(item => item.registered === true)
+          const available = options.filter(agentReady)
           const selected = available.find(item => item.id === remembered)?.id ?? available[0]?.id
           return selected ? { ...value, provider_id: selected, agent_model: '', model_route_key: '' } : value
         })
@@ -29852,6 +29911,21 @@ window.__ModuleLoader__.load({
       const [riskGroundingFilter, setRiskGroundingFilter] = React.useState('all')
       const [verificationPage, setVerificationPage] = React.useState(0)
       const [includeLocalPathsFor, setIncludeLocalPathsFor] = React.useState(null)
+      const agentDiscovery = useAgentDiscovery(React, visible && screen.type === 'create' && cwd, {
+        initial: workbench?.acp_providers,
+        onResult: providers => {
+          setWorkbench(previous => previous ? { ...previous, acp_providers: providers } : previous)
+          refreshAnalysisAgentModels()
+        },
+      })
+      const analysisProviderRegistered = agentDiscovery.providers.some(item => item.id === createForm.provider_id && agentReady(item))
+      React.useEffect(() => {
+        if (!visible || screen.type !== 'create' || !cwd || !createForm.provider_id || !analysisProviderRegistered) {
+          setAnalysisAgentModels({ status: 'idle' })
+          return undefined
+        }
+        return loadAnalysisAgentModels({ providerId: createForm.provider_id, cwd, onState: setAnalysisAgentModels })
+      }, [cwd, visible, screen.type, createForm.provider_id, analysisProviderRegistered, analysisAgentModelRefresh])
       const portablePaths = includeLocalPathsFor !== reviewScope
       React.useEffect(() => { if (!visible || screen.type !== 'report') setIncludeLocalPathsFor(null) }, [visible, screen.type])
       React.useEffect(() => { setVerificationPage(0) }, [cwd])
@@ -30533,7 +30607,7 @@ window.__ModuleLoader__.load({
         if (pageMode !== 'analysis' || !cwd || creatingRun || coverageQueryBusy || workbench?.compatibility?.compatible !== true) return
         const { issue } = relatedRepositoryOptions(createForm, workbench.capabilities)
         if (issue) { showActionNotice(issue, true); return }
-        const execution = analysisExecutionState(createForm, workbench?.acp_providers, analysisAgentModels, cwd)
+        const execution = analysisExecutionState(createForm, agentDiscovery.providers, analysisAgentModels, cwd)
         if (!execution.ready) { showActionNotice(execution.message, true); return }
         setCreatingRun(true)
         let createdTask
@@ -31213,7 +31287,7 @@ window.__ModuleLoader__.load({
           ...((cwd ? panelCache?.repositories?.get(cwd)?.repositories?.map(item => item.repository_id) : null) ?? []),
         ].filter(Boolean)
         const repositories = [...new Set(cachedRepos)]
-        const providerOptions = workbench?.acp_providers ?? []
+        const providerOptions = agentDiscovery.providers
         const selectedProvider = providerOptions.find(item => item.id === createForm.provider_id)
         const unavailableProvider = Boolean(createForm.provider_id) && !selectedProvider
         const retiredProvider = ['pangea-claude-code', 'claude-code'].includes(createForm.provider_id)
@@ -31400,8 +31474,19 @@ window.__ModuleLoader__.load({
           content = panel(h(React.Fragment, null,
             h('h2', { className: 'create-heading' }, '选择执行分析的 Agent'), h('p', { className: 'create-copy' }, reviewEnabled ? '分析与复审使用同一模型，分别在独立会话中执行。' : '选择外部 Agent 和可用模型后可继续创建。'),
             stepGuide(step3Pending, '执行 Agent 与模型已就绪，可继续确认创建'),
-            h('div', { className: 'form-grid', style: { marginTop: 18 } }, field(reqLabel('外部 Agent'), h('select', { 'aria-label': '外部 Agent', value: createForm.provider_id, disabled: creatingRun, onChange: event => selectProvider(event.target.value) }, !createForm.provider_id && h('option', { value: '', disabled: true }, '请选择外部 Agent'), unavailableProvider && h('option', { value: createForm.provider_id, disabled: true }, selectedProviderLabel), providerOptions.map(item => h('option', { key: item.id, value: item.id, disabled: !item.registered }, item.label))), null, !createForm.provider_id), createForm.provider_id && selectedProvider && h(AgentModelSelect, { providerId: createForm.provider_id, cwd, state: analysisAgentModels, value: createForm.agent_model, disabled: creatingRun, onChange: value => update('agent_model', value), onRefresh: refreshAnalysisAgentModels })),
-            h('div', { style: { marginTop: 22 } }, unavailableProvider ? notice(retiredProvider ? 'Claude Code 支持已移除' : '原执行器不可用', unavailableProviderMessage, 'warn') : executionReady ? notice('执行环境已就绪', execution.message, 'good', badge('可用', 'good')) : notice('执行设置尚未就绪', execution.message, 'warn', !analysisProviderRegistered && h('div', { className: 'row' }, button('打开 Agent 设置', () => window.dispatchEvent(new CustomEvent('pangea:open-model-settings', { detail: { mode: 'external' } })), '', 'Settings'), button('重新检测', () => { void loadWorkbench() }, '', 'RefreshCw')))),
+            h('div', { className: 'form-grid', style: { marginTop: 18 } },
+              field(reqLabel('外部 Agent'), h('select', { 'aria-label': '外部 Agent', value: createForm.provider_id,
+                disabled: creatingRun || !agentDiscovery.available, onChange: event => selectProvider(event.target.value) },
+                !createForm.provider_id && h('option', { value: '', disabled: true }, agentDiscovery.loading ? '正在读取外部 Agent…' : agentDiscovery.available ? '请选择外部 Agent' : '暂无可用的外部 Agent'),
+                unavailableProvider && h('option', { value: createForm.provider_id, disabled: true }, selectedProviderLabel),
+                providerOptions.map(item => h('option', { key: item.id, value: item.id, disabled: !agentReady(item) },
+                  agentReady(item) ? item.label : `${item.label}（未就绪）`))), null, !createForm.provider_id),
+              analysisProviderRegistered && h(AgentModelSelect, { providerId: createForm.provider_id, cwd, state: analysisAgentModels,
+                value: createForm.agent_model, disabled: creatingRun, onChange: value => update('agent_model', value), onRefresh: refreshAnalysisAgentModels })),
+            h('div', { style: { marginTop: 22 } },
+              notice(executionReady ? '执行环境已就绪' : unavailableProvider && retiredProvider ? 'Claude Code 支持已移除' : '执行设置尚未就绪',
+                agentDiscovery.message || (unavailableProvider ? unavailableProviderMessage : execution.message), executionReady ? 'good' : 'warn',
+                button(agentDiscovery.loading ? '检测中…' : '重新检测', agentDiscovery.refresh, '', 'RefreshCw', agentDiscovery.loading))),
             reviewAvailable && field('模型复审', h('select', { 'aria-label': '模型复审', value: reviewEnabled ? 'enabled' : 'disabled', disabled: creatingRun,
               onChange: event => update('review_policy', event.target.value) },
               h('option', { value: 'disabled' }, '关闭 · 分析后直接生成报告'),
@@ -33697,7 +33782,6 @@ window.__ModuleLoader__.load({
         onOpenInjection: patch => {
           if (patch.runId && patch.openTaskId) ctx?.pangea?.requestFaultInjection?.(scope, patch)
         },
-        availableProviders: workbench?.acp_providers?.length ? workbench.acp_providers : undefined,
         defaultProviderId: createForm.provider_id || '',
         defaultAgentModel: createForm.agent_model || '',
       })

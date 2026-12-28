@@ -5,7 +5,8 @@ PANGEA 的独立 ACP Host 插件，版本 0.1.0。它直接使用 ACP SDK，私�
 ## 如何挂载
 
 - 独立基座加载 `dsh-pangea-acp`，提供 `ctx.pangeaAcp`。配置只读自宿主的 `PANGEA_ACP_RUNTIME_CONFIG`。接入方需要为每个命令提供可信路径。列表里有提供方不代表 CLI 路径、登录或额度可用。
-- 产品组合只加载 `dsh-pangea-acp/product`。这一入口等 `pangeaAcpPolicy` 和 `pangeaUpdateAdmission` 就绪，接入扩展授权和更新准入。两个入口不能同时挂载。
+- 产品组合只加载 `dsh-pangea-acp/product`。这一入口等 `pangeaAcpPolicy` 和 `pangeaUpdateAdmission` 就绪，接入扩展授权和更新准入。两个入口不能同时挂载。Windows 工作台启动时通过私有通道传入当前用户的配置目录，仅提供给相应的外部 CLI。工作目录和任务临时目录仍由宿主指定。
+- Windows 正常启动工作台时，宿主可预先通过 `dsh-pangea-acp/desktop` 的 `installDesktopAgents({profile, discover})` 传入用户环境。各 CLI 通过自己的配置目录读取登录状态和模型。启动探测、执行和恢复沿用同一份筛选规则，保留任务工作目录和临时目录。宿主环境和公开的执行器配置都不保存这份用户环境。
 - 服务不注册 DSH 外部子 Agent，不接管 DSH 本地委派。业务 Run、授权、模型选择和恢复资格由 Companion 与资产插件负责。此包不会把外部 CLI 变成单独的模型 API。
 
 ## 调用契约
@@ -13,6 +14,8 @@ PANGEA 的独立 ACP Host 插件，版本 0.1.0。它直接使用 ACP SDK，私�
 | 方法 | 行为 |
 |---|---|
 | listProviders、getProvider | 提供已配置 ID 和稳定的提供方对象。未启用的 ID 不回退到其他模型 |
+| refreshProviders | 合并并发探测，成功时一并更新可用列表和后续启动环境，仅返回已注册 ID。启动配置未变的执行器保留原对象，已有任务继续运行。未安装探测回调时返回当前列表 |
+| refreshProviders | 重新发现本机执行器。相同配置保留实例，变更只影响新请求。返回已注册的 ID |
 | discoverModels | 在指定工作目录单独探测，关闭子进程，不发业务消息 |
 | open | 建立会话但不发提示，调用方落盘绑定后才调用 worker.prompt |
 | start | 兼容旧调用方的开场握手或业务首轮。直接执行路径使用 beforeFirstPrompt 并等绑定成功。只有显式传入的首轮会发送一次 |

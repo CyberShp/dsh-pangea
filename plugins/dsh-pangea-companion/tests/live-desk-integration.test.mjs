@@ -62,7 +62,8 @@ test('核验工作台独占列表读取，设备和新增环境跳至独立页�
     const key = body?.action || searchParams.get('verify_id') || searchParams.get('view') || pathname.split('/').pop()
     requests.push({ key, signal: options.signal, body })
     switch (key) {
-      case 'summary': return Response.json({ tasks: [fixture], providers: [{ id: 'demo', registered: true }] })
+      case 'summary': return Response.json({ tasks: [fixture] })
+      case 'providers': return Response.json({ status: 'ok', providers: [{ id: 'demo', registered: true }] })
       case 'environments': return Response.json({ environments: rows })
       case 'expert': return Response.json({})
       case 'all': return Response.json({ tasks: [], builds: [{ id: 'pkg', status: 'pushed', items: [{}] }] })
@@ -519,3 +520,53 @@ test('环境组网总览、编辑池与设备管理均可直接删除已组网�
   assert.deepEqual(saved.devices, [])
 })
 
+
+test('新建核验独立读取 Agent，任务列表未返回时可从空列表或读取失败中恢复', async t => {
+  const ui = await setup(t)
+  if (!ui) return
+  const { render, click, find, act } = ui
+  let finishSummary
+  const summary = new Promise(resolve => { finishSummary = resolve })
+  const requests = []
+  let scans = 0
+  t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
+    const { pathname, searchParams } = new URL(url, window.location.href)
+    const body = options.body && JSON.parse(options.body)
+    const key = body?.action || searchParams.get('view') || pathname.split('/').pop()
+    requests.push(key)
+    switch (key) {
+      case 'summary': return summary
+      case 'providers': return Response.json({ status: 'ok', providers: [] })
+      case 'rediscover':
+        if (++scans === 1) return Response.json({ status: 'error', error: '检测失败，请重试' }, { status: 503 })
+        return Response.json({ status: 'ok', providers: [
+          { id: 'unavailable', registered: true, available: false },
+          { id: 'unregistered', registered: false, available: true },
+          { id: 'demo', registered: true, available: true },
+        ] })
+      case 'models':
+        assert.equal(body.provider_id, 'demo')
+        return Response.json({ status: 'ok', provider_id: 'demo', catalog_id: 'receipt',
+          current_model: 'native', models: [{ id: 'native' }] })
+      case 'environments': return Response.json({ environments: [] })
+      case 'expert': return Response.json({})
+      case 'all': return Response.json({ tasks: [], builds: [] })
+      default: throw new Error('Unexpected request ' + key)
+    }
+  })
+  await render()
+  await click('新建真机核验')
+  const provider = find('[aria-label="核验执行 Agent"]')
+  assert.equal(provider.disabled, true)
+  assert.match(provider.textContent, /暂无可用/)
+  assert.ok(requests.includes('summary'))
+  assert.equal(requests.includes('models'), false)
+  await click('重新检测')
+  assert.match(find('[data-testid=lv-create-form]').textContent, /检测失败，请重试/)
+  await click('重新检测')
+  assert.equal(provider.value, 'demo')
+  assert.equal(find('[aria-label="执行模型"]').disabled, false)
+  await act(async () => finishSummary(Response.json({ tasks: [], providers: [] })))
+  assert.equal(provider.value, 'demo')
+  assert.equal(requests.filter(key => key === 'models').length, 1)
+})

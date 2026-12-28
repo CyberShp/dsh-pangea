@@ -395,7 +395,7 @@ export class AssetActionRuntime {
       const acp = providerId ? this.runtime.pangeaAcp : undefined
       if (providerId) {
         if (typeof acp?.start !== 'function') throw new Error('外部 Agent 服务不可用，请检查 dsh-pangea-acp 插件')
-        if (!acpProviderOption(providerId) || !acp.getProvider?.(providerId)) throw new Error('所选执行器不可用，请在资产解析设置中选择可用执行器')
+        if (!acpProviderOption(providerId)?.available || !acp.getProvider?.(providerId)) throw new Error('所选执行器不可用，请在资产解析设置中选择可用执行器')
         if (job.sessionId && (!job.worker || String(job.worker.id) !== job.sessionId)) throw new Error(`原资产会话不能由所选执行器续接：${job.sessionId}。请保持原执行器，不能替换已绑定会话。`)
         if (job.worker && (active.providerId !== providerId || active.model !== agentModel)) throw new Error('资产续接必须保持原执行器与模型')
       } else {

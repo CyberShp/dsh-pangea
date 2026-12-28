@@ -1,6 +1,7 @@
 import { currentRollback } from './verification-activity.js'
 import { buildProcess, injectionProcess, processCss, processDetail, processTrack } from './verification-process.js'
 import { deskCss, deskEmpty, deskIcon, useDeskMarker } from './verification-workspace-ui.js'
+import { useAgentDiscovery, agentReady } from './agent-discovery.js'
 import { analysisExecutionState, loadAnalysisAgentModels } from './agent-model-selection.js'
 import { bindingSummary, requestReturnSummary, reviewVerification } from './verification-evidence.js'
 import {
@@ -608,7 +609,11 @@ export function createFaultInjectionPanel(React) {
     const [focused, setFocused] = React.useState('')
     const [settings, setSettings] = React.useState(null)
     const [budgetInputs, setBudgetInputs] = React.useState({})
-    const [providers, setProviders] = React.useState([])
+    const [initialProviders, setProviders] = React.useState([])
+    const scope = JSON.stringify([runId, dataRoot, cwd])
+    const discovery = useAgentDiscovery(React, open && scope, { initial: initialProviders })
+    const providers = discovery.providers.filter(agentReady)
+    const providerReady = providers.some(item => item.id === settings?.provider_id)
     const repoDetailsRef = React.useRef(null)
     const [error, setError] = React.useState('')
     const [working, setWorking] = React.useState(false)
@@ -634,14 +639,14 @@ export function createFaultInjectionPanel(React) {
         : '所选用例缺少唯一编号，请在下方列表中选择可用用例。')
     }, [handoffRevision, runId, cases.length])
     React.useEffect(() => {
-      if (!open || !settings?.provider_id) return
+      if (!open || !providerReady) { setModelState({ status: 'idle' }); return }
       return loadAnalysisAgentModels({ providerId: settings.provider_id, cwd, onState: setModelState })
-    }, [open, settings?.provider_id, cwd, modelRefresh])
-    const modelCatalog = modelState.provider_id === settings?.provider_id && modelState.cwd === cwd && modelState.status === 'ready' ? modelState.catalog : null
+    }, [open, settings?.provider_id, providerReady, discovery.providers, cwd, modelRefresh])
+    const modelCatalog = providerReady && modelState.provider_id === settings?.provider_id && modelState.cwd === cwd && modelState.status === 'ready' ? modelState.catalog : null
     const effectiveSettings = settings && settings.agent_model_inherited && modelCatalog && Array.isArray(modelCatalog.models) && !modelCatalog.models.some(item => item.id === settings.agent_model)
       ? { ...settings, agent_model: '', agent_model_inherited: false }
       : settings
-    const modelSelection = analysisExecutionState(effectiveSettings || {}, providers.map(item => ({ ...item, registered: true })), modelState, cwd)
+    const modelSelection = analysisExecutionState(effectiveSettings || {}, providers, modelState, cwd)
     const selectedKeys = standalone ? chosen.filter(key => selectableKeys.includes(key)) : cases.map(keyOf).filter(Boolean)
     const { budget_defaults: baseBudget, budget_auto_tools: autoTools, ...generationSettings } = effectiveSettings ?? {}
     const extraTools = autoTools === false ? 0 : Math.min(6, Math.max(0, selectedKeys.length - 1)) * 4
@@ -650,7 +655,6 @@ export function createFaultInjectionPanel(React) {
     const selectedCases = cases.filter(item => selectedKeys.includes(keyOf(item)))
     const focusedCase = cases.find(item => keyOf(item) === focused) || selectedCases[0] || cases[0]
     const returns = requestReturnSummary(focusedCase?.step_pairs ?? focusedCase?.steps)
-    const scope = JSON.stringify([runId, dataRoot, cwd])
     React.useEffect(() => { setBudgetInputs({}) }, [scope])
     const request = (payload = null) => injectionRequest({ run_id: runId, ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}), ...payload })
     React.useEffect(() => {
@@ -769,16 +773,21 @@ export function createFaultInjectionPanel(React) {
             h('span', null, `${dirtyRepos.map(repo => repo.repo_id).join('、')} 工作区存在未提交改动，这些改动保留在本地，不参与打桩。`)) : null,
           h('div', { style: { marginTop: 14 } },
             h('div', { style: grid },
-              h('label', { className: 'pangea-fi-field' }, h('span', null, '执行器'), h('select', { 'aria-label': '打桩执行器', value: settings.provider_id, disabled: working, onChange: event => setSettings({ ...settings, provider_id: event.target.value, agent_model: '', agent_model_inherited: false }) },
-                h('option', { value: '' }, '选择执行器'), providers.map(provider => h('option', { key: provider.id, value: provider.id }, provider.label)))),
+              h('div', { className: 'pangea-fi-field' }, h('span', null, '执行器'),
+                h('select', { 'aria-label': '打桩执行器', value: providerReady ? settings.provider_id : '', disabled: working || !discovery.available,
+                  onChange: event => setSettings({ ...settings, provider_id: event.target.value, agent_model: '', agent_model_inherited: false }) },
+                  h('option', { value: '' }, discovery.available ? '选择执行器' : discovery.loading ? '正在读取外部 Agent…' : '暂无可用执行器'),
+                  providers.map(provider => h('option', { key: provider.id, value: provider.id }, provider.label))),
+                h('button', { type: 'button', style: { justifySelf: 'start', minHeight: 30, fontSize: 12 }, disabled: working || discovery.loading,
+                  onClick: discovery.refresh }, '重新检测')),
               h('div', { className: 'pangea-fi-field' },
                 h('label', { style: { display: 'grid', gap: 6 } }, h('span', null, '打桩模型'), h('select', { 'aria-label': '打桩模型', value: effectiveSettings?.agent_model || '', disabled: working || !modelCatalog,
                   onChange: event => setSettings({ ...settings, agent_model: event.target.value, agent_model_inherited: false }) },
                   h('option', { value: '' }, modelCatalog?.current_model ? `使用 Agent 默认（${modelCatalog.current_model}）` : '请选择可用模型'),
                   (modelCatalog?.models || []).map(model => h('option', { key: model.id, value: model.id }, model.label && model.label !== model.id ? `${model.label} · ${model.id}` : model.id)))),
                 h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' } },
-                  h('span', { role: modelState.status === 'error' ? 'alert' : 'status', style: { fontSize: 12, fontWeight: 400, color: modelState.status === 'error' ? '#b62836' : '#5e6773' } }, modelSelection.message),
-                  h('button', { type: 'button', style: { minHeight: 30, padding: '3px 10px', fontSize: 12 }, disabled: working || !settings.provider_id || modelState.status === 'loading', onClick: () => setModelRefresh(value => value + 1) }, '刷新模型'))),
+                  h('span', { role: modelState.status === 'error' ? 'alert' : 'status', style: { fontSize: 12, fontWeight: 400, color: modelState.status === 'error' ? '#b62836' : '#5e6773' } }, discovery.message || modelSelection.message),
+                  h('button', { type: 'button', style: { minHeight: 30, padding: '3px 10px', fontSize: 12 }, disabled: working || !providerReady || modelState.status === 'loading', onClick: () => setModelRefresh(value => value + 1) }, '刷新模型'))),
               field('任务名称', settings.name, value => setSettings({ ...settings, name: value }), { placeholder: '可选，便于区分多次打桩任务' }),
               h('label', { className: 'pangea-fi-field' }, h('span', null, '交付形态'),
                 h('select', { 'aria-label': '交付形态', value: normalizeDeliveryMode(settings.delivery_mode), disabled: working, onChange: event => setSettings({ ...settings, delivery_mode: event.target.value }) },

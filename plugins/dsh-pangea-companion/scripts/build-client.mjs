@@ -18,6 +18,7 @@ const SHARED = [
   ['__overviewFindings', 'src/overview-findings.js'],
   ['__caseReviewProjection', 'src/case-review-projection.js'],
   ['__repositorySettingsView', 'src/repository-settings-view.js'],
+  ['__agentDiscovery', 'src/agent-discovery.js'],
   ['__agentModelSelection', 'src/agent-model-selection.js'],
   ['__verificationEvidence', 'src/verification-evidence.js'],
   ['__faultInjectionCandidates', 'src/fault-injection-candidates.js'],

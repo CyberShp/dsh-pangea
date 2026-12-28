@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { configuredProviders } from './config.js'
 import { createAcpProcessBackend } from './process/index.js'
 import { startProvider, validateProvider } from './provider.js'
@@ -10,9 +11,10 @@ const requireId = (input, label) => {
 // SubagentRun is created: a readiness prompt is not a terminal business result.
 export function createAcpService({
   providers = configuredProviders(), backend = createAcpProcessBackend(),
-  analysisMcpServers, admission, warn
+  analysisMcpServers, admission, warn, desktop
 } = {}) {
-  const catalog = new Map()
+  let catalog = new Map(), refreshing
+  let environments = desktop?.environments
   const pending = new Map()
   const workers = new Set()
   const bound = new Set()
@@ -85,10 +87,11 @@ export function createAcpService({
     return worker
   }
 
-  async function start(id, request = {}) {
+  async function start(id, request = {}, expected) {
     admit()
     const entry = catalog.get(id)
     if (!entry) throw new Error('ACP provider unavailable: ' + id)
+    if (expected && entry.config !== expected) throw new Error('ACP provider changed: ' + id)
     for (const field of ['outputSchema', 'maxDepth', 'toolFilter', 'persona']) {
       if (request[field] != null) throw Error('External ACP does not support ' + field)
     }
@@ -132,26 +135,59 @@ export function createAcpService({
     finally { pending.delete(controller) }
   }
 
-  function discoverModels(id, { cwd, signal, onDiagnostic } = {}) {
-    return start(id, { cwd, signal, onDiagnostic, prompt: [], discoverOnly: true })
+  function discoverModels(id, { cwd, signal, onDiagnostic } = {}, expected) {
+    return start(id, { cwd, signal, onDiagnostic, prompt: [], discoverOnly: true }, expected)
   }
 
-  for (const spec of providers) {
-    const config = validateProvider(spec)
-    const id = config.providerName
-    if (catalog.has(id)) throw Error('Duplicate ACP provider: ' + id)
-    const provider = Object.freeze({
-      name: id, start: request => start(id, request),
-      discoverModels: options => discoverModels(id, options)
-    })
-    catalog.set(id, { config, provider })
+  function buildCatalog(specs, profiles) {
+    const next = new Map()
+    for (const spec of specs) {
+      const env = profiles?.get(spec.providerName)
+      const config = validateProvider(env ? { ...spec, env: { ...spec.env, ...env } } : spec)
+      const id = config.providerName
+      if (next.has(id)) throw Error('Duplicate ACP provider: ' + id)
+      // Model receipts are tied to provider identity. Preserve receipts for
+      // unchanged commands only. In-flight workers retain their launch config.
+      const previous = catalog.get(id)
+      if (previous && isDeepStrictEqual(previous.config, config)) {
+        next.set(id, previous)
+        continue
+      }
+      const provider = Object.freeze({
+        name: id, start: request => start(id, request, config),
+        discoverModels: options => discoverModels(id, options, config)
+      })
+      next.set(id, { config, provider })
+    }
+    return next
+  }
+  catalog = buildCatalog(providers, environments)
+
+  async function refreshProviders() {
+    admit()
+    if (!desktop?.discover) return [...catalog.keys()]
+    refreshing ??= Promise.resolve().then(async () => {
+      const discovered = await desktop.discover()
+      const raw = JSON.stringify({ version: discovered.version, providers: discovered.providers })
+      const profiles = discovered.environments ?? environments
+      const specs = configuredProviders({ ...process.env, PANGEA_ACP_RUNTIME_CONFIG: raw })
+      const next = buildCatalog(specs, profiles)
+      // Swap the public availability snapshot and registry together, only
+      // after all launch specs have passed validation and admission is open.
+      admit()
+      process.env.PANGEA_ACP_RUNTIME_CONFIG = raw
+      environments = profiles
+      catalog = next
+      return [...catalog.keys()]
+    }).finally(() => { refreshing = undefined })
+    return refreshing
   }
 
   function stopWorkers() {
     if (stopping) return stopping
     stopping = Promise.resolve().then(async () => {
       for (const controller of pending.keys()) controller.abort(new Error('ACP host stopping'))
-      await Promise.allSettled([...pending.values()])
+      await Promise.allSettled([...pending.values(), refreshing])
       const results = await Promise.allSettled([...workers].map(async worker => {
         const proof = await worker.stopExecution()
         if (!proof.confirmed || !proof.processTreeStopped) throw Error('ACP process tree stop is unconfirmed')
@@ -162,7 +198,7 @@ export function createAcpService({
     return stopping
   }
 
-  const busy = () => pending.size > 0 || workers.size > 0
+  const busy = () => Boolean(refreshing) || pending.size > 0 || workers.size > 0
   const unregister = admission?.registerParticipant('pangea-acp', busy, stopWorkers)
   function dispose() {
     closed = true
@@ -175,6 +211,7 @@ export function createAcpService({
   }
   return {
     listProviders: () => [...catalog.keys()],
+    refreshProviders,
     getProvider: id => catalog.get(id)?.provider,
     discoverModels, start,
     open: (id, request) => start(id, { ...request, deferPrompt: true }),

@@ -721,10 +721,10 @@ async function resolveCaseTargets(dataRoot, input, readRun) {
   return { runId, targets, risks, references }
 }
 
-function verificationProviders(runtime) {
-  return acpProviderOptions().map(provider => ({
-    id: provider.id, label: provider.label, available: provider.available,
-    registered: Boolean(acpService(runtime)?.getProvider?.(provider.id)),
+function agentProviders(runtime) {
+  const service = acpService(runtime)
+  return acpProviderOptions().map(({ id, label, available }) => ({
+    id, label, available, registered: Boolean(service?.getProvider?.(id)),
   }))
 }
 
@@ -747,7 +747,7 @@ export function teamKnowledgeHandler(runtime, hub = knowledgeHubFromEnv()) {
         }
         const query = new URL(req.url ?? '/', 'http://localhost').searchParams
         const data = await hub.overview(query.get('cached') !== '1', {cursor:query.get('cursor')||'',poll:query.get('poll')==='1',compact:query.get('compact')==='1'})
-        return preview({ status: 'ok', ...data, providers: verificationProviders(runtime).filter(p => p.registered) })
+        return preview({ status: 'ok', ...data, providers: agentProviders(runtime).filter(p => p.available && p.registered) })
       }
       if (req.method !== 'POST' || !/^application\/json\b/i.test(req.headers['content-type'] || '')) {
         return json(res, 400, { status: 'error', error: '需要 JSON 请求' })
@@ -832,7 +832,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
         return json(res, 200, { status: 'ok', ...detail, case_hash: target.case_hash, history: attempts,
           ...(service.caseSemantics && service.readGrants?.some(g => g?.domain === target.domain)
             ? { semantic_preparation: true } : {}),
-          locks: service.getLocks(), providers: verificationProviders(runtime) })
+          locks: service.getLocks(), providers: agentProviders(runtime) })
       }
       if (view === 'case-scope') {
         const scope = await singleVerificationScope(faultInjection, dataRoot, {
@@ -893,7 +893,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       }
       if (view === 'summary') {
         const tasks = await service.listSummaries(dataRoot)
-        return json(res, 200, { status: 'ok', tasks, locks: service.getLocks(), providers: verificationProviders(runtime) })
+        return json(res, 200, { status: 'ok', tasks, locks: service.getLocks(), providers: agentProviders(runtime) })
       }
       // Keep the combined response for existing clients. The expert panel can
       // initialize independently without blocking the task or environment list.
@@ -905,7 +905,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       ])
       return json(res, 200, {
         status: 'ok',
-        ...(tasks ? { tasks, locks: service.getLocks(), providers: verificationProviders(runtime) } : {}),
+        ...(tasks ? { tasks, locks: service.getLocks(), providers: agentProviders(runtime) } : {}),
         verify_settings: verifySettings,
         verify_engine: verifyEngine,
         trainer_sessions: trainerSessions,
@@ -1617,7 +1617,7 @@ export async function faultInjectionRouteHandler(req, res, service, runtime, { r
     if (req.method === 'POST' && input.action === 'preview-baseline') return json(res, 200, { status: 'ok', repositories: await service.previewBaseline(dataRoot, run, input) })
     if (req.method === 'POST') return json(res, 202, { status: 'ok', task: await service.start({ dataRoot, run, input, cwd: input.cwd }) })
     return json(res, 200, { status: 'ok', defaults: await service.defaults(dataRoot, run),
-      providers: acpProviderOptions().filter(provider => provider.available).map(provider => ({ id: provider.id, label: provider.label })) })
+      providers: agentProviders(runtime).filter(p => p.available && p.registered) })
   } catch (error) { return json(res, error.statusCode ?? (error.code === 'ENOENT' ? 404 : 500), { status: 'error', error: error.message }) }
 }
 
@@ -2412,10 +2412,7 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
         ...snapshot,
         monitor_persistence: monitor?.getPersistenceStatus?.() ?? null,
         tasks: { items: taskItems, total: taskItems.length },
-        acp_providers: acpProviderOptions().map(provider => ({
-          ...provider,
-          registered: Boolean(acpService(runtime)?.getProvider?.(provider.id)),
-        })),
+        acp_providers: agentProviders(runtime),
         selected_task_id: selectedTask?.task_id ?? null,
         acp_job: acpJob,
         launch_log: launchLog,
@@ -2884,6 +2881,9 @@ export async function acpSettingsRouteHandler(req, res, settings, runtime) {
   if (!sameOriginBrowserRequest(req)) return json(res, 403, { status: 'error', error: 'same-origin-browser-request-required' })
   try {
     if (req.method === 'GET') {
+      if (new URL(req.url ?? ACP_SETTINGS_API_PATH, 'http://localhost').searchParams.get('view') === 'providers') {
+        return json(res, 200, { status: 'ok', providers: agentProviders(runtime) })
+      }
       const providers = acpProviderOptions()
       // An isolated host with unreadable runtime settings stays available for
       // repair. Do not re-parse the damaged file or echo its contents here.
@@ -2900,6 +2900,12 @@ export async function acpSettingsRouteHandler(req, res, settings, runtime) {
     }
     if (req.method === 'POST') {
       const body = await requestJson(req)
+      if (body.action === 'rediscover') {
+        const service = acpService(runtime)
+        if (!service?.refreshProviders) return json(res, 503, { status: 'error', error: '当前宿主无法重新检测外部 Agent，请重启 PANGEA。' })
+        await service.refreshProviders()
+        return json(res, 200, { status: 'ok', providers: agentProviders(runtime) })
+      }
       if (body.action === 'models') {
         const controller = new AbortController()
         const disconnect = () => { if (!res.writableEnded) controller.abort(new Error('模型列表请求已取消')) }

@@ -10,9 +10,14 @@ let catalogMode = 'ready'
 let defaultAgentModel = 'old-analysis-model'
 const budgetDefaults = { softDurationMs: 30 * 60000, hardDurationMs: 60 * 60000, softToolCalls: 40, stallDurationMs: 10 * 60000 }
 let autoTools = true
+let registered = true
 globalThis.fetch = async (url, options = {}) => {
   const body = options.body ? JSON.parse(options.body) : null
   calls.push(body)
+  if (body?.action === 'rediscover') {
+    registered = true
+    return Response.json({ status: 'ok', providers: [{ id: 'a', label: 'A', available: true, registered: true }] })
+  }
   if (body?.action === 'models') {
     if (catalogMode === 'error') return Response.json({ status: 'error', error: '刷新模型：连接失败' }, { status: 400 })
     return Response.json({ status: 'ok', provider_id: body.provider_id, catalog_id: `receipt-${body.provider_id}`, current_model: `${body.provider_id}/default`, models: catalogMode === 'empty' ? [] : [{ id: `${body.provider_id}/default` }, { id: `${body.provider_id}/other` }] })
@@ -22,7 +27,7 @@ globalThis.fetch = async (url, options = {}) => {
     return Response.json({ status: 'ok', task: { id: 'task', status: 'failed', repositories: [], cases: [], verification: [], case_keys: ['case'],
       telemetry: { soft_duration_ms: 2100000, soft_tool_budget: 55, hard_duration_ms: 5400000, length_continuations: 1 } } })
   }
-  return Response.json({ status: 'ok', providers: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], defaults: { budget_defaults: budgetDefaults, budget_auto_tools: autoTools, provider_id: 'a', agent_model: defaultAgentModel, repositories: [{ repo_id: 'repo', personal_branch: 'main', source: { kind: 'git', commit: 'a'.repeat(40) } }] } })
+  return Response.json({ status: 'ok', providers: registered ? [{ id: 'a', label: 'A', registered: true }, { id: 'b', label: 'B', registered: true }] : [], defaults: { budget_defaults: budgetDefaults, budget_auto_tools: autoTools, provider_id: 'a', agent_model: defaultAgentModel, repositories: [{ repo_id: 'repo', personal_branch: 'main', source: { kind: 'git', commit: 'a'.repeat(40) } }] } })
 }
 const container = document.createElement('div'); document.body.append(container)
 const root = createRoot(container), Panel = createFaultInjectionPanel(React), created = []
@@ -95,6 +100,19 @@ try {
   await act(async () => root.render(React.createElement(Panel, { key: 'configured', runId: 'configured', cwd: '/workspace', cases })))
   await click('打开打桩工作区')
   assert.equal(input('探索工具调用次数').placeholder, '默认 48')
+  registered = false
+  calls.length = 0
+  await act(async () => root.render(React.createElement(Panel, { key: 'rediscover', runId: 'rediscover', cwd: '/workspace', cases })))
+  await click('打开打桩工作区')
+  assert.equal(input('打桩执行器').disabled, true)
+  assert.equal(findButton('生成打桩修改').disabled, true)
+  assert.ok(!calls.some(body => body?.action === 'models'))
+  await click('重新检测')
+  assert.equal(input('打桩执行器').value, 'a')
+  assert.equal(input('打桩模型').value, 'a/other')
+  assert.equal(findButton('生成打桩修改').disabled, false)
+  await click('重新检测')
+  assert.equal(calls.filter(body => body?.action === 'models').length, 2, '重新检测同一执行器后也要更新模型')
   await act(async () => root.render(React.createElement(createFaultInjectionTaskDetail(React), { runId: 'run', taskId: 'task' })))
   assert.match(container.textContent, /探索时长预算 35 分钟.*探索工具预算 55 次.*总时长上限 90 分钟.*截断后续写 1 次/)
   console.log('PASS: model selection, catalog receipt, injection budget overrides, scaled defaults and task telemetry in React DOM')

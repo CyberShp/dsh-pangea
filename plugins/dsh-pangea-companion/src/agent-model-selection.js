@@ -1,3 +1,5 @@
+import { agentReady } from './agent-discovery.js'
+
 export async function requestAgentModels({ providerId, cwd, signal, fetcher = fetch }) {
   const response = await fetcher('/api/pangea-companion/acp-settings', {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal,
@@ -13,7 +15,7 @@ export function analysisExecutionState(form, providers, state, cwd) {
   const provider = (providers ?? []).find(item => item.id === providerId)
   const blocked = message => ({ ready: false, model: '', catalogId: '', message })
   if (!providerId) return blocked(form.external_selection_required ? '历史分析使用内部 API，请重新选择外部 Agent 和模型。' : '请选择已加载的外部 Agent。')
-  if (provider?.registered !== true) return blocked('所选外部 Agent 尚未加载，请检查 Agent 设置。')
+  if (!agentReady(provider)) return blocked('所选外部 Agent 尚未加载，请重新检测或选择其他执行器。')
   if (state?.cwd !== cwd || state?.provider_id !== providerId || ['idle', 'loading'].includes(state?.status) || !state?.status) return blocked('正在读取 Agent 可用模型，请等待完成后再继续。')
   if (state.status === 'error') return blocked(state.error || '模型列表读取失败，请刷新模型后重试。')
   const catalog = state.catalog

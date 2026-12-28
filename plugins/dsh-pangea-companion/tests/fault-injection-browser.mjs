@@ -54,6 +54,7 @@ const assets = {
   '/react.js': path.join(path.dirname(require.resolve('react/package.json')), 'umd', 'react.development.js'),
   '/react-dom.js': path.join(path.dirname(require.resolve('react-dom/package.json')), 'umd', 'react-dom.development.js'),
   '/verification-evidence.js': new URL('../src/verification-evidence.js', import.meta.url),
+  '/agent-discovery.js': new URL('../src/agent-discovery.js', import.meta.url),
   '/agent-model-selection.js': new URL('../src/agent-model-selection.js', import.meta.url),
   '/verification-operations.js': new URL('../src/verification-operations.js', import.meta.url),
   '/verification-activity.js': new URL('../src/verification-activity.js', import.meta.url),

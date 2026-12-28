@@ -9,4 +9,6 @@ const placeholder = '/* ASSET_CONTENT_RENDERER */'
 if (source.split(placeholder).length !== 2) throw new Error('Expected one ASSET_CONTENT_RENDERER placeholder')
 const renderer = await readFile(path.join(root, 'src', 'content-renderer.js'), 'utf8')
 source = source.replace(placeholder, () => renderer.replace(/^export /gm, ''))
+const discovery = await readFile(path.join(root, '../dsh-pangea-companion/src/agent-discovery.js'), 'utf8')
+source = source.replace('/* AGENT_DISCOVERY */', () => discovery.replace(/^export /gm, ''))
 await writeFile(path.join(root, 'lib', 'client.js'), source, 'utf8')

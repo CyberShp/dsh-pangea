@@ -4,6 +4,7 @@ import { verificationDeviceArt } from './verification-device-art.js'
 import { verificationEnvironmentsUrl, verificationOptions, verificationWiring, networkRecovery, useVerificationNetwork } from './verification-networks-view.js'
 import { createManualTopology } from './manual-topology-view.js'
 import { bindingSummary, requestReturnSummary, pointVerificationIssue } from './verification-evidence.js'
+import { useAgentDiscovery, agentReady } from './agent-discovery.js'
 import { analysisExecutionState, loadAnalysisAgentModels } from './agent-model-selection.js'
 
 export const LIVE_VERDICT_LABELS = {
@@ -552,12 +553,6 @@ function useTaskHints(React, env, task, busy, { defaults, pathKey, hostKey, devi
   }
 }
 
-const DEFAULT_ACP_PROVIDERS = [
-  { id: 'pangea-nga', label: 'NGA' },
-  { id: 'pangea-codeagent', label: 'CodeAgent' },
-  { id: 'pangea-opencode', label: 'OpenCode' },
-]
-
 const SHOW_VERIFY_EXPERT_UI = true
 
 function receiptBody(h, entry) {
@@ -852,7 +847,11 @@ export function createCaseVerificationPanel(React) {
     const proposed = warning && JSON.stringify([current.id, selected.id, selected.host?.ip, selected.array?.ip,
       selected.updated_at, network.payload?.network_selection])
     const checkTarget = proposed && proposed !== acceptedTarget
-    const providers = (snapshot?.providers || []).filter(p => p.registered && p.available !== false)
+    const discovery = useAgentDiscovery(React, loaded && !active && statusUrl, {
+      initial: snapshot?.providers,
+      onResult: providers => setSnapshot(previous => ({ ...previous, providers })),
+    })
+    const providers = discovery.providers.filter(agentReady)
     const providerId = (providers.find(p => p.id === provider) || providers[0])?.id || ''
     const selectedModel = providerId === provider ? model : ''
     const learningModel = providerId === provider ? settings.learningModel : ''
@@ -1036,7 +1035,8 @@ export function createCaseVerificationPanel(React) {
       (readError || failure) ? h('div', { role: 'alert' }, readError || failure) : null,
       changed || missingHash || readError || failure ? h('div', { role: 'status' }, changed ? '用例已变更，请刷新原用例后再核验。' : missingHash ? '正在核对所选用例版本。' : '',
         h('button', { type: 'button', className: 'pangea-lv-link', onClick: onReload }, '刷新原用例')) : null,
-      !active && loaded && !providerId ? h('div', { role: 'alert' }, '暂无可用执行器，请检查 Agent 设置。') : null,
+      !active && loaded && !providerId ? h('div', { role: discovery.loading ? 'status' : 'alert' }, discovery.message,
+        h('button', { type: 'button', className: 'lv-btn', disabled: Boolean(busy || discovery.loading), onClick: discovery.refresh }, '重新检测')) : null,
       !active && loaded && providerId && selected ? h('details', { open: editing, onToggle: e => setEditing(e.currentTarget.open) },
         h('summary', { style: { cursor: 'pointer' } }, '执行设置 · ' + (providers.find(p => p.id === providerId)?.label || providerId)
           + ' · ' + (selectedModel || '默认模型') + (effort ? ' · 推理强度' + effortLabels.get(effort) : '')),
@@ -1281,7 +1281,6 @@ export function createLiveVerificationWorkspace(React) {
     standaloneEnvironments = false,
     onOpenEnvironment = null,
     onOpenVerification = null,
-    availableProviders = null,
     defaultProviderId = '',
     defaultAgentModel = '',
   }) {
@@ -1316,7 +1315,6 @@ export function createLiveVerificationWorkspace(React) {
     const [trainerRunning, setTrainerRunning] = React.useState(false)
     const [trainerInput, setTrainerInput] = React.useState('')
     const [trainerBusy, setTrainerBusy] = React.useState(false)
-    const [providers, setProviders] = React.useState(() => (Array.isArray(availableProviders) && availableProviders.length ? availableProviders : []))
     const [environments, setEnvironments] = React.useState([])
     const [networks, setNetworks] = React.useState([])
     const [networkError, setNetworkError] = React.useState('')
@@ -1411,8 +1409,6 @@ export function createLiveVerificationWorkspace(React) {
         ...prev.filter(row => newer.has(row.id)), ...data.tasks.filter(row => !newer.has(row.id)),
       ] : data.tasks)
       acceptLocks(data.locks, ticket)
-      if (data.providers?.length) setProviders(data.providers)
-      else setProviders(prev => prev.length ? prev : DEFAULT_ACP_PROVIDERS)
     }, !viewingDetail && counts.active ? 1500 : 0)
     const environmentRead = useRead(visible && !showingDesk && !manual ? verificationEnvironmentsUrl : null, (data, ticket) => {
       if (!Array.isArray(data.environments)) throw new Error('环境列表格式异常。')
@@ -1593,14 +1589,12 @@ export function createLiveVerificationWorkspace(React) {
       onConsumeDraft?.(draft.requestId)
     }, [draft, onConsumeDraft, standaloneEnvironments, visible])
 
-    const normalizedProviders = React.useMemo(
-      () => providers.map(p => ({ ...p, registered: p.registered !== false && p.available !== false })),
-      [providers],
-    )
+    const discovery = useAgentDiscovery(React, visible && creating && cwd, { auto: true })
+    const { providers } = discovery
 
     React.useEffect(() => {
-      if (!normalizedProviders.length) return
-      const usable = normalizedProviders.filter(p => p.registered)
+      if (!discovery.available) return
+      const usable = providers.filter(agentReady)
       setCreateForm(prev => {
         if (prev.provider_id && usable.some(p => p.id === prev.provider_id)) return prev
         let remembered = ''
@@ -1609,9 +1603,9 @@ export function createLiveVerificationWorkspace(React) {
         if (preferred === prev.provider_id) return prev
         return { ...prev, provider_id: preferred, agent_model: preferred === defaultProviderId ? (defaultAgentModel || '') : '', execution_effort: '' }
       })
-    }, [normalizedProviders, defaultProviderId, defaultAgentModel])
+    }, [providers, defaultProviderId, defaultAgentModel])
 
-    const providerRegistered = normalizedProviders.some(p => p.id === createForm.provider_id && p.registered)
+    const providerRegistered = providers.some(p => p.id === createForm.provider_id && agentReady(p))
 
     React.useEffect(() => {
       if (!visible || tab !== 'tasks' || subView !== 'create' || !createForm.provider_id || !providerRegistered) {
@@ -1623,7 +1617,7 @@ export function createLiveVerificationWorkspace(React) {
         cwd,
         onState: setModelState,
       })
-    }, [visible, tab, subView, createForm.provider_id, providerRegistered, cwd, modelRefresh])
+    }, [visible, tab, subView, createForm.provider_id, providerRegistered, providers, cwd, modelRefresh])
 
     const modelCatalog = modelState.provider_id === createForm.provider_id && modelState.cwd === cwd && modelState.status === 'ready' ? modelState.catalog : null
     const catalogModels = Array.isArray(modelCatalog?.models) ? modelCatalog.models : []
@@ -1632,7 +1626,7 @@ export function createLiveVerificationWorkspace(React) {
       : createForm.agent_model
     const modelSelection = analysisExecutionState(
       { provider_id: createForm.provider_id, agent_model: effectiveAgentModel },
-      normalizedProviders,
+      providers,
       modelState,
       cwd,
     )
@@ -1845,7 +1839,7 @@ export function createLiveVerificationWorkspace(React) {
           h('h3', { style: { margin: 0, fontSize: 15 } }, '新建真机风险核验'),
           h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, backToDesk ? '返回执行工作台' : '返回核验列表')),
         readMessage(environmentRead, '测试环境'),
-        readMessage(summaryRead, '核验任务与执行器', false),
+        readMessage(summaryRead, '核验任务', false),
         readMessage(injectionRead, '打桩任务'),
         readMessage(runRead, '分析任务'),
         readMessage(candidateRead, '风险和用例'),
@@ -1905,15 +1899,18 @@ export function createLiveVerificationWorkspace(React) {
             h('select', { 'aria-label': '目标真机环境', value: createForm.environment_id, onChange: e => setCreateForm(prev => ({ ...prev, environment_id: e.target.value, wiring: null })) },
               h('option', { value: '' }, environments.length || networks.length ? '请选择环境…' : !environmentRead.ready ? '正在读取环境…' : '暂无环境，请先去「环境管理」新增'),
               verificationOptions(h, environments, networks, env => `${env.name} (${[env.host?.ip ? `Host:${env.host.ip}` : '', env.array?.ip ? `Array:${env.array.ip}` : ''].filter(Boolean).join(' / ')})`))),
-          h('label', { className: 'pangea-lv-field' }, h('span', null, '核验执行 Agent'),
+          h('div', { className: 'pangea-lv-field' }, h('span', null, '核验执行 Agent'),
             h('select', {
               'aria-label': '核验执行 Agent',
-              value: createForm.provider_id,
-              disabled: busy || !normalizedProviders.length,
+              value: discovery.available ? createForm.provider_id : '',
+              disabled: busy || !discovery.available,
               onChange: e => setCreateForm(prev => ({ ...prev, provider_id: e.target.value, agent_model: '', execution_effort: '' })),
             },
-              !createForm.provider_id ? h('option', { value: '', disabled: true }, normalizedProviders.length ? '请选择已加载的外部 Agent' : '正在读取外部 Agent…') : null,
-              normalizedProviders.map(p => h('option', { key: p.id, value: p.id, disabled: !p.registered }, p.registered ? (p.label || p.id) : `${p.label || p.id}（未就绪）`)))),
+              !providerRegistered ? h('option', { value: '', disabled: true }, discovery.loading ? '正在读取外部 Agent…' : discovery.error ? '读取失败' : discovery.available ? '请选择已加载的外部 Agent' : '暂无可用的外部 Agent') : null,
+              providers.map(p => h('option', { key: p.id, value: p.id, disabled: !agentReady(p) }, agentReady(p) ? (p.label || p.id) : `${p.label || p.id}（未就绪）`))),
+            h('div', { className: 'pangea-lv-meta' },
+              !discovery.loading && discovery.message && h('span', { role: 'alert' }, discovery.message),
+              h('button', { type: 'button', className: 'lv-btn', disabled: busy || discovery.loading, onClick: discovery.refresh }, '重新检测'))),
           h('div', { className: 'pangea-lv-field' },
             h('label', { style: { display: 'grid', gap: 4 } },
               h('span', null, '执行模型'),

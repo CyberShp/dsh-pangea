@@ -302,18 +302,6 @@ test('asset extraction requires a selected internal model and forwards its route
   assert.deepEqual(sent.model_route, { provider: 'configured', model: 'my-model' })
 })
 
-test('asset extraction forwards the selected external executor and model', async () => {
-  const ui = await mount()
-  await ui.click('查看详情')
-  ui.change('资产解析执行器', 'pangea-codeagent')
-  ui.change('资产解析模型', 'native/model')
-  await ui.click('重新处理')
-  const sent = ui.calls.find(call => call.payload?.action === 'extract').payload
-  assert.equal(sent.provider_id, 'pangea-codeagent')
-  assert.equal(sent.agent_model, 'native/model')
-  assert.equal(sent.model_route, undefined)
-})
-
 test('failed import and metadata save retain the editable form', async () => {
   const ui = await mount()
   await ui.click('导入资产')

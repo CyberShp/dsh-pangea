@@ -174,7 +174,7 @@ function deferred() {
   return { promise: new Promise(done => { resolve = done }), resolve: value => resolve(value) }
 }
 
-async function assetHarness({ assets = [], onDetail, onJobs, onAction, onList, features = { restore: true } } = {}) {
+async function assetHarness({ assets = [], onDetail, onJobs, onAction, onList, onAgents, features = { restore: true } } = {}) {
   const hooks = [], pendingEffects = [], timers = new Map(), requests = [], reads = []
   let cursor = 0, dirty = true, tree, cwd = '/workspace'
   const same = (a, b) => a?.length === b?.length && a.every((value, index) => Object.is(value, b[index]))
@@ -215,7 +215,7 @@ async function assetHarness({ assets = [], onDetail, onJobs, onAction, onList, f
     async fetch(input, options = {}) {
       const url = new URL(input, 'https://fixture'), body = options.body ? JSON.parse(options.body) : undefined
       requests.push({ url, body })
-      if (url.pathname.includes('acp-settings')) return response({ status: 'ok', providers: [] })
+      if (url.pathname.includes('acp-settings')) return response(onAgents?.(body) ?? { status: 'ok', providers: [] })
       if (url.searchParams.has('execution_options')) return response({ status: 'ok', models: [{ provider: 'fixture', model: 'fast', credential_configured: true }] })
       if (body) return response(await (onAction?.(body) ?? state()))
       if (url.searchParams.has('jobs_only')) return response({ status: 'ok', jobs: await (onJobs?.(url.searchParams.getAll('asset_id')) ?? Object.fromEntries(assets.map(asset => [asset.asset_id, structuredClone(asset.extraction_job)]))) })
@@ -261,6 +261,34 @@ async function assetHarness({ assets = [], onDetail, onJobs, onAction, onList, f
     cleanup() { hooks.forEach(hook => hook.cleanup?.()) },
   }
 }
+
+test('asset extraction rediscovers the external executor, reloads models and forwards the selected model', async () => {
+  const asset = { asset_id: 'shared', title: '共享设计', asset_type: 'design', status: 'available', source_name: '设计.md', revision: 2 }
+  const provider = { id: 'pangea-codeagent', label: 'CodeAgent', registered: true }
+  const app = await assetHarness({ assets: [asset], onAgents: body => {
+    if (body?.action === 'models') return { status: 'ok', provider_id: provider.id, current_model: 'native/default',
+      models: [{ id: 'native/model' }, { id: 'native/default' }] }
+    return { status: 'ok', providers: [{ ...provider, available: body?.action === 'rediscover' }] }
+  } })
+  const field = label => app.find(node => node.props?.['aria-label'] === label)
+  try {
+    app.click('共享设计'); await app.settle()
+    const option = () => app.find(node => node.type === 'option' && node.props.value === provider.id)
+    assert.equal(option().props.disabled, true)
+    app.click('重新检测外部 Agent'); await app.settle()
+    assert.equal(option().props.disabled, false)
+    field('资产解析执行器').props.onChange({ target: { value: provider.id } }); await app.settle()
+    assert.equal(field('资产解析模型').props.value, 'native/default')
+    field('资产解析模型').props.onChange({ target: { value: 'native/model' } }); await app.settle()
+    app.click('重新检测外部 Agent'); await app.settle()
+    assert.equal(app.requests.filter(call => call.body?.action === 'models').length, 2)
+    app.click('重新处理'); await app.settle()
+    const sent = app.requests.find(call => call.body?.action === 'extract').body
+    assert.equal(sent.provider_id, provider.id)
+    assert.equal(sent.agent_model, 'native/model')
+    assert.equal(sent.model_route, undefined)
+  } finally { app.cleanup() }
+})
 
 const processingAsset = (id, type = 'design') => ({ asset_id: id, title: `资料 ${id}`, asset_type: type, status: 'extracting', revision: 1,
   source_name: `${id}.md`, source_path: `/fixture/${id}.md`, extraction_job: { status: 'running', started_at: new Date().toISOString(), phase_label: '正在读取材料', output: `仅属于${id}的记录` } })

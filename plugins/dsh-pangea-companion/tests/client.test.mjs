@@ -741,6 +741,7 @@ test('Agent Runtime keeps all editable commands inside a closed advanced section
   } })
   const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
   client.apply(ctx)
+  assert.equal(pages.find(page => page.id === 'agent-runtime').available(), false)
   const panel = pages.find(page => page.id === 'agent-runtime').component({ visible: true })
   const nodes = descendants(panel.type(panel.props))
   const advanced = nodes.find(node => node.type === 'details')

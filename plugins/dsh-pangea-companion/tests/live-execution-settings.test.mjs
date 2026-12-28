@@ -41,6 +41,7 @@ test('execution settings isolate learning and verification and only display obse
     const { pathname, searchParams } = new URL(url, 'http://localhost/')
     const body = options.body && JSON.parse(options.body)
     if (pathname.endsWith('/environments')) return response({ environments: [env], locks: {} })
+    if (pathname.endsWith('/acp-settings') && searchParams.get('view') === 'providers') return response({ providers })
     if (pathname.endsWith('/acp-settings')) return response({ provider_id: body.provider_id,
       current_model: 'default', catalog_id: 'cat', models: [{ id: 'default' }, { id: 'learn' }, { id: 'exec' }] })
     if (body?.action === 'start_case' || body?.action === 'start') {

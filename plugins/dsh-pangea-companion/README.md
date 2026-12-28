@@ -19,7 +19,7 @@
 - 模型列表来自 ACP 会话，读取不发送分析 Prompt，不创建 PANGEA Task/Run，也不读取手工模型目录。后端在创建和启动前验证模型发现结果，阻止绕过页面或使用过期选择进入 planning。
 - 历史外部 Run 若未保存具体模型 ID，不能把当前默认模型套入原 worker 身份；恢复时保留已有结果并明确提示选择模型新建。已固定模型的任务继续沿用原模型与会话绑定。
 - NGA 与 CodeAgent 的新建及已有启动配置统一带上 `--skip-safe-check`，避免工作目录信任询问阻塞无人值守执行；OpenCode 参数保持不变。Claude Code 已退出支持列表，旧任务和会话记录仍保留，显式选择旧执行器会提示改选受支持执行器。
-- “Agent Runtime”默认只展示本机 Agent 状态；命令、参数和诊断收在折叠的高级设置中。仅自定义安装或启动异常时需要打开。启动配置仍保存到 `$DSH_HOME/dsh-pangea-companion/acp-runtime-v1.json`，修改后重启 Harness；模型无需在这里填写。
+- Windows 应用版从当前用户环境自动发现执行器，保留已有的启动命令和禁用配置。Agent Runtime 页面保持关闭。“重新检测”更新可用执行器，“刷新模型”读取当前选择的模型列表。
 - 外部 Agent 使用独立 `external-acp` 模型路由，不调用内部 API；模型或 effort 未配置、Provider 未注册、命令无法解析时禁止创建分析。
 - 外部 Job 持久化展示 Job ID、ACP Session、PID、开始时间、运行时长、最后活动和消息输出；取消、失败、进程丢失与恢复检查都有明确终态。
 - 外部 Agent 正常退出但 Skill Run 没有通过 `finalize` 且没有正式报告时仍判失败，不把 exit code 0 当作分析成功。
@@ -144,7 +144,7 @@ Reader 对每个 Run 只做确定性文件读取，不从自然语言或文件�
 
 ## PANGEA 侧边栏页面
 
-Companion 在 PANGEA 产品导航中注册工作台、分析、环境配置和 Agent Runtime 页面：
+Companion 在 PANGEA 产品导航中提供工作台、分析、打桩、真机核验和环境管理页面。
 
 - “分析”页内部固定导航：`总览 / 流程 / 风险 / 用例 / 业务流 / 证据 / 复核`，任何页面都能直接跳转；总览是默认入口。
 - “执行”页用于维护执行环境和查看独立 Executor Run。

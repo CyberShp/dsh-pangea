@@ -8,6 +8,7 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     /* ASSET_CONTENT_RENDERER */
+    /* AGENT_DISCOVERY */
     const { body: renderBody, value: renderValue } = createAssetContentRenderer(h)
     const inject = ['pangea', 'sessions', 'uiWorkspace']
     const API_PATH = '/api/pangea-asset-catalog/state'
@@ -321,7 +322,9 @@ window.__ModuleLoader__.load({
       let savedExecution = {}
       try { savedExecution = JSON.parse(window.localStorage?.getItem(`pangea-execution:${cwd}`) ?? '{}') } catch {}
       const [executor, setExecutor] = React.useState(savedExecution.provider_id ?? '')
-      const [executorOptions, setExecutorOptions] = React.useState([])
+      const discovery = useAgentDiscovery(React, visible !== false && cwd, { auto: true })
+      const executorOptions = discovery.providers
+      const executorReady = !executor || executorOptions.some(item => item.id === executor && agentReady(item))
       const [modelOptions, setModelOptions] = React.useState([])
       const [selectedModel, setSelectedModel] = React.useState(savedExecution.provider_id ? savedExecution.agent_model ?? '' : savedExecution.model_route ? JSON.stringify(savedExecution.model_route) : '')
       const [modelLoading, setModelLoading] = React.useState(false)
@@ -360,17 +363,12 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         if (!cwd || visible === false) return undefined
-        const controller = new AbortController()
-        void fetch(ACP_SETTINGS_API_PATH, { signal: controller.signal }).then(async response => {
-          const body = await response.json()
-          if (!response.ok || body.status !== 'ok') throw new Error(body.error ?? '执行器列表读取失败')
-          setExecutorOptions(body.providers ?? [])
-        }).catch(error => { if (!controller.signal.aborted) setModelError(error.message) })
-        return () => controller.abort()
-      }, [cwd, visible])
-
-      React.useEffect(() => {
-        if (!cwd || visible === false) return undefined
+        if (!executorReady) {
+          setModelOptions([])
+          setModelLoading(false)
+          setModelError('')
+          return undefined
+        }
         const controller = new AbortController()
         setModelLoading(true); setModelOptions([]); setModelError('')
         const url = executor ? ACP_SETTINGS_API_PATH : `${API_PATH}?cwd=${encodeURIComponent(cwd)}&execution_options=1`
@@ -378,14 +376,18 @@ window.__ModuleLoader__.load({
           body: JSON.stringify({ action: 'models', provider_id: executor, cwd }) } : {}) }).then(async response => {
           const body = await response.json()
           if (!response.ok || body.status !== 'ok') throw new Error(body.error ?? '模型列表读取失败')
+          if (controller.signal.aborted) return
+          if (executor && body.provider_id !== executor) throw new Error('返回的模型与所选 Agent 不一致，请重新检测。')
           const options = executor ? (body.models ?? []).map(item => ({ value: item.id, label: item.label ?? item.id }))
             : (body.models ?? []).filter(item => item.credential_configured).map(item => ({ value: JSON.stringify({ provider: item.provider, model: item.model }), label: item.label || `${item.provider} / ${item.model}` }))
           setModelOptions(options)
-          setSelectedModel(current => options.some(item => item.value === current) ? current : options.length === 1 ? options[0].value : '')
+          setSelectedModel(current => options.some(item => item.value === current) ? current
+            : executor && options.some(item => item.value === body.current_model) ? body.current_model
+              : options.length === 1 ? options[0].value : '')
         }).catch(error => { if (!controller.signal.aborted) setModelError(error.message) })
           .finally(() => { if (!controller.signal.aborted) setModelLoading(false) })
         return () => controller.abort()
-      }, [cwd, visible, executor])
+      }, [cwd, visible, executor, executorReady, executor && executorOptions])
 
       React.useEffect(() => {
         if (visible === false) return undefined
@@ -506,6 +508,7 @@ window.__ModuleLoader__.load({
           if (action === 'extract' || action === 'import') {
             const asset = (state?.assets ?? []).find(item => item.asset_id === payload.asset_id)
             if ((asset?.asset_type ?? payload.asset_type) !== 'coverage' && payload.provider_id === undefined) {
+              if (!executorReady) throw new Error(discovery.message || '原执行器不可用，请重新选择。')
               if (modelLoading || modelError) throw new Error(modelError || '正在读取可用模型，请稍候')
               if (!selectedModel && (!executor || modelOptions.length)) throw new Error('请在 AI 助手中选择模型')
               payload = { ...payload, provider_id: executor,
@@ -1059,7 +1062,7 @@ window.__ModuleLoader__.load({
         ? `当前合并了 ${importFiles.length} 个文件（共 ${formatBytes(totalImportBytes)}），体积较大时建议按模块拆分为若干合集，以提升单次结构化提取的完整度。`
         : ''
       const importEnvironmentReady = coverageOnly || (!modelLoading && !modelError
-        && (!executor || executorOptions.some(item => item.id === executor && item.registered && item.available !== false))
+        && executorReady
         && (executor ? !modelOptions.length || Boolean(selectedModel) : Boolean(selectedModel)))
       function openImport() {
         selectAsset(null); setImportOpen(true); setImportBatch([]); setNotice(''); setError('')
@@ -1075,17 +1078,25 @@ window.__ModuleLoader__.load({
         h('p', { style: styles.meta }, importOpen ? '用于这次提取。原始材料与处理结果分别保留。' : '用于下一次处理；切换配置不会影响已有结果。'),
         h('label', { style: { display: 'block', marginTop: importOpen ? 10 : 20 } }, 'Agent',
           h('select', { 'aria-label': '资产解析执行器', style: { ...styles.input, width: '100%', marginTop: 8 }, value: executor, disabled: busy, onChange: event => { setExecutor(event.target.value); setSelectedModel('') } },
-            h('option', { value: '' }, '内置 API'), executorOptions.map(item => h('option', { key: item.id, value: item.id, disabled: !item.registered || item.available === false }, item.label)))),
+            h('option', { value: '' }, '内置 API'),
+            executor && !executorOptions.some(item => item.id === executor) && h('option', { value: executor, disabled: true },
+              discovery.loading ? '正在读取外部 Agent…' : '原执行器不可用'),
+            executorOptions.map(item => h('option', { key: item.id, value: item.id, disabled: !agentReady(item) },
+              agentReady(item) ? item.label : `${item.label}（未就绪）`)))),
+        h('div', { style: styles.meta },
+          (discovery.error || (executor && !executorReady)) && h('span', { role: 'status' }, discovery.message || '原执行器不可用，请重新选择。'),
+          h('button', { type: 'button', style: styles.button, disabled: busy || discovery.loading, onClick: discovery.refresh },
+            discovery.loading ? '检测中…' : '重新检测外部 Agent')),
         h('label', { style: { display: 'block', marginTop: importOpen ? 4 : 16 } }, '模型',
-          h('select', { 'aria-label': '资产解析模型', style: { ...styles.input, width: '100%', marginTop: 8 }, value: selectedModel, disabled: busy || modelLoading, onChange: event => setSelectedModel(event.target.value) },
-            h('option', { value: '' }, modelLoading ? '读取模型中…' : executor && !modelOptions.length ? '执行器默认模型' : !modelOptions.length ? '尚未配置可用模型' : '选择模型'), modelOptions.map(item => h('option', { key: item.value, value: item.value }, item.label)))),
+          h('select', { 'aria-label': '资产解析模型', style: { ...styles.input, width: '100%', marginTop: 8 }, value: selectedModel, disabled: busy || modelLoading || !executorReady, onChange: event => setSelectedModel(event.target.value) },
+            h('option', { value: '' }, !executorReady ? '请先选择可用执行器' : modelLoading ? '读取模型中…' : executor && !modelOptions.length ? '执行器默认模型' : !modelOptions.length ? '尚未配置可用模型' : '选择模型'), modelOptions.map(item => h('option', { key: item.value, value: item.value }, item.label)))),
         modelError ? h('p', { role: 'alert', style: styles.error }, modelError) : null,
         !importOpen && !modelLoading && !modelError && !executor && !modelOptions.length ? h('p', { style: styles.meta }, '当前没有已配置的 API 模型。可选择可用 Agent，或前往设置配置模型。') : null,
         importOpen ? h('div', { className: `pangea-asset-readiness${importEnvironmentReady ? ' is-ready' : ' is-blocked'}`, role: modelError ? 'alert' : 'status' },
           h('div', { className: 'pangea-asset-readiness-title' }, h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.65, 'aria-hidden': true }, h('circle', { cx: 12, cy: 12, r: 9 }), importEnvironmentReady ? h('path', { d: 'm8 12 2.5 2.5L16 9' }) : h('path', { d: 'M12 7v6m0 4h.01' })),
             h('strong', null, importEnvironmentReady ? '处理环境已就绪' : modelLoading ? '正在检查处理环境' : modelError ? '无法读取处理环境' : '尚未配置可用模型')),
           h('p', null, importEnvironmentReady ? '提取完成后可在详情中核对结果。' : modelLoading ? '正在读取可用模型，请稍候。' : modelError ? modelError : '请配置内置模型，或选择已加载的外部 Agent。'),
-          !importEnvironmentReady && !modelLoading ? h('button', { type: 'button', className: 'pangea-asset-open-settings', onClick: () => window.dispatchEvent(new CustomEvent('pangea:open-model-settings', { detail: { mode: 'internal' } })) }, '打开设置') : null) : null,
+          !executor && !importEnvironmentReady && !modelLoading ? h('button', { type: 'button', className: 'pangea-asset-open-settings', onClick: () => window.dispatchEvent(new CustomEvent('pangea:open-model-settings', { detail: { mode: 'internal' } })) }, '打开设置') : null) : null,
         importOpen ? h('p', { style: { ...styles.meta, fontSize: 12, marginTop: 16 } }, '设置变化用于后续处理，不影响已有结果。') : null)
       const assistant = showAssistant ? h('aside', { className: 'pangea-asset-assistant', 'aria-label': '资产 AI 助手' },
         h('h2', { style: { ...styles.itemTitle, margin: 0 } }, importOpen ? coverageOnly ? '覆盖率资料' : '处理设置' : '处理记录'),
