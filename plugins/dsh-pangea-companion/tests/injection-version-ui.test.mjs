@@ -62,6 +62,7 @@ function versionTest(name, run) {
           if (selected && query.view === 'pipeline' && selected.latest_pushed_build.build_id === query.build_id) {
             return Response.json({ status: 'ok', detail: { ...query, status: 'pushed', package_id: query.build_id + '.tar.gz', ...selected.build } })
           }
+          if (selected && query.view === 'pipeline-jobs') return Response.json({ status: 'ok', jobs: [] })
           if (selected && query.view === 'rollback-status' && state.progress) {
             polls.push(query)
             return Response.json({ status: 'ok', progress: state.progress })

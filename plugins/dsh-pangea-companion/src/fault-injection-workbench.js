@@ -102,6 +102,7 @@ export function injectionPipeline(task, build) {
     run_id: task.run_id, task_id: task.id, build_id: build.id, status: build.status, repositories,
     skill: { connected: intranetBuildPort().connected, request: buildSkillRequest(build) },
     pipeline_url: link,
+    ...(identifier(saved?.auto_job_id) && { auto_job_id: saved.auto_job_id }),
     package_id: typeof saved?.package_id === 'string' ? saved.package_id.slice(0, 180) : '',
     package_sha256: sha(saved?.package_sha256) && saved.package_sha256.length === 64 ? saved.package_sha256 : '',
   }

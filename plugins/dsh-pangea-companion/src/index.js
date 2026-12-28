@@ -66,9 +66,10 @@ import { acpProviderOption, acpProviderOptions, analysisDerivationOptions, creat
 import { inspectSource, configureRepository } from './repositories/git-source.js'
 import { importRepository, invalidateRepositoryStatusCache, reimportRepository, repositoryStatus } from './repositories/import.js'
 import { scopeTree, validateScope, validateRelatedRoots, previewScope, confirmScope, previewTestTools, confirmTestTools } from './repositories/scope.js'
+import { BuildAutomation } from './build-automation.js'
 import { FaultInjectionService } from './fault-injection.js'
 import { rebaseInjection } from './fault-injection-rebase.js'
-import { injectionChanges, injectionPipeline, rollbackProgress } from './fault-injection-workbench.js'
+import { buildSkillRequest, injectionChanges, injectionPipeline, rollbackProgress } from './fault-injection-workbench.js'
 import { activitySnapshot, verificationReceipts, verificationArchiveScene } from './verification-activity.js'
 import { readVerificationOutput } from './verification-output-reader.js'
 import { singleVerificationScope, verificationSource } from './single-verification.js'
@@ -1506,13 +1507,19 @@ function readJobOutput(jobs, id, owner) {
   }
 }
 
-export async function faultInjectionRouteHandler(req, res, service, runtime, { readRun = summarizeRun, resolveRoot = verificationDataRoot } = {}) {
+export async function faultInjectionRouteHandler(req, res, service, runtime, { readRun = summarizeRun, resolveRoot = verificationDataRoot, pipelines } = {}) {
   if (!['GET', 'POST'].includes(req.method)) return json(res, 405, { status: 'error', error: 'method-not-allowed' })
   if (!sameOriginBrowserRequest(req)) return json(res, 403, { status: 'error', error: 'same-origin-browser-request-required' })
   try {
     const url = new URL(req.url ?? FAULT_INJECTION_API_PATH, 'http://localhost')
     const input = req.method === 'POST' ? await requestJson(req) : Object.fromEntries(url.searchParams)
     const dataRoot = await resolveRoot({ cwd: input.cwd, dataRoot: input.data_root })
+    if ((req.method === 'GET' && ['pipeline-config', 'pipeline-jobs'].includes(input.view)) ||
+        (req.method === 'POST' && typeof input.action === 'string' && input.action.startsWith('pipeline-'))) {
+      if (!pipelines) return json(res, 503, { status: 'error', error: '当前宿主未启用自动构建。' })
+      const request = req.method === 'GET' ? { ...input, action: undefined } : { ...input, view: undefined }
+      return json(res, 200, { status: 'ok', ...await pipelines.request(dataRoot, request) })
+    }
     if (req.method === 'GET' && (input.view === 'all' || input.view === 'overview')) {
       const overview = input.view === 'overview'
       const { tasks, builds } = await service.listWorkspace(dataRoot, { overview })
@@ -1566,6 +1573,7 @@ export async function faultInjectionRouteHandler(req, res, service, runtime, { r
       }
       const task = await service.read(dataRoot, input.run_id, input.task_id)
       const detail = input.view === 'changes' ? injectionChanges(task) : injectionPipeline(task, await service.readBuild(dataRoot, input.build_id))
+      if (detail.skill && pipelines?.root === dataRoot) detail.skill.connected = !!(await pipelines.config()).binding
       return json(res, 200, { status: 'ok', detail })
     }
     if (req.method === 'GET' && input.build_id && !input.run_id) {
@@ -3230,6 +3238,47 @@ export async function isDiscussionSession(tasks, sessionId) {
     task.conversations.some(item => item.session_id === sessionId && item.kind === 'assistant')
 }
 
+// Resolve scope from the assistant session. No tool argument can select a
+// workspace, install an adapter, change the binding or start a second attempt.
+export function buildTool(tasks, pipelines) {
+  return {
+    name: 'pangea_intranet_build',
+    description: '在本次分析的讨论中用 list 查看已推送的打桩出包。仅在用户要求构建时用 start 和明确的出包编号启动。status 查询本地跟踪进度。构建成功不代表已部署或通过核验。',
+    parameters: { type: 'object', additionalProperties: false, required: ['action'],
+      properties: { action: { type: 'string', enum: ['list', 'start', 'status'] }, build_id: { type: 'string' } } },
+    async execute(args, exec) {
+      const session = exec?.agent?.session
+      if (!session?.id || exec.agent.id !== session.id || session.header?.origin === 'subagent' ||
+          !await isDiscussionSession(tasks, session.id)) throw new Error('仅当前分析的讨论助手可使用内网构建。')
+      const owner = await tasks.getBySession(session.id)
+      if (!owner?.run_id || owner.deleted_at !== null || !owner.data_root) throw new Error('当前讨论未关联分析任务。')
+      const root = owner.data_root
+      await pipelines.scope(root)
+      const { binding } = await pipelines.config()
+      if (!binding?.allow_agent) throw new Error('请在构建设置中授权讨论助手。')
+      const builds = (await pipelines.service.listBuilds(root)).filter(b => buildSkillRequest(b) &&
+        b.items.some(item => item.run_id === owner.run_id))
+      if (args.action === 'list') return { builds: builds.map(b => ({ build_id: b.id, created_at: b.created_at ?? null, task_count: b.items.length })) }
+      const selected = builds.find(b => b.id === args.build_id)
+      if (args.action === 'start' && selected?.items.some(i => i.run_id !== owner.run_id))
+        throw new Error('跨分析的合成出包需在内网构建页面确认启动。')
+      const item = selected?.items.find(i => i.run_id === owner.run_id)
+      if (!item || !['start','status'].includes(args.action)) throw new Error('请指定本次分析关联的已推送出包编号。')
+      const scope = { run_id: owner.run_id, task_id: item.task_id, build_id: args.build_id }
+      const result = await pipelines.request(root, args.action === 'start'
+        ? { ...scope, action: 'pipeline-start' } : { ...scope, view: 'pipeline-jobs' }, true)
+      const job = result.job ?? result.jobs?.[0]
+      if (!job) return { build_id: scope.build_id, state: 'not_started' }
+      const summary = { build_id: job.build_id, state: job.state }
+      for (const key of ['job_id', 'progress', 'registered', 'message']) {
+        if (job[key] != null) summary[key] = job[key]
+      }
+      return summary
+    },
+    output: toolOutput(),
+  }
+}
+
 export function apply(ctx, config = {}) {
   const api = dshControllers(ctx)
   const budget = config?.injectionBudget
@@ -3242,6 +3291,10 @@ export function apply(ctx, config = {}) {
   const disposeMonitor = monitor.start(ctx)
   const tasks = createTaskStore()
   ctx.on('pangea/is-discussion', sessionId => isDiscussionSession(tasks, sessionId))
+  const pipelines = new BuildAutomation(ctx, faultInjection)
+  ctx.on('pangea/build-guard', () => pipelines.guard())
+  void pipelines.restore().catch(() => ctx.logger?.warn?.('自动构建记录尚不可用。'))
+  registerUpdateParticipant(ctx, 'pipeline-jobs', () => pipelines.locks.size > 0, () => pipelines.stop())
   const launchLogs = createLaunchLogStore()
   const acpSettings = createAcpSettingsStore()
   acpSettings.loadIntoEnvironment()
@@ -3262,6 +3315,7 @@ export function apply(ctx, config = {}) {
     learnSkills: createLiveSkillLearner(ctx),
     validateModel: options => requireAgentModel(ctx, options),
   })
+  pipelines.verifications = liveVerification
   const sshMcp = createSshMcpGateway(ctx, environments, ssh, liveVerification)
   ctx.on('pangea/ssh-mcp', sshMcp.bind)
   registerUpdateParticipant(ctx, 'repository-operations', repositoryOperationsBusy, stopRepositoryOperations)
@@ -3329,12 +3383,12 @@ export function apply(ctx, config = {}) {
       return companionSnapshot({ cwd: workspaceCwd(exec), dataRoot: args.data_root, runId: args.run_id })
     },
     output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => renderStatus(value) },
-  }), ...sourceFirstTools(ctx)]
+  }), ...sourceFirstTools(ctx), ctx.tools.register(buildTool(tasks, pipelines))]
 
   const disposeStateRoute = ctx.webServer.register({ kind: 'exact', path: API_PATH, handler: (req, res) => stateRouteHandler(req, res, monitor, tasks, ctx, launchLogs) })
   const disposeSourceRoute = ctx.webServer.register({ kind: 'exact', path: SOURCE_API_PATH, handler: sourceRouteHandler })
   const disposeCaseReviewRoute = ctx.webServer.register({ kind: 'exact', path: CASE_REVIEW_API_PATH, handler: (req, res) => caseReviewRouteHandler(req, res) })
-  const disposeFaultInjectionRoute = ctx.webServer.register({ kind: 'exact', path: FAULT_INJECTION_API_PATH, handler: (req, res) => faultInjectionRouteHandler(req, res, faultInjection, ctx) })
+  const disposeFaultInjectionRoute = ctx.webServer.register({ kind: 'exact', path: FAULT_INJECTION_API_PATH, handler: (req, res) => faultInjectionRouteHandler(req, res, faultInjection, ctx, { pipelines }) })
   const disposeExportRoute = ctx.webServer.register({ kind: 'exact', path: EXPORT_API_PATH, handler: exportRouteHandler })
   const disposeDiagnosticBundleRoute = ctx.webServer.register({ kind: 'exact', path: DIAGNOSTIC_BUNDLE_API_PATH, handler: diagnosticBundleRouteHandler })
   const disposeLaunchLogRoute = ctx.webServer.register({ kind: 'exact', path: LAUNCH_LOG_API_PATH, handler: (req, res) => launchLogRouteHandler(req, res, launchLogs) })
@@ -3376,6 +3430,7 @@ export function apply(ctx, config = {}) {
     disposeExportRoute()
     disposeCaseReviewRoute()
     disposeFaultInjectionRoute()
+    await pipelines.stop()
     await sshMcp.dispose()
     await liveVerification.dispose()
     await faultInjection.dispose()

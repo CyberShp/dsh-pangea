@@ -14704,10 +14704,39 @@ window.__ModuleLoader__.load({
     .ed-shell .iw-main .iw-register label { display:grid; gap:5px; min-width:0 }
     .ed-shell .iw-main .iw-register input { width:100%; min-width:0; border:1px solid var(--vd-line); border-radius:7px; padding:8px 10px; font:inherit; color:var(--vd-ink); background:white; box-shadow:none; height:auto }
     .ed-shell .iw-main .iw-register .iw-bottom { margin-top:2px }
+    .ed-shell .iw-main .iw-ci { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; font-size:13px; color:var(--vd-muted); margin:12px 0 }
+    .ed-shell .iw-main .iw-ci:empty { display:none }
+    .ed-shell .iw-main .iw-ci :is(.iw-ci-line,.iw-ci-actions,.iw-ci-artifact b,.iw-ci-consent) { display:flex; align-items:center; flex-wrap:wrap; gap:6px 9px; min-width:0 }
+    .ed-shell .iw-main .iw-ci b { font-weight:600; color:var(--vd-ink) }
+    .ed-shell .iw-main .iw-ci .iw-ci-line>b { margin-right:auto }
+    .ed-shell .iw-main .iw-ci .iw-ci-actions { justify-content:flex-end }
+    .ed-shell .iw-main .iw-ci .iw-ci-line button,.ed-shell .iw-main .iw-ci-actions button { border:1px solid var(--vd-line); max-width:100% }
+    .ed-shell .iw-main .iw-ci button.iw-primary { border-color:transparent }
+    .ed-shell .iw-main .iw-ci small,.ed-shell .iw-main .iw-ci p,.ed-shell .iw-main .iw-ci select { margin:0; font:inherit; line-height:1.6 }
+    .ed-shell .iw-main .iw-ci small { font-size:12px }
+    .ed-shell .iw-main .iw-ci .iw-ci-warning { background:#fff5e6; padding:9px 12px; border-radius:7px; color:#815019 }
+    .ed-shell .iw-main .iw-ci .iw-ci-settings { border-block:1px solid var(--vd-line); padding:14px 0; gap:14px }
+    .ed-shell .iw-main .iw-ci .iw-ci-fields { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)) }
+    .ed-shell .iw-main .iw-ci select { width:100%; min-width:0; text-overflow:ellipsis }
+    .ed-shell .iw-main .iw-ci .iw-ci-consent { display:grid; grid-template-columns:16px minmax(0,1fr) }
+    .ed-shell .iw-main .iw-ci input[type=checkbox] { width:16px; height:16px; margin:0; padding:0; accent-color:var(--ed-accent) }
+    .ed-shell .iw-main .iw-ci .iw-ci-receipt { display:grid; gap:7px; grid-template-columns:minmax(0,1fr); padding:14px; border-radius:9px; background:var(--vd-wash) }
+    .ed-shell .iw-main .iw-ci .iw-ci-receipt .iw-ci-line>b { color:var(--ed-accent) }
+    .ed-shell .iw-main .iw-ci .iw-ci-receipt:is([data-state=failed],[data-state=mismatch]) .iw-ci-line>b { color:var(--ed-bad) }
+    .ed-shell .iw-main .iw-ci .iw-ci-receipt[data-state=paused] .iw-ci-line>b { color:#815019 }
+    .ed-shell .iw-main .iw-ci progress { width:100%; min-width:0; height:7px; accent-color:var(--ed-accent) }
+    .ed-shell .iw-main .iw-ci .iw-ci-artifact { display:grid; gap:4px; padding:10px 0 4px; border-top:1px solid var(--vd-line) }
+    .ed-shell .iw-main .iw-ci summary { cursor:pointer }
+    .ed-shell .iw-main .iw-ci details>.iw-ci-receipt { margin-top:8px }
     @media (prefers-reduced-motion:no-preference) {
       .iw-main .iw-nav [aria-selected=true]:after { animation:iw-select .18s ease-out; transform-origin:left }
       .iw-main [role=tabpanel]>.ed-grid,.iw-main .iw-chain,.iw-main .iw-receipt h3 { animation:ed-event .18s ease-out }
       @keyframes iw-select { from { transform:scaleX(.25) } }
+    }
+    @container ed (max-width:610px) {
+      .ed-shell .iw-main .ed-tasks { --ed-h:112px }
+      .ed-shell .iw-main .ed-progress { grid-area:1/2; font-size:11px }
+      .ed-shell .iw-main .ed-ident b { font-size:14px }
     }
     @container ed (max-width:680px) {
       .ed-shell .iw-main .iw-point-head { padding:9px 12px }
@@ -15057,11 +15086,217 @@ window.__ModuleLoader__.load({
     return { InjectionPoints, InjectionVersions }
     })()
 
+    const __intranetBuildView = (() => {
+    const { injectionRequest, useInjectionRead } = __faultInjectionView
+    const { deskIcon } = __verificationWorkspaceUi
+    const operations = { start: '启动构建', status: '查询状态', artifacts: '读取产物', cancel: '取消构建（可选）' }
+    const phases = {
+      submitting: '正在提交', queued: '排队中', running: '构建中', succeeded: '构建成功',
+      failed: '构建失败', cancelled: '已取消', paused: '已暂停跟踪', mismatch: '回执不匹配',
+    }
+    const tracking = job => ['submitting', 'queued', 'running'].includes(job?.state)
+    const join = (...values) => values.filter(Boolean).join(' · ')
+    const button = (h, label, onClick, disabled, primary = false) =>
+      h('button', { type: 'button', onClick, disabled, className: primary ? 'iw-primary' : '' }, label)
+    const validNumber = (value, min, max) => Number.isInteger(+value) && +value >= min && +value <= max
+
+    function defaults(provider, saved) {
+      const values = {}
+      for (const op of Object.keys(operations)) {
+        const tool = provider?.kind === 'mcp' ? 'build_' + op : op
+        if (provider?.tools.includes(tool)) values[op] = tool
+      }
+      return {
+        provider_id: provider?.id || '', tools: values,
+        poll_seconds: saved?.poll_seconds ?? 60, timeout_minutes: saved?.timeout_minutes ?? 180, allow_agent: false,
+      }
+    }
+
+    function Settings({ React, config, busy, run, close }) {
+      const h = React.createElement
+      const { binding, revision, providers } = config
+      const [draft, edit] = React.useState(() => binding || defaults(providers[0]))
+      const [unbind, confirm] = React.useState(false)
+      const [checked, check] = React.useState(false)
+      const provider = providers.find(p => p.id === draft.provider_id)
+      const update = patch => { edit({ ...draft, ...patch }); check(false); confirm(false) }
+      const tools = Object.fromEntries(Object.entries(draft.tools).filter(([, value]) => value))
+      const mapped = Object.values(tools)
+      const available = provider && ['start', 'status', 'artifacts'].every(k => tools[k]) &&
+        mapped.every(name => provider.tools.includes(name)) && mapped.length === new Set(mapped).size
+      const valid = available && validNumber(draft.poll_seconds, 5, 3600) && validNumber(draft.timeout_minutes, 1, 1440)
+      const submit = action => {
+        const value = { provider_id: draft.provider_id, allow_agent: draft.allow_agent, tools, poll_seconds: +draft.poll_seconds, timeout_minutes: +draft.timeout_minutes }
+        check(false)
+        return run(action, { revision, binding: value }, () => action === 'pipeline-check' ? check(true) : close())
+      }
+      const number = (key, label, min, max) => h('label', null, label, h('input', {
+        type: 'number', 'aria-label': label, value: draft[key], min, max, step: 1, disabled: busy,
+        'aria-invalid': !validNumber(draft[key], min, max), onInput: e => update({ [key]: e.currentTarget.value }),
+      }), h('small', null, min + ' – ' + max))
+      return h('section', { className: 'iw-register iw-ci-settings', 'aria-label': '构建设置' },
+        h('label', null, '构建服务', h('select', { 'aria-label': '构建服务', value: draft.provider_id, disabled: busy,
+          onChange: e => update(defaults(providers.find(p => p.id === e.currentTarget.value), draft)) },
+        !provider && h('option', { value: draft.provider_id, disabled: true }, binding ? '原服务已不可用' : '未发现服务'),
+        providers.map(p => h('option', { key: p.id, value: p.id }, join(p.kind === 'skill' ? 'Skill' : 'MCP', p.name))))),
+        !providers.length && h('p', null, '请先在内网安装构建 Skill 或配置 MCP 服务，然后刷新服务列表。'),
+        provider?.kind === 'mcp' && h('div', { className: 'iw-ci-fields' }, Object.entries(operations).map(([op, label]) =>
+          h('label', { key: op }, label, h('select', { value: draft.tools[op] || '', 'aria-label': label + '工具', disabled: busy,
+            onChange: e => update({ allow_agent: false, tools: { ...draft.tools, [op]: e.currentTarget.value } }) },
+          h('option', { value: '' }, op === 'cancel' ? '不启用' : '选择工具'),
+          provider.tools.map(name => h('option', { key: name, value: name }, name)))))),
+        provider && !available && h('span', { className: 'iw-caution' }, '启动、查询和读取产物必须可用，各操作需使用不同工具。'),
+        h('div', { className: 'iw-ci-fields' },
+          number('poll_seconds', '轮询间隔（秒）', 5, 3600), number('timeout_minutes', '跟踪超时（分钟）', 1, 1440)),
+        h('label', { className: 'iw-ci-consent' },
+          h('input', { type: 'checkbox', checked: draft.allow_agent, disabled: busy || provider?.modelInvocable === false,
+            onChange: e => update({ allow_agent: e.currentTarget.checked }) }), '允许当前工作区的 Agent 自动启动已推送出包的构建'),
+        provider?.modelInvocable === false && h('small', null, '此 Skill 只允许手动执行。'),
+        h('p', { className: 'iw-ci-warning' }, '构建可执行本机脚本或调用内网服务。请只绑定来源可信、已审查的 Skill 或 MCP。'),
+        checked && h('span', { role: 'status' }, '连接检查通过，已核对服务与工具。未验证内网流水线是否可用。'),
+        unbind && h('div', { className: 'iw-ci-warning' }, '确认解除当前工作区的绑定？此操作不会取消远端构建。'),
+        h('div', { className: 'iw-ci-actions' },
+          binding && button(h, unbind ? '确认解绑' : '解除绑定', () => unbind
+            ? run('pipeline-bind', { revision, binding: null }, close) : confirm(true), busy),
+          button(h, '返回', close, busy),
+          button(h, '检查连接', () => submit('pipeline-check'), busy || !valid),
+          button(h, '保存绑定', () => submit('pipeline-bind'), busy || !valid, true)))
+    }
+
+    function Receipt({ React, job }) {
+      const h = React.createElement
+      const progress = Number.isFinite(job.progress) && job.progress >= 0 && job.progress <= 100
+      return h('div', { className: 'iw-ci-receipt', 'data-state': job.state },
+        h('div', { className: 'iw-ci-line' },
+          h('b', null, phases[job.state]), h('span', null, join('第 ' + job.attempt + ' 次', job.provider)),
+          progress && h('span', null, job.progress + '%')),
+        progress && h('progress', { value: job.progress, max: 100, 'aria-label': '构建进度' }),
+        h('small', null, join(job.job_id ? '任务 ' + job.job_id : '请求 ' + job.request_id,
+          job.updated_at && new Date(job.updated_at).toLocaleString())),
+        job.message && h('span', null, job.message),
+        job.state === 'paused' && h('p', null, '远端可能仍在构建。恢复跟踪将沿用本次请求。'),
+        job.state === 'mismatch' && h('p', null, '该回执不可用于核验。请核对流水线实际使用的提交。'),
+        job.artifacts?.map((item, i) => h('div', { key: i, className: 'iw-ci-artifact' },
+          h('b', null, deskIcon(h, 'box', 16), item.package_id || '构建产物'),
+          item.package_sha256 && h('code', null, 'SHA-256 · ' + item.package_sha256),
+          item.artifact_ref && h('code', null, '产物引用 · ' + item.artifact_ref))),
+        job.state === 'succeeded' && !job.message && h('span', null, job.registered ? '产物已自动登记' : '产物已归档，请核对当前任务的登记记录。'))
+    }
+
+    // The host owns CI polling. This page only reads the persisted
+    // receipts. Mutations address the exact build and latest request on screen.
+    function IntranetBuild({ React, scope, record, output, ready, visible, reload, onRegistered }) {
+      const h = React.createElement
+      const [editing, edit] = React.useState(false)
+      const [pending, wait] = React.useState('')
+      const [error, fail] = React.useState('')
+      const [confirm, ask] = React.useState(null)
+      const lock = React.useRef(false)
+      const config = useInjectionRead(React, {
+        query: { ...scope, view: 'pipeline-config' }, visible: visible && !output, reload,
+        select: value => {
+          if (!Array.isArray(value.providers) || typeof value.revision !== 'string') throw new Error('请刷新构建服务列表。')
+          return value
+        }, active: () => false,
+      })
+      const { binding, providers, revision } = config.data || {}
+      const service = providers?.find(p => p.id === binding?.provider_id)
+      // An Agent can start the first attempt while the operator is on this page.
+      const watchFirst = Boolean(ready && service && binding?.allow_agent)
+      const target = record && { run_id: record.run_id, task_id: record.task_id, build_id: record.build_id }
+      const history = useInjectionRead(React, {
+        query: { ...scope, ...target, view: 'pipeline-jobs' }, visible: visible && !!record,
+        reload: JSON.stringify([reload, watchFirst]),
+        select: ({ jobs }) => {
+          if (!Array.isArray(jobs) || jobs.some(job => job.build_id !== target.build_id || !job.request_id || !Object.hasOwn(phases, job.state))) {
+            throw new Error('构建记录与当前出包不一致，请重新读取。')
+          }
+          return jobs
+        }, active: jobs => tracking(jobs[0]) || (watchFirst && !jobs.length), interval: 4000,
+      })
+      const [job, ...past] = history.data || []
+      const registered = job?.state === 'succeeded' && job.job_id
+      React.useEffect(() => {
+        if (registered && job?.registered !== false && record?.auto_job_id !== registered) onRegistered?.()
+      }, [registered])
+      const busy = Boolean(pending) || !visible
+      const run = async (action, input, done) => {
+        if (lock.current || busy) return
+        lock.current = true
+        const setup = ['pipeline-bind', 'pipeline-check'].includes(action)
+        const read = setup ? config : history
+        read.stop()
+        wait(action)
+        fail('')
+        ask(null)
+        try {
+          const result = await injectionRequest({ ...scope, action, ...input })
+          if (!setup) {
+            const current = result.job
+            if (!current?.request_id || current.build_id !== target.build_id || !Object.hasOwn(phases, current.state) ||
+                (action !== 'pipeline-start' && current.request_id !== input.request_id)) {
+              throw new Error('操作回执与当前构建不一致，请刷新核对。')
+            }
+            read.publish([current, ...history.data.filter(row => row.request_id !== current.request_id)])
+          }
+          if (action === 'pipeline-bind') history.retry()
+          done?.()
+        } catch (e) {
+          fail(e.message || '操作未确认，请先刷新记录。')
+        } finally {
+          read.retry()
+          wait('')
+          lock.current = false
+        }
+      }
+      const operate = op => run('pipeline-' + op, { ...target, request_id: job?.request_id || '', ...(op === 'start' && { revision }) })
+      const active = tracking(job)
+      const paused = job?.state === 'paused'
+      const blocked = busy || !!(config.error || history.error) || !binding || !service || !history.data || !ready
+      const action = confirm && confirm.id === job?.request_id && confirm.revision === revision && confirm.state === job.state &&
+        (confirm.action !== 'cancel' || job.can_cancel) && confirm.action
+      const prompt = action => ask({ action, id: job.request_id, state: job.state, revision })
+      const refresh = () => { fail(''); ask(null); config.retry(); history.retry() }
+      const failure = history.error || config.error
+      return h('section', { className: 'iw-ci', 'aria-label': output ? '自动构建产物' : '自动构建' },
+        !output && h('div', { className: 'iw-ci-line' }, deskIcon(h, 'cable'),
+          h('b', null, !config.data ? '读取构建服务' : !binding ? '未绑定构建服务' : service?.name || '已绑定的服务不可用'),
+          binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.allow_agent ? 'Agent 可启动' : '仅手动启动')),
+          button(h, '刷新服务列表', refresh, busy),
+          !editing && config.data && button(h, '构建设置', () => { fail(''); ask(null); edit(true) }, busy, !binding)),
+        failure && h('div', { className: 'iw-caution', role: 'alert' }, failure, button(h, '重新读取', refresh, busy)),
+        editing && config.data && h(Settings, { key: revision, React, config: config.data, busy: busy || !!config.error, run, close: () => edit(false) }),
+        !editing && record && !history.data && !history.error && h('p', null, '正在读取构建记录…'),
+        !editing && job && h(Receipt, { React, job }),
+        !editing && record && !output && h(React.Fragment, null,
+          !ready && h('p', null, '仅能为已确认推送的当前版本启动构建。'),
+          action && h('p', { className: 'iw-ci-warning' }, action === 'cancel'
+            ? '将请求取消远端任务 ' + job.job_id + '，最终状态以流水线回执为准。' : '将用同一份提交清单再次启动构建。已有登记包或核验记录时，新产物仅存入历史。'),
+          h('div', { className: 'iw-ci-actions' },
+            action ? h(React.Fragment, null,
+              button(h, '返回', () => ask(null), busy),
+              button(h, action === 'cancel' ? '确认取消构建' : '确认重新构建', () => operate(action), blocked, true)) :
+            h(React.Fragment, null,
+              (active || paused) && job.job_id && job.can_cancel && button(h, '取消构建', () => prompt('cancel'), blocked),
+              active && job.job_id && button(h, '刷新进度', () => operate('refresh'), blocked),
+              paused && button(h, '恢复跟踪', () => operate('resume'), blocked, true),
+              !active && !paused && binding && button(h, job ? '重新构建' : '启动构建',
+                () => job ? prompt('start') : operate('start'), blocked, true)))),
+        pending && h('span', { role: 'status' }, pending === 'pipeline-check' ? '正在检查连接…' : '正在等待回执…'),
+        error && h('span', { role: 'alert', className: 'iw-caution' }, error),
+        !editing && past.length > 0 && h('details', null, h('summary', null, '历史构建与产物 · ' + past.length),
+          past.map(row => h(Receipt, { key: row.request_id, React, job: row }))))
+    }
+
+    return { IntranetBuild }
+    })()
+
     const __injectionTabs = (() => {
     const { currentRollback } = __verificationActivity
     const { BuildLink, injectionRequest, useInjectionRead } = __faultInjectionView
     const { deskIcon } = __verificationWorkspaceUi
     const { InjectionPoints, InjectionVersions } = __injectionVersions
+    const { IntranetBuild } = __intranetBuildView
     const { injectionStyle } = __injectionStyle
     const pages = { scene: '执行现场', changes: '桩点变更', pipeline: '内网构建', version: '版本管理' }
     const join = (...parts) => parts.filter(Boolean).join(' · ')
@@ -15282,6 +15517,10 @@ window.__ModuleLoader__.load({
       const { task, build, fault } = trace
       const [tab, set] = React.useState('manifest')
       const snapshot = useDetail(props, 'pipeline')
+      const switchTab = next => {
+        if (next === 'output') snapshot.retry()
+        set(next)
+      }
       const record = snapshot.data
       const titles = { manifest: '提交清单', run: '流水线', output: '构建产物' }
       const repos = record?.repositories || []
@@ -15295,7 +15534,7 @@ window.__ModuleLoader__.load({
         task.latest_pushed_build?.build_id === record.build_id && props.visible && !trace.running
       const verify = ready && !points?.requires_rebuild && (!eligible || eligible.length > 0)
       return h('div', { className: 'ed-grid' },
-        menu(h, '构建明细', Object.entries(titles), tab, set),
+        menu(h, '构建明细', Object.entries(titles), tab, switchTab),
         h('div', { className: 'iw-panel' }, h('h3', null, titles[tab]),
           snapshot.error && h('div', { role: 'alert' }, snapshot.error, button(h, '重新读取', snapshot.retry)),
           build && !record && !snapshot.error && h('p', null, '正在读取出包记录…'),
@@ -15313,28 +15552,44 @@ window.__ModuleLoader__.load({
               h('span', null, repo.repo_id, ' / ', repo.branch),
               h('code', { title: repo.commit || '' }, join(repo.commit?.slice(0, 10), repo.pushed ? '已推送' : '未确认推送')))),
             fault && fault.stage >= 2 && button(h, join('查看异常', fault.error), () => { setPin(fault); setTab('scene') }, { className: 'iw-caution' })),
-          tab === 'run' && h(React.Fragment, null, h('p', null, '内网构建 Skill 尚未接入，暂无自动编译回执。'),
+          (tab === 'run' || (tab === 'output' && record)) && h(IntranetBuild, {
+            key: JSON.stringify([props.scope, task.run_id, task.id, record?.build_id, tab]),
+            React, scope: props.scope, record, visible: props.visible, reload: props.reload, output: tab === 'output',
+            ready: ready && !withdrawn && !trace.running && !!record.skill?.request,
+            onRegistered: () => { snapshot.retry(); props.refresh() },
+          }),
+          tab === 'run' && h(React.Fragment, null,
             ready && links.map(([url, name]) => h(BuildLink, {key:url, React, url, label:'打开' + name})),
             ready && !links.length && h('small', null, '未配置流水线地址'),
-            ready && record.skill?.request && h('details', null, h('summary', null, '查看 Skill 输入'), h('pre', null, JSON.stringify(record.skill.request, null, 2)))),
+            ready && record.skill?.request && h('details', null, h('summary', null, '查看构建输入'), h('pre', null, JSON.stringify(record.skill.request, null, 2)))),
           tab === 'output' && register && h(RegisterPackage, {
             key: JSON.stringify([props.scope, task.run_id, task.id, record.build_id]),
             React, scope: props.scope, task, buildId: record.build_id, refresh: props.refresh, reload: snapshot.retry,
           }),
           record && tab === 'output' && !register && (record.package_id || record.package_sha256 ?
             h(React.Fragment, null,
-              h('p', null, '人工登记', record.package_id && ' · ' + record.package_id),
+              h('p', null, record.auto_job_id ? '已自动登记 · ' + record.auto_job_id : '人工登记', record.package_id && ' · ' + record.package_id),
               record.package_sha256 && h('details', null, h('summary', null, '包 SHA-256 · ' + record.package_sha256.slice(0, 12) + '…'),
                 h('code', { style: { overflowWrap: 'anywhere' } }, record.package_sha256))) : h('p', null, '暂无该版本对应的产物记录。')),
           h('div', { className: 'iw-bottom' },
             onManage && button(h, '查看任务', () => onManage(task)),
             onOpenBuild && task.includable && !withdrawn && button(h, '合成出包', () => onOpenBuild({ run_id: task.run_id, task_id: task.id })),
             ready && tab === 'manifest' && button(h, '查看流水线', () => set('run'), { className: register ? '' : 'iw-primary' }),
-            register && tab !== 'output' && button(h, '登记新包', () => set('output'), { className: 'iw-primary' }),
+            register && tab !== 'output' && button(h, '登记新包', () => switchTab('output'), { className: 'iw-primary' }),
             verify && tab === 'output' && onOpenLiveVerification && button(h, '选择核验环境', () => onOpenLiveVerification({
               mode: 'fault_injection', runId: task.run_id, faultInjectionTaskId: task.id, taskBuildId: record.build_id,
               name: '核验 · ' + (task.name || task.id),
             }), { className: 'iw-primary' }))))
+    }
+
+    function EmptyPipelineSettings({ React, cwd, dataRoot, visible, reload }) {
+      const h = React.createElement
+      const [show, toggle] = React.useState(false)
+      const scope = { ...(cwd ? { cwd } : {}), ...(dataRoot ? { data_root: dataRoot } : {}) }
+      return h('div', { className: 'iw-desk' }, h('style', null, injectionStyle),
+        h('div', { className: 'iw-panel' }, show
+          ? h(IntranetBuild, { React, scope, visible, reload })
+          : button(h, '配置内网构建', () => toggle(true), { className: 'iw-primary' })))
     }
 
     function InjectionTabs(props) {
@@ -15379,11 +15634,11 @@ window.__ModuleLoader__.load({
         h('div', { role: 'tabpanel', id, 'aria-labelledby': id + tab }, h(View, part)))
     }
 
-    return { InjectionTabs }
+    return { EmptyPipelineSettings, InjectionTabs }
     })()
 
     const __executionDesk = (() => {
-    const { InjectionTabs } = __injectionTabs
+    const { EmptyPipelineSettings, InjectionTabs } = __injectionTabs
     const { VerificationTabs } = __verificationTabs
     const { useDeskData } = __executionDeskData
     const { injectionProcess, liveProcess } = __verificationProcess
@@ -15640,7 +15895,8 @@ window.__ModuleLoader__.load({
             !trace && !warning && h('div', { className: 'ed-empty', role: 'status' },
               graphic(h, kind, 28),
               h('strong', null, data.loading ? '正在读取任务…' : kind === 'live' ? '暂无真机核验记录' : '暂无打桩任务'),
-              !data.loading && h('span', null, kind === 'live' ? '新建核验后，可在这里查看设备操作和命令回执。' : '新建打桩后，可在这里跟踪源码和补丁改动。'))))
+              !data.loading && h('span', null, kind === 'live' ? '新建核验后，可在这里查看设备操作和命令回执。' : '新建打桩后，可在这里跟踪源码和补丁改动。')),
+            !trace && !warning && !data.loading && kind === 'injection' && h(EmptyPipelineSettings, { React, cwd, dataRoot, visible, reload })))
       }
       return function ExecutionDesk(props) {
         return h(Desk, { ...props, key: JSON.stringify([props.cwd, props.dataRoot, props.initialKind,

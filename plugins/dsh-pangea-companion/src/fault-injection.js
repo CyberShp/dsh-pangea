@@ -1,3 +1,4 @@
+import { currentDelivery } from './build-automation.js'
 import { isRepositoryId } from './repositories/identity.js'
 import { checkResults, matchCounter } from './request-evidence.js'
 import { openSyncStore, prepareSync, publicationParents, verifyDelivery } from './fault-injection-sync.js'
@@ -3290,6 +3291,36 @@ export class FaultInjectionService {
         pipeline_url: previous.pipeline_url, name: previous.name,
         ...(mode === 'reuse' ? { reuse_task_id: taskId } : mode === 'reference' ? { reference_task_id: taskId, reference_error: previous.error || '' } : {}) } }, { requireReceipt: false })
   }
+  async registerPipelinePackage(dataRoot, build, item, job, artifact, used) {
+    const { run_id, task_id } = item
+    return this.exclusive(dataRoot, run_id, task_id, async () => {
+      const index = await this.taskBuildIndex(dataRoot)
+      const task = await this.read(dataRoot, run_id, task_id, { buildIndex: index })
+      if (!currentDelivery(task, build.id, item)) return false
+      const previous = task.build_metadata?.[build.id] || (task.build?.build_id === build.id ? task.build : null)
+      if (previous?.auto_request_id === job.request_id)
+        return previous.auto_job_id === job.job_id && previous.package_id === artifact.package_id &&
+          previous.package_sha256 === artifact.package_sha256
+      // Verification history and live sync use build_id. Replacing a registered
+      // package under that ID would reattribute earlier or pending verdicts.
+      if (used || previous?.package_id || previous?.package_sha256 ||
+          task.verification?.some(row => row.build?.build_id === build.id)) return false
+      const receipt = {
+        build_id: build.id, auto_job_id: job.job_id, auto_request_id: job.request_id,
+        package_id: artifact.package_id, package_sha256: artifact.package_sha256,
+        url: previous?.url || build.pipeline_url || '', notes: previous?.notes || '',
+        commits: build.repositories.map(repo => ({ repo_id: repo.repo_id, commit: repo.confirmed_tip || repo.commit })),
+      }
+      // Persist only the stored task, never the computed point state or activity.
+      const directory = await this.directory(dataRoot, run_id, task_id)
+      const record = JSON.parse(await readFile(path.join(directory, 'task.json'), 'utf8'))
+      if (record.id !== task_id || record.run_id !== run_id) throw serviceError('打桩任务身份不匹配')
+      record.build_metadata = { ...record.build_metadata, [build.id]: receipt }
+      record.build = receipt
+      await this.save(directory, record)
+      return true
+    })
+  }
   async recordVerification(dataRoot, runId, taskId, input, {
     sourceVerifyId, reviewedTrace, reviewedBinding, previouslySynced = false, retryConfirmedAt, syncOnly = false,
   } = {}) {
@@ -3337,7 +3368,9 @@ export class FaultInjectionService {
         package_id: String(package_id),
         package_sha256: String(package_sha256),
         notes: String(notes),
-        commits: structuredClone(commits),
+        commits: structuredClone(prevBuild?.auto_job_id && prevBuild.commits?.length ? prevBuild.commits : commits),
+        ...(prevBuild?.auto_job_id && package_id === prevBuild.package_id && package_sha256 === prevBuild.package_sha256
+          ? { auto_job_id: prevBuild.auto_job_id, auto_request_id: prevBuild.auto_request_id } : {}),
       }
       if (input.verification) {
         const value = input.verification

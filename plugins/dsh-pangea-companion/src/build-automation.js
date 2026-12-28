@@ -1,0 +1,346 @@
+// Credentials and executable paths belong to the host. The scheduler only sees
+// approved provider fingerprints, frozen manifests and normalized receipts.
+import { createHash, randomUUID } from 'node:crypto'
+import { lstat, mkdir, readdir, readFile, realpath } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { writeTaskStoreFile } from './task-store.js'
+import { buildSkillRequest, injectionPipeline } from './fault-injection-workbench.js'
+import { updateAdmission } from './update-admission.js'
+
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const validId = value => typeof value === 'string' && /^[A-Za-z0-9_.+-]{1,120}$/.test(value) &&
+  !/^(?:sk-|token|password|secret|bearer)/i.test(value)
+const active = state => ['submitting', 'queued', 'running'].includes(state)
+const terminal = state => !active(state) && state !== 'paused'
+const actions = ['start', 'status', 'artifacts', 'cancel']
+const fail = (message, statusCode = 409) => { throw Object.assign(new Error(message), { statusCode, pipeline: true }) }
+const changed = () => fail('构建设置或记录已变化，请刷新后再操作。')
+const mismatch = () => fail('流水线回执或实际构建版本不匹配，产物未登记。', 422)
+const stale = '出包记录已变化，已停止自动处理。'
+const pause = (job, message) => Object.assign(job, { state: 'paused', message })
+const validHash = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
+const bindingKey = binding => binding && digest([binding.provider_id, binding.tools])
+const stamp = () => new Date().toISOString()
+
+function selection(binding, providers) {
+  const provider = providers.find(p => p.id === binding?.provider_id)
+  if (!provider || !validHash(provider.id)) fail('服务不可用或已更改，请重新选择构建服务。')
+  if (binding.allow_agent && provider.modelInvocable === false) fail('所选 Skill 仅允许手动执行。')
+  const tools = {}
+  for (const action of actions) {
+    const name = binding.tools?.[action]
+    if (!name && action === 'cancel') continue
+    if (typeof name !== 'string' || !provider.tools.includes(name) ||
+        (provider.kind === 'skill' && name !== action) || Object.values(tools).includes(name))
+      fail('请为各项操作选择不同的可用工具。')
+    tools[action] = name
+  }
+  const { poll_seconds, timeout_minutes, allow_agent } = binding
+  if (!Number.isInteger(poll_seconds) || poll_seconds < 5 || poll_seconds > 3600 ||
+      !Number.isInteger(timeout_minutes) || timeout_minutes < 1 || timeout_minutes > 1440 ||
+      typeof allow_agent !== 'boolean') fail('轮询、超时或授权设置无效。')
+  return { provider_id: provider.id, kind: provider.kind, provider: provider.name, tools, poll_seconds, timeout_minutes, allow_agent }
+}
+
+function normalizedArtifacts(receipt, manifest) {
+  const rows = receipt.repositories
+  const expected = new Map(manifest.repositories.map(r => [r.repo_id, r]))
+  if (!Array.isArray(rows) || rows.length !== expected.size) mismatch()
+  for (const row of rows) {
+    const match = expected.get(row?.repo_id)
+    if (!match || match.commit !== row.commit || match.branch !== row.branch) mismatch()
+    expected.delete(row.repo_id)
+  }
+  if (!Array.isArray(receipt.artifacts) || !receipt.artifacts.length || receipt.artifacts.length > 64) mismatch()
+  const seen = new Set()
+  return receipt.artifacts.map(item => {
+    const { package_id, package_sha256, artifact_ref } = item || {}
+    if (!validId(package_id) || !validHash(package_sha256) || !validId(artifact_ref) || seen.has(package_id)) mismatch()
+    seen.add(package_id)
+    return { package_id, package_sha256, artifact_ref }
+  })
+}
+
+// Recheck the complete selection (including other Runs) immediately before
+// submission and again before publishing. No repository location is sent.
+function snapshot(build) {
+  const manifest = buildSkillRequest(build)
+  if (!manifest || manifest.repositories.length > 256 ||
+      manifest.repositories.some(r => !validId(r.repo_id) || r.branch.length > 512)) fail('请先确认所有仓库已推送，且出包清单符合构建协议。')
+  const members = build.items.map(({ run_id, task_id, result_sha256, active_point_ids }) =>
+    [run_id, task_id, result_sha256, active_point_ids])
+  return { manifest, fingerprint: digest([manifest, members]) }
+}
+
+export function currentDelivery(task, buildId, item) {
+  const points = task.point_state
+  return task.latest_pushed_build?.build_id === buildId &&
+    (!points?.build_id || points.build_id === buildId) &&
+    (!points?.revised || points.active_point_ids?.length > 0) &&
+    (!item.result_sha256 || item.result_sha256 === task.result_sha256)
+}
+
+async function readJson(file, fallback) {
+  let stat
+  try { stat = await lstat(file) } catch (e) { if (e.code === 'ENOENT') return fallback; throw e }
+  if (!stat.isFile() || stat.nlink !== 1) fail('构建存储路径无效。')
+  return JSON.parse(await readFile(file, 'utf8'))
+}
+
+export class BuildAutomation {
+  constructor(ctx, service, { home = process.env.DSH_HOME, root = process.env.PANGEA_DATA_ROOT } = {}) {
+    this.ctx = ctx
+    this.service = service
+    this.root = root && resolve(root)
+    // Keep authorization and recovery outside the workspace. An imported
+    // project cannot grant itself permission or plant a pending start request.
+    this.home = home && root && resolve(home)
+    this.dir = this.home && join(this.home, 'dsh-pangea-companion', 'builds-' + digest(this.root))
+    this.timers = new Map()
+    this.locks = new Map()
+    this.controller = new AbortController()
+  }
+  async scope(root) {
+    if (!this.dir || !root || resolve(root) !== this.root || await realpath(this.root) !== this.root)
+      fail('仅可在当前 Desktop 工作区使用自动构建。', 403)
+    const base = join(this.home, 'dsh-pangea-companion')
+    for (const dir of [this.home, base, this.dir]) {
+      if (dir !== this.home) await mkdir(dir, { recursive: true, mode: 0o700 })
+      if (await realpath(dir) !== dir) fail('构建存储目录无效。')
+    }
+  }
+  async config() {
+    if (!this.dir) return { revision: '0', binding: null }
+    return readJson(join(this.dir, 'binding.json'), { revision: '0', binding: null })
+  }
+  async guard() {
+    const { binding } = await this.config()
+    return binding ? [binding] : []
+  }
+  async providers() {
+    const rows = await this.ctx.serial('pangea/build-providers')
+    return Array.isArray(rows) ? rows : []
+  }
+  async serial(key, work) {
+    const previous = this.locks.get(key)
+    const pending = Promise.resolve(previous).catch(() => {}).then(() => {
+      if (this.controller.signal.aborted) fail('后台已停止。')
+      return work()
+    })
+    this.locks.set(key, pending)
+    try { return await pending } finally { if (this.locks.get(key) === pending) this.locks.delete(key) }
+  }
+  async bind(input) {
+    return this.serial('settings', async () => {
+      const old = await this.config()
+      if (old.revision !== input.revision) changed()
+      const binding = input.binding === null && input.action === 'pipeline-bind'
+        ? null : selection(input.binding, await this.providers())
+      if (input.action === 'pipeline-check') return { compatible: true }
+      const config = { binding, revision: randomUUID() }
+      await writeTaskStoreFile(join(this.dir, 'binding.json'), JSON.stringify(config))
+      this.ctx.emit('pangea/build-guard-changed', binding ? [binding] : [])
+      if (bindingKey(old.binding) !== bindingKey(binding)) {
+        // schedule replaces a timer. Iterate a snapshot, never the live Map.
+        for (const id of [...this.timers.keys()]) this.schedule(id, 0)
+      }
+      return config
+    })
+  }
+  file(id) { return join(this.dir, digest(id) + '.json') }
+  async history(id) {
+    const jobs = await readJson(this.file(id), [])
+    if (!Array.isArray(jobs) || jobs.some(j => j.build_id !== id || !validId(j.request_id))) fail('构建历史已损坏。')
+    return jobs
+  }
+  async persist(jobs) {
+    jobs[0].updated_at = stamp()
+    await writeTaskStoreFile(this.file(jobs[0].build_id), JSON.stringify(jobs))
+  }
+  describe(job, binding) {
+    const { fingerprint, binding_key, deadline, agent, pending_artifacts, ...publicFields } = job
+    return { ...publicFields, can_cancel: !!(!pending_artifacts && job.job_id && !terminal(job.state) &&
+      binding?.tools.cancel && bindingKey(binding) === binding_key) }
+  }
+  async validateTask(input) {
+    const { run_id, task_id, build_id } = input
+    if (![run_id,task_id,build_id].every(id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(id)))
+      fail('任务或出包标识无效。')
+    const build = await this.service.readBuild(this.root, build_id)
+    const task = await this.service.read(this.root, run_id, task_id)
+    injectionPipeline(task, build)
+    return build
+  }
+  async request(root, input, agent = false) {
+    try {
+      await this.scope(root)
+      const { view, action, build_id } = input
+      if (view === 'pipeline-config') return { ...await this.config(), providers: await this.providers() }
+      if (view === 'pipeline-jobs') {
+        await this.validateTask(input)
+        const { binding } = await this.config()
+        return { jobs: (await this.history(build_id)).map(job => this.describe(job, binding)) }
+      }
+      updateAdmission(this.ctx)?.assertOpen()
+      if (['pipeline-check','pipeline-bind'].includes(action)) return await this.bind(input)
+      if (!['pipeline-start','pipeline-refresh','pipeline-resume','pipeline-cancel'].includes(action)) fail('未知构建操作。')
+      await this.validateTask(input)
+      return await this.serial('job:' + build_id, () => this.advance(build_id, input, agent))
+    } catch (e) {
+      if (e.pipeline) throw e
+      fail('无法读取构建记录或服务，请检查当前工作区和服务状态。')
+    }
+  }
+  async invoke(job, action, input) {
+    updateAdmission(this.ctx)?.assertOpen()
+    const { binding } = await this.config()
+    if (!binding || bindingKey(binding) !== job.binding_key ||
+        (action === 'start' && job.agent && !binding.allow_agent)) changed()
+    const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(30000)])
+    const call = { provider_id: binding.provider_id, action, tool: binding.tools[action], input, signal, agent: Boolean(job.agent) }
+    const result = await this.ctx.serial('pangea/build-invoke', call)
+    signal.throwIfAborted()
+    if (!result) fail('构建服务暂不可用。')
+    if (result.build_id !== job.build_id || result.request_id !== job.request_id ||
+        !validId(result.job_id) || (job.job_id && result.job_id !== job.job_id)) mismatch()
+    return result
+  }
+  async checkCurrent(build) {
+    const index = await this.service.taskBuildIndex(this.root)
+    for (const item of build.items) {
+      const task = await this.service.read(this.root, item.run_id, item.task_id, { buildIndex: index })
+      if (!currentDelivery(task, build.id, item)) fail('出包清单包含已失效或已被替换的打桩任务。')
+    }
+  }
+  async step(jobs, cancel) {
+    const job = jobs[0]
+    const build = await this.service.readBuild(this.root, job.build_id)
+    const { manifest, fingerprint } = snapshot(build)
+    if (fingerprint !== job.fingerprint) return Object.assign(job, { state: 'mismatch', message: stale })
+    const { build_id, request_id, job_id } = job
+    if (job.pending_artifacts) return this.publish(job, build)
+    if (!job_id) {
+      await this.checkCurrent(build)
+      const result = await this.invoke(job, 'start', { ...manifest, request_id })
+      if (result.state !== 'queued') mismatch()
+      return Object.assign(job, { job_id: result.job_id, state: 'queued', progress: 0 })
+    }
+    const identity = { build_id, request_id, job_id }
+    const status = await this.invoke(job, cancel ? 'cancel' : 'status', identity)
+    if (!['queued','running','succeeded','failed','cancelled'].includes(status.state)) mismatch()
+    if (status.progress != null && (!Number.isFinite(status.progress) || status.progress < 0 || status.progress > 100)) mismatch()
+    job.progress = status.progress
+    if (status.state !== 'succeeded') {
+      job.state = status.state
+      if (cancel && active(job.state)) job.message = '已请求取消，等待平台确认。'
+      return
+    }
+    const receipt = await this.invoke(job, 'artifacts', identity)
+    const artifacts = normalizedArtifacts(receipt, manifest)
+    const current = await this.service.readBuild(this.root, build_id)
+    if (snapshot(current).fingerprint !== fingerprint || bindingKey((await this.config()).binding) !== job.binding_key) mismatch()
+    // A later response may reorder or replace packages. Freeze the validated
+    // receipt before writing the first of several independently locked tasks.
+    job.pending_artifacts = artifacts
+    job.state = 'running'
+    await this.persist(jobs)
+    await this.publish(job, current)
+  }
+  async publish(job, current) {
+    const artifacts = job.pending_artifacts
+    const live = await this.verifications?.listSummaries(this.root) ?? []
+    const used = live.some(row => row.fault_injection_build_id === current.id)
+    let written = 0
+    for (const item of current.items) {
+      if (bindingKey((await this.config()).binding) !== job.binding_key) changed()
+      if (await this.service.registerPipelinePackage(this.root, current, item, job, artifacts[0], used)) written++
+    }
+    delete job.pending_artifacts
+    job.artifacts = artifacts
+    job.registered = written === current.items.length
+    job.message = job.registered ? '已登记构建产物。' :
+      '已登记 ' + written + '/' + current.items.length + ' 个任务。已保留已有登记、核验记录或更新的版本。'
+    job.state = 'succeeded'
+    job.progress = 100
+  }
+  async advance(id, input, agent = false) {
+    const { binding, revision } = await this.config()
+    const jobs = await this.history(id)
+    let job = jobs[0]
+    if (!input && (!job || !active(job.state))) return
+    if (input?.action === 'pipeline-start') {
+      if (!binding || (agent && !binding.allow_agent)) fail('当前未授权自动构建。', 403)
+      if (!agent && input.revision !== revision) changed()
+      // A model retry can only look up the existing run. A new attempt
+      // requires the user's explicit selection of the previous receipt.
+      if (agent && job) return { job: this.describe(job, binding) }
+      if (!agent && input.request_id !== (job?.request_id || '')) changed()
+      if (job && !terminal(job.state)) fail('此出包已提交，请先查询或恢复原任务。')
+      selection(binding, await this.providers())
+      const build = await this.validateTask(input)
+      if (agent && build.items.some(i => i.run_id !== input.run_id)) fail('跨分析的合成出包需人工确认。', 403)
+      const { fingerprint } = snapshot(build)
+      await this.checkCurrent(build)
+      job = { build_id: id, request_id: randomUUID(), attempt: jobs.length + 1, agent,
+        provider: binding.provider, binding_key: bindingKey(binding), fingerprint,
+        state: 'submitting', created_at: stamp(), deadline: Date.now() + binding.timeout_minutes * 60000 }
+      jobs.unshift(job)
+      await this.persist(jobs)
+    } else if (input) {
+      if (!job || input.request_id !== job.request_id || terminal(job.state)) changed()
+      if (job.binding_key !== bindingKey(binding)) fail('请恢复原构建服务及工具绑定后再操作。')
+      if (input.action === 'pipeline-cancel') {
+        if (job.pending_artifacts || !job.job_id || !binding.tools.cancel) fail('当前服务无法取消该任务。')
+      } else if (input.action === 'pipeline-resume') {
+        if (job.state !== 'paused') changed()
+        job.deadline = Date.now() + binding.timeout_minutes * 60000
+      } else if (job.state === 'paused') fail('跟踪已暂停，请先恢复。')
+    }
+    clearTimeout(this.timers.get(id))
+    this.timers.delete(id)
+    delete job.message
+    const cancel = input?.action === 'pipeline-cancel'
+    if (!binding || job.binding_key !== bindingKey(binding)) pause(job, '原服务绑定已变化，恢复原绑定后可继续。')
+    else if (!cancel && Date.now() >= job.deadline) pause(job, '跟踪超时，远端可能仍在运行。恢复后继续查询同一请求。')
+    else {
+      try { await this.step(jobs, cancel) }
+      catch (e) {
+        if (this.controller.signal.aborted) return
+        if (e.pipeline && e.statusCode === 422 && job.job_id) Object.assign(job, { state: 'mismatch', message: e.message })
+        else pause(job, job.job_id ? '未获得有效回执。请核对服务并恢复跟踪。' : '尚未确认提交结果。恢复时将复用原请求编号。')
+      }
+    }
+    await this.persist(jobs)
+    if (active(job.state)) this.schedule(id, Math.min(binding.poll_seconds * 1000, job.deadline - Date.now()))
+    return { job: this.describe(job, binding) }
+  }
+  schedule(id, delay) {
+    if (this.controller.signal.aborted) return
+    clearTimeout(this.timers.get(id))
+    const timer = setTimeout(() => {
+      this.timers.delete(id)
+      this.serial('job:' + id, () => this.advance(id)).catch(() => {
+        this.ctx.logger?.warn?.('自动构建跟踪中断，检查本机存储后刷新。')
+      })
+    }, Math.max(0, delay))
+    timer.unref()
+    this.timers.set(id, timer)
+  }
+  async restore() {
+    if (!this.dir) return
+    await this.scope(this.root)
+    for (const file of await readdir(this.dir)) {
+      if (!/^[a-f0-9]{64}\.json$/.test(file)) continue
+      try {
+        const [job] = await readJson(join(this.dir, file), [])
+        if (job && active(job.state) && this.file(job.build_id) === join(this.dir, file)) this.schedule(job.build_id, 5000)
+      } catch { this.ctx.logger?.warn?.('已跳过损坏的流水线记录。') }
+    }
+  }
+  async stop() {
+    this.controller.abort()
+    for (const timer of this.timers.values()) clearTimeout(timer)
+    this.timers.clear()
+    await Promise.allSettled(this.locks.values())
+  }
+}

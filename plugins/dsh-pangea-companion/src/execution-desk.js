@@ -1,4 +1,4 @@
-import { InjectionTabs } from './injection-tabs.js'
+import { EmptyPipelineSettings, InjectionTabs } from './injection-tabs.js'
 import { VerificationTabs } from './verification-tabs.js'
 import { useDeskData } from './execution-desk-data.js'
 import { injectionProcess, liveProcess } from './verification-process.js'
@@ -256,7 +256,8 @@ export function createExecutionDesk(React) {
         !trace && !warning && h('div', { className: 'ed-empty', role: 'status' },
           graphic(h, kind, 28),
           h('strong', null, data.loading ? '正在读取任务…' : kind === 'live' ? '暂无真机核验记录' : '暂无打桩任务'),
-          !data.loading && h('span', null, kind === 'live' ? '新建核验后，可在这里查看设备操作和命令回执。' : '新建打桩后，可在这里跟踪源码和补丁改动。'))))
+          !data.loading && h('span', null, kind === 'live' ? '新建核验后，可在这里查看设备操作和命令回执。' : '新建打桩后，可在这里跟踪源码和补丁改动。')),
+        !trace && !warning && !data.loading && kind === 'injection' && h(EmptyPipelineSettings, { React, cwd, dataRoot, visible, reload })))
   }
   return function ExecutionDesk(props) {
     return h(Desk, { ...props, key: JSON.stringify([props.cwd, props.dataRoot, props.initialKind,

@@ -2,6 +2,7 @@ import { currentRollback } from './verification-activity.js'
 import { BuildLink, injectionRequest, useInjectionRead } from './fault-injection-view.js'
 import { deskIcon } from './verification-workspace-ui.js'
 import { InjectionPoints, InjectionVersions } from './injection-versions.js'
+import { IntranetBuild } from './intranet-build-view.js'
 import { injectionStyle } from './injection-style.js'
 
 const pages = { scene: '执行现场', changes: '桩点变更', pipeline: '内网构建', version: '版本管理' }
@@ -223,6 +224,10 @@ function Pipeline(props) {
   const { task, build, fault } = trace
   const [tab, set] = React.useState('manifest')
   const snapshot = useDetail(props, 'pipeline')
+  const switchTab = next => {
+    if (next === 'output') snapshot.retry()
+    set(next)
+  }
   const record = snapshot.data
   const titles = { manifest: '提交清单', run: '流水线', output: '构建产物' }
   const repos = record?.repositories || []
@@ -236,7 +241,7 @@ function Pipeline(props) {
     task.latest_pushed_build?.build_id === record.build_id && props.visible && !trace.running
   const verify = ready && !points?.requires_rebuild && (!eligible || eligible.length > 0)
   return h('div', { className: 'ed-grid' },
-    menu(h, '构建明细', Object.entries(titles), tab, set),
+    menu(h, '构建明细', Object.entries(titles), tab, switchTab),
     h('div', { className: 'iw-panel' }, h('h3', null, titles[tab]),
       snapshot.error && h('div', { role: 'alert' }, snapshot.error, button(h, '重新读取', snapshot.retry)),
       build && !record && !snapshot.error && h('p', null, '正在读取出包记录…'),
@@ -254,28 +259,44 @@ function Pipeline(props) {
           h('span', null, repo.repo_id, ' / ', repo.branch),
           h('code', { title: repo.commit || '' }, join(repo.commit?.slice(0, 10), repo.pushed ? '已推送' : '未确认推送')))),
         fault && fault.stage >= 2 && button(h, join('查看异常', fault.error), () => { setPin(fault); setTab('scene') }, { className: 'iw-caution' })),
-      tab === 'run' && h(React.Fragment, null, h('p', null, '内网构建 Skill 尚未接入，暂无自动编译回执。'),
+      (tab === 'run' || (tab === 'output' && record)) && h(IntranetBuild, {
+        key: JSON.stringify([props.scope, task.run_id, task.id, record?.build_id, tab]),
+        React, scope: props.scope, record, visible: props.visible, reload: props.reload, output: tab === 'output',
+        ready: ready && !withdrawn && !trace.running && !!record.skill?.request,
+        onRegistered: () => { snapshot.retry(); props.refresh() },
+      }),
+      tab === 'run' && h(React.Fragment, null,
         ready && links.map(([url, name]) => h(BuildLink, {key:url, React, url, label:'打开' + name})),
         ready && !links.length && h('small', null, '未配置流水线地址'),
-        ready && record.skill?.request && h('details', null, h('summary', null, '查看 Skill 输入'), h('pre', null, JSON.stringify(record.skill.request, null, 2)))),
+        ready && record.skill?.request && h('details', null, h('summary', null, '查看构建输入'), h('pre', null, JSON.stringify(record.skill.request, null, 2)))),
       tab === 'output' && register && h(RegisterPackage, {
         key: JSON.stringify([props.scope, task.run_id, task.id, record.build_id]),
         React, scope: props.scope, task, buildId: record.build_id, refresh: props.refresh, reload: snapshot.retry,
       }),
       record && tab === 'output' && !register && (record.package_id || record.package_sha256 ?
         h(React.Fragment, null,
-          h('p', null, '人工登记', record.package_id && ' · ' + record.package_id),
+          h('p', null, record.auto_job_id ? '已自动登记 · ' + record.auto_job_id : '人工登记', record.package_id && ' · ' + record.package_id),
           record.package_sha256 && h('details', null, h('summary', null, '包 SHA-256 · ' + record.package_sha256.slice(0, 12) + '…'),
             h('code', { style: { overflowWrap: 'anywhere' } }, record.package_sha256))) : h('p', null, '暂无该版本对应的产物记录。')),
       h('div', { className: 'iw-bottom' },
         onManage && button(h, '查看任务', () => onManage(task)),
         onOpenBuild && task.includable && !withdrawn && button(h, '合成出包', () => onOpenBuild({ run_id: task.run_id, task_id: task.id })),
         ready && tab === 'manifest' && button(h, '查看流水线', () => set('run'), { className: register ? '' : 'iw-primary' }),
-        register && tab !== 'output' && button(h, '登记新包', () => set('output'), { className: 'iw-primary' }),
+        register && tab !== 'output' && button(h, '登记新包', () => switchTab('output'), { className: 'iw-primary' }),
         verify && tab === 'output' && onOpenLiveVerification && button(h, '选择核验环境', () => onOpenLiveVerification({
           mode: 'fault_injection', runId: task.run_id, faultInjectionTaskId: task.id, taskBuildId: record.build_id,
           name: '核验 · ' + (task.name || task.id),
         }), { className: 'iw-primary' }))))
+}
+
+export function EmptyPipelineSettings({ React, cwd, dataRoot, visible, reload }) {
+  const h = React.createElement
+  const [show, toggle] = React.useState(false)
+  const scope = { ...(cwd ? { cwd } : {}), ...(dataRoot ? { data_root: dataRoot } : {}) }
+  return h('div', { className: 'iw-desk' }, h('style', null, injectionStyle),
+    h('div', { className: 'iw-panel' }, show
+      ? h(IntranetBuild, { React, scope, visible, reload })
+      : button(h, '配置内网构建', () => toggle(true), { className: 'iw-primary' })))
 }
 
 export function InjectionTabs(props) {
