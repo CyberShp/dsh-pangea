@@ -1,7 +1,7 @@
 import { socketKey } from './manual-wiring.js'
 import { physicalMac } from './switch-discovery.js'
-import { displayPortLink } from './dorado-editor.js'
-import { observedLink, pendingArrayPorts, validNicMapping } from './dorado-discovery.js'
+import { portState } from './dorado-editor.js'
+import { pendingArrayPorts, stateLink, validNicMapping } from './dorado-discovery.js'
 
 // Clipboard output is a projection, not a scrubbed copy. In particular, names,
 // IDs, evidence, skip reasons and event messages can all contain remote text.
@@ -106,7 +106,7 @@ export function probeDiagnostics({
     const scan = device.hostDiscovery || device.discovery || device.switchDiscovery
     // Unplaced sockets have no wire ID. Give them a report ID only.
     const pending = pendingArrayPorts(device).map(observed => ({
-      observed: { ...observed, collectedAt: scan.collectedAt }, link: observedLink(observed.linkStatus),
+      observed: { ...observed, collectedAt: scan.collectedAt },
     }))
     const ports = [...device.ports, ...pending].map((p, i) => {
       const key = p.id && socketKey({ deviceId: device.id, portId: p.id })
@@ -115,12 +115,12 @@ export function probeDiagnostics({
       const decision = key ? byPort.get(key) : { reasonCode: 'pending', canSend: false, canListen: false }
       const obs = p.hostObserved || p.observed || p.switchObserved
       const current = !!scan?.collectedAt && !scan.failedAt && obs?.collectedAt === scan.collectedAt
-      const link = scan?.failedAt ? 'unknown' : displayPortLink(device, p)
+      const state = portState(device, p)
       const lldp = obs?.lldpNeighbor ? [obs.lldpNeighbor] : obs?.neighbors || []
       const learned = (p.switchObserved?.macs || []).map(mac).filter(Boolean)
       const controller = /^([A-D])\d+-\d+$/.exec(p.observed?.slotPort)?.[1]
       return {
-        id: alias, controller, current, link: ['up', 'down'].includes(link) ? link : 'unknown',
+        id: alias, controller, current, state, link: stateLink(state),
         nic: !!(p.observed?.nic || p.hostObserved?.name), bond: !!obs?.bond,
         ...(validNicMapping(obs?.nicMapping, obs?.nic) && { nicMapping: obs.nicMapping }),
         mac: mac(obs?.mac), manualMac: mac(p.peerMac), currentMac: mac(obs?.currentMac),
@@ -134,6 +134,7 @@ export function probeDiagnostics({
     })
     return {
       id, kind, scan: scan?.failedAt ? 'failed' : scan?.collectedAt ? 'collected' : 'missing',
+      ...(scan?.portCoverageIncomplete && { portCoverageIncomplete: true }),
       ...(kind === 'array' ? { controllers: controllers(scan, ports), connections: scan?.profiles?.length || 0 }
         : { bound: !!scan?.profile }),
       ports,

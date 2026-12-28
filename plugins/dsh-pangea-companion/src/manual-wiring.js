@@ -1,4 +1,4 @@
-import { observedLink, pendingArrayPorts } from './dorado-discovery.js'
+import { observedState, pendingArrayPorts, portStateText } from './dorado-discovery.js'
 
 // Ports are stable identities, independent of both their labels and Link readings.
 export const socketKey = endpoint => endpoint.deviceId + '/' + endpoint.portId
@@ -124,8 +124,8 @@ export function jackRows(device) {
 // Pending H/L positions have observations but no stable socket to wire yet.
 export function pendingPortLabels(device) {
   return pendingArrayPorts(device).map(port => {
-    const link = device.discovery.failedAt ? 'unknown' : observedLink(port.linkStatus)
-    return port.slotPort + ' ' + (link === 'unknown' ? '未知' : link.toUpperCase())
+    const state = device.discovery.failedAt ? 'unknown' : observedState(port.linkStatus)
+    return port.slotPort + ' ' + portStateText(state)
   })
 }
 

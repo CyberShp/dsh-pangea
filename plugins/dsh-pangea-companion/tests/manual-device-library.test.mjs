@@ -52,7 +52,7 @@ test('阵列列表统计已定位及待定位端口，跨控和历史网卡名�
   const ui = await mount(t, { devices: [device] })
   if (!ui) return
   const readout = () => ui.find('.md-readout').textContent
-  assert.match(readout(), /7 个端口 · UP 2 · DOWN 4 · 未知 1/)
+  assert.match(readout(), /7 个端口 · UP 2 · DOWN 4 · 本次未采到 1 · 未知 0/)
   assert.match(readout(), /登录控 A.*1 处待定位.*在线且有网卡名 1 口.*1 个历史端口未确认/)
   assert.equal(ui.find('time').getAttribute('datetime'), collectedAt)
   await ui.render({ devices: [{ ...device, discovery: { ...device.discovery, failedAt } }] })

@@ -11,7 +11,7 @@ import { socketKey } from '../manual-wiring.js'
 import { findTopologyPeers } from '../switch-peers.js'
 import { sendCommand } from './link-frame.js'
 import { livePortAccess, managementCommand, probePolicy } from './direct-probe-policy.js'
-import { isEmptyPort, pendingArrayPorts } from '../dorado-discovery.js'
+import { observedState, pendingArrayPorts } from '../dorado-discovery.js'
 import { readSwitchEvidence, evaluateSwitchEvidence } from './mixed-switch.js'
 export { sendCommand, probePolicy }
 
@@ -62,21 +62,22 @@ async function openSession(ctx, alias, host, label) {
 // unknown or stale port is not counted as up, but prevents a conclusive match.
 function receiverScope(arrays) {
   let expected = 0, unknown = false
+  function count(row) {
+    const state = observedState(row.linkStatus)
+    if (state === 'up') expected++
+    if (state === 'unknown') unknown = true
+  }
   for (const d of arrays) {
     const scan = d.discovery
-    if (!scan?.collectedAt || scan.failedAt || !d.ports.length ||
+    if (!scan?.collectedAt || scan.failedAt || scan.portCoverageIncomplete || !d.ports.length ||
         scan.profiles?.some(p => !p.controller) || d.connectionIds?.some(id => !scan.profiles?.some(p => p.id === id && p.controller))) {
       unknown = true
     }
     for (const port of d.ports) {
       if (scan?.failedAt || !scan?.collectedAt || port.observed?.collectedAt !== scan.collectedAt) unknown = true
-      else if (port.observed.linkStatus === 'LINK_UP') expected++
-      else if (port.observed.linkStatus !== 'LINK_DOWN' && !isEmptyPort(port.observed.linkStatus)) unknown = true
+      else count(port.observed)
     }
-    for (const p of pendingArrayPorts(d)) {
-      if (p.linkStatus === 'LINK_UP') expected++
-      else if (p.linkStatus !== 'LINK_DOWN' && !isEmptyPort(p.linkStatus)) unknown = true
-    }
+    for (const p of pendingArrayPorts(d)) count(p)
   }
   return { expected, unknown }
 }
@@ -109,6 +110,7 @@ async function receivers(ctx, arrays, owner) {
       try {
         if (parseController(slotInfo) !== ctrl) throw changed()
         inventory = parsePorts(current)
+        if (inventory.incomplete) ctx.scope.unknown = true
       } catch { throw changed() }
       const { nics, masters, vrfs, physical } = arrayNicInventory(ctrl, inventory, await exec(arrayNicsCommand))
       const mgmt_ips = [...(env.array.protected?.mgmt_ips || []), ...scan.profiles.map(p => p.ip)]
@@ -137,13 +139,22 @@ async function receivers(ctx, arrays, owner) {
         }
         targets.push({ b: { deviceId: d.id, portId: id }, nic: observed.nic, portIndex })
       }
-      // A currently online socket missing from the preceding scan also
-      // limits what can be inferred from the remaining receivers.
-      for (const p of inventory) {
-        if (p.controller === ctrl && p.link === 'up' &&
-            !d.ports.some(item => item.observed?.slotPort === p.slotPort && item.observed?.collectedAt === scan.collectedAt &&
-              item.observed.linkStatus === 'LINK_UP')) ctx.scope.unknown = true
+      // An omitted or unreadable socket may have come up since collection.
+      // Compare only the owner's rows, including unplaced matrix sockets.
+      const before = new Map()
+      for (const { observed } of d.ports) {
+        if (observed?.collectedAt === scan.collectedAt && observed.slotPort[0] === ctrl) {
+          before.set(observed.slotPort, observedState(observed.linkStatus))
+        }
       }
+      for (const p of pendingArrayPorts(d)) if (p.slotPort[0] === ctrl) before.set(p.slotPort, observedState(p.linkStatus))
+      for (const p of inventory) {
+        if (p.controller !== ctrl) continue
+        const state = observedState(p.linkStatus)
+        if (state === 'unknown' || (state === 'up' && before.get(p.slotPort) !== 'up')) ctx.scope.unknown = true
+        before.delete(p.slotPort)
+      }
+      if (before.size) ctx.scope.unknown = true
       ctx.progress?.('prepare', controller + ' · 已核对 ' + targets.length + ' 个在线物理口')
       if (targets.length) groups.push({ client, exec, label, controller, details, targets, cmd: counterCommand(targets.map(p => p.nic)) })
     }

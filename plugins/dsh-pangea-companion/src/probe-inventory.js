@@ -1,5 +1,5 @@
-import { displayPortLink, portStatusText } from './dorado-editor.js'
-import { arrayDisplayDevice, arrayMappingText, isEmptyPort, observedLink, pendingArrayPorts } from './dorado-discovery.js'
+import { portState } from './dorado-editor.js'
+import { arrayDisplayDevice, arrayMappingText, observedState, pendingArrayPorts, portStateText, stateLink } from './dorado-discovery.js'
 import { socketKey, wireIndex, wireNumber } from './manual-wiring.js'
 import { endpointLabel, slotNames } from './manual-slots.js'
 
@@ -28,16 +28,17 @@ export function probeInventory(devices, rows, links = [], mixed = false, probePo
       const policy = probePolicy?.[key]
       const row = byPort.get(key)
       const obs = p.hostObserved || p.observed || p.switchObserved
-      const link = scan?.failedAt ? 'unknown' : displayPortLink(d, p)
+      const state = portState(d, p)
+      const link = stateLink(state)
       const number = registered.get(key)
-      const item = { a, key, device: d, status: portStatusText(d, p, link), label: endpointLabel(p, slots.get(p.id)), link, number, row,
+      const item = { a, key, device: d, status: portStateText(state), label: endpointLabel(p, slots.get(p.id)), link, number, row,
         slotPort: p.observed?.slotPort, preselected: policy?.preselected === true && policy.allowed === true }
       const add = (reasonCode, reason) => decisions.push({ ...item, reasonCode, reason,
         canSend: reasonCode === 'send', canListen: reasonCode === 'listen' })
       if (scan?.failedAt) add('failed', '采集失败，需重新采集')
       else if (!obs || !scan?.collectedAt) add('manual', '暂无采集数据，仅可手动接线')
-      else if (obs.collectedAt !== scan.collectedAt) add('stale', '本次未采到，保留历史位置')
-      else if (isEmptyPort(p.observed?.linkStatus)) add('empty', number === undefined ? '未登记' : '已登记接线，请检查空口')
+      else if (state === 'stale') add('stale', '本次未采到，保留历史位置')
+      else if (state === 'empty') add('empty', number === undefined ? '未登记' : '已登记接线，请检查空口')
       else if (link === 'down') add('down', number === undefined ? '未登记接线' : '已登记接线，链路未建立')
       else if (link !== 'up') add('unknown', '链路状态未确认')
       else if (d.kind === 'switch') add('switch', '用于核对邻居和动态 MAC')
@@ -51,7 +52,6 @@ export function probeInventory(devices, rows, links = [], mixed = false, probePo
           add('controller', (ctrl || '所属') + ' 控未绑定本控连接，请重新采集')
         }
         else if (!obs.nic) add('mapping', '未匹配网卡名 · ' + arrayMappingText(d, obs))
-        else if (obs.linkStatus !== 'LINK_UP') add('unknown', '本次链路未确认')
         else add('listen', obs.nic + ' · 可监听' + (obs.vrf ? ' · VRF ' + obs.vrf : ''))
       } else if (scan.system?.virtual || obs.kind === 'virtual') add('virtual', '虚拟接口无法探测物理接线')
       else if (obs.kind !== 'physical' || obs.parent || obs.vlan || obs.wwpn) add('logical', '非独立以太网物理口')
@@ -66,8 +66,9 @@ export function probeInventory(devices, rows, links = [], mixed = false, probePo
       else add('mac', row?.reason || '没有可用的主动探测记录')
     }
     for (const p of pendingArrayPorts(d)) {
+      const state = scan.failedAt ? 'unknown' : observedState(p.linkStatus)
       decisions.push({ device: d, label: p.slotPort, key: 'pending:' + d.id + '/' + p.slotPort,
-        link: scan.failedAt ? 'unknown' : observedLink(p.linkStatus),
+        link: stateLink(state), status: portStateText(state),
         reasonCode: 'pending', reason: '待定位，请核对卡件槽位', canSend: false, canListen: false })
     }
   }

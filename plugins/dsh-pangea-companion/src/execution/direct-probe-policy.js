@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { isIP } from 'node:net'
 import { inspectNetMaster, normalizeSnapIp } from './array-nics.js'
 import { physicalMac } from '../switch-discovery.js'
+import { observedState } from '../dorado-discovery.js'
 
 const validName = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$/
 const deny = (reasonCode, reason) => ({ allowed: false, preselected: false, reasonCode, reason })
@@ -60,9 +61,10 @@ function inspect(device, port, row, scan, profile, env) {
   if (!scan?.collectedAt || !row) return deny('manual', '缺少物理口采集信息')
   if (row.collectedAt !== scan.collectedAt) return deny('stale', '本轮未采到该口')
   const host = device.kind === 'host'
-  if (port.link !== 'up' || (host ? row.link !== 'up' : row.linkStatus !== 'LINK_UP')) {
-    return port.link === 'down' ? deny('down', '物理口 Link Down') : deny('unknown', '物理口状态未确认')
-  }
+  const state = host ? row.link : observedState(row.linkStatus)
+  if (state === 'empty') return deny('empty', '阵列显示空口')
+  if (state === 'down' || port.link === 'down') return deny('down', '物理口 Link Down')
+  if (state !== 'up' || port.link !== 'up') return deny('unknown', '物理口状态未确认')
   if (host && (scan.system?.virtual || row.kind !== 'physical' || row.wwpn || row.parent || row.vlan)) {
     return deny('logical', '仅独立以太网物理口可发送标记')
   }

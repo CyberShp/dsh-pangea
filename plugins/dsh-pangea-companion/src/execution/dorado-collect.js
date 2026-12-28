@@ -1,4 +1,5 @@
 import { endpointAlias } from './environment.js'
+import { inactivePort } from '../dorado-discovery.js'
 import { parseBoards, parseController, parsePorts } from './dorado-output.js'
 import { arrayNicsCommand, arrayNicInventory } from './array-nics.js'
 import { lacpCommand, parseLacp } from './lacp.js'
@@ -81,7 +82,8 @@ async function collectOne(env, ssh, signal, progress, ordinal) {
     source = controller + ' 控'
     const boards = await read('anytest intfboardallinfo', parseBoards, 15000)
     if (boards) progress?.('collect', source + ' · 识别 ' + boards.length + ' 张卡件')
-    const ports = await read('anytest sysshowport', parsePorts, 15000)
+    const rejectedSlots = new Set()
+    const ports = await read('anytest sysshowport', text => parsePorts(text, { rejectedSlots }), 15000)
     if (ports) progress?.('collect', source + ' · 读取 ' + ports.length + ' 条端口记录')
     let sharedMacs = []
     if (ports?.some(p => p.controller === controller && !p.positionOnly)) {
@@ -110,7 +112,7 @@ async function collectOne(env, ssh, signal, progress, ordinal) {
     }
     // Keep unverified and remote Name values out of the collection response.
     for (const p of ports || []) delete p.nicCandidate
-    return { controller, profileId: env.id, boards, ports, warnings, sharedMacs }
+    return { controller, profileId: env.id, boards, ports, warnings, sharedMacs, rejectedSlots }
   } catch {
     if (!signal?.aborted) progress?.('collect', source + ' · SSH 会话失败')
     return { warnings: [label + '无法建立 SSH 连接，请在设备管理中测试阵列连接。'] }
@@ -141,6 +143,7 @@ export async function collectDorado({ profiles, environments, ssh, liveVerificat
   const warnings = results.flatMap(row => row.warnings)
   const reports = []
   const excludedMacs = new Set()
+  const rejected = new Set()
   const controllers = new Set(results.map(row => row.controller).filter(Boolean))
   for (const controller of controllers) {
     const matches = results.filter(row => row.controller === controller)
@@ -148,11 +151,23 @@ export async function collectDorado({ profiles, environments, ssh, liveVerificat
       warnings.push('多个连接均指向 ' + controller + ' 控，已跳过该控，请检查管理地址。')
       continue
     }
-    const { profileId, boards, ports, sharedMacs } = matches[0]
+    const { profileId, boards, ports, sharedMacs, rejectedSlots } = matches[0]
+    for (const slot of rejectedSlots) if (slot[0] === controller) rejected.add(slot)
     for (const mac of sharedMacs) excludedMacs.add(mac)
-    if (boards?.length || ports?.length) reports.push({ controller, profileId, boards, ports })
+    // Array metadata does not survive JSON serialization. Carry this veto
+    // alongside the rows through the API and the saved inventory.
+    if (boards?.length || ports?.length) reports.push({ controller, profileId, boards, ports,
+      ...((!ports || ports.incomplete) && { portCoverageIncomplete: true }) })
   }
   if (!reports.length) throw failure(warnings.join(' ') || '未采集到卡件或端口。', 502)
+  // Another controller's copy must not restore a locally disputed socket.
+  if (rejected.size) for (const report of reports) {
+    if (!report.ports?.some(p => rejected.has(p.slotPort))) continue
+    if (report.ports.some(p => rejected.has(p.slotPort) && !inactivePort(p.linkStatus))) {
+      report.portCoverageIncomplete = true
+    }
+    report.ports = report.ports.filter(p => !rejected.has(p.slotPort))
+  }
   // A remote controller may repeat a disputed address. Remove it from every
   // report so dropping one claim cannot make another look uniquely matched.
   const ports = reports.flatMap(report => report.ports || [])

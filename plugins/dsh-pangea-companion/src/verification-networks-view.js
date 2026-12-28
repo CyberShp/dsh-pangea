@@ -1,6 +1,6 @@
 import { resolveWiringPaths } from './verification-paths.js'
 import { createVerificationMap } from './verification-map.js'
-import { observedLink } from './dorado-discovery.js'
+import { observedLink, observedState } from './dorado-discovery.js'
 import { cableStatus, wireNumber, wireRecord } from './manual-wiring.js'
 
 // Shared by the case/batch panel and the direct-risk / fault-injection workspace.
@@ -129,6 +129,7 @@ function endpointLink(end) {
 }
 
 function linkText(end) {
+  if (!end.manual_link && observedState(end.link_status) === 'empty') return '采集 空口'
   const state = endpointLink(end)
   if (state === 'unknown') return 'Link 未知'
   return (end.manual_link ? '手动 ' : '采集 ') + (state === 'up' ? 'Up' : 'Down')

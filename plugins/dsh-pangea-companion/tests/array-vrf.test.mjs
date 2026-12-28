@@ -5,6 +5,8 @@ import { collectDorado } from '../src/execution/dorado-collect.js'
 import { probeDirect, probePolicy, sendCommand } from '../src/execution/direct-probe.js'
 import { livePortAccess, managementCommand } from '../src/execution/direct-probe-policy.js'
 import { topologySnapshot } from '../src/execution/manual-topology.js'
+import { WireHistory } from '../src/execution/wire-history.js'
+import { verificationNetworks } from '../src/execution/verification-networks.js'
 import { counterCommand } from '../src/execution/port-counters.js'
 import { doradoDevice } from '../src/dorado-catalog.js'
 import { mergeDorado } from '../src/dorado-discovery.js'
@@ -52,13 +54,14 @@ test('仅阵列可以监听 VRF 物理从口，管理路径、受保护地址、
   assert.equal(access('mgmt0', '', { test_resources: { data_nics: ['eth9'] } })(row).allowed, false)
 })
 
-async function lab(withMac) {
+async function lab(withMac, scanRows = '', checkRows = scanRows) {
   const profiles = [{ id: 'array1', ip }]
   const records = [{ id: 'array1', array: { ip, username: 'test', port: 22 } },
     { id: 'host1', host: { ip: '192.0.2.10', username: 'test', port: 22 } }]
   const hostNic = { name: 'enp4s0', kind: 'physical', link: 'up', ips: [], speedMbps: 25000,
     bdf: '0000:04:00.0', currentMac: '02:00:00:00:22:04', neighborMac: mac }
   const state = { master: netdev(vrf, 'vrf'), via: 'mgmt0', sent: [] }
+  let collecting = true
   const outputs = withMac ? table.replace('Link_Status', 'Link_Status MAC') + ' ' + mac : table
   let count = 10
   const ssh = {
@@ -69,7 +72,7 @@ async function lab(withMac) {
       const ok = stdout => ({ success: true, stdout })
       if (command === 'head -n 16 /proc/osp/bsp') return ok('Slot ID is 0')
       if (command === 'anytest intfboardallinfo') return ok('BoardID: 1\nModel: 4x25G RoCE')
-      if (command === 'anytest sysshowport') return ok(outputs)
+      if (command === 'anytest sysshowport') return ok(outputs + (collecting ? scanRows : checkRows))
       if (command.startsWith(arrayNicsCommand)) return ok(header + state.master)
       if (command === managementCommand) return ok(array ? route(state.via) :
         'PROBE_ROUTE 192.0.2.99 dev mgmt0\nPROBE_SSH 192.0.2.10\nPROBE_PHY enp4s0 ' + hostNic.currentMac + '\nPROBE_END')
@@ -88,7 +91,8 @@ async function lab(withMac) {
   const liveVerification = { acquireLocks: () => [], releaseLocks() {} }
   const result = await collectDorado({ profiles, environments, ssh, liveVerification })
   const draft = { ...doradoDevice('5000-v6-nvme'), id: 'd', name: 'Dorado', kind: 'array' }
-  const device = mergeDorado(draft, result, profiles).device
+  collecting = false
+  const device = mergeDorado(draft, JSON.parse(JSON.stringify(result)), profiles).device
   const saved = topologySnapshot({ revision: 1, devices: [device], networks: [] }).devices[0]
   const host = { kind: 'host', id: 'h', name: 'Linux', hostDiscovery: { collectedAt: result.collectedAt,
     profile: { id: 'host1', ip: records[1].host.ip } }, ports: [{ id: 'p', name: hostNic.name, link: 'up',
@@ -130,4 +134,38 @@ test('执行前 VRF 改名、切换成 Bond、上层类型未知或成为管理�
   state.via = vrf
   await assert.rejects(run, /没有已映射且可用/)
   assert.deepEqual(state.sent, [])
+})
+
+const disputed = '\n2 NIC A1-1 eth1 LINK_UP\n3 NIC A1-1 eth2 LINK_UP'
+for (const [when, repeat] of [['变成未知', '\n2 NIC A1-1 eth1 NEGOTIATING'], ['消失', '']]) {
+  test('复核时曾经明确离线的位置' + when + '，不能继续判为完整', async () => {
+    const { run, snapshot } = await lab(false, '\n2 NIC A1-1 eth1 LINK_DOWN', repeat)
+    const result = await run()
+    const [row] = findDirectPeers(snapshot.devices, [], result.measurements)
+    assert.deepEqual([result.coverage.complete, row.status, row.incomplete], [false, 'candidate', true])
+  })
+}
+
+for (const [when, initial, repeat] of [['采集', disputed, ''], ['复核', '', disputed], ['两次', disputed, disputed]]) {
+  test(when + '发现在线位置冲突时，唯一可见命中不能升级为已识别接线', async () => {
+    const { run, snapshot, records } = await lab(false, initial, repeat)
+    const result = await run()
+    const [row] = findDirectPeers(snapshot.devices, [], result.measurements)
+    assert.deepEqual([result.coverage.complete, row.status, row.incomplete], [false, 'candidate', true])
+    assert.equal(result.coverage.listening, 1)
+    const history = new WireHistory()
+    const deviceIds = ['h', 'd']
+    history.record({ action: 'probe_direct', revision: snapshot.revision, deviceIds }, result)
+    const plan = { id: 'n', name: '直连', deviceIds, links: [{ a: row.a, b: row.b }] }
+    const projected = history.project({ ...snapshot, networks: [plan] }, snapshot)
+    const [choice] = verificationNetworks(projected, records)
+    assert.equal(choice.links[0].evidence.strength, 'candidate')
+  })
+}
+
+test('明确空口、DOWN 和仅按型号补出的插口不会让完整监听降级', async () => {
+  const { run, snapshot } = await lab(false, '\n- NIC A1-1 - EMPTY\n- NIC A1-2 - LINK_DOWN')
+  const result = await run()
+  assert.deepEqual(result.coverage, { expected: 1, listening: 1, complete: true })
+  assert.equal(findDirectPeers(snapshot.devices, [], result.measurements)[0].status, 'matched')
 })

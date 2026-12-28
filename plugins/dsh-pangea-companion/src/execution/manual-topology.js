@@ -4,7 +4,7 @@ import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/pro
 import path from 'node:path'
 import { processPresence } from '../acp-recovery.js'
 import { doradoProfile } from '../dorado-catalog.js'
-import { isEmptyPort, observedLink, slotIndex, validNicMapping } from '../dorado-discovery.js'
+import { inactivePort, observedLink, slotIndex, validNicMapping } from '../dorado-discovery.js'
 import { portIdentity } from '../manual-slots.js'
 import { normalizeLacp } from './lacp.js'
 import { normalizeHostFields } from './host-topology.js'
@@ -51,10 +51,12 @@ function scanTime(value) {
 
 function scannedCard(row) {
   if (!Number.isSafeInteger(row?.boardId) || row.boardId < 0) fail('采集卡件 BoardID 无效')
-  const { portCount } = row
+  const { portCount, portCountConflict } = row
+  if (portCountConflict !== undefined && typeof portCountConflict !== 'boolean') fail('卡件端口数量冲突标识无效')
   if (portCount !== undefined && (!Number.isInteger(portCount) || portCount < 1 || portCount > 256)) fail('卡件端口数无效')
   return {
-    boardId: row.boardId, ...(portCount && { portCount }), model: text(row.model, '采集卡件型号', 128, false),
+    boardId: row.boardId, ...(portCountConflict ? { portCountConflict: true } : portCount && { portCount }),
+    model: text(row.model, '采集卡件型号', 128, false),
     runningState: text(row.runningState, '卡件运行状态', 64, false),
     healthState: text(row.healthState, '卡件健康状态', 64, false),
   }
@@ -67,7 +69,7 @@ function scannedPort(row) {
   if (row.positionOnly === true) {
     const linkStatus = text(row.linkStatus, '端口链路状态', 64)
     if (row.portId || row.nic || row.mac || row.bond || row.vrf || row.lacp ||
-        (observedLink(linkStatus) !== 'down' && !isEmptyPort(linkStatus))) fail('未分配 PortId 的端口状态无效')
+        !inactivePort(linkStatus)) fail('未分配 PortId 的端口状态无效')
     return { slotPort, positionOnly: true, linkStatus }
   }
   const portId = text(row.portId, 'PortId', 96)
@@ -118,7 +120,9 @@ function discoveryFields(data) {
         new Set(ports.map(p => p.slotPort)).size !== ports.length) fail('待映射端口与槽位不匹配')
     return { source, ...(card && { card }), ports }
   })
-  return { collectedAt, controllers, profiles, unplaced, ...(data.failedAt && { failedAt: scanTime(data.failedAt) }) }
+  if (data.portCoverageIncomplete !== undefined && typeof data.portCoverageIncomplete !== 'boolean') fail('端口覆盖标识无效')
+  return { collectedAt, controllers, profiles, unplaced, ...(data.failedAt && { failedAt: scanTime(data.failedAt) }),
+    ...(data.portCoverageIncomplete && { portCoverageIncomplete: true }) }
 }
 
 // A physical source can only occupy one bay. H/L bays have no inferred

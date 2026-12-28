@@ -17,7 +17,7 @@ const host = {
 const array = {
   kind: 'array', id: 'a', name: '阵列 1', address: '192.0.2.20', discovery: { collectedAt: now },
   ports: [{ id: 'z', name: 'A.IOM0.P3', link: 'up',
-    observed: { mac: storage, slotPort: 'A0-3', portId: '0x0', collectedAt: now } }],
+    observed: { mac: storage, slotPort: 'A0-3', portId: '0x0', linkStatus: 'LINK_UP', collectedAt: now } }],
 }
 const via = (portId, systemName = '', extra = {}) => ({ neighbors: [{ portId, systemName, ...extra }] })
 const learned = (...macs) => ({ macs })
@@ -43,6 +43,14 @@ test('LLDP 用主机名和网口名、阵列槽位、唯一端口 MAC 定位实�
   assert.equal(run(via('A.IOM0.P3', '192.0.2.20')).status, 'matched')
   assert.equal(run(via('02AA.BBCC.0033')).status, 'matched')
   assert.equal(run(via('0x0', '阵列 1')).status, 'unresolved')
+})
+
+test('阵列本次状态缺失或无法识别时，即使缓存灯为 up，交换机 LLDP 也只能列为候选', () => {
+  for (const status of [undefined, '', 'NEGOTIATING', 'UP']) {
+    const d = structuredClone(array)
+    d.ports[0].observed.linkStatus = status
+    assert.equal(run(via(storage), [d]).status, 'candidate')
+  }
 })
 
 test('机箱 MAC 只能判设备，不以系统名、单个接口名、序号或相似名称推断物理口', () => {

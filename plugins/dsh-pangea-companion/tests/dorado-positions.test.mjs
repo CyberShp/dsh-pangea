@@ -5,6 +5,8 @@ import { arrayDisplayDevice, cardPortCount, mergeDorado, placeDoradoGroup } from
 import { createDoradoEditor, portStatusText, portObservationText } from '../src/dorado-editor.js'
 import { scanSummary } from '../src/dorado-discovery-view.js'
 import { probeInventory } from '../src/probe-inventory.js'
+import { pendingPortLabels } from '../src/manual-wiring.js'
+import { probeDiagnostics } from '../src/probe-diagnostics.js'
 import { parseBoards, parsePorts } from '../src/execution/dorado-output.js'
 import { arrayNicInventory } from '../src/execution/array-nics.js'
 import { topologySnapshot } from '../src/execution/manual-topology.js'
@@ -62,6 +64,19 @@ test('四口卡只有 P0 时仍展示全部位置，规格补位不改存档，�
   const cardOnly = saved(scan(base(), ''))
   assert.equal(cardOnly.ports.length, 0)
   assert.deepEqual(arrayDisplayDevice(cardOnly).ports.map(p => p.name), names)
+})
+
+test('待定位的矩阵空口在清单和接线面板中一致，失败后不显示旧空口', () => {
+  const d = { ...base(), discovery: { collectedAt: '2026-12-28T02:00:00.000Z',
+    unplaced: [{ source: 'A1', ports: [{ slotPort: 'A1-0', linkStatus: 'EMPTY_PORT' }] }] } }
+  for (const [failed, expected] of [[false, '空口'], [true, '未知']]) {
+    if (failed) d.discovery.failedAt = '2026-12-28T02:01:00.000Z'
+    assert.deepEqual(pendingPortLabels(d), ['A1-0 ' + expected])
+    const [item] = probeInventory([d], [])
+    assert.deepEqual([item.status, item.link, item.canListen], [expected, 'unknown', false])
+    const [pending] = JSON.parse(probeDiagnostics({ devices: [d] })).devices[0].ports
+    assert.deepEqual([pending.state, pending.link], [failed ? 'unknown' : 'empty', 'unknown'])
+  }
 })
 
 test('明确空口、DOWN、未采集分开显示，缺失 PortId 的离线位置不能补造 MAC 或进入监听', () => {

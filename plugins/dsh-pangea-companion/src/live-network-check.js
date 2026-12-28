@@ -1,3 +1,5 @@
+import { observedLink } from './dorado-discovery.js'
+
 // The saved diagram identifies the ports to compare. Its lights and addresses
 // are never used as evidence for the start or end of a verification.
 export function networkScope(network, hints = {}) {
@@ -62,8 +64,8 @@ function observe(target, port, snapshot, dorado, resolve) {
   let link
   if (dorado && letter) {
     // Array running state is not a substitute for a measured Link.
-    const state = snapshot.dorado_links?.[letter + address.slot + '-' + address.port]?.toUpperCase()
-    if (state === 'LINK_UP' || state === 'LINK_DOWN') link = state.slice(5)
+    const state = observedLink(snapshot.dorado_links?.[letter + address.slot + '-' + address.port])
+    if (state !== 'unknown') link = state.toUpperCase()
   } else {
     const state = row?.state?.toUpperCase().replace(/^LINK_/, '')
     if (state === 'UP' || state === 'DOWN') link = state

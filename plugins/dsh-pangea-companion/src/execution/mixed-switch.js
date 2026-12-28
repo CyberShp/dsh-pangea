@@ -1,4 +1,5 @@
 import { mergeSwitch, physicalMac, switchPortKey } from '../switch-discovery.js'
+import { observedState } from '../dorado-discovery.js'
 import { collectSwitch } from './switch-collect.js'
 import { attachSwitchEvidence } from './switch-output.js'
 
@@ -204,7 +205,7 @@ export function evaluateSwitchEvidence(before, after, hostDevice, hostPort, arra
   const target = arrayPort?.observed
   if (!target?.collectedAt || !target.nic || arrayDevice?.kind !== 'array' ||
       target.collectedAt !== arrayDevice.discovery?.collectedAt ||
-      arrayDevice.discovery.failedAt || target.linkStatus !== 'LINK_UP' || arrayPort.link !== 'up') {
+      arrayDevice.discovery.failedAt || observedState(target.linkStatus) !== 'up' || arrayPort.link !== 'up') {
     return { missingTarget: true, reason: '缺少可核对的阵列物理端口，不能确认直连。' }
   }
   for (const snapshot of [before, after]) {

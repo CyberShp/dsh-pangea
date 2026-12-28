@@ -145,7 +145,7 @@ export function createTopologyStudio(React) {
         ...group, ports: group.ports.filter(port => {
           const x = position(port)
           return [x.label, port.observed?.slotPort, port.observed?.nic, x.link,
-            portStatusText(device, port, x.link), !index.has(socketKey(x.end)) && '未登记']
+            portStatusText(device, port), !index.has(socketKey(x.end)) && '未登记']
             .filter(Boolean).join(' ').toLowerCase().includes(search)
         }),
       })).filter(group => group.ports.length)
@@ -159,10 +159,10 @@ export function createTopologyStudio(React) {
         const seen = x === active?.actual
         const chosen = sameSocket(x.end, replacement)
         const disabled = editing && (port.displayOnly || i !== undefined || x.device === active.left.device)
-        const status = portStatusText(device, port, x.link)
+        const status = portStatusText(device, port)
         const hint = (i !== undefined ? '接线 #' + statuses[i].number : '未登记') + ' · ' + status
-        const short = port.name.replace(/^.*[./:]([Pp][0-9]+)$/, '$1')
-        return btn([h('span', { key: 0 }, led(x)), h('b', { key: 1 }, bank ? short : port.name),
+        const name = port.hostObserved?.name || (bank ? port.name.replace(/^.*[./:]([Pp][0-9]+)$/, '$1') : port.name)
+        return btn([h('span', { key: 0 }, led(x)), h('b', { key: 1 }, name),
           h('small', { key: 2 }, status), h('small', { key: 3 }, i !== undefined ? '#' + statuses[i].number : seen ? '识别' : '未登记')],
         () => {
           if (editing && port.displayOnly) return

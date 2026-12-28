@@ -1,8 +1,8 @@
 import { cableStatus, wireNumber } from './manual-wiring.js'
-import { displayPortLink } from './dorado-editor.js'
+import { arrayMappingText, observedState, portStateText } from './dorado-discovery.js'
+import { displayPortLink, portStatusText } from './dorado-editor.js'
 import { endpointLabel, slotNames } from './manual-slots.js'
 
-const light = { up: 'UP', down: 'DOWN', unknown: '未知' }
 const stamp = d => d.discovery?.failedAt || d.hostDiscovery?.failedAt || d.switchDiscovery?.failedAt ||
   d.discovery?.collectedAt || d.hostDiscovery?.collectedAt || d.switchDiscovery?.collectedAt
 
@@ -36,10 +36,18 @@ export function inventoryChanges(before, after) {
     const prev = old?.collectedAt === stamp(before) ? old : null
     const next = cur?.collectedAt === at ? cur : null
     if (!prev && !next) return
-    const state = row => row ? light[row.link] || row.linkStatus?.replace(/^LINK_/, '') || '未知' : '未采到'
+    const state = row => row ? portStateText(after.kind === 'array' ? observedState(row.linkStatus) : row.link) : '未采到'
     delta(item, '链路', state(prev), state(next))
     if (!prev || !next) return
     delta(item, 'PortId', prev.portId, next.portId)
+    if (after.kind === 'array') {
+      delta(item, 'VRF', prev.vrf || '未记录', next.vrf || '未记录')
+      delta(item, '网卡名', prev.nic || '未匹配', next.nic || '未匹配')
+      if (prev.nicMapping !== next.nicMapping) {
+        delta(item, '网卡映射', prev.nicMapping ? arrayMappingText(before, prev) : '未记录',
+          next.nicMapping ? arrayMappingText(after, next) : '未记录')
+      }
+    }
     if (prev.kind === 'physical' && next.kind === 'physical') {
       delta(item, '接口名', prev.name, next.name)
       delta(item, '卡件', prev.model, next.model)
@@ -85,7 +93,7 @@ export function wiringImage(name, devices, links) {
       const state = displayPortLink(d, p)
       const observed = p.observed || p.hostObserved || p.switchObserved
       const source = d.simulated ? '模拟' : observed || d.switchDiscovery ? observed?.collectedAt === stamp(d) && !d.switchDiscovery?.failedAt ? '采集' : '未采到' : '手动'
-      ends.set(d.id + '/' + p.id, { title: d.name, port: endpointLabel(p, slots.get(p.id)), state, source })
+      ends.set(d.id + '/' + p.id, { title: d.name, port: endpointLabel(p, slots.get(p.id)), state, source, label: portStatusText(d, p) })
     }
   }
   const parts = []
@@ -119,7 +127,7 @@ export function wiringImage(name, devices, links) {
       const x = index ? 724 : 50
       let ty = lines(data.title, x, top + 32, 312, 18, '#193b36', 600)
       ty = lines(data.port, x, ty, 312, 16, '#243b40')
-      ty = lines(data.source + ' · ' + light[data.state], x, ty, 312, 14,
+      ty = lines(data.source + ' · ' + data.label, x, ty, 312, 14,
         ({ up: '#157651', down: '#b52e2b', unknown: '#586d6b' })[data.state])
       bottom = Math.max(bottom, ty)
     }

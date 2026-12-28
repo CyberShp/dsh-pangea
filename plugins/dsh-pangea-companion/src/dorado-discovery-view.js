@@ -1,5 +1,5 @@
-import { arrayDisplayDevice, isEmptyPort, observedLink, pendingArrayPorts, placeDoradoGroup } from './dorado-discovery.js'
-import { arrayPortChip, displayPortLink } from './dorado-editor.js'
+import { arrayDisplayDevice, observedLink, pendingArrayPorts, placeDoradoGroup } from './dorado-discovery.js'
+import { arrayPortChip, portState } from './dorado-editor.js'
 
 export const discoveryCss = `
   .mt-devices .md-scan { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; overflow-wrap:anywhere; }
@@ -42,20 +42,21 @@ export function scanSummary(d, inventory = arrayInventory(d)) {
   if (stamp.failedAt) return '采集失败 · 端口状态未知 · ' + inventory.summary
   const cards = (d.slots || []).filter(s => s.observed?.collectedAt === stamp.collectedAt).length
   const ports = d.ports.filter(p => p.observed?.collectedAt === stamp.collectedAt)
-  const up = ports.filter(p => displayPortLink(d, p) === 'up').length
-  const down = ports.filter(p => displayPortLink(d, p) === 'down').length
-  const empty = ports.filter(p => isEmptyPort(p.observed.linkStatus)).length
+  const counts = { up: 0, down: 0, empty: 0, unknown: 0 }
+  for (const port of ports) counts[portState(d, port)]++
+  const { up, down, empty, unknown } = counts
   return inventory.login + ' · 已定位 ' + cards + ' 张卡、' + ports.length + ' 口 · ' +
-    up + ' 亮 / ' + down + ' 灭 / ' + (ports.length - up - down - empty) + ' 未知' +
+    up + ' 亮 / ' + down + ' 灭 / ' + unknown + ' 未知' +
     (empty ? ' / ' + empty + ' 空口' : '') +
     (inventory.unreported ? ' · 按规格另有 ' + inventory.unreported + ' 口未采集' : '') +
-    (stamp.unplaced?.length ? ' · ' + stamp.unplaced.length + ' 处待定位' : '')
+    (stamp.unplaced?.length ? ' · ' + stamp.unplaced.length + ' 处待定位' : '') +
+    (stamp.portCoverageIncomplete ? ' · 端口采集不完整，直连探测命中仅作候选' : '')
 }
 
 function scanResult(h, device) {
   const inventory = arrayInventory(device)
   const failed = device.discovery.failedAt
-  return h('div', { className: failed ? 'md-scan-warn' : 'md-scan-result', role: 'status' },
+  return h('div', { className: failed || device.discovery.portCoverageIncomplete ? 'md-scan-warn' : 'md-scan-result', role: 'status' },
     scanSummary(device, inventory),
     !failed && device.discovery.profiles?.length > 0 && h('div', null,
       device.discovery.profiles.map((p, i) => '连接 ' + (i + 1) + ' → ' + (p.controller ? p.controller + ' 控' : '登录控未确认')).join(' · ')),

@@ -333,3 +333,49 @@ test('中途取消后不启动新的 SSH 命令或连接', async () => {
   assert.ok(f.clients.every(c => c.closed && c.requests.length <= 1))
   assert.deepEqual(f.liveVerification.getLocks(), {})
 })
+
+test('本控同一位置给出两个 PortId 时，异控不能将被剔除的位置重新补回', async () => {
+  for (const good of ['', '1 A1-0 LINK_UP -\n']) {
+    const f = fixture(2, (i, step) => [bsp(i), board('25G'),
+      'PortId Slot-Port Link_Status MAC\n' + (i ? '2 A1-1 LINK_UP 02:00:00:00:01:02' :
+        good + '2 A1-1 LINK_UP -\n3 A1-1 LINK_UP -'), { success: false }][step])
+    const data = JSON.parse(JSON.stringify(await collectDorado(f)))
+    const { device } = mergeDorado({ ...doradoDevice('5000-v6-nvme'), kind: 'array', id: 'd', name: 'Dorado' },
+      data, f.profiles)
+    assert.deepEqual(device.ports.map(p => p.observed?.slotPort), good ? ['A1-0'] : [])
+    assert.equal(device.discovery.portCoverageIncomplete, true)
+  }
+})
+
+test('双控不同的未识别状态不能借用异控 MAC', async () => {
+  const f = fixture(2, (i, step) => [bsp(i), board('25G'),
+    'PortId Slot-Port Link_Status MAC\n1 A1-0 ' + (i ? 'FAULT 02:00:00:00:01:02' : 'NEGOTIATING -'),
+    { success: false }][step])
+  const { device } = mergeDorado({ ...doradoDevice('5000-v6-nvme'), kind: 'array', id: 'd', name: 'Dorado' },
+    JSON.parse(JSON.stringify(await collectDorado(f))), f.profiles)
+  assert.equal(device.ports[0].observed.mac, undefined)
+  assert.equal(device.ports[0].observed.linkStatus, 'NEGOTIATING')
+})
+
+test('双控端口身份矛盾时不借用异控 MAC 认线，身份相同才可补充', async () => {
+  const mac = '02:00:00:00:01:02'
+  for (const [remote, agrees] of [['2 A1-0 LINK_DOWN', false], ['1 A1-0 LINK_DOWN', false],
+    ['2 A1-0 LINK_UP', false], ['1 A1-0 LINK_UP', true]]) {
+    const f = fixture(2, (i, step) => [bsp(i), board('25G'),
+      'PortId Slot-Port Link_Status MAC\n' + (i ? remote + ' ' + mac : '1 A1-0 LINK_UP -'),
+      { success: false }][step])
+    const result = JSON.parse(JSON.stringify(await collectDorado(f)))
+    const { device, warnings } = mergeDorado({ ...doradoDevice('5000-v6-nvme'), kind: 'array', id: 'd', name: 'Dorado' },
+      result, f.profiles)
+    const { collectedAt } = result
+    const host = { id: 'h', name: 'Linux', kind: 'host', hostDiscovery: { collectedAt },
+      ports: [{ id: 'p', name: 'eth0', link: 'up', hostObserved: { name: 'eth0', kind: 'physical',
+        collectedAt, link: 'up', lldpNeighbor: { portId: mac } } }] }
+    const [row] = findDirectPeers([host, device])
+    const local = device.ports[0]
+    assert.equal(local.observed.portId, '1')
+    assert.equal(local.link, 'up')
+    if (!agrees) assert.match(warnings.join(''), /A1-0.*本控/)
+    assert.deepEqual([local.observed.mac, row.status], agrees ? [mac, 'matched'] : [undefined, 'unresolved'], remote)
+  }
+})

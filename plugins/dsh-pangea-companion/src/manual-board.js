@@ -2,9 +2,9 @@ import { deskIcon } from './verification-workspace-ui.js'
 import { socketKey, sameSocket, otherSocket, wireIndex, connectionError, boardRows, jackRows, pendingPortLabels, cableRoutes, cableStatus, cableStates, wireNumber } from './manual-wiring.js'
 import { endpointLabel, fullPortName, slotBanks, slotNames } from './manual-slots.js'
 import { doradoProfile } from './dorado-catalog.js'
-import { arrayDisplayDevice } from './dorado-discovery.js'
+import { arrayDisplayDevice, portStateText } from './dorado-discovery.js'
 import { doradoPanel } from './dorado-panel.js'
-import { cardObservation, displayPortLink, portObservationText } from './dorado-editor.js'
+import { cardObservation, displayPortLink, portObservationText, portState } from './dorado-editor.js'
 import { hostProfile, hasHostPanel, hostPanel } from './host-panel.js'
 
 const lights = { up: 'Link Up', down: 'Down', unknown: '未知' }
@@ -294,7 +294,7 @@ export function createManualBoard(React) {
       const valid = source && !connectionError(source, end, socketIndex)
       const active = sameSocket(located, end) || sameSocket(source, end) || (i !== undefined && i === focus)
       const tag = sameSocket(replacing, end) ? 'replace' : active ? 'selected' : valid ? 'valid' : source ? 'dim' : ''
-      const location = bayName ? device.name + ' · ' + fullPortName(port.name, bayName) : text(end)
+      const location = bayName ? device.name + ' · ' + fullPortName(port.hostObserved?.name || port.name, bayName) : text(end)
       const title = location + ' · ' + portObservationText(device, port) +
         (i === undefined ? suggested.has(key) ? ' · 待核对接线 → ' + text(suggested.get(key)) : ' · 未记录接线' : ' · 已接至 ' + text(otherSocket(links[i], end)) + ' · ' + wireNumber(i) + ' 号线 · ' + statuses[i].label)
       const peek = () => setHover(valid ? end : i ?? null)
@@ -414,7 +414,8 @@ export function createManualBoard(React) {
       return [wire.a, wire.b].map(end => {
         const ref = value(end)
         if (!ref) return '未知'
-        const state = lights[displayPortLink(ref.device, ref.port)]
+        const kind = portState(ref.device, ref.port)
+        const state = lights[kind] || portStateText(kind)
         if (ref.device.switchDiscovery) return detailed ? portObservationText(ref.device, ref.port) : state
         if (ref.port.observed || ref.port.hostObserved) return detailed ? state + ' · ' + portObservationText(ref.device, ref.port) : state
         return (ref.device.simulated ? '模拟 ' : '手动 ') + state

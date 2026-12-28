@@ -9,6 +9,7 @@ import { mergeHost } from '../src/host-discovery.js'
 import { inventoryChanges, copyNetwork, wiringImage } from '../src/network-review.js'
 import { ManualTopologyStore } from '../src/execution/manual-topology.js'
 import { verificationNetworks } from '../src/execution/verification-networks.js'
+import { verificationWiring } from '../src/verification-networks-view.js'
 
 const profiles = [{ id: 'b', ip: '192.0.2.2' }, { id: 'a', ip: '192.0.2.1' }]
 const array = { id: 'd', name: '阵列 & 机柜', address: '', kind: 'array', ...doradoDevice('5000-v6-nvme') }
@@ -40,6 +41,27 @@ test('接线图导出按两端状态绘制线色和线号，采集失效不会�
 })
 
 const plan = { id: 'plan', name: '测试', links: [wire], deviceIds: ['h', 'd'] }
+
+test('空口别名变化不会制造链路变更，保存重开、接线导出和核验选线保留空口与原线号', async t => {
+  const refresh = (d, collectedAt, status) => mergeDorado(d, { collectedAt,
+    reports: ['A', 'B'].map(ctrl => report(ctrl, '25G', status)) }, profiles).device
+  const old = refresh(device, later, 'EMPTY_PORT')
+  assert.equal(inventoryChanges(device, old).find(r => r.field === '链路').after, '空口')
+  const current = refresh(old, '2026-12-26T00:20:00.000Z', '空口')
+  assert.deepEqual(inventoryChanges(old, current), [])
+  const root = await mkdtemp(path.join(tmpdir(), 'wire-empty-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = path.join(root, 'wiring.json')
+  await new ManualTopologyStore(file).save({ revision: 0, devices: [host, current], networks: [plan] })
+  const saved = await new ManualTopologyStore(file).read()
+  assert.deepEqual(saved.networks[0].links, [wire])
+  const svg = wiringImage(plan.name, saved.devices, saved.networks[0].links)
+  assert.match(svg, /采集 · 空口/)
+  assert.match(svg, /01 号线 · 待确认/)
+  const [choice] = verificationNetworks(saved, profiles.map(p => ({ id: p.id, array: { ip: p.ip } })))
+  const h = (tag, props, ...children) => children.flat(Infinity).join(' ')
+  assert.match(verificationWiring(h, choice), /采集 空口/)
+})
 
 test('双控返回顺序与选择顺序不同，保存后仍可按实际登录控核验，接线备注随组网传递', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'inventory-'))

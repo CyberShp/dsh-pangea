@@ -254,13 +254,14 @@ export function createTopologyMap(React) {
           bundle.lines.map(({ index, left, right }) => {
             const item = left.bank === bank ? left : right
             const { key, link, port, device } = item
-            const label = caption(index, left.label + ' ↔ ' + right.label) + ' · 本端 ' + (lights[link] || lights.unknown)
+            const state = portStatusText(device, port)
+            const label = caption(index, left.label + ' ↔ ' + right.label) + ' · 本端 ' + (link === 'unknown' ? state : lights[link])
             return h('button', {
               key, type: 'button', className: 'tm-plug', 'data-tm-port': key, 'data-state': tone(index),
               'aria-label': label, title: label, disabled: busy, 'aria-pressed': index === active,
               ...events(index), onFocus: () => setHover(index), onBlur: () => setHover(-1),
             }, h('i', { className: 'tm-jack', 'data-link': link }),
-            h('b', null, socketName(item)), h('small', null, number(index) + ' · ' + portStatusText(device, port, link)))
+            h('b', null, socketName(item)), h('small', null, number(index) + ' · ' + state))
           }))))
     }
     function unit({ device, banks }) {
@@ -269,7 +270,7 @@ export function createTopologyMap(React) {
       function loosePorts(bank) {
         if (!bank.loose.length) return null
         return h('div', { className: 'tm-loose' }, bank.loose.map(({ key, port, link, label, missingPeer, slot }) => {
-          const status = portStatusText(device, port, link)
+          const status = portStatusText(device, port)
           const detail = missingPeer ? '对端缺失' : '未登记'
           const title = [label, status, detail].join(' · ')
           return h('button', {

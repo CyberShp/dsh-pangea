@@ -1,5 +1,6 @@
 import { socketKey } from './manual-wiring.js'
 import { physicalMac, switchPortKey } from './switch-discovery.js'
+import { observedState } from './dorado-discovery.js'
 
 const text = value => (value || '').trim().toLowerCase()
 const end = (device, port) => ({ deviceId: device.id, portId: port.id })
@@ -41,8 +42,9 @@ function inventory(devices) {
           (nic.kind && nic.kind !== 'physical') || nic.vlan)) continue
       if (array && (!device.discovery?.collectedAt || array.collectedAt !== device.discovery.collectedAt)) continue
       const permanent = physicalMac(nic?.permanentMac || array?.mac) || physicalMac(p.peerMac)
-      const peer = { device, port: p, b: end(device, p), permanent, bond: nic?.bond || array?.bond,
-        down: p.link === 'down' || nic?.link === 'down' || array?.linkStatus === 'LINK_DOWN' }
+      const arrayState = array && observedState(array.linkStatus)
+      const peer = { device, port: p, b: end(device, p), permanent, bond: nic?.bond || array?.bond, arrayState,
+        down: p.link === 'down' || nic?.link === 'down' || arrayState === 'down' }
       terminals.set(socketKey(peer.b), peer)
       add(addresses, permanent, peer)
       // Current addresses may be borrowed from a bond or changed at runtime.
@@ -59,6 +61,13 @@ function inventory(devices) {
 
 const unresolved = (reason, evidence) => ({ status: 'unresolved', reason, evidence })
 const conflict = (reason, evidence) => ({ status: 'conflict', reason, evidence })
+
+// Keep an explicitly empty socket in the index to surface stale neighbor
+// claims as conflicts, without treating unscanned manual ports as empty.
+function linkConflict(peer, evidence, switchDown = false) {
+  if (peer.arrayState === 'empty') return conflict('阵列显示空口，请重新采集两端状态', evidence)
+  if (peer.down || switchDown) return conflict('端口处于 Down，请重新采集两端状态', evidence)
+}
 
 // A chassis ID identifies the box, never the socket. Its MAC can be that of
 // a completely different adapter on the same machine.
@@ -340,7 +349,7 @@ function directPeers(devices, links, measurements, mixed) {
     if (sample?.cleanup && sample.cleanup !== 'verified' && capture) {
       result.reason = '清理未确认，未采用本轮结果'
     } else if (!sample?.reason && valid && target?.device.kind === 'array' && target.port.observed?.nic && !target.bond &&
-        !target.port.observed.lacp && target.port.observed.linkStatus === 'LINK_UP') {
+        !target.port.observed.lacp && target.arrayState === 'up') {
       Object.assign(result, { peer: target, status: mixed || result.incomplete ? 'candidate' : 'matched',
         evidence: mixed ? 'tcpdump · 广播 3 帧 · 最近桥 3 帧' : capture ? 'tcpdump · 收到 ' + sample.hits + ' 个标记帧' : '二层探测 · 7 + 13 帧',
         reason: result.incomplete ? '监听范围不完整，仅有一个可见命中，请补齐接收端后复测'
@@ -359,11 +368,13 @@ function directPeers(devices, links, measurements, mixed) {
       Object.assign(row, conflict('阵列口另有交换机证据，不能确认直连', row.evidence))
       continue
     }
-    if (peer.down) {
-      Object.assign(row, conflict('阵列端口处于 Down，请重新采集两端状态', row.evidence))
+    const inactive = linkConflict(peer, row.evidence)
+    if (inactive) {
+      Object.assign(row, inactive)
       continue
     }
-    if (row.status === 'matched' && ((!peer.port.observed && !physicalMac(peer.port.peerMac)) || peer.port.link !== 'up')) {
+    if (row.status === 'matched' && (peer.arrayState === 'unknown' ||
+        (!peer.port.observed && !physicalMac(peer.port.peerMac)) || peer.port.link !== 'up')) {
       row.status = 'candidate'
       row.reason = '阵列口状态未确认，请核对接线'
     }
@@ -398,11 +409,15 @@ export function findSwitchPeers(devices, links = [], received = cachedNeighbors(
       if (!peer) continue
       row.b = peer.b
       if (row.status === 'conflict') continue
-      if (peer.down || down) {
-        Object.assign(row, conflict('端口处于 Down，请重新采集两端状态', row.evidence))
+      const inactive = linkConflict(peer, row.evidence, down)
+      if (inactive) {
+        Object.assign(row, inactive)
         continue
       }
-      if (row.status === 'matched' && reading?.link !== 'up') {
+      if (row.status === 'matched' && peer.arrayState === 'unknown') {
+        row.status = 'candidate'
+        row.reason = '阵列口状态未确认，请核对接线'
+      } else if (row.status === 'matched' && reading?.link !== 'up') {
         row.status = 'candidate'
         row.reason = '交换机端口状态未知，请核对接线'
       }

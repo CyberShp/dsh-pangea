@@ -1,7 +1,7 @@
 import { switchPortText } from './switch-discovery.js'
 import { doradoCards, doradoDevice, doradoProfile, doradoSetCard } from './dorado-catalog.js'
 import { doradoPanel, doradoPanelCss } from './dorado-panel.js'
-import { arrayDisplayDevice, arrayMappingText, isEmptyPort, pendingArrayPorts } from './dorado-discovery.js'
+import { arrayDisplayDevice, arrayMappingText, observedState, pendingArrayPorts, portStateText, stateLink } from './dorado-discovery.js'
 
 // Upgrading old inventories is explicit. Keep names, IDs, and connections for
 // matching bays, including custom cards. Never move a card to a different bay.
@@ -28,24 +28,24 @@ function fresh(device, item) {
   return !device.discovery || Boolean(!device.discovery.failedAt && item.observed?.collectedAt && item.observed.collectedAt === device.discovery.collectedAt)
 }
 
+export function portState(device, port) {
+  if (port.displayOnly) return 'unreported'
+  const scan = device.discovery || device.hostDiscovery || device.switchDiscovery
+  if (scan?.failedAt) return 'unknown'
+  const row = port.observed || port.hostObserved || port.switchObserved
+  if (scan && !row && (device.discovery || device.switchDiscovery)) return 'unreported'
+  if (row && (!scan?.collectedAt || row.collectedAt !== scan.collectedAt)) return 'stale'
+  if (port.observed) return observedState(row.linkStatus)
+  return stateLink(row ? row.link : port.link)
+}
+
 export function displayPortLink(device, port) {
-  if (device.hostDiscovery?.failedAt) return 'unknown'
-  if (device.switchDiscovery) return !device.switchDiscovery.failedAt && port.switchObserved?.collectedAt === device.switchDiscovery.collectedAt
-    ? port.switchObserved.link : 'unknown'
-  if (port.hostObserved) return !device.hostDiscovery?.failedAt && device.hostDiscovery?.collectedAt === port.hostObserved.collectedAt ? port.hostObserved.link : 'unknown'
-  return fresh(device, port) ? port.link : 'unknown'
+  return stateLink(portState(device, port))
 }
 
 // Link, presence and a saved wire are independent facts.
-export function portStatusText(device, port, link = displayPortLink(device, port)) {
-  if (port.displayOnly) return '未采集'
-  if (device.kind === 'array' && device.discovery) {
-    if (device.discovery.failedAt) return '未知'
-    if (!port.observed) return '未采集'
-    if (!fresh(device, port)) return '本次未采到'
-    if (isEmptyPort(port.observed.linkStatus)) return '空口'
-  }
-  return link === 'up' ? 'UP' : link === 'down' ? 'DOWN' : '未知'
+export function portStatusText(device, port) {
+  return portStateText(portState(device, port))
 }
 
 export function portObservationText(device, port) {
@@ -83,7 +83,7 @@ export function arrayPortChip(h, device, port, wired = false) {
   if (!observation) return h('span', props, lamp, label, h('span', { className: 'md-muted' }, portObservationText(device, port)))
   const { slotPort, nic, mac, bond, collectedAt } = observation
   const current = fresh(device, port)
-  const state = portStatusText(device, port, link)
+  const state = portStatusText(device, port)
   const nicLabel = observation.positionOnly ? '' : current ? nic || '网卡名未匹配' : '本次未确认'
   return h('details', props,
     h('summary', null, lamp, [label, slotPort !== port.name && slotPort, state, nicLabel].filter(Boolean).join(' · ')),

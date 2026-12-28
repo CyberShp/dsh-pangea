@@ -213,7 +213,7 @@ export function arrayNicInventory(controller, ports, stdout) {
     const nic = direct ?? named ?? byMac
     const current = physical.get(nic)
     if (direct === null || (direct && named && direct !== named) ||
-        (named && mac && current && mac !== current && !masters.has(nic)) ||
+        ((direct || named) && mac && current && mac !== current && !masters.has(nic)) ||
         (byMac && byMac !== nic && !masters.has(nic) && !masters.has(byMac))) {
       // A conflicting claim cannot make another slot look like the sole owner.
       if (direct) owners.set(direct, null)
