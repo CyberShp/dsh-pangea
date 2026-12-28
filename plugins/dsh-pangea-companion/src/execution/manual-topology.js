@@ -68,9 +68,11 @@ function scannedPort(row) {
   const nicMapping = row.nicMapping
   if (nicMapping !== undefined && !validNicMapping(nicMapping, nic)) fail('网卡映射来源或原因无效')
   const bond = text(row.bond, '聚合接口', 15, false)
-  if ([nic, bond].some(s => s && !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(s))) fail('阵列接口名无效')
+  const vrf = text(row.vrf, 'VRF 接口', 15, false)
+  if (vrf && (!nic || bond || row.lacp)) fail('阵列 VRF 物理口归属冲突')
+  if ([nic, bond, vrf].some(s => s && !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(s))) fail('阵列接口名无效')
   const lacp = nic && bond && row.lacp?.bond === bond && normalizeLacp(row.lacp)
-  return { slotPort, portId, ...(nic && { nic }), ...(nicMapping && { nicMapping }), ...(bond && { bond }), ...(lacp && { lacp }),
+  return { slotPort, portId, ...(nic && { nic }), ...(nicMapping && { nicMapping }), ...(vrf && { vrf }), ...(bond && { bond }), ...(lacp && { lacp }),
     ...(physicalMac(row.mac) && { mac: physicalMac(row.mac) }), linkStatus: text(row.linkStatus, '端口链路状态', 64, false) }
 }
 

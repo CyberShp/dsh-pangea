@@ -10005,6 +10005,7 @@ window.__ModuleLoader__.load({
       conflict: '本控物理位置、PortId 或网卡信息冲突',
       missing: '系统物理网卡清单中没有对应接口',
       duplicate: '本控 MAC 不唯一',
+      master: '上层接口类型未确认或信息冲突，无法独立探测',
       bond: 'Bond 成员可能共享 MAC，不能仅按 MAC 映射',
       ambiguous: '多个物理口指向同一系统网卡',
       unknown: '原因未确认',
@@ -10071,7 +10072,7 @@ window.__ModuleLoader__.load({
         if (macs.size > 1) warnings.push(key + ' 在不同控制器的 MAC 不一致，跳过此端口的 MAC 匹配。')
         group(p.controller, p.boardId).ports.push({ portId: p.portId, slotPort: key, linkStatus: p.linkStatus,
           ...(local && validNicMapping(p.nicMapping, p.nic) && { nicMapping: p.nicMapping }),
-          ...(local && p.nic && { nic: p.nic, ...(p.bond && { bond: p.bond }), ...(p.lacp && { lacp: p.lacp }) }),
+          ...(local && p.nic && { nic: p.nic, ...(p.vrf && { vrf: p.vrf }), ...(p.bond && { bond: p.bond }), ...(p.lacp && { lacp: p.lacp }) }),
           ...(macs.size === 1 && { mac: [...macs][0] }) })
       }
       for (const group of groups.values()) group.ports.sort((a, b) => portIndex(a) - portIndex(b))
@@ -10262,7 +10263,7 @@ window.__ModuleLoader__.load({
         return current ? manual : '本次未知 · 原' + manual
       }
       return [current ? '采集' : '本次未知 · 旧记录', observation.slotPort,
-        'PortId ' + observation.portId, observation.nic, observation.bond, observation.lacp && 'LACP 端口 ' + observation.lacp.actorPort,
+        'PortId ' + observation.portId, observation.nic, observation.vrf && 'VRF ' + observation.vrf, observation.bond, observation.lacp && 'LACP 端口 ' + observation.lacp.actorPort,
         observation.linkStatus || 'Link 未知', current && !observation.nic && '网卡名未匹配',
         (observation.nic && current ? '映射来源 · ' : '') + arrayMappingText(device, observation)].filter(Boolean).join(' · ')
     }
@@ -10282,7 +10283,7 @@ window.__ModuleLoader__.load({
       return h('details', props,
         h('summary', null, lamp, [label, slotPort !== port.name && slotPort, state, nicLabel].filter(Boolean).join(' · ')),
         h('div', { className: 'md-muted' }, slotPort[0] + ' 控 · ' + portObservationText(device, port)),
-        h('div', { className: 'md-muted' }, 'MAC ' + (mac || '未取得') + ' · Bond ' + (bond || '未记录')),
+        h('div', { className: 'md-muted' }, 'MAC ' + (mac || '未取得') + (observation.vrf ? ' · VRF ' + observation.vrf : ' · Bond ' + (bond || '未记录'))),
         h('time', { className: 'md-muted', dateTime: collectedAt }, '采集时间 · ' + new Date(collectedAt).toLocaleString('zh-CN')))
     }
 

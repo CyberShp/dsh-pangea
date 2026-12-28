@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { arrayNicsCommand, arrayNicInventory, mapArrayNics } from '../src/execution/array-nics.js'
+import { managementCommand } from '../src/execution/direct-probe-policy.js'
 import { parsePorts } from '../src/execution/dorado-output.js'
 import { parseStage0Snapshot } from '../src/live-verification.js'
 import { doradoDevice } from '../src/dorado-catalog.js'
@@ -73,7 +74,7 @@ test('仅用本控独立口唯一 MAC 补足网口，聚合成员、重复 MAC�
   assert.deepEqual(sys(one, 'ARRAY_NETDEV\teth2\t' + addr + '\t-'), [])
   assert.deepEqual(sys(one, 'A0-0 nic=eth1', 'A0-0 nic=eth2'), [])
   assert.deepEqual(sys(one, 'ARRAY_NETDEV\teth2\t02:00:00:00:00:02\t-', 'A0-0 nic=eth2'), [])
-  assert.deepEqual(sys('ARRAY_NETDEV\teth1\t' + addr + '\tbond0'), [])
+  assert.deepEqual(sys('ARRAY_NETDEV\teth1\t' + addr + '\tbond0\tbond'), [])
   assert.deepEqual(sys(one, 'LACP\tbond1\tSlave Interface: eth1'), [])
   source[1].mac = addr
   assert.deepEqual(sys(one), [])
@@ -127,8 +128,24 @@ test('物理口与 master 采集只读本地模拟 sysfs，忽略 VLAN 和 VF，
   }
   mkdirSync(path.join(root, 'eth2/device/physfn'))
   mkdirSync(path.join(root, 'eth0.42'))
+  mkdirSync(path.join(root, 'bond4/bonding'), { recursive: true })
   symlinkSync('../bond4', path.join(root, 'eth1/master'))
-  const script = 'anytest() { echo "A0-0 nic=eth0"; echo "A0-1 nic=eth1"; }\n' +
+  for (const [nic, master] of [['eth-s4', 'red'], ['eth-s5', 'vrf-unknown'], ['eth-s6', 'br0']]) {
+    mkdirSync(path.join(root, nic, 'device'), { recursive: true })
+    writeFileSync(path.join(root, nic, 'address'), addr + '\n')
+    writeFileSync(path.join(root, nic, 'carrier'), '1\n')
+    if (master !== 'vrf-unknown') mkdirSync(path.join(root, master))
+    symlinkSync('../' + master, path.join(root, nic, 'master'))
+  }
+  const helpers = [
+    'ip() { case "$*" in',
+    '  "-d link show type vrf") printf "6: red: <MASTER,UP> mtu 1500\\n    vrf table 10\\n" ;;',
+    '  "-o route get 192.0.2.99") echo "192.0.2.99 dev mgmt0" ;;',
+    '  "-o addr show") return 0 ;;',
+    '  *) return 1 ;; esac; }',
+    'SSH_CONNECTION="192.0.2.99 40000 192.0.2.21 22"',
+  ].join('\n') + '\n'
+  const script = helpers + 'anytest() { echo "A0-0 nic=eth0"; echo "A0-1 nic=eth1"; }\n' +
     arrayNicsCommand.replaceAll('/sys/class/net', '"$FIXTURE"')
   const run = spawnSync('sh', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH, FIXTURE: root } })
   assert.equal(run.status, 0, run.stderr)
@@ -137,6 +154,14 @@ test('物理口与 master 采集只读本地模拟 sysfs，忽略 VLAN 和 VF，
   assert.deepEqual([...inv.nics], [['A0-0', 'eth0'], ['A0-1', 'eth1']])
   assert.deepEqual([...inv.masters], [['eth1', 'bond4']])
   assert.equal(inv.physical.get('eth0'), addr)
+  assert.deepEqual([...inv.vrfs], [['eth-s4', 'red']])
+  assert.match(run.stdout, /eth-s5\t\S+\tvrf-unknown\tunknown/)
+  assert.match(run.stdout, /eth-s6\t\S+\tbr0\tunknown/)
+  const probe = spawnSync('sh', ['-c', helpers + managementCommand.replaceAll('/sys/class/net', '"$FIXTURE"')],
+    { encoding: 'utf8', env: { PATH: process.env.PATH, FIXTURE: root } })
+  assert.equal(probe.status, 0, probe.stderr)
+  assert.match(probe.stdout, /PROBE_VRF eth-s4 \S+ red/)
+  assert.doesNotMatch(probe.stdout, /PROBE_(PHY|VRF) (eth-s5|eth-s6|eth1) /)
 })
 
 test('Dorado 重采只保留本控当前网口证据，跨控带回的名称不覆盖，断开后不沿用历史成员', () => {

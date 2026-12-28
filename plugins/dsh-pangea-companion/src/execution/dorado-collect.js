@@ -92,11 +92,12 @@ async function collectOne(env, ssh, signal, progress, ordinal) {
       for (const p of local) p.nicMapping = inventory ? inventory.mapping.get(p.slotPort) : 'failed'
       if (inventory) {
         sharedMacs = inventory.sharedMacs
-        const { nics, masters, physical, partners } = inventory
+        const { nics, masters, vrfs, physical, partners } = inventory
         for (const p of local) {
           const nic = nics.get(p.slotPort)
           if (!nic) continue
           p.nic = nic
+          if (vrfs.has(nic)) p.vrf = vrfs.get(nic)
           const lacp = partners.get(nic)
           const bond = masters.get(nic) || lacp?.bond
           if (bond) p.bond = bond
@@ -155,7 +156,7 @@ export async function collectDorado({ profiles, environments, ssh, liveVerificat
   // A remote controller may repeat a disputed address. Remove it from every
   // report so dropping one claim cannot make another look uniquely matched.
   const ports = reports.flatMap(report => report.ports || [])
-  const disputed = new Set(ports.filter(p => ['conflict', 'ambiguous', 'duplicate', 'bond'].includes(p.nicMapping))
+  const disputed = new Set(ports.filter(p => ['conflict', 'ambiguous', 'duplicate', 'bond', 'master'].includes(p.nicMapping))
     .map(p => p.slotPort))
   for (const p of ports) if (p.mac && disputed.has(p.slotPort)) excludedMacs.add(p.mac)
   for (const p of ports) if (excludedMacs.has(p.mac)) delete p.mac

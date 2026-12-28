@@ -110,10 +110,10 @@ async function receivers(ctx, arrays, owner) {
         if (parseController(slotInfo) !== ctrl) throw changed()
         inventory = parsePorts(current)
       } catch { throw changed() }
-      const { nics, masters, physical } = arrayNicInventory(ctrl, inventory, await exec(arrayNicsCommand))
+      const { nics, masters, vrfs, physical } = arrayNicInventory(ctrl, inventory, await exec(arrayNicsCommand))
       const mgmt_ips = [...(env.array.protected?.mgmt_ips || []), ...scan.profiles.map(p => p.ip)]
       const access = livePortAccess(await exec(managementCommand),
-        { ...env.array, protected: { ...env.array.protected, mgmt_ips } })
+        { ...env.array, protected: { ...env.array.protected, mgmt_ips } }, { array: true })
       const targets = []
       const controller = (arrays.length > 1 ? '阵列 ' + (i + 1) + ' · ' : '') + ctrl + ' 控'
       const details = { arrayIndex: i + 1, controller: ctrl }
@@ -121,7 +121,7 @@ async function receivers(ctx, arrays, owner) {
         const { id, observed } = port
         const p = inventory.find(item => item.slotPort === observed.slotPort)
         if (!p || p.link !== 'up' || p.portId !== observed.portId || nics.get(p.slotPort) !== observed.nic ||
-            !physical.has(observed.nic) || masters.has(observed.nic)) throw changed()
+            !physical.has(observed.nic) || masters.has(observed.nic) || vrfs.get(observed.nic) !== observed.vrf) throw changed()
         const current = physicalMac(physical.get(observed.nic))
         const listed = physicalMac(p.mac)
         if (current && listed && current !== listed) throw changed()

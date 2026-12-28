@@ -54,7 +54,7 @@ export function portObservationText(device, port) {
     return current ? manual : '本次未知 · 原' + manual
   }
   return [current ? '采集' : '本次未知 · 旧记录', observation.slotPort,
-    'PortId ' + observation.portId, observation.nic, observation.bond, observation.lacp && 'LACP 端口 ' + observation.lacp.actorPort,
+    'PortId ' + observation.portId, observation.nic, observation.vrf && 'VRF ' + observation.vrf, observation.bond, observation.lacp && 'LACP 端口 ' + observation.lacp.actorPort,
     observation.linkStatus || 'Link 未知', current && !observation.nic && '网卡名未匹配',
     (observation.nic && current ? '映射来源 · ' : '') + arrayMappingText(device, observation)].filter(Boolean).join(' · ')
 }
@@ -74,7 +74,7 @@ export function arrayPortChip(h, device, port, wired = false) {
   return h('details', props,
     h('summary', null, lamp, [label, slotPort !== port.name && slotPort, state, nicLabel].filter(Boolean).join(' · ')),
     h('div', { className: 'md-muted' }, slotPort[0] + ' 控 · ' + portObservationText(device, port)),
-    h('div', { className: 'md-muted' }, 'MAC ' + (mac || '未取得') + ' · Bond ' + (bond || '未记录')),
+    h('div', { className: 'md-muted' }, 'MAC ' + (mac || '未取得') + (observation.vrf ? ' · VRF ' + observation.vrf : ' · Bond ' + (bond || '未记录'))),
     h('time', { className: 'md-muted', dateTime: collectedAt }, '采集时间 · ' + new Date(collectedAt).toLocaleString('zh-CN')))
 }
 

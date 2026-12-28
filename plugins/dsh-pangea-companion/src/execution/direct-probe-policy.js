@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isIP } from 'node:net'
-import { normalizeSnapIp } from './array-nics.js'
+import { inspectNetMaster, normalizeSnapIp } from './array-nics.js'
 import { physicalMac } from '../switch-discovery.js'
 
 const validName = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$/
@@ -109,7 +109,7 @@ export function probePolicy(snapshot, environments) {
         snapshot.bindingRevisions?.[d.kind + ':' + profile?.id], env?.updated_at,
         endpoint?.ip, endpoint?.port, endpoint?.username, endpoint?.protected, endpoint?.test_resources,
         row?.name, row?.bdf, row?.devPort, row?.portName, row?.slot, row?.currentMac, row?.permanentMac,
-        row?.nic, row?.mac, row?.slotPort, row?.portId, row?.bond]
+        row?.nic, row?.mac, row?.slotPort, row?.portId, row?.bond, row?.vrf]
       const revision = createHash('sha256').update(JSON.stringify(identity)).digest('hex')
       policy[d.id + '/' + p.id] = { ...decision, revision }
     }
@@ -125,21 +125,28 @@ export const managementCommand = [
   'route=$(ip -o route get "$1" 2>/dev/null) || exit 44',
   'printf "PROBE_ROUTE %s\\nPROBE_SSH %s\\n" "$route" "$3"',
   'ip -o addr show || exit 44',
+  inspectNetMaster,
   'for dev in /sys/class/net/*; do',
   '  for lower in "$dev"/lower_*; do',
   '    [ -L "$lower" ] || continue',
   '    printf "PROBE_LOWER %s %s\\n" "${dev##*/}" "${lower##*/lower_}"',
   '  done',
-  '  [ -d "$dev/device" ] && [ ! -e "$dev/device/physfn" ] && [ ! -L "$dev/master" ] || continue',
+  '  [ -d "$dev/device" ] && [ ! -e "$dev/device/physfn" ] || continue',
+  '  net_master "$dev"',
+  '  [ "$_kind" = none ] || [ "$_kind" = vrf ] || continue',
   '  read -r up < "$dev/carrier" 2>/dev/null && [ "$up" = 1 ] || continue',
   '  read -r mac < "$dev/address" || continue',
-  '  printf "PROBE_PHY %s %s\\n" "${dev##*/}" "$mac"',
+  '  if [ "$_kind" = vrf ]; then',
+  '    printf "PROBE_VRF %s %s %s\\n" "${dev##*/}" "$mac" "$_master"',
+  '  else',
+  '    printf "PROBE_PHY %s %s\\n" "${dev##*/}" "$mac"',
+  '  fi',
   'done',
   'printf "PROBE_END\\n"',
 ].join('\n')
 
-export function livePortAccess(stdout, endpoint) {
-  const rows = [], physical = new Map()
+export function livePortAccess(stdout, endpoint, { array = false } = {}) {
+  const rows = [], physical = new Map(), vrfs = new Map()
   let management, ssh
   for (const line of stdout.split(/\r?\n/)) {
     if (line.startsWith('PROBE_ROUTE ')) management = /\bdev\s+(\S+)/.exec(line)?.[1]
@@ -150,6 +157,14 @@ export function livePortAccess(stdout, endpoint) {
     if (match) rows.push({ name: match[1], ips: [match[2]] })
     const actual = /^PROBE_PHY (\S+) (\S+)$/.exec(line)
     if (actual) physical.set(actual[1], physicalMac(actual[2]))
+    // A VRF member is eligible only on the array receive path. Retain the
+    // upper relation even when the kernel does not expose a lower_* link.
+    const member = array && /^PROBE_VRF (\S+) (\S+) (\S+)$/.exec(line)
+    if (member && validName.test(member[3])) {
+      physical.set(member[1], physicalMac(member[2]))
+      vrfs.set(member[1], member[3])
+      rows.push({ name: member[3], lower: member[1] })
+    }
   }
   return row => {
     if (!management || !validName.test(management) || !isIP(ssh) || !stdout.trimEnd().endsWith('PROBE_END')) {
@@ -157,7 +172,7 @@ export function livePortAccess(stdout, endpoint) {
     }
     const name = row.nic || row.name
     const mac = physicalMac(row.currentMac || row.mac)
-    if (!physical.has(name) || (mac && physical.get(name) !== mac)) {
+    if (!physical.has(name) || vrfs.get(name) !== row.vrf || (mac && physical.get(name) !== mac)) {
       return deny('mapping', '在线物理口或网卡身份已变更')
     }
     const protectedIps = [...(endpoint.protected?.mgmt_ips || []), ssh]

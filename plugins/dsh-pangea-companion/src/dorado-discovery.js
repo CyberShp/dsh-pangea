@@ -16,6 +16,7 @@ const mappingLabels = {
   conflict: '本控物理位置、PortId 或网卡信息冲突',
   missing: '系统物理网卡清单中没有对应接口',
   duplicate: '本控 MAC 不唯一',
+  master: '上层接口类型未确认或信息冲突，无法独立探测',
   bond: 'Bond 成员可能共享 MAC，不能仅按 MAC 映射',
   ambiguous: '多个物理口指向同一系统网卡',
   unknown: '原因未确认',
@@ -82,7 +83,7 @@ function groupReports(reports, warnings) {
     if (macs.size > 1) warnings.push(key + ' 在不同控制器的 MAC 不一致，跳过此端口的 MAC 匹配。')
     group(p.controller, p.boardId).ports.push({ portId: p.portId, slotPort: key, linkStatus: p.linkStatus,
       ...(local && validNicMapping(p.nicMapping, p.nic) && { nicMapping: p.nicMapping }),
-      ...(local && p.nic && { nic: p.nic, ...(p.bond && { bond: p.bond }), ...(p.lacp && { lacp: p.lacp }) }),
+      ...(local && p.nic && { nic: p.nic, ...(p.vrf && { vrf: p.vrf }), ...(p.bond && { bond: p.bond }), ...(p.lacp && { lacp: p.lacp }) }),
       ...(macs.size === 1 && { mac: [...macs][0] }) })
   }
   for (const group of groups.values()) group.ports.sort((a, b) => portIndex(a) - portIndex(b))

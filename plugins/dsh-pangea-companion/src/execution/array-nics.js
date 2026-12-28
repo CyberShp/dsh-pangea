@@ -108,6 +108,27 @@ export function parseArrayPortLine(rawBody, physical = false) {
   }
 }
 
+// A master symlink also exists for VRFs and bridges. Query VRF types once
+// per scan and require a real VRF table, including on older iproute2 builds
+// that ignore the type filter. An unreadable master is never an independent NIC.
+export const inspectNetMaster = `_vrfs=$(ip -d link show type vrf 2>/dev/null | awk '
+  /^[0-9]+:/ { dev=$2; sub(/[:@].*$/, "", dev) }
+  $1 == "vrf" && $2 == "table" && $3 ~ /^[0-9]+$/ && dev != "" { print dev }
+')
+net_master() {
+  _master=-
+  _kind=none
+  [ -L "$1/master" ] || return 0
+  _kind=unknown
+  _master=$(readlink "$1/master") || { _master=unknown; return 0; }
+  _master=\${_master##*/}
+  if [ -d "$1/master/bonding" ] || [ -d "$1/bonding_slave" ]; then
+    _kind=bond
+  elif [ -d "$1/master" ] && printf '%s\\n' "$_vrfs" | grep -Fxq -- "$_master"; then
+    _kind=vrf
+  fi
+}`
+
 // One read on the owner controller. A member's current MAC can be inherited
 // from its bond, so keep master membership even when the LACP table is empty.
 export const arrayNicsCommand = `if _rows=$(anytest show port 2>/dev/null); then
@@ -116,13 +137,13 @@ else
   printf 'ARRAY_PORT_ERROR\\t%s\\n' "$?"
 fi
 if [ -d /sys/class/net ]; then
+  ${inspectNetMaster}
   printf 'ARRAY_NETDEV_LIST\\n'
   for _path in /sys/class/net/*; do
     [ -e "$_path/device" ] && [ ! -e "$_path/device/physfn" ] || continue
-    _master=-
-    if [ -L "$_path/master" ]; then _master=$(readlink "$_path/master") || _master=unknown; fi
+    net_master "$_path"
     read -r _mac < "$_path/address" || _mac=-
-    printf 'ARRAY_NETDEV\\t%s\\t%s\\t%s\\n' "\${_path##*/}" "$_mac" "\${_master##*/}"
+    printf 'ARRAY_NETDEV\\t%s\\t%s\\t%s\\t%s\\n' "\${_path##*/}" "$_mac" "$_master" "$_kind"
   done
 fi`
 
@@ -138,6 +159,7 @@ export function arrayNicInventory(controller, ports, stdout) {
   const byId = new Map(local.map(p => [p.portId.toLowerCase(), p.slotPort]))
   const locations = new Map(local.map(p => [p.slotPort, p]))
   const explicit = new Map(), physical = new Map(), masters = new Map(), macs = new Map()
+  const vrfs = new Map(), uncertain = new Set()
   let sysfs = false, replied = false, recognized = false, failure = ''
   for (const line of String(stdout || '').split(/\r?\n/)) {
     if (line === 'ARRAY_NETDEV_LIST') { sysfs = true; continue }
@@ -146,19 +168,23 @@ export function arrayNicInventory(controller, ports, stdout) {
       continue
     }
     if (line.startsWith('ARRAY_NETDEV\t')) {
-      const [, nic, raw, master] = line.split('\t')
+      const [, nic, raw, master, kind] = line.split('\t')
       if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,14}$/.test(nic)) continue
       const mac = physicalMac(raw)
       physical.set(nic, mac)
       unique(macs, mac, nic)
-      if (master !== '-') masters.set(nic, /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$/.test(master || '') ? master : 'unknown')
+      if (master === '-' && (!kind || kind === 'none')) continue
+      if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$/.test(master || '')) uncertain.add(nic)
+      else if (kind === 'bond') unique(masters, nic, master)
+      else if (kind === 'vrf') unique(vrfs, nic, master)
+      else uncertain.add(nic)
       continue
     }
     if (line.startsWith('LACP\t')) {
       const member = /^LACP\t([\w.-]{1,15})\t\s*Slave Interface:\s*([\w.-]{1,15})\s*$/.exec(line)
       if (member) {
         const [, bond, nic] = member
-        masters.set(nic, masters.has(nic) && masters.get(nic) !== bond ? 'unknown' : bond)
+        unique(masters, nic, bond)
       }
       continue
     }
@@ -171,6 +197,8 @@ export function arrayNicInventory(controller, ports, stdout) {
     const location = slot === '' && port === '' ? key : controller + slot + '-' + port
     if (locations.has(location)) unique(explicit, location, portId && key !== location ? null : nic)
   }
+  for (const [nic, bond] of masters) if (!bond || vrfs.has(nic)) uncertain.add(nic)
+  for (const [nic, vrf] of vrfs) if (!vrf) uncertain.add(nic)
   const owners = new Map(), nics = new Map(), mapping = new Map()
   const bonded = new Set([...masters.keys()].map(nic => physical.get(nic)).filter(Boolean))
   const fallback = failure || (replied && !recognized ? 'format' : 'unknown')
@@ -191,6 +219,8 @@ export function arrayNicInventory(controller, ports, stdout) {
       if (direct) owners.set(direct, null)
       if (named) owners.set(named, null)
       mapping.set(slot, 'conflict')
+    } else if (uncertain.has(nic)) {
+      mapping.set(slot, 'master')
     } else if (!direct && !named && (masters.has(nic) || (byMac === null && bonded.has(mac)))) {
       mapping.set(slot, 'bond')
     } else if (!nic) {
@@ -209,7 +239,7 @@ export function arrayNicInventory(controller, ports, stdout) {
     mapping.set(slot, explicit.has(slot) ? 'explicit' : named ? 'sysshowport' : 'mac')
   }
   const sharedMacs = [...macs].filter(([, owner]) => owner === null).map(([mac]) => mac)
-  return { nics, masters, physical, mapping, sharedMacs }
+  return { nics, masters, vrfs, physical, mapping, sharedMacs }
 }
 
 export function mapArrayNics(controller, ports, stdout) {

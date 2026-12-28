@@ -69,7 +69,7 @@ test('Dorado 双控使用已保存的阵列 SSH，按控复用同一连接，保
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const key = privateKey.export({ type: 'pkcs1', format: 'pem' })
   const nicInfo = ['A.IOM0.P0 nic=eth0', 'B.IOM0.P0 nic=eth0', 'ARRAY_NETDEV_LIST',
-    'ARRAY_NETDEV\teth0\t02:00:00:00:09:01\tbond1',
+    'ARRAY_NETDEV\teth0\t02:00:00:00:09:01\tbond1\tbond',
     ...['Bonding Mode: IEEE 802.3ad Dynamic link aggregation', 'Slave Interface: eth0', 'MII Status: up',
       'details actor lacp pdu:', 'system mac address: 02:00:00:00:09:01', 'port number: 6', 'port state: 61',
       'details partner lacp pdu:', 'system mac address: 02:00:00:00:09:02', 'port number: 1', 'port state: 61',
@@ -191,7 +191,7 @@ test('已有核验锁阻止采集，前面已取的锁释放，已有锁不受�
 test('同名网卡按控制器区分，独立口补充 MAC，聚合成员缺少 LACP 时仍标记所属 bond', async () => {
   const f = fixture(2, (i, step) => [bsp(i), board('25G'), ports,
     ['0x80001 A0-0 nic=eth0', '0x80002 B0-0 nic=eth0', 'ARRAY_NETDEV_LIST',
-      'ARRAY_NETDEV\teth0\t02:00:00:00:00:01\t' + (i ? 'bond0' : '-')].join('\n')][step])
+      'ARRAY_NETDEV\teth0\t02:00:00:00:00:01\t' + (i ? 'bond0\tbond' : '-')].join('\n')][step])
   const { reports } = await collectDorado(f)
   assert.deepEqual(reports.map(r => r.ports.map(p => p.nic)), [['eth0', undefined], [undefined, 'eth0']])
   assert.deepEqual(reports.map(r => r.ports.map(p => p.nicMapping)), [['explicit', undefined], [undefined, 'explicit']])
@@ -207,7 +207,7 @@ test('show port 不支持时按本控 sysshowport Name 取 MAC，重读后 ARP �
     '0x100 NIC B1-0 eth-s4 LINK_UP', '0x101 NIC A1-1 eth-s5 LINK_UP'].join('\n')
   const f = fixture(2, (i, step) => [bsp(i), 'BoardID: 1\nModel: 25G', table,
     ['ARRAY_PORT_ERROR\t127', 'ARRAY_NETDEV_LIST', 'ARRAY_NETDEV\teth-s4\t' + macs[i] + '\t-',
-      'ARRAY_NETDEV\teth-s5\t02:00:00:00:99:00\tbond0'].join('\n')][step])
+      'ARRAY_NETDEV\teth-s5\t02:00:00:00:99:00\tbond0\tbond'].join('\n')][step])
   const result = await collectDorado(f)
   for (const c of f.clients) assert.deepEqual(c.requests.map(r => r.command), commands)
   for (const report of result.reports) {
