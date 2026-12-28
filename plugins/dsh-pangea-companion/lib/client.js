@@ -414,10 +414,13 @@ window.__ModuleLoader__.load({
      background:var(--workflow-canvas);
      -webkit-font-smoothing:antialiased;
      & > .pangea-content, & > .pangea-run-workspace {
-      max-width:1540px; margin-inline:auto; padding:var(--workflow-outer);
+      max-width:1800px; margin-inline:auto; padding:var(--workflow-outer);
      }
      & > .pangea-content:has(> .pangea-create-workspace) { padding:0; }
      & :is(.pangea-run-workspace,.pangea-create-workspace) { background:var(--workflow-canvas); padding:var(--workflow-outer); }
+     @container pangea-panel (min-width:1200px) {
+      & > .pangea-content, & :is(.pangea-run-workspace,.pangea-create-workspace) { padding-inline:24px; }
+     }
      & .pangea-page-header { margin-block:0 var(--workflow-gap); align-items:center; }
      & .pangea-page-heading-row h1 { font-size:clamp(23px,2.45cqw,28px)!important; font-weight:650!important; letter-spacing:-.5px; }
      & .pangea-task-context { font-size:13px; }
@@ -4312,7 +4315,7 @@ window.__ModuleLoader__.load({
     const deskCss = `
       .vd-workspace {
         --vd-ink:#162338; --vd-muted:#596a81; --vd-line:#e4eaf2; --vd-blue:#1358cc;
-        --vd-wash:#f4f7fb; --vd-width:clamp(296px,28cqw,362px);
+        --vd-wash:#f4f7fb; --vd-width:clamp(296px,28cqw,362px); --vd-page-width:1680px;
         --vd-pad:clamp(22px,3.4cqw,46px); --vd-gutter:clamp(20px,2.4cqw,32px);
         --vd-shadow:0 1px 2px #26467409,0 8px 26px #2b4f8010;
         font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
@@ -4324,7 +4327,8 @@ window.__ModuleLoader__.load({
       .vd-workspace .vd-empty p { margin:8px 0 0; color:var(--vd-muted); font-size:13px; line-height:1.6 }
       .vd-workspace.vd-subpage { flex:1; width:100%; min-width:0; container-type:inline-size; background:var(--vd-wash); color:var(--vd-ink) }
       .vd-workspace .vd-bar .vd-source { min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; color:var(--vd-muted) }
-      .vd-workspace .vd-content { box-sizing:border-box; max-width:1360px; padding:clamp(20px,3cqw,42px); margin-inline:auto; overflow-wrap:anywhere }
+      .vd-workspace:is(.pangea-injection-panel,.pangea-injection-page) { --vd-page-width:1500px }
+      .vd-workspace .vd-content { box-sizing:border-box; max-width:var(--vd-page-width); padding:clamp(20px,3cqw,42px); margin-inline:auto; overflow-wrap:anywhere }
       .vd-workspace .vd-content .pangea-injection-panel { --fi-quiet:var(--vd-muted); --fi-hairline:var(--vd-line); color:var(--vd-ink) }
       .vd-workspace .vd-content .fi-form-heading h3 { font-size:clamp(22px,2.35cqw,30px); font-weight:650; letter-spacing:-.5px }
       .vd-workspace .vd-content .fi-form-heading { margin-bottom:22px }
@@ -4383,6 +4387,10 @@ window.__ModuleLoader__.load({
       .vd-workspace .vd-queue .vd-row :is(.lv-clock,time) { font-size:11.5px; font-variant-numeric:tabular-nums }
       .vd-workspace .vd-sheet { display:flex; flex-direction:column; gap:22px; color:var(--vd-ink); padding:var(--vd-pad); overflow-wrap:anywhere; scrollbar-width:thin; background:linear-gradient(170deg,#f9fbfe 0%,var(--vd-wash) 58%) }
       .vd-workspace .vd-sheet > * { width:100%; max-width:950px; margin:0 auto; min-width:0; flex:none }
+      @container (min-width:1200px) {
+        .vd-workspace :is(.vd-content,.vd-sheet) { padding-inline:24px }
+        .vd-workspace .vd-sheet > * { max-width:var(--vd-page-width) }
+      }
       .vd-workspace .vd-heading { display:flex; align-items:center; justify-content:space-between; padding:0 2px; gap:12px; flex-wrap:wrap }
       .vd-workspace .vd-heading > div { min-width:0; flex:1 1 200px }
       .vd-workspace .vd-heading :is(h2,h3) { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; margin:0; font-size:clamp(23px,2.35cqw,30px); line-height:1.35; font-weight:650; letter-spacing:-.6px; color:var(--vd-ink) }
@@ -5212,12 +5220,12 @@ window.__ModuleLoader__.load({
     .kl-search input{flex:1;padding:0;background:none;margin:0;border:0;outline:0;font-size:13px;color:var(--ink);height:100%}
     .kl input::placeholder,.kl textarea::placeholder{color:#8594aa}
     .kl-wrapper{flex:1;min-height:0}.kl-scroll{height:100%;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain}
-    .kl-page{max-width:1320px;margin:auto;padding:15px var(--edge) 56px}
+    .kl-page{max-width:1680px;margin:auto;padding:15px var(--edge) 56px}
     .kl-page:not(:has(>.kl-trail)){padding-top:26px}
-    .kl[data-view=home] .kl-page{max-width:1220px}
-    .kl[data-view=topics] .kl-page{max-width:1110px}
     .kl-page:has(>.kl-editor){max-width:990px}
-    .kl[data-view=review] .kl-page{max-width:1480px}
+    @container kl (min-width:1200px){
+     .kl-page,.kl-nav{--edge:24px}
+    }
     .kl-home,.kl-topic,.kl-column{display:flex;flex-direction:column;gap:var(--gap)}
     .kl-spaces,.kl-feed,.kl-menu,.kl-card,.reading>.kl-content,.kl-topic-head,.kl-section,.kl-topic>.kl-empty{
      background:white;border:1px solid #d9e2ee;border-radius:14px;box-shadow:var(--shadow)}
@@ -8702,7 +8710,7 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'fi-toggle vd-fold', 'aria-expanded': expanded, onClick: () => toggleSection(id) },
             deskIcon(h, id === 'flow' ? 'branch' : 'link', 18), h('strong', null, title), h('small', null, summary),
             h('span', { className: 'vd-chevron' }, deskIcon(h, 'next', 16))),
-          h('div', { className: 'vd-reveal', hidden: !expanded, inert: expanded ? undefined : '' }, content))
+          h('div', { className: 'vd-reveal', hidden: !expanded, inert: expanded ? undefined : 'inert' }, content))
       }
       const facts = pairs => h('dl', { className: 'fi-facts' }, pairs.map(([key, value]) =>
         h('div', { key }, h('dt', null, key), h('dd', null, value || '未记录'))))
@@ -12056,7 +12064,10 @@ window.__ModuleLoader__.load({
     const css = doradoEditorCss + discoveryCss + hostPanelStyle + hostHardwareStyle + locatorStyle + `
       .mt-devices { flex:1; min-height:0; min-width:0; overflow:auto; color:#172c3d; font-variant-numeric:tabular-nums; scrollbar-width:thin; background:#f4f7fa; container-type:inline-size; }
       .mt-devices * { box-sizing:border-box; }
-      .mt-devices .md-page { max-width:1392px; margin:auto; padding:clamp(14px,2.2cqw,28px); }
+      .mt-devices .md-page { max-width:var(--vd-page-width,1680px); margin:auto; padding:clamp(14px,2.2cqw,28px); }
+      @container (min-width:1200px) {
+        .mt-devices .md-page { padding-inline:24px; }
+      }
       .mt-devices .md-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
       .mt-devices .md-between { justify-content:space-between; }
       .mt-devices .md-filters { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px; }
@@ -13587,7 +13598,7 @@ window.__ModuleLoader__.load({
     }
 
     const consoleStyle = outputStyle + `
-      .ed-shell .ed-main:has(.vr-workspace) .ed-inner { max-width:none; padding-inline:clamp(14px,2.5cqw,40px); min-height:100%; display:flex; flex-direction:column }
+      .ed-shell .ed-main:has(.vr-workspace) .ed-inner { max-width:none; padding-inline:var(--ed-wide-inset,clamp(14px,2.5cqw,40px)); min-height:100%; display:flex; flex-direction:column }
       .ed-shell .ed-main :is(.vr-workspace,.vr-content,.vs-live,.vr-replay,.vr-archive,.vc-console) { min-width:0; display:flex; flex:1; flex-direction:column }
       .ed-shell .ed-main .vr-content .vc-console .ed-subhead { margin:9px 0 10px; min-height:30px }
       .ed-shell .ed-main .vc-console .ed-actions { gap:4px }
@@ -13956,7 +13967,7 @@ window.__ModuleLoader__.load({
 
     const __injectionStyle = (() => {
     const injectionStyle = `
-    .ed-shell .iw-main .ed-inner { max-width:1160px; padding:clamp(15px,3.1vh,32px) clamp(18px,4.4cqw,56px) 24px }
+    .ed-shell .iw-main .ed-inner { padding:clamp(15px,3.1vh,32px) var(--ed-wide-inset,clamp(18px,4.4cqw,56px)) 24px }
     .ed-shell .iw-main .ed-heading { margin:0 0 10px }
     .ed-shell .iw-main .ed-heading h2 { font-size:15px; letter-spacing:.2px }
     .ed-shell .iw-main .ed-tasks { --ed-h:84px; border-radius:12px; box-shadow:0 4px 12px -8px #213f3624 }
@@ -15026,7 +15037,10 @@ window.__ModuleLoader__.load({
       .ed-shell .ed-main :is(button,input):focus-visible { outline:2px solid #12796f; outline-offset:-2px }
       .ed-shell .ed-main button:hover { background:#ebefed }
       .ed-main svg { display:block; flex:none }
-      .ed-shell .ed-inner { width:100%; max-width:1190px; margin:0 auto; padding:clamp(22px,4.8vh,52px) clamp(22px,4.5cqw,60px) 30px }
+      .ed-shell .ed-inner { width:100%; max-width:var(--vd-page-width); margin:0 auto; padding:clamp(22px,4.8vh,52px) var(--ed-wide-inset,clamp(22px,4.5cqw,60px)) 30px }
+      @container ed (min-width:1200px) {
+        .ed-shell .ed-inner { --ed-wide-inset:24px }
+      }
       .ed-main :is(.ed-heading,.ed-subhead,.ed-actions,.ed-ident,.ed-outhead,.ed-route,.ed-place,.ed-foot,.ed-result) { display:flex; align-items:center; gap:12px; min-width:0 }
       .ed-shell .ed-main .ed-heading { padding:0; margin:0 0 20px; border:0; background:none; min-height:32px }
       .ed-shell .ed-heading h2 { font-size:23px; font-weight:640; letter-spacing:-.55px; line-height:1.4 }
@@ -20263,6 +20277,9 @@ window.__ModuleLoader__.load({
       .pangea-lv-drawer-body > .pangea-lv-grid { padding:16px; background:#f4f5f8; border-radius:13px; margin:14px 0; gap:14px }
       .pangea-lv .pangea-lv-drawer-body .pangea-lv-grid :is(input,select,textarea) { background:white }
       .pangea-lv > [data-testid=lv-create-form] { width:min(960px,100% - 40px); margin:22px auto; padding:clamp(16px,2.2cqw,26px) }
+      @container verification (min-width:1200px) {
+        .pangea-lv > [data-testid=lv-create-form] { width:min(var(--vd-page-width),100% - 48px) }
+      }
       .pangea-lv [data-testid=lv-create-form] .pangea-lv-field { min-width:0; font-size:13px; grid-template-columns:minmax(0,1fr) }
       .pangea-lv [data-testid=lv-create-form] .pangea-lv-field :is(input,textarea,select) { font-weight:400 }
       .pangea-lv [data-testid=lv-create-form] > .pangea-lv-grid { margin:16px 0 4px; gap:12px 16px }

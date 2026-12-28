@@ -177,7 +177,10 @@ function nextRange(device, bank, slot) {
 const css = doradoEditorCss + discoveryCss + hostPanelStyle + hostHardwareStyle + locatorStyle + `
   .mt-devices { flex:1; min-height:0; min-width:0; overflow:auto; color:#172c3d; font-variant-numeric:tabular-nums; scrollbar-width:thin; background:#f4f7fa; container-type:inline-size; }
   .mt-devices * { box-sizing:border-box; }
-  .mt-devices .md-page { max-width:1392px; margin:auto; padding:clamp(14px,2.2cqw,28px); }
+  .mt-devices .md-page { max-width:var(--vd-page-width,1680px); margin:auto; padding:clamp(14px,2.2cqw,28px); }
+  @container (min-width:1200px) {
+    .mt-devices .md-page { padding-inline:24px; }
+  }
   .mt-devices .md-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
   .mt-devices .md-between { justify-content:space-between; }
   .mt-devices .md-filters { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px; }

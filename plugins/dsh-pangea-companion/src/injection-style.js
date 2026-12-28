@@ -1,5 +1,5 @@
 export const injectionStyle = `
-.ed-shell .iw-main .ed-inner { max-width:1160px; padding:clamp(15px,3.1vh,32px) clamp(18px,4.4cqw,56px) 24px }
+.ed-shell .iw-main .ed-inner { padding:clamp(15px,3.1vh,32px) var(--ed-wide-inset,clamp(18px,4.4cqw,56px)) 24px }
 .ed-shell .iw-main .ed-heading { margin:0 0 10px }
 .ed-shell .iw-main .ed-heading h2 { font-size:15px; letter-spacing:.2px }
 .ed-shell .iw-main .ed-tasks { --ed-h:84px; border-radius:12px; box-shadow:0 4px 12px -8px #213f3624 }

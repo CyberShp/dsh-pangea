@@ -1391,7 +1391,7 @@ function injectionPreview(React, entry, source, tab, setTab, sections, toggleSec
       h('button', { type: 'button', className: 'fi-toggle vd-fold', 'aria-expanded': expanded, onClick: () => toggleSection(id) },
         deskIcon(h, id === 'flow' ? 'branch' : 'link', 18), h('strong', null, title), h('small', null, summary),
         h('span', { className: 'vd-chevron' }, deskIcon(h, 'next', 16))),
-      h('div', { className: 'vd-reveal', hidden: !expanded, inert: expanded ? undefined : '' }, content))
+      h('div', { className: 'vd-reveal', hidden: !expanded, inert: expanded ? undefined : 'inert' }, content))
   }
   const facts = pairs => h('dl', { className: 'fi-facts' }, pairs.map(([key, value]) =>
     h('div', { key }, h('dt', null, key), h('dd', null, value || '未记录'))))

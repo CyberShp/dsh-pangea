@@ -196,6 +196,9 @@ const LV_CSS = processCss + `
   .pangea-lv-drawer-body > .pangea-lv-grid { padding:16px; background:#f4f5f8; border-radius:13px; margin:14px 0; gap:14px }
   .pangea-lv .pangea-lv-drawer-body .pangea-lv-grid :is(input,select,textarea) { background:white }
   .pangea-lv > [data-testid=lv-create-form] { width:min(960px,100% - 40px); margin:22px auto; padding:clamp(16px,2.2cqw,26px) }
+  @container verification (min-width:1200px) {
+    .pangea-lv > [data-testid=lv-create-form] { width:min(var(--vd-page-width),100% - 48px) }
+  }
   .pangea-lv [data-testid=lv-create-form] .pangea-lv-field { min-width:0; font-size:13px; grid-template-columns:minmax(0,1fr) }
   .pangea-lv [data-testid=lv-create-form] .pangea-lv-field :is(input,textarea,select) { font-weight:400 }
   .pangea-lv [data-testid=lv-create-form] > .pangea-lv-grid { margin:16px 0 4px; gap:12px 16px }

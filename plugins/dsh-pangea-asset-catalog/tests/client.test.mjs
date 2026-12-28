@@ -74,6 +74,15 @@ test('uses the shared compact desktop typography and spacing', async () => {
   assert.doesNotMatch(source, /fontSize: 10/)
 })
 
+test('asset header and content share a centered wide column, with separate space for the assistant', async () => {
+  const { source } = await loadClient()
+  assert.match(source, /\.pangea-asset-layout\{[^}]*--asset-main-column:minmax\(0,1800px\);[^}]*grid-template-columns:var\(--asset-main-column\);justify-content:center/)
+  assert.match(source, /\.pangea-asset-layout\.has-assistant\{grid-template-columns:var\(--asset-main-column\) 304px;column-gap:16px/)
+  assert.match(source, /\.has-assistant \.pangea-asset-header\{grid-column:1\/-1\}/)
+  assert.match(source, /@container pangea-assets \(max-width:960px\)\{\.pangea-asset-layout\.has-assistant\{grid-template-columns:minmax\(0,1fr\)\}/)
+  assert.doesNotMatch(source, /\.pangea-asset-content\{[^}]*max-width:1540px/)
+})
+
 test('client uses server pagination status and type filters detail loading and explicit actions', async () => {
   const { exported } = await loadClient()
   const calls = []

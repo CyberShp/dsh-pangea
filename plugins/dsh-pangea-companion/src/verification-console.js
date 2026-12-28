@@ -201,7 +201,7 @@ export function VerificationConsole({ React, trace, clock, graphic, rows, select
 }
 
 export const consoleStyle = outputStyle + `
-  .ed-shell .ed-main:has(.vr-workspace) .ed-inner { max-width:none; padding-inline:clamp(14px,2.5cqw,40px); min-height:100%; display:flex; flex-direction:column }
+  .ed-shell .ed-main:has(.vr-workspace) .ed-inner { max-width:none; padding-inline:var(--ed-wide-inset,clamp(14px,2.5cqw,40px)); min-height:100%; display:flex; flex-direction:column }
   .ed-shell .ed-main :is(.vr-workspace,.vr-content,.vs-live,.vr-replay,.vr-archive,.vc-console) { min-width:0; display:flex; flex:1; flex-direction:column }
   .ed-shell .ed-main .vr-content .vc-console .ed-subhead { margin:9px 0 10px; min-height:30px }
   .ed-shell .ed-main .vc-console .ed-actions { gap:4px }

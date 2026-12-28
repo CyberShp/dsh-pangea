@@ -165,7 +165,7 @@ export function deskEmpty(h, kind, title, hint) {
 export const deskCss = `
   .vd-workspace {
     --vd-ink:#162338; --vd-muted:#596a81; --vd-line:#e4eaf2; --vd-blue:#1358cc;
-    --vd-wash:#f4f7fb; --vd-width:clamp(296px,28cqw,362px);
+    --vd-wash:#f4f7fb; --vd-width:clamp(296px,28cqw,362px); --vd-page-width:1680px;
     --vd-pad:clamp(22px,3.4cqw,46px); --vd-gutter:clamp(20px,2.4cqw,32px);
     --vd-shadow:0 1px 2px #26467409,0 8px 26px #2b4f8010;
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
@@ -177,7 +177,8 @@ export const deskCss = `
   .vd-workspace .vd-empty p { margin:8px 0 0; color:var(--vd-muted); font-size:13px; line-height:1.6 }
   .vd-workspace.vd-subpage { flex:1; width:100%; min-width:0; container-type:inline-size; background:var(--vd-wash); color:var(--vd-ink) }
   .vd-workspace .vd-bar .vd-source { min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; color:var(--vd-muted) }
-  .vd-workspace .vd-content { box-sizing:border-box; max-width:1360px; padding:clamp(20px,3cqw,42px); margin-inline:auto; overflow-wrap:anywhere }
+  .vd-workspace:is(.pangea-injection-panel,.pangea-injection-page) { --vd-page-width:1500px }
+  .vd-workspace .vd-content { box-sizing:border-box; max-width:var(--vd-page-width); padding:clamp(20px,3cqw,42px); margin-inline:auto; overflow-wrap:anywhere }
   .vd-workspace .vd-content .pangea-injection-panel { --fi-quiet:var(--vd-muted); --fi-hairline:var(--vd-line); color:var(--vd-ink) }
   .vd-workspace .vd-content .fi-form-heading h3 { font-size:clamp(22px,2.35cqw,30px); font-weight:650; letter-spacing:-.5px }
   .vd-workspace .vd-content .fi-form-heading { margin-bottom:22px }
@@ -236,6 +237,10 @@ export const deskCss = `
   .vd-workspace .vd-queue .vd-row :is(.lv-clock,time) { font-size:11.5px; font-variant-numeric:tabular-nums }
   .vd-workspace .vd-sheet { display:flex; flex-direction:column; gap:22px; color:var(--vd-ink); padding:var(--vd-pad); overflow-wrap:anywhere; scrollbar-width:thin; background:linear-gradient(170deg,#f9fbfe 0%,var(--vd-wash) 58%) }
   .vd-workspace .vd-sheet > * { width:100%; max-width:950px; margin:0 auto; min-width:0; flex:none }
+  @container (min-width:1200px) {
+    .vd-workspace :is(.vd-content,.vd-sheet) { padding-inline:24px }
+    .vd-workspace .vd-sheet > * { max-width:var(--vd-page-width) }
+  }
   .vd-workspace .vd-heading { display:flex; align-items:center; justify-content:space-between; padding:0 2px; gap:12px; flex-wrap:wrap }
   .vd-workspace .vd-heading > div { min-width:0; flex:1 1 200px }
   .vd-workspace .vd-heading :is(h2,h3) { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; margin:0; font-size:clamp(23px,2.35cqw,30px); line-height:1.35; font-weight:650; letter-spacing:-.6px; color:var(--vd-ink) }

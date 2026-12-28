@@ -87,12 +87,12 @@ export const libraryStyle=`
 .kl-search input{flex:1;padding:0;background:none;margin:0;border:0;outline:0;font-size:13px;color:var(--ink);height:100%}
 .kl input::placeholder,.kl textarea::placeholder{color:#8594aa}
 .kl-wrapper{flex:1;min-height:0}.kl-scroll{height:100%;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain}
-.kl-page{max-width:1320px;margin:auto;padding:15px var(--edge) 56px}
+.kl-page{max-width:1680px;margin:auto;padding:15px var(--edge) 56px}
 .kl-page:not(:has(>.kl-trail)){padding-top:26px}
-.kl[data-view=home] .kl-page{max-width:1220px}
-.kl[data-view=topics] .kl-page{max-width:1110px}
 .kl-page:has(>.kl-editor){max-width:990px}
-.kl[data-view=review] .kl-page{max-width:1480px}
+@container kl (min-width:1200px){
+ .kl-page,.kl-nav{--edge:24px}
+}
 .kl-home,.kl-topic,.kl-column{display:flex;flex-direction:column;gap:var(--gap)}
 .kl-spaces,.kl-feed,.kl-menu,.kl-card,.reading>.kl-content,.kl-topic-head,.kl-section,.kl-topic>.kl-empty{
  background:white;border:1px solid #d9e2ee;border-radius:14px;box-shadow:var(--shadow)}

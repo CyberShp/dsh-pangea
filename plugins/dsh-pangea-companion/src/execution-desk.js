@@ -278,7 +278,10 @@ const deskStyle = `
   .ed-shell .ed-main :is(button,input):focus-visible { outline:2px solid #12796f; outline-offset:-2px }
   .ed-shell .ed-main button:hover { background:#ebefed }
   .ed-main svg { display:block; flex:none }
-  .ed-shell .ed-inner { width:100%; max-width:1190px; margin:0 auto; padding:clamp(22px,4.8vh,52px) clamp(22px,4.5cqw,60px) 30px }
+  .ed-shell .ed-inner { width:100%; max-width:var(--vd-page-width); margin:0 auto; padding:clamp(22px,4.8vh,52px) var(--ed-wide-inset,clamp(22px,4.5cqw,60px)) 30px }
+  @container ed (min-width:1200px) {
+    .ed-shell .ed-inner { --ed-wide-inset:24px }
+  }
   .ed-main :is(.ed-heading,.ed-subhead,.ed-actions,.ed-ident,.ed-outhead,.ed-route,.ed-place,.ed-foot,.ed-result) { display:flex; align-items:center; gap:12px; min-width:0 }
   .ed-shell .ed-main .ed-heading { padding:0; margin:0 0 20px; border:0; background:none; min-height:32px }
   .ed-shell .ed-heading h2 { font-size:23px; font-weight:640; letter-spacing:-.55px; line-height:1.4 }

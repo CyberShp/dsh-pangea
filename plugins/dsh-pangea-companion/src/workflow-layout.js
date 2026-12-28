@@ -285,10 +285,13 @@ export const workflowLayoutCss = `
  background:var(--workflow-canvas);
  -webkit-font-smoothing:antialiased;
  & > .pangea-content, & > .pangea-run-workspace {
-  max-width:1540px; margin-inline:auto; padding:var(--workflow-outer);
+  max-width:1800px; margin-inline:auto; padding:var(--workflow-outer);
  }
  & > .pangea-content:has(> .pangea-create-workspace) { padding:0; }
  & :is(.pangea-run-workspace,.pangea-create-workspace) { background:var(--workflow-canvas); padding:var(--workflow-outer); }
+ @container pangea-panel (min-width:1200px) {
+  & > .pangea-content, & :is(.pangea-run-workspace,.pangea-create-workspace) { padding-inline:24px; }
+ }
  & .pangea-page-header { margin-block:0 var(--workflow-gap); align-items:center; }
  & .pangea-page-heading-row h1 { font-size:clamp(23px,2.45cqw,28px)!important; font-weight:650!important; letter-spacing:-.5px; }
  & .pangea-task-context { font-size:13px; }
