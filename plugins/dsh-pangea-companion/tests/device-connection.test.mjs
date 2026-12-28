@@ -182,7 +182,10 @@ test('多控阵列仅测试当前连接、不可复选、上限四条，保留�
 })
 
 test('交换机连接独立加载，密码与私钥互斥，不回显服务端异常中的敏感信息', async t => {
-  const ui = await mount(t, { device: { kind: 'switch' } }, () => { throw new Error('secret-echo') })
+  const ui = await mount(t, { device: { kind: 'switch' } }, input => {
+    if (input.connectionDrafts[0].endpoint.auth_kind === 'key') throw new Error('无法读取本机 SSH 私钥，请检查路径和文件权限')
+    throw new Error('secret-echo')
+  })
   if (!ui) return
   const { calls, click, set, field } = ui
   await click('SSH 自动采集')
@@ -204,6 +207,8 @@ test('交换机连接独立加载，密码与私钥互斥，不回显服务端�
   await set('私钥路径', '/auth/key')
   assert.equal(ui.value.error, '')
   assert.equal(field('SSH 密码'), null)
+  await click('测试连接')
+  assert.match(document.body.textContent, /无法读取本机 SSH 私钥/)
   assert.doesNotMatch(JSON.stringify(ui.value), /secret-echo/)
   await set('选择连接', 'sw-old')
   assert.deepEqual(ui.value.connectionDrafts, [])

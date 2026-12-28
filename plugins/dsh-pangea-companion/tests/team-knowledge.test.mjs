@@ -988,3 +988,74 @@ test('new initialization paths and variable lists survive review without becomin
   assert.equal((await reader.act({...trial,request:{items:['--option']}})).status,'failed')
   await assert.rejects(reader.bind('Xnet',{...env,deployment:'集中式'}),/复演|真机/)
 })
+
+test('precision preflight leaves the ticket intact on missing OpenCode or invalid config and consumes it before the first turn', async t => {
+  const {installDesktopUserProfile} = await import('../src/desktop-user.js')
+  const {root,author} = await setup(t)
+  const ticket = randomUUID()
+  const project = path.join(root,'project')
+  const topo = path.join(root,'site.json')
+  await mkdir(project)
+  await writeFile(path.join(project,'test.py'), 'raise AssertionError("reading only")\n')
+  await writeFile(topo,JSON.stringify({deployment:'分布式'}))
+  const file = path.join(author.profile,'tickets',ticket+'.json')
+  await mkdir(path.dirname(file),{recursive:true})
+  await writeFile(file,JSON.stringify({project,scripts:'.',topo,trustedComparison:false,expires:Date.now()+60000}))
+  const signal = new AbortController().signal
+  const request = {...input,ticket,trustedComparison:true}
+  let installed = false
+  t.after(installDesktopUserProfile({USERPROFILE:root},async () => {
+    if (!installed) throw Error('未找到可用的 OpenCode')
+    return {env:{OPENCODE_CONFIG:path.join(root,'missing')},launch:()=>({program:process.execPath})}
+  }))
+  await assert.rejects(author.precision(request,signal),e=>e.retrySelection && /未找到.*OpenCode/.test(e.message))
+  installed = true
+  await assert.rejects(author.precision(request,signal),e=>e.retrySelection && /OpenCode.*配置/.test(e.message))
+  assert.equal(JSON.parse(await readFile(file,'utf8')).trustedComparison,false)
+  let entered = false
+  await assert.rejects(author.precision(request,signal,async ({prompt})=>{
+    entered = true
+    assert.match(prompt, /"canProbe":false/)
+    await assert.rejects(readFile(file), {code:'ENOENT'})
+    throw Error('fixture-stop')
+  }), /fixture-stop/)
+  assert.equal(entered,true)
+  await assert.rejects(author.precision(request,signal),/已使用/)
+})
+
+test('external OpenCode flow creates only a reading draft without executing the source or requiring a Python replay worker', async t => {
+  const {root,author} = await setup(t)
+  const ticket = randomUUID()
+  const project = path.join(root,'automation')
+  const topo = path.join(root,'elsewhere.json')
+  const marker = path.join(root,'unauthorized-execution')
+  await mkdir(project)
+  await writeFile(topo,JSON.stringify({deployment:'集中式',host:'local'}))
+  const file = 'report.py'
+  await writeFile(path.join(project,file),[
+    'import subprocess, pathlib',
+    'pathlib.Path('+JSON.stringify(marker)+').touch()',
+    'def status():',
+    '    return subprocess.check_output(["meter", "show"], text=True).strip()',
+  ].join('\n'))
+  await mkdir(path.join(author.profile,'tickets'),{recursive:true})
+  await writeFile(path.join(author.profile,'tickets',ticket+'.json'),JSON.stringify({
+    project,scripts:'.',topo,trustedComparison:false,expires:Date.now()+60000,
+  }))
+  const request = {...input,ticket,trustedComparison:true}
+  const proposal = {action:'submit',entry:'report.status',boundary:{process:true,target:['$topo','host'],invoke:{args:[]}},
+    guide:'查询设备上报的状态并去除多余空白。',
+    actions:[{name:'readStatus',target:'topo.host',effect:'query',argv:['meter','show'],max:1,after:['start'],finish:true}],
+    flow:'def run(topo,request,act):\n    return {"value":act("readStatus").strip()}'}
+  const signal = new AbortController().signal
+  const draft = await author.precision(request,signal,async ({prompt})=>{
+    assert.match(prompt,/"canProbe":false/)
+    return {protocol:'external/1',session:'ses_reader',tools:[{tool:'read',file,status:'completed'}],answer:JSON.stringify(proposal)}
+  })
+  assert.equal(draft.compared,0)
+  assert.equal(draft.quality.approved,false)
+  assert.equal(draft.executable,false)
+  assert.equal(draft.quality.summary,'仅供阅读')
+  await assert.rejects(readFile(marker), {code:'ENOENT'})
+  await assert.rejects(author.precision(request,signal),/已使用/)
+})

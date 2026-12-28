@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, realpath } from 'node
 import os from 'node:os'
 import path from 'node:path'
 import { installProjectGitProfile, resolveProjectGit, redactGitMessage } from '../src/repositories/project-git.js'
-import { sourceGit } from '../src/repositories/git-source.js'
+import { discoverRemoteBranches, repositoryBranches, sourceGit, validateGitUrl } from '../src/repositories/git-source.js'
 import { withGitLongPaths } from '../src/repositories/git-environment.js'
 
 const exec = promisify(execFile)
@@ -157,4 +157,65 @@ test('credential-bearing user rewrites never reach a saved remote or a diagnosti
   }
   assert.doesNotMatch(redactGitMessage('fatal: ' + secret + 'group/project'), /private-token/)
   assert.doesNotMatch(await readFile(path.join(root,'.git','config'),'utf8'), /private-token/)
+})
+
+test('SSH aliases, alternate users and explicit ports resolve with the user Git configuration', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'git-alias-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const config = path.join(root, 'gitconfig')
+  const aliases = ['qa@lab:team/repo.git', 'lab:team/repo.git', 'git@lab:team/repo.git',
+    'ssh://qa@lab:2222/team/repo.git', 'qa@[::1]:team/repo.git']
+  const repo = path.join(root, 'source')
+  await mkdir(repo)
+  await writeFile(config, '[url "' + repo.replaceAll('\\', '/') + '"]\n' +
+    aliases.map(url => '  insteadOf = ' + url + '\n').join(''))
+  t.after(installProjectGitProfile({ HOME: root, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config }))
+  await sourceGit(repo, ['init', '-b', 'main'])
+  await sourceGit(repo, ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.test', 'commit', '--allow-empty', '-m', 'base'])
+  for (const url of aliases) {
+    const result = await discoverRemoteBranches(root, url)
+    assert.equal(result.default_branch, 'main', url)
+    assert.deepEqual(result.branches.map(b => b.name), ['main'])
+  }
+  for (const address of ['D:\\repo', 'C:/repo.git', 'd:repo', '../local', './a:b', 'dir/sub:repo', 'lab:',
+    'file:///local', 'ext::transport', '-invalid:repo', 'bad user@lab:repo', 'git@lab:', 'ssh://', 'ssh:///local',
+    'ssh://qa@lab:bad/repo', 'https://', 'qa@[bad]:repo']) {
+    assert.throws(() => validateGitUrl(address), /请输入/, address)
+  }
+  for (const address of ['https://name@lab/repo', 'http://qa:secret@lab/repo', 'ssh://qa:secret@lab/repo']) {
+    assert.throws(() => validateGitUrl(address), /账号密码/)
+    assert.doesNotMatch(redactGitMessage(address), /name@|secret/)
+  }
+})
+
+test('one broken remote does not hide other remotes, local branches or the active refresh', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'git-remotes-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(installProjectGitProfile({ HOME: root, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' }))
+  const repo = path.join(root, 'repositories', 'copy')
+  await sourceGit(root, ['init', '-b', 'main'])
+  await sourceGit(root, ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.test', 'commit', '--allow-empty', '-m', 'base'])
+  await sourceGit(root, ['clone', '--', root, repo])
+  await sourceGit(repo, ['remote', 'add', 'legacy', 'https://test-user:secret-canary@invalid.example.test/project'])
+  // An invalid fetch address can also have a perfectly usable push address.
+  await sourceGit(repo, ['remote', 'add', 'split', 'https://test-user@invalid.example.test/project'])
+  await sourceGit(repo, ['remote', 'set-url', '--push', 'split', root])
+  for (const refresh of [false, true]) {
+    const selected = await repositoryBranches(root, 'copy', { refresh })
+    assert.equal(selected.live, refresh)
+    assert.deepEqual(selected.remote_branches.map(b => b.name), ['main'])
+    assert.deepEqual(selected.source_branches.map(b => b.name), ['main'])
+    assert.match(selected.remotes.find(r => r.name === 'legacy').error, /账号或令牌/)
+    assert.doesNotMatch(JSON.stringify(selected), /test-user|secret-canary|invalid\.example/)
+    for (const remote of ['legacy', 'split']) {
+      const blocked = await repositoryBranches(root, 'copy', { remote, refresh })
+      assert.equal(blocked.live, false)
+      assert.match(blocked.remote_error, /账号或令牌/)
+      assert.equal(blocked.remotes.find(r => r.name === remote).url, undefined)
+      assert.equal(blocked.remotes.find(r => r.name === 'origin').error, undefined)
+      assert.deepEqual(blocked.remote_branches, [])
+      assert.deepEqual(blocked.local.map(b => b.name), ['main'])
+      assert.doesNotMatch(JSON.stringify(blocked), /test-user|secret-canary|invalid\.example/)
+    }
+  }
 })

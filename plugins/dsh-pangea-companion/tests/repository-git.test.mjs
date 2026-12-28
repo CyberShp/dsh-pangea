@@ -7,6 +7,7 @@ import { Readable } from 'node:stream'
 import { sourceGit, inspectSource, saveRepositorySettings, repositoryBranches, createTrackingBranch, checkoutImportedBranch, verifyImportedCheckout, compareSnapshot, readRepositorySettings } from '../src/repositories/git-source.js'
 import { importRepository, repositoryStatus } from '../src/repositories/import.js'
 import { repositoryRouteHandler } from '../src/index.js'
+import { createSourceFirstAcpRun } from '../src/source-first-acp.js'
 import { FaultInjectionService, injectionGit } from '../src/fault-injection.js'
 
 async function fixture(t) {
@@ -84,6 +85,9 @@ test('linked worktree becomes a standalone copy including uncommitted edits', as
   assert.equal(await sourceGit(worktree, ['branch', '--show-current']), 'work')
   assert.equal(await readFile(path.join(destination, 'target.c'), 'utf8'), 'worktree edits')
 })
+function fixtureService(repo_id) {
+  return new FaultInjectionService({ generate: async ({ record }) => ({ summary: 'test fixture', delivery: { mode: 'product_package', build_requirement: '标准产品配置即可编入', replace_files: [{ artifact: 'libtarget.a', kind: 'static_lib', source_files: ['target.c'], build_evidence: 'CMakeLists.txt:1', post_replace_action: '替换静态库并重链' }], marker_strings: ['return -1;'], artifact_verify: ['grep -aFq "return -1;" libtarget.a'] }, points: [{ id: 'p', trigger_scope: { current_input: 'fixture operation', excluded_inputs: ['previous calls'] }, repo_id }], profiles: [{ case_key: record.case_keys[0], point_ids: ['p'], safety: { setup: [':'], negative_steps: [':'], negative_point_ids: ['p'], cleanup: [':'], cleanup_verify: [':'] }, steps: ['触发故障'] }], edits: [{ repo_id, path: 'target.c', before: 'return 0;', after: 'return -1;' }] }) })
+}
 test('plain project → link Git → compare analysis snapshot → relocate on target without acknowledgement → generate and build', async t => {
   const f = await fixture(t), plain = path.join(f.root, 'plain'); await mkdir(plain)
   await sourceGit(f.source, ['branch', 'personal'])
@@ -96,7 +100,7 @@ test('plain project → link Git → compare analysis snapshot → relocate on t
   await writeFile(path.join(snapshot, 'target.c'), 'analysis-only change\n')
   assert.equal((await compareSnapshot(f.source, f.commit, snapshot)).changed_count, 1)
   const run = { run_id: 'run', repositories: ['target'], details: { test_cases: [{ projection_id: 'case/A', title: '失败恢复' }] } }
-  const service = new FaultInjectionService({ generate: async ({ record }) => ({ summary: 'test fixture', delivery: { mode: 'product_package', build_requirement: '标准产品配置即可编入', replace_files: [{ artifact: 'libtarget.a', kind: 'static_lib', source_files: ['target.c'], build_evidence: 'CMakeLists.txt:1', post_replace_action: '替换静态库并重链' }], marker_strings: ['return -1;'], artifact_verify: ['grep -aFq "return -1;" libtarget.a'] }, points: [{ id: 'p', trigger_scope: { current_input: 'fixture operation', excluded_inputs: ['previous calls'] }, repo_id: 'target' }], profiles: [{ case_key: record.case_keys[0], point_ids: ['p'], safety: { setup: [':'], negative_steps: [':'], negative_point_ids: ['p'], cleanup: [':'], cleanup_verify: [':'] }, steps: ['触发故障'] }], edits: [{ repo_id: 'target', path: 'target.c', before: 'return 0;', after: 'return -1;' }] }) })
+  const service = fixtureService('target')
   t.after(() => service.dispose())
   const defaults = await service.defaults(f.dataRoot, run)
   assert.equal(defaults.pipeline_url, 'https://ci.example.test/pipeline'); assert.equal(defaults.repositories[0].comparison.changed_count, 1)
@@ -279,4 +283,75 @@ test('interrupted repair restores missing published directory from retained back
   const status = await repositoryStatus(f.dataRoot)
   assert.equal(status.repositories[0].source.commit, f.commit)
   assert.equal(await sourceGit(root, ['rev-parse', 'HEAD']), f.commit)
+})
+
+test('linked worktree with a Windows-compatible project name reads upstream and publishes only to the fork', async t => {
+  const f = await fixture(t), linked = path.join(f.root, 'linked'), fork = path.join(f.root, 'fork.git')
+  await sourceGit(f.source, ['worktree', 'add', '-b', 'personal', linked])
+  await sourceGit(f.root, ['clone', '--bare', '--', f.source, fork])
+  await sourceGit(f.source, ['commit', '--allow-empty', '-m', 'upstream'])
+  await sourceGit(f.source, ['push', 'origin', 'main'])
+  const upstream = await sourceGit(f.remote, ['rev-parse', 'main'])
+  assert.notEqual(upstream, f.commit)
+  await sourceGit(linked, ['remote', 'set-url', '--push', 'origin', fork])
+  const repo_id = '_存储 驱动+TCP'
+  const result = await f.request({ source_path: linked, repository_name: repo_id })
+  assert.equal(result.code, 200, result.error)
+  await saveRepositorySettings(f.dataRoot, repo_id, { personal_branch: 'personal', sync_branch: 'main' })
+  const service = fixtureService(repo_id)
+  t.after(() => service.dispose())
+  assert.deepEqual((await service.syncContext(f.dataRoot)).map(r => r.repo_id), [repo_id])
+  for (const invalid of ['CON', 'aux.txt', '..', '../target', 'a\\b', 'target.']) {
+    await assert.rejects(service.syncRepository(f.dataRoot, invalid), /仓库标识无效/)
+  }
+  const sync = await service.syncRepository(f.dataRoot, repo_id, { prepare: true })
+  assert.equal(sync.source_remote, 'remote.git')
+  assert.equal(sync.target_remote, 'fork.git')
+  assert.equal(sync.source_commit, upstream)
+  assert.equal(sync.base_commit, upstream)
+  const run = { run_id: 'run', repositories: [repo_id], details: { test_cases: [{ projection_id: 'case/A', title: '失败恢复' }] } }
+  const input = { case_keys: ['case/A'], provider_id: 'fixture', agent_model: 'fixture' }
+  const next = await service.start({ dataRoot: f.dataRoot, run, input })
+  await Promise.all([...service.active.values()].map(op => op.done))
+  const ready = await service.read(f.dataRoot, 'run', next.id)
+  assert.equal(ready.status, 'ready', ready.error)
+  const built = await service.build(f.dataRoot, {
+    items: [{ run_id: 'run', task_id: next.id }],
+    commit_config: { mode: 'default', explicit_default_mode: true },
+  })
+  assert.equal(built.status, 'pushed', built.error)
+  assert.equal(await sourceGit(fork, ['rev-parse', 'personal']), built.repositories[0].commit)
+  assert.equal(await sourceGit(fork, ['rev-parse', 'main']), f.commit)
+  assert.equal(await sourceGit(f.remote, ['rev-parse', 'main']), upstream)
+  assert.equal(await sourceGit(f.remote, ['branch', '--list', 'personal']), '')
+  assert.equal(await sourceGit(linked, ['rev-parse', 'HEAD']), f.commit)
+})
+
+test('active and resumed coordinators exclude reimport of their sources only and release on disposal', async t => {
+  const f = await fixture(t), runId = 'repo-scope'
+  for (const repositoryId of ['A', 'B']) {
+    await importRepository({ dataRoot: f.dataRoot, sourcePath: f.source, repositoryId })
+  }
+  const repair = repository_name => f.request({ action: 'reimport-repository', repository_name })
+  for (const sourceInput of [{ repository: 'B' }, { repository: 'C', related_repositories: ['B'] }]) {
+    const entered = Promise.withResolvers(), finish = Promise.withResolvers()
+    const run = createSourceFirstAcpRun({
+      cwd: f.root, dataRoot: f.dataRoot, providerId: 'fixture', runId, sourceInput, signal: new AbortController().signal,
+      pangeaAcp: { start() { assert.fail('empty run never starts a worker') } },
+      runner: async () => { entered.resolve(); return finish.promise },
+    })
+    try {
+      await Promise.race([entered.promise, run.result.then(() => assert.fail('run ended before dispatch'))])
+      const blocked = await repair('B')
+      assert.equal(blocked.code, 409)
+      assert.match(blocked.error, /B 正在用于分析/)
+      const independent = await repair('A')
+      assert.equal(independent.code, 200, independent.error)
+    } finally {
+      finish.resolve({ run_id: runId, lifecycle_status: 'complete', actions: [] })
+      try { await run.result } finally { await run.dispose() }
+    }
+    const free = await repair('B')
+    assert.equal(free.code, 200, free.error)
+  }
 })

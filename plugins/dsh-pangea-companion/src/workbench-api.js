@@ -1107,7 +1107,7 @@ export async function launchAnalysisSession(
         startRun: ({ pangeaAcp, parent, signal }) => createSourceFirstAcpRun({
           runtime, pangeaAcp, parent, signal, providerId: selectedProvider, agentModel: request.agent_model,
           admission: updateAdmission(runtime),
-          cwd: root, dataRoot: resolvedDataRoot, runId: run.run_id, runner, python: env.PANGEA_PYTHON, mode: request.mode,
+          cwd: root, dataRoot: resolvedDataRoot, sourceInput: input, runId: run.run_id, runner, python: env.PANGEA_PYTHON, mode: request.mode,
           attemptId: lifecycle.attemptId,
           executionIds: executionRecovery?.execution_ids === true,
           onEvent: event => emitLaunch(onEvent, { status: 'ok', provider: selectedProvider, run_id: run.run_id, ...event }),

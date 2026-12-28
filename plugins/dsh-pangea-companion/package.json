@@ -6,6 +6,7 @@
   "main": "./src/index.js",
   "exports": {
     ".": "./src/index.js",
+    "./desktop-user": "./src/desktop-user.js",
     "./project-git": "./src/repositories/project-git.js",
     "./client": "./lib/client.js",
     "./skill-library": "./src/live-skill-library.js",

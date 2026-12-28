@@ -227,6 +227,7 @@ export async function prepareDeviceConnections({ connectionDrafts = [], environm
         if (result?.connected !== true) fail('SSH 连接失败', 502)
         return { connected: true }
       } catch (error) {
+        if (error.code === 'LOCAL_SSH_KEY_UNREADABLE') throw error
         fail('SSH 连接失败，请检查管理网络与登录凭据', error.statusCode === 504 ? 504 : 502)
       }
     })

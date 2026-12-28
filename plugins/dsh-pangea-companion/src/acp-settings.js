@@ -31,6 +31,32 @@ export class AcpSettingsStore {
     }
   }
 
+  // A damaged envelope cannot authorise any command. A bad provider inside
+  // a valid envelope must neither disable its peers nor fall back to PATH.
+  // Keep ordinary read/save validation strict and never repair the disk here.
+  async readForDiscovery(ids) {
+    const value = JSON.parse(await readFile(this.filePath, 'utf8'))
+    if (value?.version !== 1 || !value.providers || typeof value.providers !== 'object' || Array.isArray(value.providers)) {
+      throw new Error('Invalid ACP settings envelope')
+    }
+    const providers = {}
+    const invalid = new Set()
+    for (const id of ids) {
+      if (!Object.hasOwn(value.providers, id)) continue
+      const entry = value.providers[id]
+      try {
+        if ((entry?.command !== undefined && (typeof entry.command !== 'string' || entry.command.includes('\0'))) ||
+            (entry?.available !== undefined && typeof entry.available !== 'boolean')) throw new Error('Invalid ACP setting')
+        const config = validateAcpRuntimeConfig({version:1, providers:{[id]:entry}})
+        if (config.providers[id].args?.some(arg => arg.includes('\0'))) throw new Error('Invalid ACP argument')
+        providers[id] = config.providers[id]
+      } catch {
+        invalid.add(id)
+      }
+    }
+    return { providers, invalid }
+  }
+
   loadIntoEnvironment() {
     const inherited = process.env[ACP_RUNTIME_CONFIG_ENV]
     if (typeof inherited === 'string' && inherited.trim()) {

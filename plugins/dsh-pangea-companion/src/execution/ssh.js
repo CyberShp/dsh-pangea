@@ -1,3 +1,4 @@
+import { resolveDeviceKeyPath } from '../desktop-user.js'
 import { StringDecoder } from 'node:string_decoder'
 import { readFile, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -109,12 +110,6 @@ function dshHome() {
   return path.resolve(process.env.DSH_HOME || path.join(homedir(), '.dsh'))
 }
 
-function expandHome(value) {
-  if (value === '~') return homedir()
-  if (value.startsWith('~/') || value.startsWith('~\\')) return path.join(homedir(), value.slice(2))
-  return value
-}
-
 function append(current, chunk) {
   const next = current + chunk
   return next.length > OUTPUT_LIMIT ? next.slice(next.length - OUTPUT_LIMIT) : next
@@ -166,7 +161,11 @@ async function connectHost(host, signal) {
   }
   if (host.auth?.kind === 'password') config.password = host.auth.password ?? ''
   else if (host.auth?.kind === 'key') {
-    config.privateKey = readFileSync(expandHome(host.auth.keyPath))
+    try {
+      config.privateKey = readFileSync(resolveDeviceKeyPath(host.auth.keyPath))
+    } catch {
+      throw Object.assign(new Error('无法读取本机 SSH 私钥，请检查路径和文件权限'), { code: 'LOCAL_SSH_KEY_UNREADABLE' })
+    }
     if (host.auth.passphrase) config.passphrase = host.auth.passphrase
   } else if (host.auth?.kind === 'agent') {
     config.agent = host.auth.agentPath || process.env.SSH_AUTH_SOCK

@@ -1,12 +1,13 @@
 import { verificationCardPreview } from './verification-card.js'
-import { execFile } from 'node:child_process'
+import { resolveDeviceKeyPath } from './desktop-user.js'
+import { runProjectGit, redactGitMessage } from './repositories/project-git.js'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { registerProtectedKnowledgePackRoot } from './report-policy.js'
-import { disabledHooksPath, withGitLongPaths } from './repositories/git-environment.js'
+import { disabledHooksPath } from './repositories/git-environment.js'
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const PLUGIN_VENDOR_ROOT = path.resolve(THIS_DIR, '..', 'vendor', 'pangea-verify')
@@ -16,22 +17,20 @@ let cachedModule = null
 let cachedRoot = ''
 
 const posixPath = value => String(value ?? '').replaceAll('\\', '/')
-const redactGitCredentials = value => String(value ?? '').replace(/(https?:\/\/)[^/@\s]+:[^/@\s]+@/g, '$1***@')
-
 export function validateKnowledgePackGitUrl(value) {
   const raw = String(value ?? '').trim()
   if (!raw) return ''
   if (raw.startsWith('-') || /[\x00-\x1f\x7f]/.test(raw)) {
     throw new Error('知识包 Git 仓库地址格式无效')
   }
-  if (/^https?:\/\//i.test(raw)) {
+  if (/^(?:https?|ssh):\/\//i.test(raw)) {
     let parsed
     try {
       parsed = new URL(raw)
     } catch {
       throw new Error('知识包 Git 仓库地址格式无效')
     }
-    if (parsed.username || parsed.password) {
+    if ((parsed.protocol !== 'ssh:' && parsed.username) || parsed.password) {
       throw new Error('知识包 Git 仓库地址请勿包含明文账号密码，请使用本机 Git 凭据或直接指定本地已克隆目录')
     }
   }
@@ -40,34 +39,14 @@ export function validateKnowledgePackGitUrl(value) {
 
 async function runGit(args, { cwd = undefined, timeoutMs = 60_000 } = {}) {
   const hooksPath = await disabledHooksPath()
-  return withGitLongPaths(
-    env => new Promise((resolve, reject) => {
-      execFile(
-        'git',
-        ['-c', `core.hooksPath=${hooksPath}`, '-c', 'core.longpaths=true', ...args],
-        {
-          cwd,
-          timeout: timeoutMs,
-          windowsHide: true,
-          env: {
-            ...env,
-            GIT_TERMINAL_PROMPT: '0',
-            GCM_INTERACTIVE: 'never',
-            GIT_LFS_SKIP_SMUDGE: '1',
-          },
-        },
-        (err, stdout, stderr) => {
-          if (err) {
-            const detail = redactGitCredentials(String(stderr || stdout || err.message || '').trim())
-            reject(new Error(detail || `git ${args[0] || ''} 失败`))
-            return
-          }
-          resolve({ stdout: String(stdout || '').trim(), stderr: String(stderr || '').trim() })
-        },
-      )
-    }),
-    { cwd },
-  )
+  try {
+    const {stdout, stderr} = await runProjectGit(cwd || process.cwd(), args, hooksPath, {
+      timeout: timeoutMs, encoding: 'utf8',
+    })
+    return { stdout: stdout.trim(), stderr: stderr.trim() }
+  } catch (err) {
+    throw new Error(redactGitMessage(err.stderr || err.stdout || err.message).trim() || '知识包 Git 操作失败')
+  }
 }
 
 export function defaultKnowledgePackDir(dataRoot) {
@@ -176,6 +155,7 @@ export async function readVerifySettings(dataRoot) {
     official_git_url: officialGitUrl,
     official_git_branch: officialGitBranch,
     custom: Boolean(configured),
+    custom_official: Boolean(configuredOfficial),
     ...(stored?.updated_at ? { updated_at: stored.updated_at } : {}),
   }
 }
@@ -187,11 +167,12 @@ export async function saveVerifySettings(dataRoot, patch = {}) {
   const rawDir = hasLocalPatch
     ? (typeof patch.knowledge_pack_dir === 'string' ? patch.knowledge_pack_dir.trim() : '')
     : (existing.custom ? existing.knowledge_pack_dir : '')
-  const resolvedDir = rawDir ? path.resolve(rawDir) : defaultKnowledgePackDir(dataRoot)
+  const resolvedDir = rawDir ? path.resolve(rawDir)
+    : String(process.env.PANGEA_VERIFY_KNOWLEDGE_PACK || '').trim() || defaultKnowledgePackDir(dataRoot)
 
   const rawOfficialDir = Object.hasOwn(patch, 'official_knowledge_pack_dir')
     ? (typeof patch.official_knowledge_pack_dir === 'string' ? patch.official_knowledge_pack_dir.trim() : '')
-    : (existing.official_knowledge_pack_dir || '')
+    : (existing.custom_official ? existing.official_knowledge_pack_dir : '')
   const rawGitUrl = Object.hasOwn(patch, 'official_git_url')
     ? (typeof patch.official_git_url === 'string' ? patch.official_git_url.trim() : '')
     : (existing.official_git_url || '')
@@ -199,8 +180,9 @@ export async function saveVerifySettings(dataRoot, patch = {}) {
   const officialGitBranch = Object.hasOwn(patch, 'official_git_branch')
     ? (typeof patch.official_git_branch === 'string' ? patch.official_git_branch.trim() : '')
     : (existing.official_git_branch || '')
-  const resolvedOfficialDir = rawOfficialDir
-    ? path.resolve(rawOfficialDir)
+  const officialDir = rawOfficialDir || String(process.env.PANGEA_VERIFY_OFFICIAL_KNOWLEDGE_PACK || '').trim()
+  const resolvedOfficialDir = officialDir
+    ? path.resolve(officialDir)
     : (officialGitUrl ? defaultOfficialKnowledgePackDir(dataRoot) : '')
   if (resolvedOfficialDir && resolvedOfficialDir === resolvedDir) {
     throw new Error('官方只读知识包目录不能与本地个人层目录相同，请保持双目录物理隔离')
@@ -220,14 +202,7 @@ export async function saveVerifySettings(dataRoot, patch = {}) {
     updated_at: new Date().toISOString(),
   }
   await writeAtomicJsonFile(file, payload)
-  return {
-    knowledge_pack_dir: resolvedDir,
-    official_knowledge_pack_dir: resolvedOfficialDir,
-    official_git_url: officialGitUrl,
-    official_git_branch: officialGitBranch,
-    custom: Boolean(rawDir),
-    updated_at: payload.updated_at,
-  }
+  return readVerifySettings(dataRoot)
 }
 
 export async function inspectGitRepoStatus(dir) {
@@ -236,13 +211,14 @@ export async function inspectGitRepoStatus(dir) {
     const [branchRes, shaRes, remoteRes] = await Promise.all([
       runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir, timeoutMs: 5000 }).catch(() => ({ stdout: '' })),
       runGit(['rev-parse', '--short', 'HEAD'], { cwd: dir, timeoutMs: 5000 }).catch(() => ({ stdout: '' })),
-      runGit(['remote', 'get-url', 'origin'], { cwd: dir, timeoutMs: 5000 }).catch(() => ({ stdout: '' })),
+      // Display the configured URL after redaction, without expanding user insteadOf credentials.
+      runGit(['config', '--local', '--get', 'remote.origin.url'], { cwd: dir, timeoutMs: 5000 }).catch(() => ({ stdout: '' })),
     ])
     return {
       is_git_repo: true,
       branch: branchRes.stdout || '',
       head_sha: shaRes.stdout || '',
-      remote_url: redactGitCredentials(remoteRes.stdout || ''),
+      remote_url: redactGitMessage(remoteRes.stdout || ''),
     }
   } catch {
     return null
@@ -314,7 +290,7 @@ export async function syncOfficialKnowledgePack(dataRoot, { gitUrl = '', branch 
     await mkdir(path.dirname(targetDir), { recursive: true })
     const cloneArgs = ['clone', '--single-branch']
     if (effectiveBranch) cloneArgs.push('--branch', effectiveBranch)
-    cloneArgs.push(effectiveUrl, targetDir)
+    cloneArgs.push('--', effectiveUrl, targetDir)
     await runGit(cloneArgs, { timeoutMs: 120_000 })
     action = 'cloned'
   } else {
@@ -432,7 +408,7 @@ export function environmentToVerifyTopology(environment, resolvedHosts = {}) {
         username: h.user || ep.username || '',
         auth_kind: ep.auth_kind === 'key' ? 'key' : 'password',
         ...(h.auth?.password ? { password: h.auth.password } : {}),
-        ...(h.auth?.keyPath ? { key_path: h.auth.keyPath } : {}),
+        ...(h.auth?.keyPath ? { key_path: resolveDeviceKeyPath(h.auth.keyPath) } : {}),
         ...(h.auth?.passphrase ? { passphrase: h.auth.passphrase } : {}),
         ...(ep.default_workdir ? { default_workdir: ep.default_workdir } : {}),
         probe_tools: hostProbeTools,
@@ -470,7 +446,7 @@ export function environmentToVerifyTopology(environment, resolvedHosts = {}) {
         username: a.user || ep.username || '',
         auth_kind: ep.auth_kind === 'key' ? 'key' : 'password',
         ...(a.auth?.password ? { password: a.auth.password } : {}),
-        ...(a.auth?.keyPath ? { key_path: a.auth.keyPath } : {}),
+        ...(a.auth?.keyPath ? { key_path: resolveDeviceKeyPath(a.auth.keyPath) } : {}),
         ...(a.auth?.passphrase ? { passphrase: a.auth.passphrase } : {}),
         ...(ep.default_process ? { default_process: ep.default_process } : {}),
         ...(Array.isArray(ep.default_log_paths) ? { default_log_paths: ep.default_log_paths } : {}),

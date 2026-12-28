@@ -1159,12 +1159,14 @@ test('ACP recovery preserves the frozen extension selection while only sending c
   } }))
   for (const available of [[], [original[1]], original]) {
     const events = [], prompts = [], requests = []
-    let settled = false, handle
+    let settled = false, handle, report
     const run = createSourceFirstAcpRun({
       providerId, runId, dataRoot: testDataRoot, cwd: testDataRoot, parent: {}, signal: new AbortController().signal,
       onEvent: event => events.push(event),
-      runtime: { pangeaAcpPolicy: { prepareAnalysisExtensions(saved) {
+      runtime: { pangeaAcpPolicy: { prepareAnalysisExtensions(saved, { required, onOmit }) {
         assert.deepEqual(saved, original)
+        assert.deepEqual(required, [])
+        report = onOmit
         const selection = [...available, addedLater].filter(id => saved.includes(id))
         handle = Object.freeze({ selection, prompt: selection.length ? 'fixture-authorized-extensions' : '' })
         return handle
@@ -1179,6 +1181,10 @@ test('ACP recovery preserves the frozen extension selection while only sending c
       },
       pangeaAcp: { start: async (_, request) => {
         requests.push(request)
+        if (request.pangeaAnalysis) {
+          report('跳过可选 MCP fixture')
+          report('跳过可选 MCP fixture')
+        }
         return { id: 'original', remoteSessionId: 'remote', dispose: async () => {},
           continuePrompt: async value => { prompts.push(value[0].text); return { stopReason: 'completed' } } }
       } },
@@ -1188,6 +1194,8 @@ test('ACP recovery preserves the frozen extension selection while only sending c
     assert.equal(requests[0].pangeaAnalysis, available.length ? handle : undefined)
     assert.deepEqual(handle.selection, available)
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).extensionSelection, original)
+    assert.equal(events.filter(e => e.message?.includes('跳过可选 MCP fixture')).length, available.length ? 1 : 0)
+    assert.equal(prompts[0].includes('跳过可选 MCP fixture'), Boolean(available.length))
     const missing = original.length - available.length
     assert.equal(events.filter(e => e.message?.includes('扩展未加载')).length, missing ? 1 : 0)
     assert.equal(prompts[0].includes('扩展未加载'), Boolean(missing))

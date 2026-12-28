@@ -170,3 +170,21 @@ test('new analysis recovers an empty registry and rechecks the selected Agent mo
   assert.equal(h.calls[3].body.action, 'models')
   h.cleanup()
 })
+
+test('a blocked saved provider or idle model picker never claims an active model request', () => {
+  const h = harness()
+  h.states[1].acp_providers = [{...providers[0], available:false, registered:false, resolution_status:'invalid_provider'}, providers[1]]
+  let tree = h.render()
+  assert.equal(h.calls.length, 0)
+  assert.equal(button(tree,'刷新模型'), undefined)
+  assert.match(JSON.stringify(tree), /配置无效/)
+  assert.doesNotMatch(JSON.stringify(tree), /正在读取模型|正在读取 Agent 可用模型/)
+  assert.ok(button(tree,'重新检测'))
+  h.states[1].acp_providers = providers
+  tree = h.render()
+  assert.equal(button(tree,'刷新模型').props.disabled,false)
+  assert.doesNotMatch(JSON.stringify(tree), /正在读取模型|正在读取 Agent 可用模型/)
+  assert.equal(button(h.render(),'刷新模型').props.disabled,true)
+  assert.equal(h.calls.length,1)
+  h.cleanup()
+})

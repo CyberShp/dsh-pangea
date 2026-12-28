@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { reserveAnalysisRepositories } from './repositories/operations.js'
 import { writeFile, mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { ACP_PROGRESS_DEFAULTS, AcpStalled, continuationNotIdleError, hasUnconfirmedAcpTools, waitForAcpTurn } from './acp-progress.js'
@@ -12,6 +13,11 @@ import { contextLimitError, createAcpRequestErrors } from './acp-request-errors.
 // the worker. Persisted remote identities survive cleanup; idle processes do not.
 // Explicit continuation restores the original remote session from its binding.
 const liveRuns = new Map()
+function releaseCoordinator(key, state) {
+  if (liveRuns.get(key) !== state) return
+  state.releaseRepositories?.()
+  liveRuns.delete(key)
+}
 const instanceId = randomUUID()
 const text = value => [{ type: 'text', text: value }]
 
@@ -91,7 +97,7 @@ export async function stopSourceFirstAcpRun({ dataRoot, runId, onStopped, onProg
       { code: 'ACP_STOP_PENDING_STARTS', pending_starts: count },
     )
   }
-  liveRuns.delete(key)
+  releaseCoordinator(key, state)
   return true
 }
 
@@ -348,7 +354,7 @@ export function workerPrompt({ action, reviewEnabled, opened, cwd, dataRoot, run
   ].filter(Boolean).join('\n')
 }
 
-export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentModel, cwd, dataRoot, runId, runner, signal, onEvent = async () => {}, python, mode, closureBudgetMs, planningSoftBudgetMs = 600000, progressPolicy, attemptId, executionIds = true, admission, runtime }) {
+export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentModel, cwd, dataRoot, sourceInput, runId, runner, signal, onEvent = async () => {}, python, mode, closureBudgetMs, planningSoftBudgetMs = 600000, progressPolicy, attemptId, executionIds = true, admission, runtime }) {
   admission?.assertOpen()
   if (typeof pangeaAcp?.start !== 'function') throw new Error('外部 Agent 服务不可用，请检查 dsh-pangea-acp 插件')
   const key = JSON.stringify([path.resolve(dataRoot), runId])
@@ -361,6 +367,11 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
   state.pendingStartTasks ??= new Set()
   state.lateWorkers ??= new Map()
   state.requestErrors ??= createAcpRequestErrors()
+  if (sourceInput) {
+    const release = reserveAnalysisRepositories(dataRoot, sourceInput)
+    state.releaseRepositories?.()
+    state.releaseRepositories = release
+  }
   state.stopRequested = false
   liveRuns.set(key, state)
   state.busy = true
@@ -377,7 +388,8 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
     stage: context.action_stage ?? context.stage })
   const bindingsPath = acpBindingsPath(dataRoot, runId)
   let bindings = {}
-  let extensions, extensionSelection, extensionNotice
+  let extensions, extensionSelection, extensionRequired, extensionNotice
+  const extensionWarnings = new Set()
   let owner = { pid: process.pid, instance_id: instanceId, attempt_id: attemptId ?? null, active: true, pending_starts: [] }
   state.pendingStarts = () => owner.pending_starts.length
   let stateWrites = Promise.resolve()
@@ -387,7 +399,7 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
     return result
   }
   const persist = () => writeTaskStoreFile(bindingsPath, JSON.stringify({
-    runId, owner, workers: bindings, extensionSelection,
+    runId, owner, workers: bindings, extensionSelection, extensionRequired,
   }, null, 2))
   const remember = (worker, scratchDirectory = bindings[String(worker.id)]?.scratchDirectory, facts = {}) => serial(async () => {
     const diagnostics = worker.readDiagnostics?.() ?? {}
@@ -546,7 +558,7 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
           const finalizeIfStopped = () => {
             if (!state.busy && state.stopRequested && state.pendingStartTasks.size === 0 && state.lateWorkers.size === 0
               && !(state.pendingStarts?.() > 0) && [...state.workers.keys()].every(id => state.closed.has(String(id)))) {
-              liveRuns.delete(key)
+              releaseCoordinator(key, state)
               const notify = state.onStopped
               state.onStopped = undefined
               if (notify) void Promise.resolve().then(() => notify()).catch(() => {})
@@ -726,7 +738,7 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
     // One ACP prompt can contain many model requests and tool calls. Its first
     // session/update is not a first token, and the reported model may be absent.
     // Use one ACP text block for clients that accept only a single task prompt.
-    const withExtensions = prompt => [prompt, extensions?.prompt, extensionNotice].filter(Boolean).join('\n\n')
+    const withExtensions = prompt => [prompt, extensions?.prompt, extensionNotice, ...extensionWarnings].filter(Boolean).join('\n\n')
     const submitPrompt = async (content, phase, sent) => {
       if (phase === 'tool_recovery' || phase === 'recovery') content = text(withExtensions(content[0].text))
       const started = performance.now(), before = worker.readDiagnostics?.() ?? {}
@@ -1241,12 +1253,22 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
         // connector must not erase it, and old runs never inherit new grants.
         extensionSelection = Array.isArray(saved.extensionSelection)
           ? saved.extensionSelection.filter(id => typeof id === 'string') : []
+        extensionRequired = Array.isArray(saved.extensionRequired)
+          ? saved.extensionRequired.filter(id => extensionSelection.includes(id)) : []
         for (const binding of Object.values(bindings)) Object.assign(binding, { inflight: false, quiescent: true, blocked: false })
       }
       const policy = typeof runtime?.get === 'function' ? runtime.get('pangeaAcpPolicy') : runtime?.pangeaAcpPolicy
       if (policy) {
         // Only the host's current opaque handle can authorize a worker.
-        extensions = await policy.prepareAnalysisExtensions(extensionSelection)
+        extensions = await policy.prepareAnalysisExtensions(extensionSelection, {
+          required: extensionRequired,
+          onOmit(message) {
+            if (extensionWarnings.has(message)) return
+            extensionWarnings.add(message)
+            void event({ stage: 'source_first_extensions', status: 'info', message })
+          }
+        })
+        extensionRequired ??= extensions?.required
         extensionSelection ??= extensions?.selection
         if (saved && extensionSelection.length) {
           const active = new Set(extensions?.selection)
@@ -1330,7 +1352,7 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
       const failed = results.find(result => result.status === 'rejected')
       if (failed) throw failed.reason
       if (state.pendingStartTasks?.size || (state.pendingStarts?.() ?? 0) > 0) return { retained: true }
-      liveRuns.delete(key)
+      releaseCoordinator(key, state)
       return { retained: false }
     },
   }

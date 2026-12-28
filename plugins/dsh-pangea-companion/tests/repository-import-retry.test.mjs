@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:f
 import os from 'node:os'
 import path from 'node:path'
 import { importRepository, repositoryStatus } from '../src/repositories/import.js'
+import { createHash } from 'node:crypto'
 import { sourceGit } from '../src/repositories/git-source.js'
 
 async function fixture(t) {
@@ -191,4 +192,37 @@ test('damaged retained ownership journal never causes cleanup of the checkout', 
   await writeFile((await f.journals())[0].path, '{invalid json')
   await assert.rejects(importRepository(f.input), /已保留/)
   assert.equal(await readFile(path.join(retained, 'keep.txt'), 'utf8'), 'user content\n')
+})
+
+test('an interrupted clone retries in another slot without changing its retained files or diagnostics', async t => {
+  const f = await fixture(t)
+  const key = createHash('sha256').update(JSON.stringify(['project', f.input.gitUrl, 'main'])).digest('hex')
+  const partial = path.join(f.dataRoot, 'repositories', '.pangea-import-' + key)
+  const journal = path.join(f.dataRoot, '.pangea', 'repository-imports', key + '.json')
+  const diagnosis = JSON.stringify({ import_key: key, phase: 'clone', clone_complete: false, status: 'running' })
+  await mkdir(partial, { recursive: true })
+  await mkdir(path.dirname(journal), { recursive: true })
+  await writeFile(path.join(partial, 'keep.txt'), 'retained')
+  await writeFile(journal, diagnosis)
+  const result = await importRepository(f.input)
+  assert.equal(result.source.commit, f.commit)
+  assert.equal(await readFile(journal, 'utf8'), diagnosis)
+  assert.equal(await readFile(path.join(partial, 'keep.txt'), 'utf8'), 'retained')
+  assert.equal((await f.journals()).length, 2)
+})
+
+test('explicit retry with a damaged journal starts afresh and keeps unowned files', async t => {
+  const f = await fixture(t)
+  await f.setMode('dirty')
+  await assert.rejects(importRepository(f.input), { code: 'GIT_CHECKOUT_INCOMPLETE' })
+  const [retained] = await f.pending()
+  const [{ path: journal }] = await f.journals()
+  await writeFile(journal, 'invalid')
+  await writeFile(path.join(retained, 'notes'), 'user notes')
+  await assert.rejects(importRepository(f.input), /另建暂存目录/)
+  await f.setMode('pass')
+  const result = await importRepository({ ...f.input, restartUnconfirmed: true })
+  assert.equal(result.source.commit, f.commit)
+  assert.equal(await readFile(journal, 'utf8'), 'invalid')
+  assert.equal(await readFile(path.join(retained, 'notes'), 'utf8'), 'user notes')
 })

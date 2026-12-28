@@ -1,3 +1,4 @@
+import { childEnvironment, resolveLaunch } from './process/launch.js'
 import { delimiter, join } from 'node:path'
 import { apply as install } from './index.js'
 
@@ -20,7 +21,7 @@ const specific = {
 }
 let desktop
 
-function providerEnvironments(profile = {}) {
+function providerEnvironments(profile = {}, host = process.env) {
   const values = new Map()
   for (const [key, value] of Object.entries(profile)) {
     if (typeof value === 'string' && value.trim() && !value.includes('\0')) values.set(key.toUpperCase(), value)
@@ -37,8 +38,8 @@ function providerEnvironments(profile = {}) {
   }
   // Keep the packaged runtime available to npm batch launchers when the
   // user's shell does not have its own Node. TEMP, Git and SSH stay isolated.
-  if (values.has('PATH') && process.env.PATH) {
-    values.set('PATH', values.get('PATH') + delimiter + process.env.PATH)
+  if (values.has('PATH') && host.PATH) {
+    values.set('PATH', values.get('PATH') + delimiter + host.PATH)
   }
   const environments = new Map()
   for (const [id, keys] of Object.entries(specific)) {
@@ -47,6 +48,16 @@ function providerEnvironments(profile = {}) {
     environments.set(id, env)
   }
   return environments
+}
+
+// Reuse provider-specific profile filtering and safe Windows npm shim handling.
+// The caller supplies only trusted host discovery results, never project args.
+export function desktopOpenCodeLauncher(profile, provider, host) {
+  const env = childEnvironment(providerEnvironments(profile,host).get('pangea-opencode'),host)
+  const launch = args => resolveLaunch({
+    argv: [provider.resolved_command, ...args], windowsBatch: provider.launcher_kind === 'windows-batch',
+  }, env)
+  return { env, launch }
 }
 
 export function installDesktopAgents({ profile, discover }) {

@@ -15,8 +15,13 @@ export function analysisExecutionState(form, providers, state, cwd) {
   const provider = (providers ?? []).find(item => item.id === providerId)
   const blocked = message => ({ ready: false, model: '', catalogId: '', message })
   if (!providerId) return blocked(form.external_selection_required ? '历史分析使用内部 API，请重新选择外部 Agent 和模型。' : '请选择已加载的外部 Agent。')
-  if (!agentReady(provider)) return blocked('所选外部 Agent 尚未加载，请重新检测或选择其他执行器。')
-  if (state?.cwd !== cwd || state?.provider_id !== providerId || ['idle', 'loading'].includes(state?.status) || !state?.status) return blocked('正在读取 Agent 可用模型，请等待完成后再继续。')
+  if (!agentReady(provider)) {
+    if (provider?.resolution_status === 'invalid_provider') return blocked('所选 Agent 配置无效，请检查 acp-runtime-v1.json 或选择其他执行器。')
+    if (provider?.resolution_status === 'not_found') return blocked('未找到所选 Agent 的启动命令，请检查安装位置及 PATH 后重新检测。')
+    return blocked('所选外部 Agent 尚未加载，请重新检测或选择其他执行器。')
+  }
+  if (state?.cwd !== cwd || state?.provider_id !== providerId || state?.status === 'idle' || !state?.status) return blocked('尚未读取当前 Agent 的模型，请刷新模型。')
+  if (state.status === 'loading') return blocked('正在读取 Agent 可用模型，请等待完成后再继续。')
   if (state.status === 'error') return blocked(state.error || '模型列表读取失败，请刷新模型后重试。')
   const catalog = state.catalog
   if (state.status !== 'ready' || catalog?.provider_id !== providerId || !catalog?.catalog_id) return blocked('模型列表尚未确认，请刷新模型后重试。')

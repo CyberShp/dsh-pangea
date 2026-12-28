@@ -1,3 +1,4 @@
+import { isRepositoryId } from './repositories/identity.js'
 import { checkResults, matchCounter } from './request-evidence.js'
 import { openSyncStore, prepareSync, publicationParents, verifyDelivery } from './fault-injection-sync.js'
 import { pointOwnership, pointManifest, annotateMarkers, indexPointVersions, pointState, selectPointEdits } from './fault-injection-points.js'
@@ -84,7 +85,7 @@ function safeActivityEvent(event) {
       typeof event.at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(event.at)) return null
   const { at, phase, state, message, repo_id, path: file, error } = event
   const row = { at, phase, state, message }
-  if (id(repo_id) && repo_id.length <= 128) row.repo_id = repo_id
+  if (isRepositoryId(repo_id) && repo_id.length <= 128) row.repo_id = repo_id
   if (row.repo_id && typeof file === 'string' && file.length <= 320 && /^[\p{L}\p{N}_.+() /-]+$/u.test(file) &&
       file.split('/').every(part => part && part !== '.' && part !== '..' &&
         !/^(?:\.git|\.env|\.ssh|id_rsa|id_ed25519)(?:\.|$)|\.(?:pem|p12|key)$|^sk-[\w-]{12}/i.test(part))) row.path = file
@@ -2139,7 +2140,7 @@ export class FaultInjectionService {
     if (!Array.isArray(repositories) || !repositories.length || new Set(repositories.map(repo => repo.repo_id)).size !== repositories.length
       || repositories.some(repo => !known.has(repo.repo_id))) throw serviceError('请选择当前 Run 的源码仓库')
     const selectedRepositories = repositories.map(repo => {
-      if (typeof repo.repo_id !== 'string' || !repo.repo_id || /[\\/:\x00-\x1f]/.test(repo.repo_id) || ['.', '..'].includes(repo.repo_id)) throw serviceError('仓库标识无效')
+      if (!isRepositoryId(repo.repo_id)) throw serviceError('仓库标识无效')
       const configured = known.get(repo.repo_id)
       if (configured.personal_branch) {
         const forbidden = protectedBranchReason(configured.personal_branch) || protectedBranchReason(configured.remote_branch)
@@ -2571,12 +2572,12 @@ export class FaultInjectionService {
   }
   async syncContext(dataRoot, tasks = []) {
     const root = await realpath(dataRoot)
-    const repoIds = new Set(tasks.flatMap(task => task.repo_ids || []))
+    const repoIds = new Set(tasks.flatMap(task => task.repo_ids || []).filter(isRepositoryId))
     for (const dirPath of [path.join(root, '.pangea', 'repository-settings'), path.join(root, 'repositories')]) {
       try {
         for (const entry of await readdir(dirPath, { withFileTypes: true })) {
           const name = entry.isFile() && entry.name.endsWith('.json') ? entry.name.slice(0, -5) : entry.isDirectory() ? entry.name : ''
-          if (id(name)) repoIds.add(name)
+          if (isRepositoryId(name)) repoIds.add(name)
         }
       } catch {}
     }
@@ -2595,7 +2596,7 @@ export class FaultInjectionService {
   }
 
   async withSyncStore(dataRoot, repoId, callback) {
-    if (!id(repoId)) throw serviceError('仓库标识无效')
+    if (!isRepositoryId(repoId)) throw serviceError('仓库标识无效')
     return repositoryOperation(dataRoot, repoId, async signal => {
       const settings = await readRepositorySettings(dataRoot, repoId)
       const sourcePath = await realpath(settings.git_path || path.join(dataRoot, 'repositories', repoId))
@@ -2882,7 +2883,7 @@ export class FaultInjectionService {
       if (!targetRepoIds.length) throw serviceError(restoreBaseline ? '请选择需要恢复干净基线的目标仓库' : '所选打桩任务没有目标仓库修改')
       const repoConfigs = new Map()
       for (const repoId of targetRepoIds) {
-        if (!id(repoId)) throw serviceError(`仓库标识无效：${repoId}`)
+        if (!isRepositoryId(repoId)) throw serviceError(`仓库标识无效：${repoId}`)
         const settings = await readRepositorySettings(dataRoot, repoId)
         if (!settings.personal_branch) throw serviceError(`${repoId}：请先在仓库配置中选择个人开发分支`)
         const personalBranch = settings.personal_branch

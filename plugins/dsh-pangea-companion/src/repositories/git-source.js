@@ -1,8 +1,10 @@
+import { isRepositoryId } from './identity.js'
 import { repositoryOperationSignal } from './operations.js'
 import { runProjectGit, redactGitMessage } from './project-git.js'
 import { readFile, readdir, realpath, lstat, mkdir, rm } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
+import { isIPv6 } from 'node:net'
 import { writeTaskStoreFile } from '../task-store.js'
 import { disabledHooksPath } from './git-environment.js'
 import { protectedBranchReason } from './branch-policy.js'
@@ -21,6 +23,7 @@ export async function sourceGit(cwd, args) {
     const failure = error.code === 'ENOENT'
       ? Object.assign(new Error('未安装 Git；本地目录分析仍可使用，克隆和打桩需要 Git'), { code: 'GIT_MISSING' })
       : new Error(redactGitMessage(error.stderr || error.message))
+    if (error.code === 'GIT_REMOTE_USERINFO') failure.code = error.code
     failure.gitDiagnostic = {
       subcommand: /^[a-z][a-z-]*$/.test(args[0] || '') ? args[0] : 'git',
       exit_code: Number.isInteger(error.code) ? error.code : null,
@@ -33,8 +36,18 @@ export async function sourceGit(cwd, args) {
 }
 export function validateGitUrl(value) {
   const url = String(value || '').trim()
-  if (!/^(https?:\/\/|ssh:\/\/|git@[^\s:]+:)/.test(url) || /[\x00-\x20]/.test(url)) throw new Error('请输入 HTTP、HTTPS 或 SSH Git 仓库地址')
-  if (/^https?:\/\//.test(url) && (new URL(url).username || new URL(url).password)) throw new Error('仓库地址请勿包含账号密码，使用本机 Git 凭据')
+  const invalid = () => new Error('请输入 HTTP、HTTPS 或 SSH Git 仓库地址，例如 qa@alias:team/repo.git')
+  if (/[\x00-\x20\x7f\\]/.test(url)) throw invalid()
+  if (/^(?:https?|ssh):\/\//.test(url)) {
+    const parsed = URL.parse(url)
+    if (!parsed?.hostname || /^(?:https?|ssh):\/\/\//.test(url)) throw invalid()
+    if (parsed.password || (parsed.protocol !== 'ssh:' && parsed.username)) throw new Error('仓库地址请勿包含账号密码，使用本机 Git 凭据')
+  } else {
+    // Git's scp syntax also accepts SSH config aliases without a user. Do
+    // not mistake a Windows drive, external helper (name::) or URI for it.
+    const scp = /^(?:[a-zA-Z0-9_+.][a-zA-Z0-9_.+-]*@)?(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*|\[([^\]]+)\]):(?!:|\/\/).+$/.exec(url)
+    if (!scp || /^[a-z]:/i.test(url) || (scp[1] && !isIPv6(scp[1]))) throw invalid()
+  }
   return url
 }
 export function validateRef(value) {
@@ -70,7 +83,7 @@ export async function inspectSource(sourcePath) {
   } catch (error) { return { kind: 'git-unavailable', path: root, error: error.message } }
 }
 function configPath(dataRoot, repoId) {
-  if (!repoId || /[\\/\x00-\x1f]/.test(repoId) || ['.', '..'].includes(repoId)) throw new Error('仓库标识无效')
+  if (!isRepositoryId(repoId)) throw new Error('仓库标识无效')
   return path.join(dataRoot, '.pangea', 'repository-settings', `${repoId}.json`)
 }
 const DEFAULT_SYNC_BRANCH = 'master'
@@ -258,22 +271,35 @@ export async function repositoryBranches(dataRoot, repoId, { git_path, remote: s
   const info = await inspectSource(root)
   if (info.kind !== 'git') throw new Error(info.error || '请选择完整 Git 仓库')
   const remotes = []
+  let sourceUrl, pushUrl
   for (const name of (await sourceGit(root, ['remote'])).split('\n').filter(Boolean)) {
-    const urls = (await sourceGit(root, ['remote', 'get-url', '--push', '--all', name])).split('\n').filter(Boolean)
-    remotes.push({ name, url: urls[0] && redactGitMessage(urls[0]), multiple: urls.length !== 1 })
+    try {
+      const urls = (await sourceGit(root, ['remote', 'get-url', '--push', '--all', '--', name])).split('\n').filter(Boolean)
+      if (name === remote && urls.length === 1) {
+        sourceUrl = await sourceGit(root, ['remote', 'get-url', '--', name])
+        pushUrl = urls[0]
+      }
+      remotes.push({ name, url: urls[0] && redactGitMessage(urls[0]), multiple: urls.length !== 1 })
+    } catch (error) {
+      repositoryOperationSignal()?.throwIfAborted()
+      if (error.code === 'GIT_MISSING') throw error
+      // Do not forward raw Git diagnostics or a partial URL to the picker.
+      remotes.push({ name, error: error.code === 'GIT_REMOTE_USERINFO'
+        ? '地址含账号或令牌，请改用 Git 凭据管理器或 SSH' : '无法读取远端地址，请检查 Git 配置' })
+    }
   }
   const refs = (await sourceGit(root, ['for-each-ref', '--format=%(refname) %(objectname) %(upstream)', 'refs/heads', 'refs/remotes'])).split('\n').filter(Boolean)
   const local = refs.filter(line => line.startsWith('refs/heads/')).map(line => { const [ref, commit, upstream] = line.split(' '); return { name: ref.slice(11), commit, upstream } })
   const catalog = { local, remotes, current_branch: info.branch, live: refresh }
   const selected = remotes.find(item => item.name === remote)
-  if (!selected || selected.multiple) {
-    if (refresh) throw new Error('请选择具有唯一推送地址的远端')
-    return { ...catalog, source_branches: [], remote_branches: [] }
+  if (!selected || selected.multiple || selected.error) {
+    // Keep the local list and other remotes usable even when the saved
+    // selection is unavailable. No network call uses this remote.
+    const remote_error = selected?.error || (refresh ? '请选择具有唯一推送地址的远端' : '')
+    return { ...catalog, live: false, source_branches: [], remote_branches: [], ...(remote_error && { remote_error }) }
   }
   // Tracking refs describe the fetch endpoint. A separate push URL may be
   // a fork with entirely different branch names.
-  const sourceUrl = await sourceGit(root, ['remote', 'get-url', remote])
-  const pushUrl = await sourceGit(root, ['remote', 'get-url', '--push', remote])
   if (!refresh) {
     const prefix = `refs/remotes/${remote}/`
     const cached = refs.filter(line => line.startsWith(prefix) && !line.startsWith(prefix + 'HEAD ')).map(line => {

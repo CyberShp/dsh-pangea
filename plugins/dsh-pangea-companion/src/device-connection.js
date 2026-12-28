@@ -163,12 +163,14 @@ export function createDeviceConnection(React, request) {
       pending.current = controller
       setTesting(item.id)
       let ok = false
+      const keyError = '无法读取本机 SSH 私钥，请检查路径和文件权限'
       try {
         const reply = await request(url, { method: 'POST', signal: controller.signal,
           body: JSON.stringify({ action: 'test_device_connection', kind, id: item.id,
             connectionDrafts: item.draft ? [item.draft] : [] }) })
-        ok = reply?.status === 'ok' && reply.result?.connected === true
-      } catch {
+        ok = reply?.error === keyError ? keyError : reply?.status === 'ok' && reply.result?.connected === true
+      } catch (error) {
+        if (error?.message === keyError) ok = keyError
         // A remote SSH error can echo user input. Never render raw output here.
       } finally {
         if (pending.current === controller) {
@@ -243,7 +245,8 @@ export function createDeviceConnection(React, request) {
             input('用户名', 'username'),
             field('认证方式', h('select', { 'aria-label': '认证方式' + suffix, value: ep.auth_kind, disabled: locked,
               onChange: e => update('auth_kind', e.target.value) }, h('option', { value: 'password' }, '密码'), h('option', { value: 'key' }, '私钥文件'))),
-            ep.auth_kind === 'key' ? h(React.Fragment, null, input('私钥路径', 'key_path'),
+            ep.auth_kind === 'key' ? h(React.Fragment, null, input('私钥路径', 'key_path', { placeholder: '~/.ssh/lab 或绝对路径' }),
+              h('small', { className: 'md-muted' }, '请核对旧配置。~/ 使用当前登录用户目录，可填写绝对路径指定其他私钥。'),
               input('私钥口令', 'passphrase', { ...secret, placeholder: item.keepPassphrase ? '留空保留原口令' : '可选' }))
               : input('SSH 密码', 'password', { ...secret, placeholder: item.keepPassword ? '留空保留已保存的密码' : '请输入密码' })),
           kind !== 'switch' && (item.moved
@@ -254,8 +257,8 @@ export function createDeviceConnection(React, request) {
             pending.current?.abort(); pending.current = null; setTesting('')
           }, { disabled: false }) : button('测试连接', () => test(item), { 'aria-label': '测试连接' + suffix, disabled: locked || !!item.error }),
           !!issue(item) && h('small', { className: 'md-muted' }, issue(item)),
-          !testing && Object.hasOwn(results, id) && h('span', { role: 'status', className: results[id] ? 'dc-ok' : 'dc-note' },
-            results[id] ? 'SSH 连接成功' : '连接失败，请核对地址、端口与登录凭据后重试。'),
+          !testing && Object.hasOwn(results, id) && h('span', { role: 'status', className: results[id] === true ? 'dc-ok' : 'dc-note' },
+            results[id] === true ? 'SSH 连接成功' : results[id] || '连接失败，请核对地址、端口与登录凭据后重试。'),
           current && item.draft && button('撤销修改', () => edit({ id }), { className: 'md-btn md-light', 'aria-label': '撤销修改' + suffix })))
     }
     return h('section', { className: 'md-card dc-editor', 'data-testid': 'device-connection', 'aria-label': '设备连接' },

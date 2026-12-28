@@ -629,3 +629,88 @@ test('Official Knowledge Pack Git URL hardening, local directory mount, and dual
   }
 })
 
+
+test('official pack honors per-user project Git configuration on clone and pull, rejects divergent updates', async t => {
+  const { execFileSync } = await import('node:child_process')
+  const { mkdir } = await import('node:fs/promises')
+  const { pathToFileURL } = await import('node:url')
+  const { installProjectGitProfile } = await import('../src/repositories/project-git.js')
+  const { syncOfficialKnowledgePack } = await import('../src/pangea-verify-bridge.js')
+  const home = await mkdtemp(path.join(tmpdir(),'pack-git-home-'))
+  t.after(() => rm(home, {force:true, recursive:true}))
+  const remote = path.join(home,'remote')
+  const data = path.join(home,'data')
+  await mkdir(remote)
+  const git = (cwd,...args) => execFileSync('git',['-c','user.name=Fixture','-c','user.email=qa@example.test',...args],{cwd,encoding:'utf8'})
+  git(remote,'init','-b','main')
+  const commit = async (cwd,text) => {
+    await writeFile(path.join(cwd,'card'),text)
+    git(cwd,'add','card')
+    git(cwd,'commit','-m',text)
+  }
+  await commit(remote,'v1')
+  const gitUrl = 'ssh://git@127.0.0.1:1/pack'
+  const key = 'url.'+pathToFileURL(remote).href+'.insteadOf'
+  git(home,'config','--file',path.join(home,'.gitconfig'),key,gitUrl)
+  t.after(installProjectGitProfile({HOME:home,USERPROFILE:home,PATH:process.env.PATH,GIT_SSH_COMMAND:'false',GIT_CONFIG_NOSYSTEM:'1'}))
+  const first = await syncOfficialKnowledgePack(data,{gitUrl})
+  assert.equal(first.action,'cloned')
+  await commit(remote,'v2')
+  assert.equal((await syncOfficialKnowledgePack(data)).action,'pulled')
+  assert.equal(await readFile(path.join(first.dir,'card'),'utf8'),'v2')
+  await commit(first.dir,'local')
+  await commit(remote,'v3')
+  await assert.rejects(syncOfficialKnowledgePack(data))
+  assert.equal(await readFile(path.join(first.dir,'card'),'utf8'),'local')
+  assert.throws(() => validateKnowledgePackGitUrl('ssh://user:secret@127.0.0.1/repo'), /明文/)
+})
+
+test('device SSH and verification use the same user key and report a missing local key without disclosing its path', async t => {
+  const { mkdir } = await import('node:fs/promises')
+  const { installDesktopUserProfile } = await import('../src/desktop-user.js')
+  const { environmentToVerifyTopology } = await import('../src/pangea-verify-bridge.js')
+  const { endpointHost } = await import('../src/execution/ssh.js')
+  const home = await mkdtemp(path.join(tmpdir(),'device-key-home-'))
+  t.after(() => rm(home, {force:true,recursive:true}))
+  t.after(installDesktopUserProfile({USERPROFILE:home,HOME:path.join(home,'other-home')}))
+  const file = path.join(home,'.ssh','lab')
+  await mkdir(path.dirname(file))
+  const { privateKey } = generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs1', format:'pem'}})
+  await writeFile(file,privateKey,{mode:0o600})
+  const server = await startMockSsh()
+  t.after(() => server.close())
+  const {mod} = await loadPangeaVerify()
+  const ssh = new PangeaSshRuntime()
+  const endpoint = {ip:'127.0.0.1',port:server.port,username:'fixture',auth_kind:'key',key_path:'~/.ssh/lab'}
+  const topology = ep => environmentToVerifyTopology({host:ep,array:ep}, {host:endpointHost(ep),array:endpointHost(ep)})
+  for (const key_path of ['~/.ssh/lab', file]) {
+    const host = {...endpoint,key_path}
+    assert.equal((await ssh.test(host)).connected,true)
+    const topo = topology(host)
+    assert.equal(topo.nodes.host.ssh.key_path,file)
+    assert.equal(topo.nodes.array.ssh.key_path,file)
+    const client = await new mod.SshTransport(topo).openNodeClient('host')
+    client.end()
+  }
+  const missing = {...endpoint,key_path:'~/.ssh/private-missing-name'}
+  const unreadable = err => err.code === 'LOCAL_SSH_KEY_UNREADABLE' && !err.message.includes('private-missing-name')
+  await assert.rejects(ssh.test(missing),unreadable)
+  await assert.rejects(new mod.SshTransport(topology(missing)).openNodeClient('host'),unreadable)
+  assert.equal((await ssh.test({...missing,auth_kind:'password',password:'fixture'})).connected,true)
+})
+
+test('management NIC statistics and driver queries agree across both checks, writes stay blocked', async () => {
+  const { checkRuntimeNetworkIsolation } = await import('../src/live-verification.js')
+  const {mod} = await loadPangeaVerify()
+  const node = {protected:{mgmt_nics:['eth0']},test_resources:{data_nics:['eth1']}}
+  for (const [command,blocked] of [
+    ['ethtool -S eth0',false], ['sudo ethtool -i eth0',false], ['ethtool -S eth1',false],
+    ['ethtool -s eth0 speed 100',true], ['ethtool --change eth0 speed 100',true],
+    ['sudo ethtool -r eth0',true], ['ethtool --reset eth0 flags all',true], ['ethtool -K eth0 tso off',true],
+  ]) {
+    for (const result of [checkRuntimeNetworkIsolation(command,node),mod.evaluateCommandSafety(command,{node,phase:'probe_readonly'})]) {
+      assert.equal(result.blocked,blocked,command)
+      if (blocked) assert.equal(result.code,'PROTECTED_MGMT_NIC',command)
+    }
+  }
+})

@@ -45,7 +45,9 @@ async function sendKnowledge(transport,action,args,signal,suffix='') {
     ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...args,action}),signal}
     : {signal,cache:'no-store'})
   const data=await response.json()
-  if(!response.ok||data.status!=='ok') throw new Error(data.error||'知识库未就绪')
+  if(!response.ok||data.status!=='ok') throw Object.assign(new Error(data.error||'知识库未就绪'), {
+    retrySelection: action==='precision' && data.retrySelection===true,
+  })
   return action?data.data:data
 }
 
@@ -769,9 +771,11 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
             message='已生成本地草稿。请核对来源、适用条件和敏感信息。'
           }else{
             setTrace([])
+            let retry=false
             try{result=await request('precision',{...form,ticket:picked.ticket,
               capabilities:extraGoals.map(title=>({title}))},signal)}
-            finally{setPicked(null);setPhase(1)}
+            catch(error){retry=error.retrySelection===true;throw error}
+            finally{if(!retry){setPicked(null);setPhase(1)}}
             if(result.items){
               setResults(result.items)
               setDirty(false)

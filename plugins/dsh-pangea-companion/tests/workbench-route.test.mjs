@@ -12,6 +12,7 @@ import { workbenchRouteHandler } from '../src/index.js'
 import { createLaunchLogStore } from '../src/launch-log.js'
 import { createRuntimeMonitor } from '../src/monitor.js'
 import { createTaskStore } from '../src/task-store.js'
+import { repositoryOperation } from '../src/repositories/operations.js'
 import { desktopMigrationOwner } from '../src/task-ownership.js'
 
 function ok(value) { return { result: { ok: true, value } } }
@@ -508,4 +509,20 @@ test('every diagram type rejects independent generation before any runtime looku
     assert.equal(response.code, 400)
     assert.match(response.body.error, /独立生图已移除/)
   }
+})
+
+test('task-start checks its own repository while another project is being modified', async t => {
+  const value = await fixture()
+  t.after(() => value.close())
+  await repositoryOperation(value.dataRoot, 'repo-one', async () => {
+    const conflict = await value.start()
+    assert.equal(conflict.status, 409)
+    assert.match(conflict.body.error, /repo-one 正在导入/)
+    assert.equal(value.providerStarts, 0)
+  })
+  await repositoryOperation(value.dataRoot, 'repo-two', async () => {
+    const independent = await value.start()
+    assert.equal(independent.status, 200, JSON.stringify(independent.body))
+    assert.equal(value.providerStarts, 1)
+  })
 })

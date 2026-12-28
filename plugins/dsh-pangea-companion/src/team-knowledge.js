@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { precisionLauncher } from './desktop-user.js'
 import {teamConnection, validMember} from './knowledge-connection.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, realpath, rmdir, unlink, rename, rm, writeFile } from 'node:fs/promises'
@@ -884,11 +885,28 @@ export class TeamKnowledge {
     }))]
     requireValue(new Set(goals.map(g=>line(g.title,100,'操作名称').toLowerCase())).size===goals.length,
       '请为每项操作填写不同的名称')
-    // Consume before work starts so a stale window cannot replay native consent.
-    await unlink(await safePath(this.profile,ticket,false))
     const topo = await json(selected.topo)
     const validation = selected.validation ? await json(selected.validation) : null
-    const run=goal=>this.#learnOne(goal,signal,testTurn,pv,selected,topo,validation)
+    requireValue(['集中式','分布式'].includes(topo?.deployment), '请检查 Topo 部署形态')
+    const scripts = path.resolve(selected.project, selected.scripts)
+    const rel = path.relative(selected.project, scripts)
+    requireValue(!path.isAbsolute(selected.scripts) && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== '..' &&
+      await realpath(selected.project) === selected.project && await realpath(scripts) === scripts &&
+      (await lstat(scripts)).isDirectory(), '工程或脚本目录已变化，请重新选择')
+    requireValue(testTurn || pv.mod.preparePrecisionOpenCode, '请配套更新 pangea-verify')
+    let turn = testTurn
+    if (!turn) {
+      try { turn = await pv.mod.preparePrecisionOpenCode(await precisionLauncher()) }
+      catch (error) {
+        error.retrySelection = selected.expires > Date.now()
+        throw error
+      }
+    }
+    // Validate first, atomically consume once immediately before any model or script work.
+    signal.throwIfAborted()
+    requireValue(selected.expires > Date.now(), '选择已过期，请重新选择工程')
+    await unlink(await safePath(this.profile,ticket,false))
+    const run=goal=>this.#learnOne(goal,signal,turn,pv,selected,topo,validation)
     if(!extra.length)return run(input)
     // A failed workflow cannot be cut up to obtain a passing fragment. Each
     // independent objective is learned from scratch and must pass its own gate.
@@ -909,7 +927,7 @@ export class TeamKnowledge {
     return {items,complete,executable:complete}
   }
 
-  async #learnOne(input,signal,testTurn,pv,selected,topo,validation) {
+  async #learnOne(input,signal,turn,pv,selected,topo,validation) {
     const subject = article({...input, deployment:topo.deployment, body:'-'})
     const base = current(catalog(await read(this.home,'index.json',empty())),scopeOf(subject))?.digest || ''
     const folder = await safePath(this.home, 'learning/'+randomUUID(), true)
@@ -924,7 +942,7 @@ export class TeamKnowledge {
         this.progress = [...this.progress.slice(-7),message]
       },
       trustedComparison:selected.trustedComparison===true && !validation,
-      entry:line(input.entry,200,'入口',true), boundary:line(input.boundary,200,'边界',true), signal}, {turn:testTurn})
+      entry:line(input.entry,200,'入口',true), boundary:line(input.boundary,200,'边界',true), signal}, {turn})
     signal.throwIfAborted()
     requireValue(learned.analysis.agent?.engine==='OpenCode' && learned.journal.at(-1)?.accepted,'没有通过验收的 OpenCode 学习记录')
     await pv.mod.writePrecision(path.join(folder,'result'), learned)

@@ -96,7 +96,7 @@ export async function runProjectGit(cwd, args, hooksPath, options) {
     const result = await run(args)
     // get-url expands url.*.insteadOf. Never persist a user token from that
     // expansion in an injection checkout, task receipt or reimported remote.
-    if (profile && args[0] === 'remote' && args[1] === 'get-url' && hasUserInfo(result.stdout)) {
+    if (args[0] === 'remote' && args[1] === 'get-url' && hasUserInfo(result.stdout)) {
       const remote = args.at(-1)
       const keys = args.includes('--push') ? ['pushurl', 'url'] : ['url']
       for (const key of keys) {
@@ -110,11 +110,13 @@ export async function runProjectGit(cwd, args, hooksPath, options) {
         if (expanded.stdout.trimEnd() === result.stdout.trimEnd()) return raw
         break
       }
-      throw new Error('Git 远端地址包含账号或令牌，无法安全保存。请使用 Git 凭据管理器或 SSH。')
+      throw Object.assign(new Error('Git 远端地址包含账号或令牌，无法安全保存。请使用 Git 凭据管理器或 SSH。'), { code: 'GIT_REMOTE_USERINFO' })
     }
     return result
   }, { env, cwd, signal: options.signal })
 }
 
-const hasUserInfo = value => /https?:\/\/[^/\s]+@/i.test(value)
-export const redactGitMessage = message => String(message).replace(/(https?:\/\/)[^/\s]+@/gi, '$1***@')
+const hasUserInfo = value => /(?:https?:\/\/[^/\s]+|ssh:\/\/[^/\s:]*:[^/\s]+)@/i.test(value)
+export const redactGitMessage = message => String(message)
+  .replace(/(https?:\/\/)[^/\s]+@/gi, '$1***@')
+  .replace(/(ssh:\/\/)[^/\s:]*:[^/\s]+@/gi, '$1***@')

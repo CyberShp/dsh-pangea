@@ -1,7 +1,7 @@
 import { dshControllers } from './dsh-controllers.js'
 import { acpService } from './acp-runtime.js'
-import { repositoryOperation, cancelRepositoryOperation, repositoryOperationsBusy, stopRepositoryOperations } from './repositories/operations.js'
-import { discoverRemoteBranches, repositoryBranches, createTrackingBranch, pullRepositoryLfs } from './repositories/git-source.js'
+import { repositoryOperation, reserveAnalysisRepositories, cancelRepositoryOperation, repositoryOperationsBusy, stopRepositoryOperations } from './repositories/operations.js'
+import { discoverRemoteBranches, repositoryBranches, createTrackingBranch, pullRepositoryLfs, readRepositorySettings } from './repositories/git-source.js'
 import { supportsHostReview, MODEL_REVIEW_ENABLED } from './analysis-review.js'
 import { inspectSourceFirstAcpRecovery, sourceFirstAcpUpdateBusy, stopSourceFirstAcpRun } from './source-first-acp.js'
 import { companionUpdateBusy, registerUpdateParticipant } from './update-admission.js'
@@ -491,6 +491,9 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
           }
           return json(res, 200, { status: 'ok', result: { connected: true } })
         } catch (error) {
+          if (error.code === 'LOCAL_SSH_KEY_UNREADABLE') {
+            return json(res, 400, { status: 'error', error: '无法读取本机 SSH 私钥，请检查路径和文件权限' })
+          }
           const code = [400, 409, 504].includes(error.statusCode) ? error.statusCode : 502
           return json(res, code, { status: 'error', error: code === 409 ? '设备正在使用或连接已变更，请刷新后重试'
             : code === 400 ? '请检查管理地址、SSH 端口、用户名和认证信息' : 'SSH 连接失败，请检查管理网络与登录凭据' })
@@ -723,8 +726,12 @@ async function resolveCaseTargets(dataRoot, input, readRun) {
 
 function agentProviders(runtime) {
   const service = acpService(runtime)
-  return acpProviderOptions().map(({ id, label, available }) => ({
+  // Share only known status codes with workbench views, never a command,
+  // full path, parser diagnostic or arbitrary text from the saved settings.
+  return acpProviderOptions().map(({ id, label, available, resolution_status }) => ({
     id, label, available, registered: Boolean(service?.getProvider?.(id)),
+    ...(!available && ['invalid_settings', 'invalid_provider', 'not_found'].includes(resolution_status)
+      ? { resolution_status } : {}),
   }))
 }
 
@@ -784,7 +791,8 @@ export function teamKnowledgeHandler(runtime, hub = knowledgeHubFromEnv()) {
     } catch (error) {
       // JSON parser diagnostics can quote a fragment of the uploaded material.
       const failure = error instanceof SyntaxError ? '知识库请求或资料格式无效' : error.message
-      return json(res, 400, { status: 'error', error: error.code ? '知识库操作失败 ' + error.code : failure })
+      return json(res, 400, { status: 'error', error: error.code ? '知识库操作失败 ' + error.code : failure,
+        ...(error.retrySelection === true ? { retrySelection: true } : {}) })
     }
   }
   return { handle, busy: () => workers.size > 0, stop: () => { for (const controller of workers) controller.abort() } }
@@ -830,6 +838,8 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
           targets: targets.map(({ target_key, case_hash, variant_index }) => ({ target_key, case_hash, variant_index })),
         }))
         return json(res, 200, { status: 'ok', ...detail, case_hash: target.case_hash, history: attempts,
+          semantic_mode: !service.caseSemantics ? 'basic' :
+            service.readGrants?.some(g => g?.domain === target.domain) ? 'enabled' : 'not_granted',
           ...(service.caseSemantics && service.readGrants?.some(g => g?.domain === target.domain)
             ? { semantic_preparation: true } : {}),
           locks: service.getLocks(), providers: agentProviders(runtime) })
@@ -2545,7 +2555,6 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
       return json(res, 200, { status: 'ok', task })
     }
     if (body.action === 'task-start') {
-      if (repositoryOperationsBusy()) throw new Error('仓库正在导入或修改，请完成后再启动分析')
       let task = requireWorkspaceTask(await tasks.get(body.task_id), cwd, body.task_id)
       if ((task.incremental_request || task.flow_baseline || task.related_repositories?.length) && actionDataRoot != null
         && !sameDirectoryEntity(dataRootFor(workspaceRoot(cwd), actionDataRoot), task.data_root)) {
@@ -2593,6 +2602,7 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
       const operationState = taskOperationState(tasks)
       if (operationState.stops.has(task.task_id) || operationState.deletions.has(task.task_id)) throw new Error('任务正在停止或删除，请等待操作完成')
       if (launchLocks.has(task.task_id)) throw new Error('task launch is already in progress')
+      const releaseRepositories = reserveAnalysisRepositories(dataRootFor(task.workspace, actionDataRoot ?? task.data_root), task)
       launchLocks.add(task.task_id)
       const launch = { cancelled: false, submitted: false }
       operationState.launches.set(task.task_id, launch)
@@ -2729,6 +2739,7 @@ export async function workbenchRouteHandler(req, res, api, tasks, launchLocks, l
         }
         throw error
       } finally {
+        releaseRepositories()
         launchLocks.delete(task.task_id)
         if (operationState.launches.get(task.task_id) === launch) operationState.launches.delete(task.task_id)
       }
@@ -2837,13 +2848,13 @@ export async function repositoryRouteHandler(req, res, runner = runPangea) {
     if (req.method !== 'POST') return json(res, 405, { status: 'error', error: 'method-not-allowed' })
     const body = await requestJson(req)
     if (body.action === 'reimport-repository') {
-      if (sourceFirstAcpUpdateBusy()) throw Object.assign(new Error('请先结束正在执行的分析，再重新导入仓库'), { statusCode: 409 })
       const repository = await repositoryOperation(dataRoot, body.repository_name, () => reimportRepository({ dataRoot, repositoryId: body.repository_name, baseRef: body.base_ref }))
       invalidateRepositoryStatusCache(dataRoot)
       return json(res, 200, { status: 'ok', repository })
     }
     if (body.action === 'pull-lfs') {
-      const result = await repositoryOperation(dataRoot, body.repository_name, () => pullRepositoryLfs(dataRoot, body.repository_name, body))
+      const sourcePath = (await readRepositorySettings(dataRoot, body.repository_name)).git_path
+      const result = await repositoryOperation(dataRoot, body.repository_name, () => pullRepositoryLfs(dataRoot, body.repository_name, body), { sourcePath })
       invalidateRepositoryStatusCache(dataRoot)
       return json(res, 200, { status: 'ok', ...result })
     }
@@ -2851,7 +2862,8 @@ export async function repositoryRouteHandler(req, res, runner = runPangea) {
     if (body.action === 'remote-branches') return json(res, 200, { status: 'ok', ...await discoverRemoteBranches(workspaceRoot(cwd), body.git_url) })
     if (body.action === 'repository-branches') return json(res, 200, { status: 'ok', ...await repositoryBranches(dataRoot, body.repository_name, body) })
     if (body.action === 'create-tracking-branch') {
-      const result = await repositoryOperation(dataRoot, body.repository_name, () => createTrackingBranch(dataRoot, body.repository_name, body))
+      const sourcePath = body.git_path || (await readRepositorySettings(dataRoot, body.repository_name)).git_path
+      const result = await repositoryOperation(dataRoot, body.repository_name, () => createTrackingBranch(dataRoot, body.repository_name, body), { sourcePath })
       invalidateRepositoryStatusCache(dataRoot)
       return json(res, 200, { status: 'ok', ...result })
     }
@@ -2868,7 +2880,7 @@ export async function repositoryRouteHandler(req, res, runner = runPangea) {
       dataRoot,
       sourcePath: body.source_path,
       repositoryId: body.repository_name, gitUrl: body.git_url, baseRef: body.base_ref, pipelineUrl: body.pipeline_url,
-      syncBranch: body.sync_branch, autoSync: body.auto_sync,
+      syncBranch: body.sync_branch, autoSync: body.auto_sync, restartUnconfirmed: body.restart_unconfirmed === true,
     }))
     invalidateRepositoryStatusCache(dataRoot)
     return json(res, 200, { status: 'ok', repository: imported })
@@ -2887,8 +2899,10 @@ export async function acpSettingsRouteHandler(req, res, settings, runtime) {
       const providers = acpProviderOptions()
       // An isolated host with unreadable runtime settings stays available for
       // repair. Do not re-parse the damaged file or echo its contents here.
-      const repair = providers.every(p => !p.available && p.resolution_status === 'invalid_settings')
-      const config = repair ? {version:1, providers:{}} : await settings.read()
+      const repair = providers.some(p => !p.available && ['invalid_settings', 'invalid_provider'].includes(p.resolution_status))
+      const config = repair ? {version:1, providers:Object.fromEntries(
+        providers.filter(p => p.available).map(p => [p.id, {command:p.command, args:p.args}])
+      )} : await settings.read()
       return json(res, 200, {
         status: 'ok',
         config,

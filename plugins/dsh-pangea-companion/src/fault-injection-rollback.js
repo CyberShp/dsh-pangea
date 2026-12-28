@@ -1,3 +1,4 @@
+import { isRepositoryId } from './repositories/identity.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
@@ -231,7 +232,7 @@ export async function rollbackInjection(service, dataRoot, input, hooks) {
   }
   const repos = []
   for (const repo_id of [...new Set(selected.edits.map(edit => edit.repo_id))].sort()) {
-    if (typeof repo_id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo_id)) throw reject('仓库标识无效')
+    if (!isRepositoryId(repo_id)) throw reject('仓库标识无效')
     const settings = await readRepositorySettings(dataRoot, repo_id)
     const source_path = await realpath(settings.git_path || path.join(dataRoot, 'repositories', repo_id))
     repos.push({ repo_id, source_path, personal_branch: settings.personal_branch, remote: settings.remote || 'origin',

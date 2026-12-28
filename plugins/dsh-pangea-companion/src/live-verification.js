@@ -705,7 +705,8 @@ const NIC_MUTATION_PATTERNS = [
   /(?:^|[;&|(\n]\s*)(?:sudo\s+)?(?:ifdown|ifup)\s+(?:-[A-Za-z0-9-]+\s+)*([A-Za-z0-9._:@-]+)\b/gi,
   /(?:^|[;&|(\n]\s*)(?:sudo\s+)?ip\s+(?:-[0-9A-Za-z]+\s+)*(?:addr|address|a|route|r)\s+(?:add|del|delete|change|replace|flush)\b[^\n;&|]*\bdev\s+([A-Za-z0-9._:@-]+)\b/gi,
   /(?:^|[;&|(\n]\s*)(?:sudo\s+)?nmcli\s+(?:dev|device|d)\s+(?:disconnect|down|modify|set|delete|reapply)\s+([A-Za-z0-9._:@-]+)\b/gi,
-  /(?:^|[;&|(\n]\s*)(?:sudo\s+)?ethtool\s+(?:-[rs]|--reset|--change)\s+([A-Za-z0-9._:@-]+)\b/gi,
+  // Keep in sync with pangea-verify. -S reads statistics, -s changes settings.
+  /(?:^|[;&|(\n])\s*(?:sudo\s+)?ethtool\s+(?:-[rsRLGK]|--reset|--change|--negotiate|--set-channels|--set-ring|--features|--offload)\s+([A-Za-z0-9._:@-]+)\b/g,
   /(?:^|[;&|(\n]\s*)(?:sudo\s+)?tc\s+(?:-[0-9A-Za-z]+\s+)*(?:qdisc|filter|class)\s+(?:add|del|delete|change|replace)\b[^\n;&|]*\bdev\s+([A-Za-z0-9._:@-]+)\b/gi,
 ]
 

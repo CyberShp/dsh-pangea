@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { access, mkdtemp, rm, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { semanticUserEnv } from './desktop-user.js'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createCaseSemantics } from './live-case-semantics.js'
@@ -14,6 +16,9 @@ export function configuredCaseSemantics(env = process.env) {
   const keep = ['HOME', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'SystemRoot', 'SYSTEMROOT', 'PATH',
     'LANG', 'TMP', 'TEMP', 'TMPDIR', 'CODEX_HOME']
   const childEnv = Object.fromEntries(keep.filter(k => env[k]).map(k => [k, env[k]]))
+  // Preserve the deployment's selected CLI profile without making it the
+  // host profile or exposing its values to other providers and tools.
+  if (env === process.env) Object.assign(childEnv, semanticUserEnv())
   const args = ['exec', '--ephemeral', '--ignore-user-config', '--skip-git-repo-check', '-m', model,
     '-c', 'model_reasoning_effort="low"', '-c', 'web_search="disabled"', '-c', 'analytics.enabled=false',
     '--sandbox', 'read-only', '--json']
@@ -23,6 +28,8 @@ export function configuredCaseSemantics(env = process.env) {
 
   async function infer({ prompt, signal }) {
     signal.throwIfAborted()
+    if (!(await stat(binary)).isFile()) throw new Error('语义解析命令必须指向可执行文件')
+    await access(binary, constants.X_OK)
     const cwd = await mkdtemp(path.join(tmpdir(), 'pangea-case-intent-'))
     try {
       signal.throwIfAborted()

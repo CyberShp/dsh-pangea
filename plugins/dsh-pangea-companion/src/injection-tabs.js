@@ -1,5 +1,5 @@
 import { currentRollback } from './verification-activity.js'
-import { injectionRequest, useInjectionRead } from './fault-injection-view.js'
+import { BuildLink, injectionRequest, useInjectionRead } from './fault-injection-view.js'
 import { deskIcon } from './verification-workspace-ui.js'
 import { InjectionPoints, InjectionVersions } from './injection-versions.js'
 import { injectionStyle } from './injection-style.js'
@@ -255,7 +255,7 @@ function Pipeline(props) {
           h('code', { title: repo.commit || '' }, join(repo.commit?.slice(0, 10), repo.pushed ? '已推送' : '未确认推送')))),
         fault && fault.stage >= 2 && button(h, join('查看异常', fault.error), () => { setPin(fault); setTab('scene') }, { className: 'iw-caution' })),
       tab === 'run' && h(React.Fragment, null, h('p', null, '内网构建 Skill 尚未接入，暂无自动编译回执。'),
-        ready && links.map(([url, name]) => h('a', { key: url, href: url, target: '_blank', rel: 'noreferrer noopener' }, '打开' + name)),
+        ready && links.map(([url, name]) => h(BuildLink, {key:url, React, url, label:'打开' + name})),
         ready && !links.length && h('small', null, '未配置流水线地址'),
         ready && record.skill?.request && h('details', null, h('summary', null, '查看 Skill 输入'), h('pre', null, JSON.stringify(record.skill.request, null, 2)))),
       tab === 'output' && register && h(RegisterPackage, {

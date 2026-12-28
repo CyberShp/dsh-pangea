@@ -84,3 +84,25 @@ test('legacy stored and inherited NGA/CodeAgent commands gain one trust flag wit
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('discovery rejects only the invalid override without auto-enabling it or changing strict read/save', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'agent-settings-discovery-'))
+  t.after(() => rm(dir, {recursive:true,force:true}))
+  const filePath = path.join(dir, 'acp-runtime-v1.json')
+  const store = new AcpSettingsStore({filePath})
+  const ids = ['pangea-nga', 'pangea-opencode', 'pangea-codeagent']
+  const healthy = {command:'opencode', args:['acp']}
+  for (const bad of [null, [], {command:9}, {args:7}, {args:['a\0b']}, {available:'false'}]) {
+    const damaged = {version:1, providers:{'pangea-nga':bad,'pangea-opencode':healthy}}
+    const text = JSON.stringify(damaged)
+    await writeFile(filePath, text)
+    const found = await store.readForDiscovery(ids)
+    assert.deepEqual(found.invalid,new Set(['pangea-nga']))
+    assert.deepEqual(found.providers,{'pangea-opencode':healthy})
+    assert.equal(await readFile(filePath,'utf8'),text)
+  }
+  const damaged = {version:1, providers:{'pangea-nga':{args:7}}}
+  await writeFile(filePath, JSON.stringify(damaged))
+  await assert.rejects(store.read(),/args/)
+  await assert.rejects(store.save(damaged),/args/)
+})

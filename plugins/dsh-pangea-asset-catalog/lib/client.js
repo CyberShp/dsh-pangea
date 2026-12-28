@@ -213,7 +213,11 @@ function useAgentDiscovery(React, scope, { initial, auto = false, onResult } = {
   const current = state.scope === scope ? state : { loading: Boolean(scope && auto) }
   const providers = current.loading || current.error ? empty : current.providers ?? initial ?? empty
   const available = providers.some(agentReady)
-  const message = current.loading ? '正在读取外部 Agent…' : current.error || (available ? '' : noAgents)
+  const invalid = providers.filter(p => p.resolution_status === 'invalid_provider')
+  const unavailable = providers.some(p => p.resolution_status === 'invalid_settings')
+    ? '无法读取 acp-runtime-v1.json，已停用外部 Agent。请检查文件及路径后重新检测。'
+    : invalid.length ? invalid.map(p => p.label).join('、') + ' 配置无效，请检查 acp-runtime-v1.json 后重新检测。' : noAgents
+  const message = current.loading ? '正在读取外部 Agent…' : current.error || (available ? '' : unavailable)
   return { providers, available, message, error: current.error, loading: Boolean(current.loading), refresh: () => read(true) }
 }
 

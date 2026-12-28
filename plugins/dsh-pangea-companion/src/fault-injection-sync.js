@@ -7,6 +7,16 @@ import { writeTaskStoreFile } from './task-store.js'
 const digest = values => createHash('sha256').update(JSON.stringify(values)).digest('hex')
 const sha = value => /^(?:[\da-f]{40}|[\da-f]{64})$/.test(value)
 const reject = message => Object.assign(new Error(message), { statusCode: 409 })
+// Show only enough of each endpoint to distinguish a fork from its
+// upstream. Do not add raw URLs, credentials or local paths to receipts.
+const endpoint = url => {
+  if (path.isAbsolute(url)) return path.basename(url)
+  if (url.includes('://')) {
+    const parsed = URL.parse(url)
+    return parsed ? parsed.host + parsed.pathname : '已配置远端'
+  }
+  return url.split(/[?#]/, 1)[0].replace(/^[^/:]+@/, '')
+}
 const heads = branch => 'refs/heads/' + branch
 
 // Fetch and merge only in an isolated object store. The caller owns the
@@ -75,6 +85,7 @@ export async function openSyncStore({ git, dataRoot, repoId, sourcePath, setting
   const behind = Number(await run('rev-list', '--count', personalCommit + '..' + sourceCommit))
   const sync = {
     repo_id: repoId, remote, personal_branch: personal, remote_branch: target, sync_branch: branch,
+    source_remote: endpoint(sourceUrl), target_remote: endpoint(targetUrl),
     auto_sync: settings.auto_sync !== false, behind, conflicts: [], base_commit: null,
     personal_commit: personalCommit, source_commit: sourceCommit, local_commit: localCommit,
     status: behind ? 'behind' : 'current',

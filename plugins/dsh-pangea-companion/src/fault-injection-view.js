@@ -14,6 +14,41 @@ import {
 } from './fault-injection-candidates.js'
 import { createRepositorySettings, repositoryRequest, sourceLabel } from './repository-settings-view.js'
 
+function validBuildLink(value) {
+  const url = typeof value === 'string' && /^https?:\/\/[^/\\]/i.test(value) &&
+    !/[\x00-\x1f\x7f\\]/.test(value) && URL.canParse(value) && new URL(value)
+  return Boolean(url?.hostname && !url.username && !url.password)
+}
+
+export async function openBuildLink(value) {
+  if (!validBuildLink(value)) throw new Error('请配置不含账号密码的 HTTP 或 HTTPS 构建地址。')
+  const desktop = globalThis.window?.__PANGEA_BUILD_LINK__
+  if (desktop) {
+    const result = await desktop.open(value).catch(() => 'failed')
+    if (result !== 'opened') throw new Error('未能打开系统浏览器，请复制构建链接后重试。')
+  } else {
+    if (typeof globalThis.open !== 'function') throw new Error('当前环境无法调用系统浏览器打开链接')
+    globalThis.open(value, '_blank', 'noopener,noreferrer')
+  }
+}
+
+export function BuildLink({ React, url, label, open = openBuildLink, disabled, className }) {
+  const h = React.createElement
+  const [message, setMessage] = React.useState('')
+  return h('span', {style:{display:'inline-flex',flexWrap:'wrap',alignItems:'center',gap:6}},
+    h('button', {type:'button', disabled, className, onClick: async () => {
+      setMessage('')
+      try { await open(url) }
+      catch (error) { setMessage(error.message) }
+    }}, label),
+    message && h('span', {role:'status'}, message),
+    message && validBuildLink(url) && h('button', {type:'button', onClick:async()=>{
+      try { await navigator.clipboard.writeText(url); setMessage('链接已复制') }
+      catch { setMessage('复制失败，请手动复制。') }
+    }}, '复制链接'),
+    message && validBuildLink(url) && h('code', {style:{overflowWrap:'anywhere'}}, url))
+}
+
 export const INJECTION_STATUS_LABELS = {
   preparing: '准备源码', generating: '生成打桩修改', ready: '补丁就绪',
   composing: '合成补丁中', pushing: '推送个人分支中',
@@ -419,6 +454,8 @@ function syncResult(h, result, retry, disabled) {
     h('div', { className: 'fi-sync-actions' },
       h('strong', { style: { color: failed ? '#b62836' : result.status === 'behind' ? '#935217' : '#20765a' } }, labels[result.status] || '未检查'),
       revisions.length ? h('small', null, revisions.join(' · ')) : null),
+    result.source_remote && result.target_remote ? h('small', { style: { overflowWrap: 'anywhere' } },
+      '同步来源 ' + result.source_remote + ' / ' + result.sync_branch + ' · 推送目标 ' + result.target_remote + ' / ' + result.remote_branch) : null,
     result.error ? h('p', { style: { color: '#b62836', whiteSpace: 'pre-wrap' } }, result.error) : null,
     result.status === 'conflict' ? h('details', { open: true },
       h('summary', null, '查看冲突与处理方式'),
@@ -1243,7 +1280,7 @@ export function createFaultInjectionTaskDetail(React) {
               value.notes ? h('details', null, h('summary', null, '查看验证记录'), h('pre', null, value.notes)) : null,
               h('p', { className: 'b05-subtle', style: { fontSize: 12 } }, `构建：${value.build?.build_id || '未绑定'}；验证包：${value.build?.package_id || '未填写'}；提交：${(value.build?.commits || []).map(repo => `${repo.repo_id} ${String(repo.commit || '').slice(0, 12)}`).join('、')}`),
               verificationSource(original),
-              value.build?.url ? h('a', { href: value.build.url, target: '_blank', rel: 'noreferrer' }, '查看本次构建') : null)
+              value.build?.url ? h(BuildLink, {React, url:value.build.url, label:'查看本次构建'}) : null)
           }))) : null) : null,
         task.result?.summary ? h('details', null, h('summary', null, '修改摘要与用例'), h('div', { className: 'pangea-fi-scroll' }, h('p', { style: { whiteSpace: 'pre-wrap' } }, readable(task.result.summary)), h('p', { style: { fontSize: 12, color: '#5e6773' } }, task.cases.map(item => readable(item.title)).join('、')))) : null,
         task.result?.points?.length ? h('details', null, h('summary', null, `桩点说明（${task.result.points.length}）`), h('div', { className: 'pangea-fi-scroll' }, renderPoints(task.result.points))) : null,
@@ -2115,20 +2152,11 @@ export function createFaultInjectionBuild(React) {
                 : null,
               h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
               ...(multiPipelines
-                ? distinctPipelines.map(entry => h('button', {
-                    key: `open-pipeline:${entry.repo_id}`,
-                    type: 'button',
-                    className: 'btn primary',
-                    disabled: working,
-                    onClick: async () => {
-                      try {
-                        if (!onOpenPipeline) throw new Error('当前环境无法调用系统浏览器打开链接')
-                        await onOpenPipeline(entry.pipeline_url)
-                      } catch (reason) {
-                        setError(reason.message)
-                      }
-                    },
-                  }, `打开 ${entry.repo_id} 构建流水线`))
+                ? distinctPipelines.map(entry => h(BuildLink, {
+                    key: 'open-pipeline:' + entry.repo_id, React, url:entry.pipeline_url,
+                    className:'btn primary', disabled:working, open:onOpenPipeline,
+                    label:'打开 ' + entry.repo_id + ' 构建流水线',
+                  }))
                 : [
                     h('button', {
                       key: 'open-pipeline-single',

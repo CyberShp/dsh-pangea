@@ -1,3 +1,4 @@
+import { normalizeRepositoryId } from './identity.js'
 import { repositoryOperationSignal, repositoryOperation } from './operations.js'
 import { inspectSource, checkoutImportedBranch, sourceGit, validateGitUrl, validateRef, validatePipeline, readRepositorySettings, saveRepositorySettings } from './git-source.js'
 import { createHash, randomUUID } from 'node:crypto'
@@ -7,8 +8,6 @@ import path from 'node:path'
 
 const MARKER_NAME = 'desktop-initialized.json'
 const MEANINGFUL_DIRECTORIES = ['repositories', 'inbox', 'coverage', 'assets', 'runs', 'methodologies', '.pangea']
-const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i
-
 function isInside(parent, candidate) {
   const relative = path.relative(parent, candidate)
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
@@ -75,16 +74,6 @@ async function writeMarker(dataRoot, repositoryId) {
   await replaceFile(temporaryPath, markerPath)
 }
 
-function normalizeRepositoryId(value) {
-  if (typeof value !== 'string') throw new Error('repository name is required')
-  const name = value.trim()
-  if (!name) throw new Error('repository name is required')
-  if (name === '.' || name === '..' || /[\\/]/.test(name)) throw new Error('repository name cannot contain a path separator')
-  if (/[\u0000-\u001f<>:"|?*]/.test(name)) throw new Error('repository name contains characters unsupported by Windows')
-  if (/[. ]$/.test(name) || WINDOWS_RESERVED_NAME.test(name)) throw new Error('repository name is not supported by Windows')
-  return name
-}
-
 async function repositoryItems(repositoriesRoot) {
   await mkdir(repositoriesRoot, { recursive: true })
   const entries = await readdir(repositoriesRoot, { withFileTypes: true })
@@ -96,23 +85,27 @@ async function repositoryItems(repositoriesRoot) {
 
 // The key binds a retained clone to this exact import request. Do not persist
 // credential-bearing URLs, and never reuse a directory selected by a journal.
-function remoteImportPaths(dataRoot, repositoriesRoot, name, url, ref) {
+function remoteImportPaths(dataRoot, repositoriesRoot, name, url, ref, retry) {
   const key = createHash('sha256').update(JSON.stringify([name, url, ref])).digest('hex')
+  const slot = retry ? key + '-' + retry : key
   return {
     key,
-    staging: path.join(repositoriesRoot, `.pangea-import-${key}`),
-    journal: path.join(dataRoot, '.pangea', 'repository-imports', `${key}.json`),
+    staging: path.join(repositoriesRoot, '.pangea-import-' + slot),
+    journal: path.join(dataRoot, '.pangea', 'repository-imports', slot + '.json'),
   }
 }
 
-async function reusableClone(attempt) {
+async function reusableClone(attempt, restartUnconfirmed) {
   let stat
   try { stat = await lstat(attempt.staging) } catch (error) { if (error.code === 'ENOENT') return false; throw error }
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`导入暂存路径不是普通目录：${attempt.staging}`)
   let previous
   try { previous = JSON.parse(await readFile(attempt.journal, 'utf8')) } catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error }
   if (previous?.import_key !== attempt.key || previous.clone_complete !== true) {
-    throw new Error(`上次导入暂存目录尚未确认克隆完成，已保留：${attempt.staging}；诊断记录：${attempt.journal}`)
+    // Never move or overwrite a prior staging directory or its journal. Only
+    // a recorded partial clone can be retried without explicit confirmation.
+    if (restartUnconfirmed || (previous?.import_key === attempt.key && previous.phase === 'clone' && previous.clone_complete === false)) return null
+    throw new Error(`上次导入暂存目录尚未确认克隆完成，已保留：${attempt.staging}；诊断记录：${attempt.journal}。点击重试可另建暂存目录重新下载。`)
   }
   const git = await lstat(path.join(attempt.staging, '.git'))
   if (!git.isDirectory() || git.isSymbolicLink()) throw new Error(`导入暂存目录缺少独立 Git 数据：${attempt.staging}`)
@@ -169,7 +162,7 @@ export async function repositoryStatus(dataRoot, { forceRefresh = false } = {}) 
   return structuredClone(value)
 }
 
-export async function importRepository({ dataRoot, sourcePath, repositoryId, gitUrl, baseRef, pipelineUrl, syncBranch, autoSync }) {
+export async function importRepository({ dataRoot, sourcePath, repositoryId, gitUrl, baseRef, pipelineUrl, syncBranch, autoSync, restartUnconfirmed = false }) {
   if (!gitUrl && (typeof sourcePath !== 'string' || !sourcePath.trim())) throw new Error('source folder is required')
   const name = normalizeRepositoryId(repositoryId)
   const pipeline = validatePipeline(pipelineUrl)
@@ -194,9 +187,18 @@ export async function importRepository({ dataRoot, sourcePath, repositoryId, git
     if (error?.code !== 'ENOENT') throw error
   }
 
-  const attempt = remoteUrl ? remoteImportPaths(dataRoot, resolvedRepositoriesRoot, name, remoteUrl, ref) : null
-  const temporaryDestination = attempt?.staging || path.join(resolvedRepositoriesRoot, `.pangea-import-${randomUUID()}`)
-  let cloneComplete = false, phase = remoteUrl ? 'clone' : 'copy'
+  let attempt, cloneComplete = false, phase = remoteUrl ? 'clone' : 'copy'
+  if (remoteUrl) {
+    // The caller holds the per-repository lock. Every slot is derived from
+    // this request, never a path taken from a possibly damaged journal.
+    let retry = 0
+    do {
+      repositoryOperationSignal()?.throwIfAborted()
+      attempt = remoteImportPaths(dataRoot, resolvedRepositoriesRoot, name, remoteUrl, ref, retry++)
+      cloneComplete = await reusableClone(attempt, restartUnconfirmed)
+    } while (cloneComplete === null)
+  }
+  const temporaryDestination = attempt?.staging || path.join(resolvedRepositoriesRoot, '.pangea-import-' + randomUUID())
   const startedAt = new Date().toISOString()
   const recordAttempt = async extra => {
     if (!attempt) return
@@ -206,9 +208,6 @@ export async function importRepository({ dataRoot, sourcePath, repositoryId, git
       clone_complete: cloneComplete, lfs_skip_smudge: '1', ...extra,
     }, null, 2), { errorLabel: '导入诊断保存失败' })
   }
-  // Resolve ownership before entering cleanup: an unrecognised retained path
-  // must never be deleted, even if its journal is missing or damaged.
-  if (attempt) cloneComplete = await reusableClone(attempt)
   let destinationCreated = false
   try {
     if (remoteUrl) {
@@ -229,8 +228,18 @@ export async function importRepository({ dataRoot, sourcePath, repositoryId, git
         if (info.kind !== 'git') throw new Error(info.error || '无法读取 Git 工作树')
         await sourceGit(resolvedRepositoriesRoot, ['clone', '--no-hardlinks', '--', source, temporaryDestination])
         await sourceGit(temporaryDestination, ['checkout', '--detach', info.commit])
-        if (info.remote) await sourceGit(temporaryDestination, ['remote', 'set-url', 'origin', await sourceGit(source, ['remote', 'get-url', '--push', 'origin'])])
-        else await sourceGit(temporaryDestination, ['remote', 'remove', 'origin'])
+        if ((await sourceGit(source, ['remote'])).split('\n').includes('origin')) {
+          // A personal fork is often push-only. Preserve both endpoints,
+          // resolving relative filesystem remotes against the original tree.
+          for (const options of [[], ['--push']]) {
+            const urls = (await sourceGit(source, ['remote', 'get-url', ...options, '--all', 'origin'])).split(/\r?\n/)
+            for (const [index, url] of urls.entries()) {
+              if (!url) throw new Error('原仓库的 origin 地址为空，请检查 Git 配置')
+              const resolved = path.isAbsolute(url) || /^[^/]+:/.test(url) ? url : path.resolve(source, url)
+              await sourceGit(temporaryDestination, ['remote', 'set-url', ...options, ...(index ? ['--add'] : []), '--', 'origin', resolved])
+            }
+          }
+        } else await sourceGit(temporaryDestination, ['remote', 'remove', 'origin'])
         for (const entry of await readdir(temporaryDestination)) if (entry !== '.git') await rm(path.join(temporaryDestination, entry), { recursive: true, force: true })
       }
       await cp(source, temporaryDestination, {

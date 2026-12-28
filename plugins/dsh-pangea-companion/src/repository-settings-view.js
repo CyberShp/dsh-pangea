@@ -72,7 +72,7 @@ export function createRepositorySettings(React) {
         ...(key === 'remote' ? { remote_branch: '' } : key === 'personal_branch' ? { remote_branch: event.target.value } : {}) }) },
         key === 'sync_branch' ? null : h('option', { value: '' }, '请选择'),
         form[key] && !options.some(item => item.name === form[key]) ? h('option', { value: form[key] }, `${form[key]}（待核实）`) : null,
-        options.map(item => h('option', { key: item.name, value: item.name }, item.url ? `${item.name} · ${item.url}` : item.name))))
+        options.map(item => h('option', { key: item.name, value: item.name, disabled: Boolean(item.error) }, item.error ? item.name + ' · ' + item.error : item.url ? `${item.name} · ${item.url}` : item.name))))
     const createBranch = async () => {
       setBusy(true); setMessage(''); setIsError(false)
       try {

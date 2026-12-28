@@ -72,40 +72,78 @@ function excerpt(kind, location, raw, focus = 0, limit = 3000) {
   return { kind, location, sha256: digest(raw), line: start + 1, text, partial: start > 0 || sample.length > limit }
 }
 
-async function installedSkills(dataRoot) {
+// A product instance owns a single DSH profile. Standalone hosts without
+// this binding keep their explicit project and personal directory behavior.
+let readLiveGrants
+export function bindLiveSkillGrants(read) {
+  readLiveGrants = read
+  return () => { if (readLiveGrants === read) readLiveGrants = undefined }
+}
+
+export const liveSkillKey = (file, raw) => digest(path.resolve(file)) + ':' + digest(raw.replace(/^\uFEFF/, ''))
+
+async function scanSkills(dataRoot, grants, includeSingle) {
   const roots = [{ root: dataRoot, base: 'skills', prefix: '项目' }]
   const personal = process.env.PANGEA_LOCAL_SKILLS_ROOT
   if (personal && path.resolve(personal) !== path.resolve(dataRoot, 'skills')) {
     roots.push({ root: path.resolve(personal), base: '', prefix: '本地' })
   }
-  const skills = new Map()
-  for (const { root, base, prefix } of roots) {
+  if (includeSingle && process.env.DSH_HOME) {
+    roots.push({ root: process.env.DSH_HOME, base: 'skills', prefix: '工作台', single: true })
+  }
+  const skills = []
+  const allowed = grants && new Set([...grants].map(id => id.split(':')[0]))
+  for (const { root, base, prefix, single } of roots) {
     const entries = await readdir(path.join(root, base), { withFileTypes: true }).catch(e => {
-      if (e.code === 'ENOENT') return []
+      if (e.code === 'ENOENT' || prefix === '本地') return []
       throw e
     })
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      const name = entry.name
-      if (!entry.isDirectory() || !/^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u.test(name)) continue
+      if (single ? !entry.isFile() || !entry.name.endsWith('.md') : !entry.isDirectory()) continue
+      const name = single ? entry.name.slice(0, -3) : entry.name
+      if (!/^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u.test(name)) continue
       const folder = path.join(base, name)
-      const skill = { root, folder, name, prefix, description: '' }
+      const relative = single ? path.join(base, entry.name) : path.join(folder, 'SKILL.md')
+      const file = path.resolve(root, relative)
+      if (allowed && !allowed.has(digest(file))) continue
+      const skill = { root, folder, name, prefix, single, file, description: '' }
       try {
-        skill.raw = await readText(root, path.join(folder, 'SKILL.md'))
+        skill.raw = await readText(root, relative)
+        skill.key = liveSkillKey(file, skill.raw)
+        if (grants && !grants.has(skill.key)) continue
         const header = skill.raw.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1]
         const declared = header?.match(/^name:[ \t]*["']?([^\s"']+)/m)?.[1]
         skill.description = header?.match(/^description:[ \t]*(.+)$/m)?.[1] || ''
         if (!skill.raw.trim() || (declared && declared !== name)) throw new Error('文件名和声明不一致或内容为空')
       } catch (e) {
         if (e.code === 'ENOENT') continue
-        skill.warning = `${name}/SKILL.md 无法核对（${e.code || e.message}）`
+        skill.warning = name + ' 技能文件无法核对（' + (e.code || e.message) + '）'
       }
-      const previous = skills.get(name)
-      if (previous) {
-        skill.description += ' ' + previous.description
-        skill.warning = `${name}/SKILL.md 同名来源冲突，不能自动选用`
-      }
-      skills.set(name, skill)
+      skills.push(skill)
     }
+  }
+  return skills
+}
+
+export async function directorySkills(dataRoot) {
+  if (!dataRoot) return []
+  return (await scanSkills(dataRoot)).map(({name, description, prefix, file, key, warning}) =>
+    ({ name, description, prefix, file, key, warning }))
+}
+
+async function installedSkills(dataRoot) {
+  // A desktop host without its policy (startup or plugin reload) has no grants.
+  if (process.env.PANGEA_RC4_INSTANCE_ROOT && !readLiveGrants) return []
+  const grants = readLiveGrants && new Set(readLiveGrants())
+  if (grants && !grants.size) return []
+  const skills = new Map()
+  for (const skill of await scanSkills(dataRoot, grants, Boolean(grants))) {
+    const previous = skills.get(skill.name)
+    if (previous) {
+      skill.description += ' ' + previous.description
+      skill.warning = skill.name + '/SKILL.md 同名来源冲突，不能自动选用'
+    }
+    skills.set(skill.name, skill)
   }
   return [...skills.values()]
 }
@@ -119,11 +157,13 @@ function selectSkills(installed, target) {
   return selected.concat(installed.filter(s => !selected.includes(s) && mentions(s.name).test(body)))
 }
 
-async function skillPages({ root, folder, name, prefix, raw, warning }, warnings) {
+async function skillPages({ root, folder, name, prefix, raw, single, warning }, warnings) {
   if (warning) {
     warnings.push(warning)
     return []
   }
+  // A single-file grant never authorizes sibling references.
+  if (single) return [excerpt('Skill', prefix + '/' + name + '.md', raw, 0, 4800)]
   const pages = [excerpt('Skill', `${prefix}/${name}/SKILL.md`, raw, 0, 4800)]
   const links = distinct(Array.from(pages[0].text.matchAll(/\]\(([^)#\n]+)(?:#[^)]*)?\)/g), m => m[1].trim()))
   for (const link of links) {

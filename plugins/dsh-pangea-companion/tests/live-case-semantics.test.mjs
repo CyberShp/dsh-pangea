@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -133,4 +133,26 @@ test('desktop provider requires an explicit absolute executable and valid host m
   const result=await configured.parse(row,options)
   assert.equal(result.metrics.status,'fallback')
   assert.equal(result.plan.first_read.status,'review')
+})
+
+test('a configured local CLI pre-reads a case in its own directory without inheriting device settings', {
+  skip:process.platform === 'win32',
+}, async t=>{
+  const {options}=await context(t)
+  const binary=options.dataRoot+'-mock'
+  const code = [
+    '#!/bin/sh',
+    'test -z "$PANGEA_VERIFY_KNOWLEDGE_PACK" || exit 4',
+    'test "$1" = exec || exit 5',
+    'cat >/dev/null',
+    "echo '"+JSON.stringify({type:'item.completed',item:{type:'agent_message',text:valid}})+"'",
+    "echo '"+JSON.stringify({type:'turn.completed'})+"'",
+  ].join('\n')
+  await writeFile(binary,code,{mode:0o700})
+  const env={PANGEA_CASE_SEMANTIC_CLI:binary,PANGEA_CASE_SEMANTIC_MODEL:'fixture',
+    PANGEA_CASE_SEMANTIC_CACHE:options.dataRoot+'-cache', PANGEA_VERIFY_KNOWLEDGE_PACK:'private'}
+  const result=await configuredCaseSemantics(env).parse(row,options)
+  assert.equal(result.metrics.route,'model')
+  assert.equal(result.metrics.status,'miss')
+  assert.equal((await configuredCaseSemantics(env).parse(row,options)).metrics.status,'hit')
 })

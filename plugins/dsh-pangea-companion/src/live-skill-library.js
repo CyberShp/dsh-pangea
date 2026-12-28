@@ -4,6 +4,7 @@ import path from 'node:path'
 import { needsSkillLearning, readText, saveText } from './live-skill-context.js'
 import { readProjectLibrary, skillLibraryRoot, stageProjectMaterials } from './live-skill-materials.js'
 
+export { bindLiveSkillGrants, directorySkills, liveSkillKey } from './live-skill-context.js'
 export { freezeSkillLibrary, freezeRunSkillLibrary } from './live-skill-materials.js'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')

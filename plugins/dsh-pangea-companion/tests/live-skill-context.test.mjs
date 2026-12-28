@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtemp, mkdir, writeFile, readFile, symlink, rm } from 'node:fs/promises'
-import { buildLiveSkillContext, needsSkillLearning, saveLiveSkillLearning, skillDomain } from '../src/live-skill-context.js'
+import { bindLiveSkillGrants, directorySkills, liveSkillKey, buildLiveSkillContext, needsSkillLearning, saveLiveSkillLearning, skillDomain } from '../src/live-skill-context.js'
 
 const target = {
   target_key: 'unit/C1', source_run_id: 'run-a', domain: 'Violet', title: '原任务自动恢复',
@@ -180,4 +180,40 @@ test('an explicitly cited source outranks broad matches and no unrelated case in
   assert.equal(saved.length, 1)
   const other = await buildLiveSkillContext({ ...options, verifyId: 'v2', targets: [{ ...cited, title: '原任务自动恢复后验证导出报告' }], toolReferenceFiles: refs })
   assert.deepEqual(other.targets[0].previous, [])
+})
+
+test('Desktop grants select unchanged package and standalone files independently, without granting sibling references', async t => {
+  const { dataRoot, options, put } = await setup(t)
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = path.join(dataRoot, 'dsh')
+  t.after(() => {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+  })
+  const text = '---\nname: single\ndescription: Violet\n---\nSingle marker [note](other.md)'
+  const file = await put('dsh/skills/single.md', text)
+  await put('dsh/skills/other.md', 'secret-sibling')
+  await put('skills/project/SKILL.md', '---\nname: project\ndescription: Violet\n---\nProject marker')
+  await put('personal/local/SKILL.md', '---\nname: local\ndescription: Violet\n---\nLocal marker')
+  const packages = await directorySkills(dataRoot)
+  assert.deepEqual(packages.map(p => p.name), ['project','local'])
+  const grants = new Set()
+  t.after(bindLiveSkillGrants(() => grants))
+  const build = async () => (await buildLiveSkillContext(options)).prompt
+  assert.doesNotMatch(await build(), /Single marker|Project marker|Local marker/)
+  grants.add(liveSkillKey(file, text))
+  grants.add(packages[0].key)
+  const selected = await build()
+  assert.match(selected, /Single marker/)
+  assert.match(selected, /Project marker/)
+  assert.doesNotMatch(selected, /secret-sibling|Local marker/)
+  grants.delete(packages[0].key)
+  grants.add(packages[1].key)
+  await writeFile(file, text + ' changed')
+  const changed = await build()
+  assert.doesNotMatch(changed, /Single marker|Project marker/)
+  assert.match(changed, /Local marker/)
+  grants.clear()
+  assert.doesNotMatch(await build(), /Single marker|Project marker|Local marker/)
+  assert.match(await readFile(packages[0].file, 'utf8'), /Project marker/)
 })

@@ -1033,6 +1033,9 @@ export function createCaseVerificationPanel(React) {
       loaded && !active ? hints.fields : null,
       loaded && !active && !available ? h('p', null, '尚未配置测试环境，配置后返回本用例即可。') : null,
       holder && !active ? h('div', { role: 'status' }, holder.activity ? `${holder.activity} 正在使用当前环境，请稍后重试或选择其他环境。` : '当前环境正在使用，请等待该任务结束或选择其他环境。') : null,
+      loaded && !active && ['basic','not_granted'].includes(snapshot?.semantic_mode)
+        ? h('div', {className:'pangea-lv-meta','data-testid':'case-parse-mode'},
+            snapshot.semantic_mode === 'basic' ? '基础解析 · 未配置可用的语义预读工具或模型' : '基础解析 · 当前业务域未授权语义预读') : null,
       canPrepare && preparation?.key === prepareKey
         ? h('div', {role:'status', className:'pangea-lv-meta', 'data-testid':'case-preparation'}, preparation.text) : null,
       (readError || failure) ? h('div', { role: 'alert' }, readError || failure) : null,
@@ -2728,11 +2731,14 @@ export function createLiveVerificationWorkspace(React) {
               verifyEngine.mismatch_count > 0 ? h('span', { className: 'pangea-lv-pill warn' }, `待修失配 ${verifyEngine.mismatch_count}`) : null,
               verifyEngine.conflicts?.length > 0 ? h('span', { className: 'pangea-lv-pill warn' }, `双层冲突 ${verifyEngine.conflicts.length}`) : null,
               verifyEngine.lint_ok === false ? h('span', { className: 'pangea-lv-pill danger' }, `目录告警 ${verifyEngine.lint_errors?.length ?? 1}`) : null),
+            h('div', {className:'pangea-lv-meta',style:{overflowWrap:'anywhere'},'data-testid':'knowledge-active-paths'},
+              h('div', null, '个人层 · ',verifyEngine.pack_dir || verifyEngine.default_knowledge_pack_dir || '未设置'),
+              h('div', null, '官方层 · ',verifyEngine.official_pack_dir || '未设置')),
             packEditing
               ? h('div', { style: { display: 'grid', gap: 6, width: '100%', marginTop: 8 } },
                   h('div', { className: 'pangea-lv-grid' },
                     h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
-                      h('span', null, '官方只读 Git 仓库地址（拉取永不冲突）'),
+                      h('span', null, '官方只读 Git 仓库地址（仅快进更新）'),
                       h('input', { value: officialGitUrlInput, placeholder: '如 http://intranet-git/qa/pangea-knowledge-pack.git', onChange: e => setOfficialGitUrlInput(e.target.value) })),
                     h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
                       h('span', null, '分支（留空用默认分支）'),

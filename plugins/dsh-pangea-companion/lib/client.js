@@ -1267,7 +1267,7 @@ window.__ModuleLoader__.load({
             ...(key === 'remote' ? { remote_branch: '' } : key === 'personal_branch' ? { remote_branch: event.target.value } : {}) }) },
             key === 'sync_branch' ? null : h('option', { value: '' }, '请选择'),
             form[key] && !options.some(item => item.name === form[key]) ? h('option', { value: form[key] }, `${form[key]}（待核实）`) : null,
-            options.map(item => h('option', { key: item.name, value: item.name }, item.url ? `${item.name} · ${item.url}` : item.name))))
+            options.map(item => h('option', { key: item.name, value: item.name, disabled: Boolean(item.error) }, item.error ? item.name + ' · ' + item.error : item.url ? `${item.name} · ${item.url}` : item.name))))
         const createBranch = async () => {
           setBusy(true); setMessage(''); setIsError(false)
           try {
@@ -1440,7 +1440,11 @@ window.__ModuleLoader__.load({
       const current = state.scope === scope ? state : { loading: Boolean(scope && auto) }
       const providers = current.loading || current.error ? empty : current.providers ?? initial ?? empty
       const available = providers.some(agentReady)
-      const message = current.loading ? '正在读取外部 Agent…' : current.error || (available ? '' : noAgents)
+      const invalid = providers.filter(p => p.resolution_status === 'invalid_provider')
+      const unavailable = providers.some(p => p.resolution_status === 'invalid_settings')
+        ? '无法读取 acp-runtime-v1.json，已停用外部 Agent。请检查文件及路径后重新检测。'
+        : invalid.length ? invalid.map(p => p.label).join('、') + ' 配置无效，请检查 acp-runtime-v1.json 后重新检测。' : noAgents
+      const message = current.loading ? '正在读取外部 Agent…' : current.error || (available ? '' : unavailable)
       return { providers, available, message, error: current.error, loading: Boolean(current.loading), refresh: () => read(true) }
     }
 
@@ -1464,8 +1468,13 @@ window.__ModuleLoader__.load({
       const provider = (providers ?? []).find(item => item.id === providerId)
       const blocked = message => ({ ready: false, model: '', catalogId: '', message })
       if (!providerId) return blocked(form.external_selection_required ? '历史分析使用内部 API，请重新选择外部 Agent 和模型。' : '请选择已加载的外部 Agent。')
-      if (!agentReady(provider)) return blocked('所选外部 Agent 尚未加载，请重新检测或选择其他执行器。')
-      if (state?.cwd !== cwd || state?.provider_id !== providerId || ['idle', 'loading'].includes(state?.status) || !state?.status) return blocked('正在读取 Agent 可用模型，请等待完成后再继续。')
+      if (!agentReady(provider)) {
+        if (provider?.resolution_status === 'invalid_provider') return blocked('所选 Agent 配置无效，请检查 acp-runtime-v1.json 或选择其他执行器。')
+        if (provider?.resolution_status === 'not_found') return blocked('未找到所选 Agent 的启动命令，请检查安装位置及 PATH 后重新检测。')
+        return blocked('所选外部 Agent 尚未加载，请重新检测或选择其他执行器。')
+      }
+      if (state?.cwd !== cwd || state?.provider_id !== providerId || state?.status === 'idle' || !state?.status) return blocked('尚未读取当前 Agent 的模型，请刷新模型。')
+      if (state.status === 'loading') return blocked('正在读取 Agent 可用模型，请等待完成后再继续。')
       if (state.status === 'error') return blocked(state.error || '模型列表读取失败，请刷新模型后重试。')
       const catalog = state.catalog
       if (state.status !== 'ready' || catalog?.provider_id !== providerId || !catalog?.catalog_id) return blocked('模型列表尚未确认，请刷新模型后重试。')
@@ -6016,7 +6025,9 @@ window.__ModuleLoader__.load({
         ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...args,action}),signal}
         : {signal,cache:'no-store'})
       const data=await response.json()
-      if(!response.ok||data.status!=='ok') throw new Error(data.error||'知识库未就绪')
+      if(!response.ok||data.status!=='ok') throw Object.assign(new Error(data.error||'知识库未就绪'), {
+        retrySelection: action==='precision' && data.retrySelection===true,
+      })
       return action?data.data:data
     }
 
@@ -6740,9 +6751,11 @@ window.__ModuleLoader__.load({
                 message='已生成本地草稿。请核对来源、适用条件和敏感信息。'
               }else{
                 setTrace([])
+                let retry=false
                 try{result=await request('precision',{...form,ticket:picked.ticket,
                   capabilities:extraGoals.map(title=>({title}))},signal)}
-                finally{setPicked(null);setPhase(1)}
+                catch(error){retry=error.retrySelection===true;throw error}
+                finally{if(!retry){setPicked(null);setPhase(1)}}
                 if(result.items){
                   setResults(result.items)
                   setDirty(false)
@@ -7333,6 +7346,41 @@ window.__ModuleLoader__.load({
       isVerifiedExecution, latestBuildVerifications, parseVerificationLog, resolveCommitMessage,
     } = __faultInjectionCandidates
     const { createRepositorySettings, repositoryRequest, sourceLabel } = __repositorySettingsView
+    function validBuildLink(value) {
+      const url = typeof value === 'string' && /^https?:\/\/[^/\\]/i.test(value) &&
+        !/[\x00-\x1f\x7f\\]/.test(value) && URL.canParse(value) && new URL(value)
+      return Boolean(url?.hostname && !url.username && !url.password)
+    }
+
+    async function openBuildLink(value) {
+      if (!validBuildLink(value)) throw new Error('请配置不含账号密码的 HTTP 或 HTTPS 构建地址。')
+      const desktop = globalThis.window?.__PANGEA_BUILD_LINK__
+      if (desktop) {
+        const result = await desktop.open(value).catch(() => 'failed')
+        if (result !== 'opened') throw new Error('未能打开系统浏览器，请复制构建链接后重试。')
+      } else {
+        if (typeof globalThis.open !== 'function') throw new Error('当前环境无法调用系统浏览器打开链接')
+        globalThis.open(value, '_blank', 'noopener,noreferrer')
+      }
+    }
+
+    function BuildLink({ React, url, label, open = openBuildLink, disabled, className }) {
+      const h = React.createElement
+      const [message, setMessage] = React.useState('')
+      return h('span', {style:{display:'inline-flex',flexWrap:'wrap',alignItems:'center',gap:6}},
+        h('button', {type:'button', disabled, className, onClick: async () => {
+          setMessage('')
+          try { await open(url) }
+          catch (error) { setMessage(error.message) }
+        }}, label),
+        message && h('span', {role:'status'}, message),
+        message && validBuildLink(url) && h('button', {type:'button', onClick:async()=>{
+          try { await navigator.clipboard.writeText(url); setMessage('链接已复制') }
+          catch { setMessage('复制失败，请手动复制。') }
+        }}, '复制链接'),
+        message && validBuildLink(url) && h('code', {style:{overflowWrap:'anywhere'}}, url))
+    }
+
     const INJECTION_STATUS_LABELS = {
       preparing: '准备源码', generating: '生成打桩修改', ready: '补丁就绪',
       composing: '合成补丁中', pushing: '推送个人分支中',
@@ -7738,6 +7786,8 @@ window.__ModuleLoader__.load({
         h('div', { className: 'fi-sync-actions' },
           h('strong', { style: { color: failed ? '#b62836' : result.status === 'behind' ? '#935217' : '#20765a' } }, labels[result.status] || '未检查'),
           revisions.length ? h('small', null, revisions.join(' · ')) : null),
+        result.source_remote && result.target_remote ? h('small', { style: { overflowWrap: 'anywhere' } },
+          '同步来源 ' + result.source_remote + ' / ' + result.sync_branch + ' · 推送目标 ' + result.target_remote + ' / ' + result.remote_branch) : null,
         result.error ? h('p', { style: { color: '#b62836', whiteSpace: 'pre-wrap' } }, result.error) : null,
         result.status === 'conflict' ? h('details', { open: true },
           h('summary', null, '查看冲突与处理方式'),
@@ -8562,7 +8612,7 @@ window.__ModuleLoader__.load({
                   value.notes ? h('details', null, h('summary', null, '查看验证记录'), h('pre', null, value.notes)) : null,
                   h('p', { className: 'b05-subtle', style: { fontSize: 12 } }, `构建：${value.build?.build_id || '未绑定'}；验证包：${value.build?.package_id || '未填写'}；提交：${(value.build?.commits || []).map(repo => `${repo.repo_id} ${String(repo.commit || '').slice(0, 12)}`).join('、')}`),
                   verificationSource(original),
-                  value.build?.url ? h('a', { href: value.build.url, target: '_blank', rel: 'noreferrer' }, '查看本次构建') : null)
+                  value.build?.url ? h(BuildLink, {React, url:value.build.url, label:'查看本次构建'}) : null)
               }))) : null) : null,
             task.result?.summary ? h('details', null, h('summary', null, '修改摘要与用例'), h('div', { className: 'pangea-fi-scroll' }, h('p', { style: { whiteSpace: 'pre-wrap' } }, readable(task.result.summary)), h('p', { style: { fontSize: 12, color: '#5e6773' } }, task.cases.map(item => readable(item.title)).join('、')))) : null,
             task.result?.points?.length ? h('details', null, h('summary', null, `桩点说明（${task.result.points.length}）`), h('div', { className: 'pangea-fi-scroll' }, renderPoints(task.result.points))) : null,
@@ -9434,20 +9484,11 @@ window.__ModuleLoader__.load({
                     : null,
                   h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
                   ...(multiPipelines
-                    ? distinctPipelines.map(entry => h('button', {
-                        key: `open-pipeline:${entry.repo_id}`,
-                        type: 'button',
-                        className: 'btn primary',
-                        disabled: working,
-                        onClick: async () => {
-                          try {
-                            if (!onOpenPipeline) throw new Error('当前环境无法调用系统浏览器打开链接')
-                            await onOpenPipeline(entry.pipeline_url)
-                          } catch (reason) {
-                            setError(reason.message)
-                          }
-                        },
-                      }, `打开 ${entry.repo_id} 构建流水线`))
+                    ? distinctPipelines.map(entry => h(BuildLink, {
+                        key: 'open-pipeline:' + entry.repo_id, React, url:entry.pipeline_url,
+                        className:'btn primary', disabled:working, open:onOpenPipeline,
+                        label:'打开 ' + entry.repo_id + ' 构建流水线',
+                      }))
                     : [
                         h('button', {
                           key: 'open-pipeline-single',
@@ -9505,7 +9546,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    return { INJECTION_STATUS_LABELS, BUILD_STATUS_LABELS, injectionRequest, useInjectionRead, createFaultInjectionPanel, createFaultInjectionTaskDetail, createFaultInjectionHome, createFaultInjectionBuild }
+    return { openBuildLink, BuildLink, INJECTION_STATUS_LABELS, BUILD_STATUS_LABELS, injectionRequest, useInjectionRead, createFaultInjectionPanel, createFaultInjectionTaskDetail, createFaultInjectionHome, createFaultInjectionBuild }
     })()
 
     const __manualSlots = (() => {
@@ -11773,12 +11814,14 @@ window.__ModuleLoader__.load({
           pending.current = controller
           setTesting(item.id)
           let ok = false
+          const keyError = '无法读取本机 SSH 私钥，请检查路径和文件权限'
           try {
             const reply = await request(url, { method: 'POST', signal: controller.signal,
               body: JSON.stringify({ action: 'test_device_connection', kind, id: item.id,
                 connectionDrafts: item.draft ? [item.draft] : [] }) })
-            ok = reply?.status === 'ok' && reply.result?.connected === true
-          } catch {
+            ok = reply?.error === keyError ? keyError : reply?.status === 'ok' && reply.result?.connected === true
+          } catch (error) {
+            if (error?.message === keyError) ok = keyError
             // A remote SSH error can echo user input. Never render raw output here.
           } finally {
             if (pending.current === controller) {
@@ -11853,7 +11896,8 @@ window.__ModuleLoader__.load({
                 input('用户名', 'username'),
                 field('认证方式', h('select', { 'aria-label': '认证方式' + suffix, value: ep.auth_kind, disabled: locked,
                   onChange: e => update('auth_kind', e.target.value) }, h('option', { value: 'password' }, '密码'), h('option', { value: 'key' }, '私钥文件'))),
-                ep.auth_kind === 'key' ? h(React.Fragment, null, input('私钥路径', 'key_path'),
+                ep.auth_kind === 'key' ? h(React.Fragment, null, input('私钥路径', 'key_path', { placeholder: '~/.ssh/lab 或绝对路径' }),
+                  h('small', { className: 'md-muted' }, '请核对旧配置。~/ 使用当前登录用户目录，可填写绝对路径指定其他私钥。'),
                   input('私钥口令', 'passphrase', { ...secret, placeholder: item.keepPassphrase ? '留空保留原口令' : '可选' }))
                   : input('SSH 密码', 'password', { ...secret, placeholder: item.keepPassword ? '留空保留已保存的密码' : '请输入密码' })),
               kind !== 'switch' && (item.moved
@@ -11864,8 +11908,8 @@ window.__ModuleLoader__.load({
                 pending.current?.abort(); pending.current = null; setTesting('')
               }, { disabled: false }) : button('测试连接', () => test(item), { 'aria-label': '测试连接' + suffix, disabled: locked || !!item.error }),
               !!issue(item) && h('small', { className: 'md-muted' }, issue(item)),
-              !testing && Object.hasOwn(results, id) && h('span', { role: 'status', className: results[id] ? 'dc-ok' : 'dc-note' },
-                results[id] ? 'SSH 连接成功' : '连接失败，请核对地址、端口与登录凭据后重试。'),
+              !testing && Object.hasOwn(results, id) && h('span', { role: 'status', className: results[id] === true ? 'dc-ok' : 'dc-note' },
+                results[id] === true ? 'SSH 连接成功' : results[id] || '连接失败，请核对地址、端口与登录凭据后重试。'),
               current && item.draft && button('撤销修改', () => edit({ id }), { className: 'md-btn md-light', 'aria-label': '撤销修改' + suffix })))
         }
         return h('section', { className: 'md-card dc-editor', 'data-testid': 'device-connection', 'aria-label': '设备连接' },
@@ -14434,7 +14478,7 @@ window.__ModuleLoader__.load({
 
     const __injectionTabs = (() => {
     const { currentRollback } = __verificationActivity
-    const { injectionRequest, useInjectionRead } = __faultInjectionView
+    const { BuildLink, injectionRequest, useInjectionRead } = __faultInjectionView
     const { deskIcon } = __verificationWorkspaceUi
     const { InjectionPoints, InjectionVersions } = __injectionVersions
     const { injectionStyle } = __injectionStyle
@@ -14689,7 +14733,7 @@ window.__ModuleLoader__.load({
               h('code', { title: repo.commit || '' }, join(repo.commit?.slice(0, 10), repo.pushed ? '已推送' : '未确认推送')))),
             fault && fault.stage >= 2 && button(h, join('查看异常', fault.error), () => { setPin(fault); setTab('scene') }, { className: 'iw-caution' })),
           tab === 'run' && h(React.Fragment, null, h('p', null, '内网构建 Skill 尚未接入，暂无自动编译回执。'),
-            ready && links.map(([url, name]) => h('a', { key: url, href: url, target: '_blank', rel: 'noreferrer noopener' }, '打开' + name)),
+            ready && links.map(([url, name]) => h(BuildLink, {key:url, React, url, label:'打开' + name})),
             ready && !links.length && h('small', null, '未配置流水线地址'),
             ready && record.skill?.request && h('details', null, h('summary', null, '查看 Skill 输入'), h('pre', null, JSON.stringify(record.skill.request, null, 2)))),
           tab === 'output' && register && h(RegisterPackage, {
@@ -21114,6 +21158,9 @@ window.__ModuleLoader__.load({
           loaded && !active ? hints.fields : null,
           loaded && !active && !available ? h('p', null, '尚未配置测试环境，配置后返回本用例即可。') : null,
           holder && !active ? h('div', { role: 'status' }, holder.activity ? `${holder.activity} 正在使用当前环境，请稍后重试或选择其他环境。` : '当前环境正在使用，请等待该任务结束或选择其他环境。') : null,
+          loaded && !active && ['basic','not_granted'].includes(snapshot?.semantic_mode)
+            ? h('div', {className:'pangea-lv-meta','data-testid':'case-parse-mode'},
+                snapshot.semantic_mode === 'basic' ? '基础解析 · 未配置可用的语义预读工具或模型' : '基础解析 · 当前业务域未授权语义预读') : null,
           canPrepare && preparation?.key === prepareKey
             ? h('div', {role:'status', className:'pangea-lv-meta', 'data-testid':'case-preparation'}, preparation.text) : null,
           (readError || failure) ? h('div', { role: 'alert' }, readError || failure) : null,
@@ -22809,11 +22856,14 @@ window.__ModuleLoader__.load({
                   verifyEngine.mismatch_count > 0 ? h('span', { className: 'pangea-lv-pill warn' }, `待修失配 ${verifyEngine.mismatch_count}`) : null,
                   verifyEngine.conflicts?.length > 0 ? h('span', { className: 'pangea-lv-pill warn' }, `双层冲突 ${verifyEngine.conflicts.length}`) : null,
                   verifyEngine.lint_ok === false ? h('span', { className: 'pangea-lv-pill danger' }, `目录告警 ${verifyEngine.lint_errors?.length ?? 1}`) : null),
+                h('div', {className:'pangea-lv-meta',style:{overflowWrap:'anywhere'},'data-testid':'knowledge-active-paths'},
+                  h('div', null, '个人层 · ',verifyEngine.pack_dir || verifyEngine.default_knowledge_pack_dir || '未设置'),
+                  h('div', null, '官方层 · ',verifyEngine.official_pack_dir || '未设置')),
                 packEditing
                   ? h('div', { style: { display: 'grid', gap: 6, width: '100%', marginTop: 8 } },
                       h('div', { className: 'pangea-lv-grid' },
                         h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
-                          h('span', null, '官方只读 Git 仓库地址（拉取永不冲突）'),
+                          h('span', null, '官方只读 Git 仓库地址（仅快进更新）'),
                           h('input', { value: officialGitUrlInput, placeholder: '如 http://intranet-git/qa/pangea-knowledge-pack.git', onChange: e => setOfficialGitUrlInput(e.target.value) })),
                         h('label', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
                           h('span', null, '分支（留空用默认分支）'),
@@ -27062,11 +27112,11 @@ window.__ModuleLoader__.load({
       return body
     }
 
-    async function requestRepositoryImport({ cwd, sourcePath, repositoryName, gitUrl, baseRef, pipelineUrl, syncBranch, autoSync, fetcher = fetch }) {
+    async function requestRepositoryImport({ cwd, sourcePath, repositoryName, gitUrl, baseRef, pipelineUrl, syncBranch, autoSync, restartUnconfirmed, fetcher = fetch }) {
       const response = await fetcher(`${REPOSITORY_API_PATH}?${new URLSearchParams({ cwd })}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ source_path: sourcePath, repository_name: repositoryName, git_url: gitUrl, base_ref: baseRef, pipeline_url: pipelineUrl, sync_branch: syncBranch, auto_sync: autoSync }),
+        body: JSON.stringify({ source_path: sourcePath, repository_name: repositoryName, git_url: gitUrl, base_ref: baseRef, pipeline_url: pipelineUrl, sync_branch: syncBranch, auto_sync: autoSync, restart_unconfirmed: restartUnconfirmed }),
       })
       const body = await response.json()
       if (!response.ok || body.status !== 'ok') throw new Error(body.error ?? `HTTP ${response.status}`)
@@ -28345,11 +28395,12 @@ window.__ModuleLoader__.load({
       return '未读取'
     }
 
-    function AgentModelSelect({ providerId, cwd, state, value, onChange, onRefresh, disabled }) {
+    function AgentModelSelect({ provider, cwd, state, value, onChange, onRefresh, disabled }) {
+      const providerId = provider.id
       const current = state?.cwd === cwd && state?.provider_id === providerId && state.status === 'ready' ? state.catalog : null
       const models = Array.isArray(current?.models) ? current.models : []
-      const loading = !state || state.cwd !== cwd || state.provider_id !== providerId || ['idle', 'loading'].includes(state.status)
-      const selection = analysisExecutionState({ provider_id: providerId, agent_model: value }, [{ id: providerId, registered: true }], state, cwd)
+      const loading = state?.cwd === cwd && state?.provider_id === providerId && state?.status === 'loading'
+      const selection = analysisExecutionState({ provider_id: providerId, agent_model: value }, [provider], state, cwd)
       const defaultReady = Boolean(current?.current_model && models.some(model => model.id === current.current_model))
       return h('div', null,
         h('label', null, h('div', { style: styles.label }, 'Agent 模型'),
@@ -30576,6 +30627,7 @@ window.__ModuleLoader__.load({
             cwd,
             sourcePath: repositoryForm.sourcePath,
             repositoryName: repositoryForm.repositoryName,
+            restartUnconfirmed: repositoryError ? true : undefined,
             gitUrl: repositoryForm.mode === 'git' ? repositoryForm.gitUrl : undefined, baseRef: repositoryForm.baseRef, pipelineUrl: repositoryForm.pipelineUrl,
             syncBranch: repositoryForm.mode === 'git' ? repositoryForm.syncBranch || 'master' : undefined,
             autoSync: repositoryForm.mode === 'git' ? repositoryForm.autoSync !== false : undefined,
@@ -31461,7 +31513,8 @@ window.__ModuleLoader__.load({
           const acquisition = coverageQueryResult
           const query = async () => { const result = await queryCoverageForAnalysis(); if (result?.asset?.status === 'available') go(2, 'coverage-result') }
           const importFile = async () => { const result = await importCoverageForAnalysis(); if (result?.asset?.status === 'available') go(2, 'coverage-result') }
-          const queryReady = compatible && workbench?.capabilities?.coverage_query_skill?.available && !coverageQueryBusy && ['coverage_product', 'coverage_version', 'coverage_module'].every(key => createForm[key]?.trim())
+          const skill = workbench?.capabilities?.coverage_query_skill
+          const queryReady = compatible && skill?.available && !coverageQueryBusy && ['coverage_product', 'coverage_version', 'coverage_module'].every(key => createForm[key]?.trim())
           content = panel(h(React.Fragment, null,
             h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, view === 'coverage-result' && acquisition?.asset ? '已获取覆盖率数据' : '添加覆盖率输入'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, view === 'coverage-result' ? [createForm.coverage_product, createForm.coverage_version, createForm.coverage_module].filter(Boolean).join(' / ') : '查询平台数据，或直接使用文件与已有资产。')), h('div', { className: 'row' }, view === 'coverage-result' && acquisition?.status === 'partial' && badge('结果不完整', 'warn'), view !== 'coverage-result' && badge(createForm.scenario === 'coverage-analysis' ? '覆盖率输入必需' : '覆盖率输入可选', createForm.scenario === 'coverage-analysis' ? 'warn' : 'neutral'), button('管理分析资料', () => openAssets(), '', 'Library'))),
             view === 'coverage-result' && acquisition?.asset ? h(React.Fragment, null,
@@ -31478,7 +31531,15 @@ window.__ModuleLoader__.load({
               h('div', { className: 'form-grid' }, input('产品', 'coverage_product', null, false, { required: true, needed: !createForm.coverage_product?.trim() }), input('C 版本', 'coverage_version', '精确填写版本原文，保留空格。', false, { required: true, needed: !createForm.coverage_version?.trim() }), input('目录范围', 'coverage_module', '完整路径，例如 nvmf_tcp/transxxx/tls/handshake；首段为模块名。', false, { required: true, needed: !createForm.coverage_module?.trim() }), input('B 版本', 'coverage_b_version'),
                 field('包含子目录', h('input', { type: 'checkbox', 'aria-label': '包含子目录', checked: createForm.coverage_recursive !== false, onChange: event => update('coverage_recursive', event.target.checked) })),
                 field('报告来源', h('select', { 'aria-label': '报告来源', value: createForm.coverage_source || 'summary', onChange: event => update('coverage_source', event.target.value) }, ...['summary', 'auto', 'llt'].map(value => h('option', { key: value, value }, value))))),
-              h('div', { className: 'row between', style: { marginTop: 18 } }, h('div', { className: 'create-footer-note' }, runIcon(workbench?.capabilities?.coverage_query_skill?.available ? 'CircleCheck' : 'CircleAlert'), workbench?.capabilities?.coverage_query_skill?.available ? '查询服务已就绪' : '覆盖率查询服务尚未就绪'), button(coverageQueryBusy ? '正在查询…' : '查询并添加', query, 'primary', 'Search', !queryReady)),
+              h('div', { className: 'row between', style: { marginTop: 18 } },
+                h('div', { className: 'create-footer-note' }, runIcon(skill?.available ? 'CircleCheck' : 'CircleAlert'),
+                  skill?.available ? '查询服务已就绪' : '覆盖率查询服务尚未就绪'),
+                h('div', { className: 'row' },
+                  button(workbenchLoading ? '检测中…' : '重新检测技能包', () => loadWorkbench(), 'ghost', 'RefreshCw', workbenchLoading || coverageQueryBusy),
+                  button(coverageQueryBusy ? '正在查询…' : '查询并添加', query, 'primary', 'Search', !queryReady))),
+              (skill?.root_path || skill?.placement) && h('p', { className: 'create-copy', style: { overflowWrap: 'anywhere' } },
+                '技能包位置　', skill.root_path || skill.placement,
+                !skill.available && skill.missing_files?.length > 0 && '　缺少或无法读取 ' + skill.missing_files.join('、')),
               acquisition && notice(({ error: '查询失败', no_data: '未查询到数据', scope_not_found: '目录范围无覆盖率文件', partial: '查询结果不完整', success: '查询完成' })[acquisition.status] ?? acquisition.status, acquisition.message ?? '请检查输入后重试。', 'warn'),
               h('div', { className: 'create-coverage-methods' }, h('div', { className: 'callout' }, h('div', { className: 'row' }, h('strong', { className: 'small' }, runIcon('FileUp'), ' 本地覆盖率文件')), h('p', { className: 'create-copy', style: { margin: '8px 0 12px' } }, '支持 XLSX 或 combined JSON。'), h('input', { 'aria-label': '覆盖率文件完整路径', placeholder: '输入覆盖率文件完整路径', style: { fontSize: 12, height: 36 }, value: createForm.coverage_path ?? '', onChange: event => update('coverage_path', event.target.value) }), h('div', { className: 'row', style: { marginTop: 10 } }, button('选择文件', async () => { try { const selected = await window.__PANGEA_FILE_PICKER__.pick({ purpose: 'coverage' }); if (selected) update('coverage_path', selected) } catch (error) { showActionNotice(error.message, true) } }, 'ghost', 'FolderOpen', !window.__PANGEA_FILE_PICKER__?.pick || coverageQueryBusy), button('解析并添加', importFile, '', null, !createForm.coverage_path?.trim() || coverageQueryBusy))), h('div', { className: 'callout' }, h('strong', { className: 'small' }, runIcon('Library'), ' 已有覆盖率资产'), h('p', { className: 'create-copy', style: { margin: '8px 0 18px' } }, '选择已解析且状态可用的覆盖率资产。其他类型的资产不能替代覆盖率输入。'), button('选择覆盖率资产', () => openAssets(true), '', 'Plus')))),
             footer(() => go(2), () => go(3), view === 'coverage-result' ? '使用当前输入并继续' : '下一步 · 执行设置', !inputsReady)), view === 'coverage-result' ? 'create-result' : 'create-coverage-panel')
@@ -31497,8 +31558,8 @@ window.__ModuleLoader__.load({
                 !createForm.provider_id && h('option', { value: '', disabled: true }, agentDiscovery.loading ? '正在读取外部 Agent…' : agentDiscovery.available ? '请选择外部 Agent' : '暂无可用的外部 Agent'),
                 unavailableProvider && h('option', { value: createForm.provider_id, disabled: true }, selectedProviderLabel),
                 providerOptions.map(item => h('option', { key: item.id, value: item.id, disabled: !agentReady(item) },
-                  agentReady(item) ? item.label : `${item.label}（未就绪）`))), null, !createForm.provider_id),
-              analysisProviderRegistered && h(AgentModelSelect, { providerId: createForm.provider_id, cwd, state: analysisAgentModels,
+                  agentReady(item) ? item.label : item.label + (item.resolution_status === 'invalid_provider' ? '（配置无效）' : '（未就绪）')))), null, !createForm.provider_id),
+              analysisProviderRegistered && h(AgentModelSelect, { provider: selectedProvider, cwd, state: analysisAgentModels,
                 value: createForm.agent_model, disabled: creatingRun, onChange: value => update('agent_model', value), onRefresh: refreshAnalysisAgentModels })),
             h('div', { style: { marginTop: 22 } },
               notice(executionReady ? '执行环境已就绪' : unavailableProvider && retiredProvider ? 'Claude Code 支持已移除' : '执行设置尚未就绪',
@@ -33288,10 +33349,7 @@ window.__ModuleLoader__.load({
           setInjectionTask(null)
           setInjectionBuild({ initialItems: item && item.run_id && item.task_id ? [{ run_id: item.run_id, task_id: item.task_id }] : null })
         }
-        const openPipeline = url => {
-          if (typeof globalThis.open !== 'function') throw new Error('当前环境无法调用系统浏览器打开链接')
-          globalThis.open(url, '_blank', 'noopener,noreferrer')
-        }
+        const openPipeline = __faultInjectionView.openBuildLink
         const analysisLabel = runId => {
           const task = available.find(item => item.run_id === runId)
           if (task) return taskDisplayName(task, allRuns.find(run => run.run_id === runId))

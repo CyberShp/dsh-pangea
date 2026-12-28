@@ -1387,11 +1387,11 @@ window.__ModuleLoader__.load({
       return body
     }
 
-    async function requestRepositoryImport({ cwd, sourcePath, repositoryName, gitUrl, baseRef, pipelineUrl, syncBranch, autoSync, fetcher = fetch }) {
+    async function requestRepositoryImport({ cwd, sourcePath, repositoryName, gitUrl, baseRef, pipelineUrl, syncBranch, autoSync, restartUnconfirmed, fetcher = fetch }) {
       const response = await fetcher(`${REPOSITORY_API_PATH}?${new URLSearchParams({ cwd })}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ source_path: sourcePath, repository_name: repositoryName, git_url: gitUrl, base_ref: baseRef, pipeline_url: pipelineUrl, sync_branch: syncBranch, auto_sync: autoSync }),
+        body: JSON.stringify({ source_path: sourcePath, repository_name: repositoryName, git_url: gitUrl, base_ref: baseRef, pipeline_url: pipelineUrl, sync_branch: syncBranch, auto_sync: autoSync, restart_unconfirmed: restartUnconfirmed }),
       })
       const body = await response.json()
       if (!response.ok || body.status !== 'ok') throw new Error(body.error ?? `HTTP ${response.status}`)
@@ -2670,11 +2670,12 @@ window.__ModuleLoader__.load({
       return '未读取'
     }
 
-    function AgentModelSelect({ providerId, cwd, state, value, onChange, onRefresh, disabled }) {
+    function AgentModelSelect({ provider, cwd, state, value, onChange, onRefresh, disabled }) {
+      const providerId = provider.id
       const current = state?.cwd === cwd && state?.provider_id === providerId && state.status === 'ready' ? state.catalog : null
       const models = Array.isArray(current?.models) ? current.models : []
-      const loading = !state || state.cwd !== cwd || state.provider_id !== providerId || ['idle', 'loading'].includes(state.status)
-      const selection = analysisExecutionState({ provider_id: providerId, agent_model: value }, [{ id: providerId, registered: true }], state, cwd)
+      const loading = state?.cwd === cwd && state?.provider_id === providerId && state?.status === 'loading'
+      const selection = analysisExecutionState({ provider_id: providerId, agent_model: value }, [provider], state, cwd)
       const defaultReady = Boolean(current?.current_model && models.some(model => model.id === current.current_model))
       return h('div', null,
         h('label', null, h('div', { style: styles.label }, 'Agent 模型'),
@@ -4901,6 +4902,7 @@ window.__ModuleLoader__.load({
             cwd,
             sourcePath: repositoryForm.sourcePath,
             repositoryName: repositoryForm.repositoryName,
+            restartUnconfirmed: repositoryError ? true : undefined,
             gitUrl: repositoryForm.mode === 'git' ? repositoryForm.gitUrl : undefined, baseRef: repositoryForm.baseRef, pipelineUrl: repositoryForm.pipelineUrl,
             syncBranch: repositoryForm.mode === 'git' ? repositoryForm.syncBranch || 'master' : undefined,
             autoSync: repositoryForm.mode === 'git' ? repositoryForm.autoSync !== false : undefined,
@@ -5786,7 +5788,8 @@ window.__ModuleLoader__.load({
           const acquisition = coverageQueryResult
           const query = async () => { const result = await queryCoverageForAnalysis(); if (result?.asset?.status === 'available') go(2, 'coverage-result') }
           const importFile = async () => { const result = await importCoverageForAnalysis(); if (result?.asset?.status === 'available') go(2, 'coverage-result') }
-          const queryReady = compatible && workbench?.capabilities?.coverage_query_skill?.available && !coverageQueryBusy && ['coverage_product', 'coverage_version', 'coverage_module'].every(key => createForm[key]?.trim())
+          const skill = workbench?.capabilities?.coverage_query_skill
+          const queryReady = compatible && skill?.available && !coverageQueryBusy && ['coverage_product', 'coverage_version', 'coverage_module'].every(key => createForm[key]?.trim())
           content = panel(h(React.Fragment, null,
             h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, view === 'coverage-result' && acquisition?.asset ? '已获取覆盖率数据' : '添加覆盖率输入'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, view === 'coverage-result' ? [createForm.coverage_product, createForm.coverage_version, createForm.coverage_module].filter(Boolean).join(' / ') : '查询平台数据，或直接使用文件与已有资产。')), h('div', { className: 'row' }, view === 'coverage-result' && acquisition?.status === 'partial' && badge('结果不完整', 'warn'), view !== 'coverage-result' && badge(createForm.scenario === 'coverage-analysis' ? '覆盖率输入必需' : '覆盖率输入可选', createForm.scenario === 'coverage-analysis' ? 'warn' : 'neutral'), button('管理分析资料', () => openAssets(), '', 'Library'))),
             view === 'coverage-result' && acquisition?.asset ? h(React.Fragment, null,
@@ -5803,7 +5806,15 @@ window.__ModuleLoader__.load({
               h('div', { className: 'form-grid' }, input('产品', 'coverage_product', null, false, { required: true, needed: !createForm.coverage_product?.trim() }), input('C 版本', 'coverage_version', '精确填写版本原文，保留空格。', false, { required: true, needed: !createForm.coverage_version?.trim() }), input('目录范围', 'coverage_module', '完整路径，例如 nvmf_tcp/transxxx/tls/handshake；首段为模块名。', false, { required: true, needed: !createForm.coverage_module?.trim() }), input('B 版本', 'coverage_b_version'),
                 field('包含子目录', h('input', { type: 'checkbox', 'aria-label': '包含子目录', checked: createForm.coverage_recursive !== false, onChange: event => update('coverage_recursive', event.target.checked) })),
                 field('报告来源', h('select', { 'aria-label': '报告来源', value: createForm.coverage_source || 'summary', onChange: event => update('coverage_source', event.target.value) }, ...['summary', 'auto', 'llt'].map(value => h('option', { key: value, value }, value))))),
-              h('div', { className: 'row between', style: { marginTop: 18 } }, h('div', { className: 'create-footer-note' }, runIcon(workbench?.capabilities?.coverage_query_skill?.available ? 'CircleCheck' : 'CircleAlert'), workbench?.capabilities?.coverage_query_skill?.available ? '查询服务已就绪' : '覆盖率查询服务尚未就绪'), button(coverageQueryBusy ? '正在查询…' : '查询并添加', query, 'primary', 'Search', !queryReady)),
+              h('div', { className: 'row between', style: { marginTop: 18 } },
+                h('div', { className: 'create-footer-note' }, runIcon(skill?.available ? 'CircleCheck' : 'CircleAlert'),
+                  skill?.available ? '查询服务已就绪' : '覆盖率查询服务尚未就绪'),
+                h('div', { className: 'row' },
+                  button(workbenchLoading ? '检测中…' : '重新检测技能包', () => loadWorkbench(), 'ghost', 'RefreshCw', workbenchLoading || coverageQueryBusy),
+                  button(coverageQueryBusy ? '正在查询…' : '查询并添加', query, 'primary', 'Search', !queryReady))),
+              (skill?.root_path || skill?.placement) && h('p', { className: 'create-copy', style: { overflowWrap: 'anywhere' } },
+                '技能包位置　', skill.root_path || skill.placement,
+                !skill.available && skill.missing_files?.length > 0 && '　缺少或无法读取 ' + skill.missing_files.join('、')),
               acquisition && notice(({ error: '查询失败', no_data: '未查询到数据', scope_not_found: '目录范围无覆盖率文件', partial: '查询结果不完整', success: '查询完成' })[acquisition.status] ?? acquisition.status, acquisition.message ?? '请检查输入后重试。', 'warn'),
               h('div', { className: 'create-coverage-methods' }, h('div', { className: 'callout' }, h('div', { className: 'row' }, h('strong', { className: 'small' }, runIcon('FileUp'), ' 本地覆盖率文件')), h('p', { className: 'create-copy', style: { margin: '8px 0 12px' } }, '支持 XLSX 或 combined JSON。'), h('input', { 'aria-label': '覆盖率文件完整路径', placeholder: '输入覆盖率文件完整路径', style: { fontSize: 12, height: 36 }, value: createForm.coverage_path ?? '', onChange: event => update('coverage_path', event.target.value) }), h('div', { className: 'row', style: { marginTop: 10 } }, button('选择文件', async () => { try { const selected = await window.__PANGEA_FILE_PICKER__.pick({ purpose: 'coverage' }); if (selected) update('coverage_path', selected) } catch (error) { showActionNotice(error.message, true) } }, 'ghost', 'FolderOpen', !window.__PANGEA_FILE_PICKER__?.pick || coverageQueryBusy), button('解析并添加', importFile, '', null, !createForm.coverage_path?.trim() || coverageQueryBusy))), h('div', { className: 'callout' }, h('strong', { className: 'small' }, runIcon('Library'), ' 已有覆盖率资产'), h('p', { className: 'create-copy', style: { margin: '8px 0 18px' } }, '选择已解析且状态可用的覆盖率资产。其他类型的资产不能替代覆盖率输入。'), button('选择覆盖率资产', () => openAssets(true), '', 'Plus')))),
             footer(() => go(2), () => go(3), view === 'coverage-result' ? '使用当前输入并继续' : '下一步 · 执行设置', !inputsReady)), view === 'coverage-result' ? 'create-result' : 'create-coverage-panel')
@@ -5822,8 +5833,8 @@ window.__ModuleLoader__.load({
                 !createForm.provider_id && h('option', { value: '', disabled: true }, agentDiscovery.loading ? '正在读取外部 Agent…' : agentDiscovery.available ? '请选择外部 Agent' : '暂无可用的外部 Agent'),
                 unavailableProvider && h('option', { value: createForm.provider_id, disabled: true }, selectedProviderLabel),
                 providerOptions.map(item => h('option', { key: item.id, value: item.id, disabled: !agentReady(item) },
-                  agentReady(item) ? item.label : `${item.label}（未就绪）`))), null, !createForm.provider_id),
-              analysisProviderRegistered && h(AgentModelSelect, { providerId: createForm.provider_id, cwd, state: analysisAgentModels,
+                  agentReady(item) ? item.label : item.label + (item.resolution_status === 'invalid_provider' ? '（配置无效）' : '（未就绪）')))), null, !createForm.provider_id),
+              analysisProviderRegistered && h(AgentModelSelect, { provider: selectedProvider, cwd, state: analysisAgentModels,
                 value: createForm.agent_model, disabled: creatingRun, onChange: value => update('agent_model', value), onRefresh: refreshAnalysisAgentModels })),
             h('div', { style: { marginTop: 22 } },
               notice(executionReady ? '执行环境已就绪' : unavailableProvider && retiredProvider ? 'Claude Code 支持已移除' : '执行设置尚未就绪',
@@ -7613,10 +7624,7 @@ window.__ModuleLoader__.load({
           setInjectionTask(null)
           setInjectionBuild({ initialItems: item && item.run_id && item.task_id ? [{ run_id: item.run_id, task_id: item.task_id }] : null })
         }
-        const openPipeline = url => {
-          if (typeof globalThis.open !== 'function') throw new Error('当前环境无法调用系统浏览器打开链接')
-          globalThis.open(url, '_blank', 'noopener,noreferrer')
-        }
+        const openPipeline = __faultInjectionView.openBuildLink
         const analysisLabel = runId => {
           const task = available.find(item => item.run_id === runId)
           if (task) return taskDisplayName(task, allRuns.find(run => run.run_id === runId))
