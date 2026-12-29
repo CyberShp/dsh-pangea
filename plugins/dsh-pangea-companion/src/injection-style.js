@@ -113,20 +113,16 @@ export const injectionStyle = `
 .ed-shell .iw-main .iw-register .iw-bottom { margin-top:2px }
 .ed-shell .iw-main .iw-ci { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; font-size:13px; color:var(--vd-muted); margin:12px 0 }
 .ed-shell .iw-main .iw-ci:empty { display:none }
-.ed-shell .iw-main .iw-ci :is(.iw-ci-line,.iw-ci-actions,.iw-ci-artifact b,.iw-ci-consent) { display:flex; align-items:center; flex-wrap:wrap; gap:6px 9px; min-width:0 }
+.ed-shell .iw-main .iw-ci :is(.iw-ci-line,.iw-ci-actions,.iw-ci-artifact b) { display:flex; align-items:center; flex-wrap:wrap; gap:6px 9px; min-width:0 }
 .ed-shell .iw-main .iw-ci b { font-weight:600; color:var(--vd-ink) }
 .ed-shell .iw-main .iw-ci .iw-ci-line>b { margin-right:auto }
+.ed-shell .iw-main .iw-ci .iw-ci-line>.iw-ci-status { display:flex; align-items:center; gap:6px 10px; flex-wrap:wrap; min-width:0; margin-right:auto; overflow-wrap:anywhere }
 .ed-shell .iw-main .iw-ci .iw-ci-actions { justify-content:flex-end }
 .ed-shell .iw-main .iw-ci .iw-ci-line button,.ed-shell .iw-main .iw-ci-actions button { border:1px solid var(--vd-line); max-width:100% }
 .ed-shell .iw-main .iw-ci button.iw-primary { border-color:transparent }
-.ed-shell .iw-main .iw-ci small,.ed-shell .iw-main .iw-ci p,.ed-shell .iw-main .iw-ci select { margin:0; font:inherit; line-height:1.6 }
+.ed-shell .iw-main .iw-ci small,.ed-shell .iw-main .iw-ci p { margin:0; font:inherit; line-height:1.6 }
 .ed-shell .iw-main .iw-ci small { font-size:12px }
 .ed-shell .iw-main .iw-ci .iw-ci-warning { background:#fff5e6; padding:9px 12px; border-radius:7px; color:#815019 }
-.ed-shell .iw-main .iw-ci .iw-ci-settings { border-block:1px solid var(--vd-line); padding:14px 0; gap:14px }
-.ed-shell .iw-main .iw-ci .iw-ci-fields { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)) }
-.ed-shell .iw-main .iw-ci select { width:100%; min-width:0; text-overflow:ellipsis }
-.ed-shell .iw-main .iw-ci .iw-ci-consent { display:grid; grid-template-columns:16px minmax(0,1fr) }
-.ed-shell .iw-main .iw-ci input[type=checkbox] { width:16px; height:16px; margin:0; padding:0; accent-color:var(--ed-accent) }
 .ed-shell .iw-main .iw-ci .iw-ci-receipt { display:grid; gap:7px; grid-template-columns:minmax(0,1fr); padding:14px; border-radius:9px; background:var(--vd-wash) }
 .ed-shell .iw-main .iw-ci .iw-ci-receipt .iw-ci-line>b { color:var(--ed-accent) }
 .ed-shell .iw-main .iw-ci .iw-ci-receipt:is([data-state=failed],[data-state=mismatch]) .iw-ci-line>b { color:var(--ed-bad) }

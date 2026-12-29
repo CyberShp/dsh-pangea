@@ -82,7 +82,7 @@ export function bindLiveSkillGrants(read) {
 
 export const liveSkillKey = (file, raw) => digest(path.resolve(file)) + ':' + digest(raw.replace(/^\uFEFF/, ''))
 
-async function scanSkills(dataRoot, grants, includeSingle) {
+async function scanSkills(dataRoot, { grants, includeSingle, catalog, acceptFile } = {}) {
   const roots = [{ root: dataRoot, base: 'skills', prefix: '项目' }]
   const personal = process.env.PANGEA_LOCAL_SKILLS_ROOT
   if (personal && path.resolve(personal) !== path.resolve(dataRoot, 'skills')) {
@@ -101,12 +101,17 @@ async function scanSkills(dataRoot, grants, includeSingle) {
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       if (single ? !entry.isFile() || !entry.name.endsWith('.md') : !entry.isDirectory()) continue
       const name = single ? entry.name.slice(0, -3) : entry.name
-      if (!/^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u.test(name)) continue
+      const regularName = /^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u.test(name)
+      if (!regularName && (!catalog || single || name.startsWith('.') || !safeRelative(name))) continue
       const folder = path.join(base, name)
       const relative = single ? path.join(base, entry.name) : path.join(folder, 'SKILL.md')
       const file = path.resolve(root, relative)
+      if (acceptFile && !acceptFile(file)) continue
+      const hasQueryScript = async () =>
+        (await lstat(path.join(root, folder, 'scripts', 'coverage_query.py')).catch(() => null))?.isFile()
+      if (!regularName && !await hasQueryScript()) continue
       if (allowed && !allowed.has(digest(file))) continue
-      const skill = { root, folder, name, prefix, single, file, description: '' }
+      const skill = { root, folder, name, prefix, single, file, description: '', coverageOnly: !regularName }
       try {
         skill.raw = await readText(root, relative)
         skill.key = liveSkillKey(file, skill.raw)
@@ -114,7 +119,12 @@ async function scanSkills(dataRoot, grants, includeSingle) {
         const header = skill.raw.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1]
         const declared = header?.match(/^name:[ \t]*["']?([^\s"']+)/m)?.[1]
         skill.description = header?.match(/^description:[ \t]*(.+)$/m)?.[1] || ''
-        if (!skill.raw.trim() || (declared && declared !== name)) throw new Error('文件名和声明不一致或内容为空')
+        // The coverage adapter uses the selected package's entry point. External
+        // mounts can rename the folder without changing its SKILL.md. Keep live
+        // verification's stricter name-based matching for ordinary documents.
+        const mismatch = declared && declared !== name
+        if (mismatch && catalog && !single && regularName && await hasQueryScript()) skill.coverageOnly = true
+        if (!skill.raw.trim() || (mismatch && !skill.coverageOnly)) throw new Error('文件名和声明不一致或内容为空')
       } catch (e) {
         if (e.code === 'ENOENT') continue
         skill.warning = name + ' 技能文件无法核对（' + (e.code || e.message) + '）'
@@ -125,10 +135,10 @@ async function scanSkills(dataRoot, grants, includeSingle) {
   return skills
 }
 
-export async function directorySkills(dataRoot) {
+export async function directorySkills(dataRoot, acceptFile) {
   if (!dataRoot) return []
-  return (await scanSkills(dataRoot)).map(({name, description, prefix, file, key, warning}) =>
-    ({ name, description, prefix, file, key, warning }))
+  return (await scanSkills(dataRoot, { catalog: true, acceptFile })).map(({name, description, prefix, file, key, warning, coverageOnly}) =>
+    ({ name, description, prefix, file, key, warning, ...(coverageOnly && { coverageOnly }) }))
 }
 
 async function installedSkills(dataRoot) {
@@ -139,7 +149,7 @@ async function installedSkills(dataRoot) {
   const grants = read && new Set(await read(dataRoot))
   if (read !== readLiveGrants || (grants && !grants.size)) return []
   const skills = new Map()
-  for (const skill of await scanSkills(dataRoot, grants, Boolean(grants))) {
+  for (const skill of await scanSkills(dataRoot, { grants, includeSingle: Boolean(grants) })) {
     const previous = skills.get(skill.name)
     if (previous) {
       skill.description += ' ' + previous.description

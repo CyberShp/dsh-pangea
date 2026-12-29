@@ -11,7 +11,8 @@ import { createSourceFirstAcpRun, sourceFirstStopReceiptHandler } from './source
 import { normalizeIncrementalRequest } from './incremental-request.js'
 import { normalizeFlowBaseline, readFlowMetadata } from './flow-baseline.js'
 
-import { assertSourceFirstCapabilities, relatedRepositoryFields, supportsSourceFirst, assertCodetalksSkill, createRun, resumeRun, runPangea, workspaceRoot } from './pangea-api.js'
+import { assertSourceFirstCapabilities, relatedRepositoryFields, supportsSourceFirst, assertCodetalksSkill, createRun, resumeRun, runCoverageCommand, runPangea, workspaceRoot } from './pangea-api.js'
+import { resolveCoverageSkill } from './live-skill-library.js'
 import { sourceFirstReportAvailable, summarizeRun } from './reader.js'
 import { taskStatusFromRun } from './task-store.js'
 import { compactToolLifecycle } from './launch-log.js'
@@ -349,12 +350,16 @@ export async function queryCoverageAsset({ cwd, dataRoot, query, runner = runPan
     if (typeof query?.[key] !== 'string' || !query[key].trim()) throw new Error(`覆盖率查询缺少 ${key}`)
   }
   if (query.b_version !== undefined && typeof query.b_version !== 'string') throw new Error('b_version 必须是字符串')
-  // Preserve the same literal product/version arguments as codetalks-skill.
-  return runner({ cwd: root, args: ['assets', 'query-coverage', '--data-root', dataRootFor(root, dataRoot),
-    '--product', query.product, '--version', query.c_version, '--scope', query.scope,
+  if (query.source !== undefined && typeof query.source !== 'string') throw new Error('source 必须是字符串')
+  const resolved = dataRootFor(root, dataRoot)
+  const binding = await resolveCoverageSkill(resolved)
+  // Keep values beginning with "-" literal, even when they match a CLI option.
+  const literal = (flag, value) => value.startsWith('-') ? [flag + '=' + value] : [flag, value]
+  return runCoverageCommand({ cwd: root, runner, binding, args: ['assets', 'query-coverage', '--data-root', resolved,
+    ...literal('--product', query.product), ...literal('--version', query.c_version), ...literal('--scope', query.scope),
     ...(query.recursive === false ? ['--no-recursive'] : []),
-    '--source', query.source || 'summary',
-    ...(query.b_version ? ['--b-version', query.b_version] : [])] })
+    ...literal('--source', query.source || 'summary'),
+    ...(query.b_version ? literal('--b-version', query.b_version) : [])] })
 }
 
 export async function importCoverageAsset({ cwd, dataRoot, source, runner = runPangea }) {
@@ -575,19 +580,21 @@ const CAPABILITIES_CACHE = new Map()
 const CAPABILITIES_TTL_MS = 60_000
 
 async function cachedCapabilities({ cwd, dataRoot, runner }) {
-  if (runner !== runPangea) {
-    return runner({ cwd, args: ['system', 'capabilities', '--data-root', dataRoot] })
-  }
+  const pending = resolveCoverageSkill(dataRoot)
+  const binding = pending && await pending
+  const read = () => runCoverageCommand({ cwd, runner, binding, args: ['system', 'capabilities', '--data-root', dataRoot] })
+  if (runner !== runPangea) return read()
   const key = `${cwd}\0${dataRoot}`
+  const selection = JSON.stringify(binding ?? process.env.PANGEA_LOCAL_SKILLS_ROOT)
   const cached = CAPABILITIES_CACHE.get(key)
-  if (cached && Date.now() - cached.at < CAPABILITIES_TTL_MS) {
+  if (cached && cached.selection === selection && Date.now() - cached.at < CAPABILITIES_TTL_MS) {
     const repositories = (await homeDirectories(path.join(dataRoot, 'repositories')))
       .filter(id => !id.startsWith('.pangea-import-'))
       .sort()
     return { ...cached.value, repositories }
   }
-  const value = await runner({ cwd, args: ['system', 'capabilities', '--data-root', dataRoot] })
-  CAPABILITIES_CACHE.set(key, { at: Date.now(), value })
+  const value = await read()
+  CAPABILITIES_CACHE.set(key, { at: Date.now(), selection, value })
   return value
 }
 
@@ -1107,7 +1114,8 @@ export async function launchAnalysisSession(
         startRun: ({ pangeaAcp, parent, signal }) => createSourceFirstAcpRun({
           runtime, pangeaAcp, parent, signal, providerId: selectedProvider, agentModel: request.agent_model,
           admission: updateAdmission(runtime),
-          cwd: root, dataRoot: resolvedDataRoot, sourceInput: input, runId: run.run_id, runner, python: env.PANGEA_PYTHON, mode: request.mode,
+          cwd: root, dataRoot: resolvedDataRoot, sourceInput: { ...input, scenario: request.scenario },
+          runId: run.run_id, runner, python: env.PANGEA_PYTHON, mode: request.mode,
           attemptId: lifecycle.attemptId,
           executionIds: executionRecovery?.execution_ids === true,
           onEvent: event => emitLaunch(onEvent, { status: 'ok', provider: selectedProvider, run_id: run.run_id, ...event }),

@@ -9,7 +9,7 @@ const phases = {
 const tracking = job => ['submitting', 'queued', 'running'].includes(job?.state)
 const join = (...values) => values.filter(Boolean).join(' · ')
 const button = (h, label, onClick, disabled, primary = false) =>
-  h('button', { type: 'button', onClick, disabled, className: primary ? 'iw-primary' : '' }, label)
+  h('button', { type: 'button', onClick, disabled, className: primary ? 'iw-primary btn primary' : 'btn' }, label)
 const validNumber = (value, min, max) => Number.isInteger(+value) && +value >= min && +value <= max
 
 function defaults(provider, saved) {
@@ -70,7 +70,7 @@ function Settings({ React, config, busy, run, close }) {
     h('div', { className: 'iw-ci-actions' },
       binding && button(h, unbind ? '确认解绑' : '解除绑定', () => unbind
         ? run('pipeline-bind', { revision, binding: null }, close) : confirm(true), busy),
-      button(h, '返回', close, busy),
+      button(h, '取消', close, busy),
       button(h, '检查连接', () => submit('pipeline-check'), busy || !valid),
       button(h, '保存绑定', () => submit('pipeline-bind'), busy || !valid, true)))
 }
@@ -95,22 +95,93 @@ function Receipt({ React, job }) {
     job.state === 'succeeded' && !job.message && h('span', null, job.registered ? '产物已自动登记' : '产物已归档，请核对当前任务的登记记录。'))
 }
 
-// The host owns CI polling. This page only reads the persisted
-// receipts. Mutations address the exact build and latest request on screen.
-export function IntranetBuild({ React, scope, record, output, ready, visible, reload, onRegistered }) {
-  const h = React.createElement
-  const [editing, edit] = React.useState(false)
-  const [pending, wait] = React.useState('')
-  const [error, fail] = React.useState('')
-  const [confirm, ask] = React.useState(null)
-  const lock = React.useRef(false)
-  const config = useInjectionRead(React, {
-    query: { ...scope, view: 'pipeline-config' }, visible: visible && !output, reload,
+function useBuildConfig(React, scope, visible, reload) {
+  return useInjectionRead(React, {
+    query: { ...scope, view: 'pipeline-config' }, visible, reload,
     select: value => {
       if (!Array.isArray(value.providers) || typeof value.revision !== 'string') throw new Error('请刷新构建服务列表。')
       return value
     }, active: () => false,
   })
+}
+
+function bindingStatus(h, config) {
+  const { binding, providers } = config.data || {}
+  const service = providers?.find(p => p.id === binding?.provider_id)
+  return h('div', { className: 'iw-ci-status' },
+    h('b', null, !config.data ? (config.error ? '读取失败' : '读取构建服务…') : !binding ? '未绑定构建服务'
+      : service?.name || join(binding.provider, '已不可用')),
+    binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.allow_agent ? 'Agent 可启动' : '仅手动启动')))
+}
+
+// This panel only edits the current workspace's binding. No task or build
+// identity is needed and a connection check never starts a pipeline.
+export function BuildBindingPanel({ React, scope, visible = true }) {
+  const h = React.createElement
+  const [editing, edit] = React.useState(false)
+  const [pending, wait] = React.useState('')
+  const [error, fail] = React.useState('')
+  const lock = React.useRef(false)
+  const panel = React.useRef(null)
+  React.useEffect(() => {
+    if (editing && visible) panel.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [editing, visible])
+  const workspace = { cwd: scope.cwd, ...(scope.data_root ? { data_root: scope.data_root } : {}) }
+  const config = useBuildConfig(React, workspace, visible && !!scope.cwd)
+  const busy = Boolean(pending) || !visible
+  React.useEffect(() => {
+    if (!visible || !scope.cwd) return
+    const refresh = event => {
+      if (event.detail?.source !== 'build' && !lock.current) config.retry()
+    }
+    window.addEventListener('pangea-bindings-changed', refresh)
+    return () => window.removeEventListener('pangea-bindings-changed', refresh)
+  }, [visible, scope.cwd])
+  const run = async (action, input, done) => {
+    if (lock.current || busy) return
+    lock.current = true
+    config.stop()
+    wait(action)
+    fail('')
+    try {
+      const result = await injectionRequest({ ...workspace, action, ...input })
+      if (action === 'pipeline-bind') {
+        if (result.revision) config.publish({ ...config.data, revision: result.revision, binding: result.binding })
+        window.dispatchEvent(new window.CustomEvent('pangea-bindings-changed', { detail: { source: 'build' } }))
+      }
+      done()
+    } catch (e) {
+      fail(e.message || '操作未确认，请先刷新构建服务。')
+    } finally {
+      config.retry()
+      wait('')
+      lock.current = false
+    }
+  }
+  return h('section', { ref: panel, className: 'panel build-bindings', 'aria-label': '打桩自动构建' },
+    h('header', null,
+      h('div', null, h('h2', null, '打桩自动构建'),
+        h('p', null, '为当前工作区选择一个构建 Skill 或 MCP 服务。')),
+      scope.cwd && button(h, '刷新服务列表', () => { fail(''); config.retry() }, busy)),
+    !scope.cwd ? h('p', null, '请选择工作区后设置自动构建。') :
+      h('div', { className: 'iw-ci-line' },
+        bindingStatus(h, config),
+        !editing && config.data && button(h, config.data.binding ? '修改绑定' : '选择构建服务', () => { fail(''); edit(true) }, busy || !!config.error)),
+    (error || config.error) && h('p', { className: 'iw-caution', role: 'alert' }, error || config.error),
+    editing && config.data && h(Settings, { key: config.data.revision, React, config: config.data,
+      busy: busy || !!config.error, run, close: () => { fail(''); edit(false) } }),
+    pending && h('span', { role: 'status' }, pending === 'pipeline-check' ? '正在检查连接…' : '正在保存绑定…'))
+}
+
+// The host owns CI polling. This page only reads the persisted
+// receipts. Mutations address the exact build and latest request on screen.
+export function IntranetBuild({ React, scope, record, output, ready, visible, reload, onRegistered, onOpenBindings }) {
+  const h = React.createElement
+  const [pending, wait] = React.useState('')
+  const [error, fail] = React.useState('')
+  const [confirm, ask] = React.useState(null)
+  const lock = React.useRef(false)
+  const config = useBuildConfig(React, scope, visible && !output, reload)
   const { binding, providers, revision } = config.data || {}
   const service = providers?.find(p => p.id === binding?.provider_id)
   // An Agent can start the first attempt while the operator is on this page.
@@ -132,31 +203,25 @@ export function IntranetBuild({ React, scope, record, output, ready, visible, re
     if (registered && job?.registered !== false && record?.auto_job_id !== registered) onRegistered?.()
   }, [registered])
   const busy = Boolean(pending) || !visible
-  const run = async (action, input, done) => {
+  const run = async (action, input) => {
     if (lock.current || busy) return
     lock.current = true
-    const setup = ['pipeline-bind', 'pipeline-check'].includes(action)
-    const read = setup ? config : history
-    read.stop()
+    history.stop()
     wait(action)
     fail('')
     ask(null)
     try {
       const result = await injectionRequest({ ...scope, action, ...input })
-      if (!setup) {
-        const current = result.job
-        if (!current?.request_id || current.build_id !== target.build_id || !Object.hasOwn(phases, current.state) ||
-            (action !== 'pipeline-start' && current.request_id !== input.request_id)) {
-          throw new Error('操作回执与当前构建不一致，请刷新核对。')
-        }
-        read.publish([current, ...history.data.filter(row => row.request_id !== current.request_id)])
+      const current = result.job
+      if (!current?.request_id || current.build_id !== target.build_id || !Object.hasOwn(phases, current.state) ||
+          (action !== 'pipeline-start' && current.request_id !== input.request_id)) {
+        throw new Error('操作回执与当前构建不一致，请刷新核对。')
       }
-      if (action === 'pipeline-bind') history.retry()
-      done?.()
+      history.publish([current, ...history.data.filter(row => row.request_id !== current.request_id)])
     } catch (e) {
       fail(e.message || '操作未确认，请先刷新记录。')
     } finally {
-      read.retry()
+      history.retry()
       wait('')
       lock.current = false
     }
@@ -172,15 +237,13 @@ export function IntranetBuild({ React, scope, record, output, ready, visible, re
   const failure = history.error || config.error
   return h('section', { className: 'iw-ci', 'aria-label': output ? '自动构建产物' : '自动构建' },
     !output && h('div', { className: 'iw-ci-line' }, deskIcon(h, 'cable'),
-      h('b', null, !config.data ? '读取构建服务' : !binding ? '未绑定构建服务' : service?.name || '已绑定的服务不可用'),
-      binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.allow_agent ? 'Agent 可启动' : '仅手动启动')),
-      button(h, '刷新服务列表', refresh, busy),
-      !editing && config.data && button(h, '构建设置', () => { fail(''); ask(null); edit(true) }, busy, !binding)),
+      bindingStatus(h, config),
+      button(h, '刷新状态', refresh, busy),
+      onOpenBindings && button(h, '前往流程绑定', onOpenBindings, busy, !binding)),
     failure && h('div', { className: 'iw-caution', role: 'alert' }, failure, button(h, '重新读取', refresh, busy)),
-    editing && config.data && h(Settings, { key: revision, React, config: config.data, busy: busy || !!config.error, run, close: () => edit(false) }),
-    !editing && record && !history.data && !history.error && h('p', null, '正在读取构建记录…'),
-    !editing && job && h(Receipt, { React, job }),
-    !editing && record && !output && h(React.Fragment, null,
+    record && !history.data && !history.error && h('p', null, '正在读取构建记录…'),
+    job && h(Receipt, { React, job }),
+    record && !output && h(React.Fragment, null,
       !ready && h('p', null, '仅能为已确认推送的当前版本启动构建。'),
       action && h('p', { className: 'iw-ci-warning' }, action === 'cancel'
         ? '将请求取消远端任务 ' + job.job_id + '，最终状态以流水线回执为准。' : '将用同一份提交清单再次启动构建。已有登记包或核验记录时，新产物仅存入历史。'),
@@ -194,8 +257,8 @@ export function IntranetBuild({ React, scope, record, output, ready, visible, re
           paused && button(h, '恢复跟踪', () => operate('resume'), blocked, true),
           !active && !paused && binding && button(h, job ? '重新构建' : '启动构建',
             () => job ? prompt('start') : operate('start'), blocked, true)))),
-    pending && h('span', { role: 'status' }, pending === 'pipeline-check' ? '正在检查连接…' : '正在等待回执…'),
+    pending && h('span', { role: 'status' }, '正在等待回执…'),
     error && h('span', { role: 'alert', className: 'iw-caution' }, error),
-    !editing && past.length > 0 && h('details', null, h('summary', null, '历史构建与产物 · ' + past.length),
+    past.length > 0 && h('details', null, h('summary', null, '历史构建与产物 · ' + past.length),
       past.map(row => h(Receipt, { key: row.request_id, React, job: row }))))
 }

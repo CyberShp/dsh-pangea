@@ -1497,7 +1497,7 @@ function injectionPreview(React, entry, source, tab, setTab, sections, toggleSec
 export function createFaultInjectionHome(React) {
   const h = React.createElement
   const SyncPanel = createSyncPanel(React)
-  return function FaultInjectionHome({ dataRoot, cwd, reload = 0, onRefresh, refreshBusy, visible = true, analysisLabel = id => id, onOpen, onCreate, onOpenBuild, onOpenLiveVerification, queueRef, ExecutionDesk }) {
+  return function FaultInjectionHome({ dataRoot, cwd, reload = 0, onRefresh, refreshBusy, visible = true, analysisLabel = id => id, onOpen, onCreate, onOpenBuild, onOpenLiveVerification, queueRef, ExecutionDesk, onOpenBindings }) {
     const scope = JSON.stringify([cwd, dataRoot])
     const saved = queueRef?.current?.scope === scope ? queueRef.current : null
     const [filters, setFilters] = React.useState(saved?.filters || overviewDefaults)
@@ -1635,7 +1635,7 @@ export function createFaultInjectionHome(React) {
             'aria-pressed': i === activeTab, ref: i === activeTab ? markTab : null, disabled: !desk && (!active || (active.broken && i !== 0)), onClick: () => setTab(i) }, text))),
         tools),
       desk ? h(ExecutionDesk, { key: scope, cwd, dataRoot, visible, reload, initialKind: 'injection',
-        initialTask: saved?.deskTask,
+        initialTask: saved?.deskTask, onOpenBindings,
         onOpenLiveVerification,
         onOpenBuild: onOpenBuild && (item => {
           remember({ run_id: item.run_id, id: item.task_id })

@@ -7,6 +7,29 @@ import { readProjectLibrary, skillLibraryRoot, stageProjectMaterials } from './l
 export { bindLiveSkillGrants, directorySkills, liveSkillKey } from './live-skill-context.js'
 export { freezeSkillLibrary, freezeRunSkillLibrary } from './live-skill-materials.js'
 
+// The product owns the binding. Standalone clients without a resolver retain
+// the Python CLI's legacy discovery. A failed lookup never selects another skill.
+let readCoverageSkill
+export function bindCoverageSkillResolver(read) {
+  readCoverageSkill = read
+  return () => { if (readCoverageSkill === read) readCoverageSkill = undefined }
+}
+
+export function resolveCoverageSkill(dataRoot) {
+  if (readCoverageSkill) return lookupCoverageSkill(readCoverageSkill, dataRoot)
+}
+
+async function lookupCoverageSkill(read, dataRoot) {
+  let binding
+  try { binding = await read(dataRoot) } catch { /* The rest of the workbench remains available. */ }
+  if (read !== readCoverageSkill) binding = undefined
+  const name = typeof binding?.name === 'string' ? binding.name : ''
+  if (typeof binding?.root === 'string' && path.isAbsolute(binding.root) && !binding.root.includes('\0')) {
+    return { root: binding.root, name: name || path.basename(binding.root) }
+  }
+  return { root: '', name, reason: binding?.reason || '覆盖率查询技能不可用，请在设置中检查绑定。' }
+}
+
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const validName = name => /^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(name)
 

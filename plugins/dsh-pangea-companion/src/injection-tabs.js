@@ -261,7 +261,7 @@ function Pipeline(props) {
         fault && fault.stage >= 2 && button(h, join('查看异常', fault.error), () => { setPin(fault); setTab('scene') }, { className: 'iw-caution' })),
       (tab === 'run' || (tab === 'output' && record)) && h(IntranetBuild, {
         key: JSON.stringify([props.scope, task.run_id, task.id, record?.build_id, tab]),
-        React, scope: props.scope, record, visible: props.visible, reload: props.reload, output: tab === 'output',
+        React, scope: props.scope, record, onOpenBindings: props.onOpenBindings, visible: props.visible, reload: props.reload, output: tab === 'output',
         ready: ready && !withdrawn && !trace.running && !!record.skill?.request,
         onRegistered: () => { snapshot.retry(); props.refresh() },
       }),
@@ -289,14 +289,10 @@ function Pipeline(props) {
         }), { className: 'iw-primary' }))))
 }
 
-export function EmptyPipelineSettings({ React, cwd, dataRoot, visible, reload }) {
+export function EmptyPipelineSettings({ React, onOpenBindings }) {
   const h = React.createElement
-  const [show, toggle] = React.useState(false)
-  const scope = { ...(cwd ? { cwd } : {}), ...(dataRoot ? { data_root: dataRoot } : {}) }
-  return h('div', { className: 'iw-desk' }, h('style', null, injectionStyle),
-    h('div', { className: 'iw-panel' }, show
-      ? h(IntranetBuild, { React, scope, visible, reload })
-      : button(h, '配置内网构建', () => toggle(true), { className: 'iw-primary' })))
+  return onOpenBindings && h('div', { className: 'iw-desk' }, h('style', null, injectionStyle),
+    h('div', { className: 'iw-panel' }, button(h, '前往流程绑定', onOpenBindings)))
 }
 
 export function InjectionTabs(props) {

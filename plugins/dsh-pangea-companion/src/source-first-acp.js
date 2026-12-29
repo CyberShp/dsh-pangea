@@ -138,7 +138,7 @@ const planningRecordInstructions = (action, opened) => action.stage === 'unit_pl
     'plan-candidates --page-token <next_page_token> --max-chars N 仅在具体边界问题需要时展开未分配候选；不主动遍历，也不为清空候选而新增工作。首次查询省略 page-token。',
   ] : []),
   ...(opened?.task?.record_contracts?.blueprint === 'risk-blueprint-v1' ? [
-    'risk-method-v2 Stage 1 提示：请先消费 risk_topology_overview（已按运行态 phase_hint=runtime 与 uncleaned_exit_slices 优先排序）、risk_topology_summary、dts_context 与 asset_candidates；当 dts_context.requested_dts_ids 或 requested_mr_urls 非空且当前会话暴露 DTS-mcp / codehub-mcp 时，按单号读单获取 MR 链接，再持 MR 链接（含用户直填的 requested_mr_urls）读取真实 Diff 提取【故障前骨架与不变量破坏语句、修复保护、已修复免疫判据、同源变种四轴展开猎杀线索】并保存为 relates_to=[] 的全局 kind=note（绝不按模块盲搜；若未挂载相关接口则消费已冻结 dts_context 并如实写明 unresolved 缺口，严禁静默吞掉）。每条提炼出的 DTS/MR 特征必须在对应轨道 unit_plan 的 purpose 中显式点名认领（不易归类的默认指派给 error_rollback 兜底，严禁无人认领）。输出一条 kind=note、format_version=risk-blueprint-v1 的全局四轨底图（含 memory_hazard_zones 及可选 state_invariants，至少 80% 实体必须聚焦 phase_hint=runtime 运行期业务路径而非 init/ 启动目录），并按 error_rollback / concurrency_timing / resource_lifecycle / memory_corruption 四轨齐整派发 unit_plan（C/C++ 范围严禁因 target 写“内存泄漏”就跳过 memory_corruption 第四轨；当范围同时含 init/ 启动初始化与运行态业务源码时，resource_lifecycle 必须将运行期业务子域拆分为独立高优单元，严禁把 init/ 与大批运行态文件混塞进同一单元；仅指定 1 个主干单元交付模块流程图）。',
+    'risk-method-v2 Stage 1 提示：请先消费 risk_topology_overview（已按运行态 phase_hint=runtime 与 uncleaned_exit_slices 优先排序）、risk_topology_summary、dts_context 与 asset_candidates；当 dts_context.requested_dts_ids 或 requested_mr_urls 非空且当前会话提供读单或差异查询服务（默认 DTS-mcp / codehub-mcp，以宿主服务映射为准）时，按单号读单获取 MR 链接，再持 MR 链接（含用户直填的 requested_mr_urls）读取真实 Diff 提取【故障前骨架与不变量破坏语句、修复保护、已修复免疫判据、同源变种四轴展开猎杀线索】并保存为 relates_to=[] 的全局 kind=note（绝不按模块盲搜；若未挂载相关接口则消费已冻结 dts_context 并如实写明 unresolved 缺口，严禁静默吞掉）。每条提炼出的 DTS/MR 特征必须在对应轨道 unit_plan 的 purpose 中显式点名认领（不易归类的默认指派给 error_rollback 兜底，严禁无人认领）。输出一条 kind=note、format_version=risk-blueprint-v1 的全局四轨底图（含 memory_hazard_zones 及可选 state_invariants，至少 80% 实体必须聚焦 phase_hint=runtime 运行期业务路径而非 init/ 启动目录），并按 error_rollback / concurrency_timing / resource_lifecycle / memory_corruption 四轨齐整派发 unit_plan（C/C++ 范围严禁因 target 写“内存泄漏”就跳过 memory_corruption 第四轨；当范围同时含 init/ 启动初始化与运行态业务源码时，resource_lifecycle 必须将运行期业务子域拆分为独立高优单元，严禁把 init/ 与大批运行态文件混塞进同一单元；仅指定 1 个主干单元交付模块流程图）。',
   ] : []),
 ] : []
 
@@ -324,7 +324,7 @@ export function workerPrompt({ action, reviewEnabled, opened, cwd, dataRoot, run
     `当前角色：${action.role}；阶段：${action.stage}；task_path：${action.task_path}`,
     reviewInstruction(action, reviewEnabled),
     action.stage === 'unit_planning' && opened?.task?.record_contracts?.blueprint === 'risk-blueprint-v1'
-      ? '使用现有 Python CLI 操作 PANGEA 冻结输入与当前结果（不使用 pangea_* 插件工具）；当 dts_context 指定了单号或 MR 链接时，允许调用当前环境已配置的 DTS-mcp / codehub-mcp 按单号读单与读取 MR Diff。工具/命令失败时报告准确错误，不搜索安装目录或凭据。'
+      ? '使用现有 Python CLI 操作 PANGEA 冻结输入与当前结果（不使用 pangea_* 插件工具）；当 dts_context 指定了单号或 MR 链接时，允许调用宿主已配置的服务（默认 DTS-mcp / codehub-mcp，以本次服务映射为准）按单号读单与读取 MR Diff。工具/命令失败时报告准确错误，不搜索安装目录或凭据。'
       : '使用现有 Python CLI 操作冻结输入与当前结果；不寻找插件或 MCP 配置。工具/命令失败时报告准确错误，不搜索安装目录或凭据。',
     '当前身份由 Desktop ACP 宿主绑定；执行器中可见的 pangea_* 插件工具属于另一套会话调度，不使用它们。插件报未绑定时停止重试，改用上述 Python CLI；所有 PANGEA 读写只走此 CLI。CLI 自身的绑定错误原样报告，由宿主恢复，不能自行 dispatch、bind、settle 或推进 Graph。',
     action.validation_error || action.pending_repair ? `原会话修复同一结果，保留有效正文。错误摘要：${repairText}。先 result-read 获取当前 revision 和诊断，不重复读取已掌握的输入。` : '',
@@ -389,7 +389,7 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
     stage: context.action_stage ?? context.stage })
   const bindingsPath = acpBindingsPath(dataRoot, runId)
   let bindings = {}
-  let extensions, extensionSelection, extensionRequired, extensionNotice
+  let extensions, extensionSelection, extensionRequired, extensionRoles, extensionNotice
   const extensionWarnings = new Set()
   let owner = { pid: process.pid, instance_id: instanceId, attempt_id: attemptId ?? null, active: true, pending_starts: [] }
   state.pendingStarts = () => owner.pending_starts.length
@@ -400,7 +400,7 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
     return result
   }
   const persist = () => writeTaskStoreFile(bindingsPath, JSON.stringify({
-    runId, owner, workers: bindings, extensionSelection, extensionRequired,
+    runId, owner, workers: bindings, extensionSelection, extensionRequired, extensionRoles,
   }, null, 2))
   const remember = (worker, scratchDirectory = bindings[String(worker.id)]?.scratchDirectory, facts = {}) => serial(async () => {
     const diagnostics = worker.readDiagnostics?.() ?? {}
@@ -1256,13 +1256,16 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
           ? saved.extensionSelection.filter(id => typeof id === 'string') : []
         extensionRequired = Array.isArray(saved.extensionRequired)
           ? saved.extensionRequired.filter(id => extensionSelection.includes(id)) : []
+        extensionRoles = Object.fromEntries(['dts','codehub']
+          .filter(key => extensionSelection.includes(saved.extensionRoles?.[key]))
+          .map(key => [key, saved.extensionRoles[key]]))
         for (const binding of Object.values(bindings)) Object.assign(binding, { inflight: false, quiescent: true, blocked: false })
       }
       const policy = typeof runtime?.get === 'function' ? runtime.get('pangeaAcpPolicy') : runtime?.pangeaAcpPolicy
       if (policy) {
         // Only the host's current opaque handle can authorize a worker.
         extensions = await policy.prepareAnalysisExtensions(extensionSelection, {
-          required: extensionRequired,
+          required: extensionRequired, roles: extensionRoles, scenario: sourceInput?.scenario, dataRoot,
           onOmit(message) {
             if (extensionWarnings.has(message)) return
             extensionWarnings.add(message)
@@ -1270,6 +1273,7 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
           }
         })
         extensionRequired ??= extensions?.required
+        extensionRoles ??= extensions?.roles
         extensionSelection ??= extensions?.selection
         if (saved && extensionSelection.length) {
           const active = new Set(extensions?.selection)

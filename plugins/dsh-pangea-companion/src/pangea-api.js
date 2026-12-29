@@ -79,6 +79,19 @@ function parseEnvelope(stdout) {
   throw new Error('PANGEA CLI did not return a JSON envelope')
 }
 
+// The binding comes only from the host's catalog. Do not copy options from
+// the renderer into CLI arguments or mutate the environment shared by tasks.
+export async function runCoverageCommand({ cwd, args, runner, binding }) {
+  if (!binding) return runner({ cwd, args })
+  if (args[0] === 'assets' && !binding.root) throw new Error(binding.reason)
+  const result = await runner({ cwd, args: [...args, '--coverage-skill-root', binding.root] })
+  if (args[0] !== 'system') return result
+  const skill = binding.root
+    ? { ...result.coverage_query_skill, name: binding.name }
+    : { available: false, name: binding.name, reason: binding.reason, root_path: null, missing_files: [] }
+  return { ...result, coverage_query_skill: skill }
+}
+
 export function runPangea({ cwd, args, signal }) {
   if (signal?.aborted) return Promise.reject(new Error('PANGEA CLI 已取消'))
   const root = workspaceRoot(cwd)

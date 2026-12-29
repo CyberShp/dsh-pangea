@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import vm from 'node:vm'
+import { panelSlot } from './panel-slots.mjs'
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const sameDeps = (left, right) => left && right && left.length === right.length && left.every((value, index) => Object.is(value, right[index]))
@@ -66,6 +67,7 @@ async function harness({ page = 'workbench', visible = true, onWorkbench, onRepo
   vm.runInNewContext(await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'), sandbox)
   const ctx = { pangea: {
     registerPage(value) { pages.push(value) },
+    openBindings(value) { navigation.push({ type: 'bindings', scope: value }); return true },
     getRunDraft() { return runDraft },
     subscribeRunDraft(listener) { draftListeners.add(listener); return () => draftListeners.delete(listener) },
     requestRunCreation(value) { navigation.push({ type: 'create', scope: value }); return true },
@@ -106,6 +108,19 @@ async function harness({ page = 'workbench', visible = true, onWorkbench, onRepo
     async advance(milliseconds) { now += milliseconds; await settle() },
     async change(next = {}) { scope = { ...scope, ...next }; dirty = true; await settle() },
     async show(value) { shown = value; dirty = true; await settle() },
+    async coverageForm(draft) {
+      states[16] = { type: 'create', createStep: 2, createView: 'coverage' }
+      states[panelSlot.createForm] = { ...states[panelSlot.createForm], ...draft }
+      dirty = true
+      await settle()
+    },
+    async reconnect() {
+      // A hidden React Activity tears down effects, retaining state and refs.
+      for (const effect of effects) effect?.cleanup?.()
+      effects.length = 0
+      dirty = true
+      await settle()
+    },
     async documentVisibility(value) {
       sandbox.document.visibilityState = value
       for (const listener of visibilityListeners) listener()
@@ -114,6 +129,25 @@ async function harness({ page = 'workbench', visible = true, onWorkbench, onRepo
     cleanup() { for (const effect of effects) effect?.cleanup?.(); timers.clear() },
   }
 }
+
+test('a settings detour keeps coverage inputs and immediately reloads the selected Skill on return', async () => {
+  let skill = { name: '旧服务', available: false, reason: '已停用' }
+  const h = await harness({ page: 'analysis', runDraft: { requestId: 1, intent: 'create', assetIds: [] },
+    onWorkbench: () => ({ ...homeResponse([]), compatibility: { compatible: true },
+      capabilities: { repositories: ['repo'], workflow_versions: ['source-first-v1'], coverage_query_skill: skill } }) })
+  try {
+    await h.coverageForm({ repository: 'repo', coverage_product: '储存系统', coverage_version: 'C00', coverage_module: 'tls/handshake' })
+    assert.match(h.text(), /旧服务 · 已停用/)
+    await h.click('前往流程绑定')
+    assert.equal(h.navigation.at(-1).type, 'bindings')
+    skill = { name: '质量部测试', available: true }
+    await h.reconnect()
+    assert.equal(h.route().screen.createView, 'coverage')
+    assert.match(h.text(), /质量部测试 · 已就绪/)
+    for (const value of ['储存系统', 'C00', 'tls/handshake']) assert.ok(h.nodes().some(n => n.props.value === value))
+    assert.equal(h.nodes().find(n => n.type === 'button' && content(n).trim() === '查询并添加').props.disabled, false)
+  } finally { h.cleanup() }
+})
 
 test('home loads one lightweight summary without a full Run snapshot or immediate running-task repoll', async () => {
   const h = await harness()

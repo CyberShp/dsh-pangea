@@ -612,7 +612,7 @@ test('branch analysis queries coverage, selects partial results and removes stal
   const form = { repository: 'repo', target: 'TLS', source_scope_text: 'tls', asset_ids: ['design'], scenario: 'branch-analysis', mode: 'depth',
     provider_id: 'pangea-opencode', coverage_product: 'PANGEA', coverage_version: ' V600R013C00 ', coverage_module: 'nvme tcp', coverage_b_version: '' }
   const states = { 1: { data_root: '/workspace/custom-data', compatibility: { compatible: true }, capabilities: {
-    repositories: ['repo'], workflow_versions: ['source-first-v1'], source_first: { analysis_options: { scenarios: ['branch-analysis'], modes: ['depth'] } }, coverage_query_skill: { available: true } },
+    repositories: ['repo'], workflow_versions: ['source-first-v1'], source_first: { analysis_options: { scenarios: ['branch-analysis'], modes: ['depth'] } }, coverage_query_skill: { available: true, name: '我的覆盖率', root_path: '/private/coverage', placement: '旧固定目录' } },
     acp_providers: [{ id: 'pangea-opencode', registered: true }] }, 16: { type: 'create', createStep: 2, createView: 'coverage' }, [panelSlot.createForm]: form }
   const calls = []
   const react = { ...fakeReact(), useState(initial) {
@@ -624,7 +624,8 @@ test('branch analysis queries coverage, selects partial results and removes stal
     calls.push(JSON.parse(options.body))
     return new Promise(resolve => { resolveQuery = acquisition => resolve({ ok: true, json: async () => ({ status: 'ok', acquisition }) }) })
   })
-  const pages = [], ctx = { pangea: { registerPage(page) { pages.push(page) } }, effect(fn) { return fn() } }
+  const pages = [], jumps = [], ctx = { pangea: { registerPage(page) { pages.push(page) },
+    openBindings(scope) { jumps.push(scope.cwd); return true } }, effect(fn) { return fn() } }
   client.apply(ctx)
   const render = () => {
     index = 0
@@ -632,7 +633,10 @@ test('branch analysis queries coverage, selects partial results and removes stal
     return descendants(panel.type(panel.props))
   }
   const button = nodes => nodes.find(node => node.type === 'button' && (node.children.includes('查询并添加') || node.children.includes('重新查询')))
-  const first = button(render()).props.onClick()
+  const initial = render()
+  assert.match(JSON.stringify(initial), /我的覆盖率 · 已就绪/)
+  assert.doesNotMatch(JSON.stringify(initial), /旧固定目录|private\/coverage|技能包位置|重新检测技能包/)
+  const first = button(initial).props.onClick()
   assert.equal(calls[0].action, 'coverage-query')
   assert.equal(calls[0].query.c_version, ' V600R013C00 ')
   assert.equal(calls[0].data_root, '/workspace/custom-data')
@@ -653,7 +657,13 @@ test('branch analysis queries coverage, selects partial results and removes stal
   nodes = render()
   assert.ok(nodes.some(node => node.children.includes('版本匹配失败')))
   states[1].capabilities.coverage_query_skill.available = false
-  assert.equal(button(render()).props.disabled, true)
+  states[1].capabilities.coverage_query_skill.reason = '已停用'
+  const missing = render()
+  assert.match(JSON.stringify(missing), /我的覆盖率 · 已停用/)
+  assert.equal(button(missing).props.disabled, true)
+  missing.find(n => n.type === 'button' && n.children.includes('前往流程绑定')).props.onClick()
+  assert.deepEqual(jumps, ['/workspace'])
+  assert.equal(states[panelSlot.createForm].coverage_module, 'nvme tcp')
 })
 
 test('a saved retired executor stays explicit until the user replaces it, regardless of global history or sole available provider', async () => {
@@ -2342,6 +2352,43 @@ test('new analysis binds no Run while preparing and registers the analysis desti
   assert.deepEqual(actions.slice(0, 2), [['register', 'new-session', 'analysis'], ['open', 'new-session']])
   assert.equal(states[5], 'new-task')
   assert.equal(states[16].type, 'overview')
+})
+
+test('legacy query corrections open a new analysis without refreshing a frozen Run or losing its full scope', async () => {
+  for (const [range, expected, key] of [
+    [{ module: 'nvme_tcp' }, 'nvme_tcp', 'module'],
+    [{ module: 'nvme_tcp', scope: 'nvme_tcp/tls' }, 'nvme_tcp/tls', 'scope'],
+  ]) {
+    const state = [], calls = []
+    let index, copied
+    const client = await loadClientExports({ ...fakeReact(), useState(initial) {
+      const slot = index++
+      if (!(slot in state)) state[slot] = initial
+      return [state[slot], value => { state[slot] = typeof value === 'function' ? value(state[slot]) : value }]
+    } }, async (_, options) => {
+      calls.push(JSON.parse(options.body))
+      return { ok: true, json: async () => ({ status: 'ok' }) }
+    })
+    const task = { task_id: 'task', run_id: 'run', coverage_input: { kind: 'query', query: { product: 'P', ...range } } }
+    const acquisition = { query_input: { c_version: ' C01 ', recursive: false } }
+    const original = JSON.stringify({ task, acquisition })
+    const props = { cwd: '/workspace', task, acquisition, runId: 'run', gaps: [], flows: [], filters: {},
+      skill: { available: true }, onNewQuery: input => { copied = input } }
+    const render = () => { index = 0; return descendants(client.CoverageBrowser(props)) }
+    const button = label => render().find(n => n.type === 'button' && n.children.includes(label))
+    const input = render().find(n => n.props['aria-label'] === '目录范围')
+    assert.equal(input.props.value, expected)
+    input.props.onChange({ target: { value: 'nvme_tcp/challenge' } })
+    assert.equal(button('修正并重新获取'), undefined)
+    button('基于修正输入新建分析').props.onClick()
+    assert.deepEqual(JSON.parse(JSON.stringify(copied)), { product: 'P', c_version: ' C01 ', recursive: false, [key]: 'nvme_tcp/challenge' })
+    assert.deepEqual(calls, [])
+    props.refreshSupported = true
+    await button('修正并重新获取').props.onClick()
+    assert.equal(calls[0].action, 'coverage-refresh')
+    assert.equal(calls[0].query[key], 'nvme_tcp/challenge')
+    assert.equal(JSON.stringify({ task, acquisition }), original)
+  }
 })
 
 test('coverage browser pages raw gaps, resets filters and ignores stale Run responses', async () => {

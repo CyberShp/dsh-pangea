@@ -269,8 +269,8 @@ export class BuildAutomation {
     let job = jobs[0]
     if (!input && (!job || !active(job.state))) return
     if (input?.action === 'pipeline-start') {
-      if (!binding) fail('请先在构建设置中绑定构建服务。', 403)
-      if (agent && !binding.allow_agent) fail('当前工作区未开启 Agent 自动启动构建，可在构建设置中开启或手动启动。', 403)
+      if (!binding) fail('请先在「设置 → 流程绑定」选择构建服务。', 403)
+      if (agent && !binding.allow_agent) fail('当前工作区未开启 Agent 自动启动构建，可在「设置 → 流程绑定」开启，也可以手动启动。', 403)
       if (!agent && input.revision !== revision) changed()
       // A model retry can only look up the existing run. A new attempt
       // requires the user's explicit selection of the previous receipt.

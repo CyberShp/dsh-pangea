@@ -1154,16 +1154,19 @@ test('ACP recovery preserves the frozen extension selection while only sending c
   const original = ['a'.repeat(64), 'b'.repeat(64)]
   const addedLater = 'c'.repeat(64)
   await mkdir(path.dirname(file), { recursive: true })
-  await writeFile(file, JSON.stringify({ runId, extensionSelection: original, workers: {
+  await writeFile(file, JSON.stringify({ runId, extensionSelection: original, extensionRoles: {dts:original[1],codehub:addedLater}, workers: {
     original: { providerId, remoteSessionId: 'remote', quiescent: true },
   } }))
   for (const available of [[], [original[1]], original]) {
     const events = [], prompts = [], requests = []
     let settled = false, handle, report
     const run = createSourceFirstAcpRun({
-      providerId, runId, dataRoot: testDataRoot, cwd: testDataRoot, parent: {}, signal: new AbortController().signal,
+      sourceInput:{scenario:'risk-analysis'}, providerId, runId, dataRoot: testDataRoot, cwd: testDataRoot, parent: {}, signal: new AbortController().signal,
       onEvent: event => events.push(event),
-      runtime: { pangeaAcpPolicy: { prepareAnalysisExtensions(saved, { required, onOmit }) {
+      runtime: { pangeaAcpPolicy: { prepareAnalysisExtensions(saved, { required, roles, scenario, dataRoot, onOmit }) {
+        assert.equal(scenario,'risk-analysis')
+        assert.equal(dataRoot,testDataRoot)
+        assert.deepEqual(roles,{dts:original[1]})
         assert.deepEqual(saved, original)
         assert.deepEqual(required, [])
         report = onOmit
@@ -1194,6 +1197,7 @@ test('ACP recovery preserves the frozen extension selection while only sending c
     assert.equal(requests[0].pangeaAnalysis, available.length ? handle : undefined)
     assert.deepEqual(handle.selection, available)
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).extensionSelection, original)
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).extensionRoles, {dts:original[1]})
     assert.equal(events.filter(e => e.message?.includes('跳过可选 MCP fixture')).length, available.length ? 1 : 0)
     assert.equal(prompts[0].includes('跳过可选 MCP fixture'), Boolean(available.length))
     const missing = original.length - available.length

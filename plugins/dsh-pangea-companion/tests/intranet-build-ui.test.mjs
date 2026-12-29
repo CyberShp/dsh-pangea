@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createExecutionDesk } from '../src/execution-desk.js'
+import { BuildBindingPanel } from '../src/intranet-build-view.js'
 import { activitySnapshot } from '../src/verification-activity.js'
 
 const scope = { cwd: '/workspace', data_root: '/workspace/data' }
@@ -45,6 +46,8 @@ function ui(name, run) {
       tasks: [row('one'), row('two')], config: { binding, providers: [skill, mcp], revision: 'v1' },
       jobs: { one: [], two: [] }, posts: [], reads: [], unexpected: [],
     }
+    state.events = []
+    window.addEventListener('pangea-bindings-changed', e => state.events.push(e.detail.source))
     const ok = data => Response.json({ status: 'ok', ...data })
     t.mock.method(globalThis, 'fetch', async (url, options) => {
       const { pathname, searchParams } = new URL(url, window.location.href)
@@ -70,7 +73,7 @@ function ui(name, run) {
       state.unexpected.push([url, options.body])
       return Response.json({ status: 'error', error: 'unexpected route' }, { status: 400 })
     })
-    const button = label => [...container.querySelectorAll('button')].find(el => el.textContent === label)
+    const button = label => [...container.querySelectorAll('button')].find(el => el.textContent === label && !el.closest('[hidden]'))
     const click = label => act(async () => {
       assert.ok(button(label) && !button(label).disabled, 'missing or disabled ' + label + ' ' + container.textContent)
       button(label).click()
@@ -82,9 +85,19 @@ function ui(name, run) {
       input.dispatchEvent(new window.Event(input.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
     })
     const Desk = createExecutionDesk(React)
-    const render = (run_id = 'one', visible = true) => act(async () => root.render(React.createElement(Desk, {
-      cwd: scope.cwd, dataRoot: scope.data_root, initialKind: 'injection', initialTask: { run_id, id: 'same' }, visible,
-    })))
+    function Workspace({ run_id, visible }) {
+      const [settings, show] = React.useState(false)
+      const h = React.createElement
+      return h(React.Fragment, null,
+        h('div', { hidden: settings }, h(Desk, {
+          cwd: scope.cwd, dataRoot: scope.data_root, initialKind: 'injection', initialTask: { run_id, id: 'same' },
+          visible: visible && !settings, onOpenBindings: () => show(true),
+        })),
+        settings && h(React.Fragment, null,
+          h('button', { onClick: () => show(false) }, '返回原页面'),
+          h(BuildBindingPanel, { React, scope, visible })))
+    }
+    const render = (run_id = 'one', visible = true) => act(async () => root.render(React.createElement(Workspace, { run_id, visible })))
     const enter = async (id = 'one') => { await render(id); await click('内网构建'); await click('流水线') }
     await run({ state, click, button, enter, render, act, change, field, container, tick: () => act(async () => t.mock.timers.tick(4100)) })
     assert.deepEqual(state.unexpected, [])
@@ -100,8 +113,9 @@ ui('未创建任务时可以绑定 Skill，检查连接不启动构建，默认�
     }
     await render()
     assert.deepEqual(state.reads.map(q => q.view), ['overview'])
-    await click('配置内网构建')
-    await click('构建设置')
+    assert.equal(button('构建设置'), undefined)
+    await click('前往流程绑定')
+    await click('选择构建服务')
     assert.match(container.textContent, /执行本机脚本/)
     assert.equal(container.querySelector('input[type=checkbox]').checked, false)
     await change('轮询间隔（秒）', '4')
@@ -111,11 +125,12 @@ ui('未创建任务时可以绑定 Skill，检查连接不启动构建，默认�
     assert.match(container.textContent, /连接检查通过/)
     await click('保存绑定')
     assert.match(container.textContent, /本地构建.*仅手动启动/)
-    await click('构建设置')
+    await click('修改绑定')
     await click('解除绑定')
     assert.equal(state.posts.length, 2)
     await click('确认解绑')
     assert.match(container.textContent, /未绑定构建服务/)
+    assert.deepEqual(state.events, ['build', 'build'])
     assert.deepEqual(state.posts, [
       { ...scope, action: 'pipeline-check', revision: 'v1', binding },
       { ...scope, action: 'pipeline-bind', revision: 'v1', binding },
@@ -128,7 +143,10 @@ ui('MCP 只提交下拉列表映射及策略，禁用缺失和重复工具，切
     state.config.binding = { ...binding, allow_agent: true }
     state.post = body => { state.config = { ...state.config, binding: body.binding, revision: 'v2' } }
     await enter()
-    await click('构建设置')
+    assert.equal(button('构建设置'), undefined)
+    assert.equal(field('构建服务'), null)
+    await click('前往流程绑定')
+    await click('修改绑定')
     const agent = () => container.querySelector('input[type=checkbox]')
     assert.equal(agent().checked, true)
     await change('构建服务', mcp.id)
@@ -149,7 +167,11 @@ ui('MCP 只提交下拉列表映射及策略，禁用缺失和重复工具，切
       allow_agent: true, timeout_minutes: 120, poll_seconds: 10,
     } }])
     assert.match(container.textContent, /项目构建.*MCP.*Agent 可启动/)
+    await click('返回原页面')
     assert.ok(button('打开已配置流水线'))
+    assert.ok(button('前往流程绑定'))
+    assert.equal(field('构建服务'), null)
+    assert.match(container.textContent, /项目构建.*MCP.*Agent 可启动/)
   })
 
 ui('启动防双击，后台进度只读刷新，暂停恢复沿用原请求，自动登记后保留历史产物和人工版本',
@@ -217,7 +239,7 @@ ui('没有远端编号或取消能力时不显示取消，取消前确认，暂�
     assert.match(container.textContent, /已取消/)
     assert.deepEqual(state.posts, [{ ...scope, ...target, action: 'pipeline-cancel', request_id: 'request-1' }])
     state.jobs.one = [job('mismatch')]
-    await click('刷新服务列表')
+    await click('刷新状态')
     assert.ok(!button('重新构建').disabled)
     assert.match(container.textContent, /回执不匹配/)
   })
@@ -231,7 +253,7 @@ ui('跨 Run 切换丢弃旧回执，构建标识错配时禁用启动，历史�
     await act(async () => first.resolve([job('running')]))
     assert.doesNotMatch(container.textContent, /ci-1/)
     state.jobs.two = [job('queued')]
-    await click('刷新服务列表')
+    await click('刷新状态')
     assert.match(container.textContent, /记录与当前出包不一致/)
     assert.ok(button('启动构建').disabled)
     state.jobs.one = []

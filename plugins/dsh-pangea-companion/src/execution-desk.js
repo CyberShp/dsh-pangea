@@ -204,7 +204,7 @@ function phaseList(h, trace, selected, pin, setPin) {
 
 export function createExecutionDesk(React) {
   const h = React.createElement
-  function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage, onEnvironment, onOpenBuild, onOpenLiveVerification }) {
+  function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage, onEnvironment, onOpenBuild, onOpenLiveVerification, onOpenBindings }) {
     const [pick, choose] = React.useState(initialTask)
     const [pin, remember] = React.useState(null)
     const [chosenTab, setTab] = React.useState(null)
@@ -251,13 +251,13 @@ export function createExecutionDesk(React) {
           reload, trace, tab, setTab, onManage, onEnvironment, resume, evidence, graphic, clock,
           pin: pin?.scope === item?.key ? pin?.row : null, setPin, phaseList }) :
           trace && h(InjectionTabs, { key: item.key, React, trace, tab, setTab, cwd, dataRoot, visible, reload, onManage,
-            onOpenBuild, onOpenLiveVerification, pin: pin?.scope === item.key ? pin.row : null, setPin,
+            onOpenBuild, onOpenLiveVerification, onOpenBindings, pin: pin?.scope === item.key ? pin.row : null, setPin,
             refresh: data.refresh, phaseList, evidence, graphic, clock }),
         !trace && !warning && h('div', { className: 'ed-empty', role: 'status' },
           graphic(h, kind, 28),
           h('strong', null, data.loading ? '正在读取任务…' : kind === 'live' ? '暂无真机核验记录' : '暂无打桩任务'),
           !data.loading && h('span', null, kind === 'live' ? '新建核验后，可在这里查看设备操作和命令回执。' : '新建打桩后，可在这里跟踪源码和补丁改动。')),
-        !trace && !warning && !data.loading && kind === 'injection' && h(EmptyPipelineSettings, { React, cwd, dataRoot, visible, reload })))
+        !trace && !warning && !data.loading && kind === 'injection' && h(EmptyPipelineSettings, { React, onOpenBindings })))
   }
   return function ExecutionDesk(props) {
     return h(Desk, { ...props, key: JSON.stringify([props.cwd, props.dataRoot, props.initialKind,

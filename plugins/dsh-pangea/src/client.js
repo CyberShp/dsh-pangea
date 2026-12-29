@@ -230,7 +230,7 @@ window.__ModuleLoader__.load({
       return React.cloneElement(lineIcon(settingsIcons[name].map(([tag, props], key) => h(tag, { ...props, key })), 17, 1.65), { className: 'lucide' })
     }
 
-    function SettingsPage({ scope, service, renderFactorySlot }) {
+    function SettingsPage({ scope, visible = true, service, renderFactorySlot }) {
       const bridge = globalThis.dshDesktop
       const updateAvailable = typeof bridge?.getUpdateStatus === 'function'
         && typeof bridge?.importUpdatePackage === 'function'
@@ -241,7 +241,22 @@ window.__ModuleLoader__.load({
       const [helperHandoff, setHelperHandoff] = React.useState(false)
       const [actionError, setActionError] = React.useState('')
       const [blockedDismissed, setBlockedDismissed] = React.useState(false)
-      const [section, setSection] = React.useState('general')
+      const [selectedSection, selectSection] = React.useState('general')
+      const destination = service.getBindingTarget(scope)
+      const section = destination ? 'bindings' : selectedSection
+      const setSection = id => {
+        if (destination) service.clearBindingTarget()
+        selectSection(id)
+      }
+      const bindingPanels = () => node('div', 'settings-groups',
+        ['extensions', 'build'].map(id => {
+          const Panel = service.getBindingPanel(id)
+          return h('div', { key: id, 'data-binding-panel': id,
+            ref: visible && destination?.panel === id ? destination.focus : undefined },
+          Panel ? h(Panel, { scope, visible, service, renderFactorySlot })
+            : h('p', { className: 'panel settings-form-note', role: 'status' },
+                (id === 'build' ? '自动构建' : '工具与技能') + '暂不可用，请检查对应插件是否已加载。'))
+        }))
       React.useEffect(() => {
         if (!updateAvailable) return undefined
         let active = true
@@ -471,8 +486,9 @@ window.__ModuleLoader__.load({
       const modelCard = card('讨论助手模型', '管理讨论助手的模型和接口。', 'Cpu', null, null, null, button('打开模型设置', openModels, true))
       const executorCard = card('分析执行器', '新建分析时选择外部 Agent 和模型。', 'Activity', badge('创建时检查'), null, null, button('选择分析执行器', () => service.requestRunCreation(scope)))
 
-      const extensionCard = card('MCP 与 Skills', '管理工具服务器、技能与分析授权。', 'Plug', null, null, null,
+      const extensionCard = card('MCP 与 Skills', '安装技能、管理服务，并为每个流程选择要使用的扩展。', 'Plug', null, null, null,
         h('div',{style:{display:'flex',gap:8,flexWrap:'wrap'}},
+        button('打开流程绑定', () => setSection('bindings'), true),
         h('button', { type: 'button', className: 'btn', 'data-pangea-native-extensions': 'mcp', onClick: () => openExtensions('mcp') }, '管理 MCP'),
         h('button', { type:'button', className:'btn', 'data-pangea-native-extensions':'skills', onClick:()=>openExtensions('skills') }, '管理 Skills')))
       const versionCard = card('版本与升级', '导入并校验 PANGEA Desktop 签名升级包。', 'PackageCheck', badge('Windows'),
@@ -480,11 +496,11 @@ window.__ModuleLoader__.load({
         '支持完整包与严格匹配基线的增量补丁', button('管理版本', () => setSection('update')))
       const help = node('aside', 'panel settings-help', h('h2', { className: 'panel-title' }, '设置作用范围'), h('p', null, '分析使用外部 Agent，在新建分析中选择并检查就绪状态；讨论助手使用这里配置的内部模型。两类配置分别生效。'), node('div', 'divider'), h('h3', null, '升级你的 Desktop'), h('p', null, '选择原始签名 ZIP，无需提前解压。完成校验后，再决定何时安装并重启。'))
       return node('section', 'pangea-ui pangea-settings-workspace',
-        h(productUi.PageHeader, { title: '设置', onBack: () => service.openPage(scope, 'workbench'), backLabel: '返回工作台' }),
+        h(productUi.PageHeader, { title: '设置', onBack: () => service.openPage(scope, destination?.source || 'workbench'), backLabel: destination ? '返回原页面' : '返回工作台' }),
         node('div', 'settings-layout', h('nav', { className: 'settings-nav', 'aria-label': '设置分类' },
-          [['general', '概览', 'SlidersHorizontal'], ['models', '讨论助手模型', 'Cpu'], ['update', '版本与升级', 'PackageCheck']].map(([id, title, icon]) => h('button', { key: id, type: 'button', className: section === id ? 'active' : '', 'aria-current': section === id ? 'page' : undefined, onClick: () => setSection(id) }, settingsIcon(icon), title))),
+          [['general', '概览', 'SlidersHorizontal'], ['models', '讨论助手模型', 'Cpu'], ['bindings', '流程绑定', 'Plug'], ['update', '版本与升级', 'PackageCheck']].map(([id, title, icon]) => h('button', { key: id, type: 'button', className: section === id ? 'active' : '', 'aria-current': section === id ? 'page' : undefined, onClick: () => setSection(id) }, settingsIcon(icon), title))),
           h('div', { key: section, className: 'settings-content' }, section === 'update' ? updatePanel()
-
+            : section === 'bindings' ? bindingPanels()
             : section === 'models' ? h('div', { 'data-pangea-native-models': true },
               renderFactorySlot('settings.section.view', { id: 'models', close: () => setSection('general') }))
             : node('div', 'settings-groups',
@@ -843,6 +859,8 @@ window.__ModuleLoader__.load({
 
     function createPangeaService(ctx) {
       const pages = new Map()
+      const bindingPanels = new Map()
+      let bindingTarget
       const listeners = new Set()
       const runDraftListeners = new Set()
       const injectionDraftListeners = new Set()
@@ -908,6 +926,20 @@ window.__ModuleLoader__.load({
           || left.id.localeCompare(right.id))
         snapshot = Object.freeze({ revision, pages: Object.freeze(ordered) })
         for (const listener of [...listeners]) listener()
+      }
+
+      function registerBindingPanel(id, component) {
+        if (!['extensions', 'build'].includes(id) || typeof component !== 'function') {
+          throw new TypeError('Invalid PANGEA binding panel')
+        }
+        if (bindingPanels.has(id)) throw new Error('PANGEA binding panel already registered: ' + id)
+        bindingPanels.set(id, component)
+        rebuild()
+        return () => {
+          if (bindingPanels.get(id) !== component) return
+          bindingPanels.delete(id)
+          rebuild()
+        }
       }
 
       function registerPage(descriptor) {
@@ -987,7 +1019,17 @@ window.__ModuleLoader__.load({
         return () => taskSelectionListeners.delete(listener)
       }
 
-      function openPage(scope, pageId) {
+      // Activity keeps the settings page mounted. Include the destination in
+      // the same navigation update so a previous tab cannot swallow a jump.
+      function openBindings(scope, panel = 'extensions') {
+        return openPage(scope, 'settings', {
+          panel, source: activePage(scope)?.id,
+          sessionId: scope?.sessionId, cwd: scope?.cwd,
+          focus: element => { element?.scrollIntoView?.({ block: 'start' }) },
+        })
+      }
+
+      function openPage(scope, pageId, destination) {
         const page = pages.get(pageId)
         if (!page || !pageIsAvailable(page, scope)) return false
         const sessionId = scope?.sessionId ?? current.getSnapshot().key
@@ -998,6 +1040,7 @@ window.__ModuleLoader__.load({
           if (!registerProductSession(sessionId, page.id)) return false
           if (current.getSnapshot().key !== sessionId) openSession(sessionId)
         }
+        bindingTarget = page.id === 'settings' ? destination : undefined
         if (ctx.layout.panelInfo.getSnapshot().activePanelId !== PANEL_ID) ctx.layout.selectPanel(PANEL_ID)
         rebuild()
         return true
@@ -1124,6 +1167,11 @@ window.__ModuleLoader__.load({
         activePage, openSession, toolAvailable, refreshTools: rebuild, syncWorkspace,
         ui: productUi,
         registerPage,
+        registerBindingPanel,
+        getBindingPanel: id => bindingPanels.get(id),
+        getBindingTarget: scope => bindingTarget?.sessionId === scope?.sessionId && bindingTarget?.cwd === scope?.cwd ? bindingTarget : undefined,
+        clearBindingTarget: () => { bindingTarget = undefined; rebuild() },
+        openBindings,
         openPage,
         openTool,
         openFile,

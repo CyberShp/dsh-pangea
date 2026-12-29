@@ -443,6 +443,24 @@ body:has([data-pangea-model-settings-overlay]) .pangea-settings-workspace .setti
 .pangea-settings-workspace .settings-help p:last-child {margin-bottom:0}
 .pangea-settings-workspace .settings-help .divider {margin:17px 0}
 .pangea-settings-workspace .settings-groups {display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+.pangea-settings-workspace .build-bindings {padding:20px clamp(14px,3vw,24px);overflow-wrap:anywhere}
+.build-bindings :is(header,.iw-ci-line,.iw-ci-actions,.iw-ci-status){display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px}
+.build-bindings :is(header,.iw-ci-line){justify-content:space-between}
+.build-bindings header>div{flex:1 1 255px}
+.build-bindings h2{margin:0;font-size:18px;font-weight:600}
+.build-bindings p{margin:5px 0 0;color:var(--muted);font-size:13px;line-height:1.6}
+.build-bindings .iw-ci-line{margin-top:15px;padding-top:15px;border-top:1px solid var(--pangea-hairline)}
+.build-bindings .iw-ci-status span,.build-bindings small{color:var(--muted);font-size:13px}
+.build-bindings .iw-ci-settings{display:grid;gap:16px;grid-template-columns:minmax(0,1fr);margin-top:16px}
+.build-bindings .iw-ci-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,195px),1fr));gap:14px}
+.build-bindings label{display:grid;gap:6px;min-width:0}
+.build-bindings :is(select,input[type=number]){width:100%;min-width:0;border:1px solid var(--line);border-radius:9px;padding:7px 10px;background:var(--panel);color:var(--text);text-overflow:ellipsis}
+.build-bindings [aria-invalid=true]{border-color:var(--red)}
+.build-bindings .iw-ci-consent{grid-template-columns:16px minmax(0,1fr);align-items:center}
+.build-bindings input[type=checkbox]{width:16px;height:16px;accent-color:var(--pangea-blue);margin:0}
+.build-bindings .iw-ci-actions{justify-content:flex-end}
+.build-bindings .iw-caution{color:var(--red)}
+.build-bindings [role=status]{font-size:13px;color:var(--green)}
 .pangea-settings-workspace .settings-groups .settings-help {padding:16px 23px}
 .pangea-settings-workspace .settings-groups .settings-help .panel-title {font-size:14px;margin-bottom:8px}
 .pangea-settings-workspace .panel.settings-group {padding:0 clamp(17px,2.1vw,26px)}

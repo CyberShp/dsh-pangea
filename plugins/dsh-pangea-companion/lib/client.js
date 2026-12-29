@@ -9497,7 +9497,7 @@ window.__ModuleLoader__.load({
     function createFaultInjectionHome(React) {
       const h = React.createElement
       const SyncPanel = createSyncPanel(React)
-      return function FaultInjectionHome({ dataRoot, cwd, reload = 0, onRefresh, refreshBusy, visible = true, analysisLabel = id => id, onOpen, onCreate, onOpenBuild, onOpenLiveVerification, queueRef, ExecutionDesk }) {
+      return function FaultInjectionHome({ dataRoot, cwd, reload = 0, onRefresh, refreshBusy, visible = true, analysisLabel = id => id, onOpen, onCreate, onOpenBuild, onOpenLiveVerification, queueRef, ExecutionDesk, onOpenBindings }) {
         const scope = JSON.stringify([cwd, dataRoot])
         const saved = queueRef?.current?.scope === scope ? queueRef.current : null
         const [filters, setFilters] = React.useState(saved?.filters || overviewDefaults)
@@ -9635,7 +9635,7 @@ window.__ModuleLoader__.load({
                 'aria-pressed': i === activeTab, ref: i === activeTab ? markTab : null, disabled: !desk && (!active || (active.broken && i !== 0)), onClick: () => setTab(i) }, text))),
             tools),
           desk ? h(ExecutionDesk, { key: scope, cwd, dataRoot, visible, reload, initialKind: 'injection',
-            initialTask: saved?.deskTask,
+            initialTask: saved?.deskTask, onOpenBindings,
             onOpenLiveVerification,
             onOpenBuild: onOpenBuild && (item => {
               remember({ run_id: item.run_id, id: item.task_id })
@@ -15557,20 +15557,16 @@ window.__ModuleLoader__.load({
     .ed-shell .iw-main .iw-register .iw-bottom { margin-top:2px }
     .ed-shell .iw-main .iw-ci { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; font-size:13px; color:var(--vd-muted); margin:12px 0 }
     .ed-shell .iw-main .iw-ci:empty { display:none }
-    .ed-shell .iw-main .iw-ci :is(.iw-ci-line,.iw-ci-actions,.iw-ci-artifact b,.iw-ci-consent) { display:flex; align-items:center; flex-wrap:wrap; gap:6px 9px; min-width:0 }
+    .ed-shell .iw-main .iw-ci :is(.iw-ci-line,.iw-ci-actions,.iw-ci-artifact b) { display:flex; align-items:center; flex-wrap:wrap; gap:6px 9px; min-width:0 }
     .ed-shell .iw-main .iw-ci b { font-weight:600; color:var(--vd-ink) }
     .ed-shell .iw-main .iw-ci .iw-ci-line>b { margin-right:auto }
+    .ed-shell .iw-main .iw-ci .iw-ci-line>.iw-ci-status { display:flex; align-items:center; gap:6px 10px; flex-wrap:wrap; min-width:0; margin-right:auto; overflow-wrap:anywhere }
     .ed-shell .iw-main .iw-ci .iw-ci-actions { justify-content:flex-end }
     .ed-shell .iw-main .iw-ci .iw-ci-line button,.ed-shell .iw-main .iw-ci-actions button { border:1px solid var(--vd-line); max-width:100% }
     .ed-shell .iw-main .iw-ci button.iw-primary { border-color:transparent }
-    .ed-shell .iw-main .iw-ci small,.ed-shell .iw-main .iw-ci p,.ed-shell .iw-main .iw-ci select { margin:0; font:inherit; line-height:1.6 }
+    .ed-shell .iw-main .iw-ci small,.ed-shell .iw-main .iw-ci p { margin:0; font:inherit; line-height:1.6 }
     .ed-shell .iw-main .iw-ci small { font-size:12px }
     .ed-shell .iw-main .iw-ci .iw-ci-warning { background:#fff5e6; padding:9px 12px; border-radius:7px; color:#815019 }
-    .ed-shell .iw-main .iw-ci .iw-ci-settings { border-block:1px solid var(--vd-line); padding:14px 0; gap:14px }
-    .ed-shell .iw-main .iw-ci .iw-ci-fields { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)) }
-    .ed-shell .iw-main .iw-ci select { width:100%; min-width:0; text-overflow:ellipsis }
-    .ed-shell .iw-main .iw-ci .iw-ci-consent { display:grid; grid-template-columns:16px minmax(0,1fr) }
-    .ed-shell .iw-main .iw-ci input[type=checkbox] { width:16px; height:16px; margin:0; padding:0; accent-color:var(--ed-accent) }
     .ed-shell .iw-main .iw-ci .iw-ci-receipt { display:grid; gap:7px; grid-template-columns:minmax(0,1fr); padding:14px; border-radius:9px; background:var(--vd-wash) }
     .ed-shell .iw-main .iw-ci .iw-ci-receipt .iw-ci-line>b { color:var(--ed-accent) }
     .ed-shell .iw-main .iw-ci .iw-ci-receipt:is([data-state=failed],[data-state=mismatch]) .iw-ci-line>b { color:var(--ed-bad) }
@@ -15948,7 +15944,7 @@ window.__ModuleLoader__.load({
     const tracking = job => ['submitting', 'queued', 'running'].includes(job?.state)
     const join = (...values) => values.filter(Boolean).join(' · ')
     const button = (h, label, onClick, disabled, primary = false) =>
-      h('button', { type: 'button', onClick, disabled, className: primary ? 'iw-primary' : '' }, label)
+      h('button', { type: 'button', onClick, disabled, className: primary ? 'iw-primary btn primary' : 'btn' }, label)
     const validNumber = (value, min, max) => Number.isInteger(+value) && +value >= min && +value <= max
 
     function defaults(provider, saved) {
@@ -16009,7 +16005,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'iw-ci-actions' },
           binding && button(h, unbind ? '确认解绑' : '解除绑定', () => unbind
             ? run('pipeline-bind', { revision, binding: null }, close) : confirm(true), busy),
-          button(h, '返回', close, busy),
+          button(h, '取消', close, busy),
           button(h, '检查连接', () => submit('pipeline-check'), busy || !valid),
           button(h, '保存绑定', () => submit('pipeline-bind'), busy || !valid, true)))
     }
@@ -16034,22 +16030,93 @@ window.__ModuleLoader__.load({
         job.state === 'succeeded' && !job.message && h('span', null, job.registered ? '产物已自动登记' : '产物已归档，请核对当前任务的登记记录。'))
     }
 
-    // The host owns CI polling. This page only reads the persisted
-    // receipts. Mutations address the exact build and latest request on screen.
-    function IntranetBuild({ React, scope, record, output, ready, visible, reload, onRegistered }) {
-      const h = React.createElement
-      const [editing, edit] = React.useState(false)
-      const [pending, wait] = React.useState('')
-      const [error, fail] = React.useState('')
-      const [confirm, ask] = React.useState(null)
-      const lock = React.useRef(false)
-      const config = useInjectionRead(React, {
-        query: { ...scope, view: 'pipeline-config' }, visible: visible && !output, reload,
+    function useBuildConfig(React, scope, visible, reload) {
+      return useInjectionRead(React, {
+        query: { ...scope, view: 'pipeline-config' }, visible, reload,
         select: value => {
           if (!Array.isArray(value.providers) || typeof value.revision !== 'string') throw new Error('请刷新构建服务列表。')
           return value
         }, active: () => false,
       })
+    }
+
+    function bindingStatus(h, config) {
+      const { binding, providers } = config.data || {}
+      const service = providers?.find(p => p.id === binding?.provider_id)
+      return h('div', { className: 'iw-ci-status' },
+        h('b', null, !config.data ? (config.error ? '读取失败' : '读取构建服务…') : !binding ? '未绑定构建服务'
+          : service?.name || join(binding.provider, '已不可用')),
+        binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.allow_agent ? 'Agent 可启动' : '仅手动启动')))
+    }
+
+    // This panel only edits the current workspace's binding. No task or build
+    // identity is needed and a connection check never starts a pipeline.
+    function BuildBindingPanel({ React, scope, visible = true }) {
+      const h = React.createElement
+      const [editing, edit] = React.useState(false)
+      const [pending, wait] = React.useState('')
+      const [error, fail] = React.useState('')
+      const lock = React.useRef(false)
+      const panel = React.useRef(null)
+      React.useEffect(() => {
+        if (editing && visible) panel.current?.scrollIntoView?.({ block: 'nearest' })
+      }, [editing, visible])
+      const workspace = { cwd: scope.cwd, ...(scope.data_root ? { data_root: scope.data_root } : {}) }
+      const config = useBuildConfig(React, workspace, visible && !!scope.cwd)
+      const busy = Boolean(pending) || !visible
+      React.useEffect(() => {
+        if (!visible || !scope.cwd) return
+        const refresh = event => {
+          if (event.detail?.source !== 'build' && !lock.current) config.retry()
+        }
+        window.addEventListener('pangea-bindings-changed', refresh)
+        return () => window.removeEventListener('pangea-bindings-changed', refresh)
+      }, [visible, scope.cwd])
+      const run = async (action, input, done) => {
+        if (lock.current || busy) return
+        lock.current = true
+        config.stop()
+        wait(action)
+        fail('')
+        try {
+          const result = await injectionRequest({ ...workspace, action, ...input })
+          if (action === 'pipeline-bind') {
+            if (result.revision) config.publish({ ...config.data, revision: result.revision, binding: result.binding })
+            window.dispatchEvent(new window.CustomEvent('pangea-bindings-changed', { detail: { source: 'build' } }))
+          }
+          done()
+        } catch (e) {
+          fail(e.message || '操作未确认，请先刷新构建服务。')
+        } finally {
+          config.retry()
+          wait('')
+          lock.current = false
+        }
+      }
+      return h('section', { ref: panel, className: 'panel build-bindings', 'aria-label': '打桩自动构建' },
+        h('header', null,
+          h('div', null, h('h2', null, '打桩自动构建'),
+            h('p', null, '为当前工作区选择一个构建 Skill 或 MCP 服务。')),
+          scope.cwd && button(h, '刷新服务列表', () => { fail(''); config.retry() }, busy)),
+        !scope.cwd ? h('p', null, '请选择工作区后设置自动构建。') :
+          h('div', { className: 'iw-ci-line' },
+            bindingStatus(h, config),
+            !editing && config.data && button(h, config.data.binding ? '修改绑定' : '选择构建服务', () => { fail(''); edit(true) }, busy || !!config.error)),
+        (error || config.error) && h('p', { className: 'iw-caution', role: 'alert' }, error || config.error),
+        editing && config.data && h(Settings, { key: config.data.revision, React, config: config.data,
+          busy: busy || !!config.error, run, close: () => { fail(''); edit(false) } }),
+        pending && h('span', { role: 'status' }, pending === 'pipeline-check' ? '正在检查连接…' : '正在保存绑定…'))
+    }
+
+    // The host owns CI polling. This page only reads the persisted
+    // receipts. Mutations address the exact build and latest request on screen.
+    function IntranetBuild({ React, scope, record, output, ready, visible, reload, onRegistered, onOpenBindings }) {
+      const h = React.createElement
+      const [pending, wait] = React.useState('')
+      const [error, fail] = React.useState('')
+      const [confirm, ask] = React.useState(null)
+      const lock = React.useRef(false)
+      const config = useBuildConfig(React, scope, visible && !output, reload)
       const { binding, providers, revision } = config.data || {}
       const service = providers?.find(p => p.id === binding?.provider_id)
       // An Agent can start the first attempt while the operator is on this page.
@@ -16071,31 +16138,25 @@ window.__ModuleLoader__.load({
         if (registered && job?.registered !== false && record?.auto_job_id !== registered) onRegistered?.()
       }, [registered])
       const busy = Boolean(pending) || !visible
-      const run = async (action, input, done) => {
+      const run = async (action, input) => {
         if (lock.current || busy) return
         lock.current = true
-        const setup = ['pipeline-bind', 'pipeline-check'].includes(action)
-        const read = setup ? config : history
-        read.stop()
+        history.stop()
         wait(action)
         fail('')
         ask(null)
         try {
           const result = await injectionRequest({ ...scope, action, ...input })
-          if (!setup) {
-            const current = result.job
-            if (!current?.request_id || current.build_id !== target.build_id || !Object.hasOwn(phases, current.state) ||
-                (action !== 'pipeline-start' && current.request_id !== input.request_id)) {
-              throw new Error('操作回执与当前构建不一致，请刷新核对。')
-            }
-            read.publish([current, ...history.data.filter(row => row.request_id !== current.request_id)])
+          const current = result.job
+          if (!current?.request_id || current.build_id !== target.build_id || !Object.hasOwn(phases, current.state) ||
+              (action !== 'pipeline-start' && current.request_id !== input.request_id)) {
+            throw new Error('操作回执与当前构建不一致，请刷新核对。')
           }
-          if (action === 'pipeline-bind') history.retry()
-          done?.()
+          history.publish([current, ...history.data.filter(row => row.request_id !== current.request_id)])
         } catch (e) {
           fail(e.message || '操作未确认，请先刷新记录。')
         } finally {
-          read.retry()
+          history.retry()
           wait('')
           lock.current = false
         }
@@ -16111,15 +16172,13 @@ window.__ModuleLoader__.load({
       const failure = history.error || config.error
       return h('section', { className: 'iw-ci', 'aria-label': output ? '自动构建产物' : '自动构建' },
         !output && h('div', { className: 'iw-ci-line' }, deskIcon(h, 'cable'),
-          h('b', null, !config.data ? '读取构建服务' : !binding ? '未绑定构建服务' : service?.name || '已绑定的服务不可用'),
-          binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.allow_agent ? 'Agent 可启动' : '仅手动启动')),
-          button(h, '刷新服务列表', refresh, busy),
-          !editing && config.data && button(h, '构建设置', () => { fail(''); ask(null); edit(true) }, busy, !binding)),
+          bindingStatus(h, config),
+          button(h, '刷新状态', refresh, busy),
+          onOpenBindings && button(h, '前往流程绑定', onOpenBindings, busy, !binding)),
         failure && h('div', { className: 'iw-caution', role: 'alert' }, failure, button(h, '重新读取', refresh, busy)),
-        editing && config.data && h(Settings, { key: revision, React, config: config.data, busy: busy || !!config.error, run, close: () => edit(false) }),
-        !editing && record && !history.data && !history.error && h('p', null, '正在读取构建记录…'),
-        !editing && job && h(Receipt, { React, job }),
-        !editing && record && !output && h(React.Fragment, null,
+        record && !history.data && !history.error && h('p', null, '正在读取构建记录…'),
+        job && h(Receipt, { React, job }),
+        record && !output && h(React.Fragment, null,
           !ready && h('p', null, '仅能为已确认推送的当前版本启动构建。'),
           action && h('p', { className: 'iw-ci-warning' }, action === 'cancel'
             ? '将请求取消远端任务 ' + job.job_id + '，最终状态以流水线回执为准。' : '将用同一份提交清单再次启动构建。已有登记包或核验记录时，新产物仅存入历史。'),
@@ -16133,13 +16192,13 @@ window.__ModuleLoader__.load({
               paused && button(h, '恢复跟踪', () => operate('resume'), blocked, true),
               !active && !paused && binding && button(h, job ? '重新构建' : '启动构建',
                 () => job ? prompt('start') : operate('start'), blocked, true)))),
-        pending && h('span', { role: 'status' }, pending === 'pipeline-check' ? '正在检查连接…' : '正在等待回执…'),
+        pending && h('span', { role: 'status' }, '正在等待回执…'),
         error && h('span', { role: 'alert', className: 'iw-caution' }, error),
-        !editing && past.length > 0 && h('details', null, h('summary', null, '历史构建与产物 · ' + past.length),
+        past.length > 0 && h('details', null, h('summary', null, '历史构建与产物 · ' + past.length),
           past.map(row => h(Receipt, { key: row.request_id, React, job: row }))))
     }
 
-    return { IntranetBuild }
+    return { BuildBindingPanel, IntranetBuild }
     })()
 
     const __injectionTabs = (() => {
@@ -16405,7 +16464,7 @@ window.__ModuleLoader__.load({
             fault && fault.stage >= 2 && button(h, join('查看异常', fault.error), () => { setPin(fault); setTab('scene') }, { className: 'iw-caution' })),
           (tab === 'run' || (tab === 'output' && record)) && h(IntranetBuild, {
             key: JSON.stringify([props.scope, task.run_id, task.id, record?.build_id, tab]),
-            React, scope: props.scope, record, visible: props.visible, reload: props.reload, output: tab === 'output',
+            React, scope: props.scope, record, onOpenBindings: props.onOpenBindings, visible: props.visible, reload: props.reload, output: tab === 'output',
             ready: ready && !withdrawn && !trace.running && !!record.skill?.request,
             onRegistered: () => { snapshot.retry(); props.refresh() },
           }),
@@ -16433,14 +16492,10 @@ window.__ModuleLoader__.load({
             }), { className: 'iw-primary' }))))
     }
 
-    function EmptyPipelineSettings({ React, cwd, dataRoot, visible, reload }) {
+    function EmptyPipelineSettings({ React, onOpenBindings }) {
       const h = React.createElement
-      const [show, toggle] = React.useState(false)
-      const scope = { ...(cwd ? { cwd } : {}), ...(dataRoot ? { data_root: dataRoot } : {}) }
-      return h('div', { className: 'iw-desk' }, h('style', null, injectionStyle),
-        h('div', { className: 'iw-panel' }, show
-          ? h(IntranetBuild, { React, scope, visible, reload })
-          : button(h, '配置内网构建', () => toggle(true), { className: 'iw-primary' })))
+      return onOpenBindings && h('div', { className: 'iw-desk' }, h('style', null, injectionStyle),
+        h('div', { className: 'iw-panel' }, button(h, '前往流程绑定', onOpenBindings)))
     }
 
     function InjectionTabs(props) {
@@ -16694,7 +16749,7 @@ window.__ModuleLoader__.load({
 
     function createExecutionDesk(React) {
       const h = React.createElement
-      function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage, onEnvironment, onOpenBuild, onOpenLiveVerification }) {
+      function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage, onEnvironment, onOpenBuild, onOpenLiveVerification, onOpenBindings }) {
         const [pick, choose] = React.useState(initialTask)
         const [pin, remember] = React.useState(null)
         const [chosenTab, setTab] = React.useState(null)
@@ -16741,13 +16796,13 @@ window.__ModuleLoader__.load({
               reload, trace, tab, setTab, onManage, onEnvironment, resume, evidence, graphic, clock,
               pin: pin?.scope === item?.key ? pin?.row : null, setPin, phaseList }) :
               trace && h(InjectionTabs, { key: item.key, React, trace, tab, setTab, cwd, dataRoot, visible, reload, onManage,
-                onOpenBuild, onOpenLiveVerification, pin: pin?.scope === item.key ? pin.row : null, setPin,
+                onOpenBuild, onOpenLiveVerification, onOpenBindings, pin: pin?.scope === item.key ? pin.row : null, setPin,
                 refresh: data.refresh, phaseList, evidence, graphic, clock }),
             !trace && !warning && h('div', { className: 'ed-empty', role: 'status' },
               graphic(h, kind, 28),
               h('strong', null, data.loading ? '正在读取任务…' : kind === 'live' ? '暂无真机核验记录' : '暂无打桩任务'),
               !data.loading && h('span', null, kind === 'live' ? '新建核验后，可在这里查看设备操作和命令回执。' : '新建打桩后，可在这里跟踪源码和补丁改动。')),
-            !trace && !warning && !data.loading && kind === 'injection' && h(EmptyPipelineSettings, { React, cwd, dataRoot, visible, reload })))
+            !trace && !warning && !data.loading && kind === 'injection' && h(EmptyPipelineSettings, { React, onOpenBindings })))
       }
       return function ExecutionDesk(props) {
         return h(Desk, { ...props, key: JSON.stringify([props.cwd, props.dataRoot, props.initialKind,
@@ -32034,17 +32089,17 @@ window.__ModuleLoader__.load({
               renderIcon('ShieldAlert'),
               h('strong', { className: 'small', style: { fontSize: 13 } }, 'DTS 真实案例反哺'),
               h('span', { className: 'pangea-opt-tag' }, '可选')),
-            h('p', { className: 'create-copy', style: { margin: '6px 0 0', lineHeight: 1.6 } }, '已配 DTS-mcp + codehub-mcp 时填单号与 MR 链接自动提取故障代码特征；亦支持直填本地仓修复 Commit 号或导入离线补丁/表格。')),
+            h('p', { className: 'create-copy', style: { margin: '6px 0 0', lineHeight: 1.6 } }, '按风险分析绑定的 MCP 读取指定单号与 MR。也可以填写本地修复 Commit，或导入离线补丁和表格。')),
           h('button', { type: 'button', className: 'btn ghost', style: { flexShrink: 0, whiteSpace: 'nowrap' }, disabled: disabled || busy, onClick: toggleExpand }, renderIcon('Library'), expanded ? '收起拓扑库' : `DTS 拓扑库${catalog ? `（${catalog.total ?? items.length}）` : ''}`)),
         h('div', { className: 'form-grid', style: { marginTop: 16, gap: 14 } },
           h('label', { className: 'field' },
-            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, 'DTS 单号', h('span', { className: 'small muted', style: { fontWeight: 400 } }, 'DTS-mcp 读单')),
+            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, 'DTS 单号', h('span', { className: 'small muted', style: { fontWeight: 400 } }, 'MCP 读单')),
             h('textarea', { 'aria-label': 'DTS 单号', className: 'mono', rows: 2, style: { minHeight: 62, resize: 'vertical' }, value: dtsIdsText ?? '', disabled, placeholder: '例如：DTS20260001\n多个单号用换行或逗号分隔', onChange: event => onChangeDtsIds(event.target.value) }),
             h('span', { className: 'hint' }, '仅读取此处指定的单号，绝不盲搜。')),
           h('label', { className: 'field' },
             h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, '关联 MR 链接', h('span', { className: 'pangea-opt-tag' }, '可选')),
-            h('textarea', { 'aria-label': '关联 MR 链接', className: 'mono', rows: 2, style: { minHeight: 62, resize: 'vertical' }, value: mrUrlsText ?? '', disabled, placeholder: '粘贴 codehub MR 链接、修复 Commit 号或本地 .patch 路径（每行一条）', onChange: event => onChangeMrUrls(event.target.value) }),
-            h('span', { className: 'hint' }, '未填时由 DTS-mcp 从单据提取；含本地 Commit 号时自动提取真实代码 Diff。'))),
+            h('textarea', { 'aria-label': '关联 MR 链接', className: 'mono', rows: 2, style: { minHeight: 62, resize: 'vertical' }, value: mrUrlsText ?? '', disabled, placeholder: '粘贴 MR 链接、修复 Commit 号或本地 .patch 路径（每行一条）', onChange: event => onChangeMrUrls(event.target.value) }),
+            h('span', { className: 'hint' }, '未填时可从单据提取 MR 链接。填写本地 Commit 号可读取代码差异。'))),
         h('div', { className: 'divider', style: { margin: '16px 0 14px' } }),
         h('div', { className: 'row between', style: { marginBottom: 8 } },
           h('span', { className: 'small', style: { fontWeight: 600 } }, '离线 DTS 文件导入'),
@@ -32601,17 +32656,29 @@ window.__ModuleLoader__.load({
           h('p', null, focusedEdge.condition || '原记录未提供条件。'), h('small', null, focusedEdge.edge_id)) : null)
     }
 
-    function CoverageBrowser({ cwd, task, runId, target, revision, acquisition, gaps, flows, filters, onFilter, renderLinks, onReload, onNewQuery }) {
+    function coverageServiceLabel(skill) {
+      const label = skill?.name ? '查询 Skill · ' + skill.name : '覆盖率查询服务'
+      if (skill?.available) return label + ' · 已就绪'
+      return label + ' · ' + (skill?.reason || (skill?.missing_files?.length
+        ? '缺少 ' + skill.missing_files.join('、') : '尚未就绪'))
+    }
+
+    function CoverageBrowser({ cwd, task, runId, target, revision, acquisition, gaps, flows, filters, onFilter, renderLinks, onReload, onNewQuery, skill, onOpenBindings, refreshSupported = false }) {
       gaps = Array.isArray(gaps) ? gaps : []
       const [scopeStatus, setScopeStatus] = React.useState('')
       const [flowId, setFlowId] = React.useState('')
       const [position, setPosition] = React.useState({ key: '', cursor: 0 })
       const [response, setResponse] = React.useState(null)
-      const [queryDraft, setQueryDraft] = React.useState(acquisition?.query_input ?? task?.coverage_input?.query ?? {})
+      // Preserve a module-only legacy request, but never send an outdated
+      // module alongside an edited full scope. Neither record is mutated.
+      const { scope: requested, module: legacyModule, ...criteria } = { ...task?.coverage_input?.query, ...acquisition?.query_input }
+      const rangeKey = requested || !legacyModule ? 'scope' : 'module'
+      const [queryDraft, setQueryDraft] = React.useState({ ...criteria, [rangeKey]: requested || legacyModule || '' })
       const [refreshing, setQueryBusy] = React.useState(false)
       const [refreshError, setRefreshError] = React.useState('')
       const [refreshVersion, setRefreshVersion] = React.useState(0)
       async function refreshQuery() {
+        if (refreshSupported !== true || refreshing || !skill?.available) return
         setQueryBusy(true); setRefreshError('')
         try {
           await requestWorkbenchAction({ cwd, action: 'coverage-refresh', payload: { task_id: task.task_id, run_id: runId, query: queryDraft } })
@@ -32648,11 +32715,15 @@ window.__ModuleLoader__.load({
         .map(g => g[key]).filter(value => typeof value === 'string' && value))].map(v => [v, v])
       const display = value => value && typeof value === 'object' ? JSON.stringify(value) : value
       return h(React.Fragment, null,
-        task?.coverage_input?.kind === 'query' ? h('details', { style: styles.card }, h('summary', null, '查询对象与重新获取'),
-          [['product', '产品'], ['c_version', 'C 版本'], ['module', '模块'], ['b_version', 'B 版本（可选）']].map(([key, label]) => h('label', { key }, label,
-            h('input', { style: styles.search, value: queryDraft[key] || '', onChange: event => setQueryDraft(value => ({ ...value, [key]: event.target.value })) }))),
-          h('div', { style: styles.itemMeta }, '产品与版本分别传给查询 Skill。修正原任务前请停止分析；已进入下游分析的任务请基于修正输入新建。'),
-          h('button', { type: 'button', style: styles.button, disabled: refreshing, onClick: refreshQuery }, refreshing ? '正在重新获取…' : '修正并重新获取'),
+        task?.coverage_input?.kind === 'query' ? h('details', { style: styles.card }, h('summary', null, refreshSupported === true ? '查询对象与重新获取' : '使用原查询条件新建分析'),
+          [['product', '产品'], ['c_version', 'C 版本'], [rangeKey, '目录范围'], ['b_version', 'B 版本（可选）']].map(([key, label]) => h('label', { key }, label,
+            h('input', { 'aria-label': label, style: styles.search, value: queryDraft[key] || '', onChange: event => setQueryDraft(value => ({ ...value, [key]: event.target.value })) }))),
+          h('div', { style: styles.itemMeta }, refreshSupported === true
+            ? '修正原任务前请停止分析。已进入下游分析的任务请基于修正输入新建。'
+            : '新分析沿用这些查询条件，原任务的覆盖率数据保持不变。'),
+          onOpenBindings && h('div', { style: styles.itemMeta }, coverageServiceLabel(skill),
+            h('button', { type: 'button', style: styles.button, disabled: refreshing, onClick: onOpenBindings }, '前往流程绑定')),
+          refreshSupported === true && h('button', { type: 'button', style: styles.button, disabled: refreshing || !skill?.available, onClick: refreshQuery }, refreshing ? '正在重新获取…' : '修正并重新获取'),
           h('button', { type: 'button', style: styles.button, disabled: refreshing, onClick: () => onNewQuery?.(queryDraft) }, '基于修正输入新建分析'),
           refreshError ? h('div', { role: 'alert', style: styles.error }, refreshError) : null) : null,
         h('div', { style: styles.card }, field('本次分析目标', target),
@@ -32884,6 +32955,7 @@ window.__ModuleLoader__.load({
       const snapshotRef = React.useRef(undefined)
       const snapshotFingerprintRef = React.useRef('')
       const handledRunDraftRequest = React.useRef(0)
+      const initializedWorkspace = React.useRef(null)
       const noticeTimerRef = React.useRef(undefined)
       const assetWorkspaceRef = React.useRef(cwd)
       const relatedDataRootRef = React.useRef(workbench?.data_root)
@@ -33037,6 +33109,10 @@ window.__ModuleLoader__.load({
       }, [cwd, pageMode, panelCache])
 
       React.useEffect(() => {
+        // Activity reconnects effects when returning from settings. Keep the
+        // current draft and subpage, but still refresh capabilities below.
+        if (initializedWorkspace.current === workbenchCacheKey) return
+        initializedWorkspace.current = workbenchCacheKey
         snapshotRef.current = undefined
         snapshotFingerprintRef.current = ''
         setSnapshot(undefined)
@@ -33081,7 +33157,7 @@ window.__ModuleLoader__.load({
           setScreen({ type: 'overview' })
           setHistory([])
         }
-        sync()
+        if (panelScopeRef.current.screen.type !== 'create') sync()
         return ctx?.pangea?.subscribeTaskSelection?.(sync)
       }, [ctx?.pangea, pageMode])
       React.useEffect(() => {
@@ -33277,7 +33353,12 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!visible || pageMode === 'execution') return undefined
         void loadWorkbench()
-        return () => workbenchRequestRef.current.controller?.abort()
+        const refresh = () => { void loadWorkbench() }
+        if (pageMode === 'analysis') window.addEventListener?.('pangea-bindings-changed', refresh)
+        return () => {
+          window.removeEventListener?.('pangea-bindings-changed', refresh)
+          workbenchRequestRef.current.controller?.abort()
+        }
       }, [loadWorkbench, pageMode, visible])
       React.useEffect(() => { if (visible && pageMode === 'home') void loadRepositories() }, [visible, pageMode, loadRepositories])
 
@@ -34019,6 +34100,11 @@ window.__ModuleLoader__.load({
       function openProductPage(pageId, label, sessionId = scope?.sessionId) {
         const opened = ctx?.pangea?.openPage?.({ ...scope, sessionId }, pageId) === true
         if (!opened) showActionNotice(`${label}当前不可用，请检查对应插件是否已加载。`, true)
+      }
+      function openBindings(panel) {
+        if (ctx?.pangea?.openBindings?.(scope, panel) !== true) {
+          showActionNotice('流程绑定暂不可用，请检查设置页是否已加载。', true)
+        }
       }
       function openAnalysisCreate() {
         if (ctx?.pangea?.requestRunCreation?.(scope) !== true) {
@@ -35130,11 +35216,13 @@ window.__ModuleLoader__.load({
           const query = async () => { const result = await queryCoverageForAnalysis(); if (result?.asset?.status === 'available') go(2, 'coverage-result') }
           const importFile = async () => { const result = await importCoverageForAnalysis(); if (result?.asset?.status === 'available') go(2, 'coverage-result') }
           const skill = workbench?.capabilities?.coverage_query_skill
-          const queryReady = compatible && skill?.available && !coverageQueryBusy && ['coverage_product', 'coverage_version', 'coverage_module'].every(key => createForm[key]?.trim())
+          const queryReady = compatible && skill?.available && !workbenchLoading && !coverageQueryBusy && ['coverage_product', 'coverage_version', 'coverage_module'].every(key => createForm[key]?.trim())
           content = panel(h(React.Fragment, null,
             h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, view === 'coverage-result' && acquisition?.asset ? '已获取覆盖率数据' : '添加覆盖率输入'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, view === 'coverage-result' ? [createForm.coverage_product, createForm.coverage_version, createForm.coverage_module].filter(Boolean).join(' / ') : '查询平台数据，或直接使用文件与已有资产。')), h('div', { className: 'row' }, view === 'coverage-result' && acquisition?.status === 'partial' && badge('结果不完整', 'warn'), view === 'coverage-result' && button('管理分析资料', () => openAssets(), '', 'Library'))),
             view === 'coverage-result' && acquisition?.asset ? h(React.Fragment, null,
               h('div', { className: 'create-coverage-result-metrics' }, [['覆盖记录', acquisition.record_count ?? '未知', '条'], ['覆盖率资产', createForm.asset_ids.includes(acquisition.asset.asset_id) ? '1' : '0', '份已加入'], ['源码匹配', '待运行核验', '']].map(([label, value, unit]) => h('div', { key: label, className: 'create-result-metric' }, h('span', null, label), h('strong', { style: label === '源码匹配' ? { fontSize: 16, padding: '4px 0' } : undefined }, value, unit && h('span', null, ' '+unit))))),
+              !skill?.available && view === 'coverage-result' && acquisition.query_input && notice('重新查询不可用', coverageServiceLabel(skill), 'warn',
+                button('前往流程绑定', () => openBindings(), '', null, coverageQueryBusy)),
               notice(acquisition.status === 'partial' ? '部分来源未返回' : '覆盖率数据已获取', acquisition.message || '记录仍需在运行中匹配本次源码，不能视为已确认覆盖缺口。', acquisition.status === 'partial' ? 'warn' : 'good', button('重新查询', query, '', 'RefreshCw', !queryReady)),
               h('p', { className: 'create-copy' }, `目录：${acquisition.scope?.requested ?? createForm.coverage_module} · 实际来源：${acquisition.selected_source ?? '旧格式未指定'} · 唯一文件：${acquisition.summary?.scope_unique_file_count ?? '未记录'}`),
               (acquisition.summary?.per_source ?? []).filter(item => item.source === acquisition.selected_source && item.branches).map((item, index) => h('p', { key: `branch-${index}`, className: 'create-copy' }, `分支：已覆盖 ${item.branches.covered} / 明确未覆盖 ${item.branches.uncovered ?? '未记录'} / 未判定 ${item.branches.indeterminate ?? '未记录'}`)),
@@ -35152,14 +35240,12 @@ window.__ModuleLoader__.load({
                 field('包含子目录', h('input', { type: 'checkbox', 'aria-label': '包含子目录', checked: createForm.coverage_recursive !== false, onChange: event => update('coverage_recursive', event.target.checked) })),
                 field('报告来源', h('select', { 'aria-label': '报告来源', value: createForm.coverage_source || 'summary', onChange: event => update('coverage_source', event.target.value) }, ...['summary', 'auto', 'llt'].map(value => h('option', { key: value, value }, value))))),
               h('div', { className: 'row between', style: { marginTop: 18 } },
-                h('div', { className: 'create-footer-note' }, runIcon(skill?.available ? 'CircleCheck' : 'CircleAlert'),
-                  skill?.available ? '查询服务已就绪' : '覆盖率查询服务尚未就绪'),
+                h('div', { className: 'create-footer-note', role: 'status', style: { overflowWrap: 'anywhere' } },
+                  runIcon(skill?.available ? 'CircleCheck' : 'CircleAlert'),
+                  workbenchLoading ? '正在读取查询服务…' : coverageServiceLabel(skill)),
                 h('div', { className: 'row' },
-                  button(workbenchLoading ? '检测中…' : '重新检测技能包', () => loadWorkbench(), 'ghost', 'RefreshCw', workbenchLoading || coverageQueryBusy),
-                  button(coverageQueryBusy ? '正在查询…' : '查询并添加', query, 'primary', 'Search', !queryReady))),
-              (skill?.root_path || skill?.placement) && h('p', { className: 'create-copy', style: { overflowWrap: 'anywhere' } },
-                '技能包位置　', skill.root_path || skill.placement,
-                !skill.available && skill.missing_files?.length > 0 && '　缺少或无法读取 ' + skill.missing_files.join('、'))),
+                  button('前往流程绑定', () => openBindings(), 'ghost', null, coverageQueryBusy),
+                  button(coverageQueryBusy ? '正在查询…' : '查询并添加', query, 'primary', 'Search', !queryReady)))),
               acquisition && notice(({ error: '查询失败', no_data: '未查询到数据', scope_not_found: '目录范围无覆盖率文件', partial: '查询结果不完整', success: '查询完成' })[acquisition.status] ?? acquisition.status, acquisition.message ?? '请检查输入后重试。', 'warn'),
               h('div', { className: 'studio-coverage-methods' }, view === 'coverage-file' && h('div', { className: 'callout' }, h('div', { className: 'row' }, h('strong', { className: 'small' }, runIcon('FileUp'), ' 本地覆盖率文件')), h('p', { className: 'create-copy', style: { margin: '8px 0 12px' } }, '支持 XLSX 或 combined JSON。'), h('input', { 'aria-label': '覆盖率文件完整路径', placeholder: '输入覆盖率文件完整路径', style: { fontSize: 12, height: 36 }, value: createForm.coverage_path ?? '', onChange: event => update('coverage_path', event.target.value) }), h('div', { className: 'row', style: { marginTop: 10 } }, button('选择文件', async () => { try { const selected = await window.__PANGEA_FILE_PICKER__.pick({ purpose: 'coverage' }); if (selected) update('coverage_path', selected) } catch (error) { showActionNotice(error.message, true) } }, 'ghost', 'FolderOpen', !window.__PANGEA_FILE_PICKER__?.pick || coverageQueryBusy), button('解析并添加', importFile, '', null, !createForm.coverage_path?.trim() || coverageQueryBusy))), view === 'coverage-asset' && h('div', { className: 'callout' }, h('strong', { className: 'small' }, runIcon('Library'), ' 已有覆盖率资产'), h('p', { className: 'create-copy', style: { margin: '8px 0 18px' } }, '选择已解析且状态可用的覆盖率资产。其他类型的资产不能替代覆盖率输入。'), button('选择覆盖率资产', () => openAssets(true), '', 'Plus')))),
             footer(() => go(2), () => go(3), view === 'coverage-result' ? '使用当前输入并继续' : '下一步 · 执行设置', !inputsReady)), view === 'coverage-result' ? 'create-result' : 'create-coverage-panel')
@@ -35195,7 +35281,7 @@ window.__ModuleLoader__.load({
             row('任务名称', draftName, `主仓 ${createForm.repository} · ${scene[0]}${createForm.objective ? ` · ${createForm.objective === 'product-behavior' ? '产品行为' : '接口契约'}` : ''}`, 1), h('details', { className: 'pangea-create-request' }, h('summary', null, '完整需求'), renderReadableBody(createForm.target)), row('源码范围', sourceScope.join('\n'), validScopePreview ? `命中 ${validScopePreview.matched_file_count} 个源码文件` : '请先预览命中文件', 1),
             related.selected.length ? row('关联源码仓', related.selected.join('、'), RELATED_REPOSITORY_SCOPE, 1) : null,
             createForm.test_tool_sources?.length > 0 && row('测试工具代码（仅参考）', (createForm.test_tool_sources || []).map(source => `${source.repo_id}: ${source.paths.join('、')}`).join('\n') || '未选择', createForm.test_tool_preview ? `已确认 ${createForm.test_tool_preview.matched_file_count} 个参考文件；不作为被测对象` : '可选，不影响原有分析', 2),
-            createForm.scenario === 'risk-analysis' ? row('历史缺陷', parseMultilineTokens(createForm.dts_ids_text).join('、') || '未指定单号（自动复用已启用拓扑库与已选历史缺陷资产）', String(createForm.dts_mr_urls_text ?? '').trim() ? `已附加 MR 链接 / Commit：\n${createForm.dts_mr_urls_text.trim()}` : '已配 DTS-mcp + codehub-mcp 时自动按单号读单取 MR Diff；亦可复用本地拓扑库', 2) : null,
+            createForm.scenario === 'risk-analysis' ? row('历史缺陷', parseMultilineTokens(createForm.dts_ids_text).join('、') || '未指定单号（自动复用已启用拓扑库与已选历史缺陷资产）', String(createForm.dts_mr_urls_text ?? '').trim() ? `已附加 MR 链接 / Commit：\n${createForm.dts_mr_urls_text.trim()}` : '按绑定的 MCP 读取单据与关联 MR，也可复用本地拓扑库。', 2) : null,
             selectedAssets.length > 0 && row('分析资料', `${selectedAssets.length} 份资产`, selectedAssets.map(item => `${item.title} · ${assetVersionLabel(item)}`).join('\n'), 2), row('执行设置', reviewEnabled ? selectedProviderLabel + ' · 独立盲审 + 对照复核' : selectedProviderLabel, executionReady ? `${execution.model}${createForm.agent_model ? '' : '（Agent 默认，已确认）'}` : execution.message, 3),
             h('div', { className: 'callout', style: { marginTop: 18 } }, h('div', { className: 'row' }, runIcon('Files'), h('span', { className: 'small' }, '创建时冻结源码与所选资产版本，并启动本次分析。'))), submitBlockReason && h('p', { role: 'status', id: 'pangea-create-hint', className: 'notice warn' }, submitBlockReason), footer(() => go(3), () => { void submitNewRun() }, creatingRun ? '正在创建任务…' : '创建并开始分析', !canSubmit)))
         }
@@ -35765,15 +35851,19 @@ window.__ModuleLoader__.load({
         const acquisition = workbench?.run?.run_id === current?.run_id ? workbench.run.coverage : null
         const setters = { query: setGapQuery, kind: setGapKind, source: setGapSource, analysis_status: setGapStatus, disposition: setGapDisposition }
         return h(CoverageBrowser, { key: current?.run_id, cwd, task: selectedTask, runId: current?.run_id,
+          refreshSupported: workbench?.capabilities?.coverage_refresh === true,
+          skill: workbench?.capabilities?.coverage_query_skill, onOpenBindings: () => openBindings(),
           target: current?.target, revision: current?.publication?.revision, acquisition,
           gaps: details.coverage_gaps ?? [], flows: businessFlows,
           filters: { query: gapQuery, kind: gapKind, source: gapSource, analysis_status: gapStatus, disposition: gapDisposition },
           onReload: loadWorkbench,
           onNewQuery: query => {
+            setCoverageQueryResult(null)
             setCreateForm(value => ({ ...value, source_task_id: selectedTask.task_id, repository: selectedTask.repository, target: selectedTask.target,
               related_repositories: runRelatedRepositories,
               test_tool_sources: selectedTask.test_tool_sources || [], test_tool_preview: null,
-              source_scope_text: selectedTask.source_scope.join('\n'), asset_ids: selectedTask.asset_ids,
+              source_scope_text: Array.isArray(selectedTask.source_scope) ? selectedTask.source_scope.join('\n') : selectedTask.source_scope || '',
+              asset_ids: [...(selectedTask.asset_ids || [])],
               scenario: 'coverage-analysis', mode: selectedTask.mode, provider_id: selectedTask.provider || '',
               agent_model: selectedTask.provider ? selectedTask.agent_model || '' : '', model_route_key: '', external_selection_required: !selectedTask.provider,
               coverage_kind: 'query', coverage_product: query.product || '', coverage_version: query.c_version || '',
@@ -36996,7 +37086,7 @@ window.__ModuleLoader__.load({
         const matchedTasks = available.filter(task => [taskDisplayName(task), task.repository, task.target, task.run_id].filter(Boolean).join(' ').toLowerCase().includes(taskQuery.trim().toLowerCase()))
         if (!injectionBuild && !injectionTask && !injectionRun && !injectionPicking) {
           return h('section', { className: 'pangea-injection-page is-queue', 'aria-label': '代码打桩工作区' },
-            h(FaultInjectionHome, { key: cwd, cwd, dataRoot, ExecutionDesk, queueRef: injectionQueueRef, visible, reload: injectionReload, onRefresh: refreshPage, refreshBusy, analysisLabel, onOpen: openTask, onCreate: () => setInjectionPicking(true), onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
+            h(FaultInjectionHome, { key: cwd, cwd, dataRoot, ExecutionDesk, onOpenBindings: () => openBindings('build'), queueRef: injectionQueueRef, visible, reload: injectionReload, onRefresh: refreshPage, refreshBusy, analysisLabel, onOpen: openTask, onCreate: () => setInjectionPicking(true), onOpenBuild: openBuild, onOpenLiveVerification: openLiveVerification }))
         }
         const content = injectionBuild ? h(FaultInjectionBuild, {
             key: `${cwd}:${dataRoot}:build`,
@@ -37561,6 +37651,10 @@ window.__ModuleLoader__.load({
       const pangea = ctx.pangea
       if (!pangea) return
       const panelCache = { workbench: new Map(), repositories: new Map() }
+      if (pangea.registerBindingPanel) {
+        ctx.effect(() => pangea.registerBindingPanel('build', ({ scope, visible }) =>
+          h(__intranetBuildView.BuildBindingPanel, { key: scope.cwd, React, scope, visible })), 'dsh-pangea-companion: build bindings')
+      }
       ctx.effect(() => pangea.registerPage({
         id: 'workbench', title: () => '工作台', icon, order: 0, default: true,
         available: (_ctx, scope) => Boolean(scope?.cwd),

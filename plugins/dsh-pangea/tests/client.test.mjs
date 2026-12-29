@@ -363,6 +363,45 @@ test('routes models to the native settings factory and links both integrated man
   assert.equal(model.props.id, 'models')
 })
 
+test('settings orders the two workflow panels and direct navigation overrides a mounted tab', async () => {
+  const view = await updateSettingsPageHarness({ phase: 'idle' }, { section: 'general' })
+  const { service, render } = view
+  const scope = { sessionId: 'test-session' }
+  const build = () => null, extensions = () => null
+  const remove = service.registerBindingPanel('build', build)
+  service.registerBindingPanel('extensions', extensions)
+  assert.throws(() => service.registerBindingPanel('build', build), /already registered/)
+  assert.throws(() => service.registerBindingPanel('anything', build), /Invalid/)
+  const panels = () => render().nodes.filter(node => node.type === build || node.type === extensions)
+  assert.equal(panels().length, 0)
+  view.nodes.find(n => n.children.includes('打开流程绑定')).props.onClick()
+  assert.deepEqual(panels().map(n => n.type), [extensions, build])
+  for (const panel of panels()) {
+    assert.equal(panel.props.visible, true)
+    assert.equal(panel.props.service, service)
+    assert.equal(panel.props.scope.sessionId, scope.sessionId)
+    assert.equal(typeof panel.props.renderFactorySlot, 'function')
+  }
+  render().nodes.find(n => n.type === 'button' && n.children.includes('讨论助手模型')).props.onClick()
+  assert.equal(panels().length, 0)
+  service.registerPage({ id: 'injection', title: '代码打桩', component: () => null })
+  service.openPage(scope, 'injection')
+  assert.equal(service.openBindings(scope, 'build'), true)
+  assert.equal(service.activePage(scope).id, 'settings')
+  assert.equal(service.getBindingTarget({ sessionId: 'other' }), undefined)
+  assert.equal(service.getBindingTarget(scope).panel, 'build')
+  assert.deepEqual(panels().map(n => n.type), [extensions, build])
+  render().nodes.find(n => n.props.backLabel === '返回原页面').props.onBack()
+  assert.equal(service.activePage(scope).id, 'injection')
+  assert.equal(service.getBindingTarget(scope), undefined)
+  assert.equal(service.openBindings(scope), true)
+  assert.equal(service.getBindingTarget(scope).panel, 'extensions')
+  remove()
+  assert.deepEqual(panels().map(n => n.type), [extensions])
+  render().nodes.find(n => n.type === 'button' && n.children.includes('概览')).props.onClick()
+  assert.equal(panels().length, 0)
+})
+
 test('intranet update page has no network configuration entry even on older bridges', async () => {
   for (const phase of ['idle', 'checking', 'error', 'downloaded']) {
     const view = await updateSettingsPageHarness({ phase, source: 'intranet', message: 'HTTP 404' }, { online: true, networkSettings: true })
