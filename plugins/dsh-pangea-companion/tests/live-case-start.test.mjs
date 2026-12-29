@@ -410,6 +410,9 @@ test('partial team matches still learn for uncovered targets without sharing eit
   assert.equal(task.status, 'completed', task.error)
   assert.deepEqual(task.team_knowledge_list[0].targets, [{target_key:key}])
   assert.equal(task.skill_generation.reviewed, true)
+  assert.deepEqual(task.study_summary.sources.filter(s => s.title).map(s => [s.case_key, s.title]), [[key, '端口基线']])
+  assert.ok(task.study_summary.sources.some(s => s.case_key === 'unit/b' && s.excerpt.includes('独立指引')))
+  assert.ok(!task.study_summary.sources.some(s => s.case_key === key && s.excerpt.includes('独立指引')))
 })
 
 test('variants of one case resolve separate guides and record the original key and variant index', async t => {
@@ -491,6 +494,9 @@ test('manual team guide limits reject excess before SSH and keep all selected te
     const {task} = await f.wait(res.body.task.id)
     assert.equal(task.status, 'completed', task.error)
     assert.equal(task.team_knowledge_list.length, guides.length)
+    const pages = task.study_summary.sources.filter(s => s.title)
+    assert.deepEqual(pages.map(s => s.title), task.team_knowledge_list.map(g => g.title))
+    assert.ok(pages.every(s => s.excerpt && s.location && s.sha256))
   }
   for (const body of bodies) assert.ok(prompts[0].includes(body), 'truncated guide: ' + body.slice(-3))
   for (let i = 0; i < 10; i++) assert.ok(prompts[1].includes('观察项' + i))
@@ -1286,4 +1292,118 @@ test('semantic prewarming checks the original Run version and creates no verific
   assert.deepEqual(await service.list(dataRoot),[])
   assert.deepEqual(service.getLocks(),{})
   assert.deepEqual(executed,[])
+})
+
+test('ordinary case keeps learning, in-progress plan and scoped receipts after a worker exits without a result', async t => {
+  const plan = { kind:'plan', case_key:key, summary:'核对 NAS 原任务', business:[{ name:'NAS', mode:'模拟', objects:['原任务'] }],
+    steps:[{ step:1, title:'查询原任务', commands:['fixture-observe'], criteria:'有新增完成记录' }] }
+  let live, receipt, taskDir
+  const { api, wait, dataRoot } = await fixture(t, async worker => {
+    taskDir = path.dirname(worker.scratchDirectory)
+    const id = path.basename(taskDir)
+    await cli(worker, 'work-plan', '--json', JSON.stringify(plan))
+    receipt = await cli(worker, 'exec', '--target', 'array', '--cmd', 'fixture-observe', '--case-key', key, '--step', '1')
+    live = (await api('/?view=case-live&verify_id=' + id)).body
+    throw new Error('worker stopped after receipt')
+  })
+  const start = await api({ ...request, expected_content_hash:(await api(status)).body.case_hash })
+  assert.equal(start.code, 202)
+  const id = start.body.task.id
+  const { task, transcript } = await wait(id)
+  assert.equal(task.status, 'failed')
+  assert.match(task.error, /worker stopped after receipt/)
+  assert.equal(live.task.status, 'running')
+  assert.ok(live.task.study_summary?.finished_at)
+  assert.equal(live.task.work_plan[0].steps[0].title, plan.steps[0].title)
+  assert.equal(task.work_plan[0].summary, plan.summary)
+  const desk = (await api('/?view=case-plan&verify_id=' + id)).body
+  assert.deepEqual(desk.task.work_plan, task.work_plan)
+  const linked = desk.receipts.find(r => r.command_id === receipt.command_id)
+  assert.equal(linked.case_key, key)
+  assert.equal(linked.step, 1)
+  assert.equal(linked.stdout, undefined)
+  assert.deepEqual(task.study_summary, live.task.study_summary)
+  const metadata = live.transcript.find(r => r.command_id === receipt.command_id)
+  assert.equal(metadata.case_key, key)
+  assert.equal(metadata.step, 1)
+  assert.ok(!('stdout' in metadata) && !('command' in metadata))
+  assert.equal(task.diagnostic.worker_count, 1)
+  assert.equal(task.diagnostic.last_command_id, receipt.command_id)
+  assert.equal(task.diagnostic.result_file, 'missing')
+  assert.equal(taskDir, path.join(dataRoot, '.pangea', 'live-verification', id))
+  const stored = JSON.parse(await readFile(path.join(taskDir, 'verification-report.json'), 'utf8'))
+  assert.equal(stored.diagnostic.result_file, 'missing')
+  assert.ok(stored.receipts.some(r => r.command_id === receipt.command_id && r.stdout_preview.includes('本次任务')))
+  const exported = (await api('/?view=case-report&verify_id=' + id)).body.report
+  assert.deepEqual(exported, stored)
+  assert.ok(transcript.some(row => row.command_id === receipt.command_id && row.command === 'fixture-observe'))
+  assert.equal((await api(status)).body.task.diagnostic.last_command_id, receipt.command_id)
+})
+
+test('no business call is distinguished from a failed business command without manufacturing an outcome', async t => {
+  const { api, wait } = await fixture(t, async () => { throw new Error('agent failed during initialization') })
+  const start = await api({ ...request, expected_content_hash:(await api(status)).body.case_hash })
+  const { task } = await wait(start.body.task.id)
+  assert.equal(task.status, 'failed')
+  assert.equal(task.diagnostic.worker_count, 0)
+  assert.equal(task.diagnostic.position, '首条业务请求前')
+  assert.equal(task.diagnostic.result_file, 'missing')
+  assert.ok(task.diagnostic.preflight_count > 0)
+  assert.equal(task.diagnostic.last_command_id, undefined)
+  assert.equal(task.case_results?.length || 0, 0)
+})
+
+test('an interrupted host retains learning, incomplete plans and a separate export even after receipt rotation', async t => {
+  const { dataRoot, service } = await fixture(t, async () => { throw new Error('must not launch') })
+  const id = randomUUID()
+  const dir = path.join(dataRoot, '.pangea', 'live-verification', id)
+  const entry = { id, mode:'case', run_id:'run-1', status:'running', execution_stage:'running',
+    targets:[{ target_key:key, steps:['检查任务'] }], study_summary:{ summary:'实际核对资料' } }
+  const plan = { case_key:key, kind:'plan', at:new Date().toISOString(), summary:'查询原任务', steps:[{step:1,title:'检查任务'}] }
+  const receipt = { session_id:id, case_key:key, command_id:'cmd-01', step:1, phase:'worker', kind:'exec',
+    command:'observe', stdout:'found\npassword=not-for-report\n', exit_code:0 }
+  await mkdir(path.join(dir,'scratch'), { recursive:true })
+  await writeFile(path.join(dir,'record.json'), JSON.stringify(entry))
+  await writeFile(path.join(dir,'scratch','work-plan.jsonl'), JSON.stringify(plan) + '\n{"incomplete":')
+  await writeFile(path.join(dir,'ssh-transcript.jsonl'), JSON.stringify(receipt) + '\n')
+  const { task } = await service.get(dataRoot, id)
+  assert.equal(task.status, 'interrupted')
+  assert.equal(task.work_plan.length, 1)
+  assert.equal(task.diagnostic.last_command_id, receipt.command_id)
+  await rm(path.join(dir,'ssh-transcript.jsonl'))
+  const report = await service.getCaseReport(dataRoot,id)
+  assert.equal(report.status, 'interrupted')
+  assert.equal(report.study_summary.summary, '实际核对资料')
+  assert.equal(report.receipts.length, 1)
+  assert.doesNotMatch(JSON.stringify(report), /not-for-report/)
+})
+
+test('worker posts a replacement before dispatch and keeps the first failure, the readback and later evidence', async t => {
+  const { api, wait, executed } = await fixture(t, async w => {
+    const report = entry => cli(w, 'work-plan', '--json', JSON.stringify({ ...entry, case_key:key }))
+    const run = cmd => cli(w, 'exec', '--target', 'array', '--cmd', cmd, '--case-key', key, '--step', '1')
+    const spec = { step:1, title:'查询任务', commands:['cleanup-failure'] }
+    await report({ kind:'plan', summary:'按原任务读取完成量', steps:[spec] })
+    const original = await run('cleanup-failure')
+    const readback = await run('fixture-readback')
+    await report({ kind:'retry', step:1, reason:'模拟只读入口不可用，复查后改用等价查询',
+      command_ids:[original.command_id, readback.command_id], steps:[{...spec,commands:['fixture-alternate']}] })
+    const before = (await api(status)).body.task
+    if (before.work_plan?.at(-1)?.kind !== 'retry' || executed.includes('fixture-alternate')) {
+      throw new Error('替代方案必须先显示，记录计划也不能触发操作')
+    }
+    const other = await run('fixture-alternate')
+    await report({ kind:'evidence', step:1, reason:'原任务新增完成', command_ids:[other.command_id] })
+    return { summary:'核对完成', items:[outcome(other.command_id)] }
+  })
+  const start = await api({ ...request, expected_content_hash:(await api(status)).body.case_hash })
+  const {task,transcript} = await wait(start.body.task.id)
+  assert.equal(task.status, 'completed', task.error)
+  assert.deepEqual(task.work_plan.map(e => e.kind), ['plan','retry','evidence'])
+  const rows = transcript.filter(r => r.phase === 'worker')
+  assert.deepEqual(rows.map(r => r.exit_code), [1,0,0])
+  assert.deepEqual(rows.map(r => r.command_id), task.work_plan.slice(1).flatMap(e => e.command_ids))
+  assert.equal(task.diagnostic.last_error_id, rows[0].command_id)
+  assert.equal(task.diagnostic.last_command_id, rows.at(-1).command_id)
+  assert.equal(executed.filter(cmd => cmd === 'fixture-alternate').length, 1)
 })

@@ -1,8 +1,9 @@
+import { livePreview } from './verification-output-reader.js'
 import { queriedPort, queryPath } from './verification-scene-data.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, open, readdir, realpath, unlink } from 'node:fs/promises'
 import path from 'node:path'
-import { checks, knownCommand, receiptOperation } from './verification-operations.js'
+import { checks, knownCommand, probeSummary, receiptOperation } from './verification-operations.js'
 
 const limit = 12
 const heartbeat = 5000
@@ -108,7 +109,72 @@ export class LiveActivity {
   pending = new Set()
   constructor(network) { this.network = network }
 
+  streams = new Map()
+  background = new Map()
+
+  // Called by the gateway that actually accepted this request, even if
+  // neither CLI nor MCP left a client marker. Opaque handles only in lists.
+  observe(endpoint, body, metadata, phase = 'running') {
+    const backgroundRead = ['/bg-read', '/bg-stop'].includes(endpoint)
+    const job = backgroundRead ? this.background.get(body.job_id) : null
+    const target = backgroundRead ? job?.target : body.target
+    const info = operation(endpoint, { ...body, target })
+    if (phase !== 'running') info.message = receiptOperation(body) || info.message
+    if (phase === 'preflight') info.checks = probeSummary(body.command)
+    const path = endpoint === '/exec' && queryPath(this.network, target, body.command)
+    if (path) info.query_path = path
+    const ref = 'live-' + randomUUID().replaceAll('-', '')
+    const view = job?.view || livePreview(['/exec', '/bg-start'].includes(endpoint) ? String(body.command || '') : '')
+    if (!metadata && job && body.case_key == null && body.step == null) metadata = job.metadata
+    const row = {
+      at: new Date().toISOString(), phase: phase === 'post_check' ? 'cleanup' : phase, state: 'running',
+      details: { ...info, ...metadata, kind: endpoint.slice(1), stream_id: ref },
+    }
+    this.pending.add(row)
+    this.streams.set(ref, view)
+    if (job) job.readers++
+    // The worker can exit while an accepted request is still producing
+    // bytes. Wait for its signed receipt before cleanup closes the archive.
+    // Do not await background reads here: they can depend on disposal.
+    const drain = phase === 'running' && !backgroundRead && Promise.withResolvers()
+    if (drain) this.inFlight.add(drain.promise)
+    let started
+    return {
+      metadata, preview: view.read,
+      onData: (field, chunk) => {
+        view.append(field, chunk)
+        if (started) started.updated = Date.now()
+      },
+      finish: result => {
+        if (drain) {
+          this.inFlight.delete(drain.promise)
+          drain.resolve()
+        }
+        this.pending.delete(row)
+        this.streams.delete(ref)
+        if (endpoint === '/bg-start' && result?.job_id && result.command_id && !result.blocked && result.running !== false) {
+          started = { target, view, metadata, ref, at: row.at, updated: 0, readers: 0 }
+          this.background.set(result.job_id, started)
+          this.streams.set(ref, view)
+        } else if (job) {
+          job.readers--
+          if (result?.running === false || result?.stopped) {
+            this.background.delete(body.job_id)
+            this.streams.delete(job.ref)
+          }
+        }
+      },
+    }
+  }
+
+  inFlight = new Set()
+
+  drain() {
+    return Promise.all(this.inFlight)
+  }
+
   async during(phase, details, run) {
+    if (this.native && ['preflight', 'cleanup'].includes(phase)) return run()
     const row = { at: new Date().toISOString(), phase, state: 'running', details }
     this.pending.add(row)
     try { return await run() } finally { this.pending.delete(row) }
@@ -144,6 +210,15 @@ export class LiveActivity {
       if (row.phase !== phase) continue
       const current = typeof details === 'function' ? details() : details
       if (current) rows.push({ ...row, ...current })
+    }
+    if (phase === 'running') {
+      for (const job of this.background.values()) {
+        // Once a background process goes quiet do not imply it is still
+        // running. Its immutable start/read/stop receipts remain available.
+        if (job.readers || Date.now() - job.updated > heartbeat) continue
+        rows.push({ at: job.at, phase, state: 'running', target: job.target, ...job.metadata,
+          stream_id: job.ref, message: '后台任务输出更新' })
+      }
     }
     return [...rows, ...(this.workerScratch ? requests : [])].sort((a, b) => a.at.localeCompare(b.at)).slice(-limit)
   }

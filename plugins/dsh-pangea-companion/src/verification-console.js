@@ -14,7 +14,7 @@ function Entry({ React, trace, row, clock, selected, archived, active, scope, on
   const port = row.query_path && trace.scene?.paths.find(path => path.role === row.query_path)?.wires
     .flatMap(wire => [wire.a, wire.b]).find(end => end.kind === row.target)?.port
   const step = row.case_step
-  const showOutput = row.command_id && row.state !== 'running'
+  const showOutput = waiting ? row.stream_id : row.state !== 'running' && row.command_id
   return h('article', { className: 'vc-entry' + (selected ? ' ed-output' : ''), 'data-state': row.state,
     'aria-current': selected, 'data-receipt': showOutput ? row.command_id : undefined },
     h('header', null,
@@ -31,7 +31,7 @@ function Entry({ React, trace, row, clock, selected, archived, active, scope, on
       h('b', null, '第 ' + step.index + ' 步 · ' + step.action),
       step.expected && h('div', null, '预期　', step.expected),
       step.observed && h('div', null, '实测　', step.observed)),
-    h('footer', null, join(row.label, row.note)))
+    h('footer', null, join(row.label, row.note, row.last_response_at && '最近响应 ' + clock(row.last_response_at))))
 }
 
 // Never attach a previous response to the next case step. A pending marker

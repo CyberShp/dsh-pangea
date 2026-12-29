@@ -75,6 +75,7 @@ function receiptSteps(task) {
 
 function addReceipts(task, entries, add) {
   const steps = receiptSteps(task)
+  const targets = new Map(list(task.work_targets ?? task.targets).map(t => [t.target_key, t]))
   const actions = list(task.activity)
   // An appliance can report a stopped process even though SSH exited 0.
   // Trust the service's assessment of this exact receipt, never parse stdout here.
@@ -93,6 +94,16 @@ function addReceipts(task, entries, add) {
     if (!Number.isInteger(stage) || !(entry.command_id || entry.command || Object.hasOwn(kinds, entry.kind))) continue
     const action = byId.get(entry.command_id)
     const item = { ...receipt(entry), ...receiptLocation(task, entry) }
+    // A command can fail before the worker writes a verdict. Retain its
+    // declared step in replay without claiming a successful observation.
+    const step = entry.step
+    const input = targets.get(entry.case_key)?.steps?.[step - 1]
+    if (entry.phase === 'worker' && Number.isSafeInteger(step) && step > 0 && input != null) {
+      item.case_key = entry.case_key
+      item.step = step
+      if (!steps.has(item.command_id)) item.case_step = { index: step,
+        action: brief(typeof input === 'string' ? input : input.action, 120), expected: brief(input.expected, 160), observed: '' }
+    }
     if (steps.get(item.command_id)) item.case_step = steps.get(item.command_id)
     const checks = task.cleanup?.network_check?.command_ids
     if (stage === 3 && Array.isArray(checks) && checks.includes(item.command_id)) item.message = '复查组网端口'
@@ -250,8 +261,13 @@ function activityRow(kind, index, item) {
     ...(source ? { file: true } : {}), ...(preview ? { preview } : {}),
     ...(kind === 'live' && index === 0 && item.checks ? { checks: brief(item.checks) } : {}),
     ...(kind === 'live' && ['host', 'array'].includes(item.target) ? { target: item.target } : {}),
+    ...(kind === 'live' && state === 'running' && /^live-[0-9a-f]{32}$/.test(item.stream_id) ? { stream_id: item.stream_id } : {}),
+    ...(kind === 'live' && item.case_key && brief(item.case_key) === item.case_key && Number.isSafeInteger(item.step) && item.step > 0
+      ? { case_key: item.case_key, step: item.step } : {}),
     ...(kind === 'live' && item.command_id && /^[\w.-]{1,40}$/.test(item.command_id) && !sensitive.test(item.command_id) ? { command_id: item.command_id } : {}),
     ...(kind === 'live' && Number.isFinite(item.duration_ms) && item.duration_ms >= 0 ? { duration_ms: item.duration_ms } : {}),
+    ...(kind === 'live' && state === 'running' && typeof item.last_response_at === 'string' && Number.isFinite(Date.parse(item.last_response_at))
+      ? { last_response_at: new Date(item.last_response_at).toISOString() } : {}),
     ...(kind === 'live' && state === 'running' && Number.isFinite(timestamp) ? { started_at: new Date(timestamp).toISOString() } : {}),
     ...(kind === 'live' && ['target', 'control'].includes(item.query_path) ? { query_path: item.query_path } : {}),
     ...(kind === 'live' && /^[A-D]$/.test(item.controller) ? { controller: item.controller } : {}),

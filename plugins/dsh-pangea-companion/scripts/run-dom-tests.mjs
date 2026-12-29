@@ -11,6 +11,7 @@ const suites = [
   'tests/live-verification-dom.mjs',
   'tests/case-verification-dom.mjs',
   'tests/knowledge-import-dom.mjs',
+  'tests/verification-work-plan-dom.mjs',
 ]
 
 let hasHappyDom = false

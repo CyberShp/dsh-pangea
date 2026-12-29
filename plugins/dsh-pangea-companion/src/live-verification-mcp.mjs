@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { callGateway, execute, failedExecution, showCaseProgress, submitResult } from './live-verification-cli.mjs'
 import { ARRAY_ROUTES, buildArrayCommand } from './live-array-command.js'
+import { publishWorkPlan } from './live-work-plan.js'
 
 const [, , flag, configPath] = process.argv
 const sshOnly = flag === '--ssh'
@@ -17,9 +18,10 @@ const text = { type: 'string', minLength: 1 }
 const target = { type: 'string', enum: ['host', 'array'].filter(key => !sshOnly || process.env.PANGEA_SSH_TARGETS?.split(',').includes(key)) }
 const positive = { type: 'integer', minimum: 1 }
 const progress = sshOnly ? {} : { case_key: text, step: positive }
-const list = items => ({ type: 'array', items, minItems: 1 })
+const list = (items, minItems = 1) => ({ type: 'array', items, minItems })
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
 const script = config.skill_script
+const workPlan = !sshOnly && config.work_plan === true
 const arrayRoute = config.has_array === true ? { route: { type: 'string', enum: ARRAY_ROUTES }, process_id: positive } : null
 const execTool = {
   name: 'exec',
@@ -33,6 +35,19 @@ const execTool = {
   }, script ? ['target'] : ['target', 'commands']),
 }
 const tools = sshOnly ? [execTool] : [
+  ...(workPlan ? [{
+    name: 'work_plan',
+    description: '仅向工作台追加本目标的学习计划或变更，不下发设备命令。plan 传 summary、business、steps；retry 传 step、reason、command_ids（原尝试、复查）、steps（同一步的备选命令）；evidence、blocked 传 step、reason、可用的 command_ids。不得包含凭据。',
+    inputSchema: object({
+      case_key: text, kind: { type: 'string', enum: ['plan', 'retry', 'evidence', 'blocked'] },
+      summary: text, step: positive, reason: text, command_ids: list(text, 0),
+      business: list(object({ name: text, mode: text, objects: list(text, 0) }, ['name']), 0),
+      steps: list(object({
+        step: positive, title: text, target: text, commands: list(text, 0), parameters: list(text, 0),
+        sources: list(text, 0), excerpt: text, criteria: text, gap: text,
+      }, ['step', 'title'])),
+    }, ['case_key', 'kind']),
+  }] : []),
   ...(arrayRoute ? [{
     name: 'array_command',
     description: '直接执行本次资料中的阵列子命令。pgd 经 anytest，nas/ntt/xnet/nof 经 diagsh 进程 12，fru 经 21。其他进程选 process 并填进程代号 process_id。commands 仅填子命令，每条独立回执，首错即停。变更前登记恢复命令。',
@@ -51,11 +66,11 @@ const tools = sshOnly ? [execTool] : [
   },
   {
     name: 'bg_read', description: '读取本次后台任务输出。',
-    inputSchema: object({ job_id: text, wait_ms: { type: 'integer', minimum: 0 } }, ['job_id']),
+    inputSchema: object({ job_id: text, wait_ms: { type: 'integer', minimum: 0 }, ...progress }, ['job_id']),
   },
   {
     name: 'bg_stop', description: '停止本次后台任务。',
-    inputSchema: object({ job_id: text }, ['job_id']),
+    inputSchema: object({ job_id: text, ...progress }, ['job_id']),
   },
   {
     name: 'register_cleanup', description: '变更前登记针对本次对象的恢复命令，宿主逆序清理。确实自恢复时用 noop 并说明原因。' +
@@ -83,7 +98,7 @@ function check(schema, value, key) {
       else if (schema.additionalProperties === false) invalid()
     }
   } else if (schema.type === 'array') {
-    if (!Array.isArray(value) || !value.length) invalid()
+    if (!Array.isArray(value) || value.length < schema.minItems) invalid()
     for (const item of value) check(schema.items, item, key)
   } else if (schema.type === 'integer') {
     if (!Number.isSafeInteger(value) || value < schema.minimum) invalid()
@@ -98,6 +113,7 @@ async function call({ name, arguments: args = {} }, cancelled) {
   const tool = tools.find(item => item.name === name)
   if (!tool) throw new Error(sshOnly ? 'SSH MCP 仅支持 exec' : '本次核验未提供此工具')
   check(tool.inputSchema, args, name)
+  if (name === 'work_plan') return publishWorkPlan(args, configPath, config)
   const { case_key, step, ...body } = args
   if (name === 'submit_result') return submitResult({ config: configPath, json: JSON.stringify(body.result) }, config)
   if (name === 'exec' && (body.commands ? body.script || body.params : !body.script || !body.params)) {
@@ -125,7 +141,7 @@ async function call({ name, arguments: args = {} }, cancelled) {
       script: body.script, params: JSON.stringify(body.params),
     }, config, signals)
   }
-  return callGateway('/' + name.replace('_', '-'), body, config, signals)
+  return callGateway('/' + name.replace('_', '-'), body, config, { ...signals, case_key, step })
 }
 
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']

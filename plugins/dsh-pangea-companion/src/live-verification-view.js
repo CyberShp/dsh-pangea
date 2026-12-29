@@ -6,7 +6,7 @@ import { createManualTopology } from './manual-topology-view.js'
 import { bindingSummary, requestReturnSummary, pointVerificationIssue } from './verification-evidence.js'
 import { useAgentDiscovery, agentReady } from './agent-discovery.js'
 import { analysisExecutionState, loadAnalysisAgentModels } from './agent-model-selection.js'
-import { casePanelCss, caseEndpoints, caseDisclosures, CasePlayback, caseProgress } from './case-verification-ui.js'
+import { casePanelCss, caseEndpoints, caseDisclosures, CasePlayback, CaseJournal, caseProgress } from './case-verification-ui.js'
 
 export const LIVE_VERDICT_LABELS = {
   confirmed: '风险实锤',
@@ -880,6 +880,26 @@ function caseSummary(h, task, keys) {
       reason.observed_behavior))
 }
 
+// Historical records need their own selection. A click must never open the
+// current run's receipt with the same local command number.
+function AttemptRecord({ React, task, transcript, scope, selectedKeys, historical }) {
+  const h = React.createElement
+  const [focus, setFocus] = React.useState(null)
+  const replay = React.useRef(null)
+  React.useLayoutEffect(() => {
+    if (!focus || !replay.current) return
+    replay.current.open = true
+    replay.current.scrollIntoView?.({ block: 'nearest' })
+  }, [focus])
+  return h('div', { className: 'cv-panel' },
+    h('style', null, casePanelCss),
+    h(CaseJournal, { React, task, transcript, scope, selectedKeys, historical, onReceipt: id => setFocus({id}) }),
+    renderCaseAttempt(h, task, transcript, selectedKeys),
+    h('details', { ref: replay }, h('summary', null, '本次命令回放'),
+      h(CasePlayback, { key: focus?.id || '', React, task, transcript, scope, renderReceipt: receiptBody,
+        pageSize: TRANSCRIPT_PAGE_SIZE, focus })))
+}
+
 // A case reports business, coverage and restoration independently. There is no
 // implicit risk verdict, even when all business expectations are satisfied.
 function renderCaseAttempt(h, task, transcript, selectedKeys = null) {
@@ -970,6 +990,8 @@ export function createCaseVerificationPanel(React) {
     const [revision, setRevision] = React.useState(0)
     const { envId, instructions, provider, model } = settings
     const [section, setSection] = React.useState('')
+    const [focus, setFocus] = React.useState(null)
+    const outputScope = new URLSearchParams({ cwd, data_root: dataRoot }).toString() + '&'
     const panelId = React.useId()
     const editing = section === 'settings'
     const [models, setModels] = React.useState({ status: 'idle' })
@@ -980,6 +1002,15 @@ export function createCaseVerificationPanel(React) {
     const reload = () => setRevision(n => n + 1)
     const changed = cases[0].hash && snapshot?.case_hash && cases[0].hash !== snapshot.case_hash
     const current = changed ? null : snapshot?.task
+    const jumpReceipt = id => {
+      setFocus({ id, task: current.id })
+      setSection('commands')
+    }
+    React.useLayoutEffect(() => {
+      if (section === 'commands' && focus?.task && focus.task === current?.id) {
+        document.getElementById(panelId + 'commands')?.scrollIntoView?.({ block: 'nearest' })
+      }
+    }, [focus, section, current?.id])
     const active = ACTIVE_STATUSES.has(current?.status)
     const loaded = snapshot?.revision === revision && !readError
     const environments = snapshot?.environments || []
@@ -1040,17 +1071,19 @@ export function createCaseVerificationPanel(React) {
           // The Run and its history are stable during an attempt. Poll just
           // the live task, then reconcile the source once the attempt ends.
           if (pending) {
-            const params = new URLSearchParams({ cwd, data_root: dataRoot, verify_id: pending.id })
+            const params = new URLSearchParams({ cwd, data_root: dataRoot, verify_id: pending.id, view: 'case-live' })
             const detail = await apiRequest(LIVE_API + '?' + params, { signal })
             if (signal.aborted || writing.current) return
             if (detail.task?.id !== pending.id || !matchesCase(detail.task, pending.hash)) {
               throw new Error('核验记录与当前用例不一致，请刷新后重试。')
             }
+            setSnapshot(prev => ({ ...prev, ...detail }))
+            setReadError('')
             if (ACTIVE_STATUSES.has(detail.task.status)) {
-              setSnapshot(prev => ({ ...prev, ...detail }))
-              timer = setTimeout(read, 1500)
+              timer = setTimeout(read, 850)
               return
             }
+            pending = null
           }
           const [res, env] = await Promise.all([
             apiRequest(statusUrl, { signal }),
@@ -1059,12 +1092,22 @@ export function createCaseVerificationPanel(React) {
           if (signal.aborted || writing.current) return
           envData = env
           if (!res.case_hash) throw new Error('未取得用例版本，请刷新后重试。')
-          const task = res.task
+          let task = res.task
           if (task && !matchesCase(task, res.case_hash)) {
             throw new Error('核验记录与当前用例不一致，请刷新后重试。')
           }
           // A selection can include cases with unrelated earlier attempts.
           // Never display the first case's prior result as the whole batch.
+          const previous = !matchesBatch(task) && res.history?.find(t => matchesBatch(t) && matchesCase(t, res.case_hash))
+          if (previous) {
+            const params = new URLSearchParams({ cwd, data_root: dataRoot, verify_id: previous.id, view: 'case-live' })
+            const detail = await apiRequest(LIVE_API + '?' + params, { signal })
+            if (signal.aborted || writing.current) return
+            if (detail.task?.id === previous.id && matchesCase(detail.task, res.case_hash) && matchesBatch(detail.task)) {
+              task = detail.task
+              res.transcript = detail.transcript
+            }
+          }
           const relevant = matchesBatch(task)
           setSnapshot({ ...res, task: relevant ? task : null, environments: env.environments,
             networks: env.networks, network_error: env.network_error,
@@ -1072,10 +1115,12 @@ export function createCaseVerificationPanel(React) {
           setReadError('')
           if (relevant && ACTIVE_STATUSES.has(task?.status)) {
             pending = { id: task.id, hash: res.case_hash }
-            timer = setTimeout(read, 1500)
+            timer = setTimeout(read, 850)
           }
         } catch (error) {
-          if (!signal.aborted && !writing.current) setReadError(error.message)
+          if (signal.aborted || writing.current) return
+          setReadError(error.message)
+          if (pending) timer = setTimeout(read, 2000)
         }
       }
       void read()
@@ -1207,7 +1252,8 @@ export function createCaseVerificationPanel(React) {
         h('button', { key: entry.id, type: 'button', className: 'pangea-lv-link', onClick: () => void loadPast(entry.id) },
           [entry.created_at ? new Date(entry.created_at).toLocaleString() : '', entry.environment?.name, entry.id].filter(Boolean).join(' · ')))
         : h('span', null, '暂无其他核验记录'),
-      past?.task ? renderCaseAttempt(h, past.task, past.transcript, keys) : past?.error ? h('p', { role: 'alert' }, past.error)
+      past?.task ? h(AttemptRecord, { key: past.task.id, React, task: past.task, transcript: past.transcript,
+        selectedKeys: keys, scope: outputScope, historical: true }) : past?.error ? h('p', { role: 'alert' }, past.error)
         : past ? h('span', { role: 'status' }, '正在读取记录…') : null)
     const tools = [
       form && hints.fields && ['conditions', '核验条件', 'list', h(React.Fragment, null,
@@ -1219,8 +1265,9 @@ export function createCaseVerificationPanel(React) {
             { kind: 'live', monitor: true, stale: Boolean(readError), task: current, transcript: snapshot.transcript }),
           renderCaseAttempt(h, current, snapshot.transcript, keys))],
       current && ['commands', '命令回放', 'terminal', () => h(CasePlayback, {
-        key: current.id, React, task: current, transcript: snapshot.transcript, renderReceipt: receiptBody,
-        pageSize: TRANSCRIPT_PAGE_SIZE, scope: new URLSearchParams({ cwd, data_root: dataRoot }).toString() + '&',
+        key: current.id + '/' + (focus?.id || ''), React, task: current, transcript: snapshot.transcript,
+        renderReceipt: receiptBody, pageSize: TRANSCRIPT_PAGE_SIZE, scope: outputScope,
+        focus: focus?.task === current.id ? focus : null,
       })],
       !changed && (selected || current || history.length) && ['history', '历史记录', 'time', attemptHistory],
     ]
@@ -1240,6 +1287,8 @@ export function createCaseVerificationPanel(React) {
           } },
         deskIcon(h, active ? 'stop' : configure ? 'add' : confirm ? 'checked' : 'play'), action)),
       active && caseProgress(React, current, processModel, caseProgressText(current)),
+      current && h(CaseJournal, { key: current.id, React, task: current, transcript: snapshot.transcript,
+        scope: outputScope, selectedKeys: keys, onReceipt: jumpReceipt }),
       (form && available > 0) || variants ? h('div', { className: 'cv-fields' },
         form && available > 0 && (chooseEnvironment ? h('label', { className: 'pangea-lv-field' }, '测试环境',
           h('select', { 'aria-label': '本次核验环境', value: selected?.id || '', disabled: Boolean(busy),
@@ -1273,7 +1322,7 @@ export function createCaseVerificationPanel(React) {
         (warning || !selected) && h('div', { className: 'cv-last' }, '上次核验 · ',
           [current.environment?.name || current.environment_id || '环境未记录', current.environment?.host_ip, current.environment?.array_ip].filter(Boolean).join(' · ')),
         caseSummary(h, current, keys)),
-      caseDisclosures(h, panelId, section, setSection, tools))
+      caseDisclosures(h, panelId, section, key => { setFocus(null); setSection(key) }, tools))
   }
   return function CaseVerificationPanel(props) {
     const [variant, setVariant] = React.useState(props.initialVariant ?? null)
@@ -2381,7 +2430,8 @@ export function createLiveVerificationWorkspace(React) {
               : null),
 
           detailTab === 'verdicts' ? (
-            isCase ? renderCaseAttempt(h, activeTask, transcript) : !canConfirm
+            isCase ? h(AttemptRecord, { key:activeTask.id, React, task:activeTask, transcript,
+              scope:new URLSearchParams({ cwd, data_root: dataRoot }).toString() + '&' }) : !canConfirm
               ? h('p', { style: { color: '#5e6773', margin: '8px 0' } }, ACTIVE_STATUSES.has(activeTask.status) ? '核验执行中，完成后将在此生成四态结论草稿…' : '暂无待确认结论。')
               : h('div', null,
                   h('div', { className: verdictDrafts.length > 1 ? 'pangea-lv-split' : '' },

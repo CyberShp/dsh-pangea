@@ -1,7 +1,8 @@
 import { VerificationScene, VerificationFacts, sceneStyle } from './verification-scene.js'
 import { VerificationConsole, consoleStyle } from './verification-console.js'
 import { VerificationTimeline, replayDelay } from './verification-timeline.js'
-import { useDeskReceipts } from './execution-desk-data.js'
+import { VerificationWorkPlan } from './verification-work-plan.js'
+import { useDeskReceipts, useDeskPlan } from './execution-desk-data.js'
 import { deskIcon } from './verification-workspace-ui.js'
 
 const pages = { scene: '执行现场', commands: '命令记录', issues: '异常定位', replay: '命令回放' }
@@ -145,6 +146,7 @@ function Monitor({ React, trace, records, selected, visible, replay, onSelect, j
 function Live({ React, trace, pin, setPin, clock, graphic, visible, onEnvironment, phaseList, selectFrame, jumpReceipt, scope, active, cwd, dataRoot }) {
   const h = React.createElement
   const [history, request] = React.useState(false)
+  const plan = useDeskPlan(React, { task: trace.task, scope, enabled: active && visible, running: trace.running })
   const archived = useDeskReceipts(React, { cwd, dataRoot, task: trace.task, visible, enabled: history, running: false })
   const older = React.useMemo(() => ({
     available: trace.scene?.windowed && (!history || archived.loading || !!archived.error),
@@ -160,6 +162,9 @@ function Live({ React, trace, pin, setPin, clock, graphic, visible, onEnvironmen
   if (pin && !rows.some(row => row.key === pin.key)) rows.push(pin)
   return h('div', { className: 'vs-live' },
     phaseList(h, trace, selected, pin, setPin),
+    plan?.error && h('div', { role: 'status' }, plan.error),
+    plan?.data && h(VerificationWorkPlan, { key: trace.task.id, React, task: plan.data.task, scope, active,
+      rows: [...plan.data.rows, ...events.filter(row => row.stream_id)], onReceipt: jumpReceipt }),
     h(Monitor, { React, trace, records: events, selected: linked, pinned: !!pin, onSelect: setPin,
       visible, onEnvironment, jump: jumpReceipt }),
     h(VerificationConsole, { React, trace, scope, active, graphic, clock, rows, selected, mode: 'live',

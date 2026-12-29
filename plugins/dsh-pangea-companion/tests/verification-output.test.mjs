@@ -232,3 +232,27 @@ domTest('只有一行但视觉超过三行的命令可展开，改变宽度后�
     assert.match(outputStyle, /overflow-x:auto/)
   } finally { delete globalThis.ResizeObserver }
 })
+
+domTest('实时回显只轮询当前任务，隐藏后停止，正式回执替换临时预览', async ui => {
+  const stream_id = 'live-' + '7'.repeat(32)
+  const pending = { state: 'running', stream_id }
+  const { requests, field, act, render } = ui
+  let stdout = '进度 1%'
+  ui.answer(({ command_id }) => command_id === stream_id ? { ...sample, command_id, stdout, streaming: true } : sample)
+  await render({ row: pending })
+  assert.equal(field('stdout').textContent, stdout)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].query.command_id, stream_id)
+  assert.equal(requests[0].query.run_id, task.run_id)
+  assert.equal(ui.container.querySelectorAll('button').length, 0)
+  stdout = '进度 2%'
+  await act(async () => new Promise(resolve => setTimeout(resolve, 750)))
+  assert.equal(field('stdout').textContent, stdout)
+  assert.ok(requests.length > 1)
+  await render({ row: pending, active: false })
+  assert.ok(requests.at(-1).signal.aborted)
+  await render()
+  assert.equal(requests.at(-1).query.command_id, sample.command_id)
+  assert.equal(field('stdout').textContent, sample.stdout)
+  assert.doesNotMatch(ui.container.textContent, /进度 2%|实时回显/)
+})

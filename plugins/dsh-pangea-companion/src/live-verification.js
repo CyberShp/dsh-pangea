@@ -24,6 +24,8 @@ import { callGateway, showCaseProgress } from './live-verification-cli.mjs'
 import { parseCaseBatch, prepareCaseInput } from './live-case-parser.js'
 import { planCase } from './live-case-plan.js'
 import { executionClock, executionWait } from './live-execution-metrics.js'
+import { savedCaseReport } from './verification-output-reader.js'
+import { closeJournal, loadJournal, studySummary, caseReport } from './live-case-journal.js'
 import { LiveActivity } from './live-activity.js'
 import { probeSummary } from './verification-operations.js'
 import {
@@ -1251,6 +1253,9 @@ export class LiveVerificationService {
       if (record.mode === 'case' || record.execution_stage) {
         record.progress = { ...record.progress, stage: 'interrupted', message: '任务中断，环境恢复未确认。请先核对上次实录。' }
       }
+      if (record.mode === 'case' && record.id === verifyId && Array.isArray(record.targets)) {
+        await closeJournal(taskDir(dataRoot, verifyId), record, executionTargets(record), () => this.readTranscript(dataRoot, verifyId))
+      }
       try { await writeTaskStoreFile(file, `${JSON.stringify(record, null, 2)}\n`) } catch {}
     }
     return record
@@ -1354,6 +1359,11 @@ export class LiveVerificationService {
     return transcriptFile(dataRoot, verifyId)
   }
 
+  readLivePreview(dataRoot, verifyId, streamId) {
+    const active = this.active.get(`${path.resolve(dataRoot)}\0${verifyId}`)
+    return active?.activity?.streams.get(streamId)?.read()
+  }
+
   async get(dataRoot, verifyId, { recent = false } = {}) {
     const task = await this.readRecord(dataRoot, verifyId)
     const transcript = await this.readTranscript(dataRoot, verifyId, { recent })
@@ -1369,7 +1379,22 @@ export class LiveVerificationService {
       const waiting = executionWait(active?.metrics)
       if (waiting) task.activity.push(waiting)
     }
+    if (task.id === verifyId && task.mode === 'case' && Array.isArray(task.targets)) {
+      task.work_targets = executionTargets(task)
+      if (!recent) task.work_plan ??= await loadJournal(taskDir(dataRoot, verifyId), task.work_targets, transcript)
+    }
     return { task, transcript }
+  }
+
+  async getCaseReport(dataRoot, verifyId) {
+    const task = await this.readRecord(dataRoot, verifyId)
+    if (task.id !== verifyId || task.mode !== 'case' || !Array.isArray(task.targets)) throw serviceError('无效的用例核验记录')
+    if (task.diagnostic?.report_file) {
+      try { return await savedCaseReport(dataRoot, task) }
+      catch (error) { if (error.code !== 'ENOENT') throw error }
+    }
+    const detail = await this.get(dataRoot, verifyId)
+    return caseReport(detail.task, detail.transcript, detail.task.work_targets)
   }
 
   async readCaseProgress(dataRoot, verifyId, task) {
@@ -1756,6 +1781,17 @@ export class LiveVerificationService {
     const targets = executionTargets(record)
     const byKey = new Map(targets.map(t => [t.target_key, t]))
     const sourceRows = rows => rows.map(row => sourceIdentity(row, byKey.get(row.target_key)))
+    const onWorkerOperation = (route, body, phase = 'running') => {
+      if (phase !== 'running') return activity.observe(route, body, undefined, phase)
+      const key = typeof body.case_key === 'string' ? body.case_key.trim() : ''
+      const target = ordinary && byKey.get(key)
+      const step = body.step
+      const valid = target && Number.isSafeInteger(step) && step > 0 && step <= target.steps?.length
+      // This is provenance, not a pass/fail claim. Never infer the case
+      // from the last globally written progress hint during a batch.
+      return activity.observe(route, body, valid ? { case_key: key, step } : undefined)
+    }
+    const archive = () => closeJournal(taskDir(dataRoot, record.id), record, targets, () => this.readTranscript(dataRoot, record.id))
     const stopWorker = new AbortController()
     const workerSignal = AbortSignal.any([signal, stopWorker.signal])
     let receipts
@@ -1803,6 +1839,7 @@ export class LiveVerificationService {
         clock.mark('finished')
         record.failure_stage = 'preflight'
         markUnavailable(preflight.error || 'Stage-0 在位预检未通过', preflight.command_ids || [], preflight.guidance || '')
+        if (ordinary) await archive()
         await this.saveRecord(dataRoot, record)
         return false
       }
@@ -1861,13 +1898,14 @@ export class LiveVerificationService {
         }
         workerSignal.throwIfAborted()
         clock.mark('worker_start')
-        if (usePvGateway) activity.workerScratch = scratchDirectory
+        if (usePvGateway && !activity.native) activity.workerScratch = scratchDirectory
         return await this.runWorker(options)
       } finally {
         workerClosing = true
         clearInterval(monitor)
         activity.workerScratch = null
         if (clock.metrics.offsets_ms.worker_start != null) clock.mark('worker_end')
+        await activity.drain()
         await receipts?.close()
       }
     }
@@ -1934,6 +1972,10 @@ export class LiveVerificationService {
         })))
       }
       signal.throwIfAborted()
+      if (ordinary) {
+        record.study_summary = studySummary(record, skillContext)
+        await this.saveRecord(dataRoot, record)
+      }
       // Keep frozen manual paths for targeted lookups, even on a cache hit.
       const manuals = ordinary && await liveSkillMaterials({ dataRoot, runId: record.run_id })
       // An empty source root is not a reference. Keep real snapshots available for gaps.
@@ -1964,8 +2006,9 @@ export class LiveVerificationService {
         ? await buildExecutionInput({ inputPayload, inputPath, scratchDirectory, skillContext })
         : buildRiskExecutionInput(inputPayload, skillContext?.prompt)
 
-      if (environment.array || generated?.script) {
+      if (ordinary || environment.array || generated?.script) {
         const config = JSON.parse(await readFile(gatewayConfigPath, 'utf8'))
+        if (ordinary) config.work_plan = true
         if (environment.array) config.has_array = true
         if (generated?.script) {
           const { name, source } = generated.script
@@ -2002,7 +2045,7 @@ export class LiveVerificationService {
       const observe = () => engine.observe(async ({ target, command, target_key, step }) => {
         await showCaseProgress({ config: gatewayConfigPath, 'case-key': target_key, step })
         record.first_observation = { status: 'attempted', target_key, step }
-        return callGateway('/exec', { target, command }, { url: gatewayUrl, token: gatewayToken }, { cancelled: workerSignal })
+        return callGateway('/exec', { target, command, case_key: target_key, step }, { url: gatewayUrl, token: gatewayToken }, { cancelled: workerSignal })
       })
       const verified = await runMonitoredWorker({
         record: ordinary ? { ...record, targets } : record,
@@ -2152,6 +2195,7 @@ export class LiveVerificationService {
         }
       }
       clock.mark('finished')
+      if (ordinary) await archive()
       record.progress = { ...record.progress, stage: record.status, message: record.error || (ordinary ? '用例核验结束' : '真机核验结束') }
       await this.saveRecord(dataRoot, record)
     }
@@ -2176,6 +2220,7 @@ export class LiveVerificationService {
           actorPhaseLabel: 'worker',
           signal,
           isRequestIntakeClosed: () => workerClosing,
+          onWorkerOperation,
           isDuplicateObservation: async body => {
             if (!engine?.duplicate(body)) return false
             await receipts?.drain()
@@ -2204,6 +2249,7 @@ export class LiveVerificationService {
           },
         })
 
+        activity.native = pvSession.supportsWorkerActivity === true
         const preflight = await this.runPreflight({
           record,
           activity,
@@ -2298,7 +2344,8 @@ export class LiveVerificationService {
       if (resolvedHosts.host) sshSessions.host = this.ssh.createSession(resolvedHosts.host)
       if (resolvedHosts.array) sshSessions.array = this.ssh.createSession(resolvedHosts.array)
     }
-    const output = new OutputArchive(tFile)
+    activity.native = true
+    const output = new OutputArchive(tFile, onWorkerOperation)
     let transcriptChain = Promise.resolve()
     const appendTranscript = async (entry, result, capture) => {
       seq += 1
@@ -2328,13 +2375,13 @@ export class LiveVerificationService {
       throw serviceError('target 必须为 host 或 array')
     }
 
-    const execLogged = async (target, command, { timeoutMs = 60_000, guard = true, phase = 'worker', execSignal = null } = {}) => {
+    const execLogged = async (target, command, { timeoutMs = 60_000, guard = true, phase = 'worker', execSignal = null, operation } = {}) => {
       const alias = resolveAlias(target)
       if (guard) {
         const check = checkDangerousCommand(command)
         if (check.blocked) {
           const signed = await appendTranscript({
-            phase, target, kind: 'exec', command, blocked: true, exit_code: null,
+            ...operation?.metadata, phase, target, kind: 'exec', command, blocked: true, exit_code: null,
             duration_ms: 0, stdout: '', stderr: '', error: check.reason,
           })
           return { ...signed, success: false }
@@ -2342,24 +2389,19 @@ export class LiveVerificationService {
         const isoCheck = checkRuntimeNetworkIsolation(command, runtimeNodes[target], allMgmtIps)
         if (isoCheck.blocked) {
           const signed = await appendTranscript({
-            phase, target, kind: 'exec', command, blocked: true, code: isoCheck.code, exit_code: null,
+            ...operation?.metadata, phase, target, kind: 'exec', command, blocked: true, code: isoCheck.code, exit_code: null,
             duration_ms: 0, stdout: '', stderr: '', error: isoCheck.reason,
           })
           return { ...signed, success: false }
         }
       }
-      const capture = output.capture()
-      const run = () => this.ssh.exec(alias, command, timeoutMs, {
-        arrayMcp: target === 'array',
-        capture,
-        guard: false,
-        host: resolvedHosts[target] || null,
-        session: sshSessions[target] || null,
-        signal: execSignal,
-      })
-      const res = phase === 'worker' ? await activity.gateway('/exec', { target, command }, run) : await run()
+      const { capture, result: res } = await output.execute(operation, { phase, target, kind: 'exec', command },
+        capture => this.ssh.exec(alias, command, timeoutMs, {
+          arrayMcp: target === 'array', capture, guard: false,
+          host: resolvedHosts[target] || null, session: sshSessions[target] || null, signal: execSignal,
+        }), appendTranscript)
       const signed = await appendTranscript({
-        phase, target, kind: 'exec', command, blocked: false,
+        ...operation?.metadata, phase, target, kind: 'exec', command, blocked: false,
         success: res.success, exit_code: res.exit_code, timed_out: Boolean(res.timed_out),
         duration_ms: res.duration_ms ?? 0,
         stdout: truncateOutput(res.stdout),
@@ -2383,7 +2425,9 @@ export class LiveVerificationService {
       const token = randomBytes(32).toString('hex')
       let gatewayCalls = 0
       gatewayServer = createServer(async (req, res) => {
+        let operation, response
         const respond = (code, payload) => {
+          response = payload
           res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
           res.end(`${JSON.stringify(payload)}\n`)
         }
@@ -2410,9 +2454,12 @@ export class LiveVerificationService {
             gatewayCalls += 1
             record.gateway_calls_used = gatewayCalls
           }
+          if (['/exec', '/interactive', '/bg-start', '/bg-read', '/bg-stop'].includes(route)) {
+            operation = onWorkerOperation(route, body)
+          }
           if (route === '/exec') {
             const clampedTimeout = Math.min(Math.max(Number(body.timeout_ms) || 60_000, 1000), 180_000)
-            const result = await execLogged(body.target, String(body.command || ''), { timeoutMs: clampedTimeout, guard: true, phase: 'worker', execSignal: signal })
+            const result = await execLogged(body.target, String(body.command || ''), { operation, timeoutMs: clampedTimeout, guard: true, phase: 'worker', execSignal: signal })
             stopForArray(result)
             return respond(result.blocked ? 403 : 200, result)
           }
@@ -2421,28 +2468,31 @@ export class LiveVerificationService {
             const cmd = String(body.command || '')
             const check = checkDangerousCommand(cmd)
             if (check.blocked) {
-              const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, blocked: true, exit_code: null, duration_ms: 0, stdout: '', stderr: '', error: check.reason })
+              const signed = await appendTranscript({ ...operation.metadata, phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, blocked: true, exit_code: null, duration_ms: 0, stdout: '', stderr: '', error: check.reason })
               return respond(403, signed)
             }
             const isoCheck = checkRuntimeNetworkIsolation(cmd, runtimeNodes[body.target], allMgmtIps)
             if (isoCheck.blocked) {
-              const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, blocked: true, code: isoCheck.code, exit_code: null, duration_ms: 0, stdout: '', stderr: '', error: isoCheck.reason })
+              const signed = await appendTranscript({ ...operation.metadata, phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, blocked: true, code: isoCheck.code, exit_code: null, duration_ms: 0, stdout: '', stderr: '', error: isoCheck.reason })
               return respond(403, signed)
             }
-            const capture = output.capture()
-            const job = await activity.gateway(route, body,
-              () => this.ssh.start(alias, cmd, { capture, ownerId: record.id, guard: false, host: resolvedHosts[body.target] || null }))
+            const { capture, result: job } = await output.execute(operation,
+              { phase: 'worker', target: body.target, kind: 'bg-start', command: cmd },
+              capture => this.ssh.start(alias, cmd, { capture, ownerId: record.id, guard: false, host: resolvedHosts[body.target] || null }), appendTranscript)
             if (job.job_id) backgroundTargets.set(job.job_id, body.target)
-            const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, job_id: job.job_id, blocked: false, exit_code: job.exit_code, duration_ms: 0, stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) }, job, capture)
+            const signed = await appendTranscript({ ...operation.metadata, phase: 'worker', target: body.target, kind: 'bg-start', command: cmd, job_id: job.job_id, blocked: false,
+              success: !job.error, ...(job.error ? { error: job.error } : {}), exit_code: job.exit_code, duration_ms: 0,
+              stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) }, job, capture)
             return respond(200, { ...job, command_id: signed.command_id })
           }
           if (route === '/bg-read' || route === '/bg-stop') {
             const id = String(body.job_id || '')
             // Only the start receipt from this verification binds a job to a device.
             const target = backgroundTargets.get(id) || 'bg'
-            const job = await activity.gateway(route, { target }, () =>
-              route === '/bg-read' ? this.ssh.read(id, Number(body.wait_ms) || 0) : this.ssh.stop(id))
-            const signed = await appendTranscript({ phase: 'worker', target, kind: route.slice(1), job_id: job.job_id, blocked: false, exit_code: job.exit_code, duration_ms: 0, stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) }, job)
+            const job = route === '/bg-read' ? await this.ssh.read(id, Number(body.wait_ms) || 0) : await this.ssh.stop(id)
+            const signed = await appendTranscript({ ...operation.metadata, phase: 'worker', target, kind: route.slice(1), job_id: job.job_id, blocked: false,
+              success: !job.error, ...(job.error ? { error: job.error } : {}), exit_code: job.exit_code, duration_ms: 0,
+              stdout: truncateOutput(job.stdout), stderr: truncateOutput(job.stderr) }, job)
             return respond(200, { ...job, command_id: signed.command_id })
           }
           if (route === '/interactive') {
@@ -2451,20 +2501,21 @@ export class LiveVerificationService {
             for (const ex of exchanges) {
               const check = checkDangerousCommand(ex?.send)
               if (check.blocked) {
-                const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'interactive', command: String(ex?.send || ''), blocked: true, exit_code: null, duration_ms: 0, stdout: '', stderr: '', error: check.reason })
+                const signed = await appendTranscript({ ...operation.metadata, phase: 'worker', target: body.target, kind: 'interactive', command: String(ex?.send || ''), blocked: true, exit_code: null, duration_ms: 0, stdout: '', stderr: '', error: check.reason })
                 return respond(403, signed)
               }
               const isoCheck = checkRuntimeNetworkIsolation(ex?.send, runtimeNodes[body.target], allMgmtIps)
               if (isoCheck.blocked) {
-                const signed = await appendTranscript({ phase: 'worker', target: body.target, kind: 'interactive', command: String(ex?.send || ''), blocked: true, code: isoCheck.code, exit_code: null, duration_ms: 0, stdout: '', stderr: '', error: isoCheck.reason })
+                const signed = await appendTranscript({ ...operation.metadata, phase: 'worker', target: body.target, kind: 'interactive', command: String(ex?.send || ''), blocked: true, code: isoCheck.code, exit_code: null, duration_ms: 0, stdout: '', stderr: '', error: isoCheck.reason })
                 return respond(403, signed)
               }
             }
-            const capture = output.capture()
-            const resInteractive = await activity.gateway(route, { target: body.target },
-              () => this.ssh.interactive(alias, exchanges, { capture, guard: false, host: resolvedHosts[body.target] || null, session: sshSessions[body.target] || null, signal }))
+            const { capture, result: resInteractive } = await output.execute(operation,
+              { phase: 'worker', target: body.target, kind: 'interactive' },
+              capture => this.ssh.interactive(alias, exchanges, { capture, guard: false, host: resolvedHosts[body.target] || null,
+                session: sshSessions[body.target] || null, signal }), appendTranscript)
             const signed = await appendTranscript({
-              phase: 'worker', target: body.target, kind: 'interactive',
+              ...operation.metadata, phase: 'worker', target: body.target, kind: 'interactive',
               command: exchanges.map(e => e.send ?? '<wait>').join(' -> '),
               blocked: false, success: resInteractive.success, exit_code: resInteractive.exit_code,
               duration_ms: resInteractive.duration_ms ?? 0,
@@ -2510,6 +2561,8 @@ export class LiveVerificationService {
           return respond(404, { error: 'not-found' })
         } catch (error) {
           return respond(error.statusCode ?? 400, { error: error instanceof Error ? error.message : String(error) })
+        } finally {
+          operation?.finish(response)
         }
       })
       await new Promise((resolve, reject) => {

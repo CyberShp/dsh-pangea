@@ -820,7 +820,11 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       const dataRoot = await resolveRoot({ cwd, dataRoot: dataRootParam })
       const view = url.searchParams.get('view')
       const verifyId = url.searchParams.get('verify_id')
-      if (view === 'output') return json(res, 200, await readVerificationOutput(dataRoot, url.searchParams))
+      if (view === 'output') return json(res, 200, await readVerificationOutput(dataRoot, url.searchParams, service))
+      if (view === 'case-report') {
+        if (!verifyId) return json(res, 400, { status: 'error', error: '缺少核验任务' })
+        return json(res, 200, { status: 'ok', report: await service.getCaseReport(dataRoot, verifyId) })
+      }
       if (view === 'receipts') {
         if (!verifyId) return json(res, 400, { status: 'error', error: '缺少 verify_id' })
         const { task, transcript } = await service.get(dataRoot, verifyId)
@@ -897,6 +901,22 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       }
       if (verifyId) {
         const detail = await service.get(dataRoot, verifyId, { recent: view === 'activity' })
+        if (view === 'case-plan') {
+          const { id, run_id, status, mode, work_targets, progress, work_plan, case_results, study_summary, diagnostic } = detail.task
+          if (mode !== 'case' || id !== verifyId) return json(res, 404, { status: 'error', error: '无对应的用例计划' })
+          return json(res, 200, { status: 'ok', task: { id, run_id, status, mode, work_targets, progress, work_plan,
+            case_results, study_summary, diagnostic }, receipts: verificationReceipts(detail.task, detail.transcript) })
+        }
+        // Poll receipt metadata only. Output is read by ID when its row is
+        // visible. The final snapshot remains compatible with older receipts.
+        if (view === 'case-live' && detail.task.mode === 'case' && ['preflight', 'running'].includes(detail.task.status)) {
+          const transcript = detail.transcript.map(({ command_id, session_id, seq, at, phase, target, kind,
+            case_key, step, exit_code, status_code, timed_out, blocked, success, error }) => ({
+            command_id, session_id, seq, at, phase, target, kind, case_key, step, exit_code,
+            status_code, timed_out, blocked, success, error: Boolean(error), metadata_only: true,
+          }))
+          return json(res, 200, { status: 'ok', task: detail.task, transcript })
+        }
         if (view === 'activity') return json(res, 200, {
           status: 'ok', activity: activitySnapshot('live', detail.task, detail.transcript),
         })

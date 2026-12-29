@@ -142,7 +142,7 @@ export async function submitResult(flags, config) {
   }
 }
 
-export async function callGateway(endpoint, body, configOrPath, { cancelled, disconnected, configPath } = {}) {
+export async function callGateway(endpoint, body, configOrPath, { cancelled, disconnected, configPath, case_key, step } = {}) {
   let baseUrl = process.env.PANGEA_VERIFY_GATEWAY_URL
   let token = process.env.PANGEA_VERIFY_GATEWAY_TOKEN
   let cfg
@@ -153,6 +153,12 @@ export async function callGateway(endpoint, body, configOrPath, { cancelled, dis
     token = cfg.token || token
   }
   if (!baseUrl || !token) throw new Error('missing gateway url or token (pass --config or set PANGEA_VERIFY_GATEWAY_URL/PANGEA_VERIFY_GATEWAY_TOKEN)')
+  // Older gateways only understand hints on the host's first observation.
+  // These fields correlate receipts with a step. They cannot authorize I/O.
+  if ((cfg?.work_plan === true || (endpoint === '/exec' && cfg?.first_observation)) &&
+    case_key?.trim() && Number.isSafeInteger(step) && step > 0) {
+    body = { ...body, case_key: case_key.trim(), step }
+  }
   // Cancelling a tool cannot undo a command the host accepted. Wait for that
   // receipt before releasing the queue, but never dispatch the rest of its batch.
   cancelled?.throwIfAborted()
@@ -214,15 +220,10 @@ export function failedExecution(row) {
 export async function execute(flags, config, signals) {
   const commands = flags.script !== undefined || flags.params !== undefined ? await scriptCommands(flags, config) : flags.cmd || []
   if (flags['cmd-file'] && commands.length) throw new Error('use --cmd or --cmd-file, not both')
-  // Step hints serve only to suppress an accidental repeat of the initial read.
-  // They never confer permissions or prove that a step was executed.
-  const annotate = flags['case-key'] && flags.step && (config ?? (flags.config &&
-    JSON.parse(await readFile(flags.config, 'utf8'))))?.first_observation
   const send = command => callGateway('/exec', {
-    ...(annotate ? { case_key: flags['case-key'], step: Number(flags.step) } : {}),
     target: flags.target, command,
     ...(flags['timeout-ms'] ? { timeout_ms: Number(flags['timeout-ms']) } : {}),
-  }, config ?? flags.config, signals)
+  }, config ?? flags.config, { ...signals, case_key: flags['case-key'], step: Number(flags.step) })
   if (commands.length <= 1) return send(commands[0] ?? await readCommand(flags))
 
   // Keep one gateway check and receipt per command. HTTP 200 alone does not mean success.
@@ -243,7 +244,7 @@ export async function execute(flags, config, signals) {
 
 async function main() {
   const { command, flags } = parseArgs(process.argv.slice(2))
-  if (!command) throw new Error('usage: live-verification-cli.mjs <exec|bg-start|bg-read|bg-stop|interactive|register-cleanup|submit-result> ...')
+  if (!command) throw new Error('usage: live-verification-cli.mjs <work-plan|exec|bg-start|bg-read|bg-stop|interactive|register-cleanup|submit-result> ...')
   let result
   const cfg = flags.config
   if (flags.route !== undefined || flags['process-id'] !== undefined) {
@@ -259,24 +260,30 @@ async function main() {
     delete flags['cmd-file']
     flags.cmd = command === 'exec' ? lines : lines[0]
   }
-  if (['exec', 'bg-start', 'interactive', 'http'].includes(command)) await showCaseProgress(flags)
-  if (command === 'status') {
+  const progress = { case_key: flags['case-key'], step: Number(flags.step) }
+  if (['exec', 'bg-start', 'bg-read', 'bg-stop', 'interactive', 'http'].includes(command)) await showCaseProgress(flags)
+  if (command === 'work-plan') {
+    const { publishWorkPlan } = await import('./live-work-plan.js')
+    const text = flags.file ? await readFile(flags.file, 'utf8') : flags.json ?? (flags.stdin ? await readStdinText() : '')
+    if (!text) throw new Error('请通过 --file、--json 或 --stdin 提供计划 JSON')
+    result = await publishWorkPlan(JSON.parse(text), cfg)
+  } else if (command === 'status') {
     result = await callGateway('/status', {}, cfg)
   } else if (command === 'exec') {
     result = await execute(flags)
     if (result?.environment_blocked || (Array.isArray(result) && result.some(failedExecution))) process.exitCode = 1
   } else if (command === 'bg-start') {
-    result = await callGateway('/bg-start', { target: flags.target, command: await readCommand(flags) }, cfg)
+    result = await callGateway('/bg-start', { target: flags.target, command: await readCommand(flags) }, cfg, progress)
   } else if (command === 'bg-read') {
     result = await callGateway('/bg-read', {
       job_id: flags['job-id'],
       ...(flags['wait-ms'] ? { wait_ms: Number(flags['wait-ms']) } : {}),
-    }, cfg)
+    }, cfg, progress)
   } else if (command === 'bg-stop') {
-    result = await callGateway('/bg-stop', { job_id: flags['job-id'] }, cfg)
+    result = await callGateway('/bg-stop', { job_id: flags['job-id'] }, cfg, progress)
   } else if (command === 'interactive') {
     const exchanges = JSON.parse(await readFile(flags['exchanges-file'], 'utf8'))
-    result = await callGateway('/interactive', { target: flags.target, exchanges }, cfg)
+    result = await callGateway('/interactive', { target: flags.target, exchanges }, cfg, progress)
   } else if (command === 'http') {
     const jsonPayload = flags['json-file']
       ? JSON.parse(await readFile(flags['json-file'], 'utf8'))
@@ -288,7 +295,7 @@ async function main() {
       ...(jsonPayload !== undefined ? { json: jsonPayload } : {}),
       ...(flags.body !== undefined ? { body: flags.body } : {}),
       ...(flags['timeout-ms'] ? { timeout_ms: Number(flags['timeout-ms']) } : {}),
-    }, cfg)
+    }, cfg, progress)
   } else if (command === 'register-cleanup') {
     if (flags['items-file'] || flags.items) {
       const rawItems = flags['items-file']

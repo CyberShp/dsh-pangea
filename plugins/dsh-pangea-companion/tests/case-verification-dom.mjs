@@ -155,6 +155,13 @@ globalThis.fetch = async (path, options = {}) => {
     return response({ semantic_preparation:enablePreparation, semantic_mode: enablePreparation ? 'enabled' : 'not_granted',
       case_hash: caseHash, locks, providers, task: current, history, transcript })
   }
+  if (searchParams.get('view') === 'output') {
+    const id = searchParams.get('verify_id')
+    const command_id = searchParams.get('command_id')
+    const receipt = transcript.find(r => r.command_id === command_id)
+    return response({ id, run_id: scope.run_id, command_id, command:receipt.command || '', stdout:receipt.stdout,
+      stderr:'', body:'', more:{} })
+  }
   if (searchParams.get('verify_id')) {
     const task = [current, ...history].find(t => t.id === searchParams.get('verify_id'))
     return response({ task, transcript })
@@ -192,12 +199,33 @@ try {
   primary('停止并清理')
   assert.match(panel().textContent, /第 1 步.*等待列表加载.*打开列表/)
   assert.equal(fold('命令回放').expanded, false)
+  const liveCommands = panel().querySelector('[aria-label="实时命令与回显"]')
+  assert.ok(visible(liveCommands))
+  assert.match(liveCommands.textContent, /raw-record/)
+  assert.match(liveCommands.textContent, /sample data/)
   await toggle('操作详情', true)
   const playback = await toggle('命令回放', true)
   assert.equal(fold('操作详情').expanded, false)
   assert.match(playback.textContent, /cl-1|raw-record/)
   await toggle('命令回放', false)
-  current = { ...current, cancelling: true, execution_stage: 'cleanup' }
+  const saved = current
+  current = { ...current, status:'failed', error:'执行器退出', diagnostic: {
+    position:'最后一条业务回执之后', worker_count:1, preflight_count:0, cleanup_count:1,
+    result_file:'missing', report_file:'verification-report.json', last_command_id:'cl-1' },
+    study_summary: { summary:'保留的学习结果' } }
+  await render()
+  assert.equal(panel().querySelector('[aria-label="实时命令与回显"]'), null)
+  assert.match(panel().querySelector('.vwp-root').textContent, /保留的学习结果/)
+  assert.match(panel().querySelector('.cv-diag').textContent, /未写入 result.json/)
+  const postCount = posts.length
+  await act(async () => button('查看最后业务回执 · cl-1').click())
+  assert.match(fold('命令回放').content.textContent, /sample data/)
+  await act(async () => button('下一条').click())
+  assert.match(fold('命令回放').content.textContent, /state recovered/)
+  await act(async () => button('上一条').click())
+  assert.match(fold('命令回放').content.textContent, /sample data/)
+  assert.equal(posts.length, postCount, 'playback cannot execute commands')
+  current = { ...saved, cancelling: true, execution_stage: 'cleanup' }
   await render()
   assert.ok(button('正在停止并清理…').disabled)
   assert.equal(button('停止并清理'), undefined)
@@ -571,6 +599,13 @@ try {
   assert.match(summary.textContent, /环境恢复未确认/)
   assert.match(summary.textContent, /检查路径 · 路径 A 未恢复流量/)
   assert.equal(fold('核验依据').expanded, false)
+  const batchRun = current
+  current = { ...done, id:'later-single', targets:[target] }
+  history = [current, batchRun]
+  await render({ cases: [first, second] })
+  assert.match(panel().querySelector('.cv-summary').textContent, /检查路径 · 路径 A 未恢复流量/)
+  current = batchRun
+  history = []
   current.case_results = [result]
   await render({ cases: [first, second] })
   assert.match(alerts(), /1 条用例未取得结果/)

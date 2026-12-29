@@ -1,6 +1,7 @@
 import { deskIcon } from './verification-workspace-ui.js'
 import { Elapsed } from './verification-motion.js'
-import { VerificationOutput } from './verification-output.js'
+import { VerificationWorkPlan } from './verification-work-plan.js'
+import { VerificationOutput, outputStyle } from './verification-output.js'
 
 // A saved pair identifies management endpoints. Only topology data can tell
 // us the physical route, NICs, speed or link state.
@@ -41,30 +42,177 @@ export function caseProgress(React, task, model, message) {
     model.step && h('progress', { 'aria-label': '当前用例步骤', value: model.step[0], max: model.step[1] }))
 }
 
+const join = (...values) => values.filter(Boolean).join(' · ')
+const at = instant => Number.isFinite(Date.parse(instant)) ? new Date(instant).toLocaleTimeString('zh-CN', { hour12: false }) : ''
+const stamp = (task, offset) => Number.isFinite(offset) && Date.parse(task.created_at) > 0
+  ? new Date(Date.parse(task.created_at) + offset).toISOString() : ''
+const stageLabel = { preflight: '预检', worker: '业务', cleanup: '清理', post_check: '复查' }
+const roles = { host: '主机', array: '阵列' }
+const clockLabels = { preflight_done:'预检结束', learning_start:'开始学习', learning_end:'学习会话结束',
+  worker_start:'启动执行器', session_ready:'会话就绪', prompt_sent:'请求已发出', first_event:'收到首次响应',
+  first_tool:'首次调用工具', first_request:'首条业务请求', first_receipt:'首条业务回执',
+  last_event:'最后一次执行器响应', worker_end:'执行器结束', cleanup_end:'清理结束', finished:'核验结束' }
+
+function CaseReport({ React, task, scope, jump }) {
+  const h = React.createElement
+  const [message, setMessage] = React.useState('')
+  const diag = task.diagnostic
+  if (!diag) return null
+  const offsets = Object.entries(diag.offsets_ms || {}).filter(([name, ms]) => clockLabels[name] && Number.isFinite(ms))
+    .sort((a,b) => a[1]-b[1])
+  async function download() {
+    setMessage('正在读取…')
+    try {
+      const q = new URLSearchParams({ view: 'case-report', verify_id: task.id })
+      const response = await fetch('/api/pangea-companion/live-verification?' + scope + q, { cache: 'no-store' })
+      if (!response.ok) throw new Error()
+      const { report } = await response.json()
+      if (report?.verify_id !== task.id || (report.run_id || '') !== (task.run_id || '')) throw new Error()
+      const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = 'verification-report-' + task.id + '.json'
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 30000)
+      setMessage('')
+    } catch { setMessage('报告读取失败，请重试') }
+  }
+  const id = diag.last_error_id || diag.last_command_id
+  return h('section', { className: 'cv-diag', 'aria-label': '核验过程报告' },
+    h('div', { className: 'cv-row' },
+      h('strong', null, diag.position),
+      h('button', { type: 'button', className:'pangea-lv-link', disabled: message === '正在读取…', onClick: download }, '导出过程报告')),
+    h('div', null, join('预检 ' + diag.preflight_count + ' 条', '业务回执 ' + diag.worker_count + ' 条',
+      '清理及复查 ' + diag.cleanup_count + ' 条', diag.result_file === 'missing' && '执行器未写入 result.json',
+      !diag.report_file && '报告文件保存失败')),
+    diag.reason && h('div', { className: 'cv-reason' }, diag.reason),
+    id && jump && h('button', { type: 'button', className: 'pangea-lv-link', onClick: () => jump(id) },
+      join(diag.last_error_id ? '查看异常回执' : '查看最后业务回执', id)),
+    message && h('span', {role:'status'}, message),
+    offsets.length > 0 && h('details', null, h('summary', null, '阶段记录'),
+      offsets.map(([name, ms]) => h('div', { key:name }, join(at(stamp(task, ms)), clockLabels[name])))))
+}
+
+function CommandTail({ React, task, scope, rows, jump }) {
+  const h = React.createElement
+  const [frozen, setFrozen] = React.useState(null)
+  const commands = rows.filter(row => row.command_id || row.stream_id)
+  const worker = commands.filter(row => row.phase === 'worker')
+  const pending = commands.filter(row => row.stream_id)
+  // Retired stream tokens cannot be replayed. Resume following on the handoff
+  // to a durable receipt rather than leaving a stale pending command on screen.
+  const expired = frozen?.some(row => row.stream_id && !pending.some(r => r.stream_id === row.stream_id))
+  React.useEffect(() => { if (expired) setFrozen(null) }, [expired])
+  const feed = frozen && !expired ? frozen : commands.slice(-5).reverse()
+  const waiting = task.activity?.find(r => !r.command_id && !r.stream_id && r.state === 'running')
+  const last = stamp(task, task.execution_metrics?.offsets_ms?.last_event)
+  const box = React.useRef(null)
+  const newest = feed[0]?.command_id || feed[0]?.stream_id
+  React.useLayoutEffect(() => { if (box.current && !frozen) box.current.scrollTop = 0 }, [newest, frozen])
+  return h('section', { className:'cv-tail', 'aria-label': '实时命令与回显' },
+    h('div', { className:'cv-row' }, h('strong', null, '命令与回显'),
+      h('span', null, join('业务 ' + worker.filter(r => r.command_id).length + ' 条回执', pending.length && pending.length + ' 条执行中')),
+      feed.length > 0 && h('button', {type:'button', onClick:()=>setFrozen(frozen ? null : feed)}, frozen ? '回到最新' : '暂停跟随')),
+    waiting && h('div', { className:'cv-wait' }, waiting.message,
+      waiting.at && h(Elapsed, { React, key:waiting.at, at:waiting.at })),
+    last && !pending.length && h('div', { className:'cv-wait' }, '最后一次执行器响应 ' + at(last),
+      !worker.length && task.execution_metrics?.offsets_ms?.first_request == null && ' · 尚无业务请求'),
+    !feed.length && !waiting && h('span', null, '尚无命令回执'),
+    h('div', { className:'cv-tail-scroll', ref:box, onScroll:e => {
+      if (!frozen && e.currentTarget.scrollTop > 10) setFrozen(feed)
+    } }, feed.map(row => {
+      const id = row.command_id || row.stream_id
+      return h('article', { key:id, 'data-state':row.state },
+        h('div', { className:'cv-row' }, h('span', null, join(at(row.at), stageLabel[row.phase], roles[row.target] || row.target,
+          row.case_key, row.step && '第 ' + row.step + ' 步', row.kind)),
+          row.command_id ? h('button', {type:'button', onClick:()=>jump(id)}, join(id, row.note)) :
+            h('span', null, '等待回执 ', row.at && h(Elapsed, {React,at:row.at}))),
+        h(VerificationOutput, { React, row, task, scope, active:true, onInspect:() => setFrozen(feed) }))
+    })))
+}
+
+function visibleRow(entry) {
+  const failed = entry.blocked || entry.error || entry.timed_out || entry.success === false || Number(entry.exit_code) > 0 || entry.status_code >= 400
+  const note = entry.blocked ? '已拦截' : entry.timed_out ? '超时' : entry.exit_code != null ? 'exit ' + entry.exit_code : failed ? '异常' : ''
+  return { command_id:entry.command_id, session_id:entry.session_id, at:entry.at, target:entry.target, phase:entry.phase, step:entry.step,
+    case_key:entry.case_key, kind:entry.kind, note, context:roles[entry.target] || entry.target, message:entry.kind, state:failed?'failed':'done' }
+}
+
+export function CaseJournal({ React, task, transcript, scope, selectedKeys, onReceipt, historical=false }) {
+  const h = React.createElement
+  const rows = React.useMemo(() => [
+    ...(transcript || []).filter(r => r.command_id && (!r.session_id || r.session_id === task.id)).map(visibleRow),
+    ...(task.activity || []).filter(r => r.stream_id).map(r => ({ ...r, phase:r.phase === 'running' ? 'worker' : r.phase })),
+  ], [task, transcript])
+  const running = !historical && ['preflight','running'].includes(task.status)
+  return h(React.Fragment, null,
+    h(VerificationWorkPlan, { React, task, rows, selectedKeys, scope, onReceipt }),
+    running && h(CommandTail, { React, task, scope, rows, jump:onReceipt }),
+    !running && h(CaseReport, { React, task, scope, jump:onReceipt }))
+}
+
 // Opening the replay reads saved receipts only. Never dispatch a command.
-export function CasePlayback({ React, task, transcript, scope, pageSize, renderReceipt }) {
+export function CasePlayback({ React, task, transcript, scope, pageSize, renderReceipt, focus }) {
   const h = React.createElement
   const [limit, setLimit] = React.useState(pageSize)
-  const [expanded, setExpanded] = React.useState(null)
+  const [expanded, setExpanded] = React.useState(focus?.id || null)
+  const [playing, play] = React.useState(false)
+  const list = React.useRef(null)
   const rows = (transcript || []).filter(row => row.command_id && (!row.session_id || row.session_id === task.id))
-  if (!rows.length) return h('div', { role: 'status' }, '暂无命令回执')
-  return h('div', { className: 'cv-replay' },
+  const pos = rows.findIndex(row => row.command_id === expanded)
+  const go = index => {
+    if (!rows[index]) return
+    setLimit(n => Math.max(n, rows.length - index))
+    setExpanded(rows[index].command_id)
+  }
+  React.useLayoutEffect(() => {
+    if (!expanded || pos < 0) return
+    if (rows.length - pos > limit) { setLimit(rows.length - pos); return }
+    const node = list.current?.querySelector('[aria-expanded=true]')
+    if (node) list.current.scrollTop += node.getBoundingClientRect().top - list.current.getBoundingClientRect().top
+  }, [expanded,limit,pos])
+  React.useEffect(() => {
+    if (!playing) return
+    if (pos >= rows.length - 1) { play(false); return }
+    const timer = setTimeout(() => go(pos + 1), 2500)
+    return () => clearTimeout(timer)
+  }, [playing,pos,rows.length])
+  if (!rows.length) return h('div', { role:'status' }, task.diagnostic?.position || '暂无命令回执')
+  return h(React.Fragment, null,
+    h('div',{className:'cv-row'},
+      h('span',null,(pos+1)+' / '+rows.length+' 条回执'),
+      h('div',{className:'cv-actions'},
+        h('button',{type:'button',disabled:pos<=0,onClick:()=>{play(false);go(pos-1)}},'上一条'),
+        h('button',{type:'button',onClick:()=>{if(!playing&&(pos<0||pos===rows.length-1))go(0);play(!playing)}},playing?'暂停':'播放'),
+        h('button',{type:'button',disabled:pos>=rows.length-1,onClick:()=>{play(false);go(pos+1)}},'下一条'))),
+    h('div', { className: 'cv-replay', ref:list },
     rows.slice(-limit).reverse().map(row => {
       const id = row.command_id
-      const failed = row.blocked || row.error || row.timed_out || row.success === false || Number(row.exit_code) > 0
-      const status = row.blocked ? '已拦截' : row.timed_out ? '超时' : row.exit_code != null ? 'exit ' + row.exit_code : failed ? '异常' : ''
+      const { state, note: status } = visibleRow(row)
+      const failed = state === 'failed'
       const target = { host: '主机', array: '阵列' }[row.target] || row.target
       return h('div', { key: id },
-        h('button', { type: 'button', 'aria-expanded': expanded === id, onClick: () => setExpanded(expanded === id ? null : id) },
-          deskIcon(h, 'next', 14), [id, target, row.kind, status].filter(Boolean).join(' · ')),
-        expanded === id && (row.full_output
+        h('button', { type: 'button', 'aria-expanded': expanded === id, onClick: () => { play(false);setExpanded(expanded === id ? null : id) } },
+          deskIcon(h, 'next', 14), [id, at(row.at), stageLabel[row.phase], target, row.case_key, row.step && '第 ' + row.step + ' 步', row.kind, status].filter(Boolean).join(' · ')),
+        expanded === id && (row.full_output || row.seq || task.diagnostic || row.metadata_only
           ? h(VerificationOutput, { React, row: { command_id: id, state: failed ? 'failed' : 'done' }, task, scope })
           : renderReceipt(h, row)))
     }),
-    rows.length > limit && h('button', { type: 'button', onClick: () => setLimit(n => n + pageSize) }, '加载更早的回执'))
+    rows.length > limit && h('button', { type: 'button', onClick: () => setLimit(n => n + pageSize) }, '加载更早的回执')))
 }
 
 export const casePanelCss = `
+${outputStyle.replaceAll('.ed-shell .ed-main', '.cv-panel .cv-tail')}
+.cv-panel .cv-tail { color:#d8e4f6; background:#112139; font-size:13px; padding:10px 14px; border-radius:10px; margin-block:10px; min-width:0 }
+.cv-panel .cv-tail .cv-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:5px 10px; background:none; color:inherit; overflow-wrap:anywhere }
+.cv-panel .cv-tail button { color:#abd2ff; background:transparent; border:0; font:inherit; cursor:pointer; padding:4px }
+.cv-panel .cv-tail article { border-top:1px solid #384963; padding:7px 0; font-size:12px; color:#a6bad6 }
+.cv-panel .cv-tail article[data-state=failed]>.cv-row button { color:#ffb5b2 }
+.cv-panel .cv-tail-scroll { max-height:300px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin }
+.cv-panel .cv-tail .cv-wait { display:flex; align-items:center; gap:10px; color:#b7c9e6; font-size:12px; padding:3px 0 }
+.cv-panel .cv-diag { display:grid; gap:6px; font-size:13px; padding:12px 14px; margin-block:10px; background:var(--cv-pale); border-radius:10px }
+.cv-panel .cv-diag button { justify-self:start }
+
 .pangea-lv.cv-panel {
   --cv-accent:#1264db; --cv-ink:#202c3d; --cv-sub:#56687e; --cv-border:#cbd5e1; --cv-pale:#f5f8fc;
   container:case-verify / inline-size; min-width:0; margin:14px 0; padding:18px 20px; line-height:1.55;

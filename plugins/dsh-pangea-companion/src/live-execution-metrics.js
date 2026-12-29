@@ -13,6 +13,14 @@ function readsInput(update) {
     .some(value => typeof value === 'string' && inputFile.test(value))
 }
 
+// Only normalized ACP categories are public. Tool IDs are kept in memory
+// solely to match partial updates. Neither titles nor inputs are persisted.
+const categories = new Map([
+  ['read', '读取资料'], ['search', '检索资料'], ['edit', '编辑文件'], ['execute', '执行工具'],
+  ['fetch', '获取资料'], ['move', '移动文件'], ['delete', '删除文件'],
+])
+const statuses = new Map([['pending', '排队中'], ['in_progress', '进行中'], ['failed', '失败'], ['completed', '完成']])
+
 export function executionClock(startedAt, now = Date.now) {
   const start = Date.parse(startedAt)
   const offsets = {}
@@ -21,6 +29,7 @@ export function executionClock(startedAt, now = Date.now) {
     if (Number.isFinite(stamp) && offsets.finished == null) offsets[key] ??= Math.max(0, stamp - start)
   }
   const pending = new Map()
+  const tools = new Map()
   let readId
   function event({ type, replay, update, error }) {
     if (replay || offsets.worker_end != null || offsets.finished != null) return
@@ -35,11 +44,19 @@ export function executionClock(startedAt, now = Date.now) {
     if (type === 'process_exit' && !error) mark('process_exit')
     if (type !== 'session_update' || offsets.prompt_sent == null || !update) return
     mark('first_event')
+    offsets.last_event = Math.max(0, now() - start)
     if (!['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) return
     mark('first_tool')
     const id = update.toolCallId
-    if (!id || offsets.input_read_end != null) return
     const done = ['completed', 'failed'].includes(update.status)
+    const kind = categories.has(update.kind) ? update.kind : tools.get(id) || 'other'
+    if (update.sessionUpdate === 'tool_call') metrics.tool_count = (metrics.tool_count || 0) + 1
+    metrics.last_tool = { kind, status: statuses.has(update.status) ? update.status : 'unknown' }
+    if (id && !done) {
+      tools.set(id, kind)
+      if (tools.size > 128) tools.delete(tools.keys().next().value)
+    } else tools.delete(id)
+    if (!id || offsets.input_read_end != null) return
     // Some ACP clients send the filename only in a later partial update.
     if (!readId) {
       if (update.sessionUpdate === 'tool_call') pending.set(id, { at: now(), kind: update.kind })
@@ -82,7 +99,14 @@ export function executionWait(metrics) {
     message = '正在读取输入资料'
   } else if (o.prompt_sent != null) {
     offset = o.prompt_sent
-    message = o.first_event == null ? '提示已发出，等待执行器响应' : '已收到执行器响应，等待首条业务请求'
+    message = o.first_event == null ? '提示已发出，等待执行器响应' : '执行器已响应，尚未发出设备业务请求'
   }
-  return { at: new Date(Date.parse(metrics.started_at) + offset).toISOString(), phase: 'running', state: 'running', message }
+  if (metrics.last_tool) {
+    const { kind, status } = metrics.last_tool
+    const count = metrics.tool_count ? '已调用工具 ' + metrics.tool_count + ' 次，' : ''
+    message += ' · ' + count + '最近一次' + (categories.get(kind) || '工具调用') + (statuses.get(status) || '已上报')
+  }
+  const stamp = delta => new Date(Date.parse(metrics.started_at) + delta).toISOString()
+  return { at: stamp(offset), phase: 'running', state: 'running', message,
+    ...(Number.isFinite(o.last_event) ? { last_response_at: stamp(o.last_event) } : {}) }
 }

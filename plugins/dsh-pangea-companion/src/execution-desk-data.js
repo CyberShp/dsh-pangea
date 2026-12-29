@@ -206,3 +206,19 @@ export function useDeskReceipts(React, options) {
     interval: running ? receiptDelay : once, error: '命令回执同步中断' })
   return { scope, foreground, rows: feed?.data?.rows || empty, scene: feed?.data?.scene, loading: enabled && !feed, error: feed?.error, refresh }
 }
+
+// Only the case open on the live desk needs learning material. Keep source
+// excerpts out of the task list and the multi-task activity stream.
+export function useDeskPlan(React, { task, scope, enabled, running }) {
+  const id = task?.id
+  const run = task?.run_id ?? ''
+  const url = task?.mode === 'case' && id
+    ? endpoints.live + '?' + scope + new URLSearchParams({ view: 'case-plan', verify_id: id }) : ''
+  const select = React.useCallback(payload => {
+    if (payload.task?.mode !== 'case' || payload.task.id !== id || (payload.task.run_id ?? '') !== run ||
+      !Array.isArray(payload.receipts)) throw new Error()
+    return { task: payload.task, rows: payload.receipts }
+  }, [id, run])
+  return useFeed(React, { url, enabled: Boolean(enabled && url), revision: running,
+    identity: JSON.stringify([url, run]), select, interval: running ? receiptDelay : once, error: '学习记录同步中断' })
+}

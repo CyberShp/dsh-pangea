@@ -1,4 +1,5 @@
 import { constants } from 'node:fs'
+import { StringDecoder } from 'node:string_decoder'
 import { lstat, open, realpath } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -199,6 +200,59 @@ function shortText(field, text, redacted, clipped = false) {
   return { text: value, redacted, more: clipped || value !== text }
 }
 
+// Only the scoped detail API can read this bounded, in-memory tail. Keep
+// masking state across packets AND across the rolling window; an omitted
+// password label or private-key header must still hide subsequent data.
+function liveTail() {
+  const decoder = new StringDecoder('utf8')
+  let previous = '', pending = '', key = false, next = false, overflow = false, hidden = false
+  const conceal = line => overflow || key || next || sensitive.test(line) || beginKey.test(line) || endKey.test(line)
+  return {
+    append(chunk) {
+      const text = typeof chunk === 'string' ? chunk : decoder.write(chunk)
+      const lines = (pending + text).split('\n')
+      pending = lines.pop()
+      let completed = ''
+      for (const line of lines) {
+        const mask = conceal(line)
+        completed += (mask ? '***' : line) + '\n'
+        hidden ||= mask
+        if (beginKey.test(line)) key = true
+        if (endKey.test(line)) key = false
+        next = pendingSecret.test(line)
+        overflow = false
+      }
+      if (completed) previous = (previous + completed).slice(-peekBytes)
+      if (pending.length > peekBytes) {
+        if (beginKey.test(pending)) key = true
+        pending = pending.slice(-256)
+        overflow = true
+      }
+    },
+    read(field) {
+      const mask = pending && conceal(pending)
+      return shortText(field, previous + (mask ? '***' : pending), Boolean(hidden || mask))
+    },
+  }
+}
+
+export function livePreview(command) {
+  const cmd = preview('command', Buffer.from(command || ''))
+  const tails = { stdout: liveTail(), stderr: liveTail(), body: liveTail() }
+  return {
+    append: (field, chunk) => { if (Object.hasOwn(tails, field)) tails[field].append(chunk) },
+    read() {
+      const result = { command: cmd.text, redacted: cmd.redacted, streaming: true, more: {} }
+      for (const [name, tail] of Object.entries(tails)) {
+        const value = tail.read(name)
+        result[name] = value.text
+        result.redacted ||= value.redacted
+      }
+      return result
+    },
+  }
+}
+
 async function readField(dir, row, field, offset) {
   const archive = field !== 'command' && row.full_output?.[field]
   const raw = typeof row[field] === 'string' ? row[field] : ''
@@ -249,7 +303,7 @@ async function readField(dir, row, field, offset) {
   return { ...page(data.subarray(offset), offset, data.length, scan.spans), partial }
 }
 
-export async function readVerificationOutput(dataRoot, query) {
+export async function readVerificationOutput(dataRoot, query, service) {
   const id = query.get('verify_id'), key = query.get('command_id')
   const field = query.get('field'), offset = query.get('offset') ?? '0'
   if (!/^[\w-][\w.-]{0,127}$/.test(id || '') || !/^[\w-][\w.-]{0,39}$/.test(key || '') ||
@@ -260,8 +314,15 @@ export async function readVerificationOutput(dataRoot, query) {
     const dir = path.join(await realpath(dataRoot), '.pangea', 'live-verification', id)
     const record = await identity(dir)
     if (record.id !== id || (query.has('run_id') && query.get('run_id') !== (record.run_id ?? ''))) throw error(409, '核验任务不匹配')
-    const row = await receipt(dir, id, key)
     const reply = { status: 'ok', id, run_id: record.run_id, command_id: key, partial: false, redacted: false }
+    // A stream token is never inserted into the immutable transcript index.
+    if (/^live-[0-9a-f]{32}$/.test(key)) {
+      if (field) throw error(400, '运行中仅提供实时预览')
+      const value = service?.readLivePreview?.(dataRoot, id, key)
+      if (!value) throw error(404, '实时预览已结束')
+      return { ...reply, ...value }
+    }
+    const row = await receipt(dir, id, key)
     if (!field) reply.more = {}
     for (const name of field ? [field] : fields) {
       const value = await readField(dir, row, name, field ? Number(offset) : null)
@@ -280,4 +341,26 @@ export async function readVerificationOutput(dataRoot, query) {
     if (reason.code === 'ENOENT') throw error(404, '未找到核验回执')
     throw error(500, '无法读取核验回执，请检查任务文件和读取权限')
   }
+}
+
+// Apply the same multiline masking before including snippets in a case report.
+export function maskedCaseText(text, limit = 1024) {
+  if (typeof text !== 'string' || !text) return ''
+  const data = Buffer.from(text)
+  const scan = scanner(true)
+  scan.push(data, true)
+  const safe = filtered(data, 0, scan.spans)
+  return safe.length > limit ? safe.slice(0, limit) + '…' : safe
+}
+
+// A report remains available if the transcript has since been rotated.
+export async function savedCaseReport(dataRoot, task) {
+  const dir = path.join(await realpath(dataRoot), '.pangea', 'live-verification', task.id)
+  const report = await withFile(path.join(dir, 'verification-report.json'), async handle =>
+    JSON.parse(await handle.readFile('utf8')))
+  if (report?.kind !== 'case-verification-report' || report.verify_id !== task.id ||
+      report.run_id !== task.run_id || report.diagnostic?.saved_at !== task.diagnostic?.saved_at) {
+    throw error(409, '过程报告与当前任务不一致')
+  }
+  return report
 }

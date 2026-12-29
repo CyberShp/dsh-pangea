@@ -167,17 +167,60 @@ function Receipt({ React, source, row, active, onInspect }) {
       !fields.some(field => field !== 'command') && !preview.partial && !row.error && h('div', null, '无回显')))
 }
 
+// A live handle never authorizes full-page reads or copying a partial
+// transcript as if the device had finished. Replace it with the receipt on
+// settlement. Poll only while this task is active, with one request at a time.
+function Stream({ React, source, row, active }) {
+  const h = React.createElement
+  const [preview, setPreview] = React.useState(null)
+  const [message, setMessage] = React.useState('')
+  React.useEffect(() => {
+    if (!active) return
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer
+    async function read() {
+      try {
+        const data = await readReceipt(source, signal)
+        if (signal.aborted) return
+        setPreview(data)
+        setMessage('')
+      } catch (error) {
+        if (signal.aborted) return
+        if (error.status === 404) return setMessage('正在同步最终回执…')
+        if (error.status === 403 || error.status === 409) return setMessage('本条实时回显不可用')
+        setMessage('回显同步中断，正在重试…')
+      }
+      timer = setTimeout(read, 700)
+    }
+    void read()
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [active, source.url])
+
+  const fields = Object.keys(labels).filter(key => preview?.[key])
+  const waiting = !fields.some(key => key !== 'command')
+  return h('div', { className: 'vo-result' },
+    !preview?.command && row.subject && h('code', null, row.subject),
+    h('div', { className: 'vo-tools' },
+      h('span', null, !active ? '回显加载已暂停' : message || (waiting ? '等待设备输出…' : '实时回显 · 等待最终回执')),
+      preview?.redacted && h('span', null, '敏感内容已隐藏')),
+    fields.map(key => h('div', { key, className: 'vo-field', 'data-field': key },
+      h('div', { className: 'vo-tools' }, labels[key]),
+      h('pre', { 'aria-label': labels[key] }, preview[key]))))
+}
+
 export function VerificationOutput({ React, row, task, scope = '', active = true, onInspect }) {
-  const command = row.command_id
+  const streaming = row.state === 'running'
+  const command = streaming ? row.stream_id : row.command_id
   const id = task?.id
-  if (!command || !id || row.state === 'running') return null
+  if (!command || !id) return null
   const run = task.run_id ?? ''
   const url = '/api/pangea-companion/live-verification?' + scope + new URLSearchParams({
     view: 'output', verify_id: id, command_id: command, run_id: run,
   })
   // Reusing a list slot for another task must clear previously expanded text
   // synchronously, including between runs with the same receipt numbers.
-  return React.createElement(Receipt, {
+  return React.createElement(streaming ? Stream : Receipt, {
     key: url, React, source: { url, id, run, command }, row, active, onInspect,
   })
 }

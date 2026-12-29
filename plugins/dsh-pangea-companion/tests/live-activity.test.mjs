@@ -92,13 +92,17 @@ for (const gateway of ['legacy', 'unified CLI', 'unified MCP', 'unified without 
         if (!seen.includes(phase)) assert.fail('did not reach ' + phase + ': ' + (await service.get(dataRoot, id)).task.error)
       })])
       const { task } = await service.get(dataRoot, id)
-      if (noHint && phase === 'running') {
+      if (noHint && phase === 'running' && ![...service.active.values()][0].activity.native) {
         assert.deepEqual(task.activity, [])
         gate.release.resolve()
         continue
       }
       assert.equal(task.activity.length, 1)
       const [item] = task.activity
+      if ([...service.active.values()][0].activity.native) {
+        assert.match(item.stream_id, /^live-[a-f0-9]{32}$/)
+        assert.ok(service.readLivePreview(dataRoot, id, item.stream_id).command)
+      }
       assert.equal(item.phase, phase)
       assert.equal(item.target, 'host')
       assert.equal(item.state, 'running')
@@ -109,7 +113,7 @@ for (const gateway of ['legacy', 'unified CLI', 'unified MCP', 'unified without 
       assert.ok((await service.listSummaries(dataRoot)).every(row => !('activity' in row)))
       assert.equal('activity' in JSON.parse(await readFile(path.join(dir, 'record.json'))), false)
       const files = (await readdir(path.join(dir, 'scratch'))).filter(file => file.startsWith('.activity.'))
-      assert.equal(files.length, unified && phase === 'running' ? 1 : 0)
+      assert.equal(files.length, unified && !noHint && phase === 'running' ? 1 : 0)
       assert.doesNotMatch(files.join(''), /PRIVATE/)
       if (phase === 'running') {
         assert.equal(item.message, '检查多路径状态')
@@ -214,7 +218,7 @@ for (const unified of [false, true]) {
       assert.doesNotMatch(JSON.stringify(groups), /PRIVATE|fixture|192\.0\.2/)
       if (key === 'both') {
         assert.deepEqual(active.map(row => row.target).sort(), ['array', 'host'])
-      } else if (key === 'restoreArray' && unified) {
+      } else if (key === 'restoreArray' && unified && !active[0].stream_id) {
         assert.equal(active[0].target, undefined, 'the gateway has not yet distinguished the two pending devices')
       } else if (key === 'restoreHost') {
         assert.equal(active[0].target, 'host')

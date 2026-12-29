@@ -3617,6 +3617,7 @@ window.__ModuleLoader__.load({
 
     function addReceipts(task, entries, add) {
       const steps = receiptSteps(task)
+      const targets = new Map(list(task.work_targets ?? task.targets).map(t => [t.target_key, t]))
       const actions = list(task.activity)
       // An appliance can report a stopped process even though SSH exited 0.
       // Trust the service's assessment of this exact receipt, never parse stdout here.
@@ -3635,6 +3636,16 @@ window.__ModuleLoader__.load({
         if (!Number.isInteger(stage) || !(entry.command_id || entry.command || Object.hasOwn(kinds, entry.kind))) continue
         const action = byId.get(entry.command_id)
         const item = { ...receipt(entry), ...receiptLocation(task, entry) }
+        // A command can fail before the worker writes a verdict. Retain its
+        // declared step in replay without claiming a successful observation.
+        const step = entry.step
+        const input = targets.get(entry.case_key)?.steps?.[step - 1]
+        if (entry.phase === 'worker' && Number.isSafeInteger(step) && step > 0 && input != null) {
+          item.case_key = entry.case_key
+          item.step = step
+          if (!steps.has(item.command_id)) item.case_step = { index: step,
+            action: brief(typeof input === 'string' ? input : input.action, 120), expected: brief(input.expected, 160), observed: '' }
+        }
         if (steps.get(item.command_id)) item.case_step = steps.get(item.command_id)
         const checks = task.cleanup?.network_check?.command_ids
         if (stage === 3 && Array.isArray(checks) && checks.includes(item.command_id)) item.message = '复查组网端口'
@@ -3792,8 +3803,13 @@ window.__ModuleLoader__.load({
         ...(source ? { file: true } : {}), ...(preview ? { preview } : {}),
         ...(kind === 'live' && index === 0 && item.checks ? { checks: brief(item.checks) } : {}),
         ...(kind === 'live' && ['host', 'array'].includes(item.target) ? { target: item.target } : {}),
+        ...(kind === 'live' && state === 'running' && /^live-[0-9a-f]{32}$/.test(item.stream_id) ? { stream_id: item.stream_id } : {}),
+        ...(kind === 'live' && item.case_key && brief(item.case_key) === item.case_key && Number.isSafeInteger(item.step) && item.step > 0
+          ? { case_key: item.case_key, step: item.step } : {}),
         ...(kind === 'live' && item.command_id && /^[\w.-]{1,40}$/.test(item.command_id) && !sensitive.test(item.command_id) ? { command_id: item.command_id } : {}),
         ...(kind === 'live' && Number.isFinite(item.duration_ms) && item.duration_ms >= 0 ? { duration_ms: item.duration_ms } : {}),
+        ...(kind === 'live' && state === 'running' && typeof item.last_response_at === 'string' && Number.isFinite(Date.parse(item.last_response_at))
+          ? { last_response_at: new Date(item.last_response_at).toISOString() } : {}),
         ...(kind === 'live' && state === 'running' && Number.isFinite(timestamp) ? { started_at: new Date(timestamp).toISOString() } : {}),
         ...(kind === 'live' && ['target', 'control'].includes(item.query_path) ? { query_path: item.query_path } : {}),
         ...(kind === 'live' && /^[A-D]$/.test(item.controller) ? { controller: item.controller } : {}),
@@ -5218,7 +5234,23 @@ window.__ModuleLoader__.load({
       return { scope, foreground, rows: feed?.data?.rows || empty, scene: feed?.data?.scene, loading: enabled && !feed, error: feed?.error, refresh }
     }
 
-    return { useDeskData, useDeskReceipts }
+    // Only the case open on the live desk needs learning material. Keep source
+    // excerpts out of the task list and the multi-task activity stream.
+    function useDeskPlan(React, { task, scope, enabled, running }) {
+      const id = task?.id
+      const run = task?.run_id ?? ''
+      const url = task?.mode === 'case' && id
+        ? endpoints.live + '?' + scope + new URLSearchParams({ view: 'case-plan', verify_id: id }) : ''
+      const select = React.useCallback(payload => {
+        if (payload.task?.mode !== 'case' || payload.task.id !== id || (payload.task.run_id ?? '') !== run ||
+          !Array.isArray(payload.receipts)) throw new Error()
+        return { task: payload.task, rows: payload.receipts }
+      }, [id, run])
+      return useFeed(React, { url, enabled: Boolean(enabled && url), revision: running,
+        identity: JSON.stringify([url, run]), select, interval: running ? receiptDelay : once, error: '学习记录同步中断' })
+    }
+
+    return { useDeskData, useDeskReceipts, useDeskPlan }
     })()
 
     const __knowledgeNavigation = (() => {
@@ -14175,17 +14207,60 @@ window.__ModuleLoader__.load({
           !fields.some(field => field !== 'command') && !preview.partial && !row.error && h('div', null, '无回显')))
     }
 
+    // A live handle never authorizes full-page reads or copying a partial
+    // transcript as if the device had finished. Replace it with the receipt on
+    // settlement. Poll only while this task is active, with one request at a time.
+    function Stream({ React, source, row, active }) {
+      const h = React.createElement
+      const [preview, setPreview] = React.useState(null)
+      const [message, setMessage] = React.useState('')
+      React.useEffect(() => {
+        if (!active) return
+        const controller = new AbortController()
+        const { signal } = controller
+        let timer
+        async function read() {
+          try {
+            const data = await readReceipt(source, signal)
+            if (signal.aborted) return
+            setPreview(data)
+            setMessage('')
+          } catch (error) {
+            if (signal.aborted) return
+            if (error.status === 404) return setMessage('正在同步最终回执…')
+            if (error.status === 403 || error.status === 409) return setMessage('本条实时回显不可用')
+            setMessage('回显同步中断，正在重试…')
+          }
+          timer = setTimeout(read, 700)
+        }
+        void read()
+        return () => { clearTimeout(timer); controller.abort() }
+      }, [active, source.url])
+
+      const fields = Object.keys(labels).filter(key => preview?.[key])
+      const waiting = !fields.some(key => key !== 'command')
+      return h('div', { className: 'vo-result' },
+        !preview?.command && row.subject && h('code', null, row.subject),
+        h('div', { className: 'vo-tools' },
+          h('span', null, !active ? '回显加载已暂停' : message || (waiting ? '等待设备输出…' : '实时回显 · 等待最终回执')),
+          preview?.redacted && h('span', null, '敏感内容已隐藏')),
+        fields.map(key => h('div', { key, className: 'vo-field', 'data-field': key },
+          h('div', { className: 'vo-tools' }, labels[key]),
+          h('pre', { 'aria-label': labels[key] }, preview[key]))))
+    }
+
     function VerificationOutput({ React, row, task, scope = '', active = true, onInspect }) {
-      const command = row.command_id
+      const streaming = row.state === 'running'
+      const command = streaming ? row.stream_id : row.command_id
       const id = task?.id
-      if (!command || !id || row.state === 'running') return null
+      if (!command || !id) return null
       const run = task.run_id ?? ''
       const url = '/api/pangea-companion/live-verification?' + scope + new URLSearchParams({
         view: 'output', verify_id: id, command_id: command, run_id: run,
       })
       // Reusing a list slot for another task must clear previously expanded text
       // synchronously, including between runs with the same receipt numbers.
-      return React.createElement(Receipt, {
+      return React.createElement(streaming ? Stream : Receipt, {
         key: url, React, source: { url, id, run, command }, row, active, onInspect,
       })
     }
@@ -14207,6 +14282,399 @@ window.__ModuleLoader__.load({
     return { VerificationOutput, outputStyle }
     })()
 
+    const __verificationWorkPlan = (() => {
+    const { deskIcon } = __verificationWorkspaceUi
+    const { VerificationOutput } = __verificationOutput
+    const list = value => Array.isArray(value) ? value : []
+    const text = value => typeof value === 'string' ? value.trim() : ''
+    const lines = value => Array.isArray(value) ? value.map(text).filter(Boolean) : [text(value)].filter(Boolean)
+    const join = (...items) => items.filter(Boolean).join(' · ')
+    const number = n => String(n).padStart(2, '0')
+    const targetKey = row => row?.execution_target_key || row?.case_key || row?.target_key
+    const live = task => ['preflight', 'running'].includes(task.status)
+    const stepOf = row => row?.step ?? row?.step_index
+    const time = value => {
+      const ms = Date.parse(value)
+      return Number.isFinite(ms) ? new Date(ms).toLocaleTimeString([], { hour12: false }) : ''
+    }
+    const choice = target => join(target.display_id, target.title || target.original_key || target.target_key,
+      Number.isInteger(target.variant_index) && '变体 ' + (target.variant_index + 1))
+
+    // Only a validated case result can attest to a step. A pending operation, a
+    // successful shell exit and a worker's plan are three different observations.
+    function stateOf({ events, receipts, result, current, spec }, task, outcome) {
+      const update = events.at(-1)
+      if (result && outcome === 'met') return ['已完成', 'ok']
+      if (update?.kind === 'blocked') return ['受阻', 'bad']
+      if (live(task) && receipts.some(row => row.state === 'running')) return ['待回执', 'live']
+      if (result) return ['已记录', 'info']
+      if (live(task) && update?.kind === 'retry') return ['调整方案', 'live']
+      if (receipts.at(-1)?.state === 'failed') return ['命令异常', 'bad']
+      if (update?.kind === 'evidence' && lines(update.command_ids).some(id => receipts.some(row => row.command_id === id))) {
+        return ['有证据记录', 'info']
+      }
+      if (current && live(task)) return ['当前步骤', 'live']
+      if (receipts.length) return ['有回执', 'info']
+      if (spec?.gap) return ['缺依据', 'warn']
+      if (outcome === 'not_run' || (!live(task) && task.diagnostic?.position === '首条业务请求前')) return ['未执行', 'idle']
+      return live(task) ? ['待执行', 'idle'] : ['未确认', 'idle']
+    }
+
+    // Match the exact execution key, including variants. A shared topology, title
+    // or coincident timestamp never implies that another target owns a receipt.
+    function workPlanView(task, rows, pinnedKey, selectedKeys) {
+      const all = list(task.work_targets).length ? task.work_targets : list(task.targets)
+      const keys = selectedKeys && new Set(selectedKeys)
+      const targets = all.filter(t => t?.target_key && (!keys || keys.has(t.target_key) || keys.has(t.original_key)))
+      const actions = list(rows).filter(r => (r?.command_id || r?.stream_id) &&
+        (!r.session_id || r.session_id === task.id) && (r.stage == null || r.stage === 2) &&
+        (!r.phase || r.phase === 'worker' || (r.phase === 'running' && r.stream_id)))
+      const progress = task.progress
+      const last = !live(task) && task.diagnostic
+      const currentKey = last?.last_case_key || targetKey(progress) || actions.findLast(r => r.case_key)?.case_key ||
+        list(task.work_plan).at(-1)?.case_key
+      const target = targets.find(t => t.target_key === pinnedKey) || targets.find(t => t.target_key === currentKey) || targets[0]
+      if (!target) return null
+      const key = target.target_key
+      const matches = row => targetKey(row) === key && (row.variant_index == null || row.variant_index === target.variant_index)
+      const events = list(task.work_plan).filter(matches)
+      const plan = events.findLast(e => e.kind === 'plan')
+      const result = list(task.case_results).find(matches)
+      const business = list(plan?.business)
+      const summary = task.study_summary || {}
+      const shared = list(summary.sources).filter(s => !targetKey(s) || matches(s))
+      const sources = shared.length ? shared : list(task.skill_context).filter(matches).flatMap(r => list(r.sources))
+      const items = new Map()
+      // A case without a submitted plan still has its original requirements.
+      const add = (index, original) => {
+        if (!Number.isSafeInteger(index) || index < 1) return
+        if (!items.has(index)) items.set(index, { index, original, events: [], revisions: [], receipts: [] })
+        return items.get(index)
+      }
+      list(target.steps).forEach((step, i) => add(i + 1, step))
+      for (const e of events) {
+        for (const spec of list(e.steps)) {
+          const item = add(stepOf(spec))
+          if (item) {
+            item.spec = spec
+            item.revisions.push({ spec, event: e })
+          }
+        }
+        if (e.kind !== 'plan') add(stepOf(e))?.events.push(e)
+      }
+      const cited = new Map()
+      for (const observation of list(result?.steps)) {
+        const item = add(observation.step_index)
+        if (!item) continue
+        item.result = observation
+        for (const id of new Set(lines(observation.evidence_command_ids))) {
+          if (!cited.has(id)) cited.set(id, [])
+          cited.get(id).push(item)
+        }
+      }
+      // Historic rows can lack step metadata. Only final result references are
+      // usable then; agent-proposed IDs alone never grant access to a receipt.
+      for (const row of actions) {
+        if (targetKey(row) && !matches(row)) continue
+        const linked = matches(row) && add(stepOf(row))
+        if (linked) linked.receipts.push(row)
+        for (const item of cited.get(row.command_id) || []) {
+          if (item !== linked) item.receipts.push(row)
+        }
+      }
+      const steps = [...items.values()].sort((a, b) => a.index - b.index)
+      for (const item of steps) {
+        const { spec, original, index } = item
+        item.action = text(original) || text(original?.action)
+        item.title = text(spec?.title) || item.action || '第 ' + index + ' 步'
+        item.current = live(task) && (key === targetKey(progress) || (!targetKey(progress) && all.length === 1)) &&
+          progress?.step_index === index
+        item.retries = item.events.filter(e => e.kind === 'retry').length
+        const [status, tone] = stateOf(item, task, result?.business_outcome)
+        Object.assign(item, { status, tone })
+      }
+      const focus = steps.find(i => i.current) || steps.find(i => i.receipts.some(r => r.state === 'running')) ||
+        steps.find(i => i.tone === 'bad') || (key === last?.last_case_key && items.get(last.last_step)) ||
+        items.get(stepOf(events.at(-1))) || steps.findLast(i => i.receipts.length) || steps[0]
+      return { key, targets, target, currentKey, plan, summary, sources, business, result, steps, focus,
+        changes: events.filter(e => e.kind === 'retry').length, signals: events.filter(e => e.kind !== 'plan' && !stepOf(e)) }
+    }
+
+    function chip(h, value, tone = 'info') {
+      return h('span', { className: 'vwp-chip', 'data-vwp-tone': tone }, value)
+    }
+
+    function fields(h, label, value, code = false) {
+      const values = lines(value)
+      if (!values.length) return null
+      return h('div', { className: 'vwp-field' },
+        h('span', null, label), code ? h('pre', null, values.join('\n')) :
+          h('div', null, values.map((v, i) => h('div', { key: i }, v))))
+    }
+
+    function pathDiagram(h, model) {
+      if (!model.business.length) return h('div', { className: 'vwp-muted' },
+        join(text(model.target.domain) && '用例领域 · ' + model.target.domain, '尚未收到本用例的业务路径'))
+      return h('div', { className: 'vwp-paths', 'aria-label': '计划业务路径' },
+        h('div', { className: 'vwp-muted' }, '计划业务路径'),
+        model.business.map((b, k) => h('div', { className: 'vwp-path', key: k },
+          h('span', { className: 'vwp-business' }, deskIcon(h, 'topology'), h('b', null, b.name), b.mode),
+          lines(b.objects).map((v, i) => h('span', { className: 'vwp-node', key: i },
+            deskIcon(h, 'arrow', 16), h('span', null, v))))))
+    }
+
+    function sourceList(h, model) {
+      return h('div', { className: 'vwp-sources' },
+        model.sources.length ? model.sources.map((source, i) => h('details', { key: i },
+          h('summary', null, join(text(source.name) || text(source.kind), text(source.location)) || '资料 ' + (i + 1)),
+          fields(h, '资料位置', join(text(source.location), source.line && '第 ' + source.line + ' 行')),
+          source.excerpt ? fields(h, '已保存片段', source.excerpt, true) : h('span', { className: 'vwp-muted' }, '未保存资料片段'),
+          fields(h, 'SHA-256', source.sha256))) : h('span', { className: 'vwp-muted' }, '未记录材料原文'))
+    }
+
+    function showPlan(h, item, spec) {
+      return h('div', { className: 'vwp-plan-spec' },
+        fields(h, '计划命令', spec?.commands, true),
+        fields(h, '执行位置', spec?.target),
+        fields(h, '参数依据', spec?.parameters),
+        fields(h, '判定条件', spec?.criteria || item.original?.expected),
+        fields(h, 'Agent 引用来源', spec?.sources),
+        fields(h, 'Agent 引用片段', spec?.excerpt, true),
+        spec?.gap && h('div', { className: 'vwp-warning' }, '待补依据 · ', spec.gap))
+    }
+
+    const eventTitle = { retry: '替代方案', evidence: '证据记录', blocked: '阻断原因' }
+    function signal(h, event, i) {
+      return h('div', { className: 'vwp-signal', key: i, 'data-kind': event.kind },
+        h('strong', null, join(time(event.at), eventTitle[event.kind] || '执行记录')),
+        h('div', null, event.reason || event.summary),
+        lines(event.command_ids).length > 0 && h('small', null, '引用 · ', event.command_ids.join('、')))
+    }
+
+    function StepReceipts({ React, task, item, scope, active, onReceipt }) {
+      const h = React.createElement
+      const [inspect, setInspect] = React.useState('')
+      const [limit, setLimit] = React.useState(12)
+      const latest = item.receipts.slice(-limit).reverse()
+      const rows = latest.map(row => {
+        const id = row.command_id || row.stream_id
+        const failed = row.state === 'failed'
+        const entry = join(time(row.at), row.command_id, row.context, row.message || row.subject, row.note)
+        const expanded = inspect === id
+        return h('div', { key: id, className: 'vwp-receipt' },
+          h('div', { className: 'vwp-head' },
+            h('button', { type: 'button', className: 'vwp-read', 'aria-expanded': expanded,
+              onClick: () => setInspect(expanded ? '' : id) },
+              deskIcon(h, 'next', 15), entry || '查看记录',
+              row.state === 'running' && chip(h, '待回执', 'live'), failed && chip(h, '异常', 'bad')),
+            onReceipt && row.command_id && row.state !== 'running' &&
+              h('button', { type: 'button', onClick: () => onReceipt(row.command_id) }, '定位命令')),
+          failed && row.error && h('span', { className: 'vwp-error' }, row.error),
+          expanded && h('div', { className: 'vwp-terminal' },
+            h(VerificationOutput, { React, row, task, scope, active })))
+      })
+      return h('div', { className: 'vwp-receipts' },
+        h('div', { className: 'vwp-title' }, '命令与回显', chip(h, item.receipts.length + ' 条')),
+        rows, item.receipts.length > limit &&
+          h('button', { type: 'button', onClick: () => setLimit(n => n + 12) }, '加载更早记录'))
+    }
+
+    function StepDetail(props) {
+      const { React, item } = props
+      const h = React.createElement
+      const { spec } = item
+      return h('div', { className: 'vwp-detail', 'aria-label': '步骤详情' },
+        h('div', { className: 'vwp-title' }, number(item.index), '　', item.title, chip(h, item.status, item.tone)),
+        item.action && item.action !== item.title && fields(h, '原始步骤', item.action),
+        spec?.criteria && fields(h, '原始预期', item.original?.expected),
+        item.events.map((e, i) => signal(h, e, i)),
+        item.result && fields(h, '实测记录', item.result.observation),
+        item.receipts.length > 0 && h(StepReceipts, props),
+        item.revisions.length > 1 && h('details', null, h('summary', null, '查看此前计划 · ', item.revisions.length - 1, ' 版'),
+          item.revisions.slice(0, -1).map(({ spec, event }, i) => h('div', { className: 'vwp-prior', key: i },
+            h('strong', null, join('第 ' + (i + 1) + ' 版', time(event.at), spec.title)), showPlan(h, item, spec)))),
+        !lines(spec?.commands).length && !spec?.gap && h('div', { className: 'vwp-muted' }, '本步未提供计划命令'),
+        showPlan(h, item, spec))
+    }
+
+    function PlanBrowser(props) {
+      const { React, model } = props
+      const h = React.createElement
+      const [pinned, pin] = React.useState(null)
+      const chosen = model.steps.find(i => i.index === pinned) || model.focus
+      const listRef = React.useRef(null)
+      React.useLayoutEffect(() => {
+        const list = listRef.current
+        const node = list?.querySelector('[aria-pressed=true]')
+        if (!node || pinned != null) return
+        const space = list.getBoundingClientRect()
+        const box = node.getBoundingClientRect()
+        if (box.top < space.top) list.scrollTop += box.top - space.top
+        else if (box.bottom > space.bottom) list.scrollTop += box.bottom - space.bottom
+      }, [chosen?.index, pinned])
+      if (!chosen) return h('div', { className: 'vwp-muted' }, '本用例暂无步骤记录')
+      return h('div', { className: 'vwp-grid' },
+        h('div', { className: 'vwp-todos' },
+          h('div', { className: 'vwp-head' }, h('strong', null, model.plan ? '执行计划 · TODO' : '原用例步骤'),
+            pinned != null && h('button', { type: 'button', onClick: () => pin(null) }, '跟随当前')),
+          h('div', { className: 'vwp-list', ref: listRef }, model.steps.map(item =>
+            h('button', { key: item.index, type: 'button', 'aria-pressed': chosen.index === item.index,
+              'data-vwp-tone': item.tone, onClick: () => pin(item.index) },
+              h('span', { className: 'vwp-num' }, number(item.index)),
+              h('span', null, item.title, item.retries > 0 && h('small', null, '替代方案 × ' + item.retries),
+                item.spec?.commands?.[0] && h('code', { title: item.spec.commands.join('\n') }, item.spec.commands[0])),
+              h('span', { className: 'vwp-status' }, item.status))))),
+        h(StepDetail, { ...props, item: chosen, key: chosen.index }))
+    }
+
+    // Keep the learning result visible independently of transient worker events.
+    // Actual command output is fetched only after the user opens a scoped row.
+    function VerificationWorkPlan({ React, task, trace, rows, onReceipt, scope, active = true, selectedKeys }) {
+      const h = React.createElement
+      const [pinned, setPinned] = React.useState('')
+      const [opened, setOpened] = React.useState('')
+      if (task?.mode !== 'case') return null
+      const model = workPlanView(task, rows || trace?.logs, pinned, selectedKeys)
+      if (!model) return null
+      const { key, targets, business, plan, focus, summary, steps, changes } = model
+      const activeCase = targets.some(t => t.target_key === model.currentKey)
+      const learning = summary.status === 'learning' || task.progress?.stage === 'learning'
+      const guides = model.sources.map(s => text(s.title)).filter(Boolean)
+      const learned = text(plan?.summary) || (guides.length && '已绑定团队指南 · ' + guides.join('、')) ||
+        model.sources.map(s => text(s.description)).find(Boolean) || text(summary.summary)
+      const status = learned || (learning ? '正在核对用例与操作资料' : '尚未收到学习总结')
+      const domain = text(model.target.domain)
+      const label = join(business.length ? business.map(b => text(b.name)).join('、') : domain && '用例领域 · ' + domain,
+        plan && '计划 v' + (changes + 1))
+      const controls = (tab, icon, title) => h('button', { type: 'button', 'aria-expanded': opened === tab,
+        onClick: () => setOpened(opened === tab ? '' : tab) }, deskIcon(h, icon, 15), title)
+      const current = focus && join('第 ' + focus.index + ' / ' + steps.length + ' 步', focus.title, focus.status)
+      const preview = live(task) && !opened && lines(focus?.spec?.commands)[0]
+      const outcome = { met: '满足预期', not_met: '不满足预期', not_run: '未执行', inconclusive: '未决' }[model.result?.business_outcome]
+      return h('section', { className: 'vwp-root', 'aria-label': '学习总结与执行计划', 'data-testid': 'verification-work-plan' },
+        h('style', null, workPlanStyle),
+        h('div', { className: 'vwp-head' },
+          h('div', { className: 'vwp-title' }, deskIcon(h, 'book', 17), plan ? '学习总结' : learned ? '学习记录' : '学习进度', label && chip(h, label, 'live'),
+            outcome && chip(h, outcome, model.result.business_outcome === 'met' ? 'ok' : 'warn')),
+          targets.length > 1 && h('div', { className: 'vwp-picker' },
+            h('select', { 'aria-label': '选择计划用例', value: key, onChange: e => setPinned(e.target.value) },
+              targets.map((target, i) => h('option', { key: target.target_key, value: target.target_key }, i + 1 + '. ' + choice(target)))),
+            pinned && activeCase && h('button', { type: 'button', onClick: () => setPinned('') }, '跟随用例')),
+          h('div', { className: 'vwp-controls' },
+            controls('study', 'book', '学习依据'), controls('plan', 'list', (plan ? '执行计划' : '原用例步骤') + ' · ' + steps.length + ' 项'))),
+        h('div', { className: 'vwp-summary', title: status }, status),
+        current && h('div', { className: 'vwp-focus', title: current, 'data-vwp-tone': focus.tone }, current),
+        preview && h('div', { className: 'vwp-preview' },
+          h('span', null, '本步计划命令'), h('code', { title: preview }, preview)),
+        model.signals.map((e, i) => signal(h, e, i)),
+        opened && h('div', { className: 'vwp-open', key: JSON.stringify([task.id, task.run_id, key]) },
+          pathDiagram(h, model),
+          opened === 'study' && h('div', { className: 'vwp-study' },
+            fields(h, '原用例', choice(model.target)),
+            fields(h, '核验目标', model.target.verification_goal),
+            fields(h, '原用例预期', model.target.expected_results),
+            fields(h, '执行约束', model.target.constraints),
+            fields(h, '缺少的条件', model.target.missing_execution_conditions),
+            fields(h, '本条学习总结', plan?.summary || model.sources.map(s => text(s.description)).filter(Boolean)),
+            text(summary.summary) !== text(plan?.summary) && fields(h, targets.length > 1 ? '本批次学习' : '学习记录',
+              join(time(summary.finished_at), summary.summary)),
+            h('details', null, h('summary', null, '已关联资料 · ', model.sources.length, ' 份'), sourceList(h, model))),
+          h(PlanBrowser, { React, model, task, scope, active, onReceipt })))
+    }
+
+    const workPlanStyle = `
+    .vwp-root {
+      --wp-ink:#1b3453; --wp-sub:#50657d; --wp-line:#dce6ef; --wp-blue:#165ecc;
+      color:var(--wp-ink); padding:12px 14px; margin:10px 0; min-width:0; border-radius:12px;
+      border:1px solid var(--wp-line); background:white; font:13px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;
+      container:vwp / inline-size; overflow-wrap:anywhere
+    }
+    .vwp-root :is(.vwp-head,.vwp-controls,.vwp-picker,.vwp-title,.vwp-business,.vwp-path,.vwp-node) { display:flex; align-items:center; flex-wrap:wrap; gap:7px }
+    .vwp-root .vwp-head { justify-content:space-between }
+    .vwp-root .vwp-title { font-size:14px; font-weight:600 }
+    .vwp-root .vwp-title>.vd-icon,.vwp-root .vwp-node>.vd-icon { color:var(--wp-blue) }
+    .vwp-root .vwp-picker { flex:1; min-width:min(150px,100%); justify-content:flex-end }
+    .vwp-root .vwp-picker select { font:inherit; color:inherit; padding:4px; border-radius:6px; flex:1; min-width:0; max-width:min(320px,100%); background:white; border:1px solid var(--wp-line) }
+    .vwp-root .vwp-chip { color:var(--wp-sub); font-size:12px; font-weight:500; background:#f0f4f9; padding:1px 7px; border-radius:6px }
+    .vwp-root [data-vwp-tone=live] { color:var(--wp-blue) }
+    .vwp-root .vwp-chip[data-vwp-tone=live] { background:#ebf3ff }
+    .vwp-root [data-vwp-tone=ok] { color:#087355 }
+    .vwp-root [data-vwp-tone=warn] { color:#905206 }
+    .vwp-root [data-vwp-tone=bad],.vwp-root .vwp-error { color:#a6363c }
+    .vwp-root .vwp-preview { display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px; align-items:baseline; color:var(--wp-sub); margin-top:6px; font-size:12px }
+    .vwp-root .vwp-preview code { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font:12px/1.6 Consolas,monospace }
+    .vwp-root :is(.vwp-summary,.vwp-focus) { margin-top:5px; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical }
+    .vwp-root .vwp-focus { font-size:12px; -webkit-line-clamp:1 }
+    .vwp-root .vwp-muted { color:var(--wp-sub); font-size:12px; padding:6px 0 }
+    .vwp-root :is(.vwp-head,.vwp-receipts,.vwp-list) button {
+      display:inline-flex; flex-wrap:wrap; align-items:center; gap:5px; padding:4px 8px; min-width:0; max-width:100%;
+      font:inherit; line-height:1.5; color:var(--wp-blue); text-align:left; white-space:normal; overflow-wrap:anywhere;
+      border-radius:7px; border:1px solid transparent; background:none; cursor:pointer
+    }
+    .vwp-root .vwp-controls button { background:#f7faff; border-color:#cddcec }
+    .vwp-root :is(.vwp-head,.vwp-receipts,.vwp-list) button:is(:hover,[aria-expanded=true],[aria-pressed=true]) { color:#144fac; background:#edf5ff; border-color:#bcd6fc }
+    .vwp-root .vwp-open { margin-top:10px; padding-top:10px; border-top:1px solid var(--wp-line) }
+    .vwp-root .vwp-path { margin:0 0 8px }
+    .vwp-root .vwp-business { color:var(--wp-blue); background:#edf4ff; padding:5px 9px; border-radius:7px }
+    .vwp-root .vwp-node { flex-wrap:nowrap; min-width:0; color:var(--wp-sub) }
+    .vwp-root .vwp-node>span { background:#f4f7fa; padding:4px 8px; border-radius:7px }
+    .vwp-root .vwp-study { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:18px;
+      max-height:235px; overflow:auto; margin-bottom:10px; padding:8px 12px; background:#f7faff; border-radius:8px }
+    .vwp-root .vwp-study>details { grid-column:1/-1 }
+    .vwp-root .vwp-study>.vwp-field { margin:3px 0 }
+    .vwp-root .vwp-grid { display:grid; grid-template-columns:minmax(186px,32%) minmax(0,1fr); gap:13px; align-items:start }
+    .vwp-root .vwp-todos { min-width:0 }
+    .vwp-root .vwp-todos .vwp-head { min-height:31px; padding:0 7px }
+    .vwp-root .vwp-list,.vwp-root .vwp-detail { max-height:min(430px,56vh); overflow:auto; scrollbar-width:thin; overscroll-behavior:contain }
+    .vwp-root .vwp-list button {
+      width:100%; display:grid; grid-template-columns:21px minmax(0,1fr) auto; gap:7px;
+      padding:8px 6px; color:var(--wp-ink); margin:2px 0; justify-content:start
+    }
+    .vwp-root .vwp-list .vwp-status { color:var(--wp-sub); font-size:12px }
+    .vwp-root .vwp-list [data-vwp-tone=bad] .vwp-status { color:#ae3036 }
+    .vwp-root .vwp-list [data-vwp-tone=live] .vwp-status { color:var(--wp-blue) }
+    .vwp-root .vwp-list [data-vwp-tone=ok] .vwp-status { color:#087355 }
+    .vwp-root .vwp-list small { display:block; color:var(--wp-blue); font-size:12px }
+    .vwp-root .vwp-list code { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font:12px/1.6 Consolas,monospace; color:var(--wp-sub) }
+    .vwp-root .vwp-num { font:12px/21px Consolas,monospace; text-align:center; background:#eef2f8; border-radius:6px }
+    .vwp-root .vwp-list [aria-pressed=true] .vwp-num { color:white; background:#2765cc }
+    .vwp-root .vwp-detail { min-width:0; padding:10px 14px; border:1px solid var(--wp-line); border-radius:10px; user-select:text }
+    .vwp-root .vwp-field { min-width:0; margin:8px 0 }
+    .vwp-root .vwp-field>span { color:var(--wp-sub); font-size:12px; display:block; margin-bottom:3px }
+    .vwp-root .vwp-field>div { white-space:pre-wrap }
+    .vwp-root .vwp-field pre,.vwp-root .vwp-terminal :is(pre,code) {
+      margin:4px 0; background:#12233b; color:#d8eafa; font:13px/1.6 Consolas,monospace;
+      padding:9px 12px; border-radius:7px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:210px; overflow:auto; user-select:text
+    }
+    .vwp-root .vwp-prior,.vwp-root .vwp-sources { padding:5px 10px; border-left:2px solid var(--wp-line) }
+    .vwp-root :is(.vwp-study,.vwp-detail) summary { cursor:pointer; color:var(--wp-blue); font-size:13px; margin:4px 0 }
+    .vwp-root .vwp-signal,.vwp-root .vwp-warning { margin:7px 0; padding:8px 10px; background:#edf4ff; border-radius:7px; white-space:pre-wrap }
+    .vwp-root .vwp-warning,.vwp-root .vwp-signal[data-kind=blocked] { color:#8a4803; background:#fff6e1 }
+    .vwp-root .vwp-signal small { font-size:12px }
+    .vwp-root .vwp-receipts { margin:9px 0 }
+    .vwp-root .vwp-receipts>.vwp-title { font-size:13px }
+    .vwp-root .vwp-receipt { margin-top:4px }
+    .vwp-root .vwp-receipt .vwp-read { flex:1 1 165px; justify-content:flex-start; font-size:12px; padding:5px; background:#f2f6fc }
+    .vwp-root .vwp-read[aria-expanded=true] svg { transform:rotate(90deg) }
+    .vwp-root .vwp-terminal { background:#12233b; color:#c2d6ec; border-radius:8px; padding:9px 10px; margin-top:5px }
+    .vwp-root .vwp-terminal .vo-tools { display:flex; gap:6px; align-items:center; flex-wrap:wrap }
+    .vwp-root .vwp-terminal .vo-tools button { color:#acf2e2; font-size:12px; padding:1px 5px }
+    .vwp-root .vwp-terminal .vo-tools>span:first-child { margin-right:auto }
+    .vwp-root .vwp-terminal .vo-field pre { padding:2px 0 }
+    .vwp-root .vwp-terminal .vo-field pre[data-folded=true] { max-height:4.8em; overflow:hidden }
+    .vwp-root .vwp-terminal [data-field=stderr] pre { color:#ffbfba }
+    @container vwp (max-width:600px) {
+     .vwp-root .vwp-grid,.vwp-root .vwp-study { grid-template-columns:minmax(0,1fr); gap:7px }
+     .vwp-root .vwp-list { max-height:145px }
+     .vwp-root .vwp-detail { padding:9px }
+     .vwp-root .vwp-picker { flex-basis:100%; justify-content:flex-start }
+     .vwp-root .vwp-controls button { padding:5px 7px }
+    }
+    `
+
+    return { workPlanView, VerificationWorkPlan }
+    })()
+
     const __verificationConsole = (() => {
     const { VerificationOutput, outputStyle } = __verificationOutput
     const { deskIcon } = __verificationWorkspaceUi
@@ -14223,7 +14691,7 @@ window.__ModuleLoader__.load({
       const port = row.query_path && trace.scene?.paths.find(path => path.role === row.query_path)?.wires
         .flatMap(wire => [wire.a, wire.b]).find(end => end.kind === row.target)?.port
       const step = row.case_step
-      const showOutput = row.command_id && row.state !== 'running'
+      const showOutput = waiting ? row.stream_id : row.state !== 'running' && row.command_id
       return h('article', { className: 'vc-entry' + (selected ? ' ed-output' : ''), 'data-state': row.state,
         'aria-current': selected, 'data-receipt': showOutput ? row.command_id : undefined },
         h('header', null,
@@ -14240,7 +14708,7 @@ window.__ModuleLoader__.load({
           h('b', null, '第 ' + step.index + ' 步 · ' + step.action),
           step.expected && h('div', null, '预期　', step.expected),
           step.observed && h('div', null, '实测　', step.observed)),
-        h('footer', null, join(row.label, row.note)))
+        h('footer', null, join(row.label, row.note, row.last_response_at && '最近响应 ' + clock(row.last_response_at))))
     }
 
     // Never attach a previous response to the next case step. A pending marker
@@ -14482,7 +14950,8 @@ window.__ModuleLoader__.load({
     const { VerificationScene, VerificationFacts, sceneStyle } = __verificationScene
     const { VerificationConsole, consoleStyle } = __verificationConsole
     const { VerificationTimeline, replayDelay } = __verificationTimeline
-    const { useDeskReceipts } = __executionDeskData
+    const { VerificationWorkPlan } = __verificationWorkPlan
+    const { useDeskReceipts, useDeskPlan } = __executionDeskData
     const { deskIcon } = __verificationWorkspaceUi
     const pages = { scene: '执行现场', commands: '命令记录', issues: '异常定位', replay: '命令回放' }
     const tabs = Object.keys(pages)
@@ -14625,6 +15094,7 @@ window.__ModuleLoader__.load({
     function Live({ React, trace, pin, setPin, clock, graphic, visible, onEnvironment, phaseList, selectFrame, jumpReceipt, scope, active, cwd, dataRoot }) {
       const h = React.createElement
       const [history, request] = React.useState(false)
+      const plan = useDeskPlan(React, { task: trace.task, scope, enabled: active && visible, running: trace.running })
       const archived = useDeskReceipts(React, { cwd, dataRoot, task: trace.task, visible, enabled: history, running: false })
       const older = React.useMemo(() => ({
         available: trace.scene?.windowed && (!history || archived.loading || !!archived.error),
@@ -14640,6 +15110,9 @@ window.__ModuleLoader__.load({
       if (pin && !rows.some(row => row.key === pin.key)) rows.push(pin)
       return h('div', { className: 'vs-live' },
         phaseList(h, trace, selected, pin, setPin),
+        plan?.error && h('div', { role: 'status' }, plan.error),
+        plan?.data && h(VerificationWorkPlan, { key: trace.task.id, React, task: plan.data.task, scope, active,
+          rows: [...plan.data.rows, ...events.filter(row => row.stream_id)], onReceipt: jumpReceipt }),
         h(Monitor, { React, trace, records: events, selected: linked, pinned: !!pin, onSelect: setPin,
           visible, onEnvironment, jump: jumpReceipt }),
         h(VerificationConsole, { React, trace, scope, active, graphic, clock, rows, selected, mode: 'live',
@@ -22048,7 +22521,8 @@ window.__ModuleLoader__.load({
     const __caseVerificationUi = (() => {
     const { deskIcon } = __verificationWorkspaceUi
     const { Elapsed } = __verificationMotion
-    const { VerificationOutput } = __verificationOutput
+    const { VerificationWorkPlan } = __verificationWorkPlan
+    const { VerificationOutput, outputStyle } = __verificationOutput
     // A saved pair identifies management endpoints. Only topology data can tell
     // us the physical route, NICs, speed or link state.
     function caseEndpoints(h, env) {
@@ -22088,30 +22562,177 @@ window.__ModuleLoader__.load({
         model.step && h('progress', { 'aria-label': '当前用例步骤', value: model.step[0], max: model.step[1] }))
     }
 
+    const join = (...values) => values.filter(Boolean).join(' · ')
+    const at = instant => Number.isFinite(Date.parse(instant)) ? new Date(instant).toLocaleTimeString('zh-CN', { hour12: false }) : ''
+    const stamp = (task, offset) => Number.isFinite(offset) && Date.parse(task.created_at) > 0
+      ? new Date(Date.parse(task.created_at) + offset).toISOString() : ''
+    const stageLabel = { preflight: '预检', worker: '业务', cleanup: '清理', post_check: '复查' }
+    const roles = { host: '主机', array: '阵列' }
+    const clockLabels = { preflight_done:'预检结束', learning_start:'开始学习', learning_end:'学习会话结束',
+      worker_start:'启动执行器', session_ready:'会话就绪', prompt_sent:'请求已发出', first_event:'收到首次响应',
+      first_tool:'首次调用工具', first_request:'首条业务请求', first_receipt:'首条业务回执',
+      last_event:'最后一次执行器响应', worker_end:'执行器结束', cleanup_end:'清理结束', finished:'核验结束' }
+
+    function CaseReport({ React, task, scope, jump }) {
+      const h = React.createElement
+      const [message, setMessage] = React.useState('')
+      const diag = task.diagnostic
+      if (!diag) return null
+      const offsets = Object.entries(diag.offsets_ms || {}).filter(([name, ms]) => clockLabels[name] && Number.isFinite(ms))
+        .sort((a,b) => a[1]-b[1])
+      async function download() {
+        setMessage('正在读取…')
+        try {
+          const q = new URLSearchParams({ view: 'case-report', verify_id: task.id })
+          const response = await fetch('/api/pangea-companion/live-verification?' + scope + q, { cache: 'no-store' })
+          if (!response.ok) throw new Error()
+          const { report } = await response.json()
+          if (report?.verify_id !== task.id || (report.run_id || '') !== (task.run_id || '')) throw new Error()
+          const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }))
+          const a = document.createElement('a')
+          a.href = url
+          a.download = 'verification-report-' + task.id + '.json'
+          a.click()
+          setTimeout(() => URL.revokeObjectURL(url), 30000)
+          setMessage('')
+        } catch { setMessage('报告读取失败，请重试') }
+      }
+      const id = diag.last_error_id || diag.last_command_id
+      return h('section', { className: 'cv-diag', 'aria-label': '核验过程报告' },
+        h('div', { className: 'cv-row' },
+          h('strong', null, diag.position),
+          h('button', { type: 'button', className:'pangea-lv-link', disabled: message === '正在读取…', onClick: download }, '导出过程报告')),
+        h('div', null, join('预检 ' + diag.preflight_count + ' 条', '业务回执 ' + diag.worker_count + ' 条',
+          '清理及复查 ' + diag.cleanup_count + ' 条', diag.result_file === 'missing' && '执行器未写入 result.json',
+          !diag.report_file && '报告文件保存失败')),
+        diag.reason && h('div', { className: 'cv-reason' }, diag.reason),
+        id && jump && h('button', { type: 'button', className: 'pangea-lv-link', onClick: () => jump(id) },
+          join(diag.last_error_id ? '查看异常回执' : '查看最后业务回执', id)),
+        message && h('span', {role:'status'}, message),
+        offsets.length > 0 && h('details', null, h('summary', null, '阶段记录'),
+          offsets.map(([name, ms]) => h('div', { key:name }, join(at(stamp(task, ms)), clockLabels[name])))))
+    }
+
+    function CommandTail({ React, task, scope, rows, jump }) {
+      const h = React.createElement
+      const [frozen, setFrozen] = React.useState(null)
+      const commands = rows.filter(row => row.command_id || row.stream_id)
+      const worker = commands.filter(row => row.phase === 'worker')
+      const pending = commands.filter(row => row.stream_id)
+      // Retired stream tokens cannot be replayed. Resume following on the handoff
+      // to a durable receipt rather than leaving a stale pending command on screen.
+      const expired = frozen?.some(row => row.stream_id && !pending.some(r => r.stream_id === row.stream_id))
+      React.useEffect(() => { if (expired) setFrozen(null) }, [expired])
+      const feed = frozen && !expired ? frozen : commands.slice(-5).reverse()
+      const waiting = task.activity?.find(r => !r.command_id && !r.stream_id && r.state === 'running')
+      const last = stamp(task, task.execution_metrics?.offsets_ms?.last_event)
+      const box = React.useRef(null)
+      const newest = feed[0]?.command_id || feed[0]?.stream_id
+      React.useLayoutEffect(() => { if (box.current && !frozen) box.current.scrollTop = 0 }, [newest, frozen])
+      return h('section', { className:'cv-tail', 'aria-label': '实时命令与回显' },
+        h('div', { className:'cv-row' }, h('strong', null, '命令与回显'),
+          h('span', null, join('业务 ' + worker.filter(r => r.command_id).length + ' 条回执', pending.length && pending.length + ' 条执行中')),
+          feed.length > 0 && h('button', {type:'button', onClick:()=>setFrozen(frozen ? null : feed)}, frozen ? '回到最新' : '暂停跟随')),
+        waiting && h('div', { className:'cv-wait' }, waiting.message,
+          waiting.at && h(Elapsed, { React, key:waiting.at, at:waiting.at })),
+        last && !pending.length && h('div', { className:'cv-wait' }, '最后一次执行器响应 ' + at(last),
+          !worker.length && task.execution_metrics?.offsets_ms?.first_request == null && ' · 尚无业务请求'),
+        !feed.length && !waiting && h('span', null, '尚无命令回执'),
+        h('div', { className:'cv-tail-scroll', ref:box, onScroll:e => {
+          if (!frozen && e.currentTarget.scrollTop > 10) setFrozen(feed)
+        } }, feed.map(row => {
+          const id = row.command_id || row.stream_id
+          return h('article', { key:id, 'data-state':row.state },
+            h('div', { className:'cv-row' }, h('span', null, join(at(row.at), stageLabel[row.phase], roles[row.target] || row.target,
+              row.case_key, row.step && '第 ' + row.step + ' 步', row.kind)),
+              row.command_id ? h('button', {type:'button', onClick:()=>jump(id)}, join(id, row.note)) :
+                h('span', null, '等待回执 ', row.at && h(Elapsed, {React,at:row.at}))),
+            h(VerificationOutput, { React, row, task, scope, active:true, onInspect:() => setFrozen(feed) }))
+        })))
+    }
+
+    function visibleRow(entry) {
+      const failed = entry.blocked || entry.error || entry.timed_out || entry.success === false || Number(entry.exit_code) > 0 || entry.status_code >= 400
+      const note = entry.blocked ? '已拦截' : entry.timed_out ? '超时' : entry.exit_code != null ? 'exit ' + entry.exit_code : failed ? '异常' : ''
+      return { command_id:entry.command_id, session_id:entry.session_id, at:entry.at, target:entry.target, phase:entry.phase, step:entry.step,
+        case_key:entry.case_key, kind:entry.kind, note, context:roles[entry.target] || entry.target, message:entry.kind, state:failed?'failed':'done' }
+    }
+
+    function CaseJournal({ React, task, transcript, scope, selectedKeys, onReceipt, historical=false }) {
+      const h = React.createElement
+      const rows = React.useMemo(() => [
+        ...(transcript || []).filter(r => r.command_id && (!r.session_id || r.session_id === task.id)).map(visibleRow),
+        ...(task.activity || []).filter(r => r.stream_id).map(r => ({ ...r, phase:r.phase === 'running' ? 'worker' : r.phase })),
+      ], [task, transcript])
+      const running = !historical && ['preflight','running'].includes(task.status)
+      return h(React.Fragment, null,
+        h(VerificationWorkPlan, { React, task, rows, selectedKeys, scope, onReceipt }),
+        running && h(CommandTail, { React, task, scope, rows, jump:onReceipt }),
+        !running && h(CaseReport, { React, task, scope, jump:onReceipt }))
+    }
+
     // Opening the replay reads saved receipts only. Never dispatch a command.
-    function CasePlayback({ React, task, transcript, scope, pageSize, renderReceipt }) {
+    function CasePlayback({ React, task, transcript, scope, pageSize, renderReceipt, focus }) {
       const h = React.createElement
       const [limit, setLimit] = React.useState(pageSize)
-      const [expanded, setExpanded] = React.useState(null)
+      const [expanded, setExpanded] = React.useState(focus?.id || null)
+      const [playing, play] = React.useState(false)
+      const list = React.useRef(null)
       const rows = (transcript || []).filter(row => row.command_id && (!row.session_id || row.session_id === task.id))
-      if (!rows.length) return h('div', { role: 'status' }, '暂无命令回执')
-      return h('div', { className: 'cv-replay' },
+      const pos = rows.findIndex(row => row.command_id === expanded)
+      const go = index => {
+        if (!rows[index]) return
+        setLimit(n => Math.max(n, rows.length - index))
+        setExpanded(rows[index].command_id)
+      }
+      React.useLayoutEffect(() => {
+        if (!expanded || pos < 0) return
+        if (rows.length - pos > limit) { setLimit(rows.length - pos); return }
+        const node = list.current?.querySelector('[aria-expanded=true]')
+        if (node) list.current.scrollTop += node.getBoundingClientRect().top - list.current.getBoundingClientRect().top
+      }, [expanded,limit,pos])
+      React.useEffect(() => {
+        if (!playing) return
+        if (pos >= rows.length - 1) { play(false); return }
+        const timer = setTimeout(() => go(pos + 1), 2500)
+        return () => clearTimeout(timer)
+      }, [playing,pos,rows.length])
+      if (!rows.length) return h('div', { role:'status' }, task.diagnostic?.position || '暂无命令回执')
+      return h(React.Fragment, null,
+        h('div',{className:'cv-row'},
+          h('span',null,(pos+1)+' / '+rows.length+' 条回执'),
+          h('div',{className:'cv-actions'},
+            h('button',{type:'button',disabled:pos<=0,onClick:()=>{play(false);go(pos-1)}},'上一条'),
+            h('button',{type:'button',onClick:()=>{if(!playing&&(pos<0||pos===rows.length-1))go(0);play(!playing)}},playing?'暂停':'播放'),
+            h('button',{type:'button',disabled:pos>=rows.length-1,onClick:()=>{play(false);go(pos+1)}},'下一条'))),
+        h('div', { className: 'cv-replay', ref:list },
         rows.slice(-limit).reverse().map(row => {
           const id = row.command_id
-          const failed = row.blocked || row.error || row.timed_out || row.success === false || Number(row.exit_code) > 0
-          const status = row.blocked ? '已拦截' : row.timed_out ? '超时' : row.exit_code != null ? 'exit ' + row.exit_code : failed ? '异常' : ''
+          const { state, note: status } = visibleRow(row)
+          const failed = state === 'failed'
           const target = { host: '主机', array: '阵列' }[row.target] || row.target
           return h('div', { key: id },
-            h('button', { type: 'button', 'aria-expanded': expanded === id, onClick: () => setExpanded(expanded === id ? null : id) },
-              deskIcon(h, 'next', 14), [id, target, row.kind, status].filter(Boolean).join(' · ')),
-            expanded === id && (row.full_output
+            h('button', { type: 'button', 'aria-expanded': expanded === id, onClick: () => { play(false);setExpanded(expanded === id ? null : id) } },
+              deskIcon(h, 'next', 14), [id, at(row.at), stageLabel[row.phase], target, row.case_key, row.step && '第 ' + row.step + ' 步', row.kind, status].filter(Boolean).join(' · ')),
+            expanded === id && (row.full_output || row.seq || task.diagnostic || row.metadata_only
               ? h(VerificationOutput, { React, row: { command_id: id, state: failed ? 'failed' : 'done' }, task, scope })
               : renderReceipt(h, row)))
         }),
-        rows.length > limit && h('button', { type: 'button', onClick: () => setLimit(n => n + pageSize) }, '加载更早的回执'))
+        rows.length > limit && h('button', { type: 'button', onClick: () => setLimit(n => n + pageSize) }, '加载更早的回执')))
     }
 
     const casePanelCss = `
+    ${outputStyle.replaceAll('.ed-shell .ed-main', '.cv-panel .cv-tail')}
+    .cv-panel .cv-tail { color:#d8e4f6; background:#112139; font-size:13px; padding:10px 14px; border-radius:10px; margin-block:10px; min-width:0 }
+    .cv-panel .cv-tail .cv-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:5px 10px; background:none; color:inherit; overflow-wrap:anywhere }
+    .cv-panel .cv-tail button { color:#abd2ff; background:transparent; border:0; font:inherit; cursor:pointer; padding:4px }
+    .cv-panel .cv-tail article { border-top:1px solid #384963; padding:7px 0; font-size:12px; color:#a6bad6 }
+    .cv-panel .cv-tail article[data-state=failed]>.cv-row button { color:#ffb5b2 }
+    .cv-panel .cv-tail-scroll { max-height:300px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin }
+    .cv-panel .cv-tail .cv-wait { display:flex; align-items:center; gap:10px; color:#b7c9e6; font-size:12px; padding:3px 0 }
+    .cv-panel .cv-diag { display:grid; gap:6px; font-size:13px; padding:12px 14px; margin-block:10px; background:var(--cv-pale); border-radius:10px }
+    .cv-panel .cv-diag button { justify-self:start }
+
     .pangea-lv.cv-panel {
       --cv-accent:#1264db; --cv-ink:#202c3d; --cv-sub:#56687e; --cv-border:#cbd5e1; --cv-pale:#f5f8fc;
       container:case-verify / inline-size; min-width:0; margin:14px 0; padding:18px 20px; line-height:1.55;
@@ -22194,7 +22815,7 @@ window.__ModuleLoader__.load({
     }
     `
 
-    return { caseEndpoints, caseDisclosures, caseProgress, CasePlayback, casePanelCss }
+    return { caseEndpoints, caseDisclosures, caseProgress, CaseJournal, CasePlayback, casePanelCss }
     })()
 
     const __liveVerificationView = (() => {
@@ -22206,7 +22827,7 @@ window.__ModuleLoader__.load({
     const { bindingSummary, requestReturnSummary, pointVerificationIssue } = __verificationEvidence
     const { useAgentDiscovery, agentReady } = __agentDiscovery
     const { analysisExecutionState, loadAnalysisAgentModels } = __agentModelSelection
-    const { casePanelCss, caseEndpoints, caseDisclosures, CasePlayback, caseProgress } = __caseVerificationUi
+    const { casePanelCss, caseEndpoints, caseDisclosures, CasePlayback, CaseJournal, caseProgress } = __caseVerificationUi
     const LIVE_VERDICT_LABELS = {
       confirmed: '风险实锤',
       excluded: '实测排除',
@@ -23079,6 +23700,26 @@ window.__ModuleLoader__.load({
           reason.observed_behavior))
     }
 
+    // Historical records need their own selection. A click must never open the
+    // current run's receipt with the same local command number.
+    function AttemptRecord({ React, task, transcript, scope, selectedKeys, historical }) {
+      const h = React.createElement
+      const [focus, setFocus] = React.useState(null)
+      const replay = React.useRef(null)
+      React.useLayoutEffect(() => {
+        if (!focus || !replay.current) return
+        replay.current.open = true
+        replay.current.scrollIntoView?.({ block: 'nearest' })
+      }, [focus])
+      return h('div', { className: 'cv-panel' },
+        h('style', null, casePanelCss),
+        h(CaseJournal, { React, task, transcript, scope, selectedKeys, historical, onReceipt: id => setFocus({id}) }),
+        renderCaseAttempt(h, task, transcript, selectedKeys),
+        h('details', { ref: replay }, h('summary', null, '本次命令回放'),
+          h(CasePlayback, { key: focus?.id || '', React, task, transcript, scope, renderReceipt: receiptBody,
+            pageSize: TRANSCRIPT_PAGE_SIZE, focus })))
+    }
+
     // A case reports business, coverage and restoration independently. There is no
     // implicit risk verdict, even when all business expectations are satisfied.
     function renderCaseAttempt(h, task, transcript, selectedKeys = null) {
@@ -23169,6 +23810,8 @@ window.__ModuleLoader__.load({
         const [revision, setRevision] = React.useState(0)
         const { envId, instructions, provider, model } = settings
         const [section, setSection] = React.useState('')
+        const [focus, setFocus] = React.useState(null)
+        const outputScope = new URLSearchParams({ cwd, data_root: dataRoot }).toString() + '&'
         const panelId = React.useId()
         const editing = section === 'settings'
         const [models, setModels] = React.useState({ status: 'idle' })
@@ -23179,6 +23822,15 @@ window.__ModuleLoader__.load({
         const reload = () => setRevision(n => n + 1)
         const changed = cases[0].hash && snapshot?.case_hash && cases[0].hash !== snapshot.case_hash
         const current = changed ? null : snapshot?.task
+        const jumpReceipt = id => {
+          setFocus({ id, task: current.id })
+          setSection('commands')
+        }
+        React.useLayoutEffect(() => {
+          if (section === 'commands' && focus?.task && focus.task === current?.id) {
+            document.getElementById(panelId + 'commands')?.scrollIntoView?.({ block: 'nearest' })
+          }
+        }, [focus, section, current?.id])
         const active = ACTIVE_STATUSES.has(current?.status)
         const loaded = snapshot?.revision === revision && !readError
         const environments = snapshot?.environments || []
@@ -23239,17 +23891,19 @@ window.__ModuleLoader__.load({
               // The Run and its history are stable during an attempt. Poll just
               // the live task, then reconcile the source once the attempt ends.
               if (pending) {
-                const params = new URLSearchParams({ cwd, data_root: dataRoot, verify_id: pending.id })
+                const params = new URLSearchParams({ cwd, data_root: dataRoot, verify_id: pending.id, view: 'case-live' })
                 const detail = await apiRequest(LIVE_API + '?' + params, { signal })
                 if (signal.aborted || writing.current) return
                 if (detail.task?.id !== pending.id || !matchesCase(detail.task, pending.hash)) {
                   throw new Error('核验记录与当前用例不一致，请刷新后重试。')
                 }
+                setSnapshot(prev => ({ ...prev, ...detail }))
+                setReadError('')
                 if (ACTIVE_STATUSES.has(detail.task.status)) {
-                  setSnapshot(prev => ({ ...prev, ...detail }))
-                  timer = setTimeout(read, 1500)
+                  timer = setTimeout(read, 850)
                   return
                 }
+                pending = null
               }
               const [res, env] = await Promise.all([
                 apiRequest(statusUrl, { signal }),
@@ -23258,12 +23912,22 @@ window.__ModuleLoader__.load({
               if (signal.aborted || writing.current) return
               envData = env
               if (!res.case_hash) throw new Error('未取得用例版本，请刷新后重试。')
-              const task = res.task
+              let task = res.task
               if (task && !matchesCase(task, res.case_hash)) {
                 throw new Error('核验记录与当前用例不一致，请刷新后重试。')
               }
               // A selection can include cases with unrelated earlier attempts.
               // Never display the first case's prior result as the whole batch.
+              const previous = !matchesBatch(task) && res.history?.find(t => matchesBatch(t) && matchesCase(t, res.case_hash))
+              if (previous) {
+                const params = new URLSearchParams({ cwd, data_root: dataRoot, verify_id: previous.id, view: 'case-live' })
+                const detail = await apiRequest(LIVE_API + '?' + params, { signal })
+                if (signal.aborted || writing.current) return
+                if (detail.task?.id === previous.id && matchesCase(detail.task, res.case_hash) && matchesBatch(detail.task)) {
+                  task = detail.task
+                  res.transcript = detail.transcript
+                }
+              }
               const relevant = matchesBatch(task)
               setSnapshot({ ...res, task: relevant ? task : null, environments: env.environments,
                 networks: env.networks, network_error: env.network_error,
@@ -23271,10 +23935,12 @@ window.__ModuleLoader__.load({
               setReadError('')
               if (relevant && ACTIVE_STATUSES.has(task?.status)) {
                 pending = { id: task.id, hash: res.case_hash }
-                timer = setTimeout(read, 1500)
+                timer = setTimeout(read, 850)
               }
             } catch (error) {
-              if (!signal.aborted && !writing.current) setReadError(error.message)
+              if (signal.aborted || writing.current) return
+              setReadError(error.message)
+              if (pending) timer = setTimeout(read, 2000)
             }
           }
           void read()
@@ -23406,7 +24072,8 @@ window.__ModuleLoader__.load({
             h('button', { key: entry.id, type: 'button', className: 'pangea-lv-link', onClick: () => void loadPast(entry.id) },
               [entry.created_at ? new Date(entry.created_at).toLocaleString() : '', entry.environment?.name, entry.id].filter(Boolean).join(' · ')))
             : h('span', null, '暂无其他核验记录'),
-          past?.task ? renderCaseAttempt(h, past.task, past.transcript, keys) : past?.error ? h('p', { role: 'alert' }, past.error)
+          past?.task ? h(AttemptRecord, { key: past.task.id, React, task: past.task, transcript: past.transcript,
+            selectedKeys: keys, scope: outputScope, historical: true }) : past?.error ? h('p', { role: 'alert' }, past.error)
             : past ? h('span', { role: 'status' }, '正在读取记录…') : null)
         const tools = [
           form && hints.fields && ['conditions', '核验条件', 'list', h(React.Fragment, null,
@@ -23418,8 +24085,9 @@ window.__ModuleLoader__.load({
                 { kind: 'live', monitor: true, stale: Boolean(readError), task: current, transcript: snapshot.transcript }),
               renderCaseAttempt(h, current, snapshot.transcript, keys))],
           current && ['commands', '命令回放', 'terminal', () => h(CasePlayback, {
-            key: current.id, React, task: current, transcript: snapshot.transcript, renderReceipt: receiptBody,
-            pageSize: TRANSCRIPT_PAGE_SIZE, scope: new URLSearchParams({ cwd, data_root: dataRoot }).toString() + '&',
+            key: current.id + '/' + (focus?.id || ''), React, task: current, transcript: snapshot.transcript,
+            renderReceipt: receiptBody, pageSize: TRANSCRIPT_PAGE_SIZE, scope: outputScope,
+            focus: focus?.task === current.id ? focus : null,
           })],
           !changed && (selected || current || history.length) && ['history', '历史记录', 'time', attemptHistory],
         ]
@@ -23439,6 +24107,8 @@ window.__ModuleLoader__.load({
               } },
             deskIcon(h, active ? 'stop' : configure ? 'add' : confirm ? 'checked' : 'play'), action)),
           active && caseProgress(React, current, processModel, caseProgressText(current)),
+          current && h(CaseJournal, { key: current.id, React, task: current, transcript: snapshot.transcript,
+            scope: outputScope, selectedKeys: keys, onReceipt: jumpReceipt }),
           (form && available > 0) || variants ? h('div', { className: 'cv-fields' },
             form && available > 0 && (chooseEnvironment ? h('label', { className: 'pangea-lv-field' }, '测试环境',
               h('select', { 'aria-label': '本次核验环境', value: selected?.id || '', disabled: Boolean(busy),
@@ -23472,7 +24142,7 @@ window.__ModuleLoader__.load({
             (warning || !selected) && h('div', { className: 'cv-last' }, '上次核验 · ',
               [current.environment?.name || current.environment_id || '环境未记录', current.environment?.host_ip, current.environment?.array_ip].filter(Boolean).join(' · ')),
             caseSummary(h, current, keys)),
-          caseDisclosures(h, panelId, section, setSection, tools))
+          caseDisclosures(h, panelId, section, key => { setFocus(null); setSection(key) }, tools))
       }
       return function CaseVerificationPanel(props) {
         const [variant, setVariant] = React.useState(props.initialVariant ?? null)
@@ -24580,7 +25250,8 @@ window.__ModuleLoader__.load({
                   : null),
 
               detailTab === 'verdicts' ? (
-                isCase ? renderCaseAttempt(h, activeTask, transcript) : !canConfirm
+                isCase ? h(AttemptRecord, { key:activeTask.id, React, task:activeTask, transcript,
+                  scope:new URLSearchParams({ cwd, data_root: dataRoot }).toString() + '&' }) : !canConfirm
                   ? h('p', { style: { color: '#5e6773', margin: '8px 0' } }, ACTIVE_STATUSES.has(activeTask.status) ? '核验执行中，完成后将在此生成四态结论草稿…' : '暂无待确认结论。')
                   : h('div', null,
                       h('div', { className: verdictDrafts.length > 1 ? 'pangea-lv-split' : '' },
