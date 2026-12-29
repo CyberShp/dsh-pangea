@@ -16,7 +16,7 @@ function fixture(reverse = false) {
   const a = { deviceId: 'h', portId: 'nic' }, b = { deviceId: 'd', portId: 'p' }
   const links = [reverse ? { a: b, b: a } : { a, b }]
   const endpoints = endpointIndex(devices)
-  return { devices, links, endpoints, statuses: assessWires(links, endpoints, []), changes: [], renderLocate: () => null }
+  return { devices, links, endpoints, statuses: assessWires(links, endpoints, []), changes: [], onRewire: () => assert.fail('占位不可改接'), renderLocate: () => null }
 }
 
 // Exercise visible labels and action callbacks without a browser or real SSH.

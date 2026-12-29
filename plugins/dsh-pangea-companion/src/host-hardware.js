@@ -44,7 +44,8 @@ export function createHostHardware(React) {
       ['接口名', obs?.name && obs.name !== port?.name ? obs.name + '（原标签 ' + port.name + '）' : obs?.name],
       ['PCI 地址', obs?.bdf], ['驱动', obs?.driver], ['永久 MAC', obs?.permanentMac], ['当前 MAC', obs?.currentMac], ['WWPN', obs?.wwpn],
       ['LACP 成员', obs?.lacp && obs.bond + ' · 本端 ' + obs.lacp.actorPort + ' ↔ 对端 ' + obs.lacp.partnerPort],
-      ['LLDP 缓存', obs?.lldpNeighbor && [obs.lldpNeighbor.systemName || obs.lldpNeighbor.chassisId, obs.lldpNeighbor.portId].join(' · ')],
+      ['LLDP 缓存', obs?.lldpIssue ? (obs.lldpIssue === 'multiple' ? '多个邻居' : '记录不完整')
+        : obs?.lldpNeighbor && [obs.lldpNeighbor.systemName || obs.lldpNeighbor.chassisId, obs.lldpNeighbor.portId].join(' · ')],
       ['上报槽位', obs?.slot], ['端口标识', obs?.portName], ['dev_port', obs?.devPort],
     ].filter(([, value]) => value || value === 0)
     const details = port && h('section', { className: 'hh-selection', key: port.id, 'aria-label': '选中网口' },

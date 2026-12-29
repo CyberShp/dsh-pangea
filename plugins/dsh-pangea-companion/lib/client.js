@@ -10993,7 +10993,8 @@ window.__ModuleLoader__.load({
         const host = port.hostObserved
         return !device.hostDiscovery?.failedAt && device.hostDiscovery?.collectedAt === host.collectedAt
           ? ['采集', port.hostPlacement?.slot || host.slot, port.hostPlacement?.portName || host.portName, host.name !== port.name && host.name,
-            host.model, host.wwpn, host.lldpNeighbor && 'LLDP 缓存 ' + (host.lldpNeighbor.systemName || host.lldpNeighbor.chassisId) + ' / ' + host.lldpNeighbor.portId,
+            host.model, host.wwpn, host.lldpIssue && (host.lldpIssue === 'multiple' ? 'LLDP 多个邻居' : 'LLDP 记录不完整'),
+            host.lldpNeighbor && 'LLDP 缓存 ' + (host.lldpNeighbor.systemName || host.lldpNeighbor.chassisId) + ' / ' + host.lldpNeighbor.portId,
             host.link.toUpperCase(), host.speedMbps && host.speedMbps + ' Mbps', host.bond, ...host.ips].filter(Boolean).join(' · ')
           : '本次未采到 · 旧记录'
       }
@@ -11962,7 +11963,8 @@ window.__ModuleLoader__.load({
           ['接口名', obs?.name && obs.name !== port?.name ? obs.name + '（原标签 ' + port.name + '）' : obs?.name],
           ['PCI 地址', obs?.bdf], ['驱动', obs?.driver], ['永久 MAC', obs?.permanentMac], ['当前 MAC', obs?.currentMac], ['WWPN', obs?.wwpn],
           ['LACP 成员', obs?.lacp && obs.bond + ' · 本端 ' + obs.lacp.actorPort + ' ↔ 对端 ' + obs.lacp.partnerPort],
-          ['LLDP 缓存', obs?.lldpNeighbor && [obs.lldpNeighbor.systemName || obs.lldpNeighbor.chassisId, obs.lldpNeighbor.portId].join(' · ')],
+          ['LLDP 缓存', obs?.lldpIssue ? (obs.lldpIssue === 'multiple' ? '多个邻居' : '记录不完整')
+            : obs?.lldpNeighbor && [obs.lldpNeighbor.systemName || obs.lldpNeighbor.chassisId, obs.lldpNeighbor.portId].join(' · ')],
           ['上报槽位', obs?.slot], ['端口标识', obs?.portName], ['dev_port', obs?.devPort],
         ].filter(([, value]) => value || value === 0)
         const details = port && h('section', { className: 'hh-selection', key: port.id, 'aria-label': '选中网口' },
@@ -16299,24 +16301,21 @@ window.__ModuleLoader__.load({
           if (profile.controller) add(systems, text(profile.ip), device)
         }
         if (device.kind === 'switch' || host?.system?.virtual) continue
-        if (host?.failedAt || device.discovery?.failedAt) {
-          // A failed refresh cannot turn a previously shared MAC into a unique
-          // identity. Retain only the veto, never an endpoint from the old scan.
-          for (const p of device.ports) {
-            const nic = p.hostObserved
-            for (const mac of [nic?.currentMac, nic?.permanentMac, p.observed?.mac, p.peerMac].map(physicalMac)) {
-              if (mac) staleMacs.add(mac)
-            }
-          }
-          continue
-        }
         const byName = new Map()
         names.set(device, byName)
         for (const p of device.ports) {
           const nic = p.hostObserved, array = p.observed
-          if (nic && (!host?.collectedAt || nic.collectedAt !== host.collectedAt || nic.wwpn ||
-              (nic.kind && nic.kind !== 'physical') || nic.vlan)) continue
-          if (array && (!device.discovery?.collectedAt || array.collectedAt !== device.discovery.collectedAt)) continue
+          // A missing port, just like a failed device, cannot make a shared MAC
+          // unique. Keep its veto but never identify a peer using the stale row.
+          if (host?.failedAt || device.discovery?.failedAt ||
+              (nic && (!host?.collectedAt || nic.collectedAt !== host.collectedAt)) ||
+              (array && (!device.discovery?.collectedAt || array.collectedAt !== device.discovery.collectedAt))) {
+            for (const mac of [nic?.currentMac, nic?.permanentMac, array?.mac, p.peerMac].map(physicalMac)) {
+              if (mac) staleMacs.add(mac)
+            }
+            continue
+          }
+          if (nic && (nic.wwpn || (nic.kind && nic.kind !== 'physical') || nic.vlan)) continue
           const permanent = physicalMac(nic?.permanentMac || array?.mac) || physicalMac(p.peerMac)
           const arrayState = array && observedState(array.linkStatus)
           const peer = { device, port: p, b: end(device, p), permanent, bond: nic?.bond || array?.bond, arrayState,
@@ -16337,6 +16336,7 @@ window.__ModuleLoader__.load({
 
     const unresolved = (reason, evidence) => ({ status: 'unresolved', reason, evidence })
     const conflict = (reason, evidence) => ({ status: 'conflict', reason, evidence })
+    const physicalConflict = (reason, evidence) => ({ ...conflict(reason, evidence), physicalConflict: true })
 
     // Keep an explicitly empty socket in the index to surface stale neighbor
     // claims as conflicts, without treating unscanned manual ports as empty.
@@ -16360,7 +16360,7 @@ window.__ModuleLoader__.load({
       const evidence = ['LLDP', identity?.name, address ? 'Port ID · MAC 尾号 ' + address.slice(-5) :
         portId && 'Port ID ' + portId].filter(Boolean).join(' · ')
       if (index.staleMacs.has(address) || index.staleMacs.has(chassisMac)) {
-        return unresolved('邻居 MAC 关联到采集失败的设备，请重新采集', evidence)
+        return unresolved('邻居 MAC 关联到未采到的端口或采集失败的设备，请重新采集', evidence)
       }
       if (owners.size > 1) return conflict('邻居设备标识不唯一，请核对系统名和机箱 ID', evidence)
       if (direct && identity && identity.kind !== 'array') return conflict('LLDP 邻居并非所选阵列，请核对设备范围与接线', evidence)
@@ -16408,7 +16408,7 @@ window.__ModuleLoader__.load({
       if (learned.size > 1) return unresolved('可能为上联口，无法确定直连对象', '动态表 · ' + learned.size + ' 个 MAC')
       const ports = index.addresses.get(id)
       const evidence = '动态 MAC 表 · 尾号 ' + id.slice(-5)
-      if (index.staleMacs.has(id)) return unresolved('该 MAC 关联到采集失败的设备，请重新采集', evidence)
+      if (index.staleMacs.has(id)) return unresolved('该 MAC 关联到未采到的端口或采集失败的设备，请重新采集', evidence)
       if (ports.size !== 1) return unresolved('该 MAC 由多个物理口共用', evidence)
       const peer = [...ports][0]
       if (peer.bond) return unresolved('动态 MAC 无法确定 bond 成员口', evidence)
@@ -16491,7 +16491,7 @@ window.__ModuleLoader__.load({
             }
             const old = hits.get(source)
             if (old && old.peer !== peer) {
-              hits.set(source, conflict('多个终端收到同一交换机口的通告', evidence))
+              hits.set(source, physicalConflict('多个终端收到同一交换机口的通告', evidence))
             } else if (!old || detail.status === 'conflict' || (old.status === 'candidate' && detail.status === 'matched')) {
               hits.set(source, { peer, ...detail })
             }
@@ -16507,7 +16507,7 @@ window.__ModuleLoader__.load({
       const evidence = reverse.evidence.replace(/^主机 LLDP 缓存/, '双向 LLDP')
       if (reading.neighbors.length > 1 || forward.status === 'conflict' ||
           (forward.peer && forward.peer !== reverse.peer)) {
-        return conflict('交换机和终端收到的邻居信息冲突', evidence)
+        return physicalConflict('交换机和终端收到的邻居信息冲突', evidence)
       }
       if (!forward.peer) return { ...reverse, status: 'candidate', reason: '交换机收到的另一端身份尚未确认' }
       const result = forward.status === 'matched' ? forward : reverse
@@ -16535,12 +16535,19 @@ window.__ModuleLoader__.load({
       if (!peer) return null
       const reverse = peer.port.observed.lacp
       if (reverse.partnerSystem !== local.actorSystem || reverse.partnerPort !== local.actorPort) {
-        return conflict('两端 LACP 记录指向不同成员口', evidence)
+        return physicalConflict('两端 LACP 记录指向不同成员口', evidence)
       }
       return { peer, source: 'lacp', status: 'matched', evidence, reason: 'Bond4 两端系统和成员端口号互相吻合' }
     }
 
+    function neighborIssue(nic) {
+      return nic.lldpIssue === 'multiple'
+        ? { ...physicalConflict('同一主机口发现多个邻居，无法确认物理接线', 'LLDP · 多个邻居'), source: 'lldp' }
+        : { ...unresolved('LLDP 邻居记录不完整，请重新采集', 'LLDP · 记录不完整'), source: 'lldp' }
+    }
+
     function directReading(nic, index) {
+      if (nic.lldpIssue) return neighborIssue(nic)
       const member = memberPeer(nic, index)
       if (nic.lldpNeighbor) {
         const result = { ...lldp(nic.lldpNeighbor, index, true), source: 'lldp' }
@@ -16548,7 +16555,7 @@ window.__ModuleLoader__.load({
           return { ...conflict('LLDP 邻居并非所选阵列，请核对设备范围与接线', result.evidence), source: 'lldp' }
         }
         if (member && (member.status === 'conflict' || (result.peer && result.peer !== member.peer))) {
-          return conflict('LLDP 与 LACP 信息不一致，请核对端口', result.evidence)
+          return physicalConflict('LLDP 与 LACP 信息不一致，请核对端口', result.evidence)
         }
         if (member && result.status !== 'matched' && result.status !== 'conflict') return member
         if (result.status === 'unresolved') result.reason = '已收到 LLDP，未定位对端 · ' + result.reason
@@ -16604,7 +16611,8 @@ window.__ModuleLoader__.load({
         const result = directReading(mixed && nic.neighborMac ? { ...nic, neighborMac: undefined } : nic, index)
         const mac = physicalMac(nic.currentMac)
         const unique = mac && !index.staleMacs.has(mac) && index.addresses.get(mac)?.size === 1
-        if (mixed && !nic.lldpNeighbor && result.status === 'unresolved') {
+        const hasNeighbor = nic.lldpNeighbor || nic.lldpIssue
+        if (mixed && !hasNeighbor && result.status === 'unresolved') {
           result.reason = !mixed.ready ? '交换机采集不完整，请检查连接并重新采集'
             : !unique || nic.bond ? '当前 MAC 缺失、共用或属于聚合口，无法独立核对'
             : '广播或邻居 MAC 不能确认直连，需核对双标记和交换机记录'
@@ -16614,7 +16622,7 @@ window.__ModuleLoader__.load({
           }
         }
         const available = !nic.bond && !nic.lacp && port.link === 'up' && (!mixed || mixed.ready && unique) &&
-          (result.status === 'unresolved' || result.source === 'arp') && !nic.lldpNeighbor && !!device.hostDiscovery?.profile &&
+          (result.status === 'unresolved' || result.source === 'arp') && !hasNeighbor && !!device.hostDiscovery?.profile &&
           /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(nic.name)
         const saved = used.get(socketKey(a))
         const canProbe = available && (!saved || !!mixed)
@@ -16646,7 +16654,7 @@ window.__ModuleLoader__.load({
               : mixed ? '仅此口收到双标记，未取得双端 MAC 唯一核验结果，仍需排除透明转发'
               : target.port.observed.nic + (capture ? ' 唯一收到本轮标记' : ' 两轮收发增量唯一吻合') })
         }
-        if (!mixed && saved && !sample && !result.peer && result.status === 'unresolved' && !nic.lldpNeighbor) {
+        if (!mixed && saved && !sample && !result.peer && result.status === 'unresolved' && !hasNeighbor) {
           rows.push({ a, b: saved, status: 'existing', evidence: '已记录接线', reason: '缺少新的邻居记录，保留原接线' })
           continue
         }
@@ -16672,7 +16680,7 @@ window.__ModuleLoader__.load({
         add(claims, socketKey(row.b), row)
       }
       checkClaims(claims, links, null)
-      for (const row of rows) if (row.status === 'conflict' && !row.attempted) delete row.canProbe
+      for (const row of rows) if (row.status === 'conflict' && !row.attempted && !row.arpConflict) delete row.canProbe
       return rows
     }
 
@@ -16700,6 +16708,10 @@ window.__ModuleLoader__.load({
           if (!peer) continue
           row.b = peer.b
           if (row.status === 'conflict') continue
+          if (peer.port.hostObserved?.lldpIssue) {
+            Object.assign(row, neighborIssue(peer.port.hostObserved))
+            continue
+          }
           const inactive = linkConflict(peer, row.evidence, down)
           if (inactive) {
             Object.assign(row, inactive)
@@ -16730,22 +16742,33 @@ window.__ModuleLoader__.load({
       for (const [key, group] of claims) {
         const confirmed = [...group].filter(r => r.status === 'matched')
         const sources = direct?.get(key)
+        const arpOnly = !direct && group.size > 1 && [...group].every(r => r.source === 'arp')
         for (const row of group) {
           const source = socketKey(row.a)
           if (sources && !sources.has(source)) {
             Object.assign(row, conflict('LLDP 指向其他交换机端口', row.evidence))
           } else if (sources?.size > 1 || (group.size > 1 && !(confirmed.length === 1 && confirmed[0] === row &&
               (direct || [...group].every(other => other === row || other.source === 'arp'))))) {
+            if (row.status === 'matched' && (sources?.size > 1 || confirmed.length > 1)) row.physicalConflict = true
             Object.assign(row, conflict(direct ? '多个交换机端口指向同一物理口' : '多个主机口指向同一阵列口', row.evidence))
+            // Competing layer-3 hints veto assignment, not independent testing.
+            if (arpOnly) row.arpConflict = true
           } else if (saved.get(source) === key) {
             if (row.status === 'candidate') row.confirmed = false
             row.reason = row.status === 'matched' ? '与已有接线一致' : '与已有接线相符，仍需核对直连关系'
             row.status = 'existing'
           } else if (saved.has(source) || saved.has(key)) {
             Object.assign(row, conflict('端口已连接到其他位置，请先核对原接线', row.evidence))
+            if (row.source === 'arp') row.arpConflict = true
+            else if (!direct && ['counter', 'tcpdump'].includes(row.source)) row.registrationMismatch = true
           }
         }
       }
+    }
+
+    function probeEligible(row) {
+      return !!row?.canProbe && (row.status !== 'conflict' || (row.source === 'arp' && row.arpConflict === true) ||
+        row.registrationMismatch === true)
     }
 
     // A switch claim reserves the physical socket even if its MAC is only
@@ -16783,14 +16806,16 @@ window.__ModuleLoader__.load({
         if (!row.b || !['candidate', 'matched'].includes(row.status)) return row
         const a = socketKey(row.a), b = socketKey(row.b)
         const existing = byPort.get(a) === b
-        if (!existing && (byPort.has(a) || byPort.has(b))) return { ...row, status: 'conflict', reason: row.reason + ' · 与已登记的接线不符，请核对' }
+        if (!existing && (byPort.has(a) || byPort.has(b))) return { ...row, status: 'conflict',
+          ...(row.source === 'dual_marker' && { registrationMismatch: true }),
+          reason: row.reason + ' · 与已登记的接线不符，请核对' }
         if (row.source === 'dual_marker' && row.status === 'matched') row.directInferred = true
         if (existing) return { ...row, status: 'existing', confirmed: row.status === 'matched' }
         return row
       })
     }
 
-    return { incompleteProbe, isMixedCandidate, isInferredDirect, findDirectPeers, findSwitchPeers, findTopologyPeers }
+    return { incompleteProbe, isMixedCandidate, isInferredDirect, findDirectPeers, findSwitchPeers, probeEligible, findTopologyPeers }
     })()
 
     const __discoveryGraph = (() => {
@@ -17033,6 +17058,7 @@ window.__ModuleLoader__.load({
     const { arrayDisplayDevice, arrayMappingText, observedState, pendingArrayPorts, portStateText, stateLink } = __doradoDiscovery
     const { socketKey, wireIndex, wireNumber } = __manualWiring
     const { endpointLabel, slotNames } = __manualSlots
+    const { probeEligible } = __switchPeers
     // Inventory is the source of sockets. A missing peer is never a missing port.
     // Only the server can confirm management routes and live identity at execution.
     function probeInventory(devices, rows, links = [], mixed = false, probePolicy) {
@@ -17087,10 +17113,11 @@ window.__ModuleLoader__.load({
           else if (obs.kind !== 'physical' || obs.parent || obs.vlan || obs.wwpn) add('logical', '非独立以太网物理口')
           else if (!scan.profile?.id || !scan.profile.ip || (d.connectionIds && !d.connectionIds.includes(scan.profile.id))) add('bound', '缺少主机管理连接')
           else if (failedSwitch) add('switch', '交换机采集不完整')
-          else if (row?.status === 'conflict') add('conflict', row.reason || '接线证据冲突')
+          else if (obs.lldpIssue) add('lldp', obs.lldpIssue === 'multiple' ? 'LLDP 发现多个邻居，请核对接线' : 'LLDP 记录不完整，请重新采集')
+          else if (row?.status === 'conflict' && !probeEligible(row)) add('conflict', row.reason || '接线证据冲突')
           else if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(obs.name || '')) add('name', '网卡名不符合探测要求')
-          else if (row?.canProbe && socketKey(row.a) === key && !obs.lldpNeighbor) add('send',
-            (obs.neighborMac ? '仅有邻居 MAC 线索' : '未发现 LLDP') + ' · 可探测，执行前复核管理路径')
+          else if (probeEligible(row) && socketKey(row.a) === key && !obs.lldpNeighbor) add('send',
+            (row.arpConflict ? 'ARP / ND 线索冲突' : obs.neighborMac ? '仅有邻居 MAC 线索' : '未发现 LLDP') + ' · 可探测，执行前复核管理路径')
           else if (row?.b) add('identified', row.reason || '已有对端记录')
           else if (obs.lldpNeighbor) add('lldp', '已有 LLDP 邻居，请核对对端标识')
           else add('mac', row?.reason || '没有可用的主动探测记录')
@@ -17266,6 +17293,7 @@ window.__ModuleLoader__.load({
             mac: mac(obs?.mac), manualMac: mac(p.peerMac), currentMac: mac(obs?.currentMac),
             permanentMac: mac(obs?.permanentMac), neighborMac: mac(obs?.neighborMac),
             ...(learned.length && { learned: [...new Set(learned)] }),
+            ...(['multiple', 'incomplete'].includes(obs?.lldpIssue) && { lldpIssue: obs.lldpIssue }),
             ...(lldp.length && { lldp: lldp.map(n => ({ chassis: mac(n.chassisId), port: mac(n.portId) })) }),
             ...(obs?.lacp && { lacp: { actor: mac(obs.lacp.actorSystem), partner: mac(obs.lacp.partnerSystem) } }),
             eligible: candidates.has(key), preselected: flag(decision?.preselected), canSend: flag(decision?.canSend), canListen: flag(decision?.canListen),
@@ -17648,169 +17676,6 @@ window.__ModuleLoader__.load({
     }
 
     return { selectedWires, createPeerReview }
-    })()
-
-    const __networkReview = (() => {
-    const { cableStatus, wireNumber } = __manualWiring
-    const { arrayMappingText, observedState, portStateText } = __doradoDiscovery
-    const { displayPortLink, portStatusText } = __doradoEditor
-    const { endpointLabel, slotNames } = __manualSlots
-    const stamp = d => d.discovery?.failedAt || d.hostDiscovery?.failedAt || d.switchDiscovery?.failedAt ||
-      d.discovery?.collectedAt || d.hostDiscovery?.collectedAt || d.switchDiscovery?.collectedAt
-
-    // One comparison per device. A port retained to preserve an existing cable
-    // is not a fresh observation, and an absent observation is not LINK_DOWN.
-    function inventoryChanges(before, after) {
-      const at = stamp(after)
-      if (!before || !at || at === stamp(before)) return null
-      if (!stamp(before)) return []
-      const rows = []
-      const oldPorts = new Map(before.ports.map(p => [p.id, p]))
-      const slots = slotNames(after)
-      const oldSlots = new Map(before.slots?.map(s => [s.name, s]))
-      function delta(item, field, oldValue, newValue) {
-        if (oldValue === newValue) return
-        rows.push({ deviceId: after.id, ...item, field, before: oldValue || '未知', after: newValue || '未知' })
-      }
-      for (const s of after.slots || []) {
-        const old = oldSlots.get(s.name)
-        const seen = s.observed?.collectedAt === at
-        const known = old?.observed?.collectedAt === stamp(before)
-        if (!seen && !known) continue
-        const item = { slot: s.name, name: s.name }
-        delta(item, '卡件', known ? old.type : '未采到', seen ? s.type : '未采到')
-        if (seen && known) {
-          delta(item, '运行状态', old.observed.runningState, s.observed.runningState)
-          delta(item, '健康状态', old.observed.healthState, s.observed.healthState)
-        }
-      }
-      function comparePort(item, old, cur) {
-        const prev = old?.collectedAt === stamp(before) ? old : null
-        const next = cur?.collectedAt === at ? cur : null
-        if (!prev && !next) return
-        const state = row => row ? portStateText(after.kind === 'array' ? observedState(row.linkStatus) : row.link) : '未采到'
-        delta(item, '链路', state(prev), state(next))
-        if (!prev || !next) return
-        delta(item, 'PortId', prev.portId, next.portId)
-        if (after.kind === 'array') {
-          delta(item, 'VRF', prev.vrf || '未记录', next.vrf || '未记录')
-          delta(item, '网卡名', prev.nic || '未匹配', next.nic || '未匹配')
-          if (prev.nicMapping !== next.nicMapping) {
-            delta(item, '网卡映射', prev.nicMapping ? arrayMappingText(before, prev) : '未记录',
-              next.nicMapping ? arrayMappingText(after, next) : '未记录')
-          }
-        }
-        if (prev.kind === 'physical' && next.kind === 'physical') {
-          delta(item, '接口名', prev.name, next.name)
-          delta(item, '卡件', prev.model, next.model)
-          delta(item, '槽位', prev.slot, next.slot)
-          delta(item, '插口', prev.portName, next.portName)
-        }
-        delta(item, 'IP', prev.ips?.slice().sort().join('、') || '无', next.ips?.slice().sort().join('、') || '无')
-        delta(item, '速率', prev.speedMbps && prev.speedMbps + ' Mbps', next.speedMbps && next.speedMbps + ' Mbps')
-        for (const k of ['bond', 'vlan', 'parent']) delta(item, k === 'parent' ? '下层接口' : k, prev[k] || '无', next[k] || '无')
-      }
-      for (const port of after.ports) {
-        const old = oldPorts.get(port.id)
-        comparePort({ portId: port.id, name: endpointLabel(port, slots.get(port.id)) },
-          old?.observed || old?.hostObserved || old?.switchObserved, port.observed || port.hostObserved || port.switchObserved)
-        oldPorts.delete(port.id)
-      }
-      for (const old of oldPorts.values()) comparePort({ name: old.name }, old.observed || old.hostObserved || old.switchObserved, null)
-      const logical = d => new Map(d.hostDiscovery?.logical?.map(row => [row.name, row]))
-      const prev = logical(before), next = logical(after)
-      for (const name of new Set([...prev.keys(), ...next.keys()])) comparePort({ name }, prev.get(name), next.get(name))
-      return rows
-    }
-
-    function copyNetwork(draft, networks) {
-      const used = new Set(networks.map(n => n.name.toLowerCase()))
-      let name
-      for (let i = 1; ; i++) {
-        const suffix = ' · 副本' + (i === 1 ? '' : ' ' + i)
-        name = (draft.name.trim() || '未命名组网').slice(0, 96 - suffix.length) + suffix
-        if (!used.has(name.toLowerCase())) break
-      }
-      return { ...structuredClone(draft), id: '', name }
-    }
-
-    // Self-contained SVG. Repeat end labels for each cable, including lines which
-    // would be outside the viewport. Never export an SSH profile or management IP.
-    function wiringImage(name, devices, links) {
-      const esc = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-      const ends = new Map()
-      for (const d of devices) {
-        const slots = slotNames(d)
-        for (const p of d.ports) {
-          const state = displayPortLink(d, p)
-          const observed = p.observed || p.hostObserved || p.switchObserved
-          const source = d.simulated ? '模拟' : observed || d.switchDiscovery ? observed?.collectedAt === stamp(d) && !d.switchDiscovery?.failedAt ? '采集' : '未采到' : '手动'
-          ends.set(d.id + '/' + p.id, { title: d.name, port: endpointLabel(p, slots.get(p.id)), state, source, label: portStatusText(d, p) })
-        }
-      }
-      const parts = []
-      function lines(s, x, y, max, size, color, weight = 400, center = false) {
-        let row = '', width = 0
-        function put() {
-          parts.push('<text x="' + x + '" y="' + y + '" font-size="' + size + '" font-weight="' + weight +
-            '" fill="' + color + '" text-anchor="' + (center ? 'middle' : 'start') + '">' + esc(row) + '</text>')
-          y += size + 6
-          row = ''
-          width = 0
-        }
-        for (const c of String(s || '')) {
-          const advance = size * (/[a-z0-9 .:]/.test(c) ? .65 : 1.05)
-          if (width + advance > max) put()
-          row += c
-          width += advance
-        }
-        if (row) put()
-        return y
-      }
-      let y = lines(name || '未命名组网', 32, 48, 1010, 26, '#183832', 650)
-      y = lines(devices.length + ' 台设备  /  ' + links.length + ' 条计划接线   ·   ' + (devices.some(d => d.simulated) ? '离线模拟端口状态' : '端口状态取自最近采集或手动标记'), 32, y + 2, 1000, 15, '#456560') + 10
-      for (const [i, wire] of links.entries()) {
-        const pair = [wire.a, wire.b].map(end => ends.get(end.deviceId + '/' + end.portId))
-        const status = cableStatus(pair[0].state, pair[1].state)
-        const top = y
-        let bottom = top
-        const offset = parts.length
-        for (const [index, data] of pair.entries()) {
-          const x = index ? 724 : 50
-          let ty = lines(data.title, x, top + 32, 312, 18, '#193b36', 600)
-          ty = lines(data.port, x, ty, 312, 16, '#243b40')
-          ty = lines(data.source + ' · ' + data.label, x, ty, 312, 14,
-            ({ up: '#157651', down: '#b52e2b', unknown: '#586d6b' })[data.state])
-          bottom = Math.max(bottom, ty)
-        }
-        const titleEnd = lines(wireNumber(i) + ' 号线 · ' + status.label, 540, top + 32, 288, 16, '#253440', 600, true)
-        const ly = lines(wire.label, 540, titleEnd, 288, 15, '#43525b', 500, true)
-        const bar = Math.max(ly - 8, top + 50)
-        const dash = status.dash ? ' stroke-dasharray="' + status.dash + '"' : ''
-        parts.push('<path d="M382 ' + bar + 'h316" stroke="' + status.color + '" stroke-width="3"' + dash + '/>' +
-          [382, 698].map(x => '<circle cx="' + x + '" cy="' + bar + '" r="6" fill="' + status.color + '"/>').join(''))
-        bottom = Math.max(bottom, lines(wire.note, 540, bar + 23, 296, 14, '#566967', 400, true))
-        parts.splice(offset, 0, '<rect x="28" y="' + top + '" width="1024" height="' + (bottom - top + 5) + '" rx="12" fill="#fff" stroke="#d8e4e1"/>')
-        y = bottom + 19
-      }
-      return '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="' + (y + 12) +
-        '" font-family="Microsoft YaHei, sans-serif"><rect width="100%" height="100%" fill="#f3f7f6"/>' + parts.join('') + '</svg>'
-    }
-
-    function exportNetwork(draft, devices) {
-      const image = wiringImage(draft.name, devices, draft.links)
-      const url = URL.createObjectURL(new Blob([image], { type: 'image/svg+xml;charset=utf-8' }))
-      const a = document.createElement('a')
-      a.href = url
-      a.download = (draft.name.trim() || '环境组网').replace(/[\\/:*?"<>|]/g, '_') + '.svg'
-      document.body.appendChild(a)
-      try { a.click() } finally {
-        a.remove()
-        setTimeout(() => URL.revokeObjectURL(url), 30000)
-      }
-    }
-
-    return { inventoryChanges, copyNetwork, wiringImage, exportNetwork }
     })()
 
     const __manualBoard = (() => {
@@ -18680,6 +18545,7 @@ window.__ModuleLoader__.load({
     const { displayPortLink } = __doradoEditor
     const { endpointLabel, slotNames } = __manualSlots
     const { sameSocket, socketKey, wireHistoryKey, wireNumber, wireRecord, wireStates } = __manualWiring
+    const { probeEligible } = __switchPeers
     const wireLabels = Object.fromEntries(Object.entries(wireStates).map(([key, value]) => [key, value.label]))
 
     function endpointIndex(devices) {
@@ -18700,35 +18566,46 @@ window.__ModuleLoader__.load({
       return index
     }
 
-    // Replay only an observation tied to the exact saved pair and inventory.
+    // Replay only an observation tied to the exact measured pair and inventory.
     // Never manufacture packets or eligibility from a cable drawn by a user.
     function withSavedProbes(rows, endpoints, draft, snapshot, excluded = []) {
       const saved = snapshot?.networks.find(n => n.id === draft.id)
-      if (!saved || !snapshot.wire_history || saved.deviceIds.length !== draft.deviceIds.length ||
+      if (!saved || (!snapshot.wire_history && !snapshot.wire_peers) || saved.deviceIds.length !== draft.deviceIds.length ||
           !saved.deviceIds.every(id => draft.deviceIds.includes(id))) return rows
       const blocked = new Set(excluded.map(socketKey))
       const byHost = new Map()
-      for (const line of draft.links) {
-        const a = endpoints.get(socketKey(line.a)), b = endpoints.get(socketKey(line.b))
-        const [host, array] = a?.device.kind === 'host' ? [a, b] : [b, a]
-        if (host?.device.kind !== 'host' || array?.device.kind !== 'array' ||
+      const planned = new Set(draft.links.flatMap(({ a, b }) => [socketKey(a), socketKey(b)]))
+      const previous = new Map()
+      for (const line of saved.links) {
+        const record = snapshot.wire_history?.[wireHistoryKey(saved.id, line)]
+        if (!record) continue
+        const [a, b] = endpoints.get(socketKey(line.a))?.device.kind === 'host' ? [line.a, line.b] : [line.b, line.a]
+        previous.set(socketKey(a), { ...record, target: b })
+      }
+      for (const [key, host] of endpoints) {
+        if (host.device.kind !== 'host') continue
+        const record = snapshot.wire_peers?.[saved.id + ':' + key] || previous.get(key)
+        if (!record?.target || (!planned.has(key) && !planned.has(socketKey(record.target)))) continue
+        const array = endpoints.get(socketKey(record.target))
+        if (array?.device.kind !== 'array' ||
             host.link !== 'up' || array.link !== 'up' || !array.port.observed?.nic ||
             array.port.observed.bond || array.port.observed.lacp) continue
-        const record = snapshot.wire_history[wireHistoryKey(draft.id, line)]
-        if (!record?.checked_at || record.strength !== 'observed' || record.stale ||
+        if (!record.checked_at || record.strength !== 'observed' || record.stale ||
             record.revision !== snapshot.revision || (record.source !== 'tcpdump' &&
               !(record.source === 'dual_marker' && record.directInferred === true))) continue
-        byHost.set(socketKey(host.end), { target: array.end, record })
+        byHost.set(key, { target: array.end, record })
       }
       for (const row of rows) {
-        if (row.attempted || row.status === 'conflict') blocked.add(socketKey(row.a))
+        if (row.attempted || (row.status === 'conflict' && !probeEligible(row))) blocked.add(socketKey(row.a))
         if (row.b && row.source !== 'arp') blocked.add(socketKey(row.b))
       }
       return rows.map(row => {
         const key = socketKey(row.a)
         const prior = byHost.get(key)
-        if (!prior || !row.canProbe || blocked.has(key) || blocked.has(socketKey(prior.target)) ||
-            (row.b && !sameSocket(row.b, prior.target)) || (row.status !== 'unresolved' && row.source !== 'arp')) return row
+        // The inventory's ARP hint predates this capture. A fresh probe or
+        // physical claim above still takes precedence over the saved result.
+        if (!prior || !probeEligible(row) || blocked.has(key) || blocked.has(socketKey(prior.target)) ||
+            (row.source !== 'arp' && (row.b || row.status !== 'unresolved'))) return row
         const { target, record } = prior
         const { label, detail } = wireRecord(record)
         return { ...row, status: 'matched', b: target, source: record.source, restored: true,
@@ -18740,31 +18617,47 @@ window.__ModuleLoader__.load({
     // Compare the plan against independent observations. In the assignment dialog
     // a row can be "existing" even when it has no new peer evidence.
     function assessWires(links, endpoints, observations) {
-      const sources = new Map(), claims = new Map()
+      // Index facts at both ends. A missing reading on a host must not mask a
+      // switch that has positively identified a different host port (or vice versa).
+      const bySocket = new Map()
+      const add = (ref, row) => {
+        const key = socketKey(ref)
+        if (!bySocket.has(key)) bySocket.set(key, [])
+        bySocket.get(key).push(row)
+      }
       for (const row of observations) {
-        sources.set(socketKey(row.a), row)
-        if (row.status === 'matched' && row.b) claims.set(socketKey(row.b), row)
+        add(row.a, row)
+        if (row.b && (row.status === 'matched' || row.physicalConflict)) add(row.b, row)
       }
       const info = ref => endpoints.get(socketKey(ref))
       return links.map(({ a, b }, index) => {
-        const direct = sources.get(socketKey(a)) || sources.get(socketKey(b))
-        const inverse = claims.get(socketKey(a)) || claims.get(socketKey(b))
-        const row = direct?.status === 'matched' ? direct : inverse || direct
-        // Keep the common port on the left when the discrepancy is discovered in reverse.
-        const reverse = row === inverse && row !== direct
+        const ends = [socketKey(a), socketKey(b)].sort()
+        const rows = [...new Set(ends.flatMap(key => bySocket.get(key) || []))]
+        const matches = rows.filter(r => r.status === 'matched' && r.b)
+        // Reciprocal observations of one pair agree. Different physical pairs
+        // cannot be collapsed into a single proposed edit, even if one agrees.
+        const ambiguous = new Set(matches.map(r => wireHistoryKey('', r))).size > 1
+        const row = rows.find(r => r.physicalConflict) || matches[0] ||
+          rows.find(r => r.status === 'conflict') || rows.find(r => r.status === 'candidate') || rows[0]
+        const reverse = row && !sameSocket(row.a, a) && !sameSocket(row.a, b)
         const source = reverse ? row?.b : row?.a
         const [left, right] = sameSocket(source, b) ? [info(b), info(a)] : [info(a), info(b)]
-        const match = row?.status === 'matched' && row.b
-        const actual = match && info(reverse ? row.a : row.b)
+        const actual = !ambiguous && row?.status === 'matched' && row.b ? info(reverse ? row.a : row.b) : null
         const down = [left, right].filter(x => x.link === 'down')
         const failed = [left, right].filter(x => x.failedAt)
+        const mismatch = actual && !sameSocket(actual.end, right.end)
+        const physicalConflict = !failed.length && !!(ambiguous || mismatch || row?.physicalConflict)
+        const evidence = ambiguous ? [...new Set(matches.map(r => r.evidence).filter(Boolean))].join(' / ') : row?.evidence
         let state = 'wait', reason = row?.reason || '没有可确认对端的邻居或探测记录。'
         if (down.length) {
           state = 'down'
           reason = down.map(x => x.label).join('、') + ' 为 Down，请检查对应模块与接线。'
         } else if (failed.length) {
           reason = failed.map(x => x.device.name).join('、') + ' 最近采集失败，请重新采集。'
-        } else if (actual && !sameSocket(actual.end, right.end)) {
+        } else if (ambiguous) {
+          state = 'conflict'
+          reason = '两端实测指向不同接线，请分别核对物理端口。'
+        } else if (mismatch) {
           state = 'diff'
           reason = '实测对端与登记不符，原接线保持不变。'
         } else if (actual && left.link === 'up' && right.link === 'up') {
@@ -18782,7 +18675,7 @@ window.__ModuleLoader__.load({
         if (inferred || (row?.restored && state === 'ok')) reason = row.reason
         return { index, number: wireNumber(index), state, label: inferred ? '已识别（推定直连）' : wireLabels[state],
           manual: state === 'wait' && !failed.length && (!row || (row.status === 'unresolved' && !row.attempted && !row.source)),
-          left, right, actual: failed.length ? null : actual, evidence: failed.length ? '' : row?.evidence, reason }
+          left, right, actual: failed.length ? null : actual, evidence: failed.length ? '' : evidence, physicalConflict, reason }
       })
     }
 
@@ -18795,6 +18688,187 @@ window.__ModuleLoader__.load({
     return { wireLabels, endpointIndex, withSavedProbes, assessWires, networkHandoff }
     })()
 
+    const __networkReview = (() => {
+    const { cableStatus, wireNumber, wireStates } = __manualWiring
+    const { findTopologyPeers } = __switchPeers
+    const { assessWires, endpointIndex, withSavedProbes } = __topologyEvidence
+    const { arrayMappingText, observedState, portStateText } = __doradoDiscovery
+    const { displayPortLink, portStatusText } = __doradoEditor
+    const { endpointLabel, slotNames } = __manualSlots
+    const stamp = d => d.discovery?.failedAt || d.hostDiscovery?.failedAt || d.switchDiscovery?.failedAt ||
+      d.discovery?.collectedAt || d.hostDiscovery?.collectedAt || d.switchDiscovery?.collectedAt
+
+    // One comparison per device. A port retained to preserve an existing cable
+    // is not a fresh observation, and an absent observation is not LINK_DOWN.
+    function inventoryChanges(before, after) {
+      const at = stamp(after)
+      if (!before || !at || at === stamp(before)) return null
+      if (!stamp(before)) return []
+      const rows = []
+      const oldPorts = new Map(before.ports.map(p => [p.id, p]))
+      const slots = slotNames(after)
+      const oldSlots = new Map(before.slots?.map(s => [s.name, s]))
+      function delta(item, field, oldValue, newValue) {
+        if (oldValue === newValue) return
+        rows.push({ deviceId: after.id, ...item, field, before: oldValue || '未知', after: newValue || '未知' })
+      }
+      for (const s of after.slots || []) {
+        const old = oldSlots.get(s.name)
+        const seen = s.observed?.collectedAt === at
+        const known = old?.observed?.collectedAt === stamp(before)
+        if (!seen && !known) continue
+        const item = { slot: s.name, name: s.name }
+        delta(item, '卡件', known ? old.type : '未采到', seen ? s.type : '未采到')
+        if (seen && known) {
+          delta(item, '运行状态', old.observed.runningState, s.observed.runningState)
+          delta(item, '健康状态', old.observed.healthState, s.observed.healthState)
+        }
+      }
+      function comparePort(item, old, cur) {
+        const prev = old?.collectedAt === stamp(before) ? old : null
+        const next = cur?.collectedAt === at ? cur : null
+        if (!prev && !next) return
+        const state = row => row ? portStateText(after.kind === 'array' ? observedState(row.linkStatus) : row.link) : '未采到'
+        delta(item, '链路', state(prev), state(next))
+        if (!prev || !next) return
+        delta(item, 'PortId', prev.portId, next.portId)
+        if (after.kind === 'array') {
+          delta(item, 'VRF', prev.vrf || '未记录', next.vrf || '未记录')
+          delta(item, '网卡名', prev.nic || '未匹配', next.nic || '未匹配')
+          if (prev.nicMapping !== next.nicMapping) {
+            delta(item, '网卡映射', prev.nicMapping ? arrayMappingText(before, prev) : '未记录',
+              next.nicMapping ? arrayMappingText(after, next) : '未记录')
+          }
+        }
+        if (prev.kind === 'physical' && next.kind === 'physical') {
+          delta(item, '接口名', prev.name, next.name)
+          delta(item, '卡件', prev.model, next.model)
+          delta(item, '槽位', prev.slot, next.slot)
+          delta(item, '插口', prev.portName, next.portName)
+        }
+        delta(item, 'IP', prev.ips?.slice().sort().join('、') || '无', next.ips?.slice().sort().join('、') || '无')
+        delta(item, '速率', prev.speedMbps && prev.speedMbps + ' Mbps', next.speedMbps && next.speedMbps + ' Mbps')
+        for (const k of ['bond', 'vlan', 'parent']) delta(item, k === 'parent' ? '下层接口' : k, prev[k] || '无', next[k] || '无')
+      }
+      for (const port of after.ports) {
+        const old = oldPorts.get(port.id)
+        comparePort({ portId: port.id, name: endpointLabel(port, slots.get(port.id)) },
+          old?.observed || old?.hostObserved || old?.switchObserved, port.observed || port.hostObserved || port.switchObserved)
+        oldPorts.delete(port.id)
+      }
+      for (const old of oldPorts.values()) comparePort({ name: old.name }, old.observed || old.hostObserved || old.switchObserved, null)
+      const logical = d => new Map(d.hostDiscovery?.logical?.map(row => [row.name, row]))
+      const prev = logical(before), next = logical(after)
+      for (const name of new Set([...prev.keys(), ...next.keys()])) comparePort({ name }, prev.get(name), next.get(name))
+      return rows
+    }
+
+    function copyNetwork(draft, networks) {
+      const used = new Set(networks.map(n => n.name.toLowerCase()))
+      let name
+      for (let i = 1; ; i++) {
+        const suffix = ' · 副本' + (i === 1 ? '' : ' ' + i)
+        name = (draft.name.trim() || '未命名组网').slice(0, 96 - suffix.length) + suffix
+        if (!used.has(name.toLowerCase())) break
+      }
+      return { ...structuredClone(draft), id: '', name }
+    }
+
+    // Never use the planned cables as observations. Verify only the devices in
+    // this network, and project labels rather than shipping inventory or SSH data.
+    function reviewWiring(devices, network, snapshot) {
+      const endpoints = endpointIndex(devices)
+      const rows = withSavedProbes(findTopologyPeers(devices), endpoints, network, snapshot)
+      return assessWires(network.links, endpoints, rows)
+    }
+
+    function wireDifference(review) {
+      if (!review?.physicalConflict && review?.state !== 'diff') return ''
+      return review.actual ? '登记 ' + review.right.label + '，实测 ' + review.actual.label
+        : '物理端口证据冲突，请重新核对两端'
+    }
+
+    // Self-contained SVG. Repeat end labels for each cable, including lines which
+    // would be outside the viewport. Never export an SSH profile or management IP.
+    function wiringImage(name, devices, links, assessments = reviewWiring(devices, { links })) {
+      const esc = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+      const ends = new Map()
+      for (const d of devices) {
+        const slots = slotNames(d)
+        for (const p of d.ports) {
+          const state = displayPortLink(d, p)
+          const observed = p.observed || p.hostObserved || p.switchObserved
+          const source = d.simulated ? '模拟' : observed || d.switchDiscovery ? observed?.collectedAt === stamp(d) && !d.switchDiscovery?.failedAt ? '采集' : '未采到' : '手动'
+          ends.set(d.id + '/' + p.id, { title: d.name, port: endpointLabel(p, slots.get(p.id)), state, source, label: portStatusText(d, p) })
+        }
+      }
+      const parts = []
+      function lines(s, x, y, max, size, color, weight = 400, center = false) {
+        let row = '', width = 0
+        function put() {
+          parts.push('<text x="' + x + '" y="' + y + '" font-size="' + size + '" font-weight="' + weight +
+            '" fill="' + color + '" text-anchor="' + (center ? 'middle' : 'start') + '">' + esc(row) + '</text>')
+          y += size + 6
+          row = ''
+          width = 0
+        }
+        for (const c of String(s || '')) {
+          const advance = size * (/[a-z0-9 .:]/.test(c) ? .65 : 1.05)
+          if (width + advance > max) put()
+          row += c
+          width += advance
+        }
+        if (row) put()
+        return y
+      }
+      let y = lines(name || '未命名组网', 32, 48, 1010, 26, '#183832', 650)
+      y = lines(devices.length + ' 台设备  /  ' + links.length + ' 条计划接线   ·   ' + (devices.some(d => d.simulated) ? '离线模拟端口状态' : '端口状态取自最近采集或手动标记'), 32, y + 2, 1000, 15, '#456560') + 10
+      for (const [i, wire] of links.entries()) {
+        const pair = [wire.a, wire.b].map(end => ends.get(end.deviceId + '/' + end.portId))
+        const difference = wireDifference(assessments[i])
+        const status = difference ? wireStates.diff : cableStatus(pair[0].state, pair[1].state)
+        const top = y
+        let bottom = top
+        const offset = parts.length
+        for (const [index, data] of pair.entries()) {
+          const x = index ? 724 : 50
+          let ty = lines(data.title, x, top + 32, 312, 18, '#193b36', 600)
+          ty = lines(data.port, x, ty, 312, 16, '#243b40')
+          ty = lines(data.source + ' · ' + data.label, x, ty, 312, 14,
+            ({ up: '#157651', down: '#b52e2b', unknown: '#586d6b' })[data.state])
+          bottom = Math.max(bottom, ty)
+        }
+        const titleEnd = lines(wireNumber(i) + ' 号线 · ' + status.label, 540, top + 32, 288, 16, '#253440', 600, true)
+        const ly = lines(wire.label, 540, titleEnd, 288, 15, '#43525b', 500, true)
+        const bar = Math.max(ly - 8, top + 50)
+        const dash = status.dash ? ' stroke-dasharray="' + status.dash + '"' : ''
+        parts.push('<path d="M382 ' + bar + 'h316" stroke="' + status.color + '" stroke-width="3"' + dash + '/>' +
+          [382, 698].map(x => '<circle cx="' + x + '" cy="' + bar + '" r="6" fill="' + status.color + '"/>').join(''))
+        const noteTop = lines(difference, 540, bar + 23, 296, 14, '#ad292b', 600, true)
+        bottom = Math.max(bottom, lines(wire.note, 540, noteTop, 296, 14, '#566967', 400, true))
+        parts.splice(offset, 0, '<rect x="28" y="' + top + '" width="1024" height="' + (bottom - top + 5) + '" rx="12" fill="#fff" stroke="#d8e4e1"/>')
+        y = bottom + 19
+      }
+      return '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="' + (y + 12) +
+        '" font-family="Microsoft YaHei, sans-serif"><rect width="100%" height="100%" fill="#f3f7f6"/>' + parts.join('') + '</svg>'
+    }
+
+    function exportNetwork(draft, devices, assessments) {
+      const image = wiringImage(draft.name, devices, draft.links, assessments)
+      const url = URL.createObjectURL(new Blob([image], { type: 'image/svg+xml;charset=utf-8' }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = (draft.name.trim() || '环境组网').replace(/[\\/:*?"<>|]/g, '_') + '.svg'
+      document.body.appendChild(a)
+      try { a.click() } finally {
+        a.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 30000)
+      }
+    }
+
+    return { inventoryChanges, copyNetwork, reviewWiring, wireDifference, wiringImage, exportNetwork }
+    })()
+
     const __topologyMap = (() => {
     const { endpointIndex, wireLabels } = __topologyEvidence
     const { manualDeviceImage } = __manualDevices
@@ -18803,6 +18877,7 @@ window.__ModuleLoader__.load({
     const { portStatusText } = __doradoEditor
     const { pendingPortLabels, socketKey, wireNumber } = __manualWiring
     const { deskIcon } = __verificationWorkspaceUi
+    const emptyStates = []
     const lights = { up: 'Link Up', down: 'Link Down', unknown: 'Link 未知' }
     const kindLabel = { host: '主机', switch: '交换机', array: '阵列' }
 
@@ -18853,7 +18928,8 @@ window.__ModuleLoader__.load({
 
     // Keep labels at their cable anchors, including on densely populated switches.
     function plugWidth(groups) {
-      return groups.reduce((n, group) => n + group.lines.length, 0) > 3 ? 38 : 98
+      const count = groups.reduce((n, group) => n + group.lines.length, 0)
+      return count > 3 ? 47 : count > 2 ? 82 : 89
     }
 
     function shelf(device, sockets) {
@@ -18879,7 +18955,7 @@ window.__ModuleLoader__.load({
 
     // Preserve the saved line index even when the UI groups endpoints by controller
     // or the wire was originally entered in the opposite direction.
-    function topologyRows(devices, links) {
+    function topologyRows(devices, links, statuses = []) {
       let tiers = ['host', 'switch', 'array'].map(kind => devices.filter(d => d.kind === kind)).filter(row => row.length)
       if (tiers.length === 1 && devices.length > 1) {
         const split = Math.ceil(devices.length / 2)
@@ -18888,7 +18964,7 @@ window.__ModuleLoader__.load({
       const sockets = endpointIndex(devices)
       const rows = tiers.map(tier => tier.map(device => shelf(device, sockets)))
       let order = 0
-      rows.forEach((row, rank) => row.forEach(unit => unit.banks.forEach(b => Object.assign(b, { rank, order: order++ }))))
+      rows.forEach((row, rank) => row.forEach(unit => unit.banks.forEach(b => Object.assign(b, { rank, order: order++, column: (row.indexOf(unit) + .5) / row.length }))))
       const bundles = new Map()
       const missing = []
       links.forEach(({ a, b }, index) => {
@@ -18913,19 +18989,45 @@ window.__ModuleLoader__.load({
         }
         bundles.get(key).lines.push({ left, right, index })
       })
-      const width = groups => groups.reduce((sum, group) => sum + 10 + group.lines.length * plugWidth(groups), 0)
-      for (const row of rows) for (const { banks } of row) for (const bank of banks) {
-        bank.loose = bank.loose.filter(x => !x.wired).map(({ key, port, link, label, missingPeer, slot }) =>
-          ({ key, port, link, label, missingPeer, slot }))
-        for (const side of [bank.top, bank.bottom]) side.sort((a, b) => a.from + a.to - b.from - b.to)
-        bank.min = Math.max(bank.loose.length ? 150 : 118, width(bank.top) + 10, width(bank.bottom) + 10)
+      // Observations add a second route for the SAME line number. Never add
+      // them to links, count them as a cable, or steal a socket from another wire.
+      const overlays = []
+      for (const item of statuses) {
+        if (!item.actual || !item.left || socketKey(item.actual.end) === socketKey(item.right.end)) continue
+        const anchor = sockets.get(socketKey(item.left.end))
+        const seen = sockets.get(socketKey(item.actual.end))
+        if (!anchor?.bank || !seen?.bank || anchor.bank === seen.bank) continue
+        const [left, right] = anchor.bank.order < seen.bank.order ? [anchor, seen] : [seen, anchor]
+        const across = right.bank.rank - left.bank.rank
+        const overlay = { across, from: left.bank.order, to: right.bank.order,
+          lines: [{ left, right, index: item.index, observed: true }] }
+        overlays.push(overlay)
+        if (!seen.wired && !seen.anchored) {
+          seen.anchored = true
+          const onTop = across ? seen === right : !!seen.bank.rank
+          seen.bank[onTop ? 'top' : 'bottom'].push(overlay)
+        }
       }
-      return { rows, bundles: [...bundles.values()], missing }
+      const width = groups => groups.reduce((sum, group) => sum + group.lines.length * plugWidth(groups), 0)
+      const position = group => {
+        const { left, right } = group.lines[0]
+        if (group.across > 1) return left.bank.column + right.bank.column <= 1 ? -1 : Infinity
+        return group.from + group.to
+      }
+      for (const row of rows) for (const { banks } of row) for (const bank of banks) {
+        bank.loose = bank.loose.filter(x => !x.wired && !x.anchored).map(({ key, port, link, label, missingPeer, slot }) =>
+          ({ key, port, link, label, missingPeer, slot }))
+        for (const side of [bank.top, bank.bottom]) side.sort((a, b) => position(a) - position(b))
+        bank.min = Math.max(126, width(bank.top) + 2, width(bank.bottom) + 2)
+      }
+      const direct = [...bundles.values(), ...overlays].filter(g => g.across > 1)
+        .reduce((n, g) => n + g.lines.length, 0)
+      return { rows, bundles: [...bundles.values()], missing, overlays, direct }
     }
 
     // The same physical socket is the hit target and cable anchor. Leave the
     // intermediate row clear when direct and switched connections coexist.
-    function topologyPath(a, b, across, width, lane = 0, offset = 0) {
+    function topologyPath(a, b, across, width, lane = 0, offset = 0, track, adjust = 0) {
       const p = (x, y) => x + ' ' + y
       const start = 'M' + p(a.x, a.y)
       const end = p(b.x, b.y)
@@ -18935,23 +19037,26 @@ window.__ModuleLoader__.load({
           tags: [{ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + lift * .75 }] }
       }
       if (across > 1) {
-        const gap = 7 + lane % 3 * 4
-        const x = a.x + b.x < width ? gap : width - gap
+        const gap = 7 + lane * 13
+        const x = track ?? (a.x + b.x < width ? gap : width - gap)
         return { path: start + ' C' + p(a.x, a.y + 33) + ' ' + p(x, a.y + 18) + ' ' + p(x, a.y + 52) +
           ' L' + p(x, b.y - 52) + ' C' + p(x, b.y - 18) + ' ' + p(b.x, b.y - 33) + ' ' + end,
-          tags: [{ x: a.x * .784 + x * .216, y: a.y + 19 }, { x: b.x * .784 + x * .216, y: b.y - 19 }] }
+          tags: [{ x, y: (a.y + b.y) / 2 }, ...[.3, .7, .4, .6].map(t => ({ x, y: a.y + (b.y - a.y) * t }))] }
       }
       // Bundle the strands without letting adjacent sockets cross.
       // Bias the bend on long diagonals so the lines stay visually separate.
-      const x = a.x - offset * 14, u = b.x - offset * 14
+      const x = a.x - offset * 8, u = b.x - offset * 8
       const y = a.y + 10, v = b.y - 10
-      const shift = Math.max(-10, Math.min(10, (x - u) / 25 * offset))
       const h = (v - y) * .52
+      // Stagger long diagonals by direction, then by strand. This keeps the
+      // center of a fan-out from collapsing into a single clickable crossing.
+      const bend = Math.max(-1, Math.min(1, (x - u) / (width * .32)))
+      const shift = h * Math.max(-.85, Math.min(.85, bend * (.48 + Math.max(-.19, Math.min(.19, offset * .38))) + adjust))
       const path = start + ' C' + p(a.x, a.y + 6) + ' ' + p(x, y - 5) + ' ' + p(x, y) +
         ' C' + p(x, y + h + shift) + ' ' + p(u, v - h + shift) + ' ' + p(u, v) +
         ' C' + p(u, v + 5) + ' ' + p(b.x, b.y - 6) + ' ' + end
       // Evaluate the same cubic at both ends for a label that sits on the wire.
-      const tags = [.17, .83].map(t => {
+      const tags = [.5, .17, .83].map(t => {
         const ease = t * t * (3 - 2 * t)
         return { x: x + (u - x) * ease, y: y + (v - y) * ease + 3 * t * (1 - t) * (h * (1 - 2 * t) + shift) }
       })
@@ -18971,33 +19076,94 @@ window.__ModuleLoader__.load({
           y: ((top ? box.top : box.bottom) - bounds.top) * scale, top,
         })
       }
-      return model.bundles.flatMap((bundle, lane) => bundle.lines.flatMap(({ left, right, index }, j) => {
-        const a = points.get(left.key), b = points.get(right.key)
-        if (!a || !b) return []
-        const label = left.label + ' ↔ ' + right.label
-        const offset = j - (bundle.lines.length - 1) / 2
-        const route = topologyPath(a, b, bundle.across, bounds.width * scale, lane + j, offset)
-        if (bundle.across && right.device.kind === 'array') route.tags.reverse()
-        return [{ index, label, lane, ...route }]
-      }))
+      const width = bounds.width * scale
+      const routes = [...model.bundles, ...model.overlays].flatMap((bundle, lane) =>
+        bundle.lines.flatMap(({ left, right, index, observed }, j) => {
+          const a = points.get(left.key), b = points.get(right.key)
+          if (!a || !b) return []
+          const label = left.label + ' ↔ ' + right.label
+          return [{ a, b, index, observed, label, lane, across: bundle.across, array: right.device.kind === 'array',
+            id: index + (observed ? '-observed' : ''), offset: j - (bundle.lines.length - 1) / 2 }]
+        }))
+      // Allocate independent tracks in the actual gaps beside the middle tier.
+      // A bundle-local index repeats as soon as another host has a direct link.
+      const skips = routes.filter(r => r.across > 1)
+      if (skips.length) {
+        const switches = [...node.querySelectorAll('.tm-switch .tm-unit')].map(el => el.getBoundingClientRect())
+        const byX = x => (x - bounds.left) * scale
+        const left = Math.min(width / 2, ...switches.map(box => byX(box.left)))
+        const right = Math.max(width / 2, ...switches.map(box => byX(box.right)))
+        skips.sort((p, q) => p.a.x + p.b.x - q.a.x - q.b.x)
+        const n = Math.ceil(skips.length / 2)
+        const split = skips.length % 2 && skips[n - 1].a.x + skips[n - 1].b.x > width ? n - 1 : n
+        skips.forEach((route, i) => {
+          const count = i < split ? split : skips.length - split
+          const space = i < split ? left : width - right
+          const inset = Math.min(38, Math.max(8, (space - (count - 1) * 14) / 2))
+          const step = (space - 2 * inset) / Math.max(1, count - 1)
+          const start = count === 1 ? space / 2 : inset
+          route.track = i < split ? start + step * i : right + start + step * (i - split)
+        })
+      }
+      // Place short links first. When a diagonal would cross a previous
+      // selection point, move its bend within the gap, never its anchors.
+      const placed = []
+      const check = routes.length > 16 && routes.length <= 256 && typeof Path2D === 'function'
+        ? node.ownerDocument.createElement('canvas').getContext('2d') : null
+      const length = r => Math.abs(r.a.x - r.b.x)
+      if (routes.length > 16) routes.sort((a, b) => length(a) - length(b))
+      return routes.map(({ a, b, across, offset, track, array, ...line }) => {
+        const draw = adjust => topologyPath(a, b, across, width, line.lane, offset, track, adjust)
+        let route = draw(0)
+        if (across === 1 && check) {
+          const path = node.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'path')
+          const lo = Math.min(a.x, b.x) - 10, hi = Math.max(a.x, b.x) + 10
+          const near = placed.filter(p => p.hi >= lo && p.lo <= hi && p.mid.y >= a.y && p.mid.y <= b.y)
+          let best = Infinity
+          for (const adjust of [0, .15, -.15, .32, -.32, .55, -.55, .8, -.8, 1.2, -1.2]) {
+            const shape = draw(adjust)
+            path.setAttribute('d', shape.path)
+            const mid = path.getPointAtLength(path.getTotalLength() / 2)
+            const stroke = new Path2D(shape.path)
+            const collides = p => check.isPointInStroke(p.stroke, mid.x, mid.y) || check.isPointInStroke(stroke, p.mid.x, p.mid.y)
+            check.lineWidth = 10
+            let collisions = near.filter(collides).length
+            if (collisions) {
+              check.lineWidth = 6
+              collisions += near.filter(collides).length * 10
+            }
+            if (collisions < best) {
+              best = collisions
+              route = shape
+              route.tags[0] = { x: mid.x, y: mid.y }
+            }
+            if (!best) break
+          }
+          placed.push({ lo, hi, stroke: new Path2D(route.path), mid: route.tags[0] })
+        }
+        if (array && across === 1) [route.tags[1], route.tags[2]] = [route.tags[2], route.tags[1]]
+        if (across > 1 && line.observed) route.tags.unshift({ x: track, y: a.y + .68 * (b.y - a.y) })
+        return { ...line, ...route }
+      })
     }
 
     function severity(state) {
       return { down: 5, conflict: 4, diff: 3, wait: 2, manual: 1, ok: 0 }[state]
     }
 
-    function badges(lines, active) {
+    function badges(lines) {
       const out = []
-      const used = new Set()
-      // Prefer the outer edges of the diagram. Skip colliding badges, never the
-      // wire itself. Keyboard focus and selection always get first choice.
+      const dense = lines.length > 16
       for (const item of lines) {
-        const { index, lane, tags, state } = item
-        if (used.has(lane) || item.dim || (index !== active && (state === 'ok' || out.length >= 8))) continue
-        for (const { x, y } of tags) {
-          if (out.some(other => Math.abs(other.x - x) < 52 && Math.abs(other.y - y) < 25)) continue
-          out.push({ ...item, x, y })
-          used.add(lane)
+        if (item.dim) continue
+        const half = item.observed || item.state === 'diff' || item.state === 'down' ? 35 : 20
+        for (const { x, y } of item.tags) {
+          // Leave another cable's selection point clear, even if it has no
+          // space for its own badge. Its number is also shown at both ends.
+          if (dense && lines.some(other => item.index !== other.index && !other.dim &&
+              Math.abs(other.tags[0].x - x) < half + 5 && Math.abs(other.tags[0].y - y) < 15)) continue
+          if (out.some(other => Math.abs(other.x - x) < half + other.half + 4 && Math.abs(other.y - y) < 24)) continue
+          out.push({ ...item, x, y, half })
           break
         }
       }
@@ -19006,59 +19172,77 @@ window.__ModuleLoader__.load({
 
     function createTopologyMap(React) {
       const h = React.createElement
-      return function TopologyMap({ devices, links, statuses = [], focus = -1, filter = '', onSelect, onDevice, onEditDevice, busy }) {
+      return function TopologyMap({ devices, links, statuses = emptyStates, focus = -1, filter = '', visible, onSelect, onDevice, onEditDevice, busy }) {
         const scene = React.useRef(null)
         const [geometry, setGeometry] = React.useState([])
         const [hover, setHover] = React.useState(-1)
-        const model = React.useMemo(() => topologyRows(devices, links), [devices, links])
+        const [expanded, setExpanded] = React.useState(false)
+        const [zoom, setZoom] = React.useState(null)
+        const [fit, setFit] = React.useState(1)
+        const scale = zoom ?? fit
+        const model = React.useMemo(() => topologyRows(devices, links, statuses), [devices, links, statuses])
         React.useLayoutEffect(() => {
           const node = scene.current
           if (!node) return
-          const measure = () => setGeometry(measureScene(node, model))
+          const viewport = node.parentElement
+          const measure = () => {
+            if (!node.offsetWidth && !node.getBoundingClientRect().width) return
+            if (viewport.clientWidth && node.offsetWidth) {
+              const ratio = Math.min(1, viewport.clientWidth / node.offsetWidth, viewport.clientHeight / node.offsetHeight)
+              setFit(Math.max(.25, Math.floor(ratio * 100) / 100))
+            }
+            setGeometry(measureScene(node, model))
+          }
           measure()
           if (typeof ResizeObserver === 'undefined') return
           const observer = new ResizeObserver(measure)
           observer.observe(node)
+          observer.observe(viewport)
           for (const row of node.querySelectorAll('.tm-row,.tm-bank')) observer.observe(row)
           return () => observer.disconnect()
-        }, [model])
+        }, [model, scale, expanded])
         const tone = i => statuses[i]?.state || 'wait'
         const number = i => '#' + (statuses[i]?.number || wireNumber(i))
-        const active = links[focus] ? focus : !busy && links[hover] ? hover : -1
-        const dim = i => active >= 0 ? active !== i : !!filter && tone(i) !== filter
+        const active = !busy && links[hover] && (!visible || visible.has(hover)) ? hover : links[focus] ? focus : -1
+        const dim = i => visible ? !visible.has(i) : !!filter && tone(i) !== filter
         const caption = (i, label) => [number(i), label, statuses[i]?.label || wireLabels[tone(i)]].join(' · ')
         const events = i => busy ? {} : {
           onMouseEnter: () => setHover(i), onMouseLeave: () => setHover(-1),
           onClick: () => onSelect(i),
         }
         const cables = geometry.map(line => ({ ...line, state: tone(line.index), dim: dim(line.index) }))
-        const priority = line => line.index === active ? 5 : line.dim ? -1 : severity(line.state)
+        const priority = line => line.dim ? -1 : line.index === active ? 10 : severity(line.state)
         const sorted = [...cables].sort((a, b) => priority(b) - priority(a))
         function layer() {
+          const order = [...sorted].reverse()
           return h('svg', { className: 'tm-cables', 'aria-hidden': true },
-            [...sorted].reverse().map(({ index, path, state, dim }) => h('g', {
-              key: index, 'data-state': state, className: dim ? 'tm-fade' : index === active ? 'tm-highlight' : '',
-            }, h('path', { d: path, className: 'tm-halo' }), h('path', { d: path, className: 'tm-thread' }))),
-            !busy && cables.map(({ index, path, label }) => h('path', {
-              key: 'hit' + index, 'data-tm-wire': index, d: path, className: 'tm-hit', ...events(index),
-            }, h('title', null, caption(index, label)))))
+            !busy && order.map(({ id, index, dim, path, label }) => !dim && h('path', {
+              key: 'zone' + id, d: path, className: 'tm-zone', ...events(index),
+            }, h('title', null, caption(index, label)))),
+            order.map(({ id, index, label, path, state, observed, dim }) => h('g', {
+              key: id, 'data-state': observed ? 'seen' : state,
+              className: dim ? 'tm-fade' : index === active ? 'tm-highlight' : '',
+            }, h('path', { d: path, className: 'tm-halo' }), h('path', { d: path, className: 'tm-thread' }),
+            !busy && !dim && h('path', {
+              'data-tm-wire': index, 'data-observed': !!observed, d: path, className: 'tm-hit', ...events(index),
+            }, h('title', null, caption(index, label) + (observed ? ' · 实测' : ''))))))
         }
         function connectors(bank, side) {
           if (!bank[side].length) return null
           const width = plugWidth(bank[side])
-          return h('div', { className: 'tm-bank tm-' + side, 'data-dense': width < 50, style: { '--tm-plug': width + 'px' } }, bank[side].map(bundle =>
-            h('span', { key: bundle.from + ':' + bundle.to, className: 'tm-set' },
-              bundle.lines.map(({ index, left, right }) => {
+          return h('div', { className: 'tm-bank tm-' + side, 'data-dense': width < 50 }, bank[side].map(bundle =>
+            h('span', { key: bundle.lines[0].index + (bundle.lines[0].observed ? '-observed' : ''), className: 'tm-set', style: { flexGrow: bundle.lines.length } },
+              bundle.lines.map(({ index, left, right, observed }) => {
                 const item = left.bank === bank ? left : right
                 const { key, link, port, device } = item
                 const state = portStatusText(device, port)
-                const label = caption(index, left.label + ' ↔ ' + right.label) + ' · 本端 ' + (link === 'unknown' ? state : lights[link])
+                const label = (observed ? '实测对端 · ' : '') + caption(index, left.label + ' ↔ ' + right.label) + ' · 本端 ' + (link === 'unknown' ? state : lights[link])
                 return h('button', {
-                  key, type: 'button', className: 'tm-plug', 'data-tm-port': key, 'data-state': tone(index),
+                  key, type: 'button', className: 'tm-plug', 'data-tm-port': key, 'data-state': observed ? 'seen' : tone(index), 'data-muted': dim(index),
                   'aria-label': label, title: label, disabled: busy, 'aria-pressed': index === active,
                   ...events(index), onFocus: () => setHover(index), onBlur: () => setHover(-1),
                 }, h('i', { className: 'tm-jack', 'data-link': link }),
-                h('b', null, socketName(item)), h('small', null, number(index) + ' · ' + state))
+                h('b', null, socketName(item)), h('small', null, number(index), h('span', null, observed ? '实测' : state)))
               }))))
         }
         function unit({ device, banks }) {
@@ -19066,7 +19250,7 @@ window.__ModuleLoader__.load({
           const pending = pendingPortLabels(device)
           function loosePorts(bank) {
             if (!bank.loose.length) return null
-            return h('div', { className: 'tm-loose' }, bank.loose.map(({ key, port, link, label, missingPeer, slot }) => {
+            return h('div', { className: 'tm-loose', hidden: !!links.length && !expanded }, bank.loose.map(({ key, port, link, label, missingPeer, slot }) => {
               const status = portStatusText(device, port)
               const detail = missingPeer ? '对端缺失' : '未登记'
               const title = [label, status, detail].join(' · ')
@@ -19088,9 +19272,10 @@ window.__ModuleLoader__.load({
             h('div', { className: 'tm-panels' }, banks.map(bank => {
               const ends = [...bank.top, ...bank.bottom].flatMap(g => g.lines)
               const chosen = ends.some(l => l.index === active)
-              const faded = (active >= 0 || filter) && !ends.some(l => !dim(l.index))
+              const faded = (visible || filter) && !ends.some(l => !dim(l.index))
               const title = array ? bank.controller ? '控制器' : banks.length > 1 ? '未分控' : '阵列接口' : device.name
-              const sub = array && bank.slots ? bank.cards + ' 卡 · ' + bank.slots + ' 槽' : kindLabel[device.kind] + ' · ' + bank.ports + ' 口'
+              const sub = array && bank.slots ? bank.cards + ' 张接口卡 · ' + bank.slots + ' 个槽位' :
+                [device.model && device.model !== 'auto' ? device.model : kindLabel[device.kind], bank.ports + ' 口'].join(' · ')
               return h('div', {
                 key: bank.controller, 'data-tm-controller': bank.controller || undefined, style: { minWidth: bank.min },
                 className: 'tm-node' + (chosen ? ' tm-picked' : faded ? ' tm-muted' : ''), 'data-state': chosen ? tone(active) : undefined,
@@ -19098,7 +19283,8 @@ window.__ModuleLoader__.load({
               deviceButton(bank.controller, h(React.Fragment, null,
                 array ? bank.controller && h('b', { className: 'tm-letter' }, bank.controller) : manualDeviceImage(h, device),
                 h('span', { className: 'tm-name' }, h('strong', null, title),
-                  h('small', null, failed ? '采集失败 · 状态未知' : sub)))),
+                  h('small', null, failed ? '采集失败 · 状态未知' : sub)),
+                device.kind === 'switch' && h('em', null, '查看 ' + bank.ports + ' 口 ›'))),
               loosePorts(bank), connectors(bank, 'bottom'))
             })),
             !!pending.length && h('div', { className: 'tm-pending' }, '待定位 · ' + pending.join('、'),
@@ -19108,88 +19294,120 @@ window.__ModuleLoader__.load({
               h('strong', null, device.name), h('small', null, device.model),
               h('span', null, deskIcon(h, 'server', 14), '查看槽位')), 'tm-array'))
         }
-        const bundled = model.bundles.some(group => group.lines.length > 1)
+        const key = (tone, text) => h('span', { 'data-state': tone }, h('i', null), text)
+        const resize = (name, label, delta) => h('button', {
+          type: 'button', 'aria-label': label, title: label, onClick: () => setZoom(delta ?
+            Math.min(2, Math.max(.25, Math.round((scale + delta) * 100) / 100)) : null),
+        }, deskIcon(h, name, 15), !delta && label)
+        const reserve = model.direct ? Math.max(42, Math.ceil(model.direct / 2) * 15 + 12) : 0
         return h('div', { className: 'tm-map', 'data-testid': 'topology-map' },
           h('style', null, mapStyle),
-          h('div', { className: 'tm-scroll' }, h('div', { className: 'tm-scene', ref: scene },
+          h('div', { className: 'tm-scroll' }, h('div', { className: 'tm-scene', ref: scene, style: { zoom: scale, '--tm-clear': reserve + 'px' } },
             layer(),
             model.rows.map((row, i) => h('div', { className: 'tm-row tm-' + row[0].device.kind, key: i }, row.map(unit))),
-            badges(sorted, active).map(({ index, state, label, x, y }) => h('button', {
-              key: index, type: 'button', className: 'tm-number', style: { left: x, top: y }, 'data-state': state,
-              'aria-label': caption(index, label), title: caption(index, label), disabled: busy, ...events(index),
-            }, number(index))))),
+            badges(sorted).map(({ id, index, observed, state, label, x, y }) => h('button', {
+              key: id, type: 'button', className: 'tm-number', style: { left: x, top: y },
+              'data-state': observed ? 'seen' : state, 'aria-pressed': index === active,
+              'aria-label': caption(index, label) + (observed ? ' 实测' : ''), title: caption(index, label), disabled: busy, ...events(index),
+            }, number(index) + (observed ? ' 实测' : state === 'diff' && statuses[index]?.actual ? ' 登记' : state === 'down' ? ' Down' : ''))))),
           h('div', { className: 'tm-legend' },
             !devices.length ? '暂未选择设备' : !links.length ? '尚未接线' :
-              h('span', null, deskIcon(h, 'cable', 14), links.length + ' 条物理线' + (bundled ? ' · ' + model.bundles.length + ' 束' : '')),
+              h('div', { className: 'tm-key' }, key('ok', '已核对'), key('diff', '异常接线'),
+                key('seen', '实测对端'), key('wait', '待核对'), key('manual', '手动登记')),
             !!model.missing.length && h('span', { role: 'alert' }, model.missing.length + ' 条接线缺少端口，请查看线表'),
-            h('span', null, h('i', { className: 'tm-jack', 'data-link': 'up' }), '亮灯仅表示 Link Up')))
+            h('div', { className: 'tm-zoom' },
+              !!links.length && model.rows.some(row => row.some(unit => unit.banks.some(b => b.loose.length))) &&
+                h('button', { type: 'button', 'aria-pressed': expanded, onClick: () => setExpanded(!expanded) },
+                  expanded ? '收起未登记口' : '未登记口'),
+              resize('minus', '缩小', -.1),
+              h('button', { type: 'button', onClick: () => setZoom(1), title: '还原至 100%' }, Math.round(scale * 100) + '%'),
+              resize('add', '放大', .1), resize('fit', '适应画布', 0))))
       }
     }
 
     const mapStyle = `
       .tm-map { --tm-card:#fff; --tm-canvas:var(--paper,#f3f6fa); --tm-edge:#cedae3; --tm-ink:#1b3141;
         --tm-sub:#576c7b; --tm-wire:#879bab; --tm-accent:var(--teal,var(--pangea-blue,#0868ee)); --tm-active:var(--pangea-blue-soft,#e9f2ff);
-        color:var(--tm-ink); background:var(--tm-canvas); min-width:0; container:topo-map / inline-size }
+        color:var(--tm-ink); display:flex; flex:1; flex-direction:column; min-width:0; container:topo-map / inline-size }
       .tm-map [data-state=down] { --tm-wire:#c33842 }
+      .tm-map [data-state=seen] { --tm-wire:#0868ee }
       .tm-map [data-state=diff], .tm-map [data-state=conflict] { --tm-wire:#c33842 }
       .tm-map [data-state=wait] { --tm-wire:#b6740a }
       .tm-map [data-state=manual] { --tm-wire:#758599 }
       .tm-map [data-state=ok] { --tm-wire:#128153 }
-      .tm-map .tm-scroll { overflow-x:auto; scrollbar-width:thin; background-image:radial-gradient(#93aebe40 .8px,transparent .8px); background-size:14px 14px }
-      .tm-map .tm-scene { box-sizing:border-box; min-width:min-content; padding:17px clamp(22px,3cqw,44px) 8px; position:relative; isolation:isolate }
-      .tm-map .tm-row { display:flex; justify-content:center; gap:clamp(12px,3cqw,38px); position:relative; pointer-events:none }
-      .tm-map .tm-row + .tm-row { margin-top:clamp(62px,7.6cqw,88px) }
-      .tm-map .tm-row.tm-switch { gap:clamp(18px,9cqw,130px) }
+      .tm-map .tm-scroll { overflow:auto; flex:1; min-height:0; container:tm-viewport / size; background-color:#f8fafd; scrollbar-width:thin; background-image:radial-gradient(#93aebe40 .8px,transparent .8px); background-size:14px 14px }
+      .tm-map .tm-scene { box-sizing:border-box; width:100cqw; min-height:100cqh; min-width:min-content; margin:auto;
+        padding:clamp(12px,3cqh,25px) clamp(12px,1.9cqw,25px); position:relative; isolation:isolate; display:flex; flex-direction:column; justify-content:space-evenly }
+      .tm-map .tm-row { display:flex; justify-content:center; gap:clamp(10px,1.8cqw,26px); position:relative; pointer-events:none; flex:none }
+      .tm-map .tm-row + .tm-row { margin-top:clamp(52px,calc(26cqh - 72px),116px) }
+      .tm-map .tm-row.tm-switch { gap:clamp(18px,4cqw,74px); padding-inline:var(--tm-clear) }
       .tm-map .tm-unit { box-sizing:border-box; flex:1 1 0; display:flex; flex-direction:column; border-radius:12px; background:var(--tm-card);
         border:1px solid var(--tm-edge); box-shadow:0 2px 4px #1939450a,0 8px 18px #19394505; pointer-events:auto }
-      .tm-map .tm-host .tm-unit { max-width:350px }
+      .tm-map .tm-host .tm-unit { max-width:480px }
       .tm-map .tm-switch .tm-unit { max-width:39% }
       .tm-map .tm-panels { display:flex; flex:1 }
       .tm-map .tm-node { position:relative; flex:1 1 0; display:flex; flex-direction:column; border-radius:10px; transition:box-shadow .2s,opacity .2s }
       .tm-map .tm-node+.tm-node:after { content:''; position:absolute; left:0; top:10px; bottom:10px; border-left:1px solid var(--tm-edge) }
-      .tm-map .tm-node.tm-picked { box-shadow:0 0 0 1.5px var(--tm-wire),0 0 0 5px color-mix(in srgb,var(--tm-wire) 9%,transparent); z-index:1 }
+      .tm-map .tm-node.tm-picked { z-index:1 }
       .tm-map .tm-node.tm-muted:not(:hover,:focus-within) { opacity:.52 }
       .tm-map .tm-scene button { cursor:pointer; appearance:none; display:flex; align-items:center; justify-content:center; text-align:left;
         margin:0; border:0; background:transparent; color:var(--tm-ink); min-height:0; min-width:0; box-shadow:none; padding:0; border-radius:7px }
       .tm-map .tm-scene button:disabled { opacity:1; cursor:default }
       .tm-map .tm-scene button:hover:enabled { color:var(--tm-accent); background:var(--tm-active) }
-      .tm-map .tm-scene button.tm-face { flex:1; width:100%; padding:9px 6px; gap:9px; min-height:53px; flex-wrap:wrap }
-      .tm-map .tm-scene .mt-device-image { flex:none; width:clamp(43px,6cqw,75px); height:25px; object-fit:contain }
+      .tm-map .tm-scene button.tm-face { flex:1; width:100%; padding:8px 6px; gap:9px; min-height:57px; flex-wrap:nowrap }
+      .tm-map .tm-scene button.tm-face em { font:500 12px/1.35 var(--pangea-font, sans-serif); color:var(--tm-accent); white-space:nowrap }
+      .tm-map .tm-array .tm-node button.tm-face { min-height:36px; padding:5px; border-top:1px solid var(--tm-edge); border-radius:0 }
+      .tm-map .tm-array .tm-node .tm-name { display:flex; align-items:center; gap:8px }
+      .tm-map .tm-scene .mt-device-image { flex:none; width:clamp(43px,7cqw,82px); height:32px; object-fit:contain }
       .tm-map .tm-scene .tm-letter { display:grid; place-items:center; width:26px; height:26px; border:1px solid var(--tm-edge);
         border-radius:6px; font-size:14px; background:var(--tm-canvas) }
       .tm-map .tm-scene .tm-name { min-width:0; max-width:100% }
       .tm-map .tm-scene :is(strong,small) { display:block; line-height:1.45; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
-      .tm-map .tm-scene strong { font-weight:600; font-size:13px }
+      .tm-map .tm-scene strong { font-weight:600; font-size:14px }
       .tm-map .tm-scene small { color:var(--tm-sub); font-size:11.5px; margin-top:2px }
-      .tm-map .tm-scene button.tm-array { width:100%; padding:8px 14px; display:flex; gap:9px; border-top:1px solid var(--tm-edge); border-radius:0 0 11px 11px }
+      .tm-map .tm-scene button.tm-array { width:100%; padding:11px 15px; display:flex; gap:12px; border-top:1px solid var(--tm-edge); border-radius:0 0 11px 11px }
       .tm-map .tm-reverse button.tm-array { order:-1; border-top:0; border-bottom:1px solid var(--tm-edge) }
       .tm-map button.tm-array span { display:flex; gap:5px; align-items:center; flex-shrink:0; margin-left:auto; font-size:12px; color:var(--tm-accent) }
-      .tm-map button.tm-array .mt-device-image { height:22px }
-      .tm-map .tm-bank { display:flex; justify-content:space-evenly; gap:4px; padding-inline:4px }
+      .tm-map button.tm-array .mt-device-image { height:35px; width:100px }
+      .tm-map .tm-bank { display:flex; align-items:stretch; justify-content:space-evenly }
+      .tm-map .tm-bank.tm-bottom { border-top:1px solid var(--tm-edge) }
+      .tm-map .tm-bank.tm-top { border-bottom:1px solid var(--tm-edge) }
+      .tm-map .tm-loose[hidden] { display:none }
       .tm-map .tm-loose { display:grid; grid-template-columns:repeat(auto-fit,minmax(122px,1fr)); padding:4px 7px 7px;
-        gap:4px; max-height:176px; overflow:auto; scrollbar-width:thin; border-top:1px solid var(--tm-edge) }
+        gap:4px; grid-auto-rows:minmax(50px,auto); max-height:176px; overflow:auto; scrollbar-width:thin; border-top:1px solid var(--tm-edge) }
       .tm-map .tm-loose button { display:grid; grid-template-columns:auto minmax(0,1fr); padding:4px 6px; gap:0 5px;
         justify-items:start; background:var(--tm-canvas); font-size:12px; overflow-wrap:anywhere }
       .tm-map .tm-loose small { grid-column:1/-1; font-size:11px }
       .tm-map .tm-pending { padding:5px 10px; color:#905318; background:#fff7e7; font-size:12px; overflow-wrap:anywhere }
       .tm-map .tm-pending button { display:inline-flex; margin-left:6px; color:var(--tm-accent); font-size:12px; text-decoration:underline }
       .tm-map .tm-reverse .tm-pending { order:-1 }
-      .tm-map .tm-set { display:flex; background:var(--tm-canvas); padding-inline:2px; border:1px solid var(--tm-edge); border-bottom:0; border-radius:6px 6px 0 0 }
-      .tm-map .tm-top .tm-set { border-top:0; border-bottom:1px solid var(--tm-edge); border-radius:0 0 6px 6px }
-      .tm-map .tm-scene button.tm-plug { box-sizing:border-box; width:var(--tm-plug); flex:none; padding:4px 2px;
-        flex-direction:column; justify-content:flex-start; gap:3px; text-align:center }
-      .tm-map .tm-scene .tm-bottom button.tm-plug { flex-direction:column-reverse }
-      .tm-map .tm-plug b { font:600 12px/1.25 ui-monospace,monospace; overflow-wrap:anywhere; max-width:100% }
-      .tm-map .tm-scene .tm-plug small { margin:0; font-size:11px; color:var(--tm-wire) }
-      .tm-map .tm-scene button.tm-plug[aria-pressed=true] { color:var(--tm-wire); background:var(--tm-active) }
-      .tm-map .tm-bank[data-dense=true] .tm-plug b { writing-mode:vertical-rl; max-height:165px; white-space:normal }
-      .tm-map .tm-bank[data-dense=true] .tm-plug small { white-space:normal; overflow-wrap:anywhere; max-width:100% }
+      .tm-map .tm-set { display:flex; flex-basis:0; min-width:0 }
+      .tm-map .tm-scene button.tm-plug { box-sizing:border-box; flex:1; min-width:0; padding:5px 3px; position:relative; gap:1px;
+        flex-direction:column; text-align:center; color:#344962; border-radius:0; min-height:46px }
+      .tm-map .tm-plug b { font:600 12px/1.3 ui-monospace,monospace; max-width:100%; overflow-wrap:anywhere }
+      .tm-map .tm-scene .tm-plug small { margin:0; font-size:10.5px; color:var(--tm-wire); max-width:100% }
+      .tm-map .tm-scene button.tm-plug:is([aria-pressed=true],[data-state=down],[data-state=diff],[data-state=seen],[data-state=conflict]) {
+        color:var(--tm-wire); background:color-mix(in srgb,var(--tm-wire) 8%,white) }
+      .tm-map .tm-scene button.tm-plug[data-muted=true] { opacity:.48 }
+      .tm-map .tm-set+.tm-set,.tm-map .tm-plug+.tm-plug { border-left:1px solid #e4ebf5 }
+      .tm-map .tm-scene .tm-plug .tm-jack { position:absolute; left:50%; transform:translateX(-50%); z-index:1 }
+      .tm-map .tm-top .tm-jack { top:-5px }
+      .tm-map .tm-bottom .tm-jack { bottom:-5px }
+      .tm-map .tm-scene .tm-bank .tm-plug b { white-space:normal; word-break:normal; overflow-wrap:anywhere }
+      .tm-map .tm-scene .tm-plug small span:before { content:' · ' }
+      .tm-map .tm-scene .tm-bank[data-dense=true] button.tm-plug { padding:6px 2px; justify-content:center; container:tm-plug / inline-size }
+      .tm-map .tm-scene .tm-bank[data-dense=true] .tm-plug b { font-size:11px; text-wrap:balance; line-height:1.2 }
+      .tm-map .tm-scene .tm-bank[data-dense=true] .tm-plug small { font-size:10px; line-height:1.25 }
+      @container tm-plug (max-width:60px) {
+        .tm-map .tm-scene .tm-bank .tm-plug small span { display:block }
+        .tm-map .tm-scene .tm-plug small span:before { content:none }
+      }
       .tm-map .tm-jack { position:relative; display:inline-block; width:14px; height:10px; box-sizing:border-box; border:1px solid #75818a; border-radius:2px;
         background:linear-gradient(#14252f 65%,#334550 65%); box-shadow:inset 0 0 0 1px #09121c }
       .tm-map .tm-jack:before { content:''; position:absolute; left:2px; right:2px; bottom:1px; height:2px;
         background:repeating-linear-gradient(90deg,#cfb376 0 1px,transparent 1px 2px) }
       .tm-map .tm-jack:after { content:''; position:absolute; right:1px; top:1px; width:3px; height:3px; border-radius:50%; background:#a1a9b0 }
-      .tm-map .tm-jack[data-link=down]:after { height:2px; width:5px; border-radius:0 }
+      .tm-map .tm-jack[data-link=down]:after { height:3px; width:5px; border-radius:1px; background:#ef6464 }
       .tm-map .tm-jack[data-link=unknown]:after { background:none; border:1px solid #ccd4da }
       .tm-map .tm-jack[data-link=up]:after { background:#58e5aa; box-shadow:0 0 3px #62e7a8 }
       .tm-map .tm-plug[aria-pressed=true] .tm-jack { outline:2px solid var(--tm-wire); outline-offset:1px }
@@ -19200,22 +19418,39 @@ window.__ModuleLoader__.load({
       .tm-map .tm-halo { stroke:var(--tm-canvas); stroke-width:4.5 }
       .tm-map .tm-thread { stroke:var(--tm-wire); stroke-width:1.9 }
       .tm-map .tm-highlight .tm-thread { stroke-width:3 }
-      .tm-map [data-state=down] .tm-thread { stroke-dasharray:9 5 }
+      .tm-map :is([data-state=down],[data-state=diff],[data-state=conflict]) .tm-thread { stroke-dasharray:9 5 }
       .tm-map [data-state=wait] .tm-thread { stroke-dasharray:4 5 }
       .tm-map [data-state=manual] .tm-thread { stroke-dasharray:2 4 }
-      .tm-map .tm-hit { stroke:transparent; stroke-width:6; cursor:pointer; pointer-events:stroke }
-      .tm-map .tm-scene button.tm-number { position:absolute; transform:translate(-50%,-50%); border-radius:6px; padding:2px 6px; background:var(--tm-card);
+      .tm-map :is(.tm-hit,.tm-zone) { stroke:transparent; stroke-width:3; cursor:pointer; pointer-events:stroke }
+      .tm-map .tm-zone { stroke-width:11 }
+      .tm-map .tm-scene button.tm-number { position:absolute; transform:translate(-50%,-50%); white-space:nowrap; z-index:2; border-radius:6px; padding:2px 6px; background:var(--tm-card);
         line-height:15px; color:var(--tm-wire); border:1px solid var(--tm-wire); font-size:11px; font-weight:650 }
       .tm-map .tm-scene button.tm-number:hover:enabled { color:var(--tm-wire); background:var(--tm-card); box-shadow:0 0 0 3px color-mix(in srgb,var(--tm-wire) 15%,transparent) }
-      .tm-map .tm-legend { display:flex; align-items:center; justify-content:space-between; gap:9px; flex-wrap:wrap; color:var(--tm-sub); font-size:12px; padding:8px 16px }
-      .tm-map .tm-legend span { display:flex; gap:6px; align-items:center }
+      .tm-map .tm-scene button.tm-number[aria-pressed=true] { color:white; background:var(--tm-wire) }
+      .tm-map .tm-legend,.tm-map .tm-key,.tm-map .tm-zoom,.tm-map .tm-key span { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+      .tm-map .tm-legend { justify-content:space-between; font-size:12px; color:var(--tm-sub); border-top:1px solid var(--tm-edge); padding:8px 13px; flex:none }
+      .tm-map .tm-key span { gap:5px }
+      .tm-map .tm-key i { width:18px; border-top:2px dashed var(--tm-wire) }
+      .tm-map .tm-key :is([data-state=ok],[data-state=seen]) i { border-top-style:solid }
       .tm-map .tm-legend [role=alert] { color:#a0461d }
-      @container topo-map (max-width:740px) {
+      .tm-map .tm-zoom { gap:3px; margin-left:auto }
+      .tm-map .tm-zoom button { display:flex; align-items:center; justify-content:center; gap:5px; color:#365577; border:none; padding:3px 6px; font-size:12px; min-height:26px }
+      .tm-map .tm-zoom [aria-pressed=true] { background:var(--tm-active); color:var(--tm-accent) }
+      @container tm-viewport (max-height:535px) {
+        .tm-map .tm-scene { padding-block:10px }
+        .tm-map .tm-scene button.tm-face { padding-block:4px; min-height:43px }
+        .tm-map .tm-scene button.tm-array { padding-block:5px }
+        .tm-map .tm-scene button.tm-plug { min-height:40px; padding-block:4px }
+      }
+      @container topo-map (max-width:780px) {
         .tm-map .tm-row { gap:10px }
         .tm-map .tm-row.tm-switch { gap:20px }
         .tm-map .tm-scene button.tm-face { gap:5px }
-        .tm-map .tm-scene button.tm-array small { display:none }
+        .tm-map .tm-scene button.tm-array small,.tm-map .tm-scene button.tm-face em { display:none }
         .tm-map .tm-scene strong { font-size:12px }
+        .tm-map .tm-legend { gap:6px; padding:5px 8px }
+        .tm-map .tm-key { gap:7px }
+        .tm-map .tm-key i { width:12px }
       }
       @media (prefers-reduced-motion:reduce) {
         .tm-map .tm-cables g,.tm-map .tm-node { transition:none }
@@ -19225,18 +19460,396 @@ window.__ModuleLoader__.load({
     return { inspectionBanks, topologyRows, topologyPath, createTopologyMap }
     })()
 
+    const __topologyPorts = (() => {
+    const { inspectionBanks } = __topologyMap
+    const { manualDeviceImage } = __manualDevices
+    const { hostPortGroups, hostProfile, hasHostPanel } = __hostPanel
+    const { cardObservation, portObservationText, portState } = __doradoEditor
+    const { portStateText } = __doradoDiscovery
+    const { pendingPortLabels, sameSocket, socketKey } = __manualWiring
+    const { deskIcon } = __verificationWorkspaceUi
+    // Treat the prefix as part of the socket identity, including stack members
+    // and breakout numbers. Never regenerate a port from its number on screen.
+    function switchGroups(device) {
+      const groups = []
+      for (const port of device.ports) {
+        const prefix = /^(.+\/)\d+(?::\d+)?$/.exec(port.name)?.[1] || ''
+        let group = groups.at(-1)
+        if (!group || group.ports.length === 24 || prefix !== group.prefix) {
+          group = { prefix, ports: [] }
+          groups.push(group)
+        }
+        group.ports.push(port)
+      }
+      return groups
+    }
+
+    // Only a registered cable occupies a socket. Keep independent observations
+    // alongside it, even if another cable was already registered on that port.
+    function references(statuses, device) {
+      const result = new Map()
+      const add = (x, item, peer, role) => {
+        if (x.device.id !== device.id) return
+        if (!result.has(x.port.id)) result.set(x.port.id, [])
+        result.get(x.port.id).push({ item, peer, role })
+      }
+      for (const item of statuses) {
+        const { left, right, actual } = item
+        const mismatch = actual && !sameSocket(actual.end, right.end)
+        add(left, item, right, '')
+        add(right, item, left, mismatch ? '登记' : '')
+        if (mismatch) add(actual, item, left, '实测')
+      }
+      return result
+    }
+
+    const tag = ({ item, role }) => '#' + item.number + (role ? ' ' + role : '')
+    const tone = ({ item, role }) => role === '实测' ? 'seen' : item.state
+    const portName = x => x.device.kind === 'array' && x.slot && /^P\d+$/i.test(x.port.name)
+      ? x.slot + '.' + x.port.name : x.label.slice(x.device.name.length + ' · '.length)
+    const bankName = name => name ? name + ' 控制器' : '其他位置'
+
+    function renderTopologyPorts(h, { device, statuses, endpoints, inspector, setInspector, active, busy,
+      replacement, setReplacement, onSelect, onBack, onEditWire, onRewire, onEditDevice, onDeleteDevice, renderLocate }) {
+      const array = device.kind === 'array'
+      const sw = device.kind === 'switch'
+      const host = device.kind === 'host'
+      const profile = hasHostPanel(device) ? hostProfile(device) : null
+      const model = profile?.label || device.model || (sw ? '交换机' : host ? '主机' : '存储阵列')
+      const editing = !!(inspector.editing && active)
+      const button = (label, onClick, attrs, glyph) => h('button', { type: 'button', disabled: busy, onClick, ...attrs },
+        glyph && deskIcon(h, glyph, 15), label)
+      const pair = (label, value, style) => h('div', { className: 'tp-pair' },
+        h('small', null, label), h('strong', { 'data-tone': style }, value || '—'))
+      const lamp = row => h('strong', { className: 'tp-led', 'data-link': row.link }, row.status)
+
+      const refs = references(statuses, device)
+      const banks = array ? inspectionBanks(device) : []
+      const desired = (editing && replacement?.deviceId === device.id && replacement.portId) || inspector.portId
+      const bank = banks.find(b => b.cards.some(g => g.ports.some(p => p.id === desired))) ||
+        banks.find(b => b.name === inspector.controller) || banks[0]
+      const groups = array ? bank?.cards || [] : sw ? switchGroups(device) : hostPortGroups(device)
+      const query = inspector.search?.trim().toLowerCase()
+      const counts = new Map()
+      const rows = new Map()
+      for (const group of groups) {
+        for (const port of group.ports) {
+          const end = { deviceId: device.id, portId: port.id }
+          const x = !port.displayOnly && endpoints.get(socketKey(end))
+          const state = portState(device, port)
+          const status = portStateText(state)
+          const wires = refs.get(port.id) || []
+          const occupied = wires.some(r => r.role !== '实测')
+          const available = !!x && !occupied && device.id !== active?.left?.device.id
+          const current = state !== 'stale' && !x?.failedAt && !port.displayOnly
+          const observed = current && port.observed
+          const name = x ? portName(x) : port.name
+          const tags = wires.map(tag).join(' / ')
+          const hint = [device.name, name, status, tags, !occupied && '未登记'].filter(Boolean).join(' · ')
+          const matches = !query || [hint, port.observed?.slotPort, observed?.portId, observed?.nic, observed?.vrf,
+            observed?.mac, group.bay, group.name, ...wires.map(r => r.peer.label)].join(' ').toLowerCase().includes(query)
+          rows.set(port.id, { group, port, end, name, wires, tags, hint, occupied, available, matches, observed, current,
+            status, link: x?.link || 'unknown', collectedAt: x?.collectedAt, failedAt: x?.failedAt })
+          counts.set(status, (counts.get(status) || 0) + 1)
+        }
+      }
+      const visible = [...rows.values()].filter(r => r.matches)
+      const selected = visible.find(r => r.port.id === desired) ||
+        visible.find(r => r.wires.some(w => w.role === '实测')) || visible.find(r => r.occupied) || visible[0]
+      const target = editing && replacement?.deviceId === device.id && rows.get(replacement.portId)
+      const canApply = !!(onRewire && target?.available && target.matches)
+      const taken = editing && active.actual?.device.id === device.id && !sameSocket(active.actual.end, active.right.end) &&
+        refs.get(active.actual.port.id)?.some(r => r.role !== '实测')
+      const groupRows = group => group.ports.map(port => rows.get(port.id)).filter(r => r.matches)
+      function pick(row) {
+        if (busy || (editing && !row.available)) return
+        if (editing) setReplacement(row.end)
+        setInspector({ ...inspector, controller: bank?.name, portId: row.port.id })
+      }
+      function changeBank(name) {
+        if (editing) setReplacement(null)
+        setInspector({ ...inspector, controller: name, portId: undefined, search: '' })
+      }
+
+      function contact(row) {
+        const { port, group, hint, tags, wires, available, occupied } = row
+        const picked = selected === row
+        const seen = wires.some(w => w.role === '实测')
+        const saved = wires.some(w => w.role === '登记')
+        const prefix = group.prefix || ''
+        const name = sw ? port.name.slice(prefix.length) : host ? port.hostObserved?.name || port.name :
+          group.name ? port.name.replace(/^.*[./:]([Pp]\d+)$/, '$1') : port.name
+        const line = wires.find(w => w.item.index === active?.index) || wires[0]
+        return button([
+          h('b', { key: 'name' }, prefix && h('i', { className: 'tp-sr' }, prefix), name),
+          h('i', { key: 'jack', className: 'tp-jack', 'data-link': row.link, 'aria-hidden': true }),
+          h('strong', { key: 'link', className: sw && row.link === 'up' ? 'tp-sr' : 'tp-led', 'data-link': row.link }, row.status),
+          h('small', { key: 'wire', className: !tags && row.link !== 'up' ? 'tp-sr' : undefined }, tags || '未登记'),
+        ], () => pick(row), { key: port.id, title: hint, 'aria-label': hint, 'data-tp-port': socketKey(row.end),
+          'data-mark': picked ? 'located' : seen ? 'seen' : saved ? 'recorded' : undefined,
+          'data-tone': line ? tone(line) : row.link === 'down' ? 'down' : undefined,
+          'aria-pressed': editing ? sameSocket(replacement, row.end) : picked, 'data-registered': occupied,
+          disabled: busy || (editing && !available) })
+      }
+
+      function groupView(group, i) {
+        const items = groupRows(group)
+        if (!items.length && query) return null
+        const card = array && cardObservation(device, group)
+        const label = sw ? [items[0]?.name, items.length > 1 && items.at(-1).name].filter(Boolean).join(' – ') :
+          group.bay || group.name || group.label
+        const note = array ? [card.label, card.state === '旧记录' && card.state, card.present && !items.length && '未采到端口'].filter(Boolean).join(' · ') :
+          sw ? '已登记 ' + items.filter(row => row.occupied).length + ' 口' :
+            group.manualType || (group.cards.length ? group.cards.length + ' 个 PCI 功能未关联端口' : '')
+        return h('section', { key: i, className: 'tp-group', 'data-empty': !items.length,
+          'data-active': selected?.group === group, title: card?.detail },
+          h('div', { className: 'tp-group-title' }, h('b', null, label), h('small', null, note)),
+          items.length > 0 && h('div', { className: 'ts-ports' }, items.map(contact)))
+      }
+
+      function mappingTable(group) {
+        const headers = array ? ['物理口', 'Slot-Port', '内核网卡', 'VRF'] : ['网卡', '位置', '速率', 'Bond']
+        return h('section', { className: 'tp-map' },
+          h('b', null, (group.bay || group.name || group.label) + ' 端口映射'),
+          h('div', { className: 'tp-table' }, h('table', null,
+            h('thead', null, h('tr', null, [...headers, '链路', '对端', '接线'].map(s => h('th', { key: s }, s)))),
+            h('tbody', null, groupRows(group).map(row => {
+              const { observed, port, wires } = row
+              const nic = row.current && port.hostObserved
+              const cells = array ? [row.name, observed?.slotPort, observed?.nic, observed?.vrf] :
+                [port.hostObserved?.name || port.name, port.hostPlacement?.portName || nic?.portName,
+                  nic?.speedMbps && nic.speedMbps + ' Mbps', nic?.bond]
+              return h('tr', { key: port.id, 'data-current': row === selected, onClick: () => pick(row) },
+                ...cells.map((value, i) => h('td', { key: i }, value || '—')),
+                h('td', null, lamp(row)), h('td', null, wires.map(r => r.peer.label).join(' / ') || '—'),
+                h('td', null, wires.length ? wires.map(r => h('strong', { key: r.item.index, className: 'tp-badge', 'data-tone': tone(r) },
+                  tag(r), !r.role && ' ' + r.item.label)) : '未登记'))
+            })))))
+      }
+
+      function wireDetail({ item, peer, role }) {
+        const mismatch = item.actual && !sameSocket(item.actual.end, item.right.end)
+        return h('section', { key: item.index, className: 'tp-wire' },
+          h('div', { className: 'tp-pair' }, h('b', null, '关联接线 #' + item.number, role && ' · ' + role),
+            h('strong', { className: 'tp-badge', 'data-tone': item.state }, item.label)),
+          button([h('small', { key: 'name' }, '对端 · ' + peer.device.name), h('b', { key: 'port' }, portName(peer))],
+            () => onSelect(item.index), { className: 'tp-peer', title: '定位接线 #' + item.number }),
+          mismatch && pair('登记对端', item.right.label, 'diff'),
+          mismatch && pair('实测对端', item.actual.label, 'seen'),
+          (item.reason || item.evidence) && h('div', { className: 'tp-note' }, [item.evidence, item.reason].filter(Boolean).join(' · ')))
+      }
+      function detail(row) {
+        const { group, name, port, observed, wires } = row
+        const capture = h('div', { className: 'ts-row' }, h('small', null, name + ' · ' + portObservationText(device, port)))
+        return h('div', { key: socketKey(row.end), className: 'tp-info' },
+          h('small', null, device.name),
+          h('div', { className: 'tp-pair' }, h('b', { className: 'tp-port-name' }, name), lamp(row)),
+          array && bank.name && pair('控制器', bank.name + ' 控'),
+          array && pair('卡件', [group.name || group.label, cardObservation(device, group).label].filter(Boolean).join(' · ')),
+          array && pair('Slot-Port', observed?.slotPort),
+          array && pair('Port ID', observed?.portId),
+          array && pair('内核网卡', observed?.nic),
+          array && pair('VRF', observed?.vrf),
+          observed?.bond && pair('Bond', observed.bond),
+          host && pair('位置', group.bay),
+          row.failedAt ? pair('最近采集', '采集失败', 'diff') : row.collectedAt &&
+            pair('设备采集', new Date(row.collectedAt).toLocaleString('zh-CN', { hour12: false })),
+          observed ? h('details', null, h('summary', null, '采集详情'), capture) : capture,
+          host && !editing && renderLocate?.(device, port),
+          !editing && (wires.length ? wires.map(wireDetail) : h('div', { className: 'tp-note' }, '此端口尚未登记接线。')))
+      }
+
+      function actions() {
+        if (editing) {
+          return h('div', { className: 'tp-actions' },
+            button('取消', () => onSelect(active.index)),
+            button('应用到草稿', () => !busy && canApply && onRewire(active.index, active.left.end, target.end),
+              { className: 'mt-primary', disabled: busy || !canApply, title: !canApply && taken ? '端口已被占用' : undefined }))
+        }
+        const wire = selected?.wires.find(r => r.item.index === active?.index) || selected?.wires[0]
+        if (!wire) return null
+        return h('div', { className: 'tp-actions' },
+          button('定位 #' + wire.item.number, () => onSelect(wire.item.index), null, 'cursor'),
+          onEditWire && button(wire.item.state === 'diff' ? '预览改接' : '编辑对端',
+            () => onEditWire(wire.item.index), { className: 'mt-primary' }, 'pen'))
+      }
+
+      const slots = bank?.cards.filter(g => g.name) || []
+      const summary = array && bank ? [bankName(bank.name), slots.length + ' 个槽位',
+        slots.filter(g => g.observed || g.ports.length).length + ' 张接口卡', rows.size + ' 个端口位置'].join('　·　') :
+        rows.size + ' 个端口　·　' + [...rows.values()].filter(r => r.occupied).length + ' 口已登记'
+      const pending = array && pendingPortLabels(device)
+      const logical = device.hostDiscovery?.logical
+      const fromWire = active && [active.left, active.right, active.actual].some(x => x?.device.id === device.id)
+      return h('div', { className: 'tp-panel', 'data-kind': device.kind },
+        h('div', { className: 'tp-face' },
+          h('div', { className: 'tp-head' },
+            manualDeviceImage(h, device),
+            h('div', { className: 'tp-title' }, h('b', null, device.name), h('small', null, model)),
+            banks.length > 1 && h('div', { className: 'ts-seg' }, banks.map(b =>
+              button(bankName(b.name), () => changeBank(b.name), { key: b.name, 'aria-pressed': b === bank }))),
+            !editing && (onEditDevice || onDeleteDevice) && h('div', { className: 'tp-config' },
+              onEditDevice && button('编辑设备', () => onEditDevice(device), { className: 'ts-ghost' }),
+              onDeleteDevice && button('删除设备', () => onDeleteDevice(device),
+                { className: 'ts-ghost ts-danger', 'aria-label': '删除设备 ' + device.name }))),
+          h('div', { className: 'tp-body' },
+            h('div', { className: 'tp-bar' }, h('b', null, summary),
+              rows.size > 12 && h('input', { type: 'search', disabled: busy, value: inspector.search || '', 'aria-label': '搜索当前面板端口',
+                placeholder: '搜索端口、网卡、线号或状态', onChange: e => {
+                  setInspector({ ...inspector, search: e.target.value })
+                } })),
+            h('div', { className: 'tp-groups' }, groups.map(groupView)),
+            !visible.length && h('p', null, query ? '当前面板没有匹配的端口' : '暂无可用端口'),
+            selected && !sw && mappingTable(selected.group),
+            sw && h('div', { className: 'tp-summary' }, [...counts].map(([label, n]) => h('span', { key: label }, label + ' ' + n))),
+            pending?.length > 0 && h('div', { className: 'tp-note' }, '待定位　' + pending.join('　·　')),
+            logical?.length > 0 && h('div', { className: 'tp-note' }, '逻辑接口（不可接线）　',
+              logical.map(port => [port.name, port.kind, port.parent].filter(Boolean).join(' · ')).join('　/　')))),
+        h('aside', { className: 'ts-dock', 'aria-label': '端口详情' },
+          h('div', { className: 'tp-head' }, h('b', null, editing ? '预览改接 #' + active.number : '端口详情'),
+            fromWire && !editing && button('返回接线', () => onSelect(active.index), { className: 'ts-ghost' }),
+            button('×', onBack, { className: 'ts-ghost', 'aria-label': '返回拓扑' })),
+          editing && h('div', { className: 'tp-preview' }, pair('本端', active.left.label), pair('登记对端', active.right.label, 'diff'),
+            h('div', { className: 'tp-note' }, canApply ? '拟改接到 ' + device.name + ' · ' + target.name :
+              taken ? '实测端口已占用，请核对接线。' : '请选择未占用的端口。')),
+          selected && detail(selected), actions()))
+    }
+
+    const topologyPortsCss = `
+    .mt-work .tp-panel { display:flex; gap:14px; flex:1; min-height:0; min-width:0; margin:0 18px 17px; overflow-wrap:anywhere }
+    .mt-work .tp-panel :is(.tp-face,.ts-dock) { display:flex; flex-direction:column; background:white; min-width:0; min-height:0;
+      max-height:none; border:1px solid var(--edge); border-radius:14px; overflow:hidden; padding:0; box-shadow:0 2px 6px #1a365607 }
+    .mt-work .tp-panel .tp-face { flex:1; container:tp-face / size }
+    .mt-work .tp-panel .ts-dock { flex:0 0 clamp(265px,24cqw,360px); overflow:auto }
+    .tp-panel .tp-head,.tp-panel .tp-bar,.tp-panel .tp-group-title,.tp-panel .tp-pair,.tp-panel .tp-actions,.tp-panel .tp-summary {
+      display:flex; gap:9px; align-items:center; justify-content:space-between }
+    .tp-panel .tp-head { padding:10px 17px; min-height:56px; flex:none; border-bottom:1px solid var(--edge); flex-wrap:wrap }
+    .tp-panel .tp-head b { font-size:16px }
+    .tp-panel .tp-title { flex:1 1 120px }
+    .tp-panel .tp-config { display:flex; flex-wrap:wrap; margin-left:auto }
+    .mt-work .tp-panel .ts-seg { flex-wrap:wrap }
+    .tp-panel .tp-title small { display:block }
+    .tp-panel .tp-head .mt-device-image { width:98px; height:40px; object-fit:contain }
+    .tp-panel .tp-body,.tp-panel .tp-info { flex:1; min-height:120px; overflow:auto; scrollbar-width:thin; padding:16px 20px }
+    .tp-panel .tp-bar { margin-bottom:14px; flex-wrap:wrap }
+    .tp-panel .tp-bar input { font:inherit; max-width:100%; width:226px; padding:7px 10px; border:1px solid var(--edge); border-radius:8px; color:inherit; background:white }
+    .tp-panel .tp-groups { display:grid; grid-template-columns:minmax(0,1fr); gap:18px }
+    .tp-panel[data-kind=array] .tp-groups { grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px }
+    .tp-panel[data-kind=array] .tp-group { padding:10px; background:#f5f8fc; border:1px solid #ccd9e8; border-radius:9px }
+    .tp-panel[data-kind=array] .tp-group[data-active=true] { background:#f0f6ff; border-color:#82b5ff; box-shadow:0 0 0 2px #e5f0ff }
+    .tp-panel[data-kind=array] .tp-group[data-empty=true] { min-height:56px; color:var(--sub);
+      background:repeating-linear-gradient(135deg,#f8fafd,#f8fafd 6px,#edf2f8 6px,#edf2f8 7px) }
+    .tp-panel .tp-group-title { flex-wrap:wrap }
+    .mt-work .tp-panel .ts-ports { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr)); gap:7px; margin-top:10px }
+    .mt-work .tp-panel[data-kind=array] .ts-ports { grid-template-columns:repeat(auto-fit,minmax(min(100%,55px),1fr)); gap:5px }
+    .mt-work .tp-panel[data-kind=switch] .ts-ports { grid-template-columns:repeat(12,minmax(0,1fr)) }
+    .mt-work .tp-panel [data-tone=seen] { --tone:#075fd4 }
+    .mt-work .tp-panel .ts-ports button { position:relative; min-height:88px; padding:8px 2px; border-radius:8px; gap:5px; white-space:normal;
+      display:grid; justify-items:center; align-content:start; min-width:0; overflow-wrap:anywhere;
+      grid-template-columns:minmax(0,1fr); line-height:1.3; opacity:1; background:#f7f9fc; color:#293f59 }
+    .mt-work .tp-panel[data-kind=switch] .ts-ports button { min-height:75px }
+    .mt-work .tp-panel[data-kind=array] .ts-ports button { background:white }
+    .mt-work .tp-panel .ts-ports button[data-tone] { background:color-mix(in srgb,var(--tone) 7%,white); border-color:color-mix(in srgb,var(--tone) 25%,white) }
+    .mt-work .tp-panel .ts-ports button:is([data-mark=located],[aria-pressed=true],:hover:enabled) { background:#edf5ff; border-color:white; box-shadow:0 0 0 2px var(--teal) }
+    .mt-work .tp-panel .ts-ports button:disabled { opacity:.68 }
+    .mt-work .tp-panel .ts-ports button b { font:600 13px/1.2 Consolas,monospace }
+    .mt-work .tp-panel .ts-ports button small { color:var(--tone,var(--sub)); font-size:11.5px; line-height:1.3 }
+    .tp-panel .tp-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+    .tp-panel .tp-jack { display:block; width:25px; height:16px; border-radius:3px; background:#25384b; box-shadow:inset 0 0 0 1.5px #0a1a2a; position:relative }
+    .tp-panel .tp-jack:before,.tp-panel .tp-jack:after { content:''; position:absolute }
+    .tp-panel .tp-jack:before { left:3px; right:3px; bottom:2px; height:3px; background:repeating-linear-gradient(90deg,#cfb474 0 1px,transparent 1px 2px) }
+    .tp-panel .tp-jack:after { top:2px; right:2px; width:5px; height:4px; border-radius:1px; background:#8b98aa }
+    .tp-panel .tp-jack[data-link=up]:after { background:#56f5a7; box-shadow:0 0 3px #53db9e }
+    .tp-panel .tp-jack[data-link=down]:after { background:#fa6166 }
+    .tp-panel .tp-led { display:inline-flex; align-items:center; gap:4px; color:#627690; font-size:12px; font-weight:550 }
+    .tp-panel .tp-led:before { content:''; background:currentColor; width:6px; height:6px; border-radius:50%; flex:none }
+    .tp-panel .tp-led[data-link=up] { color:#087e61 }
+    .tp-panel .tp-led[data-link=down] { color:#b42f45 }
+    .tp-panel .tp-map { margin-top:21px; font-size:14px }
+    .tp-panel .tp-table { overflow:auto; border:1px solid var(--edge); border-radius:9px; margin-top:10px }
+    .tp-panel .tp-table table { width:100%; border-collapse:collapse; font-size:13px; text-align:left; color:#243751 }
+    .tp-panel .tp-table :is(td,th) { padding:8px 12px; line-height:1.5; white-space:nowrap; text-align:left }
+    .tp-panel .tp-table td { border-top:1px solid #e5ebf2 }
+    .tp-panel .tp-table td:first-child,.tp-panel .tp-port-name { font:600 13px/1.4 Consolas,monospace }
+    .tp-panel .tp-table th { background:#f7f9fc; color:var(--sub); font-weight:550 }
+    .tp-panel .tp-table tbody tr { cursor:pointer }
+    .tp-panel .tp-table tbody tr:hover,.tp-panel .tp-table [data-current=true] { background:#edf5ff; color:#175da9 }
+    .tp-panel .tp-table [data-current=true] td:first-child { box-shadow:inset 3px 0 #2075e6 }
+    .tp-panel .tp-badge { display:inline-block; padding:3px 8px; font-size:12px; border-radius:6px; font-weight:550; color:var(--tone); background:color-mix(in srgb,var(--tone) 8%,white) }
+    .tp-panel .tp-summary { margin-top:20px; padding:14px 0; border-top:1px solid var(--edge); flex-wrap:wrap; justify-content:flex-start; gap:18px; font-size:12px; color:var(--sub) }
+    .tp-panel .ts-dock .tp-head>b { flex:1 }
+    .tp-panel .ts-dock .tp-head button:last-child { padding-inline:6px; font-size:18px }
+    .tp-panel .tp-info { padding:15px 18px }
+    .tp-panel .tp-port-name { font-size:16px }
+    .tp-panel .tp-pair { padding:4px 0 }
+    .tp-panel .tp-pair strong { color:var(--tone,#263f5a); text-align:right; font-weight:550 }
+    .tp-panel .tp-pair small { flex:none }
+    .tp-panel .tp-info>.ts-row { margin:8px 0 }
+    .tp-panel .tp-info details { font-size:12px; margin-top:5px; color:var(--sub) }
+    .tp-panel .tp-info summary { color:var(--teal); cursor:pointer }
+    .tp-panel .tp-wire { padding-top:12px; margin-top:15px; border-top:1px solid var(--edge) }
+    .mt-work .tp-panel button.tp-peer { display:grid; min-width:0; text-align:left; width:100%; background:#f6f9fc; margin:9px 0; padding:10px 12px; gap:4px }
+    .mt-work .tp-panel button.tp-peer b { font:600 14px/1.4 Consolas,monospace }
+    .mt-work .tp-panel button.tp-peer:hover:enabled { background:var(--pale) }
+    .tp-panel .tp-note { font-size:12px; color:#375984; line-height:1.7; margin-top:12px; border-radius:8px; background:#f3f8ff; border:1px solid #d6e4f7; padding:10px 12px }
+    .tp-panel .tp-preview { border-bottom:1px solid var(--edge); padding:10px 16px }
+    .tp-panel .tp-actions { padding:13px 16px 15px; border-top:1px solid var(--edge); flex-wrap:wrap }
+    .tp-panel .tp-actions button { flex:1; white-space:nowrap }
+    @container tp-face (max-width:880px) {
+      .tp-panel .tp-body { padding:13px }
+      .tp-panel[data-kind=array] .tp-group { padding:8px }
+      .mt-work .tp-panel[data-kind=switch] .ts-ports { gap:5px }
+      .mt-work .tp-panel .ts-ports button { gap:4px; padding-block:7px }
+    }
+    @container tp-face (max-height:580px) {
+      .tp-panel .tp-head { padding-block:5px; min-height:45px }
+      .tp-panel .tp-body { padding-block:9px }
+      .tp-panel .tp-bar { margin-bottom:9px }
+      .mt-work .tp-panel .ts-ports { margin-top:7px }
+      .mt-work .tp-panel .ts-ports button { gap:4px; padding-block:6px; min-height:81px }
+      .mt-work .tp-panel[data-kind=switch] .ts-ports button { min-height:64px; gap:3px; padding-block:5px }
+      .tp-panel .tp-map { margin-top:12px }
+      .tp-panel .tp-table :is(td,th) { padding:6px 9px }
+      .tp-panel[data-kind=array] .tp-group[data-empty=true] { min-height:42px }
+    }
+    @container tp-face (max-width:800px) {
+      .tp-panel[data-kind=array] .tp-groups { grid-template-columns:repeat(2,minmax(0,1fr)) }
+      .mt-work .tp-panel[data-kind=switch] .ts-ports { grid-template-columns:repeat(8,minmax(0,1fr)) }
+    }
+    @container tp-face (max-width:625px) {
+      .tp-panel .tp-head .ts-seg { order:1 }
+      .mt-work .tp-panel[data-kind=switch] .ts-ports { grid-template-columns:repeat(6,minmax(0,1fr)) }
+      .tp-panel .tp-head .mt-device-image { width:75px; height:32px }
+    }
+    @container tp-face (max-width:545px) {
+      .tp-panel[data-kind=array] .tp-groups { grid-template-columns:minmax(0,1fr) }
+    }
+    @container tp-face (max-width:410px) {
+      .mt-work .tp-panel[data-kind=switch] .ts-ports { grid-template-columns:repeat(auto-fill,minmax(min(100%,62px),1fr)) }
+    }
+    @container mt-editor (max-width:1190px) {
+      .mt-work .tp-panel { margin:0 10px 10px; gap:9px }
+    }
+    @container mt-editor (max-width:760px) {
+      .mt-work .tp-panel { flex-direction:column; overflow:auto; margin-inline:9px }
+      .mt-work .tp-panel .tp-face { flex:1 0 350px }
+      .mt-work .tp-panel .ts-dock { flex:0 0 320px }
+    }
+    `
+
+    return { renderTopologyPorts, topologyPortsCss }
+    })()
+
     const __topologyStudioStyle = (() => {
+    const { topologyPortsCss } = __topologyPorts
     const studioCss = `
     .mt-work .ts-page { display:flex; flex:1; min-height:0; flex-direction:column; font-size:13px; background:var(--pangea-canvas,#f2f4f9); color:var(--pangea-ink,#101725) }
-    .mt-work .ts-scroll { container:ts-space / size; min-height:130px; overflow:auto; scrollbar-width:thin; flex:1; overscroll-behavior:contain }
-    .mt-work .ts-canvas { min-height:100%; display:flex; flex-direction:column }
-    .mt-work .ts-canvas>* { flex:1 0 auto }
     .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-row,.mt-work .ts-counts,.mt-work .ts-search,.mt-work .ts-seg { display:flex; align-items:center; gap:9px; flex-wrap:wrap }
     .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-search { justify-content:space-between; padding:14px 20px }
     .mt-work .ts-head { background:white; border-bottom:1px solid var(--edge); flex:none }
     .mt-work .ts-head select { text-overflow:ellipsis; max-width:min(65cqw,400px); background:transparent; color:var(--pangea-ink,#101725); border:0; padding:0 12px 0 0; font-size:17px; height:auto; font-weight:650; cursor:pointer }
     .mt-work .ts-head small { display:block; margin-top:4px; overflow-wrap:anywhere }
-    .mt-work .ts-tools { padding-block:10px }
+    .mt-work .ts-tools { padding-block:11px; justify-content:flex-start; gap:14px }
     .mt-work .ts-seg { background:white; border:1px solid var(--edge); border-radius:9px; padding:3px; gap:3px }
     .mt-work .ts-seg button,.mt-work .ts-ghost { color:#596f80; display:inline-flex; align-items:center; gap:5px; border:none; min-height:28px; font-size:12px; padding:4px 10px; border-radius:6px }
     .mt-work .ts-ghost.ts-danger { color:#a44030 }
@@ -19252,77 +19865,80 @@ window.__ModuleLoader__.load({
     .mt-work .ts-counts button { padding:5px 9px; min-height:30px }
     .mt-work .ts-counts [aria-pressed=true] { background:color-mix(in srgb,var(--tone) 7%,white); border-color:var(--tone) }
     .mt-work .ts-state:before,.mt-work .ts-counts button[data-tone]:before { content:''; width:6px; height:6px; border-radius:50%; background:var(--tone) }
-    .mt-work .ts-dock { flex:none; min-width:0; background:white; padding:12px 20px; border-top:1px solid var(--edge); max-height:max(180px,46%); overflow:auto; scrollbar-width:thin }
-    .mt-work .ts-fill { flex:1 1 150px; overflow-wrap:anywhere }
-    .mt-work .ts-row>span.ts-fill { color:#4a6274; font-size:12px }
-    .mt-work .ts-route,.mt-work .ts-slots { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); margin:10px 0; gap:9px }
-    .mt-work .ts-slots { grid-template-columns:repeat(auto-fill,minmax(min(100%,244px),1fr)) }
-    .mt-work .ts-end,.mt-work .ts-slots>div { background:var(--pangea-canvas,#f2f4f9); border:1px solid #e8edf1; border-radius:9px; padding:9px 12px; overflow-wrap:anywhere }
-    .mt-work .ts-end:nth-child(3) { color:#9d4e0c; border-color:#eed7bc; background:#fff9f1 }
-    .mt-work .ts-endpoint { display:flex; align-items:center; gap:6px; margin-block:3px }
+    .mt-work [data-tone=seen] { --tone:#0967d2 }
+    .mt-work .ts-seg { flex-wrap:nowrap }
+    .mt-work .ts-tools .ts-search { gap:7px; min-width:140px; flex:1 1 175px; max-width:310px; flex-wrap:nowrap; height:35px; color:#72869e; padding:0 10px; border:1px solid var(--edge); border-radius:8px; background:white }
+    .mt-work .ts-search input { flex:1; min-width:0; background:transparent; font:inherit; border:0; padding:0; outline:none; color:#193246 }
+    .mt-work .ts-search:focus-within { border-color:var(--teal); box-shadow:0 0 0 2px var(--pale) }
+    .mt-work .ts-counts,.mt-work .ts-device-select { margin-left:auto; gap:7px }
+    .mt-work .ts-device-select { display:flex; align-items:center; font-size:12px; color:var(--sub) }
+    .mt-work .ts-device-select select { border:1px solid var(--edge); border-radius:8px; background:white; padding:6px 10px; font:inherit; max-width:min(300px,55cqw); color:#203956; min-height:34px }
+    .mt-work .ts-layout { flex:1; display:flex; min-height:0; min-width:0; margin:0 18px 17px; gap:14px }
+    .mt-work .ts-layout>:is(.ts-dock,.tm-map),.mt-work :is(.ts-list,.ts-change) { background:white; border-radius:13px; border:1px solid var(--edge); box-shadow:0 2px 6px #12264607; min-height:0; min-width:0; overflow:hidden }
+    .mt-work .ts-layout .ts-dock { flex:0 0 clamp(274px,24cqw,360px); display:flex; flex-direction:column; overflow-wrap:anywhere; container:detail / size }
+    .ts-layout .ts-body { flex:1; min-height:0; overflow:auto; scrollbar-width:thin; padding:15px 17px }
+    .ts-layout .ts-body p { line-height:1.65; color:#354e68; margin:8px 0 13px }
+    .ts-layout .ts-detail-head,.ts-layout .ts-line,.ts-layout .ts-end>span,.ts-layout .ts-light,.ts-layout .ts-foot>div { display:flex; align-items:center; justify-content:space-between; gap:7px }
+    .ts-layout .ts-detail-head { padding:11px 15px; border-bottom:1px solid var(--edge); min-height:55px }
+    .ts-layout .ts-detail-head strong { margin-right:auto; font-size:16px; font-weight:600 }
+    .ts-layout .ts-detail-head button { min-height:26px; min-width:26px; padding:0; border:0; font-size:19px; color:#59708b }
+    .ts-layout .ts-line b { font:600 17px/1.45 ui-monospace,monospace; color:#21344c }
+    .ts-layout .ts-state { background:color-mix(in srgb,var(--tone) 8%,white); padding:3px 8px; border-radius:6px }
+    .ts-layout .ts-body button.ts-end { display:block; text-align:left; width:100%; padding:10px 12px; border-color:color-mix(in srgb,var(--tone,#98acc9) 29%,white);
+      color:var(--tone,#233954); background:color-mix(in srgb,var(--tone,#668fbf) 6%,white); margin-top:10px }
+    .ts-layout .ts-body button.ts-end:hover { border-color:#78a8ef }
+    .ts-layout .ts-end b { font:600 15px/1.45 ui-monospace,monospace; margin-top:3px }
+    .ts-layout .ts-end small { color:var(--tone,#54718d); font-size:12px; text-align:left }
+    .ts-layout .ts-light { font-size:12px; gap:4px; color:#667a91 }
+    .ts-layout .ts-light[data-link=up] { color:#087755 }
+    .ts-layout .ts-light[data-link=down] { color:#c53b45 }
     .mt-work .ts-led { display:inline-block; flex:none; width:7px; height:7px; border-radius:50%; border:1px solid #7d8e9b }
     .mt-work .ts-led[data-link=up] { background:#0e9d70; border-color:#0e9d70; box-shadow:0 0 0 2px #24b5881c }
     .mt-work .ts-led[data-link=down] { background:#c53b45; border-color:#c53b45 }
-    .mt-work .ts-slots [data-bank=false] { grid-column:1/-1 }
-    .mt-work .ts-slots [data-empty=true] { background:repeating-linear-gradient(-45deg,transparent,transparent 4px,var(--pangea-canvas,#f2f4f9) 4px,var(--pangea-canvas,#f2f4f9) 6px); border:1px dashed var(--edge); display:grid; place-items:center; color:var(--sub) }
-    .mt-work .ts-ports { display:grid; grid-template-columns:repeat(auto-fit,minmax(46px,1fr)); gap:5px; margin-top:7px }
-    .mt-work [data-bank=false] .ts-ports { grid-template-columns:repeat(auto-fill,minmax(94px,1fr)) }
-    .mt-work .ts-ports button { padding:5px 1px; display:grid; gap:3px; min-width:0; justify-items:center; align-content:start; font-size:12px; overflow-wrap:anywhere }
-    .mt-work .ts-ports button small { font-size:11px }
-    .mt-work .ts-ports button>span { background:#213b48; border-radius:3px; height:13px; width:21px; display:grid; place-items:center; border:1px solid #57707d }
-    .mt-work .ts-ports .ts-led { width:5px; height:5px }
-    .mt-work .ts-ports .ts-led[data-link=up] { background:#58edab }
-    .mt-work .ts-ports .ts-led[data-link=down] { background:#acbac4; border:0; width:7px; height:2px; border-radius:1px }
-    .mt-work .ts-ports [data-mark=recorded] { border-color:#c66518; background:#fff6ec; opacity:1 }
-    .mt-work .ts-ports :is([data-mark=seen],[data-mark=located]),.mt-work .ts-ports [aria-pressed=true] { border-color:var(--pangea-blue,#0868ee); background:var(--pale); opacity:1 }
-    .mt-work .ts-ports [aria-pressed=true] { box-shadow:inset 0 0 0 1px var(--pangea-blue,#0868ee) }
-    .mt-work .ts-search { padding-block:5px 12px }
-    .mt-work .ts-search input { min-width:0; flex:1; max-width:430px; border:1px solid var(--edge); background:white; color:#193246; border-radius:8px; padding:8px 12px }
-    .mt-work .ts-list,.mt-work .ts-change { margin:0 20px 14px; background:white; border:1px solid var(--edge); border-radius:10px; overflow:hidden }
-    .mt-work .ts-list .mt-wire-row { padding-right:12px }
+    .ts-layout .ts-evidence { margin-top:17px; padding-top:14px; border-top:1px solid var(--edge) }
+    .ts-layout .ts-evidence strong { font-size:14px; font-weight:600 }
+    .ts-layout .ts-evidence p { margin:6px 0 }
+    .ts-layout .ts-evidence .ts-warning { padding:7px 9px; background:#f5f8fc; font-size:12px; color:#466284; border-radius:7px }
+    .ts-layout .ts-foot { border-top:1px solid var(--edge); padding:10px 15px 14px }
+    .ts-layout .ts-foot>div { flex-wrap:wrap }
+    .ts-layout .ts-foot>div+div { margin-top:7px }
+    .ts-layout .ts-foot>div:first-child button { border:none; min-height:27px; padding:0; font-size:12px }
+    .ts-layout .ts-foot>div:first-child .ts-ghost { color:var(--teal) }
+    .ts-layout .ts-foot>div:last-child button { flex:1 1 auto; font-size:13px; padding:6px 9px }
+    .ts-layout button.ts-entry { width:100%; display:block; text-align:left; border:0; border-radius:0; border-bottom:1px solid var(--edge); padding:11px 0 }
+    .ts-layout .ts-entry .ts-line b { font-size:14px }
+    .ts-layout .ts-entry small { display:block; margin-top:3px }
+    .mt-work :is(.ts-list,.ts-change) { flex:1; overflow:auto; margin:0 18px 17px; scrollbar-width:thin }
+    .mt-work .ts-list .mt-wire-row { padding-right:12px; min-width:840px }
     .mt-work .ts-list .mt-wire-row + .mt-wire-row { border-top:1px solid #edf1f4 }
     .mt-work .ts-list [data-wire],.mt-work .ts-change button { border:none; width:100%; text-align:left; padding:13px 14px; border-radius:0; overflow-wrap:anywhere }
     .mt-work .ts-change button { border-bottom:1px solid #edf1f4 }
-    .mt-work .ts-list [data-wire] { display:grid; grid-template-columns:44px 1fr 22px 1fr minmax(100px,max-content); gap:8px; align-items:center }
+    .mt-work .ts-list [data-wire],.mt-work .ts-columns { display:grid; grid-template-columns:46px repeat(3,minmax(0,1fr)) 144px; gap:10px; align-items:center }
+    .mt-work .ts-list [data-wire] span[data-tone] { color:var(--tone) }
+    .mt-work .ts-columns { min-width:840px; padding:10px 130px 10px 14px; position:sticky; top:0; background:#f6f8fc; z-index:1; color:#536b83 }
     .mt-work .ts-list p { padding:22px; text-align:center }
-
-    .mt-work .ts-dock:has(.ts-slots) { max-height:60% }
-    .mt-work .ts-slots + .ts-row { position:sticky; bottom:-12px; background:white; padding:8px 0; border-top:1px solid var(--edge) }
-    @media (max-height:850px) {
-      .mt-work .ts-head { padding-block:9px }
-      .mt-work .ts-tools,.mt-work .ts-dock { padding-block:7px }
-      .mt-work .ts-slots + .ts-row { bottom:-7px }
-      .mt-work .ts-route,.mt-work .ts-slots { margin-block:6px }
-      .mt-work .ts-end,.mt-work .ts-slots>div { padding-block:5px }
+    @container detail (max-height:620px) {
+      .ts-layout .ts-body { padding:9px 13px }
+      .ts-layout .ts-body p { margin:6px 0 }
+      .ts-layout .ts-body button.ts-end { padding:6px 10px; margin-top:6px }
+      .ts-layout .ts-detail-head { min-height:43px; padding:7px 13px }
+      .ts-layout .ts-evidence { padding-top:10px; margin-top:11px }
+      .ts-layout .ts-foot { padding:7px 12px 10px }
     }
-    @container ts-space (max-height:535px) {
-      .ts-page .tm-map .tm-scene { padding-block:10px 6px }
-      .ts-page .tm-map .tm-row + .tm-row { margin-top:clamp(48px,calc(50cqh - 148px),86px) }
-      .ts-page .tm-map .tm-scene button.tm-face { padding-block:4px; min-height:44px }
-      .ts-page .tm-map .tm-scene button.tm-array { padding-block:5px }
-      .ts-page .tm-map .tm-legend { padding-block:5px }
-    }
-    @container ts-space (max-height:395px) {
-      .ts-page .tm-map .tm-scene button.tm-face { min-height:30px; padding-block:2px }
-      .ts-page .tm-map .tm-scene .tm-face small { display:none }
-      .ts-page .tm-map .tm-scene .tm-face .mt-device-image { height:21px }
-      .ts-page .tm-map .tm-row + .tm-row { margin-top:clamp(43px,calc(50cqh - 128px),66px) }
-    }
-    @container mt-editor (max-width:685px) {
-      .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-dock { padding:10px 12px }
+    @container mt-editor (max-width:1190px) {
+      .mt-work .ts-head,.mt-work .ts-tools { padding:8px 12px; gap:8px }
+      .mt-work .ts-layout { margin:0 10px 10px; gap:9px }
       .mt-work .ts-counts,.mt-work .ts-row { gap:5px }
-      .mt-work .ts-head button { padding:6px 8px; font-size:12px }
-      .mt-work .ts-list [data-wire] { grid-template-columns:34px minmax(0,1fr) auto; gap:5px; padding-inline:8px }
-      .mt-work .ts-list [data-wire]>:nth-child(3) { display:none }
-      .mt-work .ts-list [data-wire]>:nth-child(4) { grid-area:2/2 }
-      .mt-work .ts-list [data-wire]>:last-child { grid-area:1/3/3/4 }
-      .mt-work .ts-slots { grid-template-columns:repeat(auto-fit,minmax(min(100%,211px),1fr)) }
+      .mt-work .ts-counts button { padding:4px 7px }
+      .mt-work .ts-head button { padding:6px 9px; font-size:12px }
+      .mt-work .ts-tools .ts-search { flex-basis:150px }
     }
-    @container mt-editor (max-width:445px) {
-      .mt-work .ts-list { margin-inline:8px }
-      .mt-work .ts-list [data-wire] { grid-template-columns:34px minmax(0,1fr) }
-      .mt-work .ts-list [data-wire]>:last-child { grid-area:3/2 }
+    @container mt-editor (max-width:790px) {
+      .mt-work .ts-layout { display:grid; grid-template-rows:minmax(290px,1.5fr) minmax(235px,1fr); overflow:auto }
+      .mt-work .ts-counts { margin-left:0 }
+      .mt-work .ts-tools { max-height:150px; overflow:auto }
     }
+    ${topologyPortsCss}
     `
 
     return { studioCss }
@@ -19330,239 +19946,225 @@ window.__ModuleLoader__.load({
 
     const __topologyStudio = (() => {
     const { createTopologyMap, inspectionBanks } = __topologyMap
+    const { renderTopologyPorts } = __topologyPorts
     const { wireLabels } = __topologyEvidence
-    const { portObservationText, portStatusText } = __doradoEditor
-    const { jackRows, sameSocket, socketKey, wireIndex } = __manualWiring
+    const { sameSocket, socketKey, wireIndex } = __manualWiring
     const { deskIcon } = __verificationWorkspaceUi
+    const states = ['diff', 'conflict', 'down', 'wait', 'manual', 'ok']
+
+    function matchesWire(item, link, query) {
+      const wanted = query.trim().toLowerCase()
+      if (!wanted) return true
+      if (/^#?\d+$/.test(wanted)) return Number(item.number) === Number(wanted.replace('#', ''))
+      const terms = [item.left, item.right, item.actual].flatMap(end =>
+        [end?.label, end?.port?.observed?.slotPort, end?.port?.observed?.nic, end?.port?.hostObserved?.name])
+      return [...terms, '#' + item.number, link.label, link.note, item.evidence].filter(Boolean)
+        .join(' ').toLowerCase().includes(wanted)
+    }
+
     function createTopologyStudio(React) {
       const h = React.createElement
       const MapView = createTopologyMap(React)
       const icon = name => deskIcon(h, name, 15)
       const state = item => h('span', { className: 'ts-state', 'data-tone': item.state }, item.label)
-      const led = x => h('span', { className: 'ts-led', 'data-link': x.link, title: 'Link ' + x.link, 'aria-label': 'Link ' + x.link })
-      function address(x) {
-        return h('div', { className: 'ts-endpoint' }, led(x), h('b', null, x.label))
-      }
 
-      return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire, onDeleteWire, onEditDevice, onDeleteDevice, renderLocate, changes }) {
-        const [view, setView] = React.useState('map')
-        const [focus, setFocus] = React.useState(-1)
+      return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire,
+        onDeleteWire, onEditDevice, onDeleteDevice, renderLocate, changes = [] }) {
+        const [view, setView] = React.useState(initialDevice ? 'ports' : 'map')
+        const [focus, setFocus] = React.useState(() => statuses.findIndex(item => item.state === 'diff'))
         const [filter, setFilter] = React.useState('')
         const [query, setQuery] = React.useState('')
         const [inspector, setInspector] = React.useState(initialDevice ? { id: initialDevice } : null)
         const [replacement, setReplacement] = React.useState(null)
-        const dock = React.useRef(null)
-        const canvas = React.useRef(null)
-        const active = statuses[focus]
+        const page = React.useRef(null)
+        const list = React.useRef(null)
+        const listPosition = React.useRef(0)
         const index = React.useMemo(() => wireIndex(links), [links])
+        const matches = statuses.filter(s => matchesWire(s, links[s.index], query))
+        const shown = filter ? matches.filter(s => s.state === filter) : matches
+        const visible = new Set(shown.map(s => s.index))
+        const active = visible.has(focus) ? statuses[focus] : null
+        const first = states.slice(0, -1).map(key => shown.find(s => s.state === key)).find(Boolean)
         const detail = devices.find(d => d.id === inspector?.id)
-        const lookup = end => endpoints.get(socketKey(end))
         const btn = (label, onClick, attrs = {}) => h('button', { type: 'button', onClick, disabled: busy, ...attrs }, label)
-        const wanted = query.trim().toLowerCase()
-        const text = item => [item.number, item.left.label, item.right.label, item.actual?.label,
-          links[item.index].label, links[item.index].note].filter(Boolean).join(' ').toLowerCase()
-        const shown = statuses.filter(s => (!filter || s.state === filter) && (!wanted || text(s).includes(wanted)))
-        const first = shown.find(s => s.state === 'diff') || shown.find(s => s.state === 'conflict') || shown.find(s => s.state === 'down') ||
-          shown.find(s => s.state === 'wait') || shown.find(s => s.state === 'manual')
-        function reset() { setFocus(-1); setInspector(null); setReplacement(null) }
-        // Keep the line list and search when editing a draft, but discard old line numbers.
+        const action = (name, glyph) => [h('span', { key: glyph }, icon(glyph)), name]
         const previousLinks = React.useRef(links)
         React.useLayoutEffect(() => {
-          if (previousLinks.current !== links) {
-            previousLinks.current = links
-            reset()
+          if (previousLinks.current === links) return
+          previousLinks.current = links
+          setFocus(-1)
+          setReplacement(null)
+          if (view === 'ports') setView('map')
+          if (view === 'map' && query && !matches.length) setQuery('')
+          if (filter && !statuses.some(s => s.state === filter)) setFilter('')
+        }, [links, statuses, view, filter])
+        React.useLayoutEffect(() => {
+          if (view === 'list' && list.current) list.current.scrollTop = listPosition.current
+          if (view === 'ports') page.current?.querySelector('[data-mark=located],.ts-ports [aria-pressed=true]')
+            ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+          if (view === 'map') {
+            const body = page.current?.querySelector('.ts-body')
+            if (body) body.scrollTop = 0
           }
-        }, [links])
+        }, [view, focus, inspector, replacement])
         function select(i) {
           if (busy) return
-          reset()
+          if (!visible.has(i)) { setFilter(''); setQuery('') }
           setFocus(i)
-          if (filter && statuses[i]?.state !== filter) setFilter('')
           setView('map')
-          setQuery('')
+          setReplacement(null)
         }
-        function inspect(device, controller, editing = false, suggested = null, portId) {
-          if (busy) return
-          setInspector({ id: device.id, controller, editing, portId })
-          setReplacement(suggested)
+        function inspect(device, controller, portId, editing = false) {
+          if (!device || busy) return
+          setInspector({ id: device.id, controller, portId, editing })
+          setView('ports')
+          setReplacement(null)
         }
         function locate(x, editing = false) {
-          const bank = inspectionBanks(x.device).find(b => b.cards.some(card => card.ports.includes(x.port)))
-          inspect(x.device, bank?.name, editing, editing && active?.state === 'diff' && x.link === 'up' && !index.has(socketKey(x.end)) ? x.end : null, editing ? undefined : x.port.id)
+          const bank = inspectionBanks(x.device).find(b => b.cards.some(card => card.ports.some(p => p.id === x.port.id)))
+          inspect(x.device, bank?.name, x.port.id, editing)
         }
-        function changeFilter(key) {
-          reset()
-          const next = filter === key ? '' : key
-          setFilter(next)
-          if (next && view === 'map') setFocus(statuses.findIndex(s => s.state === next))
+        function preview(i) {
+          const item = statuses[i]
+          if (!item || busy) return
+          if (!visible.has(i)) { setFilter(''); setQuery('') }
+          setFocus(i)
+          const to = item.state === 'diff' && item.actual || item.right
+          locate(to, true)
+          if (item.state === 'diff' && to.link === 'up' && !index.has(socketKey(to.end)) &&
+              to.device.id !== item.left.device.id) setReplacement(to.end)
         }
-        React.useEffect(() => {
-          if (dock.current) dock.current.scrollTop = 0
-          dock.current?.querySelector('[data-mark=located]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-          const area = canvas.current
-          if (!area) return
-          const lower = detail?.kind === 'array' || active && [active.left, active.right].some(x => x.device.kind === 'array')
-          area.scrollTop = lower ? area.scrollHeight : 0
-          const selected = area.querySelector('.tm-picked')
-          if (selected && area.querySelector('.tm-scroll')?.scrollWidth > area.clientWidth) {
-            selected.scrollIntoView?.({ block: 'nearest', inline: 'center' })
+        function changeView(key) {
+          if (key === 'ports') {
+            const x = active?.actual || active?.right
+            if (x) return locate(x)
+            return inspect(detail || devices.find(d => d.kind === 'switch') || devices[0])
           }
-        }, [detail, focus, inspector?.portId, inspector?.controller, inspector?.editing, view])
-
+          setReplacement(null)
+          setView(key)
+        }
+        function filterRows(key, term) {
+          listPosition.current = 0
+          if (list.current) list.current.scrollTop = 0
+          setQuery(term)
+          setFilter(key)
+          const next = statuses.find(s => (!key || s.state === key) && matchesWire(s, links[s.index], term))
+          setFocus((key || term.trim()) && next ? next.index : -1)
+        }
+        const ports = view === 'ports' && detail
+        const showChanges = view === 'changes' && changes.length > 0
+        const tabs = [['map', '拓扑', 'topology'], ['list', '线表', 'cable'], ['ports', '端口面板', 'switch']]
+        if (changes.length) tabs.push(['changes', '变化 ' + changes.length, 'branch'])
         const tools = h('div', { className: 'ts-tools' },
-          h('div', { className: 'ts-seg' },
-            [['map', '拓扑', 'topology'], ['list', '线表', 'cable'], ...(changes.length ? [['changes', '变化 ' + changes.length, 'branch']] : [])].map(([key, label, glyph]) =>
-              btn([h('span', { key: 'i' }, icon(glyph)), label], () => { reset(); setQuery(''); setView(key) },
-                { key, 'aria-pressed': view === key, 'aria-label': label }))),
-          view !== 'changes' && h('div', { className: 'ts-counts' },
-            ['down', 'conflict', 'diff', 'wait', 'manual', 'ok'].map(key => {
-              const count = statuses.filter(s => s.state === key).length
-              return count ? btn([wireLabels[key], h('b', { key }, count)], () => changeFilter(key), {
-                key, 'aria-pressed': filter === key, 'data-tone': key, 'aria-label': wireLabels[key] + ' ' + count }) : null
-            }), filter && btn('全部', () => changeFilter(filter), { className: 'ts-ghost' })))
-
-        const remove = item => onDeleteWire && btn('删除接线', () => onDeleteWire(links[item.index]), {
+          h('div', { className: 'ts-seg' }, tabs.map(([key, label, glyph]) =>
+            btn(action(label, glyph), () => changeView(key), { key, 'aria-pressed': view === key,
+              disabled: busy || key === 'ports' && !devices.length, 'aria-label': label }))),
+          ports ? h(React.Fragment, null, btn(action('返回拓扑', 'back'), () => changeView('map'), { className: 'ts-ghost' }),
+            h('label', { className: 'ts-device-select' }, '查看设备',
+              h('select', { value: detail.id, disabled: busy, 'aria-label': '查看设备',
+                onChange: e => inspect(devices.find(d => d.id === e.target.value)) },
+              devices.map(d => h('option', { key: d.id, value: d.id }, d.name))))) :
+            !showChanges && h(React.Fragment, null,
+              h('label', { className: 'ts-search' }, icon('search'),
+                h('input', { type: 'search', placeholder: '搜索线号、设备或端口', 'aria-label': '搜索接线', value: query,
+                  onKeyDown: e => { if (e.key === 'Enter' && shown.length && !e.nativeEvent.isComposing) select(shown[0].index) },
+                  onChange: e => filterRows(filter, e.target.value) })),
+              h('div', { className: 'ts-counts' },
+                (filter || query) && btn('全部', () => filterRows('', ''), { className: 'ts-ghost' }),
+                states.map(key => {
+                  const count = matches.filter(s => s.state === key).length
+                  return count || filter === key ? btn([wireLabels[key], h('b', { key }, count)],
+                    () => filterRows(filter === key ? '' : key, query), { key, 'aria-pressed': filter === key, 'data-tone': key,
+                      'aria-label': wireLabels[key] + ' ' + count }) : null
+                }))))
+        const remove = item => onDeleteWire && btn(action('删除接线', 'trash'), () => onDeleteWire(links[item.index]), {
           className: 'mt-danger mt-delete-wire', title: '仅从草稿中删除该接线，可撤销',
           'aria-label': '删除接线 #' + item.number + ' ' + item.left.label + ' ↔ ' + item.right.label,
         })
-        const table = items => h('div', { className: 'ts-list' },
-          items.map(item => h('div', { className: 'mt-wire-row', key: socketKey(item.left.end) },
-            btn([h('b', { key: 1 }, '#' + item.number),
-              h('span', { key: 2 }, item.left.label), h('span', { key: 3 }, '↔'),
-              h('span', { key: 4 }, item.right.label), h('span', { key: 5 }, state(item))],
-            () => select(item.index), { 'data-wire': item.number, title: links[item.index].label || undefined }),
-            remove(item))),
-          !items.length && h('p', null, '没有符合条件的接线'))
-        const endColumn = (x, label) => h('div', { className: 'ts-end' },
-          h('small', null, label, ' · ', x.link === 'unknown' ? 'Link 未知' : 'Link ' + x.link.toUpperCase()),
-          address(x), x.collectedAt && h('small', null, x.failedAt ? '采集失败 · ' : '采集于 ',
-            new Date(x.failedAt || x.collectedAt).toLocaleString('zh-CN', { hour12: false })))
-        const close = btn('收起', reset, { className: 'ts-ghost' })
-        const summary = first ? h('div', { className: 'ts-row' }, state(first), h('span', null, '#' + first.number),
-          h('b', { className: 'ts-fill' }, first.left.label + ' → ' + first.right.label),
-          btn(first.state === 'diff' ? '查看差异' : '定位接线', () => select(first.index))) :
-          h('div', { className: 'ts-row' }, h('small', null, shown.length ? '所选接线均已核对' : '没有符合条件的接线'))
-
+        function lineList() {
+          return h('div', { className: 'ts-list', ref: list, onScroll: e => { listPosition.current = e.currentTarget.scrollTop } },
+            h('div', { className: 'ts-columns' }, ['线号', '本端', '登记对端', '实测对端', '核对状态'].map(x => h('b', { key: x }, x))),
+            shown.map(item => h('div', { className: 'mt-wire-row', key: socketKey(item.left.end) },
+              btn([h('b', { key: 1 }, '#' + item.number), h('span', { key: 2 }, item.left.label),
+                h('span', { key: 3, 'data-tone': item.state === 'diff' ? 'diff' : undefined }, item.right.label),
+                h('span', { key: 4, 'data-tone': item.state === 'diff' ? 'seen' : undefined }, item.actual?.label || '—'),
+                h('span', { key: 5 }, state(item))], () => select(item.index),
+              { 'data-wire': item.number, title: [links[item.index].label, links[item.index].note, item.evidence].filter(Boolean).join(' · ') }),
+              remove(item))),
+            !shown.length && h('p', null, '没有符合条件的接线'))
+        }
+        function endpoint(x, tag, tone) {
+          const data = x.port.observed
+          const more = [data?.slotPort, data?.nic, data?.vrf].filter(Boolean).join('　·　')
+          const name = x.label.startsWith(x.device.name + ' · ') ? x.label.slice(x.device.name.length + 3) : x.label
+          return btn(h(React.Fragment, null,
+            h('span', null, h('small', null, tag + ' · ' + x.device.name),
+              h('span', { className: 'ts-light', 'data-link': x.link },
+                h('i', { className: 'ts-led', 'data-link': x.link }), x.link === 'unknown' ? '未知' : x.link.toUpperCase())),
+            h('span', null, h('b', null, name), icon('next')), more && h('small', null, more)),
+          () => locate(x), { className: 'ts-end', 'data-tone': tone, title: x.label + ' · 查看端口' })
+        }
         function line(item) {
           const { left, right, actual, number } = item
-          const group = statuses.filter(s => [s.left, s.right].some(x => x.device === left.device) &&
-            [s.left, s.right].some(x => x.device === right.device))
-          const pos = group.indexOf(item)
-          const jump = offset => () => select(group[(pos + offset + group.length) % group.length].index)
-          const location = actual || right
+          const mismatch = actual && !sameSocket(actual.end, right.end)
+          const pos = shown.indexOf(item)
+          const jump = offset => () => select(shown[(pos + offset + shown.length) % shown.length].index)
+          const location = mismatch ? actual : left.device.kind === 'array' ? left : right
           const annotation = [links[focus].label, links[focus].note].filter(Boolean).join(' · ')
-          const locatable = [left, right].find(x => x.device.kind === 'host')
+          const host = [left, right].find(x => x.device.kind === 'host')
+          const times = [left, right, ...(mismatch ? [actual] : [])].map(x => x.failedAt || x.collectedAt).filter(Boolean)
+          const verify = onVerify && (item.state === 'ok' || item.state === 'manual' && left.link === 'up' && right.link === 'up')
           return h(React.Fragment, null,
-            h('div', { className: 'ts-row' },
-              h('b', null, '#' + number), state(item),
-              group.length > 1 && h('div', { className: 'ts-seg' },
-                btn('‹', jump(-1), { 'aria-label': '同设备上一条线' }),
-                h('small', null, (pos + 1) + ' / ' + group.length),
-                btn('›', jump(1), { 'aria-label': '同设备下一条线' })),
-              h('small', { className: 'ts-fill' }, annotation), remove(item), close),
-            h('div', { className: 'ts-route' }, endColumn(left, '本端'), endColumn(right, '登记对端'),
-              actual && actual !== right && endColumn(actual, '识别对端')),
-            h('div', { className: 'ts-row' },
-              h('span', { className: 'ts-fill' }, [item.evidence, item.reason].filter(Boolean).join(' · ')),
-              locatable && renderLocate(locatable.device, locatable.port),
-              btn('定位槽位', () => locate(left.device.kind === 'array' && (!actual || actual === right) ? left : location)),
-              onReview && btn('重新复核', () => onReview(item)),
-              item.state === 'ok' && onVerify && btn('带入真机核验', () => onVerify(focus), { className: 'mt-primary' }),
-              btn(item.state === 'diff' ? '预览改接' : '编辑对端', () => locate(location, true),
-                { className: item.state === 'diff' ? 'mt-primary' : '' })))
+            h('div', { className: 'ts-detail-head' }, h('strong', null, '接线详情'),
+              btn('‹', jump(-1), { 'aria-label': '上一条接线', disabled: busy || shown.length < 2 }),
+              h('small', null, (pos + 1) + ' / ' + shown.length),
+              btn('›', jump(1), { 'aria-label': '下一条接线', disabled: busy || shown.length < 2 }),
+              btn('×', () => setFocus(-1), { 'aria-label': '收起' })),
+            h('div', { className: 'ts-body' },
+              h('div', { className: 'ts-line' }, h('b', null, '#' + number), state(item)),
+              h('p', null, item.reason), annotation && h('small', null, annotation),
+              endpoint(left, '本端'), endpoint(right, '登记对端', mismatch ? 'diff' : undefined),
+              mismatch && endpoint(actual, '实测对端', 'seen'),
+              h('div', { className: 'ts-evidence' }, h('strong', null, '核对依据'),
+                h('p', null, item.evidence || '暂无独立对端记录'),
+                times.length > 0 && h('small', null, '端口采集　', [...new Set(times)].map(x => new Date(x).toLocaleString('zh-CN', { hour12: false })).join(' / ')),
+                mismatch && h('p', { className: 'ts-warning' }, '实测与登记不符，核验不会自动选用登记口。'))),
+            h('div', { className: 'ts-foot' },
+              h('div', null, btn(action(location.device.kind === 'array' ? '定位槽位' : '定位端口', 'cursor'),
+                () => locate(location), { className: 'ts-ghost' }), host && renderLocate?.(host.device, host.port), remove(item)),
+              h('div', null, onReview && btn(action('重新复核', 'refresh'), () => onReview(item)),
+                verify && btn('带入真机核验', () => onVerify(focus), { className: 'mt-primary' }),
+                onRewire && btn(action(item.state === 'diff' ? '预览改接' : '编辑对端', 'pen'),
+                  () => preview(focus), { className: verify ? 'ts-ghost' : 'mt-primary' }))))
         }
-
-        function slots(device) {
-          const banks = inspectionBanks(device)
-          const editing = inspector.editing && active
-          const bank = banks.find(b => b.name === inspector.controller) || banks[0]
-          const groups = bank?.cards || (device.kind === 'switch'
-            ? jackRows(device).map(({ slot, ports }) => ({ label: slot || '物理口', ports }))
-            : [{ label: '物理口', ports: device.ports }])
-          const position = port => {
-            const end = { deviceId: device.id, portId: port.id }
-            return port.displayOnly ? { device, port, end, label: device.name + ' · ' + port.name, link: 'unknown' } : lookup(end)
-          }
-          const target = inspector.portId && groups.flatMap(g => g.ports).find(p => p.id === inspector.portId)
-          const located = target && position(target)
-          const search = inspector.search?.trim().toLowerCase()
-          const filtered = !search ? groups : groups.map(group => ({
-            ...group, ports: group.ports.filter(port => {
-              const x = position(port)
-              return [x.label, port.observed?.slotPort, port.observed?.nic, x.link,
-                portStatusText(device, port), !index.has(socketKey(x.end)) && '未登记']
-                .filter(Boolean).join(' ').toLowerCase().includes(search)
-            }),
-          })).filter(group => group.ports.length)
-          const to = replacement && lookup(replacement)
-          const free = to && !index.has(socketKey(to.end)) && to.device !== active?.left.device
-          const peerTaken = active?.actual && active.actual !== active.right && index.has(socketKey(active.actual.end))
-          function portButton(port) {
-            const x = position(port)
-            const i = index.get(socketKey(x.end))
-            const recorded = x === active?.right
-            const seen = x === active?.actual
-            const chosen = sameSocket(x.end, replacement)
-            const disabled = editing && (port.displayOnly || i !== undefined || x.device === active.left.device)
-            const status = portStatusText(device, port)
-            const hint = (i !== undefined ? '接线 #' + statuses[i].number : '未登记') + ' · ' + status
-            const name = port.hostObserved?.name || (bank ? port.name.replace(/^.*[./:]([Pp][0-9]+)$/, '$1') : port.name)
-            return btn([h('span', { key: 0 }, led(x)), h('b', { key: 1 }, name),
-              h('small', { key: 2 }, status), h('small', { key: 3 }, i !== undefined ? '#' + statuses[i].number : seen ? '识别' : '未登记')],
-            () => {
-              if (editing && port.displayOnly) return
-              if (editing) setReplacement(x.end)
-              else if (i !== undefined) select(i)
-              else setInspector({ ...inspector, portId: port.id })
-            }, { key: port.id, title: x.label + ' · ' + hint, 'aria-label': x.label + ' · ' + hint,
-              disabled: busy || disabled, 'aria-pressed': chosen, 'data-mark': port.id === inspector.portId ? 'located' : seen ? 'seen' : recorded ? 'recorded' : undefined })
-          }
-          return h(React.Fragment, null,
-            h('div', { className: 'ts-row' }, h('b', null, device.name),
-              banks.length > 1 && h('div', { className: 'ts-seg' }, banks.map((b, i) => btn(b.name ? b.name + ' 控' : '其他',
-                () => inspect(device, b.name, !!editing), { key: i, 'aria-pressed': bank === b }))),
-              h('small', { className: 'ts-fill' }, active && '#' + active.number + ' · ' + active.left.label + ' → ' + active.right.label),
-              onEditDevice && !editing && btn('编辑设备', () => onEditDevice(device), { className: 'ts-ghost' }),
-              onDeleteDevice && !editing && btn('删除设备', () => onDeleteDevice(device), { className: 'ts-ghost ts-danger', 'aria-label': '删除设备 ' + device.name }),
-              active && btn('返回接线', () => select(focus), { className: 'ts-ghost' }), close),
-            groups.reduce((n, group) => n + group.ports.length, 0) > 12 && h('div', { className: 'ts-search' },
-              h('input', { type: 'search', value: inspector.search || '', 'aria-label': '搜索当前面板端口', placeholder: '搜索当前面板端口、网卡名或 Link 状态',
-                onChange: e => setInspector({ ...inspector, search: e.target.value, portId: undefined }) })),
-            located && h('div', { className: 'ts-row' }, h('b', null, located.label),
-              h('small', null, portObservationText(device, located.port)),
-              located.collectedAt && h('small', null, '最近成功采集 · ' + new Date(located.collectedAt).toLocaleString('zh-CN', { hour12: false }))),
-            search && !filtered.length && h('small', null, '当前面板没有匹配的端口'),
-            h('div', { className: 'ts-slots' }, filtered.map(({ ports, ...group }, i) => {
-              const empty = group.observed ? '未采到端口' : '未配置卡件'
-              return h('div', { key: i, 'data-empty': !ports.length, 'data-bank': !!bank },
-                h('div', { className: 'ts-row' }, h('b', null, group.label),
-                  h('small', null, [group.type, !ports.length && empty].filter(Boolean).join(' · '))),
-                h('div', { className: 'ts-ports' }, ports.map(portButton)))
-            })),
-            editing && h('div', { className: 'ts-row' },
-              h('span', { className: 'ts-fill' }, to ? '拟改接到 ' + to.label : peerTaken ? '识别到的端口已占用，请先在编辑接线中核对。' : '请选择未占用的物理口'),
-              btn('取消', () => select(focus)), btn('应用到草稿', () => onRewire(focus, active.left.end, to.end), {
-                disabled: busy || !free, className: 'mt-primary' })))
+        function summary() {
+          return h(React.Fragment, null, h('div', { className: 'ts-detail-head' },
+            h('strong', null, query ? '搜索结果' : filter ? wireLabels[filter] : '接线总览'), h('small', null, shown.length + ' 条')),
+          h('div', { className: 'ts-body' },
+            first ? btn(first.state === 'diff' ? '查看差异' : '定位接线', () => select(first.index), { className: 'mt-primary' }) :
+              h('p', null, shown.length ? '所选接线均已核对' : '没有符合条件的接线'),
+            shown.map(item => btn(h(React.Fragment, null,
+              h('span', { className: 'ts-line' }, h('b', null, '#' + item.number), state(item)),
+              h('small', null, item.left.label), h('small', null, '→ ' + item.right.label)),
+            () => select(item.index), { key: item.index, className: 'ts-entry' }))))
         }
-        const showChanges = view === 'changes' && changes.length
-        return h('section', { className: 'ts-page', 'aria-label': '组网总览' }, tools,
-          h('div', { className: 'ts-scroll', ref: canvas },
-            showChanges ? h('div', { className: 'ts-change' }, changes.map((row, i) => {
-              const device = devices.find(d => d.id === row.deviceId)
-              const n = index.get(socketKey(row))
-              return btn(device.name + ' · ' + row.name + '　' + row.field + '　' + row.before + ' → ' + row.after,
-                () => { setView('map'); n === undefined ? inspect(device) : select(n) }, { key: i })
-            })) : view === 'list' ? h(React.Fragment, null,
-              h('div', { className: 'ts-search' }, h('input', { type: 'search', placeholder: '搜索线号、设备、槽位或端口', 'aria-label': '搜索接线', value: query, onChange: e => setQuery(e.target.value) }),
-                h('small', null, shown.length + ' 条接线')), table(shown))
-              : h('div', { className: 'ts-canvas' },
-                h(MapView, { devices, links, statuses, focus, filter, onSelect: select, onEditDevice, onDevice: (device, owner, portId) => { reset(); inspect(device, owner, false, null, portId) }, busy }))),
-          view !== 'list' && !showChanges && h('div', { ref: dock, className: 'ts-dock', 'aria-label': '当前选择' },
-            detail ? slots(detail) : active ? line(active) : summary))
+        return h('section', { className: 'ts-page', 'aria-label': '组网总览', ref: page }, tools,
+          showChanges ? h('div', { className: 'ts-change' }, changes.map((row, i) => {
+            const device = devices.find(d => d.id === row.deviceId)
+            const n = index.get(socketKey(row))
+            return btn(device.name + ' · ' + row.name + '　' + row.field + '　' + row.before + ' → ' + row.after,
+              () => n === undefined ? inspect(device, undefined, row.portId) : select(n), { key: i })
+          })) : ports ? renderTopologyPorts(h, { device: detail, devices, statuses, endpoints, inspector, setInspector,
+            active, busy, replacement, setReplacement, onSelect: select, onBack: () => changeView('map'), onEditWire: preview,
+            onRewire, onEditDevice, onDeleteDevice, renderLocate }) :
+            view === 'list' ? lineList() : h('div', { className: 'ts-layout' },
+              h(MapView, { devices, links, statuses, focus: active?.index ?? -1, filter, visible: filter || query ? visible : null,
+                onSelect: select, onEditDevice, onDevice: inspect, busy }),
+              h('aside', { className: 'ts-dock', 'aria-label': '当前选择' }, active ? line(active) : summary())))
       }
     }
 
-    return { createTopologyStudio }
+    return { matchesWire, createTopologyStudio }
     })()
 
     const __environmentProcess = (() => {
@@ -20048,7 +20650,12 @@ window.__ModuleLoader__.load({
         }
         function undo() {
           if (!history.length) return
-          setDraft({ ...history[history.length - 1], name: draft.name })
+          const previous = history[history.length - 1]
+          // A cable edit never owns fields typed after it. A membership edit,
+          // however, restores the settings belonging to that device set.
+          const sameMembers = previous.deviceIds.length === draft.deviceIds.length &&
+            previous.deviceIds.every(id => draft.deviceIds.includes(id))
+          setDraft(sameMembers ? { ...draft, links: previous.links } : { ...previous, name: draft.name })
           setHistory(history.slice(0, -1))
           setNote('已撤销上一步')
           setPending(null)
@@ -20360,12 +20967,19 @@ window.__ModuleLoader__.load({
         }), [draft.id, draft.links, endpoints, observations, samples, snapshot, probe?.rechecking])
         const peers = React.useMemo(() => {
           if (!canReview) return []
+          const registered = wireIndex(draft.links)
           const allowed = new Map(observations.filter(r => r.canProbe).map(r => [socketKey(r.a), r]))
           return findTopologyPeers(selected, draft.links, samples).map(row => {
             // A recorded wire can also be wrong. Match the same eligibility
             // checks as the server without treating a saved wire as evidence.
             const observed = allowed.get(socketKey(row.a))
-            if (observed?.restored && row.status !== 'conflict') return { ...observed, status: 'existing', confirmed: true }
+            if (observed?.restored && (row.status !== 'conflict' || row.arpConflict)) {
+              const i = registered.get(socketKey(observed.a))
+              if (i !== undefined && registered.get(socketKey(observed.b)) === i) {
+                return { ...observed, status: 'existing', confirmed: true }
+              }
+              return { ...observed, status: 'conflict', registrationMismatch: true, reason: '上次实测对端与登记不符，请在拓扑中预览改接。' }
+            }
             if (withSwitch) return row
             if (!observed || row.canProbe) return row
             const details = observed.status === 'unresolved' ? observed : row
@@ -20418,7 +21032,12 @@ window.__ModuleLoader__.load({
           const picked = new Set(ports.map(socketKey))
           const kept = (automatic ? [] : samples || []).filter(r => !picked.has(socketKey(r.a)))
           const next = [...kept]
-          setProbeResult({ scope: batch, samples: kept, rechecking: ports })
+          // A different port finishing later cannot clear a failed or cancelled
+          // retest. Only a new receipt for that same socket supersedes it.
+          const unresolved = (probe?.scope === batch ? probe.rechecking || [] : [])
+            .filter(end => !picked.has(socketKey(end)))
+          const rechecking = [...unresolved, ...ports]
+          setProbeResult({ scope: batch, samples: kept, rechecking })
           // A cleanup receipt can arrive after the log was closed. Attach it
           // only to this batch, even when another batch has the same scope.
           // Both sides use the deviceIds order, independent of library order.
@@ -20432,7 +21051,7 @@ window.__ModuleLoader__.load({
             if (event.stage === 'receipt') setProbeResult(prev =>
               prev?.scope === batch && prev.samples === kept ? { ...prev, receipt: event } : prev)
           }
-          const stopped = () => setProbeResult({ scope: batch, samples: kept, rechecking: ports,
+          const stopped = () => setProbeResult({ scope: batch, samples: kept, rechecking,
             warning: capture ? '已请求停止探测，远端清理待确认。' : '已请求停止探测，未修改接线。' })
           controller.signal.addEventListener('abort', stopped, { once: true })
           try {
@@ -20471,7 +21090,7 @@ window.__ModuleLoader__.load({
             const results = findTopologyPeers(members, draft.links, next)
             const summary = mixed ? '已复核 ' + ports.length + ' 个主机口' : '已复核 ' + ports.length + ' 个物理口'
             run.finish(summary + (uploaded ? ' · 临时工具已清理' : capture ? ' · 未上传工具' : ''))
-            setProbeResult({ scope: batch, samples: next, cleaned: uploaded, automatic: !!automatic })
+            setProbeResult({ scope: batch, samples: next, rechecking: unresolved, cleaned: uploaded, automatic: !!automatic })
             return results
           } catch (e) {
             if (controller.signal.aborted) return
@@ -20479,7 +21098,7 @@ window.__ModuleLoader__.load({
             if (capture && !/临时工具已清理|远端清理待确认|未上传工具/.test(warning)) warning += ' · 远端清理待确认'
             run.fail(warning)
             run.finish('探测失败，未采用本轮结果')
-            setProbeResult({ scope: batch, samples: kept, warning, rechecking: ports })
+            setProbeResult({ scope: batch, samples: kept, warning, rechecking })
           } finally {
             if (controller.signal.aborted) run.finish('已停止探测，未采用本轮结果', true)
             controller.signal.removeEventListener('abort', stopped)
@@ -20529,10 +21148,13 @@ window.__ModuleLoader__.load({
         const collect = bound.length > 0 && btn('刷新设备', () => refreshDevices(bound), {
           glyph: 'refresh', disabled: busy || deviceDirty, title: deviceDirty ? '请先保存或取消正在编辑的设备' : '仅读取已绑定的 ' + bound.length + ' 台设备，不上传工具、不发测试帧',
         })
+        const lastReading = selected.map(d => d.discovery || d.hostDiscovery || d.switchDiscovery)
+          .map(scan => Date.parse(scan?.collectedAt)).filter(Number.isFinite).sort((a, b) => b - a)[0]
         const heading = () => h('div', { className: 'ts-head' },
           h('div', null, switcher, h('small', null, selected.length + ' 台设备　·　' + draft.links.length + ' 条接线' +
-            (changed ? '　·　草稿未保存' : bound.length ? '　·　' + bound.length + ' 台已绑定' : '　·　手动登记')),
-            note?.removed && h('small', { role: 'status' }, note.message)),
+            (changed ? '　·　草稿未保存' : bound.length ? '　·　' + bound.length + ' 台已绑定' : '　·　手动登记') +
+            (lastReading ? '　·　最近采集 ' + new Date(lastReading).toLocaleString('zh-CN', { hour12: false }) : '')),
+            (note?.removed || changed && typeof note === 'string' && note) && h('small', { role: 'status' }, note.message || note)),
           h('div', { className: 'ts-row' },
             btn('新建', () => changeNetwork(), { glyph: 'add', 'aria-label': '新建组网' }),
             btn('编辑接线', () => { setEditing(true); setFold(false) }, { glyph: 'pen' }),
@@ -20591,7 +21213,7 @@ window.__ModuleLoader__.load({
                     h('summary', { 'aria-label': '更多组网操作' }, '更多'),
                     h('div', { onClick: e => { e.currentTarget.parentElement.open = false } },
                       draft.id && btn('另存为副本', copy),
-                      btn('导出接线图', () => exportNetwork(draft, selected), { disabled: busy || !draft.links.length }),
+                      btn('导出接线图', () => exportNetwork(draft, selected, statuses), { disabled: busy || !draft.links.length }),
                       btn('重新读取组网', reload),
                       draft.id && btn('删除组网', () => confirm('删除「' + base.name + '」和它的接线记录？设备会保留。', '确认删除', removeNetwork),
                         { className: 'mt-danger', 'aria-label': '删除组网' }))))),
@@ -20727,6 +21349,9 @@ window.__ModuleLoader__.load({
         if (!Array.isArray(indices) || !indices.length) return { issue: '请先选择' + label + '。' }
         for (const i of indices) {
           if (!Number.isSafeInteger(i) || !links[i]) return { issue: '所选接线已变化，请重新选择路径。' }
+          if (links[i].peer_conflict) return {
+            issue: label + ' #' + String(i + 1).padStart(2, '0') + ' 接线不符。' + links[i].peer_conflict + '。请先到环境组网核对接线。',
+          }
           if (used.has(i)) return { issue: '同一条接线不能重复选用。' }
           used.add(i)
         }
@@ -20819,7 +21444,7 @@ window.__ModuleLoader__.load({
         const gap = React.useRef(null)
         const { rows, wires } = React.useMemo(() => diagram(links), [links])
         const assigned = links.map((_, i) => Object.keys(labels).find(key => picker.picked[key]?.includes(i)))
-        const enabled = links.map(({ a, b }) => !picker.busy && [a, b].every(end =>
+        const enabled = links.map(({ a, b, peer_conflict }) => !peer_conflict && !picker.busy && [a, b].every(end =>
           end.role === 'switch' || picker.selected[end.role]?.name === end.device))
         const pick = i => { if (enabled[i]) picker.toggle(i, role) }
         const paint = key => key ? { color: 'white', background: roleColors[key], borderColor: roleColors[key] } : {}
@@ -20829,14 +21454,14 @@ window.__ModuleLoader__.load({
             h('div', { className: 'mt-jacks' }, device.ports.map(({ i, socket, end }) => {
               const title = [device.name, end.port, links[i].label, assigned[i] && labels[assigned[i]] + '路径'].filter(Boolean).join(' · ')
               const record = wireRecord(links[i].evidence)
-              const detail = [linkText(end), statuses[i].label, record.label, record.detail].join(' · ')
+              const detail = [linkText(end), statuses[i].label, links[i].peer_conflict, record.label, record.detail].filter(Boolean).join(' · ')
               return h('button', { key: i, type: 'button', disabled: !enabled[i], title: title + ' · ' + detail, 'aria-label': title,
                 'aria-description': detail, 'data-cable-state': statuses[i].state,
                 'aria-pressed': assigned[i] === role, style: paint(assigned[i]), onClick: () => pick(i),
                 onMouseEnter: () => setHover(i), onMouseLeave: () => setHover(null),
                 onFocus: () => setHover(i), onBlur: () => setHover(null) },
               end.port, h('small', null, assigned[i] && labels[assigned[i]] + ' · ', linkText(end)),
-              h('small', null, record.label),
+              h('small', null, links[i].peer_conflict ? statuses[i].label : record.label),
               h('i', { 'data-socket': socketKey(socket) }))
             })))))
         return h('div', null,
@@ -20851,6 +21476,8 @@ window.__ModuleLoader__.load({
                 h('svg', { width: 24, height: 8, 'aria-hidden': true },
                   h('path', { d: 'M1.5 4H22.5', strokeWidth: 3, strokeLinecap: 'round', stroke: status.color, strokeDasharray: status.dash })),
                 status.label))),
+          links.map((link, i) => link.peer_conflict && h('div', { key: i, style: { fontSize: 13, color: '#ad292b' } },
+            '#' + String(i + 1).padStart(2, '0') + ' 接线不符 · ' + link.peer_conflict)),
           h('div', { className: 'vn-map', role: 'group', 'aria-label': '组网选线图' },
             h('div', { className: 'vn-scene', 'data-dense': links.length >= 10 },
               row(rows[0], true),
@@ -20867,7 +21494,7 @@ window.__ModuleLoader__.load({
     const { resolveWiringPaths } = __verificationPaths
     const { createVerificationMap } = __verificationMap
     const { observedLink, observedState } = __doradoDiscovery
-    const { cableStatus, wireNumber, wireRecord } = __manualWiring
+    const { cableStatus, wireNumber, wireRecord, wireStates } = __manualWiring
     const { deskIcon } = __verificationWorkspaceUi
     // Shared by the case/batch panel and the direct-risk / fault-injection workspace.
     const endpoint = '/api/pangea-companion/environments'
@@ -20891,8 +21518,10 @@ window.__ModuleLoader__.load({
         }),
         group('临时组合', combined, n => n.name + ' · 无接线'),
         group('已保存组网', wired, n => {
-          const count = n.links.filter(line => line.evidence?.strength === 'candidate' || line.evidence?.stale).length
-          return n.name + ' · ' + n.links.length + ' 条接线' + (count ? ' · ' + count + ' 条待复核' : '')
+          const conflicts = n.links.filter(line => line.peer_conflict).length
+          const count = n.links.filter(line => !line.peer_conflict && (line.evidence?.strength === 'candidate' || line.evidence?.stale)).length
+          return n.name + ' · ' + n.links.length + ' 条接线' + (conflicts ? ' · ' + conflicts + ' 条接线不符' : '') +
+            (count ? ' · ' + count + ' 条待复核' : '')
         }),
         group('历史组合', pairs, label),
         group('未关联设备的旧连接', pending, label),
@@ -21005,11 +21634,13 @@ window.__ModuleLoader__.load({
       if (!network?.links?.length) return null
       const compact = picker?.compact
       const paths = picker?.paths || network.paths
-      const statuses = network.links.map(({ a, b }) => cableStatus(endpointLink(a), endpointLink(b)))
+      const statuses = network.links.map(({ a, b, peer_conflict }) =>
+        peer_conflict ? wireStates.diff : cableStatus(endpointLink(a), endpointLink(b)))
+      const conflicts = network.links.filter(line => line.peer_conflict).length
       const info = end => [end.host_missing && '本次未采到', end.card_model, end.wwpn && 'WWPN ' + end.wwpn, end.port_id && 'PortId ' + end.port_id,
         end.ips?.join('、'), end.bond, end.link_status, end.collected_at && new Date(end.collected_at).toLocaleString()].filter(Boolean).join(' · ')
       const jack = end => h('span', { title: info(end), style: { minWidth: 0 } }, end.device + ' · ' + end.port)
-      const rows = network.links.map(({ a, b, label, note, evidence }, i) => {
+      const rows = network.links.map(({ a, b, label, note, evidence, peer_conflict }, i) => {
         const status = statuses[i]
         const record = wireRecord(evidence)
         const assigned = Object.keys(pathLabels).find(role => (picker?.picked[role] || paths?.[role]?.link_indices)?.includes(i))
@@ -21025,6 +21656,7 @@ window.__ModuleLoader__.load({
               h('b', { style: { color: status.ink, background: status.color, borderRadius: 5, padding: '1px 5px' } }, wireNumber(i)),
               ' ', status.label),
             h('small', { style: muted }, linkText(b))),
+          peer_conflict && h('div', { style: { color: '#ad292b', fontSize: 13 }, 'data-testid': 'peer-conflict' }, peer_conflict),
           h('small', { style: { ...muted, color: record.review ? '#865511' : muted.color },
             'data-wire-source': evidence?.source || 'manual' }, record.label, !compact && ' · ' + record.detail),
           metadata.length || compact ? h('details', { style: muted },
@@ -21034,7 +21666,7 @@ window.__ModuleLoader__.load({
             note && h('div', null, note)) :
             (note || label) && h('span', { style: muted }, [label, note].filter(Boolean).join(' · '))),
         picker ? h('div', { style: { ...flexRow, marginInlineStart: 'auto' } }, Object.entries(pathLabels).map(([role, name]) =>
-          h('button', { key: role, type: 'button', disabled: disabled || picker.busy, className: 'lv-btn',
+          h('button', { key: role, type: 'button', disabled: disabled || picker.busy || Boolean(peer_conflict), className: 'lv-btn',
             'aria-label': '接线 ' + (i + 1) + ' ' + name + '路径', 'aria-pressed': assigned === role,
             style: { fontSize: 12, minHeight: 28, padding: '3px 10px', color: assigned === role ? '#fff' : pathColors[role],
               background: assigned === role ? pathColors[role] : undefined },
@@ -21059,6 +21691,8 @@ window.__ModuleLoader__.load({
       return h('div', { style: { minWidth: 0, overflowWrap: 'anywhere' } },
         !picker && network.array?.login_controller && h('small', null, '登录 ' + network.array.login_controller + ' 控'),
         pathOverview(h, paths, network.links, picker, hints),
+        conflicts > 0 && h('small', { style: { color: '#ad292b' } },
+          conflicts + ' 条接线不符，已排除在选路范围外。请到环境组网核对。'),
         compact ? h('div', { style: flexRow },
           picker.disclosure('paths', (paths?.target ? '更改路径' : '选择路径') + '（' + rows.length + ' 条接线）', 'cable'),
           swap, restore, clear, picker.controls) : swap,
@@ -21108,7 +21742,8 @@ window.__ModuleLoader__.load({
             label && h('b', { style: { color: roles.length === 1 ? pathColors[roles[0]] : '#516071' } }, label),
             h('span', null, [labels[row.target], row.port, row.field === 'ips' ? 'IP' : 'Link'].join(' · '))),
           h('span', { style: { flex: '1 1 148px' } }, before + ' → ' + after),
-          h('small', { style: { color: row.unknown ? '#755818' : row.status === 'unchanged' ? '#166455' : '#9f391d' } }, state))
+          h('small', { style: { color: row.unknown ? '#755818' : row.status === 'unchanged' ? '#166455' : '#9f391d' } },
+            row.reason ? '未核对 · ' + row.reason : state))
       }
       const receipts = (list, label) => list?.length ? h('div', { style: muted }, label + ' · ' + list.join('、')) : null
       return h('details', { 'data-testid': 'network-recovery', style: { margin: '8px 0', overflowWrap: 'anywhere' } },
@@ -21207,6 +21842,7 @@ window.__ModuleLoader__.load({
       }
       const at = network.link_keys?.indexOf(handoff.key) ?? -1
       if (handoff.revision !== network.revision || at < 0) return { stale: true }
+      if (network.links?.[at]?.peer_conflict) return { stale: true, conflict: network.links[at].peer_conflict }
       const ids = handoff.key.split('|').map(ref => ref.split('/')[0])
       const choice = {}, devices = {}
       for (const role of Object.keys(labels)) {
@@ -21315,7 +21951,8 @@ window.__ModuleLoader__.load({
       const index = new Map(refs.map((id, i) => [id, i]))
       const incoming = draft?.refs && !draft.scope
       const stale = draft?.stale || (incoming && (draft.revision !== network.revision || !index.has(draft.refs.target[0])))
-      if (stale) issue = wired ? '组网已变更，带入的接线已失效。请重新选择。' : '设备或连接已变更，请核对后重新选择。'
+      if (stale) issue = draft.conflict ? '带入的接线不符。' + draft.conflict : wired
+        ? '组网已变更，带入的接线已失效。请重新选择。' : '设备或连接已变更，请核对后重新选择。'
       const activeDraft = !stale && (incoming || savedKey === draft?.scope) ? draft : null
       const picked = activeDraft ? pathRefs(activeDraft.refs, id => index.get(id)) : {}
       const previous = wired && !issue && rememberedPaths(savedKey, network, selected, index)

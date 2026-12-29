@@ -68,6 +68,8 @@ function inspect(device, port, row, scan, profile, env) {
   if (host && (scan.system?.virtual || row.kind !== 'physical' || row.wwpn || row.parent || row.vlan)) {
     return deny('logical', '仅独立以太网物理口可发送标记')
   }
+  if (host && row.lldpIssue) return deny('lldp', row.lldpIssue === 'multiple'
+    ? '同一物理口有多个邻居，请先核对 LLDP' : 'LLDP 邻居记录不完整，请重新采集')
   if (host && row.lldpNeighbor) return deny('lldp', '已有 LLDP 邻居，需先核对邻居身份')
   if (row.bond || row.lacp) return deny('bond', '聚合成员请通过双向 LACP 核对物理口')
   if (!host && (!/^[A-D]\d+-\d+$/.test(row.slotPort) || !profile ||

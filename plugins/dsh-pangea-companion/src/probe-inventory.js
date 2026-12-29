@@ -2,6 +2,7 @@ import { portState } from './dorado-editor.js'
 import { arrayDisplayDevice, arrayMappingText, observedState, pendingArrayPorts, portStateText, stateLink } from './dorado-discovery.js'
 import { socketKey, wireIndex, wireNumber } from './manual-wiring.js'
 import { endpointLabel, slotNames } from './manual-slots.js'
+import { probeEligible } from './switch-peers.js'
 
 // Inventory is the source of sockets. A missing peer is never a missing port.
 // Only the server can confirm management routes and live identity at execution.
@@ -57,10 +58,11 @@ export function probeInventory(devices, rows, links = [], mixed = false, probePo
       else if (obs.kind !== 'physical' || obs.parent || obs.vlan || obs.wwpn) add('logical', '非独立以太网物理口')
       else if (!scan.profile?.id || !scan.profile.ip || (d.connectionIds && !d.connectionIds.includes(scan.profile.id))) add('bound', '缺少主机管理连接')
       else if (failedSwitch) add('switch', '交换机采集不完整')
-      else if (row?.status === 'conflict') add('conflict', row.reason || '接线证据冲突')
+      else if (obs.lldpIssue) add('lldp', obs.lldpIssue === 'multiple' ? 'LLDP 发现多个邻居，请核对接线' : 'LLDP 记录不完整，请重新采集')
+      else if (row?.status === 'conflict' && !probeEligible(row)) add('conflict', row.reason || '接线证据冲突')
       else if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(obs.name || '')) add('name', '网卡名不符合探测要求')
-      else if (row?.canProbe && socketKey(row.a) === key && !obs.lldpNeighbor) add('send',
-        (obs.neighborMac ? '仅有邻居 MAC 线索' : '未发现 LLDP') + ' · 可探测，执行前复核管理路径')
+      else if (probeEligible(row) && socketKey(row.a) === key && !obs.lldpNeighbor) add('send',
+        (row.arpConflict ? 'ARP / ND 线索冲突' : obs.neighborMac ? '仅有邻居 MAC 线索' : '未发现 LLDP') + ' · 可探测，执行前复核管理路径')
       else if (row?.b) add('identified', row.reason || '已有对端记录')
       else if (obs.lldpNeighbor) add('lldp', '已有 LLDP 邻居，请核对对端标识')
       else add('mac', row?.reason || '没有可用的主动探测记录')

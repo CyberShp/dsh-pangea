@@ -8,6 +8,7 @@ import { hostInventoryCommand, parseHostInventory } from '../src/execution/host-
 import { normalizeHostFields } from '../src/execution/host-topology.js'
 import { ManualTopologyStore } from '../src/execution/manual-topology.js'
 import { mergeHost } from '../src/host-discovery.js'
+import { findTopologyPeers } from '../src/switch-peers.js'
 
 function nic(name, kind = 'physical', carrier = 1, details = '') {
   return [
@@ -51,6 +52,29 @@ test('同口多邻居、失效或缺失记录、虚拟设备和 Down 口均不�
     const { interfaces } = parseHostInventory([...entries, nic('ens1'), ...extra].join('\n'))
     assert.equal(interfaces.length, 5)
     assert.ok(interfaces.every(row => !row.lldpNeighbor))
+  }
+})
+
+test('多邻居与解析不完整重读后仍可区分，ARP 和单次广播回执均不可覆盖', () => {
+  const collectedAt = '2026-12-26T01:00:00Z'
+  const array = { kind: 'array', id: 'd', name: 'D', discovery: { collectedAt },
+    ports: [{ id: 'p', name: 'A.IOM1.P0', link: 'up', observed: {
+      collectedAt, linkStatus: 'LINK_UP', nic: 'eth5', mac: '02:00:00:01:00:11' } }] }
+  const sample = { a: { deviceId: 'h', portId: 'j' }, b: { deviceId: 'd', portId: 'p' }, method: 'tcpdump', hits: 3 }
+  for (const [issue, extra] of [['multiple', [cached('eno1'), cached('eno1', 'GE1/0/9')]],
+    ['incomplete', ['lldp.eno1.port.ifname=GE1/0/8']], ['incomplete', [cached('eno1', '')]]]) {
+    const result = parseHostInventory([nic('eno1'), ...extra, 'NEIGH dev eno1 lladdr 02:00:00:01:00:11 REACHABLE'].join('\n'))
+    const { device } = mergeHost({ id: 'h', kind: 'host', name: 'H', ports: [] },
+      { ...result, collectedAt }, { id: 'host', ip: '192.0.2.1' }, () => 'j')
+    const saved = { ...device, ...normalizeHostFields(device) }
+    const obs = saved.ports[0].hostObserved
+    assert.equal(obs.lldpIssue, issue)
+    assert.equal(obs.neighborMac, undefined)
+    assert.equal(obs.lldpNeighbor, undefined)
+    const [row] = findTopologyPeers([saved, array], [], [sample])
+    assert.equal(row.status, issue === 'multiple' ? 'conflict' : 'unresolved')
+    assert.equal(row.b, undefined)
+    assert.ok(!row.canProbe)
   }
 })
 

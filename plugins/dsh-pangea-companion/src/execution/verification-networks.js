@@ -4,6 +4,7 @@ import { endpointLabel, slotNames } from '../manual-slots.js'
 import { wireHistoryKey } from '../manual-wiring.js'
 import { wireEvidence } from './wire-history.js'
 import { resolveWiringPaths } from '../verification-paths.js'
+import { reviewWiring, wireDifference } from '../network-review.js'
 import { endpointAlias } from './environment.js'
 
 // Direct environment IDs cannot contain ':'. A topology never owns credentials.
@@ -168,13 +169,19 @@ function wiring(network, devices, snapshot, includeManual = false) {
           link_status: nic.link === 'up' ? 'LINK_UP' : nic.link === 'down' ? 'LINK_DOWN' : 'UNKNOWN' }),
         ...(nic && !nic.wwpn && { nic: nic.name, ips: nic.ips, link_status: nic.link === 'up' ? 'LINK_UP' : nic.link === 'down' ? 'LINK_DOWN' : 'UNKNOWN',
           collected_at: hostTime, ...(nic.bond && { bond: nic.bond }), ...layers(nic) }),
-        ...(observed && { port_id: observed.portId, slot_port: observed.slotPort, link_status: observed.linkStatus, collected_at: time }),
+        ...(observed && { port_id: observed.portId, slot_port: observed.slotPort, link_status: observed.linkStatus, collected_at: time,
+          ...(observed.nic && { check_ip: true }) }),
       }]
     })))
   }
   const end = ({ deviceId, portId }) => endpoints.get(deviceId).get(portId)
-  return network.links.map(({ a, b, label, note }) => ({ a: end(a), b: end(b), ...(label && { label }), ...(note && { note }),
-    evidence: wireEvidence(snapshot.wire_history?.[wireHistoryKey(network.id, { a, b })], snapshot.revision) }))
+  const reviews = reviewWiring(network.deviceIds.map(id => devices.get(id)), network, snapshot)
+  return network.links.map(({ a, b, label, note }, index) => {
+    const difference = wireDifference(reviews[index])
+    return { a: end(a), b: end(b), ...(label && { label }), ...(note && { note }),
+      ...(difference && { peer_conflict: difference }),
+      evidence: wireEvidence(snapshot.wire_history?.[wireHistoryKey(network.id, { a, b })], snapshot.revision) }
+  })
 }
 
 // Re-resolve the server-owned snapshot, role and address at launch. The browser

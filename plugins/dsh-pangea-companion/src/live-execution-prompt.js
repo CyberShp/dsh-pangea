@@ -206,6 +206,9 @@ export function buildVerificationPrompt({ record, inputPath, outputPath, maxGate
       '仅封装已知子命令。以原用例、匹配当前版本的本地 Skill、知识库和冻结资料为依据。已带完整入口的脚本按原样用 exec。变更前 register_cleanup 的阵列项也可传 route 和单条子命令 command，必要时加 process_id。',
       '阵列明确报告环境未开工或目标进程未运行时，停止后续核验，按环境阻断记录。不要拉起、重启或反复探测进程。单条语法、对象、业务错误不能推断整机未开工。',
     ] : []),
+    ...(record.environment?.network?.links?.some(link => link.peer_conflict) ? [
+      'manual_network.links 中带 peer_conflict 的接线与实测冲突。不要按其登记端口选路，也不要擅自改用另一端口。其他已核对路径可继续。',
+    ] : []),
     ...(record.environment?.network?.paths ? [
       'environment.manual_network.paths.target 是本次目标路径，control 是对照路径。link_indices 从 0 开始指向 links 中的接线。task_hints 手填值优先。array.login_controller 是登录控，目标口所属控由 controller 指定，两者可不同。',
       'host_physical_nic 是物理接线口，host_nic、host_ip 是业务接口和地址，host_candidates 仅供参考。不要默认用 bond 成员承载业务，也不要把同一 bond 的成员当作独立对照路径。交换机接线不能证明实际转发关系。',

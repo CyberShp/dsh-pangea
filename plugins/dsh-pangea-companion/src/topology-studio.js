@@ -1,233 +1,219 @@
 import { createTopologyMap, inspectionBanks } from './topology-map.js'
+import { renderTopologyPorts } from './topology-ports.js'
 import { wireLabels } from './topology-evidence.js'
-import { portObservationText, portStatusText } from './dorado-editor.js'
-import { jackRows, sameSocket, socketKey, wireIndex } from './manual-wiring.js'
+import { sameSocket, socketKey, wireIndex } from './manual-wiring.js'
 import { deskIcon } from './verification-workspace-ui.js'
+
+const states = ['diff', 'conflict', 'down', 'wait', 'manual', 'ok']
+
+export function matchesWire(item, link, query) {
+  const wanted = query.trim().toLowerCase()
+  if (!wanted) return true
+  if (/^#?\d+$/.test(wanted)) return Number(item.number) === Number(wanted.replace('#', ''))
+  const terms = [item.left, item.right, item.actual].flatMap(end =>
+    [end?.label, end?.port?.observed?.slotPort, end?.port?.observed?.nic, end?.port?.hostObserved?.name])
+  return [...terms, '#' + item.number, link.label, link.note, item.evidence].filter(Boolean)
+    .join(' ').toLowerCase().includes(wanted)
+}
 
 export function createTopologyStudio(React) {
   const h = React.createElement
   const MapView = createTopologyMap(React)
   const icon = name => deskIcon(h, name, 15)
   const state = item => h('span', { className: 'ts-state', 'data-tone': item.state }, item.label)
-  const led = x => h('span', { className: 'ts-led', 'data-link': x.link, title: 'Link ' + x.link, 'aria-label': 'Link ' + x.link })
-  function address(x) {
-    return h('div', { className: 'ts-endpoint' }, led(x), h('b', null, x.label))
-  }
 
-  return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire, onDeleteWire, onEditDevice, onDeleteDevice, renderLocate, changes }) {
-    const [view, setView] = React.useState('map')
-    const [focus, setFocus] = React.useState(-1)
+  return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire,
+    onDeleteWire, onEditDevice, onDeleteDevice, renderLocate, changes = [] }) {
+    const [view, setView] = React.useState(initialDevice ? 'ports' : 'map')
+    const [focus, setFocus] = React.useState(() => statuses.findIndex(item => item.state === 'diff'))
     const [filter, setFilter] = React.useState('')
     const [query, setQuery] = React.useState('')
     const [inspector, setInspector] = React.useState(initialDevice ? { id: initialDevice } : null)
     const [replacement, setReplacement] = React.useState(null)
-    const dock = React.useRef(null)
-    const canvas = React.useRef(null)
-    const active = statuses[focus]
+    const page = React.useRef(null)
+    const list = React.useRef(null)
+    const listPosition = React.useRef(0)
     const index = React.useMemo(() => wireIndex(links), [links])
+    const matches = statuses.filter(s => matchesWire(s, links[s.index], query))
+    const shown = filter ? matches.filter(s => s.state === filter) : matches
+    const visible = new Set(shown.map(s => s.index))
+    const active = visible.has(focus) ? statuses[focus] : null
+    const first = states.slice(0, -1).map(key => shown.find(s => s.state === key)).find(Boolean)
     const detail = devices.find(d => d.id === inspector?.id)
-    const lookup = end => endpoints.get(socketKey(end))
     const btn = (label, onClick, attrs = {}) => h('button', { type: 'button', onClick, disabled: busy, ...attrs }, label)
-    const wanted = query.trim().toLowerCase()
-    const text = item => [item.number, item.left.label, item.right.label, item.actual?.label,
-      links[item.index].label, links[item.index].note].filter(Boolean).join(' ').toLowerCase()
-    const shown = statuses.filter(s => (!filter || s.state === filter) && (!wanted || text(s).includes(wanted)))
-    const first = shown.find(s => s.state === 'diff') || shown.find(s => s.state === 'conflict') || shown.find(s => s.state === 'down') ||
-      shown.find(s => s.state === 'wait') || shown.find(s => s.state === 'manual')
-    function reset() { setFocus(-1); setInspector(null); setReplacement(null) }
-    // Keep the line list and search when editing a draft, but discard old line numbers.
+    const action = (name, glyph) => [h('span', { key: glyph }, icon(glyph)), name]
     const previousLinks = React.useRef(links)
     React.useLayoutEffect(() => {
-      if (previousLinks.current !== links) {
-        previousLinks.current = links
-        reset()
+      if (previousLinks.current === links) return
+      previousLinks.current = links
+      setFocus(-1)
+      setReplacement(null)
+      if (view === 'ports') setView('map')
+      if (view === 'map' && query && !matches.length) setQuery('')
+      if (filter && !statuses.some(s => s.state === filter)) setFilter('')
+    }, [links, statuses, view, filter])
+    React.useLayoutEffect(() => {
+      if (view === 'list' && list.current) list.current.scrollTop = listPosition.current
+      if (view === 'ports') page.current?.querySelector('[data-mark=located],.ts-ports [aria-pressed=true]')
+        ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      if (view === 'map') {
+        const body = page.current?.querySelector('.ts-body')
+        if (body) body.scrollTop = 0
       }
-    }, [links])
+    }, [view, focus, inspector, replacement])
     function select(i) {
       if (busy) return
-      reset()
+      if (!visible.has(i)) { setFilter(''); setQuery('') }
       setFocus(i)
-      if (filter && statuses[i]?.state !== filter) setFilter('')
       setView('map')
-      setQuery('')
+      setReplacement(null)
     }
-    function inspect(device, controller, editing = false, suggested = null, portId) {
-      if (busy) return
-      setInspector({ id: device.id, controller, editing, portId })
-      setReplacement(suggested)
+    function inspect(device, controller, portId, editing = false) {
+      if (!device || busy) return
+      setInspector({ id: device.id, controller, portId, editing })
+      setView('ports')
+      setReplacement(null)
     }
     function locate(x, editing = false) {
-      const bank = inspectionBanks(x.device).find(b => b.cards.some(card => card.ports.includes(x.port)))
-      inspect(x.device, bank?.name, editing, editing && active?.state === 'diff' && x.link === 'up' && !index.has(socketKey(x.end)) ? x.end : null, editing ? undefined : x.port.id)
+      const bank = inspectionBanks(x.device).find(b => b.cards.some(card => card.ports.some(p => p.id === x.port.id)))
+      inspect(x.device, bank?.name, x.port.id, editing)
     }
-    function changeFilter(key) {
-      reset()
-      const next = filter === key ? '' : key
-      setFilter(next)
-      if (next && view === 'map') setFocus(statuses.findIndex(s => s.state === next))
+    function preview(i) {
+      const item = statuses[i]
+      if (!item || busy) return
+      if (!visible.has(i)) { setFilter(''); setQuery('') }
+      setFocus(i)
+      const to = item.state === 'diff' && item.actual || item.right
+      locate(to, true)
+      if (item.state === 'diff' && to.link === 'up' && !index.has(socketKey(to.end)) &&
+          to.device.id !== item.left.device.id) setReplacement(to.end)
     }
-    React.useEffect(() => {
-      if (dock.current) dock.current.scrollTop = 0
-      dock.current?.querySelector('[data-mark=located]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-      const area = canvas.current
-      if (!area) return
-      const lower = detail?.kind === 'array' || active && [active.left, active.right].some(x => x.device.kind === 'array')
-      area.scrollTop = lower ? area.scrollHeight : 0
-      const selected = area.querySelector('.tm-picked')
-      if (selected && area.querySelector('.tm-scroll')?.scrollWidth > area.clientWidth) {
-        selected.scrollIntoView?.({ block: 'nearest', inline: 'center' })
+    function changeView(key) {
+      if (key === 'ports') {
+        const x = active?.actual || active?.right
+        if (x) return locate(x)
+        return inspect(detail || devices.find(d => d.kind === 'switch') || devices[0])
       }
-    }, [detail, focus, inspector?.portId, inspector?.controller, inspector?.editing, view])
-
+      setReplacement(null)
+      setView(key)
+    }
+    function filterRows(key, term) {
+      listPosition.current = 0
+      if (list.current) list.current.scrollTop = 0
+      setQuery(term)
+      setFilter(key)
+      const next = statuses.find(s => (!key || s.state === key) && matchesWire(s, links[s.index], term))
+      setFocus((key || term.trim()) && next ? next.index : -1)
+    }
+    const ports = view === 'ports' && detail
+    const showChanges = view === 'changes' && changes.length > 0
+    const tabs = [['map', '拓扑', 'topology'], ['list', '线表', 'cable'], ['ports', '端口面板', 'switch']]
+    if (changes.length) tabs.push(['changes', '变化 ' + changes.length, 'branch'])
     const tools = h('div', { className: 'ts-tools' },
-      h('div', { className: 'ts-seg' },
-        [['map', '拓扑', 'topology'], ['list', '线表', 'cable'], ...(changes.length ? [['changes', '变化 ' + changes.length, 'branch']] : [])].map(([key, label, glyph]) =>
-          btn([h('span', { key: 'i' }, icon(glyph)), label], () => { reset(); setQuery(''); setView(key) },
-            { key, 'aria-pressed': view === key, 'aria-label': label }))),
-      view !== 'changes' && h('div', { className: 'ts-counts' },
-        ['down', 'conflict', 'diff', 'wait', 'manual', 'ok'].map(key => {
-          const count = statuses.filter(s => s.state === key).length
-          return count ? btn([wireLabels[key], h('b', { key }, count)], () => changeFilter(key), {
-            key, 'aria-pressed': filter === key, 'data-tone': key, 'aria-label': wireLabels[key] + ' ' + count }) : null
-        }), filter && btn('全部', () => changeFilter(filter), { className: 'ts-ghost' })))
-
-    const remove = item => onDeleteWire && btn('删除接线', () => onDeleteWire(links[item.index]), {
+      h('div', { className: 'ts-seg' }, tabs.map(([key, label, glyph]) =>
+        btn(action(label, glyph), () => changeView(key), { key, 'aria-pressed': view === key,
+          disabled: busy || key === 'ports' && !devices.length, 'aria-label': label }))),
+      ports ? h(React.Fragment, null, btn(action('返回拓扑', 'back'), () => changeView('map'), { className: 'ts-ghost' }),
+        h('label', { className: 'ts-device-select' }, '查看设备',
+          h('select', { value: detail.id, disabled: busy, 'aria-label': '查看设备',
+            onChange: e => inspect(devices.find(d => d.id === e.target.value)) },
+          devices.map(d => h('option', { key: d.id, value: d.id }, d.name))))) :
+        !showChanges && h(React.Fragment, null,
+          h('label', { className: 'ts-search' }, icon('search'),
+            h('input', { type: 'search', placeholder: '搜索线号、设备或端口', 'aria-label': '搜索接线', value: query,
+              onKeyDown: e => { if (e.key === 'Enter' && shown.length && !e.nativeEvent.isComposing) select(shown[0].index) },
+              onChange: e => filterRows(filter, e.target.value) })),
+          h('div', { className: 'ts-counts' },
+            (filter || query) && btn('全部', () => filterRows('', ''), { className: 'ts-ghost' }),
+            states.map(key => {
+              const count = matches.filter(s => s.state === key).length
+              return count || filter === key ? btn([wireLabels[key], h('b', { key }, count)],
+                () => filterRows(filter === key ? '' : key, query), { key, 'aria-pressed': filter === key, 'data-tone': key,
+                  'aria-label': wireLabels[key] + ' ' + count }) : null
+            }))))
+    const remove = item => onDeleteWire && btn(action('删除接线', 'trash'), () => onDeleteWire(links[item.index]), {
       className: 'mt-danger mt-delete-wire', title: '仅从草稿中删除该接线，可撤销',
       'aria-label': '删除接线 #' + item.number + ' ' + item.left.label + ' ↔ ' + item.right.label,
     })
-    const table = items => h('div', { className: 'ts-list' },
-      items.map(item => h('div', { className: 'mt-wire-row', key: socketKey(item.left.end) },
-        btn([h('b', { key: 1 }, '#' + item.number),
-          h('span', { key: 2 }, item.left.label), h('span', { key: 3 }, '↔'),
-          h('span', { key: 4 }, item.right.label), h('span', { key: 5 }, state(item))],
-        () => select(item.index), { 'data-wire': item.number, title: links[item.index].label || undefined }),
-        remove(item))),
-      !items.length && h('p', null, '没有符合条件的接线'))
-    const endColumn = (x, label) => h('div', { className: 'ts-end' },
-      h('small', null, label, ' · ', x.link === 'unknown' ? 'Link 未知' : 'Link ' + x.link.toUpperCase()),
-      address(x), x.collectedAt && h('small', null, x.failedAt ? '采集失败 · ' : '采集于 ',
-        new Date(x.failedAt || x.collectedAt).toLocaleString('zh-CN', { hour12: false })))
-    const close = btn('收起', reset, { className: 'ts-ghost' })
-    const summary = first ? h('div', { className: 'ts-row' }, state(first), h('span', null, '#' + first.number),
-      h('b', { className: 'ts-fill' }, first.left.label + ' → ' + first.right.label),
-      btn(first.state === 'diff' ? '查看差异' : '定位接线', () => select(first.index))) :
-      h('div', { className: 'ts-row' }, h('small', null, shown.length ? '所选接线均已核对' : '没有符合条件的接线'))
-
+    function lineList() {
+      return h('div', { className: 'ts-list', ref: list, onScroll: e => { listPosition.current = e.currentTarget.scrollTop } },
+        h('div', { className: 'ts-columns' }, ['线号', '本端', '登记对端', '实测对端', '核对状态'].map(x => h('b', { key: x }, x))),
+        shown.map(item => h('div', { className: 'mt-wire-row', key: socketKey(item.left.end) },
+          btn([h('b', { key: 1 }, '#' + item.number), h('span', { key: 2 }, item.left.label),
+            h('span', { key: 3, 'data-tone': item.state === 'diff' ? 'diff' : undefined }, item.right.label),
+            h('span', { key: 4, 'data-tone': item.state === 'diff' ? 'seen' : undefined }, item.actual?.label || '—'),
+            h('span', { key: 5 }, state(item))], () => select(item.index),
+          { 'data-wire': item.number, title: [links[item.index].label, links[item.index].note, item.evidence].filter(Boolean).join(' · ') }),
+          remove(item))),
+        !shown.length && h('p', null, '没有符合条件的接线'))
+    }
+    function endpoint(x, tag, tone) {
+      const data = x.port.observed
+      const more = [data?.slotPort, data?.nic, data?.vrf].filter(Boolean).join('　·　')
+      const name = x.label.startsWith(x.device.name + ' · ') ? x.label.slice(x.device.name.length + 3) : x.label
+      return btn(h(React.Fragment, null,
+        h('span', null, h('small', null, tag + ' · ' + x.device.name),
+          h('span', { className: 'ts-light', 'data-link': x.link },
+            h('i', { className: 'ts-led', 'data-link': x.link }), x.link === 'unknown' ? '未知' : x.link.toUpperCase())),
+        h('span', null, h('b', null, name), icon('next')), more && h('small', null, more)),
+      () => locate(x), { className: 'ts-end', 'data-tone': tone, title: x.label + ' · 查看端口' })
+    }
     function line(item) {
       const { left, right, actual, number } = item
-      const group = statuses.filter(s => [s.left, s.right].some(x => x.device === left.device) &&
-        [s.left, s.right].some(x => x.device === right.device))
-      const pos = group.indexOf(item)
-      const jump = offset => () => select(group[(pos + offset + group.length) % group.length].index)
-      const location = actual || right
+      const mismatch = actual && !sameSocket(actual.end, right.end)
+      const pos = shown.indexOf(item)
+      const jump = offset => () => select(shown[(pos + offset + shown.length) % shown.length].index)
+      const location = mismatch ? actual : left.device.kind === 'array' ? left : right
       const annotation = [links[focus].label, links[focus].note].filter(Boolean).join(' · ')
-      const locatable = [left, right].find(x => x.device.kind === 'host')
+      const host = [left, right].find(x => x.device.kind === 'host')
+      const times = [left, right, ...(mismatch ? [actual] : [])].map(x => x.failedAt || x.collectedAt).filter(Boolean)
+      const verify = onVerify && (item.state === 'ok' || item.state === 'manual' && left.link === 'up' && right.link === 'up')
       return h(React.Fragment, null,
-        h('div', { className: 'ts-row' },
-          h('b', null, '#' + number), state(item),
-          group.length > 1 && h('div', { className: 'ts-seg' },
-            btn('‹', jump(-1), { 'aria-label': '同设备上一条线' }),
-            h('small', null, (pos + 1) + ' / ' + group.length),
-            btn('›', jump(1), { 'aria-label': '同设备下一条线' })),
-          h('small', { className: 'ts-fill' }, annotation), remove(item), close),
-        h('div', { className: 'ts-route' }, endColumn(left, '本端'), endColumn(right, '登记对端'),
-          actual && actual !== right && endColumn(actual, '识别对端')),
-        h('div', { className: 'ts-row' },
-          h('span', { className: 'ts-fill' }, [item.evidence, item.reason].filter(Boolean).join(' · ')),
-          locatable && renderLocate(locatable.device, locatable.port),
-          btn('定位槽位', () => locate(left.device.kind === 'array' && (!actual || actual === right) ? left : location)),
-          onReview && btn('重新复核', () => onReview(item)),
-          item.state === 'ok' && onVerify && btn('带入真机核验', () => onVerify(focus), { className: 'mt-primary' }),
-          btn(item.state === 'diff' ? '预览改接' : '编辑对端', () => locate(location, true),
-            { className: item.state === 'diff' ? 'mt-primary' : '' })))
+        h('div', { className: 'ts-detail-head' }, h('strong', null, '接线详情'),
+          btn('‹', jump(-1), { 'aria-label': '上一条接线', disabled: busy || shown.length < 2 }),
+          h('small', null, (pos + 1) + ' / ' + shown.length),
+          btn('›', jump(1), { 'aria-label': '下一条接线', disabled: busy || shown.length < 2 }),
+          btn('×', () => setFocus(-1), { 'aria-label': '收起' })),
+        h('div', { className: 'ts-body' },
+          h('div', { className: 'ts-line' }, h('b', null, '#' + number), state(item)),
+          h('p', null, item.reason), annotation && h('small', null, annotation),
+          endpoint(left, '本端'), endpoint(right, '登记对端', mismatch ? 'diff' : undefined),
+          mismatch && endpoint(actual, '实测对端', 'seen'),
+          h('div', { className: 'ts-evidence' }, h('strong', null, '核对依据'),
+            h('p', null, item.evidence || '暂无独立对端记录'),
+            times.length > 0 && h('small', null, '端口采集　', [...new Set(times)].map(x => new Date(x).toLocaleString('zh-CN', { hour12: false })).join(' / ')),
+            mismatch && h('p', { className: 'ts-warning' }, '实测与登记不符，核验不会自动选用登记口。'))),
+        h('div', { className: 'ts-foot' },
+          h('div', null, btn(action(location.device.kind === 'array' ? '定位槽位' : '定位端口', 'cursor'),
+            () => locate(location), { className: 'ts-ghost' }), host && renderLocate?.(host.device, host.port), remove(item)),
+          h('div', null, onReview && btn(action('重新复核', 'refresh'), () => onReview(item)),
+            verify && btn('带入真机核验', () => onVerify(focus), { className: 'mt-primary' }),
+            onRewire && btn(action(item.state === 'diff' ? '预览改接' : '编辑对端', 'pen'),
+              () => preview(focus), { className: verify ? 'ts-ghost' : 'mt-primary' }))))
     }
-
-    function slots(device) {
-      const banks = inspectionBanks(device)
-      const editing = inspector.editing && active
-      const bank = banks.find(b => b.name === inspector.controller) || banks[0]
-      const groups = bank?.cards || (device.kind === 'switch'
-        ? jackRows(device).map(({ slot, ports }) => ({ label: slot || '物理口', ports }))
-        : [{ label: '物理口', ports: device.ports }])
-      const position = port => {
-        const end = { deviceId: device.id, portId: port.id }
-        return port.displayOnly ? { device, port, end, label: device.name + ' · ' + port.name, link: 'unknown' } : lookup(end)
-      }
-      const target = inspector.portId && groups.flatMap(g => g.ports).find(p => p.id === inspector.portId)
-      const located = target && position(target)
-      const search = inspector.search?.trim().toLowerCase()
-      const filtered = !search ? groups : groups.map(group => ({
-        ...group, ports: group.ports.filter(port => {
-          const x = position(port)
-          return [x.label, port.observed?.slotPort, port.observed?.nic, x.link,
-            portStatusText(device, port), !index.has(socketKey(x.end)) && '未登记']
-            .filter(Boolean).join(' ').toLowerCase().includes(search)
-        }),
-      })).filter(group => group.ports.length)
-      const to = replacement && lookup(replacement)
-      const free = to && !index.has(socketKey(to.end)) && to.device !== active?.left.device
-      const peerTaken = active?.actual && active.actual !== active.right && index.has(socketKey(active.actual.end))
-      function portButton(port) {
-        const x = position(port)
-        const i = index.get(socketKey(x.end))
-        const recorded = x === active?.right
-        const seen = x === active?.actual
-        const chosen = sameSocket(x.end, replacement)
-        const disabled = editing && (port.displayOnly || i !== undefined || x.device === active.left.device)
-        const status = portStatusText(device, port)
-        const hint = (i !== undefined ? '接线 #' + statuses[i].number : '未登记') + ' · ' + status
-        const name = port.hostObserved?.name || (bank ? port.name.replace(/^.*[./:]([Pp][0-9]+)$/, '$1') : port.name)
-        return btn([h('span', { key: 0 }, led(x)), h('b', { key: 1 }, name),
-          h('small', { key: 2 }, status), h('small', { key: 3 }, i !== undefined ? '#' + statuses[i].number : seen ? '识别' : '未登记')],
-        () => {
-          if (editing && port.displayOnly) return
-          if (editing) setReplacement(x.end)
-          else if (i !== undefined) select(i)
-          else setInspector({ ...inspector, portId: port.id })
-        }, { key: port.id, title: x.label + ' · ' + hint, 'aria-label': x.label + ' · ' + hint,
-          disabled: busy || disabled, 'aria-pressed': chosen, 'data-mark': port.id === inspector.portId ? 'located' : seen ? 'seen' : recorded ? 'recorded' : undefined })
-      }
-      return h(React.Fragment, null,
-        h('div', { className: 'ts-row' }, h('b', null, device.name),
-          banks.length > 1 && h('div', { className: 'ts-seg' }, banks.map((b, i) => btn(b.name ? b.name + ' 控' : '其他',
-            () => inspect(device, b.name, !!editing), { key: i, 'aria-pressed': bank === b }))),
-          h('small', { className: 'ts-fill' }, active && '#' + active.number + ' · ' + active.left.label + ' → ' + active.right.label),
-          onEditDevice && !editing && btn('编辑设备', () => onEditDevice(device), { className: 'ts-ghost' }),
-          onDeleteDevice && !editing && btn('删除设备', () => onDeleteDevice(device), { className: 'ts-ghost ts-danger', 'aria-label': '删除设备 ' + device.name }),
-          active && btn('返回接线', () => select(focus), { className: 'ts-ghost' }), close),
-        groups.reduce((n, group) => n + group.ports.length, 0) > 12 && h('div', { className: 'ts-search' },
-          h('input', { type: 'search', value: inspector.search || '', 'aria-label': '搜索当前面板端口', placeholder: '搜索当前面板端口、网卡名或 Link 状态',
-            onChange: e => setInspector({ ...inspector, search: e.target.value, portId: undefined }) })),
-        located && h('div', { className: 'ts-row' }, h('b', null, located.label),
-          h('small', null, portObservationText(device, located.port)),
-          located.collectedAt && h('small', null, '最近成功采集 · ' + new Date(located.collectedAt).toLocaleString('zh-CN', { hour12: false }))),
-        search && !filtered.length && h('small', null, '当前面板没有匹配的端口'),
-        h('div', { className: 'ts-slots' }, filtered.map(({ ports, ...group }, i) => {
-          const empty = group.observed ? '未采到端口' : '未配置卡件'
-          return h('div', { key: i, 'data-empty': !ports.length, 'data-bank': !!bank },
-            h('div', { className: 'ts-row' }, h('b', null, group.label),
-              h('small', null, [group.type, !ports.length && empty].filter(Boolean).join(' · '))),
-            h('div', { className: 'ts-ports' }, ports.map(portButton)))
-        })),
-        editing && h('div', { className: 'ts-row' },
-          h('span', { className: 'ts-fill' }, to ? '拟改接到 ' + to.label : peerTaken ? '识别到的端口已占用，请先在编辑接线中核对。' : '请选择未占用的物理口'),
-          btn('取消', () => select(focus)), btn('应用到草稿', () => onRewire(focus, active.left.end, to.end), {
-            disabled: busy || !free, className: 'mt-primary' })))
+    function summary() {
+      return h(React.Fragment, null, h('div', { className: 'ts-detail-head' },
+        h('strong', null, query ? '搜索结果' : filter ? wireLabels[filter] : '接线总览'), h('small', null, shown.length + ' 条')),
+      h('div', { className: 'ts-body' },
+        first ? btn(first.state === 'diff' ? '查看差异' : '定位接线', () => select(first.index), { className: 'mt-primary' }) :
+          h('p', null, shown.length ? '所选接线均已核对' : '没有符合条件的接线'),
+        shown.map(item => btn(h(React.Fragment, null,
+          h('span', { className: 'ts-line' }, h('b', null, '#' + item.number), state(item)),
+          h('small', null, item.left.label), h('small', null, '→ ' + item.right.label)),
+        () => select(item.index), { key: item.index, className: 'ts-entry' }))))
     }
-    const showChanges = view === 'changes' && changes.length
-    return h('section', { className: 'ts-page', 'aria-label': '组网总览' }, tools,
-      h('div', { className: 'ts-scroll', ref: canvas },
-        showChanges ? h('div', { className: 'ts-change' }, changes.map((row, i) => {
-          const device = devices.find(d => d.id === row.deviceId)
-          const n = index.get(socketKey(row))
-          return btn(device.name + ' · ' + row.name + '　' + row.field + '　' + row.before + ' → ' + row.after,
-            () => { setView('map'); n === undefined ? inspect(device) : select(n) }, { key: i })
-        })) : view === 'list' ? h(React.Fragment, null,
-          h('div', { className: 'ts-search' }, h('input', { type: 'search', placeholder: '搜索线号、设备、槽位或端口', 'aria-label': '搜索接线', value: query, onChange: e => setQuery(e.target.value) }),
-            h('small', null, shown.length + ' 条接线')), table(shown))
-          : h('div', { className: 'ts-canvas' },
-            h(MapView, { devices, links, statuses, focus, filter, onSelect: select, onEditDevice, onDevice: (device, owner, portId) => { reset(); inspect(device, owner, false, null, portId) }, busy }))),
-      view !== 'list' && !showChanges && h('div', { ref: dock, className: 'ts-dock', 'aria-label': '当前选择' },
-        detail ? slots(detail) : active ? line(active) : summary))
+    return h('section', { className: 'ts-page', 'aria-label': '组网总览', ref: page }, tools,
+      showChanges ? h('div', { className: 'ts-change' }, changes.map((row, i) => {
+        const device = devices.find(d => d.id === row.deviceId)
+        const n = index.get(socketKey(row))
+        return btn(device.name + ' · ' + row.name + '　' + row.field + '　' + row.before + ' → ' + row.after,
+          () => n === undefined ? inspect(device, undefined, row.portId) : select(n), { key: i })
+      })) : ports ? renderTopologyPorts(h, { device: detail, devices, statuses, endpoints, inspector, setInspector,
+        active, busy, replacement, setReplacement, onSelect: select, onBack: () => changeView('map'), onEditWire: preview,
+        onRewire, onEditDevice, onDeleteDevice, renderLocate }) :
+        view === 'list' ? lineList() : h('div', { className: 'ts-layout' },
+          h(MapView, { devices, links, statuses, focus: active?.index ?? -1, filter, visible: filter || query ? visible : null,
+            onSelect: select, onEditDevice, onDevice: inspect, busy }),
+          h('aside', { className: 'ts-dock', 'aria-label': '当前选择' }, active ? line(active) : summary())))
   }
 }

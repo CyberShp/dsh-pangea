@@ -103,12 +103,22 @@ export class WireHistory {
       return
     }
     const group = members(input.deviceIds)
+    if (result.pending) {
+      for (const portId of input.portIds) {
+        const sender = socketKey({ deviceId: input.hostId, portId })
+        remember(this.#probes, group + ':' + sender, { group, revision: input.revision, sender }, 4096)
+      }
+      return
+    }
     const checked_at = new Date().toISOString()
+    const senders = new Set()
     for (const row of result.measurements) {
       const key = group + ':' + socketKey(row.a)
       // A negative retest also supersedes the previous match for this NIC.
       const attempt = { group, revision: input.revision, sender: socketKey(row.a) }
       remember(this.#probes, key, attempt, 4096)
+      if (senders.has(key)) continue
+      senders.add(key)
       if (row.conflict) continue
       const capture = row.method === 'tcpdump'
       if (capture && row.cleanup !== undefined && row.cleanup !== result.cleanup) continue
@@ -132,7 +142,7 @@ export class WireHistory {
     const saving = Boolean(normalize)
     const revision = snapshot.revision + Number(saving)
     const prior = new Map(previous.devices.map(d => [d.id, d]))
-    const priorGroups = new Map((previous.networks || []).map(n => [n.id, members(n.deviceIds)]))
+    const priorNetworks = new Map((previous.networks || []).map(n => [n.id, n]))
     const byId = new Map(snapshot.devices.map(d => [d.id, d]))
     const trusted = new Map()
     if (saving && this.#captures.size) {
@@ -141,16 +151,18 @@ export class WireHistory {
         if (at) trusted.set(device.id, at)
       }
     }
-    const history = {}
+    const history = {}, peers = {}
     for (const network of snapshot.networks) {
       const devices = network.deviceIds.map(id => byId.get(id))
       const records = trusted.size >= 2 ? passiveRows(devices, trusted) : new Map()
       const measured = new Map(), attempted = new Set(), claims = new Map()
       const group = members(network.deviceIds)
+      const saved = priorNetworks.get(network.id)
+      const sameGroup = saved && members(saved.deviceIds) === group
       const unchanged = !saving || devices.every(d => isDeepStrictEqual(prior.get(d.id), d))
       const sameInventory = unchanged || devices.every(d => prior.has(d.id) &&
         isDeepStrictEqual(comparableScan(prior.get(d.id)), comparableScan(d)))
-      if (this.#probes.size && unchanged) {
+      if (this.#probes.size && sameInventory) {
         for (const probe of this.#probes.values()) {
           if (probe.group !== group || probe.revision !== snapshot.revision) continue
           attempted.add(probe.sender)
@@ -158,6 +170,52 @@ export class WireHistory {
           attempted.add(probe.receiver)
           claims.set(probe.receiver, (claims.get(probe.receiver) || 0) + 1)
           measured.set(probe.pair, probe)
+        }
+      }
+      // A unique capture on a *different* socket must not turn the planned
+      // wire green. Keep that observation separate, scoped to this host jack,
+      // this network and its exact inventory. Only server receipts enter here.
+      const hosts = new Map(), targets = new Map()
+      const planned = new Map(network.links.flatMap(({ a, b }) =>
+        [[socketKey(a), socketKey(b)], [socketKey(b), socketKey(a)]]))
+      if (sameInventory && (measured.size || previous.wire_peers || previous.wire_history)) {
+        for (const device of devices) {
+          if (device.kind !== 'array' && device.kind !== 'host') continue
+          const index = device.kind === 'host' ? hosts : targets
+          for (const port of device.ports) {
+            const ref = { deviceId: device.id, portId: port.id }
+            index.set(socketKey(ref), ref)
+          }
+        }
+      }
+      if (sameInventory && sameGroup) {
+        // An edit changes the planned pair, not the socket that received the
+        // last packet. Recover its exact endpoint from the original wire.
+        const priorHits = new Map()
+        for (const line of saved.links) {
+          const [a, b] = hosts.has(socketKey(line.a)) ? [line.a, line.b] : [line.b, line.a]
+          const sender = socketKey(a)
+          if (planned.get(sender) === socketKey(b)) continue
+          const record = previous.wire_history?.[wireHistoryKey(network.id, line)]
+          if (record) priorHits.set(sender, { ...record, target: b })
+        }
+        for (const [sender, a] of hosts) {
+          const prior = previous.wire_peers?.[network.id + ':' + sender] || priorHits.get(sender)
+          const b = prior?.target && targets.get(socketKey(prior.target))
+          if (!b || prior.stale || attempted.has(sender)) continue
+          const receiver = socketKey(b)
+          if (attempted.has(receiver) || (!planned.has(sender) && !planned.has(receiver))) continue
+          const evidence = wireEvidence(prior, snapshot.revision)
+          if (evidence.stale || evidence.strength !== 'observed' || !['tcpdump', 'dual_marker'].includes(evidence.source)) continue
+          measured.set(pair({ a, b }), { sender, receiver, evidence })
+          claims.set(receiver, (claims.get(receiver) || 0) + 1)
+        }
+      }
+      for (const { sender, receiver, evidence } of measured.values()) {
+        if (hosts.has(sender) && targets.has(receiver) && claims.get(receiver) === 1 &&
+            planned.get(sender) !== receiver && (planned.has(sender) || planned.has(receiver)) &&
+            evidence.strength === 'observed' && ['tcpdump', 'dual_marker'].includes(evidence.source)) {
+          peers[network.id + ':' + sender] = { ...evidence, revision, stale: false, target: targets.get(receiver) }
         }
       }
       for (const line of network.links) {
@@ -169,7 +227,7 @@ export class WireHistory {
         const previousCapture = old.source === 'tcpdump' || old.source === 'dual_marker'
         const record = sample || records.get(pair(line))
         const reusable = saving && previousCapture && old.strength === 'observed' &&
-          old.revision === snapshot.revision && sameInventory && priorGroups.get(network.id) === group
+          old.revision === snapshot.revision && sameInventory && sameGroup
         if (sample || (record && (!reusable || record.strength === 'observed') &&
             (!old.checked_at || record.checked_at > old.checked_at))) {
           history[key] = { ...record, revision, stale: false }
@@ -185,6 +243,7 @@ export class WireHistory {
       }
     }
     if (Object.keys(history).length) snapshot.wire_history = history
+    if (Object.keys(peers).length) snapshot.wire_peers = peers
     return snapshot
   }
 }

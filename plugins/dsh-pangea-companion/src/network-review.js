@@ -1,4 +1,6 @@
-import { cableStatus, wireNumber } from './manual-wiring.js'
+import { cableStatus, wireNumber, wireStates } from './manual-wiring.js'
+import { findTopologyPeers } from './switch-peers.js'
+import { assessWires, endpointIndex, withSavedProbes } from './topology-evidence.js'
 import { arrayMappingText, observedState, portStateText } from './dorado-discovery.js'
 import { displayPortLink, portStatusText } from './dorado-editor.js'
 import { endpointLabel, slotNames } from './manual-slots.js'
@@ -82,9 +84,23 @@ export function copyNetwork(draft, networks) {
   return { ...structuredClone(draft), id: '', name }
 }
 
+// Never use the planned cables as observations. Verify only the devices in
+// this network, and project labels rather than shipping inventory or SSH data.
+export function reviewWiring(devices, network, snapshot) {
+  const endpoints = endpointIndex(devices)
+  const rows = withSavedProbes(findTopologyPeers(devices), endpoints, network, snapshot)
+  return assessWires(network.links, endpoints, rows)
+}
+
+export function wireDifference(review) {
+  if (!review?.physicalConflict && review?.state !== 'diff') return ''
+  return review.actual ? '登记 ' + review.right.label + '，实测 ' + review.actual.label
+    : '物理端口证据冲突，请重新核对两端'
+}
+
 // Self-contained SVG. Repeat end labels for each cable, including lines which
 // would be outside the viewport. Never export an SSH profile or management IP.
-export function wiringImage(name, devices, links) {
+export function wiringImage(name, devices, links, assessments = reviewWiring(devices, { links })) {
   const esc = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   const ends = new Map()
   for (const d of devices) {
@@ -119,7 +135,8 @@ export function wiringImage(name, devices, links) {
   y = lines(devices.length + ' 台设备  /  ' + links.length + ' 条计划接线   ·   ' + (devices.some(d => d.simulated) ? '离线模拟端口状态' : '端口状态取自最近采集或手动标记'), 32, y + 2, 1000, 15, '#456560') + 10
   for (const [i, wire] of links.entries()) {
     const pair = [wire.a, wire.b].map(end => ends.get(end.deviceId + '/' + end.portId))
-    const status = cableStatus(pair[0].state, pair[1].state)
+    const difference = wireDifference(assessments[i])
+    const status = difference ? wireStates.diff : cableStatus(pair[0].state, pair[1].state)
     const top = y
     let bottom = top
     const offset = parts.length
@@ -137,7 +154,8 @@ export function wiringImage(name, devices, links) {
     const dash = status.dash ? ' stroke-dasharray="' + status.dash + '"' : ''
     parts.push('<path d="M382 ' + bar + 'h316" stroke="' + status.color + '" stroke-width="3"' + dash + '/>' +
       [382, 698].map(x => '<circle cx="' + x + '" cy="' + bar + '" r="6" fill="' + status.color + '"/>').join(''))
-    bottom = Math.max(bottom, lines(wire.note, 540, bar + 23, 296, 14, '#566967', 400, true))
+    const noteTop = lines(difference, 540, bar + 23, 296, 14, '#ad292b', 600, true)
+    bottom = Math.max(bottom, lines(wire.note, 540, noteTop, 296, 14, '#566967', 400, true))
     parts.splice(offset, 0, '<rect x="28" y="' + top + '" width="1024" height="' + (bottom - top + 5) + '" rx="12" fill="#fff" stroke="#d8e4e1"/>')
     y = bottom + 19
   }
@@ -145,8 +163,8 @@ export function wiringImage(name, devices, links) {
     '" font-family="Microsoft YaHei, sans-serif"><rect width="100%" height="100%" fill="#f3f7f6"/>' + parts.join('') + '</svg>'
 }
 
-export function exportNetwork(draft, devices) {
-  const image = wiringImage(draft.name, devices, draft.links)
+export function exportNetwork(draft, devices, assessments) {
+  const image = wiringImage(draft.name, devices, draft.links, assessments)
   const url = URL.createObjectURL(new Blob([image], { type: 'image/svg+xml;charset=utf-8' }))
   const a = document.createElement('a')
   a.href = url

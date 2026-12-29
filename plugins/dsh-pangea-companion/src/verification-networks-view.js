@@ -1,7 +1,7 @@
 import { resolveWiringPaths } from './verification-paths.js'
 import { createVerificationMap } from './verification-map.js'
 import { observedLink, observedState } from './dorado-discovery.js'
-import { cableStatus, wireNumber, wireRecord } from './manual-wiring.js'
+import { cableStatus, wireNumber, wireRecord, wireStates } from './manual-wiring.js'
 import { deskIcon } from './verification-workspace-ui.js'
 
 // Shared by the case/batch panel and the direct-risk / fault-injection workspace.
@@ -26,8 +26,10 @@ export function verificationOptions(h, environments, networks, label) {
     }),
     group('临时组合', combined, n => n.name + ' · 无接线'),
     group('已保存组网', wired, n => {
-      const count = n.links.filter(line => line.evidence?.strength === 'candidate' || line.evidence?.stale).length
-      return n.name + ' · ' + n.links.length + ' 条接线' + (count ? ' · ' + count + ' 条待复核' : '')
+      const conflicts = n.links.filter(line => line.peer_conflict).length
+      const count = n.links.filter(line => !line.peer_conflict && (line.evidence?.strength === 'candidate' || line.evidence?.stale)).length
+      return n.name + ' · ' + n.links.length + ' 条接线' + (conflicts ? ' · ' + conflicts + ' 条接线不符' : '') +
+        (count ? ' · ' + count + ' 条待复核' : '')
     }),
     group('历史组合', pairs, label),
     group('未关联设备的旧连接', pending, label),
@@ -140,11 +142,13 @@ export function verificationWiring(h, network, picker, hints) {
   if (!network?.links?.length) return null
   const compact = picker?.compact
   const paths = picker?.paths || network.paths
-  const statuses = network.links.map(({ a, b }) => cableStatus(endpointLink(a), endpointLink(b)))
+  const statuses = network.links.map(({ a, b, peer_conflict }) =>
+    peer_conflict ? wireStates.diff : cableStatus(endpointLink(a), endpointLink(b)))
+  const conflicts = network.links.filter(line => line.peer_conflict).length
   const info = end => [end.host_missing && '本次未采到', end.card_model, end.wwpn && 'WWPN ' + end.wwpn, end.port_id && 'PortId ' + end.port_id,
     end.ips?.join('、'), end.bond, end.link_status, end.collected_at && new Date(end.collected_at).toLocaleString()].filter(Boolean).join(' · ')
   const jack = end => h('span', { title: info(end), style: { minWidth: 0 } }, end.device + ' · ' + end.port)
-  const rows = network.links.map(({ a, b, label, note, evidence }, i) => {
+  const rows = network.links.map(({ a, b, label, note, evidence, peer_conflict }, i) => {
     const status = statuses[i]
     const record = wireRecord(evidence)
     const assigned = Object.keys(pathLabels).find(role => (picker?.picked[role] || paths?.[role]?.link_indices)?.includes(i))
@@ -160,6 +164,7 @@ export function verificationWiring(h, network, picker, hints) {
           h('b', { style: { color: status.ink, background: status.color, borderRadius: 5, padding: '1px 5px' } }, wireNumber(i)),
           ' ', status.label),
         h('small', { style: muted }, linkText(b))),
+      peer_conflict && h('div', { style: { color: '#ad292b', fontSize: 13 }, 'data-testid': 'peer-conflict' }, peer_conflict),
       h('small', { style: { ...muted, color: record.review ? '#865511' : muted.color },
         'data-wire-source': evidence?.source || 'manual' }, record.label, !compact && ' · ' + record.detail),
       metadata.length || compact ? h('details', { style: muted },
@@ -169,7 +174,7 @@ export function verificationWiring(h, network, picker, hints) {
         note && h('div', null, note)) :
         (note || label) && h('span', { style: muted }, [label, note].filter(Boolean).join(' · '))),
     picker ? h('div', { style: { ...flexRow, marginInlineStart: 'auto' } }, Object.entries(pathLabels).map(([role, name]) =>
-      h('button', { key: role, type: 'button', disabled: disabled || picker.busy, className: 'lv-btn',
+      h('button', { key: role, type: 'button', disabled: disabled || picker.busy || Boolean(peer_conflict), className: 'lv-btn',
         'aria-label': '接线 ' + (i + 1) + ' ' + name + '路径', 'aria-pressed': assigned === role,
         style: { fontSize: 12, minHeight: 28, padding: '3px 10px', color: assigned === role ? '#fff' : pathColors[role],
           background: assigned === role ? pathColors[role] : undefined },
@@ -194,6 +199,8 @@ export function verificationWiring(h, network, picker, hints) {
   return h('div', { style: { minWidth: 0, overflowWrap: 'anywhere' } },
     !picker && network.array?.login_controller && h('small', null, '登录 ' + network.array.login_controller + ' 控'),
     pathOverview(h, paths, network.links, picker, hints),
+    conflicts > 0 && h('small', { style: { color: '#ad292b' } },
+      conflicts + ' 条接线不符，已排除在选路范围外。请到环境组网核对。'),
     compact ? h('div', { style: flexRow },
       picker.disclosure('paths', (paths?.target ? '更改路径' : '选择路径') + '（' + rows.length + ' 条接线）', 'cable'),
       swap, restore, clear, picker.controls) : swap,
@@ -243,7 +250,8 @@ export function networkRecovery(h, check) {
         label && h('b', { style: { color: roles.length === 1 ? pathColors[roles[0]] : '#516071' } }, label),
         h('span', null, [labels[row.target], row.port, row.field === 'ips' ? 'IP' : 'Link'].join(' · '))),
       h('span', { style: { flex: '1 1 148px' } }, before + ' → ' + after),
-      h('small', { style: { color: row.unknown ? '#755818' : row.status === 'unchanged' ? '#166455' : '#9f391d' } }, state))
+      h('small', { style: { color: row.unknown ? '#755818' : row.status === 'unchanged' ? '#166455' : '#9f391d' } },
+        row.reason ? '未核对 · ' + row.reason : state))
   }
   const receipts = (list, label) => list?.length ? h('div', { style: muted }, label + ' · ' + list.join('、')) : null
   return h('details', { 'data-testid': 'network-recovery', style: { margin: '8px 0', overflowWrap: 'anywhere' } },
@@ -342,6 +350,7 @@ export function wireHandoff(network, handoff) {
   }
   const at = network.link_keys?.indexOf(handoff.key) ?? -1
   if (handoff.revision !== network.revision || at < 0) return { stale: true }
+  if (network.links?.[at]?.peer_conflict) return { stale: true, conflict: network.links[at].peer_conflict }
   const ids = handoff.key.split('|').map(ref => ref.split('/')[0])
   const choice = {}, devices = {}
   for (const role of Object.keys(labels)) {
@@ -450,7 +459,8 @@ export function useVerificationNetwork(React, { network, environmentId, environm
   const index = new Map(refs.map((id, i) => [id, i]))
   const incoming = draft?.refs && !draft.scope
   const stale = draft?.stale || (incoming && (draft.revision !== network.revision || !index.has(draft.refs.target[0])))
-  if (stale) issue = wired ? '组网已变更，带入的接线已失效。请重新选择。' : '设备或连接已变更，请核对后重新选择。'
+  if (stale) issue = draft.conflict ? '带入的接线不符。' + draft.conflict : wired
+    ? '组网已变更，带入的接线已失效。请重新选择。' : '设备或连接已变更，请核对后重新选择。'
   const activeDraft = !stale && (incoming || savedKey === draft?.scope) ? draft : null
   const picked = activeDraft ? pathRefs(activeDraft.refs, id => index.get(id)) : {}
   const previous = wired && !issue && rememberedPaths(savedKey, network, selected, index)

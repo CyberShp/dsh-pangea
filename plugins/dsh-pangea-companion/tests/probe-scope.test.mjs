@@ -104,6 +104,32 @@ test('邻居 MAC 命中 sysshowport 映射口后显示候选，逐口探测可�
   assert.deepEqual(events, [[a]])
 })
 
+test('ARP 争用保留冲突提示，不预选接线，只有预检合格的主机口可复测', async t => {
+  const ui = await mount(t)
+  if (!ui) return
+  const { render, find, button, click, events } = ui
+  const devices = structuredClone([source, receiver])
+  const [host, array] = devices
+  const mac = '02:00:00:00:11:04'
+  array.ports[0].observed.mac = mac
+  host.ports[0].hostObserved.neighborMac = mac
+  host.ports.push({ ...host.ports[0], id: 'j2', name: 'eno2', hostObserved: { ...host.ports[0].hostObserved, name: 'eno2' } })
+  const rows = findDirectPeers(devices)
+  assert.ok(rows.every(r => r.status === 'conflict' && r.canProbe))
+  const allow = { ...policy, 'h/j2': policy['h/j'] }
+  await render({ devices, rows, probePolicy: allow })
+  assert.match(find('.sp-probe').textContent, /2 个可探测主机口/)
+  assert.match(find('.sp-inventory').textContent, /ARP .*线索冲突/)
+  assert.equal(find('.sp-row[data-state=conflict] input'), null)
+  assert.equal(button('加入组网草稿').disabled, true)
+  await render({ devices, rows, probePolicy: { ...allow, 'h/j2': { allowed: false, reason: '保护' } } })
+  await click('逐口探测')
+  assert.equal(find('[aria-label*="探测 H · eno2"]'), null)
+  await click('[aria-label^="探测 H"]')
+  await click('开始探测')
+  assert.deepEqual(events, [[a]])
+})
+
 test('纯直连自动发现仅预选确认接线，覆盖不全的候选不继承旧勾选', async t => {
   const ui = await mount(t)
   if (!ui) return

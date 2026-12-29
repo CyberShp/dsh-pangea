@@ -68,7 +68,7 @@ export function createVerificationMap(React) {
     const gap = React.useRef(null)
     const { rows, wires } = React.useMemo(() => diagram(links), [links])
     const assigned = links.map((_, i) => Object.keys(labels).find(key => picker.picked[key]?.includes(i)))
-    const enabled = links.map(({ a, b }) => !picker.busy && [a, b].every(end =>
+    const enabled = links.map(({ a, b, peer_conflict }) => !peer_conflict && !picker.busy && [a, b].every(end =>
       end.role === 'switch' || picker.selected[end.role]?.name === end.device))
     const pick = i => { if (enabled[i]) picker.toggle(i, role) }
     const paint = key => key ? { color: 'white', background: roleColors[key], borderColor: roleColors[key] } : {}
@@ -78,14 +78,14 @@ export function createVerificationMap(React) {
         h('div', { className: 'mt-jacks' }, device.ports.map(({ i, socket, end }) => {
           const title = [device.name, end.port, links[i].label, assigned[i] && labels[assigned[i]] + '路径'].filter(Boolean).join(' · ')
           const record = wireRecord(links[i].evidence)
-          const detail = [linkText(end), statuses[i].label, record.label, record.detail].join(' · ')
+          const detail = [linkText(end), statuses[i].label, links[i].peer_conflict, record.label, record.detail].filter(Boolean).join(' · ')
           return h('button', { key: i, type: 'button', disabled: !enabled[i], title: title + ' · ' + detail, 'aria-label': title,
             'aria-description': detail, 'data-cable-state': statuses[i].state,
             'aria-pressed': assigned[i] === role, style: paint(assigned[i]), onClick: () => pick(i),
             onMouseEnter: () => setHover(i), onMouseLeave: () => setHover(null),
             onFocus: () => setHover(i), onBlur: () => setHover(null) },
           end.port, h('small', null, assigned[i] && labels[assigned[i]] + ' · ', linkText(end)),
-          h('small', null, record.label),
+          h('small', null, links[i].peer_conflict ? statuses[i].label : record.label),
           h('i', { 'data-socket': socketKey(socket) }))
         })))))
     return h('div', null,
@@ -100,6 +100,8 @@ export function createVerificationMap(React) {
             h('svg', { width: 24, height: 8, 'aria-hidden': true },
               h('path', { d: 'M1.5 4H22.5', strokeWidth: 3, strokeLinecap: 'round', stroke: status.color, strokeDasharray: status.dash })),
             status.label))),
+      links.map((link, i) => link.peer_conflict && h('div', { key: i, style: { fontSize: 13, color: '#ad292b' } },
+        '#' + String(i + 1).padStart(2, '0') + ' 接线不符 · ' + link.peer_conflict)),
       h('div', { className: 'vn-map', role: 'group', 'aria-label': '组网选线图' },
         h('div', { className: 'vn-scene', 'data-dense': links.length >= 10 },
           row(rows[0], true),

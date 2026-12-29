@@ -41,6 +41,51 @@ function lab() {
   return { host, array, sw, devices, discover, assess }
 }
 
+test('主机无邻居时交换机 LLDP 仍可指出错接的网卡，调换录入顺序不改变替换方向', () => {
+  const { sw, assess } = lab()
+  sw.ports[0].switchObserved.neighbors = [peer('Linux', 'eth1')]
+  for (const links of [[{ a, b: sw1 }], [{ a: sw1, b: a }]]) {
+    const [line] = assess(links)
+    assert.equal(line.state, 'diff')
+    assert.equal(line.physicalConflict, true)
+    assert.deepEqual([line.left.end, line.right.end, line.actual.end], [sw1, a, second])
+  }
+})
+
+test('混合组网里两侧 LLDP 互相矛盾，保留硬冲突且不给出任意改接端', () => {
+  const { sw, host, assess } = lab()
+  sw.switchDiscovery.local = { systemName: 'CE' }
+  sw.ports[0].switchObserved.neighbors = [peer('Linux', 'eth1')]
+  host.ports[0].hostObserved.lldpNeighbor = peer('CE', sw.ports[0].name)
+  for (const links of [[{ a, b: sw1 }], [{ a: sw1, b: a }]]) {
+    const [line] = assess(links)
+    assert.equal(line.state, 'conflict')
+    assert.equal(line.physicalConflict, true)
+    assert.equal(line.actual, null)
+  }
+})
+
+test('两端强证据分别指向不同物理线时不靠返回顺序改接，双向一致则正常核对', () => {
+  const { devices } = lab()
+  const endpoints = endpointIndex(devices)
+  const first = { a, b, status: 'matched', evidence: 'LLDP' }
+  const reverse = { a: b, b: a, status: 'matched', evidence: 'LACP' }
+  for (const link of [{ a, b }, { a: b, b: a }]) {
+    assert.equal(assessWires([link], endpoints, [first, reverse])[0].state, 'ok')
+    for (const p of [first, { ...first, b: other }]) {
+      const q = { ...reverse, b: second }
+      for (const rows of [[p, q], [q, p]]) {
+        const [line] = assessWires([link], endpoints, rows)
+        assert.equal(line.state, 'conflict')
+        assert.equal(line.physicalConflict, true)
+        assert.equal(line.actual, null)
+        assert.match(line.evidence, /LLDP/)
+        assert.match(line.evidence, /LACP/)
+      }
+    }
+  }
+})
+
 test('同批 LLDP 可核对交换机接线，未核验 MAC 的旧双标记仅列候选，登记后仍待确认', () => {
   const { sw, discover, assess } = lab()
   sw.ports[1].switchObserved.neighbors = [peer('Linux', 'eth1')]

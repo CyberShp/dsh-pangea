@@ -8,7 +8,7 @@ import { counterCommand, counterDelta, parseCounters } from './port-counters.js'
 import { captureLinks } from './tcpdump-probe.js'
 import { physicalMac } from '../switch-discovery.js'
 import { socketKey } from '../manual-wiring.js'
-import { findTopologyPeers, incompleteProbe } from '../switch-peers.js'
+import { findTopologyPeers, incompleteProbe, probeEligible } from '../switch-peers.js'
 import { sendCommand } from './link-frame.js'
 import { livePortAccess, managementCommand, probePolicy } from './direct-probe-policy.js'
 import { observedState, pendingArrayPorts } from '../dorado-discovery.js'
@@ -272,7 +272,7 @@ export async function probeDirect({ input, liveVerification, environments, profi
   }
   const records = await environments.list()
   const policy = probePolicy({ ...snapshot, devices }, records)
-  const eligible = findTopologyPeers(devices).filter(r => r.a.deviceId === hostId && r.canProbe && r.status !== 'conflict')
+  const eligible = findTopologyPeers(devices).filter(r => r.a.deviceId === hostId && probeEligible(r))
   for (const key of requested) {
     if (!policy[key]?.allowed) throw failure(policy[key]?.reason || '请选择未识别且在线的主机物理口。', 409)
     if (policyRevisions && policyRevisions[key] !== policy[key].revision) {
@@ -304,6 +304,9 @@ export async function probeDirect({ input, liveVerification, environments, profi
   return withHostSession({ ...ctx, profile }, '直连接线探测', async (alias, host, owner) => {
     try {
       await current()
+      // Invalidate only validated source ports under the host lock. A failed
+      // or aborted run never reaches the route's successful result handler.
+      liveVerification.topology.recordObservation?.(input, { pending: true })
       const groups = await receivers(ctx, arrays, owner)
       if (!groups.length) noReceivers()
       const available = groups.reduce((sum, group) => sum + group.targets.length, 0)

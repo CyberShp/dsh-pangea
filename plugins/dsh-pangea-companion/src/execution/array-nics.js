@@ -131,12 +131,7 @@ net_master() {
 
 // One read on the owner controller. A member's current MAC can be inherited
 // from its bond, so keep master membership even when the LACP table is empty.
-export const arrayNicsCommand = `if _rows=$(anytest show port 2>/dev/null); then
-  printf '%s\\n' "$_rows"
-else
-  printf 'ARRAY_PORT_ERROR\\t%s\\n' "$?"
-fi
-if [ -d /sys/class/net ]; then
+export const arrayNetdevCommand = `if [ -d /sys/class/net ]; then
   ${inspectNetMaster}
   printf 'ARRAY_NETDEV_LIST\\n'
   for _path in /sys/class/net/*; do
@@ -146,6 +141,13 @@ if [ -d /sys/class/net ]; then
     printf 'ARRAY_NETDEV\\t%s\\t%s\\t%s\\t%s\\n' "\${_path##*/}" "$_mac" "$_master" "$_kind"
   done
 fi`
+
+export const arrayNicsCommand = `if _rows=$(anytest show port 2>/dev/null); then
+  printf '%s\\n' "$_rows"
+else
+  printf 'ARRAY_PORT_ERROR\\t%s\\n' "$?"
+fi
+${arrayNetdevCommand}`
 
 function unique(index, key, value) {
   if (key) index.set(key, index.has(key) && index.get(key) !== value ? null : value)

@@ -27,7 +27,7 @@ function initialCase(input, optional) {
     if (snapshots) {
       rest.snapshots = Object.fromEntries(Object.entries(snapshots).map(([node, raw]) => {
         const snapshot = { ...raw }
-        for (const key of ['port_map', 'link_states', 'dorado_links', 'discovered_daemons']) {
+        for (const key of ['port_map', 'link_states', 'dorado_links', 'dorado_nics', 'discovered_daemons']) {
           if (JSON.stringify(snapshot[key] ?? null).length <= MAX_INLINE_REFERENCE) continue
           optional.preflight ??= { snapshots: Object.create(null) }
           optional.preflight.snapshots[node] ??= {}

@@ -183,7 +183,7 @@ export function evaluateSwitchEvidence(before, after, hostDevice, hostPort, arra
   if (nic.bond) return { reason: '主机聚合成员口无法独立核对发包 MAC。' }
   const prior = evidence(before, hostDevice, hostPort)
   const now = preflight ? prior : evidence(after, hostDevice, hostPort)
-  if (nic.lldpNeighbor || prior.neighbor || now.neighbor) {
+  if (nic.lldpIssue || nic.lldpNeighbor || prior.neighbor || now.neighbor) {
     return { reason: '主机端口有 LLDP 邻居记录，无法排除交换路径。' }
   }
   if (prior.unmapped || now.unmapped) return { reason: '交换机在聚合或未定位端口记录了主机 MAC。' }

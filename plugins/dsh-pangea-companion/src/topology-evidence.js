@@ -1,6 +1,7 @@
 import { displayPortLink } from './dorado-editor.js'
 import { endpointLabel, slotNames } from './manual-slots.js'
 import { sameSocket, socketKey, wireHistoryKey, wireNumber, wireRecord, wireStates } from './manual-wiring.js'
+import { probeEligible } from './switch-peers.js'
 
 export const wireLabels = Object.fromEntries(Object.entries(wireStates).map(([key, value]) => [key, value.label]))
 
@@ -22,35 +23,46 @@ export function endpointIndex(devices) {
   return index
 }
 
-// Replay only an observation tied to the exact saved pair and inventory.
+// Replay only an observation tied to the exact measured pair and inventory.
 // Never manufacture packets or eligibility from a cable drawn by a user.
 export function withSavedProbes(rows, endpoints, draft, snapshot, excluded = []) {
   const saved = snapshot?.networks.find(n => n.id === draft.id)
-  if (!saved || !snapshot.wire_history || saved.deviceIds.length !== draft.deviceIds.length ||
+  if (!saved || (!snapshot.wire_history && !snapshot.wire_peers) || saved.deviceIds.length !== draft.deviceIds.length ||
       !saved.deviceIds.every(id => draft.deviceIds.includes(id))) return rows
   const blocked = new Set(excluded.map(socketKey))
   const byHost = new Map()
-  for (const line of draft.links) {
-    const a = endpoints.get(socketKey(line.a)), b = endpoints.get(socketKey(line.b))
-    const [host, array] = a?.device.kind === 'host' ? [a, b] : [b, a]
-    if (host?.device.kind !== 'host' || array?.device.kind !== 'array' ||
+  const planned = new Set(draft.links.flatMap(({ a, b }) => [socketKey(a), socketKey(b)]))
+  const previous = new Map()
+  for (const line of saved.links) {
+    const record = snapshot.wire_history?.[wireHistoryKey(saved.id, line)]
+    if (!record) continue
+    const [a, b] = endpoints.get(socketKey(line.a))?.device.kind === 'host' ? [line.a, line.b] : [line.b, line.a]
+    previous.set(socketKey(a), { ...record, target: b })
+  }
+  for (const [key, host] of endpoints) {
+    if (host.device.kind !== 'host') continue
+    const record = snapshot.wire_peers?.[saved.id + ':' + key] || previous.get(key)
+    if (!record?.target || (!planned.has(key) && !planned.has(socketKey(record.target)))) continue
+    const array = endpoints.get(socketKey(record.target))
+    if (array?.device.kind !== 'array' ||
         host.link !== 'up' || array.link !== 'up' || !array.port.observed?.nic ||
         array.port.observed.bond || array.port.observed.lacp) continue
-    const record = snapshot.wire_history[wireHistoryKey(draft.id, line)]
-    if (!record?.checked_at || record.strength !== 'observed' || record.stale ||
+    if (!record.checked_at || record.strength !== 'observed' || record.stale ||
         record.revision !== snapshot.revision || (record.source !== 'tcpdump' &&
           !(record.source === 'dual_marker' && record.directInferred === true))) continue
-    byHost.set(socketKey(host.end), { target: array.end, record })
+    byHost.set(key, { target: array.end, record })
   }
   for (const row of rows) {
-    if (row.attempted || row.status === 'conflict') blocked.add(socketKey(row.a))
+    if (row.attempted || (row.status === 'conflict' && !probeEligible(row))) blocked.add(socketKey(row.a))
     if (row.b && row.source !== 'arp') blocked.add(socketKey(row.b))
   }
   return rows.map(row => {
     const key = socketKey(row.a)
     const prior = byHost.get(key)
-    if (!prior || !row.canProbe || blocked.has(key) || blocked.has(socketKey(prior.target)) ||
-        (row.b && !sameSocket(row.b, prior.target)) || (row.status !== 'unresolved' && row.source !== 'arp')) return row
+    // The inventory's ARP hint predates this capture. A fresh probe or
+    // physical claim above still takes precedence over the saved result.
+    if (!prior || !probeEligible(row) || blocked.has(key) || blocked.has(socketKey(prior.target)) ||
+        (row.source !== 'arp' && (row.b || row.status !== 'unresolved'))) return row
     const { target, record } = prior
     const { label, detail } = wireRecord(record)
     return { ...row, status: 'matched', b: target, source: record.source, restored: true,
@@ -62,31 +74,47 @@ export function withSavedProbes(rows, endpoints, draft, snapshot, excluded = [])
 // Compare the plan against independent observations. In the assignment dialog
 // a row can be "existing" even when it has no new peer evidence.
 export function assessWires(links, endpoints, observations) {
-  const sources = new Map(), claims = new Map()
+  // Index facts at both ends. A missing reading on a host must not mask a
+  // switch that has positively identified a different host port (or vice versa).
+  const bySocket = new Map()
+  const add = (ref, row) => {
+    const key = socketKey(ref)
+    if (!bySocket.has(key)) bySocket.set(key, [])
+    bySocket.get(key).push(row)
+  }
   for (const row of observations) {
-    sources.set(socketKey(row.a), row)
-    if (row.status === 'matched' && row.b) claims.set(socketKey(row.b), row)
+    add(row.a, row)
+    if (row.b && (row.status === 'matched' || row.physicalConflict)) add(row.b, row)
   }
   const info = ref => endpoints.get(socketKey(ref))
   return links.map(({ a, b }, index) => {
-    const direct = sources.get(socketKey(a)) || sources.get(socketKey(b))
-    const inverse = claims.get(socketKey(a)) || claims.get(socketKey(b))
-    const row = direct?.status === 'matched' ? direct : inverse || direct
-    // Keep the common port on the left when the discrepancy is discovered in reverse.
-    const reverse = row === inverse && row !== direct
+    const ends = [socketKey(a), socketKey(b)].sort()
+    const rows = [...new Set(ends.flatMap(key => bySocket.get(key) || []))]
+    const matches = rows.filter(r => r.status === 'matched' && r.b)
+    // Reciprocal observations of one pair agree. Different physical pairs
+    // cannot be collapsed into a single proposed edit, even if one agrees.
+    const ambiguous = new Set(matches.map(r => wireHistoryKey('', r))).size > 1
+    const row = rows.find(r => r.physicalConflict) || matches[0] ||
+      rows.find(r => r.status === 'conflict') || rows.find(r => r.status === 'candidate') || rows[0]
+    const reverse = row && !sameSocket(row.a, a) && !sameSocket(row.a, b)
     const source = reverse ? row?.b : row?.a
     const [left, right] = sameSocket(source, b) ? [info(b), info(a)] : [info(a), info(b)]
-    const match = row?.status === 'matched' && row.b
-    const actual = match && info(reverse ? row.a : row.b)
+    const actual = !ambiguous && row?.status === 'matched' && row.b ? info(reverse ? row.a : row.b) : null
     const down = [left, right].filter(x => x.link === 'down')
     const failed = [left, right].filter(x => x.failedAt)
+    const mismatch = actual && !sameSocket(actual.end, right.end)
+    const physicalConflict = !failed.length && !!(ambiguous || mismatch || row?.physicalConflict)
+    const evidence = ambiguous ? [...new Set(matches.map(r => r.evidence).filter(Boolean))].join(' / ') : row?.evidence
     let state = 'wait', reason = row?.reason || '没有可确认对端的邻居或探测记录。'
     if (down.length) {
       state = 'down'
       reason = down.map(x => x.label).join('、') + ' 为 Down，请检查对应模块与接线。'
     } else if (failed.length) {
       reason = failed.map(x => x.device.name).join('、') + ' 最近采集失败，请重新采集。'
-    } else if (actual && !sameSocket(actual.end, right.end)) {
+    } else if (ambiguous) {
+      state = 'conflict'
+      reason = '两端实测指向不同接线，请分别核对物理端口。'
+    } else if (mismatch) {
       state = 'diff'
       reason = '实测对端与登记不符，原接线保持不变。'
     } else if (actual && left.link === 'up' && right.link === 'up') {
@@ -104,7 +132,7 @@ export function assessWires(links, endpoints, observations) {
     if (inferred || (row?.restored && state === 'ok')) reason = row.reason
     return { index, number: wireNumber(index), state, label: inferred ? '已识别（推定直连）' : wireLabels[state],
       manual: state === 'wait' && !failed.length && (!row || (row.status === 'unresolved' && !row.attempted && !row.source)),
-      left, right, actual: failed.length ? null : actual, evidence: failed.length ? '' : row?.evidence, reason }
+      left, right, actual: failed.length ? null : actual, evidence: failed.length ? '' : evidence, physicalConflict, reason }
   })
 }
 

@@ -126,6 +126,7 @@ export function probeDiagnostics({
         mac: mac(obs?.mac), manualMac: mac(p.peerMac), currentMac: mac(obs?.currentMac),
         permanentMac: mac(obs?.permanentMac), neighborMac: mac(obs?.neighborMac),
         ...(learned.length && { learned: [...new Set(learned)] }),
+        ...(['multiple', 'incomplete'].includes(obs?.lldpIssue) && { lldpIssue: obs.lldpIssue }),
         ...(lldp.length && { lldp: lldp.map(n => ({ chassis: mac(n.chassisId), port: mac(n.portId) })) }),
         ...(obs?.lacp && { lacp: { actor: mac(obs.lacp.actorSystem), partner: mac(obs.lacp.partnerSystem) } }),
         eligible: candidates.has(key), preselected: flag(decision?.preselected), canSend: flag(decision?.canSend), canListen: flag(decision?.canListen),

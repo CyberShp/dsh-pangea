@@ -197,23 +197,25 @@ function cachedNeighbors(lines) {
     if (!match) continue
     const [, nic, key, raw] = match
     if (key === 'via') {
-      byNic.set(nic, !byNic.has(nic) && raw.trim() === 'LLDP' ? {} : null)
+      byNic.set(nic, byNic.has(nic) ? { issue: 'multiple' }
+        : raw.trim() === 'LLDP' ? {} : { issue: 'incomplete' })
       continue
     }
     const row = byNic.get(nic)
+    if (row?.issue) continue
     if (!row) {
       // A partial neighbor row must not trigger the ARP fallback either.
-      byNic.set(nic, null)
+      byNic.set(nic, { issue: 'incomplete' })
       continue
     }
     const value = raw.trim()
     if (key === 'port.ttl') {
-      if (value === '0') byNic.set(nic, null)
+      if (!/^[1-9]\d*$/.test(value)) row.issue = 'incomplete'
       continue
     }
     const field = key === 'chassis.name' ? 'systemName' : key === 'port.descr' ? 'portDescription'
       : key.startsWith('chassis.') ? 'chassisId' : 'portId'
-    if (field in row || value.length > 255 || /[\x00-\x1f\x7f]/.test(value)) byNic.set(nic, null)
+    if (field in row || value.length > 255 || /[\x00-\x1f\x7f]/.test(value)) row.issue = 'incomplete'
     else row[field] = key.endsWith('.mac') ? physicalMac(value) : value
   }
   return byNic
@@ -287,7 +289,10 @@ export function parseHostInventory(stdout) {
       ips: [...(addresses.get(name) || [])], bond, vlan, parent, ...(kind === 'physical' && metadata.nic(name, details)) }
     const peer = neighbors.get(name)
     if (!metadata.system.virtual && row.kind === 'physical' && hw?.kind === 'physical' && link !== 'down') {
-      if (peer?.chassisId && peer.portId) row.lldpNeighbor = { systemName: '', portDescription: '', ...peer }
+      if (peer) {
+        if (peer.issue || !peer.chassisId || !peer.portId) row.lldpIssue = peer.issue || 'incomplete'
+        else row.lldpNeighbor = { systemName: '', portDescription: '', ...peer }
+      }
       const lacp = members.get(name)
       if (lacp && lacp.bond === bond && link === 'up' && !parent) row.lacp = lacp
       const hint = macs.get(name)

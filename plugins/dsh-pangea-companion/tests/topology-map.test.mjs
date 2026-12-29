@@ -129,7 +129,9 @@ test('拓扑端口与线号可选中原接线，四控入口传递正确控制�
   // Happy DOM has no layout. Synthetic rectangles exercise measurement only.
   window.HTMLElement.prototype.getBoundingClientRect = function() {
     if (this.classList.contains('tm-scene')) return { left: 0, top: 0, width: 900 }
-    return { left: 80, top: 148, bottom: 88, width: 18 }
+    if (this.classList.contains('tm-unit')) return { left: 110, right: 790, width: 680 }
+    const last = ['s2/p15', 'a/D.IOM1.P1'].includes(this.dataset.tmPort)
+    return { left: last ? 760 : 80, top: 210, bottom: 88, width: 18 }
   }
   await mount({})
   assert.equal(node.querySelectorAll('[data-tm-port]').length, 64)
@@ -168,6 +170,14 @@ test('拓扑端口与线号可选中原接线，四控入口传递正确控制�
   assert.equal(node.querySelectorAll('[data-tm-wire]').length, 0)
   assert.match(find('.tm-pending').textContent, /待定位.*A4-1 DOWN/)
 
+  const names = Array.from({ length: 8 }, (_, i) => 'p' + i)
+  await mount({ devices: [host('h', ...names), { ...host('s', '0'), kind: 'switch' },
+    { ...host('a', ...names), kind: 'array' }],
+    links: names.map(p => wire('h', p, 'a', p)), statuses: names.map(() => ({ state: 'ok' })) })
+  const tracks = [...node.querySelectorAll('.tm-hit')].map(path => Number(path.getAttribute('d').match(/ L([^ ]+) /)?.[1]))
+  assert.equal(new Set(tracks).size, 8)
+  assert.ok(tracks.every(x => (x > 0 && x < 110) || (x > 790 && x < 900)))
+
   const sw = { ...host('s', ...Array.from({ length: 16 }, (_, i) => 'GE1/0/' + i)), kind: 'switch' }
   sw.ports[15].link = 'down'
   const studio = createTopologyStudio(React)
@@ -183,6 +193,8 @@ test('拓扑端口与线号可选中原接线，四控入口传递正确控制�
     search.dispatchEvent(new window.Event('input', { bubbles: true }))
   })
   assert.equal(node.querySelectorAll('.ts-ports button').length, 1)
+  assert.equal(find('.tm-map'), null, '完整端口面板单独占用工作区')
+  await click('[aria-label="拓扑"]')
   assert.equal(node.querySelectorAll('[data-tm-port]').length, 16)
   await click('[aria-label="线表"]')
   assert.equal(node.querySelectorAll('[data-wire]').length, 0)

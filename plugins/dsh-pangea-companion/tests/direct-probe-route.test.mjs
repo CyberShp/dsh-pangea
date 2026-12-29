@@ -7,6 +7,8 @@ import test from 'node:test'
 import { environmentRouteHandler } from '../src/index.js'
 import { LiveVerificationService } from '../src/live-verification.js'
 import { endpointAlias } from '../src/execution/environment.js'
+import { WireHistory } from '../src/execution/wire-history.js'
+import { wireHistoryKey } from '../src/manual-wiring.js'
 import { arrayNicsCommand } from '../src/execution/array-nics.js'
 import { counterCommand } from '../src/execution/port-counters.js'
 import { sendCommand } from '../src/execution/direct-probe.js'
@@ -171,7 +173,7 @@ test('直连路由按控制器复核网卡，以两轮计数核对跨控制器�
 
 // Both controllers use the same kernel name. Only sysshowport identifies its
 // slot, and only the controller-local sysfs inventory supplies the MAC.
-function nameOnlyLab(t) {
+function nameOnlyLab(t, duplicateHint = false) {
   const nic = 'eth-s4'
   const mac = { A: '02:00:00:00:0a:04', B: '02:00:00:00:0b:04' }
   return lab(t, ({ topology, ssh, state }) => {
@@ -182,7 +184,7 @@ function nameOnlyLab(t) {
       Object.assign(port.observed, { slotPort: id + '1-0', nic, mac: mac[id], nicMapping: 'sysshowport' })
     }
     data.devices[0].ports[0].hostObserved.neighborMac = mac.B
-    data.devices[0].ports[1].hostObserved.neighborMac = mac.A
+    data.devices[0].ports[1].hostObserved.neighborMac = duplicateHint ? mac.B : mac.A
     topology.read = async () => structuredClone(data)
     const { exec } = ssh
     ssh.exec = async (name, command, timeout, opts) => {
@@ -206,6 +208,28 @@ function nameOnlyLab(t) {
     }
   }, nic)
 }
+
+test('两口 ARP 指向同一阵列口仍可独立复测，在线管理口照常跳过', async t => {
+  const { state, post } = await nameOnlyLab(t, true)
+  state.management = { H: 'ens2f1' }
+  const { measurements } = await post({ method: 'tcpdump' })
+  assert.match(measurements[1].reason, /管理/)
+  assert.equal(measurements[0].b.portId, 'portB')
+  assert.deepEqual(state.sends.map(([nic]) => nic), ['ens2f0'])
+})
+
+test('多邻居和残缺邻居不会被当作无 LLDP，服务端拒绝发包', async t => {
+  const data = structuredClone(snapshot)
+  const { state, post } = await lab(t, ({ topology }) => {
+    topology.read = async () => structuredClone(data)
+  })
+  for (const issue of ['multiple', 'incomplete']) {
+    data.devices[0].ports[0].hostObserved.lldpIssue = issue
+    const result = await post({ method: 'tcpdump', portIds: ['p0'] }, 409)
+    assert.match(result.error, /LLDP/)
+  }
+  assert.deepEqual(state.opened, [])
+})
 
 test('show port 不支持时按本控 sysshowport Name 复核，逐口探测唯一命中双控同名网卡', async t => {
   const { state, post } = await nameOnlyLab(t)
@@ -337,7 +361,10 @@ test('混合探测保留原始请求序号，预检跳过、收到双标记、�
 })
 
 test('浏览器能在发包期间读取真实的上传和就绪状态，取消后继续查询清理结果', { timeout: 6000 }, async t => {
-  const { state, origin, live } = await lab(t)
+  const observations = []
+  const { state, origin, live } = await lab(t, ({ topology }) => {
+    topology.recordObservation = (_, result) => observations.push(result)
+  })
   const progressId = randomUUID()
   async function request(body, signal) {
     const res = await fetch(origin + '/api/pangea-companion/environments', {
@@ -374,6 +401,7 @@ test('浏览器能在发包期间读取真实的上传和就绪状态，取消�
     receipt = await poll()
   }
   assert.equal(receipt.state, 'cancelled')
+  assert.deepEqual(observations, [{ pending: true }])
   assert.equal(receipt.cleanup, 'verified')
   assert.equal(receipt.events.at(-1).stage, 'cancelled')
   assert.equal(receipt.events.at(-2).done, 2)
@@ -435,6 +463,25 @@ test('架构和映射预检失败时所有控制器都不上传，任何监听�
   assert.ok(!denied.progress.events.some(e => e.stage === 'match'))
   assert.deepEqual(state.sends, [])
   assert.deepEqual(state.cleaned, ['A', 'B'])
+})
+
+test('发包失败后只有本次复测口失效，预检拒绝不能影响历史', async t => {
+  const history = new WireHistory()
+  const links = ['B', 'A'].map((ctl, i) => ({ a: { deviceId: 'h', portId: 'p' + i }, b: { deviceId: 'd', portId: 'port' + ctl } }))
+  const data = { ...snapshot, networks: [{ id: 'n', deviceIds: input.deviceIds, links }] }
+  history.record(input, { cleanup: 'verified', coverage: { expected: 2, listening: 2, complete: true },
+    measurements: links.map(w => ({ ...w, method: 'tcpdump', hits: 3 })) })
+  const read = () => history.project(structuredClone(data), data)
+  const { state, post } = await lab(t, ({ topology }) => {
+    topology.read = async () => read()
+    topology.recordObservation = (request, result) => history.record(request, result)
+  })
+  const strengths = () => links.map(w => read().wire_history?.[wireHistoryKey('n', w)]?.strength)
+  await post({ ...capture, policyRevisions: { 'h/p0': 'old', 'h/p1': 'old' } }, 409)
+  assert.deepEqual(strengths(), ['observed', 'observed'])
+  state.fault = 'send'
+  await post({ ...capture, portIds: ['p0'] }, 502)
+  assert.deepEqual(strengths(), [undefined, 'observed'])
 })
 
 test('主机拒绝发包或超时仍清理两个控制器，断线或缺回执时不采纳任何接线', async t => {

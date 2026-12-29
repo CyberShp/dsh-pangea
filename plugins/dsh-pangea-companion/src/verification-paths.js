@@ -95,6 +95,9 @@ export function resolveWiringPaths(links, request, selected, hostInterfaces) {
     if (!Array.isArray(indices) || !indices.length) return { issue: '请先选择' + label + '。' }
     for (const i of indices) {
       if (!Number.isSafeInteger(i) || !links[i]) return { issue: '所选接线已变化，请重新选择路径。' }
+      if (links[i].peer_conflict) return {
+        issue: label + ' #' + String(i + 1).padStart(2, '0') + ' 接线不符。' + links[i].peer_conflict + '。请先到环境组网核对接线。',
+      }
       if (used.has(i)) return { issue: '同一条接线不能重复选用。' }
       used.add(i)
     }

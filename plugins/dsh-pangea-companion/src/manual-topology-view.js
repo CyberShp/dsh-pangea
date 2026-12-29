@@ -214,7 +214,12 @@ export function createManualTopology(React, request) {
     }
     function undo() {
       if (!history.length) return
-      setDraft({ ...history[history.length - 1], name: draft.name })
+      const previous = history[history.length - 1]
+      // A cable edit never owns fields typed after it. A membership edit,
+      // however, restores the settings belonging to that device set.
+      const sameMembers = previous.deviceIds.length === draft.deviceIds.length &&
+        previous.deviceIds.every(id => draft.deviceIds.includes(id))
+      setDraft(sameMembers ? { ...draft, links: previous.links } : { ...previous, name: draft.name })
       setHistory(history.slice(0, -1))
       setNote('已撤销上一步')
       setPending(null)
@@ -526,12 +531,19 @@ export function createManualTopology(React, request) {
     }), [draft.id, draft.links, endpoints, observations, samples, snapshot, probe?.rechecking])
     const peers = React.useMemo(() => {
       if (!canReview) return []
+      const registered = wireIndex(draft.links)
       const allowed = new Map(observations.filter(r => r.canProbe).map(r => [socketKey(r.a), r]))
       return findTopologyPeers(selected, draft.links, samples).map(row => {
         // A recorded wire can also be wrong. Match the same eligibility
         // checks as the server without treating a saved wire as evidence.
         const observed = allowed.get(socketKey(row.a))
-        if (observed?.restored && row.status !== 'conflict') return { ...observed, status: 'existing', confirmed: true }
+        if (observed?.restored && (row.status !== 'conflict' || row.arpConflict)) {
+          const i = registered.get(socketKey(observed.a))
+          if (i !== undefined && registered.get(socketKey(observed.b)) === i) {
+            return { ...observed, status: 'existing', confirmed: true }
+          }
+          return { ...observed, status: 'conflict', registrationMismatch: true, reason: '上次实测对端与登记不符，请在拓扑中预览改接。' }
+        }
         if (withSwitch) return row
         if (!observed || row.canProbe) return row
         const details = observed.status === 'unresolved' ? observed : row
@@ -584,7 +596,12 @@ export function createManualTopology(React, request) {
       const picked = new Set(ports.map(socketKey))
       const kept = (automatic ? [] : samples || []).filter(r => !picked.has(socketKey(r.a)))
       const next = [...kept]
-      setProbeResult({ scope: batch, samples: kept, rechecking: ports })
+      // A different port finishing later cannot clear a failed or cancelled
+      // retest. Only a new receipt for that same socket supersedes it.
+      const unresolved = (probe?.scope === batch ? probe.rechecking || [] : [])
+        .filter(end => !picked.has(socketKey(end)))
+      const rechecking = [...unresolved, ...ports]
+      setProbeResult({ scope: batch, samples: kept, rechecking })
       // A cleanup receipt can arrive after the log was closed. Attach it
       // only to this batch, even when another batch has the same scope.
       // Both sides use the deviceIds order, independent of library order.
@@ -598,7 +615,7 @@ export function createManualTopology(React, request) {
         if (event.stage === 'receipt') setProbeResult(prev =>
           prev?.scope === batch && prev.samples === kept ? { ...prev, receipt: event } : prev)
       }
-      const stopped = () => setProbeResult({ scope: batch, samples: kept, rechecking: ports,
+      const stopped = () => setProbeResult({ scope: batch, samples: kept, rechecking,
         warning: capture ? '已请求停止探测，远端清理待确认。' : '已请求停止探测，未修改接线。' })
       controller.signal.addEventListener('abort', stopped, { once: true })
       try {
@@ -637,7 +654,7 @@ export function createManualTopology(React, request) {
         const results = findTopologyPeers(members, draft.links, next)
         const summary = mixed ? '已复核 ' + ports.length + ' 个主机口' : '已复核 ' + ports.length + ' 个物理口'
         run.finish(summary + (uploaded ? ' · 临时工具已清理' : capture ? ' · 未上传工具' : ''))
-        setProbeResult({ scope: batch, samples: next, cleaned: uploaded, automatic: !!automatic })
+        setProbeResult({ scope: batch, samples: next, rechecking: unresolved, cleaned: uploaded, automatic: !!automatic })
         return results
       } catch (e) {
         if (controller.signal.aborted) return
@@ -645,7 +662,7 @@ export function createManualTopology(React, request) {
         if (capture && !/临时工具已清理|远端清理待确认|未上传工具/.test(warning)) warning += ' · 远端清理待确认'
         run.fail(warning)
         run.finish('探测失败，未采用本轮结果')
-        setProbeResult({ scope: batch, samples: kept, warning, rechecking: ports })
+        setProbeResult({ scope: batch, samples: kept, warning, rechecking })
       } finally {
         if (controller.signal.aborted) run.finish('已停止探测，未采用本轮结果', true)
         controller.signal.removeEventListener('abort', stopped)
@@ -695,10 +712,13 @@ export function createManualTopology(React, request) {
     const collect = bound.length > 0 && btn('刷新设备', () => refreshDevices(bound), {
       glyph: 'refresh', disabled: busy || deviceDirty, title: deviceDirty ? '请先保存或取消正在编辑的设备' : '仅读取已绑定的 ' + bound.length + ' 台设备，不上传工具、不发测试帧',
     })
+    const lastReading = selected.map(d => d.discovery || d.hostDiscovery || d.switchDiscovery)
+      .map(scan => Date.parse(scan?.collectedAt)).filter(Number.isFinite).sort((a, b) => b - a)[0]
     const heading = () => h('div', { className: 'ts-head' },
       h('div', null, switcher, h('small', null, selected.length + ' 台设备　·　' + draft.links.length + ' 条接线' +
-        (changed ? '　·　草稿未保存' : bound.length ? '　·　' + bound.length + ' 台已绑定' : '　·　手动登记')),
-        note?.removed && h('small', { role: 'status' }, note.message)),
+        (changed ? '　·　草稿未保存' : bound.length ? '　·　' + bound.length + ' 台已绑定' : '　·　手动登记') +
+        (lastReading ? '　·　最近采集 ' + new Date(lastReading).toLocaleString('zh-CN', { hour12: false }) : '')),
+        (note?.removed || changed && typeof note === 'string' && note) && h('small', { role: 'status' }, note.message || note)),
       h('div', { className: 'ts-row' },
         btn('新建', () => changeNetwork(), { glyph: 'add', 'aria-label': '新建组网' }),
         btn('编辑接线', () => { setEditing(true); setFold(false) }, { glyph: 'pen' }),
@@ -757,7 +777,7 @@ export function createManualTopology(React, request) {
                 h('summary', { 'aria-label': '更多组网操作' }, '更多'),
                 h('div', { onClick: e => { e.currentTarget.parentElement.open = false } },
                   draft.id && btn('另存为副本', copy),
-                  btn('导出接线图', () => exportNetwork(draft, selected), { disabled: busy || !draft.links.length }),
+                  btn('导出接线图', () => exportNetwork(draft, selected, statuses), { disabled: busy || !draft.links.length }),
                   btn('重新读取组网', reload),
                   draft.id && btn('删除组网', () => confirm('删除「' + base.name + '」和它的接线记录？设备会保留。', '确认删除', removeNetwork),
                     { className: 'mt-danger', 'aria-label': '删除组网' }))))),

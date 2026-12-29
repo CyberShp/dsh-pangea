@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { findTopologyPeers } from '../src/switch-peers.js'
+import { mergeHost } from '../src/host-discovery.js'
 
 const collectedAt = '2026-12-26T01:00:00Z'
 const failedAt = '2026-12-26T01:05:00Z'
@@ -37,6 +38,26 @@ test('主机刷新失败时，共用的当前或永久 MAC 不能变成另一台
     else port.hostObserved[field] = other
     assert.deepEqual(read({ neighbors: [neighbor] }).b, { deviceId: 'h1', portId: 'p' })
   }
+})
+
+test('刷新只漏采同 MAC 的一口时，LLDP 和动态表保留歧义，新鲜的非共享标识仍能认线', () => {
+  const first = host('h1'), second = host('h2')
+  const scan = (device, at, interfaces) => mergeHost(device, { collectedAt: at, interfaces },
+    { id: 'h2', ip: '192.0.2.2' }, () => 'q').device
+  const fresh = { name: 'eth2', kind: 'physical', link: 'up', permanentMac: other }
+  const partial = scan(second, failedAt, [fresh])
+  assert.equal(partial.ports[0].link, 'unknown')
+  const read = (reading, d = partial) => findTopologyPeers([sw(reading), first, d])[0]
+  unresolved(read({ neighbors: [neighbor] }, second))
+  unresolved(read({ neighbors: [neighbor] }))
+  unresolved(read({ macs: [mac] }))
+  assert.deepEqual(read({ neighbors: [{ portId: other }] }).b, { deviceId: 'h2', portId: 'q' })
+  const full = scan(partial, '2026-12-26T01:10:00Z', [fresh,
+    { name: 'eth1', kind: 'physical', link: 'up', permanentMac: mac }])
+  unresolved(read({ neighbors: [neighbor] }, full))
+  const another = array('a')
+  another.discovery.collectedAt = failedAt
+  unresolved(read({ neighbors: [neighbor] }, another))
 })
 
 test('混合组网中一台阵列失联不能让主机 LLDP 自动认定另一台直连，也不复用旧 MAC 作对端', () => {

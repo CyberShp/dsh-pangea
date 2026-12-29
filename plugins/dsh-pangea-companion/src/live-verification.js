@@ -11,8 +11,8 @@ import { validateExclusion } from './live-verification-evidence.js'
 import { buildVerificationPrompt, gatewayCliHelp, CLI_PATH } from './live-execution-prompt.js'
 import { isVerificationSelection, resolveVerificationNetwork } from './execution/verification-networks.js'
 import { endpointAlias } from './execution/environment.js'
-import { parsePorts } from './execution/dorado-output.js'
-import { normalizeNicName, normalizeSnapIp, isIgnoredIp, normalizeControllerId, parseArrayPortLine } from './execution/array-nics.js'
+import { parseController, parsePorts } from './execution/dorado-output.js'
+import { normalizeNicName, normalizeSnapIp, isIgnoredIp, normalizeControllerId, parseArrayPortLine, arrayNetdevCommand, arrayNicInventory } from './execution/array-nics.js'
 import { networkScope, compareNetwork } from './live-network-check.js'
 import { ARRAY_MCP_BIN, checkDangerousCommand } from './execution/ssh.js'
 import { arrayBlockReason, followArrayReceipts } from './live-array-state.js'
@@ -196,6 +196,10 @@ export function buildStage0ProbeCommand({
     ...(toolProbe ? [toolProbe] : []),
     ...(arrayPortProbe ? [arrayPortProbe] : []),
     ...(probeDoradoLinks ? [
+      // Both readings must belong to the current SSH session. A floating
+      // management address is not proof of the controller that answered.
+      `head -n 16 /proc/osp/bsp 2>/dev/null | grep -i 'slot[[:space:]]*id' | sed 's/^/DORADO_OWNER:/'`,
+      `(${arrayNetdevCommand}) 2>/dev/null | sed 's/^/DORADO_NET:/'`,
       `(if command -v timeout >/dev/null 2>&1; then timeout 4 anytest sysshowport; else anytest sysshowport; fi || echo PANGEA_PORT_READ_FAILED) 2>/dev/null | sed 's/^/DORADO:/'`,
     ] : []),
     "printf '%s\\n' '---PANGEA_SNAP_END---'",
@@ -385,6 +389,7 @@ export function parseStage0Snapshot(stdout, {
   const nicHwByNic = new Map()
   const arrayPorts = []
   const dorado = []
+  const owners = [], netdevs = []
   let addressesRead = false
   const daemonPidsByName = new Map()
 
@@ -470,6 +475,12 @@ export function parseStage0Snapshot(stdout, {
     } else if (line === 'ADDR:PANGEA_ADDR_OK') {
       currentSection = ''
       addressesRead = true
+    } else if (line.startsWith('DORADO_OWNER:')) {
+      currentSection = ''
+      owners.push(line.slice('DORADO_OWNER:'.length))
+    } else if (line.startsWith('DORADO_NET:')) {
+      currentSection = ''
+      netdevs.push(line.slice('DORADO_NET:'.length))
     } else if (line.startsWith('DORADO:')) {
       currentSection = ''
       dorado.push(line.slice('DORADO:'.length))
@@ -495,6 +506,7 @@ export function parseStage0Snapshot(stdout, {
       }
     } else if (line.startsWith('ARRAY_PORT:')) {
       currentSection = ''
+      netdevs.push(line.slice('ARRAY_PORT:'.length))
       const parsedPort = parseArrayPortLine(line.slice('ARRAY_PORT:'.length))
       if (parsedPort) arrayPorts.push(parsedPort)
     } else if (line.startsWith('PROC:')) {
@@ -549,10 +561,19 @@ export function parseStage0Snapshot(stdout, {
 
   // Keep observations separate from the resource map. A selected cable
   // describes what to observe and never contributes to whitelisted NICs.
-  let doradoLinks
+  let doradoLinks, doradoNics
   if (dorado.length && !dorado.includes('PANGEA_PORT_READ_FAILED')) {
     try {
-      doradoLinks = Object.fromEntries(parsePorts(dorado.join('\n')).map(p => [p.slotPort, p.linkStatus]))
+      const ports = parsePorts(dorado.join('\n'))
+      doradoLinks = Object.fromEntries(ports.map(p => [p.slotPort, p.linkStatus]))
+      // Keep a missing mapping distinguishable from a link-only slot. A
+      // remote controller may use precisely the same kernel device name.
+      doradoNics = Object.fromEntries(ports.filter(p => p.nicCandidate).map(p => [p.slotPort, null]))
+      const owner = parseController(owners.join('\n'))
+      if (!ports.incomplete && netdevs.includes('ARRAY_NETDEV_LIST')) {
+        const { nics } = arrayNicInventory(owner, ports, netdevs.join('\n'))
+        for (const [slot, nic] of nics) doradoNics[slot] = nic
+      }
     } catch { /* No valid report means unknown, not a disconnected cable. */ }
   }
   const portMap = [...arrayPorts]
@@ -669,6 +690,9 @@ export function parseStage0Snapshot(stdout, {
   const hasExplicitWhitelist = rawExplicitDataNics.length > 0 || rawExplicitDataIps.length > 0 || cleanPortSlots.length > 0
   const enforceInUseLock = strictIsolation === true || hasExplicitWhitelist
   const nonMgmtPortMap = portMap.filter(entry => !mgmtNics.has(entry.nic))
+  for (const [slot, nic] of Object.entries(doradoNics || {})) {
+    if (!allNics.has(nic) || mgmtNics.has(nic)) doradoNics[slot] = null
+  }
   const requested = requestedPort ? resolvePortSlotSpecs([requestedPort], portMap) : null
   const availableDataNics = enforceInUseLock
     ? [...new Set([...whitelistedDataNics, ...unconfiguredNics])]
@@ -708,6 +732,7 @@ export function parseStage0Snapshot(stdout, {
     ...(endIdx < 0 ? { partial_read: true } : {}),
     ...(addressesRead && endIdx >= 0 ? { addresses_read: true } : {}),
     ...(doradoLinks ? { dorado_links: doradoLinks } : {}),
+    ...(doradoNics && Object.keys(doradoNics).length && { dorado_nics: doradoNics }),
     ...(requested?.nics.some(nic => mgmtNics.has(nic)) ? { requested_management_port: true } : {}),
     ...(slotResolution.specs.length > 0 ? {
       resolved_slot_specs: slotResolution.specs,

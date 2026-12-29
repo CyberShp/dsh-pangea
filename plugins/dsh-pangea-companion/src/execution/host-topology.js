@@ -46,7 +46,10 @@ function observation(row) {
     if (typeof row.permanentMac !== 'string' || !/^(?:[a-f\d]{2}:){5}[a-f\d]{2}$/i.test(row.permanentMac)) invalid()
     info.permanentMac = row.permanentMac.toLowerCase()
   }
-  if (row.lldpNeighbor && kind === 'physical' && !row.wwpn && !vlan) {
+  if (row.lldpIssue !== undefined) {
+    if (!['multiple', 'incomplete'].includes(row.lldpIssue) || kind !== 'physical' || row.wwpn || vlan) invalid()
+    info.lldpIssue = row.lldpIssue
+  } else if (row.lldpNeighbor && kind === 'physical' && !row.wwpn && !vlan) {
     const neighbor = Object.fromEntries(['chassisId', 'systemName', 'portId', 'portDescription'].map(k => [k, label(row.lldpNeighbor[k])]))
     if (neighbor.portId && (neighbor.systemName || neighbor.chassisId)) info.lldpNeighbor = neighbor
   }
@@ -95,7 +98,7 @@ export function normalizeHostFields({ kind, hostDiscovery, ports }) {
         const lacp = normalizeLacp(hostObserved.lacp)
         if (lacp && lacp.bond === row.bond) row.lacp = lacp
         const peer = physicalMac(hostObserved.neighborMac)
-        if (peer && !hostObserved.master && !row.bond && !hostObserved.lldpNeighbor) row.neighborMac = peer
+        if (peer && !hostObserved.master && !row.bond && !row.lldpIssue && !hostObserved.lldpNeighbor) row.neighborMac = peer
       }
     }
     return clean

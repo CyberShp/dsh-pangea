@@ -136,13 +136,124 @@ test('双标记候选持久化，核验按稳定标识重取历史；改版后�
 })
 
 const coverage = { expected: 2, listening: 2, complete: true }
-function replay(snapshot, samples, excluded) {
-  const [draft] = snapshot.networks
+function replay(snapshot, samples, excluded, draft = snapshot.networks[0]) {
   const devices = snapshot.devices.filter(d => draft.deviceIds.includes(d.id))
   const endpoints = endpointIndex(devices)
   const rows = withSavedProbes(findTopologyPeers(devices, [], samples), endpoints, draft, snapshot, excluded)
   return assessWires(draft.links, endpoints, rows)[0]
 }
+
+test('抓包改为唯一命中 P1，重读和保存重启均保留 P0 与 P1 差异，主动改接前不能按旧口选路', async t => {
+  const { store, devices } = await lab(t)
+  const plan = structuredClone({ ...network, deviceIds: ['h', 'd'], links: [wires[0]] })
+  const first = await store.save({ revision: 0, devices: devices(), networks: [plan] })
+  const input = { action: 'probe_direct', revision: first.revision, deviceIds: plan.deviceIds }
+  const initial = { ...wires[0], method: 'tcpdump', hits: 3 }
+  store.recordObservation(input, { cleanup: 'verified', coverage, measurements: [initial] })
+  const good = await store.save(first)
+  const moved = { ...initial, b: end('d', 'd1') }
+  store.recordObservation({ ...input, revision: good.revision }, { cleanup: 'verified', coverage, measurements: [moved] })
+  const read = await store.read()
+  assert.equal(inventory(read)[0].strength, 'candidate')
+  assert.equal(replay(read).state, 'diff')
+  assert.deepEqual(replay(read).actual.end, moved.b)
+  assert.notEqual(replay(read, [], [moved.a]).state, 'diff')
+  assert.notEqual(replay(read, [{ a: moved.a, reason: '未命中' }]).state, 'diff')
+  const verify = (topology, snapshot) => resolveVerificationNetwork(topology, { list: async () => profiles }, 'network:n',
+    { revision: snapshot.revision, host: 'h:H', array: 'd:A', paths: { target: [0] } })
+  await assert.rejects(verify(store, read), /接线不符.*P0.*P1/)
+  await store.save(read)
+  const reopened = new ManualTopologyStore(store.file)
+  const saved = await reopened.read()
+  assert.deepEqual(saved.networks[0].links, [wires[0]])
+  assert.equal(replay(saved).state, 'diff')
+  await assert.rejects(verify(reopened, saved), /接线不符.*P0.*P1/)
+  saved.networks[0].links = [{ a: moved.b, b: moved.a }]
+  const corrected = await reopened.save(saved)
+  assert.equal(corrected.wire_peers, undefined)
+  assert.equal(replay(corrected).state, 'ok')
+  assert.equal((await verify(reopened, corrected)).network.paths.target.array_port, 'A.IOM0.P1')
+})
+
+for (const changeHost of [false, true]) test('已核对后只改登记' + (changeHost ? '主机口' : '阵列口') +
+  '，草稿、重启及刷新时间后均保留原实测差异，直到收到新的复测结果', async t => {
+  const { store, devices } = await lab(t)
+  const plan = structuredClone({ ...network, deviceIds: ['h', 'd'], links: [wires[0]] })
+  const first = await store.save({ revision: 0, devices: devices(), networks: [plan] })
+  const input = { action: 'probe_direct', revision: first.revision, deviceIds: plan.deviceIds }
+  const row = { ...wires[0], method: 'tcpdump', hits: 3 }
+  store.recordObservation(input, { cleanup: 'verified', coverage, measurements: [row] })
+  await store.save(first)
+  const reopened = new ManualTopologyStore(store.file)
+  const snap = await reopened.read()
+  const checkedAt = inventory(snap)[0].checked_at
+  const draft = structuredClone(snap.networks[0])
+  draft.links = [changeHost ? wire(row.b, end('h', 'h1')) : wire(end('d', 'd1'), row.a)]
+  assert.equal(replay(snap, [], [], draft).state, 'diff')
+  assert.deepEqual(replay(snap, [], [], draft).actual.end, changeHost ? row.a : row.b)
+  await reopened.save({ ...snap, networks: [draft] })
+  const restarted = new ManualTopologyStore(store.file)
+  const wrong = await restarted.read()
+  assert.equal(replay(wrong).state, 'diff')
+  assert.deepEqual(inventory(wrong)[0], manual)
+  const at = wrong.devices[0].hostDiscovery.collectedAt = '2026-01-02T03:04:10.000Z'
+  for (const port of wrong.devices[0].ports) port.hostObserved.collectedAt = at
+  const refreshed = await restarted.save(wrong)
+  assert.equal(refreshed.wire_peers['n:h/h0'].checked_at, checkedAt)
+  assert.equal(replay(refreshed).state, 'diff')
+  await assert.rejects(resolveVerificationNetwork(restarted, { list: async () => profiles }, 'network:n',
+    { revision: refreshed.revision, host: 'h:H', array: 'd:A', paths: { target: [0] } }), /接线不符/)
+  restarted.recordObservation({ ...input, revision: refreshed.revision }, {
+    cleanup: 'verified', coverage, measurements: [{ a: row.a, method: 'tcpdump', reason: '未命中' }],
+  })
+  assert.equal((await restarted.read()).wire_peers, undefined)
+})
+
+test('抓包错口重读后仍优先于同一轮清单里的 ARP 提示，失败复测立即失效', async t => {
+  const { store, devices, tx, rx } = await lab(t)
+  const plan = structuredClone({ ...network, deviceIds: ['h', 'd'], links: [wires[0]] })
+  tx.interfaces[0].neighborMac = rx.reports[0].ports[0].mac
+  const first = await store.save({ revision: 0, devices: devices(), networks: [plan] })
+  const moved = { a: wires[0].a, b: end('d', 'd1'), method: 'tcpdump', hits: 3 }
+  const input = { action: 'probe_direct', deviceIds: plan.deviceIds, revision: first.revision }
+  store.recordObservation(input, { cleanup: 'verified', coverage, measurements: [moved] })
+  const saved = await store.save(first)
+  const reopened = new ManualTopologyStore(store.file)
+  assert.equal(replay(await reopened.read()).state, 'diff')
+  reopened.recordObservation({ ...input, revision: saved.revision }, { cleanup: 'unconfirmed', coverage, measurements: [moved] })
+  assert.equal((await reopened.read()).wire_peers, undefined)
+  await reopened.save(saved)
+  assert.equal((await new ManualTopologyStore(store.file).read()).wire_peers, undefined)
+})
+
+test('抓包差异只采信当前版本的完整回执，失败复测和更换设备后不得复活，POST 不能伪造', async t => {
+  const { store, devices } = await lab(t)
+  const plan = structuredClone({ ...network, deviceIds: ['h', 'd'], links: [wires[0]] })
+  const moved = { a: wires[0].a, b: end('d', 'd1'), method: 'tcpdump', hits: 3 }
+  const forged = { 'n:h/h0': { ...observed, source: 'tcpdump', target: moved.b } }
+  const first = await store.save({ revision: 0, devices: devices(), networks: [plan], wire_peers: forged })
+  assert.equal(first.wire_peers, undefined)
+  const observe = (patch = {}, revision = first.revision) => store.recordObservation(
+    { action: 'probe_direct', revision, deviceIds: plan.deviceIds }, { cleanup: 'verified', coverage, measurements: [moved], ...patch })
+  observe({}, 0)
+  assert.equal((await store.read()).wire_peers, undefined)
+  for (const patch of [{ cleanup: 'unconfirmed' }, { coverage: undefined }, { coverage: { ...coverage, listening: 1 } },
+    { measurements: [moved, { ...moved, b: wires[0].b }] },
+    { measurements: [{ a: moved.a, method: 'tcpdump', reason: '本轮未命中' }] }]) {
+    observe()
+    assert.equal(replay(await store.read()).state, 'diff')
+    observe(patch)
+    assert.equal((await store.read()).wire_peers, undefined)
+  }
+  observe({ measurements: [moved, { ...moved, a: end('h', 'h1') }] })
+  assert.equal((await store.read()).wire_peers, undefined)
+  observe({ measurements: [{ a: end('h', 'h1'), method: 'tcpdump', reason: '本轮未命中' }] })
+  observe()
+  const live = await store.read()
+  assert.equal(replay(live).state, 'diff')
+  live.devices[0].ports[0].hostObserved.currentMac = '02:10:00:00:01:77'
+  assert.equal((await store.save(live)).wire_peers, undefined)
+})
 
 for (const mixed of [false, true]) test((mixed ? '混合推定直连' : '纯直连') + '保存后重开仍已核对，改备注保留，复测失败和换卡不复用', async t => {
   const { store, devices } = await lab(t)

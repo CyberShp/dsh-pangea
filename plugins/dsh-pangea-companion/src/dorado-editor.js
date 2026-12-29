@@ -55,7 +55,8 @@ export function portObservationText(device, port) {
     const host = port.hostObserved
     return !device.hostDiscovery?.failedAt && device.hostDiscovery?.collectedAt === host.collectedAt
       ? ['采集', port.hostPlacement?.slot || host.slot, port.hostPlacement?.portName || host.portName, host.name !== port.name && host.name,
-        host.model, host.wwpn, host.lldpNeighbor && 'LLDP 缓存 ' + (host.lldpNeighbor.systemName || host.lldpNeighbor.chassisId) + ' / ' + host.lldpNeighbor.portId,
+        host.model, host.wwpn, host.lldpIssue && (host.lldpIssue === 'multiple' ? 'LLDP 多个邻居' : 'LLDP 记录不完整'),
+        host.lldpNeighbor && 'LLDP 缓存 ' + (host.lldpNeighbor.systemName || host.lldpNeighbor.chassisId) + ' / ' + host.lldpNeighbor.portId,
         host.link.toUpperCase(), host.speedMbps && host.speedMbps + ' Mbps', host.bond, ...host.ips].filter(Boolean).join(' · ')
       : '本次未采到 · 旧记录'
   }

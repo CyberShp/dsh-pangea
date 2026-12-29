@@ -40,10 +40,19 @@ export function networkScope(network, hints = {}) {
     } else if (hints[key]) add(hints[key])
     else for (const end of ends) add(display(end))
     if (members.size) {
+      // Inventory only says *which* jacks need an IP check. A fresh mapping
+      // and fresh address list are required at both ends of the comparison.
+      const ipPorts = target === 'array' ? ends.filter(end => end.check_ip).map(display) : []
+      if (target === 'array' && hints.array_ip) {
+        const requested = hints.array_port || paths?.target?.array_port
+        if (requested) ipPorts.push(requested)
+        else if (members.size === 1) ipPorts.push(...members.keys())
+      }
       scope[target] = {
         ports: [...members.keys()],
         roles: Object.fromEntries([...members].map(([port, roles]) => [port, [...roles]])),
         dorado: target === 'array' && ends.some(end => end.slot_port || /\bDorado\b/i.test(end.device_model)),
+        ...(ipPorts.length && { ipPorts }),
       }
     }
   }
@@ -61,10 +70,11 @@ function observe(target, port, snapshot, dorado, resolve) {
   const row = candidates.length === 1 ? candidates[0] : null
   const address = match.specs.find(s => s.controller && s.slot && s.port)
   const letter = address && 'ABCD'[address.controller]
+  const slot = letter && letter + address.slot + '-' + address.port
   let link
   if (dorado && letter) {
     // Array running state is not a substitute for a measured Link.
-    const state = observedLink(snapshot.dorado_links?.[letter + address.slot + '-' + address.port])
+    const state = observedLink(snapshot.dorado_links?.[slot])
     if (state !== 'unknown') link = state.toUpperCase()
   } else {
     const state = row?.state?.toUpperCase().replace(/^LINK_/, '')
@@ -72,11 +82,18 @@ function observe(target, port, snapshot, dorado, resolve) {
   }
   // An incomplete ip addr run can still emit some addresses. Never treat
   // its partial list as evidence that the other addresses were removed.
-  let ips
-  if (row?.kind === 'host_nic' && snapshot.addresses_read) ips = '无'
-  if (row?.ips?.length && (row.kind === 'array_port' || snapshot.addresses_read)) {
-    ips = [...new Set(row.ips)].sort().join(', ')
+  const mapped = target === 'array' && slot && Object.hasOwn(snapshot.dorado_nics || {}, slot)
+  let source = row
+  if (mapped && !(row?.kind === 'array_port' && row.ips?.length)) {
+    const nic = snapshot.dorado_nics[slot]
+    source = nic && entries.find(entry => entry.kind === 'host_nic' && entry.nic === nic)
   }
+  let ips
+  if (source?.kind === 'host_nic' && snapshot.addresses_read) ips = '无'
+  if (source?.ips?.length && (source.kind === 'array_port' || snapshot.addresses_read)) {
+    ips = [...new Set(source.ips)].sort().join(', ')
+  }
+  if (mapped && !ips) return { link, ipIssue: source ? '地址采集不完整' : '未能唯一关联本控物理网卡' }
   return { link, ips }
 }
 
@@ -85,28 +102,34 @@ export function compareNetwork(scope, before, after, resolve) {
   const changes = []
   let checked = 0
   let unknown = 0
-  for (const [target, { ports, roles, dorado }] of Object.entries(scope)) {
+  for (const [target, { ports, roles, dorado, ipPorts = [] }] of Object.entries(scope)) {
     // A handwritten B0-0 and the saved B.IOM0.P0 refer to the same jack.
     // Keep the controller in the key so A.IOM0.P0 remains a separate check.
+    const keyOf = port => {
+      const slot = target === 'array' && resolve([port]).specs.find(s => s.controller && s.slot && s.port)
+      return slot?.canonical || port
+    }
+    const required = new Set(ipPorts.map(keyOf))
     const unique = new Map()
     for (const port of ports) {
-      const slot = target === 'array' && resolve([port]).specs.find(s => s.controller && s.slot && s.port)
-      const key = slot?.canonical || port
+      const key = keyOf(port)
       if (!unique.has(key)) unique.set(key, { port, owners: new Set() })
       for (const role of roles?.[port] || []) unique.get(key).owners.add(role)
     }
-    for (const { port, owners } of unique.values()) {
+    for (const [key, { port, owners }] of unique) {
       const start = observe(target, port, before?.[target], dorado, resolve)
       const end = observe(target, port, after?.[target], dorado, resolve)
       for (const field of ['link', 'ips']) {
         const previous = start[field]
         const current = end[field]
-        if (field === 'ips' && target === 'array' && !previous && !current) continue
+        const arrayIp = field === 'ips' && target === 'array'
+        if (arrayIp && !previous && !current && !required.has(key) && !start.ipIssue && !end.ipIssue) continue
         const missing = !previous || !current
         if (missing) unknown++
         else checked++
         const status = missing ? 'unknown' : previous !== current ? 'changed' : 'unchanged'
         const item = { target, port, field, before: previous || '未采到', after: current || '未采到', unknown: missing }
+        if (arrayIp && missing) item.reason = start.ipIssue || end.ipIssue || '缺少本轮端口映射或地址回显'
         rows.push({ ...item, roles: [...owners], status })
         if (status !== 'unchanged') changes.push(item)
       }
