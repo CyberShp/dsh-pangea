@@ -78,3 +78,45 @@ test('ignores cross-run paths, symlinks, directories and binary inputs without l
   ])
   assert.deepEqual(files, { sourceRoot: path.join(inputs, 'source'), files: [good] })
 })
+
+test('reviewed automatic learning reuses only the same deployment and frozen material contents', async t => {
+  const { prepareLiveSkills, publishLiveSkills } = await import('../src/live-skill-learning.js')
+  const { dataRoot, put, manifest } = await fixture(t)
+  const file = 'assets/reference.md'
+  const text = '文档'.repeat(2000)
+  await put(file, text + 'A')
+  await manifest([{ frozen_source_path: 'reference.md' }])
+  const calls = []
+  let count = 0
+  const run = async deployment => {
+    const record = { id: 'test-' + ++count, run_id: 'run-a', reference_warnings: [] }
+    const result = await prepareLiveSkills({
+      record, dataRoot, targets:[{ domain: 'iSCSI' }], signal: new AbortController().signal,
+      environment:{ id:'lab', firmware_version:'V1', deployment }, save: async () => {},
+      learn: async ({ scratchDirectory, prompt, label }) => {
+        calls.push(prompt)
+        if (label) return writeFile(path.join(scratchDirectory, 'checks.json'), '{"ok":true}')
+        await mkdir(path.join(scratchDirectory, 'skills/iscsi'))
+        await writeFile(path.join(scratchDirectory, 'skills/iscsi/SKILL.md'), '---\nname: iscsi\ndescription: 操作指南\n---\n本次指南 ' + count)
+      },
+    })
+    if (record.skill_generation?.status === 'candidate') await publishLiveSkills(dataRoot, record.id, result)
+    return result
+  }
+  const first = await run('集中式')
+  assert.equal((await run('集中式')).folder, first.folder)
+  assert.equal(calls.length, 2)
+  const distributed = await run('分布式')
+  assert.notEqual(distributed.folder, first.folder)
+  assert.ok(calls.slice(-2).every(prompt => prompt.includes('分布式')))
+  await put(file, text + 'B')
+  const changed = await run('分布式')
+  assert.notEqual(changed.folder, distributed.folder)
+  assert.notEqual(changed.pages.iscsi, first.pages.iscsi)
+  assert.equal((await run('分布式')).folder, changed.folder)
+  await put(file, text + 'A')
+  assert.equal((await run('集中式')).folder, first.folder)
+  assert.equal(calls.length, 6)
+  await manifest([])
+  assert.equal(await run('集中式'), undefined)
+})

@@ -20,9 +20,12 @@ function flattenText(value) {
 // belongs only to the pre-build history, never implicitly to the latest push.
 export function latestBuildVerifications(task, buildId) {
   const latest = new Map()
+  const current = task.build_metadata?.[buildId] || (buildId && task.build?.build_id === buildId ? task.build : null)
   for (const item of Array.isArray(task.verification) ? task.verification : []) {
     if (!item?.case_key || (item.build?.build_id || '') !== (buildId || '')) continue
     if (!['passed', 'failed', 'not_triggered', 'not_run'].includes(item.result)) continue
+    if (current && ['package_revision', 'package_id', 'package_sha256', 'auto_request_id'].some(field =>
+      (current[field] || '') !== (item.build?.[field] || ''))) continue
     const previous = latest.get(item.case_key)
     if (!previous || String(item.at || '') >= String(previous.at || '')) latest.set(item.case_key, item)
   }

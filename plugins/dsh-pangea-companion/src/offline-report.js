@@ -13,7 +13,8 @@ const json = value => JSON.stringify(value, null, 2)
 export const reportContentHash = value => createHash('sha256').update(value).digest('hex')
 export function reportSnapshotHash(run) {
   return reportContentHash(JSON.stringify({ run_id: run.run_id, publication: run.publication, lifecycle_status: run.lifecycle_status, review_policy: run.review_policy, semantic_review: run.semantic_review,
-    report_available: run.report_available, supplemental_files: run.source_snapshot?.supplemental_files, units: run.workflow?.units, actions: run.workflow?.actions, details: run.details,
+    report_available: run.report_available, counts: run.counts, delivery_integrity: run.delivery_integrity, collection_status: run.reader_health?.collection_status,
+    supplemental_files: run.source_snapshot?.supplemental_files, units: run.workflow?.units, actions: run.workflow?.actions, details: run.details,
     report_md: run.artifacts?.report_md, report_complete: run.artifacts?.report_complete }))
 }
 
@@ -125,9 +126,20 @@ export function buildOfflineReport(run, { portablePaths = false, originalText = 
   const snapshot = project(run)
   const overview = buildModuleOverview(snapshot)
   const diagnostics = []
+  const collectionStatus = snapshot.reader_health?.collection_status ?? {}
+  const unreadable = Object.values(collectionStatus).includes('unavailable') || snapshot.delivery_integrity?.status === 'unavailable'
+  const count = key => collectionStatus[key] === 'unavailable' ? '未读取' : snapshot.counts?.[key] ?? '未记录'
+  const missing = unreadable ? snapshot.delivery_integrity?.missing_actions ?? [] : []
+  const warning = unreadable ? ['部分结果未读取，以下仅显示可读取的内容。未读取不代表数量为零。'] : []
+  for (const { action_id, unit_id, reason } of missing) {
+    diagnostics.push({ kind: 'delivery_unavailable', action_id, unit_id, message: reason })
+    warning.push(`单元 ${unit_id ?? '未记录'}（${action_id}）：${reason}`)
+  }
+  if (unreadable && !missing.length) diagnostics.push({ kind: 'delivery_unavailable', message: warning[0] })
   const entries = []
   const exportedFacts = json(snapshot)
   const manifest = { run_id: snapshot.run_id, publication: snapshot.publication ?? null,
+    delivery_integrity: snapshot.delivery_integrity ?? null, collection_status: collectionStatus,
     published_versions: snapshot.workflow?.actions?.map(({ action_id, accepted_revision, revision }) => ({ action_id, accepted_revision, revision })) ?? [],
     renderer_version: OFFLINE_RENDERER_VERSION, snapshot_sha256: reportSnapshotHash(run), original_text_sha256: reportContentHash(originalText),
     original_text_included: !textChanged, facts_sha256: reportContentHash(exportedFacts),
@@ -144,7 +156,8 @@ export function buildOfflineReport(run, { portablePaths = false, originalText = 
     const figure = flowFigure(flow, index, entries, diagnostics)
     return `<section id="flow-${index + 1}"><h2>${escape(flow.unit_id)} / ${escape(flow.title || flow.flow_id)}</h2><p>${escape(row.category)} · ${escape(row.relationship)}</p>${figure}<details><summary>完整流程事实与证据</summary><pre>${escape(json(flow))}</pre></details></section>`
   }).join('')
-  const markdown = offlineMarkdown(text, overview.flows, entries, diagnostics)
+  const notice = warning.map(line => `> ${line.replace(/[\r\n]/g, ' ')}`).join('\n')
+  const markdown = (notice ? notice + '\n\n' : '') + offlineMarkdown(text, overview.flows, entries, diagnostics)
   // Never attach an unsanitized copy or silently relabel edited text as original.
   const attachOriginal = !textChanged && markdown !== originalText
   if (textChanged) diagnostics.push({ kind: 'portable_text',
@@ -152,7 +165,8 @@ export function buildOfflineReport(run, { portablePaths = false, originalText = 
   if (attachOriginal) diagnostics.push({ kind: 'original_text', message: '原始 Markdown 已另存为 original-report.md。' })
   manifest.portable_report_sha256 = reportContentHash(markdown)
   const moduleSummary = overview.units.map(unit => `<li>${escape(unit.title || unit.unit_id)}${unit.flows.length ? `<ul>${unit.flows.map(row => `<li><a href="#flow-${row.index + 1}">${escape(row.flow.title || row.flow.flow_id)}</a> · ${escape(row.category)} · ${escape(row.relationship)}</li>`).join('')}</ul>` : '<p>当前没有已发布流程，入口及关系未知。</p>'}</li>`).join('')
-  const runSummary = `<div id="run-summary"><p>Run：${escape(snapshot.run_id)}</p><p>运行状态：${escape(snapshot.lifecycle_status ?? '未记录')} · 质量状态：${escape(snapshot.review_policy === 'disabled' || snapshot.semantic_review?.method === 'disabled' ? '未进行模型审核' : snapshot.quality_status ?? '未记录')}</p><p>用例：${escape(snapshot.counts?.test_cases ?? '未记录')} · 流程：${escape(snapshot.counts?.business_flows ?? '未记录')} · 风险：${escape(snapshot.counts?.risks ?? '未记录')}</p></div>`
+  const warningHtml = warning.length ? `<pre class="diagnostic">${escape(warning.join('\n'))}</pre>` : ''
+  const runSummary = `<div id="run-summary"><p>Run：${escape(snapshot.run_id)}</p><p>运行状态：${escape(snapshot.lifecycle_status ?? '未记录')} · 质量状态：${escape(snapshot.review_policy === 'disabled' || snapshot.semantic_review?.method === 'disabled' ? '未进行模型审核' : snapshot.quality_status ?? '未记录')}</p>${warningHtml}<p>用例：${escape(count('test_cases'))} · 流程：${escape(count('business_flows'))} · 风险：${escape(count('risks'))}</p></div>`
   // Full facts remain in the bundle, outside the report's initial DOM.
   const sourceLinks = supplementalSources.map((item, index) => {
     const name = `sources/source-${index + 1}`

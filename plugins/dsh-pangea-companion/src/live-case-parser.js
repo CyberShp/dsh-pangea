@@ -1,5 +1,6 @@
 import { caseExecutionRequest } from './live-case-request.js'
 import { planCase } from './live-case-plan.js'
+import { variantSections } from './export.js'
 
 const fail = message => { throw Object.assign(new Error(message), { statusCode: 400 }) }
 const textLimit = 8 * 1024 * 1024
@@ -48,7 +49,39 @@ function lines(value, ordered = false) {
 
 // Decode the labelled sections written by the Companion spreadsheet export.
 // A variant or an operation note belongs to the case, never to its last step.
-function exportedSections(row) {
+function parseSection(text, name) {
+  try { return JSON.parse(text) } catch { fail('附表' + name + '格式错误，请核对原文') }
+}
+
+function coverageRefs(text) {
+  const refs = text.startsWith('[') ? parseSection(text, '覆盖点') :
+    text.split('；').map(part => part.trim().startsWith('{') ? parseSection(part, '覆盖点') : part)
+  if (!Array.isArray(refs)) fail('附表覆盖点格式错误')
+  return refs.map(ref => {
+    const id = typeof ref === 'string' ? ref : ref?.coverage_id
+    if (typeof id !== 'string' || !id.trim()) fail('附表覆盖点缺少有效编号')
+    return id.trim()
+  })
+}
+
+// Old workbooks had only the two labelled sections. Pair by label and
+// reject ambiguous lines instead of turning each section into a target.
+function legacyVariants(inputs, results) {
+  function labelled(text) {
+    const map = new Map()
+    for (const line of text.split(/\r?\n/)) {
+      const match = /^([^\s]+)\.\s+(.+)$/.exec(line)
+      if (!match || map.has(match[1])) fail('旧表参数组合编号重复或不明确，请核对原文')
+      map.set(match[1], match[2])
+    }
+    return map
+  }
+  const left = labelled(inputs), right = labelled(results)
+  if (left.size !== right.size || [...left.keys()].some(id => !right.has(id))) fail('参数组合与预期编号不符，请核对原文')
+  return [...left].map(([id, input]) => ({ ...(!/^\d+$/.test(id) && { variant_id: id }), input, expected: right.get(id) }))
+}
+
+function exportedSections(row, info) {
   if (typeof row.steps !== 'string') return
   const conditions = row.constraints ? lines(row.constraints) : []
   const entry = /^(操作入口：[^\n]+)\r?\n\r?\n/.exec(row.steps)
@@ -58,11 +91,20 @@ function exportedSections(row) {
   }
   const inputs = row.steps.split(/\r?\n\r?\n参数组合：\r?\n/)
   const results = typeof row.expected_results === 'string' ? row.expected_results.split(/\r?\n\r?\n参数组合预期：\r?\n/) : []
-  if (inputs.length > 1 || results.length > 1) {
+  const pairs = info.variants_json && parseSection(info.variants_json, '参数组合')
+  if (info.variants_json && (!Array.isArray(pairs) || pairs.some(item =>
+    typeof item?.input !== 'string' || typeof item?.expected !== 'string' ||
+    (item.variant_id != null && typeof item.variant_id !== 'string')))) fail('附表参数组合格式错误')
+  if (inputs.length > 1 || results.length > 1 || pairs?.length) {
     if (row.variants || inputs.length !== 2 || results.length !== 2 || !inputs[1].trim() || !results[1].trim()) fail('参数组合与预期不完整')
     row.steps = inputs[0]
     row.expected_results = results[0]
-    row.variants = ['参数组合：\n' + inputs[1], '参数组合预期：\n' + results[1]]
+    if (pairs) {
+      const text = variantSections(pairs)
+      const equal = (a, b) => a.trim().replaceAll('\r\n', '\n') === b.trim().replaceAll('\r\n', '\n')
+      if (!equal(text.inputs, inputs[1]) || !equal(text.results, results[1])) fail('主表和附表参数组合不一致，请核对原文')
+      row.variants = pairs
+    } else row.variants = legacyVariants(inputs[1], results[1])
   }
   const note = /\r?\n\r?\n(关联操作说明（详见「共用操作说明」）：[^\n]+)$/.exec(row.steps)
   if (note) {
@@ -72,7 +114,7 @@ function exportedSections(row) {
   if (conditions.length) row.constraints = conditions
 }
 
-function normalizeRow(raw, index, domain, exported = false) {
+function normalizeRow(raw, index, domain, appendix) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('用例须为对象')
   const row = Object.create(null)
   for (const [key, value] of Object.entries(raw)) {
@@ -86,7 +128,7 @@ function normalizeRow(raw, index, domain, exported = false) {
   if (Number.isSafeInteger(row.target_key)) row.target_key = String(row.target_key)
   if (!row.domain && domain) row.domain = domain
   if (Object.hasOwn(row, 'observation')) return row
-  if (exported) exportedSections(row)
+  if (appendix) exportedSections(row, appendix)
   if (row.steps != null) row.steps = lines(row.steps, true)
   if (row.expected_results != null) {
     const value = row.expected_results
@@ -98,7 +140,7 @@ function normalizeRow(raw, index, domain, exported = false) {
       if (expected.length !== row.steps?.length || overall.length !== 1 || !overall[0].trim()) fail('整体预期与步骤预期无法对应')
       row.steps = row.steps.map((action, i) => ({ action, expected: expected[i] }))
       row.expected_results = lines(overall[0])
-    } else if (exported && typeof value === 'string' && /^1\. /.test(value)) {
+    } else if (appendix && typeof value === 'string' && /^1\. /.test(value)) {
       const expected = lines(value, true)
       if (expected.length !== row.steps?.length) fail('逐步预期与操作数量不同')
       row.steps = row.steps.map((action, i) => ({ action, expected: expected[i] }))
@@ -121,19 +163,28 @@ function readTable({ headers, rows, supplementary = [] }, domain) {
   if (columns.some(key => !key) || new Set(columns).size !== columns.length) fail('表头存在未知列、空列或重复列')
   const attachments = supplementary.find(s => s.headers.includes('用例身份'))
   if (supplementary.filter(s => s.headers.includes('用例身份')).length > 1) fail('执行条件附表重复')
-  const result = rows.map((values, index) => {
-    if (values.length > headers.length) fail('第 ' + (index + 2) + ' 行超过表头列数')
-    const entries = values.map((value, i) => [columns[i], value])
-    return normalizeRow(Object.fromEntries(entries), index, domain, Boolean(attachments))
-  })
   if (!attachments && supplementary.length) fail('附表缺少关联用例身份，无法确认操作条件')
+  const byLabel = new Map()
   if (attachments) {
-    if (attachments.rows.length !== result.length || new Set(attachments.headers).size !== attachments.headers.length) fail('执行条件附表与用例数量或字段不符')
-    const notes = supplementary.find(s => s.headers.includes('操作说明正文'))
-    for (const [index, values] of attachments.rows.entries()) {
+    if (attachments.rows.length !== rows.length || new Set(attachments.headers).size !== attachments.headers.length) fail('执行条件附表与用例数量或字段不符')
+    for (const values of attachments.rows) {
       const info = Object.fromEntries(attachments.headers.map((h, j) => [h, values[j]?.trim() || '']))
-      const row = result[index]
-      if (info['序号'] !== String(index + 1) || (info['用例ID'] && info['用例ID'] !== row.target_key)) fail('执行条件附表顺序或用例标识不符')
+      const label = info['用例ID']
+      if (!label || byLabel.has(label)) fail('附表用例编号缺失或重复，无法唯一匹配，请核对后重新导出')
+      byLabel.set(label, info)
+    }
+  }
+  const notes = supplementary.find(s => s.headers.includes('操作说明正文'))
+  return rows.map((values, index) => {
+    if (values.length > headers.length) fail('第 ' + (index + 2) + ' 行超过表头列数')
+    const raw = Object.fromEntries(values.map((value, i) => [columns[i], value]))
+    const label = raw.target_key?.trim()
+    const info = byLabel.get(label)
+    if (attachments && !info) fail('执行条件附表与用例标识不符或编号重复')
+    byLabel.delete(label)
+    const row = normalizeRow(raw, index, domain, info)
+    if (info) {
+      if (info.coverage_refs) row.coverage_refs = coverageRefs(info.coverage_refs)
       if (info.instrumentation_points || info.record_parse || info.source_record) fail('打桩或待恢复记录请从原分析任务发起')
       if (info['用例身份']) row.target_key = info['用例身份']
       if (info.domain) {
@@ -149,11 +200,11 @@ function readTable({ headers, rows, supplementary = [] }, domain) {
       if (info.execution_readiness || info.readiness) row.execution_readiness = info.execution_readiness || info.readiness
       if (notes && !info.linked_operation_notes && row.constraints?.some(s => /共用操作说明/.test(s))) fail('缺少本用例关联操作说明')
       const carried = Object.entries(info).filter(([key, value]) => value && !['序号', '用例身份', '用例ID', '单元ID',
-        'test_level', 'domain', 'constraints', 'execution_readiness', 'readiness'].includes(key))
+        'test_level', 'domain', 'constraints', 'execution_readiness', 'readiness', 'variants_json', 'coverage_refs'].includes(key))
       if (carried.length) row.constraints = [...row.constraints || [], ...carried.map(([k, v]) => k + ' · ' + v)]
     }
-  }
-  return result
+    return row
+  })
 }
 
 function delimited(text, delimiter) {
@@ -261,7 +312,7 @@ export async function prepareCaseInput(batch = {}, settings = {}) {
     rows = jsonCases(data, settings.domain)
   } else fail('用例内容与来源不匹配')
   if (!Array.isArray(rows) || rows.length > 10000 || Buffer.byteLength(JSON.stringify(rows)) > textLimit) fail('用例集无效或过大')
-  const request = caseExecutionRequest({ source, cases: rows }, settings)
+  const request = caseExecutionRequest({ source, cases: rows }, settings, Boolean(sheet))
   return { request, sheet, adapter_ms: performance.now() - started }
 }
 

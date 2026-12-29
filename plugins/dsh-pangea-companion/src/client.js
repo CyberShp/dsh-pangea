@@ -1443,11 +1443,11 @@ window.__ModuleLoader__.load({
       return body
     }
 
-    async function requestRepositoryImport({ cwd, sourcePath, repositoryName, gitUrl, baseRef, pipelineUrl, syncBranch, autoSync, restartUnconfirmed, fetcher = fetch }) {
+    async function requestRepositoryImport({ cwd, sourcePath, repositoryName, gitUrl, baseRef, expectedCommit, pipelineUrl, syncBranch, autoSync, restartUnconfirmed, fetcher = fetch }) {
       const response = await fetcher(`${REPOSITORY_API_PATH}?${new URLSearchParams({ cwd })}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ source_path: sourcePath, repository_name: repositoryName, git_url: gitUrl, base_ref: baseRef, pipeline_url: pipelineUrl, sync_branch: syncBranch, auto_sync: autoSync, restart_unconfirmed: restartUnconfirmed }),
+        body: JSON.stringify({ source_path: sourcePath, repository_name: repositoryName, git_url: gitUrl, base_ref: baseRef, expected_commit: expectedCommit, pipeline_url: pipelineUrl, sync_branch: syncBranch, auto_sync: autoSync, restart_unconfirmed: restartUnconfirmed }),
       })
       const body = await response.json()
       if (!response.ok || body.status !== 'ok') throw new Error(body.error ?? `HTTP ${response.status}`)
@@ -4785,13 +4785,14 @@ window.__ModuleLoader__.load({
       }
       async function refreshRepositoryBranches() {
         const gitUrl = repositoryForm.gitUrl
-        setRepositoryForm(value => ({ ...value, branchesLoading: true, branchError: '' }))
+        const request = {}
+        setRepositoryForm(value => ({ ...value, branchesLoading: true, branchesRequest: request, branchError: '' }))
         try {
           const response = await fetch(`${REPOSITORY_API_PATH}?${new URLSearchParams({ cwd })}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'remote-branches', git_url: gitUrl }) })
           const result = await response.json()
           if (!response.ok || result.status !== 'ok') throw new Error(result.error || '读取远端分支失败')
-          setRepositoryForm(value => value.gitUrl === gitUrl ? { ...value, branchesLoading: false, branches: result.branches, branchesUrl: gitUrl, baseRef: result.branches.some(item => item.name === value.baseRef) ? value.baseRef : result.default_branch || result.branches[0]?.name || '' } : value)
-        } catch (error) { setRepositoryForm(value => value.gitUrl === gitUrl ? { ...value, branchesLoading: false, branches: null, branchError: error.message } : value) }
+          setRepositoryForm(value => value.branchesRequest === request && value.gitUrl === gitUrl ? { ...value, branchesLoading: false, branches: result.branches, branchesUrl: gitUrl, baseRef: result.branches.some(item => item.name === value.baseRef) ? value.baseRef : result.default_branch || result.branches[0]?.name || '' } : value)
+        } catch (error) { setRepositoryForm(value => value.branchesRequest === request && value.gitUrl === gitUrl ? { ...value, branchesLoading: false, branchesUrl: '', baseRef: '', branches: null, branchError: error.message } : value) }
       }
 
       async function cancelRepositoryImport() {
@@ -4820,11 +4821,18 @@ window.__ModuleLoader__.load({
             repositoryName: repositoryForm.repositoryName,
             restartUnconfirmed: repositoryError ? true : undefined,
             gitUrl: repositoryForm.mode === 'git' ? repositoryForm.gitUrl : undefined, baseRef: repositoryForm.baseRef, pipelineUrl: repositoryForm.pipelineUrl,
+            expectedCommit: repositoryForm.mode === 'git' && repositoryForm.branchesUrl === repositoryForm.gitUrl
+              ? repositoryForm.branches?.find(row => row.name === repositoryForm.baseRef)?.commit : undefined,
             syncBranch: repositoryForm.mode === 'git' ? repositoryForm.syncBranch || 'master' : undefined,
             autoSync: repositoryForm.mode === 'git' ? repositoryForm.autoSync !== false : undefined,
           })
           if (!stillCurrent()) return
-          const nextState = await requestRepositoryStatus({ cwd })
+          let refreshFailed = false
+          const nextState = await requestRepositoryStatus({ cwd }).catch(() => {
+            refreshFailed = true
+            const existing = (repositoryState?.repositories ?? []).filter(row => row.repository_id !== result.repository.repository_id)
+            return { ...repositoryState, initialized: true, onboarding_required: false, repositories: [...existing, result.repository] }
+          })
           if (!stillCurrent()) return
           ++repositoryRequestRef.current
           setRepositoryState(nextState)
@@ -4836,7 +4844,8 @@ window.__ModuleLoader__.load({
           setScreen(pageMode === 'home' ? { type: 'home' } : returnTo)
           setHistory(value => value.slice(0, -1))
           setRepositoryImporting(false)
-          showActionNotice(`源码仓库“${result.repository.name}”已加入 PANGEA。`)
+          const commit = result.repository.source?.commit?.slice(0, 12)
+          showActionNotice(`源码仓库“${result.repository.name}”已加入 PANGEA${commit ? ' · ' + commit : ''}。${refreshFailed ? '列表刷新失败，请稍后刷新，无需重新导入。' : ''}`)
           await loadWorkbench()
         } catch (reason) {
           const raw = reason instanceof Error ? reason.message : String(reason)
@@ -6435,7 +6444,7 @@ window.__ModuleLoader__.load({
           repositoryForm.sourceError ? h('p', { role: 'alert' }, repositoryForm.sourceError) : null,
           h('label', { className: 'field' }, '源码来源', h('select', { 'aria-label': '源码来源', disabled: repositoryImporting, value: gitMode ? 'git' : 'local', onChange: event => setRepositoryForm(value => ({ ...value, mode: event.target.value })) }, h('option', { value: 'local' }, '本地文件夹'), h('option', { value: 'git' }, 'Git 仓库地址'))),
           gitMode ? h(React.Fragment, null,
-            h('label', { className: 'field' }, 'Git 仓库地址', h('input', { 'aria-label': 'Git 仓库地址', disabled: repositoryImporting, value: repositoryForm.gitUrl || '', placeholder: 'https://… 或 git@…', onChange: event => setRepositoryForm(value => ({ ...value, gitUrl: event.target.value, syncBranch: 'master', repositoryName: !value.repositoryName || value.repositoryName === repositoryNameFromPath(value.gitUrl).replace(/\.git$/, '') ? repositoryNameFromPath(event.target.value).replace(/\.git$/, '') : value.repositoryName })) })),
+            h('label', { className: 'field' }, 'Git 仓库地址', h('input', { 'aria-label': 'Git 仓库地址', disabled: repositoryImporting, value: repositoryForm.gitUrl || '', placeholder: 'https://… 或 git@…', onChange: event => setRepositoryForm(value => ({ ...value, gitUrl: event.target.value, branchesLoading: false, branchesRequest: null, branchError: '', branches: null, branchesUrl: '', baseRef: '', syncBranch: 'master', repositoryName: !value.repositoryName || value.repositoryName === repositoryNameFromPath(value.gitUrl).replace(/\.git$/, '') ? repositoryNameFromPath(event.target.value).replace(/\.git$/, '') : value.repositoryName })) })),
             h('label', { className: 'field' }, '分析分支', h('select', { 'aria-label': '分析分支', disabled: repositoryImporting || repositoryForm.branchesUrl !== repositoryForm.gitUrl, value: repositoryForm.baseRef || '', onChange: event => setRepositoryForm(value => ({ ...value, baseRef: event.target.value })) }, h('option', { value: '' }, '请先读取远端分支'), (repositoryForm.branchesUrl === repositoryForm.gitUrl ? repositoryForm.branches || [] : []).map(item => h('option', { key: item.name, value: item.name }, item.name)))),
             h('button', { type: 'button', className: 'b06-button', disabled: repositoryImporting || !repositoryForm.gitUrl || repositoryForm.branchesLoading, onClick: refreshRepositoryBranches }, repositoryForm.branchesLoading ? '正在读取分支…' : '读取远端分支'),
             repositoryForm.branchError ? h('p', { role: 'alert' }, repositoryForm.branchError) : null,
@@ -7458,6 +7467,7 @@ window.__ModuleLoader__.load({
       }
 
       function testOutcome(info) {
+        if (info?.build_unavailable) return '构建待核对'
         if (info?.evidence_pending) return '待重新核验'
         if (info?.execution_status === 'infra_error' || info?.risk_verdict === 'blocked') return '环境异常'
         if (!info?.verified) return '待测'
@@ -7467,7 +7477,7 @@ window.__ModuleLoader__.load({
       function riskTestSummary(risk) {
         if (reviewError) return '实测记录读取失败 · ' + reviewError
         if (!reviews?.injection_by_case) return '正在读取实测记录…'
-        const counts = { 风险复现: 0, 环境异常: 0, 未触发: 0, 待重新核验: 0, 待测: 0, 通过: 0, 关联缺失: 0 }
+        const counts = { 构建待核对: 0, 风险复现: 0, 环境异常: 0, 未触发: 0, 待重新核验: 0, 待测: 0, 通过: 0, 关联缺失: 0 }
         const keys = new Set(risk.linked_test_case_ids || [])
         let multiple = false, otherReproduced = false
         for (const key of keys) {
@@ -7504,7 +7514,7 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'b03-task-action', style: { marginLeft: 6 },
               onClick: () => openFaultInjection([key], source.task_id),
             }, '核对打桩复用') : null,
-            source.task_id && source.build_id && ctx?.pangea?.requestLiveVerification ? h('button', {
+            !source.build_unavailable && source.task_id && source.build_id && ctx?.pangea?.requestLiveVerification ? h('button', {
               type: 'button', className: 'b03-task-action', style: { marginLeft: 6 },
               title: `${source.task_id} · ${source.build_id} · ${key}`,
               onClick: () => openLiveDraft({ faultInjectionTaskId: source.task_id, taskBuildId: source.build_id, caseKeys: [key], name: `复测 · ${key}` }),
@@ -7525,6 +7535,7 @@ window.__ModuleLoader__.load({
 
       function injectionBadgeOf(info) {
         if (!info) return null
+        if (info.build_unavailable) return { label: '构建待核对', tone: 'warn', detail: '构建记录不完整，历史结果未计入当前通过数。' }
         if (info.evidence_pending) return { label: '待重新核验', tone: 'warn', detail: '原通过记录证据不足，未计入通过。请核对命中证据或重新实测。' }
         if (info.execution_status === 'infra_error') return { label: '环境异常', tone: 'warn', detail: '执行环境或清理异常，风险尚无结论，请重测' }
         if (info.result === 'passed') return { label: '打桩已通过', tone: 'adopted', detail: info.hits ? `打桩验证：通过（${info.hits}）` : '打桩验证：通过' }
@@ -7550,12 +7561,12 @@ window.__ModuleLoader__.load({
         const coverageAvailable = current?.scenario === 'coverage-analysis' || current?.coverage_match || current?.coverage_summary?.valid_gaps != null
         const formatRisk = item => (item.linked_risk_ids ?? []).map(id => riskById.get(id)?.display_id || id)
         return h('section', { className: 'pangea-case-workspace', 'aria-label': '测试用例工作区' },
-          h('div', { className: 'b05-section-head' }, h('div', null, h('h2', null, '测试用例'), h('p', null, `${designCounts.cases} 条${designCounts.has_legacy_groups ? '用例记录（含旧用例组）' : '用例'} · ${unitCount} 个分析单元${designCounts.variants ? ` · ${designCounts.variants} 项参数组合` : ''}${needsInstrumentationCount ? ` · 待打桩 ${needsInstrumentationCount} 条` : ''}${reviews?.injection_counts?.instrumented > 0 ? ` · ${injectionSummary(reviews.injection_counts)}` : ''}`)),
+          h('div', { className: 'b05-section-head' }, h('div', null, h('h2', null, '测试用例'), h('p', null, `${designCounts.cases} 条${designCounts.has_legacy_groups ? '用例记录（含旧用例组）' : '用例'} · ${unitCount} 个分析单元${designCounts.variants ? ` · ${designCounts.variants} 项参数组合` : ''}${needsInstrumentationCount ? ` · 待打桩 ${needsInstrumentationCount} 条` : ''}${reviews?.injection_warning ? ' · 实测记录不完整' : reviews?.injection_counts?.instrumented > 0 ? ` · ${injectionSummary(reviews.injection_counts)}` : ''}`)),
             h('div', { className: 'b05-head-actions' }, coverageAvailable ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => navigate({ type: 'coverage-cases' }) }, '覆盖补测视图') : null,
               needsInstrumentationCount ? h('button', { type: 'button', className: 'b03-task-action', 'aria-pressed': caseFilters.readiness === 'needs_instrumentation', onClick: () => setCaseFilters(value => ({ ...value, readiness: value.readiness === 'needs_instrumentation' ? '' : 'needs_instrumentation' })) }, caseFilters.readiness === 'needs_instrumentation' ? '显示全部条件' : `仅看待打桩（${needsInstrumentationCount}）`) : null,
               h('button', { type: 'button', className: 'b03-task-action', onClick: () => openFaultInjection(selectedCaseIds) }, selectedCaseIds.length ? `代码打桩（已选 ${selectedCaseIds.length}）` : '打开代码打桩'),
               h('button', { type: 'button', className: 'b03-task-action primary', disabled: !current?.run_id, onClick: () => openCaseExport('all') }, '导出用例'))),
-          reviewError ? h('p', { role: 'alert', className: 'pangea-review-error' }, `用例数据：${reviewError}`) : null,
+          reviewError || reviews?.injection_warning ? h('p', { role: 'alert', className: 'pangea-review-error' }, `用例数据：${reviewError || reviews.injection_warning}`) : null,
           h('div', { className: 'pangea-case-tools' },
             h('div', { className: 'pangea-case-search-row' },
               h('input', { type: 'search', value: caseQuery, 'aria-label': '搜索测试用例', placeholder: '搜索验证目标、操作或预期结果', onChange: event => setCaseQuery(event.target.value) }),
@@ -7756,8 +7767,15 @@ window.__ModuleLoader__.load({
             metric('已关联有效缺口', summary?.linked_valid_gaps, '按缺口去重计数')),
           h('div', { className: 'b05-coverage-grid' },
             h('section', { className: 'b05-card' }, h('div', { className: 'b05-section-head' }, h('h3', null, '测试目标与缺口来源'), h('span', { className: 'b05-subtle' }, `${value(summary?.linked_cases)} 条关联用例`)),
-              gaps.length ? gaps.map(gap => { const id = gap.coverage_id || gap.gap_id; const linked = testCases.filter(item => (Array.isArray(item.coverage_refs) ? item.coverage_refs : [item.coverage_refs]).some(ref => (typeof ref === 'string' ? ref : ref?.coverage_id) === id)); const matched = (match?.matched_preview ?? []).some(row => row.coverage_id === id); return h('div', { key: id, className: 'b05-gap-row' },
-                h('div', null, h('strong', null, id), h('small', null, matched ? '已匹配' : gap.file_path ? '源码已定位' : '匹配待核实')),
+              gaps.length ? gaps.map((gap, index) => {
+                const id = gap.coverage_id || gap.gap_id
+                const keys = Array.isArray(gap.linked_test_case_ids) ? new Set(gap.linked_test_case_ids) : null
+                const linked = testCases.filter(item => keys ? keys.has(item.projection_id || item.test_case_id)
+                  : !gap.coverage_id_ambiguous && (Array.isArray(item.coverage_refs) ? item.coverage_refs : [item.coverage_refs])
+                    .some(ref => (typeof ref === 'string' ? ref : ref?.coverage_id) === id))
+                const matched = (match?.matched_preview ?? []).some(row => row.coverage_id === id)
+                return h('div', { key: id + '-' + index, className: 'b05-gap-row' },
+                h('div', null, h('strong', null, id), h('small', null, gap.coverage_id_ambiguous ? '同号缺口 · 待核对' : matched ? '已匹配' : gap.file_path ? '源码已定位' : '匹配待核实')),
                 h('div', null, h('strong', null, gap.title || gap.description || gap.kind || '覆盖缺口'), h('small', null, gap.file_path ? `${gap.file_path}${gap.line ? ` · L${gap.line}` : ''}` : text(gap.location, '源码位置未记录'))),
                 h('div', null, linked.length ? caseLinks(linked.map(item => item.test_case_id).filter(hasText)) : h('span', { className: 'b05-subtle' }, '暂无关联用例')),
                 h('span', { className: 'b05-subtle' }, linked.length ? linked.every(item => item.readiness === 'ready') ? '具备条件' : '待核对执行条件' : '待关联')) }) : h('p', { className: 'b05-subtle' }, summary?.valid_gaps == null ? '有效缺口输入不可读取，不能推定为零。' : '当前无有效缺口记录。'),

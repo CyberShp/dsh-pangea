@@ -18,43 +18,43 @@ const fits = (r, scope) => (!r.deployment || r.deployment === scope.deployment) 
   (!r.model || r.model.toLowerCase() === scope.array_model.toLowerCase()) &&
   (!r.version || r.version === scope.firmware_version)
 const sameTopic = (doc, domain) => doc.topic.toLowerCase() === domain.toLowerCase()
+const restricted = doc => doc.operation_access || doc.quality?.migration?.access || doc.operation?.format === 'pangea.precise/4'
 
 function checkScope(doc, domain, scope) {
   if (!doc || typeof doc.topic !== 'string' || (!sameTopic(doc, domain) && !sharedGuide(doc)) ||
       !/^[a-f0-9]{64}$/.test(doc.digest) || !Number.isSafeInteger(doc.revision) || doc.revision < 1 || !fits(doc, scope)) {
     throw new Error('团队知识与当前目标或版本不匹配')
   }
-  if (doc.operation_access || doc.quality?.migration?.access || doc.operation?.format === 'pangea.precise/4') {
+  if (restricted(doc)) {
     throw new Error('该团队知识仅支持隔离复演或专用宿主，禁止用于普通核验')
   }
 }
 
 const normalize = text => String(text).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
 // An expected result, exception, or prohibition is not a requested operation.
-// Keep those mentions out of both positive matches and the single-page fallback.
 function targetText(target) {
-  const parts = [], excluded = []
-  const add = (value, ignore = false) => {
-    if (Array.isArray(value)) return value.forEach(item => add(item, ignore))
+  const parts = []
+  const add = value => {
+    if (Array.isArray(value)) return value.forEach(add)
     if (value && typeof value === 'object') {
       for (const [key, item] of Object.entries(value)) {
-        add(item, ignore || /^(expected|expected_results?|constraints?|预期)/i.test(key))
+        if (!/^(expected|expected_results?|constraints?|预期)/i.test(key)) add(item)
       }
     } else if (typeof value === 'string') {
       for (const clause of value.split(/[，,。；;！？\n]/u)) {
         const negative = /禁止|严禁|不得|不能|不可|不要|无需|不应|不允许|不需要|避免|切勿|参数组合预期|\b(?:no|never|not|without)\b/i.test(clause)
-        if (clause.trim()) (ignore || negative ? excluded : parts).push(normalize(clause))
+        if (clause.trim() && !negative) parts.push(normalize(clause))
       }
     }
   }
   add([target.title, target.verification_goal, target.entry, target.preconditions, target.steps, target.variants, target.cleanup])
-  add([target.expected_results, target.constraints], true)
-  return {parts, excluded}
+  return parts
 }
 
 // A title must describe an actual task step. Do not treat a bare domain name,
 // a generic verb, or text found only in a guide body as an instruction.
-function matchTitle(row, domain, parts) {
+function operationTitle(row, domain) {
+  if (!row.title) return ''
   let title = normalize(row.title)
   const prefix = normalize(row.topic)
   if (sameTopic(row, domain) && title.startsWith(prefix) && title.length > prefix.length) {
@@ -62,6 +62,11 @@ function matchTitle(row, domain, parts) {
     // Retain the object for short or generic suffixes such as “端口基线”.
     if (action.length > 2) title = action
   }
+  return title
+}
+
+function matchTitle(row, domain, parts) {
+  const title = operationTitle(row, domain)
   if (title.length < 2 || title === normalize(domain) || /^(查询|检查|核对|配置|清理|恢复|执行|验证|指南|操作)$/.test(title)) return -1
   const position = parts.findIndex(p => p.includes(title))
   if (position >= 0 || !sameTopic(row, domain)) return position
@@ -99,29 +104,21 @@ function routeGuides(rows, revoked, targets, domain, scope, selections) {
   // Resolve versions and scope per distinct action, not across unrelated
   // actions. Conflicting editions must be disambiguated by the user.
   const groups = new Map()
-  const local = []
   for (const r of candidates) {
-    if (sameTopic(r, domain)) local.push(r)
-    if (r.operation_access || Boolean(r.operation_digest) !== Boolean(r.quality_digest)) continue
-    const key = JSON.stringify([r.topic.toLowerCase(), normalize(r.title)])
+    if (restricted(r) || Boolean(r.operation_digest) !== Boolean(r.quality_digest)) continue
+    const key = JSON.stringify([r.topic.toLowerCase(), operationTitle(r, domain)])
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(r)
   }
   return targets.map(target => {
-    const {parts, excluded} = targetText(target)
+    const parts = targetText(target)
     const hits = []
     for (const group of groups.values()) {
       const pos = matchTitle(group[0], domain, parts)
       if (pos >= 0) hits.push({ pos, row: best(group, retired) })
     }
-    const result = hits.sort((a,b) => a.pos - b.pos).map(hit => hit.row)
-    // A shared operation can fully describe the task. Do not add an
-    // unrelated domain article just because it is the only one available.
-    if (!result.length) {
-      const primary = best(local.filter(row => matchTitle(row, domain, excluded) < 0), retired)
-      if (primary) result.unshift(primary)
-    }
-    return result
+    // Domain and scope determine eligibility, never the requested action.
+    return hits.sort((a,b) => a.pos - b.pos).map(hit => hit.row)
   })
 }
 
@@ -155,7 +152,13 @@ export async function bindTeamGuide(provider, { dataRoot, targets, environment, 
     for (const selection of requested || [{}]) {
       const selected = await hub.bind(domain, selection.articleId ? {...scope, articleId:selection.articleId} : scope)
       if (!selected) return
+      if (!requested) {
+        routes = routeGuides([selected], [], targets, domain, scope)
+        if (!routes.some(route => route.length)) return
+      }
       checkScope(selected, domain, scope)
+      if (selection.articleId && selection.articleId !== selected.articleId) throw new Error('指定团队知识与返回条目不匹配')
+      if (selection.digest && selected.digest !== selection.digest) throw new Error('团队指南版本已变化，请重新选择。')
       const current = await hub.content(selected.digest, true)
       checkScope(current, domain, scope)
       if (selected.digest !== current.digest || selected.articleId !== current.articleId || selected.revision !== current.revision) {
@@ -163,7 +166,7 @@ export async function bindTeamGuide(provider, { dataRoot, targets, environment, 
       }
       docs.push(current)
     }
-    routes = targets.map(() => docs)
+    routes ??= targets.map(() => docs)
   }
   if (!docs.length) return
   const pages = docs.map(doc => {

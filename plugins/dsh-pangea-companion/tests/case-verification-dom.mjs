@@ -564,6 +564,14 @@ try {
   await render()
   assert.match(container.textContent, /变体 2 · two · 第 1 步/)
 
+  for (const [status, expected] of [['unknown', '未确认'], ['changed', '网络仍有变化'], ['unchanged', '已核实']]) {
+    current = { ...done, cleanup: { status: 'ok', network_check: { status } } }
+    history = []
+    await render()
+    const summary = panel().querySelector('.cv-results').textContent
+    assert.ok(summary.includes('业务结果满足预期'))
+    assert.ok(summary.includes('环境恢复' + expected), summary)
+  }
   current = { ...done, cleanup: { status: 'ok', post_check: { pid_changed: true } } }
   history = []
   await render()
@@ -613,14 +621,20 @@ try {
   await render({ cases: [first], selectionCount: 3 })
   primary('核验所选 1 条')
 
-  current = done
+  current = { ...done, cleanup: { status: 'ok', network_check: { status: 'unknown' } } }
   await act(async () => root.render(h(Workspace, { cwd: scope.cwd, dataRoot: scope.data_root })))
   assert.match(container.textContent, /用例核验/)
   assert.match(container.textContent, /结果已保存/)
+  await select('核验任务状态筛选', 'issues')
+  assert.match(container.textContent, /网络复查未采全/)
+  await select('核验任务状态筛选', 'recovery')
   await click('第一次核验')
   assert.ok(button('用例结果'))
   assert.equal(button('确认归档'), undefined)
   assert.match(container.textContent, /业务 · 满足预期/)
+  assert.match(container.textContent, /环境恢复：待核实/)
+  await click('查看恢复依据')
+  assert.match(container.querySelector('[data-testid="network-recovery"]').textContent, /信息不全/)
   await act(async () => root.render(h(Workspace, { cwd: scope.cwd, dataRoot: scope.data_root,
     draft: { requestId: 1, mode: 'configure_environment' } })))
   assert.ok(container.querySelector('[aria-label="设备名称"]'))

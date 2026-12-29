@@ -9,6 +9,7 @@ import { buildOfflineReport, reportContentHash } from '../src/offline-report.js'
 import { buildTestCaseCsvBundle, buildTestCaseXlsx } from '../src/export.js'
 import { exportRouteHandler } from '../src/index.js'
 import { CaseReviewStore } from '../src/case-review-store.js'
+import { writeArchitectureRun } from './architecture-source-first-fixture.mjs'
 
 const authored = JSON.parse(await readFile(new URL('./fixtures/native-flow.json', import.meta.url), 'utf8'))
 const entries = bytes => {
@@ -159,6 +160,53 @@ test('report bundle refuses to read report files outside the exact Run boundary 
   assert.equal(files.get('report.md'), '')
   assert.match(files.get('diagnostics.json'), /路径越出当前 Run/)
   assert.doesNotMatch(files.get('report.html'), /secret-content/)
+})
+
+test('offline ZIP distinguishes missing and corrupt accepted results from a genuine empty run, then recovers', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'report-accepted-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const { task, run, resultPath, actionId } = await writeArchitectureRun(root)
+  const original = await readFile(resultPath, 'utf8')
+  await writeFile(path.join(run, 'report-complete.json'), JSON.stringify({ run_id: task.run_id, accepted_revisions: { [actionId]: 3 } }))
+  const bundle = async () => {
+    let status, output
+    await exportRouteHandler({ method: 'GET', url: '/export?run_id=' + task.run_id + '&format=report-bundle&portable_paths=1',
+      headers: { 'sec-fetch-site': 'same-origin' } }, {
+      writeHead(code) { status = code }, end(value) { output = value },
+    }, { resolveRoot: async () => root })
+    assert.equal(status, 200)
+    return entries(output)
+  }
+  const baseline = await bundle()
+  assert.match(baseline.get('report.html'), /用例：2 · 流程：2/)
+  await rm(resultPath)
+  for (const reason of ['结果文件缺失', '结果文件损坏']) {
+    if (reason.includes('损坏')) await writeFile(resultPath, '{broken')
+    const files = await bundle()
+    assert.match(files.get('report.html'), /用例：未读取 · 流程：未读取/)
+    assert.equal(JSON.parse(files.get('manifest.json')).delivery_integrity.status, 'unavailable')
+    for (const name of ['report.html', 'report.md', 'diagnostics.json']) {
+      assert.ok(files.get(name).includes(actionId) && files.get(name).includes(reason), name)
+    }
+  }
+  await writeFile(resultPath, JSON.stringify({ ...JSON.parse(original), records: [] }))
+  assert.match((await bundle()).get('report.html'), /用例：0 · 流程：0/)
+  await writeFile(resultPath, original)
+  const recovered = await bundle()
+  assert.match(recovered.get('report.html'), /用例：2 · 流程：2/)
+  assert.equal(JSON.parse(recovered.get('manifest.json')).delivery_integrity.status, 'complete')
+  assert.doesNotMatch(recovered.get('report.html'), /部分结果未读取/)
+})
+
+test('partial exports retain readable flow diagrams beside the collection warning', () => {
+  const report = buildOfflineReport({ run_id: 'partial', counts: { test_cases: 1, business_flows: 1 },
+    details: { business_flows: [flow('a', 'one')] },
+    reader_health: { collection_status: { test_cases: 'unavailable', business_flows: 'unavailable' } },
+    delivery_integrity: { status: 'unavailable', missing_actions: [{ action_id: 'run:analysis:b', unit_id: 'b', reason: '结果文件缺失' }] } })
+  assert.match(report.html, /单元 b（run:analysis:b）：结果文件缺失/)
+  assert.match(report.html, /用例：未读取 · 流程：未读取/)
+  assert.equal(report.manifest.records.length, 1)
+  assert.match(report.html, /<img\b/)
 })
 
 test('report export detects a changing publication instead of mixing versions', async () => {

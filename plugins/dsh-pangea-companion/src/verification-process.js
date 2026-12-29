@@ -1,5 +1,6 @@
 import { Elapsed, executionScene, motionCss, operationKey } from './verification-motion.js'
 import { activitySnapshot, currentRollback } from './verification-activity.js'
+import { recoveryProblem } from './verification-evidence.js'
 
 // Only server observations move the cursor. Finish, failure and cleanup are
 // independent facts: a successful cleanup cannot erase an earlier failure.
@@ -8,13 +9,6 @@ const stopped = ['cancelled', 'interrupted']
 const join = (...parts) => parts.filter(Boolean).join(' · ')
 const statesBefore = (labels, cursor) => labels.map((_, index) => index < cursor ? 'done' : 'idle')
 
-function recoveryIssue(task) {
-  const post = task.cleanup?.post_check
-  if (post?.process_alive === false) return '目标进程未恢复'
-  if (post?.pid_changed) return '目标进程已重启'
-  return task.cleanup?.status === 'failed' ? '环境清理失败' : ''
-}
-
 export function unmetCases(task) {
   if (task.mode !== 'case') return 0
   return task.not_met_count ?? task.case_results?.filter(row => row?.business_outcome === 'not_met').length ?? 0
@@ -22,7 +16,7 @@ export function unmetCases(task) {
 
 export function liveIssue(task) {
   return Boolean(['blocked', 'failed', 'interrupted', 'unreadable'].includes(task.status) ||
-    (task.failure_stage && task.status !== 'cancelled' && !task.cancelling) || recoveryIssue(task) || unmetCases(task))
+    (task.failure_stage && task.status !== 'cancelled' && !task.cancelling) || recoveryProblem(task.cleanup) || unmetCases(task))
 }
 
 export function liveProcess(task) {
@@ -33,7 +27,7 @@ export function liveProcess(task) {
   const completed = status === 'completed' || status === 'confirmed'
   const awaitingArchive = completed && !ordinary && status !== 'confirmed'
   const aborted = task.cancelling || stopped.includes(status)
-  const recovery = recoveryIssue(task)
+  const recovery = recoveryProblem(task.cleanup)
   const count = unmetCases(task)
   const phase = task.execution_stage || (progress?.stage === 'learning' ? 'preparing' : progress?.stage)
   const running = active ? liveStages.indexOf(status === 'preflight' ? status : phase) : -1
@@ -49,7 +43,7 @@ export function liveProcess(task) {
   if (task.cleanup?.status === 'ok') states[3] = 'done'
   if (count) states[2] = 'issue'
   if (failed >= 0) states[failed] = aborted ? 'stopped' : 'failed'
-  if (recovery) states[3] = 'failed'
+  if (recovery) states[3] = recovery === '网络复查未采全' ? 'unknown' : 'failed'
   if (running >= 0) states[running] = 'running'
   const { step_index: index, step_count: total } = progress || {}
   const step = ordinary && Number.isSafeInteger(index) && index > 0 && Number.isSafeInteger(total) && total >= index
@@ -68,7 +62,7 @@ export function liveProcess(task) {
   } else if (problem >= 0 || liveIssue(task)) {
     if (problem >= 0) {
       const suffix = status === 'cancelled' ? '已停止' : aborted ? '中断' : status === 'blocked' ? '受阻'
-        : recovery && problem === 3 ? '异常' : states[problem] === 'issue' ? '未达预期' : '失败'
+        : states[problem] === 'unknown' ? '待核实' : recovery && problem === 3 ? '异常' : states[problem] === 'issue' ? '未达预期' : '失败'
       title = labels[problem] + suffix
     }
     const context = cause || task.outcome_summary || task.summary || progress?.message

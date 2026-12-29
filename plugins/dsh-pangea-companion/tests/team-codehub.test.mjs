@@ -206,7 +206,8 @@ test('periodic sync applies only edited files, repairs an evicted body, and expo
   const guide=before.releases.find(r=>r.topic==='NOF')
   await rm(join(hub.home,'objects',guide.digest+'.json'))
   assert.equal((await hub.content(guide.digest)).body,'观察连接')
-  const task=await bindTeamGuide(()=>hub,{dataRoot:root,targets:[{domain:'NOF'}],environment:{}})
+  assert.equal(await bindTeamGuide(()=>hub,{dataRoot:root,targets:[{domain:'NOF'}],environment:{}}),undefined)
+  const task=await bindTeamGuide(()=>hub,{dataRoot:root,targets:[{domain:'NOF',title:guide.title}],environment:{}})
   assert.equal(task.bindings[0].git_commit,first)
   assert.equal(task.bindings[0].git_source_commit,tip)
   const rows=(await hub.overview(false)).releases

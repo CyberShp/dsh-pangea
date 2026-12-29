@@ -260,3 +260,33 @@ test('host times the real disposal promise even on errors and never drops the fi
   assert.ok(o.worker_end <= o.cleanup_start && o.cleanup_start <= o.cleanup_end && o.cleanup_end <= o.finished)
   assert.doesNotMatch(JSON.stringify(done), /private cleanup details/)
 })
+
+test('XLSX execution keeps variant pairs and never treats imported coverage as measured or optional', async t => {
+  const { buildTestCaseXlsx } = await import('../src/export.js')
+  const dataRoot = await project(t)
+  const seen = []
+  const service = new LiveVerificationService({
+    environments: { get: async () => ({ id: 'lab', host: { ip: '192.0.2.20' } }) },
+    ssh: { exec: async () => ({ success: true, exit_code: 0, stdout: probe }) },
+    runWorker: async ({ inputPath }) => {
+      const { targets } = JSON.parse(await readFile(inputPath))
+      seen.push(targets)
+      return { items: targets.map(({ target_key }) => ({ target_key, business_outcome: 'not_run', notes: '仅核对导入参数' })) }
+    },
+  })
+  t.after(() => service.dispose())
+  for (const count of [0, 1, 2, 3]) {
+    const variants = Array.from({ length: count }, (_, i) => ({ variant_id: 'V' + i, input: '参数' + i, expected: '预期' + i }))
+    const item = { ...sample, test_case_id: sample.target_key, variants, coverage_refs: count ? ['U1/R1'] : [] }
+    const workbook = buildTestCaseXlsx({ details: { test_cases: [item] } })
+    const started = await service.startCases({ source: { kind: 'import', id: 'W' + count }, workbook },
+      { dataRoot, cwd: dataRoot, environment_id: 'lab' })
+    await Promise.all([...service.active.values()].map(item => item.done))
+    const { task } = await service.get(dataRoot, started.id)
+    assert.equal(task.status, 'completed', task.error)
+    assert.equal(seen.at(-1).length, count || 1)
+    assert.deepEqual(seen.at(-1).flatMap(t => t.variants || []), variants)
+    assert.equal(task.case_results.length, count || 1)
+    for (const result of task.case_results) assert.equal(result.coverage.outcome, count ? 'unverified' : 'not_required')
+  }
+})

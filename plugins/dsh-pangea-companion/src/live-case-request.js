@@ -47,8 +47,8 @@ export function isTypedObservation(target) {
   } catch { return false }
 }
 
-function externalCase(row, key) {
-  if (Object.keys(row).some(k => !externalFields.has(k))) {
+function externalCase(row, key, workbook) {
+  if (Object.keys(row).some(k => !externalFields.has(k) && !(workbook && k === 'coverage_refs'))) {
     throw invalid('外部用例含未识别的字段，请先转换为核验用例格式')
   }
   if (/[\x00-\x1F\x7F]/.test(row.target_key) || key.length > 256) throw invalid('外部用例标识无效')
@@ -65,16 +65,23 @@ function externalCase(row, key) {
     }
   }
   if (row.steps.some(text) && !row.expected_results?.length) throw invalid('外部用例缺少明确的预期结果')
-  if (row.variants != null && !(Array.isArray(row.variants) && Array.from(row.variants).every(text))) {
-    throw invalid('外部用例变体必须是文本列表')
+  const pair = value => workbook && value && typeof value === 'object' &&
+    Object.keys(value).every(k => ['input', 'expected', 'variant_id'].includes(k)) &&
+    (value.variant_id === undefined || text(value.variant_id)) && text(value.input) && text(value.expected)
+  if (row.variants != null && !(Array.isArray(row.variants) && Array.from(row.variants).every(v => text(v) || pair(v)))) {
+    throw invalid('外部用例变体须为文本列表或工作簿中的完整输入和预期')
+  }
+  if (row.coverage_refs != null && !(Array.isArray(row.coverage_refs) && Array.from(row.coverage_refs).every(text))) {
+    throw invalid('外部覆盖点必须是编号列表')
   }
   const target = { ...row, target_key: key, case_key: key, kind: 'case' }
+  if (row.coverage_refs?.length) target.coverage_unlinked = true
   return { ...target, case_hash: digest(target) }
 }
 
 // Analysis targets must already have been resolved from a checked Run by the
 // host. The other sources are snapshots and do not borrow any Run or its files.
-export function caseExecutionRequest({ source, cases } = {}, settings = {}) {
+export function caseExecutionRequest({ source, cases } = {}, settings = {}, workbook = false) {
   const { kind, id } = source || {}
   const analysis = kind === 'analysis'
   if (!['analysis', 'import', 'paste', 'api'].includes(kind) || !text(id) || id.length > 200 ||
@@ -96,7 +103,7 @@ export function caseExecutionRequest({ source, cases } = {}, settings = {}) {
       throw invalid(`「${row.title}」需要打桩，请使用对应构建复测`, 409)
     }
     if (!Array.isArray(row.steps) || !row.steps.length) throw invalid(`「${row.title}」缺少原始用例步骤`, 409)
-    if (!analysis) return externalCase(row, key)
+    if (!analysis) return externalCase(row, key, kind === 'import' && workbook)
     if (row.source_run_id !== id || !row.case_hash || row.kind !== 'case') throw invalid('分析用例来源不匹配', 409)
     return row
   })

@@ -1,4 +1,5 @@
-import { sameBuildPackage, registeredPackage } from './live-build-package.js'
+import { missingBuildHeader } from './fault-injection-summary.js'
+import { sameRegisteredPackage, registeredPackage } from './live-build-package.js'
 import { currentDelivery } from './build-automation.js'
 import { isRepositoryId } from './repositories/identity.js'
 import { checkResults, matchCounter } from './request-evidence.js'
@@ -586,13 +587,37 @@ function stringIds(values) {
 
 export function extractAnalysisContext(run, selectedCases = []) {
   const details = run?.details ?? {}
-  const riskIds = new Set(), coverageIds = new Set(), flowIds = new Set(), caseIds = new Set()
+  // The workbench resolves links before handing cases to the worker. Bare
+  // historical aliases are only meaningful inside their declaring unit.
+  const riskIds = new Set(), coverageIds = new Set()
+  const linkedFlows = new Set(), selectedIds = new Set(), localFlows = new Set(), localCases = new Set()
+  const scoped = (unit, id) => JSON.stringify([unit ?? null, id])
+  const references = value => Array.isArray(value) ? value : value == null ? [] : [value]
   for (const item of selectedCases) {
     const body = item?.source_record?.body ?? {}
-    for (const id of [item?.case_key, item?.case_id, item?.test_case_id, body?.case_id]) if (typeof id === 'string' && id) caseIds.add(id)
+    const unit = item?.unit_id ?? body?.unit_id
+    for (const id of [item?.projection_id, item?.test_case_id, item?.case_key]) {
+      if (typeof id === 'string' && id) selectedIds.add(id)
+    }
+    for (const id of [item?.case_key, item?.case_id, item?.test_case_id, item?.display_id, item?.source_record?.record_id, body?.case_id]) {
+      if (typeof id === 'string' && id) localCases.add(scoped(unit, id))
+    }
     for (const id of [...stringIds(item?.linked_risk_ids), ...stringIds(item?.risk_refs), ...stringIds(body?.risk_refs), ...stringIds(body?.linked_risk_ids)]) riskIds.add(id)
     for (const id of [...stringIds(item?.coverage_refs), ...stringIds(item?.linked_gap_ids), ...stringIds(body?.coverage_refs), ...stringIds(body?.linked_gap_ids)]) coverageIds.add(id)
-    for (const id of [...stringIds(item?.flow_refs), ...stringIds(body?.flow_refs)]) flowIds.add(id)
+    if (Array.isArray(item?.linked_flow_ids)) {
+      for (const id of item.linked_flow_ids) {
+        if (typeof id !== 'string' || !id) continue
+        if (id.includes('/')) linkedFlows.add(id)
+        else localFlows.add(scoped(unit, id))
+      }
+    } else {
+      for (const ref of [...references(item?.flow_refs), ...references(body?.flow_refs)]) {
+        const id = typeof ref === 'string' ? ref : ref?.flow_id ?? ref?.record_id ?? ref?.id
+        if (typeof id !== 'string' || !id) continue
+        localFlows.add(scoped(ref?.unit_id ?? unit, id))
+        if (id.includes('/')) linkedFlows.add(id)
+      }
+    }
   }
   const risks = (Array.isArray(details.risks) ? details.risks : [])
     .filter(r => r?.risk_id && riskIds.has(r.risk_id))
@@ -623,8 +648,18 @@ export function extractAnalysisContext(run, selectedCases = []) {
       ...(Array.isArray(g.source_evidence) && g.source_evidence.length ? { source_evidence: g.source_evidence } : {}),
     }))
   const flows = (Array.isArray(details.business_flows) ? details.business_flows : [])
-    .filter(f => (f?.flow_id && flowIds.has(f.flow_id))
-      || (Array.isArray(f?.paths) && f.paths.some(p => Array.isArray(p?.case_ids) && p.case_ids.some(cid => caseIds.has(cid)))))
+    .filter(f => {
+      if (!f) return false
+      if (linkedFlows.has(f.projection_id ?? f.flow_id)) return true
+      if ([f.flow_id, f.logical_flow_id, f.display_id, f.source_record?.record_id].some(id => localFlows.has(scoped(f.unit_id, id)))) return true
+      return Array.isArray(f.paths) && f.paths.some(path => {
+        const ids = Array.isArray(path?.linked_test_case_ids) ? path.linked_test_case_ids : references(path?.case_ids)
+        return ids.some(ref => {
+          const id = typeof ref === 'string' ? ref : ref?.case_id ?? ref?.record_id
+          return typeof id === 'string' && (localCases.has(scoped(ref?.unit_id ?? f.unit_id, id)) || (id.includes('/') && selectedIds.has(id)))
+        })
+      })
+    })
     .slice(0, 8)
     .map(f => ({
       flow_id: f.flow_id ?? '',
@@ -1503,7 +1538,7 @@ function buildSummaryForTask(build) {
 
 function taskSummary(task, { latestBuild = null, latestPushedBuild = null, overview = false } = {}) {
   if (task.status === 'unreadable') return task
-  const latest = task.point_state?.revised && !task.point_state.active_point_ids.length
+  const latest = task.build_unavailable || (task.point_state?.revised && !task.point_state.active_point_ids.length)
     ? new Map() : latestBuildVerifications(task, latestPushedBuild?.build_id)
   const verified = [...latest.values()].filter(isVerifiedExecution)
   const repoIds = (task.repositories || []).length
@@ -1513,6 +1548,7 @@ function taskSummary(task, { latestBuild = null, latestPushedBuild = null, overv
     id: task.id, run_id: task.run_id, name: task.name || task.cases?.[0]?.title || '', status: task.status, ...taskFailure(task),
     created_at: task.created_at, updated_at: task.updated_at,
     ...(task.point_state && { point_state: task.point_state }),
+    ...(task.build_unavailable && { build_unavailable: true, unavailable_build_id: task.unavailable_build_id }),
     case_count: task.point_state?.revised ? task.point_state.eligible_case_keys.length : task.case_keys?.length ?? 0,
     point_count: task.point_state?.revised ? task.point_state.active_point_ids.length : task.result?.points?.length ?? 0,
     repo_ids: repoIds,
@@ -1600,7 +1636,7 @@ export class FaultInjectionService {
   async save(directory, record) {
     record.updated_at = new Date().toISOString()
     // Derived projections must not become stale snapshots when a detail record is saved.
-    const { latest_attempt, latest_rollback, point_state, failure_reason, ...persisted } = record
+    const { latest_attempt, latest_rollback, point_state, failure_reason, build_unavailable, unavailable_build_id, ...persisted } = record
     if (Array.isArray(record.activity)) persisted.activity = record.activity.map(safeActivityEvent).filter(Boolean)
     await writeTaskStoreFile(path.join(directory, 'task.json'), JSON.stringify(persisted, null, 2) + '\n')
   }
@@ -1611,6 +1647,12 @@ export class FaultInjectionService {
       repositories: (build.repositories || []).map(({ checkout, remote_url, ...repo }) => repo),
     }
     await writeTaskStoreFile(path.join(directory, 'build.json'), JSON.stringify(persisted, null, 2) + '\n')
+    // Discovery hint only. Never recover an execution or a verdict from this file.
+    if (build.status === 'pushed' && Array.isArray(build.items)) {
+      const membership = { id: build.id, created_at: build.created_at,
+        items: build.items.map(item => ({ run_id: item?.run_id, task_id: item?.task_id })) }
+      await writeTaskStoreFile(path.join(directory, 'membership.json'), JSON.stringify(membership)).catch(() => {})
+    }
   }
   async resolveSavedResultFile(directory) {
     const genDir = path.join(directory, 'generation')
@@ -1678,8 +1720,10 @@ export class FaultInjectionService {
           }
         }, { active: () => this.active.has(this.buildKey(dataRoot, name)) })
       } catch (error) {
-        if (error.code === 'ENOENT') return null
-        return { id: name, status: 'unreadable', error: overview ? '出包记录不可读' : `出包记录不可读：${error.message}` }
+        const hint = await missingBuildHeader(base, name).catch(() => null)
+        if (!hint && error.code === 'ENOENT') return null
+        return { id: name, status: 'unreadable', ...(hint && { items: hint.items, created_at: hint.created_at }),
+          error: overview ? '出包记录不可读' : `出包记录不可读：${error.message}` }
       }
     })
     return builds.filter(Boolean).sort(newestFirst)
@@ -1692,7 +1736,17 @@ export class FaultInjectionService {
   #indexBuilds(builds, overview = false) {
     const latestAny = new Map(), latestPushed = new Map(), pushedBuilds = new Map()
     const latestAttempt = new Map(), latestRollback = new Map(), versions = new Map()
+    const unavailable = new Map()
+    let unknownSource = false
     for (const build of builds) {
+      if (build.status === 'unreadable') {
+        if (!build.items?.length) unknownSource = true
+        for (const item of build.items || []) {
+          const key = `${item.run_id}\0${item.task_id}`
+          if (!latestPushed.has(key) && !unavailable.has(key)) unavailable.set(key, build.id)
+        }
+        continue
+      }
       const summary = buildSummaryForTask(build)
       if (!summary) continue
       const { error, pipeline_url, ...identity } = summary
@@ -1710,14 +1764,14 @@ export class FaultInjectionService {
         if (!latestAny.has(taskKey)) latestAny.set(taskKey, summary)
         if (newerAttempt(attempt, latestAttempt.get(taskKey))) latestAttempt.set(taskKey, attempt)
         if (build.status === 'pushed') {
-          if (!latestPushed.has(taskKey)) latestPushed.set(taskKey, summary)
+          if (!latestPushed.has(taskKey) && !unavailable.has(taskKey)) latestPushed.set(taskKey, summary)
           const list = pushedBuilds.get(taskKey) || []
           list.push(summary)
           pushedBuilds.set(taskKey, list)
         }
       }
     }
-    return { builds, latestAny, latestPushed, pushedBuilds, latestAttempt, latestRollback, versions }
+    return { builds, latestAny, latestPushed, pushedBuilds, latestAttempt, latestRollback, versions, unavailable, unknownSource }
   }
   async collectRecordedInjectionCommits(dataRoot, repoId, { includeRestore = false, limit = 64 } = {}) {
     const root = await realpath(dataRoot)
@@ -1820,8 +1874,13 @@ export class FaultInjectionService {
     const taskKey = `${runId}\0${taskId}`
     const latestPushed = index.latestPushed.get(taskKey) || null
     const latestAny = index.latestAny.get(taskKey) || null
+    const unavailable = index.unavailable?.get(taskKey)
+    if (unavailable || index.unknownSource) {
+      record.build_unavailable = true
+      record.unavailable_build_id = unavailable || ''
+    }
     record.latest_pushed_build = latestPushed
-    record.latest_build = latestPushed || latestAny
+    record.latest_build = unavailable ? null : latestPushed || latestAny
     record.latest_attempt = index.latestAttempt?.get(taskKey) || null
     if (index.latestRollback?.has(taskKey)) record.latest_rollback = index.latestRollback.get(taskKey)
     record.pushed_builds = index.pushedBuilds?.get(taskKey) || []
@@ -1877,7 +1936,8 @@ export class FaultInjectionService {
       try {
         const taskKey = `${runId}\0${taskId}`
         const latestPushedBuild = index.latestPushed.get(taskKey) || null
-        const latestBuild = latestPushedBuild || index.latestAny.get(taskKey) || null
+        const unavailable = index.unavailable?.get(taskKey)
+        const latestBuild = unavailable ? null : latestPushedBuild || index.latestAny.get(taskKey) || null
         if (!overview) {
           const task = await this.read(dataRoot, runId, taskId, { buildIndex: index })
           return taskSummary(task, { latestBuild, latestPushedBuild })
@@ -1888,13 +1948,17 @@ export class FaultInjectionService {
         const row = await this.summaries.read(path.join(directory, 'task.json'), async () => {
           const task = await this.#readTaskRecord(dataRoot, runId, taskId, directory, { overview })
           if (typeof task.status !== 'string' || !task.status || task.status === 'unreadable') throw serviceError('记录不可读')
+          if (unavailable || index.unknownSource) {
+            task.build_unavailable = true
+            task.unavailable_build_id = unavailable || ''
+          }
           task.point_state = pointState(task, index.versions.get(taskKey), false)
           const summary = taskSummary(task, { latestPushedBuild, overview })
           if (typeof summary.name !== 'string' || summary.repo_ids.some(id => id != null && typeof id !== 'string')) {
             throw serviceError('记录不可读')
           }
           return { ...summary, generation_complete: task.generation_complete }
-        }, { revision: index.versions.get(taskKey)?.build_id || latestPushedBuild?.build_id, active: () => this.active.has(this.key(dataRoot, runId, taskId)) })
+        }, { revision: JSON.stringify([index.versions.get(taskKey)?.build_id, latestPushedBuild?.build_id, unavailable, index.unknownSource]), active: () => this.active.has(this.key(dataRoot, runId, taskId)) })
         // Legacy files may have landed independently of task.json. Recheck
         // presence on refresh, without hashing the full result on the list page.
         const { generation_complete, ...summary } = row
@@ -3341,6 +3405,8 @@ export class FaultInjectionService {
         if (!selectedBuild) {
           throw serviceError(`指定的构建 ${requestedBuildId} 不存在或未包含本打桩任务的已推送记录`)
         }
+      } else if (!sourceVerifyId && record.build_unavailable) {
+        throw serviceError('当前构建记录不完整，请明确选择已推送的历史构建。', 409)
       } else if (!sourceVerifyId && pushedBuilds.length > 0) {
         selectedBuild = pushedBuilds[0]
       }
@@ -3357,18 +3423,23 @@ export class FaultInjectionService {
           || null)
         : null
       const prevBuild = sameBuild ? record.build : recordedForBuild
-      if (bound && verifiedPackage?.request_id &&
-          !sameBuildPackage(verifiedPackage, registeredPackage({ build: prevBuild }, buildId))) {
+      const registered = registeredPackage({ build: prevBuild }, buildId)
+      if (bound && (verifiedPackage || registered) && !sameRegisteredPackage(verifiedPackage, registered)) {
         throw serviceError('核验时关联的构建包与当前登记不一致，未覆盖当前包的结果。', 409)
       }
       const {
         url = prevBuild?.url || selectedBuild?.pipeline_url || '',
         package_id = prevBuild?.package_id || '',
-        package_sha256 = prevBuild?.package_sha256 || '',
+        package_sha256 = package_id === (prevBuild?.package_id || '') ? prevBuild?.package_sha256 || '' : '',
         notes = prevBuild?.notes || '',
       } = input.build || {}
       if (url && !/^https?:\/\//i.test(url)) throw serviceError('构建链接必须是 HTTP/HTTPS 地址')
+      // A manual replacement under one build ID must not inherit old results,
+      // including an A → B → A cycle when only the package label is available.
+      const changed = package_id !== (prevBuild?.package_id || '') || package_sha256 !== (prevBuild?.package_sha256 || '')
+      const revision = (prevBuild?.package_revision || 0) + Number(changed)
       const buildSnapshot = {
+        ...(revision && { package_revision: revision }),
         ...(buildId ? { build_id: buildId } : {}),
         url: String(url),
         package_id: String(package_id),
@@ -3381,6 +3452,11 @@ export class FaultInjectionService {
       }
       if (input.verification) {
         const value = input.verification
+        if (value.result !== 'not_run' && value.build &&
+            ['build_id', 'package_id', 'package_sha256', 'auto_request_id', 'package_revision'].some(field =>
+              (value.build[field] || '') !== (buildSnapshot[field] || ''))) {
+          throw serviceError('原验证记录属于其他构建包，请核对当前包后重新填写本次验证结果。', 409)
+        }
         if (record.point_state?.revised && (!sourceVerifyId || record.point_state.build_id === buildId)) {
           if (record.point_state.build_id !== buildId || !record.point_state.eligible_case_keys.includes(value.case_key))
             throw serviceError('本次桩点变更后，该构建或用例已失效，请使用有效桩点重新核验', 409)

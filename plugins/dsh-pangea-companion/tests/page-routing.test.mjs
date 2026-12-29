@@ -17,7 +17,7 @@ function deferred() {
 
 // Keep each mounted product page's real component state, refs and navigation
 // subscriptions separate. Network polling is driven explicitly by the fixture.
-async function harness({ onboarding = false, tasks = [], selectedId, onImport, createAvailable = true } = {}) {
+async function harness({ onboarding = false, tasks = [], selectedId, onImport, onBranches, createAvailable = true } = {}) {
   const banks = new Map(), pages = [], opened = [], requests = []
   let active, exported, cwd = '/workspace', draft = { requestId: 0, assetIds: [] }, selected = selectedId
   const taskListeners = new Set(), draftListeners = new Set()
@@ -60,7 +60,9 @@ async function harness({ onboarding = false, tasks = [], selectedId, onImport, c
     requests.push({ path, cwd: new URL(url, 'https://fixture').searchParams.get('cwd'), body })
     let result
     if (path.endsWith('/repositories') && body?.action === 'inspect-source') result = { status: 'ok', source: { kind: 'folder' } }
-    else if (path.endsWith('/repositories') && body?.action === 'remote-branches') result = { status: 'ok', branches: [{ name: 'release-test' }], default_branch: 'release-test' }
+    else if (path.endsWith('/repositories') && body?.action === 'remote-branches') {
+      result = await (onBranches?.(body) ?? { status: 'ok', branches: [{ name: 'release-test' }], default_branch: 'release-test' })
+    }
     else if (path.endsWith('/repositories') && options.method === 'POST') {
       result = await (onImport?.(body) ?? { status: 'ok', repository: { name: body.repository_name } })
       if (result.status === 'ok') repositories.push(result.repository.name)
@@ -238,6 +240,50 @@ test('delayed repository import cannot redirect a different workspace or a new a
   }
 })
 
+
+test('Git branch lookup A → B → A ignores late results and submits the selected current commit', async () => {
+  const a = 'https://example.test/a.git', b = 'https://example.test/b.git'
+  const listed = commit => ({ status: 'ok', default_branch: 'master',
+    branches: [{ name: 'master', commit: '0'.repeat(40) }, { name: 'release', commit }] })
+  for (const late of ['success', 'failure', 'timeout']) {
+    const calls = []
+    const h = await harness({ onboarding: true, onBranches({ git_url }) {
+      const request = Promise.withResolvers()
+      calls.push({ git_url, ...request })
+      return request.promise
+    } })
+    const field = label => h.render('home').find(node => node.props['aria-label'] === label)
+    const change = (label, value) => field(label).props.onChange({ target: { value } })
+    const button = label => h.render('home').find(node => node.type === 'button' && node.children.includes(label))
+    const lookup = url => {
+      change('Git 仓库地址', url)
+      assert.ok(field('分析分支').props.disabled)
+      assert.ok(button('完成初始化').props.disabled)
+      return h.click('home', '读取远端分支')
+    }
+    change('源码来源', 'git')
+    const oldA = lookup(a), oldB = lookup(b), current = lookup(a)
+    assert.deepEqual(calls.map(c => c.git_url), [a, b, a])
+    calls[1].resolve({ status: 'error', error: '过期的 B 错误' })
+    await oldB
+    assert.ok(button('正在读取分支…').props.disabled)
+    const commit = 'c'.repeat(40)
+    calls[2].resolve(listed(commit))
+    await current
+    change('分析分支', 'release')
+    if (late === 'timeout') calls[0].reject(new Error('A 读取超时'))
+    else calls[0].resolve(late === 'success' ? listed('a'.repeat(40)) : { status: 'error', error: '过期的 A 错误' })
+    await oldA
+    assert.equal(field('分析分支').props.value, 'release')
+    assert.equal(button('读取远端分支').props.disabled, false)
+    assert.ok(!h.render('home').some(node => node.props.role === 'alert'))
+    await h.click('home', '完成初始化')
+    const sent = h.requests.find(item => item.body?.git_url && !item.body.action)
+    assert.equal(sent.body.git_url, a)
+    assert.equal(sent.body.base_ref, 'release')
+    assert.equal(sent.body.expected_commit, commit)
+  }
+})
 
 test('Git import form sends URL and analysis reference from both entry screens', async () => {
   for (const firstUse of [true, false]) {

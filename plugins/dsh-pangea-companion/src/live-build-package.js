@@ -3,8 +3,13 @@
 export function registeredPackage(task, buildId) {
   if (!buildId) return null
   const receipt = task.build_metadata?.[buildId] || (task.build?.build_id === buildId ? task.build : null)
-  if (!receipt?.auto_request_id || !receipt.auto_job_id || !receipt.package_id || !receipt.package_sha256 ||
-      receipt.build_id !== buildId) return null
+  if (!receipt || (receipt.build_id && receipt.build_id !== buildId)) return null
+  if (!receipt.auto_request_id) {
+    if (receipt.auto_job_id || (!receipt.package_id && !receipt.package_sha256)) return null
+    return { manual: true, build_id: buildId, package_id: receipt.package_id || '',
+      package_sha256: receipt.package_sha256 || '', package_revision: receipt.package_revision || 0 }
+  }
+  if (!receipt.auto_job_id || !receipt.package_id || !receipt.package_sha256 || receipt.build_id !== buildId) return null
   return {
     build_id: buildId, request_id: receipt.auto_request_id,
     job_id: receipt.auto_job_id,
@@ -18,6 +23,17 @@ export function completeBuildPackage(row) {
   return fields.every(key => typeof row?.[key] === 'string' && row[key].length > 0)
 }
 
+// A manually labelled build may collect results. It is never a substitute
+// for the full provider identity required to manage files or check a burn.
+export function sameRegisteredPackage(left, right) {
+  if (left?.manual || right?.manual) {
+    return Boolean(left?.manual && right?.manual && left.build_id && left.build_id === right.build_id &&
+      (left.package_id || left.package_sha256) && left.package_id === right.package_id &&
+      left.package_sha256 === right.package_sha256 && left.package_revision === right.package_revision)
+  }
+  return sameBuildPackage(left, right)
+}
+
 export function sameBuildPackage(left, right) {
   return completeBuildPackage(left) && fields.every(key => left[key] === right?.[key])
 }
@@ -25,13 +41,14 @@ export function sameBuildPackage(left, right) {
 export function combinedPackage(receipts) {
   const first = receipts.find(row => row?.job_id) || receipts.find(Boolean)
   if (!first) return null
-  return receipts.every(row => sameBuildPackage(first, row)) ? first : { state: 'conflict' }
+  return receipts.every(row => sameRegisteredPackage(first, row)) ? first : { state: 'conflict' }
 }
 
 // Resolve the path only for the browser. The saved verification and worker
 // input carry the frozen identity, never a client-supplied path or a stale one.
 export async function localBuildPackage(resolve, dataRoot, source) {
   if (!source) return null
+  if (source.manual) return { ...source, state: 'manual' }
   if (source.state === 'conflict') return { state: 'conflict' }
   const { build_id, request_id, job_id, package_id, package_sha256 } = source
   const identity = { build_id, request_id, job_id, package_id, package_sha256 }

@@ -539,8 +539,10 @@ test('变体规则冻结在绑定中，v1 输入保持不变，错误任务的�
   const { revision } = await f.bind({ ...original, main_package })
   const first = (await f.send({ action:'pipeline-start', request_id:'', revision })).job
   assert.equal((await f.act(first)).registered, true)
-  const [row] = await f.idle()
+  const [row, attachment] = await f.idle()
   assert.equal(row.variant, 'hitest')
+  assert.equal(row.variant_source, 'rule')
+  assert.equal(attachment.variant, '')
   for (const call of [...f.calls,...f.downloads]) {
     assert.deepEqual(call.main_package, main_package)
     assert.ok(!Object.hasOwn(call.input, 'build_variant') && !Object.hasOwn(call.input, 'main_package'))
@@ -554,4 +556,138 @@ test('变体规则冻结在绑定中，v1 输入保持不变，错误任务的�
   assert.deepEqual(projected.deployment, record.deployment)
   await f.bind({ ...original, main_package: { ...main_package, variant: 'debug', include: ['debug'] } })
   assert.equal((await f.list())[0].can_fetch, false)
+})
+
+test('主包使用平台回执，附件只使用自己的变体，不继承主包标记', async t => {
+  const f = await transfers(t)
+  const prior = f.ctx.intercept
+  f.ctx.intercept = (action, receipt) => {
+    const data = prior(action, receipt)
+    if (action === 'artifacts') {
+      data.build_variant = 'hitest'
+      data.artifacts[1].variant = 'debug'
+    }
+    return data
+  }
+  await f.publish()
+  const [main, attachment] = await f.idle()
+  assert.deepEqual([main.variant, main.variant_source], ['hitest', 'platform'])
+  assert.deepEqual([attachment.variant, attachment.variant_source], ['debug', 'platform'])
+})
+
+test('磁盘写满后换目录，重启仍可管理原目录片段，不删除无关文件', async t => {
+  const f = await transfers(t)
+  let oldPart
+  f.transport = async ({target}) => {
+    oldPart = target
+    await appendFile(target,payload.subarray(0,6))
+    throw Object.assign(new Error(), {code:'ENOSPC'})
+  }
+  await f.publish()
+  const [first] = await f.idle()
+  assert.equal(first.bytes_written,6)
+  const other = join(oldPart,'..','unrelated.bin')
+  await writeFile(other,'keep')
+  await f.config(join(f.home,'..','second-volume'))
+  f.transport = null
+  await f.op('fetch',first)
+  const [downloaded] = await f.idle()
+  assert.equal(downloaded.state,'ready')
+  assert.equal(downloaded.previous_parts[0].bytes,6)
+  await f.scheduler.stop()
+  const restarted = new BuildAutomation(f.ctx,f.service,{home:f.home,root:f.root})
+  t.after(() => restarted.stop())
+  await restarted.restore()
+  const [row] = (await restarted.request(f.root,{view:'pipeline-packages'})).packages
+  assert.equal(row.previous_parts[0].bytes,6)
+  await restarted.request(f.root,{ action:'pipeline-package-delete',id:row.id })
+  await assert.rejects(readFile(oldPart), {code:'ENOENT'})
+  await assert.rejects(readFile(row.path), {code:'ENOENT'})
+  assert.equal(await readFile(other,'utf8'),'keep')
+})
+
+test('旧盘离线时保留片段，重新连接后可单独清理且不影响新包', async t => {
+  const { rename } = await import('node:fs/promises')
+  const f = await transfers(t)
+  const original = join(f.home,'..','first-volume')
+  await f.config(original)
+  f.transport = async ({target}) => {
+    await appendFile(target,payload.subarray(0,6))
+    throw Object.assign(new Error(),{code:'ENOSPC'})
+  }
+  await f.publish()
+  const [item] = await f.idle()
+  await rename(original,original+'-offline')
+  await f.config(join(f.home,'..','next-volume'))
+  f.transport = null
+  await f.op('fetch',item)
+  const [ready] = await f.idle()
+  await assert.rejects(f.op('clear-parts',ready), /保留记录/)
+  assert.equal((await f.list())[0].previous_parts[0].bytes,6)
+  await rename(original+'-offline',original)
+  await f.op('clear-parts',ready)
+  assert.deepEqual((await f.list())[0].previous_parts,[])
+  assert.deepEqual(await readFile(ready.path),payload)
+})
+
+test('换盘再次写满，返回原目录续传；替换过的临时文件和新包均保留', async t => {
+  const f = await transfers(t)
+  const locations = []
+  f.transport = async ({target}) => {
+    locations.push(target)
+    await appendFile(target,payload.subarray(0,6))
+    throw Object.assign(new Error(), { code:'ENOSPC' })
+  }
+  await f.publish()
+  const [original] = await f.idle()
+  await f.config(join(f.home,'..','second-volume'))
+  await f.op('fetch',original)
+  const [failed] = await f.idle()
+  assert.equal(failed.state,'failed')
+  assert.deepEqual(failed.previous_parts.map(part => part.path),[locations[0]])
+  f.transport = null
+  await f.config('')
+  await f.op('fetch',failed)
+  const [ready] = await f.idle()
+  assert.equal(ready.state,'ready')
+  assert.deepEqual(f.downloads.map(item => item.input.offset),[0,0,6])
+  assert.deepEqual(ready.previous_parts.map(part => part.path),[locations[1]])
+  await writeFile(locations[1],'custom')
+  await utimes(locations[1],new Date(0),new Date(0))
+  await assert.rejects(f.op('clear-parts',ready),/保留记录/)
+  assert.equal(await readFile(locations[1],'utf8'),'custom')
+  assert.deepEqual(await readFile(ready.path),payload)
+  await f.op('delete',ready)
+  await f.config(join(f.home,'..','second-volume'))
+  await assert.rejects(f.op('fetch',ready),/原临时文件已变化/)
+  assert.equal((await f.list())[0].previous_parts.length,1)
+  assert.equal(await readFile(locations[1],'utf8'),'custom')
+})
+
+test('人工放包保留同目录自动下载片段，清理遵守保留和核验占用', async t => {
+  const f = await transfers(t)
+  let partial
+  f.transport = async ({target}) => {
+    partial = target
+    await appendFile(target,payload.subarray(0,6))
+    throw Object.assign(new Error(), { code:'ENOSPC' })
+  }
+  await f.publish()
+  const [failed] = await f.idle()
+  const { settings } = await f.send({ view:'pipeline-packages' })
+  await writeFile(join(settings.inbox,'manual.bin'),payload)
+  await f.op('scan',failed)
+  const [ready] = await f.idle()
+  assert.equal(ready.source,'manual')
+  assert.deepEqual(ready.previous_parts.map(part => part.path),[partial])
+  await f.op('pin',ready,{pinned:true})
+  await assert.rejects(f.op('clear-parts',ready),/保留/)
+  await f.op('pin',ready,{pinned:false})
+  f.scheduler.verifications = { isBuildPackageInUse: () => true }
+  await assert.rejects(f.op('clear-parts',ready),/核验/)
+  f.scheduler.verifications = null
+  assert.equal((await readFile(partial)).length,6)
+  await f.op('clear-parts',ready)
+  await assert.rejects(readFile(partial),{code:'ENOENT'})
+  assert.deepEqual(await readFile(ready.path),payload)
 })

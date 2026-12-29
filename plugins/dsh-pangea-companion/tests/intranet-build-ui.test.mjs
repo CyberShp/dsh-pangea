@@ -327,6 +327,21 @@ ui('构建包管理无需选任务，支持设置目录、自动取包开关、�
     assert.ok(button('构建包管理'))
   })
 
+ui('构建包区分主包规则与平台回执，旧附件不显示主包变体',
+  async ({ state, home, click, container }) => {
+    state.packages = [
+      buildPackage({ id: 'main', package_id: 'main', variant: 'hitest', variant_source: 'rule' }),
+      buildPackage({ id: 'debug', package_id: 'symbols', primary: false, variant: 'debug', variant_source: 'platform' }),
+      buildPackage({ id: 'old', package_id: 'old', primary: false, variant: 'hitest' }),
+    ]
+    await home()
+    await click('构建包管理')
+    const row = id => container.querySelector('article[aria-label="' + id + '"]').textContent
+    assert.match(row('main'), /主包规则 · hitest/)
+    assert.match(row('symbols'), /平台回执 · debug/)
+    assert.doesNotMatch(row('old'), /hitest/)
+  })
+
 ui('主包重取沿用原产物，旧请求和摘要错配不串包，隐藏时停止轮询',
   async ({ state, enter, click, container, button, tick, render, act }) => {
     state.jobs.one = [success()]

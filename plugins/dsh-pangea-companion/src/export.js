@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util'
 import { CASE_TYPE_LABELS, caseIdentity, caseField } from './case-review-projection.js'
 import { requestReturnLines } from './verification-evidence.js'
 
@@ -13,6 +14,18 @@ const CASE_HEADERS = ['用例ID', '标题', '类型', '前置条件', '操作步
 const list = value => Array.isArray(value) ? value : value == null ? [] : [value]
 const lines = value => list(value).map(cell).filter(Boolean).join('\n')
 const numbered = values => values.map((value, index) => `${index + 1}. ${value}`).join('\n')
+
+function caseVariants(item) {
+  return list(item.variants).map(value => value && typeof value === 'object'
+    ? { ...(value.variant_id && { variant_id: cell(value.variant_id) }), input: cell(value.input), expected: cell(value.expected) }
+    : { input: cell(value), expected: '' })
+}
+
+export function variantSections(variants) {
+  const section = (field, fallback) => variants.map((item, i) =>
+    (item.variant_id || String(i + 1)) + '. ' + (item[field] || fallback)).join('\n')
+  return { inputs: section('input', '未提供输入'), results: section('expected', '未提供预期') }
+}
 
 function caseSteps(item) {
   // The projection's steps include "action → expected". Use its explicit pairs
@@ -36,12 +49,11 @@ function caseSteps(item) {
 
   // Keep parameter combinations and their labels within the requested columns;
   // they remain part of the same case rather than extra rows.
-  const variants = list(item.variants).map((value, index) => value && typeof value === 'object'
-    ? { label: cell(value.variant_id) || String(index + 1), input: cell(value.input), expected: cell(value.expected) }
-    : { label: String(index + 1), input: cell(value), expected: '' })
+  const variants = caseVariants(item)
   if (variants.length) {
-    actions = [actions, `参数组合：\n${variants.map(value => `${value.label}. ${value.input || '未提供输入'}`).join('\n')}`].filter(Boolean).join('\n\n')
-    expected = [expected, `参数组合预期：\n${variants.map(value => `${value.label}. ${value.expected || '未提供预期'}`).join('\n')}`].filter(Boolean).join('\n\n')
+    const text = variantSections(variants)
+    actions = [actions, '参数组合：\n' + text.inputs].filter(Boolean).join('\n\n')
+    expected = [expected, '参数组合预期：\n' + text.results].filter(Boolean).join('\n\n')
   }
   return { actions, expected }
 }
@@ -110,12 +122,24 @@ export function operationNoteRows(run) {
   ]
 }
 
+// Keep the eight visible columns. Qualify only colliding display IDs with
+// their persistent case keys, on both sheets, independently of row order.
+function caseLabels(items) {
+  const labels = items.map(item => cell(item.display_id || item.test_case_id || caseIdentity(item)).trim())
+  const counts = new Map()
+  for (const label of labels) counts.set(label, (counts.get(label) || 0) + 1)
+  return labels.map((label, i) => counts.get(label) > 1 && caseIdentity(items[i])
+    ? label + ' · ' + caseIdentity(items[i]) : label)
+}
+
 function testCaseRows(run) {
-  return [CASE_HEADERS, ...(run?.details?.test_cases ?? []).map(item => {
+  const items = run?.details?.test_cases ?? []
+  const labels = caseLabels(items)
+  return [CASE_HEADERS, ...items.map((item, index) => {
     const { actions, expected } = caseSteps(item)
     const type = cell(caseField(item, 'test_level', 'case_type'))
     return [
-      item.display_id ?? item.test_case_id,
+      labels[index],
       item.title,
       CASE_TYPE_LABELS[type] ?? type,
       lines(item.preconditions),
@@ -137,7 +161,7 @@ export function buildTestCaseCsv(run) {
   return `\uFEFF${rows.map(row => row.map(csvCell).join(',')).join('\r\n')}\r\n`
 }
 
-export function caseEvidenceRows(run) {
+export function caseEvidenceRows(run, workbook = false) {
   const fields = ['execution_readiness', 'readiness_reason', 'test_level', 'purpose', 'source_evidence', 'entry', 'oracle', 'oracles', 'oracle_source', 'oracle_evidence', 'entry_source', 'entry_evidence', 'test_entry', 'test_oracle', 'readiness', 'summary', 'coverage_refs']
   const items = run?.details?.test_cases ?? []
   // Preserve additional entry/oracle fields verbatim as the contract evolves.
@@ -154,7 +178,15 @@ export function caseEvidenceRows(run) {
     : key === 'linked_operation_notes'
       ? formatLinkedOperationNotes(item)
       : item[key]
-  return [['序号', '用例身份', '单元ID', '用例ID', ...keys], ...items.map((item, index) => [index + 1, caseIdentity(item), item.unit_id, item.display_id ?? item.test_case_id, ...keys.map(key => valueFor(item, key))])]
+  const labels = caseLabels(items)
+  if (workbook && items.some(item => list(item.variants).length)) keys.push('variants_json')
+  return [['序号', '用例身份', '单元ID', '用例ID', ...keys], ...items.map((item, index) => [
+    index + 1, caseIdentity(item), item.unit_id, labels[index], ...keys.map(key => {
+      if (key === 'variants_json') return JSON.stringify(caseVariants(item), cleanJson)
+      if (workbook && key === 'coverage_refs' && list(item.coverage_refs).length) return JSON.stringify(list(item.coverage_refs), cleanJson)
+      return valueFor(item, key)
+    }),
+  ])]
 }
 
 export function buildTestCaseCsvBundle(run) {
@@ -169,8 +201,16 @@ export function buildTestCaseCsvBundle(run) {
   return zipStore(entries)
 }
 
+function cleanText(text) {
+  return stripVTControlCharacters(text).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]/gu,
+    char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'))
+}
+const cleanJson = (_, value) => typeof value === 'string' ? cleanText(value) : value
+
 function xml(value) {
-  return cell(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;')
+  // Excel treats literal _xNNNN_ sequences as escaped UTF-16 characters.
+  return cleanText(cell(value)).replace(/_(?=x[\da-fA-F]{4}_)/g, '_x005f_')
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;')
 }
 
 function columnName(index) {
@@ -265,7 +305,7 @@ export function buildTestCaseXlsx(run) {
     ['xl/workbook.xml', workbook],
     ['xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>${hasNotes ? '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>' : ''}</Relationships>`],
     ['xl/worksheets/sheet1.xml', worksheetXml(rows)],
-    ['xl/worksheets/sheet2.xml', worksheetXml(caseEvidenceRows(run))],
+    ['xl/worksheets/sheet2.xml', worksheetXml(caseEvidenceRows(run, true))],
     ...(hasNotes ? [['xl/worksheets/sheet3.xml', worksheetXml(noteRows)]] : []),
     ['xl/styles.xml', styles],
   ])

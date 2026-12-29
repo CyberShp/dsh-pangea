@@ -1,8 +1,30 @@
 import { createHash } from 'node:crypto'
 import { checkResults, linesOf, locate, matchCounter, readEvent } from './request-evidence.js'
-import { onlyCounters, positiveHitCounts } from './verification-evidence.js'
+import { onlyCounters, positiveHitCounts, recoveryProblem } from './verification-evidence.js'
+import { isBusinessReceipt } from './live-verification-result.js'
 
 const clean = value => typeof value === 'string' ? value.trim() : ''
+
+// A planned restart is reviewable only when the host actually read back
+// the new PID. Preserve the original post-check and the operator's reason.
+function reviewRecovery(cleanup, review, receipts) {
+  const problem = recoveryProblem(cleanup)
+  if (!problem) return {}
+  const post = cleanup.post_check
+  if (post?.pid_changed && !recoveryProblem({ ...cleanup, post_check: { ...post, pid_changed: false } })) {
+    const receipt = receipts.get(post.command_id)
+    const reason = clean(review.restart_reason)
+    const pid = String(post.after_pid || '')
+    if (reason && post.process_alive === true && /^\d+$/.test(pid) && pid !== String(post.baseline_pid)
+        && receipt?.phase === 'post_check' && !receipt.blocked && !receipt.error && !receipt.timed_out
+        && receipt.success !== false && (receipt.exit_code === 0 || (receipt.exit_code == null && receipt.success === true))
+        && clean(receipt.stdout).split(/\s+/).includes(pid)) {
+      return { restart_reason: reason, restart_command_id: post.command_id }
+    }
+    return { error: '进程已变化，恢复尚未核实。计划重启需提供重启依据和新进程的有效复查回执。' }
+  }
+  return { error: problem + '，清理或恢复尚未核实。请恢复后复测，不能排除风险。' }
+}
 
 // A draft can contain an unflushed count, including a crash during the
 // experiment. Only a reviewed exclusion can be promoted to a passing test.
@@ -18,10 +40,22 @@ export function validateExclusion(record, item, review, receipts, pointIds, targ
     return entry
   }
   const cited = item.evidence_command_ids.map(workerReceipt).filter(Boolean)
+  const value = reviewRecovery(record.cleanup, review, receipts)
+  if (value.error) return value
+  if (record.mode === 'direct_risk') {
+    const selected = clean(review.business_command_id)
+    const business = cited.find(row => row.phase === 'worker' && isBusinessReceipt(row)
+      && (!selected || row.command_id === selected)
+      && (!row.case_key || row.case_key === item.target_key)
+      && (clean(row.stdout) || clean(row.stderr) || clean(row.body) || row.status_code > 0))
+    if (!business || !item.observed_behavior) {
+      return { error: '免打桩直测需引用本次实际业务回执并填写观察现象，仅预检或清理不能排除风险。' }
+    }
+    return { value: { ...value, business_command_id: business.command_id } }
+  }
   let trigger, hitPoint = null
   let counters = pointIds
   const trace = review.hit_trace
-  const value = {}
   if (trace) {
     const command_id = clean(trace.command_id)
     const point_id = clean(trace.point_id)
@@ -51,7 +85,7 @@ export function validateExclusion(record, item, review, receipts, pointIds, targ
     hitPoint = trigger.point
     value.hit_command_id = hit.command
   }
-  if (!item.cleanup_verified || record.cleanup?.status === 'failed' || record.cleanup?.steps?.some(step => step.ok === false)) {
+  if (!item.cleanup_verified) {
     return { error: '清理或恢复尚未核实，不能排除风险。' }
   }
   if (!['met', 'expected_rejection'].includes(review.business_outcome)) {
@@ -61,7 +95,7 @@ export function validateExclusion(record, item, review, receipts, pointIds, targ
   const business = workerReceipt(id)
   const quote = clean(review.business_quote) || item.observed_behavior
   const rejected = review.business_outcome === 'expected_rejection'
-  const usable = business && (rejected
+  const usable = business && isBusinessReceipt(business) && (rejected
     ? ((Number.isInteger(business.exit_code) && business.exit_code > 0) || business.status_code >= 400)
     : (business.success !== false && (business.exit_code === 0 || (business.exit_code == null && business.success === true))))
   const selected = usable && locate(business, quote)

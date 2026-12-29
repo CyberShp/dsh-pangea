@@ -6,6 +6,16 @@ export const NON_HIT_FIELDS = new Set([
 ])
 export const REVIEWED_VERIFICATION = Symbol('reviewed verification')
 
+// A successful cleanup command cannot overrule a later host observation.
+export function recoveryProblem(cleanup) {
+  if (cleanup?.status === 'failed' || cleanup?.steps?.some(step => step.ok === false)) return '环境清理失败'
+  if (cleanup?.post_check?.process_alive === false) return '目标进程未恢复'
+  if (cleanup?.network_check?.status === 'changed') return '网络仍有变化'
+  if (cleanup?.network_check?.status === 'unknown') return '网络复查未采全'
+  if (cleanup?.post_check?.pid_changed) return '目标进程已重启'
+  return ''
+}
+
 export function hasPointRevision(task) {
   const state = task.point_state
   return Boolean(state?.revised || state?.withdrawn_point_ids?.length || state?.requires_rebuild)

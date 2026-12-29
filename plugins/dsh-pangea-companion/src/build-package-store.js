@@ -2,7 +2,7 @@
 // and a single transfer, addressed by the full request and package identity.
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, copyFile, lstat, open, readdir, rename, statfs, unlink } from 'node:fs/promises'
+import { access, copyFile, lstat, open, readFile, readdir, rename, statfs, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { writeTaskStoreFile } from './task-store.js'
@@ -59,6 +59,11 @@ function validIndex(saved, row) {
     Object.entries(identity(row)).every(([k, value]) => saved[k] === value)
 }
 
+const partStamp = info => ({ bytes: info.size, mtime: info.mtimeMs, dev: info.dev, ino: info.ino })
+const samePart = (stamp, info) => stamp.bytes === info.size &&
+  (stamp.mtime == null || stamp.mtime === info.mtimeMs) &&
+  (stamp.dev == null || stamp.dev === info.dev) && (stamp.ino == null || stamp.ino === info.ino)
+
 export class BuildPackageStore {
   constructor(owner) {
     this.owner = owner
@@ -84,6 +89,57 @@ export class BuildPackageStore {
     const file = join(row.root, relativePath(this.workspace, row, row.relative_path))
     const dir = dirname(file)
     return { dir, part: join(dir, 'download.part'), file }
+  }
+  // A short key can expand when another package already occupies a prefix.
+  // Remember the allocated path as well as the volume, never a UI-supplied path.
+  partPaths(row, prior) {
+    return this.paths({ ...row, root: prior.root, relative_path: prior.relative_path })
+  }
+  async previousParts(row, location, manual = false) {
+    const next = this.paths({ ...row, ...location }).part
+    const previous = row.previous_parts.filter(prior => manual || !same(this.partPaths(row, prior).part, next))
+    if (!row.root || !['failed', 'cancelled'].includes(row.state)) return previous
+    const { dir, part } = this.paths(row)
+    if ((!manual && same(part, next)) || previous.some(prior => same(this.partPaths(row, prior).part, part))) return previous
+    // Capture the stamp when the transfer failed, so even a disk already
+    // offline at retry time can be safely revisited after a restart.
+    let stamp = row.partial_stamp
+    if (!stamp) {
+      try {
+        const info = await directory(dir) && await regular(part)
+        if (info) stamp = partStamp(info)
+      } catch { /* Keep the last recorded size for an unavailable disk. */ }
+    }
+    if (stamp || row.bytes_written > 0) previous.push({ root: row.root, relative_path: row.relative_path,
+      ...(stamp ?? { bytes: row.bytes_written }) })
+    return previous
+  }
+  async clearPreviousParts(row) {
+    const remaining = []
+    for (const prior of row.previous_parts) {
+      try {
+        const { dir, part } = this.partPaths(row, prior)
+        if (!await directory(prior.root)) { remaining.push(prior); continue }
+        if (!await directory(dir)) continue
+        const info = await regular(part)
+        if (!info) continue
+        if (!samePart(prior, info) || !await this.ownsPart(row, dir) || !unchanged(info, await regular(part)) ||
+            this.owner.verifications?.isBuildPackageInUse?.(this.owner.root, row)) {
+          remaining.push(prior)
+          continue
+        }
+        await unlink(part)
+      } catch { remaining.push(prior) }
+    }
+    return remaining
+  }
+  async ownsPart(row, dir) {
+    for (const expected of [row.id, hash(row.request_id), this.workspace]) {
+      const marker = join(dir, '.pangea-key')
+      if ((await regular(marker))?.size !== expected.length || await readFile(marker, 'utf8') !== expected) return false
+      dir = dirname(dir)
+    }
+    return true
   }
   async location(row, root, legacy) {
     return this.owner.serial('artifact-keys', async () => ({
@@ -135,15 +191,25 @@ export class BuildPackageStore {
       const context = job.package_context
       const row = {
         ...fields, id, binding_key: job.binding_key, provider: job.provider, primary: n === 0,
-        context, checkout_status: context?.checkout_status || 'unverified', variant: context?.variant || '',
+        context, checkout_status: context?.checkout_status || 'unverified',
+        variant: item.reported_variant || (n === 0 ? context?.variant || '' : ''),
+        variant_source: item.reported_variant ? 'platform' : (n === 0 ? context?.variant_source || '' : ''),
         created_at: job.updated_at || job.created_at, updated_at: saved.updated_at || job.updated_at,
         state: saved.state === 'verified' ? 'ready' : saved.state || 'remote', root: saved.root, pinned: Boolean(saved.pinned),
         file_name: item.file_name || saved.file_name, message: saved.message || '', error_code: saved.error_code,
         bytes_written: saved.bytes_written || 0, total_bytes: item.total_bytes || saved.total_bytes || 0, mtime: saved.mtime,
         actual_size: saved.actual_size, verified_at: saved.verified_at, source: saved.source,
+        partial_stamp: saved.partial_stamp, previous_parts: [],
       }
       if (saved.version === 2 && (!validIndex(saved, row) || saved.workspace !== this.workspace)) fail('构建包索引身份不符。')
       if (saved.root) row.relative_path = relativePath(this.workspace, row, saved.relative_path)
+      if (Array.isArray(saved.previous_parts)) for (const prior of saved.previous_parts) {
+        if (typeof prior?.root !== 'string' || !isAbsolute(prior.root) || !Number.isSafeInteger(prior.bytes) || prior.bytes < 0) continue
+        try {
+          const relative_path = relativePath(this.workspace, row, prior.relative_path)
+          row.previous_parts.push({ ...prior, relative_path })
+        } catch { this.owner.ctx.logger?.warn?.('已跳过原目录位置不匹配的临时文件。') }
+      }
       this.rows.set(id, row)
       if (saved.state && !saved.version && saved.root) {
         // Old copies retained their exact path. Upgrade them without moving
@@ -178,7 +244,10 @@ export class BuildPackageStore {
     return this.leases.has(row.id) || Boolean(this.owner.verifications?.isBuildPackageInUse?.(this.owner.root, row))
   }
   async inspect(row, binding) {
-    const { binding_key, root, mtime, context, ...view } = row
+    const { binding_key, root, mtime, context, partial_stamp, ...view } = row
+    view.previous_parts = row.previous_parts.map(prior => ({
+      root: prior.root, bytes: prior.bytes, path: this.partPaths(row, prior).part,
+    }))
     view.task_count = context?.tasks?.length || 0
     view.checkout_repositories = context?.checkout_repositories || []
     if (context?.repositories && row.primary) view.commits = context.repositories.slice(0, 8)
@@ -297,21 +366,34 @@ export class BuildPackageStore {
       if (this.leases.has(id)) fail('该包正在使用中。')
       return this.save(row, { pinned: input.pinned })
     }
-    if (action !== 'pipeline-package-delete') fail('未知构建包操作。')
+    if (!['pipeline-package-delete', 'pipeline-package-clear-parts'].includes(action)) fail('未知构建包操作。')
     if (row.pinned || this.inUse(row)) fail('该包已保留、正在使用或正在核验中，不能删除。')
     this.leases.add(id)
     try {
-      if (row.root) {
+      if (action === 'pipeline-package-clear-parts') {
+        const previous_parts = await this.clearPreviousParts(row)
+        await this.save(row, { previous_parts, ...(!previous_parts.length && row.state === 'missing'
+          ? { message: '已移除本地文件，可按原记录重新取包。' } : {}) })
+        if (previous_parts.length) fail('部分旧目录不可用或临时文件已变化，已保留记录。')
+        return
+      }
+      if (row.root && ['ready', 'failed', 'cancelled'].includes(row.state)) {
         const { dir, file, part } = this.paths(row)
+        if (!await directory(row.root)) fail('当前存储目录不可用，已保留原记录。')
         if (await directory(dir)) {
           const path = row.state === 'ready' ? file : part
-          if (await regular(path)) {
+          const info = await regular(path)
+          if (info) {
+            if (row.state === 'ready' ? info.size !== row.actual_size || info.mtimeMs !== row.mtime
+              : !await this.ownsPart(row, dir) || !samePart(row.partial_stamp ?? { bytes: row.bytes_written }, info)) fail('本地文件已变化，已保留原文件。')
             if (this.owner.verifications?.isBuildPackageInUse?.(this.owner.root, row)) fail('该包正在核验中，不能删除。')
             await unlink(path)
           }
         }
       }
-      await this.save(row, { state: 'missing', message: '已移除本地文件，可按原记录重新取包。', bytes_written: 0 })
+      const previous_parts = await this.clearPreviousParts(row)
+      await this.save(row, { state: 'missing', previous_parts, partial_stamp: null, bytes_written: 0,
+        message: previous_parts.length ? '已移除当前文件。部分旧目录不可用或临时文件已变化，已保留记录。' : '已移除本地文件，可按原记录重新取包。' })
     } finally { this.leases.delete(id) }
   }
   async enqueue(row, binding) {
@@ -322,8 +404,17 @@ export class BuildPackageStore {
     const root = row.root && busy(row.state) ? row.root : this.root
     try {
       const location = await this.location(row, root)
-      await this.save(row, { ...location, state: 'queued', message: '', error_code: null,
-        bytes_written: row.root === root ? row.bytes_written : 0 })
+      const previous_parts = await this.previousParts(row, location)
+      const { part } = this.paths({ ...row, ...location })
+      const resumed = row.root && same(this.paths(row).part, part)
+      const prior = row.previous_parts.find(item => same(this.partPaths(row, item).part, part))
+      // A process can stop mid-write. Its in-flight index necessarily lags
+      // the file. Only a settled failure/cancellation is a stable stamp.
+      const stamp = prior ?? (resumed && !busy(row.state) ? row.partial_stamp : null)
+      const info = stamp && await regular(part)
+      if (info && !samePart(stamp, info)) fail('原临时文件已变化，已保留原文件，请更换存储目录。')
+      await this.save(row, { ...location, previous_parts, state: 'queued', message: '', error_code: null,
+        partial_stamp: info ? partStamp(info) : null, bytes_written: info?.size ?? (resumed ? row.bytes_written : 0) })
     } catch (error) {
       row.state = 'failed'
       row.message = failure(error)
@@ -342,9 +433,15 @@ export class BuildPackageStore {
         if (this.owner.controller.signal.aborted) return
         const cancelled = controller.signal.aborted
         const { dir, part } = this.paths(row)
-        let bytes = 0
-        try { if (await directory(dir)) bytes = (await regular(part))?.size || 0 } catch {}
-        const changes = { state: cancelled ? 'cancelled' : 'failed', bytes_written: bytes,
+        let partial_stamp = row.partial_stamp, bytes_written = row.bytes_written
+        try {
+          if (await directory(dir)) {
+            const info = await regular(part)
+            partial_stamp = info ? partStamp(info) : null
+            bytes_written = info?.size ?? 0
+          }
+        } catch { /* Preserve the last known progress if the disk went offline. */ }
+        const changes = { state: cancelled ? 'cancelled' : 'failed', partial_stamp, bytes_written,
           error_code: cancelled ? null : retryable.has(e.code) || Object.hasOwn(messages, e.code) ? e.code : 'FETCH_FAILED',
           message: cancelled ? '取包已取消，可继续下载。' : failure(e) }
         // The index and the package can share a full disk. Keep the current
@@ -364,7 +461,7 @@ export class BuildPackageStore {
     await Promise.allSettled([...this.running.values()].map(x => x.promise))
   }
   async recordVerified(row, info, source, location = {}) {
-    await this.save(row, { ...location, state: 'ready', source, verified_at: now(), actual_size: info.size,
+    await this.save(row, { ...location, state: 'ready', partial_stamp: null, source, verified_at: now(), actual_size: info.size,
       bytes_written: info.size, total_bytes: info.size, mtime: info.mtimeMs, message: '', error_code: null })
   }
   // Both automatic and manual files arrive here with a host-computed digest.
@@ -403,6 +500,7 @@ export class BuildPackageStore {
     try {
       if (row.state === 'ready' && (await this.inspect(row, null)).path) return true
       const location = await this.location(row, this.root)
+      location.previous_parts = await this.previousParts(row, location, true)
       const { dir } = this.paths({ ...row, ...location })
       if (move && info.dev === (await lstat(dir)).dev) {
         await this.publish(row, location, source, info, 'manual', signal)
@@ -427,7 +525,7 @@ export class BuildPackageStore {
     }
     if (!await regular(part)) await (await open(part, 'wx', 0o600)).close()
     let restarted = false, retries = 0, recovering = true
-    await this.save(row, { state: 'downloading' })
+    await this.save(row, { state: 'downloading', partial_stamp: null })
     for (;;) {
       signal.throwIfAborted()
       updateAdmission(this.owner.ctx)?.assertOpen()

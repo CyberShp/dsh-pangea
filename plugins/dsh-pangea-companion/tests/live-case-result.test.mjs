@@ -92,6 +92,66 @@ test('definite case conclusions need genuine worker results from the current tar
   }).ok, true)
 })
 
+test('case and variant ownership follows the gateway case_key, not just distinct command IDs', () => {
+  for (const keys of [['A', 'B'], ['A#1', 'A#2']]) {
+    const targets = keys.map(target_key => ({ ...target, target_key }))
+    const transcript = keys.map((case_key, index) => ({ ...receipt, case_key, step: 1, command_id: 'c' + index }))
+    const validate = swap => validateVerificationResult({ items: keys.map((target_key, index) => ({
+      ...item, target_key, steps: [{ ...item.steps[0], evidence_command_ids: ['c' + (swap ? 1 - index : index)] }],
+    })) }, { ...options, targets, transcript })
+    assert.deepEqual(validate(false).value.items.map(row => row.business_outcome), ['met', 'met'])
+    assert.match(validate(true).error, /属于其他目标/)
+  }
+})
+
+test('one command needs distinct device observations to support more than one step', () => {
+  const steps = [...item.steps, { ...item.steps[0], step_index: 2, observation: 'report B ready' }]
+  const first = { ...receipt, case_key: item.target_key, step: 1 }
+  const validate = transcript => check({ steps }, { targets: [{ ...target, steps: ['A', 'B'] }], transcript })
+  assert.match(validate([first]).error, /步骤不符/)
+  assert.match(validate([receipt]).error, /步骤不符/)
+  const observations = steps.map(({ step_index, observation }) => ({ step_index, observation }))
+  const composite = () => ({ ...first, stdout: JSON.stringify({ steps: observations }) })
+  assert.equal(validate([composite()]).value.items[0].business_outcome, 'met')
+  observations[1].observation = 'report C ready'
+  assert.match(validate([composite()]).error, /步骤不符/)
+  steps[1].evidence_command_ids = ['c2']
+  assert.match(validate([first, { ...first, command_id: 'c2' }]).error, /步骤不符/)
+  assert.equal(validate([first, { ...first, command_id: 'c2', step: 2 }]).value.items[0].business_outcome, 'met')
+  const legacy = validate([receipt, { ...receipt, command_id: 'c2' }]).value.items[0]
+  assert.match(legacy.notes, /归属待核实/)
+  assert.deepEqual(legacy.steps, steps)
+})
+
+test('missing commands and job startup alone are inconclusive, actual background observations remain usable', () => {
+  for (const patch of [
+    { exit_code: 127, stdout: '', stderr: 'shell: command not found' },
+    { exit_code: 126, stdout: '', stderr: 'permission denied' },
+    { kind: 'bg-start', success: true, stdout: 'job started' },
+  ]) {
+    const transcript = [{ ...receipt, ...patch }]
+    const result = check({}, { transcript }).value
+    assert.equal(result.items[0].business_outcome, 'inconclusive')
+    assert.match(result.items[0].notes, /命令不存在|后台启动/)
+    assert.deepEqual(validateVerificationResult(result, { ...options, transcript }).value, result)
+  }
+  const transcript = [{ ...receipt, kind: 'bg-start' }, { ...receipt, command_id: 'c2', kind: 'bg-read' }]
+  const steps = [{ ...item.steps[0], evidence_command_ids: ['c1', 'c2'] }]
+  assert.equal(check({ steps }, { transcript }).value.items[0].business_outcome, 'met')
+})
+
+test('external references cannot establish linked coverage even with coincidentally matching counters', () => {
+  for (const [outcome, observation] of [['hit', 'B1=1'], ['not_hit', 'B1=0']]) {
+    const coverage = { outcome, observation, evidence_command_ids: ['counter'] }
+    const transcript = [receipt, { ...receipt, command_id: 'counter', stdout: observation }]
+    assert.equal(check({ coverage }, { transcript }).value.items[0].coverage.outcome, outcome)
+    const targets = [{ ...target, coverage_unlinked: true }]
+    const saved = check({ coverage }, { transcript, targets }).value.items[0]
+    assert.equal(saved.coverage.outcome, 'unverified')
+    assert.equal(saved.business_outcome, 'met')
+  }
+})
+
 test('a real expected product rejection can satisfy a case even with a nonzero exit status', () => {
   const result = check({
     observed_behavior: '输入已按预期被拒绝', steps: [{ ...item.steps[0], observation: 'invalid input' }],
@@ -218,6 +278,11 @@ test('CLI selects case schema from host input and preserves the previous result 
   const [saved] = JSON.parse(await readFile(output, 'utf8')).items
   assert.equal(saved.coverage.outcome, 'unverified')
   assert.equal(saved.business_outcome, 'met')
+  await writeFile(transcript, JSON.stringify({ ...receipt, case_key: 'U2/C1', step: 1 }))
+  await assert.rejects(submit, err => err.code === 1 && err.stderr.includes('其他目标'))
+  await writeFile(transcript, JSON.stringify({ ...receipt, exit_code: 127, stdout: '', stderr: 'command not found' }))
+  await submit()
+  assert.equal(JSON.parse(await readFile(output, 'utf8')).items[0].business_outcome, 'inconclusive')
 })
 
 test('CLI exec keeps single receipts, runs repeated --cmd in order and stops on the first failure', async t => {

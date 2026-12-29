@@ -120,7 +120,8 @@ export function PackageTransfer({ React, item, store, compact }) {
       !ready && state !== 'missing' && h('span', { className: 'bp-state' }, states[state]),
       amount && h('span', null, amount),
       ready && h('span', null, item.source === 'manual' ? '人工放包' : '自动取包'),
-      item.variant && item.variant !== 'platform' && h('span', null, item.variant),
+      item.variant && item.variant !== 'platform' && (item.primary || item.variant_source === 'platform') &&
+        h('span', null, (item.variant_source === 'platform' ? '平台回执' : item.variant_source === 'rule' ? '主包规则' : '主包标记') + ' · ' + item.variant),
       item.checkout_status === 'unverified' && h('span', { className: 'bp-note' }, '未核对业务仓'),
       in_use && h('span', null, '使用中'),
       pinned && h('span', null, '已保留'),
@@ -132,6 +133,10 @@ export function PackageTransfer({ React, item, store, compact }) {
         !compact && !active && (ready || pinned) && button(h, pinned ? '取消保留' : '保留', send('pin', { pinned: !pinned }), disabled),
         !compact && (ready || partial) && button(h, partial ? '删除临时文件' : '删除本地包', () => ask(true), disabled || !canDelete || confirm, 'bp-delete',
           { title: in_use ? '包正在使用中' : pinned ? '请先取消保留' : '只删除本地文件' }))),
+    !compact && !!item.previous_parts?.length && h('details', null,
+      h('summary', null, '原目录临时文件 · ' + size(item.previous_parts.reduce((n, part) => n + part.bytes, 0))),
+      item.previous_parts.map(part => h('code', { className: 'bp-path', key: part.path || part.root }, (part.path || part.root) + ' · ' + size(part.bytes))),
+      !active && button(h, '清理原目录临时文件', send('clear-parts'), disabled || pinned || in_use, 'bp-delete')),
     state === 'downloading' && h('progress', { 'aria-label': '取包进度 ' + item.package_id,
       ...(progress && { value: written, max: total }) }),
     !active && !ready && !item.can_fetch && !item.message && h('span', null, '当前构建服务不可取包，请检查绑定和取包能力。'),
@@ -139,7 +144,7 @@ export function PackageTransfer({ React, item, store, compact }) {
     message,
     ready && h('code', { className: 'bp-path' }, path),
     confirm && canDelete && h('div', { className: 'bp-line bp-warning', role: 'group', 'aria-label': '确认删除本地包' },
-      h('span', null, '将删除此包的本地文件，保留远端包和构建记录。'),
+      h('span', null, item.previous_parts?.length ? '将删除此包的本地文件和原目录临时文件，保留远端包和构建记录。' : '将删除此包的本地文件，保留远端包和构建记录。'),
       button(h, '返回', () => ask(false), disabled),
       button(h, '确认删除', send('delete'), disabled, 'bp-delete')))
 }

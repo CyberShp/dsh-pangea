@@ -131,6 +131,7 @@ try {
   const replaceSection = container.querySelector('[data-testid="fault-injection-replace-files"]')
   assert.ok(replaceSection, 'dedicated replace-files section must be visible on task detail')
   assert.match(replaceSection.textContent, /应单独替换的文件与部署核验/)
+  assert.match(replaceSection.textContent, /旧补丁复用，不控制流水线编译/)
   assert.match(replaceSection.textContent, /libtarget\.a/)
   assert.match(replaceSection.textContent, /正常 debug/)
   await change('切换目标部署变体', 'hitest')

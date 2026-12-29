@@ -92,6 +92,7 @@ const envStore = new EnvironmentStore(envFile)
 const topology = new ManualTopologyStore(path.join(root, 'devices.json'))
 const ssh = new PangeaSshRuntime(envStore)
 let startedRecord = null
+let directReceipt
 const realFetch = globalThis.fetch.bind(globalThis)
 const service = new LiveVerificationService({
   environments: envStore, topology,
@@ -108,7 +109,8 @@ const service = new LiveVerificationService({
       return await r.json()
     }
     await callGw('/register-cleanup', { target: 'array', command: 'echo DOM_CLEANUP_OK', description: 'DOM 清理' })
-    await promisify(execFile)(process.execPath, [cliPath, 'exec', '--config', gatewayConfigPath, '--target', 'array', '--cmd', 'multipath -ll dom-vol'])
+    const business = await promisify(execFile)(process.execPath, [cliPath, 'exec', '--config', gatewayConfigPath, '--target', 'array', '--cmd', 'multipath -ll dom-vol'])
+    directReceipt = JSON.parse(business.stdout).command_id
     for (let i = 2; i <= 21; i += 1) {
       await callGw('/exec', { target: 'array', command: `echo probe-step-${i}` })
     }
@@ -419,12 +421,16 @@ try {
   await until(() => container.textContent.includes('已确认归档') && container.textContent.includes('更新归档结论'))
   await setInputByLabel('四态核验结论', 'excluded')
   assert.equal(field('业务结果回执'), null, 'direct risk verification does not require injection evidence')
+  assert.ok(![...field('直测业务回执').options].some(option => option.value === 'cmd-0001'))
+  await setControl(field('直测业务回执'), directReceipt)
   await clickButton('更新归档结论')
   await until(() => [...container.querySelectorAll('button')].some(b => b.textContent === '更新归档结论' && !b.disabled))
   // Confirming a verdict re-enables the detail read. Wait for that response
   // before examining files so the resulting React updates stay inside act.
   await act(async () => { await detailRead })
-  assert.equal((await service.readRecord(dataRoot, startedRecord.id)).confirmed_verdicts[0].verdict, 'excluded')
+  const [direct] = (await service.readRecord(dataRoot, startedRecord.id)).confirmed_verdicts
+  assert.equal(direct.verdict, 'excluded')
+  assert.equal(direct.business_command_id, directReceipt)
   console.log('PASS: LiveVerificationWorkspace React DOM → real ACP provider/model discovery → encrypted env → real ssh2 preflight/worker/cleanup → newest-first paginated transcript → confirm archive')
 
   // 4. Exercise review with a saved local fixture and the real confirm and write-back services.

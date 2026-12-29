@@ -45,7 +45,7 @@ test('spreadsheet restores step-level and overall expectations, notes, variants 
   assert.deepEqual(plan.expected_results, row.expected_results)
   assert.match(plan.constraints.join(), /工作台/)
   assert.match(plan.constraints.join(), /需要人工确认/)
-  assert.match(plan.variants.join(), /显示读数/)
+  assert.deepEqual(plan.variants, item.variants)
   assert.equal(plan.first_read.status, 'review')
   const paired = await preview(excel({ test_case_id: 'pair', title: row.title, step_pairs: item.step_pairs }))
   assert.equal(paired.steps[0].expected, '可见')
@@ -102,4 +102,58 @@ test('first read uses the first action only and conservatively defers conditiona
   const ordered = await preview(api({ ...row, steps: ['依次查看 D9 和 K7 的状态'] }))
   assert.equal(ordered.first_read.object, 'D9')
   assert.deepEqual(ordered.steps[0].objects, ['D9', 'K7'])
+})
+
+test('workbook preserves 0-3 parameter pairs, stable variant IDs and coverage requirements only', async () => {
+  for (const count of [0,1,2,3]) {
+    const variants = Array.from({length:count}, (_, i) =>
+      ({variant_id:'v.'+i, input:'参数 '+i+'\n补充', expected:'结果 '+i}))
+    const coverage_refs = count ? ['U1/R1', { coverage_id:'U2/R2', outcome:'hit' }] : []
+    const { request } = await prepareCaseInput(excel({ ...row, projection_id:'stable', display_id:'TC-1', variants, coverage_refs }))
+    const target = request.targets[0]
+    assert.deepEqual(target.variants || [], variants)
+    assert.deepEqual(target.coverage_refs || [], count ? ['U1/R1','U2/R2'] : [])
+    assert.equal(Boolean(target.coverage_unlinked), count > 0)
+    assert.equal(target.source_run_id, undefined)
+  }
+})
+
+test('duplicate display IDs survive sorting either sheet and single-sheet deletions fail closed', async () => {
+  const { readCaseWorkbook } = await import('../src/live-case-xlsx.js')
+  const items = ['A','B'].map((name,i) => ({...row, title:name, display_id:'TC-01',
+    projection_id:'u'+i+'/c', steps:['查询 '+name], constraints:['端口 '+name]}))
+  const original = buildTestCaseXlsx({details:{test_cases:items}})
+  const table = readCaseWorkbook(original)
+  const [info] = table.supplementary
+  const { zipStore } = await import('../src/export.js')
+  const rearrange = (main, appendix) => {
+    const entries = []
+    for (let pos=0;original.readUInt32LE(pos)===0x04034b50;) {
+      const size = original.readUInt32LE(pos+18), start = pos+30+original.readUInt16LE(pos+26)
+      const name = original.subarray(pos+30,start).toString()
+      let content = original.subarray(start,start+size).toString()
+      const rows = name.endsWith('/sheet1.xml') ? [table.headers,...main] :
+        name.endsWith('/sheet2.xml') ? [info.headers,...appendix] : null
+      if (rows) {
+        const xml = rows.map((row,i)=>'<row r="'+(i+1)+'">'+row.map(value =>
+          '<c t="inlineStr"><is><t>'+value+'</t></is></c>').join('')+'</row>').join('')
+        content=content.replace(/<sheetData>[\s\S]*?<\/sheetData>/,'<sheetData>'+xml+'</sheetData>')
+      }
+      entries.push([name,content])
+      pos=start+size
+    }
+    return prepareCaseInput({source:source('import'),workbook:zipStore(entries)})
+  }
+  for (const [main, extra] of [[true,false],[false,true],[true,true]]) {
+    const {request}=await rearrange(main ? table.rows.toReversed() : table.rows, extra ? info.rows.toReversed() : info.rows)
+    for (const target of request.targets) {
+      const item=items.find(i => i.projection_id===target.target_key)
+      assert.deepEqual(target.steps,item.steps)
+      assert.deepEqual(target.constraints,item.constraints)
+    }
+  }
+  await assert.rejects(rearrange(table.rows.slice(1),info.rows), /附表/)
+  const legacyMain = table.rows.map(r => ['TC-01',...r.slice(1)])
+  const legacyInfo = info.rows.map(r => [...r.slice(0,3),'TC-01',...r.slice(4)])
+  await assert.rejects(rearrange(legacyMain,legacyInfo), /重复|无法唯一/)
 })

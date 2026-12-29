@@ -8,7 +8,7 @@ import { appendFile, chmod, mkdir, open, readFile, readdir, stat, unlink, writeF
 import path from 'node:path'
 import { writeTaskStoreFile } from './task-store.js'
 import { mapRecords, newestFirst, WorkspaceSummaries } from './workspace-summaries.js'
-import { casePointIds, hasPositiveHitCount } from './verification-evidence.js'
+import { casePointIds, hasPositiveHitCount, recoveryProblem } from './verification-evidence.js'
 import { validateExclusion } from './live-verification-evidence.js'
 import { buildVerificationPrompt, gatewayCliHelp, CLI_PATH } from './live-execution-prompt.js'
 import { isVerificationSelection, resolveVerificationNetwork } from './execution/verification-networks.js'
@@ -27,7 +27,7 @@ import { parseCaseBatch, prepareCaseInput } from './live-case-parser.js'
 import { planCase } from './live-case-plan.js'
 import { executionClock, executionWait } from './live-execution-metrics.js'
 import { savedCaseReport } from './verification-output-reader.js'
-import { closeJournal, loadJournal, studySummary, caseReport } from './live-case-journal.js'
+import { closeJournal, loadJournal, studySummary, caseReport, withCaseRecovery } from './live-case-journal.js'
 import { LiveActivity } from './live-activity.js'
 import { probeSummary } from './verification-operations.js'
 import {
@@ -1425,6 +1425,7 @@ export class LiveVerificationService {
       if (waiting) task.activity.push(waiting)
     }
     if (task.id === verifyId && task.mode === 'case' && Array.isArray(task.targets)) {
+      if (recoveryProblem(task.cleanup)) for (const row of task.case_results || []) row.cleanup_verified = false
       task.work_targets = executionTargets(task)
       if (!recent) task.work_plan ??= await loadJournal(taskDir(dataRoot, verifyId), task.work_targets, transcript)
     }
@@ -1438,7 +1439,7 @@ export class LiveVerificationService {
     const task = await this.readRecord(dataRoot, verifyId)
     if (task.id !== verifyId || task.mode !== 'case' || !Array.isArray(task.targets)) throw serviceError('无效的用例核验记录')
     if (task.diagnostic?.report_file) {
-      try { return await savedCaseReport(dataRoot, task) }
+      try { return withCaseRecovery(await savedCaseReport(dataRoot, task), task.cleanup) }
       catch (error) { if (error.code !== 'ENOENT') throw error }
     }
     const detail = await this.get(dataRoot, verifyId)
@@ -1594,7 +1595,7 @@ export class LiveVerificationService {
         ...(item.source_run_id ? { source_run_id: item.source_run_id } : {}),
       }
       for (const key of ['case_hash', 'variant_index', 'variants', 'unit_id', 'verification_goal', 'readiness_reason',
-        'coverage_refs', 'linked_risk_ids', 'constraints', 'domain', 'test_level', 'instrumentation', 'missing_execution_conditions']) {
+        'coverage_refs', 'coverage_unlinked', 'linked_risk_ids', 'constraints', 'domain', 'test_level', 'instrumentation', 'missing_execution_conditions']) {
         if (item[key] != null) normalized[key] = item[key]
       }
       if (mode === 'fault_injection') {
@@ -2248,7 +2249,7 @@ export class LiveVerificationService {
       // actual result of each cleanup command, but don't claim restoration.
       const cleanupFailed = record.cleanup?.status === 'failed' || record.cleanup?.post_check?.pid_changed
         || record.cleanup?.post_check?.process_alive === false
-      if (cleanupFailed || record.cleanup?.network_check?.status === 'changed') {
+      if (recoveryProblem(record.cleanup)) {
         if (cleanupFailed) record.failure_stage ??= 'cleanup'
         for (const item of record.case_results || record.draft_verdicts) item.cleanup_verified = false
       } else if (allowFeedback && record.status === 'completed' && skillContext && record.cleanup?.status === 'ok') {
@@ -3082,13 +3083,13 @@ export class LiveVerificationService {
       if (item.verdict !== 'blocked' && !item.evidence_command_ids.some(id => !receipts.get(id).blocked)) {
         throw serviceError(`目标「${item.target_key}」仅引用了被阻断的命令，无法确认为实测结论`, 400)
       }
-      if (record.mode === 'direct_risk' || item.verdict !== 'excluded') continue
+      if (item.verdict !== 'excluded') continue
       const target = targets.get(item.target_key)
       const key = target.case_key || target.target_key
       let pointIds = target.point_ids
       // Older records did not persist profiles. Read each source task at most
       // once per batch and never combine same-named cases across source runs.
-      if (!Array.isArray(pointIds)) {
+      if (record.mode !== 'direct_risk' && !Array.isArray(pointIds)) {
         const run = target.source_run_id || record.run_id
         const task = target.source_fi_task_id || record.fault_injection_task_id
         if (run && task && faultInjectionService?.read) {
@@ -3100,10 +3101,10 @@ export class LiveVerificationService {
       }
       const exclusion = validateExclusion(record, item, original.get(item.target_key), receipts, pointIds, target)
       if (exclusion.error) throw serviceError('目标「' + item.target_key + '」' + exclusion.error, 400)
-      if (usedHits.has(exclusion.hitKey)) {
+      if (exclusion.hitKey && usedHits.has(exclusion.hitKey)) {
         throw serviceError('目标「' + item.target_key + '」和「' + usedHits.get(exclusion.hitKey) + '」共用同一命中证据，请分别核对实录。', 400)
       }
-      usedHits.set(exclusion.hitKey, item.target_key)
+      if (exclusion.hitKey) usedHits.set(exclusion.hitKey, item.target_key)
       Object.assign(item, exclusion.value)
     }
     return normalized

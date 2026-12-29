@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { FaultInjectionService } from '../src/fault-injection.js'
@@ -106,6 +106,64 @@ async function liveFixture(t) {
   const rows = async () => (await fi.read(root, run, task)).verification
   return { lv, root, push, confirm, rows, report }
 }
+
+test('direct exclusion needs an actual business observation, without injection counters', async t => {
+  const { root } = await fixture(t)
+  const lv = new LiveVerificationService()
+  const record = { id: verifyId, mode: 'direct_risk', run_id: run, status: 'completed',
+    preflight: { ok: true, command_ids: ['probe'] }, targets: [{ kind: 'risk', target_key: key }] }
+  await lv.saveRecord(root, { ...record, cleanup: { status: 'ok' } })
+  const receipts = [
+    { command_id: 'probe' }, { command_id: 'pre', phase: 'preflight' }, { command_id: 'cleanup', phase: 'cleanup' },
+    { command_id: 'missing', stdout: '', exit_code: 127, stderr: 'command not found' },
+    { command_id: 'dead', timed_out: true }, { command_id: 'unreachable', error: 'transport closed' },
+    { command_id: 'other', target_key: 'other' }, { command_id: 'start', kind: 'bg-start' },
+    { command_id: 'actual', stdout: '', stderr: 'invalid input', success: false, exit_code: 2 },
+  ]
+  await writeFile(lv.getTranscriptPath(root, verifyId), receipts.map(entry => JSON.stringify({
+    session_id: verifyId, phase: 'worker', stdout: 'ok', success: true, exit_code: 0, ...entry,
+  })).join('\n'))
+  const confirm = (id, observed_behavior = '已拒绝非法输入') => lv.confirm({ dataRoot: root, verifyId,
+    verdicts: [{ target_key: key, verdict: 'excluded', evidence_command_ids: [id], observed_behavior }] })
+  for (const { command_id } of receipts.slice(0, -1)) await assert.rejects(confirm(command_id), /业务回执/)
+  await assert.rejects(confirm('actual', ''), /观察现象/)
+  await lv.saveRecord(root, { ...record, cleanup: { status: 'failed' } })
+  await assert.rejects(confirm('actual'), /恢复/)
+  assert.equal((await directRiskSummary(root, run)).direct_by_risk[key], undefined)
+  await lv.saveRecord(root, { ...record, cleanup: { status: 'ok' } })
+  const saved = await confirm('actual')
+  assert.equal(saved.confirmed_verdicts[0].business_command_id, 'actual')
+  assert.equal((await directRiskSummary(root, run)).direct_by_risk[key].verdict, 'excluded')
+})
+
+test('a recovery checkbox cannot erase post-check failures, planned restart needs verified new PID', async t => {
+  const { lv, root, confirm, rows } = await liveFixture(t)
+  const original = await lv.readRecord(root, verifyId)
+  const post_check = { pid_changed: true, process_alive: true, baseline_pid: '123', after_pid: '456', command_id: 'pid' }
+  for (const cleanup of [
+    { post_check: { process_alive: false } }, { network_check: { status: 'changed' } },
+    { network_check: { status: 'unknown' } }, { steps: [{ ok: false }] }, { post_check },
+  ]) {
+    await lv.saveRecord(root, { ...original, cleanup: { status: 'ok', ...cleanup } })
+    await assert.rejects(confirm(lv, { cleanup_verified: true, restart_reason: '测试方案约定重启' }), /恢复/)
+  }
+  await appendFile(lv.getTranscriptPath(root, verifyId), '\n' + JSON.stringify({
+    command_id: 'pid', session_id: verifyId, phase: 'post_check', stdout: '456\n', success: true, exit_code: 0,
+  }))
+  await assert.rejects(confirm(lv), /重启依据/)
+  const review = { restart_reason: '测试方案约定重启' }
+  await lv.saveRecord(root, { ...original, cleanup: { status: 'ok', post_check: { ...post_check, after_pid: '45' } } })
+  await assert.rejects(confirm(lv, review), /有效复查/)
+  await lv.saveRecord(root, { ...original, cleanup: { status: 'ok', post_check, network_check: { status: 'unknown' } } })
+  await assert.rejects(confirm(lv, review), /网络复查/)
+  assert.deepEqual(await rows(), [])
+  await lv.saveRecord(root, { ...original, cleanup: { status: 'ok', post_check } })
+  const saved = await confirm(lv, review)
+  assert.deepEqual(saved.cleanup.post_check, post_check)
+  assert.equal(saved.confirmed_verdicts[0].restart_reason, review.restart_reason)
+  assert.equal(saved.confirmed_verdicts[0].restart_command_id, 'pid')
+  assert.equal((await rows())[0].result, 'passed')
+})
 
 test('confirm validates the complete batch against the saved targets and local transcript before writing', async t => {
   const { lv, root, confirm, rows } = await liveFixture(t)

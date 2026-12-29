@@ -30,6 +30,44 @@ const work = 'echo CASE_READY'
 const cleanup = 'echo CASE_RELEASE'
 const wrongInterface = 'ip link set dev mockmgmt0 up'
 
+test('loopback CLI and host bind each observation to its case and step, keeping missing commands inconclusive', { skip }, async t => {
+  const dataRoot = await mkdtemp(path.join(tmpdir(), 'case-evidence-'))
+  const env = { id: 'test', name: 'fixture', host: { ip: '192.0.2.8', username: 'fixture' } }
+  t.mock.method(engine.mod.SshTransport.prototype, 'openNodeClient', () => assert.fail('unexpected network access'))
+  t.mock.method(engine.mod.SshTransport.prototype, 'exec', async (_, command) => command === 'echo MISSING'
+    ? { success: false, exit_code: 127, stdout: '', stderr: 'command not found' }
+    : { success: true, exit_code: 0, stdout: command.includes('PANGEA_PREFLIGHT_OK') ? snapshot : 'ready' })
+  const targets = [{ ...target, target_key: 'A', steps: [...target.steps, ...target.steps] }, { ...target, target_key: 'B' }]
+  const service = new LiveVerificationService({
+    environments: { get: async () => env }, ssh: { createSession: () => assert.fail('expected unified gateway') },
+    runWorker: async ({ cliPath, gatewayConfigPath, outputPath }) => {
+      const cli = (...args) => run(process.execPath, [cliPath, ...args, '--config', gatewayConfigPath])
+      const execute = async (key, step, command) => {
+        const { stdout } = await cli('exec', '--target', 'host', '--cmd', command, '--case-key', key, '--step', step)
+        return JSON.parse(stdout).command_id
+      }
+      const a1 = await execute('A', '1', 'echo A1')
+      const b = await execute('B', '1', 'echo MISSING')
+      const claim = (target_key, ...ids) => ({ target_key, business_outcome: 'met', observed_behavior: 'ready',
+        steps: ids.map((id, i) => ({ step_index: i + 1, observation: 'ready', evidence_command_ids: [id] })) })
+      const submit = (...items) => cli('submit-result', '--json', JSON.stringify({ items }))
+      await assert.rejects(submit(claim('A', a1, a1), claim('B', b)), e => e.stderr.includes('步骤不符'))
+      const a2 = await execute('A', '2', 'echo A2')
+      await assert.rejects(submit(claim('A', b, a2), claim('B', a1)), e => e.stderr.includes('其他目标'))
+      await submit(claim('A', a1, a2), claim('B', b))
+      return JSON.parse(await readFile(outputPath, 'utf8'))
+    },
+  })
+  t.after(async () => { await service.dispose(); await rm(dataRoot, { recursive: true, force: true }) })
+  const started = await service.start({ dataRoot, mode: 'case', environment_id: env.id, targets })
+  await Promise.all([...service.active.values()].map(item => item.done))
+  const { task, transcript } = await service.get(dataRoot, started.id)
+  assert.equal(task.status, 'completed', task.error)
+  assert.deepEqual(transcript.filter(row => row.phase === 'worker').map(row => [row.case_key, row.step]),
+    [['A', 1], ['B', 1], ['A', 2]])
+  assert.deepEqual(task.case_results.map(row => row.business_outcome), ['met', 'inconclusive'])
+})
+
 for (const offlineAt of ['worker', 'cleanup']) {
   test('unified array reports offline at ' + offlineAt + ' despite exit 0', { skip, timeout: 10000 }, async t => {
     const dataRoot = await mkdtemp(path.join(tmpdir(), 'pangea-array-down-'))

@@ -6,7 +6,7 @@ import { readFlowMetadata } from './flow-baseline.js'
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import { sourceFirstProjection, coverageSummary, caseQualitySummary, mainlineNodes } from './source-first-projection.js'
+import { sourceFirstProjection, coverageProjection, caseQualitySummary, mainlineNodes } from './source-first-projection.js'
 import { parseFlowText, unwrapFlows, normalizeFlows } from './flow-normalize.js'
 import { readableNotesEnvelope, sourceFirstExecutionView, sourceFirstUnitRows } from './runtime-view.js'
 import { activeDiagramDiagnostics } from './diagram-contract.js'
@@ -736,10 +736,12 @@ async function sourceFirstActionArtifacts(runDirectory, progress) {
   let deliveryUnavailable = false
   for (const [actionId, action] of Object.entries(progress?.actions ?? {})) {
     if (!action || typeof action !== 'object') continue
-    const addIssue = message => {
+    let task
+    const deliveryAction = action.stage === 'unit_analysis' || (action.stage === 'targeted_closure' && (action.status === 'accepted' || action.delivery_revision != null))
+    const addIssue = (message, reason = message.split('：')[0]) => {
       issues.push(message)
-      diagnostics.push({ action_id: actionId, message })
-      if (action.stage === 'unit_analysis' || (action.stage === 'targeted_closure' && (action.status === 'accepted' || action.delivery_revision != null))) deliveryUnavailable = true
+      diagnostics.push({ action_id: actionId, unit_id: task?.unit_id ?? action.unit_id ?? null, message, reason, delivery: deliveryAction })
+      if (deliveryAction) deliveryUnavailable = true
     }
     const recordedTaskPath = typeof action.task_path === 'string' ? path.resolve(action.task_path) : null
     const taskPath = recordedTaskPath && await pathKind(recordedTaskPath) === 'file' ? await realpath(recordedTaskPath) : recordedTaskPath
@@ -747,7 +749,6 @@ async function sourceFirstActionArtifacts(runDirectory, progress) {
       addIssue(`source-first action task 不可读取：${actionId}`)
       continue
     }
-    let task
     try { task = await readJson(taskPath) } catch (error) {
       addIssue(`source-first task JSON 不可读取：${actionId}：${error instanceof Error ? error.message : String(error)}`)
       continue
@@ -759,8 +760,10 @@ async function sourceFirstActionArtifacts(runDirectory, progress) {
       addIssue(`source-first result_path 越出 Run：${actionId}`)
     } else if (await pathKind(resultPath) === 'file') {
       try { result = await readJson(resultPath) } catch (error) {
-        addIssue(`source-first result JSON 不可读取：${actionId}：${error instanceof Error ? error.message : String(error)}`)
+        addIssue(`source-first result JSON 不可读取：${actionId}：${error instanceof Error ? error.message : String(error)}`, '结果文件损坏或 JSON 不可读取')
       }
+    } else if (action.status === 'accepted' || action.delivery_revision != null) {
+      addIssue(`已交付的结果文件缺失：${actionId}`, '已交付的结果文件缺失')
     }
     if (result && !readableNotesEnvelope(result)) {
       addIssue(`source-first result 记录外壳不可读取：${actionId}`)
@@ -818,7 +821,8 @@ async function sourceFirstActionArtifacts(runDirectory, progress) {
       addIssue(`source-first result revision 与已交付版本不一致：${actionId}`)
       result = null
     }
-    if ((!result || !Array.isArray(result.records)) && action.status === 'accepted') addIssue(`已接受结果记录不可读取：${actionId}`)
+    if ((!result || !Array.isArray(result.records)) && (action.status === 'accepted' || action.delivery_revision != null)
+      && diagnostics.at(-1)?.action_id !== actionId) addIssue(`已接受结果记录不可读取：${actionId}`)
     const records = Array.isArray(result?.records) ? result.records : []
     artifacts.push({
       action_id: actionId,
@@ -964,7 +968,7 @@ async function summarizeSourceFirstRun(dataRoot, runId, { includeDetails = false
   const projection = sourceFirstProjection(actionView.artifacts)
   let coverageGaps = null
   try { coverageGaps = await readJson(path.join(runDirectory, 'inputs', 'coverage-gaps.json')) } catch { /* Old Runs may not have frozen coverage input. */ }
-  const coverageOverview = coverageSummary(projection.test_cases, coverageGaps)
+  const { summary: coverageOverview, details: coverageDetails } = coverageProjection(projection.test_cases, coverageGaps)
   let incrementalRequest = contract?.incremental_request ?? null
   let incrementalSummary = null
   let impact = null
@@ -1071,7 +1075,11 @@ async function summarizeSourceFirstRun(dataRoot, runId, { includeDetails = false
     runtime_provenance: contract?.runtime_provenance ?? null,
     publication: { state: reportAvailable ? 'final' : actionView.artifacts.some(a => a.records.length) ? 'draft' : 'pending', revision: null },
     partial_delivery: progress.partial_delivery === true,
-    delivery_integrity: { status: progress.partial_delivery ? 'partial' : reportAvailable ? 'complete' : 'incomplete' },
+    delivery_integrity: {
+      status: actionView.deliveryUnavailable ? 'unavailable' : progress.partial_delivery ? 'partial' : reportAvailable ? 'complete' : 'incomplete',
+      ...(actionView.deliveryUnavailable ? { missing_actions: actionView.diagnostics.filter(item => item.delivery)
+        .map(({ action_id, unit_id, reason }) => ({ action_id, unit_id, reason })) } : {}),
+    },
     semantic_review: reviewEnabled ? { verdict: decisionAccepted ? progress.quality_status ?? null : null, method: 'graph_review' }
       : hasReviewRecords && progress.review_policy !== 'disabled' ? { verdict: progress.quality_status ?? null, method: 'graph_review' } : { verdict: null, method: 'disabled' },
     ...life,
@@ -1164,7 +1172,7 @@ async function summarizeSourceFirstRun(dataRoot, runId, { includeDetails = false
     summary.details = {
       ...projection,
       ...(impact ? { retest_impact: impact } : {}),
-      coverage_gaps: Array.isArray(coverageGaps) ? coverageGaps : null,
+      coverage_gaps: coverageDetails,
       source_first_records: records,
     }
     summary.workflow = workflow

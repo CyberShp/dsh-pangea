@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { sourceFirstProjection, coverageSummary, caseQualitySummary, recordTitle } from '../src/source-first-projection.js'
+import { sourceFirstProjection, coverageProjection, coverageSummary, caseQualitySummary, recordTitle } from '../src/source-first-projection.js'
 import { pathMembers } from '../src/flow-graph/layout.js'
 const record = (id, kind, body, extra = {}) => ({ record_id: id, kind, body, ...extra })
 const action = (unit, records, extra = {}) => ({ action_id: `run:analysis:${unit}`, stage: 'unit_analysis', status: 'accepted', task: { unit_id: unit }, result_path: `/run/${unit}.json`, revision: 4, records, ...extra })
@@ -265,8 +265,43 @@ test('coverage display accepts explicit legacy declarations and single reference
   })
   assert.deepEqual(coverageSummary([{ purpose: 'coverage', coverage_refs: ['7', 7, { coverage_id: 7 }] },
     { purpose: 'branch', coverage_refs: ['G1'] }], [{ coverage_id: 'G1' }, { coverage_id: 7 }, { coverage_id: '' }]), {
-    valid_gaps: 1, coverage_cases: 1, linked_cases: 1, linked_coverage_cases: 0, linked_valid_gaps: 1, unverified_refs: 1,
+    valid_gaps: null, coverage_cases: 1, linked_cases: null, linked_coverage_cases: null, linked_valid_gaps: null, unverified_refs: 2,
   })
+})
+
+test('coverage counts only unambiguous frozen targets and keeps candidate files visible', () => {
+  const gaps = [{ coverage_id: 'G', path: 'a.c' }, { coverage_id: 'G', file_path: 'b.c' }]
+  const item = { purpose: 'coverage', test_case_id: 'U1/case', coverage_refs: ['G'] }
+  const ambiguous = coverageProjection([item], gaps)
+  assert.deepEqual(ambiguous.summary, { valid_gaps: 0, coverage_cases: 1, linked_cases: 0, linked_coverage_cases: 0, linked_valid_gaps: 0, unverified_refs: 1 })
+  assert.deepEqual(ambiguous.details.map(gap => gap.path || gap.file_path), ['a.c', 'b.c'])
+  assert.ok(ambiguous.details.every(gap => gap.coverage_id_ambiguous && gap.linked_test_case_ids.length === 0))
+  const explicit = coverageProjection([{ ...item, coverage_refs: [{ coverage_id: 'G', path: 'b.c' }] }], gaps)
+  assert.deepEqual(explicit.summary, { valid_gaps: 1, coverage_cases: 1, linked_cases: 1, linked_coverage_cases: 1, linked_valid_gaps: 1, unverified_refs: 0 })
+  assert.deepEqual(explicit.details.map(gap => gap.linked_test_case_ids), [[], ['U1/case']])
+  for (const input of [[{}], null, undefined]) {
+    assert.deepEqual(coverageSummary([item], input), { valid_gaps: null, coverage_cases: 1, linked_cases: null, linked_coverage_cases: null, linked_valid_gaps: null, unverified_refs: 1 })
+  }
+})
+
+test('injection context respects resolved flow IDs, explicit cross-unit links and scoped historical aliases', async () => {
+  const { extractAnalysisContext } = await import('../src/fault-injection.js')
+  const rows = ['U1', 'U2'].map(unit => action(unit, [
+    record('case', 'test_case', { case_id: 'C1' }),
+    record('flow', 'flow', { flow_id: 'F1', paths: [{ path_id: 'P', case_ids: ['C1'] }] }),
+  ]))
+  const project = sourceFirstProjection(rows)
+  const flows = (details, selected) => extractAnalysisContext({ details }, selected)?.flows?.map(row => row.flow_id) ?? []
+  assert.deepEqual(flows(project, [project.test_cases[0]]), ['U1/flow'])
+  assert.deepEqual(flows(project, [project.test_cases[1]]), ['U2/flow'])
+  assert.deepEqual(flows(project, project.test_cases), ['U1/flow', 'U2/flow'])
+  rows[0].records[0].body.flow_refs = [{ unit_id: 'U2', flow_id: 'F1' }]
+  const cross = sourceFirstProjection(rows)
+  assert.deepEqual(flows(cross, [cross.test_cases[0]]), ['U1/flow', 'U2/flow'])
+  const legacy = { business_flows: ['U1', 'U2'].map(unit_id => ({ unit_id, flow_id: unit_id + '/F1', paths: [{ case_ids: ['C1'] }] })) }
+  assert.deepEqual(flows(legacy, [{ unit_id: 'U1', case_id: 'C1' }]), ['U1/F1'])
+  assert.deepEqual(flows(legacy, [{ unit_id: 'U1', flow_refs: [{ unit_id: 'U2', flow_id: 'U2/F1' }] }]), ['U2/F1'])
+  assert.deepEqual(flows({ business_flows: [{ flow_id: 'F', paths: [{ case_ids: ['C'] }] }] }, [{ case_id: 'C' }]), ['F'])
 })
 
 test('risk display maps explicit historical aliases while retaining canonical values and original bodies', () => {

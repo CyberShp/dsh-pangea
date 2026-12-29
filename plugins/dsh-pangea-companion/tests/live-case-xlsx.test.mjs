@@ -139,3 +139,41 @@ test('bounds decompression and repetition and rejects ambiguous ZIP records and 
   const repeated = '<row>' + inline('A1', '标题') + '</row>' + '<row><c t="s"><v>0</v></c></row>'.repeat(300)
   assert.throws(() => read(parts(['数据'], repeated, '<si><t>' + '值'.repeat(20000) + '</t></si>')), /总量超限/)
 })
+
+test('all exported worksheets strip terminal color and escape XML-invalid characters without altering the source', () => {
+  const raw = '\x1b[32mLINK_UP\x1b[0m\n中文 “引用” & < > 🔗\t\x00\x01\uFFFE_x0001_'
+  const expected = 'LINK_UP\n中文 “引用” & < > 🔗\t\\u0000\\u0001\\ufffe_x0001_'
+  const item = { test_case_id:'TC1', title:'端口', step_pairs:[{action:'查询', expected:raw}],
+    constraints:[raw], linked_notes:[{ title:'说明', source_record:{body:{content:raw}} }] }
+  const table = readCaseWorkbook(buildTestCaseXlsx({details:{test_cases:[item]}}))
+  const [info, notes] = table.supplementary
+  assert.equal(table.rows[0][5], '1. '+expected)
+  assert.equal(info.rows[0][info.headers.indexOf('constraints')],expected)
+  assert.equal(notes.rows[0][4],expected)
+  assert.equal(item.step_pairs[0].expected,raw)
+})
+
+test('legacy appendix pairs labelled inputs and results by ID and keeps coverage while rejecting ambiguous edits', async () => {
+  const { prepareCaseInput } = await import('../src/live-case-parser.js')
+  const read = async (results, extra = '') => {
+    const row = (index, values) => '<row r="' + index + '">' +
+      values.map((value,i) => inline(String.fromCharCode(65+i) + index, value)).join('') + '</row>'
+    const sheet = (headers, values) => row(1, headers) + row(2, values)
+    const main = sheet(['用例ID','标题','操作步骤','预期结果'], [
+      'T1','核对','1. 读取\n\n参数组合：\nA. 输入甲\nB. 输入乙','1. 正常\n\n参数组合预期：\n' + results,
+    ])
+    const appendix = sheet(['序号','用例身份','用例ID','coverage_refs','variants_json'], ['1','unit/1','T1','U1/R1；U2/R2',extra])
+    const entries = parts(['测试用例','执行条件与依据'], main)
+    entries.at(-1)[1] = entries.at(-1)[1].replace(main, appendix)
+    return (await prepareCaseInput({source:{kind:'import',id:'old'}, workbook:zipStore(entries)})).request.targets[0]
+  }
+  const target = await read('B. 结果乙\nA. 结果甲')
+  assert.deepEqual(target.variants, [
+    {variant_id:'A',input:'输入甲',expected:'结果甲'}, {variant_id:'B',input:'输入乙',expected:'结果乙'},
+  ])
+  assert.deepEqual(target.coverage_refs, ['U1/R1','U2/R2'])
+  assert.equal(target.coverage_unlinked, true)
+  await assert.rejects(read('A. 甲\nA. 乙'), /重复/)
+  await assert.rejects(read('A. 甲'), /编号不符/)
+  await assert.rejects(read('A. 甲\nB. 乙', JSON.stringify(target.variants)), /不一致/)
+})

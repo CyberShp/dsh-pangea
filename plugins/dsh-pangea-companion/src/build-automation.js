@@ -101,12 +101,16 @@ function checkoutEvidence(receipt, manifest) {
 function normalizedArtifacts(receipt) {
   if (!Array.isArray(receipt.artifacts) || !receipt.artifacts.length || receipt.artifacts.length > 64) mismatch()
   const seen = new Set()
-  return receipt.artifacts.map(item => {
+  return receipt.artifacts.map((item, index) => {
     const { package_id, artifact_ref, file_name, total_bytes } = item || {}
     const package_sha256 = typeof item?.package_sha256 === 'string' ? item.package_sha256.trim().toLowerCase() : ''
     if (!validId(package_id) || !validHash(package_sha256) || !validId(artifact_ref) || seen.has(package_id)) mismatch()
     seen.add(package_id)
+    // A job-level variant describes the selected main package only. Attachments
+    // may be a different build or have no declared variant at all.
+    const reported = item.build_variant ?? item.variant ?? (index === 0 ? receipt.build_variant : undefined)
     return { package_id, package_sha256, artifact_ref, ...(safeName(file_name) && { file_name }),
+      ...(variants.includes(reported) && { reported_variant: reported }),
       ...(Number.isSafeInteger(total_bytes) && total_bytes > 0 && { total_bytes }) }
   })
 }
@@ -354,6 +358,7 @@ export class BuildAutomation {
     job.checkout_status = evidence.checkout_status
     job.package_context = {
       repositories: manifest.repositories, ...evidence, variant: job.variant || 'platform',
+      ...(job.variant && !artifacts[0].reported_variant && { variant_source: 'rule' }),
       tasks: current.items.map(({ run_id, task_id }) => ({ run_id, task_id })),
     }
     job.pending_artifacts = artifacts

@@ -3,6 +3,7 @@ import { lstat } from 'node:fs/promises'
 import { writeTaskStoreFile } from './task-store.js'
 import { maskedCaseText as safe } from './verification-output-reader.js'
 import { readWorkPlan } from './live-work-plan.js'
+import { recoveryProblem } from './verification-evidence.js'
 
 // Snapshot the materials actually selected for this run while they still
 // exist. A reference is not a claim that the agent has run a business task.
@@ -54,10 +55,21 @@ function summaryOfReceipt(row) {
       stderr_preview: safe(row.stderr, 600), error: safe(row.error, 500) }) }
 }
 
+// Apply host observations to new reports and old snapshots on read. Keep
+// the business outcome and the cleanup commands' own status unchanged.
+export function withCaseRecovery(report, cleanup) {
+  const problem = recoveryProblem(cleanup)
+  if (!problem) return report
+  return {
+    ...report, cleanup: { ...report.cleanup, recovery_problem: problem },
+    case_results: report.case_results?.map(row => ({ ...row, cleanup_verified: false })),
+  }
+}
+
 // The host artifact is independent of the worker submission. Never replace a
 // missing or rejected result.json with invented step outcomes or a verdict.
 export function caseReport(task, transcript, targets) {
-  return {
+  return withCaseRecovery({
     schema_version: 1, kind: 'case-verification-report', verify_id: task.id, run_id: task.run_id,
     status: task.status, created_at: task.created_at, diagnostic: task.diagnostic,
     study_summary: task.study_summary, work_plan: task.work_plan || [],
@@ -66,13 +78,14 @@ export function caseReport(task, transcript, targets) {
     case_results: (task.case_results || []).map(r => ({
       target_key: r.target_key, execution_target_key: r.execution_target_key, variant_index: r.variant_index,
       business_outcome: r.business_outcome, observed_behavior: safe(r.observed_behavior, 2048),
+      ...(r.notes && { notes: safe(r.notes, 2048) }),
       cleanup_verified: r.cleanup_verified, evidence_command_ids: r.evidence_command_ids,
     })),
     cleanup: { status: task.cleanup?.status || 'unknown', network: task.cleanup?.network_check?.status,
       steps: task.cleanup?.steps?.map(s => ({ ok: s.ok, command_id: s.command_id, target: s.target, error: safe(s.error) })) },
     transcript: 'ssh-transcript.jsonl',
     receipts: transcript.filter(r => !r.session_id || r.session_id === task.id).map(summaryOfReceipt),
-  }
+  }, task.cleanup)
 }
 
 function locate(task, worker, last, timing) {

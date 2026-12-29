@@ -185,6 +185,7 @@ export function createRepositorySettings(React) {
             h('select', { 'aria-label': '配置仓库', value: selected, disabled: busy, onChange: event => choose(event.target.value) },
               items.filter(item => !repositories.length || repositories.some(repo => repo.repo_id === item.repository_id)).map(item => h('option', { key: item.repository_id, value: item.repository_id }, item.name)))),
           field('项目构建流水线 URL', 'pipeline_url')),
+        currentRepo?.settings_error && h('p', { role: 'alert' }, currentRepo.name + ' · ' + currentRepo.settings_error),
         h('p', { className: 'pangea-repo-status' }, sourceLabel(currentRepo?.source),
           currentRepo?.settings?.git_path ? ` · 已关联打桩仓库：${currentRepo.settings.git_path}` : ''),
         h('details', { className: 'pangea-repo-subdetails', open: needsGitLink || undefined },

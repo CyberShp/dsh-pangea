@@ -226,3 +226,38 @@ test('explicit retry with a damaged journal starts afresh and keeps unowned file
   assert.equal(await readFile(journal, 'utf8'), 'invalid')
   assert.equal(await readFile(path.join(retained, 'notes'), 'utf8'), 'user notes')
 })
+
+test('重试采用本次读取的远端提交，旧暂存及用户文件保留', async t => {
+  const f = await fixture(t)
+  await assert.rejects(importRepository({ ...f.input, syncBranch: 'bad..branch' }))
+  const [old] = await f.pending()
+  await writeFile(path.join(old, 'notes.txt'), 'user change')
+  await writeFile(path.join(f.source, 'next.txt'), 'new commit')
+  await sourceGit(f.source, ['add', '.'])
+  await sourceGit(f.source, ['commit', '-m', 'next'])
+  const head = await sourceGit(f.source, ['rev-parse', 'HEAD'])
+  await sourceGit(f.source, ['push', f.remote, 'main'])
+  const current = await importRepository({ ...f.input, expectedCommit: head })
+  assert.equal(current.source.commit, head)
+  assert.equal(await readFile(path.join(old, 'notes.txt'), 'utf8'), 'user change')
+  assert.equal(await sourceGit(old, ['rev-parse', 'HEAD']), f.commit)
+})
+
+test('选中分支后远端再次更新不能静默使用其他版本', async t => {
+  const f = await fixture(t)
+  await assert.rejects(importRepository({ ...f.input, expectedCommit: 'f'.repeat(40) }), /重新读取远端分支/)
+  assert.deepEqual((await repositoryStatus(f.dataRoot)).repositories, [])
+  assert.equal((await importRepository({ ...f.input, expectedCommit: f.commit })).source.commit, f.commit)
+})
+
+test('旧项目配置损坏时仍显示已成功导入的新仓，原配置不被覆盖', async t => {
+  const f = await fixture(t)
+  await importRepository(f.input)
+  const settings = path.join(f.dataRoot, '.pangea', 'repository-settings', 'project.json')
+  await writeFile(settings, '{broken')
+  await importRepository({ ...f.input, repositoryId: 'second' })
+  const state = await repositoryStatus(f.dataRoot)
+  assert.match(state.repositories.find(row => row.name === 'project').settings_error, /配置/)
+  assert.equal(state.repositories.find(row => row.name === 'second').source.commit, f.commit)
+  assert.equal(await readFile(settings, 'utf8'), '{broken')
+})

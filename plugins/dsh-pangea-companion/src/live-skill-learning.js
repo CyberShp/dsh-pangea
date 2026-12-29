@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { mkdir, readdir, rename } from 'node:fs/promises'
 import path from 'node:path'
 import { learningPath, needsSkillLearning, readText, saveText, skillDomain } from './live-skill-context.js'
@@ -8,6 +9,18 @@ import { expandSkillScript } from './live-skill-script.js'
 
 const page = name => path.join('skills', name, 'SKILL.md')
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
+// Only the already checked references belong to this snapshot. Read in chunks
+// so a long manual doesn't have to fit in memory. Ignore absolute Run paths.
+async function materialRevision(root, materials, signal) {
+  const entries = []
+  for (const file of [...materials.files].sort()) {
+    const hash = createHash('sha256')
+    for await (const bytes of createReadStream(file, { signal })) hash.update(bytes)
+    entries.push([path.relative(root, file).split(path.sep).join('/'), hash.digest('hex')])
+  }
+  return digest([Boolean(materials.sourceRoot), entries])
+}
 const usageOf = text => text.match(/^\s*("""|''')([\s\S]+?)\1/)?.[2].trim()
 
 function skipScript(record, err) {
@@ -70,14 +83,18 @@ export async function prepareLiveSkills({ record, cwd, dataRoot, targets, enviro
   if (!await needsSkillLearning(dataRoot, targets, environment, record.instructions)) return
   const domain = skillDomain(targets[0])
   const version = environment.firmware_version || environment.product_version || environment.version || ''
+  const deployment = environment.deployment || ''
+  const materials = await liveSkillMaterials({ dataRoot, runId: record.run_id, toolReferenceFiles })
+  if (!materials) return
+  const revision = await materialRevision(path.resolve(dataRoot, 'runs', record.run_id, 'inputs'), materials, signal)
   // No case IDs or expected answers. Without a version reuse only within this frozen Run.
-  const folder = learningPath(digest(['skills-v3', domain.toLowerCase(), environment.id, environment.name,
+  const folder = learningPath(digest(['skills-v4', deployment, revision, domain.toLowerCase(), environment.id, environment.name,
     ...(environment.array_model ? [environment.array_model] : []), version, version ? null : record.run_id,
     environment.array?.ip, environment.service_topology, environment.stimulus_playbook]))
   try {
     const pages = await readPages(dataRoot, folder)
     if (await readText(dataRoot, path.join(folder, 'verified.sha256')) !== digest(pages)) throw new Error('已核对的 Skill 正文已变化')
-    record.skill_generation = { status: 'reused', folder, version, names: Object.keys(pages), reviewed: true }
+    record.skill_generation = { status: 'reused', folder, version, deployment, material_revision: revision, names: Object.keys(pages), reviewed: true }
     let script = await getScript(record, dataRoot, folder, pages)
     if (script) {
       const hash = digest([script, pages])
@@ -93,13 +110,11 @@ export async function prepareLiveSkills({ record, cwd, dataRoot, targets, enviro
     if (error.code !== 'ENOENT') throw error
   }
 
-  const materials = await liveSkillMaterials({ dataRoot, runId: record.run_id, toolReferenceFiles })
-  if (!materials) return
   const task = path.join('.pangea', 'live-verification', record.id)
   const learner = path.join(task, 'learner')
   const scratchDirectory = path.resolve(dataRoot, learner)
   const manifest = 'materials.json'
-  const goals = JSON.stringify({ domain, version, ...(environment.array_model ? { array_model: environment.array_model } : {}) })
+  const goals = JSON.stringify({ domain, version, ...(deployment && { deployment }), ...(environment.array_model ? { array_model: environment.array_model } : {}) })
   const inputs = JSON.stringify(materials, null, 2)
   await saveText(dataRoot, path.join(learner, manifest), inputs)
   await mkdir(path.join(scratchDirectory, 'skills'), { recursive: true })
@@ -148,7 +163,7 @@ export async function prepareLiveSkills({ record, cwd, dataRoot, targets, enviro
   signal.throwIfAborted()
   const review = JSON.parse(await readText(dataRoot, path.join(check, 'checks.json')))
   if (review?.ok !== true) throw new Error('正文未通过独立核对。' + String(review?.reason || '').slice(0, 300))
-  Object.assign(record.skill_generation, { status: 'candidate', folder, version, names: Object.keys(pages), reviewed: true })
+  Object.assign(record.skill_generation, { status: 'candidate', folder, version, deployment, material_revision: revision, names: Object.keys(pages), reviewed: true })
   if (script) {
     try {
       const file = path.join(learner, script.dir, script.name)

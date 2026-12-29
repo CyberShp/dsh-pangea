@@ -170,7 +170,7 @@ for (const unified of [false, true]) {
   })
 
   test(where + ' gateway blocks a revoked guide before dispatch without blocking host cleanup', { skip }, async t => {
-    const doc = { digest: sha(guide), topic: 'bins', revision: 1, version: '7.0', body: guide }
+    const doc = { digest: sha(guide), title: row.title, topic: 'bins', revision: 1, version: '7.0', body: guide }
     let revoked = false
     const teamKnowledge = {
       bind: async (domain, scope) => {
@@ -200,7 +200,7 @@ for (const unified of [false, true]) {
 
 test('team guidance rejects replay, specialised operations and changed versions', async t => {
   const { dataRoot } = await fixture(t)
-  const base = { digest: sha(guide), revision: 1, topic: 'bins', body: guide }
+  const base = { digest: sha(guide), title: row.title, revision: 1, topic: 'bins', body: guide }
   for (const change of [{ operation_access: 'replay-only' }, { operation: { format: 'pangea.precise/4' } },
     { quality: { migration: { access: 'restricted' } } }, { version: '9.1' }, { digest: sha('changed') }]) {
     await assert.rejects(bindTeamGuide(() => ({ bind: async () => base, content: async () => ({ ...base, ...change }) }),
@@ -313,4 +313,31 @@ test('semantic cache has no command authority and cannot preserve an outdated Sk
   const next=ctx(guide.replace('storectl','newtool'))
   assert.equal(matchSkillRead({...c,skillContext:next.skillContext}).status,'skipped')
   assert.equal(matchSkillRead({...c,skillContext:next.skillContext,grants:next.grants}).command,'newtool show bin Z-98')
+})
+
+test('ordinary routing filters by requested action before matching versions, preserving manual choices and CodeHub pins', async t => {
+  const { dataRoot } = await fixture(t)
+  const target = { domain:'iSCSI', title:'4K 随机读', steps:['发起读业务'] }
+  const page = (title, change = {}) => ({ digest:sha(title), articleId:title, revision:1, title,
+    topic:'iSCSI', body:'用于测试的指南', git_commit:'source', git_source_commit:'snapshot', ...change })
+  const create = page('创建映射')
+  const query = page('查询链路')
+  const replay = page('4K 随机读', { operation_access:'replay-only' })
+  const bind = (rows, overrides = {}) => bindTeamGuide(() => ({
+    bindForTask: select => select(rows, []),
+  }), {dataRoot, targets:[target], environment:env, ...overrides})
+  for (const rows of [[create], [create,query], [replay], [page('4K 随机读', { operation:{ format:'pangea.precise/4' } })]]) {
+    assert.equal(await bind(rows), undefined)
+  }
+  const explicit = await bind([create, query], {selections:[create]})
+  assert.equal(explicit.binding.articleId, create.articleId)
+  await assert.rejects(bind([replay], {selections:[replay]}), /隔离复演/)
+  const task = {targets:[{...target, steps:['查询链路', '创建映射']}]}
+  const result = await bind([create, query, replay], task)
+  assert.deepEqual(result.bindings.map(b => b.title), ['查询链路','创建映射'])
+  assert.equal(result.binding.git_source_commit, 'snapshot')
+  await assert.rejects(bind([query, page('查询链路', {digest:sha('other'),articleId:'other'})], task), /多个同等适用/)
+  await assert.rejects(bind([query, page('iSCSI 查询链路')], task), /多个同等适用/)
+  const legacy = () => ({bind: async () => query, content: async () => assert.fail('unrelated document')})
+  assert.equal(await bindTeamGuide(legacy, {dataRoot, targets:[target], environment:env}), undefined)
 })

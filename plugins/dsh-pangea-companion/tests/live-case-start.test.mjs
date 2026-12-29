@@ -168,7 +168,7 @@ test('team knowledge is pinned at case start, consumed by the actual prompt and 
   const reader = new TeamKnowledge({ source, home: path.join(dataRoot, 'reader') })
   service.teamProvider = () => reader
   async function issue(body, base = '') {
-    const draft = await author.save({ topic:'Xnet', title:'本次目标', deployment:'集中式', model:'C1', version:'6.2', body, base })
+    const draft = await author.save({ topic:'Xnet', title:'查本次任务', deployment:'集中式', model:'C1', version:'6.2', body, base })
     await author.submit({ draftId:draft.id, etag:draft.etag })
     const [proposal] = (await author.overview()).proposals
     return author.review({ proposalId:proposal.id, etag:proposal.etag, decision:'publish' })
@@ -212,7 +212,7 @@ test('ordinary launch resolves one published guide, rejects stale or inapplicabl
   env.array_model = 'C1'
   env.firmware_version = '6.2'
   const publish = async (body, previous) => {
-    const draft = await author.save({ topic:'NAS', deployment:'集中式', model:'C1', version:'6.2', title:'检查任务',
+    const draft = await author.save({ topic:'NAS', deployment:'集中式', model:'C1', version:'6.2', title:'查本次任务',
       articleId:previous?.articleId || randomUUID(), base:previous?.digest, body })
     const proposalId = await author.submit({ draftId:draft.id, etag:draft.etag })
     const [proposal] = (await author.overview()).proposals
@@ -375,7 +375,7 @@ test('a shared operation alone is a complete match even when unrelated domain ar
   assert.deepEqual(task.team_knowledge_list.map(row => row.title), ['端口基线'])
 })
 
-test('prohibitions and expected results do not select operations, including through the domain fallback', async t => {
+test('prohibitions and expected results do not select operations even within the requested domain', async t => {
   const f = await multiGuideFixture(t, async w => {
     assert.doesNotMatch(w.prompt, /核实原任务新增的完成记录|按同一物理端口比较前后基线|配额操作指引/)
     return { items:[{target_key:key,business_outcome:'not_run',notes:'检查知识引用'}] }
@@ -901,7 +901,7 @@ async function review({ scratchDirectory }, checks = []) {
   await writeFile(path.join(scratchDirectory, 'checks.json'), JSON.stringify({ ok: true, checks }))
 }
 
-test('cold learning uses only domain and version, an independent review and the same verified pages across new cases', async t => {
+test('cold learning uses domain and version without case details and rechecks replacement manuals', async t => {
   const starts = []
   const f = await coldFixture(t, async w => {
     const input = JSON.parse(await readFile(w.inputPath, 'utf8'))
@@ -931,7 +931,7 @@ test('cold learning uses only domain and version, an independent review and the 
       assert.doesNotMatch(prompt, /diagnose|itest|模拟阵列|读写方向|所属链路|ri8|wo3|WA5|NAS-1[1-5]/i)
       const material = JSON.parse(await readFile(path.join(opts.scratchDirectory, 'materials.json'), 'utf8'))
       assert.equal(material.files.length, 1)
-      assert.match(material.files[0], /reference\.md$/)
+      assert.match(material.files[0], /(?:reference|manual)\.md$/)
       await writeDraft(opts)
       return { id: 'learner-session', result: Promise.resolve({ stopReason: 'completed' }), dispose() { disposed = true } }
     } },
@@ -976,9 +976,10 @@ test('cold learning uses only domain and version, an independent review and the 
   f.cases[0].step_pairs[0].action = '观察另一个新任务'
   f.cases[0].title = '另一项用例'
   const second = await f.run()
-  assert.equal(second.skill_generation?.status, 'reused')
-  assert.equal(second.learner_session, undefined)
-  assert.equal(second.skill_review_session, undefined)
+  assert.equal(second.skill_generation?.status, 'saved')
+  assert.notEqual(second.skill_generation.folder, first.skill_generation.folder)
+  assert.equal(second.learner_session.agent_session_id, 'learner-session')
+  assert.equal(second.skill_review_session.agent_session_id, 'review-session')
   assert.equal(starts[1].input.tool_reference_files, undefined)
   assert.equal(starts[1].input.source_snapshot_root, undefined)
   assert.match(starts[1].prompt, /直接用网关完成尚缺的基线观察.*不要先列目录/)
@@ -1226,7 +1227,6 @@ test('an undeclared version confines reuse to the original analysis, even with a
   f.service.learnSkills = opts => opts.label ? review(opts) : writeDraft(opts)
   const first = await f.run()
   assert.equal(first.skill_generation.status, 'saved')
-  await rm(f.manifest)
   const same = await f.run()
   assert.equal(same.skill_generation.status, 'reused')
   const task = await f.service.start({

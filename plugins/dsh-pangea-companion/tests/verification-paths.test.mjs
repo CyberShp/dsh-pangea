@@ -431,3 +431,45 @@ test('目标与对照可选各自的 VLAN 和 IP，切换与互换同步更新�
   assert.equal(get('主机业务网口').value, '', '不同 VLAN 不能默认将物理接线口用作业务口')
   assert.equal(get('主机业务 IP').value, '')
 })
+
+test('沿用旧路径时只要求重选消失的 VLAN，保留接线与另一侧接口，互换不绕过核对', async t => {
+  const ui = await setupPanel(t)
+  if (!ui) return
+  const { s, starts, render, get, choose, button, click, container, clearTask, fold } = ui
+  const host = s.devices[0]
+  host.ports.forEach((p, i) => {
+    p.hostObserved = { name: 'ens2f' + i, link: 'up', ips: [], bond: 'bond0', collectedAt: time }
+  })
+  host.hostDiscovery.logical = [
+    { name: 'bond0', kind: 'bond', collectedAt: time, ips: [] },
+    { name: 'bond0.100', kind: 'vlan', parent: 'bond0', collectedAt: time, ips: ['198.51.100.10'] },
+    { name: 'bond0.200', kind: 'vlan', parent: 'bond0', collectedAt: time, ips: ['198.51.100.20'] },
+  ]
+  const select = (label, nic) => choose(label, [...get(label).options].find(o => o.textContent.startsWith(nic)).value)
+  await render(1)
+  await fold('选择路径', true)
+  await click('接线 1 目标路径')
+  await click('接线 2 目标路径')
+  await click('接线 3 对照路径')
+  await select('目标业务接口', 'bond0.100')
+  await select('对照业务接口', 'bond0.200')
+  await click('开始核验')
+  clearTask()
+  host.hostDiscovery.logical.splice(1, 1)
+  s.revision++
+  await render(1)
+  await click('沿用上次路径')
+  assert.equal(button('开始核验').disabled, true)
+  assert.match(container.textContent, /目标.*bond0\.100.*重新选择/)
+  assert.equal(get('主机业务网口').value, '')
+  assert.equal(get('主机业务 IP').value, '')
+  await click('互换目标与对照')
+  assert.equal(button('开始核验').disabled, true)
+  assert.match(container.textContent, /对照.*bond0\.100.*重新选择/)
+  assert.equal(get('主机业务网口').value, 'bond0.200')
+  await select('对照业务接口', 'bond0.200')
+  await click('开始核验')
+  assert.deepEqual(starts[1].network_selection.paths, { target: [2], control: [0, 1] })
+  assert.equal(starts[1].network_selection.host_interfaces.target.nic, 'bond0.200')
+  assert.equal(starts[1].network_selection.host_interfaces.control.nic, 'bond0.200')
+})

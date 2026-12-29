@@ -145,7 +145,10 @@ export async function repositoryStatus(dataRoot, { forceRefresh = false } = {}) 
   await mapWithConcurrency(repositories, 6, async repo => {
     const [source, settings] = await Promise.all([
       inspectSource(path.join(repositoriesRoot, repo.repository_id)),
-      readRepositorySettings(resolvedRoot, repo.repository_id),
+      readRepositorySettings(resolvedRoot, repo.repository_id).catch(error => {
+        repo.settings_error = error instanceof SyntaxError ? '仓库配置文件损坏，请检查该项目的 JSON。' : '暂时无法读取该仓库配置。'
+        return null
+      }),
     ])
     repo.source = source
     repo.settings = settings
@@ -162,12 +165,14 @@ export async function repositoryStatus(dataRoot, { forceRefresh = false } = {}) 
   return structuredClone(value)
 }
 
-export async function importRepository({ dataRoot, sourcePath, repositoryId, gitUrl, baseRef, pipelineUrl, syncBranch, autoSync, restartUnconfirmed = false }) {
+export async function importRepository({ dataRoot, sourcePath, repositoryId, gitUrl, baseRef, expectedCommit, pipelineUrl, syncBranch, autoSync, restartUnconfirmed = false }) {
   if (!gitUrl && (typeof sourcePath !== 'string' || !sourcePath.trim())) throw new Error('source folder is required')
   const name = normalizeRepositoryId(repositoryId)
   const pipeline = validatePipeline(pipelineUrl)
   const remoteUrl = gitUrl ? validateGitUrl(gitUrl) : null
   const ref = validateRef(baseRef)
+  if (remoteUrl && expectedCommit != null && (typeof expectedCommit !== 'string' ||
+      !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(expectedCommit))) throw new Error('分支提交号无效，请重新读取远端分支。')
   await mkdir(dataRoot, { recursive: true })
   const repositoriesRoot = path.join(dataRoot, 'repositories')
   await mkdir(repositoriesRoot, { recursive: true })
@@ -196,6 +201,11 @@ export async function importRepository({ dataRoot, sourcePath, repositoryId, git
       repositoryOperationSignal()?.throwIfAborted()
       attempt = remoteImportPaths(dataRoot, resolvedRepositoriesRoot, name, remoteUrl, ref, retry++)
       cloneComplete = await reusableClone(attempt, restartUnconfirmed)
+      if (cloneComplete && expectedCommit) {
+        const retained = await sourceGit(attempt.staging, ['rev-parse', '--verify', `refs/remotes/origin/${ref}^{commit}`]).catch(() => '')
+        // Keep a stale or edited staging tree untouched. Try the next slot.
+        if (retained !== expectedCommit.toLowerCase()) cloneComplete = null
+      }
     } while (cloneComplete === null)
   }
   const temporaryDestination = attempt?.staging || path.join(resolvedRepositoriesRoot, '.pangea-import-' + randomUUID())
@@ -219,6 +229,12 @@ export async function importRepository({ dataRoot, sourcePath, repositoryId, git
       phase = 'checkout-and-verify'
       await recordAttempt({ status: 'running' })
       await checkoutImportedBranch(temporaryDestination, ref)
+      if (expectedCommit) {
+        const head = await sourceGit(temporaryDestination, ['rev-parse', 'HEAD'])
+        if (head !== expectedCommit.toLowerCase()) {
+          throw new Error(`所选提交 ${expectedCommit.slice(0, 12)} 与下载的 ${head.slice(0, 12)} 不同，请重新读取远端分支。`)
+        }
+      }
     } else {
       // A linked worktree's .git file points outside the directory. Materialize its history first.
       let worktree = false
@@ -266,7 +282,7 @@ export async function importRepository({ dataRoot, sourcePath, repositoryId, git
         try { await rename(destination, temporaryDestination) }
         catch { retainedPath = destination }
       }
-      error.message += `；已保留下载的仓库：${retainedPath}。${retainedPath === temporaryDestination ? '使用相同地址、分支和仓库名称重试将复用下载内容。' : '目录回移失败，请先检查该目录；再次导入不会覆盖它。'}`
+      error.message += `；已保留下载的仓库：${retainedPath}。${retainedPath === temporaryDestination ? '重试时将复用匹配所选提交的下载内容。' : '目录回移失败，请先检查该目录；再次导入不会覆盖它。'}`
     } else {
       await rm(temporaryDestination, { recursive: true, force: true }).catch(() => {})
       if (destinationCreated) await rm(destination, { recursive: true, force: true }).catch(() => {})

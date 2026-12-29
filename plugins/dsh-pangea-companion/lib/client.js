@@ -1740,6 +1740,7 @@ window.__ModuleLoader__.load({
                 h('select', { 'aria-label': '配置仓库', value: selected, disabled: busy, onChange: event => choose(event.target.value) },
                   items.filter(item => !repositories.length || repositories.some(repo => repo.repo_id === item.repository_id)).map(item => h('option', { key: item.repository_id, value: item.repository_id }, item.name)))),
               field('项目构建流水线 URL', 'pipeline_url')),
+            currentRepo?.settings_error && h('p', { role: 'alert' }, currentRepo.name + ' · ' + currentRepo.settings_error),
             h('p', { className: 'pangea-repo-status' }, sourceLabel(currentRepo?.source),
               currentRepo?.settings?.git_path ? ` · 已关联打桩仓库：${currentRepo.settings.git_path}` : ''),
             h('details', { className: 'pangea-repo-subdetails', open: needsGitLink || undefined },
@@ -1913,6 +1914,16 @@ window.__ModuleLoader__.load({
     ])
     const REVIEWED_VERIFICATION = Symbol('reviewed verification')
 
+    // A successful cleanup command cannot overrule a later host observation.
+    function recoveryProblem(cleanup) {
+      if (cleanup?.status === 'failed' || cleanup?.steps?.some(step => step.ok === false)) return '环境清理失败'
+      if (cleanup?.post_check?.process_alive === false) return '目标进程未恢复'
+      if (cleanup?.network_check?.status === 'changed') return '网络仍有变化'
+      if (cleanup?.network_check?.status === 'unknown') return '网络复查未采全'
+      if (cleanup?.post_check?.pid_changed) return '目标进程已重启'
+      return ''
+    }
+
     function hasPointRevision(task) {
       const state = task.point_state
       return Boolean(state?.revised || state?.withdrawn_point_ids?.length || state?.requires_rebuild)
@@ -2070,7 +2081,7 @@ window.__ModuleLoader__.load({
         '业务回执 ' + binding.business_command_id, ...checks].join(' · ')
     }
 
-    return { NON_HIT_FIELDS, REVIEWED_VERIFICATION, hasPointRevision, pointVerificationIssue, requestReturnLines, requestReturnSummary, casePointIds, onlyCounters, hasBusinessNotes, hitCounts, positiveHitCounts, hasPositiveHitCount, hasCaseHit, hasReviewedTrace, reviewVerification, bindingSummary }
+    return { NON_HIT_FIELDS, REVIEWED_VERIFICATION, recoveryProblem, hasPointRevision, pointVerificationIssue, requestReturnLines, requestReturnSummary, casePointIds, onlyCounters, hasBusinessNotes, hitCounts, positiveHitCounts, hasPositiveHitCount, hasCaseHit, hasReviewedTrace, reviewVerification, bindingSummary }
     })()
 
     const __faultInjectionCandidates = (() => {
@@ -2095,9 +2106,12 @@ window.__ModuleLoader__.load({
     // belongs only to the pre-build history, never implicitly to the latest push.
     function latestBuildVerifications(task, buildId) {
       const latest = new Map()
+      const current = task.build_metadata?.[buildId] || (buildId && task.build?.build_id === buildId ? task.build : null)
       for (const item of Array.isArray(task.verification) ? task.verification : []) {
         if (!item?.case_key || (item.build?.build_id || '') !== (buildId || '')) continue
         if (!['passed', 'failed', 'not_triggered', 'not_run'].includes(item.result)) continue
+        if (current && ['package_revision', 'package_id', 'package_sha256', 'auto_request_id'].some(field =>
+          (current[field] || '') !== (item.build?.[field] || ''))) continue
         const previous = latest.get(item.case_key)
         if (!previous || String(item.at || '') >= String(previous.at || '')) latest.set(item.case_key, item)
       }
@@ -4111,19 +4125,13 @@ window.__ModuleLoader__.load({
     const __verificationProcess = (() => {
     const { Elapsed, executionScene, motionCss, operationKey } = __verificationMotion
     const { activitySnapshot, currentRollback } = __verificationActivity
+    const { recoveryProblem } = __verificationEvidence
     // Only server observations move the cursor. Finish, failure and cleanup are
     // independent facts: a successful cleanup cannot erase an earlier failure.
     const liveStages = ['preflight', 'preparing', 'running', 'cleanup']
     const stopped = ['cancelled', 'interrupted']
     const join = (...parts) => parts.filter(Boolean).join(' · ')
     const statesBefore = (labels, cursor) => labels.map((_, index) => index < cursor ? 'done' : 'idle')
-
-    function recoveryIssue(task) {
-      const post = task.cleanup?.post_check
-      if (post?.process_alive === false) return '目标进程未恢复'
-      if (post?.pid_changed) return '目标进程已重启'
-      return task.cleanup?.status === 'failed' ? '环境清理失败' : ''
-    }
 
     function unmetCases(task) {
       if (task.mode !== 'case') return 0
@@ -4132,7 +4140,7 @@ window.__ModuleLoader__.load({
 
     function liveIssue(task) {
       return Boolean(['blocked', 'failed', 'interrupted', 'unreadable'].includes(task.status) ||
-        (task.failure_stage && task.status !== 'cancelled' && !task.cancelling) || recoveryIssue(task) || unmetCases(task))
+        (task.failure_stage && task.status !== 'cancelled' && !task.cancelling) || recoveryProblem(task.cleanup) || unmetCases(task))
     }
 
     function liveProcess(task) {
@@ -4143,7 +4151,7 @@ window.__ModuleLoader__.load({
       const completed = status === 'completed' || status === 'confirmed'
       const awaitingArchive = completed && !ordinary && status !== 'confirmed'
       const aborted = task.cancelling || stopped.includes(status)
-      const recovery = recoveryIssue(task)
+      const recovery = recoveryProblem(task.cleanup)
       const count = unmetCases(task)
       const phase = task.execution_stage || (progress?.stage === 'learning' ? 'preparing' : progress?.stage)
       const running = active ? liveStages.indexOf(status === 'preflight' ? status : phase) : -1
@@ -4159,7 +4167,7 @@ window.__ModuleLoader__.load({
       if (task.cleanup?.status === 'ok') states[3] = 'done'
       if (count) states[2] = 'issue'
       if (failed >= 0) states[failed] = aborted ? 'stopped' : 'failed'
-      if (recovery) states[3] = 'failed'
+      if (recovery) states[3] = recovery === '网络复查未采全' ? 'unknown' : 'failed'
       if (running >= 0) states[running] = 'running'
       const { step_index: index, step_count: total } = progress || {}
       const step = ordinary && Number.isSafeInteger(index) && index > 0 && Number.isSafeInteger(total) && total >= index
@@ -4178,7 +4186,7 @@ window.__ModuleLoader__.load({
       } else if (problem >= 0 || liveIssue(task)) {
         if (problem >= 0) {
           const suffix = status === 'cancelled' ? '已停止' : aborted ? '中断' : status === 'blocked' ? '受阻'
-            : recovery && problem === 3 ? '异常' : states[problem] === 'issue' ? '未达预期' : '失败'
+            : states[problem] === 'unknown' ? '待核实' : recovery && problem === 3 ? '异常' : states[problem] === 'issue' ? '未达预期' : '失败'
           title = labels[problem] + suffix
         }
         const context = cause || task.outcome_summary || task.summary || progress?.message
@@ -8500,7 +8508,8 @@ window.__ModuleLoader__.load({
           !ready && state !== 'missing' && h('span', { className: 'bp-state' }, states[state]),
           amount && h('span', null, amount),
           ready && h('span', null, item.source === 'manual' ? '人工放包' : '自动取包'),
-          item.variant && item.variant !== 'platform' && h('span', null, item.variant),
+          item.variant && item.variant !== 'platform' && (item.primary || item.variant_source === 'platform') &&
+            h('span', null, (item.variant_source === 'platform' ? '平台回执' : item.variant_source === 'rule' ? '主包规则' : '主包标记') + ' · ' + item.variant),
           item.checkout_status === 'unverified' && h('span', { className: 'bp-note' }, '未核对业务仓'),
           in_use && h('span', null, '使用中'),
           pinned && h('span', null, '已保留'),
@@ -8512,6 +8521,10 @@ window.__ModuleLoader__.load({
             !compact && !active && (ready || pinned) && button(h, pinned ? '取消保留' : '保留', send('pin', { pinned: !pinned }), disabled),
             !compact && (ready || partial) && button(h, partial ? '删除临时文件' : '删除本地包', () => ask(true), disabled || !canDelete || confirm, 'bp-delete',
               { title: in_use ? '包正在使用中' : pinned ? '请先取消保留' : '只删除本地文件' }))),
+        !compact && !!item.previous_parts?.length && h('details', null,
+          h('summary', null, '原目录临时文件 · ' + size(item.previous_parts.reduce((n, part) => n + part.bytes, 0))),
+          item.previous_parts.map(part => h('code', { className: 'bp-path', key: part.path || part.root }, (part.path || part.root) + ' · ' + size(part.bytes))),
+          !active && button(h, '清理原目录临时文件', send('clear-parts'), disabled || pinned || in_use, 'bp-delete')),
         state === 'downloading' && h('progress', { 'aria-label': '取包进度 ' + item.package_id,
           ...(progress && { value: written, max: total }) }),
         !active && !ready && !item.can_fetch && !item.message && h('span', null, '当前构建服务不可取包，请检查绑定和取包能力。'),
@@ -8519,7 +8532,7 @@ window.__ModuleLoader__.load({
         message,
         ready && h('code', { className: 'bp-path' }, path),
         confirm && canDelete && h('div', { className: 'bp-line bp-warning', role: 'group', 'aria-label': '确认删除本地包' },
-          h('span', null, '将删除此包的本地文件，保留远端包和构建记录。'),
+          h('span', null, item.previous_parts?.length ? '将删除此包的本地文件和原目录临时文件，保留远端包和构建记录。' : '将删除此包的本地文件，保留远端包和构建记录。'),
           button(h, '返回', () => ask(false), disabled),
           button(h, '确认删除', send('delete'), disabled, 'bp-delete')))
     }
@@ -8820,13 +8833,19 @@ window.__ModuleLoader__.load({
 
     const readable = value => value == null ? '' : typeof value === 'string' ? value : Array.isArray(value) ? value.map(item => typeof item === 'string' ? item : JSON.stringify(item)).join('\n') : JSON.stringify(value, null, 2)
 
-    function buildForm(task, selected) {
-      const id = selected?.build_id || ''
-      const saved = task.build_metadata?.[id]
+    function savedBuild(task, id) {
+      return task.build_metadata?.[id]
         || ((task.build?.build_id || '') === id ? task.build : null)
         || task.verification?.findLast(item => (item.build?.build_id || '') === id)?.build
+    }
+
+    function packageKey(saved) {
+      return JSON.stringify([saved?.package_revision, saved?.package_id || '', saved?.package_sha256 || '', saved?.auto_request_id])
+    }
+
+    function buildForm(saved, selected) {
       return {
-        build_id: id,
+        build_id: selected?.build_id || '',
         url: saved?.url || selected?.pipeline_url || '',
         package_id: saved?.package_id || '',
         package_sha256: saved?.package_sha256 || '',
@@ -9544,7 +9563,7 @@ window.__ModuleLoader__.load({
                         h('select', { 'aria-label': '目标部署变体', value: normalizeBuildVariant(settings.build_variant), disabled: working, onChange: event => setSettings({ ...settings, build_variant: event.target.value }) },
                           h('option', { value: 'debug' }, BUILD_VARIANT_LABELS.debug),
                           h('option', { value: 'hitest' }, BUILD_VARIANT_LABELS.hitest)),
-                        h('span', { style: { fontSize: 12, fontWeight: 400, color: '#5e6773' } }, '两种变体共用同一份业务桩源码补丁（不依赖测试宏）；部署核验与防顶包指引随所选变体切换。'))
+                        h('span', { style: { fontSize: 12, fontWeight: 400, color: '#5e6773' } }, '部署变体用于核验和补丁复用检查，不控制流水线编译。'))
                     : null),
                 enabledRepos.length ? h(SyncPanel, { key: syncKey(enabledRepos), cwd, dataRoot, repositories: enabledRepos, disabled: working, onBusy: setSyncing })
                   : h('p', { role: 'alert' }, '请在代码来源与高级设置中选择仓库。'),
@@ -9590,7 +9609,6 @@ window.__ModuleLoader__.load({
         const [historyPage, setHistoryPage] = React.useState(0)
         const [profileKey, setProfileKey] = React.useState('')
         const [selection, setSelection] = React.useState(null)
-        const [drafts, setDrafts] = React.useState(() => new Map())
         const [buildDrafts, setBuildDrafts] = React.useState(() => new Map())
         const [notice, setNotice] = React.useState('')
         const [error, setError] = React.useState('')
@@ -9612,7 +9630,6 @@ window.__ModuleLoader__.load({
           setWorking(false)
           setSelection(null)
           setBuildDrafts(new Map())
-          setDrafts(new Map())
           return () => { activeAction.current++ }
         }, [scope])
         React.useEffect(() => {
@@ -9641,12 +9658,13 @@ window.__ModuleLoader__.load({
             if (value.task.id !== taskId) { onSwitch(value.task); return }
             snapshot.publish(value.task)
             if (action === 'verify') {
-              setDrafts(previous => {
-                const next = new Map(previous)
-                next.delete(draftKey(extra.verification.case_key))
-                return next
+              setBuildDrafts(previous => {
+                const cases = new Map(draft?.cases)
+                cases.delete(extra.verification.case_key)
+                return new Map(previous).set(buildId, {
+                  source: packageKey(savedBuild(value.task, buildId)), logText: draft?.logText, cases,
+                })
               })
-              setBuildDrafts(previous => new Map(previous).set(buildId, { logText: previous.get(buildId)?.logText }))
             }
             if (['configure', 'verify'].includes(action)) setNotice('已保存')
           } catch (reason) { if (version === activeAction.current) setError(reason.message) }
@@ -9657,7 +9675,6 @@ window.__ModuleLoader__.load({
             }
           }
         }
-        const { field, renderSteps, renderPoints } = viewHelpers(h, { working, openPoints: true })
         const banners = [
           readFailure(h, snapshot, working),
           error ? h('div', { key: 'error', role: 'alert', className: 'pangea-fi-banner danger' }, h('span', null, error)) : null,
@@ -9675,9 +9692,10 @@ window.__ModuleLoader__.load({
         // The handoff selects a build and case even when two consecutive visits
         // have the same target. Only local edits override a refreshed receipt.
         const cursor = selection?.handoff === handoff ? selection : null
-        const buildId = cursor?.buildId || initialBuildId || pushedBuilds[0]?.build_id || ''
+        const buildId = cursor?.buildId || initialBuildId || (!task.build_unavailable && pushedBuilds[0]?.build_id) || ''
         const selectedPushedBuild = pushedBuilds.find(item => item.build_id === buildId)
-        const needsBuild = Boolean(buildId && !selectedPushedBuild)
+        const needsBuild = Boolean((buildId || task.build_unavailable) && !selectedPushedBuild)
+        const { field, renderSteps, renderPoints } = viewHelpers(h, { working: working || needsBuild, openPoints: true })
         const recognition = task.point_state?.recognition
         const revised = task.point_state?.revised
         const historical = revised && task.point_state.build_id !== buildId
@@ -9685,30 +9703,41 @@ window.__ModuleLoader__.load({
         const canStart = !historical && !task.point_state?.requires_rebuild && (!revised || availableCases.length > 0)
         const requestedCase = cursor?.caseKey ?? (initialCaseKey || availableCases[0] || '')
         const caseKey = task.case_keys.includes(requestedCase) ? requestedCase : ''
-        const currentResults = needsBuild ? new Map() : latestBuildVerifications(task, buildId)
-        const draftKey = key => JSON.stringify([buildId, key])
+        const registered = savedBuild(task, buildId)
+        const source = packageKey(registered)
+        const local = buildDrafts.get(buildId)
+        const draft = !needsBuild && local?.source === source ? local : null
+        const currentResults = needsBuild || draft?.packageChanged ? new Map() : latestBuildVerifications(task, buildId)
         const build = needsBuild ? { build_id: '', url: '', package_id: '', package_sha256: '', notes: '' }
-          : buildDrafts.get(buildId)?.build ?? buildForm(task, selectedPushedBuild)
-        const logText = needsBuild ? '' : buildDrafts.get(buildId)?.logText || ''
+          : draft?.build ?? buildForm(registered, selectedPushedBuild)
+        const logText = draft?.logText || ''
         const verification = {
           result: 'not_run', hits: '', notes: '',
-          ...(!needsBuild && caseKey ? drafts.get(draftKey(caseKey)) ?? currentResults.get(caseKey) : null),
+          ...(!needsBuild && caseKey ? draft?.cases?.get(caseKey) ?? currentResults.get(caseKey) : null),
           case_key: caseKey,
         }
         const select = (key, id = buildId) => setSelection({ handoff, buildId: id, caseKey: key })
-        const updateBuild = patch => {
-          select(caseKey)
-          setBuildDrafts(previous => new Map(previous).set(buildId, { ...previous.get(buildId), ...patch }))
+        const updateBuild = (patch, key = caseKey) => {
+          if (needsBuild) return
+          select(key)
+          setBuildDrafts(previous => {
+            const current = previous.get(buildId)
+            return new Map(previous).set(buildId, { source, ...(current?.source === source ? current : null), ...patch })
+          })
         }
-        const setBuild = build => updateBuild({ build })
+        const setBuild = next => {
+          const renamed = build.package_id !== next.package_id
+          if (!renamed && build.package_sha256 === next.package_sha256) return updateBuild({ build: next })
+          // A package replacement invalidates all case results, including parsed log drafts.
+          setNotice('')
+          updateBuild({ build: renamed ? { ...next, package_sha256: '' } : next,
+            packageChanged: true, cases: new Map(), logText: '' })
+        }
         const setLogText = logText => updateBuild({ logText })
         const setVerification = (value, entries = [value]) => {
-          select(value.case_key)
-          setDrafts(previous => {
-            const next = new Map(previous)
-            for (const entry of entries) next.set(draftKey(entry.case_key), entry)
-            return next
-          })
+          const cases = new Map(draft?.cases)
+          for (const entry of entries) cases.set(entry.case_key, entry)
+          updateBuild({ cases }, value.case_key)
         }
         const history = Array.isArray(task.verification) ? task.verification : []
         const historyIndex = Math.min(historyPage, Math.max(0, Math.ceil(history.length / PAGE_SIZE) - 1))
@@ -9749,7 +9778,7 @@ window.__ModuleLoader__.load({
           passed_count: passedCount, verified_count: saved.filter(isVerifiedExecution).length,
           infra_error_count: saved.filter(item => item.execution_status === 'infra_error').length,
         }, attempt)
-        const scopeLabel = previous ? '上次推送' : pinned ? '所选构建' : '当前构建'
+        const scopeLabel = task.build_unavailable ? '历史构建' : previous ? '上次推送' : pinned ? '所选构建' : '当前构建'
         const branchText = selectedPushedBuild?.branch || (!needsBuild && !pushedBuilds.length ? task.branch : '')
         const canVerify = Boolean(includable || pushedBuilds.length || (task.repositories || []).some(repo => repo.commit))
         const activeCommits = needsBuild ? [] : selectedPushedBuild?.commits
@@ -9760,7 +9789,10 @@ window.__ModuleLoader__.load({
           h('div', { className: 'pangea-fi-task-card' },
             requestedCase && !caseKey ? h('div', { className: 'pangea-fi-banner warn', role: 'alert' },
               `当前任务没有用例 ${requestedCase}，请重新选择。`) : null,
-            needsBuild ? h('div', { className: 'pangea-fi-banner warn', role: 'alert' },
+            task.build_unavailable ? h('div', { className: 'pangea-fi-banner warn', role: 'alert' },
+              unavailableMessage(task), selectedPushedBuild ? '当前查看的是历史构建。'
+                : pushedBuilds.length ? '如需查看历史构建，请手动选择。' : '当前没有可选构建。')
+            : needsBuild ? h('div', { className: 'pangea-fi-banner warn', role: 'alert' },
               `未找到原核验对应的构建 ${buildId}。`, pushedBuilds.length ? '如需查看其他构建，请手动选择。' : '当前没有可选构建。') : null,
             inProgress(task) && snapshot.updated ? h('div', { className: 'pangea-fi-refresh' }, '运行中 · 自动刷新 · 最近同步 ', snapshot.updated.toLocaleTimeString()) : null,
             h('div', { className: 'fi-form-heading', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
@@ -9782,7 +9814,7 @@ window.__ModuleLoader__.load({
             task.error ? h('div', { role: 'alert', className: 'pangea-fi-banner danger', style: { display: 'block' } },
               h('p', { style: { margin: 0, fontWeight: 600 } }, task.failure_phase === 'preparing' ? '准备源码失败，尚未开始生成打桩修改。' : '本次操作未完成。'),
               h('details', { open: task.failure_phase === 'preparing' || Boolean(task.generation_complete) || undefined }, h('summary', null, '查看错误详情'), h('pre', { style: { whiteSpace: 'pre-wrap', margin: '6px 0 0' } }, task.error))) : null,
-            issues.length ? h('section', { className: 'pangea-fi-banner warn fi-issues', 'aria-label': previous ? '上次推送异常用例' : '当前构建异常用例' },
+            issues.length ? h('section', { className: 'pangea-fi-banner warn fi-issues', 'aria-label': task.build_unavailable ? '历史构建异常用例' : previous ? '上次推送异常用例' : '当前构建异常用例' },
               renderIssue(issues[0]),
               issues.length > 1 ? h('details', { key: buildId }, h('summary', null, '另有 ' + (issues.length - 1) + ' 条异常用例'),
                 issues.slice(1).map(renderIssue)) : null) : null,
@@ -9851,7 +9883,7 @@ window.__ModuleLoader__.load({
                       style: { minHeight: 30, padding: '3px 10px', fontSize: 12, marginLeft: 0 },
                       onClick: () => copyText(replaceFiles.map(item => item.artifact).join('\n'), '已复制受影响产物清单'),
                     }, '复制文件清单') : null)),
-                h('div', { role: 'status', className: 'pangea-fi-banner info', style: { margin: '8px 0' } }, h('span', { style: { whiteSpace: 'pre-wrap', lineHeight: 1.6 } }, verifyInfo.variant_hint)),
+                h('div', { role: 'status', className: 'pangea-fi-banner info', style: { margin: '8px 0' } }, h('span', { style: { whiteSpace: 'pre-wrap', lineHeight: 1.6 } }, verifyInfo.variant_hint + ' 切换变体会影响核验指引和旧补丁复用，不控制流水线编译。请在构建设置核对主包规则。')),
                 delivery?.build_requirement ? h('p', { style: { fontSize: 13, margin: '8px 0', whiteSpace: 'pre-wrap', lineHeight: 1.6 } }, h('strong', null, '构建前提：'), delivery.build_requirement) : null,
                 replaceFiles.length
                   ? h('table', { className: 'pangea-fi-table', 'aria-label': '应单独替换的文件清单', style: { marginTop: 8 } },
@@ -9887,7 +9919,7 @@ window.__ModuleLoader__.load({
                 '当前关联提交：',
                 needsBuild ? '未选择构建' : activeCommits.map(item => `${item.repo_id} ${String(item.commit || '').slice(0, 12)}`).join('、') || '未记录',
                 '。烧包测试后，在这里记录验证结果。'),
-              pushedBuilds.length > 1 || (needsBuild && pushedBuilds.length) ? h('label', { className: 'pangea-fi-field', style: { marginBottom: 8 } },
+              pushedBuilds.length > 1 || ((needsBuild || task.build_unavailable) && pushedBuilds.length) ? h('label', { className: 'pangea-fi-field', style: { marginBottom: 8 } },
                 h('span', null, '验证对应构建'),
                 h('select', {
                   'aria-label': '验证对应构建',
@@ -9904,12 +9936,13 @@ window.__ModuleLoader__.load({
                     `${item.build_id} (${(item.commits || []).map(c => `${c.repo_id} ${String(c.commit || '').slice(0, 8)}`).join(', ')})`)),
                 ]),
                 !selectedPushedBuild ? h('span', { role: 'status', style: { fontSize: 12, color: '#8c5a12', marginTop: 4 } }, '请先选择对应的已推送构建，再保存记录。') : null) : null,
-              selectedPushedBuild && pushedBuilds.length === 1 ? h('p', { className: 'b05-subtle' }, scopeLabel + ' ', h('code', null, selectedPushedBuild.build_id)) : null,
+              selectedPushedBuild && pushedBuilds.length === 1 && !task.build_unavailable ? h('p', { className: 'b05-subtle' }, scopeLabel + ' ', h('code', null, selectedPushedBuild.build_id)) : null,
               h('div', { style: grid }, field('构建链接', build.url, value => setBuild({ ...build, url: value })), field('个人包名称或版本', build.package_id, value => setBuild({ ...build, package_id: value })), field('包 SHA256（可选）', build.package_sha256, value => setBuild({ ...build, package_sha256: value }))),
+              draft?.packageChanged && registered ? h('p', { role: 'status', className: 'b05-subtle' }, '包标识已变更，请填写新包的实测结果。已保存的旧记录可在验证历史中查看。') : null,
               h('details', { style: { margin: '4px 0 12px' } },
                 h('summary', null, '从执行日志自动填充'),
                 h('div', { style: { display: 'grid', gap: 8, paddingTop: 6 } },
-                  h('input', { key: build.build_id, type: 'file', 'aria-label': '选择执行日志文件', accept: '.log,.txt,text/plain', disabled: working, onChange: async event => {
+                  h('input', { key: JSON.stringify([scope, buildId, source, packageKey(build)]), type: 'file', 'aria-label': '选择执行日志文件', accept: '.log,.txt,text/plain', disabled: working || needsBuild, onChange: async event => {
                     const input = event.target
                     const file = input.files?.[0]
                     if (!file) return
@@ -9920,7 +9953,7 @@ window.__ModuleLoader__.load({
                       if (input.isConnected) setError(reason?.message || '读取日志文件失败')
                     }
                   } }),
-                  h('textarea', { 'aria-label': '执行日志内容', rows: 3, disabled: working, value: logText, placeholder: '粘贴串口或脚本输出日志（自动识别 [PANGEA_VERIFY] 或桩点命中特征）…', onChange: event => setLogText(event.target.value) }),
+                  h('textarea', { 'aria-label': '执行日志内容', rows: 3, disabled: working || needsBuild, value: logText, placeholder: '粘贴串口或脚本输出日志（自动识别 [PANGEA_VERIFY] 或桩点命中特征）…', onChange: event => setLogText(event.target.value) }),
                   h('div', null, h('button', { type: 'button', disabled: working || !logText.trim(), onClick: () => {
                     const parsed = parseVerificationLog(logText, task)
                     if (!parsed.entries.length) {
@@ -9943,7 +9976,7 @@ window.__ModuleLoader__.load({
                 } }, !verification.case_key ? h('option', { value: '', disabled: true }, '请选择验证用例') : null,
                   task.cases.map(item => h('option', { key: item.case_key, value: item.case_key, disabled: !availableCases.includes(item.case_key) },
                     readable(item.title) + (availableCases.includes(item.case_key) ? '' : ' · 缺少桩点'))))),
-                h('label', { className: 'pangea-fi-field' }, h('span', null, '实际结果'), h('select', { 'aria-label': '实际结果', value: verification.execution_status === 'infra_error' ? 'infra_error' : verification.result, onChange: event => {
+                h('label', { className: 'pangea-fi-field' }, h('span', null, '实际结果'), h('select', { 'aria-label': '实际结果', disabled: working || needsBuild, value: verification.execution_status === 'infra_error' ? 'infra_error' : verification.result, onChange: event => {
                   if (event.target.value === 'infra_error') {
                     setVerification({ ...verification, result: 'failed', execution_status: 'infra_error', risk_verdict: 'unknown' })
                     return
@@ -10044,8 +10077,13 @@ window.__ModuleLoader__.load({
       ['verify', '待核验'], ['passed', '全部通过'], ['other', '其他'],
     ]
 
+    function unavailableMessage(task) {
+      return '构建待核对。无法读取最新构建' + (task.unavailable_build_id ? ' ' + task.unavailable_build_id : '') + '，历史结果不计入当前核验。'
+    }
+
     function overviewStage(task) {
       if (inProgress(task)) return 'active'
+      if (task.build_unavailable) return 'attention'
       if (currentRollback(task)) return currentRollback(task).status === 'pushed' ? 'other' : 'attention'
       if (task.point_state?.requires_rebuild || (task.point_state?.revised && !task.case_count)) return 'other'
       if ([task.status, latestAttempt(task)?.status].some(state => statusTone(state) === 'danger')) return 'attention'
@@ -10104,7 +10142,7 @@ window.__ModuleLoader__.load({
       const name = task.name || task.id
       const status = task.status === 'failed' || (task.status === 'generating' && task.result_saved)
         ? injectionProcess(task).title : INJECTION_STATUS_LABELS[task.status] || task.status
-      const build = unreadable && !attempt && !broken ? '无匹配的可读记录' : buildLabel(task)
+      const build = task.build_unavailable ? '构建待核对' : unreadable && !attempt && !broken ? '无匹配的可读记录' : buildLabel(task)
       const missed = task.verified_count - task.passed_count
       const result = [task.verified_count ? `${task.passed_count}/${task.case_count} 通过` : '',
         task.infra_error_count ? `环境异常 ${task.infra_error_count} 条` : '',
@@ -10124,6 +10162,10 @@ window.__ModuleLoader__.load({
       else if (stage === 'other') label = status
       const process = injectionProcess(task, attempt)
       if ((currentRollback(task) || ['attention', 'other'].includes(stage)) && process.title) label = process.title
+      if (task.build_unavailable && stage !== 'active') {
+        label = build
+        process.message = unavailableMessage(task)
+      }
       return { task, name, stage, attempt, pushed, newer, status, build, result, broken, open, action, label, process }
     }
 
@@ -10249,7 +10291,7 @@ window.__ModuleLoader__.load({
             && (!filters.run_id || task.run_id === filters.run_id)
             && (!filters.repo_id || task.repo_ids?.includes(filters.repo_id))
             && (!term || [task.id, task.name, task.run_id, labels.get(task.run_id), ...(task.repo_ids || []),
-              latestAttempt(task)?.build_id, task.latest_pushed_build?.build_id].join(' ').toLowerCase().includes(term))
+              latestAttempt(task)?.build_id, task.latest_pushed_build?.build_id, task.unavailable_build_id].join(' ').toLowerCase().includes(term))
         }).sort((a, b) => (filters.order === 'asc' ? 1 : -1) * String(a.created_at || '').localeCompare(String(b.created_at || '')))
         const focusedIndex = focus ? shown.findIndex(row => queueKey(row) === focus) : -1
         const current = focusedIndex < 0 ? Math.min(page, Math.max(0, Math.ceil(shown.length / PAGE_SIZE) - 1))
@@ -24169,7 +24211,7 @@ window.__ModuleLoader__.load({
         if (!ip && !candidates.length && nic === path.host_nic) return null
         return h('small', { style: muted }, ['业务接口', chain || '未指定', ip].filter(Boolean).join(' · '))
       }
-      if (!candidates.length) return ip && h('small', { style: muted }, '业务 IP · ' + ip)
+      if (!candidates.length && !picked) return ip && h('small', { style: muted }, '业务 IP · ' + ip)
       const choices = candidates.flatMap(({ nic, ips }) => (ips.length ? ips : ['']).map(ip => ({
         nic, ip, text: [nic, ip || '无业务 IP'].join(' · '),
       })))
@@ -24190,7 +24232,8 @@ window.__ModuleLoader__.load({
             picker.choose(role, choice && { nic: choice.nic, ...(choice.ip && { ip: choice.ip }) })
           } },
           h('option', { value: '' }, autoText),
-          picked && index === -1 && h('option', { value: 'nic', disabled: true }, picked.nic + ' · 请选择业务 IP'),
+          picked && index === -1 && h('option', { value: 'nic', disabled: true }, picked.nic +
+            (candidates.some(row => row.nic === picked.nic) ? ' · 请选择业务 IP' : ' · 本次未匹配')),
           choices.map(({ text }, i) => h('option', { key: i, value: String(i) }, text))),
         ip?.length > 15 && h('small', { style: muted }, ip))
     }
@@ -24587,6 +24630,7 @@ window.__ModuleLoader__.load({
       // Keep a completed target visible while adding the control path one segment at a time.
       const complete = initial.paths || (picked.control && picked.target && resolve({ target: picked.target }).paths)
       const interfaces = {}
+      const missing = {}
       for (const role of Object.keys(pathLabels)) {
         const saved = activeDraft?.interfaces?.[role]
         if (!saved) continue
@@ -24594,15 +24638,25 @@ window.__ModuleLoader__.load({
         if (row) {
           const ip = row.ips.includes(saved.ip) ? saved.ip : row.ips.length === 1 ? row.ips[0] : ''
           interfaces[role] = { nic: row.nic, ...(ip && { ip }) }
+        } else if (complete?.[role] && complete[role].host_nic !== saved.nic) {
+          missing[role] = { nic: saved.nic }
+          issue ||= pathLabels[role] + '路径原业务接口 ' + saved.nic + ' 本次未匹配，请重新选择业务接口。'
         }
       }
       const customized = Object.keys(interfaces).length > 0
       const resolved = complete && customized ? resolve(initial.paths ? picked : { target: picked.target }, interfaces) : initial
-      const paths = resolved.paths || complete
+      const available = resolved.paths || complete
+      const paths = available && { ...available }
       issue ||= initial.issue || resolved.issue || ''
-      if (initial.paths && resolved.paths) {
+      if (initial.paths && resolved.paths && !Object.keys(missing).length) {
         selection.paths = picked
         if (customized) selection.host_interfaces = interfaces
+      }
+      // Keep the invalid choice attached to its wire until explicitly replaced.
+      // Never display the new automatic NIC as the user's restored selection.
+      for (const [role, saved] of Object.entries(missing)) {
+        interfaces[role] = saved
+        paths[role] = { ...paths[role], host_nic: undefined, host_ip: undefined }
       }
       const apply = (next, options = {}) => setDraft({
         scope: savedKey, refs: pathRefs(next, i => refs[i]), interfaces: options,
@@ -24977,7 +25031,7 @@ window.__ModuleLoader__.load({
     const { verificationDeviceArt } = __verificationDeviceArt
     const { verificationEnvironmentsUrl, verificationOptions, verificationWiring, networkRecovery, useVerificationNetwork } = __verificationNetworksView
     const { createManualTopology } = __manualTopologyView
-    const { bindingSummary, requestReturnSummary, pointVerificationIssue } = __verificationEvidence
+    const { bindingSummary, requestReturnSummary, pointVerificationIssue, recoveryProblem } = __verificationEvidence
     const { useAgentDiscovery, agentReady } = __agentDiscovery
     const { analysisExecutionState, loadAnalysisAgentModels } = __agentModelSelection
     const { casePanelCss, caseEndpoints, caseDisclosures, CasePlayback, CaseJournal, caseProgress } = __caseVerificationUi
@@ -26404,7 +26458,9 @@ window.__ModuleLoader__.load({
           visible: visible && Boolean(source.request_id),
         })
         if (source.state === 'conflict') return h('p', { className: 'pangea-lv-banner warn' },
-          '融合任务的登记信息不一致，未关联本地包。可继续核验已部署的环境。')
+          '融合任务的登记信息不一致。可继续核验，结果会保留在本次核验中，不自动回填到各包。')
+        if (source.manual) return h('p', { className: 'pangea-lv-banner', style: { overflowWrap: 'anywhere' } },
+          '手工登记包 · ' + (source.package_id || '未提供包号') + (source.package_sha256 ? ' · SHA-256 ' + source.package_sha256 : ' · 未提供摘要'))
         const item = store.data?.packages.find(row => row.request_id === source.request_id &&
           row.package_id === source.package_id && row.package_sha256 === source.package_sha256 &&
           source.job_id && row.job_id === source.job_id)
@@ -27298,6 +27354,7 @@ window.__ModuleLoader__.load({
           )
           const progressModel = liveProcess(activeTask)
           const restored = progressModel.states[3] === 'done'
+          const unchecked = progressModel.states[3] === 'unknown'
           if (activeTask.error && progressModel.message) {
             // The detail banner already contains the full error and diagnostics.
             progressModel.message = progressModel.message.replace(activeTask.error, '').replace(/^ · | · $/g, '')
@@ -27421,7 +27478,9 @@ window.__ModuleLoader__.load({
                 h('strong', null, '设备版本未核实 · '), '桩标记和安装包摘要无法单独证明运行版本。 ',
                 baseline?.binary_sha256 ? h('code', null, (baseline.binary_source === 'process' ? '进程映像' : '设备文件') + ' SHA-256 ' + baseline.binary_sha256) : '未能获取运行文件摘要') : null,
               activeTask.cleanup ? h('span', { className: 'pangea-lv-strip-item' },
-                h('span', { className: `pangea-lv-pill ${restored ? 'good' : 'danger'}` }, `宿主兜底清理与进程对账：${restored ? '正常' : '异常'}`),
+                h('span', { className: `pangea-lv-pill ${restored ? 'good' : unchecked ? 'warn' : 'danger'}` },
+                  restored ? '宿主兜底清理与进程对账：正常' : unchecked ? '环境恢复：待核实' : '环境恢复：异常'),
+                !restored && h('button', { type: 'button', className: 'lv-btn', onClick: () => setDetailTab('checks') }, '查看恢复依据'),
                 activeTask.cleanup.post_check ? h('span', { style: { color: '#5e6773', fontSize: 12 } }, `进程${activeTask.cleanup.post_check.process_alive ? '存活' : '未运行'} · PID ${activeTask.cleanup.post_check.baseline_pid || '?'} → ${activeTask.cleanup.post_check.after_pid || '?'}`) : null) : null,
               h('span', { className: 'pangea-lv-strip-item', style: { marginLeft: 'auto', color: '#5e6773', fontSize: 12 } },
                 activeTask.max_gateway_calls
@@ -27506,13 +27565,26 @@ window.__ModuleLoader__.load({
                                 Object.entries(LIVE_VERDICT_LABELS)
                                   .filter(([k]) => (activeTask.status !== 'blocked' && activeTask.preflight?.ok !== false) || k === 'blocked')
                                   .map(([k, label]) => h('option', { key: k, value: k }, label)))),
-                            h('label', { className: 'pangea-lv-field' }, h('span', null, '桩点命中计数'),
-                              h('input', { value: currentVerdict.hits || '', onChange: e => updateVerdict({ hits: e.target.value }) }))),
+                            needsEvidence ? h('label', { className: 'pangea-lv-field' }, h('span', null, '桩点命中计数'),
+                              h('input', { value: currentVerdict.hits || '', onChange: e => updateVerdict({ hits: e.target.value }) }))
+                              : currentVerdict.verdict === 'excluded' && h('label', { className: 'pangea-lv-field' }, h('span', null, '直测业务回执'),
+                                h('select', { 'aria-label': '直测业务回执', value: currentVerdict.business_command_id || '',
+                                  onChange: e => {
+                                    const id = e.target.value
+                                    const ids = currentVerdict.evidence_command_ids || []
+                                    updateVerdict({ business_command_id: id, evidence_command_ids: !id || ids.includes(id) ? ids : [...ids, id] })
+                                  } }, h('option', { value: '' }, '使用已引用的业务回执'),
+                                transcript.filter(row => row.phase === 'worker' && !row.blocked && !row.timed_out && !row.error &&
+                                  row.kind !== 'bg-start' && row.source_phase !== 'cleanup' && (!row.target_key || row.target_key === currentVerdict.target_key))
+                                  .map(row => h('option', { key: row.command_id, value: row.command_id }, [row.command_id, row.target].filter(Boolean).join(' · ')))))),
                           currentVerdict.evidence_command_ids?.length ? h('div', { style: { marginBottom: 8, fontSize: 12, color: '#5e6773' } },
                             '引用真实回执（点击定位）：',
                             currentVerdict.evidence_command_ids.map(cid => h('button', { key: cid, type: 'button', className: 'pangea-lv-cmd-chip', onClick: () => jumpToCmd(cid) }, cid))) : null,
                           h('label', { className: 'pangea-lv-field' }, h('span', null, '实际观察现象与备注'),
                             h('textarea', { value: currentVerdict.observed_behavior ?? currentVerdict.notes ?? '', onChange: e => updateVerdict({ observed_behavior: e.target.value }) })),
+                          currentVerdict.verdict === 'excluded' && activeTask.cleanup?.post_check?.pid_changed
+                            ? h('label', { className: 'pangea-lv-field' }, h('span', null, '计划重启依据（请核对进程复查回执 ' + (activeTask.cleanup.post_check.command_id || '缺失') + '）'),
+                              h('input', { value: currentVerdict.restart_reason || '', onChange: e => updateVerdict({ restart_reason: e.target.value }) })) : null,
                           needsEvidence && currentVerdict.verdict === 'excluded' ? exclusionReview(h, currentVerdict,
                             activeTask.targets?.find(t => t.target_key === currentVerdict.target_key), transcript, updateVerdict) : null) : null),
                       pendingReview ? h('p', { role: 'status' }, pendingReview.target_key + ' 待核对。请补全命中、观察现象和业务实录，或按实际情况修改结论。') : null,
@@ -27565,6 +27637,7 @@ window.__ModuleLoader__.load({
                         ? `[${c.ok ? 'OK' : c.detail ? 'ERROR' : 'MISSING'}] 标记 "${c.marker}" @ ${c.binary}${c.detail ? ` — ${c.detail}` : ''} (${c.command_id})`
                         : `[${c.ok ? 'OK' : 'FAIL'}] ${c.target} SSH: ${c.detail} (${c.command_id})`))),
                   h('h4', { style: { margin: '0 0 6px', fontSize: 13 } }, '宿主兜底清理与进程对账'),
+                  isCase && networkRecovery(h, activeTask.cleanup?.network_check),
                   activeTask.cleanup?.post_check ? h('p', { style: { margin: '0 0 6px', fontSize: 13 } },
                     `目标进程存活: ${activeTask.cleanup.post_check.process_alive ? '是' : '否'} · 初始 PID: ${activeTask.cleanup.post_check.baseline_pid || '未知'} → 当前 PID: ${activeTask.cleanup.post_check.after_pid || '未知'}`) : null,
                   activeTask.cleanup?.steps?.length
@@ -27585,7 +27658,8 @@ window.__ModuleLoader__.load({
           if (filter === 'saved' && !(task.status === 'completed' && task.mode === 'case')) return false
           if (filter === 'pending' && !pendingCount(task)) return false
           if (filter === 'issues' && !liveIssue(task)) return false
-          if (filter && !['active', 'archive', 'saved', 'pending', 'issues'].includes(filter) && task.status !== filter) return false
+          if (filter === 'recovery' && !recoveryProblem(task.cleanup)) return false
+          if (filter && !['active', 'archive', 'saved', 'pending', 'issues', 'recovery'].includes(filter) && task.status !== filter) return false
           return !query || [task.name, task.id, task.environment?.name, task.run_id, task.fault_injection_task_id,
             task.fault_injection_build_id, taskModeLabel(task), taskOverview(task), networkSummary(task)].join(' ').toLowerCase().includes(query)
         })
@@ -27642,6 +27716,7 @@ window.__ModuleLoader__.load({
                 readMessage(summaryRead, '核验任务'),
                 tasks.length ? taskTable.controls('核验任务', '搜索任务或环境', [
                   ['active', '进行中 ' + counts.active], ['issues', '异常 ' + counts.failed],
+                  ['recovery', '恢复待核实'],
                   ['archive', '待归档 ' + counts.archive], ['pending', '待回填 ' + counts.pending], ['saved', '结果已保存'],
                   ...Object.entries(LIVE_STATUS_LABELS).filter(([key]) => key !== 'completed'),
                 ]) : null,
@@ -31737,11 +31812,11 @@ window.__ModuleLoader__.load({
       return body
     }
 
-    async function requestRepositoryImport({ cwd, sourcePath, repositoryName, gitUrl, baseRef, pipelineUrl, syncBranch, autoSync, restartUnconfirmed, fetcher = fetch }) {
+    async function requestRepositoryImport({ cwd, sourcePath, repositoryName, gitUrl, baseRef, expectedCommit, pipelineUrl, syncBranch, autoSync, restartUnconfirmed, fetcher = fetch }) {
       const response = await fetcher(`${REPOSITORY_API_PATH}?${new URLSearchParams({ cwd })}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ source_path: sourcePath, repository_name: repositoryName, git_url: gitUrl, base_ref: baseRef, pipeline_url: pipelineUrl, sync_branch: syncBranch, auto_sync: autoSync, restart_unconfirmed: restartUnconfirmed }),
+        body: JSON.stringify({ source_path: sourcePath, repository_name: repositoryName, git_url: gitUrl, base_ref: baseRef, expected_commit: expectedCommit, pipeline_url: pipelineUrl, sync_branch: syncBranch, auto_sync: autoSync, restart_unconfirmed: restartUnconfirmed }),
       })
       const body = await response.json()
       if (!response.ok || body.status !== 'ok') throw new Error(body.error ?? `HTTP ${response.status}`)
@@ -35079,13 +35154,14 @@ window.__ModuleLoader__.load({
       }
       async function refreshRepositoryBranches() {
         const gitUrl = repositoryForm.gitUrl
-        setRepositoryForm(value => ({ ...value, branchesLoading: true, branchError: '' }))
+        const request = {}
+        setRepositoryForm(value => ({ ...value, branchesLoading: true, branchesRequest: request, branchError: '' }))
         try {
           const response = await fetch(`${REPOSITORY_API_PATH}?${new URLSearchParams({ cwd })}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'remote-branches', git_url: gitUrl }) })
           const result = await response.json()
           if (!response.ok || result.status !== 'ok') throw new Error(result.error || '读取远端分支失败')
-          setRepositoryForm(value => value.gitUrl === gitUrl ? { ...value, branchesLoading: false, branches: result.branches, branchesUrl: gitUrl, baseRef: result.branches.some(item => item.name === value.baseRef) ? value.baseRef : result.default_branch || result.branches[0]?.name || '' } : value)
-        } catch (error) { setRepositoryForm(value => value.gitUrl === gitUrl ? { ...value, branchesLoading: false, branches: null, branchError: error.message } : value) }
+          setRepositoryForm(value => value.branchesRequest === request && value.gitUrl === gitUrl ? { ...value, branchesLoading: false, branches: result.branches, branchesUrl: gitUrl, baseRef: result.branches.some(item => item.name === value.baseRef) ? value.baseRef : result.default_branch || result.branches[0]?.name || '' } : value)
+        } catch (error) { setRepositoryForm(value => value.branchesRequest === request && value.gitUrl === gitUrl ? { ...value, branchesLoading: false, branchesUrl: '', baseRef: '', branches: null, branchError: error.message } : value) }
       }
 
       async function cancelRepositoryImport() {
@@ -35114,11 +35190,18 @@ window.__ModuleLoader__.load({
             repositoryName: repositoryForm.repositoryName,
             restartUnconfirmed: repositoryError ? true : undefined,
             gitUrl: repositoryForm.mode === 'git' ? repositoryForm.gitUrl : undefined, baseRef: repositoryForm.baseRef, pipelineUrl: repositoryForm.pipelineUrl,
+            expectedCommit: repositoryForm.mode === 'git' && repositoryForm.branchesUrl === repositoryForm.gitUrl
+              ? repositoryForm.branches?.find(row => row.name === repositoryForm.baseRef)?.commit : undefined,
             syncBranch: repositoryForm.mode === 'git' ? repositoryForm.syncBranch || 'master' : undefined,
             autoSync: repositoryForm.mode === 'git' ? repositoryForm.autoSync !== false : undefined,
           })
           if (!stillCurrent()) return
-          const nextState = await requestRepositoryStatus({ cwd })
+          let refreshFailed = false
+          const nextState = await requestRepositoryStatus({ cwd }).catch(() => {
+            refreshFailed = true
+            const existing = (repositoryState?.repositories ?? []).filter(row => row.repository_id !== result.repository.repository_id)
+            return { ...repositoryState, initialized: true, onboarding_required: false, repositories: [...existing, result.repository] }
+          })
           if (!stillCurrent()) return
           ++repositoryRequestRef.current
           setRepositoryState(nextState)
@@ -35130,7 +35213,8 @@ window.__ModuleLoader__.load({
           setScreen(pageMode === 'home' ? { type: 'home' } : returnTo)
           setHistory(value => value.slice(0, -1))
           setRepositoryImporting(false)
-          showActionNotice(`源码仓库“${result.repository.name}”已加入 PANGEA。`)
+          const commit = result.repository.source?.commit?.slice(0, 12)
+          showActionNotice(`源码仓库“${result.repository.name}”已加入 PANGEA${commit ? ' · ' + commit : ''}。${refreshFailed ? '列表刷新失败，请稍后刷新，无需重新导入。' : ''}`)
           await loadWorkbench()
         } catch (reason) {
           const raw = reason instanceof Error ? reason.message : String(reason)
@@ -36729,7 +36813,7 @@ window.__ModuleLoader__.load({
           repositoryForm.sourceError ? h('p', { role: 'alert' }, repositoryForm.sourceError) : null,
           h('label', { className: 'field' }, '源码来源', h('select', { 'aria-label': '源码来源', disabled: repositoryImporting, value: gitMode ? 'git' : 'local', onChange: event => setRepositoryForm(value => ({ ...value, mode: event.target.value })) }, h('option', { value: 'local' }, '本地文件夹'), h('option', { value: 'git' }, 'Git 仓库地址'))),
           gitMode ? h(React.Fragment, null,
-            h('label', { className: 'field' }, 'Git 仓库地址', h('input', { 'aria-label': 'Git 仓库地址', disabled: repositoryImporting, value: repositoryForm.gitUrl || '', placeholder: 'https://… 或 git@…', onChange: event => setRepositoryForm(value => ({ ...value, gitUrl: event.target.value, syncBranch: 'master', repositoryName: !value.repositoryName || value.repositoryName === repositoryNameFromPath(value.gitUrl).replace(/\.git$/, '') ? repositoryNameFromPath(event.target.value).replace(/\.git$/, '') : value.repositoryName })) })),
+            h('label', { className: 'field' }, 'Git 仓库地址', h('input', { 'aria-label': 'Git 仓库地址', disabled: repositoryImporting, value: repositoryForm.gitUrl || '', placeholder: 'https://… 或 git@…', onChange: event => setRepositoryForm(value => ({ ...value, gitUrl: event.target.value, branchesLoading: false, branchesRequest: null, branchError: '', branches: null, branchesUrl: '', baseRef: '', syncBranch: 'master', repositoryName: !value.repositoryName || value.repositoryName === repositoryNameFromPath(value.gitUrl).replace(/\.git$/, '') ? repositoryNameFromPath(event.target.value).replace(/\.git$/, '') : value.repositoryName })) })),
             h('label', { className: 'field' }, '分析分支', h('select', { 'aria-label': '分析分支', disabled: repositoryImporting || repositoryForm.branchesUrl !== repositoryForm.gitUrl, value: repositoryForm.baseRef || '', onChange: event => setRepositoryForm(value => ({ ...value, baseRef: event.target.value })) }, h('option', { value: '' }, '请先读取远端分支'), (repositoryForm.branchesUrl === repositoryForm.gitUrl ? repositoryForm.branches || [] : []).map(item => h('option', { key: item.name, value: item.name }, item.name)))),
             h('button', { type: 'button', className: 'b06-button', disabled: repositoryImporting || !repositoryForm.gitUrl || repositoryForm.branchesLoading, onClick: refreshRepositoryBranches }, repositoryForm.branchesLoading ? '正在读取分支…' : '读取远端分支'),
             repositoryForm.branchError ? h('p', { role: 'alert' }, repositoryForm.branchError) : null,
@@ -37752,6 +37836,7 @@ window.__ModuleLoader__.load({
       }
 
       function testOutcome(info) {
+        if (info?.build_unavailable) return '构建待核对'
         if (info?.evidence_pending) return '待重新核验'
         if (info?.execution_status === 'infra_error' || info?.risk_verdict === 'blocked') return '环境异常'
         if (!info?.verified) return '待测'
@@ -37761,7 +37846,7 @@ window.__ModuleLoader__.load({
       function riskTestSummary(risk) {
         if (reviewError) return '实测记录读取失败 · ' + reviewError
         if (!reviews?.injection_by_case) return '正在读取实测记录…'
-        const counts = { 风险复现: 0, 环境异常: 0, 未触发: 0, 待重新核验: 0, 待测: 0, 通过: 0, 关联缺失: 0 }
+        const counts = { 构建待核对: 0, 风险复现: 0, 环境异常: 0, 未触发: 0, 待重新核验: 0, 待测: 0, 通过: 0, 关联缺失: 0 }
         const keys = new Set(risk.linked_test_case_ids || [])
         let multiple = false, otherReproduced = false
         for (const key of keys) {
@@ -37798,7 +37883,7 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'b03-task-action', style: { marginLeft: 6 },
               onClick: () => openFaultInjection([key], source.task_id),
             }, '核对打桩复用') : null,
-            source.task_id && source.build_id && ctx?.pangea?.requestLiveVerification ? h('button', {
+            !source.build_unavailable && source.task_id && source.build_id && ctx?.pangea?.requestLiveVerification ? h('button', {
               type: 'button', className: 'b03-task-action', style: { marginLeft: 6 },
               title: `${source.task_id} · ${source.build_id} · ${key}`,
               onClick: () => openLiveDraft({ faultInjectionTaskId: source.task_id, taskBuildId: source.build_id, caseKeys: [key], name: `复测 · ${key}` }),
@@ -37819,6 +37904,7 @@ window.__ModuleLoader__.load({
 
       function injectionBadgeOf(info) {
         if (!info) return null
+        if (info.build_unavailable) return { label: '构建待核对', tone: 'warn', detail: '构建记录不完整，历史结果未计入当前通过数。' }
         if (info.evidence_pending) return { label: '待重新核验', tone: 'warn', detail: '原通过记录证据不足，未计入通过。请核对命中证据或重新实测。' }
         if (info.execution_status === 'infra_error') return { label: '环境异常', tone: 'warn', detail: '执行环境或清理异常，风险尚无结论，请重测' }
         if (info.result === 'passed') return { label: '打桩已通过', tone: 'adopted', detail: info.hits ? `打桩验证：通过（${info.hits}）` : '打桩验证：通过' }
@@ -37844,12 +37930,12 @@ window.__ModuleLoader__.load({
         const coverageAvailable = current?.scenario === 'coverage-analysis' || current?.coverage_match || current?.coverage_summary?.valid_gaps != null
         const formatRisk = item => (item.linked_risk_ids ?? []).map(id => riskById.get(id)?.display_id || id)
         return h('section', { className: 'pangea-case-workspace', 'aria-label': '测试用例工作区' },
-          h('div', { className: 'b05-section-head' }, h('div', null, h('h2', null, '测试用例'), h('p', null, `${designCounts.cases} 条${designCounts.has_legacy_groups ? '用例记录（含旧用例组）' : '用例'} · ${unitCount} 个分析单元${designCounts.variants ? ` · ${designCounts.variants} 项参数组合` : ''}${needsInstrumentationCount ? ` · 待打桩 ${needsInstrumentationCount} 条` : ''}${reviews?.injection_counts?.instrumented > 0 ? ` · ${injectionSummary(reviews.injection_counts)}` : ''}`)),
+          h('div', { className: 'b05-section-head' }, h('div', null, h('h2', null, '测试用例'), h('p', null, `${designCounts.cases} 条${designCounts.has_legacy_groups ? '用例记录（含旧用例组）' : '用例'} · ${unitCount} 个分析单元${designCounts.variants ? ` · ${designCounts.variants} 项参数组合` : ''}${needsInstrumentationCount ? ` · 待打桩 ${needsInstrumentationCount} 条` : ''}${reviews?.injection_warning ? ' · 实测记录不完整' : reviews?.injection_counts?.instrumented > 0 ? ` · ${injectionSummary(reviews.injection_counts)}` : ''}`)),
             h('div', { className: 'b05-head-actions' }, coverageAvailable ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => navigate({ type: 'coverage-cases' }) }, '覆盖补测视图') : null,
               needsInstrumentationCount ? h('button', { type: 'button', className: 'b03-task-action', 'aria-pressed': caseFilters.readiness === 'needs_instrumentation', onClick: () => setCaseFilters(value => ({ ...value, readiness: value.readiness === 'needs_instrumentation' ? '' : 'needs_instrumentation' })) }, caseFilters.readiness === 'needs_instrumentation' ? '显示全部条件' : `仅看待打桩（${needsInstrumentationCount}）`) : null,
               h('button', { type: 'button', className: 'b03-task-action', onClick: () => openFaultInjection(selectedCaseIds) }, selectedCaseIds.length ? `代码打桩（已选 ${selectedCaseIds.length}）` : '打开代码打桩'),
               h('button', { type: 'button', className: 'b03-task-action primary', disabled: !current?.run_id, onClick: () => openCaseExport('all') }, '导出用例'))),
-          reviewError ? h('p', { role: 'alert', className: 'pangea-review-error' }, `用例数据：${reviewError}`) : null,
+          reviewError || reviews?.injection_warning ? h('p', { role: 'alert', className: 'pangea-review-error' }, `用例数据：${reviewError || reviews.injection_warning}`) : null,
           h('div', { className: 'pangea-case-tools' },
             h('div', { className: 'pangea-case-search-row' },
               h('input', { type: 'search', value: caseQuery, 'aria-label': '搜索测试用例', placeholder: '搜索验证目标、操作或预期结果', onChange: event => setCaseQuery(event.target.value) }),
@@ -38050,8 +38136,15 @@ window.__ModuleLoader__.load({
             metric('已关联有效缺口', summary?.linked_valid_gaps, '按缺口去重计数')),
           h('div', { className: 'b05-coverage-grid' },
             h('section', { className: 'b05-card' }, h('div', { className: 'b05-section-head' }, h('h3', null, '测试目标与缺口来源'), h('span', { className: 'b05-subtle' }, `${value(summary?.linked_cases)} 条关联用例`)),
-              gaps.length ? gaps.map(gap => { const id = gap.coverage_id || gap.gap_id; const linked = testCases.filter(item => (Array.isArray(item.coverage_refs) ? item.coverage_refs : [item.coverage_refs]).some(ref => (typeof ref === 'string' ? ref : ref?.coverage_id) === id)); const matched = (match?.matched_preview ?? []).some(row => row.coverage_id === id); return h('div', { key: id, className: 'b05-gap-row' },
-                h('div', null, h('strong', null, id), h('small', null, matched ? '已匹配' : gap.file_path ? '源码已定位' : '匹配待核实')),
+              gaps.length ? gaps.map((gap, index) => {
+                const id = gap.coverage_id || gap.gap_id
+                const keys = Array.isArray(gap.linked_test_case_ids) ? new Set(gap.linked_test_case_ids) : null
+                const linked = testCases.filter(item => keys ? keys.has(item.projection_id || item.test_case_id)
+                  : !gap.coverage_id_ambiguous && (Array.isArray(item.coverage_refs) ? item.coverage_refs : [item.coverage_refs])
+                    .some(ref => (typeof ref === 'string' ? ref : ref?.coverage_id) === id))
+                const matched = (match?.matched_preview ?? []).some(row => row.coverage_id === id)
+                return h('div', { key: id + '-' + index, className: 'b05-gap-row' },
+                h('div', null, h('strong', null, id), h('small', null, gap.coverage_id_ambiguous ? '同号缺口 · 待核对' : matched ? '已匹配' : gap.file_path ? '源码已定位' : '匹配待核实')),
                 h('div', null, h('strong', null, gap.title || gap.description || gap.kind || '覆盖缺口'), h('small', null, gap.file_path ? `${gap.file_path}${gap.line ? ` · L${gap.line}` : ''}` : text(gap.location, '源码位置未记录'))),
                 h('div', null, linked.length ? caseLinks(linked.map(item => item.test_case_id).filter(hasText)) : h('span', { className: 'b05-subtle' }, '暂无关联用例')),
                 h('span', { className: 'b05-subtle' }, linked.length ? linked.every(item => item.readiness === 'ready') ? '具备条件' : '待核对执行条件' : '待关联')) }) : h('p', { className: 'b05-subtle' }, summary?.valid_gaps == null ? '有效缺口输入不可读取，不能推定为零。' : '当前无有效缺口记录。'),

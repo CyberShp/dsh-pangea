@@ -151,7 +151,10 @@ test('手工登记和融合出包登记不一致时不阻断启动，回写不�
     sourceVerifyId: res.task.id, syncOnly: true, verifiedPackage: res.task.build_package,
   }), /当前登记不一致/)
   const manual = await request({ ...one, build_package: first })
-  assert.equal(manual.task.build_package, undefined)
+  assert.equal(manual.task.build_package.manual, true)
+  assert.equal(manual.task.build_package.package_id, 'manual')
+  assert.equal(manual.task.build_package.package_sha256, '')
+  assert.equal(manual.task.local_package.state, 'manual')
   await done()
   const mixed = await request(start)
   assert.equal(mixed.task.local_package.state, 'conflict')
@@ -314,4 +317,44 @@ test('人工补放原包后走同一烧包复核，错包不准入，部署记�
   assert.equal(checked.job_id, row.job_id)
   assert.equal(checked.package_sha256, row.package_sha256)
   assert.equal((await send({ view: 'pipeline-packages' })).packages[0].deployment, undefined)
+})
+
+test('手工包按核验时的登记回写，同名换摘要及仅有包号时均拒绝旧回执', async t => {
+  const { root, fi, request, done } = await fixture(t)
+  const register = (id, sha = '') => fi.recordVerification(root, 'run1', 'io', {
+    build_id: 'delivery', build: { package_id: id, package_sha256: sha },
+    verification: { case_key: 'io', result: 'not_run' },
+  })
+  const sync = task => fi.recordVerification(root, 'run1', 'io', {
+    build_id: 'delivery', verification: { case_key: 'io', result: 'passed', hits: 'io=1', notes: '已恢复读取，IOPS 1280' },
+  }, { sourceVerifyId: task.id, syncOnly: true, verifiedPackage: task.build_package })
+  const { summarizeRunVerifications } = await import('../src/fault-injection-summary.js')
+  const stats = async () => (await summarizeRunVerifications(root, 'run1')).injection_counts.passed
+  await register('same', 'a'.repeat(64))
+  const a = (await request(one)).task
+  await done()
+  assert.equal(a.build_package.package_sha256, 'a'.repeat(64))
+  await register('same', 'b'.repeat(64))
+  await assert.rejects(sync(a), /当前登记不一致/)
+  assert.equal(await stats(), 0)
+  const b = (await request(one)).task
+  await done()
+  await sync(b)
+  assert.equal(await stats(), 1)
+  const oldPass = (await fi.read(root, 'run1', 'io')).verification.at(-1)
+  await assert.rejects(fi.recordVerification(root, 'run1', 'io', {
+    build_id: 'delivery', build: { package_id: 'only-id' }, verification: oldPass,
+  }), /其他构建包/)
+  await fi.recordVerification(root, 'run1', 'io', { build_id: 'delivery', build: { package_id: 'only-id' } })
+  assert.equal(await stats(), 0, '换包即使没有同时回填未测也不能继承旧包成绩')
+  const c = (await request(one)).task
+  await done()
+  await register('other')
+  await register('only-id')
+  await assert.rejects(sync(c), /当前登记不一致/)
+  const mixed = (await request(start)).task
+  await done()
+  assert.equal(mixed.build_package.state, 'conflict')
+  await assert.rejects(sync(mixed), /当前登记不一致/)
+  assert.equal(await stats(), 0)
 })

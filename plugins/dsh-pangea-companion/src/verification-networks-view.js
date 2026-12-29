@@ -52,7 +52,7 @@ function businessInterface(h, path, role, picker, hints) {
     if (!ip && !candidates.length && nic === path.host_nic) return null
     return h('small', { style: muted }, ['业务接口', chain || '未指定', ip].filter(Boolean).join(' · '))
   }
-  if (!candidates.length) return ip && h('small', { style: muted }, '业务 IP · ' + ip)
+  if (!candidates.length && !picked) return ip && h('small', { style: muted }, '业务 IP · ' + ip)
   const choices = candidates.flatMap(({ nic, ips }) => (ips.length ? ips : ['']).map(ip => ({
     nic, ip, text: [nic, ip || '无业务 IP'].join(' · '),
   })))
@@ -73,7 +73,8 @@ function businessInterface(h, path, role, picker, hints) {
         picker.choose(role, choice && { nic: choice.nic, ...(choice.ip && { ip: choice.ip }) })
       } },
       h('option', { value: '' }, autoText),
-      picked && index === -1 && h('option', { value: 'nic', disabled: true }, picked.nic + ' · 请选择业务 IP'),
+      picked && index === -1 && h('option', { value: 'nic', disabled: true }, picked.nic +
+        (candidates.some(row => row.nic === picked.nic) ? ' · 请选择业务 IP' : ' · 本次未匹配')),
       choices.map(({ text }, i) => h('option', { key: i, value: String(i) }, text))),
     ip?.length > 15 && h('small', { style: muted }, ip))
 }
@@ -470,6 +471,7 @@ export function useVerificationNetwork(React, { network, environmentId, environm
   // Keep a completed target visible while adding the control path one segment at a time.
   const complete = initial.paths || (picked.control && picked.target && resolve({ target: picked.target }).paths)
   const interfaces = {}
+  const missing = {}
   for (const role of Object.keys(pathLabels)) {
     const saved = activeDraft?.interfaces?.[role]
     if (!saved) continue
@@ -477,15 +479,25 @@ export function useVerificationNetwork(React, { network, environmentId, environm
     if (row) {
       const ip = row.ips.includes(saved.ip) ? saved.ip : row.ips.length === 1 ? row.ips[0] : ''
       interfaces[role] = { nic: row.nic, ...(ip && { ip }) }
+    } else if (complete?.[role] && complete[role].host_nic !== saved.nic) {
+      missing[role] = { nic: saved.nic }
+      issue ||= pathLabels[role] + '路径原业务接口 ' + saved.nic + ' 本次未匹配，请重新选择业务接口。'
     }
   }
   const customized = Object.keys(interfaces).length > 0
   const resolved = complete && customized ? resolve(initial.paths ? picked : { target: picked.target }, interfaces) : initial
-  const paths = resolved.paths || complete
+  const available = resolved.paths || complete
+  const paths = available && { ...available }
   issue ||= initial.issue || resolved.issue || ''
-  if (initial.paths && resolved.paths) {
+  if (initial.paths && resolved.paths && !Object.keys(missing).length) {
     selection.paths = picked
     if (customized) selection.host_interfaces = interfaces
+  }
+  // Keep the invalid choice attached to its wire until explicitly replaced.
+  // Never display the new automatic NIC as the user's restored selection.
+  for (const [role, saved] of Object.entries(missing)) {
+    interfaces[role] = saved
+    paths[role] = { ...paths[role], host_nic: undefined, host_ip: undefined }
   }
   const apply = (next, options = {}) => setDraft({
     scope: savedKey, refs: pathRefs(next, i => refs[i]), interfaces: options,

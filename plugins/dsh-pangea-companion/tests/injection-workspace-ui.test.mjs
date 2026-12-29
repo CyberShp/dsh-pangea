@@ -397,6 +397,91 @@ test('打桩总览、核验来源及出包查询', async t => {
       assert.equal(button('保存构建与验证记录').disabled, true)
     })
 
+    await t.test('同一次推送换包或改摘要会清空所有用例的旧结果及日志，新包可单独录入并保存', async () => {
+      const build = { ...modern, package_id: 'A.zip', package_revision: 1, package_sha256: 'a'.repeat(64) }
+      const saved = { case_key: 'c1', result: 'passed', execution_status: 'completed', risk_verdict: 'excluded',
+        notes: 'IOPS 1500 业务验证通过', hits: 'A=1', source_verify_id: 'v', build }
+      const detail = { ...task, case_keys: ['c1', 'c2'], cases: [{ case_key: 'c1', title: 'A' }, { case_key: 'c2', title: 'B' }],
+        repositories: [], pushed_builds: [modern, older], latest_pushed_build: modern,
+        build_metadata: { new: build }, verification: [saved] }
+      const posts = []
+      answer = (_, body) => {
+        if (body) posts.push(body)
+        return response({ task: detail })
+      }
+      await render(Detail, { runId: 'r', taskId: 't', key: 'replace-package' })
+      await change('构建链接', 'https://build.example/test')
+      assert.equal(field('实际结果').value, 'passed')
+      assert.equal(field('包 SHA256（可选）').value, build.package_sha256)
+      await change('验证用例', 'c2')
+      await change('验证现象与记录', '旧草稿')
+      await change('验证用例', 'c1')
+      await change('执行日志内容', 'A=1')
+      const delayed = Promise.withResolvers()
+      const upload = field('选择执行日志文件')
+      Object.defineProperty(upload, 'files', { value: [{ text: () => delayed.promise }] })
+      await act(async () => upload.dispatchEvent(new window.Event('change', { bubbles: true })))
+      await change('个人包名称或版本', 'B.zip')
+      await act(async () => delayed.resolve('A=3'))
+      assert.equal(field('包 SHA256（可选）').value, '')
+      assert.equal(field('执行日志内容').value, '')
+      assert.equal(field('实际结果').value, 'not_run')
+      assert.equal(field('桩点实际命中').value, '')
+      assert.equal(field('验证现象与记录').value, '')
+      assert.match(field('验证历史').textContent, /A.zip/)
+      await change('验证用例', 'c2')
+      assert.equal(field('验证现象与记录').value, '')
+      await change('验证用例', 'c1')
+      await change('包 SHA256（可选）', 'b'.repeat(64))
+      await change('实际结果', 'failed')
+      await change('包 SHA256（可选）', 'c'.repeat(64))
+      assert.equal(field('实际结果').value, 'not_run')
+      await change('实际结果', 'passed')
+      await change('桩点实际命中', 'A=2')
+      await change('验证现象与记录', 'IOPS 1800 业务验证通过')
+      await click('保存构建与验证记录')
+      assert.equal(posts.length, 1)
+      assert.equal(posts[0].build.package_id, 'B.zip')
+      assert.equal(posts[0].build.package_sha256, 'c'.repeat(64))
+      assert.deepEqual(posts[0].verification, { case_key: 'c1', result: 'passed', execution_status: 'completed',
+        risk_verdict: 'excluded', notes: 'IOPS 1800 业务验证通过', hits: 'A=2' })
+      await change('验证现象与记录', '旧版本临时记录')
+      detail.build_metadata.new = { ...build, package_revision: 3 }
+      await render(Detail, { runId: 'r', taskId: 't', key: 'replace-package', reload: 1 })
+      assert.equal(field('实际结果').value, 'not_run')
+      assert.equal(field('验证现象与记录').value, '')
+    })
+
+    await t.test('最新构建不可读时不默认回退，历史构建可按原规则手动选择', async () => {
+      const unavailable = { ...task, build_unavailable: true, unavailable_build_id: 'broken-id', latest_pushed_build: null,
+        latest_attempt: older, case_keys: ['c1'], cases: [{ case_key: 'c1', title: 'A' }], repositories: [], pushed_builds: [older],
+        verification: [{ case_key: 'c1', result: 'failed', notes: '历史现象', build: older }] }
+      answer = () => response({ tasks: [unavailable], unreadable_build_count: 1, task: unavailable })
+      await render(Home, { key: 'unavailable' })
+      assert.match(field('打桩任务列表').textContent, /构建待核对/)
+      assert.ok(button('需处理1'))
+      assert.ok(!button('去核验'))
+      await render(Detail, { runId: 'r', taskId: 't', key: 'unavailable' })
+      assert.match(container.querySelector('[role=alert]').textContent, /构建待核对.*broken-id/)
+      assert.equal(field('验证对应构建').value, '')
+      assert.equal(field('实际结果').value, 'not_run')
+      assert.equal(field('实际结果').disabled, true)
+      assert.equal(button('保存构建与验证记录').disabled, true)
+      await change('验证对应构建', 'old')
+      assert.equal(field('实际结果').value, 'failed')
+      assert.equal(button('保存构建与验证记录').disabled, false)
+      assert.match(container.querySelector('.fi-form-heading').textContent, /历史构建/)
+      await click('只复测这一条')
+      assert.equal(opened.pop().taskBuildId, 'old')
+      unavailable.unavailable_build_id = ''
+      unavailable.pushed_builds = []
+      unavailable.result_saved = true
+      await render(Detail, { runId: 'r', taskId: 't', key: 'unknown-build' })
+      assert.match(container.querySelector('[role=alert]').textContent, /构建待核对/)
+      assert.equal(button('保存构建与验证记录').disabled, true)
+      assert.ok(!button('烧包后去真机核验') || button('烧包后去真机核验').disabled)
+    })
+
     await t.test('多条异常区分环境异常和未触发，只展示当前构建每个用例的最新回执', async () => {
       const receipt = { case_key: 'a', result: 'failed', build: modern, source_verify_id: 'v1', at: '2026-01-01' }
       answer = () => response({ task: { ...task, case_keys: ['a', 'b', 'c'], cases: ['a', 'b', 'c'].map(case_key => ({ case_key })),
@@ -423,7 +508,7 @@ test('打桩总览、核验来源及出包查询', async t => {
         repositories: [], pushed_builds: builds, latest_pushed_build: builds[0], verification: [receipt] } })
       const props = { runId: 'r', taskId: 't', initialBuildId: 'old', initialCaseKey: 'c2', handoffId: 1 }
       await render(Detail, props)
-      await change('个人包名称或版本', 'old-draft')
+      await change('构建链接', 'https://build.example/old-draft')
       await change('验证对应构建', 'new')
       await change('验证用例', 'c1')
       await change('个人包名称或版本', 'new-draft')
@@ -438,7 +523,7 @@ test('打桩总览、核验来源及出包查询', async t => {
       await render(Detail, { ...props, handoffId: 2, reload: 1 })
       assert.equal(field('验证对应构建').value, 'old')
       assert.equal(field('验证用例').value, 'c2')
-      assert.equal(field('个人包名称或版本').value, 'old-draft')
+      assert.equal(field('构建链接').value, 'https://build.example/old-draft')
       assert.equal(field('执行日志内容').value, '')
       assert.equal(field('验证现象与记录').value, '最新回填')
       await click('只复测这一条')

@@ -59,15 +59,60 @@ export function mainlineNodes(flow) {
   return ordered
 }
 
+// Mirror coverage_diagnostics.coverage_target. A local ID alone cannot pick
+// between files. Never replace the frozen rows with a deduplicated set.
+function coverageTarget(ref, candidates) {
+  if (ref && typeof ref === 'object') {
+    for (const field of ['asset_id', 'repo_id', 'path', 'line', 'function']) {
+      const location = row => {
+        const value = field === 'path' ? row.path || row.file_path : row[field]
+        return (typeof value === 'string' && value.trim()) || Number.isInteger(value) ? String(value) : null
+      }
+      const value = location(ref)
+      if (value !== null) candidates = candidates.filter(row => location(row) === value)
+    }
+  }
+  return candidates.length === 1 ? candidates[0] : null
+}
+
+export function coverageProjection(cases, gaps) {
+  const readable = Array.isArray(gaps) && gaps.every(row => typeof row?.coverage_id === 'string' && row.coverage_id.trim())
+  const index = new Map(), valid = new Set(), links = new Map(), unverified = new Set()
+  if (readable) for (const gap of gaps) {
+    if (!index.has(gap.coverage_id)) index.set(gap.coverage_id, [])
+    index.get(gap.coverage_id).push(gap)
+  }
+  for (const rows of index.values()) if (rows.length === 1) valid.add(rows[0])
+  let linked = 0, linkedCoverage = 0
+  for (const row of cases) {
+    let found = false
+    for (const ref of list(row.coverage_refs)) {
+      const id = typeof ref === 'string' ? ref : ref?.coverage_id
+      if (typeof id !== 'string' || !id.trim()) continue
+      const target = coverageTarget(ref, index.get(id) ?? [])
+      if (!target) { unverified.add(id); continue }
+      valid.add(target)
+      if (!links.has(target)) links.set(target, new Set())
+      if (row.test_case_id) links.get(target).add(row.test_case_id)
+      found = true
+    }
+    if (found) {
+      linked++
+      if (row.purpose === 'coverage') linkedCoverage++
+    }
+  }
+  const summary = { valid_gaps: readable ? valid.size : null, coverage_cases: cases.filter(row => row.purpose === 'coverage').length,
+    linked_cases: readable ? linked : null, linked_coverage_cases: readable ? linkedCoverage : null,
+    linked_valid_gaps: readable ? links.size : null, unverified_refs: unverified.size }
+  const details = Array.isArray(gaps) ? gaps.map(gap => ({
+    ...gap, coverage_id_ambiguous: (index.get(gap?.coverage_id)?.length ?? 0) > 1,
+    linked_test_case_ids: [...(links.get(gap) ?? [])],
+  })) : null
+  return { summary, details }
+}
+
 export function coverageSummary(cases, gaps) {
-  const known = Array.isArray(gaps) ? new Set(gaps.map(row => row?.coverage_id).filter(id => typeof id === 'string' && id)) : null
-  const caseRefs = row => list(row.coverage_refs).map(ref => typeof ref === 'string' ? ref : ref?.coverage_id).filter(id => typeof id === 'string' && id)
-  const refs = new Set(cases.flatMap(caseRefs))
-  const linked = known ? cases.filter(row => caseRefs(row).some(id => known.has(id))) : null
-  return { valid_gaps: known ? known.size : null, coverage_cases: cases.filter(row => row.purpose === 'coverage').length,
-    linked_cases: linked ? linked.length : null, linked_coverage_cases: linked ? linked.filter(row => row.purpose === 'coverage').length : null,
-    linked_valid_gaps: known ? [...refs].filter(id => known.has(id)).length : null,
-    unverified_refs: known ? [...refs].filter(id => !known.has(id)).length : refs.size }
+  return coverageProjection(cases, gaps).summary
 }
 
 export function caseQualitySummary(cases, scene) {

@@ -4,7 +4,7 @@ import { deskCss, deskEmpty, deskIcon, useDeskMarker } from './verification-work
 import { verificationDeviceArt } from './verification-device-art.js'
 import { verificationEnvironmentsUrl, verificationOptions, verificationWiring, networkRecovery, useVerificationNetwork } from './verification-networks-view.js'
 import { createManualTopology } from './manual-topology-view.js'
-import { bindingSummary, requestReturnSummary, pointVerificationIssue } from './verification-evidence.js'
+import { bindingSummary, requestReturnSummary, pointVerificationIssue, recoveryProblem } from './verification-evidence.js'
 import { useAgentDiscovery, agentReady } from './agent-discovery.js'
 import { analysisExecutionState, loadAnalysisAgentModels } from './agent-model-selection.js'
 import { casePanelCss, caseEndpoints, caseDisclosures, CasePlayback, CaseJournal, caseProgress } from './case-verification-ui.js'
@@ -1432,7 +1432,9 @@ export function createLiveVerificationWorkspace(React) {
       visible: visible && Boolean(source.request_id),
     })
     if (source.state === 'conflict') return h('p', { className: 'pangea-lv-banner warn' },
-      '融合任务的登记信息不一致，未关联本地包。可继续核验已部署的环境。')
+      '融合任务的登记信息不一致。可继续核验，结果会保留在本次核验中，不自动回填到各包。')
+    if (source.manual) return h('p', { className: 'pangea-lv-banner', style: { overflowWrap: 'anywhere' } },
+      '手工登记包 · ' + (source.package_id || '未提供包号') + (source.package_sha256 ? ' · SHA-256 ' + source.package_sha256 : ' · 未提供摘要'))
     const item = store.data?.packages.find(row => row.request_id === source.request_id &&
       row.package_id === source.package_id && row.package_sha256 === source.package_sha256 &&
       source.job_id && row.job_id === source.job_id)
@@ -2326,6 +2328,7 @@ export function createLiveVerificationWorkspace(React) {
       )
       const progressModel = liveProcess(activeTask)
       const restored = progressModel.states[3] === 'done'
+      const unchecked = progressModel.states[3] === 'unknown'
       if (activeTask.error && progressModel.message) {
         // The detail banner already contains the full error and diagnostics.
         progressModel.message = progressModel.message.replace(activeTask.error, '').replace(/^ · | · $/g, '')
@@ -2449,7 +2452,9 @@ export function createLiveVerificationWorkspace(React) {
             h('strong', null, '设备版本未核实 · '), '桩标记和安装包摘要无法单独证明运行版本。 ',
             baseline?.binary_sha256 ? h('code', null, (baseline.binary_source === 'process' ? '进程映像' : '设备文件') + ' SHA-256 ' + baseline.binary_sha256) : '未能获取运行文件摘要') : null,
           activeTask.cleanup ? h('span', { className: 'pangea-lv-strip-item' },
-            h('span', { className: `pangea-lv-pill ${restored ? 'good' : 'danger'}` }, `宿主兜底清理与进程对账：${restored ? '正常' : '异常'}`),
+            h('span', { className: `pangea-lv-pill ${restored ? 'good' : unchecked ? 'warn' : 'danger'}` },
+              restored ? '宿主兜底清理与进程对账：正常' : unchecked ? '环境恢复：待核实' : '环境恢复：异常'),
+            !restored && h('button', { type: 'button', className: 'lv-btn', onClick: () => setDetailTab('checks') }, '查看恢复依据'),
             activeTask.cleanup.post_check ? h('span', { style: { color: '#5e6773', fontSize: 12 } }, `进程${activeTask.cleanup.post_check.process_alive ? '存活' : '未运行'} · PID ${activeTask.cleanup.post_check.baseline_pid || '?'} → ${activeTask.cleanup.post_check.after_pid || '?'}`) : null) : null,
           h('span', { className: 'pangea-lv-strip-item', style: { marginLeft: 'auto', color: '#5e6773', fontSize: 12 } },
             activeTask.max_gateway_calls
@@ -2534,13 +2539,26 @@ export function createLiveVerificationWorkspace(React) {
                             Object.entries(LIVE_VERDICT_LABELS)
                               .filter(([k]) => (activeTask.status !== 'blocked' && activeTask.preflight?.ok !== false) || k === 'blocked')
                               .map(([k, label]) => h('option', { key: k, value: k }, label)))),
-                        h('label', { className: 'pangea-lv-field' }, h('span', null, '桩点命中计数'),
-                          h('input', { value: currentVerdict.hits || '', onChange: e => updateVerdict({ hits: e.target.value }) }))),
+                        needsEvidence ? h('label', { className: 'pangea-lv-field' }, h('span', null, '桩点命中计数'),
+                          h('input', { value: currentVerdict.hits || '', onChange: e => updateVerdict({ hits: e.target.value }) }))
+                          : currentVerdict.verdict === 'excluded' && h('label', { className: 'pangea-lv-field' }, h('span', null, '直测业务回执'),
+                            h('select', { 'aria-label': '直测业务回执', value: currentVerdict.business_command_id || '',
+                              onChange: e => {
+                                const id = e.target.value
+                                const ids = currentVerdict.evidence_command_ids || []
+                                updateVerdict({ business_command_id: id, evidence_command_ids: !id || ids.includes(id) ? ids : [...ids, id] })
+                              } }, h('option', { value: '' }, '使用已引用的业务回执'),
+                            transcript.filter(row => row.phase === 'worker' && !row.blocked && !row.timed_out && !row.error &&
+                              row.kind !== 'bg-start' && row.source_phase !== 'cleanup' && (!row.target_key || row.target_key === currentVerdict.target_key))
+                              .map(row => h('option', { key: row.command_id, value: row.command_id }, [row.command_id, row.target].filter(Boolean).join(' · ')))))),
                       currentVerdict.evidence_command_ids?.length ? h('div', { style: { marginBottom: 8, fontSize: 12, color: '#5e6773' } },
                         '引用真实回执（点击定位）：',
                         currentVerdict.evidence_command_ids.map(cid => h('button', { key: cid, type: 'button', className: 'pangea-lv-cmd-chip', onClick: () => jumpToCmd(cid) }, cid))) : null,
                       h('label', { className: 'pangea-lv-field' }, h('span', null, '实际观察现象与备注'),
                         h('textarea', { value: currentVerdict.observed_behavior ?? currentVerdict.notes ?? '', onChange: e => updateVerdict({ observed_behavior: e.target.value }) })),
+                      currentVerdict.verdict === 'excluded' && activeTask.cleanup?.post_check?.pid_changed
+                        ? h('label', { className: 'pangea-lv-field' }, h('span', null, '计划重启依据（请核对进程复查回执 ' + (activeTask.cleanup.post_check.command_id || '缺失') + '）'),
+                          h('input', { value: currentVerdict.restart_reason || '', onChange: e => updateVerdict({ restart_reason: e.target.value }) })) : null,
                       needsEvidence && currentVerdict.verdict === 'excluded' ? exclusionReview(h, currentVerdict,
                         activeTask.targets?.find(t => t.target_key === currentVerdict.target_key), transcript, updateVerdict) : null) : null),
                   pendingReview ? h('p', { role: 'status' }, pendingReview.target_key + ' 待核对。请补全命中、观察现象和业务实录，或按实际情况修改结论。') : null,
@@ -2593,6 +2611,7 @@ export function createLiveVerificationWorkspace(React) {
                     ? `[${c.ok ? 'OK' : c.detail ? 'ERROR' : 'MISSING'}] 标记 "${c.marker}" @ ${c.binary}${c.detail ? ` — ${c.detail}` : ''} (${c.command_id})`
                     : `[${c.ok ? 'OK' : 'FAIL'}] ${c.target} SSH: ${c.detail} (${c.command_id})`))),
               h('h4', { style: { margin: '0 0 6px', fontSize: 13 } }, '宿主兜底清理与进程对账'),
+              isCase && networkRecovery(h, activeTask.cleanup?.network_check),
               activeTask.cleanup?.post_check ? h('p', { style: { margin: '0 0 6px', fontSize: 13 } },
                 `目标进程存活: ${activeTask.cleanup.post_check.process_alive ? '是' : '否'} · 初始 PID: ${activeTask.cleanup.post_check.baseline_pid || '未知'} → 当前 PID: ${activeTask.cleanup.post_check.after_pid || '未知'}`) : null,
               activeTask.cleanup?.steps?.length
@@ -2613,7 +2632,8 @@ export function createLiveVerificationWorkspace(React) {
       if (filter === 'saved' && !(task.status === 'completed' && task.mode === 'case')) return false
       if (filter === 'pending' && !pendingCount(task)) return false
       if (filter === 'issues' && !liveIssue(task)) return false
-      if (filter && !['active', 'archive', 'saved', 'pending', 'issues'].includes(filter) && task.status !== filter) return false
+      if (filter === 'recovery' && !recoveryProblem(task.cleanup)) return false
+      if (filter && !['active', 'archive', 'saved', 'pending', 'issues', 'recovery'].includes(filter) && task.status !== filter) return false
       return !query || [task.name, task.id, task.environment?.name, task.run_id, task.fault_injection_task_id,
         task.fault_injection_build_id, taskModeLabel(task), taskOverview(task), networkSummary(task)].join(' ').toLowerCase().includes(query)
     })
@@ -2670,6 +2690,7 @@ export function createLiveVerificationWorkspace(React) {
             readMessage(summaryRead, '核验任务'),
             tasks.length ? taskTable.controls('核验任务', '搜索任务或环境', [
               ['active', '进行中 ' + counts.active], ['issues', '异常 ' + counts.failed],
+              ['recovery', '恢复待核实'],
               ['archive', '待归档 ' + counts.archive], ['pending', '待回填 ' + counts.pending], ['saved', '结果已保存'],
               ...Object.entries(LIVE_STATUS_LABELS).filter(([key]) => key !== 'completed'),
             ]) : null,

@@ -8,6 +8,7 @@ import { promisify } from 'node:util'
 import { compareNetwork, networkScope } from '../src/live-network-check.js'
 import { LiveVerificationService, buildStage0ProbeCommand, parseStage0Snapshot, resolvePortSlotSpecs } from '../src/live-verification.js'
 import { loadPangeaVerify } from '../src/pangea-verify-bridge.js'
+import { liveIssue, liveProcess } from '../src/verification-process.js'
 
 const frame = (...rows) => ['PANGEA_PREFLIGHT_OK', '---PANGEA_SNAP_BEGIN---', ...rows, '---PANGEA_SNAP_END---'].join('\n')
 const parse = (...rows) => parseStage0Snapshot(frame(...rows))
@@ -151,9 +152,9 @@ test('未选路径按本次端口核对，角色留空，不借用设备库存�
 })
 
 const engine = await loadPangeaVerify()
-for (const unified of [false, true]) {
+for (const unified of [false, true]) for (const status of ['changed', 'unknown', 'unchanged']) {
   const skip = unified && !engine && !process.env.PANGEA_VERIFY_ROOT && '需要指定固定版本的 PANGEA_VERIFY_ROOT'
-  test((unified ? '统一网关' : '内置网关') + '保留目标与对照路径，清理后按端口实测回读，复查不修改业务判定', { skip }, async t => {
+  test((unified ? '统一网关' : '内置网关') + '保留目标与对照路径，清理后按端口实测回读，复查不修改业务判定 ' + status, { skip }, async t => {
     const root = await mkdtemp(path.join(tmpdir(), 'verification-network-check-'))
     const profiles = [
       { id: 'h', name: '主机', host: { ip: '192.0.2.3', username: 'fixture' } },
@@ -174,7 +175,10 @@ for (const unified of [false, true]) {
     const exec = async (target, command) => {
       if (command === 'echo observe') return { success: true, exit_code: 0, stdout: 'observed' }
       probes[target].push(command)
-      const state = probes[target].length > 1 ? 'DOWN' : 'UP'
+      if (status === 'unknown' && target === 'host' && probes.host.length > 1) {
+        return { success: false, exit_code: 1, stdout: '', stderr: 'could not read ports' }
+      }
+      const state = status === 'changed' && probes[target].length > 1 ? 'DOWN' : 'UP'
       const stdout = target === 'host'
         ? frame('LINK:ens1 ' + state, 'LINK:ens2 UP', 'LINK:bond0.30@bond0 UP',
           'ADDR:4: bond0.30@bond0 inet 198.51.100.90/24 scope global bond0.30', 'ADDR:PANGEA_ADDR_OK')
@@ -208,7 +212,7 @@ for (const unified of [false, true]) {
     const { task: done, transcript } = await service.get(root, task.id)
     assert.equal(done.status, 'completed', done.error)
     assert.equal(done.case_results[0].business_outcome, 'met')
-    assert.equal(done.case_results[0].cleanup_verified, false)
+    assert.equal(done.case_results[0].cleanup_verified, status === 'unchanged')
     assert.equal(done.cleanup.status, 'ok')
     assert.equal(workerInput.environment.manual_network.paths.target.controller, 'A')
     assert.equal(workerInput.environment.manual_network.paths.control.controller, 'B')
@@ -222,7 +226,19 @@ for (const unified of [false, true]) {
     assert.doesNotMatch(probes.host[1], /pci\/slots|ps -eo|anytest|ip -o route/)
     assert.ok(probes.array.every(command => command.includes('anytest sysshowport')))
     const result = done.cleanup.network_check
-    assert.equal(result.status, 'changed')
+    assert.equal(result.status, status)
+    const report = await service.getCaseReport(root, task.id)
+    assert.equal(report.cleanup.network, status)
+    assert.equal(Boolean(report.cleanup.recovery_problem), status !== 'unchanged')
+    assert.equal(report.case_results[0].business_outcome, 'met')
+    assert.equal(report.case_results[0].cleanup_verified, status === 'unchanged')
+    const [summary] = await service.listSummaries(root)
+    for (const view of [done, summary]) {
+      assert.equal(liveIssue(view), status !== 'unchanged')
+      assert.equal(liveProcess(view).states[3], { unchanged: 'done', unknown: 'unknown', changed: 'failed' }[status])
+    }
+    assert.deepEqual(service.getLocks(), {})
+    if (status !== 'changed') return
     assert.equal(result.checked, 8)
     assert.equal(result.rows.length, 8)
     assert.deepEqual(result.rows.filter(row => row.status === 'changed').map(row => [row.port, row.roles]), [
@@ -239,6 +255,5 @@ for (const unified of [false, true]) {
     assert.equal(result.before_command_ids.length, 2)
     assert.equal(result.command_ids.length, 2)
     for (const id of result.command_ids) assert.ok(transcript.some(r => r.command_id === id && r.phase === 'post_check'))
-    assert.deepEqual(service.getLocks(), {})
   })
 }

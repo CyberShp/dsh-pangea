@@ -1092,6 +1092,9 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
                 referenceWarnings.push(`未能读取关联分析 Run（${input.run_id}）补充上下文：${readError instanceof Error ? readError.message : String(readError)}`)
               }
             }
+            if (fiTask.build_unavailable && !input.fault_injection_build_id) {
+              throw caseRequestError('当前构建记录不完整，请明确选择已推送的历史构建。')
+            }
             buildPackage = registeredPackage(fiTask, input.fault_injection_build_id || fiTask.latest_pushed_build?.build_id)
             const compactRisks = compactAnalysisRisks(taskRisks)
             enriched = {
@@ -2928,7 +2931,7 @@ export async function repositoryRouteHandler(req, res, runner = runPangea) {
     const imported = await repositoryOperation(dataRoot, body.repository_name, () => importRepository({
       dataRoot,
       sourcePath: body.source_path,
-      repositoryId: body.repository_name, gitUrl: body.git_url, baseRef: body.base_ref, pipelineUrl: body.pipeline_url,
+      repositoryId: body.repository_name, gitUrl: body.git_url, baseRef: body.base_ref, expectedCommit: body.expected_commit, pipelineUrl: body.pipeline_url,
       syncBranch: body.sync_branch, autoSync: body.auto_sync, restartUnconfirmed: body.restart_unconfirmed === true,
     }))
     invalidateRepositoryStatusCache(dataRoot)
