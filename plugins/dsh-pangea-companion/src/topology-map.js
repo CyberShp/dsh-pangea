@@ -78,7 +78,7 @@ function shelf(device, sockets) {
 
 // Preserve the saved line index even when the UI groups endpoints by controller
 // or the wire was originally entered in the opposite direction.
-export function topologyRows(devices, links, statuses = []) {
+export function topologyRows(devices, links, statuses = [], included) {
   let tiers = ['host', 'switch', 'array'].map(kind => devices.filter(d => d.kind === kind)).filter(row => row.length)
   if (tiers.length === 1 && devices.length > 1) {
     const split = Math.ceil(devices.length / 2)
@@ -90,7 +90,13 @@ export function topologyRows(devices, links, statuses = []) {
   rows.forEach((row, rank) => row.forEach(unit => unit.banks.forEach(b => Object.assign(b, { rank, order: order++ }))))
   const bundles = new Map()
   const missing = []
+  // Keep the original wire numbers and reserve jacks used outside a local view.
+  const outside = new Map()
   links.forEach(({ a, b }, index) => {
+    if (included && !included.has(index)) {
+      for (const end of [a, b]) if (sockets.has(socketKey(end))) outside.set(socketKey(end), index)
+      return
+    }
     let left = sockets.get(socketKey(a)), right = sockets.get(socketKey(b))
     if (!left || !right) {
       missing.push(index)
@@ -116,6 +122,7 @@ export function topologyRows(devices, links, statuses = []) {
   // them to links, count them as a cable, or steal a socket from another wire.
   const overlays = []
   for (const item of statuses) {
+    if (included && !included.has(item.index)) continue
     if (!item.actual || !item.left || socketKey(item.actual.end) === socketKey(item.right.end)) continue
     const anchor = sockets.get(socketKey(item.left.end))
     const seen = sockets.get(socketKey(item.actual.end))
@@ -137,7 +144,7 @@ export function topologyRows(devices, links, statuses = []) {
   }
   const direct = [...bundles.values(), ...overlays].filter(g => g.across > 1)
     .reduce((n, g) => n + g.lines.length, 0)
-  return { rows, bundles: [...bundles.values()], missing, overlays, direct }
+  return { rows, bundles: [...bundles.values()], missing, overlays, direct, outside }
 }
 
 // The same physical socket is the hit target and cable anchor. Leave the
@@ -307,7 +314,7 @@ function badges(lines) {
 
 export function createTopologyMap(React) {
   const h = React.createElement
-  return function TopologyMap({ devices, links, statuses = emptyStates, focus = -1, filter = '', visible, onSelect, onDevice, onEditDevice, source, onConnect, busy }) {
+  return function TopologyMap({ devices, links, statuses = emptyStates, focus = -1, filter = '', visible, onSelect, onDevice, onEditDevice, source, onConnect, busy, included }) {
     const scene = React.useRef(null)
     const [geometry, setGeometry] = React.useState([])
     const [hover, setHover] = React.useState(-1)
@@ -317,7 +324,7 @@ export function createTopologyMap(React) {
     // Keep labels legible when the workspace is short. Explicit fit still
     // shows the entire drawing, even for a large inventory.
     const scale = zoom === 'fit' ? fit : zoom ?? Math.max(readable, fit)
-    const model = React.useMemo(() => topologyRows(devices, links, statuses), [devices, links, statuses])
+    const model = React.useMemo(() => topologyRows(devices, links, statuses, included), [devices, links, statuses, included])
     React.useLayoutEffect(() => {
       const node = scene.current
       if (!node) return
@@ -387,8 +394,17 @@ export function createTopologyMap(React) {
         const name = socketName({ device, port, slot: item?.slot })
         const link = displayPortLink(device, port)
         const status = portStatusText(device, port)
+        const outside = model.outside.get(key)
+        if (outside !== undefined && !wire) {
+          const other = statuses[outside]
+          const label = caption(outside, [other?.left?.label, other?.right?.label].filter(Boolean).join(' ↔ ')) + ' · 其他接线'
+          return h('button', { key, type: 'button', className: 'tm-other', 'data-tm-port': key, 'data-signal': link,
+            title: label, 'aria-label': label, disabled: busy || !!source, onClick: () => onSelect(outside) },
+          h('i', { className: 'tm-jack', 'data-link': link }), h('b', null, shortLabel || name),
+          h('small', null, number(outside), link === 'down' && h('span', null, 'DOWN')))
+        }
         const selected = !!source && socketKey(source.end) === key
-        const canWire = onConnect && (!wire || (source && wire.observed)) && !port.displayOnly && !item?.missingPeer
+        const canWire = outside === undefined && onConnect && (!wire || (source && wire.observed)) && !port.displayOnly && !item?.missingPeer
         const target = source && canWire && source.device.id !== device.id
         const detail = item?.missingPeer ? '对端缺失' : '未登记'
         const action = selected ? '取消接线' : target ? '接到此端口' : canWire ? '从此端口接线' : '查看端口'
@@ -508,7 +524,9 @@ const mapStyle = `
   .tm-map .tm-scene button:is([data-muted=true],[data-unread=true]) { opacity:.7 }
   .tm-map .tm-scene button[data-signal=down] { background:#fff0ee; color:#a62632; box-shadow:0 0 0 1px #de8a8e }
   .tm-map .tm-scene button[data-signal=down] small { color:#ae1f2e; font-size:9px; letter-spacing:-.2px }
-  .tm-map .tm-scene button.tm-plug[data-signal=down] small span { display:block }
+  .tm-map .tm-scene button[data-signal=down] small span { display:block }
+  .tm-map .tm-scene button.tm-other { opacity:.64; border:1px dashed #8699ae; box-shadow:none }
+  .tm-map .tm-scene button.tm-other:hover:enabled { opacity:1 }
   .tm-map .tm-scene button[data-tm-port][aria-pressed=true] { box-shadow:0 0 0 2px var(--tm-wire) }
   .tm-map .tm-scene button[data-ready=end] { box-shadow:0 0 0 1.5px #0586ec }
   .tm-map .tm-scene button[data-tm-port]:hover:enabled,.tm-map .tm-scene button[data-ready=start] { color:#064fbb; box-shadow:0 0 0 2px var(--tm-accent); background:#deeeff; opacity:1; z-index:1 }

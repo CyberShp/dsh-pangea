@@ -1,6 +1,9 @@
+import { overviewCss } from './topology-overview.js'
 import { topologyPortsCss } from './topology-ports.js'
 
 export const studioCss = `
+${overviewCss}
+.mt-work .ts-mode { font:inherit; font-size:12px; height:35px; padding:4px 8px; border:1px solid var(--edge); border-radius:7px; color:#284259; background:white; max-width:138px }
 .mt-work .ts-page { display:flex; flex:1; min-height:0; flex-direction:column; font-size:13px; background:var(--pangea-canvas,#f2f4f9); color:var(--pangea-ink,#101725) }
 .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-row,.mt-work .ts-counts,.mt-work .ts-search,.mt-work .ts-seg { display:flex; align-items:center; gap:9px; flex-wrap:wrap }
 .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-search { justify-content:space-between; padding:14px 20px }

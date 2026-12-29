@@ -19795,7 +19795,7 @@ window.__ModuleLoader__.load({
 
     // Preserve the saved line index even when the UI groups endpoints by controller
     // or the wire was originally entered in the opposite direction.
-    function topologyRows(devices, links, statuses = []) {
+    function topologyRows(devices, links, statuses = [], included) {
       let tiers = ['host', 'switch', 'array'].map(kind => devices.filter(d => d.kind === kind)).filter(row => row.length)
       if (tiers.length === 1 && devices.length > 1) {
         const split = Math.ceil(devices.length / 2)
@@ -19807,7 +19807,13 @@ window.__ModuleLoader__.load({
       rows.forEach((row, rank) => row.forEach(unit => unit.banks.forEach(b => Object.assign(b, { rank, order: order++ }))))
       const bundles = new Map()
       const missing = []
+      // Keep the original wire numbers and reserve jacks used outside a local view.
+      const outside = new Map()
       links.forEach(({ a, b }, index) => {
+        if (included && !included.has(index)) {
+          for (const end of [a, b]) if (sockets.has(socketKey(end))) outside.set(socketKey(end), index)
+          return
+        }
         let left = sockets.get(socketKey(a)), right = sockets.get(socketKey(b))
         if (!left || !right) {
           missing.push(index)
@@ -19833,6 +19839,7 @@ window.__ModuleLoader__.load({
       // them to links, count them as a cable, or steal a socket from another wire.
       const overlays = []
       for (const item of statuses) {
+        if (included && !included.has(item.index)) continue
         if (!item.actual || !item.left || socketKey(item.actual.end) === socketKey(item.right.end)) continue
         const anchor = sockets.get(socketKey(item.left.end))
         const seen = sockets.get(socketKey(item.actual.end))
@@ -19854,7 +19861,7 @@ window.__ModuleLoader__.load({
       }
       const direct = [...bundles.values(), ...overlays].filter(g => g.across > 1)
         .reduce((n, g) => n + g.lines.length, 0)
-      return { rows, bundles: [...bundles.values()], missing, overlays, direct }
+      return { rows, bundles: [...bundles.values()], missing, overlays, direct, outside }
     }
 
     // The same physical socket is the hit target and cable anchor. Leave the
@@ -20024,7 +20031,7 @@ window.__ModuleLoader__.load({
 
     function createTopologyMap(React) {
       const h = React.createElement
-      return function TopologyMap({ devices, links, statuses = emptyStates, focus = -1, filter = '', visible, onSelect, onDevice, onEditDevice, source, onConnect, busy }) {
+      return function TopologyMap({ devices, links, statuses = emptyStates, focus = -1, filter = '', visible, onSelect, onDevice, onEditDevice, source, onConnect, busy, included }) {
         const scene = React.useRef(null)
         const [geometry, setGeometry] = React.useState([])
         const [hover, setHover] = React.useState(-1)
@@ -20034,7 +20041,7 @@ window.__ModuleLoader__.load({
         // Keep labels legible when the workspace is short. Explicit fit still
         // shows the entire drawing, even for a large inventory.
         const scale = zoom === 'fit' ? fit : zoom ?? Math.max(readable, fit)
-        const model = React.useMemo(() => topologyRows(devices, links, statuses), [devices, links, statuses])
+        const model = React.useMemo(() => topologyRows(devices, links, statuses, included), [devices, links, statuses, included])
         React.useLayoutEffect(() => {
           const node = scene.current
           if (!node) return
@@ -20104,8 +20111,17 @@ window.__ModuleLoader__.load({
             const name = socketName({ device, port, slot: item?.slot })
             const link = displayPortLink(device, port)
             const status = portStatusText(device, port)
+            const outside = model.outside.get(key)
+            if (outside !== undefined && !wire) {
+              const other = statuses[outside]
+              const label = caption(outside, [other?.left?.label, other?.right?.label].filter(Boolean).join(' ↔ ')) + ' · 其他接线'
+              return h('button', { key, type: 'button', className: 'tm-other', 'data-tm-port': key, 'data-signal': link,
+                title: label, 'aria-label': label, disabled: busy || !!source, onClick: () => onSelect(outside) },
+              h('i', { className: 'tm-jack', 'data-link': link }), h('b', null, shortLabel || name),
+              h('small', null, number(outside), link === 'down' && h('span', null, 'DOWN')))
+            }
             const selected = !!source && socketKey(source.end) === key
-            const canWire = onConnect && (!wire || (source && wire.observed)) && !port.displayOnly && !item?.missingPeer
+            const canWire = outside === undefined && onConnect && (!wire || (source && wire.observed)) && !port.displayOnly && !item?.missingPeer
             const target = source && canWire && source.device.id !== device.id
             const detail = item?.missingPeer ? '对端缺失' : '未登记'
             const action = selected ? '取消接线' : target ? '接到此端口' : canWire ? '从此端口接线' : '查看端口'
@@ -20225,7 +20241,9 @@ window.__ModuleLoader__.load({
       .tm-map .tm-scene button:is([data-muted=true],[data-unread=true]) { opacity:.7 }
       .tm-map .tm-scene button[data-signal=down] { background:#fff0ee; color:#a62632; box-shadow:0 0 0 1px #de8a8e }
       .tm-map .tm-scene button[data-signal=down] small { color:#ae1f2e; font-size:9px; letter-spacing:-.2px }
-      .tm-map .tm-scene button.tm-plug[data-signal=down] small span { display:block }
+      .tm-map .tm-scene button[data-signal=down] small span { display:block }
+      .tm-map .tm-scene button.tm-other { opacity:.64; border:1px dashed #8699ae; box-shadow:none }
+      .tm-map .tm-scene button.tm-other:hover:enabled { opacity:1 }
       .tm-map .tm-scene button[data-tm-port][aria-pressed=true] { box-shadow:0 0 0 2px var(--tm-wire) }
       .tm-map .tm-scene button[data-ready=end] { box-shadow:0 0 0 1.5px #0586ec }
       .tm-map .tm-scene button[data-tm-port]:hover:enabled,.tm-map .tm-scene button[data-ready=start] { color:#064fbb; box-shadow:0 0 0 2px var(--tm-accent); background:#deeeff; opacity:1; z-index:1 }
@@ -20328,6 +20346,133 @@ window.__ModuleLoader__.load({
     `
 
     return { inspectionBanks, topologyRows, topologyPath, createTopologyMap }
+    })()
+
+    const __topologyBundles = (() => {
+    const { topologyRows } = __topologyMap
+    const stableKey = (...parts) => parts.map(encodeURIComponent).join('|')
+    const rank = { host: 0, switch: 1, array: 2 }
+    const compareDevice = (a, b) => rank[a.kind] - rank[b.kind] || a.id.localeCompare(b.id, 'en')
+
+    // The physical map already knows which controller owns each socket. Reuse its
+    // registered pairs only. Inferred paths and extra observation routes must never
+    // become additional cables. Do not export the cyclic layout graph to the UI.
+    function endpoint({ bank, wired, ...point }) {
+      return point
+    }
+
+    function buildBundles(devices, links, statuses = []) {
+      const { bundles, missing } = topologyRows(devices, links)
+      const byIndex = new Map()
+      statuses.forEach((item, i) => { if (item) byIndex.set(item.index ?? i, item) })
+      const groups = bundles.map(bundle => {
+        const first = bundle.lines[0]
+        const flip = compareDevice(first.left.device, first.right.device) > 0
+        const [a, b] = flip ? [first.right, first.left] : [first.left, first.right]
+        const from = a.device, to = b.device
+        const fromController = a.bank.controller, toController = b.bank.controller
+        const key = stableKey(from.id, fromController, to.id, toController)
+        let down = 0, abnormal = 0
+        const lines = bundle.lines.map(item => {
+          const left = endpoint(flip ? item.right : item.left)
+          const right = endpoint(flip ? item.left : item.right)
+          const index = item.index
+          const status = byIndex.get(index)
+          // A cable may have two down LEDs AND a conflicting observation. Count
+          // each affected cable just once. Unknown Link alone is not Link Down.
+          const offline = left.link === 'down' || right.link === 'down'
+          const issue = !!(offline || left.failedAt || right.failedAt || left.stale || right.stale ||
+            status?.physicalConflict || status?.state === 'diff' || status?.state === 'conflict')
+          if (offline) down++
+          if (issue) abnormal++
+          const key = stableKey(left.device.id, left.port.id, right.device.id, right.port.id)
+          return { key, index, left, right, status, down: offline, abnormal: issue }
+        })
+        return { key, from, to, fromController, toController, lines, down, abnormal }
+      })
+      groups.sort((a, b) => compareDevice(a.from, b.from) || compareDevice(a.to, b.to) || a.key.localeCompare(b.key, 'en'))
+      return { groups, missing }
+    }
+
+    return { buildBundles }
+    })()
+
+    const __topologyOverview = (() => {
+    const { wireNumber } = __manualWiring
+    function groupName(group) {
+      const title = (device, controller) => device.name + (controller ? ' · ' + controller + ' 控' : '')
+      return title(group.from, group.fromController) + ' ↔ ' + title(group.to, group.toController)
+    }
+
+    function summary(group) {
+      const { down, abnormal, lines } = group
+      return lines.length + ' 根' + (down ? ' · ' + down + ' DOWN' : '') +
+        (abnormal > down ? ' · 另 ' + (abnormal - down) + ' 异常' : '')
+    }
+
+    function createBundleOverview(React) {
+      const h = React.createElement
+      return function BundleOverview({ devices, model, scope, update, filter, busy, onGroup, onPair, onMissing, onDevice }) {
+        const [picking, setPicking] = React.useState(false)
+        const [pair, setPair] = React.useState([])
+        const chosen = devices.find(d => d.id === scope.device)
+        const inspect = id => update({ ...scope, device: id === chosen?.id ? '' : id })
+        const groups = model.groups.filter(g => (!scope.faults || g.abnormal) &&
+          (!chosen || g.from === chosen || g.to === chosen) && (!filter || g.lines.some(l => filter.has(l.index))))
+        const missing = model.missing.filter(i => !filter || filter.has(i))
+        const count = groups.reduce((n, g) => n + g.lines.length, 0)
+        const faults = model.groups.filter(g => g.abnormal).length
+        const button = (text, onClick, props) => h('button', { type: 'button', disabled: busy, onClick, ...props }, text)
+        const selectDevice = (label, id, onChange) => h('select', { 'aria-label': label, disabled: busy,
+          value: id || '', onChange: e => onChange(e.target.value) },
+          h('option', { value: '' }, label),
+          devices.map(d => h('option', { value: d.id, key: d.id }, d.name)))
+        const names = pair.map(id => devices.find(d => d.id === id))
+        const pairPicker = picking && h('div', { className: 'bo-tools' },
+          selectDevice('选择本端设备', pair[0], id => setPair([id, pair[1]])), '↔',
+          selectDevice('选择对端设备', pair[1], id => setPair([pair[0], id])),
+          button('打开卡槽图', () => onPair(names), { className: 'mt-primary', disabled: busy || !names[0] || !names[1] || names[0] === names[1] }),
+          button('取消', () => setPicking(false)))
+        const toolbar = h('div', { className: 'bo-tools' },
+          button('全部设备', () => update({}), { 'aria-pressed': !chosen && !scope.faults }),
+          button('只看异常组 · ' + faults, () => update({ ...scope, faults: !scope.faults }), { 'aria-pressed': !!scope.faults, 'data-alert': true }),
+          selectDevice('聚焦设备', chosen?.id, inspect),
+          chosen && button('查看端口', () => onDevice(chosen)),
+          h('span', { className: 'bo-count' }, groups.length + ' 组 · ' + count + ' 根' + (filter ? '（含匹配接线的整组）' : '')),
+          !!missing.length && button('缺失端口 · ' + missing.length, () => onMissing(missing[0]), { 'data-alert': true }),
+          button('选择两端接线', () => { setPair([chosen?.id, '']); setPicking(!picking) }, { className: 'mt-primary', disabled: busy || devices.length < 2 }))
+        const rows = h('div', { className: 'bo-list' },
+          !groups.length && h('p', null, '当前范围没有接线组。可切换设备或选择两端接线。'),
+          groups.map(g => button(h(React.Fragment, null,
+            h('b', null, groupName(g)), h('span', null, summary(g)),
+            h('small', null, g.lines.slice(0, 6).map(l => '#' + wireNumber(l.index)).join('　') + (g.lines.length > 6 ? ' …' : ''))),
+          () => onGroup(g), { key: g.key, 'data-group': g.key, 'data-alert': !!g.abnormal, title: groupName(g) + ' · ' + summary(g) })))
+        return h('section', { className: 'bo-overview', 'aria-label': '线束总览' }, toolbar, pairPicker, rows)
+      }
+    }
+
+    const overviewCss = `
+      .mt-work .bo-overview { margin:0 18px 16px; flex:1; min-width:0; min-height:0; display:flex; flex-direction:column;
+        border:1px solid var(--edge); border-radius:12px; overflow:hidden; background:white; color:#21384d }
+      .mt-work .bo-tools { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 12px; background:white; border-bottom:1px solid var(--edge) }
+      .mt-work .bo-tools :is(button,select) { font:inherit; font-size:13px; line-height:1.3; border-radius:6px; padding:5px 10px; min-height:31px }
+      .mt-work .bo-tools select { border:1px solid var(--edge); color:#284259; background:white; max-width:180px }
+      .mt-work .bo-tools button[aria-pressed=true] { color:#075fd4; border-color:#9ebde8; background:#eaf2ff }
+      .mt-work .bo-tools button[data-alert=true] { color:#ac293b }
+      .mt-work .bo-tools button[data-alert=true][aria-pressed=true] { border-color:#efb3ba; background:#fff0f1 }
+      .mt-work .bo-count { color:#52667b; margin-right:auto; font-variant-numeric:tabular-nums }
+      .mt-work .bo-list { min-height:0; overflow:auto; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,325px),1fr)); gap:10px;
+        align-content:start; padding:12px; background:#f7faff; scrollbar-width:thin }
+      .mt-work .bo-list button { display:grid; grid-template-columns:1fr auto; text-align:left; gap:7px; padding:12px; overflow-wrap:anywhere; font-size:13px; min-width:0 }
+      .mt-work .bo-list button b { font-weight:600 }
+      .mt-work .bo-list button small { grid-column:1/-1; font-size:12px; color:#586c81 }
+      .mt-work .bo-list [data-alert=true] span { color:#b21d35 }
+      .mt-work .bo-local { margin:0 18px 9px; border:1px solid var(--edge); border-radius:9px }
+      .mt-work .bo-local b { max-width:53%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+      @container (max-width:1180px) { .mt-work :is(.bo-overview,.bo-local) { margin-inline:10px } }
+    `
+
+    return { groupName, createBundleOverview, overviewCss }
     })()
 
     const __topologyPorts = (() => {
@@ -20712,8 +20857,11 @@ window.__ModuleLoader__.load({
     })()
 
     const __topologyStudioStyle = (() => {
+    const { overviewCss } = __topologyOverview
     const { topologyPortsCss } = __topologyPorts
     const studioCss = `
+    ${overviewCss}
+    .mt-work .ts-mode { font:inherit; font-size:12px; height:35px; padding:4px 8px; border:1px solid var(--edge); border-radius:7px; color:#284259; background:white; max-width:138px }
     .mt-work .ts-page { display:flex; flex:1; min-height:0; flex-direction:column; font-size:13px; background:var(--pangea-canvas,#f2f4f9); color:var(--pangea-ink,#101725) }
     .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-row,.mt-work .ts-counts,.mt-work .ts-search,.mt-work .ts-seg { display:flex; align-items:center; gap:9px; flex-wrap:wrap }
     .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-search { justify-content:space-between; padding:14px 20px }
@@ -20832,6 +20980,8 @@ window.__ModuleLoader__.load({
     })()
 
     const __topologyStudio = (() => {
+    const { buildBundles } = __topologyBundles
+    const { createBundleOverview, groupName } = __topologyOverview
     const { createTopologyMap, inspectionBanks } = __topologyMap
     const { renderTopologyPorts } = __topologyPorts
     const { wireLabels } = __topologyEvidence
@@ -20852,12 +21002,28 @@ window.__ModuleLoader__.load({
     function createTopologyStudio(React) {
       const h = React.createElement
       const MapView = createTopologyMap(React)
+      const Overview = createBundleOverview(React)
       const icon = name => deskIcon(h, name, 15)
       const state = item => h('span', { className: 'ts-state', 'data-tone': item.state }, item.label)
 
       return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire,
         onDeleteWire, onConnect, onEditDevice, onDeleteDevice, renderLocate, changes = [] }) {
         const [start, setStart] = React.useState(null)
+        const [mode, setMode] = React.useState('auto')
+        const [scope, setScope] = React.useState({})
+        const [lens, setLens] = React.useState(null)
+        const grouped = mode === 'groups' || mode === 'auto' && devices.length >= 4
+        const bundles = React.useMemo(() => grouped ? buildBundles(devices, links, statuses) : null, [devices, links, statuses, grouped])
+        const group = bundles && lens?.key && bundles.groups.find(g => g.key === lens.key)
+        const local = React.useMemo(() => {
+          if (!grouped || !lens) return null
+          const pair = lens.ids.map(id => devices.find(d => d.id === id)).filter(Boolean)
+          if (lens.missing) return bundles.missing.length ? { devices: pair, included: new Set(bundles.missing), name: '端口缺失' } : null
+          if (pair.length !== 2 || lens.key && !group) return null
+          const included = group ? group.lines.map(l => l.index)
+            : links.flatMap(({ a, b }, i) => lens.ids.includes(a.deviceId) && lens.ids.includes(b.deviceId) ? [i] : [])
+          return { devices: pair, included: new Set(included), name: group ? groupName(group) : pair.map(d => d.name).join(' ↔ ') }
+        }, [grouped, lens, devices, links, bundles, group])
         const [view, setView] = React.useState(initialDevice ? 'ports' : 'map')
         const [focus, setFocus] = React.useState(() => statuses.findIndex(item => item.state === 'diff'))
         const [filter, setFilter] = React.useState('')
@@ -20870,13 +21036,18 @@ window.__ModuleLoader__.load({
         const index = React.useMemo(() => wireIndex(links), [links])
         const source = start && !index.has(start) ? endpoints.get(start) : null
         React.useEffect(() => {
-          if (!source) return
-          const cancel = e => { if (e.key === 'Escape') setStart(null) }
+          if (busy || view !== 'map' || !source && !local) return
+          const cancel = e => {
+            if (e.key !== 'Escape' || e.defaultPrevented || e.target?.matches?.('input, select, textarea')) return
+            if (source) setStart(null)
+            else enter(null)
+          }
           window.addEventListener('keydown', cancel)
           return () => window.removeEventListener('keydown', cancel)
-        }, [source])
+        }, [source, local, busy, view])
         const matches = statuses.filter(s => matchesWire(s, links[s.index], query))
-        const shown = filter ? matches.filter(s => s.state === filter) : matches
+        const results = filter ? matches.filter(s => s.state === filter) : matches
+        const shown = local && view === 'map' ? results.filter(s => local.included.has(s.index)) : results
         const visible = new Set(shown.map(s => s.index))
         const active = visible.has(focus) ? statuses[focus] : null
         const first = states.slice(0, -1).map(key => shown.find(s => s.state === key)).find(Boolean)
@@ -20893,7 +21064,10 @@ window.__ModuleLoader__.load({
           const newIndex = pair ? links.findIndex(link => sameSocket(link.a, pair.a) && sameSocket(link.b, pair.b)) : -1
           setStart(null)
           setFocus(newIndex)
-          if (newIndex >= 0) { setFilter(''); setQuery('') }
+          if (newIndex >= 0) {
+            setFilter(''); setQuery('')
+            if (grouped && !local?.included.has(newIndex)) setLens(lensFor(newIndex))
+          }
           setReplacement(null)
           if (view === 'ports') setView('map')
           if (view === 'map' && query && !matches.length) setQuery('')
@@ -20910,7 +21084,7 @@ window.__ModuleLoader__.load({
         }, [view, focus, inspector, replacement, start])
         function connect(key) {
           const point = endpoints.get(key)
-          if (busy || !point || index.has(key)) return
+          if (busy || !point || index.has(key) || local && !local.devices.includes(point.device)) return
           if (!source || key === start) {
             setStart(key === start ? null : key)
             setFocus(-1)
@@ -20921,10 +21095,24 @@ window.__ModuleLoader__.load({
           setStart(null)
           onConnect(source.end, point.end)
         }
+        function groupLens(g) {
+          return { key: g.key, ids: [g.from.id, g.to.id] }
+        }
+        function lensFor(i) {
+          const target = bundles.groups.find(g => g.lines.some(l => l.index === i))
+          if (target) return groupLens(target)
+          const wire = links[i]
+          return wire ? { missing: true, ids: [wire.a.deviceId, wire.b.deviceId] } : null
+        }
+        function enter(next) {
+          setStart(null); setReplacement(null); setFocus(-1); setLens(next)
+          setView('map')
+        }
         function select(i) {
           if (busy) return
           setStart(null)
-          if (!visible.has(i)) { setFilter(''); setQuery('') }
+          if (!results.some(s => s.index === i)) { setFilter(''); setQuery('') }
+          if (grouped && (lens?.missing || !local?.included.has(i))) setLens(lensFor(i))
           setFocus(i)
           setView('map')
           setReplacement(null)
@@ -20945,6 +21133,7 @@ window.__ModuleLoader__.load({
           const item = statuses[i]
           if (!item || item.missing || busy) return
           if (!visible.has(i)) { setFilter(''); setQuery('') }
+          if (grouped && !local?.included.has(i)) setLens(lensFor(i))
           setFocus(i)
           const to = item.state === 'diff' && item.actual || item.right
           locate(to, true)
@@ -20967,6 +21156,7 @@ window.__ModuleLoader__.load({
           if (list.current) list.current.scrollTop = 0
           setQuery(term)
           setFilter(key)
+          if (grouped) { setLens(null); setScope({}) }
           const next = statuses.find(s => (!key || s.state === key) && matchesWire(s, links[s.index], term))
           setFocus((key || term.trim()) && next ? next.index : -1)
         }
@@ -20978,6 +21168,10 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ts-seg' }, tabs.map(([key, label, glyph]) =>
             btn(action(label, glyph), () => changeView(key), { key, 'aria-pressed': view === key,
               disabled: busy || key === 'ports' && !devices.length, 'aria-label': label }))),
+          view === 'map' && devices.length > 1 && h('select', { className: 'ts-mode', 'aria-label': '拓扑展示', value: mode, disabled: busy,
+            onChange: e => { setMode(e.target.value); setScope({}); enter(null) } },
+            h('option', { value: 'auto' }, '自动 · ' + (devices.length >= 4 ? '线束' : '逐线')),
+            h('option', { value: 'groups' }, '线束总览'), h('option', { value: 'wires' }, '逐线展示')),
           ports ? h(React.Fragment, null, btn(action('返回拓扑', 'back'), () => changeView('map'), { className: 'ts-ghost' }),
             h('label', { className: 'ts-device-select' }, '查看设备',
               h('select', { value: detail.id, disabled: busy, 'aria-label': '查看设备',
@@ -20986,7 +21180,7 @@ window.__ModuleLoader__.load({
             !showChanges && h(React.Fragment, null,
               h('label', { className: 'ts-search' }, icon('search'),
                 h('input', { type: 'search', placeholder: '搜索线号、设备或端口', 'aria-label': '搜索接线', value: query,
-                  onKeyDown: e => { if (e.key === 'Enter' && shown.length && !e.nativeEvent.isComposing) select(shown[0].index) },
+                  onKeyDown: e => { if (e.key === 'Enter' && results.length && !e.nativeEvent.isComposing) select(results[0].index) },
                   onChange: e => filterRows(filter, e.target.value) })),
               h('div', { className: 'ts-counts' },
                 (filter || query) && btn('全部', () => filterRows('', ''), { className: 'ts-ghost' }),
@@ -21060,7 +21254,8 @@ window.__ModuleLoader__.load({
               verify && btn('带入真机核验', () => onVerify(focus), { className: 'mt-primary ts-verify' })))
         }
         function wiring() {
-          const available = [...endpoints.values()].filter(x => !connectionError(source.end, x.end, index))
+          const available = [...endpoints.values()].filter(x => (!local || local.devices.includes(x.device)) &&
+            !connectionError(source.end, x.end, index))
           return h(React.Fragment, null, h('div', { className: 'ts-detail-head' }, h('strong', null, '新增接线')),
             h('div', { className: 'ts-body', role: 'status' }, endpoint(source, '起点'),
               h('p', null, available.length ? '点选另一台设备的可用端口，接线将加入草稿。' : '其他设备没有未登记的端口。'),
@@ -21069,16 +21264,26 @@ window.__ModuleLoader__.load({
         }
         function summary() {
           return h(React.Fragment, null, h('div', { className: 'ts-detail-head' },
-            h('strong', null, query ? '搜索结果' : filter ? wireLabels[filter] : '接线总览'), h('small', null, shown.length + ' 条')),
+            h('strong', null, query ? '搜索结果' : filter ? wireLabels[filter] : local ? '组内接线' : '接线总览'), h('small', null, shown.length + ' 条')),
           h('div', { className: 'ts-body' },
             first ? btn(first.state === 'diff' ? '查看差异' : '定位接线', () => select(first.index), { className: 'mt-primary' }) :
-              h('p', null, shown.length ? '所选接线均已核对' : '没有符合条件的接线'),
+              h('p', null, shown.length ? '所选接线均已核对' : local ? '可点选两台设备的空闲口接线。' : '没有符合条件的接线'),
             shown.map(item => btn(h(React.Fragment, null,
               h('span', { className: 'ts-line' }, h('b', null, '#' + item.number), state(item)),
               h('small', null, item.left.label), h('small', null, '→ ' + item.right.label)),
             () => select(item.index), { key: item.index, className: 'ts-entry' }))))
         }
-        return h('section', { className: 'ts-page', 'aria-label': '组网总览', ref: page }, tools,
+        const nextGroups = group && bundles.groups.filter(g => (!scope.faults || g.abnormal) &&
+          (!scope.device || g.from.id === scope.device || g.to.id === scope.device))
+        const localBar = view === 'map' && local && h('div', { className: 'bo-tools bo-local' },
+          btn(action('返回总览', 'back'), () => enter(null), { 'aria-label': '返回线束总览' }),
+          h('b', { title: local.name }, local.name),
+          h('span', { className: 'bo-count' }, local.included.size + ' 根' + (local.included.size !== shown.length ? ' · 匹配 ' + shown.length : '')),
+          group && btn('下一组 ›', () => {
+            const next = nextGroups[(nextGroups.indexOf(group) + 1) % nextGroups.length]
+            setFilter(''); setQuery(''); enter(groupLens(next))
+          }, { disabled: busy || nextGroups.length < 2 }))
+        return h('section', { className: 'ts-page', 'aria-label': '组网总览', ref: page }, tools, localBar,
           showChanges ? h('div', { className: 'ts-change' }, changes.map((row, i) => {
             const device = devices.find(d => d.id === row.deviceId)
             const n = index.get(socketKey(row))
@@ -21086,9 +21291,16 @@ window.__ModuleLoader__.load({
               () => n === undefined ? inspect(device, undefined, row.portId) : select(n), { key: i })
           })) : ports ? renderTopologyPorts(h, { device: detail, devices, statuses, endpoints, inspector, setInspector,
             active, busy, replacement, setReplacement, onSelect: select, onBack: () => changeView('map'), onEditWire: preview,
-            onRewire, onEditDevice, onDeleteDevice, renderLocate }) :
-            view === 'list' ? lineList() : h('div', { className: 'ts-layout' },
-              h(MapView, { devices, links, statuses, source, onConnect: onConnect && connect, focus: active?.index ?? -1, filter, visible: filter || query ? visible : null,
+            onRewire: onRewire && ((i, a, b) => {
+              added.current = { a, b }
+              onRewire(i, a, b)
+            }), onEditDevice, onDeleteDevice, renderLocate }) :
+            view === 'list' ? lineList() : grouped && !local ? h(Overview, {
+              devices, model: bundles, scope, update: setScope, filter: filter || query ? visible : null, busy,
+              onGroup: g => enter(groupLens(g)), onMissing: select, onDevice: inspect,
+              onPair: pair => { setFilter(''); setQuery(''); enter({ ids: pair.map(d => d.id) }) },
+            }) : h('div', { className: 'ts-layout' },
+              h(MapView, { devices: local?.devices || devices, included: local?.included, links, statuses, source, onConnect: onConnect && !lens?.missing && connect, focus: active?.index ?? -1, filter, visible: filter || query ? visible : null,
                 onSelect: select, onEditDevice, onDevice: inspect, busy }),
               h('aside', { className: 'ts-dock', 'aria-label': '当前选择' }, source ? wiring() : active ? line(active) : summary())))
       }

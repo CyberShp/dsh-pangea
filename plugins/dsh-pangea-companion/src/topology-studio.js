@@ -1,3 +1,5 @@
+import { buildBundles } from './topology-bundles.js'
+import { createBundleOverview, groupName } from './topology-overview.js'
 import { createTopologyMap, inspectionBanks } from './topology-map.js'
 import { renderTopologyPorts } from './topology-ports.js'
 import { wireLabels } from './topology-evidence.js'
@@ -19,12 +21,28 @@ export function matchesWire(item, link, query) {
 export function createTopologyStudio(React) {
   const h = React.createElement
   const MapView = createTopologyMap(React)
+  const Overview = createBundleOverview(React)
   const icon = name => deskIcon(h, name, 15)
   const state = item => h('span', { className: 'ts-state', 'data-tone': item.state }, item.label)
 
   return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire,
     onDeleteWire, onConnect, onEditDevice, onDeleteDevice, renderLocate, changes = [] }) {
     const [start, setStart] = React.useState(null)
+    const [mode, setMode] = React.useState('auto')
+    const [scope, setScope] = React.useState({})
+    const [lens, setLens] = React.useState(null)
+    const grouped = mode === 'groups' || mode === 'auto' && devices.length >= 4
+    const bundles = React.useMemo(() => grouped ? buildBundles(devices, links, statuses) : null, [devices, links, statuses, grouped])
+    const group = bundles && lens?.key && bundles.groups.find(g => g.key === lens.key)
+    const local = React.useMemo(() => {
+      if (!grouped || !lens) return null
+      const pair = lens.ids.map(id => devices.find(d => d.id === id)).filter(Boolean)
+      if (lens.missing) return bundles.missing.length ? { devices: pair, included: new Set(bundles.missing), name: '端口缺失' } : null
+      if (pair.length !== 2 || lens.key && !group) return null
+      const included = group ? group.lines.map(l => l.index)
+        : links.flatMap(({ a, b }, i) => lens.ids.includes(a.deviceId) && lens.ids.includes(b.deviceId) ? [i] : [])
+      return { devices: pair, included: new Set(included), name: group ? groupName(group) : pair.map(d => d.name).join(' ↔ ') }
+    }, [grouped, lens, devices, links, bundles, group])
     const [view, setView] = React.useState(initialDevice ? 'ports' : 'map')
     const [focus, setFocus] = React.useState(() => statuses.findIndex(item => item.state === 'diff'))
     const [filter, setFilter] = React.useState('')
@@ -37,13 +55,18 @@ export function createTopologyStudio(React) {
     const index = React.useMemo(() => wireIndex(links), [links])
     const source = start && !index.has(start) ? endpoints.get(start) : null
     React.useEffect(() => {
-      if (!source) return
-      const cancel = e => { if (e.key === 'Escape') setStart(null) }
+      if (busy || view !== 'map' || !source && !local) return
+      const cancel = e => {
+        if (e.key !== 'Escape' || e.defaultPrevented || e.target?.matches?.('input, select, textarea')) return
+        if (source) setStart(null)
+        else enter(null)
+      }
       window.addEventListener('keydown', cancel)
       return () => window.removeEventListener('keydown', cancel)
-    }, [source])
+    }, [source, local, busy, view])
     const matches = statuses.filter(s => matchesWire(s, links[s.index], query))
-    const shown = filter ? matches.filter(s => s.state === filter) : matches
+    const results = filter ? matches.filter(s => s.state === filter) : matches
+    const shown = local && view === 'map' ? results.filter(s => local.included.has(s.index)) : results
     const visible = new Set(shown.map(s => s.index))
     const active = visible.has(focus) ? statuses[focus] : null
     const first = states.slice(0, -1).map(key => shown.find(s => s.state === key)).find(Boolean)
@@ -60,7 +83,10 @@ export function createTopologyStudio(React) {
       const newIndex = pair ? links.findIndex(link => sameSocket(link.a, pair.a) && sameSocket(link.b, pair.b)) : -1
       setStart(null)
       setFocus(newIndex)
-      if (newIndex >= 0) { setFilter(''); setQuery('') }
+      if (newIndex >= 0) {
+        setFilter(''); setQuery('')
+        if (grouped && !local?.included.has(newIndex)) setLens(lensFor(newIndex))
+      }
       setReplacement(null)
       if (view === 'ports') setView('map')
       if (view === 'map' && query && !matches.length) setQuery('')
@@ -77,7 +103,7 @@ export function createTopologyStudio(React) {
     }, [view, focus, inspector, replacement, start])
     function connect(key) {
       const point = endpoints.get(key)
-      if (busy || !point || index.has(key)) return
+      if (busy || !point || index.has(key) || local && !local.devices.includes(point.device)) return
       if (!source || key === start) {
         setStart(key === start ? null : key)
         setFocus(-1)
@@ -88,10 +114,24 @@ export function createTopologyStudio(React) {
       setStart(null)
       onConnect(source.end, point.end)
     }
+    function groupLens(g) {
+      return { key: g.key, ids: [g.from.id, g.to.id] }
+    }
+    function lensFor(i) {
+      const target = bundles.groups.find(g => g.lines.some(l => l.index === i))
+      if (target) return groupLens(target)
+      const wire = links[i]
+      return wire ? { missing: true, ids: [wire.a.deviceId, wire.b.deviceId] } : null
+    }
+    function enter(next) {
+      setStart(null); setReplacement(null); setFocus(-1); setLens(next)
+      setView('map')
+    }
     function select(i) {
       if (busy) return
       setStart(null)
-      if (!visible.has(i)) { setFilter(''); setQuery('') }
+      if (!results.some(s => s.index === i)) { setFilter(''); setQuery('') }
+      if (grouped && (lens?.missing || !local?.included.has(i))) setLens(lensFor(i))
       setFocus(i)
       setView('map')
       setReplacement(null)
@@ -112,6 +152,7 @@ export function createTopologyStudio(React) {
       const item = statuses[i]
       if (!item || item.missing || busy) return
       if (!visible.has(i)) { setFilter(''); setQuery('') }
+      if (grouped && !local?.included.has(i)) setLens(lensFor(i))
       setFocus(i)
       const to = item.state === 'diff' && item.actual || item.right
       locate(to, true)
@@ -134,6 +175,7 @@ export function createTopologyStudio(React) {
       if (list.current) list.current.scrollTop = 0
       setQuery(term)
       setFilter(key)
+      if (grouped) { setLens(null); setScope({}) }
       const next = statuses.find(s => (!key || s.state === key) && matchesWire(s, links[s.index], term))
       setFocus((key || term.trim()) && next ? next.index : -1)
     }
@@ -145,6 +187,10 @@ export function createTopologyStudio(React) {
       h('div', { className: 'ts-seg' }, tabs.map(([key, label, glyph]) =>
         btn(action(label, glyph), () => changeView(key), { key, 'aria-pressed': view === key,
           disabled: busy || key === 'ports' && !devices.length, 'aria-label': label }))),
+      view === 'map' && devices.length > 1 && h('select', { className: 'ts-mode', 'aria-label': '拓扑展示', value: mode, disabled: busy,
+        onChange: e => { setMode(e.target.value); setScope({}); enter(null) } },
+        h('option', { value: 'auto' }, '自动 · ' + (devices.length >= 4 ? '线束' : '逐线')),
+        h('option', { value: 'groups' }, '线束总览'), h('option', { value: 'wires' }, '逐线展示')),
       ports ? h(React.Fragment, null, btn(action('返回拓扑', 'back'), () => changeView('map'), { className: 'ts-ghost' }),
         h('label', { className: 'ts-device-select' }, '查看设备',
           h('select', { value: detail.id, disabled: busy, 'aria-label': '查看设备',
@@ -153,7 +199,7 @@ export function createTopologyStudio(React) {
         !showChanges && h(React.Fragment, null,
           h('label', { className: 'ts-search' }, icon('search'),
             h('input', { type: 'search', placeholder: '搜索线号、设备或端口', 'aria-label': '搜索接线', value: query,
-              onKeyDown: e => { if (e.key === 'Enter' && shown.length && !e.nativeEvent.isComposing) select(shown[0].index) },
+              onKeyDown: e => { if (e.key === 'Enter' && results.length && !e.nativeEvent.isComposing) select(results[0].index) },
               onChange: e => filterRows(filter, e.target.value) })),
           h('div', { className: 'ts-counts' },
             (filter || query) && btn('全部', () => filterRows('', ''), { className: 'ts-ghost' }),
@@ -227,7 +273,8 @@ export function createTopologyStudio(React) {
           verify && btn('带入真机核验', () => onVerify(focus), { className: 'mt-primary ts-verify' })))
     }
     function wiring() {
-      const available = [...endpoints.values()].filter(x => !connectionError(source.end, x.end, index))
+      const available = [...endpoints.values()].filter(x => (!local || local.devices.includes(x.device)) &&
+        !connectionError(source.end, x.end, index))
       return h(React.Fragment, null, h('div', { className: 'ts-detail-head' }, h('strong', null, '新增接线')),
         h('div', { className: 'ts-body', role: 'status' }, endpoint(source, '起点'),
           h('p', null, available.length ? '点选另一台设备的可用端口，接线将加入草稿。' : '其他设备没有未登记的端口。'),
@@ -236,16 +283,26 @@ export function createTopologyStudio(React) {
     }
     function summary() {
       return h(React.Fragment, null, h('div', { className: 'ts-detail-head' },
-        h('strong', null, query ? '搜索结果' : filter ? wireLabels[filter] : '接线总览'), h('small', null, shown.length + ' 条')),
+        h('strong', null, query ? '搜索结果' : filter ? wireLabels[filter] : local ? '组内接线' : '接线总览'), h('small', null, shown.length + ' 条')),
       h('div', { className: 'ts-body' },
         first ? btn(first.state === 'diff' ? '查看差异' : '定位接线', () => select(first.index), { className: 'mt-primary' }) :
-          h('p', null, shown.length ? '所选接线均已核对' : '没有符合条件的接线'),
+          h('p', null, shown.length ? '所选接线均已核对' : local ? '可点选两台设备的空闲口接线。' : '没有符合条件的接线'),
         shown.map(item => btn(h(React.Fragment, null,
           h('span', { className: 'ts-line' }, h('b', null, '#' + item.number), state(item)),
           h('small', null, item.left.label), h('small', null, '→ ' + item.right.label)),
         () => select(item.index), { key: item.index, className: 'ts-entry' }))))
     }
-    return h('section', { className: 'ts-page', 'aria-label': '组网总览', ref: page }, tools,
+    const nextGroups = group && bundles.groups.filter(g => (!scope.faults || g.abnormal) &&
+      (!scope.device || g.from.id === scope.device || g.to.id === scope.device))
+    const localBar = view === 'map' && local && h('div', { className: 'bo-tools bo-local' },
+      btn(action('返回总览', 'back'), () => enter(null), { 'aria-label': '返回线束总览' }),
+      h('b', { title: local.name }, local.name),
+      h('span', { className: 'bo-count' }, local.included.size + ' 根' + (local.included.size !== shown.length ? ' · 匹配 ' + shown.length : '')),
+      group && btn('下一组 ›', () => {
+        const next = nextGroups[(nextGroups.indexOf(group) + 1) % nextGroups.length]
+        setFilter(''); setQuery(''); enter(groupLens(next))
+      }, { disabled: busy || nextGroups.length < 2 }))
+    return h('section', { className: 'ts-page', 'aria-label': '组网总览', ref: page }, tools, localBar,
       showChanges ? h('div', { className: 'ts-change' }, changes.map((row, i) => {
         const device = devices.find(d => d.id === row.deviceId)
         const n = index.get(socketKey(row))
@@ -253,9 +310,16 @@ export function createTopologyStudio(React) {
           () => n === undefined ? inspect(device, undefined, row.portId) : select(n), { key: i })
       })) : ports ? renderTopologyPorts(h, { device: detail, devices, statuses, endpoints, inspector, setInspector,
         active, busy, replacement, setReplacement, onSelect: select, onBack: () => changeView('map'), onEditWire: preview,
-        onRewire, onEditDevice, onDeleteDevice, renderLocate }) :
-        view === 'list' ? lineList() : h('div', { className: 'ts-layout' },
-          h(MapView, { devices, links, statuses, source, onConnect: onConnect && connect, focus: active?.index ?? -1, filter, visible: filter || query ? visible : null,
+        onRewire: onRewire && ((i, a, b) => {
+          added.current = { a, b }
+          onRewire(i, a, b)
+        }), onEditDevice, onDeleteDevice, renderLocate }) :
+        view === 'list' ? lineList() : grouped && !local ? h(Overview, {
+          devices, model: bundles, scope, update: setScope, filter: filter || query ? visible : null, busy,
+          onGroup: g => enter(groupLens(g)), onMissing: select, onDevice: inspect,
+          onPair: pair => { setFilter(''); setQuery(''); enter({ ids: pair.map(d => d.id) }) },
+        }) : h('div', { className: 'ts-layout' },
+          h(MapView, { devices: local?.devices || devices, included: local?.included, links, statuses, source, onConnect: onConnect && !lens?.missing && connect, focus: active?.index ?? -1, filter, visible: filter || query ? visible : null,
             onSelect: select, onEditDevice, onDevice: inspect, busy }),
           h('aside', { className: 'ts-dock', 'aria-label': '当前选择' }, source ? wiring() : active ? line(active) : summary())))
   }

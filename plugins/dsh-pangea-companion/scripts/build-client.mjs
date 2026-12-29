@@ -82,6 +82,8 @@ const SHARED = [
   ['__topologyEvidence', 'src/topology-evidence.js'],
   ['__networkReview', 'src/network-review.js'],
   ['__topologyMap', 'src/topology-map.js'],
+  ['__topologyBundles', 'src/topology-bundles.js'],
+  ['__topologyOverview', 'src/topology-overview.js'],
   ['__topologyPorts', 'src/topology-ports.js'],
   ['__topologyStudioStyle', 'src/topology-studio-style.js'],
   ['__topologyStudio', 'src/topology-studio.js'],
