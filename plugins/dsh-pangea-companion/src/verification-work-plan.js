@@ -258,7 +258,7 @@ export function VerificationWorkPlan({ React, task, trace, rows, onReceipt, scop
   const guides = model.sources.map(s => text(s.title)).filter(Boolean)
   const learned = text(plan?.summary) || (guides.length && '已绑定团队指南 · ' + guides.join('、')) ||
     model.sources.map(s => text(s.description)).find(Boolean) || text(summary.summary)
-  const status = learned || (learning ? '正在核对用例与操作资料' : '尚未收到学习总结')
+  const status = learned || (learning ? '正在核对用例与操作资料' : live(task) ? '尚未收到学习总结' : '未记录学习总结')
   const domain = text(model.target.domain)
   const label = join(business.length ? business.map(b => text(b.name)).join('、') : domain && '用例领域 · ' + domain,
     plan && '计划 v' + (changes + 1))
@@ -270,7 +270,7 @@ export function VerificationWorkPlan({ React, task, trace, rows, onReceipt, scop
   return h('section', { className: 'vwp-root', 'aria-label': '学习总结与执行计划', 'data-testid': 'verification-work-plan' },
     h('style', null, workPlanStyle),
     h('div', { className: 'vwp-head' },
-      h('div', { className: 'vwp-title' }, deskIcon(h, 'book', 17), plan ? '学习总结' : learned ? '学习记录' : '学习进度', label && chip(h, label, 'live'),
+      h('div', { className: 'vwp-title' }, deskIcon(h, 'book', 17), plan ? '学习总结' : learned || !live(task) ? '学习记录' : '学习进度', label && chip(h, label, 'live'),
         outcome && chip(h, outcome, model.result.business_outcome === 'met' ? 'ok' : 'warn')),
       targets.length > 1 && h('div', { className: 'vwp-picker' },
         h('select', { 'aria-label': '选择计划用例', value: key, onChange: e => setPinned(e.target.value) },
@@ -278,8 +278,9 @@ export function VerificationWorkPlan({ React, task, trace, rows, onReceipt, scop
         pinned && activeCase && h('button', { type: 'button', onClick: () => setPinned('') }, '跟随用例')),
       h('div', { className: 'vwp-controls' },
         controls('study', 'book', '学习依据'), controls('plan', 'list', (plan ? '执行计划' : '原用例步骤') + ' · ' + steps.length + ' 项'))),
-    h('div', { className: 'vwp-summary', title: status }, status),
-    current && h('div', { className: 'vwp-focus', title: current, 'data-vwp-tone': focus.tone }, current),
+    h('div',{className:'vwp-brief'},
+      h('div', { className: 'vwp-summary', title: status }, status),
+      current && h('div', { className: 'vwp-focus', title: current, 'data-vwp-tone': focus.tone }, current)),
     preview && h('div', { className: 'vwp-preview' },
       h('span', null, '本步计划命令'), h('code', { title: preview }, preview)),
     model.signals.map((e, i) => signal(h, e, i)),
@@ -307,6 +308,11 @@ const workPlanStyle = `
 }
 .vwp-root :is(.vwp-head,.vwp-controls,.vwp-picker,.vwp-title,.vwp-business,.vwp-path,.vwp-node) { display:flex; align-items:center; flex-wrap:wrap; gap:7px }
 .vwp-root .vwp-head { justify-content:space-between }
+.vwp-root .vwp-brief { display:flex; gap:0 16px; flex-wrap:wrap; align-items:baseline }
+.vs-live .vwp-root { padding:8px 13px; margin:8px 0 5px }
+.ed-shell .ed-main .vwp-title .vwp-chip { padding:2px 7px; border-radius:6px; line-height:1.4; font-weight:550; font-size:12px; color:#325b8a; background:#edf5ff }
+.ed-shell .ed-main .vwp-title .vwp-chip[data-vwp-tone=ok] { color:#08735e; background:#e3f8f0 }
+.ed-shell .ed-main .vwp-title .vwp-chip[data-vwp-tone=warn] { color:#965715; background:#fff1de }
 .vwp-root .vwp-title { font-size:14px; font-weight:600 }
 .vwp-root .vwp-title>.vd-icon,.vwp-root .vwp-node>.vd-icon { color:var(--wp-blue) }
 .vwp-root .vwp-picker { flex:1; min-width:min(150px,100%); justify-content:flex-end }
@@ -359,7 +365,7 @@ const workPlanStyle = `
 .vwp-root .vwp-field>span { color:var(--wp-sub); font-size:12px; display:block; margin-bottom:3px }
 .vwp-root .vwp-field>div { white-space:pre-wrap }
 .vwp-root .vwp-field pre,.vwp-root .vwp-terminal :is(pre,code) {
-  margin:4px 0; background:#12233b; color:#d8eafa; font:13px/1.6 Consolas,monospace;
+  margin:4px 0; background:#f2f7ff; color:#27496d; font:13px/1.6 Consolas,monospace;
   padding:9px 12px; border-radius:7px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:210px; overflow:auto; user-select:text
 }
 .vwp-root .vwp-prior,.vwp-root .vwp-sources { padding:5px 10px; border-left:2px solid var(--wp-line) }
@@ -372,13 +378,13 @@ const workPlanStyle = `
 .vwp-root .vwp-receipt { margin-top:4px }
 .vwp-root .vwp-receipt .vwp-read { flex:1 1 165px; justify-content:flex-start; font-size:12px; padding:5px; background:#f2f6fc }
 .vwp-root .vwp-read[aria-expanded=true] svg { transform:rotate(90deg) }
-.vwp-root .vwp-terminal { background:#12233b; color:#c2d6ec; border-radius:8px; padding:9px 10px; margin-top:5px }
+.vwp-root .vwp-terminal { background:#f2f7ff; color:#375478; border-radius:8px; padding:9px 10px; margin-top:5px }
 .vwp-root .vwp-terminal .vo-tools { display:flex; gap:6px; align-items:center; flex-wrap:wrap }
-.vwp-root .vwp-terminal .vo-tools button { color:#acf2e2; font-size:12px; padding:1px 5px }
+.vwp-root .vwp-terminal .vo-tools button { color:#0961c9; font-size:12px; padding:1px 5px }
 .vwp-root .vwp-terminal .vo-tools>span:first-child { margin-right:auto }
 .vwp-root .vwp-terminal .vo-field pre { padding:2px 0 }
 .vwp-root .vwp-terminal .vo-field pre[data-folded=true] { max-height:4.8em; overflow:hidden }
-.vwp-root .vwp-terminal [data-field=stderr] pre { color:#ffbfba }
+.vwp-root .vwp-terminal [data-field=stderr] pre { color:#ac3d2e }
 @container vwp (max-width:600px) {
  .vwp-root .vwp-grid,.vwp-root .vwp-study { grid-template-columns:minmax(0,1fr); gap:7px }
  .vwp-root .vwp-list { max-height:145px }

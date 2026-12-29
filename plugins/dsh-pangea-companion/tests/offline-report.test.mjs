@@ -23,6 +23,21 @@ const entries = bytes => {
 }
 const flow = (unit, id, props = {}) => ({ ...structuredClone(authored), unit_id: unit, flow_id: `${unit}/${id}`, display_id: id, ...props })
 
+test('an offline reader can fit, inspect and print each flow without scripting or external resources', () => {
+  const run = { run_id:'sample', workflow:{ units:[{unit_id:'module'}] },
+    details:{ business_flows:[flow('module','first'),flow('module','second')] } }
+  const { html } = buildOfflineReport(run)
+  assert.equal((html.match(/<label><input type="checkbox">原始尺寸<\/label>/g) ?? []).length, 2)
+  assert.equal((html.match(/<img alt="流程图" src="data:image\/svg\+xml/g) ?? []).length, 2)
+  assert.match(html, /default-src 'none'; img-src data:; style-src 'unsafe-inline'/)
+  assert.doesNotMatch(html, /<script\b|<iframe\b|<link\b|<svg\b|onchange=/)
+  for (const [,id] of html.matchAll(/<a href="#([^"]+)"/g)) {
+    assert.equal(html.split('id="'+id+'"').length, 2)
+  }
+  assert.match(html, /@media print[\s\S]*\.diagram img[^}]*max-width:100%/)
+  assert.match(html, /@media\(prefers-reduced-motion:no-preference\)/)
+})
+
 test('overview resolves only explicit unambiguous relationships and keeps frozen units with no publication', () => {
   const a = flow('a', 'main'), b = flow('b', 'main')
   const run = { workflow: { units: [{ unit_id: 'a' }, { unit_id: 'b' }, { unit_id: 'empty' }] }, details: { business_flows: [a, b,
@@ -116,7 +131,8 @@ test('large offline facts stay complete in the ZIP while the HTML links locally 
   assert.ok(Buffer.byteLength(report.html) < Buffer.byteLength(files.get('facts.json')) / 2)
   assert.ok(report.html.indexOf('id="run-summary"') < report.html.indexOf('<summary>版本与校验信息</summary>'))
   assert.match(report.html, /Run：large&lt;&amp;&gt;/)
-  assert.match(report.html, /运行状态：complete · 质量状态：UNRESOLVED/)
+  assert.match(report.html, /title="运行状态：complete · 质量状态：UNRESOLVED"/)
+  assert.match(report.html, />运行状态：已完成 · 质量状态：未判定<\//)
   assert.match(report.html, /用例：103 · 流程：20 · 风险：0/)
   assert.match(report.html, /<details><summary>版本与校验信息<\/summary><pre>/)
   assert.match(report.html, /<details><summary>原文字报告<\/summary><pre># 完整原文字报告/)
@@ -275,6 +291,18 @@ test('appendix supports columns beyond Z and preserves nested entry/oracle value
   assert.doesNotMatch(sheet, /\[object Object\]/)
 })
 
+
+test('offline status labels explain known states, preserve raw evidence and escape unknown codes', () => {
+  const run = { run_id: 'labels', lifecycle_status: 'running', quality_status: 'REWORK', details: {} }
+  const { html, entries: bundle } = buildOfflineReport(run)
+  assert.match(html, /title="运行状态：running · 质量状态：REWORK">运行状态：进行中 · 质量状态：需要返工</)
+  const facts = JSON.parse(bundle.find(([file]) => file === 'facts.json')[1])
+  assert.equal(facts.lifecycle_status, 'running')
+  assert.equal(facts.quality_status, 'REWORK')
+  const odd = buildOfflineReport({ ...run, lifecycle_status: '"><img>', quality_status: 'constructor' })
+  assert.match(odd.html, />运行状态：&quot;&gt;&lt;img&gt; · 质量状态：constructor</)
+  assert.doesNotMatch(odd.html, /<img>|native code/)
+})
 
 test('offline summary distinguishes no model review from unresolved analysis', () => {
   const report = buildOfflineReport({ run_id: 'no-review', lifecycle_status: 'complete', review_policy: 'disabled', quality_status: 'UNRESOLVED', details: {} })

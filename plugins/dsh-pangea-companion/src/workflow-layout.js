@@ -207,7 +207,7 @@ export const workflowLayoutCss = `
 .pangea-case-workspace .b05-case-table td:nth-child(3)>button { font-size:14px; font-weight:500; color:#252b32; line-height:1.5; text-align:left; }
 .pangea-case-workspace .b05-case-table td:nth-child(3)>small { margin-top:5px; color:#6d7780; font-size:12px; line-height:1.55; }
 .pangea-case-workspace .b05-case-table td:nth-child(3)>:is(button,small) { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; }
-.pangea-case-workspace .b05-case-table tr:hover td { background:#fcfcfd; }
+.pangea-case-workspace .b05-case-table tr:hover td { background:#f8fbff; }
 .pangea-case-preparation { max-width:220px; color:#656b72; font-size:12px; line-height:1.6; overflow-wrap:anywhere; }
 .pangea-case-preparation-note { margin-top:16px; padding:12px 14px; border-left:2px solid #c49b56; background:#fcfaf5; }
 .pangea-case-preparation-note h4 { margin:0 0 6px; font-size:13px; font-weight:500; }
@@ -335,7 +335,7 @@ export const workflowLayoutCss = `
 .pangea-companion .b06-muted p { margin:4px 0 0; }
 .pangea-companion .b06-home .b06-icon { border-radius:10px; background:#eaf3ff; color:var(--workflow-accent); }
 .pangea-companion .b06-metric[data-glyph=CircleAlert] .b06-icon { background:#fff3df; color:#d57600; }
-.pangea-companion .b06-metric[data-glyph=ScanLine] .b06-icon { background:#f0ecff; color:#7953d3; }
+.pangea-companion .b06-metric[data-glyph=ScanLine] .b06-icon { background:#fff0e8; color:#bb512a; }
 .pangea-companion .b06-metric[data-glyph=CircleCheck] .b06-icon { background:#e5f8ea; color:#199b50; }
 .pangea-companion .b06-metric[data-glyph=FileText] .b06-icon { background:#eef0f5; color:#646e82; }
 .pangea-companion .b06-home .b06-metric { background:none; border-inline-start:0; }
@@ -359,7 +359,6 @@ export const workflowLayoutCss = `
 .pangea-companion .b03-task-table td { vertical-align:middle; border-color:var(--workflow-line); }
 .pangea-companion .b03-task-title { font-weight:580; color:var(--pangea-ink,#1e2128); }
 .pangea-companion .b03-task-icon { border:0; background:var(--workflow-hover); color:var(--workflow-accent); border-radius:10px; }
-.pangea-companion .b03-task-icon[data-status=completed] { background:#e5f8ea; color:#199b50; }
 .pangea-companion .b03-task-icon:is([data-status=failed],[data-status=needs_attention]) { background:#fff3df; color:#bf6600; }
 .pangea-companion .pangea-injection-page > .b03-task-panel { margin-top:16px; background:var(--workflow-surface); box-shadow:var(--workflow-shadow); border-color:var(--workflow-line); }
 .pangea-companion .pangea-injection-page > .b03-task-panel :is(.b03-task-search,.b03-task-action) { border-color:var(--workflow-line); border-radius:10px; }
@@ -669,42 +668,121 @@ export const workflowLayoutCss = `
 
 /* Read-only, script-free presentation of saved report.html files. */
 dialog.pangea-ui.pangea-report-reader {
-  position:fixed; inset:0; margin:auto; padding:0; width:min(1150px,92vw); height:min(920px,89vh);
-  background:white; color:var(--pangea-ink); border:1px solid var(--pangea-hairline);
-  border-radius:21px; box-shadow:var(--pangea-dialog-shadow); overflow:hidden
+  position:fixed; inset:0; margin:auto; padding:0; width:min(1150px,94vw); height:min(920px,90vh);
+  background:white; color:#17335a; border:1px solid #dbe8fa;
+  border-radius:18px; box-shadow:var(--pangea-dialog-shadow); overflow:hidden;
+  font-family:var(--pangea-font)
 }
 dialog.pangea-ui.pangea-report-reader[open] {display:flex; flex-direction:column}
 .pangea-report-reader::backdrop {background:var(--pangea-veil); backdrop-filter:blur(4px)}
 .pangea-report-reader > header, .pangea-report-reader > [role] {
-  display:flex; align-items:center; padding:18px 26px; gap:14px; border-bottom:1px solid var(--pangea-line)
+  display:flex; align-items:center; padding:15px 24px; gap:14px; border-bottom:1px solid #dce9f8;
+  background:linear-gradient(115deg,#edf6ff,white 70%)
 }
-.pangea-report-reader > header > span {color:var(--pangea-muted); margin-right:auto}
-.pangea-report-reader > header h2 {font-size:21px; margin:0}
-.pangea-report-reader > article {overflow:auto; min-height:0; padding:28px; line-height:1.8; font-size:15px; color:#30425f; overflow-wrap:anywhere}
-.pangea-report-reader > article div:has(> nav + main) {display:grid; grid-template-columns:clamp(175px,19vw,240px) minmax(0,1fr); gap:34px}
+.pangea-report-reader > header > span {color:#45658b; margin-right:auto; font-size:13px}
+.pangea-report-reader > header h2 {font-size:20px; margin:0}
+.pangea-report-reader > article {
+  overflow:auto; min-height:0; padding:25px 26px 40px; line-height:1.8; font-size:15px; color:#314e72;
+  overflow-wrap:anywhere; overscroll-behavior:contain; scroll-padding-top:23px
+}
+.pangea-report-reader > article div:has(> nav + main) {display:grid; grid-template-columns:clamp(175px,19vw,240px) minmax(0,1fr); gap:32px}
 .pangea-report-reader > article nav {
-  display:grid; align-self:start; position:sticky; top:0; max-height:65vh; overflow:auto; gap:6px;
-  background:#f3f7fd; padding:16px; border-radius:13px
+  display:grid; align-self:start; position:sticky; top:0; z-index:1; max-height:65vh; overflow:auto; gap:4px;
+  background:#f2f7ff; padding:12px; border-radius:13px; border:1px solid #dfecff; font-size:14px;
+  scrollbar-width:thin; scrollbar-color:#b2c9ea transparent; overscroll-behavior:contain
 }
+.pangea-report-reader > article nav > strong {padding:4px 10px 7px; color:#24436c}
 .pangea-report-reader > article button {
-  border:none; background:none; color:var(--pangea-link); text-align:left; font:inherit; cursor:pointer; border-radius:7px; padding:3px 5px
+  border:none; background:none; color:#165bba; text-align:left; font:inherit; cursor:pointer;
+  border-radius:7px; padding:4px 9px; overflow-wrap:anywhere
 }
-.pangea-report-reader > article button:hover {background:#deebff}
-.pangea-report-reader > article :is(h1,h2,h3,h4) { line-height:1.45; margin:1.2em 0 .7em; color:var(--pangea-ink); scroll-margin-top:20px }
-.pangea-report-reader > article h1 {margin:0; font-size:25px}
-.pangea-report-reader > article h2 {border-top:1px solid var(--pangea-line); padding-top:22px; font-size:19px}
-.pangea-report-reader > article :is(ul,ol) {padding-left:24px}
-.pangea-report-reader > article :is(pre,blockquote,details) {white-space:pre-wrap; background:#f5f8fc; margin:14px 0; padding:12px 16px; border-radius:10px}
-.pangea-report-reader > article details {white-space:normal}
-.pangea-report-reader > article :is(code,pre) {font:13px/1.7 ui-monospace,monospace}
+.pangea-report-reader > article button:hover {background:#e2edff}
+.pangea-report-reader > article button:disabled {cursor:default; color:#61738d}
+.pangea-report-reader > article button[aria-current] {
+  color:#085bdb; background:white; box-shadow:0 2px 7px #23457a0d, inset 0 0 0 1px #c4defe; font-weight:630
+}
+.pangea-report-reader > article :is(h1,h2,h3,h4) {line-height:1.45; margin:1.2em 0 .7em; color:#17345c}
+.pangea-report-reader > article h1 {margin:0; font-size:24px; letter-spacing:-.015em}
+.pangea-report-reader > article h2 {border-top:1px solid #dce9f8; padding-top:20px; font-size:19px}
+.pangea-report-reader > article :is(ul,ol) {padding-left:23px}
+.pangea-report-reader > article li::marker {color:#3278ca}
+.pangea-report-reader > article main {min-width:0}
+.pangea-report-reader > article main :is(li,code,summary,td) {overflow-wrap:anywhere}
+.pangea-report-reader > article ul.pg-report-fields {
+  display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:13px 16px; list-style:none;
+  background:linear-gradient(115deg,#f1f7ff,#f6fbff); border:1px solid #deebfa; border-radius:13px;
+  padding:15px 18px; margin:17px 0 22px; font-size:14px; line-height:1.55
+}
+.pg-report-fields > li {grid-column:span 2; color:#1a426e; min-width:0; font-weight:570}
+.pg-report-fields > li:nth-child(n+4) {grid-column:span 3}
+.pg-report-fields > li > span {display:block; color:#526d8f; font-size:12px; font-weight:500; margin-bottom:3px}
+.pg-report-fields > li:last-child {
+  grid-column:1 / -1; padding-top:10px; border-top:1px solid #dce9f8; font-weight:440; color:#445f82; font-size:13px
+}
+.pangea-report-reader > article .pg-report-fields code {color:#255785; font-size:13px; font-weight:520}
+.pangea-report-reader > article .pg-report-fields li:nth-child(n+4) code {font-size:12px; color:#4b6a8d}
+.pangea-report-reader > article .pg-report-empty {font-size:14px; color:#506e91; margin:10px 0}
+.pangea-report-reader > article blockquote {border-inline-start:3px solid #7eb3f9}
+.pangea-report-reader > article details li + li {margin-top:4px}
+.pangea-report-reader > article h5 {font-size:15px; line-height:1.5; margin:1.2em 0 .6em; color:#244971}
+.pangea-report-reader > article h5 + ul {margin-top:0}
+@media(max-width:600px) {
+  .pangea-report-reader > article ul.pg-report-fields {grid-template-columns:repeat(2,minmax(0,1fr)); padding:12px; gap:10px}
+  .pg-report-fields > li:nth-child(n) {grid-column:span 1}
+  .pg-report-fields > li:nth-child(3), .pg-report-fields > li:last-child {grid-column:1/-1}
+}
+.pangea-report-reader > article :is(pre,blockquote,details) {
+  white-space:pre-wrap; background:#f5f8fd; margin:12px 0; padding:13px 16px; border-radius:10px
+}
+.pangea-report-reader > article details {white-space:normal; scroll-margin-bottom:14px; padding:0; border:1px solid transparent}
+.pangea-report-reader > article details[open] {background:white; border-color:#cfdef3; padding:0 15px 10px}
+.pangea-report-reader > article summary {
+  padding:12px 15px; cursor:pointer; font-weight:550; list-style:none; border-radius:9px
+}
+.pangea-report-reader > article summary::before {
+  content:""; display:inline-block; margin:0 13px 2px 1px; width:6px; height:6px;
+  border:solid #2f75d9; border-width:2px 2px 0 0; rotate:45deg
+}
+.pangea-report-reader > article details[open] > summary {color:#1557a8; background:#eff7ff; margin:0 -15px 12px}
+.pangea-report-reader > article summary:hover {background:#e8f3ff}
+.pangea-report-reader > article details[open] > summary::before {rotate:135deg}
+.pangea-report-reader > article :is(code,pre) {font:13px/1.72 ui-monospace,monospace}
 .pangea-report-reader > article table {display:block; overflow:auto; max-width:100%; border-collapse:collapse; font-size:14px}
-.pangea-report-reader > article :is(td,th) {padding:10px; border:1px solid var(--pangea-line); text-align:left}
+.pangea-report-reader > article :is(td,th) {padding:10px; border:1px solid #dbe8f8; text-align:left}
+.pangea-report-reader > article th {color:#24436c; background:#f0f6ff}
+.pangea-report-reader > article [tabindex="-1"]:focus {outline:none}
+.pangea-report-reader > article :is(button,summary):focus-visible {outline:2px solid #1969da; outline-offset:-2px}
 @media(max-width:850px) {
   .pangea-report-reader > article div:has(> nav + main) {display:block}
-  .pangea-report-reader > article nav {position:static; max-height:190px; margin-bottom:18px}
-  .pangea-report-reader > article {padding:18px}
+  .pangea-report-reader > article nav {
+    position:sticky; top:0; display:flex; flex-wrap:nowrap; gap:3px; align-items:center;
+    white-space:nowrap; padding:8px; margin-bottom:19px; box-shadow:0 -19px white, 0 4px 9px #2955850c
+  }
+  .pangea-report-reader > article nav > :not(button):not(:has(button)) {display:none}
+  .pangea-report-reader > article nav :is(ol,ul,li,p,div):has(button) {display:contents}
+  .pangea-report-reader > article nav button {flex:none; font-size:13px; padding-inline:10px; max-width:80vw; overflow:hidden; text-overflow:ellipsis}
+  .pangea-report-reader > article {padding:16px; scroll-padding-top:76px}
+  .pangea-report-reader > header {padding:12px 16px; gap:9px}
 }
-
+@media(max-width:540px) {
+  .pangea-report-reader > header > span {display:none}
+  .pangea-report-reader > header h2 {font-size:17px; margin-right:auto}
+  .pangea-report-reader > article h1 {font-size:21px}
+}
+@media(prefers-reduced-motion:no-preference) {
+  :root:not([data-pangea-motion=quiet]) .pangea-report-reader > article {
+    scroll-behavior:smooth;
+    & summary::before {transition:rotate .32s var(--pg-spring)}
+    & details[open] > div {animation:pg-tab-in .25s var(--pg-settle) backwards}
+    & .pg-report-fields {animation:pg-tab-in .3s var(--pg-settle) backwards}
+    & button, & summary {transition:background-color .2s,color .2s,box-shadow .27s}
+    & [tabindex="-1"]:focus {animation:pg-report-locate .88s var(--pg-settle) both}
+  }
+}
+@keyframes pg-report-locate {
+  from {background-color:#dceeff}
+  to {background-color:transparent}
+}
 
 .pangea-companion .studio-injection-title { margin:0; font-size:21px; font-weight:620; color:var(--pangea-ink) }
 .pangea-companion .pangea-injection-panel .fi-sync.pangea-fi-surface { border-radius:17px; padding:clamp(18px,2.6cqw,30px) }

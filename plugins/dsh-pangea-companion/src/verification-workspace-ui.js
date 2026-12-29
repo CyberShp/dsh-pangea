@@ -130,7 +130,7 @@ function light(h, kind) {
 }
 
 function tiltArt(event) {
-  if (event.pointerType !== 'mouse' || !globalThis.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) return
+  if (event.pointerType !== 'mouse' || globalThis.document?.documentElement?.dataset?.pangeaMotion === 'quiet' || !globalThis.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) return
   const el = event.currentTarget
   const rect = el.getBoundingClientRect()
   el.style.setProperty('--vd-yaw', ((event.clientX - rect.left) / rect.width - .5) * 20 + 'deg')
@@ -168,7 +168,7 @@ export function deskEmpty(h, kind, title, hint) {
 // only to these two workspaces, including when mounted beside the analysis UI.
 export const deskCss = `
   .vd-workspace {
-    --vd-ink:var(--pangea-ink,#101725); --vd-muted:var(--pangea-muted,#53617b);
+    --vd-ink:var(--pangea-ink,#1d3555); --vd-muted:var(--pangea-muted,#53617b);
     --vd-line:var(--pangea-line,#dce2ed); --vd-blue:var(--pangea-link,#075fd4);
     --vd-wash:var(--pangea-canvas,#f2f4f9); --vd-width:clamp(296px,28cqw,362px); --vd-page-width:1680px;
     --vd-pad:clamp(22px,3.4cqw,46px); --vd-gutter:clamp(20px,2.4cqw,32px);
@@ -283,8 +283,8 @@ export const deskCss = `
   .vd-workspace .vd-result[data-tone=neutral] { --vd-status:#77859a }
   .vd-workspace .vd-sheet .vd-result p { margin:10px 0 0; font-weight:600; line-height:1.45; color:var(--vd-ink); font-size:clamp(21px,3.6cqw,30px); letter-spacing:-.45px; white-space:pre-wrap; overflow-wrap:anywhere }
   .vd-workspace .vd-sheet .vd-result p.vd-copy { font-size:16px; font-weight:500; letter-spacing:0; line-height:1.65; max-height:6.6em; overflow:auto; scrollbar-width:thin }
-  .vd-workspace .vd-result button.vd-action { background:linear-gradient(#293f5d,#172c48); border-color:#182e49; min-height:37px; box-shadow:0 2px 4px #0d245221,inset 0 1px #ffffff2e; gap:12px }
-  .vd-workspace .vd-result button.vd-action:hover:not(:disabled) { background:#10396c }
+  .vd-workspace .vd-result button.vd-action { background:linear-gradient(#1170f4,#075dde); border-color:#126fe7; min-height:37px; box-shadow:0 2px 4px #0d245221,inset 0 1px #ffffff2e; gap:12px }
+  .vd-workspace .vd-result button.vd-action:hover:not(:disabled) { background:#095ed9 }
   .vd-workspace .vd-sheet .vd-section { margin-inline:var(--vd-gutter); border-top:1px solid var(--vd-line) }
   .vd-workspace .vd-sheet .vd-result + .vd-section { border-color:transparent }
   .vd-workspace .vd-section .vd-fold { cursor:pointer; width:100%; display:flex; align-items:center; gap:12px; min-height:66px; font-size:14px; font-weight:550; color:#243750; margin:0; border:0; border-radius:0; padding:0; background:none; text-align:left; list-style:none }
@@ -339,8 +339,8 @@ export const deskCss = `
     /* One assembly per selection. Polls leave the mounted layers untouched. */
     .vd-workspace .vd-plane { animation:vd-assemble .5s var(--vd-ease) var(--lag) backwards; transition:translate .45s var(--vd-ease) }
     .vd-workspace .vd-stack { transition:transform .42s var(--vd-ease) }
-    .vd-workspace .vd-art:hover .vd-stack { transform:perspective(620px) rotateX(var(--vd-pitch,0deg)) rotateY(var(--vd-yaw,0deg)) }
-    .vd-workspace .vd-art:hover .vd-plane { translate:0 var(--lift) }
+    :root:not([data-pangea-motion=quiet]) .vd-workspace .vd-art:hover .vd-stack { transform:perspective(620px) rotateX(var(--vd-pitch,0deg)) rotateY(var(--vd-yaw,0deg)) }
+    :root:not([data-pangea-motion=quiet]) .vd-workspace .vd-art:hover .vd-plane { translate:0 var(--lift) }
     .vd-workspace .vd-light { animation:vd-flash 1.55s .42s both }
     .vd-workspace .vd-radar { transform-origin:0 0; animation:vd-spin 1.55s linear .42s }
     .vd-workspace .vd-signal { stroke-dasharray:26 112; animation:vd-send 1.55s ease-in-out .42s both }
@@ -403,7 +403,7 @@ export const deskCss = `
   :is(.ed-shell,.lv-environments).vd-workspace .vd-tabs button:is([aria-selected=true],[aria-pressed=true]):after { background:var(--ed-accent) }
   :is(.ed-shell,.lv-environments).vd-workspace .vd-bar h2 { color:var(--vd-ink) }
   :is(.ed-shell,.lv-environments).vd-workspace .vd-tabs button:not([aria-selected=true],[aria-pressed=true]),:is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-subtle { color:#526361 }
-  :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-create { color:#fff; background:var(--pangea-blue,#0868ee); box-shadow:0 1px 3px #0a252324; border-color:transparent; border-radius:9px }
+  :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-create { color:#fff; background:var(--pangea-blue,#0868ee); box-shadow:0 1px 3px #1b477124; border-color:transparent; border-radius:9px }
   :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-create:hover:not(:disabled) { background:var(--pangea-blue-hover,#0759d1); box-shadow:0 3px 9px #133c361f }
   :is(.ed-shell,.lv-environments).vd-workspace .vd-tools button.vd-subtle:hover:not(:disabled) { background:var(--ed-pick); color:var(--ed-accent) }
 
@@ -416,8 +416,13 @@ export const deskCss = `
   .vd-workspace .vd-bar .vd-tabs { align-self:center; padding:3px; gap:2px; background:#e3e9f2; border-radius:11px }
   .vd-workspace .vd-bar .vd-tabs button { min-height:32px; padding:5px 14px; border-radius:8px; white-space:nowrap; line-height:1.4 }
   .vd-workspace .vd-bar .vd-tabs button:hover:enabled { background:#ffffff69; color:var(--vd-blue) }
+  .vd-workspace .vd-bar .vd-tabs button { position:relative; isolation:isolate; color:#4a6384 }
   .vd-workspace .vd-bar .vd-tabs button:is([aria-selected=true],[aria-pressed=true]) {
-    background:#fff; color:var(--vd-ink); box-shadow:0 1px 4px #18295517,0 0 0 1px #1229560b
+    background:transparent; color:var(--vd-ink); box-shadow:none
+  }
+  .vd-workspace .vd-bar .vd-tabs button:is([aria-selected=true],[aria-pressed=true])::before {
+    content:""; position:absolute; z-index:-1; inset:0; border-radius:inherit; transform-origin:0 0; pointer-events:none;
+    background:#fff; box-shadow:0 1px 4px #18295517,0 0 0 1px #1229560b
   }
   .vd-workspace .vd-bar .vd-tabs button:after { display:none }
   .vd-workspace .vd-bar .vd-tools button { border-radius:10px; padding-inline:12px; min-height:37px; font-size:14px }

@@ -171,7 +171,7 @@ const PANEL_CSS = processCss + `
         .pangea-fi-tier.ineligible { background: #f3f4f6; color: #9ca3af; font-weight: 500; }
         .pangea-fi-filter-pills { display: inline-flex; gap: 4px; background: #f1f3f6; padding: 3px; border-radius: 7px; }
         .pangea-fi-filter-pills button { min-height: 28px; padding: 3px 10px; border: 0; border-radius: 5px; background: transparent; font-size: 12px; }
-        .pangea-fi-filter-pills button[aria-pressed="true"] { background: #fff; color: var(--fi-accent); font-weight: 600; box-shadow: 0 1px 2px rgba(16,24,40,.08); }
+        .pangea-fi-filter-pills button[aria-pressed="true"] { background: #fff; color: var(--fi-accent); font-weight: 600; box-shadow: 0 1px 2px rgba(32,74,123,.08); }
         /* Shared appearance for the embedded wizard, detail, and build screens. */
         .pangea-injection-panel {
           --fi-accent: var(--pangea-blue, #0079f8);
@@ -763,7 +763,12 @@ export function createFaultInjectionPanel(React) {
           h('details', null, h('summary', null, `已选择 ${selectedKeys.length} 条用例`), h('p', { className: 'pangea-fi-scroll' }, selectedCases.map(item => `${item.display_id ? `${item.display_id} ` : ''}${readable(item.title)}`).join('、') || '请先选择用例')),
           blockingErrors.length ? h('div', { role: 'alert', className: 'pangea-fi-banner danger' },
             h('div', null, blockingErrors.map((msg, idx) => h('p', { key: idx, style: { margin: idx ? '4px 0 0' : 0 } }, msg))),
-            h('button', { type: 'button', onClick: () => { setRepoSetupOpen(true); repoDetailsRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' }) } }, '定位仓库配置')) : null,
+            h('button', { type: 'button', onClick: () => {
+              setRepoSetupOpen(true)
+              const quiet = globalThis.document?.documentElement?.dataset?.pangeaMotion === 'quiet' ||
+                globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+              repoDetailsRef.current?.scrollIntoView?.({ behavior: quiet ? 'instant' : 'smooth', block: 'nearest' })
+            } }, '定位仓库配置')) : null,
           headInjectionNotices.length ? h('div', { role: 'status', className: 'pangea-fi-banner warn', style: { display: 'block' } },
             headInjectionNotices.map((msg, idx) => h('p', { key: idx, style: { margin: idx ? '4px 0 0' : 0 } }, msg))) : null,
           dirtyRepos.length ? h('div', { role: 'status', className: 'pangea-fi-banner info' },
@@ -1626,7 +1631,7 @@ export function createFaultInjectionHome(React) {
           (desk ? ['概览'] : ['概览', '构建', '核验']).map((text, i) => h('button', { key: text, type: 'button',
             'aria-pressed': i === activeTab, ref: i === activeTab ? markTab : null, disabled: !desk && (!active || (active.broken && i !== 0)), onClick: () => setTab(i) }, text))),
         tools),
-      desk ? h(ExecutionDesk, { key: scope, cwd, dataRoot, visible, reload, initialKind: 'injection',
+      desk ? h(ExecutionDesk, { key: scope, cwd, dataRoot, visible, reload, initialKind: 'injection', onNew:onCreate,
         initialTask: saved?.deskTask, onOpenBindings,
         onOpenLiveVerification,
         onOpenBuild: onOpenBuild && (item => {

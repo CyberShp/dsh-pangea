@@ -413,6 +413,19 @@ async function homeFile(filename) {
 
 // Read only lifecycle/naming metadata and report existence. The home page never needs
 // result records, source snapshots, plans, tool output or a Python subprocess.
+// The home view already reads progress.json. Project counts from that snapshot
+// only, without loading task bodies, logs, reports or exposing action payloads.
+function homeUnitProgress(progress) {
+  if (!progress.actions || typeof progress.actions !== 'object') return {}
+  let total = 0, accepted = 0
+  for (const action of Object.values(progress.actions)) {
+    if (action?.stage !== 'unit_analysis') continue
+    total++
+    if (action.status === 'accepted') accepted++
+  }
+  return total ? { unit_progress: { accepted, total } } : {}
+}
+
 async function homeRun(dataRoot, runId) {
   try {
     if (typeof runId !== 'string' || !runId || /[\\/]/.test(runId) || ['.', '..'].includes(runId)) throw new Error('Invalid Run path')
@@ -437,6 +450,16 @@ async function homeRun(dataRoot, runId) {
           ...(contract.analysis_settings.dts_context && typeof contract.analysis_settings.dts_context === 'object' ? { dts_context: contract.analysis_settings.dts_context } : {}),
         }
         : null
+      // Read only the presentation flag for the frozen scene. A missing or
+      // mismatched scene must never turn on a risk entry the detail view hides.
+      let presentation
+      if (contract?.analysis_profile === SCENE_PROFILE && settings?.scenario) {
+        const scene = await homeJson(path.join(directory, 'inputs', 'analysis-scene.json')).catch(() => null)
+        if (scene?.format_version === 'analysis-scene-v1' && scene.profile === contract.analysis_profile &&
+            scene.id === settings.scenario && typeof scene.presentation?.risks === 'boolean') {
+          presentation = { risks: scene.presentation.risks }
+        }
+      }
       summary = {
         run_id: runId, workflow_version: progress.workflow_version,
         repository: typeof contract?.repository === 'string' ? contract.repository : null,
@@ -446,7 +469,10 @@ async function homeRun(dataRoot, runId) {
         analysis_profile: typeof contract?.analysis_profile === 'string' ? contract.analysis_profile : null,
         // The frozen contract stores the explicit objective in analysis_settings;
         // expose the same naming field used by the full reader without loading results.
-        analysis_scene: settings?.objective ? { objective: settings.objective } : null,
+        analysis_scene: settings?.objective || presentation ? {
+          ...(settings?.objective ? { objective: settings.objective } : {}),
+          ...(presentation ? { presentation } : {}),
+        } : null,
         analysis_settings: settings, scenario: settings?.scenario ?? 'module-analysis', mode: settings?.mode ?? null,
         ...(namingWarning ? { reader_warnings: [namingWarning] } : {}),
         lifecycle_status: lifecycle, stage: progress.stage ?? 'preparing',
@@ -457,6 +483,7 @@ async function homeRun(dataRoot, runId) {
         attention_required: progress.needs_user === true || lifecycle === 'failed',
         needs_user: progress.needs_user === true, blocking_reason: progress.blocking_reason ?? null,
         updated_at: progress.updated_at ?? null, completed_at: progress.completed_at ?? null,
+        ...homeUnitProgress(progress),
         report_available: await sourceFirstReportAvailable(directory, lifecycle),
       }
     } else {

@@ -37,7 +37,7 @@ function ProductNavigation({ctx, service, drawer, collapsed, useRemoteAccess}) {
   const link = (id, label, action, disabled=false, icon=id) => {
     const active = currentId === id
     return h('button', {
-      type:'button', key:id, 'data-pangea-nav-button':'', 'data-destination':id,
+      type:'button', key:id, ref:active ? selectionRef : null, 'data-pangea-nav-button':'', 'data-destination':id,
       'aria-label':label, 'aria-current':active ? 'page' : undefined, 'data-active':String(active),
       title:rail ? label : undefined, disabled, onClick:action,
     }, h('span', {'data-pangea-nav-icon':''},navIcon(icon)), h('span',{'data-pangea-nav-label':''},label))
@@ -52,15 +52,18 @@ function ProductNavigation({ctx, service, drawer, collapsed, useRemoteAccess}) {
     h('div',{'data-pangea-nav-heading':'','aria-hidden':true},label),links)
   const business = pages.filter(item=>item.id!=='settings' && !managementPages.has(item.id)
       && showProductPageInNavigation(item,scope)).map(item=>item.id)
+  const {taskShortcuts:Shortcuts, taskReturn:TaskReturn} = pages.find(page=>page.id==='workbench') ?? {}
   const toggleTitle = rail ? '展开导航' : '收起导航'
   const tool = (type,label,icon) => link(type,label,()=>{
     if (service.openTool(scope,type)) closeDrawer()
   }, !scope || !service.toolAvailable(type), icon)
-  return h('aside', {'data-pangea-product-nav':'','data-pangea-nav-collapsed':String(rail),
+  return h('aside', {...lightEvents, 'data-pangea-product-nav':'','data-pangea-nav-collapsed':String(rail),
     'data-drawer':String(!!drawer),'aria-label':'PANGEA 产品导航'},
     h('div',{'data-pangea-nav-brand':''},
-      h('button',{type:'button','aria-label':'PANGEA',title:'返回工作台',onClick:()=>select(scope?'workbench':'workspaces')},
-        h(ProductMark),h('span',{'data-pangea-nav-label':''},'PANGEA')),
+      h('button',{type:'button','aria-label':'PANGEA','aria-current':currentId === 'workbench' ? 'page' : undefined,title:'返回工作台',onClick:()=>select(scope?'workbench':'workspaces')},
+        h(ProductMark), h('span',{'data-pangea-nav-label':''},'PANGEA'),
+        !rail && scope && h('span', {'data-pg-home-hint':'','aria-hidden':true},
+          navIcon('workbench'), '工作台')),
       h('button',{type:'button','data-pangea-nav-toggle':'','aria-label':toggleTitle,title:toggleTitle,
         'aria-expanded':!rail,onClick:()=>ctx.layout.toggleSidebar()},navIcon('collapse'))),
     h('div',{'data-pangea-nav-scroll':''},
@@ -70,8 +73,10 @@ function ProductNavigation({ctx, service, drawer, collapsed, useRemoteAccess}) {
           ctx.uiWorkspace.startSession(scope?.workspaceId)
           closeDrawer()
         }},navIcon('plus'),h('span',{'data-pangea-nav-label':''},'新建会话')),
+      activePanelId === null && scope && TaskReturn && business.includes('analysis') && h(TaskReturn,{scope,closeDrawer,rail}),
       group('工作空间',[pageLink('workbench'),pageLink('sessions'),pageLink('workspaces')]),
       group('测试与分析',business.filter(id=>id!=='workbench').map(pageLink)),
+      !rail && scope && Shortcuts && business.includes('analysis') && h(Shortcuts,{scope,closeDrawer}),
       group('扩展',[pageLink('mcp'),pageLink('skills')]),
       h('nav',{'aria-label':'工具','data-pangea-tool-list':''},
         tool('editor','文件','file'),tool('terminal','终端','terminal'),tool('browser','浏览器','browser'))),

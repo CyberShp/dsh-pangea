@@ -65,3 +65,11 @@ test('active Runs still advance but stale ended attempts and failed reads do not
   assert.equal(duration(current, task), '04:00')
   assert.equal(duration(current, { ...task, attempts: [] }, 'offline'), '未记录')
 })
+
+test('timing cannot cross attempts of a resumed Run or continue on a failed read', () => {
+  const current = { run_id:'r', lifecycle_status:'complete', terminal:true, attempt_id:'old', started_at:start }
+  assert.equal(duration(current, task), '未记录')
+  assert.equal(duration({ ...current, ended_at:start + 45_000 }, task), '00:45')
+  assert.equal(duration({ ...current, attempt_id:'new' }, task), '02:00')
+  assert.equal(duration({ ...current, attempt_id:'new', terminal:false, lifecycle_status:'running' }, task, 'offline'), '未记录')
+})

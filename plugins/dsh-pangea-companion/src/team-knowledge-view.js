@@ -8,7 +8,7 @@ import { deskIcon } from './verification-workspace-ui.js'
 import { requestAgentModels } from './agent-model-selection.js'
 import { spaces, categoryOf, route, parseRoute, directoryIndex, newerVersion, byWords, pageSlice, subjectKey, groupTopics, useKnowledgeRoutes } from './knowledge-navigation.js'
 import { knowledgeSections, renderKnowledge, renderCommands, commandRows } from './knowledge-reading.js'
-import { libraryStyle, bookArt } from './knowledge-style.js'
+import { libraryStyle, bookArt, bookCover, bookPages, bookRibbon } from './knowledge-style.js'
 
 const endpoint = '/api/pangea-companion/knowledge'
 const initial = {releases:[],revoked:[],proposals:[],drafts:[],providers:[],contributions:[]}
@@ -62,6 +62,19 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
   const studioName=station?'我的工作台':'学习工作台'
   const h=React.createElement
   const icon=(name,n=17)=>icons[name]?h('svg',{'aria-hidden':true,width:n,height:n,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.7,strokeLinecap:'round',strokeLinejoin:'round'},h('path',{d:icons[name]})):deskIcon(h,name,n)
+  function bookPointer(event) {
+    if (event.pointerType==='touch' || event.buttons || document.documentElement.dataset.pangeaMotion==='quiet'
+      || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+    const book=event.currentTarget
+    const {left,top,width,height}=book.getBoundingClientRect()
+    if (!width || !height) return
+    book.style.setProperty('--kl-x', ((event.clientX-left)/width-.5)*12+'px')
+    book.style.setProperty('--kl-y', ((event.clientY-top)/height-.5)*8+'px')
+  }
+  function resetBook(event) {
+    event.currentTarget.style.removeProperty('--kl-x')
+    event.currentTarget.style.removeProperty('--kl-y')
+  }
   const box=(className,...kids)=>h('div',{className},...kids)
   const tag=(label,color='')=>h('span',{className:'kl-tag '+color},label)
   const note=(content,warn=false)=>box('kl-note'+(warn?' warn':''),icon(warn?'alert':'info'),h('span',null,content))
@@ -370,7 +383,9 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       const modes=[['','最近更新'],['recent','最近浏览'],['favorites','我的收藏']]
       const shortcuts=topics.slice(0,3)
       return box('kl-home',
-        box('kl-hero',h('img',{src:bookArt,alt:'',draggable:false}),
+        h('div',{className:'kl-hero',onPointerMove:bookPointer,onPointerLeave:resetBook,onPointerCancel:resetBook},
+          h('div',{className:'kl-book','aria-hidden':true},
+            [bookArt,bookCover,bookPages,bookRibbon].map((src,i)=>h('img',{key:i,src,alt:'',draggable:false}))),
           box('kl-heroText',box('kl-library-title',h('h1',null,'团队知识库'),
             h('span',null,formatCount(topics.length)+' 个专题 · '+formatCount(active.length)+' 篇指南')),
             searchBox(term,setTerm,focusSearch,'搜索专题、操作指南、型号或固件版本',true),

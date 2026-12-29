@@ -339,11 +339,13 @@ export function useTopologyPan(React) {
 
 export function createTopologyMap(React) {
   const h = React.createElement
-  return function TopologyMap({ devices, links, statuses = emptyStates, focus = -1, filter = '', visible, onSelect, onDevice, onEditDevice, source, onConnect, busy, included }) {
+  return function TopologyMap({ devices, links, statuses = emptyStates, focus = -1, traced = -1, onTrace, filter = '', visible, onSelect, onDevice, onEditDevice, source, onConnect, busy, included }) {
     const pan = useTopologyPan(React)
     const scene = React.useRef(null)
     const [geometry, setGeometry] = React.useState([])
-    const [hover, setHover] = React.useState(-1)
+    const [localHover, setLocalHover] = React.useState(-1)
+    const hover = onTrace ? traced : localHover
+    const setHover = onTrace || setLocalHover
     const [zoom, setZoom] = React.useState(null)
     const [fit, setFit] = React.useState(1)
     const [readable, setReadable] = React.useState(1)
@@ -361,7 +363,10 @@ export function createTopologyMap(React) {
           const widthRatio = viewport.clientWidth / node.offsetWidth
           const ratio = Math.min(1, widthRatio, viewport.clientHeight / node.offsetHeight)
           setFit(Math.max(.25, Math.floor(ratio * 100) / 100))
-          setReadable(Math.min(.82, Math.max(.68, Math.floor(100 * widthRatio) / 100)))
+          // Keep a short three-tier rack together when it can fit above
+          // the minimum readable scale. Larger inventories remain pannable.
+          const nearFit = ratio >= .70 && viewport.clientHeight < 540
+          setReadable(nearFit ? .70 : Math.min(.82, Math.max(.68, Math.floor(100 * widthRatio) / 100)))
         }
         setGeometry(measureScene(node, model))
       }
@@ -393,7 +398,7 @@ export function createTopologyMap(React) {
         }, h('title', null, caption(index, label)))),
         order.map(({ id, index, label, path, leads, state, observed, dim }) => h('g', {
           key: id, 'data-state': observed ? 'seen' : state,
-          className: dim ? 'tm-fade' : index === active ? 'tm-highlight' : '',
+          className: dim ? 'tm-fade' : index === active ? 'tm-highlight' : '', 'data-trace': index === active && !dim,
         }, leads && h('path', { d: leads, className: 'tm-lead' }), h('path', { d: path, className: 'tm-halo' }), h('path', { d: path, className: 'tm-thread' }),
         !busy && !dim && h('path', {
           'data-tm-wire': index, 'data-observed': !!observed, d: path, className: 'tm-hit', ...events(index),
@@ -487,6 +492,7 @@ export function createTopologyMap(React) {
           key: id, type: 'button', className: 'tm-number', style: { left: x, top: y },
           'data-state': observed ? 'seen' : state, 'aria-pressed': index === active,
           'aria-label': caption(index, label) + (observed ? ' 实测' : ''), title: caption(index, label), disabled: busy, ...events(index),
+          onFocus:()=>setHover(index), onBlur:()=>setHover(-1),
         }, number(index) + (observed ? ' 实测' : state === 'diff' && statuses[index]?.actual ? ' 登记' : state === 'down' ? ' Down' : ''))))),
       h('div', { className: 'tm-legend' },
         !devices.length ? '暂未选择设备' : !links.length ? '尚未接线' :
@@ -542,7 +548,7 @@ const mapStyle = `
     color:#253d4d; padding:3px 0 2px; text-align:center; background:#f8fafc; border-radius:3px; box-shadow:0 0 0 1px #a6b4c0; white-space:normal; overflow-wrap:anywhere;
     font:600 11px/1.08 "Segoe UI","Microsoft YaHei UI",sans-serif; font-variant-numeric:tabular-nums }
   .tm-map .tm-scene button[data-tm-port] b { color:inherit; font:inherit; max-width:100% }
-  .tm-map .tm-scene button[data-tm-port] small { font:600 10px/1.16 "Segoe UI","Microsoft YaHei UI",sans-serif; color:#486174; max-width:100% }
+  .tm-map .tm-scene button[data-tm-port] small { font:600 11px/1.16 "Segoe UI","Microsoft YaHei UI",sans-serif; color:#486174; max-width:100% }
   .tm-map .tm-scene button.tm-plug { background:color-mix(in srgb,var(--tm-wire) 9%,white); box-shadow:0 0 0 1px var(--tm-wire) }
   .tm-map .tm-scene button.tm-plug small { color:var(--tm-wire) }
   .tm-map .tm-scene button:is([data-muted=true],[data-unread=true]) { opacity:.7 }
@@ -557,7 +563,7 @@ const mapStyle = `
   .tm-map .tm-scene button[data-ready=start]::before { content:""; position:absolute; top:-4px; right:-4px; width:9px; height:9px; border-radius:50%; background:var(--tm-accent); border:2px solid white }
   .tm-map .tm-contacts,.tm-map .hp-panel .mt-face.hp-face { display:flex; flex-wrap:wrap; min-width:0; margin:0; gap:4px; padding:2px 1px; justify-content:center }
   .tm-map .hp-panel .mt-face.hp-face button { flex-basis:var(--hp-port-width,38px) }
-  .tm-map .hp-panel .mt-face.hp-face button b { font-size:10px; letter-spacing:-.25px }
+  .tm-map .hp-panel .mt-face.hp-face button b { font-size:11px; letter-spacing:-.25px }
   .tm-map .hp-panel .mt-face.hp-face .tm-position { font-size:11px }
   .tm-map .hp-panel .hp-frame { min-width:0; padding:6px; gap:4px 9px }
   .tm-map .hp-panel .hp-bay { padding:2px 4px }
@@ -568,16 +574,32 @@ const mapStyle = `
   .tm-map .hp-panel .hp-groups { min-width:0 }
   .tm-map .swp-panel { --swp-width:28px; --swp-gap:4px; padding-block:4px 6px }
   .tm-map .swp-ports button[data-tm-port] { padding:2px 0; gap:1px; line-height:1 }
+  .tm-map .tm-enclosure { container:tm-chassis / inline-size; width:100% }
   .tm-map .tm-enclosure .dp-scroll { min-width:0; overflow:visible; padding:0; container-type:normal }
   .tm-map .tm-enclosure .dp-rack { min-width:0; padding:6px }
   .tm-map .tm-enclosure .dp-pan { display:none }
   .tm-map .tm-enclosure .dp-label { width:24px; padding:3px 0; font-size:15px }
   .tm-map .tm-enclosure .dp-label button.tm-face { padding:4px; color:#183f65; font-size:15px; font-weight:700 }
-  .tm-map .tm-enclosure .dp-fixed { width:15%; padding:2px 3px; font-size:10px; min-width:70px; gap:3px }
+  .tm-map .tm-enclosure .dp-fixed { width:15%; padding:2px 3px; font-size:11px; min-width:70px; gap:3px }
   .tm-map .tm-enclosure .dp-matrix .dp-fixed { width:38px; min-width:38px }
   .tm-map .tm-enclosure .dp-power { width:8%; gap:4px; padding:3px }
   .tm-map .tm-enclosure .dp-fan { max-width:37px }
-  .tm-map .tm-extra,.tm-map .tm-fixed { width:100%; font-size:10px; text-align:center; color:#344859 }
+  /* Use spare horizontal space in empty I/O bays, without reordering a port or moving a fitted module. */
+  @container tm-chassis (min-width:484px) {
+    .tm-map .tm-enclosure .dp-rack:not(.dp-matrix):not(:has(.tm-card[data-populated=true])) {
+      & .dp-fixed:has(.tm-fixed) { width:min(51%,274px); max-width:none }
+      & .tm-fixed { display:flex; align-items:flex-start; gap:6px }
+      & .tm-fixed>div { min-width:0; flex:var(--tm-port-count,1) 1 0 }
+      & .tm-fixed .tm-contacts button { min-height:37px }
+      & .tm-fixed .tm-contacts button[data-tm-port] b { font-size:11px }
+    }
+  }
+  .tm-map .tm-enclosure .dp-rack { background:linear-gradient(140deg,#b1c8df,#e9f3fd 65%,#bfd2e6);
+    border-color:#84a3c5; border-radius:7px; box-shadow:inset 0 0 0 2px #f4fbff,inset 0 0 0 4px #9ebad5 }
+  .tm-map .tm-enclosure .dp-tier+.dp-tier { border-color:#96afca }
+  .tm-map .tm-enclosure :is(.dp-label,.dp-fixed,.dp-power) { background:linear-gradient(120deg,#e2edfa,#f9fcff 50%,#dbe9f7);
+    border-color:#92aecb; border-radius:5px; color:#264564; box-shadow:inset 0 1px white,0 1px #668ab739 }
+  .tm-map .tm-extra,.tm-map .tm-fixed { width:100%; font-size:11px; text-align:center; color:#344859 }
   .tm-map .tm-custom { display:flex; gap:8px }
   .tm-map .tm-custom>section { flex:1; min-width:0 }
   .tm-map .tm-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(144px,100%),1fr)); gap:6px }
@@ -585,14 +607,14 @@ const mapStyle = `
     background:linear-gradient(#fafafa,#e2e5e6); border:1px solid #707578; border-radius:3px; box-shadow:inset 0 1px white,inset 0 -2px #c5c7c9 }
   .tm-map .tm-module { display:flex; align-items:center; gap:6px; justify-content:space-between }
   .tm-map .tm-module span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
-  .tm-map .tm-card[data-populated=false] { background:linear-gradient(#e2e5e6,#cbd0d4); color:#46515a }
+  .tm-map .tm-card[data-populated=false] { background:linear-gradient(158deg,#e8f1fa,#d1e3f5); border-color:#9ab5d1; box-shadow:inset 0 1px white; color:#3a5c7e }
   .tm-map .tm-card[data-populated=false] .tm-module:after { content:""; flex:1; height:10px; background:radial-gradient(#64707a 1px,transparent 1.3px) center / 5px 5px }
   .tm-map .tm-lead { stroke:var(--tm-wire); stroke-width:1.8; opacity:.82 }
   .tm-map .tm-highlight .tm-lead { stroke-width:2.8; opacity:1 }
   .tm-map .tm-help { margin-right:7px }
 
   .tm-map .tm-jack { position:relative; display:inline-block; width:14px; height:10px; box-sizing:border-box; border:1px solid #75818a; border-radius:2px;
-    background:linear-gradient(#14252f 65%,#334550 65%); box-shadow:inset 0 0 0 1px #09121c }
+    background:linear-gradient(#274560 65%,#51748f 65%); box-shadow:inset 0 0 0 1px #234869 }
   .tm-map .tm-jack:before { content:''; position:absolute; left:2px; right:2px; bottom:1px; height:2px;
     background:repeating-linear-gradient(90deg,#cfb376 0 1px,transparent 1px 2px) }
   .tm-map .tm-jack:after { content:''; position:absolute; right:1px; top:1px; width:3px; height:3px; border-radius:50%; background:#a1a9b0 }
@@ -637,6 +659,15 @@ const mapStyle = `
     .tm-map .tm-enclosure .dp-rack { gap:3px; padding-block:5px }
     .tm-map .tm-enclosure .dp-tier+.dp-tier { padding-top:3px }
     .tm-map .tm-card[data-populated=false] { padding-block:1px }
+  }
+  @container tm-viewport (max-height:510px) {
+    .tm-map .tm-scene { padding-block:6px }
+    .tm-map .tm-row + .tm-row { margin-top:40px }
+    .tm-map .tm-scene button.tm-face { padding-block:2px }
+    .tm-map .tm-enclosure .dp-rack { padding-block:4px }
+    .tm-map .tm-enclosure .dp-tier+.dp-tier { padding-top:1px }
+    .tm-map .tm-enclosure .dp-power { gap:2px }
+    .tm-map .tm-scene button[data-tm-port] small { font-size:11px }
   }
   @container topo-map (max-width:780px) {
     .tm-map .tm-row { gap:10px }

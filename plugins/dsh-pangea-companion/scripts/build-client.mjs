@@ -10,6 +10,8 @@ const outputPath = path.join(root, 'lib', 'client.js')
 // Each module becomes an IIFE so local names never collide with client.js.
 const MARKER = '/* @inline-shared-modules */'
 const SHARED = [
+  ['__processEvent', 'src/process-event.js'],
+  ['__workbenchView', 'src/workbench-view.js'],
   ['__reportReader', 'src/report-reader.js'],
   ['__resultDrawers', 'src/result-drawers.js'],
   ['__workflowLayout', 'src/workflow-layout.js'],
@@ -108,6 +110,10 @@ const SHARED = [
   ['__runInsights', 'src/run-insights.js'],
   ['__behaviorCoverage', 'src/behavior-coverage.js'],
   ['__caseEvidence', 'src/case-evidence.js'],
+  ['__coordinationStyle','src/coordination-style.js'],
+  ['__analysisStyle', 'src/analysis-style.js'],
+  ['__sessionStyle', 'src/session-style.js'],
+  ['__runCoordination', 'src/run-coordination.js'],
   ['__executionTimelineView', 'src/execution-timeline-view.js'],
   ['__flowNormalize', 'src/flow-normalize.js'],
   ['__moduleOverview', 'src/module-overview.js'],

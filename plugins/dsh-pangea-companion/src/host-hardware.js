@@ -94,7 +94,7 @@ export function createHostHardware(React) {
 export const hostHardwareStyle = `
 .mt-devices .md-columns.md-host-form { grid-template-columns:minmax(246px,.37fr) minmax(0,1fr); }
 .mt-devices .hh-editor,.mt-devices .hh-options { min-width:0; overflow-wrap:anywhere; }
-.mt-devices .hh-editor .hh-head h4 { color:var(--pangea-ink,#101725); font-size:16px; }
+.mt-devices .hh-editor .hh-head h4 { color:var(--pangea-ink,#1d3555); font-size:16px; }
 .mt-devices .hh-tabs { display:flex; padding:3px; background:#edf2f7; border-radius:8px; flex-shrink:0; }
 .mt-devices .hh-tabs button { font:inherit; font-size:12px; color:#495f75; background:none; border:0; border-radius:6px; padding:5px 12px; cursor:pointer; }
 .mt-devices .hh-tabs button:hover { color:var(--pangea-link,#075fd4); }
@@ -108,12 +108,12 @@ export const hostHardwareStyle = `
 .mt-devices .hh-jack {
   cursor:pointer; min-width:0; min-height:39px; max-width:100%; padding:4px 2px 2px; border:1px solid #b4b6b8;
   display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
-  color:#30343a; background:linear-gradient(#f8f8f8,#dbdcdd); border-radius:3px; font:600 11px/1.2 ui-monospace,monospace;
+  color:#365270; background:linear-gradient(#f8f8f8,#dbdcdd); border-radius:3px; font:600 11px/1.2 ui-monospace,monospace;
 }
 .mt-devices .hh-jack span { display:block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .mt-devices .hh-socket {
   position:relative; display:block; width:19px; height:13px; border:1px solid #83878b; border-radius:2px;
-  background:linear-gradient(#07080a 55%,#24272b); box-shadow:0 0 0 1px #414449,0 2px white,inset 0 1px 2px #000b;
+  background:linear-gradient(#284663 55%,#4b6983); box-shadow:0 0 0 1px #4b6983,0 2px white,inset 0 1px 2px #284764ac;
 }
 .mt-devices .hh-socket::before {
   content:""; position:absolute; bottom:1px; left:2px; width:13px; height:3px;
@@ -130,7 +130,7 @@ export const hostHardwareStyle = `
 .mt-devices .hh-editor .hh-jack:focus-visible { outline:2px solid #153d5f; outline-offset:0; }
 .mt-devices .hh-selection { padding:13px 15px 8px; border-radius:8px; background:#f7fafd; border:1px solid #dbe5ee; display:grid; grid-template-columns:minmax(0,1fr); gap:4px; }
 .mt-devices .hh-name { display:flex; gap:10px; flex-wrap:wrap; align-items:center; font-size:13px; min-width:0; }
-.mt-devices .hh-name strong { font:650 16px ui-monospace,"Cascadia Mono",monospace; color:var(--pangea-ink,#101725); }
+.mt-devices .hh-name strong { font:650 16px ui-monospace,"Cascadia Mono",monospace; color:var(--pangea-ink,#1d3555); }
 .mt-devices .hh-link { display:inline-flex; align-items:center; gap:6px; color:#5c7186; font-size:11px; font-weight:600; }
 .mt-devices .hh-link[data-link=up] { color:#087454; }
 .mt-devices .hh-link[data-link=down] { color:#a65223; }

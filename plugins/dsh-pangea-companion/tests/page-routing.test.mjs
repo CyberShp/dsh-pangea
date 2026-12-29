@@ -305,3 +305,47 @@ test('Git import form sends URL and analysis reference from both entry screens',
     assert.equal(sent.body.pipeline_url, 'https://ci.example.test/project')
   }
 })
+
+test('local and Git import retain independent destinations and never submit hidden source fields', async () => {
+  for (const mode of ['git', 'local']) {
+    const h = await harness({ onboarding: true })
+    const field = label => h.render('home').find(node => node.props['aria-label'] === label)
+    const change = (label, value) => field(label).props.onChange({ target: { value } })
+    await h.click('home', '选择文件夹')
+    assert.equal(field('仓库名称').props.value, 'imported')
+    change('仓库名称', 'from-folder')
+    change('项目构建流水线 URL', 'https://ci.example.test/local')
+    change('源码来源', 'git')
+    assert.equal(field('仓库名称').props.value, '')
+    assert.equal(field('项目构建流水线 URL').props.value, '')
+    assert.equal(field('分析分支').props.disabled, true)
+    change('Git 仓库地址', 'https://example.test')
+    assert.equal(field('仓库名称').props.value, '')
+    change('Git 仓库地址', 'https://example.test/test.git?group=team')
+    assert.equal(field('仓库名称').props.value, 'test')
+    change('Git 仓库地址', 'git@example.test:team/product.git')
+    assert.equal(field('仓库名称').props.value, 'product')
+    await h.click('home', '读取远端分支')
+    await tick()
+    assert.equal(field('分析分支').props.disabled, false)
+    change('分析分支', 'release-test')
+    change('仓库名称', 'from-remote')
+    change('项目构建流水线 URL', 'https://ci.example.test/git')
+    change('源码来源', 'local')
+    assert.equal(field('仓库名称').props.value, 'from-folder')
+    assert.equal(field('项目构建流水线 URL').props.value, 'https://ci.example.test/local')
+    assert.equal(field('源码仓库目录').props.value, '/source/imported')
+    if (mode === 'git') {
+      change('源码来源', 'git')
+      assert.equal(field('仓库名称').props.value, 'from-remote')
+      assert.equal(field('分析分支').props.value, 'release-test')
+    }
+    await h.click('home', '完成初始化')
+    const sent = h.requests.find(item => item.body?.repository_name && !item.body.action).body
+    assert.equal(sent.pipeline_url, 'https://ci.example.test/' + mode)
+    assert.equal(sent.source_path, mode === 'git' ? undefined : '/source/imported')
+    assert.equal(sent.git_url, mode === 'git' ? 'git@example.test:team/product.git' : undefined)
+    assert.equal(sent.base_ref, mode === 'git' ? 'release-test' : undefined)
+    assert.equal(sent.repository_name, mode === 'git' ? 'from-remote' : 'from-folder')
+  }
+})

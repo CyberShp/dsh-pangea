@@ -3,7 +3,7 @@ import test from 'node:test'
 import { createExecutionTimelineView, groupTimelineEvents } from '../src/execution-timeline-view.js'
 import { createResultDrawer } from '../src/result-drawers.js'
 
-const react = { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }), Fragment: 'fragment', useState: value => [value, () => {}], useEffect() {}, useRef: value => ({ current: value }) }
+const react = { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }), Fragment: 'fragment', useState: value => [value, () => {}], useMemo: fn => fn(), useEffect() {}, useRef: value => ({ current: value }) }
 const walk = node => Array.isArray(node) ? node.flatMap(walk) : node?.children ? [node, ...node.children.flatMap(walk)] : []
 const text = node => Array.isArray(node) ? node.map(text).join('') : node?.children ? text(node.children) : typeof node === 'string' || typeof node === 'number' ? String(node) : ''
 const timeline = { start_at_ms: 1000, end_at_ms: 6000, observed_at_ms: 6000, projected_at_ms: 6000, is_live: false, lanes: [
@@ -137,4 +137,16 @@ test('a subsequent recorded execution explains an interrupted segment without in
     assert.match(text(render({ ...marker, ...diff })), /结束未知/)
   }
   assert.match(text(render(marker, 'partial')), /结束未知/)
+})
+
+test('a short final interval never extends the scale or replaces its observed time', () => {
+  const task = {...timeline,lanes:[{session_id:'ended',segments:[
+    {execution_id:'short',action_id:'run',start_at_ms:6000,end_at_ms:6000,status:'finished'},
+  ],events:[]}]}
+  const nodes = walk(createExecutionTimelineView(react)({timeline:task}))
+  const bar = nodes.find(node=>node.props.className?.startsWith('pangea-timeline-segment'))
+  assert.equal(bar.props.style.left,'min(100%, 100% - max(4px, 0%))')
+  assert.equal(bar.props.style.width,'max(4px, 0%)')
+  assert.match(bar.props['aria-label'],/执行结束/)
+  assert.equal(nodes.some(node=>node.props.className==='pangea-timeline-now'),false)
 })

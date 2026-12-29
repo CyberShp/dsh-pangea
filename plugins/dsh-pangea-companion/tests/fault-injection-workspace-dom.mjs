@@ -319,11 +319,14 @@ try {
   assert.equal(modelCalls, callsBeforeRevalidate)
   await click('在系统浏览器打开构建流水线')
   assert.deepEqual(openedPipelines, ['https://ci.example.test/pipeline'])
-  assert.match(await injectionGit(remote, ['log', '-1', '--format=%B', 'refs/heads/personal']), /【问题单号\/AR\/STORY\/CR】：AR20261118000001/)
-  assert.match(await injectionGit(remote, ['show', 'refs/heads/personal:target.c']), /return -1;/)
-  assert.match(await injectionGit(remote, ['show', 'refs/heads/personal:other.c']), /return -10;/)
-  assert.equal(await injectionGit(source, ['rev-parse', 'HEAD']), developerHead)
-  assert.equal(await injectionGit(source, ['branch', '--list', 'main_*', 'personal_*', 'pangea-fi/*']), '')
+  // The panel continues to refresh after its first receipt becomes visible.
+  await act(async () => {
+    assert.match(await injectionGit(remote, ['log', '-1', '--format=%B', 'refs/heads/personal']), /【问题单号\/AR\/STORY\/CR】：AR20261118000001/)
+    assert.match(await injectionGit(remote, ['show', 'refs/heads/personal:target.c']), /return -1;/)
+    assert.match(await injectionGit(remote, ['show', 'refs/heads/personal:other.c']), /return -10;/)
+    assert.equal(await injectionGit(source, ['rev-parse', 'HEAD']), developerHead)
+    assert.equal(await injectionGit(source, ['branch', '--list', 'main_*', 'personal_*', 'pangea-fi/*']), '')
+  })
 
   // Re-enter 合成出包 from Home: default selection equals the 2 tasks from the latest pushed build
   await click('返回执行工作台')
@@ -355,13 +358,15 @@ try {
   assert.equal(container.textContent.includes('已保存'), false)
   await click('保存构建与验证记录')
   await until(() => container.textContent.includes('已保存'))
-  const task1 = (await service.list(dataRoot, run.run_id))[0]
-  const pushedBuilds = await service.listBuilds(dataRoot)
-  assert.equal(task1.status, 'ready')
-  assert.equal(task1.verification.at(-1).case_key, 'unit/C')
-  assert.equal(task1.verification.at(-1).result, 'passed')
-  assert.equal(task1.verification.at(-1).hits, 'A=2')
-  assert.equal(task1.verification.at(-1).build.build_id, pushedBuilds[0].id)
+  await act(async () => {
+    const task1 = (await service.list(dataRoot, run.run_id))[0]
+    const pushedBuilds = await service.listBuilds(dataRoot)
+    assert.equal(task1.status, 'ready')
+    assert.equal(task1.verification.at(-1).case_key, 'unit/C')
+    assert.equal(task1.verification.at(-1).result, 'passed')
+    assert.equal(task1.verification.at(-1).hits, 'A=2')
+    assert.equal(task1.verification.at(-1).build.build_id, pushedBuilds[0].id)
+  })
 
   // §7 #15: Upstream HEAD advance causes mismatch on Task 1 -> build reports failure -> jump directly to Task 1 detail
   await writeFile(path.join(source, 'target.c'), 'int operation(void) { return 42; }\n')

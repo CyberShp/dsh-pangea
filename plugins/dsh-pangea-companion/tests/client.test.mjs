@@ -2973,7 +2973,7 @@ test('task list distinguishes loading and request failure from a successful firs
     { name: 'request failure', workbench: undefined, workbenchError: 'fixture backend unavailable', expectedRole: 'alert', expectedMessage: '任务列表暂不可用，请重试同步。' },
   ]) {
     let index = 0
-    const states = { 1: scenario.workbench, 3: scenario.workbenchError }
+    const states = { 0: { runs: [{ run_id: 'waiting-on-catalog' }] }, 1: scenario.workbench, 3: scenario.workbenchError }
     const client = await loadClientExports({ ...fakeReact(), useState(initial) {
       const key = index++; if (key === panelSlot.scopePreview && initial === null) initial = scopePreviewFixture(states)
       if (!Object.hasOwn(states, key)) states[key] = initial
@@ -2986,6 +2986,8 @@ test('task list distinguishes loading and request failure from a successful firs
     assert.ok(nodes.some(n => n.props.role === scenario.expectedRole && n.children.includes(scenario.expectedMessage)), scenario.name)
     assert.ok(!nodes.some(n => n.children.includes('创建你的第一个分析任务')), `${scenario.name} must not claim this is a first-use empty result`)
     assert.ok(!nodes.some(n => n.props.className === 'b03-task-first-use-steps'), `${scenario.name} must not show the first-use steps`)
+    assert.ok(!nodes.some(n => n.children.includes('全部 0') || String(n.props.className).includes('b03-unlinked-runs')),
+      'an unfinished catalog cannot classify runs or claim the workspace is empty')
     if (scenario.name === 'loading') {
       assert.equal(nodes.find(n => n.type === 'button' && n.children.includes('新建分析')).props.disabled, true)
     }
@@ -3981,8 +3983,14 @@ test('stop progress requires durable confirmation before displaying completion',
   const client = await loadClientExports()
   const task = { task_id: 'task', run_id: 'run', attempt_id: 'attempt', stop_confirmed_at: null,
     stop_operation: { task_id: 'task', run_id: 'run', attempt_id: 'attempt', status: 'completed', steps: [] } }
-  assert.doesNotMatch(JSON.stringify(client.StopProgress({ task })), /已停止，已保存结果保留/)
-  assert.match(JSON.stringify(client.StopProgress({ task: { ...task, stop_confirmed_at: 1234 } })), /已停止，已保存结果保留/)
+  assert.doesNotMatch(JSON.stringify(client.StopProgress({ task })), /已停止，已保存的结果会保留/)
+  const blocked = client.StopProgress({ task, compact:true })
+  assert.equal(blocked.props['data-result'],'blocked')
+  assert.doesNotMatch(JSON.stringify(blocked),/停止记录/)
+  const inline = client.StopProgress({task:{...task,stop_confirmed_at:1234},compact:true})
+  assert.equal(inline.props['data-result'],'complete')
+  assert.match(JSON.stringify(inline),/停止记录/)
+  assert.match(JSON.stringify(client.StopProgress({ task: { ...task, stop_confirmed_at: 1234 } })), /已停止，已保存的结果会保留/)
 })
 
 test('case basis opens from the steps into a bottom drawer and retains literal evidence; empty observations are omitted', async () => {
@@ -4326,3 +4334,16 @@ test('case detail presents chronological 4-beat execution flow and collapses whi
   assert.equal(openFold.props.open, true, 'whitebox_support cases auto-expand whitebox fold')
 })
 
+
+test('task header drops Stop as soon as the same Run is complete, before the next task poll', async () => {
+  const {taskCanStop} = await loadClientExports()
+  const task = {task_id:'one',run_id:'r',data_root:'/one',attempt_id:'a',status:'running',execution_status:'running'}
+  const run = {run_id:'r',data_root:'/one',terminal:true,lifecycle_status:'complete'}
+  assert.equal(taskCanStop(task,run),false)
+  assert.equal(taskCanStop(task,{...run,terminal:false,lifecycle_status:'running'}),true)
+  assert.equal(taskCanStop(task,{...run,run_id:'other'}),true)
+  assert.equal(taskCanStop(task,{...run,data_root:'/two'}),true)
+  assert.equal(taskCanStop(task,{...run,external_execution:{attempt_id:'b'}}),true)
+  assert.equal(taskCanStop({...task,status:'stopping',execution_status:'stopping'},run),true)
+  assert.equal(taskCanStop(task),true)
+})

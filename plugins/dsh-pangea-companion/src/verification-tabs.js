@@ -251,15 +251,9 @@ export function VerificationTabs(props) {
 }
 
 const tabStyle = `
-  .ed-shell .ed-main .vr-bar { display:flex; align-items:center; justify-content:space-between; gap:6px 16px; margin-top:27px; border-bottom:1px solid var(--vd-line); flex-wrap:wrap }
-  .ed-shell .ed-main .vr-tabs { display:flex; align-items:center; gap:clamp(18px,3.6cqw,42px) }
-  .ed-shell .ed-main .vr-tabs button { color:var(--vd-muted); font-size:15px; position:relative; height:48px; padding-inline:2px; border-radius:0; font-weight:520 }
-  .ed-shell .ed-main .vr-tabs button[aria-selected=true] { color:var(--ed-accent); font-weight:650 }
-  .ed-shell .ed-main .vr-tabs button:hover { background:transparent; color:var(--ed-accent) }
-  .ed-shell .ed-main .vr-tabs button:after { content:""; position:absolute; bottom:-1px; inset-inline:0; height:3px; background:var(--ed-accent); border-radius:4px 4px 0 0; transform:scaleX(0) }
-  .ed-shell .ed-main .vr-tabs button[aria-selected=true]:after { transform:scaleX(1) }
-  .ed-shell .ed-main .vr-tabs button[data-issue=true] { padding-right:10px }
-  .ed-shell .ed-main .vr-tabs button[data-issue=true]:before { content:""; position:absolute; top:10px; right:0; width:6px; height:6px; background:var(--ed-bad); border-radius:50% }
+  .ed-shell .ed-main .vr-bar { display:flex; align-items:center; justify-content:space-between; gap:6px 16px; margin-top:14px; flex-wrap:wrap }
+  .ed-shell .ed-main .vr-tabs button[data-issue=true] { padding-right:18px }
+  .ed-shell .ed-main .vr-tabs button[data-issue=true]::after { content:""; position:absolute; top:9px; right:6px; width:6px; height:6px; border-radius:50%; background:var(--ed-bad) }
   .ed-shell .ed-main .vr-bar .ed-manage { font-size:13px; color:var(--vd-muted); padding:6px 10px }
   .ed-shell .ed-main .vr-content .ed-subhead { margin-block:20px 12px }
   .ed-shell .ed-main .vr-content :is(.ed-subhead h3,.vr-tools h3) { font-size:15px; font-weight:600 }
@@ -269,7 +263,7 @@ const tabStyle = `
     font-size:14px; background:white; border:1px solid var(--vd-line); border-radius:16px
   }
   .ed-shell .ed-main :is(.vr-tools,.vr-pages,.vr-transport) { display:flex; align-items:center; gap:8px 13px; font-size:13px; flex-wrap:wrap; color:var(--vd-muted) }
-  .ed-shell .ed-main .vr-tools { margin-block:19px 14px; min-height:34px }
+  .ed-shell .ed-main .vr-tools { margin-block:14px 12px; min-height:34px }
   .ed-shell .ed-main .vr-tools h3 { color:var(--vd-ink) }
   .ed-shell .ed-main :is(.vr-tools,.vr-pages,.vr-transport) button { padding:6px 10px; font-size:13px; min-height:33px }
   .ed-shell .ed-main .vr-tools .vr-link { margin-left:auto; color:var(--ed-accent); background:var(--ed-pick); font-weight:550 }
@@ -280,24 +274,19 @@ const tabStyle = `
   .ed-shell .ed-main .vr-search:focus-within { border-color:var(--ed-accent) }
   .ed-shell .ed-main .vr-search input { border:0; background:transparent; outline:none; font:inherit; min-width:0; width:100%; color:var(--vd-ink); padding:0; box-shadow:none; height:auto }
   .ed-shell .ed-main .vr-transport { margin-top:14px; border-radius:11px; background:white; border:1px solid var(--vd-line); padding:10px; gap:6px 9px; font-variant-numeric:tabular-nums }
-  .ed-shell .ed-main .vr-transport .vr-play { background:var(--vd-ink); color:white; padding-inline:18px }
+  .ed-shell .ed-main .vr-transport .vr-play { background:var(--ed-accent); color:white; padding-inline:18px }
   .ed-shell .ed-main .vr-transport input { flex:1; accent-color:var(--ed-accent); padding:0; border:none; height:24px; min-width:90px; width:auto; cursor:pointer; margin:0 7px }
   .ed-shell .ed-main .vr-transport .vr-alert { color:var(--ed-bad) }
   .ed-shell .ed-main .vr-archive .ed-output { min-height:244px }
   .ed-shell .ed-main .vr-replay .ed-output { min-height:246px }
   @media (prefers-reduced-motion:no-preference) {
-    .ed-shell .ed-main .vr-tabs button:after { transition:transform .22s cubic-bezier(.2,.76,.3,1) }
     .ed-shell .ed-main .vr-content > :is(.vr-replay,.vr-archive,.ed-inspect) { animation:ed-event .18s ease-out }
   }
   @container ed (max-width:720px) {
     .ed-shell .ed-main .vr-transport input { order:-1; flex:1 0 95% }
-    .ed-shell .ed-main .vr-tabs button { font-size:14px }
-    .ed-shell .ed-main .vr-bar { margin-top:15px }
     .ed-shell .ed-main .vr-search { width:min(200px,46cqw) }
   }
   @container ed (max-width:484px) {
-    .ed-shell .ed-main .vr-tabs { flex:1 0 100%; justify-content:space-between; gap:4px; flex-wrap:wrap }
-    .ed-shell .ed-main .vr-tabs button { font-size:13px; padding:0 }
     .ed-shell .ed-main .vr-bar .ed-manage { margin-left:auto }
     .ed-shell .ed-main .vr-tools { gap:8px }
   }

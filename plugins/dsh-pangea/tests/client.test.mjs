@@ -814,7 +814,10 @@ test('assistant process retains full output and timestamped Run events', async (
   const tree = exported.AssistantProcess({ context: {
     taskId: 'cpu', runId: 'run-42', activeConversationKind: 'analysis', onNavigateTo: (...args) => navigation.push(args), process: {
       status: 'running', output,
-      events: [{ at: '2026-09-26T10:00:00.000Z', stage: 'ANALYZING', label: '正在检查访问控制', flowId: 'flow-1' }],
+      events: [
+        { at:'invalid', stage:'acp_job_settled', title:'任务收尾', label:'Diagnostic with IDs', tone:'ok', duration:'120 ms', note:'完成' },
+        { at:'2026-09-26T10:00:00.000Z', stage:'ANALYZING', label:'正在检查访问控制', flowId:'flow-1' },
+      ],
     },
   } })
   const walk = node => typeof node === 'object' && node !== null ? [node, ...node.children.flatMap(walk)] : []
@@ -826,6 +829,11 @@ test('assistant process retains full output and timestamped Run events', async (
   assert.equal(runNode.children[0], 'RUN 42')
   assert.equal(eventTime.props.dateTime, '2026-09-26T10:00:00.000Z')
   assert.ok(nodes.some(node => node.children.includes('正在检查访问控制')))
+  const detail = nodes.find(node => node.props?.['data-pangea-event-data'])
+  assert.ok(!detail.props.open)
+  assert.ok(walk(detail.children[0]).some(node => node.children.includes('任务收尾')))
+  assert.ok(walk(detail.children[1]).some(node => node.children.includes('Diagnostic with IDs')))
+  assert.equal(nodes.filter(node => node.type === 'time').length, 1)
   nodes.find(node => node.props?.['data-pangea-assistant-process-flow']).props.onClick()
   assert.deepEqual(navigation, [['flow', 'flow-1']])
 })
@@ -879,9 +887,16 @@ test('assistant page header retains back action and respects riskApplicable', as
   const react = { createElement(type, props, ...children) { return { type, props: props ?? {}, children: children.flat(Infinity).filter(Boolean) } } }
   const { exported } = await loadClient(react)
   const walk = node => typeof node === 'object' && node !== null ? [node, ...node.children.flatMap(walk)] : []
-  const noRisk = exported.AssistantPageHeader({ context: { taskTitle: '覆盖率补测', activeConversationKind: 'analysis', riskApplicable: false }, onClose() {} })
-  const labels = walk(noRisk).filter(node => node.type === 'button').map(node => node.children.join(''))
-  assert.ok(labels.includes('← 返回任务'))
+  let closed = 0
+  const noRisk = exported.AssistantPageHeader({ context: { taskTitle: '覆盖率补测', activeConversationKind: 'analysis', riskApplicable: false }, onClose() { closed++ } })
+  const buttons = walk(noRisk).filter(node => node.type === 'button')
+  const labels = buttons.map(node => node.children.filter(value => typeof value === 'string').join(''))
+  const back = buttons.find(node => node.props['data-pangea-assistant-back'])
+  assert.ok(labels.includes('返回任务'))
+  assert.equal(back.children[0].type, 'svg')
+  assert.equal(back.children[0].props['aria-hidden'], true)
+  back.props.onClick()
+  assert.equal(closed, 1)
   assert.equal(labels.some(label => label.includes('风险')), false)
 })
 

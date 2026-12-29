@@ -9,7 +9,8 @@ import { AgentSessionStore } from '../src/agent-sessions.js'
 async function client(reactOverrides = {}, globals = {}) {
   let exported
   const React = { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }), Fragment: 'fragment',
-    useRef: value => ({ current: value }), useEffect() {}, useState: value => [value, () => {}], ...reactOverrides }
+    useRef: value => ({ current: value }), useMemo: read => read(), useEffect() {},
+    useLayoutEffect: (...args) => React.useEffect(...args), useState: value => [value, () => {}], ...reactOverrides }
   vm.runInNewContext(await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'), {
     URLSearchParams, AbortController, setTimeout, clearTimeout, fetch() { throw new Error('unexpected fetch') }, ...globals,
     window: { __ModuleLoader__: { load: spec => { exported = spec.factory(() => React) } } },
@@ -504,4 +505,26 @@ test('a cold restart labels only a superseded unfinished tool, preserving its re
   ]) assert.deepEqual(badges([old,...variant]),['in_progress'])
   assert.deepEqual(badges([call(1,'old','pending',{replay:true}),bound,start]),['pending'])
   assert.deepEqual(badges([call(1,'old','pending'),bound,start]),['interrupted'])
+})
+
+test('named session and transcript retain the original action, execution and worker data', async () => {
+  const item = {...session('s1'), action_ids:['step-1'], stage:'unit_analysis'}
+  const events = [
+    {seq:1,type:'host_event',stage:'source_first_action_settled',message:'已接收响应'},
+    {seq:2,type:'worker_quiesced',process_tree_stopped:true},
+  ]
+  const snapshot = {scope:['/local','/data','run-a'].join('\u0000'),items:[item],events,session:item,selectedId:'s1'}
+  const { AgentSessionsDialog, AgentSessionTranscript } = await client({useState: initial=>[initial===null ? snapshot : initial,()=>{}]})
+  const action={action_id:'step-1',task_id:'task-1'}
+  const dialog=AgentSessionsDialog({
+    cwd:'/local',dataRoot:'/data',runId:'run-a',onClose(){},initialExecutionId:'v1',
+    workflow:{actions:[action]},execution:{actions:[{...action,unit_id:'u1'}]},
+    unitTitles:{u1:'建立连接'},timeline:{lanes:[{session_id:'s1'}]},
+  })
+  const option=nodes(dialog).find(n=>n.props.className==='agent-session-option')
+  assert.match(text(option),/01建立连接单元分析/)
+  assert.match(option.props.title,/step-1/)
+  assert.match(text(dialog),/执行编号v1/)
+  const transcript=text(AgentSessionTranscript({events}))
+  for (const term of ['执行器收尾记录','process_tree_stopped','核对单元结果','source_first_action_settled','已接收响应']) assert.ok(transcript.includes(term),term)
 })

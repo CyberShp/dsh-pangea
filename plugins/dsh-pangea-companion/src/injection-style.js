@@ -2,16 +2,13 @@ export const injectionStyle = `
 .ed-shell .iw-main .ed-inner { padding:clamp(12px,2vh,22px) var(--ed-wide-inset,clamp(18px,3cqw,42px)) 24px }
 .ed-shell .iw-main .ed-heading { margin:0 0 10px }
 .ed-shell .iw-main .ed-heading h2 { font-size:19px; letter-spacing:0 }
-.ed-shell .iw-main .ed-tasks { --ed-h:84px; border-radius:12px; box-shadow:0 4px 12px -8px #213f3624 }
+.ed-shell .iw-main .ed-tasks { --ed-h:clamp(75px,9vh,84px) }
 .ed-shell .iw-main .ed-ident b { font-size:17px }
 .ed-shell .iw-main .ed-now b { font-weight:600 }
 .ed-shell .iw-main .iw-desk { margin-top:12px; min-width:0 }
-.ed-shell .iw-main .iw-nav,.ed-shell .iw-main [role=tablist] { display:flex; gap:clamp(14px,3cqw,32px); align-items:center; min-width:0 }
-.ed-shell .iw-main .iw-nav { justify-content:space-between; flex-wrap:wrap; gap:6px; border-bottom:1px solid var(--vd-line); margin-bottom:20px }
-.ed-shell .iw-main .iw-nav button { padding:9px 0; color:var(--vd-muted); border-radius:0; min-height:42px; position:relative; white-space:nowrap }
-.ed-shell .iw-main .iw-nav button:hover { background:none; color:var(--ed-accent) }
-.ed-shell .iw-main .iw-nav button[aria-selected=true] { font-weight:620; color:var(--ed-accent) }
-.ed-shell .iw-main .iw-nav button[aria-selected=true]:after { content:""; position:absolute; inset:auto 0 -1px; height:2.5px; background:var(--ed-accent); border-radius:4px }
+.ed-shell .iw-main .iw-nav { display:flex; align-items:center; min-width:0; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:14px }
+.ed-shell .iw-main .iw-nav button:not([role=tab]) { padding:8px; color:var(--vd-muted); min-height:36px; white-space:nowrap }
+.ed-shell .iw-main .iw-nav button:not([role=tab]):hover { color:var(--ed-accent); background:#e2eeff }
 .ed-shell .iw-main .iw-nav button.ed-manage { font-size:13px }
 .ed-shell .iw-main .iw-nav button.iw-origin { margin-left:auto; font-size:13px; color:#815019; gap:5px }
 .ed-shell .iw-main .iw-nav .iw-origin[data-verified=true] { color:var(--ed-accent) }
@@ -22,9 +19,9 @@ export const injectionStyle = `
 .ed-shell .iw-main .iw-desk button:not(.ed-stage):disabled { opacity:.52 }
 .ed-shell .iw-main .ed-stage { height:46px }
 .ed-shell .iw-main .ed-stage[data-state=running] { color:var(--ed-accent) }
-.ed-shell .iw-main .ed-output { background:#152238; box-shadow:none; min-height:226px }
-.ed-shell .iw-main .ed-output[data-state=failed] .ed-result { color:#ffafa0 }
-.ed-shell .iw-main .iw-panel,.ed-shell .iw-main .iw-focus { background:white; border-radius:14px; border:1px solid var(--vd-line); padding:18px 20px; overflow-wrap:anywhere; box-shadow:0 4px 14px -10px #092c2522 }
+.ed-shell .iw-main .ed-output { background:linear-gradient(132deg,#f3f8ff,white 65%); box-shadow:none; min-height:226px }
+.ed-shell .iw-main .ed-output[data-state=failed] .ed-result { color:var(--ed-bad) }
+.ed-shell .iw-main .iw-panel,.ed-shell .iw-main .iw-focus { background:white; border-radius:14px; border:1px solid var(--vd-line); padding:18px 20px; overflow-wrap:anywhere; box-shadow:0 4px 14px -10px #1b477124 }
 .ed-shell .iw-main .iw-focus { padding:10px }
 .ed-shell .iw-main .iw-focus .ed-output { border-radius:9px }
 .ed-shell .iw-main .iw-focus .iw-bottom { padding:0 2px; margin-top:10px }
@@ -62,9 +59,9 @@ export const injectionStyle = `
 .ed-shell .iw-main .iw-receipt h3 { color:var(--ed-accent); font-size:14px }
 .ed-shell .iw-main .iw-keep { margin-block:14px; color:var(--vd-muted); font-size:13px }
 .ed-shell .iw-main .iw-keep span { color:var(--ed-accent); background:#e3f4eb; border-radius:6px; padding:3px 7px }
-.ed-shell .iw-main .iw-chain { margin:12px 0; background:#1e304e; color:#daeee7; padding:14px 17px; border-radius:9px; font-size:13px }
-.ed-shell .iw-main .iw-chain del { color:#ffaf98; text-decoration-thickness:1px }
-.ed-shell .iw-main .iw-chain svg { color:#91b7f0; flex:1; min-width:24px; max-width:65px }
+.ed-shell .iw-main .iw-chain { margin:12px 0; background:#eef6ff; color:#1d4676; padding:14px 17px; border-radius:9px; font-size:13px }
+.ed-shell .iw-main .iw-chain del { color:#b13c26; text-decoration-thickness:1px }
+.ed-shell .iw-main .iw-chain svg { color:#5089ce; flex:1; min-width:24px; max-width:65px }
 .ed-shell .iw-main .iw-desk .iw-caution { color:#9c3c2d; overflow-wrap:anywhere }
 .ed-shell .iw-main .iw-desk .iw-notice { padding:6px 10px; color:#7d4813; background:#fff1dc; margin-bottom:12px; font-size:13px }
 .ed-shell .iw-main .iw-desk select { border-radius:7px; padding:7px; color:inherit; background:white; border:1px solid var(--vd-line); margin:0 0 10px; max-width:100% }
@@ -132,9 +129,7 @@ export const injectionStyle = `
 .ed-shell .iw-main .iw-ci summary { cursor:pointer }
 .ed-shell .iw-main .iw-ci details>.iw-ci-receipt { margin-top:8px }
 @media (prefers-reduced-motion:no-preference) {
-  .iw-main .iw-nav [aria-selected=true]:after { animation:iw-select .18s ease-out; transform-origin:left }
   .iw-main [role=tabpanel]>.ed-grid,.iw-main .iw-chain,.iw-main .iw-receipt h3 { animation:ed-event .18s ease-out }
-  @keyframes iw-select { from { transform:scaleX(.25) } }
 }
 @container ed (max-width:610px) {
   .ed-shell .iw-main .ed-tasks { --ed-h:112px }
@@ -155,8 +150,6 @@ export const injectionStyle = `
   .ed-shell .iw-main .iw-menu,.ed-shell .iw-main .ed-stages { display:flex; overflow:auto; max-height:none; padding-bottom:3px }
   .ed-shell .iw-main .iw-menu button,.ed-shell .iw-main button.ed-stage { flex:none; width:auto; font-size:13px; padding:8px; white-space:nowrap; height:36px }
   .ed-shell .iw-main .ed-stage:after,.ed-shell .iw-main .ed-stage small { display:none }
-  .ed-shell .iw-main .iw-nav [role=tablist] { gap:13px; overflow-x:auto }
-  .ed-shell .iw-main .iw-nav button { font-size:13px }
   .ed-shell .iw-main .iw-track-head button { padding:5px }
   .ed-shell .iw-main .iw-panel { padding:14px }
 }

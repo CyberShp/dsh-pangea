@@ -63,7 +63,7 @@ test('uses the shared compact desktop typography and spacing', async () => {
   assert.match(source, /button: \{[\s\S]*fontSize: 14/)
   assert.match(source, /meta: \{[\s\S]*fontSize: 14/)
   assert.match(source, /padding: 'clamp\(20px,3\.3vh,34px\) var\(--asset-gutter\) 0'/)
-  assert.match(source, /\.pangea-asset-header-subtitle\{color:#70767d!important;font-size:12px!important;line-height:1\.8!important;margin-top:9px!important\}/)
+  assert.match(source, /\.pangea-asset-header-subtitle\{color:#4f6682!important;font-size:12px!important;line-height:1\.8!important;margin-top:9px!important\}/)
   assert.match(source, /\.pangea-asset-header \.pangea-asset-tabs button\[aria-current=page\]\{[^}]*background:#fff;[^}]*box-shadow:/)
   assert.match(source, /\.pangea-asset-header \.pangea-asset-tabs button\{[^}]*border-radius:8px;padding:5px 16px;min-height:32px;font-size:14px/)
   assert.match(source, /\.pangea-asset-root button\.pangea-asset-metric\[aria-pressed=true\]\{background:#e7f2ff;color:#0068d6\}/)
@@ -604,3 +604,22 @@ test('test_case_example merge blocks binary files, supports unchecking to batch 
 })
 
 
+
+test('a slow archive read keeps its search box but never borrows the library count or flashes an empty result', async () => {
+  const pending = deferred()
+  const asset = { asset_id:'A', title:'文档', status:'available', asset_type:'design' }
+  const app = await assetHarness({
+    assets:[asset], onList:url=>url.searchParams.get('status')==='archived' ? pending.promise : undefined,
+  })
+  try {
+    app.click('已删除 / 已归档')
+    await app.settle()
+    assert.ok(app.find(node=>node.props['aria-label']==='搜索已归档资产'))
+    assert.match(app.text(), /正在读取归档资料/)
+    assert.doesNotMatch(app.text(), /个已归档|没有已归档资产/)
+    pending.resolve({...app.state(),assets:[],pagination:{page:1,total:0,total_pages:1,page_size:20}})
+    await app.settle()
+    assert.match(app.text(), /0 个已归档/)
+    assert.match(app.text(), /没有已归档资产/)
+  } finally { app.cleanup() }
+})

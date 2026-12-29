@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
     const ResultDrawer = __resultDrawers.createResultDrawer(React)
     const useDialogLifecycle = __resultDrawers.createDialogLifecycle(React)
     const ReportReader = __reportReader.createReportReader(React)
-    const ExecutionTimelineView = __executionTimelineView.createExecutionTimelineView(React)
+    const ExecutionTimelineView = __executionTimelineView.createExecutionTimelineView(React, runIcon)
     const { buildRunInsights } = __runInsights
     const { buildOverviewFindings, summaryText } = __overviewFindings
     const { taskDisplayName, taskRequestText } = __taskPresentation
@@ -52,6 +52,25 @@ window.__ModuleLoader__.load({
     }
     // Lucide 1.8.0, ISC; shared visual vocabulary with the approved shell.
     const runIcons = {"Sparkles":[["path",{"d":"M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"}],["path",{"d":"M20 2v4"}],["path",{"d":"M22 4h-4"}],["circle",{"cx":"4","cy":"20","r":"2"}]],"ArrowLeft":[["path",{"d":"m12 19-7-7 7-7"}],["path",{"d":"M19 12H5"}]],"Square":[["rect",{"width":"18","height":"18","x":"3","y":"3","rx":"2"}]],"FileText":[["path",{"d":"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"}],["path",{"d":"M14 2v5a1 1 0 0 0 1 1h5"}],["path",{"d":"M10 9H8"}],["path",{"d":"M16 13H8"}],["path",{"d":"M16 17H8"}]],"ListFilter":[["path",{"d":"M2 5h20"}],["path",{"d":"M6 12h12"}],["path",{"d":"M9 19h6"}]],"LockKeyhole":[["circle",{"cx":"12","cy":"16","r":"1"}],["rect",{"x":"3","y":"10","width":"18","height":"12","rx":"2"}],["path",{"d":"M7 10V7a5 5 0 0 1 10 0v3"}]],"ChevronRight":[["path",{"d":"m9 18 6-6-6-6"}]],"X":[["path",{"d":"M18 6 6 18"}],["path",{"d":"m6 6 12 12"}]],"ArrowUpRight":[["path",{"d":"M7 7h10v10"}],["path",{"d":"M7 17 17 7"}]],"RefreshCw":[["path",{"d":"M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"}],["path",{"d":"M21 3v5h-5"}],["path",{"d":"M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"}],["path",{"d":"M8 16H3v5"}]],"CircleAlert":[["circle",{"cx":"12","cy":"12","r":"10"}],["line",{"x1":"12","x2":"12","y1":"8","y2":"12"}],["line",{"x1":"12","x2":"12.01","y1":"16","y2":"16"}]],"Info":[["circle",{"cx":"12","cy":"12","r":"10"}],["path",{"d":"M12 16v-4"}],["path",{"d":"M12 8h.01"}]],"Play":[["path",{"d":"M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"}]],"ScanSearch":[["path",{"d":"M3 7V5a2 2 0 0 1 2-2h2"}],["path",{"d":"M17 3h2a2 2 0 0 1 2 2v2"}],["path",{"d":"M21 17v2a2 2 0 0 1-2 2h-2"}],["path",{"d":"M7 21H5a2 2 0 0 1-2-2v-2"}],["circle",{"cx":"12","cy":"12","r":"3"}],["path",{"d":"m16 16-1.9-1.9"}]],"ShieldAlert":[["path",{"d":"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"}],["path",{"d":"M12 8v4"}],["path",{"d":"M12 16h.01"}]],"GitBranch":[["path",{"d":"M15 6a9 9 0 0 0-9 9V3"}],["circle",{"cx":"18","cy":"6","r":"3"}],["circle",{"cx":"6","cy":"18","r":"3"}]],"ChartNoAxesCombined":[["path",{"d":"M12 16v5"}],["path",{"d":"M16 14v7"}],["path",{"d":"M20 10v11"}],["path",{"d":"m22 3-8.646 8.646a.5.5 0 0 1-.708 0L9.354 8.354a.5.5 0 0 0-.707 0L2 15"}],["path",{"d":"M4 18v3"}],["path",{"d":"M8 14v7"}]],"ArrowRight":[["path",{"d":"M5 12h14"}],["path",{"d":"m12 5 7 7-7 7"}]],"ShieldCheck":[["path",{"d":"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"}],["path",{"d":"m9 12 2 2 4-4"}]],"Plus":[["path",{"d":"M5 12h14"}],["path",{"d":"M12 5v14"}]],"CircleCheck":[["circle",{"cx":"12","cy":"12","r":"10"}],["path",{"d":"m9 12 2 2 4-4"}]],"Library":[["path",{"d":"m16 6 4 14"}],["path",{"d":"M12 6v14"}],["path",{"d":"M8 8v12"}],["path",{"d":"M4 4v16"}]],"Search":[["path",{"d":"m21 21-4.34-4.34"}],["circle",{"cx":"11","cy":"11","r":"8"}]],"FolderOpen":[["path",{"d":"m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"}]],"Cpu":[["path",{"d":"M12 20v2"}],["path",{"d":"M12 2v2"}],["path",{"d":"M17 20v2"}],["path",{"d":"M17 2v2"}],["path",{"d":"M2 12h2"}],["path",{"d":"M2 17h2"}],["path",{"d":"M2 7h2"}],["path",{"d":"M20 12h2"}],["path",{"d":"M20 17h2"}],["path",{"d":"M20 7h2"}],["path",{"d":"M7 20v2"}],["path",{"d":"M7 2v2"}],["rect",{"x":"4","y":"4","width":"16","height":"16","rx":"2"}],["rect",{"x":"8","y":"8","width":"8","height":"8","rx":"1"}]],"SquareTerminal":[["path",{"d":"m7 11 2-2-2-2"}],["path",{"d":"M11 13h4"}],["rect",{"width":"18","height":"18","x":"3","y":"3","rx":"2","ry":"2"}]],"Copy":[["rect",{"width":"14","height":"14","x":"8","y":"8","rx":"2","ry":"2"}],["path",{"d":"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"}]],"FolderGit2":[["path",{"d":"M18 19a5 5 0 0 1-5-5v8"}],["path",{"d":"M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"}],["circle",{"cx":"13","cy":"12","r":"2"}],["circle",{"cx":"20","cy":"19","r":"2"}]],"FolderPlus":[["path",{"d":"M12 10v6"}],["path",{"d":"M9 13h6"}],["path",{"d":"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"}]],"Terminal":[["path",{"d":"M12 19h8"}],["path",{"d":"m4 17 6-6-6-6"}]],"FileUp":[["path",{"d":"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"}],["path",{"d":"M14 2v5a1 1 0 0 0 1 1h5"}],["path",{"d":"M12 12v6"}],["path",{"d":"m15 15-3-3-3 3"}]],"Check":[["path",{"d":"M20 6 9 17l-5-5"}]],"Files":[["path",{"d":"M15 2h-4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8"}],["path",{"d":"M16.706 2.706A2.4 2.4 0 0 0 15 2v5a1 1 0 0 0 1 1h5a2.4 2.4 0 0 0-.706-1.706z"}],["path",{"d":"M5 7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732-1"}]],"Settings":[["path",{"d":"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"}],["circle",{"cx":"12","cy":"12","r":"3"}]],"LoaderCircle":[["path",{"d":"M21 12a9 9 0 1 1-6.219-8.56"}]]}
+    runIcons.Database = [
+      ['ellipse', { cx:12, cy:5, rx:8, ry:3.2 }],
+      ['path', { d:'M4 5v14c0 4.3 16 4.3 16 0V5' }],
+      ['path', { d:'M4 12c0 4.3 16 4.3 16 0' }],
+    ]
+    runIcons.Exchange = [
+      ['path', { d:'M3 8h17l-4-4' }],
+      ['path', { d:'M21 16H4l4 4' }],
+    ]
+    runIcons.Network = [
+      ['path', { d:'M12 9v4M5 16v-3h14v3' }],
+      ['rect', { x:8, y:2, width:8, height:7, rx:2 }],
+      ['rect', { x:2, y:16, width:6, height:6, rx:1.5 }],
+      ['rect', { x:16, y:16, width:6, height:6, rx:1.5 }],
+    ]
+    runIcons.Messages = [
+      ['path', { d:'M7 4h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-6l-6 3v-3.5A4 4 0 0 1 3 14V8a4 4 0 0 1 4-4Z' }],
+      ['path', { d:'M8 11h.1m3.9 0h.1m3.9 0h.1', strokeWidth:2.4 }],
+    ]
     runIcons.Workflow = [
       ['rect', { x:3, y:3, width:7, height:7, rx:2 }],
       ['rect', { x:14, y:14, width:7, height:7, rx:2 }],
@@ -70,8 +89,9 @@ window.__ModuleLoader__.load({
       ['path', { d: 'M7 12h10' }],
     ]
     function runIcon(name) {
-      return h('svg', { className: 'lucide', width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, (runIcons[name] ?? runIcons.CircleAlert).map(([tag, props], key) => h(tag, { ...props, key })))
+      return h('svg', { className: 'lucide', 'data-pangea-icon': name, width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, (runIcons[name] ?? runIcons.CircleAlert).map(([tag, props], key) => h(tag, { ...props, key })))
     }
+    const homeView = __workbenchView.createWorkbenchViews(React, runIcon)
     function workflowEvents(current, launchEvents = []) {
       const stages = { unit_planning: 'planning', source_first_plan: 'planning', unit_analysis: 'analyzing', independent_review: 'reviewing', comparison_review: 'reviewing', targeted_closure: 'closing' }
       const actions = current?.workflow?.actions ?? []
@@ -208,7 +228,7 @@ window.__ModuleLoader__.load({
       const ready = allowed && !busy && (input.mode === 'changed-files' ? input.changed_paths.length > 0 : Boolean(input.instruction))
       const button = (label, onClick, primary = false, disabled = false) => h('button', { type: 'button', onClick, disabled,
         style: { ...styles.button, ...(primary ? styles.primaryButton : {}), width: 'auto', cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? .55 : 1 } }, label)
-      const fieldStyle = { ...styles.textarea, background: '#fff', borderColor: '#dce0dd', color: '#25292e', fontFamily: 'inherit' }
+      const fieldStyle = { ...styles.textarea, background: '#fff', borderColor: '#dce0dd', color: '#1d3555', fontFamily: 'inherit' }
       const onKeyDown = event => {
         if (event.key === 'Escape' && state.pending !== 'create') { event.preventDefault(); event.stopPropagation(); onClose() }
         if (event.key !== 'Tab') return
@@ -221,7 +241,7 @@ window.__ModuleLoader__.load({
         h('section', { ref: dialog, className: 'pangea-derivation-dialog', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'pangea-derivation-title' },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 18, alignItems: 'start' } },
             h('div', null, h('h2', { id: 'pangea-derivation-title', style: { margin: 0, fontSize: 21 } }, '基于此结果继续分析'),
-              h('p', { style: { fontSize: 12, color: '#70767d', lineHeight: 1.8 } }, `来源：${state.title} · ${state.run_id}`)),
+              h('p', { style: { fontSize: 12, color: '#506685', lineHeight: 1.8 } }, `来源：${state.title} · ${state.run_id}`)),
             h('button', { type: 'button', 'aria-label': '关闭增量分析', disabled: state.pending === 'create', onClick: onClose, style: styles.button }, runIcon('X'))),
           state.related_repositories?.length ? h('p', { className: 'b05-subtle', style: { overflowWrap: 'anywhere' } },
             `沿用主仓 ${state.repository} 和关联源码仓 ${state.related_repositories.join('、')}。${RELATED_REPOSITORY_SCOPE}`) : null,
@@ -238,7 +258,7 @@ window.__ModuleLoader__.load({
           draft.mode === 'changed-files' ? h('label', { style: { display: 'block', fontSize: 14, margin: '16px 0' } }, '变更文件（相对主仓根目录，每行一个）',
             h('textarea', { 'aria-label': '变更文件', value: draft.changed_paths_text, disabled: busy, placeholder: 'src/tcp/tls.c\nsrc/tcp/session.c',
               style: { ...fieldStyle, fontFamily: 'Consolas, monospace', marginTop: 8 }, onChange: event => change({ changed_paths_text: event.target.value }) }),
-            h('small', { style: { display: 'block', color: '#70767d', marginTop: 7 } }, '可填写新增、修改或删除的文件；相关依赖由分析过程核对。')) : null,
+            h('small', { style: { display: 'block', color: '#506685', marginTop: 7 } }, '可填写新增、修改或删除的文件；相关依赖由分析过程核对。')) : null,
           state.pending === 'options' ? h('p', { role: 'status' }, '正在读取原分析的单元和结果…') : null,
           state.error ? h('div', { role: 'alert', style: { ...styles.healthError, padding: 12, borderRadius: 7, margin: '12px 0' } }, state.error,
             h('div', { style: { marginTop: 8 } }, button('重新读取', onRetry, false, busy))) : null,
@@ -246,7 +266,7 @@ window.__ModuleLoader__.load({
           options && !allowed ? h('p', { role: 'alert' }, options.blocked_reason ?? options.reason ?? options.message ?? '当前分析暂不能用于创建增量任务。') : null,
           allowed ? h('details', { open: Boolean(draft.selected_unit_ids.length || draft.selected_records.length), style: { margin: '18px 0', border: '1px solid #e5e7e4', borderRadius: 8, padding: 14 } },
             h('summary', { style: { cursor: 'pointer', fontSize: 14 } }, `限定参考结果（可选） · 已选 ${draft.selected_unit_ids.length} 个单元、${draft.selected_records.length} 条记录`),
-            h('p', { style: { color: '#70767d', fontSize: 12, lineHeight: 1.7 } }, '不勾选时，按本次要求定位原分析中的相关内容；勾选后优先围绕所选内容展开。'),
+            h('p', { style: { color: '#506685', fontSize: 12, lineHeight: 1.7 } }, '不勾选时，按本次要求定位原分析中的相关内容；勾选后优先围绕所选内容展开。'),
             (options.units ?? []).length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 12, margin: '14px 0' } }, options.units.map(unit => h('label', { key: unit.unit_id, style: { display: 'flex', gap: 6, fontSize: 12, alignItems: 'center' } },
               h('input', { type: 'checkbox', disabled: busy, checked: draft.selected_unit_ids.includes(unit.unit_id), 'aria-label': `选择单元 ${unit.title || unit.unit_id}`,
                 onChange: event => change({ selected_unit_ids: event.target.checked ? [...draft.selected_unit_ids, unit.unit_id] : draft.selected_unit_ids.filter(id => id !== unit.unit_id) }) }), unit.title || unit.unit_id))) : null,
@@ -255,9 +275,9 @@ window.__ModuleLoader__.load({
             h('div', { style: { maxHeight: 200, overflowY: 'auto' } }, records.slice(0, 60).map(record => h('label', { key: key(record), style: { display: 'flex', gap: 8, alignItems: 'start', padding: '8px 0', fontSize: 12, borderBottom: '1px solid #f0f2ef' } },
               h('input', { type: 'checkbox', disabled: busy, checked: selected.has(key(record)), 'aria-label': `选择记录 ${record.title || record.record_id}`,
                 onChange: event => change({ selected_records: event.target.checked ? [...draft.selected_records, { action_id: record.action_id, record_id: record.record_id }] : draft.selected_records.filter(item => key(item) !== key(record)) }) }),
-              h('span', null, record.title || record.record_id, h('small', { style: { display: 'block', marginTop: 4, color: '#70767d' } }, `${RECORD_LABELS[record.kind] || record.kind || '记录'} · ${record.unit_id || record.action_id} · ${record.record_id}`))))),
-            records.length > 60 ? h('p', { style: { fontSize: 12, color: '#70767d' } }, `当前展示前 60 条，共 ${records.length} 条；输入关键词定位其他记录。`) : null,
-            !records.length ? h('p', { style: { fontSize: 12, color: '#70767d' } }, '没有匹配的参考记录。') : null) : null,
+              h('span', null, record.title || record.record_id, h('small', { style: { display: 'block', marginTop: 4, color: '#506685' } }, `${RECORD_LABELS[record.kind] || record.kind || '记录'} · ${record.unit_id || record.action_id} · ${record.record_id}`))))),
+            records.length > 60 ? h('p', { style: { fontSize: 12, color: '#506685' } }, `当前展示前 60 条，共 ${records.length} 条；输入关键词定位其他记录。`) : null,
+            !records.length ? h('p', { style: { fontSize: 12, color: '#506685' } }, '没有匹配的参考记录。') : null) : null,
           h('div', { style: { display: 'flex', gap: 10, justifyContent: 'flex-end', borderTop: '1px solid #e5e7e4', paddingTop: 18 } },
             button('取消', onClose, false, state.pending === 'create'),
             button(state.pending === 'create' ? '正在创建…' : '创建并开始分析', () => onSubmit(input), true, !ready))))
@@ -305,7 +325,7 @@ window.__ModuleLoader__.load({
     function RunExecutionSummary({ current, task, stale = false, compact = false }) {
       const info = executionObservation(current, task, stale)
       if (!info) return null
-      const muted = { color: '#70767d', fontSize: 12, lineHeight: 1.7 }
+      const muted = { color: '#4f6786', fontSize: 12, lineHeight: 1.7 }
       const time = value => value == null ? '未记录' : new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
       const count = value => Number.isFinite(value) ? String(value) : '—'
       const units = !Number.isFinite(info.unitCounts.total) ? '规划单元总数尚未读取'
@@ -344,7 +364,14 @@ window.__ModuleLoader__.load({
               : h('ul', { style: { margin: '4px 0 0', paddingLeft: 18 } }, info.diagnostics.map((item, idx) => h('li', { key: idx }, typeof item === 'string' ? item : item.message ?? item.code ?? '读取诊断')))) : null))
     }
 
-    function taskCanStop(task) {
+    function taskCanStop(task, current) {
+      // The Run may reach its terminal state one poll before the task list.
+      // A stale or foreign result must not hide another attempt's stop action.
+      if (task?.run_id && current && taskMatchesRun(task, current)) {
+        const attempt = current.external_execution?.attempt_id ?? current.attempt_id
+        if ((!attempt || !task.attempt_id || attempt === task.attempt_id)
+          && deriveRunPresentation(task, current).statusKey === 'complete') return false
+      }
       return ['preparing', 'starting', 'running', 'stopping'].includes(task?.execution_status)
         || ['preparing', 'starting', 'running', 'stopping', 'needs_attention', 'failed'].includes(task?.status)
     }
@@ -355,22 +382,32 @@ window.__ModuleLoader__.load({
         && operation.attempt_id === (task.attempt_id ?? null) && operation.run_id === (task.run_id ?? null) ? operation : null
     }
 
-    function StopProgress({ task, onRefresh, onRetry }) {
+    function StopProgress({ task, onRefresh, onRetry, compact = false }) {
       const operation = currentStopOperation(task)
       if (!operation) return null
       const complete = operation.status === 'completed' && Number.isFinite(task.stop_confirmed_at)
       const blocked = !complete && ['blocked', 'interrupted', 'completed'].includes(operation.status)
       const labels = { run_fence: '关闭结果写入', job_cancel: '通知执行任务取消', workers: '停止 Agent 和工具', session: '停止宿主会话', verify: '核验退出证据', persist: '保存停止状态' }
       const states = { pending: '尚未开始', running: '处理中', waiting: '等待核验', blocked: '未确认', done: '已完成' }
-      return h('section', { className: 'pangea-stop-progress', 'aria-label': '停止进度', style: { border: '1px solid #d9dfdc', borderRadius: 10, padding: 16, margin: '16px 0', overflowWrap: 'anywhere' } },
-        h('strong', { role: 'status', 'aria-live': 'polite' }, complete ? '已停止，已保存结果保留' : blocked ? '停止尚未确认' : '已收到停止请求，正在处理'),
-        h('p', { style: { fontSize: 13, lineHeight: 1.7 } }, operation.message),
-        h('ol', { style: { paddingLeft: 22, fontSize: 13, lineHeight: 1.9 } }, (operation.steps ?? []).map(step => h('li', { key: step.id },
-          h('span', null, `${labels[step.id] ?? step.id} · ${states[step.status] ?? '状态未知'}`),
-          step.message && step.status !== 'pending' ? h('div', { style: { color: '#68746c', fontSize: 12 } }, step.message) : null))),
-        h('p', { style: { color: '#68746c', fontSize: 12 } }, '只有本次执行及工具退出并保存确认后，才显示已停止。关闭页面不会取消停止操作。'),
-        !complete && onRefresh ? h('button', { type: 'button', style: styles.button, onClick: onRefresh }, '检查停止状态') : null,
-        blocked && onRetry ? h('button', { type: 'button', style: { ...styles.button, marginLeft: 8 }, onClick: onRetry }, '重试停止') : null)
+      const phases = operation.steps ?? []
+      const list = h('ol', null, phases.map(step => h('li', { key: step.id, 'data-step':step.status },
+        h('span', null, `${labels[step.id] ?? step.id} · ${states[step.status] ?? '状态未知'}`),
+        step.message && step.status !== 'pending' ? h('div', null, step.message) : null)))
+      const title = h('strong', { role:'status', 'aria-live':'polite' },
+        runIcon(complete ? 'CircleCheck' : blocked ? 'CircleAlert' : 'LoaderCircle'),
+        complete ? '已停止，已保存的结果会保留' : blocked ? '停止尚未确认' : '已收到停止请求，正在处理')
+      const detail = operation.message ? h('p', null, operation.message) : null
+      if (compact && complete) return h('section',{className:'pangea-stop-progress','aria-label':'停止进度','data-inline':true,'data-result':'complete'},
+        h('details',null,h('summary',null,h('span',null,'停止记录',runIcon('ChevronRight'))),detail,list))
+      return h('section', { className:'pangea-stop-progress', 'aria-label':'停止进度',
+        'data-result':complete ? 'complete' : blocked ? 'blocked' : 'pending' },
+        complete ? h('details', null, h('summary', null, title, h('span', null, '停止记录', runIcon('ChevronRight'))), detail, list)
+          : h(React.Fragment, null,
+            title, detail, list,
+            h('p', null, '执行和工具进程全部退出并保存确认后，才会显示已停止。关闭页面不会取消停止操作。'),
+            h('div', { className:'pg-stop-actions' },
+              onRefresh ? h('button', { type:'button', style:styles.button, onClick:onRefresh }, '检查停止状态') : null,
+              blocked && onRetry ? h('button', { type:'button', style:styles.button, onClick:onRetry }, '重试停止') : null)))
     }
 
     function TaskLifecycleDialog({ state, onClose, onConfirm, onRefresh }) {
@@ -398,7 +435,7 @@ window.__ModuleLoader__.load({
           h('h2', { id: 'pangea-task-action-title' }, title),
           h('p', { style: { fontWeight: 600, overflowWrap: 'anywhere' } }, taskDisplayName(state.task, state.current)),
           h('p', null, deleting ? '仅从分析任务列表移除；Run、报告、会话和日志仍保留。' : '停止当前分析执行，保留已保存的结果、报告、会话和日志。'),
-          deleting && taskCanStop(state.task) ? h('p', null, '此任务尚未确认停止。会先停止执行，确认结束后才移除；停止失败时任务仍保留，可重试。') : null,
+          deleting && taskCanStop(state.task, state.current) ? h('p', null, '此任务尚未确认停止。会先停止执行，确认结束后才移除；停止失败时任务仍保留，可重试。') : null,
           h(StopProgress, { task: state.task, onRefresh }),
           state.error ? h('p', { role: 'alert', style: { color: '#a14035' } }, state.error) : null,
           h('div', { className: 'pangea-task-action-footer' },
@@ -608,13 +645,27 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const sessionStages = {
+      source_first_plan: '单元规划', unit_planning: '单元规划', unit_analysis: '单元分析',
+      independent_review: '独立复核', comparison_review: '对照复核', targeted_closure: '定向修正',
+    }
     function agentSessionRole(session) {
+      if (Object.hasOwn(sessionStages,session?.stage)) return sessionStages[session.stage]
       const role = session?.role ?? session?.stage ?? ''
-      if (/plan/i.test(role)) return 'Planning · 规划'
-      if (/review|comparison/i.test(role)) return 'Review · 复核'
-      if (/clos|repair/i.test(role)) return 'Work · 修正'
-      if (/work|analy|worker/i.test(role)) return 'Work · 分析'
+      if (/plan/i.test(role)) return '任务规划'
+      if (/review|comparison/i.test(role)) return '复核'
+      if (/clos|repair/i.test(role)) return '修正'
+      if (/work|analy|worker/i.test(role)) return '源码分析'
       return role || '阶段未记录'
+    }
+
+    const sessionEventTitles = { worker_quiesced:'执行器收尾记录', prompt: '发送给 Agent 的指令', session_bound: '原会话已绑定', turn_end: '回合结束', error: '执行错误', recording_error: '会话记录异常', process_exit: '进程退出', permission: '权限请求与结果', acp_tool_transport: 'ACP 工具入站记录' }
+    function sessionEventTitle(row) {
+      if (row.type==='host_event' || row.type==='host') {
+        const { title, note, duration } = __processEvent.processEvent(row)
+        return [title==='运行事件'?'宿主状态记录':title, note, duration].filter(Boolean).join(' · ')
+      }
+      return Object.hasOwn(sessionEventTitles,row.type) ? sessionEventTitles[row.type] : '会话事件'
     }
     function agentSessionStatus(value) {
       return ({ ready: '准备就绪', idle: '空闲', exited: '进程已退出', awaiting_tool: '等待工具确认', pending: '等待执行', in_progress: '执行中', running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消', aborted: '已中止', paused: '已暂停', interrupted: '已中断', ended: '已结束', unknown: '状态未知', bound: '已绑定', stopped: '已停止' })[value] ?? value ?? '未记录'
@@ -666,17 +717,16 @@ window.__ModuleLoader__.load({
           h('details', null, h('summary', null, `状态与更新记录（${row.updates.length}）`), row.updates.map(update => h('div', { key: update.seq, className: 'agent-tool-update' }, h('div', null, `${time(update.at)} · ${agentSessionStatus(update.status)}`), pre(update)))))
         const toolLifecycle = row.tool_lifecycle ?? row.payload?.tool_lifecycle
         if (row.type === 'tool_lifecycle') return h('article', { key: row.key, className: 'agent-event agent-tool-lifecycle' }, head('工具结束确认诊断'), lifecycle(toolLifecycle, row.key))
-        const labels = { prompt: '发送给 Agent 的指令', session_bound: '原会话已绑定', turn_end: '回合结束', error: '执行错误', recording_error: '会话记录异常', process_exit: '进程退出', permission: '权限请求与结果', host_event: '宿主状态记录', host: '宿主状态记录', acp_tool_transport: 'ACP 工具入站记录' }
-        return h('article', { key: row.key, className: `agent-event agent-${row.type}` }, head(labels[row.type] ?? '会话事件'),
+        return h('article', { key: row.key, className: `agent-event agent-${row.type}` }, head(sessionEventTitle(row)),
           ['prompt', 'turn_end'].includes(row.type) && row.action_id ? h('p', { className: 'agent-session-muted', style: { overflowWrap: 'anywhere' } }, `关联动作：${row.action_id}`) : null,
           row.type === 'prompt' ? details('查看完整指令', row.prompt ?? row.content ?? row)
             : row.type === 'turn_end' ? h(React.Fragment, null, row.response_received === false || row.protocol_stop_reason == null ? h('p', { className: 'agent-session-alert' }, '尚未收到 ACP 的回合结束确认；本地等待已结束不代表工具已完成。') : null, h('dl', null, h('dt', null, '宿主停止原因'), h('dd', null, row.stop_reason ?? '未记录'), h('dt', null, 'ACP 停止原因'), h('dd', null, row.protocol_stop_reason ?? '未记录')), details('完整结束记录', row))
-              : ['host_event', 'host'].includes(row.type) ? h(React.Fragment, null, pre([row.stage, row.message, row.status].filter(Boolean).join('\n')), toolLifecycle != null ? h(React.Fragment, null, h('strong', null, '工具结束确认诊断'), lifecycle(toolLifecycle, row.key)) : null, details('完整宿主记录', row))
+              : ['host_event', 'host'].includes(row.type) ? h(React.Fragment, null, row.message ? pre(row.message) : null, toolLifecycle != null ? h(React.Fragment, null, h('strong', null, '工具结束确认诊断'), lifecycle(toolLifecycle, row.key)) : null, details('完整宿主记录', row))
                 : ['error', 'recording_error'].includes(row.type) ? pre(row.error ?? row.message ?? row) : details('查看事件详情', row, row.type === 'permission'))
       }))
     }
 
-    function AgentSessionsDialog({ cwd, dataRoot, runId, onClose, request = requestWorkbench, initialSessionId, initialUnitId, initialActionId, initialAttemptId, initialExecutionId, unitTitles = {} }) {
+    function AgentSessionsDialog({ cwd, dataRoot, runId, onClose, request = requestWorkbench, initialSessionId, initialUnitId, initialActionId, initialAttemptId, initialExecutionId, unitTitles = {}, workflow, execution, timeline }) {
       const scope = `${cwd}\u0000${dataRoot ?? ''}\u0000${runId}`
       const [snapshot, setSnapshot] = React.useState(null)
       const reader = React.useRef(null), dialog = React.useRef(null)
@@ -690,40 +740,87 @@ window.__ModuleLoader__.load({
       const session = state.session
       const [executionFilter, setExecutionFilter] = React.useState(initialExecutionId || '')
       const [sessionQuery, setSessionQuery] = React.useState(''), [statusFilter, setStatusFilter] = React.useState(''), [unitFilter, setUnitFilter] = React.useState(''), [stageFilter, setStageFilter] = React.useState('')
-      const visibleSessions = state.items.filter(item => (!statusFilter || item.status === statusFilter) && (!unitFilter || item.unit_id === unitFilter) && (!stageFilter || item.stage === stageFilter))
+      const unitOf = React.useMemo(()=>__runCoordination.sessionUnitReader(workflow,execution),[workflow,execution])
+      const lanes = React.useMemo(()=>new Map((timeline?.lanes || []).map((lane,index)=>[lane.session_id,index])),[timeline])
+      const unitName = id => id && Object.hasOwn(unitTitles,id) && unitTitles[id] || id
+      const title = item => unitName(unitOf(item)) || agentSessionRole(item)
+      const clearFilters = () => {setStatusFilter(''); setUnitFilter(''); setStageFilter('')}
+      const filtered = !!(statusFilter || unitFilter || stageFilter)
+      const visibleSessions = state.items.filter(item => (!statusFilter || item.status===statusFilter)
+        && (!unitFilter || unitOf(item)===unitFilter) && (!stageFilter || item.stage===stageFilter))
+      const hiddenSession = !!(filtered && session && !visibleSessions.some(item=>item.session_id===state.selectedId))
       const scopedEvents = executionFilter ? state.events.filter(event => event.execution_id === executionFilter) : state.events
-      const visibleEvents = sessionQuery.trim() ? scopedEvents.filter(event => JSON.stringify(event).toLowerCase().includes(sessionQuery.trim().toLowerCase())) : scopedEvents
+      const query = sessionQuery.trim().toLowerCase()
+      const visibleEvents = query ? scopedEvents.filter(event => sessionEventTitle(event).toLowerCase().includes(query)
+        || JSON.stringify(event).toLowerCase().includes(query)) : scopedEvents
+      const listOption = item => {
+        const lane = lanes.get(item.session_id)
+        const role = agentSessionRole(item)
+        const caption = title(item)
+        const model = [item.provider==='pangea-opencode' ? 'OpenCode' : item.provider || '执行器未记录',item.model || '模型未记录'].join(' · ')
+        const count = Number.isInteger(item.event_count) && item.event_count >= 0 ? `${item.event_count} 条事件` : '事件数未记录'
+        return h('button',{type:'button', key:item.session_id, className:'agent-session-option',
+          'aria-pressed':item.session_id===state.selectedId, 'data-tone':lane==null ? undefined : lane%4,
+          title:[caption,role,item.action_ids?.join('、'),model].filter(Boolean).join('\n'),
+          onClick:()=>{ setExecutionFilter(''); reader.current?.select(item.session_id) }},
+          h('span',{className:'pg-session-name'},
+            lane==null ? runIcon('Workflow') : h('b',{'aria-label':`Agent ${String(lane+1).padStart(2,'0')}`},String(lane+1).padStart(2,'0')),
+            h('strong',null,caption)),
+          h('small',null,[role!==caption && role, agentSessionStatus(item.status), count].filter(Boolean).join(' · ')),
+          h('small',{className:'pg-session-model',title:model},model),
+          item.history_status==='metadata_only' ? h('small',null,'历史会话 · 仅元数据') : null)
+      }
+      const filter = (label, fallback, value, set, options, render) =>
+        h('select',{'aria-label':label,value,onChange:event=>set(event.target.value)},
+          h('option',{value:''},fallback),[...new Set(options.filter(Boolean))].map(key=>h('option',{key,value:key},render(key))))
+      // The list can reorder on the two-second poll. Only scroll to a newly
+      // selected session, and never take the focus away from its reader.
+      React.useLayoutEffect(()=>{
+        const option=dialog.current?.querySelector('.agent-session-option[aria-pressed=true]')
+        option?.scrollIntoView?.({block:'nearest'})
+      },[state.selectedId,hiddenSession])
       return h('div', { className: 'agent-sessions-overlay' },
-        h('style', null, `.agent-sessions-overlay{position:fixed;inset:0;z-index:1200;background:#13202a70;display:flex;align-items:center;justify-content:center;padding:24px}.agent-sessions-dialog{width:min(1320px,100%);height:88vh;max-height:960px;background:#fbfbf8;color:#25392f;border:1px solid #d8dfd8;border-radius:16px;box-shadow:0 28px 80px #17221d33;display:flex;flex-direction:column;overflow:hidden;text-align:left}.agent-sessions-head{display:flex;justify-content:space-between;gap:20px;padding:20px 24px;border-bottom:1px solid #dce2dc}.agent-sessions-head h2{margin:0 0 6px;font-size:21px}.agent-sessions-head p{margin:0;color:#66716a;font-size:12px;line-height:1.7;overflow-wrap:anywhere}.agent-sessions-actions{display:flex;gap:8px;align-items:flex-start;flex-shrink:0}.agent-sessions-dialog button{font:inherit;cursor:pointer}.agent-sessions-dialog button:disabled{cursor:default;opacity:.55}.agent-sessions-dialog button:focus-visible,.agent-sessions-dialog summary:focus-visible{outline:2px solid #347b61;outline-offset:2px}.agent-sessions-body{display:grid;grid-template-columns:285px minmax(0,1fr);min-height:0;flex:1}.agent-sessions-list{padding:16px 12px;overflow:auto;border-right:1px solid #dce2dc;background:#f3f5f1}.agent-sessions-list>h3{font-size:12px;color:#67736c;margin:0 10px 12px}.agent-session-option{display:flex;flex-direction:column;gap:7px;text-align:left;width:100%;border:1px solid transparent;border-radius:10px;padding:13px;background:transparent;color:inherit;margin-bottom:8px;overflow-wrap:anywhere}.agent-session-option[aria-pressed=true]{background:#fff;border-color:#87ac9a;box-shadow:0 3px 12px #23433008}.agent-session-option span,.agent-session-option small{font-size:12px;line-height:1.5}.agent-session-option small{color:#68746c}.agent-session-main{overflow:auto;min-width:0;padding:22px 24px}.agent-session-meta{padding-bottom:18px;border-bottom:1px solid #dce2dc;margin-bottom:18px}.agent-session-meta h3{margin:0 0 10px}.agent-session-meta dl,.agent-event dl{display:grid;grid-template-columns:110px minmax(0,1fr);font-size:12px;gap:7px;margin:12px 0}.agent-session-meta dt,.agent-event dt{color:#758075}.agent-session-meta dd,.agent-event dd{margin:0;overflow-wrap:anywhere}.agent-session-muted{font-size:12px;line-height:1.8;color:#6d786e}.agent-session-alert{padding:12px 14px;margin:12px 0;border:1px solid #e0c4a0;background:#fff5e7;border-radius:8px;font-size:14px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}.agent-event{border:1px solid #dce2dc;background:#fff;padding:15px 17px;border-radius:10px;margin-bottom:14px;min-width:0}.agent-event-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;line-height:1.6;margin-bottom:8px;overflow-wrap:anywhere}.agent-event-head strong{font-size:14px;min-width:0}.agent-event-head time{font-size:12px;color:#7a847c;flex-shrink:0}.agent-event pre{font:12px/1.85 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-width:100%;margin:9px 0}.agent-event summary{font-size:12px;cursor:pointer;margin:10px 0;color:#47765b}.agent-event details+details{border-top:1px solid #eef1ed;padding-top:1px}.agent-event.agent-error,.agent-event.agent-turn_end{border-left:3px solid #b47b46}.agent-tool-state{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px}.agent-tool-state code{overflow-wrap:anywhere}.agent-tool-update{padding:10px;background:#f5f6f3;margin-top:6px}.agent-tool-update>div{font-size:12px;color:#71806f}.agent-session-footer{padding:14px 24px;border-top:1px solid #dce2dc;font-size:12px;color:#6d786e;display:flex;gap:12px;justify-content:space-between;flex-wrap:wrap}.agent-sessions-dialog .agent-button{border:1px solid #ced8ce;background:#fff;color:#365340;padding:8px 12px;border-radius:7px;white-space:nowrap}.agent-sessions-empty{padding:32px 16px;color:#68756c;font-size:14px;line-height:1.9}@media(max-width:760px){.agent-sessions-overlay{padding:8px}.agent-sessions-dialog{height:94vh}.agent-sessions-head{padding:16px;gap:8px}.agent-sessions-actions{flex-wrap:wrap;justify-content:flex-end}.agent-sessions-body{grid-template-columns:210px minmax(0,1fr)}.agent-session-main{padding:14px}.agent-event-head{flex-direction:column;gap:3px}.agent-session-meta dl{grid-template-columns:1fr}.agent-sessions-head h2{font-size:18px}}`),
+        h('style', null, __sessionStyle.sessionCss),
         h('section', { ref: dialog, className: 'agent-sessions-dialog', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'agent-sessions-title', tabIndex: -1 },
-          h('header', { className: 'agent-sessions-head' }, h('div', null, h('h2', { id: 'agent-sessions-title' }, 'Agent 会话管理'), h('p', null, '查看本次分析的原 Agent 会话 · 最新输出在前 · 只读 · 每 2 秒同步'), h('p', null, `Run：${runId}`)),
-            h('div', { className: 'agent-sessions-actions' }, h('button', { type: 'button', className: 'agent-button', onClick: () => reader.current?.refresh() }, '刷新记录'), h('button', { type: 'button', className: 'agent-button', 'aria-label': '关闭 Agent 会话管理', onClick: onClose }, '关闭'))),
-          h('div', { className: 'pangea-session-filters' }, h('input', { type: 'search', 'aria-label': '搜索已加载会话内容', placeholder: '搜索已加载会话内容', value: sessionQuery, onChange: event => setSessionQuery(event.target.value) }), h('span', null, `已加载 ${state.events.length} 条事件${state.hasMore ? '，仍有更早记录' : ''}`),
-            h('select', { 'aria-label': '筛选会话状态', value: statusFilter, onChange: event => setStatusFilter(event.target.value) }, h('option', { value: '' }, '全部状态'), [...new Set(state.items.map(item => item.status).filter(Boolean))].map(value => h('option', { key: value, value }, agentSessionStatus(value)))),
-            h('select', { 'aria-label': '筛选会话分析单元', value: unitFilter, onChange: event => setUnitFilter(event.target.value) }, h('option', { value: '' }, '全部分析单元'), [...new Set(state.items.map(item => item.unit_id).filter(Boolean))].map(value => h('option', { key: value, value }, unitTitles[value] || value))),
-            h('select', { 'aria-label': '筛选会话阶段', value: stageFilter, onChange: event => setStageFilter(event.target.value) }, h('option', { value: '' }, '全部阶段'), [...new Set(state.items.map(item => item.stage).filter(Boolean))].map(value => h('option', { key: value, value }, ({ source_first_plan: '单元规划', unit_planning: '单元规划', unit_analysis: '单元分析', independent_review: '独立复核', comparison_review: '对照复核', targeted_closure: '定向修正' })[value] || value)))),
+          h('header', { className: 'agent-sessions-head' },
+            h('div', null, h('h2', { id: 'agent-sessions-title' }, 'Agent 会话管理'), h('p',null,`运行 ${runId} · 最新输出在前 · 每 2 秒同步`)),
+            h('div', { className: 'agent-sessions-actions' }, h('button', { type: 'button', className: 'agent-button', onClick: () => reader.current?.refresh() }, runIcon('RefreshCw'),'刷新记录'),
+              h('button', { type: 'button', className: 'agent-button', 'aria-label': '关闭 Agent 会话管理', onClick: onClose }, '关闭'))),
+          h('div',{className:'pangea-session-filters'},
+            filter('筛选会话状态','全部状态',statusFilter,setStatusFilter,state.items.map(item=>item.status),agentSessionStatus),
+            filter('筛选会话分析单元','全部分析单元',unitFilter,setUnitFilter,state.items.map(unitOf),unitName),
+            filter('筛选会话阶段','全部阶段',stageFilter,setStageFilter,state.items.map(item=>item.stage),key=>Object.hasOwn(sessionStages,key)?sessionStages[key]:key),
+            filtered && h('button',{type:'button',className:'pg-session-clear',onClick:clearFilters},'清除筛选'),
+            h('label',null,runIcon('Search'),h('input',{type:'search','aria-label':'搜索已加载会话内容',placeholder:'搜索当前会话',value:sessionQuery,onChange:event=>setSessionQuery(event.target.value)})),
+            h('span',{'aria-live':'polite'},hiddenSession || !session ? '' :
+              `${query || executionFilter ? `匹配 ${visibleEvents.length} / ` : '已加载 '}${state.events.length} 条事件${state.hasMore ? ' · 还有更早记录' : ''}`)),
           h('div', { className: 'agent-sessions-body' },
-            h('aside', { className: 'agent-sessions-list', 'aria-label': '本次 Run 的 Agent 会话' }, h('h3', null, `原 Agent 会话 · ${state.items.length}`),
+            h('aside', { className: 'agent-sessions-list', 'aria-label': '本次 Run 的 Agent 会话' }, h('h3', null, `原 Agent 会话 · ${filtered?visibleSessions.length+' / ':''}${state.items.length}`),
               state.listError ? h('div', { className: 'agent-session-alert', role: 'alert' }, `会话列表读取失败：${state.listError}`) : null,
               state.listRecordingError ? h('div', { className: 'agent-session-alert', role: 'alert' }, `会话索引记录不完整：${agentSessionContent(state.listRecordingError)}`) : null,
               state.listTruncated ? h('div', { className: 'agent-session-alert' }, '会话列表记录已截断。') : null,
               state.listLoading ? h('p', { className: 'agent-sessions-empty', role: 'status' }, '正在读取会话列表…') : null,
               !state.listLoading && !state.items.length && !state.listError ? h('p', { className: 'agent-sessions-empty' }, '此 Run 暂无 Agent 会话记录。历史版本的会话可能只有运行日志，无法还原未记录的会话正文。') : null,
               !state.listLoading && state.items.length > 0 && !visibleSessions.length ? h('p', { role: 'status', className: 'agent-sessions-empty' }, '没有符合筛选条件的会话。') : null,
-              visibleSessions.map(item => h('button', { type: 'button', key: item.session_id, className: 'agent-session-option', 'aria-pressed': item.session_id === state.selectedId, onClick: () => { setExecutionFilter(''); reader.current?.select(item.session_id) } },
-                h('strong', null, agentSessionRole(item)), h('span', null, unitTitles[item.unit_id] || item.unit_id || item.action_ids?.join(' · ') || item.stage || '待关联任务'),
-                h('span', null, item.provider || '执行器未记录'), h('small', null, item.model || '模型未记录'), h('small', null, `${agentSessionStatus(item.status)} · ${item.event_count ?? 0} 条事件`), item.history_status === 'metadata_only' ? h('small', null, '历史会话 · 仅元数据') : null))),
-            h('main', { className: 'agent-session-main', 'aria-label': 'Agent 会话内容', tabIndex: 0 },
+              visibleSessions.map(listOption)),
+            h('main', { className: 'agent-session-main', key:state.selectedId || 'none', 'aria-label': 'Agent 会话内容', tabIndex: 0 },
+              hiddenSession ? h('div',{className:'agent-sessions-empty',role:'status'},
+                h('p',null, visibleSessions.length ? '当前会话不在筛选结果中。请选择左侧会话，或清除筛选。' : '当前组合没有匹配会话。'),
+                h('button',{type:'button',className:'agent-button',onClick:clearFilters},'显示所有会话')) :
               !session ? h(React.Fragment, null, state.detailError ? h('p', { role: 'alert', className: 'agent-session-alert' }, state.detailError) : null, h('p', { className: 'agent-sessions-empty' }, '选择左侧会话，查看指令、回复与工具执行详情。')) : h(React.Fragment, null,
-                h('details', { className: 'agent-session-meta' }, h('summary', null, '会话信息'), h('h3', null, agentSessionRole(session)), h('span', { className: 'badge' }, agentSessionStatus(session.status)),
+                h('details', { className: 'agent-session-meta' }, h('summary', null, h('strong', null, title(session)), h('span',null,'会话信息')), h('h3', null, agentSessionRole(session)), h('span', { className: 'badge' }, agentSessionStatus(session.status)),
                   h('dl', null, [['执行器 / 模型', [session.provider, session.model].filter(Boolean).join(' / ') || '未记录'], ['原 Agent 会话', session.remote_session_id || session.agent_session_id || '尚未绑定'], ['本地会话', session.session_id], ['关联任务', session.action_ids?.join('、') || session.unit_id || '未记录'], ['最近工具', session.last_tool_id ? `${session.last_tool_id} · ${agentSessionStatus(session.last_tool_status)}` : '未记录']].map(([label, value]) => h(React.Fragment, { key: label }, h('dt', null, label), h('dd', null, value))))),
                 (state.detailRecordingError || session.recording_error) ? h('div', { role: 'alert', className: 'agent-session-alert' }, `会话记录不完整：${agentSessionContent(state.detailRecordingError || session.recording_error)}`) : null,
                 state.detailTruncated || session.truncated ? h('div', { role: 'status', className: 'agent-session-alert' }, '部分记录已截断，以下内容不代表完整会话。') : null,
                 session.history_message ? h('div', { className: 'agent-session-alert', role: 'status' }, agentSessionContent(session.history_message)) : (state.historyStatus || session.history_status) === 'metadata_only' ? h('div', { className: 'agent-session-alert' }, '此历史会话仅保留身份与运行状态，没有采集指令、Agent 回复和工具输入输出；无法补回此前未记录的内容。') : null,
                 state.detailError ? h('div', { role: 'alert', className: 'agent-session-alert' }, `会话内容读取失败：${state.detailError}。已读取的内容仍保留，可点击“刷新记录”重试。`) : null,
                 state.historyError ? h('div', { role: 'alert', className: 'agent-session-alert' }, `更早历史读取失败：${state.historyError}。最新记录继续同步，可重试加载历史。`) : null,
-                sessionQuery.trim() && !visibleEvents.length ? h('p', { role: 'status' }, '已加载记录中没有匹配内容，可加载更早记录或调整搜索。') : null,
-                executionFilter ? h('div', { className: 'agent-session-alert', role: 'status' }, `时间轴定位到执行 ${executionFilter}。只筛选已加载事件，不代表完整回合。`, h('button', { type: 'button', className: 'agent-button', onClick: () => setExecutionFilter('') }, '显示整个会话'), !visibleEvents.length ? h('p', null, state.hasMore ? '该执行不在已加载记录中，请加载更早会话事件。' : '没有已采集的匹配事件，时间边界仍以宿主记录为准。') : null) : null,
+                query && !visibleEvents.length && (!executionFilter || scopedEvents.length) ? h('p', { role: 'status', className:'pg-no-session-match' }, '已加载记录中没有匹配内容。', h('button',{type:'button',className:'pg-session-clear',onClick:()=>setSessionQuery('')},'清除搜索')) : null,
+                executionFilter ? h('div', { className: 'pg-session-scope' },
+                  h('div',null,h('strong',null,'时间轴定位'), h('span',null,'只显示这次执行已加载的事件，记录可能不完整。'),
+                    h('details',null,h('summary',null,'执行编号'),h('code',null,executionFilter))),
+                  h('button', { type: 'button', className: 'agent-button', onClick: () => setExecutionFilter('') }, '显示整个会话'),
+                  !scopedEvents.length ? h('p', {role:'status'}, state.hasMore ? '该执行不在已加载记录中，请加载更早会话事件。' : '没有已采集的匹配事件，时间边界仍以宿主记录为准。') : null) : null,
                 h(AgentSessionTranscript, { events: visibleEvents, history: state.events }),
                 !state.events.length && !state.detailLoading && !state.detailError && (state.historyStatus || session.history_status) !== 'metadata_only' ? h('p', { className: 'agent-sessions-empty' }, '会话已关联，尚未收到可显示的事件；这不表示 Agent 已完成。') : null,
                 state.detailLoading ? h('p', { role: 'status', className: 'agent-session-muted' }, '正在读取会话事件…') : null,
@@ -776,17 +873,37 @@ window.__ModuleLoader__.load({
 
     }
 
-    function pageHeader({ title, task, current, contextLabel, onBack, backLabel = '返回任务列表', ui, actions }) {
+    function pageHeader({ title, task, current, labelTask, contextLabel, onBack, backLabel = '返回任务列表', ui, actions }) {
       const infoAction = task || current ? h(TaskInfoAction, { task, current }) : null
       const header = ui?.PageHeader ? h(ui.PageHeader, { title, onBack, backLabel, infoAction, actions }) : h('header', { className: 'pangea-page-header' },
         h('div', { className: 'pangea-page-heading-row' }, onBack ? h('button', { type: 'button', className: 'pangea-back-button', onClick: onBack, 'aria-label': backLabel }, '←') : null, h('h1', { title }, title)),
         h('div', { className: 'pangea-page-actions' }, infoAction, actions))
       if (!contextLabel) return header
-      const runId = current?.run_id || task?.run_id
+      const runId = current?.run_id || task?.run_id || labelTask?.run_id
       const runNumber = runId ? String(runId).match(/(\d+)$/)?.[1] : null
-      return h('div', { className: 'pangea-task-header' }, header,
-        h('p', { className: 'pangea-task-context' }, [contextLabel, task?.repository || current?.repository, runId ? runNumber ? `RUN ${runNumber}` : '分析记录' : null].filter(Boolean).join(' · ')))
+      return h('div', { className: 'pangea-task-header', 'data-pg-task':task?.task_id || current?.task_id || labelTask?.task_id }, header,
+        h('p', { className: 'pangea-task-context' }, [contextLabel, task?.repository || current?.repository || labelTask?.repository, runId ? runNumber ? `RUN ${runNumber}` : '分析记录' : null].filter(Boolean).join(' · ')))
     }
+    function analysisScenarioLabel(scenario) {
+      return ({ 'module-analysis':'模块分析', 'coverage-analysis':'覆盖率分析', 'risk-analysis':'风险分析', 'branch-analysis':'分支分析' })[scenario] ?? text(scenario, '分析场景未记录')
+    }
+    function runClock(task, current, presentation, readError) {
+      // A task can already refer to the next attempt while a historical Run
+      // remains open. Only the recorded endpoints of this attempt may fill gaps.
+      const related = presentation.identityMatched && (!current?.attempt_id || current.attempt_id === task?.attempt_id) ? task : null
+      const attempt = related?.attempt_id ? related.attempts?.find(item => item.attempt_id === related.attempt_id) : null
+      const timestamp = value => value == null || value === '' ? NaN : new Date(value).getTime()
+      const started = timestamp(current?.started_at ?? related?.launch_started_at ?? attempt?.started_at)
+      const active = !current?.terminal && current?.lifecycle_status !== 'complete' && (presentation.running || presentation.stopping)
+      const live = !readError && active
+      const ended = [current?.ended_at, related?.ended_at, active ? null : attempt?.ended_at]
+        .map(timestamp).find(value => Number.isFinite(value) && (!Number.isFinite(started) || value >= started))
+      const end = ended ?? (live ? Date.now() : NaN)
+      const elapsed = Number.isFinite(started) && end >= started ? end - started : null
+      const duration = elapsed == null ? '未记录' : `${String(Math.floor(elapsed / 60000)).padStart(2, '0')}:${String(Math.floor(elapsed / 1000) % 60).padStart(2, '0')}`
+      return { started: Number.isFinite(started) ? started : undefined, ended, duration, live }
+    }
+
     function TaskInfoAction({ task, current }) {
       const [open, setOpen] = React.useState(false)
       const panel = React.useRef(null), trigger = React.useRef(null)
@@ -795,6 +912,10 @@ window.__ModuleLoader__.load({
       const request = taskRequestText(task, current)
       const originalTitle = task?.title || current?.title
       const related = current?.related_repositories ?? task?.related_repositories ?? []
+      const version = current?.workflow_version || task?.workflow_version
+      const scenario = current?.scenario || task?.scenario
+      const { started, ended } = runClock(task, current, deriveRunPresentation(task, current, current?.reader_health))
+      const stamp = value => value == null || value === '' ? null : formatTime(value)
       const rows = [
         ['原始标题', originalTitle && originalTitle !== request && originalTitle !== name ? originalTitle : null],
         ['本次运行目标', current?.target && current.target !== request ? current.target : null],
@@ -802,21 +923,129 @@ window.__ModuleLoader__.load({
         [related.length ? '主仓' : '仓库', current?.repository || task?.repository],
         ...(related.length ? [['关联源码仓', related.join('、')]] : []),
         [(current?.source_investigation_policy || task?.source_investigation_policy) === 'repository-local-v1' ? '起始范围' : '源码范围', (task?.source_scope || current?.source_scope || current?.source_snapshot?.requested_scope || []).join('、')], ['运行编号', current?.run_id || task?.run_id],
-        ['场景', current?.scenario || task?.scenario], ['工作流', current?.workflow_version || task?.workflow_version],
-        ['开始时间', current?.started_at], ['结束时间', current?.ended_at], ['源码文件', current?.source_snapshot?.file_count],
+        ['分析场景', analysisScenarioLabel(scenario)], ['工作流', version==='source-first-v1' ? '源码分析 · '+version : version==='legacy-v1' ? '历史流程 · '+version : version],
+        ['开始时间', stamp(started)], ['结束时间', stamp(ended)], ['源码文件', current?.source_snapshot?.file_count],
         ...((current?.source_investigation_policy || task?.source_investigation_policy) === 'repository-local-v1' ? [
           ['调查边界', related.length ? RELATED_REPOSITORY_SCOPE : '本次已选代码仓；补查不增加全仓分析义务'],
           ['补充调查文件', (current?.source_snapshot?.supplemental_files || []).map(item => `${item.repo_id}:${item.path}`).join('\n') || '尚无补充调查文件'],
         ] : []),
         ['资料版本', (current?.input_materials || []).map(item => `${item.title || item.name || item.asset_id || '资料'}${item.revision != null ? ' r' + item.revision : ''}`).join('、')],
       ].filter(([label, value]) => !['原始标题', '本次运行目标', '关注点'].includes(label) || value)
-      return h(React.Fragment, null, h('button', { type: 'button', className: 'pangea-info-button', 'aria-label': '任务信息', ref: trigger, onClick: () => setOpen(true) }, 'ⓘ 任务信息'),
+      return h(React.Fragment, null, h('button', { type: 'button', className: 'pangea-info-button', 'aria-label': '任务信息', ref: trigger, onClick: () => setOpen(true) }, runIcon('Info'), '任务信息'),
         open ? h('div', { className: 'pangea-info-overlay', onClick: event => { if (event.target === event.currentTarget) setOpen(false) } },
           h('section', { ref: panel, className: 'pangea-info-drawer', role: 'dialog', 'aria-modal': true, 'aria-label': '任务信息', tabIndex: -1 }, h('div', { className: 'pangea-page-actions' }, h('h2', null, '任务信息'), h('button', { type: 'button', onClick: () => setOpen(false), 'aria-label': '关闭任务信息' }, '关闭')),
-          h('section', { className: 'pangea-task-info-name' }, h('h3', null, '任务名称'), h('p', null, name)),
-          h('section', { className: 'pangea-task-request' }, h('h3', null, '完整需求'), h('p', null, request || '未记录完整需求')),
-          h('dl', null, rows.map(([label, value]) => h(React.Fragment, { key: label }, h('dt', null, label), h('dd', { style: { whiteSpace: 'pre-wrap' } }, value == null || value === '' ? '未记录' : String(value))))))) : null)
+          name !== request ? h('section', { className: 'pangea-task-info-name' }, h('h3', null, '任务名称'), h('p', null, name)) : null,
+          h('section', { className: 'pangea-task-request' }, h('h3', null, name === request ? '任务名称与完整需求' : '完整需求'), h('p', null, request || '未记录完整需求')),
+          h('dl', null, rows.map(([label, value]) => h(React.Fragment, { key: label }, h('dt', null, label), h('dd', { 'data-empty': value == null || value === '', style: { whiteSpace: 'pre-wrap' } }, value == null || value === '' ? '未记录' : String(value))))))) : null)
     }
+    const reportOutline = [
+      ['b03-report-scope', '分析范围'],
+      ['b03-report-findings', '主要发现'],
+      ['b03-report-validation', '测试建议'],
+      ['b03-report-limits', '复核与限制'],
+    ]
+    function ReportOutline() {
+      const nav = React.useRef(null)
+      const locked = React.useRef(null)
+      const [active, setActive] = React.useState(0)
+      ;(React.useLayoutEffect || React.useEffect)(() => {
+        const root = nav.current?.closest('.b03-report-layout')
+        const page = root?.querySelector('.b03-report-document')
+        if (!page) return
+        const doc = root.ownerDocument, win = doc.defaultView
+        const sections = reportOutline.map(([id]) => page.querySelector('#' + id))
+        let scroll = root.parentElement
+        while (scroll && !/auto|scroll/.test(win.getComputedStyle(scroll).overflowY)) scroll = scroll.parentElement
+        const viewport = scroll || doc.scrollingElement
+        let frame = null
+        function sync() {
+          frame = null
+          if (!page.getClientRects().length || locked.current !== null) return
+          const top = Math.max(0, viewport.getBoundingClientRect().top)
+          const atBottom = viewport.scrollHeight > viewport.clientHeight &&
+            viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 3
+          const cursor = top + Math.min(170, viewport.clientHeight * .27)
+          const index = sections.findLastIndex(el => el && el.getBoundingClientRect().top <= cursor)
+          setActive(atBottom ? sections.length - 1 : Math.max(0,index))
+        }
+        const request = () => { if (frame === null) frame = win.requestAnimationFrame(sync) }
+        const resume = event => {
+          if (event.type === 'keydown' && !['Home','End','PageUp','PageDown','ArrowDown','ArrowUp',' '].includes(event.key)) return
+          locked.current = null
+          request()
+        }
+        const inputs = ['wheel','touchstart','pointerdown','keydown']
+        for (const type of inputs) viewport.addEventListener(type,resume,{capture:true,passive:true})
+        viewport.addEventListener('scroll',request,{passive:true})
+        const observer = win.ResizeObserver && new win.ResizeObserver(() => {
+          locked.current = null
+          request()
+        })
+        observer?.observe(page)
+        observer?.observe(viewport)
+        sync()
+        return () => {
+          if (frame !== null) win.cancelAnimationFrame(frame)
+          observer?.disconnect()
+          viewport.removeEventListener('scroll',request)
+          for (const type of inputs) viewport.removeEventListener(type,resume,true)
+        }
+      }, [])
+      function read(id,index) {
+        const chapter = nav.current?.closest('.b03-report-layout')?.querySelector('#' + id)
+        if (!chapter) return
+        const doc = chapter.ownerDocument
+        const quiet = doc.documentElement.dataset.pangeaMotion === 'quiet' ||
+          doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        // Several short chapters can share the very last scroll position.
+        // Keep the chosen one highlighted until the next manual scroll.
+        locked.current = index
+        setActive(index)
+        chapter.querySelector('h3')?.focus({ preventScroll:true })
+        chapter.scrollIntoView({ block:'start', behavior:quiet ? 'instant' : 'smooth' })
+      }
+      return h('nav', { className:'b03-overview-card pg-chapters', 'aria-label':'报告目录', ref:nav },
+        h('h3',null,'报告目录'),
+        h('div', { className:'pg-chapter-items', style:{'--pg-chapter':active} },
+          reportOutline.map(([id,label],index) => h('button', {
+            key:id, type:'button', className:'b03-report-outline-link', 'aria-controls':id,
+            'aria-current':index === active ? 'location' : undefined, onClick:() => read(id,index),
+          }, h('span',null,'0' + (index+1)),label,runIcon('ChevronRight')))))
+    }
+
+    function ReportDownload({ label, onDownload, icon }) {
+      const running = React.useRef(false)
+      const [busy,setBusy] = React.useState(false)
+      const [receipt,setReceipt] = React.useState(null)
+      async function save() {
+        if (running.current) return
+        running.current = true
+        setBusy(true)
+        setReceipt(null)
+        try {
+          await onDownload()
+          // The native save dialog has no confirmation channel to this page.
+          setReceipt({ text:'已请求下载，请在本机确认文件。' })
+        } catch (error) {
+          const detail = error?.message === 'same-origin-browser-request-required'
+            ? '当前页面无法发起下载，请从 PANGEA 工作台重新打开报告。'
+            : /^(Failed to fetch|Load failed|NetworkError)/i.test(error?.message || '')
+              ? '无法连接导出服务，请稍后重试。'
+              : error?.message || '请稍后重试。'
+          setReceipt({ failed:true, text:`导出失败：${detail}` })
+        } finally {
+          running.current = false
+          setBusy(false)
+        }
+      }
+      return h('div', { className:'pg-download' },
+        h('button', { type:'button', className:'pg-report-save', disabled:busy,
+          'aria-label':label, 'aria-busy':busy, onClick:save },
+          runIcon(busy ? 'LoaderCircle' : icon), h('span',null,busy ? '正在准备下载…' : label)),
+        receipt && h('p',{ role:receipt.failed ? 'alert' : 'status' },
+          runIcon(receipt.failed ? 'CircleAlert' : 'CircleCheck'),receipt.text))
+    }
+
     function TextPreview({ title, value, preview, renderBody, children }) {
       const [open, setOpen] = React.useState(false)
       const fullText = sourceFirstRecordBody(value)
@@ -826,8 +1055,19 @@ window.__ModuleLoader__.load({
         open ? h(ResultDrawer, { title, onClose: () => setOpen(false) },
           h('div', { className: 'pangea-full-text' }, renderBody ? renderBody(value) : fullText), children) : null)
     }
-    function RunWorkspace({ current, task, timeline = [], error, loading, busy, retry, navigate: onNavigate, openFile, openFlow, stop, resume, deliver, discuss, diagnostics, viewState, cwd, dataRoot, ui }) {
+    function RunWorkspace({ current, task, openRisk, timeline = [], error, loading, busy, retry, navigate: onNavigate, openFile, openFlow, stop, resume, deliver, discuss, diagnostics, viewState, cwd, dataRoot, ui }) {
       const [selection, setSelection] = React.useState(viewState?.selection ?? '')
+      const runDetails = React.useRef(null)
+      const inspectStep = step => {
+        setSelection(step.step)
+        if (!runDetails.current) return
+        runDetails.current.open = true
+        requestAnimationFrame(() => {
+          const target = runDetails.current?.querySelector('.run-stages .stage[aria-pressed=true]')
+          target?.focus({ preventScroll:true })
+          target?.scrollIntoView({ block:'center', behavior:document.documentElement.dataset.pangeaMotion === 'quiet' ? 'instant' : 'smooth' })
+        })
+      }
       const [tab, setTab] = React.useState(viewState?.tab === 'tasks' ? 'tasks' : 'insights')
       const view = () => ({ selection, tab, scrollY: window.scrollY })
       const navigate = target => onNavigate(target, view())
@@ -855,7 +1095,13 @@ window.__ModuleLoader__.load({
       }, [confirmStop])
       const node = (tag, className, ...children) => h(tag, { className }, ...children)
       const badge = (label, tone = '') => node('span', `badge ${tone}`, label)
-      const button = (label, onClick, tone = '', disabled = false, props = {}) => h('button', { type: 'button', className: `btn ${tone}`, onClick, disabled: disabled || Boolean(pending) || busy, ...props }, ({ 'AI 助手': 'Sparkles', '返回任务列表': 'ArrowLeft', '停止': 'Square', '确认停止': 'Square', '查看报告': 'FileText', '重试读取': 'RefreshCw', '继续分析': 'Play', '继续修正': 'Play' })[label] ? runIcon(({ 'AI 助手': 'Sparkles', '返回任务列表': 'ArrowLeft', '停止': 'Square', '确认停止': 'Square', '查看报告': 'FileText', '重试读取': 'RefreshCw', '继续分析': 'Play', '继续修正': 'Play' })[label]) : null, label)
+      const button = (label, onClick, tone = '', disabled = false, props = {}) => {
+        const glyph = ({ '讨论本次运行': 'Sparkles', '返回任务列表': 'ArrowLeft', '停止': 'Square', '确认停止': 'Square', '查看报告': 'FileText', '重试读取': 'RefreshCw', '继续分析': 'Play', '继续修正': 'Play' })[label]
+        const waiting = pending === 'resume' && label === '继续分析' ? '正在续接…'
+          : pending === 'discuss' && label === '讨论本次运行' ? '正在打开…' : null
+        return h('button', { type:'button', className:`btn ${tone}`, onClick, disabled:disabled || Boolean(pending) || busy,
+          'aria-busy':waiting ? true : undefined, ...props }, waiting ? runIcon('LoaderCircle') : glyph ? runIcon(glyph) : null, waiting || label)
+      }
       const heading = (label, right) => node('div', 'section-head', h('h2', null, label), right)
       const stat = (label, value) => node('div', 'stat', h('label', null, label), h('strong', null, value))
       const fields = rows => node('dl', 'key-value small', rows.map(([label, value]) => h(React.Fragment, { key: label }, h('dt', null, label), h('dd', null, value))))
@@ -897,19 +1143,7 @@ window.__ModuleLoader__.load({
       const legacy = current && current.workflow_version !== 'source-first-v1'
       const stepProgress = legacy && current.workflow?.step_progress?.step === selected?.step ? current.workflow.step_progress : null
       const insights = buildRunInsights(current, selected ?? {}, { stale: Boolean(error), limit: insightLimit })
-      const timingTask = p.identityMatched ? task : null
-      const attempt = timingTask?.attempts?.find(item => item.attempt_id === timingTask.attempt_id)
-      const startTime = current?.started_at ?? timingTask?.launch_started_at ?? attempt?.started_at
-      const timestamp = value => value == null || value === '' ? NaN : new Date(value).getTime()
-      const started = timestamp(startTime)
-      // End timestamps are persisted on the execution attempt, not the Task.
-      // Never turn a terminal or unreadable historical Run into a live clock.
-      const live = !error && !current?.terminal && !finished && (p.running || p.stopping)
-      const ended = [current?.ended_at, timingTask?.ended_at, ...(!live ? [attempt?.ended_at] : [])]
-        .map(timestamp).find(value => Number.isFinite(value) && value >= started)
-      const endTime = ended ?? (live ? Date.now() : NaN)
-      const elapsed = Number.isFinite(started) && Number.isFinite(endTime) && endTime >= started ? endTime - started : null
-      const duration = elapsed == null ? '未记录' : `${String(Math.floor(elapsed / 60000)).padStart(2, '0')}:${String(Math.floor(elapsed / 1000) % 60).padStart(2, '0')}`
+      const { started: startTime, duration, live } = runClock(task, current, p, error)
       const time = value => value ? new Date(value).toLocaleTimeString('zh-CN', { hour12: false }) : '未记录'
       const details = current?.details ?? {}
       const outputs = [
@@ -917,16 +1151,32 @@ window.__ModuleLoader__.load({
         ...(reportPath ? [{ title: '分析报告', caption: `${current.artifacts.report_html ? 'HTML' : 'Markdown'} · 已保存`, action: () => openFile(reportPath) }] : []),
         ...[['business_flows', '业务流程', 'flows'], ['risks', '风险记录', 'risks'], ['test_cases', '测试用例', 'cases']].filter(([key]) => details[key]?.length && (legacy ? ['draft', 'final'].includes(current.publication?.state) : current?.reader_health?.collection_status?.[key] === 'readable')).map(([key, title, target]) => ({ title, caption: `${details[key].length} 条 · ${current?.publication?.state === 'final' ? '已整理' : '草稿'}`, action: () => navigate(target) })),
       ]
+      const stopTask = current?.external_execution?.status === 'stopping'
+        ? { ...task, stop_confirmed_at:null, stop_operation:current.stop_operation ?? task?.stop_operation } : task
+      const showStop = p.identityMatched && (p.stopping || p.stopped)
+      const inlineStop = showStop && p.stopped && !error && !!current && Number.isFinite(stopTask?.stop_confirmed_at)
+        && currentStopOperation(stopTask)?.status==='completed'
+      const resuming = pending==='resume' && p.stopped && !error
+      const phase = current?.phase_title || active?.title || '分析'
+      const bannerTitle = error ? `上次记录 · ${phase}` : p.stopping ? p.executionLabel : finished ? '本次分析已完成'
+        : resuming ? '正在请求继续分析' : p.stopped ? '本次运行已停止'
+          : attention ? `${phase}需要处理` : p.failed ? '本次分析失败' : phase
+      const bannerHint = error ? '当前状态未知，下方是最后成功读取的运行信息。'
+        : resuming ? '等待执行器确认后更新进度。'
+          : p.failed ? '已有结果和失败会话已保留，可查看原因后继续分析。'
+            : current?.blocking_reason ? sourceFirstRecordBody(current.blocking_reason)
+              : finished ? completionSummary : p.stopped ? '源码快照、已接受单元和运行记录均已保留。'
+                : p.stopping ? '正在核对执行进程和工具的退出状态。' : '可随时查看已保存的结果。'
       const notices = error ? h('div', { className: 'notice warn', role: 'alert', style: { marginBottom: 22 } }, node('div', 'notice-main', runIcon('CircleAlert'), node('div', '', h('strong', null, current ? '同步失败，正在显示上次结果' : '无法读取当前运行'), h('p', null, current ? `最后成功读取于 ${time(current.state_read?.observed_at)}。当前执行状态暂时未知，已显示的结果仍保留。` : error))), button('重试读取', retry)) : null
       return node('section', 'pangea-ui pangea-run-workspace',
-        sessionsOpen && current?.run_id ? h(AgentSessionsDialog, { key: `${cwd}:${dataRoot}:${current.run_id}`, cwd, dataRoot, runId: current.run_id, ...(typeof sessionsOpen === 'object' ? sessionsOpen : {}), unitTitles: Object.fromEntries((current.workflow?.units ?? []).map(unit => [unit.unit_id, unit.title || unit.unit_id])), onClose: () => setSessionsOpen(false) }) : null,
+        sessionsOpen && current?.run_id ? h(AgentSessionsDialog, { key: `${cwd}:${dataRoot}:${current.run_id}`, cwd, dataRoot, runId: current.run_id, ...(typeof sessionsOpen === 'object' ? sessionsOpen : {}), workflow:current.workflow, execution:current.execution_view, timeline:current.execution_timeline, unitTitles: Object.fromEntries((current.workflow?.units ?? []).map(unit => [unit.unit_id, unit.title || unit.unit_id])), onClose: () => setSessionsOpen(false) }) : null,
         pageHeader({ title: taskDisplayName(task, current), task, current, contextLabel: '运行详情', ui, onBack: () => navigate('tasks'), actions: node('div', 'page-actions run-context-actions',
           error ? button('重试读取', retry, 'primary') : null,
           !error && p.canResume ? button('继续分析', () => perform('resume', resume), 'primary') : null,
           !error && !p.canResume && outputs.length ? button('查看已生成结果', outputs[0].action, 'primary') : null,
           !error && current && (!current.terminal || p.stopping) && !finished && !p.stopped && !p.failed ? button(p.stopping ? '重试停止' : '停止', () => setConfirmStop(true), 'danger', Boolean(stopBlockedReason), { ref: stopTrigger }) : null,
           reportPath ? button('查看报告', () => openFile(reportPath)) : null,
-          button('AI 助手', () => perform('discuss', discuss), '', !task)) }),
+          button('讨论本次运行', () => perform('discuss', discuss), '', !task)) }),
         node('nav', 'task-tabs', [[task ? 'overview' : 'run-record', '概览'], ['flows', '业务流程', 'business_flows'], ...(riskApplicable(current) ? [['risks', '风险', 'risks']] : []), ['cases', '测试用例', 'test_cases'], ['workflow', '运行过程']].map(([target, label, key]) => h('button', { key: target, type: 'button', className: target === 'workflow' ? 'active' : '', 'aria-current': target === 'workflow' ? 'page' : undefined, onClick: () => navigate(target) }, label, key && current?.counts?.[key] != null ? h('small', { title: current.reader_health?.collection_status?.[key] === 'unavailable' ? '产物暂不可读取' : undefined }, current.reader_health?.collection_status?.[key] === 'unavailable' ? '—' : current.counts[key]) : null))),
         !task && current ? h('p', { id: 'run-task-unavailable', className: 'small muted' }, '此历史运行未关联任务，内容来自已保存的运行记录。') : null,
         notices,
@@ -936,23 +1186,30 @@ window.__ModuleLoader__.load({
             ? h('ul', { style: { margin: '4px 0 0', paddingLeft: 18 } }, current.reader_health.issues.map((issue, idx) => h('li', { key: idx }, issue)))
             : h('p', null, current.reader_health.issues?.[0] || '请检查运行资料。不可读取的产物不计为零。')), button('重试读取', retry)) : null,
         legacy && (current.validation?.status === 'failed' || current.workflow?.unresolved?.length) ? h('div', { role: 'alert', className: 'notice warn' }, '当前运行有校验失败或未解决事项，请展开运行信息查看完整原因。') : null,
-        h(StopProgress, { task: current?.external_execution?.status === 'stopping' ? { ...task, stop_confirmed_at: null, stop_operation: current.stop_operation ?? task?.stop_operation } : task, onRefresh: retry, onRetry: !error ? () => setConfirmStop(true) : undefined }),
+        // A resumed Run may arrive one poll before the updated task attempt.
+        showStop && !inlineStop && h(StopProgress, { task:stopTask, onRefresh:retry, onRetry:!error ? () => setConfirmStop(true) : undefined }),
         actionError ? h('div', { role: 'alert', className: 'notice danger' }, actionError) : null,
-        !current ? node('div', 'stack', !error ? h('div', { className: 'notice blue', role: 'status' }, node('div', 'notice-main', runIcon('Info'), node('div', '', h('strong', null, loading ? '正在读取当前运行' : '当前尚无运行记录'), h('p', null, '正在读取阶段状态与已保存产物。首次读取完成后显示本次运行信息。')))) : null,
+        !current ? node('div', 'stack', !error ? h('div', { className: 'notice blue', role: 'status' }, node('div', 'notice-main', runIcon('Info'), node('div', '', h('strong', null, loading ? '正在读取当前运行' : '当前尚无运行记录'), h('p', null, loading ? '正在同步执行阶段与已保存的结果。' : '可以返回任务列表，选择已有运行记录的任务。')))) : null,
           loading ? node('section', 'panel', node('div', 'skeleton large'), h('div', { className: 'skeleton', style: { width: '75%' } }), node('div', 'divider'), node('div', 'grid3', [0, 1, 2].map(i => h('div', { key: i }, h('div', { className: 'skeleton', style: { width: '60%' } }), h('div', { className: 'skeleton', style: { height: 120 } }), h('div', { className: 'skeleton', style: { width: '80%' } }))))) : null,
-          node('p', 'small muted', '阶段状态尚未读取，不推断运行成功或失败。')) : h(React.Fragment, null,
-          node('div', 'hero-band', node('div', '', node('div', 'row', h('h2', null, error ? `上次记录：${current.phase_title ?? ''}` : p.stopping ? p.executionLabel : finished ? '本次分析已完成' : p.stopped ? '本次运行已停止' : attention ? `${current.phase_title ?? '当前阶段'}需要处理` : p.failed ? '本次分析失败' : `正在进行${current.phase_title ?? active?.title ?? '分析'}`), badge(status, tone)),
-            h('p', null, error ? '当前状态未知，下方是最后成功读取的运行信息。' : p.failed ? '已有结果和失败会话已保留，可查看原因后继续分析。' : current.blocking_reason ? sourceFirstRecordBody(current.blocking_reason) : finished ? completionSummary : p.stopped ? '源码快照、已接受单元和运行记录均已保留。' : '已有产物可随时查看，新的结果会陆续保存。')),
-            node('p', 'small muted run-progress-summary', error ? '等待重新同步' : steps.length ? `已完成 ${current.workflow?.completed_steps?.length ?? steps.filter(step => step.status === 'completed').length} / ${steps.length} 个阶段` : '阶段进度尚未读取')),
+          !loading && !error && button('重试读取', retry, '', !retry)) : h(React.Fragment, null,
+          node('div', 'hero-band', node('div', '',
+            node('div', 'row', h('h2', {role:'status'}, bannerTitle), status==='运行中' || status==='等待决定' ? badge(status,tone) : null),
+            h('p', null, bannerHint),
+            inlineStop && h(StopProgress,{task:stopTask,compact:true})),
+            node('p', 'small muted run-progress-summary', error ? '等待重新同步' : steps.length ? `已完成 ${current.workflow?.completed_steps?.length ?? steps.filter(step => step.status === 'completed').length} / ${steps.length} 个阶段` : '阶段进度尚未读取',
+              !error && steps.length > 0 && h('span', {className:'run-status-steps','aria-hidden':true},steps.map(step=>
+                h('i',{key:step.step,'data-status':step.status}))))),
           p.failed && !error ? h('p', { role: 'alert', className: 'notice danger' }, failureReason) : null,
           attention && !error ? h('div', { className: 'notice warn', style: { marginBottom: 24 } }, node('div', 'notice-main', runIcon('CircleAlert'), node('div', '', h('strong', null, '选择接下来的处理方式'), h('p', null, !task ? '此 Run 未关联任务记录，无法继续执行或交付；可查看已有结果。' : sourceFirstRecordBody(current.blocking_reason) || '查看未解决事项，继续处理或交付已有结果。'))), node('div', 'row', button('交付已有结果', () => perform('deliver', deliver), '', !task), current?.review_policy === 'enabled' && button('继续修正', () => perform('resume', resume), '', !task?.can_resume))) : null,
           current.partial_delivery ? h('div', { className: 'notice warn', role: 'alert' },
             h('strong', null, '部分交付'), h('p', null, '已有结果可查看，未解决事项仍需确认。'),
             current.workflow?.unresolved?.length ? h('ul', null, current.workflow.unresolved.map((item, index) => h('li', { key: index }, sourceFirstRecordBody(typeof item === 'string' ? item : item.message ?? item.title ?? item)))) : null) : null,
           h('section', { className: 'run-agent-execution', 'aria-label': '执行 Agent 详情' },
-            h(ExecutionTimelineView, { timeline: current.execution_timeline, stale: Boolean(error), onSession: selection => setSessionsOpen(selection) },
+            h(ExecutionTimelineView, { key: current.run_id, timeline: current.execution_timeline, stale: Boolean(error), runLive: live,
+              workflow:current.workflow, execution:current.execution_view, risks:riskApplicable(current) ? current.details?.risks : null, inspect:inspectStep, openRisk,
+              onSession: selection => setSessionsOpen(selection) },
               h('button', { type: 'button', className: 'btn', disabled: !current?.run_id || !cwd, onClick: () => setSessionsOpen(true) }, 'Agent 会话管理'))),
-          h('details', { className: 'run-execution-details run-detail-disclosure', key: current.run_id },
+          h('details', { ref:runDetails, className: 'run-execution-details run-detail-disclosure', key: current.run_id },
             h('summary', null, '更多运行信息'),
             node('div', 'metrics', stat('阶段已完成', h(React.Fragment, null, current.workflow?.completed_steps?.length ?? steps.filter(step => step.status === 'completed').length, node('span', 'small muted', ` / ${steps.length}`))), stat('运行时长', duration), stat('用户介入', attention || p.failed ? '需要' : '无需')),
           h(RunExecutionSummary, { current, task, stale: Boolean(error) }),
@@ -982,7 +1239,7 @@ window.__ModuleLoader__.load({
           confirmStop ? node('div', 'run-overlay', h('section', { className: 'modal', ref: dialog, role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'pangea-stop-title', onKeyDown: event => {
             if (event.key === 'Escape' && !pending) { event.preventDefault(); setConfirmStop(false) }
             if (event.key === 'Tab') { const items = [...dialog.current.querySelectorAll('button:not(:disabled)')]; if (!items.length) { event.preventDefault(); return }; const first = items[0], last = items.at(-1); if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() } }
-          } }, node('div', 'modal-head', h('h2', { id: 'pangea-stop-title' }, '停止本次运行？'), h('button', { type: 'button', className: 'close', disabled: Boolean(pending), onClick: () => setConfirmStop(false), 'aria-label': '关闭' }, runIcon('X'))), h('p', null, '停止后保留源码快照、已保存草稿、已完成提交和运行记录。确认旧执行停止后，按检查点续接未完成任务。'), h('div', { className: 'callout', style: { marginTop: 20 } }, node('div', 'row between', h('strong', null, taskDisplayName(task, current)), badge(status, tone)), node('p', 'small', `${current?.run_id} · ${current?.phase_title} · ${current?.analysis?.completed ?? 0} / ${current?.analysis?.total ?? 0} 单元已接受`)), h('p', { className: 'small', style: { marginTop: 18 } }, '正式操作会等待执行端确认停止，再更新状态。'), stopBlockedReason ? h('p', { role: 'alert' }, stopBlockedReason) : null, actionError ? h('p', { role: 'alert' }, actionError) : null, node('div', 'modal-footer', button('继续运行', () => setConfirmStop(false)), button(pending === 'stop' ? '正在请求停止…' : '确认停止', () => perform('stop', stop), 'danger', Boolean(stopBlockedReason))))) : null)
+          } }, node('div', 'modal-head', h('h2', { id: 'pangea-stop-title' }, '停止本次运行？'), h('button', { type: 'button', className: 'close', disabled: Boolean(pending), onClick: () => setConfirmStop(false), 'aria-label': '关闭' }, runIcon('X'))), h('p', null, '停止后保留源码快照、已保存草稿、已完成提交和运行记录。确认旧执行停止后，按检查点续接未完成任务。'), h('div', { className: 'callout', style: { marginTop: 20 } }, node('div', 'row between', h('strong', null, taskDisplayName(task, current)), badge(status, tone)), node('p', 'small', `${current?.run_id} · ${current?.phase_title} · ${current?.analysis?.completed ?? 0} / ${current?.analysis?.total ?? 0} 单元已接受`)), h('p', { className: 'small', style: { marginTop: 18 } }, '等待执行端确认退出后，页面会更新停止状态。'), stopBlockedReason ? h('p', { role: 'alert' }, stopBlockedReason) : null, actionError ? h('p', { role: 'alert' }, actionError) : null, node('div', 'modal-footer', button('继续运行', () => setConfirmStop(false)), button(pending === 'stop' ? '正在请求停止…' : '确认停止', () => perform('stop', stop), 'danger', Boolean(stopBlockedReason))))) : null)
     }
 
     const inject = ['pangea', 'sessions', 'uiWorkspace']
@@ -1556,64 +1813,64 @@ window.__ModuleLoader__.load({
       .pangea-companion.b03-task-screen { background: var(--pangea-canvas, #f3f4f7); }
       .pangea-page-heading { margin: 0; }
       .pangea-page-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; flex-shrink: 0; }
-      .b03-task-breadcrumb { display: flex; align-items: center; gap: 8px; margin-bottom: 17px; color: #70767d; font-size: 12px; line-height: normal; }
+      .b03-task-breadcrumb { display: flex; align-items: center; gap: 8px; margin-bottom: 17px; color: #506685; font-size: 12px; line-height: normal; }
       .b03-task-breadcrumb span { color: #9aa0a6; }
       .b03-task-page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
       .b03-task-page-head.without-breadcrumb { margin-top: 33px; }
-      .b03-task-page-head h1 { margin: 0; color: #25292e; font-size: 27px; font-weight: 650; line-height: 1.4; letter-spacing: -.5px; }
-      .b03-task-page-head p { margin: 9px 0 0; color: #70767d; font-size: 12px; line-height: 1.8; }
+      .b03-task-page-head h1 { margin: 0; color: #1d3555; font-size: 27px; font-weight: 650; line-height: 1.4; letter-spacing: -.5px; }
+      .b03-task-page-head p { margin: 9px 0 0; color: #506685; font-size: 12px; line-height: 1.8; }
       .b03-task-actions { display: flex; align-items: center; gap: 8px; margin-top: 15px; }
-      .b03-task-action { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 7px 13px; border: 1px solid #e5e7e4; border-radius: 6px; background: #fff; color: #25292e; font-size: 12px; white-space: nowrap; }
-      .b03-task-action-primary { border-color: #25292e; background: #25292e; color: #fff; }
+      .b03-task-action { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 7px 13px; border: 1px solid #e5e7e4; border-radius: 6px; background: #fff; color: #1d3555; font-size: 12px; white-space: nowrap; }
+      .b03-task-action-primary { border-color: #1d3555; background: #1d3555; color: #fff; }
       .b03-task-metrics { display: flex; align-items: center; gap: 32px; margin: 0 0 25px; }
       .b03-task-stat { min-width: 110px; padding-left: 25px; border-left: 1px solid #e5e7e4; }
       .b03-task-stat:first-child { padding-left: 0; border-left: 0; }
-      .b03-task-stat span { display: block; color: #70767d; font-size: 12px; }
+      .b03-task-stat span { display: block; color: #506685; font-size: 12px; }
       .b03-task-stat strong { display: block; font-size: 27px; line-height: 1.5; font-weight: 500; font-variant-numeric: tabular-nums; }
       .b03-task-panel { padding: 22px; border: 1px solid #e5e7e4; border-radius: 10px; background: #fff; }
       .b03-task-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px; margin-bottom: 19px; }
-      .b03-task-search { width: 100%; min-height: 40px; margin: 0; padding: 9px 12px; border: 1px solid #dce0dd; border-radius: 6px; background: #fff; color: #25292e; font-size:14px; }
+      .b03-task-search { width: 100%; min-height: 40px; margin: 0; padding: 9px 12px; border: 1px solid #dce0dd; border-radius: 6px; background: #fff; color: #1d3555; font-size:14px; }
       .b03-task-control-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
       .b03-task-filters { display: flex; align-items: center; gap: 10px; min-width: 0; }
-      .b03-task-filter { box-sizing: border-box; height: 29px; flex: 0 0 auto; padding: 6px 11px; border: 1px solid #e5e7e4; border-radius: 5px; background: #fff; color: #25292e; font-size: 12px; }
-      .b03-task-filter[aria-pressed="true"] { border-color: #25292e; background: #25292e; color: #fff; }
+      .b03-task-filter { box-sizing: border-box; height: 29px; flex: 0 0 auto; padding: 6px 11px; border: 1px solid #e5e7e4; border-radius: 5px; background: #fff; color: #1d3555; font-size: 12px; }
+      .b03-task-filter[aria-pressed="true"] { border-color: #1d3555; background: #1d3555; color: #fff; }
       .b03-task-sort { margin-left: auto; color: #496988; font-size: 12px; white-space: nowrap; }
       .b03-task-table-wrap { overflow-x: auto; }
       .b03-task-table { width: 100%; border-collapse: collapse; text-align: left; font-size:14px; }
-      .b03-task-table th { height: 50px; padding: 0 13px; border-bottom: 1px solid #e5e7e4; background: #f3f4f2; color: #70767d; font-size: 12px; font-weight: 500; line-height: 1.8; white-space: nowrap; }
-      .b03-task-table td { padding: 14px 13px; border-bottom: 1px solid #e5e7e4; color: #25292e; line-height: 1.8; vertical-align: top; }
+      .b03-task-table th { height: 50px; padding: 0 13px; border-bottom: 1px solid #e5e7e4; background: #f3f4f2; color: #506685; font-size: 12px; font-weight: 500; line-height: 1.8; white-space: nowrap; }
+      .b03-task-table td { padding: 14px 13px; border-bottom: 1px solid #e5e7e4; color: #1d3555; line-height: 1.8; vertical-align: top; }
       .b03-task-table tbody tr:last-child td { border-bottom: 0; }
       .pangea-task-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 92px; }
       .pangea-task-row-actions button { white-space: nowrap; }
-      .pangea-task-action-overlay { position: fixed; inset: 0; z-index: 120; padding: 24px; display: flex; align-items: center; justify-content: center; background: rgba(24, 28, 32, .35); }
-      .pangea-task-action-dialog { box-sizing: border-box; width: min(480px, 100%); max-height: calc(100vh - 48px); overflow: auto; padding: 24px; background: #fff; border: 1px solid #e5e7e4; border-radius: 12px; box-shadow: 0 12px 40px rgba(20, 25, 30, .16); font-size: 14px; line-height: 1.7; }
+      .pangea-task-action-overlay { position: fixed; inset: 0; z-index: 120; padding: 24px; display: flex; align-items: center; justify-content: center; background: rgba(32,74,123, .35); }
+      .pangea-task-action-dialog { box-sizing: border-box; width: min(480px, 100%); max-height: calc(100vh - 48px); overflow: auto; padding: 24px; background: #fff; border: 1px solid #e5e7e4; border-radius: 12px; box-shadow: 0 12px 40px rgba(32,74,123, .16); font-size: 14px; line-height: 1.7; }
       .pangea-task-action-dialog h2 { margin: 0 0 16px; font-size: 20px; }
       .pangea-task-action-footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
       .b03-task-first-cell { display: flex; align-items: center; gap: 12px; min-width: 220px; }
       .b03-task-first-cell .b03-task-subtitle { margin-top: 0; line-height: 1.8; }
-      .b03-task-icon { display: grid; width: 37px; height: 37px; flex: 0 0 37px; place-items: center; border: 1px solid #e5e7e4; border-radius: 8px; background: #fff; color: #70767d; }
+      .b03-task-icon { display: grid; width: 37px; height: 37px; flex: 0 0 37px; place-items: center; border: 1px solid #e5e7e4; border-radius: 8px; background: #fff; color: #506685; }
       .b03-task-title, .b03-task-run, .b03-task-open { display: inline-flex; align-items: center; gap: 5px; min-width: 0; padding: 0; border: 0; color: #496988; background: transparent; text-align: left; font: inherit; cursor: pointer; }
       .b03-task-title { color: #496988; font-size: 12px; font-weight: 400; }
-      .b03-task-subtitle { margin-top: 4px; color: #70767d; font-size: 12px; line-height: 1.6; }
+      .b03-task-subtitle { margin-top: 4px; color: #506685; font-size: 12px; line-height: 1.6; }
       .b03-task-run { white-space: nowrap; font-size: 12px; }
       .b03-task-run-cell { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
-      .b03-task-open { color: #25292e; font-size: 12px; white-space: nowrap; }
+      .b03-task-open { color: #1d3555; font-size: 12px; white-space: nowrap; }
       .b03-task-open svg, .b03-task-run svg { width: 14px; height: 14px; }
       .b03-task-title { line-height: 1.7; }
-      .b03-task-status { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 4px; background: #f3f4f2; color: #70767d; font-size:12px; line-height: 1.5; white-space: nowrap; }
+      .b03-task-status { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 4px; background: #f3f4f2; color: #506685; font-size:12px; line-height: 1.5; white-space: nowrap; }
       .b03-task-status.good { background: #eaf5ee; color: #20765a; }
       .b03-task-status.blue { background: #edf3f8; color: #496988; }
       .b03-task-status.warn { background: #fbf4e6; color: #926316; }
-      .b03-task-meta { color: #70767d; font-size: 12px; font-variant-numeric: tabular-nums; }
-      .b03-task-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 18px; color: #70767d; font-size: 12px; }
+      .b03-task-meta { color: #506685; font-size: 12px; font-variant-numeric: tabular-nums; }
+      .b03-task-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 18px; color: #506685; font-size: 12px; }
       .b03-unlinked-runs { margin-top: 20px; padding-top: 17px; border-top: 1px solid #e5e7e4; }
-      .b03-unlinked-runs > summary { color: #70767d; font-size: 12px; line-height: normal; cursor: pointer; }
+      .b03-unlinked-runs > summary { color: #506685; font-size: 12px; line-height: normal; cursor: pointer; }
       .b03-unlinked-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 14px 0; border-bottom: 1px solid #e5e7e4; }
       .b03-task-panel.first-use { display: flex; min-height: 531px; flex-direction: column; justify-content: space-between; padding: 22px; }
       .b03-task-first-use-content { display: flex; flex-direction: column; align-items: center; padding: 67px 0 20px; text-align: center; }
-      .b03-task-empty-icon { display: grid; width: 52px; height: 52px; place-items: center; margin-bottom: 22px; border: 1px solid #e5e7e4; border-radius: 13px; color: #70767d; }
+      .b03-task-empty-icon { display: grid; width: 52px; height: 52px; place-items: center; margin-bottom: 22px; border: 1px solid #e5e7e4; border-radius: 13px; color: #506685; }
       .b03-task-empty-icon svg { width: 22px; height: 22px; }
-      .b03-task-first-use-content h2, .b03-task-filter-empty-content h2 { margin: 0; color: #25292e; font-size: 20px; font-weight: 600; line-height: 1.5; }
+      .b03-task-first-use-content h2, .b03-task-filter-empty-content h2 { margin: 0; color: #1d3555; font-size: 20px; font-weight: 600; line-height: 1.5; }
       .b03-task-first-use-content p, .b03-task-filter-empty-content p { max-width: 500px; margin: 10px 0 24px; color: #496988; font-size:14px; line-height: 1.8; }
       .b03-task-first-use-steps { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 20px; padding: 18px 82px 24px; border-top: 1px solid #e5e7e4; }
       .b03-task-first-use-steps span { display: block; margin-bottom: 7px; color: #496988; font-size:12px; }
@@ -1622,66 +1879,66 @@ window.__ModuleLoader__.load({
       .b03-task-panel.filtered-empty { min-height: 472px; padding: 22px; }
       .b03-task-filter-empty-content { display: flex; flex-direction: column; align-items: center; margin-top: 83px; text-align: center; }
       .b03-task-filter-empty-content p { max-width: 650px; margin-bottom: 24px; }
-      .b03-task-filter-empty-content button { min-height: 36px; padding: 7px 13px; border: 1px solid #e5e7e4; border-radius: 6px; background: #fff; color: #25292e; font-size: 12px; }
-      .b03-task-filter-chip { display: inline-flex; align-items: center; gap: 5px; height: 29px; padding: 6px 11px; border: 1px solid #e5e7e4; border-radius: 5px; background: #fff; color: #25292e; font-size: 12px; }
-      .b03-task-filter-chip[aria-pressed="true"] { border-color: #25292e; background: #25292e; color: #fff; }
-      .b03-task-filter-empty-icon { display: grid; width: 52px; height: 52px; place-items: center; margin-bottom: 22px; border: 1px solid #e5e7e4; border-radius: 13px; color: #70767d; }
+      .b03-task-filter-empty-content button { min-height: 36px; padding: 7px 13px; border: 1px solid #e5e7e4; border-radius: 6px; background: #fff; color: #1d3555; font-size: 12px; }
+      .b03-task-filter-chip { display: inline-flex; align-items: center; gap: 5px; height: 29px; padding: 6px 11px; border: 1px solid #e5e7e4; border-radius: 5px; background: #fff; color: #1d3555; font-size: 12px; }
+      .b03-task-filter-chip[aria-pressed="true"] { border-color: #1d3555; background: #1d3555; color: #fff; }
+      .b03-task-filter-empty-icon { display: grid; width: 52px; height: 52px; place-items: center; margin-bottom: 22px; border: 1px solid #e5e7e4; border-radius: 13px; color: #506685; }
       .b03-task-filter-empty-icon svg { width: 22px; height: 22px; }
       .pangea-companion:has(.b03-run-record-screen) > div:has(> .pangea-panel-header) { display: none !important; }
       .b03-run-record-screen { min-height: 100%; background: var(--workflow-canvas); color: var(--pangea-ink,#1e2128); font-family:var(--pangea-font,"Segoe UI","Microsoft YaHei UI",sans-serif); font-synthesis: none; text-rendering: auto; -webkit-font-smoothing: auto; }
       .b03-run-record-layout { display: grid; gap: var(--workflow-gap); min-width: 0; }
-      .b03-run-record-breadcrumb { display: flex; align-items: center; gap: 8px; margin-bottom: 17px; color: #70767d; font-size: 12px; line-height: normal; }
+      .b03-run-record-breadcrumb { display: flex; align-items: center; gap: 8px; margin-bottom: 17px; color: #506685; font-size: 12px; line-height: normal; }
       .b03-run-record-breadcrumb button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
       .b03-run-record-breadcrumb [aria-current="page"] { color: #4f5964; }
       .b03-run-record-page-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
-      .b03-run-record-page-head h1 { margin: 0; color: #25292e; font-size: 27px; font-weight: 650; line-height: 1.4; letter-spacing: -.5px; }
-      .b03-run-record-page-head p { margin: 9px 0 0; color: #70767d; font-size: 12px; line-height: 1.8; }
-      .b03-run-record-action { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 7px 13px; border: 1px solid #e5e7e4; border-radius: 6px; background: #fff; color: #25292e; font-size: 12px; white-space: nowrap; }
+      .b03-run-record-page-head h1 { margin: 0; color: #1d3555; font-size: 27px; font-weight: 650; line-height: 1.4; letter-spacing: -.5px; }
+      .b03-run-record-page-head p { margin: 9px 0 0; color: #506685; font-size: 12px; line-height: 1.8; }
+      .b03-run-record-action { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 7px 13px; border: 1px solid #e5e7e4; border-radius: 6px; background: #fff; color: #1d3555; font-size: 12px; white-space: nowrap; }
       .b03-run-record-action svg { width: 15px; height: 15px; }
       .b03-run-record-notice { display: flex; align-items: flex-start; gap: 10px; padding: 15px 17px; border-radius: 7px; background: #edf3f8; color: #496988; }
       .b03-run-record-notice > svg { width: 17px; height: 17px; flex: 0 0 auto; margin-top: 1px; }
       .b03-run-record-notice strong { font-size:14px; line-height: 1.7; }
       .b03-run-record-notice p { margin: 4px 0 0; font-size: 12px; line-height: 1.8; }
       .b03-run-record-card { min-width: 0; padding: 22px; border: 1px solid #e5e7e4; border-radius: 10px; background: #fff; }
-      .b03-run-record-card h2 { margin: 0 0 17px; color: #25292e; font-size: 15px; font-weight: 600; line-height: normal; }
+      .b03-run-record-card h2 { margin: 0 0 17px; color: #1d3555; font-size: 15px; font-weight: 600; line-height: normal; }
       .b03-run-record-metrics { display: flex; align-items: center; gap: 32px; }
       .b03-run-record-metric { min-width: 110px; padding-left: 25px; border-left: 1px solid #e5e7e4; }
       .b03-run-record-metric:first-child { padding-left: 0; border-left: 0; }
-      .b03-run-record-metric span { display: block; color: #70767d; font-size: 12px; line-height: normal; }
-      .b03-run-record-metric strong { color: #25292e; font-size: 27px; font-weight: 500; line-height: 1.5; letter-spacing: -.7px; font-variant-numeric: tabular-nums; }
+      .b03-run-record-metric span { display: block; color: #506685; font-size: 12px; line-height: normal; }
+      .b03-run-record-metric strong { color: #1d3555; font-size: 27px; font-weight: 500; line-height: 1.5; letter-spacing: -.7px; font-variant-numeric: tabular-nums; }
       .b03-run-record-divider { margin: 18px 0; border-top: 1px solid #e5e7e4; }
       .b03-run-record-summary { line-height: 1.9; }
-      .b03-run-record-summary-title { margin: 0 0 10px; color: #25292e; font-size: 15px; font-weight: 600; line-height: inherit; }
-      .b03-run-record-summary p { margin: 0 0 15px; color: #25292e; font-size:14px; line-height: 1.8; }
-      .b03-run-record-summary .b03-run-record-summary-meta { color: #70767d; }
+      .b03-run-record-summary-title { margin: 0 0 10px; color: #1d3555; font-size: 15px; font-weight: 600; line-height: inherit; }
+      .b03-run-record-summary p { margin: 0 0 15px; color: #1d3555; font-size:14px; line-height: 1.8; }
+      .b03-run-record-summary .b03-run-record-summary-meta { color: #506685; }
       .b03-run-record-inputs { display: grid; grid-template-columns: 105px minmax(0,1fr); gap: 14px 17px; margin: 0; font-size:14px; line-height: 1.8; }
-      .b03-run-record-inputs dt { color: #70767d; }
+      .b03-run-record-inputs dt { color: #506685; }
       .b03-run-record-inputs dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
       .b03-run-record-inputs .mono { font-family: Consolas, monospace; font-size: 12px; }
       .b03-run-record-status { color: #20765a; }
       .b03-overview-screen { color: var(--pangea-ink, #1e2128); background: var(--pangea-canvas, #f3f4f7); font-family:var(--pangea-font,"Segoe UI","Microsoft YaHei UI",sans-serif); font-synthesis: none; text-rendering: auto; -webkit-font-smoothing: auto !important; }
       .b03-overview-screen button { font-family: inherit; }
       .b03-overview-hero { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 6px 0 23px; border-bottom: 1px solid #e5e7e4; margin: 25px 0 26px; }
-      .b03-overview-breadcrumb { display: flex; align-items: center; gap: 8px; margin: 0 0 17px; color: #70767d; font-size: 12px; line-height: 18px; }
+      .b03-overview-breadcrumb { display: flex; align-items: center; gap: 8px; margin: 0 0 17px; color: #506685; font-size: 12px; line-height: 18px; }
       .b03-overview-breadcrumb button { min-width: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
       .b03-overview-breadcrumb > span:not([aria-hidden]):not([aria-current]) { min-width: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .b03-overview-breadcrumb [aria-current="page"] { color: #4f5964; }
       .b03-overview-page-hero { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 0 0 22px; }
       .b03-overview-page-hero > div:first-child { min-width: 0; }
       .b03-overview-page-hero h1 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-      .b03-overview-run-meta { max-width: 650px; margin-top: 9px; color: #70767d; font-size: 12px; line-height: 1.8; }
+      .b03-overview-run-meta { max-width: 650px; margin-top: 9px; color: #506685; font-size: 12px; line-height: 1.8; }
       .b03-overview-page-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
       .b03-overview-nav { display: flex !important; align-items: stretch; gap: 28px !important; margin: 0 !important; overflow-x: auto; border-bottom: 1px solid #e5e7e4; }
-      .b03-overview-nav button { flex: 0 0 auto; padding: 9px 0 13px !important; color: #70767d !important; font-size:14px !important; }
-      .b03-overview-nav button[aria-current="page"] { color: #25292e !important; border-bottom-color: var(--workflow-accent) !important; font-weight: 600 !important; }
+      .b03-overview-nav button { flex: 0 0 auto; padding: 9px 0 13px !important; color: #506685 !important; font-size:14px !important; }
+      .b03-overview-nav button[aria-current="page"] { color: #1d3555 !important; border-bottom-color: var(--workflow-accent) !important; font-weight: 600 !important; }
       .b03-overview-hero h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 23px; font-weight: 600; line-height: 1.5; }
       .b03-overview-status { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 4px; font-size:12px; font-weight: 500; line-height: 1.6; white-space: nowrap; }
       .b03-overview-status-complete { background: #e9f7ef; color: #26754e; }
       .b03-overview-status-running { background: #edf4fc; color: #35699b; }
       .b03-overview-status-attention, .b03-overview-status-partial { background: #fff3df; color: #9a5b00; }
       .b03-overview-status-stopped { background: #f0f2f3; color: #667085; }
-      .b03-overview-hero p { margin: 6px 0 0; color: #70767d; font-size:14px; line-height: 1.8; }
-      .b03-overview-hero-action { display: inline-flex; align-items: center; flex: 0 0 auto; min-height: 36px; padding: 0 15px; border: 1px solid #25292e; border-radius: 5px; background: #25292e; color: #fff; font: inherit; font-size: 12px; cursor: pointer; }
+      .b03-overview-hero p { margin: 6px 0 0; color: #506685; font-size:14px; line-height: 1.8; }
+      .b03-overview-hero-action { display: inline-flex; align-items: center; flex: 0 0 auto; min-height: 36px; padding: 0 15px; border: 1px solid #1d3555; border-radius: 5px; background: #1d3555; color: #fff; font: inherit; font-size: 12px; cursor: pointer; }
       .b03-overview-attention { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 18px; margin: -1px 0 23px; border-radius: 8px; background: #fbf4e5; color: #8c5700; }
       .b03-overview-attention strong { display: block; font-size:14px; font-weight: 600; }
       .b03-overview-attention p { margin: 5px 0 0; color: #94620f; font-size: 12px; line-height: 1.7; }
@@ -1698,15 +1955,15 @@ window.__ModuleLoader__.load({
       .b03-overview-summary { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 22px; }
       .b03-overview-summary > div { min-width: 0; padding-left: 25px; border-left: 1px solid #e5e7e4; }
       .b03-overview-summary > div:first-child { padding-left: 0; border-left: 0; }
-      .b03-overview-summary span { display: block; color: #70767d; font-size: 12px; }
+      .b03-overview-summary span { display: block; color: #506685; font-size: 12px; }
       .b03-overview-summary strong { display: block; font-size: 27px; line-height: 1.5; font-weight: 500; font-variant-numeric: tabular-nums; }
-      .b03-overview-summary small { display: block; color: #70767d; font-size:12px; }
+      .b03-overview-summary small { display: block; color: #506685; font-size:12px; }
       .b03-overview-copy { padding-top: 17px; margin-top: 28px; border-top: 1px solid #e5e7e4; font-size:14px; line-height: 1.8; }
       .b03-overview-summary + .b03-overview-copy { margin-top: 26px; padding-bottom: 20px; }
       .b03-overview-copy p { margin: 0 0 14px; }
       .b03-overview-copy p:last-child { margin-bottom: 0; }
       .b03-overview-findings { width: 100%; border-collapse: collapse; text-align: left; font-size:14px; }
-      .b03-overview-findings th { padding: 14px 13px; color: #70767d; background: #f3f4f2; font-size: 12px; font-weight: 500; line-height: 1.8; }
+      .b03-overview-findings th { padding: 14px 13px; color: #506685; background: #f3f4f2; font-size: 12px; font-weight: 500; line-height: 1.8; }
       .b03-overview-findings td { padding: 14px 13px; border-bottom: 1px solid #e5e7e4; vertical-align: top; line-height: 1.8; }
       .b03-overview-findings td:nth-child(2) { max-width: 400px; }
       .b03-overview-findings td:nth-child(2) .b03-task-run { margin: 0 4px 0 0; white-space: normal; }
@@ -1716,39 +1973,39 @@ window.__ModuleLoader__.load({
       .b03-overview-validation-running { background: #edf4fc; color: #35699b; }
       .b03-overview-validation-done { background: #e9f7ef; color: #26754e; }
       .b03-overview-validation-waiting { background: #f0f2f3; color: #667085; }
-      .b03-overview-topic { display: block; padding: 0; border: 0; background: transparent; color: #25292e; font-size:14px; font-weight: 600; line-height: 1.8; text-align: left; cursor: pointer; }
-      .b03-overview-findings-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 0; margin-top: 16px; border-top: 0; color: #70767d; font-size: 12px; }
+      .b03-overview-topic { display: block; padding: 0; border: 0; background: transparent; color: #1d3555; font-size:14px; font-weight: 600; line-height: 1.8; text-align: left; cursor: pointer; }
+      .b03-overview-findings-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 0; margin-top: 16px; border-top: 0; color: #506685; font-size: 12px; }
       .b03-overview-main > .b03-overview-card:nth-child(2) { padding-bottom: 22px; }
       .b03-overview-kv { display: grid; grid-template-columns: 105px minmax(0, 1fr); gap: 14px 17px; margin: 0; font-size:14px; line-height: 1.8; }
-      .b03-overview-kv dt { color: #70767d; }
+      .b03-overview-kv dt { color: #506685; }
       .b03-overview-kv dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
       .b03-overview-aside-divider { margin: 18px 0; border-top: 1px solid #e5e7e4; }
       .b03-overview-card-heading + .b03-overview-kv + .b03-overview-aside-divider { margin-top: 18px; }
-      .b03-overview-aside-note { margin: 0; padding-top: 0; color: #70767d; font-size: 12px; line-height: 1.8; }
-      .b03-overview-file small { display: block; color: #70767d; font-size:12px; }
+      .b03-overview-aside-note { margin: 0; padding-top: 0; color: #506685; font-size: 12px; line-height: 1.8; }
+      .b03-overview-file small { display: block; color: #506685; font-size:12px; }
       .b03-report-breadcrumb, .b03-report-page-head, .b03-report-tabs, .b03-report-document, .b03-report-nav, .b03-report-traceability { font-family:var(--pangea-font,"Segoe UI","Microsoft YaHei UI",sans-serif); font-synthesis: none; text-rendering: auto; -webkit-font-smoothing: auto; }
-      .b03-report-breadcrumb { display: flex; align-items: center; gap: 8px; margin-bottom: 17px; color: #70767d; font-size: 12px; line-height: 16px; }
+      .b03-report-breadcrumb { display: flex; align-items: center; gap: 8px; margin-bottom: 17px; color: #506685; font-size: 12px; line-height: 16px; }
       .b03-report-breadcrumb button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
       .b03-report-breadcrumb [aria-current="page"] { color: #4f5964; }
       .b03-report-page-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 22px; flex-wrap: wrap; }
-      .b03-report-page-head h1 { margin: 0; color: #25292e; font-size: 27px; font-weight: 650; line-height: 1.4; letter-spacing: -.5px; }
-      .b03-report-page-head p { min-height: 22.59375px; margin: 9px 0 0; color: #70767d; font-size: 12px; line-height: 1.8; }
+      .b03-report-page-head h1 { margin: 0; color: #1d3555; font-size: 27px; font-weight: 650; line-height: 1.4; letter-spacing: -.5px; }
+      .b03-report-page-head p { min-height: 22.59375px; margin: 9px 0 0; color: #506685; font-size: 12px; line-height: 1.8; }
       .b03-report-page-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
-      .b03-report-page-action { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 7px 13px; border: 1px solid #e5e7e4; border-radius: 6px; background: #fff; color: #25292e; font-size: 12px; white-space: nowrap; }
-      .b03-report-page-action.primary { border-color: #25292e; background: #25292e; color: #fff; }
+      .b03-report-page-action { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 7px 13px; border: 1px solid #e5e7e4; border-radius: 6px; background: #fff; color: #1d3555; font-size: 12px; white-space: nowrap; }
+      .b03-report-page-action.primary { border-color: #1d3555; background: #1d3555; color: #fff; }
       .b03-report-page-action svg { width: 15px; height: 15px; }
       .b03-report-tabs { display: flex; gap: 28px; margin: 7px 0 25px; border-bottom: 1px solid #e5e7e4; flex-wrap: wrap; }
-      .b03-report-tabs button { display: inline-flex; align-items: center; border: 0; border-bottom: 2px solid transparent; padding: 9px 0 13px; background: transparent; color: #70767d; font-size:14px; white-space: nowrap; }
-      .b03-report-tabs button[aria-current="page"] { color: #25292e; border-bottom-color: var(--workflow-accent); font-weight: 600; }
-      .b03-report-tabs small { margin-left: 5px; color: #70767d; font-size:12px; }
+      .b03-report-tabs button { display: inline-flex; align-items: center; border: 0; border-bottom: 2px solid transparent; padding: 9px 0 13px; background: transparent; color: #506685; font-size:14px; white-space: nowrap; }
+      .b03-report-tabs button[aria-current="page"] { color: #1d3555; border-bottom-color: var(--workflow-accent); font-weight: 600; }
+      .b03-report-tabs small { margin-left: 5px; color: #506685; font-size:12px; }
       .b03-report-layout { display: grid; width: 100%; margin: 0; grid-template-columns: minmax(0,1fr) 310px; gap: 24px; align-items: start; }
       .b03-report-document { padding: 22px; border: 1px solid #e5e7e4; border-radius: 10px; background: #fff; line-height: 1.9; }
-      .b03-report-document { color: #25292e; }
-      .b03-report-nav { color: #25292e; }
+      .b03-report-document { color: #1d3555; }
+      .b03-report-nav { color: #1d3555; }
       .b03-report-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; margin-bottom: 20px; }
       .b03-report-document .b03-report-head .pangea-eyebrow { margin-bottom: 10px; }
       .b03-report-document .b03-report-head h2 { margin: 0; font-size: 22px; font-weight: 600; }
-      .b03-report-document .b03-report-head p { margin: 8px 0 15px; color: #70767d; font-size: 12px; line-height: 1.8; }
+      .b03-report-document .b03-report-head p { margin: 8px 0 15px; color: #506685; font-size: 12px; line-height: 1.8; }
       .b03-report-status { flex-shrink: 0; padding: 3px 8px; border-radius: 4px; background: #eaf5ee; color: #20765a; font-size:12px; line-height: 1.5; }
       .b03-report-status.partial { background: #fbf4e6; color: #926316; }
       .b03-report-partial-notice { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin: 0; padding: 15px 17px; border-radius: 7px; background: #fbf4e6; color: #926316; }
@@ -1768,10 +2025,10 @@ window.__ModuleLoader__.load({
       .b03-report-nav { display: grid; gap: 18px; }
       .b03-report-nav > .b03-overview-card h3 { line-height: 1.333333; }
       .b03-report-nav button { justify-content: flex-start; width: 100%; text-align: left; }
-      .b03-report-nav .b03-report-outline-link { min-height: 0; padding: 14px 0; border: 0; border-bottom: 1px solid #e5e7e4; border-radius: 0; background: transparent; color: #25292e; font-size: 14px; line-height: normal; }
+      .b03-report-nav .b03-report-outline-link { min-height: 0; padding: 14px 0; border: 0; border-bottom: 1px solid #e5e7e4; border-radius: 0; background: transparent; color: #1d3555; font-size: 14px; line-height: normal; }
       .b03-report-nav .b03-report-outline-link:last-child { border-bottom: 0; }
       .b03-report-file { display: flex; align-items: center; gap: 10px; }
-      .b03-report-file > svg { width: 22px; height: 22px; color: #70767d; }
+      .b03-report-file > svg { width: 22px; height: 22px; color: #506685; }
       .b03-report-nav .b03-report-file { padding: 15px 0; }
       .b03-report-file > div { min-width: 0; }
       .b03-report-nav .b03-report-file > div { flex: 1 1 auto; }
@@ -1844,14 +2101,14 @@ window.__ModuleLoader__.load({
       .pangea-diagram-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px 18px; border-top: 1px solid #edf0f3; }
       .pangea-diagram-compose { padding: 16px 18px; border-top: 1px solid #edf0f3; }
       .pangea-diagram-compose > summary { font-size: 14px; font-weight: 600; cursor: pointer; }
-      .pangea-diagram-dialog { width: calc(100vw - 48px); max-width: none; height: calc(100vh - 48px); max-height: none; padding: 0; border: 1px solid #dfe3ea; border-radius: 14px; color: #17191d; background: white; box-shadow: 0 20px 70px #10182840; }
+      .pangea-diagram-dialog { width: calc(100vw - 48px); max-width: none; height: calc(100vh - 48px); max-height: none; padding: 0; border: 1px solid #dfe3ea; border-radius: 14px; color: #1d3555; background: white; box-shadow: 0 20px 70px #22497335; }
       .pangea-diagram-dialog::backdrop { background: #18223088; }
       .b04-flow-empty { display: grid; grid-template-columns: 244px minmax(0,1fr); gap: 22px; align-items: start; }
       .b04-flow-nav, .b04-flow-card, .b04-flow-side, .b04-version-side, .b04-version-form { background: #fff; border: 1px solid #e1e6df; border-radius: 9px; }
       .b04-flow-nav { padding: 18px; min-height: 650px; box-sizing: border-box; }
       .b04-flow-nav-label, .b04-overline { color: #919a91; font-size:12px; letter-spacing: .09em; }
       .b04-flow-screen .b04-page-hero { margin: 0 0 0; padding: 0 0 19px; border-bottom: 0; }
-      .b04-flow-screen .b04-page-hero h1 { margin: 0; color: #25292e; font-size: 27px; font-weight: 650; line-height: 1.4; }
+      .b04-flow-screen .b04-page-hero h1 { margin: 0; color: #1d3555; font-size: 27px; font-weight: 650; line-height: 1.4; }
       .b04-flow-screen .b03-overview-nav { margin-bottom: 25px !important; }
       .b04-flow-nav-label { margin: 3px 0 13px; }
       .b04-flow-workspace { display: grid; grid-template-columns: 252px minmax(0,1fr); gap: 20px; align-items: start; }
@@ -1904,7 +2161,7 @@ window.__ModuleLoader__.load({
       .b04-link { border: 0; background: transparent; padding: 0; color: #a52d39; font-size: 12px; cursor: pointer; text-align: left; }
       .b04-diagram-types { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 17px; }
       .b04-diagram-types button { border: 1px solid #e0e5dd; border-radius: 6px; background: #fff; padding: 8px 13px; color: #717a70; font-size: 12px; cursor: pointer; }
-      .b04-diagram-types button[aria-pressed="true"] { border-color: #25292e; background: #25292e; color: #fff; }
+      .b04-diagram-types button[aria-pressed="true"] { border-color: #1d3555; background: #1d3555; color: #fff; }
       .b04-canvas-wrap { border: 1px solid #e1e6df; border-radius: 10px; background: #fcfdfb; overflow: hidden; }
       .b04-canvas-head, .b04-canvas-foot { display: flex; justify-content: space-between; align-items: center; gap: 14px; background: #fff; }
       .b04-canvas-head { padding: 16px 20px; border-bottom: 1px solid #e7eae4; }.b04-canvas-foot { padding: 12px 20px; border-top: 1px solid #e8ece4; color: #969d92; font-size:12px; }
@@ -1926,12 +2183,12 @@ window.__ModuleLoader__.load({
       .b05-result-screen .b03-overview-page-hero { margin-bottom: 0; }.b05-result-screen .b03-overview-nav { margin-bottom: 27px !important; }
       .b05-section-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }.b05-section-head h2 { font-size: 18px; margin: 0 0 5px; }.b05-section-head p { color: #747970; font-size:14px; margin: 0; line-height: 1.7; }
       .b05-metrics { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); background: #fff; border: 1px solid #e5e7e4; border-radius: 9px; padding: 20px 23px; margin-bottom: 20px; }.b05-metric { border-right: 1px solid #e5e7e4; padding: 0 16px; }.b05-metric:first-child { padding-left: 0; }.b05-metric:last-child { border: 0; }.b05-metric small { display: block; color: #758085; font-size: 12px; }.b05-metric strong { display: block; font-size: 24px; font-weight: 500; margin: 4px 0; }.b05-metric span { font-size:12px; color: #858d8e; }
-      .b05-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 20px 0 15px; }.b05-toolbar input { border: 1px solid #dfe4df; border-radius: 5px; padding: 10px 12px; width: 215px; font: inherit; font-size: 12px; background: #fff; }.b05-filters { display: flex; gap: 7px; }.b05-filters button { background: #fff; border: 1px solid #e0e4df; border-radius: 5px; padding: 6px 11px; font-size: 12px; cursor: pointer; }.b05-filters button[aria-pressed="true"] { background: #25292e; color: #fff; border-color: #25292e; }
+      .b05-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 20px 0 15px; }.b05-toolbar input { border: 1px solid #dfe4df; border-radius: 5px; padding: 10px 12px; width: 215px; font: inherit; font-size: 12px; background: #fff; }.b05-filters { display: flex; gap: 7px; }.b05-filters button { background: #fff; border: 1px solid #e0e4df; border-radius: 5px; padding: 6px 11px; font-size: 12px; cursor: pointer; }.b05-filters button[aria-pressed="true"] { background: #1d3555; color: #fff; border-color: #1d3555; }
       .b05-group-label { display: flex; justify-content: space-between; color: #798285; font-size: 12px; margin: 20px 0 10px; }.b05-risk-row { display: grid; grid-template-columns: minmax(0,1fr) 142px 160px 20px; gap: 18px; align-items: center; width: 100%; text-align: left; border: 1px solid #e5e7e4; border-radius: 9px; background: #fff; padding: 21px 24px; margin: 11px 0; cursor: pointer; }.b05-risk-row:hover { border-color: #b62836; }.b05-risk-row h3 { font-size: 16px; margin: 0 0 9px; }.b05-risk-row p { font-size:14px; line-height: 1.65; color: #747c80; margin: 0 0 10px; }.b05-risk-row small { display: block; color: #778186; font-size: 12px; line-height: 1.7; }.b05-risk-row .b05-risk-meta { display: flex; align-items: center; gap: 8px; font-size:12px; color: #7a8285; }.b05-risk-row .b05-risk-meta span { padding: 3px 7px; border-radius: 4px; background: #f8f4e9; color: #a6732b; }.b05-risk-row .b05-risk-meta span:first-child { background: #fbeded; color: #b62836; }
       .b05-detail-title { font-size: 21px; margin: 9px 0; }.b05-detail-grid { display: grid; grid-template-columns: 1fr 1fr 1.12fr; gap: 18px; margin-top: 20px; }.b05-card { background: #fff; border: 1px solid #e5e7e4; border-radius: 9px; padding: 20px; min-width: 0; }.b05-card h3 { font-size: 15px; margin: 0 0 15px; }.b05-card p { font-size:14px; line-height: 1.8; }.b05-card h4 { font-size: 12px; margin: 18px 0 6px; }.b05-step-label { font-size:12px; font-weight: 650; letter-spacing: .8px; color: #969d9e; margin-bottom: 13px; }.b05-detail-bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 17px; margin-top: 18px; }
       .b05-case-table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e5e7e4; }.b05-case-table th { color: #828987; background: #fafbf8; font-size: 12px; font-weight: 500; text-align: left; padding: 12px 14px; }.b05-case-table td { border-top: 1px solid #eff0ed; padding: 12px 14px; font-size: 12px; line-height: 1.7; vertical-align: middle; }.b05-case-table a,.b05-case-table button { color: #466484; }.b05-case-table input { accent-color: var(--workflow-accent); }
-      .b05-head-actions { display: flex; align-items: center; gap: 9px; }.b05-head-actions button,.b05-selected-bar button { border: 1px solid #dfe4df; background: #fff; border-radius: 6px; padding: 9px 13px; font-size: 12px; color: #4b5d67; cursor: pointer; }.b05-head-actions button.primary,.b05-export-modal button.primary { background: #27372d; border-color: #27372d; color: #fff; }.b05-table-scroll { overflow-x: auto; border-radius: 8px; }.b05-case-table { min-width: 850px; }.b05-case-table td:nth-child(3) { min-width: 240px; }.b05-case-table td small { display: block; max-width: 350px; color: #929a98; margin-top: 4px; }.b05-text-link { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; font: inherit; }.b05-mono { font-family: Consolas,monospace; color: #6b7580; }.b05-risk-chip,.b05-readiness { display: inline-block; padding: 4px 8px; border-radius: 4px; background: #f1f3f4; color: #6d777d; white-space: nowrap; }.b05-readiness.good { background: #edf5eb; color: #64855f; }.b05-readiness.warn { background: #fff5e6; color: #ad7a27; }.b05-selected-bar { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 14px 18px; background: #f4f5f2; border: 1px solid #e7ebe5; border-radius: 7px; margin-top: 17px; font-size: 12px; }.b05-selected-bar small { display: block; color: #949d99; margin-top: 4px; }.b05-subtle { color: #929a99; font-size:12px; }
-      .b05-modal-backdrop { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; background: #17201866; backdrop-filter: blur(2px); }.b05-export-modal { width: min(490px, 88vw); max-height: 88vh; overflow: auto; box-sizing: border-box; background: #fff; border-radius: 9px; box-shadow: 0 18px 60px #17201830; padding: 24px; }.b05-export-modal header,.b05-export-modal footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; }.b05-export-modal header small { font-size:12px; color: #8a9490; }.b05-export-modal header h2 { font-size: 20px; margin: 6px 0 0; }.b05-export-modal header button { width: 30px; height: 30px; border: 1px solid #e0e5df; border-radius: 5px; background: #fff; cursor: pointer; }.b05-export-modal p { color: #7d8583; font-size: 12px; line-height: 1.7; }.b05-export-modal h3 { font-size: 12px; margin: 23px 0 11px; }.b05-export-scope { background: #f5f7f4; padding: 16px; border-radius: 6px; font-size: 12px; }.b05-export-scope span { float: right; color: #63825d; }.b05-export-scope p { margin: 8px 0; }.b05-export-scope small { color: #8f9894; }.b05-export-choice { display: grid; grid-template-columns: 18px 46px minmax(0,1fr) auto; gap: 12px; align-items: center; border: 1px solid #e3e7e2; border-radius: 7px; padding: 13px; margin: 8px 0; cursor: pointer; }.b05-export-choice.selected { border-color: #9eb6a1; background: #fbfdfb; }.b05-export-choice strong { font-size: 12px; }.b05-export-choice small { display: block; color: #929b96; font-size:12px; margin-top: 4px; }.b05-export-choice em { font-size:12px; color: #5c8b5d; font-style: normal; }.b05-file-icon { font: bold 10px Consolas,monospace; color: #508460; }.b05-export-modal footer { border-top: 1px solid #e6eae5; margin-top: 20px; padding-top: 18px; justify-content: flex-end; }.b05-export-modal footer button { border: 1px solid #dfe5de; border-radius: 5px; padding: 9px 15px; background: #fff; cursor: pointer; }.b05-export-error { color: #b62836 !important; }
+      .b05-head-actions { display: flex; align-items: center; gap: 9px; }.b05-head-actions button,.b05-selected-bar button { border: 1px solid #dfe4df; background: #fff; border-radius: 6px; padding: 9px 13px; font-size: 12px; color: #4b5d67; cursor: pointer; }.b05-head-actions button.primary,.b05-export-modal button.primary { background: #27372d; border-color: #27372d; color: #fff; }.b05-table-scroll { overflow-x: auto; border-radius: 8px; }.b05-case-table { min-width: 850px; }.b05-case-table td:nth-child(3) { min-width: 240px; }.b05-case-table td small { display: block; max-width: 350px; color: #929a98; margin-top: 4px; }.b05-text-link { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; font: inherit; }.b05-mono { font-family: Consolas,monospace; color: #6b7580; }.b05-risk-chip,.b05-readiness { display: inline-block; padding: 4px 8px; border-radius: 4px; background: #f1f3f4; color: #6d777d; white-space: nowrap; }.b05-readiness.good { background: #edf5eb; color: #64855f; }.b05-readiness.warn { background: #fff5e6; color: #ad7a27; }.b05-selected-bar { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 14px 18px; background: #f4f5f2; border: 1px solid #e7ebe5; border-radius: 7px; margin-top: 17px; font-size: 12px; }.b05-selected-bar small { display: block; color: #949d99; margin-top: 4px; }.b05-subtle { color: #516b88; font-size:12px; }
+      .b05-modal-backdrop { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; background: #23486c42; backdrop-filter: blur(2px); }.b05-export-modal { width: min(490px, 88vw); max-height: 88vh; overflow: auto; box-sizing: border-box; background: #fff; border-radius: 9px; box-shadow: 0 18px 60px #22497335; padding: 24px; }.b05-export-modal header,.b05-export-modal footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; }.b05-export-modal header small { font-size:12px; color: #8a9490; }.b05-export-modal header h2 { font-size: 20px; margin: 6px 0 0; }.b05-export-modal header button { width: 30px; height: 30px; border: 1px solid #e0e5df; border-radius: 5px; background: #fff; cursor: pointer; }.b05-export-modal p { color: #7d8583; font-size: 12px; line-height: 1.7; }.b05-export-modal h3 { font-size: 12px; margin: 23px 0 11px; }.b05-export-scope { background: #f5f7f4; padding: 16px; border-radius: 6px; font-size: 12px; }.b05-export-scope span { float: right; color: #63825d; }.b05-export-scope p { margin: 8px 0; }.b05-export-scope small { color: #8f9894; }.b05-export-choice { display: grid; grid-template-columns: 18px 46px minmax(0,1fr) auto; gap: 12px; align-items: center; border: 1px solid #e3e7e2; border-radius: 7px; padding: 13px; margin: 8px 0; cursor: pointer; }.b05-export-choice.selected { border-color: #9eb6a1; background: #fbfdfb; }.b05-export-choice strong { font-size: 12px; }.b05-export-choice small { display: block; color: #929b96; font-size:12px; margin-top: 4px; }.b05-export-choice em { font-size:12px; color: #5c8b5d; font-style: normal; }.b05-file-icon { font: bold 10px Consolas,monospace; color: #508460; }.b05-export-modal footer { border-top: 1px solid #e6eae5; margin-top: 20px; padding-top: 18px; justify-content: flex-end; }.b05-export-modal footer button { border: 1px solid #dfe5de; border-radius: 5px; padding: 9px 15px; background: #fff; cursor: pointer; }.b05-export-error { color: #b62836 !important; }
       .pangea-case-basis { overflow-wrap: anywhere; min-width: 0; }.pangea-case-basis > summary { cursor: pointer; font-weight: 600; }.pangea-case-basis pre { white-space: pre-wrap; overflow-wrap: anywhere; }.pangea-case-basis h4 { margin: 16px 0 8px; }
       .b05-case-layout { display: grid; grid-template-columns: minmax(0,1.75fr) minmax(275px,1fr); gap: 18px; align-items: start; }.b05-case-layout main,.b05-case-layout aside { display: grid; gap: 17px; min-width: 0; }.b05-case-layout .b05-card h3 { margin-bottom: 17px; }.b05-detail-label { color: #9a7770; font: 12px Consolas,monospace; }.b05-bullet { display: grid; grid-template-columns: 16px minmax(0,1fr); gap: 9px; align-items: start; margin: 12px 0; font-size: 12px; color: #6d7772; line-height: 1.7; }.b05-case-notice { padding: 15px 18px; border: 1px solid #f0dfba; background: #fff8e9; border-radius: 7px; color: #a37121; font-size: 12px; }.b05-case-notice p { margin: 5px 0 0; line-height: 1.7; }.b05-step-table { min-width: 520px; }.b05-step-table td:first-child { width: 50px; }.b05-step-table td:nth-child(2) { width: 46%; }.b05-case-kv { display: grid; grid-template-columns: 80px minmax(0,1fr); gap: 15px 7px; margin: 0; font-size: 12px; }.b05-case-kv dt { color: #929b98; }.b05-case-kv dd { margin: 0; line-height: 1.7; }.b05-case-kv button { display: block; margin-bottom: 4px; }.b05-raw-record { margin-top: 18px; font-size: 12px; color: #7c8881; }.b05-raw-record summary { cursor: pointer; }
       .b05-coverage-notice { border: 1px solid #dce8f1; background: #f3f8fb; border-radius: 7px; padding: 14px 18px; color: #53758b; font-size: 12px; line-height: 1.7; margin-bottom: 20px; }.b05-coverage-notice p { margin: 4px 0 0; }.b05-coverage-grid { display: grid; grid-template-columns: minmax(0,1.5fr) minmax(275px,1fr); gap: 18px; }.b05-gap-row { display: grid; grid-template-columns: 78px minmax(0,1.2fr) minmax(0,1fr) 78px; align-items: center; gap: 12px; padding: 16px 0; border-bottom: 1px solid #e9ede7; font-size:12px; }.b05-gap-row strong { display: block; font-size: 12px; }.b05-gap-row small { display: block; color: #9ba49e; margin-top: 5px; overflow-wrap: anywhere; }.b05-gap-row button { display: block; margin: 4px 0; }.b05-coverage-source { padding: 16px; border: 1px solid #e7ebe5; border-radius: 5px; margin-bottom: 17px; font-size: 12px; overflow-wrap: anywhere; }
@@ -1942,8 +2199,8 @@ window.__ModuleLoader__.load({
       .pangea-execution-timeline { margin: 18px 0 4px; }.pangea-timeline-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }.pangea-timeline-heading h3 { font-size: 14px; margin: 0; }.pangea-timeline-heading > span { font-size: 11px; color: #66736b; }.pangea-timeline-scroll { overflow-x: auto; margin: 18px 0 10px; border: 1px solid #dce3dc; border-radius: 8px; }.pangea-timeline-grid { min-width: 820px; padding: 14px 28px 8px 0; background: #fff; }.pangea-timeline-axis,.pangea-timeline-row { display: grid; grid-template-columns: 190px minmax(600px,1fr); }.pangea-timeline-axis { padding-bottom: 16px; font-size: 10px; color: #718075; }.pangea-timeline-axis > span { padding: 0 12px; }.pangea-timeline-axis > div { position: relative; }.pangea-timeline-axis time { position: absolute; transform: translateX(-50%); white-space: nowrap; }
       .pangea-timeline-row { border-top: 1px solid #e8ede6; min-height: 100px; }.pangea-timeline-label { position: sticky; left: 0; background: #f8faf6; z-index: 2; padding: 12px; font-size: 11px; min-width: 0; overflow-wrap: anywhere; }.pangea-timeline-label button { border: 0; background: transparent; color: #345d49; font-weight: 600; cursor: pointer; text-align: left; }.pangea-timeline-label small { display: block; margin-top: 5px; color: #788475; font-size: 10px; }
       .pangea-timeline-track { position: relative; min-height: 100px; background: repeating-linear-gradient(90deg,transparent 0,transparent calc(25% - 1px),#eef1eb calc(25% - 1px),#eef1eb 25%); }.pangea-timeline-segment { position: absolute; top: 13px; height: 26px; min-width: 3px; padding: 0 6px; border: 1px solid #9cbaab; border-radius: 5px; background: #dcebe2; color: #315c46; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; font-size: 10px; }.pangea-timeline-segment.running { background: #4e7a67; color: white; }.pangea-timeline-segment.paused { background: repeating-linear-gradient(135deg,#f2e5cb 0,#f2e5cb 5px,#faf1de 5px,#faf1de 10px); color: #885d25; border-color: #d6bd8f; }.pangea-timeline-event { position: absolute; top: 42px; transform: translateX(-50%); padding: 0; border: 0; background: transparent; color: #708678; font-size: 10px; cursor: pointer; }.pangea-timeline-event.error,.pangea-timeline-event.process_exit { color: #a64045; }.pangea-timeline-now { position: absolute; top: -18px; bottom: 0; width: 2px; background: #b63c45; pointer-events: none; }.pangea-timeline-unknown { pointer-events: none; position: relative; padding: 65px 4px 8px; display: flex; flex-wrap: wrap; gap: 5px; }.pangea-timeline-unknown button { pointer-events: auto; font-size: 10px; color: #6e756b; background: #f7f8f5; border: 1px dashed #b9c2b4; padding: 4px 6px; border-radius: 4px; }
-      .pangea-bottom-layer { position: fixed; inset: 0; z-index: 65; display: flex; align-items: flex-end; background: rgba(19,24,25,.2); }
-      .pangea-bottom-drawer { box-sizing: border-box; width: 100%; height: min(64vh,780px); min-height: 280px; background: #fff; color: #25292e; border-radius: 14px 14px 0 0; box-shadow: 0 -8px 35px #0002; display: flex; flex-direction: column; }
+      .pangea-bottom-layer { position: fixed; inset: 0; z-index: 65; display: flex; align-items: flex-end; background: rgba(32,74,123,.2); }
+      .pangea-bottom-drawer { box-sizing: border-box; width: 100%; height: min(64vh,780px); min-height: 280px; background: #fff; color: #1d3555; border-radius: 14px 14px 0 0; box-shadow: 0 -8px 35px #22497335; display: flex; flex-direction: column; }
       .pangea-bottom-drawer > header { display: flex; justify-content: space-between; gap: 20px; padding: 20px 28px 16px; border-bottom: 1px solid #e5e7e4; flex-shrink: 0; }
       .pangea-bottom-drawer h2 { margin: 0; font-size: 19px; }.pangea-bottom-drawer header p { margin: 7px 0 0; color: #6c756e; font-size: 12px; }
       .pangea-bottom-drawer button { cursor: pointer; }.pangea-bottom-drawer header > button { border: 1px solid #dce2db; border-radius: 6px; padding: 8px 16px; background: #fff; align-self: flex-start; }
@@ -1953,11 +2210,11 @@ window.__ModuleLoader__.load({
       .pangea-feasibility-metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; margin: 18px 0; }.pangea-feasibility-metrics > div { background: #f6f8f5; padding: 16px; border-radius: 8px; }.pangea-feasibility-metrics strong { display: block; font-size: 24px; margin: 8px 0; }.pangea-feasibility-row { padding: 14px 0; border-top: 1px solid #e5e7e4; }
       .pangea-behavior-columns { display: grid; grid-auto-flow: column; grid-auto-columns: 360px; gap: 16px; overflow-x: auto; padding: 4px 2px 16px; align-items: start; overscroll-behavior-x: contain; }
       .pangea-behavior-column { background: #f5f7f3; border: 1px solid #e3e8df; border-radius: 8px; padding: 14px; overflow-wrap: anywhere; }.pangea-behavior-column > header { border-bottom: 1px solid #dfe5db; margin-bottom: 12px; }.pangea-behavior-column h3 { margin: 0; font-size: 14px; }.pangea-behavior-column summary { cursor: pointer; }.pangea-behavior-column p { margin: 6px 0; font-size: 12px; line-height: 1.6; }
-      .pangea-behavior-card { background: #fff; border: 1px solid #dfe6db; border-radius: 7px; padding: 14px; margin-top: 12px; font-size: 12px; }.pangea-behavior-card h4 { margin: 10px 0; font-size: 14px; }.pangea-behavior-card-head { display: flex; gap: 8px; justify-content: space-between; }.pangea-behavior-card-head span { color: #596851; background: #eff3eb; border-radius: 4px; padding: 2px 6px; }.pangea-behavior-card[data-status="missing"] { border-left: 3px solid #b87930; }.pangea-behavior-card[data-status="unresolved"] { border-left: 3px solid #8d79ad; }.pangea-behavior-card details { border-top: 1px solid #edf0e9; margin-top: 12px; padding-top: 10px; }.pangea-behavior-card pre { white-space: pre-wrap; }.pangea-behavior-empty { padding: 20px 4px; color: #687560; }
+      .pangea-behavior-card { background: #fff; border: 1px solid #dfe6db; border-radius: 7px; padding: 14px; margin-top: 12px; font-size: 12px; }.pangea-behavior-card h4 { margin: 10px 0; font-size: 14px; }.pangea-behavior-card-head { display: flex; gap: 8px; justify-content: space-between; }.pangea-behavior-card-head span { color: #596851; background: #eff3eb; border-radius: 4px; padding: 2px 6px; }.pangea-behavior-card[data-status="missing"] { border-left: 3px solid #b87930; }.pangea-behavior-card[data-status="unresolved"] { border-left: 3px solid #1a8194; }.pangea-behavior-card details { border-top: 1px solid #edf0e9; margin-top: 12px; padding-top: 10px; }.pangea-behavior-card pre { white-space: pre-wrap; }.pangea-behavior-empty { padding: 20px 4px; color: #687560; }
       @media (max-width: 600px) { .pangea-bottom-drawer > header { padding: 15px; }.pangea-bottom-content { padding: 8px 15px 24px; }.pangea-feasibility-metrics { grid-template-columns: 1fr; }.pangea-behavior-columns { grid-auto-columns: minmax(280px,85vw); } }
-      .b05-source-layer { position: fixed; inset: 0; z-index: 70; display: flex; justify-content: flex-end; background: rgba(19,24,25,.2); }.b05-source-drawer { box-sizing: border-box; width: min(650px, 82vw); height: 100%; overflow: auto; overscroll-behavior: contain; background: #fff; padding: 28px; box-shadow: -12px 0 30px rgba(0,0,0,.12); }.b05-source-drawer header { display: flex; align-items: flex-start; justify-content: space-between; border-bottom: 1px solid #e5e7e4; padding-bottom: 22px; }.b05-source-drawer header button { width: 32px; height: 32px; padding: 0; }.b05-source-drawer header small { color: var(--workflow-link); letter-spacing: .8px; font-size:12px; }.b05-source-drawer h2 { font-size: 20px; margin: 8px 0 2px; }.b05-source-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid #e5e7e4; padding: 18px 0; font-size: 12px; overflow-wrap: anywhere; }.b05-source-context { background: #f5f6f4; border-radius: 6px; padding: 15px; margin: 20px 0; font-size: 12px; line-height: 1.7; }.b05-source-code { background: #f7f8f6; border: 1px solid #e4e8e2; border-radius: 6px; overflow: auto; padding: 12px 0; font: 11px/2.05 Consolas,monospace; }.b05-source-code-line { display: grid; grid-template-columns: 44px minmax(max-content,1fr); white-space: pre; }.b05-source-code-line[data-target="true"] { background: #fcebec; color: #a52b35; }.b05-source-code-line span { text-align: right; padding: 0 10px; color: #929aa0; }.b05-source-code-line code { padding: 0 10px; }.b05-source-failure { background: #fff7e8; color: #9b651a; border-radius: 6px; padding: 18px; margin: 20px 0; }.b05-source-drawer footer { display: flex; justify-content: space-between; border-top: 1px solid #e5e7e4; margin-top: 20px; padding-top: 20px; }.b05-source-drawer button { border: 1px solid #e0e4df; background: #fff; border-radius: 6px; padding: 8px 11px; cursor: pointer; }
+      .b05-source-layer { position: fixed; inset: 0; z-index: 70; display: flex; justify-content: flex-end; background: rgba(32,74,123,.2); }.b05-source-drawer { box-sizing: border-box; width: min(650px, 82vw); height: 100%; overflow: auto; overscroll-behavior: contain; background: #fff; padding: 28px; box-shadow: -12px 0 30px rgba(32,74,123,.12); }.b05-source-drawer header { display: flex; align-items: flex-start; justify-content: space-between; border-bottom: 1px solid #e5e7e4; padding-bottom: 22px; }.b05-source-drawer header button { width: 32px; height: 32px; padding: 0; }.b05-source-drawer header small { color: var(--workflow-link); letter-spacing: .8px; font-size:12px; }.b05-source-drawer h2 { font-size: 20px; margin: 8px 0 2px; }.b05-source-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid #e5e7e4; padding: 18px 0; font-size: 12px; overflow-wrap: anywhere; }.b05-source-context { background: #f5f6f4; border-radius: 6px; padding: 15px; margin: 20px 0; font-size: 12px; line-height: 1.7; }.b05-source-code { background: #f7f8f6; border: 1px solid #e4e8e2; border-radius: 6px; overflow: auto; padding: 12px 0; font: 11px/2.05 Consolas,monospace; }.b05-source-code-line { display: grid; grid-template-columns: 44px minmax(max-content,1fr); white-space: pre; }.b05-source-code-line[data-target="true"] { background: #fcebec; color: #a52b35; }.b05-source-code-line span { text-align: right; padding: 0 10px; color: #506689; }.b05-source-code-line code { padding: 0 10px; }.b05-source-failure { background: #fff7e8; color: #9b651a; border-radius: 6px; padding: 18px; margin: 20px 0; }.b05-source-drawer footer { display: flex; justify-content: space-between; border-top: 1px solid #e5e7e4; margin-top: 20px; padding-top: 20px; }.b05-source-drawer button { border: 1px solid #e0e4df; background: #fff; border-radius: 6px; padding: 8px 11px; cursor: pointer; }
       @container pangea-panel (max-width: 760px) { .b05-detail-grid,.b05-detail-bottom { grid-template-columns: 1fr; }.b05-risk-row { grid-template-columns: minmax(0,1fr) 110px 110px 14px; gap: 10px; }.b05-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 16px; }.b05-metric:nth-child(2) { border: 0; } }
-      .b04-source-overlay { position: fixed; inset: 0; z-index: 110; background: #17201866; }.b04-source-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(650px, 88vw); background: #fff; box-shadow: -16px 0 50px #18201424; display: flex; flex-direction: column; }.b04-source-drawer header, .b04-source-drawer footer { padding: 20px 24px; border-bottom: 1px solid #e6ebe3; }.b04-source-drawer footer { margin-top: auto; border-top: 1px solid #e6ebe3; border-bottom: 0; }.b04-source-drawer main { padding: 22px 24px; overflow: auto; }.b04-source-drawer .b04-code { overflow: auto; border: 1px solid #e2e7e0; border-radius: 8px; background: #fafcf8; font: 12px/1.7 Consolas,monospace; }.b04-source-drawer .b04-code-line { display: grid; grid-template-columns: 48px minmax(max-content,1fr); white-space: pre; }.b04-source-drawer .b04-code-line span:first-child { color: #9da69b; text-align: right; padding-right: 12px; border-right: 1px solid #e2e7e0; }.b04-source-drawer .b04-code-line code { padding: 0 12px; }.b04-source-drawer .b04-code-line[data-target="true"] { background: #f4e9e9; }
+      .b04-source-overlay { position: fixed; inset: 0; z-index: 110; background: #23486c42; }.b04-source-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(650px, 88vw); background: #fff; box-shadow: -16px 0 50px #1b477124; display: flex; flex-direction: column; }.b04-source-drawer header, .b04-source-drawer footer { padding: 20px 24px; border-bottom: 1px solid #e6ebe3; }.b04-source-drawer footer { margin-top: auto; border-top: 1px solid #e6ebe3; border-bottom: 0; }.b04-source-drawer main { padding: 22px 24px; overflow: auto; }.b04-source-drawer .b04-code { overflow: auto; border: 1px solid #e2e7e0; border-radius: 8px; background: #fafcf8; font: 12px/1.7 Consolas,monospace; }.b04-source-drawer .b04-code-line { display: grid; grid-template-columns: 48px minmax(max-content,1fr); white-space: pre; }.b04-source-drawer .b04-code-line span:first-child { color: #9da69b; text-align: right; padding-right: 12px; border-right: 1px solid #e2e7e0; }.b04-source-drawer .b04-code-line code { padding: 0 12px; }.b04-source-drawer .b04-code-line[data-target="true"] { background: #f4e9e9; }
       .pangea-diagram-dialog.b04-fullscreen[open] { display: flex; flex-direction: column; }.b04-fullscreen .b04-canvas { flex: 1; min-height: 0; }.b04-fullscreen .b04-canvas iframe { height: 100%; min-height: 0; }
       @container pangea-panel (max-width: 1060px) { .b04-branch-detail { grid-template-columns: minmax(0,1fr) 250px; }.b04-canvas-grid { grid-template-columns: minmax(0,1fr) 210px; } }
       @container pangea-panel (max-width: 760px) { .b04-flow-empty, .b04-branch-detail, .b04-version-grid, .b04-progress-shell { grid-template-columns: minmax(0,1fr); }.b04-flow-nav { min-height: 0; }.b04-canvas-grid { grid-template-columns: minmax(0,1fr); }.b04-canvas-aside { border-left: 0; border-top: 1px solid #e7ebe3; } }
@@ -2045,7 +2302,7 @@ window.__ModuleLoader__.load({
       .b06-home-head h1 { font-size:27px; line-height:1.25; margin:0 0 11px; color:#17202b; }
       .b06-home-head p { font-size:12px; color:#78838d; margin:0; }
       .b06-head-actions,.b06-section-head,.b06-row,.b06-between { display:flex; align-items:center; gap:10px; }.b06-head-actions { margin-top:16px; }.b06-between,.b06-section-head { justify-content:space-between; }
-      .b06-button { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:36px; padding:7px 13px; border:1px solid #dfe4e1; border-radius:5px; background:#fff; color:#29353e; font-size:12px; cursor:pointer; white-space:nowrap; }.b06-button.primary { background:#25292e; border-color:#25292e; color:#fff; }.b06-button:disabled { background:#9b9d9e; border-color:#9b9d9e; color:#fff; cursor:default; }
+      .b06-button { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:36px; padding:7px 13px; border:1px solid #dfe4e1; border-radius:5px; background:#fff; color:#29353e; font-size:12px; cursor:pointer; white-space:nowrap; }.b06-button.primary { background:#1d3555; border-color:#1d3555; color:#fff; }.b06-button:disabled { background:#9b9d9e; border-color:#9b9d9e; color:#fff; cursor:default; }
       .b06-banner { display:flex; align-items:center; justify-content:space-between; gap:18px; padding:16px 20px; border-radius:7px; margin-bottom:0; background:#fff5e5; color:#a56c19; font-size:12px; }.b06-banner strong { display:block; font-size:14px; margin-bottom:6px; }.b06-banner.success { background:#eaf5ec; color:#28764b; }
       .b06-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:17px; margin-bottom:25px; }.b06-metric { display:flex; align-items:center; gap:17px; min-height:100px; box-sizing:border-box; padding:19px 22px; background:#fff; border:1px solid #dfe4e1; border-radius:9px; }.b06-icon { display:grid; place-items:center; width:42px; height:42px; flex:0 0 42px; border-radius:7px; background:#f1f3f2; color:#697882; }.b06-metric:first-child .b06-icon { color:#497ba4; }.b06-metric:nth-child(2) .b06-icon { color:#b57a23; }.b06-metric:nth-child(3) .b06-icon { color:#288b68; }.b06-metric small { display:block; color:#798590; font-size:12px; }.b06-metric strong { display:block; color:#17202b; font-size:29px; font-weight:500; line-height:1.45; }
       .b06-home-grid { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(300px,1fr); gap:24px; }.b06-stack { display:flex; flex-direction:column; gap:18px; min-width:0; }.b06-panel { box-sizing:border-box; padding:22px; background:#fff; border:1px solid #dfe4e1; border-radius:9px; min-width:0; }.b06-section-head { margin-bottom:17px; }.b06-section-head h2 { font-size:15px; margin:0; }.b06-section-head small { color:#7a868f; font-size:12px; }.b06-link { border:0; background:transparent; color:#416890; font-size:12px; cursor:pointer; padding:0; }
@@ -2055,6 +2312,8 @@ window.__ModuleLoader__.load({
       .b06-copy-progress { height:5px; border-radius:5px; background:#eef0ee; overflow:hidden; margin:20px 0; }.b06-copy-progress::before { display:block; content:""; width:34%; height:100%; background:var(--workflow-accent); animation:b06-progress 1.7s ease-in-out infinite alternate; }@keyframes b06-progress { from { transform:translateX(-100%); } to { transform:translateX(300%); } }
       @container pangea-panel (max-width:900px) { .b06-home-grid { grid-template-columns:1fr; }.b06-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }.b06-home-screen .pangea-page-heading { font-size:27px !important; }
       ${__workflowLayout.workflowLayoutCss}
+      ${__coordinationStyle.coordinationCss}
+      ${__analysisStyle.analysisCss}
     `
 
     const styles = {
@@ -2089,7 +2348,7 @@ window.__ModuleLoader__.load({
       progressFill: { height: '100%', background: 'var(--dsw-alias-state-business-primary, #4d9ad6)' },
       sectionTitle: { fontSize: 16, fontWeight: 600, letterSpacing: '-0.005em', margin: '20px 0 9px' },
       itemTitle: { fontSize: 14, fontWeight: 600, lineHeight: 1.5 },
-      itemMeta: { color: 'var(--dsw-alias-label-tertiary, #888)', fontSize: 12, marginTop: 5, lineHeight: 1.6 },
+      itemMeta: { color: 'var(--pangea-muted, #536b89)', fontSize: 12, marginTop: 5, lineHeight: 1.6 },
       row: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 7 },
       badge: { display: 'inline-flex', alignItems: 'center', borderRadius: 999, padding: '3px 8px', color: 'var(--dsw-alias-label-secondary, inherit)', fontSize: 12, background: 'var(--dsw-alias-bg-layer-3, rgba(127,127,127,.15))', whiteSpace: 'nowrap' },
       statusRow: { display: 'flex', alignItems: 'center', gap: 6 },
@@ -2141,7 +2400,7 @@ window.__ModuleLoader__.load({
       boundary: { borderTop: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.16))', paddingTop: 11, marginTop: 11 },
       timeline: { position: 'relative', marginTop: 2 },
       timelineItem: { position: 'relative', padding: '0 0 13px 18px', borderLeft: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.24))', marginLeft: 4 },
-      timelineDot: { position: 'absolute', left: -4, top: 4, width: 7, height: 7, borderRadius: '50%', background: 'var(--dsw-alias-state-business-primary, #4d9ad6)', boxShadow: '0 0 0 3px var(--dsw-alias-bg-base, #111)' },
+      timelineDot: { position: 'absolute', left: -4, top: 4, width: 7, height: 7, borderRadius: '50%', background: 'var(--dsw-alias-state-business-primary, #4d9ad6)', boxShadow: '0 0 0 3px var(--dsw-alias-bg-base, #1d3555)' },
       timelineTime: { color: 'var(--dsw-alias-label-tertiary, #888)', fontSize: 12, fontVariantNumeric: 'tabular-nums' },
       timelineTitle: { marginTop: 2, fontSize: 14, fontWeight: 600, lineHeight: 1.45 },
       timelineDetail: { marginTop: 3, color: 'var(--dsw-alias-label-secondary, inherit)', fontSize: 12, lineHeight: 1.5, overflowWrap: 'anywhere' },
@@ -2160,39 +2419,39 @@ window.__ModuleLoader__.load({
       scenarioIndex: { width: 24, flex: '0 0 24px', color: 'var(--dsw-alias-label-tertiary, #888)', fontFamily: 'var(--ds-font-family-code, ui-monospace, monospace)', fontSize: 12, paddingTop: 2 },
       technical: { border: '1px dashed var(--dsw-alias-border-l2, rgba(127,127,127,.32))', borderRadius: 8, padding: 10, marginBottom: 11, background: 'transparent' },
       homeHero: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 24, padding: '4px 4px 26px', marginBottom: 0 },
-      homeTitle: { fontSize: 32, fontWeight: 720, lineHeight: 1.15, letterSpacing: '-0.045em', color: '#14161a' },
+      homeTitle: { fontSize: 32, fontWeight: 720, lineHeight: 1.15, letterSpacing: '-0.045em', color: '#1d3555' },
       homeLead: { maxWidth: 650, marginTop: 9, color: '#747b85', fontSize: 14, lineHeight: 1.55 },
       metricGrid: { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 16, marginBottom: 18 },
       metricCard: { position: 'relative', minHeight: 110, display: 'grid', gridTemplateColumns: '48px minmax(0, 1fr)', alignItems: 'center', columnGap: 13, border: '1px solid #dce1e6', borderRadius: 9, padding: '17px 16px', background: '#fff', boxShadow: '0 1px 2px rgba(20,29,40,.035), 0 8px 24px rgba(20,29,40,.035)', boxSizing: 'border-box' },
       metricIcon: { width: 48, height: 48, display: 'grid', placeItems: 'center', borderRadius: 11, background: 'color-mix(in srgb, currentColor 10%, white)' },
-      metricLabel: { color: '#3e444c', fontSize: 14, lineHeight: 1.3, fontWeight: 520 },
+      metricLabel: { color: '#365270', fontSize: 14, lineHeight: 1.3, fontWeight: 520 },
       metricValue: { marginTop: 4, fontSize: 25, fontWeight: 700, lineHeight: 1, fontVariantNumeric: 'tabular-nums' },
       metricAccent: { position: 'absolute', left: '50%', bottom: 0, width: 52, height: 3, borderRadius: '3px 3px 0 0', transform: 'translateX(-50%)' },
       homeSection: { border: '1px solid #dce1e6', borderRadius: 9, background: '#fff', overflow: 'hidden', boxShadow: '0 1px 2px rgba(20,29,40,.03), 0 10px 28px rgba(20,29,40,.025)' },
       homeSectionHeader: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 50, gap: 12, padding: '0 18px', borderBottom: '1px solid #e7eaee' },
-      homeSectionTitle: { fontSize: 16, fontWeight: 680, letterSpacing: '-0.015em', color: '#25282d' },
+      homeSectionTitle: { fontSize: 16, fontWeight: 680, letterSpacing: '-0.015em', color: '#1d3555' },
       homeTableHeader: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.6fr) minmax(72px, .72fr) minmax(100px, .92fr) minmax(74px, .62fr) minmax(72px, .72fr) 18px', alignItems: 'center', gap: 12, minHeight: 42, padding: '0 18px', color: '#747b85', fontSize: 12, fontWeight: 520, borderBottom: '1px solid #e7eaee', background: '#fafbfc', boxSizing: 'border-box' },
-      homeTableRow: { width: '100%', minHeight: 56, display: 'grid', gridTemplateColumns: 'minmax(0, 1.6fr) minmax(72px, .72fr) minmax(100px, .92fr) minmax(74px, .62fr) minmax(72px, .72fr) 18px', alignItems: 'center', gap: 12, padding: '0 18px', color: '#25282d', textAlign: 'left', border: 0, borderBottom: '1px solid #edf0f2', background: '#fff', cursor: 'pointer', boxSizing: 'border-box' },
+      homeTableRow: { width: '100%', minHeight: 56, display: 'grid', gridTemplateColumns: 'minmax(0, 1.6fr) minmax(72px, .72fr) minmax(100px, .92fr) minmax(74px, .62fr) minmax(72px, .72fr) 18px', alignItems: 'center', gap: 12, padding: '0 18px', color: '#1d3555', textAlign: 'left', border: 0, borderBottom: '1px solid #edf0f2', background: '#fff', cursor: 'pointer', boxSizing: 'border-box' },
       homeStatus: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', justifySelf: 'start', minHeight: 26, padding: '0 8px', border: '1px solid currentColor', borderRadius: 5, background: '#fff', fontSize: 12, fontWeight: 580, whiteSpace: 'nowrap' },
       progressLine: { height: 7, borderRadius: 999, overflow: 'hidden', background: '#edf0f2' },
       appGrid: { display: 'grid', gridTemplateColumns: '1fr', gap: 12 },
-      appCard: { minHeight: 102, display: 'grid', gridTemplateColumns: '54px minmax(0, 1fr) 20px', alignItems: 'center', columnGap: 16, textAlign: 'left', color: '#24272c', border: '1px solid #dfe3e8', borderRadius: 8, padding: '15px 18px', background: '#fff', cursor: 'pointer', boxSizing: 'border-box', boxShadow: '0 1px 3px rgba(20,29,40,.02)' },
+      appCard: { minHeight: 102, display: 'grid', gridTemplateColumns: '54px minmax(0, 1fr) 20px', alignItems: 'center', columnGap: 16, textAlign: 'left', color: '#1d3555', border: '1px solid #dfe3e8', borderRadius: 8, padding: '15px 18px', background: '#fff', cursor: 'pointer', boxSizing: 'border-box', boxShadow: '0 1px 3px rgba(20,29,40,.02)' },
       appMark: { width: 52, height: 52, display: 'grid', placeItems: 'center', borderRadius: 11, color: '#c7000b', background: '#fff0f1', border: '1px solid #ffe0e2' },
       appTitle: { fontSize: 15, fontWeight: 680, lineHeight: 1.35 },
       appCopy: { marginTop: 5, color: '#747b85', fontSize: 12, lineHeight: 1.45 },
       appArrow: { color: '#68707c', fontSize: 22, lineHeight: 1 },
       homeColumns: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.02fr) minmax(300px, .98fr)', gap: 16, marginTop: 16, minHeight: 330 },
-      reportRow: { width: '100%', minHeight: 47, display: 'grid', gridTemplateColumns: '22px minmax(0,1fr) 96px 18px', alignItems: 'center', gap: 10, padding: '0 2px', color: '#24272c', border: 0, borderBottom: '1px solid #edf0f2', background: 'transparent', cursor: 'pointer', textAlign: 'left' },
+      reportRow: { width: '100%', minHeight: 47, display: 'grid', gridTemplateColumns: '22px minmax(0,1fr) 96px 18px', alignItems: 'center', gap: 10, padding: '0 2px', color: '#1d3555', border: 0, borderBottom: '1px solid #edf0f2', background: 'transparent', cursor: 'pointer', textAlign: 'left' },
       redButton: { minWidth: 118, minHeight: 42, border: '1px solid #c7000b', borderRadius: 6, padding: '0 22px', background: 'linear-gradient(135deg, #c7000b, #d90012)', color: '#fff', fontSize: 14, fontWeight: 650, boxShadow: '0 6px 14px rgba(199,0,11,.13)' },
       environmentContent: { padding: '22px 28px 32px', maxWidth: 1120, margin: '0 auto', boxSizing: 'border-box' },
       environmentSection: { border: '1px solid #dce1e6', borderRadius: 9, marginBottom: 18, background: '#fff', overflow: 'hidden', boxShadow: '0 1px 2px rgba(20,29,40,.03)' },
       environmentSectionHead: { minHeight: 51, display: 'flex', alignItems: 'center', gap: 12, padding: '0 20px', borderBottom: '1px solid #e6e9ed' },
-      environmentSectionTitle: { fontSize: 16, fontWeight: 700, color: '#25282d' },
+      environmentSectionTitle: { fontSize: 16, fontWeight: 700, color: '#1d3555' },
       environmentSectionHint: { color: '#7a818c', fontSize: 12 },
       environmentSectionBody: { padding: '18px 20px 20px' },
       environmentConnections: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 18 },
       environmentConnectionCard: { border: '1px solid #dfe3e8', borderRadius: 8, padding: 18, background: '#fbfcfd' },
-      environmentConnectionTitle: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16, color: '#25282d', fontSize: 15, fontWeight: 700 },
+      environmentConnectionTitle: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16, color: '#1d3555', fontSize: 15, fontWeight: 700 },
       environmentConnectionIcon: { width: 34, height: 34, display: 'grid', placeItems: 'center', borderRadius: 7, color: '#c7000b', background: '#fff0f1', border: '1px solid #ffe0e2' },
       environmentFieldGrid: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.25fr) minmax(0, .85fr)', gap: 13 },
       environmentField: { minWidth: 0 },
@@ -2210,12 +2469,12 @@ window.__ModuleLoader__.load({
       onboardingShell: { minHeight: 'calc(100vh - 128px)', display: 'grid', placeItems: 'center', padding: '34px 28px 54px', boxSizing: 'border-box', background: 'radial-gradient(circle at 50% 5%, #fff 0, #f7f8fa 44%, #f3f5f7 100%)' },
       onboardingCard: { width: 'min(760px, 100%)', border: '1px solid #dce1e6', borderRadius: 12, padding: '38px 42px 40px', background: '#fff', boxShadow: '0 22px 60px rgba(22,31,43,.08), 0 2px 8px rgba(22,31,43,.04)', boxSizing: 'border-box' },
       onboardingEyebrow: { color: '#c7000b', fontSize: 12, fontWeight: 720, letterSpacing: '.1em' },
-      onboardingTitle: { marginTop: 10, color: '#181a1f', fontSize: 30, fontWeight: 730, lineHeight: 1.2, letterSpacing: '-.035em' },
+      onboardingTitle: { marginTop: 10, color: '#1d3555', fontSize: 30, fontWeight: 730, lineHeight: 1.2, letterSpacing: '-.035em' },
       onboardingLead: { maxWidth: 610, marginTop: 11, color: '#68717c', fontSize: 14, lineHeight: 1.7 },
       onboardingRail: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0,1fr))', marginTop: 30, borderTop: '1px solid #e0e4e8' },
       onboardingStep: { position: 'relative', padding: '20px 14px 18px 0', color: '#7a828d', fontSize: 12, lineHeight: 1.45 },
       onboardingStepDot: { position: 'absolute', top: -6, left: 0, width: 11, height: 11, borderRadius: '50%', background: '#c7000b', boxShadow: '0 0 0 4px #fff' },
-      onboardingStepTitle: { color: '#292d33', fontSize: 14, fontWeight: 680, marginBottom: 4 },
+      onboardingStepTitle: { color: '#1d3555', fontSize: 14, fontWeight: 680, marginBottom: 4 },
       repositoryPicker: { marginTop: 6, border: '1px solid #dce1e6', borderRadius: 9, padding: 18, background: '#fafbfc' },
       repositoryPickerRow: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto', alignItems: 'end', gap: 14 },
       repositoryPath: { minHeight: 42, display: 'flex', alignItems: 'center', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', border: '1px solid #cfd5dc', borderRadius: 5, padding: '0 12px', color: '#4e5661', background: '#fff', fontSize: 14, boxSizing: 'border-box' },
@@ -2953,7 +3212,7 @@ window.__ModuleLoader__.load({
       }
       image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`
     }
-    const GRAPH_CANVAS_STYLE = { overflow: 'hidden', width: '100%', height: 'clamp(320px, 55vh, 560px)', boxSizing: 'border-box', border: '1px solid #e2e7e0', borderRadius: 8, background: '#fbfcfe', touchAction: 'none', userSelect: 'none' }
+    const GRAPH_CANVAS_STYLE = { overflow: 'hidden', width: '100%', height: 'clamp(388px, 100vh - 211px, 660px)', boxSizing: 'border-box', border: '1px solid #e2e7e0', borderRadius: 8, background: '#fbfcfe', touchAction: 'none', userSelect: 'none' }
     function useGraphZoom(label, graphWidth, graphHeight, graphKey, viewport) {
       const canvasRef = React.useRef(null)
       const sizeRef = React.useRef(viewport?.size ?? { width: 1, height: 1 })
@@ -2968,7 +3227,36 @@ window.__ModuleLoader__.load({
       const [fullscreenBusy, setFullscreenBusy] = React.useState(false)
       const [fullscreenError, setFullscreenError] = React.useState('')
       const fullscreenTarget = () => canvasRef.current?.closest?.('section') ?? canvasRef.current?.parentElement
+      // The Electron product does not grant web fullscreen requests. Elevate
+      // the existing graph in the same window, keeping its camera and focus.
+      const useWindow = typeof window !== 'undefined' && Boolean(window.__PANGEA_WORKBENCH__ || window.__PANGEA_DISPLAY__)
+      const reading = useWindow && fullscreen
+      const returnFocus = React.useRef(null)
+      ;(React.useLayoutEffect || React.useEffect)(() => {
+        if (!reading) return
+        const panel = fullscreenTarget()
+        if (!panel) { setFullscreen(false); return }
+        const parent = panel.parentElement
+        const placeholder = parent.style.minHeight
+        const reset = () => {
+          if (panel.matches(':popover-open')) panel.hidePopover()
+          panel.removeAttribute('popover')
+          parent.style.minHeight = placeholder
+        }
+        // Keep the space in the article while the graph is in the top layer.
+        parent.style.minHeight = parent.getBoundingClientRect().height + 'px'
+        panel.setAttribute('popover','manual')
+        try { panel.showPopover() }
+        catch {
+          reset()
+          setFullscreen(false)
+          setFullscreenError('窗口内阅读未能开启，请在当前视图继续阅读。')
+          return
+        }
+        return reset
+      }, [reading, graphKey])
       React.useEffect(() => {
+        if (useWindow) return
         const syncFullscreen = () => {
           setFullscreen(Boolean(document.fullscreenElement && document.fullscreenElement === fullscreenTarget()))
           setFullscreenError('')
@@ -2995,7 +3283,23 @@ window.__ModuleLoader__.load({
         const scale = Math.max(fitScale(sizeRef.current) / 4, Math.min(4, value.scale * factor))
         return { scale, fit: false, x: x - (x - value.x) * scale / value.scale, y: y - (y - value.y) * scale / value.scale }
       }
-      React.useEffect(() => {
+      // Discrete zoom commands ease from the displayed SVG matrix. A real
+      // wheel or drag must take over the *visible* pose, not its destination.
+      const moveTo = next => {
+        const canvas = canvasRef.current
+        if (canvas?.dataset) canvas.dataset.camera = 'step'
+        setCamera(next)
+      }
+      const takeCamera = () => {
+        const canvas = canvasRef.current
+        if (canvas?.dataset?.camera !== 'step') return null
+        const layer = canvas.querySelector?.(':scope > svg > g')
+        const moving = layer?.getAnimations?.().some(anim => anim.transitionProperty === 'transform')
+        const matrix = moving ? new DOMMatrix(getComputedStyle(layer).transform) : null
+        delete canvas.dataset.camera
+        return matrix?.is2D && matrix.a > 0 ? {scale:matrix.a, x:matrix.e, y:matrix.f, fit:false} : null
+      }
+      ;(React.useLayoutEffect || React.useEffect)(() => {
         const canvas = canvasRef.current
         if (!canvas) return undefined
         let first = true
@@ -3003,6 +3307,8 @@ window.__ModuleLoader__.load({
           const next = { width: canvas.clientWidth, height: canvas.clientHeight }
           if (!next.width || !next.height) return
           const previous = sizeRef.current
+          if (!first && previous.width === next.width && previous.height === next.height) return
+          if (canvas.dataset) delete canvas.dataset.camera
           sizeRef.current = next
           setSize(next)
           const reset = first && !viewport?.camera
@@ -3017,7 +3323,8 @@ window.__ModuleLoader__.load({
           event.stopPropagation()
           const rect = canvas.getBoundingClientRect()
           const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight : 1)
-          setCamera(value => zoomAt(value, Math.exp(-Math.max(-500, Math.min(500, delta)) * 0.002), event.clientX - rect.left - canvas.clientLeft, event.clientY - rect.top - canvas.clientTop))
+          const visible = takeCamera()
+          setCamera(value => zoomAt(visible || value, Math.exp(-Math.max(-500, Math.min(500, delta)) * 0.002), event.clientX - rect.left - canvas.clientLeft, event.clientY - rect.top - canvas.clientTop))
         }
         measure()
         const observer = new ResizeObserver(measure)
@@ -3028,7 +3335,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => () => {
         if (viewport) { viewport.camera = cameraRef.current; viewport.size = sizeRef.current }
       }, [viewport])
-      const change = factor => setCamera(value => zoomAt(value, factor, sizeRef.current.width / 2, sizeRef.current.height / 2))
+      const change = factor => moveTo(value => zoomAt(value, factor, sizeRef.current.width / 2, sizeRef.current.height / 2))
       const endDrag = event => {
         const drag = dragRef.current
         if (!drag || drag.pointerId !== event.pointerId) return
@@ -3041,9 +3348,16 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', 'aria-label': `缩小${label}`, onClick: () => change(0.8) }, '−'),
         h('span', { 'aria-label': `${label}缩放比例`, style: { minWidth: 42, textAlign: 'center' } }, `${Math.round(camera.scale * 100)}%`),
         h('button', { type: 'button', 'aria-label': `放大${label}`, onClick: () => change(1.25) }, '+'),
-        h('button', { type: 'button', 'aria-label': `${label}原始大小`, onClick: () => setCamera(centered(1, false)) }, '100%'),
-        h('button', { type: 'button', 'aria-label': `适应${label}画布`, onClick: () => setCamera(centered(fitScale(sizeRef.current), true)) }, '适应画布'),
-        h('button', { type: 'button', 'aria-label': fullscreen ? `退出${label}全屏` : `全屏阅读${label}`, 'aria-pressed': fullscreen, disabled: fullscreenBusy, onClick: async () => {
+        h('button', { type: 'button', 'aria-label': `${label}原始大小`, onClick: () => moveTo(centered(1, false)) }, '100%'),
+        h('button', { type: 'button', 'aria-label': `适应${label}画布`, onClick: () => moveTo(centered(fitScale(sizeRef.current), true)) }, '适应画布'),
+        h('button', { type: 'button', 'aria-label': fullscreen ? `退出${label}全屏` : `全屏阅读${label}`, 'aria-pressed': fullscreen, disabled: fullscreenBusy,
+          ref:returnFocus, title:useWindow ? (reading ? '退出阅读，返回流程' : '在 PANGEA 窗口内全屏阅读') : undefined,
+          onClick: async () => {
+          if (useWindow) {
+            setFullscreenError('')
+            setFullscreen(value => !value)
+            return
+          }
           const element = fullscreenTarget(), exiting = Boolean(element && document.fullscreenElement === element)
           setFullscreenError('')
           if (!element || typeof (exiting ? document.exitFullscreen : element.requestFullscreen) !== 'function') {
@@ -3071,7 +3385,12 @@ window.__ModuleLoader__.load({
           if (!drag || drag.pointerId !== event.pointerId) return
           const dx = event.clientX - drag.x, dy = event.clientY - drag.y
           if (!drag.moved && Math.hypot(dx, dy) < 4) return
-          if (!drag.moved) { drag.moved = true; event.currentTarget.setPointerCapture(event.pointerId); setDragging(true) }
+          if (!drag.moved) {
+            drag.camera = takeCamera() || drag.camera
+            drag.moved = true
+            event.currentTarget.setPointerCapture(event.pointerId)
+            setDragging(true)
+          }
           event.preventDefault()
           setCamera({ ...drag.camera, fit: false, x: drag.camera.x + dx, y: drag.camera.y + dy })
         },
@@ -3085,9 +3404,9 @@ window.__ModuleLoader__.load({
       const focus = bounds => {
         if (!bounds) return
         const size = sizeRef.current, scale = Math.min(3, (size.width - 32) / Math.max(1, bounds.width), (size.height - 32) / Math.max(1, bounds.height))
-        setCamera({ x: size.width / 2 - (bounds.x + bounds.width / 2) * scale, y: size.height / 2 - (bounds.y + bounds.height / 2) * scale, scale, fit: false })
+        moveTo({ x: size.width / 2 - (bounds.x + bounds.width / 2) * scale, y: size.height / 2 - (bounds.y + bounds.height / 2) * scale, scale, fit: false })
       }
-      return { controls, panProps, sized, focus }
+      return { controls, panProps, sized, focus, reading, returnFocus, closeReader:() => setFullscreen(false) }
     }
     function warningList(warnings, label) {
       return warnings?.length ? h('ul', { 'aria-label': label, style: { color: '#8a5a00', fontSize: 12, margin: '6px 0', paddingLeft: 18 } },
@@ -3139,7 +3458,28 @@ window.__ModuleLoader__.load({
       const active = selection.key === identity ? selection : { node: '', path: '', edge: '' }
       const selected = active.node, pathId = active.path, expandAll = expandedKey === identity
       const layout = layoutFlow(graph, { expandAll, activePathId: pathId })
-      const { controls, panProps, sized, focus } = useGraphZoom('流程图', layout.width, layout.height, flow?.flow_id, viewport)
+      const { controls, panProps, sized, focus, reading, returnFocus, closeReader } = useGraphZoom('流程图', layout.width, layout.height, flow?.flow_id, viewport)
+      const panel = React.useRef(null)
+      useDialogLifecycle({ root:panel, open:reading, onClose:closeReader, returnFocus })
+      const readout = React.useRef(null)
+      const revealDetail = React.useRef(false)
+      const chooseDetail = next => { revealDetail.current = true; setSelection(next) }
+      const closeNode = () => {
+        const origin = Array.from(panel.current?.querySelectorAll('[data-node-id]') || []).find(item => item.dataset.nodeId === selected)
+        origin?.focus({preventScroll:true})
+        setSelection({ key:identity, node:'', path:pathId, edge:active.edge })
+      }
+      ;(React.useLayoutEffect || React.useEffect)(() => {
+        if (!revealDetail.current) return
+        revealDetail.current = false
+        const info = readout.current
+        if (!info) return
+        info.scrollTop = 0
+        if (reading) return
+        const doc = info.ownerDocument
+        const quiet = doc.documentElement.dataset.pangeaMotion === 'quiet' || doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        info.scrollIntoView({block:'nearest', inline:'nearest', behavior:quiet ? 'instant' : 'smooth'})
+      }, [selection, reading])
       if (!layout.nodes.length) {
         return h('section', { className: 'pangea-flow-graph', 'aria-label': '流程图' },
           h('div', { role: 'status', className: 'pangea-diagram-caption' }, '当前流程没有可绘制节点。'), warningList(layout.warnings, '流程图提示'))
@@ -3150,11 +3490,11 @@ window.__ModuleLoader__.load({
       const chooseNode = id => {
         const routes = pathsForNode(graph, id)
         const nextPath = routes.some(path => path.path_id === pathId) ? pathId : routes.length === 1 ? routes[0].path_id : ''
-        setSelection({ key: identity, node: id, path: nextPath, edge: '' })
+        chooseDetail({ key: identity, node: id, path: nextPath, edge: '' })
       }
       const choosePath = id => {
         const route = paths.find(path => path.path_id === id)
-        setSelection({ key: identity, node: route?.node_ids?.includes(selected) ? selected : '', path: id, edge: '' })
+        chooseDetail({ key: identity, node: route?.node_ids?.includes(selected) ? selected : '', path: id, edge: '' })
       }
       const focusedEdgeId = active.edge
       const focusedEdge = layout.edges.find(edge => edge.edge_id === focusedEdgeId)
@@ -3166,13 +3506,16 @@ window.__ModuleLoader__.load({
       const routeLabel = path => `${path.path_id}${path.title ? ` · ${path.title}` : ''}`
       const routeIncomplete = Boolean(pathId && highlight?.warnings?.length)
       const graphWarnings = [...new Set([...layout.warnings, ...(highlight?.warnings ?? [])])]
-      return h('section', { className: 'pangea-flow-graph', 'aria-label': '流程图', style: { marginTop: 12 } },
-        h('div', { className: 'b04-canvas-actions', style: { flexWrap: 'wrap', margin: '8px 0' } },
-          paths.length ? h('select', { 'aria-label': '高亮路径', value: pathId, onChange: event => choosePath(event.target.value) },
+      return h('section', { className: 'pangea-flow-graph', 'aria-label': '流程图', ref:panel,
+        ...(reading ? { role:'dialog', 'aria-modal':true, tabIndex:-1 } : {}) },
+        reading && h('div', { className:'pg-graph-title' }, runIcon('GitBranch'),
+          h('strong', null, flow?.title || flow?.display_id || '业务流程'), h('span', null, 'Esc 退出全屏')),
+        h('div', { className: 'b04-canvas-actions pg-graph-tools', role: 'group', 'aria-label':'流程图操作' },
+          paths.length ? h('select', { 'aria-label': '高亮路径', title:paths.find(item => item.path_id === pathId)?.title || '按路径高亮节点与连线', value: pathId, onChange: event => choosePath(event.target.value) },
             h('option', { value: '' }, highlightBranchIds.length ? '所选分支' : '全部路径'),
             paths.map(path => h('option', { key: path.path_id, value: path.path_id }, routeLabel(path)))) : null,
           controls,
-          h('button', { type: 'button', disabled: !pathId, onClick: () => {
+          h('button', { type: 'button', className:'pg-fit-path', disabled: !pathId, onClick: () => {
             const members = new Set((graph.paths || []).find(item => item.path_id === pathId)?.node_ids || [])
             const nodes = layout.nodes.filter(item => members.has(item.id)); if (!nodes.length) return
             const x = Math.min(...nodes.map(item => item.x)), y = Math.min(...nodes.map(item => item.y))
@@ -3180,34 +3523,36 @@ window.__ModuleLoader__.load({
           } }, '聚焦所选路径'),
           layout.collapsed.count || expandAll ? h('button', { type: 'button', onClick: () => setExpandedKey(expandAll ? '' : identity) }, expandAll ? '折叠次要节点' : '展开全部') : null,
           selected || pathId || active.edge ? h('button', { type: 'button', onClick: () => { setSelection({ key: identity, node: '', path: '', edge: '' }) } }, '清除选择') : null,
-          h('button', { type: 'button', onClick: () => exportSvgTree(tree, name, 'svg', graph) }, '导出 SVG'),
-          h('button', { type: 'button', onClick: () => exportSvgTree(tree, name, 'png') }, '导出 PNG')),
+          h('span', { className: 'pg-graph-exports' },
+            h('button', { type: 'button', onClick: () => exportSvgTree(tree, name, 'svg', graph) }, '导出 SVG'),
+            h('button', { type: 'button', onClick: () => exportSvgTree(tree, name, 'png') }, '导出 PNG'))),
         graphWarnings.length ? h('details', { className: 'pangea-diagram-caption', 'aria-label': '流程图诊断' },
           h('summary', { style: { cursor: 'pointer' } }, `流程图提示 ${graphWarnings.length} 项（点击查看）`), warningList(graphWarnings, '流程图提示')) : null,
-        selected ? h('div', { className: 'pangea-diagram-caption', role: 'status', 'aria-label': '节点路径选择' },
-          candidates.length === 0 ? '该节点没有已声明路径；当前只显示节点，不推断完整路线。'
-            : routeIncomplete ? '该路径存在结构不一致；仅高亮已核实连线，完整路线待确认。'
-              : candidates.length > 1 ? `该节点属于 ${candidates.length} 条已声明路径${pathId ? '，当前高亮所选路径。' : '，请选择需要查看的一条。'}`
-              : '已高亮经过该节点的唯一声明路径。',
-          candidates.length > 1 ? h('div', { className: 'b04-canvas-actions', style: { flexWrap: 'wrap', marginTop: 6 } }, candidates.map(path => h('button', {
-            key: path.path_id, type: 'button', 'aria-pressed': pathId === path.path_id, onClick: () => choosePath(path.path_id),
-          }, routeLabel(path)))) : null) : null,
-        selectedPath ? h('div', { className: 'pangea-diagram-caption', 'aria-label': '所选路径步骤' },
-          h('strong', null, routeLabel(selectedPath)), h('p', null, (selectedPath.node_ids ?? []).map((id, index) =>
-            `${index + 1}. ${graph.nodes?.find(item => item.id === id)?.label || id}`).join(' → '))) : null,
-        h('div', { className: 'pangea-graph-body', style: { display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-start' } },
+        h('div', { className: 'pangea-graph-body' },
           h('div', { ...panProps, style: { ...panProps.style, flex: '1 1 320px', minWidth: 0 } }, svgTreeToReact(sized(tree), 'svg', chooseNode, {
-            select: edge => setSelection({ key: identity, node: '', path: pathId, edge }),
+            select: edge => chooseDetail({ key: identity, node: '', path: pathId, edge }),
           })),
-          node ? h('aside', { 'aria-label': '节点详情', style: { width: 240, flex: '0 0 240px', border: '1px solid #e2e7e0', borderRadius: 8, padding: 12, background: '#fff' } },
-            h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8 } }, h('strong', null, node.label),
-              h('button', { type: 'button', className: 'b04-link', style: { flexShrink: 0 }, 'aria-label': '关闭节点详情', onClick: () => setSelection({ key: identity, node: '', path: pathId, edge: active.edge }) }, '关闭')),
-            h('small', null, `${node.id}${node.kind ? ` · ${FLOW_KIND_LABELS[node.kind] ?? node.kind}` : ''}`),
-            h('p', null, node.description || '原记录未提供节点说明。'),
-            evidence.length ? h('div', null, h('small', null, '源码依据'), evidence.map(location => h('p', { key: location }, h('code', null, location)))) : null) : null),
-        focusedEdge ? h('div', { className: 'pangea-diagram-caption', 'aria-label': '连线详情' },
-          h('strong', null, `${layout.nodes.find(item => item.id === focusedEdge.source)?.label || focusedEdge.source} → ${layout.nodes.find(item => item.id === focusedEdge.target)?.label || focusedEdge.target}`),
-          h('p', null, focusedEdge.condition || '原记录未提供条件。'), h('small', null, focusedEdge.edge_id)) : null)
+          node || focusedEdge || selectedPath ? h('div', { className:'pg-graph-readout', ref:readout, 'aria-label':'所选流程信息', role:'region' },
+            node ? h('aside', { 'aria-label': '节点详情' },
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8 } }, h('strong', null, node.label),
+                h('button', { type: 'button', className: 'b04-link', style: { flexShrink: 0 }, 'aria-label': '关闭节点详情', onClick: closeNode }, '关闭')),
+              h('small', null, `${node.id}${node.kind ? ` · ${FLOW_KIND_LABELS[node.kind] ?? node.kind}` : ''}`),
+              h('p', null, node.description || '原记录未提供节点说明。'),
+              evidence.length ? h('div', null, h('small', null, '源码依据'), evidence.map(location => h('p', { key: location }, h('code', null, location)))) : null) : null,
+            selected ? h('div', { className: 'pangea-diagram-caption', role: 'status', 'aria-label': '节点路径选择' },
+              candidates.length === 0 ? '该节点没有已声明路径；当前只显示节点，不推断完整路线。'
+                : routeIncomplete ? '该路径存在结构不一致；仅高亮已核实连线，完整路线待确认。'
+                  : candidates.length > 1 ? `该节点属于 ${candidates.length} 条已声明路径${pathId ? '，当前高亮所选路径。' : '，请选择需要查看的一条。'}`
+                  : '已高亮经过该节点的唯一声明路径。',
+              candidates.length > 1 ? h('div', { className: 'b04-canvas-actions', style: { flexWrap: 'wrap', marginTop: 6 } }, candidates.map(path => h('button', {
+                key: path.path_id, type: 'button', 'aria-pressed': pathId === path.path_id, onClick: () => choosePath(path.path_id),
+              }, routeLabel(path)))) : null) : null,
+            selectedPath ? h('div', { className: 'pangea-diagram-caption', 'aria-label': '所选路径步骤' },
+              h('strong', null, routeLabel(selectedPath)), h('p', null, (selectedPath.node_ids ?? []).map((id, index) =>
+                `${index + 1}. ${graph.nodes?.find(item => item.id === id)?.label || id}`).join(' → '))) : null,
+            focusedEdge ? h('div', { className: 'pangea-diagram-caption', 'aria-label': '连线详情' },
+              h('strong', null, `${layout.nodes.find(item => item.id === focusedEdge.source)?.label || focusedEdge.source} → ${layout.nodes.find(item => item.id === focusedEdge.target)?.label || focusedEdge.target}`),
+              h('p', null, focusedEdge.condition || '原记录未提供条件。'), h('small', null, focusedEdge.edge_id)) : null) : null))
     }
 
     function coverageServiceLabel(skill) {
@@ -3328,7 +3673,10 @@ window.__ModuleLoader__.load({
       if (!root) return null
       const position = element => ({ element, top: element.scrollTop, left: element.scrollLeft })
       const active = root.ownerDocument?.activeElement
-      const focusTarget = root.contains(active) ? { tag: active.tagName, label: active.getAttribute('aria-label'), text: active.textContent } : null
+      const focusTarget = active && root.contains(active) ? {
+        tag: active.tagName, label: active.getAttribute('aria-label'), text: active.textContent,
+        task: active.closest?.('[data-pg-task]')?.dataset.pgTask,
+      } : null
       return {
         focusTarget,
         scroll: panelScrollElements(root).map(position),
@@ -3355,11 +3703,24 @@ window.__ModuleLoader__.load({
       }
       if (viewport.focusTarget) {
         const saved = viewport.focusTarget
-        const target = [...root.querySelectorAll('button, a[href], input, select, textarea, summary')].find(element => element.tagName === saved.tag && element.getAttribute('aria-label') === saved.label && element.textContent === saved.text)
+        const target = [...root.querySelectorAll('button, a[href], input, select, textarea, summary')].find(element =>
+          element.tagName === saved.tag && element.getAttribute('aria-label') === saved.label && element.textContent === saved.text
+          && (!saved.task || element.closest?.('[data-pg-task]')?.dataset.pgTask === saved.task))
         target?.focus?.({ preventScroll: true })
       }
       for (const { element, top, left } of viewport.scroll) {
         if (element.isConnected !== false) { element.scrollTop = top; element.scrollLeft = left }
+      }
+    }
+
+    function selectAnalysisTask(ctx,taskId,runId,sessionId,verification,destination) {
+      ctx?.pangea?.updateRunDraft?.({ intent:verification ? 'select-verification' : 'select-task',
+        verification, destination, taskId, runId:runId ?? null,
+        requestId:(ctx?.pangea?.getRunDraft?.()?.requestId ?? 0) + 1 })
+      ctx?.pangea?.selectTask?.(taskId)
+      if (sessionId) {
+        ctx?.pangea?.registerProductSession?.(sessionId,'analysis')
+        ctx.uiWorkspace.openSession(sessionId)
       }
     }
 
@@ -3368,7 +3729,7 @@ window.__ModuleLoader__.load({
         ? h(ctx.pangea.ui.MaterialIllustration, { chart }) : runIcon(chart ? 'ChartNoAxesCombined' : 'FolderOpen')
       const cwd = scope?.cwd
       const workbenchCacheKey = cwd ? `${cwd}\0${pageMode}` : ''
-      const [snapshot, setSnapshot] = React.useState(undefined)
+      const [readSnapshot, setSnapshot] = React.useState(undefined)
       const [workbench, setWorkbench] = React.useState(() => (workbenchCacheKey ? panelCache?.workbench?.get(workbenchCacheKey) : undefined))
       const [error, setError] = React.useState(undefined)
       const [workbenchError, setWorkbenchError] = React.useState(undefined)
@@ -3389,12 +3750,14 @@ window.__ModuleLoader__.load({
       const [screen, setScreen] = React.useState({ type: initialScreen })
       const panelRootRef = React.useRef(null)
       const pendingViewportRef = React.useRef(null)
+      const catalogViewport = React.useRef(null)
       const viewingTimeline = screen.type === 'workflow'
       const needsRunSnapshot = pageMode === 'analysis' || (pageMode === 'injection' && Boolean(selectedRun))
       const panelScopeRef = React.useRef({ cwd, pageMode, screen })
       panelScopeRef.current = { cwd, pageMode, screen }
       const repositoryRequestRef = React.useRef(0)
       const repositoryImportRef = React.useRef(0)
+      const repositoryPickerRef = React.useRef(0)
       const [history, setHistory] = React.useState([])
       const [riskQuery, setRiskQuery] = React.useState('')
       const [riskSeverity, setRiskSeverity] = React.useState('全部')
@@ -3542,7 +3905,17 @@ window.__ModuleLoader__.load({
       }, [visible, screen.type, screen.id, screen.createStep, screen.createView])
 
       const selectedDataRoot = selectedTask?.data_root
-      const snapshotSelectionKey = JSON.stringify([cwd ?? '', selectedTaskId ?? '', selectedRun === undefined ? '__auto__' : selectedRun ?? '__none__', normalizedPathIdentity(selectedDataRoot)])
+      const snapshotSelectionKey = JSON.stringify([cwd ?? '', scope?.sessionId ?? '', pageMode, selectedTaskId ?? '', selectedRun === undefined ? '__auto__' : selectedRun ?? '__none__', normalizedPathIdentity(selectedDataRoot)])
+      // Never paint a previous selection while its reader is being replaced.
+      // A reconnect of the same Activity keeps its reading position and data.
+      const [readKey, setReadKey] = React.useState(undefined)
+      // A direct task link needs its workspace root before its first Run read.
+      // Otherwise the default-root response can mount actionable controls
+      // which disappear as soon as the task index supplies the actual root.
+      const resolvingTask = pageMode === 'analysis' && !!selectedTaskId && !!selectedRun && !selectedTask &&
+        !workbenchError && (!workbench || workbenchLoading)
+      const changingSelection = resolvingTask || (readKey !== undefined && readKey !== snapshotSelectionKey)
+      const snapshot = changingSelection ? undefined : readSnapshot
 
       React.useEffect(() => {
         if (!visible) return undefined
@@ -3589,7 +3962,7 @@ window.__ModuleLoader__.load({
         } finally {
           if (showLoading && sequence === requestRef.current.sequence) setLoading(false)
         }
-      }, [cwd, selectedDataRoot, selectedRun, selectedTask?.run_id, scope?.sessionId])
+      }, [cwd, selectedDataRoot, selectedRun, selectedTask?.run_id, scope?.sessionId, snapshotSelectionKey])
 
       const workbenchRunId = pageMode !== 'analysis' ? undefined : selectedRun === undefined ? snapshot?.current?.run_id : selectedRun
       const workbenchTaskId = pageMode === 'analysis' ? selectedTaskId : undefined
@@ -3615,6 +3988,7 @@ window.__ModuleLoader__.load({
           if (controller.signal.aborted || sequence !== workbenchRequestRef.current.sequence) return
           const synced = { ...body, __clientSyncedAt: new Date().toISOString() }
           if (workbenchCacheKey) panelCache?.workbench?.set(workbenchCacheKey, synced)
+          if (pageMode === 'home' && !synced.tasks?.items?.length) panelCache?.shortcuts?.update(cwd,[],new Set())
           setWorkbench(synced)
           setWorkbenchError(undefined)
           return body
@@ -3686,6 +4060,7 @@ window.__ModuleLoader__.load({
         setInjectionBuild(null)
         ++repositoryRequestRef.current
         ++repositoryImportRef.current
+        ++repositoryPickerRef.current
         setRepositoryState(cwd ? panelCache?.repositories?.get(cwd) : undefined)
         setRepositoryLoading(false)
         setRepositoryForm({ sourcePath: '', repositoryName: '' })
@@ -3693,8 +4068,11 @@ window.__ModuleLoader__.load({
         setRepositoryError('')
       }, [cwd, initialScreen, panelCache, workbenchCacheKey])
       React.useEffect(() => {
+        if (readKey === snapshotSelectionKey) return
+        setReadKey(snapshotSelectionKey)
         requestRef.current.sequence += 1
         requestRef.current.controller?.abort()
+        setLoading(Boolean(cwd && visible && needsRunSnapshot))
         snapshotRef.current = undefined
         snapshotFingerprintRef.current = ''
         setSnapshot(undefined)
@@ -3714,7 +4092,9 @@ window.__ModuleLoader__.load({
         if (panelScopeRef.current.screen.type !== 'create') sync()
         return ctx?.pangea?.subscribeTaskSelection?.(sync)
       }, [ctx?.pangea, pageMode])
-      React.useEffect(() => {
+      // Resolve automatic selection before the catalog can flash between
+      // the initial placeholder and the requested task.
+      ;(React.useLayoutEffect || React.useEffect)(() => {
         if (pageMode !== 'analysis' || ['create', 'repository-import'].includes(screen.type) || selectedTaskId || selectedRun !== undefined || !workbench?.selected_task_id) return
         setSelectedTaskId(workbench.selected_task_id)
         const task = workbench?.tasks?.items?.find(item => item.task_id === workbench.selected_task_id)
@@ -3758,7 +4138,9 @@ window.__ModuleLoader__.load({
           ctx?.pangea?.selectTask?.(runDraft.taskId)
           setSelectedTaskId(runDraft.taskId)
           setSelectedRun(runDraft.runId ?? null)
-          setScreen({ type: 'overview' })
+          const target = runDraft.runId && ['workflow','flows','cases','risks','report'].includes(runDraft.destination)
+            ? runDraft.destination : 'overview'
+          setScreen({ type: target })
           setHistory([])
           return
         }
@@ -3767,7 +4149,7 @@ window.__ModuleLoader__.load({
           ctx?.pangea?.selectTask?.(task?.task_id)
           setSelectedTaskId(task?.task_id)
           setSelectedRun(runDraft.runId)
-          setScreen({ type: task ? 'overview' : 'workflow' })
+          setScreen({ type: runDraft.destination === 'report' ? 'report' : task ? 'overview' : 'workflow' })
           setHistory([])
           return
         }
@@ -3859,7 +4241,7 @@ window.__ModuleLoader__.load({
         return () => controller.abort()
       }, [cwd, visible, pageMode, screen.type, selectedAssetIdsKey])
       React.useEffect(() => {
-        if (!visible || !needsRunSnapshot) {
+        if (!visible || !needsRunSnapshot || resolvingTask) {
           requestRef.current.controller?.abort()
           return undefined
         }
@@ -3903,7 +4285,7 @@ window.__ModuleLoader__.load({
           requestRef.current.controller?.abort()
           document.removeEventListener('visibilitychange', onVisibilityChange)
         }
-      }, [load, needsRunSnapshot, viewingTimeline, visible])
+      }, [load, needsRunSnapshot, resolvingTask, viewingTimeline, visible])
       React.useEffect(() => {
         if (!visible || pageMode === 'execution') return undefined
         void loadWorkbench()
@@ -3989,6 +4371,39 @@ window.__ModuleLoader__.load({
       const testCases = details.test_cases ?? []
       const evidence = details.evidence ?? []
       const businessFlows = details.business_flows ?? []
+      function selectReferencedFlow(flowId) {
+        // Links from a record, the assistant or a diagram name a specific flow.
+        // A filter on the previous screen must not substitute a different one.
+        setFlowQuery('')
+        setFlowBranchDetail('')
+        setBranchSelection('')
+        setFlowSelection(flowId)
+      }
+      const flowTabsRef = React.useRef(null)
+      ;(React.useLayoutEffect || React.useEffect)(() => {
+        const strip = flowTabsRef.current
+        if (!strip || !visible || screen.type !== 'flows') return
+        function sync() {
+          if (!strip.clientWidth) return
+          const horizontal = getComputedStyle(strip).flexDirection === 'row'
+          strip.setAttribute('aria-orientation', horizontal ? 'horizontal' : 'vertical')
+          const selected = strip.querySelector('[aria-selected=true]')
+          if (!selected) return
+          // Shift only the directory, never the page or its graph viewport.
+          const frame = strip.getBoundingClientRect()
+          const item = selected.getBoundingClientRect()
+          if (horizontal) {
+            if (item.left < frame.left) strip.scrollLeft += item.left - frame.left - 4
+            else if (item.right > frame.right) strip.scrollLeft += item.right - frame.right + 4
+          } else if (item.top < frame.top) strip.scrollTop += item.top - frame.top - 4
+          else if (item.bottom > frame.bottom) strip.scrollTop += item.bottom - frame.bottom + 4
+        }
+        sync()
+        if (typeof ResizeObserver === 'undefined') return
+        const observer = new ResizeObserver(sync)
+        observer.observe(strip)
+        return () => observer.disconnect()
+      }, [visible, screen.type, current?.run_id, businessFlows.length, flowQuery, flowSelection])
       React.useEffect(() => {
         if (!visible || screen.type !== 'flows' || !current?.run_id || !snapshot?.data_root) return undefined
         const selected = businessFlows.find(item => item.flow_id === flowSelection) ?? businessFlows[0]
@@ -4008,10 +4423,10 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!visible) return
         const systemState = workbenchError || workbench?.compatibility?.compatible === false
-          ? { state: 'error', label: '系统异常' }
+          ? { state: 'error', label: workbenchError ? '工作台读取失败' : '分析接口异常' }
           : monitorPersistenceDegraded ? { state: 'error', label: '监控保存异常' }
           : workbench?.compatibility?.compatible === true
-              ? { state: 'ok', label: '系统正常' }
+              ? { state: 'ok', label: '分析接口可用' }
               : workbench?.status === 'ok' && workbench.compatibility?.checked === false
                 ? { state: 'ok', label: '数据空间已就绪' }
                 : { state: 'checking', label: '系统检查中' }
@@ -4024,6 +4439,7 @@ window.__ModuleLoader__.load({
         const contextCompleted = selectedCurrent?.analysis?.completed ?? 0
         const assistantVisible = pageMode === 'analysis' && selectedTask && !['tasks', 'create'].includes(screen.type)
         const activeConversation = selectedTask?.conversations?.find(item => item.conversation_id === selectedTask.active_conversation_id)
+        if (assistantVisible && activeConversation?.kind === 'assistant') rememberDiscussion(selectedTask,activeConversation.session_id)
         const activeDiagram = activeConversation?.kind === 'architecture' ? diagramViews.find(view => view.session_id === activeConversation.session_id) : null
         const discussionRisk = screen.type === 'risk' ? riskById.get(screen.id) : null
         const discussionCase = screen.type === 'case' ? caseById.get(screen.id) : null
@@ -4095,9 +4511,11 @@ window.__ModuleLoader__.load({
             attemptId: selectedTask.attempt_id,
             error: selectedTask.terminal_error || selectedTask.launch_error || outputEvent?.error || '',
             last_activity_at: launchEvents.at(-1)?.at,
-            events: launchEvents.slice(-12).map(event => ({
+            events: launchEvents.slice(-12).map((event, index, recent) => ({
+              ordinal: launchEvents.length - recent.length + index,
               at: event?.at, stage: event?.stage, summary: event?.summary, source: event?.source,
               flowId: businessFlows.some(flow => flow.flow_id === event?.flow_id) ? event.flow_id : null,
+              ...__processEvent.processEvent(event),
               label: launchEventLabel(event),
             })),
           },
@@ -4108,7 +4526,7 @@ window.__ModuleLoader__.load({
             if (type === 'risk' || type === 'case') navigate({ type, id })
             else if (type === 'cases') navigate({ type: 'cases' })
             else if (type === 'flow' && businessFlows.some(flow => flow.flow_id === id)) {
-              setFlowSelection(id)
+              selectReferencedFlow(id)
               navigate({ type: 'flows' })
             }
           },
@@ -4163,6 +4581,9 @@ window.__ModuleLoader__.load({
       const [liveVerificationDraft, setLiveVerificationDraft] = React.useState(() => ctx?.pangea?.getLiveVerificationDraft?.() ?? { requestId: 0, targets: [] })
       const environmentDraft = ['configure_environment', 'view_environment'].includes(liveVerificationDraft?.mode)
       const [riskGroundingFilter, setRiskGroundingFilter] = React.useState('all')
+      React.useEffect(() => {
+        setCaseQuery(''); setFlowQuery(''); setRiskQuery(''); setRiskSeverity('全部'); setRiskGroundingFilter('all')
+      }, [reviewScope])
       const [verificationPage, setVerificationPage] = React.useState(0)
       const [includeLocalPathsFor, setIncludeLocalPathsFor] = React.useState(null)
       const agentDiscovery = useAgentDiscovery(React, visible && screen.type === 'create' && cwd, {
@@ -4284,7 +4705,13 @@ window.__ModuleLoader__.load({
         setHistory(previous => [...previous, saved]); setScreen(next)
       }, [screen, viewportScopeKey])
       function selectReviewCase(id) { const next = { type: 'case', id }; pendingViewportRef.current = { screen: next, scopeKey: viewportScopeKey, value: null }; setSourceDrawerOpen(false); setCaseDrawer(null); setScreen(next) }
-      const jump = React.useCallback((type) => { pendingViewportRef.current = null; setSourceDrawerOpen(false); setCaseDrawer(null); setCaseExportOpen(false); setScreen({ type }); setHistory([]) }, [])
+      const jump = React.useCallback((type) => {
+        const next = {type}
+        pendingViewportRef.current = type === screen.type || type === 'tasks'
+          ? null : {screen:next, scopeKey:viewportScopeKey, value:null}
+        setSourceDrawerOpen(false); setCaseDrawer(null); setCaseExportOpen(false)
+        setScreen(next); setHistory([])
+      }, [screen.type,viewportScopeKey])
       const goBack = React.useCallback(() => {
         const target = analysisBackTarget(screen.type, { pageMode, selectedTaskId, hasHistory: history.length > 0, initialScreen })
         pendingViewportRef.current = null
@@ -4305,7 +4732,22 @@ window.__ModuleLoader__.load({
         if (pending.value) restorePanelViewport(panelRootRef.current, pending.value)
         else for (const element of panelScrollElements(panelRootRef.current)) { element.scrollTop = 0; element.scrollLeft = 0 }
       }, [screen, viewportScopeKey, Boolean(current), visible])
+      function rememberCatalog() {
+        const root = panelRootRef.current
+        if (screen.type !== 'tasks' || !root) return
+        catalogViewport.current = { cwd, value:capturePanelViewport(root) }
+        for (const el of panelScrollElements(root)) { el.scrollTop=0; el.scrollLeft=0 }
+      }
+      ;(React.useLayoutEffect || React.useEffect)(() => {
+        const saved = catalogViewport.current
+        if (!saved) return
+        if (saved.cwd !== cwd) { catalogViewport.current=null; return }
+        if (!visible || screen.type !== 'tasks' || !panelRootRef.current) return
+        restorePanelViewport(panelRootRef.current, saved.value)
+        catalogViewport.current=null
+      }, [cwd, visible, screen.type])
       function chooseRun(runId, targetScreen = 'overview') {
+        rememberCatalog()
         const run = workbench?.runs?.items?.find(item => item.run_id === runId) ?? snapshot?.runs?.find(item => item.run_id === runId)
         const task = workbench?.tasks?.items?.find(item => item.run_id === runId || (run?.task_id && item.task_id === run.task_id))
         // Clear a stale task selection when a historical Run has no matching
@@ -4320,6 +4762,7 @@ window.__ModuleLoader__.load({
 
       function chooseTask(task, targetScreen = 'overview') {
         if (!task) return
+        rememberCatalog()
         ctx?.pangea?.selectTask?.(task.task_id)
         setSelectedTaskId(task.task_id)
         setSelectedRun(task.run_id ?? null)
@@ -4329,25 +4772,18 @@ window.__ModuleLoader__.load({
           ?? task.conversations?.[0]
         if (activeConversation?.session_id) {
           ctx?.pangea?.registerProductSession?.(activeConversation.session_id, 'analysis')
+          if (activeConversation.kind === 'assistant') rememberDiscussion(task,activeConversation.session_id)
           ctx.uiWorkspace.openSession(activeConversation.session_id)
         }
         openProductPage('analysis', '分析任务', activeConversation?.session_id)
       }
 
-      function openTaskFromWorkbench(task, verification = null) {
+      function openTaskFromWorkbench(task, verification = null, destination = 'overview') {
         if (!task) return
-        // Explicit navigation also handles re-opening the already-selected task
-        // after its analysis page has moved to a draft or a result detail.
-        ctx?.pangea?.updateRunDraft?.({ intent: verification ? 'select-verification' : 'select-task',
-          verification, taskId: task.task_id, runId: task.run_id ?? null,
-          requestId: (ctx?.pangea?.getRunDraft?.()?.requestId ?? 0) + 1 })
-        ctx?.pangea?.selectTask?.(task.task_id)
+        // Re-selecting a task explicitly also leaves a draft or detail page.
         const activeConversation = task.conversations?.find(item => item.conversation_id === task.active_conversation_id)
           ?? task.conversations?.[0]
-        if (activeConversation?.session_id) {
-          ctx?.pangea?.registerProductSession?.(activeConversation.session_id, 'analysis')
-          ctx.uiWorkspace.openSession(activeConversation.session_id)
-        }
+        selectAnalysisTask(ctx,task.task_id,task.run_id,activeConversation?.session_id,verification,destination)
         openProductPage('analysis', '分析任务', activeConversation?.session_id)
       }
 
@@ -4394,6 +4830,8 @@ window.__ModuleLoader__.load({
           ++workbenchRequestRef.current.sequence
           setWorkbenchLoading(false)
           if (result.deleted === true) {
+            panelCache?.shortcuts?.discard(operation.cwd, task.task_id)
+            panelCache?.discussions?.discard(operation.cwd, task.task_id)
             setWorkbench(value => value ? { ...value,
               selected_task_id: value.selected_task_id === task.task_id ? undefined : value.selected_task_id,
               tasks: { ...value.tasks, items: (value.tasks?.items ?? []).filter(item => item.task_id !== task.task_id),
@@ -4450,7 +4888,7 @@ window.__ModuleLoader__.load({
         const busy = Boolean(state?.busy)
         const stopping = task.execution_status === 'stopping' || task.status === 'stopping'
         return h(React.Fragment, null,
-          taskCanStop(task) ? h('button', { type: 'button', className: 'b03-task-open', disabled: busy,
+          taskCanStop(task, current) ? h('button', { type: 'button', className: 'b03-task-open', disabled: busy,
             onClick: event => openTaskAction(task, 'stop', event), 'aria-label': '停止任务 ' + taskDisplayName(task, taskRunFor(task)),
             title: stopping ? '执行端尚未确认结束，可再次确认停止' : undefined }, runIcon('Square'),
             busy ? '正在停止…' : state?.error && state.action === 'stop' ? '重试停止' : stopping ? '正在停止…' : '停止') : null,
@@ -4488,6 +4926,11 @@ window.__ModuleLoader__.load({
         }
       }
 
+      function rememberDiscussion(task, sessionId) {
+        const run = task?.run_id && current?.run_id === task.run_id ? current : null
+        panelCache?.discussions?.remember(cwd,task,sessionId,taskDisplayName(task,run))
+      }
+
       async function createTaskConversationForCurrent() {
         if (!selectedTask) throw new Error('请先选择分析任务。')
         if (conversationActionRef.current) throw new Error('正在切换会话，请稍候。')
@@ -4498,6 +4941,7 @@ window.__ModuleLoader__.load({
           const number = (selectedTask.conversations ?? []).filter(item => !['analysis', 'architecture'].includes(item.kind)).length + 1
           const created = await requestWorkbenchAction({ cwd, action: 'task-conversation-create', payload: { task_id: selectedTask.task_id, title: `讨论 ${number} · ${selectedTask.repository || '当前任务'}` } })
           ctx?.pangea?.registerProductSession?.(created.session_id, 'analysis')
+          rememberDiscussion(selectedTask,created.session_id)
           await ctx.uiWorkspace.openSession(created.session_id)
           await loadWorkbench()
         } catch (reason) {
@@ -4519,12 +4963,13 @@ window.__ModuleLoader__.load({
         try {
           await requestWorkbenchAction({ cwd, action: 'task-conversation-activate', payload: { task_id: selectedTask.task_id, conversation_id: conversationId } })
           ctx?.pangea?.registerProductSession?.(conversation.session_id, 'analysis')
+          if (conversation.kind === 'assistant') rememberDiscussion(selectedTask,conversation.session_id)
           ctx.uiWorkspace.openSession(conversation.session_id)
           if (conversation.kind !== 'assistant') openProductPage('analysis', '分析任务', conversation.session_id)
           const view = diagramViews.find(item => item.session_id === conversation.session_id)
           if (view && screen.type === 'flows') {
             setDiagramSelection(view.view_id)
-            if (view.flow_id) setFlowSelection(view.flow_id)
+            if (view.flow_id) selectReferencedFlow(view.flow_id)
             const flowId = view.flow_id || flowSelection || businessFlows[0]?.flow_id
             setFlowReader({ scope: `${current?.run_id}:${flowId}`, view: 'diagram', step: '', query: '', page: 1 })
           }
@@ -4595,6 +5040,7 @@ window.__ModuleLoader__.load({
           task = activated.task ?? task
         }
         ctx?.pangea?.registerProductSession?.(conversation.session_id, 'analysis')
+        rememberDiscussion(task,conversation.session_id)
         await ctx.uiWorkspace.openSession(conversation.session_id)
         const inserted = appendConversationDraft(ctx, { ...scope, sessionId: conversation.session_id }, draft)
         await loadWorkbench()
@@ -4668,11 +5114,11 @@ window.__ModuleLoader__.load({
       function openAnalysisRun(run) {
         const task = taskItems.find(item => item.run_id === run?.run_id)
         if (task) {
-          openTaskFromWorkbench(task)
+          openTaskFromWorkbench(task, null, 'report')
           return
         }
-        const selected = ctx?.pangea?.requestRunSelection?.(scope, run?.run_id)
-        if (!selected) showActionNotice('无法打开该历史 Run，请检查对应插件是否已加载。', true)
+        const selected = ctx?.pangea?.requestRunSelection?.(scope, run?.run_id, 'report')
+        if (!selected) showActionNotice('无法打开这份历史报告，请检查分析插件是否已加载。', true)
       }
       async function discussCurrentRun() {
         if (!current) {
@@ -4765,22 +5211,44 @@ window.__ModuleLoader__.load({
       function repositoryNameFromPath(value) {
         return String(value ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? ''
       }
+      // Each source owns its name and pipeline. The inactive draft stays in this form only.
+      function switchRepositoryMode(mode) {
+        setRepositoryError('')
+        setRepositoryForm(value => {
+          const drafts = { ...value.drafts, [value.mode || 'local']: {
+            repositoryName: value.repositoryName, pipelineUrl: value.pipelineUrl || '',
+          } }
+          return { ...value, mode, drafts,
+            repositoryName: drafts[mode]?.repositoryName ?? '', pipelineUrl: drafts[mode]?.pipelineUrl ?? '' }
+        })
+      }
+      function gitRepositoryName(url) {
+        const path = String(url || '').trim().replace(/^[a-z]+:\/\/[^/]*(?:\/|$)/i, '')
+          .replace(/^[^/]*@[^/:]+:/, '').split(/[?#]/, 1)[0]
+        return path.includes('@') ? '' : repositoryNameFromPath(path).replace(/\.git$/i, '')
+      }
       async function chooseRepositoryFolder() {
         const picker = window.__DSH_DIRECTORY_PICKER__
         if (!picker?.pick) {
           setRepositoryError('当前不是 PANGEA Desktop 原生窗口，无法打开系统文件夹选择器。')
           return
         }
+        const request = ++repositoryPickerRef.current
+        const stillCurrent = () => request === repositoryPickerRef.current && panelScopeRef.current.cwd === cwd
+          && panelScopeRef.current.pageMode === pageMode && panelScopeRef.current.screen === screen
         try {
           const selected = await picker.pick({ purpose: 'repository' })
-          if (!selected) return
-          setRepositoryForm(value => ({ ...value, mode: 'local', sourcePath: selected, repositoryName: repositoryNameFromPath(selected) }))
+          if (!selected || !stillCurrent()) return
+          setRepositoryError('')
+          setRepositoryForm(value => ({ ...value, sourcePath: selected, sourceInfo: undefined, sourceError: '',
+            repositoryName: !value.repositoryName || value.repositoryName === repositoryNameFromPath(value.sourcePath)
+              ? repositoryNameFromPath(selected) : value.repositoryName }))
           const response = await fetch(`${REPOSITORY_API_PATH}?${new URLSearchParams({ cwd })}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'inspect-source', source_path: selected }) })
           const inspected = await response.json()
-          setRepositoryForm(value => value.sourcePath === selected ? { ...value, sourceInfo: inspected.source, sourceError: inspected.error } : value)
-          setRepositoryError('')
+          if (stillCurrent()) setRepositoryForm(value => value.sourcePath === selected
+            ? { ...value, sourceInfo: inspected.source, sourceError: inspected.error } : value)
         } catch (reason) {
-          setRepositoryError(reason instanceof Error ? reason.message : String(reason))
+          if (stillCurrent()) setRepositoryError(reason instanceof Error ? reason.message : String(reason))
         }
       }
       async function refreshRepositoryBranches() {
@@ -4806,6 +5274,7 @@ window.__ModuleLoader__.load({
         if (!cwd || repositoryImporting || !(repositoryForm.mode === 'git' ? repositoryForm.gitUrl : repositoryForm.sourcePath) || !repositoryForm.repositoryName.trim()) return
         const originScreen = screen
         const returnTo = history.at(-1) ?? { type: initialScreen }
+        ++repositoryPickerRef.current
         const sequence = ++repositoryImportRef.current
         ++repositoryRequestRef.current
         const ownsImport = () => sequence === repositoryImportRef.current && panelScopeRef.current.cwd === cwd
@@ -4817,10 +5286,11 @@ window.__ModuleLoader__.load({
         try {
           const result = await requestRepositoryImport({
             cwd,
-            sourcePath: repositoryForm.sourcePath,
+            sourcePath: repositoryForm.mode === 'git' ? undefined : repositoryForm.sourcePath,
             repositoryName: repositoryForm.repositoryName,
             restartUnconfirmed: repositoryError ? true : undefined,
-            gitUrl: repositoryForm.mode === 'git' ? repositoryForm.gitUrl : undefined, baseRef: repositoryForm.baseRef, pipelineUrl: repositoryForm.pipelineUrl,
+            gitUrl: repositoryForm.mode === 'git' ? repositoryForm.gitUrl : undefined,
+            baseRef: repositoryForm.mode === 'git' ? repositoryForm.baseRef : undefined, pipelineUrl: repositoryForm.pipelineUrl,
             expectedCommit: repositoryForm.mode === 'git' && repositoryForm.branchesUrl === repositoryForm.gitUrl
               ? repositoryForm.branches?.find(row => row.name === repositoryForm.baseRef)?.commit : undefined,
             syncBranch: repositoryForm.mode === 'git' ? repositoryForm.syncBranch || 'master' : undefined,
@@ -5039,8 +5509,8 @@ window.__ModuleLoader__.load({
               return h('li', { key: `${file.repo_id}:${file.path}:${idx}`, style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '5px 8px', background: '#fafbfc', borderRadius: 5, border: '1px solid #eef1f5' } },
                 h('code', { style: { fontSize: 12 } }, file.repo_id ? `${file.repo_id}:${file.path}` : file.path),
                 h('span', { className: 'pangea-review-pill', 'data-status': tone }, statusText),
-                file.before_short || file.after_short ? h('span', { style: { color: '#70767d', fontFamily: 'Consolas, monospace' } }, `${file.before_short || '—'} → ${file.after_short || '—'}`) : null)
-            }))) : origin.changed_paths?.length ? h('p', { style: { fontSize: 12, color: '#70767d', overflowWrap: 'anywhere' } }, `变更文件：${origin.changed_paths.join('、')}`) : null,
+                file.before_short || file.after_short ? h('span', { style: { color: '#506685', fontFamily: 'Consolas, monospace' } }, `${file.before_short || '—'} → ${file.after_short || '—'}`) : null)
+            }))) : origin.changed_paths?.length ? h('p', { style: { fontSize: 12, color: '#506685', overflowWrap: 'anywhere' } }, `变更文件：${origin.changed_paths.join('、')}`) : null,
           renderRetestImpact(current?.details?.retest_impact),
           h('button', { type: 'button', className: 'b03-task-run', onClick: () => {
             const parent = taskItems.find(task => task.task_id === selectedTask.source_task_id && task.run_id === origin.parent_run_id
@@ -5048,8 +5518,8 @@ window.__ModuleLoader__.load({
             if (parent) chooseTask(parent)
             else showActionNotice(`来源任务已不在当前工作区（来源编号 ${origin.parent_run_id}），已冻结的参考内容仍可正常使用。`, true)
           } }, '查看来源分析', runIcon('ArrowUpRight')),
-          h('span', { style: { marginLeft: 10, fontSize: 12, color: '#70767d' } }, origin.parent_run_id),
-          h('span', { style: { marginLeft: 12, fontSize: 12, color: '#70767d' } }, '本页展示本次新增或重新核验的分析结论'))
+          h('span', { style: { marginLeft: 10, fontSize: 12, color: '#506685' } }, origin.parent_run_id),
+          h('span', { style: { marginLeft: 12, fontSize: 12, color: '#506685' } }, '本页展示本次新增或重新核验的分析结论'))
       }
       async function deliverCurrentRun(propagate = false) {
         if (!current || !selectedTask) return
@@ -5132,29 +5602,24 @@ window.__ModuleLoader__.load({
         }
       }
       async function exportOfflineReport() {
-        if (!current?.run_id || !snapshot?.data_root) return
-        try {
-          const result = await requestRunExport({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, format: 'report-bundle', portablePaths })
-          if (!result.blob?.size) throw new Error('导出服务未返回文件内容')
-          downloadBlob(result.blob, result.filename)
-          showActionNotice('离线图文报告已导出。')
-        } catch (error) { showActionNotice(`报告导出失败：${error.message}`, true) }
+        if (!current?.run_id || !snapshot?.data_root) throw new Error('运行记录尚未就绪，请稍后重试。')
+        const result = await requestRunExport({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, format: 'report-bundle', portablePaths })
+        if (!result.blob?.size) throw new Error('导出服务未返回文件内容')
+        downloadBlob(result.blob, result.filename)
       }
       async function exportDiagnosticBundle() {
-        if (!current?.run_id || !snapshot?.data_root) return
-        try {
-          const query = new URLSearchParams({ cwd, data_root: snapshot.data_root, run_id: current.run_id })
-          const response = await fetch(`/api/pangea-companion/diagnostic-bundle?${query.toString()}`, { cache: 'no-store' })
-          if (!response.ok) {
-            let msg = `HTTP ${response.status}`
-            try { msg = (await response.json()).error ?? msg } catch {}
-            throw new Error(msg)
-          }
-          const blob = await response.blob()
-          const filename = response.headers?.get?.('content-disposition')?.match(/filename="?([^";]+)"?/)?.[1] ?? `pangea-diagnostic-${current.run_id}.zip`
-          downloadBlob(blob, filename)
-          showActionNotice('脱敏诊断包已导出（不含源码与凭据）。')
-        } catch (error) { showActionNotice(`诊断包导出失败：${error.message}`, true) }
+        if (!current?.run_id || !snapshot?.data_root) throw new Error('运行记录尚未就绪，请稍后重试。')
+        const query = new URLSearchParams({ cwd, data_root: snapshot.data_root, run_id: current.run_id })
+        const response = await fetch(`/api/pangea-companion/diagnostic-bundle?${query.toString()}`, { cache:'no-store' })
+        if (!response.ok) {
+          let message = `HTTP ${response.status}`
+          try { message = (await response.json()).error ?? message } catch {}
+          throw new Error(message)
+        }
+        const blob = await response.blob()
+        if (!blob.size) throw new Error('导出服务未返回文件内容')
+        const filename = response.headers?.get?.('content-disposition')?.match(/filename="?([^";]+)"?/)?.[1] ?? `pangea-diagnostic-${current.run_id}.zip`
+        downloadBlob(blob, filename)
       }
       function caseParseCopyLines(item) {
         const notice = caseRecordParseNotice(item)
@@ -5398,7 +5863,16 @@ window.__ModuleLoader__.load({
         }, refreshBusy ? '刷新中…' : '刷新')
       }
 
-      const header = h('div', { style: styles.sticky }, pageHeader({ title: pageMode === 'analysis' && current ? taskDisplayName(selectedTask, current) : screenTitle, contextLabel: pageMode === 'analysis' && current ? screenTitle : undefined, task: selectedTask, current, ui: ctx.pangea?.ui, onBack: screen.type === 'environment' ? undefined : goBack, backLabel: screen.type === 'case' ? '返回用例' : screen.type === 'risk' ? '返回风险' : '返回任务列表', actions: renderRefreshButton() }), navigation)
+      // During the first full read, reuse only the matching lightweight label.
+      // Never make a cached home task actionable in the analysis view.
+      const labelTask = !selectedTask && selectedTaskId && pageMode === 'analysis' && !workbenchError
+        ? panelCache?.workbench?.get(`${cwd}\0home`)?.tasks?.items?.find(item => item.task_id === selectedTaskId
+          && (!selectedRun || item.run_id === selectedRun) && (!current || item.run_id === current.run_id))
+        : null
+      const pendingTitle = labelTask && taskDisplayName(labelTask, current)
+      const detailBackLabel = screen.type === 'risk' && history.at(-1)?.type === 'report' ? '返回分析报告'
+        : screen.type === 'case' ? '返回用例' : screen.type === 'risk' ? '返回风险' : '返回任务列表'
+      const header = h('div', { style: styles.sticky }, pageHeader({ title: pendingTitle || (pageMode === 'analysis' && current ? taskDisplayName(selectedTask, current) : screenTitle), labelTask, contextLabel: pageMode === 'analysis' && (current || pendingTitle) ? screenTitle : undefined, task: selectedTask, current, ui: ctx.pangea?.ui, onBack: screen.type === 'environment' ? undefined : goBack, backLabel: detailBackLabel, actions: renderRefreshButton() }), navigation)
 
       function countCheck(key) { return health?.count_checks?.[key] }
       function displayCount(key, number) {
@@ -5534,13 +6008,13 @@ window.__ModuleLoader__.load({
 
       function renderCompatibility() {
         if (workbenchError) return h('div', { style: { ...styles.card, ...styles.healthError }, role: 'alert' },
-          h('div', { style: styles.itemTitle }, workbench ? '同步失败，显示上次任务列表' : '暂时无法读取工作台'),
+          h('div', { style: styles.itemTitle }, workbench ? '同步失败，请重新读取任务状态' : '暂时无法读取工作台'),
           h('div', { style: styles.error }, workbenchError),
           h('button', { type: 'button', disabled: workbenchLoading, style: { ...styles.button, marginTop: 10 }, onClick: () => { void loadWorkbench() } }, workbenchLoading ? '正在重试…' : '重试同步'))
         if (!workbench || workbench.compatibility?.compatible === true) return null
         return h('div', { style: { ...styles.card, ...styles.healthError }, role: 'alert' },
           h('div', { style: styles.itemTitle }, '当前 PANGEA 后端与工作台不兼容'),
-          h('div', { style: styles.itemMeta }, '请切换到提供 source-first runs / system 稳定接口的 PANGEA 工作区。'),
+          h('div', { style: styles.itemMeta }, '请更新 PANGEA 工作区，或切换到兼容的工作区后重试。'),
           h('div', { style: { ...styles.error, marginTop: 7 } }, workbench.compatibility?.error ?? '无法读取后端能力。'))
       }
 
@@ -5631,7 +6105,7 @@ window.__ModuleLoader__.load({
         const go = (next, nextView = 'inputs') => {
           if (creatingRun) return
           if (next > 1 && !targetReady || next > 2 && !inputsReady || next > 3 && !executionReady) { showActionNotice(submitBlockReason || '请先完成前面的设置。', true); return }
-          setScreen(value => ({ ...value, createStep: next, createView: nextView }))
+          setScreen(value => ({ ...value, createStep: next, createView: nextView, direction: next < step || (next === step && nextView === 'inputs') ? 'back' : 'next' }))
         }
         const update = (key, value) => {
           if (key === 'repository') { selectAnalysisRepository(value); return }
@@ -5647,7 +6121,7 @@ window.__ModuleLoader__.load({
           hint,
           needed,
         )
-        const notice = (title, detail, kind = 'blue', actions) => h('div', { className: `notice ${kind}`, role: 'status' }, h('div', { className: 'notice-main' }, runIcon(kind === 'good' ? 'CircleCheck' : kind === 'warn' ? 'CircleAlert' : 'Info'), h('div', null, h('strong', null, title), h('p', null, detail))), actions)
+        const notice = (title, detail, kind = 'blue', actions) => h('div', { className: `notice ${kind}`, role: 'status' }, h('div', { className: 'notice-main' }, runIcon(kind === 'good' ? 'CircleCheck' : kind === 'warn' ? 'CircleAlert' : 'Info'), h('div', null, h('strong', null, title), detail && h('p', null, detail))), actions)
         const panel = (content, extra = '') => h('section', { className: `panel ${extra}` }, content)
         const footer = (prev, next, text, disabled = false) => {
           const hint = step === 1 && step1Pending.length ? `还需${step1Pending[0]}`
@@ -5682,7 +6156,7 @@ window.__ModuleLoader__.load({
           setAssetPage(1)
           setAssetSelectorOpen(true)
         }
-        const draftName = taskDisplayName({ ...createForm, source_scope: sourceScope })
+        const draftName = taskDisplayName({ ...createForm, title:createForm.target?.trim(), source_scope:sourceScope })
         const context = step > 1 && h('div', { className: 'studio-context' },
           h('div', { title: createForm.repository }, runIcon('GitBranch'), h('span', null, createForm.repository),
             h('span', { 'aria-hidden': true }, '/'), h('strong', { title: createForm.target }, createForm.target)),
@@ -5814,6 +6288,9 @@ window.__ModuleLoader__.load({
             footer(() => go(2), () => go(3), view === 'coverage-result' ? '使用当前输入并继续' : '下一步 · 执行设置', !inputsReady)), view === 'coverage-result' ? 'create-result' : 'create-coverage-panel')
         } else if (step === 3) {
           const selectProvider = providerId => {
+            // Re-selecting the current option must not clear a loaded model
+            // catalog when none of the discovery effect's inputs changed.
+            if (providerId === createForm.provider_id && !createForm.external_selection_required) return
             setAnalysisAgentModels({ status: 'idle' })
             setCreateForm(form => ({ ...form, provider_id: providerId, agent_model: '', model_route_key: '', external_selection_required: false }))
             try { if (providerId) window.localStorage?.setItem(ACP_PROVIDER_STORAGE_KEY, providerId) } catch { /* storage unavailable */ }
@@ -5831,7 +6308,7 @@ window.__ModuleLoader__.load({
                 value: createForm.agent_model, disabled: creatingRun, onChange: value => update('agent_model', value), onRefresh: refreshAnalysisAgentModels })),
             h('div', { style: { marginTop: 22 } },
               notice(executionReady ? '执行环境已就绪' : unavailableProvider && retiredProvider ? 'Claude Code 支持已移除' : '执行设置尚未就绪',
-                agentDiscovery.message || (unavailableProvider ? unavailableProviderMessage : execution.message), executionReady ? 'good' : 'warn',
+                agentDiscovery.message || (unavailableProvider ? unavailableProviderMessage : analysisProviderRegistered ? '' : execution.message), executionReady ? 'good' : 'warn',
                 button(agentDiscovery.loading ? '检测中…' : '重新检测', agentDiscovery.refresh, '', 'RefreshCw', agentDiscovery.loading))),
             reviewAvailable && field('模型复审', h('select', { 'aria-label': '模型复审', value: reviewEnabled ? 'enabled' : 'disabled', disabled: creatingRun,
               onChange: event => update('review_policy', event.target.value) },
@@ -5840,7 +6317,7 @@ window.__ModuleLoader__.load({
             h('details', { className: 'studio-plan' }, h('summary', null, '查看执行计划'), h('div', { className: 'grid3' }, (reviewEnabled ? [['单元分析', scene[2]], ['独立盲审', '先读源码和中性计划'], ['对照复核', '同一会话核对锁定的分析结果']] : [['分析规划', '划分源码范围和分析单元'], ['单元分析', scene[2]], ['生成报告', '汇总已保存的分析结果']]).map(([title, copy]) => h('div', { key: title, className: 'callout' }, h('strong', { className: 'small' }, title), h('p', { className: 'create-copy', style: { margin: '8px 0 0' } }, copy))))), footer(() => go(2), executionReady ? () => go(4) : undefined, '下一步 · 确认创建', !executionReady)), 'studio-execution')
         } else {
           const row = (label, title, detail, destination) => h('div', { className: 'create-review-row' }, h('div', { className: 'create-review-label' }, label), h('div', null, h(label === '源码范围' ? 'div' : 'strong', { className: label === '源码范围' ? 'mono small' : undefined, style: { whiteSpace: 'pre-line' } }, title), h('p', { style: { whiteSpace: 'pre-line' } }, detail)), h('button', { type: 'button', className: 'link', 'aria-label': `修改${label}`, disabled: creatingRun, onClick: () => go(destination) }, '修改', runIcon('ArrowUpRight')))
-          content = panel(h(React.Fragment, null, h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, '准备开始分析'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, '确认范围与输入，创建后可在运行过程中持续查看结果。')), badge(canSubmit ? '创建条件已满足' : '创建条件待完成', canSubmit ? 'good' : 'warn')), h('div', { className: 'divider' }),
+          content = panel(h(React.Fragment, null, h('div', { className: 'row between' }, h('div', null, h('h2', { className: 'create-heading' }, '准备开始分析'), h('p', { className: 'create-copy', style: { marginBottom: 0 } }, '确认范围与输入，创建后可在运行过程中持续查看结果。')), badge(creatingRun ? '正在提交' : canSubmit ? '创建条件已满足' : '创建条件待完成', creatingRun ? 'blue' : canSubmit ? 'good' : 'warn')), h('div', { className: 'divider' }),
             row('任务名称', draftName, `主仓 ${createForm.repository} · ${scene[0]}${createForm.objective ? ` · ${createForm.objective === 'product-behavior' ? '产品行为' : '接口契约'}` : ''}`, 1), h('details', { className: 'pangea-create-request' }, h('summary', null, '完整需求'), renderReadableBody(createForm.target)), row('源码范围', sourceScope.join('\n'), validScopePreview ? `命中 ${validScopePreview.matched_file_count} 个源码文件` : '请先预览命中文件', 1),
             related.selected.length ? row('关联源码仓', related.selected.join('、'), RELATED_REPOSITORY_SCOPE, 1) : null,
             createForm.test_tool_sources?.length > 0 && row('测试工具代码（仅参考）', (createForm.test_tool_sources || []).map(source => `${source.repo_id}: ${source.paths.join('、')}`).join('\n') || '未选择', createForm.test_tool_preview ? `已确认 ${createForm.test_tool_preview.matched_file_count} 个参考文件；不作为被测对象` : '可选，不影响原有分析', 2),
@@ -5853,7 +6330,7 @@ window.__ModuleLoader__.load({
             key: label, type: 'button', 'aria-current': step === index + 1 ? 'step' : undefined, 'data-done': step > index + 1,
             onClick: () => go(index + 1), disabled: creatingRun || index > 0 && !targetReady || index > 1 && !inputsReady || index > 2 && !executionReady,
           }, h('b', null, step > index + 1 ? runIcon('Check') : index + 1), label)))
-        return h('section', { className: 'pangea-ui pangea-create-workspace', 'data-step': step, 'aria-label': '新建分析' },
+        return h('section', { className: 'pangea-ui pangea-create-workspace', 'data-step': step, 'data-direction':screen.direction, 'aria-label': '新建分析' },
           pageHeader({ title: '新建分析', ui: ctx.pangea?.ui, onBack: () => navigate({ type: 'tasks' }), backLabel: '返回分析任务', actions: progress }),
           renderCompatibility(), h('div', { className: 'create-frame', key: `${step}-${view}` }, context, content),
           assetSelectorOpen && h(CreateAssetPicker, { items: assetItems, selectedAssets, loading: assetCatalogLoading, error: assetCatalogError, pagination: assetPagination, query: assetQueryDraft, type: assetType, repositoryOnly: assetRepositoryOnly, repository: createForm.repository, typeLabels: assetTypeLabels,
@@ -5974,8 +6451,8 @@ window.__ModuleLoader__.load({
 
       function linkedItems(item) {
         return h('div', { style: styles.chips },
-          idList(item.linked_flow_ids).map(id => chip(businessFlows.find(f => f.flow_id === id)?.display_id ?? id, () => { setFlowSelection(id); setFlowReader({ scope: `${current?.run_id}:${id}`, view: 'reader', step: '', query: '', page: 1 }); setBranchFilter(''); navigate({ type: 'flows' }) })),
-          idList(item.linked_branch_ids).map(id => { const owner = businessFlows.find(f => (f.branches ?? []).some(b => b.branch_id === id)); return owner ? chip(id, () => { setFlowSelection(owner.flow_id); setFlowReader({ scope: `${current?.run_id}:${owner.flow_id}`, view: 'reader', step: '', query: id, page: 1 }); setBranchFilter(''); navigate({ type: 'flows' }) }) : h('span', { key: id, style: styles.badge }, `${id} · 路径待核对`) }),
+          idList(item.linked_flow_ids).map(id => chip(businessFlows.find(f => f.flow_id === id)?.display_id ?? id, () => { selectReferencedFlow(id); setFlowReader({ scope: `${current?.run_id}:${id}`, view: 'reader', step: '', query: '', page: 1 }); setBranchFilter(''); navigate({ type: 'flows' }) })),
+          idList(item.linked_branch_ids).map(id => { const owner = businessFlows.find(f => (f.branches ?? []).some(b => b.branch_id === id)); return owner ? chip(id, () => { selectReferencedFlow(owner.flow_id); setFlowReader({ scope: `${current?.run_id}:${owner.flow_id}`, view: 'reader', step: '', query: id, page: 1 }); setBranchFilter(''); navigate({ type: 'flows' }) }) : h('span', { key: id, style: styles.badge }, `${id} · 路径待核对`) }),
           idList(item.linked_gap_ids).map(id => h('span', { key: id, style: styles.badge }, id)),
           riskEnabled && (item.linked_risk_ids ?? []).map(id => chip(riskById.get(id)?.display_id ?? id, () => navigate({ type: 'risk', id }))),
           (item.linked_test_case_ids ?? []).map(id => chip(caseById.get(id)?.display_id ?? id, () => navigate({ type: 'case', id }))),
@@ -6024,6 +6501,16 @@ window.__ModuleLoader__.load({
       function changeFlowView(reader, view) {
         setFlowReader({ ...reader, view })
         setDiagramError('')
+        const host = flowTabsRef.current?.closest?.('.b04-flow-workspace')
+        if (!host || view !== 'diagram' || reader.view === view) return
+        const win = host.ownerDocument.defaultView
+        win.requestAnimationFrame(() => {
+          const graph = host.querySelector('.pangea-flow-graph')
+          if (!graph?.getClientRects().length) return
+          const quiet = host.ownerDocument.documentElement.dataset.pangeaMotion === 'quiet'
+            || win.matchMedia('(prefers-reduced-motion: reduce)').matches
+          graph.scrollIntoView({block:'nearest', inline:'nearest', behavior:quiet ? 'instant' : 'smooth'})
+        })
       }
 
       function renderHistoricalDiagrams(flow) {
@@ -6102,11 +6589,17 @@ window.__ModuleLoader__.load({
 
       function renderSourceFirstWorkflow() {
         return h(RunWorkspace, { key: `${selectedTask?.task_id}:${current?.run_id}`, current, task: selectedTask, cwd: scope?.cwd, dataRoot: current?.data_root ?? snapshot?.data_root,
+          openRisk: risk => {
+            const key = riskKeyByItem.get(risk)
+            if (key) navigate({ type:'risk', id:key }, { type:'workflow', view:screen.view })
+          },
           timeline: workflowEvents(current, taskLaunchEvents(selectedTask, workbench)),
-          error, loading, busy: creatingRun, retry: () => load({ foreground: true }),
+          error: changingSelection ? undefined : error,
+          loading: loading || changingSelection || (readKey === undefined && !snapshot && !error && !!cwd && visible),
+          busy: creatingRun, retry: () => load({ foreground: true }),
           viewState: screen.view, ui: ctx.pangea?.ui,
           navigate: (target, view) => ['flows', 'risks', 'cases'].includes(target) ? navigate({ type: target }, { type: 'workflow', view }) : jump(target), openFile: openSidebarFile, stop: () => stopCurrentRun(true),
-          openFlow: (flowId, view) => { setFlowSelection(flowId); navigate({ type: 'flows' }, { type: 'workflow', view }) },
+          openFlow: (flowId, view) => { selectReferencedFlow(flowId); navigate({ type: 'flows' }, { type: 'workflow', view }) },
           resume: () => startTask(selectedTask, true), deliver: () => deliverCurrentRun(true),
           diagnostics: current ? current.workflow_version === 'source-first-v1' ? h(React.Fragment, null, renderCorrectionProgress(false), renderExecutionMetrics()) : renderLegacyWorkflowInformation() : null,
           discuss: async () => { await createTaskConversationForCurrent(); window.dispatchEvent(new CustomEvent('pangea:open-assistant')) } })
@@ -6218,12 +6711,21 @@ window.__ModuleLoader__.load({
         }
         const { scope, reader, steps, branches } = readingState(flow)
         const branch = branches.find(item => item.branch_id === flowBranchDetail || item.branch_id === branchSelection || item.branch_id === reader.query)
+        const activeIndex = filtered.indexOf(flow)
+        const stepFlow = delta => {
+          if (filtered.length > 1) selectFlow(filtered[(activeIndex + delta + filtered.length) % filtered.length])
+        }
         const tabs = ordered.length ? h('aside', { className: 'b04-flow-directory', 'aria-label': '流程目录' },
           h('div', { className: 'b04-flow-directory-heading' }, h('strong', null, '流程目录'), h('small', { role: 'status' }, query ? `${filtered.length} / ${ordered.length}` : `共 ${ordered.length} 个`)),
-          h('input', { 'aria-label': '搜索业务流程', value: flowQuery, placeholder: '搜索流程…', onChange: event => setFlowQuery(event.target.value),
+          h('input', { type:'search', 'aria-label': '搜索业务流程', value: flowQuery, placeholder: '按名称、编号或入口搜索', onChange: event => setFlowQuery(event.target.value),
             style: { width: '100%', boxSizing: 'border-box', marginBottom: 10 } }),
-          h('div', { className: 'b04-flow-tabs', role: 'tablist', 'aria-label': '业务流程', 'aria-orientation': 'vertical' },
+          filtered.length > 1 && h('div', { className:'pg-flow-switch' },
+            h('button', { type:'button', 'aria-label':'上一个业务流程', onClick:() => stepFlow(-1) }, runIcon('ChevronRight')),
+            h('span', { 'aria-live':'polite' }, `${activeIndex + 1} / ${filtered.length}`),
+            h('button', { type:'button', 'aria-label':'下一个业务流程', onClick:() => stepFlow(1) }, runIcon('ChevronRight'))),
+          h('div', { className: 'b04-flow-tabs', ref:flowTabsRef, role: 'tablist', 'aria-label': '业务流程', 'aria-orientation': 'vertical' },
             filtered.map((item, index) => h('button', { key: cardScope(item), type: 'button', className: 'b04-flow-tab', role: 'tab', 'data-flow-parent': item.attach_to || undefined, style: { paddingLeft: item.attach_to ? 24 : 12 },
+              title:[item.title, item.display_id || item.flow_id, roleText(item)].filter(Boolean).join(' · '),
               id: `${cardId(item)}-tab`, 'aria-controls': cardId(item), 'aria-selected': selectionKey(item) === selectionKey(flow),
               tabIndex: selectionKey(item) === selectionKey(flow) ? 0 : -1, onClick: () => selectFlow(item),
               onKeyDown: event => {
@@ -6437,34 +6939,69 @@ window.__ModuleLoader__.load({
       }
 
       function renderRepositoryImport(firstUse = false) {
-        const gitMode = repositoryForm.mode === 'git'
-        const folderReady = Boolean(gitMode ? repositoryForm.gitUrl : repositoryForm.sourcePath)
-        const sourceFields = h('div', { className: 'pangea-repository-source', 'data-mode': gitMode ? 'git' : 'local' },
-          !gitMode && repositoryForm.sourceInfo ? h('p', { role: 'status' }, __repositorySettingsView.sourceLabel(repositoryForm.sourceInfo)) : null,
-          repositoryForm.sourceError ? h('p', { role: 'alert' }, repositoryForm.sourceError) : null,
-          h('label', { className: 'field' }, '源码来源', h('select', { 'aria-label': '源码来源', disabled: repositoryImporting, value: gitMode ? 'git' : 'local', onChange: event => setRepositoryForm(value => ({ ...value, mode: event.target.value })) }, h('option', { value: 'local' }, '本地文件夹'), h('option', { value: 'git' }, 'Git 仓库地址'))),
-          gitMode ? h(React.Fragment, null,
-            h('label', { className: 'field' }, 'Git 仓库地址', h('input', { 'aria-label': 'Git 仓库地址', disabled: repositoryImporting, value: repositoryForm.gitUrl || '', placeholder: 'https://… 或 git@…', onChange: event => setRepositoryForm(value => ({ ...value, gitUrl: event.target.value, branchesLoading: false, branchesRequest: null, branchError: '', branches: null, branchesUrl: '', baseRef: '', syncBranch: 'master', repositoryName: !value.repositoryName || value.repositoryName === repositoryNameFromPath(value.gitUrl).replace(/\.git$/, '') ? repositoryNameFromPath(event.target.value).replace(/\.git$/, '') : value.repositoryName })) })),
-            h('label', { className: 'field' }, '分析分支', h('select', { 'aria-label': '分析分支', disabled: repositoryImporting || repositoryForm.branchesUrl !== repositoryForm.gitUrl, value: repositoryForm.baseRef || '', onChange: event => setRepositoryForm(value => ({ ...value, baseRef: event.target.value })) }, h('option', { value: '' }, '请先读取远端分支'), (repositoryForm.branchesUrl === repositoryForm.gitUrl ? repositoryForm.branches || [] : []).map(item => h('option', { key: item.name, value: item.name }, item.name)))),
-            h('button', { type: 'button', className: 'b06-button', disabled: repositoryImporting || !repositoryForm.gitUrl || repositoryForm.branchesLoading, onClick: refreshRepositoryBranches }, repositoryForm.branchesLoading ? '正在读取分支…' : '读取远端分支'),
-            repositoryForm.branchError ? h('p', { role: 'alert' }, repositoryForm.branchError) : null,
-            repositoryForm.branchesUrl === repositoryForm.gitUrl && repositoryForm.branches ? h('details', null,
-              h('summary', null, '打桩同步设置'),
-              h('label', { className: 'field' }, '同步来源分支', h('select', { 'aria-label': '同步来源分支', disabled: repositoryImporting, value: repositoryForm.syncBranch || 'master', onChange: event => setRepositoryForm(value => ({ ...value, syncBranch: event.target.value })) },
-                !repositoryForm.branches.some(item => item.name === 'master') ? h('option', { value: 'master' }, 'master（远端缺失，打桩前需重新选择）') : null,
-                repositoryForm.branches.map(item => h('option', { key: item.name, value: item.name }, item.name)))),
-              h('label', null, h('input', { type: 'checkbox', 'aria-label': '打桩前自动同步', disabled: repositoryImporting, checked: repositoryForm.autoSync !== false, onChange: event => setRepositoryForm(value => ({ ...value, autoSync: event.target.checked })) }), '打桩前自动同步')) : null,
-            h('p', null, '使用本机 Git 凭据。LFS 默认保留指针，子模块不自动下载。')) : null,
-          h('label', { className: 'field' }, h('span', null, '项目构建流水线 URL', h('small', { className: 'studio-note' }, '可选')), h('input', { 'aria-label': '项目构建流水线 URL', disabled: repositoryImporting, value: repositoryForm.pipelineUrl || '', placeholder: '可稍后在代码仓库与构建中设置', onChange: event => setRepositoryForm(value => ({ ...value, pipelineUrl: event.target.value })) })))
-        const copyReady = folderReady && Boolean(repositoryForm.repositoryName.trim()) && (!gitMode || (repositoryForm.branchesUrl === repositoryForm.gitUrl && repositoryForm.branches?.some(item => item.name === repositoryForm.baseRef)))
-        const name = repositoryForm.repositoryName.trim()
+        const form = repositoryForm
+        const gitMode = form.mode === 'git'
+        const folderReady = Boolean((gitMode ? form.gitUrl : form.sourcePath)?.trim())
+        const currentBranches = gitMode && folderReady && !form.branchesLoading && !form.branchError &&
+          form.branchesUrl === form.gitUrl ? form.branches : null
+        const branchPrompt = form.branchesLoading ? '正在读取远端分支…'
+          : !currentBranches ? '请先读取远端分支' : currentBranches.length ? '请选择分析分支' : '未找到远端分支'
+        const name = form.repositoryName.trim()
+        const nextStep = !folderReady ? gitMode ? '请填写 Git 仓库地址' : '请选择源码文件夹'
+          : gitMode && !currentBranches?.some(item => item.name === form.baseRef) ? branchPrompt
+          : !name ? '请填写仓库名称' : ''
         const dataRoot = repositoryState?.data_root ?? workbench?.data_root ?? 'pangea-data'
         const target = `${repositoryNameFromPath(dataRoot)} / repositories / ${name || '待命名'}`
         const title = firstUse ? '欢迎使用 PANGEA' : '添加源码仓库'
         const action = firstUse ? '完成初始化' : '添加仓库'
         const importing = gitMode ? '正在克隆所选 Git 版本' : '正在复制源码与 Git 历史'
-        const source = gitMode ? repositoryForm.gitUrl : repositoryForm.sourcePath
-        return h('section', { className: `pangea-ui pangea-create-workspace studio-repository${firstUse ? ' b06-onboard' : ''}`, 'aria-label': title },
+        const onValue = key => event => {
+          const value = event.target.value
+          setRepositoryForm(previous => ({ ...previous, [key]: value }))
+        }
+        function changeGitUrl(event) {
+          const gitUrl = event.target.value
+          setRepositoryForm(value => ({ ...value, gitUrl, branchesLoading: false, branchesRequest: null,
+            branchError: '', branches: null, branchesUrl: '', baseRef: '', syncBranch: 'master',
+            repositoryName: !value.repositoryName || value.repositoryName === gitRepositoryName(value.gitUrl)
+              ? gitRepositoryName(gitUrl) : value.repositoryName }))
+        }
+        function localFields() {
+          return h(React.Fragment, null,
+            h('div', { className: 'field' }, h('span', null, '源码仓库目录'),
+              h('div', { className: 'studio-folder-input' },
+                h('input', { readOnly: true, 'aria-label': '源码仓库目录', value: form.sourcePath,
+                  title: form.sourcePath, placeholder: '选择已有源码目录' }),
+                h('button', { type: 'button', className: 'btn', onClick: chooseRepositoryFolder }, runIcon('FolderOpen'), '选择文件夹'))),
+            form.sourceInfo ? h('p', { role: 'status' }, __repositorySettingsView.sourceLabel(form.sourceInfo)) : null,
+            form.sourceError ? h('p', { role: 'alert' }, form.sourceError) : null)
+        }
+        function gitFields() {
+          const options = () => (currentBranches || []).map(item => h('option', { key: item.name, value: item.name }, item.name))
+          return h(React.Fragment, null,
+            h('label', { className: 'field' }, 'Git 仓库地址', h('input', { 'aria-label': 'Git 仓库地址',
+              value: form.gitUrl || '', placeholder: 'https://… 或 git@…', onChange: changeGitUrl })),
+            h('label', { className: 'field studio-branch' }, '分析分支',
+              h('select', { 'aria-label': '分析分支', disabled: !currentBranches?.length,
+                value: form.baseRef || '', onChange: onValue('baseRef') },
+              h('option', { value: '' }, branchPrompt), options())),
+            h('button', { type: 'button', className: 'b06-button', disabled: !folderReady || !!form.branchesLoading,
+              'aria-busy': !!form.branchesLoading, onClick: refreshRepositoryBranches },
+              form.branchesLoading ? '正在读取分支…' : '读取远端分支'),
+            form.branchError ? h('p', { role: 'alert' }, form.branchError) : null,
+            currentBranches?.length ? h('details', null,
+              h('summary', null, '打桩同步设置'),
+              h('label', { className: 'field' }, '同步来源分支',
+                h('select', { 'aria-label': '同步来源分支', value: form.syncBranch || 'master', onChange: onValue('syncBranch') },
+                  !currentBranches.some(item => item.name === 'master')
+                    ? h('option', { value: 'master' }, 'master（远端缺失，打桩前需重新选择）') : null, options())),
+              h('label', null, h('input', { type: 'checkbox', 'aria-label': '打桩前自动同步', checked: form.autoSync !== false,
+                onChange: event => { const autoSync = event.target.checked; setRepositoryForm(value => ({ ...value, autoSync })) } }),
+              '打桩前自动同步')) : null,
+            h('p', null, '使用本机 Git 凭据。LFS 默认保留指针，子模块不自动下载。'))
+        }
+        return h('section', { className: `pangea-ui pangea-create-workspace studio-repository${firstUse ? ' b06-onboard' : ''}`,
+          'aria-label': title, 'data-source': gitMode ? 'git' : 'local', 'data-copying': repositoryImporting },
           pageHeader({ title, ui: ctx.pangea?.ui, onBack: firstUse ? undefined : goBack,
             backLabel: pageMode === 'home' ? '返回工作台' : history.at(-1)?.type === 'create' ? '返回新建分析' : '返回分析任务' }),
           h('div', { className: 'create-import-shell panel' },
@@ -6477,29 +7014,37 @@ window.__ModuleLoader__.load({
             repositoryImporting
               ? h('div', { role: 'status', className: 'studio-import-status' },
                   h('strong', null, importing),
-                  h('div', { className: 'b06-copy-progress', role: 'progressbar', 'aria-label': '正在复制，进度未确定' }),
-                  h('p', null, '来源', h('code', null, source)))
-              : h(React.Fragment, null, sourceFields,
-                  !gitMode && h('div', { className: 'field' }, h('span', null, '源码仓库目录'),
-                    h('div', { className: 'studio-folder-input' },
-                      h('input', { readOnly: true, 'aria-label': '源码仓库目录', value: repositoryForm.sourcePath, title: repositoryForm.sourcePath,
-                        placeholder: '选择已有源码目录' }),
-                      h('button', { type: 'button', className: 'btn', onClick: chooseRepositoryFolder }, runIcon('FolderOpen'), '选择文件夹'))),
-                  h('label', { className: 'field' }, h('span', null, '仓库名称'),
-                    h('input', { 'aria-label': '仓库名称', value: repositoryForm.repositoryName, placeholder: gitMode ? '根据 Git 地址自动填写' : '选择目录后自动填写',
-                      onChange: event => setRepositoryForm(value => ({ ...value, repositoryName: event.target.value })) }))),
+                  h('div', { className: 'b06-copy-progress', role: 'progressbar', 'aria-label': importing + '，进度未确定' }),
+                  h('p', null, gitMode ? '分析分支' : '来源', h('code', null, gitMode ? form.baseRef : form.sourcePath)))
+              : h(React.Fragment, null,
+                  h('div', { className: 'pangea-repository-source', 'data-mode': gitMode ? 'git' : 'local' },
+                    h('label', { className: 'field' }, '源码来源',
+                      h('select', { 'aria-label': '源码来源', value: gitMode ? 'git' : 'local',
+                        onChange: event => switchRepositoryMode(event.target.value) },
+                        h('option', { value: 'local' }, '本地文件夹'), h('option', { value: 'git' }, 'Git 仓库地址'))),
+                    gitMode ? gitFields() : localFields()),
+                  h('div', { className: 'studio-destination' },
+                    h('label', { className: 'field' }, h('span', null, '仓库名称'),
+                      h('input', { 'aria-label': '仓库名称', value: form.repositoryName,
+                        placeholder: gitMode ? '根据 Git 地址自动填写' : '选择目录后自动填写', onChange: onValue('repositoryName') })),
+                    h('label', { className: 'field' },
+                      h('span', null, '项目构建流水线 URL', h('small', { className: 'studio-note' }, '可选')),
+                      h('input', { 'aria-label': '项目构建流水线 URL', value: form.pipelineUrl || '',
+                        placeholder: '可稍后在代码仓库与构建中设置', onChange: onValue('pipelineUrl') })))),
             h('div', { className: 'studio-location' }, runIcon('FolderGit2'), h('span', null, '目标位置'),
               h('code', { title: `${dataRoot}/repositories/${name}` }, target), h('span', null, '同名仓库不会被覆盖')),
             repositoryError && h('div', { className: 'notice danger', role: 'alert' }, runIcon('CircleAlert'),
               h('div', null, h('strong', null, '源码仓库导入未完成'), h('p', null, repositoryError))),
             h('div', { className: 'wizard-footer' },
               repositoryImporting ? h('button', { type: 'button', className: 'btn danger', onClick: cancelRepositoryImport }, '停止导入')
-                : firstUse ? h('span', { className: 'studio-note' }, '导入后进入测试工作台') : h('button', { type: 'button', className: 'btn ghost', onClick: goBack }, '取消'),
-              h('button', { type: 'button', className: 'btn primary', disabled: !copyReady || repositoryImporting, 'aria-busy': repositoryImporting, onClick: submitRepositoryImport },
-                runIcon(repositoryImporting ? 'LoaderCircle' : 'FolderPlus'),
-                repositoryImporting ? '正在复制…' : repositoryError ? firstUse ? '重试加入' : '重试导入' : action))))
+                : !firstUse ? h('button', { type: 'button', className: 'btn ghost', onClick: goBack }, '取消') : null,
+              !repositoryImporting && (nextStep || firstUse)
+                ? h('span', { className: 'studio-note', role: 'status' }, nextStep || '导入后进入测试工作台') : null,
+              h('button', { type: 'button', className: 'btn primary', disabled: Boolean(nextStep) || repositoryImporting,
+                'aria-busy': repositoryImporting, onClick: submitRepositoryImport },
+                !repositoryImporting && runIcon('FolderPlus'),
+                repositoryImporting ? (gitMode ? '正在克隆…' : '正在复制…') : repositoryError ? firstUse ? '重试加入' : '重试导入' : action))))
       }
-
 
       function renderHome() {
         if (repositoryState?.onboarding_required) return renderRepositoryImport(true)
@@ -6510,13 +7055,14 @@ window.__ModuleLoader__.load({
         const available = Boolean(workbench) && !failedHome && !incompatibleHome
         const tasks = available ? taskItems : []
         const runs = available ? workbench?.runs?.items ?? [] : []
-        const running = tasks.filter(task => ['preparing', 'starting', 'running', 'stopping'].includes(task.execution_status) || ['preparing', 'running'].includes(task.status))
+        const running = tasks.filter(task => __workbenchView.taskGroup(task) === 'running')
         const attention = tasks.filter(task => ['needs_attention', 'failed'].includes(task.status))
         const completed = tasks.filter(task => task.status === 'completed')
         const queue = available ? workbench.verification_queue : null
         const pending = queue?.items ?? []
         const queueKnown = queue?.status === 'ok' && !staleHome && Number.isInteger(queue.total)
-        const reportRuns = runs.filter(run => run.report_available === true)
+        const reportTime = run => __workbenchView.taskTime(run.completed_at ?? run.updated_at)
+        const reportRuns = runs.filter(run => run.report_available === true).sort((a,b) => reportTime(b) - reportTime(a))
         const reports = reportRuns.slice(0, 2)
         const emptyTasks = available && tasks.length === 0
         const repository = workbench?.capabilities?.repositories?.[0] ?? workbench?.repositories?.items?.[0]?.repository_id
@@ -6571,46 +7117,73 @@ window.__ModuleLoader__.load({
               button('下一页', () => setVerificationPage(page + 1), false, page + 1 >= pages)))
         }
         const gettingStarted = emptyTasks && !reports.length && !pending.length && queueKnown && !queue.total && !staleHome && !!repository
+        const balanced = available && !gettingStarted && !attention.length && !running.length && !pending.length && queueKnown
+        const shortcuts = h('div', { className:'b06-shortcuts' }, [
+          ['ScanLine', '分析任务', '查看所有任务，接续分析与测试设计。', 'analysis'],
+          ['Library', '测试资产', '管理资料、审核条目和可复用的方法论。', 'assets'],
+        ].map(([glyph, title, copy, page]) =>
+          h('button', { key:page, type:'button', className:'b06-panel b06-shortcut',
+            onClick:() => page === 'analysis' ? openAnalysisTasks() : openProductPage(page, title) },
+            h('span', { className:'b06-icon' }, runIcon(glyph)),
+            h('span', null, h('strong', null, title), h('p', null, copy)))))
+        const reportLink = run => h('button', { key:run.run_id, type:'button', className:'b06-report',
+          onClick:() => openAnalysisRun(run) },
+          h('span', { className:'b06-icon' }, reportGlyph()),
+          h('span', null, h('strong', { title:reportTitle(run) }, reportTitle(run)),
+            h('span', { className:'b06-meta' }, [
+              taskRunLabel(run.run_id), taskUpdatedLabel(run.completed_at ?? run.updated_at),
+            ].filter(part => part !== '—').join(' · '))), runIcon('ChevronRight'))
+        const reportPanel = !gettingStarted && section('最近报告',
+          h('small', null, available ? `${reportRuns.length} 份已载入` : '等待同步'),
+          loadingHome ? skeleton(158) : !available ? muted('报告列表暂不可用。')
+            : !reports.length ? muted(emptyTasks ? '分析生成报告后，可从这里继续阅读。' : '分析尚未生成报告，已保存结果可在任务中查看。')
+              : h(React.Fragment, null, reports.map(reportLink), reportRuns.length > reports.length &&
+                h('details', { className:'pg-other-reports' },
+                  h('summary', null, runIcon('ChevronRight'), `其余 ${reportRuns.length - reports.length} 份报告`),
+                  h('div', null, reportRuns.slice(reports.length).map(reportLink)))))
+        const recent = __workbenchView.recentTasks(tasks, runs, {
+          name: taskDisplayName, scope: taskScopeLabel, status: taskStatusLabel,
+          scenario: taskScenarioLabel, time: taskUpdatedLabel, record: taskRunLabel,
+        })
+        const focus = recent.find(row => row.group === 'running') ?? recent.find(row => row.group === 'attention') ?? recent[0]
+        const showFocus = !staleHome && (gettingStarted || focus)
         return h('div', { className: 'b06-home', 'data-start': gettingStarted },
           pageHeader({ title: '测试工作台', ui: ctx.pangea?.ui, actions: h('div', { className: 'b06-head-actions' }, button(workbenchLoading ? '刷新中…' : '刷新', refresh, false, workbenchLoading, 'RefreshCw', workbenchLoading), button('添加仓库', openRepositoryImport, false, false, 'FolderPlus'), !gettingStarted && button('新建分析', openAnalysisCreate, true, !available || staleHome, 'Plus')) }),
           notice && h('div', { className: 'b06-banner', role: 'alert' }, h('div', null, h('strong', null, notice[0]), h('span', null, notice[1])), button(notice[2], refresh)),
           !notice && homeRefreshed && h('div', { className: 'b06-banner success', role: 'status' }, h('div', null, h('strong', null, '工作台已同步'), h('span', null, '任务状态与报告列表已更新。'))),
-          gettingStarted
-            ? h('div', { className: 'studio-lead b06-start' }, studioArt(),
-                h('div', null, h('strong', null, '开始第一次分析'),
-                  h('p', null, h('b', { title: repository }, repository), ' 已就绪。选定代码范围，就可以梳理业务流程、风险和测试用例。')),
-                button('新建分析', openAnalysisCreate, true, false, 'Plus'))
-            : h('div', { className: 'b06-metrics', 'aria-label': '任务指标' }, metric('Cpu', '进行中', running.length), metric('CircleAlert', '需要处理', attention.length), metric('ScanLine', '待验证', queueKnown ? queue.total : '—'), metric('CircleCheck', '已完成', completed.length), metric('FileText', '已有报告', reportRuns.length)),
-          h('div', { className: 'b06-home-grid' },
+          showFocus && homeView.hero({ row:focus, repository, create:openAnalysisCreate, open:openTaskFromWorkbench,
+            risk:riskApplicable(focus?.run || focus?.task), assets:()=>openProductPage('assets','测试资产') }),
+          recent.length > 0 && h(homeView.Recent, { key:cwd, rows:recent, cwd, shortcuts:panelCache?.shortcuts, open:openTaskFromWorkbench,
+            disabled:staleHome }, h('button', { className:'pg-all', type:'button', onClick:openAnalysisTasks }, '全部任务 ↗')),
+          !gettingStarted && h('div', { className: 'b06-metrics', 'aria-label': '任务指标' }, metric('Cpu', '进行中', running.length), metric('CircleAlert', '需要处理', attention.length), metric('ScanLine', '待验证', queueKnown ? queue.total : '—'), metric('CircleCheck', '已完成', completed.length), metric('FileText', '已有报告', reportRuns.length)),
+          h('div', { className: 'b06-home-grid', 'data-balanced':balanced },
             h('div', { className: 'b06-stack' },
-              !gettingStarted && section('需要处理', h('button', { className: 'b06-link', type: 'button', onClick: openAnalysisTasks }, '全部任务 ↗'),
+              !gettingStarted && (!available || attention.length > 0 || emptyTasks) && section('需要处理', !recent.length && h('button', { className: 'b06-link', type: 'button', onClick: openAnalysisTasks }, '全部任务 ↗'),
                 loadingHome ? h(React.Fragment, null, skeleton(13), h('div', { className: 'b06-skeleton', style: { height: 135, marginTop: 15 } }))
                   : !available ? muted('待办暂不可用，连接恢复后会显示任务状态。')
                     : !attention.length ? muted(h(React.Fragment, null, h('strong', null, pending.length ? '当前没有需要处理的分析任务' : '当前没有待处理事项'), h('p', null, emptyTasks ? '从一个明确的源码范围开始，创建第一个分析任务。' : pending.length ? '可从下方待验证清单查看用例和构建。' : '继续查看分析任务，或阅读已经生成的报告。')))
                       : attention.slice(0, 4).map(task => h('article', { key: task.task_id, className: 'b06-attention' },
                         h('div', { className: 'b06-row' }, h('span', { className: 'b06-badge' }, task.status === 'failed' ? '运行失败' : '等待决定'), h('span', { className: 'b06-meta' }, taskRunLabel(task.run_id))),
-                        h('h3', null, taskDisplayName(task, runs.find(run => run.run_id === task.run_id))), h('p', null, task.status === 'failed' ? '本次分析未正常完成，请查看失败记录和可继续操作。' : text(task.needs_user_reason, '分析遇到待确认项，请打开任务查看处理建议。')),
+                        h('h3', null, taskDisplayName(task, runs.find(run => run.run_id === task.run_id))), h('p', null, task.status === 'failed' ? '本次分析未正常完成，请查看失败记录和可继续操作。' : __workbenchView.taskIssue(task) || '分析遇到待确认项，请打开任务查看处理建议。'),
                         h('div', { className: 'b06-attention-foot' }, h('span', { className: 'b06-meta' }, `${task.repository || '当前仓库'} · ${taskUpdatedLabel(task.updated_at)}`), button('查看处理方式', () => openTaskFromWorkbench(task), true))))),
-              section('待验证', h('small', { className: 'b06-meta' },
+              section('构建后待验证', h('small', { className: 'b06-meta' },
                 [pending.some(item => item.build_id) ? '已推送构建' : null, queueKnown ? queue.total + ' 条用例' : '总数未知',
                   queue?.checked_at && taskUpdatedLabel(queue.checked_at) + ' 更新'].filter(Boolean).join(' · ')), verificationList()),
-              !gettingStarted && section('进行中的分析', available && running.length ? h('span', { className: 'b06-badge blue' }, `${running.length} 个运行中`) : null,
+              !gettingStarted && (!available || running.length > 0) && section('进行中的分析', available && running.length ? h('span', { className: 'b06-badge blue' }, `${running.length} 个运行中`) : null,
                 loadingHome ? skeleton(85) : !available ? muted('正在同步任务运行状态，请稍候刷新查看。') : !running.length ? muted(emptyTasks ? '创建分析后，可在这里接续运行。' : '当前没有进行中的分析。')
                   : running.slice(0, 4).map(task => h('div', { key: task.task_id, className: 'b06-running' }, h('span', { className: 'b06-icon' }, runIcon('ScanLine')),
                     h('div', null, h('strong', null, taskDisplayName(task, runs.find(run => run.run_id === task.run_id))), h('p', null, `${task.scenario === 'module-analysis' ? '源码区域分析' : '分析中'} · ${task.repository || '当前仓库'}`)), button('查看进度', () => openTaskFromWorkbench(task))))),
-              h('div', { className: 'b06-shortcuts' }, [['ScanLine', '分析任务', '查看所有任务，接续分析与测试设计。', 'analysis'], ['Library', '测试资产', '管理资料、审核条目和可复用的方法论。', 'assets']].map(([glyph, title, copy, page]) =>
-                h('button', { key: page, type: 'button', className: 'b06-panel b06-shortcut', onClick: () => page === 'analysis' ? openAnalysisTasks() : openProductPage(page, title) }, h('span', { className: 'b06-icon' }, runIcon(glyph)), h('span', null, h('strong', null, title), h('p', null, copy)))))),
+              balanced ? reportPanel : shortcuts),
             h('aside', { className: 'b06-stack' },
-              !gettingStarted && section('最近报告', h('small', null, available ? `${reportRuns.length} 份已载入` : '等待同步'),
-                loadingHome ? skeleton(158) : !available ? muted('报告列表暂不可用。') : !reports.length ? muted(emptyTasks ? '分析生成报告后，可从这里继续阅读。' : '分析尚未生成报告，已保存结果可在任务中查看。')
-                  : reports.map(run => h('button', { key: run.run_id, type: 'button', className: 'b06-report', onClick: () => openAnalysisRun(run) }, h('span', { className: 'b06-icon', style: { width: 36, height: 36, flexBasis: 36 } }, reportGlyph()), h('span', null, h('strong', null, reportTitle(run)), h('span', { className: 'b06-meta' }, `${taskRunLabel(run.run_id)} · ${taskUpdatedLabel(run.completed_at ?? run.updated_at)}`)), '›'))),
+              !balanced && reportPanel,
               section('源码仓库', null, h(React.Fragment, null,
                 repositoryError ? h('div', { role: 'alert' }, h('p', null, `源码仓库状态读取失败：${repositoryError}`), button('重试检查仓库', () => { void loadRepositories() }, false, repositoryLoading))
                   : repository ? h('div', { className: 'b06-repo' }, h('div', { className: 'b06-row' }, runIcon('FolderGit2'), h('strong', null, repository)), h('span', { className: 'b06-badge green' }, '已就绪'))
                     : repositoryState === undefined ? muted('正在检查源码仓库…') : muted('当前没有可用的源码仓库。'),
-                h('p', { className: 'b06-repo-note' }, __repositorySettingsView.sourceLabel(repositoryState?.repositories?.find(item => item.repository_id === repository)?.source)),
+                repository && !repositoryError && h('p', { className: 'b06-repo-note' }, __repositorySettingsView.sourceLabel(repositoryState?.repositories?.find(item => item.repository_id === repository)?.source)),
                 h(RepositorySettings, { cwd, dataRoot: workbench?.data_root, modal: true, onSaved: loadRepositories }),
-                h('p', { className: 'b06-repo-note' }, '分析时冻结选定源码，资产与报告保存在当前工作区。'), h('div', { className: 'b06-divider' }), h('button', { type: 'button', className: 'b06-link', onClick: openRepositoryImport }, '添加源码仓库 ↗'))))))
+                h('p', { className: 'b06-repo-note' }, '分析时冻结选定源码，资产与报告保存在当前工作区。'), h('div', { className: 'b06-divider' }), h('button', { type: 'button', className: 'b06-link', onClick: openRepositoryImport }, '添加源码仓库 ↗'))),
+              balanced && shortcuts)))
       }
 
       function taskStatusLabel(status) {
@@ -6662,7 +7235,7 @@ window.__ModuleLoader__.load({
       function taskScenarioLabel(task, run) {
         const scenario = run?.scenario ?? task?.scenario
         const mode = run?.mode ?? task?.mode
-        const scenarioLabel = ({ 'module-analysis': '模块分析', 'coverage-analysis': '覆盖率分析', 'risk-analysis': '风险分析', 'branch-analysis': '分支分析' })[scenario] ?? text(scenario, '分析场景未记录')
+        const scenarioLabel = analysisScenarioLabel(scenario)
         const modeLabel = ({ depth: '标准型', standard: '标准型', speed: '速度型', fast: '速度型' })[mode] ?? text(mode, '模式未记录')
         if ((run?.review_policy ?? task?.analysis_settings?.review_policy) === 'enabled') return `${scenarioLabel} · ${modeLabel}复审`
         return task?.status === 'needs_attention' ? `${scenarioLabel} · 等待处理` : scenarioLabel
@@ -6675,17 +7248,23 @@ window.__ModuleLoader__.load({
         return ''
       }
 
+      function readPlaceholder(label) {
+        return h('div', { className:'pg-reading-task', role:'status' }, label,
+          h('div', { className:'pg-reading-lines', 'aria-hidden':true },
+            h('i'), h('i'), h('i')))
+      }
       function renderTasks() {
         const query = taskQuery.trim().toLowerCase()
         const allRuns = workbench?.runs?.items ?? snapshot?.runs ?? []
-        const linkedRunFor = task => task.run_id ? allRuns.find(run => run.run_id === task.run_id) : null
+        const runsById = new Map(allRuns.map(run => [run.run_id, run]))
+        const linkedRunFor = task => task.run_id ? runsById.get(task.run_id) : null
         const sortedTasks = [...taskItems].sort((left, right) => {
-          const leftTime = Date.parse(left.updated_at ?? linkedRunFor(left)?.updated_at ?? '') || 0
-          const rightTime = Date.parse(right.updated_at ?? linkedRunFor(right)?.updated_at ?? '') || 0
+          const leftTime = __workbenchView.taskTime(left.updated_at ?? linkedRunFor(left)?.updated_at ?? linkedRunFor(left)?.completed_at)
+          const rightTime = __workbenchView.taskTime(right.updated_at ?? linkedRunFor(right)?.updated_at ?? linkedRunFor(right)?.completed_at)
           return rightTime - leftTime
         })
         const filtered = sortedTasks.filter(task => {
-          if (taskStatus !== '全部' && !(taskStatus === 'needs_attention' ? ['needs_attention', 'failed'].includes(task.status) : task.status === taskStatus) && !(taskStatus === 'running' && ['starting', 'running', 'stopping'].includes(task.execution_status))) return false
+          if (taskStatus !== '全部' && __workbenchView.taskGroup(task) !== (taskStatus === 'needs_attention' ? 'attention' : taskStatus)) return false
           return !query || [taskDisplayName(task, linkedRunFor(task)), task.title, task.target, task.repository, task.task_id, task.run_id].filter(Boolean).join(' ').toLowerCase().includes(query)
         })
         const statusFilters = [
@@ -6694,24 +7273,28 @@ window.__ModuleLoader__.load({
         ]
         const hasFilters = Boolean(query || taskStatus !== '全部')
         const resetFilters = () => { setTaskQuery(''); setTaskStatus('全部') }
-        const runningCount = taskItems.filter(task => ['starting', 'running', 'stopping'].includes(task.execution_status) || task.status === 'running').length
+        const runningCount = taskItems.filter(task => __workbenchView.taskGroup(task) === 'running').length
         const attentionCount = taskItems.filter(task => ['needs_attention', 'failed'].includes(task.status)).length
         const completedCount = taskItems.filter(task => task.status === 'completed').length
         const firstUse = Boolean(workbench && !workbenchError && taskItems.length === 0)
         const filteredEmpty = Boolean(workbench && !workbenchError && taskItems.length > 0 && filtered.length === 0)
         const taskTotal = workbench?.tasks?.total ?? taskItems.length
-        const repositoryLabel = text(taskItems[0]?.repository, text(workbench?.repositories?.items?.[0]?.repository_id, '当前仓库'))
         const knownRunIds = new Set(taskItems.map(task => task.run_id).filter(Boolean))
-        const unlinkedRuns = allRuns.filter(run => !run.task_id && !knownRunIds.has(run.run_id))
+        // Snapshot and task catalog arrive separately. The first list alone
+        // cannot tell us how many tasks exist or whether a run has an owner.
+        const catalogReady = Boolean(workbench && !workbenchError)
+        const unlinkedRuns = catalogReady && taskTotal <= taskItems.length
+          ? allRuns.filter(run => !run.task_id && !knownRunIds.has(run.run_id)) : []
         const rows = filtered.map(task => {
-          const status = task.execution_status === 'stopping' ? 'stopping' : task.status
+          const status = __workbenchView.homeState(task)
           const linkedRun = linkedRunFor(task)
           const repository = text(task.repository, text(linkedRun?.repository, '未记录仓库'))
           const target = taskScopeLabel(task, linkedRun)
-          return h('tr', { key: task.task_id, className: 'pangea-task-row' },
+          const mark = __workbenchView.taskMark(task, taskDisplayName(task, linkedRun))
+          return h('tr', { key: task.task_id, className: 'pangea-task-row', 'data-pg-task':task.task_id },
             h('td', null,
               h('div', { className: 'b03-task-first-cell' },
-                h('span', { className: 'b03-task-icon', 'data-status': status, 'aria-hidden': true }, runIcon(status === 'completed' ? 'CircleCheck' : ['needs_attention', 'failed'].includes(status) ? 'CircleAlert' : 'ScanLine')),
+                h('span', { className: 'b03-task-icon', 'data-status': status, 'data-accent':mark.accent, 'aria-hidden': true }, runIcon(mark.symbol)),
                 h('div', { style: { minWidth: 0 } },
                   h('button', { type: 'button', className: 'b03-task-title', onClick: () => chooseTask(task), 'aria-label': '打开任务 ' + taskDisplayName(task, linkedRun) }, h('span', { className: 'pangea-preview-title' }, taskDisplayName(task, linkedRun)), runIcon('ArrowUpRight')),
                   h('div', { className: 'b03-task-subtitle' }, taskScenarioLabel(task, linkedRun))))),
@@ -6735,7 +7318,7 @@ window.__ModuleLoader__.load({
         const taskContent = workbenchError
           ? h('div', { className: 'pangea-empty-state', role: 'alert' }, '任务列表暂不可用，请重试同步。')
           : !workbench
-          ? h('div', { className: 'pangea-empty-state', role: workbenchError ? 'alert' : 'status' }, workbenchError ? '任务列表暂不可用，请重试同步。' : '正在读取分析任务…')
+          ? readPlaceholder('正在读取分析任务…')
           : taskItems.length && filtered.length
             ? h('div', { className: 'b03-task-table-wrap' }, h('table', { className: 'b03-task-table', 'aria-label': '分析任务' },
               h('colgroup', null, [31, 12.4, 9.6, 17, 10, 20].map((width, index) => h('col', { key: index, style: { width: `${width}%` } }))),
@@ -6774,13 +7357,8 @@ window.__ModuleLoader__.load({
           syncBadge,
           h('button', { type: 'button', disabled: workbench?.compatibility?.compatible !== true, className: 'b03-task-action b03-task-action-primary', onClick: () => jump('create') }, runIcon('Plus'), '新建分析'))
         const taskActions = firstUse || filteredEmpty ? simpleAction : standardActions
-        const taskSubtitle = firstUse
-          ? '从一个明确的分析目标开始。'
-          : filteredEmpty
-            ? `${repositoryLabel} · ${taskTotal} 个分析任务`
-            : '所有分析目标与运行记录，都从这里接续。'
         const taskPageHeader = pageHeader({ title: '分析任务', ui: ctx.pangea?.ui, actions: taskActions })
-        const standardControls = !firstUse && (taskItems.length || workbenchError || !workbench)
+        const standardControls = catalogReady && !firstUse
           ? h('div', { className: 'b03-task-controls' },
             h('input', { id: 'pangea-task-search', className: 'b03-task-search', type: 'search', value: taskQuery, 'aria-label': '搜索分析任务', placeholder: '搜索分析目标或仓库…', onChange: event => setTaskQuery(event.target.value) }),
             h('div', { className: 'b03-task-control-row' },
@@ -6800,7 +7378,7 @@ window.__ModuleLoader__.load({
           h('section', { className: `b03-task-panel${firstUse ? ' first-use' : filteredEmpty ? ' filtered-empty' : ''}`, 'aria-label': '分析任务列表', 'aria-busy': workbenchLoading },
             standardControls,
             taskContent,
-            taskItems.length && !filteredEmpty ? h('div', { className: 'b03-task-footer', role: 'status' },
+            catalogReady && taskItems.length > 0 && !filteredEmpty ? h('div', { className: 'b03-task-footer', role: 'status' },
               h('span', null, `共 ${filtered.length} 个任务`),
               taskTotal > taskItems.length ? h('span', null, `已加载 ${taskItems.length} / ${taskTotal}`) : hasFilters ? h('span', null, `筛选自 ${taskItems.length} 个任务`) : null) : null,
             unlinkedSection))
@@ -6839,7 +7417,7 @@ window.__ModuleLoader__.load({
         const endedAt = current?.ended_at ?? run?.ended_at ?? run?.updated_at
         const started = runRecordTime(current?.started_at ?? run?.started_at)
         const ended = runRecordTime(current?.ended_at ?? run?.ended_at)
-        const elapsedSeconds = Number.isFinite(started) && Number.isFinite(ended) && ended >= started ? Math.round((ended - started) / 1000) : null
+        const elapsedSeconds = Number.isFinite(started) && Number.isFinite(ended) && ended >= started ? Math.floor((ended - started) / 1000) : null
         const runDuration = elapsedSeconds === null ? '未记录' : `${String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')}:${String(elapsedSeconds % 60).padStart(2, '0')}`
         const details = current?.details ?? {}
         const summaryRecord = [...(Array.isArray(current?.notes) ? current.notes : []), ...(Array.isArray(details.notes) ? details.notes : [])]
@@ -6856,7 +7434,7 @@ window.__ModuleLoader__.load({
         const workflowReadable = Boolean(current?.workflow || current?.execution_timeline)
         const inputFiles = (current?.input_materials ?? []).map(material => material.title ?? material.asset_id).filter(Boolean)
         const scenario = current?.analysis_settings?.scenario ?? run?.scenario ?? current?.scenario
-        const scenarioLabel = ({ 'module-analysis': '模块分析', 'coverage-analysis': '覆盖率分析', 'risk-analysis': '风险分析', 'branch-analysis': '分支分析' })[scenario] ?? text(scenario, '分析场景未记录')
+        const scenarioLabel = analysisScenarioLabel(scenario)
         const statusLabel = current?.lifecycle_status === 'complete' ? '已完成'
           : current?.lifecycle_status === 'running' ? '运行中'
             : current?.lifecycle_status === 'stopped' ? '已停止'
@@ -6898,9 +7476,17 @@ window.__ModuleLoader__.load({
               : statusRegion))
       }
 
+      function resultCounts(summaryCounts, report = false) {
+        return h('div', { className: 'b03-overview-summary pangea-result-counts' + (report ? ' b03-report-stats' : '') }, summaryCounts.map(([label, value, hint, icon, target]) =>
+          h('div', { key: label }, h(target ? 'button' : 'div', { className: 'pg-result-stat',
+            ...(target ? { type:'button', onClick:() => jump(target), 'aria-label':`打开${label}列表，${value}${/^\d+$/.test(String(value)) ? " 条" : ""}` } : {}) },
+            h('span', null, runIcon(icon), label), h('strong', { 'data-text': !/^\d+$/.test(String(value)) }, String(value)),
+            hint && h('small', null, hint, target && runIcon('ArrowUpRight'))))))
+      }
+
       function renderOverview() {
         if (screen.type === 'run-record' && !selectedTask) return renderRunRecord()
-        if (!selectedTask && !workbenchError && (!workbench || workbenchLoading)) return h('div', { style: styles.card, role: 'status' }, '正在读取分析任务…')
+        if (!selectedTask && !workbenchError && (!workbench || workbenchLoading)) return readPlaceholder('正在读取分析任务…')
         if (!selectedTask) return h(React.Fragment, null, renderCompatibility(), h('div', { style: styles.card },
           h('div', { style: styles.empty }, workbenchError ? '任务列表读取失败，请返回任务列表重试。' : '请先从任务列表选择一个分析任务。'),
           h('button', { type: 'button', style: { ...styles.primaryButton, marginTop: 10 }, onClick: () => jump('tasks') }, '返回任务列表')))
@@ -6910,25 +7496,42 @@ window.__ModuleLoader__.load({
           const launchEvents = taskLaunchEvents(selectedTask, workbench)
           const launchFailure = [...launchEvents].reverse().find(event => event.status === 'error')
           const presentation = deriveRunPresentation(selectedTask, null, null)
-          const mayRetryLaunch = !analysisExecutorBlockedReason(selectedTask) && (!selectedTask.run_id || presentation.canResume)
+          const launching = presentation.running && !workbenchError && !error
+          const mayRetryLaunch = !presentation.running && !presentation.stopping
+            && !analysisExecutorBlockedReason(selectedTask) && (!selectedTask.run_id || presentation.canResume)
+          const latest = launchEvents.at(-1)
+          const activity = latest && __processEvent.processEvent(latest)
+          const hint = error || workbenchError ? '暂时读不到运行详情，请稍后再试。'
+            : presentation.failed ? selectedTask.launch_error || '分析启动失败。'
+              : presentation.stopped ? '任务已保留，可以查看启动记录。'
+                : presentation.stopping ? '正在等待执行器确认停止。'
+                  : presentation.needsAttention ? '请查看启动记录，确认需要处理的事项。'
+                    : launching ? selectedTask.run_id ? '正在读取本次运行的分析进度。' : '任务已保存，正在准备源码快照并启动分析。'
+                      : selectedTask.run_id ? '正在读取本次运行记录。' : '任务已保存，尚未启动分析。'
           return h(React.Fragment, null, renderCompatibility(),
             overviewBreadcrumb, overviewPageHero, navigation,
             analysisExecutorBlockedReason(selectedTask) ? h('p', { role: 'status', className: 'b03-task-subtitle' }, analysisExecutorBlockedReason(selectedTask)) : null,
-            h('div', { className: 'b03-overview-hero' },
-              h('div', null, h('h2', null, presentation.executionLabel),
-                h('p', null, selectedTask.status === 'failed' ? selectedTask.launch_error ?? '分析启动失败。' : '任务已保存，正在准备源码快照并启动分析。')),
-              h('span', { style: styles.badge }, taskStatusLabel(selectedTask.status))),
-            launchFailure ? h('div', { style: { ...styles.card, ...styles.healthError }, role: 'alert' },
-              h('strong', null, '启动错误 · ' + (launchFailure.stage ?? '未知阶段')),
-              h('p', null, launchFailure.error ?? launchFailure.message ?? selectedTask.launch_error ?? '未提供错误详情')) : null,
-            renderLaunchDiagnostics(launchEvents),
-            mayRetryLaunch ? h('button', { type: 'button', disabled: creatingRun, style: { ...styles.primaryButton, width: 'auto' }, onClick: () => { void startTask(selectedTask) } }, creatingRun ? '正在启动…' : selectedTask.run_id ? '继续分析' : '重试启动') : null,
-            selectedTask.run_id && !presentation.canResume ? h('p', { className: 'b03-task-subtitle' }, '暂不能继续：' + presentation.resumeBlockedReason) : null)
+            h('section', { className:'pg-starting', 'data-active':launching },
+              h('div', {className:'pg-starting-banner',role:'status'},
+                h('span', {className:'pg-starting-mark','aria-hidden':true},runIcon(presentation.failed ? 'CircleAlert' : 'ScanLine')),
+                h('div',null,h('h2',null, error || workbenchError ? '运行状态暂不可用' : presentation.executionLabel), h('p',null,hint)),
+                activity && h('span', {className:'pg-starting-phase','data-failed':activity.tone==='error'},
+                  [activity.title,activity.note].filter(Boolean).join(' · '))),
+              launchFailure && h('div', { className:'pg-starting-error', role:'alert' },
+                h('strong', null, '启动错误 · ' + __processEvent.processEvent(launchFailure).title),
+                h('p', null, launchFailure.error ?? launchFailure.message ?? selectedTask.launch_error ?? '未提供错误详情')),
+              renderLaunchDiagnostics(launchEvents),
+              mayRetryLaunch && h('button', { type:'button', disabled:creatingRun, className:'b03-task-action', onClick:()=>{ void startTask(selectedTask) } },
+                creatingRun ? '正在启动…' : selectedTask.run_id ? '继续分析' : '重试启动'),
+              !launching && !presentation.stopping && selectedTask.run_id && !presentation.canResume && presentation.resumeBlockedReason
+                ? h('p', { className:'b03-task-subtitle' }, '暂不能继续：' + presentation.resumeBlockedReason) : null))
         }
         const presentation = deriveRunPresentation(selectedTask, current, health)
         const observation = executionObservation(current, selectedTask, Boolean(error))
+        const clock = runClock(selectedTask, current, presentation, error)
+        const unitsPending = presentation.running && !(current.analysis?.total > 0) && !(workflow.units?.length > 0)
         const statusTitle = error ? '当前状态暂时无法确认'
-          : presentation.running ? observation ? `${observation.stage} · ${observation.activity}` : current.phase_title ? `正在进行${current.phase_title}` : '分析正在运行'
+          : presentation.running ? observation ? observation.activity && observation.activity !== '活动未记录' ? `${observation.stage} · ${observation.activity}` : observation.stage : current.phase_title ? `正在进行${current.phase_title}` : '分析正在运行'
           : presentation.stopping ? '正在等待停止确认'
             : presentation.needsAttention ? '修正结果等待你的决定'
               : presentation.failed ? '分析未完成'
@@ -6938,7 +7541,8 @@ window.__ModuleLoader__.load({
         const statusHint = error ? '正在显示上次成功读取的结果；重新读取后再确认执行状态和续接位置。'
           : current.partial_delivery
           ? '已有结果已交付；未解决事项与未完成修正仍保留在报告中。'
-          : presentation.running ? `${current.analysis?.total ?? '多个'} 个分析单元中，${current.analysis?.completed ?? 0} 个已接受。新的结果正在陆续保存。`
+          : unitsPending ? '分析单元尚未确定，可在运行过程中查看当前进度。'
+          : presentation.running ? `已接受 ${current.analysis?.completed ?? 0} / ${current.analysis?.total || workflow.units.length} 个分析单元。新的结果会陆续保存。`
             : presentation.needsAttention ? (() => {
               const correctionActions = Array.isArray(current.workflow?.actions)
                 ? current.workflow.actions.filter(action => action.stage === 'targeted_closure' && action.correction_id)
@@ -6978,13 +7582,19 @@ window.__ModuleLoader__.load({
         const caseHint = ['unpublished', 'unavailable'].includes(presentation.countsAvailability) ? ''
           : collectionWarning(health, 'test_cases')
             ? '请核对用例数据' : presentation.countsAvailability === 'draft' ? '草稿 · 持续更新'
-              : testCases.length ? '设计用例' : '暂无可展示用例'
+              : testCases.length ? '查看用例清单' : '暂无可展示用例'
+        const published = !['unpublished', 'unavailable'].includes(presentation.countsAvailability)
         const summaryCounts = [
-          ['业务流程', summaryCount('business_flows', businessFlows.length), presentation.countsAvailability === 'draft' ? '草稿 · 持续更新' : '主要路径已整理'],
-          ['风险记录', riskEnabled ? summaryCount('risks', risks.length) : '不适用', riskEnabled ? (presentation.countsAvailability === 'draft' ? '待复核' : '附源码依据') : ''],
-          ['测试用例', presentation.running ? '生成中' : presentation.stopped ? '待继续' : summaryCount('test_cases', testCases.length), presentation.running || presentation.stopped ? '分析完成后整理' : caseHint],
+          ['业务流程', summaryCount('business_flows', businessFlows.length), ['unpublished','unavailable'].includes(presentation.countsAvailability) ? ''
+            : collectionWarning(health, 'business_flows') ? '请核对流程数据'
+              : presentation.countsAvailability === 'draft' ? '草稿 · 持续更新' : businessFlows.length ? '查看路径与分支' : '暂无可展示流程', 'GitBranch', published && businessFlows.length > 0 && 'flows'],
+          ['风险记录', riskEnabled ? summaryCount('risks', risks.length) : '不适用', !riskEnabled || ['unpublished','unavailable'].includes(presentation.countsAvailability) ? ''
+            : collectionWarning(health, 'risks') ? '请核对风险数据'
+              : presentation.countsAvailability === 'draft' ? '草稿 · 持续更新' : risks.length ? '查看风险详情' : '暂无可展示风险', 'ShieldAlert', published && riskEnabled && risks.length > 0 && 'risks'],
+          [current.scenario === 'coverage-analysis' ? '补测用例' : '测试用例', presentation.running ? '生成中' : presentation.stopped ? '待继续' : summaryCount('test_cases', testCases.length), presentation.running || presentation.stopped ? '分析完成后整理' : caseHint,
+            'FileText', published && !presentation.running && !presentation.stopped && testCases.length > 0 && 'cases'],
         ]
-        const findingsFooter = presentation.running
+        const findingsFooter = unitsPending ? '分析单元确定后，将在这里显示进度。' : presentation.running
           ? `已接受 ${current.analysis?.completed ?? 0} / ${current.analysis?.total ?? '—'} 个源码单元，结论持续更新。`
           : presentation.stopped
             ? `已接受 ${current.analysis?.completed ?? 0} / ${current.analysis?.total ?? '—'} 个源码单元，检查点已保存。`
@@ -6999,7 +7609,7 @@ window.__ModuleLoader__.load({
           overviewBreadcrumb, overviewPageHero, navigation,
             analysisExecutorBlockedReason(selectedTask) ? h('p', { role: 'status', className: 'b03-task-subtitle' }, analysisExecutorBlockedReason(selectedTask)) : null,
           renderDerivationOrigin(),
-          h('section', { className: 'pangea-result-group', 'aria-label': '分析状态' },
+          h('section', { className: 'pangea-result-group', 'aria-label': '分析状态', 'data-status': error ? 'unknown' : presentation.statusKey },
             h('div', { className: 'b03-overview-hero pangea-result-status' },
               h('div', null, h('h2', null, statusTitle,
                 h('span', { className: `b03-overview-status b03-overview-status-${error ? 'unknown' : current.partial_delivery ? 'partial' : presentation.statusKey}` },
@@ -7008,7 +7618,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'pangea-result-actions' },
               reportAvailableFor(current) && (progressAction || testCases.length) ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析报告') : null,
               h('button', { type: 'button', className: 'b03-overview-hero-action', onClick: () => progressAction ? jump('workflow') : testCases.length ? jump('cases') : reportAvailableFor(current) ? jump('report') : jump('workflow') },
-                runIcon(progressAction ? 'ArrowRight' : reportAvailableFor(current) ? 'FileText' : 'ScanLine'),
+                runIcon(progressAction ? 'ArrowRight' : testCases.length ? 'ScanSearch' : reportAvailableFor(current) ? 'FileText' : 'ArrowRight'),
                 progressAction ? progressActionLabel : testCases.length ? '查看测试用例' : reportAvailableFor(current) ? '查看分析报告' : '查看运行过程'))),
             presentation.failed ? h('div', { className: 'pangea-ui', style: { padding: 0, background: 'transparent' } }, h('p', { role: 'alert', className: 'notice danger' }, sourceFirstRecordBody(current.terminal_error || selectedTask.launch_error || current.blocking_reason || '未记录具体原因，请查看运行过程中的执行诊断。'))) : null,
             presentation.needsAttention && unresolvedItems.length ? h('section', { className: 'b03-overview-attention', role: 'alert' },
@@ -7020,8 +7630,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'b03-overview-main' },
               h('section', { className: 'b03-overview-card pangea-result-summary' },
                 h('div', { className: 'pangea-section-heading' }, h('h3', null, '结果摘要'), h('span', { className: 'pangea-section-caption' }, presentation.countsAvailability === 'draft' ? '草稿 · 持续更新' : '本次运行产出')),
-                h('div', { className: 'b03-overview-summary pangea-result-counts' }, summaryCounts.map(([label, value, hint]) => h('div', { key: label },
-                  h('span', null, label), h('strong', null, String(value)), hint ? h('small', null, hint) : null))),
+                resultCounts(summaryCounts),
                 summaryText ? h(TextPreview, { title: '结果摘要', value: [summaryText, summaryNote && summaryNote !== summaryText ? summaryNote : ''].filter(Boolean).join('\n\n'), renderBody: renderReadableBody }) : null),
               h('section', { className: 'b03-overview-card' },
                 h('div', { className: 'pangea-section-heading' }, h('h3', null, '分析发现与验证缺口'), h('span', { className: 'pangea-section-count' }, `${findingRows.length} 项展示`)),
@@ -7046,9 +7655,9 @@ window.__ModuleLoader__.load({
                   h('dt', null, '主要范围'), h('dd', null, taskScopeLabel(selectedTask, current)),
                   selectedTask.test_tool_sources?.length ? h(React.Fragment, null, h('dt', null, '测试工具（仅参考）'), h('dd', null, selectedTask.test_tool_sources.map(source => h('div', { key: source.repo_id }, `${source.repo_id}: ${source.paths.join('、')}`)))) : null,
                   h('dt', null, '冻结文件'), h('dd', null, current.source_snapshot?.file_count == null ? '未记录' : `${current.source_snapshot.file_count} 个源码文件`),
-                  h('dt', null, '分析单元'), h('dd', null, current.analysis?.total == null && workflow.units?.length == null ? '未记录' : `${current.analysis?.total ?? workflow.units.length} 个`)),
+                  h('dt', null, '分析单元'), h('dd', null, unitsPending ? '待确定' : current.analysis?.total == null && workflow.units?.length == null ? '未记录' : `${current.analysis?.total ?? workflow.units.length} 个`)),
                 h('div', { className: 'b03-overview-aside-divider' }),
-                h('p', { className: 'b03-overview-aside-note' }, showEvidenceRepository ? RELATED_REPOSITORY_SCOPE : '具体引用位置随流程、风险和用例一起查看。')),
+                h('p', { className: 'b03-overview-aside-note' }, showEvidenceRepository ? RELATED_REPOSITORY_SCOPE : '在流程、风险和用例中查看引用位置。')),
               h('section', { className: 'b03-overview-card' },
                 h('div', { className: 'b03-overview-card-heading' },
                   h('h3', null, '本次执行'),
@@ -7056,8 +7665,9 @@ window.__ModuleLoader__.load({
                 h('dl', { className: 'b03-overview-kv' },
                   h('dt', null, '场景'), h('dd', null, ({ 'module-analysis': '模块分析', 'coverage-analysis': '覆盖率分析', 'risk-analysis': '风险分析', 'branch-analysis': '分支分析' })[current.scenario] ?? current.scenario ?? '未记录'),
                   h('dt', null, '复核方式'), h('dd', null, configuredReviewMethod(current)),
-                  h('dt', null, '复核状态'), h('dd', null, semanticReviewStatusLabel(current)),
-                  h('dt', null, '运行时长'), h('dd', { className: 'b03-task-meta' }, durationLabel(runRecordTime(current.started_at), runRecordTime(current.ended_at)) || (presentation.running ? '进行中' : '未记录'))),
+                  configuredReviewMethod(current) !== semanticReviewStatusLabel(current) && h(React.Fragment, null,
+                    h('dt', null, '复核状态'), h('dd', null, semanticReviewStatusLabel(current))),
+                  h('dt', null, '运行时长'), h('dd', { className: 'b03-task-meta' }, clock.live && clock.ended == null ? '进行中' : clock.duration)),
                 h('div', { className: 'b03-overview-aside-divider' }),
                 h('button', { type: 'button', className: 'b03-task-run', onClick: () => jump('workflow') }, '查看本次运行过程', runIcon('ArrowUpRight')),
                 presentation.canResume ? h('button', { type: 'button', disabled: creatingRun || Boolean(error), className: 'b03-task-open', onClick: () => { void startTask(selectedTask) } }, creatingRun ? '正在继续…' : '继续分析') : null))))
@@ -7066,7 +7676,7 @@ window.__ModuleLoader__.load({
       function renderReport() {
         if (!current || !reportAvailableFor(current)) return h('div', { style: styles.card, role: 'alert' },
           h('div', { style: styles.itemTitle }, ['pending', 'draft'].includes(current?.publication?.state)
-            ? '本次分析尚未发布正式报告。' : '当前 Run 没有可读取的正式报告。'),
+            ? '本次分析尚未发布正式报告。' : '这次运行没有可读取的正式报告。'),
           h('button', { type: 'button', style: styles.button, onClick: () => jump(selectedTask ? 'overview' : 'tasks') }, selectedTask ? '返回任务概览' : '返回任务列表'))
         const partial = Boolean(current.partial_delivery)
         const unpublished = !partial && ['pending', 'draft'].includes(current.publication?.state)
@@ -7082,20 +7692,16 @@ window.__ModuleLoader__.load({
         const notes = (details.notes ?? []).filter(item => ['summary', 'note'].includes(item.source_record?.kind ?? item.kind))
         const summaryNote = notes.find(item => (item.source_record?.kind ?? item.kind) === 'summary')
         const summaryBody = summaryNote?.body?.summary ?? summaryNote?.source_record?.body?.summary ?? summaryNote?.source_record?.body
-        const summaryText = text(current.summary, text(current.analysis_summary, text(summaryBody, '本次分析结果适用于冻结的源码和输入资料。')))
-        const reportTitle = taskDisplayName(selectedTask, current) + '报告'
-        const outline = [
-          ['b03-report-scope', '01 分析范围'],
-          ['b03-report-findings', '02 主要发现'],
-          ['b03-report-validation', '03 测试建议'],
-          ['b03-report-limits', '04 复核与限制'],
-        ]
-        const scrollTo = id => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        const summaryText = text(current.summary, text(current.analysis_summary, text(summaryBody, '')))
+        const scenario = current.scenario ?? selectedTask?.scenario
+        const reportTitle = ['module-analysis','branch-analysis','coverage-analysis','risk-analysis'].includes(scenario)
+          ? analysisScenarioLabel(scenario) + '报告' : '分析报告'
+        const outline = reportOutline
         const unresolvedItems = (workflow.unresolved ?? []).map((item, index) => ({ id: item?.id ?? item?.code ?? String(index + 1), text: typeof item === 'string' ? item : item?.message ?? item?.title ?? JSON.stringify(item) }))
-        const reportRunNumber = text(current.run_id).replace(/^run-/i, '')
-        const startedDate = new Date(current.started_at == null || current.started_at === '' ? NaN : current.started_at)
+        const clock = runClock(selectedTask, current, deriveRunPresentation(selectedTask, current, current.reader_health), error)
+        const startedDate = new Date(clock.started ?? NaN)
         const dateKey = date => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date)
-        const reportStart = Number.isNaN(startedDate.getTime()) ? '开始时间未记录'
+        const reportStart = Number.isNaN(startedDate.getTime()) ? ''
           : `${dateKey(startedDate) === dateKey(new Date()) ? '今天' : dateKey(startedDate)} ${new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false }).format(startedDate)} 开始`
         const reportScope = [current.repository ?? selectedTask?.repository, taskScopeLabel(selectedTask, current)].filter(Boolean).join(' · ')
         const findingNotes = notes.filter(item => (item.source_record?.kind ?? item.kind) === 'note')
@@ -7104,12 +7710,19 @@ window.__ModuleLoader__.load({
           return typeof body === 'string' ? body : text(body?.summary, text(body?.text, text(body?.content, '')))
         }
         const reportFindings = [
-          ...risks.map((risk, index) => ({ key: riskKeyByItem.get(risk) ?? index, body: risk.narrative || risk.system_result || risk.trigger || risk.residual_effect })),
-          ...findingNotes.map((item, index) => ({ key: item.source_record?.record_id ?? item.record_id ?? `note-${index}`, body: findingNoteText(item) })),
-        ].filter(item => hasText(item.body))
+          ...(riskEnabled ? risks : []).map((risk,index) => ({
+            key: 'risk-' + (riskKeyByItem.get(risk) ?? index), id:riskKeyByItem.get(risk),
+            number:risk.display_id || risk.risk_id || '风险', title:text(risk.title, '风险记录'),
+            body:risk.narrative || risk.system_result || risk.trigger || risk.residual_effect || '',
+          })),
+          ...findingNotes.map((item,index) => ({
+            key:'note-' + (item.projection_id ?? item.source_record?.record_id ?? item.record_id ?? index),
+            body:findingNoteText(item),
+          })).filter(item => hasText(item.body)),
+        ]
         const sourceFileCount = current.source_snapshot?.file_count
         const sourceScopeText = Number.isInteger(sourceFileCount) && sourceFileCount >= 0
-          ? `输入为本次冻结的 ${sourceFileCount} 个源码文件。` : '本次冻结的源码文件数未记录。'
+          ? `分析输入包括本次冻结的 ${sourceFileCount} 个源码文件。` : '本次冻结的源码文件数未记录。'
         const reportArtifact = current.artifacts?.report_html ?? current.artifacts?.report_md
         const reportArtifactTitle = current.artifacts?.report_html ? 'PANGEA report.html' : 'PANGEA report.md'
         const reportNavigation = [
@@ -7121,7 +7734,9 @@ window.__ModuleLoader__.load({
         ]
         return h(React.Fragment, null,
           renderCompatibility(),
-          pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: '分析报告', ui: ctx.pangea?.ui, onBack: () => jump(selectedTask ? 'overview' : 'tasks'), actions: h('button', { type: 'button', className: 'b03-report-page-action', disabled: !reportArtifact, onClick: () => reportArtifact && openSidebarFile(reportArtifact, reportArtifactTitle) }, '打开已有报告') }),
+          pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: '分析报告', ui: ctx.pangea?.ui,
+            onBack: () => jump(selectedTask ? 'overview' : 'tasks'), backLabel:selectedTask ? '返回任务概览' : '返回任务列表',
+            actions: h('button', { type: 'button', className: 'b03-report-page-action', disabled: !reportArtifact, onClick: () => reportArtifact && openSidebarFile(reportArtifact, reportArtifactTitle) }, runIcon('ArrowUpRight'), current.artifacts?.report_html ? '打开 HTML 报告' : '打开 Markdown 报告') }),
           h('nav', { className: 'b03-report-tabs', 'aria-label': 'PANGEA 分析页面' }, reportNavigation.map(([target, label, key]) => h('button', {
             key: target, type: 'button',
             onClick: () => jump(target),
@@ -7131,9 +7746,9 @@ window.__ModuleLoader__.load({
             h('article', { className: 'b03-report-document' },
               h('div', { className: 'b03-report-head' },
                 h('div', null,
-                  h('div', { className: 'pangea-eyebrow', style: { color: 'var(--workflow-link)', letterSpacing: '1px', fontSize: 12, fontWeight: 600 } }, 'PANGEA · ANALYSIS REPORT'),
+                  h('span', { className:'pg-report-kicker' }, runIcon('FileText'), [reportStart ? reportStart + '（北京时间）' : '本次交付', clock.duration === '未记录' ? '' : '用时 ' + clock.duration].filter(Boolean).join(' · ')),
                   h('h2', null, reportTitle),
-                  h('p', null, [reportScope, 'RUN ' + reportRunNumber, partial ? '部分交付' : '已完成'].filter(Boolean).join(' · '))),
+                  h('p', { title:current.run_id }, [reportScope,outcomePresentation(current).semantic].filter(Boolean).join(' · '))),
                 h('span', { className: `b03-report-status${partial ? ' partial' : ''}`, role: 'status' }, partial ? '部分交付' : '已保存')),
               partial ? h('div', { className: 'b03-report-partial-notice', role: 'status' },
                 h('div', { className: 'b03-report-notice-main' }, runIcon('CircleAlert'),
@@ -7146,21 +7761,33 @@ window.__ModuleLoader__.load({
                       : h('p', null, unresolvedItems.length
                           ? `${unresolvedItems[0].text}；下方结果按当前已保存版本交付。`
                           : '报告保留未解决事项与未完成修正；下方结果按当前已保存版本交付。')))) : null,
-              h('div', { className: 'b03-overview-summary b03-report-stats' },
-                h('div', null, h('span', null, '业务流程'), h('strong', null, displayCount('business_flows', businessFlows.length))),
-                h('div', null, h('span', null, '风险记录'), h('strong', null, riskEnabled ? displayCount('risks', risks.length) : '不适用')),
-                h('div', null, h('span', null, '测试用例'), h('strong', null, displayCount('test_cases', testCases.length)))),
+              resultCounts([
+                ['业务流程', displayCount('business_flows',businessFlows.length), '', 'GitBranch', businessFlows.length && 'flows'],
+                ['风险记录', riskEnabled ? displayCount('risks',risks.length) : '不适用', '', 'ShieldAlert', riskEnabled && risks.length && 'risks'],
+                ['测试用例', displayCount('test_cases',testCases.length), '', 'FileText', testCases.length && 'cases'],
+              ], true),
               h('div', { className: 'b03-report-divider' }),
-              h('section', { id: outline[0][0] }, h('h3', null, '01 / 分析范围'),
-                h(TextPreview, { title: '分析范围', value: summaryText + sourceScopeText, renderBody: renderReadableBody }),
+              h('section', { id: outline[0][0] }, h('h3', { tabIndex:-1 }, h('span',null,'01'), '分析范围'),
+                summaryText ? h(TextPreview, { title:'分析范围', value:summaryText + '\n\n' + sourceScopeText, renderBody:renderReadableBody })
+                  : h('p',null,sourceScopeText),
                 current?.incremental_summary ? h('p', { style: { fontSize: 13, color: '#5e6773', marginTop: 8 } },
                   `增量基线：源自 ${current.incremental_summary.parent_run_id}（${current.incremental_summary.mode === 'changed-files'
                     ? `指定文件 ${current.incremental_summary.counts.declared} 处，SHA256 实测修改 ${current.incremental_summary.counts.modified} 处、未变 ${current.incremental_summary.counts.unchanged} 处`
                     : '沿用原任务源码快照定向补充'}${current.incremental_summary.rules_changed == null ? '' : current.incremental_summary.rules_changed ? '；内置分析规则已更新' : '；内置规则哈希一致'}）。`) : null),
-              h('section', { id: outline[1][0] }, h('h3', null, '02 / 主要发现'),
-                reportFindings.length ? h('ol', { className: 'b03-report-findings' }, reportFindings.slice(0, 5).map((item, index) => h('li', { key: item.key }, h(TextPreview, { title: `分析发现 ${index + 1}`, value: item.body, renderBody: renderReadableBody }))))
-                  : h('p', null, riskEnabled ? collectionEmpty('risks', '本次分析没有形成风险记录。') : '本次未启用风险分析。')),
-              h('section', { id: outline[2][0] }, h('h3', null, '03 / 测试建议'),
+              h('section', { id: outline[1][0] }, h('h3', { tabIndex:-1 }, h('span',null,'02'), '主要发现'),
+                reportFindings.length ? h('ol', { className:'b03-report-findings' },
+                  reportFindings.slice(0,5).map((item,index) => h('li', { key:item.key },
+                    item.id != null ? h('button', { type:'button', className:'pg-report-risk',
+                      onClick:() => navigate({ type:'risk', id:item.id }),
+                      'aria-label':'查看风险 ' + item.number + ' ' + item.title },
+                      h('span',null,item.number),h('strong',null,item.title),runIcon('ArrowUpRight'),
+                      item.body && h('small',null,sourceFirstRecordBody(item.body)))
+                      : h(TextPreview, { title:'分析发现 ' + (index + 1), value:item.body, renderBody:renderReadableBody }))))
+                  : h('p', null, riskEnabled ? collectionEmpty('risks', '本次分析没有形成风险记录。') : '本次未启用风险分析。'),
+                reportFindings.length > 5 && h('p', { className:'pg-report-more' },
+                  '这里列出前 5 项发现。', reportArtifact && h('button', { type:'button', className:'b03-task-run',
+                    onClick:() => openSidebarFile(reportArtifact, reportArtifactTitle) }, '阅读完整报告',runIcon('ArrowUpRight')))),
+              h('section', { id: outline[2][0] }, h('h3', { tabIndex:-1 }, h('span',null,'03'), '测试建议'),
                 h('p', null, current.partial_delivery
                   ? '本次为部分交付，以下计数只按已保存资料核对。'
                   : unpublished
@@ -7179,19 +7806,19 @@ window.__ModuleLoader__.load({
                 ].join('')) : null,
                 reportCaseCounts.uniqueCount != null && testCases.length && reportCaseCounts.uniqueCount !== testCases.length ? h('p', null, `${testCases.length - reportCaseCounts.uniqueCount} 条用例缺少唯一编号，无法匹配实测记录。`) : null,
                 reviewError || reviews?.injection_warning ? h('p', { role: 'alert' }, reviewError || reviews.injection_warning) : null),
-              h('section', { id: outline[3][0] }, h('h3', null, '04 / 复核与限制'),
+              h('section', { id: outline[3][0] }, h('h3', { tabIndex:-1 }, h('span',null,'04'), '复核与限制'),
                 h('p', null, `${partial ? `保留 ${unresolvedItems.length} 项未解决修正${unresolvedItems.length ? `（${unresolvedItems.map(item => item.id).join('、')}）` : ''}，并列出对应证据缺口。` : '本次报告保留分析结果与运行记录。'} 质量结论：${outcomePresentation(current).semantic}。`))),
             h('aside', { className: 'b03-report-nav' },
-              h('section', { className: 'b03-overview-card' }, h('h3', null, '报告目录'),
-                outline.map(([id, label], index) => h('button', { key: id, type: 'button', className: 'b03-report-outline-link', style: { ...styles.backButton, minHeight: 0, padding: '14px 0', border: 0, borderBottom: index < outline.length - 1 ? '1px solid #e5e7e4' : 0, borderRadius: 0, background: 'transparent', color: '#25292e', fontSize: 14 }, onClick: () => scrollTo(id) }, label))),
+              h(ReportOutline, { key:current.run_id }),
               h('section', { className: 'b03-overview-card' }, h('h3', null, '交付文件'),
                 h('label', { style: { display: 'flex', gap: 6, alignItems: 'center', fontSize: 13 } },
                   h('input', { type: 'checkbox', checked: portablePaths, onChange: event => setIncludeLocalPathsFor(event.target.checked ? null : reviewScope) }),
                   '隐藏快照中的本机路径'),
                 h('p', { className: 'b03-task-subtitle' }, portablePaths
                   ? '同时隐藏图表诊断中的本机路径。分享前请核对正文和源码证据。' : '完整快照包含本机目录，仅供内部核对。'),
-                h('button', { type: 'button', className: 'b03-task-run', onClick: () => { void exportOfflineReport() } }, '导出离线图文报告（ZIP）'),
-                h('button', { type: 'button', className: 'b03-task-run', style: { marginTop: 6 }, onClick: () => { void exportDiagnosticBundle() } }, '导出脱敏诊断包（ZIP）'),
+                h('div', { className:'pg-report-exports', key:current.run_id },
+                  h(ReportDownload, { label:'导出离线图文报告（ZIP）', icon:'FileText', onDownload:exportOfflineReport }),
+                  h(ReportDownload, { label:'导出脱敏诊断包（ZIP）', icon:'ShieldCheck', onDownload:exportDiagnosticBundle })),
                 current.artifacts?.report_html ? h('div', { className: 'b03-unlinked-row b03-report-file' }, reportGlyph(), h('div', null, h('strong', { className: 'small' }, 'report.html'), h('div', { className: 'b03-task-subtitle' }, partial ? '当前交付版' : '完整阅读版')), h('button', { type: 'button', className: 'b03-task-open', onClick: () => openSidebarFile(current.artifacts.report_html, 'PANGEA report.html') }, '打开')) : null,
                 current.artifacts?.report_md ? h('div', { className: 'b03-unlinked-row b03-report-file' }, reportGlyph(), h('div', null, h('strong', { className: 'small' }, 'report.md'), h('div', { className: 'b03-task-subtitle' }, 'Markdown 原文')), h('button', { type: 'button', className: 'b03-task-open', onClick: () => openSidebarFile(current.artifacts.report_md, 'PANGEA report.md') }, '打开')) : null,
                 h('div', { className: 'b03-report-divider' }),
@@ -7242,9 +7869,9 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('cases') }, '测试用例')),
             h('section', { className: 'b05-card' }, h('h3', null, '如何阅读这个结果'), h('p', null, '建议结合业务流程路径与关键边界用例完成回归验证。'), h('p', null, '调用方入参、构建宏与目标运行环境可结合源码上下文进一步核对。'))))
         return h(React.Fragment, null,
-          h('div', { className: 'b05-section-head' }, h('div', null, h('h2', null, '需要关注的实现风险'), h('p', null, '从触发条件到代码依据，再到验证路径。')), h('span', { style: styles.badge }, `${risks.length} 条独立风险记录`)),
+          h('div', { className: 'b05-section-head pg-risk-heading' }, h('div', null, h('h2', null, '需要关注的实现风险'), h('p', null, needsCheckCount ? `有 ${needsCheckCount} 条风险的依据待核对，可按依据完备度筛选。` : '选择一条风险，查看触发条件、代码依据和验证路径。')), h('span', { style: styles.badge }, `${risks.length} 条独立风险记录`)),
           h('div', { className: 'b05-metrics' }, metric('高风险', counts.High, '优先验证触发条件'), metric('中风险', counts.Medium, '核对业务影响'),
-            metric('关联测试用例', linkedCases.size, `对应 ${risks.length} 条风险`), metric('有直接源码依据', `${risks.filter(risk => risk.evidence?.length).length} / ${risks.length}`, '位置可追溯')),
+            metric('关联测试用例', linkedCases.size, `对应 ${risks.filter(risk => risk.linked_test_case_ids?.length).length} 条风险`), metric('有直接源码依据', `${risks.filter(risk => risk.evidence?.length).length} / ${risks.length}`, '位置可追溯')),
           h('div', { className: 'b05-toolbar', style: { flexWrap: 'wrap' } },
             h('input', { 'aria-label': '搜索风险', placeholder: '搜索风险、触发条件、源码位置…', value: riskQuery, onChange: event => setRiskQuery(event.target.value) }),
             h('div', { className: 'b05-filters', role: 'group', 'aria-label': '按风险等级筛选' },
@@ -7263,7 +7890,7 @@ window.__ModuleLoader__.load({
               items.map(risk => {
                 const grounding = groundingByRisk.get(risk)
                 const linked = [...new Set(risk.linked_test_case_ids ?? [])]
-                return h('button', { key: riskKeyByItem.get(risk), type: 'button', className: 'b05-risk-row', onClick: () => navigate({ type: 'risk', id: riskKeyByItem.get(risk) }) },
+                return h('button', { key: riskKeyByItem.get(risk), type: 'button', className: 'b05-risk-row', 'data-level': riskSeverityLevel(risk), onClick: () => navigate({ type: 'risk', id: riskKeyByItem.get(risk) }) },
                   h('div', null, h('h3', null, h('small', { style: { display: 'inline', marginRight: 8 } }, risk.display_id || risk.risk_id || '未编号'), text(risk.title, '未命名风险')),
                     h('p', null, text(risk.trigger, '触发条件尚未记录。')),
                     h('div', { className: 'b05-risk-meta' }, h('span', { 'data-severity': riskSeverityLevel(risk) }, SEVERITY[riskSeverityLevel(risk)] ? `${SEVERITY[riskSeverityLevel(risk)]}风险` : '未分级'),
@@ -7271,12 +7898,17 @@ window.__ModuleLoader__.load({
                       h('span', null, '分析判断 · ', riskVerificationLabel(risk, '验证状态未提供')),
                       h('span', null, riskTestSummary(risk)),
                       risk.track ? h('span', null, DTS_TRACK_LABELS[risk.track] ?? risk.track) : null,
-                      h('small', null, risk.evidence?.[0]?.location ? displayEvidenceLocation(risk.evidence[0].location) : '源码位置未提供'))),
+                      h('small', { className: 'pg-source-location' }, runIcon('Code'), risk.evidence?.[0]?.location ? displayEvidenceLocation(risk.evidence[0].location) : '源码位置未提供'))),
                   h('div', null, h('strong', null, `${linked.length} 条关联用例`), h('small', null, linked.map(id => caseById.get(id)?.display_id || id).join(' / ') || '暂无')),
                   h('div', null, h('strong', null, `${risk.evidence?.length ?? 0} 条源码依据`), h('small', null, risk.evidence?.[0]?.observation || '查看来源位置')),
-                  h('span', { 'aria-hidden': true }, '↗'))
+                  h('span', { 'aria-hidden': true }, runIcon('ArrowUpRight')))
               }))
-          }) : h('div', { className: 'b05-card', role: collectionWarning(health, 'risks') ? 'alert' : 'status' }, collectionEmpty('risks', '没有符合条件的风险。')),
+          }) : h('div', { className: 'b05-card pg-no-risks', role: collectionWarning(health, 'risks') ? 'alert' : 'status' },
+            collectionEmpty('risks', '没有符合条件的风险。'),
+            riskQuery || riskSeverity !== '全部' || riskGroundingFilter !== 'all'
+              ? h('button', { type: 'button', className: 'b03-task-run', onClick: () => {
+                setRiskQuery(''); setRiskSeverity('全部'); setRiskGroundingFilter('all')
+              } }, '清除风险筛选') : null),
           h('p', { className: 'result-footer-note' }, `${Number.isInteger(current?.source_snapshot?.file_count) && current.source_snapshot.file_count >= 0 ? `分析记录基于本次 ${current.source_snapshot.file_count} 个冻结源码文件。` : '本次冻结的源码文件数未记录。'}风险处置与结论以完整分析原文为准。`))
       }
 
@@ -7385,7 +8017,11 @@ window.__ModuleLoader__.load({
       }
 
       function casePreparationText(item) {
-        const content = value => value == null || value === '' || typeof value === 'object' && Object.keys(value).length === 0 ? '' : sourceFirstRecordBody(value)
+        const content = value => {
+          if (value == null || value === '' || typeof value === 'object' && Object.keys(value).length === 0) return ''
+          if (Array.isArray(value)) return value.map(sourceFirstRecordBody).map(line => line.trim()).filter(Boolean).join('\n')
+          return sourceFirstRecordBody(value)
+        }
         return content(item.missing_execution_conditions) || (item.readiness !== 'ready' ? content(item.readiness_reason) : '')
       }
 
@@ -7549,6 +8185,11 @@ window.__ModuleLoader__.load({
       function renderCases() {
         if (!current?.run_id) return h('div', { className: 'b05-card', role: 'status' }, '正在读取当前 Run 的测试用例…')
         const query = caseQuery.trim().toLowerCase()
+        const constrained = Boolean(query || Object.values(caseFilters).some(Boolean))
+        const resetCases = () => {
+          setCaseQuery('')
+          setCaseFilters({ unit: '', type: '', readiness: '' })
+        }
         const filtered = filteredCaseRows
         const pages = Math.max(1, Math.ceil(filtered.length / 50)), page = Math.min(casePage, pages)
         const pageItems = filtered.slice((page - 1) * 50, page * 50)
@@ -7570,7 +8211,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'pangea-case-tools' },
             h('div', { className: 'pangea-case-search-row' },
               h('input', { type: 'search', value: caseQuery, 'aria-label': '搜索测试用例', placeholder: '搜索验证目标、操作或预期结果', onChange: event => setCaseQuery(event.target.value) }),
-              h('span', { className: 'b05-subtle' }, `${filtered.length} 条用例`)),
+              h('span', { className: 'b05-subtle', role: 'status' }, constrained ? `匹配 ${filtered.length} / ${orderedCases.length} 条` : `${filtered.length} 条用例`)),
             h('details', { className: 'pangea-case-filter-panel', 'data-view-key': 'case-filters' },
               h('summary', null, runIcon('ListFilter'), '筛选', Object.values(caseFilters).filter(Boolean).length ? h('span', null, Object.values(caseFilters).filter(Boolean).length) : null),
               h('div', { className: 'pangea-case-filters', 'aria-label': '测试用例筛选' },
@@ -7579,31 +8220,38 @@ window.__ModuleLoader__.load({
                   ['type', '用例类型', [...new Set(testCases.map(item => item.case_type || item.test_level || 'unclassified'))].map(value => [value, CASE_TYPE_LABELS[value] || value])],
                   ['readiness', '执行条件', Object.entries(READINESS_FILTER_LABELS)],
                 ].map(([key, label, options]) => h('label', { key }, label, h('select', { 'aria-label': label, value: caseFilters[key], onChange: event => setCaseFilters(value => ({ ...value, [key]: event.target.value })) }, h('option', { value: '' }, `全部${label}`), options.map(([value, name]) => h('option', { key: value, value }, name))))),
-                h('button', { type: 'button', className: 'btn ghost', onClick: () => { setCaseQuery(''); setCaseFilters({ unit: '', type: '', readiness: '' }) } }, '重置')))),
+                h('button', { type: 'button', className: 'btn ghost', onClick: resetCases }, '重置')))),
           h('div', { className: 'b05-table-scroll', 'data-scroll-key': 'test-case-table' }, h('table', { className: 'b05-case-table' },
             h('thead', null, h('tr', null,
-              h('th', null, h('input', { type: 'checkbox', 'aria-label': '选择当前列表', checked: allSelected, disabled: selectableIds.length === 0, onChange: () => setSelectedCaseIds(previous => allSelected ? previous.filter(id => !selectableIds.includes(id)) : [...new Set([...previous, ...selectableIds])]) })),
+              h('th', null, h('input', { type: 'checkbox', 'aria-label': '选择当前列表', title: `选择筛选范围内全部 ${selectableIds.length} 条可选用例`, checked: allSelected,
+                ref: node => { if (node) node.indeterminate = !allSelected && selectedVisible.length > 0 }, disabled: selectableIds.length === 0, onChange: () => setSelectedCaseIds(previous => allSelected ? previous.filter(id => !selectableIds.includes(id)) : [...new Set([...previous, ...selectableIds])]) })),
               ...['编号', '用例名称', '类型', '关联风险', '准备事项', ''].map(label => h('th', { key: label }, label)))),
             h('tbody', null, pageItems.map((item, index) => { const key = caseKeyByItem.get(item); const idKey = caseIdentity(item); const selectable = Boolean(idKey) && identityCounts.get(idKey) === 1; const linked = formatRisk(item); const injectionBadge = injectionBadgeOf(idKey && reviews?.injection_by_case?.[idKey]); const readinessState = caseReadinessState(item); const instPoints = (item.instrumentation ?? item.source_record?.body?.instrumentation)?.points; const instCount = Array.isArray(instPoints) ? instPoints.length : 0; return h('tr', { key: `${key}:${index}` },
               h('td', null, h('input', { type: 'checkbox', checked: selectable && selectedCaseIds.includes(idKey), disabled: !selectable, 'aria-label': selectable ? `选择 ${item.display_id || item.test_case_id}` : '用例尚未编号，不能选择', onChange: () => toggleCase(idKey) })),
               h('td', { className: 'b05-mono' }, h('div', null, item.display_id || item.test_case_id || '待编号'),
                 injectionBadge ? h('em', { className: 'pangea-review-pill', 'data-status': injectionBadge.tone, style: { fontStyle: 'normal', marginTop: 4 } }, injectionBadge.label) : null),
-              h('td', null, h('button', { type: 'button', className: 'b05-text-link', onClick: () => openCaseDetail(key) }, caseTitlePresentation(item).title),
+              h('td', null, h('button', { type: 'button', className: 'b05-text-link', title: caseTitlePresentation(item).title, onClick: () => openCaseDetail(key) }, caseTitlePresentation(item).title),
                 caseRecordParseNotice(item) || caseTitlePresentation(item).issue || hasText(item.verification_goal) && item.verification_goal !== caseTitlePresentation(item).title ? h('small', null, caseRecordParseNotice(item)?.summary || caseTitlePresentation(item).issue || item.verification_goal) : null,
                 item.variants?.length ? h('details', { className: 'b05-variant-preview', 'data-view-key': `case-variants:${key}` }, h('summary', null, `${item.variants.length} 项参数组合`),
                   item.variants.map((variant, index) => h('article', { key: index, className: 'b05-variant-item' },
                     variant.variant_id ? h('strong', { className: 'b05-variant-id' }, variant.variant_id) : null,
                     h('dl', { className: 'b05-variant-fields' }, h('dt', null, '输入'), h('dd', null, variant.input == null || variant.input === '' ? '输入未提供' : renderReadableBody(variant.input, false, true)),
                       h('dt', null, '预期'), h('dd', null, variant.expected == null || variant.expected === '' ? '预期未提供' : renderReadableBody(variant.expected, false, true)))))) : null),
-              h('td', null, CASE_TYPE_LABELS[item.case_type] || text(item.case_type, '未标注')),
+              h('td', null, CASE_TYPE_LABELS[item.case_type || item.test_level] || text(item.case_type || item.test_level, '未标注')),
               h('td', null, linked.length ? linked.map(id => h('span', { key: id, className: 'b05-risk-chip' }, id)) : '—'),
               h('td', { className: 'pangea-case-preparation' },
                 readinessState.key !== 'ready' && readinessState.key !== 'unclassified' ? h('em', { className: 'pangea-review-pill', 'data-status': readinessState.tone, style: { fontStyle: 'normal', marginBottom: 4, display: 'inline-block' } }, readinessState.key === 'needs_instrumentation' && instCount ? `${readinessState.label} · ${instCount} 桩点` : readinessState.label) : null,
-                h('span', { className: 'pangea-preview-title' }, casePreparationText(item) || '—')),
+                h('span', { className: 'pangea-preview-title', title:casePreparationText(item) || undefined }, casePreparationText(item) || '—')),
               h('td', null, h('button', { type: 'button', className: 'b05-text-link', onClick: () => openCaseDetail(key) }, '查看 ›')))
             })))),
-          filtered.length === 0 ? h('div', { className: 'b05-card', role: collectionWarning(health, 'test_cases') ? 'alert' : 'status' }, collectionEmpty('test_cases', '没有符合条件的测试用例。')) : null,
-          h('div', { className: 'pangea-case-paging' }, h('button', { type: 'button', className: 'btn', disabled: page <= 1, onClick: () => setCasePage(page - 1) }, '上一页'), h('span', null, `第 ${page} / ${pages} 页 · 共 ${filtered.length} 条`), h('button', { type: 'button', className: 'btn', disabled: page >= pages, onClick: () => setCasePage(page + 1) }, '下一页')),
+          filtered.length === 0 ? h('div', { className: 'b05-card pg-cases-empty', role: collectionWarning(health, 'test_cases') ? 'alert' : 'status' },
+            runIcon(constrained ? 'Search' : 'FileText'),
+            collectionEmpty('test_cases', constrained ? '没有符合条件的测试用例。' : '本次运行暂无可展示的测试用例。'),
+            constrained && h('button', { type:'button', className:'btn', onClick: event => {
+              event.currentTarget.closest?.('.pangea-case-workspace')?.querySelector('input[type=search]')?.focus()
+              resetCases()
+            } }, '清除用例筛选')) : null,
+          filtered.length > 0 && h('div', { className: 'pangea-case-paging' }, h('button', { type: 'button', className: 'btn', disabled: page <= 1, onClick: () => setCasePage(page - 1) }, '上一页'), h('span', null, `第 ${page} / ${pages} 页 · 共 ${filtered.length} 条`), h('button', { type: 'button', className: 'btn', disabled: page >= pages, onClick: () => setCasePage(page + 1) }, '下一页')),
           selectedCaseIds.length ? h('div', { className: 'pangea-selected-verification', tabIndex: -1 },
             renderCaseVerification(selectedCaseIds)) : null,
           selectedCaseIds.length ? h('div', { className: 'b05-selected-bar' }, h('div', null, `已选择 ${selectedCaseIds.length} 条用例`,
@@ -7709,7 +8357,7 @@ window.__ModuleLoader__.load({
                 },
               },
                 h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
-                  h('strong', { style: { fontSize: 15, color: '#25292e' } }, taskDisplayName(task, linkedRun)),
+                  h('strong', { style: { fontSize: 15, color: '#1d3555' } }, taskDisplayName(task, linkedRun)),
                   h('span', { className: `b03-task-status ${taskStatusTone(task.status)}` }, task.run_id ? taskRunLabel(task.run_id) : '待生成结果')),
                 h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginTop: 6, fontSize: 12, color: '#6b7280' } },
                   h('span', null, scopeText),
@@ -8167,14 +8815,25 @@ window.__ModuleLoader__.load({
 
       const requiresSnapshot = !['injection', 'home', 'tasks', 'create', 'environment', 'repository-import'].includes(screen.type)
       const healthAlert = screen.type !== 'overview' && showRunHealth(screen, selectedTask, current, pageMode) && health?.status === 'warning' ? renderHealthCard(true) : null
-      const errorNotice = requiresSnapshot && error ? h('div', { style: { ...styles.card, ...styles.healthError }, role: 'alert' },
+      const errorNotice = requiresSnapshot && !changingSelection && error ? h('div', { style: { ...styles.card, ...styles.healthError }, role: 'alert' },
         h('div', { style: styles.itemTitle }, snapshot ? '同步失败，继续显示上次结果' : '无法读取 PANGEA 数据'),
         h('div', { style: { ...styles.error, marginTop: 6 } }, error),
         h('button', { type: 'button', style: { ...styles.button, marginTop: 8 }, onClick: () => { void load({ foreground: true }) } }, '重试')) : null
-      const initialLoading = requiresSnapshot && loading && snapshot === undefined
+      const initialLoading = requiresSnapshot && snapshot === undefined && (loading || (changingSelection && cwd && visible && needsRunSnapshot))
+      const initialError = requiresSnapshot && snapshot === undefined && error && workbench?.compatibility?.compatible !== false
+      // Keep a single title in the detail layout through both reads. The
+      // lightweight task supplies labels only, never actions or Run data.
+      const awaitingTask = (initialLoading || initialError) && pageMode === 'analysis' &&
+        (screen.type === 'overview' || screen.type === 'report') && (selectedTask || labelTask)
+      const pendingHeader = awaitingTask ? pageHeader({
+        title: taskDisplayName(awaitingTask, null), labelTask: awaitingTask, ui: ctx.pangea?.ui,
+        contextLabel: screen.type === 'report' ? '分析报告' : '分析概览',
+        onBack: () => jump(screen.type === 'report' ? 'overview' : 'tasks'),
+        backLabel: screen.type === 'report' ? '返回任务概览' : '返回任务列表',
+      }) : null
       const contentBody = initialLoading
-        ? h('div', { style: styles.card, role: 'status' }, h('div', { style: styles.empty }, '正在读取当前 Run…'))
-        : requiresSnapshot && snapshot === undefined && error && workbench?.compatibility?.compatible !== false ? null : h(React.Fragment, null, healthAlert, body)
+        ? readPlaceholder(selectedTask?.title ? '正在读取所选任务的运行记录…' : '正在读取分析任务…')
+        : initialError ? null : h(React.Fragment, null, healthAlert, body)
       const actionFeedback = actionNotice?.scopeKey === noticeScopeKey ? h('div', { style: { ...styles.card, ...(actionNotice.isError ? styles.healthError : styles.healthOk) }, role: actionNotice.isError ? 'alert' : 'status' }, h('div', { style: actionNotice.isError ? styles.error : styles.success }, actionNotice.message)) : null
       const monitorPersistenceNotice = pageMode !== 'execution' && monitorPersistenceDegraded
         ? h('div', { style: { ...styles.card, ...styles.healthWarning }, role: 'alert', 'aria-label': '监控记录保存异常' },
@@ -8207,22 +8866,22 @@ window.__ModuleLoader__.load({
       const flowHeader = flowScreen ? h(React.Fragment, null,
         pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: '业务流程', ui: ctx.pangea?.ui, onBack: flowBranchDetail ? () => { setFlowBranchDetail(''); setBranchSelection('') } : () => jump('tasks'), actions: h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析原文') }), navigation) : null
       const resultHeader = resultScreen ? h(React.Fragment, null,
-        pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: ['cases', 'coverage-cases'].includes(screen.type) ? '测试用例' : screen.type === 'case' ? '用例详情' : screenTitle, ui: ctx.pangea?.ui, onBack: ['risk', 'case', 'coverage-cases'].includes(screen.type) ? goBack : () => jump('tasks'), backLabel: screen.type === 'case' ? '返回用例' : screen.type === 'risk' ? '返回风险' : '返回任务列表', actions: derivationButton(screen.type === 'case' ? caseById.get(screen.id) : screen.type === 'risk' ? riskById.get(screen.id) : undefined) }), navigation) : null
-      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, h('style', null, panelCss), reportDialog, monitorPersistenceNotice, renderSourceFirstWorkflow())
+        pageHeader({ title: taskDisplayName(selectedTask, current), task: selectedTask, current, contextLabel: ['cases', 'coverage-cases'].includes(screen.type) ? '测试用例' : screen.type === 'case' ? '用例详情' : screenTitle, ui: ctx.pangea?.ui, onBack: ['risk', 'case', 'coverage-cases'].includes(screen.type) ? goBack : () => jump('tasks'), backLabel: detailBackLabel, actions: derivationButton(screen.type === 'case' ? caseById.get(screen.id) : screen.type === 'risk' ? riskById.get(screen.id) : undefined) }), navigation) : null
+      if (screen.type === 'workflow') return h('div', { ref: panelRootRef, className: 'pangea-companion', 'data-workflow': groupedScreen, style: styles.root }, h('style', null, panelCss), reportDialog, monitorPersistenceNotice, body)
       return h('div', { ref: panelRootRef, className: rootClassName, 'data-workflow': groupedScreen, style: rootStyle, role: 'region', 'aria-label': pageMode === 'home' ? 'PANGEA 测试工作台' : pageMode === 'analysis' ? 'PANGEA 分析' : pageMode === 'injection' ? 'PANGEA 代码打桩' : standaloneEnvironments ? 'PANGEA 环境管理' : 'PANGEA 真机核验' },
         h('style', null, panelCss), reportDialog,
         taskActionDialog ? h(TaskLifecycleDialog, { state: { ...taskActionDialog, task: taskItems.find(task => task.task_id === taskActionDialog.task.task_id && task.attempt_id === taskActionDialog.task.attempt_id) ?? taskActionDialog.task }, onRefresh: () => { void loadWorkbench({ background: true }) },
           onClose: () => { if (!taskActionDialog.busy) setTaskActionDialog(null) }, onConfirm: () => { void confirmTaskAction() } }) : null,
         derivation ? h(RunDerivationDialog, { state: derivation, onChange: draft => setDerivation(value => value && ({ ...value, draft })),
           onClose: closeDerivation, onSubmit: input => { void submitDerivation(input) }, onRetry: () => { void openDerivation(null, derivation) } }) : null,
-        ['injection', 'home', 'tasks', 'create', 'environment', 'repository-import', 'report', 'run-record'].includes(screen.type) || (screen.type === 'overview' && selectedTask) || flowScreen || resultScreen ? null : header,
-        h('div', { className: 'pangea-content', style: fullHeightWorkspace ? { padding: 0, flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : undefined }, monitorPersistenceNotice, flowHeader, resultHeader, actionFeedback, errorNotice, contentBody))
+        ['injection', 'home', 'tasks', 'create', 'environment', 'repository-import', 'report', 'run-record'].includes(screen.type) || (screen.type === 'overview' && (selectedTask || pendingHeader)) || flowScreen || resultScreen ? null : header,
+        h('div', { className: 'pangea-content', style: fullHeightWorkspace ? { padding: 0, flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : undefined }, monitorPersistenceNotice, flowHeader, resultHeader, pendingHeader, actionFeedback, errorNotice, contentBody))
     }
 
     function apply(ctx) {
       const pangea = ctx.pangea
       if (!pangea) return
-      const panelCache = { workbench: new Map(), repositories: new Map() }
+      const panelCache = { workbench: new Map(), repositories: new Map(), shortcuts:__workbenchView.createTaskShortcuts(), discussions:__workbenchView.createDiscussionLinks() }
       if (pangea.registerBindingPanel) {
         ctx.effect(() => pangea.registerBindingPanel('build', ({ scope, visible }) =>
           h(__intranetBuildView.BuildBindingPanel, { key: scope.cwd, React, scope, visible })), 'dsh-pangea-companion: build bindings')
@@ -8231,6 +8890,17 @@ window.__ModuleLoader__.load({
         id: 'workbench', title: () => '工作台', icon, order: 0, default: true,
         available: (_ctx, scope) => Boolean(scope?.cwd),
         component: props => h(PangeaPanel, { ...props, ctx, initialScreen: 'home', pageMode: 'home', panelCache }),
+        taskReturn: ({scope,closeDrawer,rail}) => h(homeView.TaskReturn,{scope,rail,store:panelCache.discussions,onOpen:item=>{
+          if (panelCache.discussions.get(scope)!==item) return
+          selectAnalysisTask(ctx,item.id,item.runId,null,null,'overview')
+          if (pangea.openPage(scope,'analysis')) closeDrawer()
+        }}),
+        taskShortcuts: ({scope,closeDrawer}) => h(homeView.Shortcuts,{scope,store:panelCache.shortcuts,onOpen:item=>{
+          const saved = panelCache.shortcuts.getSnapshot()
+          if (saved.cwd!==scope.cwd || !saved.items.includes(item)) return
+          selectAnalysisTask(ctx,item.id,item.runId,item.sessionId,null,'overview')
+          if (pangea.openPage({...scope,sessionId:item.sessionId || scope.sessionId},'analysis')) closeDrawer()
+        }}),
       }), 'dsh-pangea-companion: workbench page')
       ctx.effect(() => pangea.registerPage({
         id: 'analysis', title: () => 'PANGEA 分析', icon, order: 10,

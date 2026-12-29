@@ -68,3 +68,11 @@ test('quoted material uses blockquotes and source identifiers retain literal und
   assert.ok(text(fields).includes(code))
   assert.equal(nodes(fields).some(node => node.type === 'strong'), false)
 })
+
+test('source field names are localized only in the source panel, preserving the literal path and unknown keys',()=>{
+  const fields = [{ path:'C:\\__a__\\file.md', location:'页 1', custom:'x', quote:'**原文**' }]
+  const result = renderer.value(fields, { literal:true, source:true })
+  for (const word of ['文件路径','所在位置','原文','custom',fields[0].path,fields[0].quote]) assert.ok(text(result).includes(word))
+  assert.ok(nodes(result).some(item=>item.props.title==='path'))
+  assert.doesNotMatch(text(renderer.value(fields)), /文件路径/)
+})

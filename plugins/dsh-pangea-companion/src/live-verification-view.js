@@ -115,7 +115,7 @@ const LV_CSS = processCss + `
   .pangea-lv { min-width: 0; font-size: 13px; color: var(--pangea-ink, #1d232a); padding: 18px 24px 24px; }
   .pangea-lv-tabs { display: inline-flex; gap: 4px; background: #f1f3f6; padding: 3px; border-radius: 8px; }
   .pangea-lv-tabs button { min-height: 30px; padding: 4px 13px; border: 0; border-radius: 6px; background: transparent; font-size: 13px; cursor: pointer; color: #5e6773; }
-  .pangea-lv-tabs button[aria-selected="true"] { background: #fff; color: var(--pangea-blue, #0079f8); font-weight: 600; box-shadow: 0 1px 2px rgba(16,24,40,.08); }
+  .pangea-lv-tabs button[aria-selected="true"] { background: #fff; color: var(--pangea-blue, #0079f8); font-weight: 600; box-shadow: 0 1px 2px rgba(32,74,123,.08); }
   .pangea-lv-card { padding: 14px 16px; border: 1px solid var(--pangea-line, #e2e6ec); border-radius: 10px; background: #fff; margin-bottom: 12px; }
   .pangea-lv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px 14px; align-items: start; }
   .pangea-lv-row3 { display: grid; grid-template-columns: minmax(0, 1.5fr) 84px minmax(0, 1fr); gap: 8px; }
@@ -172,7 +172,7 @@ const LV_CSS = processCss + `
   .pangea-lv-cmd-chip:hover { border-color: var(--pangea-blue, #0079f8); color: var(--pangea-blue, #0079f8); }
   dialog.pangea-lv-modal-backdrop {
     position:fixed; inset:0; width:fit-content; max-width:calc(100vw - 28px); height:min(770px,calc(100dvh - 60px)); max-height:none;
-    border:0; border-radius:20px; padding:0; margin:auto; background:white; color:var(--pangea-ink,#101725);
+    border:0; border-radius:20px; padding:0; margin:auto; background:white; color:var(--pangea-ink,#1d3555);
     overflow:hidden; box-shadow:var(--pangea-dialog-shadow,0 20px 65px #17203b38)
   }
   dialog.pangea-lv-modal-backdrop::backdrop { background:var(--pangea-veil,#17234180); backdrop-filter:blur(3px) }
@@ -183,7 +183,7 @@ const LV_CSS = processCss + `
     dialog.pangea-lv-modal-backdrop { height:calc(100dvh - 16px); overflow:auto }
     .pangea-lv .pangea-lv-trainer-panel { min-height:540px }
   }
-  .pangea-lv-drawer { width: min(760px, 94vw); height: 100%; background: #fff; box-shadow: -8px 0 28px rgba(15,23,42,.16); display: flex; flex-direction: column; }
+  .pangea-lv-drawer { width: min(760px, 94vw); height: 100%; background: #fff; box-shadow: -8px 0 28px rgba(32,74,123,.16); display: flex; flex-direction: column; }
   .pangea-lv-drawer-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid #e2e6ec; }
   .pangea-lv-drawer-body { flex: 1; overflow-y: auto; padding: 14px 18px; }
   .pangea-lv-drawer-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid #e2e6ec; background: #f8f9fb; }
@@ -195,14 +195,14 @@ const LV_CSS = processCss + `
     --lv-blue: var(--pangea-blue,#0079f8); --lv-line: var(--pangea-hairline,#151f3717);
     --lv-base: var(--pangea-canvas,#f3f4f7); --lv-paper: var(--pangea-surface,#fff);
     --lv-dim: #69717e; --lv-shadow: 0 0 0 1px #151f3710, 0 1px 3px #19243b09;
-    display:flex; flex:1; flex-direction:column; background:var(--lv-base); color:var(--pangea-ink,#1d1d20);
+    display:flex; flex:1; flex-direction:column; background:var(--lv-base); color:var(--pangea-ink,#1d3555);
     height:100%; min-height:0; padding:0; container:verification / inline-size; overflow:auto;
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
   }
   .pangea-lv *, .pangea-lv *:before, .pangea-lv *:after { box-sizing:border-box }
   .pangea-lv .pangea-lv-tabs { background:#eaeaf0; padding:3px; border-radius:11px; gap:1px }
-  .pangea-lv .pangea-lv-tabs button { border-radius:8px; min-height:28px; color:#424751 }
-  .pangea-lv .pangea-lv-tabs button[aria-selected="true"] { color:#17181a; box-shadow:0 1px 3px #13183328 }
+  .pangea-lv .pangea-lv-tabs button { border-radius:8px; min-height:28px; color:#365270 }
+  .pangea-lv .pangea-lv-tabs button[aria-selected="true"] { color:#1d3555; box-shadow:0 1px 3px #13183328 }
   .pangea-lv button.lv-btn { border-radius:9px; background:white; color:#343943; border:1px solid #17243c20; padding:5px 12px; box-shadow:0 1px 2px #11213c0b }
   .pangea-lv button.lv-btn.primary, .pangea-lv button.lv-btn.primary:hover:not(:disabled) { background:var(--pangea-blue,#0079f8); border-color:transparent; color:white }
   .pangea-lv button.lv-btn.danger { color:#bd302c; border-color:#d7383626 }
@@ -237,7 +237,7 @@ const LV_CSS = processCss + `
   .pangea-lv .pangea-lv-field { gap:6px; margin-bottom:12px }
   .pangea-lv .pangea-lv-target-btn { border-radius:11px }
   .pangea-lv .pangea-lv-target-btn[aria-pressed=true] { background:#eaf4ff; color:#075fb9 }
-  .pangea-lv .pangea-lv-pre { border-radius:10px; background:#f5f6f9; border-color:#1118270e }
+  .pangea-lv .pangea-lv-pre { border-radius:10px; background:#f5f6f9; border-color:#2158850f }
   .pangea-lv .pangea-lv-banner { border-radius:12px }
   .pangea-lv .pangea-lv-drawer { border-radius:20px; overflow:hidden; box-shadow:0 15px 60px #17213d3d }
   .pangea-lv .pangea-lv-drawer-body { background:var(--lv-base,#f4f5f8); padding:20px }
@@ -279,6 +279,7 @@ const LV_CSS = processCss + `
   .lv-entries tr[aria-selected=true][data-tone=good]:before { color:#1970ca }
   .lv-entries tr[aria-selected=true]:after,.lv-entries tr[aria-selected=true]+tr:after { content:none }
   .lv-entries button.lv-preview,.lv-entries .lv-entry-title button { border:none; box-shadow:none; padding:0; min-height:0; display:block; cursor:pointer; color:inherit; font:inherit; text-align:left; width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; background:none }
+  .lv-entries button.lv-preview { min-height:24px }
   .lv-entries td.lv-entry-title { color:inherit; font-size:14px; font-weight:560 }
   .lv-entries td.lv-entry-title > button { color:inherit; font-size:inherit; font-weight:inherit }
   .lv-entries td.lv-entry-info { grid-column:1/-1 }
@@ -1642,6 +1643,11 @@ export function createLiveVerificationWorkspace(React) {
     const [backToDesk, setBackToDesk] = React.useState(false)
     const showingDesk = tab === 'desk'
     const [subView, setSubView] = React.useState('list') // 'list' | 'create' | 'detail'
+    const newVerification = () => {
+      setBackToDesk(showingDesk)
+      setTab('tasks')
+      setSubView('create')
+    }
     const [detailTab, setDetailTab] = React.useState('verdicts') // 'verdicts' | 'transcript' | 'checks'
     const [selectedVerdictIdx, setSelectedVerdictIdx] = React.useState(0)
     const [focusedCmdId, setFocusedCmdId] = React.useState('')
@@ -2194,7 +2200,7 @@ export function createLiveVerificationWorkspace(React) {
       const lockedHolder = environmentHolder(locks, selectedEnv)
       return h('div', { className: 'pangea-lv-card', 'data-testid': 'lv-create-form' },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 } },
-          h('h3', { style: { margin: 0, fontSize: 15 } }, '新建真机风险核验'),
+          h('h3', { style: { margin: 0, fontSize: 15 } }, '新建真机核验'),
           h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, backToDesk ? '返回执行工作台' : '返回核验列表')),
         readMessage(environmentRead, '测试环境'),
         readMessage(summaryRead, '核验任务', false),
@@ -3097,11 +3103,7 @@ export function createLiveVerificationWorkspace(React) {
                 deskIcon(h, 'expert'), '真机知识专家') : null,
           tab === 'tasks' && subView === 'list' && emptyQueue ? taskRefresh : null,
           showingDesk || (tab === 'tasks' && subView === 'list')
-            ? h('button', { type: 'button', className: 'vd-create', onClick: () => {
-              setBackToDesk(showingDesk)
-              setTab('tasks')
-              setSubView('create')
-            } }, deskIcon(h, 'add'), '新建真机核验') : null,
+            ? h('button', { type: 'button', className: 'vd-create', onClick:newVerification }, deskIcon(h, 'add'), '新建真机核验') : null,
           manual && managementTabs)),
       readMessage(expertRead, '真机知识库', false),
       SHOW_VERIFY_EXPERT_UI && verifyEngine?.available
@@ -3159,7 +3161,7 @@ export function createLiveVerificationWorkspace(React) {
                 h('button', { type: 'button', className: 'lv-btn', disabled: busy, onClick: () => void handleResolveConflict(c.card_id, 'local') }, '保留本地版')))))
         : null,
       banners,
-      showingDesk ? h(ExecutionDesk, { cwd, dataRoot, visible, initialKind: 'live', initialTask: deskTask,
+      showingDesk ? h(ExecutionDesk, { cwd, dataRoot, visible, initialKind: 'live', initialTask: deskTask, onNew:newVerification,
         onEnvironment: onOpenEnvironment ? openEnvironment : null,
         onManage: task => {
           setDeskTask({ id: task.id, run_id: task.run_id })

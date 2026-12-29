@@ -1,0 +1,145 @@
+/* Page-specific refinements within the existing DSH panels. */
+
+/* Shared selectors span the two task navigators, which intentionally have
+   separate lifecycles for running and completed analyses. */
+[data-pangea-page] :is(.kl-nav nav,.b03-overview-nav,.task-tabs,nav[aria-label="PANGEA 分析页面"],.pangea-asset-tabs,.pangea-asset-detail-subtabs,.b03-task-filters,.pg-filters) {
+  & > button { isolation:isolate; position:relative; border-radius:8px }
+  & > button:is([aria-current=page],[aria-pressed=true],[aria-selected=true]) {
+    background:transparent !important; box-shadow:none !important;
+    color:var(--pangea-ink) !important; border-color:transparent !important;
+  }
+  & > button:is([aria-current=page],[aria-pressed=true],[aria-selected=true])::before {
+    content:""; position:absolute; z-index:-1; inset:0; transform-origin:0 0; background:white;
+    border-radius:inherit; box-shadow:0 1px 4px #15498221, inset 0 0 0 1px #e0eafa; pointer-events:none;
+  }
+}
+[data-pangea-page] :is(.pg-filters,.b03-task-filters) > button[aria-pressed=true] { color:#0861d1 !important }
+[data-pangea-page=analysis] .pangea-companion[data-workflow] {
+  & .pangea-task-header { margin-bottom:12px }
+  & .pangea-task-header .pangea-page-header { margin-bottom:5px; align-items:flex-start }
+  & .pangea-task-header h1 { font-size:clamp(21px,1.6vw,24px); letter-spacing:-.02em; line-height:1.45; text-wrap:pretty }
+  & .pangea-task-context { font-size:12px; margin-left:40px; color:#587296 }
+  & .pangea-task-header .pangea-page-actions { gap:7px }
+  & .pangea-task-header button:not(.pangea-back-button) { font-size:13px }
+  & .pangea-task-header .pangea-info-button { color:#476185; border-radius:8px }
+  & .pangea-task-header .pangea-info-button:hover { background:#e7effb; color:#1464cd }
+  & :is(.task-tabs,.b03-overview-nav,nav[aria-label="PANGEA 分析页面"]) {
+    background:#e7eef8 !important; padding:3px !important; border:none !important; gap:2px !important; display:flex; align-items:center;
+    width:fit-content; overflow-x:auto; scrollbar-width:thin; flex-wrap:nowrap; max-width:100%; border-radius:11px;
+  }
+  & :is(.task-tabs,.b03-overview-nav,nav[aria-label="PANGEA 分析页面"]) > button {
+    padding:6px 12px !important; min-height:33px; border:0 !important; border-radius:8px; font-size:13px !important;
+    line-height:1.45 !important; white-space:nowrap; flex:none; gap:5px; font-weight:540;
+  }
+  & :is(.task-tabs,.b03-overview-nav,nav[aria-label="PANGEA 分析页面"]) > button:not([aria-current=page]) { color:#495f7e !important }
+  & :is(.task-tabs,.b03-overview-nav,nav[aria-label="PANGEA 分析页面"]) > button:not([aria-current=page]):hover { background:#ffffffa8 !important; color:#1258b5 !important }
+  & .pangea-task-row td { border-color:var(--pangea-hairline) }
+  & .pangea-task-row:is(:hover,:focus-within) td { background:#f3f8ff }
+  & .b03-task-repository small.pangea-preview-title { font-size:12px; color:#506986; line-height:1.45 }
+  & .b03-task-stat[aria-pressed=true] { color:var(--pangea-link) }
+  & .b03-task-controls .b03-task-filters { background:#eef3fb }
+  & .b03-task-panel, & .b03-overview-card { border-color:var(--pangea-hairline); border-radius:var(--pangea-radius) }
+  & .b03-task-first-use-steps > div { position:relative; padding-left:43px }
+  & .b03-task-first-use-steps > div > span { position:absolute; left:0; top:1px; width:33px; height:33px; background:#e7f2ff; color:#135bb8; display:grid; place-items:center; border-radius:10px; font-weight:600 }
+  & .b03-task-first-use-steps > div:nth-child(2)>span { color:#087367; background:#e5f7f2 }
+  & .b03-task-first-use-steps > div:nth-child(3)>span { color:#955411; background:#fff3df }
+  & .b03-overview-summary strong { color:var(--pangea-ink); font-variant-numeric:tabular-nums }
+  & .b03-overview-summary > div { position:relative }
+  & .b03-overview-summary > div:nth-child(2) { border-color:var(--pangea-line) }
+  & .b03-overview-summary > div small { color:var(--pangea-muted) }
+}
+@container pangea-panel (max-width:710px) {
+  [data-pangea-page=analysis] .pangea-companion[data-workflow] {
+    & .pangea-task-header .pangea-page-header { display:grid; grid-template-columns:minmax(0,1fr); gap:7px }
+    & .pangea-task-header .pangea-page-actions { flex-wrap:wrap }
+    & .pangea-task-context { margin-left:0 }
+    & .b03-task-first-use-steps > div { padding-left:0 }
+    & .b03-task-first-use-steps > div > span { position:static; margin-bottom:7px }
+  }
+}
+[data-pangea-page] .pangea-ui.pangea-create-workspace {
+  & .studio-progress button + button::before {
+    height:2px; border-radius:2px;
+    background:linear-gradient(90deg,#70b8ff,#1575fb) left center/0 100% no-repeat,#d6e2f2;
+  }
+  & .studio-progress button:is([data-done=true],[aria-current=step])::before { background-size:100% 100% }
+  & .studio-progress b { font-size:14px; color:#47688b; background:#e2ebf8 }
+  & .studio-progress [aria-current=step] b { color:white; background:linear-gradient(145deg,#0c70f6,#075cdb); box-shadow:0 3px 8px #1974ed2b }
+  & .studio-progress [data-done=true] b { color:var(--pangea-link); background:white; border-color:#97c4fb }
+  & .create-frame { --pg-enter:15px }
+  &[data-direction=back] .create-frame { --pg-enter:-15px }
+  & .create-frame > .panel { border:1px solid var(--pangea-hairline) }
+  & .create-scenes .create-option { border-radius:13px; background:#fbfdff; border-color:#d7e4f5 }
+  & .create-scenes .create-option:enabled:hover { border-color:#81b8fb; background:#f6faff }
+  & .create-scenes .create-option.selected {
+    border-color:#1d7bf6; background:linear-gradient(110deg,#f3f9ff,#e0efff);
+    box-shadow:inset 0 0 0 1px #1d7bf6,0 3px 10px #3489ff0c;
+  }
+  & .studio-segment { background:#edf2f9 }
+  & .studio-segment label:has(:focus-visible) { outline:2px solid #1d7bf6; outline-offset:-2px }
+  & .studio-lead {
+    border:1px solid #d2e6ff; background:radial-gradient(160px 90% at 8% 2%,#fff9,transparent),
+      linear-gradient(113deg,#edf7ff,#dfedff 54%,#e1f5ff);
+    position:relative; isolation:isolate;
+  }
+  & .studio-lead::after {
+    content:""; position:absolute; inset:0 0 0 62%; pointer-events:none; z-index:-1; border-radius:inherit;
+    background:radial-gradient(circle,#2895e840 .9px,transparent 1.3px) right center / 13px 13px;
+    mask-image:linear-gradient(105deg,transparent, #fff);
+  }
+  & .studio-location { background:#f3f8ff; border:1px solid #e0ebfb }
+  & .studio-context { color:var(--pangea-muted) }
+  & .wizard-footer { border-color:var(--pangea-hairline) }
+}
+@keyframes pg-bar-rise { from { scale:1 .22 } }
+@keyframes pg-plot { from { stroke-dasharray:88; stroke-dashoffset:88 } to { stroke-dasharray:88; stroke-dashoffset:0 } }
+@keyframes pg-file-slide {
+  0%,100% { translate:0 2px; rotate:0deg }
+  25% { translate:4px -9px; rotate:5deg }
+  62% { translate:0 6px; rotate:-2deg }
+}
+@keyframes pg-stage-in { from { opacity:.38; translate:var(--pg-enter,12px) 0 } }
+@keyframes pg-stage-dot { from { scale:.77 } 65% { scale:1.08 } }
+@keyframes pg-book-open { 0% { transform:rotateY(34deg) } 100% { transform:rotateY(0deg) } }
+@media(prefers-reduced-motion:no-preference) {
+  :root:not([data-pangea-motion=quiet]) [data-pangea-page] {
+    & :is(.task-tabs,.b03-overview-nav,.pangea-asset-tabs,.pangea-asset-detail-subtabs,.b03-task-filters,.pg-filters) button {
+      transition:color .16s, background-color .16s, box-shadow .22s;
+    }
+    & .pangea-task-row :is(.b03-task-icon,td,.b03-task-title) { transition:background-color .16s, color .16s, translate .28s var(--pg-settle), rotate .32s var(--pg-spring) }
+    & .pangea-task-row:hover .b03-task-icon { rotate:-6deg; translate:0 -1px }
+    & .b03-task-title:hover { color:var(--pangea-link); translate:2px 0 }
+    & .b03-task-first-use-steps > div, & .b03-overview-card, & .b03-task-panel, & .b05-card { animation:pg-settle .32s var(--pg-settle) backwards }
+    & :is(.b03-task-first-use-steps>div,.b03-overview-card,.b05-card):nth-child(2) { animation-delay:.045s }
+    & .b03-task-first-use-steps>div:nth-child(3) { animation-delay:.09s }
+    & .pangea-create-workspace .create-frame > .panel { animation:pg-stage-in .32s var(--pg-settle) }
+    & .studio-progress button::before { transition:background-size .32s var(--pg-settle) }
+    & .studio-progress button[aria-current] b { animation:pg-stage-dot .36s var(--pg-settle) }
+    & .studio-progress button[data-done=true] svg path { animation:pg-draw-check .38s var(--pg-settle) }
+    & .studio-progress b { transition:color .15s,background-color .22s,box-shadow .24s }
+    & .studio-segment label, & .create-scenes .create-option { transition:border-color .17s,box-shadow .22s,background-color .18s,translate .24s var(--pg-settle) }
+    & .create-scenes .create-option:hover:enabled { translate:0 -2px }
+    & .create-scenes .create-option:active:enabled { translate:0 0 }
+    & .create-option svg { transition:scale .3s var(--pg-spring),rotate .31s var(--pg-spring) }
+    & .create-option[aria-pressed=true] > svg:first-child { scale:1.04 }
+    & .create-option:hover [data-pangea-icon=GitBranch] { rotate:-9deg }
+    & .create-option:hover [data-pangea-icon=ShieldAlert] path:first-child { animation:pg-draw-check .33s ease-out }
+    & .create-option:hover [data-pangea-icon=ChartNoAxesCombined] path { animation:pg-draw-check .4s ease-out }
+    & .wizard-footer .btn:hover svg:last-child { translate:2px 0 }
+    & .wizard-footer .btn.ghost:hover svg:first-child { translate:-2px 0 }
+    & .studio-art :is(.pg-sheet,.pg-paper,.pg-folder-lip,.pg-folder-code,.pg-folder-branch) {
+      transition:translate .42s var(--pg-settle),rotate .48s var(--pg-spring),scale .36s var(--pg-spring),opacity .18s;
+    }
+    & :is(.studio-lead:hover,.b03-task-first-use-content:hover,.create-import-shell:focus-within) .studio-art {
+      & .pg-sheet { translate:-3px -6px; rotate:-6deg }
+      &.folder .pg-paper { translate:3px -7px; rotate:4deg }
+      & .pg-folder-lip { scale:1.015 .93 }
+    }
+    & :is(.studio-lead:hover,.b03-task-first-use-content:hover,.studio-execution:focus-within) .studio-art.chart {
+      & .pg-bar { animation:pg-bar-rise .41s calc(48ms * var(--pg-index)) var(--pg-spring) backwards }
+      & .pg-chart-path { animation:pg-plot .46s .14s var(--pg-settle) backwards }
+    }
+    & .studio-repository[data-copying=true] .studio-art .pg-paper { animation:pg-file-slide 1.7s ease-in-out infinite }
+    & .studio-repository[data-copying=true] .studio-art .pg-folder-lip { scale:1.02 .92 }
+  }
+}

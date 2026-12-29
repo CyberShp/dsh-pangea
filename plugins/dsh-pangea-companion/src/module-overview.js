@@ -21,7 +21,7 @@ export function buildModuleOverview(run) {
       if (attach.unit_id == null && !candidates.length) candidates = explicit
     }
     row.parent_key = candidates.length === 1 ? candidates[0].key : null
-    row.relationship = !target ? '未声明挂接' : candidates.length !== 1 ? `挂接目标${candidates.length ? '不唯一' : '缺失'}：${target}` : `挂接到 ${candidates[0].flow.title || target}${attach.node_id ? ` / ${attach.node_id}` : ''}`
+    row.relationship = !target ? '未指定上级流程' : candidates.length !== 1 ? `挂接目标${candidates.length ? '不唯一' : '缺失'}：${target}` : `挂接到 ${candidates[0].flow.title || target}${attach.node_id ? ` / ${attach.node_id}` : ''}`
     if (row.parent_key && attach.node_id) {
       const parent = candidates[0].flow
       const ids = (parent.nodes ?? parent.mainline_steps ?? []).map(node => node.id ?? node.step_id)
@@ -37,5 +37,5 @@ export function buildModuleOverview(run) {
     }
     unitMap.get(row.flow.unit_id).flows.push(row)
   }
-  return { units, flows: rows, note: '仅汇总当前 Run 的冻结单元与已发布关系；未声明的跨单元关系和业务完整性保持未知。' }
+  return { units, flows: rows, note: '这里按本次运行的单元快照和已发布的流程关系汇总。未记录的跨单元关系仍待确认，无法据此判断业务是否完整。' }
 }

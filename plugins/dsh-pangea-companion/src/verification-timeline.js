@@ -266,7 +266,7 @@ const styles = `
   .vt-flow .vt-plot { max-height:134px; min-width:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#91b7f0 transparent }
   .vt-flow .vt-axis {
     display:flex; justify-content:space-between; align-items:center; margin:0 5px 1px var(--vt-label);
-    color:var(--vd-muted); font:10px/14px var(--vt-mono)
+    color:var(--vd-muted); font:11px/15px var(--vt-mono)
   }
   .vt-axis div:only-child { margin:auto }
   .vt-flow .vt-lane { display:grid; grid-template-columns:var(--vt-label) minmax(0,1fr); align-items:center; padding-right:5px }

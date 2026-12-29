@@ -24,7 +24,7 @@ export const touches = (line, id) => line.a.deviceId === id || line.b.deviceId =
 // of either port's state, and a switch does not imply a forwarding path.
 export const cableStates = {
   up: { state: 'up', color: '#128153', ink: '#ffffff', label: '双端 Up' },
-  unknown: { state: 'unknown', color: '#e1a600', ink: '#322600', label: '待确认', dash: '5 5' },
+  unknown: { state: 'unknown', color: '#e1a600', ink: '#784807', label: '待确认', dash: '5 5' },
   down: { state: 'down', color: '#cf3832', ink: '#ffffff', label: '存在 Down', dash: '14 5' },
 }
 

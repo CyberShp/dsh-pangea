@@ -4,13 +4,13 @@ import { switchPanelCss } from './switch-panel.js'
 export const topologyCss = `
   ${doradoPanelCss}
   ${switchPanelCss}
-  .lv-environments.vd-workspace { --vd-ink:var(--pangea-ink,#101725); --vd-line:var(--pangea-line,#dce2ed); --vd-blue:var(--pangea-blue,#0868ee); --vd-wash:var(--pangea-canvas,#f2f4f9) }
+  .lv-environments.vd-workspace { --vd-ink:var(--pangea-ink,#1d3555); --vd-line:var(--pangea-line,#dce2ed); --vd-blue:var(--pangea-blue,#0868ee); --vd-wash:var(--pangea-canvas,#f2f4f9) }
   .lv-environments.vd-workspace>.vd-bar { background:white; min-height:58px; gap:32px; padding:0 22px; border-bottom:1px solid var(--pangea-line,#dce2ed) }
-  .lv-environments.vd-workspace>.vd-bar h2 { display:flex; align-items:center; gap:10px; color:var(--pangea-ink,#101725); font-size:17px }
+  .lv-environments.vd-workspace>.vd-bar h2 { display:flex; align-items:center; gap:10px; color:var(--pangea-ink,#1d3555); font-size:17px }
   .lv-environments.vd-workspace>.vd-bar h2 svg { width:31px; height:31px; color:white; background:var(--pangea-blue,#0868ee); border-radius:9px; padding:6px }
   .lv-environments.vd-workspace .vd-bar .vd-tabs button { display:flex; align-items:center; gap:7px; font-size:14px }
-  .lv-environments .mt-shell { --edge:var(--pangea-line,#dce2ed); --sub:#5c7186; --teal:var(--pangea-blue,#0868ee); --pale:var(--pangea-blue-soft,#e9f2ff); --paper:var(--pangea-canvas,#f2f4f9);
-    flex:1; min-height:0; display:flex; flex-direction:column; color:var(--pangea-ink,#101725); font-variant-numeric:tabular-nums }
+  .lv-environments .mt-shell { --edge:var(--pangea-line,#dce2ed); --sub:#4e6682; --teal:var(--pangea-blue,#0868ee); --pale:var(--pangea-blue-soft,#e9f2ff); --paper:var(--pangea-canvas,#f2f4f9);
+    flex:1; min-height:0; display:flex; flex-direction:column; color:var(--pangea-ink,#1d3555); font-variant-numeric:tabular-nums }
   .mt-shell[hidden],.mt-shell > [hidden] { display:none!important }
   .mt-shell .mt-library,.mt-shell .mt-work { flex:1; min-height:0; display:flex }
   .mt-shell .mt-work { overflow:auto }
@@ -55,7 +55,7 @@ export const topologyCss = `
   .mt-work .mt-members .mt-member-del:hover:enabled { color:#a44030; background:#fdf0ef; border-color:#f0c9c3 }
   .mt-work .mt-symbol { --glyph:18px; display:inline-grid; place-items:center; height:31px; width:31px; flex:none; border-radius:8px; background:var(--pangea-blue-soft,#e9f2ff); color:var(--pangea-blue,#0868ee) }
   .mt-work [data-kind=array] .mt-symbol { color:#4768bf; background:#e4eafb }
-  .mt-work [data-kind=switch] .mt-symbol { color:#8351b5; background:#ede7fa }
+  .mt-work [data-kind=switch] .mt-symbol { color:#07746d; background:#dff7f2 }
   .mt-work .mt-meta { min-width:0 }
   .mt-work .mt-members b { display:block; font-size:13.5px; font-weight:600; line-height:1.45; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
   .mt-work .mt-members small { font-size:11.5px; margin-top:4px; display:block; overflow-wrap:anywhere }
@@ -73,7 +73,7 @@ export const topologyCss = `
   .mt-work .mt-title label:focus-within { flex:1 }
   .mt-work .mt-actions { display:flex; flex-wrap:wrap; gap:8px; margin-left:auto; align-items:center }
   .mt-work .mt-actions button { max-width:100%; overflow-wrap:anywhere }
-  .mt-work .mt-heading input:not([type=checkbox]) { min-width:0; max-width:100%; height:36px; padding:5px 6px; font-weight:650; font-size:17px; color:var(--pangea-ink,#101725); letter-spacing:-.25px; background:transparent; border-color:transparent; text-overflow:ellipsis }
+  .mt-work .mt-heading input:not([type=checkbox]) { min-width:0; max-width:100%; height:36px; padding:5px 6px; font-weight:650; font-size:17px; color:var(--pangea-ink,#1d3555); letter-spacing:-.25px; background:transparent; border-color:transparent; text-overflow:ellipsis }
   .mt-work .mt-heading input:not([type=checkbox]):is(:placeholder-shown,:hover,:focus) { background:#f6f9fc; border-color:var(--edge) }
   .mt-work .mt-heading input:focus { flex:1 }
   .mt-work .mt-heading small { color:#965a11; white-space:nowrap }
@@ -160,7 +160,7 @@ export const topologyCss = `
   .mt-work .mt-port .mt-led[data-link=down] { background:#c13745 }
   .mt-work .mt-node button.mt-port:has(.mt-down) { gap:1px; background:#fff2f1; color:#a32437; outline:1px solid #e4a2a6 }
   .mt-work .mt-port small.mt-down { line-height:11px; color:#ac273a; font-size:9px; font-weight:650; letter-spacing:-.3px }
-  .mt-work .mt-port .mt-socket { display:flex; flex:none; position:relative; align-items:center; justify-content:center; width:21px; height:15px; border-radius:2px; background:linear-gradient(#08090a,#222324); border:1px solid #ccd0d2; box-shadow:0 0 0 1px #434649,inset 0 2px #050509,0 2px 0 0 white }
+  .mt-work .mt-port .mt-socket { display:flex; flex:none; position:relative; align-items:center; justify-content:center; width:21px; height:15px; border-radius:2px; background:linear-gradient(#284663,#4b6983); border:1px solid #ccd0d2; box-shadow:0 0 0 1px #365270,inset 0 2px #284663,0 2px 0 0 white }
   .mt-work .mt-port[data-suggestion=true]:not([aria-pressed=true]) .mt-socket { outline:1.8px dashed #bb8000; outline-offset:2px }
   .mt-work .mt-socket:after { position:absolute; content:""; height:2px; width:13px; bottom:2px; background:repeating-linear-gradient(to right,#b8a387 0 1px,transparent 1px 2.8px) }
   .mt-work [data-used=true] .mt-socket:after { bottom:auto; width:15px; height:9px; background:var(--cord); border-radius:2px }
@@ -218,16 +218,16 @@ export const topologyCss = `
   .mt-work .mt-controllers { display:flex; gap:9px }
   .mt-work .mt-controller { display:flex; flex-direction:column-reverse; justify-content:flex-end; gap:5px; flex:1 1 255px; min-width:254px; padding:6px; border:1px solid #696b6d; border-radius:5px; background:#c0c1c2 }
   .mt-work .mt-top .mt-controller { flex-direction:column }
-  .mt-work .mt-controller strong { white-space:nowrap; color:#24282b; font-size:12px; line-height:15px; margin-right:auto; font-weight:600 }
+  .mt-work .mt-controller strong { white-space:nowrap; color:#365270; font-size:12px; line-height:15px; margin-right:auto; font-weight:600 }
   .mt-work .mt-cage { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(86px,100%),1fr)); gap:5px 12px }
   .mt-work .mt-controller[data-controller]:not([data-controller=""]) .mt-cage { grid-template-columns:repeat(3,minmax(0,1fr)) }
   .mt-work .mt-bay { min-width:0; background:linear-gradient(100deg,#e1e2e3,#f8f8f8 28%,#e5e6e7 94%,#d2d3d4); border:1px solid #707376; box-shadow:inset 0 1px white,0 1px #5557; padding:4px; border-radius:2px; color:#23282e }
   .mt-work .mt-bay header { display:flex; margin:0 1px 2px; align-items:baseline; justify-content:space-between; gap:4px; line-height:15px; font-size:12px; padding:0 2px }
   .mt-work .mt-bay header :is(b,span) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
   .mt-work .mt-bay header b { font-weight:600; flex-shrink:0; max-width:65% }
-  .mt-work .mt-bay header span { color:#414549 }
+  .mt-work .mt-bay header span { color:#365270 }
   .mt-work .mt-bay .mt-bay-state { display:block; min-width:0; font:11px/1.4 monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:center; color:#991f15 }
-  .mt-work .mt-bay[data-empty=true] { background:linear-gradient(95deg,#bcbec0,#e1e2e3 22%,#cccdce 90%,#b0b1b3); color:#3f4448 }
+  .mt-work .mt-bay[data-empty=true] { background:linear-gradient(95deg,#bcbec0,#e1e2e3 22%,#cccdce 90%,#b0b1b3); color:#365270 }
   .mt-work .mt-bay[data-empty=true] header b { color:#fff; background:#696d71; padding:0 5px; border-radius:2px }
   .mt-work .mt-blank { min-height:11px; margin:2px 4% 0; border-top:1px solid #8d9093; border-bottom:1px solid #f3f4f5; border-radius:2px; background:linear-gradient(#b9babc,#d3d4d5 5px,#c8c9cb) }
   .mt-work .mt-bay:has([data-state=selected]) { border-color:var(--pangea-link,#075fd4); box-shadow:0 0 0 1px var(--pangea-link,#075fd4) }
@@ -235,7 +235,7 @@ export const topologyCss = `
   .mt-work .mt-face .mt-port { container-type:inline-size; min-width:0; min-height:45px; padding:13px 0 0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; background:transparent; color:#21262b; border:none; border-radius:4px; font-size:12px }
   .mt-work .mt-top .mt-face .mt-port { padding:0 0 13px; flex-direction:column-reverse }
   .mt-work .mt-face .mt-socket { width:19px; height:14px }
-  .mt-work .mt-node .mt-port[data-used=true] { color:#141b20; font-weight:650; background:color-mix(in srgb,var(--cord) 12%,transparent) }
+  .mt-work .mt-node .mt-port[data-used=true] { color:#1d3555; font-weight:650; background:color-mix(in srgb,var(--cord) 12%,transparent) }
   .mt-work .mt-node .mt-port[data-state=dim] { color:#676a6e }
   .mt-work .mt-node .mt-port[data-state=valid] { box-shadow:inset 0 0 0 1px #5b7396; background:#f4f8ff }
   .mt-work .mt-port[data-state=valid] .mt-socket:after { width:8px; height:8px; bottom:auto; background:linear-gradient(white,white) center/2px 8px no-repeat,linear-gradient(white,white) center/8px 2px no-repeat }
@@ -248,9 +248,9 @@ export const topologyCss = `
   .mt-work .mt-dorado .mt-bay { display:flex; flex-direction:column; align-items:stretch; justify-content:center }
   .mt-work .mt-dorado .mt-blank { flex:1 }
   .mt-work .mt-dorado .dp-fixed:has(.mt-built-in) { min-width:108px }
-  .mt-work .mt-dorado .mt-built-in { width:100%; min-width:0; color:#25282a; background:#f1f1f1; border-radius:4px; padding:3px; text-align:center }
+  .mt-work .mt-dorado .mt-built-in { width:100%; min-width:0; color:#1d3555; background:#f1f1f1; border-radius:4px; padding:3px; text-align:center }
   .mt-work .mt-dorado :is(.mt-built-in,.mt-extra) strong { font-size:11px; font-weight:600 }
-  .mt-work .mt-dorado .mt-extra { margin-top:4px; padding:6px; background:#dedfe0; color:#25282a; border-radius:6px }
+  .mt-work .mt-dorado .mt-extra { margin-top:4px; padding:6px; background:#dedfe0; color:#1d3555; border-radius:6px }
   .mt-work .mt-dorado .mt-extra .mt-face { grid-template-columns:repeat(auto-fit,minmax(100px,1fr)) }
   .mt-work .mt-dorado[data-layout=matrix] .mt-bay { justify-content:flex-start; padding:3px 2px }
   .mt-work .mt-dorado[data-layout=matrix] .mt-bay header { flex-direction:column; align-items:center; gap:0 }
@@ -277,7 +277,7 @@ export const topologyCss = `
     .lv-environments.vd-workspace>.vd-bar button svg { display:none }
     .mt-work .mt-pool .mt-symbol { display:none }
     .mt-work .mt-pool > button { font-size:0; gap:0 }
-    .mt-work .mt-members { mask-image:linear-gradient(to right, black calc(100% - 16px), transparent) }
+    .mt-work .mt-members { mask-image:linear-gradient(to right, white calc(100% - 16px), transparent) }
     .mt-work .mt-members .mt-member { gap:7px; padding:5px 8px }
   }
   @container mt-editor (min-width:906px) {

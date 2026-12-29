@@ -133,14 +133,14 @@ export const doradoEditorCss = doradoPanelCss + `
     box-shadow:inset 0 1px white,0 1px #5557; color:#464b51; cursor:pointer; line-height:1.3;
     padding:6px 4px; overflow:hidden; font-family:inherit; font-size:12px; }
   .mt-devices .md-bay:not([data-filled=true]) .md-bay-name { border-radius:2px; padding:1px 6px; color:white; background:#727577; }
-  .mt-devices .md-bay[data-filled=true] { color:#22262a; background:linear-gradient(#fdfdfd,#e6e7e8 85%,#ccc); }
+  .mt-devices .md-bay[data-filled=true] { color:#365270; background:linear-gradient(#fdfdfd,#e6e7e8 85%,#ccc); }
   .mt-devices .md-bay:enabled:hover,.mt-devices .md-bay:focus-visible { border-color:var(--pangea-link,#075fd4); }
   .mt-devices .md-bay[aria-pressed=true] { border-color:var(--pangea-blue,#0868ee); box-shadow:inset 0 0 0 1px var(--pangea-blue,#0868ee); background:var(--pangea-blue-soft,#e9f2ff); color:#163c39; }
   .mt-devices .md-bay-name { display:flex; justify-content:center; gap:6px; max-width:100%; overflow:hidden; white-space:nowrap; }
   .mt-devices .md-bay-name span { text-overflow:ellipsis; overflow:hidden; }
   .mt-devices .md-bay-state { max-width:100%; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; font-size:11px; }
   .mt-devices .md-sockets { display:flex; flex-wrap:wrap; justify-content:center; gap:7px; max-width:100%; }
-  .mt-devices .md-sockets i { position:relative; display:block; width:20px; height:13px; border:1px solid #aab7c5; border-radius:2px; background:linear-gradient(#09131d 55%,#1b2936); box-shadow:inset 0 1px 2px #000b; }
+  .mt-devices .md-sockets i { position:relative; display:block; width:20px; height:13px; border:1px solid #aab7c5; border-radius:2px; background:linear-gradient(#284663 55%,#1b2936); box-shadow:inset 0 1px 2px #284764ac; }
   .mt-devices .md-sockets .md-jack { display:grid; justify-items:center; gap:2px; font:11px/1.15 monospace; }
   .mt-devices .md-sockets i[data-unread=true] { border-style:dashed; opacity:.5; }
   .mt-devices .md-sockets i:before { content:""; position:absolute; bottom:1px; left:2px; width:13px; height:3px; background:repeating-linear-gradient(90deg,#e1b666 0 1px,transparent 1px 2px); }

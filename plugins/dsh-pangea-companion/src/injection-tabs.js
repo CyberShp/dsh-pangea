@@ -291,8 +291,7 @@ function Pipeline(props) {
 
 export function EmptyPipelineSettings({ React, onOpenBindings }) {
   const h = React.createElement
-  return onOpenBindings && h('div', { className: 'iw-desk' }, h('style', null, injectionStyle),
-    h('div', { className: 'iw-panel' }, button(h, '前往流程绑定', onOpenBindings)))
+  return onOpenBindings && button(h, '前往流程绑定', onOpenBindings)
 }
 
 export function InjectionTabs(props) {

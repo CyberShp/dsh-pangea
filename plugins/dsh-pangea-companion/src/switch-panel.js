@@ -63,8 +63,8 @@ export const switchPanelCss = `
   .swp-trim i { flex:1; height:10px; background:radial-gradient(circle,#394f60 1.3px,transparent 1.6px) center / 5px 5px; opacity:.8 }
   .swp-bank { flex:var(--swp-cols) 1 calc(var(--swp-cols) * (var(--swp-width,22px) + var(--swp-gap,2px) + var(--swp-extra)) + 6px); min-width:0; padding:0 3px 4px; background:#dbe5eb; border:1px solid #708492; border-radius:3px; box-shadow:inset 0 0 3px #52687980 }
   .swp-panel[data-profile="generic"] .swp-bank { min-width:86px }
-  .swp-label { margin:0 -3px 3px; padding:1px 3px; background:#425d70; color:white; font-size:10px; text-align:center; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+  .swp-label { margin:0 -3px 3px; padding:1px 3px; background:#d6eaff; color:#204e7f; font-size:11px; text-align:center; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
   .swp-bank[data-rate="100GE"] { border-color:#307790; background:#cae3eb }
-  .swp-bank[data-rate="100GE"] .swp-label { background:#1f627c }
+  .swp-bank[data-rate="100GE"] .swp-label { background:#cfefe8; color:#116259 }
   .swp-ports { display:grid; grid-template-rows:repeat(var(--swp-rows),auto); grid-template-columns:repeat(var(--swp-cols),minmax(0,1fr)); grid-auto-flow:column; gap:var(--swp-gap,2px) }
 `

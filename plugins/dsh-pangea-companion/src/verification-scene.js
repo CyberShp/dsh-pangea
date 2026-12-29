@@ -187,9 +187,9 @@ export const sceneStyle = `
   .ed-shell .ed-main .vr-replay .ed-output { min-height:166px; margin-top:10px }
   .ed-shell .ed-main .vr-replay .vr-transport { margin-top:10px }
   .ed-shell .ed-main .vr-replay .vr-tools { margin:12px 0 0 }
-  .ed-shell .ed-main:has(.vr-workspace) .ed-inner { padding-block:18px 26px }
-  .ed-shell .ed-main:has(.vr-workspace) .ed-heading { margin-bottom:10px }
-  .ed-shell .ed-main:has(.vr-workspace) .ed-tasks { --ed-h:76px }
+  .ed-shell .ed-main:has(.vr-workspace) .ed-inner { padding-block:clamp(8px,2vh - 6px,18px) clamp(10px,3vh - 12px,24px) }
+  .ed-shell .ed-main:has(.vr-workspace) .ed-heading { margin-bottom:clamp(6px,2vh - 9px,12px) }
+  .ed-shell .ed-main:has(.vr-workspace) .ed-tasks { --ed-h:clamp(66px,8vh + 8px,82px) }
   .ed-shell .ed-main:has(.vr-workspace) .vr-bar { margin-top:7px }
   .ed-shell .ed-main .vs-line { grid-template-columns:auto minmax(12px,1fr) auto minmax(12px,1fr) auto }
   .ed-shell .ed-main .vs-line .vs-end { max-width:16cqw }
@@ -197,7 +197,7 @@ export const sceneStyle = `
   .ed-shell .ed-main .vs-line .vs-end:last-child { min-width:75px }
   .ed-shell .ed-main .vs-line b { min-width:min(115px,23cqw) }
   .ed-shell .ed-main .vr-content .vt-flow .vt-plot { max-height:184px }
-  .ed-shell .ed-main .vr-content .vs-live .vt-flow .vt-track { height:21px }
+  .ed-shell .ed-main .vr-content .vs-live .vt-flow .vt-track { height:24px }
   .ed-shell .ed-main .vr-content .vs-live .vt-flow .vt-bar { max-height:16px; line-height:16px }
   .ed-shell .ed-main .vs-verdicts { padding-block:0 }
   .ed-shell .ed-main button.vs-more { color:var(--ed-accent); font-size:12px; grid-column:1 / -1; padding-block:3px }

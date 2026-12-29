@@ -4,9 +4,9 @@ import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 let source = await readFile(path.join(root, 'src', 'client.js'), 'utf8')
-const productUi = (await Promise.all(['product-ui.css','native-spaces.css','studio.css','analysis-wizard.css','scope-browser.css'].map(file =>
+const productUi = (await Promise.all(['product-ui.css','native-spaces.css','studio.css','analysis-wizard.css','scope-browser.css','motion.css','workbench.css','workspace.css','tools.css'].map(file =>
   readFile(path.join(root,'src',file),'utf8')))).join('\n')
-for (const [placeholder,file] of [['PRODUCT_NAVIGATION','product-navigation.js'],['NATIVE_SPACES','native-spaces.js']]) {
+for (const [placeholder,file] of [['PRODUCT_MOTION','motion.js'],['PRODUCT_NAVIGATION','product-navigation.js'],['NATIVE_SPACES','native-spaces.js']]) {
   const component = await readFile(path.join(root,'src',file),'utf8')
   source = source.replace('/* '+placeholder+' */', () => component.replace(/^export /gm,''))
 }

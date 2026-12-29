@@ -296,13 +296,13 @@ export const topologyPortsCss = `
 .mt-work .tp-panel .ts-ports button b { font:600 13px/1.2 Consolas,monospace }
 .mt-work .tp-panel .ts-ports button small { color:var(--tone,var(--sub)); font-size:11.5px; line-height:1.3 }
 .tp-panel .tp-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
-.tp-panel .tp-jack { display:block; width:25px; height:16px; border-radius:3px; background:#25384b; box-shadow:inset 0 0 0 1.5px #0a1a2a; position:relative }
+.tp-panel .tp-jack { display:block; width:25px; height:16px; border-radius:3px; background:#25384b; box-shadow:inset 0 0 0 1.5px #284663; position:relative }
 .tp-panel .tp-jack:before,.tp-panel .tp-jack:after { content:''; position:absolute }
 .tp-panel .tp-jack:before { left:3px; right:3px; bottom:2px; height:3px; background:repeating-linear-gradient(90deg,#cfb474 0 1px,transparent 1px 2px) }
 .tp-panel .tp-jack:after { top:2px; right:2px; width:5px; height:4px; border-radius:1px; background:#8b98aa }
 .tp-panel .tp-jack[data-link=up]:after { background:#56f5a7; box-shadow:0 0 3px #53db9e }
 .tp-panel .tp-jack[data-link=down]:after { background:#fa6166 }
-.tp-panel .tp-led { display:inline-flex; align-items:center; gap:4px; color:#627690; font-size:12px; font-weight:550 }
+.tp-panel .tp-led { display:inline-flex; align-items:center; gap:4px; color:#4f6785; font-size:12px; font-weight:550 }
 .tp-panel .tp-led:before { content:''; background:currentColor; width:6px; height:6px; border-radius:50%; flex:none }
 .tp-panel .tp-led[data-link=up] { color:#087e61 }
 .tp-panel .tp-led[data-link=down] { color:#b42f45 }

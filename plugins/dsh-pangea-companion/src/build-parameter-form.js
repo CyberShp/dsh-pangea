@@ -26,7 +26,8 @@ const format = value => typeof value === 'boolean' ? (value ? '是' : '否') : S
 
 export function ParameterFields({ React, fields, draft, errors, update, reset, disabled, title, note }) {
   const h = React.createElement
-  const uid = React.useId()
+  // A datalist may be resolved with a CSS ID selector. Keep the per-form ID safe across React versions.
+  const uid = 'ci-' + React.useId().replace(/[^a-zA-Z0-9_-]/g, '_') + '-'
   const control = field => {
     const { key, type, label, required, placeholder, options, description, min, max } = field
     const id = uid + key

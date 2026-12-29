@@ -3,8 +3,8 @@
 // input always yields the same geometry; no node or edge is invented.
 
 export const FLOW_KIND_COLORS = {
-  entry: '#3157d5', main: '#5b6b83', branch: '#b47700', error: '#c53d4d',
-  propagation: '#8c4fb3', recovery: '#18875d', exit: '#4a667a',
+  entry: '#0863d6', main: '#2472a7', branch: '#ae6406', error: '#cc4352',
+  propagation: '#147c90', recovery: '#008564', exit: '#4a658a',
 }
 export const FLOW_KIND_LABELS = {
   entry: '入口', main: '主线', branch: '分支', error: '异常', propagation: '传播', recovery: '恢复', exit: '出口',

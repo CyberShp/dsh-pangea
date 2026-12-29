@@ -28,6 +28,9 @@ export function createTopologyStudio(React) {
   return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire,
     onDeleteWire, onConnect, onEditDevice, onDeleteDevice, renderLocate, changes = [] }) {
     const [start, setStart] = React.useState(null)
+    // Previewing a cable always leaves selection, wiring and the viewport alone.
+    const [trace, setTrace] = React.useState(null)
+    const onTrace = index => setTrace(links[index] ? {index,wire:links[index]} : null)
     const [mode, setMode] = React.useState('auto')
     const [scope, setScope] = React.useState({})
     const [lens, setLens] = React.useState(null)
@@ -75,6 +78,7 @@ export function createTopologyStudio(React) {
     const results = filter ? matches.filter(s => s.state === filter) : matches
     const shown = local && view === 'map' ? results.filter(s => local.included.has(s.index)) : results
     const visible = new Set(shown.map(s => s.index))
+    const traced = trace && !source && !busy && visible.has(trace.index) && links[trace.index]===trace.wire ? trace.index : -1
     const active = visible.has(focus) ? statuses[focus] : null
     const first = states.slice(0, -1).map(key => shown.find(s => s.state === key)).find(Boolean)
     const btn = (label, onClick, attrs = {}) => h('button', { type: 'button', onClick, disabled: busy, ...attrs }, label)
@@ -131,11 +135,13 @@ export function createTopologyStudio(React) {
       return wire ? { missing: true, ids: [wire.a.deviceId, wire.b.deviceId] } : null
     }
     function enter(next) {
+      setTrace(null)
       setStart(null); setReplacement(null); setFocus(-1); setLens(next)
       setView('map')
     }
     function select(i) {
       if (busy) return
+      setTrace(null)
       setStart(null)
       if (!results.some(s => s.index === i)) { setFilter(''); setQuery('') }
       if (grouped && (lens?.missing || !local?.included.has(i))) setLens(lensFor(i))
@@ -146,6 +152,7 @@ export function createTopologyStudio(React) {
     function inspect(device, controller, portId, editing = false) {
       if (!device || busy) return
       setStart(null)
+      setTrace(null)
       setInspector({ id: device.id, controller, portId, editing })
       setView('ports')
       setReplacement(null)
@@ -167,6 +174,7 @@ export function createTopologyStudio(React) {
           to.device.id !== item.left.device.id) setReplacement(to.end)
     }
     function changeView(key) {
+      setTrace(null)
       setStart(null)
       if (key === 'ports') {
         const x = active?.actual || (active?.right.missing ? active.left : active?.right)
@@ -297,7 +305,9 @@ export function createTopologyStudio(React) {
         shown.map(item => btn(h(React.Fragment, null,
           h('span', { className: 'ts-line' }, h('b', null, '#' + item.number), state(item)),
           h('small', null, item.left.label), h('small', null, '→ ' + item.right.label)),
-        () => select(item.index), { key: item.index, className: 'ts-entry' }))))
+        () => select(item.index), { key:item.index, className:'ts-entry', 'data-trace':traced===item.index,
+          onMouseEnter:()=>onTrace(item.index), onMouseLeave:()=>onTrace(-1),
+          onFocus:()=>onTrace(item.index), onBlur:()=>onTrace(-1) }))))
     }
     const overview = grouped && view === 'map' && overviewModel(devices, bundles, scope,
       filter || query ? new Set(results.map(s => s.index)) : null)
@@ -327,7 +337,7 @@ export function createTopologyStudio(React) {
           onGroup: g => enter(groupLens(g)), onMissing: select, onDevice: inspect,
           onPair: pair => { setFilter(''); setQuery(''); enter({ ids: pair.map(d => d.id) }) },
         }) : h('div', { className: 'ts-layout' },
-          h(MapView, { devices: local?.devices || devices, included: local?.included, links, statuses, source, onConnect: onConnect && !lens?.missing && connect, focus: active?.index ?? -1, filter, visible: filter || query ? visible : null,
+          h(MapView, { traced, onTrace, devices: local?.devices || devices, included: local?.included, links, statuses, source, onConnect: onConnect && !lens?.missing && connect, focus: active?.index ?? -1, filter, visible: filter || query ? visible : null,
             onSelect: select, onEditDevice, onDevice: inspect, busy }),
           h('aside', { className: 'ts-dock', 'aria-label': '当前选择' }, source ? wiring() : active ? line(active) : summary())))
   }

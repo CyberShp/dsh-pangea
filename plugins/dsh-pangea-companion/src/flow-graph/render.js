@@ -5,8 +5,8 @@
 import { FLOW_KIND_COLORS, FLOW_KIND_LABELS, layoutFlow, pathMembers } from './layout.js'
 
 const FONT = "'Microsoft YaHei UI','PingFang SC','Noto Sans CJK SC',sans-serif"
-const NEUTRAL = '#7c8798'
-const HIGHLIGHT = '#3157d5'
+const NEUTRAL = '#7c95b6'
+const HIGHLIGHT = '#0867e8'
 
 const el = (tag, attrs = {}, ...children) => ({ tag, attrs, children: children.flat().filter(c => c != null && c !== false) })
 
@@ -19,7 +19,7 @@ function arrowDefs(prefix) {
 function textLines(lines, x, y) {
   const lineHeight = 17
   const top = y - ((lines.length - 1) * lineHeight) / 2
-  return el('text', { x, 'text-anchor': 'middle', 'font-size': 13, fill: '#1f2937' },
+  return el('text', { x, 'text-anchor': 'middle', 'font-size': 13, fill: '#193859' },
     lines.map((line, index) => el('tspan', { x, y: top + index * lineHeight + 4 }, line)))
 }
 
@@ -81,7 +81,7 @@ export function renderFlowTree(layout, options = {}) {
     const on = nodeOn(node.id)
     const color = on ? HIGHLIGHT : FLOW_KIND_COLORS[node.kind] ?? NEUTRAL
     const selected = options.selected === node.id
-    return el('g', { 'data-node-id': node.id, 'data-highlighted': on ? 'true' : 'false', 'data-selected': selected ? 'true' : 'false',
+    return el('g', { 'data-node-id': node.id, 'data-node-kind': node.kind, 'data-highlighted': on ? 'true' : 'false', 'data-selected': selected ? 'true' : 'false',
       cursor: 'pointer', opacity: hasHighlight && !on ? 0.25 : 1 },
       el('title', {}, `${node.label}${node.kind ? `（${FLOW_KIND_LABELS[node.kind] ?? node.kind}）` : ''}${node.description ? `\n${node.description}` : ''}`),
       el('rect', { x: node.x, y: node.y, width: node.w, height: node.h, rx: 10, 'data-node-shape': 'true', fill: on ? '#eff6ff' : '#ffffff', stroke: color,
@@ -254,7 +254,7 @@ export function toInteractiveFlowSvg(graph, options = {}) {
   }
   const button = (action, title, x) => el('g', { 'data-control': action, role: 'button', tabindex: 0, cursor: 'pointer', 'aria-label': title },
     el('rect', { x, y: 10, width: 86, height: 30, rx: 5, fill: '#ffffff', stroke: '#94a3b8' }),
-    el('text', { x: x + 43, y: 30, 'text-anchor': 'middle', 'font-size': 13, fill: '#1f2937' }, title))
+    el('text', { x: x + 43, y: 30, 'text-anchor': 'middle', 'font-size': 13, fill: '#193859' }, title))
   const caption = (name, ys, label, color) => el('g', { [`data-flow-${name}`]: 'true', 'aria-live': name === 'status' ? 'polite' : null },
     el('title', {}, label), ys.map((y, index) => el('text', { x: 16, y, 'font-size': 13, fill: color, 'data-caption-line': index }, index === 0 ? label : '')))
   const tree = el('svg', { ...drawing.attrs, width, height: layout.height + header,

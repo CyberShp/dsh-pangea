@@ -107,6 +107,52 @@ function homeTaskFixture(root, runId, overrides = {}) {
     active_conversation_id: 'conversation', ...overrides }
 }
 
+test('home exposes only the risk visibility flag of a matching frozen scene', async () => {
+  const root = await workspace()
+  try {
+    const base = { format_version:'analysis-scene-v1', profile:'behavior-test-v2', id:'module-analysis',
+      presentation:{ risks:true, coverage:'other' }, scope:'not-for-this-view' }
+    const scenarios = {
+      visible:base, hidden:{ ...base, presentation:{ risks:false } },
+      mismatch:{ ...base, id:'risk-analysis' }, profile:{ ...base, profile:'not-current' },
+      legacy:{ ...base, format_version:'v0' }, wrongType:{ ...base, presentation:{ risks:'true' } },
+      unreadable:null,
+    }
+    for (const [runId,scene] of Object.entries(scenarios)) {
+      await homeRunFixture(root,runId,{ run_id:runId, workflow_version:'source-first-v1' },{
+        'inputs/task-contract.json': JSON.stringify({ run_id:runId, analysis_profile:'behavior-test-v2',
+          analysis_settings:{ scenario:'module-analysis', objective:'interface-contract' } }),
+        'inputs/analysis-scene.json': scene ? JSON.stringify(scene) : '{',
+      })
+    }
+    const snapshot = await homeSnapshot({ cwd:root, tasks:Object.keys(scenarios).map(id => homeTaskFixture(root,id)) })
+    assert.equal(snapshot.runs.items.length,Object.keys(scenarios).length)
+    for (const { run_id,analysis_scene } of snapshot.runs.items) {
+      assert.deepEqual(analysis_scene, { objective:'interface-contract', ...(['visible','hidden'].includes(run_id)
+        ? { presentation:{ risks:run_id === 'visible' } } : {}) })
+    }
+    assert.doesNotMatch(JSON.stringify(snapshot.runs), /not-for-this-view/)
+  } finally { await rm(root,{recursive:true,force:true}) }
+})
+
+test('home returns unit counts only when analysis actions exist and never projects their content', async () => {
+  const root = await workspace()
+  try {
+    const ids = ['planning-only','analyzing']
+    const planning = { stage:'unit_planning', status:'accepted' }
+    await homeRunFixture(root,ids[0],{run_id:ids[0],workflow_version:'source-first-v1',actions:{planning}})
+    await homeRunFixture(root,ids[1],{run_id:ids[1],workflow_version:'source-first-v1',actions:{
+      planning, a:{stage:'unit_analysis', status:'accepted', error:'not-for-this-view'},
+      b:{stage:'unit_analysis', status:'running'}, c:{stage:'independent_review', status:'accepted'},
+    }})
+    const snapshot = await homeSnapshot({cwd:root,tasks:ids.map(id=>homeTaskFixture(root,id))})
+    const rows = snapshot.runs.items
+    assert.equal(rows.find(row=>row.run_id===ids[0]).unit_progress,undefined)
+    assert.deepEqual(rows.find(row=>row.run_id===ids[1]).unit_progress,{accepted:1,total:2})
+    assert.doesNotMatch(JSON.stringify(rows),/not-for-this-view/)
+  } finally { await rm(root,{recursive:true,force:true}) }
+})
+
 test('home reads lifecycle and naming metadata without Python, assets or result projections', async () => {
   const root = await workspace()
   try {

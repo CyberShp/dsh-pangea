@@ -172,7 +172,7 @@ window.__ModuleLoader__.load({
 
     const styles = {
       root: {
-        height: '100%', overflow: 'auto', color: 'var(--pangea-ink, #1d1d20)', background: 'var(--pangea-canvas, #f3f4f7)',
+        height: '100%', overflow: 'auto', color: 'var(--pangea-ink, #1d3555)', background: 'var(--pangea-canvas, #f3f4f7)',
         fontFamily: 'var(--pangea-font, "Segoe UI", "Microsoft YaHei UI", sans-serif)', scrollbarWidth: 'thin',
         fontSize: 14,
       },
@@ -218,7 +218,7 @@ window.__ModuleLoader__.load({
       return String(value ?? '')
     }
     function sourceReferences(value) {
-      return value ? h('div', { className: 'pangea-asset-detail-source-note' }, h('strong', null, '原文出处'), renderValue(value, { literal: true })) : null
+      return value ? h('div', { className: 'pangea-asset-detail-source-note' }, h('strong', null, '原文出处'), renderValue(value, { literal: true, source:true })) : null
     }
     function renderStructuredResult(result) {
       const items = structuredItems(result)
@@ -275,6 +275,10 @@ window.__ModuleLoader__.load({
       const [kind, setKind] = React.useState('')
       const [query, setQuery] = React.useState('')
       const [queryDraft, setQueryDraft] = React.useState('')
+      // Keep the current catalog visible while it refreshes in place. A tab
+      // switch must not use another collection's count or empty result.
+      const listKey = assetCacheKey(cwd, page, pageSize, type, status, kind, query)
+      const [received, setReceived] = React.useState({ key:listKey, cwd, section:'library' })
       const [activeAsset, setActiveAsset] = React.useState(null)
       const navigation = React.useRef({ cwd, version: 0, assetId: '' })
       const loadSequence = React.useRef(0)
@@ -290,6 +294,7 @@ window.__ModuleLoader__.load({
       }
       React.useEffect(() => {
         const cached = assetCache?.get(assetCacheKey(cwd, 1, 20, '', '', '', '')) ?? null
+        setReceived({ key:assetCacheKey(cwd, 1, 20, '', '', '', ''), cwd, section:'library' })
         setState(cached); setActiveAsset(null); setDetails({}); setSelectedAssets({}); setImportBatch([]); setImportOpen(false); setImportFile(null); setImportPath(''); setImportTitle(''); setMergeImportFiles(true); setError(''); setNotice('')
       }, [cwd])
       const [detailTab, setDetailTab] = React.useState('content')
@@ -455,7 +460,7 @@ window.__ModuleLoader__.load({
           }
           if (!isCurrent()) return
           assetCache?.set(assetCacheKey(cwd, page, pageSize, type, status, kind, query), value)
-          setError(''); setState(value)
+          setError(''); setReceived({ key:listKey, cwd, section }); setState(value)
           if (view.assetId && detailPending.current !== view.assetId) {
             const fresh = await requestAssetDetail({ cwd, assetId: view.assetId, signal })
             if (isCurrent()) {
@@ -466,7 +471,7 @@ window.__ModuleLoader__.load({
         } catch (value) {
           if (isCurrent() && value?.name !== 'AbortError') setError(value instanceof Error ? value.message : String(value))
         } finally { if (sequence === loadSequence.current && !signal?.aborted) setLoading(false) }
-      }, [cwd, page, pageSize, type, status, kind, query, activeAsset?.asset_id])
+      }, [cwd, page, pageSize, type, status, kind, query, activeAsset?.asset_id, section])
 
       React.useEffect(() => {
         if (visible === false || !cwd) return undefined
@@ -547,7 +552,10 @@ window.__ModuleLoader__.load({
             setActiveAsset(current => current ? merge(current) : current)
             await load()
             if (!currentView(view)) return false
-          } else setState(value)
+          } else {
+            setReceived({ key:listKey, cwd, section })
+            setState(value)
+          }
           if (value.imported_asset_id) {
             const detail = await requestAssetDetail({ cwd, assetId: value.imported_asset_id })
             if (!currentView(view)) return false
@@ -975,8 +983,9 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const pagination = state?.pagination ?? { page, page_size: pageSize, total: 0, total_pages: 1 }
-      const assets = state?.assets ?? []
+      const pendingList = cwd !== received.cwd || (listKey !== received.key && (section !== 'library' || received.section !== 'library'))
+      const pagination = (!pendingList && state?.pagination) || { page, page_size: pageSize, total: 0, total_pages: 1 }
+      const assets = pendingList ? [] : state?.assets ?? []
       const summary = state?.summary ?? {}
       const methodologies = state?.methodologies?.items ?? []
       const testCapabilitiesState = state?.test_capabilities ?? { available: true, items: [], counts: { total: 0, formal: 0, verified: 0, attested: 0, draft: 0 } }
@@ -988,20 +997,22 @@ window.__ModuleLoader__.load({
       const showLibrary = section === 'library' && !importOpen
       const displayAssets = activeAsset ? [activeAsset] : assets
       const hasAppliedFilters = Boolean(type || kind || query || (section === 'library' && status))
-      const searchEmptyState = showLibrary && !activeAsset && !loading && !error && hasAppliedFilters && pagination.total === 0
+      const searchEmptyState = showLibrary && !activeAsset && state && !pendingList && !loading && !error && hasAppliedFilters && pagination.total === 0
       const searchFilterLabel = [
         type ? TYPES.find(([value]) => value === type)?.[1] : '',
         status ? STATUS_FILTERS.find(([value]) => value === status)?.[1] : '',
       ].filter(Boolean).join(' / ')
       const hasFilters = hasAppliedFilters || Boolean(queryDraft)
-      const waitingForAssets = !state && !error
+      const waitingForAssets = (!state || (showLibrary && pendingList)) && !error
       const emptyCatalogError = Boolean(error && showLibrary && !activeAsset && !displayAssets.length)
       function clearFilters() {
         setPage(1); setType(''); setKind(''); setQuery(''); setQueryDraft('')
         setStatus(section === 'review' ? 'awaiting_review' : section === 'archived' ? 'archived' : '')
       }
       function navigate(value) {
-        setSection(value); selectAsset(null); setImportOpen(false); setCapFormOpen(false); setSheetImportOpen(false); setGitPackOpen(false); setEditingAssetId('')
+        setSection(value)
+        selectAsset(null)
+        setImportOpen(false); setCapFormOpen(false); setSheetImportOpen(false); setGitPackOpen(false); setEditingAssetId('')
         setPage(1); setQuery(''); setQueryDraft(''); setType(''); setKind('')
         setStatus(value === 'review' ? 'awaiting_review' : value === 'archived' ? 'archived' : '')
         setError(''); setNotice('')
@@ -1143,7 +1154,8 @@ window.__ModuleLoader__.load({
           (job.history ?? []).map((past, index) => h('details', { key: index, open: past.status !== 'completed' || Boolean(past.error || past.warning), style: { marginTop: 20 } }, h('summary', { style: styles.itemTitle }, `${assetTime(past.started_at)} · ${jobLabel[past.status] ?? past.status}`), detailLog(past, { collapsible: false }))))
           : !importOpen ? h('p', { style: { ...styles.meta, marginTop: 20 } }, '处理结果保存在左侧详情中。') : null) : null
       function detailPairs(rows) {
-        return h('dl', { className: 'pangea-asset-detail-kv' }, rows.map(([label, value, literal = false]) => h(React.Fragment, { key: label }, h('dt', null, label), h('dd', null, renderValue(value ?? '未提供', { literal })))))
+        return h('dl', { className: 'pangea-asset-detail-kv' }, rows.map(([label, value, literal = false]) => h(React.Fragment, { key: label }, h('dt', null, label), h('dd', null, !literal && Array.isArray(value) && !value.length
+          ? h('span',{className:'pg-asset-unspecified',title:'原始值 []'},'未列出') : renderValue(value ?? '未提供', { literal })))))
       }
       function detailLog(record, { showProgress = true, collapsible = true } = {}) {
         const events = record?.events ?? []
@@ -1305,7 +1317,12 @@ window.__ModuleLoader__.load({
         const empty = (title, copy, label, action) => h('div', { className: 'pangea-b08-empty' }, h('span', { className: 'pangea-asset-empty-icon', 'aria-hidden': true }, emptyIcon()), h('h2', null, title), h('p', null, copy), h('button', { type: 'button', className: 'pangea-b08-primary', onClick: action }, label))
         const asset = activeAsset
         const detail = asset ? details[asset.asset_id] : null
+        const waiting = !asset && (pendingList || !state)
+        const waitForList = () => error ? null : h('div', { className:'pg-asset-wait', role:'status', 'aria-busy':true },
+            h('span',null,section==='review' ? '正在读取待审核资料…' : '正在读取归档资料…'),
+            [0,1,2].map(i=>h('i',{key:i,'aria-hidden':true})))
         if (section === 'review') {
+          if (waiting) return waitForList()
           const reviewAssets = assets.filter(item => item.asset_type === 'historical_defect' && item.status === 'awaiting_review')
           if (!asset) return reviewAssets.length ? h(React.Fragment, null,
             intro('核对历史缺陷，再用于分析', '保留原文与提取依据，让通过审核的内容成为可用资产。', badge(`${pagination.total} 份资料待审核`, 'warn')),
@@ -1348,9 +1365,9 @@ window.__ModuleLoader__.load({
           const canRestore = state?.features?.restore !== false
           const readOnlyNotice = '可查看已保存的资料。当前版本不支持恢复，无法用于新分析。'
           if (!asset) return h(React.Fragment, null,
-            intro('已归档资料', canRestore ? '归档资料仍可查阅，恢复后按原有处理状态重新进入资产库。' : readOnlyNotice, badge(`${pagination.total} 个已归档`)),
+            intro('已归档资料', canRestore ? '归档资料仍可查阅，恢复后按原有处理状态重新进入资产库。' : readOnlyNotice, waiting ? null : badge(`${pagination.total} 个已归档`)),
             h('div', { className: 'pangea-b08-archive-toolbar' }, h('form', { onSubmit: event => { event.preventDefault(); setPage(1); setQuery(queryDraft.trim()) } }, h('input', { type: 'search', 'aria-label': '搜索已归档资产', placeholder: '搜索归档资料…', value: queryDraft, onChange: event => setQueryDraft(event.target.value) })), h('span', null, '按最近更新时间排列')),
-            archivedAssets.length ? h('div', { className: 'pangea-b08-archive-table' }, h('table', { 'aria-label': '已归档资产' },
+            waiting ? waitForList() : archivedAssets.length ? h('div', { className: 'pangea-b08-archive-table' }, h('table', { 'aria-label': '已归档资产' },
               h('thead', null, h('tr', null, ['资产与原始材料', '类型', '归档前状态', '当前修订', '操作'].map(label => h('th', { key: label, scope: 'col' }, label)))),
               h('tbody', null, archivedAssets.map(item => {
                 const typeLabel = TYPES.find(([value]) => value === item.asset_type)?.[1] ?? item.asset_type
@@ -1670,7 +1687,7 @@ window.__ModuleLoader__.load({
                   h('strong', null, `检测到 ${testCapabilitiesState.conflicts.length} 张能力卡在官方只读层与本地个人层同时存在修改（当前默认优先展示官方新版，本地版本已保留）：`),
                   testCapabilitiesState.conflicts.map(c => h('div', {
                     key: c.card_id,
-                    style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', paddingTop: 8, borderTop: '1px solid rgba(0,0,0,0.08)' },
+                    style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', paddingTop: 8, borderTop: '1px solid rgba(32,74,123,0.08)' },
                   },
                     h('div', { style: styles.wrap },
                       h('strong', null, c.title || c.card_id),
@@ -1878,10 +1895,10 @@ window.__ModuleLoader__.load({
           .pangea-asset-detail-side{display:grid;gap:18px}
           .pangea-asset-detail-side>.pangea-asset-detail-panel{padding:16px}
           .pangea-asset-detail-panel h3{font-size:16px;margin:0 0 12px}
-          .pangea-asset-detail-badges{display:flex;align-items:center;gap:8px;font-size:12px;color:#69717d}
+          .pangea-asset-detail-badges{display:flex;align-items:center;gap:8px;font-size:12px;color:#4b617a}
           .pangea-asset-detail-badges span{padding:5px 8px;border-radius:4px;background:#f1f3f1}
           .pangea-asset-detail-badges .is-good{color:#23724b;background:#e9f4ee}
-          .pangea-asset-detail-badges .is-warn{color:#a46510;background:#fcf3e3}
+          .pangea-asset-detail-badges .is-warn{color:#925306;background:#fcf3e3}
           .pangea-asset-detail-badges .is-error{color:#a33b3b;background:#faebeb}
           .pangea-asset-detail-subtabs{display:flex;gap:20px;border-bottom:1px solid #e1e5eb;margin-bottom:16px;overflow:auto}
           .pangea-asset-detail-subtabs button{border:0;background:none;padding:3px 0 13px;color:#67717c;font:inherit;font-size:14px;cursor:pointer}
@@ -1924,12 +1941,12 @@ window.__ModuleLoader__.load({
           .pangea-asset-modal-scrim:has(.pangea-asset-designed-edit){backdrop-filter:blur(2px)}
           .pangea-asset-designed-edit{padding:28px}
           .pangea-asset-designed-edit .pangea-asset-edit-fields{align-items:start;margin-top:20px;gap:18px}
-          .pangea-asset-edit-hint{font-size:12px;line-height:1.7;color:#70767d;font-weight:400}
+          .pangea-asset-edit-hint{font-size:12px;line-height:1.7;color:#4f6682;font-weight:400}
           .pangea-asset-stale-content-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}
           .pangea-asset-stale-content-heading h3{margin:0}
           .pangea-asset-history-record{margin-top:14px;padding:16px;border-radius:7px;background:#f2f3f1;font-size:12px}
           .pangea-asset-history-record .pangea-asset-detail-badges{margin-left:auto}
-          .pangea-asset-history-record p{margin:11px 0 0;color:#70767d;line-height:1.8}
+          .pangea-asset-history-record p{margin:11px 0 0;color:#4f6682;line-height:1.8}
           .pangea-asset-record-heading{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;margin-bottom:14px}
           .pangea-asset-record-heading h3{margin:0}.pangea-asset-record-heading>span:last-child{margin-left:auto}
           .pangea-asset-log-disclosure{margin:12px 0 16px}.pangea-asset-log-disclosure summary{cursor:pointer;font-size:13px;color:#637384}
@@ -1938,30 +1955,30 @@ window.__ModuleLoader__.load({
           .pangea-asset-history-entry{margin-top:18px;border-top:1px solid #e5e7e4;padding-top:16px}.pangea-asset-history-entry>summary{cursor:pointer}
           .pangea-asset-history-summary{display:inline-flex;align-items:center;flex-wrap:wrap;gap:12px;font-size:13px}.pangea-asset-history-summary>span{color:#637384}
           .pangea-b08-intro,.pangea-b08-detail-top,.pangea-b08-row-top{display:flex;align-items:center;justify-content:space-between;gap:18px}
-          .pangea-b08-intro{margin:1px 0 23px}.pangea-b08-intro h2,.pangea-b08-detail-top h2{font-size:20px;margin:0}.pangea-b08-intro p,.pangea-b08-detail-top p{font-size:12px;color:#70767d;margin:9px 0 0}
-          .pangea-b08-badges{display:flex;align-items:center;gap:8px;margin-bottom:13px;color:#70767d;font-size:12px}.pangea-b08-badge{display:inline-flex;padding:5px 8px;border-radius:4px;background:#f1f3f1;font-size:12px;color:#69717d}.pangea-b08-badge.warn{background:#fcf3e3;color:#a46510}.pangea-b08-badge.good{background:#e9f4ee;color:#23724b}.pangea-b08-badge.blue{background:#edf3f8;color:#496988}
+          .pangea-b08-intro{margin:1px 0 23px}.pangea-b08-intro h2,.pangea-b08-detail-top h2{font-size:20px;margin:0}.pangea-b08-intro p,.pangea-b08-detail-top p{font-size:12px;color:#4f6682;margin:9px 0 0}
+          .pangea-b08-badges{display:flex;align-items:center;gap:8px;margin-bottom:13px;color:#4f6682;font-size:12px}.pangea-b08-badge{display:inline-flex;padding:5px 8px;border-radius:4px;background:#f1f3f1;font-size:12px;color:#4b617a}.pangea-b08-badge.warn{background:#fcf3e3;color:#925306}.pangea-b08-badge.good{background:#e9f4ee;color:#23724b}.pangea-b08-badge.blue{background:#edf3f8;color:#496988}
           .pangea-b08-primary{background:var(--asset-blue)!important;border:1px solid var(--asset-blue)!important;border-radius:6px;color:#fff!important;padding:9px 13px;font-size:12px;min-height:36px;cursor:pointer}.pangea-b08-primary:disabled{opacity:.5;cursor:not-allowed}
-          .pangea-b08-review-row,.pangea-b08-review-item,.pangea-b08-method-card{background:#fff;border:1px solid #e2e4e2;border-radius:9px;padding:22px}.pangea-b08-review-row{margin-bottom:18px}.pangea-b08-row-title{flex:1}.pangea-b08-row-title h3,.pangea-b08-review-item h3,.pangea-b08-method-card h3{font-size:15px;margin:0}.pangea-b08-row-title p{color:#70767d;font-size:12px;margin:7px 0 0}
-          .pangea-b08-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;border-top:1px solid #e5e7e4;margin-top:20px;padding-top:18px}.pangea-b08-stats>div{padding-left:24px;border-left:1px solid #e5e7e4}.pangea-b08-stats>div:first-child{padding-left:0;border:0}.pangea-b08-stats span,.pangea-b08-stats small{display:block;color:#70767d;font-size:12px}.pangea-b08-stats strong{display:block;font-size:23px;font-weight:500;margin:5px 0}
-          .pangea-b08-detail-top{margin:0 0 24px}.pangea-b08-review-item{margin-bottom:16px}.pangea-b08-review-item .pangea-asset-detail-kv{margin-top:19px}.pangea-b08-review-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;margin-top:20px}.pangea-b08-review-fields label{display:grid;gap:8px;font-size:12px;font-weight:600}.pangea-b08-review-fields :is(input,select){min-height:39px;width:100%;padding:8px 12px;border:1px solid #dfe1df;border-radius:6px;background:#fff;font-size:14px}.pangea-b08-review-foot{display:flex;align-items:center;justify-content:space-between;color:#70767d;font-size:12px;margin:20px 0}.pangea-b08-source-preview{font-size:13px;color:#555e6c;line-height:1.7;margin:12px 0;max-height:150px;overflow:auto}.pangea-b08-source-preview:has(+ details[open]){display:none}
-          .pangea-b08-empty{display:flex;min-height:410px;align-items:center;justify-content:center;flex-direction:column;text-align:center;border:1px solid #e2e4e2;border-radius:9px;background:#fff;padding:32px}.pangea-b08-empty h2{font-size:20px;margin:0}.pangea-b08-empty p{font-size:12px;color:#70767d;line-height:1.8;margin:14px 0 20px}.pangea-b08-empty-steps,.pangea-b08-method-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin-top:24px}
-          .pangea-b08-archive-toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:15px;color:#70767d;font-size:12px}.pangea-b08-archive-toolbar form{flex:1}.pangea-b08-archive-toolbar input{width:100%;height:40px;padding:8px 12px;border:1px solid #dfe1df;border-radius:6px}.pangea-b08-archive-table{overflow-x:auto;border:1px solid #e2e4e2;border-radius:8px;background:#fff}.pangea-b08-archive-table table{width:100%;border-collapse:collapse;font-size:12px}.pangea-b08-archive-table th{text-align:left;background:#f2f3f1;color:#70767d;font-weight:400;padding:14px}.pangea-b08-archive-table td{padding:16px 14px;border-top:1px solid #e5e7e4}.pangea-b08-note{font-size:12px;color:#70767d;margin-top:19px}
-          .pangea-b08-method-card{min-height:275px}.pangea-b08-method-card h3{margin:22px 0 12px}.pangea-b08-method-card p{font-size:12px;color:#70767d;line-height:1.7}.pangea-b08-method-card hr,.pangea-asset-detail-panel hr{border:0;border-top:1px solid #e5e7e4;margin:20px 0}.pangea-b08-checklist{list-style:none;padding:0}.pangea-b08-checklist li{display:flex;gap:20px;padding:18px 0;border-top:1px solid #e5e7e4;font-size:14px}.pangea-b08-checklist strong{color:#b62836}
+          .pangea-b08-review-row,.pangea-b08-review-item,.pangea-b08-method-card{background:#fff;border:1px solid #e2e4e2;border-radius:9px;padding:22px}.pangea-b08-review-row{margin-bottom:18px}.pangea-b08-row-title{flex:1}.pangea-b08-row-title h3,.pangea-b08-review-item h3,.pangea-b08-method-card h3{font-size:15px;margin:0}.pangea-b08-row-title p{color:#4f6682;font-size:12px;margin:7px 0 0}
+          .pangea-b08-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;border-top:1px solid #e5e7e4;margin-top:20px;padding-top:18px}.pangea-b08-stats>div{padding-left:24px;border-left:1px solid #e5e7e4}.pangea-b08-stats>div:first-child{padding-left:0;border:0}.pangea-b08-stats span,.pangea-b08-stats small{display:block;color:#4f6682;font-size:12px}.pangea-b08-stats strong{display:block;font-size:23px;font-weight:500;margin:5px 0}
+          .pangea-b08-detail-top{margin:0 0 24px}.pangea-b08-review-item{margin-bottom:16px}.pangea-b08-review-item .pangea-asset-detail-kv{margin-top:19px}.pangea-b08-review-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;margin-top:20px}.pangea-b08-review-fields label{display:grid;gap:8px;font-size:12px;font-weight:600}.pangea-b08-review-fields :is(input,select){min-height:39px;width:100%;padding:8px 12px;border:1px solid #dfe1df;border-radius:6px;background:#fff;font-size:14px}.pangea-b08-review-foot{display:flex;align-items:center;justify-content:space-between;color:#4f6682;font-size:12px;margin:20px 0}.pangea-b08-source-preview{font-size:13px;color:#555e6c;line-height:1.7;margin:12px 0;max-height:150px;overflow:auto}.pangea-b08-source-preview:has(+ details[open]){display:none}
+          .pangea-b08-empty{display:flex;min-height:410px;align-items:center;justify-content:center;flex-direction:column;text-align:center;border:1px solid #e2e4e2;border-radius:9px;background:#fff;padding:32px}.pangea-b08-empty h2{font-size:20px;margin:0}.pangea-b08-empty p{font-size:12px;color:#4f6682;line-height:1.8;margin:14px 0 20px}.pangea-b08-empty-steps,.pangea-b08-method-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin-top:24px}
+          .pangea-b08-archive-toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:15px;color:#4f6682;font-size:12px}.pangea-b08-archive-toolbar form{flex:1}.pangea-b08-archive-toolbar input{width:100%;height:40px;padding:8px 12px;border:1px solid #dfe1df;border-radius:6px}.pangea-b08-archive-table{overflow-x:auto;border:1px solid #e2e4e2;border-radius:8px;background:#fff}.pangea-b08-archive-table table{width:100%;border-collapse:collapse;font-size:12px}.pangea-b08-archive-table th{text-align:left;background:#f2f3f1;color:#4f6682;font-weight:400;padding:14px}.pangea-b08-archive-table td{padding:16px 14px;border-top:1px solid #e5e7e4}.pangea-b08-note{font-size:12px;color:#4f6682;margin-top:19px}
+          .pangea-b08-method-card{min-height:275px}.pangea-b08-method-card h3{margin:22px 0 12px}.pangea-b08-method-card p{font-size:12px;color:#4f6682;line-height:1.7}.pangea-b08-method-card hr,.pangea-asset-detail-panel hr{border:0;border-top:1px solid #e5e7e4;margin:20px 0}.pangea-b08-checklist{list-style:none;padding:0}.pangea-b08-checklist li{display:flex;gap:20px;padding:18px 0;border-top:1px solid #e5e7e4;font-size:14px}.pangea-b08-checklist strong{color:#b62836}
           .pangea-b08-archive-table :is(th,td):not(:first-child){width:1%;white-space:nowrap}
-          .pangea-b08-archive-table th{background:#fcfcfe;color:#666f7c;font-weight:500}
-          .pangea-b08-archive-meta{display:none;color:#70767d;font-size:12px;margin-top:5px}
-          .pangea-b08-checklist li>span{display:grid;gap:6px}.pangea-b08-checklist .pangea-b08-check-title{color:#30353b;font-size:14px}.pangea-b08-checklist li>span>span{color:#68727b;line-height:1.6}.pangea-b08-source-status{color:#23724b!important;font-size:12px!important;margin:10px 0!important}.pangea-b08-process-top{display:flex;align-items:flex-start;justify-content:space-between}
-          .pangea-b07-structured-stack{display:grid;gap:20px;align-content:start}.pangea-b07-structured h3,.pangea-b07-reference h3{margin:0 0 22px}.pangea-b07-structured-title{display:flex;align-items:center;justify-content:space-between}.pangea-b07-structured .pangea-asset-detail-kv{margin:0 0 20px}.pangea-b07-structured-collapsed{border:1px solid #e1e4df;border-radius:7px;background:#fff;padding:17px 20px;font-size:12px}.pangea-b07-structured-collapsed summary{font-weight:650;cursor:pointer}.pangea-b07-structured-collapsed[open] .pangea-asset-detail-kv{margin:22px 0}.pangea-b07-reference{padding:29px 26px}.pangea-b07-fact{margin-top:22px}.pangea-b07-fact h4{margin:0 0 10px;font-size:14px}.pangea-b07-fact p{font-size:12px;line-height:1.8}.pangea-b07-fact .pangea-asset-detail-source-note{margin-top:20px}.pangea-b07-example-table{overflow-x:auto;margin:20px 0}.pangea-b07-example-table table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;min-width:580px}.pangea-b07-example-table th{text-align:left;background:#f2f3f1;font-weight:400;color:#70767d}.pangea-b07-example-table :is(th,td){padding:15px 13px;border-bottom:1px solid #e5e7e4;vertical-align:top}.pangea-b07-example-table :is(th,td):first-child{width:90px}.pangea-b07-example-table :is(th,td):nth-child(2){width:34%}.pangea-b07-source-preview{margin:20px 0;font-size:12px}.pangea-b07-source-preview summary{cursor:pointer}.pangea-b07-source-preview .pangea-asset-normalized-source{margin-top:12px}.pangea-b07-example-note{margin:0}
+          .pangea-b08-archive-table th{background:#f8fbff;color:#666f7c;font-weight:500}
+          .pangea-b08-archive-meta{display:none;color:#4f6682;font-size:12px;margin-top:5px}
+          .pangea-b08-checklist li>span{display:grid;gap:6px}.pangea-b08-checklist .pangea-b08-check-title{color:#1d3555;font-size:14px}.pangea-b08-checklist li>span>span{color:#68727b;line-height:1.6}.pangea-b08-source-status{color:#23724b!important;font-size:12px!important;margin:10px 0!important}.pangea-b08-process-top{display:flex;align-items:flex-start;justify-content:space-between}
+          .pangea-b07-structured-stack{display:grid;gap:20px;align-content:start}.pangea-b07-structured h3,.pangea-b07-reference h3{margin:0 0 22px}.pangea-b07-structured-title{display:flex;align-items:center;justify-content:space-between}.pangea-b07-structured .pangea-asset-detail-kv{margin:0 0 20px}.pangea-b07-structured-collapsed{border:1px solid #e1e4df;border-radius:7px;background:#fff;padding:17px 20px;font-size:12px}.pangea-b07-structured-collapsed summary{font-weight:650;cursor:pointer}.pangea-b07-structured-collapsed[open] .pangea-asset-detail-kv{margin:22px 0}.pangea-b07-reference{padding:29px 26px}.pangea-b07-fact{margin-top:22px}.pangea-b07-fact h4{margin:0 0 10px;font-size:14px}.pangea-b07-fact p{font-size:12px;line-height:1.8}.pangea-b07-fact .pangea-asset-detail-source-note{margin-top:20px}.pangea-b07-example-table{overflow-x:auto;margin:20px 0}.pangea-b07-example-table table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;min-width:580px}.pangea-b07-example-table th{text-align:left;background:#f2f3f1;font-weight:400;color:#4f6682}.pangea-b07-example-table :is(th,td){padding:15px 13px;border-bottom:1px solid #e5e7e4;vertical-align:top}.pangea-b07-example-table :is(th,td):first-child{width:90px}.pangea-b07-example-table :is(th,td):nth-child(2){width:34%}.pangea-b07-source-preview{margin:20px 0;font-size:12px}.pangea-b07-source-preview summary{cursor:pointer}.pangea-b07-source-preview .pangea-asset-normalized-source{margin-top:12px}.pangea-b07-example-note{margin:0}
           @container pangea-assets (max-width:850px){.pangea-b08-method-grid,.pangea-b08-empty-steps{grid-template-columns:1fr}.pangea-b08-review-fields{grid-template-columns:1fr}.pangea-b08-intro,.pangea-b08-detail-top{align-items:flex-start;flex-direction:column}}
           .pangea-asset-edit-warning{padding:18px;margin:20px 0 0;border:1px solid #f0d7a9;border-radius:7px;background:#fcf4e5;color:#9c641b;font-size:12px;line-height:1.7}
           @container pangea-assets (max-width:1050px){.pangea-asset-detail-grid{grid-template-columns:minmax(0,1fr)}.pangea-asset-detail-side{grid-template-columns:repeat(2,minmax(0,1fr))}}
-          .pangea-asset-breadcrumb{display:flex;align-items:center;gap:9px;color:#70767d;font-size:12px;margin-bottom:17px}
+          .pangea-asset-breadcrumb{display:flex;align-items:center;gap:9px;color:#4f6682;font-size:12px;margin-bottom:17px}
           .pangea-asset-breadcrumb span:last-child{color:#323841}
           .pangea-asset-header-actions{align-self:center;padding-bottom:0}
           .pangea-asset-tabs{display:flex;gap:20px;overflow-x:auto;margin-top:12px;scrollbar-width:thin}
           .pangea-asset-tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;padding:10px 0;white-space:nowrap;color:#788087;font-size:14px}
-          .pangea-asset-tabs button[aria-current=page]{border-bottom-color:var(--asset-blue);color:#25292e;font-weight:650}
-          .pangea-asset-header-subtitle{color:#70767d!important;font-size:12px!important;line-height:1.8!important;margin-top:9px!important}
+          .pangea-asset-tabs button[aria-current=page]{border-bottom-color:var(--asset-blue);color:#1d3555;font-weight:650}
+          .pangea-asset-header-subtitle{color:#4f6682!important;font-size:12px!important;line-height:1.8!important;margin-top:9px!important}
           .pangea-asset-form-grid{display:grid;grid-template-columns:minmax(150px,1fr) minmax(0,2fr);gap:20px;margin-top:24px}
           .pangea-asset-file{padding:22px;border:1px dashed #bac4d1;border-radius:10px;background:#fafbfc;margin-top:20px}
           .pangea-asset-file input{width:100%;border:0;background:transparent;padding:8px 0}
@@ -1971,10 +1988,10 @@ window.__ModuleLoader__.load({
           .pangea-asset-import-intro p{margin:5px 0 0}
           .pangea-asset-import-modes{display:flex;gap:8px;margin:16px 0;padding-bottom:0;border-bottom:0}
           .pangea-asset-import-modes button{display:inline-flex;align-items:center;gap:7px;min-height:34px;border:1px solid #dfe3dc;border-radius:6px;background:#fff;padding:6px 12px;color:#555f58;font:inherit;font-size:12px;cursor:pointer}
-          .pangea-asset-import-modes button[aria-pressed=true]{border-color:#25292e;color:#fff;background:#25292e}
+          .pangea-asset-import-modes button[aria-pressed=true]{border-color:#1d3555;color:#fff;background:#1d3555}
           .pangea-asset-import-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
           .pangea-asset-import-fields label>span{display:flex;align-items:center;gap:6px}
-          .pangea-asset-import-fields label>span small{color:#8b9295;font-size:12px;font-weight:400}
+          .pangea-asset-import-fields label>span small{color:#536b89;font-size:12px;font-weight:400}
           .pangea-asset-dropzone{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:148px;margin:16px 0;padding:18px;border:1px dashed #cdd3c8;border-radius:10px;background:#fafbf8;text-align:center;transition:background .15s,border-color .15s}
           .pangea-asset-dropzone.is-dragging{border-color:#82966e;background:#f3f7ee}
           .pangea-asset-dropzone h3{margin:12px 0 5px;font-size:15px;font-weight:600}
@@ -1987,8 +2004,8 @@ window.__ModuleLoader__.load({
           .pangea-asset-file-selected p{margin:4px 0 0;color:#808b81;font-size:12px}
           .pangea-asset-file-mark{display:grid;place-items:center;width:36px;height:40px;flex:0 0 36px;border:1px solid #e2e6de;border-radius:6px;background:#f8faf5;color:#7f8c7b}
           .pangea-asset-local-path{margin:16px 0 0}
-          .pangea-asset-local-path summary{color:#69717d;font-size:12px}
-          .pangea-asset-callout{margin-top:21px;padding:16px;border-radius:7px;background:#f3f4f2;color:#25292e;font-size:12px;line-height:1.8}
+          .pangea-asset-local-path summary{color:#4b617a;font-size:12px}
+          .pangea-asset-callout{margin-top:21px;padding:16px;border-radius:7px;background:#f3f4f2;color:#1d3555;font-size:12px;line-height:1.8}
           .pangea-asset-import-card.has-file .pangea-asset-callout{margin-top:23px}
           .pangea-asset-callout.is-coverage{background:#edf3f8;color:#496988;min-height:77px}
           .pangea-asset-callout.is-coverage p{margin:2px 0 0 26px}
@@ -2004,9 +2021,9 @@ window.__ModuleLoader__.load({
           .pangea-asset-readiness strong{font-size:14px}
           .pangea-asset-readiness p{margin:5px 0 0 26px;font-size:12px;line-height:1.7}
           .pangea-asset-open-settings{display:inline-flex;margin:10px 0 0 26px;border:1px solid #e6d9be;border-radius:5px;background:#fff;padding:5px 10px;color:#926316;font:inherit;font-size:12px;cursor:pointer}
-          .pangea-asset-coverage-info{font-size:12px;color:#70767d;line-height:1.9}
+          .pangea-asset-coverage-info{font-size:12px;color:#4f6682;line-height:1.9}
           .pangea-asset-coverage-icon{display:grid;place-items:center;width:50px;height:50px;margin:17px 0 21px;border:1px solid #dce6d3;border-radius:12px;background:#f8faf5;color:#82966e}
-          .pangea-asset-coverage-info h3{margin:0 0 13px;color:#25292e;font-size:18px;line-height:1.4}
+          .pangea-asset-coverage-info h3{margin:0 0 13px;color:#1d3555;font-size:18px;line-height:1.4}
           .pangea-asset-coverage-info p{margin:0}
           .pangea-asset-coverage-info hr{border:0;border-top:1px solid #e5e7e4;margin:17px 0}
           .pangea-asset-table{width:100%;border-collapse:collapse;font-size:14px;line-height:1.6}
@@ -2016,7 +2033,7 @@ window.__ModuleLoader__.load({
           .pangea-asset-metrics{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
           .pangea-asset-metric{display:inline-flex;align-items:baseline;gap:10px;min-height:36px;padding:6px 12px;min-width:0;border:1px solid #e1e5eb;border-radius:6px;background:#fff;font:inherit;cursor:pointer}
           .pangea-asset-metric[aria-pressed=true]{border-color:#c3ddfa;background:#e7f2ff}
-          .pangea-asset-metric-label{font-size:12px;color:#69717d}
+          .pangea-asset-metric-label{font-size:12px;color:#4b617a}
           .pangea-asset-metric-value{font-size:18px;font-weight:600;line-height:1.4;font-variant-numeric:tabular-nums;margin:0}
           .pangea-asset-metric-value+.pangea-asset-metric-label{font-size:12px;line-height:1.8;margin-top:2px}
           .pangea-asset-filters{display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap}
@@ -2028,7 +2045,7 @@ window.__ModuleLoader__.load({
           .pangea-asset-filter-search form{width:100%;align-items:center!important}
           .pangea-asset-filter-search input{width:100%;height:40px;min-height:40px;transform:translateY(-1px)}
           .pangea-asset-filter-options{position:relative;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-          .pangea-asset-more-filters>summary{height:30px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;border:1px solid #e5e7e4;border-radius:5px;background:#fff;padding:0 11px;color:#25292e;font:inherit;font-size:12px;line-height:1.7;cursor:pointer}
+          .pangea-asset-more-filters>summary{height:30px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;border:1px solid #e5e7e4;border-radius:5px;background:#fff;padding:0 11px;color:#1d3555;font:inherit;font-size:12px;line-height:1.7;cursor:pointer}
           .pangea-asset-more-filters{position:relative;flex:0 0 auto}
           .pangea-asset-more-filters>summary{position:relative;gap:6px;padding:0 10px;list-style:none}
           .pangea-asset-more-filters:hover>summary,.pangea-asset-more-filters:focus-within>summary,.pangea-asset-more-filters[open]>summary,.pangea-asset-more-filters>summary[aria-label*="已应用筛选"]{opacity:1}
@@ -2039,7 +2056,7 @@ window.__ModuleLoader__.load({
           .pangea-asset-filter-popover>button{width:100%}
           .pangea-asset-list{width:100%;border:1px solid #e5e7e4;border-radius:9px;overflow:hidden;background:#fff}
           .pangea-asset-list table{width:100%;border-collapse:collapse;text-align:left;font-size:14px}
-          .pangea-asset-list-head{background:#f3f4f2;color:#70767d}
+          .pangea-asset-list-head{background:#f3f4f2;color:#4f6682}
           .pangea-asset-list-head th{white-space:nowrap;padding:11px 14px;font-size:12px;font-weight:500;line-height:1.8;border-bottom:1px solid #e5e7e4}
           .pangea-asset-list-row td{padding:12px 14px;vertical-align:middle;font-size:12px;line-height:1.8;border-bottom:1px solid #e5e7e4}
           .pangea-asset-list input[type=checkbox]{width:15px;height:15px;margin:0;flex-shrink:0}
@@ -2051,26 +2068,26 @@ window.__ModuleLoader__.load({
           .pangea-asset-filetitle{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:0;border:0;background:transparent;color:#496988;text-align:left;font:inherit;font-size:12px;line-height:1.7;cursor:pointer;overflow-wrap:anywhere}
           .pangea-asset-filetitle svg{width:17px;height:17px;flex:0 0 17px;stroke-width:1.65}
           .pangea-asset-filetitle:hover{text-decoration:underline}
-          .pangea-asset-filepath{color:#70767d;font-size:12px;line-height:1.8;margin-top:4px;overflow-wrap:anywhere}
-          .pangea-asset-row-badge{display:inline-block;border-radius:6px;padding:3px 8px;background:#f3f4f2;color:#70767d;font-size:12px;line-height:1.5;white-space:nowrap}
+          .pangea-asset-filepath{color:#4f6682;font-size:12px;line-height:1.8;margin-top:4px;overflow-wrap:anywhere}
+          .pangea-asset-row-badge{display:inline-block;border-radius:6px;padding:3px 8px;background:#f3f4f2;color:#4f6682;font-size:12px;line-height:1.5;white-space:nowrap}
           .pangea-asset-row-badge.is-available{background:#eaf5ee;color:#20765a}
           .pangea-asset-row-badge.is-pending{background:#fbf4e6;color:#926316}
           .pangea-asset-row-badge.is-processing{background:#edf3f8;color:#496988}
           .pangea-asset-row-badge.is-error{background:#fbefef;color:#b62836}
-          .pangea-asset-row-revision{color:#25292e;white-space:nowrap}
+          .pangea-asset-row-revision{color:#1d3555;white-space:nowrap}
           .pangea-asset-revision-code{font-family:Consolas,monospace;font-variant-numeric:tabular-nums}
-          .pangea-asset-row-count{color:#70767d;font-size:12px;line-height:1.8;margin-top:4px}
+          .pangea-asset-row-count{color:#4f6682;font-size:12px;line-height:1.8;margin-top:4px}
           .pangea-asset-row-action{white-space:nowrap}
-          .pangea-asset-row-action button{display:inline-flex;align-items:center;gap:7px;min-height:29px;border:1px solid transparent;background:transparent;color:#25292e;padding:4px 9px;font:inherit;line-height:1.8;cursor:pointer}
+          .pangea-asset-row-action button{display:inline-flex;align-items:center;gap:7px;min-height:29px;border:1px solid transparent;background:transparent;color:#1d3555;padding:4px 9px;font:inherit;line-height:1.8;cursor:pointer}
           .pangea-asset-row-action button svg{width:17px;height:17px;flex:0 0 17px}
           .pangea-asset-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-          .pangea-asset-selection{position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 18px;margin-top:16px;border-radius:8px;background:#25292e;color:#fff}
+          .pangea-asset-selection{position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 18px;margin-top:16px;border-radius:12px;background:#e3f0ff;color:#234e84}
           .pangea-asset-selection-title{font-size:14px;line-height:1.5}
           .pangea-asset-selection.is-empty{background:transparent;color:#626b78;border:0;box-shadow:none;padding:0;margin-top:12px}.pangea-asset-selection.is-empty .pangea-asset-selection-title{display:none}
           .pangea-asset-selection .pangea-asset-meta{color:inherit}
           .pangea-asset-selection:not(.is-empty) .pangea-asset-meta{display:none}
           .pangea-asset-modal-scrim{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:24px;background:#17202c66}
-          .pangea-asset-edit-dialog{width:min(100%,680px);max-height:min(86vh,760px);overflow:auto;border:1px solid #dfe2df;border-radius:12px;background:#fff;padding:24px;box-shadow:0 20px 64px #11182733}
+          .pangea-asset-edit-dialog{width:min(100%,680px);max-height:min(86vh,760px);overflow:auto;border:1px solid #dfe2df;border-radius:12px;background:#fff;padding:24px;box-shadow:0 20px 64px #22497335}
           .pangea-asset-edit-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:22px}
           .pangea-asset-edit-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:24px;padding-top:16px;border-top:1px solid #e5e8e5}
           .pangea-asset-root :is(button,input,select,summary):focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#c7000b);outline-offset:3px}
@@ -2086,13 +2103,13 @@ window.__ModuleLoader__.load({
           .pangea-asset-empty.is-first-use{justify-content:center;width:100%;padding:28px}
           .pangea-asset-empty.is-first-use .pangea-asset-empty-steps{position:static;width:100%;margin:20px 0 0}
           .pangea-asset-empty-icon{width:52px;height:52px;display:grid;place-items:center;margin-bottom:20px;border:1px solid #e1e4e1;border-radius:14px;color:#747e89}
-          .pangea-asset-empty-copy{max-width:440px;margin:9px auto 0;color:#70767d;font-size:14px;line-height:1.7}
+          .pangea-asset-empty-copy{max-width:440px;margin:9px auto 0;color:#4f6682;font-size:14px;line-height:1.7}
           .pangea-asset-empty.is-first-use .pangea-asset-empty-title{font-size:20px!important;font-weight:600!important;line-height:normal!important}
           .pangea-asset-empty.is-first-use .pangea-asset-empty-copy{max-width:450px;margin:12px auto 21px;line-height:1.9}
           .pangea-asset-empty-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin-top:24px}
           .pangea-asset-empty-step{border-top:1px solid #e1e5eb;padding:14px 0 0;text-align:left}
           .pangea-asset-empty-step strong{display:block;font-size:15px;font-weight:600}
-          .pangea-asset-empty-step span{display:block;margin-top:8px;color:#6b7582;font-size:12px;line-height:1.8}
+          .pangea-asset-empty-step span{display:block;margin-top:8px;color:#506986;font-size:12px;line-height:1.8}
           .pangea-asset-loading-state{display:block}
           .pangea-asset-loading-note{display:flex;align-items:flex-start;gap:10px;padding:15px 17px;margin-bottom:22px;border-radius:7px;background:#edf3f8;color:#496988}
           .pangea-asset-loading-note svg{margin-top:2px;flex:0 0 16px}
@@ -2115,7 +2132,7 @@ window.__ModuleLoader__.load({
           }
           .pangea-asset-header .pangea-asset-tabs{display:flex;gap:2px;padding:3px;width:fit-content;max-width:100%;background:#e3e9f2;border-radius:11px;margin:16px 0 8px}
           .pangea-asset-header .pangea-asset-tabs button{border:0;border-radius:8px;padding:5px 16px;min-height:32px;font-size:14px;color:#3e5068;line-height:1.6}
-          .pangea-asset-header .pangea-asset-tabs button[aria-current=page]{background:#fff;color:#1d1d20;font-weight:560;box-shadow:0 1px 3px #13183329}
+          .pangea-asset-header .pangea-asset-tabs button[aria-current=page]{background:#fff;color:#1d3555;font-weight:560;box-shadow:0 1px 3px #13183329}
           .pangea-asset-root :is(.pangea-asset-list,.pangea-asset-skeletons,.pangea-asset-detail-panel,.pangea-asset-process-hero,.pangea-b08-review-row,.pangea-b08-review-item,.pangea-b08-archive-table,.pangea-b08-method-card,.pangea-asset-empty,.pangea-b08-empty,.pangea-asset-assistant,.pangea-asset-metrics){
             background:var(--asset-paper);border-radius:16px;border-color:transparent;box-shadow:var(--asset-card)
           }
@@ -2134,7 +2151,7 @@ window.__ModuleLoader__.load({
           .pangea-asset-root .pangea-asset-list{overflow:auto}
           .pangea-asset-list-head th:not(:nth-child(2)){width:1%}
           .pangea-asset-list-row td:nth-child(4):has([aria-label="提取进度"]){width:20%}
-          .pangea-asset-list-head{background:#fcfcfe;color:#666f7c}
+          .pangea-asset-list-head{background:#f8fbff;color:#666f7c}
           .pangea-asset-list-row td,.pangea-asset-list-head th{border-color:var(--asset-line)}
           .pangea-asset-list-row:hover{background:#f8f9fc}
           .pangea-asset-list-row:has(input:checked){background:#eaf4ff}
@@ -2247,6 +2264,7 @@ window.__ModuleLoader__.load({
             .pangea-b08-archive-toolbar{flex-wrap:wrap;gap:8px}
             .pangea-asset-file-cell{gap:8px}
           }
+          /* ASSET_INTERFACE_CSS */
         `),
         archiveTarget && currentView(archiveTarget.view) && visible !== false && h('dialog', {
           ref: archiveDialog, className: 'pangea-asset-archive', 'aria-labelledby': 'asset-archive-heading',
@@ -2385,7 +2403,7 @@ window.__ModuleLoader__.load({
                   methodology.status !== 'enabled' ? h('button', { type: 'button', disabled: busy, style: { ...styles.button, ...styles.primary }, onClick: () => { void act('enable_methodology', { methodology_id: methodology.methodology_id }) } }, '启用') : null,
                   methodology.status !== 'disabled' ? h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { void act('disable_methodology', { methodology_id: methodology.methodology_id }) } }, '停用') : null,
                   h('button', { type: 'button', style: styles.button, onClick: () => { void toggleMethodology(methodology.methodology_id) } }, expanded ? '收起详情' : '查看详情')),
-                expanded ? h('div', { style: { marginTop: 10, paddingTop: 9, borderTop: '1px solid var(--dsw-alias-border-l2, #444)' } },
+                expanded ? h('div', { style: { marginTop: 10, paddingTop: 9, borderTop: '1px solid var(--dsw-alias-border-l2, #365270)' } },
                   h('div', { style: styles.itemTitle }, '适用条件'), h('ul', { style: styles.sourceList }, (detail.applicable_when ?? []).map(item => h('li', { key: item }, item))),
                   h('div', { style: styles.itemTitle }, '检查项'), h('ol', { style: styles.sourceList }, (detail.checks ?? []).map(item => h('li', { key: item }, item))),
                   h('div', { style: styles.itemTitle }, '来源条目'), h('ul', { style: styles.sourceList }, (detail.source_item_ids ?? []).map(item => h('li', { key: item }, item)))) : null)
@@ -2395,11 +2413,20 @@ window.__ModuleLoader__.load({
             h('form', { className: 'pangea-asset-search-summary-form', onSubmit: event => { event.preventDefault(); setPage(1); setQuery(queryDraft.trim()) } },
               h('input', { type: 'search', 'aria-label': '搜索测试资产', placeholder: '搜索标题、编号或文件路径…', style: styles.input, value: queryDraft, onChange: event => setQueryDraft(event.target.value) })),
             searchFilterLabel ? h('button', { type: 'button', className: 'pangea-asset-search-summary-chip', 'aria-label': '清除类型和状态筛选', onClick: () => { setPage(1); setType(''); setKind(''); setStatus('') } }, searchFilterLabel) : null)
-            : showLibrary && !activeAsset && (pagination.total > 0 || hasAppliedFilters) ? h('section', { className: 'pangea-asset-filters', 'aria-label': '筛选资产' },
+            : showLibrary && !activeAsset && (pagination.total > 0 || hasAppliedFilters || (state && pendingList)) ? h('section', { className: 'pangea-asset-filters', 'aria-label': '筛选资产' },
             h('form', { role: 'search', 'aria-label': '资产关键词搜索', className: 'pangea-asset-filter-search', onSubmit: event => { event.preventDefault(); setPage(1); setQuery(queryDraft.trim()) } },
-              h('input', { type: 'search', 'aria-label': '搜索资产', placeholder: '搜索标题、编号或文件路径…', style: { ...styles.input, border: '1px solid #e0e3df', borderRadius: 6, background: '#fff', color: '#25292e', padding: '10px 13px' }, value: queryDraft, onChange: event => setQueryDraft(event.target.value) })),
+              h('input', { type: 'search', 'aria-label': '搜索资产', placeholder: '搜索标题、编号或文件路径…', style: { ...styles.input, border: '1px solid #e0e3df', borderRadius: 6, background: '#fff', color: '#1d3555', padding: '10px 13px' }, value: queryDraft, onChange: event => setQueryDraft(event.target.value) })),
             h('div', { className: 'pangea-asset-filter-options' },
-              h('details', { className: 'pangea-asset-more-filters' },
+              h('details', { className: 'pangea-asset-more-filters',
+                onBlur:event=>{
+                  if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open=false
+                },
+                onKeyDown:event=>{
+                  if (event.key!=='Escape' || !event.currentTarget.open) return
+                  event.stopPropagation()
+                  event.currentTarget.open=false
+                  event.currentTarget.querySelector('summary')?.focus()
+                } },
                 h('summary', { 'aria-label': type || status && !['available', 'awaiting_review', 'failed'].includes(status) ? '更多筛选，已应用筛选' : '更多筛选', title: '更多筛选' },
                   h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', 'aria-hidden': true }, h('path', { d: 'M4 6h16M7 12h10M10 18h4' })), '更多筛选'),
                 h('div', { className: 'pangea-asset-filter-popover' },
@@ -2429,7 +2456,7 @@ window.__ModuleLoader__.load({
                 return h('tr', { key: asset.asset_id, className: 'pangea-asset-list-row', role: 'row' },
                   h('td', { role: 'cell' }, asset.status === 'available' ? h('input', { type: 'checkbox', checked: selectedAssetIds.includes(asset.asset_id), 'aria-label': `选择资产 ${asset.title}`, onChange: () => toggleSelectedAsset(asset.asset_id) }) : null),
                   h('td', { role: 'cell' }, h('div', { className: 'pangea-asset-file-cell' },
-                    h('span', { className: 'pangea-asset-filemark', 'aria-hidden': true }, assetFileIcon(asset.asset_type)),
+                    h('span', { className: 'pangea-asset-filemark', 'data-kind':asset.asset_type, 'aria-hidden': true }, assetFileIcon(asset.asset_type)),
                     h('div', { className: 'pangea-asset-filemeta' },
                       h('button', { type: 'button', className: 'pangea-asset-filetitle', title: asset.title, 'aria-label': asset.title, onClick: () => { void toggle(asset.asset_id) } }, asset.title,
                         h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M7 17 17 7' }), h('path', { d: 'M7 7h10v10' }))),
@@ -2487,7 +2514,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'pangea-asset-edit-actions' },
                   h('button', { type: 'button', disabled: busy || !editTitle.trim(), style: { ...styles.button, ...styles.primary }, onClick: () => { void saveEdit(asset.asset_id) } }, '保存'),
                   h('button', { type: 'button', style: styles.button, onClick: () => setEditingAssetId('') }, '取消'))))) : null,
-              isExpanded ? h('div', { style: { marginTop: 9, borderTop: '1px solid var(--dsw-alias-border-l2, #444)', paddingTop: 9 } },
+              isExpanded ? h('div', { style: { marginTop: 9, borderTop: '1px solid var(--dsw-alias-border-l2, #365270)', paddingTop: 9 } },
                 h('details', { style: { margin: '12px 0 20px' } }, h('summary', { style: styles.meta }, '文件与版本信息'),
                   h('dl', { className: 'pangea-asset-fields', style: { display: 'grid', gridTemplateColumns: '110px minmax(0,1fr)', gap: 12, fontSize: 14 } },
                     [['资产编号', asset.asset_id], ['文件路径', asset.source_path], ['模块标签', (asset.module_tags ?? []).join('、') || '未设置'], ['语言标签', (asset.language_tags ?? []).join('、') || '未设置']].map(([label, value]) => h(React.Fragment, { key: label }, h('dt', null, label), h('dd', { style: { margin: 0, overflowWrap: 'anywhere' } }, value))))),
@@ -2551,8 +2578,8 @@ window.__ModuleLoader__.load({
                 : selectedAssetIds.length ? '新建分析时会作为结构化输入提交。' : '选择可用资料后，可将其带入新分析。')),
             h('div', { style: styles.wrap },
               selectedHistoricalIds.length ? h('button', { type: 'button', disabled: busy, style: styles.button, onClick: () => { void act('generate_methodology', { asset_ids: selectedHistoricalIds }) } }, '用 Skill 生成方法论候选') : null,
-              h('button', { type: 'button', disabled: busy || selectedAssetIds.length === 0, style: { ...styles.button, background: 'transparent', borderColor: '#ffffff40', color: '#fff' }, onClick: () => setSelectedAssets({}) }, '清空选择'),
-              h('button', { type: 'button', disabled: busy || selectedAssetIds.length === 0, style: { ...styles.button, ...styles.primary, background: '#fff', borderColor: '#fff', color: '#25292e' }, onClick: createRunFromSelection },
+              h('button', { type: 'button', disabled: busy || selectedAssetIds.length === 0, style: styles.button, onClick: () => setSelectedAssets({}) }, '清空选择'),
+              h('button', { type: 'button', disabled: busy || selectedAssetIds.length === 0, className:'pg-asset-start', style: { ...styles.button, ...styles.primary }, onClick: createRunFromSelection },
                 h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M7 17 17 7' }), h('path', { d: 'M7 7h10v10' })),
                 '用于新分析'))) : null,
           showLibrary && !activeAsset && pagination.total > 0 ? h('nav', { 'aria-label': '资产分页', style: { ...styles.row, marginTop: 17 } },

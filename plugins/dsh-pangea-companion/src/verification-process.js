@@ -357,7 +357,7 @@ export const processCss = motionCss + `
   }
   .vd-process > li {
     display:grid; justify-items:center; align-content:start; flex:1 1 0; position:relative;
-    color:#72839b; text-align:center; min-width:0; gap:10px; padding:0; margin:0;
+    color:#526a88; text-align:center; min-width:0; gap:10px; padding:0; margin:0;
     font-size:clamp(12px,2.35cqw,14px); line-height:1.35; font-weight:500; text-wrap:balance
   }
   .vd-process > li > button.vp-step {

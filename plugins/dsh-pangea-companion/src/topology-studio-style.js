@@ -4,11 +4,11 @@ import { topologyPortsCss } from './topology-ports.js'
 export const studioCss = `
 ${overviewCss}
 .mt-work .ts-mode { font:inherit; font-size:12px; height:35px; padding:4px 8px; border:1px solid var(--edge); border-radius:7px; color:#284259; background:white; max-width:138px }
-.mt-work .ts-page { display:flex; flex:1; min-height:0; flex-direction:column; font-size:13px; background:var(--pangea-canvas,#f2f4f9); color:var(--pangea-ink,#101725) }
+.mt-work .ts-page { display:flex; flex:1; min-height:0; flex-direction:column; font-size:13px; background:var(--pangea-canvas,#f2f4f9); color:var(--pangea-ink,#1d3555) }
 .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-row,.mt-work .ts-counts,.mt-work .ts-search,.mt-work .ts-seg { display:flex; align-items:center; gap:9px; flex-wrap:wrap }
 .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-search { justify-content:space-between; padding:14px 20px }
 .mt-work .ts-head { background:white; border-bottom:1px solid var(--edge); flex:none }
-.mt-work .ts-head select { text-overflow:ellipsis; max-width:min(65cqw,400px); background:transparent; color:var(--pangea-ink,#101725); border:0; padding:0 12px 0 0; font-size:17px; height:auto; font-weight:650; cursor:pointer }
+.mt-work .ts-head select { text-overflow:ellipsis; max-width:min(65cqw,400px); background:transparent; color:var(--pangea-ink,#1d3555); border:0; padding:0 12px 0 0; font-size:17px; height:auto; font-weight:650; cursor:pointer }
 .mt-work .ts-head small { display:block; margin-top:4px; overflow-wrap:anywhere }
 .mt-work .ts-tools { padding-block:11px; justify-content:flex-start; gap:14px }
 .mt-work .ts-seg { background:white; border:1px solid var(--edge); border-radius:9px; padding:3px; gap:3px }
@@ -50,7 +50,7 @@ ${overviewCss}
 .ts-layout .ts-body button.ts-end:hover { border-color:#78a8ef }
 .ts-layout .ts-end b { font:600 15px/1.45 ui-monospace,monospace; margin-top:3px }
 .ts-layout .ts-end small { color:var(--tone,#54718d); font-size:12px; text-align:left }
-.ts-layout .ts-light { font-size:12px; gap:4px; color:#667a91 }
+.ts-layout .ts-light { font-size:12px; gap:4px; color:#546d88 }
 .ts-layout .ts-light[data-link=up] { color:#087755 }
 .ts-layout .ts-light[data-link=down] { color:#c53b45 }
 .mt-work .ts-led { display:inline-block; flex:none; width:7px; height:7px; border-radius:50%; border:1px solid #7d8e9b }
@@ -116,4 +116,75 @@ ${overviewCss}
   .mt-work .ts-tools { max-height:150px; overflow:auto }
 }
 ${topologyPortsCss}
+
+/* A trace is a temporary highlight. The cable's own status and dash pattern stay visible. */
+.mt-work .ts-page { color:#1f3b5f; --edge:#d6e4f4; --sub:#56718f }
+.mt-work .ts-page .ts-tools { column-gap:10px; row-gap:7px; flex-wrap:wrap; min-width:0 }
+.mt-work .ts-page .ts-tools select.ts-mode { flex:0 0 auto; width:auto; max-width:100%; padding:0 26px 0 10px; background-color:#fff; border-color:#cbdcf0; border-radius:9px }
+.mt-work .ts-page .ts-device-select { white-space:nowrap; min-width:0; gap:10px }
+.mt-work .ts-page .ts-device-select select { width:auto; min-width:112px; max-width:clamp(124px,22cqw,290px); padding-right:26px; text-overflow:ellipsis }
+.mt-work .ts-page .ts-list { --ts-action-width:0px; --ts-padding-end:14px }
+.mt-work .ts-page .ts-list:has(.mt-delete-wire) { --ts-action-width:104px; --ts-padding-end:calc(14px + 8px + var(--ts-action-width) + 12px) }
+.mt-work .ts-page .ts-list .ts-columns { padding-right:var(--ts-padding-end); color:#425d7d; font-size:12px; background:#edf5ff }
+.mt-work .ts-page .ts-list .mt-wire-row:has(.mt-delete-wire) { grid-template-columns:minmax(0,1fr) var(--ts-action-width) }
+.mt-work .ts-page .ts-list .mt-wire-row:not(:has(.mt-delete-wire)) { padding-right:0; grid-template-columns:1fr }
+.mt-work .ts-page .ts-list .mt-wire-row .mt-delete-wire { display:inline-flex; align-items:center; gap:6px; justify-content:center; padding-inline:9px; white-space:nowrap }
+.mt-work .ts-page .ts-list .mt-delete-wire > span { display:inline-flex }
+.mt-work .ts-page .ts-list [data-wire] > b { color:#135aab; font-variant-numeric:tabular-nums }
+.mt-work .ts-page .ts-seg { background:#e1ebf9; border:0; gap:2px; padding:3px; border-radius:11px }
+.mt-work .ts-page .ts-seg button { border:0; color:#456486; background:transparent; min-height:31px; padding:5px 11px; border-radius:8px }
+.mt-work .ts-page .ts-seg button:is(:hover,[aria-pressed=true]) { background:white; color:#095ec9; box-shadow:0 1px 5px #245b9820 }
+.mt-work .ts-page .ts-search { border-radius:10px; border-color:#d1e0f3 }
+.mt-work .ts-page .ts-search:focus-within { border-color:#3586f9; box-shadow:0 0 0 3px #1472f821 }
+.mt-work .ts-page .ts-head select { border-radius:9px; padding-block:6px }
+.mt-work .ts-page .ts-head select:hover { background-color:#edf6ff }
+.mt-work .ts-layout > :is(.tm-map,.ts-dock),.mt-work :is(.ts-list,.ts-change) {
+  border-radius:15px; border-color:#d6e5f6; box-shadow:0 3px 9px #336caa07;
+}
+.mt-work .ts-layout .ts-detail-head { background:linear-gradient(110deg,#eff7ff,#fafdff); color:#193c62 }
+.mt-work .ts-layout .ts-dock .ts-body { padding-inline:13px; overscroll-behavior:contain }
+.mt-work .ts-layout button.ts-entry { padding:14px 11px; margin-top:4px; line-height:1.5; border:1px solid transparent; border-radius:11px }
+.mt-work .ts-layout button.ts-entry + .ts-entry { margin-top:0; border-top-color:#e1ebf7 }
+.mt-work .ts-layout .ts-entry .ts-line b { color:#215990; font-size:14px; font-variant-numeric:tabular-nums }
+.mt-work .ts-layout .ts-entry small { color:#405f82; font-size:12px; overflow-wrap:anywhere }
+.mt-work .ts-layout .ts-entry:is([data-trace=true],:focus-visible,:hover:enabled) {
+  color:#085fc6; background:#edf6ff; border-color:#a9cffb; box-shadow:inset 3px 0 #1a83fa;
+}
+.mt-work .ts-page .ts-list .mt-wire-row:is(:hover,:focus-within) { background:#f2f8ff }
+.mt-work .ts-layout .tm-map { --tm-ink:#19385b; --tm-canvas:#f5faff; --tm-edge:#d2e3f6; --tm-sub:#48698b }
+.mt-work .ts-layout .tm-map .tm-scroll {
+  background:radial-gradient(circle,#accbe877 1px,transparent 1.25px) center/17px 17px,
+    radial-gradient(ellipse at 55% -50%,#e5f2ff 0%,transparent 75%),#f6faff;
+}
+.mt-work .ts-layout .tm-map .tm-unit { border-radius:12px; border-color:#aec9e9; box-shadow:0 3px 8px #21518513 }
+.mt-work .ts-layout .tm-map .tm-picked { border-color:#2583f4; box-shadow:0 0 0 3px #1077f51c,0 6px 16px #005ed11b }
+.mt-work .ts-layout .tm-map .tm-face strong { color:#1b3d68; font-size:15px; font-weight:620 }
+.mt-work .tm-map .tm-face:hover .tm-model { color:#1a67c2 }
+.mt-work .tm-map .tm-scene button.tm-number::before,
+.mt-work .tm-map .tm-enclosure .dp-label button.tm-face::before { content:""; position:absolute; inset:-5px; border-radius:inherit }
+.mt-work .tm-map .tm-enclosure .dp-label button.tm-face { position:relative }
+.mt-work .tm-map .tm-scene button.tm-number { border-radius:8px; font-variant-numeric:tabular-nums; font-size:12px }
+.mt-work .tm-map .tm-scene button.tm-number[aria-pressed=true] { box-shadow:0 0 0 3px #eaf4ff,0 5px 10px #155caa21 }
+.mt-work .tm-map .tm-highlight .tm-halo { stroke:#b6dbff; stroke-width:9; opacity:.8 }
+.mt-work .tm-map .tm-highlight .tm-thread { stroke-width:3.1 }
+.mt-work .tm-map .tm-highlight[data-state=manual] .tm-thread { stroke:#0d71db }
+.mt-work .tm-map .tm-legend { font-size:12px; background:#fbfdff }
+.mt-work .tm-map .tm-scene button[data-tm-port]:is(:hover:enabled,:focus-visible) { outline:2px solid #2175e9; outline-offset:1px }
+.mt-work .tm-map .tm-scene button[data-tm-port][aria-pressed=true] { box-shadow:0 0 0 2px var(--tm-wire),0 0 0 5px #cfe7ff }
+.mt-work .tm-map [data-state=manual] { --tm-wire:#425e80 }
+.mt-work .tm-map .tm-zoom button:enabled:hover { background:#e6f3ff; color:#065fc0 }
+@media (prefers-reduced-motion:no-preference) {
+  :root:not([data-pangea-motion=quiet]) .mt-work {
+    & .ts-layout :is(.tm-unit,.tm-cables g,.tm-number,.tm-thread,.tm-halo,.ts-entry,.tm-plug) {
+      transition:opacity .2s,border-color .2s,color .14s,box-shadow .23s,stroke-width .21s,stroke .19s,background-color .18s;
+    }
+    & .ts-layout .tm-highlight .tm-halo { animation:tm-trace .45s cubic-bezier(.17,.82,.26,1) }
+    & .ts-layout .ts-dock .ts-body:not(:has(.ts-entry)), & .ts-list, & .ts-change { animation:tm-detail .28s cubic-bezier(.21,.78,.24,1) }
+    & .ts-page .ts-seg button svg { transition:transform .25s cubic-bezier(.21,.78,.24,1) }
+    & .ts-page .ts-seg button:hover svg { transform:scale(1.1) }
+  }
+  @keyframes tm-detail { from { opacity:.6; translate:0 5px } }
+  @keyframes tm-trace { from { stroke-width:2; opacity:.2 } 57% { stroke-width:12; opacity:.96 } }
+}
+:root[data-pangea-motion=quiet] .mt-work .tm-map :is(.tm-unit,.tm-cables g) { transition:none }
 `

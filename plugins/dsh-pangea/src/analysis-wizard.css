@@ -168,35 +168,18 @@
 .studio-plan summary { cursor: pointer; font-weight: 540; margin-bottom: 10px }
 .pangea-ui .studio-execution .callout { border-radius: 12px }
 
-/* Small layered document illustrations, scalable and independent of network assets. */
+/* Vector illustrations retain their own coordinate system at each density. */
 .studio-art {
-  display: block; flex: none; position: relative; width: 1.18em; height: 1em;
-  font-size: clamp(64px,8.2cqw,94px); margin: 0 6px; filter: drop-shadow(0 .05em .06em #4776be26);
+  display:block; flex:none; position:relative; width:1.255em; height:1em;
+  font-size:clamp(70px,8.2cqw,98px); margin:0 5px;
 }
-.studio-art i { display: block; position: absolute; border-radius: .062em }
-.studio-art.folder { transform: rotate(-6deg) }
-.studio-art.folder i:first-child { inset: 23% 11% 3% 5%; background: linear-gradient(140deg,#95cdff,#3887f8) }
-.studio-art.folder i:nth-child(2), .studio-art.folder i:nth-child(3), .studio-art.chart::before {
-  inset: 2% 29% 19% 22%; background: linear-gradient(110deg,#fff,#e6e9f0); transform: rotate(-4deg);
-  box-shadow: inset 1px 1px 2px white, .035em .02em .1em #233a6940;
-}
-.studio-art.folder i:nth-child(3) { inset: 18% 12% 13% 42%; transform: rotate(3deg) }
-.studio-art.folder :is(i:nth-child(2), i:nth-child(3))::before {
-  content: ""; position: absolute; top: 18%; left: 15%; width: 65%; height: .043em; border-radius: .1em;
-  background: #d9dee9; box-shadow: 0 .096em #e1e6ef, 0 .19em #d9dee9;
-}
-.studio-art.folder i:last-child {
-  inset: 45% 7% 2% 9%; transform: skewX(-15deg); border-top-left-radius: .12em;
-  background: linear-gradient(170deg,#aed7ff,#5ba1fe 80%,#5992fa);
-  box-shadow: inset 1px 2px 2px #ffffffc2, inset -.03em -.03em .08em #ffffff60, 0 .06em .06em -.05em #1566f1;
-}
-.studio-art.chart { width: 1em; margin-inline: .14em }
-.studio-art.chart::before { content: ""; position: absolute; inset: 0 9% 0 9%; border-radius: .09em; transform: none; background: linear-gradient(120deg,#edf6ff,#c5dbff); border: 1px solid #98bffa; clip-path: polygon(0 0,70% 0,100% 24%,100% 100%,0 100%) }
-.studio-art.chart i { width: 11%; bottom: 21%; background: linear-gradient(#81c8ff,#227af7); border-radius: .03em; box-shadow: inset 1px 1px 1px #ffffff91 }
-.studio-art.chart i:nth-child(1) { left: 25%; height: 28% }
-.studio-art.chart i:nth-child(2) { left: 44%; height: 43% }
-.studio-art.chart i:nth-child(3) { left: 63%; height: 58% }
-.studio-art.chart i:last-child { height: 3%; background: #c4d3ee; width: 62%; left: 19%; bottom: 14% }
+.studio-art > svg { display:block; width:100%; height:100%; overflow:visible }
+.studio-art .pg-folder-lip { transform-origin:74px 101px }
+.studio-art .pg-sheet, .studio-art .pg-paper { transform-origin:72px 95px }
+.studio-art .pg-bar { transform-origin:70px 82px }
+.studio-art :is(.pg-folder-code,.pg-folder-branch) { transform-origin:77px 74px }
+.studio-art .pg-folder-branch, .studio-repository[data-source=git] .pg-folder-code { opacity:0; scale:.64 }
+.studio-repository[data-source=git] .pg-folder-branch { opacity:1; scale:1 }
 
 @media (max-height: 814px) {
   .pangea-ui.pangea-create-workspace[data-step] { --step-gap: 13px; padding-block: 15px }
@@ -297,13 +280,45 @@
 }
 
 
-@container repository-form (min-width: 700px) {
-  .studio-repository .pangea-repository-source[data-mode=git] {
-    grid-template-columns: minmax(185px,.72fr) minmax(220px,1fr) minmax(145px,.55fr);
+/* Keep the source paired with its path, then the name paired with the optional pipeline. */
+.studio-repository .studio-destination, .pangea-ui.studio-repository .pangea-repository-source {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:14px 20px;
+}
+.studio-repository .studio-lead strong { overflow-wrap:anywhere }
+.studio-repository .studio-location code { min-width:0; flex:1 1 12em }
+.studio-repository .wizard-footer .studio-note { font-size:14px; line-height:1.5 }
+.studio-repository .wizard-footer .btn { flex:none }
+.studio-repository .pangea-repository-source p { color:#486387; font-size:14px }
+.studio-repository .pangea-repository-source [role=alert] { color:#b02b3c }
+.studio-repository .pangea-repository-source details { font-size:14px; color:var(--text) }
+.studio-repository .pangea-repository-source summary { color:#095fcd; cursor:pointer; width:fit-content }
+.studio-repository .pangea-repository-source details > label:not(.field) { display:flex;align-items:center;gap:8px;margin-top:9px }
+.studio-repository .pangea-repository-source [aria-label="打桩前自动同步"] { width:16px; height:16px; accent-color:#0968ef }
+.studio-repository .b06-copy-progress { background:#e2efff; border-radius:10px; height:6px }
+.studio-repository .b06-copy-progress::before { border-radius:inherit; background:linear-gradient(90deg,#23bcd7,#1471ff 62%,#4a9dff) }
+.studio-repository .studio-import-status { min-width:0; padding:clamp(14px,4vh,48px) 0 }
+.studio-repository .studio-import-status p { margin:0; font-size:14px; color:var(--muted); overflow-wrap:anywhere }
+@container repository-form (min-width: 606px) {
+  .pangea-ui.studio-repository .pangea-repository-source,.studio-repository .studio-destination {
+    grid-template-columns:minmax(164px, .8fr) minmax(145px,1fr) minmax(148px,.56fr);
   }
-  .studio-repository [data-mode=git] .field:has([aria-label="Git 仓库地址"]) { grid-column: 2 / -1 }
-  .studio-repository [data-mode=git] .field:has([aria-label="分析分支"]) { grid-column: 1 / 3 }
-  .studio-repository [data-mode=git] .field:has([aria-label="项目构建流水线 URL"]) { grid-column: 1 / -1 }
+  .studio-repository .pangea-repository-source > .field:nth-child(2),
+  .studio-repository .studio-destination > .field:last-child { grid-column:2 / -1 }
+  .studio-repository .pangea-repository-source .studio-branch { grid-column:1 / 3 }
+}
+@container repository-form (min-width: 606px) and (max-width: 795px) {
+  .studio-repository .studio-folder-input { gap:6px }
+  .studio-repository .studio-folder-input .btn { padding-inline:10px }
+}
+@media (max-height: 814px) {
+  .pangea-ui.studio-repository { --step-gap:15px; padding-block:16px }
+  .pangea-ui.studio-repository .create-import-shell { padding:20px 24px }
+  .pangea-ui.studio-repository .create-import-shell .field { gap:5px; font-size:14px }
+  .pangea-ui.studio-repository .field :is(input,select) { height:41px; font-size:14px }
+  .pangea-ui.studio-repository .pangea-repository-source { row-gap:10px }
+  .studio-repository .studio-lead { padding-block:9px; min-height:94px }
+  .studio-repository .studio-art { font-size:72px }
+  .studio-repository .studio-location { padding:12px 14px }
 }
 .studio-repository [data-mode=git] > p:not([role=alert]) { font-size: 13px; color: var(--muted) }
 .studio-repository [data-mode=git] .b06-button:disabled { color: #73829a; background: #f0f3f9; opacity: 1 }

@@ -188,3 +188,21 @@ test('a blocked saved provider or idle model picker never claims an active model
   assert.equal(h.calls.length,1)
   h.cleanup()
 })
+
+test('an unchanged agent selection retains the confirmed catalog and explicit model', async () => {
+  const h = harness()
+  h.render()
+  await h.reply(h.calls[0], catalog())
+  let tree = h.render()
+  const models = tree.find(node => node.props['aria-label'] === 'Agent 模型')
+  models.props.onChange({target:{value:'native'}})
+  tree = h.render()
+  const previous = h.states[panelSlot.analysisAgentModels]
+  const choice = tree.find(node => node.props['aria-label'] === '外部 Agent')
+  choice.props.onChange({target:{value:choice.props.value}})
+  tree = h.render()
+  assert.equal(h.states[panelSlot.analysisAgentModels],previous)
+  assert.equal(tree.find(node => node.props['aria-label'] === 'Agent 模型').props.value,'native')
+  assert.equal(button(tree,'下一步 · 确认创建').props.disabled,false)
+  assert.equal(h.calls.length,1)
+})

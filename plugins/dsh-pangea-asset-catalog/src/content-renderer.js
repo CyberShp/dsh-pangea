@@ -121,11 +121,12 @@ export function createAssetContentRenderer(h) {
   }
 
   const literalFields = new Set(['path', 'file_path', 'source_path', 'source_name', 'location', 'url', 'uri', 'code', 'id', 'item_id', 'asset_id'])
-  function value(input, { literal = false } = {}) {
+  const fields = { path:'文件路径', file_path:'文件路径', source_path:'来源路径', source_name:'原文件名', location:'所在位置', quote:'原文', page:'页码' }
+  function value(input, { literal = false, source = false } = {}) {
     if (Array.isArray(input)) return input.length
-      ? h('ul', { className: 'pangea-asset-value-list' }, input.map((entry, index) => h('li', { key: index }, value(entry, { literal })))) : '[]'
+      ? h('ul', { className: 'pangea-asset-value-list' }, input.map((entry, index) => h('li', { key: index }, value(entry, { literal, source })))) : '[]'
     if (input && typeof input === 'object') return Object.keys(input).length
-      ? h('dl', { className: 'pangea-asset-value-fields' }, Object.entries(input).map(([key, entry]) => h('div', { key }, h('dt', null, key), h('dd', null, value(entry, { literal: literal || literalFields.has(key) }))))) : '{}'
+      ? h('dl', { className: 'pangea-asset-value-fields' }, Object.entries(input).map(([key, entry]) => h('div', { key }, h('dt', source ? {title:key} : null, source && Object.hasOwn(fields,key) ? fields[key] : key), h('dd', null, value(entry, { literal: literal || literalFields.has(key), source }))))) : '{}'
     if (literal) return h('span', { className: 'pangea-asset-literal-value' }, input === null ? 'null' : String(input ?? ''))
     return body(input === null ? 'null' : String(input ?? ''))
   }

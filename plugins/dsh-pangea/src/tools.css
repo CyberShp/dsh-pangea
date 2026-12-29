@@ -1,0 +1,192 @@
+/* Settings and the read-only assistant use the same controls as the business pages. */
+.pangea-ui.pangea-settings-workspace {
+  & > .pangea-page-header { padding-block:clamp(18px,2.5vh,29px) 13px }
+  & .settings-nav { border-radius:11px; background:#e7eef8; padding:3px; gap:2px }
+  & .settings-nav button { padding:6px clamp(8px,1.3cqw,16px); isolation:isolate; position:relative; font-size:13px; gap:7px }
+  & .settings-nav button.active { background:transparent; box-shadow:none }
+  & .settings-nav button.active::before {
+    content:""; position:absolute; z-index:-1; inset:0; background:white; border-radius:inherit; pointer-events:none;
+    transform-origin:0 0; box-shadow:0 1px 4px #15498221,inset 0 0 0 1px #e0eafa;
+  }
+  & .settings-content { padding-block:16px 26px }
+  & .settings-shortcuts { display:flex; gap:8px; align-items:center; flex-wrap:wrap }
+  & .settings-groups { gap:13px }
+  & .settings-group { padding-inline:clamp(17px,2.2cqw,26px); overflow-wrap:anywhere }
+  & .settings-overview-card { padding-block:clamp(15px,2.1vh,21px) }
+  & .settings-overview-head { gap:14px }
+  & .settings-overview-card h3 { font-size:16px; letter-spacing:-.012em }
+  & .settings-overview-card :is(p,.settings-form-note) { font-size:13px; color:var(--pangea-muted); line-height:1.65 }
+  & .settings-overview-card .settings-overview-foot { margin-top:2px; margin-left:56px }
+  & .settings-brand-icon { width:42px; height:42px; border-radius:13px; color:#0c68de; background:linear-gradient(135deg,#e7f5ff,#dbeaff); box-shadow:inset 0 0 0 1px #197ddb0b }
+  & .settings-brand-icon svg { width:22px; height:22px }
+  & [data-icon=Cpu] .settings-brand-icon { color:#027f80; background:linear-gradient(135deg,#e7f9f8,#cef6f1) }
+  & [data-icon=Plug] .settings-brand-icon { color:#1279b2; background:linear-gradient(135deg,#edfbff,#d7f1ff) }
+  & [data-icon=BookOpen] .settings-brand-icon { color:#b96614; background:linear-gradient(135deg,#fff7e7,#ffebcc) }
+  & [data-icon=PackageCheck] .settings-brand-icon { color:#476ca5; background:linear-gradient(135deg,#eef6fe,#e1ebfb) }
+  & .settings-group .btn { min-height:36px; white-space:nowrap; font-size:13px; border-radius:9px }
+  & .settings-group:hover, & .settings-group:focus-within { border-color:#c7ddfa; box-shadow:0 4px 14px #1758ae08 }
+  & .settings-help { line-height:1.6 }
+  & .settings-help p { font-size:13px; line-height:1.65; margin:5px 0 }
+  & .settings-section-head h2 { font-size:20px }
+  & .settings-update-card .settings-version-hero {
+    padding:20px; background:radial-gradient(ellipse at 100% 10%,#cbe7ff,transparent 65%),linear-gradient(102deg,#f1f9ff,#e2f1ff);
+    border:1px solid #d7e7fc;
+  }
+  & [data-pangea-component-versions] { font:12px/1.9 ui-monospace,Consolas,monospace; font-variant-numeric:tabular-nums }
+  & [data-pangea-native-models] button:focus-visible { outline:2px solid var(--pangea-blue); outline-offset:2px }
+}
+@container settings (min-width:810px) {
+  .pangea-ui.pangea-settings-workspace .settings-group:has([data-icon=Activity]) {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0; padding-block:20px;
+    & .settings-overview-head { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:13px 15px }
+    & .settings-overview-head .btn { grid-column:2; justify-self:start; align-self:end }
+    & .settings-overview-card { padding:0 1.7cqw 0 0; display:grid }
+    & .settings-overview-card + .settings-overview-card { padding:0 0 0 2.2cqw; border-top:0; border-left:1px solid var(--pangea-line) }
+  }
+}
+@container settings (max-width:845px) {
+  .pangea-ui.pangea-settings-workspace {
+    & .settings-nav button { padding-inline:10px }
+    & .settings-nav svg { display:none }
+    & [data-icon=Plug] .settings-overview-head { display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px 14px }
+    & .settings-shortcuts { grid-column:2 }
+  }
+}
+@container settings (max-width:580px) {
+  .pangea-ui.pangea-settings-workspace {
+    & .settings-group .settings-overview-head { display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px }
+    & .settings-overview-head > .btn { justify-self:start; grid-column:2 }
+    & .settings-overview-card .settings-overview-foot { margin-left:52px }
+    & .settings-nav { max-height:108px; overflow:auto }
+  }
+}
+[data-pangea-task-panel] {
+  & h1 { font-size:clamp(21px,2.3cqw,24px); line-height:1.45; letter-spacing:-.02em }
+  & [data-pangea-assistant-task-tabs] { margin-top:12px; padding:3px; gap:2px; border-radius:11px; background:#e7eef8 }
+  & [data-pangea-assistant-task-tabs] button {
+    background:none; border:0; color:var(--pangea-muted); padding:6px 12px; font-size:13px; gap:5px; min-height:33px;
+  }
+  & [data-pangea-assistant-task-tabs] button:hover { color:var(--pangea-link); background:#ffffff70 }
+  & [data-pangea-assistant-task-tabs] button[aria-current=page] { background:white; color:var(--pangea-ink); box-shadow:0 1px 4px #15498221; font-weight:630 }
+  & [data-pangea-assistant-task-tabs] small { font-weight:600; font-size:12px }
+  & [data-pangea-assistant-back] { font-size:13px; color:var(--pangea-link); border-color:#d2e2f7; white-space:nowrap }
+  & :is([data-pangea-assistant-head],[data-pangea-assistant-process]) {
+    border-radius:16px; padding:clamp(16px,2cqw,23px); margin-block:14px; row-gap:12px;
+  }
+  & [data-pangea-assistant-head] {
+    background:radial-gradient(ellipse 420px 130px at 93% -18%,#e0f1ff,transparent),white;
+  }
+  & [data-pangea-assistant-card] [data-pangea-assistant-icon] { background:linear-gradient(140deg,#edfbff,#deecff) }
+  & [data-pangea-assistant-title], & [data-pangea-assistant-process-head] strong { font-size:16px }
+  & [data-pangea-assistant-conversations] { padding-top:11px; gap:10px 16px }
+  & [data-pangea-assistant-session-badge], & [data-pangea-assistant-discussion-controls] { max-width:100%; min-width:0 }
+  & [data-pangea-assistant-select] { max-width:min(100%,430px); min-width:0; text-overflow:ellipsis }
+  & [data-pangea-assistant-feedback] { background:#f2f7ff; padding:9px 13px; gap:4px 8px; font-size:13px }
+  & [data-pangea-assistant-feedback=error], & [data-pangea-assistant-process-error] { background:#fff3ef; color:#ad3134; padding:12px; border-radius:10px }
+  & :is([data-pangea-assistant-new],[data-pangea-discussion-open]) {
+    --pg-shine:#99eaff21; background:var(--pg-glow),linear-gradient(#1170f4,#075dde); box-shadow:0 3px 8px #1057d21f; border-color:#166aee;
+  }
+  & [data-pangea-assistant-process-status]:is([data-pangea-assistant-process-status=stopped],[data-pangea-assistant-process-status=interrupted],[data-pangea-assistant-process-status=killed]) {
+    background:#fff3df; color:#92510e;
+  }
+  & [data-pangea-assistant-process-event] {
+    padding:10px 8px; gap:10px; align-items:start; font-size:14px; border-color:#e9eff8; color:#234566;
+    --event-ink:#456892; --event-light:#eff5fb; --event-dot:#96b5da;
+  }
+  & [data-pangea-assistant-process-event=ok] { --event-ink:#097460; --event-light:#e7f8f2; --event-dot:#18a88b }
+  & [data-pangea-assistant-process-event=start] { --event-ink:#135fcb; --event-light:#ebf4ff; --event-dot:#448af6 }
+  & [data-pangea-assistant-process-event=error] { --event-ink:#ad363e; --event-light:#fff0eb; --event-dot:#dc575f }
+  & [data-pangea-assistant-process-event] [data-pangea-assistant-process-dot] { background:var(--event-dot); box-shadow:0 0 0 4px var(--event-light); margin-top:9px }
+  & [data-pangea-assistant-process-event]:is(:hover,:focus-within) { background:#f7fbff }
+  & [data-pangea-assistant-process-event] time { line-height:25px; font-size:12px; color:#517299; white-space:nowrap }
+  & [data-pangea-event-data] summary { display:flex; flex-wrap:wrap; align-items:center; gap:5px 10px; min-height:25px; cursor:pointer; border-radius:5px; list-style:none }
+  & [data-pangea-event-data] summary svg { color:#6787af; margin-left:auto }
+  & [data-pangea-event-data][open] summary svg { rotate:180deg; color:var(--pangea-link) }
+  & [data-pangea-event-data] summary:hover strong { color:var(--pangea-link) }
+  & [data-pangea-event-data] > div { white-space:pre-wrap; padding:12px 14px; margin:8px 0 3px; background:#eef5fc; border-radius:9px; font:12px/1.75 ui-monospace,Consolas,monospace }
+  & [data-pangea-event-note] { font-size:12px; font-weight:540; color:var(--event-ink); background:var(--event-light); border-radius:6px; padding:1px 7px }
+  & [data-pangea-event-duration] { font-variant-numeric:tabular-nums; font-size:12px; color:var(--pangea-muted) }
+}
+@media (prefers-reduced-motion:no-preference) {
+  :root:not([data-pangea-motion=quiet]) {
+    & [data-pangea-task-panel] :is([data-pangea-assistant-head],[data-pangea-assistant-process],[data-pangea-event-data][open] > div) { animation:pg-settle .3s var(--pg-settle) backwards }
+    & [data-pangea-assistant-process] { animation-delay:45ms }
+    & [data-pangea-task-panel] :is(button,[data-pangea-event-data] summary svg) {
+      transition:color .15s,background-color .16s,rotate .3s var(--pg-settle),scale .24s var(--pg-settle),box-shadow .25s;
+    }
+    & [data-pangea-task-panel] button:active:enabled { scale:.975 }
+    & [data-pangea-assistant-back] svg { transition:translate .27s var(--pg-spring) }
+    & [data-pangea-assistant-back]:hover svg { translate:-3px 0 }
+    & [data-pangea-assistant-new]:hover path:not(:first-child) { transform-origin:17px 7px; rotate:90deg; transition:rotate .4s var(--pg-spring) }
+    & .pangea-settings-workspace {
+      & .settings-group { transition:border-color .22s,box-shadow .25s }
+      & .settings-brand-icon { transition:translate .3s var(--pg-settle),rotate .42s var(--pg-spring),box-shadow .22s }
+      & .settings-overview-card:is(:hover,:focus-within) .settings-brand-icon { translate:0 -2px; rotate:-5deg; box-shadow:0 4px 11px #1769dd13 }
+      & .settings-overview-card[data-icon=Activity]:is(:hover,:focus-within) svg path { animation:pg-draw-check .48s var(--pg-settle) }
+      & .settings-overview-card[data-icon=BookOpen]:is(:hover,:focus-within) .settings-brand-icon path { animation:pg-fold .46s var(--pg-settle) }
+      & .settings-content > :is(.settings-main-cols,.settings-groups,[data-pangea-native-models]) { animation:pg-settle .26s var(--pg-settle) }
+    }
+  }
+}
+
+[data-pangea-product-nav] [data-pg-return-task] {
+  display:flex; flex:none; align-items:center; gap:10px; text-align:left; padding:9px 12px;
+  width:100%; min-width:0; margin-top:8px; border-radius:11px; border:1px solid #c9dff9; cursor:pointer;
+  background:linear-gradient(109deg,#f8fcff,#edfbff); color:#1963c5;
+  & svg { flex:none; height:19px; width:19px }
+  & > span { display:grid; gap:3px; min-width:0 }
+  & small { font:530 12px/1.4 var(--pangea-font) }
+  & strong { font:610 13px/1.45 var(--pangea-font); color:#23456c; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  &:hover { background:white; border-color:#96bff1 }
+}
+[data-pangea-nav-collapsed=true] [data-pg-return-task] { justify-content:center; padding:8px 0 }
+[data-pangea-spaces] {
+  & .pg-space-row { padding-block:clamp(16px,2.1vh,21px) }
+  & .pg-space-row:is(:hover,:focus-within) { background:#f5faff }
+  & .pg-space-row[data-current=true] .pg-space-name { color:#095bb7 }
+  & .pg-space-btn.primary { background:linear-gradient(#1c7aff,#0969ee); box-shadow:0 3px 8px #1063cc1c }
+  & .pg-space-btn:focus-visible { outline:2px solid var(--pangea-blue); outline-offset:2px }
+}
+[data-composer-seat] {
+  & [data-pangea-hero] { color:var(--pangea-ink); font-weight:685 }
+  & [data-composer-card] { border-color:#cfdef4; border-radius:18px; box-shadow:0 3px 6px #0d499108,0 12px 34px #1d62b30d }
+  & [data-composer-card]:focus-within { border-color:#8ab9fb; box-shadow:0 0 0 3px #127dff10,0 10px 32px #1559ad10 }
+  & [data-composer-card] [data-composer-placeholder] { color:#647b9a }
+  & [data-composer-card] button[aria-label=发送消息]:enabled { background:linear-gradient(#248bff,#0566ec); color:white; box-shadow:0 2px 7px #1876da25 }
+  & [data-composer-card] button[aria-label=发送消息]:disabled { background:#c5d9f7 }
+}
+[data-sidebar-right-panel] [data-dockkit-strip] { background:linear-gradient(100deg,#edf5ff,#f3f8ff) }
+[data-dockkit-strip] [data-dockkit-tab] { color:#4a6383 }
+[data-dockkit-pane-body] [data-files-page] [class$="_directory"] { color:#526989 }
+[data-dockkit-pane-body] [data-files-page] [data-files-entry]:hover { background:#ecf5ff; color:#124990 }
+@keyframes pg-tool-appear { from { opacity:.5; translate:7px 0 } }
+@keyframes pg-mark-rise { 0% { opacity:.18; translate:0 5px } 60% { translate:0 -1px } }
+@media (prefers-reduced-motion:no-preference) {
+  :root:not([data-pangea-motion=quiet]) {
+    & [data-pg-return-task] { animation:pg-settle .3s var(--pg-settle) }
+    & [data-pg-return-task] svg { transition:translate .26s var(--pg-spring) }
+    & [data-pg-return-task]:hover svg { translate:-3px 0 }
+    & [data-pangea-spaces] {
+      & .pg-space-heading { animation:pg-settle .24s var(--pg-settle) }
+      & .pg-space-symbol { transition:rotate .37s var(--pg-spring),translate .3s var(--pg-settle) }
+      & .pg-space-row:is(:hover,:focus-within) .pg-space-symbol { rotate:-6deg; translate:0 -1px }
+      & :is(.pg-space-row,.pg-space-btn) { transition:background-color .16s,color .16s,scale .2s var(--pg-settle) }
+      & .pg-space-btn:active:enabled { scale:.97 }
+    }
+    & [data-composer-seat] {
+      & [data-pangea-hero] { animation:pg-settle .42s var(--pg-settle) }
+      & [data-pangea-hero] [data-pangea-mark] i { animation:pg-mark-rise .42s var(--pg-settle) backwards }
+      & [data-pangea-hero] [data-pangea-mark] i:nth-child(2) { animation-delay:65ms }
+      & [data-pangea-hero] [data-pangea-mark] i:last-child { animation-delay:115ms }
+      & [data-pangea-hero]:hover [data-pangea-mark] i:first-child { translate:0 4px }
+      & [data-pangea-hero]:hover [data-pangea-mark] i:last-child { translate:0 -4px }
+      & [data-composer-card] { transition:box-shadow .3s,border-color .22s }
+      & [data-composer-card] button { transition:background-color .17s,box-shadow .21s,scale .25s var(--pg-settle) }
+      & [data-composer-card] button:active:enabled { scale:.955 }
+      & [data-composer-card] button[aria-label=发送消息] svg { transition:translate .28s var(--pg-spring) }
+      & [data-composer-card] button[aria-label=发送消息]:hover:enabled svg { translate:0 -2px }
+    }
+    & [data-dockkit-strip] :is(button,[data-dockkit-tab]), & [data-files-page] [data-files-entry] { transition:color .18s,background-color .16s }
+    & [data-dockkit-strip] [data-dockkit-tab-active] { animation:pg-tool-appear .24s var(--pg-settle) }
+  }
+}

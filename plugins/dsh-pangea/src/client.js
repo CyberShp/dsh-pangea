@@ -10,7 +10,8 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     /* PRODUCT_UI_COMPONENTS */
-    const productUi = createProductUi(React)
+    /* PRODUCT_MOTION */
+    const productUi = createProductUi(React, selectionRef)
 
     const inject = ['slots', 'layout', 'remoteAccess', 'remote', 'remote.workspaceFiles', 'uiWorkspace', 'uiSession', 'workspaces', 'sessions', 'sidebarRight', 'sidebarRightTabs']
     const PANEL_ID = 'pangea'
@@ -40,7 +41,7 @@ window.__ModuleLoader__.load({
           --pangea-surface: #fff;
           --pangea-canvas: #f2f4f9;
           --pangea-hairline: #1a325616;
-          --pangea-ink: #101725;
+          --pangea-ink: #142744;
           --pangea-muted: #53617b;
           --pangea-line: #dce2ed;
           --pangea-red: #bc2937;
@@ -53,7 +54,7 @@ window.__ModuleLoader__.load({
           --pangea-card-shadow: 0 2px 7px #152a4907, 0 8px 24px #152a4904;
           --pangea-control-border: #c8d1df;
           --pangea-dialog-shadow: 0 32px 84px #111e3d38, 0 7px 22px #1524431f;
-          --pangea-veil: rgb(23 40 78 / 56%);
+          --pangea-veil: rgb(30 68 114 / 28%);
           --pangea-radius: 16px;
           --pangea-gutter: clamp(18px, 2.55vw, 42px);
           --pangea-panel: var(--pangea-surface);
@@ -72,7 +73,7 @@ window.__ModuleLoader__.load({
           --dsw-alias-label-secondary: #4d5560;
           --dsw-alias-label-tertiary: #7a828d;
           --dsw-alias-label-on-primary: #ffffff;
-          --dsw-alias-border-l1: rgba(23,25,29,.08);
+          --dsw-alias-border-l1: rgba(32,74,123,.08);
           --dsw-alias-border-l2: #dfe3e8;
           --dsw-alias-interactive-bg-hover: #f0f2f4;
           --dsw-alias-state-business-primary: var(--pangea-blue);
@@ -128,7 +129,8 @@ window.__ModuleLoader__.load({
       `
       style.textContent += '\n' + /* PRODUCT_UI_CSS */ ''
       document.head.appendChild(style)
-      return () => style.remove()
+      const stopMotion = installTaskTransitions(document)
+      return () => { stopMotion(); releaseLight(); style.remove() }
     }
 
     function ProductMark() {
@@ -188,13 +190,14 @@ window.__ModuleLoader__.load({
       return name || '未选择工作区'
     }
 
-    function ProductHeader({ service, scope, workspaceList, systemState, assistantVisible, assistantOpen, onToggleAssistant }) {
+    function ProductHeader({ service, scope, pageId, workspaceList, systemState, assistantVisible, assistantOpen, onToggleAssistant }) {
       return h('header', { 'data-pangea-topbar': true },
-        h('div', { 'data-pangea-topbar-title': true }, h('span', { 'data-pangea-topbar-subtitle': true }, '测试工作台')),
+        h('div', { 'data-pangea-topbar-title': true }, h('span', { key:pageId, 'data-pangea-topbar-subtitle': true }, pageId === 'workbench' ? '测试工作台' : pageLabels[pageId] || 'PANGEA')),
         h('button', { type:'button', onClick:()=>service.openPage(scope,'workspaces'), 'data-pangea-project': true, title: scope?.cwd ?? '', 'aria-label': `当前项目：${workspaceLabel(scope, workspaceList)}` },
           productIcon('workspace', 14), h('span', null, workspaceLabel(scope, workspaceList))),
         globalThis.dshDesktop ? h('span', { 'data-pangea-platform': true }, 'DESKTOP') : null,
         h('span', { 'data-pangea-topbar-spacer': true }),
+        h(MotionControl),
         assistantVisible ? h('button', {
           type: 'button', 'data-pangea-assistant-narrow-toggle': true,
           'aria-expanded': assistantOpen ? 'true' : 'false', onClick: onToggleAssistant,
@@ -485,11 +488,11 @@ window.__ModuleLoader__.load({
         node('div', 'settings-overview-head', node('div', 'settings-brand-icon', settingsIcon(icon)), node('div', 'settings-overview-copy', node('div', 'settings-overview-title', h('h3', null, title), state), h('p', null, description)), action),
         metrics, note && node('div', 'settings-overview-foot', node('span', 'settings-form-note', note)))
 
-      const modelCard = card('讨论助手模型', '管理讨论助手的模型和接口。', 'Cpu', null, null, null, button('打开模型设置', openModels, true))
-      const executorCard = card('分析执行器', '新建分析时选择外部 Agent 和模型。', 'Activity', badge('创建时检查'), null, null, button('选择分析执行器', () => service.requestRunCreation(scope)))
+      const modelCard = card('讨论助手模型', '管理讨论时使用的模型和接口。', 'Cpu', null, null, null, button('打开模型设置', openModels, true))
+      const executorCard = card('分析执行器', '在新建分析时选择外部 Agent 和模型。', 'Activity', badge('创建时检查'), null, null, button('选择分析执行器', () => service.requestRunCreation(scope)))
 
-      const extensionCard = card('MCP 与 Skills', '安装技能、管理服务，并为每个流程选择要使用的扩展。', 'Plug', null, null, null,
-        h('div',{style:{display:'flex',gap:8,flexWrap:'wrap'}},
+      const extensionCard = card('MCP 与 Skills', '安装技能，管理服务，按流程选择可用的工具。', 'Plug', null, null, null,
+        h('div',{className:'settings-shortcuts'},
         button('打开流程绑定', () => setSection('bindings'), true),
         h('button', { type: 'button', className: 'btn', 'data-pangea-native-extensions': 'mcp', onClick: () => openExtensions('mcp') }, '管理 MCP'),
         h('button', { type:'button', className:'btn', 'data-pangea-native-extensions':'skills', onClick:()=>openExtensions('skills') }, '管理 Skills')))
@@ -503,8 +506,8 @@ window.__ModuleLoader__.load({
           [['general', '概览', 'SlidersHorizontal'], ['models', '讨论助手模型', 'Cpu'], ['bindings', '流程绑定', 'Plug'],
             ...(knowledgeSettings ? [['knowledge', '团队知识库', 'BookOpen']] : []),
             ...(packageSettings ? [['build-packages', '构建包管理', 'PackageCheck']] : []),
-            ['update', '版本与升级', 'PackageCheck']].map(([id, title, icon]) => h('button', { key: id, type: 'button', className: section === id ? 'active' : '', 'aria-current': section === id ? 'page' : undefined, onClick: () => setSection(id) }, settingsIcon(icon), title))),
-          h('div', { key: section, className: 'settings-content' }, section === 'update' ? updatePanel()
+            ['update', '版本与升级', 'PackageCheck']].map(([id, title, icon]) => h('button', { key: id, type: 'button', ref: section === id ? selectionRef : null, className: section === id ? 'active' : '', 'aria-current': section === id ? 'page' : undefined, onClick: () => setSection(id) }, settingsIcon(icon), title))),
+          h('div', { key: section, className: 'settings-content', 'data-settings-section': section }, section === 'update' ? updatePanel()
             : section === 'bindings' ? bindingPanels()
             : section === 'knowledge' && knowledgeSettings ? h(knowledgeSettings, { scope, visible })
             : section === 'build-packages' && packageSettings ? h(packageSettings, { scope, visible })
@@ -546,7 +549,7 @@ window.__ModuleLoader__.load({
       return h('header', { 'data-pangea-assistant-page-head': true },
         h('div', { 'data-pangea-assistant-page-title-row': true },
           h('div', null, h('h1', { title }, title)),
-          h('button', { type: 'button', 'data-pangea-assistant-back': true, onClick: onClose }, '← 返回任务')),
+          h('button', { type: 'button', 'data-pangea-assistant-back': true, onClick: onClose }, lineIcon([h('path', { key:'back', d:'M20 12H4m7-7-7 7 7 7' })],16), '返回任务')),
         h('nav', { 'data-pangea-assistant-task-tabs': true, 'aria-label': '任务页面' }, tabs.map(([type, label]) =>
           h('button', { key: type, type: 'button', 'aria-current': type === (record ? 'workflow' : 'overview') ? 'page' : undefined,
             onClick: () => { onClose(); context?.onOpenTab?.(type) },
@@ -645,7 +648,7 @@ window.__ModuleLoader__.load({
           h('span', { style: { minWidth: 0 } },
             h('span', { 'data-pangea-assistant-section-label': true }, '当前任务'),
             h('span', { 'data-pangea-assistant-name': true, style: { display: 'block' }, title: taskTitle }, taskTitle),
-            context?.target ? h('span', { 'data-pangea-assistant-meta': true }, [context.repository, context.target].filter(Boolean).join(' · ')) : null)),
+            (context?.repository || (context?.target && context.target !== taskTitle)) ? h('span', { 'data-pangea-assistant-meta': true }, [context.repository, context.target !== taskTitle && context.target].filter(Boolean).join(' · ')) : null)),
         context?.taskId ? h('section', { 'data-pangea-assistant-context': true, 'aria-label': '当前分析上下文' },
           h('div', { 'data-pangea-assistant-context-heading': true }, '当前上下文'),
           h('div', { 'data-pangea-assistant-context-row': true }, h('span', null, '运行'), h('strong', null, discussionContext.runId ? `RUN ${discussionContext.runId}` : '待启动')),
@@ -688,7 +691,7 @@ window.__ModuleLoader__.load({
             `${chinesePhase(context.phase)}${kind === 'analysis' && percent !== undefined ? ` · ${percent}%` : ''}`) : null,
           h('p', { 'data-pangea-assistant-feedback': error ? 'error' : 'status', role: error ? 'alert' : 'status', 'aria-live': 'polite' },
             !busy && !error && kind === 'analysis'
-              ? [h('strong', { key: 'heading' }, '本次分析记录为只读'), h('span', { key: 'description' }, '这里显示执行阶段的可见记录。继续提问时，新建讨论会话并带入当前上下文。')]
+              ? [h('strong', { key: 'heading' }, '本次分析记录为只读'), h('span', { key: 'description' }, '新建讨论会自动带入当前分析的上下文。')]
               : feedback)))
     }
 
@@ -712,7 +715,7 @@ window.__ModuleLoader__.load({
       const events = Array.isArray(process.events) ? [...process.events].reverse() : []
       const output = typeof process.output === 'string' && process.output.trim() !== ''
         ? process.output
-        : '等待 Agent 产生可显示的过程输出…'
+        : ['stopped','failed','interrupted','killed','completed'].includes(process.status) ? '本次执行没有记录文本输出。' : '等待 Agent 产生可显示的过程输出…'
       const status = process.status ?? 'preparing'
       const statusLabel = {
         preparing: '准备中', pending: '等待开始', finalizing: '保存结果', starting: '正在启动', queued: '排队中', running: context.activeConversationKind === 'architecture' ? '生成中' : '运行中', stopping: '正在停止',
@@ -725,16 +728,30 @@ window.__ModuleLoader__.load({
             context.runId ? h('small', { 'data-pangea-assistant-process-run': true }, `RUN ${String(context.runId).replace(/^run[-_ ]/i, '')}${context?.sourceFileCount ? ` · ${context.sourceFileCount} 个文件` : ''}${context?.sourceFrozen ? ' · 冻结源码' : ''}`) : null),
           h('span', { 'data-pangea-assistant-process-status': status }, statusLabel)),
         process.error ? h('div', { 'data-pangea-assistant-process-error': true, role: 'alert' }, process.error) : null,
-        events.length ? h('ol', { 'data-pangea-assistant-process-events': true }, events.map((event, index) =>
-          h('li', { key: `${event.at ?? index}:${event.stage ?? index}`, 'data-pangea-assistant-process-event': true },
+        events.length ? h('ol', { 'data-pangea-assistant-process-events': true, 'aria-label': '最近的执行步骤，按时间倒序' }, events.map((event, index) => {
+          const date = event.at != null && event.at !== '' ? new Date(event.at) : null
+          const timed = date && Number.isFinite(date.getTime())
+          const title = event.title || event.label || chinesePhase(event.stage) || '运行事件'
+          const hasDiagnostic = event.label && event.label !== title
+          const headline = h(React.Fragment, null, h('strong', null, title),
+            event.note ? h('small', { 'data-pangea-event-note': true }, event.note) : null,
+            event.duration ? h('small', { 'data-pangea-event-duration': true }, event.duration) : null)
+          return h('li', {
+            key:`${context.runId || context.taskId}:${event.at ?? index}:${event.stage ?? ''}:${event.tone ?? ''}:${event.ordinal ?? index}`,
+            'data-pangea-assistant-process-event': event.tone || 'info',
+          },
             h('span', { 'data-pangea-assistant-process-dot': true, 'aria-hidden': true }),
             h('div', null,
-              h('strong', null, event.label ?? chinesePhase(event.stage) ?? '运行事件'),
+              hasDiagnostic ? h('details', { 'data-pangea-event-data': true },
+                h('summary', { title:'展开或收起执行详情' }, headline, lineIcon([h('path', { key:'more', d:'m6 9 6 6 6-6' })], 16)),
+                h('div', null, event.label)) : headline,
               event.summary ? h('div', { 'data-pangea-assistant-process-summary': true }, event.summary) : null,
               event.source ? h('code', null, event.source) : null,
               event.flowId && context.onNavigateTo ? h('button', { type: 'button', 'data-pangea-assistant-process-flow': true,
                 onClick: () => context.onNavigateTo('flow', event.flowId) }, '查看对应流程 ↗') : null),
-            event.at ? h('time', { dateTime: String(event.at) }, new Date(event.at).toLocaleTimeString('zh-CN', { hour12: false })) : null))) : null,
+            timed ? h('time', { dateTime: date.toISOString(), title: date.toLocaleString('zh-CN') },
+              date.toLocaleTimeString('zh-CN', { hour12:false })) : null)
+        })) : null,
         h('details', { 'data-pangea-assistant-process-raw': true, open: !events.length },
           h('summary', null, '打开原始记录'),
           h('div', { 'data-pangea-assistant-process-output': true }, context.renderProcessOutput ? context.renderProcessOutput(output) : output))),
@@ -763,7 +780,7 @@ window.__ModuleLoader__.load({
         onNavigateTo: (type, id) => { onClose(); context.onNavigateTo?.(type, id) },
       }
       return h('section', { 'data-pangea-task-panel': true, 'aria-label': '任务助手' },
-        h(AssistantPageHeader, { context: routed, onClose }),
+        h(AssistantPageHeader, { context, onClose }),
         h(AssistantHeader, { context: routed }),
         shouldShowAssistantProcess(routed)
           ? h(AssistantProcess, { context: routed })
@@ -821,12 +838,24 @@ window.__ModuleLoader__.load({
           window.removeEventListener('pangea:run-context', onRunContext)
         }
       }, [productStateKey])
-      return h('div', { 'data-pangea-shell': true },
-        h(ProductHeader, { service, scope, workspaceList, systemState: managementPages.has(page.id) ? null : systemState, assistantVisible, assistantOpen,
+      const positions = React.useRef(new Map())
+      const mountContent = React.useCallback(node => {
+        if (!node) return
+        const offset = positions.current.get(page.id)
+        node.scrollTop = offset?.top || 0
+        node.scrollLeft = offset?.left || 0
+        pageArrival(node)
+      }, [page.id])
+      const rememberScroll = event => {
+        const node = event.currentTarget
+        if (!node.hidden) positions.current.set(page.id, { top:node.scrollTop, left:node.scrollLeft })
+      }
+      return h('div', { 'data-pangea-shell': true, ...lightEvents },
+        h(ProductHeader, { service, scope, pageId:page.id, workspaceList, systemState: managementPages.has(page.id) ? null : systemState, assistantVisible, assistantOpen,
           onToggleAssistant: () => setAssistantOpen(open => !open),
         }),
         h('main', { 'data-pangea-page': page.id },
-          h('div', { 'data-pangea-product-content': true, hidden: assistantVisible && assistantOpen }, children),
+          h('div', { 'data-pangea-product-content': true, ref:mountContent, onScroll:rememberScroll, hidden: assistantVisible && assistantOpen }, children),
           assistantVisible && assistantOpen ? h(TaskAssistant, {
             context: assistantContext, service, onClose: () => setAssistantOpen(false),
           }) : null))
@@ -1107,10 +1136,10 @@ window.__ModuleLoader__.load({
         return openPage(scope, 'analysis')
       }
 
-      function requestRunSelection(scope, runId) {
+      function requestRunSelection(scope, runId, destination) {
         const value = typeof runId === 'string' ? runId.trim() : ''
         if (!value) return false
-        updateRunDraft({ intent: 'select-run', runId: value, requestId: runDraft.requestId + 1 })
+        updateRunDraft({ intent: 'select-run', runId: value, destination: destination === 'report' ? 'report' : undefined, requestId: runDraft.requestId + 1 })
         return openPage(scope, 'analysis')
       }
 

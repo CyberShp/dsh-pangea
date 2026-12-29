@@ -428,6 +428,42 @@ const timelineHarness = (onState, task = { ...activeTask, status: 'completed', e
   harness({ page: 'analysis', runDraft: { requestId: 1, intent: 'select-task', taskId: task.task_id, runId: task.run_id },
     onWorkbench: () => ({ ...homeResponse([task]), selected_task_id: task.task_id }), onState })
 
+test('reopening an Activity preserves the selected run until refresh, but another session shows no stale records', async () => {
+  const snapshot = marker => {
+    const response = timelineSnapshot(0)
+    response.current.marker = marker
+    return response
+  }
+  const old = deferred(), next = deferred()
+  let defer = false
+  const h = await timelineHarness(call => !defer ? snapshot('initial')
+    : call.query.session_id === 'session-1' ? old.promise : next.promise)
+  const view = () => h.nodes().find(n => n.type?.name === 'RunWorkspace')?.props
+  const shown = () => view()?.current?.marker
+  try {
+    await h.click('运行过程')
+    assert.equal(shown(), 'initial')
+    defer = true
+    await h.reconnect()
+    assert.equal(shown(), 'initial')
+    assert.equal(view().loading, false)
+    const first = h.requests.filter(r => r.path.endsWith('/state')).at(-1)
+    assert.equal(first.query.session_id, 'session-1')
+    await h.change({ sessionId:'session-2' })
+    assert.equal(first.signal.aborted, true)
+    assert.equal(shown(), undefined)
+    assert.equal(view().loading, true)
+    assert.equal(view().error, undefined)
+    old.resolve(snapshot('late'))
+    await h.settle()
+    assert.equal(shown(), undefined)
+    next.resolve(snapshot('fresh'))
+    await h.settle()
+    assert.equal(shown(), 'fresh')
+    assert.equal(view().loading, false)
+  } finally { h.cleanup() }
+})
+
 test('only a visible timeline rapidly drains pending history, serially, then reverts to idle polling', async () => {
   const slow = deferred()
   let reads = 0, next = () => timelineSnapshot(100)
@@ -493,4 +529,104 @@ test('background tab defers pending timeline reads, then resumes and restores ac
     await h.advance(1)
     assert.equal(reads, initial + 3)
   } finally { h.cleanup() }
+})
+
+test('a direct report waits for its task data root and exposes download controls only once', async () => {
+  const queue=deferred()
+  const task={...activeTask,status:'completed',execution_status:'completed',data_root:'/workspace/analysis'}
+  const h=await harness({page:'analysis',
+    runDraft:{requestId:1,intent:'select-task',taskId:task.task_id,runId:task.run_id,destination:'report'},
+    onWorkbench:()=>queue.promise,
+    onState:call=>{
+      const value=timelineSnapshot(0)
+      value.current.report_available=true
+      value.current.artifacts={report_html:'reports/report.html'}
+      value.current.publication={state:'final'}
+      value.current.repository='repo'
+      value.data_root=call.query.data_root || '/workspace/default'
+      return value
+    },
+  })
+  const reads=()=>h.requests.filter(r=>r.path.endsWith('/state') && r.query.run_id===task.run_id)
+  const exports=()=>h.nodes().filter(n=>n.type?.name==='ReportDownload').length
+  try {
+    assert.equal(h.route().screen.type,'report')
+    assert.equal(exports(),0)
+    assert.match(h.text(),/正在读取/)
+    assert.equal(reads().length,0)
+    queue.resolve({...homeResponse([task]),selected_task_id:task.task_id,data_root:task.data_root})
+    await h.settle()
+    assert.equal(reads().length,1)
+    assert.equal(reads()[0].query.data_root,task.data_root)
+    assert.equal(exports(),2)
+    assert.match(h.text(),/TLS 握手分析/)
+  } finally { h.cleanup() }
+})
+
+test('opening a single Run while a task link waits does not inherit the old task or wait for its workspace', async () => {
+  const queue = deferred()
+  const h = await harness({
+    page: 'analysis',
+    runDraft: { requestId: 1, intent: 'select-task', taskId: 'task-1', runId: 'run-1', destination: 'report' },
+    onWorkbench: () => queue.promise,
+    onState: call => ({ status: 'ok', current: { run_id: call.query.run_id, details: {} }, runs: [] }),
+  })
+  const reads = () => h.requests.filter(item => item.path.endsWith('/state') && item.query.run_id)
+  try {
+    assert.equal(reads().length, 0)
+    await h.receiveDraft({ requestId: 2, intent: 'select-run', runId: 'standalone' })
+    assert.equal(h.route().taskId, undefined)
+    assert.equal(h.route().runId, 'standalone')
+    assert.deepEqual(reads().map(call => call.query.run_id), ['standalone'])
+    queue.resolve(homeResponse([{ ...activeTask, data_root: '/workspace/analysis' }]))
+    await h.settle()
+    assert.equal(h.route().runId, 'standalone')
+    assert.ok(reads().every(call => !call.query.data_root && call.query.run_id === 'standalone'))
+  } finally { h.cleanup() }
+})
+
+test('an unavailable task catalog cannot trap the report reader on a permanent loading screen', async () => {
+  const h = await harness({
+    page: 'analysis',
+    runDraft: { requestId: 1, intent: 'select-task', taskId: 'task-1', runId: 'run-1', destination: 'report' },
+    onWorkbench: () => ({ status: 'error', error: 'task index unavailable' }),
+    onState: () => ({ status: 'ok', current: null, runs: [] }),
+  })
+  try {
+    assert.doesNotMatch(h.text(), /正在读取/)
+    assert.match(h.text(), /没有可读取的正式报告/)
+    assert.ok(!h.nodes().some(node => node.type?.name === 'ReportDownload'))
+    await h.click('返回任务列表')
+    assert.equal(h.route().screen.type, 'tasks')
+  } finally { h.cleanup() }
+})
+
+test('a slow Run read keeps one task heading and a usable back button until the overview or report is ready', async () => {
+  for (const destination of ['overview', 'report']) {
+    const queue = deferred()
+    const task = { ...activeTask, status: 'completed', execution_status: 'completed', data_root: '/data' }
+    const h = await harness({
+      page: 'analysis',
+      runDraft: { requestId: 1, intent: 'select-task', taskId: task.task_id, runId: task.run_id, destination },
+      onWorkbench: () => ({ ...homeResponse([task]), selected_task_id: task.task_id }),
+      onState: () => queue.promise,
+    })
+    try {
+      assert.match(h.text(), /正在读取所选任务的运行记录/)
+      const headings = h.nodes().filter(node => node.props?.className === 'pangea-task-header')
+      assert.equal(headings.length, 1, destination)
+      assert.equal(headings[0].props['data-pg-task'], task.task_id)
+      assert.match(content(headings[0]), /TLS 握手分析/)
+      assert.match(content(headings[0]), destination === 'overview' ? /分析概览/ : /分析报告/)
+      assert.ok(!h.nodes().some(node => ['ReportDownload', 'TaskInfoAction'].includes(node.type?.name)))
+      const back = h.nodes().find(node => node.props?.className === 'pangea-back-button')
+      assert.equal(back.props['aria-label'], destination === 'overview' ? '返回任务列表' : '返回任务概览')
+      back.props.onClick()
+      await h.settle()
+      assert.equal(h.route().screen.type, destination === 'overview' ? 'tasks' : 'overview')
+      queue.resolve(timelineSnapshot(0))
+      await h.settle()
+      assert.equal(h.route().screen.type, destination === 'overview' ? 'tasks' : 'overview')
+    } finally { h.cleanup() }
+  }
 })

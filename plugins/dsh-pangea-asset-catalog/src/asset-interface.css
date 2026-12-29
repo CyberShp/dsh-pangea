@@ -1,0 +1,87 @@
+/* Local to the catalog. The shell supplies typography, surface and motion tokens. */
+.pangea-asset-root {
+  --asset-ease:var(--pg-settle,cubic-bezier(.2,.82,.25,1));
+  --asset-line:var(--pangea-line,#dce7f5);
+  --asset-copy:var(--pangea-ink,#162f50);
+  --asset-muted:var(--pangea-muted,#526d8b);
+  --asset-accent:var(--pangea-link,#0a63cf);
+  color:var(--asset-copy);
+  & .pangea-asset-header .pangea-asset-tabs { gap:2px; background:#e8eef8; border-radius:11px; scrollbar-width:thin }
+  & .pangea-asset-tabs button { font-size:13px; white-space:nowrap; color:#425e7d; border-radius:8px }
+  & .pangea-asset-tabs button:not([aria-current=page]):hover { color:var(--asset-accent); background:#f5faff }
+  & .pangea-asset-content :is(.pangea-asset-list,.pangea-asset-detail-panel,.pangea-b08-review-row,.pangea-asset-metrics) {
+    border-color:var(--asset-line); background:#fff; box-shadow:var(--pangea-card-shadow); border-radius:15px;
+  }
+  & .pangea-asset-metrics .pangea-asset-metric { border-radius:10px; padding:8px 15px; align-items:center }
+  & .pangea-asset-metric:not([aria-pressed=true]):hover { background:#f4f9ff }
+  & .pangea-asset-metric .pangea-asset-metric-value { font-size:20px; color:var(--asset-copy) }
+  & .pangea-asset-metric .pangea-asset-metric-label { color:var(--asset-muted); font-size:13px }
+  & .pangea-asset-metric[aria-pressed=true] :is(.pangea-asset-metric-label,.pangea-asset-metric-value) { color:var(--asset-accent) }
+  & .pangea-asset-content .pangea-asset-list-head th { color:#516c8d; background:#f6f9fd; font-size:12px; font-weight:550 }
+  & .pangea-asset-content .pangea-asset-list-row td { color:var(--asset-copy); border-color:#ebf0f8; font-size:13px }
+  & .pangea-asset-list .pangea-asset-list-row:is(:hover,:focus-within) { background:#f5f9ff }
+  & .pangea-asset-list .pangea-asset-list-row:has(input:checked) { background:#e9f4ff; box-shadow:inset 3px 0 #1a77fc }
+  & input[type=checkbox] { accent-color:#0968ef }
+  & .pangea-asset-file-cell .pangea-asset-filemark { border-radius:10px; background:#e6f2ff; color:#146bdd }
+  & .pangea-asset-file-cell .pangea-asset-filemark[data-kind=design] { color:#067a73; background:#e2f8f4 }
+  & .pangea-asset-file-cell .pangea-asset-filemark[data-kind=coverage] { color:#087c9b; background:#ddf6fe }
+  & .pangea-asset-file-cell .pangea-asset-filemark[data-kind=historical_defect] { color:#b15d15; background:#fff1dd }
+  & .pangea-asset-file-cell .pangea-asset-filetitle { color:var(--asset-copy); font-size:14px; font-weight:590 }
+  & .pangea-asset-file-cell .pangea-asset-filetitle:hover { color:var(--asset-accent) }
+  & .pangea-asset-row-action button:enabled { color:var(--asset-accent); border-radius:8px; min-height:32px }
+  & .pangea-asset-row-action button:enabled:hover { background:#e2efff }
+  & .pangea-asset-row-action button[aria-label^="归档"]:enabled { color:var(--asset-muted) }
+  & .pangea-asset-row-action button[aria-label^="归档"]:enabled:hover { color:#a84235; background:#fff0ec }
+  & .pangea-asset-content .pangea-asset-selection:not(.is-empty) {
+    position:sticky; bottom:12px; z-index:3; background:linear-gradient(112deg,#e1f0ff,#f4fbff); color:#164c8e;
+    border:1px solid #b5d7fd; border-radius:13px; box-shadow:0 5px 19px #296abd14,inset 0 1px white;
+  }
+  & .pangea-asset-selection strong { color:#095ed4; font-size:16px; font-variant-numeric:tabular-nums }
+  & .pangea-asset-selection button:enabled { border-radius:9px !important; color:#23548c !important; background:white !important; border-color:#c1d7f3 !important }
+  & .pangea-asset-selection button.pg-asset-start:enabled { background:linear-gradient(#1c81ff,#075fea) !important; color:white !important; border-color:#0665ed !important; box-shadow:0 3px 8px #1672ef27 }
+  & .pangea-asset-content .pangea-asset-filter-popover { border-color:var(--asset-line); border-radius:14px; box-shadow:0 8px 30px #2758981c }
+  & :is(.pangea-asset-header,.pangea-asset-content) :is(input:not([type=checkbox],[type=radio],[type=file]),select,textarea) {
+    color:var(--asset-copy) !important; background-color:#fff !important; border-color:#cedeef !important; border-radius:9px !important;
+  }
+  & .pangea-asset-content :is(input,select,textarea):focus { outline:2px solid #2885fc; outline-offset:1px }
+  & .pangea-asset-content :is(input,select,textarea):disabled { color:#5d7594 !important; background-color:#f4f7fb !important }
+  & .pangea-asset-detail-heading h2, & .pangea-b08-detail-top h2 { color:var(--asset-copy); font-weight:640; font-size:20px; overflow-wrap:anywhere }
+  & .pangea-asset-detail-kv { gap:10px 15px }
+  & .pangea-asset-detail-kv dt { color:var(--asset-muted) }
+  & .pg-asset-unspecified { font-size:13px; color:#536b89 }
+  & .pangea-asset-detail-panel .pangea-asset-detail-source-note {
+    background:#f2f7ff; border:1px solid #deebfc; border-radius:11px; color:#486483; padding:13px 16px;
+  }
+  & .pangea-asset-detail-source-note .pangea-asset-value-fields > div { align-items:baseline; gap:12px }
+  & .pangea-asset-detail-source-note dt { color:var(--asset-muted); font-size:12px }
+  & .pangea-asset-detail-source-note .pangea-asset-value-list { list-style:none; padding:0; margin:0 }
+  & .pangea-asset-content .pangea-asset-dropzone { background:linear-gradient(120deg,#f1f8ff,#e6f2ff); border-radius:14px; border-color:#91bffd }
+  & .pangea-asset-dropzone:is(:hover,:focus-within) { border-color:#2878ea; box-shadow:0 4px 14px #206aca10 }
+  & .pangea-asset-archive::backdrop { background:#23466d38; backdrop-filter:blur(3px) }
+  & .pg-asset-wait { background:white; padding:22px; border:1px solid var(--asset-line); border-radius:15px; color:var(--asset-muted); display:grid; gap:13px }
+  & .pg-asset-wait i { display:block; height:12px; width:80%; border-radius:5px; background:#ecf4ff }
+  & .pg-asset-wait i:nth-child(odd) { width:57% }
+}
+@keyframes pg-asset-open { from { opacity:0; translate:0 6px } }
+@keyframes pg-asset-select { from { opacity:.4; translate:0 7px; scale:.992 } }
+@keyframes pg-asset-wait { from { opacity:.55 } to { opacity:1 } }
+@media(prefers-reduced-motion:no-preference) {
+  :root:not([data-pangea-motion=quiet]) .pangea-asset-root {
+    & :is(.pangea-asset-list-row,.pangea-asset-filemark,.pangea-asset-dropzone,.pangea-asset-dropzone-icon,button,button svg) {
+      transition:background-color .17s,box-shadow .22s,color .16s,border-color .18s,translate .32s var(--asset-ease),rotate .33s var(--asset-ease),scale .24s var(--asset-ease);
+    }
+    & .pangea-asset-list-row:is(:hover,:focus-within) .pangea-asset-filemark { translate:0 -2px; rotate:-5deg }
+    & .pangea-asset-list-row .pangea-asset-filetitle:hover svg, & .pg-asset-start:hover svg { translate:1px -1px }
+    & .pangea-asset-metric:hover .pangea-asset-metric-value { color:var(--asset-accent) }
+    & .pangea-asset-dropzone:hover .pangea-asset-dropzone-icon { translate:0 -4px; rotate:-4deg }
+    & button:active:enabled { scale:.977 }
+    & :is(.pangea-b08-intro,.pangea-b08-empty,.pangea-asset-detail-heading,.pangea-asset-list,.pangea-asset-detail-panel,.pangea-asset-import-card,.pangea-b08-review-row,.pangea-asset-filter-popover,.pangea-asset-archive[open]) { animation:pg-asset-open .29s var(--asset-ease) backwards }
+    & .pangea-asset-selection:not(.is-empty) { animation:pg-asset-select .3s var(--asset-ease) backwards }
+    & .pg-asset-wait { animation:pg-asset-open .23s ease-out .1s backwards }
+    & .pg-asset-wait i { animation:pg-asset-wait .8s ease-in-out infinite alternate }
+  }
+}
+@container pangea-assets (max-width:700px) {
+  .pangea-asset-root .pangea-asset-content .pangea-asset-selection:not(.is-empty) { flex-wrap:wrap; padding:10px }
+  .pangea-asset-root .pangea-asset-metrics .pangea-asset-metric { padding:7px 10px }
+}

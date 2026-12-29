@@ -1,3 +1,4 @@
+import { reportStyle, sourceStyle } from './offline-report-style.js'
 import { normalizeFlow } from './flow-normalize.js'
 import { layoutFlow } from './flow-graph/layout.js'
 import { renderFlowTree, toSvgString } from './flow-graph/render.js'
@@ -7,7 +8,7 @@ import { diagramDiagnostics } from './diagram-contract.js'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 
-export const OFFLINE_RENDERER_VERSION = 'pangea-native-diagrams-v1/offline-4'
+export const OFFLINE_RENDERER_VERSION = 'pangea-native-diagrams-v1/offline-5'
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
 const json = value => JSON.stringify(value, null, 2)
 export const reportContentHash = value => createHash('sha256').update(value).digest('hex')
@@ -97,6 +98,22 @@ function offlineMarkdown(text, flows, entries, diagnostics) {
   return markdown
 }
 
+const lifeLabels = new Map([
+  ['complete', '已完成'], ['running', '进行中'], ['paused', '已暂停'], ['failed', '已失败'],
+  ['stopped', '已停止'], ['incomplete', '未完成'], ['attention_required', '需要处理'],
+])
+const qualityLabels = new Map([['PASS', '通过'], ['REWORK', '需要返工'], ['UNRESOLVED', '未判定']])
+
+function statusSummary(snapshot) {
+  const lifecycle = snapshot.lifecycle_status ?? '未记录'
+  const noReview = snapshot.review_policy === 'disabled' || snapshot.semantic_review?.method === 'disabled'
+  const quality = noReview ? '未进行模型审核' : snapshot.quality_status ?? '未记录'
+  const line = (state, result) => `运行状态：${escape(state)} · 质量状态：${escape(result)}`
+  const raw = line(lifecycle, quality)
+  const label = line(lifeLabels.get(lifecycle) ?? lifecycle, qualityLabels.get(quality) ?? quality)
+  return label === raw ? `<p>${label}</p>` : `<p title="${raw}">${label}</p>`
+}
+
 function flowFigure(flow, index, entries, diagnostics) {
   const warn = message => diagnostics.push({ unit_id: flow.unit_id, flow_id: flow.flow_id, diagram: 'flow', message })
   try {
@@ -107,9 +124,11 @@ function flowFigure(flow, index, entries, diagnostics) {
     const svg = graph.nodes?.length ? toSvgString(renderFlowTree(layoutFlow(graph))) : ''
     if (svg) entries.push([`diagrams/flow-${index + 1}-flow.svg`, svg])
     // An image document isolates marker IDs and avoids executing authored markup.
-    const image = svg ? `<img alt="流程图" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}">` : '<p>图未生成，请查看下方原始记录。</p>'
+    const image = svg
+      ? `<label><input type="checkbox">原始尺寸</label><div class="diagram" tabindex="0" role="region" aria-label="流程图"><img alt="流程图" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}"></div>`
+      : '<p>图未生成，请查看下方原始记录。</p>'
     const warnings = errors.length ? `<pre class="diagnostic">${escape(errors.join('\n'))}</pre>` : ''
-    return `<figure><figcaption>流程图</figcaption>${warnings}${image}</figure>`
+    return `<figure><figcaption>流程图</figcaption>${image}${warnings}</figure>`
   } catch (error) {
     warn(error.message)
     return `<figure><figcaption>流程图</figcaption><pre class="diagnostic">绘图失败：${escape(error.message)}。原始记录完整保留。</pre></figure>`
@@ -154,7 +173,14 @@ export function buildOfflineReport(run, { portablePaths = false, originalText = 
     diagnostics.push(...contractDiagnostics.filter(item => item.diagram === 'flow')
       .map(item => ({ ...item, unit_id: flow.unit_id, flow_id: flow.flow_id })))
     const figure = flowFigure(flow, index, entries, diagnostics)
-    return `<section id="flow-${index + 1}"><h2>${escape(flow.unit_id)} / ${escape(flow.title || flow.flow_id)}</h2><p>${escape(row.category)} · ${escape(row.relationship)}</p>${figure}<details><summary>完整流程事实与证据</summary><pre>${escape(json(flow))}</pre></details></section>`
+    const next = index + 1 < overview.flows.length ? `<a href="#flow-${index + 2}">下一流程</a>` : ''
+    return `<section id="flow-${index + 1}">
+      <h2>${escape(flow.unit_id)} / ${escape(flow.title || flow.flow_id)}</h2>
+      <p>${escape(row.category)} · ${escape(row.relationship)}</p>
+      ${figure}
+      <details><summary>完整流程事实与证据</summary><pre>${escape(json(flow))}</pre></details>
+      <footer><a href="#modules">返回模块总览</a>${next}</footer>
+    </section>`
   }).join('')
   const notice = warning.map(line => `> ${line.replace(/[\r\n]/g, ' ')}`).join('\n')
   const markdown = (notice ? notice + '\n\n' : '') + offlineMarkdown(text, overview.flows, entries, diagnostics)
@@ -166,13 +192,13 @@ export function buildOfflineReport(run, { portablePaths = false, originalText = 
   manifest.portable_report_sha256 = reportContentHash(markdown)
   const moduleSummary = overview.units.map(unit => `<li>${escape(unit.title || unit.unit_id)}${unit.flows.length ? `<ul>${unit.flows.map(row => `<li><a href="#flow-${row.index + 1}">${escape(row.flow.title || row.flow.flow_id)}</a> · ${escape(row.category)} · ${escape(row.relationship)}</li>`).join('')}</ul>` : '<p>当前没有已发布流程，入口及关系未知。</p>'}</li>`).join('')
   const warningHtml = warning.length ? `<pre class="diagnostic">${escape(warning.join('\n'))}</pre>` : ''
-  const runSummary = `<div id="run-summary"><p>Run：${escape(snapshot.run_id)}</p><p>运行状态：${escape(snapshot.lifecycle_status ?? '未记录')} · 质量状态：${escape(snapshot.review_policy === 'disabled' || snapshot.semantic_review?.method === 'disabled' ? '未进行模型审核' : snapshot.quality_status ?? '未记录')}</p>${warningHtml}<p>用例：${escape(count('test_cases'))} · 流程：${escape(count('business_flows'))} · 风险：${escape(count('risks'))}</p></div>`
+  const runSummary = `<div id="run-summary"><p>Run：${escape(snapshot.run_id)}</p>${statusSummary(snapshot)}${warningHtml}<p>用例：${escape(count('test_cases'))} · 流程：${escape(count('business_flows'))} · 风险：${escape(count('risks'))}</p></div>`
   // Full facts remain in the bundle, outside the report's initial DOM.
   const sourceLinks = supplementalSources.map((item, index) => {
     const name = `sources/source-${index + 1}`
     const title = `${item.repo_id}:${project({ path: item.path }).path}`
     const lines = item.content.split(/\r?\n/).map((line, i) => `<span id="L${i + 1}">${i + 1}: ${escape(line)}</span>`).join('\n')
-    entries.push([`${name}.txt`, item.content], [`${name}.html`, `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${escape(title)}</title><h1>${escape(title)}</h1><pre>${lines}</pre>`])
+    entries.push([`${name}.txt`, item.content], [`${name}.html`, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${escape(title)}</title><style>${sourceStyle}</style><h1>${escape(title)}</h1><pre>${lines}</pre></html>`])
     return `<li><a href="${name}.html">${escape(title)}</a> · <a href="${name}.txt">原文</a></li>`
   }).join('')
   manifest.supplemental_sources = supplementalSources.map(({ content, ...metadata }) => project(metadata))
@@ -180,7 +206,29 @@ export function buildOfflineReport(run, { portablePaths = false, originalText = 
   const factsLink = portablePaths
     ? '<h2>便携快照</h2><p><a href="facts.json" target="_blank" rel="noopener">打开快照（facts.json）</a></p><p>已隐藏快照和图形诊断中的本机路径。正文和源码证据仍需在分享前核对。</p>'
     : '<h2>完整冻结快照</h2><p><a href="facts.json" target="_blank" rel="noopener">打开完整快照（facts.json）</a></p><p>完整文件已保存在报告包内，解压后可直接在本地打开，也可在浏览器中另存为。对应 Run、发布版本与快照指纹见“版本与校验信息”。</p>'
-  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><title>PANGEA ${escape(snapshot.run_id)} 离线报告</title><style>body{font:15px/1.65 system-ui,sans-serif;color:#17212e;margin:32px auto;padding:0 24px;max-width:1200px}a{color:#175c9f}section,figure{border-top:1px solid #d5dce4;margin:28px 0;padding-top:16px}figure{margin-left:0;margin-right:0;overflow:auto}img{display:block;max-width:none}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f8;padding:16px}.diagnostic{color:#884b12;background:#fff4df}summary{cursor:pointer}figcaption{font-weight:700}</style></head><body><h1>PANGEA 离线图文报告</h1>${runSummary}<details><summary>版本与校验信息</summary><pre>${escape(json(manifest))}</pre></details><h2>模块总览</h2><p>${escape(overview.note)}</p><ul>${moduleSummary}</ul><details><summary>${textChanged ? '文字报告（诊断路径已隐藏）' : '原文字报告'}</summary>${originalTextDiagnostic ? `<p class="diagnostic">${escape(originalTextDiagnostic)}</p>` : ''}<pre>${escape(text || '当前 Run 未提供文字报告。')}</pre></details>${sections}${sourceSection}<h2>绘图与读取诊断</h2><pre>${escape(json(diagnostics))}</pre>${factsLink}</body></html>`
+  const reportKind = portablePaths ? '便携快照' : '完整冻结快照'
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<title>PANGEA ${escape(snapshot.run_id)} 离线报告</title><style>${reportStyle}</style></head>
+<body>
+<nav aria-label="报告导航"><strong>PANGEA</strong>
+  <a href="#report">概要</a><a href="#modules">模块</a><a href="#checks">诊断</a><a href="#facts">快照</a>
+</nav>
+<header id="report"><h1>PANGEA 离线图文报告</h1>${runSummary}
+  <details><summary>版本与校验信息</summary><pre>${escape(json(manifest))}</pre></details>
+</header>
+<main>
+<div class="paper" id="modules"><h2>模块总览</h2><p>${escape(overview.note)}</p>
+  ${moduleSummary ? `<ul>${moduleSummary}</ul>` : '<p>本次快照中没有可展示的模块。</p>'}
+  <details><summary>${textChanged ? '文字报告（诊断路径已隐藏）' : '原文字报告'}</summary>${originalTextDiagnostic ? `<p class="diagnostic">${escape(originalTextDiagnostic)}</p>` : ''}<pre>${escape(text || '当前 Run 未提供文字报告。')}</pre></details>
+</div>
+<div class="paper" id="facts" aria-label="${reportKind}">${factsLink}</div>
+${sections}
+${sourceSection ? `<div class="paper">${sourceSection}</div>` : ''}
+<div class="paper" id="checks"><h2>绘图与读取诊断</h2>${diagnostics.length
+  ? `<pre>${escape(json(diagnostics))}</pre>` : '<p>本次导出没有记录绘图或读取异常。</p>'}</div>
+</main></body></html>`
   entries.unshift(['report.html', html], ['report.md', markdown], ...(attachOriginal ? [['original-report.md', originalText]] : []),
     ['facts.json', exportedFacts], ['manifest.json', json(manifest)], ['diagnostics.json', json(diagnostics)])
   return { html, diagnostics, manifest, entries, bytes: zipStore(entries) }

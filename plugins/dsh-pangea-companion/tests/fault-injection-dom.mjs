@@ -184,16 +184,20 @@ try {
   assert.equal(container.querySelector('[aria-label="验证现象与记录"]').value, '撤桩后恢复正常')
   await click('保存构建与验证记录')
   await until(() => container.textContent.includes('通过 · A=1'))
-  const task = (await service.list(dataRoot, run.run_id))[0]
-  const builds = await service.listBuilds(dataRoot)
-  assert.equal(task.verification[0].result, 'passed')
-  assert.equal(task.build.package_id, 'personal-001.zip')
-  assert.equal(task.verification[0].hits, 'A=1')
-  assert.equal(task.verification[0].build.build_id, builds[0].id)
-  assert.equal(task.verification[0].build.commits[0].commit, builds[0].repositories[0].commit)
-  assert.equal(await injectionGit(remote, ['rev-parse', 'refs/heads/personal']), builds[0].repositories[0].commit)
-  assert.match(await injectionGit(remote, ['log', '-1', '--format=%B', 'refs/heads/personal']), /【问题单号\/AR\/STORY\/CR】：DTS2026111111059\n【修改人】：h00600350\n【审核人】：h00600350\n【修改说明】：合成打桩：/)
-  assert.equal(await injectionGit(source, ['rev-parse', 'HEAD']), base)
+  // The panel continues to refresh after its first receipt becomes visible.
+  let task, builds
+  await act(async () => {
+    task = (await service.list(dataRoot, run.run_id))[0]
+    builds = await service.listBuilds(dataRoot)
+    assert.equal(task.verification[0].result, 'passed')
+    assert.equal(task.build.package_id, 'personal-001.zip')
+    assert.equal(task.verification[0].hits, 'A=1')
+    assert.equal(task.verification[0].build.build_id, builds[0].id)
+    assert.equal(task.verification[0].build.commits[0].commit, builds[0].repositories[0].commit)
+    assert.equal(await injectionGit(remote, ['rev-parse', 'refs/heads/personal']), builds[0].repositories[0].commit)
+    assert.match(await injectionGit(remote, ['log', '-1', '--format=%B', 'refs/heads/personal']), /【问题单号\/AR\/STORY\/CR】：DTS2026111111059\n【修改人】：h00600350\n【审核人】：h00600350\n【修改说明】：合成打桩：/)
+    assert.equal(await injectionGit(source, ['rev-parse', 'HEAD']), base)
+  })
   // Reopen from the global list while Run reads fail: list and detail only read task.json and build.json.
   runReadable = false
   await act(async () => renderer.unmount()); renderer = createRoot(container)
@@ -244,13 +248,15 @@ try {
   assert.equal(valueOf('执行日志内容'), 'next build log')
   await click('保存构建与验证记录')
   await until(() => container.textContent.includes('已保存'))
-  const saved = (await service.read(dataRoot, run.run_id, task.id)).verification.at(-1)
-  assert.equal(saved.build.build_id, nextId)
-  assert.equal(saved.build.package_id, 'next.zip')
-  assert.equal(saved.execution_status, 'infra_error')
-  assert.equal(saved.risk_verdict, 'unknown')
-  assert.equal(saved.notes, '仅新包环境异常')
-  assert.equal((await service.listAll(dataRoot))[0].verified_count, 0)
+  await act(async () => {
+    const saved = (await service.read(dataRoot, run.run_id, task.id)).verification.at(-1)
+    assert.equal(saved.build.build_id, nextId)
+    assert.equal(saved.build.package_id, 'next.zip')
+    assert.equal(saved.execution_status, 'infra_error')
+    assert.equal(saved.risk_verdict, 'unknown')
+    assert.equal(saved.notes, '仅新包环境异常')
+    assert.equal((await service.listAll(dataRoot))[0].verified_count, 0)
+  })
   console.log('PASS: React DOM → real route → generate → task detail → synthesis build stop/retry/push → saved build/verification → reopened from the global list with Run reads failing. External model is a fixture; native browser not used.')
 } finally {
   await act(async () => renderer.unmount()); await service.dispose(); await window.happyDOM.abort(); await rm(root, { recursive: true, force: true })

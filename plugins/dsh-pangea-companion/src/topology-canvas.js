@@ -4,7 +4,7 @@ import { miniRack, miniCss } from './topology-mini.js'
 import { wireNumber } from './manual-wiring.js'
 
 const chassis = { host: [236, 348, 126], switch: [334, 650, 119], array: [384, 960, 176] }
-const colors = ['#1664d8', '#007e77', '#7c50c6', '#a46212', '#23688d']
+const colors = ['#1664d8', '#007e77', '#c45137', '#a46212', '#23688d']
 function scene(devices, groups, viewport) {
   const rows = Object.keys(chassis).map(kind => devices.filter(d => d.kind === kind)).filter(row => row.length)
   const gap = 20

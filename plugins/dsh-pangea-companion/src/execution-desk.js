@@ -3,7 +3,7 @@ import { VerificationTabs } from './verification-tabs.js'
 import { useDeskData } from './execution-desk-data.js'
 import { injectionProcess, liveProcess } from './verification-process.js'
 import { diffLines, Elapsed, operationKey } from './verification-motion.js'
-import { deskIcon } from './verification-workspace-ui.js'
+import { deskIcon, deskArt } from './verification-workspace-ui.js'
 
 const types = { live: '真机核验', injection: '代码打桩' }
 const status = { done: '已完成', failed: '失败', issue: '未达预期', running: '执行中', info: '记录', stopped: '已停止', next: '待处理' }
@@ -204,7 +204,7 @@ function phaseList(h, trace, selected, pin, setPin) {
 
 export function createExecutionDesk(React) {
   const h = React.createElement
-  function Desk({ initialKind: kind, initialTask, cwd, dataRoot, visible = true, reload, onManage, onEnvironment, onOpenBuild, onOpenLiveVerification, onOpenBindings }) {
+  function Desk({ initialKind: kind, initialTask, onNew, cwd, dataRoot, visible = true, reload, onManage, onEnvironment, onOpenBuild, onOpenLiveVerification, onOpenBindings }) {
     const [pick, choose] = React.useState(initialTask)
     const [pin, remember] = React.useState(null)
     const [chosenTab, setTab] = React.useState(null)
@@ -253,11 +253,20 @@ export function createExecutionDesk(React) {
           trace && h(InjectionTabs, { key: item.key, React, trace, tab, setTab, cwd, dataRoot, visible, reload, onManage,
             onOpenBuild, onOpenLiveVerification, onOpenBindings, pin: pin?.scope === item.key ? pin.row : null, setPin,
             refresh: data.refresh, phaseList, evidence, graphic, clock }),
-        !trace && !warning && h('div', { className: 'ed-empty', role: 'status' },
-          graphic(h, kind, 28),
-          h('strong', null, data.loading ? '正在读取任务…' : kind === 'live' ? '暂无真机核验记录' : '暂无打桩任务'),
-          !data.loading && h('span', null, kind === 'live' ? '新建核验后，可在这里查看设备操作和命令回执。' : '新建打桩后，可在这里跟踪源码和补丁改动。')),
-        !trace && !warning && !data.loading && kind === 'injection' && h(EmptyPipelineSettings, { React, onOpenBindings })))
+        !trace && !warning && h('div', { className: 'ed-empty', 'data-ready': !data.loading },
+          h('div', { className:'ed-instrument' },
+            h('svg', { viewBox:'0 0 620 156', className:'ed-circuit', 'aria-hidden':true, fill:'none', strokeWidth:1.5 },
+              [-1,1].map(side=>h('g',{ key:side, transform:'translate(310 0) scale(' + side + ' 1)' },
+                h('path',{ d:'M75 67h49l28-29h52l32 31h78M88 87h90l30 30h106M46 106h63l27 24h28' }),
+                h('path',{ className:'ed-wire', pathLength:100, d:'M75 67h49l28-29h52l32 31h78' }),
+                h('circle',{ cx:152,cy:38,r:4 }), h('circle',{ cx:178,cy:87,r:3.5 }), h('circle',{ cx:164,cy:130,r:3.5 })))),
+            deskArt(h,kind==='live'?'live':'patch')),
+          h('strong', { role:'status' }, data.loading ? '正在读取任务…' : kind === 'live' ? '暂无真机核验记录' : '暂无打桩任务'),
+          !data.loading && h('span', null, kind === 'live' ? '选择已有构建或免打桩直测，核验时可在这里查看设备操作和命令回执。' : '从分析任务选择用例，生成后可在这里跟踪源码和补丁改动。'),
+          !data.loading && h('div', { className:'ed-empty-actions' },
+            onNew && h('button',{ type:'button', className:'ed-start', onClick:onNew },
+              kind==='live'?'选择核验来源':'选择分析任务',graphic(h,'follow',16)),
+            kind === 'injection' && h(EmptyPipelineSettings, { React, onOpenBindings })))))
   }
   return function ExecutionDesk(props) {
     return h(Desk, { ...props, key: JSON.stringify([props.cwd, props.dataRoot, props.initialKind,
@@ -284,8 +293,8 @@ const deskStyle = `
     .ed-shell .ed-inner { --ed-wide-inset:var(--pangea-gutter,32px) }
   }
   .ed-main :is(.ed-heading,.ed-subhead,.ed-actions,.ed-ident,.ed-outhead,.ed-route,.ed-place,.ed-foot,.ed-result) { display:flex; align-items:center; gap:12px; min-width:0 }
-  .ed-shell .ed-main .ed-heading { padding:0; margin:0 0 20px; border:0; background:none; min-height:32px }
-  .ed-shell .ed-heading h2 { font-size:23px; font-weight:640; letter-spacing:-.55px; line-height:1.4 }
+  .ed-shell .ed-main .ed-heading { padding:0; margin:0 0 12px; border:0; background:none; min-height:32px }
+  .ed-shell .ed-heading h2 { font-size:19px; font-weight:630; letter-spacing:-.2px; line-height:1.4 }
   .ed-shell .ed-heading .ed-sync { font-size:13px; color:var(--ed-quiet); display:flex; gap:7px; align-items:center }
   .ed-shell .ed-sync[data-active=true]:before { content:""; width:6px; height:6px; border-radius:50%; background:#187568; box-shadow:0 0 0 3px #dcf0e8 }
   .ed-shell .ed-main .ed-heading button { padding:8px; color:var(--ed-quiet); margin-left:auto }
@@ -298,31 +307,88 @@ const deskStyle = `
     border-radius:16px; box-shadow:0 3px 12px #213e6605
   }
   .ed-shell .ed-main .vr-workspace + .ed-empty { margin-top:18px }
-  .ed-shell .ed-main .ed-empty > svg {
-    width:60px; height:60px; padding:15px; margin-bottom:5px; color:var(--ed-accent);
-    background:linear-gradient(145deg,#f1f7ff,#e1eeff); border:1px solid #d6e7fd; border-radius:17px
+  .ed-shell .ed-main .ed-empty {
+    background:radial-gradient(ellipse 48% 76% at 50% 25%,#e3f2ff,transparent),#fff;
+    position:relative; isolation:isolate; overflow:hidden;
   }
-  .ed-shell .ed-main .ed-empty strong { font-weight:580; font-size:17px; color:var(--vd-ink) }
+  .ed-shell .ed-inner .ed-empty:before {
+    content:""; position:absolute; inset:0; z-index:-1; pointer-events:none;
+    background:radial-gradient(#95befa88 .65px,transparent .95px) 0 0/15px 15px;
+    mask-image:radial-gradient(ellipse 51% 41% at 50% 24%,#fff,transparent);
+  }
+  .ed-shell .ed-main .ed-instrument { width:min(100%,640px); height:clamp(112px,17vh,163px); display:grid; grid-template:100% / minmax(0,1fr); place-items:center }
+  .ed-shell .ed-instrument > * { grid-area:1/1 }
+  .ed-shell .ed-instrument .vd-art { position:relative; display:block; width:auto; height:100%; aspect-ratio:342/248; background:center/contain no-repeat }
+  .ed-shell .ed-instrument .ed-circuit { width:100%; height:100%; stroke:#b1d7ff; mask-image:linear-gradient(90deg,transparent,#fff 28%,#fff 72%,transparent) }
+  .ed-shell .ed-circuit circle { fill:white; stroke:#73b2ff }
+  .ed-shell .ed-circuit .ed-wire { stroke:#368cff; stroke-dasharray:8 92; stroke-dashoffset:-54; stroke-linecap:round; stroke-width:2 }
+  .ed-shell .ed-main .ed-empty strong { font-weight:630; font-size:20px; color:var(--vd-ink) }
+  .ed-shell .ed-main .ed-empty > span { font-size:14px; color:#4b6685; line-height:1.72; max-width:min(100%,560px); text-wrap:balance }
+  .ed-shell .ed-empty-actions { display:flex; align-items:center; justify-content:center; gap:10px; flex-wrap:wrap; margin-top:10px }
+  .ed-shell .ed-main .ed-empty-actions button {
+    display:inline-flex; align-items:center; gap:7px; line-height:1.4; font-weight:550; font-size:13px;
+    padding:9px 14px; background:#fff; color:#245786; border:1px solid #c2d9f3; border-radius:10px;
+  }
+  .ed-shell .ed-main .ed-empty-actions button:hover { color:#0866dd; border-color:#98c7ff }
+  .ed-shell .ed-main .ed-empty-actions button.ed-start {
+    color:#fff; background:linear-gradient(180deg,#1170f4,#075dde); border-color:#126ae8;
+    box-shadow:inset 0 1px #ffffff4d,0 3px 9px #0568e525;
+  }
+  .ed-shell .ed-main .ed-empty-actions button.ed-start:hover { background:linear-gradient(180deg,#177aff,#0759cf); box-shadow:0 4px 14px #0e61d838 }
+  .ed-shell .ed-empty-actions button.ed-start svg { transform:scaleY(.85) }
+  @keyframes ed-signal { to { stroke-dashoffset:-154 } }
+  @keyframes ed-arrival { from { opacity:.25; translate:0 6px } }
+  @media(prefers-reduced-motion:no-preference) {
+    :root:not([data-pangea-motion=quiet]) .ed-shell {
+      & .ed-empty[data-ready=true] :is(strong,span:not(.vd-art,.vd-stack,.vd-plane),.ed-empty-actions) { animation:ed-arrival .3s cubic-bezier(.2,.82,.22,1) backwards }
+      & .ed-empty-actions button, & .ed-empty-actions svg { transition:translate .26s var(--vd-ease),box-shadow .23s,border-color .2s }
+      & .ed-empty-actions button:hover { translate:0 -1px }
+      & .ed-empty-actions button:active { translate:0 1px }
+      & .ed-empty-actions button:hover svg { translate:2px 0 }
+      & .ed-empty:is(:hover,:focus-within) .ed-wire { animation:ed-signal 2.25s linear infinite }
+      & .ed-heading button:hover svg { rotate:.5turn }
+      & .ed-heading button svg { transition:rotate .36s var(--vd-ease) }
+    }
+  }
   .ed-main .ed-tasks {
-    --ed-h:92px; position:relative; isolation:isolate; border-radius:15px; background:#fff; border:1px solid var(--vd-line);
-    box-shadow:0 3px 5px #163a3204,0 9px 26px -16px #112f2821; z-index:2
+    --ed-h:clamp(75px,9vh,86px); position:relative; isolation:isolate; border-radius:14px; background:linear-gradient(112deg,#fff 28%,#f8fcff); border:1px solid var(--vd-line);
+    box-shadow:var(--pangea-card-shadow,0 4px 14px -8px #11488526); z-index:2
   }
   .ed-main .ed-row { display:flex; align-items:center; height:var(--ed-h); padding-right:14px }
   .ed-main .ed-row { position:relative; border-radius:inherit }
   .ed-main .ed-row:before { content:""; position:absolute; inset:22px auto 22px -1px; width:3px; background:var(--ed-accent); border-radius:2px }
   .ed-main .ed-row:is([data-state=failed],[data-state=issue]):before { background:var(--ed-bad) }
   .ed-shell .ed-main button.ed-task {
-    flex:1; display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1.35fr) minmax(112px,14%) 18px;
-    height:100%; align-items:center; padding:0 12px 0 25px; gap:clamp(14px,2.6cqw,32px); border-radius:inherit
+    flex:1; display:grid; grid-template-columns:minmax(0,1.33fr) minmax(0,1.15fr) minmax(112px,14%) 18px;
+    height:100%; align-items:center; padding:0 12px 0 20px; gap:clamp(14px,2cqw,30px); border-radius:inherit
   }
-  .ed-shell .ed-main .ed-task:hover { background:#274b4006 }
-  .ed-shell .ed-main .ed-ident { gap:16px; min-width:0 }
+  .ed-shell .ed-main .ed-task:hover { background:#2280fa08 }
+  .ed-shell .ed-main .ed-ident { gap:12px; min-width:0 }
   .ed-shell .ed-main .ed-ident>svg,.ed-shell .ed-main .ed-tip { color:var(--ed-quiet) }
-  .ed-shell .ed-main .ed-task .ed-ident>svg { color:var(--ed-accent) }
+  .ed-shell .ed-main .ed-task .ed-ident>svg { color:var(--ed-accent); background:var(--ed-pick); width:38px; height:38px; padding:8px; border-radius:11px }
+  .ed-shell .ed-main .ed-row[data-kind=live] .ed-ident>svg { color:#007b72; background:#e1f7f3 }
+  .ed-shell .ed-main :is(.vr-tabs,.iw-nav [role=tablist]) {
+    display:flex; align-items:center; gap:2px; max-width:100%; min-width:0; padding:3px; border-radius:11px;
+    background:#e6eef9; overflow-x:auto; scrollbar-width:thin
+  }
+  .ed-shell .ed-main :is(.vr-tabs,.iw-nav) button[role=tab] {
+    position:relative; isolation:isolate; flex:none; border-radius:8px; white-space:nowrap; padding:5px clamp(9px,1.45cqw,17px);
+    min-height:32px; font-size:14px; font-weight:530; color:#4c6688;
+  }
+  .ed-shell .ed-main :is(.vr-tabs,.iw-nav) button[role=tab]:hover { background:#ffffff80; color:#1064cc }
+  .ed-shell .ed-main :is(.vr-tabs,.iw-nav) button[aria-selected=true] { color:var(--vd-ink); background:none; font-weight:600 }
+  .ed-shell .ed-main :is(.vr-tabs,.iw-nav) button[aria-selected=true]::before {
+    content:""; position:absolute; inset:0; z-index:-1; border-radius:inherit; transform-origin:0 0;
+    background:white; box-shadow:0 1px 4px #15498221,inset 0 0 0 1px #e0eafa; pointer-events:none
+  }
   .ed-shell .ed-main .ed-ident span,.ed-shell .ed-main .ed-now,.ed-shell .ed-main .ed-progress { min-width:0; display:grid; gap:5px }
   .ed-shell .ed-main .ed-task :is(b,small,code),.ed-shell .ed-main .ed-log span { min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
   .ed-shell .ed-main .ed-ident b { font-size:16px; font-weight:610; line-height:1.5 }
   .ed-shell .ed-main .ed-ident small,.ed-shell .ed-main .ed-now code { color:var(--vd-muted); font-size:12.5px }
+  .ed-shell .ed-main .ed-task .ed-ident small {
+    line-height:1.32; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
+    white-space:normal; overflow-wrap:anywhere
+  }
   .ed-shell .ed-main .ed-now b { font-weight:540; font-size:14px }
   .ed-shell .ed-main .ed-now code,.ed-shell .ed-main time { font-family:var(--ed-mono); font-variant-numeric:tabular-nums }
   .ed-shell .ed-main .ed-progress { gap:9px; font-size:12px; font-weight:550; font-variant-numeric:tabular-nums; text-align:right; color:var(--ed-accent) }
@@ -375,35 +441,38 @@ const deskStyle = `
   .ed-shell .ed-main .ed-stage:is([data-state=failed],[data-state=issue]) .ed-phase-icon { background:#f6ddd9; color:var(--ed-bad) }
   .ed-shell .ed-main .ed-muted { display:block; color:var(--ed-quiet); padding:10px 4px; font-size:13px }
   .ed-shell .ed-main .ed-output {
-    min-height:235px; border-radius:13px; min-width:0; display:flex; flex-direction:column; background:#152238;
-    color:#f1f6ff; box-shadow:0 9px 24px -14px #172d2d59; overflow:hidden; overflow-wrap:anywhere
+    min-height:235px; border-radius:13px; min-width:0; display:flex; flex-direction:column; background:linear-gradient(130deg,#f6faff,#fff 53%); border:1px solid var(--vd-line);
+    color:var(--vd-ink); box-shadow:0 9px 24px -14px #2370bc26; overflow:hidden; overflow-wrap:anywhere
   }
   .ed-shell .ed-main .ed-placeholder { padding:24px; justify-content:center; gap:9px; font-size:16px }
-  .ed-shell .ed-main .ed-placeholder span { font-size:13px; color:#b6cae7 }
-  .ed-shell .ed-main :is(.ed-outhead,.ed-foot) { justify-content:space-between; gap:10px; font-size:12px; padding:15px 20px; color:#b6cae7; flex-wrap:wrap }
-  .ed-shell .ed-main .ed-outhead { border-bottom:1px solid #ffffff14; padding-block:14px }
+  .ed-shell .ed-main .ed-placeholder span { font-size:13px; color:var(--vd-muted) }
+  .ed-shell .ed-main :is(.ed-outhead,.ed-foot) { justify-content:space-between; gap:10px; font-size:12px; padding:15px 20px; color:var(--vd-muted); flex-wrap:wrap }
+  .ed-shell .ed-main .ed-outhead { border-bottom:1px solid var(--vd-line); padding-block:14px }
   .ed-shell .ed-main .ed-foot { align-items:baseline; margin-top:auto; padding-top:8px; font-variant-numeric:tabular-nums }
-  .ed-shell .ed-main .ed-route,.ed-shell .ed-main .ed-place { font-weight:520; gap:10px; font-size:13px; color:#f1f6ff }
+  .ed-shell .ed-main .ed-route,.ed-shell .ed-main .ed-place { font-weight:520; gap:10px; font-size:13px; color:var(--vd-ink) }
   .ed-shell .ed-main .ed-place { font-family:var(--ed-mono) }
-  .ed-shell .ed-main .ed-route i { width:48px; display:flex; align-items:center; justify-content:end; position:relative; color:#8fc3ff }
+  .ed-shell .ed-main .ed-route i { width:48px; display:flex; align-items:center; justify-content:end; position:relative; color:var(--ed-accent) }
   .ed-shell .ed-main .ed-route i:before { content:""; position:absolute; inset:50% 5px auto 0; height:1px; background:currentColor; opacity:.72; transform-origin:left }
-  .ed-shell .ed-main .ed-result { gap:8px; font-weight:540; color:#b4dfd3 }
-  .ed-shell .ed-main .ed-output:is([data-state=failed],[data-state=issue]) .ed-result { color:#ffb7a8 }
-  .ed-shell .ed-main .ed-result .vm-elapsed { font-variant-numeric:tabular-nums; color:#b6cae7; font-size:12px }
+  .ed-shell .ed-main .ed-result { gap:8px; font-weight:540; color:#067363 }
+  .ed-shell .ed-main .ed-output:is([data-state=failed],[data-state=issue]) .ed-result { color:var(--ed-bad) }
+  .ed-shell .ed-main .ed-result .vm-elapsed { font-variant-numeric:tabular-nums; color:var(--vd-muted); font-size:12px }
   .ed-shell .ed-main .ed-body { flex:1; display:grid; align-content:center; gap:8px; padding-block:17px; min-width:0 }
   .ed-shell .ed-main .ed-action { display:grid; gap:9px; padding:0 20px; overflow-wrap:anywhere }
-  .ed-shell .ed-main .ed-purpose { color:#b6cae7; font-size:13px }
-  .ed-shell .ed-main .ed-action strong { font-weight:520; font-size:16px; color:#f1f6ff }
-  .ed-shell .ed-main .ed-action code { font:14px/1.65 var(--ed-mono); white-space:pre-wrap; color:#d4e4ff; overflow-wrap:anywhere }
-  .ed-shell .ed-main .ed-action code span { color:#8fc3ff }
-  .ed-shell .ed-main .ed-reason { padding:7px 20px; font:13px/1.6 var(--ed-mono); color:#ffc0b4; background:#603e393d; overflow-wrap:anywhere }
-  .ed-shell .ed-main .vm-file-title { font-size:12px; margin:0 20px 10px; color:#b6cae7 }
+  .ed-shell .ed-main .ed-purpose { color:var(--vd-muted); font-size:13px }
+  .ed-shell .ed-main .ed-action strong { font-weight:520; font-size:16px; color:var(--vd-ink) }
+  .ed-shell .ed-main .ed-action code { font:14px/1.65 var(--ed-mono); white-space:pre-wrap; color:#1b4776; overflow-wrap:anywhere }
+  .ed-shell .ed-main .ed-action code span { color:var(--ed-accent) }
+  .ed-shell .ed-main .ed-reason { padding:7px 20px; font:13px/1.6 var(--ed-mono); color:var(--ed-bad); background:#fff2ed; overflow-wrap:anywhere }
+  .ed-shell .ed-main .vm-file-title { font-size:12px; margin:0 20px 10px; color:var(--vd-muted) }
   .ed-shell .ed-main .vm-diff code { display:grid; grid-template-columns:minmax(2ch,auto) 1ch minmax(0,1fr); gap:10px; padding:4px 19px; font:13px/1.6 var(--ed-mono); white-space:pre-wrap; overflow-wrap:anywhere; tab-size:2 }
   .ed-shell .ed-main .vm-number { text-align:right; opacity:.87 }
-  .ed-shell .ed-main .vm-diff [data-sign="−"] { background:#4b3331; color:#ffbdb2; --ed-mark:#753d38 }
-  .ed-shell .ed-main .vm-diff [data-sign="+"] { background:#203e36; color:#abebce; --ed-mark:#225743 }
+  .ed-shell .ed-main .vm-diff [data-sign="−"] { background:#fff0ed; color:#923523; --ed-mark:#ffd7ce }
+  .ed-shell .ed-main .vm-diff [data-sign="+"] { background:#e3faf3; color:#085e4f; --ed-mark:#afeed9 }
   .ed-shell .ed-main .vm-diff mark { color:inherit; background:var(--ed-mark); border-radius:2px }
   @media (prefers-reduced-motion:no-preference) {
+    .ed-shell .ed-main .ed-task .ed-ident>svg { transition:scale .27s var(--pg-spring),rotate .32s var(--pg-spring) }
+    .ed-shell .ed-main .ed-task:is(:hover,:focus-visible) .ed-ident>svg { scale:1.08; rotate:-4deg }
+    .ed-shell .ed-main .ed-task:is(:hover,:focus-visible) .ed-tip { transform:translateX(3px) }
     .ed-main .ed-tip,.ed-main .ed-bars i:after { transition:transform .2s ease-out,background .16s }
     .ed-main :is(.ed-now b,.ed-now code,.ed-action,.ed-reason,.ed-log,.ed-route i) { animation:ed-event .18s ease-out }
     .ed-main .ed-route i:before { animation:ed-route .34s ease-out }
@@ -411,20 +480,25 @@ const deskStyle = `
     .ed-main .vm-diff [data-sign="+"] { animation:ed-change .36s ease-out }
     @keyframes ed-route { from { transform:scaleX(.18) } }
     @keyframes ed-sent { from { transform:translateX(-32px) } }
-    @keyframes ed-change { from { background-color:#375173; transform:translateX(-4px) } }
+    @keyframes ed-change { from { background-color:#c1f6e6; transform:translateX(-4px) } }
     .ed-main .ed-log { transition:background .16s,color .16s }
+    .ed-shell .ed-main .ed-picker .ed-menu { animation:ed-open .22s var(--pg-settle) backwards; transform-origin:top right }
+    .ed-shell .ed-main .ed-pick svg { transition:rotate .3s var(--pg-spring) }
+    .ed-shell .ed-main .ed-pick[aria-expanded=true] svg { rotate:180deg }
+    @keyframes ed-open { from { opacity:0; translate:0 -5px; scale:.98 } }
     @keyframes ed-event { from { opacity:.45; transform:translateY(-4px) } }
   }
   @media(max-height:740px) {
-    .ed-shell .ed-main .ed-inner { padding-block:20px }
-    .ed-shell .ed-main .ed-tasks { --ed-h:80px }
+    .ed-shell .ed-main .ed-inner { padding-block:10px 16px }
+    .ed-shell .ed-main .ed-tasks { --ed-h:74px }
     .ed-shell .ed-main .ed-subhead { margin-block:18px 10px }
     .ed-shell .ed-main .ed-output { min-height:200px }
   }
   @container ed (max-width:780px) {
     .ed-shell .ed-main .ed-inner { padding-inline:20px }
-    .ed-shell .ed-main button.ed-task { padding-left:16px; gap:12px; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) 106px 15px }
-    .ed-shell .ed-main .ed-ident { gap:10px }
+    .ed-shell .ed-main button.ed-task { padding-left:16px; gap:12px; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) 106px 15px }
+    .ed-shell .ed-main .ed-ident { gap:9px }
+    .ed-shell .ed-main .ed-task .ed-ident>svg { width:33px; height:33px; padding:7px }
     .ed-shell .ed-main .ed-ident b { font-size:14px }
     .ed-shell .ed-main .ed-grid { gap:14px; grid-template-columns:minmax(210px,35fr) minmax(0,65fr) }
     .ed-shell .ed-main button.ed-log { padding-inline:7px; gap:6px }

@@ -38,7 +38,7 @@ export function rackFace(h, device, banks, contact, inspect) {
     if (!ports.length) return null
     return h('div', { className: 'tm-fixed' }, ['GE', '10GE'].map(key => {
       const entries = ports.filter(p => p.name.startsWith(controller + '.' + key + '.'))
-      return entries.length ? h('div', { key }, key, face(entries)) : null
+      return entries.length ? h('div', { key, style:{'--tm-port-count':entries.length} }, key, face(entries)) : null
     }))
   }
   const other = loose.filter(p => !profile.onboardPorts.includes(p.name))

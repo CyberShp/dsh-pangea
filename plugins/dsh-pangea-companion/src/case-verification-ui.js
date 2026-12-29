@@ -203,13 +203,13 @@ export function CasePlayback({ React, task, transcript, scope, pageSize, renderR
 
 export const casePanelCss = `
 ${outputStyle.replaceAll('.ed-shell .ed-main', '.cv-panel .cv-tail')}
-.cv-panel .cv-tail { color:#d8e4f6; background:#112139; font-size:13px; padding:10px 14px; border-radius:10px; margin-block:10px; min-width:0 }
+.cv-panel .cv-tail { color:#1e4367; background:#f6faff; border:1px solid #d6e6fb; font-size:13px; padding:10px 14px; border-radius:10px; margin-block:10px; min-width:0 }
 .cv-panel .cv-tail .cv-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:5px 10px; background:none; color:inherit; overflow-wrap:anywhere }
-.cv-panel .cv-tail button { color:#abd2ff; background:transparent; border:0; font:inherit; cursor:pointer; padding:4px }
-.cv-panel .cv-tail article { border-top:1px solid #384963; padding:7px 0; font-size:12px; color:#a6bad6 }
-.cv-panel .cv-tail article[data-state=failed]>.cv-row button { color:#ffb5b2 }
+.cv-panel .cv-tail button { color:#1168d2; background:transparent; border:0; font:inherit; cursor:pointer; padding:4px }
+.cv-panel .cv-tail article { border-top:1px solid #d6e4f7; padding:7px 0; font-size:12px; color:#537291 }
+.cv-panel .cv-tail article[data-state=failed]>.cv-row button { color:#ac3b28 }
 .cv-panel .cv-tail-scroll { max-height:300px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin }
-.cv-panel .cv-tail .cv-wait { display:flex; align-items:center; gap:10px; color:#b7c9e6; font-size:12px; padding:3px 0 }
+.cv-panel .cv-tail .cv-wait { display:flex; align-items:center; gap:10px; color:#526e8e; font-size:12px; padding:3px 0 }
 .cv-panel .cv-diag { display:grid; gap:6px; font-size:13px; padding:12px 14px; margin-block:10px; background:var(--cv-pale); border-radius:10px }
 .cv-panel .cv-diag button { justify-self:start }
 
