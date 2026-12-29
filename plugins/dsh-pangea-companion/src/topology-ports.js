@@ -54,7 +54,7 @@ export function renderTopologyPorts(h, { device, statuses, endpoints, inspector,
   const host = device.kind === 'host'
   const profile = hasHostPanel(device) ? hostProfile(device) : null
   const model = profile?.label || device.model || (sw ? '交换机' : host ? '主机' : '存储阵列')
-  const editing = !!(inspector.editing && active)
+  const editing = !!(inspector.editing && active && !active.missing)
   const button = (label, onClick, attrs, glyph) => h('button', { type: 'button', disabled: busy, onClick, ...attrs },
     glyph && deskIcon(h, glyph, 15), label)
   const pair = (label, value, style) => h('div', { className: 'tp-pair' },
@@ -209,7 +209,7 @@ export function renderTopologyPorts(h, { device, statuses, endpoints, inspector,
     if (!wire) return null
     return h('div', { className: 'tp-actions' },
       button('定位 #' + wire.item.number, () => onSelect(wire.item.index), null, 'cursor'),
-      onEditWire && button(wire.item.state === 'diff' ? '预览改接' : '编辑对端',
+      onEditWire && !wire.item.missing && button(wire.item.state === 'diff' ? '预览改接' : '编辑对端',
         () => onEditWire(wire.item.index), { className: 'mt-primary' }, 'pen'))
   }
 

@@ -437,7 +437,7 @@ export function createManualBoard(React) {
       else onChange(links.filter(l => l !== wire), { message: '已删除接线 ' + label(wire) })
     }, { className: 'mt-danger mt-delete-wire', title: '仅从草稿中删除该接线，可撤销',
       'aria-label': '删除接线 #' + wireNumber(i) + ' ' + label(wire) })
-    const jump = end => action(text(end), () => {
+    const jump = end => !value(end) ? text(end) : action(text(end), () => {
       if (percent < 75) setZoom(1)
       setLocated({ ...end })
     }, {
@@ -538,7 +538,8 @@ export function createManualBoard(React) {
         h('div', { role: 'status' }, deskIcon(h, 'cursor', 18), h('strong', null, headline), h('small', { 'data-down': status.includes('Down') }, detail)),
         !tagging && h('div', { className: 'mt-actions' }, host && renderLocate?.(host.device, host.port),
           source ? action('取消', reset) : line ? h(React.Fragment, null,
-          action('标签与备注', () => setTagging(true)), replace(line.a), replace(line.b),
+          value(line.a) && value(line.b) && h(React.Fragment, null,
+            action('标签与备注', () => setTagging(true)), replace(line.a), replace(line.b)),
           remove(line, selected),
           action('完成', reset)) : located ? action('完成', reset) : action(h(React.Fragment, null, deskIcon(h, 'undo', 15), '撤销'), () => { reset(); onUndo() }, { disabled: busy || !canUndo })),
         warning && h('div', { className: 'mt-warn', role: 'alert' }, warning)))

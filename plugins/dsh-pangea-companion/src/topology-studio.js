@@ -104,12 +104,13 @@ export function createTopologyStudio(React) {
       setReplacement(null)
     }
     function locate(x, editing = false) {
+      if (!x || x.missing) return
       const bank = inspectionBanks(x.device).find(b => b.cards.some(card => card.ports.some(p => p.id === x.port.id)))
       inspect(x.device, bank?.name, x.port.id, editing)
     }
     function preview(i) {
       const item = statuses[i]
-      if (!item || busy) return
+      if (!item || item.missing || busy) return
       if (!visible.has(i)) { setFilter(''); setQuery('') }
       setFocus(i)
       const to = item.state === 'diff' && item.actual || item.right
@@ -120,8 +121,8 @@ export function createTopologyStudio(React) {
     function changeView(key) {
       setStart(null)
       if (key === 'ports') {
-        const x = active?.actual || active?.right
-        if (x) return locate(x)
+        const x = active?.actual || (active?.right.missing ? active.left : active?.right)
+        if (x && !x.missing) return locate(x)
         return inspect(detail || devices.find(d => d.kind === 'switch') || devices[0])
       }
       setReplacement(null)
@@ -179,6 +180,7 @@ export function createTopologyStudio(React) {
         !shown.length && h('p', null, '没有符合条件的接线'))
     }
     function endpoint(x, tag, tone) {
+      if (x.missing) return h('div', { className: 'ts-warning', role: 'status' }, tag + ' · ' + x.label)
       const data = x.port.observed
       const more = [data?.slotPort, data?.nic, data?.vrf].filter(Boolean).join('　·　')
       const name = x.label.startsWith(x.device.name + ' · ') ? x.label.slice(x.device.name.length + 3) : x.label
@@ -196,10 +198,10 @@ export function createTopologyStudio(React) {
       const mismatch = actual && !sameSocket(actual.end, right.end)
       const pos = shown.indexOf(item)
       const jump = offset => () => select(shown[(pos + offset + shown.length) % shown.length].index)
-      const location = mismatch ? actual : left.device.kind === 'array' ? left : right
+      const location = mismatch ? actual : right.missing || left.device.kind === 'array' ? left : right
       const annotation = [links[focus].label, links[focus].note].filter(Boolean).join(' · ')
       const times = [left, right, ...(mismatch ? [actual] : [])].map(x => x.failedAt || x.collectedAt).filter(Boolean)
-      const verify = onVerify && (item.state === 'ok' || item.state === 'manual' && left.link === 'up' && right.link === 'up')
+      const verify = !item.missing && onVerify && (item.state === 'ok' || item.state === 'manual' && left.link === 'up' && right.link === 'up')
       return h(React.Fragment, null,
         h('div', { className: 'ts-detail-head' }, h('strong', null, '接线详情'),
           btn('‹', jump(-1), { 'aria-label': '上一条接线', disabled: busy || shown.length < 2 }),
@@ -212,13 +214,13 @@ export function createTopologyStudio(React) {
           endpoint(left, '本端'), endpoint(right, '登记对端', mismatch ? 'diff' : undefined),
           mismatch && endpoint(actual, '实测对端', 'seen'),
           h('div', { className: 'ts-wire-tools' },
-            btn(action(location.device.kind === 'array' ? '定位槽位' : '定位端口', 'cursor'),
+            !location.missing && btn(action(location.device.kind === 'array' ? '定位槽位' : '定位端口', 'cursor'),
               () => locate(location), { className: 'ts-ghost' }), remove(item)),
           h('div', { className: 'ts-evidence' }, h('strong', null, '核对依据'),
             h('p', null, item.evidence || '暂无独立对端记录'),
             times.length > 0 && h('small', null, '端口采集　', [...new Set(times)].map(x => new Date(x).toLocaleString('zh-CN', { hour12: false })).join(' / ')),
             mismatch && h('p', { className: 'ts-warning' }, '实测与登记不符，核验不会自动选用登记口。'))),
-        h('div', { className: 'ts-foot' },
+        !item.missing && h('div', { className: 'ts-foot' },
           onReview && btn(action('重新复核', 'refresh'), () => onReview(item)),
           onRewire && btn(action(item.state === 'diff' ? '预览改接' : '编辑对端', 'pen'),
             () => preview(focus), { className: verify ? '' : 'mt-primary' }),

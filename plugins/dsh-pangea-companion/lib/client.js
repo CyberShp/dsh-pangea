@@ -18902,7 +18902,7 @@ window.__ModuleLoader__.load({
           else onChange(links.filter(l => l !== wire), { message: '已删除接线 ' + label(wire) })
         }, { className: 'mt-danger mt-delete-wire', title: '仅从草稿中删除该接线，可撤销',
           'aria-label': '删除接线 #' + wireNumber(i) + ' ' + label(wire) })
-        const jump = end => action(text(end), () => {
+        const jump = end => !value(end) ? text(end) : action(text(end), () => {
           if (percent < 75) setZoom(1)
           setLocated({ ...end })
         }, {
@@ -19003,7 +19003,8 @@ window.__ModuleLoader__.load({
             h('div', { role: 'status' }, deskIcon(h, 'cursor', 18), h('strong', null, headline), h('small', { 'data-down': status.includes('Down') }, detail)),
             !tagging && h('div', { className: 'mt-actions' }, host && renderLocate?.(host.device, host.port),
               source ? action('取消', reset) : line ? h(React.Fragment, null,
-              action('标签与备注', () => setTagging(true)), replace(line.a), replace(line.b),
+              value(line.a) && value(line.b) && h(React.Fragment, null,
+                action('标签与备注', () => setTagging(true)), replace(line.a), replace(line.b)),
               remove(line, selected),
               action('完成', reset)) : located ? action('完成', reset) : action(h(React.Fragment, null, deskIcon(h, 'undo', 15), '撤销'), () => { reset(); onUndo() }, { disabled: busy || !canUndo })),
             warning && h('div', { className: 'mt-warn', role: 'alert' }, warning)))
@@ -19347,7 +19348,8 @@ window.__ModuleLoader__.load({
     })()
 
     const __topologyEvidence = (() => {
-    const { displayPortLink } = __doradoEditor
+    const { portState } = __doradoEditor
+    const { stateLink } = __doradoDiscovery
     const { endpointLabel, slotNames } = __manualSlots
     const { sameSocket, socketKey, wireHistoryKey, wireNumber, wireRecord, wireStates } = __manualWiring
     const { probeEligible } = __switchPeers
@@ -19359,16 +19361,26 @@ window.__ModuleLoader__.load({
         const slots = slotNames(device)
         const scan = device.hostDiscovery || device.discovery || device.switchDiscovery
         for (const port of device.ports) {
+          if (port.displayOnly) continue
           const end = { deviceId: device.id, portId: port.id }
+          const state = portState(device, port)
           index.set(socketKey(end), {
             device, port, end, slot: slots.get(port.id),
-            link: scan?.failedAt ? 'unknown' : displayPortLink(device, port),
+            link: stateLink(state), stale: state === 'stale',
             label: device.name + ' · ' + endpointLabel(port, slots.get(port.id)),
             failedAt: scan?.failedAt, collectedAt: scan?.collectedAt,
           })
         }
       }
       return index
+    }
+
+    // A stale draft may still refer to a removed port. Preserve only its original
+    // identity for the line list. Never add a missing end to the socket index.
+    function missingEnd(end, names) {
+      const device = { id: end.deviceId, name: names.get(end.deviceId) || end.deviceId }
+      const port = { id: end.portId, name: '端口缺失（' + end.portId + '）' }
+      return { end, device, port, missing: true, link: 'unknown', label: device.name + ' · ' + port.name }
     }
 
     // Replay only an observation tied to the exact measured pair and inventory.
@@ -19421,7 +19433,7 @@ window.__ModuleLoader__.load({
 
     // Compare the plan against independent observations. In the assignment dialog
     // a row can be "existing" even when it has no new peer evidence.
-    function assessWires(links, endpoints, observations) {
+    function assessWires(links, endpoints, observations = []) {
       // Index facts at both ends. A missing reading on a host must not mask a
       // switch that has positively identified a different host port (or vice versa).
       const bySocket = new Map()
@@ -19435,7 +19447,17 @@ window.__ModuleLoader__.load({
         if (row.b && (row.status === 'matched' || row.physicalConflict)) add(row.b, row)
       }
       const info = ref => endpoints.get(socketKey(ref))
+      let names
       return links.map(({ a, b }, index) => {
+        const first = info(a), second = info(b)
+        if (!first || !second) {
+          names ??= new Map([...endpoints.values()].map(x => [x.device.id, x.device.name]))
+          const left = first || second || missingEnd(a, names)
+          const right = missingEnd(second ? a : b, names)
+          return { index, number: wireNumber(index), state: 'conflict', label: '端口缺失', missing: true,
+            manual: false, left, right, actual: null, evidence: '', physicalConflict: false,
+            reason: '原接线已保留，请检查设备和端口清单，或删除这条接线后重新登记。' }
+        }
         const ends = [socketKey(a), socketKey(b)].sort()
         const rows = [...new Set(ends.flatMap(key => bySocket.get(key) || []))]
         const matches = rows.filter(r => r.status === 'matched' && r.b)
@@ -19446,10 +19468,13 @@ window.__ModuleLoader__.load({
           rows.find(r => r.status === 'conflict') || rows.find(r => r.status === 'candidate') || rows[0]
         const reverse = row && !sameSocket(row.a, a) && !sameSocket(row.a, b)
         const source = reverse ? row?.b : row?.a
-        const [left, right] = sameSocket(source, b) ? [info(b), info(a)] : [info(a), info(b)]
-        const actual = !ambiguous && row?.status === 'matched' && row.b ? info(reverse ? row.a : row.b) : null
+        const [left, right] = sameSocket(source, b) ? [second, first] : [first, second]
         const down = [left, right].filter(x => x.link === 'down')
         const failed = [left, right].filter(x => x.failedAt)
+        const observed = !ambiguous && row?.status === 'matched' && row.b
+        const peer = observed && info(reverse ? row.a : row.b)
+        const expired = observed && (!peer || peer.failedAt || peer.stale || left.stale || row.stale)
+        const actual = !failed.length && peer && !expired && !row.physicalConflict ? peer : null
         const mismatch = actual && !sameSocket(actual.end, right.end)
         const physicalConflict = !failed.length && !!(ambiguous || mismatch || row?.physicalConflict)
         const evidence = ambiguous ? [...new Set(matches.map(r => r.evidence).filter(Boolean))].join(' / ') : row?.evidence
@@ -19457,11 +19482,15 @@ window.__ModuleLoader__.load({
         if (down.length) {
           state = 'down'
           reason = down.map(x => x.label).join('、') + ' 为 Down，请检查对应模块与接线。'
+          if (mismatch) reason += '实测对端与登记不符。'
+          else if (physicalConflict) reason += '物理端口证据冲突。'
         } else if (failed.length) {
           reason = failed.map(x => x.device.name).join('、') + ' 最近采集失败，请重新采集。'
         } else if (ambiguous) {
           state = 'conflict'
           reason = '两端实测指向不同接线，请分别核对物理端口。'
+        } else if (expired) {
+          reason = '对端证据缺少当前端口记录，请重新采集。'
         } else if (mismatch) {
           state = 'diff'
           reason = '实测对端与登记不符，原接线保持不变。'
@@ -19470,7 +19499,7 @@ window.__ModuleLoader__.load({
           reason = '识别结果与登记一致。'
         } else if (actual) {
           reason = '对端相符，仍有端口的 Link 未确认。'
-        } else if (row?.status === 'conflict') {
+        } else if (row?.status === 'conflict' || physicalConflict) {
           state = 'conflict'
           reason = row.reason || '对端识别结果冲突，请核对接线。'
         } else if (row?.status === 'candidate') {
@@ -19480,7 +19509,7 @@ window.__ModuleLoader__.load({
         if (inferred || (row?.restored && state === 'ok')) reason = row.reason
         return { index, number: wireNumber(index), state, label: inferred ? '已识别（推定直连）' : wireLabels[state],
           manual: state === 'wait' && !failed.length && (!row || (row.status === 'unresolved' && !row.attempted && !row.source)),
-          left, right, actual: failed.length ? null : actual, evidence: failed.length ? '' : evidence, physicalConflict, reason }
+          left, right, actual, evidence: failed.length || expired ? '' : evidence, physicalConflict, reason }
       })
     }
 
@@ -19597,6 +19626,7 @@ window.__ModuleLoader__.load({
     }
 
     function wireDifference(review) {
+      if (review?.missing) return review.reason
       if (!review?.physicalConflict && review?.state !== 'diff') return ''
       return review.actual ? '登记 ' + review.right.label + '，实测 ' + review.actual.label
         : '物理端口证据冲突，请重新核对两端'
@@ -19638,9 +19668,11 @@ window.__ModuleLoader__.load({
       let y = lines(name || '未命名组网', 32, 48, 1010, 26, '#183832', 650)
       y = lines(devices.length + ' 台设备  /  ' + links.length + ' 条计划接线   ·   ' + (devices.some(d => d.simulated) ? '离线模拟端口状态' : '端口状态取自最近采集或手动标记'), 32, y + 2, 1000, 15, '#456560') + 10
       for (const [i, wire] of links.entries()) {
-        const pair = [wire.a, wire.b].map(end => ends.get(end.deviceId + '/' + end.portId))
+        const pair = [wire.a, wire.b].map(end => ends.get(end.deviceId + '/' + end.portId) ||
+          { title: end.deviceId, port: end.portId, state: 'unknown', source: '端口缺失', label: '未知' })
         const difference = wireDifference(assessments[i])
-        const status = difference ? wireStates.diff : cableStatus(pair[0].state, pair[1].state)
+        const status = assessments[i]?.missing ? { ...wireStates.conflict, label: '端口缺失' }
+          : difference ? wireStates.diff : cableStatus(pair[0].state, pair[1].state)
         const top = y
         let bottom = top
         const offset = parts.length
@@ -20354,7 +20386,7 @@ window.__ModuleLoader__.load({
       const host = device.kind === 'host'
       const profile = hasHostPanel(device) ? hostProfile(device) : null
       const model = profile?.label || device.model || (sw ? '交换机' : host ? '主机' : '存储阵列')
-      const editing = !!(inspector.editing && active)
+      const editing = !!(inspector.editing && active && !active.missing)
       const button = (label, onClick, attrs, glyph) => h('button', { type: 'button', disabled: busy, onClick, ...attrs },
         glyph && deskIcon(h, glyph, 15), label)
       const pair = (label, value, style) => h('div', { className: 'tp-pair' },
@@ -20509,7 +20541,7 @@ window.__ModuleLoader__.load({
         if (!wire) return null
         return h('div', { className: 'tp-actions' },
           button('定位 #' + wire.item.number, () => onSelect(wire.item.index), null, 'cursor'),
-          onEditWire && button(wire.item.state === 'diff' ? '预览改接' : '编辑对端',
+          onEditWire && !wire.item.missing && button(wire.item.state === 'diff' ? '预览改接' : '编辑对端',
             () => onEditWire(wire.item.index), { className: 'mt-primary' }, 'pen'))
       }
 
@@ -20905,12 +20937,13 @@ window.__ModuleLoader__.load({
           setReplacement(null)
         }
         function locate(x, editing = false) {
+          if (!x || x.missing) return
           const bank = inspectionBanks(x.device).find(b => b.cards.some(card => card.ports.some(p => p.id === x.port.id)))
           inspect(x.device, bank?.name, x.port.id, editing)
         }
         function preview(i) {
           const item = statuses[i]
-          if (!item || busy) return
+          if (!item || item.missing || busy) return
           if (!visible.has(i)) { setFilter(''); setQuery('') }
           setFocus(i)
           const to = item.state === 'diff' && item.actual || item.right
@@ -20921,8 +20954,8 @@ window.__ModuleLoader__.load({
         function changeView(key) {
           setStart(null)
           if (key === 'ports') {
-            const x = active?.actual || active?.right
-            if (x) return locate(x)
+            const x = active?.actual || (active?.right.missing ? active.left : active?.right)
+            if (x && !x.missing) return locate(x)
             return inspect(detail || devices.find(d => d.kind === 'switch') || devices[0])
           }
           setReplacement(null)
@@ -20980,6 +21013,7 @@ window.__ModuleLoader__.load({
             !shown.length && h('p', null, '没有符合条件的接线'))
         }
         function endpoint(x, tag, tone) {
+          if (x.missing) return h('div', { className: 'ts-warning', role: 'status' }, tag + ' · ' + x.label)
           const data = x.port.observed
           const more = [data?.slotPort, data?.nic, data?.vrf].filter(Boolean).join('　·　')
           const name = x.label.startsWith(x.device.name + ' · ') ? x.label.slice(x.device.name.length + 3) : x.label
@@ -20997,10 +21031,10 @@ window.__ModuleLoader__.load({
           const mismatch = actual && !sameSocket(actual.end, right.end)
           const pos = shown.indexOf(item)
           const jump = offset => () => select(shown[(pos + offset + shown.length) % shown.length].index)
-          const location = mismatch ? actual : left.device.kind === 'array' ? left : right
+          const location = mismatch ? actual : right.missing || left.device.kind === 'array' ? left : right
           const annotation = [links[focus].label, links[focus].note].filter(Boolean).join(' · ')
           const times = [left, right, ...(mismatch ? [actual] : [])].map(x => x.failedAt || x.collectedAt).filter(Boolean)
-          const verify = onVerify && (item.state === 'ok' || item.state === 'manual' && left.link === 'up' && right.link === 'up')
+          const verify = !item.missing && onVerify && (item.state === 'ok' || item.state === 'manual' && left.link === 'up' && right.link === 'up')
           return h(React.Fragment, null,
             h('div', { className: 'ts-detail-head' }, h('strong', null, '接线详情'),
               btn('‹', jump(-1), { 'aria-label': '上一条接线', disabled: busy || shown.length < 2 }),
@@ -21013,13 +21047,13 @@ window.__ModuleLoader__.load({
               endpoint(left, '本端'), endpoint(right, '登记对端', mismatch ? 'diff' : undefined),
               mismatch && endpoint(actual, '实测对端', 'seen'),
               h('div', { className: 'ts-wire-tools' },
-                btn(action(location.device.kind === 'array' ? '定位槽位' : '定位端口', 'cursor'),
+                !location.missing && btn(action(location.device.kind === 'array' ? '定位槽位' : '定位端口', 'cursor'),
                   () => locate(location), { className: 'ts-ghost' }), remove(item)),
               h('div', { className: 'ts-evidence' }, h('strong', null, '核对依据'),
                 h('p', null, item.evidence || '暂无独立对端记录'),
                 times.length > 0 && h('small', null, '端口采集　', [...new Set(times)].map(x => new Date(x).toLocaleString('zh-CN', { hour12: false })).join(' / ')),
                 mismatch && h('p', { className: 'ts-warning' }, '实测与登记不符，核验不会自动选用登记口。'))),
-            h('div', { className: 'ts-foot' },
+            !item.missing && h('div', { className: 'ts-foot' },
               onReview && btn(action('重新复核', 'refresh'), () => onReview(item)),
               onRewire && btn(action(item.state === 'diff' ? '预览改接' : '编辑对端', 'pen'),
                 () => preview(focus), { className: verify ? '' : 'mt-primary' }),
@@ -21905,7 +21939,8 @@ window.__ModuleLoader__.load({
         }
         function rewire(index, anchor, end) {
           const wire = draft.links[index]
-          if (!wire || busy || !endpoints.has(socketKey(end))) return
+          if (!wire || busy || !endpoints.has(socketKey(end)) || !endpoints.has(socketKey(anchor))) return
+          if (!sameSocket(anchor, wire.a) && !sameSocket(anchor, wire.b)) return
           const problem = connectionError(anchor, end, wireIndex(draft.links))
           if (problem) return setError(problem)
           const updated = sameSocket(anchor, wire.a) ? { ...wire, b: end } : { ...wire, a: end }

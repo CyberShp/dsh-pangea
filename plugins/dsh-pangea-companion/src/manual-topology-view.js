@@ -573,7 +573,8 @@ export function createManualTopology(React, request) {
     }
     function rewire(index, anchor, end) {
       const wire = draft.links[index]
-      if (!wire || busy || !endpoints.has(socketKey(end))) return
+      if (!wire || busy || !endpoints.has(socketKey(end)) || !endpoints.has(socketKey(anchor))) return
+      if (!sameSocket(anchor, wire.a) && !sameSocket(anchor, wire.b)) return
       const problem = connectionError(anchor, end, wireIndex(draft.links))
       if (problem) return setError(problem)
       const updated = sameSocket(anchor, wire.a) ? { ...wire, b: end } : { ...wire, a: end }

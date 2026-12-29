@@ -831,3 +831,23 @@ for (const captured of [true, false]) test('ARP 指向别口仍可逐口复核�
   await ui.click('逐口探测')
   assert.ok(ui.find('.sp-row input'), '可再次复核')
 })
+
+test('快照中登记口丢失，线表保留原线并允许删除，不显示无效复核、核验或改接操作', async t => {
+  const fixture = sample()
+  fixture.network.links[0].b = { deviceId: 'd', portId: 'removed-port' }
+  const ui = await mount(t, () => assert.fail('缺口不得发起探测'), fixture)
+  if (!ui) return
+  const { find, button, click, state } = ui
+  assert.match(find('.tm-map [role=alert]').textContent, /1 条接线缺少端口/)
+  await click('线表')
+  const entry = find('[data-wire="01"]')
+  assert.match(entry.textContent, /端口缺失/)
+  await click(entry.textContent)
+  assert.match(find('.ts-dock').textContent, /#01.*端口缺失/)
+  for (const name of ['重新复核', '带入真机核验', '编辑对端', '预览改接']) assert.equal(button(name), undefined)
+  assert.ok(find('.ts-dock .mt-delete-wire'))
+  await click('删除接线')
+  assert.equal(state.networks[0].links.length, 1, '只改变草稿')
+  await click('撤销')
+  assert.equal(state.revision, 5)
+})

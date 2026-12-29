@@ -102,6 +102,7 @@ export function reviewWiring(devices, network, snapshot) {
 }
 
 export function wireDifference(review) {
+  if (review?.missing) return review.reason
   if (!review?.physicalConflict && review?.state !== 'diff') return ''
   return review.actual ? '登记 ' + review.right.label + '，实测 ' + review.actual.label
     : '物理端口证据冲突，请重新核对两端'
@@ -143,9 +144,11 @@ export function wiringImage(name, devices, links, assessments = reviewWiring(dev
   let y = lines(name || '未命名组网', 32, 48, 1010, 26, '#183832', 650)
   y = lines(devices.length + ' 台设备  /  ' + links.length + ' 条计划接线   ·   ' + (devices.some(d => d.simulated) ? '离线模拟端口状态' : '端口状态取自最近采集或手动标记'), 32, y + 2, 1000, 15, '#456560') + 10
   for (const [i, wire] of links.entries()) {
-    const pair = [wire.a, wire.b].map(end => ends.get(end.deviceId + '/' + end.portId))
+    const pair = [wire.a, wire.b].map(end => ends.get(end.deviceId + '/' + end.portId) ||
+      { title: end.deviceId, port: end.portId, state: 'unknown', source: '端口缺失', label: '未知' })
     const difference = wireDifference(assessments[i])
-    const status = difference ? wireStates.diff : cableStatus(pair[0].state, pair[1].state)
+    const status = assessments[i]?.missing ? { ...wireStates.conflict, label: '端口缺失' }
+      : difference ? wireStates.diff : cableStatus(pair[0].state, pair[1].state)
     const top = y
     let bottom = top
     const offset = parts.length
