@@ -312,6 +312,12 @@ function badges(lines) {
   return out
 }
 
+export function rackSignals(device) {
+  const failed = device.hostDiscovery?.failedAt || device.discovery?.failedAt || device.switchDiscovery?.failedAt
+  const awaiting = failed ? 0 : pendingArrayPorts(device).filter(p => observedState(p.linkStatus) === 'down').length
+  return { failed, down: awaiting + device.ports.filter(p => displayPortLink(device, p) === 'down').length }
+}
+
 export function useTopologyPan(React) {
   const drag = React.useRef(null)
   return {
@@ -449,9 +455,7 @@ export function createTopologyMap(React) {
           h('span', { className: wire && link !== 'down' ? 'tm-sr' : undefined }, wire?.observed ? '实测' : status),
           !wire && h('span', { className: 'tm-sr' }, ' · ' + detail)))
       }
-      const failed = device.hostDiscovery?.failedAt || device.discovery?.failedAt || device.switchDiscovery?.failedAt
-      const awaiting = failed ? 0 : pendingArrayPorts(device).filter(p => observedState(p.linkStatus) === 'down').length
-      const down = awaiting + device.ports.filter(p => displayPortLink(device, p) === 'down').length
+      const { failed, down } = rackSignals(device)
       const modelName = device.model && device.model !== 'auto' ? device.model : device.hostDiscovery?.system?.product
       return h('div', { key: device.id, 'data-tm-device': device.id, 'data-dense': ends.length > 3,
         className: 'tm-unit' + (chosen ? ' tm-picked' : faded ? ' tm-muted' : ''),

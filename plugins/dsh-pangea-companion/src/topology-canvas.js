@@ -1,7 +1,6 @@
-import { useTopologyPan } from './topology-map.js'
+import { rackSignals, useTopologyPan } from './topology-map.js'
 import { bundleRoutes } from './topology-routes.js'
 import { miniRack, miniCss } from './topology-mini.js'
-import { portState } from './dorado-editor.js'
 import { wireNumber } from './manual-wiring.js'
 
 const chassis = { host: [236, 348, 126], switch: [334, 650, 119], array: [384, 960, 176] }
@@ -39,13 +38,13 @@ export function createBundleCanvas(React) {
   const h = React.createElement
   const rack = (d, box, chosen, muted, color, count, total, inspect, busy) => {
     const model = d.model && d.model !== 'auto' ? d.model : d.hostDiscovery?.system?.product
-    const down = d.ports.filter(p => portState(d, p) === 'down').length
+    const { down, failed } = rackSignals(d)
     const { id, ...style } = box
-    const detail = [d.name, model, '共 ' + total + ' 根完整接线', count !== total && '当前显示 ' + count + ' 根', down ? down + ' 个端口 DOWN' : ''].filter(Boolean).join(' · ')
+    const detail = [d.name, model, '共 ' + total + ' 根完整接线', count !== total && '当前显示 ' + count + ' 根', failed ? '采集失败 · 状态未知' : down ? down + ' 个端口 DOWN' : ''].filter(Boolean).join(' · ')
     return h('button', { type: 'button', className: 'bo-card', key: id, style, 'data-device': id, disabled: busy,
       'aria-label': '聚焦 ' + d.name, 'aria-pressed': chosen, 'data-muted': muted, title: detail, onClick: () => inspect(id) },
     h('span', { className: 'bo-head' }, color && h('i', { style: { background: color } }),
-      h('strong', null, d.name), h('span', null, model), h('b', { 'data-alert': !!down }, down ? down + ' DOWN' : count === total ? count + ' 根线' : count + ' / ' + total + ' 根')),
+      h('strong', null, d.name), h('span', null, model), h('b', { 'data-alert': !!(down || failed) }, failed ? '采集失败' : down ? down + ' DOWN' : count === total ? count + ' 根线' : count + ' / ' + total + ' 根')),
     miniRack(h, d))
   }
   return function BundleCanvas({ devices, groups, totals, chosen, inspect, title, busy, onGroup, camera, list }) {
@@ -76,11 +75,23 @@ export function createBundleCanvas(React) {
       const el = view.current
       el.scrollLeft = camera.current.left || 0
       el.scrollTop = camera.current.top || 0
-    }, [size, scale, camera])
+      if (camera.current.target !== chosen?.id) {
+        camera.current.target = chosen?.id
+        const target = el.querySelector('.bo-card[aria-pressed=true]')
+        if (!target) return
+        const rect = target.getBoundingClientRect(), viewport = el.getBoundingClientRect()
+        if (rect.left < viewport.left || rect.right > viewport.right)
+          el.scrollLeft += rect.left + rect.width / 2 - viewport.left - el.clientWidth / 2
+        if (rect.top < viewport.top + 30 || rect.bottom > viewport.bottom - 30)
+          el.scrollTop += rect.top + rect.height / 2 - viewport.top - el.clientHeight / 2
+        camera.current.left = el.scrollLeft
+        camera.current.top = el.scrollTop
+      }
+    }, [size, scale, camera, chosen?.id])
     const change = value => {
       const el = view.current
       const delta = value === 'fit' ? 0 : value / scale
-      camera.current = { zoom: value, left: (el.scrollLeft + size.w / 2) * delta - size.w / 2,
+      camera.current = { zoom: value, target: chosen?.id, left: (el.scrollLeft + size.w / 2) * delta - size.w / 2,
         top: (el.scrollTop + size.h / 2) * delta - size.h / 2 }
       setZoom(value)
     }

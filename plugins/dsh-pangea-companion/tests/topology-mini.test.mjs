@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { doradoDevice } from '../src/dorado-catalog.js'
+import { rackSignals } from '../src/topology-map.js'
 import { miniRack } from '../src/topology-mini.js'
 
 function render(device) {
@@ -41,11 +42,13 @@ test('matrix shows actual LINK_DOWN and missing positions without lighting stale
     slotPort: 'A0-' + n, collectedAt: n === 1 ? 'new' : 'old', linkStatus: 'LINK_DOWN',
   } }))
   device.discovery.unplaced = [{ ports: [{ slotPort: 'B8-0', linkStatus: 'LINK_DOWN' }] }]
+  assert.equal(rackSignals(device).down, 2)
   const mini = render(device)
   assert.deepEqual(mini.slots, device.slots.map(s => s.name))
   assert.deepEqual(mini.signals, ['unreported', 'down', 'unreported', 'stale'])
   assert.match(mini.text, /1 口待定位 1 DOWN/)
   device.discovery.failedAt = 'later'
+  assert.equal(rackSignals(device).down, 0)
   assert.deepEqual(render(device).signals, ['unreported', 'unknown', 'unreported', 'unknown'])
   assert.doesNotMatch(render(device).text, /DOWN/)
   assert.equal(device.ports.length, 2)
