@@ -3254,8 +3254,8 @@ export function buildTool(tasks, pipelines) {
       if (!owner?.run_id || owner.deleted_at !== null || !owner.data_root) throw new Error('当前讨论未关联分析任务。')
       const root = owner.data_root
       await pipelines.scope(root)
-      const { binding } = await pipelines.config()
-      if (!binding?.allow_agent) throw new Error('请在构建设置中授权讨论助手。')
+      // list/status are local reads. BuildAutomation checks allow_agent when
+      // starting a build under its job lock and again before invoking the provider.
       const builds = (await pipelines.service.listBuilds(root)).filter(b => buildSkillRequest(b) &&
         b.items.some(item => item.run_id === owner.run_id))
       if (args.action === 'list') return { builds: builds.map(b => ({ build_id: b.id, created_at: b.created_at ?? null, task_count: b.items.length })) }

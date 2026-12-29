@@ -1275,9 +1275,9 @@ export function createSourceFirstAcpRun({ pangeaAcp, parent, providerId, agentMo
           const active = new Set(extensions?.selection)
           const missing = extensionSelection.filter(id => !active.has(id)).length
           if (missing) {
-            extensionNotice = `本次恢复有 ${missing} 项原选扩展未加载。仅使用当前可用且已授权的扩展，注明缺失的实测证据。`
+            extensionNotice = `本次恢复有 ${missing} 项原选扩展未加载。仅使用当前可用的扩展，注明缺失的实测证据。`
             await event({ stage: 'source_first_recovering', status: 'info',
-              message: extensionNotice + '原选择已保留，请检查 MCP 和 Skills 的连接、配置与分析授权。' })
+              message: extensionNotice + '原选择已保留，请检查 MCP 连接和 Skill 启用状态，或确认扩展内容是否已更新。' })
           }
         }
       } else if (extensionSelection?.length) {

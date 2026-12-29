@@ -1045,7 +1045,7 @@ export function createCaseVerificationPanel(React) {
       holder && !active ? h('div', { role: 'status' }, holder.activity ? `${holder.activity} 正在使用当前环境，请稍后重试或选择其他环境。` : '当前环境正在使用，请等待该任务结束或选择其他环境。') : null,
       loaded && !active && ['basic','not_granted'].includes(snapshot?.semantic_mode)
         ? h('div', {className:'pangea-lv-meta','data-testid':'case-parse-mode'},
-            snapshot.semantic_mode === 'basic' ? '基础解析 · 未配置可用的语义预读工具或模型' : '基础解析 · 当前业务域未授权语义预读') : null,
+            snapshot.semantic_mode === 'basic' ? '基础解析 · 未配置可用的语义预读工具或模型' : '基础解析 · 当前业务域未配置语义预读') : null,
       canPrepare && preparation?.key === prepareKey
         ? h('div', {role:'status', className:'pangea-lv-meta', 'data-testid':'case-preparation'}, preparation.text) : null,
       (readError || failure) ? h('div', { role: 'alert' }, readError || failure) : null,

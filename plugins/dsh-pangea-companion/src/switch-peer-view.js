@@ -270,7 +270,7 @@ export function createPeerReview(React) {
         !!senders.length && !passiveOnly && h('div', { className: 'sp-scope-list' }, senders.map(({ a, key, preselected }) =>
           h('label', { key }, h('input', { type: 'checkbox', checked: allowed.has(key), disabled: busy, 'data-testid': 'discover-port',
             'data-device-id': a.deviceId, 'data-port-id': a.portId, 'aria-label': '允许探测 ' + name(a), onChange: () => togglePermission(key) }),
-          name(a), preselected && '（已授权）'))),
+          name(a), preselected && '（默认勾选）'))),
         h('small', null, !onDiscover ? '请先绑定并采集设备。' :
           onlyNeighbors ? '本轮只刷新设备并核对邻居，不上传工具、不发包。' : '刷新并核对邻居后，仅探测仍未定位的勾选口。'),
         !passiveOnly && h('small', null, '启用主动探测时，', markerNotice, captureNotice))

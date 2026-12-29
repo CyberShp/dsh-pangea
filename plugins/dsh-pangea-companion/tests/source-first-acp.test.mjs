@@ -1198,6 +1198,7 @@ test('ACP recovery preserves the frozen extension selection while only sending c
     assert.equal(prompts[0].includes('跳过可选 MCP fixture'), Boolean(available.length))
     const missing = original.length - available.length
     assert.equal(events.filter(e => e.message?.includes('扩展未加载')).length, missing ? 1 : 0)
+    assert.doesNotMatch(JSON.stringify([events, prompts]), /分析授权|已授权的扩展/)
     assert.equal(prompts[0].includes('扩展未加载'), Boolean(missing))
     assert.equal(prompts[0].includes('fixture-authorized-extensions'), Boolean(available.length))
     for (const id of [...original, addedLater]) assert.ok(!JSON.stringify([events, prompts]).includes(id))

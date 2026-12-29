@@ -182,6 +182,29 @@ test('an explicitly cited source outranks broad matches and no unrelated case in
   assert.deepEqual(other.targets[0].previous, [])
 })
 
+test('Desktop resolves enabled skills for each verification and learning decision after install, update or disable', async t => {
+  const { dataRoot, options, put } = await setup(t)
+  let enabled = true
+  t.after(bindLiveSkillGrants(async root => {
+    assert.equal(root, dataRoot)
+    const rows = await directorySkills(root)
+    return enabled ? rows.filter(row => !row.warning).map(row => row.key) : []
+  }))
+  const build = async () => (await buildLiveSkillContext(options)).prompt
+  assert.equal(await needsSkillLearning(dataRoot, options.targets), true)
+  const text = '---\nname: project\ndescription: Violet\n---\n'
+  const file = await put('skills/project/SKILL.md', text + 'Original marker')
+  assert.match(await build(), /Original marker/)
+  assert.equal(await needsSkillLearning(dataRoot, options.targets), false)
+  await writeFile(file, text + 'Updated marker')
+  const updated = await build()
+  assert.match(updated, /Updated marker/)
+  assert.doesNotMatch(updated, /Original marker/)
+  enabled = false
+  assert.doesNotMatch(await build(), /Updated marker/)
+  assert.equal(await needsSkillLearning(dataRoot, options.targets), true)
+})
+
 test('Desktop grants select unchanged package and standalone files independently, without granting sibling references', async t => {
   const { dataRoot, options, put } = await setup(t)
   const previous = process.env.DSH_HOME

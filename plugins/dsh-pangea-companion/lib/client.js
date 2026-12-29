@@ -17365,7 +17365,7 @@ window.__ModuleLoader__.load({
             !!senders.length && !passiveOnly && h('div', { className: 'sp-scope-list' }, senders.map(({ a, key, preselected }) =>
               h('label', { key }, h('input', { type: 'checkbox', checked: allowed.has(key), disabled: busy, 'data-testid': 'discover-port',
                 'data-device-id': a.deviceId, 'data-port-id': a.portId, 'aria-label': '允许探测 ' + name(a), onChange: () => togglePermission(key) }),
-              name(a), preselected && '（已授权）'))),
+              name(a), preselected && '（默认勾选）'))),
             h('small', null, !onDiscover ? '请先绑定并采集设备。' :
               onlyNeighbors ? '本轮只刷新设备并核对邻居，不上传工具、不发包。' : '刷新并核对邻居后，仅探测仍未定位的勾选口。'),
             !passiveOnly && h('small', null, '启用主动探测时，', markerNotice, captureNotice))
@@ -22104,7 +22104,7 @@ window.__ModuleLoader__.load({
           holder && !active ? h('div', { role: 'status' }, holder.activity ? `${holder.activity} 正在使用当前环境，请稍后重试或选择其他环境。` : '当前环境正在使用，请等待该任务结束或选择其他环境。') : null,
           loaded && !active && ['basic','not_granted'].includes(snapshot?.semantic_mode)
             ? h('div', {className:'pangea-lv-meta','data-testid':'case-parse-mode'},
-                snapshot.semantic_mode === 'basic' ? '基础解析 · 未配置可用的语义预读工具或模型' : '基础解析 · 当前业务域未授权语义预读') : null,
+                snapshot.semantic_mode === 'basic' ? '基础解析 · 未配置可用的语义预读工具或模型' : '基础解析 · 当前业务域未配置语义预读') : null,
           canPrepare && preparation?.key === prepareKey
             ? h('div', {role:'status', className:'pangea-lv-meta', 'data-testid':'case-preparation'}, preparation.text) : null,
           (readError || failure) ? h('div', { role: 'alert' }, readError || failure) : null,

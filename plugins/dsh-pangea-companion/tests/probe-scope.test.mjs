@@ -41,7 +41,7 @@ async function mount(t) {
   return { render, find, button, click, events }
 }
 
-test('未授权时默认仅查邻居，明确授权仅本轮生效，映射或策略变化清除范围', async t => {
+test('未选测试口时仅查邻居，手选范围仅本轮生效，映射或策略变化清除范围', async t => {
   const ui = await mount(t)
   if (!ui) return
   const { render, find, click, events } = ui
@@ -62,6 +62,8 @@ test('未授权时默认仅查邻居，明确授权仅本轮生效，映射或�
   assert.equal(all(), false)
   await render({ probePolicy: { ...policy, 'h/j': approved } })
   assert.equal(all(), true)
+  assert.match(find('.sp-scope-list').textContent, /默认勾选/)
+  assert.doesNotMatch(find('.sp-scope-list').textContent, /授权/)
   await click('[data-testid=discover-passive]')
   await click('开始自动发现')
   assert.deepEqual(events, [{ ports: [], passiveOnly: true }, { ports: [a], passiveOnly: false }, { ports: [], passiveOnly: true }])

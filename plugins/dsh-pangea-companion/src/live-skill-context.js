@@ -132,10 +132,12 @@ export async function directorySkills(dataRoot) {
 }
 
 async function installedSkills(dataRoot) {
-  // A desktop host without its policy (startup or plugin reload) has no grants.
-  if (process.env.PANGEA_RC4_INSTANCE_ROOT && !readLiveGrants) return []
-  const grants = readLiveGrants && new Set(readLiveGrants())
-  if (grants && !grants.size) return []
+  // Resolve the enabled skill inventory for this workspace at the start of
+  // each verification. Older hosts may still supply a synchronous snapshot.
+  const read = readLiveGrants
+  if (process.env.PANGEA_RC4_INSTANCE_ROOT && !read) return []
+  const grants = read && new Set(await read(dataRoot))
+  if (read !== readLiveGrants || (grants && !grants.size)) return []
   const skills = new Map()
   for (const skill of await scanSkills(dataRoot, grants, Boolean(grants))) {
     const previous = skills.get(skill.name)

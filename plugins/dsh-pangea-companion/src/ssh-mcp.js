@@ -25,7 +25,7 @@ export function createSshMcpGateway(ctx, environments, ssh, verification) {
       return { error: '请使用已选环境的节点和有效的 SSH 命令。' }
     }
     const { scope, isEnabled } = grant
-    const expired = { error: 'SSH 授权或环境已变化，请在 MCP 设置中重新选择并启用。' }
+    const expired = { error: 'SSH 目标或连接已变化，请在 MCP 设置中重新选择目标。' }
     if (!(await isEnabled()) || grants.get(scope) !== grant) return expired
     signal.throwIfAborted()
     const owner = Symbol('ssh')

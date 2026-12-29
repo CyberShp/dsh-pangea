@@ -119,7 +119,8 @@ globalThis.fetch = async (path, options = {}) => {
   }
   if (searchParams.get('action') === 'case_status') {
     reads.push(Object.fromEntries(searchParams))
-    return response({ semantic_preparation:enablePreparation, case_hash: caseHash, locks, providers, task: current, history, transcript })
+    return response({ semantic_preparation:enablePreparation, semantic_mode: enablePreparation ? 'enabled' : 'not_granted',
+      case_hash: caseHash, locks, providers, task: current, history, transcript })
   }
   if (searchParams.get('verify_id')) {
     const task = [current, ...history].find(t => t.id === searchParams.get('verify_id'))
@@ -139,6 +140,7 @@ try {
   await render()
   assert.deepEqual(reads[0], { ...scope, action: 'case_status', target_key: first.target_key })
   assert.equal(posts.length, 0, 'viewing a case performs no writes or model probes')
+  assert.match(container.querySelector('[data-testid="case-parse-mode"]').textContent, /当前业务域未配置语义预读/)
   assert.match(container.textContent, /测试一 · 192.0.2.17/)
   assert.match(hints().textContent, /本次核验条件（选填）.*按需探测/)
   assert.equal(hint('阵列业务 IP'), null)

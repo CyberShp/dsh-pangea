@@ -81,7 +81,7 @@ test('MCP 仅列主机、阵列和原双端，登录控制器按回显标注，�
   assert.match(choices[1].name, /阵列一.*B 控/)
 })
 
-test('分析与讨论的授权相互独立，仅允许选定的角色，使用原连接别名、登录凭据及占用锁', async t => {
+test('分析与讨论的连接令牌相互独立，仅允许选定的角色，使用原连接别名、登录凭据及占用锁', async t => {
   const { bind, post, list, calls, service, saved } = await fixture(t)
   const [h, a, pair] = await list()
   let enabled = true
@@ -98,7 +98,9 @@ test('分析与讨论的授权相互独立，仅允许选定的角色，使用�
   assert.deepEqual(calls, [])
   assert.equal((await post(first, 'host')).success, true)
   enabled = false
-  assert.match((await post(first, 'host')).error, /授权/)
+  const expired = await post(first, 'host')
+  assert.match(expired.error, /重新选择目标/)
+  assert.doesNotMatch(expired.error, /授权|启用/)
   assert.equal((await post(other, 'array')).success, true)
   assert.deepEqual(calls, [
     ['pangea-environment/legacy-pair/host', 'echo ok', 'host-login', 'host-secret', 'SSH MCP · 分析执行器'],

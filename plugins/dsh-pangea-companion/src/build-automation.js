@@ -38,7 +38,7 @@ function selection(binding, providers) {
   const { poll_seconds, timeout_minutes, allow_agent } = binding
   if (!Number.isInteger(poll_seconds) || poll_seconds < 5 || poll_seconds > 3600 ||
       !Number.isInteger(timeout_minutes) || timeout_minutes < 1 || timeout_minutes > 1440 ||
-      typeof allow_agent !== 'boolean') fail('轮询、超时或授权设置无效。')
+      typeof allow_agent !== 'boolean') fail('轮询、超时或自动启动设置无效。')
   return { provider_id: provider.id, kind: provider.kind, provider: provider.name, tools, poll_seconds, timeout_minutes, allow_agent }
 }
 
@@ -269,7 +269,8 @@ export class BuildAutomation {
     let job = jobs[0]
     if (!input && (!job || !active(job.state))) return
     if (input?.action === 'pipeline-start') {
-      if (!binding || (agent && !binding.allow_agent)) fail('当前未授权自动构建。', 403)
+      if (!binding) fail('请先在构建设置中绑定构建服务。', 403)
+      if (agent && !binding.allow_agent) fail('当前工作区未开启 Agent 自动启动构建，可在构建设置中开启或手动启动。', 403)
       if (!agent && input.revision !== revision) changed()
       // A model retry can only look up the existing run. A new attempt
       // requires the user's explicit selection of the previous receipt.

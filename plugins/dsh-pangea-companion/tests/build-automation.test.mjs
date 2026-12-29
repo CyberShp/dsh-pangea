@@ -155,12 +155,17 @@ test('跟踪超时只暂停，平台失败不登记', async t => {
   assert.equal((await f.read()).build_metadata, undefined)
 })
 
-test('讨论助手只能在本人分析中启动首个构建，子会话、跨 Run 与未授权调用均拒绝', async t => {
+test('关闭自动启动仍可查看当前分析的本地出包和进度，不能代为提交或跨会话读取', async t => {
   const f = await fixture(t)
   const task = { deleted_at:null, run_id:item.run_id, data_root:f.root, conversations:[{session_id:'assistant',kind:'assistant'}] }
   const tool = buildTool({getBySession: async () => task}, f.scheduler)
   const call = (action, id = 'assistant') => tool.execute({action, build_id:scope.build_id}, {agent:{id, session:{id, header:{}}}})
-  await assert.rejects(call('start'), /授权/)
+  assert.equal((await call('list')).builds.length, 1)
+  assert.equal((await call('status')).state, 'not_started')
+  await assert.rejects(call('list', 'unbound'), /讨论助手/)
+  await assert.rejects(call('status', 'unbound'), /讨论助手/)
+  await assert.rejects(call('start'), /未开启 Agent 自动启动构建/)
+  assert.deepEqual(f.calls, [])
   await f.bind({...binding, allow_agent:true})
   await assert.rejects(call('start','unbound'), /讨论助手/)
   await assert.rejects(tool.execute({action:'start'}, {agent:{id:'sub',session:{id:'assistant'}}}))
@@ -176,6 +181,9 @@ test('讨论助手只能在本人分析中启动首个构建，子会话、跨 R
   f.build.items.push({run_id:'analysis-b',task_id:'point-a'})
   await f.saveBuild()
   await assert.rejects(call('start'), /跨分析/)
+  await f.bind(binding)
+  assert.equal((await call('status')).job_id, result.job_id)
+  assert.equal(f.calls.length, 1)
 })
 
 test('同版本重建只保留历史，核验继续关联原产物和提交', async t => {
