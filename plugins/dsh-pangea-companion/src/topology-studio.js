@@ -1,7 +1,7 @@
 import { createTopologyMap, inspectionBanks } from './topology-map.js'
 import { renderTopologyPorts } from './topology-ports.js'
 import { wireLabels } from './topology-evidence.js'
-import { sameSocket, socketKey, wireIndex } from './manual-wiring.js'
+import { sameSocket, socketKey, wireIndex, connectionError } from './manual-wiring.js'
 import { deskIcon } from './verification-workspace-ui.js'
 
 const states = ['diff', 'conflict', 'down', 'wait', 'manual', 'ok']
@@ -12,7 +12,7 @@ export function matchesWire(item, link, query) {
   if (/^#?\d+$/.test(wanted)) return Number(item.number) === Number(wanted.replace('#', ''))
   const terms = [item.left, item.right, item.actual].flatMap(end =>
     [end?.label, end?.port?.observed?.slotPort, end?.port?.observed?.nic, end?.port?.hostObserved?.name])
-  return [...terms, '#' + item.number, link.label, link.note, item.evidence].filter(Boolean)
+  return [...terms, item.state === 'down' && 'LINK_DOWN', '#' + item.number, link.label, link.note, item.evidence].filter(Boolean)
     .join(' ').toLowerCase().includes(wanted)
 }
 
@@ -23,7 +23,8 @@ export function createTopologyStudio(React) {
   const state = item => h('span', { className: 'ts-state', 'data-tone': item.state }, item.label)
 
   return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire,
-    onDeleteWire, onEditDevice, onDeleteDevice, renderLocate, changes = [] }) {
+    onDeleteWire, onConnect, onEditDevice, onDeleteDevice, renderLocate, changes = [] }) {
+    const [start, setStart] = React.useState(null)
     const [view, setView] = React.useState(initialDevice ? 'ports' : 'map')
     const [focus, setFocus] = React.useState(() => statuses.findIndex(item => item.state === 'diff'))
     const [filter, setFilter] = React.useState('')
@@ -34,6 +35,13 @@ export function createTopologyStudio(React) {
     const list = React.useRef(null)
     const listPosition = React.useRef(0)
     const index = React.useMemo(() => wireIndex(links), [links])
+    const source = start && !index.has(start) ? endpoints.get(start) : null
+    React.useEffect(() => {
+      if (!source) return
+      const cancel = e => { if (e.key === 'Escape') setStart(null) }
+      window.addEventListener('keydown', cancel)
+      return () => window.removeEventListener('keydown', cancel)
+    }, [source])
     const matches = statuses.filter(s => matchesWire(s, links[s.index], query))
     const shown = filter ? matches.filter(s => s.state === filter) : matches
     const visible = new Set(shown.map(s => s.index))
@@ -43,10 +51,16 @@ export function createTopologyStudio(React) {
     const btn = (label, onClick, attrs = {}) => h('button', { type: 'button', onClick, disabled: busy, ...attrs }, label)
     const action = (name, glyph) => [h('span', { key: glyph }, icon(glyph)), name]
     const previousLinks = React.useRef(links)
+    const added = React.useRef(null)
     React.useLayoutEffect(() => {
       if (previousLinks.current === links) return
       previousLinks.current = links
-      setFocus(-1)
+      const pair = added.current
+      added.current = null
+      const newIndex = pair ? links.findIndex(link => sameSocket(link.a, pair.a) && sameSocket(link.b, pair.b)) : -1
+      setStart(null)
+      setFocus(newIndex)
+      if (newIndex >= 0) { setFilter(''); setQuery('') }
       setReplacement(null)
       if (view === 'ports') setView('map')
       if (view === 'map' && query && !matches.length) setQuery('')
@@ -60,9 +74,23 @@ export function createTopologyStudio(React) {
         const body = page.current?.querySelector('.ts-body')
         if (body) body.scrollTop = 0
       }
-    }, [view, focus, inspector, replacement])
+    }, [view, focus, inspector, replacement, start])
+    function connect(key) {
+      const point = endpoints.get(key)
+      if (busy || !point || index.has(key)) return
+      if (!source || key === start) {
+        setStart(key === start ? null : key)
+        setFocus(-1)
+        return
+      }
+      if (connectionError(source.end, point.end, index)) return
+      added.current = { a: source.end, b: point.end }
+      setStart(null)
+      onConnect(source.end, point.end)
+    }
     function select(i) {
       if (busy) return
+      setStart(null)
       if (!visible.has(i)) { setFilter(''); setQuery('') }
       setFocus(i)
       setView('map')
@@ -70,6 +98,7 @@ export function createTopologyStudio(React) {
     }
     function inspect(device, controller, portId, editing = false) {
       if (!device || busy) return
+      setStart(null)
       setInspector({ id: device.id, controller, portId, editing })
       setView('ports')
       setReplacement(null)
@@ -89,6 +118,7 @@ export function createTopologyStudio(React) {
           to.device.id !== item.left.device.id) setReplacement(to.end)
     }
     function changeView(key) {
+      setStart(null)
       if (key === 'ports') {
         const x = active?.actual || active?.right
         if (x) return locate(x)
@@ -98,6 +128,7 @@ export function createTopologyStudio(React) {
       setView(key)
     }
     function filterRows(key, term) {
+      setStart(null)
       listPosition.current = 0
       if (list.current) list.current.scrollTop = 0
       setQuery(term)
@@ -151,12 +182,14 @@ export function createTopologyStudio(React) {
       const data = x.port.observed
       const more = [data?.slotPort, data?.nic, data?.vrf].filter(Boolean).join('　·　')
       const name = x.label.startsWith(x.device.name + ' · ') ? x.label.slice(x.device.name.length + 3) : x.label
-      return btn(h(React.Fragment, null,
+      const flash = x.device.kind === 'host' && renderLocate?.(x.device, x.port)
+      const card = btn(h(React.Fragment, null,
         h('span', null, h('small', null, tag + ' · ' + x.device.name),
           h('span', { className: 'ts-light', 'data-link': x.link },
             h('i', { className: 'ts-led', 'data-link': x.link }), x.link === 'unknown' ? '未知' : x.link.toUpperCase())),
         h('span', null, h('b', null, name), icon('next')), more && h('small', null, more)),
       () => locate(x), { className: 'ts-end', 'data-tone': tone, title: x.label + ' · 查看端口' })
+      return flash ? h('div', { className: 'ts-host-tools' }, card, flash) : card
     }
     function line(item) {
       const { left, right, actual, number } = item
@@ -165,7 +198,6 @@ export function createTopologyStudio(React) {
       const jump = offset => () => select(shown[(pos + offset + shown.length) % shown.length].index)
       const location = mismatch ? actual : left.device.kind === 'array' ? left : right
       const annotation = [links[focus].label, links[focus].note].filter(Boolean).join(' · ')
-      const host = [left, right].find(x => x.device.kind === 'host')
       const times = [left, right, ...(mismatch ? [actual] : [])].map(x => x.failedAt || x.collectedAt).filter(Boolean)
       const verify = onVerify && (item.state === 'ok' || item.state === 'manual' && left.link === 'up' && right.link === 'up')
       return h(React.Fragment, null,
@@ -179,17 +211,26 @@ export function createTopologyStudio(React) {
           h('p', null, item.reason), annotation && h('small', null, annotation),
           endpoint(left, '本端'), endpoint(right, '登记对端', mismatch ? 'diff' : undefined),
           mismatch && endpoint(actual, '实测对端', 'seen'),
+          h('div', { className: 'ts-wire-tools' },
+            btn(action(location.device.kind === 'array' ? '定位槽位' : '定位端口', 'cursor'),
+              () => locate(location), { className: 'ts-ghost' }), remove(item)),
           h('div', { className: 'ts-evidence' }, h('strong', null, '核对依据'),
             h('p', null, item.evidence || '暂无独立对端记录'),
             times.length > 0 && h('small', null, '端口采集　', [...new Set(times)].map(x => new Date(x).toLocaleString('zh-CN', { hour12: false })).join(' / ')),
             mismatch && h('p', { className: 'ts-warning' }, '实测与登记不符，核验不会自动选用登记口。'))),
         h('div', { className: 'ts-foot' },
-          h('div', null, btn(action(location.device.kind === 'array' ? '定位槽位' : '定位端口', 'cursor'),
-            () => locate(location), { className: 'ts-ghost' }), host && renderLocate?.(host.device, host.port), remove(item)),
-          h('div', null, onReview && btn(action('重新复核', 'refresh'), () => onReview(item)),
-            verify && btn('带入真机核验', () => onVerify(focus), { className: 'mt-primary' }),
-            onRewire && btn(action(item.state === 'diff' ? '预览改接' : '编辑对端', 'pen'),
-              () => preview(focus), { className: verify ? 'ts-ghost' : 'mt-primary' }))))
+          onReview && btn(action('重新复核', 'refresh'), () => onReview(item)),
+          onRewire && btn(action(item.state === 'diff' ? '预览改接' : '编辑对端', 'pen'),
+            () => preview(focus), { className: verify ? '' : 'mt-primary' }),
+          verify && btn('带入真机核验', () => onVerify(focus), { className: 'mt-primary ts-verify' })))
+    }
+    function wiring() {
+      const available = [...endpoints.values()].filter(x => !connectionError(source.end, x.end, index))
+      return h(React.Fragment, null, h('div', { className: 'ts-detail-head' }, h('strong', null, '新增接线')),
+        h('div', { className: 'ts-body', role: 'status' }, endpoint(source, '起点'),
+          h('p', null, available.length ? '点选另一台设备的可用端口，接线将加入草稿。' : '其他设备没有未登记的端口。'),
+          source.link === 'down' && h('p', { 'data-tone': 'down' }, '起点为 DOWN，登记接线不会改变链路状态。')),
+        h('div', { className: 'ts-foot' }, btn('取消接线', () => setStart(null))))
     }
     function summary() {
       return h(React.Fragment, null, h('div', { className: 'ts-detail-head' },
@@ -212,8 +253,8 @@ export function createTopologyStudio(React) {
         active, busy, replacement, setReplacement, onSelect: select, onBack: () => changeView('map'), onEditWire: preview,
         onRewire, onEditDevice, onDeleteDevice, renderLocate }) :
         view === 'list' ? lineList() : h('div', { className: 'ts-layout' },
-          h(MapView, { devices, links, statuses, focus: active?.index ?? -1, filter, visible: filter || query ? visible : null,
+          h(MapView, { devices, links, statuses, source, onConnect: onConnect && connect, focus: active?.index ?? -1, filter, visible: filter || query ? visible : null,
             onSelect: select, onEditDevice, onDevice: inspect, busy }),
-          h('aside', { className: 'ts-dock', 'aria-label': '当前选择' }, active ? line(active) : summary())))
+          h('aside', { className: 'ts-dock', 'aria-label': '当前选择' }, source ? wiring() : active ? line(active) : summary())))
   }
 }

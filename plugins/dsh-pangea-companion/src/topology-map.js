@@ -1,8 +1,8 @@
 import { endpointIndex, wireLabels } from './topology-evidence.js'
-import { manualDeviceImage } from './manual-devices.js'
+import { genericRack, rackFace, rackWidth } from './rack-face.js'
 import { fullPortName, slotBanks } from './manual-slots.js'
-import { arrayDisplayDevice } from './dorado-discovery.js'
-import { portStatusText } from './dorado-editor.js'
+import { arrayDisplayDevice, observedState, pendingArrayPorts } from './dorado-discovery.js'
+import { displayPortLink, portStatusText } from './dorado-editor.js'
 import { pendingPortLabels, socketKey, wireNumber } from './manual-wiring.js'
 import { deskIcon } from './verification-workspace-ui.js'
 
@@ -55,12 +55,6 @@ function socketName({ device, port, slot }) {
   return fullPortName(port.name, slot)
 }
 
-// Keep labels at their cable anchors, including on densely populated switches.
-function plugWidth(groups) {
-  const count = groups.reduce((n, group) => n + group.lines.length, 0)
-  return count > 3 ? 47 : count > 2 ? 82 : 89
-}
-
 function shelf(device, sockets) {
   const groups = device.kind === 'array' ? inspectionBanks(device) : []
   if (!groups.length) groups.push({ name: '', cards: [{ name: '', ports: device.ports }] })
@@ -79,7 +73,7 @@ function shelf(device, sockets) {
     }
     return bank
   })
-  return { device, banks }
+  return { device, banks, layout: groups }
 }
 
 // Preserve the saved line index even when the UI groups endpoints by controller
@@ -93,7 +87,7 @@ export function topologyRows(devices, links, statuses = []) {
   const sockets = endpointIndex(devices)
   const rows = tiers.map(tier => tier.map(device => shelf(device, sockets)))
   let order = 0
-  rows.forEach((row, rank) => row.forEach(unit => unit.banks.forEach(b => Object.assign(b, { rank, order: order++, column: (row.indexOf(unit) + .5) / row.length }))))
+  rows.forEach((row, rank) => row.forEach(unit => unit.banks.forEach(b => Object.assign(b, { rank, order: order++ }))))
   const bundles = new Map()
   const missing = []
   links.forEach(({ a, b }, index) => {
@@ -137,17 +131,9 @@ export function topologyRows(devices, links, statuses = []) {
       seen.bank[onTop ? 'top' : 'bottom'].push(overlay)
     }
   }
-  const width = groups => groups.reduce((sum, group) => sum + group.lines.length * plugWidth(groups), 0)
-  const position = group => {
-    const { left, right } = group.lines[0]
-    if (group.across > 1) return left.bank.column + right.bank.column <= 1 ? -1 : Infinity
-    return group.from + group.to
-  }
   for (const row of rows) for (const { banks } of row) for (const bank of banks) {
     bank.loose = bank.loose.filter(x => !x.wired && !x.anchored).map(({ key, port, link, label, missingPeer, slot }) =>
       ({ key, port, link, label, missingPeer, slot }))
-    for (const side of [bank.top, bank.bottom]) side.sort((a, b) => position(a) - position(b))
-    bank.min = Math.max(126, width(bank.top) + 2, width(bank.bottom) + 2)
   }
   const direct = [...bundles.values(), ...overlays].filter(g => g.across > 1)
     .reduce((n, g) => n + g.lines.length, 0)
@@ -199,16 +185,36 @@ function measureScene(node, model) {
   const points = new Map()
   for (const anchor of node.querySelectorAll('.tm-plug[data-tm-port]')) {
     const box = anchor.getBoundingClientRect()
-    const top = anchor.closest('.tm-top') !== null
-    points.set(anchor.dataset.tmPort, {
-      x: (box.left + box.width / 2 - bounds.left) * scale,
-      y: ((top ? box.top : box.bottom) - bounds.top) * scale, top,
+    const chassis = anchor.closest('.tm-unit').getBoundingClientRect()
+    const module = anchor.closest('.hp-bay,.tm-card,.tm-fixed,.swp-bank')?.getBoundingClientRect()
+    const jack = anchor.querySelector('.tm-jack').getBoundingClientRect()
+    // Take the cable from the physical jack to the edge of its chassis
+    // through the module gutters. Only the free span intercepts clicks.
+    points.set(anchor.dataset.tmPort, top => {
+      const x = value => (value - bounds.left) * scale
+      const y = value => (value - bounds.top) * scale
+      const edge = rect => top ? rect.top : rect.bottom
+      if (!chassis.height || !jack.height || !module) {
+        return { x: x(box.left + box.width / 2), y: y(edge(box)), top }
+      }
+      const jx = x(jack.left + jack.width / 2), jy = y(jack.top + jack.height / 2)
+      const side = jack.left + jack.width / 2 < module.left + module.width / 2 ? -1 : 1
+      const exit = x(side < 0 ? box.left : box.right) + side
+      const outer = y(edge(chassis))
+      const bend = y(edge(module)) + (top ? -2 : 2)
+      const deep = Math.abs(bend - outer) > 46 && !anchor.closest('.swp-bank')
+      // Adjacent cable runs fan into separate lanes in the same gutter.
+      const distance = Math.floor(Math.abs(jx - x(side < 0 ? module.left : module.right)) / (box.width * scale))
+      const lane = deep ? x(side < 0 ? module.left : module.right) + side * (1.5 + 3 * (distance % 2)) : exit
+      const lead = 'M' + jx + ' ' + jy + ' H' + exit + ' V' + bend + ' H' + lane + ' V' + outer
+      return { x: lane, y: outer, top, lead }
     })
   }
   const width = bounds.width * scale
   const routes = [...model.bundles, ...model.overlays].flatMap((bundle, lane) =>
     bundle.lines.flatMap(({ left, right, index, observed }, j) => {
-      const a = points.get(left.key), b = points.get(right.key)
+      const a = points.get(left.key)?.(!bundle.across && !!left.bank.rank)
+      const b = points.get(right.key)?.(!!bundle.across || !!right.bank.rank)
       if (!a || !b) return []
       const label = left.label + ' ↔ ' + right.label
       return [{ a, b, index, observed, label, lane, across: bundle.across, array: right.device.kind === 'array',
@@ -272,7 +278,7 @@ function measureScene(node, model) {
     }
     if (array && across === 1) [route.tags[1], route.tags[2]] = [route.tags[2], route.tags[1]]
     if (across > 1 && line.observed) route.tags.unshift({ x: track, y: a.y + .68 * (b.y - a.y) })
-    return { ...line, ...route }
+    return { ...line, ...route, leads: [a.lead, b.lead].filter(Boolean).join(' ') }
   })
 }
 
@@ -301,14 +307,16 @@ function badges(lines) {
 
 export function createTopologyMap(React) {
   const h = React.createElement
-  return function TopologyMap({ devices, links, statuses = emptyStates, focus = -1, filter = '', visible, onSelect, onDevice, onEditDevice, busy }) {
+  return function TopologyMap({ devices, links, statuses = emptyStates, focus = -1, filter = '', visible, onSelect, onDevice, onEditDevice, source, onConnect, busy }) {
     const scene = React.useRef(null)
     const [geometry, setGeometry] = React.useState([])
     const [hover, setHover] = React.useState(-1)
-    const [expanded, setExpanded] = React.useState(false)
     const [zoom, setZoom] = React.useState(null)
     const [fit, setFit] = React.useState(1)
-    const scale = zoom ?? fit
+    const [readable, setReadable] = React.useState(1)
+    // Keep labels legible when the workspace is short. Explicit fit still
+    // shows the entire drawing, even for a large inventory.
+    const scale = zoom === 'fit' ? fit : zoom ?? Math.max(readable, fit)
     const model = React.useMemo(() => topologyRows(devices, links, statuses), [devices, links, statuses])
     React.useLayoutEffect(() => {
       const node = scene.current
@@ -317,8 +325,10 @@ export function createTopologyMap(React) {
       const measure = () => {
         if (!node.offsetWidth && !node.getBoundingClientRect().width) return
         if (viewport.clientWidth && node.offsetWidth) {
-          const ratio = Math.min(1, viewport.clientWidth / node.offsetWidth, viewport.clientHeight / node.offsetHeight)
+          const widthRatio = viewport.clientWidth / node.offsetWidth
+          const ratio = Math.min(1, widthRatio, viewport.clientHeight / node.offsetHeight)
           setFit(Math.max(.25, Math.floor(ratio * 100) / 100))
+          setReadable(Math.min(.82, Math.max(.68, Math.floor(100 * widthRatio) / 100)))
         }
         setGeometry(measureScene(node, model))
       }
@@ -327,12 +337,12 @@ export function createTopologyMap(React) {
       const observer = new ResizeObserver(measure)
       observer.observe(node)
       observer.observe(viewport)
-      for (const row of node.querySelectorAll('.tm-row,.tm-bank')) observer.observe(row)
+      for (const row of node.querySelectorAll('.tm-row,.tm-unit')) observer.observe(row)
       return () => observer.disconnect()
-    }, [model, scale, expanded])
+    }, [model, scale])
     const tone = i => statuses[i]?.state || 'wait'
     const number = i => '#' + (statuses[i]?.number || wireNumber(i))
-    const active = !busy && links[hover] && (!visible || visible.has(hover)) ? hover : links[focus] ? focus : -1
+    const active = !source && !busy && links[hover] && (!visible || visible.has(hover)) ? hover : links[focus] ? focus : -1
     const dim = i => visible ? !visible.has(i) : !!filter && tone(i) !== filter
     const caption = (i, label) => [number(i), label, statuses[i]?.label || wireLabels[tone(i)]].join(' · ')
     const events = i => busy ? {} : {
@@ -348,85 +358,84 @@ export function createTopologyMap(React) {
         !busy && order.map(({ id, index, dim, path, label }) => !dim && h('path', {
           key: 'zone' + id, d: path, className: 'tm-zone', ...events(index),
         }, h('title', null, caption(index, label)))),
-        order.map(({ id, index, label, path, state, observed, dim }) => h('g', {
+        order.map(({ id, index, label, path, leads, state, observed, dim }) => h('g', {
           key: id, 'data-state': observed ? 'seen' : state,
           className: dim ? 'tm-fade' : index === active ? 'tm-highlight' : '',
-        }, h('path', { d: path, className: 'tm-halo' }), h('path', { d: path, className: 'tm-thread' }),
+        }, leads && h('path', { d: leads, className: 'tm-lead' }), h('path', { d: path, className: 'tm-halo' }), h('path', { d: path, className: 'tm-thread' }),
         !busy && !dim && h('path', {
           'data-tm-wire': index, 'data-observed': !!observed, d: path, className: 'tm-hit', ...events(index),
         }, h('title', null, caption(index, label) + (observed ? ' · 实测' : ''))))))
     }
-    function connectors(bank, side) {
-      if (!bank[side].length) return null
-      const width = plugWidth(bank[side])
-      return h('div', { className: 'tm-bank tm-' + side, 'data-dense': width < 50 }, bank[side].map(bundle =>
-        h('span', { key: bundle.lines[0].index + (bundle.lines[0].observed ? '-observed' : ''), className: 'tm-set', style: { flexGrow: bundle.lines.length } },
-          bundle.lines.map(({ index, left, right, observed }) => {
-            const item = left.bank === bank ? left : right
-            const { key, link, port, device } = item
-            const state = portStatusText(device, port)
-            const label = (observed ? '实测对端 · ' : '') + caption(index, left.label + ' ↔ ' + right.label) + ' · 本端 ' + (link === 'unknown' ? state : lights[link])
-            return h('button', {
-              key, type: 'button', className: 'tm-plug', 'data-tm-port': key, 'data-state': observed ? 'seen' : tone(index), 'data-muted': dim(index),
-              'aria-label': label, title: label, disabled: busy, 'aria-pressed': index === active,
-              ...events(index), onFocus: () => setHover(index), onBlur: () => setHover(-1),
-            }, h('i', { className: 'tm-jack', 'data-link': link }),
-            h('b', null, socketName(item)), h('small', null, number(index), h('span', null, observed ? '实测' : state)))
-          }))))
+    // Keep the inventory in chassis order, independently of wire order.
+    // An observed mismatch may share a jack with its registered connection.
+    const attached = new Map()
+    for (const bundle of [...model.bundles, ...model.overlays]) for (const line of bundle.lines) {
+      for (const end of [line.left, line.right]) if (!attached.has(end.key)) attached.set(end.key, line)
     }
-    function unit({ device, banks }) {
+    function unit({ device, banks, layout }) {
       const array = device.kind === 'array'
       const pending = pendingPortLabels(device)
-      function loosePorts(bank) {
-        if (!bank.loose.length) return null
-        return h('div', { className: 'tm-loose', hidden: !!links.length && !expanded }, bank.loose.map(({ key, port, link, label, missingPeer, slot }) => {
-          const status = portStatusText(device, port)
-          const detail = missingPeer ? '对端缺失' : '未登记'
-          const title = [label, status, detail].join(' · ')
-          return h('button', {
-            key, type: 'button', 'data-tm-port': key, 'aria-label': title, title, disabled: busy,
-            onClick: () => onDevice(device, bank.controller, port.id),
-          }, h('i', { className: 'tm-jack', 'data-link': link }),
-          h('span', null, socketName({ device, port, slot })), h('small', null, status + ' · ' + detail))
-        }))
+      const free = new Map()
+      for (const bank of banks) for (const item of bank.loose) free.set(item.key, { ...item, controller: bank.controller })
+      const ends = banks.flatMap(bank => [...bank.top, ...bank.bottom].flatMap(g => g.lines))
+      const chosen = ends.some(l => l.index === active)
+      const faded = (visible || filter) && !ends.some(l => !dim(l.index))
+      function contact(port, shortLabel) {
+        const key = socketKey({ deviceId: device.id, portId: port.id })
+        const wire = attached.get(key)
+        const item = wire ? (wire.left.key === key ? wire.left : wire.right) : free.get(key)
+        const name = socketName({ device, port, slot: item?.slot })
+        const link = displayPortLink(device, port)
+        const status = portStatusText(device, port)
+        const selected = !!source && socketKey(source.end) === key
+        const canWire = onConnect && (!wire || (source && wire.observed)) && !port.displayOnly && !item?.missingPeer
+        const target = source && canWire && source.device.id !== device.id
+        const detail = item?.missingPeer ? '对端缺失' : '未登记'
+        const action = selected ? '取消接线' : target ? '接到此端口' : canWire ? '从此端口接线' : '查看端口'
+        const i = wire?.index
+        const label = wire && !canWire ? (wire.observed ? '实测对端 · ' : '') + caption(i, wire.left.label + ' ↔ ' + wire.right.label)
+          + ' · 本端 ' + (link === 'unknown' ? status : lights[link])
+          : [item?.label || name, status, detail, action].join(' · ')
+        const state = wire ? wire.observed ? 'seen' : tone(i) : undefined
+        return h('button', {
+          key, type: 'button', className: wire ? 'tm-plug' : 'tm-open', 'data-tm-port': key, 'data-signal': link,
+          'data-state': state, 'data-muted': wire && dim(i), 'data-ready': selected ? 'start' : target ? 'end' : undefined,
+          'aria-label': label, title: label, disabled: busy || !!source && !selected && !target,
+          'aria-pressed': wire ? i === active : selected, 'data-unread': port.displayOnly,
+          ...(wire && !canWire ? { ...events(i), onFocus: () => setHover(i), onBlur: () => setHover(-1) } : {
+            onClick: () => canWire ? onConnect(key) : onDevice(device, item?.controller, port.id),
+          }),
+        }, h('i', { className: 'tm-jack', 'data-link': link }),
+        shortLabel && shortLabel !== name && (device.kind === 'host'
+          ? h('span', { className: 'tm-position' }, shortLabel) : h('span', { className: 'tm-sr' }, name)),
+        h('b', null, device.kind === 'host' ? name : shortLabel || name),
+        h('small', null, wire && number(i),
+          h('span', { className: wire && link !== 'down' ? 'tm-sr' : undefined }, wire?.observed ? '实测' : status),
+          !wire && h('span', { className: 'tm-sr' }, ' · ' + detail)))
       }
       const failed = device.hostDiscovery?.failedAt || device.discovery?.failedAt || device.switchDiscovery?.failedAt
-      const deviceButton = (controller, content, className = 'tm-face') => h('button', {
-        type: 'button', className, disabled: busy, onClick: () => onDevice(device, controller),
-        'aria-label': '查看' + device.name + (controller ? ' 的 ' + controller + ' 控' : '') + (array ? '槽位' : '端口'),
-        title: device.name + (device.model && device.model !== 'auto' ? ' · ' + device.model : ''),
-      }, content)
-      return h('div', { className: 'tm-unit' + (array && banks.some(b => b.bottom.length) ? ' tm-reverse' : ''), key: device.id, 'data-tm-device': device.id,
-        style: { flexGrow: banks.length, minWidth: banks.reduce((n, bank) => n + bank.min, 2) } },
-        h('div', { className: 'tm-panels' }, banks.map(bank => {
-          const ends = [...bank.top, ...bank.bottom].flatMap(g => g.lines)
-          const chosen = ends.some(l => l.index === active)
-          const faded = (visible || filter) && !ends.some(l => !dim(l.index))
-          const title = array ? bank.controller ? '控制器' : banks.length > 1 ? '未分控' : '阵列接口' : device.name
-          const sub = array && bank.slots ? bank.cards + ' 张接口卡 · ' + bank.slots + ' 个槽位' :
-            [device.model && device.model !== 'auto' ? device.model : kindLabel[device.kind], bank.ports + ' 口'].join(' · ')
-          return h('div', {
-            key: bank.controller, 'data-tm-controller': bank.controller || undefined, style: { minWidth: bank.min },
-            className: 'tm-node' + (chosen ? ' tm-picked' : faded ? ' tm-muted' : ''), 'data-state': chosen ? tone(active) : undefined,
-          }, connectors(bank, 'top'),
-          deviceButton(bank.controller, h(React.Fragment, null,
-            array ? bank.controller && h('b', { className: 'tm-letter' }, bank.controller) : manualDeviceImage(h, device),
-            h('span', { className: 'tm-name' }, h('strong', null, title),
-              h('small', null, failed ? '采集失败 · 状态未知' : sub)),
-            device.kind === 'switch' && h('em', null, '查看 ' + bank.ports + ' 口 ›'))),
-          loosePorts(bank), connectors(bank, 'bottom'))
-        })),
+      const awaiting = failed ? 0 : pendingArrayPorts(device).filter(p => observedState(p.linkStatus) === 'down').length
+      const down = awaiting + device.ports.filter(p => displayPortLink(device, p) === 'down').length
+      const modelName = device.model && device.model !== 'auto' ? device.model : device.hostDiscovery?.system?.product
+      return h('div', { key: device.id, 'data-tm-device': device.id, 'data-dense': ends.length > 3,
+        className: 'tm-unit' + (chosen ? ' tm-picked' : faded ? ' tm-muted' : ''),
+        'data-state': chosen ? tone(active) : undefined, style: { minWidth: rackWidth(device, layout) } },
+        h('button', { type: 'button', className: 'tm-face', disabled: busy, onClick: () => onDevice(device),
+          'aria-label': '查看' + device.name + (array ? '槽位' : '端口'), title: [device.name, modelName].filter(Boolean).join(' · ') },
+        h('span', { className: 'tm-type' }, kindLabel[device.kind]), h('strong', null, device.name),
+        modelName && h('span', { className: 'tm-model' }, modelName),
+        genericRack(device) && h('span', null, '通用示意'),
+        h('span', { className: 'tm-count' }, failed ? '采集失败 · 状态未知' : device.ports.length + ' 口' + (pending.length ? ' · 待定位 ' + pending.length : '')),
+        !!down && h('span', { className: 'tm-down' }, 'LINK_DOWN ' + down), h('span', null, '查看端口 ›')),
+        rackFace(h, device, layout, contact, controller => onDevice(device, controller)),
         !!pending.length && h('div', { className: 'tm-pending' }, '待定位 · ' + pending.join('、'),
           onEditDevice ? h('button', { type: 'button', disabled: busy, onClick: () => onEditDevice(device) }, '确认槽位')
-            : ' · 请在设备管理中确认槽位'),
-        array && deviceButton(undefined, h(React.Fragment, null, manualDeviceImage(h, device),
-          h('strong', null, device.name), h('small', null, device.model),
-          h('span', null, deskIcon(h, 'server', 14), '查看槽位')), 'tm-array'))
+            : ' · 请在设备管理中确认槽位'))
     }
     const key = (tone, text) => h('span', { 'data-state': tone }, h('i', null), text)
     const resize = (name, label, delta) => h('button', {
       type: 'button', 'aria-label': label, title: label, onClick: () => setZoom(delta ?
-        Math.min(2, Math.max(.25, Math.round((scale + delta) * 100) / 100)) : null),
+        Math.min(2, Math.max(.25, Math.round((scale + delta) * 100) / 100)) : 'fit'),
     }, deskIcon(h, name, 15), !delta && label)
     const reserve = model.direct ? Math.max(42, Math.ceil(model.direct / 2) * 15 + 12) : 0
     return h('div', { className: 'tm-map', 'data-testid': 'topology-map' },
@@ -445,9 +454,7 @@ export function createTopologyMap(React) {
             key('seen', '实测对端'), key('wait', '待核对'), key('manual', '手动登记')),
         !!model.missing.length && h('span', { role: 'alert' }, model.missing.length + ' 条接线缺少端口，请查看线表'),
         h('div', { className: 'tm-zoom' },
-          !!links.length && model.rows.some(row => row.some(unit => unit.banks.some(b => b.loose.length))) &&
-            h('button', { type: 'button', 'aria-pressed': expanded, onClick: () => setExpanded(!expanded) },
-              expanded ? '收起未登记口' : '未登记口'),
+          onConnect && h('span', { className: 'tm-help' }, source ? '点选另一台设备的空闲口' : '点选两个空闲口接线'),
           resize('minus', '缩小', -.1),
           h('button', { type: 'button', onClick: () => setZoom(1), title: '还原至 100%' }, Math.round(scale * 100) + '%'),
           resize('add', '放大', .1), resize('fit', '适应画布', 0))))
@@ -466,71 +473,82 @@ const mapStyle = `
   .tm-map [data-state=ok] { --tm-wire:#128153 }
   .tm-map .tm-scroll { overflow:auto; flex:1; min-height:0; container:tm-viewport / size; background-color:#f8fafd; scrollbar-width:thin; background-image:radial-gradient(#93aebe40 .8px,transparent .8px); background-size:14px 14px }
   .tm-map .tm-scene { box-sizing:border-box; width:100cqw; min-height:100cqh; min-width:min-content; margin:auto;
-    padding:clamp(12px,3cqh,25px) clamp(12px,1.9cqw,25px); position:relative; isolation:isolate; display:flex; flex-direction:column; justify-content:space-evenly }
+    padding:clamp(12px,3cqh,25px) 14px; position:relative; isolation:isolate; display:flex; flex-direction:column; justify-content:space-evenly }
   .tm-map .tm-row { display:flex; justify-content:center; gap:clamp(10px,1.8cqw,26px); position:relative; pointer-events:none; flex:none }
-  .tm-map .tm-row + .tm-row { margin-top:clamp(52px,calc(26cqh - 72px),116px) }
+  .tm-map .tm-row + .tm-row { margin-top:clamp(52px,8cqh,92px) }
   .tm-map .tm-row.tm-switch { gap:clamp(18px,4cqw,74px); padding-inline:var(--tm-clear) }
-  .tm-map .tm-unit { box-sizing:border-box; flex:1 1 0; display:flex; flex-direction:column; border-radius:12px; background:var(--tm-card);
-    border:1px solid var(--tm-edge); box-shadow:0 2px 4px #1939450a,0 8px 18px #19394505; pointer-events:auto }
-  .tm-map .tm-host .tm-unit { max-width:480px }
-  .tm-map .tm-switch .tm-unit { max-width:39% }
-  .tm-map .tm-panels { display:flex; flex:1 }
-  .tm-map .tm-node { position:relative; flex:1 1 0; display:flex; flex-direction:column; border-radius:10px; transition:box-shadow .2s,opacity .2s }
-  .tm-map .tm-node+.tm-node:after { content:''; position:absolute; left:0; top:10px; bottom:10px; border-left:1px solid var(--tm-edge) }
-  .tm-map .tm-node.tm-picked { z-index:1 }
-  .tm-map .tm-node.tm-muted:not(:hover,:focus-within) { opacity:.52 }
+  .tm-map .tm-unit { box-sizing:border-box; flex:1 1 0; max-width:1080px; display:flex; flex-direction:column;
+    background:var(--tm-card); border:1px solid #bdccdb; border-radius:9px; padding:0 6px 6px; pointer-events:auto;
+    box-shadow:0 2px 5px #2e445414; transition:box-shadow .18s }
+  .tm-map .tm-picked { border-color:var(--tm-wire); box-shadow:0 0 0 2px color-mix(in srgb,var(--tm-wire) 16%,transparent) }
+  .tm-map .tm-muted { opacity:.67 }
   .tm-map .tm-scene button { cursor:pointer; appearance:none; display:flex; align-items:center; justify-content:center; text-align:left;
-    margin:0; border:0; background:transparent; color:var(--tm-ink); min-height:0; min-width:0; box-shadow:none; padding:0; border-radius:7px }
-  .tm-map .tm-scene button:disabled { opacity:1; cursor:default }
-  .tm-map .tm-scene button:hover:enabled { color:var(--tm-accent); background:var(--tm-active) }
-  .tm-map .tm-scene button.tm-face { flex:1; width:100%; padding:8px 6px; gap:9px; min-height:57px; flex-wrap:nowrap }
-  .tm-map .tm-scene button.tm-face em { font:500 12px/1.35 var(--pangea-font, sans-serif); color:var(--tm-accent); white-space:nowrap }
-  .tm-map .tm-array .tm-node button.tm-face { min-height:36px; padding:5px; border-top:1px solid var(--tm-edge); border-radius:0 }
-  .tm-map .tm-array .tm-node .tm-name { display:flex; align-items:center; gap:8px }
-  .tm-map .tm-scene .mt-device-image { flex:none; width:clamp(43px,7cqw,82px); height:32px; object-fit:contain }
-  .tm-map .tm-scene .tm-letter { display:grid; place-items:center; width:26px; height:26px; border:1px solid var(--tm-edge);
-    border-radius:6px; font-size:14px; background:var(--tm-canvas) }
-  .tm-map .tm-scene .tm-name { min-width:0; max-width:100% }
-  .tm-map .tm-scene :is(strong,small) { display:block; line-height:1.45; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
-  .tm-map .tm-scene strong { font-weight:600; font-size:14px }
-  .tm-map .tm-scene small { color:var(--tm-sub); font-size:11.5px; margin-top:2px }
-  .tm-map .tm-scene button.tm-array { width:100%; padding:11px 15px; display:flex; gap:12px; border-top:1px solid var(--tm-edge); border-radius:0 0 11px 11px }
-  .tm-map .tm-reverse button.tm-array { order:-1; border-top:0; border-bottom:1px solid var(--tm-edge) }
-  .tm-map button.tm-array span { display:flex; gap:5px; align-items:center; flex-shrink:0; margin-left:auto; font-size:12px; color:var(--tm-accent) }
-  .tm-map button.tm-array .mt-device-image { height:35px; width:100px }
-  .tm-map .tm-bank { display:flex; align-items:stretch; justify-content:space-evenly }
-  .tm-map .tm-bank.tm-bottom { border-top:1px solid var(--tm-edge) }
-  .tm-map .tm-bank.tm-top { border-bottom:1px solid var(--tm-edge) }
-  .tm-map .tm-loose[hidden] { display:none }
-  .tm-map .tm-loose { display:grid; grid-template-columns:repeat(auto-fit,minmax(122px,1fr)); padding:4px 7px 7px;
-    gap:4px; grid-auto-rows:minmax(50px,auto); max-height:176px; overflow:auto; scrollbar-width:thin; border-top:1px solid var(--tm-edge) }
-  .tm-map .tm-loose button { display:grid; grid-template-columns:auto minmax(0,1fr); padding:4px 6px; gap:0 5px;
-    justify-items:start; background:var(--tm-canvas); font-size:12px; overflow-wrap:anywhere }
-  .tm-map .tm-loose small { grid-column:1/-1; font-size:11px }
+    background:transparent; color:var(--tm-ink); border:none; padding:0; margin:0; min-width:0; min-height:0; font:inherit; border-radius:4px }
+  .tm-map .tm-scene button:focus-visible { outline:2px solid var(--tm-accent); outline-offset:1px }
+  .tm-map .tm-scene button:disabled { cursor:default; opacity:.63 }
+  .tm-map .tm-scene button.tm-face { width:100%; padding:5px 3px; justify-content:flex-start; gap:9px; font-size:12px; line-height:18px; flex-wrap:wrap; row-gap:2px; color:var(--tm-sub) }
+  .tm-map .tm-face:hover:enabled { background:var(--tm-active) }
+  .tm-map .tm-face>* { position:relative; z-index:3; background:var(--tm-card) }
+  .tm-map .tm-face strong { font-size:14px; color:var(--tm-ink); overflow-wrap:anywhere }
+  .tm-map .tm-model { color:var(--tm-sub); overflow-wrap:anywhere }
+  .tm-map .tm-face span:last-child,.tm-map .tm-help { color:var(--tm-accent) }
+  .tm-map .tm-type { color:#315477; font-weight:600; background:#edf3f9; border-radius:4px; padding:1px 6px }
+  .tm-map .tm-count { margin-left:auto }
+  .tm-map .tm-down { color:#ae2132; font:bold 11px/17px ui-monospace,monospace; background:#fff0ee; padding:0 5px; border-radius:3px }
   .tm-map .tm-pending { padding:5px 10px; color:#905318; background:#fff7e7; font-size:12px; overflow-wrap:anywhere }
   .tm-map .tm-pending button { display:inline-flex; margin-left:6px; color:var(--tm-accent); font-size:12px; text-decoration:underline }
-  .tm-map .tm-reverse .tm-pending { order:-1 }
-  .tm-map .tm-set { display:flex; flex-basis:0; min-width:0 }
-  .tm-map .tm-scene button.tm-plug { box-sizing:border-box; flex:1; min-width:0; padding:5px 3px; position:relative; gap:1px;
-    flex-direction:column; text-align:center; color:#344962; border-radius:0; min-height:46px }
-  .tm-map .tm-plug b { font:600 12px/1.3 ui-monospace,monospace; max-width:100%; overflow-wrap:anywhere }
-  .tm-map .tm-scene .tm-plug small { margin:0; font-size:10.5px; color:var(--tm-wire); max-width:100% }
-  .tm-map .tm-scene button.tm-plug:is([aria-pressed=true],[data-state=down],[data-state=diff],[data-state=seen],[data-state=conflict]) {
-    color:var(--tm-wire); background:color-mix(in srgb,var(--tm-wire) 8%,white) }
-  .tm-map .tm-scene button.tm-plug[data-muted=true] { opacity:.48 }
-  .tm-map .tm-set+.tm-set,.tm-map .tm-plug+.tm-plug { border-left:1px solid #e4ebf5 }
-  .tm-map .tm-scene .tm-plug .tm-jack { position:absolute; left:50%; transform:translateX(-50%); z-index:1 }
-  .tm-map .tm-top .tm-jack { top:-5px }
-  .tm-map .tm-bottom .tm-jack { bottom:-5px }
-  .tm-map .tm-scene .tm-bank .tm-plug b { white-space:normal; word-break:normal; overflow-wrap:anywhere }
-  .tm-map .tm-scene .tm-plug small span:before { content:' · ' }
-  .tm-map .tm-scene .tm-bank[data-dense=true] button.tm-plug { padding:6px 2px; justify-content:center; container:tm-plug / inline-size }
-  .tm-map .tm-scene .tm-bank[data-dense=true] .tm-plug b { font-size:11px; text-wrap:balance; line-height:1.2 }
-  .tm-map .tm-scene .tm-bank[data-dense=true] .tm-plug small { font-size:10px; line-height:1.25 }
-  @container tm-plug (max-width:60px) {
-    .tm-map .tm-scene .tm-bank .tm-plug small span { display:block }
-    .tm-map .tm-scene .tm-plug small span:before { content:none }
-  }
+  .tm-map .tm-sr { position:absolute; overflow:hidden; clip-path:inset(50%); width:1px; height:1px; white-space:nowrap }
+  .tm-map .tm-scene button[data-tm-port] { position:relative; display:flex; flex-direction:column; justify-content:center; gap:1px; flex:1 1 29px;
+    color:#253d4d; padding:3px 0 2px; text-align:center; background:#f8fafc; border-radius:3px; box-shadow:0 0 0 1px #a6b4c0; white-space:normal; overflow-wrap:anywhere;
+    font:600 11px/1.08 "Segoe UI","Microsoft YaHei UI",sans-serif; font-variant-numeric:tabular-nums }
+  .tm-map .tm-scene button[data-tm-port] b { color:inherit; font:inherit; max-width:100% }
+  .tm-map .tm-scene button[data-tm-port] small { font:600 10px/1.16 "Segoe UI","Microsoft YaHei UI",sans-serif; color:#486174; max-width:100% }
+  .tm-map .tm-scene button.tm-plug { background:color-mix(in srgb,var(--tm-wire) 9%,white); box-shadow:0 0 0 1px var(--tm-wire) }
+  .tm-map .tm-scene button.tm-plug small { color:var(--tm-wire) }
+  .tm-map .tm-scene button:is([data-muted=true],[data-unread=true]) { opacity:.7 }
+  .tm-map .tm-scene button[data-signal=down] { background:#fff0ee; color:#a62632; box-shadow:0 0 0 1px #de8a8e }
+  .tm-map .tm-scene button[data-signal=down] small { color:#ae1f2e; font-size:9px; letter-spacing:-.2px }
+  .tm-map .tm-scene button.tm-plug[data-signal=down] small span { display:block }
+  .tm-map .tm-scene button[data-tm-port][aria-pressed=true] { box-shadow:0 0 0 2px var(--tm-wire) }
+  .tm-map .tm-scene button[data-ready=end] { box-shadow:0 0 0 1.5px #0586ec }
+  .tm-map .tm-scene button[data-tm-port]:hover:enabled,.tm-map .tm-scene button[data-ready=start] { color:#064fbb; box-shadow:0 0 0 2px var(--tm-accent); background:#deeeff; opacity:1; z-index:1 }
+  .tm-map .tm-scene button[data-ready=start]::before { content:""; position:absolute; top:-4px; right:-4px; width:9px; height:9px; border-radius:50%; background:var(--tm-accent); border:2px solid white }
+  .tm-map .tm-contacts,.tm-map .hp-panel .mt-face.hp-face { display:flex; flex-wrap:wrap; min-width:0; margin:0; gap:4px; padding:2px 1px; justify-content:center }
+  .tm-map .hp-panel .mt-face.hp-face button { flex-basis:var(--hp-port-width,38px) }
+  .tm-map .hp-panel .mt-face.hp-face button b { font-size:10px; letter-spacing:-.25px }
+  .tm-map .hp-panel .mt-face.hp-face .tm-position { font-size:11px }
+  .tm-map .hp-panel .hp-frame { min-width:0; padding:6px; gap:4px 9px }
+  .tm-map .hp-panel .hp-bay { padding:2px 4px }
+  .tm-map .hp-panel .hp-bay[data-known=false] { min-height:19px }
+  .tm-map .hp-panel .hp-guide { font-size:11px; padding:0; line-height:15px; margin:2px 0 0; color:var(--tm-sub) }
+  .tm-map .hp-panel .hp-label,.tm-map .tm-module { font-size:11px; line-height:13px }
+  .tm-map .hp-panel .hp-label i { height:9px }
+  .tm-map .hp-panel .hp-groups { min-width:0 }
+  .tm-map .swp-panel { --swp-width:28px; --swp-gap:4px; padding-block:4px 6px }
+  .tm-map .swp-ports button[data-tm-port] { padding:2px 0; gap:1px; line-height:1 }
+  .tm-map .tm-enclosure .dp-scroll { min-width:0; overflow:visible; padding:0; container-type:normal }
+  .tm-map .tm-enclosure .dp-rack { min-width:0; padding:6px }
+  .tm-map .tm-enclosure .dp-pan { display:none }
+  .tm-map .tm-enclosure .dp-label { width:24px; padding:3px 0; font-size:15px }
+  .tm-map .tm-enclosure .dp-label button.tm-face { padding:4px; color:#183f65; font-size:15px; font-weight:700 }
+  .tm-map .tm-enclosure .dp-fixed { width:15%; padding:2px 3px; font-size:10px; min-width:70px; gap:3px }
+  .tm-map .tm-enclosure .dp-matrix .dp-fixed { width:38px; min-width:38px }
+  .tm-map .tm-enclosure .dp-power { width:8%; gap:4px; padding:3px }
+  .tm-map .tm-enclosure .dp-fan { max-width:37px }
+  .tm-map .tm-extra,.tm-map .tm-fixed { width:100%; font-size:10px; text-align:center; color:#344859 }
+  .tm-map .tm-custom { display:flex; gap:8px }
+  .tm-map .tm-custom>section { flex:1; min-width:0 }
+  .tm-map .tm-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(144px,100%),1fr)); gap:6px }
+  .tm-map .tm-card { min-width:0; display:flex; flex-direction:column; justify-content:center; gap:1px; padding:2px 4px; color:#25343e;
+    background:linear-gradient(#fafafa,#e2e5e6); border:1px solid #707578; border-radius:3px; box-shadow:inset 0 1px white,inset 0 -2px #c5c7c9 }
+  .tm-map .tm-module { display:flex; align-items:center; gap:6px; justify-content:space-between }
+  .tm-map .tm-module span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+  .tm-map .tm-card[data-populated=false] { background:linear-gradient(#e2e5e6,#cbd0d4); color:#46515a }
+  .tm-map .tm-card[data-populated=false] .tm-module:after { content:""; flex:1; height:10px; background:radial-gradient(#64707a 1px,transparent 1.3px) center / 5px 5px }
+  .tm-map .tm-lead { stroke:var(--tm-wire); stroke-width:1.8; opacity:.82 }
+  .tm-map .tm-highlight .tm-lead { stroke-width:2.8; opacity:1 }
+  .tm-map .tm-help { margin-right:7px }
+
   .tm-map .tm-jack { position:relative; display:inline-block; width:14px; height:10px; box-sizing:border-box; border:1px solid #75818a; border-radius:2px;
     background:linear-gradient(#14252f 65%,#334550 65%); box-shadow:inset 0 0 0 1px #09121c }
   .tm-map .tm-jack:before { content:''; position:absolute; left:2px; right:2px; bottom:1px; height:2px;
@@ -540,9 +558,10 @@ const mapStyle = `
   .tm-map .tm-jack[data-link=unknown]:after { background:none; border:1px solid #ccd4da }
   .tm-map .tm-jack[data-link=up]:after { background:#58e5aa; box-shadow:0 0 3px #62e7a8 }
   .tm-map .tm-plug[aria-pressed=true] .tm-jack { outline:2px solid var(--tm-wire); outline-offset:1px }
-  .tm-map .tm-cables { display:block; position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+  .tm-map .tm-cables { z-index:2; display:block; position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
   .tm-map .tm-cables path { fill:none; stroke-linecap:round; stroke-linejoin:round }
   .tm-map .tm-cables g { transition:opacity .2s }
+  .tm-map .tm-cables:has(.tm-highlight) g:not(.tm-highlight,.tm-fade) { opacity:.64 }
   .tm-map .tm-fade { opacity:.15 }
   .tm-map .tm-halo { stroke:var(--tm-canvas); stroke-width:4.5 }
   .tm-map .tm-thread { stroke:var(--tm-wire); stroke-width:1.9 }
@@ -552,7 +571,7 @@ const mapStyle = `
   .tm-map [data-state=manual] .tm-thread { stroke-dasharray:2 4 }
   .tm-map :is(.tm-hit,.tm-zone) { stroke:transparent; stroke-width:3; cursor:pointer; pointer-events:stroke }
   .tm-map .tm-zone { stroke-width:11 }
-  .tm-map .tm-scene button.tm-number { position:absolute; transform:translate(-50%,-50%); white-space:nowrap; z-index:2; border-radius:6px; padding:2px 6px; background:var(--tm-card);
+  .tm-map .tm-scene button.tm-number { position:absolute; transform:translate(-50%,-50%); white-space:nowrap; z-index:3; border-radius:6px; padding:2px 6px; background:var(--tm-card);
     line-height:15px; color:var(--tm-wire); border:1px solid var(--tm-wire); font-size:11px; font-weight:650 }
   .tm-map .tm-scene button.tm-number:hover:enabled { color:var(--tm-wire); background:var(--tm-card); box-shadow:0 0 0 3px color-mix(in srgb,var(--tm-wire) 15%,transparent) }
   .tm-map .tm-scene button.tm-number[aria-pressed=true] { color:white; background:var(--tm-wire) }
@@ -565,23 +584,28 @@ const mapStyle = `
   .tm-map .tm-zoom { gap:3px; margin-left:auto }
   .tm-map .tm-zoom button { display:flex; align-items:center; justify-content:center; gap:5px; color:#365577; border:none; padding:3px 6px; font-size:12px; min-height:26px }
   .tm-map .tm-zoom [aria-pressed=true] { background:var(--tm-active); color:var(--tm-accent) }
-  @container tm-viewport (max-height:535px) {
-    .tm-map .tm-scene { padding-block:10px }
-    .tm-map .tm-scene button.tm-face { padding-block:4px; min-height:43px }
-    .tm-map .tm-scene button.tm-array { padding-block:5px }
-    .tm-map .tm-scene button.tm-plug { min-height:40px; padding-block:4px }
+  @container tm-viewport (max-height:620px) {
+    .tm-map .tm-scene { padding-block:9px }
+    .tm-map .tm-row + .tm-row { margin-top:47px }
+    .tm-map .tm-scene button.tm-face { padding-block:3px }
+    .tm-map .hp-panel .hp-frame { padding:5px; row-gap:3px }
+    .tm-map .hp-panel .hp-bay[data-known=false] { padding-block:0; min-height:17px }
+    .tm-map .tm-scene button[data-tm-port] { padding-block:2px; gap:0 }
+    .tm-map .swp-panel { gap:4px; padding-block:3px 5px }
+    .tm-map .tm-enclosure .dp-rack { gap:3px; padding-block:5px }
+    .tm-map .tm-enclosure .dp-tier+.dp-tier { padding-top:3px }
+    .tm-map .tm-card[data-populated=false] { padding-block:1px }
   }
   @container topo-map (max-width:780px) {
     .tm-map .tm-row { gap:10px }
     .tm-map .tm-row.tm-switch { gap:20px }
     .tm-map .tm-scene button.tm-face { gap:5px }
-    .tm-map .tm-scene button.tm-array small,.tm-map .tm-scene button.tm-face em { display:none }
     .tm-map .tm-scene strong { font-size:12px }
     .tm-map .tm-legend { gap:6px; padding:5px 8px }
     .tm-map .tm-key { gap:7px }
     .tm-map .tm-key i { width:12px }
   }
   @media (prefers-reduced-motion:reduce) {
-    .tm-map .tm-cables g,.tm-map .tm-node { transition:none }
+    .tm-map .tm-cables g,.tm-map .tm-unit { transition:none }
   }
 `

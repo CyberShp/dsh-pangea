@@ -10461,7 +10461,7 @@ window.__ModuleLoader__.load({
       .dp-matrix .dp-power { flex-basis:7%; }
     `
 
-    function doradoPanel(h, model, renderSlot, renderOnboard) {
+    function doradoPanel(h, model, renderSlot, renderOnboard, renderController) {
       const matrix = model.layout === 'matrix'
       const rowsPerTier = matrix ? 1 : model.rows.length / 2
       const admin = () => h('div', { className: 'dp-admin', 'aria-hidden': true }, h('i'), h('i'), h('i'))
@@ -10477,7 +10477,7 @@ window.__ModuleLoader__.load({
           matrix ? 'SMM ' + index : separateAdmin ? null : '管理 · 维护 · 串口', !separateAdmin && admin(),
           sideNames.length ? renderOnboard(ctrl, sideNames) : !matrix && h('span', { title: model.onboard }, '板载接口'))
         tiers.push(h('div', { className: 'dp-tier', key: start, 'data-controller': ctrl || undefined },
-          !matrix && h('div', { className: 'dp-label' }, ctrl),
+          !matrix && h('div', { className: 'dp-label' }, renderController ? renderController(ctrl) : ctrl),
           !matrix && side,
           h('div', { className: 'dp-grid', style: { gridTemplateColumns: 'repeat(' + rows[0].length + ', minmax(0, 1fr))' } },
             rows.map((row, r) => row.map((name, col) => h('div', { key: name || 'fixed-' + col, className: 'dp-cell' },
@@ -11354,8 +11354,9 @@ window.__ModuleLoader__.load({
     })()
 
     const __doradoDiscoveryView = (() => {
-    const { arrayDisplayDevice, observedLink, pendingArrayPorts, placeDoradoGroup } = __doradoDiscovery
-    const { arrayPortChip, portState } = __doradoEditor
+    const { arrayDisplayDevice, observedLink, observedState, pendingArrayPorts, placeDoradoGroup } = __doradoDiscovery
+    const { arrayPortChip } = __doradoEditor
+    const { fullPortName, slotNames } = __manualSlots
     const discoveryCss = `
       .mt-devices .md-scan { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; overflow-wrap:anywhere; }
       .mt-devices .md-scan .md-field { flex:1 1 220px; }
@@ -11366,6 +11367,15 @@ window.__ModuleLoader__.load({
       .mt-devices .md-scan-result { color:#195f52; padding:9px 12px; background:#eaf6f1; border-radius:6px; font-size:13px; }
       .mt-devices .md-scan-warn { color:#824b10; background:#fff4df; padding:8px 10px; font-size:13px; border-radius:6px; }
       .mt-devices .md-unplaced { display:grid; gap:6px; padding:9px 0; }
+      .mt-devices .md-scan-ctrl { min-width:0; margin-top:6px; line-height:1.7; }
+      .mt-devices .md-down-list { display:flex; flex-wrap:wrap; gap:5px; margin:4px 0; padding:0;
+        max-height:145px; overflow:auto; scrollbar-width:thin; list-style:none; }
+      .mt-devices .md-down-list li { display:flex; gap:2px 8px; align-items:baseline; flex-wrap:wrap; max-width:100%;
+        border:1px solid var(--md-edge,#d8e1eb); background:var(--md-surface,white); color:var(--md-ink,#27394b);
+        font:12px/1.6 ui-monospace,monospace; padding:3px 7px; border-radius:5px; overflow-wrap:anywhere; }
+      .mt-devices .md-down-list small { font-size:12px; line-height:1.5; color:var(--md-dim,#576a7d); }
+      .md-library .md-scan-ctrl { color:var(--md-dim); font-size:12px; margin-top:2px; }
+      .md-library .md-down-list { max-height:86px; }
     `
 
     function arrayInventory(d) {
@@ -11373,22 +11383,54 @@ window.__ModuleLoader__.load({
       const pending = pendingArrayPorts(d)
       const unreported = arrayDisplayDevice(d).ports.length - d.ports.length
       const logged = stamp?.controllers || []
-      const byController = new Map(logged.map(id => [id, { online: 0, named: 0 }]))
+      const empty = () => ({ online: 0, named: 0, down: [] })
+      const byController = new Map(logged.map(id => [id, empty()]))
+      const totals = { up: 0, down: 0, empty: 0, unknown: 0, placed: 0 }
       let named = 0
-      if (stamp && !stamp.failedAt) {
-        const current = d.ports.filter(p => p.observed && p.observed.collectedAt === stamp.collectedAt).map(p => p.observed)
-        for (const p of current.concat(pending)) {
+      if (stamp?.collectedAt && !stamp.failedAt) {
+        // Only a fresh report can assert LINK_DOWN. A card's advertised width,
+        // a missing NIC mapping and a missing wire say nothing about its LEDs.
+        const slots = slotNames(d)
+        function add(p, port) {
           const id = p.slotPort[0]
-          if (!byController.has(id)) byController.set(id, { online: 0, named: 0 })
-          if (observedLink(p.linkStatus) !== 'up') continue
+          if (!byController.has(id)) byController.set(id, empty())
           const counts = byController.get(id)
+          const link = observedState(p.linkStatus)
+          totals[link]++
+          if (port) totals.placed++
+          if (link === 'down') {
+            counts.down.push({ slotPort: p.slotPort, nic: p.nic,
+              name: port ? fullPortName(port.name, slots.get(port.id)) : '' })
+          }
+          if (link !== 'up') return
           counts.online++
           if (logged.includes(id) && p.nic) { counts.named++; named++ }
         }
+        for (const port of d.ports) {
+          if (port.observed?.collectedAt === stamp.collectedAt) add(port.observed, port)
+        }
+        for (const p of pending) add(p)
       }
       const login = (stamp?.failedAt ? '上次登录控 ' : '登录控 ') + (logged.join('/') || '未确认')
       const placement = (stamp?.unplaced?.length || 0) + ' 处待定位'
-      return { pending, unreported, byController, logged, login, summary: login + ' · ' + placement + ' · 在线且有网卡名 ' + named + ' 口' }
+      return { pending, unreported, byController, logged, login, totals,
+        summary: login + ' · ' + placement + ' · 在线且有网卡名 ' + named + ' 口' }
+    }
+
+    function arrayControllerRows(h, inventory, compact = false) {
+      return [...inventory.byController].map(([ctrl, { online, named, down }]) => {
+        if (compact && !down.length) return null
+        const label = ctrl + ' 控 · LINK_DOWN ' + down.length + ' 口'
+        const info = inventory.logged.includes(ctrl)
+          ? '已匹配网卡名 ' + named + ' 口' + (online > named ? '，其余在线口请展开查看原因' : '')
+          : '未登录，仅有其他控制器的回显，请检查该控连接并重新采集'
+        return h('div', { key: ctrl, className: 'md-scan-ctrl' },
+          label, !compact && ' · 在线 ' + online + ' 口 · ' + info,
+          down.length > 0 && h('ul', { className: 'md-down-list', 'aria-label': label, tabIndex: 0 },
+            down.map(({ slotPort, name, nic }) => h('li', { key: slotPort },
+              h('b', null, name || slotPort),
+              h('small', null, [name ? slotPort : '待定位', nic].filter(Boolean).join(' · '))))))
+      })
     }
 
     function scanSummary(d, inventory = arrayInventory(d)) {
@@ -11396,15 +11438,12 @@ window.__ModuleLoader__.load({
       if (!stamp) return ''
       if (stamp.failedAt) return '采集失败 · 端口状态未知 · ' + inventory.summary
       const cards = (d.slots || []).filter(s => s.observed?.collectedAt === stamp.collectedAt).length
-      const ports = d.ports.filter(p => p.observed?.collectedAt === stamp.collectedAt)
-      const counts = { up: 0, down: 0, empty: 0, unknown: 0 }
-      for (const port of ports) counts[portState(d, port)]++
-      const { up, down, empty, unknown } = counts
-      return inventory.login + ' · 已定位 ' + cards + ' 张卡、' + ports.length + ' 口 · ' +
-        up + ' 亮 / ' + down + ' 灭 / ' + unknown + ' 未知' +
+      const { up, down, empty, unknown, placed } = inventory.totals
+      return inventory.login + ' · 已定位 ' + cards + ' 张卡、' + placed + ' 口' +
+        (stamp.unplaced?.length ? ' · ' + stamp.unplaced.length + ' 处待定位（' + inventory.pending.length + ' 口）' : '') +
+        ' · 本次合计 ' + up + ' 亮 / ' + down + ' 灭 / ' + unknown + ' 未知' +
         (empty ? ' / ' + empty + ' 空口' : '') +
         (inventory.unreported ? ' · 按规格另有 ' + inventory.unreported + ' 口未采集' : '') +
-        (stamp.unplaced?.length ? ' · ' + stamp.unplaced.length + ' 处待定位' : '') +
         (stamp.portCoverageIncomplete ? ' · 端口采集不完整，直连探测命中仅作候选' : '')
     }
 
@@ -11415,15 +11454,12 @@ window.__ModuleLoader__.load({
         scanSummary(device, inventory),
         !failed && device.discovery.profiles?.length > 0 && h('div', null,
           device.discovery.profiles.map((p, i) => '连接 ' + (i + 1) + ' → ' + (p.controller ? p.controller + ' 控' : '登录控未确认')).join(' · ')),
-        !failed && [...inventory.byController].map(([ctrl, { online, named }]) =>
-          h('div', { key: ctrl }, ctrl + ' 控 · 在线 ' + online + ' 口 · ' + (inventory.logged.includes(ctrl)
-            ? '已匹配网卡名 ' + named + ' 口' + (online > named ? '，其余在线口请展开查看原因' : '')
-            : '未登录，仅有其他控制器的回显，请检查该控连接并重新采集'))))
+        !failed && arrayControllerRows(h, inventory))
     }
 
     function unplacedRows(h, device, model, disabled, change, setError) {
       const pending = device.discovery?.unplaced
-      if (!pending?.length) return null
+      if (!pending?.length || device.discovery.failedAt) return null
       const matrix = model.layout === 'matrix'
       const occupied = new Set(device.ports.filter(p => p.observed).map(p => p.id))
       const choices = matrix ? device.slots.filter(s => !s.observed && !s.portIds.some(id => occupied.has(id))) : []
@@ -11453,7 +11489,7 @@ window.__ModuleLoader__.load({
         unplacedRows(h, device, model, disabled, change, setError))
     }
 
-    return { discoveryCss, arrayInventory, scanSummary, doradoPreview }
+    return { discoveryCss, arrayInventory, arrayControllerRows, scanSummary, doradoPreview }
     })()
 
     const __hostDiscovery = (() => {
@@ -12823,7 +12859,7 @@ window.__ModuleLoader__.load({
     const { doradoModels, doradoProfile } = __doradoCatalog
     const { createDoradoEditor, displayPortLink, doradoEditorCss, fitDorado, portState } = __doradoEditor
     const { observedState, scanDorado } = __doradoDiscovery
-    const { arrayInventory, doradoPreview, discoveryCss, scanSummary } = __doradoDiscoveryView
+    const { arrayControllerRows, arrayInventory, doradoPreview, discoveryCss, scanSummary } = __doradoDiscoveryView
     const kinds = { host: '主机', array: '阵列', switch: '交换机' }
     const legacyHostModels = { '2288H': 'FusionServer Pro', TaiShan: 'TaiShan', DP: 'DP' }
     function hostTitle(device) {
@@ -12832,7 +12868,8 @@ window.__ModuleLoader__.load({
       return Object.hasOwn(legacyHostModels, device.model) ? legacyHostModels[device.model] : device.model
     }
     const linkLabels = { unknown: '未知', up: 'Link Up', down: 'Link Down' }
-    const libraryFilters = { attention: '需关注', diff: '接线不符', failed: '采集失败', stale: '历史数据', unplaced: '待定位', down: '已接线口 Down', unused: '未组网' }
+    const libraryFilters = { attention: '需关注', diff: '接线不符', failed: '采集失败', stale: '历史数据', unplaced: '待定位',
+      linkDown: '含 Down 端口', down: '已接线口 Down', unused: '未组网' }
     const scanDate = new Intl.DateTimeFormat('zh-CN', {
       month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     })
@@ -12898,7 +12935,8 @@ window.__ModuleLoader__.load({
         stale && stale + ' 个历史端口未确认', staleCards && staleCards + ' 张历史卡件未确认',
       ].filter(Boolean)
       return { device, refs, scan, counts, array, cards, slots: inventory.length, issues,
-        flags: { attention: !!(issues.length || unplaced), diff: !!diff, failed, stale: !!(stale || staleCards), unplaced: !!unplaced, down: !!wiredDown, unused: !refs.length } }
+        flags: { attention: !!(issues.length || unplaced), diff: !!diff, failed, stale: !!(stale || staleCards), unplaced: !!unplaced,
+          linkDown: counts.down > 0, down: !!wiredDown, unused: !refs.length } }
     }
 
     function manualDeviceImage(h, device) {
@@ -13502,6 +13540,7 @@ window.__ModuleLoader__.load({
                 title: '上次成功采集 · ' + time.toLocaleString('zh-CN') }, (flags.failed ? '上次成功' : '采集') + ' · ' + scanDate.format(time)) :
                 !scan && h('div', { className: 'md-muted' }, device.connectionIds?.length ? '已绑定管理连接 · 尚未采集' : '手动标记 · 未采集',
                   slots > 0 && ' · ' + cards + ' 张卡 · ' + (slots - cards) + ' 个空槽'),
+              array && !flags.failed && arrayControllerRows(h, array, true),
               changes?.length > 0 && h('details', { className: 'md-changes' },
                 h('summary', null, '最近采集变化（' + changes.length + '）'),
                 h('ul', null, changes.map((row, i) => h('li', { key: i },
@@ -18282,6 +18321,148 @@ window.__ModuleLoader__.load({
     return { selectedWires, createPeerReview }
     })()
 
+    const __switchPanel = (() => {
+    const { switchPortKey } = __switchDiscovery
+    const order = new Intl.Collator('en', { numeric: true })
+
+    function portGroups(ports) {
+      const groups = new Map()
+      for (const port of ports) {
+        // Keep stack member, slot and subcard in the bank label. LLDP localPortId
+        // and the discovery spelling are not the identity of an existing jack.
+        const match = switchPortKey(port.name).match(/^((?:\d+(?:\.\d+)?)?GE|ETH|MULTIGE)?(\d+(?:\/\d+){0,2}\/)(\d+)(:\d+)?$/)
+        const [, rate = '', slot = '', number, lane = ''] = match || []
+        const prefix = rate + slot + (lane ? ' 拆分' : '')
+        if (!groups.has(prefix)) groups.set(prefix, { prefix, rate, slot, ports: [] })
+        groups.get(prefix).ports.push({ port, label: match ? number + lane : port.name })
+      }
+      for (const group of groups.values()) group.ports.sort((a, b) => order.compare(a.label, b.label))
+      return [...groups.values()].sort((a, b) => Number(a.rate === '100GE') - Number(b.rate === '100GE') ||
+        order.compare(a.prefix, b.prefix))
+    }
+
+    // Only use a specific front panel for an explicit model with both complete
+    // numbered banks. Partial inventories and stacks must never gain extra jacks.
+    function switchModel(model, groups) {
+      const id = model?.trim().toUpperCase()
+      if (!['CE6865-48S8CQ-EI', 'CE6865E-48S8CQ'].includes(id) || groups.length !== 2) return ''
+      const complete = (group, rate, count) => group.rate === rate && group.ports.length === count &&
+        group.ports.every(({ label }, i) => label === String(i + 1))
+      const [access, uplink] = groups
+      return complete(access, '25GE', 48) && complete(uplink, '100GE', 8) && access.slot === uplink.slot ? id : ''
+    }
+
+    function switchPanel(h, device, renderPort) {
+      const groups = portGroups(device.ports)
+      const model = switchModel(device.model, groups)
+      const banks = []
+      for (const { prefix, rate, ports } of groups) {
+        const highSpeed = rate === '100GE'
+        const size = model ? (highSpeed ? 4 : 24) : 12
+        for (let i = 0; i < ports.length; i += size) {
+          const items = ports.slice(i, i + size)
+          const first = items[0].label
+          const contiguous = rate && items.length >= 4 && items.every(({ label }, j) => label === String(Number(first) + j))
+          const label = contiguous ? (model && highSpeed ? '100GE ' : prefix) + first + '–' + items.at(-1).label :
+            (prefix || '独立端口')
+          const key = prefix + '#' + i
+          const width = Math.max(...items.map(item => item.label.length))
+          banks.push(h('div', { className: 'swp-bank', key, 'data-bay': key, 'data-rate': rate,
+            style: { '--swp-cols': Math.ceil(items.length / 2), '--swp-rows': Math.min(items.length, 2), '--swp-extra': Math.max(0, Math.min(width, 12) - 2) + 'ch' } },
+          h('div', { className: 'swp-label', title: prefix || label }, label),
+          h('div', { className: 'swp-ports' }, items.map(({ port, label }) => renderPort(port, label)))))
+        }
+      }
+      return h('div', { className: 'swp-panel', role: 'group', 'aria-label': device.name + ' 端口', 'data-profile': model || 'generic' },
+        h('div', { className: 'swp-trim' }, model || '通用示意', h('i', { 'aria-hidden': true }),
+          model ? '48 × 25GE　8 × 100GE 上联' : device.ports.length + ' 口'),
+        banks)
+    }
+
+    const switchPanelCss = `
+      .swp-panel { display:flex; flex-wrap:wrap; gap:5px; padding:4px 7px 7px; border:1px solid #647c8c; border-radius:5px; background:linear-gradient(115deg,#9bacb9,#d7e3eb 42%,#91a5b5); box-shadow:inset 0 0 0 1px #e5edf3,inset 0 -3px #738897; color:#203949; font:600 11px/1.3 system-ui,sans-serif; font-variant-numeric:tabular-nums }
+      .swp-trim { flex-basis:100%; display:flex; align-items:center; gap:7px; padding:0 1px }
+      .swp-trim:before,.swp-trim:after { content:""; width:7px; height:7px; border-radius:50%; background:linear-gradient(135deg,#e3ebef 39%,#596e7b 40% 60%,#cad8e2 61%); box-shadow:0 0 0 1px #647681 }
+      .swp-trim i { flex:1; height:10px; background:radial-gradient(circle,#394f60 1.3px,transparent 1.6px) center / 5px 5px; opacity:.8 }
+      .swp-bank { flex:var(--swp-cols) 1 calc(var(--swp-cols) * (var(--swp-width,22px) + var(--swp-gap,2px) + var(--swp-extra)) + 6px); min-width:0; padding:0 3px 4px; background:#dbe5eb; border:1px solid #708492; border-radius:3px; box-shadow:inset 0 0 3px #52687980 }
+      .swp-panel[data-profile="generic"] .swp-bank { min-width:86px }
+      .swp-label { margin:0 -3px 3px; padding:1px 3px; background:#425d70; color:white; font-size:10px; text-align:center; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+      .swp-bank[data-rate="100GE"] { border-color:#307790; background:#cae3eb }
+      .swp-bank[data-rate="100GE"] .swp-label { background:#1f627c }
+      .swp-ports { display:grid; grid-template-rows:repeat(var(--swp-rows),auto); grid-template-columns:repeat(var(--swp-cols),minmax(0,1fr)); grid-auto-flow:column; gap:var(--swp-gap,2px) }
+    `
+
+    return { switchPanel, switchPanelCss }
+    })()
+
+    const __rackFace = (() => {
+    const { hostPanel, hostProfile } = __hostPanel
+    const { doradoProfile } = __doradoCatalog
+    const { doradoPanel } = __doradoPanel
+    const { switchPanel } = __switchPanel
+    const { cardObservation } = __doradoEditor
+    function genericRack(device) {
+      if (device.kind === 'array') return !doradoProfile(device)
+      return device.kind === 'host' && hostProfile(device).id === 'generic'
+    }
+
+    // The inspection view groups by owner. Rear-panel positions instead come
+    // from the chassis drawing. An H/L module must never move when its owner
+    // becomes known. The renderer receives the original sockets, not new IDs.
+    function rackFace(h, device, banks, contact, inspect) {
+      if (device.kind === 'switch') return switchPanel(h, device, contact)
+      if (device.kind === 'host') return hostPanel(h, device, contact)
+
+      const profile = doradoProfile(device)
+      const cards = banks.flatMap(b => b.cards)
+      const bySlot = new Map(cards.filter(c => c.name).map(c => [c.name, c]))
+      const loose = cards.filter(c => !c.name).flatMap(c => c.ports)
+      const face = ports => h('div', { className: 'tm-contacts' }, ports.map(p => contact(p,
+        p.name.match(/(?:^|[./:])(P\d+)$/i)?.[1] || p.name)))
+      function slot(card, label) {
+        const info = cardObservation(device, card)
+        return h('section', { key: card.name || card.label, className: 'tm-card', 'data-bay': card.name || card.label,
+          'data-populated': info.present, title: info.detail, 'aria-label': card.name || card.label },
+          h('div', { className: 'tm-module' }, h('b', null, label || card.label), info.present && h('span', null, info.label)),
+          card.ports.length ? face(card.ports) : info.present && h('small', null, '未采到端口'))
+      }
+      if (!profile) return h('div', { className: 'tm-custom' }, banks.map(bank =>
+        h('section', { key: bank.name, 'data-tm-controller': bank.name || undefined },
+          bank.name && h('button', { type: 'button', className: 'tm-face', onClick: () => inspect(bank.name) }, bank.name + ' 控制器'),
+          h('div', { className: 'tm-cards' }, bank.cards.map(c => slot(c))))))
+      const onboard = (controller, names) => {
+        const ports = names.map(name => loose.find(p => p.name === name)).filter(Boolean)
+        if (!ports.length) return null
+        return h('div', { className: 'tm-fixed' }, ['GE', '10GE'].map(key => {
+          const entries = ports.filter(p => p.name.startsWith(controller + '.' + key + '.'))
+          return entries.length ? h('div', { key }, key, face(entries)) : null
+        }))
+      }
+      const other = loose.filter(p => !profile.onboardPorts.includes(p.name))
+      return h('div', { className: 'tm-enclosure' },
+        doradoPanel(h, profile, name => slot(bySlot.get(name), name.split('.').at(-1)), onboard, controller =>
+          h('div', { 'data-tm-controller': controller },
+            h('button', { type: 'button', className: 'tm-face', onClick: () => inspect(controller),
+              'aria-label': '查看' + device.name + ' 的 ' + controller + ' 控槽位' }, controller))),
+        other.length > 0 && h('div', { className: 'tm-extra' }, '独立端口', face(other)))
+    }
+
+    function rackWidth(device, banks) {
+      const widest = Math.max(0, ...banks.flatMap(b => b.cards.map(c => c.ports.length)))
+      if (device.kind === 'array') {
+        const profile = doradoProfile(device)
+        if (profile?.layout === 'matrix') return 1080
+        if (profile) return Math.max(590, Math.min(8, widest) * 112 + 150)
+        return Math.min(960, Math.max(226, banks.length * 190, Math.min(8, widest) * 52 + 42))
+      }
+      if (device.kind === 'switch') return Math.min(1080, Math.max(230, Math.ceil(device.ports.length / 2) * 34 + 60))
+      if (hostProfile(device).slots.length) return 586
+      return Math.min(680, Math.max(224, device.ports.length * 72 + 18))
+    }
+
+    return { genericRack, rackFace, rackWidth }
+    })()
+
     const __manualBoard = (() => {
     const { deskIcon } = __verificationWorkspaceUi
     const { socketKey, sameSocket, otherSocket, wireIndex, connectionError, boardRows, jackRows, pendingPortLabels, cableRoutes, cableStatus, cableStates, wireNumber, wireStates } = __manualWiring
@@ -18291,6 +18472,8 @@ window.__ModuleLoader__.load({
     const { doradoPanel } = __doradoPanel
     const { cardObservation, displayPortLink, portObservationText, portState } = __doradoEditor
     const { hostProfile, hasHostPanel, hostPanel } = __hostPanel
+    const { switchPanel } = __switchPanel
+    const { genericRack } = __rackFace
     const lights = { up: 'Link Up', down: 'Down', unknown: '未知' }
     const kinds = { host: '主机', array: '阵列', switch: '交换机' }
     function modelLabel(device) {
@@ -18575,6 +18758,7 @@ window.__ModuleLoader__.load({
               'aria-label': title, title }, h('i', { className: 'mt-socket' }),
             h('span', null, h('i', { className: 'mt-led', 'data-link': 'unknown' }), h('b', null, shortLabel || port.name)))
           }
+          const link = displayPortLink(device, port)
           const i = socketIndex.get(key)
           const valid = source && !connectionError(source, end, socketIndex)
           const active = sameSocket(located, end) || sameSocket(source, end) || (i !== undefined && i === focus)
@@ -18591,14 +18775,15 @@ window.__ModuleLoader__.load({
             onFocus: e => { if (e.currentTarget.matches(':focus-visible')) peek() }, onBlur: () => setHover(null),
             onClick: () => choose(end),
           }, h('i', { className: 'mt-socket', 'data-socket': key }),
-          h('span', null, h('i', { className: 'mt-led', 'data-link': displayPortLink(device, port) }), h('b', null, shortLabel || port.name)))
+          h('span', null, h('i', { className: 'mt-led', 'data-link': link }), h('b', null, shortLabel || port.name)),
+          link === 'down' && h('small', { className: 'mt-down' }, 'DOWN'))
         }
         function nameplate(device, model) {
           const used = device.ports.filter(port => socketIndex.has(socketKey({ deviceId: device.id, portId: port.id }))).length
           return h('div', { className: 'mt-caption' },
             h('i', { className: 'mt-symbol' }, deskIcon(h, device.kind === 'host' ? 'server' : device.kind, 17)),
             h('h4', { title: device.name }, device.name),
-            model && model !== device.name && h('span', { title: model }, model),
+            model && model !== device.name && h('span', { title: model }, model + (genericRack(device) ? ' · 通用示意' : '')),
             device.kind === 'switch' && h('span', {
               className: 'mt-source', title: device.switchDiscovery ? '最近采集 · ' + new Date(device.switchDiscovery.collectedAt).toLocaleString('zh-CN') :
                 device.simulated ? '状态由演示接线和模拟故障决定' : '交换机未接入采集，端口 Link 在设备管理中手动设置',
@@ -18676,9 +18861,15 @@ window.__ModuleLoader__.load({
               nameplate(device, model),
               hostPanel(h, device, (port, shortLabel, bayName) => portButton(device, port, shortLabel, bayName)))
           }
+          if (device.kind === 'switch') {
+            return h('section', { className: 'mt-node mt-switch', key: device.id, 'data-unit': device.id,
+              'data-device': device.name, 'data-kind': device.kind, 'aria-label': device.name, style: { '--swp-size': device.ports.length } },
+              nameplate(device, modelLabel(device)),
+              switchPanel(h, device, (port, shortLabel) => portButton(device, port, shortLabel)))
+          }
           if (banks) return enclosure(device, banks)
           const firstName = device.ports[0]?.name || ''
-          const prefix = (device.kind === 'switch' && firstName.match(/^.*\D(?=\d+$)/)?.[0]) || firstName.match(/^.+[./:]/)?.[0] || ''
+          const prefix = firstName.match(/^.+[./:]/)?.[0] || ''
           const common = prefix && device.ports.every(p => p.name.startsWith(prefix) && p.name.length > prefix.length) ? prefix : ''
           const sub = [modelLabel(device), common.replace(/[./:]$/, '')].filter(Boolean).join(' · ')
           return h('section', {
@@ -18686,8 +18877,6 @@ window.__ModuleLoader__.load({
             key: device.id, 'aria-label': device.name, style: { '--count': Math.max(0, ...jacks.map(row => row.ports.length)) },
           },
           nameplate(device, sub), pendingNotice(device),
-          device.kind === 'switch' && h('div', { className: 'mt-vents', 'aria-hidden': true },
-            h('i'), h('div', null, deskIcon(h, 'switch', 24)), h('i')),
           h('div', { className: jacks.length > 1 ? 'mt-jack-stack' : '', role: 'group', 'aria-label': device.name + ' 端口' },
             jacks.map(({ slot, ports }) => h('div', { key: ports[0].id, className: 'mt-jacks' },
               slot && slot !== common && h('strong', { className: 'mt-bank-label' }, slot),
@@ -18826,8 +19015,10 @@ window.__ModuleLoader__.load({
 
     const __manualTopologyStyle = (() => {
     const { doradoPanelCss } = __doradoPanel
+    const { switchPanelCss } = __switchPanel
     const topologyCss = `
       ${doradoPanelCss}
+      ${switchPanelCss}
       .lv-environments.vd-workspace { --vd-ink:var(--pangea-ink,#101725); --vd-line:var(--pangea-line,#dce2ed); --vd-blue:var(--pangea-blue,#0868ee); --vd-wash:var(--pangea-canvas,#f2f4f9) }
       .lv-environments.vd-workspace>.vd-bar { background:white; min-height:58px; gap:32px; padding:0 22px; border-bottom:1px solid var(--pangea-line,#dce2ed) }
       .lv-environments.vd-workspace>.vd-bar h2 { display:flex; align-items:center; gap:10px; color:var(--pangea-ink,#101725); font-size:17px }
@@ -18964,11 +19155,9 @@ window.__ModuleLoader__.load({
       .mt-work .mt-node:not(.mt-enclosure) .mt-caption:not(:has(.mt-source)) small,
       .mt-work .mt-node:not(.mt-enclosure) .mt-caption:not(:has(span:not(.mt-source))) h4 { grid-row:1 / 3 }
       .mt-work .mt-jacks { display:flex; gap:4px; padding:7px 6px; border:1px solid #777a7c; box-shadow:inset 0 0 0 1px #fff,inset 0 0 0 3px #b8b9ba; background:linear-gradient(115deg,#d5d6d7,#f3f3f3 34%,#dbdcdd); border-radius:5px }
-      .mt-work .mt-vents { padding:13px 18px; display:flex; align-items:center; gap:16px; background:linear-gradient(105deg,#d4d5d6,#eee 50%,#c8c9ca); min-height:68px; border-radius:5px 5px 0 0; border:1px solid #777a7c; box-shadow:inset 0 0 0 1px #fff,inset 0 0 0 3px #b8b9ba; color:#4e555a; --glyph:26px }
-      .mt-work .mt-vents i { flex:1; height:32px; background:radial-gradient(circle,#212326 1.8px,#5c5e61 2px,transparent 2.4px) center / 6px 6px; border-radius:3px }
-      .mt-work .mt-node[data-kind=switch] .mt-jacks { border-radius:0 0 5px 5px }
-      .mt-work .mt-row:not(.mt-top) .mt-vents { transform:rotate(180deg) }
-      .mt-work .mt-row:not(.mt-top) .mt-node[data-kind=switch] .mt-jacks { border-radius:5px 5px 0 0 }
+      .mt-map .mt-node.mt-switch { --swp-width:30px; --swp-gap:3px; width:clamp(320px,calc(var(--swp-size) * 17px + 96px),1050px) }
+      .mt-map .swp-ports .mt-port { min-width:0; min-height:54px; padding:9px 0 1px; display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:3px; background:transparent; color:#21262b; border:none; border-radius:3px; font-size:12px }
+      .mt-map .mt-top .swp-ports .mt-port { padding:1px 0 9px; flex-direction:column-reverse }
       .mt-work .mt-jacks .mt-port { flex:1; min-width:0; height:60px; border:0; padding:2px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:7px; font-size:12px; font-weight:550; color:#1d252b; border-radius:4px; background:transparent }
       .mt-work .mt-node:has(.mt-bank-label) { width:max(330px,calc(var(--count) * 35px + 100px)) }
       .mt-work .mt-jack-stack { display:grid; gap:5px; padding-inline:5px }
@@ -18983,7 +19172,9 @@ window.__ModuleLoader__.load({
       .mt-work .mt-led[data-link=unknown] { background:transparent; box-shadow:none; border:1.4px solid currentColor }
       .mt-work .mt-led[data-link=down] { height:3px; border-radius:2px; background:#8596a6; box-shadow:none }
       .mt-work .mt-port .mt-led[data-link=up] { background:#19d76d; box-shadow:0 0 3px #33c77fb0,0 0 0 1px #095631 }
-      .mt-work .mt-port .mt-led[data-link=down] { background:#696c70 }
+      .mt-work .mt-port .mt-led[data-link=down] { background:#c13745 }
+      .mt-work .mt-node button.mt-port:has(.mt-down) { gap:1px; background:#fff2f1; color:#a32437; outline:1px solid #e4a2a6 }
+      .mt-work .mt-port small.mt-down { line-height:11px; color:#ac273a; font-size:9px; font-weight:650; letter-spacing:-.3px }
       .mt-work .mt-port .mt-socket { display:flex; flex:none; position:relative; align-items:center; justify-content:center; width:21px; height:15px; border-radius:2px; background:linear-gradient(#08090a,#222324); border:1px solid #ccd0d2; box-shadow:0 0 0 1px #434649,inset 0 2px #050509,0 2px 0 0 white }
       .mt-work .mt-port[data-suggestion=true]:not([aria-pressed=true]) .mt-socket { outline:1.8px dashed #bb8000; outline-offset:2px }
       .mt-work .mt-socket:after { position:absolute; content:""; height:2px; width:13px; bottom:2px; background:repeating-linear-gradient(to right,#b8a387 0 1px,transparent 1px 2.8px) }
@@ -19105,12 +19296,22 @@ window.__ModuleLoader__.load({
         .mt-work .mt-members .mt-member { gap:7px; padding:5px 8px }
       }
       @container mt-editor (min-width:906px) {
-        .mt-work .mt-map[data-rest=true] { display:grid; grid-template: minmax(140px,1fr) auto / minmax(0,1fr) auto }
+        .mt-work .mt-map[data-rest=true] { display:grid; grid-template: minmax(140px,1fr) auto / minmax(318px,1fr) minmax(0,auto) }
         .mt-work .mt-map[data-rest=true] .mt-scroll { grid-area:1 / 1 / 2 / 3 }
         .mt-work .mt-map[data-rest=true] .mt-dock { grid-area:2 / 1; padding-right:8px }
         .mt-work .mt-map[data-rest=true] .mt-legend { grid-area:2 / 2; background:white; gap:clamp(14px,2.2cqw,34px); padding-left:8px }
       }
-      @container mt-editor (max-width:745px) {
+      @container mt-editor (min-width:906px) and (max-width:1210px) {
+        .mt-work .mt-map[data-rest=true] { grid-template-rows:auto minmax(140px,1fr) auto }
+        .mt-work .mt-map[data-rest=true] .mt-shortcuts { grid-area:1 / 1 / 2 / 3 }
+        .mt-work .mt-map[data-rest=true] .mt-scroll { grid-area:2 / 1 / 3 / 3 }
+        .mt-work .mt-map[data-rest=true] :is(.mt-legend,.mt-dock) { grid-row:3 }
+        .mt-work .mt-map[data-rest=true] .mt-legend { gap:12px; padding:7px 12px }
+        .mt-work .mt-map[data-rest=true] .mt-legend .mt-key { display:grid; grid-template-columns:repeat(3,auto); gap:5px 12px }
+        .mt-work .mt-map[data-rest=true] .mt-dock { padding:8px 10px; gap:6px }
+        .mt-work .mt-map[data-rest=true] .mt-dock small { font-size:12px }
+      }
+      @container mt-editor (max-width:1210px) {
         .mt-work .mt-shortcuts { display:flex; padding:7px 12px; overflow:auto; gap:6px; border-bottom:1px solid var(--edge); background:#fbfcfe; scrollbar-width:thin }
         .mt-work .mt-shortcuts button { font-size:12px; padding:5px 9px; min-height:31px; flex:1 0 auto; gap:6px; --glyph:14px }
         .mt-work .mt-shortcuts button[aria-pressed=true] { border-color:#9cbceb; background:var(--pale); color:var(--pangea-link,#075fd4) }
@@ -19484,10 +19685,10 @@ window.__ModuleLoader__.load({
 
     const __topologyMap = (() => {
     const { endpointIndex, wireLabels } = __topologyEvidence
-    const { manualDeviceImage } = __manualDevices
+    const { genericRack, rackFace, rackWidth } = __rackFace
     const { fullPortName, slotBanks } = __manualSlots
-    const { arrayDisplayDevice } = __doradoDiscovery
-    const { portStatusText } = __doradoEditor
+    const { arrayDisplayDevice, observedState, pendingArrayPorts } = __doradoDiscovery
+    const { displayPortLink, portStatusText } = __doradoEditor
     const { pendingPortLabels, socketKey, wireNumber } = __manualWiring
     const { deskIcon } = __verificationWorkspaceUi
     const emptyStates = []
@@ -19539,12 +19740,6 @@ window.__ModuleLoader__.load({
       return fullPortName(port.name, slot)
     }
 
-    // Keep labels at their cable anchors, including on densely populated switches.
-    function plugWidth(groups) {
-      const count = groups.reduce((n, group) => n + group.lines.length, 0)
-      return count > 3 ? 47 : count > 2 ? 82 : 89
-    }
-
     function shelf(device, sockets) {
       const groups = device.kind === 'array' ? inspectionBanks(device) : []
       if (!groups.length) groups.push({ name: '', cards: [{ name: '', ports: device.ports }] })
@@ -19563,7 +19758,7 @@ window.__ModuleLoader__.load({
         }
         return bank
       })
-      return { device, banks }
+      return { device, banks, layout: groups }
     }
 
     // Preserve the saved line index even when the UI groups endpoints by controller
@@ -19577,7 +19772,7 @@ window.__ModuleLoader__.load({
       const sockets = endpointIndex(devices)
       const rows = tiers.map(tier => tier.map(device => shelf(device, sockets)))
       let order = 0
-      rows.forEach((row, rank) => row.forEach(unit => unit.banks.forEach(b => Object.assign(b, { rank, order: order++, column: (row.indexOf(unit) + .5) / row.length }))))
+      rows.forEach((row, rank) => row.forEach(unit => unit.banks.forEach(b => Object.assign(b, { rank, order: order++ }))))
       const bundles = new Map()
       const missing = []
       links.forEach(({ a, b }, index) => {
@@ -19621,17 +19816,9 @@ window.__ModuleLoader__.load({
           seen.bank[onTop ? 'top' : 'bottom'].push(overlay)
         }
       }
-      const width = groups => groups.reduce((sum, group) => sum + group.lines.length * plugWidth(groups), 0)
-      const position = group => {
-        const { left, right } = group.lines[0]
-        if (group.across > 1) return left.bank.column + right.bank.column <= 1 ? -1 : Infinity
-        return group.from + group.to
-      }
       for (const row of rows) for (const { banks } of row) for (const bank of banks) {
         bank.loose = bank.loose.filter(x => !x.wired && !x.anchored).map(({ key, port, link, label, missingPeer, slot }) =>
           ({ key, port, link, label, missingPeer, slot }))
-        for (const side of [bank.top, bank.bottom]) side.sort((a, b) => position(a) - position(b))
-        bank.min = Math.max(126, width(bank.top) + 2, width(bank.bottom) + 2)
       }
       const direct = [...bundles.values(), ...overlays].filter(g => g.across > 1)
         .reduce((n, g) => n + g.lines.length, 0)
@@ -19683,16 +19870,36 @@ window.__ModuleLoader__.load({
       const points = new Map()
       for (const anchor of node.querySelectorAll('.tm-plug[data-tm-port]')) {
         const box = anchor.getBoundingClientRect()
-        const top = anchor.closest('.tm-top') !== null
-        points.set(anchor.dataset.tmPort, {
-          x: (box.left + box.width / 2 - bounds.left) * scale,
-          y: ((top ? box.top : box.bottom) - bounds.top) * scale, top,
+        const chassis = anchor.closest('.tm-unit').getBoundingClientRect()
+        const module = anchor.closest('.hp-bay,.tm-card,.tm-fixed,.swp-bank')?.getBoundingClientRect()
+        const jack = anchor.querySelector('.tm-jack').getBoundingClientRect()
+        // Take the cable from the physical jack to the edge of its chassis
+        // through the module gutters. Only the free span intercepts clicks.
+        points.set(anchor.dataset.tmPort, top => {
+          const x = value => (value - bounds.left) * scale
+          const y = value => (value - bounds.top) * scale
+          const edge = rect => top ? rect.top : rect.bottom
+          if (!chassis.height || !jack.height || !module) {
+            return { x: x(box.left + box.width / 2), y: y(edge(box)), top }
+          }
+          const jx = x(jack.left + jack.width / 2), jy = y(jack.top + jack.height / 2)
+          const side = jack.left + jack.width / 2 < module.left + module.width / 2 ? -1 : 1
+          const exit = x(side < 0 ? box.left : box.right) + side
+          const outer = y(edge(chassis))
+          const bend = y(edge(module)) + (top ? -2 : 2)
+          const deep = Math.abs(bend - outer) > 46 && !anchor.closest('.swp-bank')
+          // Adjacent cable runs fan into separate lanes in the same gutter.
+          const distance = Math.floor(Math.abs(jx - x(side < 0 ? module.left : module.right)) / (box.width * scale))
+          const lane = deep ? x(side < 0 ? module.left : module.right) + side * (1.5 + 3 * (distance % 2)) : exit
+          const lead = 'M' + jx + ' ' + jy + ' H' + exit + ' V' + bend + ' H' + lane + ' V' + outer
+          return { x: lane, y: outer, top, lead }
         })
       }
       const width = bounds.width * scale
       const routes = [...model.bundles, ...model.overlays].flatMap((bundle, lane) =>
         bundle.lines.flatMap(({ left, right, index, observed }, j) => {
-          const a = points.get(left.key), b = points.get(right.key)
+          const a = points.get(left.key)?.(!bundle.across && !!left.bank.rank)
+          const b = points.get(right.key)?.(!!bundle.across || !!right.bank.rank)
           if (!a || !b) return []
           const label = left.label + ' ↔ ' + right.label
           return [{ a, b, index, observed, label, lane, across: bundle.across, array: right.device.kind === 'array',
@@ -19756,7 +19963,7 @@ window.__ModuleLoader__.load({
         }
         if (array && across === 1) [route.tags[1], route.tags[2]] = [route.tags[2], route.tags[1]]
         if (across > 1 && line.observed) route.tags.unshift({ x: track, y: a.y + .68 * (b.y - a.y) })
-        return { ...line, ...route }
+        return { ...line, ...route, leads: [a.lead, b.lead].filter(Boolean).join(' ') }
       })
     }
 
@@ -19785,14 +19992,16 @@ window.__ModuleLoader__.load({
 
     function createTopologyMap(React) {
       const h = React.createElement
-      return function TopologyMap({ devices, links, statuses = emptyStates, focus = -1, filter = '', visible, onSelect, onDevice, onEditDevice, busy }) {
+      return function TopologyMap({ devices, links, statuses = emptyStates, focus = -1, filter = '', visible, onSelect, onDevice, onEditDevice, source, onConnect, busy }) {
         const scene = React.useRef(null)
         const [geometry, setGeometry] = React.useState([])
         const [hover, setHover] = React.useState(-1)
-        const [expanded, setExpanded] = React.useState(false)
         const [zoom, setZoom] = React.useState(null)
         const [fit, setFit] = React.useState(1)
-        const scale = zoom ?? fit
+        const [readable, setReadable] = React.useState(1)
+        // Keep labels legible when the workspace is short. Explicit fit still
+        // shows the entire drawing, even for a large inventory.
+        const scale = zoom === 'fit' ? fit : zoom ?? Math.max(readable, fit)
         const model = React.useMemo(() => topologyRows(devices, links, statuses), [devices, links, statuses])
         React.useLayoutEffect(() => {
           const node = scene.current
@@ -19801,8 +20010,10 @@ window.__ModuleLoader__.load({
           const measure = () => {
             if (!node.offsetWidth && !node.getBoundingClientRect().width) return
             if (viewport.clientWidth && node.offsetWidth) {
-              const ratio = Math.min(1, viewport.clientWidth / node.offsetWidth, viewport.clientHeight / node.offsetHeight)
+              const widthRatio = viewport.clientWidth / node.offsetWidth
+              const ratio = Math.min(1, widthRatio, viewport.clientHeight / node.offsetHeight)
               setFit(Math.max(.25, Math.floor(ratio * 100) / 100))
+              setReadable(Math.min(.82, Math.max(.68, Math.floor(100 * widthRatio) / 100)))
             }
             setGeometry(measureScene(node, model))
           }
@@ -19811,12 +20022,12 @@ window.__ModuleLoader__.load({
           const observer = new ResizeObserver(measure)
           observer.observe(node)
           observer.observe(viewport)
-          for (const row of node.querySelectorAll('.tm-row,.tm-bank')) observer.observe(row)
+          for (const row of node.querySelectorAll('.tm-row,.tm-unit')) observer.observe(row)
           return () => observer.disconnect()
-        }, [model, scale, expanded])
+        }, [model, scale])
         const tone = i => statuses[i]?.state || 'wait'
         const number = i => '#' + (statuses[i]?.number || wireNumber(i))
-        const active = !busy && links[hover] && (!visible || visible.has(hover)) ? hover : links[focus] ? focus : -1
+        const active = !source && !busy && links[hover] && (!visible || visible.has(hover)) ? hover : links[focus] ? focus : -1
         const dim = i => visible ? !visible.has(i) : !!filter && tone(i) !== filter
         const caption = (i, label) => [number(i), label, statuses[i]?.label || wireLabels[tone(i)]].join(' · ')
         const events = i => busy ? {} : {
@@ -19832,85 +20043,84 @@ window.__ModuleLoader__.load({
             !busy && order.map(({ id, index, dim, path, label }) => !dim && h('path', {
               key: 'zone' + id, d: path, className: 'tm-zone', ...events(index),
             }, h('title', null, caption(index, label)))),
-            order.map(({ id, index, label, path, state, observed, dim }) => h('g', {
+            order.map(({ id, index, label, path, leads, state, observed, dim }) => h('g', {
               key: id, 'data-state': observed ? 'seen' : state,
               className: dim ? 'tm-fade' : index === active ? 'tm-highlight' : '',
-            }, h('path', { d: path, className: 'tm-halo' }), h('path', { d: path, className: 'tm-thread' }),
+            }, leads && h('path', { d: leads, className: 'tm-lead' }), h('path', { d: path, className: 'tm-halo' }), h('path', { d: path, className: 'tm-thread' }),
             !busy && !dim && h('path', {
               'data-tm-wire': index, 'data-observed': !!observed, d: path, className: 'tm-hit', ...events(index),
             }, h('title', null, caption(index, label) + (observed ? ' · 实测' : ''))))))
         }
-        function connectors(bank, side) {
-          if (!bank[side].length) return null
-          const width = plugWidth(bank[side])
-          return h('div', { className: 'tm-bank tm-' + side, 'data-dense': width < 50 }, bank[side].map(bundle =>
-            h('span', { key: bundle.lines[0].index + (bundle.lines[0].observed ? '-observed' : ''), className: 'tm-set', style: { flexGrow: bundle.lines.length } },
-              bundle.lines.map(({ index, left, right, observed }) => {
-                const item = left.bank === bank ? left : right
-                const { key, link, port, device } = item
-                const state = portStatusText(device, port)
-                const label = (observed ? '实测对端 · ' : '') + caption(index, left.label + ' ↔ ' + right.label) + ' · 本端 ' + (link === 'unknown' ? state : lights[link])
-                return h('button', {
-                  key, type: 'button', className: 'tm-plug', 'data-tm-port': key, 'data-state': observed ? 'seen' : tone(index), 'data-muted': dim(index),
-                  'aria-label': label, title: label, disabled: busy, 'aria-pressed': index === active,
-                  ...events(index), onFocus: () => setHover(index), onBlur: () => setHover(-1),
-                }, h('i', { className: 'tm-jack', 'data-link': link }),
-                h('b', null, socketName(item)), h('small', null, number(index), h('span', null, observed ? '实测' : state)))
-              }))))
+        // Keep the inventory in chassis order, independently of wire order.
+        // An observed mismatch may share a jack with its registered connection.
+        const attached = new Map()
+        for (const bundle of [...model.bundles, ...model.overlays]) for (const line of bundle.lines) {
+          for (const end of [line.left, line.right]) if (!attached.has(end.key)) attached.set(end.key, line)
         }
-        function unit({ device, banks }) {
+        function unit({ device, banks, layout }) {
           const array = device.kind === 'array'
           const pending = pendingPortLabels(device)
-          function loosePorts(bank) {
-            if (!bank.loose.length) return null
-            return h('div', { className: 'tm-loose', hidden: !!links.length && !expanded }, bank.loose.map(({ key, port, link, label, missingPeer, slot }) => {
-              const status = portStatusText(device, port)
-              const detail = missingPeer ? '对端缺失' : '未登记'
-              const title = [label, status, detail].join(' · ')
-              return h('button', {
-                key, type: 'button', 'data-tm-port': key, 'aria-label': title, title, disabled: busy,
-                onClick: () => onDevice(device, bank.controller, port.id),
-              }, h('i', { className: 'tm-jack', 'data-link': link }),
-              h('span', null, socketName({ device, port, slot })), h('small', null, status + ' · ' + detail))
-            }))
+          const free = new Map()
+          for (const bank of banks) for (const item of bank.loose) free.set(item.key, { ...item, controller: bank.controller })
+          const ends = banks.flatMap(bank => [...bank.top, ...bank.bottom].flatMap(g => g.lines))
+          const chosen = ends.some(l => l.index === active)
+          const faded = (visible || filter) && !ends.some(l => !dim(l.index))
+          function contact(port, shortLabel) {
+            const key = socketKey({ deviceId: device.id, portId: port.id })
+            const wire = attached.get(key)
+            const item = wire ? (wire.left.key === key ? wire.left : wire.right) : free.get(key)
+            const name = socketName({ device, port, slot: item?.slot })
+            const link = displayPortLink(device, port)
+            const status = portStatusText(device, port)
+            const selected = !!source && socketKey(source.end) === key
+            const canWire = onConnect && (!wire || (source && wire.observed)) && !port.displayOnly && !item?.missingPeer
+            const target = source && canWire && source.device.id !== device.id
+            const detail = item?.missingPeer ? '对端缺失' : '未登记'
+            const action = selected ? '取消接线' : target ? '接到此端口' : canWire ? '从此端口接线' : '查看端口'
+            const i = wire?.index
+            const label = wire && !canWire ? (wire.observed ? '实测对端 · ' : '') + caption(i, wire.left.label + ' ↔ ' + wire.right.label)
+              + ' · 本端 ' + (link === 'unknown' ? status : lights[link])
+              : [item?.label || name, status, detail, action].join(' · ')
+            const state = wire ? wire.observed ? 'seen' : tone(i) : undefined
+            return h('button', {
+              key, type: 'button', className: wire ? 'tm-plug' : 'tm-open', 'data-tm-port': key, 'data-signal': link,
+              'data-state': state, 'data-muted': wire && dim(i), 'data-ready': selected ? 'start' : target ? 'end' : undefined,
+              'aria-label': label, title: label, disabled: busy || !!source && !selected && !target,
+              'aria-pressed': wire ? i === active : selected, 'data-unread': port.displayOnly,
+              ...(wire && !canWire ? { ...events(i), onFocus: () => setHover(i), onBlur: () => setHover(-1) } : {
+                onClick: () => canWire ? onConnect(key) : onDevice(device, item?.controller, port.id),
+              }),
+            }, h('i', { className: 'tm-jack', 'data-link': link }),
+            shortLabel && shortLabel !== name && (device.kind === 'host'
+              ? h('span', { className: 'tm-position' }, shortLabel) : h('span', { className: 'tm-sr' }, name)),
+            h('b', null, device.kind === 'host' ? name : shortLabel || name),
+            h('small', null, wire && number(i),
+              h('span', { className: wire && link !== 'down' ? 'tm-sr' : undefined }, wire?.observed ? '实测' : status),
+              !wire && h('span', { className: 'tm-sr' }, ' · ' + detail)))
           }
           const failed = device.hostDiscovery?.failedAt || device.discovery?.failedAt || device.switchDiscovery?.failedAt
-          const deviceButton = (controller, content, className = 'tm-face') => h('button', {
-            type: 'button', className, disabled: busy, onClick: () => onDevice(device, controller),
-            'aria-label': '查看' + device.name + (controller ? ' 的 ' + controller + ' 控' : '') + (array ? '槽位' : '端口'),
-            title: device.name + (device.model && device.model !== 'auto' ? ' · ' + device.model : ''),
-          }, content)
-          return h('div', { className: 'tm-unit' + (array && banks.some(b => b.bottom.length) ? ' tm-reverse' : ''), key: device.id, 'data-tm-device': device.id,
-            style: { flexGrow: banks.length, minWidth: banks.reduce((n, bank) => n + bank.min, 2) } },
-            h('div', { className: 'tm-panels' }, banks.map(bank => {
-              const ends = [...bank.top, ...bank.bottom].flatMap(g => g.lines)
-              const chosen = ends.some(l => l.index === active)
-              const faded = (visible || filter) && !ends.some(l => !dim(l.index))
-              const title = array ? bank.controller ? '控制器' : banks.length > 1 ? '未分控' : '阵列接口' : device.name
-              const sub = array && bank.slots ? bank.cards + ' 张接口卡 · ' + bank.slots + ' 个槽位' :
-                [device.model && device.model !== 'auto' ? device.model : kindLabel[device.kind], bank.ports + ' 口'].join(' · ')
-              return h('div', {
-                key: bank.controller, 'data-tm-controller': bank.controller || undefined, style: { minWidth: bank.min },
-                className: 'tm-node' + (chosen ? ' tm-picked' : faded ? ' tm-muted' : ''), 'data-state': chosen ? tone(active) : undefined,
-              }, connectors(bank, 'top'),
-              deviceButton(bank.controller, h(React.Fragment, null,
-                array ? bank.controller && h('b', { className: 'tm-letter' }, bank.controller) : manualDeviceImage(h, device),
-                h('span', { className: 'tm-name' }, h('strong', null, title),
-                  h('small', null, failed ? '采集失败 · 状态未知' : sub)),
-                device.kind === 'switch' && h('em', null, '查看 ' + bank.ports + ' 口 ›'))),
-              loosePorts(bank), connectors(bank, 'bottom'))
-            })),
+          const awaiting = failed ? 0 : pendingArrayPorts(device).filter(p => observedState(p.linkStatus) === 'down').length
+          const down = awaiting + device.ports.filter(p => displayPortLink(device, p) === 'down').length
+          const modelName = device.model && device.model !== 'auto' ? device.model : device.hostDiscovery?.system?.product
+          return h('div', { key: device.id, 'data-tm-device': device.id, 'data-dense': ends.length > 3,
+            className: 'tm-unit' + (chosen ? ' tm-picked' : faded ? ' tm-muted' : ''),
+            'data-state': chosen ? tone(active) : undefined, style: { minWidth: rackWidth(device, layout) } },
+            h('button', { type: 'button', className: 'tm-face', disabled: busy, onClick: () => onDevice(device),
+              'aria-label': '查看' + device.name + (array ? '槽位' : '端口'), title: [device.name, modelName].filter(Boolean).join(' · ') },
+            h('span', { className: 'tm-type' }, kindLabel[device.kind]), h('strong', null, device.name),
+            modelName && h('span', { className: 'tm-model' }, modelName),
+            genericRack(device) && h('span', null, '通用示意'),
+            h('span', { className: 'tm-count' }, failed ? '采集失败 · 状态未知' : device.ports.length + ' 口' + (pending.length ? ' · 待定位 ' + pending.length : '')),
+            !!down && h('span', { className: 'tm-down' }, 'LINK_DOWN ' + down), h('span', null, '查看端口 ›')),
+            rackFace(h, device, layout, contact, controller => onDevice(device, controller)),
             !!pending.length && h('div', { className: 'tm-pending' }, '待定位 · ' + pending.join('、'),
               onEditDevice ? h('button', { type: 'button', disabled: busy, onClick: () => onEditDevice(device) }, '确认槽位')
-                : ' · 请在设备管理中确认槽位'),
-            array && deviceButton(undefined, h(React.Fragment, null, manualDeviceImage(h, device),
-              h('strong', null, device.name), h('small', null, device.model),
-              h('span', null, deskIcon(h, 'server', 14), '查看槽位')), 'tm-array'))
+                : ' · 请在设备管理中确认槽位'))
         }
         const key = (tone, text) => h('span', { 'data-state': tone }, h('i', null), text)
         const resize = (name, label, delta) => h('button', {
           type: 'button', 'aria-label': label, title: label, onClick: () => setZoom(delta ?
-            Math.min(2, Math.max(.25, Math.round((scale + delta) * 100) / 100)) : null),
+            Math.min(2, Math.max(.25, Math.round((scale + delta) * 100) / 100)) : 'fit'),
         }, deskIcon(h, name, 15), !delta && label)
         const reserve = model.direct ? Math.max(42, Math.ceil(model.direct / 2) * 15 + 12) : 0
         return h('div', { className: 'tm-map', 'data-testid': 'topology-map' },
@@ -19929,9 +20139,7 @@ window.__ModuleLoader__.load({
                 key('seen', '实测对端'), key('wait', '待核对'), key('manual', '手动登记')),
             !!model.missing.length && h('span', { role: 'alert' }, model.missing.length + ' 条接线缺少端口，请查看线表'),
             h('div', { className: 'tm-zoom' },
-              !!links.length && model.rows.some(row => row.some(unit => unit.banks.some(b => b.loose.length))) &&
-                h('button', { type: 'button', 'aria-pressed': expanded, onClick: () => setExpanded(!expanded) },
-                  expanded ? '收起未登记口' : '未登记口'),
+              onConnect && h('span', { className: 'tm-help' }, source ? '点选另一台设备的空闲口' : '点选两个空闲口接线'),
               resize('minus', '缩小', -.1),
               h('button', { type: 'button', onClick: () => setZoom(1), title: '还原至 100%' }, Math.round(scale * 100) + '%'),
               resize('add', '放大', .1), resize('fit', '适应画布', 0))))
@@ -19950,71 +20158,82 @@ window.__ModuleLoader__.load({
       .tm-map [data-state=ok] { --tm-wire:#128153 }
       .tm-map .tm-scroll { overflow:auto; flex:1; min-height:0; container:tm-viewport / size; background-color:#f8fafd; scrollbar-width:thin; background-image:radial-gradient(#93aebe40 .8px,transparent .8px); background-size:14px 14px }
       .tm-map .tm-scene { box-sizing:border-box; width:100cqw; min-height:100cqh; min-width:min-content; margin:auto;
-        padding:clamp(12px,3cqh,25px) clamp(12px,1.9cqw,25px); position:relative; isolation:isolate; display:flex; flex-direction:column; justify-content:space-evenly }
+        padding:clamp(12px,3cqh,25px) 14px; position:relative; isolation:isolate; display:flex; flex-direction:column; justify-content:space-evenly }
       .tm-map .tm-row { display:flex; justify-content:center; gap:clamp(10px,1.8cqw,26px); position:relative; pointer-events:none; flex:none }
-      .tm-map .tm-row + .tm-row { margin-top:clamp(52px,calc(26cqh - 72px),116px) }
+      .tm-map .tm-row + .tm-row { margin-top:clamp(52px,8cqh,92px) }
       .tm-map .tm-row.tm-switch { gap:clamp(18px,4cqw,74px); padding-inline:var(--tm-clear) }
-      .tm-map .tm-unit { box-sizing:border-box; flex:1 1 0; display:flex; flex-direction:column; border-radius:12px; background:var(--tm-card);
-        border:1px solid var(--tm-edge); box-shadow:0 2px 4px #1939450a,0 8px 18px #19394505; pointer-events:auto }
-      .tm-map .tm-host .tm-unit { max-width:480px }
-      .tm-map .tm-switch .tm-unit { max-width:39% }
-      .tm-map .tm-panels { display:flex; flex:1 }
-      .tm-map .tm-node { position:relative; flex:1 1 0; display:flex; flex-direction:column; border-radius:10px; transition:box-shadow .2s,opacity .2s }
-      .tm-map .tm-node+.tm-node:after { content:''; position:absolute; left:0; top:10px; bottom:10px; border-left:1px solid var(--tm-edge) }
-      .tm-map .tm-node.tm-picked { z-index:1 }
-      .tm-map .tm-node.tm-muted:not(:hover,:focus-within) { opacity:.52 }
+      .tm-map .tm-unit { box-sizing:border-box; flex:1 1 0; max-width:1080px; display:flex; flex-direction:column;
+        background:var(--tm-card); border:1px solid #bdccdb; border-radius:9px; padding:0 6px 6px; pointer-events:auto;
+        box-shadow:0 2px 5px #2e445414; transition:box-shadow .18s }
+      .tm-map .tm-picked { border-color:var(--tm-wire); box-shadow:0 0 0 2px color-mix(in srgb,var(--tm-wire) 16%,transparent) }
+      .tm-map .tm-muted { opacity:.67 }
       .tm-map .tm-scene button { cursor:pointer; appearance:none; display:flex; align-items:center; justify-content:center; text-align:left;
-        margin:0; border:0; background:transparent; color:var(--tm-ink); min-height:0; min-width:0; box-shadow:none; padding:0; border-radius:7px }
-      .tm-map .tm-scene button:disabled { opacity:1; cursor:default }
-      .tm-map .tm-scene button:hover:enabled { color:var(--tm-accent); background:var(--tm-active) }
-      .tm-map .tm-scene button.tm-face { flex:1; width:100%; padding:8px 6px; gap:9px; min-height:57px; flex-wrap:nowrap }
-      .tm-map .tm-scene button.tm-face em { font:500 12px/1.35 var(--pangea-font, sans-serif); color:var(--tm-accent); white-space:nowrap }
-      .tm-map .tm-array .tm-node button.tm-face { min-height:36px; padding:5px; border-top:1px solid var(--tm-edge); border-radius:0 }
-      .tm-map .tm-array .tm-node .tm-name { display:flex; align-items:center; gap:8px }
-      .tm-map .tm-scene .mt-device-image { flex:none; width:clamp(43px,7cqw,82px); height:32px; object-fit:contain }
-      .tm-map .tm-scene .tm-letter { display:grid; place-items:center; width:26px; height:26px; border:1px solid var(--tm-edge);
-        border-radius:6px; font-size:14px; background:var(--tm-canvas) }
-      .tm-map .tm-scene .tm-name { min-width:0; max-width:100% }
-      .tm-map .tm-scene :is(strong,small) { display:block; line-height:1.45; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
-      .tm-map .tm-scene strong { font-weight:600; font-size:14px }
-      .tm-map .tm-scene small { color:var(--tm-sub); font-size:11.5px; margin-top:2px }
-      .tm-map .tm-scene button.tm-array { width:100%; padding:11px 15px; display:flex; gap:12px; border-top:1px solid var(--tm-edge); border-radius:0 0 11px 11px }
-      .tm-map .tm-reverse button.tm-array { order:-1; border-top:0; border-bottom:1px solid var(--tm-edge) }
-      .tm-map button.tm-array span { display:flex; gap:5px; align-items:center; flex-shrink:0; margin-left:auto; font-size:12px; color:var(--tm-accent) }
-      .tm-map button.tm-array .mt-device-image { height:35px; width:100px }
-      .tm-map .tm-bank { display:flex; align-items:stretch; justify-content:space-evenly }
-      .tm-map .tm-bank.tm-bottom { border-top:1px solid var(--tm-edge) }
-      .tm-map .tm-bank.tm-top { border-bottom:1px solid var(--tm-edge) }
-      .tm-map .tm-loose[hidden] { display:none }
-      .tm-map .tm-loose { display:grid; grid-template-columns:repeat(auto-fit,minmax(122px,1fr)); padding:4px 7px 7px;
-        gap:4px; grid-auto-rows:minmax(50px,auto); max-height:176px; overflow:auto; scrollbar-width:thin; border-top:1px solid var(--tm-edge) }
-      .tm-map .tm-loose button { display:grid; grid-template-columns:auto minmax(0,1fr); padding:4px 6px; gap:0 5px;
-        justify-items:start; background:var(--tm-canvas); font-size:12px; overflow-wrap:anywhere }
-      .tm-map .tm-loose small { grid-column:1/-1; font-size:11px }
+        background:transparent; color:var(--tm-ink); border:none; padding:0; margin:0; min-width:0; min-height:0; font:inherit; border-radius:4px }
+      .tm-map .tm-scene button:focus-visible { outline:2px solid var(--tm-accent); outline-offset:1px }
+      .tm-map .tm-scene button:disabled { cursor:default; opacity:.63 }
+      .tm-map .tm-scene button.tm-face { width:100%; padding:5px 3px; justify-content:flex-start; gap:9px; font-size:12px; line-height:18px; flex-wrap:wrap; row-gap:2px; color:var(--tm-sub) }
+      .tm-map .tm-face:hover:enabled { background:var(--tm-active) }
+      .tm-map .tm-face>* { position:relative; z-index:3; background:var(--tm-card) }
+      .tm-map .tm-face strong { font-size:14px; color:var(--tm-ink); overflow-wrap:anywhere }
+      .tm-map .tm-model { color:var(--tm-sub); overflow-wrap:anywhere }
+      .tm-map .tm-face span:last-child,.tm-map .tm-help { color:var(--tm-accent) }
+      .tm-map .tm-type { color:#315477; font-weight:600; background:#edf3f9; border-radius:4px; padding:1px 6px }
+      .tm-map .tm-count { margin-left:auto }
+      .tm-map .tm-down { color:#ae2132; font:bold 11px/17px ui-monospace,monospace; background:#fff0ee; padding:0 5px; border-radius:3px }
       .tm-map .tm-pending { padding:5px 10px; color:#905318; background:#fff7e7; font-size:12px; overflow-wrap:anywhere }
       .tm-map .tm-pending button { display:inline-flex; margin-left:6px; color:var(--tm-accent); font-size:12px; text-decoration:underline }
-      .tm-map .tm-reverse .tm-pending { order:-1 }
-      .tm-map .tm-set { display:flex; flex-basis:0; min-width:0 }
-      .tm-map .tm-scene button.tm-plug { box-sizing:border-box; flex:1; min-width:0; padding:5px 3px; position:relative; gap:1px;
-        flex-direction:column; text-align:center; color:#344962; border-radius:0; min-height:46px }
-      .tm-map .tm-plug b { font:600 12px/1.3 ui-monospace,monospace; max-width:100%; overflow-wrap:anywhere }
-      .tm-map .tm-scene .tm-plug small { margin:0; font-size:10.5px; color:var(--tm-wire); max-width:100% }
-      .tm-map .tm-scene button.tm-plug:is([aria-pressed=true],[data-state=down],[data-state=diff],[data-state=seen],[data-state=conflict]) {
-        color:var(--tm-wire); background:color-mix(in srgb,var(--tm-wire) 8%,white) }
-      .tm-map .tm-scene button.tm-plug[data-muted=true] { opacity:.48 }
-      .tm-map .tm-set+.tm-set,.tm-map .tm-plug+.tm-plug { border-left:1px solid #e4ebf5 }
-      .tm-map .tm-scene .tm-plug .tm-jack { position:absolute; left:50%; transform:translateX(-50%); z-index:1 }
-      .tm-map .tm-top .tm-jack { top:-5px }
-      .tm-map .tm-bottom .tm-jack { bottom:-5px }
-      .tm-map .tm-scene .tm-bank .tm-plug b { white-space:normal; word-break:normal; overflow-wrap:anywhere }
-      .tm-map .tm-scene .tm-plug small span:before { content:' · ' }
-      .tm-map .tm-scene .tm-bank[data-dense=true] button.tm-plug { padding:6px 2px; justify-content:center; container:tm-plug / inline-size }
-      .tm-map .tm-scene .tm-bank[data-dense=true] .tm-plug b { font-size:11px; text-wrap:balance; line-height:1.2 }
-      .tm-map .tm-scene .tm-bank[data-dense=true] .tm-plug small { font-size:10px; line-height:1.25 }
-      @container tm-plug (max-width:60px) {
-        .tm-map .tm-scene .tm-bank .tm-plug small span { display:block }
-        .tm-map .tm-scene .tm-plug small span:before { content:none }
-      }
+      .tm-map .tm-sr { position:absolute; overflow:hidden; clip-path:inset(50%); width:1px; height:1px; white-space:nowrap }
+      .tm-map .tm-scene button[data-tm-port] { position:relative; display:flex; flex-direction:column; justify-content:center; gap:1px; flex:1 1 29px;
+        color:#253d4d; padding:3px 0 2px; text-align:center; background:#f8fafc; border-radius:3px; box-shadow:0 0 0 1px #a6b4c0; white-space:normal; overflow-wrap:anywhere;
+        font:600 11px/1.08 "Segoe UI","Microsoft YaHei UI",sans-serif; font-variant-numeric:tabular-nums }
+      .tm-map .tm-scene button[data-tm-port] b { color:inherit; font:inherit; max-width:100% }
+      .tm-map .tm-scene button[data-tm-port] small { font:600 10px/1.16 "Segoe UI","Microsoft YaHei UI",sans-serif; color:#486174; max-width:100% }
+      .tm-map .tm-scene button.tm-plug { background:color-mix(in srgb,var(--tm-wire) 9%,white); box-shadow:0 0 0 1px var(--tm-wire) }
+      .tm-map .tm-scene button.tm-plug small { color:var(--tm-wire) }
+      .tm-map .tm-scene button:is([data-muted=true],[data-unread=true]) { opacity:.7 }
+      .tm-map .tm-scene button[data-signal=down] { background:#fff0ee; color:#a62632; box-shadow:0 0 0 1px #de8a8e }
+      .tm-map .tm-scene button[data-signal=down] small { color:#ae1f2e; font-size:9px; letter-spacing:-.2px }
+      .tm-map .tm-scene button.tm-plug[data-signal=down] small span { display:block }
+      .tm-map .tm-scene button[data-tm-port][aria-pressed=true] { box-shadow:0 0 0 2px var(--tm-wire) }
+      .tm-map .tm-scene button[data-ready=end] { box-shadow:0 0 0 1.5px #0586ec }
+      .tm-map .tm-scene button[data-tm-port]:hover:enabled,.tm-map .tm-scene button[data-ready=start] { color:#064fbb; box-shadow:0 0 0 2px var(--tm-accent); background:#deeeff; opacity:1; z-index:1 }
+      .tm-map .tm-scene button[data-ready=start]::before { content:""; position:absolute; top:-4px; right:-4px; width:9px; height:9px; border-radius:50%; background:var(--tm-accent); border:2px solid white }
+      .tm-map .tm-contacts,.tm-map .hp-panel .mt-face.hp-face { display:flex; flex-wrap:wrap; min-width:0; margin:0; gap:4px; padding:2px 1px; justify-content:center }
+      .tm-map .hp-panel .mt-face.hp-face button { flex-basis:var(--hp-port-width,38px) }
+      .tm-map .hp-panel .mt-face.hp-face button b { font-size:10px; letter-spacing:-.25px }
+      .tm-map .hp-panel .mt-face.hp-face .tm-position { font-size:11px }
+      .tm-map .hp-panel .hp-frame { min-width:0; padding:6px; gap:4px 9px }
+      .tm-map .hp-panel .hp-bay { padding:2px 4px }
+      .tm-map .hp-panel .hp-bay[data-known=false] { min-height:19px }
+      .tm-map .hp-panel .hp-guide { font-size:11px; padding:0; line-height:15px; margin:2px 0 0; color:var(--tm-sub) }
+      .tm-map .hp-panel .hp-label,.tm-map .tm-module { font-size:11px; line-height:13px }
+      .tm-map .hp-panel .hp-label i { height:9px }
+      .tm-map .hp-panel .hp-groups { min-width:0 }
+      .tm-map .swp-panel { --swp-width:28px; --swp-gap:4px; padding-block:4px 6px }
+      .tm-map .swp-ports button[data-tm-port] { padding:2px 0; gap:1px; line-height:1 }
+      .tm-map .tm-enclosure .dp-scroll { min-width:0; overflow:visible; padding:0; container-type:normal }
+      .tm-map .tm-enclosure .dp-rack { min-width:0; padding:6px }
+      .tm-map .tm-enclosure .dp-pan { display:none }
+      .tm-map .tm-enclosure .dp-label { width:24px; padding:3px 0; font-size:15px }
+      .tm-map .tm-enclosure .dp-label button.tm-face { padding:4px; color:#183f65; font-size:15px; font-weight:700 }
+      .tm-map .tm-enclosure .dp-fixed { width:15%; padding:2px 3px; font-size:10px; min-width:70px; gap:3px }
+      .tm-map .tm-enclosure .dp-matrix .dp-fixed { width:38px; min-width:38px }
+      .tm-map .tm-enclosure .dp-power { width:8%; gap:4px; padding:3px }
+      .tm-map .tm-enclosure .dp-fan { max-width:37px }
+      .tm-map .tm-extra,.tm-map .tm-fixed { width:100%; font-size:10px; text-align:center; color:#344859 }
+      .tm-map .tm-custom { display:flex; gap:8px }
+      .tm-map .tm-custom>section { flex:1; min-width:0 }
+      .tm-map .tm-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(144px,100%),1fr)); gap:6px }
+      .tm-map .tm-card { min-width:0; display:flex; flex-direction:column; justify-content:center; gap:1px; padding:2px 4px; color:#25343e;
+        background:linear-gradient(#fafafa,#e2e5e6); border:1px solid #707578; border-radius:3px; box-shadow:inset 0 1px white,inset 0 -2px #c5c7c9 }
+      .tm-map .tm-module { display:flex; align-items:center; gap:6px; justify-content:space-between }
+      .tm-map .tm-module span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+      .tm-map .tm-card[data-populated=false] { background:linear-gradient(#e2e5e6,#cbd0d4); color:#46515a }
+      .tm-map .tm-card[data-populated=false] .tm-module:after { content:""; flex:1; height:10px; background:radial-gradient(#64707a 1px,transparent 1.3px) center / 5px 5px }
+      .tm-map .tm-lead { stroke:var(--tm-wire); stroke-width:1.8; opacity:.82 }
+      .tm-map .tm-highlight .tm-lead { stroke-width:2.8; opacity:1 }
+      .tm-map .tm-help { margin-right:7px }
+
       .tm-map .tm-jack { position:relative; display:inline-block; width:14px; height:10px; box-sizing:border-box; border:1px solid #75818a; border-radius:2px;
         background:linear-gradient(#14252f 65%,#334550 65%); box-shadow:inset 0 0 0 1px #09121c }
       .tm-map .tm-jack:before { content:''; position:absolute; left:2px; right:2px; bottom:1px; height:2px;
@@ -20024,9 +20243,10 @@ window.__ModuleLoader__.load({
       .tm-map .tm-jack[data-link=unknown]:after { background:none; border:1px solid #ccd4da }
       .tm-map .tm-jack[data-link=up]:after { background:#58e5aa; box-shadow:0 0 3px #62e7a8 }
       .tm-map .tm-plug[aria-pressed=true] .tm-jack { outline:2px solid var(--tm-wire); outline-offset:1px }
-      .tm-map .tm-cables { display:block; position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+      .tm-map .tm-cables { z-index:2; display:block; position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
       .tm-map .tm-cables path { fill:none; stroke-linecap:round; stroke-linejoin:round }
       .tm-map .tm-cables g { transition:opacity .2s }
+      .tm-map .tm-cables:has(.tm-highlight) g:not(.tm-highlight,.tm-fade) { opacity:.64 }
       .tm-map .tm-fade { opacity:.15 }
       .tm-map .tm-halo { stroke:var(--tm-canvas); stroke-width:4.5 }
       .tm-map .tm-thread { stroke:var(--tm-wire); stroke-width:1.9 }
@@ -20036,7 +20256,7 @@ window.__ModuleLoader__.load({
       .tm-map [data-state=manual] .tm-thread { stroke-dasharray:2 4 }
       .tm-map :is(.tm-hit,.tm-zone) { stroke:transparent; stroke-width:3; cursor:pointer; pointer-events:stroke }
       .tm-map .tm-zone { stroke-width:11 }
-      .tm-map .tm-scene button.tm-number { position:absolute; transform:translate(-50%,-50%); white-space:nowrap; z-index:2; border-radius:6px; padding:2px 6px; background:var(--tm-card);
+      .tm-map .tm-scene button.tm-number { position:absolute; transform:translate(-50%,-50%); white-space:nowrap; z-index:3; border-radius:6px; padding:2px 6px; background:var(--tm-card);
         line-height:15px; color:var(--tm-wire); border:1px solid var(--tm-wire); font-size:11px; font-weight:650 }
       .tm-map .tm-scene button.tm-number:hover:enabled { color:var(--tm-wire); background:var(--tm-card); box-shadow:0 0 0 3px color-mix(in srgb,var(--tm-wire) 15%,transparent) }
       .tm-map .tm-scene button.tm-number[aria-pressed=true] { color:white; background:var(--tm-wire) }
@@ -20049,24 +20269,29 @@ window.__ModuleLoader__.load({
       .tm-map .tm-zoom { gap:3px; margin-left:auto }
       .tm-map .tm-zoom button { display:flex; align-items:center; justify-content:center; gap:5px; color:#365577; border:none; padding:3px 6px; font-size:12px; min-height:26px }
       .tm-map .tm-zoom [aria-pressed=true] { background:var(--tm-active); color:var(--tm-accent) }
-      @container tm-viewport (max-height:535px) {
-        .tm-map .tm-scene { padding-block:10px }
-        .tm-map .tm-scene button.tm-face { padding-block:4px; min-height:43px }
-        .tm-map .tm-scene button.tm-array { padding-block:5px }
-        .tm-map .tm-scene button.tm-plug { min-height:40px; padding-block:4px }
+      @container tm-viewport (max-height:620px) {
+        .tm-map .tm-scene { padding-block:9px }
+        .tm-map .tm-row + .tm-row { margin-top:47px }
+        .tm-map .tm-scene button.tm-face { padding-block:3px }
+        .tm-map .hp-panel .hp-frame { padding:5px; row-gap:3px }
+        .tm-map .hp-panel .hp-bay[data-known=false] { padding-block:0; min-height:17px }
+        .tm-map .tm-scene button[data-tm-port] { padding-block:2px; gap:0 }
+        .tm-map .swp-panel { gap:4px; padding-block:3px 5px }
+        .tm-map .tm-enclosure .dp-rack { gap:3px; padding-block:5px }
+        .tm-map .tm-enclosure .dp-tier+.dp-tier { padding-top:3px }
+        .tm-map .tm-card[data-populated=false] { padding-block:1px }
       }
       @container topo-map (max-width:780px) {
         .tm-map .tm-row { gap:10px }
         .tm-map .tm-row.tm-switch { gap:20px }
         .tm-map .tm-scene button.tm-face { gap:5px }
-        .tm-map .tm-scene button.tm-array small,.tm-map .tm-scene button.tm-face em { display:none }
         .tm-map .tm-scene strong { font-size:12px }
         .tm-map .tm-legend { gap:6px; padding:5px 8px }
         .tm-map .tm-key { gap:7px }
         .tm-map .tm-key i { width:12px }
       }
       @media (prefers-reduced-motion:reduce) {
-        .tm-map .tm-cables g,.tm-map .tm-node { transition:none }
+        .tm-map .tm-cables g,.tm-map .tm-unit { transition:none }
       }
     `
 
@@ -20159,7 +20384,7 @@ window.__ModuleLoader__.load({
           const name = x ? portName(x) : port.name
           const tags = wires.map(tag).join(' / ')
           const hint = [device.name, name, status, tags, !occupied && '未登记'].filter(Boolean).join(' · ')
-          const matches = !query || [hint, port.observed?.slotPort, observed?.portId, observed?.nic, observed?.vrf,
+          const matches = !query || [hint, state === 'down' && 'LINK_DOWN', observed?.linkStatus, port.observed?.slotPort, observed?.portId, observed?.nic, observed?.vrf,
             observed?.mac, group.bay, group.name, ...wires.map(r => r.peer.label)].join(' ').toLowerCase().includes(query)
           rows.set(port.id, { group, port, end, name, wires, tags, hint, occupied, available, matches, observed, current,
             status, link: x?.link || 'unknown', collectedAt: x?.collectedAt, failedAt: x?.failedAt })
@@ -20260,6 +20485,7 @@ window.__ModuleLoader__.load({
           array && bank.name && pair('控制器', bank.name + ' 控'),
           array && pair('卡件', [group.name || group.label, cardObservation(device, group).label].filter(Boolean).join(' · ')),
           array && pair('Slot-Port', observed?.slotPort),
+          observed?.linkStatus && pair('链路状态', observed.linkStatus, row.link === 'down' ? 'down' : undefined),
           array && pair('Port ID', observed?.portId),
           array && pair('内核网卡', observed?.nic),
           array && pair('VRF', observed?.vrf),
@@ -20307,7 +20533,7 @@ window.__ModuleLoader__.load({
                 { className: 'ts-ghost ts-danger', 'aria-label': '删除设备 ' + device.name }))),
           h('div', { className: 'tp-body' },
             h('div', { className: 'tp-bar' }, h('b', null, summary),
-              rows.size > 12 && h('input', { type: 'search', disabled: busy, value: inspector.search || '', 'aria-label': '搜索当前面板端口',
+              rows.size > 0 && h('input', { type: 'search', disabled: busy, value: inspector.search || '', 'aria-label': '搜索当前面板端口',
                 placeholder: '搜索端口、网卡、线号或状态', onChange: e => {
                   setInspector({ ...inspector, search: e.target.value })
                 } })),
@@ -20488,10 +20714,10 @@ window.__ModuleLoader__.load({
     .mt-work .ts-device-select select { border:1px solid var(--edge); border-radius:8px; background:white; padding:6px 10px; font:inherit; max-width:min(300px,55cqw); color:#203956; min-height:34px }
     .mt-work .ts-layout { flex:1; display:flex; min-height:0; min-width:0; margin:0 18px 17px; gap:14px }
     .mt-work .ts-layout>:is(.ts-dock,.tm-map),.mt-work :is(.ts-list,.ts-change) { background:white; border-radius:13px; border:1px solid var(--edge); box-shadow:0 2px 6px #12264607; min-height:0; min-width:0; overflow:hidden }
-    .mt-work .ts-layout .ts-dock { flex:0 0 clamp(274px,24cqw,360px); display:flex; flex-direction:column; overflow-wrap:anywhere; container:detail / size }
+    .mt-work .ts-layout .ts-dock { flex:0 0 clamp(274px,24cqw,360px); display:flex; flex-direction:column; overflow-wrap:anywhere; overflow:auto; container:detail / size }
     .ts-layout .ts-body { flex:1; min-height:0; overflow:auto; scrollbar-width:thin; padding:15px 17px }
     .ts-layout .ts-body p { line-height:1.65; color:#354e68; margin:8px 0 13px }
-    .ts-layout .ts-detail-head,.ts-layout .ts-line,.ts-layout .ts-end>span,.ts-layout .ts-light,.ts-layout .ts-foot>div { display:flex; align-items:center; justify-content:space-between; gap:7px }
+    .ts-layout .ts-detail-head,.ts-layout .ts-line,.ts-layout .ts-end>span,.ts-layout .ts-light,.ts-layout .ts-wire-tools { display:flex; align-items:center; justify-content:space-between; gap:7px }
     .ts-layout .ts-detail-head { padding:11px 15px; border-bottom:1px solid var(--edge); min-height:55px }
     .ts-layout .ts-detail-head strong { margin-right:auto; font-size:16px; font-weight:600 }
     .ts-layout .ts-detail-head button { min-height:26px; min-width:26px; padding:0; border:0; font-size:19px; color:#59708b }
@@ -20512,12 +20738,25 @@ window.__ModuleLoader__.load({
     .ts-layout .ts-evidence strong { font-size:14px; font-weight:600 }
     .ts-layout .ts-evidence p { margin:6px 0 }
     .ts-layout .ts-evidence .ts-warning { padding:7px 9px; background:#f5f8fc; font-size:12px; color:#466284; border-radius:7px }
-    .ts-layout .ts-foot { border-top:1px solid var(--edge); padding:10px 15px 14px }
-    .ts-layout .ts-foot>div { flex-wrap:wrap }
-    .ts-layout .ts-foot>div+div { margin-top:7px }
-    .ts-layout .ts-foot>div:first-child button { border:none; min-height:27px; padding:0; font-size:12px }
-    .ts-layout .ts-foot>div:first-child .ts-ghost { color:var(--teal) }
-    .ts-layout .ts-foot>div:last-child button { flex:1 1 auto; font-size:13px; padding:6px 9px }
+    .ts-layout .ts-dock { scrollbar-width:thin }
+    .ts-layout .ts-host-tools { margin-top:10px; background:#f6f8fc; border:1px solid #d9e2ef; border-radius:9px }
+    .ts-layout .ts-host-tools button.ts-end { margin:0; background:transparent; border:0 }
+    .ts-layout .ts-host-tools .hp-locator { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; padding:0 10px 10px }
+    .ts-layout .ts-host-tools .hp-locator :is(button,select) { min-width:0; width:100%; height:33px; min-height:33px; border:1px solid #cdd9e8; padding:4px 6px; font-size:12px; color:#294460; white-space:nowrap }
+    .ts-layout .ts-host-tools .hp-locator button:only-child { grid-column:1/-1 }
+    .ts-layout .ts-wire-tools { margin-top:8px; gap:12px }
+    .ts-layout .ts-wire-tools button,.ts-layout .ts-foot button { display:flex; gap:6px; justify-content:center; align-items:center; min-width:0; white-space:nowrap }
+    .ts-layout .ts-wire-tools button { font-size:12px; min-height:32px; padding:4px 7px; border:0 }
+    .ts-layout .ts-wire-tools button.ts-ghost { color:var(--teal) }
+    .ts-layout .ts-wire-tools+.ts-evidence { margin-top:7px }
+    .ts-layout .ts-foot { display:grid; flex:none; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; padding:14px 16px 16px; border-top:1px solid var(--edge); background:#fbfcff }
+    .ts-layout .ts-foot button { font-size:13px; min-height:37px; padding:6px }
+    .ts-layout .ts-foot .ts-verify,.ts-layout .ts-foot button:only-child,.ts-layout .ts-foot button:first-child:nth-last-child(2):has(+.ts-verify) { grid-column:1/-1 }
+    .ts-layout .ts-body p[data-tone=down] { color:var(--tone) }
+    @container detail (max-height:315px) {
+      .ts-layout .ts-body { min-height:90px }
+      .ts-layout .ts-detail-head { flex:none }
+    }
     .ts-layout button.ts-entry { width:100%; display:block; text-align:left; border:0; border-radius:0; border-bottom:1px solid var(--edge); padding:11px 0 }
     .ts-layout .ts-entry .ts-line b { font-size:14px }
     .ts-layout .ts-entry small { display:block; margin-top:3px }
@@ -20536,7 +20775,10 @@ window.__ModuleLoader__.load({
       .ts-layout .ts-body button.ts-end { padding:6px 10px; margin-top:6px }
       .ts-layout .ts-detail-head { min-height:43px; padding:7px 13px }
       .ts-layout .ts-evidence { padding-top:10px; margin-top:11px }
-      .ts-layout .ts-foot { padding:7px 12px 10px }
+      .ts-layout .ts-foot { padding:10px 12px 12px; gap:8px }
+      .ts-layout .ts-foot button { min-height:34px }
+      .ts-layout .ts-host-tools { margin-top:6px }
+      .ts-layout .ts-host-tools button.ts-end { margin-top:0 }
     }
     @container mt-editor (max-width:1190px) {
       .mt-work .ts-head,.mt-work .ts-tools { padding:8px 12px; gap:8px }
@@ -20561,7 +20803,7 @@ window.__ModuleLoader__.load({
     const { createTopologyMap, inspectionBanks } = __topologyMap
     const { renderTopologyPorts } = __topologyPorts
     const { wireLabels } = __topologyEvidence
-    const { sameSocket, socketKey, wireIndex } = __manualWiring
+    const { sameSocket, socketKey, wireIndex, connectionError } = __manualWiring
     const { deskIcon } = __verificationWorkspaceUi
     const states = ['diff', 'conflict', 'down', 'wait', 'manual', 'ok']
 
@@ -20571,7 +20813,7 @@ window.__ModuleLoader__.load({
       if (/^#?\d+$/.test(wanted)) return Number(item.number) === Number(wanted.replace('#', ''))
       const terms = [item.left, item.right, item.actual].flatMap(end =>
         [end?.label, end?.port?.observed?.slotPort, end?.port?.observed?.nic, end?.port?.hostObserved?.name])
-      return [...terms, '#' + item.number, link.label, link.note, item.evidence].filter(Boolean)
+      return [...terms, item.state === 'down' && 'LINK_DOWN', '#' + item.number, link.label, link.note, item.evidence].filter(Boolean)
         .join(' ').toLowerCase().includes(wanted)
     }
 
@@ -20582,7 +20824,8 @@ window.__ModuleLoader__.load({
       const state = item => h('span', { className: 'ts-state', 'data-tone': item.state }, item.label)
 
       return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire,
-        onDeleteWire, onEditDevice, onDeleteDevice, renderLocate, changes = [] }) {
+        onDeleteWire, onConnect, onEditDevice, onDeleteDevice, renderLocate, changes = [] }) {
+        const [start, setStart] = React.useState(null)
         const [view, setView] = React.useState(initialDevice ? 'ports' : 'map')
         const [focus, setFocus] = React.useState(() => statuses.findIndex(item => item.state === 'diff'))
         const [filter, setFilter] = React.useState('')
@@ -20593,6 +20836,13 @@ window.__ModuleLoader__.load({
         const list = React.useRef(null)
         const listPosition = React.useRef(0)
         const index = React.useMemo(() => wireIndex(links), [links])
+        const source = start && !index.has(start) ? endpoints.get(start) : null
+        React.useEffect(() => {
+          if (!source) return
+          const cancel = e => { if (e.key === 'Escape') setStart(null) }
+          window.addEventListener('keydown', cancel)
+          return () => window.removeEventListener('keydown', cancel)
+        }, [source])
         const matches = statuses.filter(s => matchesWire(s, links[s.index], query))
         const shown = filter ? matches.filter(s => s.state === filter) : matches
         const visible = new Set(shown.map(s => s.index))
@@ -20602,10 +20852,16 @@ window.__ModuleLoader__.load({
         const btn = (label, onClick, attrs = {}) => h('button', { type: 'button', onClick, disabled: busy, ...attrs }, label)
         const action = (name, glyph) => [h('span', { key: glyph }, icon(glyph)), name]
         const previousLinks = React.useRef(links)
+        const added = React.useRef(null)
         React.useLayoutEffect(() => {
           if (previousLinks.current === links) return
           previousLinks.current = links
-          setFocus(-1)
+          const pair = added.current
+          added.current = null
+          const newIndex = pair ? links.findIndex(link => sameSocket(link.a, pair.a) && sameSocket(link.b, pair.b)) : -1
+          setStart(null)
+          setFocus(newIndex)
+          if (newIndex >= 0) { setFilter(''); setQuery('') }
           setReplacement(null)
           if (view === 'ports') setView('map')
           if (view === 'map' && query && !matches.length) setQuery('')
@@ -20619,9 +20875,23 @@ window.__ModuleLoader__.load({
             const body = page.current?.querySelector('.ts-body')
             if (body) body.scrollTop = 0
           }
-        }, [view, focus, inspector, replacement])
+        }, [view, focus, inspector, replacement, start])
+        function connect(key) {
+          const point = endpoints.get(key)
+          if (busy || !point || index.has(key)) return
+          if (!source || key === start) {
+            setStart(key === start ? null : key)
+            setFocus(-1)
+            return
+          }
+          if (connectionError(source.end, point.end, index)) return
+          added.current = { a: source.end, b: point.end }
+          setStart(null)
+          onConnect(source.end, point.end)
+        }
         function select(i) {
           if (busy) return
+          setStart(null)
           if (!visible.has(i)) { setFilter(''); setQuery('') }
           setFocus(i)
           setView('map')
@@ -20629,6 +20899,7 @@ window.__ModuleLoader__.load({
         }
         function inspect(device, controller, portId, editing = false) {
           if (!device || busy) return
+          setStart(null)
           setInspector({ id: device.id, controller, portId, editing })
           setView('ports')
           setReplacement(null)
@@ -20648,6 +20919,7 @@ window.__ModuleLoader__.load({
               to.device.id !== item.left.device.id) setReplacement(to.end)
         }
         function changeView(key) {
+          setStart(null)
           if (key === 'ports') {
             const x = active?.actual || active?.right
             if (x) return locate(x)
@@ -20657,6 +20929,7 @@ window.__ModuleLoader__.load({
           setView(key)
         }
         function filterRows(key, term) {
+          setStart(null)
           listPosition.current = 0
           if (list.current) list.current.scrollTop = 0
           setQuery(term)
@@ -20710,12 +20983,14 @@ window.__ModuleLoader__.load({
           const data = x.port.observed
           const more = [data?.slotPort, data?.nic, data?.vrf].filter(Boolean).join('　·　')
           const name = x.label.startsWith(x.device.name + ' · ') ? x.label.slice(x.device.name.length + 3) : x.label
-          return btn(h(React.Fragment, null,
+          const flash = x.device.kind === 'host' && renderLocate?.(x.device, x.port)
+          const card = btn(h(React.Fragment, null,
             h('span', null, h('small', null, tag + ' · ' + x.device.name),
               h('span', { className: 'ts-light', 'data-link': x.link },
                 h('i', { className: 'ts-led', 'data-link': x.link }), x.link === 'unknown' ? '未知' : x.link.toUpperCase())),
             h('span', null, h('b', null, name), icon('next')), more && h('small', null, more)),
           () => locate(x), { className: 'ts-end', 'data-tone': tone, title: x.label + ' · 查看端口' })
+          return flash ? h('div', { className: 'ts-host-tools' }, card, flash) : card
         }
         function line(item) {
           const { left, right, actual, number } = item
@@ -20724,7 +20999,6 @@ window.__ModuleLoader__.load({
           const jump = offset => () => select(shown[(pos + offset + shown.length) % shown.length].index)
           const location = mismatch ? actual : left.device.kind === 'array' ? left : right
           const annotation = [links[focus].label, links[focus].note].filter(Boolean).join(' · ')
-          const host = [left, right].find(x => x.device.kind === 'host')
           const times = [left, right, ...(mismatch ? [actual] : [])].map(x => x.failedAt || x.collectedAt).filter(Boolean)
           const verify = onVerify && (item.state === 'ok' || item.state === 'manual' && left.link === 'up' && right.link === 'up')
           return h(React.Fragment, null,
@@ -20738,17 +21012,26 @@ window.__ModuleLoader__.load({
               h('p', null, item.reason), annotation && h('small', null, annotation),
               endpoint(left, '本端'), endpoint(right, '登记对端', mismatch ? 'diff' : undefined),
               mismatch && endpoint(actual, '实测对端', 'seen'),
+              h('div', { className: 'ts-wire-tools' },
+                btn(action(location.device.kind === 'array' ? '定位槽位' : '定位端口', 'cursor'),
+                  () => locate(location), { className: 'ts-ghost' }), remove(item)),
               h('div', { className: 'ts-evidence' }, h('strong', null, '核对依据'),
                 h('p', null, item.evidence || '暂无独立对端记录'),
                 times.length > 0 && h('small', null, '端口采集　', [...new Set(times)].map(x => new Date(x).toLocaleString('zh-CN', { hour12: false })).join(' / ')),
                 mismatch && h('p', { className: 'ts-warning' }, '实测与登记不符，核验不会自动选用登记口。'))),
             h('div', { className: 'ts-foot' },
-              h('div', null, btn(action(location.device.kind === 'array' ? '定位槽位' : '定位端口', 'cursor'),
-                () => locate(location), { className: 'ts-ghost' }), host && renderLocate?.(host.device, host.port), remove(item)),
-              h('div', null, onReview && btn(action('重新复核', 'refresh'), () => onReview(item)),
-                verify && btn('带入真机核验', () => onVerify(focus), { className: 'mt-primary' }),
-                onRewire && btn(action(item.state === 'diff' ? '预览改接' : '编辑对端', 'pen'),
-                  () => preview(focus), { className: verify ? 'ts-ghost' : 'mt-primary' }))))
+              onReview && btn(action('重新复核', 'refresh'), () => onReview(item)),
+              onRewire && btn(action(item.state === 'diff' ? '预览改接' : '编辑对端', 'pen'),
+                () => preview(focus), { className: verify ? '' : 'mt-primary' }),
+              verify && btn('带入真机核验', () => onVerify(focus), { className: 'mt-primary ts-verify' })))
+        }
+        function wiring() {
+          const available = [...endpoints.values()].filter(x => !connectionError(source.end, x.end, index))
+          return h(React.Fragment, null, h('div', { className: 'ts-detail-head' }, h('strong', null, '新增接线')),
+            h('div', { className: 'ts-body', role: 'status' }, endpoint(source, '起点'),
+              h('p', null, available.length ? '点选另一台设备的可用端口，接线将加入草稿。' : '其他设备没有未登记的端口。'),
+              source.link === 'down' && h('p', { 'data-tone': 'down' }, '起点为 DOWN，登记接线不会改变链路状态。')),
+            h('div', { className: 'ts-foot' }, btn('取消接线', () => setStart(null))))
         }
         function summary() {
           return h(React.Fragment, null, h('div', { className: 'ts-detail-head' },
@@ -20771,9 +21054,9 @@ window.__ModuleLoader__.load({
             active, busy, replacement, setReplacement, onSelect: select, onBack: () => changeView('map'), onEditWire: preview,
             onRewire, onEditDevice, onDeleteDevice, renderLocate }) :
             view === 'list' ? lineList() : h('div', { className: 'ts-layout' },
-              h(MapView, { devices, links, statuses, focus: active?.index ?? -1, filter, visible: filter || query ? visible : null,
+              h(MapView, { devices, links, statuses, source, onConnect: onConnect && connect, focus: active?.index ?? -1, filter, visible: filter || query ? visible : null,
                 onSelect: select, onEditDevice, onDevice: inspect, busy }),
-              h('aside', { className: 'ts-dock', 'aria-label': '当前选择' }, active ? line(active) : summary())))
+              h('aside', { className: 'ts-dock', 'aria-label': '当前选择' }, source ? wiring() : active ? line(active) : summary())))
       }
     }
 
@@ -21848,6 +22131,12 @@ window.__ModuleLoader__.load({
               overview ? h(Studio, { key: JSON.stringify([draft.id, initialDevice]),
                 devices: selected, links: draft.links, statuses, endpoints, busy, initialDevice, changes,
                 onReview: canReview ? openReview : null, onRewire: rewire, onDeleteWire: deleteWire,
+                onConnect: (a, b) => {
+                  if (busy || !endpoints.has(socketKey(a)) || !endpoints.has(socketKey(b))) return
+                  const current = wireIndex(draft.links)
+                  if (current.has(socketKey(a)) || connectionError(a, b, current)) return
+                  edit({ links: [...draft.links, { a, b }] }, '接线已加入草稿，保存组网后生效。')
+                },
                 onEditDevice: editDeviceInLibrary, onDeleteDevice: requestDeleteDevice,
                 onVerify: !changed && onVerify ? index => {
                   if (onVerify(networkHandoff(draft, snapshot.revision, index)) === false) setError('无法打开真机核验页面。')

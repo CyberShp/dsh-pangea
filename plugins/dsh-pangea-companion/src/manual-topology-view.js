@@ -799,6 +799,12 @@ export function createManualTopology(React, request) {
           overview ? h(Studio, { key: JSON.stringify([draft.id, initialDevice]),
             devices: selected, links: draft.links, statuses, endpoints, busy, initialDevice, changes,
             onReview: canReview ? openReview : null, onRewire: rewire, onDeleteWire: deleteWire,
+            onConnect: (a, b) => {
+              if (busy || !endpoints.has(socketKey(a)) || !endpoints.has(socketKey(b))) return
+              const current = wireIndex(draft.links)
+              if (current.has(socketKey(a)) || connectionError(a, b, current)) return
+              edit({ links: [...draft.links, { a, b }] }, '接线已加入草稿，保存组网后生效。')
+            },
             onEditDevice: editDeviceInLibrary, onDeleteDevice: requestDeleteDevice,
             onVerify: !changed && onVerify ? index => {
               if (onVerify(networkHandoff(draft, snapshot.revision, index)) === false) setError('无法打开真机核验页面。')

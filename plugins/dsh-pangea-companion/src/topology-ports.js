@@ -84,7 +84,7 @@ export function renderTopologyPorts(h, { device, statuses, endpoints, inspector,
       const name = x ? portName(x) : port.name
       const tags = wires.map(tag).join(' / ')
       const hint = [device.name, name, status, tags, !occupied && '未登记'].filter(Boolean).join(' · ')
-      const matches = !query || [hint, port.observed?.slotPort, observed?.portId, observed?.nic, observed?.vrf,
+      const matches = !query || [hint, state === 'down' && 'LINK_DOWN', observed?.linkStatus, port.observed?.slotPort, observed?.portId, observed?.nic, observed?.vrf,
         observed?.mac, group.bay, group.name, ...wires.map(r => r.peer.label)].join(' ').toLowerCase().includes(query)
       rows.set(port.id, { group, port, end, name, wires, tags, hint, occupied, available, matches, observed, current,
         status, link: x?.link || 'unknown', collectedAt: x?.collectedAt, failedAt: x?.failedAt })
@@ -185,6 +185,7 @@ export function renderTopologyPorts(h, { device, statuses, endpoints, inspector,
       array && bank.name && pair('控制器', bank.name + ' 控'),
       array && pair('卡件', [group.name || group.label, cardObservation(device, group).label].filter(Boolean).join(' · ')),
       array && pair('Slot-Port', observed?.slotPort),
+      observed?.linkStatus && pair('链路状态', observed.linkStatus, row.link === 'down' ? 'down' : undefined),
       array && pair('Port ID', observed?.portId),
       array && pair('内核网卡', observed?.nic),
       array && pair('VRF', observed?.vrf),
@@ -232,7 +233,7 @@ export function renderTopologyPorts(h, { device, statuses, endpoints, inspector,
             { className: 'ts-ghost ts-danger', 'aria-label': '删除设备 ' + device.name }))),
       h('div', { className: 'tp-body' },
         h('div', { className: 'tp-bar' }, h('b', null, summary),
-          rows.size > 12 && h('input', { type: 'search', disabled: busy, value: inspector.search || '', 'aria-label': '搜索当前面板端口',
+          rows.size > 0 && h('input', { type: 'search', disabled: busy, value: inspector.search || '', 'aria-label': '搜索当前面板端口',
             placeholder: '搜索端口、网卡、线号或状态', onChange: e => {
               setInspector({ ...inspector, search: e.target.value })
             } })),

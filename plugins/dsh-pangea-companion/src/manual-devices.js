@@ -14,7 +14,7 @@ import { deviceRemovalMessage, planDeviceRemoval } from './manual-wiring.js'
 import { doradoModels, doradoProfile } from './dorado-catalog.js'
 import { createDoradoEditor, displayPortLink, doradoEditorCss, fitDorado, portState } from './dorado-editor.js'
 import { observedState, scanDorado } from './dorado-discovery.js'
-import { arrayInventory, doradoPreview, discoveryCss, scanSummary } from './dorado-discovery-view.js'
+import { arrayControllerRows, arrayInventory, doradoPreview, discoveryCss, scanSummary } from './dorado-discovery-view.js'
 
 const kinds = { host: '主机', array: '阵列', switch: '交换机' }
 const legacyHostModels = { '2288H': 'FusionServer Pro', TaiShan: 'TaiShan', DP: 'DP' }
@@ -24,7 +24,8 @@ function hostTitle(device) {
   return Object.hasOwn(legacyHostModels, device.model) ? legacyHostModels[device.model] : device.model
 }
 const linkLabels = { unknown: '未知', up: 'Link Up', down: 'Link Down' }
-const libraryFilters = { attention: '需关注', diff: '接线不符', failed: '采集失败', stale: '历史数据', unplaced: '待定位', down: '已接线口 Down', unused: '未组网' }
+const libraryFilters = { attention: '需关注', diff: '接线不符', failed: '采集失败', stale: '历史数据', unplaced: '待定位',
+  linkDown: '含 Down 端口', down: '已接线口 Down', unused: '未组网' }
 const scanDate = new Intl.DateTimeFormat('zh-CN', {
   month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 })
@@ -90,7 +91,8 @@ function libraryEntry(device, refs, conflicts) {
     stale && stale + ' 个历史端口未确认', staleCards && staleCards + ' 张历史卡件未确认',
   ].filter(Boolean)
   return { device, refs, scan, counts, array, cards, slots: inventory.length, issues,
-    flags: { attention: !!(issues.length || unplaced), diff: !!diff, failed, stale: !!(stale || staleCards), unplaced: !!unplaced, down: !!wiredDown, unused: !refs.length } }
+    flags: { attention: !!(issues.length || unplaced), diff: !!diff, failed, stale: !!(stale || staleCards), unplaced: !!unplaced,
+      linkDown: counts.down > 0, down: !!wiredDown, unused: !refs.length } }
 }
 
 export function manualDeviceImage(h, device) {
@@ -694,6 +696,7 @@ export function createManualDevices(React, request) {
             title: '上次成功采集 · ' + time.toLocaleString('zh-CN') }, (flags.failed ? '上次成功' : '采集') + ' · ' + scanDate.format(time)) :
             !scan && h('div', { className: 'md-muted' }, device.connectionIds?.length ? '已绑定管理连接 · 尚未采集' : '手动标记 · 未采集',
               slots > 0 && ' · ' + cards + ' 张卡 · ' + (slots - cards) + ' 个空槽'),
+          array && !flags.failed && arrayControllerRows(h, array, true),
           changes?.length > 0 && h('details', { className: 'md-changes' },
             h('summary', null, '最近采集变化（' + changes.length + '）'),
             h('ul', null, changes.map((row, i) => h('li', { key: i },

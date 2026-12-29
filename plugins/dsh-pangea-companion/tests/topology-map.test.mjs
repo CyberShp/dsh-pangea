@@ -3,7 +3,7 @@ import test from 'node:test'
 import { createTopologyMap, inspectionBanks, topologyPath, topologyRows } from '../src/topology-map.js'
 import { createTopologyStudio } from '../src/topology-studio.js'
 import { endpointIndex } from '../src/topology-evidence.js'
-import { doradoDevice } from '../src/dorado-catalog.js'
+import { doradoDevice, doradoSetCard } from '../src/dorado-catalog.js'
 
 const port = (name, link = 'up') => ({ id: name, name, link })
 const host = (id, ...names) => ({ kind: 'host', id, name: id, ports: names.map(name => port(name)) })
@@ -169,6 +169,8 @@ test('拓扑端口与线号可选中原接线，四控入口传递正确控制�
   assert.equal(node.querySelectorAll('[data-tm-port]').length, 2)
   assert.equal(node.querySelectorAll('[data-tm-wire]').length, 0)
   assert.match(find('.tm-pending').textContent, /待定位.*A4-1 DOWN/)
+  assert.equal(find('.tm-down').textContent, 'LINK_DOWN 1')
+  assert.match(find('.tm-count').textContent, /待定位 1/)
 
   const names = Array.from({ length: 8 }, (_, i) => 'p' + i)
   await mount({ devices: [host('h', ...names), { ...host('s', '0'), kind: 'switch' },
@@ -177,6 +179,36 @@ test('拓扑端口与线号可选中原接线，四控入口传递正确控制�
   const tracks = [...node.querySelectorAll('.tm-hit')].map(path => Number(path.getAttribute('d').match(/ L([^ ]+) /)?.[1]))
   assert.equal(new Set(tracks).size, 8)
   assert.ok(tracks.every(x => (x > 0 && x < 110) || (x > 790 && x < 900)))
+
+  // Real panel shapes, with deliberately different DOM positions for the
+  // chassis edge, port button and LED. Both ends must land on the jacks.
+  const server = { ...host('h', 'eth1'), model: '2288H-V6' }
+  server.ports[0].hostPlacement = { slot: 'SLOT 4', portName: 'P0' }
+  const leaf = { kind: 'switch', id: 'leaf', name: 'leaf', model: 'CE6865-48S8CQ-EI',
+    ports: [48, 8].flatMap(n => Array.from({ length: n }, (_, i) => port((n === 48 ? '25' : '100') + 'GE1/0/' + (i + 1)))) }
+  const disk = doradoSetCard({ id: 'disk', kind: 'array', name: 'Dorado', ...doradoDevice('5000-v6-nvme') }, 'B.IOM3', '25g-eth')
+  disk.ports[1].link = 'down'
+  const routed = [wire('h', 'eth1', 'leaf', '25GE1/0/3'), wire('leaf', '100GE1/0/8', 'disk', disk.ports[2].id)]
+  window.HTMLElement.prototype.getBoundingClientRect = function() {
+    const rect = (left, top, width, height) => ({ left, top, width, height, bottom: top + height, right: left + width })
+    if (this.classList.contains('tm-scene')) return rect(10, 20, 900, 780)
+    const y = 20 + ({ h: 0, leaf: 300, disk: 600 }[this.closest('.tm-unit')?.dataset.tmDevice] || 0)
+    if (this.classList.contains('tm-unit')) return rect(50, y, 740, 160)
+    if (this.classList.contains('tm-jack')) return rect(292, y + 66, 16, 10)
+    return rect(250, y + 45, 100, 65)
+  }
+  await mount({ devices: [disk, leaf, server], links: routed, statuses: [] })
+  assert.equal(node.querySelectorAll('.hp-frame .hp-bay').length, 10)
+  assert.ok(find('.hp-bay[data-bay="SLOT 4"] [data-tm-port="h/eth1"]'))
+  assert.equal(node.querySelectorAll('.swp-panel .swp-ports [data-tm-port]').length, 56)
+  assert.equal(node.querySelectorAll('.dp-rack [data-bay]').length, 12)
+  assert.equal(find('.dp-rack [data-bay="B.IOM3"] [data-signal=down] .tm-jack').dataset.link, 'down')
+  assert.equal(node.querySelectorAll('.tm-lead').length, 2)
+  const leads = [...node.querySelectorAll('.tm-lead')].map(path => path.getAttribute('d'))
+  assert.ok(leads.some(d => /^M290 71 .* M290 371 /.test(d)))
+  assert.ok(leads.some(d => /^M290 371 .* M290 671 /.test(d)))
+  await click('[data-tm-controller="B"] .tm-face')
+  assert.deepEqual(hits.at(-1), ['disk', 'B'])
 
   const sw = { ...host('s', ...Array.from({ length: 16 }, (_, i) => 'GE1/0/' + i)), kind: 'switch' }
   sw.ports[15].link = 'down'

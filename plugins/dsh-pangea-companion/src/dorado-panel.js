@@ -36,7 +36,7 @@ export const doradoPanelCss = `
   .dp-matrix .dp-power { flex-basis:7%; }
 `
 
-export function doradoPanel(h, model, renderSlot, renderOnboard) {
+export function doradoPanel(h, model, renderSlot, renderOnboard, renderController) {
   const matrix = model.layout === 'matrix'
   const rowsPerTier = matrix ? 1 : model.rows.length / 2
   const admin = () => h('div', { className: 'dp-admin', 'aria-hidden': true }, h('i'), h('i'), h('i'))
@@ -52,7 +52,7 @@ export function doradoPanel(h, model, renderSlot, renderOnboard) {
       matrix ? 'SMM ' + index : separateAdmin ? null : '管理 · 维护 · 串口', !separateAdmin && admin(),
       sideNames.length ? renderOnboard(ctrl, sideNames) : !matrix && h('span', { title: model.onboard }, '板载接口'))
     tiers.push(h('div', { className: 'dp-tier', key: start, 'data-controller': ctrl || undefined },
-      !matrix && h('div', { className: 'dp-label' }, ctrl),
+      !matrix && h('div', { className: 'dp-label' }, renderController ? renderController(ctrl) : ctrl),
       !matrix && side,
       h('div', { className: 'dp-grid', style: { gridTemplateColumns: 'repeat(' + rows[0].length + ', minmax(0, 1fr))' } },
         rows.map((row, r) => row.map((name, col) => h('div', { key: name || 'fixed-' + col, className: 'dp-cell' },

@@ -204,6 +204,91 @@ test('已接线的直连口允许复核，清理后显示识别差异，改接�
   assert.equal(calls.length, 1)
 })
 
+async function overviewWiring(t) {
+  const fixture = sample()
+  const { host, array } = fixture
+  const { collectedAt } = array.discovery
+  host.ports.push({ id: 'eth1', name: 'eth1', link: 'up' })
+  array.slots[0].observed = { controller: 'A', boardId: 0, model: '4x25G', collectedAt }
+  // P1 is a real, unassigned socket. P3 exists only in the card specification.
+  array.ports[1].link = 'down'
+  array.ports[1].observed = { slotPort: 'A0-1', positionOnly: true, linkStatus: 'LINK_DOWN', collectedAt }
+  const ui = await mount(t, () => assert.fail('登记接线无需探测'), fixture)
+  if (!ui) return
+  const { act } = await import('react')
+  const socket = key => ui.find('button[data-tm-port="' + key + '"]')
+  const tap = key => act(async () => {
+    const port = socket(key)
+    assert.ok(port, '总览缺少端口 ' + key)
+    assert.ok(!port.closest('[hidden]'), '端口被隐藏 ' + key)
+    port.click()
+  })
+  return { ...ui, act, socket, tap }
+}
+
+test('总览新增接线可取消，同设备端口、已占用端口和规格占位均不能成为对端', async t => {
+  const ui = await overviewWiring(t)
+  if (!ui) return
+  const { act, tap, socket, find, button, click, state } = ui
+  await tap('d/p1')
+  assert.match(find('.ts-dock').textContent, /新增接线.*A\.IOM0\.P1.*DOWN/)
+  assert.equal(socket('d/p1').getAttribute('aria-pressed'), 'true')
+  assert.equal(socket('h/eth1').disabled, false)
+  assert.equal(socket('d/p2').disabled, true)
+  assert.equal(socket('h/eth0').disabled, true)
+  await tap('d/p2')
+  assert.match(find('.ts-dock').textContent, /新增接线.*A\.IOM0\.P1/)
+  await click('取消接线')
+  assert.equal(button('取消接线'), undefined)
+  await tap('h/eth1')
+  assert.equal(socket('d/:position:A.IOM0.P3').disabled, true)
+  await tap('d/:position:A.IOM0.P3')
+  assert.match(find('.ts-dock').textContent, /新增接线.*eth1/)
+  await act(async () => { window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' })) })
+  assert.equal(button('取消接线'), undefined)
+  await tap('d/p1')
+  await tap('d/p1')
+  assert.equal(button('取消接线'), undefined)
+  await tap('d/p1')
+  await tap('h/eth0')
+  assert.equal(button('撤销'), undefined)
+  assert.equal(button('保存组网'), undefined)
+  assert.equal(state.revision, 5)
+  assert.equal(state.networks[0].links.length, 1)
+})
+
+test('总览直接点选异设备端口登记 LINK_DOWN，先写草稿，可撤销和反向重连，保存保留灯态和原接线', async t => {
+  const ui = await overviewWiring(t)
+  if (!ui) return
+  const { tap, find, socket, button, click, state } = ui
+  const original = structuredClone(state.networks[0])
+  const devices = structuredClone(state.devices)
+  assert.match(find('[data-tm-device="d"]').textContent, /LINK_DOWN 1/)
+  assert.equal(socket('d/p1').querySelector('[data-link]').dataset.link, 'down')
+  await tap('d/p1')
+  await tap('h/eth1')
+  assert.match(find('.ts-head').textContent, /2 条接线.*草稿未保存/)
+  assert.match(find('.ts-dock').textContent, /接线详情.*#02.*端口 Down/)
+  assert.ok(button('端口 Down 1'))
+  assert.equal(button('取消接线'), undefined)
+  assert.equal(state.revision, 5)
+  assert.deepEqual(state.networks, [original])
+  await click('撤销')
+  assert.equal(button('保存组网'), undefined)
+  assert.equal(button('端口 Down 1'), undefined)
+  await tap('h/eth1')
+  await tap('d/p1')
+  await click('保存组网')
+  const added = { a: { deviceId: 'h', portId: 'eth1' }, b: { deviceId: 'd', portId: 'p1' } }
+  assert.deepEqual(state.networks, [{ ...original, links: [...original.links, added] }])
+  assert.deepEqual(state.devices, devices)
+  assert.equal(state.revision, 6)
+  assert.equal(button('保存组网'), undefined)
+  await tap('d/p1')
+  assert.match(find('.ts-dock').textContent, /接线详情.*#02.*端口 Down/)
+  assert.equal(socket('d/p1').querySelector('[data-link]').dataset.link, 'down')
+})
+
 test('线表筛选后按原接线删除、撤销；拓扑选中反向接线删除后保存，不影响其他线和设备', async t => {
   const fixture = sample()
   fixture.host.ports.push({ id: 'eth1', name: 'eth1', link: 'up' })

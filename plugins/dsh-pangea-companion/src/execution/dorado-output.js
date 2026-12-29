@@ -54,9 +54,62 @@ function tableHeader(line, keys) {
   if (/[:=：]|\b(?:[A-D]\d+-\d+|\d+|0x[\da-f]+)\b/i.test(line)) return null
   for (const delimiter of line.includes('|') ? ['|'] : ['\t', /\t+| {2,}/, /\s+/]) {
     const names = cells(line, delimiter).map(keyOf)
-    if (names.includes(keys[0]) && names.includes(keys[1])) return { names, delimiter }
+    if (names.includes(keys[1]) && (names.includes(keys[0]) ||
+        (keys === portKeys && names.includes('card') && names.includes('linkstatus')))) return { names, delimiter }
   }
   return null
+}
+
+// In space-aligned output an unused NIC may lack PortId, Name, Speed or MAC.
+// Locate a single explicit inactive socket, without shifting arbitrary fields
+// left or assigning the row number to PortId. Never repair an online reading.
+function inactiveRow(names, values) {
+  const positions = values.filter(v => /^[a-d]\d+-\d+$/i.test(v))
+  const states = values.filter(v => observedState(v) !== 'unknown')
+  if (positions.length !== 1 || states.length !== 1 || !inactivePort(states[0])) return
+  const row = { slotport: positions[0], linkstatus: states[0] }
+  if (values.some(v => /^(?:pcie?|fc|sas)$/i.test(v))) return
+  if (names.includes('card')) {
+    const cards = values.filter(v => /^nic$/i.test(v))
+    if (cards.length !== 1) return
+    row.card = cards[0]
+  }
+  // Between two anchors only retain identity fields if no column collapsed.
+  // A missing field may shorten a span, never lengthen it or reverse it.
+  if (Object.keys(row).some(k => names.indexOf(k) !== names.lastIndexOf(k))) return
+  const anchors = Object.keys(row).map(k => [names.indexOf(k), values.indexOf(row[k])])
+    .sort(([a], [b]) => a - b)
+  let column = -1, token = -1
+  for (const [end, next] of [...anchors, [names.length, values.length]]) {
+    if (end <= column || next <= token || next - token > end - column) return
+    if (next - token === end - column) {
+      for (let i = column + 1; i < end; i++) {
+        if (portKeys.includes(names[i])) setField(row, names[i], values[token + i - column])
+      }
+    }
+    column = end
+    token = next
+  }
+  return row
+}
+
+// A trailing CARD or PortId can still describe the current socket. Only
+// start a new block here if a second position follows before the next state.
+function precedesSlot(input, index, labels) {
+  const seen = new Set(labels)
+  if (seen.has('slotport')) return true
+  if (seen.has('linkstatus')) return false
+  for (let i = index + 1; i < input.length; i++) {
+    const line = input[i].trim()
+    if (!line) continue
+    if (/^No\d+\b/i.test(line) || tableHeader(line, portKeys)) return false
+    const next = [...line.matchAll(portField)].map(m => keyOf(m[1]))
+    if (!next.length || next.some(key => seen.has(key) || !portKeys.includes(key))) return false
+    if (next.includes('slotport')) return true
+    if (next.includes('linkstatus')) return false
+    for (const key of next) seen.add(key)
+  }
+  return false
 }
 
 // Accept labelled blocks, single-line key/value records and column tables.
@@ -66,13 +119,16 @@ function* records(text, keys) {
   let table = null
   let row = {}
   let prefix = ''
-  for (const raw of lines(text)) {
+  let idBeforeSlot = false
+  const input = lines(text)
+  for (const [index, raw] of input.entries()) {
     const line = raw.trim()
     if (!line) continue
     if (/^[-=+|\s]{3,}$/.test(line)) {
       if (Object.keys(row).length) yield row
       row = {}
       prefix = ''
+      idBeforeSlot = false
       continue
     }
     const header = tableHeader(line, keys)
@@ -80,6 +136,7 @@ function* records(text, keys) {
       if (Object.keys(row).length) yield row
       row = {}
       prefix = ''
+      idBeforeSlot = false
       table = header
       if (header.delimiter === '\t') table.indent = raw.match(/^\s*/)[0]
       continue
@@ -99,6 +156,10 @@ function* records(text, keys) {
       }
       const spaced = !tabs && delimiter !== '|'
       if (spaced && values.length !== names.length) values = cells(line, /\s+/)
+      if (spaced && keys === portKeys && values.length < names.length && values.some(inactivePort)) {
+        yield inactiveRow(names, values) || {}
+        continue
+      }
       if (values.length === names.length - 1) {
         // Whitespace collapses an empty Name before a recognizable link state.
         const i = names.indexOf('name')
@@ -115,19 +176,37 @@ function* records(text, keys) {
       continue
     }
     const number = /^No\d+\b/i.exec(line)?.[0].toLowerCase()
-    if (number && prefix && number !== prefix) {
+    if (number && number !== prefix) {
       if (Object.keys(row).length) yield row
       row = {}
+      idBeforeSlot = false
     }
     if (number) prefix = number
     const matches = [...line.matchAll(field)]
     // An unnumbered record may start with the physical address before PortId.
     // Flush before consuming any fields in the next record.
-    const nextSlot = keys === portKeys && Object.keys(row)[0] === 'slotport' &&
-      matches.length && keyOf(matches[0][1]) === 'slotport'
-    if (!number && Object.hasOwn(row, keys[0]) && (nextSlot || matches.some(m => keyOf(m[1]) === keys[0]))) {
+    const labels = matches.map(m => keyOf(m[1]))
+    const positioned = keys === portKeys && row.slotport
+    const order = Object.keys(row)
+    const slotFirst = order[0] === 'slotport'
+    // A standalone PortId after Link_Status belongs to this position.
+    // Only cross a missing ID on an inactive row when the same block has
+    // already established an ID-first layout and another position follows.
+    const leadingId = labels[0] === 'portid' && (labels.includes('slotport') ||
+      (idBeforeSlot && inactivePort(row.linkstatus)))
+    const nextSlot = !number && positioned && (
+      (labels[0] === 'slotport' && (row.linkstatus || (slotFirst && Object.hasOwn(row, 'portid')))) ||
+      (row.linkstatus && labels.includes('slotport') && labels.includes('linkstatus')) ||
+      (row.linkstatus && (leadingId || (labels[0] === 'card' && (!slotFirst || row.card))) &&
+        precedesSlot(input, index, labels)))
+    const nextId = labels.includes(keys[0]) && Object.hasOwn(row, keys[0])
+    if (!number && (nextSlot || nextId)) {
+      if (!prefix && positioned && Object.hasOwn(row, 'portid')) {
+        idBeforeSlot = !row.invalid && order.indexOf('portid') < order.indexOf('slotport')
+      }
       yield row
       row = {}
+      prefix = ''
     }
     for (const [i, match] of matches.entries()) {
       const key = keyOf(match[1])
@@ -206,8 +285,10 @@ export function parsePorts(text, { rejectedSlots } = {}) {
     if (Object.hasOwn(row, 'card') && row.card.toUpperCase() !== 'NIC') return
     const match = /^([A-D])(\d+)-(\d+)$/i.exec(row.slotport)
     if (!match) return
-    const positionOnly = Object.hasOwn(row, 'portid') && /^(?:-+|null|none|n\/a)?$/i.test(row.portid) &&
-      inactivePort(row.linkstatus)
+    // Repeated zero/all-ones placeholders on disconnected sockets do not
+    // identify the NIC. Exclude them from both PortId deduplication and I/O.
+    const positionOnly = inactivePort(row.linkstatus) &&
+      /^(?:-+|null|none|n\/a|0+|0x0+|0xffffffff)?$/i.test(row.portid ?? '')
     if (!positionOnly && (!row.portid || !/^[a-z\d][a-z\d_.-]*$/i.test(row.portid) ||
         /^(?:null|none|unknown|undefined)$/i.test(row.portid))) return
     const controller = match[1].toUpperCase()

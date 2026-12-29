@@ -6,6 +6,8 @@ import { arrayDisplayDevice, portStateText } from './dorado-discovery.js'
 import { doradoPanel } from './dorado-panel.js'
 import { cardObservation, displayPortLink, portObservationText, portState } from './dorado-editor.js'
 import { hostProfile, hasHostPanel, hostPanel } from './host-panel.js'
+import { switchPanel } from './switch-panel.js'
+import { genericRack } from './rack-face.js'
 
 const lights = { up: 'Link Up', down: 'Down', unknown: '未知' }
 const kinds = { host: '主机', array: '阵列', switch: '交换机' }
@@ -291,6 +293,7 @@ export function createManualBoard(React) {
           'aria-label': title, title }, h('i', { className: 'mt-socket' }),
         h('span', null, h('i', { className: 'mt-led', 'data-link': 'unknown' }), h('b', null, shortLabel || port.name)))
       }
+      const link = displayPortLink(device, port)
       const i = socketIndex.get(key)
       const valid = source && !connectionError(source, end, socketIndex)
       const active = sameSocket(located, end) || sameSocket(source, end) || (i !== undefined && i === focus)
@@ -307,14 +310,15 @@ export function createManualBoard(React) {
         onFocus: e => { if (e.currentTarget.matches(':focus-visible')) peek() }, onBlur: () => setHover(null),
         onClick: () => choose(end),
       }, h('i', { className: 'mt-socket', 'data-socket': key }),
-      h('span', null, h('i', { className: 'mt-led', 'data-link': displayPortLink(device, port) }), h('b', null, shortLabel || port.name)))
+      h('span', null, h('i', { className: 'mt-led', 'data-link': link }), h('b', null, shortLabel || port.name)),
+      link === 'down' && h('small', { className: 'mt-down' }, 'DOWN'))
     }
     function nameplate(device, model) {
       const used = device.ports.filter(port => socketIndex.has(socketKey({ deviceId: device.id, portId: port.id }))).length
       return h('div', { className: 'mt-caption' },
         h('i', { className: 'mt-symbol' }, deskIcon(h, device.kind === 'host' ? 'server' : device.kind, 17)),
         h('h4', { title: device.name }, device.name),
-        model && model !== device.name && h('span', { title: model }, model),
+        model && model !== device.name && h('span', { title: model }, model + (genericRack(device) ? ' · 通用示意' : '')),
         device.kind === 'switch' && h('span', {
           className: 'mt-source', title: device.switchDiscovery ? '最近采集 · ' + new Date(device.switchDiscovery.collectedAt).toLocaleString('zh-CN') :
             device.simulated ? '状态由演示接线和模拟故障决定' : '交换机未接入采集，端口 Link 在设备管理中手动设置',
@@ -392,9 +396,15 @@ export function createManualBoard(React) {
           nameplate(device, model),
           hostPanel(h, device, (port, shortLabel, bayName) => portButton(device, port, shortLabel, bayName)))
       }
+      if (device.kind === 'switch') {
+        return h('section', { className: 'mt-node mt-switch', key: device.id, 'data-unit': device.id,
+          'data-device': device.name, 'data-kind': device.kind, 'aria-label': device.name, style: { '--swp-size': device.ports.length } },
+          nameplate(device, modelLabel(device)),
+          switchPanel(h, device, (port, shortLabel) => portButton(device, port, shortLabel)))
+      }
       if (banks) return enclosure(device, banks)
       const firstName = device.ports[0]?.name || ''
-      const prefix = (device.kind === 'switch' && firstName.match(/^.*\D(?=\d+$)/)?.[0]) || firstName.match(/^.+[./:]/)?.[0] || ''
+      const prefix = firstName.match(/^.+[./:]/)?.[0] || ''
       const common = prefix && device.ports.every(p => p.name.startsWith(prefix) && p.name.length > prefix.length) ? prefix : ''
       const sub = [modelLabel(device), common.replace(/[./:]$/, '')].filter(Boolean).join(' · ')
       return h('section', {
@@ -402,8 +412,6 @@ export function createManualBoard(React) {
         key: device.id, 'aria-label': device.name, style: { '--count': Math.max(0, ...jacks.map(row => row.ports.length)) },
       },
       nameplate(device, sub), pendingNotice(device),
-      device.kind === 'switch' && h('div', { className: 'mt-vents', 'aria-hidden': true },
-        h('i'), h('div', null, deskIcon(h, 'switch', 24)), h('i')),
       h('div', { className: jacks.length > 1 ? 'mt-jack-stack' : '', role: 'group', 'aria-label': device.name + ' 端口' },
         jacks.map(({ slot, ports }) => h('div', { key: ports[0].id, className: 'mt-jacks' },
           slot && slot !== common && h('strong', { className: 'mt-bank-label' }, slot),

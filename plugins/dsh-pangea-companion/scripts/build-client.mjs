@@ -75,6 +75,8 @@ const SHARED = [
   ['__probeInventory', 'src/probe-inventory.js'],
   ['__probeDiagnostics', 'src/probe-diagnostics.js'],
   ['__switchPeerView', 'src/switch-peer-view.js'],
+  ['__switchPanel', 'src/switch-panel.js'],
+  ['__rackFace', 'src/rack-face.js'],
   ['__manualBoard', 'src/manual-board.js'],
   ['__manualTopologyStyle', 'src/manual-topology-style.js'],
   ['__topologyEvidence', 'src/topology-evidence.js'],

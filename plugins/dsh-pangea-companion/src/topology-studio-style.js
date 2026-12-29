@@ -33,10 +33,10 @@ export const studioCss = `
 .mt-work .ts-device-select select { border:1px solid var(--edge); border-radius:8px; background:white; padding:6px 10px; font:inherit; max-width:min(300px,55cqw); color:#203956; min-height:34px }
 .mt-work .ts-layout { flex:1; display:flex; min-height:0; min-width:0; margin:0 18px 17px; gap:14px }
 .mt-work .ts-layout>:is(.ts-dock,.tm-map),.mt-work :is(.ts-list,.ts-change) { background:white; border-radius:13px; border:1px solid var(--edge); box-shadow:0 2px 6px #12264607; min-height:0; min-width:0; overflow:hidden }
-.mt-work .ts-layout .ts-dock { flex:0 0 clamp(274px,24cqw,360px); display:flex; flex-direction:column; overflow-wrap:anywhere; container:detail / size }
+.mt-work .ts-layout .ts-dock { flex:0 0 clamp(274px,24cqw,360px); display:flex; flex-direction:column; overflow-wrap:anywhere; overflow:auto; container:detail / size }
 .ts-layout .ts-body { flex:1; min-height:0; overflow:auto; scrollbar-width:thin; padding:15px 17px }
 .ts-layout .ts-body p { line-height:1.65; color:#354e68; margin:8px 0 13px }
-.ts-layout .ts-detail-head,.ts-layout .ts-line,.ts-layout .ts-end>span,.ts-layout .ts-light,.ts-layout .ts-foot>div { display:flex; align-items:center; justify-content:space-between; gap:7px }
+.ts-layout .ts-detail-head,.ts-layout .ts-line,.ts-layout .ts-end>span,.ts-layout .ts-light,.ts-layout .ts-wire-tools { display:flex; align-items:center; justify-content:space-between; gap:7px }
 .ts-layout .ts-detail-head { padding:11px 15px; border-bottom:1px solid var(--edge); min-height:55px }
 .ts-layout .ts-detail-head strong { margin-right:auto; font-size:16px; font-weight:600 }
 .ts-layout .ts-detail-head button { min-height:26px; min-width:26px; padding:0; border:0; font-size:19px; color:#59708b }
@@ -57,12 +57,25 @@ export const studioCss = `
 .ts-layout .ts-evidence strong { font-size:14px; font-weight:600 }
 .ts-layout .ts-evidence p { margin:6px 0 }
 .ts-layout .ts-evidence .ts-warning { padding:7px 9px; background:#f5f8fc; font-size:12px; color:#466284; border-radius:7px }
-.ts-layout .ts-foot { border-top:1px solid var(--edge); padding:10px 15px 14px }
-.ts-layout .ts-foot>div { flex-wrap:wrap }
-.ts-layout .ts-foot>div+div { margin-top:7px }
-.ts-layout .ts-foot>div:first-child button { border:none; min-height:27px; padding:0; font-size:12px }
-.ts-layout .ts-foot>div:first-child .ts-ghost { color:var(--teal) }
-.ts-layout .ts-foot>div:last-child button { flex:1 1 auto; font-size:13px; padding:6px 9px }
+.ts-layout .ts-dock { scrollbar-width:thin }
+.ts-layout .ts-host-tools { margin-top:10px; background:#f6f8fc; border:1px solid #d9e2ef; border-radius:9px }
+.ts-layout .ts-host-tools button.ts-end { margin:0; background:transparent; border:0 }
+.ts-layout .ts-host-tools .hp-locator { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; padding:0 10px 10px }
+.ts-layout .ts-host-tools .hp-locator :is(button,select) { min-width:0; width:100%; height:33px; min-height:33px; border:1px solid #cdd9e8; padding:4px 6px; font-size:12px; color:#294460; white-space:nowrap }
+.ts-layout .ts-host-tools .hp-locator button:only-child { grid-column:1/-1 }
+.ts-layout .ts-wire-tools { margin-top:8px; gap:12px }
+.ts-layout .ts-wire-tools button,.ts-layout .ts-foot button { display:flex; gap:6px; justify-content:center; align-items:center; min-width:0; white-space:nowrap }
+.ts-layout .ts-wire-tools button { font-size:12px; min-height:32px; padding:4px 7px; border:0 }
+.ts-layout .ts-wire-tools button.ts-ghost { color:var(--teal) }
+.ts-layout .ts-wire-tools+.ts-evidence { margin-top:7px }
+.ts-layout .ts-foot { display:grid; flex:none; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; padding:14px 16px 16px; border-top:1px solid var(--edge); background:#fbfcff }
+.ts-layout .ts-foot button { font-size:13px; min-height:37px; padding:6px }
+.ts-layout .ts-foot .ts-verify,.ts-layout .ts-foot button:only-child,.ts-layout .ts-foot button:first-child:nth-last-child(2):has(+.ts-verify) { grid-column:1/-1 }
+.ts-layout .ts-body p[data-tone=down] { color:var(--tone) }
+@container detail (max-height:315px) {
+  .ts-layout .ts-body { min-height:90px }
+  .ts-layout .ts-detail-head { flex:none }
+}
 .ts-layout button.ts-entry { width:100%; display:block; text-align:left; border:0; border-radius:0; border-bottom:1px solid var(--edge); padding:11px 0 }
 .ts-layout .ts-entry .ts-line b { font-size:14px }
 .ts-layout .ts-entry small { display:block; margin-top:3px }
@@ -81,7 +94,10 @@ export const studioCss = `
   .ts-layout .ts-body button.ts-end { padding:6px 10px; margin-top:6px }
   .ts-layout .ts-detail-head { min-height:43px; padding:7px 13px }
   .ts-layout .ts-evidence { padding-top:10px; margin-top:11px }
-  .ts-layout .ts-foot { padding:7px 12px 10px }
+  .ts-layout .ts-foot { padding:10px 12px 12px; gap:8px }
+  .ts-layout .ts-foot button { min-height:34px }
+  .ts-layout .ts-host-tools { margin-top:6px }
+  .ts-layout .ts-host-tools button.ts-end { margin-top:0 }
 }
 @container mt-editor (max-width:1190px) {
   .mt-work .ts-head,.mt-work .ts-tools { padding:8px 12px; gap:8px }

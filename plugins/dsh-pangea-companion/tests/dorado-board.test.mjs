@@ -276,7 +276,8 @@ test('48 口交换机分行展示所有空闲口，可登记末尾 DOWN 口，�
   if (!ui) return
   const { find, state, port } = ui
   const rack = find('[data-unit=s]')
-  assert.equal(rack.querySelectorAll('.mt-jacks').length, 4)
+  assert.deepEqual([...rack.querySelectorAll('.swp-ports')].map(bank => bank.querySelectorAll('[data-socket]').length),
+    [12, 12, 12, 12])
   assert.equal(rack.querySelectorAll('[data-used=false] [data-link=down]').length, 48)
   await port('10GE1/0/47')
   await port('eth0')
