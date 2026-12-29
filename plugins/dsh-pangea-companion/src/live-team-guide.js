@@ -125,8 +125,8 @@ function routeGuides(rows, revoked, targets, domain, scope, selections) {
   })
 }
 
-function publicBinding({digest, topic, articleId, revision, title, category, deployment, model, version}) {
-  return {digest, topic, articleId, revision, ...(title && {title}), ...(category && {category}),
+function publicBinding({digest, topic, articleId, revision, title, category, deployment, model, version, git_commit, git_source_commit}) {
+  return {digest, topic, articleId, revision, ...(git_commit && {git_commit,git_source_commit}), ...(title && {title}), ...(category && {category}),
     ...(deployment && {deployment}), ...(model && {model}), ...(version && {version})}
 }
 

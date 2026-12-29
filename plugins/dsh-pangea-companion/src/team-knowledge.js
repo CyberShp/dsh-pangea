@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { configuredKnowledge } from './team-codehub.js'
 import { precisionLauncher } from './desktop-user.js'
 import { guideImportRow } from './knowledge-import.js'
 import {teamConnection, validMember} from './knowledge-connection.js'
@@ -14,8 +15,7 @@ import { checkForPrivateContent, privateInputs, publicationGuard } from './knowl
 
 export { checkForPrivateContent }
 
-// Only documents and declarative operation data travel between workstations. No directory or
-// component path (including the team root) is ever taken from a browser request.
+// The host owns all cache locations. Knowledge payloads carry no local paths.
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const idPattern = /^[a-f0-9]{64}$/
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
@@ -569,12 +569,12 @@ export function validPublishedObject(release, item) {
 
 export function knowledgeHubFromEnv(env = process.env) {
   if (!env.PANGEA_KNOWLEDGE_HOME) return null
-  return new TeamKnowledge({
+  return configuredKnowledge({
     home: env.PANGEA_KNOWLEDGE_HOME, source: env.PANGEA_TEAM_KNOWLEDGE_DIR, connection: env.PANGEA_TEAM_CONNECTION,
     role: env.PANGEA_TEAM_KNOWLEDGE_ROLE, teamId: env.PANGEA_TEAM_KNOWLEDGE_ID,
     requireTerminal: env.PANGEA_REQUIRE_TERMINAL_PROOF === '1',
     requireVerifiedGuides: env.PANGEA_REQUIRE_VERIFIED_GUIDES === '1',
-  })
+  },options=>new TeamKnowledge(options),{read,write,locked,catalog,reason:reviewReason})
 }
 
 export class TeamKnowledge {
@@ -587,7 +587,7 @@ export class TeamKnowledge {
   #serviceError
   #serviceRehearsal = false
 
-  constructor({ home, source, role, teamId, connection, requireTerminal = process.env.PANGEA_REQUIRE_TERMINAL_PROOF === '1', requireVerifiedGuides = process.env.PANGEA_REQUIRE_VERIFIED_GUIDES === '1' }) {
+  constructor({ home, source, role, teamId, connection, codehub, requireTerminal = process.env.PANGEA_REQUIRE_TERMINAL_PROOF === '1', requireVerifiedGuides = process.env.PANGEA_REQUIRE_VERIFIED_GUIDES === '1' }) {
     requireValue(path.isAbsolute(home) && (!source || path.isAbsolute(source)), '知识目录必须使用绝对路径')
     if (connection) {
       try {
@@ -614,6 +614,26 @@ export class TeamKnowledge {
     this.local = !source && !this.#teamId
     this.role = this.local ? 'maintainer' : !this.#sourceMissing && ['maintainer','contributor'].includes(role) ? role : 'reader'
     const origin=this.#service ? ['https',this.#service.origin,this.#service.member] : [path.resolve(this.source)]
+    this.codehub = codehub
+    if (codehub) {
+      this.home = codehub.home
+      this.#team = {id:this.#teamId,name:'CodeHub · '+codehub.config.branch}
+      codehub.io = {...codehub.io,release:async (input,previous,proposal,published) => {
+        const {body,...meta} = publicArticle(input,publicationGuard())
+        const scope = scopeOf(meta)
+        requireValue(!previous || previous.scope===scope,'知识条目适用范围改变，请新建条目')
+        const {operation,operation_digest,quality,quality_digest} = await this.#publicationFields({...input,...meta,body})
+        requireValue(!previous?.operation_digest || operation,'请通过精准学习修订带操作的知识')
+        const item = {body,...(operation?{operation}:{}),...(quality?{quality}:{})}
+        const release = {...meta,scope,proposal:id(proposal,uuidPattern),published,
+          revision:(previous?.revision || 0)+1,parent:previous?.digest || '',
+          ...(operation?{operation_digest}:{}),...(quality?{quality_digest}:{}),
+          ...(quality?.migration?{operation_access:quality.migration.access}:{})}
+        release.digest = digestOf(release,body)
+        return {release,item,fingerprint:hash([meta,item])}
+      }}
+      return
+    }
     this.home = path.join(home, hash([...origin, this.role,...(this.#teamId?[this.#teamId]:[])]))
   }
 
@@ -626,10 +646,10 @@ export class TeamKnowledge {
     return read(this.home, 'index.json', fallback, measure, this.#localIndex)
   }
 
-  disconnect() { this.#service?.close() }
+  disconnect() { this.#service?.close(); this.codehub?.close() }
 
   async #checkSource() {
-    if (this.local || this.#service) return
+    if (this.local || this.#service || this.codehub) return
     if (this.#serviceError) throw Error(this.#serviceError)
     requireValue(!this.#sourceMissing, '已配置团队编号，请同时配置共享目录')
     const identity = await teamIdentity(this.source)
@@ -640,12 +660,13 @@ export class TeamKnowledge {
   }
 
   async #publishFile(name, payload) {
-    requireValue(!this.#service,'远程团队库必须经过知识服务写入')
+    requireValue(!this.codehub && !this.#service,'远程团队库必须经过知识服务写入')
     await this.#checkSource()
     return write(this.source, name, payload, !this.local)
   }
 
   async remote() {
+    if (this.codehub) return immutableDirectory(await this.codehub.sync())
     if (this.#service) {
       let {index:previous,stamp}=this.#shared
       // A new Desktop process has no in-memory stamp. Recompute one from the
@@ -701,6 +722,7 @@ export class TeamKnowledge {
   }
 
   async checkedRemote() {
+    if (this.codehub) return this.sync()
     const { raw } = await this.#compare()
     // Publication and retirement append to a private copy under publishing.lock.
     return { ...raw, releases: raw.releases.slice(), revoked: raw.revoked.slice() }
@@ -734,6 +756,11 @@ export class TeamKnowledge {
   // perform its own current check, even when a background refresh is stalled.
   #pollBy = 0
   async #refreshView(poll) {
+    if (this.codehub && !this.codehub.due && !this.syncing) {
+      const {warning} = this.codehub.status()
+      if (warning) throw Error(warning)
+      return
+    }
     // Only a timer driving a warm display may defer a byte-for-byte refresh.
     // Keep the last real sync timestamp. No pin, export or write uses this path.
     if (poll && !this.#service && this.#checked && performance.now() < this.#pollBy && !this.syncing) {
@@ -762,7 +789,7 @@ export class TeamKnowledge {
     const receipts = await listFolder(this.home, 'contributions')
     if (!receipts.length) return []
     const published = publishedProposals(index.releases)
-    const rows = [], pending = []
+    const rows = [], pending = [], codeHubRows = []
     for (const entry of receipts) {
       const key = entry.name.slice(0, -5)
       if (!entry.isFile() || !entry.name.endsWith('.json') || !uuidPattern.test(key)) continue
@@ -773,7 +800,8 @@ export class TeamKnowledge {
       const row = submissionReceipt(receipt)
       if (uuidPattern.test(receipt.draftId)) row.draftId = receipt.draftId
       if (row.status === 'rejected' && receipt.reason) row.reason = receipt.reason
-      if (published.has(key)) {
+      if (this.codehub) codeHubRows.push({receipt,row,name})
+      else if (published.has(key)) {
         row.status = 'published'
         row.digest = published.get(key)
       } else if (online && row.status === 'pending' && this.role !== 'reader') {
@@ -781,6 +809,7 @@ export class TeamKnowledge {
       }
       rows.push(row)
     }
+    if (this.codehub) await this.codehub.contributions(codeHubRows,index,online)
     for(let start=0;start<pending.length;start+=64){
       const batch=pending.slice(start,start+64)
       let updates=batch
@@ -820,7 +849,9 @@ export class TeamKnowledge {
   async directory(sync = true, measure, poll = false) {
     let warning = ''
     if (sync) {
-      try { await this.#refreshView(poll) } catch (error) { warning = '同步失败，仅显示本地缓存。' + (error.code || error.message) }
+      try { await this.#refreshView(poll) } catch (error) {
+        warning = '同步失败，仅显示本地缓存。' + (this.codehub ? error.message : error.code || error.message)
+      }
     }
     const index = await this.#cached(empty(), measure)
     const synced = this.#checked?.old === index ? this.#checked.at : index.synced
@@ -840,7 +871,7 @@ export class TeamKnowledge {
     const drafts = await entries(this.home, 'drafts', null, key=>damagedDrafts.push(key), compact, options?.poll)
     const contributions = await this.contributions(index, sync && !warning)
     let proposals = []
-    if (sync && !warning && this.role === 'maintainer') {
+    if (sync && !warning && !this.codehub && this.role === 'maintainer') {
       try {
         // Published proposals remain in inbox. Skip their files before reading
         // from the shared directory, including historical and retired versions.
@@ -859,7 +890,7 @@ export class TeamKnowledge {
     if(unconfirmed)warning+=(warning?'。':'')+unconfirmed+' 份投稿暂时无法核对，保留本机记录'
     if (damagedDrafts.length) warning += (warning ? '。' : '') + '已隔离 ' + damagedDrafts.length + ' 份损坏的本机草稿，请从备份恢复'
     const snapshot = options ? this.#localIndex.project(index, options.cursor) : index
-    return { ...snapshot, usage, ...(this.#service?{service:true,member:this.#service.member}:{}), ...(this.#teamId ? {team:this.#team || {id:this.#teamId,name:''}} : {}), terminalRequired:this.#requireTerminal, role: this.role, precisionModel: process.env.PANGEA_PRECISION_MODEL || '本机默认模型',
+    return { ...snapshot, usage, ...(this.codehub?{codehub:this.codehub.status()}:{}), ...(this.#service?{service:true,member:this.#service.member}:{}), ...(this.#teamId ? {team:this.#team || {id:this.#teamId,name:''}} : {}), terminalRequired:this.#requireTerminal, role: this.role, precisionModel: process.env.PANGEA_PRECISION_MODEL || '本机默认模型',
       drafts, proposals, contributions, warning, partialWarning: !!warning && !index.warning }
   }
 
@@ -1015,7 +1046,8 @@ export class TeamKnowledge {
       const raw = !saved && base ? catalog(await read(this.home, 'index.json', empty())) : null
       const original = saved || raw?.releases.find(r => r.digest === base)
       const doc = article({ category: original?.category, articleId: original?.articleId, ...input })
-      if (importing && !base) doc.articleId = randomUUID()
+      if (importing && !base) doc.articleId = this.codehub ? draftId : randomUUID()
+      if (this.codehub && !doc.articleId) doc.articleId = saved?.articleId || draftId
       if (importing && base) {
         if (!original || original.articleId !== doc.articleId ||
             current(raw,scopeOf(doc))?.digest !== base || raw.revoked.some(r => r.digest === base) ||
@@ -1079,6 +1111,10 @@ export class TeamKnowledge {
         ...(this.#service ? {submittedBy:this.#service.member} : {}) }
       proposal.etag = hash(proposal)
       const receipt = file('contributions', proposal.id)
+      if (this.codehub) {
+        const record = {...submissionReceipt(proposal),draftId,etag:proposal.etag}
+        return this.codehub.submit(proposal,record,index,previousRelease(index,doc),outbox,saved)
+      }
       const name = file('inbox', proposal.id)
       if (saved) {
         requireValue(saved.etag === proposal.etag,'原稿内容已变化，请重新保存再提交')
@@ -1107,7 +1143,7 @@ export class TeamKnowledge {
   // Server-only storage operations. Never route these through act(). Both
   // the authenticated subject and the team are chosen outside the request.
   #server() {
-    requireValue(this.#teamId&&!this.#service&&!this.#sourceMissing&&!this.local&&this.role==='maintainer',
+    requireValue(!this.codehub&&this.#teamId&&!this.#service&&!this.#sourceMissing&&!this.local&&this.role==='maintainer',
       '需要绑定团队编号的本机服务仓库')
   }
 
@@ -1168,6 +1204,7 @@ export class TeamKnowledge {
 
   async review({ proposalId, etag, decision, reason }) {
     requireValue(this.role === 'maintainer', '仅维护者可以审阅')
+    requireValue(!this.codehub,'请通过 CodeHub MR 审核知识贡献')
     if(this.#service)return this.#service.call('review',{proposalId,etag,decision,reason})
     const name = file('inbox', id(proposalId, uuidPattern))
     await this.#checkSource()
@@ -1208,6 +1245,22 @@ export class TeamKnowledge {
 
   async revoke({ digest, reason }) {
     requireValue(this.role === 'maintainer', '仅维护者可以停用')
+    if (this.codehub) {
+      const description = reviewReason(line(reason,160,'停用原因'))
+      const key = id(digest)
+      return locked(this.home,async () => {
+        const index = await this.checkedRemote()
+        const release = assertUsable(index,key)
+        const outbox = file('outbox',hash([key,description]))
+        const saved = await read(this.home,outbox,null)
+        const proposal = {id:saved?.id || randomUUID(),updated:saved?.updated || now(),
+          title:release.title,topic:release.topic,articleId:release.articleId,category:release.category,
+          status:'pending',retire:key,reason:description}
+        proposal.etag=hash(proposal)
+        return this.codehub.submit(proposal,{...submissionReceipt(proposal),etag:proposal.etag},
+          index,release,outbox,saved)
+      },false,'revoke-'+key+'.lock')
+    }
     if(this.#service)return this.#service.call('revoke',{digest,reason})
     await this.#checkSource()
     return locked(this.source, async () => {
@@ -1228,7 +1281,8 @@ export class TeamKnowledge {
     const valid = x => validPublishedObject(release, x)
     if (!valid(item)) {
       await this.#checkSource()
-      item = this.#service ? await this.#service.call('object',{digest}) : await read(this.source, name)
+      item = this.codehub ? await this.codehub.object(release)
+        : this.#service ? await this.#service.call('object',{digest}) : await read(this.source, name)
       requireValue(valid(item), '知识内容完整性检查失败')
       article({ ...release, body: item.body })
       await write(this.home, name, item)
@@ -1284,7 +1338,8 @@ export class TeamKnowledge {
     const docs = []
     for (const row of releases) {
       const release = assertUsableForTask(assertUsable(raw, row.digest))
-      docs.push(requireLiveGuide(this.#terminal(await this.content(release.digest))))
+      const doc = requireLiveGuide(this.#terminal(await this.content(release.digest)))
+      docs.push(this.codehub ? {...doc,git_source_commit:raw.commit} : doc)
     }
     if (docs.length) await this.checkBindings(docs.map(doc => doc.digest), true)
     return docs
@@ -1389,6 +1444,24 @@ export class TeamKnowledge {
   }
 
   async act(input, signal) {
+    if (typeof input.action === 'string' && input.action.startsWith('codehub-')) {
+      const source = this.codehub
+      requireValue(source,'请先配置 CodeHub 知识源')
+      return source.work(async () => {
+        switch (input.action) {
+          case 'codehub-sync': await this.sync(); return source.status()
+          case 'codehub-list': return source.mr.list()
+          case 'codehub-retry': return source.retry(id(input.id,uuidPattern))
+          case 'codehub-diff': {
+            const mr = await source.mr.get(input.iid)
+            return {mr,diff:await source.mr.diff(mr.iid,mr.sha)}
+          }
+          case 'codehub-review': return source.mr.review({iid:input.iid,sha:input.sha,
+            decision:input.decision,reason:reviewReason(input.reason)})
+          default: throw Error('未知 CodeHub 操作')
+        }
+      })
+    }
     switch (input.action) {
       case 'precision-progress': return this.progress || []
       case 'learning-history': return learningHistory(this.home)
@@ -1403,7 +1476,7 @@ export class TeamKnowledge {
         const inbox=input.folder==='inbox'
         const key=id(input.id,uuidPattern)
         if (inbox) {
-          requireValue(this.role==='maintainer','仅维护者可以审阅')
+          requireValue(!this.codehub && this.role==='maintainer','仅维护者可以审阅')
           if(this.#service)return this.#service.call('proposal',{id:key,etag:input.etag})
           const index=await this.checkedRemote()
           requireValue(!index.releases.some(r=>r.proposal===key),'该提案已处理，请同步')

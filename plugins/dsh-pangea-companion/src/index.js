@@ -796,11 +796,13 @@ export function teamKnowledgeHandler(runtime, hub = knowledgeHubFromEnv()) {
     } catch (error) {
       // JSON parser diagnostics can quote a fragment of the uploaded material.
       const failure = error instanceof SyntaxError ? '知识库请求或资料格式无效' : error.message
-      return json(res, 400, { status: 'error', error: error.code ? '知识库操作失败 ' + error.code : failure,
+      return json(res, 400, { status: 'error', error: error.code && !/^CODEHUB_|^GIT_MISSING$/.test(error.code)
+        ? '知识库操作失败 ' + error.code : failure,
         ...(error.retrySelection === true ? { retrySelection: true } : {}) })
     }
   }
-  return { handle, busy: () => workers.size > 0, stop: () => { for (const controller of workers) controller.abort() } }
+  return { handle, busy: () => workers.size > 0 || !!hub?.configuring || !!hub?.codehub?.busy,
+    stop: () => { for (const controller of workers) controller.abort() } }
 }
 
 // A newly created nested workspace may not have runs yet. Never borrow the
@@ -3455,6 +3457,7 @@ export function apply(ctx, config = {}) {
     disposeArchitectureRoute()
     disposeWorkbenchRoute()
     knowledge.stop()
+    teamKnowledge?.disconnect()
     disposeKnowledgeRoute()
     disposeLiveVerificationRoute()
     disposeAcpSettingsRoute()

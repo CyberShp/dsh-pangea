@@ -626,6 +626,7 @@ function NativeSpaces({ ctx, scope, view, useRemoteAccess }) {
 
     function SettingsPage({ scope, visible = true, service, renderFactorySlot }) {
       const packageSettings = service.getPages?.().find(p => p.id === 'injection')?.packageSettings
+      const knowledgeSettings = service.getPages?.().find(p => p.id === 'knowledge')?.knowledgeSettings
       const bridge = globalThis.dshDesktop
       const updateAvailable = typeof bridge?.getUpdateStatus === 'function'
         && typeof bridge?.importUpdatePackage === 'function'
@@ -893,15 +894,22 @@ function NativeSpaces({ ctx, scope, view, useRemoteAccess }) {
       return node('section', 'pangea-ui pangea-settings-workspace',
         h(productUi.PageHeader, { title: '设置', onBack: () => service.openPage(scope, destination?.source || 'workbench'), backLabel: destination ? '返回原页面' : '返回工作台' }),
         node('div', 'settings-layout', h('nav', { className: 'settings-nav', 'aria-label': '设置分类' },
-          [['general', '概览', 'SlidersHorizontal'], ['models', '讨论助手模型', 'Cpu'], ['bindings', '流程绑定', 'Plug'], ...(packageSettings ? [['build-packages', '构建包管理', 'PackageCheck']] : []), ['update', '版本与升级', 'PackageCheck']].map(([id, title, icon]) => h('button', { key: id, type: 'button', className: section === id ? 'active' : '', 'aria-current': section === id ? 'page' : undefined, onClick: () => setSection(id) }, settingsIcon(icon), title))),
+          [['general', '概览', 'SlidersHorizontal'], ['models', '讨论助手模型', 'Cpu'], ['bindings', '流程绑定', 'Plug'],
+            ...(knowledgeSettings ? [['knowledge', '团队知识库', 'BookOpen']] : []),
+            ...(packageSettings ? [['build-packages', '构建包管理', 'PackageCheck']] : []),
+            ['update', '版本与升级', 'PackageCheck']].map(([id, title, icon]) => h('button', { key: id, type: 'button', className: section === id ? 'active' : '', 'aria-current': section === id ? 'page' : undefined, onClick: () => setSection(id) }, settingsIcon(icon), title))),
           h('div', { key: section, className: 'settings-content' }, section === 'update' ? updatePanel()
             : section === 'bindings' ? bindingPanels()
+            : section === 'knowledge' && knowledgeSettings ? h(knowledgeSettings, { scope, visible })
             : section === 'build-packages' && packageSettings ? h(packageSettings, { scope, visible })
             : section === 'models' ? h('div', { 'data-pangea-native-models': true },
               renderFactorySlot('settings.section.view', { id: 'models', close: () => setSection('general') }))
             : node('div', 'settings-groups',
               h('section', { className: 'panel settings-group', 'aria-label': '执行器和模型' }, executorCard, modelCard),
               h('section', { className: 'panel settings-group', 'aria-label': '工具与技能' }, extensionCard),
+              knowledgeSettings && h('section', { className: 'panel settings-group', 'aria-label': '团队知识库' },
+                card('团队知识库', '连接 CodeHub，设置自动同步和合并请求审核。', 'BookOpen', null, null, null,
+                  button('配置知识源', () => setSection('knowledge')))),
               h('section', { className: 'panel settings-group', 'aria-label': '版本' }, versionCard),
               help))))
     }

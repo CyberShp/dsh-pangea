@@ -41,6 +41,7 @@ window.__ModuleLoader__.load({
     const FaultInjectionHome = __faultInjectionView.createFaultInjectionHome(React)
     const FaultInjectionBuild = __faultInjectionView.createFaultInjectionBuild(React)
     const TeamKnowledgeView = __teamKnowledgeView.createTeamKnowledgeView(React)
+    const KnowledgeSettings = __teamKnowledgeView.createKnowledgeSettings(React)
     const LiveVerificationWorkspace = __liveVerificationView.createLiveVerificationWorkspace(React)
     const CaseVerificationPanel = __liveVerificationView.createCaseVerificationPanel(React)
     const { classifyRiskGrounding, summarizeIncrementalInputs } = __riskIncrementalInsights
@@ -8239,6 +8240,7 @@ window.__ModuleLoader__.load({
       }), 'dsh-pangea-companion: environments page')
       ctx.effect(() => pangea.registerPage({
         id: 'knowledge', title: () => '团队知识库', icon, order: 26,
+        knowledgeSettings: KnowledgeSettings,
         available: (_ctx, scope) => Boolean(scope?.cwd),
         component: props => h(TeamKnowledgeView, { key: props.scope?.cwd, cwd: props.scope?.cwd, visible: props.visible }),
       }), 'dsh-pangea-companion: knowledge page')

@@ -2,6 +2,13 @@ export const studioStyle=`
 .kl-synced{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:#506680;font-variant-numeric:tabular-nums}
 .kl-synced:before{content:"";border-radius:50%;background:#199475;width:7px;height:7px}
 .kl-synced.warning:before{background:#be6a13}
+.kl-mr-receipt{margin:-4px 0 14px;padding:0 6px}
+.kl .kl-mr-receipt code{color:var(--muted);font-size:12px}
+.kl .kl-mr-diff{padding:16px;margin-top:16px;background:#f5f7fb;border:1px solid var(--line);border-radius:10px;max-height:52vh;overflow:auto;overscroll-behavior:contain}
+.kl-mr-diff .added{background:#d9f4e9;color:#0b604b}
+.kl-mr-diff .removed{background:#ffe8e8;color:#8a2e3c}
+.kl-mr-diff .file{font-weight:600;color:#365c99}
+.kl-meta dd{overflow-wrap:anywhere}
 .kl-precision{display:grid;grid-template-columns:minmax(0,1fr) clamp(232px,23cqi,294px);gap:24px;align-items:start}
 .kl-precision.kl-column{display:flex;align-items:stretch;flex-direction:column}
 .kl-precision .kl-context{display:flex;flex-direction:column;gap:8px;padding:26px}

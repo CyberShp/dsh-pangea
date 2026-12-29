@@ -38,6 +38,7 @@ const SHARED = [
   ['__knowledgeDirectory', 'src/knowledge-directory.js'],
   ['__knowledgeRehearsal', 'src/knowledge-rehearsal.js'],
   ['__knowledgeImport', 'src/knowledge-import.js'],
+  ['__knowledgeCodeHubView', 'src/knowledge-codehub-view.js'],
   ['__teamKnowledgeView', 'src/team-knowledge-view.js'],
   ['__verificationDeviceArt', 'src/verification-device-art.js'],
   ['__verificationTimeline', 'src/verification-timeline.js'],

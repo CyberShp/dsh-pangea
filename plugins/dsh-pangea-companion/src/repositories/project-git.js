@@ -2,6 +2,7 @@
 // it is never part of process.env, the DSH launch snapshot or an ACP request.
 import { execFile } from 'node:child_process'
 import { stat } from 'node:fs/promises'
+import { pipeline } from 'node:stream/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { withGitLongPaths } from './git-environment.js'
@@ -73,26 +74,35 @@ export function installProjectGitProfile(profile) {
 }
 
 export async function runProjectGit(cwd, args, hooksPath, options) {
-  const profile = projectGit
+  // CodeHub runs plumbing commands without a checkout. Keep article bytes off
+  // the command line and give each proposal its own index, even on Windows.
+  const { input, indexFile, fallbackProfile, bare = false, ...execution } = options
+  const profile = projectGit ?? fallbackProfile
   const { executable, env } = profile ? await profile() : {
     executable: 'git', env: { ...process.env, GCM_INTERACTIVE: 'never' },
   }
   if (!executable) throw Object.assign(new Error('Git executable not found'), { code: 'ENOENT' })
   // A first-time host prompt may require the user to verify a fingerprint.
   if (profile && ['ls-remote', 'fetch'].includes(args[0]) && options.timeout === 30000) {
-    options = { ...options, timeout: 120000 }
+    execution.timeout = 120000
   }
   // -C avoids CreateProcess's cwd length limit. Preserve the long-path overlay,
   // disabled hooks, explicit push refspec and lazy LFS policy for both callers.
   return withGitLongPaths(async configured => {
-    const run = command => execute(executable, [
-      '-c', `core.hooksPath=${hooksPath}`, '-c', 'core.longpaths=true',
-      ...(command[0] === 'push' ? ['-c', 'push.followTags=false', '-c', 'push.recurseSubmodules=no'] : []),
-      '-C', path.resolve(cwd), ...command,
-    ], {
-      ...options, windowsHide: true,
-      env: { ...configured, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1' },
-    })
+    const run = async command => {
+      const pending = execute(executable, [
+        '-c', `core.hooksPath=${hooksPath}`, '-c', 'core.longpaths=true',
+        ...(command[0] === 'push' ? ['-c', 'push.followTags=false', '-c', 'push.recurseSubmodules=no'] : []),
+        '-C', path.resolve(cwd), ...(bare ? ['--git-dir=.'] : []), ...command,
+      ], {
+        ...execution, windowsHide: true,
+        env: { ...configured, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1',
+          ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}) },
+      })
+      if (input === undefined || !pending.child.stdin) return pending
+      const [result] = await Promise.all([pending, pipeline([input], pending.child.stdin)])
+      return result
+    }
     const result = await run(args)
     // get-url expands url.*.insteadOf. Never persist a user token from that
     // expansion in an injection checkout, task receipt or reimported remote.

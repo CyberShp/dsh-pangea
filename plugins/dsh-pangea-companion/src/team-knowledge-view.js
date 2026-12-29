@@ -1,4 +1,5 @@
 import { importGuideFolder } from './knowledge-import.js'
+import { createCodeHubReview, createCodeHubSettings, sourceGeneration, subscribeSource } from './knowledge-codehub-view.js'
 import {groupChecks,progressStep} from './knowledge-diagnosis.js'
 import {studioStyle} from './knowledge-studio-style.js'
 import { createRehearsal } from './knowledge-rehearsal.js'
@@ -50,6 +51,10 @@ async function sendKnowledge(transport,action,args,signal,suffix='') {
     retrySelection: action==='precision' && data.retrySelection===true,
   })
   return action?data.data:data
+}
+
+export function createKnowledgeSettings(React,{transport=(...args)=>fetch(...args)}={}){
+  return createCodeHubSettings(React,(...args)=>sendKnowledge(transport,...args),stamp)
 }
 
 export function createTeamKnowledgeView(React,{station=false,transport=(...args)=>fetch(...args)}={}){
@@ -176,7 +181,13 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       })),
       renderCommands(h,text,kind))
   }
-  return function Knowledge({cwd,visible=true}){
+  const pageTitle=(title,kicker,action)=>box('kl-title',box('kl-label',h('h1',null,title),kicker&&h('p',null,kicker)),action)
+  const {WebLink,Contribution,Review}=createCodeHubReview(React,{request,box,button,tag,note,empty,pageBar,pageTitle})
+  return function KnowledgeWorkspace(props){
+    const key=React.useSyncExternalStore(subscribeSource,sourceGeneration)
+    return h(Knowledge,{...props,key})
+  }
+  function Knowledge({cwd,visible=true}){
     const [data,setData]=React.useState(initial)
     const [busy,setBusy]=React.useState('')
     const [notice,setNotice]=React.useState('')
@@ -217,14 +228,19 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
     React.useEffect(()=>{if(visible&&data.role)readingList({})},[visible,data.role,readingList])
     const isAdmin=data.role==='maintainer'
     const reader=data.role==='reader'
-    const offline=!!data.warning&&!data.partialWarning
+    const hub=data.codehub?.enabled?data.codehub:null
+    const warning=data.warning||hub?.warning
+    const offline=!!warning&&!data.partialWarning
+    const syncTime=hub?.lastSync||data.synced
+    const identity=hub?'CodeHub':data.local?'本机个人库':labels[data.role]||'连接中'
+    const [reviewVersion,setReviewVersion]=React.useState(0)
     const editable=formModes.includes(mode)
     const index=React.useMemo(()=>directoryIndex(data.releases,data.revoked),[data.releases,data.revoked])
     const {active,topics}=index
     const retired=r=>r&&index.stopped.get(r.digest)
     const release=id=>index.byDigest.get(id)
     const published=mode==='guide'?release(arg):null
-    const summary=mode==='review'&&isAdmin?data.proposals.find(r=>r.id===arg):
+    const summary=mode==='review'&&isAdmin&&!hub?data.proposals.find(r=>r.id===arg):
       mode==='draft'?data.drafts.find(r=>r.id===arg):null
     const [manuscript,receive]=React.useState(null)
     const [loadingError,setLoadingError]=React.useState('')
@@ -315,12 +331,15 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
     const goAfter=(to,message)=>{
       clearEditor();nav.navigate(to,{replace:true});setNotice(message)
     }
-    const sync=()=>run('同步中',async()=>{const result=await reload();if(result&&!result.warning)setNotice('目录已同步')})
+    const sync=()=>run('同步中',async()=>{
+      if(hub)await request('codehub-sync',{})
+      const result=await reload()
+      if(result&&!result.warning&&!result.codehub?.warning)setNotice('目录已同步')
+    })
     const blocked=!!busy
     const personal=(title,text)=>box('kl-mini-head',h('h3',null,title),text)
     const panels=(left,content,cls='')=>box('kl-panels '+(left?'has-menu ':'')+cls,
       left&&h('aside',{className:'kl-menu'},left),h('section',{className:'kl-content'},content))
-    const pageTitle=(title,kicker,action)=>box('kl-title',box('kl-label',h('h1',null,title),kicker&&h('p',null,kicker)),action)
     const missing=()=>empty('找不到此内容','内容可能已更新，或当前身份没有访问权限。',link('返回知识首页','/home'))
     const pendingBody=()=>!summary?missing():loadingError?
       empty('未能读取稿件',loadingError,button('重试',()=>setRetryRead(n=>n+1))):note('正在核对所选稿件…')
@@ -504,8 +523,18 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       setNotice('已请求导出独立副本。离线副本不会接收停用通知，使用前请重新核对版本。')
     })
     const showPanel=(panel,title)=>setDialog({panel,title})
+    const hubMeta=()=>meta([['知识源','CodeHub'],['仓库',hub.url],['分支',hub.branch],['目录',hub.directory],
+      ['审核方式',hub.apiUrl?'PANGEA 内审核 · 仓库权限':'CodeHub 网页'],
+      ['自动同步',hub.intervalMinutes?'每 '+hub.intervalMinutes+' 分钟':'仅手动'],
+      ['上次同步',stamp(syncTime)],['当前提交',hub.commit?.slice(0,12)||'尚未同步'],
+      ['本次变更',hub.lastSync&&Number.isInteger(hub.changed)?hub.changed+' 项':'—'],
+      ['可用指南',active.length],['停用版本',data.revoked.length]])
     const headings=published&&doc&&(!sub||sub==='overview')?knowledgeSections(doc.body).headings:[]
     function connectionPanel(){
+      if(hub)return box('kl-details',hubMeta(),warning&&note(warning,true),
+        note('可在「设置 → 团队知识库」修改仓库和同步间隔。'),
+        box('kl-actions',button('同步目录',()=>{setDialog(null);sync()},'primary','refresh',{disabled:blocked}),
+          h(WebLink,{url:hub.webUrl||hub.derivedWebUrl,label:'打开仓库'})))
       return box('kl-details',
         meta([['当前知识源',data.local?'本机个人库':data.team?.name||'团队共享目录'],
           ['团队编号',data.team?.id|| (data.local?'未接入团队':'旧库未绑定编号')],
@@ -531,7 +560,8 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       const recordOnly=doc?.quality?.checks?.some(c=>c.name==='进程记录差分')
       return box('kl-details',h('strong',null,r.title),
         meta([['部署形态',groupOf(r)],['硬件型号',r.model||'不限'],['固件版本',r.version||'不限'],
-          ['版本','R'+r.revision],['发布时间',stamp(r.published)],['内容',recordOnly?'模拟进程记录':r.operation_digest&&r.quality_digest?'含独立操作':'阅读指南']]),
+          ['版本','R'+r.revision],['发布时间',stamp(r.published)],['内容',recordOnly?'模拟进程记录':r.operation_digest&&r.quality_digest?'含独立操作':'阅读指南'],
+          ...(hub&&r.git_commit?[['来源提交',r.git_commit.slice(0,12)],['仓库文件',hub.directory+'/'+r.git_path]]:[])]),
         r.operation_digest&&h('details',null,h('summary',null,'操作摘要'),h('code',null,r.operation_digest)),
         doc&&qualityView(doc),
         box('kl-actions',
@@ -540,8 +570,12 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
             button(recordOnly?'导出复演记录':'导出独立操作',()=>setDialog({title:'导出离线副本？',body:recordOnly?
               '此副本只能用配套版本复演模拟数据，不能发送到网关。离线副本无法接收停用通知。':'离线副本无法接收停用通知。请核对拓扑选择、目标与恢复范围。离线对照不能证明适用于真实设备。',confirm:'确认导出',action:()=>download(r)}),
               'primary','download',{disabled:!doc||offline||data.checking||!!terminalDenied(doc)||blocked})),
-        isAdmin&&!revoked&&button('停用版本',()=>{setReason('');setDialog({title:'停用 R'+r.revision+'？',body:'停用将在成员下次同步时生效，已有的离线副本不受影响。',needReason:true,danger:true,confirm:'确认停用',action:reason=>run('停用中',async()=>{
-          await request('revoke',{digest:r.digest,reason});await reload();setNotice('已停用 R'+r.revision)
+        isAdmin&&!revoked&&button(hub?'申请停用':'停用版本',()=>{setReason('');setDialog({title:(hub?'申请停用 R':'停用 R')+r.revision+'？',body:hub?
+          '将推送停用申请。MR 合并并同步后此版本才会停用。':'停用将在成员下次同步时生效，已有的离线副本不受影响。',
+          needReason:true,danger:true,confirm:hub?'提交停用申请':'确认停用',action:reason=>run(hub?'正在提交停用申请':'停用中',async()=>{
+          await request('revoke',{digest:r.digest,reason});await reload()
+          if(hub)goAfter('/contributions','已推送停用申请，请查看 MR 状态。合并并同步后生效。')
+          else setNotice('已停用 R'+r.revision)
         })})},'danger'))
     }
     function guideView(r){
@@ -570,7 +604,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       menuLink('我的草稿','/drafts','edit',['draft','drafts'].includes(mode),data.drafts.length),
       !reader&&menuLink('我的贡献','/contributions','branch',mode==='contributions',data.contributions.length))
     const manageMenu=()=>h(React.Fragment,null,personal('知识管理'),
-      menuLink('待我审核','/manage','review',['manage','review'].includes(mode),data.proposals.length),
+      menuLink('待我审核','/manage','review',['manage','review'].includes(mode),hub?undefined:data.proposals.length),
       menuLink('发布记录','/releases','time',mode==='releases',data.releases.length),
       menuLink('知识源','/sources','source',mode==='sources'))
     const start=(to,base={})=>leave(()=>{
@@ -602,11 +636,13 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       const jumpTo=mode==='manage'?route('review',row.id):mode==='contributions'?(row.digest?route('guide',row.digest):
         row.draftId&&data.drafts.some(d=>d.id===row.draftId)?route('draft',row.draftId):''):selectDraft(row)
       const conflict=newer(row)
+      const mr=hub&&mode==='contributions'&&row.mr
       const info=row.unconfirmed?'待核对':conflict?'待合并':mode==='contributions'?({pending:'审核中',rejected:'已退回',published:'已发布'})[row.status]:mode==='manage'?(row.base?'修订':'新增'):row.base?'修订草稿':'本地草稿'
       const contents=[icon(mode==='manage'?'review':'paper'),box('kl-stack',h('strong',null,row.title),h('small',null,row.topic+' · '+scopeLabel(row)+reviewAuthor(row)),row.reason&&h('small',{title:row.reason},'退回原因 · '+row.reason)),
-        tag(info||'待同步',conflict||row.unconfirmed?'red':row.status==='published'?'green':row.status==='rejected'?'red':'blue'),
+        (!mr||row.status==='published')&&tag(info||'待同步',conflict||row.unconfirmed?'red':row.status==='published'?'green':row.status==='rejected'?'red':'blue'),
         h('time',null,stamp(row.updated)),jumpTo&&icon('next',15)]
-      return jumpTo?button(contents,()=>go(jumpTo),'flat'):box('kl-btn flat static',...contents)
+      const entry=jumpTo?button(contents,()=>go(jumpTo),'flat'):box('kl-btn flat static',...contents)
+      return mr?h('div',{key:row.id},entry,h(Contribution,{row,hub,go,run,blocked,reload})):entry
     }))
     function studioView(){
       if(station)return panels(studioMenu(),box('kl-column',
@@ -664,7 +700,8 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
       if(reviewing&&filters.order==='oldest')rows.sort((a,b)=>String(a.updated).localeCompare(String(b.updated)))
       return panels(reviewing?manageMenu():studioMenu(),box('kl-card',
         pageTitle(reviewing?'待我审核':mine?'我的贡献':'我的草稿',reviewing?'先核对适用范围、正文差异与操作风险，再决定是否发布。':
-          mine?'仅显示本机留有提交回执的提案。':'草稿保存在本机，提交后由维护者决定是否发布。',
+          mine?(hub?'显示本机推送的贡献。MR 合并并同步后生效。':'仅显示本机留有提交回执的提案。'):
+            hub?'草稿保存在本机，提交后通过 CodeHub MR 审核。':'草稿保存在本机，提交后由维护者决定是否发布。',
           mode==='drafts'&&button('新建草稿',()=>start('write'),'primary','add')),
         box('kl-filter',localSearch(reviewing&&data.service?'查找专题、标题或提交人':undefined),
           reviewing&&inputSelect('队列顺序',filters.order||'',[['','最新优先'],['oldest','最早优先']],order=>nav.filter({order})),
@@ -695,8 +732,33 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
             next.length>0&&h('pre',{className:'new'},h('b',null,'提议'),next.join('\n')))):
           h('p',null,'内容与当前版本相同。'))
     }
+    function decideMR(mr,decision){
+      const reject=decision==='reject',merge=decision==='merge'
+      const label=reject?'退回':merge?'合并':'批准'
+      setReason('')
+      setDialog({title:label+' MR !'+mr.iid+'？',body:mr.title+' · '+mr.sha.slice(0,12)+'。'+
+        (merge?'将合并到 '+hub.branch+' 并同步团队知识库。':reject?'退回意见会提交到 CodeHub。':'批准后仍需合并。'),
+        confirm:'确认'+label,danger:reject,mrFeedback:reject,action:reason=>run('正在'+label+' MR',async()=>{
+          const result=await request('codehub-review',{iid:mr.iid,sha:mr.sha,decision,reason:reason.trim()})
+          setReviewVersion(n=>n+1)
+          if(result.state==='merged'){
+            goAfter('/manage','MR 已合并，正在同步知识库。')
+            try{
+              const synced=await request('codehub-sync',{})
+              await reload()
+              setNotice(synced.warning?'MR 已合并，请重新同步。':'MR 已合并，知识库已同步。')
+            }catch(e){throw Error('MR 已合并，知识库同步失败。'+e.message)}
+          }else if(merge)goAfter('/manage','已提交合并请求，等待 CodeHub 完成合并。')
+          else goAfter('/manage',reject?'已提交退回意见。':'MR 已批准，尚未合并。')
+        })})
+    }
     function manageView(){
       if(!isAdmin)return missing()
+      if(hub&&['manage','review'].includes(mode))return panels(manageMenu(),
+        h(Review,{key:path+'/'+reviewVersion,hub,iid:mode==='review'?arg:null,visible,go,decide:decideMR,blocked}))
+      if(hub&&mode==='sources')return panels(manageMenu(),box('kl-column',
+        box('kl-card',pageTitle('知识源','在「设置 → 团队知识库」中调整连接。',button('同步目录',sync,'','refresh',{disabled:blocked})),
+          hubMeta(),h(WebLink,{url:hub.webUrl||hub.derivedWebUrl,label:'打开仓库'})),data.usage&&capacity(data.usage)))
       if(mode==='manage')return itemsView()
       if(mode==='sources')return panels(manageMenu(),box('kl-column',
         box('kl-card',
@@ -760,10 +822,14 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
     function draftView(){
       if(!draft)return pendingBody()
       const r=draft,latest=newer(r)
-      const submit=()=>setDialog({title:'提交团队审阅？',body:'提交前会在副本中隐去能识别的账号、密码和 IP，保留本机原稿。适用范围、操作或质量报告含敏感值时会阻止提交。请核对其他可能泄露的信息。',confirm:'确认提交',
+      const submit=()=>setDialog({title:hub?'提交到 CodeHub？':'提交团队审阅？',body:hub?
+        '将检查后的副本推送到贡献分支，保留本机原稿。请核对敏感信息。'+(hub.apiUrl?'系统会尝试创建 MR。':'推送后请在 CodeHub 网页创建 MR。'):
+        '提交前会在副本中隐去能识别的账号、密码和 IP，保留本机原稿。适用范围、操作或质量报告含敏感值时会阻止提交。请核对其他可能泄露的信息。',confirm:'确认提交',
         action:()=>run('提交中',async()=>{
           const key=await request('submit',{draftId:r.id,etag:r.etag})
-          await reload();goAfter(isAdmin?route('review',key):'/contributions','已提交审核，尚未发布。')
+          await reload()
+          if(hub)goAfter('/contributions','已推送贡献分支，请查看 MR 状态。合并并同步后生效。')
+          else goAfter(isAdmin?route('review',key):'/contributions','已提交审核，尚未发布。')
         })})
       return panels(studioMenu(),box('kl-card kl-paper',
         pageTitle(r.title,r.topic+' · '+scopeLabel(r)+' · 仅自己可见',box('kl-actions',
@@ -961,7 +1027,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
     }
     if(zone==='manage'){
       crumb('知识管理','/manage')
-      crumb(({manage:'待我审核',review:'提案对比',releases:'发布记录',sources:'知识源'})[mode])
+      crumb(({manage:'待我审核',review:hub?'MR 变更':'提案对比',releases:'发布记录',sources:'知识源'})[mode])
     }
     function renderPage(){
       if(!data.role)return empty(failure?'无法加载知识库':'正在从本机读取目录…','',failure&&button('重试',sync))
@@ -1001,19 +1067,20 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
         box('kl-actions kl-sync',
           !trail&&(nav.back||nav.forward)&&historyControls,
           mode!=='home'&&mode!=='search'&&tiny('搜索知识库','search',()=>go('/search')),
-          data.role&&h('span',{className:'kl-synced'+(data.warning?' warning':''),title:data.warning||'上次同步 '+stamp(data.synced)},offline?'离线缓存':data.checking?'核对更新中':data.synced?h(React.Fragment,null,'已同步',h('time',null,stamp(data.synced))):'首次同步'),
-          h('button',{className:'kl-role',type:'button','aria-label':(data.local?'本机个人库':labels[data.role]||'连接中')+' · 知识库连接信息',title:'查看知识库连接信息',onClick:()=>showPanel('connection','知识库连接信息')},
-            icon('person',16),h('span',null,data.local?'本机个人库':labels[data.role]||'连接中')),
-          tiny('同步','refresh',sync,{title:'同步 · 上次同步 '+stamp(data.synced),disabled:blocked}))),
-      (failure||data.warning||busy||notice)&&box('kl-toast'+(failure||data.warning?' error':''),
-        h('span',{role:failure||data.warning?'alert':'status'},failure||data.warning||busy||notice),
-        busy==='学习中'?button('停止学习',()=>learning.current?.abort()):!busy&&data.warning&&!failure?button('重新同步',sync):!busy&&tiny('关闭消息','close',()=>{setNotice('');setFailure('')})),
+          data.role&&h('span',{className:'kl-synced'+(warning?' warning':''),title:warning||'上次同步 '+stamp(syncTime)},offline?'离线缓存':data.checking?'核对更新中':syncTime?h(React.Fragment,null,'已同步',h('time',null,stamp(syncTime))):'首次同步'),
+          h('button',{className:'kl-role',type:'button','aria-label':identity+' · 知识库连接信息',title:'查看知识库连接信息',onClick:()=>showPanel('connection','知识库连接信息')},
+            icon(hub?'branch':'person',16),h('span',null,identity)),
+          tiny('同步','refresh',sync,{title:'同步 · 上次同步 '+stamp(syncTime),disabled:blocked}))),
+      (failure||warning||busy||notice)&&box('kl-toast'+(failure||warning?' error':''),
+        h('span',{role:failure||warning?'alert':'status'},failure||busy||warning||notice),
+        busy==='学习中'?button('停止学习',()=>learning.current?.abort()):!busy&&warning&&!failure?button('重新同步',sync):!busy&&tiny('关闭消息','close',()=>{setNotice('');setFailure('')})),
       box('kl-wrapper',h('div',{className:'kl-scroll',ref:nav.scroller},box('kl-page',trail,renderPage()))),
       dialog&&h('dialog',{className:'kl-dialog',ref:modalRef,'aria-labelledby':'kl-confirm',onCancel:()=>setDialog(null)},
         box('kl-head',h('h2',{id:'kl-confirm'},dialog.title),dialog.panel&&tiny('关闭','close',()=>setDialog(null))),
         dialog.panel==='connection'?connectionPanel():dialog.panel?guidePanel(published):h('p',null,dialog.body),
         dialog.feedback&&h('label',{className:'kl-field'},'退回原因（选填）',h('textarea',{value:reason,maxLength:240,placeholder:'告诉贡献者需要补充什么。请勿填写账号、设备地址等敏感信息。',onChange:e=>setReason(e.target.value)})),
+        dialog.mrFeedback&&h('label',{className:'kl-field'},'退回意见',h('textarea',{value:reason,maxLength:240,placeholder:'请说明需要修改的内容。',onChange:e=>setReason(e.target.value)})),
         dialog.needReason&&h('label',{className:'kl-field'},'停用原因',h('textarea',{value:reason,maxLength:160,onChange:e=>setReason(e.target.value)})),
-        !dialog.panel&&box('kl-end',button('取消',()=>setDialog(null)),button(dialog.confirm,()=>dialog.action(reason),dialog.danger?'danger':'primary',null,{disabled:dialog.needReason&&!reason.trim()}))))
+        !dialog.panel&&box('kl-end',button('取消',()=>setDialog(null)),button(dialog.confirm,()=>dialog.action(reason),dialog.danger?'danger':'primary',null,{disabled:(dialog.needReason||dialog.mrFeedback)&&!reason.trim()}))))
   }
 }

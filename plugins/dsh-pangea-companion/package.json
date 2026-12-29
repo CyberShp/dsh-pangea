@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.js",
     "./desktop-user": "./src/desktop-user.js",
+    "./codehub-profile": "./src/codehub-profile.js",
     "./project-git": "./src/repositories/project-git.js",
     "./client": "./lib/client.js",
     "./skill-library": "./src/live-skill-library.js",

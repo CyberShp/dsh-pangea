@@ -930,6 +930,7 @@ test('PANGEA client registers the workbench and task-oriented product pages', as
   assert.deepEqual(pages.map(page => page.id), ['workbench', 'analysis', 'injection', 'execution', 'environments', 'knowledge', 'agent-runtime'])
   assert.deepEqual(pages.map(page => page.title()), ['工作台', 'PANGEA 分析', '代码打桩', '真机核验', '环境管理', '团队知识库', 'Agent Runtime'])
   assert.deepEqual(pages.map(page => page.order), [0, 10, 15, 20, 25, 26, 30])
+  assert.equal(typeof pages[5].knowledgeSettings, 'function')
   assert.equal(pages[2].available(null, { cwd: '/workspace' }), true)
   assert.equal(pages[2].available(null, {}), false)
   assert.equal(pages[6].available(), false)

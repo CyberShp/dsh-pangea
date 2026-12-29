@@ -1178,3 +1178,14 @@ test('设置可直接进入构建包管理，保留流程绑定和应用更新�
   menu.nodes.find(node => node.children.includes('构建包管理')).props.onClick()
   assert.equal(view.render().nodes.find(node => node.type === packageSettings).props.visible, true)
 })
+
+test('设置通过已注册的团队知识库页面提供 CodeHub 配置', async () => {
+  const view = await updateSettingsPageHarness({ phase: 'idle' }, { section: 'general' })
+  assert.doesNotMatch(view.render().text, /配置知识源/)
+  const knowledgeSettings = () => null
+  view.service.registerPage({ id: 'knowledge', title: '团队知识库', component: () => null, knowledgeSettings })
+  const menu = view.render()
+  assert.match(menu.text, /配置知识源/)
+  menu.nodes.find(node => node.type === 'button' && node.children.includes('团队知识库')).props.onClick()
+  assert.equal(view.render().nodes.find(node => node.type === knowledgeSettings).props.visible, true)
+})
