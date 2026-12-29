@@ -268,7 +268,7 @@ function Pipeline(props) {
       tab === 'run' && h(React.Fragment, null,
         ready && links.map(([url, name]) => h(BuildLink, {key:url, React, url, label:'打开' + name})),
         ready && !links.length && h('small', null, '未配置流水线地址'),
-        ready && record.skill?.request && h('details', null, h('summary', null, '查看构建输入'), h('pre', null, JSON.stringify(record.skill.request, null, 2)))),
+        ready && record.skill?.request && h('details', null, h('summary', null, '查看出包清单 JSON'), h('pre', null, JSON.stringify(record.skill.request, null, 2)))),
       tab === 'output' && register && h(RegisterPackage, {
         key: JSON.stringify([props.scope, task.run_id, task.id, record.build_id]),
         React, scope: props.scope, task, buildId: record.build_id, refresh: props.refresh, reload: snapshot.retry,

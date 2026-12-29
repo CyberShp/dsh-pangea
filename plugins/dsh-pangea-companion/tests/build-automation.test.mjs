@@ -691,3 +691,130 @@ test('人工放包保留同目录自动下载片段，清理遵守保留和核�
   await assert.rejects(readFile(partial),{code:'ENOENT'})
   assert.deepEqual(await readFile(ready.path),payload)
 })
+
+const declaredParameters = [
+  { key:'manifest_branch', type:'branch', label:'构建基线分支', options:['master'], required:true, default:'master' },
+  { key:'build_variant', type:'select', label:'构建变体', required:true, options:['debug','hitest'], default:'hitest' },
+  { key:'collect_logs', type:'boolean', label:'收集日志', default:true },
+  { key:'parallelism', type:'integer', label:'并行数', min:0, max:8, default:4 },
+  { key:'product', type:'text', label:'产品型号' },
+]
+const params = { manifest_branch:'release/qa', build_variant:'debug', collect_logs:false, parallelism:0 }
+
+async function withForm(t) {
+  const f = await transfers(t)
+  const base = f.ctx.serial
+  f.ctx.serial = async (event, call) => {
+    const result = await base(event, call)
+    if (event === 'pangea/build-providers') return result.map(p => ({ ...p, parameters: declaredParameters }))
+    return result
+  }
+  f.base = (await f.scheduler.config()).binding
+  const { binding: saved } = await f.bind(f.base)
+  assert.deepEqual(saved.parameter_defaults, { manifest_branch:'master', build_variant:'hitest', collect_logs:true, parallelism:4 })
+  f.submit = async (request_id = '', parameters, extra) => (await f.send({ action:'pipeline-start',
+    revision:(await f.scheduler.config()).revision, request_id, parameters, ...extra })).job
+  return f
+}
+
+test('参数在首次调用前冻结，恢复不读新默认值。重建沿用上一次参数且不更改旧记录', async t => {
+  const f = await withForm(t)
+  const initial = f.ctx.intercept
+  f.ctx.intercept = async () => {
+    const [frozen] = await f.scheduler.history(scope.build_id)
+    assert.deepEqual(frozen.start_input, f.calls[0].input)
+    throw new Error('lost response')
+  }
+  const first = await f.submit('', params, { repositories:[{repo_id:'ignored'}], branch:'ignored', commit:'ignored' })
+  assert.equal(first.state, 'paused')
+  assert.deepEqual(f.calls[0].input, { version:1, build_id:scope.build_id, repositories:repos, request_id:first.request_id, parameters:params })
+  assert.equal(first.variant, 'debug')
+  assert.ok(!Object.hasOwn(first, 'input_digest'))
+  assert.deepEqual(first.parameters, params)
+  assert.equal(first.provider_id, f.base.provider_id)
+  const override = { manifest_branch:'other', build_variant:'hitest' }
+  await f.bind({ ...f.base, parameter_defaults:override })
+  await assert.rejects(f.send({action:'pipeline-resume',request_id:first.request_id,parameters:override}), /参数/)
+  f.ctx.intercept = initial
+  const queued = await f.act(first,'resume')
+  assert.deepEqual(f.calls[1].input, f.calls[0].input)
+  assert.equal((await f.act(queued)).registered, true)
+  const [main] = await f.idle()
+  assert.deepEqual(main.parameters, params)
+  assert.equal(main.variant_source, 'parameter')
+  assert.equal(main.variant, 'debug')
+  assert.equal(main.can_fetch,true)
+  for(const call of [...f.calls.slice(2),...f.downloads]) assert.equal('parameters' in call.input,false)
+  const next = await f.submit(first.request_id)
+  assert.notEqual(next.request_id,first.request_id)
+  assert.deepEqual(next.parameters,params)
+  await f.act(next)
+  const newest = await f.submit(next.request_id,override)
+  const [a,b,c] = (await f.send({view:'pipeline-jobs'})).jobs
+  assert.deepEqual([a.parameters,b.parameters,c.parameters],[override,params,params])
+  assert.equal(a.request_id,newest.request_id)
+  assert.deepEqual((await f.scheduler.config()).binding.parameter_defaults,override)
+})
+
+test('声明外的值、伪造仓库、非法分支、越界或缺少必填项均在启动前拒绝，支持可选项留空', async t => {
+  const f = await withForm(t)
+  await assert.rejects(f.bind({ ...f.base, main_package:{variant:'hitest', include:['*'], exclude:[]} }),/固定主包/)
+  await assert.rejects(f.bind({ ...f.base, parameter_defaults:{}, allow_agent:true }), /构建基线分支/)
+  await f.bind({ ...f.base, parameter_defaults:{} })
+  await assert.rejects(f.submit(),/构建基线分支/)
+  for (const invalid of [null, [], 'x', { branch:'x' }, { repositories:repos }, { key:'x' },
+      {manifest_branch:'refs/heads/master'}, {collect_logs:'false'}, {parallelism:9}, {build_variant:'product'}]) {
+    await assert.rejects(f.submit('', invalid && invalid.constructor === Object ? {...params,...invalid} : invalid), /参数|分支/)
+  }
+  assert.equal(f.calls.length,0)
+  assert.deepEqual(await f.scheduler.history(scope.build_id), [])
+  await f.submit('',params)
+  assert.deepEqual(f.calls[0].input.parameters,params)
+})
+
+test('讨论助手只能使用已绑定默认值，无声明的旧服务不接受参数', async t => {
+  const legacy = await fixture(t)
+  await assert.rejects(legacy.bind({...binding,parameter_defaults:params}), /声明/)
+  await assert.rejects(legacy.send({action:'pipeline-start', request_id:'', revision:(await legacy.scheduler.config()).revision,parameters:params}), /参数/)
+  const f = await withForm(t)
+  await f.bind({...f.base,allow_agent:true,parameter_defaults:params})
+  const start = { ...scope,action:'pipeline-start' }
+  await assert.rejects(f.scheduler.request(f.root,{...start,parameters:{...params,product:'new'}},true),/参数/)
+  const first = await f.scheduler.request(f.root,start,true)
+  assert.deepEqual(f.calls[0].input.parameters,params)
+  assert.equal((await f.scheduler.request(f.root,start,true)).job.request_id, first.job.request_id)
+  assert.equal(f.calls.length,1)
+})
+
+test('已声明的变体和 MANIFEST 分支若与平台明确提供的证据不一致，禁止登记', async t => {
+  const f = await withForm(t)
+  const initial = f.ctx.intercept
+  const run = async (request_id, manifest_branch, variant, main = {}) => {
+    f.ctx.intercept = (action, result) => {
+      initial(action,result)
+      if (action === 'artifacts') {
+        result.repositories = [{repo_id:'MANIFEST',branch:manifest_branch,commit:'c'.repeat(40)}]
+        result.build_variant = variant
+        Object.assign(result.artifacts[0], main)
+      }
+      return result
+    }
+    return f.act(await f.submit(request_id,params))
+  }
+  const a = await run('', 'other','debug')
+  assert.equal(a.state, 'mismatch')
+  const b = await run(a.request_id, 'release/qa', 'hitest')
+  assert.equal(b.state, 'mismatch')
+  const empty = await run(b.request_id, 'release/qa', 'hitest', { variant: '' })
+  assert.equal(empty.state, 'mismatch')
+  const contradictory = await run(empty.request_id, 'release/qa', 'hitest', { variant: 'debug' })
+  assert.equal(contradictory.state, 'mismatch')
+  const aliases = await run(contradictory.request_id, 'release/qa', 'debug', { build_variant: 'debug', variant: 'hitest' })
+  assert.equal(aliases.state, 'mismatch')
+  assert.deepEqual(await f.list(),[])
+  const c = await run(aliases.request_id,'release/qa','debug', { variant: '' })
+  assert.equal(c.registered,true)
+  const [main] = await f.idle()
+  assert.equal(main.checkout_status,'unverified')
+  assert.equal(main.variant_source,'platform')
+})

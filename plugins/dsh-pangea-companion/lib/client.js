@@ -8393,6 +8393,7 @@ window.__ModuleLoader__.load({
       remote: '未取包', queued: '等待下载', downloading: '下载中', verifying: '校验中',
       ready: '本地包已校验', failed: '取包失败', cancelled: '已取消', missing: '本地缺失',
     }
+    const variantOrigins = { platform: '平台回执', rule: '主包规则', parameter: '构建参数' }
     const transferring = item => ['queued', 'downloading', 'verifying'].includes(item.state)
     const button = (h, label, onClick, disabled, className, attrs) =>
       h('button', { type: 'button', onClick, disabled, className, ...attrs }, label)
@@ -8468,7 +8469,7 @@ window.__ModuleLoader__.load({
       return [wrap, message && React.createElement('span', { className: 'bp-message', role: message.error ? 'alert' : 'status' }, message.text)]
     }
 
-    function stages(h, item) {
+    function stages(h, item, linked) {
       const { deployment, verification } = item
       const environment = deployment || verification
       const stage = (text, done) => h('span', { className: done ? 'bp-done' : 'bp-pending' }, text)
@@ -8476,13 +8477,38 @@ window.__ModuleLoader__.load({
         stage('构建成功', true), stage('远端包已登记', true),
         stage(item.state === 'ready' && item.path ? '本地包已校验' : item.state === 'missing' ? '本地缺失' : '本地待校验',
           item.state === 'ready' && !!item.path),
-        item.progress_unavailable ? stage('部署与核验记录暂不可读', false)
+        item.progress_unavailable ? stage(linked ? '部署记录待核对' : '部署与核验记录暂不可读', false)
           : stage(deployment ? '已部署' + (deployment.source === 'manual' ? '（人工登记）' : '') : '未登记部署', !!deployment),
-        !item.progress_unavailable && stage(verification?.passed ? '真机核验通过' : verification ? '真机核验未通过' : '待真机核验', verification?.passed),
-        environment && h('span', null, environment.environment_name || environment.environment_id))
+        item.progress_unavailable ? linked && stage('核验记录待核对', false)
+          : stage(verification?.passed ? '真机核验通过' : verification ? '真机核验未通过' : '待真机核验', verification?.passed),
+        !linked && environment && h('span', null, environment.environment_name || environment.environment_id))
     }
 
-    function PackageTransfer({ React, item, store, compact }) {
+    function linkedVersion(h, item) {
+      const repos = item.commits || []
+      const repo = repos[0]
+      const count = item.repository_count || repos.length
+      const field = (label, value) => h('span', { className: 'bp-field' }, label, value)
+      return h('div', { className: 'bp-line bp-source' },
+        repo && field('仓库', h('b', { title: repo.repo_id }, repo.repo_id)),
+        repo && field('构建分支', h('b', { title: repo.branch }, deskIcon(h, 'branch', 15), h('span', null, repo.branch))),
+        repo && field('提交', h('b', { className: 'bp-hash', title: repo.commit }, repo.commit.slice(0, 10))),
+        count > 1 && h('span', null, '等 ' + count + ' 个仓库'),
+        item.checkout_status === 'unverified' && h('span', { className: 'bp-note' }, '未核对业务仓'),
+        h('details', null, h('summary', null, '路径与版本详情'),
+          h('div', { className: 'bp-details' },
+            item.state === 'ready' && item.path && h('code', { className: 'bp-path' }, item.path),
+            item.state !== 'ready' && item.file_name && h('code', null, '包名 · ' + item.file_name),
+            item.parameters?.manifest_branch && h('code', null, '构建基线 · ' + item.parameters.manifest_branch),
+            repos.map(r => h('code', { key: r.repo_id }, join('提交清单', r.repo_id, r.branch, r.commit))),
+            item.checkout_repositories?.map(r => h('code', { key: 'checkout-' + r.repo_id }, join('实际检出', r.repo_id, r.branch, r.commit))),
+            h('code', null, join('构建编号', item.build_id, item.job_id)),
+            h('code', null, '包编号 · ' + item.package_id),
+            h('code', null, '请求编号 · ' + item.request_id),
+            h('code', null, 'SHA-256 · ' + item.package_sha256))))
+    }
+
+    function PackageTransfer({ React, item, store, linked = false, compact = linked }) {
       const h = React.createElement
       const [confirm, ask] = React.useState(false)
       const [wrap, message] = useMessage(React)
@@ -8502,22 +8528,29 @@ window.__ModuleLoader__.load({
       const partial = ['failed', 'cancelled'].includes(state) && written > 0
       const canDelete = (ready || partial) && !pinned && !in_use
       const expired = item.error_code === 'ARTIFACT_EXPIRED'
+      const variant = item.variant && item.variant !== 'platform' && (item.primary || item.variant_source === 'platform') &&
+        join(variantOrigins[item.variant_source] || '主包标记', item.variant)
+      const origin = ready && (item.source === 'manual' ? '人工放包' : '自动取包')
+      const environment = item.deployment || item.verification
       return h('div', { className: 'bp-transfer', 'data-state': state },
-        stages(h, item),
-        h('div', { className: 'bp-line' },
+        !linked && stages(h, item),
+        h('div', { className: 'bp-line bp-info' },
+          linked && h('span', { className: 'bp-symbol' }, deskIcon(h, 'box', 22)),
+          linked && h('strong', { title: item.file_name || item.package_id }, item.file_name || item.package_id),
           !ready && state !== 'missing' && h('span', { className: 'bp-state' }, states[state]),
-          amount && h('span', null, amount),
-          ready && h('span', null, item.source === 'manual' ? '人工放包' : '自动取包'),
-          item.variant && item.variant !== 'platform' && (item.primary || item.variant_source === 'platform') &&
-            h('span', null, (item.variant_source === 'platform' ? '平台回执' : item.variant_source === 'rule' ? '主包规则' : '主包标记') + ' · ' + item.variant),
-          item.checkout_status === 'unverified' && h('span', { className: 'bp-note' }, '未核对业务仓'),
+          !linked && amount && h('span', null, amount),
+          !linked && origin && h('span', null, origin),
+          variant && h('span', { className: 'bp-variant' }, variant),
+          linked && (origin || amount) && h('span', null, join(origin, amount)),
+          !linked && item.checkout_status === 'unverified' && h('span', { className: 'bp-note' }, '未核对业务仓'),
           in_use && h('span', null, '使用中'),
           pinned && h('span', null, '已保留'),
           h('div', { className: 'bp-line bp-actions' },
             active && button(h, '取消取包', send('cancel'), disabled),
             !active && !ready && !expired && button(h, retry ? '重新取包' : '取包', send('fetch'), disabled || !item.can_fetch, 'bp-primary'),
-            ready && button(h, '打开目录', () => wrap(() => openDirectory(path.replace(/[^\\/]+$/, '').replace(/([^:])[\\/]$/, '$1'))), disabled, 'bp-primary'),
+            ready && button(h, '打开目录', () => wrap(() => openDirectory(path.replace(/[^\\/]+$/, '').replace(/([^:])[\\/]$/, '$1'))), disabled, linked ? undefined : 'bp-primary'),
             ready && button(h, '复制路径', () => wrap(() => copyPath(path)), disabled),
+            linked && button(h, deskIcon(h, 'refresh', 16), store.retry, store.busy, 'bp-refresh', { 'aria-label': '刷新包状态', title: '刷新包状态' }),
             !compact && !active && (ready || pinned) && button(h, pinned ? '取消保留' : '保留', send('pin', { pinned: !pinned }), disabled),
             !compact && (ready || partial) && button(h, partial ? '删除临时文件' : '删除本地包', () => ask(true), disabled || !canDelete || confirm, 'bp-delete',
               { title: in_use ? '包正在使用中' : pinned ? '请先取消保留' : '只删除本地文件' }))),
@@ -8530,7 +8563,10 @@ window.__ModuleLoader__.load({
         !active && !ready && !item.can_fetch && !item.message && h('span', null, '当前构建服务不可取包，请检查绑定和取包能力。'),
         item.message && h('span', { className: 'bp-note' }, join(item.error_code, item.message)),
         message,
-        ready && h('code', { className: 'bp-path' }, path),
+        linked && linkedVersion(h, item),
+        linked && stages(h, item, true),
+        linked && environment && h('span', null, '记录环境 · ' + (environment.environment_name || environment.environment_id)),
+        !linked && ready && h('code', { className: 'bp-path' }, path),
         confirm && canDelete && h('div', { className: 'bp-line bp-warning', role: 'group', 'aria-label': '确认删除本地包' },
           h('span', null, item.previous_parts?.length ? '将删除此包的本地文件和原目录临时文件，保留远端包和构建记录。' : '将删除此包的本地文件，保留远端包和构建记录。'),
           button(h, '返回', () => ask(false), disabled),
@@ -8762,6 +8798,49 @@ window.__ModuleLoader__.load({
     .bp-ui .bp-warning { padding:10px; border-radius:8px }
     .bp-ui .bp-empty { text-align:center; padding:30px 0 }
     .bp-ui nav.bp-actions { margin-top:16px }
+    .bp-ui .bp-linked { padding:0; container-type:inline-size; overflow:hidden }
+    .bp-linked .bp-transfer { margin:0; padding:20px 24px; gap:16px }
+    .bp-linked .bp-info strong { font-size:16px; max-width:min(100%,42ch); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+    .bp-linked .bp-symbol { display:grid; place-items:center; width:34px; height:34px; border-radius:9px; background:#ecf4ff; color:var(--bp-blue) }
+    .bp-linked .bp-variant { font-size:12px; font-weight:600; padding:2px 8px; border-radius:5px; background:#edf4ff; color:#175abd }
+    .bp-linked .bp-info .bp-actions { gap:8px }
+    .bp-linked .bp-info button.bp-refresh { padding:6px 8px }
+    .bp-linked .bp-source { gap:8px 24px; font-size:14px }
+    .bp-linked .bp-field { display:inline-flex; align-items:center; white-space:nowrap; gap:7px }
+    .bp-linked .bp-field b { font-weight:500; color:var(--bp-ink) }
+    .bp-linked .bp-field b, .bp-linked .bp-field b span { min-width:0; max-width:30ch; overflow:hidden; text-overflow:ellipsis }
+    .bp-linked .bp-field b:has(svg) { display:inline-flex; align-items:center; gap:5px }
+    .bp-linked .bp-field svg { flex:none }
+    .bp-linked .bp-field .bp-hash { font:13px ui-monospace,Consolas,monospace }
+    .bp-ui .bp-linked .bp-source details { margin:0 0 0 auto; border:none; padding:0 }
+    .bp-ui .bp-linked .bp-source summary { cursor:pointer; color:#1458be; font-size:13px; font-weight:500; list-style:none }
+    .bp-linked .bp-source summary::after { content:'⌄'; padding-left:6px }
+    .bp-linked .bp-source details[open] { flex-basis:100% }
+    .bp-linked .bp-source details[open] summary { text-align:right }
+    .bp-linked .bp-source details[open] summary::after { content:'⌃' }
+    .bp-linked .bp-details { border-radius:8px; background:#f5f7fb; padding:10px 14px; margin-top:8px; max-height:260px; overflow:auto }
+    .bp-linked .bp-details .bp-path { padding:0; background:transparent }
+    .bp-linked .bp-stages { padding-top:2px; gap:8px; font-size:13px }
+    .bp-linked .bp-stages > span:is(.bp-done,.bp-pending) { gap:8px; font-weight:500; flex:1 1 auto }
+    .bp-linked .bp-stages > span:is(.bp-done,.bp-pending)::before { width:17px; height:17px; display:grid; flex:none;
+      place-content:center; border:1.5px solid #bdc9d9; border-radius:50%; box-sizing:border-box; font:700 11px/1 sans-serif }
+    .bp-ui .bp-linked .bp-stages > span.bp-done::before { content:'✓'; background:#12815f; color:white; border:0 }
+    .bp-linked .bp-stages > span:not(:last-child)::after { content:''; flex:1; min-width:15px; height:1px; background:#ced8e5; margin:0 5px }
+    .bp-linked .bp-stages > .bp-done:has(+.bp-done)::after { background:#82c8b2 }
+    .bp-linked .bp-stages > span:last-child { flex:0 1 auto }
+    .bp-ui .bp-linked .bp-burn { padding:16px 24px; background:#f7faff; border-top:1px solid #e2e9f4; gap:12px }
+    .bp-linked .bp-burn strong { color:#067050; font-size:14px }
+    .bp-linked .bp-burn .bp-actions { gap:12px }
+    .bp-linked .bp-burn button.bp-primary { padding:8px 16px; font-size:14px; font-weight:500 }
+    .bp-linked .bp-burn button.bp-secondary { background:none; color:#175abd; border-color:transparent }
+    .bp-linked .bp-line button { white-space:normal; overflow-wrap:anywhere }
+    @container (max-width:800px) {
+      .bp-linked .bp-stages > span:not(:last-child)::after { display:none }
+      .bp-linked .bp-stages > span:is(.bp-done,.bp-pending) { flex:0 1 auto }
+      .bp-linked .bp-stages { gap:10px 16px }
+      .bp-linked .bp-line .bp-actions { margin-left:0; justify-content:flex-start }
+      .bp-linked .bp-transfer, .bp-ui .bp-linked .bp-burn { padding:16px }
+    }
     `
 
     return { useBuildPackages, PackageTransfer, BuildPackages, buildPackagesStyle }
@@ -16693,8 +16772,227 @@ window.__ModuleLoader__.load({
     return { InjectionPoints, InjectionVersions }
     })()
 
+    const __buildParameters = (() => {
+    // Shared by the form, the scheduler, and Desktop's Skill loader. Fields are
+    // public build configuration, never commands, checkout overrides or secrets.
+    const allowed = new Set(['key', 'label', 'type', 'required', 'default', 'description', 'placeholder', 'options', 'min', 'max'])
+    const reserved = new Set(['build_id', 'request_id', 'job_id', 'repositories', 'repo_id', 'branch', 'commit', 'version', 'parameters',
+      'prototype', ...Object.getOwnPropertyNames(Object.prototype).map(name => name.toLowerCase())])
+    const sensitive = /password|passwd|secret|token|credential|authorization|bearer|cookie|(?:api|private|access)_?key|(?:^|_)(?:pwd|auth)(?:_|$)/i
+    const kinds = new Set(['text', 'integer', 'boolean', 'select', 'branch'])
+    const variants = new Set(['debug', 'hitest', 'product', 'asan'])
+    const object = value => value && typeof value === 'object' && !Array.isArray(value)
+
+    function check(ok, message = '请检查构建参数声明。') {
+      if (!ok) throw Object.assign(new Error(message), { code: 'INVALID_BUILD_PARAMETERS' })
+    }
+
+    function text(value, limit = 256, message) {
+      check(typeof value === 'string' && !/[\x00-\x1f\x7f]/.test(value), message)
+      const result = value.trim()
+      check(result.length > 0 && result.length <= limit, message)
+      return result
+    }
+
+    function branch(value, message) {
+      // A short branch name, not a refspec, revision expression or full ref.
+      check(!/^(?:-|refs\/|HEAD$|@$)|\.\.|@\{|[\s~^:?*\[\\]|\.$/.test(value) &&
+        value.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock')), message)
+      return value
+    }
+
+    function valueOfField(field, value) {
+      const { label, type, min, max, options } = field
+      const message = '请检查构建参数「' + label + '」。'
+      if (type === 'boolean') {
+        check(typeof value === 'boolean', message)
+        return value
+      }
+      if (type === 'integer') {
+        check(Number.isSafeInteger(value) && (min === undefined || value >= min) && (max === undefined || value <= max), message)
+        return value
+      }
+      const string = text(value, 256, message)
+      if (type === 'branch') return branch(string, '请填写有效的「' + label + '」短分支名。')
+      if (type === 'select') check(options.includes(string), message)
+      return string
+    }
+
+    function parameterSchema(raw) {
+      if (raw === undefined) return
+      check(Array.isArray(raw) && raw.length > 0 && raw.length <= 32)
+      const keys = new Set()
+      return raw.map(entry => {
+        check(object(entry) && Object.keys(entry).every(key => allowed.has(key)))
+        const { key, type } = entry
+        check(typeof key === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key) &&
+          !reserved.has(key.toLowerCase()) && !sensitive.test(key) && !keys.has(key) && kinds.has(type))
+        keys.add(key)
+        const field = { key, label: text(entry.label, 64), type }
+        if (Object.hasOwn(entry, 'required')) {
+          check(typeof entry.required === 'boolean')
+          field.required = entry.required
+        }
+        for (const hint of ['description', 'placeholder']) {
+          if (Object.hasOwn(entry, hint)) field[hint] = text(entry[hint])
+        }
+        for (const bound of ['min', 'max']) {
+          if (Object.hasOwn(entry, bound)) {
+            check(type === 'integer' && Number.isSafeInteger(entry[bound]))
+            field[bound] = entry[bound]
+          }
+        }
+        if (field.min !== undefined && field.max !== undefined) check(field.min <= field.max)
+        if (type === 'select' || Object.hasOwn(entry, 'options')) {
+          const { options } = entry
+          check((type === 'branch' || type === 'select') && Array.isArray(options) && options.length > 0 && options.length <= 64)
+          field.options = options.map(option => type === 'branch' ? branch(text(option)) : text(option))
+          check(new Set(field.options).size === field.options.length)
+        }
+        if (key === 'manifest_branch') check(type === 'branch')
+        if (key === 'build_variant') check(type === 'select' && field.required && field.options.every(option => variants.has(option)))
+        if (Object.hasOwn(entry, 'default')) field.default = valueOfField(field, entry.default)
+        return field
+      })
+    }
+
+    // Missing optional values are omitted. Defaults are applied by the scheduler
+    // before freezing the request, never looked up again when replaying a job.
+    function parameterValues(fields, values, { partial = false } = {}) {
+      check(Array.isArray(fields) && object(values), '构建参数格式无效。')
+      const result = {}
+      for (const field of fields) {
+        if (Object.hasOwn(values, field.key)) result[field.key] = valueOfField(field, values[field.key])
+        else check(partial || !field.required, '请填写构建参数「' + field.label + '」。')
+      }
+      check(Object.keys(result).length === Object.keys(values).length, '存在未声明的构建参数，请刷新后重试。')
+      return result
+    }
+
+    return { parameterSchema, parameterValues }
+    })()
+
+    const __buildParameterForm = (() => {
+    const { parameterValues } = __buildParameters
+    // A saved empty dictionary is deliberate: clearing an optional field must not
+    // resurrect its Skill default on the next visit or on a rebuild.
+    function parameterDefaults(fields, saved) {
+      return saved ?? Object.fromEntries(fields.filter(f => Object.hasOwn(f, 'default')).map(f => [f.key, f.default]))
+    }
+
+    // Keep the editor's raw string while typing. Only send fields declared by the
+    // selected Skill. Zero and an explicit boolean false are both meaningful.
+    function parameterDraft(fields, draft, partial = false) {
+      const values = {}
+      const errors = {}
+      for (const field of fields) {
+        const value = draft[field.key]
+        const populated = value !== undefined && !(typeof value === 'string' && value.trim() === '')
+        const typed = field.type === 'integer' && typeof value === 'string' && /^-?\d+$/.test(value.trim()) ? Number(value) : value
+        try {
+          Object.assign(values, parameterValues([field], populated ? { [field.key]: typed } : {}, { partial }))
+        } catch (e) { errors[field.key] = e.message }
+      }
+      return { values, errors, valid: !Object.keys(errors).length }
+    }
+
+    const format = value => typeof value === 'boolean' ? (value ? '是' : '否') : String(value)
+
+    function ParameterFields({ React, fields, draft, errors, update, reset, disabled, title, note }) {
+      const h = React.createElement
+      const uid = React.useId()
+      const control = field => {
+        const { key, type, label, required, placeholder, options, description, min, max } = field
+        const id = uid + key
+        const message = errors[key] || description
+        const props = {
+          id, 'aria-label': label, 'aria-required': !!required,
+          'aria-invalid': !!errors[key], 'aria-describedby': message ? id + '-note' : undefined,
+          disabled, value: draft[key] ?? '',
+        }
+        const change = value => update({ ...draft, [key]: value })
+        const select = type === 'select' || type === 'boolean'
+        const integer = type === 'integer'
+        const choices = type === 'boolean' ? [true, false] : options
+        const suggestions = type === 'branch' && options?.length > 0
+        const range = integer && [min != null && '最小 ' + min, max != null && '最大 ' + max].filter(Boolean).join('，')
+        return h('div', { className: 'ci-param-field', key },
+          h('label', { htmlFor: id }, label, required && h('span', { 'aria-hidden': true }, ' *')),
+          select ? h('select', { ...props, value: String(props.value), onChange: e => {
+            const value = e.currentTarget.value
+            change(type === 'boolean' && value !== '' ? value === 'true' : value)
+          } }, h('option', { value: '' }, placeholder || (required ? '请选择' : '未指定')),
+          choices.map(option => h('option', { key: String(option), value: String(option) }, format(option))))
+            : h('input', { ...props, type: integer ? 'number' : 'text', autoComplete: 'off',
+              placeholder: placeholder || range || (type === 'branch' ? '输入或选择基线分支' : ''),
+              ...(integer ? { min, max, step: 1 } : { maxLength: 256, list: suggestions ? id + '-list' : undefined }),
+              // Browsers expose an incomplete number such as "2e" as an
+              // empty value. Mark it invalid instead of silently omitting it.
+              onInput: e => change(integer && e.currentTarget.validity?.badInput ? null : e.currentTarget.value) }),
+          suggestions && h('datalist', { id: id + '-list' }, options.map(value => h('option', { key: value, value }))),
+          message && h('small', { id: id + '-note', role: errors[key] ? 'alert' : undefined }, message))
+      }
+      return h('section', { className: 'ci-params', 'aria-label': title },
+        h('div', { className: 'ci-param-title' }, h('b', null, title),
+          h('button', { type: 'button', disabled, onClick: reset }, '恢复默认值')),
+        h('div', { className: 'ci-param-grid' }, fields.map(control)),
+        h('small', null, note + '请勿填写凭据。'))
+    }
+
+    function submittedParameters(h, parameters, fields) {
+      if (!parameters) return null
+      const entries = Object.entries(parameters)
+      return h('details', { className: 'ci-submitted' },
+        h('summary', null, '已提交参数 · ' + entries.length),
+        h('dl', { className: 'ci-param-grid' }, entries.map(([key, value]) =>
+          h('div', { key }, h('dt', null, fields?.find(f => f.key === key)?.label || key), h('dd', null, format(value))))))
+    }
+
+    function businessVersions(h, record) {
+      const rows = record?.skill?.request?.repositories
+      if (!rows?.length) return null
+      return h('section', { className: 'ci-params', 'aria-label': '业务仓版本' },
+        h('div', { className: 'ci-param-title' }, h('b', null, '业务仓版本'), h('small', null, '已推送 · 只读')),
+        h('div', { className: 'ci-versions' }, rows.map(({ repo_id, branch, commit }) =>
+          h('div', { key: repo_id }, h('b', null, repo_id), h('span', null, '分支 ', branch),
+            h('code', { title: commit }, commit.slice(0, 10))))))
+    }
+
+    const parameterStyle = `
+    .ci-params {
+      min-width:0; display:grid; grid-template-columns:minmax(0,1fr); gap:12px;
+      padding:16px; border:1px solid var(--vd-line, var(--pangea-hairline,#dfe6f1)); border-radius:10px;
+      color:var(--vd-ink, var(--pangea-ink,#22334a)); overflow-wrap:anywhere; font-size:14px
+    }
+    .ci-param-title {display:flex; align-items:center; justify-content:space-between; gap:8px 14px; flex-wrap:wrap}
+    :is(.build-bindings,.ed-shell .iw-main .iw-panel) .ci-param-title button {
+      background:transparent; color:var(--pangea-link,#175bc3); padding:4px; border:none; cursor:pointer; font-size:13px
+    }
+    .ci-param-grid {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)); gap:14px 18px}
+    .ci-params .ci-param-field {display:flex; flex-direction:column; gap:6px; min-width:0}
+    .ci-params .ci-param-field label {display:block; margin:0; font-size:13px; line-height:1.45; color:inherit}
+    .ci-params .ci-param-field label span {color:#b3273d}
+    :is(.build-bindings,.ed-shell .iw-main .iw-desk) .ci-param-field :is(input,select) {
+      box-sizing:border-box; width:100%; min-width:0; min-height:36px; border:1px solid var(--vd-line,#d5dfeb);
+      background:white; color:inherit; font:inherit; padding:7px 10px; margin:0; border-radius:8px
+    }
+    :is(.build-bindings,.ed-shell .iw-main .iw-desk) .ci-param-field :is(input,select)[aria-invalid=true] {border-color:#c83d53}
+    :is(.build-bindings,.ed-shell .iw-main .iw-ci) .ci-params small {
+      margin:0; color:var(--vd-muted,#556780); line-height:1.55; font-size:12px
+    }
+    :is(.build-bindings,.ed-shell .iw-main .iw-ci) .ci-params small[role=alert] {color:#b3273d}
+    .ci-versions {display:grid; gap:8px; max-height:170px; overflow:auto}
+    .ci-versions>div {display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr) auto; align-items:baseline; gap:12px; font-size:13px}
+    .ci-submitted dl {margin:8px 0; overflow-wrap:anywhere}
+    .ci-submitted dd {margin:4px 0 0; color:var(--vd-ink,#24354a)}
+    `
+
+    return { parameterDefaults, parameterDraft, ParameterFields, submittedParameters, businessVersions, parameterStyle }
+    })()
+
     const __intranetBuildView = (() => {
     const { injectionRequest, useInjectionRead } = __faultInjectionView
+    const { businessVersions, parameterDefaults, parameterDraft, ParameterFields, parameterStyle, submittedParameters } = __buildParameterForm
     const { deskIcon } = __verificationWorkspaceUi
     const { buildPackagesStyle, PackageTransfer, useBuildPackages } = __buildPackagesView
     const operations = { start: '启动构建', status: '查询状态', artifacts: '读取产物', cancel: '取消构建（可选）' }
@@ -16730,7 +17028,11 @@ window.__ModuleLoader__.load({
       const update = patch => { edit({ ...draft, ...patch }); check(false); confirm(false) }
       const tools = Object.fromEntries(Object.entries(draft.tools).filter(([, value]) => value))
       const mapped = Object.values(tools)
-      const rule = draft.main_package
+      const fields = provider?.parameters || []
+      const parameterInputs = parameterDefaults(fields, draft.parameter_defaults)
+      const params = parameterDraft(fields, parameterInputs, !draft.allow_agent)
+      const staticRules = provider?.main_package && !fields.some(field => field.key === 'build_variant')
+      const rule = staticRules && draft.main_package
       const ruleField = (key, label) => {
         const single = provider.main_package[key] === 'string'
         return h('label', null, label, h(single ? 'input' : 'textarea', {
@@ -16741,11 +17043,13 @@ window.__ModuleLoader__.load({
       }
       const available = provider && ['start', 'status', 'artifacts'].every(k => tools[k]) &&
         mapped.every(name => provider.tools.includes(name)) && mapped.length === new Set(mapped).size
-      const valid = available && validNumber(draft.poll_seconds, 5, 3600) && validNumber(draft.timeout_minutes, 1, 1440) &&
+      const valid = available && params.valid && validNumber(draft.poll_seconds, 5, 3600) && validNumber(draft.timeout_minutes, 1, 1440) &&
         (!rule || (provider?.main_package && rule.include.some(x => x.trim())))
       const submit = action => {
+        if (!valid || busy) return
         const value = { provider_id: draft.provider_id, allow_agent: draft.allow_agent, tools, poll_seconds: +draft.poll_seconds, timeout_minutes: +draft.timeout_minutes }
         const patterns = entries => entries.map(x => x.trim()).filter(Boolean)
+        if (fields.length) value.parameter_defaults = params.values
         if (rule) value.main_package = { variant: rule.variant, include: patterns(rule.include), exclude: patterns(rule.exclude) }
         check(false)
         return run(action, { revision, binding: value }, () => action === 'pipeline-check' ? check(true) : close())
@@ -16756,18 +17060,30 @@ window.__ModuleLoader__.load({
       }), h('small', null, min + ' – ' + max))
       return h('section', { className: 'iw-register iw-ci-settings', 'aria-label': '构建设置' },
         h('label', null, '构建服务', h('select', { 'aria-label': '构建服务', value: draft.provider_id, disabled: busy,
-          onChange: e => update(defaults(providers.find(p => p.id === e.currentTarget.value), draft)) },
+          onChange: e => {
+            // Replace instead of merging. An unrelated service cannot inherit
+            // the current Skill's parameters, file selection rules or grants.
+            edit(defaults(providers.find(p => p.id === e.currentTarget.value), draft))
+            check(false)
+            confirm(false)
+          } },
         !provider && h('option', { value: draft.provider_id, disabled: true }, binding ? '原服务已不可用' : '未发现服务'),
         providers.map(p => h('option', { key: p.id, value: p.id }, join(p.kind === 'skill' ? 'Skill' : 'MCP', p.name))))),
         provider && h('small', null, provider.kind === 'skill' && provider.fetch
           ? '支持取包。可在「构建包管理」设置下载目录和自动取包。' : '此服务仅支持登记产物，不能自动下载。'),
-        provider?.main_package && h('label', null, '主包变体', h('select', {
+        fields.length > 0 && h(React.Fragment, null,
+          h('style', null, parameterStyle),
+          h(ParameterFields, { React, title: '构建参数默认值', fields, draft: parameterInputs, errors: params.errors,
+            note: draft.allow_agent ? 'Agent 自动启动时使用这些值，请补齐带 * 的参数。' : '手动构建可临时调整，带 * 的参数需在启动前填齐。',
+            update: values => update({ parameter_defaults: values }),
+            reset: () => update({ parameter_defaults: parameterDefaults(fields) }), disabled: busy })),
+        staticRules && h('label', null, '主包变体', h('select', {
           'aria-label': '主包变体', disabled: busy, value: rule?.variant || '',
           onChange: e => update({ main_package: e.currentTarget.value
             ? { variant: e.currentTarget.value, include: [], exclude: [] } : undefined }),
         }, h('option', { value: '' }, '沿用平台规则'),
         ['debug','hitest','product','asan'].map(v => h('option', { key: v, value: v }, v)))),
-        provider?.main_package && rule && h(React.Fragment, null,
+        rule && h(React.Fragment, null,
           h('div', { className: 'iw-ci-fields' }, ruleField('include', '主包包含规则'), ruleField('exclude', '排除规则（可选）')),
           h('small', null, '按内网 Skill 的匹配语法填写，需唯一命中主包。仅对本次绑定生效，切换规则前请先完成在途构建。')),
         !providers.length && h('p', null, '请先在内网安装构建 Skill 或配置 MCP 服务，然后刷新服务列表。'),
@@ -16798,7 +17114,7 @@ window.__ModuleLoader__.load({
       job.build_id, job.request_id, job.job_id, item.package_id, item.artifact_ref, item.package_sha256,
     ])
 
-    function Receipt({ React, job, store, items }) {
+    function Receipt({ React, job, store, items, service }) {
       const h = React.createElement
       const progress = Number.isFinite(job.progress) && job.progress >= 0 && job.progress <= 100
       return h('div', { className: 'iw-ci-receipt', 'data-state': job.state },
@@ -16811,6 +17127,7 @@ window.__ModuleLoader__.load({
         h('small', null, join(job.job_id ? '任务 ' + job.job_id : '请求 ' + job.request_id,
           job.updated_at && new Date(job.updated_at).toLocaleString())),
         job.message && h('span', null, join(job.error_code, job.message)),
+        submittedParameters(h, job.parameters, service?.id === job.provider_id ? service?.parameters : undefined),
         job.checkout_status === 'unverified' && h('span', { className: 'iw-ci-warning' }, '平台仅提供 MANIFEST 检出记录。'),
         job.state === 'paused' && job.build_state !== 'succeeded' && h('p', null, '远端可能仍在构建。恢复跟踪将沿用本次请求。'),
         job.state === 'mismatch' && h('p', null, '该回执不可用于核验。请核对流水线实际使用的提交。'),
@@ -16840,10 +17157,12 @@ window.__ModuleLoader__.load({
     function bindingStatus(h, config) {
       const { binding, providers } = config.data || {}
       const service = providers?.find(p => p.id === binding?.provider_id)
+      const variant = binding?.parameter_defaults?.build_variant
       return h('div', { className: 'iw-ci-status' },
         h('b', null, !config.data ? (config.error ? '读取失败' : '读取构建服务…') : !binding ? '未绑定构建服务'
           : service?.name || join(binding.provider, '已不可用')),
-        binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.main_package?.variant, binding.allow_agent ? 'Agent 可启动' : '仅手动启动',
+        binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill',
+          variant ? '默认 ' + variant : binding.main_package?.variant, binding.allow_agent ? 'Agent 可启动' : '仅手动启动',
           service && (service.fetch && binding.fetch ? '支持取包' : '仅登记产物'))))
     }
 
@@ -16964,16 +17283,31 @@ window.__ModuleLoader__.load({
           lock.current = false
         }
       }
-      const operate = op => run('pipeline-' + op, { ...target, request_id: job?.request_id || '', ...(op === 'start' && { revision }) })
       const active = tracking(job)
       const paused = job?.state === 'paused'
+      const fields = service?.parameters || []
+      const baseline = parameterDefaults(fields, binding?.parameter_defaults)
+      // Polls can replace the response objects every few seconds. Keep edits
+      // scoped to this delivery, binding revision and predecessor request.
+      const draftKey = JSON.stringify([scope, target, service?.id, revision, job?.request_id])
+      const [draft, edit] = React.useState(null)
+      const prior = job?.provider_id === service?.id ? job?.parameters : null
+      const values = draft?.key === draftKey ? draft.values : prior ?? baseline
+      const params = parameterDraft(fields, values)
+      const operate = op => {
+        if (op === 'start' && !params.valid) return
+        return run('pipeline-' + op, { ...target, request_id: job?.request_id || '',
+          ...(op === 'start' && { revision, ...(fields.length && { parameters: params.values }) }) })
+      }
       const blocked = busy || !!(config.error || history.error) || !binding || !service || !history.data || !ready
       const action = confirm && confirm.id === job?.request_id && confirm.revision === revision && confirm.state === job.state &&
         (confirm.action !== 'cancel' || job.can_cancel) && confirm.action
       const prompt = action => ask({ action, id: job.request_id, state: job.state, revision })
+      const revise = values => { ask(null); edit({ key: draftKey, values }) }
       const refresh = () => { fail(''); ask(null); config.retry(); history.retry(); store.retry() }
       const failure = history.error || config.error
       return h('section', { className: 'iw-ci', 'aria-label': output ? '自动构建产物' : '自动构建' },
+        (!output || history.data?.some(row => row.parameters)) && h('style', null, parameterStyle),
         !output && h('div', { className: 'iw-ci-line' }, deskIcon(h, 'cable'),
           bindingStatus(h, config),
           button(h, '刷新状态', refresh, busy),
@@ -16983,25 +17317,31 @@ window.__ModuleLoader__.load({
         !!attempts.length && h('style', null, buildPackagesStyle),
         !!attempts.length && store.error && h('div', { role: 'alert', className: 'iw-caution' },
           store.error, button(h, '刷新构建包', store.retry, busy || store.busy)),
-        job && h(Receipt, { React, job, store, items }),
+        !output && businessVersions(h, record),
+        job && h(Receipt, { React, job, store, items, service }),
         record && !output && h(React.Fragment, null,
           !ready && h('p', null, '仅能为已确认推送的当前版本启动构建。'),
+          fields.length > 0 && history.data && !active && !paused && ready && h(ParameterFields, {
+            React, fields, draft: values, errors: params.errors, disabled: blocked,
+            title: job ? '重新构建参数' : '本次构建参数', update: revise, reset: () => revise(baseline),
+            note: prior && draft?.key !== draftKey ? '已沿用上次提交的参数。临时调整仅对本次构建生效。' : '临时调整仅对本次构建生效。',
+          }),
           action && h('p', { className: 'iw-ci-warning' }, action === 'cancel'
             ? '将请求取消远端任务 ' + job.job_id + '，最终状态以流水线回执为准。' : '将用同一份提交清单再次启动构建。已有登记包或核验记录时，新产物仅存入历史。'),
           h('div', { className: 'iw-ci-actions' },
             action ? h(React.Fragment, null,
               button(h, '返回', () => ask(null), busy),
-              button(h, action === 'cancel' ? '确认取消构建' : '确认重新构建', () => operate(action), blocked, true)) :
+              button(h, action === 'cancel' ? '确认取消构建' : '确认重新构建', () => operate(action), blocked || (action === 'start' && !params.valid), true)) :
             h(React.Fragment, null,
               (active || paused) && job.job_id && job.can_cancel && button(h, '取消构建', () => prompt('cancel'), blocked),
               active && job.job_id && button(h, '刷新进度', () => operate('refresh'), blocked),
               paused && button(h, '恢复跟踪', () => operate('resume'), blocked, true),
               !active && !paused && binding && button(h, job ? '重新构建' : '启动构建',
-                () => job ? prompt('start') : operate('start'), blocked, true)))),
+                () => job ? prompt('start') : operate('start'), blocked || !params.valid, true)))),
         pending && h('span', { role: 'status' }, '正在等待回执…'),
         error && h('span', { role: 'alert', className: 'iw-caution' }, error),
         past.length > 0 && h('details', null, h('summary', null, '历史构建与产物 · ' + past.length),
-          past.map(row => h(Receipt, { key: row.request_id, React, job: row, store, items }))))
+          past.map(row => h(Receipt, { key: row.request_id, React, job: row, store, items, service }))))
     }
 
     return { BuildBindingPanel, IntranetBuild }
@@ -17277,7 +17617,7 @@ window.__ModuleLoader__.load({
           tab === 'run' && h(React.Fragment, null,
             ready && links.map(([url, name]) => h(BuildLink, {key:url, React, url, label:'打开' + name})),
             ready && !links.length && h('small', null, '未配置流水线地址'),
-            ready && record.skill?.request && h('details', null, h('summary', null, '查看构建输入'), h('pre', null, JSON.stringify(record.skill.request, null, 2)))),
+            ready && record.skill?.request && h('details', null, h('summary', null, '查看出包清单 JSON'), h('pre', null, JSON.stringify(record.skill.request, null, 2)))),
           tab === 'output' && register && h(RegisterPackage, {
             key: JSON.stringify([props.scope, task.run_id, task.id, record.build_id]),
             React, scope: props.scope, task, buildId: record.build_id, refresh: props.refresh, reload: snapshot.retry,
@@ -26416,10 +26756,22 @@ window.__ModuleLoader__.load({
     function createLiveVerificationWorkspace(React) {
       const h = React.createElement
 
-      function BurnControls({ source, store, selection, querySuffix, item }) {
+      // The package list shows the latest result across environments. A selected
+      // machine must never inherit another target's deployment or verification.
+      function packageForTarget(item, environmentId, targetKey, network) {
+        if (!environmentId || !item.environments?.length) return item
+        const rows = item.environments.filter(row => row.environment_id === environmentId)
+        const selection = network?.network_selection
+        const ambiguous = rows.length > 1 || selection?.host || selection?.array
+        const match = targetKey ? rows.find(row => row.target_key === targetKey) : !ambiguous && rows[0]
+        return { ...item, deployment: match?.deployment, verification: match?.verification,
+          progress_unavailable: item.progress_unavailable || Boolean(rows.length && !targetKey && ambiguous) }
+      }
+
+      function LinkedTransfer({ source, store, selection, querySuffix, item, environmentId, targetKey }) {
         const [busy, setBusy] = React.useState(false)
         const [result, show] = React.useState({})
-        const { environment_id, network, key } = selection
+        const { environment_id, network, key } = selection || {}
         const submit = async register => {
           const [run_id, task] = key.startsWith('build:') ? [] : key.replace(/^task:/, '').split('\0')
           setBusy(true)
@@ -26434,25 +26786,38 @@ window.__ModuleLoader__.load({
               ...(register && { confirmed: true, target_key: result.checked.target_key }),
             }) })
             const receipt = register ? data.deployment : data.checked
-            if (receipt?.request_id !== source.request_id || receipt.environment_id !== environment_id ||
-                receipt.job_id !== source.job_id || !receipt.target_key) throw new Error('复核回执不匹配，请刷新后重试。')
+            if (!receipt?.target_key || receipt.environment_id !== environment_id ||
+                (register && receipt.target_key !== result.checked.target_key) ||
+                ['request_id', 'build_id', 'job_id', 'package_id', 'package_sha256'].some(name => receipt[name] !== source[name]))
+              throw new Error('复核回执不匹配，请刷新后重试。')
             show(data)
           } catch (error) { show({ error: error.message }) }
           finally { setBusy(false); store.retry() }
         }
-        if (!busy && (item.state !== 'ready' || item.in_use)) return result.error ? h('span', { role: 'alert' }, result.error) : null
-        const disabled = busy || selection.disabled || !environment_id || store.disabled
-        return h('div', { className: 'bp-line' },
-          h('button', { type: 'button', disabled, onClick: () => submit(false) }, busy ? '正在复算 SHA-256…' : '烧包前复核'),
-          !environment_id && h('span', { className: 'bp-note' }, '请先选择目标真机环境'),
-          !busy && result.error && h('span', { role: 'alert' }, result.error),
-          !busy && result.checked && h('span', { role: 'status' }, '复核通过，完成手工烧包后再登记。'),
-          !busy && result.checked && h('button', { type: 'button', disabled, onClick: () => submit(true) },
-            '确认已部署至 ' + (result.checked.environment_name || environment_id)),
-          !busy && result.deployment && h('span', { role: 'status' }, '已登记人工部署 · ' + (result.deployment.environment_name || environment_id)))
+        const disabled = busy || selection?.disabled || !environment_id || store.disabled
+        const checked = !busy && result.checked
+        const canCheck = selection && item.state === 'ready' && item.path && !item.in_use
+        const progress = packageForTarget(item, environment_id || environmentId,
+          result.checked?.target_key || result.deployment?.target_key || targetKey, network)
+        return h('div', { className: 'bp-panel bp-linked' },
+          h(PackageTransfer, { React, item: progress, linked: true,
+            store: busy ? { ...store, busy: true, disabled: true } : store }),
+          (canCheck || busy) && h('div', { className: 'bp-line bp-burn' },
+            !environment_id && h('span', { className: 'bp-note' }, '请先选择目标真机环境'),
+            !busy && result.error && h('span', { role: 'alert' }, result.error),
+            checked && h('strong', { role: 'status' }, '烧包前复核通过'),
+            checked && h('span', null, '请手工烧包，完成后再登记部署。'),
+            !busy && result.deployment && h('span', { role: 'status' }, '已登记人工部署 · ' + (result.deployment.environment_name || environment_id)),
+            !busy && !checked && !result.error && !result.deployment && environment_id &&
+              h('span', null, '复核文件和构建版本，不会自动部署。'),
+            h('div', { className: 'bp-line bp-actions' },
+              h('button', { type: 'button', className: checked ? 'bp-secondary' : 'bp-primary', disabled, onClick: () => submit(false) },
+                busy ? '正在复算 SHA-256…' : checked ? '重新复核' : '烧包前复核'),
+              checked && h('button', { type: 'button', className: 'bp-primary', disabled, onClick: () => submit(true) },
+                '确认已部署至 ' + (checked.environment_name || environment_id)))))
       }
 
-      function LinkedPackage({ source, visible, querySuffix, selection }) {
+      function LinkedPackage({ source, visible, querySuffix, selection, environmentId, targetKey }) {
         const store = useBuildPackages(React, {
           scope: Object.fromEntries(new URLSearchParams(querySuffix)), buildId: source.build_id,
           visible: visible && Boolean(source.request_id),
@@ -26461,24 +26826,22 @@ window.__ModuleLoader__.load({
           '融合任务的登记信息不一致。可继续核验，结果会保留在本次核验中，不自动回填到各包。')
         if (source.manual) return h('p', { className: 'pangea-lv-banner', style: { overflowWrap: 'anywhere' } },
           '手工登记包 · ' + (source.package_id || '未提供包号') + (source.package_sha256 ? ' · SHA-256 ' + source.package_sha256 : ' · 未提供摘要'))
-        const item = store.data?.packages.find(row => row.request_id === source.request_id &&
+        const item = !store.error && store.data?.packages.find(row => row.build_id === source.build_id && row.request_id === source.request_id &&
           row.package_id === source.package_id && row.package_sha256 === source.package_sha256 &&
           source.job_id && row.job_id === source.job_id)
-        return h('section', { className: 'bp-ui', 'aria-label': '关联构建包', style: { marginBlock: 12 } },
+        return h('section', { className: 'bp-ui', 'aria-label': '关联构建包', style: { marginBlock: 16 } },
           h('style', null, buildPackagesStyle),
-          h('div', { className: 'bp-panel' },
+          item ? h(LinkedTransfer, {
+            key: JSON.stringify([item.id, item.state, item.verified_at, item.in_use, source.request_id, selection?.environment_id, selection?.network]),
+            source, store, item, querySuffix, selection, environmentId, targetKey,
+          }) : h('div', { className: 'bp-panel' },
             h('div', { className: 'bp-line' },
               h('strong', null, '关联构建包 · ' + source.package_id),
               h('span', null, source.job_id || source.request_id),
               h('span', null, '仅核对来源，不自动部署'),
               h('button', { type: 'button', className: 'bp-actions', disabled: store.busy, onClick: store.retry }, '刷新包状态')),
-            item && !store.error ? h(PackageTransfer, { React, key: item.id + item.state, item, store, compact: true })
-              : h('span', { className: 'bp-note' }, !store.data && !store.error ? '正在读取构建包…'
-                : '未找到匹配的本地包，可继续核验已部署的环境。'),
-            selection && !store.error && item && h(BurnControls, {
-              key: JSON.stringify([item.id, item.verified_at, selection.environment_id, selection.network]),
-              source, store, selection, querySuffix, item,
-            }),
+            store.error ? h('span', { role: 'alert' }, store.error)
+              : h('span', { className: 'bp-note' }, !store.data ? '正在读取构建包…' : '未找到匹配的本地包，可继续核验已部署的环境。'),
             h('details', null, h('summary', null, '核对包版本'),
               h('code', null, '请求编号 · ' + source.request_id),
               h('code', null, 'SHA-256 · ' + source.package_sha256))))
@@ -27420,7 +27783,8 @@ window.__ModuleLoader__.load({
                   ACTIVE_STATUSES.has(activeTask.status) ? h('button', { type: 'button', className: 'lv-btn danger', disabled: busy, onClick: () => void handleCancelActive() }, '停止并清理') : null,
                   h('button', { type: 'button', className: 'lv-btn', disabled: busy || detailRead.loading, onClick: detailRead.refresh }, '刷新'),
                   h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, backToDesk ? '返回执行工作台' : '返回列表'))),
-              activeTask.build_package && h(LinkedPackage, { key: activeTask.id, source: activeTask.build_package, visible, querySuffix }),
+              activeTask.build_package && h(LinkedPackage, { key: activeTask.id, source: activeTask.build_package, visible, querySuffix,
+                environmentId: activeTask.environment?.id, targetKey: activeTask.package_verification?.target_key }),
               !isCase && verificationWiring(h, activeTask.environment?.network, null, activeTask.task_hints),
               !isCase && networkRecovery(h, activeTask.cleanup?.network_check),
               processDetail(React, progressModel, taskStatusLabel(activeTask), { kind: 'live', monitor: true, visible, stale: Boolean(detailRead.error), task: activeTask, transcript }),

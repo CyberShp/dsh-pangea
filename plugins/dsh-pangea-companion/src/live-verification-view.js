@@ -1390,10 +1390,22 @@ function needsReview(item) {
 export function createLiveVerificationWorkspace(React) {
   const h = React.createElement
 
-  function BurnControls({ source, store, selection, querySuffix, item }) {
+  // The package list shows the latest result across environments. A selected
+  // machine must never inherit another target's deployment or verification.
+  function packageForTarget(item, environmentId, targetKey, network) {
+    if (!environmentId || !item.environments?.length) return item
+    const rows = item.environments.filter(row => row.environment_id === environmentId)
+    const selection = network?.network_selection
+    const ambiguous = rows.length > 1 || selection?.host || selection?.array
+    const match = targetKey ? rows.find(row => row.target_key === targetKey) : !ambiguous && rows[0]
+    return { ...item, deployment: match?.deployment, verification: match?.verification,
+      progress_unavailable: item.progress_unavailable || Boolean(rows.length && !targetKey && ambiguous) }
+  }
+
+  function LinkedTransfer({ source, store, selection, querySuffix, item, environmentId, targetKey }) {
     const [busy, setBusy] = React.useState(false)
     const [result, show] = React.useState({})
-    const { environment_id, network, key } = selection
+    const { environment_id, network, key } = selection || {}
     const submit = async register => {
       const [run_id, task] = key.startsWith('build:') ? [] : key.replace(/^task:/, '').split('\0')
       setBusy(true)
@@ -1408,25 +1420,38 @@ export function createLiveVerificationWorkspace(React) {
           ...(register && { confirmed: true, target_key: result.checked.target_key }),
         }) })
         const receipt = register ? data.deployment : data.checked
-        if (receipt?.request_id !== source.request_id || receipt.environment_id !== environment_id ||
-            receipt.job_id !== source.job_id || !receipt.target_key) throw new Error('复核回执不匹配，请刷新后重试。')
+        if (!receipt?.target_key || receipt.environment_id !== environment_id ||
+            (register && receipt.target_key !== result.checked.target_key) ||
+            ['request_id', 'build_id', 'job_id', 'package_id', 'package_sha256'].some(name => receipt[name] !== source[name]))
+          throw new Error('复核回执不匹配，请刷新后重试。')
         show(data)
       } catch (error) { show({ error: error.message }) }
       finally { setBusy(false); store.retry() }
     }
-    if (!busy && (item.state !== 'ready' || item.in_use)) return result.error ? h('span', { role: 'alert' }, result.error) : null
-    const disabled = busy || selection.disabled || !environment_id || store.disabled
-    return h('div', { className: 'bp-line' },
-      h('button', { type: 'button', disabled, onClick: () => submit(false) }, busy ? '正在复算 SHA-256…' : '烧包前复核'),
-      !environment_id && h('span', { className: 'bp-note' }, '请先选择目标真机环境'),
-      !busy && result.error && h('span', { role: 'alert' }, result.error),
-      !busy && result.checked && h('span', { role: 'status' }, '复核通过，完成手工烧包后再登记。'),
-      !busy && result.checked && h('button', { type: 'button', disabled, onClick: () => submit(true) },
-        '确认已部署至 ' + (result.checked.environment_name || environment_id)),
-      !busy && result.deployment && h('span', { role: 'status' }, '已登记人工部署 · ' + (result.deployment.environment_name || environment_id)))
+    const disabled = busy || selection?.disabled || !environment_id || store.disabled
+    const checked = !busy && result.checked
+    const canCheck = selection && item.state === 'ready' && item.path && !item.in_use
+    const progress = packageForTarget(item, environment_id || environmentId,
+      result.checked?.target_key || result.deployment?.target_key || targetKey, network)
+    return h('div', { className: 'bp-panel bp-linked' },
+      h(PackageTransfer, { React, item: progress, linked: true,
+        store: busy ? { ...store, busy: true, disabled: true } : store }),
+      (canCheck || busy) && h('div', { className: 'bp-line bp-burn' },
+        !environment_id && h('span', { className: 'bp-note' }, '请先选择目标真机环境'),
+        !busy && result.error && h('span', { role: 'alert' }, result.error),
+        checked && h('strong', { role: 'status' }, '烧包前复核通过'),
+        checked && h('span', null, '请手工烧包，完成后再登记部署。'),
+        !busy && result.deployment && h('span', { role: 'status' }, '已登记人工部署 · ' + (result.deployment.environment_name || environment_id)),
+        !busy && !checked && !result.error && !result.deployment && environment_id &&
+          h('span', null, '复核文件和构建版本，不会自动部署。'),
+        h('div', { className: 'bp-line bp-actions' },
+          h('button', { type: 'button', className: checked ? 'bp-secondary' : 'bp-primary', disabled, onClick: () => submit(false) },
+            busy ? '正在复算 SHA-256…' : checked ? '重新复核' : '烧包前复核'),
+          checked && h('button', { type: 'button', className: 'bp-primary', disabled, onClick: () => submit(true) },
+            '确认已部署至 ' + (checked.environment_name || environment_id)))))
   }
 
-  function LinkedPackage({ source, visible, querySuffix, selection }) {
+  function LinkedPackage({ source, visible, querySuffix, selection, environmentId, targetKey }) {
     const store = useBuildPackages(React, {
       scope: Object.fromEntries(new URLSearchParams(querySuffix)), buildId: source.build_id,
       visible: visible && Boolean(source.request_id),
@@ -1435,24 +1460,22 @@ export function createLiveVerificationWorkspace(React) {
       '融合任务的登记信息不一致。可继续核验，结果会保留在本次核验中，不自动回填到各包。')
     if (source.manual) return h('p', { className: 'pangea-lv-banner', style: { overflowWrap: 'anywhere' } },
       '手工登记包 · ' + (source.package_id || '未提供包号') + (source.package_sha256 ? ' · SHA-256 ' + source.package_sha256 : ' · 未提供摘要'))
-    const item = store.data?.packages.find(row => row.request_id === source.request_id &&
+    const item = !store.error && store.data?.packages.find(row => row.build_id === source.build_id && row.request_id === source.request_id &&
       row.package_id === source.package_id && row.package_sha256 === source.package_sha256 &&
       source.job_id && row.job_id === source.job_id)
-    return h('section', { className: 'bp-ui', 'aria-label': '关联构建包', style: { marginBlock: 12 } },
+    return h('section', { className: 'bp-ui', 'aria-label': '关联构建包', style: { marginBlock: 16 } },
       h('style', null, buildPackagesStyle),
-      h('div', { className: 'bp-panel' },
+      item ? h(LinkedTransfer, {
+        key: JSON.stringify([item.id, item.state, item.verified_at, item.in_use, source.request_id, selection?.environment_id, selection?.network]),
+        source, store, item, querySuffix, selection, environmentId, targetKey,
+      }) : h('div', { className: 'bp-panel' },
         h('div', { className: 'bp-line' },
           h('strong', null, '关联构建包 · ' + source.package_id),
           h('span', null, source.job_id || source.request_id),
           h('span', null, '仅核对来源，不自动部署'),
           h('button', { type: 'button', className: 'bp-actions', disabled: store.busy, onClick: store.retry }, '刷新包状态')),
-        item && !store.error ? h(PackageTransfer, { React, key: item.id + item.state, item, store, compact: true })
-          : h('span', { className: 'bp-note' }, !store.data && !store.error ? '正在读取构建包…'
-            : '未找到匹配的本地包，可继续核验已部署的环境。'),
-        selection && !store.error && item && h(BurnControls, {
-          key: JSON.stringify([item.id, item.verified_at, selection.environment_id, selection.network]),
-          source, store, selection, querySuffix, item,
-        }),
+        store.error ? h('span', { role: 'alert' }, store.error)
+          : h('span', { className: 'bp-note' }, !store.data ? '正在读取构建包…' : '未找到匹配的本地包，可继续核验已部署的环境。'),
         h('details', null, h('summary', null, '核对包版本'),
           h('code', null, '请求编号 · ' + source.request_id),
           h('code', null, 'SHA-256 · ' + source.package_sha256))))
@@ -2394,7 +2417,8 @@ export function createLiveVerificationWorkspace(React) {
               ACTIVE_STATUSES.has(activeTask.status) ? h('button', { type: 'button', className: 'lv-btn danger', disabled: busy, onClick: () => void handleCancelActive() }, '停止并清理') : null,
               h('button', { type: 'button', className: 'lv-btn', disabled: busy || detailRead.loading, onClick: detailRead.refresh }, '刷新'),
               h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, backToDesk ? '返回执行工作台' : '返回列表'))),
-          activeTask.build_package && h(LinkedPackage, { key: activeTask.id, source: activeTask.build_package, visible, querySuffix }),
+          activeTask.build_package && h(LinkedPackage, { key: activeTask.id, source: activeTask.build_package, visible, querySuffix,
+            environmentId: activeTask.environment?.id, targetKey: activeTask.package_verification?.target_key }),
           !isCase && verificationWiring(h, activeTask.environment?.network, null, activeTask.task_hints),
           !isCase && networkRecovery(h, activeTask.cleanup?.network_check),
           processDetail(React, progressModel, taskStatusLabel(activeTask), { kind: 'live', monitor: true, visible, stale: Boolean(detailRead.error), task: activeTask, transcript }),

@@ -5,6 +5,7 @@ const states = {
   remote: '未取包', queued: '等待下载', downloading: '下载中', verifying: '校验中',
   ready: '本地包已校验', failed: '取包失败', cancelled: '已取消', missing: '本地缺失',
 }
+const variantOrigins = { platform: '平台回执', rule: '主包规则', parameter: '构建参数' }
 const transferring = item => ['queued', 'downloading', 'verifying'].includes(item.state)
 const button = (h, label, onClick, disabled, className, attrs) =>
   h('button', { type: 'button', onClick, disabled, className, ...attrs }, label)
@@ -80,7 +81,7 @@ function useMessage(React) {
   return [wrap, message && React.createElement('span', { className: 'bp-message', role: message.error ? 'alert' : 'status' }, message.text)]
 }
 
-function stages(h, item) {
+function stages(h, item, linked) {
   const { deployment, verification } = item
   const environment = deployment || verification
   const stage = (text, done) => h('span', { className: done ? 'bp-done' : 'bp-pending' }, text)
@@ -88,13 +89,38 @@ function stages(h, item) {
     stage('构建成功', true), stage('远端包已登记', true),
     stage(item.state === 'ready' && item.path ? '本地包已校验' : item.state === 'missing' ? '本地缺失' : '本地待校验',
       item.state === 'ready' && !!item.path),
-    item.progress_unavailable ? stage('部署与核验记录暂不可读', false)
+    item.progress_unavailable ? stage(linked ? '部署记录待核对' : '部署与核验记录暂不可读', false)
       : stage(deployment ? '已部署' + (deployment.source === 'manual' ? '（人工登记）' : '') : '未登记部署', !!deployment),
-    !item.progress_unavailable && stage(verification?.passed ? '真机核验通过' : verification ? '真机核验未通过' : '待真机核验', verification?.passed),
-    environment && h('span', null, environment.environment_name || environment.environment_id))
+    item.progress_unavailable ? linked && stage('核验记录待核对', false)
+      : stage(verification?.passed ? '真机核验通过' : verification ? '真机核验未通过' : '待真机核验', verification?.passed),
+    !linked && environment && h('span', null, environment.environment_name || environment.environment_id))
 }
 
-export function PackageTransfer({ React, item, store, compact }) {
+function linkedVersion(h, item) {
+  const repos = item.commits || []
+  const repo = repos[0]
+  const count = item.repository_count || repos.length
+  const field = (label, value) => h('span', { className: 'bp-field' }, label, value)
+  return h('div', { className: 'bp-line bp-source' },
+    repo && field('仓库', h('b', { title: repo.repo_id }, repo.repo_id)),
+    repo && field('构建分支', h('b', { title: repo.branch }, deskIcon(h, 'branch', 15), h('span', null, repo.branch))),
+    repo && field('提交', h('b', { className: 'bp-hash', title: repo.commit }, repo.commit.slice(0, 10))),
+    count > 1 && h('span', null, '等 ' + count + ' 个仓库'),
+    item.checkout_status === 'unverified' && h('span', { className: 'bp-note' }, '未核对业务仓'),
+    h('details', null, h('summary', null, '路径与版本详情'),
+      h('div', { className: 'bp-details' },
+        item.state === 'ready' && item.path && h('code', { className: 'bp-path' }, item.path),
+        item.state !== 'ready' && item.file_name && h('code', null, '包名 · ' + item.file_name),
+        item.parameters?.manifest_branch && h('code', null, '构建基线 · ' + item.parameters.manifest_branch),
+        repos.map(r => h('code', { key: r.repo_id }, join('提交清单', r.repo_id, r.branch, r.commit))),
+        item.checkout_repositories?.map(r => h('code', { key: 'checkout-' + r.repo_id }, join('实际检出', r.repo_id, r.branch, r.commit))),
+        h('code', null, join('构建编号', item.build_id, item.job_id)),
+        h('code', null, '包编号 · ' + item.package_id),
+        h('code', null, '请求编号 · ' + item.request_id),
+        h('code', null, 'SHA-256 · ' + item.package_sha256))))
+}
+
+export function PackageTransfer({ React, item, store, linked = false, compact = linked }) {
   const h = React.createElement
   const [confirm, ask] = React.useState(false)
   const [wrap, message] = useMessage(React)
@@ -114,22 +140,29 @@ export function PackageTransfer({ React, item, store, compact }) {
   const partial = ['failed', 'cancelled'].includes(state) && written > 0
   const canDelete = (ready || partial) && !pinned && !in_use
   const expired = item.error_code === 'ARTIFACT_EXPIRED'
+  const variant = item.variant && item.variant !== 'platform' && (item.primary || item.variant_source === 'platform') &&
+    join(variantOrigins[item.variant_source] || '主包标记', item.variant)
+  const origin = ready && (item.source === 'manual' ? '人工放包' : '自动取包')
+  const environment = item.deployment || item.verification
   return h('div', { className: 'bp-transfer', 'data-state': state },
-    stages(h, item),
-    h('div', { className: 'bp-line' },
+    !linked && stages(h, item),
+    h('div', { className: 'bp-line bp-info' },
+      linked && h('span', { className: 'bp-symbol' }, deskIcon(h, 'box', 22)),
+      linked && h('strong', { title: item.file_name || item.package_id }, item.file_name || item.package_id),
       !ready && state !== 'missing' && h('span', { className: 'bp-state' }, states[state]),
-      amount && h('span', null, amount),
-      ready && h('span', null, item.source === 'manual' ? '人工放包' : '自动取包'),
-      item.variant && item.variant !== 'platform' && (item.primary || item.variant_source === 'platform') &&
-        h('span', null, (item.variant_source === 'platform' ? '平台回执' : item.variant_source === 'rule' ? '主包规则' : '主包标记') + ' · ' + item.variant),
-      item.checkout_status === 'unverified' && h('span', { className: 'bp-note' }, '未核对业务仓'),
+      !linked && amount && h('span', null, amount),
+      !linked && origin && h('span', null, origin),
+      variant && h('span', { className: 'bp-variant' }, variant),
+      linked && (origin || amount) && h('span', null, join(origin, amount)),
+      !linked && item.checkout_status === 'unverified' && h('span', { className: 'bp-note' }, '未核对业务仓'),
       in_use && h('span', null, '使用中'),
       pinned && h('span', null, '已保留'),
       h('div', { className: 'bp-line bp-actions' },
         active && button(h, '取消取包', send('cancel'), disabled),
         !active && !ready && !expired && button(h, retry ? '重新取包' : '取包', send('fetch'), disabled || !item.can_fetch, 'bp-primary'),
-        ready && button(h, '打开目录', () => wrap(() => openDirectory(path.replace(/[^\\/]+$/, '').replace(/([^:])[\\/]$/, '$1'))), disabled, 'bp-primary'),
+        ready && button(h, '打开目录', () => wrap(() => openDirectory(path.replace(/[^\\/]+$/, '').replace(/([^:])[\\/]$/, '$1'))), disabled, linked ? undefined : 'bp-primary'),
         ready && button(h, '复制路径', () => wrap(() => copyPath(path)), disabled),
+        linked && button(h, deskIcon(h, 'refresh', 16), store.retry, store.busy, 'bp-refresh', { 'aria-label': '刷新包状态', title: '刷新包状态' }),
         !compact && !active && (ready || pinned) && button(h, pinned ? '取消保留' : '保留', send('pin', { pinned: !pinned }), disabled),
         !compact && (ready || partial) && button(h, partial ? '删除临时文件' : '删除本地包', () => ask(true), disabled || !canDelete || confirm, 'bp-delete',
           { title: in_use ? '包正在使用中' : pinned ? '请先取消保留' : '只删除本地文件' }))),
@@ -142,7 +175,10 @@ export function PackageTransfer({ React, item, store, compact }) {
     !active && !ready && !item.can_fetch && !item.message && h('span', null, '当前构建服务不可取包，请检查绑定和取包能力。'),
     item.message && h('span', { className: 'bp-note' }, join(item.error_code, item.message)),
     message,
-    ready && h('code', { className: 'bp-path' }, path),
+    linked && linkedVersion(h, item),
+    linked && stages(h, item, true),
+    linked && environment && h('span', null, '记录环境 · ' + (environment.environment_name || environment.environment_id)),
+    !linked && ready && h('code', { className: 'bp-path' }, path),
     confirm && canDelete && h('div', { className: 'bp-line bp-warning', role: 'group', 'aria-label': '确认删除本地包' },
       h('span', null, item.previous_parts?.length ? '将删除此包的本地文件和原目录临时文件，保留远端包和构建记录。' : '将删除此包的本地文件，保留远端包和构建记录。'),
       button(h, '返回', () => ask(false), disabled),
@@ -374,4 +410,47 @@ export const buildPackagesStyle = `
 .bp-ui .bp-warning { padding:10px; border-radius:8px }
 .bp-ui .bp-empty { text-align:center; padding:30px 0 }
 .bp-ui nav.bp-actions { margin-top:16px }
+.bp-ui .bp-linked { padding:0; container-type:inline-size; overflow:hidden }
+.bp-linked .bp-transfer { margin:0; padding:20px 24px; gap:16px }
+.bp-linked .bp-info strong { font-size:16px; max-width:min(100%,42ch); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.bp-linked .bp-symbol { display:grid; place-items:center; width:34px; height:34px; border-radius:9px; background:#ecf4ff; color:var(--bp-blue) }
+.bp-linked .bp-variant { font-size:12px; font-weight:600; padding:2px 8px; border-radius:5px; background:#edf4ff; color:#175abd }
+.bp-linked .bp-info .bp-actions { gap:8px }
+.bp-linked .bp-info button.bp-refresh { padding:6px 8px }
+.bp-linked .bp-source { gap:8px 24px; font-size:14px }
+.bp-linked .bp-field { display:inline-flex; align-items:center; white-space:nowrap; gap:7px }
+.bp-linked .bp-field b { font-weight:500; color:var(--bp-ink) }
+.bp-linked .bp-field b, .bp-linked .bp-field b span { min-width:0; max-width:30ch; overflow:hidden; text-overflow:ellipsis }
+.bp-linked .bp-field b:has(svg) { display:inline-flex; align-items:center; gap:5px }
+.bp-linked .bp-field svg { flex:none }
+.bp-linked .bp-field .bp-hash { font:13px ui-monospace,Consolas,monospace }
+.bp-ui .bp-linked .bp-source details { margin:0 0 0 auto; border:none; padding:0 }
+.bp-ui .bp-linked .bp-source summary { cursor:pointer; color:#1458be; font-size:13px; font-weight:500; list-style:none }
+.bp-linked .bp-source summary::after { content:'⌄'; padding-left:6px }
+.bp-linked .bp-source details[open] { flex-basis:100% }
+.bp-linked .bp-source details[open] summary { text-align:right }
+.bp-linked .bp-source details[open] summary::after { content:'⌃' }
+.bp-linked .bp-details { border-radius:8px; background:#f5f7fb; padding:10px 14px; margin-top:8px; max-height:260px; overflow:auto }
+.bp-linked .bp-details .bp-path { padding:0; background:transparent }
+.bp-linked .bp-stages { padding-top:2px; gap:8px; font-size:13px }
+.bp-linked .bp-stages > span:is(.bp-done,.bp-pending) { gap:8px; font-weight:500; flex:1 1 auto }
+.bp-linked .bp-stages > span:is(.bp-done,.bp-pending)::before { width:17px; height:17px; display:grid; flex:none;
+  place-content:center; border:1.5px solid #bdc9d9; border-radius:50%; box-sizing:border-box; font:700 11px/1 sans-serif }
+.bp-ui .bp-linked .bp-stages > span.bp-done::before { content:'✓'; background:#12815f; color:white; border:0 }
+.bp-linked .bp-stages > span:not(:last-child)::after { content:''; flex:1; min-width:15px; height:1px; background:#ced8e5; margin:0 5px }
+.bp-linked .bp-stages > .bp-done:has(+.bp-done)::after { background:#82c8b2 }
+.bp-linked .bp-stages > span:last-child { flex:0 1 auto }
+.bp-ui .bp-linked .bp-burn { padding:16px 24px; background:#f7faff; border-top:1px solid #e2e9f4; gap:12px }
+.bp-linked .bp-burn strong { color:#067050; font-size:14px }
+.bp-linked .bp-burn .bp-actions { gap:12px }
+.bp-linked .bp-burn button.bp-primary { padding:8px 16px; font-size:14px; font-weight:500 }
+.bp-linked .bp-burn button.bp-secondary { background:none; color:#175abd; border-color:transparent }
+.bp-linked .bp-line button { white-space:normal; overflow-wrap:anywhere }
+@container (max-width:800px) {
+  .bp-linked .bp-stages > span:not(:last-child)::after { display:none }
+  .bp-linked .bp-stages > span:is(.bp-done,.bp-pending) { flex:0 1 auto }
+  .bp-linked .bp-stages { gap:10px 16px }
+  .bp-linked .bp-line .bp-actions { margin-left:0; justify-content:flex-start }
+  .bp-linked .bp-transfer, .bp-ui .bp-linked .bp-burn { padding:16px }
+}
 `

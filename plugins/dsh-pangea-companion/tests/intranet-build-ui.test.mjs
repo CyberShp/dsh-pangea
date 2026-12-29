@@ -515,3 +515,156 @@ ui('零剩余空间不拦取包，扫描人工投递，独立设置超时，部�
     assert.equal(button('重新取包'),undefined)
     assert.match(container.textContent,/远端已过期/)
   })
+
+const dynamic = {
+  ...skill, main_package: { include: 'array', exclude: 'array' },
+  parameters: [
+    { key: 'manifest_branch', type: 'branch', label: '构建基线分支', required: true,
+      options: ['master', 'release/v2'], default: 'master', description: 'MANIFEST 仓分支' },
+    { key: 'build_variant', type: 'select', label: '构建变体', options: ['hitest', 'product'], required: true, default: 'hitest' },
+    { key: 'product', type: 'text', label: '产品型号', default: 'storage', placeholder: '可选' },
+    { key: 'jobs', type: 'integer', label: '并行数', min: 0, max: 8, default: 2 },
+    { key: 'symbols', type: 'boolean', label: '保留符号', default: true },
+  ],
+}
+const parameters = { manifest_branch: 'release/v2', build_variant: 'product', jobs: 0, symbols: false }
+const repositories = [
+  { repo_id: 'driver', branch: 'personal/user', commit: '1234abcd'.repeat(5) },
+  { repo_id: 'core', branch: 'qa/core', commit: '9'.repeat(40) },
+]
+
+ui('动态构建默认值以声明初始化，区分未设置、零和否，Agent 启动须补齐必填',
+  async ({ state, render, click, change, field, container, button, act }) => {
+    state.tasks = []
+    state.config = { binding: null, providers: [dynamic, mcp], revision: 'v1' }
+    state.post = body => {
+      if (body.action === 'pipeline-bind') state.config = { ...state.config, binding: body.binding, revision: 'v2' }
+      return state.config
+    }
+    await render()
+    await click('前往流程绑定')
+    await click('选择构建服务')
+    assert.ok(field('构建参数默认值'))
+    assert.equal(field('主包变体'), null)
+    assert.equal(field('构建基线分支').value, 'master')
+    assert.equal(field('产品型号').value, 'storage')
+    assert.equal(field('保留符号').value, 'true')
+    assert.equal(field('构建变体').value, 'hitest')
+    assert.equal(field('并行数').value, '2')
+    await change('构建基线分支', 'bad..ref')
+    assert.ok(button('保存绑定').disabled)
+    await change('构建基线分支', '')
+    assert.equal(button('保存绑定').disabled, false)
+    await act(async () => container.querySelector('.iw-ci-consent input').click())
+    assert.ok(button('保存绑定').disabled)
+    await change('构建基线分支', 'release/v2')
+    await change('构建变体', 'product')
+    await change('保留符号', 'false')
+    await change('并行数', '0')
+    await change('产品型号', '')
+    await click('检查连接')
+    await click('保存绑定')
+    for (const action of state.posts) assert.deepEqual(action.binding, { ...binding, allow_agent: true, parameter_defaults: parameters })
+    await click('修改绑定')
+    assert.equal(field('产品型号').value, '')
+    assert.equal(field('保留符号').value, 'false')
+    assert.equal(field('并行数').value, '0')
+    await click('恢复默认值')
+    assert.equal(field('产品型号').value, 'storage')
+    await change('构建服务', mcp.id)
+    assert.equal(field('构建参数默认值'), null)
+    await change('读取产物工具', 'get_output')
+    await click('保存绑定')
+    assert.equal(state.posts.at(-1).binding.parameter_defaults, undefined)
+    assert.equal(state.posts.at(-1).binding.allow_agent, false)
+  })
+
+ui('构建表单展示逐仓只读分支，建议以外的基线可输入，保留草稿并只提交本次字段',
+  async ({ state, enter, field, button, click, change, container, tick }) => {
+    state.config.providers = [dynamic]
+    state.config.binding = { ...binding, allow_agent: true, parameter_defaults: parameters }
+    state.detail = { skill: { request: { build_id: target.build_id, repositories } } }
+    state.post = body => {
+      const current = { ...job('queued'), provider_id: skill.id, parameters: body.parameters }
+      state.jobs.one = [current]
+      return { job: current }
+    }
+    await enter()
+    assert.equal(field('业务仓版本').querySelector('input,select'), null)
+    assert.match(field('业务仓版本').textContent, /driver.*personal\/user.*1234abcd12.*core.*qa\/core.*9999999999/)
+    assert.equal(field('构建基线分支').value, 'release/v2')
+    assert.equal(field('产品型号').value, '')
+    assert.equal(field('构建变体').value, 'product')
+    assert.equal(field('保留符号').value, 'false')
+    assert.deepEqual([...container.querySelectorAll('datalist option')].map(o => o.value), ['master', 'release/v2'])
+    await change('构建变体', '')
+    assert.ok(button('启动构建').disabled)
+    await change('构建变体', 'hitest')
+    await change('并行数', '9')
+    assert.ok(button('启动构建').disabled)
+    await change('并行数', '1.5')
+    assert.ok(button('启动构建').disabled)
+    await change('并行数', '0')
+    await change('构建基线分支', 'refs/heads/master')
+    assert.ok(button('启动构建').disabled)
+    await change('构建基线分支', 'feature/user')
+    await change('产品型号', '  A300  ')
+    await click('刷新状态')
+    await tick()
+    assert.equal(field('构建基线分支').value, 'feature/user')
+    assert.equal(field('产品型号').value, '  A300  ')
+    await click('启动构建')
+    const expected = { ...parameters, manifest_branch: 'feature/user', build_variant: 'hitest', product: 'A300' }
+    assert.deepEqual(state.posts, [{ ...scope, ...target, action: 'pipeline-start', parameters: expected, request_id: '', revision: 'v1' }])
+    assert.deepEqual(state.config.binding.parameter_defaults, parameters)
+    assert.equal(field('本次构建参数'), null)
+    assert.equal(field('构建基线分支'), null)
+    assert.match(container.querySelector('.ci-submitted').textContent, /构建基线分支feature\/user.*保留符号否/)
+  })
+
+ui('重建沿用同服务请求参数，恢复当前绑定默认值，修改后需重新确认且历史参数不变',
+  async ({ state, enter, field, click, change, button, container }) => {
+    state.config.providers = [dynamic]
+    state.config.binding = { ...binding, parameter_defaults: parameters }
+    const last = { ...job('failed'), provider_id: skill.id, parameters: { manifest_branch: 'last/branch', build_variant: 'hitest' } }
+    state.jobs.one = [last]
+    state.post = body => {
+      const current = { ...job('running', 2), provider_id: skill.id, parameters: body.parameters }
+      state.jobs.one = [current, last]
+      return { job: current }
+    }
+    await enter()
+    assert.equal(field('构建基线分支').value, 'last/branch')
+    assert.equal(field('保留符号').value, '')
+    assert.equal(field('并行数').value, '')
+    await click('重新构建')
+    await change('构建变体', 'product')
+    assert.equal(button('确认重新构建'), undefined)
+    await click('恢复默认值')
+    assert.equal(field('构建基线分支').value, 'release/v2')
+    assert.equal(field('并行数').value, '0')
+    await click('重新构建')
+    await click('确认重新构建')
+    assert.deepEqual(state.posts, [{ ...scope, ...target, action: 'pipeline-start', parameters, request_id: 'request-1', revision: 'v1' }])
+    assert.equal(field('重新构建参数'), null)
+    const receipts = container.querySelectorAll('.ci-submitted')
+    assert.match(receipts[0].textContent, /release\/v2/)
+    assert.match(receipts[1].textContent, /last\/branch/)
+  })
+
+ui('切换服务、切换 Run、切换绑定版本不串用历史参数或未提交草稿',
+  async ({ state, enter, field, change, click }) => {
+    state.config.providers = [dynamic]
+    state.config.binding = { ...binding, parameter_defaults: parameters }
+    state.jobs.one = [{ ...job('failed'), provider_id: 'other', parameters: { manifest_branch: 'other/branch' } }]
+    await enter()
+    assert.equal(field('构建基线分支').value, 'release/v2')
+    await change('构建基线分支', 'exp/test')
+    state.config = { ...state.config, revision: 'v2', binding: { ...binding, parameter_defaults: { ...parameters, manifest_branch: 'new' } } }
+    await click('刷新状态')
+    assert.equal(field('构建基线分支').value, 'new')
+    await change('构建基线分支', 'temp')
+    await enter('two')
+    assert.equal(field('构建基线分支').value, 'new')
+    assert.deepEqual(state.posts, [])
+  })

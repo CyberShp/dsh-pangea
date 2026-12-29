@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { writeTaskStoreFile } from './task-store.js'
 import { buildSkillRequest, injectionPipeline } from './fault-injection-workbench.js'
 import { BuildPackageStore, safeName } from './build-package-store.js'
+import { parameterSchema, parameterValues } from './build-parameters.js'
 import { updateAdmission } from './update-admission.js'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -20,13 +21,15 @@ const mismatch = () => fail('流水线回执或实际构建版本不匹配，产
 const stale = '出包记录已变化，已停止自动处理。'
 const pause = (job, message) => Object.assign(job, { state: 'paused', message })
 const validHash = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
-// Preserve old fingerprints when using the Skill's own main-package rule.
+// Defaults are editable. They must never invalidate an existing job or
+// prevent retrieval of a frozen object. The Skill ID covers its declaration.
 const bindingKey = binding => binding && digest([binding.provider_id, binding.tools,
   ...(binding.main_package ? [binding.main_package] : [])])
 const stamp = () => new Date().toISOString()
 const variants = ['debug', 'hitest', 'product', 'asan']
 const transient = new Set(['BUILD_TIMEOUT', 'PLATFORM_NETWORK', 'ARTIFACT_QUERY_FAILED', 'CHECKOUT_QUERY_FAILED', 'FETCH_NETWORK'])
 const rejected = {
+  INVALID_BUILD_PARAMETERS: '构建服务拒绝了本次参数，请检查后重新构建。',
   INVALID_STATE_DIR: '构建状态目录不可用，请检查工作台数据目录。',
   BUILD_NOT_BOUND: '平台未绑定本次构建，请检查构建服务。',
   BUILD_BINDING_MISMATCH: '平台绑定与原构建不一致，请恢复原绑定。',
@@ -51,6 +54,29 @@ function mainPackageRule(rule, provider) {
   return result
 }
 
+function configuredDefaults(binding, fields) {
+  if (!fields) {
+    if (binding.parameter_defaults !== undefined) fail('此构建服务没有声明可配置的构建参数。')
+    return
+  }
+  if (binding.main_package && fields.some(field => field.key === 'build_variant'))
+    fail('已由构建参数选择变体，请移除固定主包规则。')
+  // An explicit empty dictionary also records removal of optional defaults.
+  const values = binding.parameter_defaults === undefined
+    ? Object.fromEntries(fields.filter(field => Object.hasOwn(field, 'default')).map(field => [field.key, field.default]))
+    : binding.parameter_defaults
+  return parameterValues(fields, values, { partial: !binding.allow_agent })
+}
+
+function startParameters(fields, binding, input, previous, agent) {
+  if (input.parameters !== undefined && (!fields || agent))
+    fail('此入口不允许传入构建参数。', 400)
+  if (!fields) return
+  const last = previous?.provider_id === binding.provider_id ? previous.start_input?.parameters : undefined
+  const values = input.parameters === undefined ? last ?? binding.parameter_defaults : input.parameters
+  return parameterValues(fields, values)
+}
+
 function selection(binding, providers) {
   const provider = providers.find(p => p.id === binding?.provider_id)
   if (!provider || !validHash(provider.id)) fail('服务不可用或已更改，请重新选择构建服务。')
@@ -68,13 +94,16 @@ function selection(binding, providers) {
   if (!Number.isInteger(poll_seconds) || poll_seconds < 5 || poll_seconds > 3600 ||
       !Number.isInteger(timeout_minutes) || timeout_minutes < 1 || timeout_minutes > 1440 ||
       typeof allow_agent !== 'boolean') fail('轮询、超时或自动启动设置无效。')
+  const fields = provider.kind === 'skill' ? parameterSchema(provider.parameters) : undefined
+  const parameter_defaults = configuredDefaults(binding, fields)
   const main_package = mainPackageRule(binding.main_package, provider)
-  return { provider_id: provider.id, kind: provider.kind, provider: provider.name,
+  return { fields, binding: { provider_id: provider.id, kind: provider.kind, provider: provider.name,
+    ...(fields && { parameter_defaults }),
     ...(provider.kind === 'skill' && provider.fetch && { fetch: true }), ...(main_package && { main_package }),
-    tools, poll_seconds, timeout_minutes, allow_agent }
+    tools, poll_seconds, timeout_minutes, allow_agent } }
 }
 
-function checkoutEvidence(receipt, manifest) {
+function checkoutEvidence(receipt, manifest, parameters) {
   const rows = receipt.repositories
   if (!Array.isArray(rows) || !rows.length || rows.length > 257) mismatch()
   const expected = new Map(manifest.repositories.map(r => [r.repo_id, r]))
@@ -89,6 +118,7 @@ function checkoutEvidence(receipt, manifest) {
         !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(commit) ||
         (branch != null && (typeof branch !== 'string' || branch.length > 512 || /[\s\x00-\x1f]/.test(branch)))) mismatch()
     const match = expected.get(repo_id)
+    if (meta && branch && parameters?.manifest_branch && parameters.manifest_branch !== branch) mismatch()
     if ((!match && !meta) || (match && (match.commit !== commit.toLowerCase() || match.branch !== branch))) mismatch()
     seen.add(repo_id)
     expected.delete(repo_id)
@@ -98,7 +128,7 @@ function checkoutEvidence(receipt, manifest) {
   return { checkout_repositories, checkout_status: manifestOnly ? 'unverified' : 'verified' }
 }
 
-function normalizedArtifacts(receipt) {
+function normalizedArtifacts(receipt, expectedVariant) {
   if (!Array.isArray(receipt.artifacts) || !receipt.artifacts.length || receipt.artifacts.length > 64) mismatch()
   const seen = new Set()
   return receipt.artifacts.map((item, index) => {
@@ -108,7 +138,11 @@ function normalizedArtifacts(receipt) {
     seen.add(package_id)
     // A job-level variant describes the selected main package only. Attachments
     // may be a different build or have no declared variant at all.
-    const reported = item.build_variant ?? item.variant ?? (index === 0 ? receipt.build_variant : undefined)
+    const reports = [item.build_variant, item.variant]
+    if (index === 0) reports.push(receipt.build_variant)
+    const declared = reports.filter(value => value != null && value !== '')
+    const reported = declared[0]
+    if (index === 0 && declared.some(value => value !== (expectedVariant || reported))) mismatch()
     return { package_id, package_sha256, artifact_ref, ...(safeName(file_name) && { file_name }),
       ...(variants.includes(reported) && { reported_variant: reported }),
       ...(Number.isSafeInteger(total_bytes) && total_bytes > 0 && { total_bytes }) }
@@ -218,7 +252,7 @@ export class BuildAutomation {
       const old = await this.config()
       if (old.revision !== input.revision) changed()
       const binding = input.binding === null && input.action === 'pipeline-bind'
-        ? null : selection(input.binding, await this.providers())
+        ? null : selection(input.binding, await this.providers()).binding
       if (input.action === 'pipeline-check') return { compatible: true }
       const config = { binding, revision: randomUUID() }
       await writeTaskStoreFile(join(this.dir, 'binding.json'), JSON.stringify(config))
@@ -241,8 +275,9 @@ export class BuildAutomation {
     await writeTaskStoreFile(this.file(jobs[0].build_id), JSON.stringify(jobs))
   }
   describe(job, binding) {
-    const { fingerprint, binding_key, deadline, agent, pending_artifacts, package_pending, package_context, start_input, ...publicFields } = job
-    return { ...publicFields, can_cancel: !!(!pending_artifacts && job.build_state !== 'succeeded' && job.job_id && !terminal(job.state) &&
+    const { fingerprint, binding_key, deadline, agent, pending_artifacts, package_pending, package_context, start_input, input_digest, ...publicFields } = job
+    return { ...publicFields, ...(start_input?.parameters && { parameters: structuredClone(start_input.parameters) }),
+      can_cancel: !!(!pending_artifacts && job.build_state !== 'succeeded' && job.job_id && !terminal(job.state) &&
       binding?.tools.cancel && bindingKey(binding) === binding_key) }
   }
   async validateTask(input) {
@@ -266,6 +301,8 @@ export class BuildAutomation {
         return { jobs: (await this.history(build_id)).map(job => this.describe(job, binding)) }
       }
       updateAdmission(this.ctx)?.assertOpen()
+      if (action !== 'pipeline-start' && input.parameters !== undefined)
+        fail('只有发起新的构建时才能设置参数。', 400)
       if (action === 'pipeline-packages-config' || action?.startsWith('pipeline-package-')) {
         await this.serial('package-controls', () => this.packages.action(input))
         return { ok: true }
@@ -276,6 +313,7 @@ export class BuildAutomation {
       return await this.serial('job:' + build_id, () => this.advance(build_id, input, agent))
     } catch (e) {
       if (e.pipeline) throw e
+      if (e.code === 'INVALID_BUILD_PARAMETERS') fail(e.message, 400)
       fail('无法读取构建记录或服务，请检查当前工作区和服务状态。')
     }
   }
@@ -309,11 +347,13 @@ export class BuildAutomation {
     const { manifest, fingerprint } = snapshot(build)
     if (fingerprint !== job.fingerprint) return Object.assign(job, { state: 'mismatch', message: stale })
     const { build_id, request_id, job_id } = job
+    const parameters = job.start_input?.parameters
     if (job.pending_artifacts) return this.publish(job, build)
     if (!job_id) {
       await this.checkCurrent(build)
-      const payload = { ...manifest, request_id }
-      if (job.start_input && digest(job.start_input) !== digest(payload)) mismatch()
+      const payload = { ...manifest, request_id, ...(parameters && { parameters }) }
+      if ((job.start_input && digest(job.start_input) !== digest(payload)) ||
+          (job.input_digest && job.input_digest !== digest(payload))) mismatch()
       const result = await this.invoke(job, 'start', payload)
       if (result.state !== 'queued') mismatch()
       return Object.assign(job, { job_id: result.job_id, state: 'queued', progress: 0 })
@@ -346,11 +386,9 @@ export class BuildAutomation {
       await this.persist(jobs)
     }
     const receipt = await this.invoke(job, 'artifacts', identity)
-    const evidence = checkoutEvidence(receipt, manifest)
-    const artifacts = normalizedArtifacts(receipt)
-    const variant = receipt.artifacts[0].build_variant ?? receipt.artifacts[0].variant ?? receipt.build_variant
-    if (job.variant && variant && job.variant !== variant) mismatch()
-    if (!job.variant && variants.includes(variant)) job.variant = variant
+    const evidence = checkoutEvidence(receipt, manifest, parameters)
+    const artifacts = normalizedArtifacts(receipt, job.variant)
+    if (artifacts[0].reported_variant) job.variant = artifacts[0].reported_variant
     const current = await this.service.readBuild(this.root, build_id)
     if (snapshot(current).fingerprint !== fingerprint || bindingKey((await this.config()).binding) !== job.binding_key) mismatch()
     // A later response may reorder or replace packages. Freeze the validated
@@ -358,7 +396,8 @@ export class BuildAutomation {
     job.checkout_status = evidence.checkout_status
     job.package_context = {
       repositories: manifest.repositories, ...evidence, variant: job.variant || 'platform',
-      ...(job.variant && !artifacts[0].reported_variant && { variant_source: 'rule' }),
+      ...(parameters && { parameters }),
+      ...(job.variant && !artifacts[0].reported_variant && { variant_source: parameters?.build_variant ? 'parameter' : 'rule' }),
       tasks: current.items.map(({ run_id, task_id }) => ({ run_id, task_id })),
     }
     job.pending_artifacts = artifacts
@@ -397,14 +436,18 @@ export class BuildAutomation {
       if (agent && job) return { job: this.describe(job, binding) }
       if (!agent && input.request_id !== (job?.request_id || '')) changed()
       if (job && !terminal(job.state)) fail('此出包已提交，请先查询或恢复原任务。')
-      selection(binding, await this.providers())
+      const { fields, binding: selected } = selection(binding, await this.providers())
+      const parameters = startParameters(fields, selected, input, job, agent)
       const build = await this.validateTask(input)
       if (agent && build.items.some(i => i.run_id !== input.run_id)) fail('跨分析的合成出包需人工确认。', 403)
       const { fingerprint, manifest } = snapshot(build)
       await this.checkCurrent(build)
       const request_id = randomUUID()
-      job = { build_id: id, request_id, start_input: { ...manifest, request_id }, attempt: jobs.length + 1, agent,
-        ...(binding.main_package && { variant: binding.main_package.variant }),
+      const start_input = { ...manifest, request_id, ...(parameters && { parameters }) }
+      const variant = parameters?.build_variant || selected.main_package?.variant
+      job = { build_id: id, request_id, start_input, attempt: jobs.length + 1, agent,
+        ...(parameters && { provider_id: selected.provider_id, input_digest: digest(start_input) }),
+        ...(variant && { variant }),
         provider: binding.provider, binding_key: bindingKey(binding), fingerprint,
         state: 'submitting', created_at: stamp(), deadline: Date.now() + binding.timeout_minutes * 60000 }
       jobs.unshift(job)

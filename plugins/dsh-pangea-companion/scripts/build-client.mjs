@@ -69,6 +69,8 @@ const SHARED = [
   ['__verificationTabs', 'src/verification-tabs.js'],
   ['__injectionStyle', 'src/injection-style.js'],
   ['__injectionVersions', 'src/injection-versions.js'],
+  ['__buildParameters', 'src/build-parameters.js'],
+  ['__buildParameterForm', 'src/build-parameter-form.js'],
   ['__intranetBuildView', 'src/intranet-build-view.js'],
   ['__injectionTabs', 'src/injection-tabs.js'],
   ['__executionDesk', 'src/execution-desk.js'],

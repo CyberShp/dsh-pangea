@@ -1,4 +1,5 @@
 import { injectionRequest, useInjectionRead } from './fault-injection-view.js'
+import { businessVersions, parameterDefaults, parameterDraft, ParameterFields, parameterStyle, submittedParameters } from './build-parameter-form.js'
 import { deskIcon } from './verification-workspace-ui.js'
 import { buildPackagesStyle, PackageTransfer, useBuildPackages } from './build-packages-view.js'
 
@@ -35,7 +36,11 @@ function Settings({ React, config, busy, run, close }) {
   const update = patch => { edit({ ...draft, ...patch }); check(false); confirm(false) }
   const tools = Object.fromEntries(Object.entries(draft.tools).filter(([, value]) => value))
   const mapped = Object.values(tools)
-  const rule = draft.main_package
+  const fields = provider?.parameters || []
+  const parameterInputs = parameterDefaults(fields, draft.parameter_defaults)
+  const params = parameterDraft(fields, parameterInputs, !draft.allow_agent)
+  const staticRules = provider?.main_package && !fields.some(field => field.key === 'build_variant')
+  const rule = staticRules && draft.main_package
   const ruleField = (key, label) => {
     const single = provider.main_package[key] === 'string'
     return h('label', null, label, h(single ? 'input' : 'textarea', {
@@ -46,11 +51,13 @@ function Settings({ React, config, busy, run, close }) {
   }
   const available = provider && ['start', 'status', 'artifacts'].every(k => tools[k]) &&
     mapped.every(name => provider.tools.includes(name)) && mapped.length === new Set(mapped).size
-  const valid = available && validNumber(draft.poll_seconds, 5, 3600) && validNumber(draft.timeout_minutes, 1, 1440) &&
+  const valid = available && params.valid && validNumber(draft.poll_seconds, 5, 3600) && validNumber(draft.timeout_minutes, 1, 1440) &&
     (!rule || (provider?.main_package && rule.include.some(x => x.trim())))
   const submit = action => {
+    if (!valid || busy) return
     const value = { provider_id: draft.provider_id, allow_agent: draft.allow_agent, tools, poll_seconds: +draft.poll_seconds, timeout_minutes: +draft.timeout_minutes }
     const patterns = entries => entries.map(x => x.trim()).filter(Boolean)
+    if (fields.length) value.parameter_defaults = params.values
     if (rule) value.main_package = { variant: rule.variant, include: patterns(rule.include), exclude: patterns(rule.exclude) }
     check(false)
     return run(action, { revision, binding: value }, () => action === 'pipeline-check' ? check(true) : close())
@@ -61,18 +68,30 @@ function Settings({ React, config, busy, run, close }) {
   }), h('small', null, min + ' – ' + max))
   return h('section', { className: 'iw-register iw-ci-settings', 'aria-label': '构建设置' },
     h('label', null, '构建服务', h('select', { 'aria-label': '构建服务', value: draft.provider_id, disabled: busy,
-      onChange: e => update(defaults(providers.find(p => p.id === e.currentTarget.value), draft)) },
+      onChange: e => {
+        // Replace instead of merging. An unrelated service cannot inherit
+        // the current Skill's parameters, file selection rules or grants.
+        edit(defaults(providers.find(p => p.id === e.currentTarget.value), draft))
+        check(false)
+        confirm(false)
+      } },
     !provider && h('option', { value: draft.provider_id, disabled: true }, binding ? '原服务已不可用' : '未发现服务'),
     providers.map(p => h('option', { key: p.id, value: p.id }, join(p.kind === 'skill' ? 'Skill' : 'MCP', p.name))))),
     provider && h('small', null, provider.kind === 'skill' && provider.fetch
       ? '支持取包。可在「构建包管理」设置下载目录和自动取包。' : '此服务仅支持登记产物，不能自动下载。'),
-    provider?.main_package && h('label', null, '主包变体', h('select', {
+    fields.length > 0 && h(React.Fragment, null,
+      h('style', null, parameterStyle),
+      h(ParameterFields, { React, title: '构建参数默认值', fields, draft: parameterInputs, errors: params.errors,
+        note: draft.allow_agent ? 'Agent 自动启动时使用这些值，请补齐带 * 的参数。' : '手动构建可临时调整，带 * 的参数需在启动前填齐。',
+        update: values => update({ parameter_defaults: values }),
+        reset: () => update({ parameter_defaults: parameterDefaults(fields) }), disabled: busy })),
+    staticRules && h('label', null, '主包变体', h('select', {
       'aria-label': '主包变体', disabled: busy, value: rule?.variant || '',
       onChange: e => update({ main_package: e.currentTarget.value
         ? { variant: e.currentTarget.value, include: [], exclude: [] } : undefined }),
     }, h('option', { value: '' }, '沿用平台规则'),
     ['debug','hitest','product','asan'].map(v => h('option', { key: v, value: v }, v)))),
-    provider?.main_package && rule && h(React.Fragment, null,
+    rule && h(React.Fragment, null,
       h('div', { className: 'iw-ci-fields' }, ruleField('include', '主包包含规则'), ruleField('exclude', '排除规则（可选）')),
       h('small', null, '按内网 Skill 的匹配语法填写，需唯一命中主包。仅对本次绑定生效，切换规则前请先完成在途构建。')),
     !providers.length && h('p', null, '请先在内网安装构建 Skill 或配置 MCP 服务，然后刷新服务列表。'),
@@ -103,7 +122,7 @@ const packageKey = (job, item) => JSON.stringify([
   job.build_id, job.request_id, job.job_id, item.package_id, item.artifact_ref, item.package_sha256,
 ])
 
-function Receipt({ React, job, store, items }) {
+function Receipt({ React, job, store, items, service }) {
   const h = React.createElement
   const progress = Number.isFinite(job.progress) && job.progress >= 0 && job.progress <= 100
   return h('div', { className: 'iw-ci-receipt', 'data-state': job.state },
@@ -116,6 +135,7 @@ function Receipt({ React, job, store, items }) {
     h('small', null, join(job.job_id ? '任务 ' + job.job_id : '请求 ' + job.request_id,
       job.updated_at && new Date(job.updated_at).toLocaleString())),
     job.message && h('span', null, join(job.error_code, job.message)),
+    submittedParameters(h, job.parameters, service?.id === job.provider_id ? service?.parameters : undefined),
     job.checkout_status === 'unverified' && h('span', { className: 'iw-ci-warning' }, '平台仅提供 MANIFEST 检出记录。'),
     job.state === 'paused' && job.build_state !== 'succeeded' && h('p', null, '远端可能仍在构建。恢复跟踪将沿用本次请求。'),
     job.state === 'mismatch' && h('p', null, '该回执不可用于核验。请核对流水线实际使用的提交。'),
@@ -145,10 +165,12 @@ function useBuildConfig(React, scope, visible, reload) {
 function bindingStatus(h, config) {
   const { binding, providers } = config.data || {}
   const service = providers?.find(p => p.id === binding?.provider_id)
+  const variant = binding?.parameter_defaults?.build_variant
   return h('div', { className: 'iw-ci-status' },
     h('b', null, !config.data ? (config.error ? '读取失败' : '读取构建服务…') : !binding ? '未绑定构建服务'
       : service?.name || join(binding.provider, '已不可用')),
-    binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.main_package?.variant, binding.allow_agent ? 'Agent 可启动' : '仅手动启动',
+    binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill',
+      variant ? '默认 ' + variant : binding.main_package?.variant, binding.allow_agent ? 'Agent 可启动' : '仅手动启动',
       service && (service.fetch && binding.fetch ? '支持取包' : '仅登记产物'))))
 }
 
@@ -269,16 +291,31 @@ export function IntranetBuild({ React, scope, record, output, ready, visible, re
       lock.current = false
     }
   }
-  const operate = op => run('pipeline-' + op, { ...target, request_id: job?.request_id || '', ...(op === 'start' && { revision }) })
   const active = tracking(job)
   const paused = job?.state === 'paused'
+  const fields = service?.parameters || []
+  const baseline = parameterDefaults(fields, binding?.parameter_defaults)
+  // Polls can replace the response objects every few seconds. Keep edits
+  // scoped to this delivery, binding revision and predecessor request.
+  const draftKey = JSON.stringify([scope, target, service?.id, revision, job?.request_id])
+  const [draft, edit] = React.useState(null)
+  const prior = job?.provider_id === service?.id ? job?.parameters : null
+  const values = draft?.key === draftKey ? draft.values : prior ?? baseline
+  const params = parameterDraft(fields, values)
+  const operate = op => {
+    if (op === 'start' && !params.valid) return
+    return run('pipeline-' + op, { ...target, request_id: job?.request_id || '',
+      ...(op === 'start' && { revision, ...(fields.length && { parameters: params.values }) }) })
+  }
   const blocked = busy || !!(config.error || history.error) || !binding || !service || !history.data || !ready
   const action = confirm && confirm.id === job?.request_id && confirm.revision === revision && confirm.state === job.state &&
     (confirm.action !== 'cancel' || job.can_cancel) && confirm.action
   const prompt = action => ask({ action, id: job.request_id, state: job.state, revision })
+  const revise = values => { ask(null); edit({ key: draftKey, values }) }
   const refresh = () => { fail(''); ask(null); config.retry(); history.retry(); store.retry() }
   const failure = history.error || config.error
   return h('section', { className: 'iw-ci', 'aria-label': output ? '自动构建产物' : '自动构建' },
+    (!output || history.data?.some(row => row.parameters)) && h('style', null, parameterStyle),
     !output && h('div', { className: 'iw-ci-line' }, deskIcon(h, 'cable'),
       bindingStatus(h, config),
       button(h, '刷新状态', refresh, busy),
@@ -288,23 +325,29 @@ export function IntranetBuild({ React, scope, record, output, ready, visible, re
     !!attempts.length && h('style', null, buildPackagesStyle),
     !!attempts.length && store.error && h('div', { role: 'alert', className: 'iw-caution' },
       store.error, button(h, '刷新构建包', store.retry, busy || store.busy)),
-    job && h(Receipt, { React, job, store, items }),
+    !output && businessVersions(h, record),
+    job && h(Receipt, { React, job, store, items, service }),
     record && !output && h(React.Fragment, null,
       !ready && h('p', null, '仅能为已确认推送的当前版本启动构建。'),
+      fields.length > 0 && history.data && !active && !paused && ready && h(ParameterFields, {
+        React, fields, draft: values, errors: params.errors, disabled: blocked,
+        title: job ? '重新构建参数' : '本次构建参数', update: revise, reset: () => revise(baseline),
+        note: prior && draft?.key !== draftKey ? '已沿用上次提交的参数。临时调整仅对本次构建生效。' : '临时调整仅对本次构建生效。',
+      }),
       action && h('p', { className: 'iw-ci-warning' }, action === 'cancel'
         ? '将请求取消远端任务 ' + job.job_id + '，最终状态以流水线回执为准。' : '将用同一份提交清单再次启动构建。已有登记包或核验记录时，新产物仅存入历史。'),
       h('div', { className: 'iw-ci-actions' },
         action ? h(React.Fragment, null,
           button(h, '返回', () => ask(null), busy),
-          button(h, action === 'cancel' ? '确认取消构建' : '确认重新构建', () => operate(action), blocked, true)) :
+          button(h, action === 'cancel' ? '确认取消构建' : '确认重新构建', () => operate(action), blocked || (action === 'start' && !params.valid), true)) :
         h(React.Fragment, null,
           (active || paused) && job.job_id && job.can_cancel && button(h, '取消构建', () => prompt('cancel'), blocked),
           active && job.job_id && button(h, '刷新进度', () => operate('refresh'), blocked),
           paused && button(h, '恢复跟踪', () => operate('resume'), blocked, true),
           !active && !paused && binding && button(h, job ? '重新构建' : '启动构建',
-            () => job ? prompt('start') : operate('start'), blocked, true)))),
+            () => job ? prompt('start') : operate('start'), blocked || !params.valid, true)))),
     pending && h('span', { role: 'status' }, '正在等待回执…'),
     error && h('span', { role: 'alert', className: 'iw-caution' }, error),
     past.length > 0 && h('details', null, h('summary', null, '历史构建与产物 · ' + past.length),
-      past.map(row => h(Receipt, { key: row.request_id, React, job: row, store, items }))))
+      past.map(row => h(Receipt, { key: row.request_id, React, job: row, store, items, service }))))
 }

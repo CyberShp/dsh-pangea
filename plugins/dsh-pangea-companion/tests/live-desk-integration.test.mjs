@@ -37,7 +37,7 @@ async function setup(t) {
   const find = selector => container.querySelector(selector)
   const desk = () => find('.ed-shell > .ed-main')
   const click = (name, selector = 'button') => act(async () => {
-    const button = [...container.querySelectorAll(selector)].find(el => el.textContent.trim() === name)
+    const button = [...container.querySelectorAll(selector)].find(el => el.textContent.trim() === name || el.getAttribute('aria-label') === name)
     assert.equal(button?.disabled, false, 'missing or disabled: ' + name)
     button.click()
   })
@@ -167,6 +167,95 @@ test('核验工作台独占列表读取，设备和新增环境跳至独立页�
   assert.deepEqual(environments.at(-1), { mode: 'configure_environment' })
   assert.ok(find('[data-testid=lv-create-form]'))
   assert.equal(find('[role=dialog]'), null)
+})
+
+test('关联包汇总多仓，长路径和检出记录折叠，切换目标或换包后不能沿用复核', async t => {
+  const ui = await setup(t)
+  if (!ui) return
+  const { render, find, click, select } = ui
+  const source = { build_id: 'blend', request_id: 'first', job_id: 'job', package_id: 'pkg', package_sha256: 'a'.repeat(64) }
+  const env = { id: 'lab', name: '原环境' }
+  const deployment = { environment_id: 'lab', environment_name: env.name, target_key: 'lab-1', source: 'manual' }
+  const commits = ['nvmf_tcp', 'nvme_io'].map((repo_id, i) => ({ repo_id, branch: 'qa/' + repo_id, commit: String(i + 1).repeat(40) }))
+  const row = { ...source, id: 'file', state: 'ready', primary: true, variant: 'hitest', variant_source: 'parameter',
+    parameters: { manifest_branch: 'release/D2' }, path: 'D:/data/' + 'long/'.repeat(32) + 'fw.zip', file_name: 'fw.zip',
+    source: 'manual', bytes_written: 123, commits, checkout_status: 'unverified',
+    checkout_repositories: [{ repo_id: 'MANIFEST', commit: '3'.repeat(40) }],
+    deployment, environments: [{ ...deployment, deployment }],
+  }
+  let readFailure = false, wrongReceipt = false
+  const actions = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const { pathname, searchParams } = new URL(url, window.location.href)
+    const body = options.body && JSON.parse(options.body)
+    if (body) actions.push(body.action)
+    switch (body?.action || searchParams.get('view') || pathname.split('/').pop()) {
+      case 'providers': return Response.json({ status: 'ok', providers: [] })
+      case 'environments': return Response.json({ environments: [env, { id: 'other', name: '另一环境' }] })
+      case 'expert': return Response.json({})
+      case 'all': return Response.json({ tasks: [], builds: ['blend', 'manual', 'mixed'].map(id => ({ id, status: 'pushed', items: [{}] })) })
+      case 'build-package': {
+        const id = searchParams.get('fault_injection_build_id')
+        return Response.json({ build_package: id === 'manual' ? { manual: true, package_id: 'legacy' }
+          : id === 'mixed' ? { state: 'conflict' } : source })
+      }
+      case 'pipeline-packages': return readFailure
+        ? Response.json({ error: '构建服务不可用' }, { status: 503 })
+        : Response.json({ settings: { root: 'D:/data' }, packages: [row] })
+      case 'check-burn': return Response.json({ checked: { ...source, ...deployment, package_id: wrongReceipt ? 'other' : source.package_id } })
+      default: throw new Error('Unexpected request ' + url)
+    }
+  })
+  await render()
+  await click('新建真机核验')
+  await select('选择已打桩任务', 'build:blend')
+  const linked = () => find('[aria-label=关联构建包]')
+  const stages = () => linked().querySelector('.bp-stages')
+  const info = linked().querySelector('.bp-info')
+  assert.match(info.textContent, /fw.zip.*构建参数 · hitest.*人工放包 · 123 B/)
+  assert.doesNotMatch(info.textContent, /D:|SHA-256|复核|确认已部署/)
+  const fields = linked().querySelectorAll('.bp-field')
+  assert.deepEqual([...fields].map(el => el.textContent), ['仓库nvmf_tcp', '构建分支qa/nvmf_tcp', '提交1111111111'])
+  const details = linked().querySelector('details')
+  assert.equal(details.open, false)
+  assert.equal(details.querySelector('.bp-path').textContent, row.path)
+  assert.match(linked().querySelector('.bp-source').textContent, /等 2 个仓库.*未核对业务仓/)
+  assert.match(details.textContent, /构建基线 · release\/D2.*qa\/nvme_io.*实际检出 · MANIFEST.*SHA-256/)
+  assert.equal(stages().children.length, 5)
+  assert.match(stages().textContent, /已部署（人工登记）/)
+  await select('目标真机环境', 'lab')
+  await click('烧包前复核')
+  assert.match(linked().querySelector('.bp-burn').textContent, /复核通过.*重新复核.*确认已部署至 原环境/)
+  await select('目标真机环境', 'other')
+  assert.doesNotMatch(linked().textContent, /确认已部署|原环境|复核通过/)
+  assert.match(stages().textContent, /未登记部署/)
+  await select('目标真机环境', 'lab')
+  wrongReceipt = true
+  await click('烧包前复核')
+  assert.match(linked().textContent, /复核回执不匹配/)
+  assert.doesNotMatch(linked().textContent, /确认已部署/)
+  wrongReceipt = false
+  await click('烧包前复核')
+  assert.match(linked().textContent, /确认已部署/)
+  row.package_sha256 = 'd'.repeat(64)
+  await click('刷新包状态')
+  assert.match(linked().textContent, /未找到匹配/)
+  assert.doesNotMatch(linked().textContent, /确认已部署|复制路径/)
+  readFailure = true
+  await click('刷新包状态')
+  assert.match(linked().querySelector('[role=alert]').textContent, /构建服务不可用/)
+  readFailure = false
+  Object.assign(row, { package_sha256: source.package_sha256, state: 'failed', path: '', error_code: 'ARTIFACT_EXPIRED', message: '产物已过期' })
+  await click('刷新包状态')
+  assert.match(linked().textContent, /产物已过期/)
+  assert.doesNotMatch(linked().textContent, /重新取包|烧包前复核/)
+  await select('选择已打桩任务', 'build:manual')
+  assert.equal(linked(), null)
+  assert.match(document.body.textContent, /手工登记包 · legacy/)
+  await select('选择已打桩任务', 'build:mixed')
+  assert.equal(linked(), null)
+  assert.match(document.body.textContent, /融合任务的登记信息不一致/)
+  assert.deepEqual(actions, ['check-burn', 'check-burn', 'check-burn'])
 })
 
 test('环境管理仅有两个入口，跨页定位等待设备库，已删除设备不会误选同名目标', async t => {

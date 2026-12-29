@@ -243,14 +243,18 @@ export class BuildPackageStore {
   inUse(row) {
     return this.leases.has(row.id) || Boolean(this.owner.verifications?.isBuildPackageInUse?.(this.owner.root, row))
   }
-  async inspect(row, binding) {
+  async inspect(row, binding, detailed = false) {
     const { binding_key, root, mtime, context, partial_stamp, ...view } = row
     view.previous_parts = row.previous_parts.map(prior => ({
       root: prior.root, bytes: prior.bytes, path: this.partPaths(row, prior).part,
     }))
     view.task_count = context?.tasks?.length || 0
     view.checkout_repositories = context?.checkout_repositories || []
-    if (context?.repositories && row.primary) view.commits = context.repositories.slice(0, 8)
+    if (context?.repositories && row.primary) {
+      view.repository_count = context.repositories.length
+      view.commits = detailed ? context.repositories : context.repositories.slice(0, 8)
+      if (context.parameters) view.parameters = context.parameters
+    }
     view.in_use = this.inUse(row)
     view.can_fetch = this.eligible(row, binding)
     view.path = ''
@@ -312,7 +316,7 @@ export class BuildPackageStore {
     const { binding } = await this.owner.config()
     const packages = []
     for (const row of this.rows.values()) {
-      if (!buildId || buildId === row.build_id) packages.push(await this.inspect(row, binding))
+      if (!buildId || buildId === row.build_id) packages.push(await this.inspect(row, binding, Boolean(buildId)))
     }
     packages.sort((a,b) => String(b.created_at).localeCompare(String(a.created_at)) || Number(b.primary) - Number(a.primary))
     return { settings: { ...this.settings, root: this.root, free_bytes: await space(this.root),
