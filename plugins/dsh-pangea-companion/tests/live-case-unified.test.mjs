@@ -118,11 +118,12 @@ for (const offlineAt of ['worker', 'cleanup']) {
   })
 }
 
-for (const scenario of ['success', 'protected interface', 'cleanup failure', 'cancel']) {
+for (const scenario of ['success', 'protected interface', 'cleanup failure', 'cancel', 'dispose', 'dispose during cleanup']) {
   test(`case start and CLI through the unified gateway: ${scenario}`, { skip }, async t => {
     const blocked = scenario === 'protected interface'
-    const cleanupFailure = scenario === 'cleanup failure'
-    const stop = scenario === 'cancel'
+    const shutdown = scenario === 'dispose'
+    const cleanupFailure = scenario === 'cleanup failure' || shutdown
+    const stop = scenario === 'cancel' || shutdown
     const dataRoot = await mkdtemp(path.join(tmpdir(), 'pangea-unified-case-'))
     const env = { id: 'test', name: '模拟主机', host: { ip: '192.0.2.8', username: 'fixture' } }
     const previous = {}
@@ -144,11 +145,16 @@ for (const scenario of ['success', 'protected interface', 'cleanup failure', 'ca
     const { SshTransport, startGatewaySession } = engine.mod
     assert.equal(typeof startGatewaySession, 'function')
     const commands = []
+    let cleaning
     const open = t.mock.method(SshTransport.prototype, 'openNodeClient', () => assert.fail('unexpected network access'))
     t.mock.method(SshTransport.prototype, 'exec', async (node, command) => {
       assert.equal(node, 'host')
       const probe = command.includes('PANGEA_PREFLIGHT_OK')
       commands.push(probe ? 'probe' : command)
+      if (command === cleanup) {
+        if (scenario === 'dispose during cleanup') void service.dispose()
+        ;[cleaning] = await service.listSummaries(dataRoot)
+      }
       const success = probe || command === work || (command === cleanup && !cleanupFailure)
       return {
         success, exit_code: success ? 0 : 1,
@@ -203,7 +209,8 @@ for (const scenario of ['success', 'protected interface', 'cleanup failure', 'ca
           assert.equal(task.progress.step_index, 1)
           if (stop) {
             const stopped = new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
-            void service.cancel({ dataRoot, verifyId: record.id })
+            if (shutdown) void service.dispose()
+            else void service.cancel({ dataRoot, verifyId: record.id })
             await stopped
             return
           }
@@ -220,7 +227,11 @@ for (const scenario of ['success', 'protected interface', 'cleanup failure', 'ca
     assert.equal(service.busy(), false)
     assert.equal(service.getEnvironmentLock(env.id), null)
     const { task, transcript } = await service.get(dataRoot, started.id)
-    assert.equal(task.status, stop ? 'cancelled' : 'completed', task.error)
+    assert.equal(task.status, shutdown ? 'interrupted' : stop ? 'cancelled' : 'completed', task.error)
+    assert.equal(cleaning.status, 'running')
+    assert.equal(cleaning.execution_stage, 'cleanup')
+    assert.equal(cleaning.cancelling, stop ? true : undefined)
+    assert.equal(cleaning.error, task.error)
     assert.equal(open.mock.callCount(), 0)
     assert.deepEqual(commands, blocked ? ['probe', cleanup] : ['probe', work, cleanup])
     assert.deepEqual(transcript.map(row => row.phase), ['preflight', 'worker', 'cleanup'])
@@ -233,6 +244,8 @@ for (const scenario of ['success', 'protected interface', 'cleanup failure', 'ca
     if (stop) {
       const [summary] = await service.listSummaries(dataRoot)
       for (const item of [task, summary]) {
+        assert.equal(item.status, task.status)
+        assert.equal(item.error, shutdown ? '宿主关闭，真机核验已中断' : '用户已停止本次真机核验')
         assert.equal(item.failure_stage, 'running')
         assert.equal(item.execution_stage, 'cleanup')
         assert.equal(item.cancelling, undefined)
@@ -240,9 +253,16 @@ for (const scenario of ['success', 'protected interface', 'cleanup failure', 'ca
       }
       assert.deepEqual(task.case_results, [])
       assert.equal(task.skill_learning, undefined)
+      const report = await service.getCaseReport(dataRoot, task.id)
+      assert.equal(report.status, task.status)
+      assert.equal(report.diagnostic.reason, task.error)
+      assert.equal(report.diagnostic.last_command_id, receipt.command_id)
+      assert.equal(report.cleanup.status, task.cleanup.status)
+      assert.equal(report.cleanup.steps[0].command_id, release.command_id)
       return
     }
     assert.equal(task.case_results.length, 1)
+    assert.equal((await service.getCaseReport(dataRoot, task.id)).status, 'completed')
     const [result] = task.case_results
     assert.equal(result.business_outcome, blocked ? 'not_run' : 'met')
     assert.equal(result.coverage.outcome, 'unverified')

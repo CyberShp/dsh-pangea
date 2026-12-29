@@ -697,6 +697,117 @@ test('SSH route, stacked links and their aliases override a conflicting business
   assert.ok(!snap.available_data_ips.includes('192.0.2.55'))
 })
 
+test('shutdown during endpoint lookup leaves no partial task that could break listing', { timeout: 10000 }, async t => {
+  const lookup = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const { service, dataRoot, env, executed } = await fixture(t, async () => assert.fail('worker should not run'))
+  service.ssh.resolve = async () => {
+    lookup.resolve()
+    await resume.promise
+    return { host: env.array.ip }
+  }
+  const start = service.start({ dataRoot, mode: 'direct_risk', environment_id: env.id, targets: [{ target_key: key }] })
+  await lookup.promise
+  await service.dispose()
+  resume.resolve()
+  await assert.rejects(start, /宿主正在关闭/)
+  assert.deepEqual(await service.list(dataRoot), [])
+  assert.deepEqual(service.getLocks(), {})
+  assert.deepEqual(executed, [])
+})
+
+for (const mode of ['direct_risk', 'fault_injection', 'case']) {
+  test(`${mode} disposal waits for the initial record and skips SSH after shutdown`, { timeout: 10000 }, async t => {
+    const writing = Promise.withResolvers()
+    const resume = Promise.withResolvers()
+    const { api, service, dataRoot, env, executed } = await fixture(t, async () => assert.fail('worker should not run'))
+    const save = service.saveRecord.bind(service)
+    t.mock.method(service, 'saveRecord', async (root, task) => {
+      await save(root, task)
+      if (task.status === 'preflight') {
+        writing.resolve()
+        await resume.promise
+      }
+      return task
+    })
+    const start = mode === 'case' ? api(request).then(response => response.body.task)
+      : service.start({ dataRoot, mode, environment_id: env.id, targets: [{ target_key: key }] })
+    await writing.promise
+    let closed = false
+    const closing = service.dispose().then(() => { closed = true })
+    await new Promise(resolve => setImmediate(resolve))
+    const premature = closed
+    resume.resolve()
+    const [{ id }] = await Promise.all([start, closing])
+    assert.equal(premature, false)
+    assert.deepEqual(service.getLocks(), {})
+    assert.equal(service.busy(), false)
+    assert.deepEqual(executed, [])
+    const task = await service.readRecord(dataRoot, id)
+    assert.equal(task.status, 'interrupted')
+    assert.equal(task.failure_stage, 'preflight')
+    assert.equal(task.error, '宿主关闭，真机核验已中断')
+    assert.equal(task.preflight, null)
+    assert.equal(task.cleanup, null)
+    if (mode === 'case') assert.equal((await service.getCaseReport(dataRoot, id)).status, 'interrupted')
+  })
+}
+
+for (const [mode, first, expected] of [
+  ['direct_risk', 'dispose', 'interrupted'],
+  ['fault_injection', 'dispose', 'interrupted'],
+  ['direct_risk', 'cancel', 'cancelled'],
+  ['case', 'dispose', 'interrupted'],
+]) {
+  test(`${mode} keeps the first stop cause (${first}) and a late SSH failure`, { timeout: 10000 }, async t => {
+    const ready = Promise.withResolvers()
+    const { api, dataRoot, service, env } = await fixture(t, async () => assert.fail('worker should not run'))
+    t.mock.method(service.ssh, 'exec', async (_, cmd, timeout, { signal }) => {
+      ready.resolve()
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+      return { success: false, exit_code: null, stdout: '', error: 'read ECONNRESET' }
+    })
+    const { id } = mode === 'case' ? (await api(request)).body.task
+      : await service.start({ dataRoot, mode, environment_id: env.id, targets: [{ target_key: key }] })
+    await ready.promise
+    const cancel = () => service.cancel({ dataRoot, verifyId: id })
+    const dispose = () => service.dispose()
+    // Both signals arrive before the probe returns. Only the first owns the stop.
+    await Promise.all(first === 'cancel' ? [cancel(), dispose()] : [dispose(), cancel()])
+    const { task, transcript } = await service.get(dataRoot, id)
+    const [summary] = await service.listSummaries(dataRoot)
+    for (const row of [task, summary]) {
+      assert.equal(row.status, expected)
+      assert.equal(row.progress.stage, expected)
+      assert.equal(row.failure_stage, 'preflight')
+      assert.equal(row.execution_stage, 'preflight')
+      assert.equal(row.error, first === 'cancel' ? '用户已停止本次真机核验' : '宿主关闭，真机核验已中断')
+      assert.equal(row.progress.message, row.error)
+      assert.equal(row.cancelling, undefined)
+    }
+    assert.equal(task._pending_terminal_status, undefined)
+    assert.equal(task.preflight.ok, false)
+    assert.match(task.preflight.error, /read ECONNRESET/)
+    assert.deepEqual(task.preflight.command_ids, [transcript[0].command_id])
+    assert.equal(transcript[0].error, 'read ECONNRESET')
+    assert.equal(task.cleanup, null)
+    assert.deepEqual(task.draft_verdicts, [])
+    assert.equal(task.worker_session, null)
+    assert.deepEqual(service.getLocks(), {})
+    if (mode === 'case') {
+      const report = await service.getCaseReport(dataRoot, id)
+      assert.equal(report.status, expected)
+      assert.equal(report.diagnostic.reason, task.error)
+      assert.equal(report.diagnostic.preflight_count, 1)
+      assert.deepEqual(report.case_results, [])
+      assert.equal(report.cleanup.status, 'unknown')
+    } else {
+      assert.equal(task.confirmed_at, null)
+      assert.deepEqual(task.confirmed_verdicts, [])
+    }
+  })
+}
+
 test('cancelling an in-flight preflight retains that stage if the probe subsequently succeeds', { timeout: 10000 }, async t => {
   const ready = Promise.withResolvers()
   const { service, dataRoot, api } = await fixture(t, async () => assert.fail('worker should not run'))

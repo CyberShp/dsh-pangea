@@ -1041,10 +1041,11 @@ function cleanupSummary(cleanup) {
   return result
 }
 
-// Cancellation is still active while the host restores the environment.
+// A stop is still active while the host restores the environment, regardless of its source.
 // Derive this flag for readers only, so it cannot survive the final save.
 function cancelling(task) {
-  return task.status === 'running' && task.execution_stage === 'cleanup' && task._pending_terminal_status === 'cancelled'
+  return task.status === 'running' && task.execution_stage === 'cleanup'
+    && ['cancelled', 'interrupted'].includes(task._pending_terminal_status)
 }
 
 function verificationSummary(task) {
@@ -1737,10 +1738,6 @@ export class LiveVerificationService {
           }
         }
       }
-      const dir = taskDir(dataRoot, verifyId)
-      scratchDirectory = path.join(dir, 'scratch')
-      await mkdir(scratchDirectory, { recursive: true })
-
       const effectiveProcess = String(targetProcess || environment.array?.default_process || '').trim()
       const markers = [...new Set((Array.isArray(markerStrings) ? markerStrings : []).map(v => String(v ?? '').trim()).filter(Boolean))]
       const effectiveMaxCalls = Number.isInteger(maxGatewayCallsInput) && maxGatewayCallsInput > 0
@@ -1812,10 +1809,20 @@ export class LiveVerificationService {
         synced_fi_verdicts: {},
         error: '',
       }
-      if (plans) await writeTaskStoreFile(path.join(dir, 'case-plan.json'), JSON.stringify({
-        schema_version: 1, source: record.case_source, cases: plans,
-      }))
-      await this.saveRecord(dataRoot, record)
+      // Every visible task directory needs a record. After admission, shutdown
+      // waits for the local writes, then for this task to finish under active.
+      this.shutdown.signal.throwIfAborted()
+      const dir = taskDir(dataRoot, verifyId)
+      scratchDirectory = path.join(dir, 'scratch')
+      const saving = (async () => {
+        await mkdir(scratchDirectory, { recursive: true })
+        if (plans) await writeTaskStoreFile(path.join(dir, 'case-plan.json'), JSON.stringify({
+          schema_version: 1, source: record.case_source, cases: plans,
+        }))
+        await this.saveRecord(dataRoot, record)
+      })()
+      this.preparing.add(saving)
+      try { await saving } finally { this.preparing.delete(saving) }
     } catch (error) {
       this.releaseLocks(lockedIps, verifyId)
       throw error
@@ -1829,7 +1836,8 @@ export class LiveVerificationService {
     const runPromise = this.executeTask({
       clock, plans, teamGuide,
       dataRoot, cwd, record, environment, resolvedHosts, lockedIps, scratchDirectory, points, profiles, replaceFiles, activity,
-      analysisContext, toolReferenceFiles, referenceItems, maxGatewayCalls: record.max_gateway_calls, signal: controller.signal,
+      analysisContext, toolReferenceFiles, referenceItems, maxGatewayCalls: record.max_gateway_calls,
+      signal: AbortSignal.any([controller.signal, this.shutdown.signal]),
     }).finally(() => {
       this.releaseLocks(lockedIps, verifyId)
       this.active.delete(key)
@@ -1848,7 +1856,7 @@ export class LiveVerificationService {
     const canUseUnifiedGateway = typeof this.ssh?.createSession === 'function'
       && !environment.host?.legacy_alias
       && !environment.array?.legacy_alias
-    const pvLoaded = canUseUnifiedGateway ? await loadPangeaVerify() : null
+    const pvLoaded = canUseUnifiedGateway && !signal.aborted ? await loadPangeaVerify() : null
     const usePvGateway = Boolean(pvLoaded?.mod?.startGatewaySession)
     const ordinary = record.mode === 'case'
     const allowFeedback = !record.case_source || record.case_source.kind === 'analysis'
@@ -1900,8 +1908,10 @@ export class LiveVerificationService {
         const { reason, command_id } = record.environment_block
         markUnavailable(reason + '，已停止核验', [command_id], '未尝试拉起进程。已执行的操作和恢复情况见回执及清理记录。')
       } else if (signal.aborted) {
-        record._pending_terminal_status = 'cancelled'
-        record.error = '用户已停止本次真机核验'
+        // The first abort wins, even if the host closes while a user stop is draining.
+        const interrupted = signal.reason === this.shutdown.signal.reason
+        record._pending_terminal_status = interrupted ? 'interrupted' : 'cancelled'
+        record.error = interrupted ? '宿主关闭，真机核验已中断' : '用户已停止本次真机核验'
       } else {
         record._pending_terminal_status = 'failed'
         record.error = error instanceof Error ? error.message : String(error)
@@ -2280,6 +2290,10 @@ export class LiveVerificationService {
       await this.saveRecord(dataRoot, record)
     }
 
+    if (signal.aborted) {
+      onFailure(signal.reason)
+      return finish()
+    }
     if (usePvGateway) {
       const resolvedTopology = environmentToVerifyTopology(environment, resolvedHosts)
       // Runtime only. Probe directories are not an executable search path.
@@ -2330,6 +2344,7 @@ export class LiveVerificationService {
         })
 
         activity.native = pvSession.supportsWorkerActivity === true
+        signal.throwIfAborted()
         const preflight = await this.runPreflight({
           record,
           activity,
@@ -3170,10 +3185,9 @@ export class LiveVerificationService {
 
   async dispose() {
     this.shutdown.abort(new Error('宿主正在关闭'))
-    const entries = [...this.active.values()]
-    for (const item of entries) item.controller.abort(new Error('宿主正在关闭'))
-    await Promise.allSettled([...this.preparing, ...this.startingCases.values(), ...entries.map(item => item.done)])
-    for (const item of this.active.values()) item.controller.abort(this.shutdown.signal.reason)
+    // Tasks finishing their first save inherit the aborted signal before they
+    // enter active. Wait for registration, then for all final saves and cleanups.
+    await Promise.allSettled([...this.preparing, ...this.startingCases.values()])
     await Promise.allSettled([...this.active.values()].map(item => item.done))
   }
 }
