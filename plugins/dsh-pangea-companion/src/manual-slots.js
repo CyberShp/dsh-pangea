@@ -21,9 +21,20 @@ export function slotNames(device) {
   return result
 }
 
-export function portIdentity(device) {
+// A legacy fully qualified name can acquire its first slot on a live scan.
+// Never allow this comparison to rename a jack, move it, or infer an H/L bay.
+export function portIdentity(device, prior) {
   const names = slotNames(device)
-  return new Map(device.ports.map(p => [p.id, JSON.stringify([names.get(p.id), p.name])]))
+  const scan = device.kind === 'array' && device.discovery
+  return new Map(device.ports.map(p => {
+    const slot = names.get(p.id)
+    if (prior && slot && scan?.collectedAt && !scan.failedAt && p.observed?.collectedAt === scan.collectedAt) {
+      const m = /^([A-D])(\d+)-(\d+)$/.exec(p.observed.slotPort)
+      if (m && slot === m[1] + '.IOM' + m[2] && p.name.toLowerCase() === (slot + '.P' + m[3]).toLowerCase() &&
+          prior.get(p.id) === JSON.stringify([null, p.name])) return [p.id, prior.get(p.id)]
+    }
+    return [p.id, JSON.stringify([slot, p.name])]
+  }))
 }
 
 export function fullPortName(name, slot) {

@@ -70,10 +70,11 @@ export function arrayMappingText(device, observed) {
 
 // Unplaced observations do not have wire IDs yet. Count them only until placed.
 export function pendingArrayPorts(device) {
-  const pending = device.discovery?.unplaced
-  if (!pending?.length) return []
-  const seen = new Set(device.ports.map(p => p.observed?.slotPort))
-  return pending.flatMap(group => group.ports || []).filter(p => {
+  const scan = device.discovery
+  if (!scan?.unplaced?.length && !scan?.unresolvedPorts?.length) return []
+  const seen = new Set(device.ports.filter(p => p.observed && p.observed.collectedAt === scan.collectedAt).map(p => p.observed.slotPort))
+  const pending = (scan.unplaced || []).flatMap(group => group.ports || [])
+  return pending.concat(scan.unresolvedPorts || []).filter(p => {
     if (!p.slotPort || seen.has(p.slotPort)) return false
     seen.add(p.slotPort)
     return true
@@ -85,6 +86,7 @@ export function pendingArrayPorts(device) {
 function groupReports(reports, warnings) {
   const groups = new Map()
   const ports = new Map()
+  let disputed = 0
   let incomplete = reports.some(row => row.portCoverageIncomplete || row.ports?.incomplete)
   function group(controller, boardId) {
     const source = controller + boardId
@@ -109,6 +111,7 @@ function groupReports(reports, warnings) {
     if (conflict) {
       warnings.push(key + ' 在不同控制器的回显不一致，' + (local ? '采用本控结果。' : '本次暂不更新。'))
       if (!local) {
+        disputed++
         if (list.some(({ port }) => !inactivePort(port.linkStatus))) incomplete = true
         continue
       }
@@ -116,14 +119,18 @@ function groupReports(reports, warnings) {
     // Do not splice a rejected controller's MAC into the local port identity.
     const macs = new Set((conflict ? [local] : list).map(row => row.port.mac).filter(Boolean))
     if (macs.size > 1) warnings.push(key + ' 在不同控制器的 MAC 不一致，跳过此端口的 MAC 匹配。')
+    const reportedName = p.reportedName || p.nicCandidate
     group(p.controller, p.boardId).ports.push({ slotPort: key, linkStatus: p.linkStatus,
+      ...(!p.positionOnly && reportedName && reportedName !== p.nic && { reportedName }),
+      ...(local && !p.positionOnly && p.ifconfigMac && !p.bond && macs.size <= 1 && (!macs.size || macs.has(p.ifconfigMac)) &&
+        { ifconfigMac: p.ifconfigMac }),
       ...(p.positionOnly ? { positionOnly: true } : { portId: p.portId }),
       ...(local && validNicMapping(p.nicMapping, p.nic) && { nicMapping: p.nicMapping }),
       ...(local && p.nic && { nic: p.nic, ...(p.vrf && { vrf: p.vrf }), ...(p.bond && { bond: p.bond }), ...(p.lacp && { lacp: p.lacp }) }),
       ...(!p.positionOnly && macs.size === 1 && { mac: [...macs][0] }) })
   }
   for (const group of groups.values()) group.ports.sort((a, b) => portIndex(a) - portIndex(b))
-  return { groups: [...groups.values()].sort((a, b) => a.source.localeCompare(b.source, 'en', { numeric: true })), incomplete }
+  return { groups: [...groups.values()].sort((a, b) => a.source.localeCompare(b.source, 'en', { numeric: true })), incomplete, disputed }
 }
 
 const portIndex = p => Number(p.slotPort.split('-')[1])
@@ -202,9 +209,11 @@ function applyGroups(device, groups, target, makeId, warnings) {
   const { collectedAt } = device.discovery
   let incomplete = device.discovery.portCoverageIncomplete
   const byId = new Map(device.ports.map(p => [p.id, p]))
-  const names = new Set(device.ports.map(p => p.name.toLowerCase()))
+  const names = new Map(device.ports.map(p => [p.name.toLowerCase(), p]))
+  const assigned = new Set(device.slots.flatMap(s => s.portIds))
   const slots = new Map(device.slots.map(s => [s.name, s]))
   const unplaced = []
+  const unresolved = [...(device.discovery.unresolvedPorts || [])]
   for (const { source, card, ports } of groups) {
     const slot = slots.get(target(source))
     if (!slot) {
@@ -222,15 +231,22 @@ function applyGroups(device, groups, target, makeId, warnings) {
       const index = portIndex(p)
       const previous = matches.get(index)
       const name = slot.name + '.P' + index
-      if (previous === null || (!previous && names.has(name.toLowerCase()))) {
-        warnings.push(name + ' 对应的原有端口不唯一或未分槽，已保留原记录。')
+      const named = names.get(name.toLowerCase())
+      // A fully qualified legacy name is already the exact physical address.
+      // Restore only its missing slot association; never relocate another card.
+      const reclaim = !previous && named && !assigned.has(named.id) && !named.observed &&
+        slot.name === source[0] + '.IOM' + source.slice(1)
+      if (previous === null || (named && named.id !== previous?.id && !reclaim)) {
+        unresolved.push(p)
+        warnings.push(name + ' 与原有端口归属冲突，本次回显已列入待核对，原接线不变。')
         if (!inactivePort(p.linkStatus)) incomplete = true
         continue
       }
-      const port = previous || { id: makeId(), name }
+      const port = previous || (reclaim ? named : { id: makeId(), name })
       if (!previous) {
         ids.push(port.id)
-        names.add(name.toLowerCase())
+        assigned.add(port.id)
+        names.set(name.toLowerCase(), port)
       }
       byId.set(port.id, { ...port, link: observedLink(p.linkStatus), observed: { ...p, collectedAt } })
     }
@@ -248,7 +264,8 @@ function applyGroups(device, groups, target, makeId, warnings) {
   }
   return {
     ...device, ports: [...byId.values()], slots: [...slots.values()],
-    discovery: { ...device.discovery, unplaced, ...(incomplete && { portCoverageIncomplete: true }) },
+    discovery: { ...device.discovery, unplaced, ...(unresolved.length && { unresolvedPorts: unresolved }),
+      ...(incomplete && { portCoverageIncomplete: true }) },
   }
 }
 
@@ -260,7 +277,7 @@ export function mergeDorado(device, result, profiles, makeId = createId) {
   if (!result?.reports?.length || !result.collectedAt) throw new Error('未收到卡件或端口数据，已保留原有记录。')
   const warnings = [...(result.warnings || [])]
   const controllers = result.reports.map(row => row.controller).sort()
-  const { groups, incomplete } = groupReports(result.reports, warnings)
+  const { groups, incomplete, disputed } = groupReports(result.reports, warnings)
   if (!groups.length) throw new Error('没有可确认的卡件或端口位置，已保留原有记录。')
   const matrix = model.layout === 'matrix'
   const byId = new Map(device.ports.map(p => [p.id, p]))
@@ -269,8 +286,11 @@ export function mergeDorado(device, result, profiles, makeId = createId) {
   // Profiles stay in the chosen order. A sorted list of responding controllers
   // is not an SSH mapping, especially if one controller did not respond.
   const owners = new Map(result.reports.map(row => [row.profileId, row.controller]))
+  const portReports = result.reports.flatMap(({ controller, portDiagnostics }) =>
+    portDiagnostics ? [{ controller, ...portDiagnostics }] : [])
   const discovery = {
     collectedAt: result.collectedAt, controllers,
+    ...(portReports.length && { portReports }), ...(disputed && { disputed }),
     ...(incomplete && { portCoverageIncomplete: true }),
     profiles: profiles.map(({ id, ip }) => ({ id, ip, ...(owners.has(id) && { controller: owners.get(id) }) })),
   }

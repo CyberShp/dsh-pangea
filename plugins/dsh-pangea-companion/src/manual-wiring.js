@@ -137,7 +137,7 @@ export function jackRows(device) {
 export function pendingPortLabels(device) {
   return pendingArrayPorts(device).map(port => {
     const state = device.discovery.failedAt ? 'unknown' : observedState(port.linkStatus)
-    return port.slotPort + ' ' + portStateText(state)
+    return port.slotPort + ' ' + portStateText(state) + (device.discovery.unresolvedPorts?.includes(port) ? ' · 待核对' : '')
   })
 }
 

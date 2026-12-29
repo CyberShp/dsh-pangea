@@ -10241,9 +10241,20 @@ window.__ModuleLoader__.load({
       return result
     }
 
-    function portIdentity(device) {
+    // A legacy fully qualified name can acquire its first slot on a live scan.
+    // Never allow this comparison to rename a jack, move it, or infer an H/L bay.
+    function portIdentity(device, prior) {
       const names = slotNames(device)
-      return new Map(device.ports.map(p => [p.id, JSON.stringify([names.get(p.id), p.name])]))
+      const scan = device.kind === 'array' && device.discovery
+      return new Map(device.ports.map(p => {
+        const slot = names.get(p.id)
+        if (prior && slot && scan?.collectedAt && !scan.failedAt && p.observed?.collectedAt === scan.collectedAt) {
+          const m = /^([A-D])(\d+)-(\d+)$/.exec(p.observed.slotPort)
+          if (m && slot === m[1] + '.IOM' + m[2] && p.name.toLowerCase() === (slot + '.P' + m[3]).toLowerCase() &&
+              prior.get(p.id) === JSON.stringify([null, p.name])) return [p.id, prior.get(p.id)]
+        }
+        return [p.id, JSON.stringify([slot, p.name])]
+      }))
     }
 
     function fullPortName(name, slot) {
@@ -10804,10 +10815,11 @@ window.__ModuleLoader__.load({
 
     // Unplaced observations do not have wire IDs yet. Count them only until placed.
     function pendingArrayPorts(device) {
-      const pending = device.discovery?.unplaced
-      if (!pending?.length) return []
-      const seen = new Set(device.ports.map(p => p.observed?.slotPort))
-      return pending.flatMap(group => group.ports || []).filter(p => {
+      const scan = device.discovery
+      if (!scan?.unplaced?.length && !scan?.unresolvedPorts?.length) return []
+      const seen = new Set(device.ports.filter(p => p.observed && p.observed.collectedAt === scan.collectedAt).map(p => p.observed.slotPort))
+      const pending = (scan.unplaced || []).flatMap(group => group.ports || [])
+      return pending.concat(scan.unresolvedPorts || []).filter(p => {
         if (!p.slotPort || seen.has(p.slotPort)) return false
         seen.add(p.slotPort)
         return true
@@ -10819,6 +10831,7 @@ window.__ModuleLoader__.load({
     function groupReports(reports, warnings) {
       const groups = new Map()
       const ports = new Map()
+      let disputed = 0
       let incomplete = reports.some(row => row.portCoverageIncomplete || row.ports?.incomplete)
       function group(controller, boardId) {
         const source = controller + boardId
@@ -10843,6 +10856,7 @@ window.__ModuleLoader__.load({
         if (conflict) {
           warnings.push(key + ' 在不同控制器的回显不一致，' + (local ? '采用本控结果。' : '本次暂不更新。'))
           if (!local) {
+            disputed++
             if (list.some(({ port }) => !inactivePort(port.linkStatus))) incomplete = true
             continue
           }
@@ -10850,14 +10864,18 @@ window.__ModuleLoader__.load({
         // Do not splice a rejected controller's MAC into the local port identity.
         const macs = new Set((conflict ? [local] : list).map(row => row.port.mac).filter(Boolean))
         if (macs.size > 1) warnings.push(key + ' 在不同控制器的 MAC 不一致，跳过此端口的 MAC 匹配。')
+        const reportedName = p.reportedName || p.nicCandidate
         group(p.controller, p.boardId).ports.push({ slotPort: key, linkStatus: p.linkStatus,
+          ...(!p.positionOnly && reportedName && reportedName !== p.nic && { reportedName }),
+          ...(local && !p.positionOnly && p.ifconfigMac && !p.bond && macs.size <= 1 && (!macs.size || macs.has(p.ifconfigMac)) &&
+            { ifconfigMac: p.ifconfigMac }),
           ...(p.positionOnly ? { positionOnly: true } : { portId: p.portId }),
           ...(local && validNicMapping(p.nicMapping, p.nic) && { nicMapping: p.nicMapping }),
           ...(local && p.nic && { nic: p.nic, ...(p.vrf && { vrf: p.vrf }), ...(p.bond && { bond: p.bond }), ...(p.lacp && { lacp: p.lacp }) }),
           ...(!p.positionOnly && macs.size === 1 && { mac: [...macs][0] }) })
       }
       for (const group of groups.values()) group.ports.sort((a, b) => portIndex(a) - portIndex(b))
-      return { groups: [...groups.values()].sort((a, b) => a.source.localeCompare(b.source, 'en', { numeric: true })), incomplete }
+      return { groups: [...groups.values()].sort((a, b) => a.source.localeCompare(b.source, 'en', { numeric: true })), incomplete, disputed }
     }
 
     const portIndex = p => Number(p.slotPort.split('-')[1])
@@ -10936,9 +10954,11 @@ window.__ModuleLoader__.load({
       const { collectedAt } = device.discovery
       let incomplete = device.discovery.portCoverageIncomplete
       const byId = new Map(device.ports.map(p => [p.id, p]))
-      const names = new Set(device.ports.map(p => p.name.toLowerCase()))
+      const names = new Map(device.ports.map(p => [p.name.toLowerCase(), p]))
+      const assigned = new Set(device.slots.flatMap(s => s.portIds))
       const slots = new Map(device.slots.map(s => [s.name, s]))
       const unplaced = []
+      const unresolved = [...(device.discovery.unresolvedPorts || [])]
       for (const { source, card, ports } of groups) {
         const slot = slots.get(target(source))
         if (!slot) {
@@ -10956,15 +10976,22 @@ window.__ModuleLoader__.load({
           const index = portIndex(p)
           const previous = matches.get(index)
           const name = slot.name + '.P' + index
-          if (previous === null || (!previous && names.has(name.toLowerCase()))) {
-            warnings.push(name + ' 对应的原有端口不唯一或未分槽，已保留原记录。')
+          const named = names.get(name.toLowerCase())
+          // A fully qualified legacy name is already the exact physical address.
+          // Restore only its missing slot association; never relocate another card.
+          const reclaim = !previous && named && !assigned.has(named.id) && !named.observed &&
+            slot.name === source[0] + '.IOM' + source.slice(1)
+          if (previous === null || (named && named.id !== previous?.id && !reclaim)) {
+            unresolved.push(p)
+            warnings.push(name + ' 与原有端口归属冲突，本次回显已列入待核对，原接线不变。')
             if (!inactivePort(p.linkStatus)) incomplete = true
             continue
           }
-          const port = previous || { id: makeId(), name }
+          const port = previous || (reclaim ? named : { id: makeId(), name })
           if (!previous) {
             ids.push(port.id)
-            names.add(name.toLowerCase())
+            assigned.add(port.id)
+            names.set(name.toLowerCase(), port)
           }
           byId.set(port.id, { ...port, link: observedLink(p.linkStatus), observed: { ...p, collectedAt } })
         }
@@ -10982,7 +11009,8 @@ window.__ModuleLoader__.load({
       }
       return {
         ...device, ports: [...byId.values()], slots: [...slots.values()],
-        discovery: { ...device.discovery, unplaced, ...(incomplete && { portCoverageIncomplete: true }) },
+        discovery: { ...device.discovery, unplaced, ...(unresolved.length && { unresolvedPorts: unresolved }),
+          ...(incomplete && { portCoverageIncomplete: true }) },
       }
     }
 
@@ -10994,7 +11022,7 @@ window.__ModuleLoader__.load({
       if (!result?.reports?.length || !result.collectedAt) throw new Error('未收到卡件或端口数据，已保留原有记录。')
       const warnings = [...(result.warnings || [])]
       const controllers = result.reports.map(row => row.controller).sort()
-      const { groups, incomplete } = groupReports(result.reports, warnings)
+      const { groups, incomplete, disputed } = groupReports(result.reports, warnings)
       if (!groups.length) throw new Error('没有可确认的卡件或端口位置，已保留原有记录。')
       const matrix = model.layout === 'matrix'
       const byId = new Map(device.ports.map(p => [p.id, p]))
@@ -11003,8 +11031,11 @@ window.__ModuleLoader__.load({
       // Profiles stay in the chosen order. A sorted list of responding controllers
       // is not an SSH mapping, especially if one controller did not respond.
       const owners = new Map(result.reports.map(row => [row.profileId, row.controller]))
+      const portReports = result.reports.flatMap(({ controller, portDiagnostics }) =>
+        portDiagnostics ? [{ controller, ...portDiagnostics }] : [])
       const discovery = {
         collectedAt: result.collectedAt, controllers,
+        ...(portReports.length && { portReports }), ...(disputed && { disputed }),
         ...(incomplete && { portCoverageIncomplete: true }),
         profiles: profiles.map(({ id, ip }) => ({ id, ip, ...(owners.has(id) && { controller: owners.get(id) }) })),
       }
@@ -11095,6 +11126,11 @@ window.__ModuleLoader__.load({
       return portStateText(portState(device, port))
     }
 
+    function arrayMacText(observation) {
+      if (observation?.ifconfigMac) return observation.ifconfigMac + (observation.mac ? '（ifconfig）' : '（ifconfig，归属未核实）')
+      return observation?.mac || '未取得'
+    }
+
     function portObservationText(device, port) {
       if (port.displayOnly) return '按卡件规格显示 · 未采集'
       if (device.switchDiscovery) return switchPortText(device, port)
@@ -11116,6 +11152,7 @@ window.__ModuleLoader__.load({
       }
       return [current ? '采集' : '本次未知 · 旧记录', observation.slotPort,
         observation.positionOnly ? '未分配 PortId' : 'PortId ' + observation.portId, observation.nic,
+        observation.reportedName && 'Name ' + observation.reportedName + '（未核实）',
         observation.vrf && 'VRF ' + observation.vrf, observation.bond, observation.lacp && 'LACP 端口 ' + observation.lacp.actorPort,
         observation.linkStatus || 'Link 未知', current && !observation.positionOnly && !observation.nic && '网卡名未匹配',
         !observation.positionOnly && (observation.nic && current ? '映射来源 · ' : '') + arrayMappingText(device, observation)].filter(Boolean).join(' · ')
@@ -11127,16 +11164,17 @@ window.__ModuleLoader__.load({
       const link = displayPortLink(device, port)
       const props = { key: port.id, className: 'md-port-chip', 'data-wired': wired }
       const lamp = h('i', { className: 'md-led', 'data-link': link, 'aria-hidden': true })
-      const label = port.name + (wired ? ' · 已接线' : device.discovery ? ' · 未登记' : '')
+      const label = port.name + (port.review ? ' · 待核对' : wired ? ' · 已接线' : device.discovery ? ' · 未登记' : '')
       if (!observation) return h('span', props, lamp, label, h('span', { className: 'md-muted' }, portObservationText(device, port)))
-      const { slotPort, nic, mac, bond, collectedAt } = observation
+      const { slotPort, nic, bond, collectedAt } = observation
       const current = fresh(device, port)
       const state = portStatusText(device, port)
-      const nicLabel = observation.positionOnly ? '' : current ? nic || '网卡名未匹配' : '本次未确认'
+      const nicLabel = observation.positionOnly ? '' : !current ? '本次未确认'
+        : nic || (observation.reportedName ? 'Name ' + observation.reportedName : '网卡名未匹配')
       return h('details', props,
         h('summary', null, lamp, [label, slotPort !== port.name && slotPort, state, nicLabel].filter(Boolean).join(' · ')),
         h('div', { className: 'md-muted' }, slotPort[0] + ' 控 · ' + portObservationText(device, port)),
-        h('div', { className: 'md-muted' }, 'MAC ' + (mac || '未取得') + (observation.vrf ? ' · VRF ' + observation.vrf : ' · Bond ' + (bond || '未记录'))),
+        h('div', { className: 'md-muted' }, 'MAC ' + arrayMacText(observation) + (observation.vrf ? ' · VRF ' + observation.vrf : ' · Bond ' + (bond || '未记录'))),
         h('time', { className: 'md-muted', dateTime: collectedAt }, '采集时间 · ' + new Date(collectedAt).toLocaleString('zh-CN')))
     }
 
@@ -11350,12 +11388,12 @@ window.__ModuleLoader__.load({
       }
     }
 
-    return { fitDorado, portState, displayPortLink, portStatusText, portObservationText, arrayPortChip, cardObservation, doradoEditorCss, createDoradoEditor }
+    return { fitDorado, portState, displayPortLink, portStatusText, arrayMacText, portObservationText, arrayPortChip, cardObservation, doradoEditorCss, createDoradoEditor }
     })()
 
     const __doradoDiscoveryView = (() => {
     const { arrayDisplayDevice, observedLink, observedState, pendingArrayPorts, placeDoradoGroup } = __doradoDiscovery
-    const { arrayPortChip } = __doradoEditor
+    const { arrayMacText, arrayPortChip } = __doradoEditor
     const { fullPortName, slotNames } = __manualSlots
     const discoveryCss = `
       .mt-devices .md-scan { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; overflow-wrap:anywhere; }
@@ -11382,6 +11420,7 @@ window.__ModuleLoader__.load({
       const stamp = d.discovery
       const pending = pendingArrayPorts(d)
       const unreported = arrayDisplayDevice(d).ports.length - d.ports.length
+      const review = new Set((stamp?.unresolvedPorts || []).map(p => p.slotPort))
       const logged = stamp?.controllers || []
       const empty = () => ({ online: 0, named: 0, down: [] })
       const byController = new Map(logged.map(id => [id, empty()]))
@@ -11399,7 +11438,8 @@ window.__ModuleLoader__.load({
           totals[link]++
           if (port) totals.placed++
           if (link === 'down') {
-            counts.down.push({ slotPort: p.slotPort, nic: p.nic,
+            counts.down.push({ slotPort: p.slotPort, nic: p.nic, reportedName: p.reportedName, portId: p.portId,
+              mac: p.mac, ifconfigMac: p.ifconfigMac, review: review.has(p.slotPort),
               name: port ? fullPortName(port.name, slots.get(port.id)) : '' })
           }
           if (link !== 'up') return
@@ -11412,7 +11452,7 @@ window.__ModuleLoader__.load({
         for (const p of pending) add(p)
       }
       const login = (stamp?.failedAt ? '上次登录控 ' : '登录控 ') + (logged.join('/') || '未确认')
-      const placement = (stamp?.unplaced?.length || 0) + ' 处待定位'
+      const placement = (stamp?.unplaced?.length || 0) + ' 处待定位' + (review.size ? ' · ' + review.size + ' 口待核对' : '')
       return { pending, unreported, byController, logged, login, totals,
         summary: login + ' · ' + placement + ' · 在线且有网卡名 ' + named + ' 口' }
     }
@@ -11422,15 +11462,29 @@ window.__ModuleLoader__.load({
         if (compact && !down.length) return null
         const label = ctrl + ' 控 · LINK_DOWN ' + down.length + ' 口'
         const info = inventory.logged.includes(ctrl)
-          ? '已匹配网卡名 ' + named + ' 口' + (online > named ? '，其余在线口请展开查看原因' : '')
+          ? '在线口中已匹配网卡名 ' + named + ' 口' + (online > named ? '，其余在线口请展开查看原因' : '')
           : '未登录，仅有其他控制器的回显，请检查该控连接并重新采集'
         return h('div', { key: ctrl, className: 'md-scan-ctrl' },
           label, !compact && ' · 在线 ' + online + ' 口 · ' + info,
           down.length > 0 && h('ul', { className: 'md-down-list', 'aria-label': label, tabIndex: 0 },
-            down.map(({ slotPort, name, nic }) => h('li', { key: slotPort },
+            down.map(({ slotPort, name, nic, reportedName, portId, review, mac, ifconfigMac }) => h('li', { key: slotPort },
               h('b', null, name || slotPort),
-              h('small', null, [name ? slotPort : '待定位', nic].filter(Boolean).join(' · '))))))
+              h('small', null, [name ? slotPort : review ? '待核对' : '待定位',
+                nic || (reportedName && 'Name ' + reportedName), !compact && portId && 'ID ' + portId].filter(Boolean).join(' · ')),
+              !compact && portId && h('small', null, 'MAC ' + arrayMacText({ mac, ifconfigMac }))))))
       })
+    }
+
+    function arrayScanIssues(stamp, unreported = 0) {
+      if (!stamp || stamp.failedAt) return ''
+      const reports = stamp.portReports || []
+      const invalid = reports.reduce((n, row) => n + row.invalid, 0)
+      const conflicts = reports.reduce((n, row) => n + row.conflicts, 0)
+      return [unreported && '按规格另有 ' + unreported + ' 口未采集',
+        invalid && invalid + ' 条记录未识别', conflicts && conflicts + ' 处端口回显冲突',
+        stamp.disputed && stamp.disputed + ' 处跨控回显不一致',
+        stamp.unresolvedPorts?.length && stamp.unresolvedPorts.length + ' 口归属待核对',
+        stamp.portCoverageIncomplete && '端口采集不完整，直连探测命中仅作候选'].filter(Boolean).join(' · ')
     }
 
     function scanSummary(d, inventory = arrayInventory(d)) {
@@ -11439,19 +11493,25 @@ window.__ModuleLoader__.load({
       if (stamp.failedAt) return '采集失败 · 端口状态未知 · ' + inventory.summary
       const cards = (d.slots || []).filter(s => s.observed?.collectedAt === stamp.collectedAt).length
       const { up, down, empty, unknown, placed } = inventory.totals
+      const issues = arrayScanIssues(stamp, inventory.unreported)
       return inventory.login + ' · 已定位 ' + cards + ' 张卡、' + placed + ' 口' +
-        (stamp.unplaced?.length ? ' · ' + stamp.unplaced.length + ' 处待定位（' + inventory.pending.length + ' 口）' : '') +
+        (stamp.unplaced?.length ? ' · ' + stamp.unplaced.length + ' 处待定位（' + (inventory.pending.length - (stamp.unresolvedPorts?.length || 0)) + ' 口）' : '') +
         ' · 本次合计 ' + up + ' 亮 / ' + down + ' 灭 / ' + unknown + ' 未知' +
         (empty ? ' / ' + empty + ' 空口' : '') +
-        (inventory.unreported ? ' · 按规格另有 ' + inventory.unreported + ' 口未采集' : '') +
-        (stamp.portCoverageIncomplete ? ' · 端口采集不完整，直连探测命中仅作候选' : '')
+        (issues ? ' · ' + issues : '')
     }
 
     function scanResult(h, device) {
       const inventory = arrayInventory(device)
       const failed = device.discovery.failedAt
-      return h('div', { className: failed || device.discovery.portCoverageIncomplete ? 'md-scan-warn' : 'md-scan-result', role: 'status' },
+      const reports = device.discovery.portReports
+      const issue = arrayScanIssues(device.discovery, inventory.unreported)
+      const className = failed ? 'md-scan-warn' : issue ? 'md-scan-result md-scan-warn' : 'md-scan-result'
+      return h('div', { className, role: 'status' },
         scanSummary(device, inventory),
+        !failed && !!reports?.length && h('div', { className: 'md-scan-ctrl' },
+          reports.map(r => r.controller + ' 控回显 ' + r.read + ' 条，解析 ' + r.parsed + ' 条').join(' · ') +
+          ' · 合并后 ' + (inventory.totals.placed + inventory.pending.length) + ' 个物理口'),
         !failed && device.discovery.profiles?.length > 0 && h('div', null,
           device.discovery.profiles.map((p, i) => '连接 ' + (i + 1) + ' → ' + (p.controller ? p.controller + ' 控' : '登录控未确认')).join(' · ')),
         !failed && arrayControllerRows(h, inventory))
@@ -11486,10 +11546,16 @@ window.__ModuleLoader__.load({
     function doradoPreview(h, device, model, disabled, change, setError) {
       return h('div', { className: 'md-column' },
         scanResult(h, device),
+        !device.discovery.failedAt && !!device.discovery.unresolvedPorts?.length && h('div', { className: 'md-scan-warn' },
+          h('strong', null, '端口归属待核对'),
+          h('p', null, '历史端口与实测槽位冲突。保留原接线，下列回显不参与自动接线。'),
+          h('div', { className: 'md-port-tags' }, device.discovery.unresolvedPorts.map(p => arrayPortChip(h, device, {
+            id: p.slotPort, name: p.slotPort, review: true, observed: { ...p, collectedAt: device.discovery.collectedAt },
+          })))),
         unplacedRows(h, device, model, disabled, change, setError))
     }
 
-    return { discoveryCss, arrayInventory, arrayControllerRows, scanSummary, doradoPreview }
+    return { discoveryCss, arrayInventory, arrayControllerRows, arrayScanIssues, scanSummary, doradoPreview }
     })()
 
     const __hostDiscovery = (() => {
@@ -12384,7 +12450,7 @@ window.__ModuleLoader__.load({
     function pendingPortLabels(device) {
       return pendingArrayPorts(device).map(port => {
         const state = device.discovery.failedAt ? 'unknown' : observedState(port.linkStatus)
-        return port.slotPort + ' ' + portStateText(state)
+        return port.slotPort + ' ' + portStateText(state) + (device.discovery.unresolvedPorts?.includes(port) ? ' · 待核对' : '')
       })
     }
 
@@ -12859,7 +12925,7 @@ window.__ModuleLoader__.load({
     const { doradoModels, doradoProfile } = __doradoCatalog
     const { createDoradoEditor, displayPortLink, doradoEditorCss, fitDorado, portState } = __doradoEditor
     const { observedState, scanDorado } = __doradoDiscovery
-    const { arrayControllerRows, arrayInventory, doradoPreview, discoveryCss, scanSummary } = __doradoDiscoveryView
+    const { arrayControllerRows, arrayInventory, arrayScanIssues, doradoPreview, discoveryCss, scanSummary } = __doradoDiscoveryView
     const kinds = { host: '主机', array: '阵列', switch: '交换机' }
     const legacyHostModels = { '2288H': 'FusionServer Pro', TaiShan: 'TaiShan', DP: 'DP' }
     function hostTitle(device) {
@@ -12926,11 +12992,11 @@ window.__ModuleLoader__.load({
       for (const p of pending) counts[failed ? 'unknown' : observedState(p.linkStatus)]++
       const { stale } = counts
       const staleCards = !failed && device.discovery && inventory.filter(s => s.observed && s.observed.collectedAt !== scan.collectedAt).length
-      const unplaced = device.discovery?.unplaced?.length || 0
+      const unplaced = device.discovery?.unplaced?.length || device.discovery?.unresolvedPorts?.length || 0
       const diff = conflicts.get(device.id) || 0
       const issues = [
         failed && '采集失败 · 端口状态未知',
-        !failed && scan?.portCoverageIncomplete && '端口采集不完整，直连探测命中仅作候选',
+        arrayScanIssues(device.discovery, array?.unreported),
         diff && '当前组网 · ' + diff + ' 条接线不符', wiredDown && wiredDown + ' 个已接线口 Down',
         stale && stale + ' 个历史端口未确认', staleCards && staleCards + ' 张历史卡件未确认',
       ].filter(Boolean)
@@ -13407,10 +13473,11 @@ window.__ModuleLoader__.load({
           const needsModel = draft.kind === 'array' && !profile
           const updated = preview?.revision === connection.revision && !scan?.failedAt
           const warnings = updated && preview?.warnings
+          const review = draft.kind === 'array' && scan && arrayScanIssues(scan, arrayInventory(draft).unreported)
           return h('section', { className: 'md-card md-scan', 'aria-label': '采集预览' },
             h('div', { className: 'md-row md-between' }, h('h4', null, '采集预览'),
               scan && h('time', { className: 'md-muted', dateTime: scan.collectedAt },
-                '上次成功 · ' + new Date(scan.collectedAt).toLocaleString('zh-CN'))),
+                (review ? '上次采集 · ' : '上次成功 · ') + new Date(scan.collectedAt).toLocaleString('zh-CN'))),
             h('div', { className: 'md-row' },
               collecting ? button('取消采集', () => scanTask.current?.abort(), 'md-light') :
                 button((scan ? '重新' : '') + scanLabels[draft.kind], collect, 'md-primary', {
@@ -13419,6 +13486,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'md-muted', role: 'status' }, collecting ? '正在读取设备信息…' :
                 needsModel ? '请先选择支持采集的阵列机型，也可以先保存管理连接。' :
                 !scan ? '尚未采集，可以先保存管理连接。' :
+                updated && review ? '采集结果需核对，请查看下方明细。' :
                 updated ? '采集成功，保存设备后同步到组网。' : '采集只读取设备信息。')),
             needsScan && h('div', { className: 'md-scan-warn' }, '连接已变更，下方为原采集记录。请重新采集后保存，或切换到手动建档。'),
             scan && draft.kind === 'array' && profile && doradoPreview(h, draft, profile, locked, change, setError),
@@ -17769,7 +17837,8 @@ window.__ModuleLoader__.load({
           const state = scan.failedAt ? 'unknown' : observedState(p.linkStatus)
           decisions.push({ device: d, label: p.slotPort, key: 'pending:' + d.id + '/' + p.slotPort,
             link: stateLink(state), status: portStateText(state),
-            reasonCode: 'pending', reason: '待定位，请核对卡件槽位', canSend: false, canListen: false })
+            reasonCode: 'pending', reason: scan.unresolvedPorts?.includes(p) ? '端口归属冲突，请核对原有接线' : '待定位，请核对卡件槽位',
+            canSend: false, canListen: false })
         }
       }
       return decisions
@@ -21055,7 +21124,7 @@ window.__ModuleLoader__.load({
     const { inspectionBanks } = __topologyMap
     const { manualDeviceImage } = __manualDevices
     const { hostPortGroups, hostProfile, hasHostPanel } = __hostPanel
-    const { cardObservation, portObservationText, portState } = __doradoEditor
+    const { arrayMacText, cardObservation, portObservationText, portState } = __doradoEditor
     const { portStateText } = __doradoDiscovery
     const { pendingPortLabels, sameSocket, socketKey } = __manualWiring
     const { deskIcon } = __verificationWorkspaceUi
@@ -21138,7 +21207,7 @@ window.__ModuleLoader__.load({
           const tags = wires.map(tag).join(' / ')
           const hint = [device.name, name, status, tags, !occupied && '未登记'].filter(Boolean).join(' · ')
           const matches = !query || [hint, state === 'down' && 'LINK_DOWN', observed?.linkStatus, port.observed?.slotPort, observed?.portId, observed?.nic, observed?.vrf,
-            observed?.mac, group.bay, group.name, ...wires.map(r => r.peer.label)].join(' ').toLowerCase().includes(query)
+            observed?.mac, observed?.ifconfigMac, observed?.reportedName, group.bay, group.name, ...wires.map(r => r.peer.label)].join(' ').toLowerCase().includes(query)
           rows.set(port.id, { group, port, end, name, wires, tags, hint, occupied, available, matches, observed, current,
             status, link: x?.link || 'unknown', collectedAt: x?.collectedAt, failedAt: x?.failedAt })
           counts.set(status, (counts.get(status) || 0) + 1)
@@ -21207,7 +21276,7 @@ window.__ModuleLoader__.load({
             h('tbody', null, groupRows(group).map(row => {
               const { observed, port, wires } = row
               const nic = row.current && port.hostObserved
-              const cells = array ? [row.name, observed?.slotPort, observed?.nic, observed?.vrf] :
+              const cells = array ? [row.name, observed?.slotPort, observed?.nic || (observed?.reportedName && 'Name ' + observed.reportedName + '（未核实）'), observed?.vrf] :
                 [port.hostObserved?.name || port.name, port.hostPlacement?.portName || nic?.portName,
                   nic?.speedMbps && nic.speedMbps + ' Mbps', nic?.bond]
               return h('tr', { key: port.id, 'data-current': row === selected, onClick: () => pick(row) },
@@ -21241,6 +21310,8 @@ window.__ModuleLoader__.load({
           observed?.linkStatus && pair('链路状态', observed.linkStatus, row.link === 'down' ? 'down' : undefined),
           array && pair('Port ID', observed?.portId),
           array && pair('内核网卡', observed?.nic),
+          observed?.reportedName && pair('Name（未核实）', observed.reportedName),
+          array && observed && pair('MAC', arrayMacText(observed)),
           array && pair('VRF', observed?.vrf),
           observed?.bond && pair('Bond', observed.bond),
           host && pair('位置', group.bay),
@@ -21570,7 +21641,7 @@ window.__ModuleLoader__.load({
       if (!wanted) return true
       if (/^#?\d+$/.test(wanted)) return Number(item.number) === Number(wanted.replace('#', ''))
       const terms = [item.left, item.right, item.actual].flatMap(end =>
-        [end?.label, end?.port?.observed?.slotPort, end?.port?.observed?.nic, end?.port?.hostObserved?.name])
+        [end?.label, end?.port?.observed?.slotPort, end?.port?.observed?.nic, end?.port?.observed?.reportedName, end?.port?.hostObserved?.name])
       return [...terms, (item.state === 'down' || item.left?.link === 'down' || item.right?.link === 'down') && 'LINK_DOWN', '#' + item.number, link.label, link.note, item.evidence].filter(Boolean)
         .join(' ').toLowerCase().includes(wanted)
     }
@@ -21792,7 +21863,7 @@ window.__ModuleLoader__.load({
         function endpoint(x, tag, tone) {
           if (x.missing) return h('div', { className: 'ts-warning', role: 'status' }, tag + ' · ' + x.label)
           const data = x.port.observed
-          const more = [data?.slotPort, data?.nic, data?.vrf].filter(Boolean).join('　·　')
+          const more = [data?.slotPort, data?.nic || (data?.reportedName && 'Name ' + data.reportedName), data?.vrf].filter(Boolean).join('　·　')
           const name = x.label.startsWith(x.device.name + ' · ') ? x.label.slice(x.device.name.length + 3) : x.label
           const flash = x.device.kind === 'host' && renderLocate?.(x.device, x.port)
           const card = btn(h(React.Fragment, null,
@@ -22177,6 +22248,7 @@ window.__ModuleLoader__.load({
     const { hasHostPanel, hostProfile } = __hostPanel
     const { hostPanelStyle } = __hostPanelStyle
     const { topologyCss } = __manualTopologyStyle
+    const { scanSummary } = __doradoDiscoveryView
     const { portIdentity } = __manualSlots
     const { copyNetwork, exportNetwork, inventoryChanges } = __networkReview
     const { scanHost } = __hostDiscovery
@@ -22414,8 +22486,8 @@ window.__ModuleLoader__.load({
           } else void load()
         }
         async function saveDevices(next, connectionDrafts) {
-          const byId = new Map(next.map(d => [d.id, portIdentity(d)]))
           const was = new Map(devices.map(d => [d.id, portIdentity(d)]))
+          const byId = new Map(next.map(d => [d.id, portIdentity(d, was.get(d.id))]))
           const same = end => byId.get(end.deviceId)?.get(end.portId) === was.get(end.deviceId)?.get(end.portId)
           const intact = n => n.deviceIds.every(id => byId.has(id)) &&
             n.links.every(({ a, b }) => same(a) && same(b))
@@ -22470,7 +22542,8 @@ window.__ModuleLoader__.load({
                   : await scanDorado(run.request, device, device.discovery.profiles, controller.signal)
                 changes.set(device.id, result.device)
                 refreshed++
-                run.append({ stage: 'inventory', message: '已读取 ' + result.device.ports.length + ' 个端口' })
+                run.append({ stage: 'inventory', message: device.kind === 'array' ? scanSummary(result.device)
+                  : '已读取 ' + result.device.ports.length + ' 个端口' })
                 for (const message of result.warnings) run.append({ stage: 'warning', message })
                 notices.push(...result.warnings.map(w => device.name + ' · ' + w))
                 if (result.device.discovery?.unplaced?.length) {

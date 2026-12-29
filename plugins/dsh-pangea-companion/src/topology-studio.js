@@ -13,7 +13,7 @@ export function matchesWire(item, link, query) {
   if (!wanted) return true
   if (/^#?\d+$/.test(wanted)) return Number(item.number) === Number(wanted.replace('#', ''))
   const terms = [item.left, item.right, item.actual].flatMap(end =>
-    [end?.label, end?.port?.observed?.slotPort, end?.port?.observed?.nic, end?.port?.hostObserved?.name])
+    [end?.label, end?.port?.observed?.slotPort, end?.port?.observed?.nic, end?.port?.observed?.reportedName, end?.port?.hostObserved?.name])
   return [...terms, (item.state === 'down' || item.left?.link === 'down' || item.right?.link === 'down') && 'LINK_DOWN', '#' + item.number, link.label, link.note, item.evidence].filter(Boolean)
     .join(' ').toLowerCase().includes(wanted)
 }
@@ -235,7 +235,7 @@ export function createTopologyStudio(React) {
     function endpoint(x, tag, tone) {
       if (x.missing) return h('div', { className: 'ts-warning', role: 'status' }, tag + ' · ' + x.label)
       const data = x.port.observed
-      const more = [data?.slotPort, data?.nic, data?.vrf].filter(Boolean).join('　·　')
+      const more = [data?.slotPort, data?.nic || (data?.reportedName && 'Name ' + data.reportedName), data?.vrf].filter(Boolean).join('　·　')
       const name = x.label.startsWith(x.device.name + ' · ') ? x.label.slice(x.device.name.length + 3) : x.label
       const flash = x.device.kind === 'host' && renderLocate?.(x.device, x.port)
       const card = btn(h(React.Fragment, null,

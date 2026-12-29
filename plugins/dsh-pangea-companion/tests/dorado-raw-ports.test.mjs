@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { parsePorts } from '../src/execution/dorado-output.js'
+
+const header = ['PortId', 'CARD', 'Slot-Port', 'Name', 'Link_Status']
+const row = i => ['0x10' + (i + 1), 'NIC', 'A1-' + i, 'eth-s' + (i + 4), i ? 'LINK_DOWN' : 'LINK_UP']
+const expected = [0, 1, 2, 3].map(i => [row(i)[0], row(i)[2], row(i)[3], row(i)[4]])
+const identity = ports => ports.map(p => [p.portId, p.slotPort, p.nicCandidate, p.linkStatus])
+const table = (data, sep, frame = '') => data.map(cells => frame + cells.join(sep) + frame).join('\r\n')
+
+test('四口均有独立 PortId 和 Name，断链口省略尾部 Speed 或 MAC 时按原位置保留四口', () => {
+  for (const [sep, frame] of [['\t', ''], [' | ', ''], ['|', '|'], [' ', ''], ['    ', '']]) {
+    for (const tail of [['Speed'], ['MAC'], ['Speed', 'MAC'], ['MAC', 'Speed']]) {
+      const text = table([[...header, ...tail],
+        [...row(0), ...tail.map(k => k === 'Speed' ? '25G' : '02:00:00:00:00:04')],
+        row(1), row(2), row(3)], sep, frame)
+      const ports = parsePorts(text)
+      assert.deepEqual(identity(ports), expected, text)
+      assert.equal(ports.incomplete, false)
+      assert.deepEqual(ports.diagnostics, { read: 4, parsed: 4, invalid: 0, conflicts: 0 })
+      assert.deepEqual(ports.warnings, [])
+    }
+  }
+})
+
+test('独立的十进制 PortId 不受末尾未填写的附加列影响，速率列带单位也能保留断链口', () => {
+  for (const sep of ['\t', '|', ' ']) {
+    const data = ['202', ...row(1).slice(1)]
+    const [p] = parsePorts(table([[...header, 'Speed(Mbps)', 'Health'], data], sep))
+    assert.deepEqual(identity([p]), [['202', 'A1-1', 'eth-s5', 'LINK_DOWN']])
+    const [q] = parsePorts(table([header.toSpliced(3, 0, 'Speed(Mbps)'), data], sep))
+    assert.deepEqual(identity([q]), identity([p]))
+  }
+})
+
+test('中间 Speed 留空或省略，保留明确的网卡名；不把速率、序号或空格误当身份', () => {
+  for (const sep of ['\t', '|', '   ', ' ']) {
+    const insert = (cols, i, ...extra) => cols.toSpliced(i, 0, ...extra)
+    for (const i of [3, 4]) {
+      const text = table([insert(header, i, 'Speed'), insert(row(0), i, '25G'),
+        insert(row(1), i, ''), row(2), insert(row(3), i, '-')], sep)
+      assert.deepEqual(identity(parsePorts(text)), expected, text)
+    }
+    const text = table([insert(header, 4, 'Speed', 'MAC'), insert(row(0), 4, '25G', '02:00:00:00:00:04'),
+      insert(row(1), 4, '02:00:00:00:00:05'), row(2), row(3)], sep)
+    const ports = parsePorts(text)
+    assert.deepEqual(identity(ports), expected, text)
+    assert.equal(ports[1].mac, '02:00:00:00:00:05')
+  }
+  const [bare] = parsePorts('No. PortId CARD Slot-Port Name Speed Link_Status\n1 NIC A1-1 AUTO LINK_DOWN')
+  assert.equal(bare.positionOnly, true)
+  assert.equal(bare.nicCandidate, undefined)
+})
+
+test('列顺序改变及 TSV 整体缩进时，缺少速率或 MAC 的行不改变身份', () => {
+  const tail = [['PortId', 'CARD', 'Slot-Port', 'Link_Status', 'Name', 'Speed', 'MAC'],
+    ['0x101', 'NIC', 'A1-0', 'LINK_UP', 'eth-s4', '25G', '02:00:00:00:00:04'],
+    ['0x102', 'NIC', 'A1-1', 'LINK_DOWN', 'eth-s5', '25G'],
+    ['0x103', 'NIC', 'A1-2', 'LINK_DOWN', 'eth-s6'],
+    ['0x104', 'NIC', 'A1-3', 'LINK_DOWN', 'eth-s7', '02:00:00:00:00:07']]
+  for (const sep of ['\t', '|', ' ']) {
+    const text = table(tail, sep)
+    assert.deepEqual(identity(parsePorts(text)), expected)
+    if (sep === '\t') assert.deepEqual(identity(parsePorts(text.replace(/^/gm, '\t'))), expected)
+  }
+})
+
+test('空 ID 哨兵只给明确的断链或空口保留位置，真实 PortId 重复仍排除两个位置', () => {
+  for (const value of ['4294967295', 'FFFFFFFF', '0xFFFFFFFF', '-1', 'unknown']) {
+    const ports = parsePorts(table([header, row(0), ...[1, 2, 3].map(i => [value, ...row(i).slice(1)])], '\t'))
+    assert.equal(ports.length, 4)
+    assert.ok(ports.slice(1).every(p => p.positionOnly && !p.portId && !p.nicCandidate && p.link === 'down'))
+    assert.equal(ports.incomplete, false)
+  }
+  const ports = parsePorts(table([header, row(0), row(1), ['0x102', ...row(2).slice(1)]], ' '))
+  assert.deepEqual(identity(ports), expected.slice(0, 1))
+  assert.equal(ports.incomplete, false)
+  assert.deepEqual(ports.diagnostics, { read: 3, parsed: 1, invalid: 0, conflicts: 2 })
+})
+
+test('诊断只计候选端口，去重、非 NIC、错列、短在线行及冲突分开处理', () => {
+  const text = table([[...header, 'Speed', 'MAC'], [...row(0), '25G', '-'], [...row(0), '25G', '-'],
+    ['0x102', 'PCIE', 'A1-1', 'eth-s5', 'LINK_DOWN'],
+    ['0x102', 'FC', 'A1-1', 'eth-s5', 'LINK_UP', '25G', '-'],
+    ['0x103', 'NIC', 'LINK_DOWN', 'eth-s6', 'A1-2'],
+    ['0x104', 'NIC', 'A1-3', 'eth-s7', 'LINK_UP'],
+    row(1), ['0x111', ...row(1).slice(1)]], '\t')
+  const ports = parsePorts(text)
+  assert.deepEqual(identity(ports), expected.slice(0, 1))
+  assert.equal(ports.incomplete, true)
+  assert.deepEqual(ports.diagnostics, { read: 6, parsed: 1, invalid: 2, conflicts: 1 })
+  assert.equal(Object.keys(ports).includes('diagnostics'), false)
+  assert.doesNotMatch(JSON.stringify(ports), /diagnostics/)
+})
+
+test('整批无有效记录时错误只携带汇总计数，不携带原始回显', () => {
+  const text = table([header, row(1), ['0x102', ...row(2).slice(1)],
+    ['0x104', 'NIC', 'private-value', 'eth-s7', 'LINK_DOWN']], '|')
+  for (const [value, read, invalid, conflicts] of [[text, 3, 1, 2], ['', 0, 0, 0]]) {
+    assert.throws(() => parsePorts(value), error => {
+      assert.deepEqual(error.diagnostics, { read, parsed: 0, invalid, conflicts })
+      assert.doesNotMatch(error.message, /private-value/)
+      return true
+    })
+  }
+})

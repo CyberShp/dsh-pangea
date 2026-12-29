@@ -6,6 +6,7 @@ import { processPresence } from '../acp-recovery.js'
 import { doradoProfile } from '../dorado-catalog.js'
 import { inactivePort, observedLink, slotIndex, validNicMapping } from '../dorado-discovery.js'
 import { portIdentity } from '../manual-slots.js'
+import { isPhysicalNicName } from './array-nics.js'
 import { normalizeLacp } from './lacp.js'
 import { switchDetails } from './switch-details.js'
 import { normalizeHostFields } from './host-topology.js'
@@ -69,13 +70,18 @@ function scannedPort(row) {
   if (!match || !Number.isSafeInteger(Number(match[1])) || !Number.isSafeInteger(Number(match[2]))) fail('Slot-Port 无效')
   if (row.positionOnly === true) {
     const linkStatus = text(row.linkStatus, '端口链路状态', 64)
-    if (row.portId || row.nic || row.mac || row.bond || row.vrf || row.lacp ||
+    if (row.portId || row.nic || row.mac || row.reportedName || row.ifconfigMac || row.bond || row.vrf || row.lacp ||
         !inactivePort(linkStatus)) fail('未分配 PortId 的端口状态无效')
     return { slotPort, positionOnly: true, linkStatus }
   }
   const portId = text(row.portId, 'PortId', 96)
   if (!/^[a-z\d][a-z\d_.-]*$/i.test(portId) || /^(?:null|none|unknown|undefined)$/i.test(portId)) fail('PortId 无效')
   const nic = text(row.nic, '物理网卡名', 15, false)
+  const reportedName = text(row.reportedName, '端口回显 Name', 15, false)
+  if (reportedName && !isPhysicalNicName(reportedName)) fail('端口回显 Name 无效')
+  const ifconfigMac = physicalMac(row.ifconfigMac)
+  if (row.ifconfigMac !== undefined && (!ifconfigMac || !(reportedName || nic) || row.bond ||
+      (row.mac && physicalMac(row.mac) !== ifconfigMac))) fail('端口补采 MAC 无效')
   const nicMapping = row.nicMapping
   if (nicMapping !== undefined && !validNicMapping(nicMapping, nic)) fail('网卡映射来源或原因无效')
   const bond = text(row.bond, '聚合接口', 15, false)
@@ -83,7 +89,8 @@ function scannedPort(row) {
   if (vrf && (!nic || bond || row.lacp)) fail('阵列 VRF 物理口归属冲突')
   if ([nic, bond, vrf].some(s => s && !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(s))) fail('阵列接口名无效')
   const lacp = nic && bond && row.lacp?.bond === bond && normalizeLacp(row.lacp)
-  return { slotPort, portId, ...(nic && { nic }), ...(nicMapping && { nicMapping }), ...(vrf && { vrf }), ...(bond && { bond }), ...(lacp && { lacp }),
+  return { slotPort, portId, ...(reportedName && { reportedName }), ...(ifconfigMac && { ifconfigMac }),
+    ...(nic && { nic }), ...(nicMapping && { nicMapping }), ...(vrf && { vrf }), ...(bond && { bond }), ...(lacp && { lacp }),
     ...(physicalMac(row.mac) && { mac: physicalMac(row.mac) }), linkStatus: text(row.linkStatus, '端口链路状态', 64, false) }
 }
 
@@ -122,7 +129,29 @@ function discoveryFields(data) {
     return { source, ...(card && { card }), ports }
   })
   if (data.portCoverageIncomplete !== undefined && typeof data.portCoverageIncomplete !== 'boolean') fail('端口覆盖标识无效')
-  return { collectedAt, controllers, profiles, unplaced, ...(data.failedAt && { failedAt: scanTime(data.failedAt) }),
+  // Keep only counts and normalized observations; raw SSH text never goes to disk.
+  const extra = {}
+  const count = value => {
+    if (!Number.isSafeInteger(value) || value < 0) fail('端口采集计数无效')
+    return value
+  }
+  if (data.disputed !== undefined) extra.disputed = count(data.disputed)
+  if (data.portReports !== undefined) {
+    if (!Array.isArray(data.portReports)) fail('端口采集统计无效')
+    const remaining = new Set(controllers)
+    extra.portReports = data.portReports.map(r => {
+      if (!remaining.delete(r?.controller)) fail('端口采集统计控制器重复或无效')
+      const read = count(r.read), parsed = count(r.parsed), invalid = count(r.invalid), conflicts = count(r.conflicts)
+      if (parsed + invalid + conflicts > read) fail('端口采集统计不一致')
+      return { controller: r.controller, read, parsed, invalid, conflicts }
+    })
+  }
+  if (data.unresolvedPorts !== undefined) {
+    if (!Array.isArray(data.unresolvedPorts)) fail('待核对端口列表无效')
+    extra.unresolvedPorts = data.unresolvedPorts.map(scannedPort)
+    if (extra.unresolvedPorts.some(port => !inactivePort(port.linkStatus))) extra.portCoverageIncomplete = true
+  }
+  return { collectedAt, controllers, profiles, unplaced, ...extra, ...(data.failedAt && { failedAt: scanTime(data.failedAt) }),
     ...(data.portCoverageIncomplete && { portCoverageIncomplete: true }) }
 }
 
@@ -156,6 +185,16 @@ function checkDiscovery(device, profile) {
     sources.add(source)
   }
   if (pending.size) fail('采集端口必须属于对应槽位')
+  const reported = new Set(device.ports.filter(p => p.observed?.collectedAt === collectedAt).map(p => p.observed.slotPort))
+  for (const p of device.discovery.unresolvedPorts || []) {
+    const owner = p.slotPort.split('-')[0]
+    // A model-defined bay still exists when intfboardallinfo failed and
+    // all returned ports for the bay have conflicting historical owners.
+    const known = sources.has(owner) || (profile.layout !== 'matrix' &&
+      device.slots.some(slot => slot.name === owner[0] + '.IOM' + owner.slice(1)))
+    if (!known || unplaced.some(g => g.source === owner) || reported.has(p.slotPort)) fail('待核对端口位置重复或与卡件不符')
+    reported.add(p.slotPort)
+  }
 }
 
 function slotList(slots, ports, discovery) {
@@ -349,8 +388,7 @@ function advanceBindingRevisions(previous, next) {
 
 // The same port can occur in several wiring plans. Its physical location stays
 // fixed until all references to that device/port pair have been removed.
-function wiredPorts({ devices, networks }) {
-  const inventory = new Map(devices.map(d => [d.id, portIdentity(d)]))
+function wiredPorts(networks, inventory) {
   const wired = new Map()
   for (const network of networks) {
     for (const { a, b } of network.links) {
@@ -364,8 +402,10 @@ function wiredPorts({ devices, networks }) {
 
 function protectWiring(previous, next) {
   if (!previous.networks.length || !next.networks.length) return
-  const old = wiredPorts(previous)
-  for (const [key, identity] of wiredPorts(next)) {
+  const prior = new Map(previous.devices.map(d => [d.id, portIdentity(d)]))
+  const current = new Map(next.devices.map(d => [d.id, portIdentity(d, prior.get(d.id))]))
+  const old = wiredPorts(previous.networks, prior)
+  for (const [key, identity] of wiredPorts(next.networks, current)) {
     if (old.has(key) && old.get(key) !== identity) {
       fail('已接线的端口不能改名或移到其他槽位，请先移除相关接线')
     }

@@ -48,6 +48,11 @@ export function portStatusText(device, port) {
   return portStateText(portState(device, port))
 }
 
+export function arrayMacText(observation) {
+  if (observation?.ifconfigMac) return observation.ifconfigMac + (observation.mac ? '（ifconfig）' : '（ifconfig，归属未核实）')
+  return observation?.mac || '未取得'
+}
+
 export function portObservationText(device, port) {
   if (port.displayOnly) return '按卡件规格显示 · 未采集'
   if (device.switchDiscovery) return switchPortText(device, port)
@@ -69,6 +74,7 @@ export function portObservationText(device, port) {
   }
   return [current ? '采集' : '本次未知 · 旧记录', observation.slotPort,
     observation.positionOnly ? '未分配 PortId' : 'PortId ' + observation.portId, observation.nic,
+    observation.reportedName && 'Name ' + observation.reportedName + '（未核实）',
     observation.vrf && 'VRF ' + observation.vrf, observation.bond, observation.lacp && 'LACP 端口 ' + observation.lacp.actorPort,
     observation.linkStatus || 'Link 未知', current && !observation.positionOnly && !observation.nic && '网卡名未匹配',
     !observation.positionOnly && (observation.nic && current ? '映射来源 · ' : '') + arrayMappingText(device, observation)].filter(Boolean).join(' · ')
@@ -80,16 +86,17 @@ export function arrayPortChip(h, device, port, wired = false) {
   const link = displayPortLink(device, port)
   const props = { key: port.id, className: 'md-port-chip', 'data-wired': wired }
   const lamp = h('i', { className: 'md-led', 'data-link': link, 'aria-hidden': true })
-  const label = port.name + (wired ? ' · 已接线' : device.discovery ? ' · 未登记' : '')
+  const label = port.name + (port.review ? ' · 待核对' : wired ? ' · 已接线' : device.discovery ? ' · 未登记' : '')
   if (!observation) return h('span', props, lamp, label, h('span', { className: 'md-muted' }, portObservationText(device, port)))
-  const { slotPort, nic, mac, bond, collectedAt } = observation
+  const { slotPort, nic, bond, collectedAt } = observation
   const current = fresh(device, port)
   const state = portStatusText(device, port)
-  const nicLabel = observation.positionOnly ? '' : current ? nic || '网卡名未匹配' : '本次未确认'
+  const nicLabel = observation.positionOnly ? '' : !current ? '本次未确认'
+    : nic || (observation.reportedName ? 'Name ' + observation.reportedName : '网卡名未匹配')
   return h('details', props,
     h('summary', null, lamp, [label, slotPort !== port.name && slotPort, state, nicLabel].filter(Boolean).join(' · ')),
     h('div', { className: 'md-muted' }, slotPort[0] + ' 控 · ' + portObservationText(device, port)),
-    h('div', { className: 'md-muted' }, 'MAC ' + (mac || '未取得') + (observation.vrf ? ' · VRF ' + observation.vrf : ' · Bond ' + (bond || '未记录'))),
+    h('div', { className: 'md-muted' }, 'MAC ' + arrayMacText(observation) + (observation.vrf ? ' · VRF ' + observation.vrf : ' · Bond ' + (bond || '未记录'))),
     h('time', { className: 'md-muted', dateTime: collectedAt }, '采集时间 · ' + new Date(collectedAt).toLocaleString('zh-CN')))
 }
 

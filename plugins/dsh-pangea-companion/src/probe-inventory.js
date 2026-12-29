@@ -71,7 +71,8 @@ export function probeInventory(devices, rows, links = [], mixed = false, probePo
       const state = scan.failedAt ? 'unknown' : observedState(p.linkStatus)
       decisions.push({ device: d, label: p.slotPort, key: 'pending:' + d.id + '/' + p.slotPort,
         link: stateLink(state), status: portStateText(state),
-        reasonCode: 'pending', reason: '待定位，请核对卡件槽位', canSend: false, canListen: false })
+        reasonCode: 'pending', reason: scan.unresolvedPorts?.includes(p) ? '端口归属冲突，请核对原有接线' : '待定位，请核对卡件槽位',
+        canSend: false, canListen: false })
     }
   }
   return decisions

@@ -14,7 +14,7 @@ import { deviceRemovalMessage, planDeviceRemoval } from './manual-wiring.js'
 import { doradoModels, doradoProfile } from './dorado-catalog.js'
 import { createDoradoEditor, displayPortLink, doradoEditorCss, fitDorado, portState } from './dorado-editor.js'
 import { observedState, scanDorado } from './dorado-discovery.js'
-import { arrayControllerRows, arrayInventory, doradoPreview, discoveryCss, scanSummary } from './dorado-discovery-view.js'
+import { arrayControllerRows, arrayInventory, arrayScanIssues, doradoPreview, discoveryCss, scanSummary } from './dorado-discovery-view.js'
 
 const kinds = { host: '主机', array: '阵列', switch: '交换机' }
 const legacyHostModels = { '2288H': 'FusionServer Pro', TaiShan: 'TaiShan', DP: 'DP' }
@@ -82,11 +82,11 @@ function libraryEntry(device, refs, conflicts) {
   for (const p of pending) counts[failed ? 'unknown' : observedState(p.linkStatus)]++
   const { stale } = counts
   const staleCards = !failed && device.discovery && inventory.filter(s => s.observed && s.observed.collectedAt !== scan.collectedAt).length
-  const unplaced = device.discovery?.unplaced?.length || 0
+  const unplaced = device.discovery?.unplaced?.length || device.discovery?.unresolvedPorts?.length || 0
   const diff = conflicts.get(device.id) || 0
   const issues = [
     failed && '采集失败 · 端口状态未知',
-    !failed && scan?.portCoverageIncomplete && '端口采集不完整，直连探测命中仅作候选',
+    arrayScanIssues(device.discovery, array?.unreported),
     diff && '当前组网 · ' + diff + ' 条接线不符', wiredDown && wiredDown + ' 个已接线口 Down',
     stale && stale + ' 个历史端口未确认', staleCards && staleCards + ' 张历史卡件未确认',
   ].filter(Boolean)
@@ -563,10 +563,11 @@ export function createManualDevices(React, request) {
       const needsModel = draft.kind === 'array' && !profile
       const updated = preview?.revision === connection.revision && !scan?.failedAt
       const warnings = updated && preview?.warnings
+      const review = draft.kind === 'array' && scan && arrayScanIssues(scan, arrayInventory(draft).unreported)
       return h('section', { className: 'md-card md-scan', 'aria-label': '采集预览' },
         h('div', { className: 'md-row md-between' }, h('h4', null, '采集预览'),
           scan && h('time', { className: 'md-muted', dateTime: scan.collectedAt },
-            '上次成功 · ' + new Date(scan.collectedAt).toLocaleString('zh-CN'))),
+            (review ? '上次采集 · ' : '上次成功 · ') + new Date(scan.collectedAt).toLocaleString('zh-CN'))),
         h('div', { className: 'md-row' },
           collecting ? button('取消采集', () => scanTask.current?.abort(), 'md-light') :
             button((scan ? '重新' : '') + scanLabels[draft.kind], collect, 'md-primary', {
@@ -575,6 +576,7 @@ export function createManualDevices(React, request) {
           h('span', { className: 'md-muted', role: 'status' }, collecting ? '正在读取设备信息…' :
             needsModel ? '请先选择支持采集的阵列机型，也可以先保存管理连接。' :
             !scan ? '尚未采集，可以先保存管理连接。' :
+            updated && review ? '采集结果需核对，请查看下方明细。' :
             updated ? '采集成功，保存设备后同步到组网。' : '采集只读取设备信息。')),
         needsScan && h('div', { className: 'md-scan-warn' }, '连接已变更，下方为原采集记录。请重新采集后保存，或切换到手动建档。'),
         scan && draft.kind === 'array' && profile && doradoPreview(h, draft, profile, locked, change, setError),

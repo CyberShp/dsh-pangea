@@ -1,5 +1,5 @@
 import { arrayDisplayDevice, observedLink, observedState, pendingArrayPorts, placeDoradoGroup } from './dorado-discovery.js'
-import { arrayPortChip } from './dorado-editor.js'
+import { arrayMacText, arrayPortChip } from './dorado-editor.js'
 import { fullPortName, slotNames } from './manual-slots.js'
 
 export const discoveryCss = `
@@ -27,6 +27,7 @@ export function arrayInventory(d) {
   const stamp = d.discovery
   const pending = pendingArrayPorts(d)
   const unreported = arrayDisplayDevice(d).ports.length - d.ports.length
+  const review = new Set((stamp?.unresolvedPorts || []).map(p => p.slotPort))
   const logged = stamp?.controllers || []
   const empty = () => ({ online: 0, named: 0, down: [] })
   const byController = new Map(logged.map(id => [id, empty()]))
@@ -44,7 +45,8 @@ export function arrayInventory(d) {
       totals[link]++
       if (port) totals.placed++
       if (link === 'down') {
-        counts.down.push({ slotPort: p.slotPort, nic: p.nic,
+        counts.down.push({ slotPort: p.slotPort, nic: p.nic, reportedName: p.reportedName, portId: p.portId,
+          mac: p.mac, ifconfigMac: p.ifconfigMac, review: review.has(p.slotPort),
           name: port ? fullPortName(port.name, slots.get(port.id)) : '' })
       }
       if (link !== 'up') return
@@ -57,7 +59,7 @@ export function arrayInventory(d) {
     for (const p of pending) add(p)
   }
   const login = (stamp?.failedAt ? '上次登录控 ' : '登录控 ') + (logged.join('/') || '未确认')
-  const placement = (stamp?.unplaced?.length || 0) + ' 处待定位'
+  const placement = (stamp?.unplaced?.length || 0) + ' 处待定位' + (review.size ? ' · ' + review.size + ' 口待核对' : '')
   return { pending, unreported, byController, logged, login, totals,
     summary: login + ' · ' + placement + ' · 在线且有网卡名 ' + named + ' 口' }
 }
@@ -67,15 +69,29 @@ export function arrayControllerRows(h, inventory, compact = false) {
     if (compact && !down.length) return null
     const label = ctrl + ' 控 · LINK_DOWN ' + down.length + ' 口'
     const info = inventory.logged.includes(ctrl)
-      ? '已匹配网卡名 ' + named + ' 口' + (online > named ? '，其余在线口请展开查看原因' : '')
+      ? '在线口中已匹配网卡名 ' + named + ' 口' + (online > named ? '，其余在线口请展开查看原因' : '')
       : '未登录，仅有其他控制器的回显，请检查该控连接并重新采集'
     return h('div', { key: ctrl, className: 'md-scan-ctrl' },
       label, !compact && ' · 在线 ' + online + ' 口 · ' + info,
       down.length > 0 && h('ul', { className: 'md-down-list', 'aria-label': label, tabIndex: 0 },
-        down.map(({ slotPort, name, nic }) => h('li', { key: slotPort },
+        down.map(({ slotPort, name, nic, reportedName, portId, review, mac, ifconfigMac }) => h('li', { key: slotPort },
           h('b', null, name || slotPort),
-          h('small', null, [name ? slotPort : '待定位', nic].filter(Boolean).join(' · '))))))
+          h('small', null, [name ? slotPort : review ? '待核对' : '待定位',
+            nic || (reportedName && 'Name ' + reportedName), !compact && portId && 'ID ' + portId].filter(Boolean).join(' · ')),
+          !compact && portId && h('small', null, 'MAC ' + arrayMacText({ mac, ifconfigMac }))))))
   })
+}
+
+export function arrayScanIssues(stamp, unreported = 0) {
+  if (!stamp || stamp.failedAt) return ''
+  const reports = stamp.portReports || []
+  const invalid = reports.reduce((n, row) => n + row.invalid, 0)
+  const conflicts = reports.reduce((n, row) => n + row.conflicts, 0)
+  return [unreported && '按规格另有 ' + unreported + ' 口未采集',
+    invalid && invalid + ' 条记录未识别', conflicts && conflicts + ' 处端口回显冲突',
+    stamp.disputed && stamp.disputed + ' 处跨控回显不一致',
+    stamp.unresolvedPorts?.length && stamp.unresolvedPorts.length + ' 口归属待核对',
+    stamp.portCoverageIncomplete && '端口采集不完整，直连探测命中仅作候选'].filter(Boolean).join(' · ')
 }
 
 export function scanSummary(d, inventory = arrayInventory(d)) {
@@ -84,19 +100,25 @@ export function scanSummary(d, inventory = arrayInventory(d)) {
   if (stamp.failedAt) return '采集失败 · 端口状态未知 · ' + inventory.summary
   const cards = (d.slots || []).filter(s => s.observed?.collectedAt === stamp.collectedAt).length
   const { up, down, empty, unknown, placed } = inventory.totals
+  const issues = arrayScanIssues(stamp, inventory.unreported)
   return inventory.login + ' · 已定位 ' + cards + ' 张卡、' + placed + ' 口' +
-    (stamp.unplaced?.length ? ' · ' + stamp.unplaced.length + ' 处待定位（' + inventory.pending.length + ' 口）' : '') +
+    (stamp.unplaced?.length ? ' · ' + stamp.unplaced.length + ' 处待定位（' + (inventory.pending.length - (stamp.unresolvedPorts?.length || 0)) + ' 口）' : '') +
     ' · 本次合计 ' + up + ' 亮 / ' + down + ' 灭 / ' + unknown + ' 未知' +
     (empty ? ' / ' + empty + ' 空口' : '') +
-    (inventory.unreported ? ' · 按规格另有 ' + inventory.unreported + ' 口未采集' : '') +
-    (stamp.portCoverageIncomplete ? ' · 端口采集不完整，直连探测命中仅作候选' : '')
+    (issues ? ' · ' + issues : '')
 }
 
 function scanResult(h, device) {
   const inventory = arrayInventory(device)
   const failed = device.discovery.failedAt
-  return h('div', { className: failed || device.discovery.portCoverageIncomplete ? 'md-scan-warn' : 'md-scan-result', role: 'status' },
+  const reports = device.discovery.portReports
+  const issue = arrayScanIssues(device.discovery, inventory.unreported)
+  const className = failed ? 'md-scan-warn' : issue ? 'md-scan-result md-scan-warn' : 'md-scan-result'
+  return h('div', { className, role: 'status' },
     scanSummary(device, inventory),
+    !failed && !!reports?.length && h('div', { className: 'md-scan-ctrl' },
+      reports.map(r => r.controller + ' 控回显 ' + r.read + ' 条，解析 ' + r.parsed + ' 条').join(' · ') +
+      ' · 合并后 ' + (inventory.totals.placed + inventory.pending.length) + ' 个物理口'),
     !failed && device.discovery.profiles?.length > 0 && h('div', null,
       device.discovery.profiles.map((p, i) => '连接 ' + (i + 1) + ' → ' + (p.controller ? p.controller + ' 控' : '登录控未确认')).join(' · ')),
     !failed && arrayControllerRows(h, inventory))
@@ -131,5 +153,11 @@ function unplacedRows(h, device, model, disabled, change, setError) {
 export function doradoPreview(h, device, model, disabled, change, setError) {
   return h('div', { className: 'md-column' },
     scanResult(h, device),
+    !device.discovery.failedAt && !!device.discovery.unresolvedPorts?.length && h('div', { className: 'md-scan-warn' },
+      h('strong', null, '端口归属待核对'),
+      h('p', null, '历史端口与实测槽位冲突。保留原接线，下列回显不参与自动接线。'),
+      h('div', { className: 'md-port-tags' }, device.discovery.unresolvedPorts.map(p => arrayPortChip(h, device, {
+        id: p.slotPort, name: p.slotPort, review: true, observed: { ...p, collectedAt: device.discovery.collectedAt },
+      })))),
     unplacedRows(h, device, model, disabled, change, setError))
 }

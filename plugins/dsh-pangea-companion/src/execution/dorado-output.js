@@ -60,10 +60,28 @@ function tableHeader(line, keys) {
   return null
 }
 
+// Speed and MAC can be absent on a disconnected port. Keep an identity in
+// a shortened span only if the surviving columns can still be distinguished.
+const metric = key => /^(?:(?:link|port)?speed(?:\([kmg]?bps\))?|mac(?:addr(?:ess)?)?)$/.test(key)
+function shortenedSpan(row, labels, data) {
+  const hasMac = data.some(physicalMac)
+  const hasSpeed = data.some(v => /^\d+(?:\.\d+)?[KMG]B?(?:PS|\/S)?$/i.test(v))
+  const fields = labels.filter(k => !metric(k) || (k.startsWith('mac') ? hasMac : hasSpeed))
+  if (fields.length !== data.length || fields.length === labels.length) return false
+  for (const [i, key] of fields.entries()) {
+    const value = data[i]
+    // A bare number could be a speed. A word like AUTO isn't a NIC.
+    if (key === 'portid' && !/^0x[\da-f]+$/i.test(value)) return false
+    if (key === 'name' && !/^(?:eth|en)[\w-]*\d[\w-]*$/i.test(value)) return false
+  }
+  for (const [i, key] of fields.entries()) if (portKeys.includes(key)) setField(row, key, data[i])
+  return true
+}
+
 // In space-aligned output an unused NIC may lack PortId, Name, Speed or MAC.
 // Locate a single explicit inactive socket, without shifting arbitrary fields
 // left or assigning the row number to PortId. Never repair an online reading.
-function inactiveRow(names, values) {
+function inactiveRow(names, values, structured) {
   const positions = values.filter(v => /^[a-d]\d+-\d+$/i.test(v))
   const states = values.filter(v => observedState(v) !== 'unknown')
   if (positions.length !== 1 || states.length !== 1 || !inactivePort(states[0])) return
@@ -74,7 +92,7 @@ function inactiveRow(names, values) {
     if (cards.length !== 1) return
     row.card = cards[0]
   }
-  // Between two anchors only retain identity fields if no column collapsed.
+  // Between anchors, structured tables must account for every missing cell.
   // A missing field may shorten a span, never lengthen it or reverse it.
   if (Object.keys(row).some(k => names.indexOf(k) !== names.lastIndexOf(k))) return
   const anchors = Object.keys(row).map(k => [names.indexOf(k), values.indexOf(row[k])])
@@ -85,6 +103,15 @@ function inactiveRow(names, values) {
     if (next - token === end - column) {
       for (let i = column + 1; i < end; i++) {
         if (portKeys.includes(names[i])) setField(row, names[i], values[token + i - column])
+      }
+    } else {
+      const labels = names.slice(column + 1, end)
+      const data = values.slice(token + 1, next)
+      if (!shortenedSpan(row, labels, data) && structured) {
+        // A TSV/pipe writer may omit trailing delimiters. Only pad after
+        // every anchor, and only when the suffix has no required fields.
+        if (end !== names.length || labels.slice(data.length).includes('portid')) return
+        for (const [i, value] of data.entries()) if (portKeys.includes(labels[i])) setField(row, labels[i], value)
       }
     }
     column = end
@@ -151,13 +178,16 @@ function* records(text, keys) {
       let values = tabs ? cells(raw, '\t') : cells(line, delimiter)
       // Remove only indentation shared with the header. Never trim away
       // the empty PortId at the start of a structured record.
-      if (tabs && table.indent && raw.startsWith(table.indent) && values.length > names.length) {
+      if (tabs && table.indent && raw.startsWith(table.indent) && (values.length > names.length ||
+          (keys === portKeys && values.some(inactivePort) && !/^[a-d]\d+-\d+$/i.test(values[names.indexOf('slotport')])))) {
         values = cells(raw.slice(table.indent.length), '\t')
       }
       const spaced = !tabs && delimiter !== '|'
       if (spaced && values.length !== names.length) values = cells(line, /\s+/)
-      if (spaced && keys === portKeys && values.length < names.length && values.some(inactivePort)) {
-        yield inactiveRow(names, values) || {}
+      if (keys === portKeys && values.length < names.length && values.some(inactivePort)) {
+        const card = values[names.indexOf('card')]
+        if (/^(?:pcie?|fc|sas)$/i.test(card) && !values.some(v => /^nic$/i.test(v))) continue
+        yield inactiveRow(names, values, !spaced) || {}
         continue
       }
       if (values.length === names.length - 1) {
@@ -225,9 +255,11 @@ function collect(text, keys, name, identity, decode, rejectedSlots) {
   const portLocations = new Map()
   const possibleReceivers = new Set()
   let incomplete = false
+  let read = 0
   let invalid = 0
   for (const row of records(text, keys)) {
     if (keys === portKeys && nonNic(row.card)) continue
+    read++
     const item = !row.invalid && decode(row)
     if (!item) {
       invalid++
@@ -251,14 +283,20 @@ function collect(text, keys, name, identity, decode, rejectedSlots) {
   }
   const items = [...byLocation.values()].filter(Boolean)
   const conflicts = byLocation.size - items.length
+  const diagnostics = { read, parsed: items.length, invalid, conflicts }
   // Keep the owning controller's veto even if every row was rejected.
   if (rejectedSlots) for (const [key, item] of byLocation) if (!item) rejectedSlots.add(key)
-  if (!items.length) throw new Error('未能解析有效的' + name + '信息' + (conflicts ? '，同一位置的记录存在冲突' : '，请检查命令回显格式'))
+  if (!items.length) {
+    const error = new Error('未能解析有效的' + name + '信息' + (conflicts ? '，同一位置的记录存在冲突' : '，请检查命令回显格式'))
+    if (keys === portKeys) Object.defineProperty(error, 'diagnostics', { value: diagnostics })
+    throw error
+  }
   const warnings = []
   if (invalid) warnings.push('跳过 ' + invalid + ' 条无法识别的' + name + '记录')
   if (conflicts) warnings.push('已跳过 ' + conflicts + ' 个回显冲突的' + name + '位置')
   Object.defineProperty(items, 'warnings', { value: warnings })
   if (keys === portKeys) {
+    Object.defineProperty(items, 'diagnostics', { value: diagnostics })
     // Either order of conflicting observations can invalidate a live port.
     incomplete ||= [...possibleReceivers].some(key => !byLocation.get(key))
     Object.defineProperty(items, 'incomplete', { value: incomplete })
@@ -288,7 +326,7 @@ export function parsePorts(text, { rejectedSlots } = {}) {
     // Repeated zero/all-ones placeholders on disconnected sockets do not
     // identify the NIC. Exclude them from both PortId deduplication and I/O.
     const positionOnly = inactivePort(row.linkstatus) &&
-      /^(?:-+|null|none|n\/a|0+|0x0+|0xffffffff)?$/i.test(row.portid ?? '')
+      /^(?:-+|-1|null|none|unknown|undefined|n\/a|0+|0x0+|4294967295|(?:0x)?f{8})?$/i.test(row.portid ?? '')
     if (!positionOnly && (!row.portid || !/^[a-z\d][a-z\d_.-]*$/i.test(row.portid) ||
         /^(?:null|none|unknown|undefined)$/i.test(row.portid))) return
     const controller = match[1].toUpperCase()

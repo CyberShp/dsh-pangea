@@ -14,6 +14,7 @@ import { createPortLocator, locatorStyle } from './host-locate.js'
 import { hasHostPanel, hostProfile } from './host-panel.js'
 import { hostPanelStyle } from './host-panel-style.js'
 import { topologyCss } from './manual-topology-style.js'
+import { scanSummary } from './dorado-discovery-view.js'
 import { portIdentity } from './manual-slots.js'
 import { copyNetwork, exportNetwork, inventoryChanges } from './network-review.js'
 import { scanHost } from './host-discovery.js'
@@ -252,8 +253,8 @@ export function createManualTopology(React, request) {
       } else void load()
     }
     async function saveDevices(next, connectionDrafts) {
-      const byId = new Map(next.map(d => [d.id, portIdentity(d)]))
       const was = new Map(devices.map(d => [d.id, portIdentity(d)]))
+      const byId = new Map(next.map(d => [d.id, portIdentity(d, was.get(d.id))]))
       const same = end => byId.get(end.deviceId)?.get(end.portId) === was.get(end.deviceId)?.get(end.portId)
       const intact = n => n.deviceIds.every(id => byId.has(id)) &&
         n.links.every(({ a, b }) => same(a) && same(b))
@@ -308,7 +309,8 @@ export function createManualTopology(React, request) {
               : await scanDorado(run.request, device, device.discovery.profiles, controller.signal)
             changes.set(device.id, result.device)
             refreshed++
-            run.append({ stage: 'inventory', message: '已读取 ' + result.device.ports.length + ' 个端口' })
+            run.append({ stage: 'inventory', message: device.kind === 'array' ? scanSummary(result.device)
+              : '已读取 ' + result.device.ports.length + ' 个端口' })
             for (const message of result.warnings) run.append({ stage: 'warning', message })
             notices.push(...result.warnings.map(w => device.name + ' · ' + w))
             if (result.device.discovery?.unplaced?.length) {

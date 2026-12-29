@@ -1,7 +1,7 @@
 import { inspectionBanks } from './topology-map.js'
 import { manualDeviceImage } from './manual-devices.js'
 import { hostPortGroups, hostProfile, hasHostPanel } from './host-panel.js'
-import { cardObservation, portObservationText, portState } from './dorado-editor.js'
+import { arrayMacText, cardObservation, portObservationText, portState } from './dorado-editor.js'
 import { portStateText } from './dorado-discovery.js'
 import { pendingPortLabels, sameSocket, socketKey } from './manual-wiring.js'
 import { deskIcon } from './verification-workspace-ui.js'
@@ -85,7 +85,7 @@ export function renderTopologyPorts(h, { device, statuses, endpoints, inspector,
       const tags = wires.map(tag).join(' / ')
       const hint = [device.name, name, status, tags, !occupied && '未登记'].filter(Boolean).join(' · ')
       const matches = !query || [hint, state === 'down' && 'LINK_DOWN', observed?.linkStatus, port.observed?.slotPort, observed?.portId, observed?.nic, observed?.vrf,
-        observed?.mac, group.bay, group.name, ...wires.map(r => r.peer.label)].join(' ').toLowerCase().includes(query)
+        observed?.mac, observed?.ifconfigMac, observed?.reportedName, group.bay, group.name, ...wires.map(r => r.peer.label)].join(' ').toLowerCase().includes(query)
       rows.set(port.id, { group, port, end, name, wires, tags, hint, occupied, available, matches, observed, current,
         status, link: x?.link || 'unknown', collectedAt: x?.collectedAt, failedAt: x?.failedAt })
       counts.set(status, (counts.get(status) || 0) + 1)
@@ -154,7 +154,7 @@ export function renderTopologyPorts(h, { device, statuses, endpoints, inspector,
         h('tbody', null, groupRows(group).map(row => {
           const { observed, port, wires } = row
           const nic = row.current && port.hostObserved
-          const cells = array ? [row.name, observed?.slotPort, observed?.nic, observed?.vrf] :
+          const cells = array ? [row.name, observed?.slotPort, observed?.nic || (observed?.reportedName && 'Name ' + observed.reportedName + '（未核实）'), observed?.vrf] :
             [port.hostObserved?.name || port.name, port.hostPlacement?.portName || nic?.portName,
               nic?.speedMbps && nic.speedMbps + ' Mbps', nic?.bond]
           return h('tr', { key: port.id, 'data-current': row === selected, onClick: () => pick(row) },
@@ -188,6 +188,8 @@ export function renderTopologyPorts(h, { device, statuses, endpoints, inspector,
       observed?.linkStatus && pair('链路状态', observed.linkStatus, row.link === 'down' ? 'down' : undefined),
       array && pair('Port ID', observed?.portId),
       array && pair('内核网卡', observed?.nic),
+      observed?.reportedName && pair('Name（未核实）', observed.reportedName),
+      array && observed && pair('MAC', arrayMacText(observed)),
       array && pair('VRF', observed?.vrf),
       observed?.bond && pair('Bond', observed.bond),
       host && pair('位置', group.bay),

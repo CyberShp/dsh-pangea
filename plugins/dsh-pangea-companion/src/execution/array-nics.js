@@ -137,9 +137,30 @@ export const arrayNetdevCommand = `if [ -d /sys/class/net ]; then
   for _path in /sys/class/net/*; do
     [ -e "$_path/device" ] && [ ! -e "$_path/device/physfn" ] || continue
     net_master "$_path"
-    read -r _mac < "$_path/address" || _mac=-
+    read -r _mac 2>/dev/null < "$_path/address" || _mac=-
     printf 'ARRAY_NETDEV\\t%s\\t%s\\t%s\\t%s\\n' "\${_path##*/}" "$_mac" "$_master" "$_kind"
   done
+fi`
+
+// Read all interfaces once, including link-down ports. Keep the fallback
+// separate from the physical device list used by Stage 0 and direct probes.
+// Only send names and link-layer addresses over the SSH channel.
+const ifconfigCommand = `if _interfaces=$(PATH="$PATH:/usr/sbin:/sbin" LC_ALL=C ifconfig -a 2>/dev/null); then
+  printf '%s\\n' "$_interfaces" | awk '
+    function emit(mac) {
+      if (dev != "" && mac ~ /^[[:xdigit:]:-]+$/)
+        printf "ARRAY_IFCONFIG\\t%s\\t%s\\n",dev,mac
+    }
+    { sub(/\\r$/, "") }
+    /^[^[:space:]]/ {
+      dev=$1
+      sub(/:$/, "", dev)
+      if (dev !~ /^[a-zA-Z][a-zA-Z0-9_-]*$/ || length(dev)>15) dev=""
+      for (i=2; i<NF; i++) if (tolower($i)=="hwaddr") emit($(i+1))
+      next
+    }
+    tolower($1)=="ether" { emit($2) }
+  ' 2>/dev/null || :
 fi`
 
 export const arrayNicsCommand = `if _rows=$(anytest show port 2>/dev/null); then
@@ -147,7 +168,8 @@ export const arrayNicsCommand = `if _rows=$(anytest show port 2>/dev/null); then
 else
   printf 'ARRAY_PORT_ERROR\\t%s\\n' "$?"
 fi
-${arrayNetdevCommand}`
+${arrayNetdevCommand}
+${ifconfigCommand}`
 
 function unique(index, key, value) {
   if (key) index.set(key, index.has(key) && index.get(key) !== value ? null : value)
@@ -161,12 +183,24 @@ export function arrayNicInventory(controller, ports, stdout) {
   const byId = new Map(local.map(p => [p.portId.toLowerCase(), p.slotPort]))
   const locations = new Map(local.map(p => [p.slotPort, p]))
   const explicit = new Map(), physical = new Map(), masters = new Map(), macs = new Map()
+  const ifconfig = new Map(), interfacesByMac = new Map()
   const vrfs = new Map(), uncertain = new Set()
   let sysfs = false, replied = false, recognized = false, failure = ''
   for (const line of String(stdout || '').split(/\r?\n/)) {
     if (line === 'ARRAY_NETDEV_LIST') { sysfs = true; continue }
     if (/^ARRAY_PORT_ERROR\t\d+$/.test(line)) {
       failure = line === 'ARRAY_PORT_ERROR\t127' ? 'unsupported' : 'failed'
+      continue
+    }
+    if (line.startsWith('ARRAY_IFCONFIG\t')) {
+      const [, nic, raw] = line.split('\t')
+      const mac = physicalMac(raw)
+      if (mac) {
+        // A logical interface can share a physical address. Count that
+        // ambiguity even though it can never supply a physical NIC name.
+        unique(interfacesByMac, mac, nic)
+        if (isPhysicalNicName(nic) && !/^(?:vrf|bridge|docker|ovs)/i.test(nic)) unique(ifconfig, nic, mac)
+      }
       continue
     }
     if (line.startsWith('ARRAY_NETDEV\t')) {
@@ -240,8 +274,37 @@ export function arrayNicInventory(controller, ports, stdout) {
     const named = locations.get(slot).nicCandidate === nic
     mapping.set(slot, explicit.has(slot) ? 'explicit' : named ? 'sysshowport' : 'mac')
   }
+  // Match only after the normal mapping is complete. An ifconfig row can
+  // supply a missing address, never establish ownership of a socket itself.
+  const ifconfigMacs = new Map()
+  if (ifconfig.size) {
+    const slotsByName = new Map(), slotsByMac = new Map()
+    for (const p of local) {
+      unique(slotsByName, p.nicCandidate, p.slotPort)
+      unique(slotsByName, explicit.get(p.slotPort), p.slotPort)
+      unique(slotsByMac, physicalMac(p.mac), p.slotPort)
+    }
+    for (const p of local) {
+      const slot = p.slotPort
+      const nic = nics.get(slot) || p.nicCandidate
+      const mac = ifconfig.get(nic)
+      if (!mac || physical.get(nic) || masters.has(nic) || uncertain.has(nic)) continue
+      if (slotsByName.get(nic) !== slot || interfacesByMac.get(mac) !== nic || macs.has(mac)) continue
+      if (explicit.has(slot) && explicit.get(slot) !== nic) continue
+      if (p.nicCandidate && p.nicCandidate !== nic && ifconfig.has(p.nicCandidate)) continue
+      if (slotsByMac.has(mac) && slotsByMac.get(mac) !== slot) continue
+      if (p.mac && physicalMac(p.mac) !== mac) continue
+      if (physical.has(nic)) {
+        if (nics.get(slot) !== nic) continue
+        physical.set(nic, mac)
+      }
+      // Without sysfs this is display-only. Do not put such addresses in
+      // the physical index, even when Name and the controller agree.
+      ifconfigMacs.set(slot, mac)
+    }
+  }
   const sharedMacs = [...macs].filter(([, owner]) => owner === null).map(([mac]) => mac)
-  return { nics, masters, vrfs, physical, mapping, sharedMacs }
+  return { nics, masters, vrfs, physical, mapping, sharedMacs, ifconfigMacs }
 }
 
 export function mapArrayNics(controller, ports, stdout) {
