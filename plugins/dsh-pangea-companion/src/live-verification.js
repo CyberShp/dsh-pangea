@@ -1,3 +1,4 @@
+import { localBuildPackage, sameBuildPackage } from './live-build-package.js'
 import { OutputArchive } from './execution/output-archive.js'
 import { createServer } from 'node:http'
 import { BlockList, isIP } from 'node:net'
@@ -1166,7 +1167,9 @@ function sourceIdentity(row, target) {
 }
 
 export class LiveVerificationService {
-  constructor({ environments, readGrants, teamKnowledge, caseSemantics, topology = null, ssh, runWorker = null, learnSkills = null, validateModel = null, maxGatewayCalls = null } = {}) {
+  constructor({ environments, readGrants, teamKnowledge, caseSemantics, resolveBuildPackage, topology = null, ssh, runWorker = null, learnSkills = null, validateModel = null, maxGatewayCalls = null } = {}) {
+    this.resolveBuildPackage = resolveBuildPackage
+    this.startingPackages = new Set()
     this.readGrants = hostReadGrants(readGrants)
     this.caseSemantics = caseSemantics
     this.preparing = new Set()
@@ -1187,7 +1190,18 @@ export class LiveVerificationService {
   }
 
   busy() {
-    return this.active.size > 0 || this.preparing.size > 0 || this.startingCases.size > 0
+    return this.active.size > 0 || this.preparing.size > 0 || this.startingCases.size > 0 || this.startingPackages.size > 0
+  }
+
+  isBuildPackageInUse(dataRoot, identity) {
+    const root = path.resolve(dataRoot)
+    for (const start of this.startingPackages) {
+      if (root === start.root && sameBuildPackage(start.source, identity)) return true
+    }
+    for (const [key, entry] of this.active) {
+      if (key.startsWith(root + '\0') && sameBuildPackage(entry.buildPackage, identity)) return true
+    }
+    return false
   }
 
   getLocks() {
@@ -1383,6 +1397,9 @@ export class LiveVerificationService {
       task.work_targets = executionTargets(task)
       if (!recent) task.work_plan ??= await loadJournal(taskDir(dataRoot, verifyId), task.work_targets, transcript)
     }
+    if (task.build_package && !recent) {
+      task.local_package = await localBuildPackage(this.resolveBuildPackage, dataRoot, task.build_package)
+    }
     return { task, transcript }
   }
 
@@ -1440,7 +1457,23 @@ export class LiveVerificationService {
 
   async start(input = {}, ingress = { receivedAt: Date.now() }) {
     this.shutdown.signal.throwIfAborted()
-    if (input.mode !== 'case') return this.startTask(input)
+    if (input.mode !== 'case') {
+      // Only the host route can supply the association. An HTTP payload may
+      // neither choose a file nor override the actual task's saved receipt.
+      const source = input.mode !== 'direct_risk' && ingress.buildPackage
+      if (!source) return this.startTask(input)
+      const lease = { root: path.resolve(input.dataRoot), source }
+      this.startingPackages.add(lease)
+      try {
+        const local = await localBuildPackage(this.resolveBuildPackage, input.dataRoot, source)
+        const record = await this.startTask(input, { buildPackage: { ...source, state_at_start: local.state } })
+        return { ...record, local_package: local }
+      } finally {
+        // startTask publishes to active before returning. A failed start
+        // releases this provisional lease without leaving a permanent pin.
+        this.startingPackages.delete(lease)
+      }
+    }
     const key = JSON.stringify([input.dataRoot, input.environment_id, input.network_selection, input.run_id,
       input.case_source, input.skill_library_id, input.provider_id, input.agent_model, input.learning_model, input.execution_effort,
       input.targets, taskHints(input.task_hints), caseGuides(input.task_hints), input.instructions || ''])
@@ -1692,6 +1725,7 @@ export class LiveVerificationService {
         run_id: runId || null,
         fault_injection_task_id: fiTaskId || null,
         fault_injection_build_id: fiBuildId || null,
+        ...(ingress.buildPackage && { build_package: ingress.buildPackage }),
         environment: {
           id: environment.id,
           name: environment.name,
@@ -1757,7 +1791,7 @@ export class LiveVerificationService {
       this.releaseLocks(lockedIps, verifyId)
       this.active.delete(key)
     })
-    this.active.set(key, { controller, done: runPromise, verifyId, activity, metrics: clock.metrics })
+    this.active.set(key, { controller, done: runPromise, verifyId, activity, metrics: clock.metrics, buildPackage: record.build_package })
     // A failed final save must not terminate the Desktop host. Keep the
     // original promise observable to cancel/shutdown callers.
     runPromise.catch(error => console.error('[live-verification]', verifyId, error.message))
@@ -1996,6 +2030,9 @@ export class LiveVerificationService {
         ...(analysisContext ? { analysis_context: analysisContext } : {}),
         ...(Array.isArray(toolReferenceFiles) && toolReferenceFiles.length ? { tool_reference_files: toolReferenceFiles } : {}),
         ...(kpBridge.context ? { knowledge_catalog: kpBridge.context } : {}),
+        ...(record.build_package?.request_id && { build_package: {
+          ...record.build_package, usage: '仅用于核对构建来源。未确认设备部署，禁止自动安装或升级。'
+        } }),
         marker_strings: record.marker_strings,
         points,
         profiles,
@@ -3071,7 +3108,7 @@ export class LiveVerificationService {
             notes: noteText,
           },
         }, {
-          sourceVerifyId: verifyId, syncOnly: true, reviewedTrace: item.hit_trace, reviewedBinding: item.request_binding,
+          sourceVerifyId: verifyId, syncOnly: true, verifiedPackage: record.build_package, reviewedTrace: item.hit_trace, reviewedBinding: item.request_binding,
           previouslySynced: syncedMap[syncKey] === fingerprint,
           ...(retry ? { retryConfirmedAt: record.confirmed_at } : {}),
         })

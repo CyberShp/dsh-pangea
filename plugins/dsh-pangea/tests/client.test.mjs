@@ -1167,3 +1167,14 @@ test('without an updater bridge the settings overview indicates unsupported, nev
   assert.match(view.text,/当前环境不支持/)
   assert.doesNotMatch(view.text,/正在读取/)
 })
+
+test('设置可直接进入构建包管理，保留流程绑定和应用更新入口', async () => {
+  const view = await updateSettingsPageHarness({ phase: 'idle' })
+  const packageSettings = () => null
+  view.service.registerPage({ id: 'injection', title: '代码打桩', component: () => null, packageSettings })
+  const menu = view.render()
+  assert.match(menu.text, /流程绑定/)
+  assert.match(menu.text, /版本与升级/)
+  menu.nodes.find(node => node.children.includes('构建包管理')).props.onClick()
+  assert.equal(view.render().nodes.find(node => node.type === packageSettings).props.visible, true)
+})

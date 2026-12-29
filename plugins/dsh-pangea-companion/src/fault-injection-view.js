@@ -1,3 +1,5 @@
+import { injectionRequest, useInjectionRead } from './injection-request.js'
+import { BuildPackages } from './build-packages-view.js'
 import { currentRollback } from './verification-activity.js'
 import { buildProcess, injectionProcess, processCss, processDetail, processTrack } from './verification-process.js'
 import { deskCss, deskEmpty, deskIcon, useDeskMarker } from './verification-workspace-ui.js'
@@ -341,55 +343,7 @@ const grid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(mi
 
 const itemKey = (runId, taskId) => `${runId}\0${taskId}`
 
-export async function injectionRequest(input, signal) {
-  const url = '/api/pangea-companion/fault-injection'
-  const response = await fetch(input.action ? url : `${url}?${new URLSearchParams(input)}`, input.action
-    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) } : { signal })
-  const value = await response.json()
-  if (!response.ok || value.status === 'error') throw new Error(value.error || '打桩操作失败')
-  return value
-}
-
-// Refresh only after the previous read has settled. A hidden page or a write
-// cancels the outstanding read before it can overwrite a newer server reply.
-export function useInjectionRead(React, { query, visible, reload, select, active, interval = 1000 }) {
-  const key = JSON.stringify(query)
-  const [snapshot, setSnapshot] = React.useState(null)
-  const [retry, setRetry] = React.useState(0)
-  const current = React.useRef(null)
-  const publish = data => setSnapshot({ key, data, updated: new Date() })
-  React.useEffect(() => {
-    if (!visible) return
-    const controller = new AbortController()
-    const { signal } = controller
-    current.current = controller
-    let timer
-    let running = Boolean(query.build_id)
-    const read = async () => {
-      if (signal.aborted) return
-      try {
-        const value = await injectionRequest(query, signal)
-        if (signal.aborted) return
-        const data = select(value)
-        running = active(data)
-        publish(data)
-        if (running) timer = setTimeout(read, interval)
-      } catch (reason) {
-        if (signal.aborted) return
-        setSnapshot(prev => ({ ...(prev?.key === key ? prev : {}), key, error: reason.message || '读取失败' }))
-        if (running) timer = setTimeout(read, 4000)
-      }
-    }
-    void read()
-    return () => { controller.abort(); clearTimeout(timer) }
-  }, [key, visible, reload, retry])
-  return {
-    ...(snapshot?.key === key ? snapshot : {}),
-    stop: () => current.current?.abort(),
-    publish,
-    retry: () => setRetry(count => count + 1),
-  }
-}
+export { injectionRequest, useInjectionRead }
 
 function readFailure(h, snapshot, disabled = false) {
   return snapshot.error ? h('div', { key: 'read-error', className: 'pangea-fi-banner warn', role: 'alert' },
@@ -1509,12 +1463,13 @@ export function createFaultInjectionHome(React) {
     const desk = Boolean(ExecutionDesk && tab === -1)
     const [expanded, setExpanded] = React.useState(false)
     const [syncOpen, setSyncOpen] = React.useState(false)
+    const [packagesOpen, setPackagesOpen] = React.useState(false)
     const [sections, setSections] = React.useState(() => saved?.sections || new Map())
     const list = React.useRef(null)
     const restore = React.useRef(saved?.top || 0)
     const snapshot = useInjectionRead(React, {
       query: { view: 'overview', ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}) },
-      visible: visible && !desk && !syncOpen, reload, interval: 1500, active: ({ tasks }) => tasks.some(inProgress),
+      visible: visible && !desk && !syncOpen && !packagesOpen, reload, interval: 1500, active: ({ tasks }) => tasks.some(inProgress),
       select: ({ tasks, unreadable_build_count = 0 }) => {
         if (!Array.isArray(tasks)) throw new Error('未收到打桩任务列表。')
         return { tasks, unreadable: unreadable_build_count }
@@ -1563,7 +1518,7 @@ export function createFaultInjectionHome(React) {
       if (!list.current || !restore.current) return
       list.current.scrollTop = restore.current
       restore.current = 0
-    }, [snapshot.data, syncOpen])
+    }, [snapshot.data, syncOpen, packagesOpen])
     const remember = task => {
       if (!queueRef) return
       if (desk) {
@@ -1609,6 +1564,10 @@ export function createFaultInjectionHome(React) {
             h('span', { className: 'fi-label' }, name), injectionIcon(h, 'next')) : null,
           !broken ? h('button', { type: 'button', className: 'fi-action', disabled: !action[1], onClick: () => { remember(task); action[1]() } }, action[0]) : null)))
     }
+    if (packagesOpen) return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace vd-subpage' },
+      h('style', null, PANEL_CSS + deskCss),
+      h(BuildPackages, { key: scope, React, visible, reload, scope: { ...(cwd && { cwd }), ...(dataRoot && { data_root: dataRoot }) },
+        onBack: () => setPackagesOpen(false), backLabel: desk ? '返回执行工作台' : '返回打桩任务列表' }))
     if (syncOpen) return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace vd-subpage' },
       h('style', null, PANEL_CSS + deskCss),
       h('div', { className: 'vd-content', style: { width: '100%' } },
@@ -1623,6 +1582,10 @@ export function createFaultInjectionHome(React) {
         setSyncOpen(true)
       } }, deskIcon(h, 'branch'), '代码同步'),
       onOpenBuild ? h('button', { type: 'button', className: 'vd-subtle', onClick: () => onOpenBuild() }, deskIcon(h, 'box'), !desk && includableCount ? `合成出包（${includableCount} 个可用）` : '合成出包') : null,
+      h('button', { type: 'button', className: 'vd-subtle', onClick: () => {
+        restore.current = list.current?.scrollTop || 0
+        setPackagesOpen(true)
+      } }, deskIcon(h, 'save'), '构建包管理'),
       h('button', { type: 'button', className: 'vd-create', onClick: onCreate }, deskIcon(h, 'add'), '新建打桩任务'))
     return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace' + (desk ? ' ed-shell' : ''), 'data-testid': 'fault-injection-home' },
       h('style', null, PANEL_CSS + deskCss),

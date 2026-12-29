@@ -61,6 +61,8 @@ const assets = {
   '/verification-motion.js': new URL('../src/verification-motion.js', import.meta.url),
   '/verification-process.js': new URL('../src/verification-process.js', import.meta.url),
   '/verification-workspace-ui.js': new URL('../src/verification-workspace-ui.js', import.meta.url),
+  '/injection-request.js': new URL('../src/injection-request.js', import.meta.url),
+  '/build-packages-view.js': new URL('../src/build-packages-view.js', import.meta.url),
   '/panel.js': new URL('../src/fault-injection-view.js', import.meta.url),
   '/repository-settings-view.js': new URL('../src/repository-settings-view.js', import.meta.url),
   '/fault-injection-candidates.js': new URL('../src/fault-injection-candidates.js', import.meta.url),

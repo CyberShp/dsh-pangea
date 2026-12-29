@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, realpath, writeFile, readFile, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { appendFile, mkdtemp, mkdir, realpath, writeFile, readFile, rm, symlink, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BuildAutomation } from '../src/build-automation.js'
@@ -214,4 +215,216 @@ test('中途写入失败，恢复仅重放已校验并固化的产物', async t 
   assert.equal((await f.act(paused, 'resume')).registered, true)
   assert.equal(f.calls.filter(c => c.action === 'artifacts').length, 1)
   assert.equal((await f.read()).build.auto_request_id, job.request_id)
+})
+
+const payload = Buffer.from('a test package with a stable identity')
+const checksum = createHash('sha256').update(payload).digest('hex')
+async function transfers(t) {
+  const f = await fixture(t)
+  const skill = { id: 'a'.repeat(64), name: 'intranet-build', kind: 'skill', tools: ['start', 'status', 'artifacts'], fetch: true }
+  const base = f.ctx.serial
+  f.downloads = []
+  f.ctx.serial = async (event, call) => {
+    if (event === 'pangea/build-providers') return [skill]
+    if (event !== 'pangea/build-fetch') return base(event, call)
+    assert.equal(call.provider_id, skill.id)
+    assert.equal(call.target.endsWith('.part'), true)
+    assert.deepEqual(Object.keys(call.input).sort(), ['artifact_ref','build_id','job_id','offset','package_id','package_sha256','request_id'])
+    f.downloads.push(call)
+    if (f.transport) return f.transport(call)
+    await appendFile(call.target, payload.subarray(call.input.offset))
+    return { total_bytes: payload.length }
+  }
+  f.ctx.intercept = (action, receipt) => {
+    if (action === 'artifacts') receipt.artifacts = [
+      { ...artifact, package_sha256: checksum.toUpperCase(), file_name: '产品包 A.zip' },
+      { ...artifact, package_id:'symbols', artifact_ref:'other', file_name:'../../escape', package_sha256:checksum },
+    ]
+    return receipt
+  }
+  const { revision } = await f.bind({ ...binding, provider_id: skill.id, tools: Object.fromEntries(skill.tools.map(k => [k,k])) })
+  f.publish = async (request_id = '') => {
+    const started = await f.send({ action:'pipeline-start', request_id, revision })
+    const job = await f.act(started.job)
+    assert.equal(job.state, 'succeeded')
+    return job
+  }
+  f.list = async () => (await f.send({ view:'pipeline-packages' })).packages
+  f.idle = async () => {
+    while (f.scheduler.packages.active) await Promise.all([...f.scheduler.packages.running.values()].map(x => x.promise))
+    return f.list()
+  }
+  f.op = (op, row, extra = {}) => f.send({ action:'pipeline-package-' + op, id:row.id, ...extra })
+  f.config = (directory, auto_fetch = true) => f.send({ action:'pipeline-packages-config', directory, auto_fetch })
+  return f
+}
+
+test('自动取主包，显式取附属包。改目录只影响新取包，重建和原核验各自关联', async t => {
+  const f = await transfers(t)
+  const job = await f.publish()
+  const [first, second] = await f.idle()
+  assert.equal(first.state, 'ready')
+  assert.equal(second.state, 'remote')
+  assert.equal(f.downloads.length, 1)
+  assert.ok(first.path.startsWith(join(f.home,'..','artifacts')))
+  assert.equal(first.path.endsWith('产品包 A.zip'), true)
+  const receipt = (await f.read()).build
+  assert.equal((await f.scheduler.resolveBuildPackage(f.root, receipt)).path, first.path)
+  assert.equal(await f.scheduler.resolveBuildPackage(f.root, { ...receipt, package_sha256: 'b'.repeat(64) }), null)
+  const target = join(f.home,'..','新目录 A')
+  await f.config(target)
+  await f.op('fetch',second)
+  const extra = (await f.idle())[1]
+  assert.ok(extra.path.startsWith(target))
+  assert.ok(!extra.path.includes('escape'))
+  await f.publish(job.request_id)
+  const rows = await f.idle()
+  assert.equal(rows.length, 4)
+  assert.notEqual(rows[0].path, first.path)
+  assert.ok(rows[0].path.startsWith(target))
+  assert.equal((await f.scheduler.resolveBuildPackage(f.root, (await f.read()).build)).path, first.path)
+  assert.deepEqual(await readFile(first.path), payload)
+  await f.op('pin',first,{ pinned:true })
+  await assert.rejects(f.op('delete',first), /保留/)
+  await f.op('pin',first,{ pinned:false })
+  f.scheduler.verifications = { isBuildPackageInUse: () => true }
+  await assert.rejects(f.op('delete',first), /核验/)
+  f.scheduler.verifications = null
+  await f.op('delete',first)
+  await assert.rejects(readFile(first.path), { code:'ENOENT' })
+  assert.equal((await f.scheduler.resolveBuildPackage(f.root,receipt)).state,'missing')
+  await f.op('fetch',first)
+  await f.idle()
+  assert.ok((await f.scheduler.resolveBuildPackage(f.root,receipt)).path.startsWith(target))
+  assert.equal(f.calls.filter(c => c.action === 'start').length, 2)
+})
+
+test('关闭自动取包，手动并发只建一次下载。断点续传和完整性检查均不重启构建', async t => {
+  const f = await transfers(t)
+  await f.config('', false)
+  await f.publish()
+  const [item] = await f.list()
+  assert.equal(item.state, 'remote')
+  assert.equal(f.downloads.length, 0)
+  f.transport = async ({target,input}) => {
+    if (input.offset) throw new Error('private backend detail')
+    await appendFile(target,payload.subarray(0,8))
+    return { complete:false, total_bytes:payload.length }
+  }
+  await Promise.all([f.op('fetch',item),f.op('fetch',item)])
+  const [failed] = await f.idle()
+  assert.equal(failed.state, 'failed')
+  assert.equal(failed.bytes_written,8)
+  assert.doesNotMatch(failed.message,/private backend/)
+  f.transport = null
+  await f.op('fetch',item)
+  const [retry] = await f.idle()
+  assert.deepEqual(f.downloads.map(c => c.input.offset), [0,8,8])
+  assert.equal(retry.state,'ready')
+  assert.deepEqual(await readFile(retry.path),payload)
+  await writeFile(retry.path,Buffer.alloc(payload.length))
+  await utimes(retry.path, new Date(0), new Date(0))
+  assert.equal((await f.list())[0].state,'missing')
+  assert.equal((await f.scheduler.resolveBuildPackage(f.root,(await f.read()).build)).path,'')
+  await f.op('fetch',retry)
+  assert.deepEqual(await readFile((await f.idle())[0].path),payload)
+  assert.equal(f.calls.filter(c => c.action === 'start').length,1)
+})
+
+test('摘要不一致、无进度、错包与磁盘不足不发布，元数据保留，可单独补取', async t => {
+  const f = await transfers(t)
+  f.transport = async ({target}) => { await writeFile(target, Buffer.alloc(payload.length)); return {complete:true} }
+  await f.publish()
+  const [item] = await f.idle()
+  assert.equal(item.state,'failed')
+  assert.match(item.message,/摘要/)
+  assert.equal(item.path,'')
+  assert.equal(item.bytes_written,0)
+  f.transport = async () => ({ complete:false })
+  await f.op('fetch',item)
+  assert.match((await f.idle())[0].message,/进度/)
+  f.transport = async () => ({ package_id:'wrong',complete:true })
+  await f.op('fetch',item)
+  assert.match((await f.idle())[0].message,/原构建/)
+  f.transport = async () => { throw Object.assign(new Error(),{code:'ENOSPC'}) }
+  await f.op('fetch',item)
+  assert.match((await f.idle())[0].message,/空间不足/)
+  f.transport = null
+  await f.op('fetch',item)
+  assert.equal((await f.idle())[0].state,'ready')
+  assert.equal(f.calls.filter(c => c.action === 'start').length,1)
+})
+
+test('取消保留临时文件，服务不支持续传时从零重取，重启沿同一请求恢复', async t => {
+  const f = await transfers(t)
+  const pause = async (count, promise) => {
+    f.transport = async ({target, signal}) => {
+      await appendFile(target,payload.subarray(0,count))
+      promise.resolve()
+      await new Promise((accept,reject) => {
+        if (signal.aborted) reject(signal.reason)
+        else signal.addEventListener('abort',()=>reject(signal.reason),{ once:true })
+      })
+    }
+  }
+  const began = Promise.withResolvers()
+  await pause(5,began)
+  await f.publish()
+  await began.promise
+  const [item] = await f.list()
+  assert.equal(item.bytes_written,5)
+  await f.op('cancel',item)
+  assert.equal((await f.idle())[0].state,'cancelled')
+  const resumed = Promise.withResolvers()
+  await pause(7,resumed)
+  const write = f.transport
+  f.transport = call => {
+    if (call.input.offset) throw Object.assign(new Error(), {code:'RANGE_UNSUPPORTED'})
+    return write(call)
+  }
+  await f.op('fetch',item)
+  await resumed.promise
+  await f.scheduler.stop()
+  f.transport = null
+  const restarted = new BuildAutomation(f.ctx,f.service,{home:f.home,root:f.root})
+  t.after(() => restarted.stop())
+  await restarted.restore()
+  await Promise.all([...restarted.packages.running.values()].map(x => x.promise))
+  const [row] = (await restarted.request(f.root,{view:'pipeline-packages'})).packages
+  assert.deepEqual(f.downloads.map(c => c.input.offset),[0,5,0,7])
+  assert.equal(row.id,item.id)
+  assert.equal(row.state,'ready')
+  assert.equal(f.calls.filter(c => c.action === 'start').length,1)
+})
+
+test('构建包目录拒绝链接越界，旧 MCP 只登记，不会调用下载脚本', async t => {
+  const f = await fixture(t)
+  await f.act(await f.start())
+  const [row] = (await f.send({view:'pipeline-packages'})).packages
+  assert.equal(row.state,'remote')
+  assert.equal(row.can_fetch,false)
+  await assert.rejects(f.send({action:'pipeline-package-fetch', id:row.id}),/Skill/)
+  const link = join(f.home,'redirect')
+  await symlink(f.root,link,'junction')
+  await assert.rejects(f.send({action:'pipeline-packages-config',auto_fetch:true,directory:join(link,'elsewhere')}),/实际目录|目录/)
+  await assert.rejects(f.send({action:'pipeline-packages-config',auto_fetch:true,directory:'../outside'}),/绝对目录/)
+  await assert.rejects(f.send({action:'pipeline-package-delete',id:'../outside'}),/找不到/)
+})
+
+test('写完末字节后回执丢失，重试只复验本地文件，不重复下载', async t => {
+  const f = await transfers(t)
+  f.transport = async ({target}) => {
+    await appendFile(target,payload)
+    throw new Error('connection lost')
+  }
+  await f.publish()
+  const [failed] = await f.idle()
+  assert.equal(failed.state, 'failed')
+  assert.equal(failed.task_count,1)
+  assert.equal(failed.commits[0].commit,repos[0].commit)
+  await f.op('fetch',failed)
+  const [ready] = await f.idle()
+  assert.equal(ready.state, 'ready')
+  assert.equal(f.downloads.length,1)
+  assert.deepEqual(await readFile(ready.path),payload)
 })

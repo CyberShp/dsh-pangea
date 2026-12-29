@@ -231,6 +231,7 @@ window.__ModuleLoader__.load({
     }
 
     function SettingsPage({ scope, visible = true, service, renderFactorySlot }) {
+      const packageSettings = service.getPages?.().find(p => p.id === 'injection')?.packageSettings
       const bridge = globalThis.dshDesktop
       const updateAvailable = typeof bridge?.getUpdateStatus === 'function'
         && typeof bridge?.importUpdatePackage === 'function'
@@ -498,9 +499,10 @@ window.__ModuleLoader__.load({
       return node('section', 'pangea-ui pangea-settings-workspace',
         h(productUi.PageHeader, { title: '设置', onBack: () => service.openPage(scope, destination?.source || 'workbench'), backLabel: destination ? '返回原页面' : '返回工作台' }),
         node('div', 'settings-layout', h('nav', { className: 'settings-nav', 'aria-label': '设置分类' },
-          [['general', '概览', 'SlidersHorizontal'], ['models', '讨论助手模型', 'Cpu'], ['bindings', '流程绑定', 'Plug'], ['update', '版本与升级', 'PackageCheck']].map(([id, title, icon]) => h('button', { key: id, type: 'button', className: section === id ? 'active' : '', 'aria-current': section === id ? 'page' : undefined, onClick: () => setSection(id) }, settingsIcon(icon), title))),
+          [['general', '概览', 'SlidersHorizontal'], ['models', '讨论助手模型', 'Cpu'], ['bindings', '流程绑定', 'Plug'], ...(packageSettings ? [['build-packages', '构建包管理', 'PackageCheck']] : []), ['update', '版本与升级', 'PackageCheck']].map(([id, title, icon]) => h('button', { key: id, type: 'button', className: section === id ? 'active' : '', 'aria-current': section === id ? 'page' : undefined, onClick: () => setSection(id) }, settingsIcon(icon), title))),
           h('div', { key: section, className: 'settings-content' }, section === 'update' ? updatePanel()
             : section === 'bindings' ? bindingPanels()
+            : section === 'build-packages' && packageSettings ? h(packageSettings, { scope, visible })
             : section === 'models' ? h('div', { 'data-pangea-native-models': true },
               renderFactorySlot('settings.section.view', { id: 'models', close: () => setSection('general') }))
             : node('div', 'settings-groups',

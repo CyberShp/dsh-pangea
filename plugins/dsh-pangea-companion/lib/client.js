@@ -7998,7 +7998,372 @@ window.__ModuleLoader__.load({
     return { replayDelay, VerificationTimeline }
     })()
 
+    const __injectionRequest = (() => {
+    async function injectionRequest(input, signal) {
+      const url = '/api/pangea-companion/fault-injection'
+      const response = await fetch(input.action ? url : `${url}?${new URLSearchParams(input)}`, input.action
+        ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) } : { signal })
+      const value = await response.json()
+      if (!response.ok || value.status === 'error') throw new Error(value.error || '打桩操作失败')
+      return value
+    }
+
+    // Refresh only after the previous read has settled. A hidden page or a write
+    // cancels the outstanding read before it can overwrite a newer server reply.
+    function useInjectionRead(React, { query, visible, reload, select, active, interval = 1000 }) {
+      const key = JSON.stringify(query)
+      const [snapshot, setSnapshot] = React.useState(null)
+      const [retry, setRetry] = React.useState(0)
+      const current = React.useRef(null)
+      const publish = data => setSnapshot({ key, data, updated: new Date() })
+      React.useEffect(() => {
+        if (!visible) return
+        const controller = new AbortController()
+        const { signal } = controller
+        current.current = controller
+        let timer
+        let running = Boolean(query.build_id)
+        const read = async () => {
+          if (signal.aborted) return
+          try {
+            const value = await injectionRequest(query, signal)
+            if (signal.aborted) return
+            const data = select(value)
+            running = active(data)
+            publish(data)
+            if (running) timer = setTimeout(read, interval)
+          } catch (reason) {
+            if (signal.aborted) return
+            setSnapshot(prev => ({ ...(prev?.key === key ? prev : {}), key, error: reason.message || '读取失败' }))
+            if (running) timer = setTimeout(read, 4000)
+          }
+        }
+        void read()
+        return () => { controller.abort(); clearTimeout(timer) }
+      }, [key, visible, reload, retry])
+      return {
+        ...(snapshot?.key === key ? snapshot : {}),
+        stop: () => current.current?.abort(),
+        publish,
+        retry: () => setRetry(count => count + 1),
+      }
+    }
+
+    return { injectionRequest, useInjectionRead }
+    })()
+
+    const __buildPackagesView = (() => {
+    const { injectionRequest, useInjectionRead } = __injectionRequest
+    const { deskIcon } = __verificationWorkspaceUi
+    const states = {
+      remote: '未取包', queued: '等待下载', downloading: '下载中', verifying: '校验中',
+      ready: '已校验', failed: '取包失败', cancelled: '已取消', missing: '文件缺失',
+    }
+    const transferring = item => ['queued', 'downloading', 'verifying'].includes(item.state)
+    const button = (h, label, onClick, disabled, className, attrs) =>
+      h('button', { type: 'button', onClick, disabled, className, ...attrs }, label)
+    const join = (...parts) => parts.filter(Boolean).join(' · ')
+    const size = n => {
+      if (!Number.isFinite(n) || n < 0) return '未知'
+      const unit = Math.min(4, Math.floor(Math.log2(Math.max(1, n)) / 10))
+      return (n / (1024 ** unit)).toFixed(unit ? 1 : 0) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][unit]
+    }
+
+    // One snapshot per view, even if a receipt contains dozens of packages. The
+    // backend owns transfers, so hiding a view only stops these status reads.
+    function useBuildPackages(React, { scope, visible, reload, buildId }) {
+      const snapshot = useInjectionRead(React, {
+        query: { ...scope, view: 'pipeline-packages', ...(buildId && { build_id: buildId }) },
+        visible, reload, interval: 1500,
+        select: ({ settings, packages }) => {
+          if (!settings || typeof settings.root !== 'string' || !Array.isArray(packages) ||
+            packages.some(row => !row?.id || !Object.hasOwn(states, row.state) || (buildId && row.build_id !== buildId))) {
+            throw new Error('构建包记录与当前工作区不符，请刷新。')
+          }
+          return { settings, packages }
+        },
+        active: ({ packages }) => packages.some(transferring),
+      })
+      const writing = React.useRef(false)
+      const [busy, setBusy] = React.useState(false)
+      const disabled = busy || !visible || !!snapshot.error
+      const run = async input => {
+        if (disabled || writing.current) return false
+        writing.current = true
+        setBusy(true)
+        snapshot.stop()
+        try {
+          const reply = await injectionRequest({ ...scope, ...input })
+          if (reply.ok !== true) throw new Error('未收到操作回执，请刷新确认。')
+          return true
+        } finally {
+          snapshot.retry()
+          writing.current = false
+          setBusy(false)
+        }
+      }
+      return { ...snapshot, run, busy, disabled }
+    }
+
+    async function openDirectory(path) {
+      const result = await globalThis.window?.__PANGEA_BUILD_LINK__?.openDirectory?.(path)
+      if (result !== 'opened') throw new Error('无法打开目录，请复制路径后在文件管理器中查看。')
+    }
+
+    async function copyPath(path) {
+      try {
+        const clipboard = globalThis.navigator?.clipboard || globalThis.window?.navigator?.clipboard
+        await clipboard.writeText(path)
+        return '已复制路径'
+      } catch {
+        throw new Error('复制失败，请手动复制下方路径。')
+      }
+    }
+
+    function useMessage(React) {
+      const [message, setMessage] = React.useState(null)
+      const wrap = async operation => {
+        setMessage(null)
+        try {
+          const text = await operation()
+          if (typeof text === 'string') setMessage({ text })
+        } catch (err) {
+          setMessage({ error: true, text: err.message || '操作失败，请刷新后重试。' })
+        }
+      }
+      return [wrap, message && React.createElement('span', { className: 'bp-message', role: message.error ? 'alert' : 'status' }, message.text)]
+    }
+
+    function PackageTransfer({ React, item, store, compact }) {
+      const h = React.createElement
+      const [confirm, ask] = React.useState(false)
+      const [wrap, message] = useMessage(React)
+      const { id, state, path, pinned, in_use, bytes_written: written, total_bytes: total } = item
+      const active = transferring(item)
+      const ready = state === 'ready' && !!path
+      const retry = state !== 'remote'
+      const progress = state === 'downloading' && total > 0 && Number.isFinite(written)
+      const waiting = ['remote', 'missing'].includes(state)
+      const amount = waiting ? (total > 0 && size(total)) : progress ? Math.floor(100 * written / total) + '% · ' + size(written) + ' / ' + size(total)
+        : ready || state === 'verifying' ? size(total || written) : written > 0 && '已下载 ' + size(written)
+      const { disabled } = store
+      const send = (action, extra) => () => wrap(async () => {
+        ask(false)
+        await store.run({ action: 'pipeline-package-' + action, id, ...extra })
+      })
+      const partial = ['failed', 'cancelled'].includes(state) && written > 0
+      const canDelete = (ready || partial) && !pinned && !in_use
+      return h('div', { className: 'bp-transfer', 'data-state': state },
+        h('div', { className: 'bp-line' },
+          h('span', { className: 'bp-state' }, states[state]),
+          amount && h('span', null, amount),
+          in_use && h('span', null, '使用中'),
+          pinned && h('span', null, '已保留'),
+          h('div', { className: 'bp-line bp-actions' },
+            active && button(h, '取消取包', send('cancel'), disabled),
+            !active && !ready && button(h, retry ? '重新取包' : '取包', send('fetch'), disabled || !item.can_fetch, 'bp-primary'),
+            ready && button(h, '打开目录', () => wrap(() => openDirectory(path.replace(/[^\\/]+$/, '').replace(/([^:])[\\/]$/, '$1'))), disabled, 'bp-primary'),
+            ready && button(h, '复制路径', () => wrap(() => copyPath(path)), disabled),
+            !compact && !active && (ready || pinned) && button(h, pinned ? '取消保留' : '保留', send('pin', { pinned: !pinned }), disabled),
+            !compact && (ready || partial) && button(h, partial ? '删除临时文件' : '删除本地包', () => ask(true), disabled || !canDelete || confirm, 'bp-delete',
+              { title: in_use ? '包正在使用中' : pinned ? '请先取消保留' : '只删除本地文件' }))),
+        state === 'downloading' && h('progress', { 'aria-label': '取包进度 ' + item.package_id,
+          ...(progress && { value: written, max: total }) }),
+        !active && !ready && !item.can_fetch && !item.message && h('span', null, '当前构建服务不可取包，请检查绑定和取包能力。'),
+        item.message && h('span', { className: 'bp-note' }, item.message),
+        message,
+        ready && h('code', { className: 'bp-path' }, path),
+        confirm && canDelete && h('div', { className: 'bp-line bp-warning', role: 'group', 'aria-label': '确认删除本地包' },
+          h('span', null, '将删除此包的本地文件，保留远端包和构建记录。'),
+          button(h, '返回', () => ask(false), disabled),
+          button(h, '确认删除', send('delete'), disabled, 'bp-delete')))
+    }
+
+    function PackageSettings({ React, store, settingsOpen }) {
+      const h = React.createElement
+      const { settings } = store.data
+      const [edit, setEdit] = React.useState(settingsOpen)
+      const [directory, change] = React.useState(settings.directory)
+      const [auto, toggle] = React.useState(settings.auto_fetch)
+      const [picking, setPicking] = React.useState(false)
+      const [wrap, message] = useMessage(React)
+      const disabled = store.disabled || picking
+      const picker = globalThis.window?.__DSH_DIRECTORY_PICKER__
+      const pick = () => wrap(async () => {
+        setPicking(true)
+        try {
+          const chosen = await picker.pick({ purpose: 'build-packages' })
+          if (chosen) change(chosen)
+        } finally { setPicking(false) }
+      })
+      const save = () => wrap(async () => {
+        if (await store.run({ action: 'pipeline-packages-config', auto_fetch: auto, directory: directory.trim() })) {
+          setEdit(false)
+          return '存储设置已保存'
+        }
+      })
+      const openForm = value => wrap(() => {
+        change(settings.directory)
+        toggle(settings.auto_fetch)
+        setEdit(value)
+      })
+      return h('section', { className: 'bp-panel bp-storage', 'aria-label': '构建包存储' },
+        h('div', { className: 'bp-line' },
+          h('strong', null, '存储目录'),
+          h('span', null, '剩余空间 ' + size(settings.free_bytes)),
+          h('span', null, !settings.auto_fetch ? '自动取包已关闭' : settings.can_fetch ? '自动取包已开启' : '自动取包待接入'),
+          h('div', { className: 'bp-line bp-actions' },
+            button(h, '打开存储目录', () => wrap(() => openDirectory(settings.root)), disabled),
+            button(h, '复制目录', () => wrap(() => copyPath(settings.root)), disabled),
+            !edit && button(h, '存储设置', () => openForm(true), disabled, 'bp-primary'))),
+        h('code', { className: 'bp-path' }, settings.root),
+        !settings.can_fetch && h('span', { className: 'bp-note' }, '请在「设置 → 流程绑定」选择支持取包的构建 Skill。已下载的包仍可查看。'),
+        edit && h('div', { className: 'bp-form' },
+          h('label', { className: 'bp-line' },
+            h('input', { type: 'checkbox', checked: auto, disabled, onChange: e => toggle(e.currentTarget.checked) }),
+            '构建成功后自动下载主包'),
+          h('div', { className: 'bp-line' },
+            h('input', { type: 'text', 'aria-label': '构建包保存目录', placeholder: '留空使用默认目录', value: directory, disabled,
+              onInput: e => change(e.currentTarget.value) }),
+            picker?.pick && button(h, '选择目录', pick, disabled),
+            button(h, '恢复默认目录', () => change(''), disabled || !directory)),
+          h('div', { className: 'bp-line' },
+            h('span', null, '更改目录只影响后续下载，已有文件保留在原位置。'),
+            h('div', { className: 'bp-line bp-actions' },
+              button(h, '取消', () => openForm(false), disabled),
+              button(h, '保存设置', save, disabled, 'bp-primary')))),
+        message)
+    }
+
+    const pageSize = 20
+    function PackageList({ React, store }) {
+      const h = React.createElement
+      const [query, search] = React.useState('')
+      const [filter, select] = React.useState('all')
+      const [page, setPage] = React.useState(0)
+      const rows = store.data.packages
+      const term = query.trim().toLowerCase()
+      const visible = rows.filter(row => {
+        if (filter === 'ready' && row.state !== 'ready') return false
+        if (filter === 'active' && !transferring(row)) return false
+        if (filter === 'pinned' && !row.pinned) return false
+        if (filter === 'retry' && !['failed', 'missing', 'cancelled'].includes(row.state)) return false
+        return !term || [row.package_id, row.file_name, row.build_id, row.request_id, row.job_id, row.package_sha256].join(' ').toLowerCase().includes(term)
+      })
+      const pages = Math.ceil(visible.length / pageSize)
+      const current = Math.max(0, Math.min(page, pages - 1))
+      const items = visible.slice(current * pageSize, (current + 1) * pageSize)
+      return h('section', { className: 'bp-panel', 'aria-label': '构建包列表' },
+        h('div', { className: 'bp-line bp-filter' },
+          h('strong', null, '构建包 · ' + visible.length),
+          h('div', { className: 'bp-line bp-actions' },
+            h('input', { type: 'search', 'aria-label': '搜索构建包', value: query, placeholder: '包名、构建号或摘要',
+              onInput: e => { search(e.currentTarget.value); setPage(0) } }),
+            h('select', { 'aria-label': '筛选构建包', value: filter, onChange: e => { select(e.currentTarget.value); setPage(0) } },
+              Object.entries({ all: '全部状态', active: '取包中', ready: '已校验', retry: '可重试', pinned: '已保留' })
+                .map(([id, label]) => h('option', { key: id, value: id }, label))))),
+        !visible.length && h('p', { className: 'bp-empty' }, !rows.length
+          ? '暂无构建包。流水线返回的产物将在这里显示。' : '没有匹配的构建包。'),
+        items.map(item => h('article', { key: item.id, className: 'bp-row', 'aria-label': item.package_id },
+          h('div', { className: 'bp-line' }, deskIcon(h, 'box', 16),
+            h('strong', null, item.file_name || item.package_id), item.primary && h('span', { className: 'bp-main' }, '主包'),
+            h('span', null, join(item.file_name && item.file_name !== item.package_id && item.package_id, item.build_id, item.job_id)),
+            item.created_at && h('time', null, new Date(item.created_at).toLocaleString())),
+          h(PackageTransfer, { key: item.state, React, item, store }),
+          h('details', null, h('summary', null, '查看构建信息'),
+            h('code', null, '请求编号 · ' + item.request_id),
+            item.task_count > 0 && h('code', null, '出包清单 · ' + item.task_count + ' 条打桩任务'),
+            item.commits?.map(repo => h('code', { key: repo.repo_id }, join(repo.repo_id, repo.branch, repo.commit))),
+            h('code', null, '产物引用 · ' + item.artifact_ref),
+            h('code', null, 'SHA-256 · ' + item.package_sha256)))),
+        pages > 1 && h('nav', { className: 'bp-line bp-actions', 'aria-label': '构建包分页' },
+          button(h, '上一页', () => setPage(current - 1), current === 0),
+          h('span', null, current + 1 + ' / ' + pages),
+          button(h, '下一页', () => setPage(current + 1), current + 1 === pages)))
+    }
+
+    function PackageWorkspace({ React, scope, visible = true, reload, onBack, backLabel, settingsOpen = false }) {
+      const h = React.createElement
+      const store = useBuildPackages(React, { scope, visible, reload })
+      return h('section', { className: 'bp-ui bp-page', 'aria-label': '构建包管理' },
+        h('style', null, buildPackagesStyle),
+        h('div', { className: 'bp-line bp-heading' },
+          onBack && button(h, backLabel || '返回', onBack),
+          h('h2', null, '构建包管理'),
+          h('div', { className: 'bp-actions' }, button(h, '刷新', store.retry, store.busy))),
+        store.error && h('div', { role: 'alert' }, store.error),
+        !store.data && !store.error && h('div', { role: 'status' }, '正在读取构建包…'),
+        store.data && h(PackageSettings, { React, settingsOpen, store }),
+        store.data && h(PackageList, { React, store }))
+    }
+
+    function BuildPackages(props) {
+      return props.React.createElement(PackageWorkspace, { ...props, key: JSON.stringify(props.scope) })
+    }
+
+    const buildPackagesStyle = `
+    .bp-ui {
+      --bp-ink:var(--pangea-ink,#14233c); --bp-muted:var(--pangea-muted,#52627a); --bp-line:var(--pangea-line,#dce3ed);
+      --bp-blue:var(--pangea-link,#075fd4); --bp-white:var(--pangea-surface,#fff);
+      font:13px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+      color:var(--bp-muted); min-width:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums
+    }
+    .bp-ui *, .bp-ui { box-sizing:border-box }
+    .bp-ui.bp-page { display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:16px; width:100%; max-width:1500px;
+      margin-inline:auto; padding:clamp(14px,2.4vw,32px) }
+    .bp-ui .bp-line { display:flex; align-items:center; gap:8px 12px; flex-wrap:wrap; min-width:0 }
+    .bp-ui .bp-line>* { min-width:0; max-width:100% }
+    .bp-ui .bp-actions { margin-left:auto; gap:6px; justify-content:flex-end }
+    .bp-ui .bp-heading h2 { font-size:20px; line-height:1.35; color:var(--bp-ink); margin:0 }
+    .bp-ui .bp-panel { background:var(--bp-white); padding:18px 20px; border:1px solid var(--bp-line); border-radius:14px }
+    .bp-ui .bp-panel strong { color:var(--bp-ink); font-weight:600; font-size:14px }
+    .bp-ui .bp-storage, .bp-ui .bp-form, .bp-ui .bp-transfer { display:grid; gap:9px; grid-template-columns:minmax(0,1fr) }
+    .bp-ui .bp-form, .bp-ui .bp-row { margin-top:14px; border-top:1px solid var(--bp-line); padding-top:14px }
+    .bp-ui .bp-form label { font:inherit; color:var(--bp-ink); cursor:pointer; margin:0 }
+    .bp-ui .bp-line :is(input[type=text],input[type=search],select) {
+      max-width:100%; border-radius:8px; font:inherit; color:var(--bp-ink); background:var(--bp-white);
+      border:1px solid var(--bp-line); min-width:0; min-height:34px; padding:6px 10px; margin:0
+    }
+    .bp-ui .bp-line input[type=checkbox] { width:16px; height:16px; margin:0; cursor:pointer; accent-color:var(--bp-blue) }
+    .bp-ui .bp-form input[type=text] { flex:1 1 280px }
+    .bp-ui .bp-filter input[type=search] { flex:1 1 160px; width:240px }
+    .bp-ui .bp-filter select { width:auto }
+    .bp-ui .bp-line button, .bp-ui .bp-line button+button {
+      min-height:31px; display:inline-flex; align-items:center; justify-content:center; flex:none; gap:5px;
+      border-radius:8px; margin:0; border:1px solid var(--bp-line); padding:5px 11px;
+      color:var(--bp-ink); background:var(--bp-white); font:inherit; font-weight:500; font-size:13px;
+      cursor:pointer; box-shadow:none
+    }
+    .bp-ui .bp-line button:not(:disabled):hover { border-color:#94b7ed; color:var(--bp-blue); background:#f2f7ff }
+    .bp-ui .bp-line button.bp-primary { color:#fff; border-color:var(--bp-blue); background:var(--bp-blue) }
+    .bp-ui .bp-line button.bp-primary:hover:not(:disabled) { background:#064bab; color:white; border-color:#064bab }
+    .bp-ui .bp-line button:is(.bp-delete,.bp-delete:hover:not(:disabled)), .bp-ui [role=alert] { color:#b22e3f }
+    .bp-ui .bp-line button:disabled { opacity:.5; cursor:default }
+    .bp-ui :is(button,input,select,summary):focus-visible { outline:2px solid #619ff8; outline-offset:2px }
+    .bp-ui .bp-row time { font-size:12px; color:var(--bp-muted); margin-left:auto }
+    .bp-ui .bp-row details { padding:0; border:none; margin:6px 0 0 }
+    .bp-ui .bp-row details summary { width:fit-content; cursor:pointer; padding:0; font-size:12px; color:var(--bp-muted); font-weight:400 }
+    .bp-ui .bp-panel details code, .bp-ui .bp-path { display:block; overflow-wrap:anywhere; white-space:pre-wrap;
+      user-select:text; color:var(--bp-muted); font:12.5px/1.6 Consolas,monospace }
+    .bp-ui .bp-path { background:var(--pangea-canvas,#f3f6fa); border-radius:7px; padding:6px 10px }
+    .bp-ui .bp-transfer { margin-top:6px; gap:6px }
+    .bp-ui .bp-transfer progress { width:100%; height:7px; accent-color:var(--bp-blue) }
+    .bp-ui .bp-state,.bp-ui .bp-main { border-radius:6px; padding:2px 8px; color:#3f536c; background:#ebeff5; font-size:12px }
+    .bp-ui [data-state=ready] .bp-state { color:#107251; background:#dcf7ec }
+    .bp-ui [data-state]:is([data-state=failed],[data-state=missing]) .bp-state,.bp-ui .bp-warning { color:#a04019; background:#fff1e5 }
+    .bp-ui .bp-note { color:#86551a }
+    .bp-ui [data-state]:is([data-state=queued],[data-state=downloading],[data-state=verifying]) .bp-state,.bp-ui .bp-main { color:#0957bd; background:#e9f2ff }
+    .bp-ui .bp-warning { padding:10px; border-radius:8px }
+    .bp-ui .bp-empty { text-align:center; padding:30px 0 }
+    .bp-ui nav.bp-actions { margin-top:16px }
+    `
+
+    return { useBuildPackages, PackageTransfer, BuildPackages, buildPackagesStyle }
+    })()
+
     const __faultInjectionView = (() => {
+    const { injectionRequest, useInjectionRead } = __injectionRequest
+    const { BuildPackages } = __buildPackagesView
     const { currentRollback } = __verificationActivity
     const { buildProcess, injectionProcess, processCss, processDetail, processTrack } = __verificationProcess
     const { deskCss, deskEmpty, deskIcon, useDeskMarker } = __verificationWorkspaceUi
@@ -8341,55 +8706,6 @@ window.__ModuleLoader__.load({
 
     const itemKey = (runId, taskId) => `${runId}\0${taskId}`
 
-    async function injectionRequest(input, signal) {
-      const url = '/api/pangea-companion/fault-injection'
-      const response = await fetch(input.action ? url : `${url}?${new URLSearchParams(input)}`, input.action
-        ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) } : { signal })
-      const value = await response.json()
-      if (!response.ok || value.status === 'error') throw new Error(value.error || '打桩操作失败')
-      return value
-    }
-
-    // Refresh only after the previous read has settled. A hidden page or a write
-    // cancels the outstanding read before it can overwrite a newer server reply.
-    function useInjectionRead(React, { query, visible, reload, select, active, interval = 1000 }) {
-      const key = JSON.stringify(query)
-      const [snapshot, setSnapshot] = React.useState(null)
-      const [retry, setRetry] = React.useState(0)
-      const current = React.useRef(null)
-      const publish = data => setSnapshot({ key, data, updated: new Date() })
-      React.useEffect(() => {
-        if (!visible) return
-        const controller = new AbortController()
-        const { signal } = controller
-        current.current = controller
-        let timer
-        let running = Boolean(query.build_id)
-        const read = async () => {
-          if (signal.aborted) return
-          try {
-            const value = await injectionRequest(query, signal)
-            if (signal.aborted) return
-            const data = select(value)
-            running = active(data)
-            publish(data)
-            if (running) timer = setTimeout(read, interval)
-          } catch (reason) {
-            if (signal.aborted) return
-            setSnapshot(prev => ({ ...(prev?.key === key ? prev : {}), key, error: reason.message || '读取失败' }))
-            if (running) timer = setTimeout(read, 4000)
-          }
-        }
-        void read()
-        return () => { controller.abort(); clearTimeout(timer) }
-      }, [key, visible, reload, retry])
-      return {
-        ...(snapshot?.key === key ? snapshot : {}),
-        stop: () => current.current?.abort(),
-        publish,
-        retry: () => setRetry(count => count + 1),
-      }
-    }
 
     function readFailure(h, snapshot, disabled = false) {
       return snapshot.error ? h('div', { key: 'read-error', className: 'pangea-fi-banner warn', role: 'alert' },
@@ -9509,12 +9825,13 @@ window.__ModuleLoader__.load({
         const desk = Boolean(ExecutionDesk && tab === -1)
         const [expanded, setExpanded] = React.useState(false)
         const [syncOpen, setSyncOpen] = React.useState(false)
+        const [packagesOpen, setPackagesOpen] = React.useState(false)
         const [sections, setSections] = React.useState(() => saved?.sections || new Map())
         const list = React.useRef(null)
         const restore = React.useRef(saved?.top || 0)
         const snapshot = useInjectionRead(React, {
           query: { view: 'overview', ...(dataRoot ? { data_root: dataRoot } : {}), ...(cwd ? { cwd } : {}) },
-          visible: visible && !desk && !syncOpen, reload, interval: 1500, active: ({ tasks }) => tasks.some(inProgress),
+          visible: visible && !desk && !syncOpen && !packagesOpen, reload, interval: 1500, active: ({ tasks }) => tasks.some(inProgress),
           select: ({ tasks, unreadable_build_count = 0 }) => {
             if (!Array.isArray(tasks)) throw new Error('未收到打桩任务列表。')
             return { tasks, unreadable: unreadable_build_count }
@@ -9563,7 +9880,7 @@ window.__ModuleLoader__.load({
           if (!list.current || !restore.current) return
           list.current.scrollTop = restore.current
           restore.current = 0
-        }, [snapshot.data, syncOpen])
+        }, [snapshot.data, syncOpen, packagesOpen])
         const remember = task => {
           if (!queueRef) return
           if (desk) {
@@ -9609,6 +9926,10 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'fi-label' }, name), injectionIcon(h, 'next')) : null,
               !broken ? h('button', { type: 'button', className: 'fi-action', disabled: !action[1], onClick: () => { remember(task); action[1]() } }, action[0]) : null)))
         }
+        if (packagesOpen) return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace vd-subpage' },
+          h('style', null, PANEL_CSS + deskCss),
+          h(BuildPackages, { key: scope, React, visible, reload, scope: { ...(cwd && { cwd }), ...(dataRoot && { data_root: dataRoot }) },
+            onBack: () => setPackagesOpen(false), backLabel: desk ? '返回执行工作台' : '返回打桩任务列表' }))
         if (syncOpen) return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace vd-subpage' },
           h('style', null, PANEL_CSS + deskCss),
           h('div', { className: 'vd-content', style: { width: '100%' } },
@@ -9623,6 +9944,10 @@ window.__ModuleLoader__.load({
             setSyncOpen(true)
           } }, deskIcon(h, 'branch'), '代码同步'),
           onOpenBuild ? h('button', { type: 'button', className: 'vd-subtle', onClick: () => onOpenBuild() }, deskIcon(h, 'box'), !desk && includableCount ? `合成出包（${includableCount} 个可用）` : '合成出包') : null,
+          h('button', { type: 'button', className: 'vd-subtle', onClick: () => {
+            restore.current = list.current?.scrollTop || 0
+            setPackagesOpen(true)
+          } }, deskIcon(h, 'save'), '构建包管理'),
           h('button', { type: 'button', className: 'vd-create', onClick: onCreate }, deskIcon(h, 'add'), '新建打桩任务'))
         return h('section', { className: 'pangea-injection-panel is-standalone vd-workspace' + (desk ? ' ed-shell' : ''), 'data-testid': 'fault-injection-home' },
           h('style', null, PANEL_CSS + deskCss),
@@ -10214,7 +10539,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    return { openBuildLink, BuildLink, INJECTION_STATUS_LABELS, BUILD_STATUS_LABELS, injectionRequest, useInjectionRead, createFaultInjectionPanel, createFaultInjectionTaskDetail, createFaultInjectionHome, createFaultInjectionBuild }
+    return { injectionRequest, useInjectionRead, openBuildLink, BuildLink, INJECTION_STATUS_LABELS, BUILD_STATUS_LABELS, createFaultInjectionPanel, createFaultInjectionTaskDetail, createFaultInjectionHome, createFaultInjectionBuild }
     })()
 
     const __manualSlots = (() => {
@@ -15936,6 +16261,7 @@ window.__ModuleLoader__.load({
     const __intranetBuildView = (() => {
     const { injectionRequest, useInjectionRead } = __faultInjectionView
     const { deskIcon } = __verificationWorkspaceUi
+    const { buildPackagesStyle, PackageTransfer, useBuildPackages } = __buildPackagesView
     const operations = { start: '启动构建', status: '查询状态', artifacts: '读取产物', cancel: '取消构建（可选）' }
     const phases = {
       submitting: '正在提交', queued: '排队中', running: '构建中', succeeded: '构建成功',
@@ -15986,6 +16312,8 @@ window.__ModuleLoader__.load({
           onChange: e => update(defaults(providers.find(p => p.id === e.currentTarget.value), draft)) },
         !provider && h('option', { value: draft.provider_id, disabled: true }, binding ? '原服务已不可用' : '未发现服务'),
         providers.map(p => h('option', { key: p.id, value: p.id }, join(p.kind === 'skill' ? 'Skill' : 'MCP', p.name))))),
+        provider && h('small', null, provider.kind === 'skill' && provider.fetch
+          ? '支持取包。可在「构建包管理」设置下载目录和自动取包。' : '此服务仅支持登记产物，不能自动下载。'),
         !providers.length && h('p', null, '请先在内网安装构建 Skill 或配置 MCP 服务，然后刷新服务列表。'),
         provider?.kind === 'mcp' && h('div', { className: 'iw-ci-fields' }, Object.entries(operations).map(([op, label]) =>
           h('label', { key: op }, label, h('select', { value: draft.tools[op] || '', 'aria-label': label + '工具', disabled: busy,
@@ -16010,7 +16338,11 @@ window.__ModuleLoader__.load({
           button(h, '保存绑定', () => submit('pipeline-bind'), busy || !valid, true)))
     }
 
-    function Receipt({ React, job }) {
+    const packageKey = (job, item) => JSON.stringify([
+      job.build_id, job.request_id, job.job_id, item.package_id, item.artifact_ref, item.package_sha256,
+    ])
+
+    function Receipt({ React, job, store, items }) {
       const h = React.createElement
       const progress = Number.isFinite(job.progress) && job.progress >= 0 && job.progress <= 100
       return h('div', { className: 'iw-ci-receipt', 'data-state': job.state },
@@ -16023,10 +16355,16 @@ window.__ModuleLoader__.load({
         job.message && h('span', null, job.message),
         job.state === 'paused' && h('p', null, '远端可能仍在构建。恢复跟踪将沿用本次请求。'),
         job.state === 'mismatch' && h('p', null, '该回执不可用于核验。请核对流水线实际使用的提交。'),
-        job.artifacts?.map((item, i) => h('div', { key: i, className: 'iw-ci-artifact' },
-          h('b', null, deskIcon(h, 'box', 16), item.package_id || '构建产物'),
-          item.package_sha256 && h('code', null, 'SHA-256 · ' + item.package_sha256),
-          item.artifact_ref && h('code', null, '产物引用 · ' + item.artifact_ref))),
+        job.artifacts?.map(item => {
+          const key = packageKey(job, item)
+          const local = items.get(key)
+          return h('div', { key, className: 'iw-ci-artifact' },
+            h('b', null, deskIcon(h, 'box', 16), item.package_id || '构建产物'),
+            item.package_sha256 && h('code', null, 'SHA-256 · ' + item.package_sha256),
+            item.artifact_ref && h('code', null, '产物引用 · ' + item.artifact_ref),
+            local && h('div', { className: 'bp-ui' }, h(PackageTransfer, { key: local.id, React, item: local, store, compact: true })),
+            !local && !store.error && h('small', null, store.data ? '未找到与本次构建匹配的取包记录。' : '正在读取取包状态…'))
+        }),
         job.state === 'succeeded' && !job.message && h('span', null, job.registered ? '产物已自动登记' : '产物已归档，请核对当前任务的登记记录。'))
     }
 
@@ -16046,7 +16384,8 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'iw-ci-status' },
         h('b', null, !config.data ? (config.error ? '读取失败' : '读取构建服务…') : !binding ? '未绑定构建服务'
           : service?.name || join(binding.provider, '已不可用')),
-        binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.allow_agent ? 'Agent 可启动' : '仅手动启动')))
+        binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.allow_agent ? 'Agent 可启动' : '仅手动启动',
+          service && (service.fetch && binding.fetch ? '支持取包' : '仅登记产物'))))
     }
 
     // This panel only edits the current workspace's binding. No task or build
@@ -16133,6 +16472,11 @@ window.__ModuleLoader__.load({
         }, active: jobs => tracking(jobs[0]) || (watchFirst && !jobs.length), interval: 4000,
       })
       const [job, ...past] = history.data || []
+      const attempts = history.data?.filter(entry => entry.artifacts?.length).map(entry => entry.request_id) || []
+      const store = useBuildPackages(React, {
+        scope, visible: visible && !!record && !!attempts.length, buildId: record?.build_id, reload: JSON.stringify([reload, attempts]),
+      })
+      const items = new Map(store.data?.packages.map(item => [packageKey(item, item), item]))
       const registered = job?.state === 'succeeded' && job.job_id
       React.useEffect(() => {
         if (registered && job?.registered !== false && record?.auto_job_id !== registered) onRegistered?.()
@@ -16168,7 +16512,7 @@ window.__ModuleLoader__.load({
       const action = confirm && confirm.id === job?.request_id && confirm.revision === revision && confirm.state === job.state &&
         (confirm.action !== 'cancel' || job.can_cancel) && confirm.action
       const prompt = action => ask({ action, id: job.request_id, state: job.state, revision })
-      const refresh = () => { fail(''); ask(null); config.retry(); history.retry() }
+      const refresh = () => { fail(''); ask(null); config.retry(); history.retry(); store.retry() }
       const failure = history.error || config.error
       return h('section', { className: 'iw-ci', 'aria-label': output ? '自动构建产物' : '自动构建' },
         !output && h('div', { className: 'iw-ci-line' }, deskIcon(h, 'cable'),
@@ -16177,7 +16521,10 @@ window.__ModuleLoader__.load({
           onOpenBindings && button(h, '前往流程绑定', onOpenBindings, busy, !binding)),
         failure && h('div', { className: 'iw-caution', role: 'alert' }, failure, button(h, '重新读取', refresh, busy)),
         record && !history.data && !history.error && h('p', null, '正在读取构建记录…'),
-        job && h(Receipt, { React, job }),
+        !!attempts.length && h('style', null, buildPackagesStyle),
+        !!attempts.length && store.error && h('div', { role: 'alert', className: 'iw-caution' },
+          store.error, button(h, '刷新构建包', store.retry, busy || store.busy)),
+        job && h(Receipt, { React, job, store, items }),
         record && !output && h(React.Fragment, null,
           !ready && h('p', null, '仅能为已确认推送的当前版本启动构建。'),
           action && h('p', { className: 'iw-ci-warning' }, action === 'cancel'
@@ -16195,7 +16542,7 @@ window.__ModuleLoader__.load({
         pending && h('span', { role: 'status' }, '正在等待回执…'),
         error && h('span', { role: 'alert', className: 'iw-caution' }, error),
         past.length > 0 && h('details', null, h('summary', null, '历史构建与产物 · ' + past.length),
-          past.map(row => h(Receipt, { key: row.request_id, React, job: row }))))
+          past.map(row => h(Receipt, { key: row.request_id, React, job: row, store, items }))))
     }
 
     return { BuildBindingPanel, IntranetBuild }
@@ -24207,6 +24554,7 @@ window.__ModuleLoader__.load({
     })()
 
     const __liveVerificationView = (() => {
+    const { PackageTransfer, useBuildPackages, buildPackagesStyle } = __buildPackagesView
     const { liveIssue, liveProcess, processCss, processDetail, processTrack, unmetCases } = __verificationProcess
     const { deskCss, deskEmpty, deskIcon, useDeskMarker } = __verificationWorkspaceUi
     const { verificationDeviceArt } = __verificationDeviceArt
@@ -25596,6 +25944,32 @@ window.__ModuleLoader__.load({
 
     function createLiveVerificationWorkspace(React) {
       const h = React.createElement
+
+      function LinkedPackage({ source, visible, querySuffix }) {
+        const store = useBuildPackages(React, {
+          scope: Object.fromEntries(new URLSearchParams(querySuffix)), buildId: source.build_id,
+          visible: visible && Boolean(source.request_id),
+        })
+        if (source.state === 'conflict') return h('p', { className: 'pangea-lv-banner warn' },
+          '融合任务的登记信息不一致，未关联本地包。可继续核验已部署的环境。')
+        const item = store.data?.packages.find(row => row.request_id === source.request_id &&
+          row.package_id === source.package_id && row.package_sha256 === source.package_sha256 &&
+          (!source.job_id || !row.job_id || row.job_id === source.job_id))
+        return h('section', { className: 'bp-ui', 'aria-label': '关联构建包', style: { marginBlock: 12 } },
+          h('style', null, buildPackagesStyle),
+          h('div', { className: 'bp-panel' },
+            h('div', { className: 'bp-line' },
+              h('strong', null, '关联构建包 · ' + source.package_id),
+              h('span', null, source.job_id || source.request_id),
+              h('span', null, '仅核对来源，不自动部署'),
+              h('button', { type: 'button', className: 'bp-actions', disabled: store.busy, onClick: store.retry }, '刷新包状态')),
+            item && !store.error ? h(PackageTransfer, { React, key: item.id + item.state, item, store, compact: true })
+              : h('span', { className: 'bp-note' }, !store.data && !store.error ? '正在读取构建包…'
+                : '未找到匹配的本地包，可继续核验已部署的环境。'),
+            h('details', null, h('summary', null, '核对包版本'),
+              h('code', null, '请求编号 · ' + source.request_id),
+              h('code', null, 'SHA-256 · ' + source.package_sha256))))
+      }
       const ManualTopology = createManualTopology(React, apiRequest)
       let sequence = 0
       const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'numeric', day: 'numeric' })
@@ -26004,6 +26378,18 @@ window.__ModuleLoader__.load({
           return () => { cancelled = true }
         }, [caseQuery])
         const preview = casePreview?.query === caseQuery ? casePreview : null
+        const [linked, setLinked] = React.useState(null)
+        const packageQuery = (() => {
+          const key = createForm.fault_injection_key
+          if (!visible || !creating || createForm.mode !== 'fault_injection' || caseQuery || !key) return null
+          if (key.startsWith('build:')) return urlFor('build-package', { fault_injection_build_id: key.slice(6) })
+          const [run, task] = key.replace(/^task:/, '').split('\0')
+          return run && task ? urlFor('build-package', { run_id: run, fault_injection_task_id: task,
+            fault_injection_build_id: createForm.fault_injection_build_id || '' }) : null
+        })()
+        const packageRead = useRead(packageQuery, data => setLinked({ query: packageQuery, source: data.build_package }))
+        const linkedPackage = caseQuery ? preview?.data?.build_package
+          : packageRead.ready && !packageRead.error && linked?.query === packageQuery && linked?.source
         const lastDraftReq = React.useRef(0)
         React.useEffect(() => {
           if (!visible || !draft?.requestId || draft.requestId === lastDraftReq.current) return
@@ -26356,6 +26742,7 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'pangea-lv-grid' },
                     h('label', { className: 'pangea-lv-field' }, h('span', null, '待核验风险编号'), h('input', { value: createForm.direct_target_key, placeholder: '如 R-CONC-001（勾选上方风险时可留空）', onChange: e => setCreateForm(prev => ({ ...prev, direct_target_key: e.target.value })) })),
                     h('label', { className: 'pangea-lv-field' }, h('span', null, '风险标题 / 核验目标'), h('input', { value: createForm.direct_target_title, placeholder: '简要描述待复现现象', onChange: e => setCreateForm(prev => ({ ...prev, direct_target_title: e.target.value })) }))))),
+            !sourceIssue && linkedPackage && h(LinkedPackage, { key: createForm.fault_injection_key, source: linkedPackage, visible, querySuffix }),
             h('div', { className: 'pangea-lv-grid' },
               h('label', { className: 'pangea-lv-field' }, h('span', null, '目标真机环境'),
                 h('select', { 'aria-label': '目标真机环境', value: createForm.environment_id, onChange: e => setCreateForm(prev => ({ ...prev, environment_id: e.target.value, wiring: null })) },
@@ -26517,6 +26904,7 @@ window.__ModuleLoader__.load({
                   ACTIVE_STATUSES.has(activeTask.status) ? h('button', { type: 'button', className: 'lv-btn danger', disabled: busy, onClick: () => void handleCancelActive() }, '停止并清理') : null,
                   h('button', { type: 'button', className: 'lv-btn', disabled: busy || detailRead.loading, onClick: detailRead.refresh }, '刷新'),
                   h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, backToDesk ? '返回执行工作台' : '返回列表'))),
+              activeTask.build_package && h(LinkedPackage, { key: activeTask.id, source: activeTask.build_package, visible, querySuffix }),
               !isCase && verificationWiring(h, activeTask.environment?.network, null, activeTask.task_hints),
               !isCase && networkRecovery(h, activeTask.cleanup?.network_check),
               processDetail(React, progressModel, taskStatusLabel(activeTask), { kind: 'live', monitor: true, visible, stale: Boolean(detailRead.error), task: activeTask, transcript }),
@@ -37667,6 +38055,9 @@ window.__ModuleLoader__.load({
       }), 'dsh-pangea-companion: analysis page')
       ctx.effect(() => pangea.registerPage({
         id: 'injection', title: () => '代码打桩', icon, order: 15,
+        packageSettings: ({ scope, visible }) => h(__buildPackagesView.BuildPackages, {
+          React, scope: { cwd: scope?.cwd }, visible, settingsOpen: true,
+        }),
         available: (_ctx, scope) => Boolean(scope?.cwd),
         component: props => h(PangeaPanel, { ...props, ctx, initialScreen: 'injection', pageMode: 'injection', panelCache }),
       }), 'dsh-pangea-companion: injection page')

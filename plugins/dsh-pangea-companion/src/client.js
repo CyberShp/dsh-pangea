@@ -8220,6 +8220,9 @@ window.__ModuleLoader__.load({
       }), 'dsh-pangea-companion: analysis page')
       ctx.effect(() => pangea.registerPage({
         id: 'injection', title: () => '代码打桩', icon, order: 15,
+        packageSettings: ({ scope, visible }) => h(__buildPackagesView.BuildPackages, {
+          React, scope: { cwd: scope?.cwd }, visible, settingsOpen: true,
+        }),
         available: (_ctx, scope) => Boolean(scope?.cwd),
         component: props => h(PangeaPanel, { ...props, ctx, initialScreen: 'injection', pageMode: 'injection', panelCache }),
       }), 'dsh-pangea-companion: injection page')

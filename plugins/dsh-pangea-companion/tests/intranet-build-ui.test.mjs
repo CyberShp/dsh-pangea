@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createFaultInjectionHome } from '../src/fault-injection-view.js'
+import { BuildPackages } from '../src/build-packages-view.js'
 import { createExecutionDesk } from '../src/execution-desk.js'
 import { BuildBindingPanel } from '../src/intranet-build-view.js'
 import { activitySnapshot } from '../src/verification-activity.js'
@@ -44,6 +46,8 @@ function ui(name, run) {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
     const state = {
       tasks: [row('one'), row('two')], config: { binding, providers: [skill, mcp], revision: 'v1' },
+      settings: { auto_fetch: true, directory: '', root: 'D:/builds', free_bytes: 2 ** 32, can_fetch: true },
+      packages: [],
       jobs: { one: [], two: [] }, posts: [], reads: [], unexpected: [],
     }
     state.events = []
@@ -61,6 +65,7 @@ function ui(name, run) {
           state.reads.push(q)
           const task = state.tasks.find(r => r.run_id === q.run_id && q.task_id === r.id)
           if (q.view === 'overview') return ok({ tasks: state.tasks })
+          if (q.view === 'pipeline-packages') return ok({ settings: state.settings, packages: await state.packages })
           if (q.view === 'pipeline-config') return ok(state.config)
           if (task && q.view === 'activity') return ok({ activity: activitySnapshot('injection', task) })
           if (task && q.build_id === task.latest_pushed_build.build_id) {
@@ -98,8 +103,14 @@ function ui(name, run) {
           h(BuildBindingPanel, { React, scope, visible })))
     }
     const render = (run_id = 'one', visible = true) => act(async () => root.render(React.createElement(Workspace, { run_id, visible })))
+    const Home = createFaultInjectionHome(React)
+    const home = (visible = true) => act(async () => root.render(React.createElement(Home, {
+      cwd: scope.cwd, dataRoot: scope.data_root, visible, ExecutionDesk: Desk,
+    })))
+    const settingsPage = (location = scope, visible = true) => act(async () =>
+      root.render(React.createElement(BuildPackages, { React, scope: location, visible, settingsOpen: true })))
     const enter = async (id = 'one') => { await render(id); await click('内网构建'); await click('流水线') }
-    await run({ state, click, button, enter, render, act, change, field, container, tick: () => act(async () => t.mock.timers.tick(4100)) })
+    await run({ state, click, button, enter, render, home, settingsPage, act, change, field, container, tick: () => act(async () => t.mock.timers.tick(4100)) })
     assert.deepEqual(state.unexpected, [])
   })
 }
@@ -277,4 +288,156 @@ ui('开启 Agent 后自动读取首次提交的后台任务，隐藏页面停止
     await tick()
     assert.equal(state.reads.length, before)
     assert.deepEqual(state.posts, [])
+  })
+
+const buildPackage = (patch = {}) => ({
+  id: 'item-1', build_id: target.build_id, request_id: 'request-1', job_id: 'ci-1',
+  ...success().artifacts[0], state: 'remote', primary: true, pinned: false, in_use: false,
+  bytes_written: 0, total_bytes: 2048, can_fetch: true, ...patch,
+})
+
+ui('构建包管理无需选任务，支持设置目录、自动取包开关、恢复默认和空列表',
+  async ({ state, home, click, field, container, act, button }) => {
+    state.tasks = []
+    state.post = body => {
+      state.settings = { ...state.settings, auto_fetch: body.auto_fetch, directory: body.directory, root: body.directory || 'D:/builds' }
+      return { ok: true }
+    }
+    window.__DSH_DIRECTORY_PICKER__ = { pick: async ({ purpose }) => {
+      assert.equal(purpose, 'build-packages')
+      return 'E:\\测试 包'
+    } }
+    await home()
+    assert.equal(state.reads.some(q => q.view === 'pipeline-packages'), false)
+    await click('构建包管理')
+    assert.deepEqual(state.reads.at(-1), { ...scope, view: 'pipeline-packages' })
+    assert.match(container.textContent, /剩余空间 4.0 GiB.*暂无构建包/)
+    await click('存储设置')
+    await click('选择目录')
+    assert.equal(field('构建包保存目录').value, 'E:\\测试 包')
+    await act(async () => container.querySelector('.bp-form input[type=checkbox]').click())
+    await click('保存设置')
+    assert.deepEqual(state.posts, [{ ...scope, action: 'pipeline-packages-config', auto_fetch: false, directory: 'E:\\测试 包' }])
+    assert.match(container.textContent, /自动取包已关闭.*E:\\测试 包/)
+    await click('存储设置')
+    await click('恢复默认目录')
+    await click('保存设置')
+    assert.equal(state.posts.at(-1).directory, '')
+    await click('返回执行工作台')
+    assert.ok(button('构建包管理'))
+  })
+
+ui('主包重取沿用原产物，旧请求和摘要错配不串包，隐藏时停止轮询',
+  async ({ state, enter, click, container, button, tick, render, act }) => {
+    state.jobs.one = [success()]
+    const current = buildPackage({ state: 'failed', message: '空间不足' })
+    state.packages = [
+      { ...current, id: 'old', request_id: 'old-request', state: 'ready', path: 'C:/old.zip' },
+      { ...current, id: 'bad', package_sha256: 'f'.repeat(64), state: 'ready', path: 'C:/wrong.zip' }, current,
+    ]
+    state.post = body => {
+      current.state = body.action === 'pipeline-package-fetch' ? 'downloading' : 'cancelled'
+      current.bytes_written = 1024
+      current.message = ''
+      return { ok: true }
+    }
+    await enter()
+    await click('构建产物')
+    assert.deepEqual(state.reads.filter(q => q.view === 'pipeline-packages').at(-1),
+      { ...scope, view: 'pipeline-packages', build_id: target.build_id })
+    assert.match(container.textContent, /取包失败.*空间不足/)
+    assert.doesNotMatch(container.textContent, /old\.zip|wrong\.zip/)
+    await act(async () => { button('重新取包').click(); button('重新取包').click() })
+    assert.match(container.textContent, /下载中.*50%/)
+    await click('取消取包')
+    assert.deepEqual(state.posts, ['fetch', 'cancel'].map(action => ({ ...scope, action: 'pipeline-package-' + action, id: 'item-1' })))
+    await click('重新取包')
+    current.state = 'verifying'
+    await tick()
+    assert.match(container.textContent, /校验中/)
+    await render('one', false)
+    const count = state.reads.length
+    await tick()
+    assert.equal(state.reads.length, count)
+    assert.ok(state.posts.every(item => item.id === 'item-1'))
+  })
+
+ui('设置页可独立打开，按包复制路径、打开目录、保留及删除，保护正在使用的文件',
+  async ({ state, settingsPage, click, button, container, change, field }) => {
+    const row = buildPackage({ state: 'ready', path: 'E:\\构建包\\x\\release.zip', in_use: true })
+    state.packages = [row]
+    state.post = body => {
+      if (body.action === 'pipeline-package-pin') row.pinned = body.pinned
+      if (body.action === 'pipeline-package-delete') Object.assign(row, { path: '', state: 'remote' })
+      return { ok: true }
+    }
+    const opened = []
+    window.__PANGEA_BUILD_LINK__ = { openDirectory: async path => { opened.push(path); return 'opened' } }
+    await settingsPage()
+    assert.ok(field('构建包保存目录'))
+    assert.ok(button('删除本地包').disabled)
+    row.in_use = false
+    await click('刷新')
+    await click('打开目录')
+    assert.deepEqual(opened, ['E:\\构建包\\x'])
+    await click('复制路径')
+    assert.equal(await window.navigator.clipboard.readText(), row.path)
+    await click('保留')
+    assert.ok(button('删除本地包').disabled)
+    await change('筛选构建包', 'pinned')
+    await click('取消保留')
+    assert.match(container.textContent, /没有匹配的构建包/)
+    await change('筛选构建包', 'all')
+    await change('搜索构建包', 'request-1')
+    await click('删除本地包')
+    assert.equal(state.posts.length, 2)
+    await click('确认删除')
+    assert.deepEqual(state.posts, [
+      ...[true, false].map(pinned => ({ ...scope, action: 'pipeline-package-pin', id: row.id, pinned })),
+      { ...scope, action: 'pipeline-package-delete', id: row.id },
+    ])
+    assert.equal(button('复制路径'), undefined)
+    assert.ok(button('取包'))
+  })
+
+ui('切换工作区丢弃旧取包回执，服务不支持取包时可保存目录，失败时保留输入',
+  async ({ state, settingsPage, button, act, field, click, change, container }) => {
+    const old = Promise.withResolvers()
+    state.packages = old.promise
+    await settingsPage()
+    state.settings = { ...state.settings, root: 'D:/new', can_fetch: false }
+    state.packages = [buildPackage({ can_fetch: false, package_id: 'new-package' })]
+    const next = { cwd: '/other' }
+    await settingsPage(next)
+    await act(async () => old.resolve([buildPackage({ package_id: 'old-package' })]))
+    assert.match(container.textContent, /new-package/)
+    assert.doesNotMatch(container.textContent, /old-package/)
+    assert.ok(button('取包').disabled)
+    state.post = () => { throw new Error('目录不可用') }
+    await change('构建包保存目录', 'D:/missing')
+    await click('保存设置')
+    assert.match(container.textContent, /目录不可用/)
+    assert.equal(field('构建包保存目录').value, 'D:/missing')
+    assert.deepEqual(state.posts, [{ ...next, action: 'pipeline-packages-config', auto_fetch: true, directory: 'D:/missing' }])
+  })
+
+ui('可按制品文件名搜索，清理中断文件仅提交本地记录编号，分页可返回',
+  async ({ state, settingsPage, click, change, container, button }) => {
+    const partial = buildPackage({ id: 'partial', file_name: 'fixture-kernel.zip', state: 'cancelled', bytes_written: 32 })
+    state.packages = [...Array.from({ length: 20 }, (_, i) => buildPackage({ id: 'remote-' + i, package_id: 'pkg-' + i })), partial]
+    state.post = () => {
+      Object.assign(partial, { state: 'missing', bytes_written: 0 })
+      return { ok: true }
+    }
+    await settingsPage()
+    assert.ok(!button('删除临时文件'))
+    await click('下一页')
+    assert.match(container.textContent, /fixture-kernel.zip/)
+    await click('上一页')
+    await change('搜索构建包', 'fixture-KERNEL')
+    await click('删除临时文件')
+    await click('确认删除')
+    assert.deepEqual(state.posts, [{ ...scope, action: 'pipeline-package-delete', id: 'partial' }])
+    assert.equal(button('删除临时文件'), undefined)
+    assert.ok(button('重新取包'))
   })

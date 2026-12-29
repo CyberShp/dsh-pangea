@@ -1,3 +1,4 @@
+import { registeredPackage } from './live-build-package.js'
 import { hasPointRevision, pointVerificationIssue } from './verification-evidence.js'
 
 // The preview and the start route must resolve the same saved, pushed source.
@@ -107,5 +108,5 @@ export async function singleVerificationScope(service, dataRoot, input) {
   const linked = new Set(target.linked_risk_ids || target.risk_refs || [])
   const risks = (task.analysis_context?.risks || []).filter(risk =>
     linked.has(risk.risk_id || risk.projection_id) || risk.linked_test_case_ids?.includes(key))
-  return { target, risks, points: scopedPoints, profiles: [profile], marker_strings: [...markers], replace_files: delivery.replace_files || [] }
+  return { target, risks, buildPackage: registeredPackage(task, buildId), points: scopedPoints, profiles: [profile], marker_strings: [...markers], replace_files: delivery.replace_files || [] }
 }

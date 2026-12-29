@@ -5,6 +5,7 @@ import { lstat, mkdir, readdir, readFile, realpath } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { writeTaskStoreFile } from './task-store.js'
 import { buildSkillRequest, injectionPipeline } from './fault-injection-workbench.js'
+import { BuildPackageStore, safeName } from './build-package-store.js'
 import { updateAdmission } from './update-admission.js'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -39,7 +40,7 @@ function selection(binding, providers) {
   if (!Number.isInteger(poll_seconds) || poll_seconds < 5 || poll_seconds > 3600 ||
       !Number.isInteger(timeout_minutes) || timeout_minutes < 1 || timeout_minutes > 1440 ||
       typeof allow_agent !== 'boolean') fail('轮询、超时或自动启动设置无效。')
-  return { provider_id: provider.id, kind: provider.kind, provider: provider.name, tools, poll_seconds, timeout_minutes, allow_agent }
+  return { provider_id: provider.id, kind: provider.kind, provider: provider.name, ...(provider.kind === 'skill' && provider.fetch && { fetch: true }), tools, poll_seconds, timeout_minutes, allow_agent }
 }
 
 function normalizedArtifacts(receipt, manifest) {
@@ -54,10 +55,12 @@ function normalizedArtifacts(receipt, manifest) {
   if (!Array.isArray(receipt.artifacts) || !receipt.artifacts.length || receipt.artifacts.length > 64) mismatch()
   const seen = new Set()
   return receipt.artifacts.map(item => {
-    const { package_id, package_sha256, artifact_ref } = item || {}
+    const { package_id, artifact_ref, file_name, total_bytes } = item || {}
+    const package_sha256 = typeof item?.package_sha256 === 'string' ? item.package_sha256.trim().toLowerCase() : ''
     if (!validId(package_id) || !validHash(package_sha256) || !validId(artifact_ref) || seen.has(package_id)) mismatch()
     seen.add(package_id)
-    return { package_id, package_sha256, artifact_ref }
+    return { package_id, package_sha256, artifact_ref, ...(safeName(file_name) && { file_name }),
+      ...(Number.isSafeInteger(total_bytes) && total_bytes > 0 && { total_bytes }) }
   })
 }
 
@@ -99,6 +102,14 @@ export class BuildAutomation {
     this.timers = new Map()
     this.locks = new Map()
     this.controller = new AbortController()
+    this.packages = new BuildPackageStore(this)
+    this.publishing = new Map()
+  }
+  bindingMatches(job, binding) { return job.binding_key === bindingKey(binding) }
+  async resolveBuildPackage(root, receipt) {
+    if (!this.dir || !receipt?.auto_request_id) return null
+    await this.scope(root)
+    return this.packages.resolve(receipt)
   }
   async scope(root) {
     if (!this.dir || !root || resolve(root) !== this.root || await realpath(this.root) !== this.root)
@@ -158,7 +169,7 @@ export class BuildAutomation {
     await writeTaskStoreFile(this.file(jobs[0].build_id), JSON.stringify(jobs))
   }
   describe(job, binding) {
-    const { fingerprint, binding_key, deadline, agent, pending_artifacts, ...publicFields } = job
+    const { fingerprint, binding_key, deadline, agent, pending_artifacts, package_pending, package_context, ...publicFields } = job
     return { ...publicFields, can_cancel: !!(!pending_artifacts && job.job_id && !terminal(job.state) &&
       binding?.tools.cancel && bindingKey(binding) === binding_key) }
   }
@@ -175,6 +186,7 @@ export class BuildAutomation {
     try {
       await this.scope(root)
       const { view, action, build_id } = input
+      if (view === 'pipeline-packages') return await this.packages.list(build_id)
       if (view === 'pipeline-config') return { ...await this.config(), providers: await this.providers() }
       if (view === 'pipeline-jobs') {
         await this.validateTask(input)
@@ -182,6 +194,10 @@ export class BuildAutomation {
         return { jobs: (await this.history(build_id)).map(job => this.describe(job, binding)) }
       }
       updateAdmission(this.ctx)?.assertOpen()
+      if (action === 'pipeline-packages-config' || action?.startsWith('pipeline-package-')) {
+        await this.serial('package-controls', () => this.packages.action(input))
+        return { ok: true }
+      }
       if (['pipeline-check','pipeline-bind'].includes(action)) return await this.bind(input)
       if (!['pipeline-start','pipeline-refresh','pipeline-resume','pipeline-cancel'].includes(action)) fail('未知构建操作。')
       await this.validateTask(input)
@@ -241,6 +257,10 @@ export class BuildAutomation {
     if (snapshot(current).fingerprint !== fingerprint || bindingKey((await this.config()).binding) !== job.binding_key) mismatch()
     // A later response may reorder or replace packages. Freeze the validated
     // receipt before writing the first of several independently locked tasks.
+    job.package_context = {
+      repositories: manifest.repositories,
+      tasks: current.items.map(({ run_id, task_id }) => ({ run_id, task_id })),
+    }
     job.pending_artifacts = artifacts
     job.state = 'running'
     await this.persist(jobs)
@@ -311,9 +331,27 @@ export class BuildAutomation {
         else pause(job, job.job_id ? '未获得有效回执。请核对服务并恢复跟踪。' : '尚未确认提交结果。恢复时将复用原请求编号。')
       }
     }
-    await this.persist(jobs)
+    // Record CI success independently. A failed download must never resubmit
+    // or pause the already completed pipeline.
+    if (job.state === 'succeeded') {
+      const pending = this.publishPackages(job, jobs, binding)
+      this.publishing.set(id, pending)
+      try { await pending } finally { this.publishing.delete(id) }
+    } else await this.persist(jobs)
     if (active(job.state)) this.schedule(id, Math.min(binding.poll_seconds * 1000, job.deadline - Date.now()))
     return { job: this.describe(job, binding) }
+  }
+  async publishPackages(job, jobs, binding) {
+    if (binding?.fetch) job.package_pending = true
+    await this.persist(jobs)
+    try {
+      await this.packages.initialize()
+      await this.serial('package-controls', () => this.packages.remember(job, true))
+      if (job.package_pending) {
+        delete job.package_pending
+        await this.persist(jobs)
+      }
+    } catch { this.ctx.logger?.warn?.('构建回执已保存，构建包索引暂不可用。') }
   }
   schedule(id, delay) {
     if (this.controller.signal.aborted) return
@@ -330,6 +368,7 @@ export class BuildAutomation {
   async restore() {
     if (!this.dir) return
     await this.scope(this.root)
+    await this.packages.initialize().catch(() => this.ctx.logger?.warn?.('本地构建包索引暂不可用。'))
     for (const file of await readdir(this.dir)) {
       if (!/^[a-f0-9]{64}\.json$/.test(file)) continue
       try {
@@ -343,5 +382,6 @@ export class BuildAutomation {
     for (const timer of this.timers.values()) clearTimeout(timer)
     this.timers.clear()
     await Promise.allSettled(this.locks.values())
+    await this.packages.stop()
   }
 }

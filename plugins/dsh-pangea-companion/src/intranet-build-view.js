@@ -1,5 +1,6 @@
 import { injectionRequest, useInjectionRead } from './fault-injection-view.js'
 import { deskIcon } from './verification-workspace-ui.js'
+import { buildPackagesStyle, PackageTransfer, useBuildPackages } from './build-packages-view.js'
 
 const operations = { start: '启动构建', status: '查询状态', artifacts: '读取产物', cancel: '取消构建（可选）' }
 const phases = {
@@ -51,6 +52,8 @@ function Settings({ React, config, busy, run, close }) {
       onChange: e => update(defaults(providers.find(p => p.id === e.currentTarget.value), draft)) },
     !provider && h('option', { value: draft.provider_id, disabled: true }, binding ? '原服务已不可用' : '未发现服务'),
     providers.map(p => h('option', { key: p.id, value: p.id }, join(p.kind === 'skill' ? 'Skill' : 'MCP', p.name))))),
+    provider && h('small', null, provider.kind === 'skill' && provider.fetch
+      ? '支持取包。可在「构建包管理」设置下载目录和自动取包。' : '此服务仅支持登记产物，不能自动下载。'),
     !providers.length && h('p', null, '请先在内网安装构建 Skill 或配置 MCP 服务，然后刷新服务列表。'),
     provider?.kind === 'mcp' && h('div', { className: 'iw-ci-fields' }, Object.entries(operations).map(([op, label]) =>
       h('label', { key: op }, label, h('select', { value: draft.tools[op] || '', 'aria-label': label + '工具', disabled: busy,
@@ -75,7 +78,11 @@ function Settings({ React, config, busy, run, close }) {
       button(h, '保存绑定', () => submit('pipeline-bind'), busy || !valid, true)))
 }
 
-function Receipt({ React, job }) {
+const packageKey = (job, item) => JSON.stringify([
+  job.build_id, job.request_id, job.job_id, item.package_id, item.artifact_ref, item.package_sha256,
+])
+
+function Receipt({ React, job, store, items }) {
   const h = React.createElement
   const progress = Number.isFinite(job.progress) && job.progress >= 0 && job.progress <= 100
   return h('div', { className: 'iw-ci-receipt', 'data-state': job.state },
@@ -88,10 +95,16 @@ function Receipt({ React, job }) {
     job.message && h('span', null, job.message),
     job.state === 'paused' && h('p', null, '远端可能仍在构建。恢复跟踪将沿用本次请求。'),
     job.state === 'mismatch' && h('p', null, '该回执不可用于核验。请核对流水线实际使用的提交。'),
-    job.artifacts?.map((item, i) => h('div', { key: i, className: 'iw-ci-artifact' },
-      h('b', null, deskIcon(h, 'box', 16), item.package_id || '构建产物'),
-      item.package_sha256 && h('code', null, 'SHA-256 · ' + item.package_sha256),
-      item.artifact_ref && h('code', null, '产物引用 · ' + item.artifact_ref))),
+    job.artifacts?.map(item => {
+      const key = packageKey(job, item)
+      const local = items.get(key)
+      return h('div', { key, className: 'iw-ci-artifact' },
+        h('b', null, deskIcon(h, 'box', 16), item.package_id || '构建产物'),
+        item.package_sha256 && h('code', null, 'SHA-256 · ' + item.package_sha256),
+        item.artifact_ref && h('code', null, '产物引用 · ' + item.artifact_ref),
+        local && h('div', { className: 'bp-ui' }, h(PackageTransfer, { key: local.id, React, item: local, store, compact: true })),
+        !local && !store.error && h('small', null, store.data ? '未找到与本次构建匹配的取包记录。' : '正在读取取包状态…'))
+    }),
     job.state === 'succeeded' && !job.message && h('span', null, job.registered ? '产物已自动登记' : '产物已归档，请核对当前任务的登记记录。'))
 }
 
@@ -111,7 +124,8 @@ function bindingStatus(h, config) {
   return h('div', { className: 'iw-ci-status' },
     h('b', null, !config.data ? (config.error ? '读取失败' : '读取构建服务…') : !binding ? '未绑定构建服务'
       : service?.name || join(binding.provider, '已不可用')),
-    binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.allow_agent ? 'Agent 可启动' : '仅手动启动')))
+    binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.allow_agent ? 'Agent 可启动' : '仅手动启动',
+      service && (service.fetch && binding.fetch ? '支持取包' : '仅登记产物'))))
 }
 
 // This panel only edits the current workspace's binding. No task or build
@@ -198,6 +212,11 @@ export function IntranetBuild({ React, scope, record, output, ready, visible, re
     }, active: jobs => tracking(jobs[0]) || (watchFirst && !jobs.length), interval: 4000,
   })
   const [job, ...past] = history.data || []
+  const attempts = history.data?.filter(entry => entry.artifacts?.length).map(entry => entry.request_id) || []
+  const store = useBuildPackages(React, {
+    scope, visible: visible && !!record && !!attempts.length, buildId: record?.build_id, reload: JSON.stringify([reload, attempts]),
+  })
+  const items = new Map(store.data?.packages.map(item => [packageKey(item, item), item]))
   const registered = job?.state === 'succeeded' && job.job_id
   React.useEffect(() => {
     if (registered && job?.registered !== false && record?.auto_job_id !== registered) onRegistered?.()
@@ -233,7 +252,7 @@ export function IntranetBuild({ React, scope, record, output, ready, visible, re
   const action = confirm && confirm.id === job?.request_id && confirm.revision === revision && confirm.state === job.state &&
     (confirm.action !== 'cancel' || job.can_cancel) && confirm.action
   const prompt = action => ask({ action, id: job.request_id, state: job.state, revision })
-  const refresh = () => { fail(''); ask(null); config.retry(); history.retry() }
+  const refresh = () => { fail(''); ask(null); config.retry(); history.retry(); store.retry() }
   const failure = history.error || config.error
   return h('section', { className: 'iw-ci', 'aria-label': output ? '自动构建产物' : '自动构建' },
     !output && h('div', { className: 'iw-ci-line' }, deskIcon(h, 'cable'),
@@ -242,7 +261,10 @@ export function IntranetBuild({ React, scope, record, output, ready, visible, re
       onOpenBindings && button(h, '前往流程绑定', onOpenBindings, busy, !binding)),
     failure && h('div', { className: 'iw-caution', role: 'alert' }, failure, button(h, '重新读取', refresh, busy)),
     record && !history.data && !history.error && h('p', null, '正在读取构建记录…'),
-    job && h(Receipt, { React, job }),
+    !!attempts.length && h('style', null, buildPackagesStyle),
+    !!attempts.length && store.error && h('div', { role: 'alert', className: 'iw-caution' },
+      store.error, button(h, '刷新构建包', store.retry, busy || store.busy)),
+    job && h(Receipt, { React, job, store, items }),
     record && !output && h(React.Fragment, null,
       !ready && h('p', null, '仅能为已确认推送的当前版本启动构建。'),
       action && h('p', { className: 'iw-ci-warning' }, action === 'cancel'
@@ -260,5 +282,5 @@ export function IntranetBuild({ React, scope, record, output, ready, visible, re
     pending && h('span', { role: 'status' }, '正在等待回执…'),
     error && h('span', { role: 'alert', className: 'iw-caution' }, error),
     past.length > 0 && h('details', null, h('summary', null, '历史构建与产物 · ' + past.length),
-      past.map(row => h(Receipt, { key: row.request_id, React, job: row }))))
+      past.map(row => h(Receipt, { key: row.request_id, React, job: row, store, items }))))
 }

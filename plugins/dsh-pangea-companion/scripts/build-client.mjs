@@ -41,6 +41,8 @@ const SHARED = [
   ['__teamKnowledgeView', 'src/team-knowledge-view.js'],
   ['__verificationDeviceArt', 'src/verification-device-art.js'],
   ['__verificationTimeline', 'src/verification-timeline.js'],
+  ['__injectionRequest', 'src/injection-request.js'],
+  ['__buildPackagesView', 'src/build-packages-view.js'],
   ['__faultInjectionView', 'src/fault-injection-view.js'],
   ['__manualSlots', 'src/manual-slots.js'],
   ['__doradoCatalog', 'src/dorado-catalog.js'],

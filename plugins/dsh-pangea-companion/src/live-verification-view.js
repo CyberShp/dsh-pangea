@@ -1,3 +1,4 @@
+import { PackageTransfer, useBuildPackages, buildPackagesStyle } from './build-packages-view.js'
 import { liveIssue, liveProcess, processCss, processDetail, processTrack, unmetCases } from './verification-process.js'
 import { deskCss, deskEmpty, deskIcon, useDeskMarker } from './verification-workspace-ui.js'
 import { verificationDeviceArt } from './verification-device-art.js'
@@ -1388,6 +1389,32 @@ function needsReview(item) {
 
 export function createLiveVerificationWorkspace(React) {
   const h = React.createElement
+
+  function LinkedPackage({ source, visible, querySuffix }) {
+    const store = useBuildPackages(React, {
+      scope: Object.fromEntries(new URLSearchParams(querySuffix)), buildId: source.build_id,
+      visible: visible && Boolean(source.request_id),
+    })
+    if (source.state === 'conflict') return h('p', { className: 'pangea-lv-banner warn' },
+      '融合任务的登记信息不一致，未关联本地包。可继续核验已部署的环境。')
+    const item = store.data?.packages.find(row => row.request_id === source.request_id &&
+      row.package_id === source.package_id && row.package_sha256 === source.package_sha256 &&
+      (!source.job_id || !row.job_id || row.job_id === source.job_id))
+    return h('section', { className: 'bp-ui', 'aria-label': '关联构建包', style: { marginBlock: 12 } },
+      h('style', null, buildPackagesStyle),
+      h('div', { className: 'bp-panel' },
+        h('div', { className: 'bp-line' },
+          h('strong', null, '关联构建包 · ' + source.package_id),
+          h('span', null, source.job_id || source.request_id),
+          h('span', null, '仅核对来源，不自动部署'),
+          h('button', { type: 'button', className: 'bp-actions', disabled: store.busy, onClick: store.retry }, '刷新包状态')),
+        item && !store.error ? h(PackageTransfer, { React, key: item.id + item.state, item, store, compact: true })
+          : h('span', { className: 'bp-note' }, !store.data && !store.error ? '正在读取构建包…'
+            : '未找到匹配的本地包，可继续核验已部署的环境。'),
+        h('details', null, h('summary', null, '核对包版本'),
+          h('code', null, '请求编号 · ' + source.request_id),
+          h('code', null, 'SHA-256 · ' + source.package_sha256))))
+  }
   const ManualTopology = createManualTopology(React, apiRequest)
   let sequence = 0
   const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'numeric', day: 'numeric' })
@@ -1796,6 +1823,18 @@ export function createLiveVerificationWorkspace(React) {
       return () => { cancelled = true }
     }, [caseQuery])
     const preview = casePreview?.query === caseQuery ? casePreview : null
+    const [linked, setLinked] = React.useState(null)
+    const packageQuery = (() => {
+      const key = createForm.fault_injection_key
+      if (!visible || !creating || createForm.mode !== 'fault_injection' || caseQuery || !key) return null
+      if (key.startsWith('build:')) return urlFor('build-package', { fault_injection_build_id: key.slice(6) })
+      const [run, task] = key.replace(/^task:/, '').split('\0')
+      return run && task ? urlFor('build-package', { run_id: run, fault_injection_task_id: task,
+        fault_injection_build_id: createForm.fault_injection_build_id || '' }) : null
+    })()
+    const packageRead = useRead(packageQuery, data => setLinked({ query: packageQuery, source: data.build_package }))
+    const linkedPackage = caseQuery ? preview?.data?.build_package
+      : packageRead.ready && !packageRead.error && linked?.query === packageQuery && linked?.source
     const lastDraftReq = React.useRef(0)
     React.useEffect(() => {
       if (!visible || !draft?.requestId || draft.requestId === lastDraftReq.current) return
@@ -2148,6 +2187,7 @@ export function createLiveVerificationWorkspace(React) {
               h('div', { className: 'pangea-lv-grid' },
                 h('label', { className: 'pangea-lv-field' }, h('span', null, '待核验风险编号'), h('input', { value: createForm.direct_target_key, placeholder: '如 R-CONC-001（勾选上方风险时可留空）', onChange: e => setCreateForm(prev => ({ ...prev, direct_target_key: e.target.value })) })),
                 h('label', { className: 'pangea-lv-field' }, h('span', null, '风险标题 / 核验目标'), h('input', { value: createForm.direct_target_title, placeholder: '简要描述待复现现象', onChange: e => setCreateForm(prev => ({ ...prev, direct_target_title: e.target.value })) }))))),
+        !sourceIssue && linkedPackage && h(LinkedPackage, { key: createForm.fault_injection_key, source: linkedPackage, visible, querySuffix }),
         h('div', { className: 'pangea-lv-grid' },
           h('label', { className: 'pangea-lv-field' }, h('span', null, '目标真机环境'),
             h('select', { 'aria-label': '目标真机环境', value: createForm.environment_id, onChange: e => setCreateForm(prev => ({ ...prev, environment_id: e.target.value, wiring: null })) },
@@ -2309,6 +2349,7 @@ export function createLiveVerificationWorkspace(React) {
               ACTIVE_STATUSES.has(activeTask.status) ? h('button', { type: 'button', className: 'lv-btn danger', disabled: busy, onClick: () => void handleCancelActive() }, '停止并清理') : null,
               h('button', { type: 'button', className: 'lv-btn', disabled: busy || detailRead.loading, onClick: detailRead.refresh }, '刷新'),
               h('button', { type: 'button', className: 'lv-btn', onClick: returnToList }, backToDesk ? '返回执行工作台' : '返回列表'))),
+          activeTask.build_package && h(LinkedPackage, { key: activeTask.id, source: activeTask.build_package, visible, querySuffix }),
           !isCase && verificationWiring(h, activeTask.environment?.network, null, activeTask.task_hints),
           !isCase && networkRecovery(h, activeTask.cleanup?.network_check),
           processDetail(React, progressModel, taskStatusLabel(activeTask), { kind: 'live', monitor: true, visible, stale: Boolean(detailRead.error), task: activeTask, transcript }),

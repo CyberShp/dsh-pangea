@@ -72,6 +72,7 @@ import { rebaseInjection } from './fault-injection-rebase.js'
 import { buildSkillRequest, injectionChanges, injectionPipeline, rollbackProgress } from './fault-injection-workbench.js'
 import { activitySnapshot, verificationReceipts, verificationArchiveScene } from './verification-activity.js'
 import { readVerificationOutput } from './verification-output-reader.js'
+import { registeredPackage, combinedPackage, previewPackage } from './live-build-package.js'
 import { singleVerificationScope, verificationSource } from './single-verification.js'
 import { summarizeRunVerifications } from './fault-injection-summary.js'
 import { createInjectionGenerator } from './fault-injection-agent.js'
@@ -852,12 +853,17 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
             ? { semantic_preparation: true } : {}),
           locks: service.getLocks(), providers: agentProviders(runtime) })
       }
+      if (view === 'build-package') {
+        const source = await previewPackage(faultInjection, dataRoot, Object.fromEntries(url.searchParams))
+        return json(res, 200, { status: 'ok', build_package: source })
+      }
       if (view === 'case-scope') {
         const scope = await singleVerificationScope(faultInjection, dataRoot, {
           ...Object.fromEntries(url.searchParams), mode: 'fault_injection', case_keys: url.searchParams.getAll('case_key'),
         })
         const safety = scope.profiles[0].safety || {}
         return json(res, 200, {
+          ...(scope.buildPackage && { build_package: scope.buildPackage }),
           status: 'ok', title: scope.target.title, points: scope.points.map(point => point.id),
           setup: safety.setup || [], cleanup: safety.cleanup || [], cleanup_verify: safety.cleanup_verify || [],
         })
@@ -984,8 +990,10 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
         if (input.mode === 'case') throw caseRequestError('请从原始用例发起核验')
         const referenceWarnings = []
         let enriched = { ...input, dataRoot }
+        let buildPackage = null
         if (Object.hasOwn(input, 'case_keys')) {
-          const { target, risks, ...scope } = await singleVerificationScope(faultInjection, dataRoot, input)
+          const { target, risks, buildPackage: selected, ...scope } = await singleVerificationScope(faultInjection, dataRoot, input)
+          buildPackage = selected
           enriched = {
             ...enriched, ...scope,
             targets: [hydrateTargetFromItem(target, { sourceFiTaskId: input.fault_injection_task_id, sourceRunId: input.run_id })],
@@ -997,6 +1005,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
             const build = await faultInjection.readBuild(dataRoot, input.fault_injection_build_id)
             const items = Array.isArray(build?.items) ? build.items : []
             if (!items.length) throw Object.assign(new Error('所选合成出包不包含任何打桩任务'), { statusCode: 400 })
+            const receipts = []
             const mergedMarkers = new Set()
             let scoped = false
             const mergedPoints = []
@@ -1009,6 +1018,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
               if (!firstRunId && item.run_id) firstRunId = item.run_id
               const saved = await faultInjection.read(dataRoot, item.run_id, item.task_id)
               const fiTask = verificationSource(saved, input.fault_injection_build_id, item)
+              receipts.push(registeredPackage(fiTask, input.fault_injection_build_id))
               if (hasPointRevision(fiTask)) scoped = true
               for (const m of (fiTask.result?.delivery?.marker_strings ?? fiTask.marker_strings ?? [])) mergedMarkers.add(m)
               if (Array.isArray(fiTask.result?.points)) {
@@ -1027,6 +1037,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
                 mergedTargets.push({ ...target, point_ids: casePointIds(fiTask.result, target.case_key) })
               }
             }
+            buildPackage = combinedPackage(receipts)
             const compactRisks = compactAnalysisRisks(mergedRisks)
             // A draft from before a withdrawal may still contain old steps.
             // Once any task changed, take the entire package scope from disk.
@@ -1075,6 +1086,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
                 referenceWarnings.push(`未能读取关联分析 Run（${input.run_id}）补充上下文：${readError instanceof Error ? readError.message : String(readError)}`)
               }
             }
+            buildPackage = registeredPackage(fiTask, input.fault_injection_build_id || fiTask.latest_pushed_build?.build_id)
             const compactRisks = compactAnalysisRisks(taskRisks)
             enriched = {
               ...enriched,
@@ -1134,7 +1146,7 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
         }
         enriched.reference_warnings = referenceWarnings
         enriched.tool_reference_files = enriched.run_id ? await readFrozenToolReferenceFiles(dataRoot, enriched.run_id) : []
-        const task = await service.start(enriched)
+        const task = await service.start(enriched, { buildPackage })
         return json(res, 202, { status: 'ok', task, locks: service.getLocks() })
       }
       if (action === 'cancel') {
@@ -1537,7 +1549,7 @@ export async function faultInjectionRouteHandler(req, res, service, runtime, { r
     const url = new URL(req.url ?? FAULT_INJECTION_API_PATH, 'http://localhost')
     const input = req.method === 'POST' ? await requestJson(req) : Object.fromEntries(url.searchParams)
     const dataRoot = await resolveRoot({ cwd: input.cwd, dataRoot: input.data_root })
-    if ((req.method === 'GET' && ['pipeline-config', 'pipeline-jobs'].includes(input.view)) ||
+    if ((req.method === 'GET' && ['pipeline-config', 'pipeline-jobs', 'pipeline-packages'].includes(input.view)) ||
         (req.method === 'POST' && typeof input.action === 'string' && input.action.startsWith('pipeline-'))) {
       if (!pipelines) return json(res, 503, { status: 'error', error: '当前宿主未启用自动构建。' })
       const request = req.method === 'GET' ? { ...input, action: undefined } : { ...input, view: undefined }
@@ -3317,7 +3329,7 @@ export function apply(ctx, config = {}) {
   const pipelines = new BuildAutomation(ctx, faultInjection)
   ctx.on('pangea/build-guard', () => pipelines.guard())
   void pipelines.restore().catch(() => ctx.logger?.warn?.('自动构建记录尚不可用。'))
-  registerUpdateParticipant(ctx, 'pipeline-jobs', () => pipelines.locks.size > 0, () => pipelines.stop())
+  registerUpdateParticipant(ctx, 'pipeline-jobs', () => pipelines.locks.size > 0 || pipelines.packages.active, () => pipelines.stop())
   const launchLogs = createLaunchLogStore()
   const acpSettings = createAcpSettingsStore()
   acpSettings.loadIntoEnvironment()
@@ -3330,6 +3342,7 @@ export function apply(ctx, config = {}) {
   const knowledge = teamKnowledgeHandler(ctx, teamKnowledge)
   registerUpdateParticipant(ctx, 'team-knowledge', knowledge.busy, knowledge.stop)
   const liveVerification = new LiveVerificationService({
+    resolveBuildPackage: (dataRoot, receipt) => pipelines.resolveBuildPackage(dataRoot, receipt),
     teamKnowledge,
     environments, topology,
     ssh,

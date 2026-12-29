@@ -1,3 +1,4 @@
+import { sameBuildPackage, registeredPackage } from './live-build-package.js'
 import { currentDelivery } from './build-automation.js'
 import { isRepositoryId } from './repositories/identity.js'
 import { checkResults, matchCounter } from './request-evidence.js'
@@ -3322,7 +3323,7 @@ export class FaultInjectionService {
     })
   }
   async recordVerification(dataRoot, runId, taskId, input, {
-    sourceVerifyId, reviewedTrace, reviewedBinding, previouslySynced = false, retryConfirmedAt, syncOnly = false,
+    sourceVerifyId, reviewedTrace, reviewedBinding, previouslySynced = false, retryConfirmedAt, syncOnly = false, verifiedPackage,
   } = {}) {
     return this.exclusive(dataRoot, runId, taskId, async () => {
       const requestedBuildId = String(input?.build_id || input?.build?.build_id || '').trim() || null
@@ -3355,6 +3356,10 @@ export class FaultInjectionService {
           || null)
         : null
       const prevBuild = sameBuild ? record.build : recordedForBuild
+      if (bound && verifiedPackage?.request_id &&
+          !sameBuildPackage(verifiedPackage, registeredPackage({ build: prevBuild }, buildId))) {
+        throw serviceError('核验时关联的构建包与当前登记不一致，未覆盖当前包的结果。', 409)
+      }
       const {
         url = prevBuild?.url || selectedBuild?.pipeline_url || '',
         package_id = prevBuild?.package_id || '',

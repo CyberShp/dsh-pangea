@@ -54,6 +54,9 @@ test('核验工作台独占列表读取，设备和新增环境跳至独立页�
   if (!ui) return
   const { fixture, render, find, desk, click, select, consumed, environments } = ui
   const started = { ...fixture, id: 'lv-new', status: 'preflight' }
+  const source = { build_id: 'pkg', request_id: 'original', job_id: 'ci', package_id: 'debug', package_sha256: 'a'.repeat(64) }
+  const row = { ...source, id: 'saved', path: '/stable/debug.bin', state: 'ready' }
+  const other = { ...row, id: 'other', request_id: 'rebuilt', path: '/new/debug.bin' }
   const requests = []
   let rows = [fixture.environment]
   t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -67,6 +70,14 @@ test('核验工作台独占列表读取，设备和新增环境跳至独立页�
       case 'environments': return Response.json({ environments: rows })
       case 'expert': return Response.json({})
       case 'all': return Response.json({ tasks: [], builds: [{ id: 'pkg', status: 'pushed', items: [{}] }] })
+      case 'build-package': return Response.json({ build_package: source })
+      case 'pipeline-package-fetch':
+        assert.equal(body.id, row.id)
+        row.state = 'downloading'
+        return Response.json({ ok: true })
+      case 'pipeline-packages':
+        assert.equal(searchParams.get('build_id'), 'pkg')
+        return Response.json({ settings: { root: '/data' }, packages: [other, row] })
       case 'models': return Response.json({ status: 'ok', provider_id: 'demo', catalog_id: 'model-list',
         current_model: 'fixture', models: [{ id: 'fixture' }] })
       case 'start': return Response.json({ task: started })
@@ -99,6 +110,23 @@ test('核验工作台独占列表读取，设备和新增环境跳至独立页�
   await click('执行工作台')
   await click('新建真机核验')
   await select('选择已打桩任务', 'build:pkg')
+  const linked = () => find('[aria-label=关联构建包]')
+  assert.equal(linked().querySelector('.bp-path').textContent, row.path)
+  assert.doesNotMatch(linked().textContent, /new\/debug|删除本地包/)
+  row.state = 'missing'
+  row.path = ''
+  row.can_fetch = true
+  await click('刷新包状态')
+  assert.equal(linked().querySelector('.bp-path'), null)
+  assert.match(linked().textContent, /重新取包/)
+  await click('重新取包')
+  assert.match(linked().textContent, /下载中/)
+  row.state = 'ready'
+  row.path = '/recovered/debug.bin'
+  // Active downloads refresh in place. No reopen, refresh click or build start.
+  await ui.act(async () => { await new Promise(resolve => setTimeout(resolve, 1700)) })
+  assert.equal(linked().querySelector('.bp-path').textContent, row.path)
+  assert.equal(requests.some(r => r.key === 'pipeline-start'), false)
   await select('目标真机环境', 'lab')
   await click('启动真机核验')
   assert.equal(requests.find(r => r.key === 'start').body.fault_injection_build_id, 'pkg')
