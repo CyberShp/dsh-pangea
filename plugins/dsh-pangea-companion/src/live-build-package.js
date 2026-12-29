@@ -3,20 +3,23 @@
 export function registeredPackage(task, buildId) {
   if (!buildId) return null
   const receipt = task.build_metadata?.[buildId] || (task.build?.build_id === buildId ? task.build : null)
-  if (!receipt?.auto_request_id || !receipt.package_id || !receipt.package_sha256 ||
-      (receipt.build_id && receipt.build_id !== buildId)) return null
+  if (!receipt?.auto_request_id || !receipt.auto_job_id || !receipt.package_id || !receipt.package_sha256 ||
+      receipt.build_id !== buildId) return null
   return {
     build_id: buildId, request_id: receipt.auto_request_id,
-    ...(receipt.auto_job_id && { job_id: receipt.auto_job_id }),
+    job_id: receipt.auto_job_id,
     package_id: receipt.package_id, package_sha256: receipt.package_sha256,
   }
 }
 
+const fields = ['request_id', 'job_id', 'build_id', 'package_id', 'package_sha256']
+
+export function completeBuildPackage(row) {
+  return fields.every(key => typeof row?.[key] === 'string' && row[key].length > 0)
+}
+
 export function sameBuildPackage(left, right) {
-  return Boolean(left?.request_id && left.request_id === right?.request_id &&
-    left.build_id === right.build_id && left.package_id === right.package_id &&
-    left.package_sha256 === right.package_sha256 &&
-    (!left.job_id || !right.job_id || left.job_id === right.job_id))
+  return completeBuildPackage(left) && fields.every(key => left[key] === right?.[key])
 }
 
 export function combinedPackage(receipts) {
@@ -45,11 +48,12 @@ export async function localBuildPackage(resolve, dataRoot, source) {
 }
 
 // Preview only the selected source. Share one build index across all members.
-export async function previewPackage(fi, dataRoot, { run_id, fault_injection_task_id: taskId, fault_injection_build_id: buildId }) {
+export async function previewPackage(fi, dataRoot, { run_id, fault_injection_task_id: taskId, fault_injection_build_id: buildId }, validate) {
   if (run_id && taskId) {
     const task = await fi.read(dataRoot, run_id, taskId)
     const selected = buildId || task.latest_pushed_build?.build_id
     if (!task.pushed_builds?.some(item => item.build_id === selected)) return null
+    validate?.(task, selected)
     return registeredPackage(task, selected)
   }
   if (!buildId || taskId) return null
@@ -59,6 +63,7 @@ export async function previewPackage(fi, dataRoot, { run_id, fault_injection_tas
   const receipts = []
   for (const item of build.items) {
     const task = await fi.read(dataRoot, item.run_id, item.task_id, { buildIndex })
+    validate?.(task, buildId, item)
     receipts.push(registeredPackage(task, buildId))
   }
   return combinedPackage(receipts)

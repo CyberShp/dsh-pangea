@@ -454,7 +454,8 @@ body:has([data-pangea-model-settings-overlay]) .pangea-settings-workspace .setti
 .build-bindings .iw-ci-settings{display:grid;gap:16px;grid-template-columns:minmax(0,1fr);margin-top:16px}
 .build-bindings .iw-ci-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,195px),1fr));gap:14px}
 .build-bindings label{display:grid;gap:6px;min-width:0}
-.build-bindings :is(select,input[type=number]){width:100%;min-width:0;border:1px solid var(--line);border-radius:9px;padding:7px 10px;background:var(--panel);color:var(--text);text-overflow:ellipsis}
+.build-bindings :is(select,textarea,input[type=text],input[type=number]){width:100%;min-width:0;border:1px solid var(--line);border-radius:9px;padding:7px 10px;background:var(--panel);color:var(--text);text-overflow:ellipsis}
+.build-bindings textarea{resize:vertical;font:13px/1.5 Consolas,monospace}
 .build-bindings [aria-invalid=true]{border-color:var(--red)}
 .build-bindings .iw-ci-consent{grid-template-columns:16px minmax(0,1fr);align-items:center}
 .build-bindings input[type=checkbox]{width:16px;height:16px;accent-color:var(--pangea-blue);margin:0}

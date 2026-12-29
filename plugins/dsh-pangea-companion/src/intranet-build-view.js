@@ -5,7 +5,7 @@ import { buildPackagesStyle, PackageTransfer, useBuildPackages } from './build-p
 const operations = { start: '启动构建', status: '查询状态', artifacts: '读取产物', cancel: '取消构建（可选）' }
 const phases = {
   submitting: '正在提交', queued: '排队中', running: '构建中', succeeded: '构建成功',
-  failed: '构建失败', cancelled: '已取消', paused: '已暂停跟踪', mismatch: '回执不匹配',
+  failed: '构建失败', cancelled: '已取消', paused: '已暂停跟踪', mismatch: '回执不匹配', rejected: '已停止处理',
 }
 const tracking = job => ['submitting', 'queued', 'running'].includes(job?.state)
 const join = (...values) => values.filter(Boolean).join(' · ')
@@ -35,11 +35,23 @@ function Settings({ React, config, busy, run, close }) {
   const update = patch => { edit({ ...draft, ...patch }); check(false); confirm(false) }
   const tools = Object.fromEntries(Object.entries(draft.tools).filter(([, value]) => value))
   const mapped = Object.values(tools)
+  const rule = draft.main_package
+  const ruleField = (key, label) => {
+    const single = provider.main_package[key] === 'string'
+    return h('label', null, label, h(single ? 'input' : 'textarea', {
+      'aria-label': label, disabled: busy, value: rule[key].join('\n'),
+      ...(single ? { type: 'text', maxLength: 512 } : { rows: 2, placeholder: '每行一项' }),
+      onInput: e => update({ main_package: { ...rule, [key]: e.currentTarget.value.split('\n') } }),
+    }))
+  }
   const available = provider && ['start', 'status', 'artifacts'].every(k => tools[k]) &&
     mapped.every(name => provider.tools.includes(name)) && mapped.length === new Set(mapped).size
-  const valid = available && validNumber(draft.poll_seconds, 5, 3600) && validNumber(draft.timeout_minutes, 1, 1440)
+  const valid = available && validNumber(draft.poll_seconds, 5, 3600) && validNumber(draft.timeout_minutes, 1, 1440) &&
+    (!rule || (provider?.main_package && rule.include.some(x => x.trim())))
   const submit = action => {
     const value = { provider_id: draft.provider_id, allow_agent: draft.allow_agent, tools, poll_seconds: +draft.poll_seconds, timeout_minutes: +draft.timeout_minutes }
+    const patterns = entries => entries.map(x => x.trim()).filter(Boolean)
+    if (rule) value.main_package = { variant: rule.variant, include: patterns(rule.include), exclude: patterns(rule.exclude) }
     check(false)
     return run(action, { revision, binding: value }, () => action === 'pipeline-check' ? check(true) : close())
   }
@@ -54,6 +66,15 @@ function Settings({ React, config, busy, run, close }) {
     providers.map(p => h('option', { key: p.id, value: p.id }, join(p.kind === 'skill' ? 'Skill' : 'MCP', p.name))))),
     provider && h('small', null, provider.kind === 'skill' && provider.fetch
       ? '支持取包。可在「构建包管理」设置下载目录和自动取包。' : '此服务仅支持登记产物，不能自动下载。'),
+    provider?.main_package && h('label', null, '主包变体', h('select', {
+      'aria-label': '主包变体', disabled: busy, value: rule?.variant || '',
+      onChange: e => update({ main_package: e.currentTarget.value
+        ? { variant: e.currentTarget.value, include: [], exclude: [] } : undefined }),
+    }, h('option', { value: '' }, '沿用平台规则'),
+    ['debug','hitest','product','asan'].map(v => h('option', { key: v, value: v }, v)))),
+    provider?.main_package && rule && h(React.Fragment, null,
+      h('div', { className: 'iw-ci-fields' }, ruleField('include', '主包包含规则'), ruleField('exclude', '排除规则（可选）')),
+      h('small', null, '按内网 Skill 的匹配语法填写，需唯一命中主包。仅对本次绑定生效，切换规则前请先完成在途构建。')),
     !providers.length && h('p', null, '请先在内网安装构建 Skill 或配置 MCP 服务，然后刷新服务列表。'),
     provider?.kind === 'mcp' && h('div', { className: 'iw-ci-fields' }, Object.entries(operations).map(([op, label]) =>
       h('label', { key: op }, label, h('select', { value: draft.tools[op] || '', 'aria-label': label + '工具', disabled: busy,
@@ -87,13 +108,16 @@ function Receipt({ React, job, store, items }) {
   const progress = Number.isFinite(job.progress) && job.progress >= 0 && job.progress <= 100
   return h('div', { className: 'iw-ci-receipt', 'data-state': job.state },
     h('div', { className: 'iw-ci-line' },
-      h('b', null, phases[job.state]), h('span', null, join('第 ' + job.attempt + ' 次', job.provider)),
+      h('b', null, job.build_state === 'succeeded' && job.state !== 'succeeded'
+        ? join('构建成功', tracking(job) ? '正在登记产物' : phases[job.state]) : phases[job.state]),
+      h('span', null, join('第 ' + job.attempt + ' 次', job.provider, job.variant)),
       progress && h('span', null, job.progress + '%')),
     progress && h('progress', { value: job.progress, max: 100, 'aria-label': '构建进度' }),
     h('small', null, join(job.job_id ? '任务 ' + job.job_id : '请求 ' + job.request_id,
       job.updated_at && new Date(job.updated_at).toLocaleString())),
-    job.message && h('span', null, job.message),
-    job.state === 'paused' && h('p', null, '远端可能仍在构建。恢复跟踪将沿用本次请求。'),
+    job.message && h('span', null, join(job.error_code, job.message)),
+    job.checkout_status === 'unverified' && h('span', { className: 'iw-ci-warning' }, '平台仅提供 MANIFEST 检出记录。'),
+    job.state === 'paused' && job.build_state !== 'succeeded' && h('p', null, '远端可能仍在构建。恢复跟踪将沿用本次请求。'),
     job.state === 'mismatch' && h('p', null, '该回执不可用于核验。请核对流水线实际使用的提交。'),
     job.artifacts?.map(item => {
       const key = packageKey(job, item)
@@ -124,7 +148,7 @@ function bindingStatus(h, config) {
   return h('div', { className: 'iw-ci-status' },
     h('b', null, !config.data ? (config.error ? '读取失败' : '读取构建服务…') : !binding ? '未绑定构建服务'
       : service?.name || join(binding.provider, '已不可用')),
-    binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.allow_agent ? 'Agent 可启动' : '仅手动启动',
+    binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.main_package?.variant, binding.allow_agent ? 'Agent 可启动' : '仅手动启动',
       service && (service.fetch && binding.fetch ? '支持取包' : '仅登记产物'))))
 }
 

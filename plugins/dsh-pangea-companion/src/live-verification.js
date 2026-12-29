@@ -1,4 +1,5 @@
 import { localBuildPackage, sameBuildPackage } from './live-build-package.js'
+import { manualBurn, packageProgress, packageVerification, withBurnPackage } from './live-burn.js'
 import { OutputArchive } from './execution/output-archive.js'
 import { createServer } from 'node:http'
 import { BlockList, isIP } from 'node:net'
@@ -1060,6 +1061,7 @@ function verificationSummary(task) {
     ...(task.case_parse ? { case_parse: task.case_parse } : {}),
     run_id: task.run_id, fault_injection_task_id: task.fault_injection_task_id,
     fault_injection_build_id: task.fault_injection_build_id,
+    ...(task.build_package && { package_verification: packageVerification(task) }),
     created_at: task.created_at, updated_at: task.updated_at,
     environment: environmentId || environmentName ? { id: environmentId, name: environmentName,
       ...Object.fromEntries(['host_ip', 'array_ip', 'host_series', 'array_series', 'profile_version', 'device_selection']
@@ -1167,8 +1169,11 @@ function sourceIdentity(row, target) {
 }
 
 export class LiveVerificationService {
-  constructor({ environments, readGrants, teamKnowledge, caseSemantics, resolveBuildPackage, topology = null, ssh, runWorker = null, learnSkills = null, validateModel = null, maxGatewayCalls = null } = {}) {
+  constructor({ environments, readGrants, teamKnowledge, caseSemantics, resolveBuildPackage, withVerifiedBuildPackage, topology = null, ssh, runWorker = null, learnSkills = null, validateModel = null, maxGatewayCalls = null } = {}) {
     this.resolveBuildPackage = resolveBuildPackage
+    this.withVerifiedBuildPackage = withVerifiedBuildPackage
+    this.burningPackages = new Set()
+    this.packageCache = new Map()
     this.startingPackages = new Set()
     this.readGrants = hostReadGrants(readGrants)
     this.caseSemantics = caseSemantics
@@ -1191,6 +1196,31 @@ export class LiveVerificationService {
 
   busy() {
     return this.active.size > 0 || this.preparing.size > 0 || this.startingCases.size > 0 || this.startingPackages.size > 0
+  }
+
+  // Host-only reader. No action accepts a package path, command or installer.
+  async withBurnPackage(dataRoot, fi, input, consume) {
+    this.shutdown.signal.throwIfAborted()
+    const key = path.resolve(dataRoot) + '\0' + input.build_package?.request_id
+    if (this.burningPackages.has(key)) throw serviceError('构建包正在复核或使用中。', 409)
+    this.burningPackages.add(key)
+    const work = withBurnPackage(this, fi, dataRoot, input, consume)
+    this.preparing.add(work)
+    try { return await work }
+    finally { this.preparing.delete(work); this.burningPackages.delete(key) }
+  }
+
+  burnPackage(dataRoot, fi, input) {
+    return manualBurn(this, fi, path.resolve(dataRoot), input, path.join(liveVerificationRoot(dataRoot), '.deployments'))
+  }
+
+  packageProgress(dataRoot) {
+    const root = path.resolve(dataRoot)
+    const cached = this.packageCache.get(root)
+    if (cached?.until > Date.now()) return cached.result
+    const result = packageProgress(this, root, path.join(liveVerificationRoot(root), '.deployments'))
+    this.packageCache.set(root, { result, until: Date.now() + 5000 })
+    return result
   }
 
   isBuildPackageInUse(dataRoot, identity) {
@@ -1341,7 +1371,7 @@ export class LiveVerificationService {
     return tasks.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
   }
 
-  async listSummaries(dataRoot) {
+  async listSummaries(dataRoot, { passive = false } = {}) {
     const root = liveVerificationRoot(dataRoot)
     let entries
     try { entries = await readdir(root, { withFileTypes: true }) } catch (error) {
@@ -1353,12 +1383,13 @@ export class LiveVerificationService {
       const key = `${path.resolve(dataRoot)}\0${verifyId}`
       try {
         return await this.summaries.read(recordFile(dataRoot, verifyId), async () => {
-          // Reuse recovery of interrupted tasks, without loading the transcript.
-          const task = await this.readRecord(dataRoot, verifyId)
+          // Package status polls never recover workers or write to task files.
+          const task = passive ? JSON.parse(await readFile(recordFile(dataRoot, verifyId), 'utf8'))
+            : await this.readRecord(dataRoot, verifyId)
           if (task?.id !== verifyId || typeof task.status !== 'string' || !task.status || task.status === 'unreadable') {
             throw new Error('核验记录不可读')
           }
-          await this.readCaseProgress(dataRoot, verifyId, task)
+          if (!passive) await this.readCaseProgress(dataRoot, verifyId, task)
           return verificationSummary(task)
         }, { active: () => this.active.has(key) })
       } catch (error) {
@@ -1436,6 +1467,7 @@ export class LiveVerificationService {
   async saveRecord(dataRoot, record) {
     record.updated_at = new Date().toISOString()
     await writeTaskStoreFile(recordFile(dataRoot, record.id), `${JSON.stringify(record, null, 2)}\n`)
+    if (record.build_package && record.confirmed_at) this.packageCache.delete(path.resolve(dataRoot))
     return record
   }
 
@@ -1463,6 +1495,8 @@ export class LiveVerificationService {
       const source = input.mode !== 'direct_risk' && ingress.buildPackage
       if (!source) return this.startTask(input)
       const lease = { root: path.resolve(input.dataRoot), source }
+      if (this.burningPackages.has(lease.root + '\0' + source.request_id))
+        throw serviceError('构建包正在复核或使用中，请稍后再试。', 409)
       this.startingPackages.add(lease)
       try {
         const local = await localBuildPackage(this.resolveBuildPackage, input.dataRoot, source)
@@ -1483,6 +1517,24 @@ export class LiveVerificationService {
     try { return await start } finally { this.startingCases.delete(key) }
   }
 
+  async resolveEnvironment(input) {
+    const envId = input.environment_id
+    if (!envId) throw serviceError('请选择目标真机环境')
+    const fromInventory = isVerificationSelection(envId)
+    const saved = structuredClone(await (fromInventory
+      ? this.topology && resolveVerificationNetwork(this.topology, this.environments, envId, input.network_selection)
+      : this.environments?.get(envId)))
+    if (!saved) throw serviceError(`未找到目标环境：${envId}`, 404)
+    if (!fromInventory && input.network_selection != null) {
+      const { profile_version, paths, host_interfaces, host, array } = input.network_selection
+      if (paths != null || host_interfaces != null || host != null || array != null) {
+        throw serviceError('请选择已保存组网后再指定目标和对照路径。', 409)
+      }
+      if (profile_version !== (saved.updated_at || '')) throw serviceError('连接已变更，请重新选择核验环境。', 409)
+    }
+    return saved
+  }
+
   async startTask(input, ingress = {}) {
     const {
       dataRoot, cwd, name = '', mode = 'fault_injection', environment_id: envId,
@@ -1501,18 +1553,8 @@ export class LiveVerificationService {
     if (!['', 'low', 'medium', 'high'].includes(effort)) throw serviceError('无效的执行推理强度')
     if (typeof learningModel !== 'string') throw serviceError('无效的学习模型')
     const fromInventory = isVerificationSelection(envId)
-    const resolveEnvironment = () => fromInventory
-      ? this.topology && resolveVerificationNetwork(this.topology, this.environments, envId, input.network_selection)
-      : this.environments?.get(envId)
-    const saved = structuredClone(await resolveEnvironment())
-    if (!saved) throw serviceError(`未找到目标环境：${envId}`, 404)
-    if (!fromInventory && input.network_selection != null) {
-      const { profile_version, paths, host_interfaces, host, array } = input.network_selection
-      if (paths != null || host_interfaces != null || host != null || array != null) {
-        throw serviceError('请选择已保存组网后再指定目标和对照路径。', 409)
-      }
-      if (profile_version !== (saved.updated_at || '')) throw serviceError('连接已变更，请重新选择核验环境。', 409)
-    }
+    const resolveEnvironment = () => this.resolveEnvironment(input)
+    const saved = await resolveEnvironment()
     const hints = taskHints(input.task_hints)
     const guides = mode === 'case' ? caseGuides(input.task_hints) : null
     const environment = {

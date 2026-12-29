@@ -3309,6 +3309,7 @@ export class FaultInjectionService {
       const receipt = {
         build_id: build.id, auto_job_id: job.job_id, auto_request_id: job.request_id,
         package_id: artifact.package_id, package_sha256: artifact.package_sha256,
+        checkout_status: job.checkout_status, variant: job.variant || 'platform',
         url: previous?.url || build.pipeline_url || '', notes: previous?.notes || '',
         commits: build.repositories.map(repo => ({ repo_id: repo.repo_id, commit: repo.confirmed_tip || repo.commit })),
       }
@@ -3375,7 +3376,8 @@ export class FaultInjectionService {
         notes: String(notes),
         commits: structuredClone(prevBuild?.auto_job_id && prevBuild.commits?.length ? prevBuild.commits : commits),
         ...(prevBuild?.auto_job_id && package_id === prevBuild.package_id && package_sha256 === prevBuild.package_sha256
-          ? { auto_job_id: prevBuild.auto_job_id, auto_request_id: prevBuild.auto_request_id } : {}),
+          ? { auto_job_id: prevBuild.auto_job_id, auto_request_id: prevBuild.auto_request_id,
+              checkout_status: prevBuild.checkout_status, variant: prevBuild.variant } : {}),
       }
       if (input.verification) {
         const value = input.verification

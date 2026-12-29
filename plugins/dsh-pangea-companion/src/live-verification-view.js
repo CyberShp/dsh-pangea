@@ -1390,7 +1390,43 @@ function needsReview(item) {
 export function createLiveVerificationWorkspace(React) {
   const h = React.createElement
 
-  function LinkedPackage({ source, visible, querySuffix }) {
+  function BurnControls({ source, store, selection, querySuffix, item }) {
+    const [busy, setBusy] = React.useState(false)
+    const [result, show] = React.useState({})
+    const { environment_id, network, key } = selection
+    const submit = async register => {
+      const [run_id, task] = key.startsWith('build:') ? [] : key.replace(/^task:/, '').split('\0')
+      setBusy(true)
+      // Do not let the periodic refresh hide our own exclusive read.
+      store.stop()
+      try {
+        const data = await apiRequest(LIVE_API, { method: 'POST', body: JSON.stringify({
+          ...Object.fromEntries(new URLSearchParams(querySuffix)), ...network,
+          action: register ? 'register-deployment' : 'check-burn',
+          environment_id, run_id, fault_injection_task_id: task,
+          fault_injection_build_id: source.build_id, build_package: source,
+          ...(register && { confirmed: true, target_key: result.checked.target_key }),
+        }) })
+        const receipt = register ? data.deployment : data.checked
+        if (receipt?.request_id !== source.request_id || receipt.environment_id !== environment_id ||
+            receipt.job_id !== source.job_id || !receipt.target_key) throw new Error('复核回执不匹配，请刷新后重试。')
+        show(data)
+      } catch (error) { show({ error: error.message }) }
+      finally { setBusy(false); store.retry() }
+    }
+    if (!busy && (item.state !== 'ready' || item.in_use)) return result.error ? h('span', { role: 'alert' }, result.error) : null
+    const disabled = busy || selection.disabled || !environment_id || store.disabled
+    return h('div', { className: 'bp-line' },
+      h('button', { type: 'button', disabled, onClick: () => submit(false) }, busy ? '正在复算 SHA-256…' : '烧包前复核'),
+      !environment_id && h('span', { className: 'bp-note' }, '请先选择目标真机环境'),
+      !busy && result.error && h('span', { role: 'alert' }, result.error),
+      !busy && result.checked && h('span', { role: 'status' }, '复核通过，完成手工烧包后再登记。'),
+      !busy && result.checked && h('button', { type: 'button', disabled, onClick: () => submit(true) },
+        '确认已部署至 ' + (result.checked.environment_name || environment_id)),
+      !busy && result.deployment && h('span', { role: 'status' }, '已登记人工部署 · ' + (result.deployment.environment_name || environment_id)))
+  }
+
+  function LinkedPackage({ source, visible, querySuffix, selection }) {
     const store = useBuildPackages(React, {
       scope: Object.fromEntries(new URLSearchParams(querySuffix)), buildId: source.build_id,
       visible: visible && Boolean(source.request_id),
@@ -1399,7 +1435,7 @@ export function createLiveVerificationWorkspace(React) {
       '融合任务的登记信息不一致，未关联本地包。可继续核验已部署的环境。')
     const item = store.data?.packages.find(row => row.request_id === source.request_id &&
       row.package_id === source.package_id && row.package_sha256 === source.package_sha256 &&
-      (!source.job_id || !row.job_id || row.job_id === source.job_id))
+      source.job_id && row.job_id === source.job_id)
     return h('section', { className: 'bp-ui', 'aria-label': '关联构建包', style: { marginBlock: 12 } },
       h('style', null, buildPackagesStyle),
       h('div', { className: 'bp-panel' },
@@ -1411,6 +1447,10 @@ export function createLiveVerificationWorkspace(React) {
         item && !store.error ? h(PackageTransfer, { React, key: item.id + item.state, item, store, compact: true })
           : h('span', { className: 'bp-note' }, !store.data && !store.error ? '正在读取构建包…'
             : '未找到匹配的本地包，可继续核验已部署的环境。'),
+        selection && !store.error && item && h(BurnControls, {
+          key: JSON.stringify([item.id, item.verified_at, selection.environment_id, selection.network]),
+          source, store, selection, querySuffix, item,
+        }),
         h('details', null, h('summary', null, '核对包版本'),
           h('code', null, '请求编号 · ' + source.request_id),
           h('code', null, 'SHA-256 · ' + source.package_sha256))))
@@ -2187,7 +2227,9 @@ export function createLiveVerificationWorkspace(React) {
               h('div', { className: 'pangea-lv-grid' },
                 h('label', { className: 'pangea-lv-field' }, h('span', null, '待核验风险编号'), h('input', { value: createForm.direct_target_key, placeholder: '如 R-CONC-001（勾选上方风险时可留空）', onChange: e => setCreateForm(prev => ({ ...prev, direct_target_key: e.target.value })) })),
                 h('label', { className: 'pangea-lv-field' }, h('span', null, '风险标题 / 核验目标'), h('input', { value: createForm.direct_target_title, placeholder: '简要描述待复现现象', onChange: e => setCreateForm(prev => ({ ...prev, direct_target_title: e.target.value })) }))))),
-        !sourceIssue && linkedPackage && h(LinkedPackage, { key: createForm.fault_injection_key, source: linkedPackage, visible, querySuffix }),
+        !sourceIssue && linkedPackage && h(LinkedPackage, { key: createForm.fault_injection_key, source: linkedPackage, visible, querySuffix,
+          selection: { key: createForm.fault_injection_key, environment_id: createForm.environment_id, network: network.payload,
+            disabled: busy || Boolean(network.issue || lockedHolder) } }),
         h('div', { className: 'pangea-lv-grid' },
           h('label', { className: 'pangea-lv-field' }, h('span', null, '目标真机环境'),
             h('select', { 'aria-label': '目标真机环境', value: createForm.environment_id, onChange: e => setCreateForm(prev => ({ ...prev, environment_id: e.target.value, wiring: null })) },

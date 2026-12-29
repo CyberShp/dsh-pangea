@@ -3,7 +3,7 @@ import { deskIcon } from './verification-workspace-ui.js'
 
 const states = {
   remote: '未取包', queued: '等待下载', downloading: '下载中', verifying: '校验中',
-  ready: '已校验', failed: '取包失败', cancelled: '已取消', missing: '文件缺失',
+  ready: '本地包已校验', failed: '取包失败', cancelled: '已取消', missing: '本地缺失',
 }
 const transferring = item => ['queued', 'downloading', 'verifying'].includes(item.state)
 const button = (h, label, onClick, disabled, className, attrs) =>
@@ -20,7 +20,7 @@ const size = n => {
 export function useBuildPackages(React, { scope, visible, reload, buildId }) {
   const snapshot = useInjectionRead(React, {
     query: { ...scope, view: 'pipeline-packages', ...(buildId && { build_id: buildId }) },
-    visible, reload, interval: 1500,
+    visible, reload, interval: ({ packages }) => packages.some(transferring) ? 1500 : 15000,
     select: ({ settings, packages }) => {
       if (!settings || typeof settings.root !== 'string' || !Array.isArray(packages) ||
         packages.some(row => !row?.id || !Object.hasOwn(states, row.state) || (buildId && row.build_id !== buildId))) {
@@ -28,7 +28,7 @@ export function useBuildPackages(React, { scope, visible, reload, buildId }) {
       }
       return { settings, packages }
     },
-    active: ({ packages }) => packages.some(transferring),
+    active: ({ settings, packages }) => !!settings.inbox || packages.some(transferring),
   })
   const writing = React.useRef(false)
   const [busy, setBusy] = React.useState(false)
@@ -80,6 +80,20 @@ function useMessage(React) {
   return [wrap, message && React.createElement('span', { className: 'bp-message', role: message.error ? 'alert' : 'status' }, message.text)]
 }
 
+function stages(h, item) {
+  const { deployment, verification } = item
+  const environment = deployment || verification
+  const stage = (text, done) => h('span', { className: done ? 'bp-done' : 'bp-pending' }, text)
+  return h('div', { className: 'bp-line bp-stages', 'aria-label': '构建包进度' },
+    stage('构建成功', true), stage('远端包已登记', true),
+    stage(item.state === 'ready' && item.path ? '本地包已校验' : item.state === 'missing' ? '本地缺失' : '本地待校验',
+      item.state === 'ready' && !!item.path),
+    item.progress_unavailable ? stage('部署与核验记录暂不可读', false)
+      : stage(deployment ? '已部署' + (deployment.source === 'manual' ? '（人工登记）' : '') : '未登记部署', !!deployment),
+    !item.progress_unavailable && stage(verification?.passed ? '真机核验通过' : verification ? '真机核验未通过' : '待真机核验', verification?.passed),
+    environment && h('span', null, environment.environment_name || environment.environment_id))
+}
+
 export function PackageTransfer({ React, item, store, compact }) {
   const h = React.createElement
   const [confirm, ask] = React.useState(false)
@@ -99,15 +113,20 @@ export function PackageTransfer({ React, item, store, compact }) {
   })
   const partial = ['failed', 'cancelled'].includes(state) && written > 0
   const canDelete = (ready || partial) && !pinned && !in_use
+  const expired = item.error_code === 'ARTIFACT_EXPIRED'
   return h('div', { className: 'bp-transfer', 'data-state': state },
+    stages(h, item),
     h('div', { className: 'bp-line' },
-      h('span', { className: 'bp-state' }, states[state]),
+      !ready && state !== 'missing' && h('span', { className: 'bp-state' }, states[state]),
       amount && h('span', null, amount),
+      ready && h('span', null, item.source === 'manual' ? '人工放包' : '自动取包'),
+      item.variant && item.variant !== 'platform' && h('span', null, item.variant),
+      item.checkout_status === 'unverified' && h('span', { className: 'bp-note' }, '未核对业务仓'),
       in_use && h('span', null, '使用中'),
       pinned && h('span', null, '已保留'),
       h('div', { className: 'bp-line bp-actions' },
         active && button(h, '取消取包', send('cancel'), disabled),
-        !active && !ready && button(h, retry ? '重新取包' : '取包', send('fetch'), disabled || !item.can_fetch, 'bp-primary'),
+        !active && !ready && !expired && button(h, retry ? '重新取包' : '取包', send('fetch'), disabled || !item.can_fetch, 'bp-primary'),
         ready && button(h, '打开目录', () => wrap(() => openDirectory(path.replace(/[^\\/]+$/, '').replace(/([^:])[\\/]$/, '$1'))), disabled, 'bp-primary'),
         ready && button(h, '复制路径', () => wrap(() => copyPath(path)), disabled),
         !compact && !active && (ready || pinned) && button(h, pinned ? '取消保留' : '保留', send('pin', { pinned: !pinned }), disabled),
@@ -116,7 +135,7 @@ export function PackageTransfer({ React, item, store, compact }) {
     state === 'downloading' && h('progress', { 'aria-label': '取包进度 ' + item.package_id,
       ...(progress && { value: written, max: total }) }),
     !active && !ready && !item.can_fetch && !item.message && h('span', null, '当前构建服务不可取包，请检查绑定和取包能力。'),
-    item.message && h('span', { className: 'bp-note' }, item.message),
+    item.message && h('span', { className: 'bp-note' }, join(item.error_code, item.message)),
     message,
     ready && h('code', { className: 'bp-path' }, path),
     confirm && canDelete && h('div', { className: 'bp-line bp-warning', role: 'group', 'aria-label': '确认删除本地包' },
@@ -131,6 +150,8 @@ function PackageSettings({ React, store, settingsOpen }) {
   const [edit, setEdit] = React.useState(settingsOpen)
   const [directory, change] = React.useState(settings.directory)
   const [auto, toggle] = React.useState(settings.auto_fetch)
+  const [timeout, setTimeoutMinutes] = React.useState(settings.fetch_timeout_minutes ?? 30)
+  const validTimeout = Number.isInteger(+timeout) && +timeout >= 1 && +timeout <= 1440
   const [picking, setPicking] = React.useState(false)
   const [wrap, message] = useMessage(React)
   const disabled = store.disabled || picking
@@ -143,7 +164,8 @@ function PackageSettings({ React, store, settingsOpen }) {
     } finally { setPicking(false) }
   })
   const save = () => wrap(async () => {
-    if (await store.run({ action: 'pipeline-packages-config', auto_fetch: auto, directory: directory.trim() })) {
+    if (await store.run({ action: 'pipeline-packages-config', auto_fetch: auto, directory: directory.trim(),
+      ...((settings.fetch_timeout_minutes != null || +timeout !== 30) && { fetch_timeout_minutes: +timeout }) })) {
       setEdit(false)
       return '存储设置已保存'
     }
@@ -151,6 +173,7 @@ function PackageSettings({ React, store, settingsOpen }) {
   const openForm = value => wrap(() => {
     change(settings.directory)
     toggle(settings.auto_fetch)
+    setTimeoutMinutes(settings.fetch_timeout_minutes ?? 30)
     setEdit(value)
   })
   return h('section', { className: 'bp-panel bp-storage', 'aria-label': '构建包存储' },
@@ -168,17 +191,47 @@ function PackageSettings({ React, store, settingsOpen }) {
       h('label', { className: 'bp-line' },
         h('input', { type: 'checkbox', checked: auto, disabled, onChange: e => toggle(e.currentTarget.checked) }),
         '构建成功后自动下载主包'),
+      h('label', { className: 'bp-line' }, '单次取包超时（分钟）', h('input', {
+        'aria-label': '单次取包超时（分钟）', type: 'number', min: 1, max: 1440, step: 1, disabled,
+        value: timeout, onInput: e => setTimeoutMinutes(e.currentTarget.value), 'aria-invalid': !validTimeout,
+      }), !validTimeout && h('span', { role: 'alert' }, '请输入 1 到 1440 的整数')),
       h('div', { className: 'bp-line' },
-        h('input', { type: 'text', 'aria-label': '构建包保存目录', placeholder: '留空使用默认目录', value: directory, disabled,
+        h('input', { type: 'text', 'aria-label': '构建包保存目录', placeholder: '数据根目录，留空使用默认位置', value: directory, disabled,
           onInput: e => change(e.currentTarget.value) }),
         picker?.pick && button(h, '选择目录', pick, disabled),
         button(h, '恢复默认目录', () => change(''), disabled || !directory)),
       h('div', { className: 'bp-line' },
-        h('span', null, '更改目录只影响后续下载，已有文件保留在原位置。'),
+        h('span', null, '新位置下自动创建包目录和 inbox。已有文件保留在原位置。'),
         h('div', { className: 'bp-line bp-actions' },
           button(h, '取消', () => openForm(false), disabled),
-          button(h, '保存设置', save, disabled, 'bp-primary')))),
+          button(h, '保存设置', save, disabled || !validTimeout, 'bp-primary')))),
     message)
+}
+
+function ManualInbox({ React, store }) {
+  const h = React.createElement
+  const [wrap, message] = useMessage(React)
+  const { inbox, drops = [] } = store.data.settings
+  const label = { verified: '已接收', pending: '等待文件写完', unmatched: '未匹配，已保留', quarantined: '已隔离', failed: '接收失败' }
+  const scan = () => wrap(async () => {
+    if (await store.run({ action: 'pipeline-package-scan' })) return '已扫描人工放包目录'
+  })
+  if (!inbox) return null
+  return h('section', { className: 'bp-panel bp-storage', 'aria-label': '人工放包' },
+    h('div', { className: 'bp-line' }, h('strong', null, '人工放包'),
+      h('span', null, '按 SHA-256 自动匹配已登记的包。未匹配的文件保留在原处。'),
+      h('div', { className: 'bp-line bp-actions' },
+        button(h, '打开放包目录', () => wrap(() => openDirectory(inbox)), store.disabled),
+        button(h, '复制放包目录', () => wrap(() => copyPath(inbox)), store.disabled),
+        button(h, '立即扫描', scan, store.disabled, 'bp-primary'))),
+    h('code', { className: 'bp-path' }, inbox), message,
+    drops.length > 0 && h('details', null, h('summary', null, '最近放包记录 · ' + drops.length),
+      drops.map(row => h('div', { key: row.name, className: 'bp-line bp-drop' },
+        h('span', null, row.name), h('span', null, size(row.size)),
+        h('span', { className: row.state === 'verified' ? 'bp-done' : 'bp-note' }, label[row.state] || '待核对'),
+        row.message && h('span', null, row.message),
+        row.path && row.state === 'quarantined' && button(h, '打开隔离目录', () => wrap(() => openDirectory(row.path)), store.disabled),
+        row.package_sha256 && h('code', null, row.package_sha256)))))
 }
 
 const pageSize = 20
@@ -193,7 +246,7 @@ function PackageList({ React, store }) {
     if (filter === 'ready' && row.state !== 'ready') return false
     if (filter === 'active' && !transferring(row)) return false
     if (filter === 'pinned' && !row.pinned) return false
-    if (filter === 'retry' && !['failed', 'missing', 'cancelled'].includes(row.state)) return false
+    if (filter === 'retry' && (!['failed', 'missing', 'cancelled'].includes(row.state) || row.error_code === 'ARTIFACT_EXPIRED')) return false
     return !term || [row.package_id, row.file_name, row.build_id, row.request_id, row.job_id, row.package_sha256].join(' ').toLowerCase().includes(term)
   })
   const pages = Math.ceil(visible.length / pageSize)
@@ -218,8 +271,14 @@ function PackageList({ React, store }) {
       h(PackageTransfer, { key: item.state, React, item, store }),
       h('details', null, h('summary', null, '查看构建信息'),
         h('code', null, '请求编号 · ' + item.request_id),
+        item.verified_at && h('code', null, '上次校验 · ' + new Date(item.verified_at).toLocaleString()),
+        item.environments?.map(env => h('code', { key: env.target_key || env.environment_id },
+          join(env.deployment?.environment_name || env.verification?.environment_name || env.environment_id,
+            env.deployment && '部署登记 ' + new Date(env.deployment.at).toLocaleString(),
+            env.verification && (env.verification.passed ? '通过' : '未通过') + ' · ' + env.verification.id))),
         item.task_count > 0 && h('code', null, '出包清单 · ' + item.task_count + ' 条打桩任务'),
-        item.commits?.map(repo => h('code', { key: repo.repo_id }, join(repo.repo_id, repo.branch, repo.commit))),
+        item.commits?.map(repo => h('code', { key: repo.repo_id }, join('提交清单', repo.repo_id, repo.branch, repo.commit))),
+        item.checkout_repositories?.map(repo => h('code', { key: 'checkout-' + repo.repo_id }, join('实际检出', repo.repo_id, repo.branch, repo.commit))),
         h('code', null, '产物引用 · ' + item.artifact_ref),
         h('code', null, 'SHA-256 · ' + item.package_sha256)))),
     pages > 1 && h('nav', { className: 'bp-line bp-actions', 'aria-label': '构建包分页' },
@@ -240,6 +299,7 @@ function PackageWorkspace({ React, scope, visible = true, reload, onBack, backLa
     store.error && h('div', { role: 'alert' }, store.error),
     !store.data && !store.error && h('div', { role: 'status' }, '正在读取构建包…'),
     store.data && h(PackageSettings, { React, settingsOpen, store }),
+    store.data && h(ManualInbox, { React, store }),
     store.data && h(PackageList, { React, store }))
 }
 
@@ -266,12 +326,19 @@ export const buildPackagesStyle = `
 .bp-ui .bp-storage, .bp-ui .bp-form, .bp-ui .bp-transfer { display:grid; gap:9px; grid-template-columns:minmax(0,1fr) }
 .bp-ui .bp-form, .bp-ui .bp-row { margin-top:14px; border-top:1px solid var(--bp-line); padding-top:14px }
 .bp-ui .bp-form label { font:inherit; color:var(--bp-ink); cursor:pointer; margin:0 }
-.bp-ui .bp-line :is(input[type=text],input[type=search],select) {
+.bp-ui .bp-line :is(input[type=text],input[type=search],input[type=number],select) {
   max-width:100%; border-radius:8px; font:inherit; color:var(--bp-ink); background:var(--bp-white);
   border:1px solid var(--bp-line); min-width:0; min-height:34px; padding:6px 10px; margin:0
 }
 .bp-ui .bp-line input[type=checkbox] { width:16px; height:16px; margin:0; cursor:pointer; accent-color:var(--bp-blue) }
 .bp-ui .bp-form input[type=text] { flex:1 1 280px }
+.bp-ui .bp-form input[type=number] { width:92px }
+.bp-ui .bp-drop {padding:8px 0;border-top:1px solid var(--bp-line)}
+.bp-ui .bp-stages {font-size:12px;gap:5px 12px}
+.bp-ui .bp-stages .bp-done,.bp-ui .bp-stages .bp-pending {display:inline-flex;align-items:center;gap:5px}
+.bp-ui .bp-stages :is(.bp-done,.bp-pending)::before {content:"";width:7px;height:7px;border:1px solid currentColor;border-radius:50%}
+.bp-ui .bp-done {color:#087451}
+.bp-ui .bp-stages .bp-done::before {background:currentColor}
 .bp-ui .bp-filter input[type=search] { flex:1 1 160px; width:240px }
 .bp-ui .bp-filter select { width:auto }
 .bp-ui .bp-line button, .bp-ui .bp-line button+button {

@@ -20,8 +20,36 @@ const mismatch = () => fail('流水线回执或实际构建版本不匹配，产
 const stale = '出包记录已变化，已停止自动处理。'
 const pause = (job, message) => Object.assign(job, { state: 'paused', message })
 const validHash = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
-const bindingKey = binding => binding && digest([binding.provider_id, binding.tools])
+// Preserve old fingerprints when using the Skill's own main-package rule.
+const bindingKey = binding => binding && digest([binding.provider_id, binding.tools,
+  ...(binding.main_package ? [binding.main_package] : [])])
 const stamp = () => new Date().toISOString()
+const variants = ['debug', 'hitest', 'product', 'asan']
+const transient = new Set(['BUILD_TIMEOUT', 'PLATFORM_NETWORK', 'ARTIFACT_QUERY_FAILED', 'CHECKOUT_QUERY_FAILED', 'FETCH_NETWORK'])
+const rejected = {
+  INVALID_STATE_DIR: '构建状态目录不可用，请检查工作台数据目录。',
+  BUILD_NOT_BOUND: '平台未绑定本次构建，请检查构建服务。',
+  BUILD_BINDING_MISMATCH: '平台绑定与原构建不一致，请恢复原绑定。',
+  REQUEST_CONFLICT: '请求号与原提交清单冲突，已停止提交。',
+  ARTIFACT_AMBIGUOUS: '主包规则未唯一匹配，请检查包含和排除规则。',
+  CHECKOUT_MISMATCH: '实际检出与提交清单不符，产物未登记。',
+}
+
+function mainPackageRule(rule, provider) {
+  if (rule == null) return
+  const shape = provider.main_package
+  if (provider.kind !== 'skill' || !shape || !variants.includes(rule.variant)) fail('当前构建服务不支持该主包规则。')
+  const result = { variant: rule.variant }
+  for (const key of ['include', 'exclude']) {
+    const entries = rule[key]
+    if (!Array.isArray(entries) || (key === 'include' && !entries.length) ||
+        entries.length > (shape[key] === 'string' ? 1 : 32) ||
+        entries.some(x => typeof x !== 'string' || !x.trim() || x.length > 512 || /[\x00-\x1f]/.test(x)))
+      fail('请核对主包匹配规则，每行填写一项。')
+    result[key] = entries.map(x => x.trim())
+  }
+  return result
+}
 
 function selection(binding, providers) {
   const provider = providers.find(p => p.id === binding?.provider_id)
@@ -40,18 +68,37 @@ function selection(binding, providers) {
   if (!Number.isInteger(poll_seconds) || poll_seconds < 5 || poll_seconds > 3600 ||
       !Number.isInteger(timeout_minutes) || timeout_minutes < 1 || timeout_minutes > 1440 ||
       typeof allow_agent !== 'boolean') fail('轮询、超时或自动启动设置无效。')
-  return { provider_id: provider.id, kind: provider.kind, provider: provider.name, ...(provider.kind === 'skill' && provider.fetch && { fetch: true }), tools, poll_seconds, timeout_minutes, allow_agent }
+  const main_package = mainPackageRule(binding.main_package, provider)
+  return { provider_id: provider.id, kind: provider.kind, provider: provider.name,
+    ...(provider.kind === 'skill' && provider.fetch && { fetch: true }), ...(main_package && { main_package }),
+    tools, poll_seconds, timeout_minutes, allow_agent }
 }
 
-function normalizedArtifacts(receipt, manifest) {
+function checkoutEvidence(receipt, manifest) {
   const rows = receipt.repositories
+  if (!Array.isArray(rows) || !rows.length || rows.length > 257) mismatch()
   const expected = new Map(manifest.repositories.map(r => [r.repo_id, r]))
-  if (!Array.isArray(rows) || rows.length !== expected.size) mismatch()
-  for (const row of rows) {
-    const match = expected.get(row?.repo_id)
-    if (!match || match.commit !== row.commit || match.branch !== row.branch) mismatch()
-    expected.delete(row.repo_id)
-  }
+  // Only a positively identified MANIFEST-only checkout gets the limited
+  // evidence label. Never substitute the submitted commits for SCM evidence.
+  const manifestOnly = rows.length === 1 && /^manifest$/i.test(rows[0]?.repo_id)
+  const seen = new Set()
+  const checkout_repositories = rows.map(row => {
+    const { repo_id, branch, commit } = row || {}
+    const meta = /^manifest$/i.test(repo_id)
+    if (!validId(repo_id) || seen.has(repo_id) || typeof commit !== 'string' ||
+        !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(commit) ||
+        (branch != null && (typeof branch !== 'string' || branch.length > 512 || /[\s\x00-\x1f]/.test(branch)))) mismatch()
+    const match = expected.get(repo_id)
+    if ((!match && !meta) || (match && (match.commit !== commit.toLowerCase() || match.branch !== branch))) mismatch()
+    seen.add(repo_id)
+    expected.delete(repo_id)
+    return { repo_id, branch: branch || '', commit: commit.toLowerCase() }
+  })
+  if (!manifestOnly && expected.size) mismatch()
+  return { checkout_repositories, checkout_status: manifestOnly ? 'unverified' : 'verified' }
+}
+
+function normalizedArtifacts(receipt) {
   if (!Array.isArray(receipt.artifacts) || !receipt.artifacts.length || receipt.artifacts.length > 64) mismatch()
   const seen = new Set()
   return receipt.artifacts.map(item => {
@@ -111,6 +158,27 @@ export class BuildAutomation {
     await this.scope(root)
     return this.packages.resolve(receipt)
   }
+  async withVerifiedBuildPackage(root, receipt, consume) {
+    await this.scope(root)
+    return this.packages.withVerified(receipt, consume)
+  }
+  async packageList(buildId) {
+    const result = await this.packages.list(buildId)
+    if (!result.packages.length || !this.verifications?.packageProgress) return result
+    let progress
+    try { progress = await this.verifications.packageProgress(this.root) }
+    catch {
+      for (const row of result.packages) row.progress_unavailable = true
+      return result
+    }
+    for (const row of result.packages) {
+      const record = progress?.get(row.request_id)
+      if (!record || !['build_id', 'job_id', 'package_id', 'package_sha256'].every(k => record[k] === row[k])) continue
+      const { deployment, verification, environments } = record
+      Object.assign(row, { deployment, verification, environments })
+    }
+    return result
+  }
   async scope(root) {
     if (!this.dir || !root || resolve(root) !== this.root || await realpath(this.root) !== this.root)
       fail('仅可在当前 Desktop 工作区使用自动构建。', 403)
@@ -169,8 +237,8 @@ export class BuildAutomation {
     await writeTaskStoreFile(this.file(jobs[0].build_id), JSON.stringify(jobs))
   }
   describe(job, binding) {
-    const { fingerprint, binding_key, deadline, agent, pending_artifacts, package_pending, package_context, ...publicFields } = job
-    return { ...publicFields, can_cancel: !!(!pending_artifacts && job.job_id && !terminal(job.state) &&
+    const { fingerprint, binding_key, deadline, agent, pending_artifacts, package_pending, package_context, start_input, ...publicFields } = job
+    return { ...publicFields, can_cancel: !!(!pending_artifacts && job.build_state !== 'succeeded' && job.job_id && !terminal(job.state) &&
       binding?.tools.cancel && bindingKey(binding) === binding_key) }
   }
   async validateTask(input) {
@@ -186,7 +254,7 @@ export class BuildAutomation {
     try {
       await this.scope(root)
       const { view, action, build_id } = input
-      if (view === 'pipeline-packages') return await this.packages.list(build_id)
+      if (view === 'pipeline-packages') return await this.packageList(build_id)
       if (view === 'pipeline-config') return { ...await this.config(), providers: await this.providers() }
       if (view === 'pipeline-jobs') {
         await this.validateTask(input)
@@ -213,8 +281,11 @@ export class BuildAutomation {
     if (!binding || bindingKey(binding) !== job.binding_key ||
         (action === 'start' && job.agent && !binding.allow_agent)) changed()
     const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(30000)])
-    const call = { provider_id: binding.provider_id, action, tool: binding.tools[action], input, signal, agent: Boolean(job.agent) }
-    const result = await this.ctx.serial('pangea/build-invoke', call)
+    const call = { provider_id: binding.provider_id, action, tool: binding.tools[action], input, signal, agent: Boolean(job.agent),
+      ...(binding.main_package && { main_package: binding.main_package }) }
+    let result
+    try { result = await this.ctx.serial('pangea/build-invoke', call) }
+    catch (error) { signal.throwIfAborted(); throw error }
     signal.throwIfAborted()
     if (!result) fail('构建服务暂不可用。')
     if (result.build_id !== job.build_id || result.request_id !== job.request_id ||
@@ -237,28 +308,52 @@ export class BuildAutomation {
     if (job.pending_artifacts) return this.publish(job, build)
     if (!job_id) {
       await this.checkCurrent(build)
-      const result = await this.invoke(job, 'start', { ...manifest, request_id })
+      const payload = { ...manifest, request_id }
+      if (job.start_input && digest(job.start_input) !== digest(payload)) mismatch()
+      const result = await this.invoke(job, 'start', payload)
       if (result.state !== 'queued') mismatch()
       return Object.assign(job, { job_id: result.job_id, state: 'queued', progress: 0 })
     }
     const identity = { build_id, request_id, job_id }
-    const status = await this.invoke(job, cancel ? 'cancel' : 'status', identity)
-    if (!['queued','running','succeeded','failed','cancelled'].includes(status.state)) mismatch()
-    if (status.progress != null && (!Number.isFinite(status.progress) || status.progress < 0 || status.progress > 100)) mismatch()
-    job.progress = status.progress
-    if (status.state !== 'succeeded') {
-      job.state = status.state
-      if (cancel && active(job.state)) job.message = '已请求取消，等待平台确认。'
-      return
+    if (job.build_state !== 'succeeded') {
+      let status = await this.invoke(job, cancel ? 'cancel' : 'status', identity)
+      // A stop acknowledgement isn't a terminal state. Only status can
+      // authorize artifacts, even when cancellation races a successful job.
+      if (status.state === 'stop' || (cancel && status.state === 'succeeded')) {
+        if (cancel) status = await this.invoke(job, 'status', identity)
+        if (status.state === 'stop') {
+          job.state = 'running'
+          job.message = '停止请求已受理，等待平台确认最终状态。'
+          return
+        }
+      }
+      if (!['queued','running','succeeded','failed','cancelled'].includes(status.state)) mismatch()
+      if (status.progress != null && (!Number.isFinite(status.progress) || status.progress < 0 || status.progress > 100)) mismatch()
+      job.progress = status.progress
+      job.build_state = status.state
+      if (status.state !== 'succeeded') {
+        job.state = status.state
+        if (cancel && active(job.state)) job.message = '已请求取消，等待平台确认。'
+        return
+      }
+      job.state = 'running'
+      job.progress = 100
+      delete job.retry_count
+      await this.persist(jobs)
     }
     const receipt = await this.invoke(job, 'artifacts', identity)
-    const artifacts = normalizedArtifacts(receipt, manifest)
+    const evidence = checkoutEvidence(receipt, manifest)
+    const artifacts = normalizedArtifacts(receipt)
+    const variant = receipt.artifacts[0].build_variant ?? receipt.artifacts[0].variant ?? receipt.build_variant
+    if (job.variant && variant && job.variant !== variant) mismatch()
+    if (!job.variant && variants.includes(variant)) job.variant = variant
     const current = await this.service.readBuild(this.root, build_id)
     if (snapshot(current).fingerprint !== fingerprint || bindingKey((await this.config()).binding) !== job.binding_key) mismatch()
     // A later response may reorder or replace packages. Freeze the validated
     // receipt before writing the first of several independently locked tasks.
+    job.checkout_status = evidence.checkout_status
     job.package_context = {
-      repositories: manifest.repositories,
+      repositories: manifest.repositories, ...evidence, variant: job.variant || 'platform',
       tasks: current.items.map(({ run_id, task_id }) => ({ run_id, task_id })),
     }
     job.pending_artifacts = artifacts
@@ -300,9 +395,11 @@ export class BuildAutomation {
       selection(binding, await this.providers())
       const build = await this.validateTask(input)
       if (agent && build.items.some(i => i.run_id !== input.run_id)) fail('跨分析的合成出包需人工确认。', 403)
-      const { fingerprint } = snapshot(build)
+      const { fingerprint, manifest } = snapshot(build)
       await this.checkCurrent(build)
-      job = { build_id: id, request_id: randomUUID(), attempt: jobs.length + 1, agent,
+      const request_id = randomUUID()
+      job = { build_id: id, request_id, start_input: { ...manifest, request_id }, attempt: jobs.length + 1, agent,
+        ...(binding.main_package && { variant: binding.main_package.variant }),
         provider: binding.provider, binding_key: bindingKey(binding), fingerprint,
         state: 'submitting', created_at: stamp(), deadline: Date.now() + binding.timeout_minutes * 60000 }
       jobs.unshift(job)
@@ -311,23 +408,39 @@ export class BuildAutomation {
       if (!job || input.request_id !== job.request_id || terminal(job.state)) changed()
       if (job.binding_key !== bindingKey(binding)) fail('请恢复原构建服务及工具绑定后再操作。')
       if (input.action === 'pipeline-cancel') {
-        if (job.pending_artifacts || !job.job_id || !binding.tools.cancel) fail('当前服务无法取消该任务。')
+        if (job.build_state === 'succeeded' || job.pending_artifacts || !job.job_id || !binding.tools.cancel) fail('当前服务无法取消该任务。')
       } else if (input.action === 'pipeline-resume') {
         if (job.state !== 'paused') changed()
         job.deadline = Date.now() + binding.timeout_minutes * 60000
+        delete job.retry_count
       } else if (job.state === 'paused') fail('跟踪已暂停，请先恢复。')
     }
     clearTimeout(this.timers.get(id))
     this.timers.delete(id)
     delete job.message
+    delete job.error_code
     const cancel = input?.action === 'pipeline-cancel'
     if (!binding || job.binding_key !== bindingKey(binding)) pause(job, '原服务绑定已变化，恢复原绑定后可继续。')
     else if (!cancel && Date.now() >= job.deadline) pause(job, '跟踪超时，远端可能仍在运行。恢复后继续查询同一请求。')
     else {
-      try { await this.step(jobs, cancel) }
+      try {
+        await this.step(jobs, cancel)
+        delete job.retry_count
+      }
       catch (e) {
         if (this.controller.signal.aborted) return
-        if (e.pipeline && e.statusCode === 422 && job.job_id) Object.assign(job, { state: 'mismatch', message: e.message })
+        const code = e.name === 'TimeoutError' ? 'BUILD_TIMEOUT' : e.code
+        if (transient.has(code)) {
+          job.error_code = code
+          job.retry_count = (job.retry_count || 0) + 1
+          if (job.retry_count <= 3 && Date.now() < job.deadline) {
+            job.state = job.job_id ? 'running' : 'submitting'
+            job.message = cancel ? '停止结果未知，将查询原作业状态。' :
+              '服务暂不可用，将沿用原请求重试（' + job.retry_count + '/3）。'
+          } else pause(job, '服务暂不可用，恢复跟踪将继续原请求。')
+        } else if (Object.hasOwn(rejected, code)) {
+          Object.assign(job, { state: 'rejected', error_code: code, message: rejected[code] })
+        } else if (e.pipeline && e.statusCode === 422 && job.job_id) Object.assign(job, { state: 'mismatch', message: e.message })
         else pause(job, job.job_id ? '未获得有效回执。请核对服务并恢复跟踪。' : '尚未确认提交结果。恢复时将复用原请求编号。')
       }
     }

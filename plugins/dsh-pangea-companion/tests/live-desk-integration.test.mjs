@@ -71,6 +71,18 @@ test('核验工作台独占列表读取，设备和新增环境跳至独立页�
       case 'expert': return Response.json({})
       case 'all': return Response.json({ tasks: [], builds: [{ id: 'pkg', status: 'pushed', items: [{}] }] })
       case 'build-package': return Response.json({ build_package: source })
+      case 'check-burn':
+      case 'register-deployment': {
+        assert.deepEqual(body.build_package, source)
+        assert.equal(body.environment_id, 'lab')
+        assert.equal(body.fault_injection_build_id, 'pkg')
+        assert.ok(!JSON.stringify(body).includes(row.path))
+        const receipt = { ...source, environment_id: 'lab', environment_name: '测试环境', target_key: 'lab-A' }
+        if (key === 'check-burn') return Response.json({ checked: receipt })
+        assert.equal(body.target_key, receipt.target_key)
+        assert.equal(body.confirmed, true)
+        return Response.json({ deployment: receipt })
+      }
       case 'pipeline-package-fetch':
         assert.equal(body.id, row.id)
         row.state = 'downloading'
@@ -119,6 +131,7 @@ test('核验工作台独占列表读取，设备和新增环境跳至独立页�
   await click('刷新包状态')
   assert.equal(linked().querySelector('.bp-path'), null)
   assert.match(linked().textContent, /重新取包/)
+  assert.doesNotMatch(linked().textContent, /烧包前复核/)
   await click('重新取包')
   assert.match(linked().textContent, /下载中/)
   row.state = 'ready'
@@ -128,6 +141,12 @@ test('核验工作台独占列表读取，设备和新增环境跳至独立页�
   assert.equal(linked().querySelector('.bp-path').textContent, row.path)
   assert.equal(requests.some(r => r.key === 'pipeline-start'), false)
   await select('目标真机环境', 'lab')
+  assert.doesNotMatch(linked().textContent, /确认已部署/)
+  await click('烧包前复核')
+  assert.match(linked().textContent, /复核通过/)
+  assert.equal(requests.some(r => r.key === 'register-deployment'), false)
+  await click('确认已部署至 测试环境')
+  assert.match(linked().textContent, /已登记人工部署/)
   await click('启动真机核验')
   assert.equal(requests.find(r => r.key === 'start').body.fault_injection_build_id, 'pkg')
   assert.equal(desk().dataset.task, started.id)

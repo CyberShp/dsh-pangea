@@ -959,6 +959,10 @@ export async function liveVerificationRouteHandler(req, res, service, faultInjec
       const input = await requestJson(req)
       const dataRoot = await resolveRoot({ cwd: input.cwd, dataRoot: input.data_root })
       const action = input.action
+      if (action === 'check-burn' || action === 'register-deployment') {
+        const receipt = await service.burnPackage(dataRoot, faultInjection, input)
+        return json(res, 200, { status: 'ok', ...receipt })
+      }
       if (action === 'prepare_case') {
         if (!service.caseSemantics || typeof input.expected_content_hash !== 'string' ||
             !input.expected_content_hash.trim() || input.expected_content_hashes != null || input.target_keys != null) {
@@ -3345,6 +3349,7 @@ export function apply(ctx, config = {}) {
   registerUpdateParticipant(ctx, 'team-knowledge', knowledge.busy, knowledge.stop)
   const liveVerification = new LiveVerificationService({
     resolveBuildPackage: (dataRoot, receipt) => pipelines.resolveBuildPackage(dataRoot, receipt),
+    withVerifiedBuildPackage: (root, receipt, consume) => pipelines.withVerifiedBuildPackage(root, receipt, consume),
     teamKnowledge,
     environments, topology,
     ssh,

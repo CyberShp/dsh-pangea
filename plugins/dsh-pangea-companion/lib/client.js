@@ -8357,7 +8357,7 @@ window.__ModuleLoader__.load({
             const data = select(value)
             running = active(data)
             publish(data)
-            if (running) timer = setTimeout(read, interval)
+            if (running) timer = setTimeout(read, typeof interval === 'function' ? interval(data) : interval)
           } catch (reason) {
             if (signal.aborted) return
             setSnapshot(prev => ({ ...(prev?.key === key ? prev : {}), key, error: reason.message || '读取失败' }))
@@ -8383,7 +8383,7 @@ window.__ModuleLoader__.load({
     const { deskIcon } = __verificationWorkspaceUi
     const states = {
       remote: '未取包', queued: '等待下载', downloading: '下载中', verifying: '校验中',
-      ready: '已校验', failed: '取包失败', cancelled: '已取消', missing: '文件缺失',
+      ready: '本地包已校验', failed: '取包失败', cancelled: '已取消', missing: '本地缺失',
     }
     const transferring = item => ['queued', 'downloading', 'verifying'].includes(item.state)
     const button = (h, label, onClick, disabled, className, attrs) =>
@@ -8400,7 +8400,7 @@ window.__ModuleLoader__.load({
     function useBuildPackages(React, { scope, visible, reload, buildId }) {
       const snapshot = useInjectionRead(React, {
         query: { ...scope, view: 'pipeline-packages', ...(buildId && { build_id: buildId }) },
-        visible, reload, interval: 1500,
+        visible, reload, interval: ({ packages }) => packages.some(transferring) ? 1500 : 15000,
         select: ({ settings, packages }) => {
           if (!settings || typeof settings.root !== 'string' || !Array.isArray(packages) ||
             packages.some(row => !row?.id || !Object.hasOwn(states, row.state) || (buildId && row.build_id !== buildId))) {
@@ -8408,7 +8408,7 @@ window.__ModuleLoader__.load({
           }
           return { settings, packages }
         },
-        active: ({ packages }) => packages.some(transferring),
+        active: ({ settings, packages }) => !!settings.inbox || packages.some(transferring),
       })
       const writing = React.useRef(false)
       const [busy, setBusy] = React.useState(false)
@@ -8460,6 +8460,20 @@ window.__ModuleLoader__.load({
       return [wrap, message && React.createElement('span', { className: 'bp-message', role: message.error ? 'alert' : 'status' }, message.text)]
     }
 
+    function stages(h, item) {
+      const { deployment, verification } = item
+      const environment = deployment || verification
+      const stage = (text, done) => h('span', { className: done ? 'bp-done' : 'bp-pending' }, text)
+      return h('div', { className: 'bp-line bp-stages', 'aria-label': '构建包进度' },
+        stage('构建成功', true), stage('远端包已登记', true),
+        stage(item.state === 'ready' && item.path ? '本地包已校验' : item.state === 'missing' ? '本地缺失' : '本地待校验',
+          item.state === 'ready' && !!item.path),
+        item.progress_unavailable ? stage('部署与核验记录暂不可读', false)
+          : stage(deployment ? '已部署' + (deployment.source === 'manual' ? '（人工登记）' : '') : '未登记部署', !!deployment),
+        !item.progress_unavailable && stage(verification?.passed ? '真机核验通过' : verification ? '真机核验未通过' : '待真机核验', verification?.passed),
+        environment && h('span', null, environment.environment_name || environment.environment_id))
+    }
+
     function PackageTransfer({ React, item, store, compact }) {
       const h = React.createElement
       const [confirm, ask] = React.useState(false)
@@ -8479,15 +8493,20 @@ window.__ModuleLoader__.load({
       })
       const partial = ['failed', 'cancelled'].includes(state) && written > 0
       const canDelete = (ready || partial) && !pinned && !in_use
+      const expired = item.error_code === 'ARTIFACT_EXPIRED'
       return h('div', { className: 'bp-transfer', 'data-state': state },
+        stages(h, item),
         h('div', { className: 'bp-line' },
-          h('span', { className: 'bp-state' }, states[state]),
+          !ready && state !== 'missing' && h('span', { className: 'bp-state' }, states[state]),
           amount && h('span', null, amount),
+          ready && h('span', null, item.source === 'manual' ? '人工放包' : '自动取包'),
+          item.variant && item.variant !== 'platform' && h('span', null, item.variant),
+          item.checkout_status === 'unverified' && h('span', { className: 'bp-note' }, '未核对业务仓'),
           in_use && h('span', null, '使用中'),
           pinned && h('span', null, '已保留'),
           h('div', { className: 'bp-line bp-actions' },
             active && button(h, '取消取包', send('cancel'), disabled),
-            !active && !ready && button(h, retry ? '重新取包' : '取包', send('fetch'), disabled || !item.can_fetch, 'bp-primary'),
+            !active && !ready && !expired && button(h, retry ? '重新取包' : '取包', send('fetch'), disabled || !item.can_fetch, 'bp-primary'),
             ready && button(h, '打开目录', () => wrap(() => openDirectory(path.replace(/[^\\/]+$/, '').replace(/([^:])[\\/]$/, '$1'))), disabled, 'bp-primary'),
             ready && button(h, '复制路径', () => wrap(() => copyPath(path)), disabled),
             !compact && !active && (ready || pinned) && button(h, pinned ? '取消保留' : '保留', send('pin', { pinned: !pinned }), disabled),
@@ -8496,7 +8515,7 @@ window.__ModuleLoader__.load({
         state === 'downloading' && h('progress', { 'aria-label': '取包进度 ' + item.package_id,
           ...(progress && { value: written, max: total }) }),
         !active && !ready && !item.can_fetch && !item.message && h('span', null, '当前构建服务不可取包，请检查绑定和取包能力。'),
-        item.message && h('span', { className: 'bp-note' }, item.message),
+        item.message && h('span', { className: 'bp-note' }, join(item.error_code, item.message)),
         message,
         ready && h('code', { className: 'bp-path' }, path),
         confirm && canDelete && h('div', { className: 'bp-line bp-warning', role: 'group', 'aria-label': '确认删除本地包' },
@@ -8511,6 +8530,8 @@ window.__ModuleLoader__.load({
       const [edit, setEdit] = React.useState(settingsOpen)
       const [directory, change] = React.useState(settings.directory)
       const [auto, toggle] = React.useState(settings.auto_fetch)
+      const [timeout, setTimeoutMinutes] = React.useState(settings.fetch_timeout_minutes ?? 30)
+      const validTimeout = Number.isInteger(+timeout) && +timeout >= 1 && +timeout <= 1440
       const [picking, setPicking] = React.useState(false)
       const [wrap, message] = useMessage(React)
       const disabled = store.disabled || picking
@@ -8523,7 +8544,8 @@ window.__ModuleLoader__.load({
         } finally { setPicking(false) }
       })
       const save = () => wrap(async () => {
-        if (await store.run({ action: 'pipeline-packages-config', auto_fetch: auto, directory: directory.trim() })) {
+        if (await store.run({ action: 'pipeline-packages-config', auto_fetch: auto, directory: directory.trim(),
+          ...((settings.fetch_timeout_minutes != null || +timeout !== 30) && { fetch_timeout_minutes: +timeout }) })) {
           setEdit(false)
           return '存储设置已保存'
         }
@@ -8531,6 +8553,7 @@ window.__ModuleLoader__.load({
       const openForm = value => wrap(() => {
         change(settings.directory)
         toggle(settings.auto_fetch)
+        setTimeoutMinutes(settings.fetch_timeout_minutes ?? 30)
         setEdit(value)
       })
       return h('section', { className: 'bp-panel bp-storage', 'aria-label': '构建包存储' },
@@ -8548,17 +8571,47 @@ window.__ModuleLoader__.load({
           h('label', { className: 'bp-line' },
             h('input', { type: 'checkbox', checked: auto, disabled, onChange: e => toggle(e.currentTarget.checked) }),
             '构建成功后自动下载主包'),
+          h('label', { className: 'bp-line' }, '单次取包超时（分钟）', h('input', {
+            'aria-label': '单次取包超时（分钟）', type: 'number', min: 1, max: 1440, step: 1, disabled,
+            value: timeout, onInput: e => setTimeoutMinutes(e.currentTarget.value), 'aria-invalid': !validTimeout,
+          }), !validTimeout && h('span', { role: 'alert' }, '请输入 1 到 1440 的整数')),
           h('div', { className: 'bp-line' },
-            h('input', { type: 'text', 'aria-label': '构建包保存目录', placeholder: '留空使用默认目录', value: directory, disabled,
+            h('input', { type: 'text', 'aria-label': '构建包保存目录', placeholder: '数据根目录，留空使用默认位置', value: directory, disabled,
               onInput: e => change(e.currentTarget.value) }),
             picker?.pick && button(h, '选择目录', pick, disabled),
             button(h, '恢复默认目录', () => change(''), disabled || !directory)),
           h('div', { className: 'bp-line' },
-            h('span', null, '更改目录只影响后续下载，已有文件保留在原位置。'),
+            h('span', null, '新位置下自动创建包目录和 inbox。已有文件保留在原位置。'),
             h('div', { className: 'bp-line bp-actions' },
               button(h, '取消', () => openForm(false), disabled),
-              button(h, '保存设置', save, disabled, 'bp-primary')))),
+              button(h, '保存设置', save, disabled || !validTimeout, 'bp-primary')))),
         message)
+    }
+
+    function ManualInbox({ React, store }) {
+      const h = React.createElement
+      const [wrap, message] = useMessage(React)
+      const { inbox, drops = [] } = store.data.settings
+      const label = { verified: '已接收', pending: '等待文件写完', unmatched: '未匹配，已保留', quarantined: '已隔离', failed: '接收失败' }
+      const scan = () => wrap(async () => {
+        if (await store.run({ action: 'pipeline-package-scan' })) return '已扫描人工放包目录'
+      })
+      if (!inbox) return null
+      return h('section', { className: 'bp-panel bp-storage', 'aria-label': '人工放包' },
+        h('div', { className: 'bp-line' }, h('strong', null, '人工放包'),
+          h('span', null, '按 SHA-256 自动匹配已登记的包。未匹配的文件保留在原处。'),
+          h('div', { className: 'bp-line bp-actions' },
+            button(h, '打开放包目录', () => wrap(() => openDirectory(inbox)), store.disabled),
+            button(h, '复制放包目录', () => wrap(() => copyPath(inbox)), store.disabled),
+            button(h, '立即扫描', scan, store.disabled, 'bp-primary'))),
+        h('code', { className: 'bp-path' }, inbox), message,
+        drops.length > 0 && h('details', null, h('summary', null, '最近放包记录 · ' + drops.length),
+          drops.map(row => h('div', { key: row.name, className: 'bp-line bp-drop' },
+            h('span', null, row.name), h('span', null, size(row.size)),
+            h('span', { className: row.state === 'verified' ? 'bp-done' : 'bp-note' }, label[row.state] || '待核对'),
+            row.message && h('span', null, row.message),
+            row.path && row.state === 'quarantined' && button(h, '打开隔离目录', () => wrap(() => openDirectory(row.path)), store.disabled),
+            row.package_sha256 && h('code', null, row.package_sha256)))))
     }
 
     const pageSize = 20
@@ -8573,7 +8626,7 @@ window.__ModuleLoader__.load({
         if (filter === 'ready' && row.state !== 'ready') return false
         if (filter === 'active' && !transferring(row)) return false
         if (filter === 'pinned' && !row.pinned) return false
-        if (filter === 'retry' && !['failed', 'missing', 'cancelled'].includes(row.state)) return false
+        if (filter === 'retry' && (!['failed', 'missing', 'cancelled'].includes(row.state) || row.error_code === 'ARTIFACT_EXPIRED')) return false
         return !term || [row.package_id, row.file_name, row.build_id, row.request_id, row.job_id, row.package_sha256].join(' ').toLowerCase().includes(term)
       })
       const pages = Math.ceil(visible.length / pageSize)
@@ -8598,8 +8651,14 @@ window.__ModuleLoader__.load({
           h(PackageTransfer, { key: item.state, React, item, store }),
           h('details', null, h('summary', null, '查看构建信息'),
             h('code', null, '请求编号 · ' + item.request_id),
+            item.verified_at && h('code', null, '上次校验 · ' + new Date(item.verified_at).toLocaleString()),
+            item.environments?.map(env => h('code', { key: env.target_key || env.environment_id },
+              join(env.deployment?.environment_name || env.verification?.environment_name || env.environment_id,
+                env.deployment && '部署登记 ' + new Date(env.deployment.at).toLocaleString(),
+                env.verification && (env.verification.passed ? '通过' : '未通过') + ' · ' + env.verification.id))),
             item.task_count > 0 && h('code', null, '出包清单 · ' + item.task_count + ' 条打桩任务'),
-            item.commits?.map(repo => h('code', { key: repo.repo_id }, join(repo.repo_id, repo.branch, repo.commit))),
+            item.commits?.map(repo => h('code', { key: repo.repo_id }, join('提交清单', repo.repo_id, repo.branch, repo.commit))),
+            item.checkout_repositories?.map(repo => h('code', { key: 'checkout-' + repo.repo_id }, join('实际检出', repo.repo_id, repo.branch, repo.commit))),
             h('code', null, '产物引用 · ' + item.artifact_ref),
             h('code', null, 'SHA-256 · ' + item.package_sha256)))),
         pages > 1 && h('nav', { className: 'bp-line bp-actions', 'aria-label': '构建包分页' },
@@ -8620,6 +8679,7 @@ window.__ModuleLoader__.load({
         store.error && h('div', { role: 'alert' }, store.error),
         !store.data && !store.error && h('div', { role: 'status' }, '正在读取构建包…'),
         store.data && h(PackageSettings, { React, settingsOpen, store }),
+        store.data && h(ManualInbox, { React, store }),
         store.data && h(PackageList, { React, store }))
     }
 
@@ -8646,12 +8706,19 @@ window.__ModuleLoader__.load({
     .bp-ui .bp-storage, .bp-ui .bp-form, .bp-ui .bp-transfer { display:grid; gap:9px; grid-template-columns:minmax(0,1fr) }
     .bp-ui .bp-form, .bp-ui .bp-row { margin-top:14px; border-top:1px solid var(--bp-line); padding-top:14px }
     .bp-ui .bp-form label { font:inherit; color:var(--bp-ink); cursor:pointer; margin:0 }
-    .bp-ui .bp-line :is(input[type=text],input[type=search],select) {
+    .bp-ui .bp-line :is(input[type=text],input[type=search],input[type=number],select) {
       max-width:100%; border-radius:8px; font:inherit; color:var(--bp-ink); background:var(--bp-white);
       border:1px solid var(--bp-line); min-width:0; min-height:34px; padding:6px 10px; margin:0
     }
     .bp-ui .bp-line input[type=checkbox] { width:16px; height:16px; margin:0; cursor:pointer; accent-color:var(--bp-blue) }
     .bp-ui .bp-form input[type=text] { flex:1 1 280px }
+    .bp-ui .bp-form input[type=number] { width:92px }
+    .bp-ui .bp-drop {padding:8px 0;border-top:1px solid var(--bp-line)}
+    .bp-ui .bp-stages {font-size:12px;gap:5px 12px}
+    .bp-ui .bp-stages .bp-done,.bp-ui .bp-stages .bp-pending {display:inline-flex;align-items:center;gap:5px}
+    .bp-ui .bp-stages :is(.bp-done,.bp-pending)::before {content:"";width:7px;height:7px;border:1px solid currentColor;border-radius:50%}
+    .bp-ui .bp-done {color:#087451}
+    .bp-ui .bp-stages .bp-done::before {background:currentColor}
     .bp-ui .bp-filter input[type=search] { flex:1 1 160px; width:240px }
     .bp-ui .bp-filter select { width:auto }
     .bp-ui .bp-line button, .bp-ui .bp-line button+button {
@@ -16591,7 +16658,7 @@ window.__ModuleLoader__.load({
     const operations = { start: '启动构建', status: '查询状态', artifacts: '读取产物', cancel: '取消构建（可选）' }
     const phases = {
       submitting: '正在提交', queued: '排队中', running: '构建中', succeeded: '构建成功',
-      failed: '构建失败', cancelled: '已取消', paused: '已暂停跟踪', mismatch: '回执不匹配',
+      failed: '构建失败', cancelled: '已取消', paused: '已暂停跟踪', mismatch: '回执不匹配', rejected: '已停止处理',
     }
     const tracking = job => ['submitting', 'queued', 'running'].includes(job?.state)
     const join = (...values) => values.filter(Boolean).join(' · ')
@@ -16621,11 +16688,23 @@ window.__ModuleLoader__.load({
       const update = patch => { edit({ ...draft, ...patch }); check(false); confirm(false) }
       const tools = Object.fromEntries(Object.entries(draft.tools).filter(([, value]) => value))
       const mapped = Object.values(tools)
+      const rule = draft.main_package
+      const ruleField = (key, label) => {
+        const single = provider.main_package[key] === 'string'
+        return h('label', null, label, h(single ? 'input' : 'textarea', {
+          'aria-label': label, disabled: busy, value: rule[key].join('\n'),
+          ...(single ? { type: 'text', maxLength: 512 } : { rows: 2, placeholder: '每行一项' }),
+          onInput: e => update({ main_package: { ...rule, [key]: e.currentTarget.value.split('\n') } }),
+        }))
+      }
       const available = provider && ['start', 'status', 'artifacts'].every(k => tools[k]) &&
         mapped.every(name => provider.tools.includes(name)) && mapped.length === new Set(mapped).size
-      const valid = available && validNumber(draft.poll_seconds, 5, 3600) && validNumber(draft.timeout_minutes, 1, 1440)
+      const valid = available && validNumber(draft.poll_seconds, 5, 3600) && validNumber(draft.timeout_minutes, 1, 1440) &&
+        (!rule || (provider?.main_package && rule.include.some(x => x.trim())))
       const submit = action => {
         const value = { provider_id: draft.provider_id, allow_agent: draft.allow_agent, tools, poll_seconds: +draft.poll_seconds, timeout_minutes: +draft.timeout_minutes }
+        const patterns = entries => entries.map(x => x.trim()).filter(Boolean)
+        if (rule) value.main_package = { variant: rule.variant, include: patterns(rule.include), exclude: patterns(rule.exclude) }
         check(false)
         return run(action, { revision, binding: value }, () => action === 'pipeline-check' ? check(true) : close())
       }
@@ -16640,6 +16719,15 @@ window.__ModuleLoader__.load({
         providers.map(p => h('option', { key: p.id, value: p.id }, join(p.kind === 'skill' ? 'Skill' : 'MCP', p.name))))),
         provider && h('small', null, provider.kind === 'skill' && provider.fetch
           ? '支持取包。可在「构建包管理」设置下载目录和自动取包。' : '此服务仅支持登记产物，不能自动下载。'),
+        provider?.main_package && h('label', null, '主包变体', h('select', {
+          'aria-label': '主包变体', disabled: busy, value: rule?.variant || '',
+          onChange: e => update({ main_package: e.currentTarget.value
+            ? { variant: e.currentTarget.value, include: [], exclude: [] } : undefined }),
+        }, h('option', { value: '' }, '沿用平台规则'),
+        ['debug','hitest','product','asan'].map(v => h('option', { key: v, value: v }, v)))),
+        provider?.main_package && rule && h(React.Fragment, null,
+          h('div', { className: 'iw-ci-fields' }, ruleField('include', '主包包含规则'), ruleField('exclude', '排除规则（可选）')),
+          h('small', null, '按内网 Skill 的匹配语法填写，需唯一命中主包。仅对本次绑定生效，切换规则前请先完成在途构建。')),
         !providers.length && h('p', null, '请先在内网安装构建 Skill 或配置 MCP 服务，然后刷新服务列表。'),
         provider?.kind === 'mcp' && h('div', { className: 'iw-ci-fields' }, Object.entries(operations).map(([op, label]) =>
           h('label', { key: op }, label, h('select', { value: draft.tools[op] || '', 'aria-label': label + '工具', disabled: busy,
@@ -16673,13 +16761,16 @@ window.__ModuleLoader__.load({
       const progress = Number.isFinite(job.progress) && job.progress >= 0 && job.progress <= 100
       return h('div', { className: 'iw-ci-receipt', 'data-state': job.state },
         h('div', { className: 'iw-ci-line' },
-          h('b', null, phases[job.state]), h('span', null, join('第 ' + job.attempt + ' 次', job.provider)),
+          h('b', null, job.build_state === 'succeeded' && job.state !== 'succeeded'
+            ? join('构建成功', tracking(job) ? '正在登记产物' : phases[job.state]) : phases[job.state]),
+          h('span', null, join('第 ' + job.attempt + ' 次', job.provider, job.variant)),
           progress && h('span', null, job.progress + '%')),
         progress && h('progress', { value: job.progress, max: 100, 'aria-label': '构建进度' }),
         h('small', null, join(job.job_id ? '任务 ' + job.job_id : '请求 ' + job.request_id,
           job.updated_at && new Date(job.updated_at).toLocaleString())),
-        job.message && h('span', null, job.message),
-        job.state === 'paused' && h('p', null, '远端可能仍在构建。恢复跟踪将沿用本次请求。'),
+        job.message && h('span', null, join(job.error_code, job.message)),
+        job.checkout_status === 'unverified' && h('span', { className: 'iw-ci-warning' }, '平台仅提供 MANIFEST 检出记录。'),
+        job.state === 'paused' && job.build_state !== 'succeeded' && h('p', null, '远端可能仍在构建。恢复跟踪将沿用本次请求。'),
         job.state === 'mismatch' && h('p', null, '该回执不可用于核验。请核对流水线实际使用的提交。'),
         job.artifacts?.map(item => {
           const key = packageKey(job, item)
@@ -16710,7 +16801,7 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'iw-ci-status' },
         h('b', null, !config.data ? (config.error ? '读取失败' : '读取构建服务…') : !binding ? '未绑定构建服务'
           : service?.name || join(binding.provider, '已不可用')),
-        binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.allow_agent ? 'Agent 可启动' : '仅手动启动',
+        binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill', binding.main_package?.variant, binding.allow_agent ? 'Agent 可启动' : '仅手动启动',
           service && (service.fetch && binding.fetch ? '支持取包' : '仅登记产物'))))
     }
 
@@ -26271,7 +26362,43 @@ window.__ModuleLoader__.load({
     function createLiveVerificationWorkspace(React) {
       const h = React.createElement
 
-      function LinkedPackage({ source, visible, querySuffix }) {
+      function BurnControls({ source, store, selection, querySuffix, item }) {
+        const [busy, setBusy] = React.useState(false)
+        const [result, show] = React.useState({})
+        const { environment_id, network, key } = selection
+        const submit = async register => {
+          const [run_id, task] = key.startsWith('build:') ? [] : key.replace(/^task:/, '').split('\0')
+          setBusy(true)
+          // Do not let the periodic refresh hide our own exclusive read.
+          store.stop()
+          try {
+            const data = await apiRequest(LIVE_API, { method: 'POST', body: JSON.stringify({
+              ...Object.fromEntries(new URLSearchParams(querySuffix)), ...network,
+              action: register ? 'register-deployment' : 'check-burn',
+              environment_id, run_id, fault_injection_task_id: task,
+              fault_injection_build_id: source.build_id, build_package: source,
+              ...(register && { confirmed: true, target_key: result.checked.target_key }),
+            }) })
+            const receipt = register ? data.deployment : data.checked
+            if (receipt?.request_id !== source.request_id || receipt.environment_id !== environment_id ||
+                receipt.job_id !== source.job_id || !receipt.target_key) throw new Error('复核回执不匹配，请刷新后重试。')
+            show(data)
+          } catch (error) { show({ error: error.message }) }
+          finally { setBusy(false); store.retry() }
+        }
+        if (!busy && (item.state !== 'ready' || item.in_use)) return result.error ? h('span', { role: 'alert' }, result.error) : null
+        const disabled = busy || selection.disabled || !environment_id || store.disabled
+        return h('div', { className: 'bp-line' },
+          h('button', { type: 'button', disabled, onClick: () => submit(false) }, busy ? '正在复算 SHA-256…' : '烧包前复核'),
+          !environment_id && h('span', { className: 'bp-note' }, '请先选择目标真机环境'),
+          !busy && result.error && h('span', { role: 'alert' }, result.error),
+          !busy && result.checked && h('span', { role: 'status' }, '复核通过，完成手工烧包后再登记。'),
+          !busy && result.checked && h('button', { type: 'button', disabled, onClick: () => submit(true) },
+            '确认已部署至 ' + (result.checked.environment_name || environment_id)),
+          !busy && result.deployment && h('span', { role: 'status' }, '已登记人工部署 · ' + (result.deployment.environment_name || environment_id)))
+      }
+
+      function LinkedPackage({ source, visible, querySuffix, selection }) {
         const store = useBuildPackages(React, {
           scope: Object.fromEntries(new URLSearchParams(querySuffix)), buildId: source.build_id,
           visible: visible && Boolean(source.request_id),
@@ -26280,7 +26407,7 @@ window.__ModuleLoader__.load({
           '融合任务的登记信息不一致，未关联本地包。可继续核验已部署的环境。')
         const item = store.data?.packages.find(row => row.request_id === source.request_id &&
           row.package_id === source.package_id && row.package_sha256 === source.package_sha256 &&
-          (!source.job_id || !row.job_id || row.job_id === source.job_id))
+          source.job_id && row.job_id === source.job_id)
         return h('section', { className: 'bp-ui', 'aria-label': '关联构建包', style: { marginBlock: 12 } },
           h('style', null, buildPackagesStyle),
           h('div', { className: 'bp-panel' },
@@ -26292,6 +26419,10 @@ window.__ModuleLoader__.load({
             item && !store.error ? h(PackageTransfer, { React, key: item.id + item.state, item, store, compact: true })
               : h('span', { className: 'bp-note' }, !store.data && !store.error ? '正在读取构建包…'
                 : '未找到匹配的本地包，可继续核验已部署的环境。'),
+            selection && !store.error && item && h(BurnControls, {
+              key: JSON.stringify([item.id, item.verified_at, selection.environment_id, selection.network]),
+              source, store, selection, querySuffix, item,
+            }),
             h('details', null, h('summary', null, '核对包版本'),
               h('code', null, '请求编号 · ' + source.request_id),
               h('code', null, 'SHA-256 · ' + source.package_sha256))))
@@ -27068,7 +27199,9 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'pangea-lv-grid' },
                     h('label', { className: 'pangea-lv-field' }, h('span', null, '待核验风险编号'), h('input', { value: createForm.direct_target_key, placeholder: '如 R-CONC-001（勾选上方风险时可留空）', onChange: e => setCreateForm(prev => ({ ...prev, direct_target_key: e.target.value })) })),
                     h('label', { className: 'pangea-lv-field' }, h('span', null, '风险标题 / 核验目标'), h('input', { value: createForm.direct_target_title, placeholder: '简要描述待复现现象', onChange: e => setCreateForm(prev => ({ ...prev, direct_target_title: e.target.value })) }))))),
-            !sourceIssue && linkedPackage && h(LinkedPackage, { key: createForm.fault_injection_key, source: linkedPackage, visible, querySuffix }),
+            !sourceIssue && linkedPackage && h(LinkedPackage, { key: createForm.fault_injection_key, source: linkedPackage, visible, querySuffix,
+              selection: { key: createForm.fault_injection_key, environment_id: createForm.environment_id, network: network.payload,
+                disabled: busy || Boolean(network.issue || lockedHolder) } }),
             h('div', { className: 'pangea-lv-grid' },
               h('label', { className: 'pangea-lv-field' }, h('span', null, '目标真机环境'),
                 h('select', { 'aria-label': '目标真机环境', value: createForm.environment_id, onChange: e => setCreateForm(prev => ({ ...prev, environment_id: e.target.value, wiring: null })) },

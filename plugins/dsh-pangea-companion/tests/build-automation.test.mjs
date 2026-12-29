@@ -428,3 +428,130 @@ test('写完末字节后回执丢失，重试只复验本地文件，不重复�
   assert.equal(f.downloads.length,1)
   assert.deepEqual(await readFile(ready.path),payload)
 })
+
+test('构建短调用超时后恢复，重放完全相同的请求；平台成功后只重试取证，不再调用 start 或 status', async t => {
+  const f = await fixture(t)
+  let errors = [new DOMException('raw internal error', 'TimeoutError'), 'PLATFORM_NETWORK']
+  f.ctx.intercept = (action, data) => {
+    if (action !== 'status' && errors.length) {
+      const problem = errors.shift()
+      throw typeof problem === 'string' ? Object.assign(new Error('backend private'), { code: problem }) : problem
+    }
+    return data
+  }
+  const first = await f.start()
+  assert.equal(first.error_code, 'BUILD_TIMEOUT')
+  assert.equal(first.state, 'submitting')
+  const second = await f.act(first)
+  assert.equal(second.error_code, 'PLATFORM_NETWORK')
+  const accepted = await f.act(second)
+  assert.equal(accepted.state, 'queued')
+  const frozen = (await f.scheduler.history('delivery'))[0].start_input
+  for (const { input } of f.calls) assert.deepEqual(input, frozen)
+  assert.ok(!Object.hasOwn(accepted, 'start_input'))
+  errors = ['ARTIFACT_QUERY_FAILED', 'CHECKOUT_QUERY_FAILED']
+  const retry = await f.act(accepted)
+  assert.equal(retry.build_state, 'succeeded')
+  assert.equal(retry.can_cancel, false)
+  assert.equal(retry.error_code, 'ARTIFACT_QUERY_FAILED')
+  assert.equal((await f.act(retry)).error_code, 'CHECKOUT_QUERY_FAILED')
+  const ready = await f.act(retry)
+  assert.equal(ready.state, 'succeeded')
+  assert.equal(ready.checkout_status, 'verified')
+  assert.equal(ready.error_code, undefined)
+  assert.deepEqual(f.calls.map(x => x.action), ['start', 'start', 'start', 'status', 'artifacts', 'artifacts', 'artifacts'])
+  assert.doesNotMatch(JSON.stringify(await f.scheduler.history('delivery')), /backend private|raw internal error/)
+})
+
+test('可重试错误达到上限后暂停，手动恢复继续同一请求', async t => {
+  const f = await fixture(t)
+  f.ctx.intercept = () => { throw Object.assign(new Error(), {code: 'PLATFORM_NETWORK'}) }
+  const first = await f.start()
+  for (let i = 0; i < 3; i++) await f.act(first)
+  assert.equal(f.scheduler.timers.has('delivery'), false)
+  assert.equal((await f.scheduler.history('delivery'))[0].state, 'paused')
+  delete f.ctx.intercept
+  const queued = await f.act(first, 'resume')
+  assert.equal(queued.state, 'queued')
+  assert.equal(queued.request_id, first.request_id)
+})
+
+for (const code of ['BUILD_NOT_BOUND','BUILD_BINDING_MISMATCH','REQUEST_CONFLICT','ARTIFACT_AMBIGUOUS','CHECKOUT_MISMATCH','INVALID_STATE_DIR']) {
+  test('明确错误只处理一次，保护原记录并隐藏平台原文 ' + code, async t => {
+    const f = await fixture(t)
+    f.ctx.intercept = (action, data) => {
+      if (action !== (['ARTIFACT_AMBIGUOUS','CHECKOUT_MISMATCH'].includes(code) ? 'artifacts' : 'start')) return data
+      throw Object.assign(new Error('private payload'), { code })
+    }
+    let result = await f.start()
+    if (result.job_id) result = await f.act(result)
+    assert.equal(result.state, 'rejected')
+    assert.equal(result.error_code, code)
+    assert.equal(f.scheduler.timers.has('delivery'), false)
+    await assert.rejects(f.act(result, 'resume'))
+    assert.equal(f.calls.filter(c => c.action === 'start').length, 1)
+    assert.doesNotMatch(JSON.stringify(result), /private payload/)
+    assert.equal((await f.read()).build_metadata, undefined)
+  })
+}
+
+test('stop 为受理标记，构建真实终态 failed；取消时已完成也要查 status 再取产物', async t => {
+  const f = await fixture(t)
+  const a = await f.start()
+  f.ctx.intercept = (action, data) => ({ ...data, state: action === 'cancel' ? 'stop' : 'failed' })
+  assert.equal((await f.act(a, 'cancel')).state, 'failed')
+  assert.deepEqual(f.calls.map(x => x.action), ['start', 'cancel', 'status'])
+  delete f.ctx.intercept
+  const b = await f.start(a.request_id)
+  f.ctx.intercept = (action, data) => action === 'cancel' ? { ...data, state: 'succeeded' } : data
+  assert.equal((await f.act(b, 'cancel')).registered, true)
+  assert.deepEqual(f.calls.slice(3).map(x => x.action), ['start','cancel','status','artifacts'])
+})
+
+test('只有 MANIFEST 时保留未核对标记和实际证据，错误业务仓提交仍拦截', async t => {
+  const f = await fixture(t)
+  const meta = { repo_id: 'MANIFEST', branch: 'master', commit: '8402d83f' + 'a'.repeat(32) }
+  f.ctx.intercept = (action, data) => action === 'artifacts' ? { ...data, repositories: [meta] } : data
+  const job = await f.act(await f.start())
+  assert.equal(job.registered, true)
+  assert.equal(job.checkout_status, 'unverified')
+  assert.equal((await f.read()).build.checkout_status, 'unverified')
+  const [persisted] = await f.scheduler.history(scope.build_id)
+  assert.deepEqual(persisted.package_context.checkout_repositories, [meta])
+  assert.deepEqual(persisted.package_context.repositories, repos)
+  assert.equal((await f.send({ view:'pipeline-packages' })).packages[0].checkout_status, 'unverified')
+  f.ctx.intercept = (action, data) => action === 'artifacts' ?
+    { ...data, repositories: [meta, { ...repos[0], commit: '9'.repeat(40) }] } : data
+  assert.equal((await f.act(await f.start(job.request_id))).state, 'mismatch')
+})
+
+test('变体规则冻结在绑定中，v1 输入保持不变，错误任务的部署与核验状态不合并', async t => {
+  const f = await transfers(t)
+  const previous = f.ctx.serial
+  f.ctx.serial = async (event, call) => {
+    const result = await previous(event, call)
+    if (event === 'pangea/build-providers') result[0].main_package = { include: 'array', exclude: 'string' }
+    return result
+  }
+  const original = (await f.scheduler.config()).binding
+  const main_package = { variant: 'hitest', include: ['hitest'], exclude: ['symbols'] }
+  await assert.rejects(f.bind({ ...original, main_package: { ...main_package, include: [] } }), /主包/)
+  const { revision } = await f.bind({ ...original, main_package })
+  const first = (await f.send({ action:'pipeline-start', request_id:'', revision })).job
+  assert.equal((await f.act(first)).registered, true)
+  const [row] = await f.idle()
+  assert.equal(row.variant, 'hitest')
+  for (const call of [...f.calls,...f.downloads]) {
+    assert.deepEqual(call.main_package, main_package)
+    assert.ok(!Object.hasOwn(call.input, 'build_variant') && !Object.hasOwn(call.input, 'main_package'))
+  }
+  const record = { ...row, job_id: 'alien', deployment: { at: '2026-12-01' }, verification: { passed: true } }
+  f.scheduler.verifications = { packageProgress: async () => new Map([[row.request_id, record]]) }
+  assert.equal((await f.list())[0].deployment, undefined)
+  record.job_id = row.job_id
+  const [projected] = await f.list()
+  assert.equal(projected.verification.passed, true)
+  assert.deepEqual(projected.deployment, record.deployment)
+  await f.bind({ ...original, main_package: { ...main_package, variant: 'debug', include: ['debug'] } })
+  assert.equal((await f.list())[0].can_fetch, false)
+})

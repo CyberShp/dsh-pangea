@@ -30,7 +30,7 @@ export function useInjectionRead(React, { query, visible, reload, select, active
         const data = select(value)
         running = active(data)
         publish(data)
-        if (running) timer = setTimeout(read, interval)
+        if (running) timer = setTimeout(read, typeof interval === 'function' ? interval(data) : interval)
       } catch (reason) {
         if (signal.aborted) return
         setSnapshot(prev => ({ ...(prev?.key === key ? prev : {}), key, error: reason.message || '读取失败' }))

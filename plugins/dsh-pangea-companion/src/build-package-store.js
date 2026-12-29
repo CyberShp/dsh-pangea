@@ -1,83 +1,51 @@
-// Package bytes live outside the workspace and outside the temporary Skill home.
-// The receipt is immutable. Only the local copy's state changes on retry/removal.
-import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { access, lstat, mkdir, open, readdir, readFile, realpath, rename, statfs, unlink } from 'node:fs/promises'
+// The remote receipt is immutable. Multiple Runs share a single local record
+// and a single transfer, addressed by the full request and package identity.
+import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
+import { access, copyFile, lstat, open, readdir, rename, statfs, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { writeTaskStoreFile } from './task-store.js'
 import { updateAdmission } from './update-admission.js'
+import { allocate, defaultData, directory, fail, fingerprint, hash, missing, packageRoot, read, regular,
+  relativePath, same, unchanged, validateLocation } from './build-package-files.js'
+import { PackageInbox } from './build-package-inbox.js'
+import { consumeVerified } from './burn-gate.js'
+export { safeName } from './build-package-files.js'
 
-const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-const same = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 const now = () => new Date().toISOString()
 const busy = state => ['queued', 'downloading', 'verifying'].includes(state)
-const fail = (message, statusCode = 409) => { throw Object.assign(new Error(message), { pipeline: true, statusCode }) }
-const missing = error => { if (error.code !== 'ENOENT') throw error }
-export const safeName = name => typeof name === 'string' && name.length <= 90 && name.trim() &&
-  !/[<>:"/\\|?*\x00-\x1f]|[. ]$/.test(name) && !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)
-const fileName = row => {
-  const given = row.file_name || (/\.[a-z0-9]{1,10}$/i.test(row.artifact_ref) ? row.artifact_ref : row.package_id)
-  return safeName(given) && !/\.part$/i.test(given) ? given : 'package.bin'
-}
-const failure = error => ({
-  ENOSPC: '存储空间不足，请清理磁盘或更换目录后重新取包。',
+const retryable = new Set(['FETCH_NETWORK', 'PLATFORM_NETWORK', 'ARTIFACT_QUERY_FAILED', 'CHECKOUT_QUERY_FAILED', 'FETCH_TIMEOUT'])
+const messages = {
+  ENOSPC: '写入时空间不足，已保留下载进度，可直接重试或换位置下载。',
   EACCES: '无法写入存储目录，请检查权限或更换目录。',
   EPERM: '文件被占用或无法写入，请关闭占用程序后重试。',
-  FETCH_BINDING: '原构建 Skill 不可用，请检查构建绑定。',
+  FETCH_BINDING: '原构建 Skill 或主包规则已更改，请恢复构建绑定。',
   FETCH_TIMEOUT: '本次取包超时，重试可继续下载。',
   ADAPTER_NOT_CONFIGURED: '取包脚本尚未接入内网制品库。',
-  ARTIFACT_EXPIRED: '远端制品已过期，请核对流水线保留期限。',
-  ARTIFACT_CHANGED: '远端制品发生变化，未替换原包。',
-  RANGE_UNSUPPORTED: '服务不支持续传，请检查取包脚本。',
+  ARTIFACT_EXPIRED: '远端制品已过期，无法按原引用恢复。可将原包放入人工放包目录。',
+  ARTIFACT_CHANGED: '远端产物已变，未替换原包。',
+  RANGE_NOT_SUPPORTED: '服务不支持续传，无法完成整包下载。',
+  RANGE_UNSUPPORTED: '服务不支持续传，无法完成整包下载。',
   FETCH_RECEIPT: '下载回执不匹配，请检查取包脚本。',
-}[error.code] || (error.pipeline ? error.message : '取包中断，请检查构建服务或本地目录后重试。'))
-
-async function read(path, fallback) {
-  const info = await lstat(path).catch(missing)
-  if (!info) return fallback
-  if (!info.isFile() || info.nlink !== 1) fail('构建包索引不可读。')
-  return JSON.parse(await readFile(path, 'utf8'))
+  INVALID_FETCH_TARGET: '临时文件或长度发生变化，请检查保存目录。',
+  INVALID_STATE_DIR: '构建状态目录不可用，请检查构建设置。',
+  BUILD_NOT_BOUND: '当前构建未绑定。',
+  BUILD_BINDING_MISMATCH: '构建绑定不匹配，已停止取包。',
+  REQUEST_CONFLICT: '构建请求冲突，已停止取包。',
+  ARTIFACT_AMBIGUOUS: '主包不唯一，请检查主包规则。',
+  CHECKOUT_MISMATCH: '实际检出版本不匹配，已停止取包。',
 }
+const failure = error => Object.hasOwn(messages, error.code) ? messages[error.code] :
+  (error.pipeline ? error.message : '取包中断，请检查构建服务或本地目录后重试。')
 
-// Check each existing parent before creating a directory. Never follow a junction
-// from the managed subtree when publishing or removing a package.
-async function directory(path, create = false) {
-  if (!isAbsolute(path) || /^[/\\]{2}/.test(path)) fail('请选择本机磁盘上的绝对目录。')
-  let info = await lstat(path).catch(missing)
-  if (!info) {
-    if (!create || dirname(path) === path) return false
-    if (!await directory(dirname(path), true)) fail('存储磁盘不可用。')
-    await mkdir(path, { mode: 0o700 }).catch(e => { if (e.code !== 'EEXIST') throw e })
-    info = await lstat(path)
-  }
-  if (!info.isDirectory() || !same(await realpath(path), path)) fail('请选择实际目录，不能使用链接目录。')
-  return true
-}
-
-async function regular(path) {
-  const stat = await lstat(path).catch(missing)
-  if (stat && (!stat.isFile() || stat.nlink !== 1 || !same(await realpath(path), path))) fail('构建包文件路径无效。')
-  return stat
-}
-
+// Informational only. Report the actual filesystem write error if a download
+// runs out of space. Never block a range request or purge another package.
 async function space(root) {
-  let path = root
-  while (true) {
-    try {
-      const stats = await statfs(path)
-      return stats.bavail * stats.bsize
-    } catch (e) {
-      if (e.code !== 'ENOENT' || path === dirname(path)) return null
-      path = dirname(path)
-    }
-  }
-}
-
-async function matches(path, expected, signal) {
-  const digest = createHash('sha256')
-  for await (const chunk of createReadStream(path, { signal })) digest.update(chunk)
-  return digest.digest('hex') === expected
+  try {
+    const stats = await statfs(root)
+    return stats.bavail * stats.bsize
+  } catch { return null }
 }
 
 function identity(job, item = job) {
@@ -86,30 +54,52 @@ function identity(job, item = job) {
   return { build_id, request_id, job_id, package_id, package_sha256, artifact_ref }
 }
 
+function validIndex(saved, row) {
+  return saved?.id === row.id && saved.binding_key === row.binding_key &&
+    Object.entries(identity(row)).every(([k, value]) => saved[k] === value)
+}
+
 export class BuildPackageStore {
   constructor(owner) {
     this.owner = owner
     this.defaultRoot = owner.home && join(dirname(owner.home), 'artifacts')
-    this.workspace = hash(owner.root || '').slice(0, 16)
+    this.workspace = hash(owner.root || '')
     this.rows = new Map()
     this.queue = new Map()
     this.running = new Map()
-    this.settings = { auto_fetch: true, directory: '' }
+    this.leases = new Set()
+    this.settings = { auto_fetch: true, directory: '', fetch_timeout_minutes: 30 }
+    if (owner.dir) this.inbox = new PackageInbox(this)
   }
-  get root() { return this.settings.directory || this.defaultRoot }
-  get active() { return this.running.size > 0 || this.queue.size > 0 }
+  get dataRoot() { return this.settings.directory || defaultData(this.owner.home) }
+  get root() {
+    if (!this.settings.directory) return this.defaultRoot
+    return this.settings.legacy ? this.settings.directory : packageRoot(this.settings.directory)
+  }
+  get active() { return this.running.size > 0 || this.queue.size > 0 || this.leases.size > 0 || Boolean(this.inbox?.scanning) }
   get configFile() { return join(this.owner.dir, 'packages.json') }
   get index() { return join(this.owner.dir, 'packages') }
-  paths(row, root = row.root) {
-    const dir = join(root, this.workspace, hash(row.request_id).slice(0, 16), row.id.slice(0, 20))
-    return { dir, part: join(dir, 'download.part'), file: join(dir, fileName(row)) }
+  indexFile(id) { return join(this.index, id + '.json') }
+  paths(row) {
+    const file = join(row.root, relativePath(this.workspace, row, row.relative_path))
+    const dir = dirname(file)
+    return { dir, part: join(dir, 'download.part'), file }
+  }
+  async location(row, root, legacy) {
+    return this.owner.serial('artifact-keys', async () => ({
+      root, relative_path: await allocate(root, this.workspace, row, legacy),
+    }))
   }
   async save(row, changes) {
-    Object.assign(row, changes, { updated_at: now() })
-    const { id, root, state, bytes_written, total_bytes, pinned, message, updated_at, mtime, file_name } = row
-    await writeTaskStoreFile(join(this.index, id + '.json'), JSON.stringify({
-      id, root, state, bytes_written, total_bytes, pinned, message, updated_at, mtime, file_name,
-    }))
+    const next = { ...row, ...changes, updated_at: now() }
+    const { context, ...fields } = next
+    const index = {
+      ...fields, version: 2, state: next.state === 'ready' ? 'verified' : next.state,
+      workspace: this.workspace, repositories: context?.repositories || [], tasks: context?.tasks || [],
+      checkout_repositories: context?.checkout_repositories || [],
+    }
+    await writeTaskStoreFile(this.indexFile(row.id), JSON.stringify(index))
+    Object.assign(row, next)
   }
   async initialize() {
     if (!this.init) this.init = this.load().catch(e => { this.init = null; throw e })
@@ -118,8 +108,9 @@ export class BuildPackageStore {
   async load() {
     await directory(this.index, true)
     const config = await read(this.configFile, {})
-    if (!config.directory) await directory(this.defaultRoot, true).catch(() => {})
-    this.settings = { auto_fetch: config.auto_fetch !== false, directory: config.directory || '' }
+    this.settings = { auto_fetch: config.auto_fetch !== false, directory: config.directory || '',
+      legacy: Boolean(config.directory && config.legacy !== false), fetch_timeout_minutes: config.fetch_timeout_minutes ?? 30 }
+    await directory(this.root, true).catch(() => {})
     for (const name of await readdir(this.owner.dir)) {
       if (!/^[a-f0-9]{64}\.json$/.test(name)) continue
       try {
@@ -129,66 +120,87 @@ export class BuildPackageStore {
         }
       } catch { this.owner.ctx.logger?.warn?.('已跳过不可读的构建包记录。') }
     }
+    await this.inbox.load().catch(() => this.owner.ctx.logger?.warn?.('人工放包目录暂不可用。'))
+    this.inbox.start()
   }
-  // Load old receipts for manual retrieval. Never bulk download historical builds.
+  // Never import file identities from a local path. Rebuild rows from frozen
+  // CI receipts, including those registered before local downloads existed.
   async remember(job, fresh) {
     if (job.state !== 'succeeded' || !job.artifacts?.length) return
     for (const [n, item] of job.artifacts.entries()) {
       const fields = identity(job, item)
       const id = hash(fields)
       if (this.rows.has(id)) continue
-      const saved = await read(join(this.index, id + '.json'), {})
+      const saved = await read(this.indexFile(id), {})
+      const context = job.package_context
       const row = {
         ...fields, id, binding_key: job.binding_key, provider: job.provider, primary: n === 0,
-        context: job.package_context,
+        context, checkout_status: context?.checkout_status || 'unverified', variant: context?.variant || '',
         created_at: job.updated_at || job.created_at, updated_at: saved.updated_at || job.updated_at,
-        state: saved.state || 'remote', root: saved.root, pinned: Boolean(saved.pinned),
-        file_name: saved.file_name || item.file_name, message: saved.message || '',
-        bytes_written: saved.bytes_written || 0, total_bytes: saved.total_bytes || item.total_bytes || 0, mtime: saved.mtime,
+        state: saved.state === 'verified' ? 'ready' : saved.state || 'remote', root: saved.root, pinned: Boolean(saved.pinned),
+        file_name: item.file_name || saved.file_name, message: saved.message || '', error_code: saved.error_code,
+        bytes_written: saved.bytes_written || 0, total_bytes: item.total_bytes || saved.total_bytes || 0, mtime: saved.mtime,
+        actual_size: saved.actual_size, verified_at: saved.verified_at, source: saved.source,
       }
+      if (saved.version === 2 && (!validIndex(saved, row) || saved.workspace !== this.workspace)) fail('构建包索引身份不符。')
+      if (saved.root) row.relative_path = relativePath(this.workspace, row, saved.relative_path)
       this.rows.set(id, row)
-      if (busy(row.state) || ((fresh || job.package_pending) && row.primary && !saved.state && this.settings.auto_fetch)) {
-        const binding = (await this.owner.config()).binding
-        if (!this.eligible(row, binding)) {
-          if (busy(row.state)) await this.save(row, { state: 'failed', message: '请恢复原构建绑定后继续取包。' })
+      if (saved.state && !saved.version && saved.root) {
+        // Old copies retained their exact path. Upgrade them without moving
+        // user files, and require a fresh digest before granting burn access.
+        if (row.state === 'ready') {
+          try {
+            const { file } = this.paths(row)
+            const { info, sha256 } = await fingerprint(file, this.owner.controller.signal)
+            if (sha256 !== row.package_sha256 || info.size !== row.bytes_written) fail('原包已变更。')
+            await this.recordVerified(row, info, 'auto')
+          } catch { await this.save(row, { state: 'missing', message: '原包不可用，请重新取包。' }) }
+        } else if (busy(row.state) || row.bytes_written) {
+          await this.save(row, await this.location(row, row.root, true))
+        }
+      }
+      const auto = (fresh || job.package_pending) && row.primary && !saved.state && this.settings.auto_fetch
+      if (busy(row.state) || auto) {
+        const { binding } = await this.owner.config()
+        if (this.eligible(row, binding)) {
+          await this.enqueue(row, binding)
           continue
         }
-        await this.enqueue(row, binding, true)
+        if (busy(row.state)) await this.save(row, { state: 'failed', message: '请恢复原构建绑定后继续取包。' })
       }
+      if (!saved.version && !busy(row.state)) await this.save(row, {})
     }
   }
   eligible(row, binding) {
-    return Boolean(binding?.kind === 'skill' && binding.fetch &&
-      (this.owner.bindingMatches(row, binding) || row.provider === binding.provider))
+    return Boolean(binding?.kind === 'skill' && binding.fetch && this.owner.bindingMatches(row, binding))
   }
   inUse(row) {
-    return Boolean(this.owner.verifications?.isBuildPackageInUse?.(this.owner.root, row))
+    return this.leases.has(row.id) || Boolean(this.owner.verifications?.isBuildPackageInUse?.(this.owner.root, row))
   }
-  async inspect(row, binding, forUse = false) {
+  async inspect(row, binding) {
     const { binding_key, root, mtime, context, ...view } = row
     view.task_count = context?.tasks?.length || 0
-    if (context && row.primary) view.commits = context.repositories.slice(0, 8)
+    view.checkout_repositories = context?.checkout_repositories || []
+    if (context?.repositories && row.primary) view.commits = context.repositories.slice(0, 8)
     view.in_use = this.inUse(row)
     view.can_fetch = this.eligible(row, binding)
     view.path = ''
-    if (root && (row.state === 'ready' || row.state === 'downloading')) {
+    if (root && (view.state === 'ready' || view.state === 'downloading')) {
       const { dir, file, part } = this.paths(row)
       try {
-        const info = await directory(dir) && await regular(row.state === 'ready' ? file : part)
-        if (row.state === 'downloading') view.bytes_written = info?.size || 0
-        else if (!info || info.size !== row.bytes_written) {
+        const info = await directory(dir) && await regular(view.state === 'ready' ? file : part)
+        if (view.state === 'downloading') view.bytes_written = info?.size || 0
+        else if (!info || info.size !== view.actual_size || mtime !== info.mtimeMs) {
           view.state = 'missing'
-          view.message = info ? '文件大小有变化，请重新取包。' : '本地文件已移除，可以重新取包。'
-        } else if (mtime !== info.mtimeMs && (!forUse || !await matches(file, row.package_sha256))) {
-          view.state = 'missing'
-          view.message = '本地文件已更改，请重新校验或取包。'
-        } else {
-          if (mtime !== info.mtimeMs) {
-            row.mtime = info.mtimeMs
-            view.state = 'ready'
+          view.message = info ? '本地文件已更改，请重新校验或取包。' : '本地文件已移除，可以重新取包。'
+          // External deletion is observable without reading file contents.
+          // Preserve the frozen identity and verification history on disk too.
+          if (!info && row.state === 'ready' && row.updated_at === view.updated_at && !this.inUse(row)) {
+            this.leases.add(row.id)
+            try { await this.save(row, { state: 'missing', message: view.message, bytes_written: 0 }) }
+            finally { this.leases.delete(row.id) }
           }
-          view.path = file
-        }
+        } else view.path = file
       } catch {
         view.state = 'missing'
         view.message = '本地文件不可读，请检查存储目录。'
@@ -196,18 +208,37 @@ export class BuildPackageStore {
     }
     return view
   }
-  async resolve(receipt) {
-    if (!receipt?.auto_request_id || !receipt.package_sha256) return null
-    await this.initialize()
-    const row = [...this.rows.values()].find(item => item.request_id === receipt.auto_request_id &&
+  find(receipt) {
+    if (!receipt?.auto_request_id || !receipt.auto_job_id || !receipt.package_sha256) return null
+    return [...this.rows.values()].find(item => item.request_id === receipt.auto_request_id &&
       item.build_id === receipt.build_id && item.package_id === receipt.package_id &&
-      item.package_sha256 === receipt.package_sha256 && (!receipt.auto_job_id || item.job_id === receipt.auto_job_id))
-    return row ? this.inspect(row, null, true) : null
+      item.package_sha256 === receipt.package_sha256 && item.job_id === receipt.auto_job_id)
+  }
+  async resolve(receipt) {
+    await this.initialize()
+    const row = this.find(receipt)
+    return row ? this.inspect(row, null) : null
+  }
+  async withVerified(receipt, consume) {
+    await this.initialize()
+    const row = this.find(receipt)
+    if (!row || row.state !== 'ready' || !row.root) fail('任务没有身份一致且已校验的本地包。')
+    if (this.inUse(row) || this.running.has(row.id)) fail('构建包正在使用中，暂不能烧包。')
+    this.leases.add(row.id)
+    try {
+      const saved = await read(this.indexFile(row.id), null)
+      if (!validIndex(saved, row) || saved.state !== 'verified' || saved.workspace !== this.workspace ||
+          saved.root !== row.root || saved.relative_path !== row.relative_path ||
+          saved.actual_size !== row.actual_size || saved.bytes_written !== row.actual_size ||
+          saved.total_bytes !== row.actual_size) fail('本地包索引与任务不符或尚未校验。')
+      return await consumeVerified({ ...identity(row), path: this.paths(row).file, actual_size: row.actual_size }, consume)
+    } catch (error) {
+      if (error.code === 'BURN_FILE_CHANGED') await this.save(row, { state: 'missing', message: '本地包已移除或内容发生变化，请重新取包。' })
+      throw error
+    } finally { this.leases.delete(row.id) }
   }
   async list(buildId) {
     await this.initialize()
-    // A status poll can observe the persisted receipt a few ms before indexing.
-    // Wait only for local publication, never for a remote CI job or a download.
     if (buildId) await this.owner.publishing.get(buildId)
     const { binding } = await this.owner.config()
     const packages = []
@@ -215,27 +246,40 @@ export class BuildPackageStore {
       if (!buildId || buildId === row.build_id) packages.push(await this.inspect(row, binding))
     }
     packages.sort((a,b) => String(b.created_at).localeCompare(String(a.created_at)) || Number(b.primary) - Number(a.primary))
-    return { settings: { ...this.settings, root: this.root, free_bytes: await space(this.root), can_fetch: Boolean(binding?.fetch) }, packages }
+    return { settings: { ...this.settings, root: this.root, free_bytes: await space(this.root),
+      inbox: this.inbox.path, drops: this.inbox.recent, can_fetch: Boolean(binding?.fetch) }, packages }
   }
   async configure(input) {
     const path = input.directory?.trim()
-    if (typeof path !== 'string' || typeof input.auto_fetch !== 'boolean') fail('请检查构建包设置。')
+    const timeout = input.fetch_timeout_minutes ?? this.settings.fetch_timeout_minutes
+    if (typeof path !== 'string' || typeof input.auto_fetch !== 'boolean' ||
+        !Number.isInteger(timeout) || timeout < 1 || timeout > 1440) fail('请检查构建包设置和取包超时（1–1440 分钟）。')
     if (path && (!isAbsolute(path) || /^[/\\]{2}/.test(path) || (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(path)))) {
       fail('请选择本机磁盘上的绝对目录。')
     }
-    const settings = { auto_fetch: input.auto_fetch, directory: path ? resolve(path) : '' }
-    const root = settings.directory || this.defaultRoot
+    const data = path ? resolve(path) : defaultData(this.owner.home)
+    const legacy = Boolean(path && this.settings.legacy && same(this.settings.directory, data))
+    const settings = { auto_fetch: input.auto_fetch, directory: path ? data : '', fetch_timeout_minutes: timeout, legacy }
+    const root = path ? legacy ? data : packageRoot(data) : this.defaultRoot
     try {
+      if (path && !legacy) await validateLocation(data, this.owner)
       await directory(root, true)
       await access(root, constants.W_OK)
+      await directory(join(data, 'inbox'), true)
     } catch (error) { fail(error.pipeline ? error.message : '无法写入该目录，请检查磁盘和权限。') }
-    await writeTaskStoreFile(this.configFile, JSON.stringify(settings))
-    this.settings = settings
+    const moved = !same(data, this.dataRoot)
+    if (moved) await this.inbox.stop()
+    try {
+      await writeTaskStoreFile(this.configFile, JSON.stringify(settings))
+      this.settings = settings
+      if (moved) this.inbox.records.clear()
+    } finally { if (moved) this.inbox.start() }
   }
   async action(input) {
     await this.initialize()
     const { id, action } = input
     if (action === 'pipeline-packages-config') return this.configure(input)
+    if (action === 'pipeline-package-scan') return this.inbox.scan(true)
     const row = this.rows.get(id)
     if (!row) fail('找不到该构建包，请刷新。', 404)
     if (action === 'pipeline-package-cancel') {
@@ -246,41 +290,45 @@ export class BuildPackageStore {
     if (action === 'pipeline-package-fetch') {
       const { binding } = await this.owner.config()
       if (!this.eligible(row, binding)) fail('请绑定支持取包的原构建 Skill。')
-      return this.enqueue(row, binding, false)
+      return this.enqueue(row, binding)
     }
     if (busy(row.state) || this.running.has(id)) fail('取包进行中，请先取消。')
     if (action === 'pipeline-package-pin' && typeof input.pinned === 'boolean') {
+      if (this.leases.has(id)) fail('该包正在使用中。')
       return this.save(row, { pinned: input.pinned })
     }
     if (action !== 'pipeline-package-delete') fail('未知构建包操作。')
-    if (row.pinned || this.inUse(row)) fail('该包已保留或正在核验中，不能删除。')
-    if (row.root) {
-      const { dir, file, part } = this.paths(row)
-      if (await directory(dir)) {
-        const path = row.state === 'ready' ? file : part
-        if (await regular(path)) {
-          if (this.inUse(row)) fail('该包正在核验中，不能删除。')
-          await unlink(path)
+    if (row.pinned || this.inUse(row)) fail('该包已保留、正在使用或正在核验中，不能删除。')
+    this.leases.add(id)
+    try {
+      if (row.root) {
+        const { dir, file, part } = this.paths(row)
+        if (await directory(dir)) {
+          const path = row.state === 'ready' ? file : part
+          if (await regular(path)) {
+            if (this.owner.verifications?.isBuildPackageInUse?.(this.owner.root, row)) fail('该包正在核验中，不能删除。')
+            await unlink(path)
+          }
         }
       }
-    }
-    await this.save(row, { state: 'missing', message: '已移除本地文件，可按原记录重新取包。', bytes_written: 0, root: null })
+      await this.save(row, { state: 'missing', message: '已移除本地文件，可按原记录重新取包。', bytes_written: 0 })
+    } finally { this.leases.delete(id) }
   }
-  async enqueue(row, binding, automatic) {
+  async enqueue(row, binding) {
     if (this.running.has(row.id) || this.queue.has(row.id)) return
     if (row.state === 'ready' && (await this.inspect(row, binding)).path) return
-    if (automatic && !this.owner.bindingMatches(row, binding)) {
-      await this.save(row, { state: 'failed', message: '构建绑定已更改，请手动重试取包。' })
-      return
-    }
+    if (this.inUse(row)) fail('构建包正在使用中。')
+    this.leases.add(row.id)
     const root = row.root && busy(row.state) ? row.root : this.root
     try {
-      await this.save(row, { root, state: 'queued', message: '', bytes_written: row.root === root ? row.bytes_written : 0 })
+      const location = await this.location(row, root)
+      await this.save(row, { ...location, state: 'queued', message: '', error_code: null,
+        bytes_written: row.root === root ? row.bytes_written : 0 })
     } catch (error) {
       row.state = 'failed'
       row.message = failure(error)
       fail(row.message)
-    }
+    } finally { this.leases.delete(row.id) }
     this.queue.set(row.id, { row, provider: binding.provider_id })
     this.pump()
   }
@@ -291,13 +339,18 @@ export class BuildPackageStore {
       const controller = new AbortController()
       const signal = AbortSignal.any([controller.signal, this.owner.controller.signal])
       const promise = this.transfer(row, provider, signal).catch(async e => {
-        if (this.owner.controller.signal.aborted) return // resume from local file size on restart
+        if (this.owner.controller.signal.aborted) return
         const cancelled = controller.signal.aborted
         const { dir, part } = this.paths(row)
         let bytes = 0
         try { if (await directory(dir)) bytes = (await regular(part))?.size || 0 } catch {}
-        await this.save(row, { state: cancelled ? 'cancelled' : 'failed', bytes_written: bytes,
-          message: cancelled ? '取包已取消，可继续下载。' : failure(e) })
+        const changes = { state: cancelled ? 'cancelled' : 'failed', bytes_written: bytes,
+          error_code: cancelled ? null : retryable.has(e.code) || Object.hasOwn(messages, e.code) ? e.code : 'FETCH_FAILED',
+          message: cancelled ? '取包已取消，可继续下载。' : failure(e) }
+        // The index and the package can share a full disk. Keep the current
+        // error visible even if persisting it fails; recovery uses .part size.
+        Object.assign(row, changes)
+        await this.save(row, changes)
       }).catch(() => this.owner.ctx.logger?.warn?.('无法写入取包状态。')).finally(() => {
         this.running.delete(id)
         this.pump()
@@ -307,80 +360,146 @@ export class BuildPackageStore {
   }
   async stop() {
     this.queue.clear()
+    await this.inbox?.stop()
     await Promise.allSettled([...this.running.values()].map(x => x.promise))
+  }
+  async recordVerified(row, info, source, location = {}) {
+    await this.save(row, { ...location, state: 'ready', source, verified_at: now(), actual_size: info.size,
+      bytes_written: info.size, total_bytes: info.size, mtime: info.mtimeMs, message: '', error_code: null })
+  }
+  // Both automatic and manual files arrive here with a host-computed digest.
+  // Publish within the destination volume and only then commit the index.
+  async publish(row, location, sourcePath, info, source, signal) {
+    const { file } = this.paths({ ...row, ...location })
+    if (!info.size || row.total_bytes && info.size !== row.total_bytes) fail('文件长度与构建产物不一致。')
+    if (!unchanged(info, await regular(sourcePath))) fail('校验期间文件已变化，请重试取包。')
+    if (this.owner.verifications?.isBuildPackageInUse?.(this.owner.root, row)) fail('该包正在核验中，暂不能替换。')
+    signal.throwIfAborted()
+    if (sourcePath !== file) {
+      if (await regular(file)) {
+        if (row.pinned) fail('已保留的文件不能被替换。')
+        await rename(file, file + '.changed-' + randomUUID())
+      }
+      await rename(sourcePath, file)
+    }
+    try {
+      const published = await regular(file)
+      if (!published || published.dev !== info.dev || published.ino !== info.ino ||
+          published.size !== info.size || published.mtimeMs !== info.mtimeMs) fail('发布期间文件已变化。')
+      await this.recordVerified(row, published, source, location)
+    } catch (error) {
+      // If the index volume filled up, put the verified bytes back where a
+      // retry or inbox scan will find them. Never overwrite a newer drop.
+      if (sourcePath !== file && !await lstat(sourcePath).catch(missing)) {
+        const actual = await regular(file)
+        if (actual?.dev === info.dev && actual.ino === info.ino) await rename(file, sourcePath)
+      }
+      throw error
+    }
+  }
+  async importDrop(row, source, info, move, signal) {
+    if (busy(row.state) || this.running.has(row.id) || this.inUse(row)) return false
+    this.leases.add(row.id)
+    try {
+      if (row.state === 'ready' && (await this.inspect(row, null)).path) return true
+      const location = await this.location(row, this.root)
+      const { dir } = this.paths({ ...row, ...location })
+      if (move && info.dev === (await lstat(dir)).dev) {
+        await this.publish(row, location, source, info, 'manual', signal)
+      } else {
+        const staged = join(dir, 'manual-' + randomUUID() + '.part')
+        await copyFile(source, staged, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
+        try {
+          const checked = await fingerprint(staged, signal)
+          if (checked.sha256 !== row.package_sha256) fail('人工放包在复制期间发生变化。')
+          await this.publish(row, location, staged, checked.info, 'manual', signal)
+        } finally { await unlink(staged).catch(() => {}) }
+      }
+      return true
+    } finally { this.leases.delete(row.id) }
   }
   async transfer(row, provider_id, signal) {
     const { dir, file, part } = this.paths(row)
     await directory(dir, true)
-    const existing = await regular(file)
-    if (existing && await matches(file, row.package_sha256, signal)) {
-      return this.save(row, { state: 'ready', bytes_written: existing.size, total_bytes: existing.size, mtime: existing.mtimeMs })
+    if (await regular(file)) {
+      const checked = await fingerprint(file, signal)
+      if (checked.sha256 === row.package_sha256) return this.publish(row, {}, file, checked.info, row.source || 'auto', signal)
     }
-    let info = await regular(part)
-    if (!info) {
-      await (await open(part, 'wx', 0o600)).close()
-      info = await regular(part)
-    }
-    let offset = info.size
-    let restarted = false
-    // A process may stop after writing the last byte but before the final
-    // receipt. A complete .part can be verified without another range request.
-    const recovered = offset > 0 && (!row.total_bytes || row.total_bytes === offset) &&
-      await matches(part, row.package_sha256, signal)
-    if (!recovered && row.total_bytes && offset >= row.total_bytes) {
-      await (await open(part, 'w')).close()
-      offset = 0
-    }
-    await this.save(row, { state: recovered ? 'verifying' : 'downloading', bytes_written: offset })
-    while (!recovered) {
+    if (!await regular(part)) await (await open(part, 'wx', 0o600)).close()
+    let restarted = false, retries = 0, recovering = true
+    await this.save(row, { state: 'downloading' })
+    for (;;) {
       signal.throwIfAborted()
       updateAdmission(this.owner.ctx)?.assertOpen()
-      if ((await this.owner.config()).binding?.provider_id !== provider_id) throw Object.assign(new Error(), { code:'FETCH_BINDING' })
-      const free = await space(dir)
-      if (free !== null && row.total_bytes - offset > free) fail('还需 ' + (row.total_bytes - offset) + ' 字节，可用 ' + free + ' 字节，请更换目录。')
+      const { binding } = await this.owner.config()
+      if (binding?.provider_id !== provider_id || !this.eligible(row, binding))
+        throw Object.assign(new Error(), { code: 'FETCH_BINDING' })
+      const before = await regular(part)
+      if (!before) fail('临时文件已移除。')
+      const offset = before.size
+      // A process can disappear after writing the final byte. Recover that
+      // case without issuing another request at the end of the object.
+      if (recovering && offset && (!row.total_bytes || offset === row.total_bytes)) {
+        const check = await fingerprint(part, signal)
+        if (check.sha256 === row.package_sha256) return this.publish(row, {}, part, check.info, 'auto', signal)
+      }
+      if (row.total_bytes && offset >= row.total_bytes) {
+        await resetPartial(part, before)
+        continue
+      }
       const input = { ...identity(row), offset }
+      const timeout_ms = this.settings.fetch_timeout_minutes * 60000
+      const deadline = AbortSignal.timeout(timeout_ms)
       let reply
       try {
-        reply = await this.owner.ctx.serial('pangea/build-fetch', { provider_id, input, target: part, signal })
+        reply = await this.owner.ctx.serial('pangea/build-fetch', { provider_id, input, target: part,
+          main_package: binding.main_package, timeout_ms, signal: AbortSignal.any([signal, deadline]) })
+        deadline.throwIfAborted()
       } catch (error) {
-        if (error.code !== 'RANGE_UNSUPPORTED' || !offset || restarted) throw error
-        restarted = true
-        if (!await regular(part)) throw error
-        await (await open(part, 'w')).close()
-        offset = 0
+        signal.throwIfAborted()
+        const failure = deadline.aborted ? Object.assign(new Error(), { code: 'FETCH_TIMEOUT' }) : error
+        if (['RANGE_NOT_SUPPORTED', 'RANGE_UNSUPPORTED'].includes(failure.code) && offset && !restarted) {
+          restarted = true
+          await resetPartial(part, before)
+        } else if (retryable.has(failure.code) && retries < 2) {
+          await delay(250 * 2 ** retries++, undefined, { signal })
+        } else throw failure
+        recovering = true
         continue
       }
       signal.throwIfAborted()
-      info = await regular(part)
-      if (!info || !reply || Object.entries(identity(row)).some(([key, value]) => reply[key] !== undefined && reply[key] !== value))
+      const info = await regular(part)
+      if (!info || info.dev !== before.dev || info.ino !== before.ino || !reply ||
+          Object.entries(identity(row)).some(([key, value]) => reply[key] !== undefined && reply[key] !== value))
         fail('取包回执与原构建不一致。')
       const total = reply.total_bytes ?? row.total_bytes
       if (!Number.isSafeInteger(total) || total < 0 || (total && info.size > total) ||
-          (reply.bytes_written != null && reply.bytes_written !== info.size)) fail('取包回执与文件长度不一致。')
+          (row.total_bytes && total !== row.total_bytes) || (reply.bytes_written != null && reply.bytes_written !== info.size))
+        fail('取包回执与文件长度不一致。')
       const complete = reply.complete ?? (total > 0 && info.size === total)
-      if (!complete && info.size <= offset) fail('取包进度未变化，请检查服务后重试。')
-      offset = info.size
-      row.bytes_written = offset
-      row.total_bytes = total
-      if (complete) {
-        if (!offset || (total && total !== offset)) fail('文件尚未下载完整。')
-        break
-      }
+      if (typeof complete !== 'boolean' || info.size <= offset) fail('取包进度未变化，请检查服务后重试。')
+      if (total && complete !== (info.size === total)) fail('文件尚未下载完整。')
+      if (total && !row.total_bytes) await this.save(row, { total_bytes: total })
+      row.bytes_written = info.size
+      recovering = false
+      if (complete) break
     }
-    if (!recovered) await this.save(row, { state: 'verifying' })
-    if (!recovered && !await matches(part, row.package_sha256, signal)) {
+    await this.save(row, { state: 'verifying' })
+    const check = await fingerprint(part, signal)
+    if (check.sha256 !== row.package_sha256) {
       await unlink(part)
       fail('文件摘要不一致，已移除不完整的下载，请重新取包。')
     }
-    signal.throwIfAborted()
-    const verified = await regular(part)
-    if (!verified || info.ino !== verified.ino || info.size !== verified.size || info.mtimeMs !== verified.mtimeMs)
-      fail('校验期间文件已变化，请重试取包。')
-    if (existing) {
-      if (this.inUse(row)) fail('该包正在核验中，暂不能替换。')
-      await rename(file, file + '.changed-' + Date.now())
-    }
-    await rename(part, file)
-    await this.save(row, { state: 'ready', bytes_written: offset, total_bytes: offset, mtime: info.mtimeMs, message: '' })
+    await this.publish(row, {}, part, check.info, 'auto', signal)
   }
+}
+
+async function resetPartial(path, before) {
+  const info = await regular(path)
+  if (!info || info.dev !== before.dev || info.ino !== before.ino) fail('临时文件已变化。')
+  const handle = await open(path, constants.O_WRONLY | constants.O_NOFOLLOW)
+  try {
+    if (!unchanged(info, await handle.stat())) fail('重试前临时文件已变化。')
+    await handle.truncate(0)
+  } finally { await handle.close() }
 }

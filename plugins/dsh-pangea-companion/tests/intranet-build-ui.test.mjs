@@ -441,3 +441,62 @@ ui('可按制品文件名搜索，清理中断文件仅提交本地记录编号�
     assert.equal(button('删除临时文件'), undefined)
     assert.ok(button('重新取包'))
   })
+
+ui('绑定主包变体只下发选择规则，切换变体清空旧规则', async ({ state, enter, click, field, button, change }) => {
+  state.config.providers = [{ ...skill, main_package: { include: 'array', exclude: 'string' } }]
+  state.post = body => {
+    state.config = { ...state.config, binding: body.binding, revision: 'v2' }
+    return state.config
+  }
+  await enter()
+  await click('前往流程绑定')
+  await click('修改绑定')
+  await change('主包变体', 'debug')
+  assert.ok(button('保存绑定').disabled)
+  await change('主包包含规则', 'debug')
+  await change('主包变体', 'hitest')
+  assert.equal(field('主包包含规则').value, '')
+  await change('主包包含规则', 'hitest\nimage')
+  await change('排除规则（可选）', 'symbols')
+  await click('保存绑定')
+  assert.deepEqual(state.posts[0].binding.main_package, { variant: 'hitest', include: ['hitest','image'], exclude: ['symbols'] })
+  await click('修改绑定')
+  await change('主包变体', '')
+  await click('保存绑定')
+  assert.equal(state.posts[1].binding.main_package, undefined)
+})
+
+ui('零剩余空间不拦取包，扫描人工投递，独立设置超时，部署和真机核验分别显示',
+  async ({ state, settingsPage, click, change, button, container }) => {
+    state.settings = { ...state.settings, inbox:'D:/data/inbox', free_bytes: 0, fetch_timeout_minutes: 30,
+      drops: [{ name:'other.dat', state:'unmatched', size:10 }, { name:'demo.zip', state:'quarantined', path:'D:/data/inbox/quarantine/id' }] }
+    const row = buildPackage({ checkout_status: 'unverified', state: 'missing' })
+    state.packages = [row]
+    state.post = input => {
+      if (input.action === 'pipeline-package-scan') Object.assign(row, { state:'ready', path:'D:/data/ok.bin', source:'manual' })
+      return { ok:true }
+    }
+    await settingsPage()
+    assert.ok(!button('重新取包').disabled)
+    assert.match(container.textContent, /未匹配，已保留.*已隔离/)
+    assert.match(container.textContent, /构建成功.*远端包已登记.*本地缺失.*未登记部署.*待真机核验/)
+    assert.match(container.textContent, /未核对业务仓/)
+    await change('单次取包超时（分钟）','0')
+    assert.ok(button('保存设置').disabled)
+    await change('单次取包超时（分钟）','45')
+    await click('保存设置')
+    assert.equal(state.posts[0].fetch_timeout_minutes,45)
+    await click('立即扫描')
+    assert.equal(state.posts[1].action,'pipeline-package-scan')
+    assert.match(container.textContent,/本地包已校验.*未登记部署.*待真机核验.*人工放包/)
+    row.deployment = { environment_id:'lab1', source:'manual' }
+    await click('刷新')
+    assert.match(container.textContent,/已部署（人工登记）.*待真机核验.*lab1/)
+    Object.assign(row, { state:'missing', path:'', verification:{ passed:true,environment_id:'lab1' } })
+    await click('刷新')
+    assert.match(container.textContent,/本地缺失.*已部署（人工登记）.*真机核验通过/)
+    Object.assign(row, { error_code:'ARTIFACT_EXPIRED', message:'远端已过期' })
+    await click('刷新')
+    assert.equal(button('重新取包'),undefined)
+    assert.match(container.textContent,/远端已过期/)
+  })
