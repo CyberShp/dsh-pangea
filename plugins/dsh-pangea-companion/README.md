@@ -48,6 +48,8 @@
 - 主机详情或接线图中选中网口，点「闪灯定位」。默认持续闪灯，设备管理和环境组网顶部都有「停止闪灯」。可改选 15 秒、5 分钟或 15 分钟。定位在桌面端使用独立的 SSH 终端执行 `ethtool -p`，切页或刷新界面不影响定位。退出桌面程序或断开该 SSH 会话会中断定位。每台主机一次定位一个口，需网卡驱动支持及当前账号有权限。FC、虚拟机、逻辑接口和本次未采到的网口没有闪灯入口。
 - Dorado 选择机型、介质和管理连接。可为同一阵列添加最多四条控制器连接，每控一条。点「采集卡件和端口」，核对接口面后点「保存设备」。旧设备在重采后可看到已识别的登录控制器。
 - 手动更换卡件时，同槽同名端口保留原接线。若新卡缺少已接线的口，界面列出涉及的组网和对端，先处理这些接线即可。
+- 华为 VRP 交换机点「采集端口」。一次 SSH 会话依次读取 `display interface brief`、`display lldp neighbor`、`display mac-address dynamic`、`display lldp local`、`display eth-trunk`、`display port vlan` 和 `display interface`。展开端口可查看聚合成员、VLAN、速率、双工、流控及收发计数。附加表不可用时保留已获得的基础数据。
+- 在端口筛选框输入完整单播 MAC，点「在线查 MAC」单独执行 `display mac-address xxxx-xxxx-xxxx`。结果仅用于核对，不修改已保存的物理接线。若地址只在 Eth-Trunk 上学习到，需用双向 LACP 成员或明确的 LLDP 记录定位物理口。
 
 阵列每条 SSH 连接依次读取 `head -n 16 /proc/osp/bsp`、`anytest intfboardallinfo` 和 `anytest sysshowport`。Slot ID 的 0 至 3 对应 A 至 D 控，BoardID 是本控槽号。以 5000 V6 NVMe 为例，Slot ID 1 的 BoardID 0 对应 `B.IOM0`，slot-port 为 `B0-0` 的端口对应 `B.IOM0.P0`。卡件显示设备返回的 Model 和 RunningState，端口保留原始 PortId。H/L 面板首次需按实物确认对应位置，后续采集复用。
 

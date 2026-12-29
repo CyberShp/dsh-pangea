@@ -42,6 +42,15 @@ export function inventoryChanges(before, after) {
     delta(item, '链路', state(prev), state(next))
     if (!prev || !next) return
     delta(item, 'PortId', prev.portId, next.portId)
+    if (after.kind === 'switch') {
+      const vlan = row => row.vlan && [row.vlan.type, 'PVID ' + row.vlan.pvid, row.vlan.allowed].join(' · ')
+      const trunk = row => [row.trunk, row.trunkState].filter(Boolean).join(' ')
+      const speed = row => row.stats?.speedMbps && row.stats.speedMbps + ' Mbps'
+      delta(item, '聚合成员', trunk(prev), trunk(next))
+      delta(item, 'VLAN', vlan(prev), vlan(next))
+      delta(item, '速率', speed(prev), speed(next))
+      return
+    }
     if (after.kind === 'array') {
       delta(item, 'VRF', prev.vrf || '未记录', next.vrf || '未记录')
       delta(item, '网卡名', prev.nic || '未匹配', next.nic || '未匹配')

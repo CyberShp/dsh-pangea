@@ -7,6 +7,7 @@ import { doradoProfile } from '../dorado-catalog.js'
 import { inactivePort, observedLink, slotIndex, validNicMapping } from '../dorado-discovery.js'
 import { portIdentity } from '../manual-slots.js'
 import { normalizeLacp } from './lacp.js'
+import { switchDetails } from './switch-details.js'
 import { normalizeHostFields } from './host-topology.js'
 import { environmentStorePath } from './environment.js'
 import { WireHistory } from './wire-history.js'
@@ -206,7 +207,7 @@ function switchPort(row, name, scan) {
     .map(key => [key, text(n?.[key], 'LLDP 邻居字段', 256, false)])))
   const macs = [...new Set(row.macs.map(physicalMac).filter(Boolean))]
   return { link: !scan.failedAt && collectedAt === scan.collectedAt ? row.link : 'unknown',
-    switchObserved: { name: text(row.name, '交换机物理口'),
+    switchObserved: { name: text(row.name, '交换机物理口'), ...switchDetails(row),
       ...(row.localPortId && { localPortId: text(row.localPortId, '交换机端口标识', 255) }), link: row.link, collectedAt, neighbors, macs } }
 }
 

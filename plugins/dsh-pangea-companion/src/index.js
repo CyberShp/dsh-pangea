@@ -31,7 +31,7 @@ import { discoverAgentModels, requireAgentModel, requireExternalAnalysisProvider
 import { EnvironmentStore } from './execution/environment.js'
 import { beginEnvironmentProgress, readEnvironmentProgress } from './execution/environment-progress.js'
 import { SwitchProfileStore } from './execution/switch-profiles.js'
-import { collectSwitch } from './execution/switch-collect.js'
+import { collectSwitch, lookupSwitchMac } from './execution/switch-collect.js'
 import { collectHost } from './execution/host-collect.js'
 import { hostLights, identifyHostPort, stopHostLight } from './execution/host-identify.js'
 import { probeDirect } from './execution/direct-probe.js'
@@ -502,7 +502,7 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
           res.removeListener?.('close', cancel)
         }
       }
-      if (input?.connectionDrafts !== undefined && !['collect_host', 'collect_switch', 'collect_dorado'].includes(input.action)) {
+      if (input?.connectionDrafts !== undefined && !['collect_host', 'collect_switch', 'lookup_switch_mac', 'collect_dorado'].includes(input.action)) {
         return json(res, 400, { status: 'error', error: '此操作不接受设备连接草稿' })
       }
       if (input.action === 'save_switch_profile') {
@@ -515,10 +515,12 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
       const identify = input?.action === 'identify_host_port'
       const probe = input?.action === 'probe_direct'
       const host = identify || input?.action === 'collect_host'
-      const isSwitch = input?.action === 'collect_switch'
+      const lookup = input?.action === 'lookup_switch_mac'
+      const isSwitch = lookup || input?.action === 'collect_switch'
       if (probe || host || isSwitch || input?.action === 'collect_dorado') {
         const role = host ? '主机' : isSwitch ? '交换机' : '阵列'
         const keys = probe ? ['action', 'revision', 'deviceIds', 'hostId', 'portIds', 'method', 'mixed', 'automatic', 'policyRevisions'] : identify ? ['action', 'profile', 'nic', 'bdf', 'seconds'] : ['action', host || isSwitch ? 'profile' : 'profiles']
+        if (lookup) keys.push('mac')
         if (!identify) keys.push('progressId')
         if (!identify && !probe) keys.push('connectionDrafts')
         if (Object.keys(input).some(k => !keys.includes(k))) {
@@ -526,7 +528,7 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
         }
         const progress = beginEnvironmentProgress(store, input.progressId)
         const receipt = () => progress && { progress: readEnvironmentProgress(store, input.progressId) }
-        const operation = probe ? input.mixed ? '混合组网探测' : '直连探测' : role + '采集'
+        const operation = lookup ? '交换机 MAC 查询' : probe ? input.mixed ? '混合组网探测' : '直连探测' : role + '采集'
         progress?.send('prepare', probe ? '校验组网版本和探测端口' : '校验' + role + '连接和占用状态')
         const abort = new AbortController()
         const cancel = () => { if (!res.writableEnded) abort.abort() }
@@ -535,12 +537,13 @@ export async function environmentRouteHandler(req, res, store, ssh, liveVerifica
           const source = input.connectionDrafts === undefined ? { environments: store, profiles, ssh }
             : await devicePreview(input, store, profiles, ssh, liveVerification)
           const common = { environments: source.environments, ssh: source.ssh, liveVerification, signal: abort.signal, progress: progress?.send }
-          const result = isSwitch ? await collectSwitch({ ...common, profiles: source.profiles, profile: input.profile })
+          const result = lookup ? await lookupSwitchMac({ ...common, profiles: source.profiles, profile: input.profile, mac: input.mac })
+            : isSwitch ? await collectSwitch({ ...common, profiles: source.profiles, profile: input.profile })
             : probe ? await probeDirect({ ...common, input, profiles })
             : identify ? await identifyHostPort({ ...common, profile: input.profile, nic: input.nic, bdf: input.bdf, seconds: input.seconds })
             : host ? await collectHost({ ...common, profile: input.profile })
             : await collectDorado({ ...common, profiles: input.profiles })
-          if (!identify && !abort.signal.aborted) {
+          if (!identify && !lookup && !abort.signal.aborted) {
             const { connectionDrafts: _drafts, ...observation } = input
             liveVerification?.topology?.recordObservation?.(observation, result)
           }

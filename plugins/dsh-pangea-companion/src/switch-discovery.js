@@ -18,6 +18,7 @@ export function switchPortText(device, port) {
   const label = device.simulated ? '模拟' : '采集'
   const neighbors = row.neighbors.map(n => [n.systemName || n.chassisId, n.portId || n.portDescription].filter(Boolean).join(' / ')).filter(Boolean)
   return [label + ' ' + (row.link === 'unknown' ? '未知' : row.link.toUpperCase()),
+    row.trunk, row.vlan && 'PVID ' + row.vlan.pvid,
     neighbors.length && 'LLDP ' + neighbors.join('、'), row.macs.length && row.macs.length + ' 个动态 MAC'].filter(Boolean).join(' · ')
 }
 
@@ -42,8 +43,12 @@ export function mergeSwitch(device, result, profile, makeId = () => crypto.rando
     if (seen.has(key)) throw new Error('交换机物理口名称重复，请检查端口回显。')
     seen.add(key)
     const previous = old.get(key)
+    const details = {}
+    for (const field of ['trunk', 'trunkState', 'trunkMacs', 'lacp', 'vlan', 'stats']) {
+      if (row[field] != null) details[field] = row[field]
+    }
     return { id: previous?.id || makeId(), name: previous?.name || row.name, link: row.link,
-      switchObserved: { name: row.name, ...(row.localPortId && { localPortId: row.localPortId }), link: row.link, collectedAt, neighbors: row.neighbors || [], macs: row.macs || [] } }
+      switchObserved: { name: row.name, ...details, ...(row.localPortId && { localPortId: row.localPortId }), link: row.link, collectedAt, neighbors: row.neighbors || [], macs: row.macs || [] } }
   })
   const missing = device.ports.filter(p => !seen.has(switchPortKey(p.name)))
   const notices = [...warnings]

@@ -10516,6 +10516,7 @@ window.__ModuleLoader__.load({
       const label = device.simulated ? '模拟' : '采集'
       const neighbors = row.neighbors.map(n => [n.systemName || n.chassisId, n.portId || n.portDescription].filter(Boolean).join(' / ')).filter(Boolean)
       return [label + ' ' + (row.link === 'unknown' ? '未知' : row.link.toUpperCase()),
+        row.trunk, row.vlan && 'PVID ' + row.vlan.pvid,
         neighbors.length && 'LLDP ' + neighbors.join('、'), row.macs.length && row.macs.length + ' 个动态 MAC'].filter(Boolean).join(' · ')
     }
 
@@ -10540,8 +10541,12 @@ window.__ModuleLoader__.load({
         if (seen.has(key)) throw new Error('交换机物理口名称重复，请检查端口回显。')
         seen.add(key)
         const previous = old.get(key)
+        const details = {}
+        for (const field of ['trunk', 'trunkState', 'trunkMacs', 'lacp', 'vlan', 'stats']) {
+          if (row[field] != null) details[field] = row[field]
+        }
         return { id: previous?.id || makeId(), name: previous?.name || row.name, link: row.link,
-          switchObserved: { name: row.name, ...(row.localPortId && { localPortId: row.localPortId }), link: row.link, collectedAt, neighbors: row.neighbors || [], macs: row.macs || [] } }
+          switchObserved: { name: row.name, ...details, ...(row.localPortId && { localPortId: row.localPortId }), link: row.link, collectedAt, neighbors: row.neighbors || [], macs: row.macs || [] } }
       })
       const missing = device.ports.filter(p => !seen.has(switchPortKey(p.name)))
       const notices = [...warnings]
@@ -10563,6 +10568,7 @@ window.__ModuleLoader__.load({
 
     const __switchDiscoveryView = (() => {
     const { endpointLabel, slotNames } = __manualSlots
+    const { physicalMac } = __switchDiscovery
     const css = `
       .mt-devices .sw-pane { gap:14px; container:sw / inline-size }
       .sw-pane .sw-head { background:#f2f6fa; color:#526779; border-radius:6px; font-weight:600 }
@@ -10574,6 +10580,15 @@ window.__ModuleLoader__.load({
       .sw-pane .sw-record span[data-state=down] { color:#ae322d }
       .sw-pane .sw-record summary { cursor:pointer; color:#466378 }
       .sw-pane .sw-record em { font-style:normal; font-weight:600 }
+      .sw-pane .sw-lookup { display:flex; flex-wrap:wrap; gap:8px; align-items:center }
+      .sw-pane .sw-lookup input { flex:1 1 210px; min-width:0 }
+      .sw-pane .sw-answer { padding:10px 14px; border-radius:10px; background:#eff6ff; overflow-wrap:anywhere; max-height:164px; overflow:auto }
+      .sw-pane .sw-facts { grid-column:1/-1; color:#526882; min-width:0; font-size:13px }
+      .sw-pane .sw-facts summary { padding:2px 0; color:#275c92 }
+      .sw-pane .sw-values { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr)); gap:8px 18px; margin:8px 0 2px; background:#f6f9fc; border-radius:10px; padding:12px }
+      .sw-pane .sw-values dt { font-size:12px; color:#62748c }
+      .sw-pane .sw-values dd { margin:2px 0 0; font-variant-numeric:tabular-nums; color:#132e4d; overflow-wrap:anywhere }
+      .sw-pane .sw-values [data-error=true] { color:#ae322d; font-weight:600 }
       .mt-devices .sw-peers { margin-top:14px; padding:12px 16px }
       .mt-devices .sw-peers summary { cursor:pointer; font-weight:550; font-size:13px }
       .mt-devices .sw-peers>div { margin-top:11px }
@@ -10612,16 +10627,65 @@ window.__ModuleLoader__.load({
     }
 
 
-    function createSwitchPreview(React) {
+    function createSwitchPreview(React, request) {
       const h = React.createElement
-      return function SwitchPreview({ device }) {
+      function facts({trunk, trunkState, trunkMacs, lacp, vlan, stats = {}}) {
+        const speed = stats.speedMbps
+        const summary = [
+          trunk && [trunk, trunkState].filter(Boolean).join(' '),
+          vlan && vlan.type + ' · PVID ' + vlan.pvid,
+          speed != null && (speed >= 1000 ? speed / 1000 + ' Gbit/s' : speed + ' Mbit/s'),
+          stats.crc != null && 'CRC ' + stats.crc,
+        ].filter(Boolean)
+        const items = [
+          ['聚合组', trunk], ['成员状态', trunkState],
+          ['本端 LACP 系统 / 端口', lacp && lacp.actorSystem + ' / ' + lacp.actorPort],
+          ['对端 LACP 系统 / 端口', lacp && lacp.partnerSystem + ' / ' + lacp.partnerPort],
+          ['聚合组 MAC（成员共享）', trunkMacs?.join('、')],
+          ['链路类型', vlan?.type], ['PVID', vlan?.pvid], ['允许通过的 VLAN', vlan?.allowed],
+          ['速率', speed != null ? speed + ' Mbit/s' : null], ['双工', stats.duplex], ['流控', stats.flowControl],
+          ['接收字节', stats.rxBytes], ['发送字节', stats.txBytes], ['接收包数', stats.rxPackets], ['发送包数', stats.txPackets],
+          ['接收错包', stats.rxErrors, true], ['发送错包', stats.txErrors, true], ['CRC 错误', stats.crc, true],
+        ].filter(([,value]) => value != null && value !== '')
+        if (!items.length) return null
+        return h('details', { className:'sw-facts' },
+          h('summary', null, summary.length ? summary.join('　·　') : '查看端口详情'),
+          h('dl', { className:'sw-values' }, items.map(([title,value,error]) => h('div', { key:title },
+            h('dt', null, title), h('dd', { 'data-error':error && Number(value) > 0 }, value)))))
+      }
+      return function SwitchPreview({ device, connectionDrafts, online, locked }) {
         const bound = device.switchDiscovery
         const [search, setSearch] = React.useState('')
+        const [result, setResult] = React.useState(null)
+        const task = React.useRef(null)
+        const mac = physicalMac(search)
+        React.useEffect(() => () => task.current?.abort(), [])
+        async function lookup() {
+          if (!online || locked || !mac || task.current || !request) return
+          const job = new AbortController()
+          task.current = job
+          setResult({pending:true})
+          try {
+            const { id, ip } = bound.profile
+            const data = await request('/api/pangea-companion/environments', {
+              method:'POST', signal:job.signal, body:JSON.stringify({ action:'lookup_switch_mac', profile:{id,ip}, mac,
+                ...(connectionDrafts?.length && {connectionDrafts}) }),
+            })
+            if (data.mac !== mac || !Array.isArray(data.entries)) throw new Error('交换机返回的 MAC 查询结果不完整。')
+            if (!job.signal.aborted) setResult(data)
+          } catch (error) {
+            if (!job.signal.aborted) setResult({error:error.message || 'MAC 查询失败，请重试。'})
+          } finally { if (task.current === job) task.current = null }
+        }
         const fresh = p => bound && !bound.failedAt && p.switchObserved?.collectedAt === bound.collectedAt ? p.switchObserved : null
         const entries = device.ports.filter(p => {
           const row = fresh(p)
+          const macs = [...(row?.macs || []), ...(row?.trunkMacs || [])]
+          if (mac) return [...macs, row?.lacp?.actorSystem, row?.lacp?.partnerSystem, ...(row?.neighbors || []).flatMap(n=>[n.chassisId,n.portId])]
+            .some(value=>physicalMac(value)===mac)
           return [p.name, row?.link || 'unknown 未知', ...(row?.neighbors.flatMap(n => [n.systemName, n.portId, n.chassisId]) || []),
-            ...(row?.macs || [])].join(' ').toLowerCase().includes(search.trim().toLowerCase())
+            row?.trunk, row?.trunkState, row?.vlan?.type, row?.vlan?.allowed, row?.vlan?.pvid, row?.stats?.speedMbps,
+            row?.lacp?.actorSystem, row?.lacp?.partnerSystem, ...macs].join(' ').toLowerCase().includes(search.trim().toLowerCase())
         })
         const slot = p => p?.name.match(/^(.+)\/\d+(?::\d+)?$/)?.[1]
         return h('section', { className: 'md-card md-column sw-pane', 'aria-label': '交换机采集结果' },
@@ -10631,7 +10695,19 @@ window.__ModuleLoader__.load({
           bound.local && h('small', { className: 'md-muted' }, ['本机 LLDP', bound.local.systemName, bound.local.chassisId].filter(Boolean).join(' · ')),
           bound.failedAt && h('div', { className: 'md-scan-warn' }, '上次刷新失败，请重新采集。'),
           bound.warnings?.length > 0 && h('div', { className: 'md-scan-warn' }, bound.warnings.join(' ')),
-          h('input', { type: 'search', placeholder: '筛选端口、状态、邻居或 MAC', 'aria-label': '筛选交换机端口', value: search, onChange: e => setSearch(e.target.value) }),
+          h('div', {className:'sw-lookup'},
+            h('input', { type:'search', placeholder:'筛选端口、VLAN、邻居，或输入完整 MAC', 'aria-label':'筛选交换机端口', value:search,
+              onChange:e=>{ task.current?.abort(); task.current = null; setResult(null); setSearch(e.target.value) } }),
+            online && request && h('button', { type:'button', className:'md-btn md-light', onClick:lookup,
+              disabled:locked || !mac || !!result?.pending, title:'输入完整单播 MAC 地址，查询当前交换机地址表' },
+            result?.pending ? '查询中…' : '在线查 MAC')),
+          online && result?.error && h('div', {className:'md-scan-warn', role:'alert'}, result.error),
+          online && result?.entries && h('div', {className:'sw-answer', role:'status'},
+            h('strong',null,'在线查询 · ' + result.mac),
+            !result.entries.length && '　未查到地址表记录',
+            result.entries.map((r,i) => h('div',{key:i},r.port + '　VLAN/VSI/BD ' + r.vlan + '　' + r.type +
+              (r.aggregate ? '　仅定位到聚合组' : ''))),
+            h('div',{className:'md-muted'},'下方为上次采集的端口，查询结果不修改接线。')),
           h('div', { className: 'sw-list' },
             h('div', { className: 'sw-record sw-head' }, h('span', null, '交换机端口'), h('span', null, 'PHY'), h('div', null, 'LLDP 邻居 / 动态 MAC')),
             entries.map((p, i) => {
@@ -10645,7 +10721,8 @@ window.__ModuleLoader__.load({
               h('div', null, !obs ? '本次未采到' : h(React.Fragment, null,
                 obs.neighbors.map((n, i) => h('span', { key: i }, n.systemName || n.chassisId || 'LLDP 邻居', h('small', null, n.portId || n.portDescription || '对端口未知'))),
                 !obs.neighbors.length && !obs.macs.length && h('small', null, '未发现邻居'),
-                obs.macs.length > 0 && h('details', null, h('summary', null, '动态 MAC · ' + obs.macs.length), obs.macs.map(m => h('small', { key: m }, m)))))))
+                obs.macs.length > 0 && h('details', null, h('summary', null, '动态 MAC · ' + obs.macs.length), obs.macs.map(m => h('small', { key: m }, m))))),
+              obs && facts(obs)))
           }), !entries.length && h('span', { className: 'md-muted' }, '没有匹配的端口')))
       }
     }
@@ -13075,7 +13152,7 @@ window.__ModuleLoader__.load({
       const DoradoEditor = createDoradoEditor(React)
       const HostHardware = createHostHardware(React)
       const DeviceConnection = request && createDeviceConnection(React, request)
-      const SwitchPreview = createSwitchPreview(React)
+      const SwitchPreview = createSwitchPreview(React, request)
       const PeerEditor = createPeerEditor(React)
       const ProfileImport = request && createProfileImport(React, request)
       const button = (label, onClick, cls = '', attrs = {}) =>
@@ -13684,7 +13761,10 @@ window.__ModuleLoader__.load({
                 value: connection, initialProfileId, isNew: !existing, active, disabled: locked || !!slotForm || !!customCard,
                 onChange: connectionChanged }),
               automatic && collectionPanel(),
-              draft.switchDiscovery ? h(SwitchPreview, { key: draft.id, device: draft }) :
+              draft.switchDiscovery ? h(SwitchPreview, {
+                key: [draft.id, scan.collectedAt, connection?.revision, scan.failedAt].join('/'), device: draft,
+                connectionDrafts: connection?.connectionDrafts, online: automatic && !invalid && !needsScan && !draft.simulated, locked,
+              }) :
               discardDefaults ? null : hardware ? h('div', { className: 'md-column' },
                 h(HostHardware, { key: draft.id, device: draft, change, locked, renderLocate: connection?.dirty || needsScan ? undefined : renderLocate, frontImage: manualDeviceImage(h, draft) }),
                 logicalInterfaces(draft.hostDiscovery?.logical),
@@ -17157,10 +17237,59 @@ window.__ModuleLoader__.load({
       return rows
     }
 
+    // Aggregate MACs identify the whole bundle. Only reciprocal system + port
+    // pairs can separate two physical members using the same address. Never
+    // choose between duplicate actor IDs based on inventory or CLI row order.
+    function switchMembers(devices, index) {
+      const actors = new Map(), partners = new Map()
+      const fresh = new Map([...index.terminals.values()].map(peer => [peer.port, peer]))
+      const actor = r => r.actorSystem + '/' + r.actorPort
+      const partner = r => r.partnerSystem + '/' + r.partnerPort
+      for (const device of devices) {
+        const sw = device.kind === 'switch'
+        if (device.hostDiscovery?.system?.virtual) continue
+        for (const port of device.ports) {
+          const obs = sw ? port.switchObserved : port.hostObserved || port.observed
+          const record = obs?.lacp
+          if (!record || record.bond !== (sw ? obs.trunk : obs.bond)) continue
+          add(actors, actor(record), port)
+          if (sw) add(partners, partner(record), port)
+        }
+      }
+      return (reading, other) => {
+        if (!reading.trunk) return other
+        const local = reading.lacp
+        const evidence = 'LACP · ' + reading.trunk + (local ? ' · ' + local.actorPort + ' ↔ ' + local.partnerPort : '')
+        const pending = () => other || unresolved('缺少双方可交叉核对的聚合成员记录', evidence)
+        if (!local || local.bond !== reading.trunk || !/^selected$/i.test(reading.trunkState) || reading.link !== 'up') return pending()
+        const owners = actors.get(partner(local))
+        if (actors.get(actor(local))?.size !== 1 || partners.get(partner(local))?.size !== 1 || owners?.size > 1) {
+          return physicalConflict('LACP 成员标识重复，无法唯一定位物理口', evidence)
+        }
+        const port = owners?.values().next().value
+        const peer = fresh.get(port)
+        if (!peer) return pending()
+        const remote = (peer.port.hostObserved || peer.port.observed).lacp
+        if (partner(remote) !== actor(local)) return physicalConflict('两端 LACP 记录指向不同成员口', evidence)
+        if (other?.status === 'conflict' || (other?.peer && other.peer !== peer) || reading.neighbors?.length > 1) {
+          return physicalConflict('LLDP 与 LACP 信息不一致，请核对端口', evidence)
+        }
+        const neighbor = reading.neighbors?.[0]
+        if (neighbor) {
+          const systems = index.systems.get(text(neighbor.systemName))
+          if (systems?.size && !systems.has(peer.device)) return physicalConflict('LLDP 与 LACP 对端设备不一致', evidence)
+        }
+        const up = peer.port.link === 'up' && (!peer.port.hostObserved || peer.port.hostObserved.link === 'up')
+        return { peer, source: 'lacp', status: up ? 'matched' : 'candidate', evidence,
+          reason: up ? '交换机与对端的 LACP 系统和成员端口号双向吻合' : '对端成员口状态未确认，请核对接线' }
+      }
+    }
+
     function findSwitchPeers(devices, links = [], received = cachedNeighbors(devices)) {
       const index = inventory(devices)
       const claims = new Map(), direct = new Map(), rows = []
       const receivedAt = reversePeers(devices, received, index.terminals, direct)
+      const member = switchMembers(devices, index)
       for (const device of devices) {
         const scan = device.switchDiscovery
         if (device.kind !== 'switch' || scan?.failedAt) continue
@@ -17171,9 +17300,11 @@ window.__ModuleLoader__.load({
           const down = reading?.link === 'down' || port.link === 'down'
           const fresh = scan?.collectedAt && reading?.collectedAt === scan.collectedAt
           if (!reverse && (!fresh || down)) continue
-          const forward = fresh && !down && identify(reading, index)
+          const forward = fresh && !down && (!reading.trunk || reading.neighbors?.length) && identify(reading, index)
           if (forward?.peer && reading.neighbors?.length) add(direct, socketKey(forward.peer.b), source)
-          const result = reconcile(reading, forward, reverse)
+          const seen = reconcile(reading, forward, reverse)
+          const result = fresh && !down ? member(reading, seen) : seen
+          if (result?.source === 'lacp') add(direct, socketKey(result.peer.b), source)
           if (!result) continue
           const { peer, ...details } = result
           const row = { a, ...details }
@@ -19205,6 +19336,15 @@ window.__ModuleLoader__.load({
         delta(item, '链路', state(prev), state(next))
         if (!prev || !next) return
         delta(item, 'PortId', prev.portId, next.portId)
+        if (after.kind === 'switch') {
+          const vlan = row => row.vlan && [row.vlan.type, 'PVID ' + row.vlan.pvid, row.vlan.allowed].join(' · ')
+          const trunk = row => [row.trunk, row.trunkState].filter(Boolean).join(' ')
+          const speed = row => row.stats?.speedMbps && row.stats.speedMbps + ' Mbps'
+          delta(item, '聚合成员', trunk(prev), trunk(next))
+          delta(item, 'VLAN', vlan(prev), vlan(next))
+          delta(item, '速率', speed(prev), speed(next))
+          return
+        }
         if (after.kind === 'array') {
           delta(item, 'VRF', prev.vrf || '未记录', next.vrf || '未记录')
           delta(item, '网卡名', prev.nic || '未匹配', next.nic || '未匹配')

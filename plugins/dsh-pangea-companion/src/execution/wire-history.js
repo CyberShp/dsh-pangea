@@ -43,9 +43,17 @@ function comparableScan(device) {
   const [field, observation] = methods[device.kind]
   const scan = device[field]
   if (!scan?.collectedAt || scan.failedAt) return device
-  return { ...device, [field]: { ...scan, collectedAt: null }, ports: device.ports.map(p =>
-    p[observation]?.collectedAt === scan.collectedAt
-      ? { ...p, [observation]: { ...p[observation], collectedAt: null } } : p) }
+  return { ...device, [field]: { ...scan, collectedAt: null }, ports: device.ports.map(p => {
+    if (p[observation]?.collectedAt !== scan.collectedAt) return p
+    const row = { ...p[observation], collectedAt: null }
+    // Traffic counters advance between captures even on an unchanged cable.
+    // Retain negotiated link properties, VLAN and aggregate identities.
+    if (device.kind === 'switch' && row.stats) {
+      const { speedMbps, duplex, flowControl } = row.stats
+      row.stats = { speedMbps, duplex, flowControl }
+    }
+    return { ...p, [observation]: row }
+  }) }
 }
 
 // Replay a successful collector response through the same identity mapping as

@@ -3,11 +3,12 @@ import { generateKeyPairSync } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import ssh2 from 'ssh2'
-import { collectSwitch } from '../src/execution/switch-collect.js'
+import { collectSwitch, lookupSwitchMac } from '../src/execution/switch-collect.js'
 import { attachSwitchEvidence, attachSwitchLocal, switchInterfaces } from '../src/execution/switch-output.js'
 import { PangeaSshRuntime } from '../src/execution/ssh.js'
 
-const commands = ['display interface brief', 'display lldp neighbor', 'display mac-address dynamic', 'display lldp local']
+const commands = ['display interface brief', 'display lldp neighbor', 'display mac-address dynamic', 'display lldp local',
+  'display eth-trunk', 'display port vlan', 'display interface']
 const interfaces = [
   'PHY: Physical',
   'Interface                  PHY     Protocol    InUti OutUti inErrors outErrors',
@@ -73,7 +74,40 @@ const local = [
   'Interface Eth-Trunk1:',
   'Port ID : bundle',
 ].join('\r\n')
-const outputs = [interfaces, lldp, fdb, local]
+const trunk = `Eth-Trunk1's state information is:
+Local:
+LAG ID: 1 Working Mode: Static
+System Priority: 32768 System ID: 0200-0000-00ff
+Operating Status: up Number Of Up Ports In Trunk: 1
+ActorPortName  Status  PortType PortPri PortNo PortKey PortState Weight
+25GE1/0/1 Selected 25GE 32768 45 405 10111100 1
+GE1/0/2 Unselect GE 32768 15 401 10110000 1
+Partner:
+ActorPortName SysPri SystemID PortPri PortNo PortKey PortState
+GE1/0/2 32768 0200-0000-0001 32768 7 17 10111100
+25GE1/0/1 32768 0200-0000-0001 32768 8 17 10111100`
+const vlans = `Port Link Type PVID Trunk VLAN List
+Eth-Trunk1 trunk 300 300 301
+                    311 to 320
+XGE1/0/3:1 access 13 --`
+const stats = `25GE1/0/1 current state : UP (ifindex: 12)
+Description: hidden-test-account
+Speed: 25000, Loopback: NONE
+Duplex: FULL, Negotiation: ENABLE
+Input Flow-control: ENABLE, Output Flow-control: DISABLE
+Input : 9007199254740993 bytes, 999 packets
+Output: 3000 bytes, 25 packets
+Input:
+Total Error: 8
+CRC: 6, Giants: 2
+Output:
+Total Error: 2
+Eth-Trunk1 current state : UP
+CRC: 67, Giants: 9
+XGE1/0/3:1 current state : UP
+Speed: 10000, Loopback: NONE
+Input Flow-control: DISABLE, Output Flow-control: DISABLE`
+const outputs = [interfaces, lldp, fdb, local, trunk, vlans, stats]
 const secret = 'test-switch-secret'
 
 function options(port = 2222) {
@@ -173,14 +207,14 @@ async function switchServer(t, shell) {
   return { port: listener.address().port, writes, connections: () => connections }
 }
 
-test('本地 SSH2 交换机交互式终端自动翻页，单次登录只读四条命令', async t => {
+test('本地 SSH2 交换机交互式终端自动翻页，单次登录只读七张表，不逐口扫描', async t => {
   const server = await switchServer(t, true)
   const messages = []
   const result = await collectSwitch({ ...options(server.port), progress: (_, text) => messages.push(text) })
   assert.deepEqual(messages.filter(text => text.startsWith('display ')), commands)
   assert.doesNotMatch(messages.join(), /internal banner|test-switch-secret|switch-reader|Welcome|CE-lab/)
   assert.equal(server.connections(), 1)
-  assert.deepEqual(server.writes, [commands[0] + '\n', commands[1] + '\n', ' ', commands[2] + '\n', commands[3] + '\n'])
+  assert.deepEqual(server.writes, [commands[0] + '\n', commands[1] + '\n', ' ', ...commands.slice(2).map(c => c + '\n')])
   assert.deepEqual(result.warnings, [])
   assert.ok(Number.isFinite(Date.parse(result.collectedAt)))
   assert.deepEqual(result.local, { chassisId: '0200-0000-00ff', systemName: 'CE-lab' })
@@ -190,7 +224,19 @@ test('本地 SSH2 交换机交互式终端自动翻页，单次登录只读四�
   assert.equal(result.ports[0].neighbors[0].portId, 'ens2f0')
   assert.equal(result.ports[2].neighbors[1].portId, 'A.IOM0.P1')
   assert.equal(result.ports[2].macs.length, 2)
-  assert.doesNotMatch(JSON.stringify(result), /internal banner|test-switch-secret|switch-reader|Welcome/)
+  assert.doesNotMatch(JSON.stringify(result), /internal banner|test-switch-secret|switch-reader|Welcome|hidden-test-account/)
+  const [member, standby, breakout] = result.ports
+  assert.deepEqual(member.lacp, { bond: 'Eth-Trunk1', actorSystem: '02:00:00:00:00:ff', actorPort: 45,
+    partnerSystem: '02:00:00:00:00:01', partnerPort: 8 })
+  assert.deepEqual(member.vlan, { type: 'trunk', pvid: 300, allowed: '300 301 311 to 320' })
+  assert.deepEqual(member.trunkMacs, ['02:00:00:00:00:04'])
+  assert.deepEqual(member.macs, ['02:00:00:00:00:01'])
+  assert.deepEqual(member.stats, { speedMbps: 25000, duplex: 'FULL', flowControl: 'RX ENABLE / TX DISABLE',
+    rxBytes: '9007199254740993', rxPackets: 999, txBytes: 3000, txPackets: 25, crc: 6, rxErrors: 8, txErrors: 2 })
+  assert.equal(standby.lacp, undefined)
+  assert.equal(standby.trunkState, 'Unselect')
+  assert.deepEqual(breakout.vlan, { type: 'access', pvid: 13, allowed: '--' })
+  assert.deepEqual(breakout.stats, { speedMbps: 10000, flowControl: 'DISABLE' })
 })
 
 test('仅支持 exec 的 SSH2，LLDP 权限不足时保留接口状态与 MAC', async t => {
@@ -285,4 +331,67 @@ test('交换机未支持本地 LLDP 时短时结束，保留邻居和物理口�
   assert.equal(result.ports[0].neighbors[0].systemName, 'io-host')
   assert.equal(result.ports[0].link, 'up')
   assert.equal(calls.at(-1).timeout, 3000)
+})
+
+test('未同步、过期、重复行和缺失的对端信息，均不能被当作有效 LACP 成员', async () => {
+  for (const value of [
+    trunk.replace(/10111100$/, '10111101'), trunk.replace(/10111100$/, '10101100'),
+    trunk.replace('Operating Status: up', 'Operating Status: down'),
+    trunk.split('Partner:')[0], trunk + '\n' + trunk.split('\n').at(-1), trunk + '\n' + trunk,
+  ]) {
+    const ssh = {
+      createSession: () => ({ getClient: async () => ({}), close() {} }),
+      exec: async (_, command) => ({ success: true, stdout: command === commands[4] ? value : outputs[commands.indexOf(command)] }),
+    }
+    const result = await collectSwitch({ ...options(), ssh })
+    assert.equal(result.ports[0].lacp, undefined)
+    assert.equal(result.ports[0].neighbors[0].portId, 'ens2f0')
+  }
+})
+
+test('辅助表无权限、超长或未完整翻页时保留基础采集且不保存残缺的聚合与统计信息', async () => {
+  for (const extra of [() => 'Error: Permission denied.', value => value.padEnd(2 * 1024 * 1024), value => value + '\n---- More ----']) {
+    const ssh = {
+      createSession: () => ({ getClient: async () => ({}), close() {} }),
+      exec: async (_, command) => {
+        const i = commands.indexOf(command)
+        return { success: true, stdout: i >= 4 ? extra(outputs[i]) : outputs[i] }
+      },
+    }
+    const result = await collectSwitch({ ...options(), ssh })
+    assert.equal(result.ports[0].lacp, undefined)
+    assert.equal(result.ports[0].stats, undefined)
+    assert.equal(result.ports[0].vlan, undefined)
+    assert.deepEqual(result.ports[0].macs, ['02:00:00:00:00:01'])
+    assert.match(result.warnings.join(), /聚合成员.*VLAN.*接口统计/)
+  }
+})
+
+test('按 MAC 反查仅执行规范化后的单条命令，物理与聚合分别展示，不泄漏 CLI 文本', async () => {
+  const writes = []
+  let stdout = ['banner-credential', 'MAC Address VLAN/VSI/BD Learned-From Type',
+    '0200-0000-0001 21/-/- 25GE1/0/1 dynamic', '0200-0000-0001 22/-/- Eth-Trunk19 static',
+    'Total items displayed = 2'].join('\n')
+  const ssh = {
+    createSession: () => ({ getClient: async () => ({}), close() {} }),
+    async exec(_, command) { writes.push(command); return { success: true, stdout } },
+  }
+  const query = mac => lookupSwitchMac({ ...options(), ssh, mac })
+  for (const mac of ['xx', '02:00:00:00:00:01\nother', 'ff:ff:ff:ff:ff:ff', '00:00:00:00:00:00']) {
+    await assert.rejects(query(mac), { statusCode: 400 })
+  }
+  assert.equal(writes.length, 0)
+  const result = await query('02:00:00:00:00:01')
+  assert.deepEqual(writes, ['display mac-address 0200-0000-0001'])
+  assert.equal(result.mac, '02:00:00:00:00:01')
+  assert.deepEqual(result.entries, [{ port: '25GE1/0/1', vlan: '21/-/-', type: 'dynamic', aggregate: false },
+    { port: 'Eth-Trunk19', vlan: '22/-/-', type: 'static', aggregate: true }])
+  assert.doesNotMatch(JSON.stringify(result), /banner/)
+  stdout = 'Total items displayed = 0'
+  assert.deepEqual((await query('0200.0000.0001')).entries, [])
+  for (const bad of ['Error: Permission denied.', '0200-0000-0002 10/- 25GE1/0/1 dynamic',
+    '0200-0000-0001 10/- 25GE1/0/1 dynamic\nTotal items displayed = 2', '---- More ----']) {
+    stdout = bad
+    await assert.rejects(query('020000000001'), { statusCode: 502 })
+  }
 })

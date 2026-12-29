@@ -406,10 +406,59 @@ function directPeers(devices, links, measurements, mixed) {
   return rows
 }
 
+// Aggregate MACs identify the whole bundle. Only reciprocal system + port
+// pairs can separate two physical members using the same address. Never
+// choose between duplicate actor IDs based on inventory or CLI row order.
+function switchMembers(devices, index) {
+  const actors = new Map(), partners = new Map()
+  const fresh = new Map([...index.terminals.values()].map(peer => [peer.port, peer]))
+  const actor = r => r.actorSystem + '/' + r.actorPort
+  const partner = r => r.partnerSystem + '/' + r.partnerPort
+  for (const device of devices) {
+    const sw = device.kind === 'switch'
+    if (device.hostDiscovery?.system?.virtual) continue
+    for (const port of device.ports) {
+      const obs = sw ? port.switchObserved : port.hostObserved || port.observed
+      const record = obs?.lacp
+      if (!record || record.bond !== (sw ? obs.trunk : obs.bond)) continue
+      add(actors, actor(record), port)
+      if (sw) add(partners, partner(record), port)
+    }
+  }
+  return (reading, other) => {
+    if (!reading.trunk) return other
+    const local = reading.lacp
+    const evidence = 'LACP · ' + reading.trunk + (local ? ' · ' + local.actorPort + ' ↔ ' + local.partnerPort : '')
+    const pending = () => other || unresolved('缺少双方可交叉核对的聚合成员记录', evidence)
+    if (!local || local.bond !== reading.trunk || !/^selected$/i.test(reading.trunkState) || reading.link !== 'up') return pending()
+    const owners = actors.get(partner(local))
+    if (actors.get(actor(local))?.size !== 1 || partners.get(partner(local))?.size !== 1 || owners?.size > 1) {
+      return physicalConflict('LACP 成员标识重复，无法唯一定位物理口', evidence)
+    }
+    const port = owners?.values().next().value
+    const peer = fresh.get(port)
+    if (!peer) return pending()
+    const remote = (peer.port.hostObserved || peer.port.observed).lacp
+    if (partner(remote) !== actor(local)) return physicalConflict('两端 LACP 记录指向不同成员口', evidence)
+    if (other?.status === 'conflict' || (other?.peer && other.peer !== peer) || reading.neighbors?.length > 1) {
+      return physicalConflict('LLDP 与 LACP 信息不一致，请核对端口', evidence)
+    }
+    const neighbor = reading.neighbors?.[0]
+    if (neighbor) {
+      const systems = index.systems.get(text(neighbor.systemName))
+      if (systems?.size && !systems.has(peer.device)) return physicalConflict('LLDP 与 LACP 对端设备不一致', evidence)
+    }
+    const up = peer.port.link === 'up' && (!peer.port.hostObserved || peer.port.hostObserved.link === 'up')
+    return { peer, source: 'lacp', status: up ? 'matched' : 'candidate', evidence,
+      reason: up ? '交换机与对端的 LACP 系统和成员端口号双向吻合' : '对端成员口状态未确认，请核对接线' }
+  }
+}
+
 export function findSwitchPeers(devices, links = [], received = cachedNeighbors(devices)) {
   const index = inventory(devices)
   const claims = new Map(), direct = new Map(), rows = []
   const receivedAt = reversePeers(devices, received, index.terminals, direct)
+  const member = switchMembers(devices, index)
   for (const device of devices) {
     const scan = device.switchDiscovery
     if (device.kind !== 'switch' || scan?.failedAt) continue
@@ -420,9 +469,11 @@ export function findSwitchPeers(devices, links = [], received = cachedNeighbors(
       const down = reading?.link === 'down' || port.link === 'down'
       const fresh = scan?.collectedAt && reading?.collectedAt === scan.collectedAt
       if (!reverse && (!fresh || down)) continue
-      const forward = fresh && !down && identify(reading, index)
+      const forward = fresh && !down && (!reading.trunk || reading.neighbors?.length) && identify(reading, index)
       if (forward?.peer && reading.neighbors?.length) add(direct, socketKey(forward.peer.b), source)
-      const result = reconcile(reading, forward, reverse)
+      const seen = reconcile(reading, forward, reverse)
+      const result = fresh && !down ? member(reading, seen) : seen
+      if (result?.source === 'lacp') add(direct, socketKey(result.peer.b), source)
       if (!result) continue
       const { peer, ...details } = result
       const row = { a, ...details }

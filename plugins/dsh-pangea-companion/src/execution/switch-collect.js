@@ -1,9 +1,14 @@
+import { physicalMac } from '../switch-discovery.js'
+import { attachSwitchDetails, switchMacEntries } from './switch-details.js'
 import { endpointHost } from './ssh.js'
 import { attachSwitchEvidence, attachSwitchLocal, switchInterfaces } from './switch-output.js'
 
 const localCommand = 'display lldp local'
-const commands = ['display interface brief', 'display lldp neighbor', 'display mac-address dynamic', localCommand]
-const timeout = command => command === localCommand ? 3000 : 15_000
+const base = ['display interface brief', 'display lldp neighbor', 'display mac-address dynamic', localCommand]
+// Three bulk reads keep the command count independent of the port count.
+// Before/after direct-path checks intentionally collect only the four base tables.
+const extended = [...base, 'display eth-trunk', 'display port vlan', 'display interface']
+const timeout = command => command === localCommand ? 3000 : command === 'display interface' ? 30_000 : 15_000
 const maxOutput = 2 * 1024 * 1024
 const more = /----[ \t]*More[ \t]*----/i
 const clean = text => text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\x08/g, '')
@@ -11,7 +16,7 @@ const failure = (message, statusCode) => Object.assign(new Error(message), { sta
 
 // VRP normally offers an interactive user view, not a Linux exec shell.
 // Keep one connection, advance its pager with Space and never change settings.
-function readShell(client, signal, progress) {
+function readShell(client, commands, signal, progress) {
   if (!client.shell) return null
   return new Promise(resolve => {
     const replies = []
@@ -77,13 +82,13 @@ function readShell(client, signal, progress) {
 
 // Some switches support SSH exec only. Pin all commands to this connection.
 // Never accept truncated output or the first page as a complete neighbor table.
-async function readExec(client, ssh, signal, progress) {
+async function readExec(client, ssh, commands, signal, progress) {
   const session = { getClient: () => client }
   const replies = []
   let interrupted = false
   for (const command of commands) {
     signal?.throwIfAborted()
-    if (interrupted && command === localCommand) break
+    if (interrupted && replies.length >= 3) break
     progress?.('collect', command, replies.length, commands.length)
     let result
     try { result = await ssh.exec('', command, timeout(command), { guard: true, session, signal }) } catch {}
@@ -100,7 +105,7 @@ async function readExec(client, ssh, signal, progress) {
   return replies
 }
 
-export async function collectSwitch({ profiles, ssh, profile, signal, progress, validateTables }) {
+async function readSwitch({ profiles, ssh, profile, signal, progress }, commands) {
   if (!profile || typeof profile.id !== 'string' || !profile.id || typeof profile.ip !== 'string' || !profile.ip ||
       Object.keys(profile).some(k => !['id', 'ip'].includes(k))) {
     throw failure('请选择已保存的交换机 SSH 连接。', 400)
@@ -120,7 +125,7 @@ export async function collectSwitch({ profiles, ssh, profile, signal, progress, 
     session = ssh.createSession(endpointHost(record.switch), signal)
     const client = await session.getClient()
     signal?.throwIfAborted()
-    replies = await readShell(client, signal, progress) ?? await readExec(client, ssh, signal, progress)
+    replies = await readShell(client, commands, signal, progress) ?? await readExec(client, ssh, commands, signal, progress)
   } catch {
     signal?.throwIfAborted()
     throw failure('无法建立交换机 SSH 连接，请检查交换机地址和登录配置。', 502)
@@ -129,11 +134,31 @@ export async function collectSwitch({ profiles, ssh, profile, signal, progress, 
   }
   signal?.throwIfAborted()
   if (!replies.length && replies.timedOut) throw failure('交换机响应超时，请检查登录提示和命令权限。', 504)
+  return replies
+}
+
+export async function lookupSwitchMac({ mac, ...options }) {
+  mac = physicalMac(mac)
+  if (!mac) throw failure('请输入完整的单播 MAC 地址。', 400)
+  const vrp = mac.replaceAll(':', '').match(/.{4}/g).join('-')
+  const [reply] = await readSwitch({ ...options, progress: undefined }, ['display mac-address ' + vrp])
+  const entries = switchMacEntries(reply, mac)
+  if (!entries) throw failure('未获得完整的 MAC 查询结果，请核对交换机命令权限和回显。', 502)
+  return { mac, entries, collectedAt: new Date().toISOString() }
+}
+
+export async function collectSwitch({ validateTables, ...options }) {
+  const { progress } = options
+  const replies = await readSwitch(options, validateTables ? base : extended)
   const ports = switchInterfaces(replies[0] || '')
   if (!ports.length) throw failure('display interface brief 未返回完整的物理端口数据，请核对交换机类型和命令权限。', 502)
-  const warnings = attachSwitchEvidence(ports, replies[1], replies[2])
+  const trunks = new Map()
+  const warnings = attachSwitchEvidence(ports, replies[1], replies[2], trunks)
   validateTables?.({ ports, lldp: replies[1], fdb: replies[2] })
   const local = attachSwitchLocal(ports, replies[3])
+  if (!validateTables && replies.length >= base.length) {
+    warnings.push(...attachSwitchDetails(ports, trunks, replies[4], replies[5], replies[6]))
+  }
   progress?.('collect', '识别 ' + ports.length + ' 个物理口，' + ports.filter(p => p.neighbors?.length).length + ' 个口有邻居记录')
   return { collectedAt: new Date().toISOString(), ports, warnings, ...(local && { local }) }
 }

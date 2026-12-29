@@ -453,3 +453,26 @@ test('候选在清单和图中显示同样的来源，选中后只提交版本�
   assert.deepEqual(form.payload, { network_selection: { revision: 2, host: 'h:H', array: 'd:A', paths: { target: [0] } } })
   assert.equal(form.issue, '')
 })
+
+test('交换机流量计数增长不抹掉同组网的实测直连记录，VLAN 变化仍要求复测', async t => {
+  const { store, devices } = await lab(t)
+  const list = devices()
+  const obs = list[2].ports[0].switchObserved
+  obs.stats = { speedMbps: 25000, rxBytes: 100, txPackets: 10, crc: 0 }
+  obs.vlan = { type: 'access', pvid: 10, allowed: '--' }
+  const first = await store.save({ revision: 0, devices: list, networks: [network] })
+  store.recordObservation({ action: 'probe_direct', deviceIds: network.deviceIds, revision: first.revision, mixed: true },
+    { cleanup: 'verified', coverage, measurements: [{ ...capture, directInferred: true }] })
+  const saved = await store.save(first)
+  assert.equal(inventory(saved)[0].strength, 'observed')
+  const scan = saved.devices[2]
+  scan.switchDiscovery.collectedAt = '2026-12-22T00:01:01.000Z'
+  for (const p of scan.ports) p.switchObserved.collectedAt = scan.switchDiscovery.collectedAt
+  scan.ports[0].switchObserved.stats.rxBytes += 120
+  scan.ports[0].switchObserved.stats.txPackets++
+  const refreshed = await store.save(saved)
+  assert.equal(inventory(refreshed)[0].stale, false)
+  assert.equal(inventory(refreshed)[0].strength, 'observed')
+  refreshed.devices[2].ports[0].switchObserved.vlan.pvid = 11
+  assert.equal(inventory(await store.save(refreshed))[0].stale, true)
+})

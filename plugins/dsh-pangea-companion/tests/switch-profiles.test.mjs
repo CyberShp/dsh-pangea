@@ -74,6 +74,7 @@ test('交换机 HTTP 路由只采集指定的保存连接，凭据不进入组�
     'display interface brief': 'Interface PHY Protocol\n10GE1/0/1 up down\n10GE1/0/2 down down\n',
     'display lldp neighbor': '10GE1/0/1 has 1 neighbor(s):\nChassis ID : 0200-0000-0001\nPort ID : ens3f0\nSystem name : host1',
     'display mac-address dynamic': '0200-0000-0002  101  10GE1/0/1  dynamic',
+    'display mac-address 0200-0000-0002': '0200-0000-0002 101/-/- Eth-Trunk9 dynamic',
   }
   const ssh = {
     createSession(host) {
@@ -119,6 +120,16 @@ test('交换机 HTTP 路由只采集指定的保存连接，凭据不进入组�
   assert.deepEqual(result.ports[0].macs, ['02:00:00:00:00:02'])
   const { device } = mergeSwitch({ id: 's', name: 'CE1', kind: 'switch', ports: [] }, result, scan.profile)
   const bound = await topology.save({ revision: 0, networks: [], devices: [device] })
+  const lookup = { action: 'lookup_switch_mac', profile: { id, ip }, mac: '02:00:00:00:00:02' }
+  await request({ ...lookup, command: 'other' }, 400)
+  await request({ ...lookup, profile: { id, ip, password } }, 400)
+  await request({ ...lookup, mac: '0200-0000-0002; other' }, 400)
+  await request({ ...lookup, profile: { id, ip: '192.0.2.100' } }, 409)
+  assert.equal(calls.length, 1)
+  const located = await request({ ...lookup, connectionDrafts: [] })
+  assert.deepEqual(located.entries, [{ port: 'Eth-Trunk9', type: 'dynamic', aggregate: true, vlan: '101/-/-' }])
+  assert.equal(located.mac, lookup.mac)
+  assert.deepEqual((await topology.read()).devices, bound.devices)
   assert.doesNotMatch(JSON.stringify(bound), /username|reader|password|example-switch/)
   const remove = { action: 'delete_switch_profile', id }
   assert.match((await request(remove, 409)).error, /CE1/)
@@ -130,6 +141,7 @@ test('交换机 HTTP 路由只采集指定的保存连接，凭据不进入组�
   assert.equal((await request(remove)).removed, true)
   assert.deepEqual((await request('?switch_profiles=1')).profiles, [])
   await request(scan, 409)
-  assert.equal(calls.length, 1)
+  await request(lookup, 409)
+  assert.equal(calls.length, 2)
   assert.equal((await topology.read()).devices[0].ports.length, 2)
 })

@@ -39,7 +39,8 @@ function deviceTest(name, run) {
       if (!input) return { profiles: state.profiles, environments: state.environments }
       if (input.action === 'test_device_connection') return { status: 'ok', result: { connected: true } }
       if (state.fail) throw new Error('连接未成功')
-      if (input.action === 'collect_switch') return report
+      if (input.action === 'collect_switch') return state.report || report
+      if (input.action === 'lookup_switch_mac') return state.lookup(input,options.signal)
       if (input.action === 'collect_dorado' || input.action === 'collect_host') return state.collect(input)
       throw new Error('unexpected request')
     }
@@ -123,6 +124,54 @@ deviceTest('已保存的手动交换机可切换到已有 SSH 连接，筛选所
     assert.equal(manual.switchDiscovery, undefined)
     assert.deepEqual(manual.ports.map(p => p.id), first.ports.map(p => p.id))
     assert.ok(manual.ports.every(p => p.link === 'unknown' && !p.switchObserved))
+  })
+
+deviceTest('展示聚合与计数，在线反查 MAC 不改写接线，筛选改变后丢弃过期结果',
+  async ({ mount, state, field, click, input, calls, find }) => {
+    state.report = structuredClone(report)
+    const mac = '02:00:00:00:00:09'
+    Object.assign(state.report.ports[0], {
+      trunk:'Eth-Trunk9', trunkState:'Selected', trunkMacs:[mac],
+      vlan:{type:'trunk', pvid:205, allowed:'205 300 to 310'},
+      lacp:{actorSystem:mac, actorPort:7, partnerSystem:'02:00:00:00:00:02', partnerPort:1},
+      stats:{speedMbps:25000, duplex:'FULL', flowControl:'ON', rxBytes:'9801259547777777555', txErrors:0, crc:4},
+    })
+    await mount({initialKind:'switch'})
+    await click('SSH 自动采集')
+    await input('连接名称','CE-A')
+    await input('管理地址',ip)
+    await input('用户名','operator')
+    await input('SSH 密码','sample-secret')
+    await click('采集端口')
+    const scan = calls.at(-1).input
+    const detail = find('.sw-facts')
+    assert.match(detail.querySelector('summary').textContent,/Eth-Trunk9 Selected.*PVID 205.*25 Gbit.*CRC 4/)
+    assert.match(detail.textContent,/02:00:00:00:00:02 \/ 1.*205 300 to 310.*9801259547777777555.*发送错包0/)
+    assert.equal(detail.querySelector('[data-error=true]').textContent,'4')
+    for (const term of ['Eth-Trunk9','205','0200-0000-0009']) {
+      await input('筛选交换机端口',term)
+      assert.equal(find('.sw-list').querySelectorAll('.sw-record:not(.sw-head)').length,1)
+    }
+    assert.equal(calls.at(-1).input,scan)
+    state.lookup = () => ({mac,entries:[{port:'Eth-Trunk9',vlan:'205/-/-',type:'dynamic',aggregate:true}]})
+    await click('在线查 MAC')
+    assert.deepEqual(calls.at(-1).input,{...scan, action:'lookup_switch_mac', mac})
+    assert.match(find('.sw-answer').textContent,/Eth-Trunk9.*205.*仅定位到聚合组/)
+    state.lookup = () => ({mac,entries:[]})
+    await click('在线查 MAC')
+    assert.match(find('.sw-answer').textContent,/未查到/)
+    let signal, finish
+    state.lookup = (_,s) => { signal=s; return new Promise(resolve=>{finish=resolve}) }
+    await click('在线查 MAC')
+    await input('筛选交换机端口','')
+    assert.equal(signal.aborted,true)
+    finish({mac,entries:[]})
+    await input('筛选交换机端口','25GE')
+    assert.equal(find('.sw-answer'),null)
+    assert.ok(field('筛选交换机端口'))
+    await click('保存设备')
+    assert.deepEqual(state.devices[0].ports[0].switchObserved.macs, report.ports[0].macs)
+    assert.ok(!JSON.stringify(state.devices).includes('sample-secret'))
   })
 
 deviceTest('交换机在设备页测试、采集、取消均不提前创建连接，密码和私钥口令只进入临时请求',

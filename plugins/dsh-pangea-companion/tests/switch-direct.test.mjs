@@ -8,7 +8,8 @@ import { mergeDorado } from '../src/dorado-discovery.js'
 import { parseHostInventory } from '../src/execution/host-collect.js'
 import { mergeHost } from '../src/host-discovery.js'
 import { ManualTopologyStore } from '../src/execution/manual-topology.js'
-import { findDirectPeers, findSwitchPeers } from '../src/switch-peers.js'
+import { mergeSwitch } from '../src/switch-discovery.js'
+import { findDirectPeers, findSwitchPeers, findTopologyPeers } from '../src/switch-peers.js'
 import { selectedWires } from '../src/switch-peer-view.js'
 import { socketKey } from '../src/manual-wiring.js'
 import { displayPortLink } from '../src/dorado-editor.js'
@@ -412,3 +413,85 @@ test('工具未上传、返回错误主机或模式与未命中标记帧分别�
     assert.match(find('.sp-row[data-state=unresolved]').textContent, /阵列未收到本轮标记帧/)
     assert.equal(button('加入组网草稿').disabled, true)
   }))
+
+function switchedBonds() {
+  const [host, array] = bonded()
+  const ports = []
+  for (const [i, device] of [host, array].entries()) {
+    for (const port of device.ports.slice(0, 2).reverse()) {
+      const obs = port.hostObserved || port.observed
+      const local = obs.lacp
+      local.partnerSystem = mac(9)
+      local.partnerPort = 10 + ports.length
+      const trunk = 'Eth-Trunk' + (i + 1)
+      ports.push({ name: '25GE1/0/' + (ports.length + 1), link: 'up', trunk, trunkState: 'Selected',
+        trunkMacs: [local.actorSystem], stats: { speedMbps: 25000, crc: 0, rxBytes: '9100000000000000' },
+        vlan: { type: 'trunk', pvid: 11, allowed: '11 to 18' },
+        lacp: { bond: trunk, actorSystem: local.partnerSystem, actorPort: local.partnerPort,
+          partnerSystem: local.actorSystem, partnerPort: local.actorPort } })
+    }
+  }
+  let i = 0
+  const sw = mergeSwitch({ kind: 'switch', name: 'CE', id: 's', ports: [] }, { collectedAt, ports },
+    { id: 'ce', ip: '192.0.2.5' }, () => 'sw' + i++).device
+  return [host, array, sw]
+}
+
+test('交换机双向 LACP 对准主机与阵列各自的物理成员，组 MAC 不落到单口，保存重读仍可复核', async t => {
+  const db = await topology(t)
+  const devices = switchedBonds()
+  const [host, array, sw] = devices
+  const obs = sw.ports[0].switchObserved
+  const expected = structuredClone(obs)
+  obs.stats.secret = 'do not save'
+  obs.vlan.raw = 'do not save'
+  obs.lacp.credentials = 'do not save'
+  await db.save({ devices, networks: [], revision: 0 })
+  const saved = await db.read()
+  assert.deepEqual(saved.devices[2].ports[0].switchObserved, expected)
+  const rows = findTopologyPeers(saved.devices)
+  assert.deepEqual(rows.map(row => [row.status, row.source]), Array(4).fill(['matched', 'lacp']))
+  assert.deepEqual(rows.map(row => row.b.portId), [host.ports[1].id, host.ports[0].id, array.ports[1].id, array.ports[0].id])
+  const plan = { id: 'bond', name: 'Bond4', deviceIds: ['h', 'd', 's'], links: all(rows) }
+  assert.equal(plan.links.length, 4)
+  await db.save({ ...saved, networks: [plan] })
+  const read = await db.read()
+  assert.deepEqual(findTopologyPeers(read.devices, read.networks[0].links).map(r => [r.status, r.confirmed]), Array(4).fill(['existing', true]))
+})
+
+test('聚合缺少成员记录或回显过期时不靠组 MAC 认线，LLDP 或反向记录冲突时只拦截异常线', () => {
+  for (const change of [
+    (h, a, s) => { delete s.ports[0].switchObserved.lacp },
+    (h, a, s) => { s.ports[0].switchObserved.trunkState = 'Unselect' },
+    (h, a, s) => { delete h.ports[1].hostObserved.lacp },
+    (h, a, s) => { h.ports[1].hostObserved.collectedAt = failedAt },
+  ]) {
+    const devices = switchedBonds()
+    change(...devices)
+    const rows = findSwitchPeers(devices)
+    assert.deepEqual(rows.map(r => r.status), ['unresolved', 'matched', 'matched', 'matched'])
+    assert.equal(all(rows).length, 3)
+  }
+  for (const change of [
+    (h, a, s) => { h.ports[1].hostObserved.lacp.partnerPort = 42 },
+    (h, a, s) => { s.ports[0].switchObserved.neighbors = [peer(0)] },
+    (h, a, s) => { s.ports[0].switchObserved.neighbors = [peer(0), peer(1)] },
+  ]) {
+    const devices = switchedBonds()
+    change(...devices)
+    const rows = findSwitchPeers(devices)
+    assert.equal(rows[0].status, 'conflict')
+    assert.equal(rows[0].physicalConflict, true)
+    assert.ok(all(rows).every(row => row.a.portId !== 'sw0'))
+  }
+})
+
+test('交换机多成员重复同一 LACP 标识，不按列表顺序选择一条线', () => {
+  for (const key of ['actorPort', 'partnerPort']) {
+    const devices = switchedBonds()
+    const ports = devices[2].ports
+    ports[1].switchObserved.lacp[key] = ports[0].switchObserved.lacp[key]
+    const rows = findSwitchPeers(devices)
+    assert.deepEqual(rows.map(r => r.status), ['conflict', 'conflict', 'matched', 'matched'])
+  }
+})

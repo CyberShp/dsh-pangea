@@ -344,7 +344,7 @@ export function createManualDevices(React, request) {
   const DoradoEditor = createDoradoEditor(React)
   const HostHardware = createHostHardware(React)
   const DeviceConnection = request && createDeviceConnection(React, request)
-  const SwitchPreview = createSwitchPreview(React)
+  const SwitchPreview = createSwitchPreview(React, request)
   const PeerEditor = createPeerEditor(React)
   const ProfileImport = request && createProfileImport(React, request)
   const button = (label, onClick, cls = '', attrs = {}) =>
@@ -953,7 +953,10 @@ export function createManualDevices(React, request) {
             value: connection, initialProfileId, isNew: !existing, active, disabled: locked || !!slotForm || !!customCard,
             onChange: connectionChanged }),
           automatic && collectionPanel(),
-          draft.switchDiscovery ? h(SwitchPreview, { key: draft.id, device: draft }) :
+          draft.switchDiscovery ? h(SwitchPreview, {
+            key: [draft.id, scan.collectedAt, connection?.revision, scan.failedAt].join('/'), device: draft,
+            connectionDrafts: connection?.connectionDrafts, online: automatic && !invalid && !needsScan && !draft.simulated, locked,
+          }) :
           discardDefaults ? null : hardware ? h('div', { className: 'md-column' },
             h(HostHardware, { key: draft.id, device: draft, change, locked, renderLocate: connection?.dirty || needsScan ? undefined : renderLocate, frontImage: manualDeviceImage(h, draft) }),
             logicalInterfaces(draft.hostDiscovery?.logical),

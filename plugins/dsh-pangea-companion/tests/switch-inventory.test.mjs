@@ -88,3 +88,22 @@ test('重采缺失、采集失败、切回手动均不沿用历史状态或改�
     assert.deepEqual(data.networks[0].links, plan.links)
   }
 })
+
+test('交换机刷新对比 PVID、允许 VLAN、聚合组与速率，流量变化不产生配置差异', () => {
+  const before = structuredClone(sw)
+  const row = before.ports[0].switchObserved
+  row.vlan = { type: 'trunk', pvid: 10, allowed: '1 10' }
+  row.stats = { speedMbps: 25000, rxPackets: 90 }
+  row.trunk = 'Eth-Trunk8'
+  const after = structuredClone(before)
+  after.switchDiscovery.collectedAt = '2026-12-26T04:02:00Z'
+  for (const p of after.ports) p.switchObserved.collectedAt = after.switchDiscovery.collectedAt
+  const next = after.ports[0].switchObserved
+  next.stats.rxPackets++
+  assert.deepEqual(inventoryChanges(before, after), [])
+  next.vlan.allowed = '1 10 12'
+  next.stats.speedMbps = 10000
+  next.trunk = 'Eth-Trunk9'
+  const changes = inventoryChanges(before, after)
+  assert.deepEqual(changes.map(r => [r.field, r.after]), [['聚合成员', 'Eth-Trunk9'], ['VLAN', 'trunk · PVID 10 · 1 10 12'], ['速率', '10000 Mbps']])
+})

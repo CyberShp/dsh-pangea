@@ -2,7 +2,8 @@ import { physicalMac, switchPortKey } from '../switch-discovery.js'
 
 // VRP may abbreviate the same physical jack differently in each table.
 // Keep the spelling from display interface brief for inventory and display.
-const physical = /^(?:Ethernet|Eth|GigabitEthernet|GE|XGigabitEthernet|XGE|MultiGE|(?:\d+|\d+\.\d+)(?:GE|GigabitEthernet))\d+(?:\/\d+){1,3}(?::\d+)?$/i
+export const physical = /^(?:Ethernet|Eth|GigabitEthernet|GE|XGigabitEthernet|XGE|MultiGE|(?:\d+|\d+\.\d+)(?:GE|GigabitEthernet))\d+(?:\/\d+){1,3}(?::\d+)?$/i
+export const trunkName = value => /^eth-trunk\d{1,5}$/i.test(value) ? 'Eth-Trunk' + value.slice(9) : ''
 const key = switchPortKey
 const rows = text => text.split(/[\r\n]+/).map(s => s.trim())
 
@@ -55,27 +56,31 @@ function neighbors(text) {
   return groups
 }
 
-function learned(text) {
+function learned(text, trunks) {
   const result = new Map()
   for (const row of rows(text)) {
     if (!/\bdynamic\b/i.test(row)) continue
     const [value, ...fields] = row.split(/\s+/)
     const mac = physicalMac(value)
     if (!mac) continue
-    const name = fields.find(field => physical.test(field))
-    if (!name) continue // Eth-Trunk, VXLAN and other logical destinations
-    const id = key(name)
-    if (!result.has(id)) result.set(id, new Set())
-    result.get(id).add(mac)
+    const name = fields.find(field => physical.test(field) || trunkName(field))
+    if (!name) continue
+    // An aggregate FDB hit cannot identify any of its individual members.
+    const trunk = trunkName(name)
+    const id = trunk || key(name)
+    const table = trunk ? trunks : result
+    if (!table.has(id)) table.set(id, new Set())
+    // Retain one overflow marker so the caller can report a truncated list.
+    if (table.get(id).size <= 64) table.get(id).add(mac)
   }
-  return result.size || /MAC\s+Address\s+.*(?:Type|Learned-From)|Total\s+items\s+displayed\s*=\s*0/i.test(text) ? result : null
+  return result.size || trunks.size || /MAC\s+Address\s+.*(?:Type|Learned-From)|Total\s+items\s+displayed\s*=\s*0/i.test(text) ? result : null
 }
 
-export function attachSwitchEvidence(ports, lldp, fdb) {
+export function attachSwitchEvidence(ports, lldp, fdb, trunks = new Map()) {
   const warnings = []
   const byName = new Map(ports.map(p => [key(p.name), p]))
   const groups = lldp && neighbors(lldp)
-  const macs = fdb && learned(fdb)
+  const macs = fdb && learned(fdb, trunks)
   if (!groups) warnings.push('未获得完整 LLDP 邻居表，请检查交换机权限和 LLDP 启用情况。')
   if (!macs) warnings.push('未获得动态 MAC 地址表，无法通过 MAC 辅助识别。')
   let capped = false
@@ -91,6 +96,7 @@ export function attachSwitchEvidence(ports, lldp, fdb) {
     if (items.size > 64) capped = true
     port.macs = Array.from(items).slice(0, 64)
   }
+  if ([...trunks.values()].some(group => group.size > 64)) warnings.push('部分聚合组超过 64 个动态 MAC，完整地址可按 MAC 在线查询。')
   if (capped) warnings.push('部分交换机端口记录较多，每口最多展示 16 个邻居和 64 个动态 MAC。')
   return warnings
 }

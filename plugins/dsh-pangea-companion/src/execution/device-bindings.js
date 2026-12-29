@@ -17,7 +17,7 @@ const key = (kind, id) => kind + ':' + id
 export async function devicePreview(input, environments, profiles, ssh, liveVerification) {
   const { action, connectionDrafts = [] } = input
   const testing = action === 'test_device_connection'
-  const kind = testing ? input.kind : { collect_host: 'host', collect_dorado: 'array', collect_switch: 'switch' }[action]
+  const kind = testing ? input.kind : { collect_host: 'host', collect_dorado: 'array', collect_switch: 'switch', lookup_switch_mac: 'switch' }[action]
   const targets = testing ? [input] : kind === 'array' ? input.profiles : [input.profile]
   if (!['host', 'array', 'switch'].includes(kind) || !Array.isArray(targets) ||
       !Array.isArray(connectionDrafts) || connectionDrafts.some(item =>
