@@ -47,6 +47,14 @@ test('original cases carry only selected stable keys and revisions into the inli
   for (const id of ['A', 'B', 'D']) app.render().find(node => node.props['aria-label'] === '选择 TC-' + id).props.onChange()
   const selected = app.render()
   const options = panel(selected)
+  assert.equal(options.selectionCount, 3)
+  const jump = selected.find(node => node.type === 'button' && node.children.includes('查看核验面板'))
+  const calls = []
+  const anchor = { focus: () => calls.push('focus'), scrollIntoView: () => calls.push('scroll') }
+  jump.props.onClick({ currentTarget: { closest: selector => selector === '.pangea-case-workspace' && {
+    querySelector: key => key === '.pangea-selected-verification' && anchor,
+  } } })
+  assert.deepEqual(calls, ['focus', 'scroll'])
   assert.deepEqual([options.cwd, options.dataRoot, options.runId], ['/workspace', '/data', 'run-a'])
   assert.deepEqual(Array.from(options.cases, row => [row.target_key, row.hash]), [['unit/a', 'hash-A']])
   assert.ok(selected.some(node => String(node.children[0]).includes('需使用对应打桩构建复测')))

@@ -159,11 +159,23 @@ async function setupPanel(t, recovery) {
     el.dispatchEvent(new window.Event('change', { bubbles: true }))
   })
   const button = label => get(label) || [...container.querySelectorAll('button')].find(el => el.textContent === label)
+  const visible = el => Boolean(el && !el.closest('[hidden],details:not([open])'))
   const click = async label => act(async () => {
     const el = button(label)
     assert.equal(el?.disabled, false, label)
+    assert.ok(visible(el), label + ' 必须可见')
     el.click()
   })
+  const fold = async (title, expanded) => {
+    const trigger = () => [...container.querySelectorAll('button[aria-expanded]')].find(b => b.textContent.startsWith(title))
+    assert.ok(visible(trigger()), title)
+    if ((trigger().getAttribute('aria-expanded') === 'true') !== expanded) await act(async () => trigger().click())
+    const panel = document.getElementById(trigger().getAttribute('aria-controls'))
+    assert.ok(panel, title + ' 关联的面板存在')
+    assert.equal(visible(panel), expanded, title)
+    assert.equal(trigger().getAttribute('aria-expanded'), String(expanded), title)
+    return panel
+  }
   async function render(n) {
     await act(async () => root.render(h(createCaseVerificationPanel(React), {
       cwd: '/demo', dataRoot: 'data', runId: 'run', cases: cases.slice(0, n), defaultProviderId: 'agent',
@@ -171,25 +183,69 @@ async function setupPanel(t, recovery) {
     await choose('本次核验环境', 'network:lab')
     await choose('组网存储阵列', 'a:ctl1')
   }
-  const fill = (field, value) => act(async () => {
+  const fill = async (field, value) => {
+    await fold('核验条件', true)
     const el = get(field)
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
-    el.dispatchEvent(new window.Event('input', { bubbles: true }))
-  })
-  return { s, starts, render, get, choose, button, click, fill, container, window,
+    assert.ok(visible(el), field)
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
+      el.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+  }
+  return { s, starts, render, get, choose, button, click, fill, container, window, fold, visible,
     clearTask: () => { received = null } }
 }
+
+test('单条与批量在用例中直接选路，切换连接详情不丢路径，也不隐藏选路错误', async t => {
+  const ui = await setupPanel(t)
+  if (!ui) return
+  const { render, starts, get, button, click, fold, visible, container } = ui
+  for (const count of [1, 2]) {
+    await render(count)
+    const panel = container.querySelector('.cv-network')
+    assert.ok(visible(panel))
+    assert.ok(visible(get('组网存储阵列')))
+    assert.ok(visible(button('重新读取组网')))
+    assert.equal(visible(button('图上选线')), false)
+    assert.equal(button('选择路径（3 条接线）').getAttribute('aria-expanded'), 'false')
+    assert.equal(button('连接详情').getAttribute('aria-expanded'), 'false')
+    assert.match((await fold('连接详情', true)).textContent, /登录 A 控.*192\.0\.2\.2.*login1/)
+    await fold('选择路径', true)
+    assert.equal(button('连接详情').getAttribute('aria-expanded'), 'false')
+    await click('接线 1 目标路径')
+    await fold('选择路径', false)
+    const notice = panel.querySelector('[role=status]')
+    assert.ok(visible(notice))
+    assert.match(notice.textContent, /还需选择/)
+    assert.equal(button(count === 1 ? '开始核验' : '核验所选 2 条').disabled, true)
+    await fold('选择路径', true)
+    await click('接线 2 目标路径')
+    await click('接线 3 对照路径')
+    await fold('连接详情', true)
+    assert.equal(button('更改路径（3 条接线）').getAttribute('aria-expanded'), 'false')
+    assert.equal(visible(button('图上选线')), false)
+    assert.ok(visible(panel.querySelector('[data-testid=path-target]')))
+    assert.ok(visible(panel.querySelector('[data-testid=path-control]')))
+    assert.equal(get('主机业务网口').value, 'ens2f0')
+    await click('互换目标与对照')
+    assert.equal(get('主机业务网口').value, 'ens2f1')
+    await click('清空选路')
+    assert.equal(get('主机业务网口').value, '')
+    assert.equal(starts.length, 0)
+  }
+})
 
 test('核验接线清单与图使用同一双端状态，选择目标或对照路径不改变线色', async t => {
   const ui = await setupPanel(t)
   if (!ui) return
-  const { s, render, click, container } = ui
+  const { s, render, click, container, fold } = ui
   const [host, array, sw] = s.devices
   sw.ports[1].link = 'up'
   host.ports[0].hostObserved.link = 'down'
   array.ports[1].observed = { collectedAt: time, portId: '0xEF', slotPort: 'A0-0', linkStatus: 'NOT_KNOWN' }
   host.ports[1].link = 'up'
   await render(1)
+  await fold('选择路径', true)
   const states = selector => [...container.querySelectorAll(selector)].map(row => row.dataset.cableState)
   const rows = 'div[data-cable-state]'
   assert.deepEqual(states(rows), ['up', 'down', 'unknown'])
@@ -209,8 +265,9 @@ test('核验接线清单与图使用同一双端状态，选择目标或对照�
 test('批量核验按所选接线填入条件，手工覆盖，单条可按端口身份复用，回看复查证据', async t => {
   const ui = await setupPanel(t)
   if (!ui) return
-  const { s, starts, render, get, choose, button, click, fill, container, clearTask } = ui
+  const { s, starts, render, get, choose, button, click, fill, container, clearTask, fold } = ui
   await render(2)
+  await fold('选择路径', true)
   await click('图上选线')
   await click('阵列 · IOM.H0.P0 · NVMe')
   await click('接线清单')
@@ -227,7 +284,7 @@ test('批量核验按所选接线填入条件，手工覆盖，单条可按端�
   assert.equal(get('目标控制器').value, '1')
   await fill('阵列业务端口', 'A.IOM1.P0')
   assert.equal(get('目标控制器').value, 'A')
-  assert.match(container.querySelector('[data-testid=task-hints] summary').textContent, /手动调整.*A.IOM1.P0/)
+  assert.match(container.querySelector('[data-testid=task-hints]').textContent, /手动调整.*A.IOM1.P0/)
   await fill('目标控制器', 'B')
   assert.equal(get('阵列业务端口').value, '')
   await click('恢复目标路径参数')
@@ -267,6 +324,7 @@ test('批量核验按所选接线填入条件，手工覆盖，单条可按端�
   assert.equal(get('接线 1 对照路径').getAttribute('aria-pressed'), 'true')
   await click('清空选路')
   assert.equal(get('主机业务网口').value, '')
+  await fold('选择路径', true)
   await click('接线 1 目标路径')
   assert.equal(get('主机业务网口').value, 'ens2f1')
   assert.equal(get('目标控制器').value, 'A')
@@ -312,7 +370,7 @@ test('目标与对照可选各自的 VLAN 和 IP，切换与互换同步更新�
     { port: 'A.IOM0.P0', target: 'array', field: 'link', roles: ['control'], before: 'UP', after: '未采到', unknown: true, status: 'unknown' },
   ] })
   if (!ui) return
-  const { s, starts, render, get, choose, click, fill, container, window, clearTask } = ui
+  const { s, starts, render, get, choose, click, fill, container, window, clearTask, fold } = ui
   const host = s.devices[0]
   host.ports.forEach((p, i) => {
     p.hostObserved = { name: 'ens2f' + i, link: 'up', ips: [], bond: 'bond0', collectedAt: time }
@@ -329,6 +387,7 @@ test('目标与对照可选各自的 VLAN 和 IP，切换与互换同步更新�
     await choose(input, option.value)
   }
   await render(1)
+  await fold('选择路径', true)
   await click('接线 1 目标路径')
   await click('接线 2 目标路径')
   assert.equal(get('主机业务 IP').value, '')

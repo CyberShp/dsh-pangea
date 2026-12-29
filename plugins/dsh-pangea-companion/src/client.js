@@ -7413,9 +7413,15 @@ window.__ModuleLoader__.load({
           const variants = item.variants ?? item.source_record?.body?.variants
           cases.push({ target_key: key, hash: reviewByKey[key]?.content_hash, domain: item.domain ?? body?.domain, variants: Array.isArray(variants) ? variants : [] })
         }
+        const skippedGroup = (reason, ids) => {
+          if (!ids.length) return null
+          if (ids.length === 1) return notice(reason + '，未纳入普通核验 · ' + ids[0])
+          return h('details', { className: 'notice warn' },
+            h('summary', { style: { cursor: 'pointer' } }, reason + '，已跳过 ' + ids.length + ' 条'),
+            h('div', { style: { overflowWrap: 'anywhere' } }, ids.join('、')))
+        }
         const skipped = h(React.Fragment, null,
-          needsBuild.length ? notice('需使用对应打桩构建复测，未纳入普通核验 · ' + needsBuild.join('、')) : null,
-          missingSteps.length ? notice('缺少原始步骤，未纳入普通核验 · ' + missingSteps.join('、')) : null)
+          skippedGroup('需使用对应打桩构建复测', needsBuild), skippedGroup('缺少原始步骤', missingSteps))
         if (!cases.length) return skipped
         const verificationKey = JSON.stringify([reviewScope, cases.map(c => [c.target_key, c.hash]), variantId])
         const savedVariant = verificationVariants.current.get(verificationKey)
@@ -7427,7 +7433,7 @@ window.__ModuleLoader__.load({
         }
         const task = selectedTask?.run_id === current.run_id ? selectedTask : null
         return h(React.Fragment, null, skipped, h(CaseVerificationPanel, {
-          key: verificationKey,
+          key: verificationKey, selectionCount: keys.length,
           cwd, dataRoot: snapshot.data_root || current.data_root || workbench?.data_root || '', runId: current.run_id, cases, initialVariant,
           defaultProviderId: task?.provider || createForm.provider_id || '',
           defaultAgentModel: task?.provider ? task.agent_model || '' : createForm.agent_model || '',
@@ -7579,9 +7585,17 @@ window.__ModuleLoader__.load({
             })))),
           filtered.length === 0 ? h('div', { className: 'b05-card', role: collectionWarning(health, 'test_cases') ? 'alert' : 'status' }, collectionEmpty('test_cases', '没有符合条件的测试用例。')) : null,
           h('div', { className: 'pangea-case-paging' }, h('button', { type: 'button', className: 'btn', disabled: page <= 1, onClick: () => setCasePage(page - 1) }, '上一页'), h('span', null, `第 ${page} / ${pages} 页 · 共 ${filtered.length} 条`), h('button', { type: 'button', className: 'btn', disabled: page >= pages, onClick: () => setCasePage(page + 1) }, '下一页')),
-          selectedCaseIds.length ? renderCaseVerification(selectedCaseIds) : null,
-          selectedCaseIds.length ? h('div', { className: 'b05-selected-bar' }, h('div', null, `已选择 ${selectedCaseIds.length} 条用例`, h('small', null, `含 ${selectedCaseIds.filter(id => !selectableIds.includes(id)).length} 条筛选外选择；可复制、导出或打桩` )),
-            h('div', { className: 'b05-head-actions' }, h('button', { type: 'button', onClick: () => setSelectedCaseIds([]) }, '清空选择'),
+          selectedCaseIds.length ? h('div', { className: 'pangea-selected-verification', tabIndex: -1 },
+            renderCaseVerification(selectedCaseIds)) : null,
+          selectedCaseIds.length ? h('div', { className: 'b05-selected-bar' }, h('div', null, `已选择 ${selectedCaseIds.length} 条用例`,
+            selectedVisible.length < selectedCaseIds.length && h('small', null, `含 ${selectedCaseIds.length - selectedVisible.length} 条筛选外选择`)),
+            h('div', { className: 'b05-head-actions' },
+              h('button', { type: 'button', onClick: event => {
+                const panel = event.currentTarget.closest('.pangea-case-workspace')?.querySelector('.pangea-selected-verification')
+                panel?.focus({ preventScroll: true })
+                panel?.scrollIntoView({ block: 'start' })
+              } }, '查看核验面板'),
+              h('button', { type: 'button', onClick: () => setSelectedCaseIds([]) }, '清空选择'),
               h('button', { type: 'button', onClick: () => openFaultInjection(selectedCaseIds) }, '打桩所选'),
               h('button', { type: 'button', disabled: selectedCaseIds.length === 0, onClick: () => { void copySelectedCases() } }, '复制选中用例'), h('button', { type: 'button', onClick: () => { setCaseExportScope(reviews?.counts?.adopted ? 'adopted' : 'all'); setCaseExportOpen(true); setCaseExportScope('selected') } }, '导出所选')) ) : null,
           renderCaseExportDialog(),

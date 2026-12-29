@@ -162,6 +162,12 @@ export const workflowLayoutCss = `
 .pangea-companion .b05-source-context { margin:12px 0; padding:12px; font-size:13px; }
 .pangea-companion .b05-source-code { font-size:12px; line-height:1.85; }
 .pangea-case-workspace .b05-section-head { align-items:center; margin:0 0 16px; }
+.pangea-case-workspace .b05-selected-bar { position:sticky; bottom:0; z-index:2; }
+.pangea-selected-verification { scroll-margin-top:16px; }
+.pangea-selected-verification:focus-visible { outline:2px solid #1264db; outline-offset:3px; }
+@media (max-height:520px), (max-width:620px) {
+  .pangea-case-workspace .b05-selected-bar { position:static; }
+}
 .pangea-companion :is(h1,h2)[tabindex="-1"]:focus { outline:none!important; }
 .pangea-case-workspace .b05-section-head h2 { font-size:20px; font-weight:600; }
 .pangea-case-workspace .b05-section-head p { margin:6px 0 0; color:#68727c; }

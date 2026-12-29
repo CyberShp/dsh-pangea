@@ -319,7 +319,8 @@ test('built-in SSH MCP uses the selected encrypted environment and shares verifi
     assert.equal((await call('exec', args)).stdout.trim(), 'expected')
     assert.deepEqual(service.getLocks(), {})
     enabled = false
-    assert.match((await call('exec', args, true)).error, /授权/)
+    assert.match((await call('exec', args, true)).error, /SSH 目标或连接已变化.*重新选择目标/)
+    assert.deepEqual(commands, ['echo expected'], 'a disabled binding cannot dispatch a second command')
     enabled = true
     const changed = await store.save({ ...saved, array: { ...saved.array, port: saved.array.port + (saved.array.port < 65535 ? 1 : -1) } })
     assert.notEqual(saved.updated_at, changed.updated_at)

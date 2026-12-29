@@ -85,6 +85,7 @@ const SHARED = [
   ['__verificationPaths', 'src/verification-paths.js'],
   ['__verificationMap', 'src/verification-map.js'],
   ['__verificationNetworksView', 'src/verification-networks-view.js'],
+  ['__caseVerificationUi', 'src/case-verification-ui.js'],
   ['__liveVerificationView', 'src/live-verification-view.js'],
   ['__riskIncrementalInsights', 'src/risk-and-incremental-insights.js'],
   ['__reviewPresentation', 'src/review-presentation.js'],

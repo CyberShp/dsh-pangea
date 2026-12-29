@@ -376,6 +376,12 @@ window.__ModuleLoader__.load({
     .pangea-companion .b05-source-context { margin:12px 0; padding:12px; font-size:13px; }
     .pangea-companion .b05-source-code { font-size:12px; line-height:1.85; }
     .pangea-case-workspace .b05-section-head { align-items:center; margin:0 0 16px; }
+    .pangea-case-workspace .b05-selected-bar { position:sticky; bottom:0; z-index:2; }
+    .pangea-selected-verification { scroll-margin-top:16px; }
+    .pangea-selected-verification:focus-visible { outline:2px solid #1264db; outline-offset:3px; }
+    @media (max-height:520px), (max-width:620px) {
+      .pangea-case-workspace .b05-selected-bar { position:static; }
+    }
     .pangea-companion :is(h1,h2)[tabindex="-1"]:focus { outline:none!important; }
     .pangea-case-workspace .b05-section-head h2 { font-size:20px; font-weight:600; }
     .pangea-case-workspace .b05-section-head p { margin:6px 0 0; color:#68727c; }
@@ -4560,6 +4566,10 @@ window.__ModuleLoader__.load({
     // Shared by the live verification and fault injection workspaces. All artwork
     // is local and decorative. Task state comes only from the visible labels.
     const paths = {
+      play: 'M6 4v16l14-8Z',
+      stop: 'M5 5h14v14H5z',
+      list: 'M4 6h1m3 0h12M4 12h1m3 0h12M4 18h1m3 0h12',
+      terminal: 'M3 4h18v16H3zM7 9l3 3-3 3m6 0h4',
       server: 'M4 3h16q1 0 1 1v6H3V4q0-1 1-1ZM3 14h18v6q0 1-1 1H4q-1 0-1-1ZM6.5 6.5h.1m-.1 11h.1m7.4-11h3m-3 11h3',
       array: 'M3 6C3 1.5 21 1.5 21 6S3 10.5 3 6Zm0 0v12c0 4.5 18 4.5 18 0V6M3 12c0 4.5 18 4.5 18 0',
       switch: 'M3 5h18q1 0 1 1v12q0 1-1 1H3q-1 0-1-1V6q0-1 1-1Zm3 5h12m-3-2.5L18 10l-3 2.5M18 14H6m3-2.5L6 14l3 2.5',
@@ -20557,6 +20567,7 @@ window.__ModuleLoader__.load({
     const { createVerificationMap } = __verificationMap
     const { observedLink, observedState } = __doradoDiscovery
     const { cableStatus, wireNumber, wireRecord } = __manualWiring
+    const { deskIcon } = __verificationWorkspaceUi
     // Shared by the case/batch panel and the direct-risk / fault-injection workspace.
     const endpoint = '/api/pangea-companion/environments'
     const verificationEnvironmentsUrl = endpoint + '?include_networks=1'
@@ -20691,6 +20702,7 @@ window.__ModuleLoader__.load({
 
     function verificationWiring(h, network, picker, hints) {
       if (!network?.links?.length) return null
+      const compact = picker?.compact
       const paths = picker?.paths || network.paths
       const statuses = network.links.map(({ a, b }) => cableStatus(endpointLink(a), endpointLink(b)))
       const info = end => [end.host_missing && '本次未采到', end.card_model, end.wwpn && 'WWPN ' + end.wwpn, end.port_id && 'PortId ' + end.port_id,
@@ -20713,9 +20725,10 @@ window.__ModuleLoader__.load({
               ' ', status.label),
             h('small', { style: muted }, linkText(b))),
           h('small', { style: { ...muted, color: record.review ? '#865511' : muted.color },
-            'data-wire-source': evidence?.source || 'manual' }, record.label, ' · ', record.detail),
-          metadata.length ? h('details', { style: muted },
+            'data-wire-source': evidence?.source || 'manual' }, record.label, !compact && ' · ' + record.detail),
+          metadata.length || compact ? h('details', { style: muted },
             h('summary', { style: { cursor: 'pointer' } }, [label, '端口记录'].filter(Boolean).join(' · ')),
+            compact && h('div', null, record.detail),
             metadata.map(end => h('div', { key: end.device }, end.device + ' · ' + info(end))),
             note && h('div', null, note)) :
             (note || label) && h('span', { style: muted }, [label, note].filter(Boolean).join(' · '))),
@@ -20724,24 +20737,34 @@ window.__ModuleLoader__.load({
             'aria-label': '接线 ' + (i + 1) + ' ' + name + '路径', 'aria-pressed': assigned === role,
             style: { fontSize: 12, minHeight: 28, padding: '3px 10px', color: assigned === role ? '#fff' : pathColors[role],
               background: assigned === role ? pathColors[role] : undefined },
-            onClick: () => picker.toggle(i, role) }, name))) :
+            onClick: () => picker.toggle(i, role) }, compact ? name + '路径' : name))) :
           assigned && h('strong', { style: { color: pathColors[assigned] } }, pathLabels[assigned] + '路径'))
       })
+      const action = (title, onClick) => onClick && h('button', {
+        type: 'button', className: 'pangea-lv-link', disabled: picker.busy, onClick,
+      }, title)
+      const restore = action('沿用上次路径', picker?.restore)
+      const clear = action('清空选路', picker?.clear)
+      const cables = [
+        picker && h('div', { style: { ...flexRow, padding: '6px 0' } },
+          h('button', { type: 'button', className: 'pangea-lv-link', 'aria-pressed': picker.showMap, onClick: picker.toggleMap },
+            picker.showMap ? '接线清单' : '图上选线'),
+          !picker.showMap && h('span', { style: { ...muted, flex: '1 1 240px' } },
+            compact ? '经过交换机时需逐段选线，再次点击可取消。' : '按接线选择目标与对照。经过交换机时，逐段选到另一端。再次点击可取消。'),
+          !compact && restore, !compact && clear),
+        picker?.showMap ? h(picker.MapView, { links: network.links, picker, labels: pathLabels, roleColors: pathColors, statuses, linkText }) :
+          h('div', { style: { display: 'grid', gap: 4, maxHeight: 280, overflowY: 'auto', padding: '3px 0' } }, rows)]
+      const swap = action('互换目标与对照', picker?.swap)
       return h('div', { style: { minWidth: 0, overflowWrap: 'anywhere' } },
         !picker && network.array?.login_controller && h('small', null, '登录 ' + network.array.login_controller + ' 控'),
         pathOverview(h, paths, network.links, picker, hints),
-        picker?.swap && h('button', { type: 'button', className: 'pangea-lv-link', disabled: picker.busy, onClick: picker.swap }, '互换目标与对照'),
-        h('details', { style: { margin: '6px 0' } },
+        compact ? h('div', { style: flexRow },
+          picker.disclosure('paths', (paths?.target ? '更改路径' : '选择路径') + '（' + rows.length + ' 条接线）', 'cable'),
+          swap, restore, clear, picker.controls) : swap,
+        compact ? h('div', { id: picker.panelId + '-paths', hidden: picker.open !== 'paths' }, ...cables) : h('details', { style: { margin: '6px 0' } },
           h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, '已保存接线（' + rows.length + '）',
             picker && h('small', { style: muted }, '  选择本次路径（可选）')),
-          picker && h('div', { style: { ...flexRow, padding: '6px 0' } },
-            h('button', { type: 'button', className: 'pangea-lv-link', 'aria-pressed': picker.showMap, onClick: picker.toggleMap },
-              picker.showMap ? '接线清单' : '图上选线'),
-            !picker.showMap && h('span', { style: { ...muted, flex: '1 1 240px' } }, '按接线选择目标与对照。经过交换机时，逐段选到另一端。再次点击可取消。'),
-            picker.restore && h('button', { type: 'button', className: 'pangea-lv-link', disabled: picker.busy, onClick: picker.restore }, '沿用上次路径'),
-            picker.clear && h('button', { type: 'button', className: 'pangea-lv-link', disabled: picker.busy, onClick: picker.clear }, '清空选路')),
-          picker?.showMap ? h(picker.MapView, { links: network.links, picker, labels: pathLabels, roleColors: pathColors, statuses, linkText }) :
-            h('div', { style: { display: 'grid', gap: 4, maxHeight: 280, overflowY: 'auto', padding: '3px 0' } }, rows)))
+          ...cables))
     }
 
     // Remember cable identities and chosen interface names after a successful start. Re-read
@@ -20893,17 +20916,20 @@ window.__ModuleLoader__.load({
       return { choice, devices, refs: { target: [handoff.key] }, revision: network.revision, at }
     }
 
-    function useVerificationNetwork(React, { network, environmentId, environments, busy, refresh, request, error, handoff }) {
+    function useVerificationNetwork(React, { network, environmentId, environments, busy, refresh, request, error, handoff, compact = false }) {
       const h = React.createElement
       const [choice, setChoice] = React.useState({})
       const [draft, setDraft] = React.useState(null)
       const MapView = React.useMemo(() => createVerificationMap(React), [])
       const [showMap, setShowMap] = React.useState(false)
+      const [open, setOpen] = React.useState('')
+      const panelId = React.useId()
       React.useEffect(() => {
         const start = wireHandoff(network, handoff)
         setChoice(start?.choice || {})
         setDraft(start)
         setShowMap(Boolean(start?.refs))
+        setOpen(start?.refs ? 'paths' : '')
       }, [network?.id, handoff?.requestId])
       if (!network) {
         const direct = environments.find(env => env.id === environmentId) || (!environmentId && environments.length === 1 && environments[0])
@@ -20916,20 +20942,31 @@ window.__ModuleLoader__.load({
       const selected = {}
       const selection = { revision: network.revision }
       const fields = []
+      const connections = []
       let issue = ''
       for (const role of Object.keys(labels)) {
         const items = network.targets[role]
         if (!items.length) continue
         const item = items.find(i => i.key === choice[role]) || (items.length === 1 ? items[0] : null)
         const profile = option => environments.find(row => row.id === option.profile_id)
-        const describe = option => {
+        const shortLabel = option => [option.name, option.login_controller && '登录 ' + option.login_controller + ' 控',
+          option.address || '缺管理地址'].filter(Boolean).join(' · ')
+        // Keep profile names in the picker if otherwise two logins look identical.
+        const brief = compact && new Set(items.map(shortLabel)).size === items.length
+        const describe = (option, concise = false) => {
           const source = profile(option)
           const ssh = source?.[role]
-          return [option.name, option.login_controller && '登录 ' + option.login_controller + ' 控', option.address || '缺管理地址',
-            ssh ? [source.name, ssh.username, ssh.port].filter(Boolean).join(' · ') : option.address ? '缺 SSH 连接' : ''].filter(Boolean).join(' · ')
+          const details = ssh ? !concise && [source.name, ssh.username, ssh.port].filter(Boolean).join(' · ') : option.address && '缺 SSH 连接'
+          return [shortLabel(option), details].filter(Boolean).join(' · ')
         }
-        fields.push(h('div', { key: role, style: { minWidth: 0, margin: '5px 0', overflowWrap: 'anywhere' } },
-          items.length === 1 ? h('div', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
+        if (compact && item) connections.push(h('div', { key: role }, labels[role] + ' · ' + describe(item)))
+        fields.push(h('div', { key: role, style: { minWidth: 0, margin: compact ? 0 : '5px 0', overflowWrap: 'anywhere' } },
+          items.length === 1 && compact ? h('div', { style: { display: 'flex', gap: 10, alignItems: 'center' } },
+            deskIcon(h, role === 'host' ? 'host' : 'server', 21),
+            h('div', { style: { minWidth: 0 } },
+              h('div', null, [role === 'host' ? '主机' : '阵列', item.name, item.login_controller && '登录 ' + item.login_controller + ' 控'].filter(Boolean).join(' · ')),
+              h('div', { className: 'cv-address' }, item.address || '缺管理地址')))
+            : items.length === 1 ? h('div', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
             h('span', null, labels[role]), h('span', { style: { minHeight: 32, alignContent: 'center', fontWeight: 400 } }, describe(item)))
             : h('label', { className: 'pangea-lv-field', style: { gridTemplateColumns: 'minmax(0,1fr)', marginBottom: 0 } }, h('span', null, labels[role]),
               h('select', { 'aria-label': mode + labels[role], disabled: Boolean(busy), value: item?.key || '',
@@ -20940,7 +20977,7 @@ window.__ModuleLoader__.load({
                   setChoice({ ...choice, [role]: e.target.value })
                 } },
                 h('option', { value: '' }, '请选择设备和 SSH 连接'),
-                items.map(o => h('option', { key: o.key, value: o.key }, describe(o))))),
+                items.map(o => h('option', { key: o.key, value: o.key }, describe(o, brief))))),
           item && !item.profile_id && (item.needs_repair ? h('small', null, '请到设备管理核对已绑定的 SSH 连接和采集来源。')
             : h(Connection, { key: network.id + item.key + item.address, React, request, role,
               device: item, revision: network.revision, refresh, disabled: Boolean(busy) }))))
@@ -21020,7 +21057,16 @@ window.__ModuleLoader__.load({
       }
       const target = paths?.target
       const swap = both => ({ target: both.control, control: both.target })
+      const disclosure = (id, title, icon) => h('button', { type: 'button', className: 'pangea-lv-link',
+        'aria-expanded': open === id, 'aria-controls': panelId + '-' + id, onClick: () => setOpen(open === id ? '' : id) },
+        deskIcon(h, icon, 15), title, h('span', { style: { transform: open === id ? 'rotate(-90deg)' : 'rotate(90deg)', display: 'inline-flex' } }, deskIcon(h, 'next', 14)))
+      const reload = h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy), onClick: refresh },
+        compact && deskIcon(h, 'refresh', 15), wired ? '重新读取组网' : '重新读取设备')
+      const help = !wired && h('small', { style: muted }, '需要指定目标路径或对照路径时，请选择有接线的已保存组网。')
+      const controls = compact && h(React.Fragment, null,
+        (connections.length > 0 || help) && disclosure('connections', '连接详情', 'link'), reload)
       const picker = { MapView, showMap, toggleMap: () => setShowMap(prev => !prev),
+        compact, open, panelId, disclosure, controls,
         paths, picked, selected, toggle, interfaces, automatic: complete, busy: Boolean(busy),
         choose: (key, value) => apply(picked, { ...interfaces, [key]: value }),
         swap: paths?.control && (() => apply(swap(picked), swap(interfaces))),
@@ -21039,22 +21085,178 @@ window.__ModuleLoader__.load({
           .map(item => [item.key, item.profile_version, item.binding_revision])]),
         pathKey: target && JSON.stringify(target.link_indices.map(i => refs[i])),
         hostKey: target && JSON.stringify([target.host_nic, target.host_ip, interfaces.target?.nic]),
-        fields: h('section', { key: network.id, className: 'pangea-lv-banner info', 'data-testid': 'verification-network',
-          style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 4, margin: '10px 0', overflowWrap: 'anywhere' } },
-          h('header', { style: { ...flexRow, justifyContent: 'space-between' } },
-            h('strong', null, mode + ' · ' + network.name),
-            h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy), onClick: refresh }, wired ? '重新读取组网' : '重新读取设备')),
+        fields: h('section', { key: network.id, className: compact ? 'cv-network' : 'pangea-lv-banner info', 'data-testid': 'verification-network',
+          'aria-label': compact ? mode + ' · ' + network.name : undefined,
+          style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: compact ? 10 : 4, margin: '10px 0', overflowWrap: 'anywhere' } },
+          !compact && h('header', { style: { ...flexRow, justifyContent: 'space-between' } },
+            h('strong', null, mode + ' · ' + network.name), reload),
           stale && h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy), onClick: () => setDraft(null) }, wired ? '取消带入，手动选路' : '确认当前选择'),
           incoming && !stale && h('small', null, '已带入接线 #' + String(draft.at + 1).padStart(2, '0') + '。' +
             (paths?.target ? '请确认目标路径。' : '请补齐设备和目标路径。')),
-          h('div', { className: 'pangea-lv-grid' }, fields), verificationWiring(h, network, picker),
-          !wired && h('small', { style: muted }, '需要指定目标路径或对照路径时，请选择有接线的已保存组网。'),
+          h('div', { className: 'pangea-lv-grid', style: compact ? { padding: '12px 14px', alignItems: 'center',
+            background: 'var(--cv-pale)', borderRadius: 9, gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,200px),1fr))' } : undefined }, fields),
+          verificationWiring(h, network, picker),
+          compact && !network.links.length && h('div', { style: flexRow },
+            picker.clear && h('button', { type: 'button', className: 'pangea-lv-link', disabled: picker.busy, onClick: picker.clear }, '清空选路'), controls),
+          compact ? h('div', { id: panelId + '-connections', hidden: open !== 'connections', style: muted }, connections, help) : help,
           detached.length > 0 && !issue && h('small', { style: muted }, '已保留设备保护项并开启严格隔离。原组合的测试资源、服务拓扑和激励手册不随设备带入。'),
-          issue && h('div', { role: 'status', style: { color: '#905110' } }, issue)),
+          issue && h('div', { role: 'status', className: compact ? 'cv-alert' : undefined, style: compact ? undefined : { color: '#905110' } }, issue)),
       }
     }
 
     return { verificationEnvironmentsUrl, verificationOptions, verificationWiring, networkRecovery, wireHandoff, useVerificationNetwork }
+    })()
+
+    const __caseVerificationUi = (() => {
+    const { deskIcon } = __verificationWorkspaceUi
+    const { Elapsed } = __verificationMotion
+    const { VerificationOutput } = __verificationOutput
+    // A saved pair identifies management endpoints. Only topology data can tell
+    // us the physical route, NICs, speed or link state.
+    function caseEndpoints(h, env) {
+      const ends = ['host', 'array'].filter(role => env?.[role] || env?.[role + '_ip'])
+      if (!ends.length) return null
+      return h('div', { className: 'cv-endpoints', 'aria-label': '核验设备' },
+        ends.map(role => h('div', { key: role },
+          deskIcon(h, role === 'host' ? 'host' : 'server', 21),
+          h('div', null, role === 'host' ? '主机' : '阵列',
+            h('div', { className: 'cv-address' }, env[role + '_ip'] || env[role]?.ip || '未记录管理地址')))))
+    }
+
+    // Keep drafts mounted across switches. Expensive viewers are passed as
+    // factories and only mounted while visible.
+    function caseDisclosures(h, id, section, select, items) {
+      const entries = items.filter(Boolean)
+      if (!entries.length) return null
+      return h('div', { className: 'cv-tools' },
+        h('div', { className: 'cv-actions' }, entries.map(([key, title, icon]) =>
+          h('button', { key, type: 'button', 'aria-controls': id + key, 'aria-expanded': section === key,
+            onClick: () => select(section === key ? '' : key) },
+          deskIcon(h, icon, 16), title, deskIcon(h, 'next', 14)))),
+        entries.map(([key, title, , content]) => h('div', {
+          key, id: id + key, role: 'region', 'aria-label': title, className: 'cv-fold', hidden: section !== key,
+        }, typeof content === 'function' ? section === key && content() : content)))
+    }
+
+    function caseProgress(React, task, model, message) {
+      const h = React.createElement
+      const progress = task.progress
+      const batch = progress?.target_count > 1 && progress.target_index > 0 && progress.target_index <= progress.target_count
+        ? '用例 ' + progress.target_index + '/' + progress.target_count : ''
+      return h('div', { className: 'cv-progress' },
+        h('div', { className: 'cv-row' },
+          h('span', { role: 'status' }, [batch, message || model.title || '等待进度回传'].filter(Boolean).join(' · ')),
+          task.created_at && h(Elapsed, { React, at: task.created_at })),
+        model.step && h('progress', { 'aria-label': '当前用例步骤', value: model.step[0], max: model.step[1] }))
+    }
+
+    // Opening the replay reads saved receipts only. Never dispatch a command.
+    function CasePlayback({ React, task, transcript, scope, pageSize, renderReceipt }) {
+      const h = React.createElement
+      const [limit, setLimit] = React.useState(pageSize)
+      const [expanded, setExpanded] = React.useState(null)
+      const rows = (transcript || []).filter(row => row.command_id && (!row.session_id || row.session_id === task.id))
+      if (!rows.length) return h('div', { role: 'status' }, '暂无命令回执')
+      return h('div', { className: 'cv-replay' },
+        rows.slice(-limit).reverse().map(row => {
+          const id = row.command_id
+          const failed = row.blocked || row.error || row.timed_out || row.success === false || Number(row.exit_code) > 0
+          const status = row.blocked ? '已拦截' : row.timed_out ? '超时' : row.exit_code != null ? 'exit ' + row.exit_code : failed ? '异常' : ''
+          const target = { host: '主机', array: '阵列' }[row.target] || row.target
+          return h('div', { key: id },
+            h('button', { type: 'button', 'aria-expanded': expanded === id, onClick: () => setExpanded(expanded === id ? null : id) },
+              deskIcon(h, 'next', 14), [id, target, row.kind, status].filter(Boolean).join(' · ')),
+            expanded === id && (row.full_output
+              ? h(VerificationOutput, { React, row: { command_id: id, state: failed ? 'failed' : 'done' }, task, scope })
+              : renderReceipt(h, row)))
+        }),
+        rows.length > limit && h('button', { type: 'button', onClick: () => setLimit(n => n + pageSize) }, '加载更早的回执'))
+    }
+
+    const casePanelCss = `
+    .pangea-lv.cv-panel {
+      --cv-accent:#1264db; --cv-ink:#202c3d; --cv-sub:#56687e; --cv-border:#cbd5e1; --cv-pale:#f5f8fc;
+      container:case-verify / inline-size; min-width:0; margin:14px 0; padding:18px 20px; line-height:1.55;
+      color:var(--cv-ink); background:#fff; border:1px solid #dce4ed; border-radius:13px;
+      box-shadow:0 2px 6px #19356206; overflow-wrap:anywhere; font-size:13px; font-weight:400;
+    }
+    .cv-panel [hidden] { display:none!important }
+    .cv-panel .vd-icon { flex:none }
+    .cv-panel .cv-row,.cv-panel .cv-title,.cv-panel .cv-actions,.cv-panel .cv-alert,.cv-panel .vo-tools,
+    .cv-panel .cv-endpoints,.cv-panel .cv-endpoints>div { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+    .cv-panel .cv-row { justify-content:space-between; margin-bottom:14px }
+    .cv-panel .cv-title { font-size:16px; font-weight:600 }
+    .cv-panel .cv-title>.vd-icon { color:var(--cv-accent) }
+    .cv-panel .cv-state { display:inline-flex; gap:6px; align-items:center; font-size:12px; color:var(--cv-sub); font-weight:400 }
+    .cv-panel .cv-state:before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor }
+    .cv-panel [data-tone=live] { color:var(--cv-accent) }
+    .cv-panel [data-tone=ok] { color:#087855 }
+    .cv-panel [data-tone=warn] { color:#90510a }
+    .cv-panel [data-tone=error] { color:#ac2e34 }
+    .cv-panel .cv-fields { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr); gap:12px; margin:12px 0 }
+    .cv-panel .cv-fields>:only-child { grid-column:1/-1 }
+    .cv-panel .pangea-lv-field { min-width:0; margin:0; gap:6px; color:var(--cv-sub); font-size:13px; font-weight:400 }
+    .pangea-lv.cv-panel .pangea-lv-field select { min-width:0; min-height:38px; background:white; border:1px solid var(--cv-border); color:var(--cv-ink); text-overflow:ellipsis }
+    .cv-panel .cv-single { color:var(--cv-ink); font-size:14px; align-content:center; min-height:38px }
+    .cv-panel .cv-endpoints { background:var(--cv-pale); gap:16px; padding:12px 16px; border-radius:9px; margin:12px 0 }
+    .cv-panel .cv-endpoints>div { min-width:0; flex-wrap:nowrap }
+    .cv-panel .cv-endpoints>div>div { min-width:0 }
+    .cv-panel .cv-endpoints>div+div { flex:1; justify-content:flex-end }
+    .cv-panel .cv-endpoints>div+div:before { content:''; flex:1; height:1px; background:#c9d7ea; margin-right:5px }
+    .cv-panel .cv-address { font:12px/1.55 Consolas,monospace; color:var(--cv-sub) }
+    .cv-panel .cv-actions { gap:8px; border-top:1px solid #e1e7ef; margin-top:16px; padding-top:15px }
+    .cv-panel .cv-actions button:last-child:not(:only-child) { margin-left:auto }
+    .pangea-lv.cv-panel :is(button.lv-btn,button.pangea-lv-link,.cv-actions button,.cv-replay button,summary) {
+      display:inline-flex; align-items:center; gap:7px; max-width:100%; min-height:34px; padding:6px 11px;
+      font:inherit; font-weight:500; line-height:1.4; text-align:left; white-space:normal; cursor:pointer; color:#29394d;
+      background:white; border:1px solid var(--cv-border); border-radius:8px; box-shadow:0 1px 2px #10203b06; text-decoration:none;
+    }
+    .pangea-lv.cv-panel :is(button.lv-btn,button.pangea-lv-link,.cv-actions button,.cv-replay button,summary):hover:not(:disabled),
+    .pangea-lv.cv-panel .cv-actions button[aria-expanded=true] { color:var(--cv-accent); background:#eef5ff; border-color:#9fc0f6; text-decoration:none }
+    .pangea-lv.cv-panel button.cv-primary.lv-btn { min-height:40px; padding:8px 18px; font-size:14px; border:0; background:var(--cv-accent); color:white; justify-content:center; font-weight:600 }
+    .pangea-lv.cv-panel button.cv-primary.lv-btn:hover:not(:disabled) { color:white; background:var(--cv-accent); filter:brightness(.94) }
+    .pangea-lv.cv-panel button.cv-primary.danger { --cv-accent:#c83437 }
+    .pangea-lv.cv-panel button:disabled { cursor:not-allowed }
+    .cv-panel .cv-actions button>svg:last-child,.cv-panel .cv-replay button[aria-expanded=true]>svg { transform:rotate(90deg) }
+    .cv-panel .cv-actions button[aria-expanded=true]>svg:last-child { transform:rotate(-90deg) }
+    .cv-panel .cv-fold { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; margin-top:14px; padding:14px; background:var(--cv-pale); border-radius:9px }
+    .cv-panel .cv-alert { margin:10px 0; border-radius:8px; padding:10px 13px; color:#854d0e; background:#fff6e4; font-weight:400 }
+    .cv-panel .cv-alert>span { flex:1 1 220px }
+    .cv-panel .cv-progress .cv-row>span { flex:1 1 200px }
+    .cv-panel .cv-progress progress { display:block; width:100%; height:6px; accent-color:var(--cv-accent) }
+    .cv-panel .cv-results { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin:16px 0 }
+    .cv-panel .cv-results span,.cv-panel .cv-last { font-size:12px; color:var(--cv-sub) }
+    .cv-panel .cv-results>div>div { margin-top:3px; font-size:14px; font-weight:500 }
+    .cv-panel .cv-reason { color:#99441c; margin:6px 0 }
+    .cv-panel .cv-summary .cv-reason { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
+    .cv-panel .pangea-case-attempt { min-width:0 }
+    .cv-panel .pangea-case-attempt>section { padding:10px 0; border-top:1px solid #e2e7ef }
+    .cv-panel .pangea-case-attempt .pangea-lv-strip { background:var(--cv-pale); border-radius:9px; padding:12px; gap:10px 24px }
+    .cv-panel .pangea-case-attempt details { margin:8px 0 }
+    .cv-panel summary:before { content:'›'; font:18px/1 sans-serif }
+    .cv-panel details[open]>summary:before { transform:rotate(90deg) }
+    .cv-panel .cv-replay { display:grid; grid-template-columns:minmax(0,1fr); max-height:360px; overflow:auto; gap:8px; padding:3px }
+    .cv-panel .cv-replay pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:230px; overflow:auto; font:12px/1.55 Consolas,monospace }
+    .cv-panel .cv-replay pre[data-folded=true] { max-height:4.65em; overflow:hidden }
+    .cv-panel .vo-tools { margin-top:8px }
+    @container case-verify (max-width:490px) {
+     .cv-panel .cv-results { grid-template-columns:repeat(2,minmax(0,1fr)) }
+     .cv-panel .vd-process .vp-step .vp-label { padding-inline:0 }
+     .cv-panel .vd-process .vp-step .vp-label:after { display:none }
+     .cv-panel .cv-fields { grid-template-columns:minmax(0,1fr) }
+     .cv-panel .cv-actions button { flex:1 1 auto; justify-content:center; padding-inline:8px }
+     .cv-panel .cv-actions button>svg:first-child { display:none }
+     .cv-panel .cv-endpoints { display:grid; grid-template-columns:minmax(0,1fr); gap:8px }
+     .cv-panel .cv-endpoints>div+div { justify-content:flex-start }
+     .cv-panel .cv-endpoints>div+div:before { display:none }
+    }
+    @container case-verify (max-width:335px) {
+     .cv-panel button.cv-primary { width:100% }
+     .cv-panel .cv-fold { padding:10px }
+    }
+    `
+
+    return { caseEndpoints, caseDisclosures, caseProgress, CasePlayback, casePanelCss }
     })()
 
     const __liveVerificationView = (() => {
@@ -21066,6 +21268,7 @@ window.__ModuleLoader__.load({
     const { bindingSummary, requestReturnSummary, pointVerificationIssue } = __verificationEvidence
     const { useAgentDiscovery, agentReady } = __agentDiscovery
     const { analysisExecutionState, loadAnalysisAgentModels } = __agentModelSelection
+    const { casePanelCss, caseEndpoints, caseDisclosures, CasePlayback, caseProgress } = __caseVerificationUi
     const LIVE_VERDICT_LABELS = {
       confirmed: '风险实锤',
       excluded: '实测排除',
@@ -21477,11 +21680,12 @@ window.__ModuleLoader__.load({
 
     // Only an expanded ordinary-case form needs the published directory. Never
     // fetch article bodies or retain personal drafts, proposals or learning data.
-    function useCaseGuides(React, domain, scope) {
+    function useCaseGuides(React, domain, scope, expanded) {
       const [open, setOpen] = React.useState('')
       const [list, setList] = React.useState(null)
+      const visible = expanded ?? (open === scope)
       React.useEffect(() => {
-        if (!domain || open !== scope) return
+        if (!domain || !visible) return
         const controller = new AbortController()
         const { signal } = controller
         const show = (rows, message = '') => { if (!signal.aborted) setList({ scope, rows, message }) }
@@ -21500,7 +21704,7 @@ window.__ModuleLoader__.load({
             : '当前领域没有可手选的团队指南。')
         }).catch(() => show([], '团队目录不可用，请检查知识源。'))
         return () => controller.abort()
-      }, [scope, domain, open])
+      }, [scope, domain, visible])
       return {
         onToggle: domain ? e => setOpen(e.currentTarget.open ? scope : '') : undefined,
         rows: list?.scope === scope ? list.rows : [],
@@ -21531,11 +21735,12 @@ window.__ModuleLoader__.load({
       return other
     }
 
-    function useTaskHints(React, env, task, busy, { defaults, pathKey, hostKey, deviceScope }, domain = '') {
+    function useTaskHints(React, env, task, busy, { defaults, pathKey, hostKey, deviceScope }, domain = '', expanded) {
       const h = React.createElement
       const scope = JSON.stringify([deviceScope || [env?.id, env?.array?.ip, env?.host?.ip], domain, ...task])
       const [draft, setDraft] = React.useState(null)
-      const guides = useCaseGuides(React, domain, scope)
+      const embedded = expanded !== undefined
+      const guides = useCaseGuides(React, domain, scope, embedded ? expanded && !!env : undefined)
       // Forget old overrides when the target changes, including A → B → A.
       React.useEffect(() => setDraft(prev => {
         if (prev?.scope !== scope) return null
@@ -21601,8 +21806,9 @@ window.__ModuleLoader__.load({
       return {
         payload: count ? hints : undefined,
         blocked,
-        fields: h('details', { key: scope, style: { margin: '6px 0' }, 'data-testid': 'task-hints', onToggle: guides.onToggle },
-          h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, '本次核验条件（选填）',
+        overrides,
+        fields: h(embedded ? 'div' : 'details', { key: scope, style: { margin: '6px 0' }, 'data-testid': 'task-hints', onToggle: embedded ? undefined : guides.onToggle },
+          h(embedded ? 'div' : 'summary', { style: embedded ? { display: 'flex', gap: 8, flexWrap: 'wrap' } : { cursor: 'pointer', fontWeight: 600 } }, '本次核验条件（选填）',
             h('small', { style: { fontWeight: 400, color: '#5e6773' } }, count ? `已填 ${count} 项` : '留空按需探测'),
             overrides && h('small', { style: { marginInlineStart: 8, color: '#91581c', overflowWrap: 'anywhere' } }, '手动调整 · ' + overrides)),
           overrides && h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy),
@@ -21796,6 +22002,62 @@ window.__ModuleLoader__.load({
         rows.length > 1 ? h('small', { className: 'pangea-lv-meta' }, '各项按事件间隔计时，部分时段重叠。') : null)
     }
 
+    function caseProgressText(task) {
+      const progress = task.progress
+      const stepLabel = progress?.stage !== 'cleanup' && progress?.step_index ? '第 ' + progress.step_index + ' 步' : ''
+      const runningTarget = task.targets?.find(t => t.target_key === progress?.target_key) ||
+        (task.targets?.length === 1 ? task.targets[0] : null)
+      const summary = progress?.message || (task.status === 'preflight' ? '正在核对环境和用例条件' : '正在执行用例，等待业务回执')
+      return [task.targets?.length > 1 && (runningTarget?.title || progress?.target_key), caseVariantLabel(runningTarget, progress),
+        stepLabel && !summary.includes(stepLabel) && stepLabel, summary,
+        stepLabel && caseStepAction(runningTarget, progress.step_index)].filter(Boolean).join(' · ')
+    }
+
+    function caseRecovery(task, rows) {
+      const { status, steps, post_check: post, network_check: network } = task.cleanup || {}
+      if (status === 'failed' || steps?.some(step => step.ok === false)) return '失败'
+      if (network?.status === 'changed') return task.targets?.length > 1 ? '批次结束后网络仍有变化' : '网络仍有变化'
+      return !post?.pid_changed && post?.process_alive !== false && (!network || network.status === 'unchanged') &&
+        status === 'ok' && rows.length && rows.every(row => row.cleanup_verified === true) ? '已核实' : '未确认'
+    }
+
+    // Keep the outcome visible even when all the evidence is folded. Count actual
+    // observations (including variants), never treat missing results as passes.
+    function caseSummary(h, task, keys) {
+      const rows = (task.case_results || []).filter(row => keys.includes(row.target_key))
+      const countBy = (label, tones) => {
+        const counts = new Map()
+        for (const row of rows) {
+          const title = label(row)
+          counts.set(title, (counts.get(title) || 0) + 1)
+        }
+        return [...counts].map(([title, n]) => h('div', { key: title, 'data-tone': tones?.[title] },
+          rows.length > 1 ? n + ' 项' + title : title))
+      }
+      const recovery = caseRecovery(task, rows)
+      const failed = rows.find(row => row.business_outcome === 'not_met')
+      const problem = rows.find(row => row.business_outcome !== 'met')
+      const reported = new Set(rows.map(row => row.target_key))
+      const missing = keys.filter(key => !reported.has(key)).length
+      const warning = task.error || (task.cleanup?.post_check?.process_alive === false ? '恢复检查未找到原进程，请核对环境。'
+        : task.cleanup?.post_check?.pid_changed ? '恢复检查发现进程已变化，请核对环境。' : networkSummary(task))
+      const item = (label, value, tone) => h('div', null, h('span', null, label), h('div', { 'data-tone': tone }, value))
+      const reason = failed || problem
+      return h('div', { className: 'cv-summary', 'aria-label': '上次核验结果' },
+        warning && h('div', { className: 'cv-alert', role: 'alert' }, warning),
+        rows.length ? h('div', { className: 'cv-results' },
+          item('业务结果', countBy(row => CASE_OUTCOMES[row.business_outcome] || '未决',
+            { [CASE_OUTCOMES.met]: 'ok', [CASE_OUTCOMES.not_met]: 'error' }), 'warn'),
+          item('覆盖', countBy(row => CASE_COVERAGE[row.coverage?.outcome] || '未证实')),
+          item('环境恢复', recovery, recovery === '已核实' ? 'ok' : recovery === '失败' ? 'error' : 'warn'),
+          item('风险', '未作判定')) : h('div', { role: 'status' }, task.preflight?.ok === false ? '预检未通过，用例未执行。'
+            : '未取得业务结论，环境恢复' + recovery + '。'),
+        rows.length > 0 && missing > 0 && h('div', { className: 'cv-alert', role: 'alert' }, missing + ' 条用例未取得结果'),
+        reason?.observed_behavior && h('div', { className: 'cv-reason', role: 'status' },
+          rows.length > 1 && (task.targets?.find(t => t.target_key === reason.target_key)?.title || reason.target_key) + ' · ',
+          reason.observed_behavior))
+    }
+
     // A case reports business, coverage and restoration independently. There is no
     // implicit risk verdict, even when all business expectations are satisfied.
     function renderCaseAttempt(h, task, transcript, selectedKeys = null) {
@@ -21806,20 +22068,13 @@ window.__ModuleLoader__.load({
       const post = task.cleanup?.post_check
       const failed = task.cleanup?.status === 'failed' || task.cleanup?.steps?.some(step => step.ok === false)
       const changed = post?.pid_changed || post?.process_alive === false
-      const progress = task.progress
-      const stepLabel = progress?.stage !== 'cleanup' && progress?.step_index ? '第 ' + progress.step_index + ' 步' : ''
-      const runningTarget = task.targets?.find(t => t.target_key === progress?.target_key) ||
-        (task.targets?.length === 1 ? task.targets[0] : null)
-      const summary = progress?.message || (task.status === 'preflight' ? '正在核对环境和用例条件' : '正在执行用例，等待业务回执')
       const wiring = verificationWiring(h, task.environment?.network, null, task.task_hints)
       return h('div', { className: 'pangea-case-attempt', 'data-testid': 'case-attempt',
         style: wiring && !active ? { marginTop: 12, borderTop: '1px solid #dce3e9', paddingTop: 10 } : undefined },
-        h('div', { role: 'status' }, h('strong', null, taskStatusLabel(task)),
+        selectedKeys && active ? null : h('div', { role: 'status', className: selectedKeys ? 'cv-last' : undefined }, h('strong', null, taskStatusLabel(task)),
           ' · ', [task.environment?.name || '环境未记录', task.environment?.host_ip, task.environment?.array_ip].filter(Boolean).join(' · '),
           task.created_at ? ' · ' + new Date(task.created_at).toLocaleString() : '',
-          active ? ' · ' + [task.targets?.length > 1 && (runningTarget?.title || progress?.target_key), caseVariantLabel(runningTarget, progress),
-            stepLabel && !summary.includes(stepLabel) && stepLabel, summary,
-            stepLabel && caseStepAction(runningTarget, progress.step_index)].filter(Boolean).join(' · ') : ''),
+          active ? ' · ' + caseProgressText(task) : ''),
         selectedKeys ? executionDetails(h, task) : null,
         wiring && !active && task.environment.network.paths
           ? h('details', { style: { marginTop: 5 } },
@@ -21838,11 +22093,10 @@ window.__ModuleLoader__.load({
           const target = task.targets?.find(t => t.target_key === row.target_key)
           const variant = caseVariantLabel(target, row)
           const variantIndex = row.variant_index ?? target?.variant_index
-          const networkCheck = task.cleanup?.network_check
-          const recovery = failed ? '失败' : networkCheck?.status === 'changed'
-            ? (task.targets?.length > 1 ? '批次结束后网络仍有变化' : '网络仍有变化') :
-            !changed && (!networkCheck || networkCheck.status === 'unchanged') &&
-            task.cleanup?.status === 'ok' && row.cleanup_verified === true ? '已核实' : '未确认'
+          const recovery = caseRecovery(task, [row])
+          const showReason = selectedKeys && row.business_outcome !== 'met' && row.observed_behavior
+          const notes = [!showReason && row.observed_behavior, row.coverage?.observation, row.notes].filter(Boolean)
+            .map((text, i) => h('div', { key: i }, text))
           const steps = row.steps || []
           const ids = [...new Set([...(row.evidence_command_ids || []), ...(row.coverage?.evidence_command_ids || []),
             ...steps.flatMap(step => step.evidence_command_ids || [])])]
@@ -21853,12 +22107,14 @@ window.__ModuleLoader__.load({
             'aria-label': ['业务核验结果', row.target_key, variant].filter(Boolean).join(' ') },
             results.length > 1 || variant ? h('strong', null, [target?.title || row.target_key, variant].filter(Boolean).join(' · ')) : null,
             h('div', { className: 'pangea-lv-strip', style: { margin: '8px 0' } },
-              h('span', null, '业务 · ' + (CASE_OUTCOMES[row.business_outcome] || '未决')),
+              h('span', { 'data-tone': row.business_outcome === 'met' ? 'ok' : row.business_outcome === 'not_met' ? 'error' : 'warn' }, '业务 · ' + (CASE_OUTCOMES[row.business_outcome] || '未决')),
               h('span', null, '覆盖 · ' + (CASE_COVERAGE[row.coverage?.outcome] || '未证实')),
               h('span', { style: recovery !== '已核实' ? { color: '#9c2330' } : undefined }, '环境恢复 · ' + recovery),
               h('span', null, '风险 · 未作判定')),
-            [row.observed_behavior, row.coverage?.observation, row.notes].filter(Boolean).map((text, i) => h('div', { key: i }, text)),
+            showReason && h('div', { className: 'cv-reason' }, row.observed_behavior),
+            !selectedKeys && notes,
             h('details', null, h('summary', null, '步骤与依据 · ' + ids.length + ' 条回执'),
+              selectedKeys && notes,
               h('small', null, [task.run_id, row.target_key, task.id].join(' · ')),
               steps.map(step => h('div', { key: step.step_index, style: { margin: '12px 0' } },
                 h('strong', null, '第 ' + step.step_index + ' 步 ' + caseStepAction(target, step.step_index)),
@@ -21877,7 +22133,7 @@ window.__ModuleLoader__.load({
     // semantic provider and an approved domain opt in to preparation on selection.
     function createCaseVerificationPanel(React) {
       const h = React.createElement
-      function Session({ cwd, dataRoot, runId, cases, variantIndex, onVariant, settings, setSettings, onEnvironment, onReload }) {
+      function Session({ cwd, dataRoot, runId, cases, selectionCount, variantIndex, onVariant, settings, setSettings, onEnvironment, onReload }) {
         const keys = cases.map(item => item.target_key)
         const firstKey = keys[0]
         const batch = keys.length > 1
@@ -21891,7 +22147,9 @@ window.__ModuleLoader__.load({
         const [busy, setBusy] = React.useState('')
         const [revision, setRevision] = React.useState(0)
         const { envId, instructions, provider, model } = settings
-        const [editing, setEditing] = React.useState(false)
+        const [section, setSection] = React.useState('')
+        const panelId = React.useId()
+        const editing = section === 'settings'
         const [models, setModels] = React.useState({ status: 'idle' })
         const [preparation, setPreparation] = React.useState(null)
         const preparing = React.useRef('')
@@ -21906,11 +22164,11 @@ window.__ModuleLoader__.load({
         const networks = snapshot?.networks || []
         const available = networks.length + environments.length
         const network = useVerificationNetwork(React, { environmentId: envId, network: networks.find(n => n.id === envId),
-          environments, busy, refresh: reload, request: apiRequest, error: snapshot?.network_error })
+          environments, busy, refresh: reload, request: apiRequest, error: snapshot?.network_error, compact: true })
         const selected = network.env || environments.find(env => env.id === envId) || (!envId && available === 1 ? environments[0] : null)
         const domain = cases[0]?.domain?.trim?.()
         const hints = useTaskHints(React, selected, [cwd, dataRoot, runId, keys, current?.id], busy, network,
-          domain && cases.every(c => c.domain === domain) ? domain : '')
+          domain && cases.every(c => c.domain === domain) ? domain : '', section === 'conditions' && loaded && !active)
         const chooseEnvironment = networks.length || environments.length > 1 || (environments.length && !selected)
         const holder = environmentHolder(snapshot?.locks, selected)
         const [acceptedTarget, acceptTarget] = React.useState('')
@@ -21930,8 +22188,11 @@ window.__ModuleLoader__.load({
         const effort = providerId === provider ? settings.effort : ''
         const missingHash = cases.some(item => !item.hash)
         const modelState = analysisExecutionState({ provider_id: providerId, agent_model: selectedModel }, providers, models, cwd)
-        const learningMissing = learningModel && models.status === 'ready' && models.provider_id === providerId &&
+        const catalogLoaded = models.status === 'ready' && models.provider_id === providerId && models.cwd === cwd
+        const learningMissing = learningModel && catalogLoaded &&
           !models.catalog?.models?.some(m => m.id === learningModel)
+        const matchesBatch = task => !batch || (task?.targets?.length === keys.length && cases.every(c =>
+          task.targets.some(t => t.target_key === c.target_key && t.case_hash === c.hash && t.variant_index == null)))
         const matchesCase = (task, hash) => task?.run_id === runId && task.mode === 'case' &&
           task.targets?.some(t => t.target_key === firstKey && t.case_hash === hash && (t.variant_index ?? null) === variantIndex)
 
@@ -21982,8 +22243,7 @@ window.__ModuleLoader__.load({
               }
               // A selection can include cases with unrelated earlier attempts.
               // Never display the first case's prior result as the whole batch.
-              const relevant = !batch || (task?.targets?.length === keys.length && cases.every(c =>
-                task.targets.some(t => t.target_key === c.target_key && t.case_hash === c.hash && t.variant_index == null)))
+              const relevant = matchesBatch(task)
               setSnapshot({ ...res, task: relevant ? task : null, environments: env.environments,
                 networks: env.networks, network_error: env.network_error,
                 locks: res.locks || env.locks, revision })
@@ -22026,7 +22286,7 @@ window.__ModuleLoader__.load({
         }, [canPrepare, prepareKey])
 
         const submit = async () => {
-          if (writing.current || (!active && actionBlocked)) return
+          if (writing.current || (active ? current.cancelling : actionBlocked)) return
           const body = active ? { action: 'cancel', cwd, data_root: dataRoot, verify_id: current.id } : {
             action: 'start_case', ...scope, environment_id: selected.id, provider_id: providerId, agent_model: selectedModel,
             ...(effort ? { execution_effort: effort } : {}),
@@ -22039,7 +22299,7 @@ window.__ModuleLoader__.load({
           }
           writing.current = true
           setBusy(body.action)
-          setEditing(false)
+          setSection('')
           setPast(null)
           setFailure('')
           try {
@@ -22060,61 +22320,40 @@ window.__ModuleLoader__.load({
           try {
             const params = new URLSearchParams({ cwd, data_root: dataRoot, verify_id: id })
             const res = await apiRequest(LIVE_API + '?' + params)
-            if (res.task?.id !== id || !matchesCase(res.task, snapshot.case_hash)) throw new Error('该记录与当前用例不符。')
+            if (res.task?.id !== id || !matchesCase(res.task, snapshot.case_hash) || !matchesBatch(res.task)) throw new Error('该记录与当前用例不符。')
             setPast(value => value?.id === id ? { id, ...res } : value)
           } catch (error) {
             setPast(value => value?.id === id ? { id, error: error.message } : value)
           }
         }
-        const history = !batch && snapshot?.history?.filter(t => t.id && t.id !== current?.id && matchesCase(t, snapshot.case_hash))
+        const history = (snapshot?.history || []).filter(t => t.id && t.id !== current?.id && matchesCase(t, snapshot.case_hash) && matchesBatch(t))
+        const modelBlocked = (editing || catalogLoaded) && !modelState.ready
         const actionBlocked = !loaded || !selected || network.issue || checkTarget || holder || !providerId || changed || missingHash ||
-          hints.blocked || learningMissing || (editing && !modelState.ready)
-        const envLabel = env => [env.name, env.host?.ip, env.array?.ip, env.id].filter(Boolean).join(' · ')
+          hints.blocked || learningMissing || modelBlocked
+        const envLabel = env => environments.some(other => other !== env && other.name === env.name)
+          ? [env.name, env.host?.ip, env.array?.ip, env.id].filter(Boolean).join(' · ') : env.name || env.id
         const extras = selected && [formatEndpointDataSummary(selected.host), formatEndpointDataSummary(selected.array)].filter(Boolean)
-        const action = busy === 'cancel' ? '正在停止并清理…' : busy ? '正在启动…' :
+        const configure = loaded && !active && !available
+        const confirm = loaded && checkTarget
+        const previousEnv = confirm && environments.find(env => env.id === (current.environment?.id || current.environment_id))
+        const restore = current?.environment && previousEnv && previousEnv.id !== selected.id && !reviewTarget(current.environment, previousEnv)
+        const stopping = busy === 'cancel' || (active && current.cancelling)
+        const action = stopping ? '正在停止并清理…' : busy ? '正在启动…' :
           active ? (current.targets?.length > 1 ? '停止整批并清理（' + current.targets.length + ' 条）' : '停止并清理')
-            : batch ? '核验所选 ' + keys.length + ' 条' : current ? '再次核验' : '开始核验'
-        return h('section', { 'aria-label': '用例真机核验', 'data-testid': 'case-verification', className: 'pangea-lv pangea-lv-card',
-          style: { minWidth: 0, padding: '12px 16px', margin: '10px 0', lineHeight: 1.65, overflowWrap: 'anywhere' } },
-          h('style', null, LV_CSS),
-          h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
-            h('strong', null, '真机核验'),
-            !active && loaded && !chooseEnvironment && selected ? h('span', null, envLabel(selected)) : null,
-            !active && loaded && chooseEnvironment ? h('select', { 'aria-label': '本次核验环境', value: selected?.id || '',
-              disabled: Boolean(busy), style: { width: 'auto', maxWidth: '100%' }, onChange: e => setSettings({ ...settings, envId: e.target.value }) },
-              h('option', { value: '' }, '请选择测试环境'), verificationOptions(h, environments, networks, envLabel)) : null,
-            !batch && cases[0].variants?.length ? h('select', { 'aria-label': '核验参数变体', value: variantIndex ?? '',
-              style: { width: 'auto', maxWidth: '100%' }, disabled: Boolean(busy || active),
-              onChange: e => onVariant(e.target.value === '' ? null : Number(e.target.value)) },
-              h('option', { value: '' }, '全部变体（' + cases[0].variants.length + '）'),
-              cases[0].variants.map((variant, i) => h('option', { key: i, value: i }, (i + 1) + ' · ' + (variant.variant_id || variant.input || '参数变体')))) : null,
-            !snapshot && !readError ? h('span', { role: 'status' }, '正在读取用例与已有结果…') : null,
-            h('span', { style: { flex: 1 } }),
-            !active && loaded && !available ? h('button', { type: 'button', className: 'lv-btn primary', onClick: onEnvironment }, '配置测试环境')
-              : h('button', { type: 'button', className: 'lv-btn ' + (active ? 'danger' : 'primary'),
-                disabled: Boolean(busy || (!active && actionBlocked)), onClick: submit }, action)),
-          selected && !active && extras.length ? h('small', null, extras.join(' · ')) : null,
-          loaded && !active ? network.fields : null,
-          loaded && checkTarget ? h('div', { role: 'alert', className: 'pangea-lv-banner' },
-            warning, ' 上次 · ', [current.environment?.name, current.environment?.host_ip, current.environment?.array_ip].filter(Boolean).join(' / ') || '未记录',
-            '　本次 · ', [selected.name, selected.host?.ip, selected.array?.ip].filter(Boolean).join(' / '),
-            h('button', { type: 'button', className: 'lv-btn', disabled: !!busy, onClick: () => acceptTarget(proposed) }, '确认本次目标')) : null,
-          loaded && !active ? hints.fields : null,
-          loaded && !active && !available ? h('p', null, '尚未配置测试环境，配置后返回本用例即可。') : null,
-          holder && !active ? h('div', { role: 'status' }, holder.activity ? `${holder.activity} 正在使用当前环境，请稍后重试或选择其他环境。` : '当前环境正在使用，请等待该任务结束或选择其他环境。') : null,
-          loaded && !active && ['basic','not_granted'].includes(snapshot?.semantic_mode)
-            ? h('div', {className:'pangea-lv-meta','data-testid':'case-parse-mode'},
-                snapshot.semantic_mode === 'basic' ? '基础解析 · 未配置可用的语义预读工具或模型' : '基础解析 · 当前业务域未配置语义预读') : null,
-          canPrepare && preparation?.key === prepareKey
-            ? h('div', {role:'status', className:'pangea-lv-meta', 'data-testid':'case-preparation'}, preparation.text) : null,
-          (readError || failure) ? h('div', { role: 'alert' }, readError || failure) : null,
-          changed || missingHash || readError || failure ? h('div', { role: 'status' }, changed ? '用例已变更，请刷新原用例后再核验。' : missingHash ? '正在核对所选用例版本。' : '',
-            h('button', { type: 'button', className: 'pangea-lv-link', onClick: onReload }, '刷新原用例')) : null,
-          !active && loaded && !providerId ? h('div', { role: discovery.loading ? 'status' : 'alert' }, discovery.message,
-            h('button', { type: 'button', className: 'lv-btn', disabled: Boolean(busy || discovery.loading), onClick: discovery.refresh }, '重新检测')) : null,
-          !active && loaded && providerId && selected ? h('details', { open: editing, onToggle: e => setEditing(e.currentTarget.open) },
-            h('summary', { style: { cursor: 'pointer' } }, '执行设置 · ' + (providers.find(p => p.id === providerId)?.label || providerId)
-              + ' · ' + (selectedModel || '默认模型') + (effort ? ' · 推理强度' + effortLabels.get(effort) : '')),
+            : configure ? '配置测试环境' : confirm ? '确认本次目标' : batch || selectionCount > 1 ? '核验所选 ' + keys.length + ' 条' : current ? '再次核验' : '开始核验'
+        const alert = (message, control) => h('div', { className: 'cv-alert', role: 'alert' },
+          h('span', null, message), control)
+        const secondary = (label, handler, disabled = false) => h('button', { type: 'button', className: 'lv-btn',
+          disabled: Boolean(busy || disabled), onClick: handler }, label)
+        const processModel = current && liveProcess(current)
+        const [status, tone] = active ? [current.cancelling ? '正在清理' : processModel.title || taskStatusLabel(current), 'live']
+          : readError ? ['读取失败', 'error'] : !loaded ? ['正在读取', 'live'] : configure ? ['未配置环境', 'warn']
+          : confirm ? ['待确认', 'warn'] : changed ? ['用例已变更', 'warn'] : missingHash ? ['核对版本中', 'live']
+          : holder ? ['环境占用', 'warn'] : !selected ? ['待选环境', 'warn'] : actionBlocked ? ['待处理', 'warn']
+          : current ? [taskStatusLabel(current), liveIssue(current) || networkSummary(current) ? 'warn' : ''] : ['就绪', 'ok']
+        const form = loaded && !active
+        const variants = !active && !batch && cases[0].variants?.length > 0
+        const settingsForm = form && providerId && selected && h(React.Fragment, null,
             h('div', { className: 'pangea-lv-grid' },
               h('label', { className: 'pangea-lv-field' }, '用例执行器',
                 h('select', { 'aria-label': '用例执行器', value: providerId, disabled: Boolean(busy),
@@ -22123,7 +22362,9 @@ window.__ModuleLoader__.load({
               h('label', { className: 'pangea-lv-field' }, '用例执行模型',
                 h('select', { 'aria-label': '用例执行模型', value: selectedModel, disabled: Boolean(busy),
                   onChange: e => setSettings({ ...settings, provider: providerId, model: e.target.value, learningModel, effort }) },
-                  h('option', { value: '' }, '默认模型'), models.catalog?.models?.map(m => h('option', { key: m.id, value: m.id }, m.label || m.id)))),
+                  h('option', { value: '' }, '默认模型'),
+                  selectedModel && catalogLoaded && !modelState.ready && h('option', { value: selectedModel, disabled: true }, '原模型不可用，请重新选择'),
+                  models.catalog?.models?.map(m => h('option', { key: m.id, value: m.id }, m.label || m.id)))),
               effortField(h, effort, Boolean(busy), value => setSettings({ ...settings, provider: providerId, model: selectedModel, learningModel, effort: value })),
               h('label', { className: 'pangea-lv-field' }, 'Skill 学习模型',
                 h('select', { 'aria-label': 'Skill 学习模型', value: learningModel, disabled: Boolean(busy) || !models.catalog,
@@ -22131,19 +22372,86 @@ window.__ModuleLoader__.load({
                   h('option', { value: '' }, '跟随用例执行模型'),
                   learningMissing ? h('option', { value: learningModel, disabled: true }, '原模型不可用，请重新选择') : null,
                   models.catalog?.models?.map(m => h('option', { key: m.id, value: m.id }, m.label || m.id))))),
-            h('small', null, modelState.message),
+            modelState.ready && h('small', null, modelState.message),
             h('label', { className: 'pangea-lv-field' }, '本次附加约束（可选）',
-              h('textarea', { value: instructions, onChange: e => setSettings({ ...settings, instructions: e.target.value }) }))) : null,
-          !changed && current && (active || liveIssue(current)) ? processTrack(React, liveProcess(current), { kind: 'live', monitor: true, stale: Boolean(readError), task: current, transcript: snapshot.transcript }) : null,
-          !changed && current ? renderCaseAttempt(h, current, snapshot.transcript, keys) : null,
-          history?.length && !changed ? h('details', null,
-            h('summary', null, '历史尝试（' + history.length + '）'),
-            history.map(entry => h('div', { key: entry.id },
-              h('button', { type: 'button', className: 'pangea-lv-link', onClick: () => void loadPast(entry.id) },
-                [entry.created_at ? new Date(entry.created_at).toLocaleString() : '', entry.environment?.name, entry.id].filter(Boolean).join(' · ')))),
-            past?.task ? renderCaseAttempt(h, past.task, past.transcript, keys) : past?.error ? h('p', { role: 'alert' }, past.error) : null) : null,
-          readError || failure || holder || (loaded && (!available || !providerId || (envId && !selected))) ? h('button', { type: 'button', className: 'pangea-lv-link',
-            disabled: Boolean(busy), onClick: reload }, '重新读取状态') : null)
+              h('textarea', { value: instructions, onChange: e => setSettings({ ...settings, instructions: e.target.value }) })))
+        const parseInfo = ['basic','not_granted'].includes(snapshot?.semantic_mode)
+          ? h('div', {className:'pangea-lv-meta','data-testid':'case-parse-mode'},
+              snapshot.semantic_mode === 'basic' ? '基础解析 · 未配置可用的语义预读工具或模型' : '基础解析 · 当前业务域未配置语义预读') : null
+        const preparationInfo = canPrepare && preparation?.key === prepareKey &&
+          h('div', { role: 'status', className: 'pangea-lv-meta', 'data-testid': 'case-preparation' }, preparation.text)
+        const attemptHistory = h(React.Fragment, null,
+          history.length ? history.map(entry =>
+            h('button', { key: entry.id, type: 'button', className: 'pangea-lv-link', onClick: () => void loadPast(entry.id) },
+              [entry.created_at ? new Date(entry.created_at).toLocaleString() : '', entry.environment?.name, entry.id].filter(Boolean).join(' · ')))
+            : h('span', null, '暂无其他核验记录'),
+          past?.task ? renderCaseAttempt(h, past.task, past.transcript, keys) : past?.error ? h('p', { role: 'alert' }, past.error)
+            : past ? h('span', { role: 'status' }, '正在读取记录…') : null)
+        const tools = [
+          form && hints.fields && ['conditions', '核验条件', 'list', h(React.Fragment, null,
+            extras?.length ? h('small', null, extras.join(' · ')) : null, hints.fields, parseInfo, preparationInfo)],
+          settingsForm && ['settings', '执行设置', 'filter', settingsForm],
+          current && [active ? 'operations' : 'evidence', active ? '操作详情' : '核验依据', active ? 'list' : 'book',
+            h(React.Fragment, null,
+              section === (active ? 'operations' : 'evidence') && processTrack(React, processModel,
+                { kind: 'live', monitor: true, stale: Boolean(readError), task: current, transcript: snapshot.transcript }),
+              renderCaseAttempt(h, current, snapshot.transcript, keys))],
+          current && ['commands', '命令回放', 'terminal', () => h(CasePlayback, {
+            key: current.id, React, task: current, transcript: snapshot.transcript, renderReceipt: receiptBody,
+            pageSize: TRANSCRIPT_PAGE_SIZE, scope: new URLSearchParams({ cwd, data_root: dataRoot }).toString() + '&',
+          })],
+          !changed && (selected || current || history.length) && ['history', '历史记录', 'time', attemptHistory],
+        ]
+        return h('section', { 'aria-label': '用例真机核验', 'data-testid': 'case-verification', className: 'pangea-lv cv-panel' },
+          h('style', null, LV_CSS + casePanelCss),
+          h('div', { className: 'cv-row' },
+            h('div', { className: 'cv-title' }, deskIcon(h, 'host', 21), '真机核验',
+              h('span', { className: 'cv-state', role: 'status', 'data-tone': tone }, status)),
+            h('button', { type: 'button', className: 'lv-btn cv-primary ' + (active ? 'danger' : 'primary'),
+              disabled: Boolean(busy || stopping || (!active && !configure && !confirm && actionBlocked)),
+              onClick: event => {
+                // A double click on confirm must not also launch (or cancel) a run.
+                if (event.detail > 1) return
+                if (configure) onEnvironment()
+                else if (confirm) acceptTarget(proposed)
+                else void submit()
+              } },
+            deskIcon(h, active ? 'stop' : configure ? 'add' : confirm ? 'checked' : 'play'), action)),
+          active && caseProgress(React, current, processModel, caseProgressText(current)),
+          (form && available > 0) || variants ? h('div', { className: 'cv-fields' },
+            form && available > 0 && (chooseEnvironment ? h('label', { className: 'pangea-lv-field' }, '测试环境',
+              h('select', { 'aria-label': '本次核验环境', value: selected?.id || '', disabled: Boolean(busy),
+                onChange: e => { acceptTarget(''); setSettings({ ...settings, envId: e.target.value }) } },
+              h('option', { value: '' }, '请选择测试环境'), verificationOptions(h, environments, networks, envLabel)))
+              : h('div', { className: 'pangea-lv-field' }, '测试环境', h('div', { className: 'cv-single' }, envLabel(selected)))),
+            variants ? h('label', { className: 'pangea-lv-field' }, '参数变体',
+              h('select', { 'aria-label': '核验参数变体', value: variantIndex ?? '', disabled: Boolean(busy),
+                onChange: e => onVariant(e.target.value === '' ? null : Number(e.target.value)) },
+                h('option', { value: '' }, '全部变体（' + cases[0].variants.length + '）'),
+                cases[0].variants.map((variant, i) => h('option', { key: i, value: i },
+                  (i + 1) + ' · ' + (variant.variant_id || variant.input || '参数变体'))))) : null) : null,
+          active ? caseEndpoints(h, current.environment) : form && !network.env && caseEndpoints(h, selected),
+          form && network.fields,
+          confirm && alert([warning, '上次使用 ' + (current.environment?.name || current.environment_id || '未记录'),
+            current.environment?.host_ip || current.environment?.host?.ip, current.environment?.array_ip || current.environment?.array?.ip].filter(Boolean).join(' · '),
+            restore && secondary('恢复原选择', () => { acceptTarget(''); setSettings({ ...settings, envId: previousEnv.id }) })),
+          form && holder && alert(holder.activity ? holder.activity + ' 正在使用当前环境，请稍后重试或选择其他环境。' : '当前环境正在使用，请稍后重试或选择其他环境。'),
+          form && hints.blocked && section !== 'conditions' && alert('团队指南不再适用，请在核验条件中重新选择。', secondary('调整条件', () => setSection('conditions'))),
+          form && hints.overrides && section !== 'conditions' && alert('已手动调整路径参数 · ' + hints.overrides, secondary('检查参数', () => setSection('conditions'))),
+          form && learningMissing && alert('原 Skill 学习模型不可用，请重新选择。', !editing && secondary('选择模型', () => setSection('settings'))),
+          form && modelBlocked && !learningMissing && alert(modelState.message, !editing && secondary('选择模型', () => setSection('settings'))),
+          form && !providerId && alert(discovery.message, secondary('重新检测', discovery.refresh, discovery.loading)),
+          (readError || failure) && alert(readError || failure),
+          (changed || missingHash || readError || failure || holder || (loaded && (!available || !providerId || (envId && !selected))))
+            && h('div', { className: 'cv-actions' },
+              (changed || missingHash || readError || failure) && secondary('刷新原用例', onReload),
+              (readError || failure || holder || !available || !providerId || (envId && !selected)) && secondary('重新读取状态', reload)),
+          !hints.fields && preparationInfo,
+          current && !active && !confirm && h(React.Fragment, null,
+            (warning || !selected) && h('div', { className: 'cv-last' }, '上次核验 · ',
+              [current.environment?.name || current.environment_id || '环境未记录', current.environment?.host_ip, current.environment?.array_ip].filter(Boolean).join(' · ')),
+            caseSummary(h, current, keys)),
+          caseDisclosures(h, panelId, section, setSection, tools))
       }
       return function CaseVerificationPanel(props) {
         const [variant, setVariant] = React.useState(props.initialVariant ?? null)
@@ -33472,9 +33780,15 @@ window.__ModuleLoader__.load({
           const variants = item.variants ?? item.source_record?.body?.variants
           cases.push({ target_key: key, hash: reviewByKey[key]?.content_hash, domain: item.domain ?? body?.domain, variants: Array.isArray(variants) ? variants : [] })
         }
+        const skippedGroup = (reason, ids) => {
+          if (!ids.length) return null
+          if (ids.length === 1) return notice(reason + '，未纳入普通核验 · ' + ids[0])
+          return h('details', { className: 'notice warn' },
+            h('summary', { style: { cursor: 'pointer' } }, reason + '，已跳过 ' + ids.length + ' 条'),
+            h('div', { style: { overflowWrap: 'anywhere' } }, ids.join('、')))
+        }
         const skipped = h(React.Fragment, null,
-          needsBuild.length ? notice('需使用对应打桩构建复测，未纳入普通核验 · ' + needsBuild.join('、')) : null,
-          missingSteps.length ? notice('缺少原始步骤，未纳入普通核验 · ' + missingSteps.join('、')) : null)
+          skippedGroup('需使用对应打桩构建复测', needsBuild), skippedGroup('缺少原始步骤', missingSteps))
         if (!cases.length) return skipped
         const verificationKey = JSON.stringify([reviewScope, cases.map(c => [c.target_key, c.hash]), variantId])
         const savedVariant = verificationVariants.current.get(verificationKey)
@@ -33486,7 +33800,7 @@ window.__ModuleLoader__.load({
         }
         const task = selectedTask?.run_id === current.run_id ? selectedTask : null
         return h(React.Fragment, null, skipped, h(CaseVerificationPanel, {
-          key: verificationKey,
+          key: verificationKey, selectionCount: keys.length,
           cwd, dataRoot: snapshot.data_root || current.data_root || workbench?.data_root || '', runId: current.run_id, cases, initialVariant,
           defaultProviderId: task?.provider || createForm.provider_id || '',
           defaultAgentModel: task?.provider ? task.agent_model || '' : createForm.agent_model || '',
@@ -33638,9 +33952,17 @@ window.__ModuleLoader__.load({
             })))),
           filtered.length === 0 ? h('div', { className: 'b05-card', role: collectionWarning(health, 'test_cases') ? 'alert' : 'status' }, collectionEmpty('test_cases', '没有符合条件的测试用例。')) : null,
           h('div', { className: 'pangea-case-paging' }, h('button', { type: 'button', className: 'btn', disabled: page <= 1, onClick: () => setCasePage(page - 1) }, '上一页'), h('span', null, `第 ${page} / ${pages} 页 · 共 ${filtered.length} 条`), h('button', { type: 'button', className: 'btn', disabled: page >= pages, onClick: () => setCasePage(page + 1) }, '下一页')),
-          selectedCaseIds.length ? renderCaseVerification(selectedCaseIds) : null,
-          selectedCaseIds.length ? h('div', { className: 'b05-selected-bar' }, h('div', null, `已选择 ${selectedCaseIds.length} 条用例`, h('small', null, `含 ${selectedCaseIds.filter(id => !selectableIds.includes(id)).length} 条筛选外选择；可复制、导出或打桩` )),
-            h('div', { className: 'b05-head-actions' }, h('button', { type: 'button', onClick: () => setSelectedCaseIds([]) }, '清空选择'),
+          selectedCaseIds.length ? h('div', { className: 'pangea-selected-verification', tabIndex: -1 },
+            renderCaseVerification(selectedCaseIds)) : null,
+          selectedCaseIds.length ? h('div', { className: 'b05-selected-bar' }, h('div', null, `已选择 ${selectedCaseIds.length} 条用例`,
+            selectedVisible.length < selectedCaseIds.length && h('small', null, `含 ${selectedCaseIds.length - selectedVisible.length} 条筛选外选择`)),
+            h('div', { className: 'b05-head-actions' },
+              h('button', { type: 'button', onClick: event => {
+                const panel = event.currentTarget.closest('.pangea-case-workspace')?.querySelector('.pangea-selected-verification')
+                panel?.focus({ preventScroll: true })
+                panel?.scrollIntoView({ block: 'start' })
+              } }, '查看核验面板'),
+              h('button', { type: 'button', onClick: () => setSelectedCaseIds([]) }, '清空选择'),
               h('button', { type: 'button', onClick: () => openFaultInjection(selectedCaseIds) }, '打桩所选'),
               h('button', { type: 'button', disabled: selectedCaseIds.length === 0, onClick: () => { void copySelectedCases() } }, '复制选中用例'), h('button', { type: 'button', onClick: () => { setCaseExportScope(reviews?.counts?.adopted ? 'adopted' : 'all'); setCaseExportOpen(true); setCaseExportScope('selected') } }, '导出所选')) ) : null,
           renderCaseExportDialog(),

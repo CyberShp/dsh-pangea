@@ -16,9 +16,34 @@ const Workspace = createLiveVerificationWorkspace(React)
 const container = document.body.appendChild(document.createElement('div'))
 const root = createRoot(container)
 const button = title => [...container.querySelectorAll('button')].find(b => b.textContent === title)
+const panel = () => container.querySelector('[data-testid="case-verification"].cv-panel')
+const visible = el => el && !el.closest('[hidden],details:not([open])')
+const primary = title => {
+  const actions = [...panel().querySelectorAll('button.cv-primary')].filter(visible)
+  assert.deepEqual(actions.map(b => b.textContent.trim()), [title], 'only the next action is prominent')
+  assert.equal(actions[0].disabled, false, title)
+  return actions[0]
+}
+const fold = title => {
+  const trigger = [...panel().querySelectorAll('button[aria-expanded]')].find(b => b.textContent.trim().startsWith(title))
+  assert.ok(visible(trigger), title)
+  const content = document.getElementById(trigger.getAttribute('aria-controls'))
+  assert.ok(content && panel().contains(content), title + ' must identify its panel')
+  const expanded = trigger.getAttribute('aria-expanded') === 'true'
+  assert.equal(visible(content), expanded, title + ' must reflect its panel visibility')
+  return { trigger, content, expanded }
+}
+const toggle = async (title, open) => {
+  const { trigger, expanded } = fold(title)
+  if (expanded !== open) await act(async () => trigger.click())
+  const after = fold(title)
+  assert.equal(after.expanded, open, title)
+  return after.content
+}
+const alerts = () => [...panel().querySelectorAll('[role="alert"]')].filter(visible).map(el => el.textContent).join(' ')
 const select = async (label, value) => act(async () => {
   const el = container.querySelector('select[aria-label="' + label + '"]')
-  assert.ok(el, label)
+  assert.ok(visible(el), label)
   el.value = value
   el.dispatchEvent(new Event('change', { bubbles: true }))
 })
@@ -28,13 +53,15 @@ const click = async title => act(async () => {
 })
 const hints = () => container.querySelector('[data-testid="task-hints"]')
 const hint = label => hints()?.querySelector('[aria-label="' + label + '"]')
-const fillHint = async (label, value) => act(async () => {
+const fillHint = async (label, value) => {
+  await toggle('核验条件', true)
   const el = hint(label)
-  assert.ok(el, label)
-  hints().open = true
-  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
-  el.dispatchEvent(new Event('input', { bubbles: true }))
-})
+  assert.ok(visible(el), label)
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
 
 const env = { id: 'lab-a', name: '测试一', host: { ip: '192.0.2.17' } }
 const env2 = { id: 'lab-b', name: '测试二', array: { ip: '192.0.2.18' } }
@@ -140,15 +167,35 @@ try {
   await render()
   assert.deepEqual(reads[0], { ...scope, action: 'case_status', target_key: first.target_key })
   assert.equal(posts.length, 0, 'viewing a case performs no writes or model probes')
-  assert.match(container.querySelector('[data-testid="case-parse-mode"]').textContent, /当前业务域未配置语义预读/)
-  assert.match(container.textContent, /测试一 · 192.0.2.17/)
-  assert.match(hints().textContent, /本次核验条件（选填）.*按需探测/)
+  primary('开始核验')
+  const parseMode = panel().querySelector('[data-testid="case-parse-mode"]')
+  assert.match(parseMode.textContent, /当前业务域未配置语义预读/)
+  assert.equal(visible(parseMode), false, 'the parser explanation is secondary')
+  assert.equal(fold('执行设置').expanded, false)
+  assert.equal(fold('核验条件').expanded, false)
+  assert.match(panel().textContent, /测试一/)
+  assert.match(panel().querySelector('.cv-endpoints').textContent, /192\.0\.2\.17/)
+  assert.equal(visible(hints()), false)
+  assert.match((await toggle('核验条件', true)).textContent, /按需探测/)
   assert.equal(hint('阵列业务 IP'), null)
-  assert.ok(hint('主机业务 IP'))
-  await act(async () => { const start = button('开始核验'); start.click(); start.click() })
+  assert.ok(visible(hint('主机业务 IP')))
+  await toggle('核验条件', false)
+  await act(async () => { const start = primary('开始核验'); start.click(); start.click() })
   assert.deepEqual(posts, [{ ...scope, action: 'start_case', environment_id: env.id, provider_id: 'agent-a',
     agent_model: 'model-a', target_key: first.target_key, expected_content_hash: first.hash }])
-  assert.match(container.textContent, /第 1 步 · 等待列表加载 · 打开列表/)
+  primary('停止并清理')
+  assert.match(panel().textContent, /第 1 步.*等待列表加载.*打开列表/)
+  assert.equal(fold('命令回放').expanded, false)
+  await toggle('操作详情', true)
+  const playback = await toggle('命令回放', true)
+  assert.equal(fold('操作详情').expanded, false)
+  assert.match(playback.textContent, /cl-1|raw-record/)
+  await toggle('命令回放', false)
+  current = { ...current, cancelling: true, execution_stage: 'cleanup' }
+  await render()
+  assert.ok(button('正在停止并清理…').disabled)
+  assert.equal(button('停止并清理'), undefined)
+  current = attempt
   await act(async () => root.render(null))
   await render()
   assert.equal(posts.length, 1, 'leaving and returning only resumes the status read')
@@ -174,10 +221,7 @@ try {
   await render({ cases:[nas] })
   assert.equal(directoryReads, 0, 'opening the case does not load the knowledge library')
   assert.equal(hint('团队指南').value, '')
-  await act(async () => {
-    hints().open = true
-    hints().dispatchEvent(new Event('toggle'))
-  })
+  await toggle('核验条件', true)
   assert.equal(directoryReads, 1)
   assert.equal(hint('团队指南').options.length, 3)
   assert.match(hint('团队指南').textContent, /自动匹配.*核对业务回执.*集中式.*C1.*6.2.*R2.*核对端口/)
@@ -188,19 +232,25 @@ try {
   await select('团队指南', guide.digest)
   await fillHint('阵列固件版本', '6.3')
   assert.equal(button('开始核验').disabled, true, 'invalidated selection must not silently become automatic')
+  await toggle('核验条件', false)
+  assert.match(alerts(), /指南/, 'a collapsed condition must not hide the blocking issue')
+  assert.equal(button('开始核验').disabled, true)
   await fillHint('阵列固件版本', '')
+  assert.equal(hint('团队指南').value, guide.digest)
+  const readsAfterGuide = directoryReads
   await click('开始核验')
   assert.deepEqual(posts.at(-1).task_hints, { deployment:'集中式', team_article_id:guide.articleId, team_digest:guide.digest })
   assert.match(container.textContent, /本次绑定的团队指南.*核对业务回执.*R2/)
   current = null
   await render({ cases:[nas, { ...second, domain:'Xnet' }] })
   assert.equal(hint('团队指南'), null)
-  assert.equal(directoryReads, 1)
+  assert.equal(directoryReads, readsAfterGuide, 'a mixed-domain batch does not reload the guide directory')
 
   environments = [env, env2]
   current = null
   await render()
   assert.ok(button('开始核验').disabled)
+  assert.match(panel().textContent, /请选择测试环境/)
   assert.equal(hints(), null, 'select an environment before entering task-specific values')
   await select('本次核验环境', env.id)
   await fillHint('主机业务 IP', '192.0.2.33')
@@ -224,7 +274,7 @@ try {
   await fillHint('阵列业务 IP', '2001:db8::5')
   await fillHint('已有业务资源', '   ')
   await fillHint('其他环境信息', '已挂载')
-  assert.match(hints().querySelector('summary').textContent, /已填 6 项/)
+  assert.match(panel().textContent, /已填 6 项/)
   assert.equal(posts.length, priorWrites, 'editing task hints does not trigger model discovery or save an environment')
   await click('开始核验')
   assert.equal(posts.at(-1).environment_id, env2.id)
@@ -238,6 +288,9 @@ try {
   environments = []
   current = null
   await render()
+  primary('配置测试环境')
+  await select('核验参数变体', '1')
+  assert.equal(reads.at(-1).variant_index, '1', 'past attempts remain accessible without a configured device')
   await click('配置测试环境')
   assert.equal(opened, 1)
   environments = [env]
@@ -255,32 +308,60 @@ try {
   current = { ...done, run_id: 'wrong-run' }
   await render()
   assert.match(container.textContent, /核验记录与当前用例不一致/)
+  assert.ok(visible(panel().querySelector('[aria-label="核验参数变体"]')))
   assert.doesNotMatch(container.textContent, /列表已显示/)
   current = { ...done, targets: [{ ...target, variant_index: 1 }] }
   await render()
   assert.ok(button('开始核验').disabled)
   assert.doesNotMatch(container.textContent, /列表已显示/)
 
+  current = null
+  await render({ defaultAgentModel: 'removed-model' })
+  await toggle('执行设置', true)
+  await toggle('历史记录', true)
+  assert.ok(button('开始核验').disabled)
+  assert.match(alerts(), /模型已不在当前列表/)
+  await click('选择模型')
+  await select('用例执行模型', 'model-a')
+  primary('开始核验')
+
+  current = done
+  environments = [env, env2]
+  await render()
+  await select('本次核验环境', env2.id)
+  primary('确认本次目标')
+  const beforeRestore = posts.length
+  await click('恢复原选择')
+  assert.equal(panel().querySelector('[aria-label="本次核验环境"]').value, env.id)
+  assert.equal(posts.length, beforeRestore)
+  primary('再次核验')
+  environments = [env]
   current = { ...done, environment: { id: env.id, name: '上次实验室', host_ip: '192.0.2.91' } }
   await render()
-  assert.match(container.textContent, /上次使用的管理地址已变更.*192.0.2.91.*192.0.2.17/)
-  assert.ok(button('再次核验').disabled)
-  const settings = container.querySelector('[aria-label="Skill 学习模型"]').closest('details')
-  const toggleSettings = open => act(async () => {
-    settings.open = open
-    settings.dispatchEvent(new Event('toggle'))
-  })
-  await toggleSettings(true)
+  assert.match(alerts(), /上次使用的管理地址已变更.*192\.0\.2\.91/)
+  assert.match(panel().querySelector('.cv-endpoints').textContent, /192\.0\.2\.17/)
+  primary('确认本次目标')
+  assert.ok(!visible(button('再次核验')))
+  const launches = posts.filter(p => p.action === 'start_case').length
+  await toggle('执行设置', true)
   await select('Skill 学习模型', 'learn')
-  await toggleSettings(false)
-  assert.ok(button('再次核验').disabled, 'model selection does not confirm the changed target')
+  await toggle('执行设置', false)
+  primary('确认本次目标')
+  assert.ok(!visible(button('再次核验')), 'model selection does not confirm the changed target')
   offerLearningModel = false
-  await toggleSettings(true)
+  await toggle('执行设置', true)
   assert.match(container.textContent, /原模型不可用/)
   await click('确认本次目标')
+  assert.equal(posts.filter(p => p.action === 'start_case').length, launches, 'confirming the target never starts execution')
+  await toggle('执行设置', false)
+  assert.match(alerts(), /模型/, 'an unavailable learning model remains visible with settings collapsed')
   assert.ok(button('再次核验').disabled, 'confirming the target cannot bypass an unavailable learning model')
+  await toggle('执行设置', true)
   await select('Skill 学习模型', '')
-  assert.equal(button('再次核验').disabled, false)
+  primary('再次核验')
+  await act(async () => button('再次核验').dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 2 })))
+  assert.equal(posts.filter(p => p.action === 'start_case').length, launches, 'second click cannot submit a confirmed target')
+  assert.match(panel().querySelector('.cv-last').textContent, /上次实验室/)
 
   current = { ...attempt, status: 'blocked', preflight: { ok: true }, error: '业务进程不可用' }
   await render()
@@ -291,6 +372,9 @@ try {
   history = [{ ...done, id: 'try-0', case_results: [{ ...result, business_outcome: 'not_met', observed_behavior: '上次未出现' }],
     cleanup: { status: 'failed' } }, { ...done, id: 'wrong-version', targets: [{ ...target, case_hash: 'old' }] }]
   await render()
+  assert.match(panel().querySelector('.cv-results').textContent, /业务结果满足预期.*覆盖未证实.*环境恢复已核实.*风险未作判定/)
+  assert.equal(fold('核验依据').expanded, false)
+  assert.match((await toggle('核验依据', true)).textContent, /表头已出现/)
   assert.match(container.textContent, /业务 · 满足预期/)
   assert.match(container.textContent, /覆盖 · 未证实/)
   assert.match(container.textContent, /环境恢复 · 已核实/)
@@ -298,9 +382,14 @@ try {
   assert.match(container.textContent, /表头已出现/)
   assert.equal(container.querySelector('pre')?.closest('details')?.open, false)
   assert.doesNotMatch([...container.querySelectorAll('summary')].map(s => s.textContent).join(''), /raw-record/)
-  assert.match(container.textContent, /历史尝试（1）/)
+  assert.equal(fold('历史记录').expanded, false)
+  const historyPanel = await toggle('历史记录', true)
+  assert.equal(fold('核验依据').expanded, false)
+  assert.doesNotMatch(historyPanel.textContent, /wrong-version/)
+  assert.ok(visible(button('测试一 · try-0')))
   await click('测试一 · try-0')
-  assert.match(container.textContent, /上次未出现/)
+  assert.ok(visible(fold('历史记录').content.querySelector('.cv-reason')))
+  assert.match(fold('历史记录').content.textContent, /上次未出现/)
   assert.match(container.textContent, /业务 · 不满足预期/)
   assert.match(container.textContent, /环境恢复 · 失败/)
   assert.equal((container.textContent.match(/sample data/g) || []).length, 1, 'receipts never cross sessions')
@@ -366,6 +455,10 @@ try {
   assert.match(container.textContent, /环境恢复 · 未确认/)
   await render({ cases: [first, second] })
   assert.doesNotMatch(container.textContent, /列表已显示/, 'one previous case is not a batch result')
+  primary('核验所选 2 条')
+  assert.equal(fold('核验条件').expanded, false)
+  assert.equal(fold('执行设置').expanded, false)
+  assert.equal(container.querySelector('[aria-label="核验参数变体"]'), null)
   await fillHint('主机业务 IP', '192.0.2.42')
   await fillHint('主机业务网口', 'ens3')
   await fillHint('已有业务资源', 'vol1')
@@ -375,6 +468,27 @@ try {
   assert.deepEqual(posts.at(-1).target_keys, [first.target_key, second.target_key])
   assert.deepEqual(posts.at(-1).expected_content_hashes, { [first.target_key]: first.hash, [second.target_key]: second.hash })
   assert.ok(button('停止整批并清理（2 条）'), 'a lost launch response is reconciled before offering another start')
+  primary('停止整批并清理（2 条）')
+  await click('停止整批并清理（2 条）')
+  assert.deepEqual(posts.at(-1), { action: 'cancel', verify_id: 'try-1', cwd: scope.cwd, data_root: scope.data_root })
+  assert.match(panel().textContent, /已停止/)
+
+  current = { ...done, targets: [target, { target_key: second.target_key, case_hash: second.hash, title: '检查路径' }],
+    case_results: [result, { ...result, target_key: second.target_key, business_outcome: 'not_met',
+      observed_behavior: '路径 A 未恢复流量', cleanup_verified: false }] }
+  await render({ cases: [first, second] })
+  const summary = panel().querySelector('.cv-summary')
+  assert.equal(summary.querySelector('[data-tone="ok"]').textContent, '1 项满足预期')
+  assert.equal(summary.querySelector('[data-tone="error"]').textContent, '1 项不满足预期')
+  assert.match(summary.textContent, /环境恢复未确认/)
+  assert.match(summary.textContent, /检查路径 · 路径 A 未恢复流量/)
+  assert.equal(fold('核验依据').expanded, false)
+  current.case_results = [result]
+  await render({ cases: [first, second] })
+  assert.match(alerts(), /1 条用例未取得结果/)
+  current = null
+  await render({ cases: [first], selectionCount: 3 })
+  primary('核验所选 1 条')
 
   current = done
   await act(async () => root.render(h(Workspace, { cwd: scope.cwd, dataRoot: scope.data_root })))

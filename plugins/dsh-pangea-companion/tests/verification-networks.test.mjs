@@ -264,11 +264,7 @@ test('用例与新建核验都能选择组网。缺管理地址和 SSH 时可补
   field('存储 SSH 密码').value = array.password
   await click('加密保存到设备管理')
   const refreshed = { ...selection, array: 'a:' + profiles.at(-1).id, revision: 3, profile_versions: { array: 'saved' } }
-  const form = container.querySelector('[data-testid="task-hints"]')
-  await act(async () => {
-    form.open = true
-    form.dispatchEvent(new window.Event('toggle'))
-  })
+  await click('核验条件')
   await select('部署形态', '分布式')
   const nic = field('主机业务网口')
   await act(async () => {

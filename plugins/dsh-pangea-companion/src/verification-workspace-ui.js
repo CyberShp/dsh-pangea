@@ -1,6 +1,10 @@
 // Shared by the live verification and fault injection workspaces. All artwork
 // is local and decorative. Task state comes only from the visible labels.
 const paths = {
+  play: 'M6 4v16l14-8Z',
+  stop: 'M5 5h14v14H5z',
+  list: 'M4 6h1m3 0h12M4 12h1m3 0h12M4 18h1m3 0h12',
+  terminal: 'M3 4h18v16H3zM7 9l3 3-3 3m6 0h4',
   server: 'M4 3h16q1 0 1 1v6H3V4q0-1 1-1ZM3 14h18v6q0 1-1 1H4q-1 0-1-1ZM6.5 6.5h.1m-.1 11h.1m7.4-11h3m-3 11h3',
   array: 'M3 6C3 1.5 21 1.5 21 6S3 10.5 3 6Zm0 0v12c0 4.5 18 4.5 18 0V6M3 12c0 4.5 18 4.5 18 0',
   switch: 'M3 5h18q1 0 1 1v12q0 1-1 1H3q-1 0-1-1V6q0-1 1-1Zm3 5h12m-3-2.5L18 10l-3 2.5M18 14H6m3-2.5L6 14l3 2.5',

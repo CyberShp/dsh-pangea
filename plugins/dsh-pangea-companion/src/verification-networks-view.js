@@ -2,6 +2,7 @@ import { resolveWiringPaths } from './verification-paths.js'
 import { createVerificationMap } from './verification-map.js'
 import { observedLink, observedState } from './dorado-discovery.js'
 import { cableStatus, wireNumber, wireRecord } from './manual-wiring.js'
+import { deskIcon } from './verification-workspace-ui.js'
 
 // Shared by the case/batch panel and the direct-risk / fault-injection workspace.
 const endpoint = '/api/pangea-companion/environments'
@@ -137,6 +138,7 @@ function linkText(end) {
 
 export function verificationWiring(h, network, picker, hints) {
   if (!network?.links?.length) return null
+  const compact = picker?.compact
   const paths = picker?.paths || network.paths
   const statuses = network.links.map(({ a, b }) => cableStatus(endpointLink(a), endpointLink(b)))
   const info = end => [end.host_missing && '本次未采到', end.card_model, end.wwpn && 'WWPN ' + end.wwpn, end.port_id && 'PortId ' + end.port_id,
@@ -159,9 +161,10 @@ export function verificationWiring(h, network, picker, hints) {
           ' ', status.label),
         h('small', { style: muted }, linkText(b))),
       h('small', { style: { ...muted, color: record.review ? '#865511' : muted.color },
-        'data-wire-source': evidence?.source || 'manual' }, record.label, ' · ', record.detail),
-      metadata.length ? h('details', { style: muted },
+        'data-wire-source': evidence?.source || 'manual' }, record.label, !compact && ' · ' + record.detail),
+      metadata.length || compact ? h('details', { style: muted },
         h('summary', { style: { cursor: 'pointer' } }, [label, '端口记录'].filter(Boolean).join(' · ')),
+        compact && h('div', null, record.detail),
         metadata.map(end => h('div', { key: end.device }, end.device + ' · ' + info(end))),
         note && h('div', null, note)) :
         (note || label) && h('span', { style: muted }, [label, note].filter(Boolean).join(' · '))),
@@ -170,24 +173,34 @@ export function verificationWiring(h, network, picker, hints) {
         'aria-label': '接线 ' + (i + 1) + ' ' + name + '路径', 'aria-pressed': assigned === role,
         style: { fontSize: 12, minHeight: 28, padding: '3px 10px', color: assigned === role ? '#fff' : pathColors[role],
           background: assigned === role ? pathColors[role] : undefined },
-        onClick: () => picker.toggle(i, role) }, name))) :
+        onClick: () => picker.toggle(i, role) }, compact ? name + '路径' : name))) :
       assigned && h('strong', { style: { color: pathColors[assigned] } }, pathLabels[assigned] + '路径'))
   })
+  const action = (title, onClick) => onClick && h('button', {
+    type: 'button', className: 'pangea-lv-link', disabled: picker.busy, onClick,
+  }, title)
+  const restore = action('沿用上次路径', picker?.restore)
+  const clear = action('清空选路', picker?.clear)
+  const cables = [
+    picker && h('div', { style: { ...flexRow, padding: '6px 0' } },
+      h('button', { type: 'button', className: 'pangea-lv-link', 'aria-pressed': picker.showMap, onClick: picker.toggleMap },
+        picker.showMap ? '接线清单' : '图上选线'),
+      !picker.showMap && h('span', { style: { ...muted, flex: '1 1 240px' } },
+        compact ? '经过交换机时需逐段选线，再次点击可取消。' : '按接线选择目标与对照。经过交换机时，逐段选到另一端。再次点击可取消。'),
+      !compact && restore, !compact && clear),
+    picker?.showMap ? h(picker.MapView, { links: network.links, picker, labels: pathLabels, roleColors: pathColors, statuses, linkText }) :
+      h('div', { style: { display: 'grid', gap: 4, maxHeight: 280, overflowY: 'auto', padding: '3px 0' } }, rows)]
+  const swap = action('互换目标与对照', picker?.swap)
   return h('div', { style: { minWidth: 0, overflowWrap: 'anywhere' } },
     !picker && network.array?.login_controller && h('small', null, '登录 ' + network.array.login_controller + ' 控'),
     pathOverview(h, paths, network.links, picker, hints),
-    picker?.swap && h('button', { type: 'button', className: 'pangea-lv-link', disabled: picker.busy, onClick: picker.swap }, '互换目标与对照'),
-    h('details', { style: { margin: '6px 0' } },
+    compact ? h('div', { style: flexRow },
+      picker.disclosure('paths', (paths?.target ? '更改路径' : '选择路径') + '（' + rows.length + ' 条接线）', 'cable'),
+      swap, restore, clear, picker.controls) : swap,
+    compact ? h('div', { id: picker.panelId + '-paths', hidden: picker.open !== 'paths' }, ...cables) : h('details', { style: { margin: '6px 0' } },
       h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, '已保存接线（' + rows.length + '）',
         picker && h('small', { style: muted }, '  选择本次路径（可选）')),
-      picker && h('div', { style: { ...flexRow, padding: '6px 0' } },
-        h('button', { type: 'button', className: 'pangea-lv-link', 'aria-pressed': picker.showMap, onClick: picker.toggleMap },
-          picker.showMap ? '接线清单' : '图上选线'),
-        !picker.showMap && h('span', { style: { ...muted, flex: '1 1 240px' } }, '按接线选择目标与对照。经过交换机时，逐段选到另一端。再次点击可取消。'),
-        picker.restore && h('button', { type: 'button', className: 'pangea-lv-link', disabled: picker.busy, onClick: picker.restore }, '沿用上次路径'),
-        picker.clear && h('button', { type: 'button', className: 'pangea-lv-link', disabled: picker.busy, onClick: picker.clear }, '清空选路')),
-      picker?.showMap ? h(picker.MapView, { links: network.links, picker, labels: pathLabels, roleColors: pathColors, statuses, linkText }) :
-        h('div', { style: { display: 'grid', gap: 4, maxHeight: 280, overflowY: 'auto', padding: '3px 0' } }, rows)))
+      ...cables))
 }
 
 // Remember cable identities and chosen interface names after a successful start. Re-read
@@ -339,17 +352,20 @@ export function wireHandoff(network, handoff) {
   return { choice, devices, refs: { target: [handoff.key] }, revision: network.revision, at }
 }
 
-export function useVerificationNetwork(React, { network, environmentId, environments, busy, refresh, request, error, handoff }) {
+export function useVerificationNetwork(React, { network, environmentId, environments, busy, refresh, request, error, handoff, compact = false }) {
   const h = React.createElement
   const [choice, setChoice] = React.useState({})
   const [draft, setDraft] = React.useState(null)
   const MapView = React.useMemo(() => createVerificationMap(React), [])
   const [showMap, setShowMap] = React.useState(false)
+  const [open, setOpen] = React.useState('')
+  const panelId = React.useId()
   React.useEffect(() => {
     const start = wireHandoff(network, handoff)
     setChoice(start?.choice || {})
     setDraft(start)
     setShowMap(Boolean(start?.refs))
+    setOpen(start?.refs ? 'paths' : '')
   }, [network?.id, handoff?.requestId])
   if (!network) {
     const direct = environments.find(env => env.id === environmentId) || (!environmentId && environments.length === 1 && environments[0])
@@ -362,20 +378,31 @@ export function useVerificationNetwork(React, { network, environmentId, environm
   const selected = {}
   const selection = { revision: network.revision }
   const fields = []
+  const connections = []
   let issue = ''
   for (const role of Object.keys(labels)) {
     const items = network.targets[role]
     if (!items.length) continue
     const item = items.find(i => i.key === choice[role]) || (items.length === 1 ? items[0] : null)
     const profile = option => environments.find(row => row.id === option.profile_id)
-    const describe = option => {
+    const shortLabel = option => [option.name, option.login_controller && '登录 ' + option.login_controller + ' 控',
+      option.address || '缺管理地址'].filter(Boolean).join(' · ')
+    // Keep profile names in the picker if otherwise two logins look identical.
+    const brief = compact && new Set(items.map(shortLabel)).size === items.length
+    const describe = (option, concise = false) => {
       const source = profile(option)
       const ssh = source?.[role]
-      return [option.name, option.login_controller && '登录 ' + option.login_controller + ' 控', option.address || '缺管理地址',
-        ssh ? [source.name, ssh.username, ssh.port].filter(Boolean).join(' · ') : option.address ? '缺 SSH 连接' : ''].filter(Boolean).join(' · ')
+      const details = ssh ? !concise && [source.name, ssh.username, ssh.port].filter(Boolean).join(' · ') : option.address && '缺 SSH 连接'
+      return [shortLabel(option), details].filter(Boolean).join(' · ')
     }
-    fields.push(h('div', { key: role, style: { minWidth: 0, margin: '5px 0', overflowWrap: 'anywhere' } },
-      items.length === 1 ? h('div', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
+    if (compact && item) connections.push(h('div', { key: role }, labels[role] + ' · ' + describe(item)))
+    fields.push(h('div', { key: role, style: { minWidth: 0, margin: compact ? 0 : '5px 0', overflowWrap: 'anywhere' } },
+      items.length === 1 && compact ? h('div', { style: { display: 'flex', gap: 10, alignItems: 'center' } },
+        deskIcon(h, role === 'host' ? 'host' : 'server', 21),
+        h('div', { style: { minWidth: 0 } },
+          h('div', null, [role === 'host' ? '主机' : '阵列', item.name, item.login_controller && '登录 ' + item.login_controller + ' 控'].filter(Boolean).join(' · ')),
+          h('div', { className: 'cv-address' }, item.address || '缺管理地址')))
+        : items.length === 1 ? h('div', { className: 'pangea-lv-field', style: { marginBottom: 0 } },
         h('span', null, labels[role]), h('span', { style: { minHeight: 32, alignContent: 'center', fontWeight: 400 } }, describe(item)))
         : h('label', { className: 'pangea-lv-field', style: { gridTemplateColumns: 'minmax(0,1fr)', marginBottom: 0 } }, h('span', null, labels[role]),
           h('select', { 'aria-label': mode + labels[role], disabled: Boolean(busy), value: item?.key || '',
@@ -386,7 +413,7 @@ export function useVerificationNetwork(React, { network, environmentId, environm
               setChoice({ ...choice, [role]: e.target.value })
             } },
             h('option', { value: '' }, '请选择设备和 SSH 连接'),
-            items.map(o => h('option', { key: o.key, value: o.key }, describe(o))))),
+            items.map(o => h('option', { key: o.key, value: o.key }, describe(o, brief))))),
       item && !item.profile_id && (item.needs_repair ? h('small', null, '请到设备管理核对已绑定的 SSH 连接和采集来源。')
         : h(Connection, { key: network.id + item.key + item.address, React, request, role,
           device: item, revision: network.revision, refresh, disabled: Boolean(busy) }))))
@@ -466,7 +493,16 @@ export function useVerificationNetwork(React, { network, environmentId, environm
   }
   const target = paths?.target
   const swap = both => ({ target: both.control, control: both.target })
+  const disclosure = (id, title, icon) => h('button', { type: 'button', className: 'pangea-lv-link',
+    'aria-expanded': open === id, 'aria-controls': panelId + '-' + id, onClick: () => setOpen(open === id ? '' : id) },
+    deskIcon(h, icon, 15), title, h('span', { style: { transform: open === id ? 'rotate(-90deg)' : 'rotate(90deg)', display: 'inline-flex' } }, deskIcon(h, 'next', 14)))
+  const reload = h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy), onClick: refresh },
+    compact && deskIcon(h, 'refresh', 15), wired ? '重新读取组网' : '重新读取设备')
+  const help = !wired && h('small', { style: muted }, '需要指定目标路径或对照路径时，请选择有接线的已保存组网。')
+  const controls = compact && h(React.Fragment, null,
+    (connections.length > 0 || help) && disclosure('connections', '连接详情', 'link'), reload)
   const picker = { MapView, showMap, toggleMap: () => setShowMap(prev => !prev),
+    compact, open, panelId, disclosure, controls,
     paths, picked, selected, toggle, interfaces, automatic: complete, busy: Boolean(busy),
     choose: (key, value) => apply(picked, { ...interfaces, [key]: value }),
     swap: paths?.control && (() => apply(swap(picked), swap(interfaces))),
@@ -485,17 +521,21 @@ export function useVerificationNetwork(React, { network, environmentId, environm
       .map(item => [item.key, item.profile_version, item.binding_revision])]),
     pathKey: target && JSON.stringify(target.link_indices.map(i => refs[i])),
     hostKey: target && JSON.stringify([target.host_nic, target.host_ip, interfaces.target?.nic]),
-    fields: h('section', { key: network.id, className: 'pangea-lv-banner info', 'data-testid': 'verification-network',
-      style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 4, margin: '10px 0', overflowWrap: 'anywhere' } },
-      h('header', { style: { ...flexRow, justifyContent: 'space-between' } },
-        h('strong', null, mode + ' · ' + network.name),
-        h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy), onClick: refresh }, wired ? '重新读取组网' : '重新读取设备')),
+    fields: h('section', { key: network.id, className: compact ? 'cv-network' : 'pangea-lv-banner info', 'data-testid': 'verification-network',
+      'aria-label': compact ? mode + ' · ' + network.name : undefined,
+      style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: compact ? 10 : 4, margin: '10px 0', overflowWrap: 'anywhere' } },
+      !compact && h('header', { style: { ...flexRow, justifyContent: 'space-between' } },
+        h('strong', null, mode + ' · ' + network.name), reload),
       stale && h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy), onClick: () => setDraft(null) }, wired ? '取消带入，手动选路' : '确认当前选择'),
       incoming && !stale && h('small', null, '已带入接线 #' + String(draft.at + 1).padStart(2, '0') + '。' +
         (paths?.target ? '请确认目标路径。' : '请补齐设备和目标路径。')),
-      h('div', { className: 'pangea-lv-grid' }, fields), verificationWiring(h, network, picker),
-      !wired && h('small', { style: muted }, '需要指定目标路径或对照路径时，请选择有接线的已保存组网。'),
+      h('div', { className: 'pangea-lv-grid', style: compact ? { padding: '12px 14px', alignItems: 'center',
+        background: 'var(--cv-pale)', borderRadius: 9, gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,200px),1fr))' } : undefined }, fields),
+      verificationWiring(h, network, picker),
+      compact && !network.links.length && h('div', { style: flexRow },
+        picker.clear && h('button', { type: 'button', className: 'pangea-lv-link', disabled: picker.busy, onClick: picker.clear }, '清空选路'), controls),
+      compact ? h('div', { id: panelId + '-connections', hidden: open !== 'connections', style: muted }, connections, help) : help,
       detached.length > 0 && !issue && h('small', { style: muted }, '已保留设备保护项并开启严格隔离。原组合的测试资源、服务拓扑和激励手册不随设备带入。'),
-      issue && h('div', { role: 'status', style: { color: '#905110' } }, issue)),
+      issue && h('div', { role: 'status', className: compact ? 'cv-alert' : undefined, style: compact ? undefined : { color: '#905110' } }, issue)),
   }
 }

@@ -67,11 +67,7 @@ test('execution settings isolate learning and verification and only display obse
   })
   const scope = { cwd: '/project', dataRoot: '/data', runId: 'run', defaultProviderId: 'fast' }
   await act(async () => root.render(h(panel, { ...scope, cases: [{ target_key: 'a', hash: 'version' }] })))
-  const settings = select('用例执行器').closest('details')
-  await act(async () => {
-    settings.open = true
-    settings.dispatchEvent(new window.Event('toggle'))
-  })
+  await click('执行设置')
   assert.equal(select('执行推理强度').value, '')
   await choose('Skill 学习模型', 'learn')
   await choose('执行推理强度', 'low')
