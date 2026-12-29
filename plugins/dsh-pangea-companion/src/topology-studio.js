@@ -14,7 +14,7 @@ export function createTopologyStudio(React) {
     return h('div', { className: 'ts-endpoint' }, led(x), h('b', null, x.label))
   }
 
-  return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire, onEditDevice, onDeleteDevice, renderLocate, changes }) {
+  return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire, onDeleteWire, onEditDevice, onDeleteDevice, renderLocate, changes }) {
     const [view, setView] = React.useState('map')
     const [focus, setFocus] = React.useState(-1)
     const [filter, setFilter] = React.useState('')
@@ -32,8 +32,17 @@ export function createTopologyStudio(React) {
     const text = item => [item.number, item.left.label, item.right.label, item.actual?.label,
       links[item.index].label, links[item.index].note].filter(Boolean).join(' ').toLowerCase()
     const shown = statuses.filter(s => (!filter || s.state === filter) && (!wanted || text(s).includes(wanted)))
-    const first = shown.find(s => s.state === 'diff') || shown.find(s => s.state === 'down') || shown.find(s => s.state === 'wait')
+    const first = shown.find(s => s.state === 'diff') || shown.find(s => s.state === 'conflict') || shown.find(s => s.state === 'down') ||
+      shown.find(s => s.state === 'wait') || shown.find(s => s.state === 'manual')
     function reset() { setFocus(-1); setInspector(null); setReplacement(null) }
+    // Keep the line list and search when editing a draft, but discard old line numbers.
+    const previousLinks = React.useRef(links)
+    React.useLayoutEffect(() => {
+      if (previousLinks.current !== links) {
+        previousLinks.current = links
+        reset()
+      }
+    }, [links])
     function select(i) {
       if (busy) return
       reset()
@@ -76,17 +85,23 @@ export function createTopologyStudio(React) {
           btn([h('span', { key: 'i' }, icon(glyph)), label], () => { reset(); setQuery(''); setView(key) },
             { key, 'aria-pressed': view === key, 'aria-label': label }))),
       view !== 'changes' && h('div', { className: 'ts-counts' },
-        ['down', 'diff', 'wait', 'ok'].map(key => {
+        ['down', 'conflict', 'diff', 'wait', 'manual', 'ok'].map(key => {
           const count = statuses.filter(s => s.state === key).length
           return count ? btn([wireLabels[key], h('b', { key }, count)], () => changeFilter(key), {
             key, 'aria-pressed': filter === key, 'data-tone': key, 'aria-label': wireLabels[key] + ' ' + count }) : null
         }), filter && btn('全部', () => changeFilter(filter), { className: 'ts-ghost' })))
 
+    const remove = item => onDeleteWire && btn('删除接线', () => onDeleteWire(links[item.index]), {
+      className: 'mt-danger mt-delete-wire', title: '仅从草稿中删除该接线，可撤销',
+      'aria-label': '删除接线 #' + item.number + ' ' + item.left.label + ' ↔ ' + item.right.label,
+    })
     const table = items => h('div', { className: 'ts-list' },
-      items.map(item => btn([h('b', { key: 1 }, '#' + item.number),
-        h('span', { key: 2 }, item.left.label), h('span', { key: 3 }, '↔'),
-        h('span', { key: 4 }, item.right.label), h('span', { key: 5 }, state(item))],
-      () => select(item.index), { key: item.index, 'data-wire': item.number, title: links[item.index].label || undefined })),
+      items.map(item => h('div', { className: 'mt-wire-row', key: socketKey(item.left.end) },
+        btn([h('b', { key: 1 }, '#' + item.number),
+          h('span', { key: 2 }, item.left.label), h('span', { key: 3 }, '↔'),
+          h('span', { key: 4 }, item.right.label), h('span', { key: 5 }, state(item))],
+        () => select(item.index), { 'data-wire': item.number, title: links[item.index].label || undefined }),
+        remove(item))),
       !items.length && h('p', null, '没有符合条件的接线'))
     const endColumn = (x, label) => h('div', { className: 'ts-end' },
       h('small', null, label, ' · ', x.link === 'unknown' ? 'Link 未知' : 'Link ' + x.link.toUpperCase()),
@@ -114,7 +129,7 @@ export function createTopologyStudio(React) {
             btn('‹', jump(-1), { 'aria-label': '同设备上一条线' }),
             h('small', null, (pos + 1) + ' / ' + group.length),
             btn('›', jump(1), { 'aria-label': '同设备下一条线' })),
-          h('small', { className: 'ts-fill' }, annotation), close),
+          h('small', { className: 'ts-fill' }, annotation), remove(item), close),
         h('div', { className: 'ts-route' }, endColumn(left, '本端'), endColumn(right, '登记对端'),
           actual && actual !== right && endColumn(actual, '识别对端')),
         h('div', { className: 'ts-row' },

@@ -294,11 +294,15 @@ async function review(t, run) {
     if (path.endsWith('/manual-topology') && !options.body) return { revision: 8, devices, networks: [plan] }
     assert.equal(path, '/api/pangea-companion/environments')
     const input = JSON.parse(options.body)
+    // A failed request can trigger a late cleanup poll during the next probe.
+    if (input.action === 'progress') return { state: 'error', cleanup: 'unconfirmed', events: [] }
+    assert.equal(input.action, 'probe_direct')
     calls.push(input)
     const a = { deviceId: input.hostId, portId: input.portIds[0] }
     const b = { deviceId: 'd', portId: array.ports[input.hostId === 'h0' ? 1 : 0].id }
     const result = input.method === 'tcpdump'
-      ? { measurements: [{ a, b, method: 'tcpdump', hits: 2 }], cleanup: 'verified' }
+      ? { measurements: [{ a, b, method: 'tcpdump', hits: 2 }], cleanup: 'verified',
+        coverage: { expected: 2, listening: 2, complete: true } }
       : { measurements: [{ a, b, rounds: [7, 13] }] }
     return state.reply ? state.reply(result, input, options.signal) : result
   })
@@ -350,6 +354,18 @@ test('逐口探测默认标记帧并等清理确认，复测失败撤销旧匹�
     assert.equal(calls.at(-1).method, 'counter')
     assert.match(find('.sp-row[data-state=matched]').textContent, /7 \+ 13/)
     assert.equal(find('.sp-clean'), null)
+  }))
+
+test('直连抓包唯一命中加入草稿后，明细仍为绿色已核对且不会重复添加', t =>
+  review(t, async ({ click, button, find, select }) => {
+    await select(0)
+    await click('开始探测')
+    assert.equal(find('.sp-row[data-state=matched] input').checked, true)
+    await click('加入组网草稿')
+    await click('自动发现拓扑')
+    assert.equal(find('.sp-row[data-state=matched] em').textContent, '已核对')
+    assert.equal(find('.sp-row[data-state=matched] input'), null)
+    assert.equal(button('加入组网草稿').disabled, true)
   }))
 
 test('多主机不采纳缺少清理回执的部分结果，断线和取消不宣称已清理', t =>

@@ -271,7 +271,7 @@ test('控制器归属、网卡映射变化或统计读取超时，发包前停�
 const capture = { method: 'tcpdump' }
 
 test('混合探测保留原始请求序号，预检跳过、收到双标记、管理路径跳过及复核均不暴露网卡名', async t => {
-  const { post } = await lab(t, ({ topology, ssh, state }) => {
+  const { post, state } = await lab(t, ({ topology, ssh, state }) => {
     const data = structuredClone(snapshot)
     const [server, , sw] = data.devices
     server.ports = [0, 1, 2].map(i => ({ id: 'p' + i, name: 'source-' + i, link: 'up',
@@ -293,6 +293,12 @@ test('混合探测保留原始请求序号，预检跳过、收到双标记、�
         'display lldp neighbor': 'No LLDP neighbor',
         'display mac-address dynamic': '0200-0000-0002 100/- 25GE1/0/1 dynamic\nTotal items displayed = 1',
       }[command])
+      if (id !== 'H' && state.withMac) {
+        const mac = id === 'A' ? '02:00:00:00:0a:04' : '02:00:00:00:0b:04'
+        if (command === arrayNicsCommand) return reply(id + '.IOM0.P1 nic=eth5\nARRAY_NETDEV_LIST\nARRAY_NETDEV\teth5\t' + mac + '\t-')
+        if (command === managementCommand) return reply(['PROBE_ROUTE 192.0.2.200 dev mgmt0',
+          'PROBE_SSH ' + profiles.find(p => p.id === id).ip, 'PROBE_PHY eth5 ' + mac, 'PROBE_END'].join('\n'))
+      }
       if (id !== 'H' || command === managementCommand) return exec(name, command, timeout, opts)
       const tags = [...command.matchAll(/bytes[.]fromhex\('([0-9a-f]{32})'\)/g)].map(match => match[1])
       assert.equal(tags.length, 2)
@@ -310,6 +316,7 @@ test('混合探测保留原始请求序号，预检跳过、收到双标记、�
     portIds: ['p2', 'p1', 'p0'], progressId: randomUUID() })
   assert.equal(measurements[0].observedSwitch.portId, 'j')
   assert.equal(measurements[1].directCandidate, true)
+  assert.equal(measurements[1].directInferred, undefined)
   assert.match(measurements[2].reason, /管理/)
   const indexed = progress.events.filter(e => e.sourceIndex !== undefined)
   assert.deepEqual(indexed.map(e => [e.stage, e.sourceIndex]), [
@@ -319,6 +326,14 @@ test('混合探测保留原始请求序号，预检跳过、收到双标记、�
   for (const event of indexed) assert.ok(event.message.includes('主机口 ' + event.sourceIndex))
   assert.equal(indexed.at(-1).total, 2)
   assert.doesNotMatch(JSON.stringify(progress), /ens2f|eth5|source-|192\.0\.2|02:00:|switch-lab|25GE1|[a-f0-9]{24}/i)
+  // The live receiver check can establish a MAC missing in the saved inventory.
+  state.withMac = true
+  const verified = await post({ ...capture, mixed: true, deviceIds: ['h', 's', 'd'], portIds: ['p1'], progressId: randomUUID() })
+  assert.deepEqual(verified.coverage, { expected: 2, listening: 2, complete: true })
+  assert.equal(verified.cleanup, 'verified')
+  assert.equal(verified.measurements[0].directInferred, true)
+  assert.match(JSON.stringify(verified.progress), /已识别（推定直连）/)
+  assert.doesNotMatch(JSON.stringify(verified), /02:00:|ens2f|eth5/)
 })
 
 test('浏览器能在发包期间读取真实的上传和就绪状态，取消后继续查询清理结果', { timeout: 6000 }, async t => {
@@ -453,6 +468,7 @@ test('无标记、同一标记命中多控都不产生接线建议', async t => 
     for (const m of measurements) {
       assert.equal(m.b, undefined)
       assert.match(m.reason, fault === 'nohit' ? /未收到/ : /多个阵列口/)
+      assert.equal(!!m.conflict, fault === 'ambiguous')
     }
   }
 })

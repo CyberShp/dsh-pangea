@@ -299,7 +299,14 @@ export function incompleteProbe(sample, coverage = sample?.coverage) {
 
 export function isMixedCandidate(sample) {
   return sample?.method === 'tcpdump' && sample.switchChecked === true && sample.directCandidate === true &&
-    sample.hits === 3 && sample.nearHits === 3 && !sample.observedSwitch && !sample.reason
+    sample.hits === 3 && sample.nearHits === 3 && !sample.observedSwitch && !sample.reason && !sample.conflict
+}
+
+// Older probes did not require both endpoint MACs. Never upgrade them by
+// reconstructing a stronger conclusion from frame counts in the renderer.
+export function isInferredDirect(sample, coverage = sample?.coverage) {
+  return sample?.directInferred === true && !!sample.b && isMixedCandidate(sample) &&
+    !incompleteProbe(sample, coverage) && (sample.cleanup === undefined || sample.cleanup === 'verified')
 }
 
 export function findDirectPeers(devices, links = [], measurements = []) {
@@ -326,6 +333,9 @@ function directPeers(devices, links, measurements, mixed) {
         : !unique || nic.bond ? '当前 MAC 缺失、共用或属于聚合口，无法独立核对'
         : '广播或邻居 MAC 不能确认直连，需核对双标记和交换机记录'
       result.evidence = nic.neighborMac ? 'ARP / ND · 仅说明二层可达' : '缺少直连证据'
+      if (!nic.bond && index.addresses.get(mac)?.size > 1) {
+        Object.assign(result, conflict('多个物理口共用发包 MAC，无法唯一定位', '主机 MAC · 尾号 ' + mac.slice(-5)))
+      }
     }
     const available = !nic.bond && !nic.lacp && port.link === 'up' && (!mixed || mixed.ready && unique) &&
       (result.status === 'unresolved' || result.source === 'arp') && !nic.lldpNeighbor && !!device.hostDiscovery?.profile &&
@@ -348,12 +358,17 @@ function directPeers(devices, links, measurements, mixed) {
     }
     if (sample?.cleanup && sample.cleanup !== 'verified' && capture) {
       result.reason = '清理未确认，未采用本轮结果'
+    } else if (sample?.conflict) {
+      Object.assign(result, conflict(sample.reason || '探测结果存在冲突，请核对接线', result.evidence))
     } else if (!sample?.reason && valid && target?.device.kind === 'array' && target.port.observed?.nic && !target.bond &&
         !target.port.observed.lacp && target.arrayState === 'up') {
-      Object.assign(result, { peer: target, status: mixed || result.incomplete ? 'candidate' : 'matched',
+      const inferred = mixed && isInferredDirect(sample)
+      Object.assign(result, { peer: target, status: (mixed && !inferred) || result.incomplete ? 'candidate' : 'matched',
         evidence: mixed ? 'tcpdump · 广播 3 帧 · 最近桥 3 帧' : capture ? 'tcpdump · 收到 ' + sample.hits + ' 个标记帧' : '二层探测 · 7 + 13 帧',
-        reason: result.incomplete ? '监听范围不完整，仅有一个可见命中，请补齐接收端后复测'
-          : mixed ? '仅此口收到双标记，交换机无记录。仍需排除透明转发' : target.port.observed.nic + (capture ? ' 唯一收到本轮标记' : ' 两轮收发增量唯一吻合') })
+        reason: inferred ? '双端 MAC 唯一，双标记仅命中此口，探测前后交换机无冲突。仍可能存在透明转发'
+          : result.incomplete ? '监听范围不完整，仅有一个可见命中，请补齐接收端后复测' + (mixed ? '，并排除透明转发' : '')
+          : mixed ? '仅此口收到双标记，未取得双端 MAC 唯一核验结果，仍需排除透明转发'
+          : target.port.observed.nic + (capture ? ' 唯一收到本轮标记' : ' 两轮收发增量唯一吻合') })
     }
     if (!mixed && saved && !sample && !result.peer && result.status === 'unresolved' && !nic.lldpNeighbor) {
       rows.push({ a, b: saved, status: 'existing', evidence: '已记录接线', reason: '缺少新的邻居记录，保留原接线' })
@@ -381,7 +396,7 @@ function directPeers(devices, links, measurements, mixed) {
     add(claims, socketKey(row.b), row)
   }
   checkClaims(claims, links, null)
-  for (const row of rows) if (row.status === 'conflict') delete row.canProbe
+  for (const row of rows) if (row.status === 'conflict' && !row.attempted) delete row.canProbe
   return rows
 }
 
@@ -491,8 +506,10 @@ export function findTopologyPeers(devices, links = [], measurements = []) {
   return [...via, ...kept].map(row => {
     if (!row.b || !['candidate', 'matched'].includes(row.status)) return row
     const a = socketKey(row.a), b = socketKey(row.b)
-    if (byPort.get(a) === b) return { ...row, status: 'existing', confirmed: row.status === 'matched' }
-    if (byPort.has(a) || byPort.has(b)) return { ...row, status: 'conflict', reason: row.reason + ' · 与已登记的接线不符，请核对' }
+    const existing = byPort.get(a) === b
+    if (!existing && (byPort.has(a) || byPort.has(b))) return { ...row, status: 'conflict', reason: row.reason + ' · 与已登记的接线不符，请核对' }
+    if (row.source === 'dual_marker' && row.status === 'matched') row.directInferred = true
+    if (existing) return { ...row, status: 'existing', confirmed: row.status === 'matched' }
     return row
   })
 }

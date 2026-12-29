@@ -1,7 +1,7 @@
 import { createEnvironmentProcess, observeOperation, processCss } from './environment-process.js'
 import { createTopologyStudio } from './topology-studio.js'
 import { studioCss } from './topology-studio-style.js'
-import { assessWires, endpointIndex, networkHandoff } from './topology-evidence.js'
+import { assessWires, endpointIndex, networkHandoff, withSavedProbes } from './topology-evidence.js'
 import { findTopologyPeers, incompleteProbe, isMixedCandidate } from './switch-peers.js'
 import { probeInventory } from './probe-inventory.js'
 import { createPeerReview } from './switch-peer-view.js'
@@ -414,7 +414,7 @@ export function createManualTopology(React, request) {
         show(data.networks.find(n => n.id === next.id), '已保存 · ' + name +
           (usable ? '，可在真机核验的「目标真机环境」中选择。' : ''))
         // Saving only the wiring does not refresh the underlying inventory.
-        if (preserve) setProbeResult({ ...probe, scope: JSON.stringify([data.revision, generation, next.id, next.deviceIds]) })
+        if (preserve) setProbeResult({ ...probe, saved: true, scope: JSON.stringify([data.revision, generation, next.id, next.deviceIds]) })
       } catch (e) { setError(e.message) }
     }
     async function removeNetwork() {
@@ -509,23 +509,30 @@ export function createManualTopology(React, request) {
     const scope = JSON.stringify([snapshot?.revision, generation, draft.id, draft.deviceIds])
     const probe = probeResult?.scope === scope ? probeResult : null
     const samples = probe?.samples
-    const observations = React.useMemo(() => canReview ? findTopologyPeers(selected, [], samples) : [], [selected, canReview, samples])
+    const pendingEvidence = !changed && draft.id && !probe?.saved && !probe?.warning &&
+      samples?.some(row => draft.links.some(w => sameSocket(row.a, w.a) || sameSocket(row.a, w.b)))
     const endpoints = React.useMemo(() => endpointIndex(selected), [selected])
+    const observations = React.useMemo(() => canReview
+      ? withSavedProbes(findTopologyPeers(selected, [], samples), endpoints, draft, snapshot, probe?.rechecking)
+      : [], [selected, canReview, samples, draft, endpoints, snapshot, probe?.rechecking])
     const statuses = React.useMemo(() => assessWires(draft.links, endpoints, observations).map(item => {
       const wire = draft.links[item.index]
       const saved = snapshot?.wire_history?.[wireHistoryKey(draft.id, wire)]
-      if (!saved || item.state !== 'wait' || samples?.some(row => sameSocket(row.a, wire.a) || sameSocket(row.a, wire.b))) return item
+      if (item.state !== 'wait' || probe?.rechecking?.some(end => sameSocket(end, wire.a) || sameSocket(end, wire.b)) ||
+          samples?.some(row => sameSocket(row.a, wire.a) || sameSocket(row.a, wire.b))) return item
+      if (!saved) return item.manual ? { ...item, state: 'manual', label: '手动登记' } : item
       const { label, detail } = wireRecord(saved)
       return { ...item, evidence: label + ' · ' + detail }
-    }), [draft.id, draft.links, endpoints, observations, samples, snapshot])
+    }), [draft.id, draft.links, endpoints, observations, samples, snapshot, probe?.rechecking])
     const peers = React.useMemo(() => {
-      if (withSwitch) return findTopologyPeers(selected, draft.links, samples)
       if (!canReview) return []
       const allowed = new Map(observations.filter(r => r.canProbe).map(r => [socketKey(r.a), r]))
       return findTopologyPeers(selected, draft.links, samples).map(row => {
         // A recorded wire can also be wrong. Match the same eligibility
         // checks as the server without treating a saved wire as evidence.
         const observed = allowed.get(socketKey(row.a))
+        if (observed?.restored && row.status !== 'conflict') return { ...observed, status: 'existing', confirmed: true }
+        if (withSwitch) return row
         if (!observed || row.canProbe) return row
         const details = observed.status === 'unresolved' ? observed : row
         return { ...details, canProbe: true, attempted: observed.attempted }
@@ -539,6 +546,18 @@ export function createManualTopology(React, request) {
       const port = item && [item.left, item.right].find(x => x.device.kind === 'host')
       setTargetPort(port ? socketKey(port.end) : '')
       setReview(true)
+    }
+    function deleteWire(wire) {
+      if (busy || !draft.links.includes(wire)) return
+      const links = draft.links.filter(item => item !== wire)
+      const problem = missingConnections(selected, links)
+      const pair = [wire.a, wire.b].map(end => endpoints.get(socketKey(end))?.label || end.portId).join(' ↔ ')
+      if (problem) {
+        setEditing(true)
+        setFold(false)
+      }
+      edit({ links }, { removed: true, message: '已从草稿删除接线 ' + pair + '。' +
+        (problem ? problem + '可重新接线或撤销。' : '') })
     }
     function rewire(index, anchor, end) {
       const wire = draft.links[index]
@@ -565,7 +584,7 @@ export function createManualTopology(React, request) {
       const picked = new Set(ports.map(socketKey))
       const kept = (automatic ? [] : samples || []).filter(r => !picked.has(socketKey(r.a)))
       const next = [...kept]
-      setProbeResult({ scope: batch, samples: kept })
+      setProbeResult({ scope: batch, samples: kept, rechecking: ports })
       // A cleanup receipt can arrive after the log was closed. Attach it
       // only to this batch, even when another batch has the same scope.
       // Both sides use the deviceIds order, independent of library order.
@@ -579,7 +598,7 @@ export function createManualTopology(React, request) {
         if (event.stage === 'receipt') setProbeResult(prev =>
           prev?.scope === batch && prev.samples === kept ? { ...prev, receipt: event } : prev)
       }
-      const stopped = () => setProbeResult({ scope: batch, samples: kept,
+      const stopped = () => setProbeResult({ scope: batch, samples: kept, rechecking: ports,
         warning: capture ? '已请求停止探测，远端清理待确认。' : '已请求停止探测，未修改接线。' })
       controller.signal.addEventListener('abort', stopped, { once: true })
       try {
@@ -611,7 +630,7 @@ export function createManualTopology(React, request) {
               (skipped ? '未上传工具。' : capture ? '临时工具已清理。' : ''))
           }
           if (capture && !skipped) uploaded = true
-          const missingCoverage = automatic && !mixed && !result.coverage
+          const missingCoverage = capture && !result.coverage
           next.push(...result.measurements.map(row => missingCoverage || incompleteProbe(row, result.coverage)
             ? { ...row, incomplete: true } : row))
         }
@@ -626,7 +645,7 @@ export function createManualTopology(React, request) {
         if (capture && !/临时工具已清理|远端清理待确认|未上传工具/.test(warning)) warning += ' · 远端清理待确认'
         run.fail(warning)
         run.finish('探测失败，未采用本轮结果')
-        setProbeResult({ scope: batch, samples: kept, warning })
+        setProbeResult({ scope: batch, samples: kept, warning, rechecking: ports })
       } finally {
         if (controller.signal.aborted) run.finish('已停止探测，未采用本轮结果', true)
         controller.signal.removeEventListener('abort', stopped)
@@ -678,15 +697,16 @@ export function createManualTopology(React, request) {
     })
     const heading = () => h('div', { className: 'ts-head' },
       h('div', null, switcher, h('small', null, selected.length + ' 台设备　·　' + draft.links.length + ' 条接线' +
-        (changed ? '　·　草稿未保存' : bound.length ? '　·　' + bound.length + ' 台已绑定' : '　·　手动登记'))),
+        (changed ? '　·　草稿未保存' : bound.length ? '　·　' + bound.length + ' 台已绑定' : '　·　手动登记')),
+        note?.removed && h('small', { role: 'status' }, note.message)),
       h('div', { className: 'ts-row' },
         btn('新建', () => changeNetwork(), { glyph: 'add', 'aria-label': '新建组网' }),
         btn('编辑接线', () => { setEditing(true); setFold(false) }, { glyph: 'pen' }),
-        changed && history.length > 0 && btn('撤销', undo, { glyph: 'undo' }),
+        history.length > 0 && btn('撤销', undo, { glyph: 'undo' }),
         collect,
         canReview && btn('自动发现拓扑', () => openReview(),
           { glyph: 'link', className: changed ? '' : 'mt-primary', title: '核对邻居记录、候选对端和接线冲突' }),
-        changed && btn('保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary' })))
+        (changed || pendingEvidence) && btn(pendingEvidence ? '保存探测结果' : '保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary' })))
     return h('div', { className: 'mt-shell', 'data-testid': 'manual-topology' },
       h('style', null, topologyCss + hostPanelStyle + locatorStyle + studioCss + processCss), lights.banner,
       !deviceDirty && !(review && building) && progress,
@@ -730,7 +750,7 @@ export function createManualTopology(React, request) {
               collect,
               canReview && btn('自动发现拓扑' + (suggested ? ' · ' + suggested : ''), () => openReview(),
                 { 'aria-label': '自动发现拓扑', glyph: 'link', className: suggested ? 'mt-detect' : '', title: '查看 LLDP 邻居、MAC 候选和接线冲突' }),
-              btn('保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary', disabled: busy || !changed }),
+              btn(pendingEvidence ? '保存探测结果' : '保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary', disabled: busy || !(changed || pendingEvidence) }),
               h('details', { className: 'mt-more',
                 onKeyDown: e => { if (e.key === 'Escape') e.currentTarget.open = false },
                 onBlur: e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false } },
@@ -739,7 +759,7 @@ export function createManualTopology(React, request) {
                   draft.id && btn('另存为副本', copy),
                   btn('导出接线图', () => exportNetwork(draft, selected), { disabled: busy || !draft.links.length }),
                   btn('重新读取组网', reload),
-                  draft.id && btn('删除', () => confirm('删除「' + base.name + '」和它的接线记录？设备会保留。', '确认删除', removeNetwork),
+                  draft.id && btn('删除组网', () => confirm('删除「' + base.name + '」和它的接线记录？设备会保留。', '确认删除', removeNetwork),
                     { className: 'mt-danger', 'aria-label': '删除组网' }))))),
           !overview && selected.length > 1 && h('details', { className: 'mt-verify-options', key: 'verify-options:' + draft.id },
             h('summary', null, '组网核验设置', (draft.service_topology || draft.stimulus_playbook) && ' · 已填写'),
@@ -756,17 +776,17 @@ export function createManualTopology(React, request) {
             onRefresh: bound.length ? () => refreshDevices(bound) : null, onClose: () => setReview(false),
             onApply: added => edit({ links: [...draft.links, ...added] }, '已添加 ' + added.length + ' 条接线 · 保存组网后生效'),
           }),
-          overview ? h(Studio, { key: JSON.stringify([draft.id, initialDevice, history.length]),
+          overview ? h(Studio, { key: JSON.stringify([draft.id, initialDevice]),
             devices: selected, links: draft.links, statuses, endpoints, busy, initialDevice, changes,
-            onReview: canReview ? openReview : null, onRewire: rewire,
+            onReview: canReview ? openReview : null, onRewire: rewire, onDeleteWire: deleteWire,
             onEditDevice: editDeviceInLibrary, onDeleteDevice: requestDeleteDevice,
             onVerify: !changed && onVerify ? index => {
               if (onVerify(networkHandoff(draft, snapshot.revision, index)) === false) setError('无法打开真机核验页面。')
             } : null, renderLocate: (device, port) => lights.renderLocate(device, port, busy) }) :
-          selected.length < 2 ? choose() : h(Board, { key: draft.id, devices: selected, links: draft.links, changes, suggestions: peers,
+          selected.length < 2 ? choose() : h(Board, { key: draft.id, devices: selected, links: draft.links, changes, suggestions: peers, wireStatuses: statuses,
             note: note || (suggested ? { suggestion: true, message: '发现 ' + suggested + ' 条待核对接线', status: '虚线框标出未录入的端口，点击「自动发现拓扑」查看' } : ''),
             renderLocate: (device, port) => lights.renderLocate(device, port, busy),
-            onChange: (links, message) => edit({ links }, message), onRemoveDevice: toggleDevice, onUndo: undo, canUndo: !!history.length,
+            onChange: (links, message) => edit({ links }, message), onDeleteWire: deleteWire, onRemoveDevice: toggleDevice, onUndo: undo, canUndo: !!history.length,
             busy, visible: visible && building })),
         selected.length < 2 && history.length > 0 && h('div', { className: 'mt-restore' }, btn('撤销', undo))))
   }

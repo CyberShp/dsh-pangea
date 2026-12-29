@@ -265,7 +265,7 @@ test('手动接线、改接、撤销、保存和跨页设备草稿保护不依�
   assert.ok(find('[aria-label=组网总览]'))
   await click('编辑接线')
   await jack('host', 0)
-  await click('移除接线')
+  await click('删除接线')
   await click('撤销')
   await type('组网名称', '另一份草稿')
   conflict = true
@@ -277,11 +277,11 @@ test('手动接线、改接、撤销、保存和跨页设备草稿保护不依�
   await click('放弃并刷新')
   await click('编辑接线')
   assert.equal(find('[aria-label=组网名称]').value, '端口测试')
-  await click('删除', '.mt-heading button')
+  await click('删除组网', '.mt-heading button')
   await click('确认删除', '.mt-message button')
   assert.equal(state.networks.length, 1)
   conflict = false
-  await click('删除', '.mt-heading button')
+  await click('删除组网', '.mt-heading button')
   await click('确认删除', '.mt-message button')
   assert.equal(state.networks.length, 0)
   assert.equal(state.devices.length, 3)

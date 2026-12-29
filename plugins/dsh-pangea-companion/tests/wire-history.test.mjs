@@ -11,7 +11,9 @@ import { mergeSwitch } from '../src/switch-discovery.js'
 import { ManualTopologyStore } from '../src/execution/manual-topology.js'
 import { guardNetworkEdit, resolveVerificationNetwork, verificationNetworks } from '../src/execution/verification-networks.js'
 import { environmentRouteHandler } from '../src/index.js'
-import { wireHistoryKey } from '../src/manual-wiring.js'
+import { wireHistoryKey, wireRecord } from '../src/manual-wiring.js'
+import { assessWires, endpointIndex, withSavedProbes } from '../src/topology-evidence.js'
+import { findTopologyPeers } from '../src/switch-peers.js'
 import { useVerificationNetwork, verificationWiring } from '../src/verification-networks-view.js'
 
 const collectedAt = '2026-01-02T03:04:05.000Z'
@@ -131,6 +133,81 @@ test('双标记候选持久化，核验按稳定标识重取历史；改版后�
   one.b = three.a
   three.a = oldPort
   assert.deepEqual(inventory(await reopened.save(changed))[2], manual)
+})
+
+const coverage = { expected: 2, listening: 2, complete: true }
+function replay(snapshot, samples, excluded) {
+  const [draft] = snapshot.networks
+  const devices = snapshot.devices.filter(d => draft.deviceIds.includes(d.id))
+  const endpoints = endpointIndex(devices)
+  const rows = withSavedProbes(findTopologyPeers(devices, [], samples), endpoints, draft, snapshot, excluded)
+  return assessWires(draft.links, endpoints, rows)[0]
+}
+
+for (const mixed of [false, true]) test((mixed ? '混合推定直连' : '纯直连') + '保存后重开仍已核对，改备注保留，复测失败和换卡不复用', async t => {
+  const { store, devices } = await lab(t)
+  const plan = structuredClone(mixed ? network : { ...network, deviceIds: ['h', 'd'], links: [wires[0]] })
+  const first = await store.save({ revision: 0, devices: devices(), networks: [plan] })
+  const row = mixed ? { ...capture, directInferred: true } : { ...wires[0], method: 'tcpdump', hits: 2 }
+  const input = { action: 'probe_direct', revision: first.revision, deviceIds: plan.deviceIds, mixed }
+  store.recordObservation(input, { cleanup: 'verified', coverage, measurements: [row] })
+  await store.save(first)
+  const reopened = new ManualTopologyStore(store.file)
+  const snap = await reopened.read()
+  const [proof] = inventory(snap)
+  assert.equal(proof.strength, 'observed')
+  assert.equal(proof.source, mixed ? 'dual_marker' : 'tcpdump')
+  assert.equal(Boolean(proof.directInferred), mixed)
+  assert.equal(wireRecord(proof).review, false)
+  assert.equal(replay(snap).state, 'ok')
+  assert.match(replay(snap).evidence, /组网 v2/)
+  if (mixed) assert.match(replay(snap).label, /推定直连/)
+  const missed = { a: row.a, reason: '本轮未命中', method: 'tcpdump' }
+  assert.equal(replay(snap, [missed]).state, 'wait')
+  assert.equal(replay(snap, [], [row.a]).state, 'wait')
+  assert.notEqual(replay(snap, [{ ...row, incomplete: true }]).state, 'ok')
+  const offline = structuredClone(snap)
+  offline.devices[1].discovery.failedAt = collectedAt
+  assert.equal(replay(offline).state, 'wait')
+  const replaced = structuredClone(snap)
+  replaced.devices[0].ports[0].hostObserved.currentMac = '02:10:00:00:01:77'
+  const changed = await reopened.save(replaced)
+  assert.equal(inventory(changed)[0].stale, true)
+  assert.notEqual(replay(changed).state, 'ok')
+  reopened.recordObservation({ ...input, revision: changed.revision }, { cleanup: 'verified', coverage, measurements: [row] })
+  const refreshed = await reopened.save(changed)
+  const [a] = inventory(refreshed)
+  refreshed.networks[0].links[0] = { a: row.b, b: row.a, note: '只改备注和方向' }
+  const kept = await reopened.save(refreshed)
+  assert.equal(inventory(kept)[0].checked_at, a.checked_at)
+  assert.equal(replay(kept).state, 'ok')
+  const host = kept.devices[0]
+  const at = host.hostDiscovery.collectedAt = '2026-01-02T03:04:10.000Z'
+  for (const port of host.ports) port.hostObserved.collectedAt = at
+  const scanned = await reopened.save(kept)
+  assert.equal(inventory(scanned)[0].checked_at, a.checked_at)
+  assert.equal(replay(scanned).state, 'ok')
+  reopened.recordObservation({ ...input, revision: scanned.revision }, { cleanup: 'verified', coverage, measurements: [missed] })
+  await reopened.save(scanned)
+  const afterMiss = await new ManualTopologyStore(store.file).read()
+  assert.equal(inventory(afterMiss)[0].strength, 'candidate')
+  assert.notEqual(replay(afterMiss).state, 'ok')
+})
+
+test('丢失监听覆盖、旧双标记和不同发送口争用同一接收口都不能产生绿色历史', async t => {
+  for (const change of ['no-coverage', 'partial', 'old', 'collision']) {
+    const { store, devices } = await lab(t)
+    const first = await store.save({ revision: 0, devices: devices(), networks: [network] })
+    const input = { action: 'probe_direct', revision: first.revision, deviceIds: network.deviceIds, mixed: true }
+    const row = { ...capture, directInferred: change !== 'old' }
+    store.recordObservation(input, { cleanup: 'verified', measurements: [row],
+      coverage: change === 'no-coverage' ? undefined : change === 'partial' ? { ...coverage, listening: 1 } : coverage })
+    if (change === 'collision') store.recordObservation(input, { cleanup: 'verified', coverage,
+      measurements: [{ ...row, a: end('other', 'eth0') }] })
+    const snap = await store.save(first)
+    assert.notEqual(inventory(snap)[0].strength, 'observed', change)
+    assert.notEqual(replay(snap).state, 'ok', change)
+  }
 })
 
 test('限定探测版本、组网成员和物理端口；换卡不能沿用回执，组网锁仍保护业务接线', async t => {

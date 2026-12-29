@@ -505,12 +505,12 @@ window.__ModuleLoader__.load({
      }
      & :is(.b03-task-action,.b06-button,.b03-report-page-action,.b05-head-actions button,.pangea-case-review-actions button,.agent-button,.b05-export-modal footer button,.b05-selected-bar button):not(:disabled):hover { background:var(--workflow-field); }
      & :is(.b03-task-action-primary,.b03-task-action.primary,.b06-button.primary,
-       .b03-overview-hero-action,.b03-task-new,.pangea-review-adopt,.b05-head-actions .primary,.b05-export-modal footer button.primary) {
+       .b03-overview-hero-action,.b03-task-new,.b05-head-actions .primary,.b05-export-modal footer button.primary) {
       background:var(--workflow-accent)!important; color:#fff!important; border-color:transparent!important;
       box-shadow:inset 0 1px #fff2,0 1px 2px #0064de1c;
      }
      & :is(.b03-task-action-primary,.b03-task-action.primary,.b06-button.primary,
-       .b03-overview-hero-action,.b03-task-new,.pangea-review-adopt,.b05-head-actions .primary,.b05-export-modal footer button.primary):not(:disabled):hover { background:#006ae1!important; }
+       .b03-overview-hero-action,.b03-task-new,.b05-head-actions .primary,.b05-export-modal footer button.primary):not(:disabled):hover { background:#006ae1!important; }
      & :is(.b06-link,.b03-task-run,.b04-link,.b05-text-link,.link,.pangea-preview-open,.b03-task-sort,.b05-variant-preview summary) { color:var(--workflow-link); }
      & :is(.b06-link,.b03-task-run,.b04-link,.b05-text-link,.link):not(:disabled):hover { text-decoration:underline; text-underline-offset:3px; }
      & :is(.b04-flow-directory input,.pangea-session-filters input,.b03-task-search,.pangea-case-search-row input,.b05-toolbar input) {
@@ -729,7 +729,6 @@ window.__ModuleLoader__.load({
       & td:nth-child(3), & td:nth-child(6) { grid-column:2; }
      }
      .pangea-companion .pangea-case-paging { gap:8px; flex-wrap:wrap; }
-     .pangea-companion .pangea-case-review-actions .pangea-status { margin-left:0; }
      .pangea-companion .b05-selected-bar > div { flex-wrap:wrap; }
     }
 
@@ -1463,8 +1462,6 @@ window.__ModuleLoader__.load({
       branch: '业务分支', coverage: '覆盖率补测', risk: '风险验证',
     }
 
-    const REVIEW_LABELS = Object.freeze({ unreviewed: '未评审', adopted: '已采纳', excluded: '暂不采纳', needs_recheck: '需重新评审' })
-
     const READINESS_FILTER_LABELS = Object.freeze({
       ready: '具备执行条件',
       needs_instrumentation: '待代码打桩',
@@ -1515,10 +1512,9 @@ window.__ModuleLoader__.load({
         : { summary: '原始记录无法解析', detail: '原始用例记录存在格式错误，无法可靠读取结构化字段。请查看下方原文和解析说明。' }
     }
 
-    function filterTestCases(items = [], filters = {}, reviews = {}) {
+    function filterTestCases(items = [], filters = {}) {
       const query = String(filters.query ?? '').trim().toLocaleLowerCase()
       return items.filter(item => {
-        const review = reviews[caseIdentity(item)]?.review_status ?? 'unreviewed'
         const readiness = filters.readiness
         const state = caseReadinessState(item).key
         const readinessMatch = !readiness || readiness === state
@@ -1527,7 +1523,6 @@ window.__ModuleLoader__.load({
           && (!filters.unit || item.unit_id === filters.unit)
           && (!filters.type || (item.case_type || item.test_level || 'unclassified') === filters.type)
           && readinessMatch
-          && (!filters.review || review === filters.review)
       })
     }
 
@@ -1554,7 +1549,7 @@ window.__ModuleLoader__.load({
         : item?.[legacy] ?? item?.[canonical]
     }
 
-    return { CASE_TYPE_LABELS, REVIEW_LABELS, READINESS_FILTER_LABELS, caseReadinessState, caseIdentity, caseTitlePresentation, caseRecordParseNotice, filterTestCases, reviewProjection, caseField }
+    return { CASE_TYPE_LABELS, READINESS_FILTER_LABELS, caseReadinessState, caseIdentity, caseTitlePresentation, caseRecordParseNotice, filterTestCases, reviewProjection, caseField }
     })()
 
     const __repositorySettingsView = (() => {
@@ -11939,14 +11934,15 @@ window.__ModuleLoader__.load({
     const socketKey = endpoint => endpoint.deviceId + '/' + endpoint.portId
     const wireHistoryKey = (networkId, { a, b }) => networkId + ':' + [socketKey(a), socketKey(b)].sort().join('|')
     const evidenceSources = { lldp: 'LLDP', lacp: 'LACP', mac: 'MAC', arp: 'ARP / ND',
-      dual_marker: '双标记', tcpdump: '标记帧', counter: '收发计数' }
+      dual_marker: '双标记', tcpdump: 'tcpdump 标记帧', counter: '收发计数' }
 
     // Each record describes one historical segment, independent of current Link.
     function wireRecord(evidence) {
       const source = evidenceSources[evidence?.source]
       if (!source || !evidence.checked_at) return { label: '手动登记', detail: '暂无采集依据', review: true }
       const candidate = evidence.strength !== 'observed'
-      const label = source + (/[A-Z]$/.test(source) ? ' ' : '') + (candidate ? '候选' : '记录') + (evidence.stale ? ' · 旧版' : '')
+      const label = source + (/[A-Z]$/.test(source) ? ' ' : '') +
+        (candidate ? '候选' : evidence.directInferred ? ' · 推定直连' : '记录') + (evidence.stale ? ' · 旧版' : '')
       const detail = new Date(evidence.checked_at).toLocaleString('zh-CN', { hour12: false }) + ' · 组网 v' + evidence.revision
       return { label, detail, review: candidate || evidence.stale }
     }
@@ -11960,6 +11956,17 @@ window.__ModuleLoader__.load({
       up: { state: 'up', color: '#128153', ink: '#ffffff', label: '双端 Up' },
       unknown: { state: 'unknown', color: '#e1a600', ink: '#322600', label: '待确认', dash: '5 5' },
       down: { state: 'down', color: '#cf3832', ink: '#ffffff', label: '存在 Down', dash: '14 5' },
+    }
+
+    // Port LEDs retain their own Link status. The wiring editor colors cables
+    // by peer evidence, including manual cables whose two LEDs happen to be up.
+    const wireStates = {
+      ok: { ...cableStates.up, state: 'ok', label: '已核对' },
+      wait: { ...cableStates.unknown, state: 'wait', label: '待核对' },
+      manual: { state: 'manual', color: '#8291a3', ink: '#ffffff', label: '手动登记', dash: '3 4' },
+      diff: { ...cableStates.down, state: 'diff', label: '接线不符' },
+      conflict: { ...cableStates.down, state: 'conflict', label: '有冲突' },
+      down: { ...cableStates.down, label: '端口 Down' },
     }
 
     function cableStatus(left, right) {
@@ -12234,7 +12241,7 @@ window.__ModuleLoader__.load({
       return result
     }
 
-    return { socketKey, wireHistoryKey, wireRecord, sameSocket, otherSocket, touches, cableStates, cableStatus, wireNumber, wireIndex, connectionError, missingConnections, withoutNetworkSettings, planDeviceRemoval, deviceRemovalMessage, jackRows, pendingPortLabels, deviceRows, boardRows, cableRoutes }
+    return { socketKey, wireHistoryKey, wireRecord, sameSocket, otherSocket, touches, cableStates, wireStates, cableStatus, wireNumber, wireIndex, connectionError, missingConnections, withoutNetworkSettings, planDeviceRemoval, deviceRemovalMessage, jackRows, pendingPortLabels, deviceRows, boardRows, cableRoutes }
     })()
 
     const __deviceConnection = (() => {
@@ -13591,7 +13598,8 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'vs-details', 'aria-label': labels[path.role] + '接线依据' },
         path.wires.map(({ a, b, checked_at, source, strength, stale }, i) => h('div', { key: i },
           h('b', null, a.device, ' · ', a.port, ' — ', b.device, ' · ', b.port),
-          h('span', null, [sources[source] || '来源未记录', strength === 'candidate' && '候选', stale && '需重查',
+          h('span', null, [sources[source] || '来源未记录', source === 'dual_marker' && strength === 'observed' && '推定直连',
+            strength === 'candidate' && '候选', stale && '需重查',
             checked_at && textTime(checked_at)].filter(Boolean).join(' · ')))),
         ends.map((item, i) => h('div', { key: 'check-' + i, 'data-changed': item.status === 'changed' },
           h('b', null, labels[item.target], ' · ', item.port, item.field === 'link' ? '  Link' : '  地址'),
@@ -13643,7 +13651,8 @@ window.__ModuleLoader__.load({
           onClick: () => expand(detail === path ? '' : role),
           title: [labels[role] + '路径', ...nodes.map(n => n.device + ' · ' + n.port), '查看接线依据'].join(' ｜ ') },
           port(nodes[0]), h('i', null),
-          h('b', null, labels[role], switches.length ? ' · ' : ' · 直连',
+          h('b', null, labels[role], switches.length ? ' · ' :
+            wires.some(w => w.source === 'dual_marker' && w.strength === 'observed') ? ' · 推定直连' : ' · 直连',
             switches.length > 0 && deskIcon(h, 'server', 13), switches.length > 0 && h('span', null, switches.length > 1 ? switches.length + ' 台交换机' : names),
             (changed || warning) && h('small', null, changed ? '有变化' : '待核对')),
           h('i', null), port(nodes.at(-1)))
@@ -16396,7 +16405,14 @@ window.__ModuleLoader__.load({
 
     function isMixedCandidate(sample) {
       return sample?.method === 'tcpdump' && sample.switchChecked === true && sample.directCandidate === true &&
-        sample.hits === 3 && sample.nearHits === 3 && !sample.observedSwitch && !sample.reason
+        sample.hits === 3 && sample.nearHits === 3 && !sample.observedSwitch && !sample.reason && !sample.conflict
+    }
+
+    // Older probes did not require both endpoint MACs. Never upgrade them by
+    // reconstructing a stronger conclusion from frame counts in the renderer.
+    function isInferredDirect(sample, coverage = sample?.coverage) {
+      return sample?.directInferred === true && !!sample.b && isMixedCandidate(sample) &&
+        !incompleteProbe(sample, coverage) && (sample.cleanup === undefined || sample.cleanup === 'verified')
     }
 
     function findDirectPeers(devices, links = [], measurements = []) {
@@ -16423,6 +16439,9 @@ window.__ModuleLoader__.load({
             : !unique || nic.bond ? '当前 MAC 缺失、共用或属于聚合口，无法独立核对'
             : '广播或邻居 MAC 不能确认直连，需核对双标记和交换机记录'
           result.evidence = nic.neighborMac ? 'ARP / ND · 仅说明二层可达' : '缺少直连证据'
+          if (!nic.bond && index.addresses.get(mac)?.size > 1) {
+            Object.assign(result, conflict('多个物理口共用发包 MAC，无法唯一定位', '主机 MAC · 尾号 ' + mac.slice(-5)))
+          }
         }
         const available = !nic.bond && !nic.lacp && port.link === 'up' && (!mixed || mixed.ready && unique) &&
           (result.status === 'unresolved' || result.source === 'arp') && !nic.lldpNeighbor && !!device.hostDiscovery?.profile &&
@@ -16445,12 +16464,17 @@ window.__ModuleLoader__.load({
         }
         if (sample?.cleanup && sample.cleanup !== 'verified' && capture) {
           result.reason = '清理未确认，未采用本轮结果'
+        } else if (sample?.conflict) {
+          Object.assign(result, conflict(sample.reason || '探测结果存在冲突，请核对接线', result.evidence))
         } else if (!sample?.reason && valid && target?.device.kind === 'array' && target.port.observed?.nic && !target.bond &&
             !target.port.observed.lacp && target.arrayState === 'up') {
-          Object.assign(result, { peer: target, status: mixed || result.incomplete ? 'candidate' : 'matched',
+          const inferred = mixed && isInferredDirect(sample)
+          Object.assign(result, { peer: target, status: (mixed && !inferred) || result.incomplete ? 'candidate' : 'matched',
             evidence: mixed ? 'tcpdump · 广播 3 帧 · 最近桥 3 帧' : capture ? 'tcpdump · 收到 ' + sample.hits + ' 个标记帧' : '二层探测 · 7 + 13 帧',
-            reason: result.incomplete ? '监听范围不完整，仅有一个可见命中，请补齐接收端后复测'
-              : mixed ? '仅此口收到双标记，交换机无记录。仍需排除透明转发' : target.port.observed.nic + (capture ? ' 唯一收到本轮标记' : ' 两轮收发增量唯一吻合') })
+            reason: inferred ? '双端 MAC 唯一，双标记仅命中此口，探测前后交换机无冲突。仍可能存在透明转发'
+              : result.incomplete ? '监听范围不完整，仅有一个可见命中，请补齐接收端后复测' + (mixed ? '，并排除透明转发' : '')
+              : mixed ? '仅此口收到双标记，未取得双端 MAC 唯一核验结果，仍需排除透明转发'
+              : target.port.observed.nic + (capture ? ' 唯一收到本轮标记' : ' 两轮收发增量唯一吻合') })
         }
         if (!mixed && saved && !sample && !result.peer && result.status === 'unresolved' && !nic.lldpNeighbor) {
           rows.push({ a, b: saved, status: 'existing', evidence: '已记录接线', reason: '缺少新的邻居记录，保留原接线' })
@@ -16478,7 +16502,7 @@ window.__ModuleLoader__.load({
         add(claims, socketKey(row.b), row)
       }
       checkClaims(claims, links, null)
-      for (const row of rows) if (row.status === 'conflict') delete row.canProbe
+      for (const row of rows) if (row.status === 'conflict' && !row.attempted) delete row.canProbe
       return rows
     }
 
@@ -16588,13 +16612,15 @@ window.__ModuleLoader__.load({
       return [...via, ...kept].map(row => {
         if (!row.b || !['candidate', 'matched'].includes(row.status)) return row
         const a = socketKey(row.a), b = socketKey(row.b)
-        if (byPort.get(a) === b) return { ...row, status: 'existing', confirmed: row.status === 'matched' }
-        if (byPort.has(a) || byPort.has(b)) return { ...row, status: 'conflict', reason: row.reason + ' · 与已登记的接线不符，请核对' }
+        const existing = byPort.get(a) === b
+        if (!existing && (byPort.has(a) || byPort.has(b))) return { ...row, status: 'conflict', reason: row.reason + ' · 与已登记的接线不符，请核对' }
+        if (row.source === 'dual_marker' && row.status === 'matched') row.directInferred = true
+        if (existing) return { ...row, status: 'existing', confirmed: row.status === 'matched' }
         return row
       })
     }
 
-    return { incompleteProbe, isMixedCandidate, findDirectPeers, findSwitchPeers, findTopologyPeers }
+    return { incompleteProbe, isMixedCandidate, isInferredDirect, findDirectPeers, findSwitchPeers, findTopologyPeers }
     })()
 
     const __discoveryGraph = (() => {
@@ -16676,7 +16702,7 @@ window.__ModuleLoader__.load({
           const reverse = kind === 'hosts' || kind === 'unknown'
           const [start, end] = reverse ? [row.b, row.a] : [row.a, row.b]
           const text = rowLabel(row)
-          const caption = kind === 'direct' ? state === 'candidate' || state === 'conflict' ? text : '直连'
+          const caption = kind === 'direct' ? state === 'candidate' || state === 'conflict' || row.directInferred ? text : '直连'
             : kind === 'pending' ? active ? '探测中' : text : state === 'conflict' ? '冲突' : ''
           const alt = name(start) + ' ↔ ' + name(end) + ' · ' + text
           return h('button', { key, className: 'dg-link dg-' + kind, type: 'button', title: alt,
@@ -17156,7 +17182,8 @@ window.__ModuleLoader__.load({
       .sp-pane .sp-method input[type=radio] { appearance:auto; width:15px; height:15px; min-height:0; margin:0; padding:0; accent-color:var(--pangea-blue,#0868ee) }
       .sp-pane .sp-method label:has(:checked),.sp-pane .sp-clean { color:#106b59; font-weight:600 }
       .sp-pane .sp-row[data-state=checking] em { color:var(--pangea-link,#075fd4); background:var(--pangea-blue-soft,#e9f2ff) }
-      .sp-pane .sp-row { display:grid; align-items:center; grid-template-columns:20px minmax(135px,.88fr) 22px minmax(130px,1.25fr) 68px; gap:10px; padding:12px 20px; border-bottom:1px solid #e9eef2; overflow-wrap:anywhere }
+      .sp-pane[data-mixed=true] { --sp-badge:126px }
+      .sp-pane .sp-row { display:grid; align-items:center; grid-template-columns:20px minmax(135px,.88fr) 22px minmax(130px,1.25fr) var(--sp-badge,68px); gap:10px; padding:12px 20px; border-bottom:1px solid #e9eef2; overflow-wrap:anywhere }
       .sp-pane .sp-row:has(:checked) { background:#f4f8ff }
       .sp-pane .sp-row:has(:enabled) { cursor:pointer }
       .sp-pane .sp-row:has(:enabled):hover { background:var(--pangea-blue-soft,#e9f2ff) }
@@ -17171,7 +17198,8 @@ window.__ModuleLoader__.load({
       .sp-pane .sp-footer span { margin-right:auto; color:#455a71 }
       @container mt-editor (max-width:590px) {
         .mt-work .sp-shade { padding:6px }
-        .sp-pane .sp-row { grid-template-columns:18px minmax(0,1fr) 65px; padding:10px 12px; gap:3px 8px }
+        .sp-pane[data-mixed=true] { --sp-badge:82px }
+        .sp-pane .sp-row { grid-template-columns:18px minmax(0,1fr) var(--sp-badge,65px); padding:10px 12px; gap:3px 8px }
         .sp-row .sp-remote { grid-column:2/-1; grid-row:2 }
         .sp-row .sp-arrow { display:none }
         .sp-pane .sp-title,.sp-pane .sp-footer,.sp-pane .sp-tip { padding:10px 12px }
@@ -17326,10 +17354,12 @@ window.__ModuleLoader__.load({
           : probe?.warning
         const display = row => row.status === 'conflict' ? 'conflict'
           : row.b && (row.confirmed === false || row.incomplete) ? 'candidate'
+          : row.status === 'existing' && (row.directInferred || row.source === 'tcpdump') ? 'matched'
           : mapped && row.status === 'unresolved' && sendable.has(socketKey(row.a)) && !row.attempted ? 'ready' : row.status
         const rowLabel = row => {
           if (mixed && display(row) === 'candidate') return route(row) === 'direct' ? '直连候选' : '交换机候选'
-          if (mixed && row.status === 'existing') return '已核对'
+          if (row.directInferred && display(row) === 'matched') return '已识别（推定直连）'
+          if (row.status === 'existing' && (mixed || display(row) === 'matched')) return '已核对'
           if (mixed && display(row) === 'unresolved') return '待核对'
           return labels[display(row)]
         }
@@ -17386,7 +17416,7 @@ window.__ModuleLoader__.load({
           h('section', { className: 'sp-pane', 'data-mixed': !!mixed, role: 'dialog', 'aria-label': '识别接线' },
             h('div', { className: 'sp-title' }, h('div', { style: { flex: '1 1 180px' } },
               h('b', null, targets ? '逐口探测' : mixed ? '混合组网 · 自动发现' : direct ? '主机与阵列直连' : '识别接线'),
-              h('small', { title: when }, mixed ? '双标记吻合仅列候选，需手工确认。' :
+              h('small', { title: when }, mixed ? '监听完整、双标记唯一命中且两端 MAC 与交换机核对通过时，预选推定直连。' :
                 when || (direct ? '请先采集主机网卡' : '手动交换机 · 按设备名和端口名核对'))),
               !targets && onRefresh && btn('刷新设备', onRefresh, { disabled: busy || dirty, title: '只刷新已绑定的设备，不上传工具、不发送标记帧' })),
             !targets && activeProbe && discoveryOptions(),
@@ -17431,7 +17461,7 @@ window.__ModuleLoader__.load({
                 : '没有能定位到物理口的邻居记录或动态 MAC。可在设备管理补录物理口标识，也可直接手动接线。')),
             h(Inventory, { devices, decisions, onLocate, disabled: busy }),
             activeProbe && h('div', { className: 'sp-probe' },
-              h('span', null, eligible.length + ' 个待探测主机口 · ' + receivers.length + ' 个可监听口',
+              h('span', null, eligible.length + ' 个可探测主机口 · ' + receivers.length + ' 个可监听口',
                 !targets && disabledReason && h('small', null, disabledReason)),
               btn('复制脱敏诊断', copyDiagnosis, { disabled: false }),
               !targets && btn('逐口探测', choosePorts, { disabled: !!busy, title: disabledReason || '选择需要复核的物理口' })),
@@ -17615,7 +17645,7 @@ window.__ModuleLoader__.load({
 
     const __manualBoard = (() => {
     const { deskIcon } = __verificationWorkspaceUi
-    const { socketKey, sameSocket, otherSocket, wireIndex, connectionError, boardRows, jackRows, pendingPortLabels, cableRoutes, cableStatus, cableStates, wireNumber } = __manualWiring
+    const { socketKey, sameSocket, otherSocket, wireIndex, connectionError, boardRows, jackRows, pendingPortLabels, cableRoutes, cableStatus, cableStates, wireNumber, wireStates } = __manualWiring
     const { endpointLabel, fullPortName, slotBanks, slotNames } = __manualSlots
     const { doradoProfile } = __doradoCatalog
     const { arrayDisplayDevice, portStateText } = __doradoDiscovery
@@ -17703,7 +17733,7 @@ window.__ModuleLoader__.load({
     function createManualBoard(React) {
       const h = React.createElement
       const WireLayer = createWireLayer(React)
-      return function ManualBoard({ devices, links, changes = [], suggestions = [], onChange, onUndo, canUndo, busy, visible, note, renderLocate, onRemoveDevice }) {
+      return function ManualBoard({ devices, links, changes = [], suggestions = [], wireStatuses, onChange, onDeleteWire, onUndo, canUndo, busy, visible, note, renderLocate, onRemoveDevice }) {
         const gap = React.useRef(null)
         const [source, setSource] = React.useState(null)
         const scroller = React.useRef(null)
@@ -17785,12 +17815,13 @@ window.__ModuleLoader__.load({
           return result
         }, [devices])
         const statuses = React.useMemo(() => {
+          if (wireStatuses) return wireStatuses.map(({ state, label }) => ({ ...wireStates[state], label }))
           const state = end => {
             const ref = ports.get(socketKey(end))
             return ref ? displayPortLink(ref.device, ref.port) : 'unknown'
           }
           return links.map(({ a, b }) => cableStatus(state(a), state(b)))
-        }, [links, ports])
+        }, [links, ports, wireStatuses])
         const rows = React.useMemo(() => {
           const banks = new Map(devices.map(d => [d, slotBanks(arrayDisplayDevice(d))]))
           const chassis = devices.filter(d => {
@@ -18037,6 +18068,12 @@ window.__ModuleLoader__.load({
           }).join('  /  ')
         }
         const action = (name, onClick, props) => h('button', { type: 'button', onClick, disabled: busy, ...props }, name)
+        const remove = (wire, i) => action('删除接线', () => {
+          reset()
+          if (onDeleteWire) onDeleteWire(wire)
+          else onChange(links.filter(l => l !== wire), { message: '已删除接线 ' + label(wire) })
+        }, { className: 'mt-danger mt-delete-wire', title: '仅从草稿中删除该接线，可撤销',
+          'aria-label': '删除接线 #' + wireNumber(i) + ' ' + label(wire) })
         const jump = end => action(text(end), () => {
           if (percent < 75) setZoom(1)
           setLocated({ ...end })
@@ -18047,7 +18084,7 @@ window.__ModuleLoader__.load({
           .filter(end => end?.portId).map(value).find(ref => ref?.device.kind === 'host')
         let headline = note?.message || note || '点选两个端口，记录接线'
         const status = source ? '' : line ? lightSummary(line, true) : note?.status || ''
-        let detail = status ? ((line || !note?.suggestion) ? '两端状态  ' : '') + status : '点线或已接端口，可改接或移除'
+        let detail = status ? ((line || !note?.suggestion) ? '两端状态  ' : '') + status : '点线或已接端口，可改接或删除接线'
         if (source) {
           headline = replacing ? '改接 ' + text(replacing) : text(source) + '  →  选择对端'
           detail = replacing ? '保留 ' + text(source) + '，选好新端口后换线' : '带加号的端口可选，按 Esc 取消'
@@ -18099,11 +18136,11 @@ window.__ModuleLoader__.load({
               action(h(React.Fragment, null, deskIcon(h, 'cable'), links.length + ' 条接线'), () => toggle('wires'), { disabled: busy || !!source, 'aria-expanded': list === 'wires', 'aria-label': '接线清单' }),
               !!review.length && action(review.length + ' 项变化', () => toggle('changes'), {
                 disabled: busy || !!source, 'aria-expanded': list === 'changes', 'aria-label': '最近采集变化' })),
-            h('div', { className: 'mt-key', 'aria-label': '接线状态', title: '按两端端口的 Link 判断，任一端 Down 显示红色，其余未确认显示黄色' },
-              Object.values(cableStates).map(item => h('span', { key: item.state, 'data-link': item.state },
+            h('div', { className: 'mt-key', 'aria-label': '接线状态', title: '连线颜色表示接线核对结果，端口指示灯显示 Link 状态' },
+              Object.values(wireStatuses ? wireStates : cableStates).map(item => h('span', { key: item.state, 'data-link': item.state },
                 h('svg', { width: 20, height: 8, 'aria-hidden': true },
                   h('path', { d: 'M1.5 4H18.5', strokeWidth: 3, strokeLinecap: 'round', stroke: item.color, strokeDasharray: item.dash })),
-                item.label, h('b', null, statuses.filter(s => s === item).length)))),
+                item.label, h('b', null, statuses.filter(s => s.state === item.state).length)))),
             h('div', { className: 'mt-zoom' },
               action(deskIcon(h, 'minus'), () => setZoom(Math.max(.25, (percent - 15) / 100)), { 'aria-label': '缩小', disabled: percent <= 25 }),
               action(percent + '%', () => setZoom(1), { 'aria-label': '实际大小', title: '实际大小' }),
@@ -18119,13 +18156,16 @@ window.__ModuleLoader__.load({
                 { key: k, onMouseEnter: () => setHover(i ?? null), onMouseLeave: () => setHover(null) })
             })),
           list === 'wires' && h('div', { className: 'mt-lines', 'aria-label': '接线清单' },
-            !links.length ? '还没有接线' : links.map((wire, i) => action(
-              h(React.Fragment, null, h('span', null, h('i', { className: 'mt-index', style: { background: statuses[i].color, color: statuses[i].ink } }, wireNumber(i)), label(wire), wire.note && h('small', null, '　' + wire.note)), h('small', null, statuses[i].label + ' · ' + lightSummary(wire))),
-              () => {
+            !links.length ? '还没有接线' : links.map((wire, i) => h('div', { className: 'mt-wire-row', key: socketKey(wire.a),
+              onMouseEnter: () => setHover(i), onMouseLeave: () => setHover(null), onFocus: () => setHover(i), onBlur: () => setHover(null) },
+              action(h(React.Fragment, null,
+                h('span', null, h('i', { className: 'mt-index', style: { background: statuses[i].color, color: statuses[i].ink } }, wireNumber(i)),
+                  label(wire), wire.note && h('small', null, '　' + wire.note)),
+                h('small', null, statuses[i].label + ' · ' + lightSummary(wire))), () => {
                 const panelEnd = [wire.a, wire.b].find(end => value(end)?.device.kind === 'array')
                 inspect(i, hasChassis && (panelEnd || wire.a))
-              }, { key: i, onMouseEnter: () => setHover(i), onMouseLeave: () => setHover(null),
-                onFocus: () => setHover(i), onBlur: () => setHover(null) }))),
+              }, { 'data-wire': wireNumber(i) }),
+              remove(wire, i)))),
           tagging && line && h('form', { className: 'mt-annotate', onSubmit: annotate, 'aria-label': '编辑接线信息' },
             h('label', null, '业务标签', h('input', { autoFocus: true, maxLength: 48, name: 'label', placeholder: '如 NVMe/TCP',
               defaultValue: line.label || '', disabled: busy })),
@@ -18136,7 +18176,7 @@ window.__ModuleLoader__.load({
             !tagging && h('div', { className: 'mt-actions' }, host && renderLocate?.(host.device, host.port),
               source ? action('取消', reset) : line ? h(React.Fragment, null,
               action('标签与备注', () => setTagging(true)), replace(line.a), replace(line.b),
-              action('移除接线', () => change(links.filter(l => l !== line), '已移除 ' + label(line)), { className: 'mt-danger' }),
+              remove(line, selected),
               action('完成', reset)) : located ? action('完成', reset) : action(h(React.Fragment, null, deskIcon(h, 'undo', 15), '撤销'), () => { reset(); onUndo() }, { disabled: busy || !canUndo })),
             warning && h('div', { className: 'mt-warn', role: 'alert' }, warning)))
       }
@@ -18170,6 +18210,9 @@ window.__ModuleLoader__.load({
       .mt-work svg.vd-icon { display:block; flex:none; width:var(--glyph,16px); height:var(--glyph,16px) }
       .mt-work :is(button,select,input,summary):focus-visible { outline:2px solid var(--pangea-blue,#0868ee); outline-offset:2px }
       .mt-work button.mt-danger,.mt-message button.mt-danger { color:#a44030 }
+      .mt-work .mt-wire-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; align-items:center }
+      .mt-work .mt-wire-row button.mt-delete-wire { width:auto; padding:5px 9px; min-height:30px; font-size:12px; white-space:nowrap; border-color:#f1d9d4 }
+      .mt-work button.mt-delete-wire:hover:enabled { color:#962e24; border-color:#dbb8b1; background:#fdf0ef }
       .mt-work :is(h3,h4,p) { margin:0; color:inherit }
       .mt-work :is(small,p) { font-size:12px; color:var(--sub); line-height:1.5 }
       .mt-shell .mt-wait { flex:1; display:grid; place-items:center; color:var(--sub) }
@@ -18466,8 +18509,8 @@ window.__ModuleLoader__.load({
     const __topologyEvidence = (() => {
     const { displayPortLink } = __doradoEditor
     const { endpointLabel, slotNames } = __manualSlots
-    const { sameSocket, socketKey, wireNumber } = __manualWiring
-    const wireLabels = { diff: '接线不符', down: '端口 Down', wait: '待核对', ok: '已核对' }
+    const { sameSocket, socketKey, wireHistoryKey, wireNumber, wireRecord, wireStates } = __manualWiring
+    const wireLabels = Object.fromEntries(Object.entries(wireStates).map(([key, value]) => [key, value.label]))
 
     function endpointIndex(devices) {
       const index = new Map()
@@ -18485,6 +18528,43 @@ window.__ModuleLoader__.load({
         }
       }
       return index
+    }
+
+    // Replay only an observation tied to the exact saved pair and inventory.
+    // Never manufacture packets or eligibility from a cable drawn by a user.
+    function withSavedProbes(rows, endpoints, draft, snapshot, excluded = []) {
+      const saved = snapshot?.networks.find(n => n.id === draft.id)
+      if (!saved || !snapshot.wire_history || saved.deviceIds.length !== draft.deviceIds.length ||
+          !saved.deviceIds.every(id => draft.deviceIds.includes(id))) return rows
+      const blocked = new Set(excluded.map(socketKey))
+      const byHost = new Map()
+      for (const line of draft.links) {
+        const a = endpoints.get(socketKey(line.a)), b = endpoints.get(socketKey(line.b))
+        const [host, array] = a?.device.kind === 'host' ? [a, b] : [b, a]
+        if (host?.device.kind !== 'host' || array?.device.kind !== 'array' ||
+            host.link !== 'up' || array.link !== 'up' || !array.port.observed?.nic ||
+            array.port.observed.bond || array.port.observed.lacp) continue
+        const record = snapshot.wire_history[wireHistoryKey(draft.id, line)]
+        if (!record?.checked_at || record.strength !== 'observed' || record.stale ||
+            record.revision !== snapshot.revision || (record.source !== 'tcpdump' &&
+              !(record.source === 'dual_marker' && record.directInferred === true))) continue
+        byHost.set(socketKey(host.end), { target: array.end, record })
+      }
+      for (const row of rows) {
+        if (row.attempted || row.status === 'conflict') blocked.add(socketKey(row.a))
+        if (row.b && row.source !== 'arp') blocked.add(socketKey(row.b))
+      }
+      return rows.map(row => {
+        const key = socketKey(row.a)
+        const prior = byHost.get(key)
+        if (!prior || !row.canProbe || blocked.has(key) || blocked.has(socketKey(prior.target)) ||
+            (row.b && !sameSocket(row.b, prior.target)) || (row.status !== 'unresolved' && row.source !== 'arp')) return row
+        const { target, record } = prior
+        const { label, detail } = wireRecord(record)
+        return { ...row, status: 'matched', b: target, source: record.source, restored: true,
+          directInferred: !!record.directInferred, evidence: label + ' · ' + detail,
+          reason: record.directInferred ? '上次双标记和两端 MAC 核对一致，推定直连。' : '上次抓包唯一命中该端口。' }
+      })
     }
 
     // Compare the plan against independent observations. In the assignment dialog
@@ -18522,10 +18602,16 @@ window.__ModuleLoader__.load({
           reason = '识别结果与登记一致。'
         } else if (actual) {
           reason = '对端相符，仍有端口的 Link 未确认。'
+        } else if (row?.status === 'conflict') {
+          state = 'conflict'
+          reason = row.reason || '对端识别结果冲突，请核对接线。'
         } else if (row?.status === 'candidate') {
           reason = '仅有候选对端。' + reason
         }
-        return { index, number: wireNumber(index), state, label: wireLabels[state],
+        const inferred = state === 'ok' && row?.directInferred
+        if (inferred || (row?.restored && state === 'ok')) reason = row.reason
+        return { index, number: wireNumber(index), state, label: inferred ? '已识别（推定直连）' : wireLabels[state],
+          manual: state === 'wait' && !failed.length && (!row || (row.status === 'unresolved' && !row.attempted && !row.source)),
           left, right, actual: failed.length ? null : actual, evidence: failed.length ? '' : row?.evidence, reason }
       })
     }
@@ -18536,7 +18622,7 @@ window.__ModuleLoader__.load({
         wiring: { revision, key: [socketKey(a), socketKey(b)].sort().join('|') } }
     }
 
-    return { wireLabels, endpointIndex, assessWires, networkHandoff }
+    return { wireLabels, endpointIndex, withSavedProbes, assessWires, networkHandoff }
     })()
 
     const __topologyMap = (() => {
@@ -18727,7 +18813,7 @@ window.__ModuleLoader__.load({
     }
 
     function severity(state) {
-      return { down: 3, diff: 2, wait: 1, ok: 0 }[state]
+      return { down: 5, conflict: 4, diff: 3, wait: 2, manual: 1, ok: 0 }[state]
     }
 
     function badges(lines, active) {
@@ -18875,9 +18961,10 @@ window.__ModuleLoader__.load({
         --tm-sub:#576c7b; --tm-wire:#879bab; --tm-accent:var(--teal,var(--pangea-blue,#0868ee)); --tm-active:var(--pangea-blue-soft,#e9f2ff);
         color:var(--tm-ink); background:var(--tm-canvas); min-width:0; container:topo-map / inline-size }
       .tm-map [data-state=down] { --tm-wire:#c33842 }
-      .tm-map [data-state=diff] { --tm-wire:#b4580b }
-      .tm-map [data-state=wait] { --tm-wire:#637aa7 }
-      .tm-map .tm-picked[data-state=ok],.tm-map .tm-highlight[data-state=ok],.tm-map button[data-state=ok] { --tm-wire:var(--tm-accent) }
+      .tm-map [data-state=diff], .tm-map [data-state=conflict] { --tm-wire:#c33842 }
+      .tm-map [data-state=wait] { --tm-wire:#b6740a }
+      .tm-map [data-state=manual] { --tm-wire:#758599 }
+      .tm-map [data-state=ok] { --tm-wire:#128153 }
       .tm-map .tm-scroll { overflow-x:auto; scrollbar-width:thin; background-image:radial-gradient(#93aebe40 .8px,transparent .8px); background-size:14px 14px }
       .tm-map .tm-scene { box-sizing:border-box; min-width:min-content; padding:17px clamp(22px,3cqw,44px) 8px; position:relative; isolation:isolate }
       .tm-map .tm-row { display:flex; justify-content:center; gap:clamp(12px,3cqw,38px); position:relative; pointer-events:none }
@@ -18945,6 +19032,7 @@ window.__ModuleLoader__.load({
       .tm-map .tm-highlight .tm-thread { stroke-width:3 }
       .tm-map [data-state=down] .tm-thread { stroke-dasharray:9 5 }
       .tm-map [data-state=wait] .tm-thread { stroke-dasharray:4 5 }
+      .tm-map [data-state=manual] .tm-thread { stroke-dasharray:2 4 }
       .tm-map .tm-hit { stroke:transparent; stroke-width:6; cursor:pointer; pointer-events:stroke }
       .tm-map .tm-scene button.tm-number { position:absolute; transform:translate(-50%,-50%); border-radius:6px; padding:2px 6px; background:var(--tm-card);
         line-height:15px; color:var(--tm-wire); border:1px solid var(--tm-wire); font-size:11px; font-weight:650 }
@@ -18977,7 +19065,7 @@ window.__ModuleLoader__.load({
     .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-search { justify-content:space-between; padding:14px 20px }
     .mt-work .ts-head { background:white; border-bottom:1px solid var(--edge); flex:none }
     .mt-work .ts-head select { text-overflow:ellipsis; max-width:min(65cqw,400px); background:transparent; color:var(--pangea-ink,#101725); border:0; padding:0 12px 0 0; font-size:17px; height:auto; font-weight:650; cursor:pointer }
-    .mt-work .ts-head small { display:block; margin-top:4px }
+    .mt-work .ts-head small { display:block; margin-top:4px; overflow-wrap:anywhere }
     .mt-work .ts-tools { padding-block:10px }
     .mt-work .ts-seg { background:white; border:1px solid var(--edge); border-radius:9px; padding:3px; gap:3px }
     .mt-work .ts-seg button,.mt-work .ts-ghost { color:#596f80; display:inline-flex; align-items:center; gap:5px; border:none; min-height:28px; font-size:12px; padding:4px 10px; border-radius:6px }
@@ -18986,9 +19074,10 @@ window.__ModuleLoader__.load({
     .mt-work .ts-seg button>span { display:flex }
     .mt-work .ts-seg [aria-pressed=true] { color:var(--pangea-link,#075fd4); background:var(--pangea-blue-soft,#e9f2ff); font-weight:650 }
     .mt-work [data-tone=ok] { --tone:#167365 }
-    .mt-work [data-tone=wait] { --tone:#5365a0 }
+    .mt-work [data-tone=wait] { --tone:#995a00 }
+    .mt-work [data-tone=manual] { --tone:#596b80 }
     .mt-work [data-tone=down] { --tone:#c43446 }
-    .mt-work [data-tone=diff] { --tone:#ad5316 }
+    .mt-work [data-tone=diff], .mt-work [data-tone=conflict] { --tone:#c43446 }
     .mt-work .ts-state,.mt-work .ts-counts button[data-tone] { display:inline-flex; align-items:center; justify-content:center; gap:7px; font-size:12px; color:var(--tone); font-weight:600; white-space:nowrap }
     .mt-work .ts-counts button { padding:5px 9px; min-height:30px }
     .mt-work .ts-counts [aria-pressed=true] { background:color-mix(in srgb,var(--tone) 7%,white); border-color:var(--tone) }
@@ -19020,10 +19109,12 @@ window.__ModuleLoader__.load({
     .mt-work .ts-search { padding-block:5px 12px }
     .mt-work .ts-search input { min-width:0; flex:1; max-width:430px; border:1px solid var(--edge); background:white; color:#193246; border-radius:8px; padding:8px 12px }
     .mt-work .ts-list,.mt-work .ts-change { margin:0 20px 14px; background:white; border:1px solid var(--edge); border-radius:10px; overflow:hidden }
-    .mt-work .ts-list button,.mt-work .ts-change button { border:none; border-bottom:1px solid #edf1f4; width:100%; text-align:left; padding:13px 14px; border-radius:0; overflow-wrap:anywhere }
-    .mt-work .ts-list button { display:grid; grid-template-columns:44px 1fr 22px 1fr 100px; gap:8px; align-items:center }
+    .mt-work .ts-list .mt-wire-row { padding-right:12px }
+    .mt-work .ts-list .mt-wire-row + .mt-wire-row { border-top:1px solid #edf1f4 }
+    .mt-work .ts-list [data-wire],.mt-work .ts-change button { border:none; width:100%; text-align:left; padding:13px 14px; border-radius:0; overflow-wrap:anywhere }
+    .mt-work .ts-change button { border-bottom:1px solid #edf1f4 }
+    .mt-work .ts-list [data-wire] { display:grid; grid-template-columns:44px 1fr 22px 1fr minmax(100px,max-content); gap:8px; align-items:center }
     .mt-work .ts-list p { padding:22px; text-align:center }
-    .mt-work .ts-list button:last-child { border:0 }
 
     .mt-work .ts-dock:has(.ts-slots) { max-height:60% }
     .mt-work .ts-slots + .ts-row { position:sticky; bottom:-12px; background:white; padding:8px 0; border-top:1px solid var(--edge) }
@@ -19051,11 +19142,16 @@ window.__ModuleLoader__.load({
       .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-dock { padding:10px 12px }
       .mt-work .ts-counts,.mt-work .ts-row { gap:5px }
       .mt-work .ts-head button { padding:6px 8px; font-size:12px }
-      .mt-work .ts-list button { grid-template-columns:34px 1fr 88px; gap:5px; padding-inline:8px }
-      .mt-work .ts-list button>:nth-child(3) { display:none }
-      .mt-work .ts-list button>:nth-child(4) { grid-area:2/2 }
-      .mt-work .ts-list button>:last-child { grid-area:1/3/3/4 }
+      .mt-work .ts-list [data-wire] { grid-template-columns:34px minmax(0,1fr) auto; gap:5px; padding-inline:8px }
+      .mt-work .ts-list [data-wire]>:nth-child(3) { display:none }
+      .mt-work .ts-list [data-wire]>:nth-child(4) { grid-area:2/2 }
+      .mt-work .ts-list [data-wire]>:last-child { grid-area:1/3/3/4 }
       .mt-work .ts-slots { grid-template-columns:repeat(auto-fit,minmax(min(100%,211px),1fr)) }
+    }
+    @container mt-editor (max-width:445px) {
+      .mt-work .ts-list { margin-inline:8px }
+      .mt-work .ts-list [data-wire] { grid-template-columns:34px minmax(0,1fr) }
+      .mt-work .ts-list [data-wire]>:last-child { grid-area:3/2 }
     }
     `
 
@@ -19078,7 +19174,7 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'ts-endpoint' }, led(x), h('b', null, x.label))
       }
 
-      return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire, onEditDevice, onDeleteDevice, renderLocate, changes }) {
+      return function Studio({ devices, links, statuses, endpoints, busy, initialDevice, onReview, onVerify, onRewire, onDeleteWire, onEditDevice, onDeleteDevice, renderLocate, changes }) {
         const [view, setView] = React.useState('map')
         const [focus, setFocus] = React.useState(-1)
         const [filter, setFilter] = React.useState('')
@@ -19096,8 +19192,17 @@ window.__ModuleLoader__.load({
         const text = item => [item.number, item.left.label, item.right.label, item.actual?.label,
           links[item.index].label, links[item.index].note].filter(Boolean).join(' ').toLowerCase()
         const shown = statuses.filter(s => (!filter || s.state === filter) && (!wanted || text(s).includes(wanted)))
-        const first = shown.find(s => s.state === 'diff') || shown.find(s => s.state === 'down') || shown.find(s => s.state === 'wait')
+        const first = shown.find(s => s.state === 'diff') || shown.find(s => s.state === 'conflict') || shown.find(s => s.state === 'down') ||
+          shown.find(s => s.state === 'wait') || shown.find(s => s.state === 'manual')
         function reset() { setFocus(-1); setInspector(null); setReplacement(null) }
+        // Keep the line list and search when editing a draft, but discard old line numbers.
+        const previousLinks = React.useRef(links)
+        React.useLayoutEffect(() => {
+          if (previousLinks.current !== links) {
+            previousLinks.current = links
+            reset()
+          }
+        }, [links])
         function select(i) {
           if (busy) return
           reset()
@@ -19140,17 +19245,23 @@ window.__ModuleLoader__.load({
               btn([h('span', { key: 'i' }, icon(glyph)), label], () => { reset(); setQuery(''); setView(key) },
                 { key, 'aria-pressed': view === key, 'aria-label': label }))),
           view !== 'changes' && h('div', { className: 'ts-counts' },
-            ['down', 'diff', 'wait', 'ok'].map(key => {
+            ['down', 'conflict', 'diff', 'wait', 'manual', 'ok'].map(key => {
               const count = statuses.filter(s => s.state === key).length
               return count ? btn([wireLabels[key], h('b', { key }, count)], () => changeFilter(key), {
                 key, 'aria-pressed': filter === key, 'data-tone': key, 'aria-label': wireLabels[key] + ' ' + count }) : null
             }), filter && btn('全部', () => changeFilter(filter), { className: 'ts-ghost' })))
 
+        const remove = item => onDeleteWire && btn('删除接线', () => onDeleteWire(links[item.index]), {
+          className: 'mt-danger mt-delete-wire', title: '仅从草稿中删除该接线，可撤销',
+          'aria-label': '删除接线 #' + item.number + ' ' + item.left.label + ' ↔ ' + item.right.label,
+        })
         const table = items => h('div', { className: 'ts-list' },
-          items.map(item => btn([h('b', { key: 1 }, '#' + item.number),
-            h('span', { key: 2 }, item.left.label), h('span', { key: 3 }, '↔'),
-            h('span', { key: 4 }, item.right.label), h('span', { key: 5 }, state(item))],
-          () => select(item.index), { key: item.index, 'data-wire': item.number, title: links[item.index].label || undefined })),
+          items.map(item => h('div', { className: 'mt-wire-row', key: socketKey(item.left.end) },
+            btn([h('b', { key: 1 }, '#' + item.number),
+              h('span', { key: 2 }, item.left.label), h('span', { key: 3 }, '↔'),
+              h('span', { key: 4 }, item.right.label), h('span', { key: 5 }, state(item))],
+            () => select(item.index), { 'data-wire': item.number, title: links[item.index].label || undefined }),
+            remove(item))),
           !items.length && h('p', null, '没有符合条件的接线'))
         const endColumn = (x, label) => h('div', { className: 'ts-end' },
           h('small', null, label, ' · ', x.link === 'unknown' ? 'Link 未知' : 'Link ' + x.link.toUpperCase()),
@@ -19178,7 +19289,7 @@ window.__ModuleLoader__.load({
                 btn('‹', jump(-1), { 'aria-label': '同设备上一条线' }),
                 h('small', null, (pos + 1) + ' / ' + group.length),
                 btn('›', jump(1), { 'aria-label': '同设备下一条线' })),
-              h('small', { className: 'ts-fill' }, annotation), close),
+              h('small', { className: 'ts-fill' }, annotation), remove(item), close),
             h('div', { className: 'ts-route' }, endColumn(left, '本端'), endColumn(right, '登记对端'),
               actual && actual !== right && endColumn(actual, '识别对端')),
             h('div', { className: 'ts-row' },
@@ -19555,7 +19666,7 @@ window.__ModuleLoader__.load({
     const { createEnvironmentProcess, observeOperation, processCss } = __environmentProcess
     const { createTopologyStudio } = __topologyStudio
     const { studioCss } = __topologyStudioStyle
-    const { assessWires, endpointIndex, networkHandoff } = __topologyEvidence
+    const { assessWires, endpointIndex, networkHandoff, withSavedProbes } = __topologyEvidence
     const { findTopologyPeers, incompleteProbe, isMixedCandidate } = __switchPeers
     const { probeInventory } = __probeInventory
     const { createPeerReview } = __switchPeerView
@@ -19967,7 +20078,7 @@ window.__ModuleLoader__.load({
             show(data.networks.find(n => n.id === next.id), '已保存 · ' + name +
               (usable ? '，可在真机核验的「目标真机环境」中选择。' : ''))
             // Saving only the wiring does not refresh the underlying inventory.
-            if (preserve) setProbeResult({ ...probe, scope: JSON.stringify([data.revision, generation, next.id, next.deviceIds]) })
+            if (preserve) setProbeResult({ ...probe, saved: true, scope: JSON.stringify([data.revision, generation, next.id, next.deviceIds]) })
           } catch (e) { setError(e.message) }
         }
         async function removeNetwork() {
@@ -20062,23 +20173,30 @@ window.__ModuleLoader__.load({
         const scope = JSON.stringify([snapshot?.revision, generation, draft.id, draft.deviceIds])
         const probe = probeResult?.scope === scope ? probeResult : null
         const samples = probe?.samples
-        const observations = React.useMemo(() => canReview ? findTopologyPeers(selected, [], samples) : [], [selected, canReview, samples])
+        const pendingEvidence = !changed && draft.id && !probe?.saved && !probe?.warning &&
+          samples?.some(row => draft.links.some(w => sameSocket(row.a, w.a) || sameSocket(row.a, w.b)))
         const endpoints = React.useMemo(() => endpointIndex(selected), [selected])
+        const observations = React.useMemo(() => canReview
+          ? withSavedProbes(findTopologyPeers(selected, [], samples), endpoints, draft, snapshot, probe?.rechecking)
+          : [], [selected, canReview, samples, draft, endpoints, snapshot, probe?.rechecking])
         const statuses = React.useMemo(() => assessWires(draft.links, endpoints, observations).map(item => {
           const wire = draft.links[item.index]
           const saved = snapshot?.wire_history?.[wireHistoryKey(draft.id, wire)]
-          if (!saved || item.state !== 'wait' || samples?.some(row => sameSocket(row.a, wire.a) || sameSocket(row.a, wire.b))) return item
+          if (item.state !== 'wait' || probe?.rechecking?.some(end => sameSocket(end, wire.a) || sameSocket(end, wire.b)) ||
+              samples?.some(row => sameSocket(row.a, wire.a) || sameSocket(row.a, wire.b))) return item
+          if (!saved) return item.manual ? { ...item, state: 'manual', label: '手动登记' } : item
           const { label, detail } = wireRecord(saved)
           return { ...item, evidence: label + ' · ' + detail }
-        }), [draft.id, draft.links, endpoints, observations, samples, snapshot])
+        }), [draft.id, draft.links, endpoints, observations, samples, snapshot, probe?.rechecking])
         const peers = React.useMemo(() => {
-          if (withSwitch) return findTopologyPeers(selected, draft.links, samples)
           if (!canReview) return []
           const allowed = new Map(observations.filter(r => r.canProbe).map(r => [socketKey(r.a), r]))
           return findTopologyPeers(selected, draft.links, samples).map(row => {
             // A recorded wire can also be wrong. Match the same eligibility
             // checks as the server without treating a saved wire as evidence.
             const observed = allowed.get(socketKey(row.a))
+            if (observed?.restored && row.status !== 'conflict') return { ...observed, status: 'existing', confirmed: true }
+            if (withSwitch) return row
             if (!observed || row.canProbe) return row
             const details = observed.status === 'unresolved' ? observed : row
             return { ...details, canProbe: true, attempted: observed.attempted }
@@ -20092,6 +20210,18 @@ window.__ModuleLoader__.load({
           const port = item && [item.left, item.right].find(x => x.device.kind === 'host')
           setTargetPort(port ? socketKey(port.end) : '')
           setReview(true)
+        }
+        function deleteWire(wire) {
+          if (busy || !draft.links.includes(wire)) return
+          const links = draft.links.filter(item => item !== wire)
+          const problem = missingConnections(selected, links)
+          const pair = [wire.a, wire.b].map(end => endpoints.get(socketKey(end))?.label || end.portId).join(' ↔ ')
+          if (problem) {
+            setEditing(true)
+            setFold(false)
+          }
+          edit({ links }, { removed: true, message: '已从草稿删除接线 ' + pair + '。' +
+            (problem ? problem + '可重新接线或撤销。' : '') })
         }
         function rewire(index, anchor, end) {
           const wire = draft.links[index]
@@ -20118,7 +20248,7 @@ window.__ModuleLoader__.load({
           const picked = new Set(ports.map(socketKey))
           const kept = (automatic ? [] : samples || []).filter(r => !picked.has(socketKey(r.a)))
           const next = [...kept]
-          setProbeResult({ scope: batch, samples: kept })
+          setProbeResult({ scope: batch, samples: kept, rechecking: ports })
           // A cleanup receipt can arrive after the log was closed. Attach it
           // only to this batch, even when another batch has the same scope.
           // Both sides use the deviceIds order, independent of library order.
@@ -20132,7 +20262,7 @@ window.__ModuleLoader__.load({
             if (event.stage === 'receipt') setProbeResult(prev =>
               prev?.scope === batch && prev.samples === kept ? { ...prev, receipt: event } : prev)
           }
-          const stopped = () => setProbeResult({ scope: batch, samples: kept,
+          const stopped = () => setProbeResult({ scope: batch, samples: kept, rechecking: ports,
             warning: capture ? '已请求停止探测，远端清理待确认。' : '已请求停止探测，未修改接线。' })
           controller.signal.addEventListener('abort', stopped, { once: true })
           try {
@@ -20164,7 +20294,7 @@ window.__ModuleLoader__.load({
                   (skipped ? '未上传工具。' : capture ? '临时工具已清理。' : ''))
               }
               if (capture && !skipped) uploaded = true
-              const missingCoverage = automatic && !mixed && !result.coverage
+              const missingCoverage = capture && !result.coverage
               next.push(...result.measurements.map(row => missingCoverage || incompleteProbe(row, result.coverage)
                 ? { ...row, incomplete: true } : row))
             }
@@ -20179,7 +20309,7 @@ window.__ModuleLoader__.load({
             if (capture && !/临时工具已清理|远端清理待确认|未上传工具/.test(warning)) warning += ' · 远端清理待确认'
             run.fail(warning)
             run.finish('探测失败，未采用本轮结果')
-            setProbeResult({ scope: batch, samples: kept, warning })
+            setProbeResult({ scope: batch, samples: kept, warning, rechecking: ports })
           } finally {
             if (controller.signal.aborted) run.finish('已停止探测，未采用本轮结果', true)
             controller.signal.removeEventListener('abort', stopped)
@@ -20231,15 +20361,16 @@ window.__ModuleLoader__.load({
         })
         const heading = () => h('div', { className: 'ts-head' },
           h('div', null, switcher, h('small', null, selected.length + ' 台设备　·　' + draft.links.length + ' 条接线' +
-            (changed ? '　·　草稿未保存' : bound.length ? '　·　' + bound.length + ' 台已绑定' : '　·　手动登记'))),
+            (changed ? '　·　草稿未保存' : bound.length ? '　·　' + bound.length + ' 台已绑定' : '　·　手动登记')),
+            note?.removed && h('small', { role: 'status' }, note.message)),
           h('div', { className: 'ts-row' },
             btn('新建', () => changeNetwork(), { glyph: 'add', 'aria-label': '新建组网' }),
             btn('编辑接线', () => { setEditing(true); setFold(false) }, { glyph: 'pen' }),
-            changed && history.length > 0 && btn('撤销', undo, { glyph: 'undo' }),
+            history.length > 0 && btn('撤销', undo, { glyph: 'undo' }),
             collect,
             canReview && btn('自动发现拓扑', () => openReview(),
               { glyph: 'link', className: changed ? '' : 'mt-primary', title: '核对邻居记录、候选对端和接线冲突' }),
-            changed && btn('保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary' })))
+            (changed || pendingEvidence) && btn(pendingEvidence ? '保存探测结果' : '保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary' })))
         return h('div', { className: 'mt-shell', 'data-testid': 'manual-topology' },
           h('style', null, topologyCss + hostPanelStyle + locatorStyle + studioCss + processCss), lights.banner,
           !deviceDirty && !(review && building) && progress,
@@ -20283,7 +20414,7 @@ window.__ModuleLoader__.load({
                   collect,
                   canReview && btn('自动发现拓扑' + (suggested ? ' · ' + suggested : ''), () => openReview(),
                     { 'aria-label': '自动发现拓扑', glyph: 'link', className: suggested ? 'mt-detect' : '', title: '查看 LLDP 邻居、MAC 候选和接线冲突' }),
-                  btn('保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary', disabled: busy || !changed }),
+                  btn(pendingEvidence ? '保存探测结果' : '保存组网', saveNetwork, { glyph: 'save', className: 'mt-primary', disabled: busy || !(changed || pendingEvidence) }),
                   h('details', { className: 'mt-more',
                     onKeyDown: e => { if (e.key === 'Escape') e.currentTarget.open = false },
                     onBlur: e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false } },
@@ -20292,7 +20423,7 @@ window.__ModuleLoader__.load({
                       draft.id && btn('另存为副本', copy),
                       btn('导出接线图', () => exportNetwork(draft, selected), { disabled: busy || !draft.links.length }),
                       btn('重新读取组网', reload),
-                      draft.id && btn('删除', () => confirm('删除「' + base.name + '」和它的接线记录？设备会保留。', '确认删除', removeNetwork),
+                      draft.id && btn('删除组网', () => confirm('删除「' + base.name + '」和它的接线记录？设备会保留。', '确认删除', removeNetwork),
                         { className: 'mt-danger', 'aria-label': '删除组网' }))))),
               !overview && selected.length > 1 && h('details', { className: 'mt-verify-options', key: 'verify-options:' + draft.id },
                 h('summary', null, '组网核验设置', (draft.service_topology || draft.stimulus_playbook) && ' · 已填写'),
@@ -20309,17 +20440,17 @@ window.__ModuleLoader__.load({
                 onRefresh: bound.length ? () => refreshDevices(bound) : null, onClose: () => setReview(false),
                 onApply: added => edit({ links: [...draft.links, ...added] }, '已添加 ' + added.length + ' 条接线 · 保存组网后生效'),
               }),
-              overview ? h(Studio, { key: JSON.stringify([draft.id, initialDevice, history.length]),
+              overview ? h(Studio, { key: JSON.stringify([draft.id, initialDevice]),
                 devices: selected, links: draft.links, statuses, endpoints, busy, initialDevice, changes,
-                onReview: canReview ? openReview : null, onRewire: rewire,
+                onReview: canReview ? openReview : null, onRewire: rewire, onDeleteWire: deleteWire,
                 onEditDevice: editDeviceInLibrary, onDeleteDevice: requestDeleteDevice,
                 onVerify: !changed && onVerify ? index => {
                   if (onVerify(networkHandoff(draft, snapshot.revision, index)) === false) setError('无法打开真机核验页面。')
                 } : null, renderLocate: (device, port) => lights.renderLocate(device, port, busy) }) :
-              selected.length < 2 ? choose() : h(Board, { key: draft.id, devices: selected, links: draft.links, changes, suggestions: peers,
+              selected.length < 2 ? choose() : h(Board, { key: draft.id, devices: selected, links: draft.links, changes, suggestions: peers, wireStatuses: statuses,
                 note: note || (suggested ? { suggestion: true, message: '发现 ' + suggested + ' 条待核对接线', status: '虚线框标出未录入的端口，点击「自动发现拓扑」查看' } : ''),
                 renderLocate: (device, port) => lights.renderLocate(device, port, busy),
-                onChange: (links, message) => edit({ links }, message), onRemoveDevice: toggleDevice, onUndo: undo, canUndo: !!history.length,
+                onChange: (links, message) => edit({ links }, message), onDeleteWire: deleteWire, onRemoveDevice: toggleDevice, onUndo: undo, canUndo: !!history.length,
                 busy, visible: visible && building })),
             selected.length < 2 && history.length > 0 && h('div', { className: 'mt-restore' }, btn('撤销', undo))))
       }
@@ -26395,7 +26526,7 @@ window.__ModuleLoader__.load({
     const { buildRunInsights } = __runInsights
     const { buildOverviewFindings, summaryText } = __overviewFindings
     const { taskDisplayName, taskRequestText } = __taskPresentation
-    const { caseIdentity, caseTitlePresentation, caseRecordParseNotice, filterTestCases, caseReadinessState, READINESS_FILTER_LABELS, REVIEW_LABELS, CASE_TYPE_LABELS } = __caseReviewProjection
+    const { caseIdentity, caseTitlePresentation, caseRecordParseNotice, filterTestCases, caseReadinessState, READINESS_FILTER_LABELS, CASE_TYPE_LABELS } = __caseReviewProjection
     const TestToolPicker = __testToolPicker.createTestToolPicker(React, __sourceScopePicker.createSourceScopePicker(React))
     const SourceScopePicker = __sourceScopePicker.createSourceScopePicker(React)
     const RepositorySettings = __repositorySettingsView.createRepositorySettings(React)
@@ -27701,7 +27832,7 @@ window.__ModuleLoader__.load({
         ...(input ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, data_root: dataRoot, run_id: runId, ...input }) } : {}) })
       const value = await response.json()
       if (!response.ok || value.status !== 'ok') throw new Error(value.error || `HTTP ${response.status}`)
-      if (value.run_id !== runId) throw new Error('评审响应与当前 Run 不一致')
+      if (value.run_id !== runId) throw new Error('用例数据与当前 Run 不一致')
       return value
     }
     async function requestRunExport({ cwd, dataRoot, runId, format = 'csv', portablePaths = false, scope, caseKeys, caseSetRevision, reviewRevision, signal, fetcher = fetch }) {
@@ -30455,11 +30586,10 @@ window.__ModuleLoader__.load({
           onOpenSource: location => openSidebarFile(location, '源码依据'),
         } : null }))
       }, [current, error, health?.status, monitorPersistenceDegraded, pageMode, screen.id, screen.type, selectedTask, visible, diagramViews, conversationPending, workbench?.status, workbench?.compatibility?.checked, workbench?.compatibility?.compatible, workbench?.launch_log?.events, workbenchError])
-      const [caseFilters, setCaseFilters] = React.useState({ unit: '', type: '', readiness: '', review: '' })
+      const [caseFilters, setCaseFilters] = React.useState({ unit: '', type: '', readiness: '' })
       const [casePage, setCasePage] = React.useState(1)
       const [caseReview, setCaseReview] = React.useState(null)
       const [reviewError, setReviewError] = React.useState('')
-      const [reviewSaving, setReviewSaving] = React.useState(false)
       const [caseExportScope, setCaseExportScope] = React.useState('all')
       const [caseReviewOrder, setCaseReviewOrder] = React.useState([])
       const reviewScope = `${cwd}\u0000${snapshot?.data_root ?? ''}\u0000${current?.run_id ?? ''}`
@@ -30470,10 +30600,10 @@ window.__ModuleLoader__.load({
       const reviewByKey = Object.fromEntries((reviews?.cases ?? []).filter(row => row.case_key).map(row => [row.case_key, row]))
       const unitOrder = new Map(workflow.units.map((unit, index) => [unit.unit_id, index]))
       const orderedCases = [...testCases].sort((a, b) => (unitOrder.get(a.unit_id) ?? Number.MAX_SAFE_INTEGER) - (unitOrder.get(b.unit_id) ?? Number.MAX_SAFE_INTEGER))
-      const filteredCaseRows = filterTestCases(orderedCases, { ...caseFilters, query: caseQuery }, reviewByKey)
+      const filteredCaseRows = filterTestCases(orderedCases, { ...caseFilters, query: caseQuery })
       const acceptReview = (value, scopeKey) => setCaseReview(previous => previous?.scope === scopeKey && previous.revision > value.revision ? previous : { ...value, scope: scopeKey })
       React.useEffect(() => {
-        setCaseReview(null); setReviewSaving(false); setReviewError(''); setCaseFilters({ unit: '', type: '', readiness: '', review: '' }); setCasePage(1); setCaseReviewOrder([]); setSelectedCaseIds([])
+        setCaseReview(null); setReviewError(''); setCaseFilters({ unit: '', type: '', readiness: '' }); setCasePage(1); setCaseReviewOrder([]); setSelectedCaseIds([])
       }, [reviewScope])
       // Verification can change independently of the frozen Run and the review revision.
       // Drop old badges when leaving these views and reload on return, including tab switches.
@@ -30489,22 +30619,7 @@ window.__ModuleLoader__.load({
         }).catch(reason => { if (reason.name !== 'AbortError' && activeReviewScope.current === scopeKey) setReviewError(reason.message) })
         return () => controller.abort()
       }, [reviewVisible, riskVisible, reviewScope, current?.publication?.revision, current?.details?.test_cases, screen.type, screen.verification])
-      React.useEffect(() => { setCasePage(1) }, [caseQuery, caseFilters.unit, caseFilters.type, caseFilters.readiness, caseFilters.review])
-      async function saveReview(item, decision) {
-        const key = caseIdentity(item), row = reviewByKey[key]
-        if (!row || reviewSaving || !reviews) return
-        const scopeKey = reviewScope
-        setReviewSaving(true); setReviewError('')
-        try {
-          const value = await requestCaseReviews({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, input: { expected_revision: reviews.revision, case_key: key, expected_content_hash: row.content_hash, decision } })
-          if (activeReviewScope.current === scopeKey) acceptReview(value, scopeKey)
-        } catch (reason) {
-          if (activeReviewScope.current === scopeKey) {
-            setReviewError(reason.message)
-            try { const value = await requestCaseReviews({ cwd, dataRoot: snapshot.data_root, runId: current.run_id }); if (activeReviewScope.current === scopeKey) acceptReview(value, scopeKey) } catch {}
-          }
-        } finally { if (activeReviewScope.current === scopeKey) setReviewSaving(false) }
-      }
+      React.useEffect(() => { setCasePage(1) }, [caseQuery, caseFilters.unit, caseFilters.type, caseFilters.readiness])
       function openCaseDetail(key) { setCaseReviewOrder(filteredCaseRows.map(item => caseKeyByItem.get(item))); navigate({ type: 'case', id: key }) }
       const [scopePreview, setScopePreview] = React.useState(null)
       const [caseDrawer, setCaseDrawer] = React.useState(null)
@@ -31449,8 +31564,11 @@ window.__ModuleLoader__.load({
       async function exportCurrentCases(format = 'csv') {
         if (!current?.run_id || !snapshot?.data_root) return false
         try {
-          if (caseExportScope !== 'all' && !reviews) throw new Error('评审范围尚未读取，请刷新后重新确认导出范围。')
-          const result = await requestRunExport({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, format, ...(reviews ? { scope: caseExportScope, caseKeys: caseExportScope === 'filtered' ? filteredCaseRows.map(caseIdentity) : selectedCaseIds, caseSetRevision: reviews.case_set_revision, reviewRevision: reviews.revision } : {}) })
+          if (caseExportScope !== 'all' && !reviews) throw new Error('用例列表尚未读取，请刷新后重新确认导出范围。')
+          const caseKeys = caseExportScope === 'filtered' ? filteredCaseRows.map(caseIdentity)
+            : caseExportScope === 'selected' ? selectedCaseIds : undefined
+          const result = await requestRunExport({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, format,
+            ...(reviews ? { scope: caseExportScope, caseKeys, caseSetRevision: reviews.case_set_revision } : {}) })
           if (!result.blob?.size) throw new Error('导出服务未返回文件内容')
           const objectUrl = URL.createObjectURL(result.blob)
           const anchor = document.createElement('a')
@@ -31494,18 +31612,6 @@ window.__ModuleLoader__.load({
           downloadBlob(blob, filename)
           showActionNotice('脱敏诊断包已导出（不含源码与凭据）。')
         } catch (error) { showActionNotice(`诊断包导出失败：${error.message}`, true) }
-      }
-      async function inheritParentCaseReviews() {
-        const parentRunId = current?.incremental_summary?.parent_run_id || selectedTask?.origin?.parent_run_id || ''
-        if (!current?.run_id || !snapshot?.data_root || !parentRunId) return
-        const scopeKey = reviewScope
-        try {
-          const next = await requestCaseReviews({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, input: { action: 'inherit_parent', parent_run_id: parentRunId } })
-          if (activeReviewScope.current !== scopeKey) return
-          acceptReview(next, scopeKey)
-          setReviewError('')
-          showActionNotice(next.inherited_count ? `已从来源任务继承 ${next.inherited_count} 条未变更用例评审。` : '当前没有可继承的未变更用例评审。')
-        } catch (error) { if (activeReviewScope.current === scopeKey) showActionNotice(`继承来源评审失败：${error.message}`, true) }
       }
       function caseParseCopyLines(item) {
         const notice = caseRecordParseNotice(item)
@@ -33356,7 +33462,7 @@ window.__ModuleLoader__.load({
               reportAvailableFor(current) && (progressAction || testCases.length) ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析报告') : null,
               h('button', { type: 'button', className: 'b03-overview-hero-action', onClick: () => progressAction ? jump('workflow') : testCases.length ? jump('cases') : reportAvailableFor(current) ? jump('report') : jump('workflow') },
                 runIcon(progressAction ? 'ArrowRight' : reportAvailableFor(current) ? 'FileText' : 'ScanLine'),
-                progressAction ? progressActionLabel : testCases.length ? '评审测试用例' : reportAvailableFor(current) ? '查看分析报告' : '查看运行过程'))),
+                progressAction ? progressActionLabel : testCases.length ? '查看测试用例' : reportAvailableFor(current) ? '查看分析报告' : '查看运行过程'))),
             presentation.failed ? h('div', { className: 'pangea-ui', style: { padding: 0, background: 'transparent' } }, h('p', { role: 'alert', className: 'notice danger' }, sourceFirstRecordBody(current.terminal_error || selectedTask.launch_error || current.blocking_reason || '未记录具体原因，请查看运行过程中的执行诊断。'))) : null,
             presentation.needsAttention && unresolvedItems.length ? h('section', { className: 'b03-overview-attention', role: 'alert' },
               h('div', null, h('strong', null, unresolvedItems[0].text), h('p', null, '可直接保留待确认项并交付当前已生成的分析结果。')),
@@ -33908,11 +34014,10 @@ window.__ModuleLoader__.load({
         return h('section', { className: 'pangea-case-workspace', 'aria-label': '测试用例工作区' },
           h('div', { className: 'b05-section-head' }, h('div', null, h('h2', null, '测试用例'), h('p', null, `${designCounts.cases} 条${designCounts.has_legacy_groups ? '用例记录（含旧用例组）' : '用例'} · ${unitCount} 个分析单元${designCounts.variants ? ` · ${designCounts.variants} 项参数组合` : ''}${needsInstrumentationCount ? ` · 待打桩 ${needsInstrumentationCount} 条` : ''}${reviews?.injection_counts?.instrumented > 0 ? ` · ${injectionSummary(reviews.injection_counts)}` : ''}`)),
             h('div', { className: 'b05-head-actions' }, coverageAvailable ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => navigate({ type: 'coverage-cases' }) }, '覆盖补测视图') : null,
-              (current?.incremental_summary?.parent_run_id || selectedTask?.origin?.parent_run_id) ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => { void inheritParentCaseReviews() } }, '继承来源评审') : null,
               needsInstrumentationCount ? h('button', { type: 'button', className: 'b03-task-action', 'aria-pressed': caseFilters.readiness === 'needs_instrumentation', onClick: () => setCaseFilters(value => ({ ...value, readiness: value.readiness === 'needs_instrumentation' ? '' : 'needs_instrumentation' })) }, caseFilters.readiness === 'needs_instrumentation' ? '显示全部条件' : `仅看待打桩（${needsInstrumentationCount}）`) : null,
               h('button', { type: 'button', className: 'b03-task-action', onClick: () => openFaultInjection(selectedCaseIds) }, selectedCaseIds.length ? `代码打桩（已选 ${selectedCaseIds.length}）` : '打开代码打桩'),
-              h('button', { type: 'button', className: 'b03-task-action primary', disabled: !current?.run_id, onClick: () => { setCaseExportFormat('xlsx'); setCaseExportError(''); setCaseExportScope(reviews?.counts?.adopted ? 'adopted' : 'all'); setCaseExportOpen(true) } }, reviews?.counts?.adopted ? `导出已采纳 ${reviews.counts.adopted} 条` : '导出用例'))),
-          reviewError ? h('p', { role: 'alert', className: 'pangea-review-error' }, `评审记录：${reviewError}`) : null,
+              h('button', { type: 'button', className: 'b03-task-action primary', disabled: !current?.run_id, onClick: () => openCaseExport('all') }, '导出用例'))),
+          reviewError ? h('p', { role: 'alert', className: 'pangea-review-error' }, `用例数据：${reviewError}`) : null,
           h('div', { className: 'pangea-case-tools' },
             h('div', { className: 'pangea-case-search-row' },
               h('input', { type: 'search', value: caseQuery, 'aria-label': '搜索测试用例', placeholder: '搜索验证目标、操作或预期结果', onChange: event => setCaseQuery(event.target.value) }),
@@ -33924,17 +34029,15 @@ window.__ModuleLoader__.load({
                   ['unit', '分析单元', [...new Set(testCases.map(item => item.unit_id).filter(Boolean))].map(id => [id, unitById.get(id)?.title || id])],
                   ['type', '用例类型', [...new Set(testCases.map(item => item.case_type || item.test_level || 'unclassified'))].map(value => [value, CASE_TYPE_LABELS[value] || value])],
                   ['readiness', '执行条件', Object.entries(READINESS_FILTER_LABELS)],
-                  ['review', '评审状态', Object.entries(REVIEW_LABELS)],
                 ].map(([key, label, options]) => h('label', { key }, label, h('select', { 'aria-label': label, value: caseFilters[key], onChange: event => setCaseFilters(value => ({ ...value, [key]: event.target.value })) }, h('option', { value: '' }, `全部${label}`), options.map(([value, name]) => h('option', { key: value, value }, name))))),
-                h('button', { type: 'button', className: 'btn ghost', onClick: () => { setCaseQuery(''); setCaseFilters({ unit: '', type: '', readiness: '', review: '' }) } }, '重置')))),
+                h('button', { type: 'button', className: 'btn ghost', onClick: () => { setCaseQuery(''); setCaseFilters({ unit: '', type: '', readiness: '' }) } }, '重置')))),
           h('div', { className: 'b05-table-scroll', 'data-scroll-key': 'test-case-table' }, h('table', { className: 'b05-case-table' },
             h('thead', null, h('tr', null,
               h('th', null, h('input', { type: 'checkbox', 'aria-label': '选择当前列表', checked: allSelected, disabled: selectableIds.length === 0, onChange: () => setSelectedCaseIds(previous => allSelected ? previous.filter(id => !selectableIds.includes(id)) : [...new Set([...previous, ...selectableIds])]) })),
               ...['编号', '用例名称', '类型', '关联风险', '准备事项', ''].map(label => h('th', { key: label }, label)))),
-            h('tbody', null, pageItems.map((item, index) => { const key = caseKeyByItem.get(item); const idKey = caseIdentity(item); const selectable = Boolean(idKey) && identityCounts.get(idKey) === 1; const linked = formatRisk(item); const reviewStatus = idKey && reviewByKey[idKey]?.review_status || 'unreviewed'; const injectionBadge = injectionBadgeOf(idKey && reviews?.injection_by_case?.[idKey]); const readinessState = caseReadinessState(item); const instPoints = (item.instrumentation ?? item.source_record?.body?.instrumentation)?.points; const instCount = Array.isArray(instPoints) ? instPoints.length : 0; return h('tr', { key: `${key}:${index}` },
+            h('tbody', null, pageItems.map((item, index) => { const key = caseKeyByItem.get(item); const idKey = caseIdentity(item); const selectable = Boolean(idKey) && identityCounts.get(idKey) === 1; const linked = formatRisk(item); const injectionBadge = injectionBadgeOf(idKey && reviews?.injection_by_case?.[idKey]); const readinessState = caseReadinessState(item); const instPoints = (item.instrumentation ?? item.source_record?.body?.instrumentation)?.points; const instCount = Array.isArray(instPoints) ? instPoints.length : 0; return h('tr', { key: `${key}:${index}` },
               h('td', null, h('input', { type: 'checkbox', checked: selectable && selectedCaseIds.includes(idKey), disabled: !selectable, 'aria-label': selectable ? `选择 ${item.display_id || item.test_case_id}` : '用例尚未编号，不能选择', onChange: () => toggleCase(idKey) })),
               h('td', { className: 'b05-mono' }, h('div', null, item.display_id || item.test_case_id || '待编号'),
-                reviews && selectable && reviewStatus !== 'unreviewed' ? h('em', { className: 'pangea-review-pill', 'data-status': reviewStatus, style: { fontStyle: 'normal', marginTop: 4 } }, REVIEW_LABELS[reviewStatus]) : null,
                 injectionBadge ? h('em', { className: 'pangea-review-pill', 'data-status': injectionBadge.tone, style: { fontStyle: 'normal', marginTop: 4 } }, injectionBadge.label) : null),
               h('td', null, h('button', { type: 'button', className: 'b05-text-link', onClick: () => openCaseDetail(key) }, caseTitlePresentation(item).title),
                 caseRecordParseNotice(item) || caseTitlePresentation(item).issue || hasText(item.verification_goal) && item.verification_goal !== caseTitlePresentation(item).title ? h('small', null, caseRecordParseNotice(item)?.summary || caseTitlePresentation(item).issue || item.verification_goal) : null,
@@ -33964,7 +34067,7 @@ window.__ModuleLoader__.load({
               } }, '查看核验面板'),
               h('button', { type: 'button', onClick: () => setSelectedCaseIds([]) }, '清空选择'),
               h('button', { type: 'button', onClick: () => openFaultInjection(selectedCaseIds) }, '打桩所选'),
-              h('button', { type: 'button', disabled: selectedCaseIds.length === 0, onClick: () => { void copySelectedCases() } }, '复制选中用例'), h('button', { type: 'button', onClick: () => { setCaseExportScope(reviews?.counts?.adopted ? 'adopted' : 'all'); setCaseExportOpen(true); setCaseExportScope('selected') } }, '导出所选')) ) : null,
+              h('button', { type: 'button', disabled: selectedCaseIds.length === 0, onClick: () => { void copySelectedCases() } }, '复制选中用例'), h('button', { type: 'button', onClick: () => openCaseExport('selected') }, '导出所选')) ) : null,
           renderCaseExportDialog(),
           renderCaseDrawer())
       }
@@ -34077,14 +34180,21 @@ window.__ModuleLoader__.load({
           h('div', { className: 'vd-content' }, content))
       }
 
+      function openCaseExport(scope) {
+        setCaseExportFormat('xlsx')
+        setCaseExportError('')
+        setCaseExportScope(scope)
+        setCaseExportOpen(true)
+      }
+
       function renderCaseExportDialog() {
         if (!caseExportOpen) return null
         const close = () => { if (!caseExportBusy) setCaseExportOpen(false) }
-        const counts = { all: testCases.length, filtered: filteredCaseRows.length, selected: selectedCaseIds.length, adopted: reviews?.counts?.adopted ?? 0 }
+        const counts = { all: testCases.length, filtered: filteredCaseRows.length, selected: selectedCaseIds.length }
         return h('div', { className: 'b05-modal-backdrop', onClick: event => { if (event.target === event.currentTarget) close() } },
           h('section', { role: 'dialog', 'aria-modal': 'true', 'aria-label': '导出测试用例', className: 'b05-export-modal', onKeyDown: event => { if (event.key === 'Escape') close(); if (event.key === 'Tab') { const controls = [...event.currentTarget.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled)')]; if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls.at(-1)?.focus() } else if (!event.shiftKey && document.activeElement === controls.at(-1)) { event.preventDefault(); controls[0]?.focus() } } } },
             h('header', null, h('h2', null, '导出测试用例'), h('button', { type: 'button', onClick: close, autoFocus: true, 'aria-label': '关闭导出窗口' }, runIcon('X'))),
-            h('fieldset', null, h('legend', null, '导出范围'), [['all', '全部用例'], ['filtered', '当前筛选结果'], ['selected', '已勾选'], ['adopted', '已采纳']].map(([value, label]) => h('label', { key: value, className: 'pangea-export-scope-option' }, h('input', { type: 'radio', name: 'case-export-scope', value, checked: caseExportScope === value, disabled: caseExportBusy || value !== 'all' && !reviews, onChange: () => setCaseExportScope(value) }), `${label} · ${counts[value]} 条`))),
+            h('fieldset', null, h('legend', null, '导出范围'), [['all', '全部用例'], ['filtered', '当前筛选结果'], ['selected', '已勾选']].map(([value, label]) => h('label', { key: value, className: 'pangea-export-scope-option' }, h('input', { type: 'radio', name: 'case-export-scope', value, checked: caseExportScope === value, disabled: caseExportBusy || value !== 'all' && !reviews, onChange: () => setCaseExportScope(value) }), `${label} · ${counts[value]} 条`))),
             h('label', null, '文件格式', h('select', { 'aria-label': '文件格式', value: caseExportFormat, onChange: event => setCaseExportFormat(event.target.value) }, h('option', { value: 'xlsx' }, 'Excel 工作簿及执行依据'), h('option', { value: 'csv-bundle' }, 'CSV及执行依据（ZIP）'))),
             h('p', { className: 'b05-subtle' }, '八列：用例ID、标题、类型、前置条件、操作步骤、预期结果、观察点、清理动作（环境恢复）。'),
             caseExportError ? h('p', { role: 'alert' }, caseExportError) : null,
@@ -34223,21 +34333,16 @@ window.__ModuleLoader__.load({
         const values = (values, empty) => Array.isArray(values) && values.length ? values.map((value, index) => h('div', { key: index, className: 'b05-bullet' }, h('span', { 'aria-hidden': true }, '•'), h('span', null, text(value, empty)))) : h('p', { className: 'b05-subtle' }, empty)
         const copyCase = () => { void copySingleCase(item) }
         const order = (caseReviewOrder.length ? caseReviewOrder : filteredCaseRows.map(value => caseKeyByItem.get(value))).filter(key => caseById.has(key))
-        const position = order.indexOf(screen.id), savedReview = reviewByKey[caseIdentity(item)]
+        const position = order.indexOf(screen.id)
         const controls = h('div', { className: 'pangea-case-review-actions' },
           h('button', { type: 'button', disabled: position <= 0, onClick: () => selectReviewCase(order[position - 1]) }, '上一条'),
           h('span', null, position < 0 ? '当前用例已不在筛选范围' : `${position + 1} / ${order.length}`),
-          h('button', { type: 'button', disabled: position < 0 || position >= order.length - 1, onClick: () => selectReviewCase(order[position + 1]) }, '下一条'),
-          h('span', { className: 'pangea-status' }, REVIEW_LABELS[savedReview?.review_status ?? 'unreviewed']),
-          h('button', { type: 'button', disabled: reviewSaving || !savedReview, onClick: () => { void saveReview(item, 'excluded') } }, '暂不采纳'),
-          h('button', { type: 'button', className: 'pangea-review-adopt', disabled: reviewSaving || !savedReview, onClick: () => { void saveReview(item, 'adopted') } }, reviewSaving ? '保存中…' : '采纳此用例'),
-          savedReview?.decision ? h('button', { type: 'button', disabled: reviewSaving, onClick: () => { void saveReview(item, 'unreviewed') } }, '撤销决定') : null)
+          h('button', { type: 'button', disabled: position < 0 || position >= order.length - 1, onClick: () => selectReviewCase(order[position + 1]) }, '下一条'))
         const detailContent = h(React.Fragment, null,
-          h('section', { className: 'pangea-case-review-head', 'aria-label': '用例评审' },
+          h('section', { className: 'pangea-case-review-head', 'aria-label': '用例详情' },
             target && reviews && (source?.task_id !== target.injection_task_id || source?.build_id !== target.build_id)
               ? h('p', { role: 'alert' }, '待验证清单中的构建已变化，请核对当前实测来源。') : null,
             reviewError ? h('p', { role: 'alert' }, reviewError) : null,
-            reviews && !savedReview ? h('p', { role: 'status' }, '该用例缺少唯一身份，可阅读或随全部导出，暂不能保存评审。') : null,
             !filteredCaseRows.includes(item) ? h('p', { role: 'status' }, '当前用例已不符合筛选条件，仍保留本次阅读；上一条与下一条沿用进入详情时的顺序。') : null,
 
             h('div', { className: 'b05-section-head pangea-detail-head' }, h('div', null,
@@ -34404,7 +34509,6 @@ window.__ModuleLoader__.load({
           item.source_record ? h('details', { className: 'b05-raw-record' }, h('summary', null, '查看本轮原始用例记录'), renderRecordBody(item, true)) : null,
           renderCaseDrawer(item),
           renderB05SourceDrawer('case', item))
-        const reviewedInOrder = reviews ? order.filter(key => { const row = reviewByKey[caseIdentity(caseById.get(key))]; return row && row.review_status && row.review_status !== 'unreviewed' }).length : 0
         return h('div', { className: 'pangea-case-review-shell', onKeyDown: event => {
           if (event.defaultPrevented || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName)) return
           if ((event.altKey && event.key === 'ArrowLeft') || (!event.metaKey && !event.ctrlKey && !event.altKey && event.key === '[')) {
@@ -34413,12 +34517,11 @@ window.__ModuleLoader__.load({
             if (position >= 0 && position < order.length - 1) { event.preventDefault(); selectReviewCase(order[position + 1]) }
           }
         } }, h('aside', { className: 'pangea-case-review-list', 'aria-label': '当前筛选用例' },
-          h('h3', null, `当前筛选 · ${order.length} 条`, reviews ? h('small', { style: { display: 'block', marginTop: 3, fontSize: 12, fontWeight: 400, color: '#6b7280' } }, `已评 ${reviewedInOrder} / ${order.length}`) : null),
+          h('h3', null, `当前筛选 · ${order.length} 条`),
           order.slice(Math.max(0, Math.floor(Math.max(position, 0) / 50) * 50), Math.max(0, Math.floor(Math.max(position, 0) / 50) * 50) + 50).map(key => {
             const entry = caseById.get(key)
-            const entryStatus = entry && reviewByKey[caseIdentity(entry)]?.review_status || 'unreviewed'
             return h('button', { key, type: 'button', 'aria-current': key === screen.id ? 'true' : undefined, onClick: () => selectReviewCase(key) },
-              h('div', { className: 'pangea-review-item-top' }, h('strong', { style: { fontWeight: 600 } }, entry?.display_id || key), reviews && entryStatus !== 'unreviewed' ? h('em', { className: 'pangea-review-pill', 'data-status': entryStatus, style: { fontStyle: 'normal' } }, REVIEW_LABELS[entryStatus]) : null),
+              h('div', { className: 'pangea-review-item-top' }, h('strong', { style: { fontWeight: 600 } }, entry?.display_id || key)),
               h('span', null, caseTitlePresentation(entry).title))
           })), h('div', { className: 'pangea-case-review-detail' }, detailContent))
       }

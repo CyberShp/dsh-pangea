@@ -1,5 +1,5 @@
 import { deskIcon } from './verification-workspace-ui.js'
-import { socketKey, sameSocket, otherSocket, wireIndex, connectionError, boardRows, jackRows, pendingPortLabels, cableRoutes, cableStatus, cableStates, wireNumber } from './manual-wiring.js'
+import { socketKey, sameSocket, otherSocket, wireIndex, connectionError, boardRows, jackRows, pendingPortLabels, cableRoutes, cableStatus, cableStates, wireNumber, wireStates } from './manual-wiring.js'
 import { endpointLabel, fullPortName, slotBanks, slotNames } from './manual-slots.js'
 import { doradoProfile } from './dorado-catalog.js'
 import { arrayDisplayDevice, portStateText } from './dorado-discovery.js'
@@ -88,7 +88,7 @@ export function createWireLayer(React) {
 export function createManualBoard(React) {
   const h = React.createElement
   const WireLayer = createWireLayer(React)
-  return function ManualBoard({ devices, links, changes = [], suggestions = [], onChange, onUndo, canUndo, busy, visible, note, renderLocate, onRemoveDevice }) {
+  return function ManualBoard({ devices, links, changes = [], suggestions = [], wireStatuses, onChange, onDeleteWire, onUndo, canUndo, busy, visible, note, renderLocate, onRemoveDevice }) {
     const gap = React.useRef(null)
     const [source, setSource] = React.useState(null)
     const scroller = React.useRef(null)
@@ -170,12 +170,13 @@ export function createManualBoard(React) {
       return result
     }, [devices])
     const statuses = React.useMemo(() => {
+      if (wireStatuses) return wireStatuses.map(({ state, label }) => ({ ...wireStates[state], label }))
       const state = end => {
         const ref = ports.get(socketKey(end))
         return ref ? displayPortLink(ref.device, ref.port) : 'unknown'
       }
       return links.map(({ a, b }) => cableStatus(state(a), state(b)))
-    }, [links, ports])
+    }, [links, ports, wireStatuses])
     const rows = React.useMemo(() => {
       const banks = new Map(devices.map(d => [d, slotBanks(arrayDisplayDevice(d))]))
       const chassis = devices.filter(d => {
@@ -422,6 +423,12 @@ export function createManualBoard(React) {
       }).join('  /  ')
     }
     const action = (name, onClick, props) => h('button', { type: 'button', onClick, disabled: busy, ...props }, name)
+    const remove = (wire, i) => action('删除接线', () => {
+      reset()
+      if (onDeleteWire) onDeleteWire(wire)
+      else onChange(links.filter(l => l !== wire), { message: '已删除接线 ' + label(wire) })
+    }, { className: 'mt-danger mt-delete-wire', title: '仅从草稿中删除该接线，可撤销',
+      'aria-label': '删除接线 #' + wireNumber(i) + ' ' + label(wire) })
     const jump = end => action(text(end), () => {
       if (percent < 75) setZoom(1)
       setLocated({ ...end })
@@ -432,7 +439,7 @@ export function createManualBoard(React) {
       .filter(end => end?.portId).map(value).find(ref => ref?.device.kind === 'host')
     let headline = note?.message || note || '点选两个端口，记录接线'
     const status = source ? '' : line ? lightSummary(line, true) : note?.status || ''
-    let detail = status ? ((line || !note?.suggestion) ? '两端状态  ' : '') + status : '点线或已接端口，可改接或移除'
+    let detail = status ? ((line || !note?.suggestion) ? '两端状态  ' : '') + status : '点线或已接端口，可改接或删除接线'
     if (source) {
       headline = replacing ? '改接 ' + text(replacing) : text(source) + '  →  选择对端'
       detail = replacing ? '保留 ' + text(source) + '，选好新端口后换线' : '带加号的端口可选，按 Esc 取消'
@@ -484,11 +491,11 @@ export function createManualBoard(React) {
           action(h(React.Fragment, null, deskIcon(h, 'cable'), links.length + ' 条接线'), () => toggle('wires'), { disabled: busy || !!source, 'aria-expanded': list === 'wires', 'aria-label': '接线清单' }),
           !!review.length && action(review.length + ' 项变化', () => toggle('changes'), {
             disabled: busy || !!source, 'aria-expanded': list === 'changes', 'aria-label': '最近采集变化' })),
-        h('div', { className: 'mt-key', 'aria-label': '接线状态', title: '按两端端口的 Link 判断，任一端 Down 显示红色，其余未确认显示黄色' },
-          Object.values(cableStates).map(item => h('span', { key: item.state, 'data-link': item.state },
+        h('div', { className: 'mt-key', 'aria-label': '接线状态', title: '连线颜色表示接线核对结果，端口指示灯显示 Link 状态' },
+          Object.values(wireStatuses ? wireStates : cableStates).map(item => h('span', { key: item.state, 'data-link': item.state },
             h('svg', { width: 20, height: 8, 'aria-hidden': true },
               h('path', { d: 'M1.5 4H18.5', strokeWidth: 3, strokeLinecap: 'round', stroke: item.color, strokeDasharray: item.dash })),
-            item.label, h('b', null, statuses.filter(s => s === item).length)))),
+            item.label, h('b', null, statuses.filter(s => s.state === item.state).length)))),
         h('div', { className: 'mt-zoom' },
           action(deskIcon(h, 'minus'), () => setZoom(Math.max(.25, (percent - 15) / 100)), { 'aria-label': '缩小', disabled: percent <= 25 }),
           action(percent + '%', () => setZoom(1), { 'aria-label': '实际大小', title: '实际大小' }),
@@ -504,13 +511,16 @@ export function createManualBoard(React) {
             { key: k, onMouseEnter: () => setHover(i ?? null), onMouseLeave: () => setHover(null) })
         })),
       list === 'wires' && h('div', { className: 'mt-lines', 'aria-label': '接线清单' },
-        !links.length ? '还没有接线' : links.map((wire, i) => action(
-          h(React.Fragment, null, h('span', null, h('i', { className: 'mt-index', style: { background: statuses[i].color, color: statuses[i].ink } }, wireNumber(i)), label(wire), wire.note && h('small', null, '　' + wire.note)), h('small', null, statuses[i].label + ' · ' + lightSummary(wire))),
-          () => {
+        !links.length ? '还没有接线' : links.map((wire, i) => h('div', { className: 'mt-wire-row', key: socketKey(wire.a),
+          onMouseEnter: () => setHover(i), onMouseLeave: () => setHover(null), onFocus: () => setHover(i), onBlur: () => setHover(null) },
+          action(h(React.Fragment, null,
+            h('span', null, h('i', { className: 'mt-index', style: { background: statuses[i].color, color: statuses[i].ink } }, wireNumber(i)),
+              label(wire), wire.note && h('small', null, '　' + wire.note)),
+            h('small', null, statuses[i].label + ' · ' + lightSummary(wire))), () => {
             const panelEnd = [wire.a, wire.b].find(end => value(end)?.device.kind === 'array')
             inspect(i, hasChassis && (panelEnd || wire.a))
-          }, { key: i, onMouseEnter: () => setHover(i), onMouseLeave: () => setHover(null),
-            onFocus: () => setHover(i), onBlur: () => setHover(null) }))),
+          }, { 'data-wire': wireNumber(i) }),
+          remove(wire, i)))),
       tagging && line && h('form', { className: 'mt-annotate', onSubmit: annotate, 'aria-label': '编辑接线信息' },
         h('label', null, '业务标签', h('input', { autoFocus: true, maxLength: 48, name: 'label', placeholder: '如 NVMe/TCP',
           defaultValue: line.label || '', disabled: busy })),
@@ -521,7 +531,7 @@ export function createManualBoard(React) {
         !tagging && h('div', { className: 'mt-actions' }, host && renderLocate?.(host.device, host.port),
           source ? action('取消', reset) : line ? h(React.Fragment, null,
           action('标签与备注', () => setTagging(true)), replace(line.a), replace(line.b),
-          action('移除接线', () => change(links.filter(l => l !== line), '已移除 ' + label(line)), { className: 'mt-danger' }),
+          remove(line, selected),
           action('完成', reset)) : located ? action('完成', reset) : action(h(React.Fragment, null, deskIcon(h, 'undo', 15), '撤销'), () => { reset(); onUndo() }, { disabled: busy || !canUndo })),
         warning && h('div', { className: 'mt-warn', role: 'alert' }, warning)))
   }

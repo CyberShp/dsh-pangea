@@ -186,7 +186,7 @@ function measureScene(node, model) {
 }
 
 function severity(state) {
-  return { down: 3, diff: 2, wait: 1, ok: 0 }[state]
+  return { down: 5, conflict: 4, diff: 3, wait: 2, manual: 1, ok: 0 }[state]
 }
 
 function badges(lines, active) {
@@ -334,9 +334,10 @@ const mapStyle = `
     --tm-sub:#576c7b; --tm-wire:#879bab; --tm-accent:var(--teal,var(--pangea-blue,#0868ee)); --tm-active:var(--pangea-blue-soft,#e9f2ff);
     color:var(--tm-ink); background:var(--tm-canvas); min-width:0; container:topo-map / inline-size }
   .tm-map [data-state=down] { --tm-wire:#c33842 }
-  .tm-map [data-state=diff] { --tm-wire:#b4580b }
-  .tm-map [data-state=wait] { --tm-wire:#637aa7 }
-  .tm-map .tm-picked[data-state=ok],.tm-map .tm-highlight[data-state=ok],.tm-map button[data-state=ok] { --tm-wire:var(--tm-accent) }
+  .tm-map [data-state=diff], .tm-map [data-state=conflict] { --tm-wire:#c33842 }
+  .tm-map [data-state=wait] { --tm-wire:#b6740a }
+  .tm-map [data-state=manual] { --tm-wire:#758599 }
+  .tm-map [data-state=ok] { --tm-wire:#128153 }
   .tm-map .tm-scroll { overflow-x:auto; scrollbar-width:thin; background-image:radial-gradient(#93aebe40 .8px,transparent .8px); background-size:14px 14px }
   .tm-map .tm-scene { box-sizing:border-box; min-width:min-content; padding:17px clamp(22px,3cqw,44px) 8px; position:relative; isolation:isolate }
   .tm-map .tm-row { display:flex; justify-content:center; gap:clamp(12px,3cqw,38px); position:relative; pointer-events:none }
@@ -404,6 +405,7 @@ const mapStyle = `
   .tm-map .tm-highlight .tm-thread { stroke-width:3 }
   .tm-map [data-state=down] .tm-thread { stroke-dasharray:9 5 }
   .tm-map [data-state=wait] .tm-thread { stroke-dasharray:4 5 }
+  .tm-map [data-state=manual] .tm-thread { stroke-dasharray:2 4 }
   .tm-map .tm-hit { stroke:transparent; stroke-width:6; cursor:pointer; pointer-events:stroke }
   .tm-map .tm-scene button.tm-number { position:absolute; transform:translate(-50%,-50%); border-radius:6px; padding:2px 6px; background:var(--tm-card);
     line-height:15px; color:var(--tm-wire); border:1px solid var(--tm-wire); font-size:11px; font-weight:650 }

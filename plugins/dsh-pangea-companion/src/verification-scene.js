@@ -15,7 +15,8 @@ function WireEvidence({ React, path, readings, jump }) {
   return h('div', { className: 'vs-details', 'aria-label': labels[path.role] + '接线依据' },
     path.wires.map(({ a, b, checked_at, source, strength, stale }, i) => h('div', { key: i },
       h('b', null, a.device, ' · ', a.port, ' — ', b.device, ' · ', b.port),
-      h('span', null, [sources[source] || '来源未记录', strength === 'candidate' && '候选', stale && '需重查',
+      h('span', null, [sources[source] || '来源未记录', source === 'dual_marker' && strength === 'observed' && '推定直连',
+        strength === 'candidate' && '候选', stale && '需重查',
         checked_at && textTime(checked_at)].filter(Boolean).join(' · ')))),
     ends.map((item, i) => h('div', { key: 'check-' + i, 'data-changed': item.status === 'changed' },
       h('b', null, labels[item.target], ' · ', item.port, item.field === 'link' ? '  Link' : '  地址'),
@@ -67,7 +68,8 @@ export function VerificationScene({ React, trace, records, selected, onSelect, j
       onClick: () => expand(detail === path ? '' : role),
       title: [labels[role] + '路径', ...nodes.map(n => n.device + ' · ' + n.port), '查看接线依据'].join(' ｜ ') },
       port(nodes[0]), h('i', null),
-      h('b', null, labels[role], switches.length ? ' · ' : ' · 直连',
+      h('b', null, labels[role], switches.length ? ' · ' :
+        wires.some(w => w.source === 'dual_marker' && w.strength === 'observed') ? ' · 推定直连' : ' · 直连',
         switches.length > 0 && deskIcon(h, 'server', 13), switches.length > 0 && h('span', null, switches.length > 1 ? switches.length + ' 台交换机' : names),
         (changed || warning) && h('small', null, changed ? '有变化' : '待核对')),
       h('i', null), port(nodes.at(-1)))

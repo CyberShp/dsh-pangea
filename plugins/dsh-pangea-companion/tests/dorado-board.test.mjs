@@ -133,7 +133,7 @@ test('双控实物顺序独立于录入顺序，空槽保持占位，同号端�
   }
   assert.equal(node.querySelectorAll('[data-used=true] [data-link=unknown]').length, 2)
   await click('[aria-label="接线清单"]')
-  await click('.mt-lines button:nth-child(2)')
+  await click('.mt-lines button[data-wire="02"]')
   await click('[aria-label="定位 阵列 · B.IOM5.P2"]')
   await click('[aria-label="改接 阵列 · B.IOM5.P2"]')
   await port('B.IOM5.P1')

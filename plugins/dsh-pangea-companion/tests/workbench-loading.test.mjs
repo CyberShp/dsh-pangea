@@ -269,7 +269,7 @@ test('browse-tasks stays in the catalog despite a saved task selection and clear
     onWorkbench: () => ({ ...homeResponse([task]), selected_task_id: task.task_id }), onState: () => ({ status: 'ok', current: run, runs: [] }) })
   try {
     if (fromDetail) {
-      await h.click('评审测试用例')
+      await h.click('查看测试用例')
       await h.click('请求拒绝')
       assert.equal(h.route().screen.type, 'case')
       assert.equal(h.route().history.length, 1)

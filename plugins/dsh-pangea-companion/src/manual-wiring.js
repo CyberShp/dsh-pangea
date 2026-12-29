@@ -4,14 +4,15 @@ import { observedState, pendingArrayPorts, portStateText } from './dorado-discov
 export const socketKey = endpoint => endpoint.deviceId + '/' + endpoint.portId
 export const wireHistoryKey = (networkId, { a, b }) => networkId + ':' + [socketKey(a), socketKey(b)].sort().join('|')
 const evidenceSources = { lldp: 'LLDP', lacp: 'LACP', mac: 'MAC', arp: 'ARP / ND',
-  dual_marker: '双标记', tcpdump: '标记帧', counter: '收发计数' }
+  dual_marker: '双标记', tcpdump: 'tcpdump 标记帧', counter: '收发计数' }
 
 // Each record describes one historical segment, independent of current Link.
 export function wireRecord(evidence) {
   const source = evidenceSources[evidence?.source]
   if (!source || !evidence.checked_at) return { label: '手动登记', detail: '暂无采集依据', review: true }
   const candidate = evidence.strength !== 'observed'
-  const label = source + (/[A-Z]$/.test(source) ? ' ' : '') + (candidate ? '候选' : '记录') + (evidence.stale ? ' · 旧版' : '')
+  const label = source + (/[A-Z]$/.test(source) ? ' ' : '') +
+    (candidate ? '候选' : evidence.directInferred ? ' · 推定直连' : '记录') + (evidence.stale ? ' · 旧版' : '')
   const detail = new Date(evidence.checked_at).toLocaleString('zh-CN', { hour12: false }) + ' · 组网 v' + evidence.revision
   return { label, detail, review: candidate || evidence.stale }
 }
@@ -25,6 +26,17 @@ export const cableStates = {
   up: { state: 'up', color: '#128153', ink: '#ffffff', label: '双端 Up' },
   unknown: { state: 'unknown', color: '#e1a600', ink: '#322600', label: '待确认', dash: '5 5' },
   down: { state: 'down', color: '#cf3832', ink: '#ffffff', label: '存在 Down', dash: '14 5' },
+}
+
+// Port LEDs retain their own Link status. The wiring editor colors cables
+// by peer evidence, including manual cables whose two LEDs happen to be up.
+export const wireStates = {
+  ok: { ...cableStates.up, state: 'ok', label: '已核对' },
+  wait: { ...cableStates.unknown, state: 'wait', label: '待核对' },
+  manual: { state: 'manual', color: '#8291a3', ink: '#ffffff', label: '手动登记', dash: '3 4' },
+  diff: { ...cableStates.down, state: 'diff', label: '接线不符' },
+  conflict: { ...cableStates.down, state: 'conflict', label: '有冲突' },
+  down: { ...cableStates.down, label: '端口 Down' },
 }
 
 export function cableStatus(left, right) {

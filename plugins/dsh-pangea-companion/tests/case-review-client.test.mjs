@@ -20,7 +20,7 @@ async function fixture(items, { reviews, filters, exportScope, fetch, onEffect, 
   return { states, render, copied: () => copied }
 }
 
-test('duplicate stable IDs remain separately readable while review and selection stay disabled', async () => {
+test('duplicate stable IDs remain separately readable without selection or verification', async () => {
   const items = [{ test_case_id: 'duplicate', display_id: 'TC-01', title: 'First source case' }, { test_case_id: 'duplicate', display_id: 'TC-01', title: 'Second source case' }]
   const app = await fixture(items, { reviews: { cases: [], counts: {} } })
   const rows = app.render(), links = rows.filter(node => node.type === 'button' && node.children[0] === '查看 ›')
@@ -29,7 +29,7 @@ test('duplicate stable IDs remain separately readable while review and selection
   links[0].props.onClick(); assert.ok(app.render().some(node => node.type === 'h2' && node.children.includes('First source case')))
   app.states[16] = { type: 'cases' }; app.render().filter(node => node.type === 'button' && node.children[0] === '查看 ›')[1].props.onClick()
   const detail = app.render(); assert.ok(detail.some(node => node.type === 'h2' && node.children.includes('Second source case')))
-  assert.equal(detail.find(node => node.type === 'button' && node.children.includes('采纳此用例')).props.disabled, true)
+  assert.equal(detail.some(node => node.type === 'button' && node.children.includes('采纳此用例')), false)
   assert.equal(detail.some(node => node.type?.name === 'CaseVerificationPanel'), false)
 })
 
@@ -87,10 +87,63 @@ test('returning to a variant remembers only the same workspace, Run, key and con
   assert.equal(show('A').initialVariant, null)
 })
 
-test('unknown execution conditions belong to the unclassified filter and display IDs never identify reviews', () => {
+test('unknown execution conditions belong to the unclassified filter and retired review filters cannot hide cases', () => {
   const items = [{ projection_id: 'unit/a', display_id: 'TC-01', readiness: 'unknown' }, { projection_id: 'unit/b', display_id: 'TC-01', readiness: 'ready' }]
   assert.deepEqual(filterTestCases(items, { readiness: 'unclassified' }), [items[0]])
-  assert.deepEqual(filterTestCases(items, { review: 'adopted' }, { 'unit/b': { review_status: 'adopted' } }), [items[1]])
+  assert.deepEqual(filterTestCases(items, { review: 'adopted' }), items)
+})
+
+test('legacy case decisions cannot restrict exports or reintroduce review controls on incremental runs', async () => {
+  const items = ['A', 'B'].map(id => ({ projection_id: 'unit/' + id, title: 'Case ' + id, display_id: 'TC-' + id, unit_id: id, steps: ['read'] }))
+  const reviews = { revision: 3, case_set_revision: 'set-3', counts: { adopted: 1, excluded: 1 },
+    cases: items.map((item, i) => ({ case_key: item.projection_id, content_hash: 'hash-' + i,
+      review_status: i ? 'excluded' : 'adopted', decision: i ? 'excluded' : 'adopted' })),
+    injection_by_case: { 'unit/A': { result: 'passed', build_id: 'build-1' } } }
+  const requests = []
+  const app = await fixture(items, { reviews, async fetch(url, init) {
+    requests.push({ url, body: JSON.parse(init.body) })
+    return { ok: false, status: 503, json: async () => ({ error: 'export unavailable' }) }
+  } })
+  app.states[0].current.incremental_summary = { parent_run_id: 'parent' }
+  const button = name => app.render().find(n => n.type === 'button' && n.children.includes(name))
+  const noReview = rows => {
+    const content = rows.flatMap(n => [n.props['aria-label'], ...n.children].filter(v => typeof v === 'string')).join(' ')
+    assert.doesNotMatch(content, /采纳|撤销决定|继承来源评审|评审状态|用例评审|未评审|需重新评审|已评 [0-9]/)
+  }
+  noReview(app.render())
+  assert.ok(app.render().some(n => n.children.includes('打桩已通过')))
+  button('查看 ›').props.onClick()
+  noReview(app.render())
+  assert.equal(button('上一条').props.disabled, true)
+  button('下一条').props.onClick()
+  noReview(app.render())
+  assert.equal(button('下一条').props.disabled, true)
+  assert.equal(app.render().find(n => n.type?.name === 'CaseVerificationPanel').props.cases[0].hash, 'hash-1')
+  button('上一条').props.onClick()
+  assert.ok(app.render().some(n => n.type === 'h2' && n.children.includes('Case A')))
+  app.states[16] = { type: 'cases' }
+  app.render().find(n => n.props['aria-label'] === '选择 TC-B').props.onChange()
+  app.render().find(n => n.props['aria-label'] === '分析单元').props.onChange({ target: { value: 'A' } })
+  button('导出所选').props.onClick()
+  const scopes = () => app.render().filter(n => n.props.name === 'case-export-scope')
+  assert.deepEqual(scopes().map(n => n.props.value), ['all', 'filtered', 'selected'])
+  assert.equal(scopes().find(n => n.props.checked).props.value, 'selected')
+  await button('导出 1 条').props.onClick()
+  app.render().find(n => n.props['aria-label'] === '关闭导出窗口').props.onClick()
+  button('导出用例').props.onClick()
+  noReview(app.render())
+  assert.equal(scopes().find(n => n.props.checked).props.value, 'all')
+  await button('导出 2 条').props.onClick()
+  scopes().find(n => n.props.value === 'filtered').props.onChange()
+  await button('导出 1 条').props.onClick()
+  assert.deepEqual(requests.map(({ body }) => [body.scope, body.case_keys]), [
+    ['selected', ['unit/B']], ['all', undefined], ['filtered', ['unit/A']],
+  ])
+  for (const { url, body } of requests) {
+    assert.match(url, /companion\/export\?/)
+    assert.equal(body.case_set_revision, 'set-3')
+    assert.equal(Object.hasOwn(body, 'review_revision'), false)
+  }
 })
 
 test('selected export stays blocked while review scope is unavailable instead of falling back to all', async () => {

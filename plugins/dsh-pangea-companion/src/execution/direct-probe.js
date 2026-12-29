@@ -8,7 +8,7 @@ import { counterCommand, counterDelta, parseCounters } from './port-counters.js'
 import { captureLinks } from './tcpdump-probe.js'
 import { physicalMac } from '../switch-discovery.js'
 import { socketKey } from '../manual-wiring.js'
-import { findTopologyPeers } from '../switch-peers.js'
+import { findTopologyPeers, incompleteProbe } from '../switch-peers.js'
 import { sendCommand } from './link-frame.js'
 import { livePortAccess, managementCommand, probePolicy } from './direct-probe-policy.js'
 import { observedState, pendingArrayPorts } from '../dorado-discovery.js'
@@ -206,7 +206,7 @@ export async function measurePort({ read, send, signal, pause = wait }) {
 
 // Never publish a broadcast hit. The physical endpoint must survive
 // independent source/receiver checks and both switch table snapshots.
-export function reconcileMixed(devices, before, after, measurements, progress, sources) {
+export function reconcileMixed(devices, before, after, measurements, progress, sources, { coverage, cleanup } = {}) {
   const byId = new Map(devices.map(d => [d.id, d]))
   const counts = new Map()
   for (const { b } of measurements) if (b) counts.set(socketKey(b), (counts.get(socketKey(b)) || 0) + 1)
@@ -219,21 +219,27 @@ export function reconcileMixed(devices, before, after, measurements, progress, s
     const target = byId.get(row.b?.deviceId)
     const to = target?.ports.find(p => p.id === row.b.portId)
     const verdict = row.b && counts.get(socketKey(row.b)) > 1
-      ? { reason: '多个主机口命中同一阵列口，不能确认直连。' }
+      ? { conflict: true, reason: '多个主机口命中同一阵列口，不能确认直连。' }
       : evaluateSwitchEvidence(before, after, source, from, target, to)
-    const full = row.method === 'tcpdump' && !row.reason && row.hits === 3 && row.nearHits === 3 &&
+    const full = row.method === 'tcpdump' && !row.reason && !row.conflict && row.hits === 3 && row.nearHits === 3 &&
       target?.kind === 'array' && to?.observed?.nic && !to.observed.bond && to.link === 'up'
     const cleared = full && verdict.clear === true && !verdict.reason && !verdict.observedSwitch
-    // A transparent relay can pass both markers without learning either
-    // MAC. Even a clean snapshot only supports a candidate, never proof.
     if (cleared) {
-      progress?.('verify', label + ' · 双标记吻合，列为直连候选', i + 1, measurements.length, undefined, sourceIndex)
-      return { ...row, switchChecked: true, directCandidate: true }
+      // The switch check validates the current source MAC and, if present,
+      // the receiver MAC in both snapshots. A manual peerMac is only a veto.
+      // A transparent relay may still be invisible, so label this an inference.
+      const inferred = !!physicalMac(to.observed.mac) && cleanup === 'verified' &&
+        coverage?.complete === true && !incompleteProbe(row, coverage)
+      const status = inferred ? '已识别（推定直连）' : '直连候选'
+      progress?.('verify', label + ' · 双标记吻合，' + status, i + 1, measurements.length, undefined, sourceIndex)
+      return { a: row.a, b: row.b, method: row.method, hits: row.hits, nearHits: row.nearHits,
+        switchChecked: true, directCandidate: true, ...(inferred && { directInferred: true }) }
     }
     const reason = [!row.b && row.reason && verdict.missingTarget ? '' : verdict.reason, row.reason]
       .filter(Boolean).join(' ') || '未通过双标记和交换机核对'
     progress?.('verify', label + ' · ' + reason, i + 1, measurements.length, undefined, sourceIndex)
-    return { a: row.a, method: 'tcpdump', reason, ...(verdict.observedSwitch && { observedSwitch: verdict.observedSwitch }) }
+    return { a: row.a, method: 'tcpdump', reason, ...((row.conflict || verdict.conflict)
+      ? { conflict: true } : verdict.observedSwitch && { observedSwitch: verdict.observedSwitch }) }
   })
 }
 
@@ -318,6 +324,7 @@ export async function probeDirect({ input, liveVerification, environments, profi
         const decision = check.allowed && mixed ? evaluateSwitchEvidence(before, before, server, port) : check
         if (!check.allowed || (mixed && !decision.clear)) {
           skipped.set(portId, { a, method, reason: decision.reason || '发包前交换机证据不足',
+            ...(decision.conflict && { conflict: true }),
             ...(decision.observedSwitch && { observedSwitch: decision.observedSwitch }) })
           progress?.('prepare', '主机口 ' + sourceIndex + ' · 跳过发包 · ' + decision.reason,
             undefined, undefined, undefined, sourceIndex, { code: 'skipped' })
@@ -344,7 +351,8 @@ export async function probeDirect({ input, liveVerification, environments, profi
         try {
           const after = mixed && await readSwitchEvidence(ctx, 'after')
           await current()
-          const rows = mixed ? reconcileMixed(devices, before, after, result.measurements, progress, sources) : result.measurements
+          const rows = mixed ? reconcileMixed(devices, before, after, result.measurements, progress, sources,
+            { coverage, cleanup: result.cleanup }) : result.measurements
           return finish(rows, result.cleanup)
         } catch (e) {
           const why = e.statusCode ? e.message : '设备复查未完成。'

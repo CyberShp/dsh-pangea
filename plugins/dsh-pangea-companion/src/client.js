@@ -28,7 +28,7 @@ window.__ModuleLoader__.load({
     const { buildRunInsights } = __runInsights
     const { buildOverviewFindings, summaryText } = __overviewFindings
     const { taskDisplayName, taskRequestText } = __taskPresentation
-    const { caseIdentity, caseTitlePresentation, caseRecordParseNotice, filterTestCases, caseReadinessState, READINESS_FILTER_LABELS, REVIEW_LABELS, CASE_TYPE_LABELS } = __caseReviewProjection
+    const { caseIdentity, caseTitlePresentation, caseRecordParseNotice, filterTestCases, caseReadinessState, READINESS_FILTER_LABELS, CASE_TYPE_LABELS } = __caseReviewProjection
     const TestToolPicker = __testToolPicker.createTestToolPicker(React, __sourceScopePicker.createSourceScopePicker(React))
     const SourceScopePicker = __sourceScopePicker.createSourceScopePicker(React)
     const RepositorySettings = __repositorySettingsView.createRepositorySettings(React)
@@ -1334,7 +1334,7 @@ window.__ModuleLoader__.load({
         ...(input ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, data_root: dataRoot, run_id: runId, ...input }) } : {}) })
       const value = await response.json()
       if (!response.ok || value.status !== 'ok') throw new Error(value.error || `HTTP ${response.status}`)
-      if (value.run_id !== runId) throw new Error('评审响应与当前 Run 不一致')
+      if (value.run_id !== runId) throw new Error('用例数据与当前 Run 不一致')
       return value
     }
     async function requestRunExport({ cwd, dataRoot, runId, format = 'csv', portablePaths = false, scope, caseKeys, caseSetRevision, reviewRevision, signal, fetcher = fetch }) {
@@ -4088,11 +4088,10 @@ window.__ModuleLoader__.load({
           onOpenSource: location => openSidebarFile(location, '源码依据'),
         } : null }))
       }, [current, error, health?.status, monitorPersistenceDegraded, pageMode, screen.id, screen.type, selectedTask, visible, diagramViews, conversationPending, workbench?.status, workbench?.compatibility?.checked, workbench?.compatibility?.compatible, workbench?.launch_log?.events, workbenchError])
-      const [caseFilters, setCaseFilters] = React.useState({ unit: '', type: '', readiness: '', review: '' })
+      const [caseFilters, setCaseFilters] = React.useState({ unit: '', type: '', readiness: '' })
       const [casePage, setCasePage] = React.useState(1)
       const [caseReview, setCaseReview] = React.useState(null)
       const [reviewError, setReviewError] = React.useState('')
-      const [reviewSaving, setReviewSaving] = React.useState(false)
       const [caseExportScope, setCaseExportScope] = React.useState('all')
       const [caseReviewOrder, setCaseReviewOrder] = React.useState([])
       const reviewScope = `${cwd}\u0000${snapshot?.data_root ?? ''}\u0000${current?.run_id ?? ''}`
@@ -4103,10 +4102,10 @@ window.__ModuleLoader__.load({
       const reviewByKey = Object.fromEntries((reviews?.cases ?? []).filter(row => row.case_key).map(row => [row.case_key, row]))
       const unitOrder = new Map(workflow.units.map((unit, index) => [unit.unit_id, index]))
       const orderedCases = [...testCases].sort((a, b) => (unitOrder.get(a.unit_id) ?? Number.MAX_SAFE_INTEGER) - (unitOrder.get(b.unit_id) ?? Number.MAX_SAFE_INTEGER))
-      const filteredCaseRows = filterTestCases(orderedCases, { ...caseFilters, query: caseQuery }, reviewByKey)
+      const filteredCaseRows = filterTestCases(orderedCases, { ...caseFilters, query: caseQuery })
       const acceptReview = (value, scopeKey) => setCaseReview(previous => previous?.scope === scopeKey && previous.revision > value.revision ? previous : { ...value, scope: scopeKey })
       React.useEffect(() => {
-        setCaseReview(null); setReviewSaving(false); setReviewError(''); setCaseFilters({ unit: '', type: '', readiness: '', review: '' }); setCasePage(1); setCaseReviewOrder([]); setSelectedCaseIds([])
+        setCaseReview(null); setReviewError(''); setCaseFilters({ unit: '', type: '', readiness: '' }); setCasePage(1); setCaseReviewOrder([]); setSelectedCaseIds([])
       }, [reviewScope])
       // Verification can change independently of the frozen Run and the review revision.
       // Drop old badges when leaving these views and reload on return, including tab switches.
@@ -4122,22 +4121,7 @@ window.__ModuleLoader__.load({
         }).catch(reason => { if (reason.name !== 'AbortError' && activeReviewScope.current === scopeKey) setReviewError(reason.message) })
         return () => controller.abort()
       }, [reviewVisible, riskVisible, reviewScope, current?.publication?.revision, current?.details?.test_cases, screen.type, screen.verification])
-      React.useEffect(() => { setCasePage(1) }, [caseQuery, caseFilters.unit, caseFilters.type, caseFilters.readiness, caseFilters.review])
-      async function saveReview(item, decision) {
-        const key = caseIdentity(item), row = reviewByKey[key]
-        if (!row || reviewSaving || !reviews) return
-        const scopeKey = reviewScope
-        setReviewSaving(true); setReviewError('')
-        try {
-          const value = await requestCaseReviews({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, input: { expected_revision: reviews.revision, case_key: key, expected_content_hash: row.content_hash, decision } })
-          if (activeReviewScope.current === scopeKey) acceptReview(value, scopeKey)
-        } catch (reason) {
-          if (activeReviewScope.current === scopeKey) {
-            setReviewError(reason.message)
-            try { const value = await requestCaseReviews({ cwd, dataRoot: snapshot.data_root, runId: current.run_id }); if (activeReviewScope.current === scopeKey) acceptReview(value, scopeKey) } catch {}
-          }
-        } finally { if (activeReviewScope.current === scopeKey) setReviewSaving(false) }
-      }
+      React.useEffect(() => { setCasePage(1) }, [caseQuery, caseFilters.unit, caseFilters.type, caseFilters.readiness])
       function openCaseDetail(key) { setCaseReviewOrder(filteredCaseRows.map(item => caseKeyByItem.get(item))); navigate({ type: 'case', id: key }) }
       const [scopePreview, setScopePreview] = React.useState(null)
       const [caseDrawer, setCaseDrawer] = React.useState(null)
@@ -5082,8 +5066,11 @@ window.__ModuleLoader__.load({
       async function exportCurrentCases(format = 'csv') {
         if (!current?.run_id || !snapshot?.data_root) return false
         try {
-          if (caseExportScope !== 'all' && !reviews) throw new Error('评审范围尚未读取，请刷新后重新确认导出范围。')
-          const result = await requestRunExport({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, format, ...(reviews ? { scope: caseExportScope, caseKeys: caseExportScope === 'filtered' ? filteredCaseRows.map(caseIdentity) : selectedCaseIds, caseSetRevision: reviews.case_set_revision, reviewRevision: reviews.revision } : {}) })
+          if (caseExportScope !== 'all' && !reviews) throw new Error('用例列表尚未读取，请刷新后重新确认导出范围。')
+          const caseKeys = caseExportScope === 'filtered' ? filteredCaseRows.map(caseIdentity)
+            : caseExportScope === 'selected' ? selectedCaseIds : undefined
+          const result = await requestRunExport({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, format,
+            ...(reviews ? { scope: caseExportScope, caseKeys, caseSetRevision: reviews.case_set_revision } : {}) })
           if (!result.blob?.size) throw new Error('导出服务未返回文件内容')
           const objectUrl = URL.createObjectURL(result.blob)
           const anchor = document.createElement('a')
@@ -5127,18 +5114,6 @@ window.__ModuleLoader__.load({
           downloadBlob(blob, filename)
           showActionNotice('脱敏诊断包已导出（不含源码与凭据）。')
         } catch (error) { showActionNotice(`诊断包导出失败：${error.message}`, true) }
-      }
-      async function inheritParentCaseReviews() {
-        const parentRunId = current?.incremental_summary?.parent_run_id || selectedTask?.origin?.parent_run_id || ''
-        if (!current?.run_id || !snapshot?.data_root || !parentRunId) return
-        const scopeKey = reviewScope
-        try {
-          const next = await requestCaseReviews({ cwd, dataRoot: snapshot.data_root, runId: current.run_id, input: { action: 'inherit_parent', parent_run_id: parentRunId } })
-          if (activeReviewScope.current !== scopeKey) return
-          acceptReview(next, scopeKey)
-          setReviewError('')
-          showActionNotice(next.inherited_count ? `已从来源任务继承 ${next.inherited_count} 条未变更用例评审。` : '当前没有可继承的未变更用例评审。')
-        } catch (error) { if (activeReviewScope.current === scopeKey) showActionNotice(`继承来源评审失败：${error.message}`, true) }
       }
       function caseParseCopyLines(item) {
         const notice = caseRecordParseNotice(item)
@@ -6989,7 +6964,7 @@ window.__ModuleLoader__.load({
               reportAvailableFor(current) && (progressAction || testCases.length) ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => jump('report') }, '查看分析报告') : null,
               h('button', { type: 'button', className: 'b03-overview-hero-action', onClick: () => progressAction ? jump('workflow') : testCases.length ? jump('cases') : reportAvailableFor(current) ? jump('report') : jump('workflow') },
                 runIcon(progressAction ? 'ArrowRight' : reportAvailableFor(current) ? 'FileText' : 'ScanLine'),
-                progressAction ? progressActionLabel : testCases.length ? '评审测试用例' : reportAvailableFor(current) ? '查看分析报告' : '查看运行过程'))),
+                progressAction ? progressActionLabel : testCases.length ? '查看测试用例' : reportAvailableFor(current) ? '查看分析报告' : '查看运行过程'))),
             presentation.failed ? h('div', { className: 'pangea-ui', style: { padding: 0, background: 'transparent' } }, h('p', { role: 'alert', className: 'notice danger' }, sourceFirstRecordBody(current.terminal_error || selectedTask.launch_error || current.blocking_reason || '未记录具体原因，请查看运行过程中的执行诊断。'))) : null,
             presentation.needsAttention && unresolvedItems.length ? h('section', { className: 'b03-overview-attention', role: 'alert' },
               h('div', null, h('strong', null, unresolvedItems[0].text), h('p', null, '可直接保留待确认项并交付当前已生成的分析结果。')),
@@ -7541,11 +7516,10 @@ window.__ModuleLoader__.load({
         return h('section', { className: 'pangea-case-workspace', 'aria-label': '测试用例工作区' },
           h('div', { className: 'b05-section-head' }, h('div', null, h('h2', null, '测试用例'), h('p', null, `${designCounts.cases} 条${designCounts.has_legacy_groups ? '用例记录（含旧用例组）' : '用例'} · ${unitCount} 个分析单元${designCounts.variants ? ` · ${designCounts.variants} 项参数组合` : ''}${needsInstrumentationCount ? ` · 待打桩 ${needsInstrumentationCount} 条` : ''}${reviews?.injection_counts?.instrumented > 0 ? ` · ${injectionSummary(reviews.injection_counts)}` : ''}`)),
             h('div', { className: 'b05-head-actions' }, coverageAvailable ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => navigate({ type: 'coverage-cases' }) }, '覆盖补测视图') : null,
-              (current?.incremental_summary?.parent_run_id || selectedTask?.origin?.parent_run_id) ? h('button', { type: 'button', className: 'b03-task-action', onClick: () => { void inheritParentCaseReviews() } }, '继承来源评审') : null,
               needsInstrumentationCount ? h('button', { type: 'button', className: 'b03-task-action', 'aria-pressed': caseFilters.readiness === 'needs_instrumentation', onClick: () => setCaseFilters(value => ({ ...value, readiness: value.readiness === 'needs_instrumentation' ? '' : 'needs_instrumentation' })) }, caseFilters.readiness === 'needs_instrumentation' ? '显示全部条件' : `仅看待打桩（${needsInstrumentationCount}）`) : null,
               h('button', { type: 'button', className: 'b03-task-action', onClick: () => openFaultInjection(selectedCaseIds) }, selectedCaseIds.length ? `代码打桩（已选 ${selectedCaseIds.length}）` : '打开代码打桩'),
-              h('button', { type: 'button', className: 'b03-task-action primary', disabled: !current?.run_id, onClick: () => { setCaseExportFormat('xlsx'); setCaseExportError(''); setCaseExportScope(reviews?.counts?.adopted ? 'adopted' : 'all'); setCaseExportOpen(true) } }, reviews?.counts?.adopted ? `导出已采纳 ${reviews.counts.adopted} 条` : '导出用例'))),
-          reviewError ? h('p', { role: 'alert', className: 'pangea-review-error' }, `评审记录：${reviewError}`) : null,
+              h('button', { type: 'button', className: 'b03-task-action primary', disabled: !current?.run_id, onClick: () => openCaseExport('all') }, '导出用例'))),
+          reviewError ? h('p', { role: 'alert', className: 'pangea-review-error' }, `用例数据：${reviewError}`) : null,
           h('div', { className: 'pangea-case-tools' },
             h('div', { className: 'pangea-case-search-row' },
               h('input', { type: 'search', value: caseQuery, 'aria-label': '搜索测试用例', placeholder: '搜索验证目标、操作或预期结果', onChange: event => setCaseQuery(event.target.value) }),
@@ -7557,17 +7531,15 @@ window.__ModuleLoader__.load({
                   ['unit', '分析单元', [...new Set(testCases.map(item => item.unit_id).filter(Boolean))].map(id => [id, unitById.get(id)?.title || id])],
                   ['type', '用例类型', [...new Set(testCases.map(item => item.case_type || item.test_level || 'unclassified'))].map(value => [value, CASE_TYPE_LABELS[value] || value])],
                   ['readiness', '执行条件', Object.entries(READINESS_FILTER_LABELS)],
-                  ['review', '评审状态', Object.entries(REVIEW_LABELS)],
                 ].map(([key, label, options]) => h('label', { key }, label, h('select', { 'aria-label': label, value: caseFilters[key], onChange: event => setCaseFilters(value => ({ ...value, [key]: event.target.value })) }, h('option', { value: '' }, `全部${label}`), options.map(([value, name]) => h('option', { key: value, value }, name))))),
-                h('button', { type: 'button', className: 'btn ghost', onClick: () => { setCaseQuery(''); setCaseFilters({ unit: '', type: '', readiness: '', review: '' }) } }, '重置')))),
+                h('button', { type: 'button', className: 'btn ghost', onClick: () => { setCaseQuery(''); setCaseFilters({ unit: '', type: '', readiness: '' }) } }, '重置')))),
           h('div', { className: 'b05-table-scroll', 'data-scroll-key': 'test-case-table' }, h('table', { className: 'b05-case-table' },
             h('thead', null, h('tr', null,
               h('th', null, h('input', { type: 'checkbox', 'aria-label': '选择当前列表', checked: allSelected, disabled: selectableIds.length === 0, onChange: () => setSelectedCaseIds(previous => allSelected ? previous.filter(id => !selectableIds.includes(id)) : [...new Set([...previous, ...selectableIds])]) })),
               ...['编号', '用例名称', '类型', '关联风险', '准备事项', ''].map(label => h('th', { key: label }, label)))),
-            h('tbody', null, pageItems.map((item, index) => { const key = caseKeyByItem.get(item); const idKey = caseIdentity(item); const selectable = Boolean(idKey) && identityCounts.get(idKey) === 1; const linked = formatRisk(item); const reviewStatus = idKey && reviewByKey[idKey]?.review_status || 'unreviewed'; const injectionBadge = injectionBadgeOf(idKey && reviews?.injection_by_case?.[idKey]); const readinessState = caseReadinessState(item); const instPoints = (item.instrumentation ?? item.source_record?.body?.instrumentation)?.points; const instCount = Array.isArray(instPoints) ? instPoints.length : 0; return h('tr', { key: `${key}:${index}` },
+            h('tbody', null, pageItems.map((item, index) => { const key = caseKeyByItem.get(item); const idKey = caseIdentity(item); const selectable = Boolean(idKey) && identityCounts.get(idKey) === 1; const linked = formatRisk(item); const injectionBadge = injectionBadgeOf(idKey && reviews?.injection_by_case?.[idKey]); const readinessState = caseReadinessState(item); const instPoints = (item.instrumentation ?? item.source_record?.body?.instrumentation)?.points; const instCount = Array.isArray(instPoints) ? instPoints.length : 0; return h('tr', { key: `${key}:${index}` },
               h('td', null, h('input', { type: 'checkbox', checked: selectable && selectedCaseIds.includes(idKey), disabled: !selectable, 'aria-label': selectable ? `选择 ${item.display_id || item.test_case_id}` : '用例尚未编号，不能选择', onChange: () => toggleCase(idKey) })),
               h('td', { className: 'b05-mono' }, h('div', null, item.display_id || item.test_case_id || '待编号'),
-                reviews && selectable && reviewStatus !== 'unreviewed' ? h('em', { className: 'pangea-review-pill', 'data-status': reviewStatus, style: { fontStyle: 'normal', marginTop: 4 } }, REVIEW_LABELS[reviewStatus]) : null,
                 injectionBadge ? h('em', { className: 'pangea-review-pill', 'data-status': injectionBadge.tone, style: { fontStyle: 'normal', marginTop: 4 } }, injectionBadge.label) : null),
               h('td', null, h('button', { type: 'button', className: 'b05-text-link', onClick: () => openCaseDetail(key) }, caseTitlePresentation(item).title),
                 caseRecordParseNotice(item) || caseTitlePresentation(item).issue || hasText(item.verification_goal) && item.verification_goal !== caseTitlePresentation(item).title ? h('small', null, caseRecordParseNotice(item)?.summary || caseTitlePresentation(item).issue || item.verification_goal) : null,
@@ -7597,7 +7569,7 @@ window.__ModuleLoader__.load({
               } }, '查看核验面板'),
               h('button', { type: 'button', onClick: () => setSelectedCaseIds([]) }, '清空选择'),
               h('button', { type: 'button', onClick: () => openFaultInjection(selectedCaseIds) }, '打桩所选'),
-              h('button', { type: 'button', disabled: selectedCaseIds.length === 0, onClick: () => { void copySelectedCases() } }, '复制选中用例'), h('button', { type: 'button', onClick: () => { setCaseExportScope(reviews?.counts?.adopted ? 'adopted' : 'all'); setCaseExportOpen(true); setCaseExportScope('selected') } }, '导出所选')) ) : null,
+              h('button', { type: 'button', disabled: selectedCaseIds.length === 0, onClick: () => { void copySelectedCases() } }, '复制选中用例'), h('button', { type: 'button', onClick: () => openCaseExport('selected') }, '导出所选')) ) : null,
           renderCaseExportDialog(),
           renderCaseDrawer())
       }
@@ -7710,14 +7682,21 @@ window.__ModuleLoader__.load({
           h('div', { className: 'vd-content' }, content))
       }
 
+      function openCaseExport(scope) {
+        setCaseExportFormat('xlsx')
+        setCaseExportError('')
+        setCaseExportScope(scope)
+        setCaseExportOpen(true)
+      }
+
       function renderCaseExportDialog() {
         if (!caseExportOpen) return null
         const close = () => { if (!caseExportBusy) setCaseExportOpen(false) }
-        const counts = { all: testCases.length, filtered: filteredCaseRows.length, selected: selectedCaseIds.length, adopted: reviews?.counts?.adopted ?? 0 }
+        const counts = { all: testCases.length, filtered: filteredCaseRows.length, selected: selectedCaseIds.length }
         return h('div', { className: 'b05-modal-backdrop', onClick: event => { if (event.target === event.currentTarget) close() } },
           h('section', { role: 'dialog', 'aria-modal': 'true', 'aria-label': '导出测试用例', className: 'b05-export-modal', onKeyDown: event => { if (event.key === 'Escape') close(); if (event.key === 'Tab') { const controls = [...event.currentTarget.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled)')]; if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls.at(-1)?.focus() } else if (!event.shiftKey && document.activeElement === controls.at(-1)) { event.preventDefault(); controls[0]?.focus() } } } },
             h('header', null, h('h2', null, '导出测试用例'), h('button', { type: 'button', onClick: close, autoFocus: true, 'aria-label': '关闭导出窗口' }, runIcon('X'))),
-            h('fieldset', null, h('legend', null, '导出范围'), [['all', '全部用例'], ['filtered', '当前筛选结果'], ['selected', '已勾选'], ['adopted', '已采纳']].map(([value, label]) => h('label', { key: value, className: 'pangea-export-scope-option' }, h('input', { type: 'radio', name: 'case-export-scope', value, checked: caseExportScope === value, disabled: caseExportBusy || value !== 'all' && !reviews, onChange: () => setCaseExportScope(value) }), `${label} · ${counts[value]} 条`))),
+            h('fieldset', null, h('legend', null, '导出范围'), [['all', '全部用例'], ['filtered', '当前筛选结果'], ['selected', '已勾选']].map(([value, label]) => h('label', { key: value, className: 'pangea-export-scope-option' }, h('input', { type: 'radio', name: 'case-export-scope', value, checked: caseExportScope === value, disabled: caseExportBusy || value !== 'all' && !reviews, onChange: () => setCaseExportScope(value) }), `${label} · ${counts[value]} 条`))),
             h('label', null, '文件格式', h('select', { 'aria-label': '文件格式', value: caseExportFormat, onChange: event => setCaseExportFormat(event.target.value) }, h('option', { value: 'xlsx' }, 'Excel 工作簿及执行依据'), h('option', { value: 'csv-bundle' }, 'CSV及执行依据（ZIP）'))),
             h('p', { className: 'b05-subtle' }, '八列：用例ID、标题、类型、前置条件、操作步骤、预期结果、观察点、清理动作（环境恢复）。'),
             caseExportError ? h('p', { role: 'alert' }, caseExportError) : null,
@@ -7856,21 +7835,16 @@ window.__ModuleLoader__.load({
         const values = (values, empty) => Array.isArray(values) && values.length ? values.map((value, index) => h('div', { key: index, className: 'b05-bullet' }, h('span', { 'aria-hidden': true }, '•'), h('span', null, text(value, empty)))) : h('p', { className: 'b05-subtle' }, empty)
         const copyCase = () => { void copySingleCase(item) }
         const order = (caseReviewOrder.length ? caseReviewOrder : filteredCaseRows.map(value => caseKeyByItem.get(value))).filter(key => caseById.has(key))
-        const position = order.indexOf(screen.id), savedReview = reviewByKey[caseIdentity(item)]
+        const position = order.indexOf(screen.id)
         const controls = h('div', { className: 'pangea-case-review-actions' },
           h('button', { type: 'button', disabled: position <= 0, onClick: () => selectReviewCase(order[position - 1]) }, '上一条'),
           h('span', null, position < 0 ? '当前用例已不在筛选范围' : `${position + 1} / ${order.length}`),
-          h('button', { type: 'button', disabled: position < 0 || position >= order.length - 1, onClick: () => selectReviewCase(order[position + 1]) }, '下一条'),
-          h('span', { className: 'pangea-status' }, REVIEW_LABELS[savedReview?.review_status ?? 'unreviewed']),
-          h('button', { type: 'button', disabled: reviewSaving || !savedReview, onClick: () => { void saveReview(item, 'excluded') } }, '暂不采纳'),
-          h('button', { type: 'button', className: 'pangea-review-adopt', disabled: reviewSaving || !savedReview, onClick: () => { void saveReview(item, 'adopted') } }, reviewSaving ? '保存中…' : '采纳此用例'),
-          savedReview?.decision ? h('button', { type: 'button', disabled: reviewSaving, onClick: () => { void saveReview(item, 'unreviewed') } }, '撤销决定') : null)
+          h('button', { type: 'button', disabled: position < 0 || position >= order.length - 1, onClick: () => selectReviewCase(order[position + 1]) }, '下一条'))
         const detailContent = h(React.Fragment, null,
-          h('section', { className: 'pangea-case-review-head', 'aria-label': '用例评审' },
+          h('section', { className: 'pangea-case-review-head', 'aria-label': '用例详情' },
             target && reviews && (source?.task_id !== target.injection_task_id || source?.build_id !== target.build_id)
               ? h('p', { role: 'alert' }, '待验证清单中的构建已变化，请核对当前实测来源。') : null,
             reviewError ? h('p', { role: 'alert' }, reviewError) : null,
-            reviews && !savedReview ? h('p', { role: 'status' }, '该用例缺少唯一身份，可阅读或随全部导出，暂不能保存评审。') : null,
             !filteredCaseRows.includes(item) ? h('p', { role: 'status' }, '当前用例已不符合筛选条件，仍保留本次阅读；上一条与下一条沿用进入详情时的顺序。') : null,
 
             h('div', { className: 'b05-section-head pangea-detail-head' }, h('div', null,
@@ -8037,7 +8011,6 @@ window.__ModuleLoader__.load({
           item.source_record ? h('details', { className: 'b05-raw-record' }, h('summary', null, '查看本轮原始用例记录'), renderRecordBody(item, true)) : null,
           renderCaseDrawer(item),
           renderB05SourceDrawer('case', item))
-        const reviewedInOrder = reviews ? order.filter(key => { const row = reviewByKey[caseIdentity(caseById.get(key))]; return row && row.review_status && row.review_status !== 'unreviewed' }).length : 0
         return h('div', { className: 'pangea-case-review-shell', onKeyDown: event => {
           if (event.defaultPrevented || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName)) return
           if ((event.altKey && event.key === 'ArrowLeft') || (!event.metaKey && !event.ctrlKey && !event.altKey && event.key === '[')) {
@@ -8046,12 +8019,11 @@ window.__ModuleLoader__.load({
             if (position >= 0 && position < order.length - 1) { event.preventDefault(); selectReviewCase(order[position + 1]) }
           }
         } }, h('aside', { className: 'pangea-case-review-list', 'aria-label': '当前筛选用例' },
-          h('h3', null, `当前筛选 · ${order.length} 条`, reviews ? h('small', { style: { display: 'block', marginTop: 3, fontSize: 12, fontWeight: 400, color: '#6b7280' } }, `已评 ${reviewedInOrder} / ${order.length}`) : null),
+          h('h3', null, `当前筛选 · ${order.length} 条`),
           order.slice(Math.max(0, Math.floor(Math.max(position, 0) / 50) * 50), Math.max(0, Math.floor(Math.max(position, 0) / 50) * 50) + 50).map(key => {
             const entry = caseById.get(key)
-            const entryStatus = entry && reviewByKey[caseIdentity(entry)]?.review_status || 'unreviewed'
             return h('button', { key, type: 'button', 'aria-current': key === screen.id ? 'true' : undefined, onClick: () => selectReviewCase(key) },
-              h('div', { className: 'pangea-review-item-top' }, h('strong', { style: { fontWeight: 600 } }, entry?.display_id || key), reviews && entryStatus !== 'unreviewed' ? h('em', { className: 'pangea-review-pill', 'data-status': entryStatus, style: { fontStyle: 'normal' } }, REVIEW_LABELS[entryStatus]) : null),
+              h('div', { className: 'pangea-review-item-top' }, h('strong', { style: { fontWeight: 600 } }, entry?.display_id || key)),
               h('span', null, caseTitlePresentation(entry).title))
           })), h('div', { className: 'pangea-case-review-detail' }, detailContent))
       }

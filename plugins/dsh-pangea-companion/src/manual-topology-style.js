@@ -23,6 +23,9 @@ export const topologyCss = `
   .mt-work svg.vd-icon { display:block; flex:none; width:var(--glyph,16px); height:var(--glyph,16px) }
   .mt-work :is(button,select,input,summary):focus-visible { outline:2px solid var(--pangea-blue,#0868ee); outline-offset:2px }
   .mt-work button.mt-danger,.mt-message button.mt-danger { color:#a44030 }
+  .mt-work .mt-wire-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; align-items:center }
+  .mt-work .mt-wire-row button.mt-delete-wire { width:auto; padding:5px 9px; min-height:30px; font-size:12px; white-space:nowrap; border-color:#f1d9d4 }
+  .mt-work button.mt-delete-wire:hover:enabled { color:#962e24; border-color:#dbb8b1; background:#fdf0ef }
   .mt-work :is(h3,h4,p) { margin:0; color:inherit }
   .mt-work :is(small,p) { font-size:12px; color:var(--sub); line-height:1.5 }
   .mt-shell .mt-wait { flex:1; display:grid; place-items:center; color:var(--sub) }

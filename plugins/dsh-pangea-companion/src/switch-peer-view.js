@@ -51,7 +51,8 @@ const css = `
   .sp-pane .sp-method input[type=radio] { appearance:auto; width:15px; height:15px; min-height:0; margin:0; padding:0; accent-color:var(--pangea-blue,#0868ee) }
   .sp-pane .sp-method label:has(:checked),.sp-pane .sp-clean { color:#106b59; font-weight:600 }
   .sp-pane .sp-row[data-state=checking] em { color:var(--pangea-link,#075fd4); background:var(--pangea-blue-soft,#e9f2ff) }
-  .sp-pane .sp-row { display:grid; align-items:center; grid-template-columns:20px minmax(135px,.88fr) 22px minmax(130px,1.25fr) 68px; gap:10px; padding:12px 20px; border-bottom:1px solid #e9eef2; overflow-wrap:anywhere }
+  .sp-pane[data-mixed=true] { --sp-badge:126px }
+  .sp-pane .sp-row { display:grid; align-items:center; grid-template-columns:20px minmax(135px,.88fr) 22px minmax(130px,1.25fr) var(--sp-badge,68px); gap:10px; padding:12px 20px; border-bottom:1px solid #e9eef2; overflow-wrap:anywhere }
   .sp-pane .sp-row:has(:checked) { background:#f4f8ff }
   .sp-pane .sp-row:has(:enabled) { cursor:pointer }
   .sp-pane .sp-row:has(:enabled):hover { background:var(--pangea-blue-soft,#e9f2ff) }
@@ -66,7 +67,8 @@ const css = `
   .sp-pane .sp-footer span { margin-right:auto; color:#455a71 }
   @container mt-editor (max-width:590px) {
     .mt-work .sp-shade { padding:6px }
-    .sp-pane .sp-row { grid-template-columns:18px minmax(0,1fr) 65px; padding:10px 12px; gap:3px 8px }
+    .sp-pane[data-mixed=true] { --sp-badge:82px }
+    .sp-pane .sp-row { grid-template-columns:18px minmax(0,1fr) var(--sp-badge,65px); padding:10px 12px; gap:3px 8px }
     .sp-row .sp-remote { grid-column:2/-1; grid-row:2 }
     .sp-row .sp-arrow { display:none }
     .sp-pane .sp-title,.sp-pane .sp-footer,.sp-pane .sp-tip { padding:10px 12px }
@@ -221,10 +223,12 @@ export function createPeerReview(React) {
       : probe?.warning
     const display = row => row.status === 'conflict' ? 'conflict'
       : row.b && (row.confirmed === false || row.incomplete) ? 'candidate'
+      : row.status === 'existing' && (row.directInferred || row.source === 'tcpdump') ? 'matched'
       : mapped && row.status === 'unresolved' && sendable.has(socketKey(row.a)) && !row.attempted ? 'ready' : row.status
     const rowLabel = row => {
       if (mixed && display(row) === 'candidate') return route(row) === 'direct' ? '直连候选' : '交换机候选'
-      if (mixed && row.status === 'existing') return '已核对'
+      if (row.directInferred && display(row) === 'matched') return '已识别（推定直连）'
+      if (row.status === 'existing' && (mixed || display(row) === 'matched')) return '已核对'
       if (mixed && display(row) === 'unresolved') return '待核对'
       return labels[display(row)]
     }
@@ -281,7 +285,7 @@ export function createPeerReview(React) {
       h('section', { className: 'sp-pane', 'data-mixed': !!mixed, role: 'dialog', 'aria-label': '识别接线' },
         h('div', { className: 'sp-title' }, h('div', { style: { flex: '1 1 180px' } },
           h('b', null, targets ? '逐口探测' : mixed ? '混合组网 · 自动发现' : direct ? '主机与阵列直连' : '识别接线'),
-          h('small', { title: when }, mixed ? '双标记吻合仅列候选，需手工确认。' :
+          h('small', { title: when }, mixed ? '监听完整、双标记唯一命中且两端 MAC 与交换机核对通过时，预选推定直连。' :
             when || (direct ? '请先采集主机网卡' : '手动交换机 · 按设备名和端口名核对'))),
           !targets && onRefresh && btn('刷新设备', onRefresh, { disabled: busy || dirty, title: '只刷新已绑定的设备，不上传工具、不发送标记帧' })),
         !targets && activeProbe && discoveryOptions(),
@@ -326,7 +330,7 @@ export function createPeerReview(React) {
             : '没有能定位到物理口的邻居记录或动态 MAC。可在设备管理补录物理口标识，也可直接手动接线。')),
         h(Inventory, { devices, decisions, onLocate, disabled: busy }),
         activeProbe && h('div', { className: 'sp-probe' },
-          h('span', null, eligible.length + ' 个待探测主机口 · ' + receivers.length + ' 个可监听口',
+          h('span', null, eligible.length + ' 个可探测主机口 · ' + receivers.length + ' 个可监听口',
             !targets && disabledReason && h('small', null, disabledReason)),
           btn('复制脱敏诊断', copyDiagnosis, { disabled: false }),
           !targets && btn('逐口探测', choosePorts, { disabled: !!busy, title: disabledReason || '选择需要复核的物理口' })),

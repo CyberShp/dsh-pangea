@@ -77,7 +77,7 @@ export function createDiscoveryGraph(React) {
       const reverse = kind === 'hosts' || kind === 'unknown'
       const [start, end] = reverse ? [row.b, row.a] : [row.a, row.b]
       const text = rowLabel(row)
-      const caption = kind === 'direct' ? state === 'candidate' || state === 'conflict' ? text : '直连'
+      const caption = kind === 'direct' ? state === 'candidate' || state === 'conflict' || row.directInferred ? text : '直连'
         : kind === 'pending' ? active ? '探测中' : text : state === 'conflict' ? '冲突' : ''
       const alt = name(start) + ' ↔ ' + name(end) + ' · ' + text
       return h('button', { key, className: 'dg-link dg-' + kind, type: 'button', title: alt,

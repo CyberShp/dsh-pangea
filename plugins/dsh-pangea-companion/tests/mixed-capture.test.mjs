@@ -133,7 +133,8 @@ test('多控同名口独立核对，两类序列都收到且仅命中同一口�
   const reasons = [/仅收到广播/, /缺少广播/, /多个阵列口/, /重复/, /丢失/, /多个阵列口/, /重复/, /未收到/, /管理路径/]
   measurements.slice(1).forEach((row, i) => {
     assert.match(row.reason, reasons[i])
-    assert.deepEqual(row, { a: sources[i + 1].a, method: 'tcpdump', reason: row.reason })
+    assert.deepEqual(row, { a: sources[i + 1].a, method: 'tcpdump', reason: row.reason,
+      ...([3, 6].includes(i + 1) && { conflict: true }) })
   })
   assert.ok(progress.some(([stage, detail]) => stage === 'match' && detail.includes('最近桥组播标记')))
   assert.ok(commands.every(c => !checkDangerousCommand(c).blocked))
@@ -149,6 +150,7 @@ test('阵列口收到其他源的单帧或整组标记时，完整双标记也�
   measurements.forEach((row, i) => {
     assert.equal(row.b, undefined)
     assert.match(row.reason, i === 2 ? /仅收到广播/ : /多个主机口/)
+    assert.equal(!!row.conflict, i !== 2)
   })
 })
 

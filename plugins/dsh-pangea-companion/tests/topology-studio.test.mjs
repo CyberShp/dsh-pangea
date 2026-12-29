@@ -4,6 +4,7 @@ import { assessWires, endpointIndex, networkHandoff } from '../src/topology-evid
 import { wireHandoff } from '../src/verification-networks-view.js'
 import { doradoDevice } from '../src/dorado-catalog.js'
 import { createManualTopology } from '../src/manual-topology-view.js'
+import { wireHistoryKey } from '../src/manual-wiring.js'
 
 function sample() {
   const collectedAt = '2026-12-25T00:00:00.000Z'
@@ -26,9 +27,10 @@ test('登记、亮灯与对端识别分开，反向接线同样标出错线，�
   const state = rows => assessWires(network.links, endpointIndex(devices), rows)[0]
   const matched = { a, b, status: 'matched' }
   assert.equal(state([]).state, 'wait')
-  for (const status of ['candidate', 'existing', 'unresolved', 'conflict']) {
+  for (const status of ['candidate', 'existing', 'unresolved']) {
     assert.equal(state([{ a, b, status }]).state, 'wait')
   }
+  assert.equal(state([{ a, status: 'conflict' }]).state, 'conflict')
   assert.equal(state([matched]).state, 'ok')
   assert.equal(state([{ ...matched, b: actual }]).state, 'diff')
   assert.equal(state([{ a: b, b: actual, status: 'matched' }]).state, 'diff')
@@ -108,12 +110,58 @@ async function mount(t, reply, fixture = sample()) {
   return { state, click, find, button, handoffs, inspect }
 }
 
+test('已登记接线只复测也可保存，重读组网、编辑和发现明细都保留识别结果，复测无覆盖回执时撤绿', async t => {
+  const fixture = sample()
+  const { network, a, b } = fixture
+  const key = wireHistoryKey(network.id, network.links[0])
+  fixture.afterRefresh = state => {
+    state.wire_history = { [key]: { source: 'tcpdump', strength: 'observed', checked_at: '2026-12-25T00:01:00.000Z',
+      revision: state.revision, stale: false } }
+  }
+  let calls = 0
+  const ui = await mount(t, () => ({
+    cleanup: 'verified', measurements: [{ a, b, method: 'tcpdump', hits: 3 }],
+    ...(++calls === 1 && { coverage: { expected: 3, listening: 3, complete: true } }),
+  }), fixture)
+  if (!ui) return
+  const { click, find, button, state } = ui
+  assert.ok(button('手动登记 1'))
+  await click('定位接线')
+  await click('重新复核')
+  await click('逐口探测')
+  await click('开始探测')
+  await click('关闭')
+  await click('保存探测结果')
+  assert.equal(state.revision, 6)
+  assert.deepEqual(state.networks[0].links, network.links)
+  assert.equal(button('保存探测结果'), undefined)
+  await click('编辑接线')
+  await click('重新读取组网')
+  assert.ok(button('已核对 1'))
+  await click('已核对 1')
+  assert.match(find('.ts-dock').textContent, /tcpdump.*组网 v6/)
+  await click('编辑接线')
+  assert.equal(find('.mt-key [data-link=ok] b').textContent, '1')
+  await click('查看拓扑')
+  await click('已核对 1')
+  await click('重新复核')
+  assert.equal(find('.sp-row[data-state=matched] em').textContent, '已核对')
+  assert.equal(find('.sp-row[data-state=matched] input'), null)
+  await click('逐口探测')
+  await click('开始探测')
+  assert.equal(find('.sp-row[data-state=candidate] em').textContent, '待确认')
+  await click('关闭')
+  assert.equal(button('已核对 1'), undefined)
+  assert.ok(button('待核对 1'))
+})
+
 test('已接线的直连口允许复核，清理后显示识别差异，改接只写草稿，保存后转入核验不自动执行', async t => {
   const { a, actual } = sample()
   const calls = []
   const ui = await mount(t, async data => {
     calls.push(data)
     return { cleanup: 'verified', measurements: [{ a, b: actual, method: 'tcpdump', hits: 3 }],
+      coverage: { expected: 3, listening: 3, complete: true },
       progress: { events: ['upload', 'listen', 'match', 'cleanup'].map((stage, i) =>
         ({ stage, message: stage, seq: i + 1, at: new Date().toISOString(), done: 1, total: 1 })) } }
   })
@@ -149,6 +197,75 @@ test('已接线的直连口允许复核，清理后显示识别差异，改接�
   await click('带入真机核验')
   assert.deepEqual(handoffs[0], networkHandoff(state.networks[0], 6, 0))
   assert.equal(calls.length, 1)
+})
+
+test('线表筛选后按原接线删除、撤销；拓扑选中反向接线删除后保存，不影响其他线和设备', async t => {
+  const fixture = sample()
+  fixture.host.ports.push({ id: 'eth1', name: 'eth1', link: 'up' })
+  fixture.network.links.push({ a: fixture.actual, b: { deviceId: 'h', portId: 'eth1' } })
+  const original = structuredClone(fixture.network)
+  const ui = await mount(t, () => assert.fail('接线草稿无需探测'), fixture)
+  if (!ui) return
+  const { act } = await import('react')
+  const { state, click, find } = ui
+  await click('线表')
+  assert.equal(document.querySelectorAll('.ts-list .mt-delete-wire').length, 2)
+  const search = find('[aria-label="搜索接线"]')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(search, 'eth1')
+    search.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  assert.equal(document.querySelectorAll('.ts-list .mt-delete-wire').length, 1)
+  assert.match(find('.ts-list .mt-delete-wire').getAttribute('aria-label'), /#02.*eth1/)
+  await click('删除接线')
+  assert.match(find('.ts-head [role=status]').textContent, /已从草稿删除接线.*eth1/)
+  assert.equal(find('.ts-list .mt-delete-wire'), null)
+  assert.deepEqual(state.networks, [original])
+  await click('撤销')
+  assert.equal(find('[aria-label="搜索接线"]').value, 'eth1')
+  await click(find('.ts-list [data-wire="02"]').textContent)
+  assert.match(find('.ts-dock .mt-delete-wire').getAttribute('aria-label'), /#02.*eth1/)
+  await click('删除接线')
+  assert.equal(find('.ts-dock .mt-delete-wire'), null)
+  assert.equal(state.revision, 5)
+  await click('保存组网')
+  assert.deepEqual(state.networks, [{ ...original, links: [original.links[0]] }])
+  assert.deepEqual(state.devices, fixture.devices)
+  await click('线表')
+  assert.match(find('.ts-list').textContent, /eth0/)
+  assert.doesNotMatch(find('.ts-list').textContent, /eth1/)
+})
+
+test('删除唯一接线保留设备与草稿，撤销后可从接线清单删除，再选两端重接并保存', async t => {
+  const fixture = sample()
+  const original = structuredClone(fixture.network)
+  const ui = await mount(t, () => assert.fail('接线草稿无需探测'), fixture)
+  if (!ui) return
+  const { act } = await import('react')
+  const { state, click, find } = ui
+  const tap = selector => act(async () => find(selector).click())
+  await tap('[data-tm-port="h/eth0"]')
+  await click('删除接线')
+  assert.match(find('.mt-dock').textContent, /已从草稿删除接线.*重新接线或撤销/)
+  assert.equal(find('[data-name=eth0]').dataset.used, 'false')
+  await click('保存组网')
+  assert.match(find('.mt-message').textContent, /还没有接线/)
+  assert.deepEqual(state.networks, [original])
+  assert.equal(state.revision, 5)
+  await click('撤销')
+  assert.equal(find('[data-name=eth0]').dataset.used, 'true')
+  await click('接线清单')
+  assert.match(find('.mt-lines .mt-delete-wire').getAttribute('aria-label'), /#01.*eth0.*P0/)
+  await tap('.mt-lines .mt-delete-wire')
+  assert.equal(find('[data-name=eth0]').dataset.used, 'false')
+  assert.equal(find('[data-name="A.IOM0.P0"]').dataset.used, 'false')
+  assert.equal(state.revision, 5)
+  await tap('[data-name=eth0]')
+  await tap('[data-name="A.IOM0.P1"]')
+  await click('保存组网')
+  assert.deepEqual(state.networks, [{ ...original, links: [{ a: fixture.a, b: fixture.actual }] }])
+  assert.deepEqual(state.devices, fixture.devices)
+  assert.equal(state.revision, 6)
 })
 
 test('中断设备采集释放忙状态，可立即重试，失败仍记录在设备库', async t => {

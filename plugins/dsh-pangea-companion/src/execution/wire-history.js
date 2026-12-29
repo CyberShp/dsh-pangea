@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { mergeDorado } from '../dorado-discovery.js'
 import { mergeHost } from '../host-discovery.js'
 import { mergeSwitch } from '../switch-discovery.js'
-import { findTopologyPeers, incompleteProbe, isMixedCandidate } from '../switch-peers.js'
+import { findTopologyPeers, incompleteProbe, isInferredDirect, isMixedCandidate } from '../switch-peers.js'
 import { socketKey, wireHistoryKey } from '../manual-wiring.js'
 
 const methods = {
@@ -24,7 +24,10 @@ export function wireEvidence(record, revision) {
       typeof checked_at !== 'string' || new Date(checked_at).toJSON() !== checked_at) {
     return { source: 'manual', strength: 'manual', stale: false }
   }
-  return { source, strength: ['mac', 'arp', 'dual_marker'].includes(source) ? 'candidate' : strength,
+  // Old double-marker receipts did not certify unique endpoint MACs.
+  const inferred = source === 'dual_marker' && strength === 'observed' && record.directInferred === true
+  return { source, strength: !inferred && ['mac', 'arp', 'dual_marker'].includes(source) ? 'candidate' : strength,
+    ...(inferred && { directInferred: true }),
     checked_at, revision: saved, stale: saved !== revision }
 }
 
@@ -32,6 +35,17 @@ function remember(map, key, value, limit) {
   map.delete(key)
   map.set(key, value)
   if (map.size > limit) map.delete(map.keys().next().value)
+}
+
+// A normal refresh re-stamps both a scan and its fresh rows. Preserve the
+// difference between a newly seen port and one left behind by a partial scan.
+function comparableScan(device) {
+  const [field, observation] = methods[device.kind]
+  const scan = device[field]
+  if (!scan?.collectedAt || scan.failedAt) return device
+  return { ...device, [field]: { ...scan, collectedAt: null }, ports: device.ports.map(p =>
+    p[observation]?.collectedAt === scan.collectedAt
+      ? { ...p, [observation]: { ...p[observation], collectedAt: null } } : p) }
 }
 
 // Replay a successful collector response through the same identity mapping as
@@ -92,7 +106,10 @@ export class WireHistory {
     const checked_at = new Date().toISOString()
     for (const row of result.measurements) {
       const key = group + ':' + socketKey(row.a)
-      this.#probes.delete(key)
+      // A negative retest also supersedes the previous match for this NIC.
+      const attempt = { group, revision: input.revision, sender: socketKey(row.a) }
+      remember(this.#probes, key, attempt, 4096)
+      if (row.conflict) continue
       const capture = row.method === 'tcpdump'
       if (capture && row.cleanup !== undefined && row.cleanup !== result.cleanup) continue
       const learned = input.mixed && capture && row.observedSwitch && row.reason && !row.b &&
@@ -102,9 +119,12 @@ export class WireHistory {
         : (row.method ?? 'counter') === 'counter' && isDeepStrictEqual(row.rounds, [7, 13])
       if (!learned && (!row.b || row.reason || !valid || (capture && result.cleanup !== 'verified'))) continue
       const source = learned ? 'mac' : input.mixed ? 'dual_marker' : capture ? 'tcpdump' : 'counter'
-      const strength = input.mixed || incompleteProbe(row, result.coverage) ? 'candidate' : 'observed'
-      remember(this.#probes, key, { group, revision: input.revision, pair: pair({ a: row.a, b: row.b || row.observedSwitch }),
-        evidence: { source, strength, checked_at } }, 4096)
+      const inferred = input.mixed && result.coverage && isInferredDirect(row, result.coverage)
+      const partial = incompleteProbe(row, result.coverage) || (capture && !result.coverage)
+      const strength = (input.mixed ? !inferred : partial) ? 'candidate' : 'observed'
+      attempt.receiver = socketKey(row.b || row.observedSwitch)
+      attempt.pair = pair({ a: row.a, b: row.b || row.observedSwitch })
+      attempt.evidence = { source, strength, checked_at, ...(inferred && { directInferred: true }) }
     }
   }
 
@@ -112,6 +132,7 @@ export class WireHistory {
     const saving = Boolean(normalize)
     const revision = snapshot.revision + Number(saving)
     const prior = new Map(previous.devices.map(d => [d.id, d]))
+    const priorGroups = new Map((previous.networks || []).map(n => [n.id, members(n.deviceIds)]))
     const byId = new Map(snapshot.devices.map(d => [d.id, d]))
     const trusted = new Map()
     if (saving && this.#captures.size) {
@@ -124,20 +145,42 @@ export class WireHistory {
     for (const network of snapshot.networks) {
       const devices = network.deviceIds.map(id => byId.get(id))
       const records = trusted.size >= 2 ? passiveRows(devices, trusted) : new Map()
-      const measured = new Map()
+      const measured = new Map(), attempted = new Set(), claims = new Map()
       const group = members(network.deviceIds)
-      if (this.#probes.size && (!saving || devices.every(d => isDeepStrictEqual(prior.get(d.id), d)))) {
+      const unchanged = !saving || devices.every(d => isDeepStrictEqual(prior.get(d.id), d))
+      const sameInventory = unchanged || devices.every(d => prior.has(d.id) &&
+        isDeepStrictEqual(comparableScan(prior.get(d.id)), comparableScan(d)))
+      if (this.#probes.size && unchanged) {
         for (const probe of this.#probes.values()) {
-          if (probe.group === group && probe.revision === snapshot.revision) measured.set(probe.pair, probe.evidence)
+          if (probe.group !== group || probe.revision !== snapshot.revision) continue
+          attempted.add(probe.sender)
+          if (!probe.receiver) continue
+          attempted.add(probe.receiver)
+          claims.set(probe.receiver, (claims.get(probe.receiver) || 0) + 1)
+          measured.set(probe.pair, probe)
         }
       }
       for (const line of network.links) {
         const key = wireHistoryKey(network.id, line)
         const old = wireEvidence(previous.wire_history?.[key], revision)
-        const sample = measured.get(pair(line))
+        const probe = measured.get(pair(line))
+        const sample = probe && claims.get(probe.receiver) === 1 ? probe.evidence : null
+        const retested = attempted.has(socketKey(line.a)) || attempted.has(socketKey(line.b))
+        const previousCapture = old.source === 'tcpdump' || old.source === 'dual_marker'
         const record = sample || records.get(pair(line))
-        if (sample || (record && (!old.checked_at || record.checked_at > old.checked_at))) {
+        const reusable = saving && previousCapture && old.strength === 'observed' &&
+          old.revision === snapshot.revision && sameInventory && priorGroups.get(network.id) === group
+        if (sample || (record && (!reusable || record.strength === 'observed') &&
+            (!old.checked_at || record.checked_at > old.checked_at))) {
           history[key] = { ...record, revision, stale: false }
+        } else if (previousCapture && retested) {
+          // Keep the timestamp for reference, but never revive a contradicted
+          // match after reopening the workbench.
+          history[key] = { ...old, strength: 'candidate' }
+          delete history[key].directInferred
+        } else if (reusable) {
+          // A label edit or the removal of an unrelated cable is not a new scan.
+          history[key] = { ...old, revision, stale: false }
         } else if (old.checked_at) history[key] = old
       }
     }

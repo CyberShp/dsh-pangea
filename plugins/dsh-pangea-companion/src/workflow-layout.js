@@ -291,12 +291,12 @@ export const workflowLayoutCss = `
  }
  & :is(.b03-task-action,.b06-button,.b03-report-page-action,.b05-head-actions button,.pangea-case-review-actions button,.agent-button,.b05-export-modal footer button,.b05-selected-bar button):not(:disabled):hover { background:var(--workflow-field); }
  & :is(.b03-task-action-primary,.b03-task-action.primary,.b06-button.primary,
-   .b03-overview-hero-action,.b03-task-new,.pangea-review-adopt,.b05-head-actions .primary,.b05-export-modal footer button.primary) {
+   .b03-overview-hero-action,.b03-task-new,.b05-head-actions .primary,.b05-export-modal footer button.primary) {
   background:var(--workflow-accent)!important; color:#fff!important; border-color:transparent!important;
   box-shadow:inset 0 1px #fff2,0 1px 2px #0064de1c;
  }
  & :is(.b03-task-action-primary,.b03-task-action.primary,.b06-button.primary,
-   .b03-overview-hero-action,.b03-task-new,.pangea-review-adopt,.b05-head-actions .primary,.b05-export-modal footer button.primary):not(:disabled):hover { background:#006ae1!important; }
+   .b03-overview-hero-action,.b03-task-new,.b05-head-actions .primary,.b05-export-modal footer button.primary):not(:disabled):hover { background:#006ae1!important; }
  & :is(.b06-link,.b03-task-run,.b04-link,.b05-text-link,.link,.pangea-preview-open,.b03-task-sort,.b05-variant-preview summary) { color:var(--workflow-link); }
  & :is(.b06-link,.b03-task-run,.b04-link,.b05-text-link,.link):not(:disabled):hover { text-decoration:underline; text-underline-offset:3px; }
  & :is(.b04-flow-directory input,.pangea-session-filters input,.b03-task-search,.pangea-case-search-row input,.b05-toolbar input) {
@@ -515,7 +515,6 @@ export const workflowLayoutCss = `
   & td:nth-child(3), & td:nth-child(6) { grid-column:2; }
  }
  .pangea-companion .pangea-case-paging { gap:8px; flex-wrap:wrap; }
- .pangea-companion .pangea-case-review-actions .pangea-status { margin-left:0; }
  .pangea-companion .b05-selected-bar > div { flex-wrap:wrap; }
 }
 

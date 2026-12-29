@@ -177,7 +177,8 @@ export function evaluateSwitchEvidence(before, after, hostDevice, hostPort, arra
       !nic.collectedAt || nic.collectedAt !== hostDevice.hostDiscovery?.collectedAt ||
       hostDevice.hostDiscovery.failedAt || hostDevice.hostDiscovery.system?.virtual || nic.link !== 'up' ||
       nic.parent || nic.vlan || nic.wwpn || ![before, after].every(s => unique(s, source, hostDevice, hostPort))) {
-    return { reason: '无法唯一确认主机发包 MAC，请重新采集并检查共享地址。' }
+    const shared = source && [before, after].some(s => s.owners.get(source)?.size > 1)
+    return { ...(shared && { conflict: true }), reason: '无法唯一确认主机发包 MAC，请重新采集并检查共享地址。' }
   }
   if (nic.bond) return { reason: '主机聚合成员口无法独立核对发包 MAC。' }
   const prior = evidence(before, hostDevice, hostPort)
@@ -187,7 +188,7 @@ export function evaluateSwitchEvidence(before, after, hostDevice, hostPort, arra
   }
   if (prior.unmapped || now.unmapped) return { reason: '交换机在聚合或未定位端口记录了主机 MAC。' }
   if (new Set([...prior.hits.keys(), ...now.hits.keys()]).size > 1) {
-    return { reason: '主机 MAC 在交换机端口间漂移或出现在多口，不能定位。' }
+    return { conflict: true, reason: '主机 MAC 在交换机端口间漂移或出现在多口，不能定位。' }
   }
   if (now.hits.size) {
     const { sw, p } = now.hits.values().next().value
@@ -214,7 +215,7 @@ export function evaluateSwitchEvidence(before, after, hostDevice, hostPort, arra
     if (seen.hits.size || seen.unmapped) return { reason: '交换机记录了阵列 MAC，不能确认直连。' }
     const mac = target.mac || arrayPort.peerMac
     if (mac && !unique(snapshot, physicalMac(mac), arrayDevice, arrayPort)) {
-      return { reason: '阵列 MAC 不唯一，无法确认接线。' }
+      return { conflict: true, reason: '阵列 MAC 不唯一，无法确认接线。' }
     }
   }
   if (target.bond) return { reason: '阵列聚合成员口无法独立核对。' }

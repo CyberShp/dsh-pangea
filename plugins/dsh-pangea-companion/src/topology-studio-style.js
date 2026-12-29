@@ -7,7 +7,7 @@ export const studioCss = `
 .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-search { justify-content:space-between; padding:14px 20px }
 .mt-work .ts-head { background:white; border-bottom:1px solid var(--edge); flex:none }
 .mt-work .ts-head select { text-overflow:ellipsis; max-width:min(65cqw,400px); background:transparent; color:var(--pangea-ink,#101725); border:0; padding:0 12px 0 0; font-size:17px; height:auto; font-weight:650; cursor:pointer }
-.mt-work .ts-head small { display:block; margin-top:4px }
+.mt-work .ts-head small { display:block; margin-top:4px; overflow-wrap:anywhere }
 .mt-work .ts-tools { padding-block:10px }
 .mt-work .ts-seg { background:white; border:1px solid var(--edge); border-radius:9px; padding:3px; gap:3px }
 .mt-work .ts-seg button,.mt-work .ts-ghost { color:#596f80; display:inline-flex; align-items:center; gap:5px; border:none; min-height:28px; font-size:12px; padding:4px 10px; border-radius:6px }
@@ -16,9 +16,10 @@ export const studioCss = `
 .mt-work .ts-seg button>span { display:flex }
 .mt-work .ts-seg [aria-pressed=true] { color:var(--pangea-link,#075fd4); background:var(--pangea-blue-soft,#e9f2ff); font-weight:650 }
 .mt-work [data-tone=ok] { --tone:#167365 }
-.mt-work [data-tone=wait] { --tone:#5365a0 }
+.mt-work [data-tone=wait] { --tone:#995a00 }
+.mt-work [data-tone=manual] { --tone:#596b80 }
 .mt-work [data-tone=down] { --tone:#c43446 }
-.mt-work [data-tone=diff] { --tone:#ad5316 }
+.mt-work [data-tone=diff], .mt-work [data-tone=conflict] { --tone:#c43446 }
 .mt-work .ts-state,.mt-work .ts-counts button[data-tone] { display:inline-flex; align-items:center; justify-content:center; gap:7px; font-size:12px; color:var(--tone); font-weight:600; white-space:nowrap }
 .mt-work .ts-counts button { padding:5px 9px; min-height:30px }
 .mt-work .ts-counts [aria-pressed=true] { background:color-mix(in srgb,var(--tone) 7%,white); border-color:var(--tone) }
@@ -50,10 +51,12 @@ export const studioCss = `
 .mt-work .ts-search { padding-block:5px 12px }
 .mt-work .ts-search input { min-width:0; flex:1; max-width:430px; border:1px solid var(--edge); background:white; color:#193246; border-radius:8px; padding:8px 12px }
 .mt-work .ts-list,.mt-work .ts-change { margin:0 20px 14px; background:white; border:1px solid var(--edge); border-radius:10px; overflow:hidden }
-.mt-work .ts-list button,.mt-work .ts-change button { border:none; border-bottom:1px solid #edf1f4; width:100%; text-align:left; padding:13px 14px; border-radius:0; overflow-wrap:anywhere }
-.mt-work .ts-list button { display:grid; grid-template-columns:44px 1fr 22px 1fr 100px; gap:8px; align-items:center }
+.mt-work .ts-list .mt-wire-row { padding-right:12px }
+.mt-work .ts-list .mt-wire-row + .mt-wire-row { border-top:1px solid #edf1f4 }
+.mt-work .ts-list [data-wire],.mt-work .ts-change button { border:none; width:100%; text-align:left; padding:13px 14px; border-radius:0; overflow-wrap:anywhere }
+.mt-work .ts-change button { border-bottom:1px solid #edf1f4 }
+.mt-work .ts-list [data-wire] { display:grid; grid-template-columns:44px 1fr 22px 1fr minmax(100px,max-content); gap:8px; align-items:center }
 .mt-work .ts-list p { padding:22px; text-align:center }
-.mt-work .ts-list button:last-child { border:0 }
 
 .mt-work .ts-dock:has(.ts-slots) { max-height:60% }
 .mt-work .ts-slots + .ts-row { position:sticky; bottom:-12px; background:white; padding:8px 0; border-top:1px solid var(--edge) }
@@ -81,10 +84,15 @@ export const studioCss = `
   .mt-work .ts-head,.mt-work .ts-tools,.mt-work .ts-dock { padding:10px 12px }
   .mt-work .ts-counts,.mt-work .ts-row { gap:5px }
   .mt-work .ts-head button { padding:6px 8px; font-size:12px }
-  .mt-work .ts-list button { grid-template-columns:34px 1fr 88px; gap:5px; padding-inline:8px }
-  .mt-work .ts-list button>:nth-child(3) { display:none }
-  .mt-work .ts-list button>:nth-child(4) { grid-area:2/2 }
-  .mt-work .ts-list button>:last-child { grid-area:1/3/3/4 }
+  .mt-work .ts-list [data-wire] { grid-template-columns:34px minmax(0,1fr) auto; gap:5px; padding-inline:8px }
+  .mt-work .ts-list [data-wire]>:nth-child(3) { display:none }
+  .mt-work .ts-list [data-wire]>:nth-child(4) { grid-area:2/2 }
+  .mt-work .ts-list [data-wire]>:last-child { grid-area:1/3/3/4 }
   .mt-work .ts-slots { grid-template-columns:repeat(auto-fit,minmax(min(100%,211px),1fr)) }
+}
+@container mt-editor (max-width:445px) {
+  .mt-work .ts-list { margin-inline:8px }
+  .mt-work .ts-list [data-wire] { grid-template-columns:34px minmax(0,1fr) }
+  .mt-work .ts-list [data-wire]>:last-child { grid-area:3/2 }
 }
 `

@@ -7,8 +7,6 @@ export const CASE_TYPE_LABELS = {
   branch: '业务分支', coverage: '覆盖率补测', risk: '风险验证',
 }
 
-export const REVIEW_LABELS = Object.freeze({ unreviewed: '未评审', adopted: '已采纳', excluded: '暂不采纳', needs_recheck: '需重新评审' })
-
 export const READINESS_FILTER_LABELS = Object.freeze({
   ready: '具备执行条件',
   needs_instrumentation: '待代码打桩',
@@ -59,10 +57,9 @@ export function caseRecordParseNotice(item) {
     : { summary: '原始记录无法解析', detail: '原始用例记录存在格式错误，无法可靠读取结构化字段。请查看下方原文和解析说明。' }
 }
 
-export function filterTestCases(items = [], filters = {}, reviews = {}) {
+export function filterTestCases(items = [], filters = {}) {
   const query = String(filters.query ?? '').trim().toLocaleLowerCase()
   return items.filter(item => {
-    const review = reviews[caseIdentity(item)]?.review_status ?? 'unreviewed'
     const readiness = filters.readiness
     const state = caseReadinessState(item).key
     const readinessMatch = !readiness || readiness === state
@@ -71,7 +68,6 @@ export function filterTestCases(items = [], filters = {}, reviews = {}) {
       && (!filters.unit || item.unit_id === filters.unit)
       && (!filters.type || (item.case_type || item.test_level || 'unclassified') === filters.type)
       && readinessMatch
-      && (!filters.review || review === filters.review)
   })
 }
 

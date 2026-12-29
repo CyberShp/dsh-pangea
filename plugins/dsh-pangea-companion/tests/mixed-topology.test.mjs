@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { findTopologyPeers } from '../src/switch-peers.js'
+import { findTopologyPeers, isInferredDirect } from '../src/switch-peers.js'
 import { assessWires, endpointIndex } from '../src/topology-evidence.js'
 import { selectedWires } from '../src/switch-peer-view.js'
 import { socketKey, sameSocket } from '../src/manual-wiring.js'
@@ -12,6 +12,7 @@ const a = endpoint('h', 'h0'), b = endpoint('d', 'A')
 const second = endpoint('h', 'h1'), other = endpoint('d', 'B')
 const sw1 = endpoint('sw', 's1'), sw2 = endpoint('sw', 's2')
 const capture = { a, b, method: 'tcpdump', hits: 3, nearHits: 3, switchChecked: true, directCandidate: true }
+const inferred = { ...capture, directInferred: true }
 const learned = { a, method: 'tcpdump', reason: '交换机在探测后新学到主机 MAC，仅作交换机口候选。', observedSwitch: sw1 }
 const mac = i => '02:00:00:00:00:0' + i
 const from = (rows, source) => rows.find(row => sameSocket(row.a, source))
@@ -40,7 +41,7 @@ function lab() {
   return { host, array, sw, devices, discover, assess }
 }
 
-test('同批 LLDP 可核对交换机接线，双标记仅列直连候选，登记后仍待确认', () => {
+test('同批 LLDP 可核对交换机接线，未核验 MAC 的旧双标记仅列候选，登记后仍待确认', () => {
   const { sw, discover, assess } = lab()
   sw.ports[1].switchObserved.neighbors = [peer('Linux', 'eth1')]
   const rows = discover([capture])
@@ -61,6 +62,39 @@ test('同批 LLDP 可核对交换机接线，双标记仅列直连候选，登�
   const checked = assess(links, [capture])
   assert.deepEqual(checked.map(row => row.state), ['wait', 'ok'])
   assert.ok(!checked[0].actual)
+})
+
+test('强回执推定直连，已登记同一接线保留识别结果，冲突或弱回执绝不标绿', () => {
+  const { sw, discover, assess } = lab()
+  assert.equal(isInferredDirect(inferred), true)
+  assert.equal(isInferredDirect(inferred, { expected: 2, listening: 1, complete: true }), false)
+  for (const changes of [{ directInferred: undefined }, { directInferred: 1 }, { incomplete: true },
+    { coverage: { complete: false, listening: 1, expected: 2 } }, { cleanup: 'unconfirmed' },
+    { nearHits: 2 }, { switchChecked: false }, { directCandidate: false }, { observedSwitch: sw1 }]) {
+    const sample = { ...inferred, ...changes }
+    assert.equal(isInferredDirect(sample), false)
+    assert.notEqual(from(discover([sample]), a).status, 'matched')
+  }
+  const row = from(discover([inferred]), a)
+  assert.equal(row.status, 'matched')
+  assert.equal(row.source, 'dual_marker')
+  assert.equal(row.directInferred, true)
+  assert.match(row.reason, /双端 MAC 唯一.*透明转发/)
+  const links = [{ a, b }]
+  assert.deepEqual(selectAll(discover([inferred])), links)
+  const registered = from(discover([inferred], links), a)
+  assert.equal(registered.status, 'existing')
+  assert.equal(registered.directInferred, true)
+  assert.equal(registered.confirmed, true)
+  assert.deepEqual(selectAll([registered]), [])
+  assert.equal(assess(links, [inferred])[0].state, 'ok')
+  assert.equal(assess([{ a, b: other }], [inferred])[0].state, 'diff')
+  const mismatch = from(discover([inferred], [{ a, b: other }]), a)
+  assert.equal(mismatch.status, 'conflict')
+  assert.equal(mismatch.directInferred, undefined)
+  assert.deepEqual(discover([inferred, { ...inferred, a: second }]).map(row => row.status), ['conflict', 'conflict'])
+  sw.ports[0].switchObserved.macs = [mac(3)]
+  assert.equal(from(discover([inferred]), a).status, 'conflict')
 })
 
 test('同一组网可同时用 LLDP 确认主机直连 A 控和经交换机接入 B 控的三段接线', () => {
@@ -139,7 +173,7 @@ test('交换机已占用主机口或阵列口时，双标记不能覆盖独立�
   assert.equal(from(discover([capture]), sw1).status, 'candidate')
   reading.macs = [mac(3)]
   assert.equal(from(discover([capture]), a).status, 'conflict')
-  assert.equal(assess([{ a, b }], [capture])[0].state, 'wait')
+  assert.equal(assess([{ a, b }], [capture])[0].state, 'conflict')
   reading.macs = []
   reading.neighbors = [peer('Dorado', 'A0-0')]
   const rows = discover([capture])
@@ -148,6 +182,19 @@ test('交换机已占用主机口或阵列口时，双标记不能覆盖独立�
   const [mismatch] = assess([{ a, b }], [capture])
   assert.equal(mismatch.state, 'diff')
   assert.deepEqual(mismatch.actual.end, sw1)
+})
+
+test('多口命中、共享源 MAC 显示冲突，无法据此改线', () => {
+  const { host, discover, assess } = lab()
+  const samples = [{ a, method: 'tcpdump', reason: '多个阵列口收到同一标记', conflict: true }]
+  const row = from(discover(samples), a)
+  assert.equal(row.status, 'conflict')
+  assert.equal(row.canProbe, true)
+  assert.equal(assess([{ a, b }], samples)[0].label, '有冲突')
+  assert.deepEqual(selectAll(discover(samples)), [])
+  host.ports[1].hostObserved.currentMac = mac(1)
+  assert.equal(from(discover([inferred]), a).status, 'conflict')
+  assert.equal(assess([{ a, b }], [inferred])[0].state, 'conflict')
 })
 
 test('多主机口争同一阵列口不依赖返回顺序，候选与已登记位置不符也不改线', () => {
@@ -185,7 +232,8 @@ test('过期或缺失的采集、共享地址、聚合口不因旧回执复活�
   }
 })
 
-test('工作台拒绝旧回执，重试后的双标记候选需手动选择才能加入草稿', async t => {
+for (const strong of [false, true]) test('工作台拒绝不完整回执，重试后' +
+  (strong ? '绿色推定直连自动勾选' : '弱回执保留候选且需手动勾选'), async t => {
   let Window
   try { ({ Window } = await import(process.env.HAPPY_DOM_MODULE || 'happy-dom')) } catch (err) {
     if (err.code !== 'ERR_MODULE_NOT_FOUND' || process.env.CI || process.env.PANGEA_REQUIRE_DOM_TESTS) throw err
@@ -214,9 +262,9 @@ test('工作台拒绝旧回执，重试后的双标记候选需手动选择才�
       return structuredClone({ revision: 7, devices, networks: [network] })
     }
     requests.push(data)
-    const sample = { ...capture }
+    const sample = { ...(strong ? inferred : capture) }
     if (requests.length === 1) delete sample.directCandidate
-    return { cleanup: 'verified', measurements: [sample] }
+    return { cleanup: 'verified', measurements: [sample], coverage: { expected: 2, listening: 2, complete: true } }
   })
   const button = name => [...document.querySelectorAll('button')].find(el => el.textContent.trim() === name)
   const click = name => act(async () => {
@@ -248,7 +296,11 @@ test('工作台拒绝旧回执，重试后的双标记候选需手动选择才�
   assert.equal(document.querySelector('.sp-row[data-state=candidate]'), null)
   await click('开始探测')
   assert.equal(requests.length, 2)
-  assert.equal(document.querySelector('.sp-graph button[data-socket="h/h0"]').dataset.state, 'candidate')
+  const line = document.querySelector('.sp-graph button[data-socket="h/h0"]')
+  const state = strong ? 'matched' : 'candidate'
+  const label = strong ? '已识别（推定直连）' : '直连候选'
+  assert.equal(line.dataset.state, state)
+  assert.ok(line.textContent.includes(label))
   const existing = await inspect(sw1)
   assert.match(existing.textContent, /B\.IOM0\.P0/)
   assert.equal(existing.querySelector('input:enabled'), null)
@@ -257,15 +309,24 @@ test('工作台拒绝旧回执，重试后的双标记候选需手动选择才�
   assert.match(current.textContent, /A\.IOM0\.P0/)
   assert.doesNotMatch(current.textContent, /B\.IOM0\.P0/)
   const choice = current.querySelector('input')
-  assert.equal(choice.checked, false)
-  assert.equal(button('加入组网草稿').disabled, true)
-  await act(async () => choice.click())
+  assert.equal(current.querySelector('em').textContent, label)
+  assert.equal(choice.checked, strong)
+  assert.equal(button('加入组网草稿').disabled, !strong)
+  if (!strong) await act(async () => choice.click())
   await inspect(sw1)
   assert.equal((await inspect(a)).querySelector('input').checked, true)
   await click('明细表')
-  assert.equal(document.querySelector('.sp-row[data-state=candidate] input').checked, true)
+  const entry = document.querySelector('.sp-row[data-state=' + state + ']')
+  assert.equal(entry.querySelector('em').textContent, label)
+  assert.equal(entry.querySelector('input').checked, true)
   await click('接线图')
   await click('加入组网草稿')
   assert.equal(button('保存组网').disabled, false)
+  await click('自动发现拓扑')
+  const registered = await inspect(a)
+  assert.equal(registered.dataset.state, state)
+  assert.equal(registered.querySelector('em').textContent, label)
+  assert.equal(registered.querySelector('input'), null)
+  assert.equal(button('加入组网草稿').disabled, true)
   assert.deepEqual(writes, [])
 })

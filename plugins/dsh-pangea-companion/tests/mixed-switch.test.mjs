@@ -92,6 +92,7 @@ test('多台交换机逐台核对，只给探测后新学到的唯一干净物�
   fdb(table(row(source)), 0)
   const moved = check(before, await read('after'))
   assert.match(moved.reason, /漂移/)
+  assert.equal(moved.conflict, true)
   assert.equal(moved.observedSwitch, undefined)
 })
 
@@ -201,7 +202,9 @@ test('两控的网卡名可能相同，共用阵列 MAC 时不能据此定位物
   second.name = 'B.IOM0.P0'
   second.observed.slotPort = 'B0-0'
   array.ports.push(second)
-  assert.match(check(await read('before'), await read('after')).reason, /阵列 MAC 不唯一/)
+  const result = check(await read('before'), await read('after'))
+  assert.match(result.reason, /阵列 MAC 不唯一/)
+  assert.equal(result.conflict, true)
 })
 
 test('连接缺失、失效、复用、采集不全或机箱与物理口身份改变时拒绝本轮', async () => {
@@ -254,13 +257,22 @@ test('连接异常脱敏，取消采集时关闭会话并停止后续设备', as
   assert.deepEqual(history, ['closed', 'closed'])
 })
 
-test('交换机转发两组完整标记也要排除直连，透明转发无记录时最多保留候选', async () => {
+test('只有两端 MAC 唯一、双标记完整、监听完整、清理成功且前后交换机无冲突才推定直连', async () => {
   const { ctx, read, fdb } = lab(2)
   const before = await read('before')
   const hit = { a: { deviceId: 'h', portId: 'p' }, b: { deviceId: 'a', portId: 'b' },
     method: 'tcpdump', hits: 3, nearHits: 3 }
-  const result = async (sample = hit) => reconcileMixed(ctx.devices, before, await read('after'), [sample])[0]
-  assert.deepEqual(await result(), { ...hit, switchChecked: true, directCandidate: true })
+  const receipt = { cleanup: 'verified', coverage: { complete: true, listening: 1, expected: 1 } }
+  const result = async (sample = hit, status = receipt) => reconcileMixed(ctx.devices, before, await read('after'),
+    [sample], undefined, undefined, status)[0]
+  const candidate = { ...hit, switchChecked: true, directCandidate: true }
+  assert.deepEqual(await result(), { ...candidate, directInferred: true })
+  for (const status of [{}, { cleanup: 'verified' }, { ...receipt, cleanup: 'unconfirmed' },
+    { ...receipt, coverage: { ...receipt.coverage, complete: false } },
+    { ...receipt, coverage: { ...receipt.coverage, expected: 2 } }]) {
+    assert.deepEqual(await result(hit, status), candidate)
+  }
+  assert.equal((await result({ ...hit, incomplete: true })).directInferred, undefined)
   for (const partial of [{ hits: 2 }, { nearHits: 0 }, { method: 'counter' }, { reason: '接收冲突' }]) {
     const row = await result({ ...hit, ...partial })
     assert.ok(row.reason)
@@ -277,4 +289,18 @@ test('交换机转发两组完整标记也要排除直连，透明转发无记�
   assert.equal(arraySeen.b, undefined)
   assert.equal(arraySeen.observedSwitch, undefined)
   assert.match(arraySeen.reason, /阵列 MAC/)
+})
+
+test('混合组网没有实测阵列 MAC 时，手填 MAC 也不能把唯一命中提升为推定直连', async () => {
+  const { ctx, read, array } = lab()
+  delete array.ports[0].observed.mac
+  const sample = { a: { deviceId: 'h', portId: 'p' }, b: { deviceId: 'a', portId: 'b' },
+    method: 'tcpdump', hits: 3, nearHits: 3 }
+  for (const mac of [undefined, target]) {
+    array.ports[0].peerMac = mac
+    const [result] = reconcileMixed(ctx.devices, await read('before'), await read('after'), [sample],
+      undefined, undefined, { cleanup: 'verified', coverage: { complete: true, expected: 1, listening: 1 } })
+    assert.equal(result.directCandidate, true)
+    assert.equal(result.directInferred, undefined)
+  }
 })

@@ -1,8 +1,8 @@
 import { displayPortLink } from './dorado-editor.js'
 import { endpointLabel, slotNames } from './manual-slots.js'
-import { sameSocket, socketKey, wireNumber } from './manual-wiring.js'
+import { sameSocket, socketKey, wireHistoryKey, wireNumber, wireRecord, wireStates } from './manual-wiring.js'
 
-export const wireLabels = { diff: '接线不符', down: '端口 Down', wait: '待核对', ok: '已核对' }
+export const wireLabels = Object.fromEntries(Object.entries(wireStates).map(([key, value]) => [key, value.label]))
 
 export function endpointIndex(devices) {
   const index = new Map()
@@ -20,6 +20,43 @@ export function endpointIndex(devices) {
     }
   }
   return index
+}
+
+// Replay only an observation tied to the exact saved pair and inventory.
+// Never manufacture packets or eligibility from a cable drawn by a user.
+export function withSavedProbes(rows, endpoints, draft, snapshot, excluded = []) {
+  const saved = snapshot?.networks.find(n => n.id === draft.id)
+  if (!saved || !snapshot.wire_history || saved.deviceIds.length !== draft.deviceIds.length ||
+      !saved.deviceIds.every(id => draft.deviceIds.includes(id))) return rows
+  const blocked = new Set(excluded.map(socketKey))
+  const byHost = new Map()
+  for (const line of draft.links) {
+    const a = endpoints.get(socketKey(line.a)), b = endpoints.get(socketKey(line.b))
+    const [host, array] = a?.device.kind === 'host' ? [a, b] : [b, a]
+    if (host?.device.kind !== 'host' || array?.device.kind !== 'array' ||
+        host.link !== 'up' || array.link !== 'up' || !array.port.observed?.nic ||
+        array.port.observed.bond || array.port.observed.lacp) continue
+    const record = snapshot.wire_history[wireHistoryKey(draft.id, line)]
+    if (!record?.checked_at || record.strength !== 'observed' || record.stale ||
+        record.revision !== snapshot.revision || (record.source !== 'tcpdump' &&
+          !(record.source === 'dual_marker' && record.directInferred === true))) continue
+    byHost.set(socketKey(host.end), { target: array.end, record })
+  }
+  for (const row of rows) {
+    if (row.attempted || row.status === 'conflict') blocked.add(socketKey(row.a))
+    if (row.b && row.source !== 'arp') blocked.add(socketKey(row.b))
+  }
+  return rows.map(row => {
+    const key = socketKey(row.a)
+    const prior = byHost.get(key)
+    if (!prior || !row.canProbe || blocked.has(key) || blocked.has(socketKey(prior.target)) ||
+        (row.b && !sameSocket(row.b, prior.target)) || (row.status !== 'unresolved' && row.source !== 'arp')) return row
+    const { target, record } = prior
+    const { label, detail } = wireRecord(record)
+    return { ...row, status: 'matched', b: target, source: record.source, restored: true,
+      directInferred: !!record.directInferred, evidence: label + ' · ' + detail,
+      reason: record.directInferred ? '上次双标记和两端 MAC 核对一致，推定直连。' : '上次抓包唯一命中该端口。' }
+  })
 }
 
 // Compare the plan against independent observations. In the assignment dialog
@@ -57,10 +94,16 @@ export function assessWires(links, endpoints, observations) {
       reason = '识别结果与登记一致。'
     } else if (actual) {
       reason = '对端相符，仍有端口的 Link 未确认。'
+    } else if (row?.status === 'conflict') {
+      state = 'conflict'
+      reason = row.reason || '对端识别结果冲突，请核对接线。'
     } else if (row?.status === 'candidate') {
       reason = '仅有候选对端。' + reason
     }
-    return { index, number: wireNumber(index), state, label: wireLabels[state],
+    const inferred = state === 'ok' && row?.directInferred
+    if (inferred || (row?.restored && state === 'ok')) reason = row.reason
+    return { index, number: wireNumber(index), state, label: inferred ? '已识别（推定直连）' : wireLabels[state],
+      manual: state === 'wait' && !failed.length && (!row || (row.status === 'unresolved' && !row.attempted && !row.source)),
       left, right, actual: failed.length ? null : actual, evidence: failed.length ? '' : row?.evidence, reason }
   })
 }

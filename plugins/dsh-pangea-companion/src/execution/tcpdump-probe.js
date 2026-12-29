@@ -179,7 +179,7 @@ function measurement(a, index, receivers, mixed) {
   const matches = receivers.flatMap(r => [...(r.hits.get(index) || [])])
   const row = { a, method: 'tcpdump' }
   if (!matches.length) return { ...row, reason: '阵列未收到本轮标记帧。' }
-  if (matches.length > 1) return { ...row, reason: mixed
+  if (matches.length > 1) return { ...row, conflict: true, reason: mixed
     ? '两类标记涉及多个阵列口，无法确认直连。' : '多个阵列口收到同一标记，请核对是否直连。' }
   const [[target, { count: hits, mask, nearCount: nearHits, nearMask }]] = matches
   if (hits > 3 || nearHits > 3) return { ...row, reason: '收到重复标记帧，请检查网络。' }
@@ -190,7 +190,7 @@ function measurement(a, index, receivers, mixed) {
     if (mask !== 7 || nearMask !== 7) return { ...row, reason: '标记帧丢失或重复，无法确认直连。' }
   }
   if (receivers.some(r => r.sourceCounts.get(target) > 1)) {
-    return { ...row, reason: '同一阵列口收到多个主机口的标记，无法确认直连。' }
+    return { ...row, conflict: true, reason: '同一阵列口收到多个主机口的标记，无法确认直连。' }
   }
   return { ...row, b: target.b, hits, ...(mixed && { nearHits }) }
 }
