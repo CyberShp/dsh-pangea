@@ -11943,7 +11943,7 @@ window.__ModuleLoader__.load({
         !slots.length && !extra.length && h('div', { className: 'hp-guide' }, '暂无网口记录'))
     }
 
-    return { hostModelOptions, hostProfile, hasHostPanel, hostPortGroups, hostPanel }
+    return { hostModelOptions, hostProfile, hasHostPanel, hostPortGroups, contacts, hostPanel }
     })()
 
     const __hostLocate = (() => {
@@ -20015,7 +20015,7 @@ window.__ModuleLoader__.load({
       const dense = lines.length > 16
       for (const item of lines) {
         if (item.dim) continue
-        const half = item.observed || item.state === 'diff' || item.state === 'down' ? 35 : 20
+        const half = (item.index >= 99 ? 5 : 0) + (item.observed || item.state === 'diff' || item.state === 'down' ? 35 : 20)
         for (const { x, y } of item.tags) {
           // Leave another cable's selection point clear, even if it has no
           // space for its own badge. Its number is also shown at both ends.
@@ -20029,9 +20029,29 @@ window.__ModuleLoader__.load({
       return out
     }
 
+    function useTopologyPan(React) {
+      const drag = React.useRef(null)
+      return {
+        onPointerDown(e) {
+          if (e.button || e.target.closest?.('button,.bo-hit,.tm-hit,.tm-zone,input,select,a') || e.pointerType === 'touch') return
+          const el = e.currentTarget
+          drag.current = { x: el.scrollLeft + e.clientX, y: el.scrollTop + e.clientY }
+          el.setPointerCapture(e.pointerId)
+          e.preventDefault()
+        },
+        onPointerMove(e) {
+          if (!drag.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return
+          e.currentTarget.scrollLeft = drag.current.x - e.clientX
+          e.currentTarget.scrollTop = drag.current.y - e.clientY
+        },
+        onLostPointerCapture() { drag.current = null },
+      }
+    }
+
     function createTopologyMap(React) {
       const h = React.createElement
       return function TopologyMap({ devices, links, statuses = emptyStates, focus = -1, filter = '', visible, onSelect, onDevice, onEditDevice, source, onConnect, busy, included }) {
+        const pan = useTopologyPan(React)
         const scene = React.useRef(null)
         const [geometry, setGeometry] = React.useState([])
         const [hover, setHover] = React.useState(-1)
@@ -20173,7 +20193,7 @@ window.__ModuleLoader__.load({
         const reserve = model.direct ? Math.max(42, Math.ceil(model.direct / 2) * 15 + 12) : 0
         return h('div', { className: 'tm-map', 'data-testid': 'topology-map' },
           h('style', null, mapStyle),
-          h('div', { className: 'tm-scroll' }, h('div', { className: 'tm-scene', ref: scene, style: { zoom: scale, '--tm-clear': reserve + 'px' } },
+          h('div', { className: 'tm-scroll', ...pan }, h('div', { className: 'tm-scene', ref: scene, style: { zoom: scale, '--tm-clear': reserve + 'px' } },
             layer(),
             model.rows.map((row, i) => h('div', { className: 'tm-row tm-' + row[0].device.kind, key: i }, row.map(unit))),
             badges(sorted).map(({ id, index, observed, state, label, x, y }) => h('button', {
@@ -20204,7 +20224,7 @@ window.__ModuleLoader__.load({
       .tm-map [data-state=wait] { --tm-wire:#b6740a }
       .tm-map [data-state=manual] { --tm-wire:#758599 }
       .tm-map [data-state=ok] { --tm-wire:#128153 }
-      .tm-map .tm-scroll { overflow:auto; flex:1; min-height:0; container:tm-viewport / size; background-color:#f8fafd; scrollbar-width:thin; background-image:radial-gradient(#93aebe40 .8px,transparent .8px); background-size:14px 14px }
+      .tm-map .tm-scroll { cursor:grab; overflow:auto; flex:1; min-height:0; container:tm-viewport / size; background-color:#f8fafd; scrollbar-width:thin; background-image:radial-gradient(#93aebe40 .8px,transparent .8px); background-size:14px 14px }
       .tm-map .tm-scene { box-sizing:border-box; width:100cqw; min-height:100cqh; min-width:min-content; margin:auto;
         padding:clamp(12px,3cqh,25px) 14px; position:relative; isolation:isolate; display:flex; flex-direction:column; justify-content:space-evenly }
       .tm-map .tm-row { display:flex; justify-content:center; gap:clamp(10px,1.8cqw,26px); position:relative; pointer-events:none; flex:none }
@@ -20345,7 +20365,7 @@ window.__ModuleLoader__.load({
       }
     `
 
-    return { inspectionBanks, topologyRows, topologyPath, createTopologyMap }
+    return { inspectionBanks, topologyRows, topologyPath, useTopologyPan, createTopologyMap }
     })()
 
     const __topologyBundles = (() => {
@@ -20397,7 +20417,503 @@ window.__ModuleLoader__.load({
     return { buildBundles }
     })()
 
+    const __topologyRoutes = (() => {
+    // Device rectangles are in scene coordinates. A row shares a baseline.
+    // Reserve a gutter on each side and a gap below a single-row diagram.
+    const point = (x, y) => ({ x, y })
+    const compare = (a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0
+    const xy = p => p.x + ' ' + p.y
+
+    // Direct cables bypass the switch tier. Sort the tracks in the same order
+    // as their endpoints to avoid extra crossings on the way into the gutter.
+    function bypass(routes, rows, width) {
+      const skips = routes.filter(r => r.last.rank - r.first.rank > 1)
+      if (!skips.length) return
+      const middle = rows.slice(1, -1)
+      const left = Math.min(...middle.map(row => row.left))
+      const right = Math.max(...middle.map(row => row.right))
+      const mean = r => (r.first.cx + r.last.cx) / 2
+      skips.sort((a, b) => mean(a) - mean(b) || compare(a, b))
+      const half = Math.floor(skips.length / 2)
+      const split = half + (skips.length % 2 && mean(skips[half]) <= width / 2 ? 1 : 0)
+      function spread(group, start, space) {
+        const step = Math.min(14, Math.max(0, space - 12) / Math.max(1, group.length - 1))
+        group.forEach((r, i) => { r.track = start + space / 2 + (i - (group.length - 1) / 2) * step })
+      }
+      spread(skips.slice(0, split), 0, left)
+      spread(skips.slice(split), right, width - right)
+    }
+
+    function anchors(routes, rows) {
+      for (const r of routes) {
+        const { first, last } = r
+        const same = first.rank === last.rank
+        const above = same && first.rank > 0
+        first[above ? 'topPins' : 'bottomPins'].push({ route: r, side: 'a', toward: r.track ?? last.cx })
+        last[above || !same ? 'topPins' : 'bottomPins'].push({ route: r, side: 'b', toward: r.track ?? first.cx })
+      }
+      for (const row of rows) for (const box of row.boxes) {
+        for (const pins of [box.topPins, box.bottomPins]) {
+          // Reverse one endpoint of parallel U-turns so the arcs nest.
+          const nested = p => p.side === 'b' && p.route.first.rank === p.route.last.rank
+          pins.sort((a, b) => a.toward - b.toward || Number(nested(a)) - Number(nested(b)) ||
+            (nested(a) ? compare(b.route, a.route) : compare(a.route, b.route)))
+          const inset = Math.min(8, box.width / 8)
+          pins.forEach(({ route, side }, i) => {
+            const x = box.left + inset + (i + .5) * (box.width - 2 * inset) / pins.length
+            route[side] = point(x, pins === box.topPins ? box.top : box.bottom)
+          })
+        }
+      }
+    }
+
+    function shape(r, rows, width) {
+      const { a, b, first, last, track } = r
+      // Straight stubs leave a clear strip at both ends for 28px badges.
+      const same = first.rank === last.rank
+      const dy = same && first.rank ? -1 : 1
+      const start = point(a.x, a.y + dy * 34)
+      const end = point(b.x, b.y + (same ? dy : -1) * 34)
+      const tags = [point(a.x, a.y + dy * 20), point(b.x, b.y + (same ? dy : -1) * 20)]
+      const segments = []
+      function span(p, q) {
+        const mid = (p.y + q.y) / 2
+        segments.push([p, point(p.x, mid), point(q.x, mid), q])
+        tags.push(point((p.x + q.x) / 2, mid))
+      }
+      if (same) {
+        const lift = dy * (30 + 42 * Math.abs(b.x - a.x) / width)
+        segments.push([start, point(a.x, start.y + lift), point(b.x, end.y + lift), end])
+        tags.unshift(point((a.x + b.x) / 2, start.y + .75 * lift))
+      } else if (track != null) {
+        span(start, point(track, rows[first.rank + 1].top - 34))
+        span(point(track, rows[last.rank - 1].bottom + 34), end)
+      } else {
+        span(start, end)
+      }
+      if (r.reverse) for (const part of segments.reverse()) part.reverse()
+      const path = segments.map(([p, u, v, q]) => ' L' + xy(p) + ' C' + xy(u) + ' ' + xy(v) + ' ' + xy(q)).join('')
+      const from = r.reverse ? b : a, to = r.reverse ? a : b
+      r.tags = tags
+      Object.assign(r.out, { path: 'M' + xy(from) + path + ' L' + xy(to), a: from, b: to })
+    }
+
+    // Prioritize exceptions. Dense scenes can omit a badge, never a path.
+    // The caller keeps all groups available in the list even without a badge.
+    function placeLabels(routes, width) {
+      const placed = []
+      routes.sort((a, b) => b.priority - a.priority || b.half - a.half || compare(a, b))
+      for (const { half, tags, out } of routes) {
+        for (const { x, y } of tags) {
+          if (x < half + 3 || x + half > width - 3) continue
+          if (placed.some(p => Math.abs(p.y - y) < 34 && Math.abs(p.x - x) < half + p.half + 7)) continue
+          out.label = point(x, y)
+          placed.push({ x, y, half })
+          break
+        }
+      }
+    }
+
+    function bundleRoutes(boxes, groups, width) {
+      const rows = []
+      const devices = new Map()
+      for (const box of [...boxes].sort((a, b) => a.top - b.top)) {
+        if (!(box.width > 0 && box.height > 0)) continue
+        const { left, top } = box
+        const right = left + box.width, bottom = top + box.height
+        if (!rows.length || top >= rows.at(-1).bottom) rows.push({ left, top, right, bottom, boxes: [] })
+        const row = rows.at(-1)
+        row.left = Math.min(row.left, left)
+        row.right = Math.max(row.right, right)
+        row.bottom = Math.max(row.bottom, bottom)
+        const entry = { ...box, bottom, cx: left + box.width / 2, rank: rows.length - 1, topPins: [], bottomPins: [] }
+        row.boxes.push(entry)
+        devices.set(box.id, entry)
+      }
+      const routes = []
+      const results = groups.map(({ key, from, to, priority = 0, labelWidth = 66 }) => {
+        const out = { key, a: null, b: null, path: '', label: null }
+        const u = devices.get(from?.id ?? from), v = devices.get(to?.id ?? to)
+        if (u && v && u !== v) {
+          const reverse = u.rank > v.rank || u.rank === v.rank && u.cx > v.cx
+          routes.push({ out, key, first: reverse ? v : u, last: reverse ? u : v, reverse, priority, half: labelWidth / 2 })
+        }
+        return out
+      })
+      bypass(routes, rows, width)
+      anchors(routes, rows)
+      for (const route of routes) shape(route, rows, width)
+      placeLabels(routes, width)
+      return results
+    }
+
+    return { bundleRoutes }
+    })()
+
+    const __topologyZones = (() => {
+    // Split the overview by whole bundles, never by wire count. A shared device
+    // can appear in several zones, but only one zone owns each physical bundle.
+    const zoneSize = 8
+    const priority = { switch: 0, array: 1, host: 2 }
+    const order = new Intl.Collator('en', { numeric: true })
+    const byId = (a, b) => order.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0)
+    const byOwner = (a, b) => priority[a.kind] - priority[b.kind] || byId(a.id, b.id)
+
+    function bundleZones(devices, groups) {
+      const idle = new Map(devices.map(d => [d.id, d]))
+      const owners = new Map()
+      for (const group of groups) {
+        const { from, to } = group
+        idle.delete(from.id)
+        idle.delete(to.id)
+        // An inter-switch trunk belongs to the lower ID, regardless of the
+        // registration direction or user-assigned display names.
+        const [owner, peer] = byOwner(from, to) <= 0 ? [from, to] : [to, from]
+        if (!owners.has(owner.id)) owners.set(owner.id, { owner, entries: [] })
+        owners.get(owner.id).entries.push({ group, peer })
+      }
+
+      const zones = []
+      function split(id, name, items, owner) {
+        const count = Math.ceil(items.length / zoneSize)
+        for (let i = 0; i < count; i++) {
+          const part = items.slice(Math.floor(i * items.length / count), Math.floor((i + 1) * items.length / count))
+          const members = owner ? new Map([[owner.id, owner]]) : null
+          if (members) for (const { peer } of part) members.set(peer.id, peer)
+          zones.push({
+            id: id + ':' + (i + 1), name: name + (count > 1 ? ' · ' + (i + 1) + '/' + count : ''),
+            groups: owner ? part.map(e => e.group) : [],
+            devices: members ? [...members.values()] : part,
+          })
+        }
+      }
+
+      for (const { owner, entries } of [...owners.values()].sort((a, b) => byOwner(a.owner, b.owner))) {
+        entries.sort((a, b) => byOwner(a.peer, b.peer) || byId(a.group.key, b.group.key))
+        const label = owner.kind === 'switch' ? '交换机 · ' : '直连 · '
+        split(owner.kind + ':' + encodeURIComponent(owner.id), label + owner.name, entries, owner)
+      }
+      split('idle', '无完整接线的设备', [...idle.values()].sort(byOwner))
+      return zones
+    }
+
+    return { bundleZones }
+    })()
+
+    const __topologyMini = (() => {
+    const { contacts, hostPortGroups, hostProfile } = __hostPanel
+    const { switchPanel } = __switchPanel
+    const { doradoProfile } = __doradoCatalog
+    const { portState } = __doradoEditor
+    const { observedState, pendingArrayPorts } = __doradoDiscovery
+    const { inspectionBanks } = __topologyMap
+    // A miniature belongs inside a device button. It has no focusable targets,
+    // wiring IDs or independent status inference. A blank grille is not a port.
+    function miniRack(h, device) {
+      const span = (className, ...children) => h('span', { className }, ...children)
+      const led = port => h('i', { key: port.id, className: 'bm-port', 'data-signal': portState(device, port) })
+      const countDown = ports => ports.filter(p => portState(device, p) === 'down').length
+      const down = n => n > 0 && span('bm-down', n + ' DOWN')
+      const pending = device.kind === 'array' ? pendingArrayPorts(device) : []
+      function note(ports) {
+        const n = pending.length + ports.length
+        const off = device.discovery?.failedAt ? 0 : pending.filter(p => observedState(p.linkStatus) === 'down').length
+        return n > 0 && span('bm-note', n + ' 口待定位', down(off + countDown(ports)))
+      }
+      function summary(title) {
+        const { ports } = device
+        const lights = ports.length && ports.length <= 24
+        return span('bm-summary',
+          span('bm-note', title + ' · ' + ports.length + ' 口', down(countDown(ports))),
+          lights ? span('bm-lights', ports.map(led)) : span('bm-vent'), note([]))
+      }
+      function module(name, label, ports, present, area) {
+        const dense = ports.length > 4
+        const off = dense && countDown(ports)
+        return h('span', { key: name, className: 'bm-slot', 'data-mini-slot': name, style: area && { gridArea: area } },
+          h('b', null, label), dense ? span(off ? 'bm-down' : 'bm-count', off ? off + '↓' : '×' + ports.length)
+            : ports.length ? span('bm-lights', ports.map(led)) : present ? '?' : span('bm-vent'))
+      }
+      function host() {
+        const { id, slots } = hostProfile(device)
+        if (!slots.length) return summary(id === 'virtual' ? '虚拟网口' : '通用示意')
+        const groups = hostPortGroups(device)
+        const byBay = new Map(groups.map(g => [g.bay, g]))
+        const extras = groups.filter(g => !slots.includes(g.bay)).flatMap(g => g.ports)
+        const count = slots.length - 2
+        return span('bm-machine', h('span', { className: 'bm-host', 'data-slim': count === 3 },
+          slots.map((name, i) => {
+            const bay = byBay.get(name)
+            const ports = bay?.ports || []
+            const label = name.replace('SLOT ', 'S').replace('FlexIO ', 'F').replace('OCP ', 'O')
+            return module(name, label, ports.length > 4 ? ports : contacts(ports, false).map(x => x.port),
+              bay && !bay.empty, i < count ? 's' + (i + 1) : 'nic' + (i - count + 1))
+          }),
+          count !== 3 && span('bm-vent'), span('bm-admin'), span('bm-psu', h('i'), h('i'))), note(extras))
+      }
+      function array() {
+        const profile = doradoProfile(device)
+        if (!profile) return summary('通用示意')
+        const slots = inspectionBanks(device).flatMap(b => b.cards)
+        const byName = new Map(slots.map(card => [card.name, card]))
+        const loose = slots.filter(card => !card.name).flatMap(card => card.ports)
+        const byPort = new Map(loose.map(port => [port.name, port]))
+        const onboard = names => names.map(name => byPort.get(name)).filter(Boolean)
+        const matrix = profile.layout === 'matrix'
+        const half = profile.rows.length / 2
+        const tiers = [0, 1].map(i => {
+          const ctrl = matrix ? '' : i ? 'B' : 'A'
+          const rows = profile.rows.slice(i * half, (i + 1) * half)
+          const fixed = onboard(profile.onboardSidePorts.filter(name => name.startsWith(ctrl + '.')))
+          return h('span', { key: i, className: 'bm-tier', 'data-matrix': matrix },
+            ctrl && span('bm-letter', ctrl),
+            ctrl && span('bm-fixed', fixed.length ? fixed.map(led) : '管理'),
+            h('span', { className: 'bm-bays', style: { gridTemplateColumns: 'repeat(' + rows[0].length + ', minmax(0,1fr))' } },
+              rows.map((row, j) => row.map(name => {
+                if (!name) return module('fixed', '板载', onboard(profile.onboardRows[i * half + j]), false)
+                const card = byName.get(name)
+                return module(name, name.split('.').at(-1), card.ports, card.observed)
+              }))),
+            span('bm-psu', h('i')))
+        })
+        return span('bm-array', tiers, note(loose.filter(port => !profile.onboardPorts.includes(port.name))))
+      }
+      function leaf() {
+        if (!device.ports.length || device.ports.length > 64) return summary('端口汇总')
+        let banks = 0
+        const panel = switchPanel((tag, attrs, ...kids) => {
+          if (attrs?.className === 'swp-bank') banks++
+          if (attrs?.className === 'swp-trim') kids = [kids[0]]
+          if (attrs?.className === 'swp-label') kids[0] = kids[0].replace(/^100GE /, '')
+          return h(tag === 'div' ? 'span' : tag, attrs, ...kids)
+        }, device, led)
+        return banks > 6 ? summary('端口汇总') : panel
+      }
+      return h('span', { className: 'bo-mini', 'data-kind': device.kind, 'aria-hidden': true },
+        device.kind === 'host' ? host() : device.kind === 'array' ? array() : leaf())
+    }
+
+    const miniCss = `
+      .bo-mini { box-sizing:border-box; display:flex; flex:none; width:100%; height:84px; padding:4px; overflow:hidden; color:#344a60; background:linear-gradient(#dee5ec,#aebdc9);
+        border:1px solid #8d9faa; border-radius:5px; box-shadow:inset 0 1px #fff; font:600 10px/1.1 "Segoe UI","Microsoft YaHei UI",sans-serif; font-variant-numeric:tabular-nums }
+      .bo-mini[data-kind=switch] { height:77px }
+      .bo-mini[data-kind=array] { height:134px }
+      .bo-mini * { box-sizing:border-box; min-width:0; min-height:0 }
+      .bo-mini :is(.bm-summary,.bm-array,.bm-machine) { display:flex; flex-direction:column; flex:1; gap:4px }
+      .bo-mini :is(.bm-slot,.bm-psu,.bm-letter,.bm-fixed,.bm-summary) { background:linear-gradient(#f6f9fc,#d6dde4); border:1px solid #889eae; border-radius:3px }
+      .bo-mini .bm-slot,.bo-mini .bm-psu,.bo-mini .bm-lights,.bo-mini .bm-note { display:flex; align-items:center; justify-content:space-evenly; gap:2px; padding:0 2px }
+      .bo-mini .bm-slot b { flex:none; font:inherit }
+      .bo-mini .bm-vent { flex:1; height:65%; background:radial-gradient(#637889 .9px,transparent 1px) center / 4px 4px }
+      .bo-mini .bm-lights { flex:1; padding:0; width:100% }
+      .bo-mini .bm-port { display:block; position:relative; flex:1; width:100%; max-width:25px; height:12px; border:1px solid #899ba9; border-radius:2px;
+        background:linear-gradient(#e2c68c,#e2c68c) center bottom 1px / 60% 1.5px no-repeat,#1c3040 }
+      .bo-mini .bm-port:is([data-signal=unreported],[data-signal=empty]) { background:#9dadb940; border:1px dashed #8694a4 }
+      .bo-mini .bm-port:is([data-signal=up],[data-signal=down])::before { content:""; position:absolute; top:1px; right:10%; width:42%; height:2px; background:#52efbd }
+      .bo-mini .bm-port[data-signal=down] { background-color:#862a3c; border-color:#d1223f; box-shadow:0 0 0 1px #ff7f8c }
+      .bo-mini .bm-port[data-signal=down]::before { background:#ffacac }
+      .bo-mini .bm-down { color:#aa1c33; font-weight:700 }
+      .bo-mini .bm-note { padding:1px 6px; justify-content:center; gap:8px; border-radius:3px; color:#574518; background:#fff4d4; line-height:13px }
+      .bo-mini .bm-summary { padding:5px; align-items:center }
+      .bo-mini .bm-summary .bm-vent { width:100% }
+      .bo-mini .bm-summary .bm-lights { display:grid; grid-template-columns:repeat(auto-fit,minmax(8px,1fr)); justify-items:center; gap:3px }
+      .bo-mini .bm-host { flex:1; display:grid; gap:2px 3px; grid-template-columns:1fr 6% 1fr 1fr; grid-template-rows:repeat(4,minmax(0,1fr));
+        grid-template-areas:"s1 vent s4 s7" "s2 vent s5 s8" "s3 vent s6 psu" "nic1 admin nic2 psu" }
+      .bo-mini .bm-host[data-slim=true] { grid-template-columns:repeat(3,1fr) 10%; grid-template-rows:repeat(2,minmax(0,1fr)); grid-template-areas:"s1 s2 s3 psu" "nic1 admin nic2 psu" }
+      .bo-mini .bm-host>.bm-vent { grid-area:vent; height:100%; background-color:#b1bdc8 }
+      .bo-mini .bm-admin { grid-area:admin; background:repeating-linear-gradient(to right,#385166 0 24%,transparent 24% 37%) center / 97% 55% no-repeat }
+      .bo-mini .bm-host .bm-psu { grid-area:psu }
+      .bo-mini .bm-host[data-slim=true] .bm-psu { flex-direction:column }
+      .bo-mini .bm-host .bm-port { height:10px }
+      .bo-mini .bm-psu i { width:24px; max-width:100%; aspect-ratio:1; border-radius:50%; border:1px solid #677989;
+        background:radial-gradient(circle,#8aa1b3 0 20%,transparent 21%),repeating-conic-gradient(#c5d2dc 0 7deg,#1c2c3e 9deg 90deg) }
+      .bo-mini .bm-tier { display:flex; flex:1; gap:3px }
+      .bo-mini .bm-tier+.bm-tier { border-top:1px solid #7d8d99; padding-top:3px }
+      .bo-mini .bm-letter { width:5%; display:grid; place-items:center; font-size:14px }
+      .bo-mini .bm-fixed { width:14%; display:grid; grid-template-columns:repeat(auto-fit,minmax(8px,1fr)); align-items:center; justify-items:center; gap:3px; padding:3px }
+      .bo-mini .bm-tier .bm-psu { width:6% }
+      .bo-mini .bm-bays { display:grid; gap:3px; flex:1; grid-auto-rows:minmax(0,1fr) }
+      .bo-mini .bm-tier[data-matrix=true] .bm-slot { flex-direction:column; padding:2px 0 }
+      .bo-mini .bm-tier[data-matrix=true] :is(.bm-down,.bm-count) { font-size:8px; letter-spacing:-.3px }
+      .bo-mini .bm-tier[data-matrix=true] .bm-lights { display:grid; grid-template-columns:repeat(2,1fr); align-content:center; padding:0 1px }
+      .bo-mini .bm-tier[data-matrix=true] .bm-vent { width:100% }
+      .bo-mini .swp-panel { flex:1; flex-wrap:nowrap; gap:5px; padding:0; border:0; background:none; box-shadow:none }
+      .bo-mini .swp-trim { display:none }
+      .bo-mini .swp-panel[data-profile=generic] .swp-trim { display:flex; writing-mode:vertical-rl; justify-content:center; flex:0 0 12px; font-size:10px; gap:0; overflow:hidden; white-space:nowrap }
+      .bo-mini .swp-trim::before,.bo-mini .swp-trim::after { display:none }
+      .bo-mini .swp-panel .swp-bank { min-width:0; flex:var(--swp-cols) 1 0; padding:0; border:0; display:flex; flex-direction:column; overflow:hidden }
+      .bo-mini .swp-label { margin:0; padding:2px 0; font-size:10px }
+      .bo-mini .swp-ports { flex:1; align-items:center; justify-items:center; padding:2px; gap:2px }
+      .bo-mini .swp-ports .bm-port { height:15px }
+    `
+
+    return { miniRack, miniCss }
+    })()
+
+    const __topologyCanvas = (() => {
+    const { useTopologyPan } = __topologyMap
+    const { bundleRoutes } = __topologyRoutes
+    const { miniRack, miniCss } = __topologyMini
+    const { portState } = __doradoEditor
+    const { wireNumber } = __manualWiring
+    const chassis = { host: [236, 348, 126], switch: [334, 650, 119], array: [384, 960, 176] }
+    const colors = ['#1664d8', '#007e77', '#7c50c6', '#a46212', '#23688d']
+    function scene(devices, groups, viewport) {
+      const rows = Object.keys(chassis).map(kind => devices.filter(d => d.kind === kind)).filter(row => row.length)
+      const gap = 20
+      const width = Math.max(720, Math.min(1536, viewport), ...rows.map(row =>
+        80 + row.length * (chassis[row[0].kind][0] + gap) - gap))
+      let top = 18
+      const boxes = rows.flatMap(row => {
+        const [, max, height] = chassis[row[0].kind]
+        const cell = (width - 80 + gap) / row.length
+        const result = row.map(({ id }, i) => {
+          const w = Math.min(max, cell - gap)
+          return { id, width: w, height, left: width / 2 + (i - (row.length - 1) / 2) * cell - w / 2, top }
+        })
+        top += height + 116
+        return result
+      })
+      const height = top + 18 - (rows.length > 1 || !groups.length ? 116 : 0)
+      const legend = new Map(devices.filter(d => d.kind === 'switch').map((d, i) => [d.id, colors[i % colors.length]]))
+      const entries = groups.map(g => {
+        const ctrl = [g.fromController, g.toController].filter(Boolean).join('→')
+        const label = (ctrl ? ctrl + ' 控 · ' : '') + g.lines.length + ' 根' +
+          (g.abnormal ? ' · ' + g.abnormal + (g.abnormal === g.down ? ' DOWN' : ' 异常') : '')
+        const labelWidth = Math.max(62, 20 + [...label].reduce((n, ch) => n + (/[^\x00-\x7f]/.test(ch) ? 14 : 9), 0))
+        const color = g.abnormal ? '#be2d44' : legend.get(g.from.id) || legend.get(g.to.id) || '#376ab0'
+        return { key: g.key, from: g.from, to: g.to, priority: g.abnormal ? 1 : 0, labelWidth, label, color }
+      })
+      return { boxes, width, height, legend, entries, paths: bundleRoutes(boxes, entries, width) }
+    }
+
+    function createBundleCanvas(React) {
+      const h = React.createElement
+      const rack = (d, box, chosen, muted, color, count, total, inspect, busy) => {
+        const model = d.model && d.model !== 'auto' ? d.model : d.hostDiscovery?.system?.product
+        const down = d.ports.filter(p => portState(d, p) === 'down').length
+        const { id, ...style } = box
+        const detail = [d.name, model, '共 ' + total + ' 根完整接线', count !== total && '当前显示 ' + count + ' 根', down ? down + ' 个端口 DOWN' : ''].filter(Boolean).join(' · ')
+        return h('button', { type: 'button', className: 'bo-card', key: id, style, 'data-device': id, disabled: busy,
+          'aria-label': '聚焦 ' + d.name, 'aria-pressed': chosen, 'data-muted': muted, title: detail, onClick: () => inspect(id) },
+        h('span', { className: 'bo-head' }, color && h('i', { style: { background: color } }),
+          h('strong', null, d.name), h('span', null, model), h('b', { 'data-alert': !!down }, down ? down + ' DOWN' : count === total ? count + ' 根线' : count + ' / ' + total + ' 根')),
+        miniRack(h, d))
+      }
+      return function BundleCanvas({ devices, groups, totals, chosen, inspect, title, busy, onGroup, camera, list }) {
+        const view = React.useRef(null)
+        const [size, setSize] = React.useState({ w: 1200, h: 690 })
+        const [zoom, setZoom] = React.useState(camera.current.zoom)
+        const [hover, setHover] = React.useState(null)
+        React.useLayoutEffect(() => {
+          const el = view.current
+          const measure = () => {
+            const w = el.clientWidth, h = el.clientHeight
+            if (w && h) setSize(prev => prev.w === w && prev.h === h ? prev : { w, h })
+          }
+          measure()
+          if (typeof ResizeObserver !== 'function') return
+          const observer = new ResizeObserver(measure)
+          observer.observe(el)
+          return () => observer.disconnect()
+        }, [])
+        const layout = React.useMemo(() => scene(devices, groups, size.w), [devices, groups, size.w])
+        const { boxes, width, height, legend, entries, paths } = layout
+        const fit = Math.min(1, (size.w - 2) / width, (size.h - 2) / height)
+        const scale = zoom === 'fit' ? fit : zoom || Math.max(.72, fit)
+        const clipped = paths.filter(p => !p.label).length
+        const counts = new Map()
+        for (const g of groups) for (const d of [g.from, g.to]) counts.set(d.id, (counts.get(d.id) || 0) + g.lines.length)
+        React.useLayoutEffect(() => {
+          const el = view.current
+          el.scrollLeft = camera.current.left || 0
+          el.scrollTop = camera.current.top || 0
+        }, [size, scale, camera])
+        const change = value => {
+          const el = view.current
+          const delta = value === 'fit' ? 0 : value / scale
+          camera.current = { zoom: value, left: (el.scrollLeft + size.w / 2) * delta - size.w / 2,
+            top: (el.scrollTop + size.h / 2) * delta - size.h / 2 }
+          setZoom(value)
+        }
+        const pan = {
+          ...useTopologyPan(React),
+          onScroll(e) { camera.current.left = e.currentTarget.scrollLeft; camera.current.top = e.currentTarget.scrollTop },
+        }
+        const wires = [], badges = []
+        paths.forEach(({ a, b, path, label }, i) => {
+          if (!path) return
+          const g = groups[i], entry = entries[i], selected = hover === g.key
+          const text = title(g)
+          const hot = { onMouseEnter: () => setHover(g.key), onMouseLeave: () => setHover(null),
+            onClick: () => !busy && onGroup(g), key: g.key }
+          const strokeWidth = (selected ? 3 : 1.8) + Math.min(3.6, Math.sqrt(g.lines.length))
+          wires.push(h('g', { key: g.key, 'data-trace': g.key, stroke: entry.color, opacity: hover && !selected ? .24 : 1 },
+            h('path', { d: path, stroke: 'white', strokeWidth: strokeWidth + 3 }),
+            h('path', { d: path, strokeWidth, strokeDasharray: g.abnormal ? '8 5' : undefined }),
+            [a, b].map(({ x, y }, j) => h('circle', { key: j, cx: x, cy: y, r: 4, fill: entry.color })),
+            h('path', { ...hot, d: path, className: 'bo-hit' }, h('title', null, text))))
+          if (label) badges.push(h('button', { ...hot, type: 'button', title: text, 'aria-label': text, disabled: busy,
+            onFocus: hot.onMouseEnter, onBlur: hot.onMouseLeave, 'data-group': g.key, 'data-alert': !!g.abnormal,
+            'data-wires': g.lines.map(l => '#' + wireNumber(l.index)).join(' '), className: 'bo-tag',
+            style: { left: label.x, top: label.y, width: entry.labelWidth, '--cable': entry.color } }, entry.label))
+        })
+        const zoomBtn = (name, label, value, disabled) => h('button', { type: 'button', 'aria-label': name, title: name,
+          disabled, onClick: () => change(value) }, label)
+        return h(React.Fragment, null,
+          h('div', { ref: view, className: 'bo-scroll', ...pan },
+            h('div', { className: 'bo-stage', style: { width: width * scale, height: height * scale } },
+              h('div', { className: 'bo-canvas', style: { width, height, transform: 'scale(' + scale + ')' } },
+                boxes.map(box => rack(devices.find(d => d.id === box.id), box, chosen?.id === box.id,
+                  !!groups.length && !counts.has(box.id), legend.get(box.id), counts.get(box.id) || 0, totals.get(box.id) || 0, inspect, busy)),
+                h('svg', { width, height, fill: 'none', strokeLinecap: 'round', 'aria-hidden': true }, wires), badges))),
+          h('div', { className: 'bo-scale' },
+            clipped ? h('button', { type: 'button', onClick: list }, clipped + ' 组标签已折叠，查看清单') :
+              h('span', null, groups.length ? '点设备聚焦，点线束展开两端卡槽。红色虚线标记异常组。' : '当前范围没有接线组，可选择两端接线。'),
+            zoomBtn('缩小总览', '−', Math.max(.35, scale - .15), scale <= .35),
+            h('output', null, Math.round(scale * 100) + '%'),
+            zoomBtn('放大总览', '+', Math.min(2, scale + .15), scale >= 2),
+            zoomBtn('适应画布', '适应画布', 'fit')))
+      }
+    }
+
+    const canvasCss = `
+      .bo-scroll { flex:1; display:flex; min-height:0; overflow:auto; scrollbar-width:thin; cursor:grab; user-select:none;
+        background:radial-gradient(#cdddec 1px,transparent 1px) 0 0/16px 16px,#f7faff }
+      .bo-scroll:active { cursor:grabbing }
+      .bo-stage { position:relative; flex:none; margin:auto; overflow:clip }
+      .bo-canvas { position:absolute; top:0; left:0; transform-origin:0 0 }
+      .bo-canvas>svg { position:absolute; inset:0; pointer-events:none; overflow:visible }
+      .bo-hit { stroke:transparent; stroke-width:14; pointer-events:stroke; cursor:pointer }
+      .mt-work .bo-canvas .bo-tag { position:absolute; transform:translate(-50%,-50%); height:28px; min-height:28px;
+        font-size:13px; font-weight:600; line-height:1; white-space:nowrap; padding:0; color:var(--cable); border-color:var(--cable);
+        background:white; border-radius:7px; box-shadow:0 0 0 2px #f7faff }
+      .mt-work .bo-canvas .bo-tag:is([data-alert=true],:hover:enabled,:focus-visible) { background:var(--cable); border-color:var(--cable); color:#fff }
+      .mt-work .bo-canvas .bo-tag[data-alert=true]:hover:enabled { background:#932038 }
+      .mt-work .bo-canvas .bo-card { box-sizing:border-box; position:absolute; display:grid; grid-template-rows:23px auto;
+        text-align:left; padding:5px 7px 7px; gap:4px; border:1px solid #b5cbe0; border-radius:11px;
+        color:#18344d; background:white; box-shadow:0 2px 3px #133e6710 }
+      .mt-work .bo-canvas .bo-card:is([aria-pressed=true],:hover:enabled) { background:#eef6ff; border-color:#2876da; box-shadow:0 0 0 2px #97bcea66 }
+      .bo-card[data-muted=true]:not(:hover) { opacity:.48 }
+      .bo-card .bo-head { display:flex; gap:9px; align-items:center; min-width:0; padding:0 4px }
+      .bo-head i { height:9px; width:9px; border-radius:50%; flex:none }
+      .bo-head :is(strong,span) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0 }
+      .bo-head strong { font-size:15px; font-weight:620; max-width:70%; flex-shrink:.3 }
+      .bo-head span { font-size:12px; color:#536c87 }
+      .bo-head b { flex:none; margin-left:auto; color:#3b5877; background:#eff4fa; border-radius:5px; padding:2px 9px; font-weight:600; font-size:12px; line-height:1.5 }
+      .bo-head b[data-alert=true] { color:#ae1b33; background:#ffeff0 }
+      .mt-work .bo-scale { border-top:1px solid var(--edge); padding:5px 12px; display:flex; align-items:center; gap:6px; color:#51677f; font-size:12px }
+      .mt-work .bo-scale>:first-child { margin-right:auto }
+      .mt-work .bo-scale button { min-height:26px; font-size:12px; padding:2px 9px; line-height:18px; border-radius:5px }
+      .bo-scale output { min-width:42px; text-align:center }
+      ${miniCss}
+    `
+
+    return { createBundleCanvas, canvasCss }
+    })()
+
     const __topologyOverview = (() => {
+    const { createBundleCanvas, canvasCss } = __topologyCanvas
+    const { bundleZones } = __topologyZones
     const { wireNumber } = __manualWiring
     function groupName(group) {
       const title = (device, controller) => device.name + (controller ? ' · ' + controller + ' 控' : '')
@@ -20410,18 +20926,39 @@ window.__ModuleLoader__.load({
         (abnormal > down ? ' · 另 ' + (abnormal - down) + ' 异常' : '')
     }
 
+    function overviewModel(devices, model, scope, filter) {
+      const zones = devices.length > 8 ? bundleZones(devices, model.groups) : []
+      const chosen = devices.find(d => d.id === scope.device)
+      const defaultZone = devices.length > 20 ? 'zones' : zones[0]?.id
+      const target = chosen ? 'all' : scope.zone ?? (filter ? 'all' : defaultZone)
+      const zone = zones.find(z => z.id === target)
+      const base = zone?.groups || model.groups
+      const eligible = base.filter(g => !chosen || g.from === chosen || g.to === chosen)
+      const faults = eligible.filter(g => g.abnormal).length
+      const navigation = eligible.filter(g => !scope.faults || g.abnormal)
+      const groups = navigation.filter(g => !filter || g.lines.some(l => filter.has(l.index)))
+      const visible = new Set(groups.flatMap(g => [g.from, g.to]))
+      if (chosen) visible.add(chosen)
+      const panel = zone?.devices || (zones.length && (chosen || filter || scope.faults) && visible.size
+        ? devices.filter(d => visible.has(d)) : devices)
+      const totals = new Map()
+      for (const g of model.groups) for (const d of [g.from, g.to]) totals.set(d.id, (totals.get(d.id) || 0) + g.lines.length)
+      return { zones, zone, chosen, faults, groups, navigation, panel, totals,
+        partitioned: !!zones.length && target === 'zones' && !scope.list, missing: model.missing.filter(i => !filter || filter.has(i)) }
+    }
+
     function createBundleOverview(React) {
       const h = React.createElement
-      return function BundleOverview({ devices, model, scope, update, filter, busy, onGroup, onPair, onMissing, onDevice }) {
+      const Canvas = createBundleCanvas(React)
+      return function BundleOverview({ devices, model, scope, update, filter, busy, camera, onGroup, onPair, onMissing, onDevice }) {
         const [picking, setPicking] = React.useState(false)
         const [pair, setPair] = React.useState([])
-        const chosen = devices.find(d => d.id === scope.device)
+        const { chosen, zones, zone, groups, panel, partitioned, missing, faults } = model
         const inspect = id => update({ ...scope, device: id === chosen?.id ? '' : id })
-        const groups = model.groups.filter(g => (!scope.faults || g.abnormal) &&
-          (!chosen || g.from === chosen || g.to === chosen) && (!filter || g.lines.some(l => filter.has(l.index))))
-        const missing = model.missing.filter(i => !filter || filter.has(i))
+        const chooseZone = zone => update({ zone, faults: scope.faults })
         const count = groups.reduce((n, g) => n + g.lines.length, 0)
-        const faults = model.groups.filter(g => g.abnormal).length
+        const toggle = () => update({ ...scope, list: !scope.list })
+        const title = g => groupName(g) + ' · ' + summary(g)
         const button = (text, onClick, props) => h('button', { type: 'button', disabled: busy, onClick, ...props }, text)
         const selectDevice = (label, id, onChange) => h('select', { 'aria-label': label, disabled: busy,
           value: id || '', onChange: e => onChange(e.target.value) },
@@ -20434,24 +20971,43 @@ window.__ModuleLoader__.load({
           button('打开卡槽图', () => onPair(names), { className: 'mt-primary', disabled: busy || !names[0] || !names[1] || names[0] === names[1] }),
           button('取消', () => setPicking(false)))
         const toolbar = h('div', { className: 'bo-tools' },
-          button('全部设备', () => update({}), { 'aria-pressed': !chosen && !scope.faults }),
+          !!zones.length && button('分区总览', () => update({ zone: 'zones' }), { 'aria-pressed': partitioned }),
+          !!zones.length && !partitioned && h('select', { 'aria-label': '切换分区', value: zone?.id || 'all', disabled: busy,
+            onChange: e => chooseZone(e.target.value) }, h('option', { value: 'all' }, '所有分区'),
+            zones.map(z => h('option', { key: z.id, value: z.id }, z.name))),
+          button('全部设备', () => update({ zone: 'all' }), { 'aria-pressed': !chosen && !scope.faults && !zone && !partitioned }),
           button('只看异常组 · ' + faults, () => update({ ...scope, faults: !scope.faults }), { 'aria-pressed': !!scope.faults, 'data-alert': true }),
           selectDevice('聚焦设备', chosen?.id, inspect),
           chosen && button('查看端口', () => onDevice(chosen)),
           h('span', { className: 'bo-count' }, groups.length + ' 组 · ' + count + ' 根' + (filter ? '（含匹配接线的整组）' : '')),
           !!missing.length && button('缺失端口 · ' + missing.length, () => onMissing(missing[0]), { 'data-alert': true }),
+          button(scope.list ? '返回图示' : '线束清单', toggle),
           button('选择两端接线', () => { setPair([chosen?.id, '']); setPicking(!picking) }, { className: 'mt-primary', disabled: busy || devices.length < 2 }))
-        const rows = h('div', { className: 'bo-list' },
+        const inView = new Set(groups)
+        const partitions = partitioned && h('div', { className: 'bo-list bo-zones' },
+          zones.map(z => {
+            const here = z.groups.filter(g => inView.has(g))
+            if (!here.length && (scope.faults || filter)) return null
+            const n = here.reduce((sum, g) => sum + g.lines.length, 0)
+            const bad = here.filter(g => g.abnormal).length
+            return button(h(React.Fragment, null, h('b', null, z.name), h('span', null, n + ' 根'),
+              h('small', null, z.devices.map(d => d.name).join(' · ')),
+              h('span', null, z.devices.length + ' 台设备 · ' + here.length + ' 组' + (bad ? ' · ' + bad + ' 组异常' : ''))),
+            () => chooseZone(z.id), { key: z.id, 'data-zone': z.id, 'data-alert': !!bad })
+          }), !groups.length && (scope.faults || filter) && h('p', null, '没有符合条件的接线组'))
+        const rows = scope.list && h('div', { className: 'bo-list' },
           !groups.length && h('p', null, '当前范围没有接线组。可切换设备或选择两端接线。'),
           groups.map(g => button(h(React.Fragment, null,
             h('b', null, groupName(g)), h('span', null, summary(g)),
             h('small', null, g.lines.slice(0, 6).map(l => '#' + wireNumber(l.index)).join('　') + (g.lines.length > 6 ? ' …' : ''))),
-          () => onGroup(g), { key: g.key, 'data-group': g.key, 'data-alert': !!g.abnormal, title: groupName(g) + ' · ' + summary(g) })))
-        return h('section', { className: 'bo-overview', 'aria-label': '线束总览' }, toolbar, pairPicker, rows)
+          () => onGroup(g), { key: g.key, 'data-group': g.key, 'data-alert': !!g.abnormal, title: title(g) })))
+        return h('section', { className: 'bo-overview', 'aria-label': '线束总览' }, toolbar, pairPicker,
+          partitions || rows || h(Canvas, { devices: panel, groups, totals: model.totals, chosen, title, inspect, busy, onGroup, camera, list: toggle }))
       }
     }
 
     const overviewCss = `
+      ${canvasCss}
       .mt-work .bo-overview { margin:0 18px 16px; flex:1; min-width:0; min-height:0; display:flex; flex-direction:column;
         border:1px solid var(--edge); border-radius:12px; overflow:hidden; background:white; color:#21384d }
       .mt-work .bo-tools { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 12px; background:white; border-bottom:1px solid var(--edge) }
@@ -20464,15 +21020,20 @@ window.__ModuleLoader__.load({
       .mt-work .bo-list { min-height:0; overflow:auto; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,325px),1fr)); gap:10px;
         align-content:start; padding:12px; background:#f7faff; scrollbar-width:thin }
       .mt-work .bo-list button { display:grid; grid-template-columns:1fr auto; text-align:left; gap:7px; padding:12px; overflow-wrap:anywhere; font-size:13px; min-width:0 }
+      .mt-work .bo-zones button { grid-template-rows:auto 1fr auto; gap:12px; border-radius:9px; padding:16px; align-items:start }
+      .mt-work .bo-zones button span:last-child { grid-column:1/-1; font-size:12px; color:#315d8b }
+      .mt-work .bo-zones button[data-alert=true] span:last-child { color:#b21d35 }
       .mt-work .bo-list button b { font-weight:600 }
       .mt-work .bo-list button small { grid-column:1/-1; font-size:12px; color:#586c81 }
       .mt-work .bo-list [data-alert=true] span { color:#b21d35 }
       .mt-work .bo-local { margin:0 18px 9px; border:1px solid var(--edge); border-radius:9px }
+      .mt-work .bo-local button { display:inline-flex; align-items:center; gap:5px; white-space:nowrap }
+      .mt-work .bo-local button>span { display:inline-flex }
       .mt-work .bo-local b { max-width:53%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
       @container (max-width:1180px) { .mt-work :is(.bo-overview,.bo-local) { margin-inline:10px } }
     `
 
-    return { groupName, createBundleOverview, overviewCss }
+    return { groupName, overviewModel, createBundleOverview, overviewCss }
     })()
 
     const __topologyPorts = (() => {
@@ -20981,7 +21542,7 @@ window.__ModuleLoader__.load({
 
     const __topologyStudio = (() => {
     const { buildBundles } = __topologyBundles
-    const { createBundleOverview, groupName } = __topologyOverview
+    const { createBundleOverview, groupName, overviewModel } = __topologyOverview
     const { createTopologyMap, inspectionBanks } = __topologyMap
     const { renderTopologyPorts } = __topologyPorts
     const { wireLabels } = __topologyEvidence
@@ -20995,7 +21556,7 @@ window.__ModuleLoader__.load({
       if (/^#?\d+$/.test(wanted)) return Number(item.number) === Number(wanted.replace('#', ''))
       const terms = [item.left, item.right, item.actual].flatMap(end =>
         [end?.label, end?.port?.observed?.slotPort, end?.port?.observed?.nic, end?.port?.hostObserved?.name])
-      return [...terms, item.state === 'down' && 'LINK_DOWN', '#' + item.number, link.label, link.note, item.evidence].filter(Boolean)
+      return [...terms, (item.state === 'down' || item.left?.link === 'down' || item.right?.link === 'down') && 'LINK_DOWN', '#' + item.number, link.label, link.note, item.evidence].filter(Boolean)
         .join(' ').toLowerCase().includes(wanted)
     }
 
@@ -21024,12 +21585,19 @@ window.__ModuleLoader__.load({
             : links.flatMap(({ a, b }, i) => lens.ids.includes(a.deviceId) && lens.ids.includes(b.deviceId) ? [i] : [])
           return { devices: pair, included: new Set(included), name: group ? groupName(group) : pair.map(d => d.name).join(' ↔ ') }
         }, [grouped, lens, devices, links, bundles, group])
-        const [view, setView] = React.useState(initialDevice ? 'ports' : 'map')
+        const [requestedView, setView] = React.useState(initialDevice ? 'ports' : 'map')
         const [focus, setFocus] = React.useState(() => statuses.findIndex(item => item.state === 'diff'))
         const [filter, setFilter] = React.useState('')
         const [query, setQuery] = React.useState('')
         const [inspector, setInspector] = React.useState(initialDevice ? { id: initialDevice } : null)
+        const detail = devices.find(d => d.id === inspector?.id)
+        const view = (requestedView === 'ports' && !detail || requestedView === 'changes' && !changes.length)
+          ? 'map' : requestedView
+        React.useLayoutEffect(() => {
+          if (requestedView !== view) setView(view)
+        }, [requestedView, view])
         const [replacement, setReplacement] = React.useState(null)
+        const camera = React.useRef({})
         const page = React.useRef(null)
         const list = React.useRef(null)
         const listPosition = React.useRef(0)
@@ -21051,7 +21619,6 @@ window.__ModuleLoader__.load({
         const visible = new Set(shown.map(s => s.index))
         const active = visible.has(focus) ? statuses[focus] : null
         const first = states.slice(0, -1).map(key => shown.find(s => s.state === key)).find(Boolean)
-        const detail = devices.find(d => d.id === inspector?.id)
         const btn = (label, onClick, attrs = {}) => h('button', { type: 'button', onClick, disabled: busy, ...attrs }, label)
         const action = (name, glyph) => [h('span', { key: glyph }, icon(glyph)), name]
         const previousLinks = React.useRef(links)
@@ -21061,7 +21628,8 @@ window.__ModuleLoader__.load({
           previousLinks.current = links
           const pair = added.current
           added.current = null
-          const newIndex = pair ? links.findIndex(link => sameSocket(link.a, pair.a) && sameSocket(link.b, pair.b)) : -1
+          const newIndex = pair ? links.findIndex(link =>
+            sameSocket(link.a, pair.a) && sameSocket(link.b, pair.b) || sameSocket(link.a, pair.b) && sameSocket(link.b, pair.a)) : -1
           setStart(null)
           setFocus(newIndex)
           if (newIndex >= 0) {
@@ -21169,8 +21737,8 @@ window.__ModuleLoader__.load({
             btn(action(label, glyph), () => changeView(key), { key, 'aria-pressed': view === key,
               disabled: busy || key === 'ports' && !devices.length, 'aria-label': label }))),
           view === 'map' && devices.length > 1 && h('select', { className: 'ts-mode', 'aria-label': '拓扑展示', value: mode, disabled: busy,
-            onChange: e => { setMode(e.target.value); setScope({}); enter(null) } },
-            h('option', { value: 'auto' }, '自动 · ' + (devices.length >= 4 ? '线束' : '逐线')),
+            onChange: e => { setMode(e.target.value); setScope(e.target.value === 'groups' ? { zone: 'all' } : {}); enter(null) } },
+            h('option', { value: 'auto' }, '自动 · ' + (devices.length > 8 ? '分区' : devices.length >= 4 ? '线束' : '逐线')),
             h('option', { value: 'groups' }, '线束总览'), h('option', { value: 'wires' }, '逐线展示')),
           ports ? h(React.Fragment, null, btn(action('返回拓扑', 'back'), () => changeView('map'), { className: 'ts-ghost' }),
             h('label', { className: 'ts-device-select' }, '查看设备',
@@ -21273,8 +21841,9 @@ window.__ModuleLoader__.load({
               h('small', null, item.left.label), h('small', null, '→ ' + item.right.label)),
             () => select(item.index), { key: item.index, className: 'ts-entry' }))))
         }
-        const nextGroups = group && bundles.groups.filter(g => (!scope.faults || g.abnormal) &&
-          (!scope.device || g.from.id === scope.device || g.to.id === scope.device))
+        const overview = grouped && view === 'map' && overviewModel(devices, bundles, scope,
+          filter || query ? new Set(results.map(s => s.index)) : null)
+        const nextGroups = overview?.navigation
         const localBar = view === 'map' && local && h('div', { className: 'bo-tools bo-local' },
           btn(action('返回总览', 'back'), () => enter(null), { 'aria-label': '返回线束总览' }),
           h('b', { title: local.name }, local.name),
@@ -21296,7 +21865,7 @@ window.__ModuleLoader__.load({
               onRewire(i, a, b)
             }), onEditDevice, onDeleteDevice, renderLocate }) :
             view === 'list' ? lineList() : grouped && !local ? h(Overview, {
-              devices, model: bundles, scope, update: setScope, filter: filter || query ? visible : null, busy,
+              devices, model: overview, scope, update: setScope, filter: filter || query, busy, camera,
               onGroup: g => enter(groupLens(g)), onMissing: select, onDevice: inspect,
               onPair: pair => { setFilter(''); setQuery(''); enter({ ids: pair.map(d => d.id) }) },
             }) : h('div', { className: 'ts-layout' },

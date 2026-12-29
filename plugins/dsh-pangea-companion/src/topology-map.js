@@ -298,7 +298,7 @@ function badges(lines) {
   const dense = lines.length > 16
   for (const item of lines) {
     if (item.dim) continue
-    const half = item.observed || item.state === 'diff' || item.state === 'down' ? 35 : 20
+    const half = (item.index >= 99 ? 5 : 0) + (item.observed || item.state === 'diff' || item.state === 'down' ? 35 : 20)
     for (const { x, y } of item.tags) {
       // Leave another cable's selection point clear, even if it has no
       // space for its own badge. Its number is also shown at both ends.
@@ -312,9 +312,29 @@ function badges(lines) {
   return out
 }
 
+export function useTopologyPan(React) {
+  const drag = React.useRef(null)
+  return {
+    onPointerDown(e) {
+      if (e.button || e.target.closest?.('button,.bo-hit,.tm-hit,.tm-zone,input,select,a') || e.pointerType === 'touch') return
+      const el = e.currentTarget
+      drag.current = { x: el.scrollLeft + e.clientX, y: el.scrollTop + e.clientY }
+      el.setPointerCapture(e.pointerId)
+      e.preventDefault()
+    },
+    onPointerMove(e) {
+      if (!drag.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return
+      e.currentTarget.scrollLeft = drag.current.x - e.clientX
+      e.currentTarget.scrollTop = drag.current.y - e.clientY
+    },
+    onLostPointerCapture() { drag.current = null },
+  }
+}
+
 export function createTopologyMap(React) {
   const h = React.createElement
   return function TopologyMap({ devices, links, statuses = emptyStates, focus = -1, filter = '', visible, onSelect, onDevice, onEditDevice, source, onConnect, busy, included }) {
+    const pan = useTopologyPan(React)
     const scene = React.useRef(null)
     const [geometry, setGeometry] = React.useState([])
     const [hover, setHover] = React.useState(-1)
@@ -456,7 +476,7 @@ export function createTopologyMap(React) {
     const reserve = model.direct ? Math.max(42, Math.ceil(model.direct / 2) * 15 + 12) : 0
     return h('div', { className: 'tm-map', 'data-testid': 'topology-map' },
       h('style', null, mapStyle),
-      h('div', { className: 'tm-scroll' }, h('div', { className: 'tm-scene', ref: scene, style: { zoom: scale, '--tm-clear': reserve + 'px' } },
+      h('div', { className: 'tm-scroll', ...pan }, h('div', { className: 'tm-scene', ref: scene, style: { zoom: scale, '--tm-clear': reserve + 'px' } },
         layer(),
         model.rows.map((row, i) => h('div', { className: 'tm-row tm-' + row[0].device.kind, key: i }, row.map(unit))),
         badges(sorted).map(({ id, index, observed, state, label, x, y }) => h('button', {
@@ -487,7 +507,7 @@ const mapStyle = `
   .tm-map [data-state=wait] { --tm-wire:#b6740a }
   .tm-map [data-state=manual] { --tm-wire:#758599 }
   .tm-map [data-state=ok] { --tm-wire:#128153 }
-  .tm-map .tm-scroll { overflow:auto; flex:1; min-height:0; container:tm-viewport / size; background-color:#f8fafd; scrollbar-width:thin; background-image:radial-gradient(#93aebe40 .8px,transparent .8px); background-size:14px 14px }
+  .tm-map .tm-scroll { cursor:grab; overflow:auto; flex:1; min-height:0; container:tm-viewport / size; background-color:#f8fafd; scrollbar-width:thin; background-image:radial-gradient(#93aebe40 .8px,transparent .8px); background-size:14px 14px }
   .tm-map .tm-scene { box-sizing:border-box; width:100cqw; min-height:100cqh; min-width:min-content; margin:auto;
     padding:clamp(12px,3cqh,25px) 14px; position:relative; isolation:isolate; display:flex; flex-direction:column; justify-content:space-evenly }
   .tm-map .tm-row { display:flex; justify-content:center; gap:clamp(10px,1.8cqw,26px); position:relative; pointer-events:none; flex:none }

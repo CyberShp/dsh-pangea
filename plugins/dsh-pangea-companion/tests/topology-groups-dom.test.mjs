@@ -68,8 +68,8 @@ async function mount(t, extraHosts = 0, extraWires = []) {
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, term)
     input.dispatchEvent(new window.Event('input', { bubbles: true }))
   })
-  const groups = () => all('.bo-list [data-group]')
-  const group = number => groups().find(el => el.textContent.includes(number))
+  const groups = () => all('.bo-canvas [data-group]')
+  const group = number => groups().find(el => el.dataset.wires.split(' ').includes(number))
   const units = () => all('.tm-map .tm-unit').map(el => el.dataset.tmDevice).sort()
   const entries = () => all('.ts-dock .ts-entry')
   const socket = key => find('button[data-tm-port="' + key + '"]')
@@ -217,4 +217,56 @@ test('旧登记不同组各缺少一个端口，逐条切换详情时同步显�
   assert.match(find('.ts-head [role=status]').textContent, /Host-2.*eth3.*p99/)
   await click('撤销')
   assert.deepEqual(state.networks, [original])
+})
+
+test('分区内查看设备与线束清单，离开局部保留分区，跨区搜索可直接打开全局线号', async t => {
+  const ui = await mount(t, 5)
+  if (!ui) return
+  const { click, find, groups, search, units, group } = ui
+  const current = () => find('[aria-label="切换分区"]').value
+  const first = current()
+  assert.match(first, /^switch:/)
+  assert.ok(groups().length > 0 && groups().length <= 8)
+  await click('线束清单')
+  await click(find('.bo-list [data-group]'))
+  await click('返回线束总览')
+  assert.ok(find('.bo-list'))
+  assert.equal(current(), first)
+  await click('返回图示')
+  assert.equal(current(), first)
+  await search('#04')
+  assert.equal(groups().length, 1)
+  await click(group('#04'))
+  assert.deepEqual(units(), ['d', 'h2'])
+})
+
+test('超过二十台自动展示分区总览，手动切到全图再还原，聚焦设备跨区汇总', async t => {
+  const ui = await mount(t, 17)
+  if (!ui) return
+  const { click, find, select, group, state } = ui
+  assert.ok(find('[data-zone]'))
+  assert.equal(find('.bo-canvas'), null)
+  await select('拓扑展示', 'groups')
+  assert.ok(find('.bo-canvas'))
+  await select('拓扑展示', 'auto')
+  assert.ok(find('[data-zone]'))
+  await click(find('[data-zone]'))
+  await select('聚焦设备', 'h19')
+  assert.ok(group('#22'))
+  await click('分区总览')
+  await click('只看异常组 · 1')
+  assert.match(find('.bo-count').textContent, /^1 组 · 2 根/)
+  assert.equal(state.revision, 5)
+})
+
+test('从端口面板删除聚焦设备后，原视图失效时仍渲染其余设备的总览', async t => {
+  const ui = await mount(t, 1)
+  if (!ui) return
+  const { click, find, groups } = ui
+  await click('聚焦 Host-3')
+  await click('查看端口')
+  await click('删除设备 Host-3')
+  await click('确认删除')
+  assert.ok(find('.bo-canvas'))
+  assert.equal(groups().length, 4)
 })

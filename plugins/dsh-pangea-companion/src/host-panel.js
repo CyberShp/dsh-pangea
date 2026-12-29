@@ -100,7 +100,7 @@ export function hostPortGroups(device) {
 
 const natural = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 
-function contacts(ports, virtual) {
+export function contacts(ports, virtual) {
   const labels = new Map()
   const mapped = ports.map(port => {
     const obs = port.hostObserved

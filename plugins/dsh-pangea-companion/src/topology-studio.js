@@ -1,5 +1,5 @@
 import { buildBundles } from './topology-bundles.js'
-import { createBundleOverview, groupName } from './topology-overview.js'
+import { createBundleOverview, groupName, overviewModel } from './topology-overview.js'
 import { createTopologyMap, inspectionBanks } from './topology-map.js'
 import { renderTopologyPorts } from './topology-ports.js'
 import { wireLabels } from './topology-evidence.js'
@@ -14,7 +14,7 @@ export function matchesWire(item, link, query) {
   if (/^#?\d+$/.test(wanted)) return Number(item.number) === Number(wanted.replace('#', ''))
   const terms = [item.left, item.right, item.actual].flatMap(end =>
     [end?.label, end?.port?.observed?.slotPort, end?.port?.observed?.nic, end?.port?.hostObserved?.name])
-  return [...terms, item.state === 'down' && 'LINK_DOWN', '#' + item.number, link.label, link.note, item.evidence].filter(Boolean)
+  return [...terms, (item.state === 'down' || item.left?.link === 'down' || item.right?.link === 'down') && 'LINK_DOWN', '#' + item.number, link.label, link.note, item.evidence].filter(Boolean)
     .join(' ').toLowerCase().includes(wanted)
 }
 
@@ -43,12 +43,19 @@ export function createTopologyStudio(React) {
         : links.flatMap(({ a, b }, i) => lens.ids.includes(a.deviceId) && lens.ids.includes(b.deviceId) ? [i] : [])
       return { devices: pair, included: new Set(included), name: group ? groupName(group) : pair.map(d => d.name).join(' ↔ ') }
     }, [grouped, lens, devices, links, bundles, group])
-    const [view, setView] = React.useState(initialDevice ? 'ports' : 'map')
+    const [requestedView, setView] = React.useState(initialDevice ? 'ports' : 'map')
     const [focus, setFocus] = React.useState(() => statuses.findIndex(item => item.state === 'diff'))
     const [filter, setFilter] = React.useState('')
     const [query, setQuery] = React.useState('')
     const [inspector, setInspector] = React.useState(initialDevice ? { id: initialDevice } : null)
+    const detail = devices.find(d => d.id === inspector?.id)
+    const view = (requestedView === 'ports' && !detail || requestedView === 'changes' && !changes.length)
+      ? 'map' : requestedView
+    React.useLayoutEffect(() => {
+      if (requestedView !== view) setView(view)
+    }, [requestedView, view])
     const [replacement, setReplacement] = React.useState(null)
+    const camera = React.useRef({})
     const page = React.useRef(null)
     const list = React.useRef(null)
     const listPosition = React.useRef(0)
@@ -70,7 +77,6 @@ export function createTopologyStudio(React) {
     const visible = new Set(shown.map(s => s.index))
     const active = visible.has(focus) ? statuses[focus] : null
     const first = states.slice(0, -1).map(key => shown.find(s => s.state === key)).find(Boolean)
-    const detail = devices.find(d => d.id === inspector?.id)
     const btn = (label, onClick, attrs = {}) => h('button', { type: 'button', onClick, disabled: busy, ...attrs }, label)
     const action = (name, glyph) => [h('span', { key: glyph }, icon(glyph)), name]
     const previousLinks = React.useRef(links)
@@ -80,7 +86,8 @@ export function createTopologyStudio(React) {
       previousLinks.current = links
       const pair = added.current
       added.current = null
-      const newIndex = pair ? links.findIndex(link => sameSocket(link.a, pair.a) && sameSocket(link.b, pair.b)) : -1
+      const newIndex = pair ? links.findIndex(link =>
+        sameSocket(link.a, pair.a) && sameSocket(link.b, pair.b) || sameSocket(link.a, pair.b) && sameSocket(link.b, pair.a)) : -1
       setStart(null)
       setFocus(newIndex)
       if (newIndex >= 0) {
@@ -188,8 +195,8 @@ export function createTopologyStudio(React) {
         btn(action(label, glyph), () => changeView(key), { key, 'aria-pressed': view === key,
           disabled: busy || key === 'ports' && !devices.length, 'aria-label': label }))),
       view === 'map' && devices.length > 1 && h('select', { className: 'ts-mode', 'aria-label': '拓扑展示', value: mode, disabled: busy,
-        onChange: e => { setMode(e.target.value); setScope({}); enter(null) } },
-        h('option', { value: 'auto' }, '自动 · ' + (devices.length >= 4 ? '线束' : '逐线')),
+        onChange: e => { setMode(e.target.value); setScope(e.target.value === 'groups' ? { zone: 'all' } : {}); enter(null) } },
+        h('option', { value: 'auto' }, '自动 · ' + (devices.length > 8 ? '分区' : devices.length >= 4 ? '线束' : '逐线')),
         h('option', { value: 'groups' }, '线束总览'), h('option', { value: 'wires' }, '逐线展示')),
       ports ? h(React.Fragment, null, btn(action('返回拓扑', 'back'), () => changeView('map'), { className: 'ts-ghost' }),
         h('label', { className: 'ts-device-select' }, '查看设备',
@@ -292,8 +299,9 @@ export function createTopologyStudio(React) {
           h('small', null, item.left.label), h('small', null, '→ ' + item.right.label)),
         () => select(item.index), { key: item.index, className: 'ts-entry' }))))
     }
-    const nextGroups = group && bundles.groups.filter(g => (!scope.faults || g.abnormal) &&
-      (!scope.device || g.from.id === scope.device || g.to.id === scope.device))
+    const overview = grouped && view === 'map' && overviewModel(devices, bundles, scope,
+      filter || query ? new Set(results.map(s => s.index)) : null)
+    const nextGroups = overview?.navigation
     const localBar = view === 'map' && local && h('div', { className: 'bo-tools bo-local' },
       btn(action('返回总览', 'back'), () => enter(null), { 'aria-label': '返回线束总览' }),
       h('b', { title: local.name }, local.name),
@@ -315,7 +323,7 @@ export function createTopologyStudio(React) {
           onRewire(i, a, b)
         }), onEditDevice, onDeleteDevice, renderLocate }) :
         view === 'list' ? lineList() : grouped && !local ? h(Overview, {
-          devices, model: bundles, scope, update: setScope, filter: filter || query ? visible : null, busy,
+          devices, model: overview, scope, update: setScope, filter: filter || query, busy, camera,
           onGroup: g => enter(groupLens(g)), onMissing: select, onDevice: inspect,
           onPair: pair => { setFilter(''); setQuery(''); enter({ ids: pair.map(d => d.id) }) },
         }) : h('div', { className: 'ts-layout' },
