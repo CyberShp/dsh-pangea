@@ -1,3 +1,4 @@
+import { importGuideFolder } from './knowledge-import.js'
 import {groupChecks,progressStep} from './knowledge-diagnosis.js'
 import {studioStyle} from './knowledge-studio-style.js'
 import { createRehearsal } from './knowledge-rehearsal.js'
@@ -91,6 +92,50 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
           onBlur:commit}),
         h('span',null,'/ '+formatCount(pages)),
         tiny('下一页','next',()=>change(page+1),{disabled:page===pages})))
+  }
+  function BatchImport({blocked,run,reload,go}){
+    const picker=React.useRef(null)
+    const current=React.useRef(null)
+    const [report,setReport]=React.useState(null)
+    const [issuePage,setIssuePage]=React.useState(1)
+    React.useEffect(()=>()=>current.current?.abort(),[])
+    function choose(event){
+      const files=Array.from(event.target.files)
+      event.target.value=''
+      if(!files.length||blocked||current.current)return
+      run('正在导入草稿',async()=>{
+        const controller=new AbortController()
+        current.current=controller
+        setReport(null)
+        setIssuePage(1)
+        try{
+          await importGuideFolder(files,request,setReport,controller.signal)
+          await reload()
+        }finally{current.current=null}
+      })
+    }
+    const active=!!current.current
+    const issues=report&&pageSlice(report.issues,issuePage,8)
+    return box('kl-card kl-capacity',
+      listHead('批量导入指南',box('kl-actions',
+        h('input',{type:'file',hidden:true,multiple:true,webkitdirectory:'',ref:picker,disabled:blocked,
+          'aria-label':'选择知识导出目录',onChange:choose}),
+        active?button('停止导入',()=>current.current?.abort()):button(report?'重新选择目录':'选择导出目录',
+          ()=>picker.current?.click(),'primary','folders',{disabled:blocked}))),
+      h('p',null,'选择含 manifest.json 或 fields.csv 和 guides 的批次目录。自动填写适用条件并保存为个人草稿，不会提交审阅。'),
+      report&&h(React.Fragment,null,
+        box('kl-rule'),
+        box('kl-head',h('strong',{role:'status'},(report.stopped?'已停止':report.done===report.total?'已完成':'正在处理')+
+          ' '+formatCount(report.done)+' / '+formatCount(report.total)),
+          box('kl-actions',tag('新增 '+report.created,'green'),tag('已跳过 '+report.skipped),
+            tag('冲突 '+report.conflict,report.conflict?'red':''),tag('失败 '+report.failed,report.failed?'red':''))),
+        h('progress',{'aria-label':'知识导入进度',value:report.done,max:report.total}),
+        (report.stopped||report.failed>0)&&h('p',null,'修正后可重选同一目录继续。相同草稿会跳过，已修改的草稿不会被覆盖。'),
+        issues.count>0&&box('kl-list',...issues.rows.map(({label,message,draftId},i)=>
+          h('div',{className:'kl-rowTitle',key:i},box('kl-stack',h('strong',null,label),h('small',null,message)),
+            draftId&&button('对照原稿',()=>go(route('draft',draftId)),'link',null,{disabled:blocked})))),
+        pageBar(issues,setIssuePage,'bottom'),
+        !active&&button('查看我的草稿',()=>go('/drafts'),'link','next',{disabled:blocked})))
   }
   function DirectoryLinks({rows,selected,render}){
     const [q,setQuery]=React.useState('')
@@ -575,6 +620,7 @@ export function createTeamKnowledgeView(React,{station=false,transport=(...args)
         box('kl-card kl-create',pageTitle('新建学习','学习材料与原脚本对照记录保留在本机。'),
           box('kl-methods',...methods.map(([to,title,desc,sym],i)=>button([
             badge(sym,i),box('kl-stack',h('strong',null,title),h('p',null,desc)),i===0&&h('span',{className:'kl-begin'},'开始学习',icon('arrow',15)),i!==0&&icon('arrow',16)],()=>start(to),'method')))),
+        h(BatchImport,{blocked,run,reload,go}),
         box('kl-card',listHead('最近学习任务',onward('全部任务','/tasks')),taskList(3))))
     }
     function tasksView(){

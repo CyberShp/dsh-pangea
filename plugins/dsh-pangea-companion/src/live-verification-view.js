@@ -151,6 +151,15 @@ const LV_CSS = processCss + `
   .pangea-lv-tools input[type=search] { flex: 1 1 200px; min-width: 0; }
   .pangea-lv-tools select { flex: 0 1 154px; }
   .pangea-lv-meta { color: #5e6773; font-size: 12px; line-height: 1.6; }
+  .pangea-lv .lv-guides { display:grid; gap:7px; min-width:0; margin:10px 0; overflow-wrap:anywhere }
+  .pangea-lv .lv-guides-head { display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center }
+  .pangea-lv .lv-guides-head > button { margin-left:auto }
+  .pangea-lv .lv-guides ol { display:grid; gap:5px; max-height:220px; overflow:auto; overscroll-behavior:contain; margin:0; padding:0; list-style:none }
+  .pangea-lv .lv-guides li { display:flex; align-items:center; gap:10px; background:#fff; border:1px solid #dce4ed; padding:7px 10px; border-radius:8px }
+  .pangea-lv .lv-guides li > span { flex:1; min-width:0 }
+  .pangea-lv .lv-guides li small { display:block; color:#56687e }
+  .pangea-lv .lv-guides li[data-invalid=true] { border-color:#eec8ac; background:#fff7ed }
+  .pangea-lv .lv-guides li[data-invalid=true] small { color:#934a0d }
   .pangea-lv-table-wrap { overflow-x: auto; }
   .pangea-lv-table-wrap .pangea-lv-table { min-width: 680px; }
   .pangea-lv-table-wrap td { overflow-wrap: anywhere; }
@@ -419,6 +428,9 @@ const TASK_HINT_FIELDS = [
 
 // Only an expanded ordinary-case form needs the published directory. Never
 // fetch article bodies or retain personal drafts, proposals or learning data.
+const sharedGuideCategories = new Set(['公共操作', '测试工具', '硬件与组网'])
+const guideLimit = 12
+
 function useCaseGuides(React, domain, scope, expanded) {
   const [open, setOpen] = React.useState('')
   const [list, setList] = React.useState(null)
@@ -428,7 +440,9 @@ function useCaseGuides(React, domain, scope, expanded) {
     const controller = new AbortController()
     const { signal } = controller
     const show = (rows, message = '') => { if (!signal.aborted) setList({ scope, rows, message }) }
-    show([], '正在读取团队目录…')
+    // A collapsed panel cancels this refresh. Retain its last known choices
+    // until a new snapshot arrives. The host rechecks every digest at launch.
+    setList(prev => ({ scope, rows: prev?.scope === scope ? prev.rows : [], message: '正在读取团队目录…' }))
     apiRequest('/api/pangea-companion/knowledge?directory=1', { signal }).then(data => {
       if (data.local) return show([], '当前为个人知识库，不能指定团队指南。')
       if (data.warning) return show([], '团队目录未同步，请重新展开核验条件。')
@@ -436,7 +450,7 @@ function useCaseGuides(React, domain, scope, expanded) {
       const retired = new Set(data.revoked.map(r => r.digest))
       const applicable = [...latest.values()].filter(r => r.articleId && !retired.has(r.digest) &&
         Boolean(r.operation_digest) === Boolean(r.quality_digest) &&
-        r.topic.toLowerCase() === domain.toLowerCase())
+        (r.topic.toLowerCase() === domain.toLowerCase() || sharedGuideCategories.has(r.category)))
       const rows = applicable.filter(r => !r.operation_access)
       show(rows, rows.length ? '' : applicable.length
         ? '此领域的操作仅限隔离复演或专用宿主。请在团队知识库中查看。'
@@ -449,6 +463,58 @@ function useCaseGuides(React, domain, scope, expanded) {
     rows: list?.scope === scope ? list.rows : [],
     message: list?.scope === scope ? list.message : '',
   }
+}
+
+const guideScope = r => [r.category, r.topic, r.deployment || '通用形态', r.model, r.version].filter(Boolean).join(' · ')
+const guideTitle = r => [r.title || r.topic, 'R' + r.revision].join(' · ')
+
+function CaseGuidePicker({ React, domain, guides, chosen, applicable, problems, busy, change }) {
+  const h = React.createElement
+  const [filter, setFilter] = React.useState('')
+  const full = chosen.length >= guideLimit
+  const selected = new Set(chosen.map(r => r.articleId))
+  const searchable = guides.rows.length > guideLimit
+  const terms = searchable ? filter.toLowerCase().split(/\s+/).filter(Boolean) : []
+  const options = terms.length ? guides.rows.filter(r => {
+    const text = (guideTitle(r) + ' ' + guideScope(r)).toLowerCase()
+    return terms.every(term => text.includes(term))
+  }) : guides.rows
+  const current = chosen.at(-1)
+  const add = event => {
+    const digest = event.target.value
+    if (!digest) return change([])
+    const row = guides.rows.find(r => r.digest === digest)
+    if (!row || full || !applicable(row) || selected.has(row.articleId)) return
+    change([...chosen, row])
+    setFilter('')
+  }
+  const message = guides.message || (full ? '已选满 12 篇，移除后可继续添加。'
+    : terms.length && !options.length ? '没有匹配的指南，请更换关键词。'
+    : chosen.length ? '可继续选择。启动时核对每一篇的版次，正文合计最多 6 万字符。'
+    : '启动时按用例目标、步骤和环境自动组合。也可在此逐篇选定。')
+  return h('div', { className: 'lv-guides', role: 'group', 'aria-label': '核验指南' },
+    h('div', { className: 'lv-guides-head' },
+      h('span', null, '团队指南 · ' + domain),
+      h('small', { 'aria-live': 'polite' }, chosen.length ? '已选 ' + chosen.length + ' / ' + guideLimit + ' 篇' : '自动组合'),
+      chosen.length > 0 && h('button', { type: 'button', className: 'lv-btn', disabled: busy, onClick: () => change([]) }, '清空并恢复自动匹配')),
+    searchable && h('input', { type: 'search', 'aria-label': '筛选团队指南', placeholder: '搜索标题、专题、型号或固件',
+      value: filter, disabled: busy, onChange: e => setFilter(e.target.value) }),
+    h('div', { className: 'pangea-lv-field' },
+      h('select', { 'aria-label': '团队指南', value: current && !terms.length ? current.digest : '',
+        disabled: busy || full || !options.length, onChange: add },
+        h('option', { value: '', disabled: Boolean(terms.length && current) },
+          current ? terms.length ? '继续添加指南' : '自动匹配（清空已选）' : '自动匹配 · 按任务组合'),
+        current && !terms.length && !options.some(r => r.digest === current.digest) &&
+          h('option', { value: current.digest, disabled: true }, guideTitle(current) + ' · 已不可用'),
+        options.map(r => h('option', { key: r.digest, value: r.digest, disabled: selected.has(r.articleId) || !applicable(r) },
+          [selected.has(r.articleId) && '已选', r.title, guideScope(r), 'R' + r.revision].filter(Boolean).join(' · '))))),
+    chosen.length > 0 && h('ol', { 'aria-label': '已选指南' }, chosen.map((r, i) =>
+      h('li', { key: r.digest, 'data-invalid': !!problems[i] },
+        h('span', null, guideTitle(r), h('small', null, [problems[i], guideScope(r)].filter(Boolean).join(' · '))),
+        h('button', { type: 'button', className: 'lv-btn', disabled: busy, 'aria-label': '移除 ' + guideTitle(r),
+          onClick: () => change(chosen.filter(item => item.digest !== r.digest)) }, '移除')))),
+    problems.some(Boolean) && h('small', { role: 'alert', 'data-tone': 'warn' }, '有指南不再适用，请移除对应版本或调整核验条件。'),
+    h('small', { className: 'pangea-lv-meta' }, message))
 }
 
 const routeFields = ['controller', 'array_port', 'array_ip', 'host_nic', 'host_ip']
@@ -511,16 +577,21 @@ function useTaskHints(React, env, task, busy, { defaults, pathKey, hostKey, devi
     .map(key => values[key] || '已清空' + TASK_HINT_FIELDS.find(([field]) => field === key)[1]).join(' · ')
   const fields = TASK_HINT_FIELDS.filter(([, , node]) => !node || env[node])
   const hints = Object.fromEntries(fields.filter(([key]) => values[key]?.trim()).map(([key]) => [key, values[key].trim()]))
-  const chosen = values.guide
-  const count = Object.keys(hints).length + Number(Boolean(chosen))
+  const chosen = values.guides || []
+  const count = Object.keys(hints).length + Number(chosen.length > 0)
   const applicable = r => (!r.deployment || r.deployment === (hints.deployment || env.deployment)) &&
     (!r.model || r.model.toLowerCase() === String(hints.array_model || env.array_model || '').trim().toLowerCase()) &&
     (!r.version || r.version === String(hints.firmware_version || env.firmware_version || env.product_version || env.version || '').trim())
-  const selected = chosen && guides.rows.find(r => r.digest === chosen.digest)
-  const blocked = Boolean(chosen && (!selected || !applicable(selected)))
-  if (chosen) {
-    hints.team_article_id = chosen.articleId
-    hints.team_digest = chosen.digest
+  const problems = chosen.map(guide => {
+    const selected = guides.rows.find(r => r.digest === guide.digest && r.articleId === guide.articleId)
+    return !selected ? '所选版本已不可用' : !applicable(selected) ? '不满足本次条件' : ''
+  })
+  const blocked = problems.some(Boolean)
+  if (chosen.length === 1) {
+    hints.team_article_id = chosen[0].articleId
+    hints.team_digest = chosen[0].digest
+  } else if (chosen.length > 1) {
+    hints.team_guides = chosen.map(({ articleId, digest }) => ({ articleId, digest }))
   }
   const group = (role, title) => {
     const rows = fields.filter(([, , node]) => node === role)
@@ -553,19 +624,8 @@ function useTaskHints(React, env, task, busy, { defaults, pathKey, hostKey, devi
       overrides && h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy),
         onClick: () => setDraft({ scope, pathKey, hostKey, values: commonHints(retained) }) }, '恢复目标路径参数'),
       h('small', null, defaults ? '已带入目标路径，可以修改。' : '仅用于本次任务。', '业务 IP 每栏填一个地址，不带掩码，请避开管理地址。'),
-      domain ? h('label', { className: 'pangea-lv-field', style: { marginTop: 8, gridTemplateColumns: 'minmax(0, 1fr)' } },
-        h('span', null, '团队指南 · ' + domain),
-        h('select', { 'aria-label': '团队指南', value: chosen?.digest || '', disabled: Boolean(busy || (!chosen && !guides.rows.length)),
-          onChange: e => {
-            const guide = guides.rows.find(r => r.digest === e.target.value)
-            update('guide', guide)
-          } },
-        h('option', { value: '' }, '自动匹配'),
-        chosen && !selected ? h('option', { value: chosen.digest, disabled: true }, '所选版本已不可用') : null,
-        guides.rows.map(r => h('option', { key: r.digest, value: r.digest, disabled: !applicable(r) },
-          [r.title, r.deployment || '通用形态', r.model, r.version, 'R' + r.revision].filter(Boolean).join(' · ')))),
-        h('small', { role: blocked ? 'alert' : undefined }, blocked ? '本次条件或指南已变化，请重新选择。' :
-          guides.message || '按部署形态、型号和固件筛选。启动时复核版本，已有项目资料优先。')) : null,
+      domain ? h(CaseGuidePicker, { React, domain, guides, chosen, applicable, problems, busy: Boolean(busy),
+        change: rows => update('guides', rows) }) : null,
       group('host', '测试主机'), group('array', '存储阵列'), group(null, '业务资源与说明')),
   }
 }
@@ -617,6 +677,30 @@ function caseVariantLabel(target, row) {
   return '变体 ' + (index + 1) + (id ? ' · ' + id : '')
 }
 
+// Read only the task's pinned snapshot, including historical single-guide tasks.
+function taskGuides(task) {
+  if (Array.isArray(task.team_knowledge_list) && task.team_knowledge_list.length) return task.team_knowledge_list
+  return task.team_knowledge ? [task.team_knowledge] : []
+}
+
+function boundGuides(h, task, selectedKeys) {
+  const rows = taskGuides(task).filter(row => !selectedKeys || !row.targets ||
+    row.targets.some(ref => selectedKeys.includes(ref.target_key)))
+  if (!rows.length) return null
+  const labels = new Map((task.targets || []).map(t => [t.target_key, t.display_id || t.title || t.target_key]))
+  function applied(row) {
+    if (!row.targets?.length) return null
+    const names = row.targets.map(ref => (labels.get(ref.target_key) || ref.target_key) +
+      (ref.variant_index == null ? '' : ' · 变体 ' + (ref.variant_index + 1)))
+    return h('small', null, '用于 ' + names.slice(0, 3).join('、') + (names.length > 3 ? ' 等 ' + names.length + ' 项' : ''))
+  }
+  const mode = task.team_knowledge_selected ? '手动选择' : rows.length > 1 ? '自动组合' : '自动匹配'
+  return h('div', { className: 'lv-guides', 'data-testid': 'case-bound-guides' },
+    h('div', { className: 'lv-guides-head' }, '本次绑定的团队指南', h('small', null, mode + ' · ' + rows.length + ' 篇')),
+    h('ol', null, rows.map(r => h('li', { key: r.digest },
+      h('span', null, guideTitle(r), h('small', null, guideScope(r)), applied(r))))))
+}
+
 function renderCaseDiagnostics(h, task, receipts, selectedKeys) {
   const references = (task.skill_context || []).filter(row => !selectedKeys || selectedKeys.includes(row.target_key))
   const warnings = task.reference_warnings || []
@@ -633,7 +717,7 @@ function renderCaseDiagnostics(h, task, receipts, selectedKeys) {
     skipped: '本次沿用可用的原始资料',
     interrupted: '学习已中止，未保存新 Skill',
   }[task.skill_generation?.status]
-  if (!task.team_knowledge && !learning && !references.length && !warnings.length && !cleanup.length && !post) return null
+  if (!learning && !references.length && !warnings.length && !cleanup.length && !post) return null
   const receipt = id => {
     const entry = receipts.get(id)
     if (!id) return null
@@ -642,7 +726,6 @@ function renderCaseDiagnostics(h, task, receipts, selectedKeys) {
   }
   return h('details', { 'data-testid': 'case-diagnostics' },
     h('summary', null, '本次依据与清理记录' + (warnings.length ? ' · ' + warnings.length + ' 条提醒' : '')),
-    task.team_knowledge && h('p', null, '团队知识 · ' + task.team_knowledge.topic + (task.team_knowledge.deployment ? ' · ' + task.team_knowledge.deployment : '') + ' R' + task.team_knowledge.revision + ' · ' + task.team_knowledge.title),
     learning ? h('p', { 'data-testid': 'case-skill-learning' }, learning) : null,
     warnings.map((warning, i) => h('p', { key: i, className: 'pangea-lv-banner warn' }, warning)),
     references.map((row, index) => h('div', { key: JSON.stringify([row.target_key, index]) },
@@ -730,7 +813,7 @@ function executionDetails(h, task) {
     effort ? h('div', null, effort) : null,
     parsed ? h('div', null, (source || '用例') + ' · ' + parsed.count + ' 条用例，' + parsed.candidates + ' 条首读候选') : null,
     parsed?.semantic ? h('div', null, semanticCaption(parsed.semantic)) : null,
-    task.team_knowledge ? h('div', null, '团队指南 · ' + task.team_knowledge.topic + ' · R' + task.team_knowledge.revision) : null,
+    taskGuides(task).length > 0 && h('div', null, '团队指南 · ' + taskGuides(task).length + ' 篇'),
     task.first_observation?.status === 'applied' ? h('div', null, 'Skill 首读回执 · ' + task.first_observation.command_id) : null,
     task.agent_model ? h('div', null, '执行模型 · ' + task.agent_model) : null,
     Number.isSafeInteger(task.execution_metrics?.input?.inline_chars) && Number.isSafeInteger(task.execution_metrics.input.full_chars)
@@ -822,7 +905,7 @@ function renderCaseAttempt(h, task, transcript, selectedKeys = null) {
             task.task_hints?.array_port || task.environment.network.paths.target.array_port].filter(Boolean).join(' → ')), wiring)
       : wiring,
     networkRecovery(h, task.cleanup?.network_check),
-    task.team_knowledge ? h('small', null, '本次绑定的团队指南 · ' + task.team_knowledge.title + ' · R' + task.team_knowledge.revision) : null,
+    boundGuides(h, task, selectedKeys),
     task.error ? h('div', { role: 'alert', className: 'pangea-lv-banner danger' }, task.error) : null,
     changed ? h('div', { role: 'alert', className: 'pangea-lv-banner warn' },
       post.process_alive === false ? '恢复检查未找到原进程，请核对环境。' : '恢复检查发现进程已变化，请核对环境。') : null,

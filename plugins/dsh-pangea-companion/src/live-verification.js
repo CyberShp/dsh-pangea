@@ -18,7 +18,7 @@ import { ARRAY_MCP_BIN, checkDangerousCommand } from './execution/ssh.js'
 import { arrayBlockReason, followArrayReceipts } from './live-array-state.js'
 import { buildExecutionInput, buildRiskExecutionInput } from './live-execution-input.js'
 import { createBusinessEngine, hostReadGrants } from './live-business-engine.js'
-import { bindTeamGuide, teamGuideProvider } from './live-team-guide.js'
+import { bindTeamGuide, teamGuideProvider, MAX_TEAM_GUIDES } from './live-team-guide.js'
 import { getSkillLibrary } from './live-skill-library.js'
 import { callGateway, showCaseProgress } from './live-verification-cli.mjs'
 import { parseCaseBatch, prepareCaseInput } from './live-case-parser.js'
@@ -105,12 +105,31 @@ function taskHints(value) {
 }
 
 // Selection is a launch constraint, never a model hint or a saved environment field.
-function caseGuide(value) {
-  if (!value || (!Object.hasOwn(value, 'team_article_id') && !Object.hasOwn(value, 'team_digest'))) return null
-  const { team_article_id: articleId, team_digest: digest } = value
-  if (typeof articleId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(articleId) ||
-      typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) throw serviceError('请选择有效的团队指南和版本')
-  return { articleId, digest }
+function caseGuides(value) {
+  if (!value) return null
+  const legacy = Object.hasOwn(value, 'team_article_id') || Object.hasOwn(value, 'team_digest')
+  const multiple = Object.hasOwn(value, 'team_guides')
+  if (!legacy && !multiple) return null
+  if (legacy && multiple) throw serviceError('不能同时指定单篇和多篇团队指南')
+  const entries = multiple ? value.team_guides : [{articleId:value.team_article_id, digest:value.team_digest}]
+  if (!Array.isArray(entries) || !entries.length || entries.length > MAX_TEAM_GUIDES) {
+    throw serviceError('请选择 1 至 ' + MAX_TEAM_GUIDES + ' 篇团队指南')
+  }
+  const seen = new Set()
+  return entries.map(item => {
+    const { articleId, digest } = item || {}
+    if (typeof articleId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(articleId) ||
+        typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) throw serviceError('请选择有效的团队指南和版本')
+    if (seen.has(articleId) || seen.has(digest)) throw serviceError('不能重复选择同一篇团队指南')
+    seen.add(articleId)
+    seen.add(digest)
+    return { articleId, digest }
+  })
+}
+
+function sameGuides(pins, requested) {
+  return pins?.length === requested.length && requested.every((guide, i) =>
+    pins[i]?.articleId === guide.articleId && pins[i]?.digest === guide.digest)
 }
 
 const ARRAY_BUILTINS = new Set(['anytest', 'pgd', 'diagsh', 'diagnose_usr'])
@@ -1374,7 +1393,7 @@ export class LiveVerificationService {
     if (input.mode !== 'case') return this.startTask(input)
     const key = JSON.stringify([input.dataRoot, input.environment_id, input.network_selection, input.run_id,
       input.case_source, input.skill_library_id, input.provider_id, input.agent_model, input.learning_model, input.execution_effort,
-      input.targets, taskHints(input.task_hints), caseGuide(input.task_hints), input.instructions || ''])
+      input.targets, taskHints(input.task_hints), caseGuides(input.task_hints), input.instructions || ''])
     if (this.startingCases.has(key)) return this.startingCases.get(key)
     const start = this.startTask(input, ingress)
     this.startingCases.set(key, start)
@@ -1412,7 +1431,7 @@ export class LiveVerificationService {
       if (profile_version !== (saved.updated_at || '')) throw serviceError('连接已变更，请重新选择核验环境。', 409)
     }
     const hints = taskHints(input.task_hints)
-    const guide = mode === 'case' ? caseGuide(input.task_hints) : null
+    const guides = mode === 'case' ? caseGuides(input.task_hints) : null
     const environment = {
       ...saved,
       ...(hints.deployment ? { deployment: hints.deployment } : {}),
@@ -1510,8 +1529,8 @@ export class LiveVerificationService {
           && (current.skill_library_id || '') === libraryId
           && (current.learning_model || '') === resolvedLearning && (current.execution_effort || '') === effort
           && JSON.stringify(current.task_hints || {}) === JSON.stringify(hints)
-          && Boolean(current.team_knowledge_selected) === Boolean(guide)
-          && (!guide || (current.team_knowledge?.articleId === guide.articleId && current.team_knowledge.digest === guide.digest))
+          && Boolean(current.team_knowledge_selected) === Boolean(guides)
+          && (!guides || sameGuides(current.team_knowledge_list || [current.team_knowledge], guides))
           && current.instructions === String(instructions || '').trim()
           && current.targets.length === normalizedTargets.length
           && normalizedTargets.every(t => current.targets.some(other => other.content_hash === t.content_hash))) {
@@ -1545,16 +1564,18 @@ export class LiveVerificationService {
       }
       // Pin once before SSH. Only the public identity belongs in the task
       // record. Keep the checked body and withdrawal guard in this execution.
-      if (mode === 'case' && !libraryId && (guide || Object.keys(hints).every(key => key === 'deployment'))) {
+      if (mode === 'case' && !libraryId) {
         teamGuide = await bindTeamGuide(this.teamProvider, {
-          dataRoot, targets: normalizedTargets, environment, articleId: guide?.articleId,
+          dataRoot, targets: executionTargets({ mode, targets: normalizedTargets }), environment, selections: guides,
         })
       }
       const knowledge = teamGuide?.binding
-      if (guide && knowledge?.articleId !== guide.articleId) {
+      if (guides && !knowledge) {
         throw serviceError('无法绑定所选团队指南，请核对团队知识源、用例领域和项目已有的优先资料。', 409)
       }
-      if (guide && knowledge.digest !== guide.digest) throw serviceError('团队指南版本已变化，请重新展开核验条件并选择。', 409)
+      if (guides && !sameGuides(teamGuide.bindings, guides)) {
+        throw serviceError('团队指南版本已变化，请重新展开核验条件并选择。', 409)
+      }
       if (typeof this.ssh?.resolve === 'function') {
         if (environment.host) {
           resolvedHosts.host = await this.ssh.resolve(environment.host_alias || endpointAlias(environment.id, 'host'))
@@ -1608,8 +1629,8 @@ export class LiveVerificationService {
       record = {
         schema_version: 1,
         id: verifyId,
-        ...(knowledge ? { team_knowledge: knowledge } : {}),
-        ...(guide ? { team_knowledge_selected: true } : {}),
+        ...(knowledge ? { team_knowledge: knowledge, team_knowledge_list: teamGuide.bindings } : {}),
+        ...(guides ? { team_knowledge_selected: true } : {}),
         name: String(name || '').trim() || `真机核验 · ${environment.name}`,
         mode: ['case', 'direct_risk'].includes(mode) ? mode : 'fault_injection',
         ...(mode === 'case' ? { case_results: [], case_parse: caseParse } : {}),
@@ -1851,13 +1872,21 @@ export class LiveVerificationService {
       }
 
       if (teamGuide && usePvGateway && !supportsGuard) throw new Error('统一网关版本过旧，无法检查团队知识撤回')
-      if (ordinary && !teamGuide && (record.skill_library_id || (record.run_id && this.learnSkills))) {
+      const uncovered = teamGuide ? targets.filter((_, i) => teamGuide.perTarget[i].length === 0) : targets
+      if (ordinary && uncovered.length && (record.skill_library_id || (record.run_id && this.learnSkills))) {
         clock.mark('learning_start')
         try {
           generated = await activity.during('preparing', { message: '学习用例和工具的对应关系' }, () => prepareLiveSkills({
-            record, dataRoot, cwd, targets, environment, toolReferenceFiles, signal,
+            record, dataRoot, cwd, targets: uncovered, environment, toolReferenceFiles, signal,
             learn: this.learnSkills, save: () => this.saveRecord(dataRoot, record),
           }))
+          // The optional command builder is task-wide. It cannot be scoped to
+          // only the uncovered targets like the individually rendered pages.
+          if (teamGuide && generated?.script) {
+            generated = { ...generated, script: undefined }
+            record.skill_generation.script = { status: 'skipped' }
+            record.reference_warnings.push('本批部分用例已绑定团队指南，未匹配的用例仅使用学习正文，不启用整批共享脚本。')
+          }
         } catch (error) {
           signal.throwIfAborted()
           if (record.skill_library_id) throw error

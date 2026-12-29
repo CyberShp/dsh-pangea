@@ -273,6 +273,251 @@ test('ordinary launch resolves one published guide, rejects stale or inapplicabl
   assert.equal((await api(status)).body.history.length, 1)
 })
 
+async function multiGuideFixture(t, worker, setup = fixture) {
+  const f = await setup(t, worker)
+  const source = path.join(f.dataRoot, 'team')
+  await mkdir(source)
+  const author = new TeamKnowledge({ source, home:path.join(f.dataRoot, 'author'), role:'maintainer' })
+  const reader = new TeamKnowledge({ source, home:path.join(f.dataRoot, 'reader') })
+  f.service.teamProvider = () => reader
+  const publish = async (topic, category, title, body, previous) => {
+    const draft = await author.save({ topic, category, title, body, deployment:'集中式',
+      articleId:previous?.articleId || randomUUID(), base:previous?.digest })
+    const proposalId = await author.submit({ draftId:draft.id, etag:draft.etag })
+    const [proposal] = (await author.overview()).proposals
+    return author.review({ proposalId, etag:proposal.etag, decision:'publish' })
+  }
+  const feature = await publish('NAS', '特性知识', '任务核验', '核实原任务新增的完成记录')
+  const common = await publish('端口', '公共操作', '端口基线', '按同一物理端口比较前后基线')
+  const start = (guides, extra = {}) => f.api({ ...request, task_hints:{
+    deployment:'集中式', team_guides:guides.map(({ articleId, digest }) => ({ articleId, digest })), ...extra,
+  } })
+  return { ...f, author, publish, feature, common, start }
+}
+
+test('manual team guides preserve selection order, share equivalent starts and keep selection IDs out of worker input', async t => {
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const f = await multiGuideFixture(t, async w => {
+    started.resolve(w)
+    await finish.promise
+    const entry = await cli(w, 'exec', '--target', 'array', '--cmd', 'fixture-observe', '--case-key', key, '--step', '1')
+    return { items:[outcome(entry.command_id)] }
+  })
+  const other = await f.publish('NAS', '特性知识', '未勾选', '未选中的操作不得注入')
+  const chosen = [f.common, f.feature]
+  const [a, b] = await Promise.all([f.start(chosen), f.start(chosen)])
+  try {
+    assert.equal(a.code, 202, JSON.stringify(a.body))
+    assert.equal(b.code, 202, JSON.stringify(b.body))
+    const id = a.body.task.id
+    assert.equal(b.body.task.id, id)
+    const w = await Promise.race([started.promise, f.wait(id)])
+    if (w.task) assert.fail(w.task.error || w.task.status)
+    const raw = await readFile(w.inputPath, 'utf8')
+    const first = w.prompt.indexOf('按同一物理端口比较前后基线')
+    assert.ok(first >= 0 && first < w.prompt.indexOf('核实原任务新增的完成记录'))
+    assert.doesNotMatch(w.prompt, /未选中的操作不得注入/)
+    assert.deepEqual(JSON.parse(raw).task_hints, {deployment:'集中式'})
+    for (const guide of chosen) {
+      assert.equal((raw + w.prompt).includes(guide.articleId), false)
+      assert.equal((raw + w.prompt).includes(guide.digest), false)
+    }
+    assert.equal((await f.start(chosen)).body.task.id, id)
+    assert.equal((await f.start([f.feature, f.common])).code, 409)
+    assert.equal((await f.start([f.common, other])).code, 409)
+  } finally { finish.resolve() }
+  const {task} = await f.wait(a.body.task.id)
+  assert.equal(task.status, 'completed', task.error)
+  assert.equal(task.team_knowledge_selected, true)
+  const identity = ({articleId, digest, topic, title, revision, category}) => ({articleId, digest, topic, title, revision, category})
+  assert.deepEqual(task.team_knowledge_list.map(identity), chosen.map(identity))
+  assert.ok(task.team_knowledge_list.every(item => !Object.hasOwn(item, 'body')))
+  assert.equal((await f.api(status)).body.history.length, 1)
+})
+
+test('automatic team guide routing keeps unrelated same-domain pages out of each batch target', async t => {
+  const f = await multiGuideFixture(t, async w => {
+    const second = JSON.parse(await readFile(path.join(w.scratchDirectory, 'case-2.json'), 'utf8'))
+    assert.match(w.prompt, /核实原任务新增的完成记录/)
+    assert.match(w.prompt, /按同一物理端口比较前后基线/)
+    assert.doesNotMatch(w.prompt, /按文件系统编号读取配额/)
+    assert.match(second.skill_prompt, /按文件系统编号读取配额/)
+    assert.doesNotMatch(second.skill_prompt, /核实原任务新增的完成记录|按同一物理端口比较前后基线/)
+    return { items:w.record.targets.map(row => ({
+      target_key:row.target_key, business_outcome:'not_run', notes:'只核对本次输入',
+    })) }
+  })
+  await f.publish('NAS', '特性知识', '核对配额', '按文件系统编号读取配额')
+  f.cases[0].title = '任务核验'
+  f.cases[0].step_pairs[0].action = '核对端口基线'
+  Object.assign(f.cases[1], { domain:'NAS', title:'核对配额', steps:['核对 IO 基线'] })
+  const res = await f.api({ ...request, target_keys:[key, 'unit/b'], task_hints:{deployment:'集中式'} })
+  assert.equal(res.code, 202, JSON.stringify(res.body))
+  const {task} = await f.wait(res.body.task.id)
+  assert.equal(task.status, 'completed', task.error)
+  assert.ok(!task.team_knowledge_selected)
+  assert.equal(task.team_knowledge_list.length, 3)
+})
+
+test('a shared operation alone is a complete match even when unrelated domain articles tie', async t => {
+  const f = await multiGuideFixture(t, async w => {
+    assert.match(w.prompt, /按同一物理端口比较前后基线/)
+    assert.doesNotMatch(w.prompt, /核实原任务新增的完成记录|按文件系统编号读取配额/)
+    return { items:[{target_key:key,business_outcome:'not_run',notes:'核对共用指南'}] }
+  })
+  await f.publish('NAS', '特性知识', '核对配额', '按文件系统编号读取配额')
+  f.cases[0].step_pairs[0].action = '核对端口基线'
+  const res = await f.api({ ...request, task_hints:{deployment:'集中式'} })
+  assert.equal(res.code, 202, JSON.stringify(res.body))
+  const {task} = await f.wait(res.body.task.id)
+  assert.equal(task.status, 'completed', task.error)
+  assert.deepEqual(task.team_knowledge_list.map(row => row.title), ['端口基线'])
+})
+
+test('prohibitions and expected results do not select operations, including through the domain fallback', async t => {
+  const f = await multiGuideFixture(t, async w => {
+    assert.doesNotMatch(w.prompt, /核实原任务新增的完成记录|按同一物理端口比较前后基线|配额操作指引/)
+    return { items:[{target_key:key,business_outcome:'not_run',notes:'检查知识引用'}] }
+  })
+  await f.publish('NAS', '特性知识', '删除配额', '配额操作指引')
+  f.cases[0].step_pairs = [{action:'只读检查，不要删除配额', expected:'有端口基线'}]
+  f.cases[0].expected_results = ['任务核验入口仍可用']
+  const res = await f.api({ ...request, task_hints:{deployment:'集中式'} })
+  assert.equal(res.code, 202, JSON.stringify(res.body))
+  const {task} = await f.wait(res.body.task.id)
+  assert.equal(task.status, 'completed', task.error)
+  assert.equal(task.team_knowledge_list, undefined)
+})
+
+test('partial team matches still learn for uncovered targets without sharing either source', async t => {
+  const f = await multiGuideFixture(t, async w => {
+    const second = JSON.parse(await readFile(path.join(w.scratchDirectory, 'case-2.json'), 'utf8'))
+    assert.match(w.prompt, /按同一物理端口比较前后基线/)
+    assert.doesNotMatch(w.prompt, /独立指引/)
+    assert.match(second.skill_prompt, /how-to 独立指引/)
+    assert.doesNotMatch(second.skill_prompt, /按同一物理端口比较前后基线/)
+    return { items:w.record.targets.map(row => ({
+      target_key:row.target_key,business_outcome:'not_run',notes:'核对各自的参考资料',
+    })) }
+  }, coldFixture)
+  f.service.learnSkills = opts => opts.label ? review(opts) : writeDraft(opts)
+  Object.assign(f.cases[0], {domain:'NOF',title:'核对端口基线'})
+  Object.assign(f.cases[1], {domain:'NOF',title:'验证双路径',steps:['观察业务']})
+  const res = await f.api({ ...request, target_keys:[key,'unit/b'], task_hints:{deployment:'集中式'} })
+  assert.equal(res.code, 202, JSON.stringify(res.body))
+  const {task} = await f.wait(res.body.task.id)
+  assert.equal(task.status, 'completed', task.error)
+  assert.deepEqual(task.team_knowledge_list[0].targets, [{target_key:key}])
+  assert.equal(task.skill_generation.reviewed, true)
+})
+
+test('variants of one case resolve separate guides and record the original key and variant index', async t => {
+  const f = await multiGuideFixture(t, async w => {
+    const second = JSON.parse(await readFile(path.join(w.scratchDirectory, 'case-2.json'), 'utf8'))
+    assert.match(w.prompt, /核实原任务新增的完成记录/)
+    assert.doesNotMatch(w.prompt, /按文件系统编号读取配额/)
+    assert.match(second.skill_prompt, /按文件系统编号读取配额/)
+    assert.doesNotMatch(second.skill_prompt, /核实原任务新增的完成记录/)
+    const input = JSON.parse(await readFile(w.inputPath, 'utf8'))
+    return { items:input.targets.map(row => ({
+      target_key:row.target_key, business_outcome:'not_run', notes:'核对各变体的指南',
+    })) }
+  })
+  await f.publish('NAS', '特性知识', '核对配额', '按文件系统编号读取配额')
+  f.cases[0].variants = [{label:'任务核验'}, {label:'核对用户配额'}]
+  const res = await f.api({ ...request, task_hints:{deployment:'集中式'} })
+  assert.equal(res.code, 202, JSON.stringify(res.body))
+  const {task} = await f.wait(res.body.task.id)
+  assert.equal(task.status, 'completed', task.error)
+  assert.deepEqual(task.team_knowledge_list.map(row => [row.title,row.targets]), [
+    ['任务核验', [{target_key:key,variant_index:0}]],
+    ['核对配额', [{target_key:key,variant_index:1}]],
+  ])
+})
+
+test('manual team guide validation rejects an invalid member of the list before SSH without partial fallback', async t => {
+  const f = await multiGuideFixture(t, async () => assert.fail('worker must not start'))
+  const foreign = await f.publish('iSCSI', '特性知识', '异域特性', '核对本次会话')
+  const latest = await f.publish('端口', '公共操作', '端口基线', '新版端口基线', f.common)
+  const legacy = {team_article_id:f.feature.articleId, team_digest:f.feature.digest}
+  let connections = 0
+  f.service.ssh.resolve = async () => { connections++ }
+  for (const [guides, extra] of [
+    [[f.feature, f.common]], // superseded R1
+    [[f.feature, {...latest, digest:f.feature.digest}]],
+    [[f.feature, f.feature]],
+    [[f.feature, foreign]],
+    [[f.feature, latest], {deployment:'分布式'}],
+    [[f.feature, latest], legacy],
+    [[f.feature, latest], {team_digest:f.feature.digest}],
+    [[f.feature, latest], {team_article_id:f.feature.articleId}],
+  ]) {
+    const rejected = await f.start(guides, extra)
+    assert.ok([400,409].includes(rejected.code), JSON.stringify({guides, extra, code:rejected.code}))
+    assert.ok(rejected.body.error)
+    assert.equal(connections, 0, JSON.stringify({guides, extra}))
+    assert.deepEqual(f.service.getLocks(), {})
+  }
+  assert.deepEqual(f.executed, [])
+  assert.equal((await f.api(status)).body.history.length, 0)
+})
+
+test('manual team guide limits reject excess before SSH and keep all selected text at the boundary', async t => {
+  const prompts = []
+  const f = await multiGuideFixture(t, async w => {
+    if (!prompts.length) {
+      assert.match(w.prompt, /首次操作前必须先完整读取.*case-1-skill\.md/)
+      prompts.push(await readFile(path.join(w.scratchDirectory, 'case-1-skill.md'), 'utf8'))
+    } else prompts.push(w.prompt)
+    const entry = await cli(w, 'exec', '--target', 'array', '--cmd', 'fixture-observe', '--case-key', key, '--step', '1')
+    return { items:[outcome(entry.command_id)] }
+  })
+  const bodies = ['末段甲', '末段乙', '末段丙'].map(end => end.padStart(20_000, '文'))
+  const long = []
+  for (const body of bodies) long.push(await f.publish('NAS', '特性知识', body.slice(-3), body))
+  const short = [f.feature, f.common]
+  for (let i = 0; i < 10; i++) short.push(await f.publish('NAS', '特性知识', '步骤' + i, '观察项' + i))
+  const extra = await f.publish('NAS', '特性知识', '最后一项', '溢')
+  for (const guides of [[...short, extra], [...long, extra]]) {
+    const denied = await f.start(guides)
+    assert.ok([400,409].includes(denied.code), JSON.stringify(denied.body))
+    assert.deepEqual(f.executed, [])
+    assert.deepEqual(f.service.getLocks(), {})
+  }
+  for (const guides of [long, short]) {
+    const res = await f.start(guides)
+    assert.equal(res.code, 202, JSON.stringify(res.body))
+    const {task} = await f.wait(res.body.task.id)
+    assert.equal(task.status, 'completed', task.error)
+    assert.equal(task.team_knowledge_list.length, guides.length)
+  }
+  for (const body of bodies) assert.ok(prompts[0].includes(body), 'truncated guide: ' + body.slice(-3))
+  for (let i = 0; i < 10; i++) assert.ok(prompts[1].includes('观察项' + i))
+})
+
+test('withdrawing the second team guide blocks further commands and results but still performs host cleanup', async t => {
+  let blocked
+  const f = await multiGuideFixture(t, async w => {
+    await cli(w, 'register-cleanup', '--target', 'array', '--cmd', 'restore-fixture')
+    const entry = await cli(w, 'exec', '--target', 'array', '--cmd', 'fixture-observe', '--case-key', key, '--step', '1')
+    await f.author.revoke({ digest:f.common.digest, reason:'端口说明需要复核' })
+    try { await cli(w, 'exec', '--target', 'array', '--cmd', 'must-not-run') } catch (error) { blocked = error }
+    return { items:[outcome(entry.command_id)] }
+  })
+  const start = await f.start([f.feature, f.common])
+  assert.equal(start.code, 202, JSON.stringify(start.body))
+  const {task, transcript} = await f.wait(start.body.task.id)
+  assert.ok(blocked)
+  assert.notEqual(task.status, 'completed')
+  assert.match(task.error, /停用/)
+  assert.deepEqual(task.case_results, [])
+  assert.deepEqual(f.executed.slice(1), ['fixture-observe', 'restore-fixture'])
+  assert.deepEqual(transcript.map(row => row.phase), ['preflight', 'worker', 'cleanup'])
+  assert.equal(task.cleanup.status, 'ok')
+  assert.deepEqual(f.service.getLocks(), {})
+})
+
 test('case hints are scoped to a launch, never change SSH or turn a requested port into a granted resource', async t => {
   const inputs = []
   const f = await fixture(t, async w => {

@@ -82,7 +82,7 @@ const result = {
 const done = { ...attempt, status: 'completed', cleanup: { status: 'ok' }, case_results: [result] }
 let environments = [env], locks = {}, current = null, history = [], caseHash = first.hash, opened = 0, refreshed = 0
 let lateReply = false, enablePreparation = false, offerLearningModel = true
-let directoryReads = 0
+let directoryReads = 0, automaticGuides
 const guide = {
   articleId:'11111111-1111-4111-a111-111111111111', digest:'a'.repeat(64), scope:'s1', topic:'NAS', title:'核对业务回执',
   deployment:'集中式', model:'C1', version:'6.2', revision:2,
@@ -132,6 +132,12 @@ globalThis.fetch = async (path, options = {}) => {
       current = { ...attempt, targets: body.target_keys ? [target, { target_key: second.target_key, case_hash: second.hash }]
         : [{ ...target, variant_index: body.variant_index }] }
       if (body.task_hints?.team_digest === guide.digest) current.team_knowledge = guide
+      if (body.task_hints?.team_guides) {
+        current.team_knowledge_selected = true
+        current.team_knowledge_list = body.task_hints.team_guides.map(item =>
+          directory.releases.find(row => row.articleId === item.articleId && row.digest === item.digest))
+        current.team_knowledge = current.team_knowledge_list[0]
+      } else if (automaticGuides) current.team_knowledge_list = automaticGuides
       if (lateReply) throw new Error('启动应答中断')
     } else if (body.action === 'cancel') current = {
       ...current, status: 'cancelled', reference_warnings: ['资料只覆盖部分步骤'],
@@ -245,6 +251,88 @@ try {
   await render({ cases:[nas, { ...second, domain:'Xnet' }] })
   assert.equal(hint('团队指南'), null)
   assert.equal(directoryReads, readsAfterGuide, 'a mixed-domain batch does not reload the guide directory')
+
+  const pin = ({ articleId, digest }) => ({ articleId, digest })
+  const tool = { scope: 'fio', articleId: '33333333-3333-4333-a333-333333333333', digest: '3'.repeat(64),
+    topic: 'FIO', title: '准备读写负载', category: '测试工具', revision: 3 }
+  const common = { ...tool, scope: 'path', articleId: '44444444-4444-4444-a444-444444444444', digest: '4'.repeat(64),
+    topic: '多路径', title: '恢复主路径', category: '公共操作' }
+  const ports = { ...tool, scope: 'ports', articleId: '55555555-5555-4555-a555-555555555555', digest: '5'.repeat(64),
+    topic: '接口卡', title: '核对链路', category: '硬件与组网' }
+  directory.releases.push(tool, common, ports,
+    { ...tool, scope: 'restricted', operation_access: 'host-required', title: '仅在专用宿主执行' },
+    { ...tool, scope: 'feature', category: '特性知识', title: '跨领域专属操作' })
+  await render({ cases: [nas] })
+  await toggle('核验条件', true)
+  await select('部署形态', '集中式')
+  assert.match(hint('团队指南').textContent, /准备读写负载.*恢复主路径.*核对链路/)
+  assert.doesNotMatch(hint('团队指南').textContent, /专用宿主|跨领域专属操作/)
+  await select('团队指南', tool.digest)
+  await select('团队指南', guide.digest)
+  assert.equal(hint('已选指南').childElementCount, 2)
+  assert.ok([...hint('团队指南').options].find(o => o.value === tool.digest).disabled)
+  await fillHint('阵列固件版本', '6.3')
+  assert.match(hint('已选指南').textContent, /核对业务回执.*不满足本次条件/)
+  assert.ok(button('开始核验').disabled)
+  await act(async () => hint('移除 核对业务回执 · R2').click())
+  assert.equal(hint('已选指南').childElementCount, 1)
+  primary('开始核验')
+  await fillHint('阵列固件版本', '')
+  await select('团队指南', guide.digest)
+  await click('开始核验')
+  assert.deepEqual(posts.at(-1).task_hints, { deployment: '集中式', team_guides: [pin(tool), pin(guide)] })
+  const bound = () => panel().querySelector('[data-testid="case-bound-guides"]')
+  assert.match(bound().textContent, /手动选择.*准备读写负载.*R3.*核对业务回执.*R2/)
+  assert.equal(bound().querySelectorAll('li').length, 2, 'do not duplicate a legacy first binding')
+
+  current = null
+  const batchCases = [nas, { ...second, domain: 'NAS' }]
+  await render({ cases: batchCases })
+  await toggle('核验条件', true)
+  await select('团队指南', tool.digest)
+  await select('团队指南', common.digest)
+  await toggle('核验条件', false)
+  const newer = { ...tool, revision: 4, digest: '6'.repeat(64) }
+  directory.releases.push(newer)
+  await toggle('核验条件', true)
+  assert.match(hint('已选指南').textContent, /准备读写负载.*R3.*所选版本已不可用/)
+  assert.ok(button('核验所选 2 条').disabled, 'a superseded pin needs an explicit decision')
+  await act(async () => hint('移除 准备读写负载 · R3').click())
+  await select('团队指南', newer.digest)
+  await click('核验所选 2 条')
+  assert.deepEqual(posts.at(-1).task_hints, { team_guides: [pin(common), pin(newer)] })
+  assert.deepEqual(posts.at(-1).target_keys, batchCases.map(row => row.target_key))
+  assert.match(bound().textContent, /手动选择.*恢复主路径.*准备读写负载.*R4/)
+
+  current = null
+  await render({ cases: batchCases })
+  await toggle('核验条件', true)
+  await select('团队指南', ports.digest)
+  await select('团队指南', common.digest)
+  await click('清空并恢复自动匹配')
+  assert.equal(hint('已选指南'), null)
+  automaticGuides = [ports, newer]
+  await click('核验所选 2 条')
+  assert.equal(posts.at(-1).task_hints, undefined, 'automatic mode leaves all selection to the host')
+  assert.match(bound().textContent, /自动组合.*核对链路.*准备读写负载.*R4/)
+  automaticGuides = undefined
+
+  current = null
+  const more = Array.from({ length: 13 }, (_, i) => ({ ...tool, scope: 'more-' + i,
+    articleId: '90909090-9090-4090-a090-' + String(i).padStart(12, '0'), digest: String(i + 70).padStart(64, '0'),
+    title: '测试工具样本 ' + i }))
+  directory.releases.push(...more)
+  await render({ cases: [nas] })
+  await toggle('核验条件', true)
+  await fillHint('筛选团队指南', 'FIO 样本 12')
+  assert.equal(hint('团队指南').options.length, 2)
+  await select('团队指南', more[12].digest)
+  assert.equal(hint('筛选团队指南').value, '')
+  for (const item of more.slice(0, 11)) await select('团队指南', item.digest)
+  assert.equal(hint('已选指南').childElementCount, 12)
+  assert.ok(hint('团队指南').disabled)
+  await click('清空并恢复自动匹配')
+  assert.ok(!hint('团队指南').disabled)
 
   environments = [env, env2]
   current = null

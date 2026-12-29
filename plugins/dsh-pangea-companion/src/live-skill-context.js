@@ -296,6 +296,10 @@ export async function needsSkillLearning(dataRoot, targets) {
   return targets.every(t => !selectSkills(installed, t).length)
 }
 
+export function sharedGuide(doc) {
+  return ['公共操作', '测试工具', '硬件与组网'].includes(doc.category)
+}
+
 // These operation packages require a dedicated host or an isolated transport.
 // Even the accompanying guide can contain commands. Reject at selection and
 // prompt assembly, including legacy releases without a catalogue access tag.
@@ -332,10 +336,14 @@ export function renderLiveSkillPrompt(contexts, ordinary = true) {
     prompt.push(`\n## ${JSON.stringify(target_key)} · ${scope.label}`, candidate)
     for (const w of warnings) prompt.push(`资料提示　${w}`)
     for (const note of previous) prompt.push(`候选经验（待独立验证，不能作为证据）　${note}`)
+    if (sources.filter(page => page.kind === '团队知识').length > 1) {
+      prompt.push('本目标组合多篇团队知识。按用例步骤取用，重复准备和清理只执行一次。若指南对同一对象的参数、预期或恢复要求冲突，暂停相关步骤，列明冲突和来源，不自行拼接命令。')
+    }
     for (const page of sources) {
       const key = JSON.stringify([page.location, page.sha256, page.line])
       const header = `【${page.kind} ${page.location}#L${page.line} · ${page.sha256.slice(0, 12)}】`
-      prompt.push(printed.has(key) ? header + ' 同上文资料，仅复用原文。' : header + '\n' + page.text)
+      const caption = page.kind === '团队知识' && page.title ? header + ' ' + page.title : header
+      prompt.push(printed.has(key) ? caption + ' 同上文资料，仅复用原文。' : caption + '\n' + page.text)
       printed.add(key)
     }
   }
@@ -355,22 +363,33 @@ export async function buildLiveSkillContext({
     if (teamGuide) throw new Error('团队知识绑定冲突')
     teamGuide = { binding: requireLiveGuide(teamDocument), body: teamDocument.body }
   }
+  if (teamGuide?.perTarget && teamGuide.perTarget.length !== targets.length) throw new Error('团队知识与用例数量不匹配')
   if (teamGuide) requireLiveGuide(teamGuide.binding)
   const installed = generated || teamGuide ? [] : await installedSkills(dataRoot)
   const cache = new Map()
   const contexts = []
-  for (const target of targets) {
+  for (const [index, target] of targets.entries()) {
     if (!target.target_key) continue
     const warnings = []
     const sources = []
     const skills = []
-    if (teamGuide) {
-      const { topic, revision, digest } = teamGuide.binding
-      if (!ordinary || generated || target.domain !== targets[0].domain || target.domain?.toLowerCase() !== topic.toLowerCase()) throw new Error('团队知识绑定不匹配')
-      skills.push(topic)
-      sources.push(excerpt('团队知识', '团队/' + topic + '/R' + revision + '/' + digest.slice(0, 12), teamGuide.body, 0, 20000))
-    } else if (generated) {
-      for (const [name, raw] of Object.entries(generated.pages)) {
+    const pages = teamGuide?.perTarget?.[index] ?? (teamGuide ? [teamGuide] : [])
+    const learned = !pages.length && generated
+    if (pages.length) {
+      for (const { binding, body } of pages) {
+        const { topic, revision, digest, title } = requireLiveGuide(binding)
+        if (!ordinary || (generated && !teamGuide.perTarget) || target.domain !== targets[0].domain ||
+            (target.domain?.toLowerCase() !== topic.toLowerCase() && !(teamGuide.perTarget && sharedGuide(binding)))) {
+          throw new Error('团队知识绑定不匹配')
+        }
+        if (!skills.includes(topic)) skills.push(topic)
+        sources.push({
+          ...excerpt('团队知识', '团队/' + topic + '/R' + revision + '/' + digest.slice(0, 12), body, 0, 20000),
+          ...(title && { title }),
+        })
+      }
+    } else if (learned) {
+      for (const [name, raw] of Object.entries(learned.pages)) {
         skills.push(name)
         sources.push(excerpt('Skill', `项目学习/${name}/SKILL.md`, raw, 0, 4800))
       }
@@ -384,13 +403,13 @@ export async function buildLiveSkillContext({
     }
     // Keep the current Run's source paths available for gaps without repeating
     // the frozen materials already covered by versioned learned pages.
-    if (!generated || !(environment.firmware_version || environment.product_version || environment.version)) {
+    if (!learned || !(environment.firmware_version || environment.product_version || environment.version)) {
       sources.push(...await findReferences({ dataRoot, target, skills, toolReferenceFiles, referenceItems, cache, warnings }))
     }
     const scope = scopeOf(target, skills, environment, sources, instructions)
     if (!scope.version_known) warnings.push('环境版次待核实，使用前核实工具版本和支持范围')
     if (sources.some(p => p.partial)) warnings.push('部分资料仅展示相关片段，遇到遗漏须查原文')
-    const candidate = generated && scope.version_known
+    const candidate = learned && scope.version_known
       ? '已附本环境同版本的完整正文。按用例执行，缺具体字段时再定向查证。'
       : sources.length ? '按所附原文核实适用版本和返回含义。' : '尚无匹配资料，须从本次资料核实调用方法。'
     const previous = await previousSuggestions(dataRoot, scope.fingerprint)

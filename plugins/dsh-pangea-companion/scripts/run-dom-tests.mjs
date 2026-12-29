@@ -10,6 +10,7 @@ const suites = [
   'tests/repository-settings-dom.mjs',
   'tests/live-verification-dom.mjs',
   'tests/case-verification-dom.mjs',
+  'tests/knowledge-import-dom.mjs',
 ]
 
 let hasHappyDom = false

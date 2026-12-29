@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { precisionLauncher } from './desktop-user.js'
+import { guideImportRow } from './knowledge-import.js'
 import {teamConnection, validMember} from './knowledge-connection.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, realpath, rmdir, unlink, rename, rm, writeFile } from 'node:fs/promises'
@@ -980,16 +981,51 @@ export class TeamKnowledge {
     return this.#save(input)
   }
 
-  async #save(input, learned, privateIndex) {
+  async #importGuide({row:raw, body}) {
+    const row = guideImportRow(raw)
+    requireValue(typeof body === 'string' && !body.startsWith('\uFEFF') && body.length <= 20000 &&
+      Buffer.byteLength(body) <= 80000, '正文需为 UTF-8 无 BOM，最多 20,000 个字符')
+    requireValue(createHash('sha256').update(body).digest('hex') === row.body_sha256, '正文与导出摘要不一致，请核对文件')
+    // Persist the retry key as the draft filename itself. There is no second
+    // ledger to lose between an atomic draft write and the client receipt.
+    const identity = row.base ? ['revise',row.articleId,row.base] : ['new',row.id.toLowerCase()]
+    const key = hash(['knowledge-import', ...identity])
+    const draftId = [key.slice(0,8),key.slice(8,12),'8'+key.slice(13,16),'a'+key.slice(17,20),key.slice(20,32)].join('-')
+    const doc = article({...row,body})
+    if (row.base) await this.sync()
+    return this.#save({...doc,id:draftId,base:row.base}, undefined, undefined, true)
+  }
+
+  async #save(input, learned, privateIndex, importing = false) {
     const draftId = input.id ? id(input.id, uuidPattern) : randomUUID()
     const key = file('drafts', draftId)
     return locked(this.home, async () => {
       const saved = await read(this.home, key, null)
+      if (importing && saved) {
+        // Never replace an edited or submitted draft, including after restart.
+        checkEntry(saved, 'drafts', draftId)
+        const incoming = article({...input,articleId:input.articleId || saved.articleId})
+        if (input.base === saved.base && hash(article(saved)) === hash(incoming)) {
+          return {status:'skipped',draftId,articleId:saved.articleId}
+        }
+        return {status:'conflict',draftId,message:'现有草稿与本批内容不同，已保留原稿。请对照后合并。'}
+      }
       requireValue(!saved || input.etag === saved.etag, '草稿已变化，请刷新后重试')
       const base = input.base ? id(input.base) : ''
       const raw = !saved && base ? catalog(await read(this.home, 'index.json', empty())) : null
       const original = saved || raw?.releases.find(r => r.digest === base)
       const doc = article({ category: original?.category, articleId: original?.articleId, ...input })
+      if (importing && !base) doc.articleId = randomUUID()
+      if (importing && base) {
+        if (!original || original.articleId !== doc.articleId ||
+            current(raw,scopeOf(doc))?.digest !== base || raw.revoked.some(r => r.digest === base) ||
+            original.version !== doc.version) {
+          return {status:'conflict',message:'修订与当前团队条目、适用范围或最新有效版本不符，请从原文重新修订。'}
+        }
+        if (original.quality_digest || original.operation_digest) {
+          return {status:'conflict',message:'原文含精准学习记录，不能用普通草稿替换。'}
+        }
+      }
       requireValue(!original || doc.articleId === original.articleId, '修订不能更换知识条目标识')
       // The form cannot attach a plan or silently change one on a text edit.
       let attached = learned || {}
@@ -1009,7 +1045,7 @@ export class TeamKnowledge {
         })
       }
       await write(this.home, key, { ...item, privateInputs: saved?.privateInputs ?? privateIndex })
-      return item
+      return importing ? {status:'created',draftId,articleId:doc.articleId} : item
     })
   }
 
@@ -1210,9 +1246,48 @@ export class TeamKnowledge {
   }
 
   async checkBinding(digest) {
-    const record = assertUsableForTask(assertUsable(await this.checkedRemote(), digest))
-    if (record.operation_digest) requireLiveGuide(this.#terminal(await this.content(digest, true)))
-    return record
+    return (await this.checkBindings([digest]))[0]
+  }
+
+  // One freshness check for the entire task, including when the gateway
+  // rechecks it before each command. New publications do not replace pins.
+  async checkBindings(digests, latest = false) {
+    const raw = await this.checkedRemote()
+    const wanted = new Set(digests)
+    const rows = new Map(raw.releases.filter(r => wanted.has(r.digest)).map(r => [r.digest, r]))
+    const retired = new Set(raw.revoked.map(r => r.digest))
+    const current = latest && new Set(active(raw).map(r => r.digest))
+    const records = []
+    for (const digest of digests) {
+      const row = rows.get(digest)
+      requireValue(row, '未找到知识版本')
+      requireValue(!retired.has(digest), '该知识版本已停用，请重新核对：' + row.title)
+      requireValue(!current || current.has(digest), '团队指南版本已变化，请重新选择：' + row.title)
+      const record = assertUsableForTask(row)
+      if (record.operation_digest) requireLiveGuide(this.#terminal(await this.content(digest, true)))
+      records.push(record)
+    }
+    return records
+  }
+
+  // Selection runs locally on one immutable catalogue. Only the document
+  // digests, never the test steps or the user's instructions, go to the server.
+  async bindForTask(select) {
+    if (this.local) return []
+    let raw
+    try { raw = await this.sync() } catch (error) {
+      const cached = await this.#cached(null)
+      if (cached && !select(active(catalog(cached)), cached.revoked).length) return []
+      throw error
+    }
+    const releases = select(active(raw), raw.revoked)
+    const docs = []
+    for (const row of releases) {
+      const release = assertUsableForTask(assertUsable(raw, row.digest))
+      docs.push(requireLiveGuide(this.#terminal(await this.content(release.digest))))
+    }
+    if (docs.length) await this.checkBindings(docs.map(doc => doc.digest), true)
+    return docs
   }
 
   async bind(domain, environment = {}) {
@@ -1346,6 +1421,7 @@ export class TeamKnowledge {
         requireValue(current.operation && !this.local,'该版本不含团队操作')
         return current.operation
       }
+      case 'import-guide': return this.#importGuide(input)
       case 'save': return this.save(input)
       case 'submit': return this.submit(input)
       case 'review': return this.review(input)

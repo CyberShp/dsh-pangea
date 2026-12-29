@@ -6442,7 +6442,132 @@ window.__ModuleLoader__.load({
     return { startingInputs, createRehearsal }
     })()
 
+    const __knowledgeImport = (() => {
+    // Both the browser and the local host validate the envelope. Only a single
+    // selected Markdown body crosses the request boundary. No host paths are used.
+    const fields = ['id','batch','file','category','topic','title','deployment','model','version',
+      'action','articleId','base','ver','body_sha256']
+    const namePattern = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/
+    const digestPattern = /^[a-f0-9]{64}$/
+
+    function guideImportRow(input) {
+      if (!input || fields.some(k => typeof input[k] !== 'string' || input[k].trim() !== input[k])) {
+        throw Error('清单字段不全或格式有误，请检查导出文件')
+      }
+      const row = Object.fromEntries(fields.map(k => [k,input[k]]))
+      if (!namePattern.test(row.id) || !namePattern.test(row.batch) || row.file !== 'guides/'+row.id+'.md') {
+        throw Error('条目标识、批次或 guides 文件位置有误')
+      }
+      if (!digestPattern.test(row.ver) || !digestPattern.test(row.body_sha256)) throw Error('任务版本或正文摘要格式有误')
+      if (!row.category || !/^[\p{L}][\p{L}\p{N}_-]{0,63}$/u.test(row.topic)) throw Error('请检查知识空间和用例领域')
+      if (row.action === 'new') {
+        if (row.articleId || row.base) throw Error('新增条目不能指定原文和基版')
+      } else if (row.action === 'revise') {
+        if (!row.articleId || !digestPattern.test(row.base)) throw Error('修订缺少原文标识或基版摘要')
+      } else throw Error('清单操作应为 new 或 revise')
+      return row
+    }
+
+    // kb.py emits one record per line. Fields never contain line breaks. Embedded
+    // quotes are doubled and spreadsheet-sensitive values have an apostrophe prefix.
+    function csvRecord(line) {
+      const values = []
+      const next = /(?:"((?:[^"]|"")*)"|([^",]*))(,|$)/y
+      while (true) {
+        const match = next.exec(line)
+        if (!match) throw Error('CSV 引号或分隔符有误')
+        const value = match[1] === undefined ? match[2] : match[1].replace(/""/g,'"')
+        values.push(value.replace(/^'(?=[=+@-])/,''))
+        if (!match[3]) return values
+      }
+    }
+
+    function parseRows(name, text) {
+      if (name === 'manifest.json') {
+        try { return JSON.parse(text) } catch { throw Error('manifest.json 格式有误，请重新导出') }
+      }
+      const [first,...lines] = text.split(/\r?\n/).filter(Boolean)
+      const headers = csvRecord(first || '')
+      if (new Set(headers).size !== headers.length || fields.some(k => !headers.includes(k))) {
+        throw Error('fields.csv 表头重复或缺少必需列')
+      }
+      return lines.map(line => {
+        try {
+          const values = csvRecord(line)
+          if (values.length === headers.length) return Object.fromEntries(headers.map((k,i) => [k,values[i]]))
+        } catch { /* A malformed record must not absorb subsequent rows. */ }
+        return null
+      })
+    }
+
+    async function decodeFile(file) {
+      const bytes = await file.arrayBuffer()
+      try { return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes) }
+      catch { throw Error('文件不是有效的 UTF-8 文本') }
+    }
+
+    async function importGuideFolder(files, request, progress, signal) {
+      const selected = new Map()
+      let root
+      for (const file of files) {
+        const [folder,...parts] = (file.webkitRelativePath || '').split('/')
+        if (!folder || !parts.length || (root && root !== folder)) throw Error('请选择一个导出批次目录')
+        root = folder
+        const path = parts.join('/')
+        if (path !== 'manifest.json' && path !== 'fields.csv' && !/^guides\/[^/]+\.md$/.test(path)) continue
+        if (selected.has(path)) throw Error('批次目录存在重复文件')
+        selected.set(path,file)
+      }
+      const name = selected.has('manifest.json') ? 'manifest.json' : 'fields.csv'
+      const manifest = selected.get(name)
+      if (!manifest) throw Error('请选中包含 manifest.json 或 fields.csv 和 guides 子目录的单个导出目录')
+      if (manifest.size > 16 * 1024 * 1024) throw Error('清单超过 16 MiB，请按批次导出')
+      const rows = parseRows(name,(await decodeFile(manifest)).replace(/^\uFEFF/,''))
+      if (!Array.isArray(rows) || !rows.length) throw Error('清单中没有可导入的条目')
+      const counts = new Map()
+      for (const row of rows) {
+        const key = typeof row?.id === 'string' ? row.id.toLowerCase() : null
+        if (key) counts.set(key,(counts.get(key) || 0)+1)
+      }
+      const result = {total:rows.length,done:0,created:0,skipped:0,conflict:0,failed:0,issues:[],stopped:false}
+      let last = 0
+      progress({...result})
+      for (const input of rows) {
+        if (signal?.aborted) break
+        const label = typeof input?.id === 'string' && namePattern.test(input.id) ? input.id : '第 '+(result.done+1)+' 项'
+        try {
+          const row = guideImportRow(input)
+          if (counts.get(row.id.toLowerCase()) !== 1) throw Error('清单内条目标识重复')
+          const selectedBody = selected.get(row.file)
+          if (!selectedBody) throw Error('缺少 '+row.file)
+          if (selectedBody.size > 80000) throw Error('正文超过 80,000 字节')
+          const body = await decodeFile(selectedBody)
+          if (signal?.aborted) break
+          const response = await request('import-guide',{row,body},signal)
+          if (!['created','skipped','conflict'].includes(response?.status)) throw Error('未收到草稿回执，请重选目录核对')
+          result[response.status]++
+          if (response.status === 'conflict') result.issues.push({label,message:response.message,draftId:response.draftId})
+        } catch (error) {
+          if (signal?.aborted) break
+          result.failed++
+          result.issues.push({label,message:error.message || '导入失败'})
+        }
+        result.done++
+        if (Date.now()-last >= 100) {
+          progress({...result})
+          last = Date.now()
+        }
+      }
+      result.stopped = result.done < result.total
+      progress({...result})
+      return result
+    }
+
+    return { guideImportRow, importGuideFolder }
+    })()
+
     const __teamKnowledgeView = (() => {
+    const { importGuideFolder } = __knowledgeImport
     const {groupChecks,progressStep} = __knowledgeDiagnosis
     const {studioStyle} = __knowledgeStudioStyle
     const { createRehearsal } = __knowledgeRehearsal
@@ -6535,6 +6660,50 @@ window.__ModuleLoader__.load({
               onBlur:commit}),
             h('span',null,'/ '+formatCount(pages)),
             tiny('下一页','next',()=>change(page+1),{disabled:page===pages})))
+      }
+      function BatchImport({blocked,run,reload,go}){
+        const picker=React.useRef(null)
+        const current=React.useRef(null)
+        const [report,setReport]=React.useState(null)
+        const [issuePage,setIssuePage]=React.useState(1)
+        React.useEffect(()=>()=>current.current?.abort(),[])
+        function choose(event){
+          const files=Array.from(event.target.files)
+          event.target.value=''
+          if(!files.length||blocked||current.current)return
+          run('正在导入草稿',async()=>{
+            const controller=new AbortController()
+            current.current=controller
+            setReport(null)
+            setIssuePage(1)
+            try{
+              await importGuideFolder(files,request,setReport,controller.signal)
+              await reload()
+            }finally{current.current=null}
+          })
+        }
+        const active=!!current.current
+        const issues=report&&pageSlice(report.issues,issuePage,8)
+        return box('kl-card kl-capacity',
+          listHead('批量导入指南',box('kl-actions',
+            h('input',{type:'file',hidden:true,multiple:true,webkitdirectory:'',ref:picker,disabled:blocked,
+              'aria-label':'选择知识导出目录',onChange:choose}),
+            active?button('停止导入',()=>current.current?.abort()):button(report?'重新选择目录':'选择导出目录',
+              ()=>picker.current?.click(),'primary','folders',{disabled:blocked}))),
+          h('p',null,'选择含 manifest.json 或 fields.csv 和 guides 的批次目录。自动填写适用条件并保存为个人草稿，不会提交审阅。'),
+          report&&h(React.Fragment,null,
+            box('kl-rule'),
+            box('kl-head',h('strong',{role:'status'},(report.stopped?'已停止':report.done===report.total?'已完成':'正在处理')+
+              ' '+formatCount(report.done)+' / '+formatCount(report.total)),
+              box('kl-actions',tag('新增 '+report.created,'green'),tag('已跳过 '+report.skipped),
+                tag('冲突 '+report.conflict,report.conflict?'red':''),tag('失败 '+report.failed,report.failed?'red':''))),
+            h('progress',{'aria-label':'知识导入进度',value:report.done,max:report.total}),
+            (report.stopped||report.failed>0)&&h('p',null,'修正后可重选同一目录继续。相同草稿会跳过，已修改的草稿不会被覆盖。'),
+            issues.count>0&&box('kl-list',...issues.rows.map(({label,message,draftId},i)=>
+              h('div',{className:'kl-rowTitle',key:i},box('kl-stack',h('strong',null,label),h('small',null,message)),
+                draftId&&button('对照原稿',()=>go(route('draft',draftId)),'link',null,{disabled:blocked})))),
+            pageBar(issues,setIssuePage,'bottom'),
+            !active&&button('查看我的草稿',()=>go('/drafts'),'link','next',{disabled:blocked})))
       }
       function DirectoryLinks({rows,selected,render}){
         const [q,setQuery]=React.useState('')
@@ -7019,6 +7188,7 @@ window.__ModuleLoader__.load({
             box('kl-card kl-create',pageTitle('新建学习','学习材料与原脚本对照记录保留在本机。'),
               box('kl-methods',...methods.map(([to,title,desc,sym],i)=>button([
                 badge(sym,i),box('kl-stack',h('strong',null,title),h('p',null,desc)),i===0&&h('span',{className:'kl-begin'},'开始学习',icon('arrow',15)),i!==0&&icon('arrow',16)],()=>start(to),'method')))),
+            h(BatchImport,{blocked,run,reload,go}),
             box('kl-card',listHead('最近学习任务',onward('全部任务','/tasks')),taskList(3))))
         }
         function tasksView(){
@@ -21543,6 +21713,15 @@ window.__ModuleLoader__.load({
       .pangea-lv-tools input[type=search] { flex: 1 1 200px; min-width: 0; }
       .pangea-lv-tools select { flex: 0 1 154px; }
       .pangea-lv-meta { color: #5e6773; font-size: 12px; line-height: 1.6; }
+      .pangea-lv .lv-guides { display:grid; gap:7px; min-width:0; margin:10px 0; overflow-wrap:anywhere }
+      .pangea-lv .lv-guides-head { display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center }
+      .pangea-lv .lv-guides-head > button { margin-left:auto }
+      .pangea-lv .lv-guides ol { display:grid; gap:5px; max-height:220px; overflow:auto; overscroll-behavior:contain; margin:0; padding:0; list-style:none }
+      .pangea-lv .lv-guides li { display:flex; align-items:center; gap:10px; background:#fff; border:1px solid #dce4ed; padding:7px 10px; border-radius:8px }
+      .pangea-lv .lv-guides li > span { flex:1; min-width:0 }
+      .pangea-lv .lv-guides li small { display:block; color:#56687e }
+      .pangea-lv .lv-guides li[data-invalid=true] { border-color:#eec8ac; background:#fff7ed }
+      .pangea-lv .lv-guides li[data-invalid=true] small { color:#934a0d }
       .pangea-lv-table-wrap { overflow-x: auto; }
       .pangea-lv-table-wrap .pangea-lv-table { min-width: 680px; }
       .pangea-lv-table-wrap td { overflow-wrap: anywhere; }
@@ -21811,6 +21990,9 @@ window.__ModuleLoader__.load({
 
     // Only an expanded ordinary-case form needs the published directory. Never
     // fetch article bodies or retain personal drafts, proposals or learning data.
+    const sharedGuideCategories = new Set(['公共操作', '测试工具', '硬件与组网'])
+    const guideLimit = 12
+
     function useCaseGuides(React, domain, scope, expanded) {
       const [open, setOpen] = React.useState('')
       const [list, setList] = React.useState(null)
@@ -21820,7 +22002,9 @@ window.__ModuleLoader__.load({
         const controller = new AbortController()
         const { signal } = controller
         const show = (rows, message = '') => { if (!signal.aborted) setList({ scope, rows, message }) }
-        show([], '正在读取团队目录…')
+        // A collapsed panel cancels this refresh. Retain its last known choices
+        // until a new snapshot arrives. The host rechecks every digest at launch.
+        setList(prev => ({ scope, rows: prev?.scope === scope ? prev.rows : [], message: '正在读取团队目录…' }))
         apiRequest('/api/pangea-companion/knowledge?directory=1', { signal }).then(data => {
           if (data.local) return show([], '当前为个人知识库，不能指定团队指南。')
           if (data.warning) return show([], '团队目录未同步，请重新展开核验条件。')
@@ -21828,7 +22012,7 @@ window.__ModuleLoader__.load({
           const retired = new Set(data.revoked.map(r => r.digest))
           const applicable = [...latest.values()].filter(r => r.articleId && !retired.has(r.digest) &&
             Boolean(r.operation_digest) === Boolean(r.quality_digest) &&
-            r.topic.toLowerCase() === domain.toLowerCase())
+            (r.topic.toLowerCase() === domain.toLowerCase() || sharedGuideCategories.has(r.category)))
           const rows = applicable.filter(r => !r.operation_access)
           show(rows, rows.length ? '' : applicable.length
             ? '此领域的操作仅限隔离复演或专用宿主。请在团队知识库中查看。'
@@ -21841,6 +22025,58 @@ window.__ModuleLoader__.load({
         rows: list?.scope === scope ? list.rows : [],
         message: list?.scope === scope ? list.message : '',
       }
+    }
+
+    const guideScope = r => [r.category, r.topic, r.deployment || '通用形态', r.model, r.version].filter(Boolean).join(' · ')
+    const guideTitle = r => [r.title || r.topic, 'R' + r.revision].join(' · ')
+
+    function CaseGuidePicker({ React, domain, guides, chosen, applicable, problems, busy, change }) {
+      const h = React.createElement
+      const [filter, setFilter] = React.useState('')
+      const full = chosen.length >= guideLimit
+      const selected = new Set(chosen.map(r => r.articleId))
+      const searchable = guides.rows.length > guideLimit
+      const terms = searchable ? filter.toLowerCase().split(/\s+/).filter(Boolean) : []
+      const options = terms.length ? guides.rows.filter(r => {
+        const text = (guideTitle(r) + ' ' + guideScope(r)).toLowerCase()
+        return terms.every(term => text.includes(term))
+      }) : guides.rows
+      const current = chosen.at(-1)
+      const add = event => {
+        const digest = event.target.value
+        if (!digest) return change([])
+        const row = guides.rows.find(r => r.digest === digest)
+        if (!row || full || !applicable(row) || selected.has(row.articleId)) return
+        change([...chosen, row])
+        setFilter('')
+      }
+      const message = guides.message || (full ? '已选满 12 篇，移除后可继续添加。'
+        : terms.length && !options.length ? '没有匹配的指南，请更换关键词。'
+        : chosen.length ? '可继续选择。启动时核对每一篇的版次，正文合计最多 6 万字符。'
+        : '启动时按用例目标、步骤和环境自动组合。也可在此逐篇选定。')
+      return h('div', { className: 'lv-guides', role: 'group', 'aria-label': '核验指南' },
+        h('div', { className: 'lv-guides-head' },
+          h('span', null, '团队指南 · ' + domain),
+          h('small', { 'aria-live': 'polite' }, chosen.length ? '已选 ' + chosen.length + ' / ' + guideLimit + ' 篇' : '自动组合'),
+          chosen.length > 0 && h('button', { type: 'button', className: 'lv-btn', disabled: busy, onClick: () => change([]) }, '清空并恢复自动匹配')),
+        searchable && h('input', { type: 'search', 'aria-label': '筛选团队指南', placeholder: '搜索标题、专题、型号或固件',
+          value: filter, disabled: busy, onChange: e => setFilter(e.target.value) }),
+        h('div', { className: 'pangea-lv-field' },
+          h('select', { 'aria-label': '团队指南', value: current && !terms.length ? current.digest : '',
+            disabled: busy || full || !options.length, onChange: add },
+            h('option', { value: '', disabled: Boolean(terms.length && current) },
+              current ? terms.length ? '继续添加指南' : '自动匹配（清空已选）' : '自动匹配 · 按任务组合'),
+            current && !terms.length && !options.some(r => r.digest === current.digest) &&
+              h('option', { value: current.digest, disabled: true }, guideTitle(current) + ' · 已不可用'),
+            options.map(r => h('option', { key: r.digest, value: r.digest, disabled: selected.has(r.articleId) || !applicable(r) },
+              [selected.has(r.articleId) && '已选', r.title, guideScope(r), 'R' + r.revision].filter(Boolean).join(' · '))))),
+        chosen.length > 0 && h('ol', { 'aria-label': '已选指南' }, chosen.map((r, i) =>
+          h('li', { key: r.digest, 'data-invalid': !!problems[i] },
+            h('span', null, guideTitle(r), h('small', null, [problems[i], guideScope(r)].filter(Boolean).join(' · '))),
+            h('button', { type: 'button', className: 'lv-btn', disabled: busy, 'aria-label': '移除 ' + guideTitle(r),
+              onClick: () => change(chosen.filter(item => item.digest !== r.digest)) }, '移除')))),
+        problems.some(Boolean) && h('small', { role: 'alert', 'data-tone': 'warn' }, '有指南不再适用，请移除对应版本或调整核验条件。'),
+        h('small', { className: 'pangea-lv-meta' }, message))
     }
 
     const routeFields = ['controller', 'array_port', 'array_ip', 'host_nic', 'host_ip']
@@ -21903,16 +22139,21 @@ window.__ModuleLoader__.load({
         .map(key => values[key] || '已清空' + TASK_HINT_FIELDS.find(([field]) => field === key)[1]).join(' · ')
       const fields = TASK_HINT_FIELDS.filter(([, , node]) => !node || env[node])
       const hints = Object.fromEntries(fields.filter(([key]) => values[key]?.trim()).map(([key]) => [key, values[key].trim()]))
-      const chosen = values.guide
-      const count = Object.keys(hints).length + Number(Boolean(chosen))
+      const chosen = values.guides || []
+      const count = Object.keys(hints).length + Number(chosen.length > 0)
       const applicable = r => (!r.deployment || r.deployment === (hints.deployment || env.deployment)) &&
         (!r.model || r.model.toLowerCase() === String(hints.array_model || env.array_model || '').trim().toLowerCase()) &&
         (!r.version || r.version === String(hints.firmware_version || env.firmware_version || env.product_version || env.version || '').trim())
-      const selected = chosen && guides.rows.find(r => r.digest === chosen.digest)
-      const blocked = Boolean(chosen && (!selected || !applicable(selected)))
-      if (chosen) {
-        hints.team_article_id = chosen.articleId
-        hints.team_digest = chosen.digest
+      const problems = chosen.map(guide => {
+        const selected = guides.rows.find(r => r.digest === guide.digest && r.articleId === guide.articleId)
+        return !selected ? '所选版本已不可用' : !applicable(selected) ? '不满足本次条件' : ''
+      })
+      const blocked = problems.some(Boolean)
+      if (chosen.length === 1) {
+        hints.team_article_id = chosen[0].articleId
+        hints.team_digest = chosen[0].digest
+      } else if (chosen.length > 1) {
+        hints.team_guides = chosen.map(({ articleId, digest }) => ({ articleId, digest }))
       }
       const group = (role, title) => {
         const rows = fields.filter(([, , node]) => node === role)
@@ -21945,19 +22186,8 @@ window.__ModuleLoader__.load({
           overrides && h('button', { type: 'button', className: 'pangea-lv-link', disabled: Boolean(busy),
             onClick: () => setDraft({ scope, pathKey, hostKey, values: commonHints(retained) }) }, '恢复目标路径参数'),
           h('small', null, defaults ? '已带入目标路径，可以修改。' : '仅用于本次任务。', '业务 IP 每栏填一个地址，不带掩码，请避开管理地址。'),
-          domain ? h('label', { className: 'pangea-lv-field', style: { marginTop: 8, gridTemplateColumns: 'minmax(0, 1fr)' } },
-            h('span', null, '团队指南 · ' + domain),
-            h('select', { 'aria-label': '团队指南', value: chosen?.digest || '', disabled: Boolean(busy || (!chosen && !guides.rows.length)),
-              onChange: e => {
-                const guide = guides.rows.find(r => r.digest === e.target.value)
-                update('guide', guide)
-              } },
-            h('option', { value: '' }, '自动匹配'),
-            chosen && !selected ? h('option', { value: chosen.digest, disabled: true }, '所选版本已不可用') : null,
-            guides.rows.map(r => h('option', { key: r.digest, value: r.digest, disabled: !applicable(r) },
-              [r.title, r.deployment || '通用形态', r.model, r.version, 'R' + r.revision].filter(Boolean).join(' · ')))),
-            h('small', { role: blocked ? 'alert' : undefined }, blocked ? '本次条件或指南已变化，请重新选择。' :
-              guides.message || '按部署形态、型号和固件筛选。启动时复核版本，已有项目资料优先。')) : null,
+          domain ? h(CaseGuidePicker, { React, domain, guides, chosen, applicable, problems, busy: Boolean(busy),
+            change: rows => update('guides', rows) }) : null,
           group('host', '测试主机'), group('array', '存储阵列'), group(null, '业务资源与说明')),
       }
     }
@@ -22009,6 +22239,30 @@ window.__ModuleLoader__.load({
       return '变体 ' + (index + 1) + (id ? ' · ' + id : '')
     }
 
+    // Read only the task's pinned snapshot, including historical single-guide tasks.
+    function taskGuides(task) {
+      if (Array.isArray(task.team_knowledge_list) && task.team_knowledge_list.length) return task.team_knowledge_list
+      return task.team_knowledge ? [task.team_knowledge] : []
+    }
+
+    function boundGuides(h, task, selectedKeys) {
+      const rows = taskGuides(task).filter(row => !selectedKeys || !row.targets ||
+        row.targets.some(ref => selectedKeys.includes(ref.target_key)))
+      if (!rows.length) return null
+      const labels = new Map((task.targets || []).map(t => [t.target_key, t.display_id || t.title || t.target_key]))
+      function applied(row) {
+        if (!row.targets?.length) return null
+        const names = row.targets.map(ref => (labels.get(ref.target_key) || ref.target_key) +
+          (ref.variant_index == null ? '' : ' · 变体 ' + (ref.variant_index + 1)))
+        return h('small', null, '用于 ' + names.slice(0, 3).join('、') + (names.length > 3 ? ' 等 ' + names.length + ' 项' : ''))
+      }
+      const mode = task.team_knowledge_selected ? '手动选择' : rows.length > 1 ? '自动组合' : '自动匹配'
+      return h('div', { className: 'lv-guides', 'data-testid': 'case-bound-guides' },
+        h('div', { className: 'lv-guides-head' }, '本次绑定的团队指南', h('small', null, mode + ' · ' + rows.length + ' 篇')),
+        h('ol', null, rows.map(r => h('li', { key: r.digest },
+          h('span', null, guideTitle(r), h('small', null, guideScope(r)), applied(r))))))
+    }
+
     function renderCaseDiagnostics(h, task, receipts, selectedKeys) {
       const references = (task.skill_context || []).filter(row => !selectedKeys || selectedKeys.includes(row.target_key))
       const warnings = task.reference_warnings || []
@@ -22025,7 +22279,7 @@ window.__ModuleLoader__.load({
         skipped: '本次沿用可用的原始资料',
         interrupted: '学习已中止，未保存新 Skill',
       }[task.skill_generation?.status]
-      if (!task.team_knowledge && !learning && !references.length && !warnings.length && !cleanup.length && !post) return null
+      if (!learning && !references.length && !warnings.length && !cleanup.length && !post) return null
       const receipt = id => {
         const entry = receipts.get(id)
         if (!id) return null
@@ -22034,7 +22288,6 @@ window.__ModuleLoader__.load({
       }
       return h('details', { 'data-testid': 'case-diagnostics' },
         h('summary', null, '本次依据与清理记录' + (warnings.length ? ' · ' + warnings.length + ' 条提醒' : '')),
-        task.team_knowledge && h('p', null, '团队知识 · ' + task.team_knowledge.topic + (task.team_knowledge.deployment ? ' · ' + task.team_knowledge.deployment : '') + ' R' + task.team_knowledge.revision + ' · ' + task.team_knowledge.title),
         learning ? h('p', { 'data-testid': 'case-skill-learning' }, learning) : null,
         warnings.map((warning, i) => h('p', { key: i, className: 'pangea-lv-banner warn' }, warning)),
         references.map((row, index) => h('div', { key: JSON.stringify([row.target_key, index]) },
@@ -22122,7 +22375,7 @@ window.__ModuleLoader__.load({
         effort ? h('div', null, effort) : null,
         parsed ? h('div', null, (source || '用例') + ' · ' + parsed.count + ' 条用例，' + parsed.candidates + ' 条首读候选') : null,
         parsed?.semantic ? h('div', null, semanticCaption(parsed.semantic)) : null,
-        task.team_knowledge ? h('div', null, '团队指南 · ' + task.team_knowledge.topic + ' · R' + task.team_knowledge.revision) : null,
+        taskGuides(task).length > 0 && h('div', null, '团队指南 · ' + taskGuides(task).length + ' 篇'),
         task.first_observation?.status === 'applied' ? h('div', null, 'Skill 首读回执 · ' + task.first_observation.command_id) : null,
         task.agent_model ? h('div', null, '执行模型 · ' + task.agent_model) : null,
         Number.isSafeInteger(task.execution_metrics?.input?.inline_chars) && Number.isSafeInteger(task.execution_metrics.input.full_chars)
@@ -22214,7 +22467,7 @@ window.__ModuleLoader__.load({
                 task.task_hints?.array_port || task.environment.network.paths.target.array_port].filter(Boolean).join(' → ')), wiring)
           : wiring,
         networkRecovery(h, task.cleanup?.network_check),
-        task.team_knowledge ? h('small', null, '本次绑定的团队指南 · ' + task.team_knowledge.title + ' · R' + task.team_knowledge.revision) : null,
+        boundGuides(h, task, selectedKeys),
         task.error ? h('div', { role: 'alert', className: 'pangea-lv-banner danger' }, task.error) : null,
         changed ? h('div', { role: 'alert', className: 'pangea-lv-banner warn' },
           post.process_alive === false ? '恢复检查未找到原进程，请核对环境。' : '恢复检查发现进程已变化，请核对环境。') : null,
