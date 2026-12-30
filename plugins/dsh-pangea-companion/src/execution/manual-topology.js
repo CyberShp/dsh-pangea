@@ -64,10 +64,15 @@ function scannedCard(row) {
   }
 }
 
-function scannedPort(row) {
-  const slotPort = text(row?.slotPort, 'Slot-Port', 48)
+function scannedLocation(value) {
+  const slotPort = text(value, 'Slot-Port', 48)
   const match = /^[A-D](0|[1-9]\d*)-(0|[1-9]\d*)$/.exec(slotPort)
   if (!match || !Number.isSafeInteger(Number(match[1])) || !Number.isSafeInteger(Number(match[2]))) fail('Slot-Port 无效')
+  return slotPort
+}
+
+function scannedPort(row) {
+  const slotPort = scannedLocation(row?.slotPort)
   if (row.positionOnly === true) {
     const linkStatus = text(row.linkStatus, '端口链路状态', 64)
     if (row.portId || row.nic || row.mac || row.reportedName || row.ifconfigMac || row.bond || row.vrf || row.lacp ||
@@ -143,7 +148,11 @@ function discoveryFields(data) {
       if (!remaining.delete(r?.controller)) fail('端口采集统计控制器重复或无效')
       const read = count(r.read), parsed = count(r.parsed), invalid = count(r.invalid), conflicts = count(r.conflicts)
       if (parsed + invalid + conflicts > read) fail('端口采集统计不一致')
-      return { controller: r.controller, read, parsed, invalid, conflicts }
+      const report = { controller: r.controller, read, parsed, invalid, conflicts }
+      if (Array.isArray(r.unparsedDownSlots) && r.unparsedDownSlots.length) {
+        report.unparsedDownSlots = [...new Set(r.unparsedDownSlots.map(scannedLocation))]
+      }
+      return report
     })
   }
   if (data.unresolvedPorts !== undefined) {

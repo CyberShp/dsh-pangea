@@ -24,6 +24,7 @@ import { LiveVerificationService } from '../src/live-verification.js'
 import { environmentRouteHandler } from '../src/index.js'
 
 const commands = ['head -n 16 /proc/osp/bsp', 'anytest intfboardallinfo', 'anytest sysshowport', arrayNicsCommand + '\n' + lacpCommand]
+const commandText = /head -n|\/proc\/|anytest|intfboardallinfo|sysshowport|ARRAY_NETDEV|ifconfig|\/sys\//i
 const password = 'mock-private-credential'
 // Synthetic controller output. The SSH servers below are local, with no access to physical arrays.
 const bsp = id => 'Product: Dorado\nSlot ID is ' + id + '\n'
@@ -104,8 +105,11 @@ test('Dorado 双控使用已保存的阵列 SSH，按控复用同一连接，保
   assert.equal(result.status, 'ok')
   assert.equal(result.progress.state, 'done')
   const messages = result.progress.events.map(e => e.message)
-  assert.ok(messages.includes('A 控 · anytest intfboardallinfo'))
-  assert.ok(messages.includes('B 控 · anytest sysshowport 执行失败'))
+  assert.ok(messages.includes('连接 1 · 确认控制器归属'))
+  assert.ok(messages.includes('A 控 · 读取卡件信息'))
+  assert.ok(messages.includes('A 控 · 读取物理网口与 Bond4 信息'))
+  assert.ok(messages.includes('B 控 · 读取物理端口和链路状态失败'))
+  assert.doesNotMatch(JSON.stringify([result.progress, result.warnings]), commandText)
   assert.equal(result.progress.events.at(-2).done, 2)
   assert.doesNotMatch(JSON.stringify(result.progress), /primary|secondary|127\.0\.0\.1|eth0|LACP|02:00:00/)
   for (const node of [first, second]) {
@@ -125,7 +129,7 @@ test('Dorado 双控使用已保存的阵列 SSH，按控复用同一连接，保
   assert.equal(remote.nic, undefined)
   assert.equal(remote.bond, undefined)
   assert.equal(result.reports[1].ports, null)
-  assert.match(result.warnings.join(), /secondary.*sysshowport/)
+  assert.match(result.warnings.join(), /secondary.*B 控.*读取物理端口和链路状态失败/)
   assert.ok(Number.isFinite(Date.parse(result.collectedAt)))
   assert.doesNotMatch(JSON.stringify(result), /mock-private-credential|username|password|No001|Slot ID/)
   assert.deepEqual(liveVerification.getLocks(), {})
@@ -300,7 +304,11 @@ test('控制器不明时跳过，重复指向同一控时不混用。单条命�
     if (step === 1) return i === 3 ? { success: false, timed_out: true, error: password } : board('TOE')
     return 'portid: 0x80005 slot-port: D0-0 link_status: NOT_KNOWN'
   })
-  const result = await collectDorado(f)
+  const messages = []
+  const result = await collectDorado({ ...f, progress: (_, text) => messages.push(text) })
+  assert.ok(messages.includes('连接 1 · 确认控制器归属，未识别到有效数据'))
+  assert.ok(messages.includes('D 控 · 读取卡件信息超时'))
+  assert.doesNotMatch(JSON.stringify([messages, result.warnings]), commandText)
   assert.ok(peak <= 2)
   assert.deepEqual(result.reports.map(r => r.controller), ['D'])
   assert.equal(result.reports[0].boards, null)
@@ -320,7 +328,11 @@ test('全失败时不生成空快照，错误脱敏且释放连接、核验锁',
     if (i === 1) throw new Error(password)
     return step === 0 ? bsp(0) : password
   })
-  await assert.rejects(collectDorado(f), e => e.statusCode === 502 && !e.message.includes(password))
+  await assert.rejects(collectDorado(f), e => {
+    assert.match(e.message, /A 控.*读取卡件信息.*未识别到有效数据/)
+    assert.doesNotMatch(e.message, commandText)
+    return e.statusCode === 502 && !e.message.includes(password)
+  })
   assert.ok(f.clients.every(c => c.closed))
   assert.deepEqual(f.liveVerification.getLocks(), {})
 })

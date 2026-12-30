@@ -9,6 +9,8 @@ import { PangeaSshRuntime } from '../src/execution/ssh.js'
 
 const commands = ['display interface brief', 'display lldp neighbor', 'display mac-address dynamic', 'display lldp local',
   'display eth-trunk', 'display port vlan', 'display interface']
+const actions = ['读取物理端口状态', '读取 LLDP 邻居表', '读取动态 MAC 地址表', '读取本机 LLDP 信息',
+  '读取链路聚合信息', '读取端口 VLAN 配置', '读取接口详情和收发统计']
 const interfaces = [
   'PHY: Physical',
   'Interface                  PHY     Protocol    InUti OutUti inErrors outErrors',
@@ -211,8 +213,8 @@ test('本地 SSH2 交换机交互式终端自动翻页，单次登录只读七�
   const server = await switchServer(t, true)
   const messages = []
   const result = await collectSwitch({ ...options(server.port), progress: (_, text) => messages.push(text) })
-  assert.deepEqual(messages.filter(text => text.startsWith('display ')), commands)
-  assert.doesNotMatch(messages.join(), /internal banner|test-switch-secret|switch-reader|Welcome|CE-lab/)
+  assert.deepEqual(messages.slice(1, -1), actions)
+  assert.doesNotMatch(messages.join(), /display |internal banner|test-switch-secret|switch-reader|Welcome|CE-lab/)
   assert.equal(server.connections(), 1)
   assert.deepEqual(server.writes, [commands[0] + '\n', commands[1] + '\n', ' ', ...commands.slice(2).map(c => c + '\n')])
   assert.deepEqual(result.warnings, [])
@@ -243,8 +245,8 @@ test('仅支持 exec 的 SSH2，LLDP 权限不足时保留接口状态与 MAC', 
   const server = await switchServer(t, false)
   const messages = []
   const result = await collectSwitch({ ...options(server.port), progress: (_, text) => messages.push(text) })
-  assert.deepEqual(messages.filter(text => text.startsWith('display ')), commands)
-  assert.doesNotMatch(messages.join(), /test-switch-secret|switch-reader/)
+  assert.deepEqual(messages.slice(1, -1), actions)
+  assert.doesNotMatch([...messages, ...result.warnings].join(), /display |test-switch-secret|switch-reader/)
   assert.equal(server.connections(), 1)
   assert.deepEqual(server.writes, commands)
   assert.equal(result.ports[0].link, 'up')
@@ -275,7 +277,11 @@ test('取消交互采集时关闭 PTY 和 SSH，第一条命令无有效物理�
   await assert.rejects(collectSwitch({ ...options(), ssh, signal: controller.signal }), { name: 'AbortError' })
   assert.deepEqual(closed, ['pty', 'ssh'])
   channel.write = () => channel.emit('close')
-  await assert.rejects(collectSwitch({ ...options(), ssh }), { statusCode: 502 })
+  await assert.rejects(collectSwitch({ ...options(), ssh }), error => {
+    assert.match(error.message, /交换机物理端口数据/)
+    assert.doesNotMatch(error.message, /display /)
+    return error.statusCode === 502
+  })
 })
 
 test('基础采集超时报 504，辅助表截断时不会读出部分邻居', async () => {
@@ -283,7 +289,13 @@ test('基础采集超时报 504，辅助表截断时不会读出部分邻居', a
     createSession: () => ({ getClient: async () => ({}), close() {} }),
     exec: async () => ({ timed_out: true }),
   }
-  await assert.rejects(collectSwitch({ ...options(), ssh }), { statusCode: 504 })
+  const messages = []
+  await assert.rejects(collectSwitch({ ...options(), ssh, progress: (_, text) => messages.push(text) }), error => {
+    assert.match(error.message, /超时/)
+    assert.equal(messages.at(-1), actions[0])
+    assert.doesNotMatch([...messages, error.message].join(), /display /)
+    return error.statusCode === 504
+  })
   ssh.exec = async (_, command) => ({ success: true, stdout: {
     [commands[0]]: interfaces,
     [commands[1]]: lldp + '\n    ---- More ----',

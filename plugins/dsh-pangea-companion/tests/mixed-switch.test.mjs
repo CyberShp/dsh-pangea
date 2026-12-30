@@ -77,8 +77,12 @@ test('完整空表只放行发包和双标记复核，不把同一次采集复�
   assert.match(evaluateSwitchEvidence(before, after, host, host.ports[0]).reason, /阵列/)
   assert.deepEqual(history, Array(2).fill(['open', 'display interface brief', 'display lldp neighbor',
     'display mac-address dynamic', 'display lldp local', 'close']).flat())
-  assert.match(JSON.stringify(events), /探测前.*探测后/)
-  assert.doesNotMatch(JSON.stringify(events), /192\.0|ssh-secret|operator|02:00/)
+  for (const phase of ['探测前', '探测后']) {
+    const reads = events.filter(([, title, , total]) => title.startsWith(phase) && total === 4)
+    assert.deepEqual(reads.map(([, , done]) => done), [0, 1, 2, 3])
+    assert.match(reads[0][1], /交换机 1\/1 · 读取物理端口状态/)
+  }
+  assert.doesNotMatch(JSON.stringify(events), /display |192\.0|ssh-secret|operator|02:00/)
 })
 
 test('多台交换机逐台核对，只给探测后新学到的唯一干净物理口候选', async () => {

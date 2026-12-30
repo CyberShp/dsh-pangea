@@ -8,6 +8,27 @@ function lines(text) {
   return (typeof text === 'string' ? text : '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/\r\n?|\n/)
 }
 
+// Cross-check the source independently of the column parser. A damaged row
+// can still identify a socket worth reviewing. This never creates a port,
+// selects a NIC or changes a link state. Only normalized locations survive.
+export function unparsedDownSlots(text, ports) {
+  const known = new Set(ports?.map(p => p.slotPort))
+  const pending = new Set()
+  for (const line of lines(text)) {
+    if (!/\b(?:LINK[-_ ]?)?DOWN\b/i.test(line) || /\b(?:PCI-?E?|FC|SAS|(?:LINK[-_ ]?)?UP)\b/i.test(line)) continue
+    const labelled = /\b(?:slot[-_ ]?port|port[-_ ]?id|card|name|link[-_ ]?status|running[-_ ]?state)\s*[:=：]/i.test(line)
+    if (labelled ? !/\blink[-_ ]?status\s*[:=：]\s*(?:LINK[-_ ]?)?DOWN\b/i.test(line)
+      : !/\b(?:NIC|ETH(?:ERNET)?|(?:eth|en)[\w-]*\d[\w-]*)\b/i.test(line)) continue
+    const positions = [...line.matchAll(/(?:^|[\s,;|=:：])([A-D])(\d+)-(\d+)(?=$|[\s,;|])/gi)]
+    if (positions.length !== 1) continue
+    const [, ctrl, board, port] = positions[0]
+    if (!Number.isSafeInteger(+board) || !Number.isSafeInteger(+port)) continue
+    const location = ctrl.toUpperCase() + Number(board) + '-' + Number(port)
+    if (!known.has(location)) pending.add(location)
+  }
+  return [...pending]
+}
+
 export function parseController(text) {
   const slots = new Set()
   for (const line of lines(text)) {
@@ -29,8 +50,11 @@ const commonLabels = /(?:board|port)[-_ ]?id|slot[-_ ]?port|link[-_ ]?status|mac
 const fields = labels => new RegExp(String.raw`(?:^|[\s,;|])(${labels}|[a-z]\w*(?=\s*[:=：]))\b\s*(?:[:=：]\s*)?`, 'gi')
 const boardField = fields(commonLabels.source + '|port[-_ ]?(?:count|num(?:ber)?)')
 const portField = fields(commonLabels.source + '|card|name')
-// Missing values and a shifted Slot-Port in the CARD column are ambiguous.
-const nonNic = card => !!card && !/^(?:nic|-+|unknown|null|none|n\/a|undefined|[a-d]\d+-\d+)$/i.test(card)
+// Only confirmed non-network records can be skipped before diagnostics.
+const nonNic = card => /^(?:pci-?e?|fc|sas)(?:$|[-_ /])/i.test(card)
+const nicCard = card => /^(?:nic|eth(?:ernet)?|以太网卡?)$/i.test(card)
+const physicalName = name => isPhysicalNicName(name) && /^(?:eth|en)[\w-]*\d[\w-]*$/i.test(name)
+const position = value => /^[a-d]\d+-\d+$/i.test(value)
 
 function setField(row, key, value) {
   if (['portcount', 'portnum', 'portnumber'].includes(key)) {
@@ -72,23 +96,64 @@ function shortenedSpan(row, labels, data) {
     const value = data[i]
     // A bare number could be a speed. A word like AUTO isn't a NIC.
     if (key === 'portid' && !/^0x[\da-f]+$/i.test(value)) return false
-    if (key === 'name' && !/^(?:eth|en)[\w-]*\d[\w-]*$/i.test(value)) return false
+    if (key === 'name' && !physicalName(value)) return false
   }
   for (const [i, key] of fields.entries()) if (portKeys.includes(key)) setField(row, key, data[i])
   return true
+}
+
+// A padded TSV can have surplus tabs, even in front of the state when
+// Speed is omitted. Keep explicit blanks until the row actually overflows.
+function inactiveCells(names, values, spaced) {
+  const state = names.indexOf('linkstatus')
+  const card = names.indexOf('card')
+  while (values.length > names.length && !values.at(-1)) values.pop()
+  if (values.filter(position).length > 1) return []
+  // Other fields (e.g. RunningState) can contain DOWN too. Read a complete
+  // aligned record by header. Require a unique state only to recover a shift.
+  if (values.length === names.length && position(values[names.indexOf('slotport')]) &&
+      observedState(values[state]) !== 'unknown') return values
+  if (values.filter(v => observedState(v) !== 'unknown').length > 1) return []
+  const freeTail = spaced && !portKeys.includes(names.at(-1))
+  if (freeTail && values.length > names.length && inactivePort(values[state])) {
+    // An auxiliary last column can contain free text such as "Not Available".
+    values.length = names.length
+  }
+  // An explicit blank link column followed by a note or RunningState
+  // must stay unknown. Neither is a substitute for Link_Status.
+  if (!values[state] && inactivePort(values[state + 1]) && names[state + 1]) {
+    if (!metric(names[state + 1])) return values
+    values.splice(state, 1)
+  }
+  if (values.length > names.length && values.includes('')) {
+    const compact = values.filter(Boolean)
+    if (position(compact[names.indexOf('slotport')]) && inactivePort(compact[state])) values = compact
+  }
+  if (card >= 0 && (values.length < names.length || freeTail) && !values.some(nicCard) && !values.some(nonNic)) {
+    // A space-aligned blank CARD collapses to no token. Restore only a
+    // blank and only when the other identity columns map exactly. A two-word
+    // trailing metric can mask this missing column by keeping the same width.
+    for (const fields of [values, values.toSpliced(card, 0, '')]) {
+      if (position(fields[names.indexOf('slotport')]) && physicalName(fields[names.indexOf('name')]) &&
+          inactivePort(fields[state])) return names.map((_, i) => fields[i] ?? '')
+    }
+  }
+  return values
 }
 
 // In space-aligned output an unused NIC may lack PortId, Name, Speed or MAC.
 // Locate a single explicit inactive socket, without shifting arbitrary fields
 // left or assigning the row number to PortId. Never repair an online reading.
 function inactiveRow(names, values, structured) {
-  const positions = values.filter(v => /^[a-d]\d+-\d+$/i.test(v))
+  const positions = values.filter(position)
   const states = values.filter(v => observedState(v) !== 'unknown')
   if (positions.length !== 1 || states.length !== 1 || !inactivePort(states[0])) return
   const row = { slotport: positions[0], linkstatus: states[0] }
-  if (values.some(v => /^(?:pcie?|fc|sas)$/i.test(v))) return
+  const columnOfState = names[values.indexOf(states[0])]
+  if (!portKeys.includes(columnOfState) && !metric(columnOfState)) return
+  if (values.some(nonNic)) return
   if (names.includes('card')) {
-    const cards = values.filter(v => /^nic$/i.test(v))
+    const cards = values.filter(nicCard)
     if (cards.length !== 1) return
     row.card = cards[0]
   }
@@ -184,11 +249,23 @@ function* records(text, keys) {
       }
       const spaced = !tabs && delimiter !== '|'
       if (spaced && values.length !== names.length) values = cells(line, /\s+/)
-      if (keys === portKeys && values.length < names.length && values.some(inactivePort)) {
-        const card = values[names.indexOf('card')]
-        if (/^(?:pcie?|fc|sas)$/i.test(card) && !values.some(v => /^nic$/i.test(v))) continue
-        yield inactiveRow(names, values, !spaced) || {}
-        continue
+      if (keys === portKeys) {
+        // Only whitespace-delimited fields split LINK DOWN or DOWN (0).
+        if (spaced) for (let i = 1; i < values.length; i++) {
+          const joined = values[i - 1] + ' ' + values[i]
+          if (inactivePort(joined)) {
+            values.splice(i - 1, 2, joined)
+            i--
+          }
+        }
+        if (values.some(inactivePort)) {
+          if (nonNic(values[names.indexOf('card')]) && !values.some(nicCard)) continue
+          values = inactiveCells(names, values, spaced)
+          if (values.length < names.length) {
+            yield inactiveRow(names, values, !spaced) || {}
+            continue
+          }
+        }
       }
       if (values.length === names.length - 1) {
         // Whitespace collapses an empty Name before a recognizable link state.
@@ -320,13 +397,18 @@ export function parseBoards(text) {
 
 export function parsePorts(text, { rejectedSlots } = {}) {
   const ports = collect(text, portKeys, '端口', 'slotPort', row => {
-    if (Object.hasOwn(row, 'card') && row.card.toUpperCase() !== 'NIC') return
     const match = /^([A-D])(\d+)-(\d+)$/i.exec(row.slotport)
     if (!match) return
     // Repeated zero/all-ones placeholders on disconnected sockets do not
     // identify the NIC. Exclude them from both PortId deduplication and I/O.
     const positionOnly = inactivePort(row.linkstatus) &&
       /^(?:-+|-1|null|none|unknown|undefined|n\/a|0+|0x0+|4294967295|(?:0x)?f{8})?$/i.test(row.portid ?? '')
+    if (Object.hasOwn(row, 'card') && !nicCard(row.card)) {
+      // A missing card type cannot qualify an online port for probing.
+      if (!/^(?:-+|unknown|null|none|n\/a|undefined)?$/i.test(row.card) ||
+          observedState(row.linkstatus) !== 'down' || positionOnly ||
+          !/^(?:\d+|0x[\da-f]+)$/i.test(row.portid) || !physicalName(row.name)) return
+    }
     if (!positionOnly && (!row.portid || !/^[a-z\d][a-z\d_.-]*$/i.test(row.portid) ||
         /^(?:null|none|unknown|undefined)$/i.test(row.portid))) return
     const controller = match[1].toUpperCase()

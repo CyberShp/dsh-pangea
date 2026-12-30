@@ -97,5 +97,5 @@ test('设备库区分空口、未采集、本次未采到和未知，待定位�
   assert.equal(summary(), '7 个端口 · UP 1 · DOWN 1 · 空口 2 · 未采集 1 · 本次未采到 1 · 未知 1')
   await render(createManualDevices, { devices: [{ ...device, discovery: {
     ...device.discovery, failedAt: '2026-12-28T01:10:00Z' } }] })
-  assert.equal(summary(), '7 个端口 · UP 0 · DOWN 0 · 未采集 1 · 未知 6')
+  assert.equal(summary(), '7 个端口 · UP 0 · DOWN 未确认 · 未采集 1 · 未知 6')
 })

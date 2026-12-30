@@ -12550,7 +12550,11 @@ window.__ModuleLoader__.load({
     function observedState(status) {
       if (isEmptyPort(status)) return 'empty'
       const value = String(status || '').trim().toUpperCase()
-      return value === 'LINK_UP' ? 'up' : value === 'LINK_DOWN' ? 'down' : 'unknown'
+      // Match the entire link_status value only. A reason, another status or
+      // a numeric code alone cannot establish a link state. Keep the original
+      // spelling on the observation and the existing strict rule for live I/O.
+      if (/^(?:LINK(?:[_-]|\s+)?)?DOWN(?:\s*\(\s*(?:0X[\dA-F]+|\d+)\s*\))?$/.test(value)) return 'down'
+      return value === 'LINK_UP' ? 'up' : 'unknown'
     }
 
     function inactivePort(status) {
@@ -12704,26 +12708,39 @@ window.__ModuleLoader__.load({
       if (device?.kind !== 'array' || !device.discovery || !device.slots?.length) return device
       const byId = new Map(device.ports.map(p => [p.id, p]))
       const names = new Set(device.ports.map(p => p.name.toLowerCase()))
+      // When the board has no explicit width, show only the exact positions
+      // mentioned by this scan, never infer intervening sockets or LED states.
+      const hints = new Map()
+      if (!device.discovery.failedAt) for (const report of device.discovery.portReports || []) {
+        for (const position of report.unparsedDownSlots || []) {
+          const [source, index] = position.split('-')
+          if (!hints.has(source)) hints.set(source, new Set())
+          hints.get(source).add(Number(index))
+        }
+      }
       let added = false
       const slots = device.slots.map(slot => {
         const count = cardPortCount(slot.observed)
-        if (!count || slot.portIds.length >= count) return slot
+        const pending = hints.size && hints.get(previousSource(slot, byId))
+        if (count ? slot.portIds.length >= count : !pending) return slot
         const positions = new Map()
         for (const id of slot.portIds) {
           const port = byId.get(id)
           if (!port) return slot
           const index = port.observed ? portIndex(port.observed) : slotIndex(port.name, slot.name)
-          if (index === null || index >= count || positions.has(index)) return slot
+          if (index === null || (count && index >= count) || positions.has(index)) return slot
           positions.set(index, id)
         }
         const portIds = []
-        for (let index = 0; index < count; index++) {
+        const indices = count ? Array.from({ length: count }, (_, i) => i) :
+          [...new Set([...positions.keys(), ...pending])].sort((a, b) => a - b)
+        for (const index of indices) {
           let id = positions.get(index)
           if (!id) {
             const name = slot.name + '.P' + index
             if (names.has(name.toLowerCase())) continue
             id = ':position:' + name
-            byId.set(id, { id, name, link: 'unknown', displayOnly: true })
+            byId.set(id, { id, name, link: 'unknown', displayOnly: true, ...(pending && pending.has(index) && { downHint: true }) })
             names.add(name.toLowerCase())
             added = true
           }
@@ -12831,6 +12848,14 @@ window.__ModuleLoader__.load({
       const owners = new Map(result.reports.map(row => [row.profileId, row.controller]))
       const portReports = result.reports.flatMap(({ controller, portDiagnostics }) =>
         portDiagnostics ? [{ controller, ...portDiagnostics }] : [])
+      // An intact copy from another controller may have resolved a damaged row.
+      if (portReports.some(r => r.unparsedDownSlots)) {
+        const placed = new Set(groups.flatMap(g => g.ports.map(p => p.slotPort)))
+        for (const report of portReports) if (report.unparsedDownSlots) {
+          report.unparsedDownSlots = report.unparsedDownSlots.filter(key => !placed.has(key))
+          if (!report.unparsedDownSlots.length) delete report.unparsedDownSlots
+        }
+      }
       const discovery = {
         collectedAt: result.collectedAt, controllers,
         ...(portReports.length && { portReports }), ...(disputed && { disputed }),
@@ -12930,7 +12955,7 @@ window.__ModuleLoader__.load({
     }
 
     function portObservationText(device, port) {
-      if (port.displayOnly) return '按卡件规格显示 · 未采集'
+      if (port.displayOnly) return port.downHint ? '发现断链标记 · 位置待核对' : '按卡件规格显示 · 未采集'
       if (device.switchDiscovery) return switchPortText(device, port)
       if (port.hostObserved) {
         const host = port.hostObserved
@@ -13217,25 +13242,36 @@ window.__ModuleLoader__.load({
     function arrayInventory(d) {
       const stamp = d.discovery
       const pending = pendingArrayPorts(d)
-      const unreported = arrayDisplayDevice(d).ports.length - d.ports.length
+      const display = arrayDisplayDevice(d)
+      const unreported = display.ports.length - d.ports.length
       const review = new Set((stamp?.unresolvedPorts || []).map(p => p.slotPort))
       const logged = stamp?.controllers || []
-      const empty = () => ({ online: 0, named: 0, down: [] })
-      const byController = new Map(logged.map(id => [id, empty()]))
+      const byController = new Map()
+      const partial = new Set()
+      function controller(id) {
+        if (!byController.has(id)) byController.set(id, { online: 0, named: 0, down: [], reported: 0, unconfirmed: new Set() })
+        return byController.get(id)
+      }
+      logged.forEach(controller)
       const totals = { up: 0, down: 0, empty: 0, unknown: 0, placed: 0 }
-      let named = 0
+      let named = 0, stale = 0, unobserved = 0
+      let issues = ''
       if (stamp?.collectedAt && !stamp.failedAt) {
         // Only a fresh report can assert LINK_DOWN. A card's advertised width,
         // a missing NIC mapping and a missing wire say nothing about its LEDs.
-        const slots = slotNames(d)
+        const slots = slotNames(display)
+        const owners = new Map((display.slots || []).map(s => [s.name, s.observed?.controller || /^([A-D])\.IOM/.exec(s.name)?.[1]]))
+        const confirmedDown = new Set()
         function add(p, port) {
           const id = p.slotPort[0]
-          if (!byController.has(id)) byController.set(id, empty())
-          const counts = byController.get(id)
+          const counts = controller(id)
+          counts.reported++
           const link = observedState(p.linkStatus)
+          if (link === 'unknown' || review.has(p.slotPort)) partial.add(id)
           totals[link]++
           if (port) totals.placed++
           if (link === 'down') {
+            confirmedDown.add(p.slotPort)
             counts.down.push({ slotPort: p.slotPort, nic: p.nic, reportedName: p.reportedName, portId: p.portId,
               mac: p.mac, ifconfigMac: p.ifconfigMac, review: review.has(p.slotPort),
               name: port ? fullPortName(port.name, slots.get(port.id)) : '' })
@@ -13244,26 +13280,61 @@ window.__ModuleLoader__.load({
           counts.online++
           if (logged.includes(id) && p.nic) { counts.named++; named++ }
         }
-        for (const port of d.ports) {
+        for (const port of display.ports) {
           if (port.observed?.collectedAt === stamp.collectedAt) add(port.observed, port)
+          else if (port.observed) {
+            partial.add(port.observed.slotPort[0])
+            stale++
+          } else if (slots.has(port.id)) {
+            partial.add(owners.get(slots.get(port.id)))
+            if (!port.displayOnly) unobserved++
+          }
         }
         for (const p of pending) add(p)
+        // A report can include other controllers. Unparsed positions are hints only,
+        // never observations, and must not inflate the port or DOWN counts.
+        const reports = stamp.portReports || []
+        for (const report of reports) {
+          const positions = report.unparsedDownSlots || []
+          for (const position of positions) {
+            if (confirmedDown.has(position)) continue
+            controller(position[0]).unconfirmed.add(position)
+            partial.add(position[0])
+          }
+          if (!report.parsed || report.invalid + report.conflicts > positions.length) partial.add(report.controller)
+        }
+        const missing = logged.filter(id => !controller(id).reported || (reports.length && !reports.some(r => r.controller === id && r.parsed)))
+        missing.forEach(id => partial.add(id))
+        const staleCards = (d.slots || []).filter(s => s.observed && s.observed.collectedAt !== stamp.collectedAt)
+        for (const slot of staleCards) partial.add(slot.observed.controller)
+        if ((stamp.portCoverageIncomplete || stamp.disputed) && !partial.size) logged.forEach(id => partial.add(id))
+        const unbound = stamp.profiles?.filter(p => !p.controller).length
+        const unconfirmed = [...byController.values()].reduce((n, group) => n + group.unconfirmed.size, 0)
+        issues = [arrayScanIssues(stamp, unreported, unconfirmed),
+          missing.length && missing.join('/') + ' 控未采到完整端口记录',
+          unbound && unbound + ' 条连接未确认登录控',
+          unobserved && unobserved + ' 个已登记端口未采集',
+          stale && stale + ' 个历史端口未确认', staleCards.length && staleCards.length + ' 张历史卡件未确认',
+          totals.unknown && totals.unknown + ' 个端口链路状态未知'].filter(Boolean).join(' · ')
       }
       const login = (stamp?.failedAt ? '上次登录控 ' : '登录控 ') + (logged.join('/') || '未确认')
       const placement = (stamp?.unplaced?.length || 0) + ' 处待定位' + (review.size ? ' · ' + review.size + ' 口待核对' : '')
-      return { pending, unreported, byController, logged, login, totals,
+      const noDown = issues || !stamp?.collectedAt || stamp.failedAt || !(totals.placed + pending.length) ? '未确认' : '本次未发现'
+      return { pending, unreported, byController, logged, login, totals, issues, noDown, partial,
         summary: login + ' · ' + placement + ' · 在线且有网卡名 ' + named + ' 口' }
     }
 
     function arrayControllerRows(h, inventory, compact = false) {
-      return [...inventory.byController].map(([ctrl, { online, named, down }]) => {
-        if (compact && !down.length) return null
-        const label = ctrl + ' 控 · LINK_DOWN ' + down.length + ' 口'
+      return [...inventory.byController].map(([ctrl, { online, named, down, unconfirmed }]) => {
+        if (compact && !down.length && !unconfirmed.size) return null
+        const label = ctrl + ' 控 · LINK_DOWN ' + (down.length ? down.length + ' 口' :
+          inventory.logged.includes(ctrl) && !inventory.partial.has(ctrl) ? '本次未发现' : '未确认')
         const info = inventory.logged.includes(ctrl)
           ? '在线口中已匹配网卡名 ' + named + ' 口' + (online > named ? '，其余在线口请展开查看原因' : '')
           : '未登录，仅有其他控制器的回显，请检查该控连接并重新采集'
         return h('div', { key: ctrl, className: 'md-scan-ctrl' },
           label, !compact && ' · 在线 ' + online + ' 口 · ' + info,
+          unconfirmed.size > 0 && h('div', null, '发现断链标记，以下位置待核对 · ' + [...unconfirmed].join('、')),
           down.length > 0 && h('ul', { className: 'md-down-list', 'aria-label': label, tabIndex: 0 },
             down.map(({ slotPort, name, nic, reportedName, portId, review, mac, ifconfigMac }) => h('li', { key: slotPort },
               h('b', null, name || slotPort),
@@ -13273,12 +13344,14 @@ window.__ModuleLoader__.load({
       })
     }
 
-    function arrayScanIssues(stamp, unreported = 0) {
+    function arrayScanIssues(stamp, unreported = 0, unconfirmed) {
       if (!stamp || stamp.failedAt) return ''
       const reports = stamp.portReports || []
       const invalid = reports.reduce((n, row) => n + row.invalid, 0)
       const conflicts = reports.reduce((n, row) => n + row.conflicts, 0)
-      return [unreported && '按规格另有 ' + unreported + ' 口未采集',
+      unconfirmed ??= new Set(reports.flatMap(row => row.unparsedDownSlots || [])).size
+      return [unreported && '另有 ' + unreported + ' 口未采集',
+        unconfirmed && unconfirmed + ' 个位置的断链标记未确认',
         invalid && invalid + ' 条记录未识别', conflicts && conflicts + ' 处端口回显冲突',
         stamp.disputed && stamp.disputed + ' 处跨控回显不一致',
         stamp.unresolvedPorts?.length && stamp.unresolvedPorts.length + ' 口归属待核对',
@@ -13288,13 +13361,13 @@ window.__ModuleLoader__.load({
     function scanSummary(d, inventory = arrayInventory(d)) {
       const stamp = d.discovery
       if (!stamp) return ''
-      if (stamp.failedAt) return '采集失败 · 端口状态未知 · ' + inventory.summary
+      if (stamp.failedAt) return '采集失败 · 端口状态未知 · 断链数未确认 · ' + inventory.summary
       const cards = (d.slots || []).filter(s => s.observed?.collectedAt === stamp.collectedAt).length
       const { up, down, empty, unknown, placed } = inventory.totals
-      const issues = arrayScanIssues(stamp, inventory.unreported)
+      const { issues } = inventory
       return inventory.login + ' · 已定位 ' + cards + ' 张卡、' + placed + ' 口' +
         (stamp.unplaced?.length ? ' · ' + stamp.unplaced.length + ' 处待定位（' + (inventory.pending.length - (stamp.unresolvedPorts?.length || 0)) + ' 口）' : '') +
-        ' · 本次合计 ' + up + ' 亮 / ' + down + ' 灭 / ' + unknown + ' 未知' +
+        ' · 本次合计 ' + up + ' 亮 / ' + (down ? down + ' 灭' : '断链' + inventory.noDown) + ' / ' + unknown + ' 未知' +
         (empty ? ' / ' + empty + ' 空口' : '') +
         (issues ? ' · ' + issues : '')
     }
@@ -13303,7 +13376,7 @@ window.__ModuleLoader__.load({
       const inventory = arrayInventory(device)
       const failed = device.discovery.failedAt
       const reports = device.discovery.portReports
-      const issue = arrayScanIssues(device.discovery, inventory.unreported)
+      const issue = inventory.issues
       const className = failed ? 'md-scan-warn' : issue ? 'md-scan-result md-scan-warn' : 'md-scan-result'
       return h('div', { className, role: 'status' },
         scanSummary(device, inventory),
@@ -14723,7 +14796,7 @@ window.__ModuleLoader__.load({
     const { doradoModels, doradoProfile } = __doradoCatalog
     const { createDoradoEditor, displayPortLink, doradoEditorCss, fitDorado, portState } = __doradoEditor
     const { observedState, scanDorado } = __doradoDiscovery
-    const { arrayControllerRows, arrayInventory, arrayScanIssues, doradoPreview, discoveryCss, scanSummary } = __doradoDiscoveryView
+    const { arrayControllerRows, arrayInventory, doradoPreview, discoveryCss, scanSummary } = __doradoDiscoveryView
     const kinds = { host: '主机', array: '阵列', switch: '交换机' }
     const legacyHostModels = { '2288H': 'FusionServer Pro', TaiShan: 'TaiShan', DP: 'DP' }
     function hostTitle(device) {
@@ -14794,9 +14867,9 @@ window.__ModuleLoader__.load({
       const diff = conflicts.get(device.id) || 0
       const issues = [
         failed && '采集失败 · 端口状态未知',
-        arrayScanIssues(device.discovery, array?.unreported),
+        array?.issues,
         diff && '当前组网 · ' + diff + ' 条接线不符', wiredDown && wiredDown + ' 个已接线口 Down',
-        stale && stale + ' 个历史端口未确认', staleCards && staleCards + ' 张历史卡件未确认',
+        !array && stale && stale + ' 个历史端口未确认',
       ].filter(Boolean)
       return { device, refs, scan, counts, array, cards, slots: inventory.length, issues,
         flags: { attention: !!(issues.length || unplaced), diff: !!diff, failed, stale: !!(stale || staleCards), unplaced: !!unplaced,
@@ -15292,7 +15365,7 @@ window.__ModuleLoader__.load({
           const needsModel = draft.kind === 'array' && !profile
           const updated = preview?.revision === connection.revision && !scan?.failedAt
           const warnings = updated && preview?.warnings
-          const review = draft.kind === 'array' && scan && arrayScanIssues(scan, arrayInventory(draft).unreported)
+          const review = draft.kind === 'array' && scan && arrayInventory(draft).issues
           return h('section', { className: 'md-card md-scan', 'aria-label': '采集预览' },
             h('div', { className: 'md-row md-between' }, h('h4', null, '采集预览'),
               scan && h('time', { className: 'md-muted', dateTime: scan.collectedAt },
@@ -15392,7 +15465,8 @@ window.__ModuleLoader__.load({
         function card({ device, refs, scan, counts, array, cards, slots, issues, flags }) {
           const { up, down, empty, unreported, stale, unknown } = counts
           const total = up + down + empty + unreported + stale + unknown
-          const summary = [total + ' 个端口', 'UP ' + up, 'DOWN ' + down,
+          const downLabel = array && !down ? array.noDown : down
+          const summary = [total + ' 个端口', 'UP ' + up, 'DOWN ' + downLabel,
             empty && '空口 ' + empty, unreported && '未采集 ' + unreported,
             stale && '本次未采到 ' + stale, '未知 ' + unknown].filter(Boolean).join(' · ')
           const changes = compared?.get(device.id)
@@ -20211,7 +20285,8 @@ window.__ModuleLoader__.load({
         for (const p of arrayDisplayDevice(d).ports) {
           if (p.displayOnly) {
             decisions.push({ device: d, label: p.name, key: d.id + '/' + p.id, link: 'unknown', status: '未采集',
-              reasonCode: 'unreported', reason: '未登记 · 按卡件规格显示，无采集记录', canSend: false, canListen: false })
+              reasonCode: 'unreported', reason: p.downHint ? '发现断链标记 · 位置待核对' : '未登记 · 按卡件规格显示，无采集记录',
+              canSend: false, canListen: false })
             continue
           }
           const a = { deviceId: d.id, portId: p.id }

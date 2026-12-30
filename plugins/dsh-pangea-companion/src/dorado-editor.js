@@ -54,7 +54,7 @@ export function arrayMacText(observation) {
 }
 
 export function portObservationText(device, port) {
-  if (port.displayOnly) return '按卡件规格显示 · 未采集'
+  if (port.displayOnly) return port.downHint ? '发现断链标记 · 位置待核对' : '按卡件规格显示 · 未采集'
   if (device.switchDiscovery) return switchPortText(device, port)
   if (port.hostObserved) {
     const host = port.hostObserved

@@ -7,7 +7,11 @@ export const isEmptyPort = status => /^(?:PORT_EMPTY|EMPTY_PORT|LINK_EMPTY|EMPTY
 export function observedState(status) {
   if (isEmptyPort(status)) return 'empty'
   const value = String(status || '').trim().toUpperCase()
-  return value === 'LINK_UP' ? 'up' : value === 'LINK_DOWN' ? 'down' : 'unknown'
+  // Match the entire link_status value only. A reason, another status or
+  // a numeric code alone cannot establish a link state. Keep the original
+  // spelling on the observation and the existing strict rule for live I/O.
+  if (/^(?:LINK(?:[_-]|\s+)?)?DOWN(?:\s*\(\s*(?:0X[\dA-F]+|\d+)\s*\))?$/.test(value)) return 'down'
+  return value === 'LINK_UP' ? 'up' : 'unknown'
 }
 
 export function inactivePort(status) {
@@ -161,26 +165,39 @@ export function arrayDisplayDevice(device) {
   if (device?.kind !== 'array' || !device.discovery || !device.slots?.length) return device
   const byId = new Map(device.ports.map(p => [p.id, p]))
   const names = new Set(device.ports.map(p => p.name.toLowerCase()))
+  // When the board has no explicit width, show only the exact positions
+  // mentioned by this scan, never infer intervening sockets or LED states.
+  const hints = new Map()
+  if (!device.discovery.failedAt) for (const report of device.discovery.portReports || []) {
+    for (const position of report.unparsedDownSlots || []) {
+      const [source, index] = position.split('-')
+      if (!hints.has(source)) hints.set(source, new Set())
+      hints.get(source).add(Number(index))
+    }
+  }
   let added = false
   const slots = device.slots.map(slot => {
     const count = cardPortCount(slot.observed)
-    if (!count || slot.portIds.length >= count) return slot
+    const pending = hints.size && hints.get(previousSource(slot, byId))
+    if (count ? slot.portIds.length >= count : !pending) return slot
     const positions = new Map()
     for (const id of slot.portIds) {
       const port = byId.get(id)
       if (!port) return slot
       const index = port.observed ? portIndex(port.observed) : slotIndex(port.name, slot.name)
-      if (index === null || index >= count || positions.has(index)) return slot
+      if (index === null || (count && index >= count) || positions.has(index)) return slot
       positions.set(index, id)
     }
     const portIds = []
-    for (let index = 0; index < count; index++) {
+    const indices = count ? Array.from({ length: count }, (_, i) => i) :
+      [...new Set([...positions.keys(), ...pending])].sort((a, b) => a - b)
+    for (const index of indices) {
       let id = positions.get(index)
       if (!id) {
         const name = slot.name + '.P' + index
         if (names.has(name.toLowerCase())) continue
         id = ':position:' + name
-        byId.set(id, { id, name, link: 'unknown', displayOnly: true })
+        byId.set(id, { id, name, link: 'unknown', displayOnly: true, ...(pending && pending.has(index) && { downHint: true }) })
         names.add(name.toLowerCase())
         added = true
       }
@@ -288,6 +305,14 @@ export function mergeDorado(device, result, profiles, makeId = createId) {
   const owners = new Map(result.reports.map(row => [row.profileId, row.controller]))
   const portReports = result.reports.flatMap(({ controller, portDiagnostics }) =>
     portDiagnostics ? [{ controller, ...portDiagnostics }] : [])
+  // An intact copy from another controller may have resolved a damaged row.
+  if (portReports.some(r => r.unparsedDownSlots)) {
+    const placed = new Set(groups.flatMap(g => g.ports.map(p => p.slotPort)))
+    for (const report of portReports) if (report.unparsedDownSlots) {
+      report.unparsedDownSlots = report.unparsedDownSlots.filter(key => !placed.has(key))
+      if (!report.unparsedDownSlots.length) delete report.unparsedDownSlots
+    }
+  }
   const discovery = {
     collectedAt: result.collectedAt, controllers,
     ...(portReports.length && { portReports }), ...(disputed && { disputed }),

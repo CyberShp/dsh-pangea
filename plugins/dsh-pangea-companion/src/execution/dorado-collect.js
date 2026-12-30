@@ -1,6 +1,6 @@
 import { endpointAlias } from './environment.js'
 import { inactivePort } from '../dorado-discovery.js'
-import { parseBoards, parseController, parsePorts } from './dorado-output.js'
+import { parseBoards, parseController, parsePorts, unparsedDownSlots } from './dorado-output.js'
 import { arrayNicsCommand, arrayNicInventory } from './array-nics.js'
 import { lacpCommand, parseLacp } from './lacp.js'
 
@@ -53,18 +53,22 @@ async function collectOne(env, ssh, signal, progress, ordinal) {
     // between reading Slot ID and reading controller-local BoardIDs.
     const client = await session.getClient()
     const fixedSession = { getClient: () => client }
-    async function read(command, parse, timeout, title = command) {
+    // The same description feeds the live status, history and saved warnings.
+    // Keep the SSH command out of all three, including partial failures.
+    async function read(title, command, parse, timeout) {
+      const step = source + ' · ' + title
       let result
       try {
         signal?.throwIfAborted()
-        progress?.('collect', source + ' · ' + title)
+        progress?.('collect', step)
         result = await ssh.exec(alias, command, timeout, { guard: true, session: fixedSession, signal })
       } catch {
         // SSH errors, stderr and unparsed output can contain private details.
       }
       if (!result?.success) {
-        if (!signal?.aborted) progress?.('collect', source + ' · ' + title + (result?.timed_out ? ' 超时' : ' 执行失败'))
-        warnings.push(label + title + (result?.timed_out ? ' 执行超时。' : ' 执行失败。'))
+        const message = step + (result?.timed_out ? '超时' : '失败')
+        if (!signal?.aborted) progress?.('collect', message)
+        warnings.push(label + message + '。')
         return null
       }
       try {
@@ -72,35 +76,44 @@ async function collectOne(env, ssh, signal, progress, ordinal) {
         for (const notice of rows.warnings || []) warnings.push(label + notice)
         return rows
       } catch {
-        progress?.('collect', source + ' · ' + title + ' 未识别到有效数据')
-        warnings.push(label + title + ' 未识别到有效数据。')
+        const message = step + '，未识别到有效数据'
+        progress?.('collect', message)
+        warnings.push(label + message + '。')
         return null
       }
     }
-    const controller = await read('head -n 16 /proc/osp/bsp', parseController, 5000)
+    const controller = await read('确认控制器归属', 'head -n 16 /proc/osp/bsp', parseController, 5000)
     if (!controller) return { warnings }
     source = controller + ' 控'
-    const boards = await read('anytest intfboardallinfo', parseBoards, 15000)
+    const boards = await read('读取卡件信息', 'anytest intfboardallinfo', parseBoards, 15000)
     if (boards) progress?.('collect', source + ' · 识别 ' + boards.length + ' 张卡件')
     const rejectedSlots = new Set()
     let portDiagnostics
-    const ports = await read('anytest sysshowport', text => {
+    const ports = await read('读取物理端口和链路状态', 'anytest sysshowport', text => {
+      let rows
       try {
-        const rows = parsePorts(text, { rejectedSlots })
+        rows = parsePorts(text, { rejectedSlots })
         portDiagnostics = rows.diagnostics
         return rows
       } catch (error) {
         portDiagnostics = error.diagnostics
         throw error
+      } finally {
+        if (portDiagnostics) {
+          const pending = unparsedDownSlots(text, rows)
+          if (pending.length) portDiagnostics.unparsedDownSlots = pending
+        }
       }
     }, 15000)
     if (portDiagnostics) progress?.('collect', source + ' · 回显 ' + portDiagnostics.read + ' 条端口记录，解析 ' +
       portDiagnostics.parsed + ' 条，未识别 ' + portDiagnostics.invalid + ' 条，冲突 ' + portDiagnostics.conflicts + ' 处')
+    if (portDiagnostics?.unparsedDownSlots) progress?.('collect', source + ' · 另有 ' +
+      portDiagnostics.unparsedDownSlots.length + ' 个位置出现断链标记，需核对')
     let sharedMacs = []
     if (ports?.some(p => p.controller === controller && !p.positionOnly)) {
-      const inventory = await read(arrayNicsCommand + '\n' + lacpCommand, stdout => ({
+      const inventory = await read('读取物理网口与 Bond4 信息', arrayNicsCommand + '\n' + lacpCommand, stdout => ({
         ...arrayNicInventory(controller, ports, stdout), partners: parseLacp(stdout),
-      }), 10000, '物理网口与 Bond4 信息')
+      }), 10000)
       const local = ports.filter(p => p.controller === controller && !p.positionOnly)
       for (const p of local) p.nicMapping = inventory ? inventory.mapping.get(p.slotPort) : 'failed'
       if (inventory) {

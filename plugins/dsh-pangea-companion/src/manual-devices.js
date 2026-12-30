@@ -14,7 +14,7 @@ import { deviceRemovalMessage, planDeviceRemoval } from './manual-wiring.js'
 import { doradoModels, doradoProfile } from './dorado-catalog.js'
 import { createDoradoEditor, displayPortLink, doradoEditorCss, fitDorado, portState } from './dorado-editor.js'
 import { observedState, scanDorado } from './dorado-discovery.js'
-import { arrayControllerRows, arrayInventory, arrayScanIssues, doradoPreview, discoveryCss, scanSummary } from './dorado-discovery-view.js'
+import { arrayControllerRows, arrayInventory, doradoPreview, discoveryCss, scanSummary } from './dorado-discovery-view.js'
 
 const kinds = { host: '主机', array: '阵列', switch: '交换机' }
 const legacyHostModels = { '2288H': 'FusionServer Pro', TaiShan: 'TaiShan', DP: 'DP' }
@@ -86,9 +86,9 @@ function libraryEntry(device, refs, conflicts) {
   const diff = conflicts.get(device.id) || 0
   const issues = [
     failed && '采集失败 · 端口状态未知',
-    arrayScanIssues(device.discovery, array?.unreported),
+    array?.issues,
     diff && '当前组网 · ' + diff + ' 条接线不符', wiredDown && wiredDown + ' 个已接线口 Down',
-    stale && stale + ' 个历史端口未确认', staleCards && staleCards + ' 张历史卡件未确认',
+    !array && stale && stale + ' 个历史端口未确认',
   ].filter(Boolean)
   return { device, refs, scan, counts, array, cards, slots: inventory.length, issues,
     flags: { attention: !!(issues.length || unplaced), diff: !!diff, failed, stale: !!(stale || staleCards), unplaced: !!unplaced,
@@ -584,7 +584,7 @@ export function createManualDevices(React, request) {
       const needsModel = draft.kind === 'array' && !profile
       const updated = preview?.revision === connection.revision && !scan?.failedAt
       const warnings = updated && preview?.warnings
-      const review = draft.kind === 'array' && scan && arrayScanIssues(scan, arrayInventory(draft).unreported)
+      const review = draft.kind === 'array' && scan && arrayInventory(draft).issues
       return h('section', { className: 'md-card md-scan', 'aria-label': '采集预览' },
         h('div', { className: 'md-row md-between' }, h('h4', null, '采集预览'),
           scan && h('time', { className: 'md-muted', dateTime: scan.collectedAt },
@@ -684,7 +684,8 @@ export function createManualDevices(React, request) {
     function card({ device, refs, scan, counts, array, cards, slots, issues, flags }) {
       const { up, down, empty, unreported, stale, unknown } = counts
       const total = up + down + empty + unreported + stale + unknown
-      const summary = [total + ' 个端口', 'UP ' + up, 'DOWN ' + down,
+      const downLabel = array && !down ? array.noDown : down
+      const summary = [total + ' 个端口', 'UP ' + up, 'DOWN ' + downLabel,
         empty && '空口 ' + empty, unreported && '未采集 ' + unreported,
         stale && '本次未采到 ' + stale, '未知 ' + unknown].filter(Boolean).join(' · ')
       const changes = compared?.get(device.id)

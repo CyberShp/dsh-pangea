@@ -100,6 +100,7 @@ test('设备管理采集、保存、重开均可见未接线和待定位 LINK_DO
   assert.match(find('.md-scan-warn').textContent, /采集失败.*状态未知/)
   assert.equal(find('.md-down-list'), null)
   await click('mt-device-save')
-  assert.match(find('.md-readout').textContent, /DOWN 0.*采集失败/)
+  assert.match(find('.md-readout').textContent, /DOWN 未确认.*采集失败/)
+  assert.doesNotMatch(find('.md-readout').textContent, /DOWN 0|0 灭/)
   assert.equal(find('.md-down-list'), null)
 })

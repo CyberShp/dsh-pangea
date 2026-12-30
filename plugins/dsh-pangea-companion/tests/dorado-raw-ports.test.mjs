@@ -104,3 +104,76 @@ test('整批无有效记录时错误只携带汇总计数，不携带原始回�
     })
   }
 })
+
+test('断链口的额外制表符、尾部多词描述不能吞掉三个已有 PortId 和 Name 的端口', () => {
+  for (const sep of ['\t', '|', ' ']) {
+    const text = table([[...header, 'Speed'], [...row(0), '25G'],
+      [...row(1), '', ''], [...row(2).toSpliced(3, 0, ''), '-'],
+      [...row(3), 'Not Available']], sep)
+    const ports = parsePorts(text)
+    assert.deepEqual(identity(ports), expected, text)
+    assert.deepEqual(ports.diagnostics, { read: 4, parsed: 4, invalid: 0, conflicts: 0 })
+  }
+  const shifted = table([[...header, 'Speed'], [...row(0), '25G'],
+    ...[1, 2, 3].map(i => row(i).toSpliced(4, 0, ''))], '\t')
+  assert.deepEqual(identity(parsePorts(shifted)), expected)
+})
+
+test('空格表中多词断链状态仍归属于 Link_Status，保留原文和网卡名', () => {
+  const status = ['LINK_UP', 'LINK DOWN', 'LINK_DOWN (0)', 'DOWN (0x01)']
+  for (const sep of [' ', '   ', '\t']) {
+    const text = table([[...header, 'Speed'], ...status.map((s, i) => [...row(i).with(4, s), i ? 'Not Available' : '25G'])], sep)
+    const ports = parsePorts(text)
+    assert.deepEqual(identity(ports), expected.map((r, i) => r.with(3, status[i])), text)
+    assert.deepEqual(ports.map(p => p.link), ['up', 'down', 'down', 'down'])
+  }
+})
+
+test('四口重采的 576 种组合：分隔符、卡类型、速率、断链标记和对齐空位同时变化', () => {
+  for (const sep of [' ', '   ', '\t', '|']) for (const card of ['NIC', '', '-', 'ETH']) {
+    for (const speed of ['', '25G', 'Not Available']) for (const gap of [-1, 4, 6]) {
+      for (const state of ['LINK_DOWN', 'LINK DOWN', 'DOWN', 'LINK_DOWN (0x1)']) {
+        const rows = [1, 2, 3].map(i => {
+          const fields = [String(101 + i), card, 'A1-' + i, 'eth-s' + (4 + i), state, speed]
+          if (gap >= 0) fields.splice(gap, 0, '')
+          return fields
+        })
+        const text = table([[...header, 'Speed'], [...row(0), '25G'], ...rows], sep)
+        const ports = parsePorts(text)
+        assert.deepEqual(ports.map(p => p.link), ['up', 'down', 'down', 'down'], text)
+        assert.deepEqual(identity(ports), expected.map((r, i) => i ? [String(101 + i), r[1], r[2], state] : r), text)
+      }
+    }
+  }
+})
+
+test('以太网别名、CARD 空白或未上报时，仍按明确的物理位置、独立 ID、网卡名和断链状态登记', () => {
+  for (const sep of [' ', '\t', '|']) {
+    for (const card of ['ETH', 'Ethernet', '以太网卡', '', '-', 'N/A', 'UNKNOWN']) {
+      const text = table([header, row(0), ...[1, 2, 3].map(i => row(i).with(1, card))], sep)
+      assert.deepEqual(identity(parsePorts(text)), expected, text)
+    }
+  }
+  const missing = table([header, row(0), ...[1, 2, 3].map(i => row(i).toSpliced(1, 1))], '\t')
+  assert.deepEqual(identity(parsePorts(missing)), expected)
+  const [port] = parsePorts('PortId: 0x102 CARD: - Slot-Port: A1-1 Name: eth-s5 Link_Status: LINK_DOWN')
+  assert.deepEqual(identity([port]), [expected[1]])
+})
+
+test('不把错列、重复位置或状态、备注的 DOWN 当作断链，不静默忽略未知卡型的可疑记录', () => {
+  const data = [[...header, 'Note'], [...row(0), 'OK'], ...['PCIE', 'FC', 'SAS'].map(card => [...row(1).with(1, card), '-']),
+    [...row(1).with(1, 'UNKNOWN').with(3, '-'), '-'], [...row(1).with(1, 'UNLISTED').with(3, 'port1'), '-'],
+    [...row(1).with(1, '').with(0, '-'), '-'], [...row(1), 'A1-2'], [...row(1), 'LINK_UP', 'extra'],
+    ['0x102', 'NIC', 'LINK_DOWN', 'eth-s5', 'A1-1', '-']]
+  const ports = parsePorts(table(data, '\t'))
+  assert.deepEqual(identity(ports), expected.slice(0, 1))
+  assert.deepEqual(ports.diagnostics, { read: 7, parsed: 1, invalid: 6, conflicts: 0 })
+  for (const label of ['RunningState', 'Note']) {
+    const [p] = parsePorts(table([[...header, label], [...row(1).with(4, ''), 'DOWN']], '\t'))
+    assert.equal(p.link, 'unknown')
+    for (const sep of [' ', '\t', '|']) {
+      const rows = [0, 1, 2, 3].map(i => [...row(i), i === 2 ? 'LINK_DOWN' : 'DOWN'])
+      assert.deepEqual(identity(parsePorts(table([[...header, label], ...rows], sep))), expected)
+    }
+  }
+})

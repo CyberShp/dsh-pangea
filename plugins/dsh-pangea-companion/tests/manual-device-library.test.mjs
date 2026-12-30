@@ -56,7 +56,7 @@ test('阵列列表统计已定位及待定位端口，跨控和历史网卡名�
   assert.match(readout(), /登录控 A.*1 处待定位.*在线且有网卡名 1 口.*1 个历史端口未确认/)
   assert.equal(ui.find('time').getAttribute('datetime'), collectedAt)
   await ui.render({ devices: [{ ...device, discovery: { ...device.discovery, failedAt } }] })
-  assert.match(readout(), /UP 0 · DOWN 0 · 未知 7.*在线且有网卡名 0 口.*采集失败/)
+  assert.match(readout(), /UP 0 · DOWN 未确认 · 未知 7.*在线且有网卡名 0 口.*采集失败/)
 })
 
 test('设备库明确显示采集失败，重试仅触及当前筛选下的失败设备', async t => {

@@ -4,6 +4,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { doradoDevice } from '../src/dorado-catalog.js'
+import { arrayDisplayDevice, mergeDorado, observedState } from '../src/dorado-discovery.js'
+import { arrayInventory, scanSummary } from '../src/dorado-discovery-view.js'
+import { portObservationText } from '../src/dorado-editor.js'
+import { probeInventory } from '../src/probe-inventory.js'
 import { createManualDevices } from '../src/manual-devices.js'
 import { collectDorado } from '../src/execution/dorado-collect.js'
 import { endpointAlias } from '../src/execution/environment.js'
@@ -19,7 +23,7 @@ const wireCopy = data => JSON.parse(JSON.stringify(data))
 // Each controller legitimately reuses PortIds and Linux interface names.
 // Simulate the SSH boundary only. The collector, JSON transport, editor and
 // topology storage all handle real rows, including missing trailing cells.
-function fixture({ legacy, dual, sysfs, omitSpeed }) {
+function fixture({ legacy, dual, sysfs, omitSpeed, padded, output }) {
   const records = (dual ? ['A', 'B'] : ['A']).map((ctrl, i) => ({
     id: ctrl, name: ctrl, array: { ip: '192.0.2.' + (i + 1), username: 'reader', port: 22, has_password: true },
   }))
@@ -34,12 +38,15 @@ function fixture({ legacy, dual, sysfs, omitSpeed }) {
       const record = owner(alias)
       const ctrl = record.id
       if (command.includes('/proc/osp/bsp')) return { success: true, stdout: 'Slot ID is ' + records.indexOf(record) }
-      if (command === 'anytest intfboardallinfo') return { success: true, stdout: 'BoardID: 1\nModel: 4×25G' }
+      if (command === 'anytest intfboardallinfo') return { success: true, stdout: 'BoardID: 1\nModel: ' +
+        (padded || output ? '25G RoCE' : '4×25G') }
       if (command === 'anytest sysshowport') {
+        if (output) return { success: true, stdout: output(ctrl) }
         const rows = indices.map(i => {
           const offline = down[ctrl].includes(i)
           const fields = [portId(i), 'NIC', ctrl + '1-' + i, name(i), offline ? 'LINK_DOWN' : 'LINK_UP']
           if (!offline || !omitSpeed) fields.push(offline ? '' : '25G')
+          if (padded && offline) fields.push('')
           return fields.join('\t')
         })
         return { success: true, stdout: ['PortId\tCARD\tSlot-Port\tName\tLink_Status\tSpeed', ...rows].join('\r\n') }
@@ -197,3 +204,65 @@ test('旧档案未分槽同名口首次归槽复用原 ID，保存和重采保�
 
 test('双控同名口分别显示断链，缺少 sysfs 时展示回显 Name 且不冒充已核实网卡', t =>
   rescan(t, { dual: true, sysfs: false }))
+
+test('卡件未声明口数且三个 DOWN 口多出对齐 Tab，重采、保存、重开均为一亮三灭', t =>
+  rescan(t, { sysfs: true, padded: true }))
+
+async function replay(output, dual = false) {
+  const { records, ssh, initial } = fixture({ output, dual, sysfs: true })
+  const profiles = records.map(({ id, array }) => ({ id, ip: array.ip }))
+  const messages = []
+  const response = await collectDorado({ ssh, profiles, progress: (_, label) => messages.push(label),
+    environments: { list: async () => records }, liveVerification: { acquireLocks: () => [], releaseLocks() {} } })
+  const { device } = mergeDorado(initial.devices[0], wireCopy(response), profiles)
+  return { device: topologySnapshot({ ...initial, devices: [wireCopy(device)] }).devices[0], messages }
+}
+
+test('无法归属的断链标记只保留位置，不凭空补口、不探测、不带回命令或备注', async () => {
+  const damaged = '102 X-UNKNOWN A1-3 eth-s7 LINK_DOWN private-note'
+  const output = () => ['PortId CARD Slot-Port Name Link_Status Note',
+    '101 NIC A1-0 eth-s4 LINK_UP OK', damaged, damaged, '103 FC A1-2 - LINK_DOWN OK',
+    '104 PCIE A1-1 - LINK_DOWN OK'].join('\n')
+  const { device, messages } = await replay(output)
+  assert.deepEqual(device.discovery.portReports[0].unparsedDownSlots, ['A1-3'])
+  assert.doesNotMatch(JSON.stringify({ device, messages }), /private-note|anytest|head -n/)
+  assert.match(messages.join(' '), /1 个位置出现断链标记/)
+  assert.equal(device.ports.length, 1)
+  assert.equal(arrayInventory(device).totals.down, 0)
+  assert.doesNotMatch(scanSummary(device), /0 灭|DOWN 0/)
+  const view = arrayDisplayDevice(device)
+  assert.deepEqual(view.ports.map(p => p.name), ['A.IOM1.P0', 'A.IOM1.P3'])
+  assert.equal(view.ports[1].displayOnly, true)
+  assert.equal(view.ports[1].link, 'unknown')
+  assert.equal(arrayDisplayDevice(view), view)
+  assert.match(portObservationText(device, view.ports[1]), /断链标记.*待核对/)
+  const candidate = probeInventory([device], [])[1]
+  assert.equal(candidate.canListen, false)
+  assert.match(candidate.reason, /断链标记.*待核对/)
+  device.discovery.failedAt = device.discovery.collectedAt
+  assert.equal(arrayDisplayDevice(device).ports.length, 1)
+})
+
+test('其他控制器的有效回显可消除疑似漏报，不能重复计数或覆盖已识别的状态', async () => {
+  const { device } = await replay(ctrl => ['PortId CARD Slot-Port Name Link_Status',
+    ctrl === 'A' ? '101 NIC A1-0 eth-s4 LINK_UP' : '102 NIC B1-1 eth-s5 LINK_DOWN',
+    '102 X-UNKNOWN B1-1 eth-s5 LINK_DOWN'].join('\n'), true)
+  assert.equal(device.discovery.portReports.some(row => row.unparsedDownSlots), false)
+  assert.equal(arrayInventory(device).totals.down, 1)
+  assert.equal(arrayDisplayDevice(device).ports.length, 2)
+})
+
+test('只从完整链路状态值认定断链，保留原始值，不能凭说明、数字或模糊前缀点灯', async () => {
+  for (const state of ['DOWN', 'link-down', 'LINK DOWN', 'LinkDown', 'LINK_DOWN (0x1)']) {
+    assert.equal(observedState(state), 'down')
+  }
+  for (const state of ['0', 'DOWN_TIMEOUT', 'NOT LINK_DOWN', 'LINK_DOWN → LINK_UP', 'ADMIN_DOWN', 'UP']) {
+    assert.equal(observedState(state), 'unknown')
+  }
+  const { device } = await replay(() => ['PortId CARD Slot-Port Name Link_Status',
+    '101 NIC A1-0 eth-s4 LINK_UP', '102 ETH A1-1 eth-s5 LINK DOWN',
+    '103 - A1-2 eth-s6 LINK_DOWN(0)', '104 NIC A1-3 eth-s7 DOWN'].join('\n'))
+  assert.deepEqual(device.ports.map(p => p.observed.linkStatus), ['LINK_UP', 'LINK DOWN', 'LINK_DOWN(0)', 'DOWN'])
+  assert.deepEqual(arrayInventory(device).byController.get('A').down.map(p => p.nic), ['eth-s5', 'eth-s6', 'eth-s7'])
+  assert.equal(probeInventory([device], []).filter(p => p.canListen).length, 1)
+})

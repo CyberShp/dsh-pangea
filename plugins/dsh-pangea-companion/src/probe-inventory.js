@@ -21,7 +21,8 @@ export function probeInventory(devices, rows, links = [], mixed = false, probePo
     for (const p of arrayDisplayDevice(d).ports) {
       if (p.displayOnly) {
         decisions.push({ device: d, label: p.name, key: d.id + '/' + p.id, link: 'unknown', status: '未采集',
-          reasonCode: 'unreported', reason: '未登记 · 按卡件规格显示，无采集记录', canSend: false, canListen: false })
+          reasonCode: 'unreported', reason: p.downHint ? '发现断链标记 · 位置待核对' : '未登记 · 按卡件规格显示，无采集记录',
+          canSend: false, canListen: false })
         continue
       }
       const a = { deviceId: d.id, portId: p.id }

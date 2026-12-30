@@ -30,6 +30,43 @@ function conflict() {
   return saved(d)
 }
 const text = d => doradoPreview((_, __, ...children) => children.flat().filter(Boolean).join(' '), d, doradoProfile(d))
+const online = rows.map(row => row.replace('DOWN', 'UP\t25G'))
+
+test('全 UP、漏采、无端口、冲突、状态未知和历史未刷新均不显示误导性的零值', () => {
+  const complete = saved(read(base(), online).device)
+  assert.match(text(complete), /4 亮.*LINK_DOWN 本次未发现/)
+  const check = (device, reason) => {
+    const preview = text(device)
+    assert.match(preview, /断链未确认.*A 控 · LINK_DOWN 未确认/)
+    assert.doesNotMatch(preview, /0 灭|LINK_DOWN 0/)
+    assert.match(preview, reason)
+  }
+  check(saved(read(base(), [online[0]]).device), /另有 3 口未采集/)
+  check(saved(read(complete, [online[0]], 1).device), /3 个历史端口未确认/)
+  check(saved(read(base(), [...online.slice(0, 3), online[3].replace('LINK_UP', 'UNSPECIFIED')]).device), /1 个端口链路状态未知/)
+  for (const [patch, reason] of [[{ invalid: 1 }, /1 条记录未识别/], [{ conflicts: 1 }, /1 处端口回显冲突/]]) {
+    const d = structuredClone(complete)
+    Object.assign(d.discovery.portReports[0], { read: 5, ...patch })
+    check(saved(d), reason)
+  }
+  check(saved({ ...base(), discovery: { ...complete.discovery, portReports: [], portCoverageIncomplete: true } }), /A 控未采到完整端口记录/)
+})
+
+test('未确认的断链位置按所属控制器去重，只提示待核对，不计入实测；失败后不展示旧提示', () => {
+  const d = read(base(), online).device
+  d.discovery.controllers.push('B')
+  d.discovery.profiles.push({ id: 'b', ip: '192.0.2.22', controller: 'B' })
+  d.discovery.portReports[0].unparsedDownSlots = ['B1-1', 'B1-2']
+  d.discovery.portReports.push({ controller: 'B', read: 1, parsed: 0, invalid: 1, conflicts: 0, unparsedDownSlots: ['B1-2'] })
+  const reopened = saved(d)
+  assert.match(text(reopened), /2 个位置的断链标记未确认.*A 控 · LINK_DOWN 本次未发现.*B 控 · LINK_DOWN 未确认.*待核对.*B1-1、B1-2/)
+  assert.deepEqual(arrayInventory(reopened).totals, { up: 4, down: 0, empty: 0, unknown: 0, placed: 4 })
+  assert.equal(reopened.ports.length, 4)
+  assert.equal(rackSignals(reopened).down, 0)
+  reopened.discovery.failedAt = '2026-12-29T02:02:00.000Z'
+  assert.match(text(reopened), /采集失败.*断链数未确认/)
+  assert.doesNotMatch(text(reopened), /B1-1|B1-2|LINK_DOWN 0|0 灭/)
+})
 
 test('归属冲突时保留实测 DOWN 和旧端点，保存重开后仍可查看，取消冲突再采只认一次', () => {
   const before = conflict()

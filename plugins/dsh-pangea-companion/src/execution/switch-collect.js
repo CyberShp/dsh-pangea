@@ -3,12 +3,20 @@ import { attachSwitchDetails, switchMacEntries } from './switch-details.js'
 import { endpointHost } from './ssh.js'
 import { attachSwitchEvidence, attachSwitchLocal, switchInterfaces } from './switch-output.js'
 
-const localCommand = 'display lldp local'
-const base = ['display interface brief', 'display lldp neighbor', 'display mac-address dynamic', localCommand]
+// Shell and exec share the same operations. Only the title goes to progress.
+const base = [
+  { command: 'display interface brief', title: '读取物理端口状态' },
+  { command: 'display lldp neighbor', title: '读取 LLDP 邻居表' },
+  { command: 'display mac-address dynamic', title: '读取动态 MAC 地址表' },
+  { command: 'display lldp local', title: '读取本机 LLDP 信息', timeout: 3000 },
+]
 // Three bulk reads keep the command count independent of the port count.
 // Before/after direct-path checks intentionally collect only the four base tables.
-const extended = [...base, 'display eth-trunk', 'display port vlan', 'display interface']
-const timeout = command => command === localCommand ? 3000 : command === 'display interface' ? 30_000 : 15_000
+const extended = [...base,
+  { command: 'display eth-trunk', title: '读取链路聚合信息' },
+  { command: 'display port vlan', title: '读取端口 VLAN 配置' },
+  { command: 'display interface', title: '读取接口详情和收发统计', timeout: 30_000 },
+]
 const maxOutput = 2 * 1024 * 1024
 const more = /----[ \t]*More[ \t]*----/i
 const clean = text => text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\x08/g, '')
@@ -35,7 +43,7 @@ function readShell(client, commands, signal, progress) {
       timer = setTimeout(() => {
         replies.timedOut = true
         finish(replies)
-      }, timeout(commands[replies.length]))
+      }, commands[replies.length].timeout ?? 15_000)
     }
     function send(value) {
       try { channel.write(value) } catch { abort() }
@@ -61,8 +69,9 @@ function readShell(client, commands, signal, progress) {
       if (replies.length === commands.length) return finish(replies)
       buffer = ''
       arm()
-      progress?.('collect', commands[replies.length], replies.length, commands.length)
-      send(commands[replies.length] + '\n')
+      const { command, title } = commands[replies.length]
+      progress?.('collect', title, replies.length, commands.length)
+      send(command + '\n')
     }
     signal?.addEventListener('abort', abort, { once: true })
     arm()
@@ -86,12 +95,12 @@ async function readExec(client, ssh, commands, signal, progress) {
   const session = { getClient: () => client }
   const replies = []
   let interrupted = false
-  for (const command of commands) {
+  for (const { command, title, timeout = 15_000 } of commands) {
     signal?.throwIfAborted()
     if (interrupted && replies.length >= 3) break
-    progress?.('collect', command, replies.length, commands.length)
+    progress?.('collect', title, replies.length, commands.length)
     let result
-    try { result = await ssh.exec('', command, timeout(command), { guard: true, session, signal }) } catch {}
+    try { result = await ssh.exec('', command, timeout, { guard: true, session, signal }) } catch {}
     if (result?.success && result.stdout?.length < maxOutput && !more.test(result.stdout)) {
       replies.push(clean(result.stdout))
     } else if (!replies.length) {
@@ -141,7 +150,7 @@ export async function lookupSwitchMac({ mac, ...options }) {
   mac = physicalMac(mac)
   if (!mac) throw failure('请输入完整的单播 MAC 地址。', 400)
   const vrp = mac.replaceAll(':', '').match(/.{4}/g).join('-')
-  const [reply] = await readSwitch({ ...options, progress: undefined }, ['display mac-address ' + vrp])
+  const [reply] = await readSwitch({ ...options, progress: undefined }, [{ command: 'display mac-address ' + vrp, title: '查询 MAC 地址' }])
   const entries = switchMacEntries(reply, mac)
   if (!entries) throw failure('未获得完整的 MAC 查询结果，请核对交换机命令权限和回显。', 502)
   return { mac, entries, collectedAt: new Date().toISOString() }
@@ -151,7 +160,7 @@ export async function collectSwitch({ validateTables, ...options }) {
   const { progress } = options
   const replies = await readSwitch(options, validateTables ? base : extended)
   const ports = switchInterfaces(replies[0] || '')
-  if (!ports.length) throw failure('display interface brief 未返回完整的物理端口数据，请核对交换机类型和命令权限。', 502)
+  if (!ports.length) throw failure('未获取完整的交换机物理端口数据，请核对交换机类型和读取权限。', 502)
   const trunks = new Map()
   const warnings = attachSwitchEvidence(ports, replies[1], replies[2], trunks)
   validateTables?.({ ports, lldp: replies[1], fdb: replies[2] })
