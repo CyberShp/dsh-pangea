@@ -1807,16 +1807,41 @@ function NativeSpaces({ ctx, scope, view, useRemoteAccess }) {
       }
 
       function openTool(scope, type, { path } = {}) {
-        if (!scope?.sessionId || !toolAvailable(type)) return false
-        const id = scope.sessionId
-        // The right column belongs to the selected conversation. Switch the
-        // central view first, then let its native tab store mount before opening.
-        if (current.getSnapshot().key !== id) openSession(id)
-        else ctx.layout.selectPanel(null)
+        const id = scope?.sessionId
+        if (!id || current.getSnapshot().key !== id || !toolAvailable(type)) return false
+        const { layout, sidebarRight } = ctx
+        let panel = layout.panelInfo.getSnapshot().activePanelId
+        if (panel !== null && panel !== PANEL_ID) return false
+        const page = panel === PANEL_ID ? activePage(scope) : undefined
+        if (panel === PANEL_ID) {
+          if (typeof sidebarRight.showForPangea === 'function') {
+            try {
+              if (!sidebarRight.showForPangea(id)) return false
+            } catch (error) {
+              console.warn('PANGEA: unable to show the tool sidebar', error)
+              return false
+            }
+          } else if (sidebarRight.mounted.getSnapshot() !== id) {
+            // Legacy standalone Web DSH only mounts tools in the conversation.
+            // A missing Desktop adapter must never route the user into chat.
+            if (globalThis.__PANGEA_INITIAL_CHAT__ || globalThis.__PANGEA_WORKBENCH__ ||
+                globalThis.__PANGEA_SETUP__ || globalThis.dshDesktop) return false
+            layout.selectPanel(null)
+            panel = null
+          }
+        }
+        // The native tab store commits with the next render. A later navigation
+        // must win even when the previous session's sidebar is still mounted.
         requestAnimationFrame(() => {
-          if (ctx.sidebarRight.mounted.getSnapshot() !== id) return
-          if (type === 'editor' && path) ctx.sidebarRight.openResource(sessionFileAddress(id, path))
-          else ctx.sidebarRight.openTab(tools[type])
+          if (current.getSnapshot().key !== id || layout.panelInfo.getSnapshot().activePanelId !== panel ||
+              (panel === PANEL_ID && activePage(scope) !== page) || sidebarRight.mounted.getSnapshot() !== id ||
+              !toolAvailable(type)) return
+          try {
+            if (type === 'editor' && path) sidebarRight.openResource(sessionFileAddress(id, path))
+            else sidebarRight.openTab(tools[type])
+          } catch (error) {
+            console.warn('PANGEA: unable to open the selected tool', error)
+          }
         })
         return true
       }

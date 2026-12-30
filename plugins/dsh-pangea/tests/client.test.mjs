@@ -739,6 +739,7 @@ test('report reader preserves UTF-8 over byte windows and rejects changed docume
 
 test('opens only the mounted session’s native tabs and percent-encodes file resources', async () => {
   const ctx = nativeHost(), frames = []
+  ctx.sidebarRight.showForPangea = () => assert.fail('already in native chat')
   const { exported } = await loadClient({}, { requestAnimationFrame: fn => frames.push(fn) })
   const service = exported.createPangeaService(ctx)
   const scope = {sessionId:'session-1'}
@@ -747,6 +748,8 @@ test('opens only the mounted session’s native tabs and percent-encodes file re
   assert.equal(service.openFile(scope,'./a b/#test?.md'),true)
   frames.splice(0).forEach(fn => fn())
   assert.deepEqual(ctx.resources,['files','terminal','browser','dsh-resource://file/session/session-1/a%20b/%23test%3F.md'])
+  assert.deepEqual(ctx.panels, [])
+  assert.deepEqual(ctx.opened, [])
   service.openFile(scope,'/old/workspace.md')
   ctx.uiWorkspace.openSession('new')
   frames.splice(0).forEach(fn => fn())
@@ -1116,15 +1119,108 @@ test('DSH file addresses preserve drive letters, absolute paths, segments and Ch
   assert.equal(exported.sessionFileAddress('a/b','/报告/1.txt'),'dsh-resource://file/session/a%2Fb//%E6%8A%A5%E5%91%8A/1.txt')
 })
 
-test('native tools reveal a conversation and preserve the PANGEA destination on return', async () => {
-  const ctx = nativeHost(), { exported } = await loadClient({}, { requestAnimationFrame:fn=>fn() })
-  const service = exported.createPangeaService(ctx), scope = { sessionId:'session-1' }
-  service.registerPage({id:'assets',title:'assets',component(){}})
-  service.openPage(scope,'assets')
-  assert.equal(service.openTool(scope,'editor'),true)
-  assert.deepEqual(ctx.resources,['files'])
-  assert.deepEqual(ctx.panels,['pangea', null])
-  assert.equal(service.activePage(scope).id,'assets')
+test('文件, 终端, 浏览器 and file links keep the business page in place, only 新建会话 starts chat', async () => {
+  const ctx = nativeHost(), frames = [], shown = [], started = []
+  const react = {
+    createElement(type, props, ...children) { return { type, props, children: children.flat(Infinity) } },
+    useCallback: fn => fn, useSyncExternalStore: (_subscribe, read) => read(),
+  }
+  const { exported } = await loadClient(react, { queueMicrotask, requestAnimationFrame: fn => frames.push(fn) })
+  const scope = { sessionId: 'session-1' }
+  ctx.workspaces.list.getSnapshot = () => ({ items: [{ workspaceId: 'work', sessionIds: [scope.sessionId] }] })
+  ctx.uiWorkspace.startSession = id => started.push(id)
+  ctx.sidebarRight.mounted.getSnapshot = () => shown.at(-1)
+  ctx.sidebarRight.showForPangea = id => { shown.push(id); return true }
+  exported.apply(ctx)
+  ctx.pangea.registerPage({ id: 'assets', title: 'assets', component() {} })
+  ctx.pangea.openPage(scope, 'assets')
+  const nav = ctx.registrations.get('sidebar').component({ useRemoteAccess: () => true })
+  const walk = node => node?.children ? [node, ...node.children.flatMap(walk)] : []
+  const nodes = walk(nav.type(nav.props))
+  const click = label => nodes.find(n => n.type === 'button' && n.props['aria-label'] === label).props.onClick()
+  assert.deepEqual(shown, [])
+  for (const label of ['文件', '终端', '浏览器']) click(label)
+  assert.equal(ctx.pangea.openFile(scope, './a b/报告.md'), true)
+  assert.deepEqual(shown, Array(4).fill(scope.sessionId))
+  assert.deepEqual(ctx.resources, [])
+  frames.forEach(fn => fn())
+  assert.deepEqual(ctx.resources, ['files', 'terminal', 'browser', 'dsh-resource://file/session/session-1/a%20b/%E6%8A%A5%E5%91%8A.md'])
+  assert.deepEqual(ctx.panels, ['pangea'])
+  assert.deepEqual(ctx.opened, [])
+  assert.deepEqual(started, [])
+  assert.equal(ctx.pangea.activePage(scope).id, 'assets')
+  click('新建会话')
+  assert.deepEqual(started, ['work'])
+})
+
+test('stale requests never switch sessions and queued tools respect subsequent navigation', async () => {
+  const frames = []
+  const { exported } = await loadClient({}, { requestAnimationFrame: fn => frames.push(fn) })
+  const scope = { sessionId: 'session-1' }
+  for (const change of ['session', 'panel', 'page', 'mount', 'tool']) {
+    const ctx = nativeHost(), service = exported.createPangeaService(ctx)
+    for (const id of ['assets', 'execution']) service.registerPage({ id, title: id, component() {} })
+    service.openPage(scope, 'assets')
+    ctx.sidebarRight.mounted.getSnapshot = () => scope.sessionId
+    let shown = 0
+    ctx.sidebarRight.showForPangea = () => { shown++; return true }
+    assert.equal(service.openFile({ sessionId: 'session-2' }, '/stale.md'), false)
+    assert.equal(service.openTool({ sessionId: 'session-2' }, 'terminal'), false)
+    assert.equal(shown, 0)
+    assert.deepEqual(ctx.opened, [])
+    assert.equal(service.openTool(scope, 'browser'), true)
+    assert.equal(service.openFile(scope, 'file.js'), true)
+    assert.equal(shown, 2)
+    if (change === 'session') ctx.uiWorkspace.openSession('session-2')
+    if (change === 'panel') ctx.layout.selectPanel(null)
+    if (change === 'page') service.openPage(scope, 'execution')
+    if (change === 'mount') ctx.sidebarRight.mounted.getSnapshot = () => 'session-2'
+    if (change === 'tool') ctx.sidebarRightTabs.get = () => undefined
+    frames.splice(0).forEach(fn => fn())
+    assert.deepEqual(ctx.resources, [], change)
+  }
+})
+
+test('adapter refusal, missing Desktop integration or a native error never fall back to chat', async () => {
+  const ctx = nativeHost(), frames = [], warnings = []
+  const { exported } = await loadClient({}, {
+    __PANGEA_WORKBENCH__: { root: '/a' }, requestAnimationFrame: fn => frames.push(fn),
+    console: { warn: (...args) => warnings.push(args) },
+  })
+  const scope = { sessionId: 'session-1' }, service = exported.createPangeaService(ctx)
+  ctx.layout.selectPanel('pangea')
+  ctx.sidebarRight.mounted.getSnapshot = () => undefined
+  assert.equal(service.openTool(scope, 'browser'), false)
+  ctx.sidebarRight.showForPangea = () => false
+  assert.equal(service.openTool(scope, 'terminal'), false)
+  ctx.sidebarRight.showForPangea = () => { throw Error('unavailable') }
+  assert.equal(service.openFile(scope, 'file.js'), false)
+  assert.equal(frames.length, 0)
+  ctx.sidebarRight.showForPangea = () => true
+  ctx.sidebarRight.mounted.getSnapshot = () => scope.sessionId
+  ctx.sidebarRight.openTab = () => { throw Error('removed') }
+  assert.equal(service.openTool(scope, 'editor'), true)
+  frames.shift()()
+  assert.equal(warnings.length, 2)
+  assert.deepEqual(ctx.panels, ['pangea'])
+  assert.deepEqual(ctx.opened, [])
+  assert.deepEqual(ctx.resources, [])
+})
+
+test('standalone Web keeps a mounted sidebar and uses the legacy conversation only when required', async () => {
+  const ctx = nativeHost(), { exported } = await loadClient({}, { requestAnimationFrame: fn => fn() })
+  const service = exported.createPangeaService(ctx), scope = { sessionId: 'session-1' }
+  ctx.layout.selectPanel('pangea')
+  assert.equal(service.openTool(scope, 'editor'), true)
+  assert.deepEqual(ctx.panels, ['pangea'])
+  ctx.sidebarRight.mounted.getSnapshot = () => ctx.panels.at(-1) === null ? scope.sessionId : undefined
+  assert.equal(service.openTool(scope, 'terminal'), true)
+  assert.deepEqual(ctx.panels, ['pangea', null])
+  ctx.layout.selectPanel('plugins')
+  assert.equal(service.openTool(scope, 'browser'), false)
+  assert.deepEqual(ctx.panels, ['pangea', null, 'plugins'])
+  assert.deepEqual(ctx.resources, ['files', 'terminal'])
+  assert.deepEqual(ctx.opened, [])
 })
 
 test('when no DSH session is selected, the product opens workspace management without creating a session', async () => {
