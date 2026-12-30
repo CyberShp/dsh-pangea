@@ -272,6 +272,178 @@ async function transfers(t) {
 const fetchOnly = { id:'b'.repeat(64), name:'intranet-fetch', kind:'skill', tools:[], fetch:true, fetch_only:true }
 const buildOnly = { id:'d'.repeat(64), name:'build-only', kind:'skill', tools:['start','status','artifacts'],
   main_package:{ include:'array', exclude:'array' } }
+const ordinary = { id:'c'.repeat(64), name:'ordinary', kind:'skill', execution:'agent', fetch:true,
+  tools:['start','status','artifacts','cancel'], agents:[{id:'one',label:'甲'}, {id:'two',label:'乙'}] }
+const agentBinding = { ...binding, provider_id:ordinary.id, agent_provider:'one',
+  tools:Object.fromEntries(ordinary.tools.map(action => [action,action])) }
+const agentFetch = { mode:'skill', provider_id:ordinary.id, agent_provider:'two' }
+
+test('兼容性提示按入口分流，禁用项即使带有合法 ID 也不可绑定，协议服务不接受前端伪造的 Agent 模式', async t => {
+  const f = await transfers(t)
+  const [protocol] = f.providers
+  const issue = { kind:'issue', name:'broken', reason:'缺少脚本', id:'0'.repeat(64), secret:'never-project' }
+  f.providers.push(ordinary, buildOnly, fetchOnly, provider, issue,
+    { kind:'issue', name:'MCP', scope:'build', reason:'连接超时' },
+    { kind:'issue', name:'下载', scope:'fetch', reason:'仅取包不可用' })
+  const config = await f.settings()
+  assert.deepEqual(config.providers, [protocol, ordinary, buildOnly, provider])
+  assert.deepEqual(config.fetch_providers, [protocol, ordinary, fetchOnly])
+  assert.deepEqual(config.build_issues.map(x => x.name), [fetchOnly.name,'broken','MCP'])
+  assert.deepEqual(config.fetch_issues.map(x => x.name), [buildOnly.name,'broken','下载'])
+  assert.deepEqual(config.build_issues[1], { name:'broken', reason:'缺少脚本' })
+  assert.match(config.build_issues[0].reason, /仅支持取包/)
+  assert.match(config.fetch_issues[0].reason, /scripts\/fetch.py/)
+  await assert.rejects(f.bind({ ...agentBinding, provider_id:issue.id }), /不可用/)
+  await assert.rejects(f.bindFetch({ ...agentFetch, provider_id:issue.id }), /不可用/)
+  for (const agent_provider of [undefined,'unknown']) {
+    await assert.rejects(f.bind({ ...agentBinding, agent_provider }), /外部 Agent/)
+    await assert.rejects(f.bindFetch({ ...agentFetch, agent_provider }), /外部 Agent/)
+  }
+  const fake = { execution:'agent', agent_provider:'one' }
+  const saved = await f.bind({ ...config.binding, ...fake })
+  assert.deepEqual(saved.binding, config.binding)
+  const fetch = await f.bindFetch({ mode:'skill', provider_id:fetchOnly.id, ...fake })
+  assert.deepEqual(fetch.fetch_binding, { mode:'skill', provider_id:fetchOnly.id, provider:fetchOnly.name })
+  assert.deepEqual(f.calls, [])
+})
+
+test('普通 Skill 手动启动时由绑定的 Agent 执行并跟随取包，不授予助手自动启动权限', async t => {
+  const f = await transfers(t)
+  f.providers.push({ ...ordinary, modelInvocable:false })
+  await assert.rejects(f.bind({ ...agentBinding, allow_agent:true }), /仅允许手动/)
+  const saved = await f.bind({ ...agentBinding, execution:'protocol' })
+  assert.equal(saved.binding.execution, 'agent')
+  assert.equal(saved.binding.agent_provider, 'one')
+  assert.deepEqual(await f.scheduler.guard(), [saved.binding])
+  await assert.rejects(f.scheduler.request(f.root, { ...scope, action:'pipeline-start' }, true), /未开启/)
+  f.fetchId = ordinary.id
+  const timeouts = t.mock.method(AbortSignal, 'timeout')
+  const job = await f.publish()
+  const [main, extra] = await f.idle()
+  assert.equal(main.state, 'ready')
+  assert.deepEqual(await readFile(main.path), payload)
+  assert.equal(job.execution, 'agent')
+  assert.equal(job.agent_provider, 'one')
+  assert.deepEqual(f.calls.map(x => x.action), ['start','status','artifacts'])
+  assert.equal(timeouts.mock.calls.filter(c => c.arguments[0] === 120000).length, 3)
+  assert.ok(f.calls.every(c => !c.agent))
+  for (const call of [...f.calls,...f.downloads]) {
+    assert.equal(call.agent_provider, 'one')
+    assert.equal(call.execution, 'agent')
+    assert.equal(call.input.agent_provider, undefined)
+  }
+  await f.bind({ ...agentBinding, agent_provider:'two' })
+  await assert.rejects(f.op('fetch', extra), /流程绑定/)
+  assert.equal(f.downloads.length, 1)
+})
+
+test('独立取包的 Agent 与构建 Agent 分离，切换 Agent 终止旧下载，卸载后不自动替换', async t => {
+  const f = await transfers(t)
+  f.providers = [ordinary]
+  await f.bind(agentBinding)
+  const saved = await f.bindFetch(agentFetch)
+  assert.deepEqual(saved.fetch_binding, { ...agentFetch, provider:ordinary.name, execution:'agent' })
+  const [build, fetch] = await f.scheduler.guard()
+  assert.equal(build.agent_provider,'one')
+  assert.equal(fetch.agent_provider,'two')
+  assert.equal(fetch.fetch_only,true)
+  assert.equal(fetch.execution,'agent')
+  f.fetchId = ordinary.id
+  const began = Promise.withResolvers()
+  f.transport = ({ signal }) => new Promise((_, reject) => {
+    began.resolve(signal)
+    signal.addEventListener('abort', () => reject(signal.reason), { once:true })
+  })
+  await f.publish()
+  const signal = await Promise.race([began.promise, f.idle().then(() => null)])
+  assert.ok(signal)
+  assert.equal(f.downloads[0].agent_provider,'two')
+  await f.bindFetch({ ...agentFetch, agent_provider:'one' })
+  assert.equal(signal.aborted,true)
+  const [failed] = await f.idle()
+  assert.equal(failed.error_code,'FETCH_BINDING')
+  f.providers = [{ ...ordinary, agents:[ordinary.agents[1]] }]
+  await assert.rejects(f.op('fetch', failed), /流程绑定/)
+  assert.equal((await f.list())[0].can_fetch,false)
+  f.providers = [ordinary]
+  f.transport = null
+  await f.op('fetch', failed)
+  assert.equal((await f.idle())[0].state,'ready')
+  assert.deepEqual(f.downloads.map(c => c.agent_provider),['two','one'])
+  assert.equal(f.calls.filter(c => c.action === 'start').length,1)
+})
+
+test('普通 Skill 启动超时不重放，重复的助手调用只返回已有结果，人工可显式重建', async t => {
+  const f = await transfers(t)
+  f.providers = [ordinary]
+  const { revision } = await f.bind({ ...agentBinding, allow_agent:true })
+  const start = { ...scope, action:'pipeline-start' }
+  f.ctx.intercept = () => { throw new DOMException('never-project', 'TimeoutError') }
+  const [first, second] = await Promise.all([true,true].map(agent => f.scheduler.request(f.root, start, agent)))
+  assert.deepEqual(first,second)
+  assert.equal(first.job.state,'rejected')
+  assert.equal(first.job.error_code,'BUILD_TIMEOUT')
+  assert.match(first.job.message,/核对远端/)
+  assert.equal(f.scheduler.timers.size,0)
+  await assert.rejects(f.act(first.job,'resume'))
+  assert.equal(f.calls.length,1)
+  assert.equal(f.calls[0].agent,true)
+  delete f.ctx.intercept
+  const { job } = await f.send({ ...start, revision, request_id:first.job.request_id })
+  assert.equal(job.state,'queued')
+  assert.notEqual(job.request_id,first.job.request_id)
+  assert.equal((await f.act(job, 'cancel')).state,'cancelled')
+  assert.deepEqual(f.calls.map(c => c.action),['start','start','cancel'])
+})
+
+test('重启发现已调用的普通 Skill 尚无作业号，保留原请求并禁止再次提交', async t => {
+  const f = await transfers(t)
+  f.providers = [ordinary]
+  const { revision } = await f.bind(agentBinding)
+  const started = Promise.withResolvers()
+  f.ctx.intercept = () => new Promise((_, reject) => {
+    const { signal } = f.calls[0]
+    started.resolve()
+    signal.addEventListener('abort', () => reject(signal.reason), { once:true })
+  })
+  const pending = f.send({ action:'pipeline-start', request_id:'', revision })
+  await started.promise
+  await f.scheduler.stop()
+  await pending
+  const restarted = new BuildAutomation(f.ctx, f.service, { home:f.home, root:f.root })
+  try {
+    await restarted.restore()
+    assert.equal(restarted.timers.has(scope.build_id),true)
+    const { job } = await restarted.advance(scope.build_id)
+    assert.equal(job.error_code,'BUILD_AGENT_UNCONFIRMED')
+    assert.equal(job.state,'rejected')
+    assert.equal(job.request_id,f.calls[0].input.request_id)
+    assert.equal(f.calls.length,1)
+    assert.equal(restarted.timers.size,0)
+  } finally { await restarted.stop() }
+})
+
+test('已取得远端作业号后可恢复 Agent 跟踪，取包失败只显示固定错误，禁止重启构建', async t => {
+  const f = await transfers(t)
+  f.providers = [ordinary]
+  const { revision } = await f.bind(agentBinding)
+  f.fetchId = ordinary.id
+  const { job } = await f.send({ action:'pipeline-start', request_id:'', revision })
+  const original = f.ctx.intercept
+  f.ctx.intercept = () => { throw Object.assign(new Error('never-project'), { code:'BUILD_AGENT_RECEIPT' }) }
+  const paused = await f.act(job)
+  assert.equal(paused.state,'paused')
+  assert.match(paused.message,/有效回执/)
+  assert.doesNotMatch(JSON.stringify(paused), /never-project/)
+  f.ctx.intercept = original
+  f.transport = () => { throw Object.assign(new Error('never-project'), { code:'BUILD_AGENT_UNAVAILABLE' }) }
+  assert.equal((await f.act(paused, 'resume')).state, 'succeeded')
+  const [failed] = await f.idle()
+  assert.equal(failed.error_code,'BUILD_AGENT_UNAVAILABLE')
+  assert.match(failed.message,/Agent 不可用/)
+  assert.doesNotMatch(JSON.stringify(failed), /never-project/)
+  assert.equal(f.calls.filter(c => c.action === 'start').length,1)
+})
 
 test('取包绑定按能力筛选，旧配置默认跟随，独立选择重启后保留且拒绝过期写入', async t => {
   const f = await transfers(t)

@@ -186,6 +186,150 @@ ui('MCP 只提交下拉列表映射及策略，禁用缺失和重复工具，切
   })
 
 const downloader = { id: 'fetch-only', kind: 'skill', name: '研发制品下载', fetch: true, fetch_only: true }
+const ordinary = {
+  ...skill, id: 'ordinary', name: '内网流水线', execution: 'agent', fetch: true, modelInvocable: true,
+  note: '未声明协议，实际支持的操作由 Skill 决定。',
+  agents: [{ id: 'pangea-nga', label: 'NGA' }, { id: 'lab-agent', label: '实验室助手' }],
+}
+
+ui('已安装的普通 Skill 可分别选择执行构建和取包的外部 Agent，不自动授权发起构建',
+  async ({ state, render, click, field, change, act }) => {
+    state.tasks = []
+    state.config = { binding: null, revision: 'v1', providers: [ordinary, skill, mcp], fetch_providers: [ordinary, downloader] }
+    state.post = body => {
+      if (body.action === 'pipeline-check') return { compatible: true }
+      if (body.action === 'pipeline-bind') state.config.binding = { ...body.binding, fetch: true }
+      if (body.action === 'pipeline-fetch-bind') state.config.fetch_binding = body.fetch_binding
+      state.config.revision = 'v' + state.posts.length
+      return state.config
+    }
+    await render()
+    await click('前往流程绑定')
+    await click('选择构建服务')
+    assert.deepEqual([...field('构建服务').options].map(o => o.textContent),
+      ['Agent 执行 · 内网流水线', '协议执行 · 本地构建', 'MCP · 项目构建'])
+    assert.equal(field('构建 Agent').value, ordinary.agents[0].id)
+    assert.ok(field('构建设置').textContent.includes(ordinary.note))
+    assert.match(field('构建设置').textContent, /默认模型.*手动发起的构建仍由 Agent 执行/)
+    const toggle = () => field('构建设置').querySelector('.iw-ci-consent input')
+    assert.equal(toggle().checked, false)
+    await act(async () => toggle().click())
+    await change('构建 Agent', 'lab-agent')
+    assert.equal(toggle().checked, false)
+    await click('检查绑定')
+    assert.match(field('构建设置').textContent, /未运行 Agent 或连接内网流水线/)
+    await click('保存绑定')
+    assert.deepEqual(state.posts, ['pipeline-check', 'pipeline-bind'].map(action => ({
+      ...scope, action, revision: 'v1', binding: { ...binding, provider_id: ordinary.id, agent_provider: 'lab-agent' },
+    })))
+    assert.match(field('打桩自动构建').textContent, /内网流水线.*Agent 执行.*实验室助手.*仅手动启动/)
+    assert.match(field('构建包获取').textContent, /跟随构建 Skill.*内网流水线.*Agent 执行.*实验室助手/)
+    await click('修改取包方式')
+    await change('取包方式', 'skill')
+    assert.deepEqual([...field('取包 Skill').options].map(o => o.textContent),
+      ['请选择取包 Skill', 'Agent 执行 · 内网流水线', '协议执行 · 研发制品下载'])
+    await change('取包 Skill', ordinary.id)
+    assert.equal(field('取包 Agent').value, 'pangea-nga')
+    assert.ok(field('取包设置').textContent.includes(ordinary.note))
+    assert.match(field('取包设置').textContent, /默认模型/)
+    await click('保存取包方式')
+    assert.deepEqual(state.posts[2], { ...scope, action: 'pipeline-fetch-bind', revision: 'v2',
+      fetch_binding: { mode: 'skill', provider_id: ordinary.id, agent_provider: 'pangea-nga' } })
+    assert.match(field('构建包获取').textContent, /内网流水线.*Agent 执行.*NGA/)
+    await click('修改取包方式')
+    await change('取包 Agent', 'lab-agent')
+    await click('保存取包方式')
+    assert.equal(state.posts[3].fetch_binding.agent_provider, 'lab-agent')
+    await click('修改取包方式')
+    assert.equal(field('取包 Agent').value, 'lab-agent')
+    await change('取包 Skill', downloader.id)
+    assert.equal(field('取包 Agent'), null)
+    await click('保存取包方式')
+    assert.deepEqual(state.posts[4].fetch_binding, { mode: 'skill', provider_id: downloader.id })
+    await click('修改绑定')
+    assert.equal(field('构建 Agent').value, 'lab-agent')
+    await change('构建服务', skill.id)
+    assert.equal(field('构建 Agent'), null)
+    await click('保存绑定')
+    assert.deepEqual(state.posts[5].binding, binding)
+  })
+
+ui('已绑定的外部 Agent 消失后禁止自动切换和发起构建，重新选择后按宿主权限保存',
+  async ({ state, enter, click, button, field, change }) => {
+    const limited = { ...ordinary, modelInvocable: false }
+    state.config = {
+      revision: 'v1', providers: [limited], fetch_providers: [limited],
+      binding: { ...binding, provider_id: ordinary.id, agent_provider: 'gone' },
+      fetch_binding: { mode: 'skill', provider_id: ordinary.id, agent_provider: 'gone' },
+    }
+    state.post = body => {
+      if (body.binding) state.config.binding = body.binding
+      if (body.fetch_binding) state.config.fetch_binding = body.fetch_binding
+      state.config.revision = 'v' + (state.posts.length + 1)
+      return state.config
+    }
+    await enter()
+    assert.ok(button('启动构建').disabled)
+    await click('前往流程绑定')
+    assert.match(field('打桩自动构建').textContent, /原 Agent 不可用/)
+    assert.match(field('构建包获取').textContent, /原 Agent 不可用/)
+    await click('修改绑定')
+    assert.equal(field('构建 Agent').value, 'gone')
+    assert.ok(button('检查绑定').disabled && button('保存绑定').disabled)
+    assert.ok(field('构建设置').querySelector('.iw-ci-consent input').disabled)
+    await change('构建 Agent', 'pangea-nga')
+    await click('保存绑定')
+    assert.equal(state.posts[0].binding.allow_agent, false)
+    await click('修改取包方式')
+    assert.equal(field('取包 Agent').value, 'gone')
+    assert.ok(button('保存取包方式').disabled)
+    await change('取包 Agent', 'lab-agent')
+    await click('保存取包方式')
+    assert.equal(state.posts[1].fetch_binding.agent_provider, 'lab-agent')
+    await click('返回原页面')
+    assert.equal(button('启动构建').disabled, false)
+  })
+
+ui('构建与取包仅展示各自的不可用原因，空列表保留刷新入口，缺失的 Agent 不生成默认权限',
+  async ({ state, render, click, field, change, button }) => {
+    state.tasks = []
+    state.config = {
+      binding: null, revision: 'v1', providers: [], fetch_providers: [],
+      build_issues: [{ name: '仅取包', reason: '不提供构建能力' }, { name: '服务扫描', reason: 'MCP 连接超时' }],
+      fetch_issues: [{ name: '仅构建', reason: '缺少取包脚本' }, { name: '执行器', reason: '未发现外部 Agent' }],
+    }
+    await render()
+    await click('前往流程绑定')
+    const build = field('构建服务检查结果')
+    const fetch = field('取包技能检查结果')
+    assert.ok(build.closest('details').open && fetch.closest('details').open)
+    assert.match(build.textContent, /仅取包.*不提供构建能力.*MCP 连接超时/)
+    assert.doesNotMatch(build.textContent, /缺少取包脚本/)
+    assert.match(fetch.textContent, /仅构建.*缺少取包脚本.*未发现外部 Agent/)
+    assert.doesNotMatch(fetch.textContent, /MCP 连接超时/)
+    await click('选择构建服务')
+    assert.ok(field('构建服务').disabled && button('保存绑定').disabled)
+    state.config.providers = [{ ...ordinary, agents: [] }]
+    state.config.build_issues = []
+    await click('刷新服务列表')
+    await change('构建服务', ordinary.id)
+    assert.equal(field('构建服务检查结果'), null)
+    assert.ok(field('构建 Agent').disabled && button('保存绑定').disabled)
+    await click('取消')
+    await click('修改取包方式')
+    await change('取包方式', 'skill')
+    assert.ok(field('取包 Skill').disabled)
+    assert.match(field('取包设置').textContent, /未发现支持取包的 Skill/)
+    state.config.fetch_providers = [{ ...ordinary, agents: [] }]
+    await click('刷新取包列表')
+    await change('取包 Skill', ordinary.id)
+    assert.ok(field('取包 Agent').disabled && button('保存取包方式').disabled)
+    state.config.fetch_providers = [ordinary]
+    await click('刷新取包列表')
+    assert.equal(field('取包 Agent').value, 'pangea-nga')
+    assert.equal(button('保存取包方式').disabled, false)
+    assert.deepEqual(state.posts, [])
+  })
 
 ui('构建包获取与打桩自动构建同级，默认跟随，独立取包与构建分开保存并共享最新设置版本',
   async ({ state, render, click, field, change, button, act }) => {

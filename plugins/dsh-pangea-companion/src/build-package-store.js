@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { writeTaskStoreFile } from './task-store.js'
 import { updateAdmission } from './update-admission.js'
+import { agentErrors, executionOf } from './build-provider-options.js'
 import { allocate, defaultData, directory, fail, fingerprint, hash, missing, packageRoot, read, regular,
   relativePath, same, unchanged, validateLocation } from './build-package-files.js'
 import { PackageInbox } from './build-package-inbox.js'
@@ -17,6 +18,7 @@ const now = () => new Date().toISOString()
 const busy = state => ['queued', 'downloading', 'verifying'].includes(state)
 const retryable = new Set(['FETCH_NETWORK', 'PLATFORM_NETWORK', 'ARTIFACT_QUERY_FAILED', 'CHECKOUT_QUERY_FAILED', 'FETCH_TIMEOUT'])
 const messages = {
+  ...agentErrors,
   ENOSPC: '写入时空间不足，已保留下载进度，可直接重试或换位置下载。',
   EACCES: '无法写入存储目录，请检查权限或更换目录。',
   EPERM: '文件被占用或无法写入，请关闭占用程序后重试。',
@@ -46,9 +48,9 @@ function fetchRoute({ binding, fetch_binding: fetch = { mode: 'follow' } }) {
   const { mode } = fetch
   let request
   if (binding && mode === 'skill' && fetch.provider_id) {
-    request = { provider_id: fetch.provider_id, build_provider_id: binding.provider_id }
+    request = { provider_id: fetch.provider_id, build_provider_id: binding.provider_id, ...executionOf(fetch) }
   } else if (mode === 'follow' && binding?.kind === 'skill' && binding.fetch) {
-    request = { provider_id: binding.provider_id, main_package: binding.main_package }
+    request = { provider_id: binding.provider_id, main_package: binding.main_package, ...executionOf(binding) }
   }
   return { binding, mode, provider: mode === 'skill' ? fetch.provider : mode === 'follow' ? binding?.provider : '',
     request, key: request && hash(request) }
@@ -258,8 +260,10 @@ export class BuildPackageStore {
   async availableRoute() {
     const config = await this.owner.config()
     const route = fetchRoute(config)
-    if (route.request && route.mode === 'skill' && !await this.owner.fetchAvailable(config.fetch_binding))
-      route.request = undefined
+    if (route.request && (route.mode === 'skill' || route.request.execution === 'agent')) {
+      const selected = route.mode === 'skill' ? config.fetch_binding : config.binding
+      if (!await this.owner.fetchAvailable(selected)) route.request = undefined
+    }
     return route
   }
   async bindingChanged(config) {

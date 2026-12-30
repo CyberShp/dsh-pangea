@@ -13,8 +13,40 @@ const join = (...values) => values.filter(Boolean).join(' · ')
 const button = (h, label, onClick, disabled, primary = false) =>
   h('button', { type: 'button', onClick, disabled, className: primary ? 'iw-primary btn primary' : 'btn' }, label)
 const validNumber = (value, min, max) => Number.isInteger(+value) && +value >= min && +value <= max
+const byAgent = p => p?.kind === 'skill' && p.execution === 'agent'
+const execution = p => p.kind === 'mcp' ? 'MCP' : byAgent(p) ? 'Agent 执行' : '协议执行'
+const providerOption = (h, p) => h('option', { key: p.id, value: p.id }, join(execution(p), p.name))
+const skillNote = p => p?.note || (byAgent(p) && 'Agent 会按 Skill 说明执行，请确认该技能支持当前流程。')
+const agentFor = (p, id) => p?.agents?.find(agent => agent.id === id)
+const agentReady = (p, id) => !byAgent(p) || !!agentFor(p, id)
+const initialAgent = (p, saved) =>
+  (saved && saved.provider_id === p?.id && saved.agent_provider) || p?.agents?.[0]?.id || ''
+const executionSummary = (p, saved) => join(execution(p), byAgent(p) &&
+  (agentFor(p, saved?.agent_provider)?.label || '原 Agent 不可用，请重新选择'))
 
-function defaults(provider, saved) {
+function agentPicker(h, label, provider, id, busy, update) {
+  if (!byAgent(provider)) return null
+  const agents = provider.agents || []
+  const missing = !agentFor(provider, id)
+  return h('label', null, label,
+    h('select', { 'aria-label': label, value: id, disabled: busy || !agents.length, 'aria-invalid': missing,
+      onChange: e => update(e.currentTarget.value) },
+    missing && h('option', { value: id, disabled: true }, id ? '原 Agent 不可用，请重新选择' : '未发现可用的外部 Agent'),
+    agents.map(agent => h('option', { key: agent.id, value: agent.id }, agent.label))),
+    h('small', null, agents.length ? '使用所选 Agent 的默认模型。' : '请检查外部 Agent 配置后刷新列表。'))
+}
+
+// Keep unusable entries separate from the selectable IDs. A scan problem
+// does not prevent selecting another service that the host has resolved.
+function discoveryIssues(h, label, issues, expanded) {
+  if (!issues?.length) return null
+  return h('details', { open: expanded, style: { marginTop: 12 } },
+    h('summary', { style: { cursor: 'pointer', fontSize: 13 } }, join(label, '不可用项与扫描提示', issues.length)),
+    h('ul', { 'aria-label': label + '检查结果', style: { margin: '6px 0 0', paddingLeft: 20, maxHeight: 140, overflowY: 'auto' } },
+      issues.map(({ name, reason }, index) => h('li', { key: index }, h('small', null, join(name, reason))))))
+}
+
+function defaults(provider, saved, binding) {
   const values = {}
   for (const op of Object.keys(operations)) {
     const tool = provider?.kind === 'mcp' ? 'build_' + op : op
@@ -22,6 +54,7 @@ function defaults(provider, saved) {
   }
   return {
     provider_id: provider?.id || '', tools: values,
+    ...(byAgent(provider) && { agent_provider: initialAgent(provider, binding) }),
     poll_seconds: saved?.poll_seconds ?? 60, timeout_minutes: saved?.timeout_minutes ?? 180, allow_agent: false,
   }
 }
@@ -33,6 +66,7 @@ function Settings({ React, config, busy, run, close }) {
   const [unbind, confirm] = React.useState(false)
   const [checked, check] = React.useState(false)
   const provider = providers.find(p => p.id === draft.provider_id)
+  const agent = draft.agent_provider || initialAgent(provider, binding)
   const update = patch => { edit({ ...draft, ...patch }); check(false); confirm(false) }
   const tools = Object.fromEntries(Object.entries(draft.tools).filter(([, value]) => value))
   const mapped = Object.values(tools)
@@ -51,11 +85,13 @@ function Settings({ React, config, busy, run, close }) {
   }
   const available = provider && ['start', 'status', 'artifacts'].every(k => tools[k]) &&
     mapped.every(name => provider.tools.includes(name)) && mapped.length === new Set(mapped).size
-  const valid = available && params.valid && validNumber(draft.poll_seconds, 5, 3600) && validNumber(draft.timeout_minutes, 1, 1440) &&
+  const valid = available && agentReady(provider, agent) && params.valid &&
+    validNumber(draft.poll_seconds, 5, 3600) && validNumber(draft.timeout_minutes, 1, 1440) &&
     (!rule || (provider?.main_package && rule.include.some(x => x.trim())))
   const submit = action => {
     if (!valid || busy) return
     const value = { provider_id: draft.provider_id, allow_agent: draft.allow_agent, tools, poll_seconds: +draft.poll_seconds, timeout_minutes: +draft.timeout_minutes }
+    if (byAgent(provider)) value.agent_provider = agent
     const patterns = entries => entries.map(x => x.trim()).filter(Boolean)
     if (fields.length) value.parameter_defaults = params.values
     if (rule) value.main_package = { variant: rule.variant, include: patterns(rule.include), exclude: patterns(rule.exclude) }
@@ -67,18 +103,22 @@ function Settings({ React, config, busy, run, close }) {
     'aria-invalid': !validNumber(draft[key], min, max), onInput: e => update({ [key]: e.currentTarget.value }),
   }), h('small', null, min + ' – ' + max))
   return h('section', { className: 'iw-register iw-ci-settings', 'aria-label': '构建设置' },
-    h('label', null, '构建服务', h('select', { 'aria-label': '构建服务', value: draft.provider_id, disabled: busy,
-      onChange: e => {
-        // Replace instead of merging. An unrelated service cannot inherit
-        // the current Skill's parameters, file selection rules or grants.
-        edit(defaults(providers.find(p => p.id === e.currentTarget.value), draft))
-        check(false)
-        confirm(false)
-      } },
-    !provider && h('option', { value: draft.provider_id, disabled: true }, binding ? '原服务已不可用' : '未发现服务'),
-    providers.map(p => h('option', { key: p.id, value: p.id }, join(p.kind === 'skill' ? 'Skill' : 'MCP', p.name))))),
-    provider && h('small', null, provider.kind === 'skill' && provider.fetch
-      ? '此 Skill 自带取包功能。取包方式可在「构建包获取」修改。' : '此服务不提供下载。如需取包，请在「构建包获取」指定独立 Skill。'),
+    h('div', { className: 'iw-ci-fields', style: { alignItems: 'start' } },
+      h('label', null, '构建服务', h('select', { 'aria-label': '构建服务', value: draft.provider_id, disabled: busy || !providers.length,
+        onChange: e => {
+          // Replace instead of merging. An unrelated service cannot inherit
+          // the current Skill's parameters, file selection rules or grants.
+          edit(defaults(providers.find(p => p.id === e.currentTarget.value), draft, binding))
+          check(false)
+          confirm(false)
+        } },
+      !provider && h('option', { value: draft.provider_id, disabled: true },
+        draft.provider_id ? '原服务已不可用' : providers.length ? '请选择构建服务' : '未发现服务'),
+      providers.map(p => providerOption(h, p)))),
+      agentPicker(h, '构建 Agent', provider, agent, busy, id => update({ agent_provider: id, allow_agent: false }))),
+    provider && h('small', null, skillNote(provider), provider.kind === 'skill' && provider.fetch
+      ? (byAgent(provider) ? '跟随构建 Skill 取包时使用同一个 Agent。' : '支持跟随构建 Skill 取包。')
+      : '如需下载，请在「构建包获取」指定独立 Skill。'),
     fields.length > 0 && h(React.Fragment, null,
       h('style', null, parameterStyle),
       h(ParameterFields, { React, title: '构建参数默认值', fields, draft: parameterInputs, errors: params.errors,
@@ -94,7 +134,7 @@ function Settings({ React, config, busy, run, close }) {
     rule && h(React.Fragment, null,
       h('div', { className: 'iw-ci-fields' }, ruleField('include', '主包包含规则'), ruleField('exclude', '排除规则（可选）')),
       h('small', null, '按内网 Skill 的匹配语法填写，需唯一命中主包。仅对本次绑定生效，切换规则前请先完成在途构建。')),
-    !providers.length && h('p', null, '请先在内网安装构建 Skill 或配置 MCP 服务，然后刷新服务列表。'),
+    !providers.length && h('p', null, '未发现可用的构建服务。请在「Skills」安装或启用构建技能，或配置 MCP 服务后刷新列表。'),
     provider?.kind === 'mcp' && h('div', { className: 'iw-ci-fields' }, Object.entries(operations).map(([op, label]) =>
       h('label', { key: op }, label, h('select', { value: draft.tools[op] || '', 'aria-label': label + '工具', disabled: busy,
         onChange: e => update({ allow_agent: false, tools: { ...draft.tools, [op]: e.currentTarget.value } }) },
@@ -104,17 +144,22 @@ function Settings({ React, config, busy, run, close }) {
     h('div', { className: 'iw-ci-fields' },
       number('poll_seconds', '轮询间隔（秒）', 5, 3600), number('timeout_minutes', '跟踪超时（分钟）', 1, 1440)),
     h('label', { className: 'iw-ci-consent' },
-      h('input', { type: 'checkbox', checked: draft.allow_agent, disabled: busy || provider?.modelInvocable === false,
-        onChange: e => update({ allow_agent: e.currentTarget.checked }) }), '允许当前工作区的 Agent 自动启动已推送出包的构建'),
-    provider?.modelInvocable === false && h('small', null, '此 Skill 只允许手动执行。'),
+      h('input', { type: 'checkbox', checked: draft.allow_agent, disabled: busy || !provider || provider.modelInvocable === false,
+        onChange: e => update({ allow_agent: e.currentTarget.checked }) }), '允许 Agent 在出包推送后自动发起构建'),
+    byAgent(provider) && h('small', null, provider.modelInvocable === false
+      ? '此 Skill 仅允许手动发起构建，发起后仍由 Agent 执行。'
+      : '此开关只控制谁能发起构建。关闭后，手动发起的构建仍由 Agent 执行。'),
+    !byAgent(provider) && provider?.modelInvocable === false && h('small', null, '此 Skill 仅允许手动发起构建。'),
     h('p', { className: 'iw-ci-warning' }, '构建可执行本机脚本或调用内网服务。请只绑定来源可信、已审查的 Skill 或 MCP。'),
-    checked && h('span', { role: 'status' }, '连接检查通过，已核对服务与工具。未验证内网流水线是否可用。'),
+    checked && h('span', { role: 'status' }, byAgent(provider)
+      ? '已核对 Skill 和绑定设置。未运行 Agent 或连接内网流水线。'
+      : '连接检查通过，已核对服务与工具。未验证内网流水线是否可用。'),
     unbind && h('div', { className: 'iw-ci-warning' }, '确认解除当前工作区的绑定？此操作不会取消远端构建。'),
     h('div', { className: 'iw-ci-actions' },
       binding && button(h, unbind ? '确认解绑' : '解除绑定', () => unbind
         ? run('pipeline-bind', { revision, binding: null }, close) : confirm(true), busy),
       button(h, '取消', close, busy),
-      button(h, '检查连接', () => submit('pipeline-check'), busy || !valid),
+      button(h, byAgent(provider) ? '检查绑定' : '检查连接', () => submit('pipeline-check'), busy || !valid),
       button(h, '保存绑定', () => submit('pipeline-bind'), busy || !valid, true)))
 }
 
@@ -170,15 +215,19 @@ function bindingStatus(h, config) {
   const { binding, providers, fetch_binding } = config.data || {}
   const service = providers?.find(p => p.id === binding?.provider_id)
   const variant = binding?.parameter_defaults?.build_variant
+  const downloader = fetch_binding?.mode === 'skill' && selectedFetch(config.data)
+  const ready = service && agentReady(service, binding?.agent_provider)
   const download = fetch_binding?.mode === 'manual' ? '仅人工放包'
-    : fetch_binding?.mode === 'skill' ? (selectedFetch(config.data) ? '独立 Skill 取包' : '取包 Skill 已不可用')
-    : service?.fetch && binding?.fetch ? '支持取包' : '仅登记产物'
+    : fetch_binding?.mode === 'skill' ? (!downloader ? '取包 Skill 已不可用'
+      : agentReady(downloader, fetch_binding.agent_provider) ? '独立 Skill 取包' : '取包 Agent 不可用')
+    : service?.fetch && binding?.fetch ? (byAgent(service) ? '跟随构建 Skill 取包' : '支持取包') : '仅登记产物'
   return h('div', { className: 'iw-ci-status' },
     h('b', null, !config.data ? (config.error ? '读取失败' : '读取构建服务…') : !binding ? '未绑定构建服务'
       : service?.name || join(binding.provider, '已不可用')),
-    binding && h('span', null, join(service?.kind === 'mcp' ? 'MCP' : service && 'Skill',
-      variant ? '默认 ' + variant : binding.main_package?.variant, binding.allow_agent ? 'Agent 可启动' : '仅手动启动',
-      service && download)))
+    binding && h('span', null, join(service && executionSummary(service, binding),
+      variant ? '默认 ' + variant : binding.main_package?.variant, ready && (binding.allow_agent ? 'Agent 可启动' : '仅手动启动'),
+      ready && download)),
+    !binding && config.data && !providers.length && h('span', null, '未发现可用的构建服务'))
 }
 
 function fetchStatus(h, config, editing) {
@@ -189,10 +238,10 @@ function fetchStatus(h, config, editing) {
   const skill = selectedFetch(config.data)
   const summary = mode === 'manual' ? '网络下载已关闭，已有本地包仍可用。'
     : mode === 'skill' && !skill ? join(saved.provider, '取包 Skill 已不可用，请重新选择。')
-    : mode === 'skill' ? join(skill.name, !binding && '待绑定构建服务')
+    : mode === 'skill' ? join(skill.name, executionSummary(skill, saved), !binding && '待绑定构建服务')
     : !binding ? '待绑定构建服务'
     : !build ? '原构建服务已不可用，请检查自动构建绑定。'
-    : build.fetch && binding.fetch ? build.name : '当前构建服务不支持下载，可指定独立取包 Skill。'
+    : build.fetch && binding.fetch ? join(build.name, executionSummary(build, binding)) : '当前构建服务不支持下载，可指定独立取包 Skill。'
   return h('div', { className: 'iw-ci-status' }, editing && h('span', null, '当前生效'),
     h('b', null, fetchModes[mode]), h('span', null, summary))
 }
@@ -204,25 +253,33 @@ function FetchSettings({ React, config, busy, run, close }) {
   const [id, select] = React.useState(saved?.provider_id || '')
   const skills = fetchSkills(config)
   const selected = skills.find(p => p.id === id)
-  const valid = mode === 'skill' ? !!selected : mode === 'follow' || mode === 'manual'
+  const [choice, setAgent] = React.useState(saved?.agent_provider || '')
+  const agent = choice || initialAgent(selected, saved)
+  const valid = mode === 'skill' ? !!selected && agentReady(selected, agent) : mode === 'follow' || mode === 'manual'
   const submit = () => {
     if (!valid || busy) return
     const fetch_binding = mode === 'skill' ? { mode, provider_id: id } : { mode }
+    if (mode === 'skill' && byAgent(selected)) fetch_binding.agent_provider = agent
     return run('pipeline-fetch-bind', { revision, fetch_binding }, close)
   }
   return h('section', { className: 'iw-ci-settings', 'aria-label': '取包设置' },
-    h('div', { className: 'iw-ci-fields' },
+    h('div', { className: 'iw-ci-fields', style: { alignItems: 'start' } },
       h('label', null, '取包方式', h('select', { 'aria-label': '取包方式', value: mode, disabled: busy,
         onChange: e => setMode(e.currentTarget.value) },
       Object.entries(fetchModes).map(([key, label]) => h('option', { key, value: key }, label)))),
       mode === 'skill' && h('label', null, '取包 Skill', h('select', { 'aria-label': '取包 Skill', value: id,
-        disabled: busy || !skills.length, onChange: e => select(e.currentTarget.value) },
+        disabled: busy || !skills.length, onChange: e => {
+          select(e.currentTarget.value)
+          setAgent(initialAgent(skills.find(p => p.id === e.currentTarget.value), saved))
+        } },
       !selected && h('option', { value: id, disabled: true }, id ? '原取包 Skill 已不可用' : '请选择取包 Skill'),
-      skills.map(p => h('option', { key: p.id, value: p.id }, p.name))))),
+      skills.map(p => providerOption(h, p)))),
+      mode === 'skill' && agentPicker(h, '取包 Agent', selected, agent, busy, setAgent)),
+    mode === 'skill' && skillNote(selected) && h('small', null, skillNote(selected)),
     h('small', null, mode === 'manual' ? '保存后停止排队和正在下载的任务。可在「构建包管理」打开人工放包目录。'
       : mode === 'follow' ? '使用构建服务自带的取包功能。若服务不支持下载，只登记构建产物。'
-      : skills.length ? '切换取包技能会停止原下载。保存后可对同一构建包点「重新取包」继续。'
-      : '未发现支持取包的 Skill。请先在「Skills」选择「安装为构建或取包技能」，再刷新列表。'),
+      : skills.length ? '切换取包技能或 Agent 会停止原下载。保存后可对同一构建包点「重新取包」继续。'
+      : '未发现支持取包的 Skill。请在「Skills」安装或启用取包技能，再刷新列表。'),
     h('div', { className: 'iw-ci-actions' }, button(h, '取消', close, busy),
       button(h, '保存取包方式', submit, busy || !valid, true)))
 }
@@ -276,6 +333,7 @@ export function BuildBindingPanel({ React, scope, visible = true }) {
     const active = editing === id
     const disabled = busy || (!!editing && !active)
     const message = active ? error || config.error : !editing && config.error
+    const { providers, fetch_providers, build_issues, fetch_issues } = config.data || {}
     return h('section', { ref: active ? panel : null, className: 'panel build-bindings', 'aria-label': title },
       h('header', null, h('div', null, h('h2', null, title), h('p', null, hint)),
         scope.cwd && button(h, refresh, () => { fail(''); config.retry() }, disabled)),
@@ -283,14 +341,16 @@ export function BuildBindingPanel({ React, scope, visible = true }) {
         h('div', { className: 'iw-ci-line' }, status(h, config, active),
           !active && config.data && button(h, label, () => { fail(''); edit(id) }, disabled || !!config.error)),
       message && h('p', { className: 'iw-caution', role: 'alert' }, message),
+      id === 'build' ? discoveryIssues(h, '构建服务', build_issues, active || !providers?.length)
+        : discoveryIssues(h, '取包技能', fetch_issues, active || !fetch_providers?.length),
       active && config.data && h(Form, { key: config.data.revision, React, config: config.data,
         busy: busy || !!config.error, run, close: () => { fail(''); edit('') } }),
-      active && pending && h('span', { role: 'status' }, pending === 'pipeline-check' ? '正在检查连接…' : '正在保存绑定…'))
+      active && pending && h('span', { role: 'status' }, pending === 'pipeline-check' ? '正在检查绑定…' : '正在保存绑定…'))
   }
   return h('div', { className: 'settings-groups' },
-    card('build', '打桩自动构建', '为当前工作区选择一个构建 Skill 或 MCP 服务。', '刷新服务列表',
+    card('build', '打桩自动构建', '选择已安装的 Skill 或 MCP 服务。普通 Skill 由 Agent 执行，协议技能直接调用脚本。', '刷新服务列表',
       bindingStatus, config.data?.binding ? '修改绑定' : '选择构建服务', Settings),
-    card('fetch', '构建包获取', '在「设置 → 构建包管理」设置下载目录和是否自动下载主包。', '刷新取包列表',
+    card('fetch', '构建包获取', '可单独选择已安装的 Skill。下载目录和自动下载开关在「设置 → 构建包管理」。', '刷新取包列表',
       fetchStatus, '修改取包方式', FetchSettings))
 }
 
@@ -305,8 +365,9 @@ export function IntranetBuild({ React, scope, record, output, ready, visible, re
   const config = useBuildConfig(React, scope, visible && !output, reload)
   const { binding, providers, revision } = config.data || {}
   const service = providers?.find(p => p.id === binding?.provider_id)
+  const available = service && agentReady(service, binding?.agent_provider)
   // An Agent can start the first attempt while the operator is on this page.
-  const watchFirst = Boolean(ready && service && binding?.allow_agent)
+  const watchFirst = Boolean(ready && available && binding?.allow_agent)
   const target = record && { run_id: record.run_id, task_id: record.task_id, build_id: record.build_id }
   const history = useInjectionRead(React, {
     query: { ...scope, ...target, view: 'pipeline-jobs' }, visible: visible && !!record,
@@ -368,7 +429,7 @@ export function IntranetBuild({ React, scope, record, output, ready, visible, re
     return run('pipeline-' + op, { ...target, request_id: job?.request_id || '',
       ...(op === 'start' && { revision, ...(fields.length && { parameters: params.values }) }) })
   }
-  const blocked = busy || !!(config.error || history.error) || !binding || !service || !history.data || !ready
+  const blocked = busy || !!(config.error || history.error) || !binding || !available || !history.data || !ready
   const action = confirm && confirm.id === job?.request_id && confirm.revision === revision && confirm.state === job.state &&
     (confirm.action !== 'cancel' || job.can_cancel) && confirm.action
   const prompt = action => ask({ action, id: job.request_id, state: job.state, revision })

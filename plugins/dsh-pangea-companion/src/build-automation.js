@@ -7,6 +7,7 @@ import { writeTaskStoreFile } from './task-store.js'
 import { buildSkillRequest, injectionPipeline } from './fault-injection-workbench.js'
 import { BuildPackageStore, safeName } from './build-package-store.js'
 import { parameterSchema, parameterValues } from './build-parameters.js'
+import { agentErrors, buildProvider, executionOf, fetchSkill, hasAgent, providerOptions } from './build-provider-options.js'
 import { updateAdmission } from './update-admission.js'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -24,8 +25,14 @@ const validHash = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(va
 // Defaults are editable. They must never invalidate an existing job or
 // prevent retrieval of a frozen object. The Skill ID covers its declaration.
 const bindingKey = binding => binding && digest([binding.provider_id, binding.tools,
+  ...(binding.execution === 'agent' ? [executionOf(binding)] : []),
   ...(binding.main_package ? [binding.main_package] : [])])
-const fetchSkill = p => p.kind === 'skill' && p.fetch === true && validHash(p.id)
+
+function selectExecution(provider, input) {
+  if (provider.execution !== 'agent') return {}
+  if (!hasAgent(provider, input.agent_provider)) fail('请选择此 Skill 可用的外部 Agent。')
+  return { execution: 'agent', agent_provider: input.agent_provider }
+}
 
 // Keep the downloader out of the CI identity. Replacing it must not change
 // the original job, MCP tool selection, package rule or permission to start.
@@ -34,7 +41,7 @@ function guardRows({ binding, fetch_binding: fetch = { mode: 'follow' } }) {
   const rows = binding ? [{ ...binding, fetch_disabled: true }] : []
   if (fetch.mode === 'skill') rows.push({
     kind: 'skill', provider_id: fetch.provider_id, provider: fetch.provider, tools: {},
-    fetch: true, fetch_only: true, build_provider_id: binding?.provider_id || '',
+    fetch: true, fetch_only: true, build_provider_id: binding?.provider_id || '', ...executionOf(fetch),
   })
   return rows
 }
@@ -49,6 +56,16 @@ const rejected = {
   REQUEST_CONFLICT: '请求号与原提交清单冲突，已停止提交。',
   ARTIFACT_AMBIGUOUS: '主包规则未唯一匹配，请检查包含和排除规则。',
   CHECKOUT_MISMATCH: '实际检出与提交清单不符，产物未登记。',
+}
+
+// An ordinary Skill might have submitted the build even if its reply was
+// lost. Unlike a protocol adapter it cannot guarantee request_id deduplication.
+function stopUnconfirmedStart(job, code) {
+  const known = Object.hasOwn(agentErrors, code)
+  const detail = known ? agentErrors[code] : code === 'BUILD_TIMEOUT' ? 'Agent 启动构建超时。' : '未确认 Agent 的提交结果。'
+  job.state = 'rejected'
+  job.error_code = known || code === 'BUILD_TIMEOUT' ? code : 'BUILD_AGENT_UNCONFIRMED'
+  job.message = detail + '已停止自动重试，请先核对远端是否已提交，再决定是否重新构建。'
 }
 
 function mainPackageRule(rule, provider) {
@@ -91,7 +108,7 @@ function startParameters(fields, binding, input, previous, agent) {
 }
 
 function selection(binding, providers) {
-  const provider = providers.find(p => !p.fetch_only && p.id === binding?.provider_id)
+  const provider = providers.find(p => buildProvider(p) && p.id === binding?.provider_id)
   if (!provider || !validHash(provider.id)) fail('服务不可用或已更改，请重新选择构建服务。')
   if (binding.allow_agent && provider.modelInvocable === false) fail('所选 Skill 仅允许手动执行。')
   const tools = {}
@@ -111,6 +128,7 @@ function selection(binding, providers) {
   const parameter_defaults = configuredDefaults(binding, fields)
   const main_package = mainPackageRule(binding.main_package, provider)
   return { fields, binding: { provider_id: provider.id, kind: provider.kind, provider: provider.name,
+    ...selectExecution(provider, binding),
     ...(fields && { parameter_defaults }),
     ...(provider.kind === 'skill' && provider.fetch && { fetch: true }), ...(main_package && { main_package }),
     tools, poll_seconds, timeout_minutes, allow_agent } }
@@ -249,7 +267,7 @@ export class BuildAutomation {
   }
   async providers(name) {
     const rows = await this.ctx.serial('pangea/build-providers', name ? { fetch_provider: name } : undefined)
-    return Array.isArray(rows) ? rows : []
+    return Array.isArray(rows) ? rows : [{ kind: 'issue', name: '服务发现', reason: '未收到宿主的服务列表，请刷新重试。' }]
   }
   async selectFetch(value) {
     const mode = value?.mode
@@ -257,13 +275,14 @@ export class BuildAutomation {
     if (mode !== 'skill' || !validHash(value.provider_id)) fail('请选择有效的构建包获取方式。', 400)
     const skill = (await this.providers()).find(p => fetchSkill(p) && p.id === value.provider_id)
     if (!skill) fail('所选取包 Skill 不可用或已更改，请刷新后重新选择。')
-    return { mode, provider_id: skill.id, provider: skill.name }
+    return { mode, provider_id: skill.id, provider: skill.name, ...selectExecution(skill, value) }
   }
   async fetchAvailable(fetch) {
     // The package page polls while downloading. Inspect just the selected
     // bundle once per snapshot, never all connectors or one scan per row.
     const rows = await this.providers(fetch.provider).catch(() => [])
-    return rows.some(p => fetchSkill(p) && p.id === fetch.provider_id && p.name === fetch.provider)
+    return rows.some(p => fetchSkill(p) && p.id === fetch.provider_id && p.name === fetch.provider &&
+      (fetch.execution === 'agent' ? hasAgent(p, fetch.agent_provider) : p.execution !== 'agent'))
   }
   async serial(key, work) {
     const previous = this.locks.get(key)
@@ -326,7 +345,7 @@ export class BuildAutomation {
       if (view === 'pipeline-packages') return await this.packageList(build_id)
       if (view === 'pipeline-config') {
         const [config, providers] = await Promise.all([this.config(), this.providers()])
-        return { ...config, providers: providers.filter(p => !p.fetch_only), fetch_providers: providers.filter(fetchSkill) }
+        return { ...config, ...providerOptions(providers) }
       }
       if (view === 'pipeline-jobs') {
         await this.validateTask(input)
@@ -355,8 +374,9 @@ export class BuildAutomation {
     const { binding } = await this.config()
     if (!binding || bindingKey(binding) !== job.binding_key ||
         (action === 'start' && job.agent && !binding.allow_agent)) changed()
-    const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(30000)])
+    const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(binding.execution === 'agent' ? 120000 : 30000)])
     const call = { provider_id: binding.provider_id, action, tool: binding.tools[action], input, signal, agent: Boolean(job.agent),
+      ...executionOf(binding),
       ...(binding.main_package && { main_package: binding.main_package }) }
     let result
     try { result = await this.ctx.serial('pangea/build-invoke', call) }
@@ -470,6 +490,7 @@ export class BuildAutomation {
       if (!agent && input.request_id !== (job?.request_id || '')) changed()
       if (job && !terminal(job.state)) fail('此出包已提交，请先查询或恢复原任务。')
       const { fields, binding: selected } = selection(binding, await this.providers())
+      if (selected.execution !== binding.execution) changed()
       const parameters = startParameters(fields, selected, input, job, agent)
       const build = await this.validateTask(input)
       if (agent && build.items.some(i => i.run_id !== input.run_id)) fail('跨分析的合成出包需人工确认。', 403)
@@ -478,7 +499,7 @@ export class BuildAutomation {
       const request_id = randomUUID()
       const start_input = { ...manifest, request_id, ...(parameters && { parameters }) }
       const variant = parameters?.build_variant || selected.main_package?.variant
-      job = { build_id: id, request_id, start_input, attempt: jobs.length + 1, agent,
+      job = { build_id: id, request_id, start_input, attempt: jobs.length + 1, agent, ...executionOf(selected),
         ...(parameters && { provider_id: selected.provider_id, input_digest: digest(start_input) }),
         ...(variant && { variant }),
         provider: binding.provider, binding_key: bindingKey(binding), fingerprint,
@@ -501,7 +522,11 @@ export class BuildAutomation {
     delete job.message
     delete job.error_code
     const cancel = input?.action === 'pipeline-cancel'
-    if (!binding || job.binding_key !== bindingKey(binding)) pause(job, '原服务绑定已变化，恢复原绑定后可继续。')
+    const agentStart = job.execution === 'agent' && !job.job_id
+    // A restart may find the persisted intention after dispatch but before
+    // the first receipt was saved. Only an explicit new attempt can submit.
+    if (agentStart && input?.action !== 'pipeline-start') stopUnconfirmedStart(job)
+    else if (!binding || job.binding_key !== bindingKey(binding)) pause(job, '原服务绑定已变化，恢复原绑定后可继续。')
     else if (!cancel && Date.now() >= job.deadline) pause(job, '跟踪超时，远端可能仍在运行。恢复后继续查询同一请求。')
     else {
       try {
@@ -511,7 +536,11 @@ export class BuildAutomation {
       catch (e) {
         if (this.controller.signal.aborted) return
         const code = e.name === 'TimeoutError' ? 'BUILD_TIMEOUT' : e.code
-        if (transient.has(code)) {
+        if (agentStart && !Object.hasOwn(rejected, code)) stopUnconfirmedStart(job, code)
+        else if (Object.hasOwn(agentErrors, code)) {
+          job.error_code = code
+          pause(job, agentErrors[code])
+        } else if (transient.has(code)) {
           job.error_code = code
           job.retry_count = (job.retry_count || 0) + 1
           if (job.retry_count <= 3 && Date.now() < job.deadline) {
